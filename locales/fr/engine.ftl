@@ -369,6 +369,7 @@ export-family-tr101290 = TR 101 290
 export-family-syntax = Syntaxe
 export-family-hls = HLS
 export-family-mp4 = MP4
+export-family-dash = DASH
 
 # Export du contenu d'une vue (ma-engine)
 export-view-title-structure = Structure : { $file }
@@ -699,3 +700,20 @@ mp4-decl-limit = Piste { $track } : limite du contrôle déclaré/mesuré attei
         [durations] ({ $limit } durées d'échantillon distinctes) ; sa durée d'image n'est plus connue, et ni ses durées déclarées ni sa liste d'édition ne sont plus jugées.
        *[flags] ({ $limit } plages de drapeaux en attente) ; les drapeaux synchrones de ses fragments suivants ne sont plus comparés au flux.
     }
+
+## MPD MPEG-DASH (ma-dash)
+
+dash-encoding-unsupported = Encodage du MPD non pris en charge (UTF-8, UTF-16 avec BOM ou ISO-8859-1 seulement).
+dash-xml-malformed = XML mal formé : le MPD ne peut pas être lu.
+dash-not-mpd = Pas un MPD : la racine est { $root }.
+dash-doctype-refused = DOCTYPE refusé : un MPD ne déclare ni DTD ni entité.
+dash-too-large = MPD refusé, borne dépassée : { $limit }.
+dash-unknown-element = Élément inconnu gardé sans être lu : { $element }.
+dash-malformed-attribute = Valeur mal formée : { $attribute } = { $value } ({ $reason ->
+    [calendar] durée en années ou en mois
+    [entity] entité inconnue
+    [range] plage d'octets inversée
+    [missing] attribut obligatoire absent
+   *[syntax] syntaxe
+}).
+dash-findings-capped = Message { $message } trop fréquent : { $omitted } occurrence(s) suivante(s) non gardée(s).

@@ -1,0 +1,20 @@
+[package]
+name = "ma-dash"
+description = "Lecture sûre et tolérante des MPD MPEG-DASH (ISO/IEC 23009-1) en modèle typé, avec lignes et chemins d'origine"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ma-core = { path = "../ma-core" }
+quick-xml = { version = "0.42", default-features = false }
+thiserror = "2"
+url = "2"
+
+[dev-dependencies]
+ma-testkit = { path = "../ma-testkit" }
+ma-trace = { path = "../ma-trace" }

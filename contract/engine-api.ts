@@ -1722,7 +1722,7 @@ runs: Array<number>, };
 /**
  * Famille d'un message.
  */
-export type FamilyName = "file" | "transport" | "video" | "decode" | "tr101290" | "syntax" | "hls" | "mp4";
+export type FamilyName = "file" | "transport" | "video" | "decode" | "tr101290" | "syntax" | "hls" | "mp4" | "dash";
 
 /**
  * PID retenu par un filtre.

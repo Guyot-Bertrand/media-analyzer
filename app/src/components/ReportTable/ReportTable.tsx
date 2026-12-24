@@ -56,7 +56,7 @@ import { useReveal } from "./useReveal";
 import "./ReportTable.css";
 
 const SEVERITIES: readonly Severity[] = ["error", "warning", "info"];
-const FAMILIES: readonly FamilyName[] = ["file", "transport", "video", "decode", "tr101290", "syntax", "hls", "mp4"];
+const FAMILIES: readonly FamilyName[] = ["file", "transport", "video", "decode", "tr101290", "syntax", "hls", "mp4", "dash"];
 const LED_OF: Record<Severity, LedState> = { error: "err", warning: "warn", info: "info" };
 const COUNT_OF: Record<Severity, keyof Pick<ReportCounts, "errors" | "warnings" | "infos">> = {
   error: "errors",

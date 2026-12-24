@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Cibles du dossier `fuzz/fuzz_targets/` (un test vérifie la correspondance).
-pub const TARGETS: [&str; 15] = [
+pub const TARGETS: [&str; 16] = [
     "ts_scan",
     "ts_scan_events",
     "ts_index",
@@ -33,6 +33,7 @@ pub const TARGETS: [&str; 15] = [
     "es_syntax",
     "hls_parse",
     "bmff_parse",
+    "dash_parse",
 ];
 /// Durée par défaut d'une session (secondes).
 pub const DEFAULT_SECS: u64 = 600;
@@ -345,15 +346,24 @@ fn seed_es_syntax(corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
 /// Playlists de test de `ma-hls`, amorces de `hls_parse`.
 const HLS_FIXTURES: &str = "crates/ma-hls/tests/fixtures";
 
+/// MPD de test de `ma-dash`, amorces de `dash_parse`.
+const DASH_FIXTURES: &str = "crates/ma-dash/tests/fixtures";
+
 /// Amorces de `hls_parse` : les playlists `*.m3u8` de `dir`. Renvoie le nombre de fichiers
 /// écrits.
 fn seed_hls(dir: &Path, dest: &Path) -> anyhow::Result<usize> {
+    seed_fixtures(dir, "m3u8", dest)
+}
+
+/// Amorces d'une cible de lecture de manifeste : les fichiers `*.<ext>` de `dir`. Renvoie le
+/// nombre de fichiers écrits.
+fn seed_fixtures(dir: &Path, ext: &str, dest: &Path) -> anyhow::Result<usize> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "m3u8"))
+        .filter(|p| p.extension().is_some_and(|e| e == ext))
         .collect();
     files.sort();
     let mut n = 0;
@@ -438,6 +448,9 @@ fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
     }
     if target == "hls_parse" {
         return seed_hls(&crate::repo_root().join(HLS_FIXTURES), dest);
+    }
+    if target == "dash_parse" {
+        return seed_fixtures(&crate::repo_root().join(DASH_FIXTURES), "mpd", dest);
     }
     if target == "bmff_parse" {
         return seed_bmff(corpus, dest);
@@ -834,7 +847,7 @@ mod tests {
         let mut listed: Vec<String> = TARGETS.iter().map(|t| (*t).to_owned()).collect();
         listed.sort();
         assert_eq!(listed, on_disk);
-        assert_eq!(TARGETS.len(), 15);
+        assert_eq!(TARGETS.len(), 16);
     }
 
     /// Jeux d'amorce des cibles `syn_*` (`fuzz/priming/`, inclus par `fuzz/src/lib.rs`) : des

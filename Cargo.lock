@@ -2475,6 +2475,18 @@ name = "ma-core"
 version = "0.9.0"
 
 [[package]]
+name = "ma-dash"
+version = "0.9.0"
+dependencies = [
+ "ma-core",
+ "ma-testkit",
+ "ma-trace",
+ "quick-xml",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
 name = "ma-decode"
 version = "0.9.0"
 dependencies = [

@@ -1,0 +1,119 @@
+//! Lecture sûre et tolérante des MPD MPEG-DASH (ISO/IEC 23009-1) en modèle typé, sans réseau :
+//! [`parse`] reçoit les octets du MPD (déjà lus par l'appelant) et son emplacement.
+//!
+//! - **Sûreté** : `DOCTYPE` refusé ([`DashError::Doctype`]), aucune entité définie par le
+//!   document n'est étendue (entités prédéfinies et références numériques seules) ; au plus
+//!   [`MAX_MPD_BYTES`] octets, [`MAX_XML_DEPTH`] niveaux et [`MAX_XML_ELEMENTS`] éléments.
+//! - **Encodages** : UTF-8 (avec ou sans BOM), UTF-16 LE/BE avec BOM, `ISO-8859-1` déclaré,
+//!   décodés à la main avant la lecture ; tout autre encodage est refusé
+//!   ([`DashError::Encoding`]).
+//! - **Positions** : chaque élément modélisé garde sa ligne de début et de fin et son chemin
+//!   ([`ElementPath`]) ; `S` et `SegmentURL` ne gardent que leur ligne (mémoire bornée).
+//! - **Tolérance** : préfixes d'espace de noms, commentaires, CDATA et éléments inconnus
+//!   n'arrêtent pas la lecture ; un élément inconnu est gardé dans [`Mpd::elements`] et signalé
+//!   une fois par nom (`dash-unknown-element`).
+//! - **Constats** typés ([`Finding`] : clé Fluent et paramètres, jamais de phrase ; voir
+//!   [`messages`]), de famille [`ma_core::Family::Dash`] et d'une sous-famille de [`sub`].
+
+mod finding;
+pub mod messages;
+mod model;
+mod parse;
+mod segment_info;
+mod time;
+mod xml;
+
+pub use finding::{ElementPath, Finding, Pos};
+pub use model::{
+    AdaptationSet, BaseUrl, ContentKind, ContentProtection, Descriptor, Event, EventStream, Mpd,
+    MpdType, Period, Representation, Xlink,
+};
+pub use parse::parse;
+pub use segment_info::{
+    ByteRange, MultiCommon, S, SegmentBaseDecl, SegmentInfoDecl, SegmentListDecl,
+    SegmentTemplateDecl, SegmentUrl, Timeline, UrlRange,
+};
+pub use time::{DateTime, Nanos, parse_datetime, parse_duration};
+pub use url::Url;
+pub use xml::is_mpd;
+
+/// Taille maximale d'un MPD, en octets : la valeur de `ma_net::MAX_TEXT_BYTES` (`ma-dash` ne
+/// dépend pas de `ma-net` ; l'égalité est vérifiée dans `ma-open`).
+pub const MAX_MPD_BYTES: u64 = 16 << 20;
+/// Profondeur maximale d'imbrication des éléments.
+pub const MAX_XML_DEPTH: u32 = 64;
+/// Nombre maximal d'éléments d'un MPD.
+pub const MAX_XML_ELEMENTS: u32 = 1_000_000;
+/// Constats gardés au plus par message ; les suivants sont comptés dans `dash-findings-capped`.
+pub const MAX_FINDINGS_PER_MESSAGE: usize = 1_000;
+/// Caractères gardés au plus d'une valeur du MPD citée dans un constat.
+pub const MAX_PARAM_CHARS: usize = 120;
+
+/// Sous-familles des messages DASH (noms d'API ; libellés `report-sub-dash-<nom en minuscules>`).
+pub mod sub {
+    pub const MPD: &str = "Mpd";
+    pub const PERIOD: &str = "Period";
+    pub const ADDRESSING: &str = "Addressing";
+    pub const TIMELINE: &str = "SegmentTimeline";
+    pub const PROFILE: &str = "Profile";
+    pub const REACHABILITY: &str = "Reachability";
+    pub const ALIGNMENT: &str = "Alignment";
+    pub const DECLARED: &str = "Declared";
+    pub const EVENTS: &str = "Events";
+    pub const PROTECTION: &str = "Protection";
+    pub const LIVE: &str = "Live";
+    /// Toutes, dans l'ordre du rapport.
+    pub const ALL: &[&str] = &[
+        MPD,
+        PERIOD,
+        ADDRESSING,
+        TIMELINE,
+        PROFILE,
+        REACHABILITY,
+        ALIGNMENT,
+        DECLARED,
+        EVENTS,
+        PROTECTION,
+        LIVE,
+    ];
+}
+
+/// MPD refusé.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DashError {
+    /// Encodage autre que UTF-8, UTF-16 avec BOM ou ISO-8859-1, ou octets invalides.
+    #[error("encodage du MPD non pris en charge")]
+    Encoding,
+    /// XML mal formé (ligne de l'erreur, à partir de 1).
+    #[error("XML mal formé, ligne {line}")]
+    Xml { line: u32 },
+    /// Racine autre que `MPD` (nom local de la racine).
+    #[error("pas un MPD (racine {root})")]
+    NotMpd { root: String },
+    /// `DOCTYPE` présent (refusé : entités externes et en cascade).
+    #[error("DOCTYPE refusé, ligne {line}")]
+    Doctype { line: u32 },
+    /// Borne dépassée : `MAX_MPD_BYTES`, `MAX_XML_DEPTH` ou `MAX_XML_ELEMENTS`.
+    #[error("MPD trop grand ({limit})")]
+    TooLarge { limit: &'static str },
+}
+
+impl DashError {
+    /// Identifiant Fluent du message correspondant.
+    #[must_use]
+    pub fn id(&self) -> &'static str {
+        self.def().id
+    }
+
+    /// Déclaration du message correspondant (paramètres : `root`, `limit`).
+    #[must_use]
+    pub fn def(&self) -> &'static ma_core::MsgDef {
+        match self {
+            DashError::Encoding => &messages::DASH_ENCODING_UNSUPPORTED,
+            DashError::Xml { .. } => &messages::DASH_XML_MALFORMED,
+            DashError::NotMpd { .. } => &messages::DASH_NOT_MPD,
+            DashError::Doctype { .. } => &messages::DASH_DOCTYPE_REFUSED,
+            DashError::TooLarge { .. } => &messages::DASH_TOO_LARGE,
+        }
+    }
+}

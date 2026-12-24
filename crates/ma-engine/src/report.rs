@@ -56,6 +56,7 @@ pub(crate) fn family(f: Family) -> FamilyName {
         Family::Syntax => FamilyName::Syntax,
         Family::Hls => FamilyName::Hls,
         Family::Mp4 => FamilyName::Mp4,
+        Family::Dash => FamilyName::Dash,
     }
 }
 
@@ -69,6 +70,7 @@ fn store_family(f: FamilyName) -> Family {
         FamilyName::Syntax => Family::Syntax,
         FamilyName::Hls => Family::Hls,
         FamilyName::Mp4 => Family::Mp4,
+        FamilyName::Dash => Family::Dash,
     }
 }
 

@@ -168,6 +168,12 @@ same_text = [
     "export-family-hls",
     "report-family-mp4",
     "export-family-mp4",
+    "report-family-dash",
+    "export-family-dash",
+    "report-sub-dash-mpd",
+    "report-sub-dash-period",
+    "report-sub-dash-segmenttimeline",
+    "report-sub-dash-protection",
     "report-sub-mp4-structure",
     "report-sub-mp4-fragments",
     "report-sub-mp4-cmaf",
@@ -599,6 +605,12 @@ needle = "report-pos-box-${"
 [[dynamic_prefixes]]
 prefix = "report-sub-mp4-"
 file = "crates/ma-bmff/src/finding.rs"
+
+# Libellés des sous-familles DASH : `report-sub-dash-` suivi du nom de `ma_dash::sub` en
+# minuscules, composé par l'interface (M8d, Tâche 3).
+[[dynamic_prefixes]]
+prefix = "report-sub-dash-"
+file = "crates/ma-dash/src/finding.rs"
 
 # Carte des octets (Tâche 19b) : familles de boîtes (`boxmap-fam-` suivi de `BoxFamily`) et notes des
 # états de la carte entière (`boxmap-note-` suivi de l'état), composées par la carte.

@@ -87,6 +87,7 @@ fn family_def(f: FamilyName) -> MsgDef {
         FamilyName::Syntax => messages::EXPORT_FAMILY_SYNTAX,
         FamilyName::Hls => messages::EXPORT_FAMILY_HLS,
         FamilyName::Mp4 => messages::EXPORT_FAMILY_MP4,
+        FamilyName::Dash => messages::EXPORT_FAMILY_DASH,
     }
 }
 

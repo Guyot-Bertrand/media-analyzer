@@ -494,6 +494,11 @@ pub(crate) const EXPORT_FAMILY_MP4: MsgDef = MsgDef {
     id: "export-family-mp4",
     params: &[],
 };
+/// Famille : DASH.
+pub(crate) const EXPORT_FAMILY_DASH: MsgDef = MsgDef {
+    id: "export-family-dash",
+    params: &[],
+};
 
 // Export du contenu d'une vue (`export/views.rs`) : titres, séparateurs, titres des colonnes,
 // libellés des données Séquence et Image, valeurs d'énumération rendues.
@@ -1206,6 +1211,7 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_FAMILY_SYNTAX,
     EXPORT_FAMILY_HLS,
     EXPORT_FAMILY_MP4,
+    EXPORT_FAMILY_DASH,
     EXPORT_VIEW_TITLE_STRUCTURE,
     EXPORT_VIEW_TITLE_SYNTAX_TREE,
     EXPORT_VIEW_TITLE_FRAME_DATA,

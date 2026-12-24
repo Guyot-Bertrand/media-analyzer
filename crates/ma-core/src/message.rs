@@ -26,6 +26,11 @@ pub enum Family {
     /// Fichiers ISO BMFF : MP4, MOV, fMP4 (sous-familles « Structure », « Samples »,
     /// « Fragments », « Cmaf », `ma-bmff`) ; le paramètre `track` d'un message est sa piste.
     Mp4,
+    /// Manifestes MPEG-DASH (sous-familles « Mpd », « Period », « Addressing »,
+    /// « `SegmentTimeline` », « Profile », « Reachability », « Alignment », « Declared »,
+    /// « Events », « Protection », « Live », `ma_dash::sub`) ; le paramètre de contexte `path`
+    /// d'un message est le chemin de l'élément du MPD en cause.
+    Dash,
 }
 
 /// Valeur de paramètre. `Text` ne porte que des noms normatifs ou des chemins, jamais de phrase.
@@ -58,7 +63,9 @@ pub enum ArrivalSource {
 /// - `uri` : URI de la ressource en cause ;
 /// - `reconstructed` : l'élément vient d'une reconstitution, pas du manifeste ;
 /// - `box` : chemin de la boîte ISO BMFF en cause (« `moov/trak[1]/mdia` », `ma_bmff::BoxPath`),
-///   renvoi vers l'arbre des boîtes.
+///   renvoi vers l'arbre des boîtes ;
+/// - `path` : chemin de l'élément du MPD en cause (« `Period[0]/AdaptationSet[1]` »,
+///   `ma_dash::ElementPath`), renvoi vers la vue Manifeste.
 pub const CONTEXT_PARAMS: &[&str] = &[
     "playlist",
     "line",
@@ -67,6 +74,7 @@ pub const CONTEXT_PARAMS: &[&str] = &[
     "uri",
     "reconstructed",
     "box",
+    "path",
 ];
 
 /// Déclaration d'un message : identifiant Fluent (`[a-z][a-z0-9-]*`) et noms de variables.

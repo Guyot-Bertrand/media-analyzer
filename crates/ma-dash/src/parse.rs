@@ -1,0 +1,1098 @@
+//! Lecture du MPD : un passage `quick-xml` qui construit le modèle directement (sans arbre XML
+//! intermédiaire), avec une pile d'éléments ouverts.
+
+use std::str::FromStr;
+use std::sync::Arc;
+
+use ma_core::{MsgDef, Param, Severity};
+use quick_xml::NsReader;
+use quick_xml::events::{BytesStart, Event as XEvent};
+use quick_xml::name::ResolveResult;
+
+const XML_1_0: quick_xml::XmlVersion = quick_xml::XmlVersion::Implicit1_0;
+
+use crate::messages::{
+    DASH_FINDINGS_CAPPED, DASH_MALFORMED_ATTRIBUTE, DASH_UNKNOWN_ELEMENT, sub_family,
+};
+use crate::xml::{DASH_NS, Lines, decode};
+use crate::{
+    AdaptationSet, BaseUrl, ByteRange, ContentKind, ContentProtection, DashError, Descriptor,
+    ElementPath, Event, EventStream, Finding, MAX_FINDINGS_PER_MESSAGE, MAX_MPD_BYTES,
+    MAX_PARAM_CHARS, MAX_XML_DEPTH, MAX_XML_ELEMENTS, Mpd, MpdType, Nanos, Period, Pos,
+    Representation, S, SegmentBaseDecl, SegmentInfoDecl, SegmentListDecl, SegmentTemplateDecl,
+    SegmentUrl, Timeline, Url, UrlRange, Xlink, parse_datetime, parse_duration,
+};
+
+/// Espaces de noms connus dont les éléments non lus ne sont pas signalés.
+const SILENT_NS: &[&str] = &[
+    "urn:mpeg:cenc:2013",
+    "http://www.w3.org/1999/xlink",
+    "urn:microsoft:playready",
+    "http://www.scte.org/schemas/35/2016",
+    "urn:scte:scte35:2013:xml",
+    "urn:scte:scte35:2014:xml+bin",
+];
+
+/// Lit un MPD. `base` : emplacement du MPD (la résolution des `BaseURL` vient en Tâche 4).
+///
+/// # Errors
+/// [`DashError`] : encodage, XML mal formé, racine autre que `MPD`, `DOCTYPE`, borne dépassée.
+pub fn parse(bytes: &[u8], base: &Url) -> Result<(Mpd, Vec<Finding>), DashError> {
+    let _ = base;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_MPD_BYTES {
+        return Err(DashError::TooLarge {
+            limit: "MAX_MPD_BYTES",
+        });
+    }
+    let text = decode(bytes)?;
+    let mut b = Builder {
+        text: &text,
+        lines: Lines::new(&text),
+        findings: Vec::new(),
+        counts: Vec::new(),
+        unknown_seen: Vec::new(),
+        elements: Vec::new(),
+        xlinks: Vec::new(),
+        stack: Vec::new(),
+        n_elements: 0,
+        root: None,
+    };
+    b.run()?;
+    let Some(mut mpd) = b.root.take() else {
+        return Err(DashError::Xml {
+            line: b.lines.line(u64::try_from(text.len()).unwrap_or(0)),
+        });
+    };
+    mpd.elements = std::mem::take(&mut b.elements);
+    mpd.xlinks = std::mem::take(&mut b.xlinks);
+    let mut findings = b.findings;
+    for (id, n) in b.counts {
+        if n > MAX_FINDINGS_PER_MESSAGE {
+            findings.push(Finding {
+                pos: Pos::default(),
+                def: &DASH_FINDINGS_CAPPED,
+                severity: Severity::Info,
+                sub_family: sub_family(&DASH_FINDINGS_CAPPED),
+                params: vec![
+                    ("message", Param::Text(id.to_owned())),
+                    (
+                        "omitted",
+                        Param::UInt(u64::try_from(n - MAX_FINDINGS_PER_MESSAGE).unwrap_or(0)),
+                    ),
+                ],
+            });
+        }
+    }
+    Ok((*mpd, findings))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ns {
+    Dash,
+    Silent,
+    Unknown,
+}
+
+/// Valeurs d'un `AdaptationSet` héritées par ses `Representation`.
+#[derive(Default, Clone, Copy)]
+struct Inherit {
+    frame_rate: Option<(u32, u32)>,
+    sar: Option<(u32, u32)>,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DescKind {
+    Role,
+    Accessibility,
+    Supplemental,
+    AssetId,
+    AudioChannels,
+    Inband,
+}
+
+enum Kind {
+    Mpd(Box<Mpd>),
+    Period(Box<Period>),
+    As(Box<AdaptationSet>, Inherit),
+    Rep(Box<Representation>),
+    Template(Box<SegmentTemplateDecl>),
+    List(Box<SegmentListDecl>),
+    Base(Box<SegmentBaseDecl>),
+    Timeline(Timeline),
+    Init(UrlRange),
+    BaseUrl,
+    Desc(DescKind, Descriptor),
+    Cp(ContentProtection),
+    Pssh,
+    EventStream(EventStream),
+    Event(Event, bool),
+    Unknown,
+    /// Contenu d'un `Event`, enfant d'un élément inconnu, élément d'un espace connu non lu.
+    Skip,
+    /// `S` ou `SegmentURL`, déjà rangé dans son parent.
+    Leaf,
+}
+
+/// Nature d'un parent, sans emprunt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tag {
+    Mpd,
+    Period,
+    As,
+    Rep,
+    Template,
+    List,
+    Base,
+    EventStream,
+    Cp,
+    Other,
+}
+
+struct Frame {
+    kind: Kind,
+    path: String,
+    line: u32,
+    ranks: Vec<(String, u32)>,
+    content_start: usize,
+}
+
+/// Attributs d'un élément (nom local, valeur décodée ; ceux en échec ont été signalés).
+struct Attrs {
+    list: Vec<(String, String)>,
+    xlink_href: Option<String>,
+    line: u32,
+    path: String,
+}
+
+impl Attrs {
+    fn get(&self, name: &str) -> Option<&str> {
+        self.list
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+    fn string(&self, name: &str) -> Option<String> {
+        self.get(name).map(str::to_owned)
+    }
+}
+
+struct Builder<'t> {
+    text: &'t str,
+    lines: Lines,
+    findings: Vec<Finding>,
+    counts: Vec<(&'static str, usize)>,
+    unknown_seen: Vec<String>,
+    elements: Vec<Pos>,
+    xlinks: Vec<Xlink>,
+    stack: Vec<Frame>,
+    n_elements: u32,
+    root: Option<Box<Mpd>>,
+}
+
+fn truncate(s: &str) -> String {
+    s.chars().take(MAX_PARAM_CHARS).collect()
+}
+
+impl Builder<'_> {
+    fn run(&mut self) -> Result<(), DashError> {
+        let text = self.text;
+        let mut reader = NsReader::from_str(text);
+        loop {
+            let start = reader.buffer_position();
+            let (ns, ev) = match reader.read_resolved_event() {
+                Ok((ns, ev)) => (ns_kind(&ns), ev),
+                Err(_) => {
+                    return Err(DashError::Xml {
+                        line: self.lines.line(reader.error_position()),
+                    });
+                }
+            };
+            let end = reader.buffer_position();
+            match ev {
+                XEvent::DocType(_) => {
+                    return Err(DashError::Doctype {
+                        line: self.lines.line(start),
+                    });
+                }
+                XEvent::Start(e) => self.open(ns, &e, start, end)?,
+                XEvent::Empty(e) => {
+                    self.open(ns, &e, start, end)?;
+                    self.close(end, end);
+                }
+                XEvent::End(_) => self.close(start, end),
+                XEvent::Eof => break,
+                _ => {}
+            }
+        }
+        if !self.stack.is_empty() || self.root.is_none() {
+            return Err(DashError::Xml {
+                line: self.lines.line(u64::try_from(text.len()).unwrap_or(0)),
+            });
+        }
+        Ok(())
+    }
+
+    fn emit(
+        &mut self,
+        pos: Pos,
+        def: &'static MsgDef,
+        severity: Severity,
+        params: Vec<(&'static str, Param)>,
+    ) {
+        let n = if let Some((_, n)) = self.counts.iter_mut().find(|(id, _)| *id == def.id) {
+            *n += 1;
+            *n
+        } else {
+            self.counts.push((def.id, 1));
+            1
+        };
+        if n <= MAX_FINDINGS_PER_MESSAGE {
+            self.findings.push(Finding {
+                pos,
+                def,
+                severity,
+                sub_family: sub_family(def),
+                params,
+            });
+        }
+    }
+
+    fn malformed(&mut self, a: &Attrs, name: &str, value: &str, reason: &str) {
+        let pos = Pos {
+            line: a.line,
+            end_line: a.line,
+            path: ElementPath(format!("{}@{name}", a.path)),
+        };
+        self.emit(
+            pos,
+            &DASH_MALFORMED_ATTRIBUTE,
+            Severity::Error,
+            vec![
+                ("attribute", Param::Text(truncate(name))),
+                ("value", Param::Text(truncate(value))),
+                ("reason", Param::Text(reason.to_owned())),
+            ],
+        );
+    }
+
+    fn num<T: FromStr>(&mut self, a: &Attrs, name: &str) -> Option<T> {
+        let v = a.get(name)?;
+        let r = v.trim().parse::<T>().ok();
+        if r.is_none() {
+            let v = v.to_owned();
+            self.malformed(a, name, &v, "syntax");
+        }
+        r
+    }
+
+    /// Booléen (`true`/`false`) ; `uint_ok` : `ConditionalUintType` (un entier vaut vrai).
+    fn flag(&mut self, a: &Attrs, name: &str, uint_ok: bool) -> Option<bool> {
+        let v = a.get(name)?.trim().to_owned();
+        match v.as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            n if uint_ok && !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()) => Some(true),
+            _ => {
+                self.malformed(a, name, &v, "syntax");
+                None
+            }
+        }
+    }
+
+    fn dur(&mut self, a: &Attrs, name: &str) -> Option<Nanos> {
+        let v = a.get(name)?.to_owned();
+        parse_duration(&v)
+            .map_err(|reason| self.malformed(a, name, &v, reason))
+            .ok()
+    }
+
+    fn date(&mut self, a: &Attrs, name: &str) -> Option<crate::DateTime> {
+        let v = a.get(name)?.to_owned();
+        parse_datetime(&v)
+            .map_err(|reason| self.malformed(a, name, &v, reason))
+            .ok()
+    }
+
+    /// `25`, `30000/1001` (`sep` = `/`, `alone_ok`) ou `16:9` (`sep` = `:`).
+    fn ratio(&mut self, a: &Attrs, name: &str, sep: char, alone_ok: bool) -> Option<(u32, u32)> {
+        let v = a.get(name)?.trim().to_owned();
+        let r = match v.split_once(sep) {
+            Some((n, d)) => n.parse().ok().zip(d.parse().ok()),
+            None if alone_ok => v.parse().ok().map(|n| (n, 1)),
+            None => None,
+        };
+        if r.is_none() {
+            self.malformed(a, name, &v, "syntax");
+        }
+        r
+    }
+
+    fn range(&mut self, a: &Attrs, name: &str) -> Option<ByteRange> {
+        let v = a.get(name)?.trim().to_owned();
+        let Some((s, e)) = v
+            .split_once('-')
+            .and_then(|(s, e)| s.parse::<u64>().ok().zip(e.parse::<u64>().ok()))
+        else {
+            self.malformed(a, name, &v, "syntax");
+            return None;
+        };
+        if e < s {
+            self.malformed(a, name, &v, "range");
+            return None;
+        }
+        Some(ByteRange {
+            start: s,
+            end_incl: e,
+        })
+    }
+
+    fn attrs(&mut self, e: &BytesStart<'_>, line: u32, path: String) -> Attrs {
+        let mut a = Attrs {
+            list: Vec::new(),
+            xlink_href: None,
+            line,
+            path,
+        };
+        let mut bad = Vec::new();
+        for attr in e.attributes().with_checks(false).flatten() {
+            let key = attr.key;
+            if key.as_namespace_binding().is_some() {
+                continue;
+            }
+            let local = key.local_name().as_ref().to_owned();
+            let is_xlink = key.prefix().is_some_and(|p| p.as_ref() == "xlink");
+            match attr.normalized_value(XML_1_0) {
+                Ok(v) if is_xlink && local == "href" => a.xlink_href = Some(v.into_owned()),
+                Ok(v) => a.list.push((local, v.into_owned())),
+                Err(_) => bad.push((local, attr.value.clone().into_owned())),
+            }
+        }
+        for (name, raw) in bad {
+            self.malformed(&a, &name, &raw, "entity");
+        }
+        a
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn open(&mut self, ns: Ns, e: &BytesStart<'_>, start: u64, end: u64) -> Result<(), DashError> {
+        self.n_elements += 1;
+        if self.n_elements > MAX_XML_ELEMENTS {
+            return Err(DashError::TooLarge {
+                limit: "MAX_XML_ELEMENTS",
+            });
+        }
+        if u32::try_from(self.stack.len()).unwrap_or(u32::MAX) >= MAX_XML_DEPTH {
+            return Err(DashError::TooLarge {
+                limit: "MAX_XML_DEPTH",
+            });
+        }
+        let local = e.local_name().as_ref().to_owned();
+        let line = self.lines.line(start);
+        let content_start = usize::try_from(end).unwrap_or(usize::MAX);
+        let Some(parent) = self.stack.last_mut() else {
+            if self.root.is_some() {
+                return Err(DashError::Xml { line });
+            }
+            if local != "MPD" || ns != Ns::Dash {
+                return Err(DashError::NotMpd { root: local });
+            }
+            let a = self.attrs(e, line, "MPD".to_owned());
+            let mpd = self.mpd(&a);
+            self.stack.push(Frame {
+                kind: Kind::Mpd(Box::new(mpd)),
+                path: "MPD".to_owned(),
+                line,
+                ranks: Vec::new(),
+                content_start,
+            });
+            return Ok(());
+        };
+        // Contenu d'un Event, enfants d'un inconnu ou d'un élément sauté : sautés.
+        if matches!(
+            parent.kind,
+            Kind::Event(..) | Kind::Skip | Kind::Unknown | Kind::Leaf | Kind::Pssh
+        ) {
+            self.push_simple(Kind::Skip, line, content_start);
+            return Ok(());
+        }
+        let pk = parent_tag(&parent.kind);
+        if ns == Ns::Dash
+            && matches!(
+                (local.as_str(), pk),
+                ("S", Tag::Other) | ("SegmentURL", Tag::List)
+            )
+            && (local != "S" || matches!(parent.kind, Kind::Timeline(_)))
+        {
+            let leaf_path = format!("{}/{local}", parent.path);
+            let a = self.attrs(e, line, leaf_path);
+            self.leaf(&local, &a);
+            self.push_simple(Kind::Leaf, line, content_start);
+            return Ok(());
+        }
+        // Chemin : par @id pour Representation et Event, par rang sinon.
+        let rank = if let Some((_, r)) = parent.ranks.iter_mut().find(|(n, _)| *n == local) {
+            *r += 1;
+            *r - 1
+        } else {
+            parent.ranks.push((local.clone(), 1));
+            0
+        };
+        let by_id = ns == Ns::Dash && matches!(local.as_str(), "Representation" | "Event");
+        let id = if by_id {
+            e.try_get_attribute("id").ok().flatten().and_then(|a| {
+                a.normalized_value(XML_1_0)
+                    .ok()
+                    .map(std::borrow::Cow::into_owned)
+            })
+        } else {
+            None
+        };
+        let part = format!("{local}[{}]", id.unwrap_or_else(|| rank.to_string()));
+        let path = if pk == Tag::Mpd {
+            part
+        } else {
+            format!("{}/{part}", parent.path)
+        };
+        let inherit = match &parent.kind {
+            Kind::As(a, i) => Some((*i, a.codecs.clone(), a.mime_type.clone())),
+            _ => None,
+        };
+        if ns == Ns::Silent && !(local == "pssh" && pk == Tag::Cp) {
+            self.push_simple(Kind::Skip, line, content_start);
+            return Ok(());
+        }
+        let a = self.attrs(e, line, path.clone());
+        if let Some(href) = &a.xlink_href {
+            self.xlinks.push(Xlink {
+                pos: Pos {
+                    line,
+                    end_line: line,
+                    path: ElementPath(path.clone()),
+                },
+                href: href.clone(),
+            });
+        }
+        let kind = match ns {
+            Ns::Silent => Kind::Pssh,
+            Ns::Unknown => Kind::Unknown,
+            Ns::Dash => self.dash_kind(&local, pk, &a, inherit),
+        };
+        if matches!(kind, Kind::Unknown) {
+            let qname = e.name().as_ref().to_owned();
+            if !self.unknown_seen.contains(&qname) {
+                self.emit(
+                    Pos {
+                        line,
+                        end_line: line,
+                        path: ElementPath(path.clone()),
+                    },
+                    &DASH_UNKNOWN_ELEMENT,
+                    Severity::Info,
+                    vec![("element", Param::Text(truncate(&qname)))],
+                );
+                self.unknown_seen.push(qname);
+            }
+        }
+        self.stack.push(Frame {
+            kind,
+            path,
+            line,
+            ranks: Vec::new(),
+            content_start,
+        });
+        Ok(())
+    }
+
+    fn push_simple(&mut self, kind: Kind, line: u32, content_start: usize) {
+        self.stack.push(Frame {
+            kind,
+            path: String::new(),
+            line,
+            ranks: Vec::new(),
+            content_start,
+        });
+    }
+
+    fn mpd(&mut self, a: &Attrs) -> Mpd {
+        let kind = match a.get("type").map(str::trim) {
+            None | Some("static") => MpdType::Static,
+            Some("dynamic") => MpdType::Dynamic,
+            Some(v) => {
+                let v = v.to_owned();
+                self.malformed(a, "type", &v, "syntax");
+                MpdType::Static
+            }
+        };
+        Mpd {
+            pos: Pos::default(),
+            kind,
+            profiles: a
+                .get("profiles")
+                .map(|p| {
+                    p.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            media_presentation_duration: self.dur(a, "mediaPresentationDuration"),
+            min_buffer_time: self.dur(a, "minBufferTime"),
+            max_segment_duration: self.dur(a, "maxSegmentDuration"),
+            availability_start_time: self.date(a, "availabilityStartTime"),
+            publish_time: self.date(a, "publishTime"),
+            minimum_update_period: self.dur(a, "minimumUpdatePeriod"),
+            time_shift_buffer_depth: self.dur(a, "timeShiftBufferDepth"),
+            base_urls: Vec::new(),
+            periods: Vec::new(),
+            xlinks: Vec::new(),
+            elements: Vec::new(),
+        }
+    }
+
+    /// `S` (dans une `SegmentTimeline`) ou `SegmentURL` (dans une `SegmentList`).
+    fn leaf(&mut self, local: &str, a: &Attrs) {
+        if local == "S" {
+            let d = self.num::<u64>(a, "d");
+            if a.get("d").is_none() {
+                self.malformed(a, "d", "none", "missing");
+            }
+            let s = S {
+                line: a.line,
+                t: self.num(a, "t"),
+                d: d.unwrap_or(0),
+                r: self.num(a, "r").unwrap_or(0),
+            };
+            if let (Some(Kind::Timeline(t)), true) =
+                (self.stack.last_mut().map(|f| &mut f.kind), d.is_some())
+            {
+                t.entries.push(s);
+            }
+        } else {
+            let u = SegmentUrl {
+                line: a.line,
+                media: a.string("media"),
+                media_range: self.range(a, "mediaRange"),
+            };
+            if let Some(Kind::List(l)) = self.stack.last_mut().map(|f| &mut f.kind) {
+                l.urls.push(u);
+            }
+        }
+    }
+
+    fn descriptor(a: &Attrs) -> Descriptor {
+        Descriptor {
+            pos: Pos {
+                line: a.line,
+                end_line: a.line,
+                path: ElementPath(a.path.clone()),
+            },
+            scheme: a.string("schemeIdUri").unwrap_or_default(),
+            value: a.string("value"),
+            id: a.string("id"),
+        }
+    }
+
+    fn common(&mut self, a: &Attrs) -> crate::MultiCommon {
+        crate::MultiCommon {
+            timescale: self.num(a, "timescale"),
+            duration: self.num(a, "duration"),
+            start_number: self.num(a, "startNumber"),
+            presentation_time_offset: self.num(a, "presentationTimeOffset"),
+            timeline: None,
+        }
+    }
+
+    fn adaptation_set(&mut self, a: &Attrs) -> Kind {
+        let inherit = Inherit {
+            frame_rate: self.ratio(a, "frameRate", '/', true),
+            sar: self.ratio(a, "sar", ':', false),
+            width: self.num(a, "width"),
+            height: self.num(a, "height"),
+        };
+        let content_type = a.string("contentType");
+        let mime_type = a.string("mimeType");
+        Kind::As(
+            Box::new(AdaptationSet {
+                pos: Pos::default(),
+                id: self.num(a, "id"),
+                kind: content_kind(content_type.as_deref(), mime_type.as_deref()),
+                content_type,
+                mime_type,
+                codecs: a.string("codecs"),
+                lang: a.string("lang"),
+                par: self.ratio(a, "par", ':', false),
+                segment_alignment: self.flag(a, "segmentAlignment", true),
+                subsegment_alignment: self.flag(a, "subsegmentAlignment", true),
+                start_with_sap: self.num(a, "startWithSAP"),
+                subsegment_starts_with_sap: self.num(a, "subsegmentStartsWithSAP"),
+                bitstream_switching: self.flag(a, "bitstreamSwitching", false),
+                roles: Vec::new(),
+                accessibility: Vec::new(),
+                supplemental: Vec::new(),
+                content_protection: Vec::new(),
+                inband_event_streams: Vec::new(),
+                event_streams: Vec::new(),
+                base_urls: Vec::new(),
+                segment_info: SegmentInfoDecl::default(),
+                representations: Vec::new(),
+            }),
+            inherit,
+        )
+    }
+
+    fn representation(
+        &mut self,
+        a: &Attrs,
+        inherit: Option<(Inherit, Option<String>, Option<String>)>,
+    ) -> Kind {
+        let (i, codecs, mime) = inherit.unwrap_or_default();
+        Kind::Rep(Box::new(Representation {
+            pos: Pos::default(),
+            id: a.string("id"),
+            bandwidth: self.num(a, "bandwidth"),
+            width: self.num(a, "width").or(i.width),
+            height: self.num(a, "height").or(i.height),
+            frame_rate: self.ratio(a, "frameRate", '/', true).or(i.frame_rate),
+            sar: self.ratio(a, "sar", ':', false).or(i.sar),
+            scan_type: a.string("scanType"),
+            codecs: a.string("codecs").or(codecs),
+            mime_type: a.string("mimeType").or(mime),
+            audio_sampling_rate: a
+                .get("audioSamplingRate")
+                .and_then(|v| v.split_whitespace().next().and_then(|n| n.parse().ok())),
+            audio_channels: None,
+            content_protection: Vec::new(),
+            inband_event_streams: Vec::new(),
+            base_urls: Vec::new(),
+            segment_info: SegmentInfoDecl::default(),
+        }))
+    }
+
+    fn content_protection(&mut self, a: &Attrs) -> Kind {
+        let scheme = a.string("schemeIdUri").unwrap_or_default();
+        let system_id = scheme
+            .get(..9)
+            .filter(|p| p.eq_ignore_ascii_case("urn:uuid:"))
+            .and_then(|_| uuid(&scheme[9..]));
+        let default_kid = a.get("default_KID").map(str::to_owned).and_then(|v| {
+            let k = uuid(&v);
+            if k.is_none() {
+                self.malformed(a, "default_KID", &v, "syntax");
+            }
+            k
+        });
+        Kind::Cp(ContentProtection {
+            pos: Pos::default(),
+            scheme,
+            value: a.string("value"),
+            default_kid,
+            system_id,
+            pssh_system_ids: Vec::new(),
+        })
+    }
+
+    fn dash_kind(
+        &mut self,
+        local: &str,
+        parent: Tag,
+        a: &Attrs,
+        inherit: Option<(Inherit, Option<String>, Option<String>)>,
+    ) -> Kind {
+        use Tag as T;
+        let seg_parent = matches!(parent, T::Period | T::As | T::Rep);
+        match (local, parent) {
+            ("Period", T::Mpd) => Kind::Period(Box::new(Period {
+                pos: Pos::default(),
+                id: a.string("id"),
+                start: self.dur(a, "start"),
+                duration: self.dur(a, "duration"),
+                resolved_start: Nanos(0),
+                resolved_duration: None,
+                base_urls: Vec::new(),
+                segment_info: SegmentInfoDecl::default(),
+                adaptation_sets: Vec::new(),
+                event_streams: Vec::new(),
+                asset_identifier: None,
+                supplemental: Vec::new(),
+            })),
+            ("AdaptationSet", T::Period) => self.adaptation_set(a),
+            ("Representation", T::As) => self.representation(a, inherit),
+            ("SegmentTemplate", _) if seg_parent => Kind::Template(Box::new(SegmentTemplateDecl {
+                pos: Pos::default(),
+                common: self.common(a),
+                media: a.string("media"),
+                initialization: a.string("initialization"),
+                index: a.string("index"),
+                bitstream_switching: a.string("bitstreamSwitching"),
+            })),
+            ("SegmentList", _) if seg_parent => Kind::List(Box::new(SegmentListDecl {
+                pos: Pos::default(),
+                common: self.common(a),
+                urls: Vec::new(),
+                initialization: None,
+            })),
+            ("SegmentBase", _) if seg_parent => Kind::Base(Box::new(SegmentBaseDecl {
+                pos: Pos::default(),
+                timescale: self.num(a, "timescale"),
+                presentation_time_offset: self.num(a, "presentationTimeOffset"),
+                index_range: self.range(a, "indexRange"),
+                index_range_exact: self.flag(a, "indexRangeExact", false).unwrap_or(false),
+                initialization: None,
+            })),
+            ("SegmentTimeline", T::Template | T::List) => Kind::Timeline(Timeline {
+                pos: Pos::default(),
+                entries: Vec::new(),
+            }),
+            ("Initialization", T::Template | T::List | T::Base) => Kind::Init(UrlRange {
+                url: a.string("sourceURL"),
+                range: self.range(a, "range"),
+            }),
+            ("BaseURL", T::Mpd | T::Period | T::As | T::Rep) => Kind::BaseUrl,
+            ("Role", T::As) => Kind::Desc(DescKind::Role, Self::descriptor(a)),
+            ("Accessibility", T::As) => Kind::Desc(DescKind::Accessibility, Self::descriptor(a)),
+            ("SupplementalProperty", T::As | T::Period) => {
+                Kind::Desc(DescKind::Supplemental, Self::descriptor(a))
+            }
+            ("AssetIdentifier", T::Period) => Kind::Desc(DescKind::AssetId, Self::descriptor(a)),
+            ("AudioChannelConfiguration", T::Rep) => {
+                Kind::Desc(DescKind::AudioChannels, Self::descriptor(a))
+            }
+            ("InbandEventStream", T::As | T::Rep) => {
+                Kind::Desc(DescKind::Inband, Self::descriptor(a))
+            }
+            ("ContentProtection", T::As | T::Rep) => self.content_protection(a),
+            ("EventStream", T::Period | T::As) => Kind::EventStream(EventStream {
+                pos: Pos::default(),
+                scheme: a.string("schemeIdUri"),
+                value: a.string("value"),
+                timescale: self.num(a, "timescale"),
+                presentation_time_offset: self.num(a, "presentationTimeOffset").unwrap_or(0),
+                events: Vec::new(),
+            }),
+            ("Event", T::EventStream) => {
+                let md = a.get("messageData").map(|m| m.as_bytes().to_vec());
+                let has_md = md.is_some();
+                Kind::Event(
+                    Event {
+                        pos: Pos::default(),
+                        presentation_time: self.num(a, "presentationTime").unwrap_or(0),
+                        duration: self.num(a, "duration"),
+                        id: a.string("id"),
+                        data: md.unwrap_or_default(),
+                    },
+                    has_md,
+                )
+            }
+            _ => Kind::Unknown,
+        }
+    }
+
+    fn close(&mut self, content_end: u64, end: u64) {
+        let Some(frame) = self.stack.pop() else {
+            return;
+        };
+        let end_line = self.lines.line(end.saturating_sub(1));
+        let pos = Pos {
+            line: frame.line,
+            end_line,
+            path: ElementPath(frame.path),
+        };
+        let content_end = usize::try_from(content_end).unwrap_or(usize::MAX);
+        let content = self
+            .text
+            .get(frame.content_start..content_end.max(frame.content_start))
+            .unwrap_or("");
+        match frame.kind {
+            Kind::Mpd(mut m) => {
+                m.pos = pos;
+                resolve_periods(&mut m);
+                self.root = Some(m);
+            }
+            Kind::Unknown => self.elements.push(pos),
+            Kind::Skip | Kind::Leaf => {}
+            kind => {
+                let Some(parent) = self.stack.last_mut().map(|f| &mut f.kind) else {
+                    return;
+                };
+                attach(parent, kind, pos, content);
+            }
+        }
+    }
+}
+
+/// Range un élément fermé dans son parent.
+#[allow(clippy::too_many_lines)]
+fn attach(parent: &mut Kind, kind: Kind, pos: Pos, content: &str) {
+    match (kind, parent) {
+        (Kind::Period(mut p), Kind::Mpd(m)) => {
+            p.pos = pos;
+            m.periods.push(*p);
+        }
+        (Kind::As(mut a, _), Kind::Period(p)) => {
+            a.pos = pos;
+            if a.kind == ContentKind::Other {
+                a.kind = a
+                    .representations
+                    .iter()
+                    .map(|r| content_kind(None, r.mime_type.as_deref()))
+                    .find(|k| *k != ContentKind::Other)
+                    .unwrap_or(ContentKind::Other);
+            }
+            p.adaptation_sets.push(*a);
+        }
+        (Kind::Rep(mut r), Kind::As(a, _)) => {
+            r.pos = pos;
+            a.representations.push(*r);
+        }
+        (Kind::Template(mut t), parent) => {
+            t.pos = pos;
+            if let Some(si) = seg_info(parent) {
+                si.template = Some(*t);
+            }
+        }
+        (Kind::List(mut l), parent) => {
+            l.pos = pos;
+            if let Some(si) = seg_info(parent) {
+                si.list = Some(*l);
+            }
+        }
+        (Kind::Base(mut b), parent) => {
+            b.pos = pos;
+            if let Some(si) = seg_info(parent) {
+                si.base = Some(*b);
+            }
+        }
+        (Kind::Timeline(mut t), Kind::Template(x)) => {
+            t.pos = pos;
+            x.common.timeline = Some(Arc::new(t));
+        }
+        (Kind::Timeline(mut t), Kind::List(x)) => {
+            t.pos = pos;
+            x.common.timeline = Some(Arc::new(t));
+        }
+        (Kind::Init(u), Kind::Base(x)) => x.initialization = Some(u),
+        (Kind::Init(u), Kind::List(x)) => x.initialization = Some(u),
+        (Kind::Init(u), Kind::Template(x)) => {
+            if x.initialization.is_none() {
+                x.initialization = u.url;
+            }
+        }
+        (Kind::BaseUrl, parent) => {
+            let raw = content.trim();
+            let url = quick_xml::escape::unescape(raw)
+                .map_or_else(|_| raw.to_owned(), std::borrow::Cow::into_owned);
+            let b = BaseUrl { pos, url };
+            match parent {
+                Kind::Mpd(x) => x.base_urls.push(b),
+                Kind::Period(x) => x.base_urls.push(b),
+                Kind::As(x, _) => x.base_urls.push(b),
+                Kind::Rep(x) => x.base_urls.push(b),
+                _ => {}
+            }
+        }
+        (Kind::Desc(k, mut d), parent) => {
+            d.pos = pos;
+            match (k, parent) {
+                (DescKind::Role, Kind::As(x, _)) => x.roles.push(d),
+                (DescKind::Accessibility, Kind::As(x, _)) => x.accessibility.push(d),
+                (DescKind::Supplemental, Kind::As(x, _)) => x.supplemental.push(d),
+                (DescKind::Supplemental, Kind::Period(x)) => x.supplemental.push(d),
+                (DescKind::AssetId, Kind::Period(x)) => x.asset_identifier = Some(d),
+                (DescKind::AudioChannels, Kind::Rep(x)) => x.audio_channels = Some(d),
+                (DescKind::Inband, Kind::As(x, _)) => x.inband_event_streams.push(d),
+                (DescKind::Inband, Kind::Rep(x)) => x.inband_event_streams.push(d),
+                _ => {}
+            }
+        }
+        (Kind::Cp(mut c), parent) => {
+            c.pos = pos;
+            match parent {
+                Kind::As(x, _) => x.content_protection.push(c),
+                Kind::Rep(x) => x.content_protection.push(c),
+                _ => {}
+            }
+        }
+        (Kind::Pssh, Kind::Cp(c)) => {
+            if let Some(id) = pssh_system_id(content) {
+                c.pssh_system_ids.push(id);
+            }
+        }
+        (Kind::EventStream(mut es), parent) => {
+            es.pos = pos;
+            match parent {
+                Kind::Period(x) => x.event_streams.push(es),
+                Kind::As(x, _) => x.event_streams.push(es),
+                _ => {}
+            }
+        }
+        (Kind::Event(mut ev, has_md), Kind::EventStream(es)) => {
+            ev.pos = pos;
+            if !has_md {
+                ev.data = content.as_bytes().to_vec();
+            }
+            es.events.push(ev);
+        }
+        _ => {}
+    }
+}
+
+fn parent_tag(k: &Kind) -> Tag {
+    match k {
+        Kind::Mpd(_) => Tag::Mpd,
+        Kind::Period(_) => Tag::Period,
+        Kind::As(..) => Tag::As,
+        Kind::Rep(_) => Tag::Rep,
+        Kind::Template(_) => Tag::Template,
+        Kind::List(_) => Tag::List,
+        Kind::Base(_) => Tag::Base,
+        Kind::EventStream(_) => Tag::EventStream,
+        Kind::Cp(_) => Tag::Cp,
+        _ => Tag::Other,
+    }
+}
+
+fn seg_info(k: &mut Kind) -> Option<&mut SegmentInfoDecl> {
+    match k {
+        Kind::Period(p) => Some(&mut p.segment_info),
+        Kind::As(a, _) => Some(&mut a.segment_info),
+        Kind::Rep(r) => Some(&mut r.segment_info),
+        _ => None,
+    }
+}
+
+fn ns_kind(ns: &ResolveResult<'_>) -> Ns {
+    match ns {
+        ResolveResult::Unbound => Ns::Dash,
+        ResolveResult::Bound(n) => {
+            let n: &str = n.as_ref();
+            if n == DASH_NS {
+                Ns::Dash
+            } else if SILENT_NS.contains(&n) {
+                Ns::Silent
+            } else {
+                Ns::Unknown
+            }
+        }
+        ResolveResult::Unknown(_) => Ns::Unknown,
+    }
+}
+
+fn content_kind(content_type: Option<&str>, mime: Option<&str>) -> ContentKind {
+    let t = content_type
+        .or_else(|| mime.and_then(|m| m.split('/').next()))
+        .unwrap_or("");
+    match t {
+        "video" => ContentKind::Video,
+        "audio" => ContentKind::Audio,
+        "text" => ContentKind::Text,
+        "image" => ContentKind::Image,
+        _ if mime.is_some_and(|m| m.starts_with("application/ttml")) => ContentKind::Text,
+        _ => ContentKind::Other,
+    }
+}
+
+/// Débuts et durées effectifs des Period (ISO/IEC 23009-1 §5.3.2.1).
+fn resolve_periods(m: &mut Mpd) {
+    let mut prev: Option<(Nanos, Option<Nanos>)> = None;
+    for p in &mut m.periods {
+        let start = p.start.unwrap_or(match prev {
+            None => Nanos(0),
+            Some((s, Some(d))) => Nanos(s.0.saturating_add(d.0)),
+            Some((s, None)) => s,
+        });
+        p.resolved_start = start;
+        prev = Some((start, p.duration));
+    }
+    let n = m.periods.len();
+    for i in 0..n {
+        let start = m.periods[i].resolved_start.0;
+        let next = m.periods.get(i + 1).map(|p| p.resolved_start.0);
+        m.periods[i].resolved_duration = m.periods[i].duration.or_else(|| match next {
+            Some(next) => next.checked_sub(start).map(Nanos),
+            None => m
+                .media_presentation_duration
+                .and_then(|d| d.0.checked_sub(start))
+                .map(Nanos),
+        });
+    }
+}
+
+/// UUID (`9a04f079-9840-4286-ab92-e65be0885f95`, tirets facultatifs).
+fn uuid(s: &str) -> Option<[u8; 16]> {
+    let hex: Vec<u8> = s.trim().bytes().filter(|b| *b != b'-').collect();
+    if hex.len() != 32 {
+        return None;
+    }
+    let mut out = [0u8; 16];
+    for (i, o) in out.iter_mut().enumerate() {
+        let h = std::str::from_utf8(&hex[2 * i..2 * i + 2]).ok()?;
+        *o = u8::from_str_radix(h, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// `SystemID` d'une boîte `pssh` en base64 (octets 12 à 27).
+fn pssh_system_id(b64: &str) -> Option<[u8; 16]> {
+    let bytes = base64(b64)?;
+    if bytes.get(4..8)? != b"pssh" {
+        return None;
+    }
+    bytes.get(12..28)?.try_into().ok()
+}
+
+fn base64(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let mut acc = 0u32;
+    let mut bits = 0u32;
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => break,
+            c if c.is_ascii_whitespace() => continue,
+            _ => return None,
+        };
+        acc = ((acc << 6) | u32::from(v)) & 0x00FF_FFFF;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(u8::try_from((acc >> bits) & 0xFF).ok()?);
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pssh_and_uuid() {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        // Boîte pssh v0 de Widevine (edef8ba9-79d6-4ace-a3c8-27dcd51d21ed), sans données.
+        let mut b = vec![0, 0, 0, 32];
+        b.extend_from_slice(b"pssh");
+        b.extend_from_slice(&[0; 4]);
+        let id = uuid("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed").unwrap();
+        b.extend_from_slice(&id);
+        b.extend_from_slice(&[0; 4]);
+        let mut s = String::new();
+        for c in b.chunks(3) {
+            let n = c.iter().fold(0u32, |a, &x| (a << 8) | u32::from(x)) << (8 * (3 - c.len()));
+            for k in 0..=c.len() {
+                s.push(char::from(T[((n >> (18 - 6 * k)) & 63) as usize]));
+            }
+        }
+        while !s.len().is_multiple_of(4) {
+            s.push('=');
+        }
+        assert_eq!(pssh_system_id(&s), Some(id));
+        assert_eq!(uuid("nope"), None);
+    }
+}

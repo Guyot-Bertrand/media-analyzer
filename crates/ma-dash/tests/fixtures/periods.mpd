@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT30S" minBufferTime="PT2S">
+  <Period id="a" start="PT0S" duration="PT10S"/>
+  <Period id="b" duration="PT12.5S"/>
+  <Period id="c"/>
+</MPD>

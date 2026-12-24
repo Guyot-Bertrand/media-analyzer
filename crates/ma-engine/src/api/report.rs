@@ -37,6 +37,10 @@ pub enum FamilyName {
     /// Ajout v1 (M8b, MP4.CHECK.01) : fichiers MP4, MOV, fMP4 (sous-familles « Structure »,
     /// « Samples », « Fragments », « Cmaf » ; position : `ReportRow::box_pos`).
     Mp4,
+    /// Ajout v1 (M8d, DASH.CHECK.01) : manifestes MPEG-DASH (sous-familles « Mpd », « Period »,
+    /// « Addressing », « `SegmentTimeline` », « Profile », « Reachability », « Alignment »,
+    /// « Declared », « Events », « Protection », « Live »).
+    Dash,
 }
 
 /// Position d'un message MP4 dans l'arbre des boîtes (MP4.CHECK.01) : chemin de la boîte en

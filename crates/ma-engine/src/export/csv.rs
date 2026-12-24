@@ -45,6 +45,7 @@ pub(crate) fn family_name(f: FamilyName) -> &'static str {
         FamilyName::Syntax => "syntax",
         FamilyName::Hls => "hls",
         FamilyName::Mp4 => "mp4",
+        FamilyName::Dash => "dash",
     }
 }
 
@@ -339,6 +340,7 @@ mod tests {
             FamilyName::Syntax,
             FamilyName::Hls,
             FamilyName::Mp4,
+            FamilyName::Dash,
         ] {
             match f {
                 FamilyName::File
@@ -348,7 +350,8 @@ mod tests {
                 | FamilyName::Tr101290
                 | FamilyName::Syntax
                 | FamilyName::Hls
-                | FamilyName::Mp4 => {}
+                | FamilyName::Mp4
+                | FamilyName::Dash => {}
             }
             assert_eq!(family_name(f), serde_name(serde_json::to_value(f).unwrap()));
         }
