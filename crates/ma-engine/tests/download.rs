@@ -454,13 +454,21 @@ fn downloaded_playlist_is_refused_never_opened() {
     let server = TestServer::start(dir.path().to_path_buf());
     let ws = workspace();
     let t = engine(&ws, None);
-    for path in ["/p.m3u8", "/m.xml", "/x.ts"] {
+    for (path, kind) in [("/p.m3u8", "hls"), ("/m.xml", "dash"), ("/x.ts", "hls")] {
         let id = t
             .download_start(request(server.url(path).as_str(), DownloadDest::Workspace))
             .unwrap();
         let (_, info) = wait_download(&t.rx, id);
         assert_eq!(info.state, DownloadState::Failed, "{path} : {info:?}");
         assert_eq!(error_id(&info), "download-is-playlist", "{path}");
+        // Le genre, tiré du contenu lu : l'interface propose l'ouverture directe, et la copie
+        // locale pour HLS seulement.
+        let msg = info.error.as_ref().unwrap().message();
+        assert_eq!(
+            msg.params,
+            vec![("kind".to_owned(), ParamValue::Text(kind.to_owned()))],
+            "{path}"
+        );
         assert!(info.path.is_none());
         assert_eq!(names(&ws.dir().join("downloads")), Vec::<String>::new());
     }

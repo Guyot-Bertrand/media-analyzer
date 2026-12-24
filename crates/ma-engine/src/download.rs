@@ -630,8 +630,14 @@ fn transfer(job: &Job) -> Outcome {
     let ext = sniff_ext(&part);
     if is_playlist(ext) {
         let _ = std::fs::remove_file(&part);
+        // Genre tiré du contenu (jamais de l'URL) : l'interface propose l'ouverture directe, et
+        // la copie locale pour HLS seulement.
+        let kind = if ext == Some("mpd") { "dash" } else { "hls" };
         return Outcome::Failed(ApiError::Download {
-            message: MsgRef::plain(messages::DOWNLOAD_IS_PLAYLIST),
+            message: MsgRef::with(
+                messages::DOWNLOAD_IS_PLAYLIST,
+                vec![("kind", ParamValue::Text(kind.to_owned()))],
+            ),
         });
     }
     if cancel.load(Ordering::SeqCst) {

@@ -501,7 +501,10 @@ download-no-space = Not enough space for the download: { $needed } bytes needed,
 download-no-dir = Downloads folder not found: "{ $dir }" does not exist (XDG_DOWNLOAD_DIR, ~/Téléchargements or ~/Downloads).
 download-length-mismatch = Download interrupted: { $received } bytes received out of { $expected } announced; the partial file is deleted.
 download-stalled = Download interrupted: no data received for { $ms } ms (network settings read timeout); the partial file is deleted.
-download-is-playlist = This resource is a playlist (HLS or DASH): it is not opened as a file, since its addresses could point to local files. To analyze it offline, use the HLS local copy ("Download then open" on the playlist address); the downloaded file is deleted.
+download-is-playlist = This address is { $kind ->
+        [dash] a DASH manifest: it opens directly from the server
+       *[hls] an HLS playlist: it opens directly from the server, or through the HLS local copy (playlist and segments)
+    }, not as a single downloaded file. The downloaded file is deleted.
 download-manifest-budget = Copy not possible: the chosen playlists exceed the manifest reading budget (at most { $playlists } playlists, { $text } bytes of text and { $segments } segments). Choose fewer variants.
 download-done = Download finished: { $path } ({ $bytes } bytes).
 

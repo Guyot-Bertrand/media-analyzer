@@ -1086,10 +1086,11 @@ pub(crate) const DOWNLOAD_STALLED: MsgDef = MsgDef {
     params: &["ms"],
 };
 /// Ressource seule dont le contenu est un manifeste (HLS, DASH) : refusée, jamais ouverte comme
-/// manifeste local (ses URI désigneraient des fichiers locaux) ; la copie HLS s'en charge.
+/// manifeste local (ses URI désigneraient des fichiers locaux) ; l'URL s'ouvre directement, ou
+/// par la copie HLS. `kind` : `hls` ou `dash`, tiré du contenu lu.
 pub(crate) const DOWNLOAD_IS_PLAYLIST: MsgDef = MsgDef {
     id: "download-is-playlist",
-    params: &[],
+    params: &["kind"],
 };
 /// Copie HLS (`NET.DL.02`) dont les playlists choisies dépassent le budget de lecture d'un
 /// manifeste (`ApiError::Download`) : `playlists` playlists, `text` octets de texte, `segments`
