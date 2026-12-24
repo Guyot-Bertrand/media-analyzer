@@ -676,7 +676,7 @@ impl EntryDecl {
         }
     }
 
-    /// Dimensions de l'entrée, taille d'affichage du `tkhd` (SAR de `pasp`, sinon du VUI, sinon
+    /// Dimensions de l'entrée, taille d'affichage du `tkhd` (SAR du VUI, sinon de `pasp`, sinon
     /// 1:1 ; écart de plus d'un pixel), `pasp` contre la SAR du flux (produits croisés).
     fn image_checks(&self, sps: &StreamDecl, out: &mut Vec<Val>) {
         let (sw, sh) = (u64::from(sps.seq.width), u64::from(sps.seq.height));
@@ -711,8 +711,11 @@ impl EntryDecl {
         if let Some((w, h, at)) = &self.tkhd
             && (*w, *h) != (0, 0)
         {
-            let (num, den) = pasp
-                .or(sar.map(|s| (s.num, s.den)))
+            // SAR du flux d'abord (MP4.DECL.03 : le `tkhd` contre le SPS et ses VUI) ; `pasp`
+            // seulement si le flux n'en déclare pas, sinon 1:1.
+            let (num, den) = sar
+                .map(|s| (s.num, s.den))
+                .or(pasp)
                 .map_or((1u64, 1u64), |(n, d)| (u64::from(n), u64::from(d)));
             let dw = (sw * num + den / 2) / den;
             let (w, h) = (u64::from(*w), u64::from(*h));
@@ -803,10 +806,6 @@ pub(crate) struct DeclaredChecker {
     opts: DeclaredOptions,
     /// Un `moov` a été lu (sans lui, tout appel est ignoré).
     movie: bool,
-    /// Période de l'init en vigueur : celle du 1er fragment qui le suit pour un nouvel init
-    /// (après la discontinuité qu'il ouvre), `None` tant que ce fragment n'est pas lu.
-    #[allow(dead_code)] // Lu par les contrôles de la Tâche 5 (comparaison réamorcée par init).
-    init_period: Option<u32>,
     /// Vidéos de l'init en vigueur : boîte qui déclare les drapeaux de leurs tables (`stss`, ou
     /// `stbl` sans `stss`).
     stss: HashMap<u32, FlagBox>,
@@ -911,7 +910,6 @@ impl DeclaredChecker {
         DeclaredChecker {
             opts,
             movie: false,
-            init_period: None,
             stss: HashMap::new(),
             trex: HashMap::new(),
             trafs: HashMap::new(),
@@ -937,8 +935,8 @@ impl DeclaredChecker {
         self.opts.enabled && self.movie
     }
 
-    /// Chaque `moov` lu, le 1er compris (période `Some(0)`), puis chaque nouvel init (`None` :
-    /// période du 1er fragment qui le suit, voir [`Self::fragment_period`] ; segment `segment`) :
+    /// Chaque `moov` lu, le 1er compris (période `Some(0)`), puis chaque nouvel init (`None`,
+    /// segment `segment`) :
     /// boîte qui déclare les drapeaux des tables de chaque vidéo (`stss`, ou `stbl` sans `stss`),
     /// chemins des `trex`. Les points d'accès sont rangés sous la période de chaque échantillon
     /// (`BmffSample::period`).
@@ -957,7 +955,6 @@ impl DeclaredChecker {
         if !self.opts.enabled {
             return;
         }
-        self.init_period = period;
         self.movie = true;
         if let Some(f) = &mut self.film {
             // Nouvel init : la durée du 1er film ne décrit plus le fichier.
@@ -1003,12 +1000,6 @@ impl DeclaredChecker {
                 self.trex.insert(x.offset, tree.path_of(n));
             }
         }
-    }
-
-    /// Période du fragment lu (après la discontinuité qu'il franchit) : celle d'un nouvel init
-    /// qui le précède.
-    pub(crate) fn fragment_period(&mut self, period: u32) {
-        self.init_period.get_or_insert(period);
     }
 
     /// Déclarations des entrées de la vidéo `t` (voir [`Self::set_movie`]).
@@ -1102,20 +1093,21 @@ impl DeclaredChecker {
         if self.vals.len() < MAX_VALS {
             return true;
         }
-        self.findings_limit(track, at, segment);
+        self.findings_limit(track, at, segment, MAX_VALS);
         false
     }
 
     /// `mp4-decl-limit` (`kind` « findings ») de la piste `track`, une fois par piste, sur la
-    /// boîte `at` du constat refusé.
-    fn findings_limit(&mut self, track: u32, at: &At, segment: Option<u32>) {
+    /// boîte `at` du constat refusé ; `limit` est la borne atteinte ([`MAX_VALS`] constats gardés
+    /// ou [`MAX_STAGED`] constats en attente).
+    fn findings_limit(&mut self, track: u32, at: &At, segment: Option<u32>, limit: usize) {
         if self.vals_limited.insert(track) {
             self.limits.push(limit_finding(
                 track,
                 at.offset,
                 at.path.clone(),
                 segment,
-                MAX_VALS,
+                limit,
                 "findings",
             ));
         }
@@ -1409,7 +1401,7 @@ impl DeclaredChecker {
                     None => return,
                 },
             };
-            self.findings_limit(track, &at, segment);
+            self.findings_limit(track, &at, segment, MAX_STAGED);
             return;
         }
         self.staged_len += 1;
@@ -2678,6 +2670,12 @@ mod tests {
             assert!(
                 l.params
                     .contains(&("kind", Param::Text("findings".to_owned()))),
+                "{l:#?}"
+            );
+            // La borne atteinte est celle de la file d'attente, pas celle des constats gardés.
+            assert!(
+                l.params
+                    .contains(&("limit", Param::UInt(MAX_STAGED as u64))),
                 "{l:#?}"
             );
         }

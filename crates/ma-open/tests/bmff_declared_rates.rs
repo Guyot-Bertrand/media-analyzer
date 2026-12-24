@@ -9,7 +9,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use ma_bmff::rates::{SlidingMax, avg_bitrate};
@@ -26,7 +26,7 @@ use ma_testkit::corpus_file;
 
 #[path = "common/gated.rs"]
 mod gated;
-use gated::{Gated, open_gated};
+use gated::{Gated, advance_until, open_gated};
 
 /// Délai de garde des attentes.
 const WAIT: Duration = Duration::from_secs(120);
@@ -421,32 +421,16 @@ fn cancelled_fmp4_no_bitrate_findings() {
         .map(|b| (b.0 + b.2) as u64)
         .collect();
     assert!(ends.len() >= 3, "{} fragments", ends.len());
-    let src = Arc::new(Gated {
-        gate: AtomicU64::new(ends[1]),
-        data: bytes,
-    });
+    let src = Arc::new(Gated::new(bytes, ends[1]));
     let m = open_gated(&src, &BmffReader::default());
-    let mut k = 1;
-    while m.index().published(1) == 0 {
-        let t0 = Instant::now();
-        while (m.fragments().len() as usize) <= k && m.index().published(1) == 0 {
-            assert!(t0.elapsed() < WAIT, "fragment {k} jamais lu");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        if m.index().published(1) > 0 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(150));
-        if m.index().published(1) > 0 {
-            break;
-        }
-        k += 1;
-        assert!(
-            k + 1 < ends.len(),
-            "aucune image publiée avant le dernier fragment"
-        );
-        src.gate.store(ends[k], Ordering::SeqCst);
-    }
+    advance_until(
+        &src,
+        &ends,
+        1,
+        ends.len() - 2,
+        |k| m.fragments().len() as usize > k,
+        || m.index().published(1) > 0,
+    );
     m.cancel_index();
     src.release();
     assert!(m.index().wait_pass_end(Duration::from_secs(10)));

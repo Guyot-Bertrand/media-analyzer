@@ -8,7 +8,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use ma_core::{Codec, Param, Severity};
@@ -31,7 +31,7 @@ use ma_testkit::http::TestServer;
 
 #[path = "common/gated.rs"]
 mod gated;
-use gated::{Gated, open_gated};
+use gated::{Gated, advance_until, open_gated};
 
 /// Délai de garde des attentes.
 const WAIT: Duration = Duration::from_secs(120);
@@ -335,8 +335,9 @@ fn tkhd_display_size_mismatch() {
     assert_eq!(text(x, "box"), "moov/trak/tkhd");
 }
 
-/// `pasp` 4:3 contre un VUI 1:1. La taille d'affichage se calcule avec la SAR de `pasp` : le
-/// `tkhd` est mis à 640 × 4/3 pour que seul `pasp` soit en cause.
+/// `pasp` 4:3 contre un VUI 1:1. La taille d'affichage se calcule avec la SAR du flux (MP4.DECL.03 :
+/// le `tkhd` est comparé au SPS et à ses VUI) : le `tkhd` à 640, juste d'après le flux, n'est pas
+/// mis en cause ; seul `pasp` l'est.
 #[ma_trace::covers("MP4.DECL.03")]
 #[test]
 fn pasp_vs_vui_sar() {
@@ -344,12 +345,32 @@ fn pasp_vs_vui_sar() {
     let d = declared_of(&edited_decl(&[
         set(&pasp, "h_spacing", 4),
         set(&pasp, "v_spacing", 3),
-        set("moov/trak/tkhd", "width", 853),
     ]));
     let x = only(&d, PASP, "hSpacing:vSpacing");
     assert_eq!(text(x, "declared"), "4:3");
     assert_eq!(text(x, "measured"), "1:1");
     assert_eq!(text(x, "box"), format!("{STBL}/stsd/avc1/pasp"));
+}
+
+/// `pasp` 4:3 contre un VUI 1:1 et un `tkhd` à 853 (640 × 4/3, la largeur que dirait `pasp`) :
+/// `pasp` et `tkhd` sont tous deux en cause, la largeur mesurée vient du flux (640).
+#[ma_trace::covers("MP4.DECL.03")]
+#[test]
+fn pasp_and_tkhd_both_wrong_against_stream_sar() {
+    let pasp = format!("{AVC1}/pasp");
+    let d = declared_of(&edited_decl(&[
+        set(&pasp, "h_spacing", 4),
+        set(&pasp, "v_spacing", 3),
+        set("moov/trak/tkhd", "width", 853),
+    ]));
+    let ids: Vec<&str> = d.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids.len(), 2, "{d:#?}");
+    assert!(ids.contains(&PASP), "{d:#?}");
+    let x = d.iter().find(|m| m.id == DIMS).expect("mp4-decl-dims");
+    assert_eq!(text(x, "field"), "display_width");
+    assert_eq!(uint(x, "declared"), 853);
+    assert_eq!(uint(x, "measured"), 640);
+    assert_eq!(text(x, "box"), "moov/trak/tkhd");
 }
 
 /// `colr` de `mp4_decl` dont le champ `field` vaut `value` : un message `mp4-decl-colr`.
@@ -517,23 +538,16 @@ fn cancelled_index_param_set_counts_only_published() {
         .filter(|b| &b.1 == b"mdat")
         .map(|b| (b.0 + b.2) as u64)
         .collect();
-    let src = Arc::new(Gated {
-        gate: AtomicU64::new(ends[0]),
-        data: bytes,
-    });
+    let src = Arc::new(Gated::new(bytes, ends[0]));
     let m = open_gated(&src, &BmffReader::default());
-    let mut k = 0;
-    while m.index().published(1) < 50 {
-        assert!(k + 1 < ends.len(), "fragment 1 jamais publié");
-        let t0 = Instant::now();
-        while (m.fragments().len() as usize) <= k && m.index().published(1) < 50 {
-            assert!(t0.elapsed() < WAIT, "fragment {k} jamais lu");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        std::thread::sleep(Duration::from_millis(150));
-        k += 1;
-        src.gate.store(ends[k], std::sync::atomic::Ordering::SeqCst);
-    }
+    advance_until(
+        &src,
+        &ends,
+        0,
+        ends.len() - 2,
+        |k| m.fragments().len() as usize > k,
+        || m.index().published(1) >= 50,
+    );
     m.cancel_index();
     src.release();
     assert!(m.index().wait_pass_end(Duration::from_secs(10)));

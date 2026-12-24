@@ -3227,8 +3227,7 @@ id = "mp4-decl-dims"
 track = 1
 field = "display_width"
 
-# `mp4x_pasp` : `pasp` 4:3 (VUI 1:1).
-# Conséquences : taille d'affichage attendue 853 (640 × 4/3), `tkhd` à 640 (`mp4-decl-dims` `display_width`).
+# `mp4x_pasp` : `pasp` 4:3 (VUI 1:1). Le `tkhd` (640) est jugé contre la SAR du flux : juste.
 [[file]]
 name = "mp4x_pasp"
 file = "mp4x_pasp.mp4"
@@ -3261,11 +3260,6 @@ value = 3
 [[file.mp4_expect]]
 id = "mp4-decl-pasp"
 track = 1
-
-[[file.mp4_expect]]
-id = "mp4-decl-dims"
-track = 1
-field = "display_width"
 
 # `mp4x_colr_primaries` : `colr` nclx `primaries` à 9 (flux BT.709, plage limitée).
 [[file]]

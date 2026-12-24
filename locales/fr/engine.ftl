@@ -680,11 +680,11 @@ mp4-decl-pasp = Piste { $track } : rapport d'aspect des pixels déclaré (pasp,
 mp4-decl-colr = Piste { $track } : couleur déclarée (colr) { $field } = { $declared }, le flux a { $measured }.
 mp4-decl-duration = Piste { $track } : durée déclarée par { $field } de { $declared } ms ({ $declared_ticks } ticks), celle des échantillons est de { $measured } ms ({ $measured_ticks } ticks, timescale { $timescale }).
 mp4-decl-elst-not-on-sample = Piste { $track } : l'entrée { $entry } de la liste d'édition vidéo commence au temps média { $declared } ({ $field }, timescale de la piste), qui n'est l'instant de composition d'aucun échantillon ; l'échantillon le plus proche est composé à { $measured }.
-mp4-decl-bitrate = Piste { $track } : débit déclaré { $field } ({ $source }) de { $declared } bit/s, débit mesuré de { $measured } bit/s, écart au-delà de { $tolerance_pct } %.
-mp4-decl-frame-rate = Piste { $track } : le flux déclare { $declared } images par seconde ({ $field } du VUI ou de l'en-tête de séquence), les durées d'échantillons du MP4 (timescale ÷ durée) en donnent { $measured }.
+mp4-decl-bitrate = Piste { $track } : débit déclaré { $field } ({ $source }) de { $declared } bit/s, débit mesuré de { $measured } bit/s, écart au-delà de { $tolerance_pct } %.
+mp4-decl-frame-rate = Piste { $track } : le flux déclare une fréquence de { $declared } images par seconde ({ $field } du VUI ou de l'en-tête de séquence), les durées d'échantillons du MP4 (timescale ÷ durée) en donnent { $measured }.
 mp4-decl-limit = Piste { $track } : limite du contrôle déclaré/mesuré atteinte { $kind ->
-        [findings] ({ $limit } constats gardés) ; ses autres écarts entre déclaré et mesuré ne sont plus rendus.
+        [findings] ({ $limit } constats gardés ou en attente) ; certains de ses écarts entre déclaré et mesuré ne sont plus rendus.
         [edits] ({ $limit } entrées de liste d'édition) ; ses entrées suivantes ne sont plus comparées aux échantillons.
-        [durations] ({ $limit } durées d'échantillon distinctes) ; sa durée d'image n'est plus connue et ses durées déclarées ne sont plus jugées.
+        [durations] ({ $limit } durées d'échantillon distinctes) ; sa durée d'image n'est plus connue, et ni ses durées déclarées ni sa liste d'édition ne sont plus jugées.
        *[flags] ({ $limit } plages de drapeaux en attente) ; les drapeaux synchrones de ses fragments suivants ne sont plus comparés au flux.
     }

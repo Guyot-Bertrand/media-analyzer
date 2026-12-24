@@ -1681,7 +1681,7 @@ impl Pass<'_> {
                 // Discontinuité déclarée : suite des `tfdt` et des `mfhd` réamorcée (décision 8).
                 checker.declare();
             }
-            self.see_fragment(checker, &frag, (at, period));
+            self.see_fragment(checker, &frag, at);
             let mut row = fragment_row(&frag, period, runs, followers, timelines);
             tops.rank(&bytes, &frag, frag_end, &mut row, &limits);
             // `emsg` du fragment : v0 rapporté au début de son segment (variante, ou `styp` d'un
@@ -1737,14 +1737,7 @@ impl Pass<'_> {
     /// Contrôles de suite du fragment `frag` (frontière `at`). 1er fragment d'un segment qui
     /// touche un segment reconstitué (HLS.RECON.06) : une rupture de continuité y est un
     /// avertissement marqué `reconstructed`.
-    /// `period` : période du fragment (après la discontinuité qu'il franchit), celle d'un nouvel
-    /// init qui le précède pour le contrôleur déclaré/mesuré.
-    fn see_fragment(
-        &mut self,
-        checker: &mut FragmentChecker,
-        frag: &Fragment,
-        (at, period): (Boundary, u32),
-    ) {
+    fn see_fragment(&mut self, checker: &mut FragmentChecker, frag: &Fragment, at: Boundary) {
         let soft = at.segment_start
             && self
                 .table
@@ -1759,7 +1752,6 @@ impl Pass<'_> {
                 m
             });
         }
-        self.decl_check.fragment_period(period);
         // Durées et instants de composition de ses échantillons (fMP4 local seulement).
         if self.table.is_some() {
             self.decl_check.variant();
@@ -2013,7 +2005,7 @@ impl Pass<'_> {
         }
         self.index.structure.add_movie(moov_at, &movie);
         reader.set_movie(&movie);
-        // Période : celle du 1er fragment qui suit l'init (`see_fragment`).
+        // Nouvel init : les points d'accès sont rangés sous la période de chaque échantillon.
         self.decl_check.set_movie(&tree, &movie, None, segment);
         for f in &checker.finish() {
             self.warn(finding_message(f, &self.declared));

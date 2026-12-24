@@ -7,7 +7,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use ma_core::Codec;
@@ -226,10 +226,7 @@ fn fmp4_alignment_equals_mp4() {
 fn fragment_rows_ranges() {
     // Corpus : un `moof` par image-clé, `sidx` en tête du 1er fragment, `mfra` en fin.
     let bytes = std::fs::read(corpus_file("fmp4_ref")).unwrap();
-    let src = Arc::new(Gated {
-        data: bytes.clone(),
-        gate: AtomicU64::new(u64::MAX),
-    });
+    let src = Arc::new(Gated::new(bytes.clone(), u64::MAX));
     let m = open_gated(&src, &BmffReader::default());
     wait_end(&m).unwrap();
     let list = m.fragments();
@@ -279,10 +276,7 @@ fn fragment_rows_ranges() {
     // 1re image d'un fragment = images vidéo des fragments précédents : fichier construit,
     // 10 images (et 10 trames) par fragment.
     let bytes = fmp4(100, 10, true);
-    let src = Arc::new(Gated {
-        data: bytes.clone(),
-        gate: AtomicU64::new(u64::MAX),
-    });
+    let src = Arc::new(Gated::new(bytes.clone(), u64::MAX));
     let m = open_gated(&src, &BmffReader::default());
     wait_end(&m).unwrap();
     let list = m.fragments();
@@ -318,10 +312,7 @@ fn fmp4_first_frame_before_end() {
         .map(|b| b.0)
         .collect();
     // Lectures arrêtées au 5e fragment.
-    let src = Arc::new(Gated {
-        data: bytes,
-        gate: AtomicU64::new(moofs[4] as u64),
-    });
+    let src = Arc::new(Gated::new(bytes, moofs[4] as u64));
     let m = open_gated(&src, &BmffReader::default());
     m.wait_first_frame().unwrap();
     let published = m.source(1).unwrap().len();
@@ -353,10 +344,7 @@ fn many_fragments_first_frame_early() {
     assert_eq!(m.source(1).unwrap().len(), 40_000);
     m.close();
     // Liste des fragments : ouverture directe (type concret).
-    let src = Arc::new(Gated {
-        data: std::fs::read(&path).unwrap(),
-        gate: AtomicU64::new(u64::MAX),
-    });
+    let src = Arc::new(Gated::new(std::fs::read(&path).unwrap(), u64::MAX));
     let m = open_gated(&src, &BmffReader::default());
     wait_end(&m).unwrap();
     assert_eq!(m.fragments().len(), 40_000);
@@ -367,10 +355,7 @@ fn many_fragments_first_frame_early() {
 #[test]
 fn fragments_beyond_cap_stop_listing() {
     let bytes = fmp4(300, 10, true);
-    let src = Arc::new(Gated {
-        data: bytes,
-        gate: AtomicU64::new(u64::MAX),
-    });
+    let src = Arc::new(Gated::new(bytes, u64::MAX));
     let reader = BmffReader {
         max_fragments: 12,
         ..BmffReader::default()
@@ -389,10 +374,7 @@ fn fragments_beyond_cap_stop_listing() {
     assert_eq!(cut[0].severity, ma_core::Severity::Warning);
     // Sans la borne : les 30 fragments.
     let m = open_gated(
-        &Arc::new(Gated {
-            data: fmp4(300, 10, true),
-            gate: AtomicU64::new(u64::MAX),
-        }),
+        &Arc::new(Gated::new(fmp4(300, 10, true), u64::MAX)),
         &BmffReader::default(),
     );
     wait_end(&m).unwrap();
@@ -409,10 +391,7 @@ fn fragments_beyond_cap_stop_listing() {
 fn emsg_counted_per_fragment() {
     // `fmp4_emsg` : un `emsg` devant les fragments 2, 3 et 4 (rangs à partir de 0).
     let bytes = std::fs::read(corpus_file("fmp4_emsg")).unwrap();
-    let src = Arc::new(Gated {
-        data: bytes,
-        gate: AtomicU64::new(u64::MAX),
-    });
+    let src = Arc::new(Gated::new(bytes, u64::MAX));
     let m = open_gated(&src, &BmffReader::default());
     wait_end(&m).unwrap();
     let rows = m.fragments().rows(0, u32::MAX);
@@ -436,10 +415,7 @@ fn truncated_fmp4_keeps_frames_before_the_cut() {
         .map(|b| b.0)
         .unwrap();
     bytes.truncate(last_mdat + 8 + 40);
-    let src = Arc::new(Gated {
-        data: bytes,
-        gate: AtomicU64::new(u64::MAX),
-    });
+    let src = Arc::new(Gated::new(bytes, u64::MAX));
     let m = open_gated(&src, &BmffReader::default());
     wait_end(&m).unwrap();
     let n = m.source(1).unwrap().len();
@@ -465,10 +441,7 @@ fn mvex_beyond_the_head_is_still_fragmented() {
         .filter(|b| &b.1 == b"moof")
         .map(|b| b.0)
         .collect();
-    let src = Arc::new(Gated {
-        gate: AtomicU64::new(moofs[4] as u64),
-        data: bytes,
-    });
+    let src = Arc::new(Gated::new(bytes, moofs[4] as u64));
     let m = open_gated_head(&src, &BmffReader::default(), 64);
     m.wait_first_frame().unwrap();
     // Forme corrigée à la lecture du `moov`.

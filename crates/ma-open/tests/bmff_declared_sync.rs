@@ -7,7 +7,6 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
 use ma_core::{Codec, Param, PictureType, Severity};
@@ -25,7 +24,7 @@ use ma_testkit::{annexb_units, corpus_file};
 
 #[path = "common/gated.rs"]
 mod gated;
-use gated::{Gated, open_gated};
+use gated::{Gated, advance_until, open_gated};
 
 /// Délai de garde des attentes.
 const WAIT: Duration = Duration::from_secs(120);
@@ -407,28 +406,21 @@ fn cancelled_index_rap_counts_only_indexed() {
         .filter(|b| &b.1 == b"mdat")
         .map(|b| (b.0 + b.2) as u64)
         .collect();
-    let src = Arc::new(Gated {
-        gate: AtomicU64::new(ends[0]),
-        data: bytes,
-    });
+    let src = Arc::new(Gated::new(bytes, ends[0]));
     let m = open_gated(&src, &BmffReader::default());
-    // Barrière avancée d'un fragment à la fois, sur état : fragment `k` lu (listé), puis une
-    // cadence de publication écoulée avant d'ouvrir le suivant (qui relance une publication).
+    // Barrière avancée d'un fragment à la fois, sur état (`advance_until`) : fragment `k` lu et
+    // passe bloquée à la barrière, puis une cadence écoulée avant d'ouvrir le suivant.
     // La publication suit la lecture d'un fragment environ (lecture anticipée) : le fragment 1
     // est publié quand la barrière atteint le fragment 4. Le fragment 7 au plus : le 2e fragment
     // faux (8) reste derrière la barrière.
-    let mut k = 0;
-    while m.index().published(1) < 50 {
-        assert!(k < 7, "fragment 1 non publié, barrière au fragment {k}");
-        let t0 = Instant::now();
-        while (m.fragments().len() as usize) <= k && m.index().published(1) < 50 {
-            assert!(t0.elapsed() < WAIT, "fragment {k} jamais lu");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        std::thread::sleep(Duration::from_millis(150));
-        k += 1;
-        src.gate.store(ends[k], std::sync::atomic::Ordering::SeqCst);
-    }
+    advance_until(
+        &src,
+        &ends,
+        0,
+        7,
+        |k| m.fragments().len() as usize > k,
+        || m.index().published(1) >= 50,
+    );
     m.cancel_index();
     // La passe, bloquée dans `read_at` à la barrière, voit l'annulation à son prochain contrôle.
     src.release();
