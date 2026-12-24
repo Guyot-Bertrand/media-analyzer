@@ -1,0 +1,501 @@
+//! Contrôles du MPD sans réseau (DASH.CHECK.02, .03, .04, .10, .11, DASH.PROFILE.01,
+//! DASH.PERIOD.02, DASH.EVENT.03, DASH.LIVE.01, DASH.ENC.01).
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use ma_core::{Param, Severity};
+use ma_trace::covers;
+
+use ma_dash::{Finding, IOP_RULES, Url, check, drm_system_of_uuid, messages, parse, sub};
+
+fn loc() -> Url {
+    Url::parse("http://h/c/manifest.mpd").unwrap()
+}
+
+/// MPD propre : un `AdaptationSet` vidéo, deux Representations, modèle à `$Number$`.
+const CLEAN: &str = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" profiles="urn:mpeg:dash:profile:isoff-live:2011" type="static" mediaPresentationDuration="PT10S" minBufferTime="PT2S">
+<Period id="p0" duration="PT10S">
+<AdaptationSet id="0" contentType="video" mimeType="video/mp4" codecs="avc1.64001e">
+<SegmentTemplate timescale="1000" duration="2000" media="s-$RepresentationID$-$Number$.m4s" initialization="i-$RepresentationID$.m4s"/>
+<Representation id="0" bandwidth="1000"/>
+<Representation id="1" bandwidth="2000"/>
+</AdaptationSet>
+</Period>
+</MPD>"#;
+
+fn run(text: &str) -> (Vec<Finding>, Vec<Finding>) {
+    let (mpd, parsed) = parse(text.as_bytes(), &loc()).unwrap();
+    (parsed, check(&mpd, &loc()))
+}
+
+fn checked(text: &str) -> Vec<Finding> {
+    run(text).1
+}
+
+fn param(f: &Finding, name: &str) -> Param {
+    f.params
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or_else(|| panic!("{} sans {name}", f.def.id), |(_, v)| v.clone())
+}
+
+fn txt(f: &Finding, name: &str) -> String {
+    match param(f, name) {
+        Param::Text(t) => t,
+        p => panic!("{name} : {p:?}"),
+    }
+}
+
+fn summary(f: &[Finding]) -> Vec<(&'static str, String)> {
+    f.iter().map(|f| (f.def.id, f.pos.path.0.clone())).collect()
+}
+
+fn corpus_mpd(name: &str) -> String {
+    std::fs::read_to_string(ma_testkit::corpus_dir().join(name).join("manifest.mpd")).unwrap()
+}
+
+#[test]
+fn clean_is_clean() {
+    let (p, c) = run(CLEAN);
+    assert!(p.is_empty(), "{:?}", summary(&p));
+    assert!(c.is_empty(), "{:?}", summary(&c));
+}
+
+/// Chaque MPD construit lève exactement son message, au chemin attendu.
+#[covers("DASH.CHECK.02")]
+#[covers("DASH.PERIOD.02")]
+#[covers("DASH.EVENT.03")]
+#[covers("DASH.CHECK.04")]
+#[covers("DASH.CHECK.10")]
+#[test]
+#[allow(clippy::too_many_lines)]
+fn each_message_exactly() {
+    let p0 = "Period[0]";
+    let as0 = "Period[0]/AdaptationSet[0]";
+    let cases: Vec<(String, &str, String)> = vec![
+        (
+            CLEAN.replace(r#" profiles="urn:mpeg:dash:profile:isoff-live:2011""#, ""),
+            "dash-missing-attribute",
+            "MPD@profiles".into(),
+        ),
+        (
+            CLEAN.replace(r#" minBufferTime="PT2S""#, ""),
+            "dash-missing-attribute",
+            "MPD@minBufferTime".into(),
+        ),
+        (
+            CLEAN
+                .replace(r#" mediaPresentationDuration="PT10S""#, "")
+                .replace(r#" duration="PT10S""#, ""),
+            "dash-missing-attribute",
+            "MPD@mediaPresentationDuration".into(),
+        ),
+        (
+            CLEAN.replace(r#"<Representation id="1" "#, "<Representation "),
+            "dash-missing-attribute",
+            format!("{as0}/Representation[1]@id"),
+        ),
+        (
+            CLEAN.replace(r#" bandwidth="2000""#, ""),
+            "dash-missing-attribute",
+            format!("{as0}/Representation[1]@bandwidth"),
+        ),
+        (
+            CLEAN.replace(r#"id="1" bandwidth"#, r#"id="0" bandwidth"#),
+            "dash-duplicate-id",
+            format!("{as0}/Representation[0]"),
+        ),
+        (
+            CLEAN.replace(r#"id="1" bandwidth"#, r#"id="a b" bandwidth"#),
+            "dash-malformed-attribute",
+            format!("{as0}/Representation[a b]"),
+        ),
+        (
+            CLEAN.replace("-$Number$.m4s", "-$Number$-$Time$.m4s"),
+            "dash-template-invalid",
+            format!("{as0}/SegmentTemplate[0]@media"),
+        ),
+        (
+            CLEAN.replace(r#" duration="2000""#, ""),
+            "dash-template-invalid",
+            format!("{as0}/SegmentTemplate[0]@media"),
+        ),
+        (
+            CLEAN.replace(
+                r#"<SegmentTemplate timescale="1000" duration="2000" media="s-$RepresentationID$-$Number$.m4s" initialization="i-$RepresentationID$.m4s"/>"#,
+                "",
+            )
+            .replace(
+                r#"<Representation id="1" bandwidth="2000"/>"#,
+                r#"<Representation id="1" bandwidth="2000"><BaseURL>v1.mp4</BaseURL></Representation>"#,
+            )
+            .replace("isoff-live:2011", "full:2011"),
+            "dash-no-segment-info",
+            format!("{as0}/Representation[0]"),
+        ),
+        (
+            CLEAN
+                .replace(r#"minBufferTime="PT2S""#, r#"minBufferTime="PT2S" maxSegmentDuration="PT1S""#)
+                .replace(
+                    r#"<Representation id="1" bandwidth="2000"/>"#,
+                    r#"<Representation id="1" bandwidth="2000"><SegmentTemplate timescale="1000" duration="1000" media="t-$Number$.m4s"/></Representation>"#,
+                ),
+            "dash-segment-too-long",
+            format!("{as0}/Representation[0]"),
+        ),
+        (
+            CLEAN.replace(r#"bandwidth="2000""#, r#"bandwidth="1000""#),
+            "dash-bandwidth-duplicate",
+            as0.into(),
+        ),
+        (
+            CLEAN.replace(
+                r#"<Representation id="1" bandwidth="2000"/>"#,
+                r#"<Representation id="1" bandwidth="2000" codecs="hvc1.1.6.L93.B0"/>"#,
+            ),
+            "dash-adaptationset-mixed",
+            format!("{as0}#codec"),
+        ),
+        (
+            CLEAN.replace(
+                "</Period>",
+                r#"</Period><Period id="p1" start="PT9S" duration="PT1S"><AdaptationSet id="0" contentType="video" mimeType="video/mp4" codecs="avc1.64001e"><SegmentTemplate timescale="1000" duration="1000" media="t-$RepresentationID$-$Number$.m4s"/><Representation id="0" bandwidth="1000"/></AdaptationSet></Period>"#,
+            )
+            .replace(r#"duration="PT10S""#, r#"duration="PT10S" start="PT0S""#),
+            "dash-period-overlap",
+            "Period[1]".into(),
+        ),
+        (
+            CLEAN.replace(
+                "</Period>",
+                r#"</Period><Period id="p1" start="PT11S" duration="PT1S"><AdaptationSet id="0" contentType="video" mimeType="video/mp4" codecs="avc1.64001e"><SegmentTemplate timescale="1000" duration="1000" media="t-$RepresentationID$-$Number$.m4s"/><Representation id="0" bandwidth="1000"/></AdaptationSet></Period>"#,
+            )
+            .replace(r#"mediaPresentationDuration="PT10S""#, r#"mediaPresentationDuration="PT12S""#),
+            "dash-period-gap",
+            "Period[1]".into(),
+        ),
+        (
+            CLEAN.replace(r#"mediaPresentationDuration="PT10S""#, r#"mediaPresentationDuration="PT12S""#),
+            "dash-period-sum-mismatch",
+            "MPD".into(),
+        ),
+        (
+            CLEAN.replace(
+                "</Period>",
+                r#"</Period><Period id="p1" duration="PT0S"/>"#,
+            ),
+            "dash-period-empty",
+            "Period[1]".into(),
+        ),
+        (
+            CLEAN.replace(
+                "<AdaptationSet",
+                r#"<EventStream timescale="1"><Event id="1" presentationTime="1"/></EventStream><AdaptationSet"#,
+            ),
+            "dash-missing-attribute",
+            format!("{p0}/EventStream[0]@schemeIdUri"),
+        ),
+        (
+            CLEAN.replace(
+                "<AdaptationSet",
+                r#"<EventStream schemeIdUri="urn:x" timescale="1"><Event id="1" presentationTime="1">a</Event><Event id="1" presentationTime="1">b</Event></EventStream><AdaptationSet"#,
+            ),
+            "dash-event-id-conflict",
+            format!("{p0}/EventStream[0]/Event[1]"),
+        ),
+        (
+            CLEAN.replace(
+                "<AdaptationSet",
+                r#"<EventStream schemeIdUri="urn:x" timescale="1"><Event id="7" presentationTime="11"/></EventStream><AdaptationSet"#,
+            ),
+            "dash-event-after-period",
+            format!("{p0}/EventStream[0]/Event[7]"),
+        ),
+    ];
+    for (text, id, path) in cases {
+        let f = checked(&text);
+        assert_eq!(summary(&f), vec![(id, path.clone())], "{id} {path}\n{text}");
+        let sev = f[0].severity;
+        let expected = match id {
+            "dash-bandwidth-duplicate" => Severity::Info,
+            "dash-segment-too-long"
+            | "dash-adaptationset-mixed"
+            | "dash-period-gap"
+            | "dash-period-sum-mismatch"
+            | "dash-period-empty"
+            | "dash-event-id-conflict"
+            | "dash-event-after-period" => Severity::Warning,
+            _ => Severity::Error,
+        };
+        assert_eq!(sev, expected, "{id}");
+    }
+}
+
+/// Les MPD propres du corpus ne lèvent aucun message des contrôles de structure, Period,
+/// adressage, timeline et cohérence (le profil est hors du critère : `dash_list` déclare
+/// `isoff-live` avec une `SegmentList`, écart réel signalé par `dash-profile-violation`) ; le MPD `FFmpeg` ordinaire ne lève plus `dash-unknown-element`.
+#[covers("DASH.CHECK.02")]
+#[covers("DASH.CHECK.04")]
+#[covers("DASH.CHECK.10")]
+#[covers("DASH.PERIOD.02")]
+#[test]
+fn clean_corpus_no_findings() {
+    for name in [
+        "dash_template_number",
+        "dash_template_time",
+        "dash_timeline_number",
+        "dash_list",
+        "dash_single_file",
+        "dash_multiperiod",
+    ] {
+        let (parsed, f) = run(&corpus_mpd(name));
+        assert!(
+            !parsed.iter().any(|f| f.def.id == "dash-unknown-element"),
+            "{name} : {:?}",
+            summary(&parsed)
+        );
+        let bad: Vec<_> = f
+            .iter()
+            .filter(|f| {
+                [
+                    sub::MPD,
+                    sub::PERIOD,
+                    sub::ADDRESSING,
+                    sub::TIMELINE,
+                    sub::DECLARED,
+                ]
+                .contains(&f.sub_family)
+            })
+            .collect();
+        assert!(bad.is_empty(), "{name} : {:?}", summary(&f));
+    }
+}
+
+fn timeline(entries: &str) -> String {
+    CLEAN.replace(
+        r#"<SegmentTemplate timescale="1000" duration="2000" media="s-$RepresentationID$-$Number$.m4s" initialization="i-$RepresentationID$.m4s"/>"#,
+        &format!(
+            r#"<SegmentTemplate timescale="90000" startNumber="1846" media="s-$RepresentationID$-$Number$.m4s"><SegmentTimeline>{entries}</SegmentTimeline></SegmentTemplate>"#
+        ),
+    )
+}
+
+#[covers("DASH.CHECK.03")]
+#[test]
+fn timeline_gap_cites_segment() {
+    // Segments 1846 et 1847 de 3 s, puis 3 600 ticks de trou avant 1848.
+    let f = checked(&timeline(
+        r#"<S t="0" d="270000" r="1"/><S t="543600" d="270000"/><S d="80400"/>"#,
+    ));
+    assert_eq!(f.len(), 1, "{:?}", summary(&f));
+    assert_eq!(f[0].def.id, "dash-timeline-gap");
+    assert_eq!(f[0].sub_family, sub::TIMELINE);
+    assert_eq!(f[0].severity, Severity::Warning);
+    assert_eq!(param(&f[0], "ticks"), Param::UInt(3600));
+    assert_eq!(param(&f[0], "ms"), Param::UInt(40));
+    assert_eq!(param(&f[0], "segment"), Param::UInt(1848));
+
+    let f = checked(&timeline(r#"<S t="0" d="270000" r="2"/><S d="90000"/>"#));
+    assert!(f.is_empty(), "{:?}", summary(&f));
+
+    let f = checked(&timeline(
+        r#"<S t="0" d="270000"/><S t="200000" d="270000"/><S d="230000"/>"#,
+    ));
+    assert_eq!(summary(&f).len(), 1);
+    assert_eq!(f[0].def.id, "dash-timeline-overlap");
+
+    let f = checked(&timeline(r#"<S t="0" d="270000" r="-2"/>"#));
+    assert_eq!(f.len(), 1, "{:?}", summary(&f));
+    assert_eq!(f[0].def.id, "dash-timeline-repeat-invalid");
+    assert_eq!(f[0].severity, Severity::Error);
+
+    let f = checked(&timeline(r#"<S t="0" d="270000" r="-1"/><S d="1"/>"#));
+    assert_eq!(f[0].def.id, "dash-timeline-repeat-invalid");
+
+    let f = checked(&timeline(r#"<S t="0" d="0"/>"#));
+    assert!(
+        f.iter()
+            .any(|f| f.def.id == "dash-malformed-attribute" && txt(f, "reason") == "zero")
+    );
+
+    // Avant presentationTimeOffset ; au-delà de la fin de la Period (10 s).
+    let f = checked(&timeline(r#"<S t="0" d="900000"/>"#).replace(
+        r#"startNumber="1846""#,
+        r#"startNumber="1846" presentationTimeOffset="90000""#,
+    ));
+    assert!(
+        f.iter()
+            .any(|f| f.def.id == "dash-timeline-outside-period"
+                && txt(f, "where") == "before_offset"),
+        "{:?}",
+        summary(&f)
+    );
+    let f = checked(&timeline(r#"<S t="0" d="270000" r="5"/>"#));
+    assert!(
+        f.iter()
+            .any(|f| f.def.id == "dash-timeline-outside-period" && txt(f, "where") == "after_end"),
+        "{:?}",
+        summary(&f)
+    );
+}
+
+#[covers("DASH.PROFILE.01")]
+#[test]
+fn profile_on_demand_and_live() {
+    let od = corpus_mpd("dash_single_file");
+    assert!(checked(&od).iter().all(|f| f.sub_family != sub::PROFILE));
+    let as_live = od.replace("isoff-on-demand:2011", "isoff-live:2011");
+    let f: Vec<_> = checked(&as_live)
+        .into_iter()
+        .filter(|f| f.def.id == "dash-profile-violation")
+        .collect();
+    assert_ne!(f.len(), 0);
+    assert_eq!(f[0].severity, Severity::Warning);
+    assert_eq!(txt(&f[0], "profile"), "isoff-live");
+    assert_eq!(txt(&f[0], "rule"), "segment_template");
+
+    let f = checked(&CLEAN.replace("isoff-live:2011", "isoff-foo:2011"));
+    assert_eq!(f.len(), 1, "{:?}", summary(&f));
+    assert_eq!(f[0].def.id, "dash-profile-unknown");
+    assert_eq!(f[0].severity, Severity::Info);
+
+    // Ancien espace de noms : accepté, avertissement de la sous-famille Profile (Ruling 9).
+    let (p, c) = run(&CLEAN.replace(
+        "urn:mpeg:dash:schema:mpd:2011",
+        "urn:mpeg:DASH:schema:MPD:2011",
+    ));
+    assert!(c.is_empty(), "{:?}", summary(&c));
+    assert!(ma_dash::is_mpd(
+        br#"<MPD xmlns="urn:mpeg:DASH:schema:MPD:2011">"#
+    ));
+    assert_eq!(
+        summary(&p),
+        vec![("dash-namespace-legacy", "MPD".to_owned())]
+    );
+    assert_eq!(p[0].sub_family, sub::PROFILE);
+    assert_eq!(p[0].severity, Severity::Warning);
+}
+
+#[covers("DASH.CHECK.11")]
+#[test]
+fn xlink_info_no_request() {
+    let text = CLEAN.replace(
+        "</MPD>",
+        r#"<Period xlink:href="http://remote/p.xml" xlink:actuate="onLoad"/></MPD>"#,
+    );
+    let (mpd, _) = parse(text.as_bytes(), &loc()).unwrap();
+    assert_eq!(mpd.periods.len(), 2);
+    assert_eq!(mpd.periods[0].adaptation_sets[0].representations.len(), 2);
+    let f: Vec<_> = check(&mpd, &loc())
+        .into_iter()
+        .filter(|f| f.def.id == "dash-xlink-unresolved")
+        .collect();
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].severity, Severity::Info);
+    assert_eq!(txt(&f[0], "href"), "http://remote/p.xml");
+}
+
+#[covers("DASH.LIVE.01")]
+#[test]
+fn dynamic_detected() {
+    let f = checked(&corpus_mpd("dash_dynamic"));
+    let live: Vec<_> = f.iter().filter(|f| f.def.id == "dash-live-mpd").collect();
+    assert_eq!(live.len(), 1, "{:?}", summary(&f));
+    assert_eq!(live[0].sub_family, sub::LIVE);
+    assert_eq!(param(live[0], "minimum_update_period"), Param::UInt(2000));
+    assert!(txt(live[0], "availability_start").ends_with('Z'));
+    assert!(
+        !checked(&corpus_mpd("dash_template_number"))
+            .iter()
+            .any(|f| f.def.id == "dash-live-mpd")
+    );
+}
+
+#[covers("DASH.ENC.01")]
+#[test]
+fn protection_signalled() {
+    let f: Vec<_> = checked(&corpus_mpd("dash_protected"))
+        .into_iter()
+        .filter(|f| f.def.id == "dash-protected")
+        .collect();
+    assert_ne!(f.len(), 0);
+    let v = &f[0];
+    assert_eq!(v.pos.path.0, "Period[0]/AdaptationSet[0]");
+    assert_eq!(v.sub_family, sub::PROTECTION);
+    assert_eq!(txt(v, "scheme"), "urn:mpeg:dash:mp4protection:2011");
+    assert_eq!(txt(v, "value"), "cenc");
+    assert_eq!(txt(v, "kid"), "01234567-89ab-cdef-0123-456789abcdef");
+    let systems = txt(v, "systems");
+    assert!(
+        systems.contains("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"),
+        "{systems}"
+    );
+    assert!(
+        systems.contains("9a04f079-9840-4286-ab92-e65be0885f95"),
+        "{systems}"
+    );
+
+    let (mpd, _) = parse(corpus_mpd("dash_protected").as_bytes(), &loc()).unwrap();
+    let cps = &mpd.periods[0].adaptation_sets[0].content_protection;
+    assert!(cps.iter().any(|c| c.pssh_system_ids
+        == vec![drm_system_of_uuid("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed").unwrap()]));
+    assert_eq!(
+        drm_system_of_uuid("urn:uuid:9A04F079-9840-4286-AB92-E65BE0885F95"),
+        drm_system_of_uuid("9a04f07998404286ab92e65be0885f95")
+    );
+    assert_eq!(drm_system_of_uuid("zz"), None);
+}
+
+#[covers("DASH.CHECK.10")]
+#[test]
+fn iop_rules_listed() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
+    assert_ne!(IOP_RULES.len(), 0);
+    for id in IOP_RULES {
+        assert!(messages::MESSAGES.iter().any(|m| m.id == *id), "{id}");
+        for lang in ["fr", "en"] {
+            let ftl = std::fs::read_to_string(root.join(lang).join("engine.ftl")).unwrap();
+            let mut lines = ftl
+                .lines()
+                .skip_while(|l| !l.starts_with(&format!("{id} =")));
+            let first = lines.next().unwrap();
+            // Texte rendu par défaut : la ligne elle-même, ou la variante par défaut (`*[`).
+            let text = if first.trim_end().ends_with("->") {
+                lines
+                    .take_while(|l| !l.starts_with('}'))
+                    .find(|l| l.trim_start().starts_with("*["))
+                    .unwrap()
+                    .to_owned()
+            } else {
+                first.to_owned()
+            };
+            assert!(
+                text.trim_end().ends_with("(DASH-IF IOP)"),
+                "{lang} {id} : {text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn findings_capped_and_no_panic() {
+    // 3 000 Representations sans @bandwidth : au plus MAX_FINDINGS_PER_MESSAGE constats.
+    let reps = (0..3000).fold(String::new(), |mut acc, i| {
+        let _ = write!(acc, r#"<Representation id="r{i}"/>"#);
+        acc
+    });
+    let text = CLEAN.replace(r#"<Representation id="0" bandwidth="1000"/>"#, &reps);
+    let f = checked(&text);
+    let n = f
+        .iter()
+        .filter(|f| f.def.id == "dash-missing-attribute")
+        .count();
+    assert_eq!(n, ma_dash::MAX_FINDINGS_PER_MESSAGE);
+    assert!(f.iter().any(|f| f.def.id == "dash-findings-capped"));
+    // Valeurs extrêmes : aucune panique.
+    let _ = checked(&timeline(&format!(
+        r#"<S t="{m}" d="{m}" r="{m}"/><S d="{m}"/>"#,
+        m = u64::MAX
+    )));
+}

@@ -13,7 +13,8 @@ use quick_xml::name::ResolveResult;
 const XML_1_0: quick_xml::XmlVersion = quick_xml::XmlVersion::Implicit1_0;
 
 use crate::messages::{
-    DASH_FINDINGS_CAPPED, DASH_MALFORMED_ATTRIBUTE, DASH_UNKNOWN_ELEMENT, sub_family,
+    DASH_FINDINGS_CAPPED, DASH_MALFORMED_ATTRIBUTE, DASH_NAMESPACE_LEGACY, DASH_UNKNOWN_ELEMENT,
+    sub_family,
 };
 use crate::xml::{DASH_NS, Lines, decode};
 use crate::{
@@ -32,6 +33,48 @@ const SILENT_NS: &[&str] = &[
     "http://www.scte.org/schemas/35/2016",
     "urn:scte:scte35:2013:xml",
     "urn:scte:scte35:2014:xml+bin",
+];
+
+/// Ancien espace de noms des MPD (encodeurs anciens), accepté avec un avertissement (Ruling 9).
+pub(crate) const DASH_NS_LEGACY: &str = "urn:mpeg:DASH:schema:MPD:2011";
+
+/// Éléments DASH connus mais non modélisés (à tout niveau) : ni lus ni signalés, leurs enfants
+/// non plus.
+const KNOWN_UNMODELLED: &[&str] = &[
+    "ProgramInformation",
+    "ServiceDescription",
+    "EssentialProperty",
+    "SupplementalProperty",
+    "UTCTiming",
+    "AudioChannelConfiguration",
+    "Role",
+    "Accessibility",
+    "Label",
+    "GroupLabel",
+    "Viewpoint",
+    "Rating",
+    "FramePacking",
+    "Location",
+    "PatchLocation",
+    "Metrics",
+    "LeapSecondInformation",
+    "ContentComponent",
+    "SubRepresentation",
+    "ProducerReferenceTime",
+    "Resync",
+    "InitializationSet",
+    "InitializationGroup",
+    "InitializationPresentation",
+    "ContentPopularityRate",
+    "Switching",
+    "RandomAccess",
+    "Preselection",
+    "Subset",
+    "FailoverContent",
+    "RepresentationIndex",
+    "BitstreamSwitching",
+    "ContentProtection",
+    "InbandEventStream",
 ];
 
 /// Caractères gardés au plus d'un nom d'élément dans un chemin.
@@ -91,6 +134,7 @@ fn build(text: &str) -> Result<Builder<'_>, DashError> {
         findings: Vec::new(),
         counts: Vec::new(),
         unknown_seen: HashSet::new(),
+        cur_legacy: false,
         elements: Vec::new(),
         xlinks: Vec::new(),
         stack: Vec::new(),
@@ -201,6 +245,8 @@ struct Builder<'t> {
     lines: Lines,
     findings: Vec<Finding>,
     counts: Vec<(&'static str, usize)>,
+    /// Vrai si l'élément en cours de lecture est dans l'ancien espace de noms.
+    cur_legacy: bool,
     /// Noms qualifiés inconnus déjà signalés (au plus `MAX_FINDINGS_PER_MESSAGE`).
     unknown_seen: HashSet<String>,
     /// Octets de chemins formés (borne `MAX_PATH_BYTES`).
@@ -223,7 +269,10 @@ impl Builder<'_> {
         loop {
             let start = reader.buffer_position();
             let (ns, ev) = match reader.read_resolved_event() {
-                Ok((ns, ev)) => (ns_kind(&ns), ev),
+                Ok((ns, ev)) => {
+                    self.cur_legacy = matches!(&ns, ResolveResult::Bound(n) if AsRef::<str>::as_ref(n) == DASH_NS_LEGACY);
+                    (ns_kind(&ns), ev)
+                }
                 Err(_) => {
                     return Err(DashError::Xml {
                         line: self.lines.line(reader.error_position()),
@@ -447,6 +496,18 @@ impl Builder<'_> {
                 return Err(DashError::NotMpd { root: local });
             }
             let a = self.attrs(e, line, "MPD".to_owned());
+            if self.cur_legacy {
+                self.emit(
+                    Pos {
+                        line,
+                        end_line: line,
+                        path: ElementPath("MPD".to_owned()),
+                    },
+                    &DASH_NAMESPACE_LEGACY,
+                    Severity::Warning,
+                    vec![("namespace", Param::Text(DASH_NS_LEGACY.to_owned()))],
+                );
+            }
             let mpd = self.mpd(&a);
             self.stack.push(Frame {
                 kind: Kind::Mpd(Box::new(mpd)),
@@ -536,10 +597,17 @@ impl Builder<'_> {
                 href: href.clone(),
             });
         }
+        let parent_skip = matches!(self.stack.last().map(|f| &f.kind), Some(Kind::Skip));
         let kind = match ns {
             Ns::Silent => Kind::Pssh,
             Ns::Unknown => Kind::Unknown,
-            Ns::Dash => self.dash_kind(&local, pk, &a, inherit),
+            Ns::Dash => match self.dash_kind(&local, pk, &a, inherit) {
+                // Élément DASH connu mais non modélisé (ou enfant d'un tel élément) : ignoré.
+                Kind::Unknown if parent_skip || KNOWN_UNMODELLED.contains(&local.as_str()) => {
+                    Kind::Skip
+                }
+                k => k,
+            },
         };
         if matches!(kind, Kind::Unknown) {
             let qname = e.name().as_ref().to_owned();
@@ -1070,7 +1138,7 @@ fn ns_kind(ns: &ResolveResult<'_>) -> Ns {
         ResolveResult::Unbound => Ns::Dash,
         ResolveResult::Bound(n) => {
             let n: &str = n.as_ref();
-            if n == DASH_NS {
+            if n == DASH_NS || n == DASH_NS_LEGACY {
                 Ns::Dash
             } else if SILENT_NS.contains(&n) {
                 Ns::Silent
@@ -1123,7 +1191,7 @@ fn resolve_periods(m: &mut Mpd) {
 }
 
 /// UUID (`9a04f079-9840-4286-ab92-e65be0885f95`, tirets facultatifs).
-fn uuid(s: &str) -> Option<[u8; 16]> {
+pub(crate) fn uuid(s: &str) -> Option<[u8; 16]> {
     let hex: Vec<u8> = s.trim().bytes().filter(|b| *b != b'-').collect();
     if hex.len() != 32 {
         return None;

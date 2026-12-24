@@ -723,3 +723,35 @@ dash-segment-info-conflict = Deux types d'adressage des segments au même niveau
 dash-template-invalid = Modèle d'URL invalide : { $template } ; aucun segment.
 dash-segment-count-capped = Plus de { $limit } segments : liste bornée.
 dash-baseurl-alternate = BaseURL de remplacement non suivie : { $url }.
+dash-missing-attribute = Attribut obligatoire absent : { $attribute }.
+dash-duplicate-id = Identifiant répété : { $element }@id = { $id }.
+dash-no-segment-info = Representation sans information de segment ni BaseURL : aucun segment.
+dash-timeline-gap = Trou de { $ticks } unités ({ $ms } ms) dans la SegmentTimeline avant le segment { $segment }.
+dash-timeline-overlap = Chevauchement de { $ticks } unités ({ $ms } ms) dans la SegmentTimeline avant le segment { $segment }.
+dash-timeline-repeat-invalid = Répétition S@r invalide ({ $repeat }) ; la SegmentTimeline n'est pas lue au-delà.
+dash-timeline-outside-period = Segment { $segment } hors de sa Period ({ $where ->
+    [before_offset] avant presentationTimeOffset
+   *[after_end] après la fin de la Period
+}).
+dash-segment-too-long = Segment { $segment } plus long que MPD@maxSegmentDuration.
+dash-period-overlap = Period commençant { $ms } ms avant la fin de la précédente.
+dash-period-gap = Trou de { $ms } ms avant cette Period.
+dash-period-sum-mismatch = Somme des durées des Period ({ $sum_ms } ms) différente de mediaPresentationDuration ({ $total_ms } ms).
+dash-period-empty = Period sans AdaptationSet.
+dash-profile-violation = Profil { $profile } non suivi : { $rule ->
+    [segment_base_index] SegmentBase avec indexRange attendu, un fichier par Representation
+   *[segment_template] SegmentTemplate attendu
+}.
+dash-profile-unknown = Profil non reconnu : { $profile }.
+dash-namespace-legacy = Ancien espace de noms du MPD accepté : { $namespace }.
+dash-adaptationset-mixed = AdaptationSet hétérogène : { $what ->
+    [content_type] types de contenu différents (ISO/IEC 23009-1)
+    [container] conteneurs différents (ISO/IEC 23009-1)
+   *[codec] familles de codec différentes (DASH-IF IOP)
+}
+dash-bandwidth-duplicate = Deux Representations de l'AdaptationSet ont le même débit déclaré.
+dash-xlink-unresolved = Lien xlink non suivi : { $href }.
+dash-live-mpd = MPD dynamique (direct), jamais reluN availabilityStartTime { $availability_start }, minimumUpdatePeriod { $minimum_update_period } ms, timeShiftBufferDepth { $time_shift_buffer_depth } ms.
+dash-protected = Contenu protégé : { $scheme } ({ $value }), default_KID { $kid }, systèmes { $systems }.
+dash-event-id-conflict = Deux Event d'identifiant { $id } aux données ou instants différents.
+dash-event-after-period = Event à { $ms } ms, après la fin de sa Period.

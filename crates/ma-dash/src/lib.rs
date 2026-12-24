@@ -21,6 +21,9 @@ mod finding;
 pub mod messages;
 mod model;
 mod parse;
+mod profile;
+mod protection;
+mod rules;
 mod segment_info;
 mod template;
 mod time;
@@ -36,6 +39,9 @@ pub use model::{
     MpdType, Period, Representation, Xlink,
 };
 pub use parse::parse;
+pub use profile::KNOWN_PROFILES;
+pub use protection::drm_system_of_uuid;
+pub use rules::{IOP_RULES, check};
 pub use segment_info::{
     ByteRange, MultiCommon, S, SegmentBaseDecl, SegmentInfoDecl, SegmentListDecl,
     SegmentTemplateDecl, SegmentUrl, Timeline, UrlRange,

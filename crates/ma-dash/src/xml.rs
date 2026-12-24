@@ -94,7 +94,7 @@ impl Lines {
 }
 
 /// Vrai si `head` (début d'un fichier, éventuellement tronqué) a pour racine l'élément `MPD` de
-/// l'espace `urn:mpeg:dash:schema:mpd:2011`, après BOM, déclaration, commentaires et
+/// l'espace `urn:mpeg:dash:schema:mpd:2011` (ou l'ancien `urn:mpeg:DASH:schema:MPD:2011`), après BOM, déclaration, commentaires et
 /// instructions de traitement.
 #[must_use]
 pub fn is_mpd(head: &[u8]) -> bool {
@@ -138,6 +138,8 @@ pub fn is_mpd(head: &[u8]) -> bool {
     [
         format!("{attr}=\"{DASH_NS}\""),
         format!("{attr}='{DASH_NS}'"),
+        format!("{attr}=\"{}\"", crate::parse::DASH_NS_LEGACY),
+        format!("{attr}='{}'", crate::parse::DASH_NS_LEGACY),
     ]
     .iter()
     .any(|needle| {

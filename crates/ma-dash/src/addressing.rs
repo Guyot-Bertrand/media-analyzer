@@ -107,7 +107,7 @@ fn malformed(pos: &Pos, attribute: &str, value: &str, reason: &str) -> Finding {
 }
 
 /// `Representation@id` utilisable dans un chemin (C6) : ni « . », ni « .. », ni « / », ni blanc.
-fn safe_id(id: &str) -> bool {
+pub(crate) fn safe_id(id: &str) -> bool {
     id != "." && id != ".." && !id.contains('/') && !id.chars().any(char::is_whitespace)
 }
 

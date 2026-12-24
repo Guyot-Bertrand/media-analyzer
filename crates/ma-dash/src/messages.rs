@@ -74,6 +74,121 @@ pub const DASH_BASEURL_ALTERNATE: MsgDef = MsgDef {
     params: &["url"],
 };
 
+/// Erreur : attribut requis absent (`MPD@profiles`, `MPD@minBufferTime`, `MPD@mediaPresentationDuration`, `Representation@id`, `Representation@bandwidth`, `EventStream@schemeIdUri`).
+pub const DASH_MISSING_ATTRIBUTE: MsgDef = MsgDef {
+    id: "dash-missing-attribute",
+    params: &["attribute"],
+};
+/// Erreur : `@id` répété (`Period` du MPD, `AdaptationSet` ou `Representation` d'une `Period`).
+pub const DASH_DUPLICATE_ID: MsgDef = MsgDef {
+    id: "dash-duplicate-id",
+    params: &["element", "id"],
+};
+/// Erreur : Representation sans information de segment ni `BaseURL`.
+pub const DASH_NO_SEGMENT_INFO: MsgDef = MsgDef {
+    id: "dash-no-segment-info",
+    params: &[],
+};
+/// Avertissement : trou dans une `SegmentTimeline` avant le segment `segment`.
+pub const DASH_TIMELINE_GAP: MsgDef = MsgDef {
+    id: "dash-timeline-gap",
+    params: &["ticks", "ms", "segment"],
+};
+/// Avertissement : chevauchement dans une `SegmentTimeline` avant le segment `segment`.
+pub const DASH_TIMELINE_OVERLAP: MsgDef = MsgDef {
+    id: "dash-timeline-overlap",
+    params: &["ticks", "ms", "segment"],
+};
+/// Erreur : `S@r` inférieur à -1, ou -1 suivi d'un `S` sans `@t` ; la timeline s'arrête là.
+pub const DASH_TIMELINE_REPEAT_INVALID: MsgDef = MsgDef {
+    id: "dash-timeline-repeat-invalid",
+    params: &["repeat"],
+};
+/// Avertissement : segment d'une timeline avant `presentationTimeOffset` (`where` = `before_offset`) ou au-delà de la fin de la Period de plus d'un segment (`after_end`).
+pub const DASH_TIMELINE_OUTSIDE_PERIOD: MsgDef = MsgDef {
+    id: "dash-timeline-outside-period",
+    params: &["segment", "where"],
+};
+/// Avertissement : segment plus long que `MPD@maxSegmentDuration` (`segment` : numéro, 0 pour un modèle à `@duration`).
+pub const DASH_SEGMENT_TOO_LONG: MsgDef = MsgDef {
+    id: "dash-segment-too-long",
+    params: &["segment"],
+};
+/// Erreur : Period commençant avant la fin de la précédente.
+pub const DASH_PERIOD_OVERLAP: MsgDef = MsgDef {
+    id: "dash-period-overlap",
+    params: &["ms"],
+};
+/// Avertissement : trou entre deux Period.
+pub const DASH_PERIOD_GAP: MsgDef = MsgDef {
+    id: "dash-period-gap",
+    params: &["ms"],
+};
+/// Avertissement : somme des durées des Period différente de `mediaPresentationDuration`.
+pub const DASH_PERIOD_SUM_MISMATCH: MsgDef = MsgDef {
+    id: "dash-period-sum-mismatch",
+    params: &["sum_ms", "total_ms"],
+};
+/// Avertissement : `Period` sans `AdaptationSet`.
+pub const DASH_PERIOD_EMPTY: MsgDef = MsgDef {
+    id: "dash-period-empty",
+    params: &[],
+};
+/// Avertissement : règle d'un profil déclaré non suivie (`rule` : `segment_base_index`, `segment_template`).
+pub const DASH_PROFILE_VIOLATION: MsgDef = MsgDef {
+    id: "dash-profile-violation",
+    params: &["profile", "rule"],
+};
+/// Information : profil non reconnu.
+pub const DASH_PROFILE_UNKNOWN: MsgDef = MsgDef {
+    id: "dash-profile-unknown",
+    params: &["profile"],
+};
+/// Avertissement : ancien espace de noms `urn:mpeg:DASH:schema:MPD:2011`, accepté (Ruling 9).
+pub const DASH_NAMESPACE_LEGACY: MsgDef = MsgDef {
+    id: "dash-namespace-legacy",
+    params: &["namespace"],
+};
+/// Avertissement : Representations d'un `AdaptationSet` de familles de codec (`codec`, règle DASH-IF IOP), de types (`content_type`) ou de conteneurs (`container`) différents.
+pub const DASH_ADAPTATIONSET_MIXED: MsgDef = MsgDef {
+    id: "dash-adaptationset-mixed",
+    params: &["what"],
+};
+/// Information : deux Representations d'un `AdaptationSet` au même `@bandwidth`.
+pub const DASH_BANDWIDTH_DUPLICATE: MsgDef = MsgDef {
+    id: "dash-bandwidth-duplicate",
+    params: &[],
+};
+/// Information : `xlink:href` non suivi, élément gardé tel que déclaré.
+pub const DASH_XLINK_UNRESOLVED: MsgDef = MsgDef {
+    id: "dash-xlink-unresolved",
+    params: &["href"],
+};
+/// Avertissement : MPD dynamique (jamais relu) ; durées en millisecondes, `"none"` si absentes.
+pub const DASH_LIVE_MPD: MsgDef = MsgDef {
+    id: "dash-live-mpd",
+    params: &[
+        "availability_start",
+        "minimum_update_period",
+        "time_shift_buffer_depth",
+    ],
+};
+/// Avertissement : protection déclarée (`systems` : UUID séparés par des virgules).
+pub const DASH_PROTECTED: MsgDef = MsgDef {
+    id: "dash-protected",
+    params: &["scheme", "value", "kid", "systems"],
+};
+/// Avertissement : deux Event de même `@id` aux données ou instants différents.
+pub const DASH_EVENT_ID_CONFLICT: MsgDef = MsgDef {
+    id: "dash-event-id-conflict",
+    params: &["id"],
+};
+/// Avertissement : Event commençant après la fin de sa Period.
+pub const DASH_EVENT_AFTER_PERIOD: MsgDef = MsgDef {
+    id: "dash-event-after-period",
+    params: &["ms"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     DASH_ENCODING_UNSUPPORTED,
@@ -88,6 +203,28 @@ pub const MESSAGES: &[MsgDef] = &[
     DASH_TEMPLATE_INVALID,
     DASH_SEGMENT_COUNT_CAPPED,
     DASH_BASEURL_ALTERNATE,
+    DASH_MISSING_ATTRIBUTE,
+    DASH_DUPLICATE_ID,
+    DASH_NO_SEGMENT_INFO,
+    DASH_TIMELINE_GAP,
+    DASH_TIMELINE_OVERLAP,
+    DASH_TIMELINE_REPEAT_INVALID,
+    DASH_TIMELINE_OUTSIDE_PERIOD,
+    DASH_SEGMENT_TOO_LONG,
+    DASH_PERIOD_OVERLAP,
+    DASH_PERIOD_GAP,
+    DASH_PERIOD_SUM_MISMATCH,
+    DASH_PERIOD_EMPTY,
+    DASH_PROFILE_VIOLATION,
+    DASH_PROFILE_UNKNOWN,
+    DASH_NAMESPACE_LEGACY,
+    DASH_ADAPTATIONSET_MIXED,
+    DASH_BANDWIDTH_DUPLICATE,
+    DASH_XLINK_UNRESOLVED,
+    DASH_LIVE_MPD,
+    DASH_PROTECTED,
+    DASH_EVENT_ID_CONFLICT,
+    DASH_EVENT_AFTER_PERIOD,
 ];
 
 /// Sous-famille de chaque message de [`MESSAGES`] (les contrôles des tâches suivantes y ajoutent
@@ -105,6 +242,28 @@ const SUB_FAMILIES: &[(&str, &str)] = &[
     ("dash-template-invalid", sub::ADDRESSING),
     ("dash-segment-count-capped", sub::ADDRESSING),
     ("dash-baseurl-alternate", sub::ADDRESSING),
+    ("dash-missing-attribute", sub::MPD),
+    ("dash-duplicate-id", sub::MPD),
+    ("dash-no-segment-info", sub::ADDRESSING),
+    ("dash-timeline-gap", sub::TIMELINE),
+    ("dash-timeline-overlap", sub::TIMELINE),
+    ("dash-timeline-repeat-invalid", sub::TIMELINE),
+    ("dash-timeline-outside-period", sub::TIMELINE),
+    ("dash-segment-too-long", sub::ADDRESSING),
+    ("dash-period-overlap", sub::PERIOD),
+    ("dash-period-gap", sub::PERIOD),
+    ("dash-period-sum-mismatch", sub::PERIOD),
+    ("dash-period-empty", sub::PERIOD),
+    ("dash-profile-violation", sub::PROFILE),
+    ("dash-profile-unknown", sub::PROFILE),
+    ("dash-namespace-legacy", sub::PROFILE),
+    ("dash-adaptationset-mixed", sub::DECLARED),
+    ("dash-bandwidth-duplicate", sub::DECLARED),
+    ("dash-xlink-unresolved", sub::MPD),
+    ("dash-live-mpd", sub::LIVE),
+    ("dash-protected", sub::PROTECTION),
+    ("dash-event-id-conflict", sub::EVENTS),
+    ("dash-event-after-period", sub::EVENTS),
 ];
 
 /// Sous-famille d'un message de la crate (une de [`sub::ALL`]) ; [`sub::MPD`] pour un message
