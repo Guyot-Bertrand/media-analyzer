@@ -434,6 +434,25 @@ describe("mp4 settings", () => {
     expect(writes(t)[0]?.settings).not.toHaveProperty("ott");
   });
 
+  test("the tolerance refuses what is outside u8 (256, abc) and accepts 0 and 101, which the engine clamps", async () => {
+    covers("UI.SET.01", "MP4.DECL.05");
+    const { t } = engine();
+    renderWithApp(<Harness section="mp4" />, { transport: t });
+    const d = await dialog();
+    const tol = within(d).getByRole("textbox", { name: "Tolérance des débits déclarés" });
+    for (const bad of ["256", "abc"]) {
+      fireEvent.change(tol, { target: { value: bad } });
+      expect(tol, bad).toHaveAttribute("aria-invalid", "true");
+    }
+    for (const ok of ["0", "101"]) {
+      fireEvent.change(tol, { target: { value: ok } });
+      expect(tol, ok).not.toHaveAttribute("aria-invalid", "true");
+    }
+    fireEvent.click(within(d).getByRole("button", { name: "OK" }));
+    await screen.findByTestId("closed");
+    expect(writes(t)[0]?.settings.mp4).toEqual({ bitrate_tolerance_pct: 101 });
+  });
+
   test("left at its default, the mp4 section stays absent", () => {
     covers("UI.SET.01", "MP4.DECL.05");
     const prefs = { density: "compact", themeFollowsSystem: false, syntaxHex: false, forgetUrlCredentials: false } as const;

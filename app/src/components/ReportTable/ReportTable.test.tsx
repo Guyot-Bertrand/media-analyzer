@@ -435,6 +435,21 @@ describe("report table", () => {
     expect(seqs()).toEqual([7]);
   });
 
+  test("the sub-family filter offers Declared when such a row is loaded and keeps only it", async () => {
+    covers("MP4.DECL.05");
+    const decl = (r: number) =>
+      syntheticReportRow(r, { family: "mp4", sub_family: r === 0 ? "Declared" : "stsz", indicator: null, tr_priority: null, frame: null });
+    const { transport } = syntheticReportEngine({ rowsOf: () => ({ count: 2, row: decl }) });
+    renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toEqual([0, 1]));
+    const input = screen.getByTestId("report-subfamily");
+    const list = document.getElementById(input.getAttribute("list") ?? "") as HTMLElement;
+    expect([...list.querySelectorAll("option")].map((o) => o.getAttribute("value"))).toContain("Declared");
+    fireEvent.change(input, { target: { value: "Declared" } });
+    await waitFor(() => expect(pageRequests(transport).at(-1)?.filter).toEqual({ sub_families: ["Declared"] }));
+  });
+
   test("an mp4 message: MP4 family filter, Position « path @ 0x… », « seg. n + 0x… » or « fragment n + 0x… », a click opens the box", async () => {
     covers("MP4.CHECK.01");
     const mp4 = (r: number) =>
