@@ -14,6 +14,8 @@
 //! - [`bmff_edit`] : réécrivain de boîtes désignées par leur chemin (champs nommés, tables,
 //!   retraits, insertions, fautes de structure), offsets suivis ; sources propres et injecteur
 //!   de M8c.
+//! - `dash::DashFixture` (feature `http`) : copie d'une entrée DASH du corpus, MPD retouché et
+//!   segments retirés, décalés, gonflés ou complétés d'`emsg`.
 //! - `http::TestServer` (feature `http`) : serveur HTTP(S) local des tests réseau, avec fautes
 //!   injectables ; binaire `test-http-server` pour les tests e2e.
 //! - [`shift_timestamps`] : décalage des PCR, PTS et DTS d'un TS (variantes HLS décalées).
@@ -33,6 +35,8 @@ mod catalog;
 mod conformance;
 mod corpus;
 mod corrupt;
+#[cfg(feature = "http")]
+pub mod dash;
 mod frame_code;
 #[cfg(feature = "http")]
 pub mod hls;
@@ -48,10 +52,10 @@ pub use conformance::{
     UnitFault, Verdict, compare_trace_file, for_each_public_stream, judge, stream_gaps,
 };
 pub use corpus::{
-    CencInfo, CorpusEntry, EmsgExpected, Expected, FragmentFiles, Gap, HlsFault, HlsLayout,
-    HlsVariant, Mp4EditSpec, Mp4Expect, PublicStream, SyntaxExpected, TrackExpected, Zone, all,
-    corpus_annex, corpus_dir, corpus_file, corpus_file_if_present, manifest, public_file,
-    public_streams, require_vaapi,
+    CencInfo, CorpusEntry, DashExpect, DashLayout, DashRepresentation, EmsgExpected, Expected,
+    FragmentFiles, Gap, HlsFault, HlsLayout, HlsVariant, Mp4EditSpec, Mp4Expect, PublicStream,
+    SyntaxExpected, TrackExpected, Zone, all, corpus_annex, corpus_dir, corpus_file,
+    corpus_file_if_present, manifest, parse_manifest, public_file, public_streams, require_vaapi,
 };
 pub use corrupt::CorruptingSource;
 pub use frame_code::{read_frame_code, read_frame_code_bits};
