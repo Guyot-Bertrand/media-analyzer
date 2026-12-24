@@ -1,0 +1,614 @@
+# Manifestes MPEG-DASH : lecture du MPD, adressage des segments, périodes, contrôles, analyse d'une Representation (lot M8, M8d)
+# Projet du 2026-12-23, à valider par le porteur (questions ouvertes : docs/superpowers/specs/m8d-questions.md, notées « Q1 » à « Q9 » ci-dessous).
+# Dans les documents de design (docs/16, HANDOFF, maquette M8cDASH), « M8c » désigne cette étape.
+#
+# Exigences existantes que DASH étend sans les dupliquer (elles restent dans leur fichier ; le plan M8d ajoute
+# des tests DASH qui les couvrent, sans les réécrire) :
+#   sources.yaml   : NET.HTTP.01 à NET.HTTP.08, NET.TLS.01, NET.TLS.02, NET.CANCEL.01 (client HTTP, Range, délais, erreurs typées)
+#                    NET.HTTP.07 (résolution des URI) : étendue par DASH.PARSE.05 (chaîne BaseURL). Attention : son critère
+#                    « un manifeste HTTP qui désigne des segments en file:// aussi » est contredit par le Ruling 11 de M8a
+#                    (une ressource distante ne désigne jamais un fichier local) ; DASH suit le Ruling 11.
+#   espace.yaml    : WORK.MAX.01, WORK.EMPTY.01 (cache des segments DASH compris)
+#   segments.yaml  : SEG.TABLE.01 à SEG.TABLE.04, SEG.MISSING.01, SEG.CONT.01, SEG.DISC.01, SEG.DISC.02,
+#                    SEG.EVENT.01 (Representation TS), SEG.EVENT.02 (étendue par DASH.EVENT.01), SEG.EVENT.03 (étendue par DASH.EVENT.02)
+#   hls.yaml       : HLS.CHECK.06 (sondage), HLS.CHECK.07 (alignement entre variantes), HLS.CHECK.08 (point d'accès en tête),
+#                    HLS.CHECK.09/10 (déclaré contre tête du 1er segment), HLS.CHECK.15 (tâche de fond),
+#                    HLS.RECON.03, HLS.RECON.05, HLS.RECON.06, HLS.RECON.07 (reconstitution, reprise pour un MPD dynamique)
+#                    : mêmes mécanismes, messages de la famille DASH (exigences DASH.CHECK.* et DASH.RECON.01 ci-dessous)
+#   mp4.yaml       : MP4.HLS.01 (variante fMP4 en ressource virtuelle), MP4.HLS.02 (tfdt de tête), MP4.FRAG.01,
+#                    MP4.EVENT.01, MP4.EVENT.02, MP4.ENC.01, MP4.CHECK.05 (sidx), MP4.CHECK.06 (CMAF), MP4.CHECK.07 (emsg),
+#                    UI.BOX.01 (arbre des boîtes d'un segment)
+#   rapport.yaml   : RPT.POS.01 (étendue par RPT.POS.02)
+#   interface.yaml : UI.URL.01, UI.MANIFEST.01 (étendue par UI.DASH.MANIFEST.01), UI.OTT.TREE.01 (étendue par UI.DASH.TREE.01),
+#                    UI.SEG.TAB.01 (étendue par UI.DASH.SEG.01), UI.SEG.MARKS.01, DATA.SEG.01, UI.SEG.TRANSPORT.01, UI.SET.01
+#   performance.yaml : PERF.OTT.SEEK.01 (étendue par PERF.DASH.NAV.01), PERF.OTT.OPEN.01 (étendue par PERF.DASH.OPEN.01)
+#   mvp            : DATA.ALIGN.01, STRUCT.OPEN.04, STRUCT.TREE.07, PERF.JOB.01
+
+# ── Lecture du MPD ────────────────────────────────────────────────────────────
+
+- id: DASH.OPEN.01
+  title: Ouverture d'un MPD
+  description: "Un MPD s'ouvre en local, sur un partage monté ou par URL (Fichier › Ouvrir, Ouvrir une URL, récents). Il est reconnu par son contenu (élément racine MPD dans l'espace de noms urn:mpeg:dash:schema:mpd:2011), l'extension .mpd et le type application/dash+xml n'étant que des indices. L'ouverture lit le MPD seul, sans sonder aucun segment."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le MPD du cas de corpus dash_template_number s'ouvre en local et par URL (serveur de test) et donne le même arbre."
+    - "Un MPD servi sous un autre nom et en text/plain est reconnu ; un XML dont la racine n'est pas MPD ne l'est pas."
+    - "À l'ouverture, le serveur de test ne reçoit aucune requête de segment avant le début du contrôle de fond."
+    - "Le filtre de la boîte d'ouverture accepte .mpd ; l'URL entre dans les récents et se rouvre."
+  levels: [unit, e2e]
+  source: "spec M8 §3.1, §3.3, §3.5 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.PARSE.01
+  title: MPD, Period, AdaptationSet, Representation
+  description: "Le MPD est lu avec sa hiérarchie : MPD (type, profiles, mediaPresentationDuration, minBufferTime, maxSegmentDuration, availabilityStartTime, publishTime, minimumUpdatePeriod, timeShiftBufferDepth), Period (id, start, duration), AdaptationSet (id, contentType, mimeType, codecs, lang, par, segmentAlignment, subsegmentAlignment, startWithSAP, subsegmentStartsWithSAP, bitstreamSwitching, Role, Accessibility), Representation (id, bandwidth, width, height, frameRate, sar, scanType, codecs, mimeType, audioSamplingRate, AudioChannelConfiguration). Les attributs communs déclarés sur l'AdaptationSet valent pour ses Representations, qui peuvent les redéfinir. Chaque élément garde son chemin (DASH.REPORT) et la ligne où il commence."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le MPD de dash_template_number (2 vidéos, 1 audio) donne 1 Period, 2 AdaptationSet et 3 Representation, avec bandwidth, width, height, codecs et frameRate exacts."
+    - "Un codecs déclaré sur l'AdaptationSet seulement est hérité par chaque Representation ; redéfini sur une Representation, c'est sa valeur qui vaut."
+    - "Chaque élément garde son chemin et le numéro de la ligne où il commence."
+    - "Un élément ou un attribut inconnu (autre espace de noms compris) est gardé sans bloquer la lecture."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §5.3 ; spec M8 §3.3 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.PARSE.02
+  title: Durées et débuts de Period
+  description: "Les durées xs:duration (PT1H2M3.5S, P1DT2H, PT0S) et les dates xs:dateTime sont lues exactement. Le début d'une Period sans @start vaut le début de la précédente plus sa durée ; la durée de la dernière Period sans @duration vaut mediaPresentationDuration moins son début."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "PT1H2M3.5S donne 3 723,5 s ; P1DT2H donne 93 600 s ; une durée mal formée donne une erreur dash-malformed-attribute à la bonne ligne."
+    - "Trois Period, la 2e sans @start, la 3e sans @duration : débuts et durées calculés comme ISO/IEC 23009-1 §5.3.2.1."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §5.3.2 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.PARSE.03
+  title: Lecture sûre et tolérante d'un MPD
+  description: "BOM, préfixes d'espaces de noms, commentaires, CDATA et éléments inconnus n'empêchent pas la lecture. Le lecteur XML ne charge aucune DTD ni entité externe et n'étend aucune entité définie dans le document ; la taille du MPD, la profondeur et le nombre d'éléments sont bornés. Toute entrée donne un MPD ou une erreur typée, jamais une panique."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Un MPD avec BOM, préfixes (dash:MPD) et un élément inconnu donne le même modèle que la version propre, et un seul message d'information dash-unknown-element par nom d'élément."
+    - "Un MPD avec DOCTYPE et entité externe ou entité en cascade est refusé par l'erreur dash-doctype-refused, sans requête ni lecture de fichier, et sans croissance mémoire."
+    - "Un MPD au-delà de la borne de taille (fixée au plan) est refusé par une erreur typée."
+    - "La cible de fuzz dash_parse ne panique jamais dans la porte de fuzz courte."
+  levels: [unit]
+  source: "spec M8 §8 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.PARSE.04
+  title: Texte qui n'est pas un MPD
+  description: "Un XML dont la racine n'est pas MPD, ou un texte qui n'est pas du XML, est refusé avec une erreur typée et traduisible (STRUCT.OPEN.04)."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Un XML de racine SmoothStreamingMedia donne l'erreur dash-not-mpd."
+    - "Un texte tronqué au milieu d'un élément donne l'erreur dash-xml-malformed avec la ligne."
+  levels: [unit]
+  source: "spec M8 §3.1 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.PARSE.05
+  title: Chaîne des BaseURL
+  description: "L'adresse d'un segment est résolue (RFC 3986) le long de la chaîne emplacement du MPD › BaseURL du MPD › de la Period › de l'AdaptationSet › de la Representation › modèle ou SegmentURL. L'emplacement du MPD est l'URL finale après redirection. Avec plusieurs BaseURL au même niveau, la première est utilisée et les autres sont citées en information. Un MPD chargé en http(s) ne désigne que des ressources http(s) (Ruling 11 de M8a) ; file:// n'est admis que pour un MPD local. Étend NET.HTTP.07."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Un MPD à http://h/a/m.mpd avec BaseURL video/ sur l'AdaptationSet et v1/ sur la Representation donne http://h/a/video/v1/seg_1.m4s pour media=seg_$Number$.m4s."
+    - "Une BaseURL absolue à un niveau remplace tout ce qui la précède ; la chaîne de requête du MPD n'est pas transmise aux segments sauf si la BaseURL la porte."
+    - "Après une redirection 301 de /m.mpd vers /v2/m.mpd, les segments relatifs sont cherchés sous /v2/."
+    - "Un MPD http qui désigne file:///etc/passwd ne lit aucun fichier local et le segment est absent avec l'erreur de refus."
+    - "Deux BaseURL au même niveau : la première sert, la seconde est citée par l'information dash-baseurl-alternate."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §5.6 ; spec M8 §3.1 ; plan M8a, Ruling 11 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.PROFILE.01
+  title: Profils reconnus et contraintes de profil
+  description: "Les profils déclarés sont reconnus et affichés : isoff-on-demand:2011, isoff-live:2011, isoff-main:2011, isoff-ext-on-demand:2014, isoff-ext-live:2014, full:2011, mp2t-main:2011, mp2t-simple:2011, cmaf:2019 et les identifiants DASH-IF connus. Pour on-demand et live, les contraintes d'adressage du profil sont vérifiées (on-demand : SegmentBase avec indexRange, un fichier par Representation ; live : SegmentTemplate). Un profil inconnu est cité en information."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le MPD ffmpeg -single_file 1 déclaré isoff-on-demand ne produit aucun message de profil ; le même MPD déclaré isoff-live produit l'avertissement dash-profile-violation, avec le profil et la règle."
+    - "Un profil inconnu produit l'information dash-profile-unknown ; aucun profil déclaré produit l'erreur dash-missing-attribute (MPD@profiles)."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §8 ; spec M8 §3.3 ; Q5 ; plan M8d (à écrire)"
+  status: draft
+
+# ── Adressage des segments ────────────────────────────────────────────────────
+
+- id: DASH.SEG.01
+  title: "SegmentTemplate à $Number$ et @duration"
+  description: "Sans SegmentTimeline, le nombre de segments d'une Representation vaut l'arrondi par excès de la durée de la Period divisée par @duration/@timescale ; les numéros commencent à @startNumber (1 par défaut). Les identifiants $RepresentationID$, $Number$, $Bandwidth$, $Time$ et $$, avec format %0Nd, sont remplacés dans @media et @initialization. Ces segments ont l'origine « calculé »."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le cas dash_template_number (ffmpeg -use_template 1 -use_timeline 0) donne, par Representation, le nombre de segments et les URI exacts des fichiers produits."
+    - "media=seg_$Number%05d$.m4s avec startNumber=7 donne seg_00007.m4s en premier ; $$ donne un $."
+    - "Un identifiant inconnu ($Foo$) produit l'erreur dash-template-invalid ; le segment n'est pas calculé."
+    - "Le dernier segment, plus court, a la durée restante de la Period."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §5.3.9.4 ; spec M8 §3.3 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.SEG.02
+  title: SegmentTimeline
+  description: "Une SegmentTimeline donne les segments par ses éléments S (@t, @d, @r) : @t absent suit la fin du précédent, @r répète, @r=-1 répète jusqu'au S suivant ou à la fin de la Period. Elle sert avec $Time$ (instant du segment) ou $Number$ (numéro à partir de @startNumber). Les instants tiennent compte de @presentationTimeOffset et du début de la Period."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le cas dash_template_time (ffmpeg -use_timeline 1, media en $Time$) donne les URI exactes des fichiers produits ; le cas dash_timeline_number ($Number$ avec SegmentTimeline) aussi."
+    - "S t=0 d=540000 r=-1 dans une Period de 60 s à timescale 90 000 donne 10 segments."
+    - "Avec presentationTimeOffset=900000 (timescale 90 000), le segment de t=900000 commence à 0 s dans la Period."
+    - "Une SegmentTimeline de 1 800 S donne 1 800 segments, dans l'ordre."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §5.3.9.6 ; spec M8 §3.3 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.SEG.03
+  title: SegmentList
+  description: "Une SegmentList donne ses segments par SegmentURL (@media, @mediaRange) et son segment d'initialisation par Initialization (@sourceURL, @range), avec @duration ou une SegmentTimeline pour les instants. Ces segments ont l'origine « listé »."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le cas dash_list (ffmpeg -use_template 0 -use_timeline 0) donne les segments dans l'ordre, avec leurs URI."
+    - "Un SegmentURL avec mediaRange 1000-1999 donne une plage de 1 000 octets dans l'origine, lue par une requête Range."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §5.3.9.3 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.SEG.04
+  title: SegmentBase et sidx
+  description: "Une Representation en SegmentBase est un seul fichier : Initialization@range donne le segment d'initialisation, @indexRange la boîte sidx, dont chaque référence devient un segment (plage d'octets, durée, SAP). Un sidx qui référence d'autres sidx est suivi, en profondeur bornée. Sans @indexRange, le sidx est cherché juste après le segment d'initialisation. La lecture du sidx est une requête Range faite par le contrôle de fond, pas à l'ouverture."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le cas dash_single_file (ffmpeg -single_file 1) donne autant de segments que de références du sidx ; leurs plages se suivent et couvrent le fichier après le sidx."
+    - "Un sidx hiérarchique (2 niveaux) construit donne les segments des feuilles."
+    - "Un indexRange qui ne tombe pas sur une boîte sidx produit l'erreur dash-index-range-invalid ; la Representation garde sa ligne et son contrôle de manifeste."
+    - "Avant la fin de la lecture du sidx, le nœud de la Representation dit que les segments sont à lire, sans bloquer l'arbre."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §5.3.9.2, §6.3.4.4 ; spec M8 §3.2 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.SEG.05
+  title: Héritage des informations de segment
+  description: "SegmentBase, SegmentList et SegmentTemplate se déclarent au niveau Period, AdaptationSet ou Representation ; le niveau le plus bas complète et redéfinit les attributs des niveaux supérieurs (timescale, duration, startNumber, presentationTimeOffset, initialization, media, SegmentTimeline)."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Un SegmentTemplate sur l'AdaptationSet (media, timescale) et un SegmentTemplate sur la Representation (startNumber seul) donnent des segments qui combinent les deux."
+    - "Deux types d'adressage au même niveau (SegmentBase et SegmentTemplate) produisent l'erreur dash-segment-info-conflict."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §5.3.9.1 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.SEG.06
+  title: Representation lue comme une ressource virtuelle, table des segments
+  description: "Une Representation est lue comme une ressource virtuelle (segment d'initialisation, puis chaque segment média ou chaque plage du sidx) et a sa table des segments (SEG.TABLE.01) : numéro ($Number$, sinon rang), instant $Time$ quand il existe, URI, plages d'octets, début et durée déclarés, Period, segment d'initialisation, origine (listé, calculé), état. Un changement de segment d'initialisation ouvre une discontinuité (SEG.DISC.01). Étend SEG.TABLE.01 et MP4.HLS.01."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Pour chacun des cas dash_template_number, dash_template_time, dash_list et dash_single_file, la table a une ligne par segment, les plages virtuelles se suivent sans trou ni recouvrement, et l'origine est « calculé » (modèle) ou « listé » (SegmentList, sidx)."
+    - "Un segment absent (404) garde sa ligne « absent » sans faire échouer la Representation (SEG.MISSING.01)."
+    - "Au-delà de la borne du plan, la table est en base, pas en mémoire."
+  levels: [unit]
+  source: "spec M8 §3.2 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.SEG.07
+  title: Nombre de segments calculés borné
+  description: "Le calcul des segments d'un modèle ou d'une SegmentTimeline est borné (borne fixée au plan, au moins 200 000 par Representation) : au-delà, la table s'arrête à la borne et un message le dit. Le calcul ne retient pas toute la liste en mémoire."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Un S avec r=1000000000 construit donne une table arrêtée à la borne et l'avertissement dash-segment-count-capped, sans dépasser la mémoire fixée au plan."
+    - "Une @duration nulle ou négative produit l'erreur dash-malformed-attribute, aucun segment calculé."
+    - "L'arbre de ce MPD s'affiche dans le temps de PERF.DASH.OPEN.01."
+  levels: [unit]
+  source: "spec M8 §7, §10 ; Q8 ; plan M8d (à écrire)"
+  status: draft
+
+# ── Périodes ──────────────────────────────────────────────────────────────────
+
+- id: DASH.PERIOD.01
+  title: Plusieurs Period mises bout à bout
+  description: "Une Representation choisie dans une Period continue dans les Period suivantes par la Representation correspondante (règle de correspondance selon Q2), avec une discontinuité déclarée à chaque changement de Period (SEG.DISC.01). Quand aucune correspondance n'est trouvée, l'analyse s'arrête à la fin de la Period et un message d'information le dit."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le cas dash_multiperiod (2 Period construites à partir de deux sorties ffmpeg) s'analyse de bout en bout : nombre d'images égal à la somme, aucune erreur de continuité ni de PTS à la jonction."
+    - "Une image juste après la jonction ne rend aucune unité de la Period précédente, même quand les instants bruts se recouvrent."
+    - "La barre de position marque la limite de Period ; l'onglet Segments indique la Period de chaque segment."
+    - "Une Period sans Representation correspondante arrête la variante avec l'information dash-period-no-match."
+  levels: [unit, e2e]
+  source: "spec M8 §3.3 (périodes), §3.2 ; Q2 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.PERIOD.02
+  title: Cohérence des Period
+  description: "Sont signalés : Period qui commence avant la fin de la précédente ou laisse un trou, somme des durées différente de mediaPresentationDuration, Period sans AdaptationSet, @id de Period en double."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Chaque cas a un MPD construit et lève exactement son message, avec le chemin de la Period."
+    - "Le cas dash_multiperiod propre ne lève aucun de ces messages."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §5.3.2 ; plan M8d (à écrire)"
+  status: draft
+
+# ── Direct, protection, événements ───────────────────────────────────────────
+
+- id: DASH.LIVE.01
+  title: MPD dynamique détecté et signalé
+  description: "Un MPD de type dynamic lève un avertissement (availabilityStartTime, minimumUpdatePeriod, timeShiftBufferDepth cités). Le MPD n'est jamais relu (Location et minimumUpdatePeriod ignorés) ; l'analyse porte sur les segments décrits au moment de la lecture (fenêtre selon Q4). Le direct complet relève de M14."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le cas dash_dynamic donne l'avertissement dash-live-mpd et is_live vrai ; le cas dash_template_number n'en donne pas."
+    - "Le serveur de test reçoit une seule requête du MPD pendant toute la session."
+    - "La racine de l'arbre et la barre d'état portent la marque « direct »."
+  levels: [unit, ui]
+  source: "spec M8 §2 (décision 3), §3.3 ; Q4 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.RECON.01
+  title: Reconstitution des segments d'un MPD dynamique
+  description: "Pour un MPD dynamique en SegmentTemplate, la reconstitution (décision 12) sonde les numéros ou instants avant et après la fenêtre décrite, avec les règles de HLS.RECON.03 (3 absences de suite, 10 000 par sens, annulable), sauf si ott.reconstruct est désactivé. Le motif est le modèle lui-même. Avec $Time$, on ne prolonge que si la dernière durée @d est constante ; sinon un message d'information dit pourquoi on ne reconstitue pas. Les segments trouvés ont l'origine « reconstitué » (HLS.RECON.05 à 07)."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le cas dash_dynamic dont le serveur garde 5 segments avant la fenêtre et 2 après les retrouve tous, avec l'origine « reconstitué »."
+    - "Avec ott.reconstruct désactivé, rien n'est sondé."
+    - "Un MPD dynamique en SegmentList ou en SegmentBase n'est pas reconstitué ; une information le dit."
+  levels: [unit]
+  source: "spec M8 §3.3 bis (décision 12) ; Q4 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.ENC.01
+  title: ContentProtection signalé, jamais déchiffré
+  description: "Chaque ContentProtection est signalé en avertissement : schéma (urn:mpeg:dash:mp4protection:2011 et sa valeur cenc, cbcs…), cenc:default_KID, système DRM reconnu par son UUID (Widevine, PlayReady, FairPlay, ClearKey), présence d'un cenc:pssh décodé (identifiant du système). Rien n'est déchiffré ; une Representation protégée garde sa table, son contrôle de manifeste et la lecture de son conteneur (MP4.ENC.01), sans décodage. Le nœud et l'en-tête portent la marque « protégé »."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le cas dash_protected (ContentProtection cenc + Widevine + PlayReady, init CENC de M8b) donne l'avertissement dash-protected avec schéma, default_KID et systèmes reconnus."
+    - "Un default_KID du MPD différent du KID par défaut du tenc de l'init produit l'erreur dash-kid-mismatch ; un ContentProtection déclaré sans piste chiffrée dans l'init, ou l'inverse, produit l'avertissement dash-protection-mismatch."
+    - "Aucun octet n'est déchiffré ; aucune image n'est décodée pour la piste protégée."
+  levels: [unit, ui]
+  source: "spec M8 §2 (décision 10), §3.3 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.EVENT.01
+  title: Événements d'un EventStream
+  description: "Chaque Event d'un EventStream (Period, ou AdaptationSet en IOP) donne un événement : schéma (@schemeIdUri), @value, @timescale, instant (@presentationTime moins @presentationTimeOffset, rapporté au début de la Period), @duration, @id, données (texte ou @messageData, gardé tel quel). Sa source est le chemin de l'élément. Il rejoint la liste, l'onglet Segments et les marques de la barre comme les événements de M8a. Étend SEG.EVENT.02."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le cas dash_events (EventStream SCTE-35 de 2 Event) donne 2 événements avec source Period[0]/EventStream[0]/Event[n], placés sur l'image attendue."
+    - "Un Event dont l'instant tombe hors de la Period est gardé et marqué « non placé »."
+    - "L'événement apparaît sur la ligne du segment où il tombe, avec la source « manifeste »."
+    - "Le contenu SCTE-35 n'est pas décodé (M10)."
+  levels: [unit, ui]
+  source: "ISO/IEC 23009-1 §5.10.2 ; spec M8 §2 (décision 7), §3.4 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.EVENT.02
+  title: InbandEventStream et emsg cohérents
+  description: "Pour la Representation analysée, les InbandEventStream déclarés sont comparés aux emsg relevés : schéma déclaré sans aucun emsg, emsg d'un schéma non déclaré. Étend SEG.EVENT.03 ; non exécuté pour une Representation non analysée, sans message d'erreur."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le cas dash_events avec un InbandEventStream SCTE-35 et des emsg SCTE-35 ne produit aucun message."
+    - "Un InbandEventStream ID3 sans emsg ID3 produit l'information dash-inband-unused ; un emsg d'un schéma non déclaré produit l'avertissement dash-emsg-undeclared."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §5.10.3 ; spec M8 §3.3 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.EVENT.03
+  title: EventStream bien formés
+  description: "Sont signalés : EventStream sans @schemeIdUri, @timescale nul, deux Event de même @id dans un EventStream avec des données différentes, Event qui commence après la fin de la Period."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Chaque cas a un MPD construit et lève exactement son message, avec le chemin de l'élément."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §5.10.2 ; plan M8d (à écrire)"
+  status: draft
+
+# ── Contrôles du manifeste (famille DASH) ────────────────────────────────────
+
+- id: DASH.CHECK.01
+  title: Famille de rapport DASH et sous-familles
+  description: "Les messages du contrôle d'un MPD vont dans la famille DASH, avec les sous-familles proposées MPD, Period, Adressage, SegmentTimeline, Profil, Joignabilité, Alignement, Déclaré, Événements, Protection, Direct (liste à valider, Q7). Les défauts du conteneur d'un segment restent dans leurs familles (MP4, TS)."
+  domain: F17
+  lot: M8
+  acceptance:
+    - "Chaque message DASH du corpus fautif porte la famille DASH et sa sous-famille ; le filtre du rapport les retrouve."
+    - "Les libellés existent en français et en anglais."
+  levels: [unit, ui]
+  source: "spec M8 §3.3, §3.5 ; maquette Report (DASH) ; Q7 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.CHECK.02
+  title: "Syntaxe et structure du MPD"
+  description: "Sont signalés, à la ligne et au chemin fautifs : attribut obligatoire absent (MPD@profiles, MPD@minBufferTime, mediaPresentationDuration d'un MPD statique dont la dernière Period n'a pas de durée, Representation@id, Representation@bandwidth, S@d), valeur mal formée, @id de Representation ou d'AdaptationSet en double dans une Period, $Number$ et $Time$ tous deux dans @media, $Time$ sans SegmentTimeline, $Number$ sans @duration ni SegmentTimeline, Representation sans aucune information de segment."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Chaque cas a un MPD construit et lève exactement son message (dash-missing-attribute, dash-malformed-attribute, dash-duplicate-id, dash-template-invalid…)."
+    - "Les MPD propres du corpus ne lèvent aucun message de ces sous-familles."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §5.3, annexe B (schéma) ; Q5 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.CHECK.03
+  title: Continuité de la SegmentTimeline
+  description: "Un S dont @t laisse un trou ou un recouvrement avec la fin du précédent est signalé, avec l'écart en ticks et en millisecondes et le numéro du segment ; un @r négatif autre que -1, ou -1 suivi d'un S sans @t, est une erreur."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Un trou de 3 600 ticks à timescale 90 000 avant le segment 1848 produit l'avertissement dash-timeline-gap qui cite 3 600, 40 ms et 1848."
+    - "Une SegmentTimeline continue ne produit aucun message."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §5.3.9.6 ; maquette Report (DASH, d1) ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.CHECK.04
+  title: Durées des segments et des Representations
+  description: "Sont signalés : segment plus long que MPD@maxSegmentDuration ; segment d'un modèle à @duration dont la durée mesurée s'écarte de plus de 50 % de @duration (sauf le dernier) ; somme des durées d'une Representation différente de la durée de sa Period de plus d'un segment ; nombre de segments différent entre Representations vidéo d'un même AdaptationSet à durées concordantes."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Chaque cas a un MPD construit et lève exactement son message, avec le chemin de la Representation et le numéro du segment quand il y en a un."
+    - "Les MPD propres du corpus ne lèvent aucun de ces messages."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §5.3.9.2, §5.3.1.2 ; DASH-IF IOP ; spec M8 §3.3 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.CHECK.05
+  title: Segments injoignables
+  description: "Chaque segment décrit (initialisation comprise) est sondé comme en HLS (HLS.CHECK.06 : HEAD, ou GET de la plage du début, au plus 4 connexions), selon la politique de Q6. Pour un SegmentBase, le fichier est sondé une fois et le sidx lu. Un statut en erreur produit un message qui cite le segment, la Representation et l'URI."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le cas dash_template_number avec un segment en 404 produit l'erreur dash-segment-unreachable sur le bon segment et la bonne Representation."
+    - "Un segment d'initialisation en 404 produit l'erreur dash-init-unreachable ; la Representation garde sa ligne et sa table."
+    - "Le sondage ne dépasse pas 4 connexions simultanées."
+  levels: [unit]
+  source: "spec M8 §3.3 ; Q6 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.CHECK.06
+  title: Alignement des segments entre Representations
+  description: "Le début du segment k est comparé entre les Representations vidéo d'un même AdaptationSet, par rapport à la variante de base, par une lecture légère de la tête (tfdt d'un fMP4, 1er PTS d'un TS), avec la tolérance ott.align_tolerance_ms. Erreur si @segmentAlignment (ou @subsegmentAlignment pour un SegmentBase) l'annonce, avertissement sinon. Les instants déclarés (modèle, timeline, sidx) sont aussi comparés sans réseau. Reprend HLS.CHECK.07 et MP4.HLS.02 ; les libellés parlent d'« alignement des segments »."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Deux Representations dont le segment 3 est décalé de 200 ms, avec segmentAlignment=true, produisent l'erreur dash-segment-misaligned avec l'écart par rapport à la variante de base."
+    - "Deux SegmentTimeline déclarées différentes dans un AdaptationSet à segmentAlignment=true produisent le même message sans aucune requête de segment."
+    - "Le sous-onglet Alignement de l'onglet Segments montre ces écarts."
+  levels: [unit, ui]
+  source: "ISO/IEC 23009-1 §5.3.3.2 ; spec M8 §3.3, §3.5 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.CHECK.07
+  title: Point d'accès en tête de segment
+  description: "Quand @startWithSAP (ou @subsegmentStartsWithSAP) vaut 1, 2 ou 3, la 1re unité vidéo de chaque segment (ou sous-segment du sidx) est un point d'accès du type annoncé ou meilleur. Reprend HLS.CHECK.08."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Avec startWithSAP=1, un segment qui commence par une image P produit l'erreur dash-segment-not-sap."
+    - "Sans @startWithSAP, aucun message."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §5.3.3.2, annexe I ; spec M8 §3.3 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.CHECK.08
+  title: Déclaré contre tête du premier segment
+  description: "codecs (famille, profil, niveau), width, height, frameRate, sar et mimeType (conteneur mp4 ou mp2t) déclarés sont comparés à ce que révèlent le segment d'initialisation et la tête du 1er segment. Reprend HLS.CHECK.09 et HLS.CHECK.10."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Un codecs avc1.64001F annoncé pour un flux avc1.640028 produit l'avertissement dash-codecs-mismatch."
+    - "Une résolution ou une fréquence d'images fausse produit l'avertissement dash-resolution-mismatch ou dash-framerate-mismatch."
+    - "Un mimeType video/mp4 sur des segments TS produit l'erreur dash-mime-mismatch."
+    - "Les MPD propres du corpus ne lèvent aucun de ces messages."
+  levels: [unit]
+  source: "spec M8 §3.3 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.CHECK.09
+  title: "@bandwidth contre le débit mesuré"
+  description: "@bandwidth est vérifié selon sa définition (ISO/IEC 23009-1 §5.3.5.2) : livrée à @bandwidth à partir de tout début de segment, la Representation doit tenir avec @minBufferTime de mise en mémoire. Les tailles viennent du sondage (Content-Length) ou du sidx ; le débit moyen mesuré est donné en information."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Une Representation dont un segment pèse trois fois les autres, au-delà de ce que @minBufferTime absorbe, produit l'avertissement dash-bandwidth-exceeded qui cite le premier segment fautif."
+    - "Les Representations du corpus propre ne produisent aucun avertissement."
+    - "Sans taille connue pour un segment, le contrôle est sauté pour lui et l'information dash-bandwidth-unchecked le dit."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §5.3.5.2 ; spec M8 §3.3 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.CHECK.10
+  title: Cohérence d'un AdaptationSet
+  description: "Les Representations d'un AdaptationSet ont le même contentType et le même conteneur ; la même famille de codec sauf déclaration contraire ; des débits distincts. Avec @bitstreamSwitching=true, leurs segments d'initialisation sont compatibles (portée selon Q3)."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Un AdaptationSet mêlant avc1 et hvc1 produit l'avertissement dash-adaptationset-mixed."
+    - "Deux Representations de même @bandwidth produisent l'information dash-bandwidth-duplicate."
+    - "Le corpus propre ne lève aucun de ces messages."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §5.3.3 ; DASH-IF IOP ; Q3 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.CHECK.11
+  title: xlink signalé
+  description: "Un élément qui porte xlink:href (Period, AdaptationSet, EventStream, SegmentList) est traité selon Q1 ; dans la proposition, il n'est pas résolu : il est gardé tel que déclaré et l'information dash-xlink-unresolved cite l'URL."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Une Period à xlink:href produit l'information dash-xlink-unresolved, sans requête vers l'URL, et l'ouverture du reste du MPD n'échoue pas."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §5.5 ; Q1 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.CHECK.12
+  title: "Contrôle d'un MPD : tâche de fond partagée"
+  description: "Le contrôle d'un MPD est la même analyse de fond que pour HLS (HLS.CHECK.15) : une fois par ouverture, progression monotone, résultats partiels, annulation en moins de 500 ms ; il lit les sidx, sonde les segments et lit les têtes. Analyser une Representation ou en changer ne le relance pas et ne relit pas le MPD."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Avec un serveur qui fige tous les segments, l'annulation rend la main en moins de 500 ms ; les messages produits restent consultables."
+    - "Changer de Representation analysée ne fait aucune nouvelle requête du MPD ni du contrôle."
+  levels: [unit]
+  source: "spec M8 §3.3 ; plan M8d (à écrire)"
+  status: draft
+
+# ── Analyse d'une Representation ─────────────────────────────────────────────
+
+- id: DASH.VAR.01
+  title: Representation fMP4/CMAF analysée de bout en bout
+  description: "Une Representation vidéo en fMP4/CMAF est analysée avec les vues d'un fMP4 (image, données, syntaxe, rapport, arbre des boîtes d'un segment), sa table des segments, ses événements emsg et la continuité chaînée entre segments (SEG.CONT.01). Reprend les lecteurs de M8b."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Pour chacun des cas dash_template_number, dash_template_time, dash_list et dash_single_file, la Representation de tête donne le même nombre d'images que le fichier d'origine et aucune erreur de continuité aux limites de segment."
+    - "Un tfdt qui saute entre les segments 4 et 5 sans changement de Period produit un défaut qui cite le segment 5."
+    - "Sélectionner un segment montre l'arbre de ses boîtes (UI.BOX.01)."
+  levels: [unit, e2e]
+  source: "spec M8 §3.2, §4 (M8d) ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.VAR.02
+  title: Representation en TS (profils mp2t)
+  description: "Une Representation dont les segments sont des TS (mimeType video/mp2t, profils mp2t-main ou mp2t-simple) est analysée comme une variante HLS sur TS (lecteurs de M8a, TR 101 290, événements ID3 et SCTE-35), avec son éventuel segment d'initialisation TS en tête. Portée selon Q1."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le cas dash_ts (MPD écrit sur les segments TS d'un cas HLS du corpus) donne le même nombre d'images et les mêmes messages TR 101 290 que la variante HLS."
+  levels: [unit]
+  source: "ISO/IEC 23009-1 §7.4 ; spec M8 §4 (M8d) ; Q1 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.VAR.03
+  title: AdaptationSet audio, texte et autres sans analyse de trames
+  description: "Une Representation d'un AdaptationSet audio a le contrôle du manifeste, la table des segments et les événements, sans analyse de ses trames (M9) ; l'interface le dit. Un AdaptationSet de texte (stpp, wvtt) ou d'images (miniatures) est listé avec ses attributs et contrôlé, sans analyse (M10, M12)."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "« Analyser » sur la Representation audio du cas dash_template_number ouvre sa table des segments et ses événements, sans vue image, avec la mention « analyse audio avec M9 »."
+    - "Un AdaptationSet stpp construit apparaît dans l'arbre, sans action d'analyse, avec ses messages de contrôle."
+  levels: [unit, ui]
+  source: "spec M8 §2 (décision 6), §6 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.VAR.04
+  title: Representation analysée d'office ou au choix
+  description: "Aucune Representation n'est analysée d'office, sauf quand le MPD n'en a qu'une vidéo. « Analyser cette Representation » se lance depuis son nœud ; la Representation analysée est marquée."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Un MPD à une seule Representation vidéo l'analyse à l'ouverture ; un MPD à trois n'en analyse aucune et ouvre l'onglet Variantes."
+    - "« Analyser cette Representation » est disponible sur chaque Representation vidéo."
+  levels: [unit, ui]
+  source: "spec M8 §12 ; plan M8d (à écrire)"
+  status: draft
+
+# ── Rapport et interface ─────────────────────────────────────────────────────
+
+- id: RPT.POS.02
+  title: Position d'un message DASH
+  description: "Un message de manifeste DASH est localisé par le chemin de son élément, Period et AdaptationSet par rang à partir de 0, Representation et Event par @id (rang à défaut), par exemple Period[0]/AdaptationSet[0]/Representation[v720], plus la ligne de l'élément ; un attribut s'écrit MPD@type. Un message dans une Representation analysée est localisé par « segment n° + octet » (RPT.POS.01). Étend RPT.POS.01."
+  domain: F17
+  lot: M8
+  acceptance:
+    - "Un message sur la Representation v720 du 1er AdaptationSet de la 1re Period porte le chemin Period[0]/AdaptationSet[0]/Representation[v720] et sa ligne."
+    - "Un message sans élément précis porte le chemin MPD."
+    - "Cliquer sur la position ouvre la vue Manifeste à l'élément."
+  levels: [unit, ui]
+  source: "spec M8 §3.5 (Rapport) ; maquette Report (DASH) ; Q9 ; plan M8d (à écrire)"
+  status: draft
+
+- id: UI.DASH.TREE.01
+  title: "Arbre d'un MPD : MPD › Period › AdaptationSet › Representation"
+  description: "L'arbre montre le MPD (type, nombre de Period, marque direct), chaque Period (id, début, durée), chaque AdaptationSet (type, codec, mode d'adressage, langue), chaque Representation (id, débit, résolution, nombre de segments et leur origine), les EventStream, avec LED et compteurs. Les Period au-delà de la première sont repliées. Aucun nœud de segment. Étend UI.OTT.TREE.01."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le MPD de dash_multiperiod donne MPD › 2 Period › AdaptationSet › Representation, avec les libellés de la maquette StructureTree (source dash)."
+    - "Un MPD de 3 h à 5 Representations de 1 800 segments ne donne aucun nœud de segment."
+    - "Une Representation protégée porte le cadenas ; une Representation audio, la mention M9."
+    - "Les libellés existent en français et en anglais, thèmes sombre et clair."
+  levels: [ui]
+  source: "spec M8 §3.5 ; maquette StructureTree (dash), M8cDASH ; plan M8d (à écrire)"
+  status: draft
+
+- id: UI.DASH.MANIFEST.01
+  title: Vue Manifeste d'un MPD
+  description: "La vue Manifeste montre le XML du MPD tel que reçu, avec numéros de ligne, coloration, éléments repliables et messages en marge. Les segments calculés d'un SegmentTemplate ou d'une SegmentTimeline se déroulent sous l'élément, pour la Representation choisie, comme lignes synthétiques au style « calculé » (trame de points, « C »), non numérotées, par pages (Q8). Une case « Afficher les segments calculés » les masque. Le texte d'origine n'est jamais modifié. Étend UI.MANIFEST.01."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le MPD du cas dash_template_time s'affiche octet pour octet, avec ses numéros de ligne."
+    - "Dérouler la SegmentTimeline d'une Representation de 1 800 segments affiche la 1re page sans geler l'interface."
+    - "Case décochée, le texte affiché est exactement le MPD reçu."
+    - "Cliquer sur un message du rapport qui porte un chemin DASH mène à l'élément."
+  levels: [ui]
+  source: "spec M8 §3.5 ; brief M8 §5.3 ; maquette ManifestView (dash) ; Q8 ; plan M8d (à écrire)"
+  status: draft
+
+- id: UI.DASH.SEG.01
+  title: Onglets Variantes et Segments d'un MPD
+  description: "L'onglet Segments d'une Representation montre l'origine (listé, calculé, reconstitué) avec la légende et le style « C » des segments calculés, la Period de chaque segment, et la synthèse « N segments calculés · $Number$ a à b ». L'onglet Variantes regroupe les Representations par Period et AdaptationSet. Étend UI.SEG.TAB.01."
+  domain: F14
+  lot: M8
+  acceptance:
+    - "Le cas dash_template_number donne la synthèse « N segments calculés · $Number$ 1 à N » et le style calculé sur chaque ligne."
+    - "Le cas dash_multiperiod sépare visiblement les segments des deux Period."
+    - "L'onglet Variantes regroupe les Representations par Period et AdaptationSet."
+  levels: [ui]
+  source: "spec M8 §3.5 ; brief M8 §5 ; maquette SegmentsView (dash) ; plan M8d (à écrire)"
+  status: draft
+
+# ── Performances et corpus ───────────────────────────────────────────────────
+
+- id: PERF.DASH.OPEN.01
+  title: Arbre d'un MPD affiché en moins de 2 s
+  description: "L'ouverture d'un MPD affiche l'arbre rapidement, quel que soit le mode d'adressage ; la lecture des sidx et le sondage des segments se poursuivent en tâche de fond. Étend PERF.OTT.OPEN.01."
+  domain: TRANS
+  lot: M8
+  acceptance:
+    - "Sur réseau local, l'arbre d'un MPD de 3 h à 5 Representations est affiché en moins de 2 s pour chacun des adressages : SegmentTemplate $Number$, SegmentTimeline (1 800 S par Representation), SegmentList (1 800 SegmentURL), SegmentBase."
+    - "Le sondage et la lecture des sidx ne bloquent pas l'interface."
+  levels: [measure]
+  source: "spec M8 §10 ; plan M8d (à écrire)"
+  status: draft
+
+- id: PERF.DASH.NAV.01
+  title: Navigation dans une Representation DASH
+  description: "Les seuils de PERF.OTT.SEEK.01 (saut vers un segment pas en cache, segments en cache) s'appliquent à une Representation DASH, y compris en SegmentBase (requêtes Range dans un seul fichier)."
+  domain: TRANS
+  lot: M8
+  acceptance:
+    - "Sur les cas dash_template_number et dash_single_file du banc, le saut vers un segment pas en cache prend moins de 1 s au p95, et les seuils PERF.STEP et PERF.SEEK tiennent en cache."
+  levels: [measure]
+  source: "spec M8 §10 ; plan M8d (à écrire)"
+  status: draft
+
+- id: DASH.CORPUS.01
+  title: Corpus DASH local
+  description: "cargo xtask corpus produit, sans Internet, les cas DASH : dash_template_number, dash_template_time, dash_timeline_number, dash_list, dash_single_file (muxeur dash de FFmpeg), et, écrits par xtask sur ces sorties, dash_multiperiod, dash_dynamic, dash_events (EventStream, InbandEventStream, emsg injectés), dash_protected (ContentProtection sur l'init CENC de M8b), dash_ts (MPD mp2t sur des segments TS du corpus HLS), plus les cas fautifs construits (segment absent, Representations désalignées, trou de SegmentTimeline, codecs et résolution faux, débit dépassé, violation de profil, DOCTYPE)."
+  domain: TRANS
+  lot: M8
+  acceptance:
+    - "Chaque cas est généré de façon reproductible (même empreinte d'une génération à l'autre, à version de FFmpeg égale) et servi par le serveur de test local."
+    - "Chaque cas fautif lève exactement le message qu'il cible ; les cas propres n'en lèvent aucun de la famille DASH."
+  levels: [unit]
+  source: "spec M8 §8 (corpus) ; plan M8d (à écrire)"
+  status: draft
