@@ -384,6 +384,9 @@ describe("download, then open", () => {
     const failure = within(dialog).getByTestId("open-url-failure");
     expect(failure).toHaveTextContent("Échec du téléchargement");
     expect(failure).toHaveTextContent("Place insuffisante pour le téléchargement");
+    // Le message vaut pour cette URL : retiré dès qu'elle change.
+    fireEvent.change(within(dialog).getByTestId("open-url-field"), { target: { value: "https://cdn.lab/small.ts" } });
+    expect(within(dialog).queryByTestId("open-url-failure")).toBeNull();
   });
 
   test("a resource that is a playlist offers the HLS local copy", async () => {

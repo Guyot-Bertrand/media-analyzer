@@ -5,7 +5,9 @@
 // locale de `hls_cmaf` réduite à une variante : manifeste local ouvert, message « copie locale de
 // <URL> » au rapport, et « Voir l'original » dans la vue Manifeste (choix partiel : le maître est
 // réécrit, son original gardé).
-import { dirname } from "node:path";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
 import { bridgePerFile, corpusFile, expect, test } from "./fixtures";
@@ -61,9 +63,9 @@ test("hls_cmaf copied with one variant opens as a local manifest", async ({ app 
   await downloadUrl(page, url);
   const dialog = page.getByTestId("hls-copy-dialog");
   await expect(dialog.getByTestId("hls-copy-variant")).toHaveCount(2, { timeout: STEP_TIMEOUT_MS });
-  // Une variante : la 2e décochée ; choix partiel signalé.
+  // Une variante : la 2e décochée ; le moteur dit que le maître sera réécrit.
   await dialog.getByTestId("hls-copy-variant").nth(1).getByRole("checkbox").uncheck();
-  await expect(dialog.getByTestId("hls-copy-partial")).toBeVisible();
+  await expect(dialog.getByTestId("hls-copy-rewritten")).toBeVisible({ timeout: STEP_TIMEOUT_MS });
   const start = dialog.getByTestId("hls-copy-start");
   await expect(start).not.toHaveAttribute("aria-disabled", "true", { timeout: STEP_TIMEOUT_MS });
   await start.click();
@@ -82,4 +84,41 @@ test("hls_cmaf copied with one variant opens as a local manifest", async ({ app 
   await original.check();
   await expect(page.getByTestId("manifest-view")).toContainText("v1/index.m3u8");
   await expect(page.getByTestId("manifest-view")).not.toContainText(`${server.origin}/v1/index.m3u8`);
+});
+
+// Revue M7 : à 1366 × 768 (écran du porteur), la fenêtre de choix d'un maître à dix variantes
+// tient dans l'écran, « Télécharger » visible (la liste défile seule).
+test.describe("at 1366×768", () => {
+  test.use({ viewport: { width: 1366, height: 768 } });
+
+  test("the HLS copy window of a ten-variant master fits the screen", async ({ app }) => {
+    covers("NET.DL.02");
+    test.setTimeout(120_000);
+    const { page } = app;
+    const dir = mkdtempSync(join(tmpdir(), "ma-dl-ten-"));
+    try {
+      const src = dirname(corpusFile("hls_cmaf/master.m3u8"));
+      cpSync(src, dir, { recursive: true });
+      const master = readFileSync(join(src, "master.m3u8"), "utf8");
+      const lines = master.split("\n").filter((l) => l.startsWith("#EXT-X-STREAM-INF"));
+      const body = Array.from({ length: 10 }, (_, i) => `${lines[i % 2] ?? ""}\nv${i % 2}/index.m3u8\n`).join("");
+      writeFileSync(join(dir, "master.m3u8"), `#EXTM3U\n#EXT-X-VERSION:7\n${body}`);
+      server = await startTestHttpServer(dir);
+      await downloadUrl(page, server.url("master.m3u8"));
+      const dialog = page.getByTestId("hls-copy-dialog");
+      await expect(dialog.getByTestId("hls-copy-variant")).toHaveCount(10, { timeout: STEP_TIMEOUT_MS });
+      const box = await dialog.boundingBox();
+      expect(box).not.toBeNull();
+      if (box !== null) {
+        expect(box.y).toBeGreaterThanOrEqual(0);
+        expect(box.y + box.height).toBeLessThanOrEqual(768);
+        expect(box.x + box.width).toBeLessThanOrEqual(1366);
+      }
+      await expect(dialog.getByTestId("hls-copy-start")).toBeInViewport();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

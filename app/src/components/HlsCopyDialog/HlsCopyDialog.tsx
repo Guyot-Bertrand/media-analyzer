@@ -4,16 +4,16 @@
 // revient même quand les copier toutes dépasserait le budget de lecture du manifeste. Il peut
 // prendre jusqu'à une minute (maître et playlists lus) : la fenêtre le dit. Toutes les variantes
 // sont cochées d'emblée (« toutes » : `variants: null`) ; chaque changement du choix redemande
-// l'estimation (la dernière réponse seule vaut).
+// l'estimation, un appel à la fois après un court délai (revue I2).
 //
 // Estimation : Σ débit déclaré × durée des variantes choisies, comparée à la place libre de la
 // destination ; au-delà, « Télécharger » est inactif et la raison dite. Une estimation de 0 est
 // « inconnue » (débit ou durée non déclarés), jamais présentée comme tenant dans la place libre.
-// Playlist en direct : la copie sera un instantané (avertissement). Choix partiel : les URI des
-// variantes et rendus non choisis deviennent absolues, le maître n'est plus copié octet pour octet
-// (dit sous le choix). Entrée lance (hors d'une case), Échap ferme, focus piégé puis rendu.
+// Playlist en direct : la copie sera un instantané (avertissement). Maître réécrit (le plan le
+// dit, `master_rewritten` : variante, rendu ou playlist I-frame non choisis, URI absolue…) : il
+// n'est pas copié octet pour octet (dit sous le choix, Ruling 33). Entrée lance (hors d'une case), Échap ferme, focus piégé puis rendu.
 import type { DownloadDest, HlsCopyChoice, HlsCopyPlanView, HlsVariantChoice } from "@contract";
-import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { asFailure } from "../../api/errors";
 import { formatBytes, formatRate } from "../../i18n/format";
@@ -36,6 +36,9 @@ export function formatClock(seconds: number): string {
   const ss = String(s).padStart(2, "0");
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
+
+/** Délai entre le dernier changement du choix et la demande de son estimation (revue I2). */
+export const ESTIMATE_DEBOUNCE_MS = 300;
 
 /** Choix envoyé au moteur : toutes cochées ⇒ `null` (toutes, maître copié tel quel). */
 function choiceOf(variants: readonly HlsVariantChoice[], checked: ReadonlySet<number>, audio: boolean, iframe: boolean): HlsCopyChoice {
@@ -75,7 +78,16 @@ export function HlsCopyDialog({
   const [checked, setChecked] = useState<ReadonlySet<number>>(new Set());
   const [audio, setAudio] = useState(true);
   const [iframe, setIframe] = useState(false);
-  const asked = useRef(0);
+  /** Une estimation est en vol ; choix à estimer maintenant ; fenêtre encore montée. */
+  const inFlight = useRef(false);
+  const latest = useRef<string | null>(null);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const before = document.activeElement;
@@ -110,28 +122,42 @@ export function HlsCopyDialog({
   const none = list.status === "ready" && choice.variants !== null && choice.variants.length === 0;
   const choiceKey = JSON.stringify(choice);
 
-  // Estimation du choix courant (la dernière demandée seule vaut) ; en attente tant que la
-  // réponse n'estime pas ce choix.
+  // Estimation du choix courant (revue I2) : chaque `download_plan` relit les playlists (jusqu'à
+  // une minute, sans annulation) ; un seul est donc en vol, demandé `ESTIMATE_DEBOUNCE_MS` après
+  // le dernier changement du choix. Une réponse ne vaut que pour le choix courant ; sinon, le
+  // choix courant est demandé à son tour. En attente tant qu'aucune réponse n'estime ce choix.
+  const wanted = list.status === "ready" && !none ? choiceKey : null;
+  const send = useRef<(key: string) => void>(() => undefined);
+  useLayoutEffect(() => {
+    send.current = (key: string): void => {
+      inFlight.current = true;
+      const settle = (plan: Plan): void => {
+        inFlight.current = false;
+        if (!alive.current) return;
+        if (key === latest.current) setEstimated({ key, plan });
+        else if (latest.current !== null) send.current(latest.current);
+      };
+      client.call("download_plan", { url, choice: JSON.parse(key) as HlsCopyChoice, dest }).then(
+        (view) => settle({ status: "ready", view }),
+        (e: unknown) => settle({ status: "failed", ...failureText(asFailure(e)) }),
+      );
+    };
+  });
   useEffect(() => {
-    if (list.status !== "ready" || none) return;
-    const n = ++asked.current;
-    client.call("download_plan", { url, choice: JSON.parse(choiceKey) as HlsCopyChoice, dest }).then(
-      (view) => {
-        if (n === asked.current) setEstimated({ key: choiceKey, plan: { status: "ready", view } });
-      },
-      (e: unknown) => {
-        if (n !== asked.current) return;
-        setEstimated({ key: choiceKey, plan: { status: "failed", ...failureText(asFailure(e)) } });
-      },
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, url, dest, list.status, none, choiceKey]);
+    latest.current = wanted;
+    if (wanted === null) return;
+    const timer = window.setTimeout(() => {
+      if (!inFlight.current) send.current(wanted);
+    }, ESTIMATE_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [wanted]);
   const estimate: Plan = estimated !== null && estimated.key === choiceKey ? estimated.plan : { status: "pending" };
 
   const plan = estimate.status === "ready" ? estimate.view : null;
   const unknown = plan !== null && plan.estimate_bytes === 0;
   const tooLarge = plan !== null && !unknown && plan.estimate_bytes > plan.free_bytes;
-  const partial = choice.variants !== null;
+  // Le moteur dit si le maître sera réécrit (Ruling 33) ; inconnu : rien n'est dit.
+  const rewritten = plan?.master_rewritten === true;
   const live = plan?.live === true || (list.status === "ready" && list.view.live);
   const ready = plan !== null && !none && !tooLarge;
   const bytes = (n: number): string => formatBytes(n, l);
@@ -291,10 +317,10 @@ export function HlsCopyDialog({
                 {t("hls-copy-live")}
               </div>
             )}
-            {partial && !none && (
-              <div className="open-url-msg hls-copy-note" data-testid="hls-copy-partial">
+            {rewritten && !none && (
+              <div className="open-url-msg hls-copy-note" data-testid="hls-copy-rewritten">
                 <Led state="info" size={12} label={t(LED_LABEL_IDS.info)} />
-                {t("hls-copy-partial")}
+                {t("hls-copy-rewritten")}
               </div>
             )}
             {reason !== null && (

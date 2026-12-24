@@ -173,7 +173,7 @@ export function DownloadPanel({
         {done && (
           <div className="open-url-msg" data-testid="download-finished">
             <Led state={missingCount > 0 ? "warn" : "ok"} size={12} label={t(LED_LABEL_IDS[missingCount > 0 ? "warn" : "ok"])} />
-            {t("download-finished", { files: formatInt(info.files_done, l), bytes: bytes(info.received) })}
+            {t("download-finished", { n: info.files_done, count: formatInt(info.files_done, l), bytes: bytes(info.received) })}
           </div>
         )}
         {done && missingCount > 0 && (
@@ -194,7 +194,7 @@ export function DownloadPanel({
             </ul>
             {more > 0 && (
               <span className="download-missing-more" data-testid="download-missing-more">
-                {t("download-missing-more", { count: formatInt(more, l) })}
+                {t("download-missing-more", { n: more, count: formatInt(more, l) })}
               </span>
             )}
           </section>

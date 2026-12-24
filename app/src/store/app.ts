@@ -482,6 +482,17 @@ export function laterDownload(a: DownloadInfo | undefined, b: DownloadInfo): Dow
   return DOWNLOAD_RANK[a.state] > DOWNLOAD_RANK[b.state] ? a : b;
 }
 
+/** Téléchargements gardés par le store (les plus récents) : la carte ne grandit pas sans fin. */
+export const DOWNLOADS_CAP = 32;
+
+/** Les `DOWNLOADS_CAP` téléchargements aux identifiants les plus grands (revue M11). */
+export function keepDownloads(all: Record<DownloadId, DownloadInfo>): Record<DownloadId, DownloadInfo> {
+  const ids = Object.keys(all).map(Number);
+  if (ids.length <= DOWNLOADS_CAP) return all;
+  const kept = ids.sort((a, b) => b - a).slice(0, DOWNLOADS_CAP);
+  return Object.fromEntries(kept.map((id) => [id, all[id]])) as Record<DownloadId, DownloadInfo>;
+}
+
 /** Journal fusionné par numéro (union, ordre croissant, plafonné). */
 export function mergeLifecycle(a: LifecycleMessage[], b: LifecycleMessage[]): LifecycleMessage[] {
   const bySeq = new Map<number, LifecycleMessage>();
@@ -719,7 +730,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
           return;
         case "download":
           // Téléchargement (NET.DL.01, NET.DL.02) : hors session ; l'état le plus avancé est gardé.
-          set({ downloads: { ...s.downloads, [e.info.id]: laterDownload(s.downloads[e.info.id], e.info) } });
+          set({ downloads: keepDownloads({ ...s.downloads, [e.info.id]: laterDownload(s.downloads[e.info.id], e.info) }) });
           return;
         default:
           break;

@@ -22,15 +22,14 @@ import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { Icon } from "../TitleBar/icons";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { CERT_IGNORED_PATH } from "../StructureTree/tree";
-import { urlParts, validateUrl } from "./url";
+import { isDashUrl, isHlsUrl, urlParts, validateUrl } from "./url";
 import "../ErrorDialog/ErrorDialog.css";
 import "./OpenUrlDialog.css";
 
 /** Indication sous le champ d'une URL valide, d'après l'extension du chemin. */
 function okMessageId(url: string): string {
-  const path = /^[^?#]*/.exec(url)?.[0] ?? "";
-  if (/\.m3u8$/i.test(path)) return "open-url-ok-m3u8";
-  if (/\.mpd$/i.test(path)) return "open-url-ok-mpd";
+  if (isHlsUrl(url)) return "open-url-ok-m3u8";
+  if (isDashUrl(url)) return "open-url-ok-mpd";
   return "open-url-ok-other";
 }
 
@@ -87,6 +86,8 @@ export function OpenUrlDialog({
   const [value, setValue] = useState(initial);
   const [download, setDownload] = useState(downloadChecked);
   const [dest, setDest] = useState<DownloadDest>(downloadDest);
+  // Le message d'échec vaut pour l'URL et la case du retour : retiré dès qu'elles changent.
+  const [shownFailure, setShownFailure] = useState(failure);
   const checked = validateUrl(value);
   const canDownload = onDownload !== undefined;
   const urls = recents.filter((r) => r.kind === "url");
@@ -180,7 +181,10 @@ export function OpenUrlDialog({
           aria-invalid={!checked.ok || undefined}
           aria-describedby={`${id}-msg`}
           placeholder="https://"
-          onChange={(e) => setValue(e.currentTarget.value)}
+          onChange={(e) => {
+            setValue(e.currentTarget.value);
+            setShownFailure(null);
+          }}
         />
         <div
           id={`${id}-msg`}
@@ -199,7 +203,10 @@ export function OpenUrlDialog({
                   type="checkbox"
                   data-testid="open-url-download"
                   checked={download}
-                  onChange={(e) => setDownload(e.currentTarget.checked)}
+                  onChange={(e) => {
+                    setDownload(e.currentTarget.checked);
+                    setShownFailure(null);
+                  }}
                 />
                 {t("open-url-download")}
               </label>
@@ -225,13 +232,13 @@ export function OpenUrlDialog({
             </div>
           </div>
         )}
-        {failure !== null && (
+        {shownFailure !== null && (
           <div className="open-url-failure" role="alert" data-testid="open-url-failure">
             <Led state="err" size={12} label={t(LED_LABEL_IDS.err)} />
             <div className="open-url-failure-text">
-              <span>{failure.message}</span>
-              {failure.detail !== null && <span className="open-url-failure-detail">{failure.detail}</span>}
-              {failure.playlist && onHlsCopy !== undefined && checked.ok && (
+              <span>{shownFailure.message}</span>
+              {shownFailure.detail !== null && <span className="open-url-failure-detail">{shownFailure.detail}</span>}
+              {shownFailure.playlist && onHlsCopy !== undefined && checked.ok && (
                 <button
                   type="button"
                   className="button button-secondary open-url-failure-action"

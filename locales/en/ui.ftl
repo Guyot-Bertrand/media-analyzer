@@ -2539,12 +2539,18 @@ download-rate = Rate: { $rate }/s
 download-cancel = Cancel
 download-cancel-tip = Stop the download: the partial file is deleted; an HLS copy keeps its complete files, which a new run skips (Esc)
 download-live = Live playlist: the copy is a snapshot of the segments listed at download time; the rest of the live stream is not copied.
-download-finished = Copy finished: { $files } files, { $bytes }. The local manifest is opening.
+download-finished = { $n ->
+    [one] Copy finished: { $count } file, { $bytes }. The local manifest is opening.
+   *[other] Copy finished: { $count } files, { $bytes }. The local manifest is opening.
+}
 download-missing = { $count ->
     [one] { $count } missing resource, kept missing in the copy:
    *[other] { $count } missing resources, kept missing in the copy:
 }
-download-missing-more = and { $count } more
+download-missing-more = { $n ->
+    [one] and { $count } other
+   *[other] and { $count } others
+}
 download-missing-list = Resources missing from the copy
 download-missing-refused = Refused or unresolvable URI: { $uri }
 download-cause-refused = refused (local file, outside the server or unresolvable)
@@ -2563,7 +2569,7 @@ hls-copy-dest-downloads = Destination: Downloads folder
 hls-copy-pending = Reading the master and playlists… (up to one minute)
 hls-copy-variants = Variants
 hls-copy-all = All variants
-hls-copy-all-tip = Check or uncheck all variants; with all checked, the master is copied as is
+hls-copy-all-tip = Check or uncheck all variants
 hls-copy-variant = Variant { $rank }
 hls-copy-variant-rate-unknown = bandwidth not declared
 hls-copy-variant-duration-unknown = unknown duration
@@ -2578,7 +2584,7 @@ hls-copy-estimating = Estimating the size…
 hls-copy-too-large = Not enough space: the estimate ({ $estimate }) exceeds the free space ({ $free }) at the destination. Choose fewer variants, or the other destination.
 hls-copy-none = Check at least one variant.
 hls-copy-live = Live playlist: the copy will be a snapshot of the segments listed at download time; the rest of the live stream is not copied.
-hls-copy-partial = Partial choice: the URIs of the variants and renditions not chosen become absolute remote URLs; the master is then no longer copied byte for byte (the original is kept as “.orig”).
+hls-copy-rewritten = The master will be rewritten: the URIs of the variants, renditions or I-frame playlists not chosen become absolute remote URLs; it is not copied byte for byte (the original is kept as “.orig”).
 hls-copy-start = Download
 hls-copy-start-tip = Copy the chosen playlists and segments, then open the local manifest
 hls-copy-cancel-tip = Esc

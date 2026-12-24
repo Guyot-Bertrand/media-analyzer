@@ -67,7 +67,7 @@ import { FileBrowser } from "../FileBrowser/FileBrowser";
 import { DropNotice, type Notice } from "./DropNotice";
 import { FormatChoiceDialog } from "../FormatChoiceDialog/FormatChoiceDialog";
 import { OpenUrlDialog, type DownloadFailureText } from "../OpenUrlDialog/OpenUrlDialog";
-import { validateUrl } from "../OpenUrlDialog/url";
+import { isHlsUrl, validateUrl } from "../OpenUrlDialog/url";
 import { OPEN_SHORTCUT, OPEN_URL_SHORTCUT } from "../TitleBar/TitleBar";
 
 /** Format imposé à l'ouverture, et sa mémorisation pour l'extension. */
@@ -121,12 +121,6 @@ function asFailure(e: unknown): Failure {
 
 /** Élément qui reprend le focus quand un dialogue se ferme sans autre cible (bouton d'ouverture). */
 const FOCUS_AFTER = "[data-open-focus]";
-
-/** URL d'une playlist HLS (extension du chemin) : la copie locale passe par la fenêtre de choix. */
-export function isHlsUrl(url: string): boolean {
-  const path = /^[^?#]*/.exec(url)?.[0] ?? "";
-  return /\.m3u8$/i.test(path);
-}
 
 /** Téléchargement suivi par le panneau. */
 interface DownloadRun {
@@ -393,10 +387,14 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   const end = download !== null && info !== null && info.state !== "running" ? info : null;
   if (download !== null && end !== null && seenEnd !== end.id) {
     setSeenEnd(end.id);
-    if (end.state === "done") {
-      if (end.path !== null) setToOpen({ n: end.id, path: end.path, origin: download.url });
+    if (end.state === "done" && end.path !== null) {
+      setToOpen({ n: end.id, path: end.path, origin: download.url });
       // Absents à lire : le panneau reste ouvert sur leur liste.
       if (end.missing.length + (end.missing_more ?? 0) === 0) setDownload(null);
+    } else if (end.state === "done") {
+      // Fini sans fichier à ouvrir (jamais attendu du moteur) : dit, pas tu (revue M10).
+      setDownload(null);
+      setUrlDialog({ initial: download.url, failure: new TransportFailure("other", "download done without a path") });
     } else {
       setDownload(null);
       if (end.state === "failed") {
@@ -426,6 +424,9 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
       ? { error: new EngineFailure(mine.error), path: opened.path, ...(opened.typed === undefined ? {} : { typed: opened.typed }) }
       : null);
   const needsFormat = mine?.state === "needs_format" && opened !== null ? opened : null;
+  // Ouverture du fichier téléchargé en échec : le dialogue d'erreur remplace le panneau (un seul
+  // dialogue à la fois, revue M6).
+  if (failure !== null && download !== null && download.id !== null && seenEnd === download.id) setDownload(null);
 
   // Fichier prêt : ajouté en tête des récents, avec ce que l'hôte en dit (taille, date).
   const readyFile = mine?.state === "ready" ? mine.file : null;

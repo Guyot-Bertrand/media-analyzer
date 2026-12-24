@@ -2539,12 +2539,18 @@ download-rate = Débit : { $rate }/s
 download-cancel = Annuler
 download-cancel-tip = Arrêter le téléchargement : le fichier partiel est supprimé ; une copie HLS garde ses fichiers complets, qu’une relance saute (Échap)
 download-live = Playlist en direct : la copie est un instantané des segments listés au moment du téléchargement ; la suite du direct n’est pas copiée.
-download-finished = Copie terminée : { $files } fichiers, { $bytes }. Le manifeste local s’ouvre.
+download-finished = { $n ->
+    [one] Copie terminée : { $count } fichier, { $bytes }. Le manifeste local s’ouvre.
+   *[other] Copie terminée : { $count } fichiers, { $bytes }. Le manifeste local s’ouvre.
+}
 download-missing = { $count ->
     [one] { $count } ressource absente, que la copie garde absente :
    *[other] { $count } ressources absentes, que la copie garde absentes :
 }
-download-missing-more = et { $count } autres
+download-missing-more = { $n ->
+    [one] et { $count } autre
+   *[other] et { $count } autres
+}
 download-missing-list = Ressources absentes de la copie
 download-missing-refused = URI refusée ou non résoluble : { $uri }
 download-cause-refused = refusée (fichier local, hors du serveur ou non résoluble)
@@ -2563,7 +2569,7 @@ hls-copy-dest-downloads = Destination : dossier Téléchargements
 hls-copy-pending = Lecture du maître et des playlists… (jusqu’à une minute)
 hls-copy-variants = Variantes
 hls-copy-all = Toutes les variantes
-hls-copy-all-tip = Cocher ou décocher toutes les variantes ; toutes cochées, le maître est copié tel quel
+hls-copy-all-tip = Cocher ou décocher toutes les variantes
 hls-copy-variant = Variante { $rank }
 hls-copy-variant-rate-unknown = débit non déclaré
 hls-copy-variant-duration-unknown = durée inconnue
@@ -2578,7 +2584,7 @@ hls-copy-estimating = Estimation de la taille…
 hls-copy-too-large = Place insuffisante : l’estimation ({ $estimate }) dépasse la place libre ({ $free }) de la destination. Choisissez moins de variantes, ou l’autre destination.
 hls-copy-none = Cochez au moins une variante.
 hls-copy-live = Playlist en direct : la copie sera un instantané des segments listés au moment du téléchargement ; la suite du direct n’est pas copiée.
-hls-copy-partial = Choix partiel : les URI des variantes et rendus non choisis deviennent des URL distantes absolues ; le maître n’est alors plus copié octet pour octet (l’original est gardé sous « .orig »).
+hls-copy-rewritten = Le maître sera réécrit : les URI des variantes, rendus ou playlists I-frame non choisis deviennent des URL distantes absolues ; il n’est pas copié octet pour octet (l’original est gardé sous « .orig »).
 hls-copy-start = Télécharger
 hls-copy-start-tip = Copier les playlists et segments choisis, puis ouvrir le manifeste local
 hls-copy-cancel-tip = Échap
