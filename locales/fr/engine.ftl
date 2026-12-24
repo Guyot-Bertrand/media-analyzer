@@ -657,20 +657,20 @@ mp4-emsg-misplaced = Fragment { $fragment } : boîte emsg après le 1er moof du
 mp4-emsg-conflict = Fragment { $fragment } : boîte emsg de même schéma ({ $scheme }), valeur et identifiant ({ $id }) qu'une précédente, mais aux données différentes.
 
 # Déclaré contre mesuré (ma-open, M8c) : ce que le MP4 déclare comparé à ce que le flux mesure
-mp4-decl-sync-not-rap = Piste { $track } : { $field } déclare l'échantillon { $sample } synchrone ({ $declared }), mais le flux n'y a pas de point d'accès (image { $measured }, type de NAL { $nal_type }) ; { $count } échantillon(s) dans ce cas pour { $field } sur la période.
-mp4-decl-rap-not-sync = Piste { $track } : l'échantillon { $sample } est un point d'accès du flux ({ $measured }), mais { $field } ne le déclare pas synchrone ({ $declared }) ; { $count } échantillon(s) dans ce cas pour { $field } sur la période.
-mp4-decl-config-field = Piste { $track } : la configuration du codec déclare { $field } = { $declared }, le flux a { $measured }.
-mp4-decl-param-set = Piste { $track } : le jeu de paramètres { $kind } { $id } de l'entrée d'échantillon diffère de celui du flux ({ $field } : déclaré { $declared }, mesuré { $measured }) ; { $count } occurrence(s).
-mp4-decl-dims = Piste { $track } : dimension déclarée { $field } = { $declared }, le flux a { $measured }.
-mp4-decl-pasp = Piste { $track } : rapport d'aspect des pixels déclaré (pasp, { $field }) { $declared }, le flux a { $measured }.
-mp4-decl-colr = Piste { $track } : couleur déclarée (colr) { $field } = { $declared }, le flux a { $measured }.
-mp4-decl-duration = Piste { $track } : durée déclarée par { $field } de { $declared } ms ({ $declared_ticks } ticks), celle des échantillons est de { $measured } ms ({ $measured_ticks } ticks, timescale { $timescale }).
-mp4-decl-elst-not-on-sample = Piste { $track } : l'entrée { $entry } de la liste d'édition vidéo commence au temps média { $declared } ({ $field }, timescale de la piste), qui n'est l'instant de composition d'aucun échantillon ; l'échantillon le plus proche est composé à { $measured }.
-mp4-decl-bitrate = Piste { $track } : débit déclaré { $field } ({ $source }) de { $declared } bit/s, débit mesuré de { $measured } bit/s, écart au-delà de { $tolerance_pct } %.
-mp4-decl-frame-rate = Piste { $track } : fréquence d'images ({ $field }) déclarée { $declared }, mesurée { $measured }.
-mp4-decl-limit = Piste { $track } : limite du contrôle déclaré/mesuré atteinte { $kind ->
-        [findings] ({ $limit } constats gardés) ; ses autres écarts entre déclaré et mesuré ne sont plus rendus.
-        [edits] ({ $limit } entrées de liste d'édition) ; ses entrées suivantes ne sont plus comparées aux échantillons.
-        [durations] ({ $limit } durées d'échantillon distinctes) ; sa durée d'image n'est plus connue et ses durées déclarées ne sont plus jugées.
-       *[flags] ({ $limit } plages de drapeaux en attente) ; les drapeaux synchrones de ses fragments suivants ne sont plus comparés au flux.
+mp4-decl-sync-not-rap = Piste { $track } : { $field } déclare l'échantillon { $sample } synchrone ({ $declared }), mais le flux n'y a pas de point d'accès (image { $measured }, type de NAL { $nal_type }) ; { $count } échantillon(s) dans ce cas pour { $field } sur la période.
+mp4-decl-rap-not-sync = Piste { $track } : l'échantillon { $sample } est un point d'accès du flux ({ $measured }), mais { $field } ne le déclare pas synchrone ({ $declared }) ; { $count } échantillon(s) dans ce cas pour { $field } sur la période.
+mp4-decl-config-field = Piste { $track } : la configuration du codec déclare { $field } = { $declared }, le flux a { $measured }.
+mp4-decl-param-set = Piste { $track } : le jeu de paramètres { $kind } { $id } de l'entrée d'échantillon diffère de celui du flux ({ $field } : déclaré { $declared }, mesuré { $measured }) ; { $count } occurrence(s).
+mp4-decl-dims = Piste { $track } : dimension déclarée { $field } = { $declared }, le flux a { $measured }.
+mp4-decl-pasp = Piste { $track } : rapport d'aspect des pixels déclaré (pasp, { $field }) { $declared }, le flux a { $measured }.
+mp4-decl-colr = Piste { $track } : couleur déclarée (colr) { $field } = { $declared }, le flux a { $measured }.
+mp4-decl-duration = Piste { $track } : durée déclarée par { $field } de { $declared } ms ({ $declared_ticks } ticks), celle des échantillons est de { $measured } ms ({ $measured_ticks } ticks, timescale { $timescale }).
+mp4-decl-elst-not-on-sample = Piste { $track } : l'entrée { $entry } de la liste d'édition vidéo commence au temps média { $declared } ({ $field }, timescale de la piste), qui n'est l'instant de composition d'aucun échantillon ; l'échantillon le plus proche est composé à { $measured }.
+mp4-decl-bitrate = Piste { $track } : débit déclaré { $field } ({ $source }) de { $declared } bit/s, débit mesuré de { $measured } bit/s, écart au-delà de { $tolerance_pct } %.
+mp4-decl-frame-rate = Piste { $track } : le flux déclare { $declared } images par seconde ({ $field } du VUI ou de l'en-tête de séquence), les durées d'échantillons du MP4 (timescale ÷ durée) en donnent { $measured }.
+mp4-decl-limit = Piste { $track } : limite du contrôle déclaré/mesuré atteinte { $kind ->
+        [findings] ({ $limit } constats gardés) ; ses autres écarts entre déclaré et mesuré ne sont plus rendus.
+        [edits] ({ $limit } entrées de liste d'édition) ; ses entrées suivantes ne sont plus comparées aux échantillons.
+        [durations] ({ $limit } durées d'échantillon distinctes) ; sa durée d'image n'est plus connue et ses durées déclarées ne sont plus jugées.
+       *[flags] ({ $limit } plages de drapeaux en attente) ; les drapeaux synchrones de ses fragments suivants ne sont plus comparés au flux.
     }

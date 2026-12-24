@@ -981,7 +981,7 @@ fn method_table_is_exact() {
 )]
 fn bounds_are_exported_with_their_values() {
     use ma_engine::api as box_api;
-    let expected: [(&str, u64); 37] = [
+    let expected: [(&str, u64); 40] = [
         (
             "SETTINGS_VERSION",
             u64::from(ma_engine::api::SETTINGS_VERSION),
@@ -1016,6 +1016,9 @@ fn bounds_are_exported_with_their_values() {
         ("MAX_SIZE_MIB_MAX", 1_048_576),
         ("MAX_SIZE_MIB_DEFAULT", 20_480),
         ("ALIGN_TOLERANCE_MS_MAX", 1000),
+        ("BITRATE_TOLERANCE_PCT_MIN", 1),
+        ("BITRATE_TOLERANCE_PCT_MAX", 100),
+        ("BITRATE_TOLERANCE_PCT_DEFAULT", 10),
         ("MAX_BOX_PAGE", u64::from(ma_engine::api::MAX_BOX_PAGE)),
         (
             "MAX_BOX_ENTRIES",

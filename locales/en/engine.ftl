@@ -667,7 +667,7 @@ mp4-decl-colr = Track { $track }: declared colour (colr) { $field } = { $declare
 mp4-decl-duration = Track { $track }: duration declared by { $field } is { $declared } ms ({ $declared_ticks } ticks), the samples last { $measured } ms ({ $measured_ticks } ticks, timescale { $timescale }).
 mp4-decl-elst-not-on-sample = Track { $track }: video edit list entry { $entry } starts at media time { $declared } ({ $field }, track timescale), which is not the composition time of any sample; the nearest sample is composed at { $measured }.
 mp4-decl-bitrate = Track { $track }: declared bit rate { $field } ({ $source }) is { $declared } bit/s, measured bit rate is { $measured } bit/s, a difference beyond { $tolerance_pct } %.
-mp4-decl-frame-rate = Track { $track }: frame rate ({ $field }) declared { $declared }, measured { $measured }.
+mp4-decl-frame-rate = Track { $track }: the stream declares { $declared } frames per second ({ $field } from the VUI or sequence header), the MP4 sample durations (timescale ÷ duration) give { $measured }.
 mp4-decl-limit = Track { $track }: declared vs measured check limit reached { $kind ->
         [findings] ({ $limit } findings kept); its other differences between declared and measured are no longer reported.
         [edits] ({ $limit } edit list entries); its later entries are no longer compared with the samples.

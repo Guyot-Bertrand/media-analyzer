@@ -1560,6 +1560,8 @@ set-sec-workspace = Workspace
 set-sec-workspace-desc = Folder holding the databases of open contents and the cache of downloaded or reconstructed segments.
 set-sec-ott = OTT
 set-sec-ott-desc = HLS sources: reconstruction of live segments and check of segment alignment across variants.
+set-sec-mp4 = MP4
+set-sec-mp4-desc = MP4, MOV and fMP4 files: comparison of what the file declares with what its stream measures.
 set-net-grp-timeouts = Timeouts and retries
 set-net-connect = Connection timeout
 set-net-connect-tip = Maximum time to establish the TCP and TLS connection, from { $min } to { $max } ms
@@ -1612,6 +1614,11 @@ set-ott-tolerance = Segment alignment tolerance
 set-ott-tolerance-tip = Allowed gap between the segment starts of each variant and those of the base variant, from 0 to { $max } ms; 0: automatic
 set-ott-tolerance-note = 0: automatic (half the duration of a picture). Compares the variants of a playlist with each other; unrelated to aligning the tracks of a program on a picture (Video view).
 set-unit-mib = MiB
+set-unit-pct = %
+set-mp4-grp-rates = Declared bit rates
+set-mp4-bitrate-tol = Declared bit rate tolerance
+set-mp4-bitrate-tol-tip = Allowed gap between the bit rates declared by btrt and esds and those measured on the samples, from { $min } to { $max } %
+set-mp4-bitrate-tol-note = The average bit rate is reported if it differs from the measured one by more than this share; the max bit rate is reported if the max measured over one second exceeds it by more than this share. Applies the next time a file is opened.
 
 ## Open URL (OpenUrlDialog.dc.html, UI.URL.01)
 menu-file-open-url = Open URL…

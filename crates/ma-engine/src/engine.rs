@@ -349,20 +349,22 @@ impl Core {
     }
 
     /// Registre d'une ouverture : analyses toutes à la demande (jamais greffées sur
-    /// l'indexation), réglages TR courants, passes de fond derrière la barrière de navigation.
+    /// l'indexation), réglages TR courants, tolérance des débits MP4 (`mp4`) lue à chaque
+    /// ouverture, passes de fond derrière la barrière de navigation.
     fn registry(&self) -> Registry {
         let gate = Arc::clone(&self.gate);
         let wrap: BackgroundReader = Arc::new(move |r| gate.wrap(r));
+        let settings = self.settings.get();
         let o = OpenOptions {
             analysis: AnalysisOptions {
-                config: self.settings.get().tr101290.to_config(),
+                config: settings.tr101290.to_config(),
                 tr: Launch::OnDemand,
                 bitrate: Launch::OnDemand,
                 ..AnalysisOptions::default()
             },
             syntax: Launch::OnDemand,
             background_reader: Some(wrap),
-            ..OpenOptions::default()
+            declared: crate::settings::declared_options(&settings),
         };
         match &self.registry {
             Some(make) => make(o),

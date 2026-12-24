@@ -34,6 +34,8 @@ const LABELS: Record<string, string> = {
   ott: "set-sec-ott",
   "ott.reconstruct": "set-ott-recon",
   "ott.align_tolerance_ms": "set-ott-tolerance",
+  mp4: "set-sec-mp4",
+  "mp4.bitrate_tolerance_pct": "set-mp4-bitrate-tol",
 };
 
 export function overriddenLabel(path: string, t: Translate): string {

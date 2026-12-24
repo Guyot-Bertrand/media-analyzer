@@ -28,6 +28,10 @@ pub(crate) const RETRIES: std::ops::RangeInclusive<u32> = 0..=5;
 pub(crate) const MAX_SIZE_MIB: std::ops::RangeInclusive<u32> = 1024..=1_048_576;
 /// Bornes de `ott.align_tolerance_ms` (0 : automatique).
 pub(crate) const ALIGN_TOLERANCE_MS: std::ops::RangeInclusive<u32> = 0..=1000;
+/// Bornes de `mp4.bitrate_tolerance_pct` (M8c, MP4.DECL.05).
+pub(crate) const BITRATE_TOLERANCE_PCT: std::ops::RangeInclusive<u32> = 1..=100;
+/// Défaut de `mp4.bitrate_tolerance_pct`.
+pub(crate) const DEFAULT_BITRATE_TOLERANCE_PCT: u8 = 10;
 /// Défaut de `network.connect_timeout_ms`.
 pub(crate) const DEFAULT_CONNECT_TIMEOUT_MS: u32 = 3000;
 /// Défaut de `network.read_timeout_ms`.
@@ -376,6 +380,23 @@ impl Default for OttSettings {
     }
 }
 
+/// Réglages des contrôles MP4 (M8c).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+pub struct Mp4Settings {
+    /// Tolérance des débits déclarés (`btrt`, `esds`) contre les débits mesurés, en % ; 1 à 100 ;
+    /// lue à l'ouverture d'un fichier (un fichier déjà ouvert garde celle de son ouverture).
+    pub bitrate_tolerance_pct: u8,
+}
+
+impl Default for Mp4Settings {
+    fn default() -> Self {
+        Self {
+            bitrate_tolerance_pct: DEFAULT_BITRATE_TOLERANCE_PCT,
+        }
+    }
+}
+
 /// Tous les réglages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
@@ -403,6 +424,10 @@ pub struct Settings {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub ott: Option<OttSettings>,
+    /// Ajout v1 (M8c) : contrôles MP4 ; `None` : valeurs par défaut.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub mp4: Option<Mp4Settings>,
 }
 
 impl Default for Settings {
@@ -419,6 +444,7 @@ impl Default for Settings {
             network: None,
             workspace: None,
             ott: None,
+            mp4: None,
         }
     }
 }

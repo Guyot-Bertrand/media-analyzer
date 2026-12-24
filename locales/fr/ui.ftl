@@ -1560,6 +1560,8 @@ set-sec-workspace = Espace de travail
 set-sec-workspace-desc = Dossier des bases des contenus ouverts et du cache des segments téléchargés ou reconstitués.
 set-sec-ott = OTT
 set-sec-ott-desc = Sources HLS : reconstitution des segments d’un direct et contrôle de l’alignement des segments entre variantes.
+set-sec-mp4 = MP4
+set-sec-mp4-desc = Fichiers MP4, MOV et fMP4 : comparaison de ce que le fichier déclare avec ce que son flux mesure.
 set-net-grp-timeouts = Délais et reprises
 set-net-connect = Délai de connexion
 set-net-connect-tip = Temps maximal pour établir la connexion TCP et TLS, de { $min } à { $max } ms
@@ -1612,6 +1614,11 @@ set-ott-tolerance = Tolérance de l’alignement des segments
 set-ott-tolerance-tip = Écart admis entre les débuts de segment de chaque variante et ceux de la variante de base, de 0 à { $max } ms ; 0 : automatique
 set-ott-tolerance-note = 0 : automatique (moitié de la durée d’une image). Compare les variantes d’une playlist entre elles ; sans rapport avec l’alignement des pistes d’un programme sur une image (vue Vidéo).
 set-unit-mib = Mio
+set-unit-pct = %
+set-mp4-grp-rates = Débits déclarés
+set-mp4-bitrate-tol = Tolérance des débits déclarés
+set-mp4-bitrate-tol-tip = Écart admis entre les débits que déclarent btrt et esds et ceux mesurés sur les échantillons, de { $min } à { $max } %
+set-mp4-bitrate-tol-note = Débit moyen signalé s’il s’écarte du débit mesuré de plus de cette part ; débit max signalé si le max mesuré sur une seconde le dépasse de plus de cette part. Pris en compte à la prochaine ouverture d’un fichier.
 
 ## Ouvrir une URL (OpenUrlDialog.dc.html, UI.URL.01)
 menu-file-open-url = Ouvrir une URL…

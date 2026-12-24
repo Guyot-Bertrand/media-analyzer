@@ -55,11 +55,39 @@
 //! sur l'instant de composition (`dts + cts_offset`) d'un échantillon ; mesuré : l'instant
 //! d'échantillon le plus proche. Un message par piste (1re entrée fautive). fMP4 : instants
 //! suivis au fil des fragments, jugé à la fin d'une indexation complète.
+//!
+//! Débits (MP4.DECL.05), pistes du 1er film d'une seule entrée : `btrt` puis `esds` de l'entrée
+//! (`source`) contre les débits mesurés par [`ma_bmff::rates`] sur tous les échantillons (le code
+//! qui écrit les débits des sources propres du corpus). Moyen : divergence si
+//! `|déclaré − mesuré| × 100 > tolérance × mesuré` ; max (fenêtres glissantes d'une seconde,
+//! ISO/IEC 14496-1 §7.2.6.6) : si `max mesuré × 100 > max déclaré × (100 + tolérance)` (un max
+//! déclaré trop haut n'est pas une faute). Un champ nul n'est pas jugé (inconnu). Tolérance : celle
+//! de l'ouverture ([`DeclaredOptions::bitrate_tolerance_pct`]). MP4 non fragmenté : aux tables ;
+//! fMP4 : à la fin d'une indexation complète, comme les durées (rien après une annulation).
+//!
+//! Ruling 15 : `FFmpeg` 6.1 écrit `maxBitrate` = `avgBitrate`. Un max égal au moyen ne déclare
+//! aucun pic (le max d'ISO/IEC 14496-1 est celui de toute fenêtre d'une seconde, égal au moyen
+//! seulement pour un débit constant) : il n'est pas comparé, sans message ; le moyen l'est encore.
+//! Un message `Info` aurait marqué chaque fichier de `FFmpeg`.
+//!
+//! Un `dts` qui recule (fMP4, `tfdt` remis en arrière) vide la fenêtre de
+//! [`ma_bmff::rates::SlidingMax`] : le max mesuré est celui de chaque suite continue, une borne
+//! basse du vrai max. Il ne peut donc que taire un max déclaré trop bas, jamais en inventer un ; le
+//! moyen (somme des tailles et des durées) n'en dépend pas. La discontinuité elle-même est déjà
+//! signalée par M8b (`mp4-tfdt-gap`) : elle n'a pas de message ici.
+//!
+//! Fréquence d'images (MP4.DECL.05) : celle que déclare le SPS de référence d'une entrée (VUI,
+//! en-tête de séquence MPEG-2), seulement si `StreamDecl::frame_timing`, contre `timescale /
+//! durée` d'une vidéo du 1er film dont les durées d'échantillons sont constantes (toutes égales
+//! sauf la dernière) ; exacte en entiers (`timescale × den ≠ durée × num`). Position :
+//! configuration (`avcC`, `hvcC`), sinon entrée. MP4 non fragmenté : durées connues aux tables ;
+//! fMP4 : à la fin d'une indexation complète.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use ma_bmff::rates::{SlidingMax, avg_bitrate};
 use ma_bmff::{
     BoxPath, BoxTree, CodecConfig, Colr, Finding, FlagSource, FourCc, Fragment, Movie, SampleEntry,
     SampleTables, SubFamily, Track, Traf, VisualInfo,
@@ -69,9 +97,9 @@ use ma_es::{RapClass, StreamDecl, param_diff, param_set_ids, stream_decl};
 
 use super::index::BmffSample;
 use crate::messages::{
-    MP4_DECL_COLR, MP4_DECL_CONFIG_FIELD, MP4_DECL_DIMS, MP4_DECL_DURATION,
-    MP4_DECL_ELST_NOT_ON_SAMPLE, MP4_DECL_LIMIT, MP4_DECL_PARAM_SET, MP4_DECL_PASP,
-    MP4_DECL_RAP_NOT_SYNC, MP4_DECL_SYNC_NOT_RAP,
+    MP4_DECL_BITRATE, MP4_DECL_COLR, MP4_DECL_CONFIG_FIELD, MP4_DECL_DIMS, MP4_DECL_DURATION,
+    MP4_DECL_ELST_NOT_ON_SAMPLE, MP4_DECL_FRAME_RATE, MP4_DECL_LIMIT, MP4_DECL_PARAM_SET,
+    MP4_DECL_PASP, MP4_DECL_RAP_NOT_SYNC, MP4_DECL_SYNC_NOT_RAP,
 };
 
 /// Réglages des contrôles déclaré/mesuré.
@@ -311,6 +339,11 @@ struct EntryDecl {
     tkhd: Option<(u32, u32, At)>,
     /// SPS de référence connu : contrôles d'en-tête et d'image faits.
     referenced: bool,
+    /// Fréquence d'images du SPS de référence (`num`, `den`), s'il la déclare et qu'elle se
+    /// compare à une durée d'échantillon (`StreamDecl::frame_timing`).
+    rate: Option<(u32, u32)>,
+    /// Fréquence comparée aux durées d'échantillons (une fois par entrée).
+    rate_judged: bool,
     /// HEVC sans SPS dans la configuration : dernier VPS du flux (SPS de référence).
     vps: Option<Vec<u8>>,
     /// Empreinte (FNV-1a, taille) des derniers octets du flux jugés par (genre, identifiant), et
@@ -547,6 +580,8 @@ impl EntryDecl {
             colr: e.decl.colr.and_then(|o| at_offset(tree, o)),
             tkhd: tkhd.cloned(),
             referenced: false,
+            rate: None,
+            rate_judged: false,
             vps: None,
             judged: HashMap::new(),
         })
@@ -563,6 +598,25 @@ impl EntryDecl {
         }
         let units: Vec<&[u8]> = self.sets.iter().map(|(_, b)| b.as_slice()).collect();
         stream_decl(self.codec, &units)
+    }
+
+    /// SPS de référence `sps` connu : sa fréquence d'images gardée (voir [`frame_rate_val`]),
+    /// contrôles d'en-tête et d'image.
+    fn reference(&mut self, sps: &StreamDecl) -> Vec<Val> {
+        self.referenced = true;
+        self.rate = sps
+            .seq
+            .frame_rate
+            .filter(|r| sps.frame_timing && r.num > 0 && r.den > 0)
+            .map(|r| (r.num, r.den));
+        self.checks(sps)
+    }
+
+    /// Boîte où se range le constat de fréquence : configuration, sinon entrée (MPEG-2).
+    fn rate_at(&self) -> At {
+        self.config
+            .as_ref()
+            .map_or_else(|| self.entry.clone(), |(at, _)| (**at).clone())
     }
 
     /// Contrôles d'en-tête et d'image contre le SPS de référence `sps` (voir le module).
@@ -790,6 +844,9 @@ pub(crate) struct DeclaredChecker {
     staged_len: usize,
     /// Durées et listes d'édition du 1er film (MP4.DECL.04) ; `None` avant lui.
     film: Option<FilmTimes>,
+    /// Vidéos du 1er film aux durées d'échantillons constantes : (durée, timescale) ; connues
+    /// aux tables (MP4 non fragmenté) ou à la fin d'une indexation complète (fMP4).
+    cadence: HashMap<u32, (u32, u32)>,
 }
 
 /// Fille de type `kind` du nœud `n`.
@@ -872,6 +929,7 @@ impl DeclaredChecker {
             staged: HashMap::new(),
             staged_len: 0,
             film: None,
+            cadence: HashMap::new(),
         }
     }
 
@@ -905,7 +963,8 @@ impl DeclaredChecker {
             // Nouvel init : la durée du 1er film ne décrit plus le fichier.
             f.skip = true;
         } else {
-            let (film, limits) = FilmTimes::of(tree, movie);
+            let (mut film, limits) = FilmTimes::of(tree, movie);
+            film.tolerance = self.opts.bitrate_tolerance_pct;
             self.film = Some(film);
             self.limits.extend(limits);
         }
@@ -970,8 +1029,8 @@ impl DeclaredChecker {
             if let Some(d) = &mut d
                 && let Some(r) = d.config_reference()
             {
-                d.referenced = true;
-                let vals = d.checks(&r);
+                let mut vals = d.reference(&r);
+                vals.extend(frame_rate_val(d, self.cadence.get(&t.track_id).copied()));
                 self.add_vals(d.init, d.track, d.segment, vals);
             }
             list.push(d);
@@ -1239,6 +1298,7 @@ impl DeclaredChecker {
         if !self.on() || p.inserted {
             return;
         }
+        let cadence = self.cadence.get(&at.track).copied();
         let Some(d) = self.entries.get_mut(&(at.track, at.entry)) else {
             return;
         };
@@ -1250,15 +1310,15 @@ impl DeclaredChecker {
                     let mut units: Vec<&[u8]> = d.vps.iter().map(Vec::as_slice).collect();
                     units.push(p.bytes);
                     if let Some(r) = stream_decl(d.codec, &units) {
-                        d.referenced = true;
                         d.vps = None;
-                        vals = d.checks(&r);
+                        vals = d.reference(&r);
+                        vals.extend(frame_rate_val(d, cadence));
                     }
                 }
                 (Codec::Mpeg2, ParamKind::Mpeg2Sequence) => {
                     if let Some(r) = stream_decl(d.codec, &mpeg2_units(p.bytes)) {
-                        d.referenced = true;
-                        vals = d.checks(&r);
+                        vals = d.reference(&r);
+                        vals.extend(frame_rate_val(d, cadence));
                     }
                 }
                 _ => {}
@@ -1377,10 +1437,31 @@ impl DeclaredChecker {
             self.limits.extend(limits);
             Vec::new()
         } else {
-            film.check_tables(pairs, cancel)
+            let out = film
+                .check_tables(pairs, cancel)
                 .into_iter()
                 .map(|f| (f, None))
-                .collect()
+                .collect();
+            self.cadence = film.cadences();
+            self.judge_frame_rates();
+            out
+        }
+    }
+
+    /// Fréquence d'images de chaque entrée dont le SPS de référence est connu, contre les
+    /// durées constantes de sa piste ([`Self::cadence`]), une fois par entrée.
+    fn judge_frame_rates(&mut self) {
+        let mut keys: Vec<(u32, u32)> = self.entries.keys().copied().collect();
+        keys.sort_unstable();
+        for k in keys {
+            let cadence = self.cadence.get(&k.0).copied();
+            let Some(d) = self.entries.get_mut(&k) else {
+                continue;
+            };
+            if let Some(v) = frame_rate_val(d, cadence) {
+                let (init, track, segment) = (d.init, d.track, d.segment);
+                self.add_vals(init, track, segment, vec![v]);
+            }
         }
     }
 
@@ -1500,7 +1581,13 @@ impl DeclaredChecker {
         self.trafs.clear();
         self.queued = 0;
         let film = match self.film.take() {
-            Some(f) if complete && self.on() => f.finish(),
+            Some(f) if complete && self.on() => {
+                if f.fragmented {
+                    self.cadence = f.cadences();
+                    self.judge_frame_rates();
+                }
+                f.finish()
+            }
             _ => Vec::new(),
         };
         let limits: Vec<(Finding, Option<u32>)> = std::mem::take(&mut self.limits)
@@ -1664,6 +1751,124 @@ impl Wanted {
     }
 }
 
+/// PGCD (`gcd(0, b) = b`).
+fn gcd(a: u64, b: u64) -> u64 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// Rapport « num/den » réduit.
+fn rate_text(num: u64, den: u64) -> Param {
+    let g = gcd(num, den).max(1);
+    Param::Text(format!("{}/{}", num / g, den / g))
+}
+
+/// `mp4-decl-frame-rate` de l'entrée `d` si sa fréquence (SPS de référence) n'est pas encore
+/// jugée et que sa piste a des durées constantes `cadence` (durée, timescale) : divergence si
+/// `timescale × den ≠ durée × num` (exact, `u128`) ; `declared` : fréquence du flux, `measured` :
+/// `timescale / durée`, réduites. Jugée une fois par entrée.
+fn frame_rate_val(d: &mut EntryDecl, cadence: Option<(u32, u32)>) -> Option<Val> {
+    if d.rate_judged {
+        return None;
+    }
+    let (num, den) = d.rate?;
+    let (delta, timescale) = cadence?;
+    d.rate_judged = true;
+    if u128::from(timescale) * u128::from(den) == u128::from(delta) * u128::from(num) {
+        return None;
+    }
+    Some(Val {
+        def: &MP4_DECL_FRAME_RATE,
+        at: d.rate_at(),
+        field: "frame_rate",
+        declared: rate_text(u64::from(num), u64::from(den)),
+        measured: rate_text(u64::from(timescale), u64::from(delta)),
+    })
+}
+
+/// Durées d'échantillons d'une vidéo, dans l'ordre de décodage : constantes si toutes égales
+/// sauf la dernière (fin de piste).
+#[derive(Debug, Clone, Copy, Default)]
+struct Cadence {
+    delta: Option<u32>,
+    /// Une durée différente vue : elle doit être la dernière.
+    odd: bool,
+    variable: bool,
+}
+
+impl Cadence {
+    fn push(&mut self, d: u32) {
+        match self.delta {
+            _ if self.variable => {}
+            None => self.delta = Some(d),
+            Some(_) if self.odd => self.variable = true,
+            Some(x) => self.odd = d != x,
+        }
+    }
+
+    /// `n` échantillons de durée `d` (deux suffisent à décider).
+    fn push_run(&mut self, n: u64, d: u32) {
+        for _ in 0..n.min(2) {
+            self.push(d);
+        }
+    }
+
+    /// Durée constante ; `None` si variable, nulle ou sans échantillon.
+    fn constant(&self) -> Option<u32> {
+        self.delta.filter(|&d| !self.variable && d > 0)
+    }
+}
+
+/// Débits déclarés d'une piste : source (`btrt`, `esds`), `maxBitrate`, `avgBitrate` (bit/s),
+/// boîte.
+#[derive(Debug, Clone)]
+struct RateDecl {
+    source: &'static str,
+    max: u32,
+    avg: u32,
+    at: At,
+}
+
+/// Débits mesurés d'une piste ([`ma_bmff::rates`], le code des sources propres du corpus).
+#[derive(Debug, Clone)]
+struct RateMeter {
+    window: SlidingMax,
+    bytes: u128,
+    ticks: u128,
+}
+
+impl RateMeter {
+    fn push(&mut self, dts: u64, size: u32, duration: u32) {
+        self.window.push(dts, size);
+        self.bytes += u128::from(size);
+        self.ticks += u128::from(duration);
+    }
+}
+
+/// `mp4-decl-bitrate` de `decl` (`field`) : `declared` contre `measured`.
+fn bitrate_finding(
+    track: u32,
+    decl: &RateDecl,
+    field: &str,
+    (declared, measured): (u32, u64),
+    tolerance: u8,
+) -> Finding {
+    let mut f = Finding::new(
+        &MP4_DECL_BITRATE,
+        Severity::Warning,
+        SubFamily::Declared,
+        decl.at.offset,
+        decl.at.path.clone(),
+    )
+    .param("track", Param::UInt(u64::from(track)))
+    .param("field", Param::Text(field.to_owned()))
+    .param("declared", Param::UInt(u64::from(declared)))
+    .param("measured", Param::UInt(measured))
+    .param("source", Param::Text(decl.source.to_owned()))
+    .param("tolerance_pct", Param::UInt(u64::from(tolerance)));
+    f.track = Some(track);
+    f
+}
+
 /// Durées déclarées d'une piste du 1er film et ce qui en est mesuré.
 struct TrackTimes {
     track: u32,
@@ -1683,6 +1888,12 @@ struct TrackTimes {
     counts: HashMap<u32, u64>,
     /// fMP4 : plus de [`MAX_DURATIONS`] durées distinctes ; plus d'image.
     too_many: bool,
+    /// Débits déclarés de son entrée (piste d'une seule entrée).
+    rates: Vec<RateDecl>,
+    /// Débits mesurés ; `Some` s'il y a des débits déclarés.
+    meter: Option<RateMeter>,
+    /// Vidéo : durées d'échantillons.
+    cadence: Option<Cadence>,
     /// Échantillons parcourus pour la liste d'édition (tests).
     #[cfg(test)]
     walked: u64,
@@ -1692,6 +1903,57 @@ struct TrackTimes {
 }
 
 impl TrackTimes {
+    /// Échantillon vu (tables ou fragment) : débits et durées.
+    fn see_sample(&mut self, s: &ma_bmff::Sample) {
+        if let Some(m) = &mut self.meter {
+            m.push(s.dts, s.size, s.duration);
+        }
+        if let Some(c) = &mut self.cadence {
+            c.push(s.duration);
+        }
+    }
+
+    /// `mp4-decl-bitrate` de chaque débit déclaré (voir le module) ; rien sans échantillon.
+    fn rate_findings(&self, tolerance: u8) -> Vec<Finding> {
+        let mut out = Vec::new();
+        let Some(m) = &self.meter else {
+            return out;
+        };
+        if m.ticks == 0 || self.timescale == 0 {
+            return out;
+        }
+        let avg = avg_bitrate(m.bytes, m.ticks, self.timescale);
+        let max = m.window.max_bps();
+        let tol = u128::from(tolerance);
+        for d in &self.rates {
+            if d.avg > 0
+                && u128::from(d.avg).abs_diff(u128::from(avg)) * 100 > tol * u128::from(avg)
+            {
+                out.push(bitrate_finding(
+                    self.track,
+                    d,
+                    "avgBitrate",
+                    (d.avg, avg),
+                    tolerance,
+                ));
+            }
+            // Ruling 15 : `maxBitrate` = `avgBitrate` (FFmpeg 6.1) ne déclare aucun pic.
+            if d.max > 0
+                && d.max != d.avg
+                && u128::from(max) * 100 > u128::from(d.max) * (100 + tol)
+            {
+                out.push(bitrate_finding(
+                    self.track,
+                    d,
+                    "maxBitrate",
+                    (d.max, max),
+                    tolerance,
+                ));
+            }
+        }
+        out
+    }
+
     /// Échantillon d'instant de composition `ct` : entrées de la liste d'édition cherchées.
     fn see_ct(&mut self, ct: i64) {
         for w in &mut self.wanted {
@@ -1825,6 +2087,21 @@ fn walk(t: &mut TrackTimes, tables: &SampleTables, cancel: &AtomicBool) -> bool 
     true
 }
 
+/// Débits mesurés de `t` sur tous les échantillons de `tables` ; faux si annulé (`cancel` lu
+/// toutes les [`WALK_CHECK`] échantillons). Sans débit déclaré, rien n'est parcouru.
+fn meter_walk(t: &mut TrackTimes, tables: &SampleTables, cancel: &AtomicBool) -> bool {
+    let Some(m) = &mut t.meter else {
+        return true;
+    };
+    for (k, s) in tables.iter().enumerate() {
+        if k % WALK_CHECK == 0 && cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        m.push(s.dts, s.size, s.duration);
+    }
+    true
+}
+
 /// Durées et listes d'édition du 1er film (voir le module).
 struct FilmTimes {
     fragmented: bool,
@@ -1840,6 +2117,8 @@ struct FilmTimes {
     /// Un `track_ID` en double (piste écartée par la passe, `mp4-track-id-duplicate`) : seule la
     /// 1re piste de chaque identifiant est gardée, `mvhd` et `mehd` ne sont pas jugés.
     duplicate: bool,
+    /// Tolérance des débits en vigueur à l'ouverture, en %.
+    tolerance: u8,
 }
 
 /// Boîte au bout du chemin `kinds` sous le nœud `n`.
@@ -1852,6 +2131,38 @@ fn descend(tree: &BoxTree, n: u32, kinds: &[[u8; 4]]) -> Option<At> {
         offset: tree.nodes[n as usize].header.offset,
         path: tree.path_of(n),
     })
+}
+
+/// Débits déclarés de la piste `t` (`btrt` puis `esds` de son entrée) ; aucun si elle a plusieurs
+/// entrées (les débits d'une entrée ne décrivent qu'une part des échantillons) ou si aucun champ
+/// n'est jugeable (déclaré nul : inconnu).
+fn rate_decls(tree: &BoxTree, t: &Track) -> Vec<RateDecl> {
+    let [e] = t.entries.as_slice() else {
+        return Vec::new();
+    };
+    let at = |o: Option<u64>| o.and_then(|o| at_offset(tree, o));
+    let mut out = Vec::new();
+    let found = [
+        (
+            "btrt",
+            e.btrt.map(|b| (b.max_bitrate, b.avg_bitrate)),
+            e.decl.btrt,
+        ),
+        ("esds", e.esds_rates, e.decl.esds),
+    ];
+    for (source, rates, offset) in found {
+        if let (Some((max, avg)), Some(at)) = (rates, at(offset))
+            && (max > 0 || avg > 0)
+        {
+            out.push(RateDecl {
+                source,
+                max,
+                avg,
+                at,
+            });
+        }
+    }
+    out
 }
 
 impl FilmTimes {
@@ -1897,6 +2208,12 @@ impl FilmTimes {
                     });
                 }
             }
+            let rates = rate_decls(tree, t);
+            let meter = (!rates.is_empty()).then(|| RateMeter {
+                window: SlidingMax::new(t.timescale),
+                bytes: 0,
+                ticks: 0,
+            });
             tracks.push(TrackTimes {
                 track: t.track_id,
                 timescale: t.timescale,
@@ -1914,6 +2231,9 @@ impl FilmTimes {
                 sum: 0,
                 counts: HashMap::new(),
                 too_many: false,
+                rates,
+                meter,
+                cadence: (&t.handler == b"vide").then(Cadence::default),
                 #[cfg(test)]
                 walked: 0,
                 #[cfg(test)]
@@ -1933,8 +2253,22 @@ impl FilmTimes {
             tracks,
             skip: duplicate,
             duplicate,
+            tolerance: DeclaredOptions::default().bitrate_tolerance_pct,
         };
         (film, limits)
+    }
+
+    /// Vidéos aux durées d'échantillons constantes : piste ⇒ (durée, timescale) ; aucune si les
+    /// agrégats ne sont pas jugés.
+    fn cadences(&self) -> HashMap<u32, (u32, u32)> {
+        if self.skip {
+            return HashMap::new();
+        }
+        self.tracks
+            .iter()
+            .filter(|t| t.timescale > 0)
+            .filter_map(|t| Some((t.track, (t.cadence?.constant()?, t.timescale))))
+            .collect()
     }
 
     /// MP4 non fragmenté : `mdhd`, `tkhd`, `mvhd`, listes d'édition vidéo contre les tables.
@@ -1956,6 +2290,16 @@ impl FilmTimes {
                 whole = false;
                 continue;
             };
+            if !meter_walk(t, tables, cancel) {
+                self.skip = true;
+                return Vec::new();
+            }
+            out.extend(t.rate_findings(self.tolerance));
+            if let Some(c) = &mut t.cadence {
+                for (n, d) in tables.duration_runs() {
+                    c.push_run(n, d);
+                }
+            }
             let f = match mode(tables.duration_runs()) {
                 Mode::Frame(f) if t.timescale > 0 => f,
                 Mode::TooMany => {
@@ -2015,6 +2359,7 @@ impl FilmTimes {
                 }
             }
             if !walk(t, tables, cancel) {
+                self.skip = true;
                 return Vec::new();
             }
         }
@@ -2042,8 +2387,11 @@ impl FilmTimes {
             t.sum = t.sum.saturating_add(tables.end_dts());
             for (n, d) in tables.duration_runs() {
                 out.extend(t.count(d, n));
+                if let Some(c) = &mut t.cadence {
+                    c.push_run(n, d);
+                }
             }
-            if !walk(t, tables, cancel) {
+            if !meter_walk(t, tables, cancel) || !walk(t, tables, cancel) {
                 self.skip = true;
                 break;
             }
@@ -2069,6 +2417,7 @@ impl FilmTimes {
             for s in &traf.samples {
                 t.sum = t.sum.saturating_add(u64::from(s.duration));
                 out.extend(t.count(s.duration, 1));
+                t.see_sample(s);
                 if !t.wanted.is_empty() {
                     t.see_ct(composition(s));
                 }
@@ -2079,10 +2428,17 @@ impl FilmTimes {
 
     /// Fin d'une indexation complète : `mehd` et listes d'édition vidéo d'un fMP4 local.
     fn finish(self) -> Vec<Finding> {
-        if !self.fragmented || self.skip || self.timescale == 0 {
+        if !self.fragmented || self.skip {
             return Vec::new();
         }
-        let mut out = Vec::new();
+        let mut out: Vec<Finding> = self
+            .tracks
+            .iter()
+            .flat_map(|t| t.rate_findings(self.tolerance))
+            .collect();
+        if self.timescale == 0 {
+            return out;
+        }
         let longest = self
             .tracks
             .iter()
@@ -2242,6 +2598,8 @@ mod tests {
             colr: None,
             tkhd: None,
             referenced: true,
+            rate: None,
+            rate_judged: false,
             vps: None,
             judged: HashMap::new(),
         }
@@ -2370,6 +2728,9 @@ mod tests {
             sum: 0,
             counts: HashMap::new(),
             too_many: false,
+            rates: Vec::new(),
+            meter: None,
+            cadence: None,
             walked: 0,
             cancel_at: None,
         };
@@ -2751,5 +3112,32 @@ mod tests {
         );
         let dims = d.iter().filter(|x| x.id == "mp4-decl-dims").count();
         assert_eq!(dims, MAX_VALS, "constats de valeurs gardés");
+    }
+
+    /// Durées constantes sauf la dernière : constantes ; une durée différente ailleurs, ou deux,
+    /// rendent la suite variable ; décidé sur deux échantillons d'une suite.
+    #[test]
+    fn cadence_constant_but_last() {
+        let of = |runs: &[(u64, u32)]| {
+            let mut c = Cadence::default();
+            for &(n, d) in runs {
+                c.push_run(n, d);
+            }
+            c.constant()
+        };
+        assert_eq!(of(&[]), None);
+        assert_eq!(of(&[(100, 512)]), Some(512));
+        assert_eq!(of(&[(99, 512), (1, 100)]), Some(512));
+        assert_eq!(of(&[(99, 512), (2, 100)]), None);
+        assert_eq!(of(&[(50, 512), (1, 100), (49, 512)]), None);
+        assert_eq!(of(&[(1, 256), (1, 768), (1, 256)]), None);
+        assert_eq!(of(&[(10, 0)]), None);
+        let mut c = Cadence::default();
+        for d in [512, 512, 512, 100] {
+            c.push(d);
+        }
+        assert_eq!(c.constant(), Some(512));
+        c.push(512);
+        assert_eq!(c.constant(), None);
     }
 }

@@ -155,6 +155,21 @@ export const MAX_SIZE_MIB_DEFAULT = 20480;
 export const ALIGN_TOLERANCE_MS_MAX = 1000;
 
 /**
+ * Valeur minimale de `mp4.bitrate_tolerance_pct` (ramenée à la borne).
+ */
+export const BITRATE_TOLERANCE_PCT_MIN = 1;
+
+/**
+ * Valeur maximale de `mp4.bitrate_tolerance_pct` (ramenée à la borne).
+ */
+export const BITRATE_TOLERANCE_PCT_MAX = 100;
+
+/**
+ * Valeur de `mp4.bitrate_tolerance_pct` quand la section `mp4` est absente.
+ */
+export const BITRATE_TOLERANCE_PCT_DEFAULT = 10;
+
+/**
  * Boîtes rendues au plus par `boxes` (`truncated` au-delà).
  */
 export const MAX_BOX_PAGE = 2000;
@@ -586,7 +601,11 @@ workspace?: WorkspaceSettings | null,
 /**
  * Ajout v1 (M8a) : sources OTT ; `None` : valeurs par défaut.
  */
-ott?: OttSettings | null, };
+ott?: OttSettings | null,
+/**
+ * Ajout v1 (M8c) : contrôles MP4 ; `None` : valeurs par défaut.
+ */
+mp4?: Mp4Settings | null, };
 
 /**
  * Codec d'une piste vidéo.
@@ -2089,6 +2108,16 @@ reconstruct: boolean,
  * (demi-durée d'image). Ne touche pas l'alignement des pistes d'un programme sur une image.
  */
 align_tolerance_ms: number, };
+
+/**
+ * Réglages des contrôles MP4 (M8c).
+ */
+export type Mp4Settings = {
+/**
+ * Tolérance des débits déclarés (`btrt`, `esds`) contre les débits mesurés, en % ; 1 à 100 ;
+ * lue à l'ouverture d'un fichier (un fichier déjà ouvert garde celle de son ouverture).
+ */
+bitrate_tolerance_pct: number, };
 
 /**
  * Format d'un manifeste.

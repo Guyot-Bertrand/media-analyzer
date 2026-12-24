@@ -116,8 +116,8 @@ pub use session::{
 };
 pub use settings::{
     AnalysisSettings, FormatChoice, FormatSettings, HwDecode, Language, LaunchPolicy, LogSettings,
-    NetworkSettings, OttSettings, ReportSettings, SETTINGS_VERSION, Settings, Theme, TrSettings,
-    UiSettings, VideoSettings, WorkspaceSettings,
+    Mp4Settings, NetworkSettings, OttSettings, ReportSettings, SETTINGS_VERSION, Settings, Theme,
+    TrSettings, UiSettings, VideoSettings, WorkspaceSettings,
 };
 pub use structure::{
     NodeKind, NodeState, StreamAnalysisName, StreamKindName, Structure, StructureNode,

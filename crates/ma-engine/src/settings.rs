@@ -24,8 +24,8 @@ use std::time::Duration;
 
 use crate::api::ApiError;
 use crate::api::settings::{
-    ALIGN_TOLERANCE_MS, CONNECT_TIMEOUT_MS, JUMP_GOPS, MAX_SIZE_MIB, MEAN_RATE_WINDOW_S,
-    READ_TIMEOUT_MS, RETRIES,
+    ALIGN_TOLERANCE_MS, BITRATE_TOLERANCE_PCT, CONNECT_TIMEOUT_MS, JUMP_GOPS, MAX_SIZE_MIB,
+    MEAN_RATE_WINDOW_S, READ_TIMEOUT_MS, RETRIES,
 };
 use crate::api::{
     IoKind, LifecycleMessage, MsgRef, ParamValue, SETTINGS_VERSION, Settings, Severity,
@@ -94,6 +94,7 @@ fn bounds() -> Vec<(&'static str, &'static str, i64, i64)> {
         ("network", "retries", &RETRIES),
         ("workspace", "max_size_mib", &MAX_SIZE_MIB),
         ("ott", "align_tolerance_ms", &ALIGN_TOLERANCE_MS),
+        ("mp4", "bitrate_tolerance_pct", &BITRATE_TOLERANCE_PCT),
     ] {
         let (lo, hi) = range(r);
         v.push((section, key, lo, hi));
@@ -176,6 +177,15 @@ pub fn normalize_extension(ext: &str) -> String {
     ext.trim().trim_start_matches('.').trim().to_lowercase()
 }
 
+/// Options des contrôles déclaré/mesuré d'une ouverture (M8c) : tolérance des débits de
+/// `mp4.bitrate_tolerance_pct` (défaut sans la section), en vigueur à l'ouverture.
+pub(crate) fn declared_options(s: &Settings) -> ma_open::DeclaredOptions {
+    ma_open::DeclaredOptions {
+        bitrate_tolerance_pct: s.mp4.clone().unwrap_or_default().bitrate_tolerance_pct,
+        ..ma_open::DeclaredOptions::default()
+    }
+}
+
 /// Ramène chaque valeur à ses bornes ; rend `(clé, valeur d'origine)` de celles qui ont bougé.
 /// Les extensions sont rangées par [`normalize_extension`], une clé vide une fois rangée écartée
 /// (sans message).
@@ -253,6 +263,15 @@ fn clamp(s: &mut Settings) -> Vec<(String, i64)> {
             &mut o.align_tolerance_ms,
             &ALIGN_TOLERANCE_MS,
         );
+    }
+    if let Some(m) = &mut s.mp4 {
+        let mut pct = u32::from(m.bitrate_tolerance_pct);
+        bound(
+            "mp4.bitrate_tolerance_pct",
+            &mut pct,
+            &BITRATE_TOLERANCE_PCT,
+        );
+        m.bitrate_tolerance_pct = u8::try_from(pct).unwrap_or(100);
     }
     s.version = SETTINGS_VERSION;
     let normalized = std::mem::take(&mut s.formats.extensions)
@@ -788,6 +807,7 @@ mod tests {
             network: Some(crate::api::NetworkSettings::default()),
             workspace: Some(crate::api::WorkspaceSettings::default()),
             ott: Some(crate::api::OttSettings::default()),
+            mp4: Some(crate::api::Mp4Settings::default()),
             ..Settings::default()
         };
         let body = toml::to_string(&all).unwrap();
@@ -808,6 +828,59 @@ mod tests {
         let mut want = bounded.clone();
         want.sort_unstable();
         assert_eq!(integers, want);
+    }
+
+    /// M8c : `mp4.bitrate_tolerance_pct` (section facultative, défaut 10) ; 0 ramené à 1, 200
+    /// et 300 (hors d'un `u8`) à 100, chacun avec `settings-clamped` ; une valeur réglée vaut
+    /// pour l'ouverture suivante ([`declared_options`], lu par `Engine::registry()`) ; aller-retour
+    /// TOML.
+    #[ma_trace::covers("MP4.DECL.05")]
+    #[test]
+    fn mp4_settings_default_and_bounds() {
+        let none = Settings::default();
+        assert_eq!(none.mp4, None);
+        assert_eq!(declared_options(&none).bitrate_tolerance_pct, 10);
+        assert!(declared_options(&none).enabled);
+        for (raw, kept) in [(0i64, 1u8), (200, 100), (300, 100)] {
+            let (_dir, s, messages) = load_str(&format!(
+                "version = 1\n[mp4]\nbitrate_tolerance_pct = {raw}\n"
+            ));
+            assert_eq!(s.mp4.as_ref().unwrap().bitrate_tolerance_pct, kept, "{raw}");
+            assert_eq!(ids(&messages), ["settings-clamped"], "{raw}");
+            assert_eq!(
+                param(&messages[0], "key"),
+                &ParamValue::Text("mp4.bitrate_tolerance_pct".into())
+            );
+            assert_eq!(param(&messages[0], "value"), &ParamValue::Int(raw));
+            assert_eq!(declared_options(&s).bitrate_tolerance_pct, kept);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = load(dir.path());
+        let mut s = store.get();
+        s.mp4 = Some(crate::api::Mp4Settings {
+            bitrate_tolerance_pct: 0,
+        });
+        let (kept, messages) = store.set(s);
+        assert_eq!(ids(&messages), ["settings-clamped"]);
+        assert_eq!(declared_options(&kept).bitrate_tolerance_pct, 1);
+        let mut s = store.get();
+        s.mp4 = Some(crate::api::Mp4Settings {
+            bitrate_tolerance_pct: 25,
+        });
+        let (kept, messages) = store.set(s);
+        assert_eq!(ids(&messages), Vec::<&str>::new());
+        assert_eq!(declared_options(&store.get()).bitrate_tolerance_pct, 25);
+        flushed(&store);
+        let (again, messages) = load(dir.path());
+        assert_eq!(ids(&messages), Vec::<&str>::new());
+        assert_eq!(again.get(), kept);
+        let file = fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
+        assert!(
+            file.contains("[mp4]") && file.contains("bitrate_tolerance_pct = 25"),
+            "{file}"
+        );
+        let back: Settings = toml::from_str(&toml::to_string(&kept).unwrap()).unwrap();
+        assert_eq!(back, kept);
     }
 
     #[ma_trace::covers("SET.PERSIST.01")]
@@ -1549,6 +1622,7 @@ mod tests {
             tei in any::<bool>(),
             net in proptest::array::uniform4(edge()),
             retries in any::<u8>(),
+            pct in any::<u8>(),
         ) {
             let before = Settings {
                 video: crate::api::VideoSettings { jump_gops: gops, ..Default::default() },
@@ -1576,6 +1650,7 @@ mod tests {
                     align_tolerance_ms: net[3],
                     ..Default::default()
                 }),
+                mp4: Some(crate::api::Mp4Settings { bitrate_tolerance_pct: pct }),
                 ..Settings::default()
             };
             let mut s = before.clone();

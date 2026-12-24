@@ -27,7 +27,7 @@ export function useOptionalSettingsFlow(): SettingsFlow | null {
   return useContext(SettingsFlowContext);
 }
 
-/** Section liée à l'onglet de la vue courante : Transport et Débits ⇒ TR 101 290, Segments, Manifeste et Variantes ⇒ OTT, etc. */
+/** Section liée à l'onglet de la vue courante : Transport et Débits ⇒ TR 101 290, Segments, Manifeste et Variantes ⇒ OTT, Boîtes ⇒ MP4, etc. */
 export function sectionOfTab(tab: string | null): SettingsSection {
   switch (tab) {
     case "transport":
@@ -39,6 +39,8 @@ export function sectionOfTab(tab: string | null): SettingsSection {
     case "manifest":
     case "variants":
       return "ott";
+    case "boxes":
+      return "mp4";
     default:
       return "display";
   }

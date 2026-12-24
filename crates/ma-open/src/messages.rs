@@ -500,8 +500,10 @@ pub(crate) const MP4_DECL_BITRATE: MsgDef = MsgDef {
         "tolerance_pct",
     ],
 };
-/// Avertissement : fréquence d'images du flux (VUI, « num/den » réduit) différente de celle des
-/// durées d'échantillons (`stts` constant).
+/// Avertissement : fréquence d'images que déclare le flux (`declared` : VUI H.264/HEVC, ou en-tête
+/// de séquence MPEG-2, « num/den » réduit ; `field` : `frame_rate`) différente de celle que
+/// mesurent les durées d'échantillons du MP4 (`measured` : timescale ÷ durée, réduit ; vidéo aux
+/// durées constantes sauf la dernière). Position : configuration (`avcC`, `hvcC`), sinon entrée.
 pub(crate) const MP4_DECL_FRAME_RATE: MsgDef = MsgDef {
     id: "mp4-decl-frame-rate",
     params: &["track", "field", "declared", "measured"],

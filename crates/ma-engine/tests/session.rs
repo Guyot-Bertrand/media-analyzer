@@ -1162,6 +1162,51 @@ fn mute_setting_is_applied_at_open() {
     }
 }
 
+/// M8c : `Engine::registry()` pose `OpenOptions.declared` d'après `mp4` à chaque ouverture
+/// (section absente : 10 %) ; une valeur hors bornes est ramenée avant d'arriver à l'ouverture.
+#[test]
+#[ma_trace::covers("MP4.DECL.05")]
+fn mp4_bitrate_tolerance_read_at_each_open() {
+    let src = FakeSource::closed_gops(1, 5, 0);
+    let seen: Arc<std::sync::Mutex<Vec<u8>>> = Arc::default();
+    let registry = common::fake_registry(&src);
+    let note = Arc::clone(&seen);
+    let t = engine_custom(
+        Arc::new(ma_decode::fake::FakeFactory::new(&src)),
+        Arc::new(FsResolver),
+        TestHooks {
+            registry: Some(Arc::new(move |o: ma_open::OpenOptions| {
+                note.lock()
+                    .expect("tolérances")
+                    .push(o.declared.bitrate_tolerance_pct);
+                registry(o)
+            })),
+            ..TestHooks::default()
+        },
+    );
+    let path = fake_file(t.files.path(), &src);
+    let open = |t: &TestEngine| {
+        let s = t.open(&path, None);
+        assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+        seen.lock()
+            .expect("tolérances")
+            .last()
+            .copied()
+            .expect("registre construit")
+    };
+    assert_eq!(t.settings().mp4, None);
+    assert_eq!(open(&t), 10);
+    for (asked, kept) in [(25, 25), (0, 1), (200, 100)] {
+        let mut s = t.settings();
+        s.mp4 = Some(ma_engine::api::Mp4Settings {
+            bitrate_tolerance_pct: asked,
+        });
+        let applied = t.set_settings(s).expect("réglages");
+        assert_eq!(applied.mp4.map(|m| m.bitrate_tolerance_pct), Some(kept));
+        assert_eq!(open(&t), kept, "réglé à {asked}");
+    }
+}
+
 #[test]
 #[ma_trace::covers("RPT.MUTE.02")]
 fn mute_setting_change_reaches_the_open_session() {
