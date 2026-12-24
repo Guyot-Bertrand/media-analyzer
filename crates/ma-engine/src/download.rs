@@ -833,7 +833,9 @@ struct CopyMeter<'a> {
 impl CopyMeter<'_> {
     fn update(&self, p: CopyProgress) {
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(p);
-        self.grant.written(p.bytes);
+        // Place que le budget compte, jamais la progression affichée (fichiers sautés compris,
+        // revue de sécurité S18).
+        self.grant.written(p.occupied);
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         let dt = now.duration_since(last.0);

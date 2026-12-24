@@ -1046,3 +1046,64 @@ fn hls_copy_reserves_its_room_against_concurrent_downloads() {
     let (_, info) = wait_download(&t.rx, one);
     assert_eq!(info.state, DownloadState::Done, "{info:?}");
 }
+
+/// Revue de sécurité S18 : la réservation d'une copie HLS suit la place que la copie occupe
+/// réellement (son budget), jamais la progression affichée, qui compte aussi les fichiers déjà
+/// présents (reprise). Reprise d'une copie dont un gros fichier est déjà là, téléchargement
+/// simultané : la borne de l'espace de travail tient.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn resumed_copy_reserves_what_it_writes_not_what_it_skips() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.ts"), vec![0x47u8; 3 << 20]).unwrap();
+    std::fs::write(dir.path().join("b.ts"), vec![0x47u8; 2 << 20]).unwrap();
+    std::fs::write(dir.path().join("other.ts"), pattern(5 << 19)).unwrap();
+    std::fs::write(
+        dir.path().join("media.m3u8"),
+        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\na.ts\n#EXTINF:2.000,\nb.ts\n#EXT-X-ENDLIST\n",
+    )
+    .unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let url = server.url("/media.m3u8").to_string();
+    // 1re copie : b absent (404), a copié.
+    server.fault("/b.ts", Fault::NotFound);
+    let id = t
+        .download_start(hls_request(
+            &url,
+            DownloadDest::Workspace,
+            HlsCopyChoice::default(),
+        ))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, id);
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+    server.clear_faults("/b.ts");
+    // Reprise : a sauté (3 Mio de progression), b retenu ; 4 Mio de place.
+    server.fault("/b.ts", Fault::OnGet(Box::new(Fault::Hold)));
+    let used = ws.usage().unwrap().instance_bytes;
+    ws.set_max_bytes(Some(used + (4 << 20)));
+    let id = t
+        .download_start(hls_request(
+            &url,
+            DownloadDest::Workspace,
+            HlsCopyChoice::default(),
+        ))
+        .unwrap();
+    wait_get(&server, "/b.ts");
+    // 2,5 Mio annoncés : la place de la copie (4 Mio, presque rien encore écrit) est réservée.
+    let other = t
+        .download_start(request(
+            server.url("/other.ts").as_str(),
+            DownloadDest::Workspace,
+        ))
+        .unwrap();
+    let (_, oinfo) = wait_download(&t.rx, other);
+    server.clear_faults("/b.ts");
+    let (_, info) = wait_download(&t.rx, id);
+    let max = ws.max_bytes().unwrap();
+    let now = ws.usage().unwrap().instance_bytes;
+    assert!(now <= max, "{now} > {max} ({oinfo:?}, {info:?})");
+    assert_eq!(oinfo.state, DownloadState::Failed, "{oinfo:?}");
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+}

@@ -234,8 +234,14 @@ pub struct CopyProgress {
     /// Fichiers traités (copiés, sautés car complets, ou notés absents).
     pub files_done: u32,
     pub files_total: u32,
+    /// Octets des fichiers faits ou en cours, fichiers sautés (reprise) compris : affichage
+    /// seulement.
     pub bytes: u64,
     pub bytes_estimate: u64,
+    /// Place occupée par cette exécution, celle que le budget compte ([`CopyBudget`]) : corps
+    /// écrits, un bloc par fichier et par dossier créé ; sans les fichiers sautés. C'est elle
+    /// qui suit une réservation (revue de sécurité S18).
+    pub occupied: u64,
 }
 
 /// Issue d'une copie finie.
@@ -1570,6 +1576,7 @@ impl Shared<'_> {
             files_total: self.total,
             bytes: self.bytes.load(Ordering::SeqCst),
             bytes_estimate: self.plan.estimate_bytes,
+            occupied: self.written.load(Ordering::SeqCst),
         });
     }
 
