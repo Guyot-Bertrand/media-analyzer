@@ -435,7 +435,9 @@ fn guarded(e: &CorpusEntry) -> bool {
 #[test]
 fn bmff_entries_are_not_guarded() {
     let bmff: Vec<&CorpusEntry> = ma_testkit::all().iter().filter(|e| e.has("bmff")).collect();
-    assert_eq!(bmff.len(), 17);
+    // 17 entrées de M8b et sources propres de M8c, plus les fichiers de l'injecteur MP4 (M8c).
+    assert_eq!(bmff.iter().filter(|e| !e.has("mp4_injected")).count(), 17);
+    assert_eq!(bmff.iter().filter(|e| e.has("mp4_injected")).count(), 67);
     assert!(bmff.iter().all(|e| !guarded(e)));
     assert!(
         ma_testkit::all()

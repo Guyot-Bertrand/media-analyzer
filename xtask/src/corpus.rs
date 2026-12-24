@@ -110,6 +110,16 @@ pub struct Entry {
     pub cenc: Option<mp4::Cenc>,
     /// Fragment seul (`[file.fragment]`) et ses annexes.
     pub fragment: Option<mp4::Fragment>,
+    /// Injecteur MP4 (feature `mp4_injected`) : fichier modifié d'une source à plusieurs
+    /// fichiers, relatif au dossier de la source (`v0/seg3.m4s`).
+    pub mp4_target: Option<String>,
+    /// Injecteur MP4 (`[[file.mp4_edit]]`) : modifications appliquées à la source, dans l'ordre.
+    #[serde(default)]
+    pub mp4_edit: Vec<ma_testkit::Mp4EditSpec>,
+    /// Injecteur MP4 (`[[file.mp4_expect]]`) : messages de famille `Mp4` attendus (liste
+    /// exhaustive), lus par le test `mp4_injected` de `ma-open`.
+    #[serde(default)]
+    pub mp4_expect: Vec<ma_testkit::Mp4Expect>,
 }
 
 /// Découpe d'une entrée HLS (`[file.hls]`) : dossier `<nom>/` avec `master.m3u8`, puis
@@ -4284,12 +4294,16 @@ mod tests {
     }
 
     /// Les 17 entrées ISO BMFF (13 de M8b, 4 sources propres de M8c) : lues avec leurs pistes,
-    /// recette connue, sources générées avant elles.
+    /// recette connue, sources générées avant elles. Les fichiers fautifs de l'injecteur MP4
+    /// (`mp4_injected`) sont exclus (tests `mp4_recipes_parse` et `mp4_injection_byte_identical`).
     #[test]
     fn bmff_entries_are_read_with_their_tracks() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        let bmff: Vec<&Entry> = entries.iter().filter(|e| e.has("bmff")).collect();
+        let bmff: Vec<&Entry> = entries
+            .iter()
+            .filter(|e| e.has("bmff") && !e.has("mp4_injected"))
+            .collect();
         let names: Vec<&str> = bmff.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(
             names,
@@ -4460,7 +4474,9 @@ mod tests {
     fn manifest_in_repo_is_complete() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        assert_eq!(entries.len(), 79);
+        // 79 entrées de M8b et des sources propres de M8c, 67 recettes de l'injecteur MP4 (M8c).
+        assert_eq!(entries.len(), 79 + 67);
+        assert_eq!(entries.iter().filter(|e| e.has("mp4_injected")).count(), 67);
         assert_eq!(entries.iter().filter(|e| e.big).count(), 5);
         for e in &entries {
             let kinds = [

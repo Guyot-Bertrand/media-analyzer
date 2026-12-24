@@ -104,10 +104,16 @@ pub(super) enum Kind {
     /// Sources propres de M8c (`mp4_decl`, `fmp4_decl`, `mp4_intra_refresh`, `mp4_open_gop`) :
     /// débits déclarés (`btrt`, `esds`) égaux aux débits mesurés ([`declare_rates`]).
     Decl,
+    /// Fichiers fautifs de l'injecteur MP4 (feature `mp4_injected`, M8c `MP4.DECL.06`) : recette
+    /// `mp4_edit` appliquée à la source par `ma_testkit::bmff_edit` ([`inject`]).
+    Injected,
 }
 
 /// Recette de l'entrée `e` ; erreur pour un nom inconnu.
 pub(super) fn kind(e: &Entry) -> anyhow::Result<Kind> {
+    if e.has("mp4_injected") {
+        return Ok(Kind::Injected);
+    }
     Ok(match e.name.as_str() {
         "mp4_h264_aac" | "mp4_hevc" | "mp4_aac_ac3" | "mov_h264" => Kind::Encode,
         "mov_noftyp" => Kind::MovNoFtyp,
@@ -206,8 +212,12 @@ pub(super) fn generate(
     entries: &[Entry],
     dir: &Path,
 ) -> anyhow::Result<()> {
-    if kind(e)? == Kind::HlsCmaf {
-        return generate_hls_cmaf(e, dest, dir);
+    match kind(e)? {
+        Kind::HlsCmaf => return generate_hls_cmaf(e, dest, dir),
+        Kind::Injected if e.mp4_target.is_some() => {
+            return generate_injected_dir(e, entries, dir);
+        }
+        _ => {}
     }
     let part = tmp_path(dest);
     let made = make(e, &part, entries, dir).and_then(|()| check(e, &part, dir));
@@ -267,6 +277,7 @@ fn make(e: &Entry, part: &Path, entries: &[Entry], dir: &Path) -> anyhow::Result
         )
         .map(drop),
         Kind::Decl => make_decl(e, part, entries, dir),
+        Kind::Injected => Ok(std::fs::write(part, inject(e, entries, dir)?)?),
         Kind::HlsCmaf => unreachable!("dossier : generate_hls_cmaf"),
     }
 }
@@ -809,6 +820,9 @@ pub(super) fn check(e: &Entry, path: &Path, dir: &Path) -> anyhow::Result<()> {
     if k == Kind::HlsCmaf {
         return check_hls_cmaf(e, path);
     }
+    if k == Kind::Injected {
+        return check_injected(e, path);
+    }
     check_fingerprint(e, path)?;
     if k == Kind::FragLone {
         return check_frag_lone(e, path, dir);
@@ -851,7 +865,7 @@ pub(super) fn check(e: &Entry, path: &Path, dir: &Path) -> anyhow::Result<()> {
         }
         Kind::Cenc => check_cenc(e, &view)?,
         Kind::Decl => check_decl(e, &view, path)?,
-        Kind::HlsCmaf | Kind::FragLone => unreachable!(),
+        Kind::HlsCmaf | Kind::FragLone | Kind::Injected => unreachable!(),
     }
     Ok(())
 }
@@ -1616,6 +1630,184 @@ fn check_decl(e: &Entry, view: &[u8], path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------------------------
+// Injecteur de défauts MP4 (M8c, `MP4.DECL.06`)
+// ---------------------------------------------------------------------------------------------
+
+/// Entrée injectée à plusieurs fichiers : `(racine, chemin de `file` sous la racine)` ; la racine
+/// est le 1er composant de `file` (« `mp4x_cmaf_not_sap/v0/index.m3u8` » ⇒ « `mp4x_cmaf_not_sap` »,
+/// « `v0/index.m3u8` »).
+fn injected_layout(e: &Entry) -> anyhow::Result<(PathBuf, PathBuf)> {
+    let file = Path::new(&e.file);
+    let mut parts = file.components();
+    let root = parts
+        .next()
+        .with_context(|| format!("{} : `file` vide", e.name))?;
+    let rel = parts.as_path().to_path_buf();
+    if rel.as_os_str().is_empty() {
+        bail!(
+            "{} : `file` = <dossier>/<chemin dans la source> attendu",
+            e.name
+        );
+    }
+    Ok((PathBuf::from(root.as_os_str()), rel))
+}
+
+/// Source d'une entrée injectée et dossier où se lisent `mp4_target` et les `from` des
+/// modifications : celui du fichier de la source (dossier de l'entrée HLS pour une source à
+/// plusieurs fichiers), le dossier du corpus sinon.
+fn injected_source<'a>(
+    e: &Entry,
+    entries: &'a [Entry],
+    dir: &Path,
+) -> anyhow::Result<(&'a Entry, PathBuf)> {
+    let src = super::source_of(e, entries)?
+        .with_context(|| format!("{} : `derived_from` attendu", e.name))?;
+    let base = match &e.mp4_target {
+        Some(_) => dir
+            .join(&src.file)
+            .parent()
+            .context("source sans dossier")?
+            .to_path_buf(),
+        None => dir.to_path_buf(),
+    };
+    Ok((src, base))
+}
+
+/// Octets du fichier modifié de l'entrée injectée `e` : sa recette (`mp4_edit`) appliquée dans
+/// l'ordre à la source (`mp4_target` de la source s'il est donné). Déterministe.
+pub(super) fn inject(e: &Entry, entries: &[Entry], dir: &Path) -> anyhow::Result<Vec<u8>> {
+    let (src, base) = injected_source(e, entries, dir)?;
+    let path = match &e.mp4_target {
+        Some(t) => base.join(t),
+        None => dir.join(&src.file),
+    };
+    if !non_empty(&path) {
+        bail!("{} : source {} absente", e.name, path.display());
+    }
+    if e.mp4_edit.is_empty() {
+        bail!("{} : `[[file.mp4_edit]]` attendu", e.name);
+    }
+    let edits = e
+        .mp4_edit
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            s.to_edit_from(&base)
+                .map_err(|err| anyhow::anyhow!("{} : modification {i} : {err}", e.name))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let bytes = std::fs::read(&path)?;
+    bmff_edit::apply(&bytes, &edits).map_err(|err| anyhow::anyhow!("{} : {err}", e.name))
+}
+
+/// Entrée injectée à plusieurs fichiers : le dossier du fichier `file` dans la source est copié
+/// (`v0/` de `hls_cmaf` : playlist, init et segments), `mp4_target` remplacé par sa version
+/// modifiée ; dossier `<racine>.part` vérifié puis mis en place.
+fn generate_injected_dir(e: &Entry, entries: &[Entry], dir: &Path) -> anyhow::Result<()> {
+    let (root, rel) = injected_layout(e)?;
+    let (_, base) = injected_source(e, entries, dir)?;
+    let target = Path::new(e.mp4_target.as_deref().context("mp4_target attendu")?);
+    let sub = rel.parent().unwrap_or(Path::new(""));
+    if target.parent().unwrap_or(Path::new("")) != sub {
+        bail!(
+            "{} : `mp4_target` attendu dans le dossier de `file` ({})",
+            e.name,
+            sub.display()
+        );
+    }
+    let out = dir.join(&root);
+    let part = tmp_path(&out);
+    if part.exists() {
+        std::fs::remove_dir_all(&part)?;
+    }
+    let made = (|| -> anyhow::Result<()> {
+        std::fs::create_dir_all(part.join(sub))?;
+        let mut names: Vec<_> = std::fs::read_dir(base.join(sub))?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|d| d.file_type().is_ok_and(|t| t.is_file()))
+            .map(|d| d.file_name())
+            .collect();
+        names.sort();
+        for n in names {
+            std::fs::copy(base.join(sub).join(&n), part.join(sub).join(&n))?;
+        }
+        std::fs::write(part.join(target), inject(e, entries, dir)?)?;
+        check(e, &part.join(&rel), dir)
+    })();
+    if let Err(err) = made {
+        let _ = std::fs::remove_dir_all(&part);
+        return Err(err);
+    }
+    if out.exists() {
+        std::fs::remove_dir_all(&out)?;
+    }
+    std::fs::rename(&part, &out)?;
+    Ok(())
+}
+
+/// Fichiers (nom, contenu) du dossier `folder`, dans l'ordre des noms.
+fn folder_files(folder: &Path) -> anyhow::Result<Vec<(std::ffi::OsString, Vec<u8>)>> {
+    let mut names: Vec<_> = std::fs::read_dir(folder)?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|d| d.file_type().is_ok_and(|t| t.is_file()))
+        .map(|d| d.file_name())
+        .collect();
+    names.sort();
+    names
+        .into_iter()
+        .map(|n| {
+            let b = std::fs::read(folder.join(&n))?;
+            Ok((n, b))
+        })
+        .collect()
+}
+
+/// Octets de l'empreinte d'une entrée à plusieurs fichiers : pour chaque fichier, dans l'ordre
+/// des noms, nom, 0, longueur sur 8 octets, contenu.
+fn files_bytes(files: &[(std::ffi::OsString, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (n, b) in files {
+        out.extend_from_slice(n.as_encoded_bytes());
+        out.push(0);
+        out.extend_from_slice(&(b.len() as u64).to_be_bytes());
+        out.extend_from_slice(b);
+    }
+    out
+}
+
+/// Octets dont se calcule l'empreinte d'une entrée injectée au chemin `path` : le fichier, ou,
+/// pour une entrée à plusieurs fichiers, les fichiers du dossier de `path` ([`files_bytes`]).
+fn injected_bytes(e: &Entry, path: &Path) -> anyhow::Result<Vec<u8>> {
+    if e.mp4_target.is_none() {
+        return Ok(std::fs::read(path)?);
+    }
+    let folder = path.parent().context("fichier sans dossier")?;
+    Ok(files_bytes(&folder_files(folder)?))
+}
+
+/// Empreinte d'une entrée injectée (obligatoire) : une source modifiée la change, et la
+/// génération échoue (« source modifiée : mettre à jour le manifeste »).
+fn check_injected(e: &Entry, path: &Path) -> anyhow::Result<()> {
+    let want = e
+        .fingerprint
+        .as_deref()
+        .with_context(|| format!("{} : `fingerprint` attendu", e.name))?;
+    if e.mp4_expect.is_empty() {
+        bail!(
+            "{} : `[[file.mp4_expect]]` attendu (message principal au moins)",
+            e.name
+        );
+    }
+    let got = format!("fnv1a64:{:016x}", fnv1a64(&injected_bytes(e, path)?));
+    if got != want {
+        return super::fingerprint_differs(e, &got, want);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1778,6 +1970,136 @@ mod tests {
                 | ma_bmff::FlagSource::TrunFirst
                 | ma_bmff::FlagSource::TrunSample
         ));
+    }
+
+    /// Recettes de l'injecteur MP4 (feature `mp4_injected`).
+    fn injected_entries() -> Vec<Entry> {
+        entries()
+            .into_iter()
+            .filter(|e| e.has("mp4_injected"))
+            .collect()
+    }
+
+    /// Chemins de boîtes d'une modification (`box`, `parent`, `after`).
+    fn selectors(s: &ma_testkit::Mp4EditSpec) -> Vec<&str> {
+        [&s.at, &s.parent, &s.after]
+            .into_iter()
+            .filter_map(|x| x.as_deref())
+            .collect()
+    }
+
+    /// Toutes les recettes se lisent (`rows`, `bytes` compris) et désignent, à chaque étape,
+    /// des boîtes du fichier de leur source (générée) ; un champ nommé existe pour son type de
+    /// boîte.
+    #[test]
+    fn mp4_recipes_parse() {
+        let dir = super::super::corpus_dir(None);
+        let all = entries();
+        let list = injected_entries();
+        assert_eq!(list.len(), 67);
+        for e in &list {
+            assert_eq!(kind(e).unwrap(), Kind::Injected, "{}", e.name);
+            assert!(e.name.starts_with("mp4x_"), "{}", e.name);
+            assert!(
+                !e.mp4_edit.is_empty() && !e.mp4_expect.is_empty(),
+                "{}",
+                e.name
+            );
+            let (src, base) = injected_source(e, &all, &dir).unwrap();
+            assert!(
+                matches!(
+                    kind(src).unwrap(),
+                    Kind::Decl | Kind::Encode | Kind::Fmp4Emsg | Kind::Fmp4Evte | Kind::HlsCmaf
+                ),
+                "{} : source {}",
+                e.name,
+                src.name
+            );
+            let path = match &e.mp4_target {
+                Some(t) => base.join(t),
+                None => dir.join(&src.file),
+            };
+            let mut b = std::fs::read(&path).unwrap_or_else(|err| {
+                panic!(
+                    "{} : {} ({err}) : cargo xtask corpus gen",
+                    e.name,
+                    path.display()
+                )
+            });
+            for (i, s) in e.mp4_edit.iter().enumerate() {
+                let edit = if s.from.is_some() {
+                    for k in &s.boxes {
+                        BoxSel::parse(k).unwrap();
+                    }
+                    s.to_edit_from(&base)
+                } else {
+                    s.to_edit()
+                }
+                .unwrap_or_else(|err| panic!("{} : modification {i} : {err}", e.name));
+                for at in selectors(s) {
+                    let sel = BoxSel::parse(at).unwrap();
+                    bmff_edit::box_range(&b, &sel)
+                        .unwrap_or_else(|err| panic!("{} : modification {i} : {err}", e.name));
+                    if let (Some(field), true) = (&s.field, Some(at) == s.at.as_deref()) {
+                        let kind = sel.0.last().unwrap().0;
+                        assert!(
+                            bmff_edit::field_names(kind).contains(&field.as_str()),
+                            "{} : {at} sans champ {field}",
+                            e.name
+                        );
+                    }
+                }
+                b = bmff_edit::apply(&b, &[edit])
+                    .unwrap_or_else(|err| panic!("{} : modification {i} : {err}", e.name));
+            }
+        }
+    }
+
+    /// Fichiers (nom, contenu) de l'entrée injectée `e`, construits en mémoire depuis la source.
+    fn injected_files_in_memory(
+        e: &Entry,
+        all: &[Entry],
+        dir: &Path,
+    ) -> Vec<(std::ffi::OsString, Vec<u8>)> {
+        let bytes = inject(e, all, dir).unwrap();
+        let Some(target) = &e.mp4_target else {
+            return vec![(e.file.clone().into(), bytes)];
+        };
+        let (_, base) = injected_source(e, all, dir).unwrap();
+        let target = Path::new(target);
+        let mut files = folder_files(&base.join(target.parent().unwrap())).unwrap();
+        let name = target.file_name().unwrap();
+        let slot = files.iter_mut().find(|(n, _)| n == name).unwrap();
+        slot.1 = bytes;
+        files
+    }
+
+    /// Chaque recette, appliquée deux fois à la source générée, donne les mêmes octets, d'empreinte
+    /// égale au `fingerprint` du manifeste (et à celle du fichier généré).
+    #[ma_trace::covers("MP4.DECL.06")]
+    #[test]
+    fn mp4_injection_byte_identical() {
+        let dir = super::super::corpus_dir(None);
+        let all = entries();
+        for e in injected_entries() {
+            let a = injected_files_in_memory(&e, &all, &dir);
+            let b = injected_files_in_memory(&e, &all, &dir);
+            assert_eq!(a, b, "{}", e.name);
+            let bytes = if e.mp4_target.is_some() {
+                files_bytes(&a)
+            } else {
+                a[0].1.clone()
+            };
+            let got = format!("fnv1a64:{:016x}", fnv1a64(&bytes));
+            assert_eq!(Some(got.as_str()), e.fingerprint.as_deref(), "{}", e.name);
+            let path = dir.join(&e.file);
+            assert!(
+                non_empty(&path),
+                "{} absent : cargo xtask corpus gen",
+                e.name
+            );
+            check(&e, &path, &dir).unwrap_or_else(|err| panic!("{} : {err:#}", e.name));
+        }
     }
 
     /// Une recette qui change l'empreinte d'un fichier construit fait échouer `check`.

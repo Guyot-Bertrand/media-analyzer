@@ -49,8 +49,9 @@ pub use conformance::{
 };
 pub use corpus::{
     CencInfo, CorpusEntry, EmsgExpected, Expected, FragmentFiles, Gap, HlsFault, HlsLayout,
-    HlsVariant, PublicStream, SyntaxExpected, TrackExpected, Zone, all, corpus_annex, corpus_dir,
-    corpus_file, corpus_file_if_present, manifest, public_file, public_streams, require_vaapi,
+    HlsVariant, Mp4EditSpec, Mp4Expect, PublicStream, SyntaxExpected, TrackExpected, Zone, all,
+    corpus_annex, corpus_dir, corpus_file, corpus_file_if_present, manifest, public_file,
+    public_streams, require_vaapi,
 };
 pub use corrupt::CorruptingSource;
 pub use frame_code::{read_frame_code, read_frame_code_bits};

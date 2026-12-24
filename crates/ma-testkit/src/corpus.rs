@@ -10,6 +10,8 @@ use ma_core::Codec;
 use ma_decode::Size;
 use serde::Deserialize;
 
+use crate::bmff_edit::{BoxEdit, BoxEditError, BoxSel, box_range};
+
 /// Manifeste versionné, embarqué à la compilation (les bancs n'ont pas le dépôt sous la main).
 const MANIFEST_TOML: &str = include_str!("../../../corpus/manifest.toml");
 
@@ -224,6 +226,16 @@ pub struct CorpusEntry {
     /// Fragment seul et ses annexes ; voir [`CorpusEntry::fragment`].
     #[serde(default)]
     fragment: Option<FragmentFiles>,
+    /// Injecteur MP4 : fichier modifié d'une source à plusieurs fichiers ; voir
+    /// [`CorpusEntry::mp4_target`].
+    #[serde(default)]
+    mp4_target: Option<String>,
+    /// Injecteur MP4 : modifications ; voir [`CorpusEntry::mp4_edits`].
+    #[serde(default)]
+    mp4_edit: Vec<Mp4EditSpec>,
+    /// Injecteur MP4 : messages attendus ; voir [`CorpusEntry::mp4_expects`].
+    #[serde(default)]
+    mp4_expect: Vec<Mp4Expect>,
 }
 
 /// Piste attendue d'une entrée ISO BMFF (`[[file.track]]`), dans l'ordre du `moov`.
@@ -306,6 +318,168 @@ pub struct FragmentFiles {
     pub init: String,
     /// Init incompatible (autre codec, autre `track_ID`).
     pub bad_init: String,
+}
+
+/// Message de famille `Mp4` attendu d'un fichier fautif de l'injecteur MP4 (`[[file.mp4_expect]]`,
+/// M8c `MP4.DECL.06`) ; la liste d'une entrée est exhaustive. Un champ donné doit égaler le
+/// paramètre de même nom du message (`count` : son paramètre `count`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mp4Expect {
+    pub id: String,
+    pub track: Option<u32>,
+    pub field: Option<String>,
+    pub count: Option<u64>,
+    pub sample: Option<u64>,
+    pub fragment: Option<u32>,
+}
+
+/// Modification d'une recette de l'injecteur MP4 (`[[file.mp4_edit]]`), forme du manifeste de
+/// [`crate::bmff_edit::BoxEdit`] : `op` = `set` (`box`, `field`, `value`), `entry` (`box`,
+/// `entry`, `column`, `value`), `table` (`box`, `rows` : une chaîne par ligne, nombres séparés
+/// par des espaces), `remove` | `duplicate` (`box`), `insert` (`parent` et `after` facultatifs,
+/// `bytes`), `bytes` (`box`, `offset`, `bytes`), `set_size` (`box`, `size`), `truncate`
+/// (`len`), `append` (`bytes`, ou `from` : fichier de la source dont les boîtes de premier
+/// niveau de types `boxes` sont ajoutées, voir [`Mp4EditSpec::to_edit_from`]). Octets en
+/// hexadécimal.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mp4EditSpec {
+    pub op: String,
+    #[serde(rename = "box")]
+    pub at: Option<String>,
+    pub field: Option<String>,
+    pub value: Option<i64>,
+    pub entry: Option<u32>,
+    pub column: Option<String>,
+    #[serde(default)]
+    pub rows: Vec<String>,
+    pub bytes: Option<String>,
+    pub parent: Option<String>,
+    pub after: Option<String>,
+    pub offset: Option<u32>,
+    pub size: Option<u64>,
+    pub len: Option<u64>,
+    /// `append` : fichier de la source (chemin relatif à son dossier).
+    pub from: Option<String>,
+    /// `append` avec `from` : types des boîtes de premier niveau reprises, dans leur ordre.
+    #[serde(default)]
+    pub boxes: Vec<String>,
+}
+
+fn spec_err(op: &str, what: &str) -> BoxEditError {
+    BoxEditError::Unsupported(format!("mp4_edit {op} : {what}"))
+}
+
+fn spec_hex(op: &str, s: &str) -> Result<Vec<u8>, BoxEditError> {
+    let bad = || spec_err(op, &format!("hexadécimal illisible « {s} »"));
+    if !s.len().is_multiple_of(2) || !s.is_ascii() {
+        return Err(bad());
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| bad()))
+        .collect()
+}
+
+impl Mp4EditSpec {
+    fn need<T: Clone>(&self, v: Option<&T>, name: &str) -> Result<T, BoxEditError> {
+        v.cloned()
+            .ok_or_else(|| spec_err(&self.op, &format!("`{name}` attendu")))
+    }
+
+    fn sel(&self) -> Result<BoxSel, BoxEditError> {
+        BoxSel::parse(&self.need(self.at.as_ref(), "box")?)
+    }
+
+    fn hex(&self) -> Result<Vec<u8>, BoxEditError> {
+        spec_hex(&self.op, &self.need(self.bytes.as_ref(), "bytes")?)
+    }
+
+    /// Modification décrite, sans lecture de fichier (`append` par `from` : erreur, voir
+    /// [`Mp4EditSpec::to_edit_from`]).
+    ///
+    /// # Errors
+    /// `op` inconnu, champ requis absent, chemin, ligne ou hexadécimal illisible
+    /// ([`BoxEditError::Unsupported`], [`BoxEditError::BadSelector`]).
+    pub fn to_edit(&self) -> Result<BoxEdit, BoxEditError> {
+        let op = self.op.as_str();
+        Ok(match op {
+            "set" => BoxEdit::Set {
+                at: self.sel()?,
+                field: self.need(self.field.as_ref(), "field")?,
+                value: self.need(self.value.as_ref(), "value")?,
+            },
+            "entry" => BoxEdit::Entry {
+                at: self.sel()?,
+                entry: self.need(self.entry.as_ref(), "entry")?,
+                column: self.need(self.column.as_ref(), "column")?,
+                value: self.need(self.value.as_ref(), "value")?,
+            },
+            "table" => BoxEdit::Table {
+                at: self.sel()?,
+                rows: self
+                    .rows
+                    .iter()
+                    .map(|r| {
+                        r.split_whitespace()
+                            .map(|x| {
+                                x.parse::<i64>()
+                                    .map_err(|_| spec_err(op, &format!("ligne illisible « {r} »")))
+                            })
+                            .collect()
+                    })
+                    .collect::<Result<_, _>>()?,
+            },
+            "remove" => BoxEdit::Remove { at: self.sel()? },
+            "duplicate" => BoxEdit::Duplicate { at: self.sel()? },
+            "insert" => BoxEdit::Insert {
+                parent: self.parent.as_deref().map(BoxSel::parse).transpose()?,
+                after: self.after.as_deref().map(BoxSel::parse).transpose()?,
+                bytes: self.hex()?,
+            },
+            "bytes" => BoxEdit::Bytes {
+                at: self.sel()?,
+                offset: self.need(self.offset.as_ref(), "offset")?,
+                bytes: self.hex()?,
+            },
+            "set_size" => BoxEdit::SetSize {
+                at: self.sel()?,
+                size: self.need(self.size.as_ref(), "size")?,
+            },
+            "truncate" => BoxEdit::Truncate {
+                len: self.need(self.len.as_ref(), "len")?,
+            },
+            "append" if self.from.is_some() => {
+                return Err(spec_err(op, "`from` : lecture du fichier (to_edit_from)"));
+            }
+            "append" => BoxEdit::Append { bytes: self.hex()? },
+            other => return Err(spec_err(other, "op inconnue")),
+        })
+    }
+
+    /// Comme [`Mp4EditSpec::to_edit`] ; `append` par `from` lit le fichier `from` dans `dir`
+    /// (dossier de la source) et en reprend les boîtes de premier niveau de types `boxes`.
+    ///
+    /// # Errors
+    /// Celles de [`Mp4EditSpec::to_edit`] ; fichier illisible, `boxes` vide ou type absent.
+    pub fn to_edit_from(&self, dir: &Path) -> Result<BoxEdit, BoxEditError> {
+        let (Some(from), "append") = (&self.from, self.op.as_str()) else {
+            return self.to_edit();
+        };
+        let b = std::fs::read(dir.join(from))
+            .map_err(|e| spec_err(&self.op, &format!("{from} : {e}")))?;
+        if self.boxes.is_empty() {
+            return Err(spec_err(&self.op, "`boxes` attendu avec `from`"));
+        }
+        let mut out = Vec::new();
+        for kind in &self.boxes {
+            let sel = BoxSel::parse(kind)?;
+            let (at, size) = box_range(&b, &sel)?;
+            out.extend_from_slice(&b[at..at + size]);
+        }
+        Ok(BoxEdit::Append { bytes: out })
+    }
 }
 
 /// Octets d'une chaîne hexadécimale.
@@ -534,6 +708,26 @@ impl CorpusEntry {
         self.cenc.as_ref()
     }
 
+    /// Injecteur MP4 (feature `mp4_injected`) : fichier modifié, relatif au dossier de la source,
+    /// quand la source a plusieurs fichiers (variante 0 de `hls_cmaf` : `v0/seg3.m4s`) ; `None`
+    /// pour une source d'un seul fichier.
+    #[must_use]
+    pub fn mp4_target(&self) -> Option<&str> {
+        self.mp4_target.as_deref()
+    }
+
+    /// Injecteur MP4 : modifications appliquées à la source, dans l'ordre ; vide ailleurs.
+    #[must_use]
+    pub fn mp4_edits(&self) -> &[Mp4EditSpec] {
+        &self.mp4_edit
+    }
+
+    /// Injecteur MP4 : messages de famille `Mp4` attendus (liste exhaustive) ; vide ailleurs.
+    #[must_use]
+    pub fn mp4_expects(&self) -> &[Mp4Expect] {
+        &self.mp4_expect
+    }
+
     /// Fichiers d'un fragment seul ; `None` ailleurs.
     #[must_use]
     pub fn fragment(&self) -> Option<&FragmentFiles> {
@@ -745,8 +939,10 @@ mod tests {
 
     #[test]
     fn manifest_lists_the_corpus() {
-        assert_eq!(entries().len(), 79);
-        assert_eq!(all().len(), 79);
+        // 79 entrées de M8b et des sources propres de M8c, 67 recettes de l'injecteur MP4 (M8c).
+        assert_eq!(entries().len(), 79 + 67);
+        assert_eq!(all().len(), 79 + 67);
+        assert_eq!(all().iter().filter(|e| e.has("mp4_injected")).count(), 67);
         assert_eq!(all().iter().filter(|e| e.has("tr_injected")).count(), 9);
         assert_eq!(all().iter().filter(|e| e.has("syntax_error")).count(), 4);
         let flood = manifest("tr_flood");
@@ -804,6 +1000,82 @@ mod tests {
         assert!(manifest("ts_ref").hls().is_none() && manifest("ts_ref").variants().is_empty());
     }
 
+    /// Recettes de l'injecteur MP4 : lues avec leurs modifications et leurs attendus.
+    #[test]
+    fn injected_entries_carry_their_recipe() {
+        let list: Vec<&CorpusEntry> = all().iter().filter(|e| e.has("mp4_injected")).collect();
+        for e in &list {
+            assert!(e.has("bmff"), "{}", e.name);
+            assert!(!e.mp4_edits().is_empty(), "{}", e.name);
+            assert!(!e.mp4_expects().is_empty(), "{}", e.name);
+            for s in e.mp4_edits().iter().filter(|s| s.from.is_none()) {
+                s.to_edit()
+                    .unwrap_or_else(|err| panic!("{} : {err}", e.name));
+            }
+        }
+        let e = manifest("mp4x_stss_p");
+        assert_eq!(e.derived_from.as_deref(), Some("mp4_decl"));
+        assert_eq!(e.mp4_target(), None);
+        assert_eq!(
+            e.mp4_edits()[0].to_edit().unwrap(),
+            BoxEdit::Entry {
+                at: BoxSel::parse("moov/trak/mdia/minf/stbl/stss").unwrap(),
+                entry: 1,
+                column: "sample".to_owned(),
+                value: 2,
+            }
+        );
+        assert_eq!(e.mp4_expects()[0].id, "mp4-decl-sync-not-rap");
+        assert_eq!(e.mp4_expects()[0].sample, Some(2));
+        let c = manifest("mp4x_cmaf_fragments");
+        assert_eq!(c.mp4_target(), Some("v0/seg3.m4s"));
+        assert_eq!(c.mp4_edits()[0].from.as_deref(), Some("v0/seg4.m4s"));
+        assert!(
+            c.mp4_edits()[0].to_edit().is_err(),
+            "`from` : lecture du fichier"
+        );
+        let t = manifest("mp4x_dts_not_increasing");
+        assert_eq!(
+            t.mp4_edits()[0].to_edit().unwrap(),
+            BoxEdit::Table {
+                at: BoxSel::parse("moov/trak/mdia/minf/stbl/stts").unwrap(),
+                rows: vec![vec![10, 512], vec![1, 0], vec![89, 512]],
+            }
+        );
+        let b = manifest("mp4x_inband_sps");
+        assert_eq!(
+            b.mp4_edits()[0].to_edit().unwrap(),
+            BoxEdit::Bytes {
+                at: BoxSel::parse("moov/trak/mdia/minf/stbl/stsd/avc1/avcC").unwrap(),
+                offset: 11,
+                bytes: vec![0x1f],
+            }
+        );
+        let bad = Mp4EditSpec {
+            op: "bytes".to_owned(),
+            at: Some("ftyp".to_owned()),
+            field: None,
+            value: None,
+            entry: None,
+            column: None,
+            rows: Vec::new(),
+            bytes: Some("0g".to_owned()),
+            parent: None,
+            after: None,
+            offset: Some(0),
+            size: None,
+            len: None,
+            from: None,
+            boxes: Vec::new(),
+        };
+        assert!(matches!(bad.to_edit(), Err(BoxEditError::Unsupported(_))));
+        let unknown = Mp4EditSpec {
+            op: "nope".to_owned(),
+            ..bad
+        };
+        assert!(unknown.to_edit().is_err());
+    }
+
     #[test]
     fn bmff_entries_carry_tracks_events_and_annexes() {
         let names = [
@@ -825,9 +1097,11 @@ mod tests {
             "mp4_intra_refresh",
             "mp4_open_gop",
         ];
+        // Fichiers fautifs de l'injecteur MP4 (`mp4_injected`) exclus : voir
+        // `injected_entries_carry_their_recipe`.
         let bmff: Vec<&str> = all()
             .iter()
-            .filter(|e| e.has("bmff"))
+            .filter(|e| e.has("bmff") && !e.has("mp4_injected"))
             .map(|e| e.name.as_str())
             .collect();
         assert_eq!(bmff, names);

@@ -81,7 +81,7 @@ export function manifest(): Map<string, ManifestFile> {
     const where = `corpus/manifest.toml:${i + 1}`;
     const t = line.trim();
     if (t === "" || t.startsWith("#")) continue;
-    const header = /^\[\[file(?:\.([a-z_]+))?\]\]$/.exec(t);
+    const header = /^\[\[file(?:\.([a-z_0-9]+))?\]\]$/.exec(t);
     if (header !== null) {
       const list = header[1];
       if (list === undefined) {
@@ -95,7 +95,7 @@ export function manifest(): Map<string, ManifestFile> {
       continue;
     }
     // Table simple `[file.<nom>]` (une seule par fichier, ex. `two_videos`) : gardée comme liste d'un élément.
-    const single = /^\[file\.([a-z_]+)\]$/.exec(t);
+    const single = /^\[file\.([a-z_0-9]+)\]$/.exec(t);
     if (single !== null) {
       if (current === null) throw new Error(`${where} : [file.${single[1]}] avant tout [[file]]`);
       table = {};

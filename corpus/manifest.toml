@@ -2930,3 +2930,2112 @@ track_id = 1
 handler = "vide"
 codec = "h264"
 samples = 250
+
+
+# Injecteur de défauts MP4 (M8c, Tâche 9 du plan M8c, `MP4.DECL.06`) : un fichier fautif par contrôle MP4.CHECK (M8b) et
+# MP4.DECL (M8c), construit par `cargo xtask corpus gen` à partir d'une entrée propre (`derived_from`) par
+# `ma_testkit::bmff_edit` (`xtask/src/corpus/mp4.rs`, `Kind::Injected`), de façon déterministe (empreinte
+# `fingerprint` ; une source changée fait échouer la génération).
+# - features : `bmff`, `mp4_injected` (hors des listes BMFF figées et de la garde d'index).
+# - Source à plusieurs fichiers (variante 0 de `hls_cmaf`) : `file` = `<nom>/v0/index.m3u8`, le dossier `v0/` de
+#   la source est copié (playlist, init, segments) et `mp4_target` (relatif au dossier de la source) est le
+#   fichier modifié ; l'empreinte couvre chaque fichier du dossier (nom, longueur, contenu).
+# - [[file.mp4_edit]] : modifications, dans l'ordre (`op` = set | entry | table | remove | duplicate | insert |
+#   bytes | set_size | truncate | append ; `box` = chemin de boîte, rang entre crochets ; `rows` = une chaîne par
+#   ligne de table ; `bytes` en hexadécimal ; `append` peut reprendre, par `from` et `boxes`, des boîtes de
+#   premier niveau d'un autre fichier de la source). Valeurs relevées sur la source à l'écriture.
+# - [[file.mp4_expect]] : liste EXHAUSTIVE des messages de famille `Mp4` levés à l'indexation complète (id, et,
+#   quand ils sont donnés, les paramètres `track`, `field`, `count`, `sample`, `fragment`), conséquences
+#   comprises ; vérifiée par `crates/ma-open/tests/mp4_injected.rs`. Le 1er est le message principal.
+
+
+# `mp4x_stss_p` : 2e entrée du `stss` vidéo (IDR 26) remplacée par l'échantillon 2 (une P).
+# Conséquences : l'IDR 26 n'est plus déclarée synchrone (`mp4-decl-rap-not-sync`).
+[[file]]
+name = "mp4x_stss_p"
+file = "mp4x_stss_p.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:e82af1def4f00e32"
+
+[[file.mp4_edit]]
+op = "entry"
+box = "moov/trak/mdia/minf/stbl/stss"
+entry = 1
+column = "sample"
+value = 2
+
+[[file.mp4_expect]]
+id = "mp4-decl-sync-not-rap"
+track = 1
+count = 1
+sample = 2
+
+[[file.mp4_expect]]
+id = "mp4-decl-rap-not-sync"
+track = 1
+count = 1
+sample = 26
+
+# `mp4x_stss_drop_idr` : `stss` vidéo sans sa 2e entrée (IDR 26).
+[[file]]
+name = "mp4x_stss_drop_idr"
+file = "mp4x_stss_drop_idr.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:79c464ab2c291361"
+
+[[file.mp4_edit]]
+op = "table"
+box = "moov/trak/mdia/minf/stbl/stss"
+rows = ["1", "51", "76"]
+
+[[file.mp4_expect]]
+id = "mp4-decl-rap-not-sync"
+track = 1
+count = 1
+sample = 26
+
+# `mp4x_frag_all_sync` : fragment 2 (rang 0) entier marqué synchrone. Ses drapeaux : `trun.first_sample_flags`
+# (1er échantillon, déjà synchrone) et le défaut du `tfhd` (les 24 autres) : la cible est ce défaut.
+[[file]]
+name = "mp4x_frag_all_sync"
+file = "mp4x_frag_all_sync.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "fmp4_decl"
+fingerprint = "fnv1a64:0538844a240b79a6"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moof[2]/traf/tfhd"
+field = "default_sample_flags"
+value = 0
+
+[[file.mp4_expect]]
+id = "mp4-decl-sync-not-rap"
+track = 1
+count = 24
+sample = 52
+
+# `mp4x_avcc_level` : `avcC.AVCLevelIndication` 31, SPS en 3.0 (30).
+[[file]]
+name = "mp4x_avcc_level"
+file = "mp4x_avcc_level.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:55115283db25df05"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/minf/stbl/stsd/avc1/avcC"
+field = "level"
+value = 31
+
+[[file.mp4_expect]]
+id = "mp4-decl-config-field"
+track = 1
+field = "level"
+
+# `mp4x_inband_sps` : `level_idc` du SPS de l'`avcC` (octet 11 du corps) et `avcC.level` à 31 : l'`avcC` reste
+# cohérent, son SPS diffère de celui du flux.
+[[file]]
+name = "mp4x_inband_sps"
+file = "mp4x_inband_sps.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:5ed5e1918a5f4a5a"
+
+[[file.mp4_edit]]
+op = "bytes"
+box = "moov/trak/mdia/minf/stbl/stsd/avc1/avcC"
+offset = 11
+bytes = "1f"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/minf/stbl/stsd/avc1/avcC"
+field = "level"
+value = 31
+
+[[file.mp4_expect]]
+id = "mp4-decl-param-set"
+track = 1
+
+# `mp4x_hvcc_level` : `hvcC.general_level_idc` 66 (63 + 3), SPS à 63.
+[[file]]
+name = "mp4x_hvcc_level"
+file = "mp4x_hvcc_level.mp4"
+codec = "hevc"
+profile = "Main"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_hevc"
+fingerprint = "fnv1a64:343cdf8183b637cf"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/minf/stbl/stsd/hvc1/hvcC"
+field = "level"
+value = 66
+
+[[file.mp4_expect]]
+id = "mp4-decl-config-field"
+track = 1
+field = "level"
+
+# `mp4x_entry_width` : largeur de l'entrée `avc1` 656 (640 + 16).
+[[file]]
+name = "mp4x_entry_width"
+file = "mp4x_entry_width.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:f2447ee7a7bf76fa"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/minf/stbl/stsd/avc1"
+field = "width"
+value = 656
+
+[[file.mp4_expect]]
+id = "mp4-decl-dims"
+track = 1
+field = "width"
+
+# `mp4x_entry_height` : hauteur de l'entrée `avc1` 376 (360 + 16).
+[[file]]
+name = "mp4x_entry_height"
+file = "mp4x_entry_height.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:37f1965f6982491a"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/minf/stbl/stsd/avc1"
+field = "height"
+value = 376
+
+[[file.mp4_expect]]
+id = "mp4-decl-dims"
+track = 1
+field = "height"
+
+# `mp4x_tkhd_size` : largeur d'affichage du `tkhd` vidéo 740 (640 + 100).
+[[file]]
+name = "mp4x_tkhd_size"
+file = "mp4x_tkhd_size.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:bb7b80e0b14769a6"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/tkhd"
+field = "width"
+value = 740
+
+[[file.mp4_expect]]
+id = "mp4-decl-dims"
+track = 1
+field = "display_width"
+
+# `mp4x_pasp` : `pasp` 4:3 (VUI 1:1).
+# Conséquences : taille d'affichage attendue 853 (640 × 4/3), `tkhd` à 640 (`mp4-decl-dims` `display_width`).
+[[file]]
+name = "mp4x_pasp"
+file = "mp4x_pasp.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:56ce54798f021587"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/minf/stbl/stsd/avc1/pasp"
+field = "h_spacing"
+value = 4
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/minf/stbl/stsd/avc1/pasp"
+field = "v_spacing"
+value = 3
+
+[[file.mp4_expect]]
+id = "mp4-decl-pasp"
+track = 1
+
+[[file.mp4_expect]]
+id = "mp4-decl-dims"
+track = 1
+field = "display_width"
+
+# `mp4x_colr_primaries` : `colr` nclx `primaries` à 9 (flux BT.709, plage limitée).
+[[file]]
+name = "mp4x_colr_primaries"
+file = "mp4x_colr_primaries.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:d4f7dafa37763772"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/minf/stbl/stsd/avc1/colr"
+field = "primaries"
+value = 9
+
+[[file.mp4_expect]]
+id = "mp4-decl-colr"
+track = 1
+field = "colour_primaries"
+
+# `mp4x_colr_transfer` : `colr` nclx `transfer` à 16 (flux BT.709, plage limitée).
+[[file]]
+name = "mp4x_colr_transfer"
+file = "mp4x_colr_transfer.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:70ab5944ea96ff17"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/minf/stbl/stsd/avc1/colr"
+field = "transfer"
+value = 16
+
+[[file.mp4_expect]]
+id = "mp4-decl-colr"
+track = 1
+field = "transfer_characteristics"
+
+# `mp4x_colr_matrix` : `colr` nclx `matrix` à 9 (flux BT.709, plage limitée).
+[[file]]
+name = "mp4x_colr_matrix"
+file = "mp4x_colr_matrix.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:9cd4ae9837023f82"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/minf/stbl/stsd/avc1/colr"
+field = "matrix"
+value = 9
+
+[[file.mp4_expect]]
+id = "mp4-decl-colr"
+track = 1
+field = "matrix_coefficients"
+
+# `mp4x_colr_range` : `colr` nclx `full_range` à 1 (flux BT.709, plage limitée).
+[[file]]
+name = "mp4x_colr_range"
+file = "mp4x_colr_range.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:a27fc1d7882390aa"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/minf/stbl/stsd/avc1/colr"
+field = "full_range"
+value = 1
+
+[[file.mp4_expect]]
+id = "mp4-decl-colr"
+track = 1
+field = "full_range"
+
+# `mp4x_mdhd_duration` : `mdhd` vidéo 52 736 (51 200 + 3 images de 512).
+[[file]]
+name = "mp4x_mdhd_duration"
+file = "mp4x_mdhd_duration.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:e162bf6c55e8680c"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/mdhd"
+field = "duration"
+value = 52736
+
+[[file.mp4_expect]]
+id = "mp4-decl-duration"
+track = 1
+field = "mdhd"
+
+# `mp4x_audio_mdhd` : `mdhd` audio 196 096 (193 024 + 3 trames de 1 024).
+[[file]]
+name = "mp4x_audio_mdhd"
+file = "mp4x_audio_mdhd.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:af1945b1ff49a9ae"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak[1]/mdia/mdhd"
+field = "duration"
+value = 196096
+
+[[file.mp4_expect]]
+id = "mp4-decl-duration"
+track = 2
+field = "mdhd"
+
+# `mp4x_tkhd_duration` : `tkhd` vidéo 5 000 ms (4 000 + 1 s).
+[[file]]
+name = "mp4x_tkhd_duration"
+file = "mp4x_tkhd_duration.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:eca0c6ba878ed71e"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/tkhd"
+field = "duration"
+value = 5000
+
+[[file.mp4_expect]]
+id = "mp4-decl-duration"
+track = 1
+field = "tkhd"
+
+# `mp4x_mvhd_duration` : `mvhd` 5 000 ms (4 000 + 1 s).
+[[file]]
+name = "mp4x_mvhd_duration"
+file = "mp4x_mvhd_duration.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:ae31aea7978d173e"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/mvhd"
+field = "duration"
+value = 5000
+
+[[file.mp4_expect]]
+id = "mp4-decl-duration"
+field = "mvhd"
+
+# `mp4x_mehd` : `mehd` inséré dans `mvex`, 9 080 ms (fragments : 4 080 ms + 5 s).
+[[file]]
+name = "mp4x_mehd"
+file = "mp4x_mehd.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "fmp4_decl"
+fingerprint = "fnv1a64:d63c8c8651f2837b"
+
+[[file.mp4_edit]]
+op = "insert"
+parent = "moov/mvex"
+bytes = "000000106d6568640000000000002378"
+
+[[file.mp4_expect]]
+id = "mp4-decl-duration"
+field = "mehd"
+
+# `mp4x_elst_off` : `media_time` de la liste d'édition vidéo 1 025 (1 024 + 1), sur aucun échantillon.
+[[file]]
+name = "mp4x_elst_off"
+file = "mp4x_elst_off.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:caf0eeb1ed6c0c57"
+
+[[file.mp4_edit]]
+op = "entry"
+box = "moov/trak/edts/elst"
+entry = 0
+column = "media_time"
+value = 1025
+
+[[file.mp4_expect]]
+id = "mp4-decl-elst-not-on-sample"
+track = 1
+
+# `mp4x_btrt_half` : `btrt.avgBitrate` vidéo 362 727 (moitié de 725 454) ; `maxBitrate` (785 288) différent.
+[[file]]
+name = "mp4x_btrt_half"
+file = "mp4x_btrt_half.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:51d0fb5576205902"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/minf/stbl/stsd/avc1/btrt"
+field = "avg_bitrate"
+value = 362727
+
+[[file.mp4_expect]]
+id = "mp4-decl-bitrate"
+track = 1
+field = "avgBitrate"
+
+# `mp4x_esds_max` : `maxBitrate` de l'`esds` audio 32 226 (quart de 128 904), différent de `avgBitrate` (128 425 :
+# un max égal à la moyenne n'est pas comparé).
+[[file]]
+name = "mp4x_esds_max"
+file = "mp4x_esds_max.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:52ade87a31de5337"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak[1]/mdia/minf/stbl/stsd/mp4a/esds"
+field = "max_bitrate"
+value = 32226
+
+[[file.mp4_expect]]
+id = "mp4-decl-bitrate"
+track = 2
+field = "maxBitrate"
+
+# `mp4x_frame_rate` : vidéo à 30 i/s pour le MP4 (`mdhd.timescale` 15 360, durées de 512 gardées), 25 i/s dans le
+# VUI ; `tkhd` et liste d'édition recalés à 3 333 ms, débits `btrt` vidéo à 0 (inconnus).
+[[file]]
+name = "mp4x_frame_rate"
+file = "mp4x_frame_rate.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:2da356bbc3bc19ec"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/mdhd"
+field = "timescale"
+value = 15360
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/tkhd"
+field = "duration"
+value = 3333
+
+[[file.mp4_edit]]
+op = "entry"
+box = "moov/trak/edts/elst"
+entry = 0
+column = "duration"
+value = 3333
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/minf/stbl/stsd/avc1/btrt"
+field = "avg_bitrate"
+value = 0
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/minf/stbl/stsd/avc1/btrt"
+field = "max_bitrate"
+value = 0
+
+[[file.mp4_expect]]
+id = "mp4-decl-frame-rate"
+track = 1
+
+# `mp4x_box_truncated` : fichier coupé 4 096 octets avant la fin (dans le `mdat`).
+# Conséquences : les derniers échantillons des deux pistes sont hors du fichier (`mp4-sample-out-of-file`).
+[[file]]
+name = "mp4x_box_truncated"
+file = "mp4x_box_truncated.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:f66a96732949650f"
+
+[[file.mp4_edit]]
+op = "truncate"
+len = 427491
+
+[[file.mp4_expect]]
+id = "mp4-box-truncated"
+
+[[file.mp4_expect]]
+id = "mp4-sample-out-of-file"
+track = 1
+count = 1
+sample = 100
+
+[[file.mp4_expect]]
+id = "mp4-sample-out-of-file"
+track = 2
+count = 6
+sample = 184
+
+# `mp4x_box_header_truncated` : 4 octets `00 00 01 00` ajoutés à la fin (en-tête coupé).
+[[file]]
+name = "mp4x_box_header_truncated"
+file = "mp4x_box_header_truncated.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:16f2790e739acef3"
+
+[[file.mp4_edit]]
+op = "append"
+bytes = "00000100"
+
+[[file.mp4_expect]]
+id = "mp4-box-header-truncated"
+
+# `mp4x_box_remnant` : 5 octets bruts à la fin de `moov/udta`.
+[[file]]
+name = "mp4x_box_remnant"
+file = "mp4x_box_remnant.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:8ff5ac15600f37fa"
+
+[[file.mp4_edit]]
+op = "insert"
+parent = "moov/udta"
+bytes = "0102030405"
+
+[[file.mp4_expect]]
+id = "mp4-box-remnant"
+
+# `mp4x_box_overflow` : taille de `moov/trak/mdia` (dernière fille de la 1re piste) 1 979 (1 915 + 64).
+[[file]]
+name = "mp4x_box_overflow"
+file = "mp4x_box_overflow.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:100f0843e7a7626a"
+
+[[file.mp4_edit]]
+op = "set_size"
+box = "moov/trak/mdia"
+size = 1979
+
+[[file.mp4_expect]]
+id = "mp4-box-overflow"
+
+# `mp4x_box_size_invalid` : taille de `moov/udta` 4.
+[[file]]
+name = "mp4x_box_size_invalid"
+file = "mp4x_box_size_invalid.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:101128de81cff733"
+
+[[file.mp4_edit]]
+op = "set_size"
+box = "moov/udta"
+size = 4
+
+[[file.mp4_expect]]
+id = "mp4-box-size-invalid"
+
+# `mp4x_box_limit` : 17 `udta` imbriquées insérées dans `moov` (profondeur 18 > `max_depth` 16).
+[[file]]
+name = "mp4x_box_limit"
+file = "mp4x_box_limit.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:877885984935e31b"
+
+[[file.mp4_edit]]
+op = "insert"
+parent = "moov"
+bytes = "00000088756474610000008075647461000000787564746100000070756474610000006875647461000000607564746100000058756474610000005075647461000000487564746100000040756474610000003875647461000000307564746100000028756474610000002075647461000000187564746100000010756474610000000875647461"
+
+[[file.mp4_expect]]
+id = "mp4-box-limit"
+
+# `mp4x_box_missing` : `stco` de la piste audio retiré.
+[[file]]
+name = "mp4x_box_missing"
+file = "mp4x_box_missing.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:aa3a455bdf591cea"
+
+[[file.mp4_edit]]
+op = "remove"
+box = "moov/trak[1]/mdia/minf/stbl/stco"
+
+[[file.mp4_expect]]
+id = "mp4-box-missing"
+
+# `mp4x_box_duplicate` : `mvhd` dupliqué.
+[[file]]
+name = "mp4x_box_duplicate"
+file = "mp4x_box_duplicate.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:d8d88a326d5b67a9"
+
+[[file.mp4_edit]]
+op = "duplicate"
+box = "moov/mvhd"
+
+[[file.mp4_expect]]
+id = "mp4-box-duplicate"
+
+# `mp4x_box_version` : `mvhd` en version 3.
+[[file]]
+name = "mp4x_box_version"
+file = "mp4x_box_version.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:fddc11fae42a856b"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/mvhd"
+field = "version"
+value = 3
+
+[[file.mp4_expect]]
+id = "mp4-box-version-unknown"
+
+# `mp4x_box_flags` : drapeaux du `stts` vidéo à 1.
+[[file]]
+name = "mp4x_box_flags"
+file = "mp4x_box_flags.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:6193c1091fb2ee31"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/minf/stbl/stts"
+field = "flags"
+value = 1
+
+[[file.mp4_expect]]
+id = "mp4-box-flags-unknown"
+
+# `mp4x_data_external` : entrée `url ` vidéo sans le drapeau « auto-contenu » (0).
+[[file]]
+name = "mp4x_data_external"
+file = "mp4x_data_external.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:19e16ad7978979ad"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/minf/dinf/dref/url "
+field = "flags"
+value = 0
+
+[[file.mp4_expect]]
+id = "mp4-data-external"
+track = 1
+
+# `mp4x_sample_entry_invalid` : 1re entrée du `stsc` vidéo à l'entrée d'échantillon 9 (absente).
+[[file]]
+name = "mp4x_sample_entry_invalid"
+file = "mp4x_sample_entry_invalid.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:a859e81a7a83d1e2"
+
+[[file.mp4_edit]]
+op = "entry"
+box = "moov/trak/mdia/minf/stbl/stsc"
+entry = 0
+column = "entry"
+value = 9
+
+[[file.mp4_expect]]
+id = "mp4-sample-entry-invalid"
+track = 1
+
+# `mp4x_track_id_duplicate` : `track_ID` de la piste audio à 1.
+[[file]]
+name = "mp4x_track_id_duplicate"
+file = "mp4x_track_id_duplicate.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:ced59e69e14afcbf"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak[1]/tkhd"
+field = "track_id"
+value = 1
+
+[[file.mp4_expect]]
+id = "mp4-track-id-duplicate"
+track = 1
+
+# `mp4x_count_mismatch` : `stsz.sample_count` vidéo 99 (100 − 1).
+# Conséquences : `stts`, `ctts` et `stsc` comptent 100 (un message chacun) ; la liste d'édition dépasse le média de 99 échantillons.
+[[file]]
+name = "mp4x_count_mismatch"
+file = "mp4x_count_mismatch.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:481dbf96a58eba6b"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/minf/stbl/stsz"
+field = "sample_count"
+value = 99
+
+[[file.mp4_expect]]
+id = "mp4-sample-count-mismatch"
+track = 1
+count = 100
+
+[[file.mp4_expect]]
+id = "mp4-sample-count-mismatch"
+track = 1
+count = 100
+
+[[file.mp4_expect]]
+id = "mp4-sample-count-mismatch"
+track = 1
+count = 100
+
+[[file.mp4_expect]]
+id = "mp4-elst-beyond-track"
+track = 1
+
+# `mp4x_sample_out_of_file` : dernier `stco` vidéo à la taille du fichier + 1 000.
+[[file]]
+name = "mp4x_sample_out_of_file"
+file = "mp4x_sample_out_of_file.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:055647d79bec96df"
+
+[[file.mp4_edit]]
+op = "entry"
+box = "moov/trak/mdia/minf/stbl/stco"
+entry = 98
+column = "offset"
+value = 432587
+
+[[file.mp4_expect]]
+id = "mp4-sample-out-of-file"
+track = 1
+
+# `mp4x_sample_outside_mdat` : 1er `stco` audio à l'offset du `moov` (32).
+[[file]]
+name = "mp4x_sample_outside_mdat"
+file = "mp4x_sample_outside_mdat.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:07c4aff30be4d4aa"
+
+[[file.mp4_edit]]
+op = "entry"
+box = "moov/trak[1]/mdia/minf/stbl/stco"
+entry = 0
+column = "offset"
+value = 32
+
+[[file.mp4_expect]]
+id = "mp4-sample-outside-mdat"
+track = 2
+
+# `mp4x_sample_overlap` : 2e `stco` audio égal au 2e `stco` vidéo (16 995).
+[[file]]
+name = "mp4x_sample_overlap"
+file = "mp4x_sample_overlap.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:885c7ba831eab77f"
+
+[[file.mp4_edit]]
+op = "entry"
+box = "moov/trak[1]/mdia/minf/stbl/stco"
+entry = 1
+column = "offset"
+value = 16995
+
+[[file.mp4_expect]]
+id = "mp4-sample-overlap"
+
+# `mp4x_stss_out_of_range` : dernière entrée du `stss` vidéo 105 (100 échantillons + 5).
+# Conséquences : l'IDR 76 n'est plus déclarée synchrone (`mp4-decl-rap-not-sync`).
+[[file]]
+name = "mp4x_stss_out_of_range"
+file = "mp4x_stss_out_of_range.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:ae587f83d801c541"
+
+[[file.mp4_edit]]
+op = "entry"
+box = "moov/trak/mdia/minf/stbl/stss"
+entry = 3
+column = "sample"
+value = 105
+
+[[file.mp4_expect]]
+id = "mp4-stss-out-of-range"
+track = 1
+count = 1
+sample = 105
+
+[[file.mp4_expect]]
+id = "mp4-decl-rap-not-sync"
+track = 1
+count = 1
+sample = 76
+
+# `mp4x_dts_not_increasing` : `stts` vidéo 10 × 512, 1 × 0, 89 × 512.
+# Conséquences : média plus court d'une image, la liste d'édition le dépasse (`mp4-elst-beyond-track`).
+[[file]]
+name = "mp4x_dts_not_increasing"
+file = "mp4x_dts_not_increasing.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:647d9aca76d5d4fc"
+
+[[file.mp4_edit]]
+op = "table"
+box = "moov/trak/mdia/minf/stbl/stts"
+rows = ["10 512", "1 0", "89 512"]
+
+[[file.mp4_expect]]
+id = "mp4-dts-not-increasing"
+track = 1
+count = 1
+sample = 12
+
+[[file.mp4_expect]]
+id = "mp4-elst-beyond-track"
+track = 1
+
+# `mp4x_negative_pts` : liste d'édition vidéo retirée, `ctts` en version 1, 1er décalage −512.
+[[file]]
+name = "mp4x_negative_pts"
+file = "mp4x_negative_pts.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:b66d5ca9e8c7a61f"
+
+[[file.mp4_edit]]
+op = "remove"
+box = "moov/trak/edts"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moov/trak/mdia/minf/stbl/ctts"
+field = "version"
+value = 1
+
+[[file.mp4_edit]]
+op = "entry"
+box = "moov/trak/mdia/minf/stbl/ctts"
+entry = 0
+column = "offset"
+value = -512
+
+[[file.mp4_expect]]
+id = "mp4-negative-pts"
+track = 1
+
+# `mp4x_elst_beyond` : durée de la liste d'édition vidéo 8 000 ms (× 2).
+# Conséquences : `tkhd` et `mvhd` (4 000 ms) ne sont plus la durée présentée par la liste (`mp4-decl-duration`).
+[[file]]
+name = "mp4x_elst_beyond"
+file = "mp4x_elst_beyond.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:12a397e4dcfd1efa"
+
+[[file.mp4_edit]]
+op = "entry"
+box = "moov/trak/edts/elst"
+entry = 0
+column = "duration"
+value = 8000
+
+[[file.mp4_expect]]
+id = "mp4-elst-beyond-track"
+track = 1
+
+[[file.mp4_expect]]
+id = "mp4-decl-duration"
+track = 1
+field = "tkhd"
+
+[[file.mp4_expect]]
+id = "mp4-decl-duration"
+track = 1
+field = "mvhd"
+
+# `mp4x_elst_rate` : vitesse de la liste d'édition vidéo 2.
+[[file]]
+name = "mp4x_elst_rate"
+file = "mp4x_elst_rate.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:3481e57992ef72e5"
+
+[[file.mp4_edit]]
+op = "entry"
+box = "moov/trak/edts/elst"
+entry = 0
+column = "rate"
+value = 2
+
+[[file.mp4_expect]]
+id = "mp4-elst-rate-unsupported"
+track = 1
+
+# `mp4x_elst_partial` : liste d'édition vidéo de deux entrées normales (2 s à 1 024, 2 s à 26 624).
+[[file]]
+name = "mp4x_elst_partial"
+file = "mp4x_elst_partial.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "mp4_decl"
+fingerprint = "fnv1a64:577d0c06cade3cde"
+
+[[file.mp4_edit]]
+op = "table"
+box = "moov/trak/edts/elst"
+rows = ["2000 1024 1", "2000 26624 1"]
+
+[[file.mp4_expect]]
+id = "mp4-elst-partial"
+track = 1
+
+# `mp4x_mfhd` : `mfhd.sequence_number` du fragment 3 (rang) à 1.
+[[file]]
+name = "mp4x_mfhd"
+file = "mp4x_mfhd.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "fmp4_decl"
+fingerprint = "fnv1a64:8d10c330e2cda101"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moof[3]/mfhd"
+field = "sequence"
+value = 1
+
+[[file.mp4_expect]]
+id = "mp4-mfhd-not-increasing"
+
+# `mp4x_tfdt_gap` : `tfdt` vidéo du fragment 3 (rang) 40 960 (38 400 + 5 images).
+# Conséquences : la 3e référence du `sidx` ne couvre plus la durée de son fragment (`mp4-sidx-mismatch` `duration`).
+[[file]]
+name = "mp4x_tfdt_gap"
+file = "mp4x_tfdt_gap.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "fmp4_decl"
+fingerprint = "fnv1a64:8e72b16405e5e19e"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moof[3]/traf/tfdt"
+field = "decode_time"
+value = 40960
+
+[[file.mp4_expect]]
+id = "mp4-tfdt-gap"
+track = 1
+fragment = 4
+
+[[file.mp4_expect]]
+id = "mp4-sidx-mismatch"
+field = "duration"
+fragment = 3
+
+# `mp4x_trun_outside` : `trun.data_offset` vidéo du fragment 2 (rang) 1 000 576 (+ 1 000 000).
+# Conséquences : les échantillons désignés sont au-delà de la fin du fichier (`mp4-samples-beyond-file`).
+[[file]]
+name = "mp4x_trun_outside"
+file = "mp4x_trun_outside.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "fmp4_decl"
+fingerprint = "fnv1a64:02ce5db7f5d5910f"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moof[2]/traf/trun"
+field = "data_offset"
+value = 1000576
+
+[[file.mp4_expect]]
+id = "mp4-trun-outside-mdat"
+track = 1
+count = 25
+fragment = 3
+
+[[file.mp4_expect]]
+id = "mp4-samples-beyond-file"
+track = 1
+sample = 51
+
+# `mp4x_tfhd_unknown` : `tfhd` audio du fragment 2 (rang) à la piste 9.
+# Conséquences : l'audio perd un fragment, trou de `tfdt` au suivant (`mp4-tfdt-gap`).
+[[file]]
+name = "mp4x_tfhd_unknown"
+file = "mp4x_tfhd_unknown.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "fmp4_decl"
+fingerprint = "fnv1a64:e17e92dfc94b3625"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moof[2]/traf[1]/tfhd"
+field = "track_id"
+value = 9
+
+[[file.mp4_expect]]
+id = "mp4-tfhd-unknown-track"
+track = 9
+fragment = 3
+
+[[file.mp4_expect]]
+id = "mp4-tfdt-gap"
+track = 2
+fragment = 4
+
+# `mp4x_samples_beyond_file` : fichier coupé au milieu du dernier `mdat` (316 166 + 57 600).
+# Conséquences : un message par piste (vidéo et audio coupées).
+[[file]]
+name = "mp4x_samples_beyond_file"
+file = "mp4x_samples_beyond_file.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "fmp4_decl"
+fingerprint = "fnv1a64:739229b541bb09e0"
+
+[[file.mp4_edit]]
+op = "truncate"
+len = 373766
+
+[[file.mp4_expect]]
+id = "mp4-samples-beyond-file"
+track = 1
+sample = 89
+
+[[file.mp4_expect]]
+id = "mp4-samples-beyond-file"
+track = 2
+sample = 139
+
+# `mp4x_fragments_without_mvex` : `moov/mvex` retiré.
+[[file]]
+name = "mp4x_fragments_without_mvex"
+file = "mp4x_fragments_without_mvex.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "fmp4_decl"
+fingerprint = "fnv1a64:102800351b344b7d"
+
+[[file.mp4_edit]]
+op = "remove"
+box = "moov/mvex"
+
+[[file.mp4_expect]]
+id = "mp4-fragments-without-mvex"
+
+# `mp4x_sidx_size` : `referenced_size` de la 3e référence du `sidx` vidéo + 8.
+[[file]]
+name = "mp4x_sidx_size"
+file = "mp4x_sidx_size.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "fmp4_decl"
+fingerprint = "fnv1a64:818ebcdb7b4d3594"
+
+[[file.mp4_edit]]
+op = "entry"
+box = "sidx"
+entry = 2
+column = "size"
+value = 109047
+
+[[file.mp4_expect]]
+id = "mp4-sidx-mismatch"
+field = "size"
+
+# `mp4x_sidx_duration` : `subsegment_duration` de la 3e référence du `sidx` vidéo + 1 000.
+[[file]]
+name = "mp4x_sidx_duration"
+file = "mp4x_sidx_duration.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "fmp4_decl"
+fingerprint = "fnv1a64:59a0600e237c1f17"
+
+[[file.mp4_edit]]
+op = "entry"
+box = "sidx"
+entry = 2
+column = "duration"
+value = 13800
+
+[[file.mp4_expect]]
+id = "mp4-sidx-mismatch"
+field = "duration"
+
+# `mp4x_sidx_sap` : `sidx` vidéo réécrit avec `SAP_type` 1 (FFmpeg écrit 0, non contrôlé), 1er échantillon du fragment
+# de rang 2 non synchrone (`trun.first_sample_flags` 0x01010000).
+# Conséquences : l'IDR 51 n'est plus déclarée synchrone (`mp4-decl-rap-not-sync`).
+[[file]]
+name = "mp4x_sidx_sap"
+file = "mp4x_sidx_sap.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "fmp4_decl"
+fingerprint = "fnv1a64:c750ef20822b1f44"
+
+[[file.mp4_edit]]
+op = "table"
+box = "sidx"
+rows = ["100141 12800 1", "104759 12800 1", "109039 12800 1", "116035 12800 1"]
+
+[[file.mp4_edit]]
+op = "set"
+box = "moof[2]/traf/trun"
+field = "first_sample_flags"
+value = 16842752
+
+[[file.mp4_expect]]
+id = "mp4-sidx-mismatch"
+field = "sap"
+fragment = 3
+
+[[file.mp4_expect]]
+id = "mp4-decl-rap-not-sync"
+track = 1
+count = 1
+sample = 51
+
+# `mp4x_cmaf_tracks` : marque compatible `mp41` du `ftyp` remplacée par `cmfc` (fichier CMAF, deux `traf` par
+# fragment).
+# Conséquences : un message par fragment (4).
+[[file]]
+name = "mp4x_cmaf_tracks"
+file = "mp4x_cmaf_tracks.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "fmp4_decl"
+fingerprint = "fnv1a64:675a39df96427573"
+
+[[file.mp4_edit]]
+op = "bytes"
+box = "ftyp"
+offset = 16
+bytes = "636d6663"
+
+[[file.mp4_expect]]
+id = "mp4-cmaf-multiple-tracks"
+count = 2
+fragment = 1
+
+[[file.mp4_expect]]
+id = "mp4-cmaf-multiple-tracks"
+count = 2
+fragment = 2
+
+[[file.mp4_expect]]
+id = "mp4-cmaf-multiple-tracks"
+count = 2
+fragment = 3
+
+[[file.mp4_expect]]
+id = "mp4-cmaf-multiple-tracks"
+count = 2
+fragment = 4
+
+# `mp4x_cmaf_fragments` : `moof` et `mdat` de `v0/seg4.m4s` ajoutés à `v0/seg3.m4s`.
+# Conséquences : le vrai `v0/seg4.m4s` répète le fragment ajouté (`mp4-mfhd-not-increasing`, `mp4-tfdt-gap`, `mp4-presentation-order`).
+[[file]]
+name = "mp4x_cmaf_fragments"
+file = "mp4x_cmaf_fragments/v0/index.m3u8"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "hls_cmaf"
+mp4_target = "v0/seg3.m4s"
+fingerprint = "fnv1a64:94bc7d4849d8477d"
+
+[[file.mp4_edit]]
+op = "append"
+from = "v0/seg4.m4s"
+boxes = ["moof", "mdat"]
+
+[[file.mp4_expect]]
+id = "mp4-cmaf-multiple-fragments"
+fragment = 5
+
+[[file.mp4_expect]]
+id = "mp4-mfhd-not-increasing"
+fragment = 6
+
+[[file.mp4_expect]]
+id = "mp4-tfdt-gap"
+track = 1
+fragment = 6
+
+[[file.mp4_expect]]
+id = "mp4-presentation-order"
+track = 1
+
+# `mp4x_cmaf_not_sap` : `trun.first_sample_flags` de `v0/seg3.m4s` non synchrone (0x01010000).
+# Conséquences : l'IDR 151 n'est plus déclarée synchrone (`mp4-decl-rap-not-sync`).
+[[file]]
+name = "mp4x_cmaf_not_sap"
+file = "mp4x_cmaf_not_sap/v0/index.m3u8"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "hls_cmaf"
+mp4_target = "v0/seg3.m4s"
+fingerprint = "fnv1a64:869ddfa2913efe95"
+
+[[file.mp4_edit]]
+op = "set"
+box = "moof/traf/trun"
+field = "first_sample_flags"
+value = 16842752
+
+[[file.mp4_expect]]
+id = "mp4-cmaf-not-sap"
+track = 1
+fragment = 4
+
+[[file.mp4_expect]]
+id = "mp4-decl-rap-not-sync"
+track = 1
+count = 1
+sample = 151
+
+# `mp4x_cmaf_tfdt` : `tfdt` de `v0/seg3.m4s` retiré.
+[[file]]
+name = "mp4x_cmaf_tfdt"
+file = "mp4x_cmaf_tfdt/v0/index.m3u8"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "hls_cmaf"
+mp4_target = "v0/seg3.m4s"
+fingerprint = "fnv1a64:bd9e4879c85954a6"
+
+[[file.mp4_edit]]
+op = "remove"
+box = "moof/traf/tfdt"
+
+[[file.mp4_expect]]
+id = "mp4-cmaf-tfdt-missing"
+track = 1
+
+# `mp4x_cmaf_init_samples` : tables de l'init `v0/init_0.mp4` d'un échantillon (512 ticks, 100 octets).
+[[file]]
+name = "mp4x_cmaf_init_samples"
+file = "mp4x_cmaf_init_samples/v0/index.m3u8"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "hls_cmaf"
+mp4_target = "v0/init_0.mp4"
+fingerprint = "fnv1a64:2e49e0e534a11403"
+
+[[file.mp4_edit]]
+op = "table"
+box = "moov/trak/mdia/minf/stbl/stts"
+rows = ["1 512"]
+
+[[file.mp4_edit]]
+op = "table"
+box = "moov/trak/mdia/minf/stbl/stsz"
+rows = ["100"]
+
+[[file.mp4_edit]]
+op = "table"
+box = "moov/trak/mdia/minf/stbl/stsc"
+rows = ["1 1 1"]
+
+[[file.mp4_edit]]
+op = "table"
+box = "moov/trak/mdia/minf/stbl/stco"
+rows = ["0"]
+
+[[file.mp4_expect]]
+id = "mp4-cmaf-init-has-samples"
+track = 1
+
+# `mp4x_cmaf_emsg_after_moof` : copie du 1er `emsg` de `v0/seg3.m4s` insérée après son `moof`.
+[[file]]
+name = "mp4x_cmaf_emsg_after_moof"
+file = "mp4x_cmaf_emsg_after_moof/v0/index.m3u8"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "hls_cmaf"
+mp4_target = "v0/seg3.m4s"
+fingerprint = "fnv1a64:e46aeb541601cc3d"
+
+[[file.mp4_edit]]
+op = "insert"
+after = "moof"
+bytes = "0000004e656d73670100000000015f90000000000008ed28000000000000000175726e3a736374653a7363746533353a323031333a62696e0000fc301100000000000000fff0000000007a4fbfff"
+
+[[file.mp4_expect]]
+id = "mp4-cmaf-emsg-after-moof"
+
+# `mp4x_emsg_version` : 1er `emsg` en version 2.
+[[file]]
+name = "mp4x_emsg_version"
+file = "mp4x_emsg_version.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "fmp4_emsg"
+fingerprint = "fnv1a64:b8c71f263de059ef"
+
+[[file.mp4_edit]]
+op = "set"
+box = "emsg"
+field = "version"
+value = 2
+
+[[file.mp4_expect]]
+id = "mp4-emsg-version-unknown"
+
+# `mp4x_emsg_scheme` : 1er octet du `scheme_id_uri` du 1er `emsg` (offset 24 du corps, version 1) à 0.
+[[file]]
+name = "mp4x_emsg_scheme"
+file = "mp4x_emsg_scheme.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "fmp4_emsg"
+fingerprint = "fnv1a64:9b34a33999e568d5"
+
+[[file.mp4_edit]]
+op = "bytes"
+box = "emsg"
+offset = 24
+bytes = "00"
+
+[[file.mp4_expect]]
+id = "mp4-emsg-scheme-empty"
+
+# `mp4x_emsg_timescale` : `timescale` du 1er `emsg` à 0.
+[[file]]
+name = "mp4x_emsg_timescale"
+file = "mp4x_emsg_timescale.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "fmp4_emsg"
+fingerprint = "fnv1a64:47f7d6bbbd892576"
+
+[[file.mp4_edit]]
+op = "set"
+box = "emsg"
+field = "timescale"
+value = 0
+
+[[file.mp4_expect]]
+id = "mp4-emsg-timescale-zero"
+
+# `mp4x_emsg_misplaced` : copie du 1er `emsg` insérée après le `moof` de rang 2 (fichier sans marque CMAF).
+[[file]]
+name = "mp4x_emsg_misplaced"
+file = "mp4x_emsg_misplaced.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "fmp4_emsg"
+fingerprint = "fnv1a64:36294eb0e6e2d572"
+
+[[file.mp4_edit]]
+op = "insert"
+after = "moof[2]"
+bytes = "0000004e656d73670100000000015f900000000000036ee8000000000000000175726e3a736374653a7363746533353a323031333a62696e0000fc301100000000000000fff0000000007a4fbfff"
+
+[[file.mp4_expect]]
+id = "mp4-emsg-misplaced"
+
+# `mp4x_emsg_conflict` : 1er `emsg` dupliqué, dernier octet des données de la copie à 0 (même schéma, valeur, id).
+[[file]]
+name = "mp4x_emsg_conflict"
+file = "mp4x_emsg_conflict.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "fmp4_emsg"
+fingerprint = "fnv1a64:ea212a56605b9681"
+
+[[file.mp4_edit]]
+op = "duplicate"
+box = "emsg"
+
+[[file.mp4_edit]]
+op = "bytes"
+box = "emsg[1]"
+offset = 69
+bytes = "00"
+
+[[file.mp4_expect]]
+id = "mp4-emsg-conflict"
+
+# `mp4x_event_sample_invalid` : type de la 1re boîte du 1er échantillon `evte` (`emib`, offset 522 778 du corps du
+# 1er `mdat`) changé en `xxxx`.
+[[file]]
+name = "mp4x_event_sample_invalid"
+file = "mp4x_event_sample_invalid.mp4"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["bmff", "mp4_injected"]
+big = false
+derived_from = "fmp4_evte"
+fingerprint = "fnv1a64:fa5d1e778f2790da"
+
+[[file.mp4_edit]]
+op = "bytes"
+box = "mdat"
+offset = 522778
+bytes = "78787878"
+
+[[file.mp4_expect]]
+id = "mp4-event-sample-invalid"
+track = 2
