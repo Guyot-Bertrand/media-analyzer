@@ -2318,17 +2318,21 @@ impl Engine {
 
     /// Texte d'une playlist du manifeste (M8a) : texte d'origine intact, lignes des segments
     /// reconstitués insérées à leur place (HLS.RECON.07), messages par ligne. En mémoire.
+    /// `original` (copie locale, `NET.DL.02`) : texte `<nom>.orig` lu à l'ouverture, sans
+    /// lignes reconstituées.
     ///
     /// # Errors
-    /// `SessionClosed`, `NoSession`, `Unsupported { NotOtt }`, `InvalidRequest { playlist }`.
+    /// `SessionClosed`, `NoSession`, `Unsupported { NotOtt }`, `InvalidRequest { playlist }`
+    /// (playlist absente, ou `original` sans texte d'origine).
     pub fn manifest_text(
         &self,
         session: SessionId,
         playlist: crate::api::ManifestRef,
+        original: bool,
     ) -> Result<Reply<crate::api::ManifestText>, ApiError> {
         let value = self
             .ott_ctx(session)
-            .and_then(|(_, ctx)| ott::manifest_text(&ctx.state, playlist));
+            .and_then(|(_, ctx)| ott::manifest_text(&ctx.state, playlist, original));
         self.still_open(session)?;
         value.map(|value| Reply::Ready { session, value })
     }

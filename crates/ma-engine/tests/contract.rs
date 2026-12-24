@@ -904,8 +904,9 @@ fn every_request_parses_from_its_required_fields_only() {
     // `EventsRequest.segment` (M8a, Tâche 14), dix-huit depuis `FragmentTimelineRequest.from_s`
     // et `to_s`, `BoxGroupsRequest.group`, `BoxSearchRequest.kind` (M8b, Tâche 17b),
     // dix-neuf depuis `BoxesRequest.from` (Tâche 17b, tour 1), vingt et un depuis
-    // `EventsRequest.order` et `at_seq` (Tâche 19, tour 1).
-    assert_eq!(optional, 21, "champs facultatifs des requêtes");
+    // `EventsRequest.order` et `at_seq` (Tâche 19, tour 1), vingt-deux depuis
+    // `ManifestTextRequest.original` (M8c, Tâche 9d).
+    assert_eq!(optional, 22, "champs facultatifs des requêtes");
     // Le filtre du rapport : tous ses champs sont facultatifs, `{}` est le filtre vide.
     assert!(
         names

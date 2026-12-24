@@ -1730,6 +1730,27 @@ pub fn write_origin(manifest: &Path, origin: &CopyOrigin) -> std::io::Result<()>
     )
 }
 
+/// Texte d'origine (`<nom>.orig`) de la playlist locale `playlist`, gardé par la copie quand
+/// elle l'a réécrite : fichier ordinaire seulement, lecture bornée à [`MAX_TEXT_BYTES`] ;
+/// `None` s'il est absent, illisible ou trop grand.
+#[must_use]
+pub fn read_original(playlist: &Path) -> Option<String> {
+    let path = with_suffix(playlist, ORIG_SUFFIX);
+    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    File::open(&path)
+        .ok()?
+        .take(MAX_TEXT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_TEXT_BYTES {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// Origine de la copie dont `manifest` est le manifeste local : lecture bornée à 4 Kio ;
 /// `None` si absente, illisible, ou si l'URL n'est pas `http(s)`.
 #[must_use]

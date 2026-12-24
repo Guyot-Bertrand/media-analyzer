@@ -60,6 +60,9 @@ pub struct OttManifest {
     /// Origine d'une copie locale (`NET.DL.02`) : lue à côté d'un manifeste ouvert en fichier
     /// ([`super::copy::read_origin`]) ; `None` pour un manifeste distant ou sans origine.
     pub local_copy: Option<super::copy::CopyOrigin>,
+    /// Texte d'origine (`<nom>.orig`, `NET.DL.02`) des playlists d'une copie locale réécrites
+    /// par la copie, par clé de [`Self::texts`] ; lu à l'ouverture, borné comme une playlist.
+    pub(crate) originals: HashMap<String, Arc<str>>,
 }
 
 impl OttManifest {
@@ -128,6 +131,13 @@ impl OttManifest {
     #[must_use]
     pub fn text(&self, playlist: &str) -> Option<&Arc<str>> {
         self.texts.get(playlist)
+    }
+
+    /// Texte d'origine (`<nom>.orig`) de la playlist `playlist` d'une copie locale, si la copie
+    /// l'a réécrite (vue Manifeste, « Voir l'original », `NET.DL.02`).
+    #[must_use]
+    pub fn original_text(&self, playlist: &str) -> Option<&Arc<str>> {
+        self.originals.get(playlist)
     }
 
     /// Variante ouverte d'office : celle d'une playlist média ouverte directement, ou la seule

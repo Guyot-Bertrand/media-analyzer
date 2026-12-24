@@ -2376,7 +2376,13 @@ export type ManifestLine = { kind: ManifestLineKind, text: string, errors: numbe
  * Texte d'une playlist (`Engine::manifest_text`) : texte d'origine intact, lignes
  * reconstituées insérées à leur place (HLS.RECON.07).
  */
-export type ManifestText = { uri: string, lines: Array<ManifestLine>, };
+export type ManifestText = { uri: string, lines: Array<ManifestLine>,
+/**
+ * Copie locale (`NET.DL.02`) : la playlist a un texte d'origine (`<nom>.orig`), que
+ * `manifest_text` rend avec `original` (« Voir l'original » de la vue Manifeste) ; absent
+ * ou `false` sinon. Ajout de la Tâche 9d (M8c).
+ */
+has_original?: boolean | null, };
 
 /**
  * Ligne d'une variante du résumé des variantes.
@@ -3242,7 +3248,13 @@ export type ReconstructRequest = { session: SessionId, variant: number, };
 /**
  * `manifest_text` (M8a) : texte d'une playlist du manifeste, lignes reconstituées insérées.
  */
-export type ManifestTextRequest = { session: SessionId, playlist: ManifestRef, };
+export type ManifestTextRequest = { session: SessionId, playlist: ManifestRef,
+/**
+ * Copie locale (`NET.DL.02`) : texte d'origine de la playlist (`<nom>.orig`, gardé par la
+ * copie quand elle l'a réécrite) au lieu de la copie ; absent ou `false` : la copie.
+ * Ajout de la Tâche 9d (M8c ; le contrat ne fait que grandir).
+ */
+original?: boolean | null, };
 
 /**
  * `variants` (M8a) : résumé des variantes et rendus du manifeste.

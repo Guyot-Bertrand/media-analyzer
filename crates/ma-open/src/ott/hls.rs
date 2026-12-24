@@ -312,8 +312,48 @@ fn read_manifest(
     // Copie locale (`NET.DL.02`) : origine lue à côté du manifeste ouvert en fichier.
     if let Location::File(p) = loc {
         manifest.local_copy = super::copy::read_origin(p);
+        if manifest.local_copy.is_some() {
+            manifest.originals = local_originals(&manifest, p);
+        }
     }
     Ok(Arc::new(manifest))
+}
+
+/// Textes d'origine (`<nom>.orig`) des playlists lues d'une copie locale (`NET.DL.02`) : celles
+/// que la copie a réécrites en ont un ; seulement des fichiers locaux, et seulement pour une
+/// playlist dont le texte a été lu (même budget que la lecture du manifeste).
+fn local_originals(m: &OttManifest, manifest: &std::path::Path) -> HashMap<String, Arc<str>> {
+    let file = |uri: &str| {
+        Url::parse(uri)
+            .ok()
+            .filter(|u| u.scheme() == "file")
+            .and_then(|u| u.to_file_path().ok())
+    };
+    let mut wanted: Vec<(String, Option<std::path::PathBuf>)> = Vec::new();
+    if m.media_only {
+        wanted.push(("variant:0".to_owned(), Some(manifest.to_path_buf())));
+    } else {
+        wanted.push(("master".to_owned(), Some(manifest.to_path_buf())));
+        for v in &m.variants {
+            wanted.push((format!("variant:{}", v.id), file(&v.uri)));
+        }
+        for r in &m.renditions {
+            wanted.push((
+                format!("rendition:{}", r.id),
+                r.uri.as_deref().and_then(file),
+            ));
+        }
+    }
+    let mut out = HashMap::new();
+    for (key, path) in wanted {
+        if !m.texts.contains_key(&key) {
+            continue;
+        }
+        if let Some(text) = path.and_then(|p| super::copy::read_original(&p)) {
+            out.insert(key, Arc::from(text));
+        }
+    }
+    out
 }
 
 /// Manifeste d'une playlist média ouverte directement : variante unique 0.
@@ -343,6 +383,7 @@ fn media_only(
         variant_audio: vec![None],
         texts: HashMap::new(),
         local_copy: None,
+        originals: HashMap::new(),
     }
 }
 
@@ -524,6 +565,7 @@ fn from_master(
         variant_audio: master.variants.iter().map(|v| v.audio.clone()).collect(),
         texts,
         local_copy: None,
+        originals: HashMap::new(),
     })
 }
 

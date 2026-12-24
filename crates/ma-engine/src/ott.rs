@@ -932,6 +932,7 @@ fn line_counts(state: &ManifestState, playlist: ManifestRef) -> BTreeMap<u32, (u
 pub(crate) fn manifest_text(
     state: &ManifestState,
     playlist: ManifestRef,
+    original: bool,
 ) -> Result<ManifestText, ApiError> {
     let m = &state.manifest;
     let bad = || ApiError::InvalidRequest {
@@ -959,11 +960,15 @@ pub(crate) fn manifest_text(
             )
         }
     };
-    let text = text.ok_or_else(bad)?;
+    // Copie locale : texte d'origine de la playlist (`<nom>.orig`), s'il existe.
+    let orig_text = m.original_text(&playlist_key(playlist));
+    let has_original = Some(orig_text.is_some());
+    let text = if original { orig_text } else { text }.ok_or_else(bad)?;
     let per_line = line_counts(state, playlist);
+    let original_lines = original;
     let original: Vec<&str> = text.lines().collect();
     let recon = match playlist {
-        ManifestRef::Variant { variant } => state.reconstructed_of(variant),
+        ManifestRef::Variant { variant } if !original_lines => state.reconstructed_of(variant),
         _ => None,
     };
     let line_of = |k: usize, t: &str| {
@@ -995,7 +1000,11 @@ pub(crate) fn manifest_text(
     let mut lines = Vec::with_capacity(original.len());
     let Some(r) = recon else {
         lines.extend(original.iter().enumerate().map(|(k, t)| line_of(k, t)));
-        return Ok(ManifestText { uri, lines });
+        return Ok(ManifestText {
+            uri,
+            lines,
+            has_original,
+        });
     };
     // Segments d'avant : avant la 1re ligne de segment (`#EXTINF`) ; d'après : après la dernière
     // URI de segment.
@@ -1027,7 +1036,11 @@ pub(crate) fn manifest_text(
             }
         }
     }
-    Ok(ManifestText { uri, lines })
+    Ok(ManifestText {
+        uri,
+        lines,
+        has_original,
+    })
 }
 
 /// Emplacement du manifeste en texte (URL telle que saisie, identifiants compris, ou chemin).

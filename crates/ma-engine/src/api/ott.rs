@@ -282,6 +282,12 @@ pub struct ManifestLine {
 pub struct ManifestText {
     pub uri: String,
     pub lines: Vec<ManifestLine>,
+    /// Copie locale (`NET.DL.02`) : la playlist a un texte d'origine (`<nom>.orig`), que
+    /// `manifest_text` rend avec `original` (« Voir l'original » de la vue Manifeste) ; absent
+    /// ou `false` sinon. Ajout de la Tâche 9d (M8c).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub has_original: Option<bool>,
 }
 
 /// Format d'un manifeste.

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use common::{TestEngine, WAIT};
 use ma_engine::api::{
     ApiError, DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState, Event,
-    HlsCopyChoice, HlsVariantChoice, JobResult, MissingCause, NetworkSettings, ParamValue, Reply,
-    ReportFilter, ReportFrom, SessionState, Settings,
+    HlsCopyChoice, HlsVariantChoice, JobResult, ManifestRef, MissingCause, NetworkSettings,
+    ParamValue, Reply, ReportFilter, ReportFrom, SessionState, Settings,
 };
 use ma_engine::events::EventReceiver;
 use ma_store::Workspace;
@@ -824,4 +824,63 @@ fn hls_copy_never_reads_outside_files() {
     }
     // Le segment refusé n'a jamais été lu : aucune taille mesurée pour lui.
     assert_ne!(page.rows[1].size, Some(sentinel_len), "{:?}", page.rows[1]);
+}
+
+/// Tâche 9d (« Voir l'original ») : une URI absolue du maître est réécrite par la copie, qui
+/// garde `master.m3u8.orig` ; ouverte, la copie dit que le maître a un original, et
+/// `manifest_text` avec `original` le rend tel que reçu (lignes au même numéro). La playlist
+/// de la variante, aux URI relatives, n'en a pas.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn local_copy_manifest_text_shows_original() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_owned());
+    let master = fx.dir().join(fx.master());
+    let absolute = server.url(&fx.media(0)).to_string();
+    let received = std::fs::read_to_string(&master)
+        .unwrap()
+        .replacen(&fx.media(0), &absolute, 1);
+    assert!(received.contains(&absolute), "{received}");
+    std::fs::write(&master, &received).unwrap();
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let url = server.url(fx.master()).to_string();
+    let id = t
+        .download_start(hls_request(
+            &url,
+            DownloadDest::Workspace,
+            HlsCopyChoice::default(),
+        ))
+        .unwrap();
+    let (states, info) = wait_download(&t.rx, id);
+    assert_eq!(
+        states,
+        [DownloadState::Running, DownloadState::Done],
+        "{info:?}"
+    );
+    let path = PathBuf::from(info.path.clone().expect("manifeste local"));
+    assert!(Path::new(&format!("{}.orig", path.display())).is_file());
+    t.open(&path, None);
+    let session = common::wait_state(&t.rx, SessionState::Ready, WAIT).expect("session prête");
+    let ready = |r: Result<Reply<ma_engine::api::ManifestText>, ApiError>| match r
+        .expect("manifest_text")
+    {
+        Reply::Ready { value, .. } => value,
+        Reply::Deferred { .. } => panic!("manifest_text différé"),
+    };
+    let copy = ready(t.manifest_text(session, ManifestRef::Master, false));
+    assert_eq!(copy.has_original, Some(true));
+    assert!(!copy.lines.iter().any(|l| l.text == absolute), "{copy:?}");
+    let orig = ready(t.manifest_text(session, ManifestRef::Master, true));
+    let text: Vec<&str> = orig.lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(text, received.lines().collect::<Vec<_>>());
+    assert_eq!(orig.lines.len(), copy.lines.len());
+    let variant = ready(t.manifest_text(session, ManifestRef::Variant { variant: 0 }, false));
+    assert_eq!(variant.has_original, Some(false));
+    assert_eq!(
+        t.manifest_text(session, ManifestRef::Variant { variant: 0 }, true),
+        Err(ApiError::InvalidRequest {
+            field: ma_engine::api::RequestField::Playlist
+        })
+    );
 }
