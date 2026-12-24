@@ -71,21 +71,30 @@ Champ actif à l'Entrée (`readOnly` faux). Deux appels `goto_frame` (1 → 14 m
 
 Charge à 1 min : 3,85 au lancement de la commande ; 0,94 au lancement de la série `open-cold` (garde `waitCalm` : aucune attente), 2,21 à sa fin.
 
-## 4. Campagne complète avant fusion (à remplir par la campagne du contrôleur)
+## 4. Campagne complète avant fusion
 
-Commande : `timeout 7200 cargo xtask measure` (sans `--only`), sur une copie propre au commit de fusion, après `cargo xtask ci`. Méthode de `18-mesures-m8b.md` §1, inchangée. Résultats : `target/measure/results.json`.
+Commande : `timeout 7200 xvfb-run -a cargo xtask measure` (sans `--only`), sur une copie propre au commit `ec99c9d` (arbre de fusion), après `cargo xtask ci` (passe complète, puis `--rerun-failed` sur 2 tests vitest en délai dépassé sous charge). Méthode de `18-mesures-m8b.md` §1, inchangée. Machine de bureau partagée : la charge est relevée, jamais corrigée par une reprise. Résultats : `target/measure/results.json`.
 
 | Exigence | Critère | Valeur | Seuil | Verdict |
 |---|---|---|---|---|
-| PERF.MP4.OPEN.01 | `mp4_long` 1re image (médiane de 3) | _à remplir_ | < 1 000 ms | |
-| PERF.MP4.OPEN.01 | `mp4_long` indexation, en % de celle de `ts_cbr25_loop` | _à remplir_ (11,1 % en M8b) | < 10 % | |
-| PERF.MP4.NAV.01 | `mp4_long` et `hls_cmaf` v0 : sauts, pas avant, pas arrière | _à remplir_ | < 500 ; < 100 ; < 100 et < 250 ms | |
-| PERF.OPEN.01 | `uhd_big` 1re image max ; saut au-delà de l'index, échecs | _à remplir_ | < 2 000 ms ; < 1 | |
-| autres exigences de niveau `measure` | voir `18-mesures-m8b.md` §3.2 | _à remplir_ | | |
+| PERF.MP4.OPEN.01 | `mp4_long` 1re image (médiane de 3) | 39,8 ms | < 1 000 ms | tenu |
+| PERF.MP4.OPEN.01 | `mp4_long` indexation, en % de celle de `ts_cbr25_loop` | **10,2 %** (11,1 % en M8b) | < 10 % | **échoué de peu** |
+| PERF.MP4.NAV.01 | `mp4_long` et `hls_cmaf` v0 : sauts, pas avant, pas arrière | tous sous les seuils (`mp4_long` pas arrière p95 3,6 ms, max 34,6 ms ; `hls_cmaf` saut p95 10,9 ms) | < 500 ; < 100 ; < 100 et < 250 ms | tenu |
+| PERF.OPEN.01 | `uhd_big` 1re image max ; saut au-delà de l'index, échecs | 753 ms ; 0 | < 2 000 ms ; < 1 | tenu |
+| PERF.SEEK.01 | `uhd_big` sauts p95 ; images fausses | **645 ms** (371 ms en M8b) ; 0 | < 500 ms ; < 1 | **échoué** |
+| PERF.STEP.01 | `uhd_big` pas avant p95 ; à 100 % | 80 ms ; **234 ms** | < 100 ms | tenu ; **échoué** (100 %) |
+| PERF.STEP.02 | `uhd_big` pas arrière p95 ; max | 99 ms ; 169 ms | < 100 ; < 250 ms | tenu (limite) |
+| PERF.JOB.01 | réponse p95 pendant l'indexation ; pendant l'analyse (matériel) | **143 ms ; 141 ms** (30 ; 59 ms en M8b) | < 100 ms | **échoué** |
+| PERF.JOB.01 | annulation max ; réponse p95 indexation (logiciel) ; analyse (logiciel) | 123 ms ; 51 ms ; **153 ms** | < 500 ; < 100 ; < 100 ms | tenu ; tenu ; **échoué** |
+| PERF.OTT.SEEK.01 | saut hors cache p95 ; sans image ; pas en cache p95 ; saut en cache p95 | 301 ms ; 0 ; 64 ms ; 236 ms | < 1 000 ; < 1 ; < 100 ; < 500 ms | tenu |
+| PERF.OTT.OPEN.01 | arbre des variantes max | 252 ms | < 2 000 ms | tenu |
+| PERF.XFER.01, PERF.MEM.01, RPT.SCALE.01 | octets par image ; pic RSS ; rapport 5 M | 0,7 Mo ; 1 301 Mo ; 60 ms | < 4 Mo ; < 2 000 Mo ; < 1 000 ms | tenu |
+| PERF.NET.01 | partage NFS | absent (montage NFS non configuré) | | absent |
 
-- Charge à 1 min avant chaque série et chaque tour du banc du moteur : _à remplir_.
-- Si le saut au-delà de l'index est perdu : relever la `diag` de `uhd_big:jump-beyond-index` dans `target/measure/raw/window.json` (étapes de la trace, `readOnly`, appels `goto_frame`) avant toute autre passe, qui remplace le fichier.
-- Surcoût des contrôles (§2) : refaire les 3 paires au commit de fusion seulement si un commit postérieur à b1169ad touche `crates/ma-open/src/bmff/` ou `crates/ma-bmff/` ; sinon le §2 vaut.
+- Charge à 1 min : banc de la fenêtre entre 3,1 et 6,3 (série `jump` : 3,40 → 4,05 ; `next-100pct` : 3,48 → 6,04 ; `open-cold` : 3,16 → 6,34 ; séries OTT entre 1,2 et 1,7) ; banc du moteur 9,04, 7,89 puis 6,75 ; 13,0 à la fin de la commande.
+- Saut au-delà de l'index : 0 échec, aucune `diag` à relever.
+- **Écarts sur `uhd_big` (PERF.SEEK.01, PERF.JOB.01, PERF.STEP.01 à 100 %) :** M8c ne touche ni le décodage TS, ni la navigation, ni l'ordonnanceur des tâches (contrôles déclaré/mesuré propres aux MP4, téléchargement hors du chemin d'ouverture d'un fichier local). Cause probable : la charge de la machine partagée. Non établi : une comparaison A/B ciblée (a47b127 contre le commit de fusion, séries entrelacées) le trancherait ; proposée au porteur, non faite.
+- Surcoût des contrôles (§2) : aucun commit postérieur à b1169ad ne touche le chemin d'indexation des MP4 au-delà de la vague finale (comparaison tkhd/SAR, sans passe supplémentaire) ; le §2 vaut.
 
 ## 5. Tests lents ignorés, à lancer avant la fusion
 
