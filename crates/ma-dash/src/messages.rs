@@ -215,6 +215,17 @@ pub const DASH_LIVE_WINDOW: MsgDef = MsgDef {
     params: &["now", "first", "last"],
 };
 
+/// Avertissement : élément modélisé trouvé à un niveau qui ne le lit pas (ex. `ContentProtection` d'une `Period`), ignoré (Ruling 12).
+pub const DASH_ELEMENT_MISPLACED: MsgDef = MsgDef {
+    id: "dash-element-misplaced",
+    params: &["element", "parent"],
+};
+/// Information : `EssentialProperty` déclaré (non lu) ; un client qui ne comprend pas son schéma doit ignorer l'élément qui le porte.
+pub const DASH_ESSENTIAL_PROPERTY: MsgDef = MsgDef {
+    id: "dash-essential-property",
+    params: &["scheme", "value"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     DASH_ENCODING_UNSUPPORTED,
@@ -256,6 +267,8 @@ pub const MESSAGES: &[MsgDef] = &[
     DASH_SEGMENT_COUNT_MISMATCH,
     DASH_BITSTREAM_SWITCHING_INCOMPATIBLE,
     DASH_LIVE_WINDOW,
+    DASH_ELEMENT_MISPLACED,
+    DASH_ESSENTIAL_PROPERTY,
 ];
 
 /// Sous-famille de chaque message de [`MESSAGES`] (les contrôles des tâches suivantes y ajoutent
@@ -300,6 +313,8 @@ const SUB_FAMILIES: &[(&str, &str)] = &[
     ("dash-segment-count-mismatch", sub::ADDRESSING),
     ("dash-bitstream-switching-incompatible", sub::DECLARED),
     ("dash-live-window", sub::LIVE),
+    ("dash-element-misplaced", sub::MPD),
+    ("dash-essential-property", sub::DECLARED),
 ];
 
 /// Sous-famille d'un message de la crate (une de [`sub::ALL`]) ; [`sub::MPD`] pour un message

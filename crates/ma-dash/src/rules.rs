@@ -190,8 +190,9 @@ fn dup(out: &mut Out, pos: &Pos, element: &str, id: &str) {
 }
 
 fn periods(out: &mut Out, mpd: &Mpd, location: &Url) {
+    // Fin de la Period précédente, sinon (durée inconnue) son début : un `@start` qui recule
+    // reste vu.
     let mut prev_end: Option<Nanos> = None;
-    let mut sum = Some(Nanos(0));
     for (pi, p) in mpd.periods.iter().enumerate() {
         if let (Some(start), Some(end)) = (p.start, prev_end) {
             if start < end {
@@ -201,7 +202,7 @@ fn periods(out: &mut Out, mpd: &Mpd, location: &Url) {
                     Severity::Error,
                     vec![("ms", ms_between(start, end))],
                 );
-            } else if start > end {
+            } else if start > end && ended(mpd, pi) {
                 out.emit(
                     &p.pos,
                     &DASH_PERIOD_GAP,
@@ -210,29 +211,28 @@ fn periods(out: &mut Out, mpd: &Mpd, location: &Url) {
                 );
             }
         }
-        prev_end = p
-            .resolved_duration
-            .and_then(|d| p.resolved_start.0.checked_add(d.0))
-            .map(Nanos);
-        sum = match (sum, p.resolved_duration) {
-            (Some(s), Some(d)) => s.0.checked_add(d.0).map(Nanos),
-            _ => None,
-        };
+        prev_end = Some(
+            p.resolved_duration
+                .and_then(|d| p.resolved_start.0.checked_add(d.0))
+                .map_or(p.resolved_start, Nanos),
+        );
         if p.adaptation_sets.is_empty() {
             out.emit(&p.pos, &DASH_PERIOD_EMPTY, Severity::Warning, Vec::new());
         }
         period(out, mpd, pi, p, location);
     }
-    // Fin de la dernière Period (les trous sont signalés à part) contre la durée totale.
+    // Fin de la dernière Period (les trous sont signalés à part) contre la durée totale, au
+    // chemin de la dernière Period.
     let explicit = mpd.periods.iter().all(|p| p.duration.is_some());
-    let _ = sum;
-    let last_end = prev_end;
-    if let (true, Some(s), Some(total)) = (explicit, last_end, mpd.media_presentation_duration)
-        && s != total
-        && !mpd.periods.is_empty()
+    if let (true, Some(last), Some(s), Some(total)) = (
+        explicit,
+        mpd.periods.last(),
+        prev_end,
+        mpd.media_presentation_duration,
+    ) && s != total
     {
         out.emit(
-            &mpd.pos,
+            &last.pos,
             &DASH_PERIOD_SUM_MISMATCH,
             Severity::Warning,
             vec![
@@ -241,6 +241,13 @@ fn periods(out: &mut Out, mpd: &Mpd, location: &Url) {
             ],
         );
     }
+}
+
+/// Vrai si la Period précédant `pi` a une fin connue (un trou ne se juge pas sans elle).
+fn ended(mpd: &Mpd, pi: usize) -> bool {
+    pi.checked_sub(1)
+        .and_then(|i| mpd.periods.get(i))
+        .is_some_and(|p| p.resolved_duration.is_some())
 }
 
 fn ms_between(a: Nanos, b: Nanos) -> Param {
@@ -395,7 +402,15 @@ fn durations(
 }
 
 fn adaptation_set(out: &mut Out, a: &AdaptationSet) {
-    let family = |c: &str| c.split('.').next().unwrap_or("").to_owned();
+    // `avc1`/`avc3` et `hvc1`/`hev1` : même famille (seul le placement des paramètres diffère).
+    let family = |c: &str| {
+        match c.split('.').next().unwrap_or("").trim() {
+            "avc1" | "avc3" => "avc",
+            "hvc1" | "hev1" => "hevc",
+            f => f,
+        }
+        .to_owned()
+    };
     let mut codecs = HashSet::new();
     let mut containers = HashSet::new();
     let mut kinds = HashSet::new();
@@ -482,7 +497,6 @@ fn bitstream_switching(out: &mut Out, a: &AdaptationSet) {
     }
 }
 
-/// Information de segment effective (la plus proche de la Representation à chaque type).
 /// Contrôles d'adressage d'une Representation ; faux si ses segments ne sont pas calculables
 /// (aucune information, modèle invalide, timeline arrêtée).
 fn addressing(out: &mut Out, mpd: &Mpd, p: &Period, a: &AdaptationSet, r: &Representation) -> bool {
@@ -490,11 +504,9 @@ fn addressing(out: &mut Out, mpd: &Mpd, p: &Period, a: &AdaptationSet, r: &Repre
     let template = levels.iter().find_map(|l| l.template.as_ref());
     let list = levels.iter().find_map(|l| l.list.as_ref());
     let base = levels.iter().find_map(|l| l.base.as_ref());
-    let has_base_url = !r.base_urls.is_empty()
-        || !a.base_urls.is_empty()
-        || !p.base_urls.is_empty()
-        || !mpd.base_urls.is_empty();
-    if template.is_none() && list.is_none() && base.is_none() && !has_base_url {
+    // Sans information de segment, la Representation est un fichier unique désigné par sa
+    // propre BaseURL ; celle d'un niveau supérieur n'est qu'une base.
+    if template.is_none() && list.is_none() && base.is_none() && r.base_urls.is_empty() {
         out.emit(&r.pos, &DASH_NO_SEGMENT_INFO, Severity::Error, Vec::new());
         return false;
     }
@@ -510,16 +522,28 @@ fn addressing(out: &mut Out, mpd: &Mpd, p: &Period, a: &AdaptationSet, r: &Repre
             })
             .find_map(f)
     };
-    let timescale = levels
-        .iter()
-        .filter_map(|l| {
-            l.template
-                .as_ref()
-                .map(|t| &t.common)
-                .or(l.list.as_ref().map(|t| &t.common))
-        })
-        .find_map(|c| c.timescale)
-        .unwrap_or(1);
+    let declared_ts = levels.iter().find_map(|l| {
+        let (c, pos) = l
+            .template
+            .as_ref()
+            .map(|t| (&t.common, &t.pos))
+            .or(l.list.as_ref().map(|t| (&t.common, &t.pos)))?;
+        c.timescale.map(|ts| (ts, pos))
+    });
+    if let Some((0, pos)) = declared_ts {
+        out.emit(
+            &at(pos, "@timescale"),
+            &DASH_MALFORMED_ATTRIBUTE,
+            Severity::Error,
+            vec![
+                ("attribute", text("timescale")),
+                ("value", text("0")),
+                ("reason", text("zero")),
+            ],
+        );
+        return false;
+    }
+    let timescale = declared_ts.map_or(1, |(ts, _)| ts);
     let duration = pick(|c| c.duration);
     let pto = pick(|c| c.presentation_time_offset).unwrap_or(0);
     let timeline = levels
@@ -531,7 +555,7 @@ fn addressing(out: &mut Out, mpd: &Mpd, p: &Period, a: &AdaptationSet, r: &Repre
                 .or(l.list.as_ref().map(|t| &t.common))
         })
         .find_map(|c| c.timeline.clone());
-    if let Some(t) = template {
+    if template.is_some() {
         let media = levels
             .iter()
             .filter_map(|l| l.template.as_ref())
@@ -555,7 +579,6 @@ fn addressing(out: &mut Out, mpd: &Mpd, p: &Period, a: &AdaptationSet, r: &Repre
                 );
             }
         }
-        let _ = t;
     }
     if let (Some(d), Some(max)) = (duration, mpd.max_segment_duration)
         && timeline.is_none()
@@ -767,6 +790,18 @@ fn event_stream(out: &mut Out, p: &Period, es: &crate::EventStream) {
         missing(out, &at(&es.pos, "@schemeIdUri"), "EventStream@schemeIdUri");
     }
     let ts = es.timescale.unwrap_or(1);
+    if ts == 0 {
+        out.emit(
+            &at(&es.pos, "@timescale"),
+            &DASH_MALFORMED_ATTRIBUTE,
+            Severity::Error,
+            vec![
+                ("attribute", text("timescale")),
+                ("value", text("0")),
+                ("reason", text("zero")),
+            ],
+        );
+    }
     let mut by_id: HashMap<&str, &crate::Event> = HashMap::new();
     for e in &es.events {
         if let Some(id) = &e.id {

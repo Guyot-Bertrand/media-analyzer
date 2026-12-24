@@ -185,7 +185,7 @@ fn each_message_exactly() {
         (
             CLEAN.replace(r#"mediaPresentationDuration="PT10S""#, r#"mediaPresentationDuration="PT12S""#),
             "dash-period-sum-mismatch",
-            "MPD".into(),
+            "Period[0]".into(),
         ),
         (
             CLEAN.replace(
@@ -265,6 +265,62 @@ fn each_message_exactly() {
             "dash-bitstream-switching-incompatible",
             as0.into(),
         ),
+        (
+            CLEAN.replace(
+                "<AdaptationSet",
+                r#"<EventStream schemeIdUri="urn:x" timescale="0"><Event id="1" presentationTime="1"/></EventStream><AdaptationSet"#,
+            ),
+            "dash-malformed-attribute",
+            format!("{p0}/EventStream[0]@timescale"),
+        ),
+        (
+            CLEAN.replace(
+                "</Period>",
+                r#"</Period><Period id="p0" duration="PT0S"><AdaptationSet id="0" contentType="video" mimeType="video/mp4" codecs="avc1.64001e"><SegmentTemplate timescale="1000" duration="1000" media="t-$RepresentationID$-$Number$.m4s"/><Representation id="0" bandwidth="1000"/></AdaptationSet></Period>"#,
+            ),
+            "dash-duplicate-id",
+            "Period[1]".into(),
+        ),
+        (
+            CLEAN.replace(
+                "</AdaptationSet>",
+                r#"</AdaptationSet><AdaptationSet id="0" contentType="audio" mimeType="audio/mp4" codecs="mp4a.40.2"><SegmentTemplate timescale="1000" duration="2000" media="a-$Number$.m4s"/><Representation id="a" bandwidth="64000"/></AdaptationSet>"#,
+            ),
+            "dash-duplicate-id",
+            "Period[0]/AdaptationSet[1]".into(),
+        ),
+        (
+            CLEAN.replace(r#" timescale="1000" duration="2000""#, r#" timescale="0" duration="2000""#),
+            "dash-malformed-attribute",
+            format!("{as0}/SegmentTemplate[0]@timescale"),
+        ),
+        (
+            // Une BaseURL du MPD ne désigne pas le fichier d'une Representation.
+            CLEAN
+                .replace(
+                    r#"<SegmentTemplate timescale="1000" duration="2000" media="s-$RepresentationID$-$Number$.m4s" initialization="i-$RepresentationID$.m4s"/>"#,
+                    "",
+                )
+                .replace(
+                    r#"<Representation id="1" bandwidth="2000"/>"#,
+                    r#"<Representation id="1" bandwidth="2000"><BaseURL>v1.mp4</BaseURL></Representation>"#,
+                )
+                .replace("isoff-live:2011", "full:2011")
+                .replace("<Period", "<BaseURL>http://cdn/x/</BaseURL><Period"),
+            "dash-no-segment-info",
+            format!("{as0}/Representation[0]"),
+        ),
+        (
+            // Period précédente sans @duration : le recul de @start est vu.
+            CLEAN
+                .replace(r#"<Period id="p0" duration="PT10S">"#, r#"<Period id="p0" start="PT0S">"#)
+                .replace(
+                    "</Period>",
+                    r#"</Period><Period id="p1" start="PT6S"><AdaptationSet id="0" contentType="video" mimeType="video/mp4" codecs="avc1.64001e"><SegmentTemplate timescale="1000" duration="1000" media="t-$RepresentationID$-$Number$.m4s"/><Representation id="0" bandwidth="1000"/></AdaptationSet></Period><Period id="p2" start="PT4S"><AdaptationSet id="0" contentType="video" mimeType="video/mp4" codecs="avc1.64001e"><SegmentTemplate timescale="1000" duration="1000" media="u-$RepresentationID$-$Number$.m4s"/><Representation id="0" bandwidth="1000"/></AdaptationSet></Period>"#,
+                ),
+            "dash-period-overlap",
+            "Period[2]".into(),
+        ),
     ];
     for (text, id, path) in cases {
         let f = checked(&text);
@@ -296,9 +352,9 @@ fn each_message_exactly() {
     }
 }
 
-/// Les MPD propres du corpus ne lèvent aucun message des contrôles de structure, Period,
-/// adressage, timeline et cohérence (le profil est hors du critère : `dash_list` déclare
-/// `isoff-live` avec une `SegmentList`, écart réel signalé par `dash-profile-violation`) ; le MPD `FFmpeg` ordinaire ne lève plus `dash-unknown-element`.
+/// Les MPD propres du corpus ne lèvent aucun constat de lecture (le MPD `FFmpeg` ordinaire ne
+/// lève plus `dash-unknown-element`) ni aucun message des contrôles de structure, Period,
+/// adressage, timeline, cohérence et profil (`dash_list` déclare `isoff-main`, Ruling 11).
 #[covers("DASH.CHECK.02")]
 #[covers("DASH.CHECK.04")]
 #[covers("DASH.CHECK.10")]
@@ -314,11 +370,7 @@ fn clean_corpus_no_findings() {
         "dash_multiperiod",
     ] {
         let (parsed, f) = run(&corpus_mpd(name));
-        assert!(
-            !parsed.iter().any(|f| f.def.id == "dash-unknown-element"),
-            "{name} : {:?}",
-            summary(&parsed)
-        );
+        assert!(parsed.is_empty(), "{name} : {:?}", summary(&parsed));
         let bad: Vec<_> = f
             .iter()
             .filter(|f| {
@@ -328,6 +380,7 @@ fn clean_corpus_no_findings() {
                     sub::ADDRESSING,
                     sub::TIMELINE,
                     sub::DECLARED,
+                    sub::PROFILE,
                 ]
                 .contains(&f.sub_family)
             })
@@ -343,6 +396,79 @@ fn timeline(entries: &str) -> String {
             r#"<SegmentTemplate timescale="90000" startNumber="1846" media="s-$RepresentationID$-$Number$.m4s"><SegmentTimeline>{entries}</SegmentTimeline></SegmentTemplate>"#
         ),
     )
+}
+
+/// Élément modélisé placé à un niveau non lu : constat de placement, jamais de silence
+/// (Ruling 12) ; `EssentialProperty` signalé avec son schéma ; placements valides non lus
+/// (`AudioChannelConfiguration` d'un `AdaptationSet`, `SupplementalProperty` d'une
+/// Representation) tolérés sans constat ; `S` sans `@d` : `dash-missing-attribute`.
+#[covers("DASH.CHECK.02")]
+#[covers("DASH.ENC.01")]
+#[test]
+fn placement_and_essential_property() {
+    let (p, _) = run(&CLEAN.replace(
+        "<AdaptationSet",
+        r#"<ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc"/><InbandEventStream schemeIdUri="urn:x"/><AdaptationSet"#,
+    ));
+    assert_eq!(
+        summary(&p),
+        vec![
+            (
+                "dash-element-misplaced",
+                "Period[0]/ContentProtection[0]".to_owned()
+            ),
+            (
+                "dash-element-misplaced",
+                "Period[0]/InbandEventStream[0]".to_owned()
+            ),
+        ]
+    );
+    assert_eq!(txt(&p[0], "element"), "ContentProtection");
+    assert_eq!(txt(&p[0], "parent"), "Period");
+    assert_eq!(p[0].severity, Severity::Warning);
+    assert_eq!(p[0].sub_family, sub::MPD);
+
+    let (p, c) = run(&CLEAN.replace(
+        r#"<Representation id="1" bandwidth="2000"/>"#,
+        r#"<Representation id="1" bandwidth="2000"><EssentialProperty schemeIdUri="http://dashif.org/guidelines/trickmode" value="1"/><SupplementalProperty schemeIdUri="urn:y"/></Representation>"#,
+    ).replace(
+        "<SegmentTemplate",
+        r#"<AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="2"/><SegmentTemplate"#,
+    ));
+    assert!(c.is_empty(), "{:?}", summary(&c));
+    assert_eq!(
+        summary(&p),
+        vec![(
+            "dash-essential-property",
+            "Period[0]/AdaptationSet[0]/Representation[1]/EssentialProperty[0]".to_owned()
+        )]
+    );
+    assert_eq!(
+        txt(&p[0], "scheme"),
+        "http://dashif.org/guidelines/trickmode"
+    );
+    assert_eq!(p[0].severity, Severity::Info);
+
+    let (p, _) = run(&timeline(r#"<S t="0" d="270000"/><S r="1"/>"#));
+    let missing: Vec<_> = p
+        .iter()
+        .filter(|f| f.def.id == "dash-missing-attribute")
+        .collect();
+    assert_eq!(missing.len(), 1, "{:?}", summary(&p));
+    assert_eq!(txt(missing[0], "attribute"), "S@d");
+    assert_eq!(missing[0].severity, Severity::Error);
+    assert!(!p.iter().any(|f| f.def.id == "dash-malformed-attribute"));
+}
+
+/// `avc1` et `avc3` (ou `hvc1` et `hev1`) : même famille de codec.
+#[covers("DASH.CHECK.10")]
+#[test]
+fn codec_family_normalised() {
+    let f = checked(&CLEAN.replace(
+        r#"<Representation id="1" bandwidth="2000"/>"#,
+        r#"<Representation id="1" bandwidth="2000" codecs="avc3.64001f"/>"#,
+    ));
+    assert!(f.is_empty(), "{:?}", summary(&f));
 }
 
 #[covers("DASH.CHECK.03")]

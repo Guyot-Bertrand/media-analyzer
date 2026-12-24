@@ -751,8 +751,26 @@ dash-adaptationset-mixed = Heterogeneous AdaptationSet: { $what ->
 }
 dash-bandwidth-duplicate = Two Representations of the AdaptationSet declare the same bandwidth.
 dash-xlink-unresolved = xlink link not followed: { $href }.
-dash-live-mpd = Dynamic (live) MPD, never reloaded: availabilityStartTime { $availability_start }, minimumUpdatePeriod { $minimum_update_period } ms, timeShiftBufferDepth { $time_shift_buffer_depth } ms.
-dash-protected = Protected content: { $scheme } ({ $value }), default_KID { $kid }, systems { $systems }.
+dash-live-mpd = Dynamic (live) MPD, never reloaded: availabilityStartTime { $availability_start ->
+        [none] absent
+       *[other] { $availability_start }
+    }, minimumUpdatePeriod { $minimum_update_period ->
+        [none] absent
+       *[other] { $minimum_update_period } ms
+    }, timeShiftBufferDepth { $time_shift_buffer_depth ->
+        [none] absent
+       *[other] { $time_shift_buffer_depth } ms
+    }.
+dash-protected = Protected content: { $scheme }{ $value ->
+        [none] {""}
+       *[other] {" "}({ $value })
+    }, { $kid ->
+        [none] no default_KID
+       *[other] default_KID { $kid }
+    }, { $systems ->
+        [none] no DRM system declared
+       *[other] systems { $systems }
+    }.
 dash-event-id-conflict = Two Events with identifier { $id } carry different data or times.
 dash-event-after-period = Event at { $ms } ms, after the end of its Period.
 dash-segment-duration-deviation = Segment { $segment } of { $ms } ms, more than 50% away from the { $declared_ms } ms of @duration (DASH-IF IOP)
@@ -760,3 +778,8 @@ dash-representation-duration-mismatch = Representation segments total { $ms } ms
 dash-segment-count-mismatch = Video Representation with { $count } segments, against { $reference } for the first of the AdaptationSet, at equal duration.
 dash-bitstream-switching-incompatible = bitstreamSwitching declared over different codec profiles: { $codecs }, incompatible initialisations (DASH-IF IOP)
 dash-live-window = Live window computed at { $now }: segments { $first } to { $last }.
+dash-element-misplaced = Element { $element } under { $parent }: a level where it is not read, ignored.
+dash-essential-property = EssentialProperty declared: { $scheme }{ $value ->
+        [none] {""}
+       *[other] {" "}({ $value })
+    }; a player that does not understand this scheme ignores the element carrying it.

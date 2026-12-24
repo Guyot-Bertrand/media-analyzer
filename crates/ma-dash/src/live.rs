@@ -23,6 +23,9 @@ pub struct LiveWindow {
 /// durée⌋ − 1, premier = dernier + 1 − ⌊`timeShiftBufferDepth` / durée⌋ (au moins
 /// `startNumber` ; `startNumber` sans `timeShiftBufferDepth`).
 ///
+/// Hors périmètre (direct complet en M14) : `availabilityTimeOffset` n'est pas lu, et `last`
+/// n'est pas borné à la fin d'une Period à `@duration`.
+///
 /// `None` : MPD statique, `availabilityStartTime` absent, rang inconnu, modèle sans `$Number$`,
 /// avec timeline ou sans `@duration`, ou aucun segment encore disponible.
 #[must_use]

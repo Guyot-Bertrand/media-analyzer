@@ -13,7 +13,8 @@ use quick_xml::name::ResolveResult;
 const XML_1_0: quick_xml::XmlVersion = quick_xml::XmlVersion::Implicit1_0;
 
 use crate::messages::{
-    DASH_FINDINGS_CAPPED, DASH_MALFORMED_ATTRIBUTE, DASH_NAMESPACE_LEGACY, DASH_UNKNOWN_ELEMENT,
+    DASH_ELEMENT_MISPLACED, DASH_ESSENTIAL_PROPERTY, DASH_FINDINGS_CAPPED,
+    DASH_MALFORMED_ATTRIBUTE, DASH_MISSING_ATTRIBUTE, DASH_NAMESPACE_LEGACY, DASH_UNKNOWN_ELEMENT,
     sub_family,
 };
 use crate::xml::{DASH_NS, Lines, decode};
@@ -39,16 +40,11 @@ const SILENT_NS: &[&str] = &[
 pub(crate) const DASH_NS_LEGACY: &str = "urn:mpeg:DASH:schema:MPD:2011";
 
 /// Éléments DASH connus mais non modélisés (à tout niveau) : ni lus ni signalés, leurs enfants
-/// non plus.
+/// non plus. `EssentialProperty` est à part (signalé, `dash-essential-property`).
 const KNOWN_UNMODELLED: &[&str] = &[
     "ProgramInformation",
     "ServiceDescription",
-    "EssentialProperty",
-    "SupplementalProperty",
     "UTCTiming",
-    "AudioChannelConfiguration",
-    "Role",
-    "Accessibility",
     "Label",
     "GroupLabel",
     "Viewpoint",
@@ -73,8 +69,40 @@ const KNOWN_UNMODELLED: &[&str] = &[
     "FailoverContent",
     "RepresentationIndex",
     "BitstreamSwitching",
-    "ContentProtection",
+];
+
+/// Éléments modélisés : trouvés à un niveau qui ne les lit pas, ils lèvent
+/// `dash-element-misplaced` (Ruling 12), sauf placement valide de [`VALID_UNREAD`].
+const MODELLED: &[&str] = &[
+    "Period",
+    "AdaptationSet",
+    "Representation",
+    "SegmentTemplate",
+    "SegmentList",
+    "SegmentBase",
+    "SegmentTimeline",
+    "Initialization",
+    "BaseURL",
+    "Role",
+    "Accessibility",
+    "SupplementalProperty",
+    "AssetIdentifier",
+    "AudioChannelConfiguration",
     "InbandEventStream",
+    "ContentProtection",
+    "EventStream",
+    "Event",
+    "S",
+    "SegmentURL",
+];
+
+/// Placements valides (ISO/IEC 23009-1) d'éléments modélisés ailleurs, non lus à ce niveau et
+/// tolérés sans constat : leur valeur ne sert à aucun contrôle (`AudioChannelConfiguration`
+/// commun d'un `AdaptationSet`, `SupplementalProperty` d'une Representation ou du MPD).
+const VALID_UNREAD: &[(&str, Tag)] = &[
+    ("AudioChannelConfiguration", Tag::As),
+    ("SupplementalProperty", Tag::Rep),
+    ("SupplementalProperty", Tag::Mpd),
 ];
 
 /// Caractères gardés au plus d'un nom d'élément dans un chemin.
@@ -369,6 +397,22 @@ impl Builder<'_> {
         );
     }
 
+    /// `S` sans `@d` : `dash-missing-attribute` (`S@d`), au chemin du `S` (formé ici).
+    fn missing_s_d(&mut self, a: &Attrs) {
+        let parent = self.stack.last().map_or("", |f| f.path.as_str());
+        let pos = Pos {
+            line: a.line,
+            end_line: a.line,
+            path: ElementPath(format!("{parent}/{}@d", a.leaf)),
+        };
+        self.emit(
+            pos,
+            &DASH_MISSING_ATTRIBUTE,
+            Severity::Error,
+            vec![("attribute", Param::Text("S@d".to_owned()))],
+        );
+    }
+
     fn num<T: FromStr>(&mut self, a: &Attrs, name: &str) -> Option<T> {
         let v = a.get(name)?;
         let r = v.trim().parse::<T>().ok();
@@ -602,10 +646,7 @@ impl Builder<'_> {
             Ns::Silent => Kind::Pssh,
             Ns::Unknown => Kind::Unknown,
             Ns::Dash => match self.dash_kind(&local, pk, &a, inherit) {
-                // Élément DASH connu mais non modélisé (ou enfant d'un tel élément) : ignoré.
-                Kind::Unknown if parent_skip || KNOWN_UNMODELLED.contains(&local.as_str()) => {
-                    Kind::Skip
-                }
+                Kind::Unknown => self.unread(&local, pk, parent_skip, &a, &path, line),
                 k => k,
             },
         };
@@ -638,6 +679,67 @@ impl Builder<'_> {
             content_start,
         });
         Ok(())
+    }
+
+    /// Élément de l'espace DASH que `dash_kind` ne lit pas à ce niveau : enfant d'un élément
+    /// ignoré, `EssentialProperty` (signalé avec son schéma), placement valide non lu, élément
+    /// modélisé mal placé (`dash-element-misplaced`), élément connu non modélisé ; sinon inconnu.
+    fn unread(
+        &mut self,
+        local: &str,
+        parent: Tag,
+        parent_skip: bool,
+        a: &Attrs,
+        path: &str,
+        line: u32,
+    ) -> Kind {
+        if parent_skip {
+            return Kind::Skip;
+        }
+        let pos = Pos {
+            line,
+            end_line: line,
+            path: ElementPath(path.to_owned()),
+        };
+        if local == "EssentialProperty" {
+            let scheme = a.string("schemeIdUri").unwrap_or_else(|| "none".to_owned());
+            let value = a.string("value").unwrap_or_else(|| "none".to_owned());
+            self.emit(
+                pos,
+                &DASH_ESSENTIAL_PROPERTY,
+                Severity::Info,
+                vec![
+                    ("scheme", Param::Text(truncate(&scheme))),
+                    ("value", Param::Text(truncate(&value))),
+                ],
+            );
+            return Kind::Skip;
+        }
+        if VALID_UNREAD.contains(&(local, parent)) || KNOWN_UNMODELLED.contains(&local) {
+            return Kind::Skip;
+        }
+        if MODELLED.contains(&local) {
+            // Nom du parent : dernière partie de son chemin, sans rang.
+            let parent_name = path
+                .rsplit_once('/')
+                .map_or("MPD", |(p, _)| p.rsplit('/').next().unwrap_or(p));
+            let parent_name = parent_name
+                .split('[')
+                .next()
+                .unwrap_or(parent_name)
+                .to_owned();
+            self.emit(
+                pos,
+                &DASH_ELEMENT_MISPLACED,
+                Severity::Warning,
+                vec![
+                    ("element", Param::Text(truncate(local))),
+                    ("parent", Param::Text(truncate(&parent_name))),
+                ],
+            );
+            return Kind::Skip;
+        }
+        Kind::Unknown
     }
 
     fn push_simple(&mut self, kind: Kind, line: u32, content_start: usize) {
@@ -692,7 +794,7 @@ impl Builder<'_> {
         if local == "S" {
             let d = self.num::<u64>(a, "d");
             if a.get("d").is_none() {
-                self.malformed(a, "d", "none", "missing");
+                self.missing_s_d(a);
             }
             let s = S {
                 line: a.line,

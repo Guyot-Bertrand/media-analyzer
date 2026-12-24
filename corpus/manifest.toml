@@ -5236,7 +5236,7 @@ code_modulo = 65536
 features = ["dash", "audio"]
 big = false
 derived_from = "dash_template_number"
-fingerprint = "fnv1a64:74b4086f876c6058"
+fingerprint = "fnv1a64:e1f362b88343600d"
 
 [file.dash]
 mpd = "manifest.mpd"

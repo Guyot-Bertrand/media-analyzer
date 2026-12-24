@@ -169,6 +169,96 @@ mod tests {
         }
     }
 
+    /// Messages DASH avec tous leurs paramètres : `what` (`dash-adaptationset-mixed`) vaut
+    /// `what`, les autres le texte `"x"`.
+    fn dash_msg(id: &str, what: &str) -> MsgRef {
+        let def = ma_dash::messages::MESSAGES
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap_or_else(|| panic!("{id} absent de ma_dash::messages::MESSAGES"));
+        msg(
+            id,
+            def.params
+                .iter()
+                .map(|p| {
+                    let v = if *p == "what" { what } else { "x" };
+                    (*p, ParamValue::Text(v.to_owned()))
+                })
+                .collect(),
+        )
+    }
+
+    /// Règles DASH-IF IOP (`ma_dash::IOP_RULES`, DASH.CHECK.10) : le texte rendu par Fluent, en
+    /// FR et en EN, se termine par « (DASH-IF IOP) » ; les variantes ISO de
+    /// `dash-adaptationset-mixed` ne le portent pas.
+    #[ma_trace::covers("DASH.CHECK.10")]
+    #[test]
+    fn dash_iop_rules_render_with_suffix() {
+        for lang in [Locale::Fr, Locale::En] {
+            let r = Renderer::new(lang);
+            for id in ma_dash::IOP_RULES {
+                let t = r.render(&dash_msg(id, "codec"));
+                assert!(t.ends_with("(DASH-IF IOP)"), "{id} : {t}");
+                assert!(!t.contains("{$"), "{id} : {t}");
+            }
+            for what in ["content_type", "container"] {
+                let t = r.render(&dash_msg("dash-adaptationset-mixed", what));
+                assert!(t.ends_with("(ISO/IEC 23009-1)"), "{what} : {t}");
+            }
+        }
+    }
+
+    /// Valeurs DASH absentes (`"none"`) : rendues par un libellé, jamais « none ».
+    #[test]
+    fn dash_absent_values_render_as_words() {
+        let live = msg(
+            "dash-live-mpd",
+            vec![
+                ("availability_start", ParamValue::Text("none".to_owned())),
+                ("minimum_update_period", ParamValue::UInt(2000)),
+                (
+                    "time_shift_buffer_depth",
+                    ParamValue::Text("none".to_owned()),
+                ),
+            ],
+        );
+        let prot = |v: &str| {
+            msg(
+                "dash-protected",
+                vec![
+                    (
+                        "scheme",
+                        ParamValue::Text("urn:mpeg:dash:mp4protection:2011".to_owned()),
+                    ),
+                    ("value", ParamValue::Text(v.to_owned())),
+                    ("kid", ParamValue::Text(v.to_owned())),
+                    ("systems", ParamValue::Text(v.to_owned())),
+                ],
+            )
+        };
+        for (lang, ms, absent, no_kid) in [
+            (Locale::Fr, "2000\u{a0}ms", "absent", "sans default_KID"),
+            (Locale::En, "2000 ms", "absent", "no default_KID"),
+        ] {
+            let r = Renderer::new(lang);
+            let t = r.render(&live);
+            assert!(
+                t.contains(ms) && t.contains(absent) && !t.contains("none"),
+                "{t}"
+            );
+            let t = r.render(&prot("none"));
+            assert!(
+                t.contains(no_kid) && !t.contains("none") && !t.contains("()"),
+                "{t}"
+            );
+            let t = r.render(&prot("cenc"));
+            assert!(
+                t.contains("(cenc)") && t.contains("default_KID cenc"),
+                "{t}"
+            );
+        }
+    }
+
     /// `mp4-encrypted` (Ruling 30 de M8b) : texte propre quand le KID ou les systèmes manquent.
     #[test]
     fn mp4_encrypted_renders_with_and_without_kid_and_systems() {

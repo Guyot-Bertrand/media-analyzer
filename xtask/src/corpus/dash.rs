@@ -336,7 +336,8 @@ fn numbered_segments(out: &Path, rep: &str) -> u64 {
 }
 
 /// `dash_list` : chaque `SegmentTemplate` devient une `SegmentList` qui énumère les segments
-/// du dossier (`Initialization` + `SegmentURL`).
+/// du dossier (`Initialization` + `SegmentURL`) ; profil passé à `isoff-main:2011`, compatible
+/// avec une `SegmentList` (`isoff-live` exige un `SegmentTemplate` ; Ruling 11).
 fn to_segment_list(text: &str, out: &Path) -> anyhow::Result<String> {
     let mut res = String::with_capacity(text.len() * 2);
     let mut rep: Option<String> = None;
@@ -379,7 +380,10 @@ fn to_segment_list(text: &str, out: &Path) -> anyhow::Result<String> {
         res.push_str(line);
         res.push('\n');
     }
-    Ok(res)
+    Ok(res.replace(
+        "urn:mpeg:dash:profile:isoff-live:2011",
+        "urn:mpeg:dash:profile:isoff-main:2011",
+    ))
 }
 
 /// Schéma SCTE-35 des événements DASH (XML et `emsg`).
@@ -1125,7 +1129,7 @@ pub(super) fn check(e: &Entry, mpd: &Path, _dir: &Path) -> anyhow::Result<()> {
         "template_number" => &["<SegmentTemplate", "$Number$"],
         "template_time" => &["<SegmentTemplate", "$Time$", "<SegmentTimeline"],
         "timeline_number" => &["<SegmentTemplate", "$Number$", "<SegmentTimeline"],
-        "list" => &["<SegmentList", "<SegmentURL media="],
+        "list" => &["<SegmentList", "<SegmentURL media=", "isoff-main:2011"],
         "single_file" => &[
             "<SegmentBase indexRange=",
             "<BaseURL>",

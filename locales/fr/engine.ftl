@@ -751,8 +751,26 @@ dash-adaptationset-mixed = AdaptationSet hétérogène : { $what ->
 }
 dash-bandwidth-duplicate = Deux Representations de l'AdaptationSet ont le même débit déclaré.
 dash-xlink-unresolved = Lien xlink non suivi : { $href }.
-dash-live-mpd = MPD dynamique (direct), jamais reluN availabilityStartTime { $availability_start }, minimumUpdatePeriod { $minimum_update_period } ms, timeShiftBufferDepth { $time_shift_buffer_depth } ms.
-dash-protected = Contenu protégé : { $scheme } ({ $value }), default_KID { $kid }, systèmes { $systems }.
+dash-live-mpd = MPD dynamique (direct), jamais relu : availabilityStartTime { $availability_start ->
+        [none] absent
+       *[other] { $availability_start }
+    }, minimumUpdatePeriod { $minimum_update_period ->
+        [none] absent
+       *[other] { $minimum_update_period } ms
+    }, timeShiftBufferDepth { $time_shift_buffer_depth ->
+        [none] absent
+       *[other] { $time_shift_buffer_depth } ms
+    }.
+dash-protected = Contenu protégé : { $scheme }{ $value ->
+        [none] {""}
+       *[other] {" "}({ $value })
+    }, { $kid ->
+        [none] sans default_KID
+       *[other] default_KID { $kid }
+    }, { $systems ->
+        [none] aucun système DRM déclaré
+       *[other] systèmes { $systems }
+    }.
 dash-event-id-conflict = Deux Event d'identifiant { $id } aux données ou instants différents.
 dash-event-after-period = Event à { $ms } ms, après la fin de sa Period.
 dash-segment-duration-deviation = Segment { $segment } de { $ms } ms, à plus de 50 % des { $declared_ms } ms de @duration (DASH-IF IOP)
@@ -760,3 +778,8 @@ dash-representation-duration-mismatch = Segments de la Representation d'une dur�
 dash-segment-count-mismatch = Representation vidéo de { $count } segments, contre { $reference } pour la première de l'AdaptationSet, à durée égale.
 dash-bitstream-switching-incompatible = bitstreamSwitching déclaré sur des profils de codec différents : { $codecs }, initialisations incompatibles (DASH-IF IOP)
 dash-live-window = Fenêtre du direct calculée à { $now } : segments { $first } à { $last }.
+dash-element-misplaced = Élément { $element } sous { $parent } : niveau où il n'est pas lu, ignoré.
+dash-essential-property = EssentialProperty déclaré : { $scheme }{ $value ->
+        [none] {""}
+       *[other] {" "}({ $value })
+    } ; un lecteur qui ne comprend pas ce schéma ignore l'élément qui le porte.
