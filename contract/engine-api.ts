@@ -2843,7 +2843,14 @@ export type DownloadRequest = {
 /**
  * URL `http` ou `https` (identifiants `user:pass@` permis).
  */
-url: string, dest: DownloadDest, };
+url: string, dest: DownloadDest,
+/**
+ * Copie locale HLS (`NET.DL.02`) : playlists et segments choisis, rangés sous
+ * `<destination>/<hôte>/<chemin du serveur>` ; `None` : ressource seule (une playlist est
+ * alors refusée, `download-is-playlist`). Ajout de la Tâche 9c (le contrat ne fait que
+ * grandir).
+ */
+hls?: HlsCopyChoice | null, };
 
 /**
  * État d'un téléchargement.
@@ -2864,11 +2871,13 @@ url: string, state: DownloadState,
  */
 received: number,
 /**
- * Taille entière, si le serveur la donne.
+ * Taille entière, si le serveur la donne ; pour une copie HLS en cours, l'estimation
+ * (débit déclaré × durée), puis les octets reçus une fois finie.
  */
 total: number | null,
 /**
- * Fichiers finis (1 pour une ressource seule, une fois finie).
+ * Fichiers finis (1 pour une ressource seule, une fois finie ; pour une copie HLS, fichiers
+ * traités : copiés, sautés car déjà complets, ou notés absents).
  */
 files_done: number,
 /**
@@ -2891,6 +2900,60 @@ missing: Array<string>,
  * Cause d'un échec (`Failed`).
  */
 error: ApiError | null, };
+
+/**
+ * Choix d'une copie locale HLS (`NET.DL.02`).
+ */
+export type HlsCopyChoice = {
+/**
+ * Rangs des variantes du maître ; `null` : toutes.
+ */
+variants: Array<number> | null,
+/**
+ * Rendus audio (`EXT-X-MEDIA`) des groupes des variantes choisies.
+ */
+audio: boolean,
+/**
+ * Playlists I-frame (`EXT-X-I-FRAME-STREAM-INF`).
+ */
+iframe: boolean, };
+
+/**
+ * Variante proposée dans la fenêtre de choix d'une copie HLS.
+ */
+export type HlsVariantChoice = {
+/**
+ * Rang dans le maître (0 pour une playlist média seule).
+ */
+rank: number,
+/**
+ * `BANDWIDTH` déclaré, en bit/s (0 s'il manque).
+ */
+bandwidth: number, resolution: [number, number] | null,
+/**
+ * Somme des `EXTINF` de sa playlist, en secondes (0 si elle n'a pas pu être lue).
+ */
+duration_s: number, };
+
+/**
+ * Plan d'une copie HLS (`download_plan`) : variantes proposées (toutes, choisies ou non),
+ * estimation de la taille des choisies et place disponible dans la destination.
+ */
+export type HlsCopyPlanView = { variants: Array<HlsVariantChoice>,
+/**
+ * Σ `BANDWIDTH` × durée / 8 des variantes (et playlists I-frame) choisies, en octets ;
+ * le débit d'une variante couvre ses rendus audio. 0 pour une playlist média seule.
+ */
+estimate_bytes: number,
+/**
+ * Place disponible : disque moins la marge, borne restante de l'espace de travail, moins
+ * les téléchargements en cours. `download_start` refuse une estimation au-delà.
+ */
+free_bytes: number,
+/**
+ * Une playlist choisie est en direct : la copie sera un instantané.
+ */
+live: boolean, };
 
 /**
  * `open` : ouvre `path` (chaîne UTF-8 ; format imposé par `format`, sinon détecté).
@@ -3268,6 +3331,13 @@ export type DownloadCancelRequest = { download: DownloadId, };
 export type DownloadInfoRequest = { download: DownloadId, };
 
 /**
+ * `download_plan` (M8c, NET.DL.02) : lit le maître (ou la playlist média) `url` et les
+ * playlists des variantes, rend les variantes proposées, l'estimation de la taille de `choice`
+ * et la place disponible dans `dest` ; délai borné.
+ */
+export type DownloadPlanRequest = { url: string, choice: HlsCopyChoice, dest: DownloadDest, };
+
+/**
  * `frame_pixels` : octets de l'image d'un ticket, hors JSON.
  */
 export type FramePixelsRequest = { session: SessionId, ticket: FrameTicket, };
@@ -3346,6 +3416,7 @@ export type EngineMethods = {
   download_start: { request: DownloadStartRequest, response: DownloadId },
   download_cancel: { request: DownloadCancelRequest, response: null },
   download_info: { request: DownloadInfoRequest, response: DownloadInfo },
+  download_plan: { request: DownloadPlanRequest, response: HlsCopyPlanView },
 };
 
 /**

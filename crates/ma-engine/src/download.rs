@@ -18,23 +18,34 @@
 //!
 //! Événements : `Event::Download` à chaque changement d'état, et en cours au plus 4 fois par
 //! seconde.
+//!
+//! **Copie locale HLS** (`NET.DL.02`, `DownloadRequest::hls`) : plan lu par
+//! [`ma_open::ott::copy::plan_hls`] (maître, playlists choisies) ; estimation (Σ `BANDWIDTH` ×
+//! durée / 8) au-delà de la place (même calcul que pour une ressource seule) ⇒ refus avant toute
+//! requête de segment (`download-no-space`) ; puis [`ma_open::ott::copy::run_copy`] sous
+//! `<destination>/<hôte>/<chemin du serveur>`, [`ma_open::ott::NET_CONNECTIONS`] requêtes au
+//! plus. Annulée, la copie garde ses fichiers complets (une relance les saute) ; finie,
+//! `path` est le manifeste local et `missing` les ressources absentes.
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use ma_net::download::{local_name, unique_path};
 use ma_net::{HttpClient, NetError, NetErrorKind};
+use ma_open::ott::NET_CONNECTIONS;
+use ma_open::ott::copy::{CopyChoice, CopyError, CopyPlan, CopyProgress, plan_hls, run_copy};
 use ma_store::Workspace;
 use url::Url;
 
 use crate::api::{
-    ApiError, DownloadDest, DownloadId, DownloadInfo, DownloadState, Event, IoKind,
-    LifecycleMessage, MsgRef, ParamValue, RequestField, Severity,
+    ApiError, DownloadDest, DownloadId, DownloadInfo, DownloadState, Event, HlsCopyChoice,
+    HlsCopyPlanView, HlsVariantChoice, IoKind, LifecycleMessage, MsgRef, ParamValue, RequestField,
+    Severity,
 };
 use crate::convert;
 use crate::events::EventHub;
@@ -49,6 +60,8 @@ const DISK_MARGIN: u64 = 64 << 20;
 const KEPT_FINISHED: usize = 64;
 /// Octets lus en tête du fichier pour en reconnaître le type (nom par défaut).
 const SNIFF: usize = 512;
+/// Délai d'un plan de copie HLS (`download_plan`) : lecture du maître et des playlists.
+const PLAN_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Un téléchargement : état courant et jeton d'annulation.
 pub(crate) struct Entry {
@@ -218,11 +231,20 @@ pub(crate) struct Job {
     pub(crate) journal: Arc<Journal>,
     /// Délai de lecture des réglages réseau (message `download-stalled`).
     pub(crate) read_timeout_ms: u32,
+    /// Copie locale HLS (`NET.DL.02`) ; `None` : ressource seule.
+    pub(crate) hls: Option<CopyChoice>,
 }
 
 /// Issue d'un téléchargement.
 enum Outcome {
     Done(PathBuf, u64),
+    /// Copie HLS finie : manifeste local, octets, fichiers traités, ressources absentes.
+    Copied {
+        path: PathBuf,
+        bytes: u64,
+        files: u32,
+        missing: Vec<String>,
+    },
     Cancelled,
     Failed(ApiError),
 }
@@ -261,7 +283,10 @@ pub(crate) fn spawn(job: Job) {
 }
 
 fn run(job: &Job) {
-    let outcome = transfer(job);
+    let outcome = match &job.hls {
+        Some(choice) => transfer_hls(job, choice),
+        None => transfer(job),
+    };
     job.entry.reserved.store(0, Ordering::SeqCst);
     let info = job.entry.update(|i| match outcome {
         Outcome::Done(path, bytes) => {
@@ -270,6 +295,19 @@ fn run(job: &Job) {
             i.total = Some(bytes);
             i.files_done = 1;
             i.path = Some(path.to_string_lossy().into_owned());
+        }
+        Outcome::Copied {
+            path,
+            bytes,
+            files,
+            missing,
+        } => {
+            i.state = DownloadState::Done;
+            i.received = bytes;
+            i.total = Some(bytes);
+            i.files_done = files;
+            i.path = Some(path.to_string_lossy().into_owned());
+            i.missing = missing;
         }
         Outcome::Cancelled => i.state = DownloadState::Cancelled,
         Outcome::Failed(e) => {
@@ -499,19 +537,23 @@ impl Progress<'_> {
     }
 }
 
+/// Dossier de destination et espace de travail (s'il en est la destination).
+fn dest_dir(target: &Target) -> Result<(PathBuf, Option<&Workspace>), ApiError> {
+    match target {
+        Target::Workspace(ws) => ws
+            .downloads_dir()
+            .map(|d| (d, Some(ws.as_ref())))
+            .map_err(|e| convert::workspace_error(&e)),
+        Target::Dir(Some(d)) if d.is_dir() => Ok((d.clone(), None)),
+        Target::Dir(d) => Err(no_dir(d.as_deref())),
+    }
+}
+
 fn transfer(job: &Job) -> Outcome {
     let cancel = &*job.entry.cancel;
-    let ws = match &job.target {
-        Target::Workspace(ws) => Some(ws.as_ref()),
-        Target::Dir(_) => None,
-    };
-    let dir = match &job.target {
-        Target::Workspace(ws) => match ws.downloads_dir() {
-            Ok(d) => d,
-            Err(e) => return Outcome::Failed(convert::workspace_error(&e)),
-        },
-        Target::Dir(Some(d)) if d.is_dir() => d.clone(),
-        Target::Dir(d) => return Outcome::Failed(no_dir(d.as_deref())),
+    let (dir, ws) = match dest_dir(&job.target) {
+        Ok(x) => x,
+        Err(e) => return Outcome::Failed(e),
     };
     // En-têtes : longueur et nom proposé. Un serveur qui refuse `HEAD` (statut, réponse
     // invalide) est jugé sur le `GET` ; un hôte injoignable, figé ou au certificat refusé ne
@@ -594,6 +636,194 @@ fn transfer(job: &Job) -> Outcome {
             let _ = std::fs::remove_file(&part);
             Outcome::Failed(io_error(&e, (bytes, 0)))
         }
+    }
+}
+
+/// Choix d'une copie HLS, vu par `ma-open`.
+pub(crate) fn copy_choice(c: &HlsCopyChoice) -> CopyChoice {
+    CopyChoice {
+        variants: c.variants.clone(),
+        audio: c.audio,
+        iframe: c.iframe,
+    }
+}
+
+/// Plan d'une copie HLS lu sur un fil auxiliaire, au plus [`PLAN_TIMEOUT`] (annulé au-delà).
+fn plan_bounded(
+    client: &Arc<HttpClient>,
+    url: &Url,
+    choice: CopyChoice,
+    cancel: &Arc<AtomicBool>,
+) -> Result<CopyPlan, ApiError> {
+    let (tx, rx) = mpsc::channel();
+    let (c, u, k) = (Arc::clone(client), url.clone(), Arc::clone(cancel));
+    std::thread::Builder::new()
+        .name("ma-download-plan".into())
+        .spawn(move || {
+            let _ = tx.send(plan_hls(&c, &u, &choice, &k));
+        })
+        .map_err(|_| ApiError::Internal {
+            message: MsgRef::plain(messages::API_INTERNAL),
+        })?;
+    if let Ok(r) = rx.recv_timeout(PLAN_TIMEOUT) {
+        return r.map_err(|e| net_error(&e));
+    }
+    cancel.store(true, Ordering::SeqCst);
+    Err(net_error(&NetError {
+        kind: NetErrorKind::Timeout,
+        url: url.to_string(),
+        detail: format!("plan de copie au-delà de {} s", PLAN_TIMEOUT.as_secs()),
+    }))
+}
+
+/// `download_plan` : variantes proposées, estimation de `choice`, place disponible.
+pub(crate) fn plan_view(
+    downloads: &Downloads,
+    client: &Arc<HttpClient>,
+    url: &Url,
+    choice: &HlsCopyChoice,
+    target: &Target,
+) -> Result<HlsCopyPlanView, ApiError> {
+    let (dir, ws) = dest_dir(target)?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let plan = plan_bounded(client, url, copy_choice(choice), &cancel)?;
+    let free_bytes = {
+        let _room = downloads
+            .room
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (free, ws_room) = room(&dir, ws);
+        // Aucun téléchargement n'a l'identifiant 0 : toutes les réservations comptent.
+        cap_of(free, ws_room, downloads.reserved_by_others(DownloadId(0)))
+    };
+    Ok(HlsCopyPlanView {
+        variants: plan
+            .variants
+            .iter()
+            .map(|v| HlsVariantChoice {
+                rank: v.rank,
+                bandwidth: v.bandwidth,
+                resolution: v.resolution,
+                duration_s: v.duration_s,
+            })
+            .collect(),
+        estimate_bytes: plan.estimate_bytes,
+        free_bytes,
+        live: plan.live,
+    })
+}
+
+/// Progression d'une copie HLS : réservation suivie à chaque bloc, émise au plus 4 fois par
+/// seconde (appelée depuis les fils de la copie).
+struct CopyMeter<'a> {
+    job: &'a Job,
+    estimate: u64,
+    /// Dernière émission : instant et octets.
+    last: Mutex<(Instant, u64)>,
+    latest: Mutex<Option<CopyProgress>>,
+}
+
+impl CopyMeter<'_> {
+    fn update(&self, p: CopyProgress) {
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(p);
+        self.job
+            .entry
+            .reserved
+            .store(self.estimate.saturating_sub(p.bytes), Ordering::SeqCst);
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        let dt = now.duration_since(last.0);
+        if dt < PROGRESS_INTERVAL {
+            return;
+        }
+        let rate = u64::try_from(
+            u128::from(p.bytes.saturating_sub(last.1)) * 1000 / dt.as_millis().max(1),
+        )
+        .unwrap_or(u64::MAX);
+        *last = (now, p.bytes);
+        let info = self.job.entry.update(|i| {
+            i.received = p.bytes;
+            i.files_done = p.files_done;
+            i.rate_bps = rate;
+        });
+        emit(&self.job.hub, info);
+    }
+
+    fn latest(&self) -> Option<CopyProgress> {
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn transfer_hls(job: &Job, choice: &CopyChoice) -> Outcome {
+    let cancel = &*job.entry.cancel;
+    let (dir, ws) = match dest_dir(&job.target) {
+        Ok(x) => x,
+        Err(e) => return Outcome::Failed(e),
+    };
+    let plan = match plan_hls(&job.client, &job.url, choice, cancel) {
+        Ok(p) => p,
+        Err(e) if cancel.load(Ordering::SeqCst) || e.kind == NetErrorKind::Cancelled => {
+            return Outcome::Cancelled;
+        }
+        Err(e) => return Outcome::Failed(net_error(&e)),
+    };
+    // Place : l'estimation, calculée et réservée sous le verrou des téléchargements, avant
+    // toute requête de segment.
+    let estimate = plan.estimate_bytes;
+    let cap = {
+        let _room = job
+            .downloads
+            .room
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (free, ws_room) = room(&dir, ws);
+        let cap = cap_of(
+            free,
+            ws_room,
+            job.downloads.reserved_by_others(job.entry.info().id),
+        );
+        if estimate > cap {
+            return Outcome::Failed(no_space(estimate, cap));
+        }
+        job.entry.reserved.store(estimate, Ordering::SeqCst);
+        cap
+    };
+    let files_total = u32::try_from(plan.items.len()).unwrap_or(u32::MAX);
+    let info = job.entry.update(|i| {
+        i.files_total = Some(files_total);
+        i.total = (estimate > 0).then_some(estimate);
+    });
+    emit(&job.hub, info);
+    let meter = CopyMeter {
+        job,
+        estimate,
+        last: Mutex::new((Instant::now(), 0)),
+        latest: Mutex::new(None),
+    };
+    let got = run_copy(&job.client, &plan, &dir, NET_CONNECTIONS, cancel, &|p| {
+        meter.update(p);
+    });
+    match got {
+        Ok(out) => {
+            let p = meter.latest();
+            Outcome::Copied {
+                path: out.manifest,
+                bytes: p.map_or(0, |p| p.bytes),
+                files: p.map_or(files_total, |p| p.files_done),
+                missing: out.missing.iter().map(Url::to_string).collect(),
+            }
+        }
+        Err(CopyError::Net(e))
+            if cancel.load(Ordering::SeqCst) || e.kind == NetErrorKind::Cancelled =>
+        {
+            Outcome::Cancelled
+        }
+        Err(CopyError::Net(e)) if e.kind == NetErrorKind::TooLarge => Outcome::Failed(no_space(
+            estimate.max(1),
+            cap.min(ma_store::free_disk_bytes(&dir).unwrap_or(u64::MAX)),
+        )),
+        Err(CopyError::Net(e)) => Outcome::Failed(net_error(&e)),
+        Err(CopyError::Io(e)) => Outcome::Failed(io_error(&e, (estimate.max(1), 0))),
     }
 }
 

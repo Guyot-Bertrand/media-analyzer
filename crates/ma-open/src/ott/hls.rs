@@ -296,7 +296,7 @@ fn read_manifest(
     let (text, base) = read_text(loc, &requested, opened, resolver).map_err(open_error)?;
     let (playlist, findings) = ma_hls::parse(&text, &base).map_err(|_| OpenError::Unrecognized)?;
     let text: Arc<str> = Arc::from(text);
-    let manifest = match playlist {
+    let mut manifest = match playlist {
         Playlist::Media(media) => {
             let mut m = media_only(loc, &requested, media, findings);
             m.texts.insert("variant:0".to_string(), text);
@@ -309,6 +309,10 @@ fn read_manifest(
             m
         }
     };
+    // Copie locale (`NET.DL.02`) : origine lue à côté du manifeste ouvert en fichier.
+    if let Location::File(p) = loc {
+        manifest.local_copy = super::copy::read_origin(p);
+    }
     Ok(Arc::new(manifest))
 }
 
@@ -338,6 +342,7 @@ fn media_only(
         independent_segments: false,
         variant_audio: vec![None],
         texts: HashMap::new(),
+        local_copy: None,
     }
 }
 
@@ -518,6 +523,7 @@ fn from_master(
         independent_segments: master.independent_segments,
         variant_audio: master.variants.iter().map(|v| v.audio.clone()).collect(),
         texts,
+        local_copy: None,
     })
 }
 

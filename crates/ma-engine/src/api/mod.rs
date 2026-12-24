@@ -53,7 +53,10 @@ pub use boxes::{
     INTERLEAVE_SLICE_S, Interleave, InterleaveSlice, MAX_INTERLEAVE_SLICES, MAX_SEARCH_HITS,
     MAX_TIMELINE_BLOCKS, SEARCH_PAGE,
 };
-pub use download::{DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState};
+pub use download::{
+    DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState, HlsCopyChoice,
+    HlsCopyPlanView, HlsVariantChoice,
+};
 pub use error::{
     ApiError, FrameIndex, IoKind, NotDecodableReason, NotReadyReason, RequestField,
     UnsupportedReason,
@@ -99,7 +102,9 @@ pub use methods::{
     BoxGotoRequest, BoxGroupsRequest, BoxMapRequest, BoxSearchRequest, FragmentTimelineRequest,
     InterleaveRequest,
 };
-pub use methods::{DownloadCancelRequest, DownloadInfoRequest, DownloadStartRequest};
+pub use methods::{
+    DownloadCancelRequest, DownloadInfoRequest, DownloadPlanRequest, DownloadStartRequest,
+};
 pub use ott::{
     AlignmentPage, AlignmentRow, CleanupSummary, EventKindName, EventOrder, EventPage,
     EventSourceView, EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef,

@@ -57,6 +57,9 @@ pub struct OttManifest {
     /// Texte de chaque playlist lue (`"master"`, `"variant:<n>"`, `"rendition:<n>"`), tel que
     /// reçu (`manifest_text` du moteur) ; borné par le budget de lecture du manifeste.
     pub(crate) texts: HashMap<String, Arc<str>>,
+    /// Origine d'une copie locale (`NET.DL.02`) : lue à côté d'un manifeste ouvert en fichier
+    /// ([`super::copy::read_origin`]) ; `None` pour un manifeste distant ou sans origine.
+    pub local_copy: Option<super::copy::CopyOrigin>,
 }
 
 impl OttManifest {
@@ -86,6 +89,29 @@ impl OttManifest {
                     ma_core::Param::UInt(super::MAX_MEDIA_PLAYLISTS as u64),
                 ),
             );
+        }
+        if let Some(origin) = &self.local_copy {
+            let url = ma_core::Param::Text(origin.url.to_string());
+            out.push(
+                ma_core::Message::new(
+                    &crate::messages::OTT_LOCAL_COPY,
+                    ma_core::Severity::Info,
+                    ma_core::Family::Hls,
+                    super::VARIANT_SUB_FAMILY,
+                )
+                .param("url", url.clone()),
+            );
+            if origin.live {
+                out.push(
+                    ma_core::Message::new(
+                        &crate::messages::OTT_LOCAL_COPY_LIVE,
+                        ma_core::Severity::Warning,
+                        ma_core::Family::Hls,
+                        super::VARIANT_SUB_FAMILY,
+                    )
+                    .param("url", url),
+                );
+            }
         }
         out
     }

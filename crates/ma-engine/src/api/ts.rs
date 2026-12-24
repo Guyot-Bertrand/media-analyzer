@@ -34,7 +34,9 @@ use super::methods::{
     BoxGotoRequest, BoxGroupsRequest, BoxMapRequest, BoxSearchRequest, FragmentTimelineRequest,
     InterleaveRequest,
 };
-use super::methods::{DownloadCancelRequest, DownloadInfoRequest, DownloadStartRequest};
+use super::methods::{
+    DownloadCancelRequest, DownloadInfoRequest, DownloadPlanRequest, DownloadStartRequest,
+};
 use super::settings::{
     ALIGN_TOLERANCE_MS, BITRATE_TOLERANCE_PCT, CONNECT_TIMEOUT_MS, DEFAULT_BITRATE_TOLERANCE_PCT,
     DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_MAX_SIZE_MIB, DEFAULT_READ_TIMEOUT_MS, DEFAULT_RETRIES,
@@ -82,7 +84,10 @@ use super::{
     BoxSearchPage, BoxTarget, FragmentAggregate, FragmentBlock, FragmentTimeline, Interleave,
     InterleaveSlice,
 };
-use super::{DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState};
+use super::{
+    DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState, HlsCopyChoice,
+    HlsCopyPlanView, HlsVariantChoice,
+};
 
 /// Type du contrat : nom TypeScript, déclaration, commentaire du type (`JSDoc`), dépendances
 /// (noms TypeScript).
@@ -357,6 +362,9 @@ pub const TYPES: &[TypeEntry] = contract_types![
     DownloadRequest,
     DownloadState,
     DownloadInfo,
+    HlsCopyChoice,
+    HlsVariantChoice,
+    HlsCopyPlanView,
     // Requêtes des méthodes (`methods.rs`), dans l'ordre des tables de méthodes.
     OpenRequest,
     CloseRequest,
@@ -421,6 +429,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     DownloadStartRequest,
     DownloadCancelRequest,
     DownloadInfoRequest,
+    DownloadPlanRequest,
     FramePixelsRequest,
     SyntaxBytesRequest,
 ];

@@ -71,6 +71,8 @@ ott-encrypted-not-indexed = Encrypted variant ({ $method }): the segment table i
 ott-encrypted-no-decode = Encrypted variant ({ $method }): the transport stream is indexed, but pictures are neither decoded nor checked (their data is encrypted).
 ott-audio-rendition-m9 = Separate audio rendition “{ $name }”: only the segment table and events are read; audio analysis will come in a later version.
 ott-manifest-budget = Manifest too large: { $skipped } media playlists are not read (at most { $max } playlists, 64 MiB of text and 1,000,000 segments per manifest).
+ott-local-copy = Local copy of "{ $url }".
+ott-local-copy-live = Local copy of a live playlist ("{ $url }"): snapshot of the segments listed at download time; the rest of the live stream is not copied.
 hls-reconstructed = Unlisted segments reconstructed: { $before } before the playlist window and { $after } after, found { $mode ->
         [listing] by listing the directory
        *[probe] by probing the server

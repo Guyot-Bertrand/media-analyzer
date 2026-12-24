@@ -779,6 +779,9 @@ fn example(request: &str, field: &str) -> serde_json::Value {
             "url": "http://127.0.0.1:1/a.ts",
             "dest": "workspace",
         }),
+        // Copie HLS (M8c, Tâche 9c) : `DownloadRequest.hls` reste facultatif (exemple ci-dessus).
+        "choice" => serde_json::json!({"variants": null, "audio": false, "iframe": false}),
+        "dest" => serde_json::json!("workspace"),
         "request" => v(&FrameRequest {
             video: 0,
             pres_idx: 0,
@@ -874,6 +877,7 @@ fn every_request_parses_from_its_required_fields_only() {
         DownloadStartRequest,
         DownloadCancelRequest,
         DownloadInfoRequest,
+        DownloadPlanRequest,
         FramePixelsRequest,
         SyntaxBytesRequest,
     );
@@ -955,7 +959,7 @@ fn method_table_is_exact() {
         BoxDetailRequest, BoxBytesRequest, Mp4SummaryRequest, SetInitSegmentRequest,
         BoxMapRequest, InterleaveRequest, FragmentTimelineRequest, BoxGroupsRequest,
         BoxGotoRequest, BoxSearchRequest, DownloadStartRequest, DownloadCancelRequest,
-        DownloadInfoRequest;
+        DownloadInfoRequest, DownloadPlanRequest;
         bytes: FramePixelsRequest, SyntaxBytesRequest,
     );
     let table: Vec<(&str, String, Option<String>)> = ts::methods()

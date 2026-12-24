@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use common::{TestEngine, WAIT};
 use ma_engine::api::{
     ApiError, DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState, Event,
-    NetworkSettings, SessionState, Settings,
+    HlsCopyChoice, HlsVariantChoice, JobResult, NetworkSettings, ParamValue, Reply, ReportFilter,
+    ReportFrom, SessionState, Settings,
 };
 use ma_engine::events::EventReceiver;
 use ma_store::Workspace;
@@ -107,6 +108,16 @@ fn request(url: &str, dest: DownloadDest) -> DownloadRequest {
     DownloadRequest {
         url: url.to_owned(),
         dest,
+        hls: None,
+    }
+}
+
+/// Copie HLS (`NET.DL.02`) de `url`.
+fn hls_request(url: &str, dest: DownloadDest, choice: HlsCopyChoice) -> DownloadRequest {
+    DownloadRequest {
+        url: url.to_owned(),
+        dest,
+        hls: Some(choice),
     }
 }
 
@@ -510,4 +521,176 @@ fn concurrent_downloads_share_the_workspace_budget() {
         .unwrap();
     let (_, info) = wait_download(&t.rx, b);
     assert_eq!(info.state, DownloadState::Done, "{info:?}");
+}
+
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn estimate_and_refusal() {
+    // Deux variantes (1 et 2 Mbit/s) de 3 segments de 2 s.
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 3));
+    let server = TestServer::start(fx.dir().to_owned());
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let url = server.url(fx.master()).to_string();
+    let view = t
+        .download_plan(
+            url.clone(),
+            HlsCopyChoice::default(),
+            DownloadDest::Workspace,
+        )
+        .expect("download_plan");
+    // Σ BANDWIDTH × durée / 8 : (1 + 2) Mbit/s × 6 s / 8.
+    assert_eq!(view.estimate_bytes, 2_250_000);
+    assert_eq!(
+        view.variants,
+        [
+            HlsVariantChoice {
+                rank: 0,
+                bandwidth: 1_000_000,
+                resolution: Some((1280, 720)),
+                duration_s: 6.0,
+            },
+            HlsVariantChoice {
+                rank: 1,
+                bandwidth: 2_000_000,
+                resolution: Some((1280, 720)),
+                duration_s: 6.0,
+            },
+        ]
+    );
+    assert!(!view.live);
+    assert!(view.free_bytes > view.estimate_bytes);
+    let one = t
+        .download_plan(
+            url.clone(),
+            HlsCopyChoice {
+                variants: Some(vec![0]),
+                ..HlsCopyChoice::default()
+            },
+            DownloadDest::Workspace,
+        )
+        .unwrap();
+    assert_eq!(one.estimate_bytes, 750_000);
+    assert_eq!(
+        one.variants.len(),
+        2,
+        "toutes les variantes restent proposées"
+    );
+    // URL refusée.
+    assert!(matches!(
+        t.download_plan(
+            "file:///home/demo/a.m3u8".to_owned(),
+            HlsCopyChoice::default(),
+            DownloadDest::Workspace
+        ),
+        Err(ApiError::InvalidRequest { .. })
+    ));
+    // Estimation au-delà de la borne restante de l'espace : refus avant tout segment.
+    ws.set_max_bytes(Some(1 << 20));
+    let view = t
+        .download_plan(
+            url.clone(),
+            HlsCopyChoice::default(),
+            DownloadDest::Workspace,
+        )
+        .unwrap();
+    assert!(view.free_bytes < view.estimate_bytes, "{view:?}");
+    let id = t
+        .download_start(hls_request(
+            &url,
+            DownloadDest::Workspace,
+            HlsCopyChoice::default(),
+        ))
+        .unwrap();
+    let (states, info) = wait_download(&t.rx, id);
+    assert_eq!(
+        states,
+        [DownloadState::Running, DownloadState::Failed],
+        "{info:?}"
+    );
+    assert_eq!(error_id(&info), "download-no-space");
+    assert!(
+        !server
+            .requests()
+            .iter()
+            .any(|(_, p, _)| Path::new(p).extension().is_some_and(|e| e == "ts")),
+        "{:?}",
+        server.requests()
+    );
+    assert_eq!(names(&ws.dir().join("downloads")), Vec::<String>::new());
+}
+
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn hls_copy_opens_as_local_manifest() {
+    let spec = HlsSpec {
+        removed: vec![(0, 2)],
+        ..HlsSpec::new("ts_ref", 1, 4)
+    };
+    let fx = HlsFixture::build(&spec);
+    let server = TestServer::start(fx.dir().to_owned());
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let url = server.url(fx.master()).to_string();
+    let id = t
+        .download_start(hls_request(
+            &url,
+            DownloadDest::Workspace,
+            HlsCopyChoice::default(),
+        ))
+        .unwrap();
+    let (states, info) = wait_download(&t.rx, id);
+    assert_eq!(
+        states,
+        [DownloadState::Running, DownloadState::Done],
+        "{info:?}"
+    );
+    let path = PathBuf::from(info.path.clone().expect("manifeste local"));
+    let host = ws
+        .dir()
+        .join("downloads")
+        .join(format!("127.0.0.1:{}", server.port()));
+    assert_eq!(path, host.join("master.m3u8"));
+    // Maître, playlist, 4 segments (dont un absent).
+    assert_eq!(info.files_total, Some(6));
+    assert_eq!(info.files_done, 6);
+    assert_eq!(info.missing, [server.url(&fx.segment(0, 2)).to_string()]);
+    assert!(info.received > 0);
+    assert_eq!(t.download_info(id).unwrap(), info);
+    no_part(&host.join("v0"));
+    // Ouverte comme un manifeste local : message « copie locale de <URL d'origine> ».
+    t.open(&path, None);
+    let session = common::wait_state(&t.rx, SessionState::Ready, WAIT).expect("session prête");
+    let filter = ReportFilter {
+        ids: vec![
+            "ott-local-copy".to_owned(),
+            "ott-local-copy-live".to_owned(),
+        ],
+        ..ReportFilter::default()
+    };
+    let page = match t
+        .report_page(session, filter, ReportFrom::Start, 10)
+        .expect("report_page")
+    {
+        Reply::Ready { value, .. } => value,
+        Reply::Deferred { session, job } => {
+            let deadline = Instant::now() + WAIT;
+            loop {
+                match t.job_result(session, job) {
+                    Ok(a) => break JobResult::into_report_page(a.value).expect("page"),
+                    Err(ApiError::NotReady { .. }) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("{e:?}"),
+                }
+            }
+        }
+    };
+    assert_eq!(page.rows.len(), 1, "{:?}", page.rows);
+    let row = &page.rows[0];
+    assert_eq!(row.description.id, "ott-local-copy");
+    assert_eq!(
+        row.description.params,
+        [("url".to_owned(), ParamValue::Text(url))]
+    );
 }

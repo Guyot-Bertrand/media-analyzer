@@ -112,6 +112,20 @@ pub const OTT_MANIFEST_BUDGET: MsgDef = MsgDef {
     params: &["skipped", "max"],
 };
 
+/// Copie locale (M8c, `NET.DL.02`) : le manifeste ouvert est la copie locale de `url` (fichier
+/// `<manifeste>.media-analyzer-origin` à côté de lui). Information.
+pub const OTT_LOCAL_COPY: MsgDef = MsgDef {
+    id: "ott-local-copy",
+    params: &["url"],
+};
+
+/// Copie locale d'un direct (M8c, `NET.DL.02`) : instantané des segments listés au moment du
+/// téléchargement de `url`. Avertissement.
+pub const OTT_LOCAL_COPY_LIVE: MsgDef = MsgDef {
+    id: "ott-local-copy-live",
+    params: &["url"],
+};
+
 /// Segments non listés reconstitués (HLS.RECON.02, HLS.RECON.03) : `before` avant la fenêtre
 /// listée, `after` après (lignes absentes comprises), trouvés par `mode` (`listing` : dossier ou
 /// page d'index ; `probe` : sondage). Contexte : `variant` (ou `rendition`, rang dans
@@ -539,6 +553,8 @@ pub const MESSAGES: &[MsgDef] = &[
     OTT_ENCRYPTED_NO_DECODE,
     OTT_AUDIO_RENDITION_M9,
     OTT_MANIFEST_BUDGET,
+    OTT_LOCAL_COPY,
+    OTT_LOCAL_COPY_LIVE,
     HLS_RECONSTRUCTED,
     HLS_RECONSTRUCT_NO_PATTERN,
     HLS_RECONSTRUCT_BYTERANGE,

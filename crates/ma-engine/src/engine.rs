@@ -78,7 +78,9 @@ use crate::api::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
 use crate::api::{
     BoxGroups, BoxLocation, BoxMap, BoxSearchPage, BoxTarget, FragmentTimeline, Interleave,
 };
-use crate::api::{DownloadDest, DownloadId, DownloadInfo, DownloadRequest};
+use crate::api::{
+    DownloadDest, DownloadId, DownloadInfo, DownloadRequest, HlsCopyChoice, HlsCopyPlanView,
+};
 use crate::convert;
 use crate::download::{self, Downloads};
 use crate::events::{EventHub, EventReceiver};
@@ -2485,8 +2487,40 @@ impl Engine {
             hub: Arc::clone(&core.hub),
             journal: Arc::clone(&core.journal),
             read_timeout_ms,
+            hls: request.hls.as_ref().map(download::copy_choice),
         });
         Ok(id)
+    }
+
+    /// Plan d'une copie locale HLS (M8c, `NET.DL.02`) : lit le maître (ou la playlist média)
+    /// `url` et les playlists des variantes, rend les variantes proposées, l'estimation de la
+    /// taille de `choice` et la place disponible dans `dest`. Délai borné (réglages réseau, et
+    /// 60 s pour l'ensemble).
+    ///
+    /// # Errors
+    /// `InvalidRequest { url }` : URL autre que `http(s)` ; `Io { net }` : lecture impossible
+    /// (`Protocol` si ce n'est pas une playlist HLS) ; `Workspace` : destination introuvable.
+    // Signature de la table des méthodes : la requête est passée par valeur.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn download_plan(
+        &self,
+        url: String,
+        choice: HlsCopyChoice,
+        dest: DownloadDest,
+    ) -> Result<HlsCopyPlanView, ApiError> {
+        let url = url::Url::parse(&url)
+            .ok()
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
+            .ok_or(ApiError::InvalidRequest {
+                field: RequestField::Url,
+            })?;
+        let core = &self.core;
+        let target = match dest {
+            DownloadDest::Workspace => download::Target::Workspace(core.session_workspace()?),
+            DownloadDest::Downloads => download::Target::Dir(core.user_downloads.clone()),
+        };
+        let client = core.http_client()?;
+        download::plan_view(&core.downloads, &client, &url, &choice, &target)
     }
 
     /// Arrête le téléchargement `download` (M8c) : son fichier partiel est supprimé, l'état

@@ -71,6 +71,8 @@ ott-encrypted-not-indexed = Variante chiffrée ({ $method }) : la table des seg
 ott-encrypted-no-decode = Variante chiffrée ({ $method }) : le flux de transport est indexé, mais les images ne sont ni décodées ni contrôlées (leurs données sont chiffrées).
 ott-audio-rendition-m9 = Rendu audio séparé « { $name } » : seuls la table des segments et les événements sont lus ; l'analyse audio viendra dans une version ultérieure.
 ott-manifest-budget = Manifeste trop volumineux : { $skipped } playlists médias ne sont pas lues (au plus { $max } playlists, 64 Mio de texte et 1 000 000 de segments par manifeste).
+ott-local-copy = Copie locale de « { $url } ».
+ott-local-copy-live = Copie locale d'une playlist en direct (« { $url } ») : instantané des segments listés au moment du téléchargement ; la suite du direct n'est pas copiée.
 hls-reconstructed = Segments non listés reconstitués : { $before } avant la fenêtre de la playlist et { $after } après, trouvés { $mode ->
         [listing] par listage du dossier
        *[probe] par sondage du serveur

@@ -38,7 +38,9 @@ use super::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
 use super::{
     BoxGroups, BoxLocation, BoxMap, BoxSearchPage, BoxTarget, FragmentTimeline, Interleave,
 };
-use super::{DownloadId, DownloadInfo, DownloadRequest};
+use super::{
+    DownloadDest, DownloadId, DownloadInfo, DownloadRequest, HlsCopyChoice, HlsCopyPlanView,
+};
 use crate::Engine;
 
 /// Requête d'une méthode du moteur.
@@ -823,6 +825,21 @@ pub struct DownloadInfoRequest {
 }
 request!(DownloadInfoRequest, download_info -> DownloadInfo, |r| (r.download));
 
+/// `download_plan` (M8c, NET.DL.02) : lit le maître (ou la playlist média) `url` et les
+/// playlists des variantes, rend les variantes proposées, l'estimation de la taille de `choice`
+/// et la place disponible dans `dest` ; délai borné.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DownloadPlanRequest {
+    pub url: String,
+    pub choice: HlsCopyChoice,
+    pub dest: DownloadDest,
+}
+request!(
+    DownloadPlanRequest,
+    download_plan -> HlsCopyPlanView,
+    |r| (r.url, r.choice, r.dest)
+);
+
 /// Liste unique des requêtes des méthodes à réponse JSON, dans l'ordre de `EngineMethods` :
 /// appelle la macro `$cb` avec ces types (chemins complets, sans import chez l'appelant). Les
 /// tables du TypeScript ([`super::ts`]) et le répartiteur (`dispatch`) en sont tirés.
@@ -891,7 +908,8 @@ macro_rules! with_json_methods {
             $crate::api::methods::BoxSearchRequest,
             $crate::api::methods::DownloadStartRequest,
             $crate::api::methods::DownloadCancelRequest,
-            $crate::api::methods::DownloadInfoRequest
+            $crate::api::methods::DownloadInfoRequest,
+            $crate::api::methods::DownloadPlanRequest
         ]
     };
 }

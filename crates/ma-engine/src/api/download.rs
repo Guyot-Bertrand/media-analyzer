@@ -1,5 +1,6 @@
 //! Téléchargement d'une ressource puis ouverture comme un fichier local (M8c, `NET.DL.01`) :
-//! `download_start`, `download_cancel`, `download_info`, événement `Event::Download`.
+//! `download_start`, `download_cancel`, `download_info`, événement `Event::Download` ; copie
+//! locale d'un contenu HLS (`NET.DL.02`) : `download_plan`, `DownloadRequest::hls`.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -28,6 +29,54 @@ pub struct DownloadRequest {
     /// URL `http` ou `https` (identifiants `user:pass@` permis).
     pub url: String,
     pub dest: DownloadDest,
+    /// Copie locale HLS (`NET.DL.02`) : playlists et segments choisis, rangés sous
+    /// `<destination>/<hôte>/<chemin du serveur>` ; `None` : ressource seule (une playlist est
+    /// alors refusée, `download-is-playlist`). Ajout de la Tâche 9c (le contrat ne fait que
+    /// grandir).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub hls: Option<HlsCopyChoice>,
+}
+
+/// Choix d'une copie locale HLS (`NET.DL.02`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+pub struct HlsCopyChoice {
+    /// Rangs des variantes du maître ; `null` : toutes.
+    pub variants: Option<Vec<u32>>,
+    /// Rendus audio (`EXT-X-MEDIA`) des groupes des variantes choisies.
+    pub audio: bool,
+    /// Playlists I-frame (`EXT-X-I-FRAME-STREAM-INF`).
+    pub iframe: bool,
+}
+
+/// Variante proposée dans la fenêtre de choix d'une copie HLS.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct HlsVariantChoice {
+    /// Rang dans le maître (0 pour une playlist média seule).
+    pub rank: u32,
+    /// `BANDWIDTH` déclaré, en bit/s (0 s'il manque).
+    #[ts(type = "number")]
+    pub bandwidth: u64,
+    pub resolution: Option<(u32, u32)>,
+    /// Somme des `EXTINF` de sa playlist, en secondes (0 si elle n'a pas pu être lue).
+    pub duration_s: f64,
+}
+
+/// Plan d'une copie HLS (`download_plan`) : variantes proposées (toutes, choisies ou non),
+/// estimation de la taille des choisies et place disponible dans la destination.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct HlsCopyPlanView {
+    pub variants: Vec<HlsVariantChoice>,
+    /// Σ `BANDWIDTH` × durée / 8 des variantes (et playlists I-frame) choisies, en octets ;
+    /// le débit d'une variante couvre ses rendus audio. 0 pour une playlist média seule.
+    #[ts(type = "number")]
+    pub estimate_bytes: u64,
+    /// Place disponible : disque moins la marge, borne restante de l'espace de travail, moins
+    /// les téléchargements en cours. `download_start` refuse une estimation au-delà.
+    #[ts(type = "number")]
+    pub free_bytes: u64,
+    /// Une playlist choisie est en direct : la copie sera un instantané.
+    pub live: bool,
 }
 
 /// État d'un téléchargement.
@@ -53,10 +102,12 @@ pub struct DownloadInfo {
     /// Octets reçus (écrits).
     #[ts(type = "number")]
     pub received: u64,
-    /// Taille entière, si le serveur la donne.
+    /// Taille entière, si le serveur la donne ; pour une copie HLS en cours, l'estimation
+    /// (débit déclaré × durée), puis les octets reçus une fois finie.
     #[ts(type = "number | null")]
     pub total: Option<u64>,
-    /// Fichiers finis (1 pour une ressource seule, une fois finie).
+    /// Fichiers finis (1 pour une ressource seule, une fois finie ; pour une copie HLS, fichiers
+    /// traités : copiés, sautés car déjà complets, ou notés absents).
     pub files_done: u32,
     /// Fichiers à télécharger, si connu.
     pub files_total: Option<u32>,
