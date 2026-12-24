@@ -18,6 +18,8 @@ pub enum SubFamily {
     Fragments,
     /// Contraintes CMAF.
     Cmaf,
+    /// Comparaison de ce que le fichier déclare avec ce que le flux mesure (M8c).
+    Declared,
 }
 
 impl SubFamily {
@@ -29,6 +31,7 @@ impl SubFamily {
             SubFamily::Samples => "Samples",
             SubFamily::Fragments => "Fragments",
             SubFamily::Cmaf => "Cmaf",
+            SubFamily::Declared => "Declared",
         }
     }
 }

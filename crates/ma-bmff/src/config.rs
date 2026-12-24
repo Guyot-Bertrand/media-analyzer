@@ -46,6 +46,10 @@ pub struct HevcConfig {
     pub profile_space: u8,
     pub tier: bool,
     pub profile: u8,
+    /// `general_profile_compatibility_flags` : le bit `31 − j` est le drapeau `j`.
+    pub compat: u32,
+    /// `general_constraint_indicator_flags` (48 bits, poids fort d'abord).
+    pub constraint: u64,
     pub level: u8,
     pub length_size: u8,
     /// Tableaux d'unités NAL : type (32 VPS, 33 SPS, 34 PPS, 39/40 SEI…) et unités.
@@ -117,7 +121,11 @@ pub fn parse_hvcc(b: &[u8], max_sets: u32) -> Option<(HevcConfig, bool)> {
     let mut c = Cur::new(b);
     c.u8()?;
     let p = c.u8()?;
-    c.skip(4 + 6)?;
+    let compat = c.u32()?;
+    let constraint = c
+        .take(6)?
+        .iter()
+        .fold(0u64, |v, &b| (v << 8) | u64::from(b));
     let level = c.u8()?;
     c.skip(2 + 1 + 1 + 1 + 1 + 2)?;
     let length_size = (c.u8()? & 3) + 1;
@@ -125,6 +133,8 @@ pub fn parse_hvcc(b: &[u8], max_sets: u32) -> Option<(HevcConfig, bool)> {
         profile_space: p >> 6,
         tier: p & 0x20 != 0,
         profile: p & 0x1F,
+        compat,
+        constraint,
         level,
         length_size,
         arrays: Vec::new(),
@@ -156,6 +166,8 @@ pub(crate) struct EsInfo {
     pub oti: u8,
     /// `AudioSpecificConfig` : `(audioObjectType, fréquence, voies)`, 0 quand inconnu.
     pub asc: Option<(u8, u32, u8)>,
+    /// `(maxBitrate, avgBitrate)` du `DecoderConfigDescriptor` ; `None` s'il est coupé avant.
+    pub rates: Option<(u32, u32)>,
 }
 
 /// Descripteur suivant : étiquette et corps (longueur sur 1 à 4 octets de 7 bits).
@@ -201,8 +213,13 @@ pub(crate) fn parse_esds(b: &[u8]) -> Option<EsInfo> {
         let mut info = EsInfo {
             oti: dcd.u8()?,
             asc: None,
+            rates: None,
         };
-        if dcd.skip(12).is_some() {
+        // streamType et bufferSizeDB (4 octets), puis maxBitrate et avgBitrate.
+        if dcd.skip(4).is_some()
+            && let (Some(max), Some(avg)) = (dcd.u32(), dcd.u32())
+        {
+            info.rates = Some((max, avg));
             while let Some((tag, mut dsi)) = descriptor(&mut dcd) {
                 if tag == 5 {
                     info.asc = audio_specific_config(dsi.rest());

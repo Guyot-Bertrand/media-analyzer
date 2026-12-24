@@ -105,6 +105,102 @@ pub struct Traf {
     /// Échantillons, offsets absolus ; `dts` depuis `tfdt`, sinon suite du fragment précédent ;
     /// `chunk` : rang du `trun` dans le `traf` (à partir de 1).
     pub samples: Vec<Sample>,
+    /// Boîtes qui déclarent les drapeaux des échantillons (voir [`Traf::flag_source`]).
+    pub flag_decl: FlagDecl,
+}
+
+/// Boîte qui déclare les drapeaux (et donc le synchronisme) d'un échantillon : `stss` (MP4 non
+/// fragmenté), `stss` absente (tout est synchrone), drapeaux par échantillon d'un `trun`,
+/// `first_sample_flags` d'un `trun`, défaut du `tfhd`, défaut du `trex`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlagSource {
+    Stss,
+    NoStss,
+    TrunSample,
+    TrunFirst,
+    Tfhd,
+    Trex,
+}
+
+impl FlagSource {
+    /// Nom normatif (paramètre des messages de M8c).
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            FlagSource::Stss => "stss",
+            FlagSource::NoStss => "stss-absent",
+            FlagSource::TrunSample => "trun",
+            FlagSource::TrunFirst => "trun-first",
+            FlagSource::Tfhd => "tfhd",
+            FlagSource::Trex => "trex",
+        }
+    }
+}
+
+/// Ce qu'il faut pour dire d'où viennent les drapeaux d'un échantillon d'un `traf` : offsets du
+/// `traf`, de son `tfhd` (s'il donne des drapeaux par défaut), du `trex` de la piste (s'il est
+/// connu) et, par `trun` dont un échantillon a été gardé (au plus un par échantillon : un `traf`
+/// forgé de millions de `trun` vides ne coûte rien), son rang, son offset et ses champs de
+/// drapeaux.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FlagDecl {
+    traf: u64,
+    tfhd: Option<u64>,
+    tfhd_flags: bool,
+    trex: Option<u64>,
+    truns: Vec<TrunDecl>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TrunDecl {
+    chunk: u32,
+    offset: u64,
+    per_sample: bool,
+    first: bool,
+}
+
+impl TrunDecl {
+    /// `trun` de rang `chunk`, de charge `b`, à `offset` : drapeaux par échantillon,
+    /// `first_sample_flags`.
+    fn of(chunk: u32, b: &[u8], offset: u64) -> TrunDecl {
+        let (flags, first) = match TrunHead::parse(&mut Cur::new(b)) {
+            Some(Ok(h)) => (h.flags, h.first_flags.is_some()),
+            _ => (0, false),
+        };
+        TrunDecl {
+            chunk,
+            offset,
+            per_sample: flags & 0x400 != 0,
+            first,
+        }
+    }
+}
+
+impl Traf {
+    /// Qui déclare les drapeaux de l'échantillon `i` du traf, et l'offset de cette boîte :
+    /// `trun` (drapeaux par échantillon) > `first_sample_flags` du `trun` (1er échantillon du
+    /// `trun`) > défaut du `tfhd` > défaut du `trex`. Sans aucun de ceux-là (drapeaux nuls, voir
+    /// le module) : `Tfhd`, à l'offset du `tfhd` (du `traf` sans `tfhd`).
+    #[must_use]
+    pub fn flag_source(&self, i: u32) -> (FlagSource, u64) {
+        let d = &self.flag_decl;
+        if let Some(s) = self.samples.get(i as usize)
+            && let Ok(k) = d.truns.binary_search_by_key(&s.chunk, |t| t.chunk)
+        {
+            let t = d.truns[k];
+            if t.per_sample {
+                return (FlagSource::TrunSample, t.offset);
+            }
+            let first = i == 0 || self.samples[i as usize - 1].chunk != s.chunk;
+            if first && t.first {
+                return (FlagSource::TrunFirst, t.offset);
+            }
+        }
+        match (d.tfhd_flags, d.trex) {
+            (false, Some(x)) => (FlagSource::Trex, x),
+            _ => (FlagSource::Tfhd, d.tfhd.unwrap_or(d.traf)),
+        }
+    }
 }
 
 /// Boîtes après le dernier fragment : `styp`, `sidx`, `emsg` lus sans `moof` à leur suite, et
@@ -732,7 +828,8 @@ impl FragmentReader {
         let mut trafs = Vec::new();
         let mut prev_end = None;
         let mut children = boxes(&buf, limits.max_boxes);
-        for (kind, _, body) in children.by_ref() {
+        let payload = moof.payload().start;
+        for (kind, at, body) in children.by_ref() {
             match &kind {
                 b"mfhd" if sequence.is_none() => sequence = parse_mfhd(body),
                 b"traf" => {
@@ -751,7 +848,10 @@ impl FragmentReader {
                     let mut path = moof_path.clone();
                     path.0
                         .push((*b"traf", u32::try_from(trafs.len()).unwrap_or(u32::MAX)));
-                    let t = self.traf(&mut cx, body, moof.offset, &mut prev_end, path);
+                    let traf_at = payload + at as u64;
+                    let body_at = traf_at + header_len(&buf, at) as u64;
+                    let at = (traf_at, body_at);
+                    let t = self.traf(&mut cx, body, at, moof.offset, &mut prev_end, path);
                     trafs.push(t);
                 }
                 _ => {}
@@ -782,11 +882,13 @@ impl FragmentReader {
         Ok(Some(f))
     }
 
-    /// Un `traf` : défauts, base des données, échantillons de ses `trun`.
+    /// Un `traf` (offsets de la boîte et de sa charge) : défauts, base des données, échantillons
+    /// de ses `trun`.
     fn traf(
         &mut self,
         cx: &mut Ctx<'_>,
         body: &[u8],
+        (traf_at, body_at): (u64, u64),
         moof_offset: u64,
         prev_end: &mut Option<u64>,
         path: BoxPath,
@@ -795,10 +897,14 @@ impl FragmentReader {
         // filles : au plus `max_boxes` chacun.
         let max = cx.limits.max_boxes;
         let (mut tfhd, mut tfdt) = (None, None);
+        let mut decl = FlagDecl {
+            traf: traf_at,
+            ..FlagDecl::default()
+        };
         let mut children = boxes(body, max);
-        for (kind, _, b) in children.by_ref() {
+        for (kind, at, b) in children.by_ref() {
             match &kind {
-                b"tfhd" if tfhd.is_none() => tfhd = Some(parse_tfhd(b)),
+                b"tfhd" if tfhd.is_none() => tfhd = Some((body_at + at as u64, parse_tfhd(b))),
                 b"tfdt" if tfdt.is_none() => tfdt = Some(parse_tfdt(b)),
                 _ => {}
             }
@@ -806,9 +912,12 @@ impl FragmentReader {
         if children.capped {
             cx.count_limit(moof_offset, path.clone(), "child-boxes", max);
         }
-        let tfhd = tfhd.unwrap_or_default();
+        decl.tfhd = tfhd.as_ref().map(|t| t.0);
+        let tfhd = tfhd.map(|t| t.1).unwrap_or_default();
         let tfdt = tfdt.flatten();
         let trex = self.trex.get(&tfhd.track_id);
+        decl.tfhd_flags = tfhd.sample_flags.is_some();
+        decl.trex = trex.map(|t| t.offset);
         let d = Defaults {
             duration: tfhd.duration.or(trex.map(|t| t.duration)).unwrap_or(0),
             size: tfhd.size.or(trex.map(|t| t.size)).unwrap_or(0),
@@ -839,13 +948,13 @@ impl FragmentReader {
             budget: &mut allowed,
             src_len: cx.src_len,
         };
-        for (j, b) in boxes(body, max)
-            .filter(|c| &c.0 == b"trun")
-            .map(|c| c.2)
-            .enumerate()
-        {
+        for (j, (_, at, b)) in boxes(body, max).filter(|c| &c.0 == b"trun").enumerate() {
             let chunk = u32::try_from(j + 1).unwrap_or(u32::MAX);
+            let before = out.len();
             let (count, cut) = run.trun(b, chunk, &mut out);
+            if out.len() > before {
+                decl.truns.push(TrunDecl::of(chunk, b, body_at + at as u64));
+            }
             announced = announced.saturating_add(count);
             capped |= cut;
         }
@@ -885,7 +994,17 @@ impl FragmentReader {
             tfdt,
             entry,
             samples: out,
+            flag_decl: decl,
         }
+    }
+}
+
+/// Longueur de l'en-tête de la boîte à `at` dans `b` (16 pour une taille sur 64 bits).
+fn header_len(b: &[u8], at: usize) -> usize {
+    if b.get(at..at + 4) == Some(&[0, 0, 0, 1]) {
+        16
+    } else {
+        8
     }
 }
 

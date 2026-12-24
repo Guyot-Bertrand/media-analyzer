@@ -237,6 +237,12 @@ pub enum SampleEntrySpec {
         scheme: FourCc,
         kid: [u8; 16],
     },
+    /// Entrée `inner` suivie des boîtes filles `extra` (octets de boîtes entières, voir
+    /// [`pasp_box`], [`colr_nclx_box`], [`btrt_box`]), ajoutées à la fin de l'entrée.
+    With {
+        inner: Box<SampleEntrySpec>,
+        extra: Vec<Vec<u8>>,
+    },
 }
 
 /// Échantillon : octets, durée, décalage de composition, synchrone, `sample_description_index`.
@@ -398,7 +404,9 @@ fn visual_size(e: &SampleEntrySpec) -> Option<(u16, u16)> {
         SampleEntrySpec::Avc { width, height, .. }
         | SampleEntrySpec::Hvc { width, height, .. }
         | SampleEntrySpec::Mpeg2 { width, height } => Some((*width, *height)),
-        SampleEntrySpec::Encrypted { inner, .. } => visual_size(inner),
+        SampleEntrySpec::Encrypted { inner, .. } | SampleEntrySpec::With { inner, .. } => {
+            visual_size(inner)
+        }
         _ => None,
     }
 }
@@ -555,10 +563,7 @@ fn sample_entry(e: &SampleEntrySpec) -> BoxBuf {
         SampleEntrySpec::Encrypted { inner, scheme, kid } => {
             let mut b = sample_entry(inner);
             let original = b.kind;
-            let audio = matches!(
-                **inner,
-                SampleEntrySpec::Mp4a { .. } | SampleEntrySpec::Ac3 { .. }
-            );
+            let audio = is_audio(inner);
             b.kind = if audio { *b"enca" } else { *b"encv" };
             let mut frma = BoxBuf::new(*b"frma");
             frma.fourcc(original);
@@ -580,7 +585,50 @@ fn sample_entry(e: &SampleEntrySpec) -> BoxBuf {
             b.child(sinf);
             b
         }
+        SampleEntrySpec::With { inner, extra } => {
+            let mut b = sample_entry(inner);
+            for x in extra {
+                b.bytes(x);
+            }
+            b
+        }
     }
+}
+
+fn is_audio(e: &SampleEntrySpec) -> bool {
+    match e {
+        SampleEntrySpec::Mp4a { .. } | SampleEntrySpec::Ac3 { .. } => true,
+        SampleEntrySpec::With { inner, .. } => is_audio(inner),
+        _ => false,
+    }
+}
+
+/// Boîte `pasp` (`hSpacing`, `vSpacing`), pour [`SampleEntrySpec::With`].
+#[must_use]
+pub fn pasp_box(h: u32, v: u32) -> Vec<u8> {
+    let mut b = BoxBuf::new(*b"pasp");
+    b.u32(h).u32(v);
+    b.finish()
+}
+
+/// Boîte `colr` de type `nclx` (ISO/IEC 14496-12 §12.1.5), pour [`SampleEntrySpec::With`].
+#[must_use]
+pub fn colr_nclx_box(primaries: u16, transfer: u16, matrix: u16, full_range: bool) -> Vec<u8> {
+    let mut b = BoxBuf::new(*b"colr");
+    b.fourcc(*b"nclx")
+        .u16(primaries)
+        .u16(transfer)
+        .u16(matrix)
+        .u8(u8::from(full_range) << 7);
+    b.finish()
+}
+
+/// Boîte `btrt` (`bufferSizeDB`, `maxBitrate`, `avgBitrate`), pour [`SampleEntrySpec::With`].
+#[must_use]
+pub fn btrt_box(buffer_size: u32, max_bitrate: u32, avg_bitrate: u32) -> Vec<u8> {
+    let mut b = BoxBuf::new(*b"btrt");
+    b.u32(buffer_size).u32(max_bitrate).u32(avg_bitrate);
+    b.finish()
 }
 
 /// Morceau d'un fichier non fragmenté : `(nombre d'échantillons, entrée, offset)`.

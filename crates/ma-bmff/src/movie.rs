@@ -76,6 +76,8 @@ pub struct Trex {
     pub duration: u32,
     pub size: u32,
     pub flags: u32,
+    /// Offset de la boîte `trex` (0 hors d'un arbre).
+    pub offset: u64,
 }
 
 /// `mvex` : durée du film fragmenté (`mehd`, timescale du film ; `None` sans `mehd`) et `trex`
@@ -312,6 +314,7 @@ impl Trex {
             duration: c.u32()?,
             size: c.u32()?,
             flags: c.u32()?,
+            offset: 0,
         })
     }
 }
@@ -483,9 +486,13 @@ impl Ctx<'_> {
                     duration: 0,
                     size: 0,
                     flags: 0,
+                    offset: 0,
                 }
             });
-            ext.trex.push(t);
+            ext.trex.push(Trex {
+                offset: tree.nodes[n as usize].header.offset,
+                ..t
+            });
         }
         Ok(Some(ext))
     }

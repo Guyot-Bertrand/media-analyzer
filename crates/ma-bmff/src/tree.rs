@@ -201,6 +201,14 @@ impl BoxTree {
         found
     }
 
+    /// Boîte qui commence à `offset` (nœuds dans l'ordre du fichier : recherche dichotomique).
+    #[must_use]
+    pub fn node_starting_at(&self, offset: u64) -> Option<u32> {
+        let k = self.nodes.partition_point(|n| n.header.offset < offset);
+        let n = self.nodes.get(k)?;
+        (n.header.offset == offset).then(|| u32::try_from(k).ok())?
+    }
+
     fn kind(&self, n: u32) -> FourCc {
         self.nodes[n as usize].header.kind
     }
