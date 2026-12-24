@@ -162,11 +162,14 @@ pub fn parse_datetime(s: &str) -> Result<DateTime, &'static str> {
         let (_, ns) = number(&format!("0.{}", &s[start..i]))?;
         frac_ns = i128::from(ns);
     }
-    let offset_s: i64 = match &s[i..] {
-        "" | "Z" => 0,
-        tz if tz.len() == 6 && (tz.starts_with('+') || tz.starts_with('-')) && &tz[3..4] == ":" => {
+    // Comparaisons sur les octets : le texte n'est pas sûr (aucune tranche hors d'une frontière
+    // de caractère ; `digits` passe par `str::get`).
+    let tz = &b[i..];
+    let offset_s: i64 = match tz {
+        b"" | b"Z" => 0,
+        [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
             let v = digits(i + 1..i + 3)? * 3600 + digits(i + 4..i + 6)? * 60;
-            if tz.starts_with('-') { -v } else { v }
+            if *sign == b'-' { -v } else { v }
         }
         _ => return Err("syntax"),
     };
@@ -202,6 +205,17 @@ mod tests {
             1_798_113_600_500_000_000
         );
         assert!(parse_datetime("2026-12-24").is_err());
+        // Fuseau non ASCII de 6 octets : refusé sans panique (revue C1).
+        assert_eq!(
+            parse_datetime("2026-12-24T13:00:00+0\u{e9}:0"),
+            Err("syntax")
+        );
+        assert_eq!(
+            parse_datetime("2026-12-24T13:00:00+\u{20ac}00"),
+            Err("syntax")
+        );
+        assert_eq!(parse_datetime("2026-12-24T13:00:0\u{e9}Z"), Err("syntax"));
+        assert_eq!(parse_datetime("2026-12-24T13:00:00.\u{e9}"), Err("syntax"));
     }
 
     #[test]

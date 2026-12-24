@@ -1,6 +1,7 @@
 //! Lecture du MPD : un passage `quick-xml` qui construit le modèle directement (sans arbre XML
 //! intermédiaire), avec une pile d'éléments ouverts.
 
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -18,8 +19,8 @@ use crate::xml::{DASH_NS, Lines, decode};
 use crate::{
     AdaptationSet, BaseUrl, ByteRange, ContentKind, ContentProtection, DashError, Descriptor,
     ElementPath, Event, EventStream, Finding, MAX_FINDINGS_PER_MESSAGE, MAX_MPD_BYTES,
-    MAX_PARAM_CHARS, MAX_XML_DEPTH, MAX_XML_ELEMENTS, Mpd, MpdType, Nanos, Period, Pos,
-    Representation, S, SegmentBaseDecl, SegmentInfoDecl, SegmentListDecl, SegmentTemplateDecl,
+    MAX_PARAM_CHARS, MAX_PATH_BYTES, MAX_XML_DEPTH, MAX_XML_ELEMENTS, Mpd, MpdType, Nanos, Period,
+    Pos, Representation, S, SegmentBaseDecl, SegmentInfoDecl, SegmentListDecl, SegmentTemplateDecl,
     SegmentUrl, Timeline, Url, UrlRange, Xlink, parse_datetime, parse_duration,
 };
 
@@ -33,6 +34,9 @@ const SILENT_NS: &[&str] = &[
     "urn:scte:scte35:2014:xml+bin",
 ];
 
+/// Caractères gardés au plus d'un nom d'élément dans un chemin.
+const MAX_NAME_CHARS: usize = 64;
+
 /// Lit un MPD. `base` : emplacement du MPD (la résolution des `BaseURL` vient en Tâche 4).
 ///
 /// # Errors
@@ -45,19 +49,7 @@ pub fn parse(bytes: &[u8], base: &Url) -> Result<(Mpd, Vec<Finding>), DashError>
         });
     }
     let text = decode(bytes)?;
-    let mut b = Builder {
-        text: &text,
-        lines: Lines::new(&text),
-        findings: Vec::new(),
-        counts: Vec::new(),
-        unknown_seen: Vec::new(),
-        elements: Vec::new(),
-        xlinks: Vec::new(),
-        stack: Vec::new(),
-        n_elements: 0,
-        root: None,
-    };
-    b.run()?;
+    let mut b = build(&text)?;
     let Some(mut mpd) = b.root.take() else {
         return Err(DashError::Xml {
             line: b.lines.line(u64::try_from(text.len()).unwrap_or(0)),
@@ -69,7 +61,12 @@ pub fn parse(bytes: &[u8], base: &Url) -> Result<(Mpd, Vec<Finding>), DashError>
     for (id, n) in b.counts {
         if n > MAX_FINDINGS_PER_MESSAGE {
             findings.push(Finding {
-                pos: Pos::default(),
+                // Situé sur la racine (revue M5) : les lignes partent de 1.
+                pos: Pos {
+                    line: mpd.pos.line,
+                    end_line: mpd.pos.end_line,
+                    path: ElementPath("MPD".to_owned()),
+                },
                 def: &DASH_FINDINGS_CAPPED,
                 severity: Severity::Info,
                 sub_family: sub_family(&DASH_FINDINGS_CAPPED),
@@ -84,6 +81,25 @@ pub fn parse(bytes: &[u8], base: &Url) -> Result<(Mpd, Vec<Finding>), DashError>
         }
     }
     Ok((*mpd, findings))
+}
+
+/// Lit le texte décodé.
+fn build(text: &str) -> Result<Builder<'_>, DashError> {
+    let mut b = Builder {
+        text,
+        lines: Lines::new(text),
+        findings: Vec::new(),
+        counts: Vec::new(),
+        unknown_seen: HashSet::new(),
+        elements: Vec::new(),
+        xlinks: Vec::new(),
+        stack: Vec::new(),
+        n_elements: 0,
+        path_bytes: 0,
+        root: None,
+    };
+    b.run()?;
+    Ok(b)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -154,12 +170,14 @@ struct Frame {
     kind: Kind,
     path: String,
     line: u32,
-    ranks: Vec<(String, u32)>,
+    ranks: HashMap<String, u32>,
     content_start: usize,
 }
 
 /// Attributs d'un élément (nom local, valeur décodée ; ceux en échec ont été signalés).
 struct Attrs {
+    /// Nom d'un `S` ou d'un `SegmentURL` (chemin vide : formé à la demande).
+    leaf: &'static str,
     list: Vec<(String, String)>,
     xlink_href: Option<String>,
     line: u32,
@@ -183,7 +201,10 @@ struct Builder<'t> {
     lines: Lines,
     findings: Vec<Finding>,
     counts: Vec<(&'static str, usize)>,
-    unknown_seen: Vec<String>,
+    /// Noms qualifiés inconnus déjà signalés (au plus `MAX_FINDINGS_PER_MESSAGE`).
+    unknown_seen: HashSet<String>,
+    /// Octets de chemins formés (borne `MAX_PATH_BYTES`).
+    path_bytes: usize,
     elements: Vec<Pos>,
     xlinks: Vec<Xlink>,
     stack: Vec<Frame>,
@@ -260,17 +281,39 @@ impl Builder<'_> {
     }
 
     fn malformed(&mut self, a: &Attrs, name: &str, value: &str, reason: &str) {
+        if self
+            .counts
+            .iter()
+            .any(|(id, n)| *id == DASH_MALFORMED_ATTRIBUTE.id && *n >= MAX_FINDINGS_PER_MESSAGE)
+        {
+            // Plafond atteint : compté, sans former de chemin.
+            self.emit(
+                Pos::default(),
+                &DASH_MALFORMED_ATTRIBUTE,
+                Severity::Error,
+                Vec::new(),
+            );
+            return;
+        }
+        let name = truncate(name);
+        let path = if a.path.is_empty() {
+            // S ou SegmentURL : son parent est le haut de la pile.
+            let parent = self.stack.last().map_or("", |f| f.path.as_str());
+            format!("{parent}/{}@{name}", a.leaf)
+        } else {
+            format!("{}@{name}", a.path)
+        };
         let pos = Pos {
             line: a.line,
             end_line: a.line,
-            path: ElementPath(format!("{}@{name}", a.path)),
+            path: ElementPath(path),
         };
         self.emit(
             pos,
             &DASH_MALFORMED_ATTRIBUTE,
             Severity::Error,
             vec![
-                ("attribute", Param::Text(truncate(name))),
+                ("attribute", Param::Text(name)),
                 ("value", Param::Text(truncate(value))),
                 ("reason", Param::Text(reason.to_owned())),
             ],
@@ -350,6 +393,11 @@ impl Builder<'_> {
 
     fn attrs(&mut self, e: &BytesStart<'_>, line: u32, path: String) -> Attrs {
         let mut a = Attrs {
+            leaf: if e.local_name().as_ref() == "S" {
+                "S"
+            } else {
+                "SegmentURL"
+            },
             list: Vec::new(),
             xlink_href: None,
             line,
@@ -404,7 +452,7 @@ impl Builder<'_> {
                 kind: Kind::Mpd(Box::new(mpd)),
                 path: "MPD".to_owned(),
                 line,
-                ranks: Vec::new(),
+                ranks: HashMap::new(),
                 content_start,
             });
             return Ok(());
@@ -425,19 +473,24 @@ impl Builder<'_> {
             )
             && (local != "S" || matches!(parent.kind, Kind::Timeline(_)))
         {
-            let leaf_path = format!("{}/{local}", parent.path);
-            let a = self.attrs(e, line, leaf_path);
+            // Chemin d'un S ou d'un SegmentURL : formé seulement pour un constat (`malformed`).
+            let a = self.attrs(e, line, String::new());
             self.leaf(&local, &a);
             self.push_simple(Kind::Leaf, line, content_start);
             return Ok(());
         }
         // Chemin : par @id pour Representation et Event, par rang sinon.
-        let rank = if let Some((_, r)) = parent.ranks.iter_mut().find(|(n, _)| *n == local) {
+        let rank = {
+            // Rang parmi les frères de même nom **et** même espace (revue M2) : un élément
+            // étranger homonyme ne décale pas `Period[k]`.
+            let key = if ns == Ns::Dash {
+                local.clone()
+            } else {
+                e.name().as_ref().to_owned()
+            };
+            let r = parent.ranks.entry(key).or_insert(0);
             *r += 1;
             *r - 1
-        } else {
-            parent.ranks.push((local.clone(), 1));
-            0
         };
         let by_id = ns == Ns::Dash && matches!(local.as_str(), "Representation" | "Event");
         let id = if by_id {
@@ -449,12 +502,21 @@ impl Builder<'_> {
         } else {
             None
         };
-        let part = format!("{local}[{}]", id.unwrap_or_else(|| rank.to_string()));
+        // Parties bornées (revue C2) : id trop long ou ambigu → rang ; nom local tronqué.
+        let id = id.filter(|id| id.len() <= MAX_PARAM_CHARS && !id.contains(['/', '[', ']', '@']));
+        let name: String = local.chars().take(MAX_NAME_CHARS).collect();
+        let part = format!("{name}[{}]", id.unwrap_or_else(|| rank.to_string()));
         let path = if pk == Tag::Mpd {
             part
         } else {
             format!("{}/{part}", parent.path)
         };
+        self.path_bytes += path.len();
+        if self.path_bytes > MAX_PATH_BYTES {
+            return Err(DashError::TooLarge {
+                limit: "MAX_PATH_BYTES",
+            });
+        }
         let inherit = match &parent.kind {
             Kind::As(a, i) => Some((*i, a.codecs.clone(), a.mime_type.clone())),
             _ => None,
@@ -482,6 +544,9 @@ impl Builder<'_> {
         if matches!(kind, Kind::Unknown) {
             let qname = e.name().as_ref().to_owned();
             if !self.unknown_seen.contains(&qname) {
+                let full = self.counts.iter().any(|(id, n)| {
+                    *id == DASH_UNKNOWN_ELEMENT.id && *n >= MAX_FINDINGS_PER_MESSAGE
+                });
                 self.emit(
                     Pos {
                         line,
@@ -492,14 +557,16 @@ impl Builder<'_> {
                     Severity::Info,
                     vec![("element", Param::Text(truncate(&qname)))],
                 );
-                self.unknown_seen.push(qname);
+                if !full {
+                    self.unknown_seen.insert(qname);
+                }
             }
         }
         self.stack.push(Frame {
             kind,
             path,
             line,
-            ranks: Vec::new(),
+            ranks: HashMap::new(),
             content_start,
         });
         Ok(())
@@ -510,7 +577,7 @@ impl Builder<'_> {
             kind,
             path: String::new(),
             line,
-            ranks: Vec::new(),
+            ranks: HashMap::new(),
             content_start,
         });
     }
@@ -660,15 +727,24 @@ impl Builder<'_> {
             scan_type: a.string("scanType"),
             codecs: a.string("codecs").or(codecs),
             mime_type: a.string("mimeType").or(mime),
-            audio_sampling_rate: a
-                .get("audioSamplingRate")
-                .and_then(|v| v.split_whitespace().next().and_then(|n| n.parse().ok())),
+            audio_sampling_rate: self.sampling_rate(a),
             audio_channels: None,
             content_protection: Vec::new(),
             inband_event_streams: Vec::new(),
             base_urls: Vec::new(),
             segment_info: SegmentInfoDecl::default(),
         }))
+    }
+
+    /// `@audioSamplingRate` : une fréquence, ou deux (minimum et maximum) ; la première est
+    /// gardée, une valeur illisible est signalée (revue M7).
+    fn sampling_rate(&mut self, a: &Attrs) -> Option<u32> {
+        let v = a.get("audioSamplingRate")?.to_owned();
+        let r = v.split_whitespace().next().and_then(|n| n.parse().ok());
+        if r.is_none() {
+            self.malformed(a, "audioSamplingRate", &v, "syntax");
+        }
+        r
     }
 
     fn content_protection(&mut self, a: &Attrs) -> Kind {
@@ -881,10 +957,10 @@ fn attach(parent: &mut Kind, kind: Kind, pos: Pos, content: &str) {
             }
         }
         (Kind::BaseUrl, parent) => {
-            let raw = content.trim();
-            let url = quick_xml::escape::unescape(raw)
-                .map_or_else(|_| raw.to_owned(), std::borrow::Cow::into_owned);
-            let b = BaseUrl { pos, url };
+            let b = BaseUrl {
+                pos,
+                url: element_text(content),
+            };
             match parent {
                 Kind::Mpd(x) => x.base_urls.push(b),
                 Kind::Period(x) => x.base_urls.push(b),
@@ -937,6 +1013,32 @@ fn attach(parent: &mut Kind, kind: Kind, pos: Pos, content: &str) {
         }
         _ => {}
     }
+}
+
+/// Texte d'un élément à partir de son contenu brut (revue M3) : commentaires retirés, sections
+/// CDATA gardées telles quelles, texte déséchappé (entités prédéfinies), espaces de bord retirés.
+fn element_text(raw: &str) -> String {
+    let unescape = |t: &str| {
+        quick_xml::escape::unescape(t).map_or_else(|_| t.to_owned(), std::borrow::Cow::into_owned)
+    };
+    let mut out = String::new();
+    let mut rest = raw;
+    while let Some(i) = rest.find('<') {
+        out += &unescape(&rest[..i]);
+        let tail = &rest[i..];
+        if let Some(t) = tail.strip_prefix("<!--") {
+            rest = t.find("-->").map_or("", |e| &t[e + 3..]);
+        } else if let Some(t) = tail.strip_prefix("<![CDATA[") {
+            let e = t.find("]]>").unwrap_or(t.len());
+            out += &t[..e];
+            rest = t.get(e + 3..).unwrap_or("");
+        } else {
+            // Élément enfant : ignoré jusqu'à son `>`.
+            rest = tail.find('>').map_or("", |e| &tail[e + 1..]);
+        }
+    }
+    out += &unescape(rest);
+    out.trim().to_owned()
 }
 
 fn parent_tag(k: &Kind) -> Tag {
@@ -1071,6 +1173,39 @@ fn base64(s: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base_url_text() {
+        assert_eq!(element_text(" a&amp;b "), "a&b");
+        assert_eq!(
+            element_text("<!-- x -->http://h/<![CDATA[p&q]]>/"),
+            "http://h/p&q/"
+        );
+        assert_eq!(element_text("<![CDATA[x"), "x");
+        assert_eq!(element_text("é<!--"), "é");
+    }
+
+    /// Revue I1 : les noms inconnus retenus ne dépassent pas le plafond des constats, quel que
+    /// soit le nombre de noms distincts (coût linéaire, pas de liste qui croît avec l'entrée).
+    #[test]
+    fn unknown_names_bounded() {
+        use std::fmt::Write as _;
+        let n = 3 * MAX_FINDINGS_PER_MESSAGE;
+        let mut text = String::from("<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"><Period>");
+        for i in 0..n {
+            write!(text, "<u{i}/>").unwrap();
+        }
+        text += "</Period></MPD>";
+        let b = build(&text).unwrap();
+        assert_eq!(b.unknown_seen.len(), MAX_FINDINGS_PER_MESSAGE);
+        assert_eq!(b.elements.len(), n);
+        let unknown = b
+            .findings
+            .iter()
+            .filter(|f| f.def.id == DASH_UNKNOWN_ELEMENT.id)
+            .count();
+        assert_eq!(unknown, MAX_FINDINGS_PER_MESSAGE);
+    }
 
     #[test]
     fn pssh_and_uuid() {

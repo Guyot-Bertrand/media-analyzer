@@ -44,6 +44,10 @@ pub const MAX_MPD_BYTES: u64 = 16 << 20;
 pub const MAX_XML_DEPTH: u32 = 64;
 /// Nombre maximal d'éléments d'un MPD.
 pub const MAX_XML_ELEMENTS: u32 = 1_000_000;
+/// Octets de chemins d'éléments ([`ElementPath`]) formés au plus pour un MPD ; au-delà,
+/// [`DashError::TooLarge`] (`MAX_PATH_BYTES`). Chaque partie de chemin est elle-même bornée (nom
+/// local de 64 caractères au plus, `@id` de [`MAX_PARAM_CHARS`] caractères au plus).
+pub const MAX_PATH_BYTES: usize = 32 << 20;
 /// Constats gardés au plus par message ; les suivants sont comptés dans `dash-findings-capped`.
 pub const MAX_FINDINGS_PER_MESSAGE: usize = 1_000;
 /// Caractères gardés au plus d'une valeur du MPD citée dans un constat.
@@ -93,7 +97,7 @@ pub enum DashError {
     /// `DOCTYPE` présent (refusé : entités externes et en cascade).
     #[error("DOCTYPE refusé, ligne {line}")]
     Doctype { line: u32 },
-    /// Borne dépassée : `MAX_MPD_BYTES`, `MAX_XML_DEPTH` ou `MAX_XML_ELEMENTS`.
+    /// Borne dépassée : `MAX_MPD_BYTES`, `MAX_XML_DEPTH`, `MAX_XML_ELEMENTS` ou `MAX_PATH_BYTES`.
     #[error("MPD trop grand ({limit})")]
     TooLarge { limit: &'static str },
 }

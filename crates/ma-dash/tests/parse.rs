@@ -478,3 +478,78 @@ fn finding_to_message() {
         Some(ma_core::Param::Text("MPD@mediaPresentationDuration".into()))
     );
 }
+
+/// Revue C2 : un `@id` démesuré et de nombreux enfants ne multiplient pas la mémoire retenue par
+/// les chemins (id borné, rang à défaut).
+#[covers("DASH.PARSE.03")]
+#[test]
+fn long_id_paths_bounded() {
+    let id = "i".repeat(100_000);
+    let mpd = format!(
+        "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" xmlns:a=\"urn:x\"><Period><AdaptationSet><Representation id=\"{id}\">{}</Representation><Representation id=\"a/b\"/></AdaptationSet></Period></MPD>",
+        "<a:b/>".repeat(1_000)
+    );
+    let (m, f) = ok(mpd.as_bytes());
+    let retained: usize = m.elements.iter().map(|p| p.path.0.len()).sum::<usize>()
+        + f.iter().map(|f| f.pos.path.0.len()).sum::<usize>();
+    assert_eq!(m.elements.len(), 1_000);
+    assert!(retained < 1_000 * 200, "{retained}");
+    let reps = &m.periods[0].adaptation_sets[0].representations;
+    assert_eq!(
+        reps[0].pos.path.0,
+        "Period[0]/AdaptationSet[0]/Representation[0]"
+    );
+    assert_eq!(reps[0].id.as_deref(), Some(id.as_str()));
+    // Un id qui rendrait le chemin ambigu : rang.
+    assert_eq!(
+        reps[1].pos.path.0,
+        "Period[0]/AdaptationSet[0]/Representation[1]"
+    );
+}
+
+/// Revue C2 : au-delà de `MAX_PATH_BYTES` octets de chemins retenus, le MPD est refusé.
+#[covers("DASH.PARSE.03")]
+#[test]
+fn path_budget_refused() {
+    let id = "i".repeat(120);
+    let name = "n".repeat(64);
+    let mpd = format!(
+        "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" xmlns:a=\"urn:x\"><Period><AdaptationSet><Representation id=\"{id}\">{}</Representation></AdaptationSet></Period></MPD>",
+        format!("<a:{name}/>").repeat(200_000)
+    );
+    assert!(mpd.len() < usize::try_from(MAX_MPD_BYTES).unwrap());
+    let e = parse(mpd.as_bytes(), &base()).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            DashError::TooLarge {
+                limit: "MAX_PATH_BYTES"
+            }
+        ),
+        "{e:?}"
+    );
+    const { assert!(ma_dash::MAX_PATH_BYTES < 200_000 * 200) };
+}
+
+/// Revue M2, M5, M7.
+#[covers("DASH.PARSE.01")]
+#[test]
+fn review_minors() {
+    // Un élément étranger homonyme ne décale pas le rang des Period.
+    let (m, _) = ok(b"<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" xmlns:x=\"urn:x\"><x:Period/><Period/></MPD>");
+    assert_eq!(m.periods[0].pos.path.0, "Period[0]");
+    // audioSamplingRate illisible : signalé.
+    let (_, f) = ok(b"<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"><Period><AdaptationSet><Representation id=\"a\" audioSamplingRate=\"x\"/></AdaptationSet></Period></MPD>");
+    assert_eq!(ids(&f), ["dash-malformed-attribute"]);
+    // dash-findings-capped situé sur la racine.
+    let many = format!(
+        "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\">\n<Period>{}</Period></MPD>",
+        "<AdaptationSet id=\"x\"/>".repeat(1_001)
+    );
+    let (_, f) = ok(many.as_bytes());
+    let capped = f
+        .iter()
+        .find(|f| f.def.id == "dash-findings-capped")
+        .unwrap();
+    assert_eq!((capped.pos.line, capped.pos.path.0.as_str()), (1, "MPD"));
+}
