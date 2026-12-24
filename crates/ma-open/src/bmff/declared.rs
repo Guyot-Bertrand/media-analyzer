@@ -235,6 +235,12 @@ type Judged = ((u64, usize), Arc<[Diff]>);
 /// `mp4-decl-limit` (`kind` « findings ») le dit, une fois par piste.
 pub(crate) const MAX_VALS: usize = 4096;
 
+/// Constats de jeux du flux en attente de la publication de leur image, gardés au plus, toutes
+/// pistes : la fenêtre de la passe n'en tient d'ordinaire que quelques-uns par échantillon, mais
+/// un flux forgé peut porter des milliers de jeux différents dans chaque tête. Au-delà, les
+/// suivants sont lâchés et `mp4-decl-limit` (`kind` « findings ») le dit, une fois par piste.
+pub(crate) const MAX_STAGED: usize = 1 << 16;
+
 /// Champ d'un constat de valeur : champ d'une entrée, ou champ d'un jeu (code du genre,
 /// identifiant, champ).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -253,9 +259,11 @@ enum Staged {
         segment: Option<u32>,
         vals: Vec<Val>,
     },
-    /// Jeu du flux différent de celui de la configuration.
+    /// Jeu du flux différent de celui de la configuration, vu `count` fois de suite dans la tête
+    /// du même échantillon (les répétitions identiques sont comptées, pas gardées).
     Set {
         at: ParamAt,
+        count: u64,
         segment: Option<u32>,
         kind: ParamKind,
         id: u8,
@@ -758,6 +766,8 @@ pub(crate) struct DeclaredChecker {
     /// Constats des jeux du flux par piste, en attente de la publication de leur image (rang de
     /// décodage) ; au plus ceux des échantillons en attente de la passe.
     staged: HashMap<u32, VecDeque<(u32, Staged)>>,
+    /// Constats gardés dans `staged` (au plus [`MAX_STAGED`]).
+    staged_len: usize,
 }
 
 /// Fille de type `kind` du nœud `n`.
@@ -838,6 +848,7 @@ impl DeclaredChecker {
             vals: BTreeMap::new(),
             vals_limited: HashSet::new(),
             staged: HashMap::new(),
+            staged_len: 0,
         }
     }
 
@@ -1001,6 +1012,13 @@ impl DeclaredChecker {
         if self.vals.len() < MAX_VALS {
             return true;
         }
+        self.findings_limit(track, at, segment);
+        false
+    }
+
+    /// `mp4-decl-limit` (`kind` « findings ») de la piste `track`, une fois par piste, sur la
+    /// boîte `at` du constat refusé.
+    fn findings_limit(&mut self, track: u32, at: &At, segment: Option<u32>) {
         if self.vals_limited.insert(track) {
             self.limits.push(limit_finding(
                 track,
@@ -1011,7 +1029,6 @@ impl DeclaredChecker {
                 "findings",
             ));
         }
-        false
     }
 
     /// Constat `s` d'une image publiée (ou d'une indexation complète) rangé.
@@ -1025,6 +1042,7 @@ impl DeclaredChecker {
             } => self.add_vals(init, track, segment, vals),
             Staged::Set {
                 at,
+                count,
                 segment,
                 kind,
                 id,
@@ -1040,7 +1058,7 @@ impl DeclaredChecker {
                     );
                     if let Some(a) = self.vals.get_mut(&key) {
                         if let Some(c) = &mut a.count {
-                            *c += 1;
+                            *c += count;
                         }
                         continue;
                     }
@@ -1068,7 +1086,7 @@ impl DeclaredChecker {
                         ValAgg {
                             finding: f,
                             frame: Some(at.decode_idx),
-                            count: Some(1),
+                            count: Some(count),
                         },
                     );
                 }
@@ -1088,6 +1106,7 @@ impl DeclaredChecker {
                 ready.push(s);
             }
         }
+        self.staged_len = self.staged_len.saturating_sub(ready.len());
         for s in ready {
             self.commit(s);
         }
@@ -1245,6 +1264,7 @@ impl DeclaredChecker {
             };
             staged.push(Staged::Set {
                 at: *at,
+                count: 1,
                 segment,
                 kind: p.kind,
                 id: p.id,
@@ -1252,10 +1272,57 @@ impl DeclaredChecker {
                 config: Arc::clone(config),
             });
         }
-        if !staged.is_empty() {
-            let q = self.staged.entry(at.track).or_default();
-            q.extend(staged.into_iter().map(|s| (at.decode_idx, s)));
+        for s in staged {
+            self.stage(at.decode_idx, at.track, s);
         }
+    }
+
+    /// Constat `s` de l'image `decode_idx` de la piste `track` mis en attente : une répétition du
+    /// dernier jeu attendu pour la même image (même genre, identifiant et écarts) n'est que
+    /// comptée ; au-delà de [`MAX_STAGED`], lâché (`mp4-decl-limit`).
+    fn stage(&mut self, decode_idx: u32, track: u32, s: Staged) {
+        let q = self.staged.entry(track).or_default();
+        if let (
+            Some((
+                d,
+                Staged::Set {
+                    count,
+                    kind,
+                    id,
+                    diffs,
+                    ..
+                },
+            )),
+            Staged::Set {
+                kind: k2,
+                id: i2,
+                diffs: d2,
+                ..
+            },
+        ) = (q.back_mut(), &s)
+            && *d == decode_idx
+            && kind == k2
+            && id == i2
+            && Arc::ptr_eq(diffs, d2)
+        {
+            *count += 1;
+            return;
+        }
+        if self.staged_len >= MAX_STAGED {
+            let (at, segment) = match &s {
+                Staged::Set {
+                    config, segment, ..
+                } => ((**config).clone(), *segment),
+                Staged::Vals { vals, segment, .. } => match vals.first() {
+                    Some(v) => (v.at.clone(), *segment),
+                    None => return,
+                },
+            };
+            self.findings_limit(track, &at, segment);
+            return;
+        }
+        self.staged_len += 1;
+        q.push_back((decode_idx, s));
     }
 
     /// MP4 non fragmenté : contrôles des tables complètes (Tâches 5 à 7).
@@ -1351,6 +1418,7 @@ impl DeclaredChecker {
     /// Constats des jeux du flux : ceux des images publiées seulement (tous si `complete`).
     pub(crate) fn finish(&mut self, complete: bool) -> Vec<(Finding, Option<u32>)> {
         let staged = std::mem::take(&mut self.staged);
+        self.staged_len = 0;
         if complete {
             let mut tracks: Vec<_> = staged.into_iter().collect();
             tracks.sort_by_key(|(t, _)| *t);
@@ -1507,6 +1575,116 @@ mod tests {
             .map(|(f, _)| f.track)
             .collect();
         assert_eq!(judged, vec![Some(2)]);
+    }
+
+    /// Entrée H.264 forgée de la piste `track` : un SPS d'identifiant 0 dans sa configuration.
+    fn forged_entry(track: u32) -> EntryDecl {
+        let at = At {
+            offset: 100,
+            path: BoxPath(vec![(*b"avcC", 0)]),
+        };
+        EntryDecl {
+            codec: Codec::H264,
+            track,
+            init: 1,
+            segment: None,
+            entry: at.clone(),
+            config: Some((
+                Arc::new(at),
+                Header::Avc {
+                    profile: 100,
+                    compat: 0,
+                    level: 30,
+                },
+            )),
+            sets: vec![(Some((ParamKind::Sps, 0)), vec![0x67, 100, 0, 30, 0xac])],
+            visual: None,
+            pasp: None,
+            colr: None,
+            tkhd: None,
+            referenced: true,
+            vps: None,
+            judged: HashMap::new(),
+        }
+    }
+
+    /// S3 (revue de sécurité de la Tâche 5) : un flux forgé qui porte des milliers de jeux
+    /// différents dans la tête de chaque échantillon, jamais publiés, garde au plus
+    /// [`MAX_STAGED`] constats en attente ; `mp4-decl-limit` (`findings`) une fois par piste.
+    /// Une répétition identique du même jeu pour la même image n'est que comptée.
+    #[test]
+    fn staged_param_sets_are_bounded() {
+        let mut c = DeclaredChecker::new(DeclaredOptions::default());
+        c.movie = true;
+        for track in [1, 2] {
+            c.entries.insert((track, 1), forged_entry(track));
+        }
+        let at = |track: u32, decode_idx: u32| ParamAt {
+            track,
+            entry: 1,
+            period: 0,
+            sample: decode_idx + 1,
+            decode_idx,
+        };
+        // Même jeu répété 1 000 fois dans la tête de l'image 0 : une seule entrée, comptée.
+        let same = [0x67u8, 66, 0, 30, 0xac];
+        for _ in 0..1000 {
+            c.param_set(
+                &at(1, 0),
+                &ParamSeen {
+                    kind: ParamKind::Sps,
+                    id: 0,
+                    bytes: &same,
+                    inserted: false,
+                },
+            );
+        }
+        assert_eq!(c.staged_len, 1);
+        c.publish(1, 1);
+        assert_eq!(c.staged_len, 0);
+        let counts: Vec<Option<u64>> = c.vals.values().map(|v| v.count).collect();
+        assert_eq!(counts, vec![Some(1000)], "un constat, 1 000 occurrences");
+        // Jeux tous différents, deux pistes, 4 par image, jamais publiés.
+        let n = u32::try_from(MAX_STAGED).unwrap() + 4096;
+        for k in 0..n {
+            for track in [1, 2] {
+                let mut bytes = vec![0x67u8, 100, 0, 30];
+                bytes.extend(k.to_be_bytes());
+                c.param_set(
+                    &at(track, 1 + k / 4),
+                    &ParamSeen {
+                        kind: ParamKind::Sps,
+                        id: 0,
+                        bytes: &bytes,
+                        inserted: false,
+                    },
+                );
+                let kept: usize = c.staged.values().map(VecDeque::len).sum();
+                assert_eq!(kept, c.staged_len);
+                assert!(c.staged_len <= MAX_STAGED, "{} en attente", c.staged_len);
+            }
+        }
+        assert_eq!(c.staged_len, MAX_STAGED);
+        // Publication de la piste 1 : sa place revient.
+        c.publish(1, u32::MAX);
+        assert_eq!(c.staged_len, c.staged[&2].len());
+        let out = c.finish(true);
+        let limits: Vec<&Finding> = out
+            .iter()
+            .map(|(f, _)| f)
+            .filter(|f| f.def.id == "mp4-decl-limit")
+            .collect();
+        let mut tracks: Vec<Option<u32>> = limits.iter().map(|f| f.track).collect();
+        tracks.sort_unstable();
+        assert_eq!(tracks, vec![Some(1), Some(2)], "{limits:#?}");
+        for l in &limits {
+            assert!(
+                l.params
+                    .contains(&("kind", Param::Text("findings".to_owned()))),
+                "{l:#?}"
+            );
+        }
+        assert_eq!(c.staged_len, 0);
     }
 
     /// `es_h264` aux unités coupées à 200 octets.
