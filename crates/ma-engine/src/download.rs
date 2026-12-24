@@ -123,6 +123,7 @@ impl Downloads {
                 path: None,
                 missing: Vec::new(),
                 missing_detail: None,
+                missing_more: None,
                 error: None,
             }),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -248,6 +249,8 @@ enum Outcome {
         bytes: u64,
         files: u32,
         missing: Vec<MissingResource>,
+        /// Absents au-delà de ceux listés.
+        missing_more: u64,
     },
     Cancelled,
     Failed(ApiError),
@@ -305,6 +308,7 @@ fn run(job: &Job) {
             bytes,
             files,
             missing,
+            missing_more,
         } => {
             i.state = DownloadState::Done;
             i.received = bytes;
@@ -313,6 +317,7 @@ fn run(job: &Job) {
             i.path = Some(path.to_string_lossy().into_owned());
             i.missing = missing.iter().map(|m| m.url.clone()).collect();
             i.missing_detail = Some(missing);
+            i.missing_more = Some(missing_more);
         }
         Outcome::Cancelled => i.state = DownloadState::Cancelled,
         Outcome::Failed(e) => {
@@ -826,6 +831,7 @@ fn transfer_hls(job: &Job, choice: &CopyChoice) -> Outcome {
                 bytes: p.map_or(0, |p| p.bytes),
                 files: p.map_or(files_total, |p| p.files_done),
                 missing: out.missing.iter().map(missing_resource).collect(),
+                missing_more: out.missing_more,
             }
         }
         Err(CopyError::Net(e))

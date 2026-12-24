@@ -10,10 +10,12 @@
 //!   manifeste (Ruling 14, comme [`super::open_manifest`]) : au plus [`MAX_MEDIA_PLAYLISTS`]
 //!   playlists choisies, [`MAX_MANIFEST_TEXT_BYTES`] octets de texte et
 //!   [`MAX_MANIFEST_SEGMENTS`] segments, et deux fois [`MAX_MANIFEST_TEXT_BYTES`] octets de
-//!   playlists réécrites (bornes injectables : [`plan_hls_with`]) ; au-delà,
+//!   playlists réécrites, construites de gauche à droite et décomptées avant chaque ajout, au
+//!   plus [`MAX_URI_SPANS`] URI par ligne (bornes injectables : [`plan_hls_with`]) ; au-delà,
 //!   [`CopyError::ManifestBudget`]. Les playlists
 //!   des variantes non choisies sont lues ensuite, dans ce qui reste du budget, pour leur durée
-//!   seule (0 : inconnue).
+//!   seule (0 : inconnue). Absents : [`MAX_MISSING_LISTED`] listés au plus, les suivants
+//!   comptés (`missing_more`) ; annulation observée dans les boucles du plan.
 //! - **Nom local** ([`safe_rel`]) : `<hôte[:port]>/<segments décodés>` ; une URL à requête reçoit
 //!   un nom distinct et déterministe (`<nom>~<empreinte de la requête>.<ext>`) : deux ressources
 //!   qui ne diffèrent que par la requête ne sont jamais confondues. Deux URL qui donneraient
@@ -94,6 +96,14 @@ const RESERVED_MARK: char = '~';
 /// Longueur maximale d'une URI d'une playlist copiée (telle qu'écrite, et une fois résolue),
 /// en octets : au-delà, refusée (revue S14, la réécriture ne grossit pas sans borne).
 pub const MAX_URI_BYTES: usize = 4 << 10;
+/// Attributs `URI` au plus sur une ligne (une balise légitime en a un) : au-delà, la playlist
+/// est hors du budget du manifeste ([`CopyError::ManifestBudget`], revue S15).
+pub const MAX_URI_SPANS: usize = 64;
+/// Absents listés au plus (revue S16) ; au-delà, comptés ([`CopyOutcome::missing_more`]),
+/// jamais tus (Ruling 13).
+pub const MAX_MISSING_LISTED: usize = 10_000;
+/// Pas d'observation de l'annulation dans les boucles du plan (lignes, URI, segments).
+const CANCEL_EVERY: u32 = 1024;
 /// Octets au plus de l'URI d'origine gardés dans l'URL d'une URI refusée qui ne se résout pas.
 const REFUSED_SHOWN_BYTES: usize = 256;
 /// Longueur maximale d'un nom de fichier local, en octets (marge pour les suffixes).
@@ -161,8 +171,10 @@ pub struct CopyPlan {
     /// URL demandée (origine).
     pub origin: Url,
     /// Ressources écartées dès le plan : URI refusées, playlists choisies illisibles, noms
-    /// confondus.
+    /// confondus ([`MAX_MISSING_LISTED`] au plus).
     pub missing: Vec<Missing>,
+    /// Ressources écartées au-delà de [`MAX_MISSING_LISTED`] : comptées, non listées.
+    pub missing_more: u64,
     /// Variantes du maître, choisies ou non (une seule, rang 0, pour une playlist média).
     pub variants: Vec<CopyVariant>,
 }
@@ -201,8 +213,10 @@ pub struct CopyOutcome {
     /// Manifeste local (chemin complet).
     pub manifest: PathBuf,
     /// Ressources absentes de la copie, avec leur raison : celles du plan d'abord, puis celles
-    /// de la copie dans l'ordre du plan.
+    /// de la copie dans l'ordre du plan ([`MAX_MISSING_LISTED`] au plus).
     pub missing: Vec<Missing>,
+    /// Ressources absentes au-delà de [`MAX_MISSING_LISTED`] : comptées, non listées.
+    pub missing_more: u64,
     pub live: bool,
 }
 
@@ -230,6 +244,41 @@ pub enum MissingReason {
 pub struct Missing {
     pub url: Url,
     pub reason: MissingReason,
+}
+
+/// Absents : chacun une fois (empreinte de l'URL, test en temps constant), [`MAX_MISSING_LISTED`]
+/// listés au plus, les suivants comptés.
+#[derive(Default)]
+struct MissingList {
+    list: Vec<Missing>,
+    seen: HashSet<u64>,
+    more: u64,
+}
+
+impl MissingList {
+    fn push(&mut self, url: Url, reason: MissingReason) {
+        if !self.seen.insert(fnv1a(url.as_str())) {
+            return;
+        }
+        if self.list.len() < MAX_MISSING_LISTED {
+            self.list.push(Missing { url, reason });
+        } else {
+            self.more = self.more.saturating_add(1);
+        }
+    }
+}
+
+/// Annulation observée une fois tous les [`CANCEL_EVERY`] pas.
+struct Ticker<'a> {
+    n: u32,
+    cancel: &'a AtomicBool,
+}
+
+impl Ticker<'_> {
+    fn tick(&mut self) -> bool {
+        self.n = self.n.wrapping_add(1);
+        self.n.is_multiple_of(CANCEL_EVERY) && self.cancel.load(Ordering::Relaxed)
+    }
 }
 
 /// Échec d'une copie : réseau (annulation comprise : `Cancelled`), ou écriture locale.
@@ -565,8 +614,10 @@ fn uri_spans(body: &str) -> Vec<(std::ops::Range<usize>, bool)> {
 }
 
 /// Remplace, ligne à ligne, chaque URI de `text` par ce que `decide` rend (`None` : gardée) ;
-/// `None` si rien ne change. `room` : octets de sortie encore permis (décompté),
-/// `ManifestBudget` au-delà ; `cancel` observé à chaque ligne.
+/// `None` si rien ne change. Sortie construite de gauche à droite, chaque morceau décompté de
+/// `room` (octets encore permis) avant d'être ajouté : `ManifestBudget` dès qu'il manquerait,
+/// ou au-delà de [`MAX_URI_SPANS`] URI sur une ligne (revue S15) ; `cancel` observé toutes les
+/// [`CANCEL_EVERY`] lignes ou URI.
 fn map_uris(
     text: &str,
     room: &mut u64,
@@ -574,28 +625,45 @@ fn map_uris(
     on_cancel: &Url,
     mut decide: impl FnMut(&str, bool) -> Option<String>,
 ) -> Result<Option<String>, CopyError> {
-    let mut out = String::with_capacity(text.len().min(1 << 20) + 64);
-    let mut changed = false;
-    for line in text.split_inclusive('\n') {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(cancelled(on_cancel));
-        }
-        let body = line.trim_end_matches(['\n', '\r']);
-        let eol = &line[body.len()..];
-        let mut new = body.to_string();
-        for (range, remote) in uri_spans(body).into_iter().rev() {
-            if let Some(rep) = decide(&body[range.clone()], remote) {
-                new.replace_range(range, &rep);
-                changed = true;
-            }
-        }
-        let n = (new.len() + eol.len()) as u64;
+    fn take(room: &mut u64, n: usize) -> Result<(), CopyError> {
+        let n = n as u64;
         if n > *room {
             return Err(CopyError::ManifestBudget);
         }
         *room -= n;
-        out.push_str(&new);
-        out.push_str(eol);
+        Ok(())
+    }
+    let mut out = String::with_capacity(text.len().min(1 << 20) + 64);
+    let mut changed = false;
+    let mut ticker = Ticker { n: 0, cancel };
+    for line in text.split_inclusive('\n') {
+        if ticker.tick() {
+            return Err(cancelled(on_cancel));
+        }
+        let body = line.trim_end_matches(['\n', '\r']);
+        let spans = uri_spans(body);
+        if spans.len() > MAX_URI_SPANS {
+            return Err(CopyError::ManifestBudget);
+        }
+        let mut at = 0;
+        for (range, remote) in spans {
+            if ticker.tick() {
+                return Err(cancelled(on_cancel));
+            }
+            if range.start < at {
+                continue;
+            }
+            if let Some(rep) = decide(&body[range.clone()], remote) {
+                take(room, range.start - at)?;
+                out.push_str(&body[at..range.start]);
+                take(room, rep.len())?;
+                out.push_str(&rep);
+                at = range.end;
+                changed = true;
+            }
+        }
+        take(room, line.len() - at)?;
+        out.push_str(&line[at..]);
     }
     Ok(changed.then_some(out))
 }
@@ -656,6 +724,7 @@ fn confine(
     text: &str,
     local: &Path,
     allowed: &HashSet<PathBuf>,
+    room: &mut u64,
     cancel: &AtomicBool,
     origin: &Url,
 ) -> Result<Rewritten, CopyError> {
@@ -666,8 +735,7 @@ fn confine(
         )))
     })?;
     let mut refused = Vec::new();
-    let mut room = u64::MAX;
-    let text = map_uris(text, &mut room, cancel, origin, |written, _| {
+    let text = map_uris(text, room, cancel, origin, |written, _| {
         if written == REFUSED_URI {
             return None;
         }
@@ -775,7 +843,7 @@ struct Builder {
     items: Vec<CopyItem>,
     index: HashMap<PathBuf, usize>,
     pending: Vec<Pending>,
-    missing: Vec<Missing>,
+    missing: MissingList,
     live: bool,
     segments: u64,
 }
@@ -787,16 +855,14 @@ impl Builder {
             items: Vec::new(),
             index: HashMap::new(),
             pending: Vec::new(),
-            missing: Vec::new(),
+            missing: MissingList::default(),
             live: false,
             segments: 0,
         }
     }
 
     fn missing(&mut self, url: Url, reason: MissingReason) {
-        if !self.missing.iter().any(|m| m.url == url) {
-            self.missing.push(Missing { url, reason });
-        }
+        self.missing.push(url, reason);
     }
 
     /// Vrai si le nom `rel` est déjà pris : par la même URL (déjà au plan), ou par une autre
@@ -868,6 +934,7 @@ impl Builder {
         base: &Url,
         text: String,
         media: &MediaPlaylist,
+        cancel: &AtomicBool,
     ) -> Result<(), CopyError> {
         if !self.playlist(stored, base, text) {
             return Ok(());
@@ -877,7 +944,11 @@ impl Builder {
             return Err(CopyError::ManifestBudget);
         }
         self.live |= media.is_live();
+        let mut ticker = Ticker { n: 0, cancel };
         for seg in &media.segments {
+            if ticker.tick() {
+                return Err(cancelled(stored));
+            }
             if let Some(map) = &seg.map {
                 self.resource(&map.uri, stored, CopyKind::Init, map.byterange.is_some());
             }
@@ -1005,7 +1076,7 @@ pub fn plan_hls_with(
                 resolution: None,
                 duration_s: duration(&m),
             });
-            b.media(master, &base, text, &m)?;
+            b.media(master, &base, text, &m, cancel)?;
         }
         Playlist::Master(mp) => {
             b.playlist(master, &base, text);
@@ -1027,31 +1098,53 @@ pub fn plan_hls_with(
                 })
                 .collect();
             // Playlists choisies (une lecture par URL), puis les autres variantes (durées).
+            // Index par URL (temps constant, revue S16) ; borne des playlists choisies tenue dès
+            // qu'elle est franchie ; variantes non choisies : au plus autant (lues ensuite dans
+            // ce qui reste de la borne).
             let mut wanted: Vec<(Url, Vec<Purpose>)> = Vec::new();
+            let mut wanted_at: HashMap<Url, usize> = HashMap::new();
             let mut others: Vec<(Url, Vec<usize>)> = Vec::new();
-            let mut add = |b: &mut Builder, uri: &Uri, purpose: Purpose, want: bool| match classify(
-                uri.as_written(),
-                uri.base(),
-                master,
-                false,
-            ) {
-                (Class::Refused, u) if want => b.missing(u, MissingReason::Refused),
-                (Class::Refused, _) => {}
-                (_, u) if want => match wanted.iter_mut().find(|(w, _)| *w == u) {
-                    Some((_, ps)) => ps.push(purpose),
-                    None => wanted.push((u, vec![purpose])),
-                },
-                (_, u) => {
-                    if let Purpose::Variant(i) = purpose {
-                        match others.iter_mut().find(|(w, _)| *w == u) {
-                            Some((_, is)) => is.push(i),
-                            None => others.push((u, vec![i])),
+            let mut others_at: HashMap<Url, usize> = HashMap::new();
+            let mut ticker = Ticker { n: 0, cancel };
+            let mut add = |b: &mut Builder,
+                           uri: &Uri,
+                           purpose: Purpose,
+                           want: bool|
+             -> Result<(), CopyError> {
+                if ticker.tick() {
+                    return Err(cancelled(master));
+                }
+                match classify(uri.as_written(), uri.base(), master, false) {
+                    (Class::Refused, u) if want => b.missing(u, MissingReason::Refused),
+                    (Class::Refused, _) => {}
+                    (_, u) if want => {
+                        if let Some(&k) = wanted_at.get(&u) {
+                            wanted[k].1.push(purpose);
+                        } else {
+                            if wanted.len() >= limits.media_playlists {
+                                return Err(CopyError::ManifestBudget);
+                            }
+                            wanted_at.insert(u.clone(), wanted.len());
+                            wanted.push((u, vec![purpose]));
+                        }
+                    }
+                    (_, u) => {
+                        if let Purpose::Variant(i) = purpose {
+                            match others_at.get(&u) {
+                                Some(&k) => others[k].1.push(i),
+                                None if others.len() < limits.media_playlists => {
+                                    others_at.insert(u.clone(), others.len());
+                                    others.push((u, vec![i]));
+                                }
+                                None => {}
+                            }
                         }
                     }
                 }
+                Ok(())
             };
             for (i, v) in mp.variants.iter().enumerate() {
-                add(&mut b, &v.uri, Purpose::Variant(i), chosen(i));
+                add(&mut b, &v.uri, Purpose::Variant(i), chosen(i))?;
             }
             if choice.audio {
                 let groups: HashSet<&str> = mp
@@ -1066,17 +1159,14 @@ pub fn plan_hls_with(
                         && groups.contains(r.group_id.as_str())
                         && let Some(u) = &r.uri
                     {
-                        add(&mut b, u, Purpose::Audio, true);
+                        add(&mut b, u, Purpose::Audio, true)?;
                     }
                 }
             }
             if choice.iframe {
                 for (i, v) in mp.iframe_variants.iter().enumerate() {
-                    add(&mut b, &v.uri, Purpose::IFrame(i), true);
+                    add(&mut b, &v.uri, Purpose::IFrame(i), true)?;
                 }
-            }
-            if wanted.len() > limits.media_playlists {
-                return Err(CopyError::ManifestBudget);
             }
             let urls: Vec<Url> = wanted.iter().map(|(u, _)| u.clone()).collect();
             let fetched = if urls.is_empty() {
@@ -1107,7 +1197,7 @@ pub fn plan_hls_with(
                                 Purpose::Audio => {}
                             }
                         }
-                        b.media(&url, &final_url, body, &media)?;
+                        b.media(&url, &final_url, body, &media, cancel)?;
                     }
                     Err(reason) => b.missing(url, reason),
                 }
@@ -1121,7 +1211,7 @@ pub fn plan_hls_with(
                     }
                     false
                 }
-                None => !urls.contains(u),
+                None => !wanted_at.contains_key(u),
             });
             others.truncate(limits.media_playlists.saturating_sub(urls.len()));
             let urls: Vec<Url> = others.iter().map(|(u, _)| u.clone()).collect();
@@ -1146,7 +1236,8 @@ pub fn plan_hls_with(
         live: b.live,
         manifest,
         origin: master.clone(),
-        missing: b.missing,
+        missing: b.missing.list,
+        missing_more: b.missing.more,
         variants,
     })
 }
@@ -1521,13 +1612,42 @@ pub fn run_copy(
     }
     // Contrôle final (revue S13) : chaque URI émise, résolue depuis l'emplacement `file://` de
     // sa playlist, ne désigne un fichier local que s'il est une ressource du plan.
+    // Une ressource à l'emplacement inutilisable (lien, dossier…) n'est jamais désignée.
+    let mut idx = missing.into_inner().unwrap_or_else(PoisonError::into_inner);
+    idx.sort_unstable_by_key(|(i, _)| *i);
+    let unusable: HashSet<usize> = idx
+        .iter()
+        .filter(|(_, r)| *r == MissingReason::Unwritable)
+        .map(|(i, _)| *i)
+        .collect();
     let root = std::path::absolute(dest).map_err(CopyError::Io)?;
-    let allowed: HashSet<PathBuf> = plan.items.iter().map(|i| root.join(&i.rel)).collect();
+    let allowed: HashSet<PathBuf> = plan
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !unusable.contains(i))
+        .map(|(_, i)| root.join(&i.rel))
+        .collect();
     let mut refused: Vec<Url> = Vec::new();
     let mut pages: Vec<(PathBuf, std::borrow::Cow<'_, str>, &str)> = Vec::new();
+    // Une URI remplacée par `REFUSED_URI` grossit sa ligne au plus de quelques fois.
+    let mut confine_room = plan
+        .rewrites
+        .iter()
+        .map(|(_, t, _)| t.len() as u64)
+        .sum::<u64>()
+        .saturating_mul(4)
+        .saturating_add(4096);
     for (rel, text, orig) in &plan.rewrites {
         let path = root.join(rel);
-        let r = confine(text, &path, &allowed, cancel, &plan.origin)?;
+        let r = confine(
+            text,
+            &path,
+            &allowed,
+            &mut confine_room,
+            cancel,
+            &plan.origin,
+        )?;
         refused.extend(r.refused);
         let text = r
             .text
@@ -1579,24 +1699,21 @@ pub fn run_copy(
         },
     )
     .map_err(CopyError::Io)?;
-    let mut idx = missing.into_inner().unwrap_or_else(PoisonError::into_inner);
-    idx.sort_unstable_by_key(|(i, _)| *i);
-    let mut out = plan.missing.clone();
+    let mut out = MissingList {
+        seen: plan.missing.iter().map(|m| fnv1a(m.url.as_str())).collect(),
+        list: plan.missing.clone(),
+        more: plan.missing_more,
+    };
     for url in refused {
-        if !out.iter().any(|m| m.url == url) {
-            out.push(Missing {
-                url,
-                reason: MissingReason::Refused,
-            });
-        }
+        out.push(url, MissingReason::Refused);
     }
-    out.extend(idx.into_iter().map(|(i, reason)| Missing {
-        url: plan.items[i].url.clone(),
-        reason,
-    }));
+    for (i, reason) in idx {
+        out.push(plan.items[i].url.clone(), reason);
+    }
     Ok(CopyOutcome {
         manifest,
-        missing: out,
+        missing: out.list,
+        missing_more: out.more,
         live: plan.live,
     })
 }
@@ -1750,6 +1867,7 @@ mod tests {
             manifest: item.rel.clone(),
             origin: url,
             missing: Vec::new(),
+            missing_more: 0,
             variants: Vec::new(),
         };
         let sh = Shared {
@@ -1774,6 +1892,50 @@ mod tests {
         ));
         assert!(!dest.path().join(&item.rel).exists());
         assert!(!with_suffix(&dest.path().join(&item.rel), PART_SUFFIX).exists());
+    }
+
+    /// Revue S15 : une réécriture très longue s'arrête moins de 500 ms après l'annulation
+    /// (attente d'état : l'annulation est levée par la réécriture elle-même).
+    #[test]
+    fn huge_rewrite_cancels_quickly() {
+        let text = "#EXT-X-FOO:URI=\"a\"\nseg.ts\n".repeat(1_000_000);
+        let base = u("http://h.test/a/index.m3u8");
+        let cancel = AtomicBool::new(false);
+        let mut at = None;
+        let mut calls = 0u32;
+        let mut room = u64::MAX;
+        let r = map_uris(&text, &mut room, &cancel, &base, |w, _| {
+            calls += 1;
+            if calls == 10_000 {
+                cancel.store(true, Ordering::SeqCst);
+                at = Some(std::time::Instant::now());
+            }
+            Some(format!("http://h.test/a/{w}"))
+        });
+        let at = at.expect("annulation levée");
+        assert!(
+            at.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            at.elapsed()
+        );
+        assert!(
+            matches!(r, Err(CopyError::Net(ref e)) if e.kind == NetErrorKind::Cancelled),
+            "{:?}",
+            r.as_ref().map(|_| ())
+        );
+        // Plus de `MAX_URI_SPANS` URI sur une ligne : hors budget, sans rien construire.
+        let line = format!("#EXT-X-FOO:{}\n", "URI=\"a\",".repeat(MAX_URI_SPANS + 1));
+        let mut room = u64::MAX;
+        let r = map_uris(&line, &mut room, &AtomicBool::new(false), &base, |_, _| {
+            Some(String::new())
+        });
+        assert!(matches!(r, Err(CopyError::ManifestBudget)));
+        // Le budget est décompté avant chaque ajout.
+        let mut room = 10;
+        let r = map_uris("a\n", &mut room, &AtomicBool::new(false), &base, |_, _| {
+            Some("x".repeat(100))
+        });
+        assert!(matches!(r, Err(CopyError::ManifestBudget)));
     }
 
     #[test]

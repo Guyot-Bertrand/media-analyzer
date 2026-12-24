@@ -659,6 +659,7 @@ fn hls_copy_opens_as_local_manifest() {
     let detail = info.missing_detail.clone().expect("raisons des absents");
     assert_eq!(detail.len(), 1);
     assert_eq!(detail[0].url, seg2);
+    assert_eq!(info.missing_more, Some(0));
     assert!(
         matches!(&detail[0].cause, MissingCause::Unreachable { net } if net.status == Some(404)),
         "{detail:?}"

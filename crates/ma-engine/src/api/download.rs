@@ -123,6 +123,12 @@ pub struct DownloadInfo {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub missing_detail: Option<Vec<MissingResource>>,
+    /// Ressources absentes d'une copie HLS finie au-delà des 10 000 listées dans `missing` :
+    /// comptées, non listées (Ruling 13) ; `null` pour une ressource seule. Ajout de la
+    /// Tâche 9c, ronde 3.
+    #[serde(default)]
+    #[ts(optional = nullable, type = "number | null")]
+    pub missing_more: Option<u64>,
     /// Cause d'un échec (`Failed`).
     pub error: Option<ApiError>,
 }

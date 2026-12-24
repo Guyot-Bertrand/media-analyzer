@@ -19,9 +19,9 @@ use std::time::{Duration, Instant};
 use ma_core::Severity;
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::copy::{
-    CopyChoice, CopyError, CopyKind, CopyOutcome, CopyPlan, CopyProgress, MAX_URI_BYTES,
-    MissingReason, ORIGIN_SUFFIX, PlanLimits, REFUSED_URI, plan_hls, plan_hls_with, read_origin,
-    rewrite_playlist, run_copy, safe_rel,
+    CopyChoice, CopyError, CopyKind, CopyOutcome, CopyPlan, CopyProgress, MAX_MISSING_LISTED,
+    MAX_URI_BYTES, MissingReason, ORIGIN_SUFFIX, PlanLimits, REFUSED_URI, plan_hls, plan_hls_with,
+    read_origin, rewrite_playlist, run_copy, safe_rel,
 };
 use ma_open::ott::{
     MAX_MANIFEST_SEGMENTS, MAX_MEDIA_PLAYLISTS, MAX_SEGMENT_BYTES, NET_CONNECTIONS, open_manifest,
@@ -1466,4 +1466,100 @@ fn unresolvable_uris_fail_closed() {
             );
         }
     }
+}
+
+/// Revue S15 : une ligne à très nombreux attributs `URI` (balise inconnue, chaque `a` rendu
+/// absolu) n'est jamais reconstruite en entier : `ManifestBudget`, vite.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn many_uri_attributes_on_one_line_fail_fast() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("s.ts"), vec![0x47u8; 188]).unwrap();
+    let mut text = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-FOO:");
+    for _ in 0..100_000 {
+        text.push_str("URI=\"a\",");
+    }
+    text.push_str("\n#EXTINF:2.000,\ns.ts\n#EXT-X-ENDLIST\n");
+    std::fs::write(dir.path().join("media.m3u8"), &text).unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    let t0 = Instant::now();
+    let r = plan_hls(
+        &client(),
+        &server.url("media.m3u8"),
+        &CopyChoice::default(),
+        &AtomicBool::new(false),
+    );
+    assert!(matches!(r, Err(CopyError::ManifestBudget)), "{r:?}");
+    assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+}
+
+/// Playlist média de `n` segments refusés (`<scheme>:<i>`, schéma non web), puis un segment
+/// valable.
+fn refused_media(n: usize, scheme: &str) -> String {
+    let mut t = String::with_capacity(n * 20 + 128);
+    t.push_str("#EXTM3U\n#EXT-X-TARGETDURATION:1\n");
+    for i in 0..n {
+        t.push_str("#EXTINF:1,\n");
+        t.push_str(scheme);
+        t.push(':');
+        t.push_str(&i.to_string());
+        t.push('\n');
+    }
+    t.push_str("#EXTINF:1,\ns.ts\n#EXT-X-ENDLIST\n");
+    t
+}
+
+/// Copie d'un maître à deux playlists de `per` segments refusés chacune (et un segment
+/// valable) : temps borné, `MAX_MISSING_LISTED` absents listés, chaque URI refusée comptée une
+/// fois.
+fn refused_uris_bounded(per: usize, bound: Duration) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("s.ts"), vec![0x47u8; 188]).unwrap();
+    for v in 0..2 {
+        std::fs::write(
+            dir.path().join(format!("v{v}.m3u8")),
+            refused_media(per, &format!("x{v}")),
+        )
+        .unwrap();
+    }
+    write_master(dir.path(), &["v0.m3u8".to_string(), "v1.m3u8".to_string()]);
+    let server = TestServer::start(dir.path().to_path_buf());
+    let t0 = Instant::now();
+    let p = plan(&server, "master.m3u8", &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    let out = copy(&p, dest.path());
+    let took = t0.elapsed();
+    assert!(took < bound, "{took:?}");
+    assert_eq!(out.missing.len(), MAX_MISSING_LISTED);
+    assert_eq!(
+        out.missing.len() as u64 + out.missing_more,
+        2 * per as u64,
+        "chaque URI refusée comptée une fois"
+    );
+    assert!(
+        out.missing
+            .iter()
+            .all(|m| m.reason == MissingReason::Refused)
+    );
+    assert!(host_dir(dest.path(), &server).join("s.ts").is_file());
+}
+
+/// Revue S16 : 100 000 URI refusées se traitent en temps borné (quadratique avant : plusieurs
+/// minutes) ; la liste des absents est bornée, le surplus compté.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn many_refused_uris_bounded() {
+    refused_uris_bounded(50_000, Duration::from_secs(20));
+}
+
+/// Revue S16, à pleine taille : un million d'URI refusées (deux playlists sous la borne de
+/// segments d'une playlist, `ma_hls::MAX_SEGMENTS_PER_PLAYLIST`).
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+#[ignore = "lent (~15 s en debug : 1 M segments analysés) ; 100 000 dans many_refused_uris_bounded"]
+fn million_refused_uris_bounded() {
+    refused_uris_bounded(
+        ma_hls::MAX_SEGMENTS_PER_PLAYLIST - 1,
+        Duration::from_secs(120),
+    );
 }

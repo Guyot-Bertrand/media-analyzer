@@ -2902,6 +2902,12 @@ missing: Array<string>,
  */
 missing_detail?: Array<MissingResource> | null,
 /**
+ * Ressources absentes d'une copie HLS finie au-delà des 10 000 listées dans `missing` :
+ * comptées, non listées (Ruling 13) ; `null` pour une ressource seule. Ajout de la
+ * Tâche 9c, ronde 3.
+ */
+missing_more?: number | null,
+/**
  * Cause d'un échec (`Failed`).
  */
 error: ApiError | null, };
