@@ -405,6 +405,31 @@ fn sps_with_vui_hrd_scaling_pcm_and_long_term_is_read_whole() {
 }
 
 #[test]
+fn vui_keeps_colour_description() {
+    for (desc, want) in [
+        (Some([9, 16, 9]), (Some(9), Some(16), Some(9))),
+        (None, (None, None, None)),
+    ] {
+        let mut b = SpsB::uhd();
+        b.vui = Some(VuiB {
+            signal: Some((5, false, desc)),
+            ..VuiB::default()
+        });
+        let (_, _, ctx) = both(&Context::new(), &sps_bytes(&b), true);
+        let v = ctx.sps(0).unwrap().vui.clone().unwrap();
+        assert_eq!(
+            (
+                v.colour_primaries,
+                v.transfer_characteristics,
+                v.matrix_coefficients
+            ),
+            want,
+            "{desc:?}"
+        );
+    }
+}
+
+#[test]
 fn sps_with_separate_colour_planes_and_monochrome() {
     let mut b = SpsB::uhd();
     b.chroma = 3;

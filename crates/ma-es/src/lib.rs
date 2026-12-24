@@ -32,6 +32,7 @@
 //! une trame et l'en-tête suivant ([`MAX_AUDIO_FRAME_BYTES`]).
 
 mod audio;
+mod decl;
 mod detect;
 mod events;
 mod framer;
@@ -43,6 +44,7 @@ mod startcode;
 mod syntax;
 
 pub use audio::{AudioFrame, AudioFramer, MAX_AUDIO_FRAME_BYTES, audio_framer, ticks_for_samples};
+pub use decl::{ColourDesc, DECL_FIELDS, StreamDecl, param_diff, stream_decl};
 pub use detect::{detect_es, rap_kind};
 pub use events::{EsEvent, FaultEvent, ParamSetEvent, fault_message, sub_family};
 pub use ma_core::{AudioCodec, Codec, ParamKind, PictureType};
