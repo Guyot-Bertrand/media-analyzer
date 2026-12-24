@@ -5,15 +5,19 @@
 // URL récentes sont entières (identifiants compris, sauf réglage « Ne pas mémoriser les identifiants
 // dans les récents ») : en choisir une remplit le champ avec l'URL mémorisée.
 //
-// « Télécharger puis ouvrir » (M8c, NET.DL.01, NET.DL.02) : case décochée à chaque ouverture du
-// dialogue (cochée seulement au retour d'un téléchargement en échec, `downloadChecked`) ; sous
-// elle, la destination (espace de travail par défaut, ou dossier Téléchargements), dont le
-// dernier choix est retenu (`prefs.downloadDest`, par `onDestChange`). Cochée, « Ouvrir » devient
-// « Télécharger » et rend l'URL à `onDownload`. Retour d'un échec : le message (`failure`) est dit
-// dans le dialogue. Une ressource qui s'est révélée être une playlist (`download-is-playlist`)
-// n'est pas un échec : un avertissement dit le genre lu par le moteur (HLS ou DASH), propose
-// « Ouvrir sans télécharger » (`onOpen`, comme la case décochée) et, pour HLS seulement, la copie
-// locale (`onHlsCopy`) ; la copie DASH vient en M8d (NET.DL.03). Le téléchargement reste un choix.
+// « Télécharger puis ouvrir » (M8c, NET.DL.01, NET.DL.02 ; Ruling 35, décision du porteur) : la
+// case et un seul bouton « Ouvrir » ; la case décide (Entrée aussi). Case décochée à chaque
+// ouverture du dialogue (cochée seulement au retour d'un vrai échec de téléchargement,
+// `downloadChecked`, Ruling 31) ; sous elle, la destination (espace de travail par défaut, ou
+// dossier Téléchargements), dont le dernier choix est retenu (`prefs.downloadDest`, par
+// `onDestChange`). Décochée : « Ouvrir » ouvre l'URL directement (`onOpen`) ; une URL de playlist
+// d'après son extension (`.m3u8`, `.mpd`, requête ignorée) reçoit un avertissement ambre discret
+// (ouverte depuis le serveur, cocher la case pour une copie locale) ; sans extension, rien (jamais
+// deviné). Cochée : « Ouvrir » rend l'URL à `onDownload` (une playlist HLS passe par la fenêtre
+// de copie locale, voir `openFlow`) ; une URL DASH (`.mpd`, ou genre lu par le moteur au retour)
+// reçoit un simple message : la copie locale DASH vient en M8d (NET.DL.03), et « Ouvrir » ne fait
+// rien tant que la case est cochée. Retour d'un échec : le message (`failure`) est dit dans le
+// dialogue.
 import type { DownloadDest } from "@contract";
 import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
@@ -49,17 +53,12 @@ export interface DownloadFailureText {
   message: string;
   detail: string | null;
   /**
-   * La ressource est une playlist (`download-is-playlist`) dont le moteur dit le genre :
-   * avertissement, ouverture directe, copie locale HLS. `null` : échec ordinaire.
+   * La ressource est une playlist (`download-is-playlist`) dont le moteur dit le genre : pas un
+   * échec (HLS va à la copie locale sans revenir ici ; DASH revient avec le message « copie DASH
+   * pas encore disponible »). `null` : échec ordinaire.
    */
   playlist: PlaylistKind | null;
 }
-
-/** Texte de l'avertissement de chaque genre (clés écrites en entier : `cargo xtask i18n check`). */
-const PLAYLIST_KEYS: Record<PlaylistKind, string> = {
-  hls: "open-url-playlist-hls",
-  dash: "open-url-playlist-dash",
-};
 
 export function OpenUrlDialog({
   recents,
@@ -71,7 +70,6 @@ export function OpenUrlDialog({
   failure = null,
   onDestChange,
   onDownload,
-  onHlsCopy,
 }: {
   /** Saisie de départ (échec d'une ouverture : l'URL tapée). */
   initial?: string;
@@ -87,10 +85,8 @@ export function OpenUrlDialog({
   failure?: DownloadFailureText | null;
   /** Destination choisie : retenue pour la fois suivante. */
   onDestChange?: (dest: DownloadDest) => void;
-  /** « Télécharger » : la case est cochée. */
+  /** « Ouvrir », la case cochée. */
   onDownload?: (url: string, dest: DownloadDest) => void;
-  /** Copie locale HLS de l'URL (proposée après `download-is-playlist` d'une playlist HLS). */
-  onHlsCopy?: (url: string, dest: DownloadDest) => void;
 }): JSX.Element {
   useModal();
   const t = useT();
@@ -105,9 +101,13 @@ export function OpenUrlDialog({
   const checked = validateUrl(value);
   const canDownload = onDownload !== undefined;
   const urls = recents.filter((r) => r.kind === "url");
-  // Playlist lue au lieu d'une ressource seule : retélécharger redonnerait le même refus, l'action
-  // principale devient l'ouverture directe.
-  const playlist = shownFailure?.playlist ?? null;
+  // Manifeste DASH lu par le moteur au lieu d'une ressource seule (retour, case décochée).
+  const dashRead = shownFailure?.playlist === "dash";
+  // Copie locale DASH demandée : pas avant M8d.
+  const dashLater = canDownload && checked.ok && ((download && isDashUrl(checked.url)) || dashRead);
+  // Ouverture directe d'une playlist reconnue à son extension : avertissement discret.
+  const directWarn = canDownload && !download && checked.ok && !dashRead && (isHlsUrl(checked.url) || isDashUrl(checked.url));
+  const blocked = !checked.ok || (download && dashLater);
 
   useEffect(() => {
     const before = document.activeElement;
@@ -116,7 +116,7 @@ export function OpenUrlDialog({
   }, []);
 
   const confirm = (): void => {
-    if (!checked.ok) return;
+    if (!checked.ok || blocked) return;
     if (download && onDownload !== undefined) onDownload(checked.url, dest);
     else onOpen(checked.url);
   };
@@ -249,41 +249,18 @@ export function OpenUrlDialog({
             </div>
           </div>
         )}
-        {shownFailure !== null && playlist !== null && (
-          <div className="open-url-playlist" role="status" data-testid="open-url-playlist" data-kind={playlist}>
+        {directWarn && (
+          <div className="open-url-playlist" role="status" data-testid="open-url-direct-warn">
             <Led state="warn" size={12} label={t(LED_LABEL_IDS.warn)} />
-            <div className="open-url-failure-text">
-              <span>{t(PLAYLIST_KEYS[playlist])}</span>
-              {checked.ok && (
-                <div className="open-url-playlist-actions">
-                  <Tooltip content={t("open-url-open-direct-tip")}>
-                    <button
-                      type="button"
-                      className="button button-primary"
-                      data-testid="open-url-open-direct"
-                      onClick={() => onOpen(checked.url)}
-                    >
-                      {t("open-url-open-direct")}
-                    </button>
-                  </Tooltip>
-                  {playlist === "hls" && onHlsCopy !== undefined && (
-                    <Tooltip content={t("open-url-hls-copy-tip")}>
-                      <button
-                        type="button"
-                        className="button button-secondary"
-                        data-testid="open-url-hls-copy"
-                        onClick={() => onHlsCopy(checked.url, dest)}
-                      >
-                        {t("open-url-hls-copy")}
-                      </button>
-                    </Tooltip>
-                  )}
-                </div>
-              )}
-            </div>
+            <span>{t("open-url-direct-warn")}</span>
           </div>
         )}
-        {shownFailure !== null && playlist === null && (
+        {dashLater && (
+          <div className="open-url-note" role="status" data-testid="open-url-dash-later">
+            {t("open-url-dash-later")}
+          </div>
+        )}
+        {shownFailure !== null && shownFailure.playlist === null && (
           <div className="open-url-failure" role="alert" data-testid="open-url-failure">
             <Led state="err" size={12} label={t(LED_LABEL_IDS.err)} />
             <div className="open-url-failure-text">
@@ -344,12 +321,12 @@ export function OpenUrlDialog({
           <Tooltip content={t(download ? "open-url-download-go-tip" : "open-url-open-tip")}>
             <button
               type="button"
-              className={playlist === null ? "button button-primary" : "button button-secondary"}
+              className="button button-primary"
               data-testid="open-url-open"
-              aria-disabled={!checked.ok || undefined}
+              aria-disabled={blocked || undefined}
               onClick={confirm}
             >
-              {t(download ? "open-url-download-go" : "open-url-open")}
+              {t("open-url-open")}
             </button>
           </Tooltip>
         </div>

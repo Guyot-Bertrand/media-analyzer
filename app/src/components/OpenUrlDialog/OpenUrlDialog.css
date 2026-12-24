@@ -241,8 +241,8 @@
   padding: 2px 0;
 }
 
-.open-url-playlist-actions {
-  display: flex;
-  gap: 8px;
-  margin-top: 4px;
+/* Simple message (copie locale DASH pas encore disponible) : ni voyant, ni action. */
+.open-url-note {
+  color: var(--text-2);
+  padding: 2px 0;
 }

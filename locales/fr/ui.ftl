@@ -1619,7 +1619,7 @@ set-unit-pct = %
 set-mp4-grp-rates = Débits déclarés
 set-mp4-bitrate-tol = Tolérance des débits déclarés
 set-mp4-bitrate-tol-tip = Écart admis entre les débits que déclarent btrt et esds et ceux mesurés sur les échantillons, de { $min } à { $max } %
-set-mp4-bitrate-tol-note = Débit moyen signalé s’il s’écarte du débit mesuré de plus de cette part ; débit max signalé si le max mesuré sur une seconde le dépasse de plus de cette part. Pris en compte à la prochaine ouverture d’un fichier.
+set-mp4-bitrate-tol-note = Débit moyen signalé s’il s’écarte du débit mesuré de plus de cette part ; débit max signalé si le max mesuré sur une seconde le dépasse de plus de cette part (sauf si le max déclaré égale la moyenne déclarée, comme le fait FFmpeg : il n’est alors pas comparé). Pris en compte à la prochaine ouverture d’un fichier.
 
 ## Ouvrir une URL (OpenUrlDialog.dc.html, UI.URL.01)
 menu-file-open-url = Ouvrir une URL…
@@ -2523,14 +2523,9 @@ open-url-dest-workspace = Espace de travail
 open-url-dest-workspace-tip = Dans l’espace de travail : compté dans sa taille maximale, supprimé par « Vider l’espace de travail »
 open-url-dest-downloads = Dossier Téléchargements
 open-url-dest-downloads-tip = Dans votre dossier Téléchargements (XDG_DOWNLOAD_DIR), gardé ; un fichier existant n’est jamais écrasé
-open-url-download-go = Télécharger
 open-url-download-go-tip = Télécharger puis ouvrir (Entrée)
-open-url-hls-copy = Copie locale HLS…
-open-url-playlist-hls = Cette adresse est une playlist HLS. Elle peut s’ouvrir directement depuis le serveur, ou être copiée localement (playlist et segments) : la copie permet l’analyse hors ligne et fige l’état d’un flux en direct.
-open-url-playlist-dash = Cette adresse est un manifeste DASH. Il peut s’ouvrir directement depuis le serveur.
-open-url-open-direct = Ouvrir sans télécharger
-open-url-open-direct-tip = Ouvrir l’URL directement depuis le serveur, sans copie locale
-open-url-hls-copy-tip = Choisir les variantes à copier en local, avec leurs segments
+open-url-direct-warn = Ouverte directement depuis le serveur. Cochez « Télécharger puis ouvrir » pour une copie locale (analyse hors ligne, état figé d’un direct).
+open-url-dash-later = La copie locale DASH n’est pas encore disponible.
 download-title = Téléchargement
 download-title-hls = Copie locale HLS
 download-starting = Démarrage du téléchargement…

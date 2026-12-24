@@ -303,7 +303,7 @@ describe("download, then open", () => {
     expect(screen.getByRole("radio", { name: "Espace de travail" })).toBeChecked();
     expect(screen.getByRole("radio", { name: "Espace de travail" })).toBeDisabled();
     fireEvent.click(box);
-    expect(screen.getByTestId("open-url-open")).toHaveTextContent("Télécharger");
+    expect(screen.getByTestId("open-url-open")).toHaveTextContent("Ouvrir");
     fireEvent.click(screen.getByRole("radio", { name: "Dossier Téléchargements" }));
     expect(store.getState().prefs.downloadDest).toBe("downloads");
     fireEvent.keyDown(screen.getByTestId("open-url-field"), { key: "Escape" });
@@ -404,54 +404,113 @@ describe("download, then open", () => {
     fireEvent.click(screen.getByTestId("open-url-open"));
   };
 
-  test("a resource that is an HLS playlist warns, and offers opening directly or the HLS local copy", async () => {
+  // Ruling 35 (décision du porteur) : la case et un seul bouton « Ouvrir » ; la case décide.
+  test("one Open button whatever the box; no other action in the dialog", () => {
+    covers("NET.DL.01");
+    renderApp(new FakeTransport());
+    fireEvent.keyDown(document.body, CTRL_U);
+    fireEvent.change(screen.getByTestId("open-url-field"), { target: { value: "https://cdn.lab/live/index.m3u8" } });
+    const dialog = screen.getByTestId("open-url-dialog");
+    const actions = (): string[] =>
+      within(dialog)
+        .getAllByRole("button")
+        .filter((b) => b.closest(".open-url-recent") === null && !b.classList.contains("open-url-close"))
+        .map((b) => b.textContent ?? "");
+    expect(actions()).toEqual(["Annuler", "Ouvrir"]);
+    fireEvent.click(screen.getByTestId("open-url-download"));
+    expect(actions()).toEqual(["Annuler", "Ouvrir"]);
+    expect(screen.getByTestId("open-url-open")).toHaveClass("button-primary");
+  });
+
+  test("box unchecked: a playlist URL (by its extension) warns discreetly that it opens from the server", () => {
+    covers("NET.DL.01");
+    renderApp(new FakeTransport());
+    fireEvent.keyDown(document.body, CTRL_U);
+    const field = screen.getByTestId("open-url-field");
+    for (const url of ["https://cdn.lab/live/index.M3U8?token=a.ts", "https://cdn.lab/vod/manifest.mpd"]) {
+      fireEvent.change(field, { target: { value: url } });
+      const warn = screen.getByTestId("open-url-direct-warn");
+      expect(warn).toHaveTextContent("Ouverte directement depuis le serveur. Cochez « Télécharger puis ouvrir » pour une copie locale (analyse hors ligne, état figé d’un direct).");
+      expect(within(warn).getByRole("img", { name: "Avertissement" })).toBeInTheDocument();
+      expect(warn).not.toHaveAttribute("role", "alert");
+    }
+    // Sans extension de playlist : rien (jamais deviné).
+    for (const url of ["https://cdn.lab/live/index", "https://cdn.lab/x.ts", "https://cdn.lab/a.m3u8x"]) {
+      fireEvent.change(field, { target: { value: url } });
+      expect(screen.queryByTestId("open-url-direct-warn")).toBeNull();
+    }
+    // Case cochée : pas d'avertissement.
+    fireEvent.change(field, { target: { value: "https://cdn.lab/live/index.m3u8" } });
+    fireEvent.click(screen.getByTestId("open-url-download"));
+    expect(screen.queryByTestId("open-url-direct-warn")).toBeNull();
+  });
+
+  test("Enter with the box unchecked opens a playlist URL directly, never downloads", async () => {
+    covers("NET.DL.01");
+    const transport = new FakeTransport().on("open_url", () => 4);
+    renderApp(transport);
+    fireEvent.keyDown(document.body, CTRL_U);
+    fireEvent.change(screen.getByTestId("open-url-field"), { target: { value: "https://cdn.lab/live/index.m3u8" } });
+    fireEvent.keyDown(screen.getByTestId("open-url-field"), { key: "Enter" });
+    await waitFor(() => expect(transport.calls).toHaveLength(1));
+    expect(transport.calls[0]).toEqual({ method: "open_url", request: { url: "https://cdn.lab/live/index.m3u8" } });
+  });
+
+  test("box checked, HLS read by the engine: straight to the HLS copy window, no warning", async () => {
     covers("NET.DL.01", "NET.DL.02");
     const transport = new FakeTransport()
       .on("download_start", () => isPlaylist("hls"))
       .on("download_plan", () => new Promise(() => undefined));
     renderApp(transport);
     downloadPlaylist("https://cdn.lab/live/index");
-    const note = await screen.findByTestId("open-url-playlist");
-    // Un avertissement, pas un échec : le téléchargement reste un choix.
-    expect(screen.queryByTestId("open-url-failure")).toBeNull();
-    expect(note).not.toHaveAttribute("role", "alert");
-    expect(note).toHaveTextContent("Cette adresse est une playlist HLS");
-    expect(note).toHaveTextContent("s’ouvrir directement depuis le serveur");
-    expect(note).not.toHaveTextContent("Échec");
-    expect(within(note).getByRole("img", { name: "Avertissement" })).toBeInTheDocument();
-    // L'ouverture directe est l'action principale ; « Télécharger » ne l'est plus.
-    expect(within(note).getByTestId("open-url-open-direct")).toHaveClass("button-primary");
-    expect(screen.getByTestId("open-url-open")).toHaveClass("button-secondary");
-    fireEvent.click(within(note).getByRole("button", { name: "Copie locale HLS…" }));
-    expect(screen.getByTestId("hls-copy-dialog")).toBeInTheDocument();
+    expect(await screen.findByTestId("hls-copy-dialog")).toBeInTheDocument();
     expect(screen.getByTestId("hls-copy-pending")).toBeInTheDocument();
+    expect(screen.queryByTestId("open-url-dialog")).toBeNull();
+    await waitFor(() => expect(transport.calls.filter((c) => c.method === "download_plan")).toHaveLength(1));
+    expect(transport.calls.find((c) => c.method === "download_plan")?.request).toMatchObject({ url: "https://cdn.lab/live/index" });
   });
 
-  test("opening without downloading opens the playlist URL directly, as with the box unchecked", async () => {
-    covers("NET.DL.01");
-    const transport = new FakeTransport().on("download_start", () => isPlaylist("hls")).on("open_url", () => 4);
+  test("box checked, HLS URL by its extension: the HLS copy window, without asking the engine first", () => {
+    covers("NET.DL.02");
+    const transport = new FakeTransport().on("download_plan", () => new Promise(() => undefined));
     renderApp(transport);
-    downloadPlaylist("https://cdn.lab/live/index");
-    fireEvent.click(await screen.findByTestId("open-url-open-direct"));
-    await waitFor(() => expect(transport.calls.filter((c) => c.method === "open_url")).toHaveLength(1));
-    expect(transport.calls.at(-1)).toEqual({ method: "open_url", request: { url: "https://cdn.lab/live/index" } });
-    expect(transport.calls.filter((c) => c.method === "download_start")).toHaveLength(1);
-    await waitFor(() => expect(screen.queryByTestId("open-url-dialog")).toBeNull());
+    downloadPlaylist("https://cdn.lab/live/index.m3u8");
+    expect(screen.getByTestId("hls-copy-dialog")).toBeInTheDocument();
+    expect(transport.calls.some((c) => c.method === "download_start")).toBe(false);
   });
 
-  test("a DASH manifest warns and offers opening directly, without a local copy", async () => {
+  test("box checked, DASH URL by its extension: a plain message, nothing else, nothing sent", () => {
     covers("NET.DL.01");
-    const transport = new FakeTransport().on("download_start", () => isPlaylist("dash"));
+    const transport = new FakeTransport();
+    renderApp(transport);
+    downloadPlaylist("https://cdn.lab/vod/manifest.mpd");
+    const note = screen.getByTestId("open-url-dash-later");
+    expect(note).toHaveTextContent("La copie locale DASH n’est pas encore disponible.");
+    expect(within(note).queryByRole("img")).toBeNull();
+    expect(within(note).queryByRole("button")).toBeNull();
+    expect(screen.queryByTestId("open-url-direct-warn")).toBeNull();
+    expect(screen.getByTestId("open-url-open")).toHaveAttribute("aria-disabled", "true");
+    fireEvent.keyDown(screen.getByTestId("open-url-field"), { key: "Enter" });
+    expect(transport.calls).toHaveLength(0);
+    expect(screen.getByTestId("open-url-dialog")).toBeInTheDocument();
+  });
+
+  test("DASH read by the engine: back to the dialog, box unchecked, plain message; Enter opens directly", async () => {
+    covers("NET.DL.01");
+    const transport = new FakeTransport().on("download_start", () => isPlaylist("dash")).on("open_url", () => 4);
     renderApp(transport);
     downloadPlaylist("https://cdn.lab/vod/manifest");
-    const note = await screen.findByTestId("open-url-playlist");
-    expect(note).toHaveTextContent("Cette adresse est un manifeste DASH");
-    expect(note).not.toHaveTextContent("HLS");
-    expect(within(note).getByTestId("open-url-open-direct")).toBeInTheDocument();
-    expect(screen.queryByTestId("open-url-hls-copy")).toBeNull();
+    const note = await screen.findByTestId("open-url-dash-later");
+    expect(note).toHaveTextContent("La copie locale DASH n’est pas encore disponible.");
+    expect(screen.getByTestId("open-url-download")).not.toBeChecked();
+    expect(screen.queryByTestId("open-url-failure")).toBeNull();
+    expect(screen.queryByTestId("hls-copy-dialog")).toBeNull();
+    fireEvent.keyDown(screen.getByTestId("open-url-field"), { key: "Enter" });
+    await waitFor(() => expect(transport.calls.filter((c) => c.method === "open_url")).toHaveLength(1));
+    expect(transport.calls.filter((c) => c.method === "download_start")).toHaveLength(1);
   });
 
-  test("a playlist refusal whose kind the engine does not say is shown as a plain failure", async () => {
+  test("a playlist refusal whose kind the engine does not say is a plain failure, box kept checked", async () => {
     covers("NET.DL.01");
     // Le genre n'est jamais deviné (une URL en .m3u8 va d'emblée à la copie HLS, jamais ici).
     const transport = new FakeTransport().on("download_start", () => isPlaylist(null));
@@ -459,7 +518,8 @@ describe("download, then open", () => {
     downloadPlaylist("https://cdn.lab/live/index");
     const failure = await screen.findByTestId("open-url-failure");
     expect(failure).toHaveTextContent("Échec du téléchargement");
-    expect(screen.queryByTestId("open-url-playlist")).toBeNull();
-    expect(screen.queryByTestId("open-url-hls-copy")).toBeNull();
+    expect(screen.getByTestId("open-url-download")).toBeChecked();
+    expect(screen.queryByTestId("open-url-dash-later")).toBeNull();
+    expect(screen.queryByTestId("hls-copy-dialog")).toBeNull();
   });
 });

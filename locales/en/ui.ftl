@@ -1619,7 +1619,7 @@ set-unit-pct = %
 set-mp4-grp-rates = Declared bit rates
 set-mp4-bitrate-tol = Declared bit rate tolerance
 set-mp4-bitrate-tol-tip = Allowed gap between the bit rates declared by btrt and esds and those measured on the samples, from { $min } to { $max } %
-set-mp4-bitrate-tol-note = The average bit rate is reported if it differs from the measured one by more than this share; the max bit rate is reported if the max measured over one second exceeds it by more than this share. Applies the next time a file is opened.
+set-mp4-bitrate-tol-note = The average bit rate is reported if it differs from the measured one by more than this share; the max bit rate is reported if the max measured over one second exceeds it by more than this share (unless the declared max equals the declared average, as FFmpeg writes it: it is then not compared). Applies the next time a file is opened.
 
 ## Open URL (OpenUrlDialog.dc.html, UI.URL.01)
 menu-file-open-url = Open URL…
@@ -2523,14 +2523,9 @@ open-url-dest-workspace = Workspace
 open-url-dest-workspace-tip = In the workspace: counted in its maximum size, deleted by “Empty the workspace”
 open-url-dest-downloads = Downloads folder
 open-url-dest-downloads-tip = In your Downloads folder (XDG_DOWNLOAD_DIR), kept; an existing file is never overwritten
-open-url-download-go = Download
 open-url-download-go-tip = Download, then open (Enter)
-open-url-hls-copy = HLS local copy…
-open-url-playlist-hls = This address is an HLS playlist. It can be opened directly from the server, or copied locally (playlist and segments): the copy allows offline analysis and freezes the state of a live stream.
-open-url-playlist-dash = This address is a DASH manifest. It can be opened directly from the server.
-open-url-open-direct = Open without downloading
-open-url-open-direct-tip = Open the URL directly from the server, with no local copy
-open-url-hls-copy-tip = Choose the variants to copy locally, with their segments
+open-url-direct-warn = Opened directly from the server. Check “Download, then open” for a local copy (offline analysis, a frozen state of a live stream).
+open-url-dash-later = The DASH local copy is not available yet.
 download-title = Download
 download-title-hls = HLS local copy
 download-starting = Starting the download…

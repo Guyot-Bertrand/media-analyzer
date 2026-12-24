@@ -504,7 +504,8 @@ download-length-mismatch = Download interrupted: { $received } bytes received ou
 download-stalled = Download interrupted: no data received for { $ms } ms (network settings read timeout); the partial file is deleted.
 download-is-playlist = This address is { $kind ->
         [dash] a DASH manifest: it opens directly from the server
-       *[hls] an HLS playlist: it opens directly from the server, or through the HLS local copy (playlist and segments)
+        [hls] an HLS playlist: it opens directly from the server, or through the HLS local copy (playlist and segments)
+       *[other] a playlist or a manifest: it opens directly from the server
     }, not as a single downloaded file. The downloaded file is deleted.
 download-manifest-budget = Copy not possible: { $cause ->
         [rewrite] a rewritten playlist exceeds the manifest writing budget.

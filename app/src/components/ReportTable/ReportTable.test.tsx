@@ -435,8 +435,7 @@ describe("report table", () => {
     expect(seqs()).toEqual([7]);
   });
 
-  test("the sub-family filter offers Declared when such a row is loaded and keeps only it", async () => {
-    covers("MP4.DECL.05");
+  test("the sub-family filter offers Declared when such a row is loaded and requests only Declared", async () => {
     const decl = (r: number) =>
       syntheticReportRow(r, { family: "mp4", sub_family: r === 0 ? "Declared" : "stsz", indicator: null, tr_priority: null, frame: null });
     const { transport } = syntheticReportEngine({ rowsOf: () => ({ count: 2, row: decl }) });
@@ -445,7 +444,10 @@ describe("report table", () => {
     await waitFor(() => expect(seqs()).toEqual([0, 1]));
     const input = screen.getByTestId("report-subfamily");
     const list = document.getElementById(input.getAttribute("list") ?? "") as HTMLElement;
-    expect([...list.querySelectorAll("option")].map((o) => o.getAttribute("value"))).toContain("Declared");
+    const offered = [...list.querySelectorAll("option")].map((o) => o.getAttribute("value"));
+    expect(offered).toContain("Declared");
+    // Liste tirée des lignes chargées, pas une liste fixe.
+    expect(offered).toContain("stsz");
     fireEvent.change(input, { target: { value: "Declared" } });
     await waitFor(() => expect(pageRequests(transport).at(-1)?.filter).toEqual({ sub_families: ["Declared"] }));
   });

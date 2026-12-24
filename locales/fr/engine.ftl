@@ -504,7 +504,8 @@ download-length-mismatch = Téléchargement interrompu : { $received } octets r
 download-stalled = Téléchargement interrompu : aucune donnée reçue depuis { $ms } ms (délai de lecture des réglages réseau) ; le fichier partiel est supprimé.
 download-is-playlist = Cette adresse est { $kind ->
         [dash] un manifeste DASH : il s'ouvre directement depuis le serveur
-       *[hls] une playlist HLS : elle s'ouvre directement depuis le serveur, ou par la copie locale HLS (playlist et segments)
+        [hls] une playlist HLS : elle s'ouvre directement depuis le serveur, ou par la copie locale HLS (playlist et segments)
+       *[other] une playlist ou un manifeste : elle s'ouvre directement depuis le serveur
     }, pas comme un fichier téléchargé seul. Le fichier téléchargé est supprimé.
 download-manifest-budget = Copie impossible : { $cause ->
         [rewrite] une playlist réécrite dépasse le budget d'écriture d'un manifeste.

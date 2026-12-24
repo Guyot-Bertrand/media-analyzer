@@ -107,7 +107,7 @@ describe("HLS copy dialog", () => {
     covers("NET.DL.02");
     const budget = {
       type: "download" as const,
-      message: { id: "download-manifest-budget", params: [["playlists", { type: "uint", value: 64 }], ["text", { type: "uint", value: 1 }], ["segments", { type: "uint", value: 2 }]] },
+      message: { id: "download-manifest-budget", params: [["playlists", { type: "uint", value: 64 }], ["text", { type: "uint", value: 1 }], ["segments", { type: "uint", value: 2 }], ["cause", { type: "text", value: "playlists" }], ["fewer", { type: "text", value: "yes" }]] },
     };
     let n = 0;
     const transport = new FakeTransport().on("download_plan", () => (n++ === 0 ? { variants: VARIANTS, estimate_bytes: 0, free_bytes: 1e12, live: false } : (budget as never)));
