@@ -726,17 +726,17 @@ dash-baseurl-alternate = BaseURL de remplacement non suivie : { $url }.
 dash-missing-attribute = Attribut obligatoire absent : { $attribute }.
 dash-duplicate-id = Identifiant répété : { $element }@id = { $id }.
 dash-no-segment-info = Representation sans information de segment ni BaseURL : aucun segment.
-dash-timeline-gap = Trou de { $ticks } unités ({ $ms } ms) dans la SegmentTimeline avant le segment { $segment }.
-dash-timeline-overlap = Chevauchement de { $ticks } unités ({ $ms } ms) dans la SegmentTimeline avant le segment { $segment }.
+dash-timeline-gap = Trou de { $ticks } unités ({ $ms } ms) dans la SegmentTimeline avant le segment { $segment }.
+dash-timeline-overlap = Chevauchement de { $ticks } unités ({ $ms } ms) dans la SegmentTimeline avant le segment { $segment }.
 dash-timeline-repeat-invalid = Répétition S@r invalide ({ $repeat }) ; la SegmentTimeline n'est pas lue au-delà.
 dash-timeline-outside-period = Segment { $segment } hors de sa Period ({ $where ->
     [before_offset] avant presentationTimeOffset
    *[after_end] après la fin de la Period
 }).
 dash-segment-too-long = Segment { $segment } plus long que MPD@maxSegmentDuration.
-dash-period-overlap = Period commençant { $ms } ms avant la fin de la précédente.
-dash-period-gap = Trou de { $ms } ms avant cette Period.
-dash-period-sum-mismatch = Somme des durées des Period ({ $sum_ms } ms) différente de mediaPresentationDuration ({ $total_ms } ms).
+dash-period-overlap = Period commençant { $ms } ms avant la fin de la précédente.
+dash-period-gap = Trou de { $ms } ms avant cette Period.
+dash-period-sum-mismatch = Somme des durées des Period ({ $sum_ms } ms) différente de mediaPresentationDuration ({ $total_ms } ms).
 dash-period-empty = Period sans AdaptationSet.
 dash-profile-violation = Profil { $profile } non suivi : { $rule ->
     [segment_base_index] SegmentBase avec indexRange attendu, un fichier par Representation
@@ -751,7 +751,12 @@ dash-adaptationset-mixed = AdaptationSet hétérogène : { $what ->
 }
 dash-bandwidth-duplicate = Deux Representations de l'AdaptationSet ont le même débit déclaré.
 dash-xlink-unresolved = Lien xlink non suivi : { $href }.
-dash-live-mpd = MPD dynamique (direct), jamais reluN availabilityStartTime { $availability_start }, minimumUpdatePeriod { $minimum_update_period } ms, timeShiftBufferDepth { $time_shift_buffer_depth } ms.
+dash-live-mpd = MPD dynamique (direct), jamais reluN availabilityStartTime { $availability_start }, minimumUpdatePeriod { $minimum_update_period } ms, timeShiftBufferDepth { $time_shift_buffer_depth } ms.
 dash-protected = Contenu protégé : { $scheme } ({ $value }), default_KID { $kid }, systèmes { $systems }.
 dash-event-id-conflict = Deux Event d'identifiant { $id } aux données ou instants différents.
-dash-event-after-period = Event à { $ms } ms, après la fin de sa Period.
+dash-event-after-period = Event à { $ms } ms, après la fin de sa Period.
+dash-segment-duration-deviation = Segment { $segment } de { $ms } ms, à plus de 50 % des { $declared_ms } ms de @duration (DASH-IF IOP)
+dash-representation-duration-mismatch = Segments de la Representation d'une durée totale de { $ms } ms, pour une Period de { $period_ms } ms.
+dash-segment-count-mismatch = Representation vidéo de { $count } segments, contre { $reference } pour la première de l'AdaptationSet, à durée égale.
+dash-bitstream-switching-incompatible = bitstreamSwitching déclaré sur des profils de codec différents : { $codecs }, initialisations incompatibles (DASH-IF IOP)
+dash-live-window = Fenêtre du direct calculée à { $now } : segments { $first } à { $last }.

@@ -18,6 +18,7 @@
 mod addressing;
 mod base_url;
 mod finding;
+mod live;
 pub mod messages;
 mod model;
 mod parse;
@@ -34,6 +35,7 @@ pub use addressing::{
 };
 pub use base_url::{RepRef, base_url};
 pub use finding::{ElementPath, Finding, Pos};
+pub use live::{LiveWindow, live_window};
 pub use model::{
     AdaptationSet, BaseUrl, ContentKind, ContentProtection, Descriptor, Event, EventStream, Mpd,
     MpdType, Period, Representation, Xlink,

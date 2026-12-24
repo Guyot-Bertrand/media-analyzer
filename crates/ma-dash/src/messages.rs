@@ -189,6 +189,32 @@ pub const DASH_EVENT_AFTER_PERIOD: MsgDef = MsgDef {
     params: &["ms"],
 };
 
+/// Avertissement (DASH-IF IOP) : segment (autre que le dernier) dont la durée s'écarte de plus de 50 % de `@duration` ; ici la durée déclarée par la timeline (la mesure vient avec les segments).
+pub const DASH_SEGMENT_DURATION_DEVIATION: MsgDef = MsgDef {
+    id: "dash-segment-duration-deviation",
+    params: &["segment", "ms", "declared_ms"],
+};
+/// Avertissement : somme des durées des segments d'une Representation différente de la durée de sa `Period` de plus d'un segment.
+pub const DASH_REPRESENTATION_DURATION_MISMATCH: MsgDef = MsgDef {
+    id: "dash-representation-duration-mismatch",
+    params: &["ms", "period_ms"],
+};
+/// Avertissement : Representation vidéo d'un `AdaptationSet` de même durée totale que la première mais d'un autre nombre de segments (`reference` : celui de la première).
+pub const DASH_SEGMENT_COUNT_MISMATCH: MsgDef = MsgDef {
+    id: "dash-segment-count-mismatch",
+    params: &["count", "reference"],
+};
+/// Avertissement (DASH-IF IOP) : `@bitstreamSwitching=true` sur des Representations de profils de codec différents (AVC : `profile_idc` ; HEVC : profil général), inits incompatibles.
+pub const DASH_BITSTREAM_SWITCHING_INCOMPATIBLE: MsgDef = MsgDef {
+    id: "dash-bitstream-switching-incompatible",
+    params: &["codecs"],
+};
+/// Information : fenêtre de numéros d'un direct à `$Number$` sans timeline, calculée à l'heure `now`.
+pub const DASH_LIVE_WINDOW: MsgDef = MsgDef {
+    id: "dash-live-window",
+    params: &["now", "first", "last"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     DASH_ENCODING_UNSUPPORTED,
@@ -225,6 +251,11 @@ pub const MESSAGES: &[MsgDef] = &[
     DASH_PROTECTED,
     DASH_EVENT_ID_CONFLICT,
     DASH_EVENT_AFTER_PERIOD,
+    DASH_SEGMENT_DURATION_DEVIATION,
+    DASH_REPRESENTATION_DURATION_MISMATCH,
+    DASH_SEGMENT_COUNT_MISMATCH,
+    DASH_BITSTREAM_SWITCHING_INCOMPATIBLE,
+    DASH_LIVE_WINDOW,
 ];
 
 /// Sous-famille de chaque message de [`MESSAGES`] (les contrôles des tâches suivantes y ajoutent
@@ -264,6 +295,11 @@ const SUB_FAMILIES: &[(&str, &str)] = &[
     ("dash-protected", sub::PROTECTION),
     ("dash-event-id-conflict", sub::EVENTS),
     ("dash-event-after-period", sub::EVENTS),
+    ("dash-segment-duration-deviation", sub::ADDRESSING),
+    ("dash-representation-duration-mismatch", sub::ADDRESSING),
+    ("dash-segment-count-mismatch", sub::ADDRESSING),
+    ("dash-bitstream-switching-incompatible", sub::DECLARED),
+    ("dash-live-window", sub::LIVE),
 ];
 
 /// Sous-famille d'un message de la crate (une de [`sub::ALL`]) ; [`sub::MPD`] pour un message

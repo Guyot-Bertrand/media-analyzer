@@ -3,26 +3,31 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use ma_core::{Param, Severity};
 use ma_trace::covers;
 
-use ma_dash::{Finding, IOP_RULES, Url, check, drm_system_of_uuid, messages, parse, sub};
+use ma_dash::{
+    Finding, IOP_RULES, RepRef, Url, check, drm_system_of_uuid, live_window, messages, parse,
+    parse_datetime, sub,
+};
 
 fn loc() -> Url {
     Url::parse("http://h/c/manifest.mpd").unwrap()
 }
 
-/// MPD propre : un `AdaptationSet` vidéo, deux Representations, modèle à `$Number$`.
-const CLEAN: &str = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" profiles="urn:mpeg:dash:profile:isoff-live:2011" type="static" mediaPresentationDuration="PT10S" minBufferTime="PT2S">
-<Period id="p0" duration="PT10S">
-<AdaptationSet id="0" contentType="video" mimeType="video/mp4" codecs="avc1.64001e">
-<SegmentTemplate timescale="1000" duration="2000" media="s-$RepresentationID$-$Number$.m4s" initialization="i-$RepresentationID$.m4s"/>
-<Representation id="0" bandwidth="1000"/>
-<Representation id="1" bandwidth="2000"/>
-</AdaptationSet>
-</Period>
-</MPD>"#;
+/// MPD propre (`fixtures/rules/clean.mpd`) : un `AdaptationSet` vidéo, deux Representations, modèle à `$Number$`.
+static CLEAN: LazyLock<String> = LazyLock::new(|| fixture("clean.mpd"));
+
+fn fixture(name: &str) -> String {
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/rules")
+            .join(name),
+    )
+    .unwrap()
+}
 
 fn run(text: &str) -> (Vec<Finding>, Vec<Finding>) {
     let (mpd, parsed) = parse(text.as_bytes(), &loc()).unwrap();
@@ -57,7 +62,7 @@ fn corpus_mpd(name: &str) -> String {
 
 #[test]
 fn clean_is_clean() {
-    let (p, c) = run(CLEAN);
+    let (p, c) = run(&CLEAN);
     assert!(p.is_empty(), "{:?}", summary(&p));
     assert!(c.is_empty(), "{:?}", summary(&c));
 }
@@ -135,7 +140,9 @@ fn each_message_exactly() {
             format!("{as0}/Representation[0]"),
         ),
         (
+            // Audio : le nombre de segments des deux Representations diffère (1 s et 2 s).
             CLEAN
+                .replace("video", "audio")
                 .replace(r#"minBufferTime="PT2S""#, r#"minBufferTime="PT2S" maxSegmentDuration="PT1S""#)
                 .replace(
                     r#"<Representation id="1" bandwidth="2000"/>"#,
@@ -212,6 +219,52 @@ fn each_message_exactly() {
             "dash-event-after-period",
             format!("{p0}/EventStream[0]/Event[7]"),
         ),
+        (
+            CLEAN
+                .replace("video", "audio")
+                .replace(
+                    r#"<Representation id="0" bandwidth="1000"/>"#,
+                    r#"<Representation id="0" bandwidth="1000"><SegmentTemplate timescale="1000" duration="2000" media="o-$Number$.m4s"><SegmentTimeline><S t="0" d="2000"/><S d="4000"/><S d="2000" r="1"/></SegmentTimeline></SegmentTemplate></Representation>"#,
+                ),
+            "dash-segment-duration-deviation",
+            format!("{as0}/Representation[0]"),
+        ),
+        (
+            CLEAN
+                .replace("video", "audio")
+                .replace(
+                    r#"<Representation id="0" bandwidth="1000"/>"#,
+                    r#"<Representation id="0" bandwidth="1000"><SegmentTemplate timescale="1000" media="o-$Number$.m4s"><SegmentTimeline><S t="0" d="2000" r="2"/></SegmentTimeline></SegmentTemplate></Representation>"#,
+                ),
+            "dash-representation-duration-mismatch",
+            format!("{as0}/Representation[0]"),
+        ),
+        (
+            CLEAN
+                .replace(
+                    r#"<Representation id="0" bandwidth="1000"/>"#,
+                    r#"<Representation id="0" bandwidth="1000"><SegmentTemplate timescale="1000" media="o-$Number$.m4s"><SegmentTimeline><S t="0" d="2000" r="4"/></SegmentTimeline></SegmentTemplate></Representation>"#,
+                )
+                .replace(
+                    r#"<Representation id="1" bandwidth="2000"/>"#,
+                    r#"<Representation id="1" bandwidth="2000"><SegmentTemplate timescale="1000" media="o-$Number$.m4s"><SegmentTimeline><S t="0" d="2500" r="3"/></SegmentTimeline></SegmentTemplate></Representation>"#,
+                ),
+            "dash-segment-count-mismatch",
+            format!("{as0}/Representation[1]"),
+        ),
+        (
+            CLEAN
+                .replace(
+                    r#"codecs="avc1.64001e">"#,
+                    r#"codecs="avc1.64001e" bitstreamSwitching="true">"#,
+                )
+                .replace(
+                    r#"<Representation id="1" bandwidth="2000"/>"#,
+                    r#"<Representation id="1" bandwidth="2000" codecs="avc1.4d401e"/>"#,
+                ),
+            "dash-bitstream-switching-incompatible",
+            as0.into(),
+        ),
     ];
     for (text, id, path) in cases {
         let f = checked(&text);
@@ -225,10 +278,21 @@ fn each_message_exactly() {
             | "dash-period-sum-mismatch"
             | "dash-period-empty"
             | "dash-event-id-conflict"
-            | "dash-event-after-period" => Severity::Warning,
+            | "dash-event-after-period"
+            | "dash-segment-duration-deviation"
+            | "dash-representation-duration-mismatch"
+            | "dash-segment-count-mismatch"
+            | "dash-bitstream-switching-incompatible" => Severity::Warning,
             _ => Severity::Error,
         };
         assert_eq!(sev, expected, "{id}");
+        if id == "dash-segment-duration-deviation" {
+            assert_eq!(param(&f[0], "segment"), Param::UInt(2));
+        }
+        if id == "dash-segment-count-mismatch" {
+            assert_eq!(param(&f[0], "count"), Param::UInt(4));
+            assert_eq!(param(&f[0], "reference"), Param::UInt(5));
+        }
     }
 }
 
@@ -451,7 +515,13 @@ fn protection_signalled() {
 #[test]
 fn iop_rules_listed() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
-    assert_ne!(IOP_RULES.len(), 0);
+    for id in [
+        "dash-adaptationset-mixed",
+        "dash-segment-duration-deviation",
+        "dash-bitstream-switching-incompatible",
+    ] {
+        assert!(IOP_RULES.contains(&id), "{id}");
+    }
     for id in IOP_RULES {
         assert!(messages::MESSAGES.iter().any(|m| m.id == *id), "{id}");
         for lang in ["fr", "en"] {
@@ -498,4 +568,58 @@ fn findings_capped_and_no_panic() {
         r#"<S t="{m}" d="{m}" r="{m}"/><S d="{m}"/>"#,
         m = u64::MAX
     )));
+}
+
+/// Fenêtre d'un direct à `$Number$` sans timeline, horloge injectée : `d` = 2 s,
+/// `availabilityStartTime` = `now − 100 s`, `timeShiftBufferDepth` = 30 s, `startNumber` 1 →
+/// 36..=50 ; `dash-live-window` cite l'heure de calcul.
+#[covers("DASH.LIVE.01")]
+#[test]
+fn window_from_clock() {
+    let text = fixture("live_number.mpd");
+    let (mpd, _) = parse(text.as_bytes(), &loc()).unwrap();
+    let rep = RepRef {
+        period: 0,
+        set: 0,
+        rep: 0,
+    };
+    let now = parse_datetime("2026-01-01T00:01:40Z").unwrap();
+    let w = live_window(&mpd, rep, now).unwrap();
+    assert_eq!((w.first, w.last), (36, 50));
+    let f = &w.finding;
+    assert_eq!(f.def.id, "dash-live-window");
+    assert_eq!(f.severity, Severity::Info);
+    assert_eq!(f.sub_family, sub::LIVE);
+    assert_eq!(f.pos.path.0, "Period[0]/AdaptationSet[0]/Representation[0]");
+    assert_eq!(txt(f, "now"), "2026-01-01T00:01:40Z");
+    assert_eq!(param(f, "first"), Param::UInt(36));
+    assert_eq!(param(f, "last"), Param::UInt(50));
+
+    // Sans timeShiftBufferDepth : depuis startNumber ; avant le début : pas de fenêtre.
+    let (mpd2, _) = parse(
+        text.replace(r#" timeShiftBufferDepth="PT30S""#, "")
+            .as_bytes(),
+        &loc(),
+    )
+    .unwrap();
+    let w = live_window(&mpd2, rep, now).unwrap();
+    assert_eq!((w.first, w.last), (1, 50));
+    assert!(live_window(&mpd, rep, parse_datetime("2025-12-31T23:59:00Z").unwrap()).is_none());
+    // MPD statique, timeline ou rang inconnu : pas de fenêtre.
+    let (stat, _) = parse(CLEAN.as_bytes(), &loc()).unwrap();
+    assert!(live_window(&stat, rep, now).is_none());
+    assert!(
+        live_window(
+            &mpd,
+            RepRef {
+                period: 0,
+                set: 0,
+                rep: 9
+            },
+            now
+        )
+        .is_none()
+    );
+    // Valeurs extrêmes : aucune panique.
+    assert!(live_window(&mpd, rep, parse_datetime("9999-12-31T23:59:59Z").unwrap()).is_some());
 }

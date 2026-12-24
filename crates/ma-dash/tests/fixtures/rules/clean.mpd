@@ -1,0 +1,9 @@
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xlink="http://www.w3.org/1999/xlink" profiles="urn:mpeg:dash:profile:isoff-live:2011" type="static" mediaPresentationDuration="PT10S" minBufferTime="PT2S">
+<Period id="p0" duration="PT10S">
+<AdaptationSet id="0" contentType="video" mimeType="video/mp4" codecs="avc1.64001e">
+<SegmentTemplate timescale="1000" duration="2000" media="s-$RepresentationID$-$Number$.m4s" initialization="i-$RepresentationID$.m4s"/>
+<Representation id="0" bandwidth="1000"/>
+<Representation id="1" bandwidth="2000"/>
+</AdaptationSet>
+</Period>
+</MPD>

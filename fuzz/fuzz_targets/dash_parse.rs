@@ -1,13 +1,14 @@
 //! Lecture d'un MPD (`ma_dash::parse`) sur des octets quelconques : jamais de panique, constats
 //! bornés et numéros de ligne dans le texte ; `is_mpd` jamais en panique non plus ; adressage
 //! des segments (`segments`) borné et sans panique, aux extrémités de chaque liste ; contrôles
-//! (`check`) sans panique, constats bornés par message.
+//! (`check`) sans panique, constats bornés par message ; fenêtre d'un direct (`live_window`) à
+//! une heure fixe, sans panique.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use ma_dash::{
     MAX_FINDINGS_PER_MESSAGE, MAX_SEGMENTS_PER_REPRESENTATION, RepRef, Url, check, is_mpd,
-    messages, parse, segments,
+    live_window, messages, parse, parse_datetime, segments,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -15,7 +16,9 @@ fuzz_target!(|data: &[u8]| {
     let base = Url::parse("http://h/p/manifest.mpd").expect("base constante");
     if let Ok((mpd, findings)) = parse(data, &base) {
         // Une ligne au plus par octet (UTF-16 : moins encore).
-        let lines = u32::try_from(data.len()).unwrap_or(u32::MAX).saturating_add(1);
+        let lines = u32::try_from(data.len())
+            .unwrap_or(u32::MAX)
+            .saturating_add(1);
         for def in messages::MESSAGES {
             let n = findings.iter().filter(|f| f.def.id == def.id).count();
             assert!(n <= MAX_FINDINGS_PER_MESSAGE, "{}", def.id);
@@ -28,9 +31,11 @@ fuzz_target!(|data: &[u8]| {
             assert!(n <= MAX_FINDINGS_PER_MESSAGE, "{}", def.id);
         }
         let reps = mpd.periods.iter().enumerate().flat_map(|(p, period)| {
-            period.adaptation_sets.iter().enumerate().flat_map(move |(s, set)| {
-                (0..set.representations.len()).map(move |r| (p, s, r))
-            })
+            period
+                .adaptation_sets
+                .iter()
+                .enumerate()
+                .flat_map(move |(s, set)| (0..set.representations.len()).map(move |r| (p, s, r)))
         });
         for (p, s, r) in reps.take(64) {
             let rep = RepRef {
@@ -38,6 +43,11 @@ fuzz_target!(|data: &[u8]| {
                 set: u32::try_from(s).unwrap_or(u32::MAX),
                 rep: u32::try_from(r).unwrap_or(u32::MAX),
             };
+            if let Ok(now) = parse_datetime("2030-01-01T00:00:00Z")
+                && let Some(w) = live_window(&mpd, rep, now)
+            {
+                assert!(w.first <= w.last);
+            }
             if let Ok(it) = segments(&mpd, rep, &base) {
                 assert!(it.len() <= MAX_SEGMENTS_PER_REPRESENTATION);
                 let _ = it.iter().take(4).count();

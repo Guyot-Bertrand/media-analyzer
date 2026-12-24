@@ -8,20 +8,27 @@ use std::collections::{HashMap, HashSet};
 use ma_core::{MsgDef, Param, Severity};
 
 use crate::messages::{
-    DASH_ADAPTATIONSET_MIXED, DASH_BANDWIDTH_DUPLICATE, DASH_DUPLICATE_ID, DASH_EVENT_AFTER_PERIOD,
-    DASH_EVENT_ID_CONFLICT, DASH_FINDINGS_CAPPED, DASH_LIVE_MPD, DASH_MALFORMED_ATTRIBUTE,
-    DASH_MISSING_ATTRIBUTE, DASH_NO_SEGMENT_INFO, DASH_PERIOD_EMPTY, DASH_PERIOD_GAP,
-    DASH_PERIOD_OVERLAP, DASH_PERIOD_SUM_MISMATCH, DASH_SEGMENT_TOO_LONG, DASH_TEMPLATE_INVALID,
+    DASH_ADAPTATIONSET_MIXED, DASH_BANDWIDTH_DUPLICATE, DASH_BITSTREAM_SWITCHING_INCOMPATIBLE,
+    DASH_DUPLICATE_ID, DASH_EVENT_AFTER_PERIOD, DASH_EVENT_ID_CONFLICT, DASH_FINDINGS_CAPPED,
+    DASH_LIVE_MPD, DASH_MALFORMED_ATTRIBUTE, DASH_MISSING_ATTRIBUTE, DASH_NO_SEGMENT_INFO,
+    DASH_PERIOD_EMPTY, DASH_PERIOD_GAP, DASH_PERIOD_OVERLAP, DASH_PERIOD_SUM_MISMATCH,
+    DASH_REPRESENTATION_DURATION_MISMATCH, DASH_SEGMENT_COUNT_MISMATCH,
+    DASH_SEGMENT_DURATION_DEVIATION, DASH_SEGMENT_TOO_LONG, DASH_TEMPLATE_INVALID,
     DASH_TIMELINE_GAP, DASH_TIMELINE_OUTSIDE_PERIOD, DASH_TIMELINE_OVERLAP,
     DASH_TIMELINE_REPEAT_INVALID, DASH_XLINK_UNRESOLVED, sub_family,
 };
 use crate::{
-    AdaptationSet, ElementPath, Finding, MAX_FINDINGS_PER_MESSAGE, MAX_PARAM_CHARS, Mpd, MpdType,
-    MultiCommon, Nanos, Period, Pos, Representation, Timeline, Url, profile, protection,
+    AdaptationSet, AddressingKind, ContentKind, ElementPath, Finding, MAX_FINDINGS_PER_MESSAGE,
+    MAX_PARAM_CHARS, Mpd, MpdType, MultiCommon, Nanos, Period, Pos, RepRef, Representation,
+    Timeline, Url, profile, protection, segments,
 };
 
 /// Messages des règles DASH-IF IOP (texte terminé par « (DASH-IF IOP) »).
-pub const IOP_RULES: &[&str] = &["dash-adaptationset-mixed"];
+pub const IOP_RULES: &[&str] = &[
+    "dash-adaptationset-mixed",
+    "dash-segment-duration-deviation",
+    "dash-bitstream-switching-incompatible",
+];
 
 /// Entrées `S` examinées au plus par timeline (bornée par la lecture, revérifiée ici).
 const MAX_TIMELINE_STEPS: u64 = 200_000;
@@ -83,17 +90,16 @@ fn missing(out: &mut Out, pos: &Pos, attribute: &str) {
     );
 }
 
-/// Contrôles du MPD (aucune requête : `location` sert seulement de base aux URL citées).
+/// Contrôles du MPD (aucune requête : `location` sert seulement de base au calcul des segments).
 #[must_use]
 pub fn check(mpd: &Mpd, location: &Url) -> Vec<Finding> {
-    let _ = location;
     let mut out = Out {
         findings: Vec::new(),
         seen: HashSet::new(),
         counts: HashMap::new(),
     };
     mpd_level(&mut out, mpd);
-    periods(&mut out, mpd);
+    periods(&mut out, mpd, location);
     profile::check(mpd, &mut |pos, def, sev, params| {
         out.emit(pos, def, sev, params);
     });
@@ -183,10 +189,10 @@ fn dup(out: &mut Out, pos: &Pos, element: &str, id: &str) {
     );
 }
 
-fn periods(out: &mut Out, mpd: &Mpd) {
+fn periods(out: &mut Out, mpd: &Mpd, location: &Url) {
     let mut prev_end: Option<Nanos> = None;
     let mut sum = Some(Nanos(0));
-    for p in &mpd.periods {
+    for (pi, p) in mpd.periods.iter().enumerate() {
         if let (Some(start), Some(end)) = (p.start, prev_end) {
             if start < end {
                 out.emit(
@@ -215,7 +221,7 @@ fn periods(out: &mut Out, mpd: &Mpd) {
         if p.adaptation_sets.is_empty() {
             out.emit(&p.pos, &DASH_PERIOD_EMPTY, Severity::Warning, Vec::new());
         }
-        period(out, mpd, p);
+        period(out, mpd, pi, p, location);
     }
     // Fin de la dernière Period (les trous sont signalés à part) contre la durée totale.
     let explicit = mpd.periods.iter().all(|p| p.duration.is_some());
@@ -241,13 +247,13 @@ fn ms_between(a: Nanos, b: Nanos) -> Param {
     Param::UInt(b.0.saturating_sub(a.0) / 1_000_000)
 }
 
-fn period(out: &mut Out, mpd: &Mpd, p: &Period) {
+fn period(out: &mut Out, mpd: &Mpd, pi: usize, p: &Period, location: &Url) {
     let mut set_ids = HashSet::new();
     let mut rep_ids = HashSet::new();
     for es in &p.event_streams {
         event_stream(out, p, es);
     }
-    for a in &p.adaptation_sets {
+    for (si, a) in p.adaptation_sets.iter().enumerate() {
         if let Some(id) = a.id
             && !set_ids.insert(id)
         {
@@ -264,8 +270,8 @@ fn period(out: &mut Out, mpd: &Mpd, p: &Period) {
                 out.emit(pos, def, sev, params);
             },
         );
-        for (rank, r) in a.representations.iter().enumerate() {
-            let _ = rank;
+        let mut broken = HashSet::new();
+        for (ri, r) in a.representations.iter().enumerate() {
             match &r.id {
                 None => missing(out, &at(&r.pos, "@id"), "Representation@id"),
                 Some(id) => {
@@ -296,7 +302,94 @@ fn period(out: &mut Out, mpd: &Mpd, p: &Period) {
                     out.emit(pos, def, sev, params);
                 },
             );
-            addressing(out, mpd, p, a, r);
+            if !addressing(out, mpd, p, a, r) {
+                broken.insert(ri);
+            }
+        }
+        durations(out, mpd, (pi, si), p, a, &broken, location);
+    }
+}
+
+/// Étendue déclarée des segments d'une Representation : nombre, durée totale et plus longue
+/// durée de segment (premier ou dernier), en nanosecondes. `None` : adressage `SegmentBase`,
+/// liste bornée ou vide, rang inconnu.
+fn extent(mpd: &Mpd, rep: RepRef, location: &Url) -> Option<(AddressingKind, u64, u64, u64)> {
+    let it = segments(mpd, rep, location).ok()?;
+    if it.capped() || it.is_empty() || it.kind() == AddressingKind::Base {
+        return None;
+    }
+    let first = it.get(0)?;
+    let last = it.get(it.len() - 1)?;
+    let total = last
+        .start
+        .0
+        .checked_add(last.duration.0)?
+        .checked_sub(first.start.0)?;
+    Some((
+        it.kind(),
+        it.len(),
+        total,
+        first.duration.0.max(last.duration.0),
+    ))
+}
+
+/// Somme des durées de chaque Representation contre sa Period (timeline et liste) et nombre de
+/// segments des Representations vidéo de même durée totale (DASH.CHECK.04, partie déclarée).
+fn durations(
+    out: &mut Out,
+    mpd: &Mpd,
+    (pi, si): (usize, usize),
+    p: &Period,
+    a: &AdaptationSet,
+    broken: &HashSet<usize>,
+    location: &Url,
+) {
+    let (Ok(period), Ok(set)) = (u32::try_from(pi), u32::try_from(si)) else {
+        return;
+    };
+    let mut reference: Option<(u64, u64)> = None;
+    for (ri, r) in a.representations.iter().enumerate() {
+        if broken.contains(&ri) {
+            continue;
+        }
+        let Ok(rep) = u32::try_from(ri) else { return };
+        let Some((kind, count, total, longest)) =
+            extent(mpd, RepRef { period, set, rep }, location)
+        else {
+            continue;
+        };
+        if kind != AddressingKind::TemplateNumber
+            && let Some(pd) = p.resolved_duration
+            && total.abs_diff(pd.0) > longest
+        {
+            out.emit(
+                &r.pos,
+                &DASH_REPRESENTATION_DURATION_MISMATCH,
+                Severity::Warning,
+                vec![
+                    ("ms", Param::UInt(total / 1_000_000)),
+                    ("period_ms", Param::UInt(pd.0 / 1_000_000)),
+                ],
+            );
+        }
+        if a.kind != ContentKind::Video {
+            continue;
+        }
+        match reference {
+            None => reference = Some((count, total)),
+            Some((ref_count, ref_total)) => {
+                if count != ref_count && total.abs_diff(ref_total) <= longest {
+                    out.emit(
+                        &r.pos,
+                        &DASH_SEGMENT_COUNT_MISMATCH,
+                        Severity::Warning,
+                        vec![
+                            ("count", Param::UInt(count)),
+                            ("reference", Param::UInt(ref_count)),
+                        ],
+                    );
+                }
+            }
         }
     }
 }
@@ -344,10 +437,55 @@ fn adaptation_set(out: &mut Out, a: &AdaptationSet) {
             Vec::new(),
         );
     }
+    if a.bitstream_switching == Some(true) {
+        bitstream_switching(out, a);
+    }
+}
+
+/// Profil de codec d'une Representation, quand il se lit dans `@codecs` : AVC (`avc1`, `avc3`)
+/// par `profile_idc` (deux premiers chiffres hexadécimaux), HEVC (`hvc1`, `hev1`) par le profil
+/// général (deuxième champ). Autres codecs : non jugés.
+fn codec_profile(codecs: &str) -> Option<(&str, &str)> {
+    let first = codecs.split(',').next()?.trim();
+    let (family, rest) = first.split_once('.')?;
+    match family {
+        "avc1" | "avc3" => Some(("avc", rest.get(..2)?)),
+        "hvc1" | "hev1" => Some(("hevc", rest.split('.').next()?)),
+        _ => None,
+    }
+}
+
+/// `@bitstreamSwitching=true` (DASH-IF IOP) : les inits doivent convenir à toutes les
+/// Representations ; des profils AVC ou HEVC différents ne le permettent pas. La comparaison des
+/// inits elles-mêmes vient avec les segments.
+fn bitstream_switching(out: &mut Out, a: &AdaptationSet) {
+    let mut profiles = HashSet::new();
+    let mut codecs: Vec<&str> = Vec::new();
+    for r in &a.representations {
+        let Some(c) = r.codecs.as_deref() else {
+            continue;
+        };
+        if let Some(p) = codec_profile(c) {
+            profiles.insert(p);
+            if !codecs.contains(&c) {
+                codecs.push(c);
+            }
+        }
+    }
+    if profiles.len() > 1 {
+        out.emit(
+            &a.pos,
+            &DASH_BITSTREAM_SWITCHING_INCOMPATIBLE,
+            Severity::Warning,
+            vec![("codecs", text(&codecs.join(",")))],
+        );
+    }
 }
 
 /// Information de segment effective (la plus proche de la Representation à chaque type).
-fn addressing(out: &mut Out, mpd: &Mpd, p: &Period, a: &AdaptationSet, r: &Representation) {
+/// Contrôles d'adressage d'une Representation ; faux si ses segments ne sont pas calculables
+/// (aucune information, modèle invalide, timeline arrêtée).
+fn addressing(out: &mut Out, mpd: &Mpd, p: &Period, a: &AdaptationSet, r: &Representation) -> bool {
     let levels = [&r.segment_info, &a.segment_info, &p.segment_info];
     let template = levels.iter().find_map(|l| l.template.as_ref());
     let list = levels.iter().find_map(|l| l.list.as_ref());
@@ -358,8 +496,9 @@ fn addressing(out: &mut Out, mpd: &Mpd, p: &Period, a: &AdaptationSet, r: &Repre
         || !mpd.base_urls.is_empty();
     if template.is_none() && list.is_none() && base.is_none() && !has_base_url {
         out.emit(&r.pos, &DASH_NO_SEGMENT_INFO, Severity::Error, Vec::new());
-        return;
+        return false;
     }
+    let mut ok = true;
     let pick = |f: fn(&MultiCommon) -> Option<u64>| {
         levels
             .iter()
@@ -406,6 +545,7 @@ fn addressing(out: &mut Out, mpd: &Mpd, p: &Period, a: &AdaptationSet, r: &Repre
             } else {
                 number && no_timeline && duration.is_none()
             };
+            ok &= !bad;
             if bad {
                 out.emit(
                     &at(tpos, "@media"),
@@ -429,8 +569,9 @@ fn addressing(out: &mut Out, mpd: &Mpd, p: &Period, a: &AdaptationSet, r: &Repre
         );
     }
     if let Some(tl) = timeline {
-        timeline_checks(out, mpd, p, a, r, &tl, timescale, pto);
+        ok &= timeline_checks(out, mpd, p, a, r, &tl, timescale, pto, duration);
     }
+    ok
 }
 
 /// Plus long que `maxSegmentDuration` de plus de 1 % : les empaqueteurs arrondissent la valeur
@@ -459,7 +600,8 @@ fn timeline_checks(
     tl: &Timeline,
     timescale: u32,
     pto: u64,
-) {
+    declared: Option<u64>,
+) -> bool {
     let start_number = [&r.segment_info, &a.segment_info, &p.segment_info]
         .iter()
         .filter_map(|l| {
@@ -497,7 +639,7 @@ fn timeline_checks(
                     ("reason", text("zero")),
                 ],
             );
-            return;
+            return false;
         }
         if s.r < -1 || (s.r == -1 && entries.get(i + 1).is_some_and(|n| n.t.is_none())) {
             out.emit(
@@ -506,7 +648,7 @@ fn timeline_checks(
                 Severity::Error,
                 vec![("repeat", Param::Int(s.r))],
             );
-            return;
+            return false;
         }
         let t = s.t.or(cursor).unwrap_or(0);
         if let Some(c) = cursor {
@@ -570,15 +712,32 @@ fn timeline_checks(
             u64::try_from(s.r).unwrap_or(0)
         };
         let count = repeat.saturating_add(1);
+        // ±50 % de `@duration` (DASH-IF IOP), sauf le dernier segment de la timeline.
+        let last_alone = i + 1 == entries.len() && count == 1;
+        if let Some(dd) = declared.filter(|dd| *dd > 0)
+            && !last_alone
+            && s.d.abs_diff(dd) > dd / 2
+        {
+            out.emit(
+                &r.pos,
+                &DASH_SEGMENT_DURATION_DEVIATION,
+                Severity::Warning,
+                vec![
+                    ("segment", Param::UInt(number)),
+                    ("ms", Param::UInt(ticks_ms(s.d, timescale))),
+                    ("declared_ms", Param::UInt(ticks_ms(dd, timescale))),
+                ],
+            );
+        }
         steps = steps.saturating_add(count);
         if steps > MAX_TIMELINE_STEPS {
-            return;
+            return false;
         }
         let Some(span) = s.d.checked_mul(count) else {
-            return;
+            return false;
         };
         let Some(end) = t.checked_add(span) else {
-            return;
+            return false;
         };
         number = number.saturating_add(count);
         cursor = Some(end);
@@ -600,6 +759,7 @@ fn timeline_checks(
             }
         }
     }
+    true
 }
 
 fn event_stream(out: &mut Out, p: &Period, es: &crate::EventStream) {
