@@ -126,7 +126,7 @@ Définis dans `crates/ma-open/src/messages.rs`, émis par `crates/ma-open/src/bm
 | `mp4-decl-elst-not-on-sample` | Avertissement | MP4.DECL.04 | `entry` |
 | `mp4-decl-bitrate` | Avertissement | MP4.DECL.05 | `source`, `tolerance_pct` |
 | `mp4-decl-frame-rate` | Avertissement | MP4.DECL.05 | — |
-| `mp4-decl-limit` | Avertissement | MP4.DECL.01 à 05 | `track`, `limit`, `kind` (`flags`, `findings`, `edits`) seulement |
+| `mp4-decl-limit` | Avertissement | MP4.DECL.01 à 05 | `track`, `limit`, `kind` (`flags`, `findings`, `edits`, `durations`) seulement |
 
 ### 6.2 Téléchargement et copie locale (NET.DL.01, NET.DL.02)
 
@@ -135,11 +135,12 @@ Définis dans `crates/ma-engine/src/messages.rs` (`download-*`) et `crates/ma-op
 | Identifiant | Nature | Paramètres |
 |---|---|---|
 | `download-no-space` | refus ou arrêt faute de place (disque ou taille maximale de l'espace de travail) | `needed`, `free` |
-| `download-no-dir` | dossier Téléchargements introuvable | `dir` |
+| `download-no-dir` | dossier Téléchargements déterminé mais absent | `dir` |
+| `download-dir-unknown` | dossier Téléchargements indéterminé (aucun nom technique montré) | — |
 | `download-length-mismatch` | corps plus court que `Content-Length`, reprises épuisées ; fichier partiel supprimé | `received`, `expected` |
 | `download-stalled` | flux arrêté plus longtemps que le délai de lecture des réglages réseau ; fichier partiel supprimé | `ms` |
-| `download-is-playlist` | ressource seule qui est une playlist (HLS ou DASH) : jamais ouverte, renvoi à la copie HLS | — |
-| `download-manifest-budget` | copie HLS refusée : playlists choisies au-delà du budget de lecture d'un manifeste | `playlists`, `text`, `segments` |
+| `download-is-playlist` | ressource seule qui est une playlist HLS ou un manifeste DASH : pas ouverte comme fichier téléchargé (fichier supprimé) ; l'interface (Ruling 35) passe pour HLS directement à la fenêtre de copie locale, et pour DASH revient à « Ouvrir une URL », case décochée, avec « copie locale DASH pas encore disponible » (ouverture directe) | `kind` (`hls`, `dash`, lu dans le contenu) |
+| `download-manifest-budget` | copie HLS refusée : budget d'un manifeste dépassé (playlists, texte, segments, réécriture, URI par ligne, taille du plan, dossiers) | `playlists`, `text`, `segments`, `cause`, `fewer` (`yes` : moins de variantes peut aider) |
 | `download-done` | téléchargement fini (cycle de vie) | `path`, `bytes` |
 | `ott-local-copy` | information : le manifeste ouvert est une copie locale | `url` |
 | `ott-local-copy-live` | avertissement : copie d'une playlist en direct, instantané des segments listés | `url` |

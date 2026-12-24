@@ -644,11 +644,17 @@ Mineures différées des Tâches 2 à 20, classées « peut attendre » par la r
 
 Points ouverts à la clôture de M8c (Tâche 10), à trancher avec le porteur :
 
-- **Interface du téléchargement sans maquette** (Ruling 4) : la Tâche 9d est faite avec les composants existants ; captures envoyées au porteur, retour attendu (une maquette ferait reprendre la 9d).
+- **Interface du téléchargement sans maquette** (Ruling 4) : la Tâche 9d est faite avec les composants existants, sans maquette ; présentation approuvée par le porteur sur captures (2026-12-24). Ses retours ont donné le Ruling 34 (le téléchargement reste un choix : avertissement, pas d'échec) puis le Ruling 35 (« Ouvrir une URL » = la case « Télécharger puis ouvrir » et un seul bouton « Ouvrir » ; avertissement ambre seulement case décochée et URL de playlist ; case cochée : HLS directement à la fenêtre de copie, DASH un simple message), faits à la vague finale.
 - **Connexions d'une copie HLS** : la « limite de connexions des réglages OTT » de NET.DL.02 est la constante `ma_open::ott::NET_CONNECTIONS` (4), celle des lectures OTT ; aucun réglage nouveau (C9).
 - **PERF.MP4.OPEN.01** reste `validated` : indexation du MP4 à 11,1 % de celle du TS en M8b (< 10 % visé) ; le seuil est à trancher par le porteur au plus tard à la relecture globale de M8d (C10). Les contrôles de M8c n'y ajoutent rien de mesurable (`20-mesures-m8c.md` §2).
-- **À confirmer au bilan** : identifiants d'URL gardés tels quels dans une copie locale (Ruling 28) ; case « Télécharger puis ouvrir » gardée cochée au retour après un échec (Ruling 31).
-- **Vers M8d** : NET.DL.03 (copie DASH) réutilise `ma_open::ott::copy` et devra appliquer la même vérification finale des URI ; `SERVER-URI` et `X-ASSET-*` ne sont ni réécrits ni vérifiés par la copie HLS ; `DeclaredChecker::set_movie` est le point d'attache d'un nouvel init DASH (C8).
+- **À confirmer au bilan** : identifiants d'URL gardés tels quels dans une copie locale (Ruling 28) ; case « Télécharger puis ouvrir » gardée cochée au retour après un vrai échec (Ruling 31 ; jamais après `download-is-playlist`) ; en choix partiel, le maître copié est réécrit (variantes non choisies rendues distantes, Rulings 29 et 33), écart voulu à l'acceptation de NET.DL.02.
+- **Vers M8d** :
+  - NET.DL.03 (copie DASH) réutilise `ma_open::ott::copy` (transfert, budget, `safe_rel`/`classify`, origine, original) ; il lui faut un extracteur d'URI par format : la réécriture (`map_uris`/`uri_spans`, `rewrite_at`) et le contrôle final (`confine`) ne connaissent que la syntaxe ligne à ligne de HLS et détruiraient un MPD ; `plan_dash`, et le branchement de `transfer_hls`/`plan_view` du moteur.
+  - Contrôle final (`confine`) des éléments DASH qui portent une URL (`BaseURL`, `SegmentTemplate@media`/`@initialization`, `SegmentURL@media`, `Initialization@sourceURL`, `Location`, `PatchLocation`…), comme pour les URI HLS.
+  - Ouverture directe d'un DASH : jusqu'à M8d, l'avertissement « ouverte directement depuis le serveur » vaut aussi pour une URL `.mpd`, que le moteur de M8c n'ouvre pas encore ; le message « copie locale DASH pas encore disponible » est à retirer avec NET.DL.03.
+  - Test pont : MPD servi sans extension, case cochée → retour à « Ouvrir une URL », case décochée → « Ouvrir » → session prête.
+  - `SERVER-URI` et `X-ASSET-*` ne sont ni réécrits ni vérifiés par la copie HLS ; `DeclaredChecker::set_movie` est le point d'attache d'un nouvel init DASH (C8).
+- **Dette M8b** (Ruling 36) : un fMP4 coupé dans son dernier `mdat` ne lève pas `mp4-box-truncated` (le MP4 non fragmenté, si) ; comportement figé par l'injecteur (`mp4x_samples_beyond_file`), à corriger dans un lot de dette (la recette gagnera alors l'attendu).
 - **Tests lents ignorés** (`manifest_budget_real_constants`, `million_refused_uris_bounded`) : hors de la CI, à lancer avant chaque fusion qui touche `ma_open::ott::copy` (`20-mesures-m8c.md` §5).
 
 ## Reports de M2b vers M8
