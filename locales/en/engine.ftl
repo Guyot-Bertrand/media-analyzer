@@ -714,6 +714,12 @@ dash-malformed-attribute = Malformed value: { $attribute } = { $value } ({ $reas
     [entity] unknown entity
     [range] inverted byte range
     [missing] required attribute missing
+    [unsafe_id] identifier unusable in a path, no segment
+    [zero] zero value, no segment
    *[syntax] syntax
 }).
 dash-findings-capped = Message { $message } too frequent: { $omitted } further occurrence(s) not kept.
+dash-segment-info-conflict = Two segment addressing types at the same level ({ $level }): no segment.
+dash-template-invalid = Invalid URL template: { $template }; no segment.
+dash-segment-count-capped = More than { $limit } segments: list capped.
+dash-baseurl-alternate = Alternate BaseURL not followed: { $url }.

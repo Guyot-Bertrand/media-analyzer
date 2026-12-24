@@ -1,0 +1,476 @@
+//! Adressage des segments d'une `Representation` (ISO/IEC 23009-1 §5.3.9) : héritage des
+//! déclarations `Period` › `AdaptationSet` › `Representation`, `SegmentTemplate` (`$Number$`,
+//! `SegmentTimeline`), `SegmentList`, `SegmentBase`. Calcul paresseux et borné : seule la
+//! timeline compacte (une entrée par `S`) est gardée ; `get` par recherche binaire.
+//!
+//! Toute valeur du MPD est non fiable : arithmétique vérifiée (u128 pour les conversions), `r`
+//! négatif, `d` nul et débordements n'entraînent ni panique ni boucle.
+
+use ma_core::{Param, Severity};
+use url::Url;
+
+use crate::base_url::{RepRef, base_url};
+use crate::messages::{
+    DASH_MALFORMED_ATTRIBUTE, DASH_SEGMENT_COUNT_CAPPED, DASH_SEGMENT_INFO_CONFLICT, sub_family,
+};
+use crate::{
+    ByteRange, Finding, MAX_PARAM_CHARS, Mpd, MultiCommon, Nanos, Pos, SegmentBaseDecl,
+    SegmentInfoDecl, SegmentUrl, Template, Timeline, UrlRange,
+};
+
+/// Segments calculés au plus par Representation ; au-delà, `dash-segment-count-capped`.
+pub const MAX_SEGMENTS_PER_REPRESENTATION: u64 = 200_000;
+
+const NS: u128 = 1_000_000_000;
+
+/// Type d'adressage effectif.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddressingKind {
+    TemplateNumber,
+    TemplateTimeline,
+    List,
+    Base,
+}
+
+/// Un segment : rang (à partir de 0), `$Number$` et `$Time$` le cas échéant, début dans la
+/// Period, durée, URI résolue et plage d'octets (`SegmentList`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentRef {
+    pub rank: u32,
+    pub number: Option<u64>,
+    pub time: Option<u64>,
+    pub start: Nanos,
+    pub duration: Nanos,
+    pub uri: Url,
+    pub range: Option<ByteRange>,
+}
+
+/// Suite de segments de même durée d'une `SegmentTimeline` (un `S`).
+#[derive(Debug, Clone, Copy)]
+struct Run {
+    first: u64,
+    t: u64,
+    d: u64,
+    count: u64,
+}
+
+#[derive(Debug, Clone)]
+enum Source {
+    Template(Template),
+    List(Vec<SegmentUrl>),
+    None,
+}
+
+/// Segments d'une Representation, calculés à la demande.
+#[derive(Debug, Clone)]
+pub struct SegmentIter {
+    kind: AddressingKind,
+    len: u64,
+    capped: bool,
+    init: Option<(Url, Option<ByteRange>)>,
+    base_decl: Option<SegmentBaseDecl>,
+    anchor: Pos,
+    findings: Vec<Finding>,
+    base: Url,
+    source: Source,
+    /// Vide : durée fixe `seg_d`.
+    runs: Vec<Run>,
+    rep_id: String,
+    bandwidth: u64,
+    start_number: u64,
+    timescale: u64,
+    pto: u64,
+    seg_d: u64,
+    period_ns: Option<u64>,
+}
+
+fn ticks_to_ns(ticks: u128, timescale: u64) -> Nanos {
+    let ns = ticks.saturating_mul(NS) / u128::from(timescale.max(1));
+    Nanos(u64::try_from(ns).unwrap_or(u64::MAX))
+}
+
+fn malformed(pos: &Pos, attribute: &str, value: &str, reason: &str) -> Finding {
+    Finding {
+        pos: pos.clone(),
+        def: &DASH_MALFORMED_ATTRIBUTE,
+        severity: Severity::Error,
+        sub_family: sub_family(&DASH_MALFORMED_ATTRIBUTE),
+        params: vec![
+            ("attribute", Param::Text(attribute.to_owned())),
+            (
+                "value",
+                Param::Text(value.chars().take(MAX_PARAM_CHARS).collect()),
+            ),
+            ("reason", Param::Text(reason.to_owned())),
+        ],
+    }
+}
+
+/// `Representation@id` utilisable dans un chemin (C6) : ni « . », ni « .. », ni « / », ni blanc.
+fn safe_id(id: &str) -> bool {
+    id != "." && id != ".." && !id.contains('/') && !id.chars().any(char::is_whitespace)
+}
+
+fn kinds(d: &SegmentInfoDecl) -> usize {
+    usize::from(d.base.is_some())
+        + usize::from(d.list.is_some())
+        + usize::from(d.template.is_some())
+}
+
+/// Fusion attribut par attribut, le niveau le plus bas l'emportant.
+fn merge_common(levels: &[&MultiCommon]) -> MultiCommon {
+    let mut m = MultiCommon::default();
+    for c in levels {
+        m.timescale = c.timescale.or(m.timescale);
+        m.duration = c.duration.or(m.duration);
+        m.start_number = c.start_number.or(m.start_number);
+        m.presentation_time_offset = c.presentation_time_offset.or(m.presentation_time_offset);
+        m.timeline = c.timeline.clone().or(m.timeline);
+    }
+    m
+}
+
+/// Timeline compacte ; rend aussi le nombre total (borné à `MAX + 1`).
+fn build_runs(tl: &Timeline, pto: u64, timescale: u64, period_ns: Option<u64>) -> (Vec<Run>, u64) {
+    let end_ticks: Option<u128> =
+        period_ns.map(|ns| u128::from(pto) + u128::from(ns) * u128::from(timescale) / NS);
+    let mut runs = Vec::new();
+    let mut total: u64 = 0;
+    let mut prev_end: u128 = u128::from(pto);
+    for (i, s) in tl.entries.iter().enumerate() {
+        if s.d == 0 {
+            continue;
+        }
+        let t: u128 = s.t.map_or(prev_end, u128::from);
+        let Ok(t64) = u64::try_from(t) else { break };
+        let d = u128::from(s.d);
+        let count: u128 = if s.r >= 0 {
+            u128::from(s.r.unsigned_abs()) + 1
+        } else if s.r == -1 {
+            let until = tl.entries[i + 1..]
+                .iter()
+                .find(|n| n.d != 0)
+                .and_then(|n| n.t.map(u128::from))
+                .or(end_ticks);
+            match until {
+                Some(u) if u > t => (u - t).div_ceil(d),
+                Some(_) => 0,
+                None => 1,
+            }
+        } else {
+            1
+        };
+        if count == 0 {
+            continue;
+        }
+        let count64 = u64::try_from(count).unwrap_or(u64::MAX);
+        runs.push(Run {
+            first: total,
+            t: t64,
+            d: s.d,
+            count: count64,
+        });
+        total = total.saturating_add(count64);
+        prev_end = t.saturating_add(d.saturating_mul(count));
+        if total > MAX_SEGMENTS_PER_REPRESENTATION {
+            break;
+        }
+    }
+    (runs, total)
+}
+
+/// Segments de la Representation `rep` du MPD lu depuis `location`.
+///
+/// # Errors
+/// `dash-malformed-attribute` (`reason` `unsafe_id` : `@id` inutilisable dans un chemin ;
+/// `zero` : `@duration` ou `@timescale` nul), `dash-segment-info-conflict`,
+/// `dash-template-invalid` ; rang inconnu : `dash-malformed-attribute` (`syntax`).
+#[allow(clippy::too_many_lines, clippy::many_single_char_names)]
+pub fn segments(mpd: &Mpd, rep: RepRef, location: &Url) -> Result<SegmentIter, Finding> {
+    let missing = || malformed(&mpd.pos, "rank", "", "syntax");
+    let p = mpd.periods.get(rep.period as usize).ok_or_else(missing)?;
+    let s = p
+        .adaptation_sets
+        .get(rep.set as usize)
+        .ok_or_else(missing)?;
+    let r = s
+        .representations
+        .get(rep.rep as usize)
+        .ok_or_else(missing)?;
+    let rep_id = match &r.id {
+        Some(id) if !safe_id(id) => return Err(malformed(&r.pos, "id", id, "unsafe_id")),
+        Some(id) => id.clone(),
+        None => rep.rep.to_string(),
+    };
+    let levels: [(&SegmentInfoDecl, &Pos, &str); 3] = [
+        (&p.segment_info, &p.pos, "Period"),
+        (&s.segment_info, &s.pos, "AdaptationSet"),
+        (&r.segment_info, &r.pos, "Representation"),
+    ];
+    for (d, pos, name) in levels {
+        if kinds(d) > 1 {
+            return Err(Finding {
+                pos: pos.clone(),
+                def: &DASH_SEGMENT_INFO_CONFLICT,
+                severity: Severity::Error,
+                sub_family: sub_family(&DASH_SEGMENT_INFO_CONFLICT),
+                params: vec![("level", Param::Text(name.to_owned()))],
+            });
+        }
+    }
+    let (base, mut findings) = base_url(mpd, rep, location);
+    let lowest = levels.iter().rev().map(|l| l.0).find(|d| kinds(d) > 0);
+    let period_ns = p.resolved_duration.map(|n| n.0);
+    let mut it = SegmentIter {
+        kind: AddressingKind::Base,
+        len: 0,
+        capped: false,
+        init: None,
+        base_decl: None,
+        anchor: r.pos.clone(),
+        findings: Vec::new(),
+        base: base.clone(),
+        source: Source::None,
+        runs: Vec::new(),
+        rep_id,
+        bandwidth: r.bandwidth.unwrap_or(0),
+        start_number: 1,
+        timescale: 1,
+        pto: 0,
+        seg_d: 0,
+        period_ns,
+    };
+    let resolve_init = |u: &UrlRange| -> Option<(Url, Option<ByteRange>)> {
+        match &u.url {
+            Some(s) => base.join(s.trim()).ok().map(|x| (x, u.range)),
+            None => Some((base.clone(), u.range)),
+        }
+    };
+    let Some(lowest) = lowest else {
+        it.findings = findings;
+        return Ok(it);
+    };
+    let common;
+    let anchor;
+    if lowest.template.is_some() {
+        let decls: Vec<_> = levels
+            .iter()
+            .filter_map(|l| l.0.template.as_ref())
+            .collect();
+        let mut media = None;
+        let mut init = None;
+        for d in &decls {
+            media = d.media.clone().or(media);
+            init = d.initialization.clone().or(init);
+        }
+        anchor = decls.last().map_or_else(Pos::default, |d| d.pos.clone());
+        common = merge_common(&decls.iter().map(|d| &d.common).collect::<Vec<_>>());
+        let locate = |mut f: Finding| {
+            f.pos = anchor.clone();
+            f
+        };
+        let media = Template::parse(media.as_deref().unwrap_or("")).map_err(locate)?;
+        if let Some(raw) = init {
+            let t = Template::parse(&raw).map_err(locate)?;
+            let u = t.expand(&it.rep_id, 0, it.bandwidth, 0);
+            it.init = base.join(&u).ok().map(|x| (x, None));
+        }
+        it.source = Source::Template(media);
+        it.kind = if common.timeline.is_some() {
+            AddressingKind::TemplateTimeline
+        } else {
+            AddressingKind::TemplateNumber
+        };
+    } else if lowest.list.is_some() {
+        let decls: Vec<_> = levels.iter().filter_map(|l| l.0.list.as_ref()).collect();
+        anchor = decls.last().map_or_else(Pos::default, |d| d.pos.clone());
+        common = merge_common(&decls.iter().map(|d| &d.common).collect::<Vec<_>>());
+        let urls = decls
+            .iter()
+            .rev()
+            .find(|d| !d.urls.is_empty())
+            .map(|d| d.urls.clone())
+            .unwrap_or_default();
+        it.init = decls
+            .iter()
+            .rev()
+            .find_map(|d| d.initialization.as_ref())
+            .and_then(resolve_init);
+        it.source = Source::List(urls);
+        it.kind = AddressingKind::List;
+    } else {
+        let b = lowest.base.clone().unwrap_or_default();
+        it.anchor = b.pos.clone();
+        it.init = b.initialization.as_ref().and_then(resolve_init);
+        if b.timescale == Some(0) {
+            return Err(malformed(&b.pos, "timescale", "0", "zero"));
+        }
+        it.base_decl = Some(b);
+        it.findings = findings;
+        return Ok(it);
+    }
+    it.anchor = anchor.clone();
+    if common.timescale == Some(0) {
+        return Err(malformed(&anchor, "timescale", "0", "zero"));
+    }
+    it.timescale = u64::from(common.timescale.unwrap_or(1));
+    it.pto = common.presentation_time_offset.unwrap_or(0);
+    it.start_number = common.start_number.unwrap_or(1);
+    let total = if let Some(tl) = &common.timeline {
+        let (runs, total) = build_runs(tl, it.pto, it.timescale, period_ns);
+        it.runs = runs;
+        total
+    } else {
+        match common.duration {
+            Some(0) => return Err(malformed(&anchor, "duration", "0", "zero")),
+            Some(d) => {
+                it.seg_d = d;
+                match period_ns {
+                    Some(ns) => {
+                        let num = u128::from(ns) * u128::from(it.timescale);
+                        let den = u128::from(d) * NS;
+                        u64::try_from(num.div_ceil(den)).unwrap_or(u64::MAX)
+                    }
+                    None => 0,
+                }
+            }
+            // Ni durée ni timeline : un seul segment, celui de la Period.
+            None => 1,
+        }
+    };
+    let total = match &it.source {
+        // Liste : autant de segments que de `SegmentURL` (bornés par la timeline s'il y en a une).
+        Source::List(urls) if common.timeline.is_some() => total.min(urls.len() as u64),
+        Source::List(urls) => urls.len() as u64,
+        _ => total,
+    };
+    if total > MAX_SEGMENTS_PER_REPRESENTATION {
+        it.capped = true;
+        it.len = MAX_SEGMENTS_PER_REPRESENTATION;
+        findings.push(Finding {
+            pos: anchor,
+            def: &DASH_SEGMENT_COUNT_CAPPED,
+            severity: Severity::Warning,
+            sub_family: sub_family(&DASH_SEGMENT_COUNT_CAPPED),
+            params: vec![("limit", Param::UInt(MAX_SEGMENTS_PER_REPRESENTATION))],
+        });
+    } else {
+        it.len = total;
+    }
+    it.findings = findings;
+    Ok(it)
+}
+
+impl SegmentIter {
+    #[must_use]
+    pub fn kind(&self) -> AddressingKind {
+        self.kind
+    }
+
+    /// Nombre de segments (au plus [`MAX_SEGMENTS_PER_REPRESENTATION`]).
+    #[must_use]
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Vrai si la liste a été bornée.
+    #[must_use]
+    pub fn capped(&self) -> bool {
+        self.capped
+    }
+
+    /// Segment d'initialisation (URI et plage).
+    #[must_use]
+    pub fn init(&self) -> Option<(Url, Option<ByteRange>)> {
+        self.init.clone()
+    }
+
+    /// Déclaration `SegmentBase` effective (`kind() == Base`).
+    #[must_use]
+    pub fn base(&self) -> Option<&SegmentBaseDecl> {
+        self.base_decl.as_ref()
+    }
+
+    /// Position de la déclaration effective (la Representation à défaut).
+    #[must_use]
+    pub fn anchor(&self) -> Pos {
+        self.anchor.clone()
+    }
+
+    /// Constats du calcul : `dash-baseurl-alternate`, `dash-segment-count-capped`.
+    #[must_use]
+    pub fn findings(&self) -> &[Finding] {
+        &self.findings
+    }
+
+    /// Segment de rang `rank` ; `None` au-delà de [`Self::len`] ou sur débordement.
+    #[must_use]
+    pub fn get(&self, rank: u64) -> Option<SegmentRef> {
+        if rank >= self.len {
+            return None;
+        }
+        let rank32 = u32::try_from(rank).ok()?;
+        let (time, rel, dur): (u64, u128, u128) = if self.runs.is_empty() {
+            let rel = u128::from(rank) * u128::from(self.seg_d);
+            let time = u64::try_from(u128::from(self.pto) + rel).ok()?;
+            (time, rel, u128::from(self.seg_d))
+        } else {
+            let i = self
+                .runs
+                .partition_point(|r| r.first <= rank)
+                .checked_sub(1)?;
+            let run = self.runs[i];
+            let k = rank - run.first;
+            if k >= run.count {
+                return None;
+            }
+            let time = u64::try_from(u128::from(run.t) + u128::from(k) * u128::from(run.d)).ok()?;
+            let rel = u128::from(time).saturating_sub(u128::from(self.pto));
+            (time, rel, u128::from(run.d))
+        };
+        let start = ticks_to_ns(rel, self.timescale);
+        let mut duration = ticks_to_ns(dur, self.timescale);
+        if self.runs.is_empty() {
+            match (self.seg_d, self.period_ns) {
+                (0, Some(p)) => duration = Nanos(p),
+                (_, Some(p)) => duration = Nanos(duration.0.min(p.saturating_sub(start.0))),
+                _ => {}
+            }
+        }
+        let number = self.start_number.checked_add(rank)?;
+        let (uri, range, time) = match &self.source {
+            Source::Template(t) => {
+                let u = t.expand(&self.rep_id, number, self.bandwidth, time);
+                (self.base.join(&u).ok()?, None, Some(time))
+            }
+            Source::List(urls) => {
+                let s = urls.get(usize::try_from(rank).ok()?)?;
+                let uri = match &s.media {
+                    Some(m) => self.base.join(m.trim()).ok()?,
+                    None => self.base.clone(),
+                };
+                (uri, s.media_range, None)
+            }
+            Source::None => return None,
+        };
+        Some(SegmentRef {
+            rank: rank32,
+            number: Some(number),
+            time,
+            start,
+            duration,
+            uri,
+            range,
+        })
+    }
+
+    /// Segments dans l'ordre, calculés un à un.
+    pub fn iter(&self) -> impl Iterator<Item = SegmentRef> + '_ {
+        (0..self.len).map_while(|k| self.get(k))
+    }
+}

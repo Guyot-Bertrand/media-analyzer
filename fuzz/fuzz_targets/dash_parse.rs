@@ -1,9 +1,13 @@
 //! Lecture d'un MPD (`ma_dash::parse`) sur des octets quelconques : jamais de panique, constats
-//! bornés et numéros de ligne dans le texte ; `is_mpd` jamais en panique non plus.
+//! bornés et numéros de ligne dans le texte ; `is_mpd` jamais en panique non plus ; adressage
+//! des segments (`segments`) borné et sans panique, aux extrémités de chaque liste.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use ma_dash::{MAX_FINDINGS_PER_MESSAGE, Url, is_mpd, messages, parse};
+use ma_dash::{
+    MAX_FINDINGS_PER_MESSAGE, MAX_SEGMENTS_PER_REPRESENTATION, RepRef, Url, is_mpd, messages,
+    parse, segments,
+};
 
 fuzz_target!(|data: &[u8]| {
     let _ = is_mpd(data);
@@ -17,5 +21,22 @@ fuzz_target!(|data: &[u8]| {
         }
         assert!(findings.iter().all(|f| f.pos.line <= lines));
         assert!(mpd.pos.line <= mpd.pos.end_line);
+        let reps = mpd.periods.iter().enumerate().flat_map(|(p, period)| {
+            period.adaptation_sets.iter().enumerate().flat_map(move |(s, set)| {
+                (0..set.representations.len()).map(move |r| (p, s, r))
+            })
+        });
+        for (p, s, r) in reps.take(64) {
+            let rep = RepRef {
+                period: u32::try_from(p).unwrap_or(u32::MAX),
+                set: u32::try_from(s).unwrap_or(u32::MAX),
+                rep: u32::try_from(r).unwrap_or(u32::MAX),
+            };
+            if let Ok(it) = segments(&mpd, rep, &base) {
+                assert!(it.len() <= MAX_SEGMENTS_PER_REPRESENTATION);
+                let _ = it.iter().take(4).count();
+                let _ = it.get(it.len().saturating_sub(1));
+            }
+        }
     }
 });

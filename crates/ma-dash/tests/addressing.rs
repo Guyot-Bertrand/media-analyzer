@@ -1,0 +1,465 @@
+//! Adressage des segments et chaîne des `BaseURL` (DASH.SEG.01, 02, 03, 05, 07, DASH.PARSE.05,
+//! DASH.CHECK.02).
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+use ma_core::Param;
+use ma_trace::covers;
+
+use ma_dash::{
+    AddressingKind, ByteRange, Finding, MAX_SEGMENTS_PER_REPRESENTATION, Mpd, Nanos, RepRef,
+    SegmentIter, Template, Url, base_url, parse, segments,
+};
+
+fn mpd_at(text: &str, location: &str) -> (Mpd, Url) {
+    let loc = Url::parse(location).unwrap();
+    (parse(text.as_bytes(), &loc).unwrap().0, loc)
+}
+
+fn rep(set: u32, rep: u32) -> RepRef {
+    RepRef {
+        period: 0,
+        set,
+        rep,
+    }
+}
+
+/// MPD d'une `Period` de `dur`, un `AdaptationSet` de contenu `set_body`, une `Representation`
+/// d'attributs `rep_attrs` et de contenu `rep_body`.
+fn one_rep(dur: &str, set_body: &str, rep_attrs: &str, rep_body: &str) -> String {
+    format!(
+        r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="{dur}">
+<Period id="p0" duration="{dur}"><AdaptationSet contentType="video">{set_body}
+<Representation {rep_attrs} bandwidth="1000">{rep_body}</Representation>
+</AdaptationSet></Period></MPD>"#
+    )
+}
+
+fn seg_iter(text: &str) -> SegmentIter {
+    let (mpd, loc) = mpd_at(text, "http://h/a/m.mpd");
+    segments(&mpd, rep(0, 0), &loc).unwrap()
+}
+
+fn uris(it: &SegmentIter) -> Vec<String> {
+    it.iter().map(|s| s.uri.to_string()).collect()
+}
+
+fn reason(f: &Finding) -> Option<String> {
+    f.params.iter().find_map(|(n, v)| match (n, v) {
+        (&"reason", Param::Text(t)) => Some(t.clone()),
+        _ => None,
+    })
+}
+
+/// URI de chaque Representation `0`/`1` du corpus, comparées aux fichiers du dossier.
+fn corpus_matches(entry: &str) {
+    let dir = ma_testkit::corpus_dir().join(entry);
+    let text = std::fs::read_to_string(dir.join("manifest.mpd")).unwrap();
+    let loc = Url::parse("http://h/c/manifest.mpd").unwrap();
+    let (mpd, _) = parse(text.as_bytes(), &loc).unwrap();
+    for (r, id) in [(0, "0"), (1, "1")] {
+        let it = segments(&mpd, rep(0, r), &loc).unwrap();
+        let got: BTreeSet<String> = it
+            .iter()
+            .map(|s| s.uri.path().trim_start_matches("/c/").to_owned())
+            .collect();
+        let want: BTreeSet<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with(&format!("seg-{id}-")))
+            .collect();
+        assert_eq!(got, want, "{entry} Representation {id}");
+        assert_eq!(it.len(), want.len() as u64);
+        let (init, _) = it.init().unwrap();
+        assert_eq!(init.as_str(), format!("http://h/c/init-{id}.m4s"));
+    }
+}
+
+#[covers("DASH.SEG.01")]
+#[test]
+fn template_number_corpus() {
+    corpus_matches("dash_template_number");
+    let dir = ma_testkit::corpus_dir().join("dash_template_number");
+    let text = std::fs::read_to_string(dir.join("manifest.mpd")).unwrap();
+    let (mpd, loc) = mpd_at(&text, "http://h/c/manifest.mpd");
+    let it = segments(&mpd, rep(0, 0), &loc).unwrap();
+    assert_eq!(it.kind(), AddressingKind::TemplateNumber);
+    assert_eq!(it.get(1).unwrap().start, Nanos(2_000_000_000));
+}
+
+#[covers("DASH.SEG.01")]
+#[test]
+fn template_format_and_dollar() {
+    let it = seg_iter(&one_rep(
+        "PT5S",
+        "",
+        r#"id="0""#,
+        r#"<SegmentTemplate timescale="10" duration="20" startNumber="7" media="seg_$Number%05d$_$$.m4s"/>"#,
+    ));
+    let u = uris(&it);
+    assert_eq!(u.len(), 3);
+    assert_eq!(u[0], "http://h/a/seg_00007_$.m4s");
+    assert_eq!(u[2], "http://h/a/seg_00009_$.m4s");
+    let last = it.get(2).unwrap();
+    assert_eq!(last.start, Nanos(4_000_000_000));
+    assert_eq!(last.duration, Nanos(1_000_000_000));
+    assert_eq!(it.get(3), None);
+
+    let (mpd, loc) = mpd_at(
+        &one_rep(
+            "PT5S",
+            "",
+            r#"id="0""#,
+            r#"<SegmentTemplate timescale="10" duration="20" media="seg_$Foo$.m4s"/>"#,
+        ),
+        "http://h/a/m.mpd",
+    );
+    let err = segments(&mpd, rep(0, 0), &loc).unwrap_err();
+    assert_eq!(err.def.id, "dash-template-invalid");
+    assert_eq!(
+        Template::parse("a$Number%0999d$").unwrap_err().def.id,
+        "dash-template-invalid"
+    );
+    assert_eq!(
+        Template::parse("$RepresentationID$_$Bandwidth$_$Time$_$Number%03d$")
+            .unwrap()
+            .expand("v", 4, 1000, 90),
+        "v_1000_90_004"
+    );
+}
+
+#[covers("DASH.SEG.02")]
+#[test]
+fn timeline_corpus() {
+    corpus_matches("dash_template_time");
+    corpus_matches("dash_timeline_number");
+}
+
+fn timeline(dur: &str, extra: &str, s: &str) -> SegmentIter {
+    seg_iter(&one_rep(
+        dur,
+        "",
+        r#"id="0""#,
+        &format!(
+            r#"<SegmentTemplate timescale="90000" {extra} media="s_$Time$_$Number$.m4s"><SegmentTimeline>{s}</SegmentTimeline></SegmentTemplate>"#
+        ),
+    ))
+}
+
+#[covers("DASH.SEG.02")]
+#[test]
+fn timeline_repeat_open() {
+    let it = timeline("PT60S", "", r#"<S t="0" d="540000" r="-1"/>"#);
+    assert_eq!(it.kind(), AddressingKind::TemplateTimeline);
+    assert_eq!(it.len(), 10);
+    assert_eq!(it.get(9).unwrap().start, Nanos(54_000_000_000));
+    assert_eq!(
+        it.get(9).unwrap().uri.as_str(),
+        "http://h/a/s_4860000_10.m4s"
+    );
+    // r = -1 jusqu'au t suivant.
+    let it = timeline(
+        "PT60S",
+        "",
+        r#"<S t="0" d="90000" r="-1"/><S t="270000" d="180000"/>"#,
+    );
+    assert_eq!(it.len(), 4);
+}
+
+#[covers("DASH.SEG.02")]
+#[test]
+fn timeline_pto() {
+    let it = timeline(
+        "PT60S",
+        r#"presentationTimeOffset="900000""#,
+        r#"<S t="900000" d="90000" r="2"/>"#,
+    );
+    let s = it.get(0).unwrap();
+    assert_eq!(s.start, Nanos(0));
+    assert_eq!(s.time, Some(900_000));
+    assert_eq!(it.get(2).unwrap().start, Nanos(2_000_000_000));
+}
+
+#[covers("DASH.SEG.02")]
+#[test]
+fn timeline_1800() {
+    let mut s = String::new();
+    for i in 0..1800 {
+        let _ = write!(s, r#"<S t="{}" d="180000"/>"#, i * 180_000);
+    }
+    let it = timeline("PT3600S", "", &s);
+    assert_eq!(it.len(), 1800);
+    let starts: Vec<u64> = it.iter().map(|s| s.time.unwrap()).collect();
+    assert!(starts.windows(2).all(|w| w[1] == w[0] + 180_000));
+    assert_eq!(it.get(1799).unwrap().number, Some(1800));
+}
+
+#[covers("DASH.SEG.03")]
+#[test]
+fn segment_list_order_and_range() {
+    let dir = ma_testkit::corpus_dir().join("dash_list");
+    let text = std::fs::read_to_string(dir.join("manifest.mpd")).unwrap();
+    let (mpd, loc) = mpd_at(&text, "http://h/c/manifest.mpd");
+    let it = segments(&mpd, rep(0, 0), &loc).unwrap();
+    assert_eq!(it.kind(), AddressingKind::List);
+    let u = uris(&it);
+    let want: Vec<String> = (1..=6)
+        .map(|i| format!("http://h/c/seg-0-{i}.m4s"))
+        .collect();
+    assert_eq!(u, want);
+    assert_eq!(it.init().unwrap().0.as_str(), "http://h/c/init-0.m4s");
+
+    let it = seg_iter(&one_rep(
+        "PT4S",
+        "",
+        r#"id="0""#,
+        r#"<SegmentList timescale="1" duration="2"><SegmentURL media="a.m4s" mediaRange="1000-1999"/><SegmentURL media="b.m4s"/></SegmentList>"#,
+    ));
+    let s = it.get(0).unwrap();
+    assert_eq!(
+        s.range,
+        Some(ByteRange {
+            start: 1000,
+            end_incl: 1999
+        })
+    );
+    assert_eq!(it.get(1).unwrap().start, Nanos(2_000_000_000));
+}
+
+#[covers("DASH.SEG.05")]
+#[test]
+fn inheritance_combines_levels() {
+    let it = seg_iter(&one_rep(
+        "PT6S",
+        r#"<SegmentTemplate media="x_$RepresentationID$_$Number$.m4s" timescale="1000" duration="2000" initialization="i_$RepresentationID$.mp4"/>"#,
+        r#"id="v1""#,
+        r#"<SegmentTemplate startNumber="5"/>"#,
+    ));
+    assert_eq!(
+        uris(&it),
+        vec![
+            "http://h/a/x_v1_5.m4s",
+            "http://h/a/x_v1_6.m4s",
+            "http://h/a/x_v1_7.m4s"
+        ]
+    );
+    assert_eq!(it.init().unwrap().0.as_str(), "http://h/a/i_v1.mp4");
+
+    // segment_info_conflict
+    let (mpd, loc) = mpd_at(
+        &one_rep(
+            "PT6S",
+            "",
+            r#"id="0""#,
+            r#"<SegmentBase indexRange="0-99"/><SegmentTemplate media="a$Number$" duration="1"/>"#,
+        ),
+        "http://h/a/m.mpd",
+    );
+    let err = segments(&mpd, rep(0, 0), &loc).unwrap_err();
+    assert_eq!(err.def.id, "dash-segment-info-conflict");
+
+    // SegmentBase seul : longueur 0.
+    let it = seg_iter(&one_rep(
+        "PT6S",
+        "",
+        r#"id="0""#,
+        r#"<SegmentBase indexRange="0-99"/>"#,
+    ));
+    assert_eq!(it.kind(), AddressingKind::Base);
+    assert_eq!(it.len(), 0);
+    assert!(it.base().is_some());
+}
+
+#[covers("DASH.SEG.07")]
+#[test]
+fn count_capped() {
+    ma_testkit::reset_vm_hwm();
+    let before = ma_testkit::vm_hwm();
+    let it = timeline("PT10S", "", r#"<S t="0" d="1" r="1000000000"/>"#);
+    assert_eq!(it.len(), MAX_SEGMENTS_PER_REPRESENTATION);
+    assert!(it.capped());
+    assert!(
+        it.findings()
+            .iter()
+            .any(|f| f.def.id == "dash-segment-count-capped")
+    );
+    assert_eq!(it.iter().count() as u64, MAX_SEGMENTS_PER_REPRESENTATION);
+    assert!(it.get(MAX_SEGMENTS_PER_REPRESENTATION).is_none());
+    let after = ma_testkit::vm_hwm();
+    assert!(
+        after.saturating_sub(before) < 16 << 20,
+        "{before} -> {after}"
+    );
+
+    for attrs in [
+        r#"duration="0" timescale="1""#,
+        r#"duration="2" timescale="0""#,
+    ] {
+        let (mpd, loc) = mpd_at(
+            &one_rep(
+                "PT6S",
+                "",
+                r#"id="0""#,
+                &format!(r#"<SegmentTemplate media="a$Number$" {attrs}/>"#),
+            ),
+            "http://h/a/m.mpd",
+        );
+        let err = segments(&mpd, rep(0, 0), &loc).unwrap_err();
+        assert_eq!(err.def.id, "dash-malformed-attribute");
+    }
+}
+
+#[covers("DASH.PARSE.05")]
+#[test]
+fn base_url_chain() {
+    let text = one_rep(
+        "PT2S",
+        "<BaseURL>video/</BaseURL>",
+        r#"id="0""#,
+        r#"<BaseURL>v1/</BaseURL><SegmentTemplate media="seg_$Number$.m4s" duration="2" timescale="1"/>"#,
+    );
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    let it = segments(&mpd, rep(0, 0), &loc).unwrap();
+    assert_eq!(uris(&it), vec!["http://h/a/video/v1/seg_1.m4s"]);
+
+    let text = one_rep(
+        "PT2S",
+        "<BaseURL>video/</BaseURL>",
+        r#"id="0""#,
+        r#"<BaseURL>http://cdn/x/</BaseURL><SegmentTemplate media="seg_$Number$.m4s" duration="2" timescale="1"/>"#,
+    );
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    assert_eq!(
+        uris(&segments(&mpd, rep(0, 0), &loc).unwrap()),
+        vec!["http://cdn/x/seg_1.m4s"]
+    );
+
+    // Requête de l'emplacement non transmise ; celle d'une BaseURL l'est.
+    let plain = one_rep(
+        "PT2S",
+        "",
+        r#"id="0""#,
+        r#"<SegmentTemplate media="seg_$Number$.m4s" duration="2" timescale="1"/>"#,
+    );
+    let (mpd, loc) = mpd_at(&plain, "http://h/a/m.mpd?tok=x");
+    assert_eq!(
+        uris(&segments(&mpd, rep(0, 0), &loc).unwrap()),
+        vec!["http://h/a/seg_1.m4s"]
+    );
+    let (u, _) = base_url(&mpd, rep(0, 0), &loc);
+    assert_eq!(u.as_str(), "http://h/a/m.mpd?tok=x");
+
+    let text = one_rep(
+        "PT2S",
+        "<BaseURL>one/</BaseURL><BaseURL>two/</BaseURL>",
+        r#"id="0""#,
+        "",
+    );
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    let (u, f) = base_url(&mpd, rep(0, 0), &loc);
+    assert_eq!(u.as_str(), "http://h/a/one/");
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].def.id, "dash-baseurl-alternate");
+}
+
+#[test]
+fn epoch_scale_times_exact() {
+    let it = seg_iter(&one_rep(
+        "PT300S",
+        "",
+        r#"id="0""#,
+        r#"<SegmentTemplate timescale="10000000" presentationTimeOffset="16999999000000000" media="t_$Time$.m4s"><SegmentTimeline><S t="17000000000000000" d="20000000" r="-1"/></SegmentTimeline></SegmentTemplate>"#,
+    ));
+    let s = it.get(0).unwrap();
+    assert_eq!(s.uri.as_str(), "http://h/a/t_17000000000000000.m4s");
+    assert_eq!(s.start, Nanos(100_000_000_000));
+    assert_eq!(s.duration, Nanos(2_000_000_000));
+    // de 100 s à 300 s : 100 segments de 2 s.
+    assert_eq!(it.len(), 100);
+    assert_eq!(
+        it.get(99).unwrap().uri.as_str(),
+        "http://h/a/t_17000001980000000.m4s"
+    );
+}
+
+#[test]
+fn template_query_and_special_id() {
+    assert_eq!(
+        Template::parse("seg_$RepresentationID$_$Number$.m4s?tok=a%2Fb")
+            .unwrap()
+            .expand("video 1", 1, 0, 0),
+        "seg_video%201_1.m4s?tok=a%2Fb"
+    );
+    let it = seg_iter(&one_rep(
+        "PT2S",
+        "",
+        r#"id="v-1_x""#,
+        r#"<SegmentTemplate media="seg_$RepresentationID$_$Number$.m4s?tok=a%2Fb" duration="2" timescale="1"/>"#,
+    ));
+    assert_eq!(uris(&it), vec!["http://h/a/seg_v-1_x_1.m4s?tok=a%2Fb"]);
+}
+
+#[covers("DASH.CHECK.02")]
+#[test]
+fn unsafe_representation_id_refused() {
+    for id in ["..", ".", "a/b", "a b"] {
+        let (mpd, loc) = mpd_at(
+            &one_rep(
+                "PT2S",
+                "",
+                &format!(r#"id="{id}""#),
+                r#"<SegmentTemplate media="$RepresentationID$/s_$Number$.m4s" duration="2" timescale="1"/>"#,
+            ),
+            "http://h/a/m.mpd",
+        );
+        let err = segments(&mpd, rep(0, 0), &loc).unwrap_err();
+        assert_eq!(err.def.id, "dash-malformed-attribute", "{id}");
+        assert_eq!(reason(&err).as_deref(), Some("unsafe_id"), "{id}");
+    }
+    let it = seg_iter(&one_rep(
+        "PT2S",
+        "",
+        r#"id="v-1_x""#,
+        r#"<SegmentTemplate media="$RepresentationID$/s_$Number$.m4s" duration="2" timescale="1"/>"#,
+    ));
+    assert_eq!(uris(&it), vec!["http://h/a/v-1_x/s_1.m4s"]);
+}
+
+/// Valeurs extrêmes du MPD : ni panique, ni boucle, longueur bornée.
+#[test]
+fn hostile_values_bounded() {
+    let max = u64::MAX;
+    for (extra, s) in [
+        (
+            format!(r#"startNumber="{max}" presentationTimeOffset="{max}""#),
+            format!(
+                r#"<S t="{max}" d="{max}" r="-1"/><S d="1" r="{}"/>"#,
+                i64::MAX
+            ),
+        ),
+        (
+            String::new(),
+            r#"<S d="0" r="-1"/><S t="5" d="1" r="-7"/>"#.to_owned(),
+        ),
+        (
+            String::new(),
+            format!(r#"<S t="0" d="1" r="{}"/>"#, i64::MAX),
+        ),
+    ] {
+        let it = timeline("P9999D", &extra, &s);
+        assert!(it.len() <= MAX_SEGMENTS_PER_REPRESENTATION);
+        let _ = it.iter().take(10).count();
+        let _ = it.get(it.len().saturating_sub(1));
+    }
+    let it = seg_iter(&one_rep(
+        "P9999D",
+        "",
+        r#"id="0""#,
+        &format!(
+            r#"<SegmentTemplate timescale="4294967295" duration="1" startNumber="{max}" media="$Number%032d$"/>"#
+        ),
+    ));
+    assert!(it.capped());
+    assert_eq!(it.get(1), None);
+}

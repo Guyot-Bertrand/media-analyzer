@@ -1,0 +1,150 @@
+//! Modèles d'URL de `SegmentTemplate` (ISO/IEC 23009-1 §5.3.9.4.4) : `$RepresentationID$`,
+//! `$Number$`, `$Bandwidth$`, `$Time$`, `$$` et le format `%0Nd`.
+
+use std::fmt::Write as _;
+
+use ma_core::{Param, Severity};
+
+use crate::messages::{DASH_TEMPLATE_INVALID, sub_family};
+use crate::{Finding, MAX_PARAM_CHARS, Pos};
+
+/// Largeur maximale d'un format `%0Nd`.
+pub const MAX_FORMAT_WIDTH: usize = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ident {
+    RepresentationId,
+    Number,
+    Bandwidth,
+    Time,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Part {
+    Lit(String),
+    Id(Ident, usize),
+}
+
+/// Modèle lu : parties littérales et identifiants (avec largeur de format).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Template {
+    parts: Vec<Part>,
+}
+
+fn invalid(raw: &str) -> Finding {
+    Finding {
+        pos: Pos::default(),
+        def: &DASH_TEMPLATE_INVALID,
+        severity: Severity::Error,
+        sub_family: sub_family(&DASH_TEMPLATE_INVALID),
+        params: vec![(
+            "template",
+            Param::Text(raw.chars().take(MAX_PARAM_CHARS).collect()),
+        )],
+    }
+}
+
+/// Encodage en pourcentage d'une valeur substituée, comme segment de chemin (non réservés
+/// seuls gardés).
+fn encode(v: &str, out: &mut String) {
+    for b in v.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+}
+
+impl Template {
+    /// Lit un modèle.
+    ///
+    /// # Errors
+    /// `dash-template-invalid` : identifiant inconnu, `$` non fermé, format autre que `%0Nd`
+    /// (largeur de 1 à [`MAX_FORMAT_WIDTH`]) ou format sur `$RepresentationID$` (position par
+    /// défaut, à situer par l'appelant).
+    pub fn parse(raw: &str) -> Result<Template, Finding> {
+        let mut parts = Vec::new();
+        let mut lit = String::new();
+        let mut rest = raw;
+        while let Some(i) = rest.find('$') {
+            lit.push_str(&rest[..i]);
+            let after = &rest[i + 1..];
+            let j = after.find('$').ok_or_else(|| invalid(raw))?;
+            let tag = &after[..j];
+            rest = &after[j + 1..];
+            if tag.is_empty() {
+                lit.push('$');
+                continue;
+            }
+            let (name, fmt) = match tag.split_once('%') {
+                Some((n, f)) => (n, Some(f)),
+                None => (tag, None),
+            };
+            let ident = match name {
+                "RepresentationID" => Ident::RepresentationId,
+                "Number" => Ident::Number,
+                "Bandwidth" => Ident::Bandwidth,
+                "Time" => Ident::Time,
+                _ => return Err(invalid(raw)),
+            };
+            let width = match fmt {
+                None => 0,
+                Some(_) if ident == Ident::RepresentationId => return Err(invalid(raw)),
+                Some(f) => {
+                    let digits = f
+                        .strip_prefix('0')
+                        .and_then(|f| f.strip_suffix('d'))
+                        .ok_or_else(|| invalid(raw))?;
+                    if digits.is_empty() || digits.len() > 2 {
+                        return Err(invalid(raw));
+                    }
+                    let w: usize = digits.parse().map_err(|_| invalid(raw))?;
+                    if w == 0 || w > MAX_FORMAT_WIDTH {
+                        return Err(invalid(raw));
+                    }
+                    w
+                }
+            };
+            if !lit.is_empty() {
+                parts.push(Part::Lit(std::mem::take(&mut lit)));
+            }
+            parts.push(Part::Id(ident, width));
+        }
+        lit.push_str(rest);
+        if !lit.is_empty() {
+            parts.push(Part::Lit(lit));
+        }
+        Ok(Template { parts })
+    }
+
+    /// Vrai si le modèle porte `ident` `$Time$`.
+    #[must_use]
+    pub fn uses_time(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|p| matches!(p, Part::Id(Ident::Time, _)))
+    }
+
+    /// Développe le modèle ; chaque valeur substituée est encodée en pourcentage comme segment de
+    /// chemin, le reste (requête comprise) est gardé tel quel.
+    #[must_use]
+    pub fn expand(&self, rep_id: &str, number: u64, bandwidth: u64, time: u64) -> String {
+        let mut out = String::new();
+        for p in &self.parts {
+            match p {
+                Part::Lit(s) => out.push_str(s),
+                Part::Id(Ident::RepresentationId, _) => encode(rep_id, &mut out),
+                Part::Id(id, w) => {
+                    let v = match id {
+                        Ident::Number => number,
+                        Ident::Bandwidth => bandwidth,
+                        _ => time,
+                    };
+                    let _ = write!(out, "{v:0w$}");
+                }
+            }
+        }
+        out
+    }
+}

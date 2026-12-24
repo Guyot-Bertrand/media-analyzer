@@ -15,14 +15,21 @@
 //! - **Constats** typés ([`Finding`] : clé Fluent et paramètres, jamais de phrase ; voir
 //!   [`messages`]), de famille [`ma_core::Family::Dash`] et d'une sous-famille de [`sub`].
 
+mod addressing;
+mod base_url;
 mod finding;
 pub mod messages;
 mod model;
 mod parse;
 mod segment_info;
+mod template;
 mod time;
 mod xml;
 
+pub use addressing::{
+    AddressingKind, MAX_SEGMENTS_PER_REPRESENTATION, SegmentIter, SegmentRef, segments,
+};
+pub use base_url::{RepRef, base_url};
 pub use finding::{ElementPath, Finding, Pos};
 pub use model::{
     AdaptationSet, BaseUrl, ContentKind, ContentProtection, Descriptor, Event, EventStream, Mpd,
@@ -33,6 +40,7 @@ pub use segment_info::{
     ByteRange, MultiCommon, S, SegmentBaseDecl, SegmentInfoDecl, SegmentListDecl,
     SegmentTemplateDecl, SegmentUrl, Timeline, UrlRange,
 };
+pub use template::{MAX_FORMAT_WIDTH, Template};
 pub use time::{DateTime, Nanos, parse_datetime, parse_duration};
 pub use url::Url;
 pub use xml::is_mpd;
