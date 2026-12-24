@@ -19,8 +19,9 @@ use std::time::{Duration, Instant};
 use ma_core::Severity;
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::copy::{
-    CopyChoice, CopyError, CopyKind, CopyOutcome, CopyPlan, CopyProgress, MissingReason,
-    ORIGIN_SUFFIX, REFUSED_URI, plan_hls, read_origin, rewrite_playlist, run_copy, safe_rel,
+    CopyChoice, CopyError, CopyKind, CopyOutcome, CopyPlan, CopyProgress, MAX_URI_BYTES,
+    MissingReason, ORIGIN_SUFFIX, PlanLimits, REFUSED_URI, plan_hls, plan_hls_with, read_origin,
+    rewrite_playlist, run_copy, safe_rel,
 };
 use ma_open::ott::{
     MAX_MANIFEST_SEGMENTS, MAX_MEDIA_PLAYLISTS, MAX_SEGMENT_BYTES, NET_CONNECTIONS, open_manifest,
@@ -973,31 +974,117 @@ fn playlist_served_as_segment_is_refused() {
     );
 }
 
-/// Point d'attention I2 : budget de lecture du manifeste (Ruling 14) : au-delà de
-/// `MAX_MEDIA_PLAYLISTS` playlists choisies ou de `MAX_MANIFEST_SEGMENTS` segments, le plan
-/// échoue (`ManifestBudget`), sans dégradation silencieuse.
+fn write_master(dir: &Path, uris: &[String]) {
+    let mut m = String::from("#EXTM3U\n");
+    for u in uris {
+        m.push_str("#EXT-X-STREAM-INF:BANDWIDTH=1000\n");
+        m.push_str(u);
+        m.push('\n');
+    }
+    std::fs::write(dir.join("master.m3u8"), m).unwrap();
+}
+
+fn media_text(n: usize) -> String {
+    let mut t = String::with_capacity(n * 16 + 64);
+    t.push_str("#EXTM3U\n#EXT-X-TARGETDURATION:1\n");
+    for _ in 0..n {
+        t.push_str("#EXTINF:1,\ns.ts\n");
+    }
+    t.push_str("#EXT-X-ENDLIST\n");
+    t
+}
+
+/// Plan sous des bornes de lecture `limits`.
+fn plan_with(
+    server: &TestServer,
+    path: &str,
+    choice: &CopyChoice,
+    limits: &PlanLimits,
+) -> Result<CopyPlan, CopyError> {
+    plan_hls_with(
+        &client(),
+        &server.url(path),
+        choice,
+        &AtomicBool::new(false),
+        limits,
+    )
+}
+
+/// Point d'attention I2 et revue S14 : budget de lecture du manifeste (Ruling 14), à petites
+/// bornes injectées : au-delà des playlists choisies, du texte lu, des segments ou des octets
+/// réécrits, le plan échoue (`ManifestBudget`), sans dégradation silencieuse ; en deçà, il
+/// réussit.
 #[ma_trace::covers("NET.DL.02")]
 #[test]
 fn manifest_budget_is_typed() {
-    let write_master = |dir: &Path, uris: &[String]| {
-        let mut m = String::from("#EXTM3U\n");
-        for u in uris {
-            m.push_str("#EXT-X-STREAM-INF:BANDWIDTH=1000\n");
-            m.push_str(u);
-            m.push('\n');
-        }
-        std::fs::write(dir.join("master.m3u8"), m).unwrap();
+    let small = PlanLimits {
+        media_playlists: 4,
+        text_bytes: 1 << 20,
+        segments: 20,
+        rewrite_bytes: 1 << 20,
     };
-    let media_text = |n: usize| {
-        let mut t = String::with_capacity(n * 16 + 64);
-        t.push_str("#EXTM3U\n#EXT-X-TARGETDURATION:1\n");
-        for _ in 0..n {
-            t.push_str("#EXTINF:1,\ns.ts\n");
-        }
-        t.push_str("#EXT-X-ENDLIST\n");
-        t
+    let dir = tempfile::tempdir().unwrap();
+    let uris: Vec<String> = (0..5).map(|i| format!("v{i}.m3u8")).collect();
+    for u in &uris {
+        std::fs::write(dir.path().join(u), media_text(5)).unwrap();
+    }
+    write_master(dir.path(), &uris);
+    let server = TestServer::start(dir.path().to_path_buf());
+    let all = CopyChoice::default();
+    // Trop de playlists choisies : aucune n'est demandée.
+    let r = plan_with(&server, "master.m3u8", &all, &small);
+    assert!(matches!(r, Err(CopyError::ManifestBudget)), "{r:?}");
+    assert_eq!(gets(&server).len(), 1, "{:?}", gets(&server));
+    let four = CopyChoice {
+        variants: Some(vec![0, 1, 2, 3]),
+        ..CopyChoice::default()
     };
-    // Trop de playlists choisies.
+    // Trop de segments (4 × 5 = 20 : dans la borne ; 5 × 5 au-delà).
+    let segs = PlanLimits {
+        media_playlists: 8,
+        ..small
+    };
+    assert!(plan_with(&server, "master.m3u8", &four, &segs).is_ok());
+    let r = plan_with(&server, "master.m3u8", &all, &segs);
+    assert!(matches!(r, Err(CopyError::ManifestBudget)), "{r:?}");
+    // Trop de texte lu.
+    let master_len = std::fs::metadata(dir.path().join("master.m3u8"))
+        .unwrap()
+        .len();
+    let text = PlanLimits {
+        text_bytes: master_len + media_text(5).len() as u64,
+        ..small
+    };
+    let r = plan_with(&server, "master.m3u8", &four, &text);
+    assert!(matches!(r, Err(CopyError::ManifestBudget)), "{r:?}");
+    // Trop d'octets réécrits : chaque URI de clé (« k ») devient absolue.
+    let mut keys = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:1\n");
+    for _ in 0..200 {
+        keys.push_str("#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXTINF:1,\ns.ts\n");
+    }
+    keys.push_str("#EXT-X-ENDLIST\n");
+    std::fs::write(dir.path().join("keys.m3u8"), &keys).unwrap();
+    let grow = PlanLimits {
+        segments: 1000,
+        rewrite_bytes: keys.len() as u64 + 100,
+        ..small
+    };
+    let r = plan_with(&server, "keys.m3u8", &all, &grow);
+    assert!(matches!(r, Err(CopyError::ManifestBudget)), "{r:?}");
+    let room = PlanLimits {
+        rewrite_bytes: 4 * keys.len() as u64,
+        ..grow
+    };
+    let p = plan_with(&server, "keys.m3u8", &all, &room).unwrap();
+    assert!(p.rewrites[0].1.len() > keys.len());
+}
+
+/// Bornes réelles du produit (`MAX_MEDIA_PLAYLISTS`, `MAX_MANIFEST_SEGMENTS`) : même chemin que
+/// [`manifest_budget_is_typed`], à pleine taille.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+#[ignore = "lent (~15 s en debug : 1,25 M segments analysés) ; bornes réduites dans manifest_budget_is_typed"]
+fn manifest_budget_real_constants() {
     let dir = tempfile::tempdir().unwrap();
     let uris: Vec<String> = (0..=MAX_MEDIA_PLAYLISTS)
         .map(|i| format!("v{i}.m3u8"))
@@ -1015,7 +1102,6 @@ fn manifest_budget_is_typed() {
     );
     assert!(matches!(r, Err(CopyError::ManifestBudget)), "{r:?}");
     assert!(gets(&server).len() <= MAX_MEDIA_PLAYLISTS + 1);
-    // Trop de segments dans les playlists choisies.
     let dir = tempfile::tempdir().unwrap();
     let per = usize::try_from(MAX_MANIFEST_SEGMENTS / 4).unwrap() + 1;
     let uris: Vec<String> = (0..5).map(|i| format!("v{i}.m3u8")).collect();
@@ -1032,14 +1118,352 @@ fn manifest_budget_is_typed() {
         &AtomicBool::new(false),
     );
     assert!(matches!(r, Err(CopyError::ManifestBudget)), "{r:?}");
-    // Une seule variante choisie : dans le budget.
-    let one = plan(
-        &server,
-        "master.m3u8",
-        &CopyChoice {
-            variants: Some(vec![0]),
-            ..CopyChoice::default()
+}
+
+/// Revue S14 : une URI plus longue que `MAX_URI_BYTES` est refusée (jamais demandée, comptée
+/// absente).
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn long_uri_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("ok.ts"), vec![0x47u8; 188]).unwrap();
+    let long = format!("{}.ts", "a".repeat(MAX_URI_BYTES));
+    std::fs::write(
+        dir.path().join("media.m3u8"),
+        format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\n{long}\n\
+             #EXTINF:2.000,\nok.ts\n#EXT-X-ENDLIST\n"
+        ),
+    )
+    .unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    let p = plan(&server, "media.m3u8", &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    let out = copy(&p, dest.path());
+    let local = std::fs::read_to_string(host_dir(dest.path(), &server).join("media.m3u8")).unwrap();
+    assert!(!local.contains(&long));
+    assert!(local.contains(REFUSED_URI), "{local}");
+    assert!(
+        out.missing
+            .iter()
+            .any(|m| m.reason == MissingReason::Refused),
+        "{:?}",
+        out.missing
+    );
+    assert!(!gets(&server).iter().any(|g| g.len() > MAX_URI_BYTES));
+}
+
+/// Revue S14 : les playlists écrites (et leurs `.orig`) comptent dans le budget d'octets :
+/// au-delà, `NoSpace` avant toute écriture de playlist, sans origine.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn playlists_count_in_byte_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("s.ts"), vec![0x47u8; 188]).unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    std::fs::write(
+        dir.path().join("media.m3u8"),
+        format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\n{}\n#EXT-X-ENDLIST\n",
+            server.url("s.ts")
+        ),
+    )
+    .unwrap();
+    let p = plan(&server, "media.m3u8", &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    match try_copy(&p, dest.path(), 188 + 10) {
+        Err(CopyError::NoSpace { written, limit }) => {
+            assert_eq!(limit, 198);
+            assert!(written > limit, "{written}");
+        }
+        r => panic!("{r:?}"),
+    }
+    let host = host_dir(dest.path(), &server);
+    assert_eq!(walk(dest.path()), [host.join("s.ts")]);
+    // Avec la place des playlists : copie complète.
+    let (text, orig) = (&p.rewrites[0].1, &p.rewrites[0].2);
+    let need = 188 + (text.len() + orig.len()) as u64;
+    let out = try_copy(&p, dest.path(), need).expect("copie");
+    assert!(out.missing.is_empty());
+    assert!(read_origin(&out.manifest).is_some());
+}
+
+/// Revue N1 : des fils parallèles qui franchissent ensemble le budget d'octets ne rendent
+/// jamais une copie « finie » incomplète : `NoSpace`, sans origine ni `.part`, et rien de validé
+/// au-delà du budget.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn parallel_workers_crossing_budget_fail() {
+    const SEG: u64 = 18_800;
+    let dir = tempfile::tempdir().unwrap();
+    let mut text = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:2\n");
+    for k in 0..4 {
+        std::fs::write(
+            dir.path().join(format!("s{k}.ts")),
+            vec![0x47u8; SEG as usize],
+        )
+        .unwrap();
+        text.push_str("#EXTINF:2.000,\ns");
+        text.push_str(&k.to_string());
+        text.push_str(".ts\n");
+    }
+    text.push_str("#EXT-X-ENDLIST\n");
+    std::fs::write(dir.path().join("media.m3u8"), &text).unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    // Les quatre lectures partent ensemble : chacune voit tout le budget devant elle.
+    server.fault("*", Fault::Latency(Duration::from_millis(100)));
+    let p = plan(&server, "media.m3u8", &CopyChoice::default());
+    let budget = 3 * SEG + SEG / 2;
+    let dest = tempfile::tempdir().unwrap();
+    let r = run_copy(
+        &client(),
+        &p,
+        dest.path(),
+        4,
+        budget,
+        &AtomicBool::new(false),
+        &|_| {},
+    );
+    assert!(
+        matches!(r, Err(CopyError::NoSpace { limit, .. }) if limit == budget),
+        "{r:?}"
+    );
+    let files = walk(dest.path());
+    let kept: u64 = files
+        .iter()
+        .map(|f| std::fs::metadata(f).unwrap().len())
+        .sum();
+    assert!(kept <= budget, "{kept} > {budget} : {files:?}");
+    assert!(
+        !files.iter().any(|f| {
+            let n = f.to_string_lossy();
+            n.ends_with(".part") || n.ends_with(ORIGIN_SUFFIX)
+        }),
+        "{files:?}"
+    );
+}
+
+/// Revue S12 (et M3, M5) : des noms du serveur qui coïncident avec les noms dérivés de la copie
+/// (`v.m3u8` + `v.m3u8.orig`, `x.ts` + `x.ts.part`, origine plantée) sont rangés sous un nom
+/// marqué : aucun n'est écrasé ni supprimé par un `.orig`, un `.part` ou l'origine ; une origine
+/// servie ne fait jamais passer une copie annulée pour finie ; un `.orig` d'une copie
+/// précédente qui ne vaut plus est retiré.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn server_names_never_collide_with_derived_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = dir.path().join("srv");
+    std::fs::create_dir_all(&srv).unwrap();
+    let server = TestServer::start(srv.clone());
+    let planted = format!("{}\nvod\n", server.url("ailleurs.m3u8"));
+    let files: [(&str, Vec<u8>); 4] = [
+        ("x.ts", vec![0x47u8; 188]),
+        ("x.ts.part", vec![0x47u8; 376]),
+        ("v.m3u8.orig", vec![0x47u8; 564]),
+        (
+            "master.m3u8.media-analyzer-origin",
+            planted.clone().into_bytes(),
+        ),
+    ];
+    for (n, b) in &files {
+        std::fs::write(srv.join(n), b).unwrap();
+    }
+    // `v.m3u8` change à la copie (URL absolue) : son original va dans `v.m3u8.orig`.
+    let v = format!(
+        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\n{}\n\
+         #EXTINF:2.000,\nx.ts.part\n#EXTINF:2.000,\nv.m3u8.orig\n\
+         #EXTINF:2.000,\nmaster.m3u8.media-analyzer-origin\n#EXT-X-ENDLIST\n",
+        server.url("x.ts")
+    );
+    std::fs::write(srv.join("v.m3u8"), &v).unwrap();
+    std::fs::write(
+        srv.join("master.m3u8"),
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nv.m3u8\n",
+    )
+    .unwrap();
+    let p = plan(&server, "master.m3u8", &CopyChoice::default());
+    let dest = dir.path().join("dest");
+    let host = host_dir(&dest, &server);
+    // M3 : `.orig` d'une copie précédente du maître (copié tel quel) : retiré.
+    std::fs::create_dir_all(&host).unwrap();
+    std::fs::write(host.join("master.m3u8.orig"), b"ancien").unwrap();
+    // M5 : annulée après la 1re playlist écrite : pas d'origine, même servie.
+    let cancel = AtomicBool::new(false);
+    let r = run_copy(
+        &client(),
+        &p,
+        &dest,
+        NET_CONNECTIONS,
+        NO_LIMIT,
+        &cancel,
+        &|pr| {
+            if pr.files_done + 1 >= pr.files_total {
+                cancel.store(true, Ordering::SeqCst);
+            }
         },
     );
-    assert_eq!(count(&one, CopyKind::Segment), 1);
+    assert!(
+        matches!(&r, Err(CopyError::Net(e)) if e.kind == ma_io::NetErrorKind::Cancelled),
+        "{r:?}"
+    );
+    assert_eq!(read_origin(&host.join("master.m3u8")), None);
+    let out = copy(&p, &dest);
+    assert!(out.missing.is_empty(), "{:?}", out.missing);
+    assert_eq!(
+        read_origin(&out.manifest).map(|o| o.url),
+        Some(server.url("master.m3u8"))
+    );
+    assert!(!host.join("master.m3u8.orig").exists());
+    assert_eq!(
+        std::fs::read_to_string(host.join("v.m3u8.orig")).unwrap(),
+        v
+    );
+    // Chaque ressource : ses octets, sous un nom que la copie ne dérive jamais.
+    let local = host.join("v.m3u8");
+    let lt = std::fs::read_to_string(&local).unwrap();
+    let base = Url::from_file_path(&local).unwrap();
+    let got: Vec<Vec<u8>> = lt
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| std::fs::read(base.join(l).unwrap().to_file_path().unwrap()).unwrap())
+        .collect();
+    let want: Vec<Vec<u8>> = files.iter().map(|(_, b)| b.clone()).collect();
+    assert_eq!(got, want, "{lt}");
+    assert_confined(&local, &dest);
+    assert_confined(&out.manifest, &dest);
+}
+
+/// URI émises par une playlist : lignes d'URI et attributs `URI` des balises `#EXT`.
+fn emitted_uris(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.starts_with('#') {
+            for a in ma_hls::tag_attributes(line) {
+                if a.name == "URI" {
+                    out.push(line[a.value].to_string());
+                }
+            }
+        } else {
+            out.push(t.to_string());
+        }
+    }
+    out
+}
+
+/// Toute URI émise par la playlist locale `local`, résolue depuis son emplacement `file://`,
+/// se résout, et ne désigne un fichier local que sous `dest` (un fichier écrit par la copie).
+fn assert_confined(local: &Path, dest: &Path) {
+    let text = std::fs::read_to_string(local).unwrap();
+    let base = Url::from_file_path(local).unwrap();
+    for u in emitted_uris(&text) {
+        let r = base
+            .join(&u)
+            .unwrap_or_else(|e| panic!("{u:?} ne se résout pas ({e}) dans\n{text}"));
+        if r.scheme() == "file" {
+            let path = r.to_file_path().unwrap_or_else(|()| panic!("{u:?} ⇒ {r}"));
+            // Sous la destination, et un fichier écrit par la copie s'il existe (une ressource
+            // du plan non téléchargée n'existe pas : rien n'est lu).
+            assert!(
+                path.starts_with(dest) && (path.is_file() || !path.exists()),
+                "{u:?} ⇒ {} hors de la copie\n{text}",
+                path.display()
+            );
+        }
+    }
+}
+
+/// Revue S13 : une URI que la résolution `http` rejette (`///etc/passwd`…) mais qu'une base
+/// `file://` résoudrait vers un fichier local n'est jamais laissée telle quelle : refusée
+/// (`REFUSED_URI`), comptée absente, dans les lignes d'URI et dans les attributs `URI` de
+/// `EXT-X-MAP`, `EXT-X-MEDIA`, `EXT-X-KEY`, `EXT-X-I-FRAME-STREAM-INF` et la ligne d'une
+/// `EXT-X-STREAM-INF`. Les variantes à barres obliques inverses que la résolution `http`
+/// accepte (`\\\etc\passwd` : hôte `etc`) désignent une ressource distante, rangée sous la
+/// destination ; aucune ne reste telle quelle.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn unresolvable_uris_fail_closed() {
+    let hostile = [
+        "///etc/passwd",
+        "///%20/../etc/passwd",
+        "///%2fetc/passwd",
+        "file:/etc/passwd",
+        "\\\\\\etc\\passwd",
+        "/\\/etc/passwd",
+        "\\/%20/..\\etc\\passwd",
+    ];
+    for (i, h) in hostile.into_iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let srv = dir.path().join("srv");
+        std::fs::create_dir_all(&srv).unwrap();
+        std::fs::write(srv.join("ok.ts"), vec![0x47u8; 188]).unwrap();
+        std::fs::write(srv.join("init.mp4"), b"\0\0\0\x08free").unwrap();
+        std::fs::write(
+            srv.join("v.m3u8"),
+            format!(
+                "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n\
+                 #EXT-X-KEY:METHOD=AES-128,URI=\"{h}\"\n#EXTINF:2.000,\n{h}\n\
+                 #EXT-X-KEY:METHOD=NONE\n#EXT-X-MAP:URI=\"{h}\"\n#EXTINF:2.000,\nok.ts\n\
+                 #EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2.000,\nok.ts\n#EXT-X-ENDLIST\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            srv.join("master.m3u8"),
+            format!(
+                "#EXTM3U\n\
+                 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"x\",URI=\"{h}\"\n\
+                 #EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO=\"a\"\nv.m3u8\n\
+                 #EXT-X-STREAM-INF:BANDWIDTH=2000,AUDIO=\"a\"\n{h}\n\
+                 #EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=500,URI=\"{h}\"\n"
+            ),
+        )
+        .unwrap();
+        let server = TestServer::start(srv.clone());
+        let dest = dir.path().join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+        let p = plan(
+            &server,
+            "master.m3u8",
+            &CopyChoice {
+                variants: None,
+                audio: true,
+                iframe: true,
+            },
+        );
+        let out = copy(&p, &dest);
+        let host = host_dir(&dest, &server);
+        let rejected = server.url("master.m3u8").join(h).is_err() || h.starts_with("file:");
+        // Les quatre premières : rejetées par la résolution `http` (ou `file:`).
+        assert!(rejected || i >= 4, "{h:?}");
+        for name in ["master.m3u8", "v.m3u8"] {
+            let local = host.join(name);
+            let text = std::fs::read_to_string(&local).unwrap();
+            assert!(!text.contains(h), "{h:?} laissée telle quelle :\n{text}");
+            if rejected {
+                assert!(text.contains(REFUSED_URI), "{h:?} :\n{text}");
+            }
+            assert_confined(&local, &dest);
+        }
+        if rejected {
+            assert!(
+                out.missing
+                    .iter()
+                    .any(|m| m.reason == MissingReason::Refused),
+                "{h:?} : {:?}",
+                out.missing
+            );
+        }
+        assert!(host.join("ok.ts").is_file());
+        for f in walk(dir.path()) {
+            assert!(
+                f.starts_with(&dest) || f.starts_with(&srv),
+                "{}",
+                f.display()
+            );
+        }
+    }
 }

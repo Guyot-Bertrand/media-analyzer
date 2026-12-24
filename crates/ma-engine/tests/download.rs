@@ -753,3 +753,74 @@ fn hls_copy_stops_at_workspace_budget() {
         .sum();
     assert!(kept <= total / 2, "{kept} > {}", total / 2);
 }
+
+/// Revue S13 : une ligne `///<chemin absolu>` (rejetée par la résolution `http`, mais résolue vers
+/// un fichier local depuis l'emplacement `file://` de la copie) ne fait jamais lire, à
+/// l'ouverture de la copie, un fichier hors de la copie : le fichier témoin n'apparaît dans
+/// aucune ligne de segment.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn hls_copy_never_reads_outside_files() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 3));
+    let outside = tempfile::tempdir().unwrap();
+    let sentinel = outside.path().join("sentinel.ts");
+    std::fs::copy(fx.dir().join(fx.segment(0, 1)), &sentinel).unwrap();
+    let sentinel_len = std::fs::metadata(&sentinel).unwrap().len();
+    let media = fx.dir().join(fx.media(0));
+    let text = std::fs::read_to_string(&media).unwrap().replacen(
+        "seg1.ts\n",
+        &format!("//{}\n", sentinel.display()),
+        1,
+    );
+    assert!(text.contains("sentinel"), "{text}");
+    std::fs::write(&media, &text).unwrap();
+    let server = TestServer::start(fx.dir().to_owned());
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let id = t
+        .download_start(hls_request(
+            server.url(&fx.media(0)).as_str(),
+            DownloadDest::Workspace,
+            HlsCopyChoice::default(),
+        ))
+        .unwrap();
+    let (states, info) = wait_download(&t.rx, id);
+    assert_eq!(
+        states,
+        [DownloadState::Running, DownloadState::Done],
+        "{info:?}"
+    );
+    let detail = info.missing_detail.clone().unwrap_or_default();
+    assert!(
+        detail
+            .iter()
+            .any(|m| matches!(m.cause, MissingCause::Refused)),
+        "{detail:?}"
+    );
+    let path = PathBuf::from(info.path.clone().expect("manifeste local"));
+    let local = std::fs::read_to_string(&path).unwrap();
+    assert!(!local.contains("sentinel"), "{local}");
+    t.open(&path, None);
+    let session = common::wait_state(&t.rx, SessionState::Ready, WAIT).expect("session prête");
+    let page = match t.segments(session, 0, 100).expect("segments") {
+        Reply::Ready { value, .. } => value,
+        Reply::Deferred { session, job } => {
+            let deadline = Instant::now() + WAIT;
+            loop {
+                match t.job_result(session, job) {
+                    Ok(a) => break JobResult::into_segments(a.value).expect("page"),
+                    Err(ApiError::NotReady { .. }) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("{e:?}"),
+                }
+            }
+        }
+    };
+    assert_eq!(page.total, 3, "{:?}", page.rows);
+    for r in &page.rows {
+        assert!(!r.uri.contains("sentinel"), "{r:?}");
+    }
+    // Le segment refusé n'a jamais été lu : aucune taille mesurée pour lui.
+    assert_ne!(page.rows[1].size, Some(sentinel_len), "{:?}", page.rows[1]);
+}
