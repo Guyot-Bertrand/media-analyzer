@@ -463,3 +463,97 @@ fn hostile_values_bounded() {
     assert!(it.capped());
     assert_eq!(it.get(1), None);
 }
+
+#[covers("DASH.SEG.05")]
+#[test]
+fn segment_base_inherited() {
+    let it = seg_iter(&one_rep(
+        "PT6S",
+        r#"<SegmentBase timescale="90000" presentationTimeOffset="9"><Initialization sourceURL="init.mp4" range="0-99"/></SegmentBase>"#,
+        r#"id="0""#,
+        r#"<SegmentBase indexRange="100-199"/>"#,
+    ));
+    assert_eq!(it.kind(), AddressingKind::Base);
+    let b = it.base().unwrap();
+    assert_eq!(b.timescale, Some(90_000));
+    assert_eq!(b.presentation_time_offset, Some(9));
+    assert_eq!(
+        b.index_range,
+        Some(ByteRange {
+            start: 100,
+            end_incl: 199
+        })
+    );
+    let (init, range) = it.init().unwrap();
+    assert_eq!(init.as_str(), "http://h/a/init.mp4");
+    assert_eq!(
+        range,
+        Some(ByteRange {
+            start: 0,
+            end_incl: 99
+        })
+    );
+    // timescale nul hérité : refusé.
+    let (mpd, loc) = mpd_at(
+        &one_rep(
+            "PT6S",
+            r#"<SegmentBase timescale="0"/>"#,
+            r#"id="0""#,
+            r#"<SegmentBase indexRange="0-9"/>"#,
+        ),
+        "http://h/a/m.mpd",
+    );
+    assert_eq!(
+        segments(&mpd, rep(0, 0), &loc).unwrap_err().def.id,
+        "dash-malformed-attribute"
+    );
+}
+
+#[test]
+fn template_malformed_tags_and_missing_media() {
+    for raw in [
+        "$Number%d$",
+        "seg_$Number%05d.m4s",
+        "seg$",
+        "$Number%0+5d$",
+        "$Number%05x$",
+    ] {
+        assert_eq!(
+            Template::parse(raw).unwrap_err().def.id,
+            "dash-template-invalid",
+            "{raw}"
+        );
+    }
+    let (mpd, loc) = mpd_at(
+        &one_rep(
+            "PT6S",
+            "",
+            r#"id="0""#,
+            r#"<SegmentTemplate duration="2" timescale="1"/>"#,
+        ),
+        "http://h/a/m.mpd",
+    );
+    let err = segments(&mpd, rep(0, 0), &loc).unwrap_err();
+    assert_eq!(err.def.id, "dash-malformed-attribute");
+    assert_eq!(reason(&err).as_deref(), Some("missing"));
+}
+
+#[test]
+fn timeline_first_s_without_t_starts_at_zero() {
+    let it = timeline(
+        "PT60S",
+        r#"presentationTimeOffset="90000""#,
+        r#"<S d="90000" r="2"/>"#,
+    );
+    assert_eq!(it.get(0).unwrap().time, Some(0));
+}
+
+#[test]
+fn unresolvable_base_url_reported() {
+    let text = one_rep("PT2S", "<BaseURL>http://[bad/</BaseURL>", r#"id="0""#, "");
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    let (u, f) = base_url(&mpd, rep(0, 0), &loc);
+    assert_eq!(u.as_str(), "http://h/a/m.mpd");
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].def.id, "dash-malformed-attribute");
+}

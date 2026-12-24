@@ -5,7 +5,7 @@
 use ma_core::{Param, Severity};
 use url::Url;
 
-use crate::messages::{DASH_BASEURL_ALTERNATE, sub_family};
+use crate::messages::{DASH_BASEURL_ALTERNATE, DASH_MALFORMED_ATTRIBUTE, sub_family};
 use crate::{BaseUrl, Finding, MAX_PARAM_CHARS, Mpd};
 
 /// `Representation` désignée par ses rangs (`Period`, `AdaptationSet`, `Representation`), à partir de 0.
@@ -24,8 +24,12 @@ pub(crate) fn levels(mpd: &Mpd, rep: RepRef) -> Option<[&[BaseUrl]; 4]> {
     Some([&mpd.base_urls, &p.base_urls, &s.base_urls, &r.base_urls])
 }
 
-/// URL de base effective de la Representation et constats `dash-baseurl-alternate`. Rang
-/// inconnu ou `BaseURL` irrésoluble : la chaîne s'arrête au niveau précédent.
+/// URL de base effective de la Representation et constats `dash-baseurl-alternate` (et
+/// `dash-malformed-attribute` pour une `BaseURL` irrésoluble, sautée). Rang inconnu : l'emplacement.
+///
+/// Les constats des niveaux `MPD`, `Period` et `AdaptationSet` reviennent pour chaque
+/// Representation qui en hérite : à dédoublonner par position chez l'appelant qui les parcourt
+/// toutes.
 #[must_use]
 pub fn base_url(mpd: &Mpd, rep: RepRef, location: &Url) -> (Url, Vec<Finding>) {
     let mut cur = location.clone();
@@ -37,8 +41,22 @@ pub fn base_url(mpd: &Mpd, rep: RepRef, location: &Url) -> (Url, Vec<Finding>) {
         let Some(first) = level.first() else {
             continue;
         };
-        if let Ok(u) = cur.join(first.url.trim()) {
-            cur = u;
+        match cur.join(first.url.trim()) {
+            Ok(u) => cur = u,
+            Err(_) => findings.push(Finding {
+                pos: first.pos.clone(),
+                def: &DASH_MALFORMED_ATTRIBUTE,
+                severity: Severity::Error,
+                sub_family: sub_family(&DASH_MALFORMED_ATTRIBUTE),
+                params: vec![
+                    ("attribute", Param::Text("BaseURL".to_owned())),
+                    (
+                        "value",
+                        Param::Text(first.url.chars().take(MAX_PARAM_CHARS).collect()),
+                    ),
+                    ("reason", Param::Text("syntax".to_owned())),
+                ],
+            }),
         }
         for alt in &level[1..] {
             findings.push(Finding {

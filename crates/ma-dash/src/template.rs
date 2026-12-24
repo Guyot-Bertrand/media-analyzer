@@ -96,7 +96,10 @@ impl Template {
                         .strip_prefix('0')
                         .and_then(|f| f.strip_suffix('d'))
                         .ok_or_else(|| invalid(raw))?;
-                    if digits.is_empty() || digits.len() > 2 {
+                    if digits.is_empty()
+                        || digits.len() > 2
+                        || !digits.bytes().all(|b| b.is_ascii_digit())
+                    {
                         return Err(invalid(raw));
                     }
                     let w: usize = digits.parse().map_err(|_| invalid(raw))?;

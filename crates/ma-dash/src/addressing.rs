@@ -136,7 +136,8 @@ fn build_runs(tl: &Timeline, pto: u64, timescale: u64, period_ns: Option<u64>) -
         period_ns.map(|ns| u128::from(pto) + u128::from(ns) * u128::from(timescale) / NS);
     let mut runs = Vec::new();
     let mut total: u64 = 0;
-    let mut prev_end: u128 = u128::from(pto);
+    // Premier `S` sans `@t` : 0 (ISO/IEC 23009-1, `S@t`).
+    let mut prev_end: u128 = 0;
     for (i, s) in tl.entries.iter().enumerate() {
         if s.d == 0 {
             continue;
@@ -269,7 +270,10 @@ pub fn segments(mpd: &Mpd, rep: RepRef, location: &Url) -> Result<SegmentIter, F
             f.pos = anchor.clone();
             f
         };
-        let media = Template::parse(media.as_deref().unwrap_or("")).map_err(locate)?;
+        let Some(media) = media else {
+            return Err(malformed(&anchor, "media", "", "missing"));
+        };
+        let media = Template::parse(&media).map_err(locate)?;
         if let Some(raw) = init {
             let t = Template::parse(&raw).map_err(locate)?;
             let u = t.expand(&it.rep_id, 0, it.bandwidth, 0);
@@ -299,7 +303,18 @@ pub fn segments(mpd: &Mpd, rep: RepRef, location: &Url) -> Result<SegmentIter, F
         it.source = Source::List(urls);
         it.kind = AddressingKind::List;
     } else {
-        let b = lowest.base.clone().unwrap_or_default();
+        // Fusion attribut par attribut, le niveau le plus bas l'emportant.
+        let mut b = SegmentBaseDecl::default();
+        for d in levels.iter().filter_map(|l| l.0.base.as_ref()) {
+            b.pos = d.pos.clone();
+            b.timescale = d.timescale.or(b.timescale);
+            b.presentation_time_offset = d.presentation_time_offset.or(b.presentation_time_offset);
+            if d.index_range.is_some() {
+                b.index_range = d.index_range;
+                b.index_range_exact = d.index_range_exact;
+            }
+            b.initialization = d.initialization.clone().or(b.initialization);
+        }
         it.anchor = b.pos.clone();
         it.init = b.initialization.as_ref().and_then(resolve_init);
         if b.timescale == Some(0) {
