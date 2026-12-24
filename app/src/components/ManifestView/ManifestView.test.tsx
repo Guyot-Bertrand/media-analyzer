@@ -332,3 +332,46 @@ describe("manifest model", () => {
     expect(performance.now() - t1).toBeLessThan(1000);
   });
 });
+
+// Copie locale (M8c, NET.DL.02, Tâche 9d) : une playlist réécrite par la copie a son original
+// (`<nom>.orig`) ; « Voir l'original » le montre, mêmes numéros de ligne.
+describe("manifest view of a local copy", () => {
+  const COPY: ManifestText = {
+    uri: "/home/demo/Téléchargements/cdn.example/live/master.m3u8",
+    has_original: true,
+    lines: [manifestLine(1, "#EXTM3U"), manifestLine(2, "#EXT-X-STREAM-INF:BANDWIDTH=6000000"), manifestLine(3, "../cdn2.example/1080p/index.m3u8")],
+  };
+  const ORIG: ManifestText = {
+    ...COPY,
+    lines: [manifestLine(1, "#EXTM3U"), manifestLine(2, "#EXT-X-STREAM-INF:BANDWIDTH=6000000"), manifestLine(3, "https://cdn2.example/1080p/index.m3u8")],
+  };
+
+  test("manifest view shows original", async () => {
+    covers("NET.DL.02");
+    const transport = new FakeTransport().on("manifest_text", (r) => {
+      if (playlistKey(r.playlist) !== "master") return { type: "invalid_request", field: "playlist" } as never;
+      return { type: "ready", session: r.session, value: r.original === true ? ORIG : COPY };
+    });
+    renderWithApp(<ManifestView manifest={syntheticOttTree([ottVariant(1)]).root} />, { transport, state: READY });
+    await waitFor(() => expect(shownText()).toContain("../cdn2.example/1080p/index.m3u8"));
+    const toggle = screen.getByRole("checkbox", { name: "Voir l’original" });
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(shownText()).toContain("https://cdn2.example/1080p/index.m3u8"));
+    expect(transport.calls.at(-1)?.request).toEqual({ session: 1, playlist: { type: "master" }, original: true });
+    // Mêmes numéros de ligne que la copie.
+    expect(lines().map((l) => within(l).getByTestId("mf-no").textContent)).toEqual(["1", "2", "3"]);
+    fireEvent.click(screen.getByTestId("mf-show-original"));
+    await waitFor(() => expect(shownText()).toContain("../cdn2.example/1080p/index.m3u8"));
+  });
+
+  test("no original, no button", async () => {
+    covers("NET.DL.02");
+    renderWithApp(<ManifestView manifest={tree()} />, {
+      transport: engine({ master: { ...MASTER, has_original: false }, "variant:1": { ...syntheticManifestText(), has_original: false } }),
+      state: READY,
+    });
+    await waitFor(() => expect(lines().length).toBeGreaterThan(0));
+    expect(screen.queryByTestId("mf-show-original")).toBeNull();
+  });
+});

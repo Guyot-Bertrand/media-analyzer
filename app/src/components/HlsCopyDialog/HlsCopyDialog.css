@@ -1,0 +1,84 @@
+/* Fenêtre de choix d'une copie locale HLS (sans maquette, Ruling 4) : le cadre de « Ouvrir une
+   URL » (`.open-url-dialog`), plus haut au besoin mais jamais plus que l'écran (1366 × 768) : la
+   liste des variantes défile seule. */
+.hls-copy-dialog {
+  width: 600px;
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+}
+
+.hls-copy-url {
+  font-size: var(--fs-mono);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.hls-copy-dest {
+  color: var(--text-2);
+}
+
+.hls-copy-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.hls-copy-group legend {
+  padding: 0;
+  margin-bottom: 4px;
+}
+
+.hls-copy-variants {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 23px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 200px;
+  overflow: auto;
+}
+
+.hls-copy-variant {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 15px 88px 84px 1fr 64px 84px;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.hls-copy-variant .mono {
+  font-size: var(--fs-mono);
+}
+
+.hls-copy-variant-size {
+  text-align: right;
+  color: var(--text-2);
+}
+
+.hls-copy-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hls-copy-warn {
+  color: var(--text);
+  align-items: flex-start;
+}
+
+.hls-copy-note {
+  color: var(--text-2);
+  align-items: flex-start;
+}
+
+.hls-copy-error-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}

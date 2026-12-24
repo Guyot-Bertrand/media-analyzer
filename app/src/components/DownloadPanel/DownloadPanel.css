@@ -1,0 +1,79 @@
+/* Panneau d'un téléchargement (sans maquette, Ruling 4) : cadre de « Ouvrir une URL », barre de
+   progression de la barre d'état (6 px, accent sur filet), liste des absents qui défile seule
+   (tient dans un écran de 1366 × 768). */
+.download-panel {
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+}
+
+.download-url {
+  font-size: var(--fs-mono);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.download-bar {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line-strong);
+  overflow: hidden;
+}
+
+.download-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: var(--accent);
+}
+
+/* Total inconnu : barre pleine atténuée, sans pourcentage annoncé. */
+.download-fill.is-unknown {
+  opacity: 0.35;
+}
+
+.download-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4, 16px);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.download-missing {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.download-missing-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 180px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.download-missing-row {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.download-missing-row .mono {
+  font-size: var(--fs-mono);
+  overflow-wrap: anywhere;
+}
+
+.download-missing-cause,
+.download-missing-more {
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}

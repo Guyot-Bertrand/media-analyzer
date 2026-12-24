@@ -1,0 +1,161 @@
+// Panneau d'un téléchargement (M8c, NET.DL.01, NET.DL.02, Tâche 9d) : progression (octets, total,
+// débit ; fichiers d'une copie HLS), « Annuler » (`download_cancel`, focus rendu), liste des
+// ressources absentes d'une copie finie (raisons, URI refusées, « et N autres »).
+import type { DownloadInfo } from "@contract";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, test, vi } from "vitest";
+import { App } from "../../App";
+import { covers } from "../../test/covers";
+import { FakeTransport } from "../../test/fakeTransport";
+import { syntheticSettings } from "../../test/fixtures/syntheticEngine";
+import { fakeHost, renderWithApp } from "../../test/render";
+import { refusedUri } from "./DownloadPanel";
+
+vi.mock("../../video/gl", () => import("../../test/fakeGl"));
+
+const CTRL_U = { key: "u", code: "KeyU", ctrlKey: true };
+
+function info(id: number, over: Partial<DownloadInfo> = {}): DownloadInfo {
+  return {
+    id,
+    url: "https://cdn.lab/x.ts",
+    state: "running",
+    received: 0,
+    total: null,
+    files_done: 0,
+    files_total: null,
+    rate_bps: 0,
+    path: null,
+    missing: [],
+    missing_detail: null,
+    missing_more: null,
+    error: null,
+    ...over,
+  };
+}
+
+function renderApp(transport: FakeTransport) {
+  return renderWithApp(<App />, { transport, host: fakeHost, state: { settings: syntheticSettings() } });
+}
+
+/** « Ouvrir une URL », case cochée, `url` lancée. */
+function startDownload(url: string): void {
+  fireEvent.keyDown(document.body, CTRL_U);
+  fireEvent.change(screen.getByTestId("open-url-field"), { target: { value: url } });
+  fireEvent.click(screen.getByTestId("open-url-download"));
+  fireEvent.click(screen.getByTestId("open-url-open"));
+}
+
+describe("download panel", () => {
+  test("progress shows bytes, total, rate; cancel calls download_cancel", async () => {
+    covers("NET.DL.01");
+    const transport = new FakeTransport().on("download_start", () => 4).on("download_cancel", () => null);
+    renderApp(transport);
+    const origin = screen.getByTestId("welcome-open-url");
+    origin.focus();
+    startDownload("https://cdn.lab/x.ts");
+    const panel = await screen.findByTestId("download-panel");
+    // « Annuler » prend le focus.
+    expect(within(panel).getByTestId("download-cancel")).toHaveFocus();
+    expect(within(panel).getByTestId("download-url")).toHaveTextContent("https://cdn.lab/x.ts");
+    await waitFor(() => expect(transport.calls).toHaveLength(1));
+    act(() => transport.emit({ type: "download", info: info(4, { received: 1_048_576, total: 4_194_304, rate_bps: 524_288 }) }));
+    expect(within(panel).getByTestId("download-bytes")).toHaveTextContent("1,00 Mo reçus sur 4,00 Mo");
+    expect(within(panel).getByTestId("download-rate")).toHaveTextContent("Débit : 512 Ko/s");
+    expect(within(panel).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "25");
+    // Sans total : taille inconnue, pas de pourcentage.
+    act(() => transport.emit({ type: "download", info: info(4, { received: 2_097_152, total: null, rate_bps: 524_288 }) }));
+    expect(within(panel).getByTestId("download-bytes")).toHaveTextContent("2,00 Mo reçus (taille inconnue)");
+    expect(within(panel).getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
+    fireEvent.click(within(panel).getByTestId("download-cancel"));
+    await waitFor(() => expect(transport.calls.at(-1)).toEqual({ method: "download_cancel", request: { download: 4 } }));
+    act(() => transport.emit({ type: "download", info: info(4, { state: "cancelled" }) }));
+    await waitFor(() => expect(screen.queryByTestId("download-panel")).toBeNull());
+    // Rien n'est ouvert ; le focus revient à l'élément d'origine.
+    expect(transport.calls.some((c) => c.method === "open")).toBe(false);
+    await waitFor(() => expect(origin).toHaveFocus());
+  });
+
+  test("cancel before the id is known is sent once it arrives", async () => {
+    covers("NET.DL.01");
+    let answer: (id: number) => void = () => undefined;
+    const transport = new FakeTransport()
+      .on("download_start", () => new Promise<number>((r) => (answer = r)))
+      .on("download_cancel", () => null);
+    renderApp(transport);
+    startDownload("https://cdn.lab/x.ts");
+    const panel = await screen.findByTestId("download-panel");
+    expect(within(panel).getByTestId("download-bytes")).toHaveTextContent("Démarrage du téléchargement");
+    fireEvent.keyDown(panel, { key: "Escape" });
+    expect(transport.calls.some((c) => c.method === "download_cancel")).toBe(false);
+    await act(async () => {
+      answer(5);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(transport.calls.at(-1)).toEqual({ method: "download_cancel", request: { download: 5 } }));
+  });
+
+  test("missing segments listed at the end", async () => {
+    covers("NET.DL.02");
+    const url = "https://cdn.lab/v/index.m3u8";
+    const seg = "https://cdn.lab/v/seg2.ts";
+    const refused = "media-analyzer-refused:..%2F..%2Fx.ts";
+    const transport = new FakeTransport()
+      .on("download_plan", () => ({ variants: [{ rank: 0, bandwidth: 0, resolution: null, duration_s: 12 }], estimate_bytes: 0, free_bytes: 1e9, live: true }))
+      .on("download_start", () => 6)
+      .on("open", () => 2);
+    renderApp(transport);
+    startDownload(url);
+    const dialog = await screen.findByTestId("hls-copy-dialog");
+    await waitFor(() => expect(within(dialog).getByTestId("hls-copy-start")).not.toHaveAttribute("aria-disabled"));
+    fireEvent.click(within(dialog).getByTestId("hls-copy-start"));
+    const panel = await screen.findByTestId("download-panel");
+    // Direct : la copie est un instantané.
+    expect(within(panel).getByTestId("download-live")).toHaveTextContent("instantané");
+    act(() =>
+      transport.emit({ type: "download", info: info(6, { url, received: 10_240, total: 20_480, files_done: 2, files_total: 5, rate_bps: 1024 }) }),
+    );
+    // L'état est gardé par le store même s'il précède la réponse de `download_start`.
+    expect(await within(panel).findByTestId("download-files")).toHaveTextContent("Fichiers : 2 sur 5");
+    expect(within(panel).getByTestId("download-bytes")).toHaveTextContent("10,0 Ko reçus sur 20,0 Ko estimés");
+    act(() =>
+      transport.emit({
+        type: "download",
+        info: info(6, {
+          url,
+          state: "done",
+          received: 30_720,
+          total: 30_720,
+          files_done: 5,
+          files_total: 5,
+          path: "/home/demo/.cache/media-analyzer/ws/downloads/cdn.lab/v/index.m3u8",
+          missing: [seg, refused],
+          missing_detail: [
+            { url: seg, cause: { type: "unreachable", net: { kind: "status", status: 404, url: seg } } },
+            { url: refused, cause: { type: "refused" } },
+          ],
+          missing_more: 3,
+        }),
+      }),
+    );
+    await waitFor(() => expect(transport.calls.some((c) => c.method === "open")).toBe(true));
+    const rows = within(panel).getAllByTestId("download-missing-row");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent(seg);
+    expect(rows[0]).toHaveTextContent("statut HTTP 404");
+    expect(rows[1]).toHaveTextContent("URI refusée ou non résoluble : ../../x.ts");
+    expect(rows[1]).not.toHaveTextContent("media-analyzer-refused");
+    expect(within(panel).getByTestId("download-missing-more")).toHaveTextContent("et 3 autres");
+    expect(panel).toHaveTextContent("5 ressources absentes");
+    expect(within(panel).getByTestId("download-close")).toHaveFocus();
+    fireEvent.click(within(panel).getByTestId("download-close"));
+    expect(screen.queryByTestId("download-panel")).toBeNull();
+  });
+
+  test("refused URIs are decoded, other URLs are not", () => {
+    covers("NET.DL.02");
+    expect(refusedUri("media-analyzer-refused:file%3A%2F%2F%2Fetc%2Fpasswd")).toBe("file:///etc/passwd");
+    expect(refusedUri("media-analyzer-refused:%E0")).toBe("%E0");
+    expect(refusedUri("https://cdn.lab/a.ts")).toBeNull();
+  });
+});

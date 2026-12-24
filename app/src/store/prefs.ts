@@ -3,6 +3,7 @@
 // désigné pour les fragments d'un dossier (M8b, sous le même réglage), densité des tableaux, thème
 // « système », base des valeurs de la vue Syntaxe, disposition des panneaux. Stockage local du navigateur en M6a
 // (`localPrefs`), stockage de la coque Tauri en M6b.
+import type { DownloadDest } from "@contract";
 import { stripUserinfo } from "../components/OpenUrlDialog/url";
 
 /**
@@ -26,6 +27,12 @@ export interface RecentFile {
    * certificat », NET.TLS.02) : pastille « certificat ignoré » des récents d'URL. Absent : non.
    */
   insecureTls?: boolean;
+  /**
+   * Fichier téléchargé (« Télécharger puis ouvrir », NET.DL.01, NET.DL.02) : URL d'origine,
+   * montrée dans l'infobulle de la ligne (sans `user:pass@` si `forgetUrlCredentials`). Absent :
+   * fichier ouvert tel quel.
+   */
+  origin?: string;
 }
 
 /**
@@ -74,6 +81,11 @@ export interface UiPrefs {
   timelineFolded: boolean;
   /** Segments d'initialisation désignés par dossier, le plus récent en tête (M8b). */
   fragmentInits: FragmentInitPref[];
+  /**
+   * Destination de « Télécharger puis ouvrir » (NET.DL.01) : espace de travail (défaut) ou
+   * dossier Téléchargements ; le dernier choix est retenu.
+   */
+  downloadDest: DownloadDest;
 }
 
 /** Panneaux masqués (réduits à leur rail). */
@@ -113,6 +125,7 @@ export const DEFAULT_PREFS: UiPrefs = Object.freeze({
   boxMapFolded: false,
   timelineFolded: false,
   fragmentInits: Object.freeze([]) as unknown as FragmentInitPref[],
+  downloadDest: "workspace",
 });
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -137,7 +150,8 @@ export function capRecent(recent: readonly RecentFile[], forgetCredentials = fal
   const seen = new Set<string>();
   const out: RecentFile[] = [];
   for (const entry of recent) {
-    const r = entry.kind === "url" && forgetCredentials ? { ...entry, path: stripUserinfo(entry.path) } : entry;
+    const bare = entry.kind === "url" && forgetCredentials ? { ...entry, path: stripUserinfo(entry.path) } : entry;
+    const r = bare.origin !== undefined && forgetCredentials ? { ...bare, origin: stripUserinfo(bare.origin) } : bare;
     if (seen.has(r.path)) continue;
     seen.add(r.path);
     out.push(r);
@@ -210,7 +224,8 @@ function readRecent(v: unknown, forgetCredentials: boolean): RecentFile[] {
       Number.isFinite(openedAt)
     ) {
       const insecure = url && r["insecureTls"] === true ? { insecureTls: true } : {};
-      out.push(url ? { path, size: null, modifiedMs: null, openedAt, kind: "url", ...insecure } : { path, size, modifiedMs, openedAt });
+      const origin = !url && typeof r["origin"] === "string" && r["origin"] !== "" ? { origin: r["origin"] } : {};
+      out.push(url ? { path, size: null, modifiedMs: null, openedAt, kind: "url", ...insecure } : { path, size, modifiedMs, openedAt, ...origin });
     }
   }
   return capRecent(out, forgetCredentials);
@@ -246,6 +261,7 @@ export function readPrefs(v: unknown): UiPrefs {
   const forget = v["forgetUrlCredentials"];
   const mapFolded = v["boxMapFolded"];
   const timelineFolded = v["timelineFolded"];
+  const dest = v["downloadDest"];
   const forgetUrlCredentials = typeof forget === "boolean" ? forget : DEFAULT_PREFS.forgetUrlCredentials;
   return {
     recent: readRecent(v["recent"], forgetUrlCredentials),
@@ -260,6 +276,7 @@ export function readPrefs(v: unknown): UiPrefs {
     boxMapFolded: typeof mapFolded === "boolean" ? mapFolded : DEFAULT_PREFS.boxMapFolded,
     timelineFolded: typeof timelineFolded === "boolean" ? timelineFolded : DEFAULT_PREFS.timelineFolded,
     fragmentInits: readFragmentInits(v["fragmentInits"], forgetUrlCredentials),
+    downloadDest: dest === "workspace" || dest === "downloads" ? dest : DEFAULT_PREFS.downloadDest,
   };
 }
 

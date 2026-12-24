@@ -167,3 +167,73 @@
   color: var(--text-3);
   font-size: 11px;
 }
+
+/* « Télécharger puis ouvrir » (M8c, sans maquette, Ruling 4) : cases et boutons radio des
+   Réglages (`.set-check`, accent pour l'état coché) ; destination grisée tant que la case est
+   décochée. */
+.open-url-download {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.open-url-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.open-url-check.is-disabled {
+  color: var(--text-3);
+  cursor: default;
+}
+
+.open-url-dialog input[type="checkbox"],
+.open-url-dialog input[type="radio"],
+.hls-copy-dialog input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.open-url-dest {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding-left: 23px;
+}
+
+.open-url-dest-label {
+  color: var(--text-2);
+}
+
+/* Échec d'un téléchargement, dit au retour dans le dialogue (rouge réservé à l'erreur). */
+.open-url-failure {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--err);
+  border-radius: 6px;
+  background: var(--bg-1);
+}
+
+.open-url-failure-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.open-url-failure-detail {
+  color: var(--text-2);
+}
+
+.open-url-failure-action {
+  align-self: flex-start;
+}

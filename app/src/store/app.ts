@@ -7,6 +7,8 @@ import type {
   AnalysisKind,
   BoxScopeRef,
   DecodeModeName,
+  DownloadId,
+  DownloadInfo,
   Event,
   IndexInfo,
   JobId,
@@ -245,6 +247,11 @@ export interface AppState {
   insecureHosts: string[];
   /** Ligne à montrer dans l'onglet Segments, ou `null` ; propre à la session. */
   segmentsTarget: SegmentsTarget | null;
+  /**
+   * Téléchargements (`Event::Download`, NET.DL.01, NET.DL.02), par identifiant, chacun à son état
+   * le plus avancé ; hors session (gardés quand la session change).
+   */
+  downloads: Record<DownloadId, DownloadInfo>;
   /** Onglet demandé à la vue centrale (losange de la barre, liens du panneau Données). */
   viewRequest: ViewRequest | null;
   /** Boîte à montrer dans l'onglet Boîtes ou dans le détail d'un segment, ou `null` ; propre à la session. */
@@ -464,6 +471,17 @@ export function laterJob(a: JobInfo | undefined, b: JobInfo): JobInfo {
   return JOB_RANK[a.state] > JOB_RANK[b.state] ? a : b;
 }
 
+const DOWNLOAD_RANK: Record<DownloadInfo["state"], number> = { running: 0, done: 1, cancelled: 1, failed: 1 };
+
+/**
+ * État le plus avancé d'un téléchargement : un état final n'est jamais remplacé par `running` ;
+ * deux états `running` gardent le plus récent dans l'ordre d'arrivée (`b`).
+ */
+export function laterDownload(a: DownloadInfo | undefined, b: DownloadInfo): DownloadInfo {
+  if (a === undefined) return b;
+  return DOWNLOAD_RANK[a.state] > DOWNLOAD_RANK[b.state] ? a : b;
+}
+
 /** Journal fusionné par numéro (union, ordre croissant, plafonné). */
 export function mergeLifecycle(a: LifecycleMessage[], b: LifecycleMessage[]): LifecycleMessage[] {
   const bySeq = new Map<number, LifecycleMessage>();
@@ -526,6 +544,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     hostInfo: null,
     stopped: false,
     quitError: null,
+    downloads: {},
     session: null,
     sessionId: null,
     variantRequest: null,
@@ -699,7 +718,8 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
           // Le client relit l'état et le publie (`applySnapshot`).
           return;
         case "download":
-          // Téléchargement (NET.DL.01) : suivi par l'interface de la Tâche 9d (M8c).
+          // Téléchargement (NET.DL.01, NET.DL.02) : hors session ; l'état le plus avancé est gardé.
+          set({ downloads: { ...s.downloads, [e.info.id]: laterDownload(s.downloads[e.info.id], e.info) } });
           return;
         default:
           break;

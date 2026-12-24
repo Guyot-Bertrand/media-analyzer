@@ -208,7 +208,7 @@ export function errorMessage(e: ApiError | TransportFailure): ErrorText {
 
 /**
  * Message du moteur qui précise une erreur (`decode`, `workspace`, `internal`,
- * `init_incompatible`), à rendre par
+ * `init_incompatible`, `download`), à rendre par
  * `useMsg` sous le message de `errorMessage` ; `null` pour les autres erreurs.
  */
 export function errorDetail(e: ApiError | TransportFailure): MsgRef | null {
@@ -218,6 +218,7 @@ export function errorDetail(e: ApiError | TransportFailure): MsgRef | null {
     case "workspace":
     case "internal":
     case "init_incompatible":
+    case "download":
       return e.message;
     default:
       return null;

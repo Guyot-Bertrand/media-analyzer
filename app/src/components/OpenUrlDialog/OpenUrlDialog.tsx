@@ -4,6 +4,15 @@
 // `Dialog/modal`) : Entrée ouvre, Échap ferme, focus piégé puis rendu à l'élément d'origine. Les
 // URL récentes sont entières (identifiants compris, sauf réglage « Ne pas mémoriser les identifiants
 // dans les récents ») : en choisir une remplit le champ avec l'URL mémorisée.
+//
+// « Télécharger puis ouvrir » (M8c, NET.DL.01, NET.DL.02) : case décochée à chaque ouverture du
+// dialogue (cochée seulement au retour d'un téléchargement en échec, `downloadChecked`) ; sous
+// elle, la destination (espace de travail par défaut, ou dossier Téléchargements), dont le
+// dernier choix est retenu (`prefs.downloadDest`, par `onDestChange`). Cochée, « Ouvrir » devient
+// « Télécharger » et rend l'URL à `onDownload`. Retour d'un échec : le message (`failure`) est dit
+// dans le dialogue, et une ressource qui s'est révélée être une playlist (`download-is-playlist`)
+// propose la copie locale HLS (`onHlsCopy`).
+import type { DownloadDest } from "@contract";
 import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../i18n/I18nProvider";
@@ -25,11 +34,31 @@ function okMessageId(url: string): string {
   return "open-url-ok-other";
 }
 
+/** Libellé et infobulle de chaque destination (clés écrites en entier : `cargo xtask i18n check`). */
+const DEST_KEYS: Record<DownloadDest, { label: string; tip: string }> = {
+  workspace: { label: "open-url-dest-workspace", tip: "open-url-dest-workspace-tip" },
+  downloads: { label: "open-url-dest-downloads", tip: "open-url-dest-downloads-tip" },
+};
+
+/** Échec d'un téléchargement, dit dans le dialogue au retour : message, précision du moteur. */
+export interface DownloadFailureText {
+  message: string;
+  detail: string | null;
+  /** La ressource est une playlist (`download-is-playlist`) : la copie locale HLS est proposée. */
+  playlist: boolean;
+}
+
 export function OpenUrlDialog({
   recents,
   initial = "",
   onOpen,
   onClose,
+  downloadDest = "workspace",
+  downloadChecked = false,
+  failure = null,
+  onDestChange,
+  onDownload,
+  onHlsCopy,
 }: {
   /** Saisie de départ (échec d'une ouverture : l'URL tapée). */
   initial?: string;
@@ -37,6 +66,18 @@ export function OpenUrlDialog({
   recents: readonly RecentFile[];
   onOpen: (url: string) => void;
   onClose: () => void;
+  /** Dernière destination choisie (`prefs.downloadDest`). */
+  downloadDest?: DownloadDest;
+  /** Case « Télécharger puis ouvrir » cochée d'emblée (retour d'un téléchargement en échec). */
+  downloadChecked?: boolean;
+  /** Échec du téléchargement dont le dialogue est le retour. */
+  failure?: DownloadFailureText | null;
+  /** Destination choisie : retenue pour la fois suivante. */
+  onDestChange?: (dest: DownloadDest) => void;
+  /** « Télécharger » : la case est cochée. */
+  onDownload?: (url: string, dest: DownloadDest) => void;
+  /** Copie locale HLS de l'URL (proposée après `download-is-playlist`). */
+  onHlsCopy?: (url: string, dest: DownloadDest) => void;
 }): JSX.Element {
   useModal();
   const t = useT();
@@ -44,7 +85,10 @@ export function OpenUrlDialog({
   const dialog = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const [value, setValue] = useState(initial);
+  const [download, setDownload] = useState(downloadChecked);
+  const [dest, setDest] = useState<DownloadDest>(downloadDest);
   const checked = validateUrl(value);
+  const canDownload = onDownload !== undefined;
   const urls = recents.filter((r) => r.kind === "url");
 
   useEffect(() => {
@@ -54,7 +98,14 @@ export function OpenUrlDialog({
   }, []);
 
   const confirm = (): void => {
-    if (checked.ok) onOpen(checked.url);
+    if (!checked.ok) return;
+    if (download && onDownload !== undefined) onDownload(checked.url, dest);
+    else onOpen(checked.url);
+  };
+
+  const chooseDest = (d: DownloadDest): void => {
+    setDest(d);
+    onDestChange?.(d);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
@@ -140,6 +191,59 @@ export function OpenUrlDialog({
           <Led state={checked.ok ? "ok" : value.trim() === "" ? "off" : "err"} size={12} label={t(LED_LABEL_IDS[checked.ok ? "ok" : "err"])} />
           {message}
         </div>
+        {canDownload && (
+          <div className="open-url-download">
+            <Tooltip content={t("open-url-download-tip")}>
+              <label className="open-url-check">
+                <input
+                  type="checkbox"
+                  data-testid="open-url-download"
+                  checked={download}
+                  onChange={(e) => setDownload(e.currentTarget.checked)}
+                />
+                {t("open-url-download")}
+              </label>
+            </Tooltip>
+            <div role="radiogroup" aria-label={t("open-url-dest")} className="open-url-dest" data-testid="open-url-dest">
+              <span className="open-url-dest-label">{t("open-url-dest")}</span>
+              {(["workspace", "downloads"] as const).map((d) => (
+                <Tooltip key={d} content={t(DEST_KEYS[d].tip)}>
+                  <label className={download ? "open-url-check" : "open-url-check is-disabled"}>
+                    <input
+                      type="radio"
+                      name={`${id}-dest`}
+                      value={d}
+                      data-testid={`open-url-dest-${d}`}
+                      checked={dest === d}
+                      disabled={!download}
+                      onChange={() => chooseDest(d)}
+                    />
+                    {t(DEST_KEYS[d].label)}
+                  </label>
+                </Tooltip>
+              ))}
+            </div>
+          </div>
+        )}
+        {failure !== null && (
+          <div className="open-url-failure" role="alert" data-testid="open-url-failure">
+            <Led state="err" size={12} label={t(LED_LABEL_IDS.err)} />
+            <div className="open-url-failure-text">
+              <span>{failure.message}</span>
+              {failure.detail !== null && <span className="open-url-failure-detail">{failure.detail}</span>}
+              {failure.playlist && onHlsCopy !== undefined && checked.ok && (
+                <button
+                  type="button"
+                  className="button button-secondary open-url-failure-action"
+                  data-testid="open-url-hls-copy"
+                  onClick={() => onHlsCopy(checked.url, dest)}
+                >
+                  {t("open-url-hls-copy")}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         {urls.length > 0 && (
           <section className="open-url-recent" aria-label={t("open-url-recent")}>
             <span className="open-url-recent-title">{t("open-url-recent")}</span>
@@ -189,7 +293,7 @@ export function OpenUrlDialog({
               {t("action-cancel")}
             </button>
           </Tooltip>
-          <Tooltip content={t("open-url-open-tip")}>
+          <Tooltip content={t(download ? "open-url-download-go-tip" : "open-url-open-tip")}>
             <button
               type="button"
               className="button button-primary"
@@ -197,7 +301,7 @@ export function OpenUrlDialog({
               aria-disabled={!checked.ok || undefined}
               onClick={confirm}
             >
-              {t("open-url-open")}
+              {t(download ? "open-url-download-go" : "open-url-open")}
             </button>
           </Tooltip>
         </div>

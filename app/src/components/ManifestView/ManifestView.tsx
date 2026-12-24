@@ -10,6 +10,10 @@
 // laisse le texte d'origine exact. Liste virtualisée (une playlist de 1 800 segments et plus, ou en
 // direct, reste fluide), focus unique (`aria-activedescendant`).
 //
+// Copie locale (M8c, NET.DL.02) : une playlist que la copie a réécrite a son texte d'origine
+// (`<nom>.orig`, `has_original`) ; « Voir l'original » le montre à la place de la copie (mêmes
+// numéros de ligne, sans lignes reconstituées), décoché à chaque changement de playlist.
+//
 // Identifiants d'URL : le moteur rend le texte reçu tel quel, l'affichage et la copie aussi
 // (`user:pass@` et jetons compris : l'outil sert au diagnostic, décision du porteur du 2026-12-22).
 import type { ManifestRef, ManifestText, StructureNode } from "@contract";
@@ -65,12 +69,21 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
   const owner = `${session ?? ""}|${key}`;
 
   const [attempt, setAttempt] = useState(0);
-  const q = useEngineQuery("manifest_text", session === null ? null : { session, playlist }, { version, attempt });
+  /** « Voir l'original » coché pour cette playlist (copie locale). */
+  const [originalOf, setOriginalOf] = useState<string | null>(null);
+  const original = originalOf === owner;
+  const textOwner = original ? `${owner}|orig` : owner;
+  const q = useEngineQuery(
+    "manifest_text",
+    session === null ? null : { session, playlist, ...(original ? { original: true } : {}) },
+    { version, attempt },
+  );
   // Texte montré : la réponse, ou la dernière de cette playlist pendant une relecture (jamais celle
-  // d'une autre playlist sous le nom de celle-ci).
+  // d'une autre playlist sous le nom de celle-ci, ni l'original sous le nom de la copie).
   const [kept, setKept] = useState<{ owner: string; value: ManifestText } | null>(null);
-  if (q.status === "ready" && (kept === null || kept.owner !== owner || kept.value !== q.value)) setKept({ owner, value: q.value });
-  const text = q.status === "ready" ? q.value : kept !== null && kept.owner === owner ? kept.value : null;
+  if (q.status === "ready" && (kept === null || kept.owner !== textOwner || kept.value !== q.value)) setKept({ owner: textOwner, value: q.value });
+  const text = q.status === "ready" ? q.value : kept !== null && kept.owner === textOwner ? kept.value : null;
+  const hasOriginal = text?.has_original === true;
 
   const [showRecon, setShowRecon] = useState(true);
   const [collapsed, setCollapsed] = useState<{ owner: string; blocks: ReadonlySet<number> }>({ owner, blocks: new Set() });
@@ -427,6 +440,19 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
                 onChange={(e) => setShowRecon(e.currentTarget.checked)}
               />
               {t("manifest-show-reconstructed")}
+            </label>
+          </Tooltip>
+        )}
+        {(hasOriginal || original) && (
+          <Tooltip content={t("manifest-show-original-tip")}>
+            <label className="mf-check">
+              <input
+                type="checkbox"
+                checked={original}
+                data-testid="mf-show-original"
+                onChange={(e) => setOriginalOf(e.currentTarget.checked ? owner : null)}
+              />
+              {t("manifest-show-original")}
             </label>
           </Tooltip>
         )}
