@@ -18,10 +18,22 @@ export function markAutomaticCurrent(next: object, previous: object | null): voi
 }
 
 /**
+ * `now` vient de `before` par des images courantes automatiques seulement (aucune, une ou
+ * plusieurs à la suite) : aucun geste de l'utilisateur entre les deux.
+ */
+function automaticSince(now: object | null, before: object | null): boolean {
+  for (let c = now; c !== before; c = automatic.get(c) ?? null) {
+    if (c === null || !automatic.has(c)) return false;
+  }
+  return true;
+}
+
+/**
  * Début d'une navigation dont la cible vient du moteur (« Aller à », message du rapport, F8) : la
  * dernière action gagne. La fonction rendue dit, à l'arrivée de la réponse, si celle-ci vaut encore :
- * ni autre navigation de ce genre demandée depuis, ni image courante changée (pas, vignette, clic :
- * `setCurrent` pose toujours un objet neuf), ni autre session.
+ * ni autre navigation de ce genre demandée depuis, ni image courante changée par l'utilisateur (pas,
+ * vignette, clic : `setCurrent` pose toujours un objet neuf ; les images courantes automatiques, une
+ * ou plusieurs, ne comptent pas), ni autre session.
  */
 export function beginNavigation(store: StoreApi<AppState>): () => boolean {
   const mine = {};
@@ -29,8 +41,7 @@ export function beginNavigation(store: StoreApi<AppState>): () => boolean {
   const { current, sessionId } = store.getState();
   return () => {
     const s = store.getState();
-    const unchanged = s.current === current || (s.current !== null && automatic.has(s.current) && automatic.get(s.current) === current);
-    return latest.get(store) === mine && unchanged && s.sessionId === sessionId;
+    return latest.get(store) === mine && automaticSince(s.current, current) && s.sessionId === sessionId;
   };
 }
 

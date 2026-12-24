@@ -157,7 +157,9 @@ describe("goto beyond the indexed part", () => {
     await waitFor(() => expect(currentPres(store)).toBe(80));
   });
 
-  test("closing the file removes the indicator without jumping", async () => {
+  // Tâche 0b de M8c : la fermeture du fichier n'est pas un autre geste de navigation, l'attente
+  // finit avec sa cause (« L'indexation s'est arrêtée… ») au lieu de disparaître sans message.
+  test("closing the file removes the indicator without jumping, with a notice", async () => {
     covers("PERF.OPEN.01");
     const { store, nav, progress } = growingIndex(100);
     goto("80");
@@ -168,7 +170,7 @@ describe("goto beyond the indexed part", () => {
     progress(100);
     await new Promise((r) => setTimeout(r, 20));
     expect(currentPres(store)).toBe(5);
-    expect(screen.queryByTestId("nav-notice")).toBeNull();
+    expect(plain(screen.getByTestId("nav-notice").textContent)).toBe("L’indexation s’est arrêtée avant l’image 80.");
   });
 
   // Retour du porteur : Échap dans le champ annule aussi l'attente (indicateur retiré, saisie

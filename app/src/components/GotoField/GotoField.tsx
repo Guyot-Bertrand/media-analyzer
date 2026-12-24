@@ -4,7 +4,9 @@
 // indexée n'est pas refusée (PERF.OPEN.01) : le saut attend l'indexation (`gotoWait.ts`), avec un
 // indicateur (`goto-pending`) jusqu'à l'image peinte. Hors saisie, le champ montre l'image
 // courante ; Échap rend cette valeur et annule l'attente d'un saut en cours. Après un saut réussi le focus quitte le champ (vue vidéo) ;
-// après un refus il y reste, avec son message.
+// après un refus il y reste, avec son message. Un saut n'est jamais perdu sans message (Tâche 0b de
+// M8c) : Entrée avant que le fichier soit prêt dit « pas encore prêt » (`goto-not-ready`) ; seul un
+// autre geste de l'utilisateur retire une attente sans rien dire (le dernier geste gagne).
 import type { SessionId } from "@contract";
 import { useState, type JSX, type KeyboardEvent, type RefObject } from "react";
 import type { StoreApi } from "zustand";
@@ -61,6 +63,9 @@ export function GotoField({
     if (session === null || video === null) {
       const st = store.getState();
       gotoTrace("not-ready", { raw, session, video, state: st.session?.state ?? null, current: st.current });
+      // Fichier pas encore prêt (ouverture, vidéo pas encore choisie) : le saut n'est pas fait, et
+      // c'est dit (jamais perdu sans message).
+      onNotice(t("goto-not-ready"));
       return;
     }
     const parsed = parseGoto(raw);

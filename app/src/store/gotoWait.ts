@@ -23,11 +23,11 @@ export interface GotoPending {
 export type GotoWaitEnd =
   /** L'indexation est finie et l'image n'existe pas (`goto-beyond-end`). */
   | { type: "none" }
-  /** L'indexation s'est arrêtée (échec, annulation) avant l'image. */
+  /** L'indexation s'est arrêtée (échec, annulation, fichier fermé) avant l'image. */
   | { type: "stopped" }
   /** `goto_frame` a échoué. */
   | { type: "failed"; error: unknown }
-  /** Autre geste, autre session, fichier fermé : rien à dire. */
+  /** Autre geste de l'utilisateur, autre session : rien à dire (le dernier geste gagne). */
   | { type: "cancelled" };
 
 /** Indexation de la session arrêtée sans être allée au bout (annulée ou en échec). */
@@ -77,7 +77,11 @@ export function waitForIndexedFrame(
     if (e !== null) on.end(e);
   };
 
-  /** L'attente vaut encore ; sinon elle est retirée (sans message). */
+  /**
+   * L'attente vaut encore ; sinon elle est retirée : sans message pour un autre geste de
+   * l'utilisateur, avec sa cause (`stopped`) pour le fichier fermé. Un état de session passager
+   * (autre que fermé ou en échec) ne la retire pas : elle reprend au retour de l'état prêt.
+   */
   const alive = (): boolean => {
     const s = store.getState();
     if (s.gotoPending !== mine) {
@@ -85,9 +89,15 @@ export function waitForIndexedFrame(
       finish(null);
       return false;
     }
+    const state = s.sessionId === req.session ? s.session?.state : undefined;
+    if (mine.phase === "waiting" && (state === "closed" || state === "failed")) {
+      gotoTrace("wait-stopped", { state });
+      finish({ type: "stopped" });
+      return false;
+    }
     const ok =
       mine.phase === "waiting"
-        ? holds() && s.session?.state === "ready"
+        ? holds()
         : s.sessionId === req.session && s.current?.video === req.video && s.current.presIdx === req.presIdx;
     if (!ok) {
       gotoTrace("wait-cancelled", {
@@ -147,6 +157,8 @@ export function waitForIndexedFrame(
   function check(): void {
     if (!alive() || mine.phase !== "waiting" || inFlight) return;
     const s = store.getState();
+    // État passager : l'attente reste, la demande attend le retour de l'état prêt.
+    if (s.session?.state !== "ready") return;
     const published = publishedOf(s.published, req.video) ?? 0;
     const grown = published > req.presIdx && published !== askedPublished;
     if (grown || (indexEnded(s, req.session) && !askedEnd)) ask();
