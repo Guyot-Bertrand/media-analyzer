@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use common::{TestEngine, WAIT};
 use ma_engine::api::{
     ApiError, DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState, Event,
-    HlsCopyChoice, HlsVariantChoice, JobResult, NetworkSettings, ParamValue, Reply, ReportFilter,
-    ReportFrom, SessionState, Settings,
+    HlsCopyChoice, HlsVariantChoice, JobResult, MissingCause, NetworkSettings, ParamValue, Reply,
+    ReportFilter, ReportFrom, SessionState, Settings,
 };
 use ma_engine::events::EventReceiver;
 use ma_store::Workspace;
@@ -654,7 +654,15 @@ fn hls_copy_opens_as_local_manifest() {
     // Maître, playlist, 4 segments (dont un absent).
     assert_eq!(info.files_total, Some(6));
     assert_eq!(info.files_done, 6);
-    assert_eq!(info.missing, [server.url(&fx.segment(0, 2)).to_string()]);
+    let seg2 = server.url(&fx.segment(0, 2)).to_string();
+    assert_eq!(info.missing, std::slice::from_ref(&seg2));
+    let detail = info.missing_detail.clone().expect("raisons des absents");
+    assert_eq!(detail.len(), 1);
+    assert_eq!(detail[0].url, seg2);
+    assert!(
+        matches!(&detail[0].cause, MissingCause::Unreachable { net } if net.status == Some(404)),
+        "{detail:?}"
+    );
     assert!(info.received > 0);
     assert_eq!(t.download_info(id).unwrap(), info);
     no_part(&host.join("v0"));
@@ -693,4 +701,55 @@ fn hls_copy_opens_as_local_manifest() {
         row.description.params,
         [("url".to_owned(), ParamValue::Text(url))]
     );
+}
+
+/// Revue I1 : le serveur sert bien plus que le débit déclaré ; la copie s'arrête à la borne de
+/// l'espace de travail (`download-no-space`), sans `.part` ni origine, fichiers complets gardés.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn hls_copy_stops_at_workspace_budget() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 4);
+    spec.variants[0].bandwidth = 1_000;
+    let fx = HlsFixture::build(&spec);
+    let server = TestServer::start(fx.dir().to_owned());
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let total: u64 = fx.segment_sizes(0).iter().sum();
+    let used = ws.usage().map_or(0, |u| u.instance_bytes);
+    ws.set_max_bytes(Some(used + total / 2));
+    let url = server.url(fx.master()).to_string();
+    let view = t
+        .download_plan(
+            url.clone(),
+            HlsCopyChoice::default(),
+            DownloadDest::Workspace,
+        )
+        .unwrap();
+    assert!(view.estimate_bytes < view.free_bytes, "{view:?}");
+    let id = t
+        .download_start(hls_request(
+            &url,
+            DownloadDest::Workspace,
+            HlsCopyChoice::default(),
+        ))
+        .unwrap();
+    let (states, info) = wait_download(&t.rx, id);
+    assert_eq!(
+        states,
+        [DownloadState::Running, DownloadState::Failed],
+        "{info:?}"
+    );
+    assert_eq!(error_id(&info), "download-no-space");
+    assert!(info.path.is_none());
+    let host = ws
+        .dir()
+        .join("downloads")
+        .join(format!("127.0.0.1:{}", server.port()));
+    no_part(&host.join("v0"));
+    assert!(!host.join("master.m3u8.media-analyzer-origin").exists());
+    let kept: u64 = names(&host.join("v0"))
+        .iter()
+        .map(|n| std::fs::metadata(host.join("v0").join(n)).unwrap().len())
+        .sum();
+    assert!(kept <= total / 2, "{kept} > {}", total / 2);
 }

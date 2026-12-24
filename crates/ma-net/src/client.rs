@@ -100,6 +100,15 @@ pub struct NetError {
     pub detail: String,
 }
 
+impl NetError {
+    /// `TooLarge` d'une écriture impossible faute de place ([`HttpClient::get_to`]), et non
+    /// d'un corps au-delà du plafond de l'appel.
+    #[must_use]
+    pub fn is_disk_full(&self) -> bool {
+        self.kind == NetErrorKind::TooLarge && self.detail.starts_with(DISK_FULL)
+    }
+}
+
 /// Forme de journal : identifiants d'URL masqués.
 impl std::fmt::Debug for NetError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -244,13 +253,17 @@ impl Stream<'_> {
     }
 }
 
+/// Début du détail d'un `TooLarge` dû à une écriture impossible faute de place (disque plein),
+/// et non à un plafond ([`NetError::is_disk_full`]). `limit` y vaut 0.
+const DISK_FULL: &str = "0 (disque plein";
+
 /// Écriture du fichier impossible : place qui manque (`TooLarge`), sinon `Protocol`.
 fn write_failure(e: &std::io::Error) -> Failure {
     if matches!(
         e.kind(),
         std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
     ) {
-        Failure::new(NetErrorKind::TooLarge, format!("0 ({e})"), false)
+        Failure::new(NetErrorKind::TooLarge, format!("{DISK_FULL} : {e})"), false)
     } else {
         Failure::new(NetErrorKind::Protocol, format!("écriture : {e}"), false)
     }

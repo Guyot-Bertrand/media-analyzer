@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::ApiError;
+use super::{ApiError, NetFailure};
 
 /// Destination d'un téléchargement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -118,6 +118,42 @@ pub struct DownloadInfo {
     pub path: Option<String>,
     /// Ressources absentes (copie HLS, Tâche 9c) ; vide pour une ressource seule.
     pub missing: Vec<String>,
+    /// Ressources absentes d'une copie HLS finie, avec leur raison (même ordre que `missing`) ;
+    /// `null` pour une ressource seule. Ajout de la Tâche 9c, ronde 1.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub missing_detail: Option<Vec<MissingResource>>,
     /// Cause d'un échec (`Failed`).
     pub error: Option<ApiError>,
+}
+
+/// Ressource absente d'une copie HLS (`DownloadInfo::missing_detail`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MissingResource {
+    /// URL entière (identifiants compris, décision du porteur du 2026-12-22).
+    pub url: String,
+    pub cause: MissingCause,
+}
+
+/// Raison d'une ressource absente d'une copie HLS.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MissingCause {
+    /// URI refusée : fichier local (`file:`), ou chemin qui sortirait de la destination.
+    Refused,
+    /// Échec réseau après les reprises.
+    Unreachable { net: NetFailure },
+    /// Ressource au-delà du plafond d'un segment (`limit` octets).
+    TooLarge {
+        #[ts(type = "number")]
+        limit: u64,
+    },
+    /// Corps d'un segment ou d'un init qui est une playlist ou un MPD : jamais rangé.
+    NotMedia,
+    /// Même nom local qu'une autre ressource : gardée distante dans la copie.
+    NameCollision,
+    /// Emplacement local inutilisable (dossier, lien…).
+    Unwritable,
+    /// Playlist choisie illisible (pas une playlist média HLS).
+    Unreadable,
 }

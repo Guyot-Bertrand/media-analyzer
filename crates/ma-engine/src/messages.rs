@@ -1091,6 +1091,13 @@ pub(crate) const DOWNLOAD_IS_PLAYLIST: MsgDef = MsgDef {
     id: "download-is-playlist",
     params: &[],
 };
+/// Copie HLS (`NET.DL.02`) dont les playlists choisies dépassent le budget de lecture d'un
+/// manifeste (`ApiError::Download`) : `playlists` playlists, `text` octets de texte, `segments`
+/// segments au plus.
+pub(crate) const DOWNLOAD_MANIFEST_BUDGET: MsgDef = MsgDef {
+    id: "download-manifest-budget",
+    params: &["playlists", "text", "segments"],
+};
 /// Téléchargement fini (message du cycle de vie) : fichier local et taille.
 pub(crate) const DOWNLOAD_DONE: MsgDef = MsgDef {
     id: "download-done",
@@ -1310,6 +1317,7 @@ pub const MESSAGES: &[MsgDef] = &[
     DOWNLOAD_LENGTH_MISMATCH,
     DOWNLOAD_STALLED,
     DOWNLOAD_IS_PLAYLIST,
+    DOWNLOAD_MANIFEST_BUDGET,
     DOWNLOAD_DONE,
 ];
 

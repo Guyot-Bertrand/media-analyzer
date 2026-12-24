@@ -2897,6 +2897,11 @@ path: string | null,
  */
 missing: Array<string>,
 /**
+ * Ressources absentes d'une copie HLS finie, avec leur raison (même ordre que `missing`) ;
+ * `null` pour une ressource seule. Ajout de la Tâche 9c, ronde 1.
+ */
+missing_detail?: Array<MissingResource> | null,
+/**
  * Cause d'un échec (`Failed`).
  */
 error: ApiError | null, };
@@ -2954,6 +2959,20 @@ free_bytes: number,
  * Une playlist choisie est en direct : la copie sera un instantané.
  */
 live: boolean, };
+
+/**
+ * Ressource absente d'une copie HLS (`DownloadInfo::missing_detail`).
+ */
+export type MissingResource = {
+/**
+ * URL entière (identifiants compris, décision du porteur du 2026-12-22).
+ */
+url: string, cause: MissingCause, };
+
+/**
+ * Raison d'une ressource absente d'une copie HLS.
+ */
+export type MissingCause = { "type": "refused" } | { "type": "unreachable", net: NetFailure, } | { "type": "too_large", limit: number, } | { "type": "not_media" } | { "type": "name_collision" } | { "type": "unwritable" } | { "type": "unreadable" };
 
 /**
  * `open` : ouvre `path` (chaîne UTF-8 ; format imposé par `format`, sinon détecté).

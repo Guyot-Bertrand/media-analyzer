@@ -38,14 +38,17 @@ use std::time::{Duration, Instant};
 use ma_net::download::{local_name, unique_path};
 use ma_net::{HttpClient, NetError, NetErrorKind};
 use ma_open::ott::NET_CONNECTIONS;
-use ma_open::ott::copy::{CopyChoice, CopyError, CopyPlan, CopyProgress, plan_hls, run_copy};
+use ma_open::ott::copy::{
+    CopyChoice, CopyError, CopyPlan, CopyProgress, Missing, MissingReason, plan_hls, run_copy,
+};
+use ma_open::ott::{MAX_MANIFEST_SEGMENTS, MAX_MANIFEST_TEXT_BYTES, MAX_MEDIA_PLAYLISTS};
 use ma_store::Workspace;
 use url::Url;
 
 use crate::api::{
     ApiError, DownloadDest, DownloadId, DownloadInfo, DownloadState, Event, HlsCopyChoice,
-    HlsCopyPlanView, HlsVariantChoice, IoKind, LifecycleMessage, MsgRef, ParamValue, RequestField,
-    Severity,
+    HlsCopyPlanView, HlsVariantChoice, IoKind, LifecycleMessage, MissingCause, MissingResource,
+    MsgRef, ParamValue, RequestField, Severity,
 };
 use crate::convert;
 use crate::events::EventHub;
@@ -119,6 +122,7 @@ impl Downloads {
                 rate_bps: 0,
                 path: None,
                 missing: Vec::new(),
+                missing_detail: None,
                 error: None,
             }),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -243,7 +247,7 @@ enum Outcome {
         path: PathBuf,
         bytes: u64,
         files: u32,
-        missing: Vec<String>,
+        missing: Vec<MissingResource>,
     },
     Cancelled,
     Failed(ApiError),
@@ -307,7 +311,8 @@ fn run(job: &Job) {
             i.total = Some(bytes);
             i.files_done = files;
             i.path = Some(path.to_string_lossy().into_owned());
-            i.missing = missing;
+            i.missing = missing.iter().map(|m| m.url.clone()).collect();
+            i.missing_detail = Some(missing);
         }
         Outcome::Cancelled => i.state = DownloadState::Cancelled,
         Outcome::Failed(e) => {
@@ -666,7 +671,7 @@ fn plan_bounded(
             message: MsgRef::plain(messages::API_INTERNAL),
         })?;
     if let Ok(r) = rx.recv_timeout(PLAN_TIMEOUT) {
-        return r.map_err(|e| net_error(&e));
+        return r.map_err(|e| copy_error(&e, 0));
     }
     cancel.store(true, Ordering::SeqCst);
     Err(net_error(&NetError {
@@ -762,10 +767,12 @@ fn transfer_hls(job: &Job, choice: &CopyChoice) -> Outcome {
     };
     let plan = match plan_hls(&job.client, &job.url, choice, cancel) {
         Ok(p) => p,
-        Err(e) if cancel.load(Ordering::SeqCst) || e.kind == NetErrorKind::Cancelled => {
+        Err(CopyError::Net(e))
+            if cancel.load(Ordering::SeqCst) || e.kind == NetErrorKind::Cancelled =>
+        {
             return Outcome::Cancelled;
         }
-        Err(e) => return Outcome::Failed(net_error(&e)),
+        Err(e) => return Outcome::Failed(copy_error(&e, 0)),
     };
     // Place : l'estimation, calculée et réservée sous le verrou des téléchargements, avant
     // toute requête de segment.
@@ -800,9 +807,17 @@ fn transfer_hls(job: &Job, choice: &CopyChoice) -> Outcome {
         last: Mutex::new((Instant::now(), 0)),
         latest: Mutex::new(None),
     };
-    let got = run_copy(&job.client, &plan, &dir, NET_CONNECTIONS, cancel, &|p| {
-        meter.update(p);
-    });
+    // Budget d'octets de la copie : la place calculée sous le verrou (disque moins la marge,
+    // borne de l'espace de travail, réservations des autres), tenu pendant toute la copie.
+    let got = run_copy(
+        &job.client,
+        &plan,
+        &dir,
+        NET_CONNECTIONS,
+        cap,
+        cancel,
+        &|p| meter.update(p),
+    );
     match got {
         Ok(out) => {
             let p = meter.latest();
@@ -810,7 +825,7 @@ fn transfer_hls(job: &Job, choice: &CopyChoice) -> Outcome {
                 path: out.manifest,
                 bytes: p.map_or(0, |p| p.bytes),
                 files: p.map_or(files_total, |p| p.files_done),
-                missing: out.missing.iter().map(Url::to_string).collect(),
+                missing: out.missing.iter().map(missing_resource).collect(),
             }
         }
         Err(CopyError::Net(e))
@@ -818,13 +833,46 @@ fn transfer_hls(job: &Job, choice: &CopyChoice) -> Outcome {
         {
             Outcome::Cancelled
         }
-        Err(CopyError::Net(e)) if e.kind == NetErrorKind::TooLarge => Outcome::Failed(no_space(
-            estimate.max(1),
-            cap.min(ma_store::free_disk_bytes(&dir).unwrap_or(u64::MAX)),
-        )),
-        Err(CopyError::Net(e)) => Outcome::Failed(net_error(&e)),
-        Err(CopyError::Io(e)) => Outcome::Failed(io_error(&e, (estimate.max(1), 0))),
+        Err(e) => Outcome::Failed(copy_error(&e, estimate)),
     }
+}
+
+/// Échec d'un plan ou d'une copie HLS, en erreur de l'API (`estimate` : octets estimés).
+fn copy_error(e: &CopyError, estimate: u64) -> ApiError {
+    match e {
+        CopyError::Net(e) => net_error(e),
+        CopyError::Io(e) => io_error(e, (estimate.max(1), 0)),
+        CopyError::NoSpace { written, limit } => {
+            no_space(estimate.max(*written).max(limit.saturating_add(1)), *limit)
+        }
+        CopyError::ManifestBudget => ApiError::Download {
+            message: MsgRef::with(
+                messages::DOWNLOAD_MANIFEST_BUDGET,
+                vec![
+                    ("playlists", ParamValue::UInt(MAX_MEDIA_PLAYLISTS as u64)),
+                    ("text", ParamValue::UInt(MAX_MANIFEST_TEXT_BYTES)),
+                    ("segments", ParamValue::UInt(MAX_MANIFEST_SEGMENTS)),
+                ],
+            ),
+        },
+    }
+}
+
+/// Ressource absente, vue de l'API.
+fn missing_resource(m: &Missing) -> MissingResource {
+    let url = m.url.to_string();
+    let cause = match &m.reason {
+        MissingReason::Refused => MissingCause::Refused,
+        MissingReason::Unreachable(k) => MissingCause::Unreachable {
+            net: convert::net_failure(k, &url),
+        },
+        MissingReason::TooLarge { limit } => MissingCause::TooLarge { limit: *limit },
+        MissingReason::NotMedia => MissingCause::NotMedia,
+        MissingReason::NameCollision => MissingCause::NameCollision,
+        MissingReason::Unwritable => MissingCause::Unwritable,
+        MissingReason::Unreadable => MissingCause::Unreadable,
+    };
+    MissingResource { url, cause }
 }
 
 /// Échec d'un `get_to` (hors annulation), en message.

@@ -502,6 +502,7 @@ download-no-dir = Dossier Téléchargements introuvable : « { $dir } » n'ex
 download-length-mismatch = Téléchargement interrompu : { $received } octets reçus sur { $expected } annoncés ; le fichier partiel est supprimé.
 download-stalled = Téléchargement interrompu : aucune donnée reçue depuis { $ms } ms (délai de lecture des réglages réseau) ; le fichier partiel est supprimé.
 download-is-playlist = Cette ressource est une playlist (HLS ou DASH) : elle n'est pas ouverte comme un fichier, ses adresses pourraient désigner des fichiers locaux. Pour l'analyser hors ligne, utilisez la copie locale HLS (« Télécharger puis ouvrir » sur l'adresse de la playlist) ; le fichier téléchargé est supprimé.
+download-manifest-budget = Copie impossible : les playlists choisies dépassent le budget de lecture d'un manifeste (au plus { $playlists } playlists, { $text } octets de texte et { $segments } segments). Choisissez moins de variantes.
 download-done = Téléchargement terminé : { $path } ({ $bytes } octets).
 
 # Lecture des playlists HLS (ma-hls)

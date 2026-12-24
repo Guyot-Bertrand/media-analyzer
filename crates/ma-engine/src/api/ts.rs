@@ -86,7 +86,7 @@ use super::{
 };
 use super::{
     DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState, HlsCopyChoice,
-    HlsCopyPlanView, HlsVariantChoice,
+    HlsCopyPlanView, HlsVariantChoice, MissingCause, MissingResource,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, commentaire du type (`JSDoc`), dépendances
@@ -365,6 +365,8 @@ pub const TYPES: &[TypeEntry] = contract_types![
     HlsCopyChoice,
     HlsVariantChoice,
     HlsCopyPlanView,
+    MissingResource,
+    MissingCause,
     // Requêtes des méthodes (`methods.rs`), dans l'ordre des tables de méthodes.
     OpenRequest,
     CloseRequest,

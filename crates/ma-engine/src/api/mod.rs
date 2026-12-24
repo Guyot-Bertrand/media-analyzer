@@ -55,7 +55,7 @@ pub use boxes::{
 };
 pub use download::{
     DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState, HlsCopyChoice,
-    HlsCopyPlanView, HlsVariantChoice,
+    HlsCopyPlanView, HlsVariantChoice, MissingCause, MissingResource,
 };
 pub use error::{
     ApiError, FrameIndex, IoKind, NotDecodableReason, NotReadyReason, RequestField,
