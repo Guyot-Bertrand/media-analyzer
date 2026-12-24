@@ -85,7 +85,7 @@ pub struct HttpMeta {
 }
 
 /// Échec d'une requête : genre, URL demandée, diagnostic technique (non traduit ; pour
-/// `TooLarge`, le plafond en octets). `url` et `detail` sont montrés tels quels, identifiants
+/// `TooLarge`, le plafond en octets), genre d'une écriture locale impossible. `url` et `detail` sont montrés tels quels, identifiants
 /// (`user:pass@`) et chaîne de requête compris (décision du porteur du 2026-12-22) ; les formes
 /// de journal (`Debug`, `Display`) les masquent ([`ma_core::mask_userinfo`]).
 #[derive(Clone, thiserror::Error)]
@@ -98,6 +98,9 @@ pub struct NetError {
     pub kind: NetErrorKind,
     pub url: String,
     pub detail: String,
+    /// Écriture locale impossible autrement que faute de place ([`HttpClient::get_to`]) : genre
+    /// de l'erreur d'entrée/sortie ; `None` pour toute autre erreur (revue N4 de M8c).
+    pub write: Option<std::io::ErrorKind>,
 }
 
 impl NetError {
@@ -117,23 +120,11 @@ impl NetError {
 
     /// Écriture locale impossible autrement que faute de place ([`HttpClient::get_to`] :
     /// droits, système de fichiers en lecture seule, erreur d'entrée/sortie…) : son genre.
-    /// `None` pour toute autre erreur (réseau, protocole).
+    /// `None` pour toute autre erreur (réseau, protocole). Lu dans [`NetError::write`], jamais
+    /// dans le texte du détail (qui reste pour les journaux).
     #[must_use]
     pub fn local_write(&self) -> Option<std::io::ErrorKind> {
-        use std::io::ErrorKind as K;
-        let rest = self.detail.strip_prefix(WRITE)?;
-        let name = rest.split(' ').next().unwrap_or_default();
-        Some(
-            [
-                K::NotFound,
-                K::PermissionDenied,
-                K::ReadOnlyFilesystem,
-                K::IsADirectory,
-            ]
-            .into_iter()
-            .find(|k| format!("{k:?}") == name)
-            .unwrap_or(K::Other),
-        )
+        self.write
     }
 }
 
@@ -144,6 +135,7 @@ impl std::fmt::Debug for NetError {
             .field("kind", &self.kind)
             .field("url", &ma_core::mask_userinfo(&self.url))
             .field("detail", &ma_core::mask_userinfo(&self.detail))
+            .field("write", &self.write)
             .finish()
     }
 }
@@ -163,6 +155,8 @@ struct Failure {
     kind: NetErrorKind,
     detail: String,
     retry: bool,
+    /// Écriture locale impossible ([`write_failure`]) : son genre.
+    write: Option<std::io::ErrorKind>,
 }
 
 impl Failure {
@@ -171,6 +165,7 @@ impl Failure {
             kind,
             detail: detail.into(),
             retry,
+            write: None,
         }
     }
 }
@@ -296,8 +291,9 @@ const DISK_FULL: &str = "0 (disque plein";
 /// ([`NetError::is_refused`]).
 const REFUSED: &str = "0 (place refusée";
 
-/// Début du détail d'une écriture locale impossible ([`NetError::local_write`]), suivi du
-/// genre de l'erreur (`Debug` de `std::io::ErrorKind`).
+/// Début du détail d'une écriture locale impossible, suivi du genre de l'erreur (`Debug` de
+/// `std::io::ErrorKind`) : pour les journaux seulement, le genre est porté par
+/// [`NetError::write`].
 const WRITE: &str = "écriture locale : ";
 
 /// Écriture du fichier impossible : place qui manque (`TooLarge`), sinon `Protocol` marqué
@@ -309,11 +305,14 @@ fn write_failure(e: &std::io::Error) -> Failure {
     ) {
         Failure::new(NetErrorKind::TooLarge, format!("{DISK_FULL} : {e})"), false)
     } else {
-        Failure::new(
-            NetErrorKind::Protocol,
-            format!("{WRITE}{:?} ({e})", e.kind()),
-            false,
-        )
+        Failure {
+            write: Some(e.kind()),
+            ..Failure::new(
+                NetErrorKind::Protocol,
+                format!("{WRITE}{:?} ({e})", e.kind()),
+                false,
+            )
+        }
     }
 }
 
@@ -605,6 +604,7 @@ impl HttpClient {
             kind: f.kind,
             url: url.to_string(),
             detail: f.detail,
+            write: f.write,
         }
     }
 
@@ -854,6 +854,7 @@ fn read_ca_file(path: &std::path::Path) -> Result<Vec<Certificate<'static>>, Net
         kind: NetErrorKind::Certificate,
         url: path.display().to_string(),
         detail,
+        write: None,
     };
     let pem = std::fs::read(path).map_err(|e| err(e.to_string()))?;
     let mut certs = Vec::new();
@@ -1196,5 +1197,40 @@ fn map_io(e: &std::io::Error) -> Failure {
         }
         I::TimedOut | I::WouldBlock => Failure::new(K::Timeout, d, false),
         _ => Failure::new(K::Protocol, d, true),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Revue N4 (Ruling 38 de M8c) : le genre d'une écriture locale impossible est un champ
+    /// typé, et non lu dans le texte du détail.
+    #[ma_trace::covers("NET.DL.02")]
+    #[test]
+    fn local_write_is_typed() {
+        use std::io::ErrorKind as K;
+        let url = Url::parse("http://h.test/a.ts").unwrap();
+        let e = HttpClient::error(
+            &url,
+            write_failure(&std::io::Error::from(K::PermissionDenied)),
+        );
+        assert_eq!(e.kind, NetErrorKind::Protocol);
+        assert_eq!(e.write, Some(K::PermissionDenied));
+        assert_eq!(e.local_write(), Some(K::PermissionDenied));
+        // Le texte du détail ne décide plus : sans le champ, pas d'écriture locale.
+        let forged = NetError {
+            kind: NetErrorKind::Protocol,
+            url: url.to_string(),
+            detail: format!("{WRITE}PermissionDenied (x)"),
+            write: None,
+        };
+        assert!(forged.detail.starts_with("écriture locale : "));
+        assert_eq!(forged.local_write(), None);
+        // Disque plein : `TooLarge`, jamais une écriture locale.
+        let full = HttpClient::error(&url, write_failure(&std::io::Error::from(K::StorageFull)));
+        assert!(full.is_disk_full());
+        assert_eq!(full.write, None);
+        assert_eq!(full.local_write(), None);
     }
 }

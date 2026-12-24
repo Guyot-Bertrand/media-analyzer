@@ -779,6 +779,7 @@ fn plan_bounded(
         kind: NetErrorKind::Timeout,
         url: url.to_string(),
         detail: format!("plan de copie au-delà de {} s", PLAN_TIMEOUT.as_secs()),
+        write: None,
     }))
 }
 

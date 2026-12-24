@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, test, vi } from "vitest";
 import { App } from "../../App";
 import type { Host } from "../../api/types";
+import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
 import { fakeHost, renderWithApp } from "../../test/render";
@@ -172,6 +173,32 @@ describe("open flow", () => {
     expect(screen.queryByTestId("welcome-opening")).toBeNull();
     act(() => store.setState({ sessionId: 8, session: failed(8, { type: "io", kind: "not_found" }) }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  test("hls_copy_close_keeps_url", async () => {
+    // Ruling 38 m11 de M8c : fermer la fenêtre de copie HLS rend « Ouvrir une URL » avec l'URL
+    // saisie et la case cochée (l'utilisateur peut la décocher et ouvrir directement).
+    covers("NET.DL.02");
+    const url = "https://cdn.lab/v/index.m3u8";
+    const transport = new FakeTransport().on("download_plan", () => ({
+      variants: [{ rank: 0, bandwidth: 0, resolution: null, duration_s: 12 }],
+      estimate_bytes: 0,
+      free_bytes: 1e9,
+      live: false,
+    }));
+    renderApp(transport);
+    fireEvent.keyDown(document.body, { key: "u", code: "KeyU", ctrlKey: true });
+    fireEvent.change(screen.getByTestId("open-url-field"), { target: { value: url } });
+    fireEvent.click(screen.getByTestId("open-url-download"));
+    fireEvent.click(screen.getByTestId("open-url-open"));
+    const copy = await screen.findByTestId("hls-copy-dialog");
+    expect(screen.queryByTestId("open-url-dialog")).toBeNull();
+    fireEvent.keyDown(copy, { key: "Escape" });
+    expect(screen.queryByTestId("hls-copy-dialog")).toBeNull();
+    expect(await screen.findByTestId("open-url-dialog")).toBeInTheDocument();
+    expect(screen.getByTestId("open-url-field")).toHaveValue(url);
+    expect(screen.getByTestId("open-url-download")).toBeChecked();
+    expect(transport.calls.filter((c) => c.method === "download_start")).toEqual([]);
   });
 
   test("closing the file goes back to the welcome screen", async () => {

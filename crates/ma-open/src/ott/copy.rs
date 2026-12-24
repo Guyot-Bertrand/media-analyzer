@@ -430,6 +430,7 @@ fn net_error(kind: NetErrorKind, url: &Url, detail: &str) -> NetError {
         kind,
         url: url.to_string(),
         detail: detail.to_string(),
+        write: None,
     }
 }
 
@@ -1562,6 +1563,10 @@ struct Shared<'a> {
     allowed: AtomicU64,
     /// Tenu pendant une demande de permission (une à la fois).
     grow: Mutex<()>,
+    /// Tenu pendant la création des dossiers d'un fichier et sa validation, ou le retrait de
+    /// ses dossiers (revue N3) : un dossier n'est jamais retiré entre le moment où un autre fil
+    /// le voit présent et celui où il y valide son fichier.
+    dirs: Mutex<()>,
     /// Jeton des lectures : levé par l'annulation, un dépassement du budget ou une erreur fatale.
     halt: AtomicBool,
     over: AtomicBool,
@@ -1656,11 +1661,63 @@ fn missing_dirs(dest: &Path, dir: &Path) -> Vec<PathBuf> {
 
 /// Retire les dossiers `dirs` créés pour un fichier qui n'a pas abouti (du plus profond au plus
 /// haut ; un dossier qu'un autre fichier occupe entre-temps reste) ; rend la place de ceux
-/// retirés.
+/// retirés. Appelé sous le verrou des dossiers ([`place`]).
 fn remove_dirs(dirs: &[PathBuf], sh: &Shared<'_>) {
     for d in dirs.iter().rev() {
         if std::fs::remove_dir(d).is_ok() {
             sh.refund(DISK_BLOCK);
+        }
+    }
+}
+
+/// Issue de [`place`].
+enum Placed {
+    Done,
+    /// Budget franchi par un dossier à créer.
+    NoSpace,
+    /// Emplacement inutilisable (autre chose qu'un fichier ordinaire à sa place).
+    Unusable,
+    Io(std::io::Error),
+}
+
+/// Crée les dossiers manquants de `path` (comptés avant d'être créés) et y valide `part` ; un
+/// échec retire les dossiers créés ici (vides seulement). Le tout sous le verrou des dossiers
+/// (revue N3) : ni le transfert ni l'écriture du corps n'y sont.
+fn place(dest: &Path, path: &Path, part: &Path, sh: &Shared<'_>) -> Placed {
+    let _dirs = sh.dirs.lock().unwrap_or_else(PoisonError::into_inner);
+    let dirs = path
+        .parent()
+        .map(|p| missing_dirs(dest, p))
+        .unwrap_or_default();
+    let mut made: Vec<PathBuf> = Vec::new();
+    for d in &dirs {
+        if !sh.charge(DISK_BLOCK) {
+            sh.refund(DISK_BLOCK);
+            remove_dirs(&made, sh);
+            return Placed::NoSpace;
+        }
+        match std::fs::create_dir(d) {
+            Ok(()) => made.push(d.clone()),
+            // Créé entre-temps par un autre fil : sa place est comptée par lui.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                sh.refund(DISK_BLOCK);
+            }
+            Err(e) => {
+                sh.refund(DISK_BLOCK);
+                remove_dirs(&made, sh);
+                return Placed::Io(e);
+            }
+        }
+    }
+    match commit(part, path) {
+        Ok(true) => Placed::Done,
+        Ok(false) => {
+            remove_dirs(&made, sh);
+            Placed::Unusable
+        }
+        Err(e) => {
+            remove_dirs(&made, sh);
+            Placed::Io(e)
         }
     }
 }
@@ -1753,43 +1810,15 @@ fn fetch_item(
                 let _ = fail(Fetch::Stop);
                 return sh.fatal(err);
             }
-            // Dossiers du fichier, comptés avant d'être créés.
-            let dirs = path
-                .parent()
-                .map(|p| missing_dirs(dest, p))
-                .unwrap_or_default();
-            let mut made: Vec<PathBuf> = Vec::new();
-            for d in &dirs {
-                if !sh.charge(DISK_BLOCK) {
-                    sh.refund(DISK_BLOCK);
-                    remove_dirs(&made, sh);
+            match place(dest, &path, part, sh) {
+                Placed::Done => Fetch::Done,
+                Placed::NoSpace => {
                     let err = sh.no_space();
                     let _ = fail(Fetch::Stop);
-                    return sh.fatal(err);
+                    sh.fatal(err)
                 }
-                match std::fs::create_dir(d) {
-                    Ok(()) => made.push(d.clone()),
-                    // Créé entre-temps par un autre fil : sa place est comptée par lui.
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        sh.refund(DISK_BLOCK);
-                    }
-                    Err(e) => {
-                        sh.refund(DISK_BLOCK);
-                        remove_dirs(&made, sh);
-                        return fail(local(e));
-                    }
-                }
-            }
-            match commit(part, &path) {
-                Ok(true) => Fetch::Done,
-                Ok(false) => {
-                    remove_dirs(&made, sh);
-                    fail(Fetch::Missing(MissingReason::Unwritable))
-                }
-                Err(e) => {
-                    remove_dirs(&made, sh);
-                    fail(local(e))
-                }
+                Placed::Unusable => fail(Fetch::Missing(MissingReason::Unwritable)),
+                Placed::Io(e) => fail(local(e)),
             }
         }
         Err(e) => {
@@ -1826,17 +1855,93 @@ fn part_prefix() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     format!(
-        ".media-analyzer-copy-{}-{nanos:x}-{}",
+        "{PART_PREFIX}{}-{nanos:x}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::SeqCst)
     )
+}
+
+/// Début du nom des `.part` d'une copie ([`part_prefix`]).
+const PART_PREFIX: &str = ".media-analyzer-copy-";
+/// Âge au-delà duquel le `.part` d'un autre processus est abandonné (numéro de processus
+/// réutilisé).
+const ORPHAN_AGE: Duration = Duration::from_hours(24);
+/// Entrées de la racine examinées au plus par [`sweep_orphan_parts`].
+const MAX_SWEPT_ENTRIES: usize = 100_000;
+
+/// Processus `pid` du nom d'un `.part` de copie
+/// (`.media-analyzer-copy-<pid>-<nanos>-<n>-<i>.part`) ; `None` pour tout autre nom.
+fn orphan_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix(PART_PREFIX)?.strip_suffix(PART_SUFFIX)?;
+    let mut f = rest.split('-');
+    let (pid, nanos, n, i) = (f.next()?, f.next()?, f.next()?, f.next()?);
+    let dec = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let ok = f.next().is_none()
+        && dec(n)
+        && dec(i)
+        && !nanos.is_empty()
+        && nanos.bytes().all(|b| b.is_ascii_hexdigit());
+    if !ok || !dec(pid) {
+        return None;
+    }
+    pid.parse().ok()
+}
+
+/// Processus vivant (`/proc/<pid>`, Linux seul comme les paquets) ; ailleurs, supposé vivant
+/// (seul l'âge décide).
+fn alive(pid: u32) -> bool {
+    if cfg!(target_os = "linux") {
+        std::fs::symlink_metadata(format!("/proc/{pid}")).is_ok()
+    } else {
+        true
+    }
+}
+
+/// Revue N1 (Ruling 38 de M8c) : retire, à la racine de `dest` (sans récursion), les `.part`
+/// laissés par une copie interrompue (arrêt brutal) : ceux d'un processus qui n'est plus
+/// vivant, ou d'un autre processus et vieux de plus de 24 h. Ceux du processus courant (copie
+/// simultanée) ne sont jamais touchés ; un lien ou autre chose qu'un fichier ordinaire est
+/// ignoré, jamais suivi. Au plus [`MAX_SWEPT_ENTRIES`] entrées examinées ; toute erreur est
+/// ignorée. Place rendue au budget : aucune (fichiers hors du compte de la copie).
+fn sweep_orphan_parts(dest: &Path) {
+    let Ok(entries) = std::fs::read_dir(dest) else {
+        return;
+    };
+    let me = std::process::id();
+    let now = std::time::SystemTime::now();
+    for entry in entries.take(MAX_SWEPT_ENTRIES).flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(orphan_pid) else {
+            continue;
+        };
+        if pid == me {
+            continue;
+        }
+        // `DirEntry::metadata` ne suit pas les liens.
+        let Ok(md) = entry.metadata() else {
+            continue;
+        };
+        if !md.is_file() {
+            continue;
+        }
+        let old = md
+            .modified()
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age > ORPHAN_AGE);
+        if old || !alive(pid) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Exécute le plan sous `dest` (dossier existant) : parallèle (au plus `connections`), dans
 /// `budget` (place occupée comptée par blocs du disque, permission demandée au fil des
 /// écritures ; chaque lecture plafonnée au plus haut du budget), reprise (fichier présent de
 /// taille attendue sauté), annulation qui garde les fichiers complets ; écrit en dernier
-/// `<dest>/<manifest>.media-analyzer-origin` ; rend les absents.
+/// `<dest>/<manifest>.media-analyzer-origin` ; rend les absents. Au départ, les `.part` laissés
+/// à la racine de `dest` par une copie interrompue (processus mort, ou autre processus et plus
+/// de 24 h) sont retirés.
 ///
 /// # Errors
 /// `CopyError::Net` de genre `Cancelled` si `cancel` est levé (fichiers complets gardés, aucun
@@ -1868,11 +1973,14 @@ pub fn run_copy(
         budget,
         allowed: AtomicU64::new(budget.allow(0, GRANT_SLACK)),
         grow: Mutex::new(()),
+        dirs: Mutex::new(()),
         halt: AtomicBool::new(false),
         over: AtomicBool::new(false),
         fatal: Mutex::new(None),
         progress,
     };
+    // Revue N1 : `.part` d'une copie interrompue auparavant, avant tout fil.
+    sweep_orphan_parts(dest);
     let next = AtomicUsize::new(0);
     let prefix = part_prefix();
     let missing: Mutex<Vec<(usize, MissingReason)>> = Mutex::new(Vec::new());
@@ -2294,6 +2402,7 @@ mod tests {
             budget: &(1u64 << 20),
             allowed: AtomicU64::new(1 << 20),
             grow: Mutex::new(()),
+            dirs: Mutex::new(()),
             halt: AtomicBool::new(false),
             over: AtomicBool::new(true),
             fatal: Mutex::new(None),
@@ -2320,6 +2429,139 @@ mod tests {
         // Ni fichier, ni `.part`, ni dossier : la destination est vide, et sa place rendue.
         assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 0);
         assert_eq!(sh.written.load(Ordering::SeqCst), 0);
+    }
+
+    /// Revue N1 (Ruling 38 de M8c) : au départ d'une copie, les `.part` d'une copie morte sont
+    /// retirés de la racine de la destination ; ceux du processus courant, ceux d'un processus
+    /// vivant récents, et tout lien au nom d'un `.part`, sont gardés.
+    #[ma_trace::covers("NET.DL.02")]
+    #[test]
+    fn orphan_parts_swept() {
+        let dest = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_hours(25);
+        let make = |name: &str, aged: bool| {
+            let p = dest.path().join(name);
+            let f = File::create(&p).unwrap();
+            if aged {
+                f.set_modified(old).unwrap();
+            }
+            p
+        };
+        // Aucun processus n'a ce numéro (au-delà de `pid_max`).
+        let dead = 999_999_999u32;
+        let me = std::process::id();
+        let dead_old = make(&format!(".media-analyzer-copy-{dead}-1a2b-0-3.part"), true);
+        let dead_new = make(&format!(".media-analyzer-copy-{dead}-1a2b-1-0.part"), false);
+        let mine_old = make(&format!(".media-analyzer-copy-{me}-1a2b-0-0.part"), true);
+        let mine_new = make(&format!(".media-analyzer-copy-{me}-1a2b-1-1.part"), false);
+        // `init` (1) est toujours vivant : gardé s'il est récent, retiré au-delà de 24 h.
+        let alive_new = make(".media-analyzer-copy-1-1a2b-0-0.part", false);
+        let alive_old = make(".media-analyzer-copy-1-1a2b-0-1.part", true);
+        // Noms hors du motif : jamais touchés.
+        let other = make(".media-analyzer-copy-x-1a2b-0-0.part", true);
+        let user = make("film.ts.part", true);
+        // Lien symbolique au nom d'un `.part` mort : gardé, sa cible intacte.
+        let target = outside.path().join("cible");
+        std::fs::write(&target, b"garde").unwrap();
+        let link = dest
+            .path()
+            .join(format!(".media-analyzer-copy-{dead}-1a2b-2-0.part"));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        // Un dossier au nom d'un `.part` mort : gardé, et jamais parcouru.
+        let dir = dest
+            .path()
+            .join(format!(".media-analyzer-copy-{dead}-1a2b-3-0.part"));
+        std::fs::create_dir(&dir).unwrap();
+        let inner = dir.join(format!(".media-analyzer-copy-{dead}-1a2b-4-0.part"));
+        File::create(&inner).unwrap().set_modified(old).unwrap();
+
+        sweep_orphan_parts(dest.path());
+
+        assert!(!dead_old.exists() && !dead_new.exists());
+        assert!(!alive_old.exists());
+        for kept in [&mine_old, &mine_new, &alive_new, &other, &user, &inner] {
+            assert!(kept.exists(), "{}", kept.display());
+        }
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), b"garde");
+    }
+
+    /// Revue N3 (Ruling 38 de M8c) : un fil dont la validation échoue retire ses dossiers sans
+    /// jamais faire échouer un autre fil qui écrit dans le même dossier.
+    #[ma_trace::covers("NET.DL.02")]
+    #[test]
+    fn dirs_race_never_spurious() {
+        let url = Url::parse("http://h.test/a.ts").unwrap();
+        let plan = CopyPlan {
+            items: Vec::new(),
+            rewrites: Vec::new(),
+            estimate_bytes: 0,
+            live: false,
+            manifest: PathBuf::from("h.test/a.ts"),
+            origin: url,
+            missing: Vec::new(),
+            missing_more: 0,
+            variants: Vec::new(),
+        };
+        let sh = Shared {
+            plan: &plan,
+            done: AtomicU32::new(0),
+            total: 0,
+            bytes: AtomicU64::new(0),
+            written: AtomicU64::new(0),
+            budget: &(1u64 << 40),
+            allowed: AtomicU64::new(1 << 40),
+            grow: Mutex::new(()),
+            dirs: Mutex::new(()),
+            halt: AtomicBool::new(false),
+            over: AtomicBool::new(false),
+            fatal: Mutex::new(None),
+            progress: &|_| {},
+        };
+        let dest = tempfile::tempdir().unwrap();
+        let dest = dest.path();
+        for round in 0..50 {
+            // Un seul dossier à créer : la fenêtre où A l'a créé sans l'avoir retiré est large.
+            std::fs::create_dir(dest.join(format!("r{round}"))).unwrap();
+            let dir = dest.join(format!("r{round}/c"));
+            let stop = AtomicBool::new(false);
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                // Fil A : sa validation échoue sans cesse (`.part` absent), il retire ses
+                // dossiers à chaque fois.
+                s.spawn(|| {
+                    let gone = dest.join(format!("absent-{round}.part"));
+                    start.wait();
+                    while !stop.load(Ordering::SeqCst) {
+                        let r = place(dest, &dir.join("a.ts"), &gone, &sh);
+                        assert!(matches!(r, Placed::Io(_)));
+                        std::thread::yield_now();
+                    }
+                });
+                // Fil B : écrit un fichier dans le même dossier, puis le retire (le dossier
+                // redevient vide, A peut de nouveau le retirer), 200 fois.
+                let part = dest.join(format!("b-{round}.part"));
+                let file = dir.join("b.ts");
+                start.wait();
+                let mut r = Placed::Done;
+                for _ in 0..200 {
+                    std::fs::write(&part, b"b").unwrap();
+                    r = place(dest, &file, &part, &sh);
+                    if !matches!(r, Placed::Done) {
+                        break;
+                    }
+                    assert_eq!(std::fs::read(&file).unwrap(), b"b");
+                    std::fs::remove_file(&file).unwrap();
+                }
+                stop.store(true, Ordering::SeqCst);
+                match r {
+                    Placed::Done => {}
+                    Placed::Io(e) => panic!("tour {round} : {e}"),
+                    Placed::NoSpace | Placed::Unusable => panic!("tour {round}"),
+                }
+            });
+        }
     }
 
     /// Revue finale I-2 : la construction de la table du plan (20 000 segments) s'arrête à

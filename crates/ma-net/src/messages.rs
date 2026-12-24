@@ -140,6 +140,7 @@ mod tests {
                 kind: kind.clone(),
                 url: "http://h/a.ts".into(),
                 detail: "1024".into(),
+                write: None,
             };
             let names: Vec<&str> = params(&e).iter().map(|(n, _)| *n).collect();
             assert_eq!(names, for_kind(&kind).params, "{kind:?}");
@@ -148,6 +149,7 @@ mod tests {
             kind: NetErrorKind::TooLarge,
             url: "u".into(),
             detail: "1024".into(),
+            write: None,
         };
         assert_eq!(params(&e)[1], ("limit", Param::UInt(1024)));
     }

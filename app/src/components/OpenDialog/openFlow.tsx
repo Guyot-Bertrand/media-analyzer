@@ -36,7 +36,8 @@
 // URL », la case rapatrie la ressource (`download_start`) puis l'ouvre comme un fichier local ; une
 // URL en `.m3u8`, ou une ressource que le moteur lit comme une playlist HLS (`download-is-playlist`,
 // `kind = hls`), passe par la fenêtre de choix de la copie HLS (`HlsCopyDialog`), sans
-// avertissement ; une ressource lue comme DASH revient à « Ouvrir une URL », case décochée, avec
+// avertissement ; fermer cette fenêtre rend « Ouvrir une URL » avec l'URL et la case cochée
+// (Ruling 38 m11 de M8c) ; une ressource lue comme DASH revient à « Ouvrir une URL », case décochée, avec
 // le message « copie locale DASH pas encore disponible » (M8d). Le panneau de
 // progression (`DownloadPanel`) suit `Event::Download` (store `downloads`) ; « Annuler » envoie
 // `download_cancel` (dès que l'identifiant est connu). Fini, le fichier ou le manifeste local
@@ -178,8 +179,11 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     /** Fichier téléchargé : URL d'origine (récents, infobulle). */
     origin?: string;
   } | null>(null);
-  /** Boîte « Ouvrir une URL » affichée ; `failure` : retour d'un téléchargement en échec. */
-  const [urlDialog, setUrlDialog] = useState<{ initial: string; failure?: Failure } | null>(null);
+  /**
+   * Boîte « Ouvrir une URL » affichée ; `failure` : retour d'un téléchargement en échec ;
+   * `checked` : état imposé de la case (retour de la fenêtre de copie HLS).
+   */
+  const [urlDialog, setUrlDialog] = useState<{ initial: string; failure?: Failure; checked?: boolean } | null>(null);
   /** Fenêtre de choix d'une copie locale HLS. */
   const [hlsDialog, setHlsDialog] = useState<{ url: string; dest: DownloadDest } | null>(null);
   /** Téléchargement en cours (ou fini avec des absents à lire). */
@@ -608,8 +612,9 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
           onOpen={openUrl}
           onClose={() => setUrlDialog(null)}
           downloadDest={downloadDest}
-          // Ruling 31 : cochée au retour d'un vrai échec ; jamais après `download-is-playlist`.
-          downloadChecked={urlDialog.failure !== undefined && playlistKind(urlDialog.failure) === null}
+          // Ruling 31 : cochée au retour d'un vrai échec ; jamais après `download-is-playlist` ;
+          // cochée au retour de la fenêtre de copie HLS (Ruling 38 m11).
+          downloadChecked={urlDialog.checked ?? (urlDialog.failure !== undefined && playlistKind(urlDialog.failure) === null)}
           failure={urlDialog.failure === undefined ? null : downloadFailure(urlDialog.failure)}
           onDestChange={(d) => store.getState().updatePrefs({ downloadDest: d })}
           onDownload={downloadUrl}
@@ -620,7 +625,10 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
           url={hlsDialog.url}
           dest={hlsDialog.dest}
           onStart={(choice, live) => startDownload(hlsDialog.url, hlsDialog.dest, choice, live)}
-          onClose={() => setHlsDialog(null)}
+          onClose={() => {
+            setHlsDialog(null);
+            setUrlDialog({ initial: hlsDialog.url, checked: true });
+          }}
         />
       )}
       {download !== null && (
