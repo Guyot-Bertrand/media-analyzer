@@ -407,16 +407,21 @@ fn cancelled_index_rap_counts_only_indexed() {
         data: bytes,
     });
     let m = open_gated(&src, &BmffReader::default());
-    let t0 = Instant::now();
+    // Barrière avancée d'un fragment à la fois, sur état : fragment `k` lu (listé), puis une
+    // cadence de publication écoulée avant d'ouvrir le suivant (qui relance une publication).
+    // La publication suit la lecture d'un fragment environ (lecture anticipée) : le fragment 1
+    // est publié quand la barrière atteint le fragment 4. Le fragment 7 au plus : le 2e fragment
+    // faux (8) reste derrière la barrière.
     let mut k = 0;
     while m.index().published(1) < 50 {
-        assert!(t0.elapsed() < WAIT, "fragment 1 jamais publié");
+        assert!(k < 7, "fragment 1 non publié, barrière au fragment {k}");
+        let t0 = Instant::now();
+        while (m.fragments().len() as usize) <= k && m.index().published(1) < 50 {
+            assert!(t0.elapsed() < WAIT, "fragment {k} jamais lu");
+            std::thread::sleep(Duration::from_millis(2));
+        }
         std::thread::sleep(Duration::from_millis(150));
         k += 1;
-        assert!(
-            k < 7,
-            "barrière au fragment {k} sans publication du fragment 1"
-        );
         src.gate.store(ends[k], std::sync::atomic::Ordering::SeqCst);
     }
     m.cancel_index();

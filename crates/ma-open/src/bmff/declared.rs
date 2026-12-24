@@ -22,7 +22,7 @@ use ma_core::{MsgDef, Param, ParamKind, PictureType, Severity};
 use ma_es::RapClass;
 
 use super::index::BmffSample;
-use crate::messages::{MP4_DECL_RAP_NOT_SYNC, MP4_DECL_SYNC_NOT_RAP};
+use crate::messages::{MP4_DECL_LIMIT, MP4_DECL_RAP_NOT_SYNC, MP4_DECL_SYNC_NOT_RAP};
 
 /// Réglages des contrôles déclaré/mesuré.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,8 +102,8 @@ struct TrafDecl {
 /// seulement pour leurs échantillons pas encore jugés (fenêtre de lecture anticipée et images
 /// pas encore publiées, quelques milliers par piste) : la borne ne se touche que sur un fichier
 /// forgé (un `trun` par échantillon sur des millions d'échantillons en attente). Au-delà, la
-/// piste qui déborde n'a plus ses drapeaux de fragments contrôlés (dégradation documentée, sans
-/// message : ses points d'accès déjà jugés restent rapportés).
+/// piste qui déborde n'a plus ses drapeaux de fragments contrôlés, ce que dit `mp4-decl-limit`
+/// (avertissement, une fois par piste) ; ses points d'accès déjà jugés restent rapportés.
 pub(crate) const MAX_RUNS: usize = 1 << 18;
 
 /// `trex` dont le chemin est gardé au plus (tous inits confondus).
@@ -190,6 +190,8 @@ pub(crate) struct DeclaredChecker {
     queued: usize,
     /// Pistes dont la file a débordé : drapeaux de fragments plus contrôlés.
     overflowed: HashSet<u32>,
+    /// `mp4-decl-limit` des pistes débordées (un par piste), rendus par [`Self::finish`].
+    limits: Vec<Finding>,
     /// Plus grand nombre de plages gardées par piste (mesure de la borne, tests).
     #[cfg(test)]
     peak: HashMap<u32, usize>,
@@ -240,6 +242,7 @@ impl DeclaredChecker {
             trafs: HashMap::new(),
             queued: 0,
             overflowed: HashSet::new(),
+            limits: Vec::new(),
             #[cfg(test)]
             peak: HashMap::new(),
             aggs: BTreeMap::new(),
@@ -431,15 +434,34 @@ impl DeclaredChecker {
                 trun: s.chunk.saturating_sub(1),
             });
         }
-        if self.queued + runs.len() > MAX_RUNS {
-            self.overflowed.insert(t.track_id);
-            self.drop_track(t.track_id);
-            return;
-        }
         let ranks = match t.flag_decl.traf_path().0.as_slice() {
             [(_, m), (_, k)] => Some((*m, *k)),
             _ => None,
         };
+        if self.queued + runs.len() > MAX_RUNS {
+            self.overflowed.insert(t.track_id);
+            self.drop_track(t.track_id);
+            // Limite atteinte : un avertissement par piste, sur la boîte qui déclare les drapeaux
+            // du 1er échantillon du `traf` de trop.
+            let hit = Hit {
+                run: runs[0],
+                segment,
+                ranks,
+            };
+            let mut f = Finding::new(
+                &MP4_DECL_LIMIT,
+                Severity::Warning,
+                SubFamily::Declared,
+                hit.run.offset,
+                self.path_of(&hit),
+            )
+            .param("track", Param::UInt(u64::from(t.track_id)))
+            .param("limit", Param::UInt(MAX_RUNS as u64));
+            f.track = Some(t.track_id);
+            f.segment = segment;
+            self.limits.push(f);
+            return;
+        }
         self.queued += runs.len();
         let q = self.trafs.entry(t.track_id).or_default();
         q.runs += runs.len();
@@ -476,9 +498,13 @@ impl DeclaredChecker {
         let _ = complete;
         self.trafs.clear();
         self.queued = 0;
-        std::mem::take(&mut self.aggs)
-            .into_values()
-            .map(|a| {
+        let limits: Vec<(Finding, Option<u32>)> = std::mem::take(&mut self.limits)
+            .into_iter()
+            .map(|f| (f, None))
+            .collect();
+        limits
+            .into_iter()
+            .chain(std::mem::take(&mut self.aggs).into_values().map(|a| {
                 let mut f = Finding::new(
                     a.def,
                     a.severity,
@@ -506,7 +532,7 @@ impl DeclaredChecker {
                 f.sample = Some(u64::from(a.sample));
                 f.segment = a.segment;
                 (f, Some(a.decode_idx))
-            })
+            }))
             .collect()
     }
 }
@@ -581,13 +607,34 @@ mod tests {
         };
         c.video_sample(1, &seen(1, 2));
         c.video_sample(2, &seen(1, 1));
+        // Une piste débordée ne regarde plus ses `traf` (et ne redit pas sa limite).
+        c.traf(u32::MAX, None, &one_sample_traf(1));
+        assert_eq!(c.queued, 1);
         let out = c.finish(false);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].0.track, Some(2));
-        // Une piste débordée ne regarde plus ses `traf`.
-        c.movie = true;
-        c.traf(9, None, &one_sample_traf(1));
-        assert_eq!(c.queued, 0);
+        let limits: Vec<&Finding> = out
+            .iter()
+            .map(|(f, _)| f)
+            .filter(|f| f.def.id == "mp4-decl-limit")
+            .collect();
+        assert_eq!(limits.len(), 1, "{out:#?}");
+        let l = limits[0];
+        assert_eq!(
+            (l.severity, l.sub, l.track),
+            (Severity::Warning, SubFamily::Declared, Some(1))
+        );
+        assert_eq!(
+            l.params,
+            vec![
+                ("track", Param::UInt(1)),
+                ("limit", Param::UInt(MAX_RUNS as u64))
+            ]
+        );
+        let judged: Vec<Option<u32>> = out
+            .iter()
+            .filter(|(f, _)| f.def.id == "mp4-decl-sync-not-rap")
+            .map(|(f, _)| f.track)
+            .collect();
+        assert_eq!(judged, vec![Some(2)]);
     }
 
     /// `es_h264` aux unités coupées à 200 octets.

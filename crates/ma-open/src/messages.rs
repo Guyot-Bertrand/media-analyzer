@@ -505,6 +505,13 @@ pub(crate) const MP4_DECL_FRAME_RATE: MsgDef = MsgDef {
     id: "mp4-decl-frame-rate",
     params: &["track", "field", "declared", "measured"],
 };
+/// Avertissement : limite du contrôleur déclaré/mesuré atteinte pour la piste `track` (`limit`
+/// plages de drapeaux en attente, toutes pistes) ; les drapeaux de ses fragments suivants ne sont
+/// plus contrôlés. Une fois par piste.
+pub(crate) const MP4_DECL_LIMIT: MsgDef = MsgDef {
+    id: "mp4-decl-limit",
+    params: &["track", "limit"],
+};
 
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
@@ -574,6 +581,7 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_DECL_ELST_NOT_ON_SAMPLE,
     MP4_DECL_BITRATE,
     MP4_DECL_FRAME_RATE,
+    MP4_DECL_LIMIT,
 ];
 
 #[cfg(test)]

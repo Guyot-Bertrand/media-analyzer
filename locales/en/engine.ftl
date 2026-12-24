@@ -668,3 +668,4 @@ mp4-decl-duration = Track { $track }: duration declared by { $field } is { $decl
 mp4-decl-elst-not-on-sample = Track { $track }: video edit list entry { $entry } starts at a media time ({ $field } declared { $declared }) that is not on a sample (measured: { $measured }).
 mp4-decl-bitrate = Track { $track }: declared bit rate { $field } ({ $source }) is { $declared } bit/s, measured bit rate is { $measured } bit/s, a difference beyond { $tolerance_pct } %.
 mp4-decl-frame-rate = Track { $track }: frame rate ({ $field }) declared { $declared }, measured { $measured }.
+mp4-decl-limit = Track { $track }: declared vs measured check limit reached ({ $limit } pending flag ranges); the sync flags of its later fragments are no longer compared with the stream.

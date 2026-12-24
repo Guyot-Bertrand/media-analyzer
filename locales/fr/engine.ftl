@@ -668,3 +668,4 @@ mp4-decl-duration = Piste { $track } : durée déclarée par { $field } de { $de
 mp4-decl-elst-not-on-sample = Piste { $track } : l'entrée { $entry } de la liste d'édition vidéo commence à un temps média ({ $field } déclaré { $declared }) qui ne tombe sur aucun échantillon (mesuré : { $measured }).
 mp4-decl-bitrate = Piste { $track } : débit déclaré { $field } ({ $source }) de { $declared } bit/s, débit mesuré de { $measured } bit/s, écart au-delà de { $tolerance_pct } %.
 mp4-decl-frame-rate = Piste { $track } : fréquence d'images ({ $field }) déclarée { $declared }, mesurée { $measured }.
+mp4-decl-limit = Piste { $track } : limite du contrôle déclaré/mesuré atteinte ({ $limit } plages de drapeaux en attente) ; les drapeaux synchrones de ses fragments suivants ne sont plus comparés au flux.
