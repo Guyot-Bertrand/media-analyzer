@@ -24,12 +24,22 @@
 //! genre et identifiant qu'un jeu de la configuration et d'octets différents lève un
 //! `mp4-decl-param-set` par champ de [`ma_es::param_diff`], compté par occurrence.
 //!
+//! MPEG-2 : dimensions de l'entrée et hauteur d'affichage seulement. Le flux déclare un DAR, pas
+//! de SAR : ni `pasp`, ni largeur d'affichage du `tkhd` (une SAR de 1:1 ferait signaler un
+//! `tkhd` anamorphose correct, 1024 × 576 pour un 720 × 576 en 16:9), ni `colr`.
+//!
+//! Décision C3 : ce qui vient d'un jeu du flux (jeu différent de la configuration, SPS de
+//! référence lu dans le flux) attend la publication de l'image de l'échantillon qui le porte
+//! ([`DeclaredChecker::publish`]) ; une indexation arrêtée ne rend que ce qui a été indexé.
+//! Constats de valeurs gardés au plus [`MAX_VALS`] (`mp4-decl-limit`).
+//!
 //! Les entrées sont celles de la piste indexée : un nouvel init remplace les déclarations des
 //! entrées que la passe lui rapporte ([`DeclaredChecker::map_entries`]), SPS de référence
 //! compris ; un échantillon d'un init est toujours comparé à la configuration de sa propre
 //! entrée (point d'attention 1 de M8c).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use ma_bmff::{
     BoxPath, BoxTree, CodecConfig, Colr, Finding, FlagSource, FourCc, Movie, SampleEntry,
@@ -217,7 +227,42 @@ type Diff = (&'static str, Param, Param);
 type ConfigSet = (Option<(ParamKind, u8)>, Vec<u8>);
 
 /// Empreinte (FNV-1a, taille) d'un jeu du flux jugé, et champs qui diffèrent.
-type Judged = ((u64, usize), Vec<Diff>);
+type Judged = ((u64, usize), Arc<[Diff]>);
+
+/// Constats de valeurs gardés au plus, toutes pistes : une configuration fautive à chaque init
+/// d'un fichier forgé (des centaines de milliers d'inits) ne les fait pas grandir sans fin.
+/// Au-delà, les constats déjà gardés sont encore comptés, aucun n'est ajouté, et
+/// `mp4-decl-limit` (`kind` « findings ») le dit, une fois par piste.
+pub(crate) const MAX_VALS: usize = 4096;
+
+/// Champ d'un constat de valeur : champ d'une entrée, ou champ d'un jeu (code du genre,
+/// identifiant, champ).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ValKey {
+    Field(&'static str),
+    Set(u8, u8, &'static str),
+}
+
+/// Constats d'un échantillon en attente de la publication de son image (décision C3 : un index
+/// arrêté ne rend que ce qui a été indexé).
+enum Staged {
+    /// Contrôles d'en-tête et d'image contre un SPS de référence lu dans le flux.
+    Vals {
+        init: u32,
+        track: u32,
+        segment: Option<u32>,
+        vals: Vec<Val>,
+    },
+    /// Jeu du flux différent de celui de la configuration.
+    Set {
+        at: ParamAt,
+        segment: Option<u32>,
+        kind: ParamKind,
+        id: u8,
+        diffs: Arc<[Diff]>,
+        config: Arc<At>,
+    },
+}
 
 /// Déclarations d'une entrée d'échantillon vidéo lisible (H.264, HEVC, MPEG-2, non chiffrée).
 struct EntryDecl {
@@ -228,7 +273,7 @@ struct EntryDecl {
     segment: Option<u32>,
     entry: At,
     /// Boîte de configuration (`avcC`, `hvcC`) et son en-tête.
-    config: Option<(At, Header)>,
+    config: Option<(Arc<At>, Header)>,
     /// Jeux de la configuration (VPS, SPS, PPS) : genre et identifiant lus, octets.
     sets: Vec<ConfigSet>,
     visual: Option<VisualInfo>,
@@ -430,7 +475,11 @@ impl EntryDecl {
                     compat: a.compat,
                     level: a.level,
                 };
-                (Codec::H264, config_at().map(|c| (c, header)), units)
+                (
+                    Codec::H264,
+                    config_at().map(|c| (Arc::new(c), header)),
+                    units,
+                )
             }
             CodecConfig::Hevc(h) => {
                 let mut units = Vec::new();
@@ -446,7 +495,11 @@ impl EntryDecl {
                     compat: h.compat,
                     level: h.level,
                 };
-                (Codec::Hevc, config_at().map(|c| (c, header)), units)
+                (
+                    Codec::Hevc,
+                    config_at().map(|c| (Arc::new(c), header)),
+                    units,
+                )
             }
             CodecConfig::Mpeg2Video => (Codec::Mpeg2, None, Vec::new()),
             _ => return None,
@@ -548,11 +601,13 @@ impl EntryDecl {
         if sw == 0 || sh == 0 {
             return;
         }
-        let sar = sps.seq.sar.filter(|s| s.num > 0 && s.den > 0);
+        // MPEG-2 : pas de SAR (le flux déclare un DAR) ; ni `pasp` ni largeur d'affichage.
+        let mpeg2 = self.codec == Codec::Mpeg2;
+        let sar = sps.seq.sar.filter(|s| !mpeg2 && s.num > 0 && s.den > 0);
         let pasp = self
             .visual
             .and_then(|v| v.pasp)
-            .filter(|&(h, v)| h > 0 && v > 0);
+            .filter(|&(h, v)| !mpeg2 && h > 0 && v > 0);
         if let Some(v) = self.visual {
             push_val(
                 out,
@@ -579,7 +634,7 @@ impl EntryDecl {
                 .map_or((1u64, 1u64), |(n, d)| (u64::from(n), u64::from(d)));
             let dw = (sw * num + den / 2) / den;
             let (w, h) = (u64::from(*w), u64::from(*h));
-            if w.abs_diff(dw) > 1 {
+            if !mpeg2 && w.abs_diff(dw) > 1 {
                 push_val(out, &MP4_DECL_DIMS, at, "display_width", w, dw);
             }
             if h.abs_diff(sh) > 1 {
@@ -695,8 +750,14 @@ pub(crate) struct DeclaredChecker {
     pending: HashMap<u32, Vec<Option<EntryDecl>>>,
     /// Entrées par (piste, rang dans la piste indexée) : au plus `MAX_TRACK_ENTRIES` par piste.
     entries: HashMap<(u32, u32), EntryDecl>,
-    /// Constats de valeurs déclarées par (init ou période, piste, message, champ).
-    vals: BTreeMap<(u32, u32, &'static str, String), ValAgg>,
+    /// Constats de valeurs déclarées par (init ou période, piste, message, champ) : au plus
+    /// [`MAX_VALS`].
+    vals: BTreeMap<(u32, u32, &'static str, ValKey), ValAgg>,
+    /// Pistes dont un constat de valeur n'a pas été gardé ([`MAX_VALS`]).
+    vals_limited: HashSet<u32>,
+    /// Constats des jeux du flux par piste, en attente de la publication de leur image (rang de
+    /// décodage) ; au plus ceux des échantillons en attente de la passe.
+    staged: HashMap<u32, VecDeque<(u32, Staged)>>,
 }
 
 /// Fille de type `kind` du nœud `n`.
@@ -729,6 +790,31 @@ fn rap_name(r: RapClass) -> Option<&'static str> {
     }
 }
 
+/// `mp4-decl-limit` de la piste `track` : limite `limit` atteinte (`kind` : `flags`, plages de
+/// drapeaux en attente ; `findings`, constats de valeurs gardés).
+fn limit_finding(
+    track: u32,
+    offset: u64,
+    path: BoxPath,
+    segment: Option<u32>,
+    limit: usize,
+    kind: &str,
+) -> Finding {
+    let mut f = Finding::new(
+        &MP4_DECL_LIMIT,
+        Severity::Warning,
+        SubFamily::Declared,
+        offset,
+        path,
+    )
+    .param("track", Param::UInt(u64::from(track)))
+    .param("limit", Param::UInt(limit as u64))
+    .param("kind", Param::Text(kind.to_owned()));
+    f.track = Some(track);
+    f.segment = segment;
+    f
+}
+
 impl DeclaredChecker {
     /// Contrôleur vide, construit avec les autres champs de la passe (aucun `moov` n'y est encore
     /// lu) ; sans [`Self::set_movie`], tout appel est ignoré.
@@ -750,6 +836,8 @@ impl DeclaredChecker {
             pending: HashMap::new(),
             entries: HashMap::new(),
             vals: BTreeMap::new(),
+            vals_limited: HashSet::new(),
+            staged: HashMap::new(),
         }
     }
 
@@ -877,7 +965,13 @@ impl DeclaredChecker {
     /// ou période), au plus un par champ.
     fn add_vals(&mut self, scope: u32, track: u32, segment: Option<u32>, vals: Vec<Val>) {
         for v in vals {
-            let key = (scope, track, v.def.id, v.field.to_owned());
+            let key = (scope, track, v.def.id, ValKey::Field(v.field));
+            if self.vals.contains_key(&key) {
+                continue;
+            }
+            if !self.room(track, &v.at, segment) {
+                continue;
+            }
             self.vals.entry(key).or_insert_with(|| {
                 let mut f = Finding::new(
                     v.def,
@@ -898,6 +992,104 @@ impl DeclaredChecker {
                     count: None,
                 }
             });
+        }
+    }
+
+    /// Place pour un nouveau constat de valeur de la piste `track` ; sinon ([`MAX_VALS`]),
+    /// `mp4-decl-limit` une fois par piste, sur la boîte `at` du constat refusé.
+    fn room(&mut self, track: u32, at: &At, segment: Option<u32>) -> bool {
+        if self.vals.len() < MAX_VALS {
+            return true;
+        }
+        if self.vals_limited.insert(track) {
+            self.limits.push(limit_finding(
+                track,
+                at.offset,
+                at.path.clone(),
+                segment,
+                MAX_VALS,
+                "findings",
+            ));
+        }
+        false
+    }
+
+    /// Constat `s` d'une image publiée (ou d'une indexation complète) rangé.
+    fn commit(&mut self, s: Staged) {
+        match s {
+            Staged::Vals {
+                init,
+                track,
+                segment,
+                vals,
+            } => self.add_vals(init, track, segment, vals),
+            Staged::Set {
+                at,
+                segment,
+                kind,
+                id,
+                diffs,
+                config,
+            } => {
+                for (field, declared, measured) in diffs.iter() {
+                    let key = (
+                        at.period,
+                        at.track,
+                        MP4_DECL_PARAM_SET.id,
+                        ValKey::Set(kind.code(), id, field),
+                    );
+                    if let Some(a) = self.vals.get_mut(&key) {
+                        if let Some(c) = &mut a.count {
+                            *c += 1;
+                        }
+                        continue;
+                    }
+                    if !self.room(at.track, &config, segment) {
+                        continue;
+                    }
+                    let mut f = Finding::new(
+                        &MP4_DECL_PARAM_SET,
+                        Severity::Error,
+                        SubFamily::Declared,
+                        config.offset,
+                        config.path.clone(),
+                    )
+                    .param("track", Param::UInt(u64::from(at.track)))
+                    .param("field", Param::Text((*field).to_owned()))
+                    .param("declared", declared.clone())
+                    .param("measured", measured.clone())
+                    .param("kind", Param::Text(kind_name(kind).to_owned()))
+                    .param("id", Param::UInt(u64::from(id)));
+                    f.track = Some(at.track);
+                    f.sample = Some(u64::from(at.sample));
+                    f.segment = segment;
+                    self.vals.insert(
+                        key,
+                        ValAgg {
+                            finding: f,
+                            frame: Some(at.decode_idx),
+                            count: Some(1),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Images de la piste `track` publiées jusqu'au rang `published` exclu : leurs constats de
+    /// jeux du flux sont rangés (appelé par `Pass::drain`).
+    pub(crate) fn publish(&mut self, track: u32, published: u32) {
+        let Some(q) = self.staged.get_mut(&track) else {
+            return;
+        };
+        let mut ready = Vec::new();
+        while q.front().is_some_and(|(d, _)| *d < published) {
+            if let Some((_, s)) = q.pop_front() {
+                ready.push(s);
+            }
+        }
+        for s in ready {
+            self.commit(s);
         }
     }
 
@@ -1023,70 +1215,46 @@ impl DeclaredChecker {
             }
         }
         let (init, segment) = (d.init, d.segment);
+        let mut staged = Vec::new();
+        if !vals.is_empty() {
+            staged.push(Staged::Vals {
+                init,
+                track: at.track,
+                segment,
+                vals,
+            });
+        }
         let found = d
             .sets
             .iter()
             .find(|(id, _)| *id == Some((p.kind, p.id)))
             .map(|(_, b)| b);
-        let mut diffs_out = Vec::new();
-        let mut config_at = None;
         if let Some(declared) = found
             && declared.as_slice() != p.bytes
+            && let Some((config, _)) = &d.config
         {
             let print = (fnv1a(p.bytes), p.bytes.len());
             let key = (p.kind, p.id);
             let ds = match d.judged.get(&key) {
-                Some((pr, ds)) if *pr == print => ds.clone(),
+                Some((pr, ds)) if *pr == print => Arc::clone(ds),
                 _ => {
-                    let ds = diffs(d.codec, declared, p.bytes);
-                    d.judged.insert(key, (print, ds.clone()));
+                    let ds: Arc<[Diff]> = diffs(d.codec, declared, p.bytes).into();
+                    d.judged.insert(key, (print, Arc::clone(&ds)));
                     ds
                 }
             };
-            diffs_out = ds;
-            config_at = d.config.as_ref().map(|(c, _)| c.clone());
+            staged.push(Staged::Set {
+                at: *at,
+                segment,
+                kind: p.kind,
+                id: p.id,
+                diffs: ds,
+                config: Arc::clone(config),
+            });
         }
-        self.add_vals(init, at.track, segment, vals);
-        let Some(box_at) = config_at else {
-            return;
-        };
-        for (field, declared, measured) in diffs_out {
-            let key = (
-                at.period,
-                at.track,
-                MP4_DECL_PARAM_SET.id,
-                format!("{}/{}/{field}", kind_name(p.kind), p.id),
-            );
-            if let Some(a) = self.vals.get_mut(&key) {
-                if let Some(c) = &mut a.count {
-                    *c += 1;
-                }
-                continue;
-            }
-            let mut f = Finding::new(
-                &MP4_DECL_PARAM_SET,
-                Severity::Error,
-                SubFamily::Declared,
-                box_at.offset,
-                box_at.path.clone(),
-            )
-            .param("track", Param::UInt(u64::from(at.track)))
-            .param("field", Param::Text(field.to_owned()))
-            .param("declared", declared)
-            .param("measured", measured)
-            .param("kind", Param::Text(kind_name(p.kind).to_owned()))
-            .param("id", Param::UInt(u64::from(p.id)));
-            f.track = Some(at.track);
-            f.sample = Some(u64::from(at.sample));
-            f.segment = segment;
-            self.vals.insert(
-                key,
-                ValAgg {
-                    finding: f,
-                    frame: Some(at.decode_idx),
-                    count: Some(1),
-                },
-            );
+        if !staged.is_empty() {
+            let q = self.staged.entry(at.track).or_default();
+            q.extend(staged.into_iter().map(|s| (at.decode_idx, s)));
         }
     }
 
@@ -1137,17 +1305,14 @@ impl DeclaredChecker {
                 segment,
                 ranks,
             };
-            let mut f = Finding::new(
-                &MP4_DECL_LIMIT,
-                Severity::Warning,
-                SubFamily::Declared,
+            let f = limit_finding(
+                t.track_id,
                 hit.run.offset,
                 self.path_of(&hit),
-            )
-            .param("track", Param::UInt(u64::from(t.track_id)))
-            .param("limit", Param::UInt(MAX_RUNS as u64));
-            f.track = Some(t.track_id);
-            f.segment = segment;
+                segment,
+                MAX_RUNS,
+                "flags",
+            );
             self.limits.push(f);
             return;
         }
@@ -1183,8 +1348,18 @@ impl DeclaredChecker {
 
     /// Fin de l'indexation : constats agrégés (un par période, piste, message, `field`) ;
     /// `complete` faux (indexation arrêtée ou annulée) : aucun contrôle d'agrégat d'un fMP4.
+    /// Constats des jeux du flux : ceux des images publiées seulement (tous si `complete`).
     pub(crate) fn finish(&mut self, complete: bool) -> Vec<(Finding, Option<u32>)> {
-        let _ = complete;
+        let staged = std::mem::take(&mut self.staged);
+        if complete {
+            let mut tracks: Vec<_> = staged.into_iter().collect();
+            tracks.sort_by_key(|(t, _)| *t);
+            for (_, q) in tracks {
+                for (_, s) in q {
+                    self.commit(s);
+                }
+            }
+        }
         self.trafs.clear();
         self.queued = 0;
         let limits: Vec<(Finding, Option<u32>)> = std::mem::take(&mut self.limits)
@@ -1322,7 +1497,8 @@ mod tests {
             l.params,
             vec![
                 ("track", Param::UInt(1)),
-                ("limit", Param::UInt(MAX_RUNS as u64))
+                ("limit", Param::UInt(MAX_RUNS as u64)),
+                ("kind", Param::Text("flags".to_owned()))
             ]
         );
         let judged: Vec<Option<u32>> = out
@@ -1432,5 +1608,112 @@ mod tests {
         assert_eq!(index.declared_peak(2), 0, "piste non indexée gardée");
         let peak = index.declared_peak(1);
         assert!(peak > 0 && peak < N, "{peak} plages gardées pour la vidéo");
+    }
+
+    /// Fichier forgé de [`MAX_VALS`] + 50 inits : un `moov` dont l'entrée dit 1296 de large
+    /// (le flux : 1280) devant chaque fragment d'un échantillon. Les constats de valeurs restent
+    /// au plus [`MAX_VALS`] ; `mp4-decl-limit` (`findings`) le dit une fois.
+    #[test]
+    fn value_findings_capped_over_many_inits() {
+        const N: usize = MAX_VALS + 50;
+        let (config, base) = es_samples(&short_h264(), Codec::H264, 4, 3600);
+        let samples: Vec<SampleSpec> = base
+            .iter()
+            .filter(|s| s.sync)
+            .cycle()
+            .take(N)
+            .cloned()
+            .collect();
+        let bytes = build(&Mp4Spec {
+            ftyp: Some((*b"iso6", vec![*b"iso6"])),
+            movie_timescale: 1000,
+            tracks: vec![TrackSpec {
+                track_id: 1,
+                handler: *b"vide",
+                timescale: 90_000,
+                language: *b"und",
+                entries: vec![SampleEntrySpec::Avc {
+                    config,
+                    width: 1296,
+                    height: 720,
+                }],
+                samples,
+                edits: Vec::new(),
+                length_size: 4,
+            }],
+            layout: Layout::Fragmented {
+                samples_per_fragment: 1,
+                sidx: false,
+                styp: None,
+                tfdt: true,
+                one_track_per_fragment: false,
+                defaults_in: DefaultsIn::Trun,
+            },
+            co64: false,
+            stz2: false,
+            emsg: Vec::new(),
+            pssh: Vec::new(),
+        });
+        let tops = ma_testkit::bmff::top_level(&bytes);
+        let moov = tops.iter().find(|b| &b.1 == b"moov").unwrap();
+        let moov = &bytes[moov.0..moov.0 + moov.2];
+        let mut forged = Vec::new();
+        let mut moofs = 0;
+        for &(at, kind, size) in &tops {
+            if &kind == b"moof" {
+                moofs += 1;
+                if moofs > 1 {
+                    forged.extend_from_slice(moov);
+                }
+            }
+            forged.extend_from_slice(&bytes[at..at + size]);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inits.mp4");
+        std::fs::write(&path, forged).unwrap();
+        let m = Registry::mvp()
+            .open(
+                Location::File(path),
+                Arc::new(FsResolver),
+                &Arc::new(Workspace::temporary().unwrap()),
+                // Tout est enregistré (pas de mise en sourdine à 1 000 par message).
+                StoreOptions {
+                    mute_after: None,
+                    ..StoreOptions::default()
+                },
+            )
+            .unwrap();
+        let t0 = Instant::now();
+        while m.index_end().is_none() {
+            assert!(
+                t0.elapsed() < Duration::from_secs(120),
+                "indexation sans fin"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        m.index_end().unwrap().unwrap();
+        m.store().flush().unwrap();
+        let d: Vec<_> = m
+            .store()
+            .messages(
+                &ma_store::MessageFilter::default(),
+                ma_store::PageFrom::Start,
+                100_000,
+            )
+            .unwrap()
+            .into_iter()
+            .filter(|x| x.sub_family == "Declared")
+            .collect();
+        let limits: Vec<_> = d.iter().filter(|x| x.id == "mp4-decl-limit").collect();
+        assert_eq!(limits.len(), 1, "{limits:#?}");
+        assert!(
+            limits[0]
+                .params
+                .iter()
+                .any(|(k, v)| k == "kind" && *v == Param::Text("findings".to_owned())),
+            "{limits:#?}"
+        );
+        let dims = d.iter().filter(|x| x.id == "mp4-decl-dims").count();
+        assert_eq!(dims, MAX_VALS, "constats de valeurs gardés");
     }
 }

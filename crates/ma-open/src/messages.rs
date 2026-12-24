@@ -505,12 +505,13 @@ pub(crate) const MP4_DECL_FRAME_RATE: MsgDef = MsgDef {
     id: "mp4-decl-frame-rate",
     params: &["track", "field", "declared", "measured"],
 };
-/// Avertissement : limite du contrôleur déclaré/mesuré atteinte pour la piste `track` (`limit`
-/// plages de drapeaux en attente, toutes pistes) ; les drapeaux de ses fragments suivants ne sont
-/// plus contrôlés. Une fois par piste.
+/// Avertissement : limite du contrôleur déclaré/mesuré atteinte pour la piste `track`, une fois
+/// par piste et par sorte (`kind`) : `flags`, `limit` plages de drapeaux en attente (toutes
+/// pistes), les drapeaux de ses fragments suivants ne sont plus contrôlés ; `findings`, `limit`
+/// constats de valeurs gardés (toutes pistes), ses nouveaux constats ne sont plus rendus.
 pub(crate) const MP4_DECL_LIMIT: MsgDef = MsgDef {
     id: "mp4-decl-limit",
-    params: &["track", "limit"],
+    params: &["track", "limit", "kind"],
 };
 
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).

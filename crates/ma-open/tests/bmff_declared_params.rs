@@ -8,24 +8,30 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::{Duration, Instant};
 
 use ma_core::{Codec, Param, Severity};
+use ma_es::{AuBoundary, RapClass};
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::{NetResolver, VariantRef, open_manifest};
 use ma_open::{
-    FsResolver, Launch, Location, MediaFile, OpenError, OpenOptions, Registry, Resolver,
-    VariantInput,
+    BmffReader, FsResolver, Launch, Location, MediaFile, OpenError, OpenOptions, Registry,
+    Resolver, VariantInput,
 };
 use ma_store::{MessageFilter, PageFrom, StoreOptions, StoredMessage, Workspace};
 use ma_testkit::bmff::{
-    Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, build, es_samples,
+    DefaultsIn, Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, build, es_samples,
+    top_level,
 };
 use ma_testkit::bmff_edit::{BoxEdit, BoxSel, apply, box_range};
 use ma_testkit::corpus_file;
 use ma_testkit::hls::{HlsFixture, HlsSpec};
 use ma_testkit::http::TestServer;
+
+#[path = "common/gated.rs"]
+mod gated;
+use gated::{Gated, open_gated};
 
 /// Délai de garde des attentes.
 const WAIT: Duration = Duration::from_secs(120);
@@ -405,6 +411,29 @@ fn mpeg2_entry_dims_vs_sequence_header() {
     // Source propre : rien (taille d'affichage du `tkhd` comprise).
     let d = declared_of(&bytes);
     assert!(d.is_empty(), "{d:#?}");
+    // MPEG-2 : pas de SAR (le flux déclare un DAR). Un `pasp` 16:11 et un `tkhd` anamorphosé
+    // (1024 de large) ne lèvent rien.
+    let mut pasp = vec![0, 0, 0, 16, b'p', b'a', b's', b'p'];
+    pasp.extend(16u32.to_be_bytes());
+    pasp.extend(11u32.to_be_bytes());
+    let anamorphic = apply(
+        &bytes,
+        &[
+            BoxEdit::Insert {
+                parent: Some(sel("moov/trak/mdia/minf/stbl/stsd/mp4v")),
+                after: None,
+                bytes: pasp,
+            },
+            set("moov/trak/tkhd", "width", 1024),
+        ],
+    )
+    .unwrap();
+    assert!(
+        box_range(&anamorphic, &sel("moov/trak/mdia/minf/stbl/stsd/mp4v/pasp")).is_ok(),
+        "pasp inséré"
+    );
+    let d = declared_of(&anamorphic);
+    assert!(d.is_empty(), "{d:#?}");
     let bytes = apply(
         &bytes,
         &[set("moov/trak/mdia/minf/stbl/stsd/mp4v", "width", 704)],
@@ -415,4 +444,151 @@ fn mpeg2_entry_dims_vs_sequence_header() {
     assert_eq!(uint(x, "declared"), 704);
     assert_eq!(uint(x, "measured"), 720);
     assert_eq!(text(x, "box"), format!("{STBL}/stsd/mp4v"));
+}
+
+/// AU de `es` lues par le découpeur.
+fn es_aus(es: &[u8]) -> Vec<AuBoundary> {
+    let mut framer = ma_es::framer(Codec::H264);
+    let mut aus = Vec::new();
+    framer.push(es, &mut aus);
+    framer.finish(&mut aus);
+    aus
+}
+
+/// 1er SPS d'un `avcC` (corps).
+fn avcc_sps(config: &[u8]) -> Vec<u8> {
+    let len = usize::from(u16::from_be_bytes([config[6], config[7]]));
+    config[8..8 + len].to_vec()
+}
+
+/// `sps` (longueur sur 4 octets) en tête de chaque échantillon synchrone.
+fn with_inband_sps(samples: &mut [SampleSpec], sps: &[u8]) {
+    for s in samples.iter_mut().filter(|s| s.sync) {
+        let mut d = (sps.len() as u32).to_be_bytes().to_vec();
+        d.extend_from_slice(sps);
+        d.extend_from_slice(&s.data);
+        s.data = d;
+    }
+}
+
+/// fMP4 de piste 1 (H.264 1280×720), `per` échantillons par fragment, drapeaux dans les `trun`.
+fn fmp4(config: Vec<u8>, samples: Vec<SampleSpec>, per: u32) -> Vec<u8> {
+    let mut spec = video_spec(
+        SampleEntrySpec::Avc {
+            config,
+            width: 1280,
+            height: 720,
+        },
+        samples,
+    );
+    spec.ftyp = Some((*b"iso6", vec![*b"iso6"]));
+    spec.layout = Layout::Fragmented {
+        samples_per_fragment: per,
+        sidx: false,
+        styp: None,
+        tfdt: true,
+        one_track_per_fragment: false,
+        defaults_in: DefaultsIn::Trun,
+    };
+    build(&spec)
+}
+
+/// Décision C3 : `es_h264` en fMP4 (25 échantillons par fragment), chaque IDR précédée d'un
+/// SPS du flux dont le `level_idc` diffère de celui de l'`avcC`. L'indexation est annulée une
+/// fois le fragment 1 publié : seuls les SPS des images publiées sont comptés, jamais ceux des
+/// échantillons poussés au découpeur mais non publiés.
+#[ma_trace::covers("MP4.DECL.02")]
+#[test]
+fn cancelled_index_param_set_counts_only_published() {
+    let es = std::fs::read(corpus_file("es_h264")).unwrap();
+    let aus = es_aus(&es);
+    let (config, mut samples) = es_samples(&es, Codec::H264, 4, 3600);
+    let mut sps = avcc_sps(&config);
+    sps[3] = sps[3].wrapping_add(1);
+    with_inband_sps(&mut samples, &sps);
+    let idr: Vec<u32> = (0u32..)
+        .zip(&aus)
+        .filter(|(_, a)| a.meta.rap == RapClass::Idr)
+        .map(|(k, _)| k)
+        .collect();
+    let bytes = fmp4(config, samples, 25);
+    let ends: Vec<u64> = top_level(&bytes)
+        .iter()
+        .filter(|b| &b.1 == b"mdat")
+        .map(|b| (b.0 + b.2) as u64)
+        .collect();
+    let src = Arc::new(Gated {
+        gate: AtomicU64::new(ends[0]),
+        data: bytes,
+    });
+    let m = open_gated(&src, &BmffReader::default());
+    let mut k = 0;
+    while m.index().published(1) < 50 {
+        assert!(k + 1 < ends.len(), "fragment 1 jamais publié");
+        let t0 = Instant::now();
+        while (m.fragments().len() as usize) <= k && m.index().published(1) < 50 {
+            assert!(t0.elapsed() < WAIT, "fragment {k} jamais lu");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        k += 1;
+        src.gate.store(ends[k], std::sync::atomic::Ordering::SeqCst);
+    }
+    m.cancel_index();
+    src.release();
+    assert!(m.index().wait_pass_end(Duration::from_secs(10)));
+    assert!(
+        !m.progress().complete,
+        "indexation complète malgré l'annulation"
+    );
+    let published = m.index().published(1);
+    let counted = idr.iter().filter(|&&d| d < published).count() as u64;
+    assert!(
+        idr.iter().any(|&d| d >= published),
+        "toutes les IDR publiées ({published} images)"
+    );
+    m.store().flush().unwrap();
+    let d: Vec<StoredMessage> = m
+        .store()
+        .messages(&MessageFilter::default(), PageFrom::Start, 100_000)
+        .unwrap()
+        .into_iter()
+        .filter(|x| x.sub_family == "Declared")
+        .collect();
+    let x = only(&d, PARAM_SET, "level_idc");
+    assert_eq!(uint(x, "count"), counted, "{published} images publiées");
+    assert!(x.decode_idx.is_some_and(|i| i < published));
+}
+
+/// Point d'attention 1, contrôle positif et rang des entrées après un nouvel init : un fMP4
+/// fait de deux inits. Le 1er (`avcC` de `es_h264`) et ses fragments n'ont aucun SPS dans le
+/// flux. Le 2e a un `avcC` dont le SPS et l'en-tête disent `level_idc` + 1 (autre entrée de la
+/// piste, rang 2) ; ses IDR portent le SPS d'origine. Le jeu du flux est comparé à la
+/// configuration de sa propre entrée (2e init), jamais à celle du 1er.
+#[ma_trace::covers("MP4.DECL.02")]
+#[test]
+fn second_init_entry_compared_with_its_own_config() {
+    let es = std::fs::read(corpus_file("es_h264")).unwrap();
+    let (config, samples) = es_samples(&es, Codec::H264, 4, 3600);
+    let sps = avcc_sps(&config);
+    let level = sps[3];
+    let first = fmp4(config.clone(), samples.clone(), 25);
+    let mut config2 = config;
+    config2[3] = level + 1;
+    config2[11] = level + 1;
+    let mut samples2 = samples;
+    with_inband_sps(&mut samples2, &sps);
+    let syncs = samples2.iter().filter(|s| s.sync).count() as u64;
+    let second = fmp4(config2, samples2, 25);
+    let mut bytes = first;
+    for (at, kind, size) in top_level(&second) {
+        if &kind != b"ftyp" {
+            bytes.extend_from_slice(&second[at..at + size]);
+        }
+    }
+    let d = declared_of(&bytes);
+    let x = only(&d, PARAM_SET, "level_idc");
+    assert_eq!(uint(x, "declared"), u64::from(level) + 1);
+    assert_eq!(uint(x, "measured"), u64::from(level));
+    assert_eq!(uint(x, "count"), syncs);
 }

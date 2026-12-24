@@ -1050,6 +1050,7 @@ impl Pass<'_> {
         for d in tp.decl_seen.drain(..ready) {
             self.decl_check.video_sample(tp.conf.track_id, &d);
         }
+        self.decl_check.publish(tp.conf.track_id, published);
         if !tp.events.has_output() {
             return Ok(());
         }
