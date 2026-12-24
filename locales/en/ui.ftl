@@ -342,6 +342,7 @@ goto-not-a-number = "{ $value }" is not a picture index: type a positive whole n
 goto-beyond-end = Picture { $n } is beyond the last picture in the file.
 goto-pending = Waiting for indexing: picture { $n }
 goto-index-stopped = Indexing stopped before picture { $n }.
+goto-no-answer = No answer from the engine for picture { $n }: try "Go to" again.
 goto-not-ready = The file is not ready yet: try "Go to" again in a moment.
 bar-label = Position bar
 bar-tip = Position in file: click to jump. Markers: errors (red), warnings (orange)

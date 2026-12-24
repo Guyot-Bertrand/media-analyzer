@@ -11,12 +11,74 @@ import { publishedOf } from "./app";
 import { gotoTrace } from "./gotoTrace";
 import { whenPainted } from "./painted";
 
-/** Saut en attente : de l'indexation (`waiting`), puis de l'image peinte (`landing`). */
+/**
+ * Saut en attente : de la première réponse de `goto_frame` (`asking`, après
+ * `GOTO_ASK_INDICATOR_MS`), de l'indexation (`waiting`), puis de l'image peinte (`landing`).
+ */
 export interface GotoPending {
   session: SessionId;
   video: number;
   presIdx: number;
-  phase: "waiting" | "landing";
+  phase: "asking" | "waiting" | "landing";
+}
+
+/**
+ * Délai avant l'indicateur d'une première demande `goto_frame` encore sans réponse (Ruling 10 de
+ * M8c) : une réponse rapide (10 à 160 ms relevés sur `uhd_big` à cache froid) ne le fait pas
+ * clignoter ; une réponse lente le montre au plus tard après ce délai.
+ */
+export const GOTO_ASK_INDICATOR_MS = 150;
+
+/**
+ * Délai maximal de la première réponse de `goto_frame` (Ruling 10 de M8c) : au-delà, le saut finit
+ * avec un message (`goto-no-answer`) et une réponse tardive est ignorée. 20 fois le seuil d'un saut
+ * (PERF.SEEK.01, 500 ms), sous le plafond de 30 s des reprises du pont (`MAX_AUTO_RETRY_MS`).
+ */
+export const GOTO_ASK_TIMEOUT_MS = 10_000;
+
+/**
+ * Suit la première demande `goto_frame` d'un saut : indicateur (`asking`) après
+ * `GOTO_ASK_INDICATOR_MS`, retiré dès qu'un autre geste invalide la navigation (`holds`) ;
+ * `onTimeout` sans réponse après `GOTO_ASK_TIMEOUT_MS` (seulement si la navigation vaut encore :
+ * sinon le dernier geste gagne, sans message). La fonction rendue s'appelle à l'arrivée de la
+ * réponse : elle retire l'indicateur et dit si la réponse compte encore (`false` : délai dépassé).
+ */
+export function watchGotoAnswer(
+  store: StoreApi<AppState>,
+  req: { session: SessionId; video: number; presIdx: number },
+  holds: () => boolean,
+  onTimeout: () => void,
+): () => boolean {
+  const mine: GotoPending = { ...req, phase: "asking" };
+  let done = false;
+  const end = (): void => {
+    done = true;
+    clearTimeout(show);
+    clearTimeout(expire);
+    unsubscribe();
+    if (store.getState().gotoPending === mine) store.setState({ gotoPending: null });
+  };
+  const show = setTimeout(() => {
+    if (!done && holds()) store.setState({ gotoPending: mine });
+  }, GOTO_ASK_INDICATOR_MS);
+  const expire = setTimeout(() => {
+    if (done) return;
+    const ok = holds();
+    gotoTrace("ask-timeout", { holds: ok });
+    end();
+    if (ok) onTimeout();
+  }, GOTO_ASK_TIMEOUT_MS);
+  const unsubscribe = store.subscribe((s) => {
+    if (!done && s.gotoPending === mine && !holds()) store.setState({ gotoPending: null });
+  });
+  return () => {
+    if (done) {
+      gotoTrace("late-answer");
+      return false;
+    }
+    end();
+    return true;
+  };
 }
 
 /** Fin d'une attente sans saut. */

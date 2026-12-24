@@ -342,6 +342,7 @@ goto-not-a-number = « { $value } » n’est pas un index d’image : saisir 
 goto-beyond-end = L’image { $n } est au-delà de la dernière image du fichier.
 goto-pending = Attente de l’indexation : image { $n }
 goto-index-stopped = L’indexation s’est arrêtée avant l’image { $n }.
+goto-no-answer = Pas de réponse du moteur pour l’image { $n } : refaire « Aller à ».
 goto-not-ready = Le fichier n’est pas encore prêt : refaire « Aller à » dans un instant.
 bar-label = Barre de position
 bar-tip = Position dans le fichier : cliquer pour y aller. Repères : erreurs (rouge), avertissements (orange)

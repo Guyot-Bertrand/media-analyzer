@@ -79,6 +79,17 @@ describe("waiting for an indexed frame", () => {
     expect(go).not.toHaveBeenCalled();
   });
 
+  test("a failed session stops the wait with its cause", async () => {
+    covers("PERF.OPEN.01");
+    const { store, client, go, end } = setup();
+    waitForIndexedFrame(store, client, req, beginNavigation(store), { go, end });
+    await settle();
+    store.setState({ session: { ...syntheticReadySession(1), state: "failed" } });
+    expect(store.getState().gotoPending).toBeNull();
+    expect(end).toHaveBeenCalledWith({ type: "stopped" });
+    expect(go).not.toHaveBeenCalled();
+  });
+
   test("automatic current frames in a row keep the navigation", async () => {
     covers("PERF.OPEN.01");
     const { store, client, go, end, publish } = setup();
