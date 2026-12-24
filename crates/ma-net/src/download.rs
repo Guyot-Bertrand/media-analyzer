@@ -19,7 +19,7 @@ const MAX_EXT_BYTES: usize = 16;
 /// Nom local : `filename` de Content-Disposition (`filename*` UTF-8 d'abord), sinon dernier
 /// segment du chemin de l'URL **demandée** (ni requête, ni identifiants), décodé ; sans
 /// séparateur, sans « .. », sans caractère de contrôle, sans point de tête, borné à
-/// [`MAX_NAME_BYTES`] (extension gardée) ; à défaut « telechargement.<ext> » (`ext` du type
+/// [`MAX_NAME_BYTES`] (extension gardée) ; à défaut « `telechargement.<ext>` » (`ext` du type
 /// détecté, sinon « bin »).
 #[must_use]
 pub fn local_name(

@@ -28,9 +28,9 @@
 //!
 //! # Tables
 //!
-//! Colonnes : `stts` [`count`, `delta`] ; `ctts` [`count`, `offset`] ; `stss` [`sample`] ;
-//! `stsc` [`first_chunk`, `per_chunk`, `entry`] ; `stsz` [`size`] (taille commune nulle
-//! seulement) ; `stco`/`co64` [`offset`] ; `elst` [`duration`, `media_time`, `rate`] (`rate` :
+//! Colonnes : `stts` \[`count`, `delta`\] ; `ctts` \[`count`, `offset`\] ; `stss` \[`sample`\] ;
+//! `stsc` \[`first_chunk`, `per_chunk`, `entry`\] ; `stsz` \[`size`\] (taille commune nulle
+//! seulement) ; `stco`/`co64` \[`offset`\] ; `elst` \[`duration`, `media_time`, `rate`\] (`rate` :
 //! partie entière, la fraction est gardée par `Entry`, nulle dans `Table`) ; `trun` [`duration`,
 //! `size`, `flags`, `cts`] (celles présentes d'après ses drapeaux) ; `sidx` [`size`, `duration`,
 //! `sap`] (`sap` : `starts_with_SAP` ; `Entry` garde `reference_type`, `SAP_type` et
@@ -54,7 +54,7 @@ use std::fmt::Write as _;
 
 use crate::bmff::{FourCc, child_skip, read_head};
 
-/// Boîte désignée par son chemin : « moov/trak[1]/mdia/mdhd », « moof[2]/traf/tfhd », « emsg[0] »
+/// Boîte désignée par son chemin : « moov/trak\[1\]/mdia/mdhd », « moof\[2\]/traf/tfhd », « emsg\[0\] »
 /// (rang parmi les sœurs de même type, 0 par défaut ; forme de `ma_bmff::BoxPath`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoxSel(pub Vec<(FourCc, u32)>);

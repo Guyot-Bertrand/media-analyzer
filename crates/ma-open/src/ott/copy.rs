@@ -143,7 +143,7 @@ const COPIED_URI_TAGS: &[&str] = &["EXT-X-MAP", "EXT-X-MEDIA", "EXT-X-I-FRAME-ST
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyItem {
     pub url: Url,
-    /// Chemin relatif sous la destination : « <hôte>/<chemin du serveur> ».
+    /// Chemin relatif sous la destination : « `<hôte>/<chemin du serveur>` ».
     pub rel: PathBuf,
     /// Taille attendue, si connue (playlists écrites depuis le plan).
     pub expected_len: Option<u64>,
