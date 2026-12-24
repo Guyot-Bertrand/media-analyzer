@@ -24,7 +24,7 @@
     - Les réglages HTTPS (CA, ignorer les erreurs de certificat), les redirections et les identifiants d'URL s'appliquent comme pour une lecture à distance.
   levels: [unit, ui]
   source: demande du porteur du 2026-12-23 ; plan M8c (tâche ajoutée)
-  status: validated
+  status: implemented
 
 - id: NET.DL.02
   title: Télécharger un contenu HLS (copie locale de la playlist et des segments)
@@ -51,7 +51,7 @@
     - Une ressource distante ne désigne jamais un fichier local (Ruling 11 de M8a) ; aucun chemin réécrit ne sort du dossier de destination.
   levels: [unit, ui]
   source: demande du porteur du 2026-12-23 ; plan M8c (tâche ajoutée)
-  status: validated
+  status: implemented
 
 - id: NET.DL.03
   title: Télécharger un contenu DASH (copie locale du MPD et des segments)

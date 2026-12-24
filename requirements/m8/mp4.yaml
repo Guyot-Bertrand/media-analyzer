@@ -357,7 +357,7 @@
     - Un IDR non marqué lève l'avertissement ; le corpus propre ne lève rien.
   levels: [unit]
   source: décision du porteur du 2026-12-21 (M8c)
-  status: validated
+  status: implemented
 
 - id: MP4.DECL.02
   title: avcC / hvcC contre les jeux de paramètres du flux
@@ -369,7 +369,7 @@
     - Des SPS identiques en avcC et dans le flux ne lèvent rien.
   levels: [unit]
   source: décision du porteur du 2026-12-21 (M8c)
-  status: validated
+  status: implemented
 
 - id: MP4.DECL.03
   title: Dimensions, aspect et couleurs déclarés
@@ -380,7 +380,7 @@
     - Chaque divergence a un fichier construit et lève son message avec les deux valeurs.
   levels: [unit]
   source: décision du porteur du 2026-12-21 (M8c)
-  status: validated
+  status: implemented
 
 - id: MP4.DECL.04
   title: Durées déclarées
@@ -391,7 +391,7 @@
     - Un écart supérieur à une image (ou à une trame audio) lève le message avec les deux durées ; un écart inférieur ne lève rien.
   levels: [unit]
   source: décision du porteur du 2026-12-21 (M8c)
-  status: validated
+  status: implemented
 
 - id: MP4.DECL.05
   title: Débit et fréquence d'images déclarés
@@ -402,7 +402,7 @@
     - Un btrt qui annonce la moitié du débit mesuré lève le message avec les deux valeurs ; un écart dans la tolérance ne lève rien.
   levels: [unit]
   source: décision du porteur du 2026-12-21 (M8c)
-  status: validated
+  status: implemented
 
 - id: MP4.DECL.06
   title: Injecteur de défauts MP4
@@ -413,4 +413,4 @@
     - Chaque contrôle a au moins un cas du corpus construit par l'injecteur, régénéré à l'identique par cargo xtask corpus gen.
   levels: [unit]
   source: décision du porteur du 2026-12-21 (M8c)
-  status: validated
+  status: implemented
