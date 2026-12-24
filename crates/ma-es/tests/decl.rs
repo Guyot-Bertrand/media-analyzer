@@ -168,3 +168,29 @@ fn param_diff_bytes_only() {
     other.push(0);
     assert_eq!(param_diff(Codec::H264, &sps, &other), ["bytes"]);
 }
+
+#[test]
+fn param_set_ids_of_configs() {
+    use ma_core::ParamKind;
+    use ma_es::param_set_ids;
+    let bytes = read("mp4_decl");
+    let sets = avcc_units(config(&bytes, *b"avc1", *b"avcC"));
+    assert_eq!(
+        param_set_ids(Codec::H264, &sets),
+        [Some((ParamKind::Sps, 0)), Some((ParamKind::Pps, 0))]
+    );
+    let bytes = read("mp4_hevc");
+    let sets = hvcc_units(config(&bytes, *b"hvc1", *b"hvcC"));
+    let ids = param_set_ids(Codec::Hevc, &sets);
+    assert!(ids.contains(&Some((ParamKind::Vps, 0))), "{ids:?}");
+    assert!(ids.contains(&Some((ParamKind::Sps, 0))), "{ids:?}");
+    assert!(ids.contains(&Some((ParamKind::Pps, 0))), "{ids:?}");
+    // Une unité qui n'est pas un jeu (SEI, tranche) : `None`.
+    assert_eq!(param_set_ids(Codec::H264, &[&[0x06, 0x05][..]]), [None]);
+    let es = read("es_mpeg2");
+    let us: Vec<&[u8]> = units(Codec::Mpeg2, &es).map(|(_, u)| u).take(1).collect();
+    assert_eq!(
+        param_set_ids(Codec::Mpeg2, &us),
+        [Some((ParamKind::Mpeg2Sequence, 0))]
+    );
+}

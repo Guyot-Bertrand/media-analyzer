@@ -327,7 +327,12 @@ fn recovery_point_sync_either_way_fine() {
         for &k in &recovery {
             samples[k].sync = marked;
         }
-        let bytes = build(&h264_spec(config, samples, Layout::MoovFirst));
+        let mut spec = h264_spec(config, samples, Layout::MoovFirst);
+        // Taille de `h264_360p_intra_refresh` (entrée et `tkhd`, contrôlés depuis la Tâche 5).
+        if let SampleEntrySpec::Avc { width, height, .. } = &mut spec.tracks[0].entries[0] {
+            (*width, *height) = (640, 360);
+        }
+        let bytes = build(&spec);
         let m = indexed_bytes(&bytes, dir.path(), &format!("recovery_{marked}.mp4"));
         let d = declared(&*m);
         assert!(d.is_empty(), "marqués {marked} : {d:#?}");

@@ -12,17 +12,37 @@
 //!
 //! Un message par (période, piste, message, `field`), avec le compte et la 1re occurrence
 //! (`sample`, image) : un fMP4 de 40 000 fragments faux n'en lève qu'un.
+//!
+//! Configuration et image (MP4.DECL.02 et 03) : chaque entrée d'échantillon vidéo lisible (H.264,
+//! HEVC, MPEG-2, non chiffrée) a un **SPS de référence** : le 1er SPS de sa configuration
+//! (`avcC`/`hvcC`, VPS compris) ; sans lui (`avc3`/`hev1` vides), le 1er SPS du flux vu pour un
+//! échantillon de l'entrée ; MPEG-2 : le 1er `sequence_header` du flux. Ses déclarations
+//! ([`ma_es::stream_decl`]) sont comparées, dès qu'il est connu (au `moov` dans le cas courant),
+//! à l'en-tête de la configuration (`mp4-decl-config-field`), aux dimensions de l'entrée et à la
+//! taille d'affichage du `tkhd` (`mp4-decl-dims`), à `pasp` (`mp4-decl-pasp`) et à `colr`
+//! (`mp4-decl-colr`), chacun seulement si les deux côtés existent. Un jeu **du flux** de même
+//! genre et identifiant qu'un jeu de la configuration et d'octets différents lève un
+//! `mp4-decl-param-set` par champ de [`ma_es::param_diff`], compté par occurrence.
+//!
+//! Les entrées sont celles de la piste indexée : un nouvel init remplace les déclarations des
+//! entrées que la passe lui rapporte ([`DeclaredChecker::map_entries`]), SPS de référence
+//! compris ; un échantillon d'un init est toujours comparé à la configuration de sa propre
+//! entrée (point d'attention 1 de M8c).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use ma_bmff::{
-    BoxPath, BoxTree, Finding, FlagSource, FourCc, Movie, SampleTables, SubFamily, Traf,
+    BoxPath, BoxTree, CodecConfig, Colr, Finding, FlagSource, FourCc, Movie, SampleEntry,
+    SampleTables, SubFamily, Track, Traf, VisualInfo,
 };
-use ma_core::{MsgDef, Param, ParamKind, PictureType, Severity};
-use ma_es::RapClass;
+use ma_core::{Codec, MsgDef, Param, ParamKind, PictureType, Severity};
+use ma_es::{RapClass, StreamDecl, param_diff, param_set_ids, stream_decl};
 
 use super::index::BmffSample;
-use crate::messages::{MP4_DECL_LIMIT, MP4_DECL_RAP_NOT_SYNC, MP4_DECL_SYNC_NOT_RAP};
+use crate::messages::{
+    MP4_DECL_COLR, MP4_DECL_CONFIG_FIELD, MP4_DECL_DIMS, MP4_DECL_LIMIT, MP4_DECL_PARAM_SET,
+    MP4_DECL_PASP, MP4_DECL_RAP_NOT_SYNC, MP4_DECL_SYNC_NOT_RAP,
+};
 
 /// Réglages des contrôles déclaré/mesuré.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,14 +63,24 @@ impl Default for DeclaredOptions {
 }
 
 /// Jeu de paramètres lu dans le flux (ou inséré depuis l'entrée, `inserted`) : sorte,
-/// identifiant, octets (en-tête compris), offset dans le fichier.
-#[allow(dead_code)] // Lu par les contrôles de la Tâche 5.
+/// identifiant, octets (en-tête compris, octets d'émulation compris ; MPEG-2 : bloc de séquence,
+/// codes de début internes compris).
 pub(crate) struct ParamSeen<'a> {
     pub kind: ParamKind,
     pub id: u8,
     pub bytes: &'a [u8],
     pub inserted: bool,
-    pub offset: u64,
+}
+
+/// Échantillon vidéo dont la tête porte un jeu de paramètres : piste, entrée de la piste
+/// indexée, période, numéro (à partir de 1), image (rang de décodage).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ParamAt {
+    pub track: u32,
+    pub entry: u32,
+    pub period: u32,
+    pub sample: u32,
+    pub decode_idx: u32,
 }
 
 /// Ce que la passe garde d'un échantillon vidéo résolu, vidé vers le contrôleur par
@@ -156,6 +186,467 @@ impl TrafQueue {
     }
 }
 
+/// Boîte qui déclare un champ : offset, chemin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct At {
+    offset: u64,
+    path: BoxPath,
+}
+
+/// En-tête d'une configuration (`avcC`, `hvcC`).
+#[derive(Debug, Clone, Copy)]
+enum Header {
+    Avc {
+        profile: u8,
+        compat: u8,
+        level: u8,
+    },
+    Hevc {
+        profile_space: u8,
+        tier: bool,
+        profile: u8,
+        compat: u32,
+        level: u8,
+    },
+}
+
+/// Champ qui diffère entre un jeu de la configuration et un jeu du flux : nom, valeurs.
+type Diff = (&'static str, Param, Param);
+
+/// Jeu d'une configuration : genre et identifiant lus, octets.
+type ConfigSet = (Option<(ParamKind, u8)>, Vec<u8>);
+
+/// Empreinte (FNV-1a, taille) d'un jeu du flux jugé, et champs qui diffèrent.
+type Judged = ((u64, usize), Vec<Diff>);
+
+/// Déclarations d'une entrée d'échantillon vidéo lisible (H.264, HEVC, MPEG-2, non chiffrée).
+struct EntryDecl {
+    codec: Codec,
+    track: u32,
+    /// Rang de l'init qui la déclare (clé de ses constats) et segment de cet init.
+    init: u32,
+    segment: Option<u32>,
+    entry: At,
+    /// Boîte de configuration (`avcC`, `hvcC`) et son en-tête.
+    config: Option<(At, Header)>,
+    /// Jeux de la configuration (VPS, SPS, PPS) : genre et identifiant lus, octets.
+    sets: Vec<ConfigSet>,
+    visual: Option<VisualInfo>,
+    pasp: Option<At>,
+    colr: Option<At>,
+    /// Taille du `tkhd` (pixels) et sa boîte.
+    tkhd: Option<(u32, u32, At)>,
+    /// SPS de référence connu : contrôles d'en-tête et d'image faits.
+    referenced: bool,
+    /// HEVC sans SPS dans la configuration : dernier VPS du flux (SPS de référence).
+    vps: Option<Vec<u8>>,
+    /// Empreinte (FNV-1a, taille) des derniers octets du flux jugés par (genre, identifiant), et
+    /// champs qui diffèrent : un SPS du flux répété n'est relu qu'une fois.
+    judged: HashMap<(ParamKind, u8), Judged>,
+}
+
+/// Constat d'une valeur déclarée (configuration, image) : constat, image, compte (`Some` pour
+/// `mp4-decl-param-set`, paramètre `count` ajouté par [`DeclaredChecker::finish`]).
+struct ValAgg {
+    finding: Finding,
+    frame: Option<u32>,
+    count: Option<u64>,
+}
+
+/// Constat d'une valeur à ranger : message, boîte, champ, valeurs.
+struct Val {
+    def: &'static MsgDef,
+    at: At,
+    field: &'static str,
+    declared: Param,
+    measured: Param,
+}
+
+/// FNV-1a 64 bits.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Boîte de `tree` à l'offset `offset`.
+fn at_offset(tree: &BoxTree, offset: u64) -> Option<At> {
+    tree.node_starting_at(offset).map(|n| At {
+        offset,
+        path: tree.path_of(n),
+    })
+}
+
+/// Nom normatif d'un genre de jeu.
+fn kind_name(k: ParamKind) -> &'static str {
+    match k {
+        ParamKind::Vps => "VPS",
+        ParamKind::Sps => "SPS",
+        ParamKind::Pps => "PPS",
+        ParamKind::Mpeg2Sequence => "sequence_header",
+        ParamKind::Mpeg2Gop => "group_of_pictures_header",
+    }
+}
+
+/// Rapport « num:den ».
+fn ratio_text(n: u32, d: u32) -> Param {
+    Param::Text(format!("{n}:{d}"))
+}
+
+/// Valeur absente d'un champ.
+fn none() -> Param {
+    Param::Text("-".to_owned())
+}
+
+/// Octets d'un jeu en hexadécimal (au plus 32, « … » au-delà).
+fn hex(bytes: &[u8]) -> Param {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    for b in bytes.iter().take(32) {
+        let _ = write!(s, "{b:02x}");
+    }
+    if bytes.len() > 32 {
+        s.push('…');
+    }
+    Param::Text(s)
+}
+
+/// `chroma_format_idc` d'une [`ma_core::Chroma`].
+fn chroma_idc(c: ma_core::Chroma) -> u64 {
+    match c {
+        ma_core::Chroma::Monochrome => 0,
+        ma_core::Chroma::C420 => 1,
+        ma_core::Chroma::C422 => 2,
+        ma_core::Chroma::C444 => 3,
+    }
+}
+
+/// Valeur du champ `field` ([`ma_es::DECL_FIELDS`]) d'un jeu.
+fn field_value(d: &StreamDecl, field: &str) -> Param {
+    let u = |v: u64| Param::UInt(v);
+    let colour = d.colour;
+    match field {
+        "profile_idc" => u(u64::from(d.profile)),
+        "constraint_flags" => u(u64::from(d.compat)),
+        "level_idc" => u(u64::from(d.level)),
+        "width" => u(u64::from(d.seq.width)),
+        "height" => u(u64::from(d.seq.height)),
+        "chroma_format_idc" => u(chroma_idc(d.seq.chroma)),
+        "bit_depth_luma" => u(u64::from(d.seq.bit_depth_luma)),
+        "bit_depth_chroma" => u(u64::from(d.seq.bit_depth_chroma)),
+        "sar" => d.seq.sar.map_or_else(none, |r| ratio_text(r.num, r.den)),
+        "frame_rate" => d
+            .seq
+            .frame_rate
+            .map_or_else(none, |r| Param::Text(format!("{}/{}", r.num, r.den))),
+        "colour_primaries" => colour.map_or_else(none, |c| u(u64::from(c.primaries))),
+        "transfer_characteristics" => colour.map_or_else(none, |c| u(u64::from(c.transfer))),
+        "matrix_coefficients" => colour.map_or_else(none, |c| u(u64::from(c.matrix))),
+        "full_range" => d.full_range.map_or_else(none, |f| u(u64::from(f))),
+        _ => none(),
+    }
+}
+
+/// Champs qui diffèrent entre le jeu de la configuration `declared` et celui du flux
+/// `measured`, avec leurs valeurs (`bytes` : octets en hexadécimal).
+fn diffs(codec: Codec, declared: &[u8], measured: &[u8]) -> Vec<Diff> {
+    let decl = |b: &[u8]| stream_decl(codec, &[b]);
+    let (a, b) = (decl(declared), decl(measured));
+    param_diff(codec, declared, measured)
+        .into_iter()
+        .map(|field| match (&a, &b) {
+            (Some(a), Some(b)) if field != "bytes" => {
+                (field, field_value(a, field), field_value(b, field))
+            }
+            _ => (field, hex(declared), hex(measured)),
+        })
+        .collect()
+}
+
+/// Unités d'un bloc de séquence MPEG-2 (codes de début internes compris).
+fn mpeg2_units(block: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut k = 0;
+    while k + 3 <= block.len() {
+        if block[k..k + 3] == [0, 0, 1] {
+            out.push(&block[start..k]);
+            k += 3;
+            start = k;
+        } else {
+            k += 1;
+        }
+    }
+    out.push(&block[start..]);
+    out.retain(|u| !u.is_empty());
+    out
+}
+
+/// Constat de `field` dans `out` si `declared` et `measured` diffèrent.
+fn push_val(
+    out: &mut Vec<Val>,
+    def: &'static MsgDef,
+    at: &At,
+    field: &'static str,
+    declared: u64,
+    measured: u64,
+) {
+    if declared != measured {
+        out.push(Val {
+            def,
+            at: at.clone(),
+            field,
+            declared: Param::UInt(declared),
+            measured: Param::UInt(measured),
+        });
+    }
+}
+
+impl EntryDecl {
+    /// Déclarations de l'entrée `e` de la vidéo `t` (init de rang `init`, segment `segment`) ;
+    /// `None` pour une entrée d'un autre codec ou chiffrée.
+    fn of(
+        tree: &BoxTree,
+        t: &Track,
+        e: &SampleEntry,
+        tkhd: Option<&(u32, u32, At)>,
+        (init, segment): (u32, Option<u32>),
+    ) -> Option<EntryDecl> {
+        if e.protection.is_some() {
+            return None;
+        }
+        let config_at = || e.config_offset.and_then(|o| at_offset(tree, o));
+        let (codec, config, sets) = match &e.config {
+            CodecConfig::Avc(a) => {
+                let units: Vec<Vec<u8>> = a
+                    .sps
+                    .iter()
+                    .chain(&a.sps_ext)
+                    .chain(&a.pps)
+                    .cloned()
+                    .collect();
+                let header = Header::Avc {
+                    profile: a.profile,
+                    compat: a.compat,
+                    level: a.level,
+                };
+                (Codec::H264, config_at().map(|c| (c, header)), units)
+            }
+            CodecConfig::Hevc(h) => {
+                let mut units = Vec::new();
+                for k in [32u8, 33, 34] {
+                    for (_, us) in h.arrays.iter().filter(|(x, _)| *x == k) {
+                        units.extend(us.iter().cloned());
+                    }
+                }
+                let header = Header::Hevc {
+                    profile_space: h.profile_space,
+                    tier: h.tier,
+                    profile: h.profile,
+                    compat: h.compat,
+                    level: h.level,
+                };
+                (Codec::Hevc, config_at().map(|c| (c, header)), units)
+            }
+            CodecConfig::Mpeg2Video => (Codec::Mpeg2, None, Vec::new()),
+            _ => return None,
+        };
+        let refs: Vec<&[u8]> = sets.iter().map(Vec::as_slice).collect();
+        let ids = param_set_ids(codec, &refs);
+        Some(EntryDecl {
+            codec,
+            track: t.track_id,
+            init,
+            segment,
+            entry: at_offset(tree, e.offset)?,
+            config,
+            sets: ids.into_iter().zip(sets).collect(),
+            visual: e.visual,
+            pasp: e.decl.pasp.and_then(|o| at_offset(tree, o)),
+            colr: e.decl.colr.and_then(|o| at_offset(tree, o)),
+            tkhd: tkhd.cloned(),
+            referenced: false,
+            vps: None,
+            judged: HashMap::new(),
+        })
+    }
+
+    /// Déclarations du 1er SPS de la configuration (VPS compris) ; `None` sans SPS lisible.
+    fn config_reference(&self) -> Option<StreamDecl> {
+        if !self
+            .sets
+            .iter()
+            .any(|(id, _)| matches!(id, Some((ParamKind::Sps, _))))
+        {
+            return None;
+        }
+        let units: Vec<&[u8]> = self.sets.iter().map(|(_, b)| b.as_slice()).collect();
+        stream_decl(self.codec, &units)
+    }
+
+    /// Contrôles d'en-tête et d'image contre le SPS de référence `sps` (voir le module).
+    fn checks(&self, sps: &StreamDecl) -> Vec<Val> {
+        let mut out = Vec::new();
+        self.header_checks(sps, &mut out);
+        self.image_checks(sps, &mut out);
+        self.colr_checks(sps, &mut out);
+        out
+    }
+
+    /// En-tête de la configuration (`avcC`, `hvcC`) contre le SPS de référence.
+    fn header_checks(&self, sps: &StreamDecl, out: &mut Vec<Val>) {
+        let Some((at, header)) = &self.config else {
+            return;
+        };
+        let fields: Vec<(&'static str, u64, Option<u64>)> = match *header {
+            Header::Avc {
+                profile,
+                compat,
+                level,
+            } => vec![
+                ("profile", u64::from(profile), Some(u64::from(sps.profile))),
+                (
+                    "compatibility",
+                    u64::from(compat),
+                    Some(u64::from(sps.compat)),
+                ),
+                ("level", u64::from(level), Some(u64::from(sps.level))),
+            ],
+            Header::Hevc {
+                profile_space,
+                tier,
+                profile,
+                compat,
+                level,
+            } => vec![
+                (
+                    "profile_space",
+                    u64::from(profile_space),
+                    sps.profile_space.map(u64::from),
+                ),
+                ("tier", u64::from(tier), sps.tier.map(u64::from)),
+                ("profile", u64::from(profile), Some(u64::from(sps.profile))),
+                (
+                    "compatibility",
+                    u64::from(compat),
+                    Some(u64::from(sps.compat)),
+                ),
+                ("level", u64::from(level), Some(u64::from(sps.level))),
+            ],
+        };
+        for (field, declared, measured) in fields {
+            if let Some(measured) = measured {
+                push_val(out, &MP4_DECL_CONFIG_FIELD, at, field, declared, measured);
+            }
+        }
+    }
+
+    /// Dimensions de l'entrée, taille d'affichage du `tkhd` (SAR de `pasp`, sinon du VUI, sinon
+    /// 1:1 ; écart de plus d'un pixel), `pasp` contre la SAR du flux (produits croisés).
+    fn image_checks(&self, sps: &StreamDecl, out: &mut Vec<Val>) {
+        let (sw, sh) = (u64::from(sps.seq.width), u64::from(sps.seq.height));
+        if sw == 0 || sh == 0 {
+            return;
+        }
+        let sar = sps.seq.sar.filter(|s| s.num > 0 && s.den > 0);
+        let pasp = self
+            .visual
+            .and_then(|v| v.pasp)
+            .filter(|&(h, v)| h > 0 && v > 0);
+        if let Some(v) = self.visual {
+            push_val(
+                out,
+                &MP4_DECL_DIMS,
+                &self.entry,
+                "width",
+                u64::from(v.width),
+                sw,
+            );
+            push_val(
+                out,
+                &MP4_DECL_DIMS,
+                &self.entry,
+                "height",
+                u64::from(v.height),
+                sh,
+            );
+        }
+        if let Some((w, h, at)) = &self.tkhd
+            && (*w, *h) != (0, 0)
+        {
+            let (num, den) = pasp
+                .or(sar.map(|s| (s.num, s.den)))
+                .map_or((1u64, 1u64), |(n, d)| (u64::from(n), u64::from(d)));
+            let dw = (sw * num + den / 2) / den;
+            let (w, h) = (u64::from(*w), u64::from(*h));
+            if w.abs_diff(dw) > 1 {
+                push_val(out, &MP4_DECL_DIMS, at, "display_width", w, dw);
+            }
+            if h.abs_diff(sh) > 1 {
+                push_val(out, &MP4_DECL_DIMS, at, "display_height", h, sh);
+            }
+        }
+        if let (Some((h, v)), Some(s), Some(at)) = (pasp, sar, &self.pasp)
+            && u64::from(h) * u64::from(s.den) != u64::from(v) * u64::from(s.num)
+        {
+            out.push(Val {
+                def: &MP4_DECL_PASP,
+                at: at.clone(),
+                field: "hSpacing:vSpacing",
+                declared: ratio_text(h, v),
+                measured: ratio_text(s.num, s.den),
+            });
+        }
+    }
+
+    /// `colr` (`nclx`, `nclc`) contre la description de couleur et l'intervalle du VUI.
+    fn colr_checks(&self, sps: &StreamDecl, out: &mut Vec<Val>) {
+        let (Some(colr), Some(at)) = (self.visual.and_then(|v| v.colr), &self.colr) else {
+            return;
+        };
+        let (primaries, transfer, matrix, full) = match colr {
+            Colr::Nclx {
+                primaries,
+                transfer,
+                matrix,
+                full_range,
+            } => (primaries, transfer, matrix, Some(full_range)),
+            Colr::Nclc {
+                primaries,
+                transfer,
+                matrix,
+            } => (primaries, transfer, matrix, None),
+            Colr::Icc => return,
+        };
+        if let Some(vc) = sps.colour {
+            for (field, declared, measured) in [
+                ("colour_primaries", primaries, vc.primaries),
+                ("transfer_characteristics", transfer, vc.transfer),
+                ("matrix_coefficients", matrix, vc.matrix),
+            ] {
+                push_val(
+                    out,
+                    &MP4_DECL_COLR,
+                    at,
+                    field,
+                    u64::from(declared),
+                    u64::from(measured),
+                );
+            }
+        }
+        if let (Some(declared), Some(measured)) = (full, sps.full_range) {
+            push_val(
+                out,
+                &MP4_DECL_COLR,
+                at,
+                "full_range",
+                u64::from(declared),
+                u64::from(measured),
+            );
+        }
+    }
+}
+
 /// Constat agrégé : 1re occurrence et compte.
 struct Agg {
     def: &'static MsgDef,
@@ -197,6 +688,15 @@ pub(crate) struct DeclaredChecker {
     peak: HashMap<u32, usize>,
     /// Constats par (période, piste, message, `field`).
     aggs: BTreeMap<(u32, u32, &'static str, &'static str), Agg>,
+    /// Inits lus (rang du dernier).
+    inits: u32,
+    /// Entrées vidéo du dernier init par piste (rang dans l'init), en attente de leur rang dans
+    /// la piste indexée ([`Self::map_entries`]).
+    pending: HashMap<u32, Vec<Option<EntryDecl>>>,
+    /// Entrées par (piste, rang dans la piste indexée) : au plus `MAX_TRACK_ENTRIES` par piste.
+    entries: HashMap<(u32, u32), EntryDecl>,
+    /// Constats de valeurs déclarées par (init ou période, piste, message, champ).
+    vals: BTreeMap<(u32, u32, &'static str, String), ValAgg>,
 }
 
 /// Fille de type `kind` du nœud `n`.
@@ -246,6 +746,10 @@ impl DeclaredChecker {
             #[cfg(test)]
             peak: HashMap::new(),
             aggs: BTreeMap::new(),
+            inits: 0,
+            pending: HashMap::new(),
+            entries: HashMap::new(),
+            vals: BTreeMap::new(),
         }
     }
 
@@ -254,21 +758,35 @@ impl DeclaredChecker {
     }
 
     /// Chaque `moov` lu, le 1er compris (période `Some(0)`), puis chaque nouvel init (`None` :
-    /// période du 1er fragment qui le suit, voir [`Self::fragment_period`]) : boîte qui déclare
-    /// les drapeaux des tables de chaque vidéo (`stss`, ou `stbl` sans `stss`), chemins des
-    /// `trex`. Les points d'accès sont rangés sous la période de chaque échantillon
+    /// période du 1er fragment qui le suit, voir [`Self::fragment_period`] ; segment `segment`) :
+    /// boîte qui déclare les drapeaux des tables de chaque vidéo (`stss`, ou `stbl` sans `stss`),
+    /// chemins des `trex`. Les points d'accès sont rangés sous la période de chaque échantillon
     /// (`BmffSample::period`).
-    pub(crate) fn set_movie(&mut self, tree: &BoxTree, movie: &Movie, period: Option<u32>) {
+    ///
+    /// Déclarations des entrées vidéo : contrôles d'en-tête et d'image faits tout de suite pour
+    /// celles dont la configuration a un SPS. Le 1er film (`period` `Some`) les range sous leur
+    /// rang (celui de la piste indexée) ; un nouvel init les garde en attente du rang que la passe
+    /// leur donne ([`Self::map_entries`]).
+    pub(crate) fn set_movie(
+        &mut self,
+        tree: &BoxTree,
+        movie: &Movie,
+        period: Option<u32>,
+        segment: Option<u32>,
+    ) {
         if !self.opts.enabled {
             return;
         }
         self.init_period = period;
         self.movie = true;
         self.stss.clear();
+        self.inits += 1;
+        self.pending.clear();
         for t in movie.tracks.iter().filter(|t| &t.handler == b"vide") {
             if t.node as usize >= tree.nodes.len() {
                 continue;
             }
+            self.entry_decls(tree, t, period.is_some(), segment);
             let stbl = child(tree, t.node, *b"mdia")
                 .and_then(|n| child(tree, n, *b"minf"))
                 .and_then(|n| child(tree, n, *b"stbl"));
@@ -302,6 +820,85 @@ impl DeclaredChecker {
     /// qui le précède.
     pub(crate) fn fragment_period(&mut self, period: u32) {
         self.init_period.get_or_insert(period);
+    }
+
+    /// Déclarations des entrées de la vidéo `t` (voir [`Self::set_movie`]).
+    fn entry_decls(&mut self, tree: &BoxTree, t: &Track, first: bool, segment: Option<u32>) {
+        let tkhd = child(tree, t.node, *b"tkhd").map(|n| {
+            (
+                t.width,
+                t.height,
+                At {
+                    offset: tree.nodes[n as usize].header.offset,
+                    path: tree.path_of(n),
+                },
+            )
+        });
+        let mut list = Vec::with_capacity(t.entries.len());
+        for e in &t.entries {
+            let mut d = EntryDecl::of(tree, t, e, tkhd.as_ref(), (self.inits, segment));
+            if let Some(d) = &mut d
+                && let Some(r) = d.config_reference()
+            {
+                d.referenced = true;
+                let vals = d.checks(&r);
+                self.add_vals(d.init, d.track, d.segment, vals);
+            }
+            list.push(d);
+        }
+        if first {
+            for (k, d) in (1u32..).zip(list) {
+                if let Some(d) = d {
+                    self.entries.insert((t.track_id, k), d);
+                }
+            }
+        } else {
+            self.pending.insert(t.track_id, list);
+        }
+    }
+
+    /// Nouvel init lu par la passe : l'entrée `k + 1` de la vidéo `track` y est l'entrée
+    /// `map[k]` de la piste indexée (0 : aucune). Ses déclarations remplacent celles de
+    /// l'entrée de ce rang, SPS de référence compris.
+    pub(crate) fn map_entries(&mut self, track: u32, map: &[u32]) {
+        let Some(list) = self.pending.remove(&track) else {
+            return;
+        };
+        for (d, &k) in list.into_iter().zip(map) {
+            if let Some(d) = d
+                && k > 0
+            {
+                self.entries.insert((track, k), d);
+            }
+        }
+    }
+
+    /// Constats de valeurs `vals` de l'entrée de la piste `track` (clé `scope` : rang de l'init
+    /// ou période), au plus un par champ.
+    fn add_vals(&mut self, scope: u32, track: u32, segment: Option<u32>, vals: Vec<Val>) {
+        for v in vals {
+            let key = (scope, track, v.def.id, v.field.to_owned());
+            self.vals.entry(key).or_insert_with(|| {
+                let mut f = Finding::new(
+                    v.def,
+                    Severity::Warning,
+                    SubFamily::Declared,
+                    v.at.offset,
+                    v.at.path,
+                )
+                .param("track", Param::UInt(u64::from(track)))
+                .param("field", Param::Text(v.field.to_owned()))
+                .param("declared", v.declared)
+                .param("measured", v.measured);
+                f.track = Some(track);
+                f.segment = segment;
+                ValAgg {
+                    finding: f,
+                    frame: None,
+                    count: None,
+                }
+            });
+        }
     }
 
     /// Chemin de la boîte de `hit`.
@@ -393,12 +990,104 @@ impl DeclaredChecker {
         );
     }
 
-    /// Jeu de paramètres vu dans le flux de la piste `track` (entrée `entry`) : Tâche 5.
-    pub(crate) fn param_set(&mut self, track: u32, entry: u32, p: &ParamSeen<'_>) {
-        if !self.on() {
+    /// Jeu de paramètres `p` vu dans la tête de l'échantillon `at` : SPS de référence d'une
+    /// entrée qui n'en a pas encore, jeu du flux comparé à celui de même genre et identifiant de
+    /// la configuration de l'entrée (voir le module).
+    pub(crate) fn param_set(&mut self, at: &ParamAt, p: &ParamSeen<'_>) {
+        if !self.on() || p.inserted {
             return;
         }
-        let _ = (track, entry, p);
+        let Some(d) = self.entries.get_mut(&(at.track, at.entry)) else {
+            return;
+        };
+        let mut vals = Vec::new();
+        if !d.referenced {
+            match (d.codec, p.kind) {
+                (Codec::Hevc, ParamKind::Vps) => d.vps = Some(p.bytes.to_vec()),
+                (Codec::H264 | Codec::Hevc, ParamKind::Sps) => {
+                    let mut units: Vec<&[u8]> = d.vps.iter().map(Vec::as_slice).collect();
+                    units.push(p.bytes);
+                    if let Some(r) = stream_decl(d.codec, &units) {
+                        d.referenced = true;
+                        d.vps = None;
+                        vals = d.checks(&r);
+                    }
+                }
+                (Codec::Mpeg2, ParamKind::Mpeg2Sequence) => {
+                    if let Some(r) = stream_decl(d.codec, &mpeg2_units(p.bytes)) {
+                        d.referenced = true;
+                        vals = d.checks(&r);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (init, segment) = (d.init, d.segment);
+        let found = d
+            .sets
+            .iter()
+            .find(|(id, _)| *id == Some((p.kind, p.id)))
+            .map(|(_, b)| b);
+        let mut diffs_out = Vec::new();
+        let mut config_at = None;
+        if let Some(declared) = found
+            && declared.as_slice() != p.bytes
+        {
+            let print = (fnv1a(p.bytes), p.bytes.len());
+            let key = (p.kind, p.id);
+            let ds = match d.judged.get(&key) {
+                Some((pr, ds)) if *pr == print => ds.clone(),
+                _ => {
+                    let ds = diffs(d.codec, declared, p.bytes);
+                    d.judged.insert(key, (print, ds.clone()));
+                    ds
+                }
+            };
+            diffs_out = ds;
+            config_at = d.config.as_ref().map(|(c, _)| c.clone());
+        }
+        self.add_vals(init, at.track, segment, vals);
+        let Some(box_at) = config_at else {
+            return;
+        };
+        for (field, declared, measured) in diffs_out {
+            let key = (
+                at.period,
+                at.track,
+                MP4_DECL_PARAM_SET.id,
+                format!("{}/{}/{field}", kind_name(p.kind), p.id),
+            );
+            if let Some(a) = self.vals.get_mut(&key) {
+                if let Some(c) = &mut a.count {
+                    *c += 1;
+                }
+                continue;
+            }
+            let mut f = Finding::new(
+                &MP4_DECL_PARAM_SET,
+                Severity::Error,
+                SubFamily::Declared,
+                box_at.offset,
+                box_at.path.clone(),
+            )
+            .param("track", Param::UInt(u64::from(at.track)))
+            .param("field", Param::Text(field.to_owned()))
+            .param("declared", declared)
+            .param("measured", measured)
+            .param("kind", Param::Text(kind_name(p.kind).to_owned()))
+            .param("id", Param::UInt(u64::from(p.id)));
+            f.track = Some(at.track);
+            f.sample = Some(u64::from(at.sample));
+            f.segment = segment;
+            self.vals.insert(
+                key,
+                ValAgg {
+                    finding: f,
+                    frame: Some(at.decode_idx),
+                    count: Some(1),
+                },
+            );
+        }
     }
 
     /// MP4 non fragmenté : contrôles des tables complètes (Tâches 5 à 7).
@@ -532,6 +1221,13 @@ impl DeclaredChecker {
                 f.sample = Some(u64::from(a.sample));
                 f.segment = a.segment;
                 (f, Some(a.decode_idx))
+            }))
+            .chain(std::mem::take(&mut self.vals).into_values().map(|v| {
+                let mut f = v.finding;
+                if let Some(c) = v.count {
+                    f = f.param("count", Param::UInt(c));
+                }
+                (f, v.frame)
             }))
             .collect()
     }

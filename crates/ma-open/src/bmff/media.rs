@@ -121,7 +121,7 @@ use ma_ts::{BytePos, IndexError, SyntaxEvents};
 
 use super::align::frame_at_time;
 use super::bytes::BmffBytes;
-use super::declared::{DeclSeen, DeclaredChecker, DeclaredOptions, ParamSeen};
+use super::declared::{DeclSeen, DeclaredChecker, DeclaredOptions, ParamAt, ParamSeen};
 use super::events::{
     EventNotice, MAX_EVENT_BYTES, MAX_EVENT_SAMPLE, MAX_MP4_EVENTS, MAX_UNSETTLED, Mp4Events,
     emsg_time,
@@ -435,14 +435,50 @@ pub(super) fn video_conf(track: &Track) -> Result<TrackConf, [u8; 4]> {
     })
 }
 
+/// Échantillons poussés au découpeur, vus du contrôleur déclaré/mesuré : en attente, images
+/// déjà résolues, dernier poussé.
+struct PushedAt<'a> {
+    starts: &'a VecDeque<Pushed>,
+    resolved: u32,
+    last: ParamAt,
+}
+
+impl PushedAt<'_> {
+    fn of(starts: &VecDeque<Pushed>, resolved: u32, last: ParamAt) -> PushedAt<'_> {
+        PushedAt {
+            starts,
+            resolved,
+            last,
+        }
+    }
+
+    /// Échantillon dont la tête contient l'octet converti `conv` : le dernier en attente qui
+    /// commence avant lui (le jeu d'une AU n'est rendu qu'à la fin de l'AU, pendant la poussée
+    /// de l'échantillon suivant) ; le dernier poussé s'il n'y en a pas.
+    fn at(&self, conv: u64) -> ParamAt {
+        match self.starts.iter().rposition(|p| p.conv <= conv) {
+            Some(k) => ParamAt {
+                track: self.last.track,
+                entry: self.starts[k].entry,
+                period: self.starts[k].sample.period,
+                sample: self.starts[k].sample.sample,
+                decode_idx: self
+                    .resolved
+                    .saturating_add(u32::try_from(k).unwrap_or(u32::MAX)),
+            },
+            None => self.last,
+        }
+    }
+}
+
 /// Vide la file du découpeur : fautes et jeux situés dans le fichier (`spans`) ; chaque jeu est
-/// aussi vu par le contrôleur déclaré/mesuré (`decl` : contrôleur, piste, entrée en vigueur).
+/// aussi vu par le contrôleur déclaré/mesuré (`decl` : contrôleur, échantillons poussés).
 fn take_events(
     framer: &mut dyn AuFramer,
     events: &mut SyntaxEvents,
     spans: &VecDeque<Span>,
     buf: &mut Vec<EsEvent>,
-    (decl, track, entry): (&mut DeclaredChecker, u32, u32),
+    (decl, pushed): (&mut DeclaredChecker, &PushedAt<'_>),
 ) {
     framer.events(buf);
     for ev in buf.drain(..) {
@@ -457,14 +493,12 @@ fn take_events(
             EsEvent::ParamSet(e) => {
                 let (offset, inserted) = span_at(spans, e.es_offset);
                 decl.param_set(
-                    track,
-                    entry,
+                    &pushed.at(e.es_offset),
                     &ParamSeen {
                         kind: e.kind,
                         id: e.id,
                         bytes: &e.bytes,
                         inserted,
-                        offset,
                     },
                 );
                 events.push_set(e, offset);
@@ -727,6 +761,8 @@ struct Pushed {
     /// Plus petit PTS des échantillons qui le suivent dans la fenêtre.
     ahead_min: Option<i64>,
     params: bool,
+    /// Entrée d'échantillon (rang dans la piste indexée).
+    entry: u32,
 }
 
 /// État de la piste vidéo en cours d'indexation.
@@ -763,6 +799,9 @@ struct TrackPass {
     decl_seen: Vec<DeclSeen>,
     /// Échantillons tirés des tables du `moov` (rangs suivants : fragments).
     tables_end: u64,
+    /// Dernier échantillon poussé au découpeur (jeux de paramètres vus par le contrôleur
+    /// déclaré/mesuré).
+    param_at: ParamAt,
 }
 
 /// Constats d'une piste déjà émis.
@@ -774,6 +813,20 @@ struct Reported {
 }
 
 impl TrackPass {
+    /// Dernier échantillon poussé (`sample`, entrée `entry`) vu du contrôleur déclaré/mesuré :
+    /// rang de décodage du dernier en attente.
+    fn pushed_at(&self, entry: u32, sample: &BmffSample) -> ParamAt {
+        ParamAt {
+            track: self.conf.track_id,
+            entry,
+            period: sample.period,
+            sample: sample.sample,
+            decode_idx: self.builder.resolved().saturating_add(
+                u32::try_from(self.starts.len().saturating_sub(1)).unwrap_or(u32::MAX),
+            ),
+        }
+    }
+
     /// Détail de l'échantillon `s`, de rang `k`, de période `period` (drapeaux des tables).
     fn sample(&self, k: u64, s: &Sample, period: u32) -> BmffSample {
         let encrypted = self.conf.entry(s.entry).is_some_and(|e| e.encrypted);
@@ -1148,6 +1201,10 @@ impl Pass<'_> {
                 lookahead: AHEAD,
                 decl_seen: Vec::new(),
                 tables_end: 0,
+                param_at: ParamAt {
+                    track: conf.track_id,
+                    ..ParamAt::default()
+                },
             },
             framer: ma_es::framer_with(
                 conf.codec,
@@ -1279,11 +1336,8 @@ impl Pass<'_> {
         let mut aus = Vec::new();
         let mut evs = Vec::new();
         vr.framer.finish(&mut aus);
-        let decl = (
-            &mut self.decl_check,
-            tp.conf.track_id,
-            tp.given.unwrap_or(0),
-        );
+        let pushed = PushedAt::of(&tp.starts, tp.builder.resolved(), tp.param_at);
+        let decl = (&mut self.decl_check, &pushed);
         take_events(
             vr.framer.as_mut(),
             &mut tp.events,
@@ -1954,7 +2008,7 @@ impl Pass<'_> {
         self.index.structure.add_movie(moov_at, &movie);
         reader.set_movie(&movie);
         // Période : celle du 1er fragment qui suit l'init (`see_fragment`).
-        self.decl_check.set_movie(&tree, &movie, None);
+        self.decl_check.set_movie(&tree, &movie, None, segment);
         for f in &checker.finish() {
             self.warn(finding_message(f, &self.declared));
         }
@@ -2027,6 +2081,7 @@ impl Pass<'_> {
             {
                 self.warn(with_segment(m, segment));
             }
+            self.decl_check.map_entries(id, &map);
             vr.entry_map = Some(map);
             vr.timeline = Timeline::of(track, movie.timescale);
         }
@@ -2166,6 +2221,7 @@ impl Pass<'_> {
             pts,
             ahead_min,
             params,
+            entry: s.entry,
         });
         debug_assert!(
             tp.starts.len() <= MAX_PENDING,
@@ -2220,11 +2276,13 @@ impl Pass<'_> {
                 ..*sp
             });
         }
+        tp.param_at = tp.pushed_at(s.entry, &sample);
         let mut aus = Vec::new();
         let mut evs = Vec::new();
         for part in unit_head.bytes.chunks(PUSH_BLOCK) {
             framer.push(part, &mut aus);
-            let decl = (&mut self.decl_check, tp.conf.track_id, s.entry);
+            let pushed = PushedAt::of(&tp.starts, tp.builder.resolved(), tp.param_at);
+            let decl = (&mut self.decl_check, &pushed);
             take_events(framer, &mut tp.events, &tp.spans, &mut evs, decl);
             tp.add_aus(&mut aus);
             let added = tp.builder.resolved();
@@ -2712,7 +2770,7 @@ fn read_film(
     let movie =
         parse_movie(&*bytes, &tree, limits, pass.cancel).map_err(|e| read_error(bytes, &e))?;
     pass.declared = movie.tracks.iter().map(|t| t.track_id).collect();
-    pass.decl_check.set_movie(&tree, &movie, Some(0));
+    pass.decl_check.set_movie(&tree, &movie, Some(0), None);
     for f in &movie.findings {
         pass.warn(finding_message(f, &pass.declared));
     }

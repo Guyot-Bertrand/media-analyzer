@@ -7,7 +7,7 @@
 //! aucune faute n'est rendue, rien n'est gardé.
 
 use ma_bits::{Fast, rbsp};
-use ma_core::{Codec, Scan, SeqInfo};
+use ma_core::{Codec, ParamKind, Scan, SeqInfo};
 
 use crate::startcode::unit_type;
 
@@ -179,6 +179,43 @@ fn mpeg2(units: &[&[u8]]) -> Option<StreamDecl> {
         frame_timing: seq.scan == Scan::Progressive && seq.frame_rate.is_some(),
         seq,
     })
+}
+
+/// Genre et identifiant de chaque jeu de paramètres de `units`, lus dans l'ordre avec un même
+/// contexte (un VPS ou un SPS lu sert aux suivants : configuration `avcC`/`hvcC`) ; `None` pour
+/// une unité qui n'est pas un jeu, ou dont l'identifiant est illisible. MPEG-2 : un
+/// `sequence_header` est le jeu 0. Unités sans code de début, en-tête compris.
+#[must_use]
+pub fn param_set_ids(codec: Codec, units: &[&[u8]]) -> Vec<Option<(ParamKind, u8)>> {
+    match codec {
+        Codec::H264 => {
+            let mut cx = ma_h264::Context::new();
+            units
+                .iter()
+                .map(|u| match cx.parse(&rbsp(u).data, true, &mut Fast).unit {
+                    ma_h264::Unit::Sps { id } => Some((ParamKind::Sps, id)),
+                    ma_h264::Unit::Pps { id, .. } => Some((ParamKind::Pps, id)),
+                    _ => None,
+                })
+                .collect()
+        }
+        Codec::Hevc => {
+            let mut cx = ma_h265::Context::new();
+            units
+                .iter()
+                .map(|u| match cx.parse(&rbsp(u).data, true, &mut Fast).unit {
+                    ma_h265::Unit::Vps { id } => Some((ParamKind::Vps, id)),
+                    ma_h265::Unit::Sps { id } => Some((ParamKind::Sps, id)),
+                    ma_h265::Unit::Pps { id, .. } => Some((ParamKind::Pps, id)),
+                    _ => None,
+                })
+                .collect()
+        }
+        Codec::Mpeg2 => units
+            .iter()
+            .map(|u| (u.first() == Some(&0xB3)).then_some((ParamKind::Mpeg2Sequence, 0)))
+            .collect(),
+    }
 }
 
 /// Pour chaque champ de [`DECL_FIELDS`], dans son ordre : vrai s'il diffère.
