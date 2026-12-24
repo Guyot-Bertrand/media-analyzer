@@ -2820,8 +2820,8 @@ samples = 5750
 # réécrits aux débits mesurés par `ma_bmff::rates` (`ma_testkit::bmff_edit`), FFmpeg 6.1 écrivant
 # `maxBitrate` = `avgBitrate`. Sources de l'injecteur de défauts de M8c (Tâche 9).
 
-# `mp4_decl` : H.264 High à 2 B, SPS/PPS répétés dans le flux (`repeat-headers=1`), SAR 1:1, BT.709 en plage
-# limitée (`colr` nclx), AAC 48 kHz 128 kb/s ; `moov` en tête (`+faststart`).
+# `mp4_decl` : H.264 High à 2 B, SPS/PPS répétés dans le flux (`repeat-headers=1`), `fixed_frame_rate_flag` à 1
+# (`force-cfr=1`), SAR 1:1, BT.709 en plage limitée (`colr` nclx), AAC 48 kHz 128 kb/s ; `moov` en tête (`+faststart`).
 [[file]]
 name = "mp4_decl"
 file = "mp4_decl.mp4"
@@ -2836,7 +2836,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["bmff", "closed_gop", "audio"]
 big = false
-fingerprint = "fnv1a64:db7359879c9ed05e"
+fingerprint = "fnv1a64:dbcb7fc16bc53c2a"
 
 [[file.track]]
 track_id = 1
@@ -2867,7 +2867,7 @@ code_modulo = 65536
 features = ["bmff", "fragmented", "closed_gop", "audio"]
 big = false
 derived_from = "mp4_decl"
-fingerprint = "fnv1a64:9a5726ac46a4b5c8"
+fingerprint = "fnv1a64:f80087f53ce2971c"
 
 [[file.track]]
 track_id = 1

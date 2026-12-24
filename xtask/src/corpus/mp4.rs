@@ -1269,9 +1269,11 @@ fn make_decl(e: &Entry, part: &Path, entries: &[Entry], dir: &Path) -> anyhow::R
 }
 
 /// `mp4_decl` : `testsrc2` numérotée, libx264 High (`-bf`, `-g` du manifeste, sans coupure de
-/// scène), SPS/PPS répétés dans le flux (`repeat-headers=1`), SAR 1:1, couleurs BT.709 en plage
-/// limitée ; AAC 48 kHz 128 kb/s ; `moov` en tête (`+faststart`, toute modification du `moov`
-/// décale les données : cas exigeant pour l'injecteur).
+/// scène), SPS/PPS répétés dans le flux (`repeat-headers=1`), `fixed_frame_rate_flag` à 1
+/// (`force-cfr=1` : la fréquence du VUI se compare à la durée des échantillons, M8c Tâche 3),
+/// SAR 1:1, couleurs BT.709 en plage limitée ; AAC 48 kHz 128 kb/s ; `moov` en tête
+/// (`+faststart`, toute modification du `moov` décale les données : cas exigeant pour
+/// l'injecteur).
 fn encode_decl(e: &Entry, part: &Path) -> anyhow::Result<()> {
     let (w, h) = e.dims()?;
     let secs = e.frames / e.fps;
@@ -1298,7 +1300,7 @@ fn encode_decl(e: &Entry, part: &Path) -> anyhow::Result<()> {
         ])
         .args(["-pix_fmt", "yuv420p", "-bf", &e.bframes.to_string()])
         .args(["-g", &gop, "-sc_threshold", "0"])
-        .args(["-x264-params", "repeat-headers=1"])
+        .args(["-x264-params", "repeat-headers=1:force-cfr=1"])
         .args(["-color_primaries", "bt709", "-color_trc", "bt709"])
         .args(["-colorspace", "bt709", "-color_range", "tv"])
         .args(["-threads", ENCODE_THREADS])
