@@ -379,16 +379,33 @@ fn bench_cmd(
 /// Exigences de niveau `measure` du référentiel, dans l'ordre des fichiers, hors `draft` : une
 /// exigence en projet n'a pas encore de banc (M8d : `PERF.DASH.OPEN.01` et `PERF.DASH.NAV.01`,
 /// bancs de la Tâche 18 du plan).
+#[cfg(test)]
 fn measured_reqs(root: &Path) -> anyhow::Result<Vec<String>> {
+    Ok(measure_reqs_split(root)?.0)
+}
+
+/// Exigences de niveau `measure` : (mesurées, en projet `draft`), dans l'ordre des fichiers.
+fn measure_reqs_split(root: &Path) -> anyhow::Result<(Vec<String>, Vec<String>)> {
     let (_, reqs) = requirements::load(&root.join("requirements")).map_err(|d| {
         let lines: Vec<String> = d.iter().map(ToString::to_string).collect();
         anyhow::anyhow!("référentiel invalide :\n{}", lines.join("\n"))
     })?;
-    Ok(reqs
-        .into_iter()
-        .filter(|r| r.levels.contains(&Level::Measure) && r.status != Status::Draft)
-        .map(|r| r.id)
-        .collect())
+    Ok(split_measured(&reqs))
+}
+
+/// Partage des exigences de niveau `measure` : mesurées (hors `draft`) et en projet (`draft`,
+/// sans banc) ; les autres niveaux sont ignorés.
+fn split_measured(reqs: &[requirements::Requirement]) -> (Vec<String>, Vec<String>) {
+    let mut measured = Vec::new();
+    let mut drafts = Vec::new();
+    for r in reqs.iter().filter(|r| r.levels.contains(&Level::Measure)) {
+        if r.status == Status::Draft {
+            drafts.push(r.id.clone());
+        } else {
+            measured.push(r.id.clone());
+        }
+    }
+    (measured, drafts)
 }
 
 pub(crate) fn git(root: &Path, args: &[&str]) -> anyhow::Result<String> {
@@ -503,9 +520,15 @@ pub fn run(root: &Path, args: &MeasureArgs) -> anyhow::Result<bool> {
         eprintln!("{why}");
         return Ok(false);
     }
-    let all = measured_reqs(root)?;
+    let (all, drafts) = measure_reqs_split(root)?;
     let wanted: Vec<String> = match &args.only {
         Some(id) if all.contains(id) => vec![id.clone()],
+        Some(id) if drafts.contains(id) => {
+            eprintln!(
+                "{id} : exigence en projet (draft), sans banc : la passer à validated avec son banc"
+            );
+            return Ok(false);
+        }
         Some(id) => {
             eprintln!(
                 "{id} : pas une exigence de niveau measure ({})",
@@ -3573,13 +3596,32 @@ mod tests {
             .into_iter()
             .collect()
         );
-        // Exigences `draft` de niveau `measure` (PERF.DASH.*, bancs en Tâche 18 de M8d) : écartées.
-        let (_, all) = requirements::load(&crate::repo_root().join("requirements")).unwrap();
-        for r in all
-            .iter()
-            .filter(|r| r.levels.contains(&Level::Measure) && r.status == Status::Draft)
-        {
-            assert!(!reqs.contains(&r.id), "{}", r.id);
-        }
+    }
+
+    #[test]
+    fn draft_measure_requirements_are_set_apart() {
+        use crate::requirements::{Lot, Requirement};
+        let req = |id: &str, levels: Vec<Level>, status: Status| Requirement {
+            id: id.to_owned(),
+            title: String::new(),
+            description: String::new(),
+            domain: "TRANS".to_owned(),
+            lot: Lot::M8,
+            acceptance: Vec::new(),
+            levels,
+            source: String::new(),
+            status,
+            file: std::path::PathBuf::new(),
+            line: 0,
+        };
+        let reqs = [
+            req("PERF.A", vec![Level::Measure], Status::Validated),
+            req("PERF.B", vec![Level::Measure], Status::Draft),
+            req("PERF.C", vec![Level::Measure], Status::Implemented),
+            req("UNIT.D", vec![Level::Unit], Status::Draft),
+        ];
+        let (measured, drafts) = split_measured(&reqs);
+        assert_eq!(measured, ["PERF.A", "PERF.C"]);
+        assert_eq!(drafts, ["PERF.B"]);
     }
 }
