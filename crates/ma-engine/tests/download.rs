@@ -875,6 +875,11 @@ fn local_copy_manifest_text_shows_original() {
     let text: Vec<&str> = orig.lines.iter().map(|l| l.text.as_str()).collect();
     assert_eq!(text, received.lines().collect::<Vec<_>>());
     assert_eq!(orig.lines.len(), copy.lines.len());
+    // Lu à la demande, pas à l'ouverture (revue I1/S17) : un original changé depuis se relit.
+    std::fs::write(format!("{}.orig", path.display()), "#EXTM3U\n# relu\n").unwrap();
+    let again = ready(t.manifest_text(session, ManifestRef::Master, true));
+    assert_eq!(again.lines.len(), 2);
+    assert_eq!(again.lines[1].text, "# relu");
     let variant = ready(t.manifest_text(session, ManifestRef::Variant { variant: 0 }, false));
     assert_eq!(variant.has_original, Some(false));
     assert_eq!(
@@ -882,5 +887,54 @@ fn local_copy_manifest_text_shows_original() {
         Err(ApiError::InvalidRequest {
             field: ma_engine::api::RequestField::Playlist
         })
+    );
+}
+
+/// Revue I3 (Ruling 33) : le plan dit si le maître sera réécrit, d'après la réécriture du plan
+/// elle-même : jamais pour toutes les variantes d'un maître sans playlist I-frame ; oui pour
+/// une variante écartée ; oui pour une playlist I-frame écartée (choix par défaut), non quand
+/// elle est choisie.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn plan_says_when_the_master_is_rewritten() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 2));
+    let server = TestServer::start(fx.dir().to_owned());
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let url = server.url(fx.master()).to_string();
+    let plan = |choice: HlsCopyChoice| {
+        t.download_plan(url.clone(), choice, DownloadDest::Workspace)
+            .expect("download_plan")
+            .master_rewritten
+    };
+    let all = HlsCopyChoice {
+        variants: None,
+        audio: true,
+        iframe: false,
+    };
+    assert_eq!(plan(all.clone()), Some(false));
+    assert_eq!(
+        plan(HlsCopyChoice {
+            variants: Some(vec![1]),
+            ..all.clone()
+        }),
+        Some(true)
+    );
+    // Une playlist I-frame (copie de celle de la variante 0, URI relative) ajoutée au maître.
+    std::fs::copy(fx.dir().join(fx.media(0)), fx.dir().join("v0/iframe.m3u8")).unwrap();
+    let master = fx.dir().join(fx.master());
+    let text = std::fs::read_to_string(&master).unwrap();
+    std::fs::write(
+        &master,
+        format!("{text}#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=100000,URI=\"v0/iframe.m3u8\"\n"),
+    )
+    .unwrap();
+    assert_eq!(plan(all.clone()), Some(true));
+    assert_eq!(
+        plan(HlsCopyChoice {
+            iframe: true,
+            ..all
+        }),
+        Some(false)
     );
 }

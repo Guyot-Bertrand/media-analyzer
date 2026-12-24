@@ -2970,7 +2970,15 @@ free_bytes: number,
 /**
  * Une playlist choisie est en direct : la copie sera un instantané.
  */
-live: boolean, };
+live: boolean,
+/**
+ * Le manifeste copié (maître, ou playlist média demandée) sera réécrit : une de ses URI
+ * (variante, rendu, playlist I-frame non choisis, URI absolue…) change, il n'est donc pas
+ * copié octet pour octet et son original est gardé sous `<nom>.orig`. Calculé par la
+ * réécriture du plan elle-même. Ajout de la Tâche 9d, ronde 1 (le contrat ne fait que
+ * grandir).
+ */
+master_rewritten?: boolean | null, };
 
 /**
  * Ressource absente d'une copie HLS (`DownloadInfo::missing_detail`).

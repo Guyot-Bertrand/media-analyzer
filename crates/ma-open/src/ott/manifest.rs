@@ -60,9 +60,13 @@ pub struct OttManifest {
     /// Origine d'une copie locale (`NET.DL.02`) : lue à côté d'un manifeste ouvert en fichier
     /// ([`super::copy::read_origin`]) ; `None` pour un manifeste distant ou sans origine.
     pub local_copy: Option<super::copy::CopyOrigin>,
-    /// Texte d'origine (`<nom>.orig`, `NET.DL.02`) des playlists d'une copie locale réécrites
-    /// par la copie, par clé de [`Self::texts`] ; lu à l'ouverture, borné comme une playlist.
-    pub(crate) originals: HashMap<String, Arc<str>>,
+    /// Playlists d'une copie locale qui ont un texte d'origine (`<nom>.orig`, `NET.DL.02`), par
+    /// clé de [`Self::texts`] : chemin de la playlist locale. Seule l'existence est relevée à
+    /// l'ouverture ; le texte est lu à la demande ([`Self::original_text`], revue I1/S17).
+    pub(crate) originals: HashMap<String, std::path::PathBuf>,
+    /// Dossier de la copie locale ouverte (celui du manifeste) : un original n'est lu que
+    /// dedans.
+    pub(crate) copy_root: Option<std::path::PathBuf>,
 }
 
 impl OttManifest {
@@ -133,11 +137,19 @@ impl OttManifest {
         self.texts.get(playlist)
     }
 
-    /// Texte d'origine (`<nom>.orig`) de la playlist `playlist` d'une copie locale, si la copie
-    /// l'a réécrite (vue Manifeste, « Voir l'original », `NET.DL.02`).
+    /// La playlist `playlist` d'une copie locale a un texte d'origine (relevé à l'ouverture).
     #[must_use]
-    pub fn original_text(&self, playlist: &str) -> Option<&Arc<str>> {
-        self.originals.get(playlist)
+    pub fn has_original(&self, playlist: &str) -> bool {
+        self.originals.contains_key(playlist)
+    }
+
+    /// Texte d'origine (`<nom>.orig`) de la playlist `playlist` d'une copie locale, lu
+    /// maintenant (un fichier, au plus `MAX_TEXT_BYTES`, dans le dossier de la copie) ; `None`
+    /// s'il n'existe pas, plus, ou sort de la copie (vue Manifeste, « Voir l'original »).
+    #[must_use]
+    pub fn original_text(&self, playlist: &str) -> Option<String> {
+        let root = self.copy_root.as_deref()?;
+        super::copy::read_original(self.originals.get(playlist)?, root)
     }
 
     /// Variante ouverte d'office : celle d'une playlist média ouverte directement, ou la seule

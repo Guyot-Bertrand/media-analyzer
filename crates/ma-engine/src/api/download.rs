@@ -77,6 +77,14 @@ pub struct HlsCopyPlanView {
     pub free_bytes: u64,
     /// Une playlist choisie est en direct : la copie sera un instantané.
     pub live: bool,
+    /// Le manifeste copié (maître, ou playlist média demandée) sera réécrit : une de ses URI
+    /// (variante, rendu, playlist I-frame non choisis, URI absolue…) change, il n'est donc pas
+    /// copié octet pour octet et son original est gardé sous `<nom>.orig`. Calculé par la
+    /// réécriture du plan elle-même. Ajout de la Tâche 9d, ronde 1 (le contrat ne fait que
+    /// grandir).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub master_rewritten: Option<bool>,
 }
 
 /// État d'un téléchargement.

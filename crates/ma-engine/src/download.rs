@@ -720,6 +720,7 @@ pub(crate) fn plan_view(
         estimate_bytes: plan.estimate_bytes,
         free_bytes,
         live: plan.live,
+        master_rewritten: Some(plan.manifest_rewritten()),
     })
 }
 

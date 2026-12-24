@@ -938,32 +938,15 @@ pub(crate) fn manifest_text(
     let bad = || ApiError::InvalidRequest {
         field: RequestField::Playlist,
     };
-    let (uri, text) = match playlist {
-        ManifestRef::Master => (location_text(m), m.text("master")),
-        ManifestRef::Variant { variant } => {
-            let v = m.variants.get(variant as usize).ok_or_else(bad)?;
-            let own = m.text(&playlist_key(playlist));
-            // Playlist partagée : rangée sous la 1re variante qui la cite.
-            let shared = || {
-                m.variants
-                    .iter()
-                    .filter(|o| o.uri == v.uri)
-                    .find_map(|o| m.text(&format!("variant:{}", o.id)))
-            };
-            (v.uri.clone(), own.or_else(shared))
-        }
-        ManifestRef::Rendition { rendition } => {
-            let r = m.renditions.get(rendition as usize).ok_or_else(bad)?;
-            (
-                r.uri.clone().unwrap_or_default(),
-                m.text(&playlist_key(playlist)),
-            )
-        }
+    let (uri, key) = text_key(m, playlist)?;
+    // Copie locale : texte d'origine de la playlist (`<nom>.orig`), lu à la demande seulement
+    // (un fichier borné par requête, revue I1/S17).
+    let has_original = Some(m.has_original(&key));
+    let text: Arc<str> = if original {
+        Arc::from(m.original_text(&key).ok_or_else(bad)?)
+    } else {
+        m.text(&key).ok_or_else(bad)?.clone()
     };
-    // Copie locale : texte d'origine de la playlist (`<nom>.orig`), s'il existe.
-    let orig_text = m.original_text(&playlist_key(playlist));
-    let has_original = Some(orig_text.is_some());
-    let text = if original { orig_text } else { text }.ok_or_else(bad)?;
     let per_line = line_counts(state, playlist);
     let original_lines = original;
     let original: Vec<&str> = text.lines().collect();
@@ -1040,6 +1023,39 @@ pub(crate) fn manifest_text(
         uri,
         lines,
         has_original,
+    })
+}
+
+/// Emplacement montré et clé du texte de `playlist` : une playlist partagée est rangée sous la
+/// 1re variante qui la cite (revue M5 : son original aussi).
+///
+/// # Errors
+/// `InvalidRequest { playlist }` : variante ou rendu absent.
+fn text_key(m: &OttManifest, playlist: ManifestRef) -> Result<(String, String), ApiError> {
+    let bad = || ApiError::InvalidRequest {
+        field: RequestField::Playlist,
+    };
+    Ok(match playlist {
+        ManifestRef::Master => (location_text(m), "master".to_owned()),
+        ManifestRef::Variant { variant } => {
+            let v = m.variants.get(variant as usize).ok_or_else(bad)?;
+            let own = playlist_key(playlist);
+            let key = if m.text(&own).is_some() {
+                own
+            } else {
+                m.variants
+                    .iter()
+                    .filter(|o| o.uri == v.uri)
+                    .map(|o| format!("variant:{}", o.id))
+                    .find(|k| m.text(k).is_some())
+                    .unwrap_or(own)
+            };
+            (v.uri.clone(), key)
+        }
+        ManifestRef::Rendition { rendition } => {
+            let r = m.renditions.get(rendition as usize).ok_or_else(bad)?;
+            (r.uri.clone().unwrap_or_default(), playlist_key(playlist))
+        }
     })
 }
 

@@ -179,6 +179,17 @@ pub struct CopyPlan {
     pub variants: Vec<CopyVariant>,
 }
 
+impl CopyPlan {
+    /// Le manifeste local ([`Self::manifest`]) sera réécrit par la copie (texte à écrire
+    /// différent du texte reçu) : il n'est pas copié octet pour octet.
+    #[must_use]
+    pub fn manifest_rewritten(&self) -> bool {
+        self.rewrites
+            .iter()
+            .any(|(rel, text, orig)| *rel == self.manifest && text != orig)
+    }
+}
+
 /// Choix de l'utilisateur.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CopyChoice {
@@ -1730,15 +1741,26 @@ pub fn write_origin(manifest: &Path, origin: &CopyOrigin) -> std::io::Result<()>
     )
 }
 
-/// Texte d'origine (`<nom>.orig`) de la playlist locale `playlist`, gardé par la copie quand
-/// elle l'a réécrite : fichier ordinaire seulement, lecture bornée à [`MAX_TEXT_BYTES`] ;
-/// `None` s'il est absent, illisible ou trop grand.
+/// `<nom>.orig` de la playlist locale `playlist`, gardé par la copie quand elle l'a réécrite :
+/// fichier ordinaire (jamais un lien), dont le chemin réel est dans le dossier `root` de la
+/// copie ; `None` sinon.
 #[must_use]
-pub fn read_original(playlist: &Path) -> Option<String> {
+pub fn original_path(playlist: &Path, root: &Path) -> Option<PathBuf> {
     let path = with_suffix(playlist, ORIG_SUFFIX);
     if !std::fs::symlink_metadata(&path).ok()?.is_file() {
         return None;
     }
+    let real = std::fs::canonicalize(&path).ok()?;
+    let root = std::fs::canonicalize(root).ok()?;
+    real.starts_with(&root).then_some(real)
+}
+
+/// Texte d'origine (`<nom>.orig`) de la playlist locale `playlist` ([`original_path`] : dans
+/// `root`, fichier ordinaire), lecture bornée à [`MAX_TEXT_BYTES`] ; `None` s'il est absent,
+/// hors de `root`, illisible ou trop grand.
+#[must_use]
+pub fn read_original(playlist: &Path, root: &Path) -> Option<String> {
+    let path = original_path(playlist, root)?;
     let mut bytes = Vec::new();
     File::open(&path)
         .ok()?
@@ -1775,6 +1797,50 @@ pub fn read_origin(manifest: &Path) -> Option<CopyOrigin> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Revue I1/S17 : un original n'est lu que dans le dossier de la copie, jamais à travers un
+    /// lien, au plus `MAX_TEXT_BYTES`.
+    #[ma_trace::covers("NET.DL.02")]
+    #[test]
+    fn original_confined_to_the_copy_and_bounded() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let inside = root.path().join("master.m3u8");
+        std::fs::write(with_suffix(&inside, ORIG_SUFFIX), "#EXTM3U\n").unwrap();
+        assert_eq!(
+            read_original(&inside, root.path()).as_deref(),
+            Some("#EXTM3U\n")
+        );
+        // Hors du dossier de la copie : jamais lu.
+        let far = outside.path().join("x.m3u8");
+        std::fs::write(with_suffix(&far, ORIG_SUFFIX), "#EXTM3U\n").unwrap();
+        assert_eq!(original_path(&far, root.path()), None);
+        let escaping = root
+            .path()
+            .join("..")
+            .join(outside.path().file_name().unwrap())
+            .join("x.m3u8");
+        assert_eq!(read_original(&escaping, root.path()), None);
+        // Lien vers un fichier extérieur : refusé.
+        let link = root.path().join("link.m3u8");
+        std::os::unix::fs::symlink(
+            with_suffix(&far, ORIG_SUFFIX),
+            with_suffix(&link, ORIG_SUFFIX),
+        )
+        .unwrap();
+        assert_eq!(original_path(&link, root.path()), None);
+        // Plus grand que `MAX_TEXT_BYTES` : refusé (fichier creux).
+        let big = root.path().join("big.m3u8");
+        let f = File::create(with_suffix(&big, ORIG_SUFFIX)).unwrap();
+        f.set_len(MAX_TEXT_BYTES + 1).unwrap();
+        assert!(original_path(&big, root.path()).is_some());
+        assert_eq!(read_original(&big, root.path()), None);
+        // Absent.
+        assert_eq!(
+            original_path(&root.path().join("none.m3u8"), root.path()),
+            None
+        );
+    }
 
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
