@@ -4,7 +4,7 @@
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 
-use ma_testkit::bmff::find_boxes;
+use ma_testkit::bmff::{EmsgSpec, emsg_box, find_boxes, top_level};
 use ma_testkit::dash::{DashFixture, DashSpec, MpdEdit};
 use ma_testkit::http::TestServer;
 
@@ -46,6 +46,18 @@ fn fixture_removes_and_shifts() {
     spec.removed.push(("0".into(), 3));
     spec.tfdt_shift.push((("0".into(), 2), 2560));
     spec.inflate.push((("1".into(), 4), 100));
+    let emsg = EmsgSpec {
+        version: 1,
+        scheme: "urn:scte:scte35:2013:bin".into(),
+        value: String::new(),
+        timescale: 90000,
+        time: 810_000,
+        duration: 0,
+        id: 7,
+        data: vec![0xfc, 0x30],
+        before_fragment: 0,
+    };
+    spec.emsg.push((("0".into(), 5), emsg.clone()));
     let fx = DashFixture::build(&spec);
     let plain = DashFixture::build(&DashSpec::new("dash_template_number"));
 
@@ -62,6 +74,22 @@ fn fixture_removes_and_shifts() {
     assert_eq!(a.len(), b.len() + 100);
     assert_eq!(&a[..b.len()], &b[..]);
     assert_eq!(&a[b.len() + 4..b.len() + 8], b"free");
+    // `emsg` écrit juste après le `styp`, le reste du segment inchangé.
+    let (a, b) = (read(&fx, "0", 5), read(&plain, "0", 5));
+    let (ta, tb) = (top_level(&a), top_level(&b));
+    assert_eq!(ta[0].1, *b"styp");
+    assert_eq!(ta[1].1, *b"emsg");
+    let boxed = emsg_box(&emsg);
+    let at = ta[1].0;
+    assert_eq!(&a[at..at + boxed.len()], &boxed[..]);
+    assert_eq!(
+        ta.iter()
+            .map(|t| t.1)
+            .filter(|k| k != b"emsg")
+            .collect::<Vec<_>>(),
+        tb.iter().map(|t| t.1).collect::<Vec<_>>()
+    );
+    assert_eq!(a.len(), b.len() + boxed.len());
 }
 
 #[test]
@@ -159,4 +187,34 @@ path = "MPD/Period[0]"
         .filter(|e| e.dash().is_some())
         .collect();
     assert!(dash.iter().all(|e| !e.representations().is_empty()));
+}
+
+/// Aucun segment `.m4s` d'une entrée DASH du corpus ne garde de `mfra` de premier niveau (trailer
+/// d'un fMP4 intermédiaire découpé).
+#[test]
+fn no_dash_segment_has_mfra() {
+    let mut seen = 0;
+    for e in ma_testkit::all().iter().filter(|e| e.dash().is_some()) {
+        let mpd = ma_testkit::corpus_file(&e.name);
+        let mut dirs = vec![mpd.parent().unwrap().to_path_buf()];
+        while let Some(d) = dirs.pop() {
+            for f in std::fs::read_dir(&d).unwrap() {
+                let p = f.unwrap().path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "m4s") {
+                    let b = std::fs::read(&p).unwrap();
+                    let tops = ma_testkit::bmff::top_level(&b);
+                    assert!(
+                        tops.iter().all(|t| t.1 != *b"mfra"),
+                        "{} : {} garde un mfra",
+                        e.name,
+                        p.display()
+                    );
+                    seen += 1;
+                }
+            }
+        }
+    }
+    assert!(seen > 0);
 }

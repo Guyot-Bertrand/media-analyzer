@@ -5500,7 +5500,7 @@ code_modulo = 65536
 features = ["dash", "encrypted", "audio"]
 big = false
 derived_from = "mp4_h264_aac"
-fingerprint = "fnv1a64:8788ac3c3954a3ad"
+fingerprint = "fnv1a64:cf0e99b30ec63e26"
 
 [file.dash]
 mpd = "manifest.mpd"

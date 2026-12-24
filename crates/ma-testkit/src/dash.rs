@@ -11,7 +11,10 @@
 //! `$RepresentationID$` et `$Number$` (avec ou sans `%0<n>d`) remplacés ; sans modèle, le
 //! `SegmentURL@media` de rang `numéro − startNumber` (1 par défaut) de sa `SegmentList`. Un modèle
 //! en `$Time$` n'est pas pris en charge (échec explicite). Chemins relatifs au dossier du MPD ;
-//! les `BaseURL` sont ignorées.
+//! les `BaseURL` sont ignorées. Limites (aucune ne touche le corpus actuel) : un `SegmentTemplate`
+//! posé au niveau de la `Period` n'est pas lu ; sans modèle propre, une Representation prend le
+//! dernier `SegmentTemplate` écrit entre l'ouverture de son `AdaptationSet` et elle, qui peut être
+//! celui d'une Representation sœur ; un `id` répété d'une `Period` à l'autre désigne la première.
 //!
 //! **Retouches d'un segment** : `removed` le retire du dossier (404 du serveur) ; `tfdt_shift`
 //! ajoute le décalage (ticks du timescale de la piste) au `tfdt` de chaque `moof` ; `inflate`

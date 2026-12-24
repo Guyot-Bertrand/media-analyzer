@@ -676,8 +676,13 @@ fn make_multiperiod(
     }
     let head_end = first.find(period_block(&first)?).context("Period")?;
     let tail_start = head_end + period_block(&first)?.len();
+    let duration = format!("mediaPresentationDuration=\"PT{d0:.1}S\"");
+    let period0 = "<Period id=\"0\" start=\"PT0.0S\">";
+    if !first[..head_end].contains(&duration) || !p0.contains(period0) {
+        bail!("MPD de FFmpeg : « {duration} » ou « {period0} » attendu");
+    }
     let head = first[..head_end].replacen(
-        &format!("mediaPresentationDuration=\"PT{d0:.1}S\""),
+        &duration,
         &format!("mediaPresentationDuration=\"PT{:.1}S\"", d0 + d1),
         1,
     );
@@ -686,7 +691,7 @@ fn make_multiperiod(
         first[tail_start..].trim_start_matches('\n')
     );
     let text = text.replacen(
-        "<Period id=\"0\" start=\"PT0.0S\">",
+        period0,
         &format!("<Period id=\"0\" start=\"PT0.0S\" duration=\"PT{d0:.1}S\">"),
         1,
     );
@@ -783,13 +788,13 @@ fn make_protected(
     // Vidéo : fragment sur image clé après au moins 2 s ; audio (sans image clé) : tous les 2 s.
     let video = [
         "-movflags",
-        "frag_keyframe+empty_moov+default_base_moof",
+        "frag_keyframe+empty_moov+default_base_moof+skip_trailer",
         "-min_frag_duration",
         "2000000",
     ];
     let audio = [
         "-movflags",
-        "empty_moov+default_base_moof",
+        "empty_moov+default_base_moof+skip_trailer",
         "-frag_duration",
         "2000000",
     ];
@@ -1140,6 +1145,11 @@ pub(super) fn check(e: &Entry, mpd: &Path, _dir: &Path) -> anyhow::Result<()> {
         bail!("{} : SegmentTimeline inattendue", e.name);
     }
     check_segments(e, root, &text)?;
+    check_kind(e, root, &text)
+}
+
+/// Contrôles propres à la recette de `e` (protection, événements, direct, périodes, défauts).
+fn check_kind(e: &Entry, root: &Path, text: &str) -> anyhow::Result<()> {
     if kind(e)? == Kind::Protected {
         for r in &e.representation {
             let init = std::fs::read(root.join(format!("init-{}.m4s", r.id)))?;
@@ -1147,10 +1157,45 @@ pub(super) fn check(e: &Entry, mpd: &Path, _dir: &Path) -> anyhow::Result<()> {
             if pssh != PROTECTED_SYSTEMS.len() || !init.windows(4).any(|w| w == b"tenc") {
                 bail!("{} : init {} : tenc et {pssh} pssh", e.name, r.id);
             }
+            // Segments coupés en `moof` + `mdat` seulement (pas de `mfra` du fMP4 de travail).
+            for k in 1..=u64::from(r.segments) {
+                let seg = std::fs::read(seg_path(root, &r.id, k))?;
+                let tops: Vec<[u8; 4]> = bmff::top_level(&seg).iter().map(|t| t.1).collect();
+                if tops != [*b"moof", *b"mdat"] {
+                    bail!("{} : segment {k} de {} : boîtes {tops:?}", e.name, r.id);
+                }
+            }
         }
         if text.matches("<cenc:pssh>").count() != 2 * PROTECTED_SYSTEMS.len() {
             bail!("{} : cenc:pssh attendus dans chaque AdaptationSet", e.name);
         }
+    }
+    if kind(e)? == Kind::Events {
+        check_events(e, root, text)?;
+    }
+    if kind(e)? == Kind::Dynamic {
+        let p0 = format!(
+            "startNumber=\"{}\" presentationTimeOffset=\"0\"",
+            DYN_P0.start()
+        );
+        let p1 = format!(
+            "startNumber=\"{}\" presentationTimeOffset=\"",
+            DYN_P1.start()
+        );
+        let n = e.representation.len();
+        if text.matches(&p0).count() != n
+            || text.matches(&p1).count() != n
+            || text.contains(&format!("{p1}0\""))
+            || text.matches("<Event ").count() != 2
+        {
+            bail!(
+                "{} : fenêtre, presentationTimeOffset ou EventStream inattendus",
+                e.name
+            );
+        }
+    }
+    if kind(e)? == Kind::MultiPeriod && !text.contains("mediaPresentationDuration=\"PT22.0S\"") {
+        bail!("{} : mediaPresentationDuration PT22.0S attendu", e.name);
     }
     if kind(e)? == Kind::MultiPeriod && !text.contains("codecs=\"hvc1") {
         bail!("{} : HEVC attendu en Period 1", e.name);
@@ -1160,6 +1205,41 @@ pub(super) fn check(e: &Entry, mpd: &Path, _dir: &Path) -> anyhow::Result<()> {
         if removed.exists() || e.dash_expect.is_empty() {
             bail!(
                 "{} : segment retiré présent ou `[[file.dash_expect]]` vide",
+                e.name
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `dash_events` : `EventStream` à deux `Event`, `InbandEventStream` SCTE-35, et chaque `emsg`
+/// du manifeste juste après le `styp` de son segment.
+fn check_events(e: &Entry, root: &Path, text: &str) -> anyhow::Result<()> {
+    if text.matches("<Event ").count() != 2
+        || !text.contains(&format!("<EventStream schemeIdUri=\"{SCTE35_SCHEME}\""))
+        || !text.contains(&format!(
+            "<InbandEventStream schemeIdUri=\"{}\"",
+            super::mp4::SCHEME_SCTE35
+        ))
+    {
+        bail!("{} : EventStream ou InbandEventStream attendus", e.name);
+    }
+    if e.emsg.is_empty() {
+        bail!("{} : `[[file.emsg]]` attendu", e.name);
+    }
+    for m in &e.emsg {
+        let rep = m.variant.context("emsg : `variant` attendu")?;
+        let k = m.segment.context("emsg : `segment` attendu")?;
+        let seg = std::fs::read(root.join(format!("seg-{rep}-{k}.m4s")))?;
+        let tops = bmff::top_level(&seg);
+        let want = bmff::emsg_box(&emsg_spec(m)?);
+        let ok = tops.first().is_some_and(|t| t.1 == *b"styp")
+            && tops
+                .get(1)
+                .is_some_and(|t| t.1 == *b"emsg" && seg.get(t.0..t.0 + t.2) == Some(&want[..]));
+        if !ok {
+            bail!(
+                "{} : emsg attendu après le styp du segment {k} de {rep}",
                 e.name
             );
         }
