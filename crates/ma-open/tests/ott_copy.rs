@@ -11,6 +11,7 @@
     clippy::case_sensitive_file_extension_comparisons
 )]
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -19,9 +20,9 @@ use std::time::{Duration, Instant};
 use ma_core::Severity;
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::copy::{
-    CopyChoice, CopyError, CopyKind, CopyOutcome, CopyPlan, CopyProgress, MAX_MISSING_LISTED,
-    MAX_URI_BYTES, MissingReason, ORIGIN_SUFFIX, PlanLimits, REFUSED_URI, plan_hls, plan_hls_with,
-    read_origin, rewrite_playlist, run_copy, safe_rel,
+    BudgetCause, CopyChoice, CopyError, CopyKind, CopyOutcome, CopyPlan, CopyProgress, DISK_BLOCK,
+    MAX_MISSING_LISTED, MAX_REL_DEPTH, MAX_URI_BYTES, MissingReason, ORIGIN_SUFFIX, PlanLimits,
+    REFUSED_URI, plan_hls, plan_hls_with, read_origin, rewrite_playlist, run_copy, safe_rel,
 };
 use ma_open::ott::{
     MAX_MANIFEST_SEGMENTS, MAX_MEDIA_PLAYLISTS, MAX_SEGMENT_BYTES, NET_CONNECTIONS, open_manifest,
@@ -61,7 +62,7 @@ fn try_copy(plan: &CopyPlan, dest: &Path, budget: u64) -> Result<CopyOutcome, Co
         plan,
         dest,
         NET_CONNECTIONS,
-        budget,
+        &budget,
         &AtomicBool::new(false),
         &|_| {},
     )
@@ -547,7 +548,7 @@ fn cancel_keeps_complete_files_resume_skips_them() {
         let tx = std::sync::Mutex::new(tx);
         let (p, dest) = (&p, dest.path());
         s.spawn(move || {
-            let r = run_copy(&client(), p, dest, NET_CONNECTIONS, NO_LIMIT, &c, &|pr| {
+            let r = run_copy(&client(), p, dest, NET_CONNECTIONS, &NO_LIMIT, &c, &|pr| {
                 let _ = tx.lock().unwrap().send(pr);
             });
             done_tx.send(r).unwrap();
@@ -819,7 +820,7 @@ fn copy_stops_at_byte_budget() {
         &p,
         dest.path(),
         1,
-        budget,
+        &budget,
         &AtomicBool::new(false),
         &|_| {},
     );
@@ -1022,6 +1023,8 @@ fn manifest_budget_is_typed() {
         text_bytes: 1 << 20,
         segments: 20,
         rewrite_bytes: 1 << 20,
+        plan_bytes: 1 << 30,
+        dirs: 1000,
     };
     let dir = tempfile::tempdir().unwrap();
     let uris: Vec<String> = (0..5).map(|i| format!("v{i}.m3u8")).collect();
@@ -1033,7 +1036,7 @@ fn manifest_budget_is_typed() {
     let all = CopyChoice::default();
     // Trop de playlists choisies : aucune n'est demandée.
     let r = plan_with(&server, "master.m3u8", &all, &small);
-    assert!(matches!(r, Err(CopyError::ManifestBudget)), "{r:?}");
+    assert!(matches!(r, Err(CopyError::ManifestBudget { .. })), "{r:?}");
     assert_eq!(gets(&server).len(), 1, "{:?}", gets(&server));
     let four = CopyChoice {
         variants: Some(vec![0, 1, 2, 3]),
@@ -1046,7 +1049,7 @@ fn manifest_budget_is_typed() {
     };
     assert!(plan_with(&server, "master.m3u8", &four, &segs).is_ok());
     let r = plan_with(&server, "master.m3u8", &all, &segs);
-    assert!(matches!(r, Err(CopyError::ManifestBudget)), "{r:?}");
+    assert!(matches!(r, Err(CopyError::ManifestBudget { .. })), "{r:?}");
     // Trop de texte lu.
     let master_len = std::fs::metadata(dir.path().join("master.m3u8"))
         .unwrap()
@@ -1056,7 +1059,7 @@ fn manifest_budget_is_typed() {
         ..small
     };
     let r = plan_with(&server, "master.m3u8", &four, &text);
-    assert!(matches!(r, Err(CopyError::ManifestBudget)), "{r:?}");
+    assert!(matches!(r, Err(CopyError::ManifestBudget { .. })), "{r:?}");
     // Trop d'octets réécrits : chaque URI de clé (« k ») devient absolue.
     let mut keys = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:1\n");
     for _ in 0..200 {
@@ -1070,7 +1073,7 @@ fn manifest_budget_is_typed() {
         ..small
     };
     let r = plan_with(&server, "keys.m3u8", &all, &grow);
-    assert!(matches!(r, Err(CopyError::ManifestBudget)), "{r:?}");
+    assert!(matches!(r, Err(CopyError::ManifestBudget { .. })), "{r:?}");
     let room = PlanLimits {
         rewrite_bytes: 4 * keys.len() as u64,
         ..grow
@@ -1100,7 +1103,7 @@ fn manifest_budget_real_constants() {
         &CopyChoice::default(),
         &AtomicBool::new(false),
     );
-    assert!(matches!(r, Err(CopyError::ManifestBudget)), "{r:?}");
+    assert!(matches!(r, Err(CopyError::ManifestBudget { .. })), "{r:?}");
     assert!(gets(&server).len() <= MAX_MEDIA_PLAYLISTS + 1);
     let dir = tempfile::tempdir().unwrap();
     let per = usize::try_from(MAX_MANIFEST_SEGMENTS / 4).unwrap() + 1;
@@ -1117,7 +1120,7 @@ fn manifest_budget_real_constants() {
         &CopyChoice::default(),
         &AtomicBool::new(false),
     );
-    assert!(matches!(r, Err(CopyError::ManifestBudget)), "{r:?}");
+    assert!(matches!(r, Err(CopyError::ManifestBudget { .. })), "{r:?}");
 }
 
 /// Revue S14 : une URI plus longue que `MAX_URI_BYTES` est refusée (jamais demandée, comptée
@@ -1154,7 +1157,8 @@ fn long_uri_is_refused() {
 }
 
 /// Revue S14 : les playlists écrites (et leurs `.orig`) comptent dans le budget d'octets :
-/// au-delà, `NoSpace` avant toute écriture de playlist, sans origine.
+/// au-delà, `NoSpace` avant toute écriture de playlist, sans origine. Revue finale I-1 : chaque
+/// fichier compte un bloc du disque de plus que son corps, chaque dossier créé un bloc.
 #[ma_trace::covers("NET.DL.02")]
 #[test]
 fn playlists_count_in_byte_budget() {
@@ -1171,21 +1175,29 @@ fn playlists_count_in_byte_budget() {
     .unwrap();
     let p = plan(&server, "media.m3u8", &CopyChoice::default());
     let dest = tempfile::tempdir().unwrap();
-    match try_copy(&p, dest.path(), 188 + 10) {
+    // Segment (corps et un bloc) et dossier de l'hôte : la place des playlists manque.
+    let segment = 188 + 2 * DISK_BLOCK;
+    match try_copy(&p, dest.path(), segment + 10) {
         Err(CopyError::NoSpace { written, limit }) => {
-            assert_eq!(limit, 198);
+            assert_eq!(limit, segment + 10);
             assert!(written > limit, "{written}");
         }
         r => panic!("{r:?}"),
     }
     let host = host_dir(dest.path(), &server);
     assert_eq!(walk(dest.path()), [host.join("s.ts")]);
-    // Avec la place des playlists : copie complète.
+    // Avec la place des playlists (corps et un bloc chacune) : copie complète.
     let (text, orig) = (&p.rewrites[0].1, &p.rewrites[0].2);
-    let need = 188 + (text.len() + orig.len()) as u64;
+    let need = segment + (text.len() + orig.len()) as u64 + 2 * DISK_BLOCK;
+    let dest = tempfile::tempdir().unwrap();
     let out = try_copy(&p, dest.path(), need).expect("copie");
     assert!(out.missing.is_empty());
     assert!(read_origin(&out.manifest).is_some());
+    let dest = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        try_copy(&p, dest.path(), need - 1),
+        Err(CopyError::NoSpace { .. })
+    ));
 }
 
 /// Revue N1 : des fils parallèles qui franchissent ensemble le budget d'octets ne rendent
@@ -1220,7 +1232,7 @@ fn parallel_workers_crossing_budget_fail() {
         &p,
         dest.path(),
         4,
-        budget,
+        &budget,
         &AtomicBool::new(false),
         &|_| {},
     );
@@ -1294,7 +1306,7 @@ fn server_names_never_collide_with_derived_names() {
         &p,
         &dest,
         NET_CONNECTIONS,
-        NO_LIMIT,
+        &NO_LIMIT,
         &cancel,
         &|pr| {
             if pr.files_done + 1 >= pr.files_total {
@@ -1489,7 +1501,7 @@ fn many_uri_attributes_on_one_line_fail_fast() {
         &CopyChoice::default(),
         &AtomicBool::new(false),
     );
-    assert!(matches!(r, Err(CopyError::ManifestBudget)), "{r:?}");
+    assert!(matches!(r, Err(CopyError::ManifestBudget { .. })), "{r:?}");
     assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
 }
 
@@ -1562,4 +1574,133 @@ fn million_refused_uris_bounded() {
         ma_hls::MAX_SEGMENTS_PER_PLAYLIST - 1,
         Duration::from_secs(120),
     );
+}
+
+/// Tous les dossiers sous `dir` (chemins complets), récursivement.
+fn walk_dirs(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                out.push(p.clone());
+                stack.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Revue finale I-1 : une playlist hostile ne fait créer aucun dossier pour ce qui n'est pas
+/// copié. Chemin plus profond que `MAX_REL_DEPTH` : refusé dès le plan ; ressources absentes
+/// (404), larges et profondes : aucun dossier, aucun `.part` ; seuls les dossiers des fichiers
+/// copiés restent.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn hostile_deep_wide_plan_creates_no_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("ok")).unwrap();
+    std::fs::write(dir.path().join("ok/s.ts"), vec![0x47u8; 188]).unwrap();
+    let deep = format!("{}s.ts", "d/".repeat(MAX_REL_DEPTH));
+    let mut text = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:1\n");
+    writeln!(text, "#EXTINF:1,\n{deep}").unwrap();
+    for k in 0..50 {
+        writeln!(text, "#EXTINF:1,\nk{k}/a/a/a/a/a/a/a/s.ts").unwrap();
+    }
+    text.push_str("#EXTINF:1,\nok/s.ts\n#EXT-X-ENDLIST\n");
+    std::fs::write(dir.path().join("media.m3u8"), &text).unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    let p = plan(&server, "media.m3u8", &CopyChoice::default());
+    assert_eq!(
+        reason_in(&p.missing, &server.url(&deep)),
+        Some(MissingReason::Refused)
+    );
+    assert_eq!(count(&p, CopyKind::Segment), 51);
+    let dest = tempfile::tempdir().unwrap();
+    let out = copy(&p, dest.path());
+    assert_eq!(out.missing.len(), 51, "{:?}", out.missing);
+    let host = host_dir(dest.path(), &server);
+    assert_eq!(walk_dirs(dest.path()), [host.clone(), host.join("ok")]);
+    let files = walk(dest.path());
+    assert!(
+        files
+            .iter()
+            .all(|f| !f.to_string_lossy().ends_with(".part")),
+        "{files:?}"
+    );
+    assert!(host.join("ok/s.ts").is_file());
+    // Bornes du plan : dossiers distincts (petite borne injectée).
+    let few = PlanLimits {
+        dirs: 20,
+        ..PlanLimits::default()
+    };
+    let r = plan_with(&server, "media.m3u8", &CopyChoice::default(), &few);
+    assert!(
+        matches!(
+            r,
+            Err(CopyError::ManifestBudget {
+                cause: BudgetCause::Dirs,
+                master: false
+            })
+        ),
+        "{r:?}"
+    );
+    assert!(!r.unwrap_err().fewer_variants_help());
+}
+
+/// Raison de l'absence de `url` dans `missing`, si elle y est.
+fn reason_in(missing: &[ma_open::ott::copy::Missing], url: &Url) -> Option<MissingReason> {
+    missing
+        .iter()
+        .find(|m| m.url == *url)
+        .map(|m| m.reason.clone())
+}
+
+/// Revue finale I-2 : taille du plan bornée (URL et chemin local de chaque ressource), même
+/// quand l'URL de la playlist est longue et ses lignes courtes ; `ManifestBudget` (`Plan`) sous
+/// une petite borne injectée, plan complet au-dessus.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn plan_size_is_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = "l".repeat(200);
+    std::fs::create_dir_all(dir.path().join(&long)).unwrap();
+    let mut text = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:1\n");
+    for k in 0..200 {
+        writeln!(text, "#EXTINF:1,\n{k}.ts").unwrap();
+    }
+    text.push_str("#EXT-X-ENDLIST\n");
+    let path = format!("{long}/media.m3u8");
+    std::fs::write(dir.path().join(&path), &text).unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    let p = plan(&server, &path, &CopyChoice::default());
+    let size: u64 = p
+        .items
+        .iter()
+        .map(|i| (i.url.as_str().len() + i.rel.as_os_str().len()) as u64)
+        .sum();
+    // Chaque segment pèse plus de 400 octets de plan (URL longue et chemin) pour 12 de texte.
+    assert!(size > 200 * 400, "{size}");
+    let tight = PlanLimits {
+        plan_bytes: size - 1,
+        ..PlanLimits::default()
+    };
+    let r = plan_with(&server, &path, &CopyChoice::default(), &tight);
+    assert!(
+        matches!(
+            r,
+            Err(CopyError::ManifestBudget {
+                cause: BudgetCause::Plan,
+                ..
+            })
+        ),
+        "{r:?}"
+    );
+    let exact = PlanLimits {
+        plan_bytes: size,
+        ..PlanLimits::default()
+    };
+    assert!(plan_with(&server, &path, &CopyChoice::default(), &exact).is_ok());
 }

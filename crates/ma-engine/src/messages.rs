@@ -1069,11 +1069,16 @@ pub(crate) const DOWNLOAD_NO_SPACE: MsgDef = MsgDef {
     id: "download-no-space",
     params: &["needed", "free"],
 };
-/// Dossier Téléchargements introuvable (`ApiError::Workspace`) ; `dir` vide s'il n'a pas pu être
-/// déterminé.
+/// Dossier Téléchargements introuvable (`ApiError::Workspace`) : `dir`, déterminé, n'existe pas.
 pub(crate) const DOWNLOAD_NO_DIR: MsgDef = MsgDef {
     id: "download-no-dir",
     params: &["dir"],
+};
+/// Dossier Téléchargements indéterminé (`ApiError::Workspace`) : ni `user-dirs.dirs`, ni
+/// `~/Téléchargements`, ni `~/Downloads` ; aucun nom technique montré.
+pub(crate) const DOWNLOAD_DIR_UNKNOWN: MsgDef = MsgDef {
+    id: "download-dir-unknown",
+    params: &[],
 };
 /// Corps reçu plus court que `Content-Length`, reprises épuisées (`ApiError::Download`).
 pub(crate) const DOWNLOAD_LENGTH_MISMATCH: MsgDef = MsgDef {
@@ -1094,10 +1099,11 @@ pub(crate) const DOWNLOAD_IS_PLAYLIST: MsgDef = MsgDef {
 };
 /// Copie HLS (`NET.DL.02`) dont les playlists choisies dépassent le budget de lecture d'un
 /// manifeste (`ApiError::Download`) : `playlists` playlists, `text` octets de texte, `segments`
-/// segments au plus.
+/// segments au plus ; `cause` : borne atteinte (`playlists`, `text`, `segments`, `rewrite`,
+/// `uris`, `plan`, `dirs`) ; `fewer` (`yes`/`no`) : choisir moins de variantes peut aider.
 pub(crate) const DOWNLOAD_MANIFEST_BUDGET: MsgDef = MsgDef {
     id: "download-manifest-budget",
-    params: &["playlists", "text", "segments"],
+    params: &["playlists", "text", "segments", "cause", "fewer"],
 };
 /// Téléchargement fini (message du cycle de vie) : fichier local et taille.
 pub(crate) const DOWNLOAD_DONE: MsgDef = MsgDef {
@@ -1315,6 +1321,7 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_VIEW_CHROMA_MONOCHROME,
     DOWNLOAD_NO_SPACE,
     DOWNLOAD_NO_DIR,
+    DOWNLOAD_DIR_UNKNOWN,
     DOWNLOAD_LENGTH_MISMATCH,
     DOWNLOAD_STALLED,
     DOWNLOAD_IS_PLAYLIST,

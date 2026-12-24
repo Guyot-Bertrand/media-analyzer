@@ -498,14 +498,24 @@ net-tls-insecure = Certificate ignored for { $host }: the connection is not veri
 
 # Resource download (ma-engine, NET.DL.01)
 download-no-space = Not enough space for the download: { $needed } bytes needed, { $free } available at the destination (disk, or maximum working folder size).
-download-no-dir = Downloads folder not found: "{ $dir }" does not exist (XDG_DOWNLOAD_DIR, ~/Téléchargements or ~/Downloads).
+download-no-dir = Downloads folder not found: "{ $dir }" does not exist.
+download-dir-unknown = Downloads folder not found: it could not be determined. Choose the workspace as the destination.
 download-length-mismatch = Download interrupted: { $received } bytes received out of { $expected } announced; the partial file is deleted.
 download-stalled = Download interrupted: no data received for { $ms } ms (network settings read timeout); the partial file is deleted.
 download-is-playlist = This address is { $kind ->
         [dash] a DASH manifest: it opens directly from the server
        *[hls] an HLS playlist: it opens directly from the server, or through the HLS local copy (playlist and segments)
     }, not as a single downloaded file. The downloaded file is deleted.
-download-manifest-budget = Copy not possible: the chosen playlists exceed the manifest reading budget (at most { $playlists } playlists, { $text } bytes of text and { $segments } segments). Choose fewer variants.
+download-manifest-budget = Copy not possible: { $cause ->
+        [rewrite] a rewritten playlist exceeds the manifest writing budget.
+        [uris] a playlist line carries too many URIs.
+        [plan] the copy plan (addresses and local paths) exceeds the manifest budget.
+        [dirs] the copy would create too many folders.
+       *[other] the playlists exceed the manifest reading budget (at most { $playlists } playlists, { $text } bytes of text and { $segments } segments).
+    }{ $fewer ->
+        [yes] {" "}Choose fewer variants.
+       *[no] {""}
+    }
 download-done = Download finished: { $path } ({ $bytes } bytes).
 
 # HLS playlist reading (ma-hls)

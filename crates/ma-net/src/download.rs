@@ -70,6 +70,44 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
     }
 }
 
+/// Issue de [`link_new`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Linked {
+    /// `part` porte désormais le nom cible (et n'existe plus sous son nom).
+    Done,
+    /// Le nom cible est pris (fichier, lien, dossier…) : rien n'est changé, `part` reste.
+    Taken,
+}
+
+/// Donne à `part` le nom `target` sans jamais remplacer quoi que ce soit : lien dur exclusif
+/// (`EEXIST` ⇒ [`Linked::Taken`]) puis suppression de `part`. Un système de fichiers sans liens
+/// durs reçoit un renommage, après vérification que la cible est libre (fenêtre de course
+/// minime). Partagé par le téléchargement d'une ressource (moteur) et la copie HLS
+/// (`ma_open::ott::copy`).
+///
+/// # Errors
+/// Celles du lien, du renommage ou de la suppression de `part` ; `part` est alors laissé à
+/// l'appelant.
+pub fn link_new(part: &Path, target: &Path) -> std::io::Result<Linked> {
+    match std::fs::hard_link(part, target) {
+        Ok(()) => std::fs::remove_file(part).map(|()| Linked::Done),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(Linked::Taken),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            if std::fs::symlink_metadata(target).is_ok() {
+                Ok(Linked::Taken)
+            } else {
+                std::fs::rename(part, target).map(|()| Linked::Done)
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Dossier Téléchargements : `XDG_DOWNLOAD_DIR` de `<xdg_config_home ou ~/.config>/user-dirs.dirs`
 /// (`$HOME` développé ; rendu même s'il n'existe pas encore), sinon `~/Téléchargements`, sinon
 /// `~/Downloads`, s'ils existent. Fonction pure : `home` et `xdg_config_home` sont passés.

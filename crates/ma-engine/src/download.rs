@@ -8,7 +8,12 @@
 //! 2. Place : `HEAD` ; un `Content-Length` au-delà de la place libre du disque (ou, dans l'espace
 //!    de travail, de la borne restante `max_bytes − instance_bytes`) est refusé avant le 1er
 //!    octet (`download-no-space`). Sans longueur, plafond = min(place libre − 64 Mio, borne
-//!    restante), arrêt propre au-delà.
+//!    restante), arrêt propre au-delà. **Réservation** (revue finale I-3) : chaque
+//!    téléchargement réserve la place qu'il va écrire (longueur annoncée, estimation d'une
+//!    copie, sinon [`GRANT_STEP`]) et la fait grandir sous le verrou commun au fil des
+//!    écritures ; la place des autres est comptée moins leurs réservations : des
+//!    téléchargements simultanés gardent ensemble la marge du disque et la borne de l'espace
+//!    de travail (`WORK.MAX.01`), sans être mis en file.
 //! 3. Corps écrit dans `<nom>.part` ([`ma_net::HttpClient::get_to`] : reprises par `Range`,
 //!    délais des réglages réseau), puis renommé en un nom libre ([`ma_net::download::unique_path`]).
 //!    Le nom vient de l'URL **demandée** (ou de `Content-Disposition`), jamais de l'URL finale.
@@ -35,11 +40,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
-use ma_net::download::{local_name, unique_path};
+use ma_net::download::{Linked, link_new, local_name, unique_path};
 use ma_net::{HttpClient, NetError, NetErrorKind};
 use ma_open::ott::NET_CONNECTIONS;
 use ma_open::ott::copy::{
-    CopyChoice, CopyError, CopyPlan, CopyProgress, Missing, MissingReason, plan_hls, run_copy,
+    BudgetCause, CopyBudget, CopyChoice, CopyError, CopyPlan, CopyProgress, ManifestKind, Missing,
+    MissingReason, manifest_kind, plan_hls, run_copy,
 };
 use ma_open::ott::{MAX_MANIFEST_SEGMENTS, MAX_MANIFEST_TEXT_BYTES, MAX_MEDIA_PLAYLISTS};
 use ma_store::Workspace;
@@ -65,14 +71,19 @@ const KEPT_FINISHED: usize = 64;
 const SNIFF: usize = 512;
 /// Délai d'un plan de copie HLS (`download_plan`) : lecture du maître et des playlists.
 const PLAN_TIMEOUT: Duration = Duration::from_secs(60);
+/// Pas d'une réservation qui grandit (téléchargement sans longueur, copie HLS).
+const GRANT_STEP: u64 = 16 << 20;
+/// Écart à la permission sous lequel un téléchargement en demande davantage : plus grand qu'un
+/// bloc lu (64 Kio).
+const GRANT_SLACK: u64 = 1 << 20;
 
 /// Un téléchargement : état courant et jeton d'annulation.
 pub(crate) struct Entry {
     pub(crate) dest: DownloadDest,
     info: Mutex<DownloadInfo>,
     cancel: Arc<AtomicBool>,
-    /// Octets encore attendus (`Content-Length` moins les octets écrits), réservés sur la
-    /// place des autres téléchargements ; 0 sans longueur annoncée, et une fois fini.
+    /// Octets que ce téléchargement peut encore écrire sans redemander de place ([`Grant`]),
+    /// réservés sur la place des autres téléchargements ; 0 une fois fini.
     reserved: AtomicU64,
 }
 
@@ -354,19 +365,15 @@ fn no_space(needed: u64, free: u64) -> ApiError {
 }
 
 fn no_dir(dir: Option<&Path>) -> ApiError {
-    ApiError::Workspace {
-        message: MsgRef::with(
+    let message = match dir {
+        Some(d) => MsgRef::with(
             messages::DOWNLOAD_NO_DIR,
-            vec![(
-                "dir",
-                // Dossier indéterminé (ni `HOME` ni `user-dirs.dirs`) : le nom du réglage XDG.
-                ParamValue::Text(dir.map_or_else(
-                    || "XDG_DOWNLOAD_DIR".to_owned(),
-                    |d| d.to_string_lossy().into_owned(),
-                )),
-            )],
+            vec![("dir", ParamValue::Text(d.to_string_lossy().into_owned()))],
         ),
-    }
+        // Dossier indéterminé (ni `HOME` ni `user-dirs.dirs`) : aucun nom technique montré.
+        None => MsgRef::plain(messages::DOWNLOAD_DIR_UNKNOWN),
+    };
+    ApiError::Workspace { message }
 }
 
 fn net_error(e: &NetError) -> ApiError {
@@ -429,21 +436,14 @@ fn sniff_ext(path: &Path) -> Option<&'static str> {
     {
         return Some("mp4");
     }
-    if b.strip_prefix(&[0xEF, 0xBB, 0xBF])
-        .unwrap_or(b)
-        .starts_with(b"#EXTM3U")
-    {
-        return Some("m3u8");
+    // Une seule règle pour les manifestes, celle de la copie HLS (BOM et blancs de tête).
+    match manifest_kind(b) {
+        Some(ManifestKind::Hls) => return Some("m3u8"),
+        Some(ManifestKind::Dash) => return Some("mpd"),
+        None => {}
     }
     if b.starts_with(&[0, 0, 0, 1]) || b.starts_with(&[0, 0, 1]) {
         return Some("es");
-    }
-    let text = b
-        .strip_prefix(&[0xEF, 0xBB, 0xBF])
-        .unwrap_or(b)
-        .trim_ascii_start();
-    if text.starts_with(b"<") && text.windows(4).any(|w| w == b"<MPD") {
-        return Some("mpd");
     }
     None
 }
@@ -484,50 +484,137 @@ fn commit(
     loop {
         let target = unique_path(dir, name);
         before(&target);
-        match std::fs::hard_link(part, &target) {
-            Ok(()) => {
-                std::fs::remove_file(part)?;
-                return Ok(target);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                if std::fs::symlink_metadata(&target).is_ok() {
-                    continue;
-                }
-                std::fs::rename(part, &target)?;
-                return Ok(target);
-            }
-            Err(e) => return Err(e),
+        // Même validation que la copie HLS ([`ma_net::download::link_new`]).
+        match link_new(part, &target)? {
+            Linked::Done => return Ok(target),
+            Linked::Taken => {}
         }
     }
 }
 
-/// Progression : relevée à chaque bloc, émise au plus 4 fois par seconde.
+/// Réservation d'un téléchargement qui grandit sous le verrou `room` au fil des écritures
+/// (revue finale I-3) : à chaque demande, la place libre (disque moins la marge, borne de
+/// l'espace de travail) moins les réservations des autres ; la réservation posée est ce qui
+/// reste à écrire de ce qui est permis.
+struct Grant<'a> {
+    job: &'a Job,
+    dir: &'a Path,
+    ws: Option<&'a Workspace>,
+    /// Plus haut permis : la place calculée au départ (les autres ne font que la réduire).
+    ceiling: u64,
+    /// Octets annoncés (longueur, estimation d'une copie) : réservés tant qu'ils ne sont pas
+    /// écrits, si la place le permet.
+    announced: u64,
+    /// Dernière permission (octets en tout).
+    allowed: AtomicU64,
+}
+
+impl Grant<'_> {
+    /// Permission initiale (posée sous le verrou par l'appelant) : `reserved` octets.
+    fn new<'a>(
+        job: &'a Job,
+        dir: &'a Path,
+        ws: Option<&'a Workspace>,
+        ceiling: u64,
+        announced: u64,
+        reserved: u64,
+    ) -> Grant<'a> {
+        job.entry.reserved.store(reserved, Ordering::SeqCst);
+        Grant {
+            job,
+            dir,
+            ws,
+            ceiling,
+            announced,
+            allowed: AtomicU64::new(reserved),
+        }
+    }
+
+    /// Octets permis en tout, `written` étant écrits et au moins `want` de plus demandés.
+    fn grow(&self, written: u64, want: u64) -> u64 {
+        let _room = self
+            .job
+            .downloads
+            .room
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (free, ws_room) = room(self.dir, self.ws);
+        let avail = cap_of(
+            free,
+            ws_room,
+            self.job
+                .downloads
+                .reserved_by_others(self.job.entry.info().id),
+        );
+        let ask = want
+            .max(GRANT_STEP)
+            .max(self.announced.saturating_sub(written));
+        let allowed = written
+            .saturating_add(ask.min(avail))
+            .min(self.ceiling.max(written));
+        self.job
+            .entry
+            .reserved
+            .store(allowed.saturating_sub(written), Ordering::SeqCst);
+        self.allowed.store(allowed, Ordering::SeqCst);
+        allowed
+    }
+
+    /// Réservation suivie entre deux demandes : ce qui reste permis après `written` octets.
+    fn written(&self, written: u64) {
+        self.job.entry.reserved.store(
+            self.allowed.load(Ordering::SeqCst).saturating_sub(written),
+            Ordering::SeqCst,
+        );
+    }
+}
+
+impl CopyBudget for Grant<'_> {
+    fn allow(&self, written: u64, want: u64) -> u64 {
+        self.grow(written, want)
+    }
+
+    fn ceiling(&self) -> u64 {
+        self.ceiling
+    }
+}
+
+/// Progression : relevée à chaque bloc, émise au plus 4 fois par seconde ; la réservation
+/// grandit avant d'être dépassée ([`Grant`]).
 struct Progress<'a> {
     job: &'a Job,
+    grant: &'a Grant<'a>,
     last_emit: Instant,
     last_received: u64,
     received: u64,
     total: Option<u64>,
-    /// Longueur annoncée par le `HEAD` (réservation).
-    announced: Option<u64>,
+    /// Place refusée : (octets nécessaires, permis).
+    refused: Option<(u64, u64)>,
 }
 
 impl Progress<'_> {
-    fn block(&mut self, received: u64, total: Option<u64>) {
+    /// Bloc reçu ; `false` : la place pour la suite est refusée (arrêt).
+    fn block(&mut self, received: u64, total: Option<u64>) -> bool {
         self.received = received;
         self.total = total;
-        if let Some(l) = self.announced {
-            self.job
-                .entry
-                .reserved
-                .store(l.saturating_sub(received), Ordering::SeqCst);
+        // Suite attendue : le reste annoncé, sinon au moins la marge de demande.
+        let want = total.map_or(GRANT_SLACK, |t| t.saturating_sub(received));
+        let need = received.saturating_add(want.min(GRANT_SLACK));
+        let mut allowed = self.grant.allowed.load(Ordering::SeqCst);
+        if need > allowed {
+            allowed = self.grant.grow(received, want);
         }
+        if need > allowed {
+            self.refused = Some((received.saturating_add(want).max(need), allowed));
+            return false;
+        }
+        self.grant.written(received);
+        self.emit(received, total);
+        true
+    }
+
+    /// Événement `running`, au plus 4 fois par seconde.
+    fn emit(&mut self, received: u64, total: Option<u64>) {
         let now = Instant::now();
         let dt = now.duration_since(self.last_emit);
         if dt < PROGRESS_INTERVAL {
@@ -576,8 +663,9 @@ fn transfer(job: &Job) -> Outcome {
         }
         Err(e) => return Outcome::Failed(net_error(&e)),
     };
-    // Place : calculée et réservée sous le verrou des téléchargements.
-    let cap = {
+    // Place : calculée et réservée sous le verrou des téléchargements ; sans longueur, un pas
+    // de réservation, qui grandit au fil des écritures (`Grant`).
+    let grant = {
         let _room = job
             .downloads
             .room
@@ -594,9 +682,10 @@ fn transfer(job: &Job) -> Outcome {
         {
             return Outcome::Failed(no_space(l, cap));
         }
-        job.entry.reserved.store(len.unwrap_or(0), Ordering::SeqCst);
-        cap
+        let reserved = len.unwrap_or_else(|| GRANT_STEP.min(cap));
+        Grant::new(job, &dir, ws, cap, len.unwrap_or(0), reserved)
     };
+    let cap = grant.ceiling;
     let name = local_name(&job.url, disposition.as_deref(), None);
     let (part, mut file) = match create_unique(&dir, &format!("{name}.part")) {
         Ok(x) => x,
@@ -604,16 +693,17 @@ fn transfer(job: &Job) -> Outcome {
     };
     let mut progress = Progress {
         job,
+        grant: &grant,
         last_emit: Instant::now(),
         last_received: 0,
         received: 0,
         total: len,
-        announced: len,
+        refused: None,
     };
     let got = job
         .client
         .get_to(&job.url, &mut file, cap, cancel, &mut |r, t| {
-            progress.block(r, t);
+            progress.block(r, t)
         });
     drop(file);
     let meta = match got {
@@ -730,11 +820,11 @@ pub(crate) fn plan_view(
     })
 }
 
-/// Progression d'une copie HLS : réservation suivie à chaque bloc, émise au plus 4 fois par
-/// seconde (appelée depuis les fils de la copie).
+/// Progression d'une copie HLS : réservation suivie à chaque bloc ([`Grant::written`]), émise
+/// au plus 4 fois par seconde (appelée depuis les fils de la copie).
 struct CopyMeter<'a> {
     job: &'a Job,
-    estimate: u64,
+    grant: &'a Grant<'a>,
     /// Dernière émission : instant et octets.
     last: Mutex<(Instant, u64)>,
     latest: Mutex<Option<CopyProgress>>,
@@ -743,10 +833,7 @@ struct CopyMeter<'a> {
 impl CopyMeter<'_> {
     fn update(&self, p: CopyProgress) {
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(p);
-        self.job
-            .entry
-            .reserved
-            .store(self.estimate.saturating_sub(p.bytes), Ordering::SeqCst);
+        self.grant.written(p.bytes);
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         let dt = now.duration_since(last.0);
@@ -787,9 +874,10 @@ fn transfer_hls(job: &Job, choice: &CopyChoice) -> Outcome {
         Err(e) => return Outcome::Failed(copy_error(&e, 0)),
     };
     // Place : l'estimation, calculée et réservée sous le verrou des téléchargements, avant
-    // toute requête de segment.
+    // toute requête de segment ; la réservation grandit ensuite au fil des écritures (`Grant`,
+    // budget de la copie).
     let estimate = plan.estimate_bytes;
-    let cap = {
+    let grant = {
         let _room = job
             .downloads
             .room
@@ -804,8 +892,8 @@ fn transfer_hls(job: &Job, choice: &CopyChoice) -> Outcome {
         if estimate > cap {
             return Outcome::Failed(no_space(estimate, cap));
         }
-        job.entry.reserved.store(estimate, Ordering::SeqCst);
-        cap
+        let reserved = estimate.max(GRANT_STEP).min(cap);
+        Grant::new(job, &dir, ws, cap, estimate, reserved)
     };
     let files_total = u32::try_from(plan.items.len()).unwrap_or(u32::MAX);
     let info = job.entry.update(|i| {
@@ -815,18 +903,18 @@ fn transfer_hls(job: &Job, choice: &CopyChoice) -> Outcome {
     emit(&job.hub, info);
     let meter = CopyMeter {
         job,
-        estimate,
+        grant: &grant,
         last: Mutex::new((Instant::now(), 0)),
         latest: Mutex::new(None),
     };
-    // Budget d'octets de la copie : la place calculée sous le verrou (disque moins la marge,
-    // borne de l'espace de travail, réservations des autres), tenu pendant toute la copie.
+    // Budget d'octets de la copie : la réservation sous le verrou (disque moins la marge,
+    // borne de l'espace de travail, réservations des autres), qui grandit pendant la copie.
     let got = run_copy(
         &job.client,
         &plan,
         &dir,
         NET_CONNECTIONS,
-        cap,
+        &grant,
         cancel,
         &|p| meter.update(p),
     );
@@ -858,16 +946,36 @@ fn copy_error(e: &CopyError, estimate: u64) -> ApiError {
         CopyError::NoSpace { written, limit } => {
             no_space(estimate.max(*written).max(limit.saturating_add(1)), *limit)
         }
-        CopyError::ManifestBudget => ApiError::Download {
+        CopyError::ManifestBudget { cause, .. } => ApiError::Download {
             message: MsgRef::with(
                 messages::DOWNLOAD_MANIFEST_BUDGET,
                 vec![
                     ("playlists", ParamValue::UInt(MAX_MEDIA_PLAYLISTS as u64)),
                     ("text", ParamValue::UInt(MAX_MANIFEST_TEXT_BYTES)),
                     ("segments", ParamValue::UInt(MAX_MANIFEST_SEGMENTS)),
+                    ("cause", ParamValue::Text(budget_cause(*cause).to_owned())),
+                    (
+                        "fewer",
+                        ParamValue::Text(
+                            if e.fewer_variants_help() { "yes" } else { "no" }.to_owned(),
+                        ),
+                    ),
                 ],
             ),
         },
+    }
+}
+
+/// Nom de la borne atteinte (sélecteur `cause` de `download-manifest-budget`).
+fn budget_cause(c: BudgetCause) -> &'static str {
+    match c {
+        BudgetCause::Playlists => "playlists",
+        BudgetCause::Text => "text",
+        BudgetCause::Segments => "segments",
+        BudgetCause::Rewrite => "rewrite",
+        BudgetCause::UrisPerLine => "uris",
+        BudgetCause::Plan => "plan",
+        BudgetCause::Dirs => "dirs",
     }
 }
 
@@ -898,6 +1006,18 @@ fn failure(
     dir: &Path,
 ) -> ApiError {
     let received = progress.received;
+    // Place refusée par la réservation (revue finale I-3).
+    if let Some((needed, allowed)) = progress.refused {
+        return no_space(needed, allowed.saturating_sub(received));
+    }
+    // Écriture locale impossible (droits, lecture seule…) : jamais un corps tronqué (revue
+    // finale M-1).
+    if let Some(kind) = e.local_write() {
+        return ApiError::Io {
+            kind: convert::io_kind(kind),
+            net: None,
+        };
+    }
     match e.kind {
         // Au moins la longueur annoncée, si elle dépasse ce qui a été écrit ; sinon (corps plus
         // long qu'annoncé, ou sans longueur) au moins un octet de plus que le plafond.
@@ -960,6 +1080,48 @@ mod tests {
         assert!(!part.exists());
     }
 
+    /// Revue finale M-9 : un dossier Téléchargements indéterminé n'est jamais montré par le nom
+    /// d'un réglage technique ; un dossier déterminé mais absent est nommé.
+    #[test]
+    fn unknown_downloads_dir_names_no_setting() {
+        let e = no_dir(None);
+        let m = e.message();
+        assert_eq!(m.id, "download-dir-unknown");
+        assert!(m.params.is_empty(), "{:?}", m.params);
+        let e = no_dir(Some(Path::new("/home/demo/Téléchargements")));
+        let m = e.message();
+        assert_eq!(m.id, "download-no-dir");
+        assert_eq!(
+            m.params,
+            vec![(
+                "dir".to_owned(),
+                ParamValue::Text("/home/demo/Téléchargements".to_owned())
+            )]
+        );
+    }
+
+    /// Revue finale M-9 : « choisissez moins de variantes » seulement quand cela peut aider.
+    #[test]
+    fn manifest_budget_says_when_fewer_variants_help() {
+        let fewer = |cause, master| {
+            let e = copy_error(&CopyError::ManifestBudget { cause, master }, 0);
+            let m = e.message();
+            assert_eq!(m.id, "download-manifest-budget");
+            m.params
+                .iter()
+                .find(|(k, _)| k == "fewer")
+                .map(|(_, v)| v.clone())
+                .unwrap()
+        };
+        let yes = ParamValue::Text("yes".to_owned());
+        let no = ParamValue::Text("no".to_owned());
+        assert_eq!(fewer(BudgetCause::Playlists, true), yes);
+        assert_eq!(fewer(BudgetCause::Segments, true), yes);
+        assert_eq!(fewer(BudgetCause::Segments, false), no);
+        assert_eq!(fewer(BudgetCause::UrisPerLine, true), no);
+        assert_eq!(fewer(BudgetCause::Rewrite, true), no);
+    }
+
     #[test]
     fn cap_keeps_margin_and_others_reservations() {
         const MIB: u64 = 1 << 20;
@@ -983,6 +1145,8 @@ mod tests {
                 Some("mpd"),
             ),
             (&b"<html><body>non</body></html>"[..], None),
+            // Une seule règle (copie HLS, téléchargement) : blancs de tête ignorés.
+            (&b"\n  #EXTM3U\n"[..], Some("m3u8")),
         ] {
             let p = dir.path().join("x");
             std::fs::write(&p, body).unwrap();

@@ -202,7 +202,10 @@ fn get_to_streams_with_progress() {
             &mut f,
             u64::MAX,
             &AtomicBool::new(false),
-            &mut |r, t| seen.push((r, t)),
+            &mut |r, t| {
+                seen.push((r, t));
+                true
+            },
         )
         .unwrap();
     assert_eq!(meta.len, Some(FIVE_MIB as u64));
@@ -232,7 +235,7 @@ fn get_to_resumes_with_range_after_cut() {
         &mut f,
         u64::MAX,
         &AtomicBool::new(false),
-        &mut |_, _| {},
+        &mut |_, _| true,
     )
     .unwrap();
     assert!(same_bytes(&mut f, &data));
@@ -258,7 +261,10 @@ fn get_to_restarts_when_range_ignored() {
         &mut f,
         u64::MAX,
         &AtomicBool::new(false),
-        &mut |r, _| seen.push(r),
+        &mut |r, _| {
+            seen.push(r);
+            true
+        },
     )
     .unwrap();
     assert!(same_bytes(&mut f, &data));
@@ -288,7 +294,7 @@ fn get_to_short_body_is_an_error() {
             &mut f,
             u64::MAX,
             &AtomicBool::new(false),
-            &mut |_, _| {},
+            &mut |_, _| true,
         )
         .unwrap_err();
     assert_eq!(e.kind, NetErrorKind::Protocol, "{e:?}");
@@ -322,7 +328,7 @@ fn get_to_stall_times_out() {
             &mut f,
             u64::MAX,
             &AtomicBool::new(false),
-            &mut |_, _| {},
+            &mut |_, _| true,
         )
         .unwrap_err();
     assert_eq!(e.kind, NetErrorKind::Timeout, "{e:?}");
@@ -352,7 +358,7 @@ fn get_to_cancel_under_500ms() {
             &mut f,
             u64::MAX,
             &cancel,
-            &mut |_, _| {},
+            &mut |_, _| true,
         )
         .unwrap_err();
     let done = Instant::now();
@@ -377,7 +383,7 @@ fn get_to_caps_unknown_length() {
             &mut f,
             1 << 20,
             &AtomicBool::new(false),
-            &mut |_, _| {},
+            &mut |_, _| true,
         )
         .unwrap_err();
     assert_eq!(e.kind, NetErrorKind::TooLarge, "{e:?}");
@@ -391,9 +397,61 @@ fn get_to_caps_unknown_length() {
             &mut g,
             1 << 20,
             &AtomicBool::new(false),
-            &mut |_, _| {},
+            &mut |_, _| true,
         )
         .unwrap_err();
     assert_eq!(e.kind, NetErrorKind::TooLarge);
     assert_eq!(g.metadata().unwrap().len(), 0);
+}
+
+/// Revue finale M8c (I-3) : l'appelant arrête l'écriture (`on_block` rend `false`) ; erreur
+/// `TooLarge` marquée « refusée », ni disque plein, ni écriture locale.
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn get_to_stops_when_caller_refuses() {
+    let data = pattern(FIVE_MIB);
+    let (_dir, server) = server_with("a.ts", &data);
+    server.fault("/a.ts", Fault::NoLength);
+    let out = tempfile::tempdir().unwrap();
+    let mut f = part_file(out.path());
+    let c = client_with(|_| {});
+    let e = c
+        .get_to(
+            &server.url("/a.ts"),
+            &mut f,
+            u64::MAX,
+            &AtomicBool::new(false),
+            &mut |r, _| r < 1 << 20,
+        )
+        .unwrap_err();
+    assert_eq!(e.kind, NetErrorKind::TooLarge, "{e:?}");
+    assert!(e.is_refused(), "{e:?}");
+    assert!(!e.is_disk_full());
+    assert!(e.local_write().is_none());
+    assert!(f.metadata().unwrap().len() < (1 << 20) + (64 << 10));
+}
+
+/// Revue finale M8c (M-1) : une écriture locale impossible (fichier ouvert en lecture seule)
+/// est reconnue comme telle, avec son genre, et n'est jamais un corps tronqué.
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn get_to_local_write_error_is_typed() {
+    let data = pattern(100_000);
+    let (_dir, server) = server_with("a.ts", &data);
+    let out = tempfile::tempdir().unwrap();
+    let path = out.path().join("ro.part");
+    std::fs::write(&path, b"").unwrap();
+    let mut f = std::fs::File::open(&path).unwrap();
+    let c = client_with(|c| c.retries = 0);
+    let e = c
+        .get_to(
+            &server.url("/a.ts"),
+            &mut f,
+            u64::MAX,
+            &AtomicBool::new(false),
+            &mut |_, _| true,
+        )
+        .unwrap_err();
+    assert!(e.local_write().is_some(), "{e:?}");
+    assert!(!e.is_disk_full() && !e.is_refused());
 }

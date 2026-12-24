@@ -107,6 +107,34 @@ impl NetError {
     pub fn is_disk_full(&self) -> bool {
         self.kind == NetErrorKind::TooLarge && self.detail.starts_with(DISK_FULL)
     }
+
+    /// `TooLarge` d'un appel arrêté par son appelant (`on_block` a rendu `false` :
+    /// place refusée), et non d'un corps au-delà du plafond de l'appel.
+    #[must_use]
+    pub fn is_refused(&self) -> bool {
+        self.kind == NetErrorKind::TooLarge && self.detail.starts_with(REFUSED)
+    }
+
+    /// Écriture locale impossible autrement que faute de place ([`HttpClient::get_to`] :
+    /// droits, système de fichiers en lecture seule, erreur d'entrée/sortie…) : son genre.
+    /// `None` pour toute autre erreur (réseau, protocole).
+    #[must_use]
+    pub fn local_write(&self) -> Option<std::io::ErrorKind> {
+        use std::io::ErrorKind as K;
+        let rest = self.detail.strip_prefix(WRITE)?;
+        let name = rest.split(' ').next().unwrap_or_default();
+        Some(
+            [
+                K::NotFound,
+                K::PermissionDenied,
+                K::ReadOnlyFilesystem,
+                K::IsADirectory,
+            ]
+            .into_iter()
+            .find(|k| format!("{k:?}") == name)
+            .unwrap_or(K::Other),
+        )
+    }
 }
 
 /// Forme de journal : identifiants d'URL masqués.
@@ -179,7 +207,7 @@ enum Msg {
 struct Stream<'a> {
     out: &'a mut File,
     max_bytes: u64,
-    on_block: &'a mut dyn FnMut(u64, Option<u64>),
+    on_block: &'a mut dyn FnMut(u64, Option<u64>) -> bool,
     /// Octets écrits dans `out` (sa longueur).
     written: u64,
     /// Longueur entière attendue, si connue.
@@ -202,7 +230,8 @@ impl Stream<'_> {
         self.total = None;
         self.validators = None;
         if had {
-            (self.on_block)(0, None);
+            // Moins d'octets qu'avant : jamais refusé.
+            let _ = (self.on_block)(0, None);
         }
         Ok(())
     }
@@ -248,7 +277,13 @@ impl Stream<'_> {
         }
         self.out.write_all(b).map_err(|e| write_failure(&e))?;
         self.written += n;
-        (self.on_block)(self.written, self.total);
+        if !(self.on_block)(self.written, self.total) {
+            return Err(Failure::new(
+                NetErrorKind::TooLarge,
+                format!("{REFUSED} par l'appelant)"),
+                false,
+            ));
+        }
         Ok(())
     }
 }
@@ -257,7 +292,16 @@ impl Stream<'_> {
 /// et non à un plafond ([`NetError::is_disk_full`]). `limit` y vaut 0.
 const DISK_FULL: &str = "0 (disque plein";
 
-/// Écriture du fichier impossible : place qui manque (`TooLarge`), sinon `Protocol`.
+/// Début du détail d'un `TooLarge` d'un appel arrêté par son appelant
+/// ([`NetError::is_refused`]).
+const REFUSED: &str = "0 (place refusée";
+
+/// Début du détail d'une écriture locale impossible ([`NetError::local_write`]), suivi du
+/// genre de l'erreur (`Debug` de `std::io::ErrorKind`).
+const WRITE: &str = "écriture locale : ";
+
+/// Écriture du fichier impossible : place qui manque (`TooLarge`), sinon `Protocol` marqué
+/// écriture locale ([`NetError::local_write`]).
 fn write_failure(e: &std::io::Error) -> Failure {
     if matches!(
         e.kind(),
@@ -265,7 +309,11 @@ fn write_failure(e: &std::io::Error) -> Failure {
     ) {
         Failure::new(NetErrorKind::TooLarge, format!("{DISK_FULL} : {e})"), false)
     } else {
-        Failure::new(NetErrorKind::Protocol, format!("écriture : {e}"), false)
+        Failure::new(
+            NetErrorKind::Protocol,
+            format!("{WRITE}{:?} ({e})", e.kind()),
+            false,
+        )
     }
 }
 
@@ -334,7 +382,8 @@ impl HttpClient {
     }
 
     /// Corps de `url` écrit dans `out` (vidé d'abord) par blocs de 64 Kio, sans le garder en
-    /// mémoire ; `on_block(reçus, total)` après chaque bloc ; `max_bytes` : plafond (place
+    /// mémoire ; `on_block(reçus, total)` après chaque bloc (`false` : arrêt, `TooLarge`
+    /// [`NetError::is_refused`] — place refusée par l'appelant) ; `max_bytes` : plafond (place
     /// libre), `TooLarge` au-delà (dès les en-têtes si `Content-Length` le dépasse) ; délai de
     /// lecture entre deux blocs ; redirections, CA, `insecure` et identifiants d'URL comme
     /// [`HttpClient::get`].
@@ -358,7 +407,7 @@ impl HttpClient {
         out: &mut File,
         max_bytes: u64,
         cancel: &AtomicBool,
-        on_block: &mut dyn FnMut(u64, Option<u64>),
+        on_block: &mut dyn FnMut(u64, Option<u64>) -> bool,
     ) -> Result<HttpMeta, NetError> {
         let mut st = Stream {
             out,

@@ -946,3 +946,103 @@ fn plan_says_when_the_master_is_rewritten() {
         Some(false)
     );
 }
+
+/// Revue finale I-3 : un téléchargement sans longueur réserve sa place et la fait grandir sous le
+/// verrou commun : un second téléchargement simultané ne compte pas la même place ; la borne de
+/// l'espace de travail tient pour les deux ensemble (`WORK.MAX.01`). Rien n'est mis en file.
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn concurrent_unannounced_downloads_keep_the_workspace_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.ts"), pattern(FIVE_MIB)).unwrap();
+    std::fs::write(dir.path().join("b.ts"), pattern(FIVE_MIB)).unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    server.fault("/a.ts", Fault::NoLength);
+    server.fault("/a.ts", Fault::OnGet(Box::new(Fault::Hold)));
+    server.fault("/b.ts", Fault::NoLength);
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let used = ws.usage().map_or(0, |u| u.instance_bytes);
+    ws.set_max_bytes(Some(used + (8 << 20)));
+    // A (sans longueur) réserve un pas de place, borné par l'espace, puis attend son corps.
+    let a = t
+        .download_start(request(
+            server.url("/a.ts").as_str(),
+            DownloadDest::Workspace,
+        ))
+        .unwrap();
+    wait_get(&server, "/a.ts");
+    // B (sans longueur) : plus de place hors de la réservation de A, refusé.
+    let b = t
+        .download_start(request(
+            server.url("/b.ts").as_str(),
+            DownloadDest::Workspace,
+        ))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, b);
+    assert_eq!(info.state, DownloadState::Failed, "{info:?}");
+    assert_eq!(error_id(&info), "download-no-space");
+    // A finit dans la borne.
+    server.clear_faults("/a.ts");
+    let (_, info) = wait_download(&t.rx, a);
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+    let max = ws.max_bytes().unwrap();
+    assert!(ws.usage().unwrap().instance_bytes <= max);
+    // A fini (5 Mio écrits) : il reste 3 Mio ; B (5 Mio, sans longueur) s'arrête à la borne,
+    // sans la dépasser.
+    let b = t
+        .download_start(request(
+            server.url("/b.ts").as_str(),
+            DownloadDest::Workspace,
+        ))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, b);
+    assert_eq!(info.state, DownloadState::Failed, "{info:?}");
+    assert_eq!(error_id(&info), "download-no-space");
+    assert!(ws.usage().unwrap().instance_bytes <= max);
+}
+
+/// Revue finale I-3 : une copie HLS (playlist média, estimation nulle) réserve sa place, qui
+/// grandit au fil des écritures ; un téléchargement simultané ne compte pas cette place.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn hls_copy_reserves_its_room_against_concurrent_downloads() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 3));
+    std::fs::write(fx.dir().join("one.ts"), pattern(1 << 20)).unwrap();
+    let server = TestServer::start(fx.dir().to_owned());
+    let first = format!("/{}", fx.segment(0, 0));
+    server.fault(&first, Fault::OnGet(Box::new(Fault::Hold)));
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let used = ws.usage().map_or(0, |u| u.instance_bytes);
+    ws.set_max_bytes(Some(used + (8 << 20)));
+    let id = t
+        .download_start(hls_request(
+            server.url(fx.master()).as_str(),
+            DownloadDest::Workspace,
+            HlsCopyChoice::default(),
+        ))
+        .unwrap();
+    wait_get(&server, &first);
+    let one = t
+        .download_start(request(
+            server.url("/one.ts").as_str(),
+            DownloadDest::Workspace,
+        ))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, one);
+    assert_eq!(info.state, DownloadState::Failed, "{info:?}");
+    assert_eq!(error_id(&info), "download-no-space");
+    server.clear_faults(&first);
+    let (_, info) = wait_download(&t.rx, id);
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+    // Copie finie, réservation rendue : le téléchargement passe.
+    let one = t
+        .download_start(request(
+            server.url("/one.ts").as_str(),
+            DownloadDest::Workspace,
+        ))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, one);
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+}

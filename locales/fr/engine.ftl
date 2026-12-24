@@ -498,14 +498,24 @@ net-tls-insecure = Certificat ignoré pour { $host } : la connexion n'est pas v
 
 # Téléchargement d'une ressource (ma-engine, NET.DL.01)
 download-no-space = Place insuffisante pour le téléchargement : { $needed } octets nécessaires, { $free } disponibles dans la destination (disque, ou taille maximale de l'espace de travail).
-download-no-dir = Dossier Téléchargements introuvable : « { $dir } » n'existe pas (XDG_DOWNLOAD_DIR, ~/Téléchargements ou ~/Downloads).
+download-no-dir = Dossier Téléchargements introuvable : « { $dir } » n'existe pas.
+download-dir-unknown = Dossier Téléchargements introuvable : il n'a pas pu être déterminé. Choisissez l'espace de travail comme destination.
 download-length-mismatch = Téléchargement interrompu : { $received } octets reçus sur { $expected } annoncés ; le fichier partiel est supprimé.
 download-stalled = Téléchargement interrompu : aucune donnée reçue depuis { $ms } ms (délai de lecture des réglages réseau) ; le fichier partiel est supprimé.
 download-is-playlist = Cette adresse est { $kind ->
         [dash] un manifeste DASH : il s'ouvre directement depuis le serveur
        *[hls] une playlist HLS : elle s'ouvre directement depuis le serveur, ou par la copie locale HLS (playlist et segments)
     }, pas comme un fichier téléchargé seul. Le fichier téléchargé est supprimé.
-download-manifest-budget = Copie impossible : les playlists choisies dépassent le budget de lecture d'un manifeste (au plus { $playlists } playlists, { $text } octets de texte et { $segments } segments). Choisissez moins de variantes.
+download-manifest-budget = Copie impossible : { $cause ->
+        [rewrite] une playlist réécrite dépasse le budget d'écriture d'un manifeste.
+        [uris] une ligne de playlist porte trop d'URI.
+        [plan] le plan de copie (adresses et chemins locaux) dépasse le budget d'un manifeste.
+        [dirs] la copie créerait trop de dossiers.
+       *[other] les playlists dépassent le budget de lecture d'un manifeste (au plus { $playlists } playlists, { $text } octets de texte et { $segments } segments).
+    }{ $fewer ->
+        [yes] {" "}Choisissez moins de variantes.
+       *[no] {""}
+    }
 download-done = Téléchargement terminé : { $path } ({ $bytes } octets).
 
 # Lecture des playlists HLS (ma-hls)
