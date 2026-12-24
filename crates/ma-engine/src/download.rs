@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -55,6 +55,9 @@ pub(crate) struct Entry {
     pub(crate) dest: DownloadDest,
     info: Mutex<DownloadInfo>,
     cancel: Arc<AtomicBool>,
+    /// Octets encore attendus (`Content-Length` moins les octets écrits), réservés sur la
+    /// place des autres téléchargements ; 0 sans longueur annoncée, et une fois fini.
+    reserved: AtomicU64,
 }
 
 impl Entry {
@@ -81,6 +84,9 @@ impl Entry {
 pub(crate) struct Downloads {
     next: AtomicU32,
     map: Mutex<BTreeMap<u32, Arc<Entry>>>,
+    /// Tenu pendant le calcul de la place d'un téléchargement et la pose de sa réservation :
+    /// deux téléchargements qui commencent ensemble ne comptent pas deux fois la même place.
+    room: Mutex<()>,
 }
 
 impl Downloads {
@@ -103,6 +109,7 @@ impl Downloads {
                 error: None,
             }),
             cancel: Arc::new(AtomicBool::new(false)),
+            reserved: AtomicU64::new(0),
         });
         let mut map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
         let finished: Vec<u32> = map
@@ -144,6 +151,25 @@ impl Downloads {
         Ok(())
     }
 
+    /// Octets réservés par les téléchargements en cours autres que `me` : tous, et ceux
+    /// dont la destination est l'espace de travail.
+    fn reserved_by_others(&self, me: DownloadId) -> (u64, u64) {
+        let map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all = 0u64;
+        let mut ws = 0u64;
+        for (k, e) in map.iter() {
+            if *k == me.0 {
+                continue;
+            }
+            let r = e.reserved.load(Ordering::SeqCst);
+            all = all.saturating_add(r);
+            if e.dest == DownloadDest::Workspace {
+                ws = ws.saturating_add(r);
+            }
+        }
+        (all, ws)
+    }
+
     /// Vrai si un téléchargement vers l'espace de travail est en cours.
     pub(crate) fn running_in_workspace(&self) -> bool {
         self.map
@@ -183,6 +209,8 @@ pub(crate) enum Target {
 /// Ce dont le fil d'un téléchargement a besoin.
 pub(crate) struct Job {
     pub(crate) entry: Arc<Entry>,
+    /// Téléchargements du moteur (réservations de place).
+    pub(crate) downloads: Arc<Downloads>,
     pub(crate) url: Url,
     pub(crate) client: Arc<HttpClient>,
     pub(crate) target: Target,
@@ -234,6 +262,7 @@ pub(crate) fn spawn(job: Job) {
 
 fn run(job: &Job) {
     let outcome = transfer(job);
+    job.entry.reserved.store(0, Ordering::SeqCst);
     let info = job.entry.update(|i| match outcome {
         Outcome::Done(path, bytes) => {
             i.state = DownloadState::Done;
@@ -282,10 +311,11 @@ fn no_dir(dir: Option<&Path>) -> ApiError {
             messages::DOWNLOAD_NO_DIR,
             vec![(
                 "dir",
-                ParamValue::Text(
-                    dir.map(|d| d.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                ),
+                // Dossier indéterminé (ni `HOME` ni `user-dirs.dirs`) : le nom du réglage XDG.
+                ParamValue::Text(dir.map_or_else(
+                    || "XDG_DOWNLOAD_DIR".to_owned(),
+                    |d| d.to_string_lossy().into_owned(),
+                )),
             )],
         ),
     }
@@ -298,12 +328,13 @@ fn net_error(e: &NetError) -> ApiError {
     }
 }
 
-fn io_error(e: &std::io::Error) -> ApiError {
+/// Erreur d'écriture locale ; `space` : (octets nécessaires, disponibles) d'un disque plein.
+fn io_error(e: &std::io::Error, space: (u64, u64)) -> ApiError {
     if matches!(
         e.kind(),
         std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
     ) {
-        return no_space(1, 0);
+        return no_space(space.0, space.1);
     }
     ApiError::Io {
         kind: convert::io_kind(e.kind()),
@@ -322,6 +353,15 @@ fn room(dir: &Path, ws: Option<&Workspace>) -> (u64, u64) {
         })
         .unwrap_or(u64::MAX);
     (free, ws_room)
+}
+
+/// Plafond d'un téléchargement : place libre du disque moins la marge, et borne restante de
+/// l'espace de travail, moins les réservations des autres téléchargements en cours (`others` :
+/// tous, et ceux vers l'espace de travail).
+fn cap_of(free: u64, ws_room: u64, others: (u64, u64)) -> u64 {
+    free.saturating_sub(DISK_MARGIN)
+        .saturating_sub(others.0)
+        .min(ws_room.saturating_sub(others.1))
 }
 
 /// Extension d'après le contenu (nom par défaut `telechargement.<ext>`).
@@ -350,7 +390,73 @@ fn sniff_ext(path: &Path) -> Option<&'static str> {
     if b.starts_with(&[0, 0, 0, 1]) || b.starts_with(&[0, 0, 1]) {
         return Some("es");
     }
+    let text = b
+        .strip_prefix(&[0xEF, 0xBB, 0xBF])
+        .unwrap_or(b)
+        .trim_ascii_start();
+    if text.starts_with(b"<") && text.windows(4).any(|w| w == b"<MPD") {
+        return Some("mpd");
+    }
     None
+}
+
+/// Vrai pour un manifeste (HLS, DASH) : jamais rendu à ouvrir comme une ressource seule (ses
+/// URI désigneraient des fichiers locaux, point d'attention 7) ; la copie HLS s'en charge.
+fn is_playlist(ext: Option<&str>) -> bool {
+    matches!(ext, Some("m3u8" | "mpd"))
+}
+
+/// Crée `<dir>/<name>` (ou `nom (n).ext`) en exclusif : jamais un fichier existant.
+fn create_unique(dir: &Path, name: &str) -> std::io::Result<(PathBuf, File)> {
+    loop {
+        let path = unique_path(dir, name);
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(f) => return Ok((path, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Donne à `part` son nom final `<dir>/<name>` (ou `nom (n).ext`) sans jamais remplacer un
+/// fichier : lien dur exclusif (`EEXIST` ⇒ nom suivant), puis suppression de `part`. Un système
+/// de fichiers sans liens durs reçoit un renommage, après vérification que la cible est libre
+/// (fenêtre de course minime). `before` : appelé avant chaque essai (tests).
+fn commit(
+    part: &Path,
+    dir: &Path,
+    name: &str,
+    before: &mut dyn FnMut(&Path),
+) -> std::io::Result<PathBuf> {
+    loop {
+        let target = unique_path(dir, name);
+        before(&target);
+        match std::fs::hard_link(part, &target) {
+            Ok(()) => {
+                std::fs::remove_file(part)?;
+                return Ok(target);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                if std::fs::symlink_metadata(&target).is_ok() {
+                    continue;
+                }
+                std::fs::rename(part, &target)?;
+                return Ok(target);
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Progression : relevée à chaque bloc, émise au plus 4 fois par seconde.
@@ -360,12 +466,20 @@ struct Progress<'a> {
     last_received: u64,
     received: u64,
     total: Option<u64>,
+    /// Longueur annoncée par le `HEAD` (réservation).
+    announced: Option<u64>,
 }
 
 impl Progress<'_> {
     fn block(&mut self, received: u64, total: Option<u64>) {
         self.received = received;
         self.total = total;
+        if let Some(l) = self.announced {
+            self.job
+                .entry
+                .reserved
+                .store(l.saturating_sub(received), Ordering::SeqCst);
+        }
         let now = Instant::now();
         let dt = now.duration_since(self.last_emit);
         if dt < PROGRESS_INTERVAL {
@@ -399,8 +513,6 @@ fn transfer(job: &Job) -> Outcome {
         Target::Dir(Some(d)) if d.is_dir() => d.clone(),
         Target::Dir(d) => return Outcome::Failed(no_dir(d.as_deref())),
     };
-    let (free, ws_room) = room(&dir, ws);
-    let room = free.min(ws_room);
     // En-têtes : longueur et nom proposé. Un serveur qui refuse `HEAD` (statut, réponse
     // invalide) est jugé sur le `GET` ; un hôte injoignable, figé ou au certificat refusé ne
     // l'est pas deux fois.
@@ -410,29 +522,33 @@ fn transfer(job: &Job) -> Outcome {
         Err(e) if matches!(e.kind, NetErrorKind::Status(_) | NetErrorKind::Protocol) => {
             (None, None)
         }
-        Err(e) if e.kind == NetErrorKind::Timeout => return Outcome::Failed(stalled(job)),
         Err(e) => return Outcome::Failed(net_error(&e)),
     };
-    if let Some(l) = len
-        && l > room
-    {
-        return Outcome::Failed(no_space(l, room));
-    }
-    let cap = if len.is_some() {
-        room
-    } else {
-        free.saturating_sub(DISK_MARGIN).min(ws_room)
+    // Place : calculée et réservée sous le verrou des téléchargements.
+    let cap = {
+        let _room = job
+            .downloads
+            .room
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (free, ws_room) = room(&dir, ws);
+        let cap = cap_of(
+            free,
+            ws_room,
+            job.downloads.reserved_by_others(job.entry.info().id),
+        );
+        if let Some(l) = len
+            && l > cap
+        {
+            return Outcome::Failed(no_space(l, cap));
+        }
+        job.entry.reserved.store(len.unwrap_or(0), Ordering::SeqCst);
+        cap
     };
     let name = local_name(&job.url, disposition.as_deref(), None);
-    let part = unique_path(&dir, &format!("{name}.part"));
-    let mut file = match OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&part)
-    {
-        Ok(f) => f,
-        Err(e) => return Outcome::Failed(io_error(&e)),
+    let (part, mut file) = match create_unique(&dir, &format!("{name}.part")) {
+        Ok(x) => x,
+        Err(e) => return Outcome::Failed(io_error(&e, (len.unwrap_or(1), 0))),
     };
     let mut progress = Progress {
         job,
@@ -440,6 +556,7 @@ fn transfer(job: &Job) -> Outcome {
         last_received: 0,
         received: 0,
         total: len,
+        announced: len,
     };
     let got = job
         .client
@@ -454,32 +571,57 @@ fn transfer(job: &Job) -> Outcome {
             if cancel.load(Ordering::SeqCst) || e.kind == NetErrorKind::Cancelled {
                 return Outcome::Cancelled;
             }
-            return Outcome::Failed(match e.kind {
-                NetErrorKind::TooLarge => no_space(
-                    len.unwrap_or_else(|| cap.saturating_add(1)),
-                    cap.min(ma_store::free_disk_bytes(&dir).unwrap_or(u64::MAX)),
-                ),
-                NetErrorKind::Timeout => stalled(job),
-                NetErrorKind::Protocol if progress.total.is_some_and(|t| progress.received < t) => {
-                    length_mismatch(progress.received, progress.total.unwrap_or(0))
-                }
-                _ => net_error(&e),
-            });
+            return Outcome::Failed(failure(job, &e, len, cap, &progress, &dir));
         }
     };
     let bytes = meta.len.unwrap_or(progress.received);
-    let disposition = meta.content_disposition.or(disposition);
-    let name = local_name(&job.url, disposition.as_deref(), sniff_ext(&part));
-    let target = unique_path(&dir, &name);
+    let ext = sniff_ext(&part);
+    if is_playlist(ext) {
+        let _ = std::fs::remove_file(&part);
+        return Outcome::Failed(ApiError::Download {
+            message: MsgRef::plain(messages::DOWNLOAD_IS_PLAYLIST),
+        });
+    }
     if cancel.load(Ordering::SeqCst) {
         let _ = std::fs::remove_file(&part);
         return Outcome::Cancelled;
     }
-    if let Err(e) = std::fs::rename(&part, &target) {
-        let _ = std::fs::remove_file(&part);
-        return Outcome::Failed(io_error(&e));
+    let disposition = meta.content_disposition.or(disposition);
+    let name = local_name(&job.url, disposition.as_deref(), ext);
+    match commit(&part, &dir, &name, &mut |_| {}) {
+        Ok(target) => Outcome::Done(target, bytes),
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            Outcome::Failed(io_error(&e, (bytes, 0)))
+        }
     }
-    Outcome::Done(target, bytes)
+}
+
+/// Échec d'un `get_to` (hors annulation), en message.
+fn failure(
+    job: &Job,
+    e: &NetError,
+    len: Option<u64>,
+    cap: u64,
+    progress: &Progress<'_>,
+    dir: &Path,
+) -> ApiError {
+    let received = progress.received;
+    match e.kind {
+        // Au moins la longueur annoncée, si elle dépasse ce qui a été écrit ; sinon (corps plus
+        // long qu'annoncé, ou sans longueur) au moins un octet de plus que le plafond.
+        NetErrorKind::TooLarge => no_space(
+            len.filter(|&l| l > received)
+                .unwrap_or_else(|| cap.max(received).saturating_add(1)),
+            cap.min(ma_store::free_disk_bytes(dir).unwrap_or(u64::MAX)),
+        ),
+        // Délai après des octets reçus : flux arrêté ; avant : le serveur ne répond pas.
+        NetErrorKind::Timeout if received > 0 => stalled(job),
+        NetErrorKind::Protocol if progress.total.is_some_and(|t| received < t) => {
+            length_mismatch(received, progress.total.unwrap_or(0))
+        }
+        _ => net_error(e),
+    }
 }
 
 fn stalled(job: &Job) -> ApiError {
@@ -500,5 +642,61 @@ fn length_mismatch(received: u64, expected: u64) -> ApiError {
                 ("expected", ParamValue::UInt(expected)),
             ],
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commit_never_replaces_a_file_that_appears() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("a.ts.part");
+        std::fs::write(&part, b"nouveau").unwrap();
+        // La cible choisie apparaît juste avant la validation (autre écrivain).
+        let mut raced = false;
+        let target = commit(&part, dir.path(), "a.ts", &mut |t: &Path| {
+            if !raced {
+                raced = true;
+                std::fs::write(t, b"autre").unwrap();
+            }
+        })
+        .unwrap();
+        assert_eq!(target, dir.path().join("a (1).ts"));
+        assert_eq!(std::fs::read(dir.path().join("a.ts")).unwrap(), b"autre");
+        assert_eq!(std::fs::read(&target).unwrap(), b"nouveau");
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn cap_keeps_margin_and_others_reservations() {
+        const MIB: u64 = 1 << 20;
+        // Longueur connue ou non : la marge du disque vaut toujours.
+        assert_eq!(cap_of(100 * MIB, u64::MAX, (0, 0)), 36 * MIB);
+        assert_eq!(cap_of(10 * MIB, u64::MAX, (0, 0)), 0);
+        // Réservations des autres : sur le disque, et sur la borne de l'espace.
+        assert_eq!(cap_of(1000 * MIB, 8 * MIB, (5 * MIB, 5 * MIB)), 3 * MIB);
+        assert_eq!(cap_of(1000 * MIB, 8 * MIB, (5 * MIB, 0)), 8 * MIB);
+        assert_eq!(cap_of(100 * MIB, u64::MAX, (30 * MIB, 0)), 6 * MIB);
+    }
+
+    #[test]
+    fn manifests_are_recognised() {
+        let dir = tempfile::tempdir().unwrap();
+        for (body, want) in [
+            (&b"#EXTM3U\n#EXT-X-VERSION:3\n"[..], Some("m3u8")),
+            (&b"\xEF\xBB\xBF#EXTM3U\n"[..], Some("m3u8")),
+            (
+                &b"<?xml version=\"1.0\"?>\n<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\">"[..],
+                Some("mpd"),
+            ),
+            (&b"<html><body>non</body></html>"[..], None),
+        ] {
+            let p = dir.path().join("x");
+            std::fs::write(&p, body).unwrap();
+            assert_eq!(sniff_ext(&p), want);
+            assert_eq!(is_playlist(sniff_ext(&p)), want.is_some());
+        }
     }
 }

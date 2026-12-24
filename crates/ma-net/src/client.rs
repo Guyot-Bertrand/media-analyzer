@@ -180,15 +180,21 @@ struct Stream<'a> {
 }
 
 impl Stream<'_> {
-    /// Vide le fichier : la réponse suivante est écrite depuis le début.
+    /// Vide le fichier : la réponse suivante est écrite depuis le début. Si des octets avaient
+    /// été écrits, l'appelant en est prévenu par `on_block(0, None)` (sa progression repart de
+    /// zéro).
     fn restart(&mut self) -> Result<(), Failure> {
         self.out.set_len(0).map_err(|e| write_failure(&e))?;
         self.out
             .seek(SeekFrom::Start(0))
             .map_err(|e| write_failure(&e))?;
+        let had = self.written > 0;
         self.written = 0;
         self.total = None;
         self.validators = None;
+        if had {
+            (self.on_block)(0, None);
+        }
         Ok(())
     }
 

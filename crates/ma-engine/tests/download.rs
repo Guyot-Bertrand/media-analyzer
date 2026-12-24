@@ -408,3 +408,106 @@ fn download_dest_downloads_dir() {
     assert_eq!(error_id(&info), "download-no-dir");
     assert!(!gone.exists());
 }
+
+/// Attend que le serveur ait reçu un `GET` de `path`.
+fn wait_get(server: &TestServer, path: &str) {
+    let deadline = Instant::now() + WAIT;
+    while !server
+        .requests()
+        .iter()
+        .any(|(m, p, _)| m == "GET" && p == path)
+    {
+        assert!(Instant::now() < deadline, "GET {path} jamais reçu");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn downloaded_playlist_is_refused_never_opened() {
+    // Playlist hostile servie comme une ressource seule : jamais rendue à ouvrir (ses URI
+    // désigneraient des fichiers locaux, point d'attention 7).
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("p.m3u8"),
+        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n../../../etc/passwd\n#EXTINF:2,\nfile:///etc/passwd\n#EXT-X-ENDLIST\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("m.xml"),
+        "<?xml version=\"1.0\"?>\n<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"></MPD>\n",
+    )
+    .unwrap();
+    // Contenu de playlist sous un nom anodin.
+    std::fs::copy(dir.path().join("p.m3u8"), dir.path().join("x.ts")).unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    let ws = workspace();
+    let t = engine(&ws, None);
+    for path in ["/p.m3u8", "/m.xml", "/x.ts"] {
+        let id = t
+            .download_start(request(server.url(path).as_str(), DownloadDest::Workspace))
+            .unwrap();
+        let (_, info) = wait_download(&t.rx, id);
+        assert_eq!(info.state, DownloadState::Failed, "{path} : {info:?}");
+        assert_eq!(error_id(&info), "download-is-playlist", "{path}");
+        assert!(info.path.is_none());
+        assert_eq!(names(&ws.dir().join("downloads")), Vec::<String>::new());
+    }
+    // Rien n'a été ouvert.
+    assert_eq!(t.session().session, None);
+}
+
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn concurrent_downloads_share_the_workspace_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.ts"), pattern(FIVE_MIB)).unwrap();
+    std::fs::write(dir.path().join("b.ts"), pattern(FIVE_MIB)).unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    server.fault("/a.ts", Fault::OnGet(Box::new(Fault::Hold)));
+    let ws = workspace();
+    let t = engine(&ws, None);
+    ws.set_max_bytes(Some(8 << 20));
+    // A (5 Mio) réserve sa place puis attend son corps.
+    let a = t
+        .download_start(request(
+            server.url("/a.ts").as_str(),
+            DownloadDest::Workspace,
+        ))
+        .unwrap();
+    wait_get(&server, "/a.ts");
+    // Pendant A, la vidange de l'espace est refusée.
+    assert!(matches!(
+        t.empty_workspace(),
+        Err(ApiError::Workspace { .. })
+    ));
+    // B (5 Mio) : 5 + 5 > 8 Mio, refusé avant tout corps.
+    let b = t
+        .download_start(request(
+            server.url("/b.ts").as_str(),
+            DownloadDest::Workspace,
+        ))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, b);
+    assert_eq!(info.state, DownloadState::Failed, "{info:?}");
+    assert_eq!(error_id(&info), "download-no-space");
+    assert!(
+        !server
+            .requests()
+            .iter()
+            .any(|(m, p, _)| m == "GET" && p == "/b.ts")
+    );
+    // A annulé : sa réservation est rendue, B passe.
+    t.download_cancel(a).unwrap();
+    let (_, info) = wait_download(&t.rx, a);
+    assert_eq!(info.state, DownloadState::Cancelled);
+    server.clear_faults("/a.ts");
+    let b = t
+        .download_start(request(
+            server.url("/b.ts").as_str(),
+            DownloadDest::Workspace,
+        ))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, b);
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+}

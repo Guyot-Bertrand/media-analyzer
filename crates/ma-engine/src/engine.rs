@@ -313,7 +313,7 @@ pub(crate) struct Core {
     /// Crochet de test : test « réseau » des dossiers de `logs.work_dir` (`TestHooks::is_remote`).
     is_remote: Option<crate::hooks::RemoteHook>,
     /// Téléchargements (`NET.DL.01`).
-    downloads: Downloads,
+    downloads: Arc<Downloads>,
     /// Dossier Téléchargements de l'utilisateur, résolu au démarrage (`None` : indéterminé).
     user_downloads: Option<PathBuf>,
     /// Crochet de banc : capacité du cache du navigateur (`TestHooks::nav_cache_frames`).
@@ -1466,7 +1466,7 @@ impl Engine {
             offset_read: test.offset_read,
             fallback_dir: test.fallback_dir,
             is_remote: test.is_remote,
-            downloads: Downloads::default(),
+            downloads: Arc::default(),
             user_downloads,
             #[cfg(feature = "bench")]
             nav_cache_frames: test.nav_cache_frames,
@@ -2478,6 +2478,7 @@ impl Engine {
             .read_timeout_ms;
         download::spawn(download::Job {
             entry,
+            downloads: Arc::clone(&core.downloads),
             url,
             client,
             target,

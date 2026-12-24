@@ -1085,6 +1085,12 @@ pub(crate) const DOWNLOAD_STALLED: MsgDef = MsgDef {
     id: "download-stalled",
     params: &["ms"],
 };
+/// Ressource seule dont le contenu est un manifeste (HLS, DASH) : refusée, jamais ouverte comme
+/// manifeste local (ses URI désigneraient des fichiers locaux) ; la copie HLS s'en charge.
+pub(crate) const DOWNLOAD_IS_PLAYLIST: MsgDef = MsgDef {
+    id: "download-is-playlist",
+    params: &[],
+};
 /// Téléchargement fini (message du cycle de vie) : fichier local et taille.
 pub(crate) const DOWNLOAD_DONE: MsgDef = MsgDef {
     id: "download-done",
@@ -1303,6 +1309,7 @@ pub const MESSAGES: &[MsgDef] = &[
     DOWNLOAD_NO_DIR,
     DOWNLOAD_LENGTH_MISMATCH,
     DOWNLOAD_STALLED,
+    DOWNLOAD_IS_PLAYLIST,
     DOWNLOAD_DONE,
 ];
 

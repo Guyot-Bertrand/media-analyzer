@@ -265,6 +265,11 @@ fn get_to_restarts_when_range_ignored() {
     assert_eq!(gets(&server, "/a.ts").len(), 2);
     // La progression repart de zéro avec la réponse entière.
     assert!(seen.contains(&1000));
+    let reset = seen
+        .iter()
+        .position(|&r| r == 0)
+        .expect("remise à zéro signalée");
+    assert!(seen[..reset].contains(&1000), "{:?}", &seen[..reset.min(5)]);
     assert_eq!(seen.last().copied(), Some(FIVE_MIB as u64));
 }
 

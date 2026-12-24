@@ -499,6 +499,7 @@ download-no-space = Place insuffisante pour le téléchargement : { $needed } o
 download-no-dir = Dossier Téléchargements introuvable : « { $dir } » n'existe pas (XDG_DOWNLOAD_DIR, ~/Téléchargements ou ~/Downloads).
 download-length-mismatch = Téléchargement interrompu : { $received } octets reçus sur { $expected } annoncés ; le fichier partiel est supprimé.
 download-stalled = Téléchargement interrompu : aucune donnée reçue depuis { $ms } ms (délai de lecture des réglages réseau) ; le fichier partiel est supprimé.
+download-is-playlist = Cette ressource est une playlist (HLS ou DASH) : elle n'est pas ouverte comme un fichier, ses adresses pourraient désigner des fichiers locaux. Pour l'analyser hors ligne, utilisez la copie locale HLS (« Télécharger puis ouvrir » sur l'adresse de la playlist) ; le fichier téléchargé est supprimé.
 download-done = Téléchargement terminé : { $path } ({ $bytes } octets).
 
 # Lecture des playlists HLS (ma-hls)
