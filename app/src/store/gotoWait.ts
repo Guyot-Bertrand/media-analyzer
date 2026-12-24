@@ -8,6 +8,7 @@ import type { StoreApi } from "zustand";
 import type { EngineClient } from "../api/client";
 import type { AppState } from "./app";
 import { publishedOf } from "./app";
+import { gotoTrace } from "./gotoTrace";
 import { whenPainted } from "./painted";
 
 /** Saut en attente : de l'indexation (`waiting`), puis de l'image peinte (`landing`). */
@@ -58,6 +59,7 @@ export function waitForIndexedFrame(
   on: { go: (presIdx: number) => void; end: (e: GotoWaitEnd) => void },
 ): void {
   let mine: GotoPending = { ...req, phase: "waiting" };
+  gotoTrace("wait-begin", { presIdx: req.presIdx });
   store.setState({ gotoPending: mine });
   let inFlight = false;
   // Images publiées de la piste à la dernière demande, et fin de l'indexation déjà demandée : une
@@ -79,6 +81,7 @@ export function waitForIndexedFrame(
   const alive = (): boolean => {
     const s = store.getState();
     if (s.gotoPending !== mine) {
+      gotoTrace("wait-replaced", { phase: mine.phase });
       finish(null);
       return false;
     }
@@ -86,7 +89,16 @@ export function waitForIndexedFrame(
       mine.phase === "waiting"
         ? holds() && s.session?.state === "ready"
         : s.sessionId === req.session && s.current?.video === req.video && s.current.presIdx === req.presIdx;
-    if (!ok) finish({ type: "cancelled" });
+    if (!ok) {
+      gotoTrace("wait-cancelled", {
+        phase: mine.phase,
+        holds: holds(),
+        state: s.session?.state ?? null,
+        sessionId: s.sessionId,
+        current: s.current,
+      });
+      finish({ type: "cancelled" });
+    }
     return ok;
   };
 
@@ -115,6 +127,7 @@ export function waitForIndexedFrame(
     client.answer("goto_frame", { session: req.session, video: req.video, pres_idx: req.presIdx }).then(
       (g) => {
         inFlight = false;
+        gotoTrace("wait-answer", { target: g.target.type, atEnd, published: askedPublished });
         if (!alive()) return;
         const t: NavTarget = g.target;
         if (t.type === "frame") land();

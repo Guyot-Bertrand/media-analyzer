@@ -15,6 +15,7 @@ import { useApp, useAppStore, useClient } from "../../store/context";
 import { beginNavigation } from "../../store/goto";
 import type { AppState } from "../../store/app";
 import { waitForIndexedFrame } from "../../store/gotoWait";
+import { gotoTrace } from "../../store/gotoTrace";
 import { focusVideo } from "../../store/videoFocus";
 import { useFailureText } from "../EmptyState/EmptyState";
 import { Tooltip } from "../Tooltip/Tooltip";
@@ -57,7 +58,11 @@ export function GotoField({
   const shown = draft ?? (presIdx === null ? "" : String(presIdx));
 
   const submit = (raw: string): void => {
-    if (session === null || video === null) return;
+    if (session === null || video === null) {
+      const st = store.getState();
+      gotoTrace("not-ready", { raw, session, video, state: st.session?.state ?? null, current: st.current });
+      return;
+    }
     const parsed = parseGoto(raw);
     if (!parsed.ok) {
       onNotice(t("goto-not-a-number", { value: raw.trim() }));
@@ -79,12 +84,21 @@ export function GotoField({
     };
     const dropped = (): boolean => {
       if (holds()) return false;
+      const now = store.getState();
+      gotoTrace("dropped", {
+        currentChanged: now.current !== asked.current,
+        askedCurrent: asked.current,
+        current: now.current,
+        sessionChanged: now.sessionId !== asked.sessionId,
+      });
       yieldDraft();
       return true;
     };
     const n = formatInt(parsed.presIdx, locale === "en" ? "en" : "fr");
+    gotoTrace("asked", { presIdx: parsed.presIdx, session, video, current: asked.current });
     client.answer("goto_frame", { session, video, pres_idx: parsed.presIdx }).then(
       (g) => {
+        gotoTrace("answer", { target: g.target.type });
         if (dropped()) return;
         if (g.target.type === "frame") {
           setDraft(null);
@@ -103,6 +117,7 @@ export function GotoField({
               releaseFocus(store, inputRef.current);
             },
             end: (e) => {
+              gotoTrace("wait-end", { end: e.type });
               // Attente remplacée (Entrée répétée, autre geste) : même règle qu'une réponse dépassée.
               if (e.type === "cancelled") yieldDraft();
               else if (e.type === "none") onNotice(t("goto-beyond-end", { n }));
@@ -113,6 +128,7 @@ export function GotoField({
         }
       },
       (e: unknown) => {
+        gotoTrace("answer-failed", { error: String(e) });
         if (dropped()) return;
         const f = asFailure(e);
         onNotice(failureText(f).message);
