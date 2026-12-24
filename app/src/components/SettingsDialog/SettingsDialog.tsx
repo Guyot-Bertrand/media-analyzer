@@ -1,7 +1,7 @@
 // Fenêtre des réglages (Reglages.dc.html, SET.PANEL.01) : sections Affichage, Journaux,
-// TS / TR 101 290, Vidéo, Réseau, Espace de travail et OTT (un fichier chacune), ouverte sur la
+// TS / TR 101 290, Vidéo, Réseau, Espace de travail, OTT et MP4 (un fichier chacune), ouverte sur la
 // section de la vue courante ; « Tout cocher » par section qui a des cases à cocher en bloc
-// (ni Réseau, où « Ignorer les erreurs de certificat » se coche seul, ni Espace de travail) ; Annuler (Échap), Appliquer, OK (Entrée). Dialogue modal : focus
+// (ni Réseau, où « Ignorer les erreurs de certificat » se coche seul, ni Espace de travail, ni MP4) ; Annuler (Échap), Appliquer, OK (Entrée). Dialogue modal : focus
 // piégé, rendu à l'élément d'origine à la fermeture. Les réglages sont relus à l'ouverture (le
 // moteur a pu les changer : extension mémorisée, langue de la barre d'état) ; à l'application,
 // seuls les champs modifiés dans le dialogue s'écrivent, sur les réglages relus juste avant
@@ -23,6 +23,7 @@ import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { DisplaySection } from "./DisplaySection";
 import { LogsSection } from "./LogsSection";
+import { Mp4Section } from "./Mp4Section";
 import { NetworkSection } from "./NetworkSection";
 import { OttSection } from "./OttSection";
 import { overriddenLabel } from "./overridden";
@@ -55,6 +56,7 @@ const SECTIONS: Record<SettingsSection, (p: SectionProps) => JSX.Element> = {
   network: NetworkSection,
   workspace: WorkspaceSection,
   ott: OttSection,
+  mp4: Mp4Section,
 };
 
 /** Note du pied de la fenêtre, selon la section. */

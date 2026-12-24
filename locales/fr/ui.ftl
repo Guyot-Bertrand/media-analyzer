@@ -77,6 +77,7 @@ err-unsupported-not-ott = Opération possible seulement sur un contenu OTT (mani
 err-unsupported-not-mp4 = Opération possible seulement sur un fichier MP4 (ISO BMFF).
 err-unsupported-not-fragment = Un segment d'initialisation ne se désigne que pour un fragment ouvert seul.
 err-init-incompatible = Segment d'initialisation refusé ; le fragment reste ouvert.
+err-download = Échec du téléchargement.
 err-unsupported-path-not-utf8 = Chemin du fichier non pris en charge : ce n’est pas du texte UTF-8.
 err-unsupported-other = Opération non prise en charge pour ce fichier.
 err-workspace = La base de travail n’a pas pu être créée ou utilisée.
@@ -342,6 +343,8 @@ goto-not-a-number = « { $value } » n’est pas un index d’image : saisir 
 goto-beyond-end = L’image { $n } est au-delà de la dernière image du fichier.
 goto-pending = Attente de l’indexation : image { $n }
 goto-index-stopped = L’indexation s’est arrêtée avant l’image { $n }.
+goto-no-answer = Pas de réponse du moteur pour l’image { $n } : refaire « Aller à ».
+goto-not-ready = Le fichier n’est pas encore prêt : refaire « Aller à » dans un instant.
 bar-label = Barre de position
 bar-tip = Position dans le fichier : cliquer pour y aller. Repères : erreurs (rouge), avertissements (orange)
 bar-not-indexed = Partie hachurée : fichier pas encore indexé
@@ -617,6 +620,7 @@ report-sub-mp4-structure = Structure
 report-sub-mp4-samples = Échantillons
 report-sub-mp4-fragments = Fragments
 report-sub-mp4-cmaf = CMAF
+report-sub-mp4-declared = Déclaré/mesuré
 report-subfamily = Sous-famille
 report-subfamily-tip = Filtrer par sous-famille, nom exact (par exemple p1, continuity, h264)
 report-search = Rechercher dans les descriptions
@@ -1557,6 +1561,8 @@ set-sec-workspace = Espace de travail
 set-sec-workspace-desc = Dossier des bases des contenus ouverts et du cache des segments téléchargés ou reconstitués.
 set-sec-ott = OTT
 set-sec-ott-desc = Sources HLS : reconstitution des segments d’un direct et contrôle de l’alignement des segments entre variantes.
+set-sec-mp4 = MP4
+set-sec-mp4-desc = Fichiers MP4, MOV et fMP4 : comparaison de ce que le fichier déclare avec ce que son flux mesure.
 set-net-grp-timeouts = Délais et reprises
 set-net-connect = Délai de connexion
 set-net-connect-tip = Temps maximal pour établir la connexion TCP et TLS, de { $min } à { $max } ms
@@ -1609,6 +1615,11 @@ set-ott-tolerance = Tolérance de l’alignement des segments
 set-ott-tolerance-tip = Écart admis entre les débuts de segment de chaque variante et ceux de la variante de base, de 0 à { $max } ms ; 0 : automatique
 set-ott-tolerance-note = 0 : automatique (moitié de la durée d’une image). Compare les variantes d’une playlist entre elles ; sans rapport avec l’alignement des pistes d’un programme sur une image (vue Vidéo).
 set-unit-mib = Mio
+set-unit-pct = %
+set-mp4-grp-rates = Débits déclarés
+set-mp4-bitrate-tol = Tolérance des débits déclarés
+set-mp4-bitrate-tol-tip = Écart admis entre les débits que déclarent btrt et esds et ceux mesurés sur les échantillons, de { $min } à { $max } %
+set-mp4-bitrate-tol-note = Débit moyen signalé s’il s’écarte du débit mesuré de plus de cette part ; débit max signalé si le max mesuré sur une seconde le dépasse de plus de cette part (sauf si le max déclaré égale la moyenne déclarée, comme le fait FFmpeg : il n’est alors pas comparé). Pris en compte à la prochaine ouverture d’un fichier.
 
 ## Ouvrir une URL (OpenUrlDialog.dc.html, UI.URL.01)
 menu-file-open-url = Ouvrir une URL…
@@ -2502,3 +2513,83 @@ frag-init-remote = Fragment lu sur le réseau : désignez l’URL de son segmen
 frag-init-use-remembered = Utiliser { $name } (mémorisé)
 frag-init-use-remembered-tip = Associer le segment d’initialisation mémorisé pour les fragments de ce dossier
 analysis-status-starting = Analyses en cours de lancement
+
+## Télécharger puis ouvrir (M8c, NET.DL.01, NET.DL.02 ; sans maquette, Ruling 4)
+
+open-url-download = Télécharger puis ouvrir
+open-url-download-tip = Facultatif : sans cette case, l’URL s’ouvre directement depuis le serveur. Cochée, la ressource est d’abord copiée en local puis ouverte comme un fichier local ; une playlist HLS (.m3u8) est copiée avec ses segments (analyse hors ligne, état figé d’un direct)
+open-url-dest = Destination
+open-url-dest-workspace = Espace de travail
+open-url-dest-workspace-tip = Dans l’espace de travail : compté dans sa taille maximale, supprimé par « Vider l’espace de travail »
+open-url-dest-downloads = Dossier Téléchargements
+open-url-dest-downloads-tip = Dans votre dossier Téléchargements (XDG_DOWNLOAD_DIR), gardé ; un fichier existant n’est jamais écrasé
+open-url-download-go-tip = Télécharger puis ouvrir (Entrée)
+open-url-direct-warn = Ouverte directement depuis le serveur. Cochez « Télécharger puis ouvrir » pour une copie locale (analyse hors ligne, état figé d’un direct).
+open-url-dash-later = La copie locale DASH n’est pas encore disponible.
+download-title = Téléchargement
+download-title-hls = Copie locale HLS
+download-starting = Démarrage du téléchargement…
+download-bar = Progression du téléchargement
+download-progress = { $received } reçus sur { $total }
+download-progress-estimate = { $received } reçus sur { $total } estimés
+download-progress-unknown = { $received } reçus (taille inconnue)
+download-files = Fichiers : { $done } sur { $total }
+download-files-unknown = Fichiers : { $done }
+download-rate = Débit : { $rate }/s
+download-cancel = Annuler
+download-cancel-tip = Arrêter le téléchargement : le fichier partiel est supprimé ; une copie HLS garde ses fichiers complets, qu’une relance saute (Échap)
+download-live = Playlist en direct : la copie est un instantané des segments listés au moment du téléchargement ; la suite du direct n’est pas copiée.
+download-finished = { $n ->
+    [one] Copie terminée : { $count } fichier, { $bytes }. Le manifeste local s’ouvre.
+   *[other] Copie terminée : { $count } fichiers, { $bytes }. Le manifeste local s’ouvre.
+}
+download-missing = { $count ->
+    [one] { $count } ressource absente, que la copie garde absente :
+   *[other] { $count } ressources absentes, que la copie garde absentes :
+}
+download-missing-more = { $n ->
+    [one] et { $count } autre
+   *[other] et { $count } autres
+}
+download-missing-list = Ressources absentes de la copie
+download-missing-refused = URI refusée ou non résoluble : { $uri }
+download-cause-refused = refusée (fichier local, hors du serveur ou non résoluble)
+download-cause-unreachable = injoignable
+download-cause-status = statut HTTP { $status }
+download-cause-too-large = trop grande (plus de { $limit })
+download-cause-not-media = pas un média (playlist ou MPD)
+download-cause-name-collision = nom local déjà pris par une autre ressource
+download-cause-unwritable = écriture impossible
+download-cause-unreadable = playlist illisible
+download-close = Fermer
+download-close-tip = Fermer (Échap) ; la copie reste ouverte
+hls-copy-title = Copie locale HLS
+hls-copy-dest-workspace = Destination : espace de travail
+hls-copy-dest-downloads = Destination : dossier Téléchargements
+hls-copy-pending = Lecture du maître et des playlists… (jusqu’à une minute)
+hls-copy-variants = Variantes
+hls-copy-all = Toutes les variantes
+hls-copy-all-tip = Cocher ou décocher toutes les variantes
+hls-copy-variant = Variante { $rank }
+hls-copy-variant-rate-unknown = débit non déclaré
+hls-copy-variant-duration-unknown = durée inconnue
+hls-copy-variant-size-unknown = taille inconnue
+hls-copy-audio = Rendus audio (EXT-X-MEDIA)
+hls-copy-audio-tip = Copier aussi les rendus audio des groupes des variantes choisies
+hls-copy-iframe = Playlists I-frame (EXT-X-I-FRAME-STREAM-INF)
+hls-copy-iframe-tip = Copier aussi les playlists I-frame du maître
+hls-copy-estimate = Estimation : { $estimate } (débit déclaré × durée) · place libre : { $free }
+hls-copy-estimate-unknown = Estimation inconnue (débit ou durée non déclarés) · place libre : { $free } ; la place est vérifiée pendant la copie
+hls-copy-estimating = Estimation de la taille…
+hls-copy-too-large = Place insuffisante : l’estimation ({ $estimate }) dépasse la place libre ({ $free }) de la destination. Choisissez moins de variantes, ou l’autre destination.
+hls-copy-none = Cochez au moins une variante.
+hls-copy-live = Playlist en direct : la copie sera un instantané des segments listés au moment du téléchargement ; la suite du direct n’est pas copiée.
+hls-copy-rewritten = Le maître sera réécrit : les URI des variantes, rendus ou playlists I-frame non choisis deviennent des URL distantes absolues ; il n’est pas copié octet pour octet (l’original est gardé sous « .orig »).
+hls-copy-start = Télécharger
+hls-copy-start-tip = Copier les playlists et segments choisis, puis ouvrir le manifeste local
+hls-copy-cancel-tip = Échap
+hls-copy-close = Fermer
+hls-copy-close-tip = Fermer (Échap)
+recent-origin = Téléchargé depuis { $url }
+manifest-show-original = Voir l’original
+manifest-show-original-tip = Copie locale : afficher la playlist telle que reçue du serveur (« .orig »), avant la réécriture de ses URI ; mêmes numéros de ligne

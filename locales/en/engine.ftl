@@ -71,6 +71,8 @@ ott-encrypted-not-indexed = Encrypted variant ({ $method }): the segment table i
 ott-encrypted-no-decode = Encrypted variant ({ $method }): the transport stream is indexed, but pictures are neither decoded nor checked (their data is encrypted).
 ott-audio-rendition-m9 = Separate audio rendition “{ $name }”: only the segment table and events are read; audio analysis will come in a later version.
 ott-manifest-budget = Manifest too large: { $skipped } media playlists are not read (at most { $max } playlists, 64 MiB of text and 1,000,000 segments per manifest).
+ott-local-copy = Local copy of "{ $url }".
+ott-local-copy-live = Local copy of a live playlist ("{ $url }"): snapshot of the segments listed at download time; the rest of the live stream is not copied.
 hls-reconstructed = Unlisted segments reconstructed: { $before } before the playlist window and { $after } after, found { $mode ->
         [listing] by listing the directory
        *[probe] by probing the server
@@ -494,6 +496,29 @@ net-cancelled = Request cancelled ({ $url }).
 net-refused = Resource refused: a playlist read over the network can only designate an HTTP or HTTPS resource, not a local file ({ $url }).
 net-tls-insecure = Certificate ignored for { $host }: the connection is not verified ("Ignore certificate errors" option; ignored error: { $detail }).
 
+# Resource download (ma-engine, NET.DL.01)
+download-no-space = Not enough space for the download: { $needed } bytes needed, { $free } available at the destination (disk, or maximum working folder size).
+download-no-dir = Downloads folder not found: "{ $dir }" does not exist.
+download-dir-unknown = Downloads folder not found: it could not be determined. Choose the workspace as the destination.
+download-length-mismatch = Download interrupted: { $received } bytes received out of { $expected } announced; the partial file is deleted.
+download-stalled = Download interrupted: no data received for { $ms } ms (network settings read timeout); the partial file is deleted.
+download-is-playlist = This address is { $kind ->
+        [dash] a DASH manifest: it opens directly from the server
+        [hls] an HLS playlist: it opens directly from the server, or through the HLS local copy (playlist and segments)
+       *[other] a playlist or a manifest: it opens directly from the server
+    }, not as a single downloaded file. The downloaded file is deleted.
+download-manifest-budget = Copy not possible: { $cause ->
+        [rewrite] a rewritten playlist exceeds the manifest writing budget.
+        [uris] a playlist line carries too many URIs.
+        [plan] the copy plan (addresses and local paths) exceeds the manifest budget.
+        [dirs] the copy would create too many folders.
+       *[other] the playlists exceed the manifest reading budget (at most { $playlists } playlists, { $text } bytes of text and { $segments } segments).
+    }{ $fewer ->
+        [yes] {" "}Choose fewer variants.
+       *[no] {""}
+    }
+download-done = Download finished: { $path } ({ $bytes } bytes).
+
 # HLS playlist reading (ma-hls)
 hls-not-a-playlist = This text is not an HLS playlist: the first line is not #EXTM3U.
 hls-unknown-tag = Unknown tag ignored: { $tag }.
@@ -655,3 +680,22 @@ mp4-emsg-scheme-empty = Fragment { $fragment }: emsg box without a scheme (empty
 mp4-emsg-timescale-zero = Fragment { $fragment }: emsg box with a zero timescale; its time and duration have no unit.
 mp4-emsg-misplaced = Fragment { $fragment }: emsg box after the segment's first moof; it must precede it (ISO/IEC 23009-1).
 mp4-emsg-conflict = Fragment { $fragment }: emsg box with the same scheme ({ $scheme }), value and ID ({ $id }) as an earlier one, but different data.
+
+# Declared vs measured (ma-open, M8c): what the MP4 declares compared with what the stream measures
+mp4-decl-sync-not-rap = Track { $track }: { $field } declares sample { $sample } as sync ({ $declared }), but the stream has no access point there (picture { $measured }, NAL type { $nal_type }); { $count } such sample(s) for { $field } in the period.
+mp4-decl-rap-not-sync = Track { $track }: sample { $sample } is an access point in the stream ({ $measured }), but { $field } does not declare it as sync ({ $declared }); { $count } such sample(s) for { $field } in the period.
+mp4-decl-config-field = Track { $track }: the codec configuration declares { $field } = { $declared }, the stream has { $measured }.
+mp4-decl-param-set = Track { $track }: parameter set { $kind } { $id } of the sample entry differs from the stream's ({ $field }: declared { $declared }, measured { $measured }); { $count } occurrence(s).
+mp4-decl-dims = Track { $track }: declared dimension { $field } = { $declared }, the stream has { $measured }.
+mp4-decl-pasp = Track { $track }: declared pixel aspect ratio (pasp, { $field }) { $declared }, the stream has { $measured }.
+mp4-decl-colr = Track { $track }: declared colour (colr) { $field } = { $declared }, the stream has { $measured }.
+mp4-decl-duration = Track { $track }: duration declared by { $field } is { $declared } ms ({ $declared_ticks } ticks), the samples last { $measured } ms ({ $measured_ticks } ticks, timescale { $timescale }).
+mp4-decl-elst-not-on-sample = Track { $track }: video edit list entry { $entry } starts at media time { $declared } ({ $field }, track timescale), which is not the composition time of any sample; the nearest sample is composed at { $measured }.
+mp4-decl-bitrate = Track { $track }: declared bit rate { $field } ({ $source }) is { $declared } bit/s, measured bit rate is { $measured } bit/s, a difference beyond { $tolerance_pct } %.
+mp4-decl-frame-rate = Track { $track }: the stream declares a frame rate of { $declared } frames per second ({ $field } from the VUI or sequence header), the MP4 sample durations (timescale ÷ duration) give { $measured }.
+mp4-decl-limit = Track { $track }: declared vs measured check limit reached { $kind ->
+        [findings] ({ $limit } findings kept or pending); some of its differences between declared and measured are no longer reported.
+        [edits] ({ $limit } edit list entries); its later entries are no longer compared with the samples.
+        [durations] ({ $limit } distinct sample durations); its frame duration is no longer known, and neither its declared durations nor its edit list are judged any more.
+       *[flags] ({ $limit } pending flag ranges); the sync flags of its later fragments are no longer compared with the stream.
+    }

@@ -22,6 +22,10 @@
 //!   la liste d'édition (MP4.CHECK.02 à 04), en constats de la famille `MP4` ;
 //!   [`FragmentChecker`] les fragments, les contraintes CMAF et les `emsg` (MP4.CHECK.05 à 07),
 //!   fragment par fragment.
+//! - **Champs déclarés** (M8c) : dimensions, `pasp`, `colr` ([`VisualInfo`]), [`Btrt`], débits
+//!   de l'`esds` des [`SampleEntry`] et leurs offsets ([`DeclOffsets`]) ; drapeaux de
+//!   compatibilité et de contrainte du `hvcC` ([`HevcConfig`]) ; boîte qui déclare les drapeaux
+//!   d'un échantillon fragmenté ([`Traf::flag_source`]) ; débits mesurés ([`rates`]).
 //! - **Bornes** : [`Limits`] (profondeur, nombre de boîtes, taille d'une feuille lue) ; aucune
 //!   taille annoncée n'est allouée ; arithmétique saturée sur les tailles 64 bits.
 //!
@@ -40,6 +44,7 @@ pub mod messages;
 mod movie;
 mod path;
 mod protection;
+pub mod rates;
 mod registry;
 mod sample_entry;
 mod sidx;
@@ -61,14 +66,14 @@ pub use fields::{
     is_decoded,
 };
 pub use finding::{Finding, SubFamily};
-pub use fragment::{Fragment, FragmentReader, MDAT_SEARCH, Traf, Trailing};
+pub use fragment::{FlagDecl, FlagSource, Fragment, FragmentReader, MDAT_SEARCH, Traf, Trailing};
 pub use header::{BoxHeader, FourCc, read_header};
 pub use messages::MESSAGES;
 pub use movie::{Brands, Edit, Movie, MovieExtends, Track, Trex, parse_movie};
 pub use path::{BoxPath, fourcc_text, write_fourcc};
 pub use protection::{DrmSystem, Protection, Pssh, drm_system};
 pub use registry::{BoxInfo, Family, box_info, registry_len};
-pub use sample_entry::SampleEntry;
+pub use sample_entry::{Btrt, Colr, DeclOffsets, SampleEntry, VisualInfo};
 pub use sidx::{Sidx, SidxRef};
 pub use source::{ByteSource, ReadError};
 pub use tables::{

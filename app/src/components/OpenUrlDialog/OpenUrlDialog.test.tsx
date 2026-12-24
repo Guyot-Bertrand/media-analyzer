@@ -1,4 +1,4 @@
-import type { ApiError } from "@contract";
+import type { ApiError, DownloadInfo } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import { App } from "../../App";
@@ -268,5 +268,258 @@ describe("URL in the recents", () => {
     fireEvent.keyDown(document.body, CTRL_U);
     fireEvent.click(screen.getByTestId("open-url-recent"));
     expect(screen.getByTestId("open-url-field")).toHaveValue("https://u:p@cdn.lab/a/master.m3u8?token=t0k");
+  });
+});
+
+// « Télécharger puis ouvrir » (M8c, NET.DL.01, Tâche 9d).
+describe("download, then open", () => {
+  const WS_PATH = "/home/demo/.cache/media-analyzer/ws/downloads/x.ts";
+
+  function running(id: number, received: number, over: Partial<DownloadInfo> = {}): DownloadInfo {
+    return {
+      id,
+      url: "https://cdn.lab/x.ts",
+      state: "running",
+      received,
+      total: 4_000_000,
+      files_done: 0,
+      files_total: 1,
+      rate_bps: 1_000_000,
+      path: null,
+      missing: [],
+      missing_detail: null,
+      missing_more: null,
+      error: null,
+      ...over,
+    };
+  }
+
+  test("download checkbox unchecked by default, workspace default, last dest remembered", () => {
+    covers("NET.DL.01");
+    const { store } = renderApp(new FakeTransport());
+    fireEvent.keyDown(document.body, CTRL_U);
+    const box = screen.getByRole("checkbox", { name: "Télécharger puis ouvrir" });
+    expect(box).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: "Espace de travail" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Espace de travail" })).toBeDisabled();
+    fireEvent.click(box);
+    expect(screen.getByTestId("open-url-open")).toHaveTextContent("Ouvrir");
+    fireEvent.click(screen.getByRole("radio", { name: "Dossier Téléchargements" }));
+    expect(store.getState().prefs.downloadDest).toBe("downloads");
+    fireEvent.keyDown(screen.getByTestId("open-url-field"), { key: "Escape" });
+    fireEvent.keyDown(document.body, CTRL_U);
+    expect(screen.getByRole("checkbox", { name: "Télécharger puis ouvrir" })).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: "Dossier Téléchargements" })).toBeChecked();
+    expect(screen.getByTestId("open-url-open")).toHaveTextContent("Ouvrir");
+  });
+
+  test("download flow calls download_start then opens path", async () => {
+    covers("NET.DL.01");
+    const transport = new FakeTransport().on("download_start", () => 7).on("open", () => 3);
+    renderApp(transport);
+    fireEvent.keyDown(document.body, CTRL_U);
+    fireEvent.change(screen.getByTestId("open-url-field"), { target: { value: "https://cdn.lab/x.ts" } });
+    fireEvent.click(screen.getByTestId("open-url-download"));
+    fireEvent.click(screen.getByTestId("open-url-open"));
+    await waitFor(() => expect(transport.calls).toHaveLength(1));
+    expect(transport.calls[0]).toEqual({ method: "download_start", request: { request: { url: "https://cdn.lab/x.ts", dest: "workspace" } } });
+    expect(screen.queryByTestId("open-url-dialog")).toBeNull();
+    expect(screen.getByTestId("download-panel")).toBeInTheDocument();
+    act(() => transport.emit({ type: "download", info: running(7, 1000) }));
+    act(() => transport.emit({ type: "download", info: running(7, 4_000_000, { state: "done", path: WS_PATH, files_done: 1 }) }));
+    await waitFor(() => expect(transport.calls.filter((c) => c.method === "open")).toHaveLength(1));
+    expect(transport.calls.at(-1)).toEqual({ method: "open", request: { path: WS_PATH } });
+    // Un événement redit (relecture) n'ouvre pas une 2e fois.
+    act(() => transport.emit({ type: "download", info: running(7, 4_000_000, { state: "done", path: WS_PATH, files_done: 1 }) }));
+    expect(transport.calls.filter((c) => c.method === "open")).toHaveLength(1);
+    expect(screen.queryByTestId("download-panel")).toBeNull();
+  });
+
+  test("recent keeps local file with origin tooltip", async () => {
+    covers("NET.DL.01");
+    const url = "https://bob:s3cret@cdn.lab/x.ts";
+    const transport = new FakeTransport().on("download_start", () => 7).on("open", () => 3);
+    const host: Host = { ...fakeHost, stat: () => Promise.resolve({ isFile: true, size: 4_000_000, modifiedMs: OPENED }) };
+    const { store, unmount } = renderApp(transport, { host });
+    fireEvent.keyDown(document.body, CTRL_U);
+    fireEvent.change(screen.getByTestId("open-url-field"), { target: { value: url } });
+    fireEvent.click(screen.getByTestId("open-url-download"));
+    fireEvent.click(screen.getByTestId("open-url-open"));
+    await waitFor(() => expect(transport.calls).toHaveLength(1));
+    act(() => transport.emit({ type: "download", info: running(7, 4_000_000, { url, state: "done", path: WS_PATH, files_done: 1 }) }));
+    await waitFor(() => expect(transport.calls.some((c) => c.method === "open")).toBe(true));
+    const ready = syntheticReadySession(3);
+    const file = ready.file;
+    if (file === null) throw new Error("fichier synthétique");
+    act(() => store.setState({ connection: "up", sessionId: 3, session: { ...ready, file: { ...file, path: WS_PATH, name: "x.ts" } } }));
+    await waitFor(() => expect(store.getState().prefs.recent).toHaveLength(1));
+    // Le récent est le fichier local, l'URL d'origine (entière) le suit.
+    expect(store.getState().prefs.recent[0]).toEqual({ path: WS_PATH, size: 4_000_000, modifiedMs: OPENED, openedAt: expect.any(Number) as number, origin: url });
+    // Accueil suivant : la ligne du récent porte l'URL d'origine dans son infobulle.
+    const kept = store.getState().prefs.recent;
+    unmount();
+    renderApp(new FakeTransport(), { host, recent: kept });
+    const row = await screen.findByTestId("recent-row");
+    expect(row.getAttribute("data-tip")).toContain(`Téléchargé depuis ${url}`);
+  });
+
+  test("failure shows engine message and reopens dialog with url", async () => {
+    covers("NET.DL.01");
+    const transport = new FakeTransport().on("download_start", () => 9);
+    renderApp(transport);
+    fireEvent.keyDown(document.body, CTRL_U);
+    fireEvent.change(screen.getByTestId("open-url-field"), { target: { value: "https://cdn.lab/big.ts" } });
+    fireEvent.click(screen.getByTestId("open-url-download"));
+    fireEvent.keyDown(screen.getByTestId("open-url-field"), { key: "Enter" });
+    await waitFor(() => expect(screen.getByTestId("download-panel")).toBeInTheDocument());
+    const error = {
+      type: "download" as const,
+      message: { id: "download-no-space", params: [["needed", { type: "uint", value: 4_000_000 }], ["free", { type: "uint", value: 1_000 }]] },
+    } satisfies ApiError;
+    act(() => transport.emit({ type: "download", info: running(9, 0, { url: "https://cdn.lab/big.ts", state: "failed", error }) }));
+    const dialog = await screen.findByTestId("open-url-dialog");
+    expect(screen.queryByTestId("download-panel")).toBeNull();
+    expect(within(dialog).getByTestId("open-url-field")).toHaveValue("https://cdn.lab/big.ts");
+    expect(within(dialog).getByTestId("open-url-download")).toBeChecked();
+    const failure = within(dialog).getByTestId("open-url-failure");
+    expect(failure).toHaveTextContent("Échec du téléchargement");
+    expect(failure).toHaveTextContent("Place insuffisante pour le téléchargement");
+    // Le message vaut pour cette URL : retiré dès qu'elle change.
+    fireEvent.change(within(dialog).getByTestId("open-url-field"), { target: { value: "https://cdn.lab/small.ts" } });
+    expect(within(dialog).queryByTestId("open-url-failure")).toBeNull();
+  });
+
+  /** Refus `download-is-playlist` d'un genre lu par le moteur. */
+  const isPlaylist = (kind: string | null) =>
+    ({
+      type: "download" as const,
+      message: { id: "download-is-playlist", params: kind === null ? [] : [["kind", { type: "text", value: kind }]] },
+    }) satisfies ApiError;
+
+  /** Demande « Télécharger puis ouvrir » de `url`, que le moteur refuse comme playlist. */
+  const downloadPlaylist = (url: string): void => {
+    fireEvent.keyDown(document.body, CTRL_U);
+    fireEvent.change(screen.getByTestId("open-url-field"), { target: { value: url } });
+    fireEvent.click(screen.getByTestId("open-url-download"));
+    fireEvent.click(screen.getByTestId("open-url-open"));
+  };
+
+  // Ruling 35 (décision du porteur) : la case et un seul bouton « Ouvrir » ; la case décide.
+  test("one Open button whatever the box; no other action in the dialog", () => {
+    covers("NET.DL.01");
+    renderApp(new FakeTransport());
+    fireEvent.keyDown(document.body, CTRL_U);
+    fireEvent.change(screen.getByTestId("open-url-field"), { target: { value: "https://cdn.lab/live/index.m3u8" } });
+    const dialog = screen.getByTestId("open-url-dialog");
+    const actions = (): string[] =>
+      within(dialog)
+        .getAllByRole("button")
+        .filter((b) => b.closest(".open-url-recent") === null && !b.classList.contains("open-url-close"))
+        .map((b) => b.textContent ?? "");
+    expect(actions()).toEqual(["Annuler", "Ouvrir"]);
+    fireEvent.click(screen.getByTestId("open-url-download"));
+    expect(actions()).toEqual(["Annuler", "Ouvrir"]);
+    expect(screen.getByTestId("open-url-open")).toHaveClass("button-primary");
+  });
+
+  test("box unchecked: a playlist URL (by its extension) warns discreetly that it opens from the server", () => {
+    covers("NET.DL.01");
+    renderApp(new FakeTransport());
+    fireEvent.keyDown(document.body, CTRL_U);
+    const field = screen.getByTestId("open-url-field");
+    for (const url of ["https://cdn.lab/live/index.M3U8?token=a.ts", "https://cdn.lab/vod/manifest.mpd"]) {
+      fireEvent.change(field, { target: { value: url } });
+      const warn = screen.getByTestId("open-url-direct-warn");
+      expect(warn).toHaveTextContent("Ouverte directement depuis le serveur. Cochez « Télécharger puis ouvrir » pour une copie locale (analyse hors ligne, état figé d’un direct).");
+      expect(within(warn).getByRole("img", { name: "Avertissement" })).toBeInTheDocument();
+      expect(warn).not.toHaveAttribute("role", "alert");
+    }
+    // Sans extension de playlist : rien (jamais deviné).
+    for (const url of ["https://cdn.lab/live/index", "https://cdn.lab/x.ts", "https://cdn.lab/a.m3u8x"]) {
+      fireEvent.change(field, { target: { value: url } });
+      expect(screen.queryByTestId("open-url-direct-warn")).toBeNull();
+    }
+    // Case cochée : pas d'avertissement.
+    fireEvent.change(field, { target: { value: "https://cdn.lab/live/index.m3u8" } });
+    fireEvent.click(screen.getByTestId("open-url-download"));
+    expect(screen.queryByTestId("open-url-direct-warn")).toBeNull();
+  });
+
+  test("Enter with the box unchecked opens a playlist URL directly, never downloads", async () => {
+    covers("NET.DL.01");
+    const transport = new FakeTransport().on("open_url", () => 4);
+    renderApp(transport);
+    fireEvent.keyDown(document.body, CTRL_U);
+    fireEvent.change(screen.getByTestId("open-url-field"), { target: { value: "https://cdn.lab/live/index.m3u8" } });
+    fireEvent.keyDown(screen.getByTestId("open-url-field"), { key: "Enter" });
+    await waitFor(() => expect(transport.calls).toHaveLength(1));
+    expect(transport.calls[0]).toEqual({ method: "open_url", request: { url: "https://cdn.lab/live/index.m3u8" } });
+  });
+
+  test("box checked, HLS read by the engine: straight to the HLS copy window, no warning", async () => {
+    covers("NET.DL.01", "NET.DL.02");
+    const transport = new FakeTransport()
+      .on("download_start", () => isPlaylist("hls"))
+      .on("download_plan", () => new Promise(() => undefined));
+    renderApp(transport);
+    downloadPlaylist("https://cdn.lab/live/index");
+    expect(await screen.findByTestId("hls-copy-dialog")).toBeInTheDocument();
+    expect(screen.getByTestId("hls-copy-pending")).toBeInTheDocument();
+    expect(screen.queryByTestId("open-url-dialog")).toBeNull();
+    await waitFor(() => expect(transport.calls.filter((c) => c.method === "download_plan")).toHaveLength(1));
+    expect(transport.calls.find((c) => c.method === "download_plan")?.request).toMatchObject({ url: "https://cdn.lab/live/index" });
+  });
+
+  test("box checked, HLS URL by its extension: the HLS copy window, without asking the engine first", () => {
+    covers("NET.DL.02");
+    const transport = new FakeTransport().on("download_plan", () => new Promise(() => undefined));
+    renderApp(transport);
+    downloadPlaylist("https://cdn.lab/live/index.m3u8");
+    expect(screen.getByTestId("hls-copy-dialog")).toBeInTheDocument();
+    expect(transport.calls.some((c) => c.method === "download_start")).toBe(false);
+  });
+
+  test("box checked, DASH URL by its extension: a plain message, nothing else, nothing sent", () => {
+    covers("NET.DL.01");
+    const transport = new FakeTransport();
+    renderApp(transport);
+    downloadPlaylist("https://cdn.lab/vod/manifest.mpd");
+    const note = screen.getByTestId("open-url-dash-later");
+    expect(note).toHaveTextContent("La copie locale DASH n’est pas encore disponible.");
+    expect(within(note).queryByRole("img")).toBeNull();
+    expect(within(note).queryByRole("button")).toBeNull();
+    expect(screen.queryByTestId("open-url-direct-warn")).toBeNull();
+    expect(screen.getByTestId("open-url-open")).toHaveAttribute("aria-disabled", "true");
+    fireEvent.keyDown(screen.getByTestId("open-url-field"), { key: "Enter" });
+    expect(transport.calls).toHaveLength(0);
+    expect(screen.getByTestId("open-url-dialog")).toBeInTheDocument();
+  });
+
+  test("DASH read by the engine: back to the dialog, box unchecked, plain message; Enter opens directly", async () => {
+    covers("NET.DL.01");
+    const transport = new FakeTransport().on("download_start", () => isPlaylist("dash")).on("open_url", () => 4);
+    renderApp(transport);
+    downloadPlaylist("https://cdn.lab/vod/manifest");
+    const note = await screen.findByTestId("open-url-dash-later");
+    expect(note).toHaveTextContent("La copie locale DASH n’est pas encore disponible.");
+    expect(screen.getByTestId("open-url-download")).not.toBeChecked();
+    expect(screen.queryByTestId("open-url-failure")).toBeNull();
+    expect(screen.queryByTestId("hls-copy-dialog")).toBeNull();
+    fireEvent.keyDown(screen.getByTestId("open-url-field"), { key: "Enter" });
+    await waitFor(() => expect(transport.calls.filter((c) => c.method === "open_url")).toHaveLength(1));
+    expect(transport.calls.filter((c) => c.method === "download_start")).toHaveLength(1);
+  });
+
+  test("a playlist refusal whose kind the engine does not say is a plain failure, box kept checked", async () => {
+    covers("NET.DL.01");
+    // Le genre n'est jamais deviné (une URL en .m3u8 va d'emblée à la copie HLS, jamais ici).
+    const transport = new FakeTransport().on("download_start", () => isPlaylist(null));
+    renderApp(transport);
+    downloadPlaylist("https://cdn.lab/live/index");
+    const failure = await screen.findByTestId("open-url-failure");
+    expect(failure).toHaveTextContent("Échec du téléchargement");
+    expect(screen.getByTestId("open-url-download")).toBeChecked();
+    expect(screen.queryByTestId("open-url-dash-later")).toBeNull();
+    expect(screen.queryByTestId("hls-copy-dialog")).toBeNull();
   });
 });

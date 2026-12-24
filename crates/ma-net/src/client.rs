@@ -2,11 +2,12 @@
 //! crate.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -79,6 +80,8 @@ pub struct HttpMeta {
     /// Longueur entière de la ressource lue dans `Content-Range` (`bytes a-b/n`) d'une
     /// réponse `206` ; `None` sans plage ou si le serveur ne la donne pas (`*`).
     pub total: Option<u64>,
+    /// En-tête `Content-Disposition` brut (nom proposé d'un téléchargement).
+    pub content_disposition: Option<String>,
 }
 
 /// Échec d'une requête : genre, URL demandée, diagnostic technique (non traduit ; pour
@@ -95,6 +98,43 @@ pub struct NetError {
     pub kind: NetErrorKind,
     pub url: String,
     pub detail: String,
+}
+
+impl NetError {
+    /// `TooLarge` d'une écriture impossible faute de place ([`HttpClient::get_to`]), et non
+    /// d'un corps au-delà du plafond de l'appel.
+    #[must_use]
+    pub fn is_disk_full(&self) -> bool {
+        self.kind == NetErrorKind::TooLarge && self.detail.starts_with(DISK_FULL)
+    }
+
+    /// `TooLarge` d'un appel arrêté par son appelant (`on_block` a rendu `false` :
+    /// place refusée), et non d'un corps au-delà du plafond de l'appel.
+    #[must_use]
+    pub fn is_refused(&self) -> bool {
+        self.kind == NetErrorKind::TooLarge && self.detail.starts_with(REFUSED)
+    }
+
+    /// Écriture locale impossible autrement que faute de place ([`HttpClient::get_to`] :
+    /// droits, système de fichiers en lecture seule, erreur d'entrée/sortie…) : son genre.
+    /// `None` pour toute autre erreur (réseau, protocole).
+    #[must_use]
+    pub fn local_write(&self) -> Option<std::io::ErrorKind> {
+        use std::io::ErrorKind as K;
+        let rest = self.detail.strip_prefix(WRITE)?;
+        let name = rest.split(' ').next().unwrap_or_default();
+        Some(
+            [
+                K::NotFound,
+                K::PermissionDenied,
+                K::ReadOnlyFilesystem,
+                K::IsADirectory,
+            ]
+            .into_iter()
+            .find(|k| format!("{k:?}") == name)
+            .unwrap_or(K::Other),
+        )
+    }
 }
 
 /// Forme de journal : identifiants d'URL masqués.
@@ -146,6 +186,135 @@ enum Method {
         whole_cap: u64,
         prefix: bool,
     },
+    /// Corps écrit dans un fichier par [`HttpClient::get_to`] : les en-têtes puis chaque bloc
+    /// sont passés à l'appelant ([`Msg`]) ; `Range: bytes=<from>-` pour une reprise.
+    Stream {
+        from: Option<u64>,
+    },
+}
+
+/// Message du fil auxiliaire à l'appelant.
+enum Msg {
+    /// En-têtes d'une réponse 2xx (`Method::Stream`) : statut, début de `Content-Range`.
+    Head(HttpMeta, u16, Option<u64>),
+    /// Bloc du corps (`Method::Stream`).
+    Block(Vec<u8>),
+    /// Fin de l'essai.
+    Done(Result<Outcome, Failure>),
+}
+
+/// État d'un téléchargement dans un fichier ([`HttpClient::get_to`]), d'un essai à l'autre.
+struct Stream<'a> {
+    out: &'a mut File,
+    max_bytes: u64,
+    on_block: &'a mut dyn FnMut(u64, Option<u64>) -> bool,
+    /// Octets écrits dans `out` (sa longueur).
+    written: u64,
+    /// Longueur entière attendue, si connue.
+    total: Option<u64>,
+    /// `ETag` et `Last-Modified` de la réponse dont `out` tient le début.
+    validators: Option<(Option<String>, Option<String>)>,
+}
+
+impl Stream<'_> {
+    /// Vide le fichier : la réponse suivante est écrite depuis le début. Si des octets avaient
+    /// été écrits, l'appelant en est prévenu par `on_block(0, None)` (sa progression repart de
+    /// zéro).
+    fn restart(&mut self) -> Result<(), Failure> {
+        self.out.set_len(0).map_err(|e| write_failure(&e))?;
+        self.out
+            .seek(SeekFrom::Start(0))
+            .map_err(|e| write_failure(&e))?;
+        let had = self.written > 0;
+        self.written = 0;
+        self.total = None;
+        self.validators = None;
+        if had {
+            // Moins d'octets qu'avant : jamais refusé.
+            let _ = (self.on_block)(0, None);
+        }
+        Ok(())
+    }
+
+    /// En-têtes d'une réponse : reprise à la suite, ou réécriture depuis le début.
+    fn head(&mut self, meta: &HttpMeta, status: u16, start: Option<u64>) -> Result<(), Failure> {
+        let validators = (meta.etag.clone(), meta.last_modified.clone());
+        let append = status == 206
+            && self.written > 0
+            && start == Some(self.written)
+            && self.validators.as_ref() == Some(&validators);
+        if status == 206 && !append {
+            // Plage décalée ou ressource changée : la suite ne se raccorde pas ; la reprise
+            // suivante redemande la ressource entière.
+            self.restart()?;
+            return Err(Failure::new(
+                NetErrorKind::Protocol,
+                "reprise refusée : ressource changée ou plage décalée",
+                true,
+            ));
+        }
+        if !append {
+            // `200` (première réponse, ou serveur qui ignore `Range`) : tout est réécrit.
+            self.restart()?;
+            self.validators = Some(validators);
+        }
+        let total = if append {
+            meta.total.or(meta.len.map(|l| self.written + l))
+        } else {
+            meta.len
+        };
+        if total.is_some_and(|t| t > self.max_bytes) {
+            return Err(too_large(self.max_bytes));
+        }
+        self.total = total;
+        Ok(())
+    }
+
+    fn block(&mut self, b: &[u8]) -> Result<(), Failure> {
+        let n = b.len() as u64;
+        if self.written + n > self.max_bytes {
+            return Err(too_large(self.max_bytes));
+        }
+        self.out.write_all(b).map_err(|e| write_failure(&e))?;
+        self.written += n;
+        if !(self.on_block)(self.written, self.total) {
+            return Err(Failure::new(
+                NetErrorKind::TooLarge,
+                format!("{REFUSED} par l'appelant)"),
+                false,
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Début du détail d'un `TooLarge` dû à une écriture impossible faute de place (disque plein),
+/// et non à un plafond ([`NetError::is_disk_full`]). `limit` y vaut 0.
+const DISK_FULL: &str = "0 (disque plein";
+
+/// Début du détail d'un `TooLarge` d'un appel arrêté par son appelant
+/// ([`NetError::is_refused`]).
+const REFUSED: &str = "0 (place refusée";
+
+/// Début du détail d'une écriture locale impossible ([`NetError::local_write`]), suivi du
+/// genre de l'erreur (`Debug` de `std::io::ErrorKind`).
+const WRITE: &str = "écriture locale : ";
+
+/// Écriture du fichier impossible : place qui manque (`TooLarge`), sinon `Protocol` marqué
+/// écriture locale ([`NetError::local_write`]).
+fn write_failure(e: &std::io::Error) -> Failure {
+    if matches!(
+        e.kind(),
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+    ) {
+        Failure::new(NetErrorKind::TooLarge, format!("{DISK_FULL} : {e})"), false)
+    } else {
+        Failure::new(
+            NetErrorKind::Protocol,
+            format!("{WRITE}{:?} ({e})", e.kind()),
+            false,
+        )
+    }
 }
 
 /// Client HTTP(S) synchrone. Partageable entre fils (`Arc<HttpClient>`).
@@ -208,8 +377,68 @@ impl HttpClient {
     /// # Errors
     /// Voir [`NetErrorKind`] ; `Cancelled` moins de 50 ms après la levée de `cancel`.
     pub fn head(&self, url: &Url, cancel: &AtomicBool) -> Result<HttpMeta, NetError> {
-        self.call(Method::Head, url, None, 0, cancel)
+        self.call(Method::Head, url, None, 0, cancel, None)
             .map(|(meta, _, _)| meta)
+    }
+
+    /// Corps de `url` écrit dans `out` (vidé d'abord) par blocs de 64 Kio, sans le garder en
+    /// mémoire ; `on_block(reçus, total)` après chaque bloc (`false` : arrêt, `TooLarge`
+    /// [`NetError::is_refused`] — place refusée par l'appelant) ; `max_bytes` : plafond (place
+    /// libre), `TooLarge` au-delà (dès les en-têtes si `Content-Length` le dépasse) ; délai de
+    /// lecture entre deux blocs ; redirections, CA, `insecure` et identifiants d'URL comme
+    /// [`HttpClient::get`].
+    ///
+    /// Reprises (au plus [`HttpConfig::retries`], pauses de `get`) : une erreur reprenable avant
+    /// le 1er octet du corps rejoue la requête ; après, `Range: bytes=<octets écrits>-`. Une
+    /// réponse `206` qui commence à cette longueur, aux mêmes `ETag`/`Last-Modified` que la
+    /// 1re, est écrite à la suite ; une réponse `200` (serveur qui ignore `Range`) vide `out`
+    /// et tout est réécrit ; tout autre `206` vide `out` et la reprise suivante redemande la
+    /// ressource entière. Jamais d'octets ajoutés en double. Corps encore court, reprises
+    /// épuisées : `Protocol`. Rend les en-têtes de la dernière réponse, `len` et `total` étant
+    /// la longueur entière écrite.
+    ///
+    /// # Errors
+    /// Voir [`NetErrorKind`] ; `Cancelled` moins de 50 ms après la levée de `cancel` ; une
+    /// écriture impossible faute de place est `TooLarge`. `out` garde alors ce qui a été écrit :
+    /// à l'appelant de le supprimer.
+    pub fn get_to(
+        &self,
+        url: &Url,
+        out: &mut File,
+        max_bytes: u64,
+        cancel: &AtomicBool,
+        on_block: &mut dyn FnMut(u64, Option<u64>) -> bool,
+    ) -> Result<HttpMeta, NetError> {
+        let mut st = Stream {
+            out,
+            max_bytes,
+            on_block,
+            written: 0,
+            total: None,
+            validators: None,
+        };
+        st.restart().map_err(|f| Self::error(url, f))?;
+        let (mut meta, _, _) = self.call(
+            Method::Stream { from: None },
+            url,
+            None,
+            u64::MAX,
+            cancel,
+            Some(&mut st),
+        )?;
+        if let Some(t) = st.total
+            && t != st.written
+        {
+            let f = Failure::new(
+                NetErrorKind::Protocol,
+                format!("corps tronqué : {} octets sur {t}", st.written),
+                false,
+            );
+            return Err(Self::error(&meta.final_url, f));
+        }
+        meta.len = Some(st.written);
+        meta.total = Some(st.written);
+        Ok(meta)
     }
 
     /// Corps de `url`, ou de la plage `range` (`Range: bytes=…`, réponse `206` attendue).
@@ -227,7 +456,7 @@ impl HttpClient {
         max_bytes: u64,
         cancel: &AtomicBool,
     ) -> Result<Vec<u8>, NetError> {
-        self.call(Method::Get, url, range.as_ref(), max_bytes, cancel)
+        self.call(Method::Get, url, range.as_ref(), max_bytes, cancel, None)
             .map(|(_, body, _)| body)
     }
 
@@ -243,7 +472,7 @@ impl HttpClient {
         max_bytes: u64,
         cancel: &AtomicBool,
     ) -> Result<(Url, Vec<u8>), NetError> {
-        self.call(Method::Get, url, range.as_ref(), max_bytes, cancel)
+        self.call(Method::Get, url, range.as_ref(), max_bytes, cancel, None)
             .map(|(meta, body, _)| (meta.final_url, body))
     }
 
@@ -288,6 +517,7 @@ impl HttpClient {
             Some(&range),
             len,
             cancel,
+            None,
         )
     }
 
@@ -330,6 +560,7 @@ impl HttpClient {
             Some(&range),
             len,
             cancel,
+            None,
         )
     }
 
@@ -386,6 +617,7 @@ impl HttpClient {
         range: Option<&Range<u64>>,
         max_bytes: u64,
         cancel: &AtomicBool,
+        mut stream: Option<&mut Stream<'_>>,
     ) -> Result<(HttpMeta, Vec<u8>, bool), NetError> {
         let mut cur = url.clone();
         let mut hops = 0u32;
@@ -405,7 +637,17 @@ impl HttpClient {
                 Some(lax) if known_insecure => lax,
                 _ => &self.strict,
             };
-            match self.attempt(agent, method, &cur, range.cloned(), max_bytes, cancel) {
+            let method = resume_from(method, stream.as_deref());
+            let attempt = self.attempt(
+                agent,
+                method,
+                &cur,
+                range.cloned(),
+                max_bytes,
+                cancel,
+                stream.as_deref_mut(),
+            );
+            match attempt {
                 Ok(Outcome::Done(mut meta, body, whole)) => {
                     meta.final_url = cur;
                     return Ok((meta, body, whole));
@@ -482,6 +724,8 @@ impl HttpClient {
     }
 
     /// Un essai, sur un fil auxiliaire ; l'appelant observe `cancel` et la progression.
+    // `stream` : état du téléchargement de `get_to` (en-têtes et blocs reçus ici).
+    #[allow(clippy::too_many_arguments)]
     fn attempt(
         &self,
         agent: &Agent,
@@ -490,40 +734,54 @@ impl HttpClient {
         range: Option<Range<u64>>,
         max_bytes: u64,
         cancel: &AtomicBool,
+        mut stream: Option<&mut Stream<'_>>,
     ) -> Result<Outcome, Failure> {
+        let (tx, rx) = mpsc::sync_channel(4);
         let job = Job {
             agent: agent.clone(),
             method,
             url: url.clone(),
             range,
             max_bytes,
-            body_limit: self.cfg.read_timeout
-                + Duration::from_secs(
-                    match method {
-                        Method::GetOrWhole { whole_cap, .. } => whole_cap.max(max_bytes),
-                        _ => max_bytes,
-                    } / MIN_BODY_RATE
-                        + 1,
+            // Téléchargement dans un fichier : sans borne du corps entier (taille quelconque) ;
+            // le fil s'arrête au bloc suivant quand l'appelant n'attend plus, ou au délai de
+            // lecture.
+            body_limit: match method {
+                Method::Stream { .. } => None,
+                _ => Some(
+                    self.cfg.read_timeout
+                        + Duration::from_secs(
+                            match method {
+                                Method::GetOrWhole { whole_cap, .. } => whole_cap.max(max_bytes),
+                                _ => max_bytes,
+                            } / MIN_BODY_RATE
+                                + 1,
+                        ),
                 ),
+            },
             progress: Arc::new(AtomicU64::new(0)),
             stop: Arc::new(AtomicBool::new(false)),
+            sink: matches!(method, Method::Stream { .. }).then(|| tx.clone()),
         };
         let progress = Arc::clone(&job.progress);
         let stop = Arc::clone(&job.stop);
-        let (tx, rx) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("ma-net-http".into())
             .spawn(move || {
-                let _ = tx.send(job.run());
+                let _ = tx.send(Msg::Done(job.run()));
             })
             .map_err(|e| Failure::new(NetErrorKind::Protocol, e.to_string(), false))?;
         let first_limit = self.cfg.connect_timeout + self.cfg.read_timeout + SLACK;
         let mut seen = 0u64;
         let mut since = Instant::now();
         loop {
-            match rx.recv_timeout(SLICE) {
-                Ok(r) => return r,
-                Err(RecvTimeoutError::Timeout) => {}
+            let handled = match rx.recv_timeout(SLICE) {
+                Ok(Msg::Done(r)) => return r,
+                Ok(Msg::Head(meta, status, start)) => stream
+                    .as_deref_mut()
+                    .map_or(Ok(()), |s| s.head(&meta, status, start)),
+                Ok(Msg::Block(b)) => stream.as_deref_mut().map_or(Ok(()), |s| s.block(&b)),
+                Err(RecvTimeoutError::Timeout) => Ok(()),
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(Failure::new(
                         NetErrorKind::Protocol,
@@ -531,6 +789,10 @@ impl HttpClient {
                         false,
                     ));
                 }
+            };
+            if let Err(f) = handled {
+                stop.store(true, Ordering::SeqCst);
+                return Err(f);
             }
             if cancel.load(Ordering::SeqCst) {
                 stop.store(true, Ordering::SeqCst);
@@ -555,6 +817,16 @@ impl HttpClient {
                 ));
             }
         }
+    }
+}
+
+/// Reprise d'un téléchargement (`Method::Stream`) : à la suite de ce qui est écrit.
+fn resume_from(method: Method, stream: Option<&Stream<'_>>) -> Method {
+    match (method, stream) {
+        (Method::Stream { .. }, Some(s)) => Method::Stream {
+            from: (s.written > 0).then_some(s.written),
+        },
+        (m, _) => m,
     }
 }
 
@@ -626,6 +898,8 @@ fn agent(cfg: &HttpConfig, roots: &Arc<Vec<Certificate<'static>>>, lax: bool) ->
 }
 
 /// Issue d'un essai réussi.
+// Une valeur par requête, rendue aussitôt : la différence de taille est sans effet.
+#[allow(clippy::large_enum_variant)]
 enum Outcome {
     /// En-têtes, corps, et vrai si le corps est la ressource entière en réponse à une plage
     /// (`Method::GetOrWhole`).
@@ -641,12 +915,14 @@ struct Job {
     url: Url,
     range: Option<Range<u64>>,
     max_bytes: u64,
-    /// Borne du corps entier (`ureq`).
-    body_limit: Duration,
+    /// Borne du corps entier (`ureq`) ; aucune pour `Method::Stream`.
+    body_limit: Option<Duration>,
     /// Compteur de progression (en-têtes reçus, puis chaque bloc du corps).
     progress: Arc<AtomicU64>,
     /// Levé par l'appelant qui n'attend plus : le fil s'arrête au bloc suivant.
     stop: Arc<AtomicBool>,
+    /// `Method::Stream` : en-têtes et blocs passés à l'appelant.
+    sink: Option<SyncSender<Msg>>,
 }
 
 fn header(resp: &ureq::http::Response<ureq::Body>, name: &str) -> Option<String> {
@@ -661,18 +937,21 @@ impl Job {
         let url = self.url.as_str();
         let builder = match self.method {
             Method::Head => self.agent.head(url),
-            Method::Get | Method::GetOrWhole { .. } => self.agent.get(url),
+            Method::Get | Method::GetOrWhole { .. } | Method::Stream { .. } => self.agent.get(url),
         };
-        let builder = match &self.range {
-            Some(r) => builder.header(
+        let builder = match (&self.range, self.method) {
+            (Some(r), _) => builder.header(
                 "Range",
                 format!("bytes={}-{}", r.start, r.end.saturating_sub(1)),
             ),
-            None => builder,
+            (None, Method::Stream { from: Some(a) }) => {
+                builder.header("Range", format!("bytes={a}-"))
+            }
+            (None, _) => builder,
         };
         let resp = builder
             .config()
-            .timeout_recv_body(Some(self.body_limit))
+            .timeout_recv_body(self.body_limit)
             .build()
             .call()
             .map_err(|e| map_ureq(&e))?;
@@ -709,8 +988,21 @@ impl Job {
             // Posée par `HttpClient::call`, qui suit les redirections.
             final_url: self.url.clone(),
             total,
+            content_disposition: header(&resp, "content-disposition"),
         };
         if self.method == Method::Head {
+            return Ok(Outcome::Done(meta, Vec::new(), false));
+        }
+        if let Some(sink) = &self.sink {
+            let start = header(&resp, "content-range").and_then(|v| {
+                let v = v.trim().strip_prefix("bytes")?.trim_start();
+                v.split('-').next()?.trim().parse::<u64>().ok()
+            });
+            if sink.send(Msg::Head(meta.clone(), status, start)).is_err() {
+                return Err(cancelled());
+            }
+            let reader = resp.into_body().into_with_config().limit(u64::MAX).reader();
+            self.stream_body(reader, sink, len)?;
             return Ok(Outcome::Done(meta, Vec::new(), false));
         }
         let mut max_bytes = self.max_bytes;
@@ -737,6 +1029,44 @@ impl Job {
         let reader = resp.into_body().into_with_config().limit(u64::MAX).reader();
         let out = self.read_body(reader, len, max_bytes, cut)?;
         Ok(Outcome::Done(meta, out, whole))
+    }
+
+    /// Corps de la réponse passé bloc par bloc à l'appelant (`Method::Stream`) ; un corps plus
+    /// court que `len` (`Content-Length`) est une erreur de protocole, reprenable.
+    fn stream_body(
+        &self,
+        mut reader: impl Read,
+        sink: &SyncSender<Msg>,
+        len: Option<u64>,
+    ) -> Result<(), Failure> {
+        let mut buf = vec![0u8; CHUNK];
+        let mut got = 0u64;
+        loop {
+            if self.stop.load(Ordering::SeqCst) {
+                return Err(cancelled());
+            }
+            let n = match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(map_io(&e)),
+            };
+            got += n as u64;
+            self.progress.fetch_add(1, Ordering::SeqCst);
+            if sink.send(Msg::Block(buf[..n].to_vec())).is_err() {
+                return Err(cancelled());
+            }
+        }
+        if let Some(n) = len
+            && got < n
+        {
+            return Err(Failure::new(
+                NetErrorKind::Protocol,
+                format!("corps tronqué : {got} octets sur {n}"),
+                true,
+            ));
+        }
+        Ok(())
     }
 
     /// Corps de la réponse, au plus `max_bytes` octets : au-delà, `TooLarge`, ou corps coupé à

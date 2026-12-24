@@ -42,6 +42,9 @@ const NO_LIMIT: u64 = u64::MAX;
 
 const MIB: u64 = 1024 * 1024;
 
+/// Sous-dossier des téléchargements (`NET.DL.01`), dans le dossier de l'espace.
+const DOWNLOADS: &str = "downloads";
+
 /// Place occupée par l'espace de travail ([`Workspace::usage`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkspaceUsage {
@@ -1047,9 +1050,25 @@ fn entry_bytes(path: &Path) -> u64 {
     })
 }
 
+/// Octets des fichiers de l'arborescence `path`, sans suivre de lien.
+fn tree_bytes(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|e| match fs::symlink_metadata(e.path()) {
+            Ok(m) if m.is_file() => m.len(),
+            Ok(m) if m.is_dir() => tree_bytes(&e.path()),
+            _ => 0,
+        })
+        .fold(0u64, u64::saturating_add)
+}
+
 /// Place libre du disque de `dir` pour un utilisateur ordinaire (`statvfs` : `f_bavail` blocs de
 /// `f_frsize` octets) ; `None` si elle ne se lit pas.
-fn free_disk_bytes(dir: &Path) -> Option<u64> {
+#[must_use]
+pub fn free_disk_bytes(dir: &Path) -> Option<u64> {
     let s = rustix::fs::statvfs(dir).ok()?;
     Some(s.f_bavail.saturating_mul(s.f_frsize))
 }
@@ -1314,9 +1333,13 @@ impl Workspace {
                 used = used.saturating_add(entry_bytes(&e.path()));
             }
         }
+        let downloads = self.downloads_bytes();
         Ok(WorkspaceUsage {
-            used_bytes: used,
-            instance_bytes: self.bases_bytes().saturating_add(self.caches_bytes()),
+            used_bytes: used.saturating_add(downloads),
+            instance_bytes: self
+                .bases_bytes()
+                .saturating_add(self.caches_bytes())
+                .saturating_add(downloads),
             max_bytes: self.max_bytes(),
             free_disk_bytes: free_disk_bytes(&self.dir),
         })
@@ -1379,7 +1402,69 @@ impl Workspace {
             remove_logged(self.dir.join(n), &mut report);
         }
         cleanup(&self.dir, &self.instance, &mut report)?;
+        self.empty_downloads(&mut report);
         Ok(report)
+    }
+
+    /// Dossier des téléchargements `<espace>/downloads` (0700), créé à la demande ; compté dans
+    /// [`WorkspaceUsage::used_bytes`] et [`WorkspaceUsage::instance_bytes`], vidé par
+    /// [`Workspace::empty`]. Partagé par les instances : un fichier téléchargé reste jusqu'au
+    /// vidage.
+    ///
+    /// # Errors
+    /// [`StoreError::UnsafeWorkDir`] (motif `replaced`) si le dossier de l'espace a été remplacé,
+    /// ou si `downloads` existe sans être un dossier (un lien n'est jamais suivi) ; `Io` si la
+    /// création échoue.
+    pub fn downloads_dir(&self) -> Result<PathBuf, StoreError> {
+        check_same_dir(&self.dir_handle, &self.dir)?;
+        let path = self.dir.join(DOWNLOADS);
+        match DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+        let md = fs::symlink_metadata(&path)?;
+        if !md.is_dir() {
+            return Err(unsafe_dir(&path, "replaced"));
+        }
+        Ok(path)
+    }
+
+    /// Octets des fichiers sous `downloads` (sans suivre de lien) ; 0 s'il n'existe pas ou
+    /// n'est pas un dossier.
+    fn downloads_bytes(&self) -> u64 {
+        let path = self.dir.join(DOWNLOADS);
+        if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+            return 0;
+        }
+        tree_bytes(&path)
+    }
+
+    /// Supprime le contenu de `downloads` (dossiers compris, sans suivre de lien) ; le dossier
+    /// lui-même reste. Un `downloads` qui n'est pas un dossier n'est pas touché.
+    fn empty_downloads(&self, report: &mut CleanupReport) {
+        let path = self.dir.join(DOWNLOADS);
+        if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(&path) else {
+            report.unreadable.push(path);
+            return;
+        };
+        let mut names: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+        names.sort();
+        for p in names {
+            let r = match fs::symlink_metadata(&p) {
+                Ok(m) if m.is_dir() => fs::remove_dir_all(&p),
+                Ok(_) => fs::remove_file(&p),
+                Err(e) => Err(e),
+            };
+            match r {
+                Ok(()) => report.removed.push(p),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => report.failed.push(p),
+            }
+        }
     }
 
     /// Crée un cache de segments vide `<instance>-<n>.segs/` (0700) dans le dossier de l'espace ;

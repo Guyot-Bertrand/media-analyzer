@@ -296,7 +296,7 @@ fn read_manifest(
     let (text, base) = read_text(loc, &requested, opened, resolver).map_err(open_error)?;
     let (playlist, findings) = ma_hls::parse(&text, &base).map_err(|_| OpenError::Unrecognized)?;
     let text: Arc<str> = Arc::from(text);
-    let manifest = match playlist {
+    let mut manifest = match playlist {
         Playlist::Media(media) => {
             let mut m = media_only(loc, &requested, media, findings);
             m.texts.insert("variant:0".to_string(), text);
@@ -309,7 +309,63 @@ fn read_manifest(
             m
         }
     };
+    // Copie locale (`NET.DL.02`) : origine lue à côté du manifeste ouvert en fichier.
+    if let Location::File(p) = loc {
+        manifest.local_copy = super::copy::read_origin(p);
+        if manifest.local_copy.is_some()
+            && let Some(root) = p.parent()
+        {
+            manifest.originals = local_originals(&manifest, p, root, cancel)?;
+            manifest.copy_root = Some(root.to_path_buf());
+        }
+    }
     Ok(Arc::new(manifest))
+}
+
+/// Playlists lues d'une copie locale (`NET.DL.02`) qui ont un texte d'origine (`<nom>.orig`) :
+/// celles que la copie a réécrites. Existence seulement (un `symlink_metadata` par playlist
+/// lue, annulation vue à chacune) ; fichiers dans le dossier `root` de la copie seulement ; le
+/// texte est lu à la demande (revue I1/S17).
+fn local_originals(
+    m: &OttManifest,
+    manifest: &std::path::Path,
+    root: &std::path::Path,
+    cancel: &AtomicBool,
+) -> Result<HashMap<String, std::path::PathBuf>, OpenError> {
+    let file = |uri: &str| {
+        Url::parse(uri)
+            .ok()
+            .filter(|u| u.scheme() == "file")
+            .and_then(|u| u.to_file_path().ok())
+    };
+    let mut wanted: Vec<(String, Option<std::path::PathBuf>)> = Vec::new();
+    if m.media_only {
+        wanted.push(("variant:0".to_owned(), Some(manifest.to_path_buf())));
+    } else {
+        wanted.push(("master".to_owned(), Some(manifest.to_path_buf())));
+        for v in &m.variants {
+            wanted.push((format!("variant:{}", v.id), file(&v.uri)));
+        }
+        for r in &m.renditions {
+            wanted.push((
+                format!("rendition:{}", r.id),
+                r.uri.as_deref().and_then(file),
+            ));
+        }
+    }
+    let mut out = HashMap::new();
+    for (key, path) in wanted {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(OpenError::Abandoned);
+        }
+        if !m.texts.contains_key(&key) {
+            continue;
+        }
+        if let Some(path) = path.filter(|p| super::copy::original_path(p, root).is_some()) {
+            out.insert(key, path);
+        }
+    }
+    Ok(out)
 }
 
 /// Manifeste d'une playlist média ouverte directement : variante unique 0.
@@ -338,6 +394,9 @@ fn media_only(
         independent_segments: false,
         variant_audio: vec![None],
         texts: HashMap::new(),
+        local_copy: None,
+        originals: HashMap::new(),
+        copy_root: None,
     }
 }
 
@@ -518,6 +577,9 @@ fn from_master(
         independent_segments: master.independent_segments,
         variant_audio: master.variants.iter().map(|v| v.audio.clone()).collect(),
         texts,
+        local_copy: None,
+        originals: HashMap::new(),
+        copy_root: None,
     })
 }
 

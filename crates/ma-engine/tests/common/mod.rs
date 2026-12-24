@@ -465,6 +465,28 @@ pub fn options(
         decoders,
         resolver,
         test,
+        downloads_dir: None,
+    }
+}
+
+/// Moteur `FFmpeg` (logiciel) dont `f` ajuste les options (espace, dossier Téléchargements).
+pub fn engine_with_options(f: impl FnOnce(&mut EngineOptions)) -> TestEngine {
+    let config = TempDir::new().expect("dossier des réglages");
+    let files = TempDir::new().expect("dossier des fichiers");
+    let mut opts = options(
+        config.path(),
+        Arc::new(SoftwareFfmpeg(ma_ffmpeg::FfmpegFactory::default())),
+        Arc::new(FsResolver),
+        TestHooks::default(),
+    );
+    f(&mut opts);
+    let (engine, rx) =
+        Engine::start(opts).unwrap_or_else(|e| panic!("démarrage du moteur : {e:?}"));
+    TestEngine {
+        engine,
+        rx,
+        config,
+        files,
     }
 }
 

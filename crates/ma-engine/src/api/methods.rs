@@ -38,6 +38,9 @@ use super::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
 use super::{
     BoxGroups, BoxLocation, BoxMap, BoxSearchPage, BoxTarget, FragmentTimeline, Interleave,
 };
+use super::{
+    DownloadDest, DownloadId, DownloadInfo, DownloadRequest, HlsCopyChoice, HlsCopyPlanView,
+};
 use crate::Engine;
 
 /// Requête d'une méthode du moteur.
@@ -601,11 +604,17 @@ request!(ReconstructRequest, reconstruct -> SessionId, |r| (r.session, r.variant
 pub struct ManifestTextRequest {
     pub session: SessionId,
     pub playlist: ManifestRef,
+    /// Copie locale (`NET.DL.02`) : texte d'origine de la playlist (`<nom>.orig`, gardé par la
+    /// copie quand elle l'a réécrite) au lieu de la copie ; absent ou `false` : la copie.
+    /// Ajout de la Tâche 9d (M8c ; le contrat ne fait que grandir).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub original: Option<bool>,
 }
 request!(
     ManifestTextRequest,
     manifest_text -> Reply<ManifestText>,
-    |r| (r.session, r.playlist)
+    |r| (r.session, r.playlist, r.original.unwrap_or(false))
 );
 
 /// `variants` (M8a) : résumé des variantes et rendus du manifeste.
@@ -795,6 +804,48 @@ request!(
     |r| (r.session, r.scope, r.kind, r.with_message, r.from)
 );
 
+/// `download_start` (M8c, NET.DL.01) : télécharge la ressource `request.url` dans la destination
+/// `request.dest`, sur un fil dédié ; rend l'identifiant sans attendre (`Event::Download`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DownloadStartRequest {
+    pub request: DownloadRequest,
+}
+request!(
+    DownloadStartRequest,
+    download_start -> DownloadId,
+    |r| (r.request)
+);
+
+/// `download_cancel` (M8c) : arrête le téléchargement `download` et supprime son fichier
+/// partiel ; sans effet s'il est fini.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DownloadCancelRequest {
+    pub download: DownloadId,
+}
+request!(DownloadCancelRequest, download_cancel -> (), |r| (r.download));
+
+/// `download_info` (M8c) : état du téléchargement `download`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DownloadInfoRequest {
+    pub download: DownloadId,
+}
+request!(DownloadInfoRequest, download_info -> DownloadInfo, |r| (r.download));
+
+/// `download_plan` (M8c, NET.DL.02) : lit le maître (ou la playlist média) `url` et les
+/// playlists des variantes, rend les variantes proposées, l'estimation de la taille de `choice`
+/// et la place disponible dans `dest` ; délai borné.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DownloadPlanRequest {
+    pub url: String,
+    pub choice: HlsCopyChoice,
+    pub dest: DownloadDest,
+}
+request!(
+    DownloadPlanRequest,
+    download_plan -> HlsCopyPlanView,
+    |r| (r.url, r.choice, r.dest)
+);
+
 /// Liste unique des requêtes des méthodes à réponse JSON, dans l'ordre de `EngineMethods` :
 /// appelle la macro `$cb` avec ces types (chemins complets, sans import chez l'appelant). Les
 /// tables du TypeScript ([`super::ts`]) et le répartiteur (`dispatch`) en sont tirés.
@@ -860,7 +911,11 @@ macro_rules! with_json_methods {
             $crate::api::methods::FragmentTimelineRequest,
             $crate::api::methods::BoxGroupsRequest,
             $crate::api::methods::BoxGotoRequest,
-            $crate::api::methods::BoxSearchRequest
+            $crate::api::methods::BoxSearchRequest,
+            $crate::api::methods::DownloadStartRequest,
+            $crate::api::methods::DownloadCancelRequest,
+            $crate::api::methods::DownloadInfoRequest,
+            $crate::api::methods::DownloadPlanRequest
         ]
     };
 }

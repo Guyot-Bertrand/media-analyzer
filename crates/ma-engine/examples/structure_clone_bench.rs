@@ -102,6 +102,7 @@ fn run(args: &Args) -> Result<serde_json::Value, String> {
         workspace: None,
         decoders: Arc::new(FakeFactory::new(&src)),
         resolver: Arc::new(FsResolver),
+        downloads_dir: None,
         test: TestHooks::default(),
     })
     .map_err(|e| format!("démarrage du moteur : {e:?}"))?;

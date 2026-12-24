@@ -279,6 +279,7 @@ impl Recorder {
             )),
             decoders: Arc::new(SoftwareFfmpeg(ma_ffmpeg::FfmpegFactory::default())),
             resolver: Arc::new(FsResolver),
+            downloads_dir: None,
             test: TestHooks {
                 export_point: Some(Arc::new(move |p| at.at(p))),
                 ..TestHooks::default()
@@ -930,7 +931,11 @@ impl Recorder {
             buckets: 100,
         });
         for playlist in [ManifestRef::Master, ManifestRef::Variant { variant: 0 }] {
-            let _ = self.reply(ManifestTextRequest { session, playlist });
+            let _ = self.reply(ManifestTextRequest {
+                session,
+                playlist,
+                original: None,
+            });
         }
         let _ = self.reply(SegmentAlignmentRequest {
             session,

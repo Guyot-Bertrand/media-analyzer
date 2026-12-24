@@ -506,6 +506,7 @@ fn start_engine(config_dir: PathBuf, report: &Report<'_>) -> Option<Started> {
         workspace: None,
         decoders: Arc::new(ma_ffmpeg::FfmpegFactory::default()),
         resolver: Arc::new(ma_open::FsResolver),
+        downloads_dir: None,
         test: TestHooks::default(),
     };
     let (engine, events) = match Engine::start(opts) {
@@ -697,6 +698,7 @@ mod tests {
             workspace: Some(Arc::clone(&shared)),
             decoders: Arc::new(ma_ffmpeg::FfmpegFactory::default()),
             resolver: Arc::new(ma_open::FsResolver),
+            downloads_dir: None,
             test: TestHooks::default(),
         })
         .unwrap();

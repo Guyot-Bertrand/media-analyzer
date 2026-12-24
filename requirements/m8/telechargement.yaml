@@ -1,0 +1,76 @@
+# Télécharger puis ouvrir une URL (lot M8 : NET.DL.01 et NET.DL.02 en M8c, NET.DL.03 en M8d)
+# Demande et validation du porteur : 2026-12-23. Destination par défaut : espace de travail ;
+# case « Télécharger puis ouvrir » décochée d'office.
+
+- id: NET.DL.01
+  title: Télécharger puis ouvrir une ressource
+  description: >-
+    Dans « Ouvrir une URL », une case « Télécharger puis ouvrir » rapatrie la ressource (fichier TS,
+    MP4, ES brut, segment) en local puis l'ouvre comme un fichier local. Destination au choix :
+    l'espace de travail (supprimé avec lui) ou le dossier Téléchargements de l'utilisateur (gardé).
+    La case est décochée d'office ; la destination par défaut est l'espace de travail ; le dernier
+    choix de destination est retenu.
+  domain: F14
+  lot: M8
+  acceptance:
+    - La case est décochée à la première ouverture ; la destination proposée est l'espace de travail ; un autre choix de destination est retenu pour la fois suivante.
+    - "Destination « Espace de travail » : le fichier compte dans la taille maximale de l'espace de travail (WORK.MAX.01) et disparaît avec « Vider »."
+    - "Destination « Téléchargements » : dossier XDG_DOWNLOAD_DIR, à défaut ~/Téléchargements ou ~/Downloads ; un fichier existant n'est jamais écrasé (« nom (1).ts »)."
+    - Le nom vient du chemin de l'URL ou de Content-Disposition, nettoyé (aucun séparateur, aucun « .. », longueur bornée) ; à défaut, « telechargement.<ext> » selon le type détecté.
+    - Une barre de progression montre les octets reçus, le total s'il est connu et le débit ; « Annuler » arrête le téléchargement et supprime le fichier partiel.
+    - Si Content-Length dépasse la place libre (ou la place restante de l'espace de travail), le téléchargement est refusé avant de commencer ; sans Content-Length, il s'arrête proprement si la place vient à manquer.
+    - Un arrêt du flux plus long que le délai réseau des réglages, une taille reçue différente de Content-Length ou une erreur HTTP donnent un message clair ; le fichier partiel est supprimé.
+    - Fini, le fichier s'ouvre comme un fichier local ; les récents gardent le fichier local, avec l'URL d'origine dans son infobulle.
+    - Les réglages HTTPS (CA, ignorer les erreurs de certificat), les redirections et les identifiants d'URL s'appliquent comme pour une lecture à distance.
+  levels: [unit, ui]
+  source: demande du porteur du 2026-12-23 ; plan M8c (tâche ajoutée)
+  status: implemented
+
+- id: NET.DL.02
+  title: Télécharger un contenu HLS (copie locale de la playlist et des segments)
+  description: >-
+    Pour une playlist HLS, « Télécharger puis ouvrir » copie en local le maître, les playlists des
+    variantes choisies, leurs segments d'initialisation (EXT-X-MAP) et leurs segments, en reproduisant
+    l'arborescence du serveur (hôte/chemin) pour que les URI relatives restent valables. Seules les URI
+    absolues ou d'un autre hôte sont réécrites, en chemin relatif ; l'original est gardé à côté. La copie
+    s'ouvre ensuite comme un manifeste local.
+  domain: F14
+  lot: M8
+  acceptance:
+    - "La fenêtre propose : toutes les variantes, ou celles cochées ; rendus audio (EXT-X-MEDIA) en option ; playlists I-frame en option."
+    - Une estimation de taille (débit déclaré × durée de chaque variante choisie) est affichée et comparée à la place libre ; au-delà, le lancement est refusé avec un message.
+    - Les fichiers sont rangés sous « <destination>/<hôte>/<chemin du serveur> » ; une playlist aux URI relatives est copiée octet pour octet.
+    - Une URI absolue ou d'un autre hôte est réécrite en chemin relatif vers le sous-dossier de son hôte ; les numéros de ligne de la playlist ne changent pas ; l'original est gardé sous « <nom>.orig ».
+    - L'ouverture d'une copie lève un message d'information « copie locale de <URL d'origine> » ; la vue Manifeste peut afficher l'original.
+    - "EXT-X-BYTERANGE : la ressource est téléchargée une seule fois, entière ; la playlist n'est pas modifiée."
+    - "Contenu chiffré : segments copiés tels quels, jamais déchiffrés ; les URI de clé (EXT-X-KEY, EXT-X-SESSION-KEY) restent distantes et ne sont pas téléchargées."
+    - "Playlist en direct (sans EXT-X-ENDLIST ou PLAYLIST-TYPE:EVENT) : instantané de ce qui est listé au moment du téléchargement, avec un avertissement (le direct relève de M14)."
+    - Un segment absent n'arrête pas le téléchargement ; la liste des absents est donnée à la fin ; la copie les garde absents.
+    - La progression montre fichiers et octets (faits / total estimé) et le débit ; « Annuler » arrête et garde les fichiers complets ; relancer le même téléchargement saute les fichiers déjà complets (taille connue identique).
+    - Les téléchargements de segments sont parallèles dans la limite de connexions des réglages OTT ; chaque requête a un délai borné.
+    - Une ressource distante ne désigne jamais un fichier local (Ruling 11 de M8a) ; aucun chemin réécrit ne sort du dossier de destination.
+  levels: [unit, ui]
+  source: demande du porteur du 2026-12-23 ; plan M8c (tâche ajoutée)
+  status: implemented
+
+- id: NET.DL.03
+  title: Télécharger un contenu DASH (copie locale du MPD et des segments)
+  description: >-
+    Même chose que NET.DL.02 pour un MPD DASH : MPD, segments d'initialisation et segments des
+    Representations choisies (SegmentTemplate, SegmentTimeline, SegmentList, SegmentBase), arborescence
+    du serveur reproduite ; seules les BaseURL et URI absolues ou d'un autre hôte sont réécrites ;
+    l'original est gardé à côté.
+  domain: F14
+  lot: M8
+  acceptance:
+    - "La fenêtre propose : toutes les Representations, ou celles cochées ; AdaptationSets audio en option ; texte et miniatures en option."
+    - L'estimation de taille et le refus faute de place suivent NET.DL.02.
+    - Les segments calculés d'un SegmentTemplate sont résolus par le lecteur de MPD de M8d avant le téléchargement ; leur nombre est borné comme dans la vue Manifeste.
+    - "SegmentBase avec sidx : la ressource est téléchargée une seule fois, entière ; le MPD n'est pas modifié."
+    - Une BaseURL ou une URI absolue ou d'un autre hôte est réécrite en chemin relatif ; la ligne de chaque élément du MPD ne change pas ; l'original est gardé sous « <nom>.orig ».
+    - "Éléments xlink : non résolus ni téléchargés (M14) ; un message l'indique."
+    - "MPD dynamique : instantané avec avertissement (M14) ; ContentProtection : segments copiés chiffrés, jamais déchiffrés."
+    - Segments absents, progression, annulation, reprise, parallélisme, délais et règle « une ressource distante ne désigne jamais un fichier local » suivent NET.DL.02.
+  levels: [unit, ui]
+  source: demande du porteur du 2026-12-23 ; plan M8d (tâche ajoutée)
+  status: validated

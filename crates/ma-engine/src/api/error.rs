@@ -147,6 +147,8 @@ pub enum RequestField {
     Playlist,
     /// Ajout v1 (M8b) : page d'octets trop longue (`box_bytes`).
     Len,
+    /// Ajout v1 (M8c) : téléchargement inconnu (`download_info`, `download_cancel`).
+    Download,
 }
 
 impl RequestField {
@@ -171,6 +173,7 @@ impl RequestField {
             Self::Buckets => "buckets",
             Self::Playlist => "playlist",
             Self::Len => "len",
+            Self::Download => "download",
         }
     }
 }
@@ -244,6 +247,13 @@ pub enum ApiError {
     /// Ajout v1 (M8b) : segment d'initialisation désigné refusé (`mp4-init-incompatible`,
     /// raison `reason`, piste `track`) ; la session du fragment reste ouverte.
     InitIncompatible {
+        message: MsgRef,
+    },
+    /// Ajout v1 (M8c) : téléchargement interrompu : arrêt du flux plus long que le délai de
+    /// lecture (`download-stalled`), taille reçue différente de `Content-Length`
+    /// (`download-length-mismatch`). Les erreurs HTTP restent `Io` (`net`), la place qui manque
+    /// et le dossier Téléchargements introuvable `Workspace`.
+    Download {
         message: MsgRef,
     },
 }
@@ -359,7 +369,8 @@ impl ApiError {
             Self::Decode { message }
             | Self::Workspace { message }
             | Self::Internal { message }
-            | Self::InitIncompatible { message } => message.clone(),
+            | Self::InitIncompatible { message }
+            | Self::Download { message } => message.clone(),
         }
     }
 }

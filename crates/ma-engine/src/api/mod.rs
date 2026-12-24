@@ -23,6 +23,7 @@ mod bmff;
 mod boxes;
 #[cfg(feature = "dispatch")]
 pub mod dispatch;
+mod download;
 mod error;
 mod event;
 mod export;
@@ -51,6 +52,10 @@ pub use boxes::{
     BoxPlace, BoxSearchPage, BoxTarget, FragmentAggregate, FragmentBlock, FragmentTimeline,
     INTERLEAVE_SLICE_S, Interleave, InterleaveSlice, MAX_INTERLEAVE_SLICES, MAX_SEARCH_HITS,
     MAX_TIMELINE_BLOCKS, SEARCH_PAGE,
+};
+pub use download::{
+    DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState, HlsCopyChoice,
+    HlsCopyPlanView, HlsVariantChoice, MissingCause, MissingResource,
 };
 pub use error::{
     ApiError, FrameIndex, IoKind, NotDecodableReason, NotReadyReason, RequestField,
@@ -97,6 +102,9 @@ pub use methods::{
     BoxGotoRequest, BoxGroupsRequest, BoxMapRequest, BoxSearchRequest, FragmentTimelineRequest,
     InterleaveRequest,
 };
+pub use methods::{
+    DownloadCancelRequest, DownloadInfoRequest, DownloadPlanRequest, DownloadStartRequest,
+};
 pub use ott::{
     AlignmentPage, AlignmentRow, CleanupSummary, EventKindName, EventOrder, EventPage,
     EventSourceView, EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef,
@@ -116,8 +124,8 @@ pub use session::{
 };
 pub use settings::{
     AnalysisSettings, FormatChoice, FormatSettings, HwDecode, Language, LaunchPolicy, LogSettings,
-    NetworkSettings, OttSettings, ReportSettings, SETTINGS_VERSION, Settings, Theme, TrSettings,
-    UiSettings, VideoSettings, WorkspaceSettings,
+    Mp4Settings, NetworkSettings, OttSettings, ReportSettings, SETTINGS_VERSION, Settings, Theme,
+    TrSettings, UiSettings, VideoSettings, WorkspaceSettings,
 };
 pub use structure::{
     NodeKind, NodeState, StreamAnalysisName, StreamKindName, Structure, StructureNode,

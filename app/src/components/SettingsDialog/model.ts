@@ -2,16 +2,18 @@
 // (`Draft`) tiré des réglages relus, réglages rebâtis depuis le brouillon, cases de « Tout cocher »
 // par section. Bornes des champs : celles du contrat (`JUMP_GOPS_MIN/MAX`,
 // `MEAN_RATE_WINDOW_S_MIN/MAX`, `CONNECT_TIMEOUT_MS_MIN/MAX`…, dites dans les infobulles) ; au-delà
-// du type, refusé à la saisie. Sections facultatives `network`, `workspace` et `ott` (ajouts M8a) :
-// absentes, elles valent les défauts du moteur (`…_DEFAULT` du contrat) ; laissées absentes à
+// du type, refusé à la saisie. Sections facultatives `network`, `workspace`, `ott` (ajouts M8a) et
+// `mp4` (ajout M8c) : absentes, elles valent les défauts du moteur (`…_DEFAULT` du contrat) ; laissées absentes à
 // l'écriture tant que le dialogue n'y change rien.
 import {
+  BITRATE_TOLERANCE_PCT_DEFAULT,
   CONNECT_TIMEOUT_MS_DEFAULT,
   MAX_SIZE_MIB_DEFAULT,
   READ_TIMEOUT_MS_DEFAULT,
   RETRIES_DEFAULT,
   type ExportFormat,
   type FormatChoice,
+  type Mp4Settings,
   type NetworkSettings,
   type OttSettings,
   type Settings,
@@ -25,10 +27,10 @@ import type { Failure } from "../EmptyState/EmptyState";
 import { INDICATOR_NAMES } from "../TransportView/indicators";
 
 /** Section des réglages. */
-export type SettingsSection = "display" | "logs" | "tr101290" | "video" | "network" | "workspace" | "ott";
+export type SettingsSection = "display" | "logs" | "tr101290" | "video" | "network" | "workspace" | "ott" | "mp4";
 
-/** Ordre des sections (Reglages.dc.html). */
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = ["display", "logs", "tr101290", "video", "network", "workspace", "ott"];
+/** Ordre des sections (Reglages.dc.html ; MP4, ajout M8c sans maquette, en dernier). */
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = ["display", "logs", "tr101290", "video", "network", "workspace", "ott", "mp4"];
 
 /**
  * Réseau quand la section est absente : `NetworkSettings::default()` du moteur (nombres tirés du
@@ -51,12 +53,17 @@ export const WORKSPACE_DEFAULTS: WorkspaceSettings = { max_size_mib: MAX_SIZE_MI
  */
 export const OTT_DEFAULTS: OttSettings = { reconstruct: true, align_tolerance_ms: 0 };
 
+/** MP4 quand la section est absente (`Mp4Settings::default()`) : tolérance des débits de 10 %. */
+export const MP4_DEFAULTS: Mp4Settings = { bitrate_tolerance_pct: BITRATE_TOLERANCE_PCT_DEFAULT };
+
 /** Réseau en vigueur (défauts si la section est absente). */
 export const networkOf = (s: Settings): NetworkSettings => s.network ?? NETWORK_DEFAULTS;
 /** Espace de travail en vigueur. */
 export const workspaceOf = (s: Settings): WorkspaceSettings => s.workspace ?? WORKSPACE_DEFAULTS;
 /** OTT en vigueur. */
 export const ottOf = (s: Settings): OttSettings => s.ott ?? OTT_DEFAULTS;
+/** MP4 en vigueur. */
+export const mp4Of = (s: Settings): Mp4Settings => s.mp4 ?? MP4_DEFAULTS;
 
 /** Format d'export quand la section `[logs]` est absente (`ExportFormat::default()` du moteur). */
 const DEFAULT_EXPORT_FORMAT: ExportFormat = "csv";
@@ -77,7 +84,8 @@ export type NumField =
   | "read_timeout_ms"
   | "retries"
   | "max_size_mib"
-  | "align_tolerance_ms";
+  | "align_tolerance_ms"
+  | "bitrate_tolerance_pct";
 
 /** Plus grande valeur que le type du contrat accepte (u8 ou u32) : au-delà, refusée à la saisie. */
 const U8_MAX = 255;
@@ -115,9 +123,17 @@ const NUMBERS: Record<NumField, { get: (s: Settings) => number; set: (s: Setting
     set: (s, v) => ({ ...s, ott: { ...ottOf(s), align_tolerance_ms: v } }),
     max: U32_MAX,
   },
+  bitrate_tolerance_pct: {
+    get: (s) => mp4Of(s).bitrate_tolerance_pct,
+    set: (s, v) => ({ ...s, mp4: { ...mp4Of(s), bitrate_tolerance_pct: v } }),
+    max: U8_MAX,
+  },
 };
 
-type TrNumber = Exclude<NumField, "jump_gops" | "mute_after" | "connect_timeout_ms" | "read_timeout_ms" | "retries" | "max_size_mib" | "align_tolerance_ms">;
+type TrNumber = Exclude<
+  NumField,
+  "jump_gops" | "mute_after" | "connect_timeout_ms" | "read_timeout_ms" | "retries" | "max_size_mib" | "align_tolerance_ms" | "bitrate_tolerance_pct"
+>;
 
 function tr(k: TrNumber): { get: (s: Settings) => number; set: (s: Settings, v: number) => Settings; max: number } {
   return {
@@ -232,8 +248,8 @@ export function buildSettings(d: Draft, base: Settings): Settings | null {
 }
 
 /** Sections facultatives des réglages, valant leurs défauts quand elles sont absentes. */
-const OPTIONAL_SECTIONS = ["network", "workspace", "ott"] as const;
-const SECTION_DEFAULTS = { network: NETWORK_DEFAULTS, workspace: WORKSPACE_DEFAULTS, ott: OTT_DEFAULTS } as const;
+const OPTIONAL_SECTIONS = ["network", "workspace", "ott", "mp4"] as const;
+const SECTION_DEFAULTS = { network: NETWORK_DEFAULTS, workspace: WORKSPACE_DEFAULTS, ott: OTT_DEFAULTS, mp4: MP4_DEFAULTS } as const;
 
 /**
  * Section `k` absente des réglages relus et laissée à ses défauts dans le dialogue : rendue telle
@@ -298,6 +314,7 @@ export function checksOf(section: SettingsSection, d: Draft): { on: boolean[]; s
     // « Ne pas mémoriser les identifiants dans les récents » (choix de confidentialité).
     case "network":
     case "workspace":
+    case "mp4":
       return { on: [], set: () => (x) => x };
     case "ott":
       return {

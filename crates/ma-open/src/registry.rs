@@ -57,6 +57,8 @@ pub struct OpenOptions {
     pub syntax: Launch,
     /// Enveloppe du lecteur donné aux passes de fond (barrière de `ma-engine`).
     pub background_reader: Option<BackgroundReader>,
+    /// Contrôles MP4 déclaré/mesuré (M8c).
+    pub declared: crate::DeclaredOptions,
 }
 
 impl std::fmt::Debug for OpenOptions {
@@ -69,6 +71,7 @@ impl std::fmt::Debug for OpenOptions {
                 "background_reader",
                 &wrap_name(self.background_reader.as_ref()),
             )
+            .field("declared", &self.declared)
             .finish()
     }
 }
@@ -94,6 +97,7 @@ impl Default for OpenOptions {
             analysis: AnalysisOptions::default(),
             syntax: DEFAULT_SYNTAX_LAUNCH,
             background_reader: None,
+            declared: crate::DeclaredOptions::default(),
         }
     }
 }
@@ -853,6 +857,7 @@ impl Registry {
         BmffReader {
             syntax: o.syntax,
             background_reader: o.background_reader.clone(),
+            declared: o.declared,
             ..BmffReader::default()
         }
     }

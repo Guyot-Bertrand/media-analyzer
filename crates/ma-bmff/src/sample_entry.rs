@@ -1,6 +1,7 @@
 //! Entrées d'échantillon (`stsd`) : format, format d'origine d'une entrée chiffrée (`frma`),
 //! enregistrement de configuration (`avcC`, `hvcC`, `esds` direct ou dans le `wave` de
-//! `QuickTime`, `dac3`, `dec3`).
+//! `QuickTime`, `dac3`, `dec3`) ; champs déclarés comparés au flux par M8c : dimensions, `pasp`,
+//! `colr` d'une entrée visuelle, `btrt`, débits de l'`esds`.
 
 use ma_core::{Param, Severity};
 
@@ -11,7 +12,53 @@ use crate::header::FourCc;
 use crate::messages::MP4_COUNT_LIMIT;
 use crate::protection::{Protection, parse_sinf};
 use crate::source::{ByteSource, ReadError};
-use crate::tree::{BoxTree, Limits};
+use crate::tree::{BoxTree, Container, Limits, container};
+
+/// Couleur déclarée (`colr`, ISO/IEC 14496-12 §12.1.5) : `nclx` (ISO), `nclc` (`QuickTime`,
+/// sans indicateur d'intervalle), profil ICC (`rICC`, `prof`) non lu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Colr {
+    Nclx {
+        primaries: u16,
+        transfer: u16,
+        matrix: u16,
+        full_range: bool,
+    },
+    Nclc {
+        primaries: u16,
+        transfer: u16,
+        matrix: u16,
+    },
+    Icc,
+}
+
+/// Débits déclarés (`btrt`, ISO/IEC 14496-12 §8.5.2.2), en bits par seconde.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Btrt {
+    pub buffer_size: u32,
+    pub max_bitrate: u32,
+    pub avg_bitrate: u32,
+}
+
+/// Champs déclarés d'une entrée visuelle : dimensions de l'entrée, `pasp` (`hSpacing`,
+/// `vSpacing`), `colr`. Une boîte trop courte (ou un `colr` de type inconnu) laisse son champ à
+/// `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VisualInfo {
+    pub width: u16,
+    pub height: u16,
+    pub pasp: Option<(u32, u32)>,
+    pub colr: Option<Colr>,
+}
+
+/// Offsets des boîtes qui déclarent (position des messages de M8c) : boîte présente, lue ou non.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DeclOffsets {
+    pub pasp: Option<u64>,
+    pub colr: Option<u64>,
+    pub btrt: Option<u64>,
+    pub esds: Option<u64>,
+}
 
 /// Entrée d'échantillon.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +78,15 @@ pub struct SampleEntry {
     /// trame. Un `stsz` de taille constante 1 y compte des trames : la taille d'un échantillon
     /// est alors celle-ci (voir `samples`).
     pub pcm_frame_bytes: Option<u32>,
+    /// Entrée visuelle (`VisualSampleEntry`, `encv` compris) ; `None` pour les autres, ou si
+    /// ses dimensions manquent.
+    pub visual: Option<VisualInfo>,
+    /// `btrt` fille de l'entrée.
+    pub btrt: Option<Btrt>,
+    /// `(maxBitrate, avgBitrate)` du `DecoderConfigDescriptor` de l'`esds`.
+    pub esds_rates: Option<(u32, u32)>,
+    /// Offsets des boîtes `pasp`, `colr`, `btrt` et `esds` de l'entrée.
+    pub decl: DeclOffsets,
 }
 
 /// Première fille de `node` de type `kind`.
@@ -161,6 +217,7 @@ pub(crate) fn parse_entry(
         }
     };
     let mut capped = false;
+    let mut esds_rates = None;
     let (config, config_offset) = match &original {
         b"avc1" | b"avc2" | b"avc3" | b"avc4" => match config_box(child(tree, node, *b"avcC"))? {
             Some((at, b)) => {
@@ -189,10 +246,14 @@ pub(crate) fn parse_entry(
             let esds = child(tree, node, *b"esds")
                 .or_else(|| child(tree, node, *b"wave").and_then(|w| child(tree, w, *b"esds")));
             match config_box(esds)? {
-                Some((at, b)) => (
-                    parse_esds(&b).map_or(CodecConfig::Other, |i| es_config(i, &audio)),
-                    Some(at),
-                ),
+                Some((at, b)) => {
+                    let info = parse_esds(&b);
+                    esds_rates = info.and_then(|i| i.rates);
+                    (
+                        info.map_or(CodecConfig::Other, |i| es_config(i, &audio)),
+                        Some(at),
+                    )
+                }
                 None => (CodecConfig::Other, None),
             }
         }
@@ -221,6 +282,8 @@ pub(crate) fn parse_entry(
         f.track = Some(track);
         findings.push(f);
     }
+    let esds = config_offset.filter(|_| matches!(&original, b"mp4v" | b"mp4a"));
+    let (visual, btrt, decl) = declared(src, tree, node, esds)?;
     Ok(SampleEntry {
         format,
         original,
@@ -229,5 +292,104 @@ pub(crate) fn parse_entry(
         offset: n.header.offset,
         config_offset,
         pcm_frame_bytes: pcm_frame_bytes(original, &audio),
+        visual,
+        btrt,
+        esds_rates,
+        decl,
     })
+}
+
+/// Champs déclarés de l'entrée `node` : [`VisualInfo`] (entrée visuelle), `btrt`, offsets de
+/// `pasp`, `colr`, `btrt` et de l'`esds` (`esds`, déjà trouvé).
+fn declared(
+    src: &dyn ByteSource,
+    tree: &BoxTree,
+    node: u32,
+    esds: Option<u64>,
+) -> Result<(Option<VisualInfo>, Option<Btrt>, DeclOffsets), ReadError> {
+    let at =
+        |kind: FourCc| child(tree, node, kind).map(|c| (c, tree.nodes[c as usize].header.offset));
+    let (pasp, colr, btrt) = (at(*b"pasp"), at(*b"colr"), at(*b"btrt"));
+    let decl = DeclOffsets {
+        pasp: pasp.map(|p| p.1),
+        colr: colr.map(|p| p.1),
+        btrt: btrt.map(|p| p.1),
+        esds,
+    };
+    let format = tree.nodes[node as usize].header.kind;
+    let visual = if container(format, Some(*b"stsd")) == (Container::SampleEntry { skip: 78 }) {
+        visual_info(src, tree, node, pasp.map(|p| p.0), colr.map(|p| p.0))?
+    } else {
+        None
+    };
+    let btrt = match btrt {
+        Some((c, _)) => {
+            let b = read_head(src, tree, c, 12)?;
+            let mut c = Cur::new(&b);
+            match (c.u32(), c.u32(), c.u32()) {
+                (Some(buffer_size), Some(max_bitrate), Some(avg_bitrate)) => Some(Btrt {
+                    buffer_size,
+                    max_bitrate,
+                    avg_bitrate,
+                }),
+                _ => None,
+            }
+        }
+        None => None,
+    };
+    Ok((visual, btrt, decl))
+}
+
+/// Dimensions (`width`, `height` de la `VisualSampleEntry`, après 24 octets), `pasp` et `colr`
+/// d'une entrée visuelle ; `None` si les dimensions manquent.
+fn visual_info(
+    src: &dyn ByteSource,
+    tree: &BoxTree,
+    node: u32,
+    pasp: Option<u32>,
+    colr: Option<u32>,
+) -> Result<Option<VisualInfo>, ReadError> {
+    let b = read_head(src, tree, node, 28)?;
+    let mut c = Cur::new(&b);
+    let (Some(()), Some(width), Some(height)) = (c.skip(24), c.u16(), c.u16()) else {
+        return Ok(None);
+    };
+    let pasp = match pasp {
+        Some(p) => {
+            let b = read_head(src, tree, p, 8)?;
+            let mut c = Cur::new(&b);
+            c.u32().zip(c.u32())
+        }
+        None => None,
+    };
+    let colr = match colr {
+        Some(p) => parse_colr(&read_head(src, tree, p, 11)?),
+        None => None,
+    };
+    Ok(Some(VisualInfo {
+        width,
+        height,
+        pasp,
+        colr,
+    }))
+}
+
+/// Charge d'un `colr` ; `None` si coupée ou de type inconnu.
+fn parse_colr(b: &[u8]) -> Option<Colr> {
+    let mut c = Cur::new(b);
+    match &c.fourcc()? {
+        b"nclx" => Some(Colr::Nclx {
+            primaries: c.u16()?,
+            transfer: c.u16()?,
+            matrix: c.u16()?,
+            full_range: c.u8()? & 0x80 != 0,
+        }),
+        b"nclc" => Some(Colr::Nclc {
+            primaries: c.u16()?,
+            transfer: c.u16()?,
+            matrix: c.u16()?,
+        }),
+        b"rICC" | b"prof" => Some(Colr::Icc),
+        _ => None,
+    }
 }

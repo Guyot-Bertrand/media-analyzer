@@ -155,6 +155,21 @@ export const MAX_SIZE_MIB_DEFAULT = 20480;
 export const ALIGN_TOLERANCE_MS_MAX = 1000;
 
 /**
+ * Valeur minimale de `mp4.bitrate_tolerance_pct` (ramenée à la borne).
+ */
+export const BITRATE_TOLERANCE_PCT_MIN = 1;
+
+/**
+ * Valeur maximale de `mp4.bitrate_tolerance_pct` (ramenée à la borne).
+ */
+export const BITRATE_TOLERANCE_PCT_MAX = 100;
+
+/**
+ * Valeur de `mp4.bitrate_tolerance_pct` quand la section `mp4` est absente.
+ */
+export const BITRATE_TOLERANCE_PCT_DEFAULT = 10;
+
+/**
  * Boîtes rendues au plus par `boxes` (`truncated` au-delà).
  */
 export const MAX_BOX_PAGE = 2000;
@@ -254,7 +269,7 @@ export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "
  * Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en
  * TypeScript).
  */
-export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path" | "url" | "variant" | "rendition" | "segment" | "buckets" | "playlist" | "len";
+export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path" | "url" | "variant" | "rendition" | "segment" | "buckets" | "playlist" | "len" | "download";
 
 /**
  * Numéro d'une image dans sa piste, dans l'ordre de présentation ou de décodage.
@@ -269,7 +284,7 @@ export type ApiError = { "type": "no_session" } | { "type": "session_closed", se
  * Ajout v1 (M8a) : échec réseau (ouverture ou lecture d'une ressource HTTP(S), d'une
  * playlist ou d'un segment) ; `kind` vaut alors `other`. Absent pour une erreur locale.
  */
-net?: NetFailure, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "settings_changed" } | { "type": "internal", message: MsgRef, } | { "type": "init_incompatible", message: MsgRef, };
+net?: NetFailure, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "settings_changed" } | { "type": "internal", message: MsgRef, } | { "type": "init_incompatible", message: MsgRef, } | { "type": "download", message: MsgRef, };
 
 /**
  * Réponse d'une requête bornée ou différée ; cite toujours la session qui l'a produite.
@@ -465,7 +480,7 @@ export type DecodeNotice = { "type": "fell_back_to_software", pres_idx: number |
 /**
  * Événement du canal unique du moteur.
  */
-export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, index: IndexInfo, frames: Array<VideoFrames>, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "frame", session: SessionId, ticket: FrameTicket, outcome: FrameOutcome, } | { "type": "decode_mode", session: SessionId, video: number, mode: DecodeModeName, } | { "type": "decode", session: SessionId, video: number, notice: DecodeNotice, } | { "type": "analysis_available", session: SessionId, kinds: Array<AnalysisKind>, } | { "type": "report_counts", session: SessionId, counts: ReportCounts, } | { "type": "tls_insecure", session: SessionId, host: string, } | { "type": "resync" };
+export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, index: IndexInfo, frames: Array<VideoFrames>, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "frame", session: SessionId, ticket: FrameTicket, outcome: FrameOutcome, } | { "type": "decode_mode", session: SessionId, video: number, mode: DecodeModeName, } | { "type": "decode", session: SessionId, video: number, notice: DecodeNotice, } | { "type": "analysis_available", session: SessionId, kinds: Array<AnalysisKind>, } | { "type": "report_counts", session: SessionId, counts: ReportCounts, } | { "type": "tls_insecure", session: SessionId, host: string, } | { "type": "download", info: DownloadInfo, } | { "type": "resync" };
 
 /**
  * Langue de l'interface.
@@ -586,7 +601,11 @@ workspace?: WorkspaceSettings | null,
 /**
  * Ajout v1 (M8a) : sources OTT ; `None` : valeurs par défaut.
  */
-ott?: OttSettings | null, };
+ott?: OttSettings | null,
+/**
+ * Ajout v1 (M8c) : contrôles MP4 ; `None` : valeurs par défaut.
+ */
+mp4?: Mp4Settings | null, };
 
 /**
  * Codec d'une piste vidéo.
@@ -2091,6 +2110,16 @@ reconstruct: boolean,
 align_tolerance_ms: number, };
 
 /**
+ * Réglages des contrôles MP4 (M8c).
+ */
+export type Mp4Settings = {
+/**
+ * Tolérance des débits déclarés (`btrt`, `esds`) contre les débits mesurés, en % ; 1 à 100 ;
+ * lue à l'ouverture d'un fichier (un fichier déjà ouvert garde celle de son ouverture).
+ */
+bitrate_tolerance_pct: number, };
+
+/**
  * Format d'un manifeste.
  */
 export type OttFormatName = "hls";
@@ -2347,7 +2376,13 @@ export type ManifestLine = { kind: ManifestLineKind, text: string, errors: numbe
  * Texte d'une playlist (`Engine::manifest_text`) : texte d'origine intact, lignes
  * reconstituées insérées à leur place (HLS.RECON.07).
  */
-export type ManifestText = { uri: string, lines: Array<ManifestLine>, };
+export type ManifestText = { uri: string, lines: Array<ManifestLine>,
+/**
+ * Copie locale (`NET.DL.02`) : la playlist a un texte d'origine (`<nom>.orig`), que
+ * `manifest_text` rend avec `original` (« Voir l'original » de la vue Manifeste) ; absent
+ * ou `false` sinon. Ajout de la Tâche 9d (M8c).
+ */
+has_original?: boolean | null, };
 
 /**
  * Ligne d'une variante du résumé des variantes.
@@ -2798,6 +2833,168 @@ export type BoxPlace = { offset: number, fragment: number | null, };
 export type BoxLocation = { path: Array<number>, offset: number, fragment: number | null, };
 
 /**
+ * Destination d'un téléchargement.
+ */
+export type DownloadDest = "workspace" | "downloads";
+
+/**
+ * Téléchargement : compteur du processus à partir de 1, jamais réutilisé.
+ */
+export type DownloadId = number;
+
+/**
+ * Requête d'un téléchargement (`download_start`).
+ */
+export type DownloadRequest = {
+/**
+ * URL `http` ou `https` (identifiants `user:pass@` permis).
+ */
+url: string, dest: DownloadDest,
+/**
+ * Copie locale HLS (`NET.DL.02`) : playlists et segments choisis, rangés sous
+ * `<destination>/<hôte>/<chemin du serveur>` ; `None` : ressource seule (une playlist est
+ * alors refusée, `download-is-playlist`). Ajout de la Tâche 9c (le contrat ne fait que
+ * grandir).
+ */
+hls?: HlsCopyChoice | null, };
+
+/**
+ * État d'un téléchargement.
+ */
+export type DownloadState = "running" | "done" | "cancelled" | "failed";
+
+/**
+ * État d'un téléchargement (`download_info`, `Event::Download`).
+ */
+export type DownloadInfo = { id: DownloadId,
+/**
+ * URL telle que demandée, identifiants compris (décision du porteur du 2026-12-22), comme
+ * `NetFailure::url`.
+ */
+url: string, state: DownloadState,
+/**
+ * Octets reçus (écrits).
+ */
+received: number,
+/**
+ * Taille entière, si le serveur la donne ; pour une copie HLS en cours, l'estimation
+ * (débit déclaré × durée), puis les octets reçus une fois finie.
+ */
+total: number | null,
+/**
+ * Fichiers finis (1 pour une ressource seule, une fois finie ; pour une copie HLS, fichiers
+ * traités : copiés, sautés car déjà complets, ou notés absents).
+ */
+files_done: number,
+/**
+ * Fichiers à télécharger, si connu.
+ */
+files_total: number | null,
+/**
+ * Débit récent, en octets par seconde.
+ */
+rate_bps: number,
+/**
+ * Fichier (ou manifeste local) à ouvrir, fini.
+ */
+path: string | null,
+/**
+ * Ressources absentes (copie HLS, Tâche 9c) ; vide pour une ressource seule.
+ */
+missing: Array<string>,
+/**
+ * Ressources absentes d'une copie HLS finie, avec leur raison (même ordre que `missing`) ;
+ * `null` pour une ressource seule. Ajout de la Tâche 9c, ronde 1.
+ */
+missing_detail?: Array<MissingResource> | null,
+/**
+ * Ressources absentes d'une copie HLS finie au-delà des 10 000 listées dans `missing` :
+ * comptées, non listées (Ruling 13) ; `null` pour une ressource seule. Ajout de la
+ * Tâche 9c, ronde 3.
+ */
+missing_more?: number | null,
+/**
+ * Cause d'un échec (`Failed`).
+ */
+error: ApiError | null, };
+
+/**
+ * Choix d'une copie locale HLS (`NET.DL.02`).
+ */
+export type HlsCopyChoice = {
+/**
+ * Rangs des variantes du maître ; `null` : toutes.
+ */
+variants: Array<number> | null,
+/**
+ * Rendus audio (`EXT-X-MEDIA`) des groupes des variantes choisies.
+ */
+audio: boolean,
+/**
+ * Playlists I-frame (`EXT-X-I-FRAME-STREAM-INF`).
+ */
+iframe: boolean, };
+
+/**
+ * Variante proposée dans la fenêtre de choix d'une copie HLS.
+ */
+export type HlsVariantChoice = {
+/**
+ * Rang dans le maître (0 pour une playlist média seule).
+ */
+rank: number,
+/**
+ * `BANDWIDTH` déclaré, en bit/s (0 s'il manque).
+ */
+bandwidth: number, resolution: [number, number] | null,
+/**
+ * Somme des `EXTINF` de sa playlist, en secondes (0 si elle n'a pas pu être lue).
+ */
+duration_s: number, };
+
+/**
+ * Plan d'une copie HLS (`download_plan`) : variantes proposées (toutes, choisies ou non),
+ * estimation de la taille des choisies et place disponible dans la destination.
+ */
+export type HlsCopyPlanView = { variants: Array<HlsVariantChoice>,
+/**
+ * Σ `BANDWIDTH` × durée / 8 des variantes (et playlists I-frame) choisies, en octets ;
+ * le débit d'une variante couvre ses rendus audio. 0 pour une playlist média seule.
+ */
+estimate_bytes: number,
+/**
+ * Place disponible : disque moins la marge, borne restante de l'espace de travail, moins
+ * les téléchargements en cours. `download_start` refuse une estimation au-delà.
+ */
+free_bytes: number,
+/**
+ * Une playlist choisie est en direct : la copie sera un instantané.
+ */
+live: boolean,
+/**
+ * Le manifeste copié (maître, ou playlist média demandée) sera réécrit : une de ses URI
+ * (variante, rendu, playlist I-frame non choisis, URI absolue…) change, il n'est donc pas
+ * copié octet pour octet et son original est gardé sous `<nom>.orig`. Calculé par la
+ * réécriture du plan elle-même. Ajout de la Tâche 9d, ronde 1 (le contrat ne fait que
+ * grandir).
+ */
+master_rewritten?: boolean | null, };
+
+/**
+ * Ressource absente d'une copie HLS (`DownloadInfo::missing_detail`).
+ */
+export type MissingResource = {
+/**
+ * URL entière (identifiants compris, décision du porteur du 2026-12-22).
+ */
+url: string, cause: MissingCause, };
+
+/**
+ * Raison d'une ressource absente d'une copie HLS.
+ */
+export type MissingCause = { "type": "refused" } | { "type": "unreachable", net: NetFailure, } | { "type": "too_large", limit: number, } | { "type": "not_media" } | { "type": "name_collision" } | { "type": "unwritable" } | { "type": "unreadable" };
+
+/**
  * `open` : ouvre `path` (chaîne UTF-8 ; format imposé par `format`, sinon détecté).
  */
 export type OpenRequest = { path: string, format?: FormatChoice | null,
@@ -3059,7 +3256,13 @@ export type ReconstructRequest = { session: SessionId, variant: number, };
 /**
  * `manifest_text` (M8a) : texte d'une playlist du manifeste, lignes reconstituées insérées.
  */
-export type ManifestTextRequest = { session: SessionId, playlist: ManifestRef, };
+export type ManifestTextRequest = { session: SessionId, playlist: ManifestRef,
+/**
+ * Copie locale (`NET.DL.02`) : texte d'origine de la playlist (`<nom>.orig`, gardé par la
+ * copie quand elle l'a réécrite) au lieu de la copie ; absent ou `false` : la copie.
+ * Ajout de la Tâche 9d (M8c ; le contrat ne fait que grandir).
+ */
+original?: boolean | null, };
 
 /**
  * `variants` (M8a) : résumé des variantes et rendus du manifeste.
@@ -3156,6 +3359,30 @@ export type BoxGotoRequest = { session: SessionId, scope: BoxScopeRef, target: B
 export type BoxSearchRequest = { session: SessionId, scope: BoxScopeRef, kind?: string | null, with_message: boolean, from: number, };
 
 /**
+ * `download_start` (M8c, NET.DL.01) : télécharge la ressource `request.url` dans la destination
+ * `request.dest`, sur un fil dédié ; rend l'identifiant sans attendre (`Event::Download`).
+ */
+export type DownloadStartRequest = { request: DownloadRequest, };
+
+/**
+ * `download_cancel` (M8c) : arrête le téléchargement `download` et supprime son fichier
+ * partiel ; sans effet s'il est fini.
+ */
+export type DownloadCancelRequest = { download: DownloadId, };
+
+/**
+ * `download_info` (M8c) : état du téléchargement `download`.
+ */
+export type DownloadInfoRequest = { download: DownloadId, };
+
+/**
+ * `download_plan` (M8c, NET.DL.02) : lit le maître (ou la playlist média) `url` et les
+ * playlists des variantes, rend les variantes proposées, l'estimation de la taille de `choice`
+ * et la place disponible dans `dest` ; délai borné.
+ */
+export type DownloadPlanRequest = { url: string, choice: HlsCopyChoice, dest: DownloadDest, };
+
+/**
  * `frame_pixels` : octets de l'image d'un ticket, hors JSON.
  */
 export type FramePixelsRequest = { session: SessionId, ticket: FrameTicket, };
@@ -3231,6 +3458,10 @@ export type EngineMethods = {
   box_groups: { request: BoxGroupsRequest, response: Reply<BoxGroups> },
   box_goto: { request: BoxGotoRequest, response: Reply<BoxLocation | null> },
   box_search: { request: BoxSearchRequest, response: Reply<BoxSearchPage> },
+  download_start: { request: DownloadStartRequest, response: DownloadId },
+  download_cancel: { request: DownloadCancelRequest, response: null },
+  download_info: { request: DownloadInfoRequest, response: DownloadInfo },
+  download_plan: { request: DownloadPlanRequest, response: HlsCopyPlanView },
 };
 
 /**

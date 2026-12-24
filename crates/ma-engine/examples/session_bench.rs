@@ -6,7 +6,7 @@
 //! cargo build --release -p ma-engine --example session_bench --features ma-ffmpeg/ffmpeg6
 //! MA_WORK_DIR=target/work target/release/examples/session_bench --file <ts> \
 //!     [--mode auto|sw] [--view fit:1920x1080] [--analysis auto|never|loop|loop-syntax] \
-//!     [--jump-gops <1..4>] [--nav-cache-frames <n>] [--gate-free <Mio>:<ms>] \
+//!     [--jump-gops <1..4>] [--nav-cache-frames <n>] [--gate-free <Mio>:<ms>] [--no-declared] \
 //!     [--cancel index|transport|syntax|export:<ms>] [--export <n>] [--overhead] \
 //!     [--events 10hz|none] [--nav-worst] [--thumbs] [--index-only] [--passes nav|idle] \
 //!     [--poll-ms <n>] [--variant <n>] --json <out>
@@ -41,6 +41,9 @@
 //! - `--gate-free <Mio>:<ms>` (feature `bench`) : fenêtre libre d'un lecteur de fond après une
 //!   attente à la barrière de navigation, imposée par `TestHooks::gate_free` (réglage du plancher
 //!   de progression de D5).
+//! - `--no-declared` (feature `bench`) : contrôles déclaré/mesuré MP4 coupés
+//!   (`TestHooks::no_declared`, `DeclaredOptions::enabled = false`) : surcoût des contrôles M8c
+//!   sur l'indexation, par paires avec et sans (`docs/20-mesures-m8c.md`).
 //!
 //! **Autres scénarios** (un par exécution) :
 //! - `--thumbs` : 200 pas avant puis 200 pas arrière seuls ; puis les mêmes, avec, tous les 10
@@ -193,6 +196,8 @@ struct Args {
     jump_gops: Option<u8>,
     nav_cache_frames: Option<usize>,
     gate_free: Option<(u64, Duration)>,
+    /// `--no-declared` : contrôles déclaré/mesuré MP4 coupés (feature `bench`).
+    no_declared: bool,
     task: Task,
     json: PathBuf,
     /// `--variant <n>` : variante analysée de la playlist maître `file`.
@@ -266,6 +271,7 @@ fn parse_args() -> Result<Args, String> {
     let (mut file, mut json, mut jump_gops, mut nav_cache_frames) = (None, None, None, None);
     let (mut gate_free, mut variant) = (None, None);
     let (mut sw, mut analysis, mut task) = (false, Analysis::Never, Task::Nav);
+    let mut no_declared = false;
     let mut area = Size { w: 1920, h: 1080 };
     while let Some(flag) = it.next() {
         let mut value = || it.next().ok_or(format!("{flag} attend une valeur"));
@@ -295,6 +301,7 @@ fn parse_args() -> Result<Args, String> {
                 );
             }
             "--gate-free" => gate_free = Some(parse_gate_free(&value()?)?),
+            "--no-declared" => no_declared = true,
             "--cancel" => task = parse_cancel(&value()?)?,
             "--export" => {
                 task = Task::Export(
@@ -334,9 +341,13 @@ fn parse_args() -> Result<Args, String> {
             other => return Err(format!("option inconnue : {other}")),
         }
     }
-    if (nav_cache_frames.is_some() || gate_free.is_some()) && !cfg!(feature = "bench") {
+    if (nav_cache_frames.is_some() || gate_free.is_some() || no_declared)
+        && !cfg!(feature = "bench")
+    {
         return Err(
-            "--nav-cache-frames et --gate-free demandent la feature `bench` de ma-engine".into(),
+            "--nav-cache-frames, --gate-free et --no-declared demandent la feature `bench` de \
+             ma-engine"
+                .into(),
         );
     }
     Ok(Args {
@@ -347,6 +358,7 @@ fn parse_args() -> Result<Args, String> {
         jump_gops,
         nav_cache_frames,
         gate_free,
+        no_declared,
         task,
         json: json.ok_or("--json requis")?,
         variant,
@@ -532,12 +544,14 @@ fn start(args: &Args, launch: LaunchPolicy, mute_after: Option<u32>) -> Result<B
     {
         test.nav_cache_frames = args.nav_cache_frames;
         test.gate_free = args.gate_free;
+        test.no_declared = args.no_declared;
     }
     let (engine, rx) = Engine::start(EngineOptions {
         config_dir: Some(config.path().to_owned()),
         workspace: None,
         decoders: Arc::new(FfmpegFactory::default()),
         resolver: Arc::new(FsResolver),
+        downloads_dir: None,
         test,
     })
     .map_err(|e| format!("démarrage du moteur : {e:?}"))?;
@@ -1031,6 +1045,7 @@ fn common_json(b: &Bench, args: &Args, o: &Opened) -> Value {
         "jump_gops": b.engine.settings().video.jump_gops,
         "nav_cache_frames": args.nav_cache_frames,
         "gate_free": args.gate_free.map(|(b, t)| json!({"mib": b >> 20, "ms": ms(t)})),
+        "declared_checks": !args.no_declared,
         "frames": o.total,
         "frame_size": o.full.map(|f| [f.w, f.h]),
         "seed": SEED,
@@ -1674,6 +1689,7 @@ fn task_index_only(args: &Args) -> Result<Value, String> {
         "file": args.file.display().to_string(),
         "opened": opened_json(&o),
         "poll_ms": POLL_MS.load(Ordering::SeqCst),
+        "declared_checks": !args.no_declared,
         "index_job_ms": index_final.map(|at| ms(at.duration_since(o.t0))),
         "vm_hwm_kb": vm_hwm_kb(),
     }))

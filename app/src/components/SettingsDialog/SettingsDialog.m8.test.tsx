@@ -1,6 +1,6 @@
-// Sections Réseau, Espace de travail et OTT des réglages (Tâche 19 de M8a, UI.SET.01). Le faux
-// moteur suit le contrat réel : `settings` sans sections `network`, `workspace`, `ott` (défauts du
-// moteur), `set_settings` rend la valeur gardée, `workspace_usage` et `empty_workspace` sans
+// Sections Réseau, Espace de travail et OTT des réglages (Tâche 19 de M8a, UI.SET.01), et MP4
+// (Tâche 7 de M8c, MP4.DECL.05). Le faux moteur suit le contrat réel : `settings` sans sections
+// `network`, `workspace`, `ott`, `mp4` (défauts du moteur), `set_settings` rend la valeur gardée, `workspace_usage` et `empty_workspace` sans
 // paramètre, `empty_workspace` refusé par une `ApiError::Workspace` tant qu'un contenu est ouvert.
 // Chemins d'exemple sous `/home/demo` seulement.
 import type { ApiError, CleanupSummary, Settings, SetSettingsRequest, WorkspaceUsageView } from "@contract";
@@ -406,5 +406,60 @@ describe("ott settings", () => {
     const built = buildSettings(none, { ...syntheticSettings(), network: null });
     expect(built?.network).toBeNull();
     expect(built).not.toHaveProperty("ott");
+  });
+});
+
+describe("mp4 settings", () => {
+  test("the declared bit rate tolerance defaults to 10 %, is bounded by the contract and read at the next open", async () => {
+    covers("UI.SET.01", "MP4.DECL.05");
+    const { t } = engine();
+    renderWithApp(<Harness section="mp4" />, { transport: t });
+    const d = await dialog();
+    expect(within(d).getByRole("tab", { name: "MP4" })).toHaveAttribute("aria-selected", "true");
+    const tol = within(d).getByRole("textbox", { name: "Tolérance des débits déclarés" });
+    // Défaut du moteur (section absente).
+    expect(tol).toHaveValue("10");
+    expect(within(d).getByRole("group", { name: "Débits déclarés" })).toBeInTheDocument();
+    expect(plain(tol.getAttribute("data-tip"))).toContain("de 1 à 100 %");
+    expect(tol).toHaveAccessibleDescription(/prochaine ouverture d’un fichier/);
+    // Aucune case : pas de « Tout cocher ».
+    expect(within(d).queryByTestId("settings-check-all")).toBeNull();
+    // Au-delà du type (u8), refusé à la saisie.
+    fireEvent.change(tol, { target: { value: "300" } });
+    expect(tol).toHaveAttribute("aria-invalid", "true");
+    fireEvent.change(tol, { target: { value: "5" } });
+    fireEvent.click(within(d).getByRole("button", { name: "OK" }));
+    await screen.findByTestId("closed");
+    expect(writes(t)[0]?.settings.mp4).toEqual({ bitrate_tolerance_pct: 5 });
+    expect(writes(t)[0]?.settings).not.toHaveProperty("ott");
+  });
+
+  test("the tolerance refuses what is outside u8 (256, abc) and accepts 0 and 101, which the engine clamps", async () => {
+    covers("UI.SET.01", "MP4.DECL.05");
+    const { t } = engine();
+    renderWithApp(<Harness section="mp4" />, { transport: t });
+    const d = await dialog();
+    const tol = within(d).getByRole("textbox", { name: "Tolérance des débits déclarés" });
+    for (const bad of ["256", "abc"]) {
+      fireEvent.change(tol, { target: { value: bad } });
+      expect(tol, bad).toHaveAttribute("aria-invalid", "true");
+    }
+    for (const ok of ["0", "101"]) {
+      fireEvent.change(tol, { target: { value: ok } });
+      expect(tol, ok).not.toHaveAttribute("aria-invalid", "true");
+    }
+    fireEvent.click(within(d).getByRole("button", { name: "OK" }));
+    await screen.findByTestId("closed");
+    expect(writes(t)[0]?.settings.mp4).toEqual({ bitrate_tolerance_pct: 101 });
+  });
+
+  test("left at its default, the mp4 section stays absent", () => {
+    covers("UI.SET.01", "MP4.DECL.05");
+    const prefs = { density: "compact", themeFollowsSystem: false, syntaxHex: false, forgetUrlCredentials: false } as const;
+    const base = syntheticSettings();
+    const built = buildSettings(draftOf(base, prefs), base);
+    expect(built).not.toHaveProperty("mp4");
+    const set: Settings = { ...base, mp4: { bitrate_tolerance_pct: 25 } };
+    expect(draftOf(set, prefs).numbers.bitrate_tolerance_pct).toBe("25");
   });
 });

@@ -71,6 +71,8 @@ ott-encrypted-not-indexed = Variante chiffrée ({ $method }) : la table des seg
 ott-encrypted-no-decode = Variante chiffrée ({ $method }) : le flux de transport est indexé, mais les images ne sont ni décodées ni contrôlées (leurs données sont chiffrées).
 ott-audio-rendition-m9 = Rendu audio séparé « { $name } » : seuls la table des segments et les événements sont lus ; l'analyse audio viendra dans une version ultérieure.
 ott-manifest-budget = Manifeste trop volumineux : { $skipped } playlists médias ne sont pas lues (au plus { $max } playlists, 64 Mio de texte et 1 000 000 de segments par manifeste).
+ott-local-copy = Copie locale de « { $url } ».
+ott-local-copy-live = Copie locale d'une playlist en direct (« { $url } ») : instantané des segments listés au moment du téléchargement ; la suite du direct n'est pas copiée.
 hls-reconstructed = Segments non listés reconstitués : { $before } avant la fenêtre de la playlist et { $after } après, trouvés { $mode ->
         [listing] par listage du dossier
        *[probe] par sondage du serveur
@@ -494,6 +496,29 @@ net-cancelled = Requête annulée ({ $url }).
 net-refused = Ressource refusée : une playlist lue sur le réseau ne peut désigner qu'une ressource HTTP ou HTTPS, pas un fichier local ({ $url }).
 net-tls-insecure = Certificat ignoré pour { $host } : la connexion n'est pas vérifiée (option « Ignorer les erreurs de certificat » ; erreur ignorée : { $detail }).
 
+# Téléchargement d'une ressource (ma-engine, NET.DL.01)
+download-no-space = Place insuffisante pour le téléchargement : { $needed } octets nécessaires, { $free } disponibles dans la destination (disque, ou taille maximale de l'espace de travail).
+download-no-dir = Dossier Téléchargements introuvable : « { $dir } » n'existe pas.
+download-dir-unknown = Dossier Téléchargements introuvable : il n'a pas pu être déterminé. Choisissez l'espace de travail comme destination.
+download-length-mismatch = Téléchargement interrompu : { $received } octets reçus sur { $expected } annoncés ; le fichier partiel est supprimé.
+download-stalled = Téléchargement interrompu : aucune donnée reçue depuis { $ms } ms (délai de lecture des réglages réseau) ; le fichier partiel est supprimé.
+download-is-playlist = Cette adresse est { $kind ->
+        [dash] un manifeste DASH : il s'ouvre directement depuis le serveur
+        [hls] une playlist HLS : elle s'ouvre directement depuis le serveur, ou par la copie locale HLS (playlist et segments)
+       *[other] une playlist ou un manifeste : elle s'ouvre directement depuis le serveur
+    }, pas comme un fichier téléchargé seul. Le fichier téléchargé est supprimé.
+download-manifest-budget = Copie impossible : { $cause ->
+        [rewrite] une playlist réécrite dépasse le budget d'écriture d'un manifeste.
+        [uris] une ligne de playlist porte trop d'URI.
+        [plan] le plan de copie (adresses et chemins locaux) dépasse le budget d'un manifeste.
+        [dirs] la copie créerait trop de dossiers.
+       *[other] les playlists dépassent le budget de lecture d'un manifeste (au plus { $playlists } playlists, { $text } octets de texte et { $segments } segments).
+    }{ $fewer ->
+        [yes] {" "}Choisissez moins de variantes.
+       *[no] {""}
+    }
+download-done = Téléchargement terminé : { $path } ({ $bytes } octets).
+
 # Lecture des playlists HLS (ma-hls)
 hls-not-a-playlist = Ce texte n'est pas une playlist HLS : la première ligne n'est pas #EXTM3U.
 hls-unknown-tag = Balise inconnue ignorée : { $tag }.
@@ -655,3 +680,22 @@ mp4-emsg-scheme-empty = Fragment { $fragment } : boîte emsg sans schéma (sche
 mp4-emsg-timescale-zero = Fragment { $fragment } : boîte emsg de timescale nul ; son instant et sa durée n'ont pas d'unité.
 mp4-emsg-misplaced = Fragment { $fragment } : boîte emsg après le 1er moof du segment ; elle doit le précéder (ISO/IEC 23009-1).
 mp4-emsg-conflict = Fragment { $fragment } : boîte emsg de même schéma ({ $scheme }), valeur et identifiant ({ $id }) qu'une précédente, mais aux données différentes.
+
+# Déclaré contre mesuré (ma-open, M8c) : ce que le MP4 déclare comparé à ce que le flux mesure
+mp4-decl-sync-not-rap = Piste { $track } : { $field } déclare l'échantillon { $sample } synchrone ({ $declared }), mais le flux n'y a pas de point d'accès (image { $measured }, type de NAL { $nal_type }) ; { $count } échantillon(s) dans ce cas pour { $field } sur la période.
+mp4-decl-rap-not-sync = Piste { $track } : l'échantillon { $sample } est un point d'accès du flux ({ $measured }), mais { $field } ne le déclare pas synchrone ({ $declared }) ; { $count } échantillon(s) dans ce cas pour { $field } sur la période.
+mp4-decl-config-field = Piste { $track } : la configuration du codec déclare { $field } = { $declared }, le flux a { $measured }.
+mp4-decl-param-set = Piste { $track } : le jeu de paramètres { $kind } { $id } de l'entrée d'échantillon diffère de celui du flux ({ $field } : déclaré { $declared }, mesuré { $measured }) ; { $count } occurrence(s).
+mp4-decl-dims = Piste { $track } : dimension déclarée { $field } = { $declared }, le flux a { $measured }.
+mp4-decl-pasp = Piste { $track } : rapport d'aspect des pixels déclaré (pasp, { $field }) { $declared }, le flux a { $measured }.
+mp4-decl-colr = Piste { $track } : couleur déclarée (colr) { $field } = { $declared }, le flux a { $measured }.
+mp4-decl-duration = Piste { $track } : durée déclarée par { $field } de { $declared } ms ({ $declared_ticks } ticks), celle des échantillons est de { $measured } ms ({ $measured_ticks } ticks, timescale { $timescale }).
+mp4-decl-elst-not-on-sample = Piste { $track } : l'entrée { $entry } de la liste d'édition vidéo commence au temps média { $declared } ({ $field }, timescale de la piste), qui n'est l'instant de composition d'aucun échantillon ; l'échantillon le plus proche est composé à { $measured }.
+mp4-decl-bitrate = Piste { $track } : débit déclaré { $field } ({ $source }) de { $declared } bit/s, débit mesuré de { $measured } bit/s, écart au-delà de { $tolerance_pct } %.
+mp4-decl-frame-rate = Piste { $track } : le flux déclare une fréquence de { $declared } images par seconde ({ $field } du VUI ou de l'en-tête de séquence), les durées d'échantillons du MP4 (timescale ÷ durée) en donnent { $measured }.
+mp4-decl-limit = Piste { $track } : limite du contrôle déclaré/mesuré atteinte { $kind ->
+        [findings] ({ $limit } constats gardés ou en attente) ; certains de ses écarts entre déclaré et mesuré ne sont plus rendus.
+        [edits] ({ $limit } entrées de liste d'édition) ; ses entrées suivantes ne sont plus comparées aux échantillons.
+        [durations] ({ $limit } durées d'échantillon distinctes) ; sa durée d'image n'est plus connue, et ni ses durées déclarées ni sa liste d'édition ne sont plus jugées.
+       *[flags] ({ $limit } plages de drapeaux en attente) ; les drapeaux synchrones de ses fragments suivants ne sont plus comparés au flux.
+    }

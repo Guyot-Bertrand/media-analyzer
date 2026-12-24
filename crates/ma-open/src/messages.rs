@@ -112,6 +112,20 @@ pub const OTT_MANIFEST_BUDGET: MsgDef = MsgDef {
     params: &["skipped", "max"],
 };
 
+/// Copie locale (M8c, `NET.DL.02`) : le manifeste ouvert est la copie locale de `url` (fichier
+/// `<manifeste>.media-analyzer-origin` à côté de lui). Information.
+pub const OTT_LOCAL_COPY: MsgDef = MsgDef {
+    id: "ott-local-copy",
+    params: &["url"],
+};
+
+/// Copie locale d'un direct (M8c, `NET.DL.02`) : instantané des segments listés au moment du
+/// téléchargement de `url`. Avertissement.
+pub const OTT_LOCAL_COPY_LIVE: MsgDef = MsgDef {
+    id: "ott-local-copy-live",
+    params: &["url"],
+};
+
 /// Segments non listés reconstitués (HLS.RECON.02, HLS.RECON.03) : `before` avant la fenêtre
 /// listée, `after` après (lignes absentes comprises), trouvés par `mode` (`listing` : dossier ou
 /// page d'index ; `probe` : sondage). Contexte : `variant` (ou `rendition`, rang dans
@@ -414,6 +428,112 @@ pub const MP4_INIT_INCOMPATIBLE: MsgDef = MsgDef {
     params: &["reason", "track", "size", "limit"],
 };
 
+// Déclaré contre mesuré (M8c, `super::bmff::declared` ; famille `Mp4`, sous-famille `Declared`).
+// Paramètres communs : `track`, `field` (nom normatif du champ ou de la boîte qui déclare),
+// `declared`, `measured` ; contexte `box` : chemin de la boîte qui déclare. Un message par
+// (période, piste, message, `field`), avec le compte et la 1re occurrence.
+
+/// Erreur : échantillon déclaré synchrone (`declared` = `sync`) qui n'est pas un point d'accès
+/// dans le flux (`measured` : type d'image `I`, `P`, `B` ; `nal_type` : type de NAL de sa 1re
+/// tranche) ; `sample` : 1er (à partir de 1), `count` : tous.
+pub(crate) const MP4_DECL_SYNC_NOT_RAP: MsgDef = MsgDef {
+    id: "mp4-decl-sync-not-rap",
+    params: &[
+        "track", "field", "declared", "measured", "sample", "count", "nal_type",
+    ],
+};
+/// Avertissement : point d'accès du flux (`measured` : `IDR`, `CRA`, `BLA` ou `I`) non déclaré
+/// synchrone ; `sample` : 1er, `count` : tous.
+pub(crate) const MP4_DECL_RAP_NOT_SYNC: MsgDef = MsgDef {
+    id: "mp4-decl-rap-not-sync",
+    params: &["track", "field", "declared", "measured", "sample", "count"],
+};
+/// Avertissement : champ de la configuration (`avcC`, `hvcC` : `profile`, `compatibility`,
+/// `level`, `tier`, `profile_space`) différent du jeu de paramètres du flux.
+pub(crate) const MP4_DECL_CONFIG_FIELD: MsgDef = MsgDef {
+    id: "mp4-decl-config-field",
+    params: &["track", "field", "declared", "measured"],
+};
+/// Erreur : jeu de paramètres `kind` (`SPS`, `PPS`, `VPS`) d'identifiant `id` de l'entrée
+/// différent de celui du flux (`field` : champ en cause, ou `bytes`) ; `count` : occurrences.
+pub(crate) const MP4_DECL_PARAM_SET: MsgDef = MsgDef {
+    id: "mp4-decl-param-set",
+    params: &[
+        "track", "field", "declared", "measured", "kind", "id", "count",
+    ],
+};
+/// Avertissement : dimensions déclarées (`width`, `height` de l'entrée ; `display_width`,
+/// `display_height` du `tkhd`) différentes de celles du flux.
+pub(crate) const MP4_DECL_DIMS: MsgDef = MsgDef {
+    id: "mp4-decl-dims",
+    params: &["track", "field", "declared", "measured"],
+};
+/// Avertissement : rapport d'aspect des pixels de `pasp` (« h:v ») différent de celui du flux.
+pub(crate) const MP4_DECL_PASP: MsgDef = MsgDef {
+    id: "mp4-decl-pasp",
+    params: &["track", "field", "declared", "measured"],
+};
+/// Avertissement : couleurs de `colr` (`colour_primaries`, `transfer_characteristics`,
+/// `matrix_coefficients`, `full_range`) différentes de celles du flux.
+pub(crate) const MP4_DECL_COLR: MsgDef = MsgDef {
+    id: "mp4-decl-colr",
+    params: &["track", "field", "declared", "measured"],
+};
+/// Avertissement : durée déclarée (`field` : `mvhd`, `mdhd`, `tkhd`, `mehd` ; `declared`,
+/// `measured` en ms) différente de celle des échantillons au-delà d'une image ou d'une trame ;
+/// `declared_ticks`, `measured_ticks` en `timescale`.
+pub(crate) const MP4_DECL_DURATION: MsgDef = MsgDef {
+    id: "mp4-decl-duration",
+    params: &[
+        "track",
+        "field",
+        "declared",
+        "measured",
+        "declared_ticks",
+        "measured_ticks",
+        "timescale",
+    ],
+};
+/// Avertissement : `media_time` (`field`, `declared`, timescale de la piste) de l'entrée `entry`
+/// d'une liste d'édition vidéo qui n'est l'instant de composition d'aucun échantillon ;
+/// `measured` : instant de composition de l'échantillon le plus proche.
+pub(crate) const MP4_DECL_ELST_NOT_ON_SAMPLE: MsgDef = MsgDef {
+    id: "mp4-decl-elst-not-on-sample",
+    params: &["track", "field", "declared", "measured", "entry"],
+};
+/// Avertissement : débit déclaré (`field` : `avgBitrate`, `maxBitrate` ; `source` : `btrt`,
+/// `esds` ; en bit/s) qui s'écarte du débit mesuré de plus de `tolerance_pct` %.
+pub(crate) const MP4_DECL_BITRATE: MsgDef = MsgDef {
+    id: "mp4-decl-bitrate",
+    params: &[
+        "track",
+        "field",
+        "declared",
+        "measured",
+        "source",
+        "tolerance_pct",
+    ],
+};
+/// Avertissement : fréquence d'images que déclare le flux (`declared` : VUI H.264/HEVC, ou en-tête
+/// de séquence MPEG-2, « num/den » réduit ; `field` : `frame_rate`) différente de celle que
+/// mesurent les durées d'échantillons du MP4 (`measured` : timescale ÷ durée, réduit ; vidéo aux
+/// durées constantes sauf la dernière). Position : configuration (`avcC`, `hvcC`), sinon entrée.
+pub(crate) const MP4_DECL_FRAME_RATE: MsgDef = MsgDef {
+    id: "mp4-decl-frame-rate",
+    params: &["track", "field", "declared", "measured"],
+};
+/// Avertissement : limite du contrôleur déclaré/mesuré atteinte pour la piste `track`, une fois
+/// par piste et par sorte (`kind`) : `flags`, `limit` plages de drapeaux en attente (toutes
+/// pistes), les drapeaux de ses fragments suivants ne sont plus contrôlés ; `findings`, `limit`
+/// constats de valeurs ou de jeux en attente gardés (toutes pistes), ses nouveaux constats ne
+/// sont plus rendus ; `edits`, `limit` entrées de sa liste d'édition vidéo comparées, les
+/// suivantes ne le sont plus ; `durations`, `limit` durées d'échantillon distinctes (fMP4), sa
+/// durée d'image n'est plus connue et ses durées ne sont plus jugées.
+pub(crate) const MP4_DECL_LIMIT: MsgDef = MsgDef {
+    id: "mp4-decl-limit",
+    params: &["track", "limit", "kind"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -433,6 +553,8 @@ pub const MESSAGES: &[MsgDef] = &[
     OTT_ENCRYPTED_NO_DECODE,
     OTT_AUDIO_RENDITION_M9,
     OTT_MANIFEST_BUDGET,
+    OTT_LOCAL_COPY,
+    OTT_LOCAL_COPY_LIVE,
     HLS_RECONSTRUCTED,
     HLS_RECONSTRUCT_NO_PATTERN,
     HLS_RECONSTRUCT_BYTERANGE,
@@ -471,6 +593,18 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_EVENT_SAMPLE_TOO_LARGE,
     MP4_FRAGMENT_NO_INIT,
     MP4_INIT_INCOMPATIBLE,
+    MP4_DECL_SYNC_NOT_RAP,
+    MP4_DECL_RAP_NOT_SYNC,
+    MP4_DECL_CONFIG_FIELD,
+    MP4_DECL_PARAM_SET,
+    MP4_DECL_DIMS,
+    MP4_DECL_PASP,
+    MP4_DECL_COLR,
+    MP4_DECL_DURATION,
+    MP4_DECL_ELST_NOT_ON_SAMPLE,
+    MP4_DECL_BITRATE,
+    MP4_DECL_FRAME_RATE,
+    MP4_DECL_LIMIT,
 ];
 
 #[cfg(test)]

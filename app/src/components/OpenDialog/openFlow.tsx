@@ -32,8 +32,21 @@
 // `pickFile` choisit un fichier par la fenêtre d'ouverture, en mode choix (titre, bouton « Choisir »),
 // sans l'ouvrir.
 //
+// « Télécharger puis ouvrir » (M8c, NET.DL.01, NET.DL.02 ; Ruling 35) : cochée dans « Ouvrir une
+// URL », la case rapatrie la ressource (`download_start`) puis l'ouvre comme un fichier local ; une
+// URL en `.m3u8`, ou une ressource que le moteur lit comme une playlist HLS (`download-is-playlist`,
+// `kind = hls`), passe par la fenêtre de choix de la copie HLS (`HlsCopyDialog`), sans
+// avertissement ; une ressource lue comme DASH revient à « Ouvrir une URL », case décochée, avec
+// le message « copie locale DASH pas encore disponible » (M8d). Le panneau de
+// progression (`DownloadPanel`) suit `Event::Download` (store `downloads`) ; « Annuler » envoie
+// `download_cancel` (dès que l'identifiant est connu). Fini, le fichier ou le manifeste local
+// s'ouvre (`open`) et entre aux récents avec l'URL d'origine (`RecentFile.origin`, infobulle) ; une
+// copie HLS aux ressources absentes garde le panneau ouvert sur leur liste. Échec (refus de
+// `download_start` ou état `failed`) : « Ouvrir une URL » revient avec l'URL, case cochée
+// (Ruling 31), et dit le message du moteur.
+//
 // Les dialogues sont modaux : `modal` rend l'écran derrière inerte (et tait ses raccourcis).
-import type { FormatChoice, OpenRequest, SessionId } from "@contract";
+import type { DownloadDest, DownloadId, FormatChoice, HlsCopyChoice, OpenRequest, SessionId } from "@contract";
 import {
   createContext,
   useContext,
@@ -48,13 +61,16 @@ import { EngineFailure, TransportFailure, asFailure as toFailure } from "../../a
 import { useShortcuts } from "../../hooks/useShortcuts";
 import { useApp, useAppStore, useClient, useHost } from "../../store/context";
 import { folderOf, recentUrlPath, type RecentFile } from "../../store/prefs";
-import type { Failure } from "../EmptyState/EmptyState";
+import { useFailureText, type Failure } from "../EmptyState/EmptyState";
+import { restoreFocus } from "../Dialog/modal";
+import { DownloadPanel } from "../DownloadPanel/DownloadPanel";
+import { HlsCopyDialog } from "../HlsCopyDialog/HlsCopyDialog";
 import { ErrorDialog } from "../ErrorDialog/ErrorDialog";
 import { FileBrowser } from "../FileBrowser/FileBrowser";
 import { DropNotice, type Notice } from "./DropNotice";
 import { FormatChoiceDialog } from "../FormatChoiceDialog/FormatChoiceDialog";
-import { OpenUrlDialog } from "../OpenUrlDialog/OpenUrlDialog";
-import { validateUrl } from "../OpenUrlDialog/url";
+import { OpenUrlDialog, type DownloadFailureText, type PlaylistKind } from "../OpenUrlDialog/OpenUrlDialog";
+import { isHlsUrl, validateUrl } from "../OpenUrlDialog/url";
 import { OPEN_SHORTCUT, OPEN_URL_SHORTCUT } from "../TitleBar/TitleBar";
 
 /** Format imposé à l'ouverture, et sa mémorisation pour l'extension. */
@@ -109,8 +125,33 @@ function asFailure(e: unknown): Failure {
 /** Élément qui reprend le focus quand un dialogue se ferme sans autre cible (bouton d'ouverture). */
 const FOCUS_AFTER = "[data-open-focus]";
 
+/** Téléchargement suivi par le panneau. */
+interface DownloadRun {
+  /** Numéro de la demande : une réponse d'une demande antérieure est ignorée. */
+  n: number;
+  /** Identifiant rendu par `download_start` ; `null` tant qu'il n'a pas répondu. */
+  id: DownloadId | null;
+  url: string;
+  dest: DownloadDest;
+  hls: boolean;
+  live: boolean;
+  /** « Annuler » demandé avant la réponse de `download_start`. */
+  cancel: boolean;
+}
+
 /** Durée d'affichage du message d'un dépôt. */
 const NOTICE_MS = 6000;
+
+/**
+ * Genre d'une playlist refusée au téléchargement (`download-is-playlist`), tel que le moteur l'a lu
+ * (`kind`) ; `null` pour tout autre échec, ou un genre non dit (jamais deviné d'après l'URL).
+ */
+function playlistKind(f: Failure): PlaylistKind | null {
+  if (!(f instanceof EngineFailure) || f.error.type !== "download" || f.error.message.id !== "download-is-playlist") return null;
+  const kind = f.error.message.params.find(([k]) => k === "kind")?.[1];
+  if (kind?.type !== "text") return null;
+  return kind.value === "hls" || kind.value === "dash" ? kind.value : null;
+}
 
 function focusOpenButton(): void {
   document.querySelector<HTMLElement>(FOCUS_AFTER)?.focus();
@@ -134,9 +175,21 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     url?: string;
     /** URL telle que le moteur l'a reçue (identifiants compris), en mémoire seulement : pré-remplit « Modifier l'URL ». */
     typed?: string;
+    /** Fichier téléchargé : URL d'origine (récents, infobulle). */
+    origin?: string;
   } | null>(null);
-  /** Boîte « Ouvrir une URL » affichée. */
-  const [urlDialog, setUrlDialog] = useState<{ initial: string } | null>(null);
+  /** Boîte « Ouvrir une URL » affichée ; `failure` : retour d'un téléchargement en échec. */
+  const [urlDialog, setUrlDialog] = useState<{ initial: string; failure?: Failure } | null>(null);
+  /** Fenêtre de choix d'une copie locale HLS. */
+  const [hlsDialog, setHlsDialog] = useState<{ url: string; dest: DownloadDest } | null>(null);
+  /** Téléchargement en cours (ou fini avec des absents à lire). */
+  const [download, setDownload] = useState<DownloadRun | null>(null);
+  const downloads = useRef(0);
+  /** Élément focalisé à l'ouverture de « Ouvrir une URL » ; rendu à la fin d'un téléchargement. */
+  const urlOrigin = useRef<HTMLElement | null>(null);
+  /** Élément à refocaliser quand les dialogues du téléchargement se ferment. */
+  const downloadOrigin = useRef<HTMLElement | null>(null);
+  const failureText = useFailureText();
   /** Chemin dont la réponse de `open` est attendue. */
   const [asking, setAsking] = useState<string | null>(null);
   /** Rejet de `open` (la session n'existe pas). */
@@ -154,8 +207,17 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   /** Dernière session mémorisée dont les réglages ont été relus. */
   const reloaded = useRef<SessionId | null>(null);
 
-  /** Ouverture de `shown` (ce qui est dit à l'utilisateur) par `call` ; `url` pour une URL. */
-  const begin = (shown: string, call: () => Promise<SessionId>, remember: boolean, url?: { shown: string; typed: string }): void => {
+  /**
+   * Ouverture de `shown` (ce qui est dit à l'utilisateur) par `call` ; `url` pour une URL ;
+   * `origin` pour un fichier téléchargé.
+   */
+  const begin = (
+    shown: string,
+    call: () => Promise<SessionId>,
+    remember: boolean,
+    url?: { shown: string; typed: string },
+    origin?: string,
+  ): void => {
     const asked = ++attempt.current;
     setDialog(null);
     setUrlDialog(null);
@@ -169,7 +231,13 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
         // Une session plus récente est déjà apparue : cette réponse ne vaut plus.
         const current = store.getState().sessionId;
         if (current !== null && current > id) return;
-        setOpened({ id, path: shown, remember, ...(url === undefined ? {} : { url: url.shown, typed: url.typed }) });
+        setOpened({
+          id,
+          path: shown,
+          remember,
+          ...(url === undefined ? {} : { url: url.shown, typed: url.typed }),
+          ...(origin === undefined ? {} : { origin }),
+        });
       },
       (e: unknown) => {
         if (asked !== attempt.current) return;
@@ -179,12 +247,62 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     );
   };
 
-  const open = (raw: string, chosen?: FormatChosen): void => {
+  const open = (raw: string, chosen?: FormatChosen, origin?: string): void => {
     const path = raw.trim();
     if (path === "") return;
     const request: OpenRequest =
       chosen === undefined ? { path } : { path, format: chosen.format, remember: chosen.remember };
-    begin(path, () => client.call("open", request), chosen?.remember === true);
+    begin(path, () => client.call("open", request), chosen?.remember === true, undefined, origin);
+  };
+
+  /** Lance le téléchargement de `url` (copie HLS si `hls`), suivi par le panneau. */
+  const startDownload = (url: string, dest: DownloadDest, hls: HlsCopyChoice | null, live: boolean): void => {
+    const n = ++downloads.current;
+    setUrlDialog(null);
+    setHlsDialog(null);
+    setDownload({ n, id: null, url, dest, hls: hls !== null, live, cancel: false });
+    client.call("download_start", { request: { url, dest, ...(hls === null ? {} : { hls }) } }).then(
+      (id) => {
+        if (n !== downloads.current) return;
+        setDownload((d) => (d?.n === n ? { ...d, id } : d));
+      },
+      (e: unknown) => {
+        if (n !== downloads.current) return;
+        setDownload(null);
+        failedDownload(url, dest, hls !== null, asFailure(e));
+      },
+    );
+  };
+
+  /**
+   * Échec d'un téléchargement : une ressource seule que le moteur lit comme une playlist HLS va à
+   * la copie locale HLS (télécharger une playlist, c'est la copie) ; tout autre échec revient à
+   * « Ouvrir une URL ».
+   */
+  const failedDownload = (url: string, dest: DownloadDest, hls: boolean, failure: Failure): void => {
+    if (!hls && playlistKind(failure) === "hls") {
+      setUrlDialog(null);
+      setHlsDialog({ url, dest });
+    } else setUrlDialog({ initial: url, failure });
+  };
+
+  /** « Télécharger puis ouvrir » : choix de la copie HLS pour une playlist, sinon la ressource seule. */
+  const downloadUrl = (url: string, dest: DownloadDest): void => {
+    downloadOrigin.current = urlOrigin.current;
+    if (isHlsUrl(url)) {
+      setUrlDialog(null);
+      setHlsDialog({ url, dest });
+    } else startDownload(url, dest, null, false);
+  };
+
+  const cancelDownload = (): void => {
+    const d = download;
+    if (d === null) return;
+    if (d.id === null) {
+      setDownload({ ...d, cancel: true });
+      return;
+    }
+    client.call("download_cancel", { download: d.id }).catch((e: unknown) => console.error("download cancel failed", e));
   };
 
   const openUrl = (raw: string): void => {
@@ -236,6 +354,12 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   useLayoutEffect(() => {
     latest.current = { open, drop };
   });
+  const downloadDest = useApp((s) => s.prefs.downloadDest);
+  /** Échec d'un téléchargement, tel que le dialogue d'URL le dit. */
+  const downloadFailure = (f: Failure): DownloadFailureText => {
+    const { message, detail } = failureText(f);
+    return { message, detail, playlist: playlistKind(f) };
+  };
 
   // Application à fenêtre : abonnements aux fichiers, puis fichier de la commande (dans cet ordre).
   useEffect(() => {
@@ -271,6 +395,46 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  // Téléchargement suivi : annulation demandée avant l'identifiant, puis fin (ouverture), échec
+  // (retour au dialogue) ou annulation (panneau fermé).
+  const runId = download?.id ?? null;
+  const pendingCancel = download?.cancel === true;
+  const info = useApp((s) => (runId === null ? null : (s.downloads[runId] ?? null)));
+  useEffect(() => {
+    if (runId !== null && pendingCancel) {
+      client.call("download_cancel", { download: runId }).catch((e: unknown) => console.error("download cancel failed", e));
+    }
+  }, [client, runId, pendingCancel]);
+  // Fin vue une fois par téléchargement (pendant le rendu : état dérivé des événements).
+  const [seenEnd, setSeenEnd] = useState<DownloadId | null>(null);
+  /** Fichier ou manifeste local à ouvrir (fin d'un téléchargement), numéroté. */
+  const [toOpen, setToOpen] = useState<{ n: number; path: string; origin: string } | null>(null);
+  const end = download !== null && info !== null && info.state !== "running" ? info : null;
+  if (download !== null && end !== null && seenEnd !== end.id) {
+    setSeenEnd(end.id);
+    if (end.state === "done" && end.path !== null) {
+      setToOpen({ n: end.id, path: end.path, origin: download.url });
+      // Absents à lire : le panneau reste ouvert sur leur liste.
+      if (end.missing.length + (end.missing_more ?? 0) === 0) setDownload(null);
+    } else if (end.state === "done") {
+      // Fini sans fichier à ouvrir (jamais attendu du moteur) : dit, pas tu (revue M10).
+      setDownload(null);
+      setUrlDialog({ initial: download.url, failure: new TransportFailure("other", "download done without a path") });
+    } else {
+      setDownload(null);
+      if (end.state === "failed") {
+        const failure = end.error === null ? new TransportFailure("other", "download failed without error") : new EngineFailure(end.error);
+        failedDownload(download.url, download.dest, download.hls, failure);
+      }
+    }
+  }
+  const openedDownload = useRef<number | null>(null);
+  useEffect(() => {
+    if (toOpen === null || openedDownload.current === toOpen.n) return;
+    openedDownload.current = toOpen.n;
+    latest.current.open(toOpen.path, undefined, toOpen.origin);
+  }, [toOpen]);
+
   const closeFile = (): void => {
     const id = store.getState().sessionId;
     if (id === null) return;
@@ -285,10 +449,14 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
       ? { error: new EngineFailure(mine.error), path: opened.path, ...(opened.typed === undefined ? {} : { typed: opened.typed }) }
       : null);
   const needsFormat = mine?.state === "needs_format" && opened !== null ? opened : null;
+  // Ouverture du fichier téléchargé en échec : le dialogue d'erreur remplace le panneau (un seul
+  // dialogue à la fois, revue M6).
+  if (failure !== null && download !== null && download.id !== null && seenEnd === download.id) setDownload(null);
 
   // Fichier prêt : ajouté en tête des récents, avec ce que l'hôte en dit (taille, date).
   const readyFile = mine?.state === "ready" ? mine.file : null;
   const url = opened?.url;
+  const origin = opened?.origin;
   useEffect(() => {
     if (readyFile === null || mine === null || recorded.current === mine.session) return;
     recorded.current = mine.session;
@@ -303,7 +471,7 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
       return;
     }
     const add = (size: number | null, modifiedMs: number | null): void =>
-      record({ path: readyFile.path, size, modifiedMs, openedAt: Date.now() });
+      record({ path: readyFile.path, size, modifiedMs, openedAt: Date.now(), ...(origin === undefined ? {} : { origin }) });
     host.stat(readyFile.path).then(
       (st) => (st?.isFile === true ? add(st.size, st.modifiedMs) : add(readyFile.size, null)),
       (e: unknown) => {
@@ -312,7 +480,7 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
         add(readyFile.size, null);
       },
     );
-  }, [readyFile, mine, host, store, url]);
+  }, [readyFile, mine, host, store, url, origin]);
 
   // URL ouverte malgré une erreur de certificat (NET.TLS.02) : son récent porte la pastille
   // « certificat ignoré » (relevé du moteur pour la session ouverte, arrivé avant ou après son ajout).
@@ -347,7 +515,11 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   };
 
   const showOpenDialog = (path = ""): void => setDialog({ path });
-  const showUrlDialog = (initial = ""): void => setUrlDialog({ initial });
+  const showUrlDialog = (initial = ""): void => {
+    const a = document.activeElement;
+    urlOrigin.current = a instanceof HTMLElement && a !== document.body ? a : null;
+    setUrlDialog({ initial });
+  };
   const pickFile = (onPick: (path: string) => void, start = ""): void => setDialog({ path: start, pick: onPick });
   const setInitSegment = async (init: string): Promise<void> => {
     const s = store.getState();
@@ -360,7 +532,8 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     const p = store.getState();
     p.updatePrefs({ fragmentInits: [{ folder: folderOf(fragment), init }, ...p.prefs.fragmentInits] });
   };
-  const modal = dialog !== null || urlDialog !== null || failure !== null || needsFormat !== null;
+  const modal =
+    dialog !== null || urlDialog !== null || failure !== null || needsFormat !== null || hlsDialog !== null || download !== null;
   useShortcuts([
     { keys: OPEN_SHORTCUT, run: () => showOpenDialog() },
     { keys: OPEN_URL_SHORTCUT, run: () => showUrlDialog() },
@@ -375,7 +548,15 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     if (dialog !== null) lastPick.current = dialog.pick !== undefined;
   }, [dialog]);
   useEffect(() => {
-    if (wasModal.current && !modal && !lastPick.current && (document.activeElement === null || document.activeElement === document.body)) {
+    const lost = document.activeElement === null || document.activeElement === document.body;
+    const origin = downloadOrigin.current;
+    if (wasModal.current && !modal && origin !== null) {
+      // Fin d'un téléchargement : l'élément d'où « Ouvrir une URL » a été ouvert, sinon le bouton
+      // d'ouverture.
+      downloadOrigin.current = null;
+      if (lost && origin.isConnected) restoreFocus(origin);
+      else if (lost) focusOpenButton();
+    } else if (wasModal.current && !modal && !lastPick.current && lost) {
       focusOpenButton();
     }
     wasModal.current = modal;
@@ -426,6 +607,30 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
           initial={urlDialog.initial}
           onOpen={openUrl}
           onClose={() => setUrlDialog(null)}
+          downloadDest={downloadDest}
+          // Ruling 31 : cochée au retour d'un vrai échec ; jamais après `download-is-playlist`.
+          downloadChecked={urlDialog.failure !== undefined && playlistKind(urlDialog.failure) === null}
+          failure={urlDialog.failure === undefined ? null : downloadFailure(urlDialog.failure)}
+          onDestChange={(d) => store.getState().updatePrefs({ downloadDest: d })}
+          onDownload={downloadUrl}
+        />
+      )}
+      {hlsDialog !== null && (
+        <HlsCopyDialog
+          url={hlsDialog.url}
+          dest={hlsDialog.dest}
+          onStart={(choice, live) => startDownload(hlsDialog.url, hlsDialog.dest, choice, live)}
+          onClose={() => setHlsDialog(null)}
+        />
+      )}
+      {download !== null && (
+        <DownloadPanel
+          url={download.url}
+          info={info}
+          hls={download.hls}
+          live={download.live}
+          onCancel={cancelDownload}
+          onClose={() => setDownload(null)}
         />
       )}
       {dialog === null && failure === null && needsFormat !== null && mine !== null && (

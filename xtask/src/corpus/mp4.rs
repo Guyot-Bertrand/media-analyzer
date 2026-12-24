@@ -14,10 +14,15 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use ma_core::Codec;
+use std::sync::atomic::AtomicBool;
+
+use ma_bmff::rates::{SlidingMax, avg_bitrate};
+use ma_bmff::{FragmentReader, Limits, SampleBudget};
 use ma_testkit::bmff::{
     self, BoxBuf, DefaultsIn, EmsgSpec, FourCc, Layout, Mp4Spec, PsshSpec, SampleEntrySpec,
     SampleSpec, TrackSpec,
 };
+use ma_testkit::bmff_edit::{self, BoxEdit, BoxSel};
 use serde::Deserialize;
 
 use super::{Entry, code_filter, codec_args, fnv1a64, non_empty, parse_dims, tmp_path};
@@ -96,10 +101,19 @@ pub(super) enum Kind {
     HlsCmaf,
     FragLone,
     Long,
+    /// Sources propres de M8c (`mp4_decl`, `fmp4_decl`, `mp4_intra_refresh`, `mp4_open_gop`) :
+    /// débits déclarés (`btrt`, `esds`) égaux aux débits mesurés ([`declare_rates`]).
+    Decl,
+    /// Fichiers fautifs de l'injecteur MP4 (feature `mp4_injected`, M8c `MP4.DECL.06`) : recette
+    /// `mp4_edit` appliquée à la source par `ma_testkit::bmff_edit` ([`inject`]).
+    Injected,
 }
 
 /// Recette de l'entrée `e` ; erreur pour un nom inconnu.
 pub(super) fn kind(e: &Entry) -> anyhow::Result<Kind> {
+    if e.has("mp4_injected") {
+        return Ok(Kind::Injected);
+    }
     Ok(match e.name.as_str() {
         "mp4_h264_aac" | "mp4_hevc" | "mp4_aac_ac3" | "mov_h264" => Kind::Encode,
         "mov_noftyp" => Kind::MovNoFtyp,
@@ -111,6 +125,7 @@ pub(super) fn kind(e: &Entry) -> anyhow::Result<Kind> {
         "hls_cmaf" => Kind::HlsCmaf,
         "frag_lone" => Kind::FragLone,
         "mp4_long" => Kind::Long,
+        "mp4_decl" | "fmp4_decl" | "mp4_intra_refresh" | "mp4_open_gop" => Kind::Decl,
         other => bail!("{other} : pas de recette ISO BMFF"),
     })
 }
@@ -197,8 +212,12 @@ pub(super) fn generate(
     entries: &[Entry],
     dir: &Path,
 ) -> anyhow::Result<()> {
-    if kind(e)? == Kind::HlsCmaf {
-        return generate_hls_cmaf(e, dest, dir);
+    match kind(e)? {
+        Kind::HlsCmaf => return generate_hls_cmaf(e, dest, dir),
+        Kind::Injected if e.mp4_target.is_some() => {
+            return generate_injected_dir(e, entries, dir);
+        }
+        _ => {}
     }
     let part = tmp_path(dest);
     let made = make(e, &part, entries, dir).and_then(|()| check(e, &part, dir));
@@ -257,6 +276,8 @@ fn make(e: &Entry, part: &Path, entries: &[Entry], dir: &Path) -> anyhow::Result
                 .arg(part),
         )
         .map(drop),
+        Kind::Decl => make_decl(e, part, entries, dir),
+        Kind::Injected => Ok(std::fs::write(part, inject(e, entries, dir)?)?),
         Kind::HlsCmaf => unreachable!("dossier : generate_hls_cmaf"),
     }
 }
@@ -799,6 +820,9 @@ pub(super) fn check(e: &Entry, path: &Path, dir: &Path) -> anyhow::Result<()> {
     if k == Kind::HlsCmaf {
         return check_hls_cmaf(e, path);
     }
+    if k == Kind::Injected {
+        return check_injected(e, path);
+    }
     check_fingerprint(e, path)?;
     if k == Kind::FragLone {
         return check_frag_lone(e, path, dir);
@@ -840,7 +864,8 @@ pub(super) fn check(e: &Entry, path: &Path, dir: &Path) -> anyhow::Result<()> {
             }
         }
         Kind::Cenc => check_cenc(e, &view)?,
-        Kind::HlsCmaf | Kind::FragLone => unreachable!(),
+        Kind::Decl => check_decl(e, &view, path)?,
+        Kind::HlsCmaf | Kind::FragLone | Kind::Injected => unreachable!(),
     }
     Ok(())
 }
@@ -1224,6 +1249,565 @@ fn check_hls_cmaf(e: &Entry, master: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------------------------
+// Sources propres de M8c
+// ---------------------------------------------------------------------------------------------
+
+/// `-movflags` de `fmp4_decl`.
+const DECL_FRAGMENT_FLAGS: &str = "frag_keyframe+empty_moov+default_base_moof+global_sidx";
+
+/// Sources propres de M8c : `mp4_decl` encodé ([`encode_decl`]), `fmp4_decl` refragmenté sans
+/// réencodage, `mp4_intra_refresh` et `mp4_open_gop` remultiplexés de leur TS (`-c copy`) ; puis
+/// débits déclarés égaux aux débits mesurés ([`declare_rates`]).
+fn make_decl(e: &Entry, part: &Path, entries: &[Entry], dir: &Path) -> anyhow::Result<()> {
+    match e.name.as_str() {
+        "mp4_decl" => encode_decl(e, part)?,
+        "fmp4_decl" => {
+            remux_fragmented(&source_path(e, entries, dir)?, part, DECL_FRAGMENT_FLAGS)?;
+        }
+        _ => {
+            run_tool(
+                ffmpeg()
+                    .arg("-i")
+                    .arg(source_path(e, entries, dir)?)
+                    .args(["-map", "0", "-c", "copy"])
+                    .args(BITEXACT)
+                    .args(["-f", "mp4"])
+                    .arg(part),
+            )?;
+        }
+    }
+    let b = std::fs::read(part)?;
+    std::fs::write(part, declare_rates(&b)?)?;
+    Ok(())
+}
+
+/// `mp4_decl` : `testsrc2` numérotée, libx264 High (`-bf`, `-g` du manifeste, sans coupure de
+/// scène), SPS/PPS répétés dans le flux (`repeat-headers=1`), `fixed_frame_rate_flag` à 1
+/// (`force-cfr=1` : la fréquence du VUI se compare à la durée des échantillons, M8c Tâche 3),
+/// SAR 1:1, couleurs BT.709 en plage limitée ; AAC 48 kHz 128 kb/s ; `moov` en tête
+/// (`+faststart`, toute modification du `moov` décale les données : cas exigeant pour
+/// l'injecteur).
+fn encode_decl(e: &Entry, part: &Path) -> anyhow::Result<()> {
+    let (w, h) = e.dims()?;
+    let secs = e.frames / e.fps;
+    let gop = e.gop.to_string();
+    let mut cmd = ffmpeg();
+    cmd.args(["-f", "lavfi", "-i"])
+        .arg(format!("testsrc2=size={w}x{h}:rate={}", e.fps))
+        .args(["-f", "lavfi", "-i"])
+        .arg(format!(
+            "sine=frequency=1000:sample_rate=48000:duration={secs}"
+        ))
+        .args(["-frames:v", &e.frames.to_string(), "-vf"])
+        .arg(format!(
+            "{},setsar=1",
+            code_filter(w, h, e.code_modulo, "yuv420p")
+        ))
+        .args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-profile:v",
+            "high",
+        ])
+        .args(["-pix_fmt", "yuv420p", "-bf", &e.bframes.to_string()])
+        .args(["-g", &gop, "-sc_threshold", "0"])
+        .args(["-x264-params", "repeat-headers=1:force-cfr=1"])
+        .args(["-color_primaries", "bt709", "-color_trc", "bt709"])
+        .args(["-colorspace", "bt709", "-color_range", "tv"])
+        .args(["-threads", ENCODE_THREADS])
+        .args(["-c:a", "aac", "-b:a", "128k", "-ac", "2"])
+        .args(BITEXACT)
+        .args(["-movflags", "+faststart", "-f", "mp4"])
+        .arg(part);
+    run_tool(&mut cmd).map(drop)
+}
+
+/// Débits mesurés d'une piste, en bit/s : max sur fenêtres glissantes d'une seconde et moyen
+/// (`ma_bmff::rates`, le code des contrôles de débit de M8c).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Rates {
+    pub max: u64,
+    pub avg: u64,
+}
+
+/// Mesure en cours d'une piste.
+struct RateAcc {
+    track_id: u32,
+    timescale: u32,
+    window: SlidingMax,
+    bytes: u128,
+    ticks: u128,
+}
+
+impl RateAcc {
+    fn push(&mut self, s: &ma_bmff::Sample) {
+        self.window.push(s.dts, s.size);
+        self.bytes += u128::from(s.size);
+        self.ticks += u128::from(s.duration);
+    }
+
+    fn rates(&self) -> Rates {
+        Rates {
+            max: self.window.max_bps(),
+            avg: avg_bitrate(self.bytes, self.ticks, self.timescale),
+        }
+    }
+}
+
+/// Film lu par `ma-bmff` : arbre et `moov`.
+fn read_movie(b: &[u8]) -> anyhow::Result<(ma_bmff::BoxTree, ma_bmff::Movie)> {
+    let limits = Limits::default();
+    let cancel = AtomicBool::new(false);
+    let tree = ma_bmff::read_tree(&b, 0..u64::try_from(b.len())?, &limits, &cancel)?;
+    let movie = ma_bmff::parse_movie(&b, &tree, &limits, &cancel)?;
+    Ok((tree, movie))
+}
+
+/// Tous les fragments de `b`, lus à la suite (fichier non fragmenté : aucun).
+fn read_fragments(b: &[u8], movie: &ma_bmff::Movie) -> anyhow::Result<Vec<ma_bmff::Fragment>> {
+    let mut out = Vec::new();
+    if movie.extends.is_none() {
+        return Ok(out);
+    }
+    let limits = Limits::default();
+    let cancel = AtomicBool::new(false);
+    let len = u64::try_from(b.len())?;
+    let mut r = FragmentReader::new(Some(movie));
+    let mut at = 0;
+    while let Some(f) = r.next(&b, at, len, &limits, &cancel)? {
+        if f.range.end <= at {
+            bail!("lecture des fragments bloquée à {at}");
+        }
+        at = f.range.end;
+        out.push(f);
+    }
+    Ok(out)
+}
+
+/// Débits mesurés de chaque piste, dans l'ordre du `moov` : échantillons des tables, puis ceux
+/// des fragments (par `track_ID`).
+pub(super) fn measured_rates(b: &[u8]) -> anyhow::Result<Vec<Rates>> {
+    let (tree, movie) = read_movie(b)?;
+    let limits = Limits::default();
+    let cancel = AtomicBool::new(false);
+    let mut budget = SampleBudget::new(&limits);
+    let mut acc: Vec<RateAcc> = Vec::new();
+    for t in &movie.tracks {
+        let mut a = RateAcc {
+            track_id: t.track_id,
+            timescale: t.timescale,
+            window: SlidingMax::new(t.timescale),
+            bytes: 0,
+            ticks: 0,
+        };
+        for s in &ma_bmff::samples(&b, &tree, t, &limits, &mut budget, &cancel)?.samples {
+            a.push(s);
+        }
+        acc.push(a);
+    }
+    for f in read_fragments(b, &movie)? {
+        for traf in &f.trafs {
+            let a = acc
+                .iter_mut()
+                .find(|a| a.track_id == traf.track_id)
+                .with_context(|| format!("traf de la piste {} inconnue", traf.track_id))?;
+            for s in &traf.samples {
+                a.push(s);
+            }
+        }
+    }
+    Ok(acc.iter().map(RateAcc::rates).collect())
+}
+
+fn sel(s: &str) -> anyhow::Result<BoxSel> {
+    Ok(BoxSel::parse(s)?)
+}
+
+/// Format de la 1re entrée du `stsd` de la piste de rang `i`.
+fn entry_format(b: &[u8], i: usize) -> anyhow::Result<FourCc> {
+    let (o, _) = bmff_edit::box_range(b, &sel(&format!("moov/trak[{i}]/mdia/minf/stbl/stsd"))?)?;
+    // En-tête (8), version et drapeaux (4), compte (4), taille de l'entrée (4).
+    fourcc_at(b, body(b, o)? + 12)
+}
+
+/// Débits déclarés égaux aux débits mesurés ([`measured_rates`]) : `btrt` (`maxBitrate`,
+/// `avgBitrate`, `bufferSizeDB` gardé) et `DecoderConfigDescriptor` de l'`esds` de la 1re entrée
+/// de chaque piste. `FFmpeg` 6.1 écrit `maxBitrate` = `avgBitrate` : une source propre doit
+/// déclarer ce que les contrôles de M8c mesurent. Une entrée visuelle sans `pasp` en reçoit un
+/// (1:1), sans `btrt` aussi (`bmff_edit`, offsets suivis).
+pub(super) fn declare_rates(b: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let rates = measured_rates(b)?;
+    let mut out = b.to_vec();
+    for (i, r) in rates.iter().enumerate() {
+        let entry = format!(
+            "moov/trak[{i}]/mdia/minf/stbl/stsd/{}",
+            String::from_utf8_lossy(&entry_format(&out, i)?)
+        );
+        let has = |b: &[u8], kind: &str| -> anyhow::Result<bool> {
+            Ok(bmff_edit::box_range(b, &sel(&format!("{entry}/{kind}"))?).is_ok())
+        };
+        let visual = matches!(
+            &entry_format(&out, i)?,
+            b"avc1" | b"avc3" | b"hvc1" | b"hev1"
+        );
+        let (max, avg) = (u32::try_from(r.max)?, u32::try_from(r.avg)?);
+        let mut edits = Vec::new();
+        let insert = |bytes: Vec<u8>| -> anyhow::Result<BoxEdit> {
+            Ok(BoxEdit::Insert {
+                parent: Some(sel(&entry)?),
+                after: None,
+                bytes,
+            })
+        };
+        if visual && !has(&out, "pasp")? {
+            edits.push(insert(bmff::pasp_box(1, 1))?);
+        }
+        if visual && !has(&out, "btrt")? {
+            edits.push(insert(bmff::btrt_box(0, max, avg))?);
+        }
+        out = bmff_edit::apply(&out, &edits)?;
+        let mut sets = Vec::new();
+        for kind in ["btrt", "esds"] {
+            if has(&out, kind)? {
+                for (field, v) in [("max_bitrate", max), ("avg_bitrate", avg)] {
+                    sets.push(BoxEdit::Set {
+                        at: sel(&format!("{entry}/{kind}"))?,
+                        field: field.to_owned(),
+                        value: i64::from(v),
+                    });
+                }
+            }
+        }
+        out = bmff_edit::apply(&out, &sets)?;
+    }
+    Ok(out)
+}
+
+/// Couleurs et SAR du 1er flux vidéo selon `ffprobe` : `(primaries, transfer, space, sar)`.
+fn probe_color(path: &Path) -> anyhow::Result<[String; 4]> {
+    let out = run_tool(
+        Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
+            .arg("stream=color_primaries,color_transfer,color_space,sample_aspect_ratio")
+            .args(["-of", "default=noprint_wrappers=1"])
+            .arg(path),
+    )?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let get = |k: &str| -> anyhow::Result<String> {
+        text.lines()
+            .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
+            .map(str::to_owned)
+            .with_context(|| format!("ffprobe : {k} absent"))
+    };
+    Ok([
+        get("color_primaries")?,
+        get("color_transfer")?,
+        get("color_space")?,
+        get("sample_aspect_ratio")?,
+    ])
+}
+
+/// Échantillons synchrones de la 1re piste (vidéo H.264) : `(nombre, nombre qui portent un
+/// SPS)`, unités NAL lues par la longueur de préfixe de l'`avcC`.
+fn sync_samples_with_sps(b: &[u8]) -> anyhow::Result<(usize, usize)> {
+    let (tree, movie) = read_movie(b)?;
+    let t = movie.tracks.first().context("aucune piste")?;
+    let Some(ma_bmff::CodecConfig::Avc(cfg)) = t.entries.first().map(|e| &e.config) else {
+        bail!("1re piste : avcC attendu");
+    };
+    let n = usize::from(cfg.length_size);
+    let limits = Limits::default();
+    let mut budget = SampleBudget::new(&limits);
+    let list = ma_bmff::samples(&b, &tree, t, &limits, &mut budget, &AtomicBool::new(false))?;
+    let (mut sync, mut with) = (0, 0);
+    for s in list.samples.iter().filter(|s| s.sync) {
+        sync += 1;
+        let start = usize::try_from(s.offset)?;
+        let data = b
+            .get(start..start + usize::try_from(s.size)?)
+            .context("échantillon hors du fichier")?;
+        let mut p = 0;
+        let mut sps = false;
+        while p + n < data.len() {
+            let len = data[p..p + n]
+                .iter()
+                .fold(0usize, |a, x| (a << 8) | usize::from(*x));
+            sps |= data[p + n] & 0x1F == 7;
+            p += n + len;
+        }
+        with += usize::from(sps);
+    }
+    Ok((sync, with))
+}
+
+/// Boîte qui déclare les drapeaux du 1er échantillon de la vidéo (piste de la 1re `trak`) dans le
+/// fragment de rang `k` (à partir de 0) : `(source, offset)` (`Traf::flag_source`).
+#[cfg(test)]
+fn video_flag_source(b: &[u8], k: usize) -> anyhow::Result<(ma_bmff::FlagSource, u64)> {
+    let (_, movie) = read_movie(b)?;
+    let id = movie.tracks.first().context("aucune piste")?.track_id;
+    let frags = read_fragments(b, &movie)?;
+    let f = frags
+        .get(k)
+        .with_context(|| format!("pas de fragment {k}"))?;
+    let t = f
+        .trafs
+        .iter()
+        .find(|t| t.track_id == id)
+        .with_context(|| format!("fragment {k} sans la piste {id}"))?;
+    Ok(t.flag_source(0))
+}
+
+/// Sources propres de M8c : débits déclarés = mesurés ; `pasp` et `btrt` dans l'entrée vidéo ;
+/// `mp4_decl` : `moov` en tête, `colr`, BT.709 et SAR 1:1 pour `ffprobe`, SPS dans chaque
+/// échantillon synchrone ; `fmp4_decl` : un `sidx` global par piste, un `moof` par GOP ; les
+/// autres : `moov` en fin.
+fn check_decl(e: &Entry, view: &[u8], path: &Path) -> anyhow::Result<()> {
+    let rates = measured_rates(view)?;
+    let (_, movie) = read_movie(view)?;
+    for (t, r) in movie.tracks.iter().zip(&rates) {
+        let entry = t.entries.first().context("piste sans entrée")?;
+        let declared = entry
+            .btrt
+            .map(|x| (x.max_bitrate, x.avg_bitrate))
+            .into_iter()
+            .chain(entry.esds_rates);
+        for d in declared {
+            if (u64::from(d.0), u64::from(d.1)) != (r.max, r.avg) {
+                bail!(
+                    "piste {} : débits déclarés {d:?}, mesurés ({}, {})",
+                    t.track_id,
+                    r.max,
+                    r.avg
+                );
+            }
+        }
+        if let Some(v) = &entry.visual
+            && (v.pasp != Some((1, 1)) || entry.btrt.is_none())
+        {
+            bail!("piste {} : pasp 1:1 et btrt attendus", t.track_id);
+        }
+    }
+    let top: Vec<FourCc> = bmff::top_level(view).iter().map(|t| t.1).collect();
+    let count = |kind: &[u8; 4]| top.iter().filter(|t| *t == kind).count();
+    match e.name.as_str() {
+        "mp4_decl" => {
+            if top.get(..2) != Some(&[*b"ftyp", *b"moov"][..]) {
+                bail!("ftyp puis moov attendus en tête ({top:?})");
+            }
+            let entry = movie.tracks[0]
+                .entries
+                .first()
+                .context("piste sans entrée")?;
+            if entry.decl.colr.is_none() {
+                bail!("colr attendu dans l'entrée vidéo");
+            }
+            let color = probe_color(path)?;
+            if color != ["bt709", "bt709", "bt709", "1:1"] {
+                bail!("ffprobe : couleurs et SAR {color:?} au lieu de bt709 ×3, 1:1");
+            }
+            let (sync, with) = sync_samples_with_sps(view)?;
+            if sync == 0 || with != sync {
+                bail!("SPS dans {with} échantillons synchrones sur {sync}");
+            }
+        }
+        "fmp4_decl" => {
+            if count(b"sidx") != e.track.len()
+                || count(b"moof") != usize::try_from(e.frames / e.gop)?
+            {
+                bail!("un sidx par piste et un moof par GOP attendus ({top:?})");
+            }
+        }
+        _ => {
+            if top.last() != Some(b"moov") {
+                bail!("moov attendu en fin (FFmpeg sans +faststart)");
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Injecteur de défauts MP4 (M8c, `MP4.DECL.06`)
+// ---------------------------------------------------------------------------------------------
+
+/// Entrée injectée à plusieurs fichiers : `(racine, chemin de `file` sous la racine)` ; la racine
+/// est le 1er composant de `file` (« `mp4x_cmaf_not_sap/v0/index.m3u8` » ⇒ « `mp4x_cmaf_not_sap` »,
+/// « `v0/index.m3u8` »).
+fn injected_layout(e: &Entry) -> anyhow::Result<(PathBuf, PathBuf)> {
+    let file = Path::new(&e.file);
+    let mut parts = file.components();
+    let root = parts
+        .next()
+        .with_context(|| format!("{} : `file` vide", e.name))?;
+    let rel = parts.as_path().to_path_buf();
+    if rel.as_os_str().is_empty() {
+        bail!(
+            "{} : `file` = <dossier>/<chemin dans la source> attendu",
+            e.name
+        );
+    }
+    Ok((PathBuf::from(root.as_os_str()), rel))
+}
+
+/// Source d'une entrée injectée et dossier où se lisent `mp4_target` et les `from` des
+/// modifications : celui du fichier de la source (dossier de l'entrée HLS pour une source à
+/// plusieurs fichiers), le dossier du corpus sinon.
+fn injected_source<'a>(
+    e: &Entry,
+    entries: &'a [Entry],
+    dir: &Path,
+) -> anyhow::Result<(&'a Entry, PathBuf)> {
+    let src = super::source_of(e, entries)?
+        .with_context(|| format!("{} : `derived_from` attendu", e.name))?;
+    let base = match &e.mp4_target {
+        Some(_) => dir
+            .join(&src.file)
+            .parent()
+            .context("source sans dossier")?
+            .to_path_buf(),
+        None => dir.to_path_buf(),
+    };
+    Ok((src, base))
+}
+
+/// Octets du fichier modifié de l'entrée injectée `e` : sa recette (`mp4_edit`) appliquée dans
+/// l'ordre à la source (`mp4_target` de la source s'il est donné). Déterministe.
+pub(super) fn inject(e: &Entry, entries: &[Entry], dir: &Path) -> anyhow::Result<Vec<u8>> {
+    let (src, base) = injected_source(e, entries, dir)?;
+    let path = match &e.mp4_target {
+        Some(t) => base.join(t),
+        None => dir.join(&src.file),
+    };
+    if !non_empty(&path) {
+        bail!("{} : source {} absente", e.name, path.display());
+    }
+    if e.mp4_edit.is_empty() {
+        bail!("{} : `[[file.mp4_edit]]` attendu", e.name);
+    }
+    let edits = e
+        .mp4_edit
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            s.to_edit_from(&base)
+                .map_err(|err| anyhow::anyhow!("{} : modification {i} : {err}", e.name))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let bytes = std::fs::read(&path)?;
+    bmff_edit::apply(&bytes, &edits).map_err(|err| anyhow::anyhow!("{} : {err}", e.name))
+}
+
+/// Entrée injectée à plusieurs fichiers : le dossier du fichier `file` dans la source est copié
+/// (`v0/` de `hls_cmaf` : playlist, init et segments), `mp4_target` remplacé par sa version
+/// modifiée ; dossier `<racine>.part` vérifié puis mis en place.
+fn generate_injected_dir(e: &Entry, entries: &[Entry], dir: &Path) -> anyhow::Result<()> {
+    let (root, rel) = injected_layout(e)?;
+    let (_, base) = injected_source(e, entries, dir)?;
+    let target = Path::new(e.mp4_target.as_deref().context("mp4_target attendu")?);
+    let sub = rel.parent().unwrap_or(Path::new(""));
+    if target.parent().unwrap_or(Path::new("")) != sub {
+        bail!(
+            "{} : `mp4_target` attendu dans le dossier de `file` ({})",
+            e.name,
+            sub.display()
+        );
+    }
+    let out = dir.join(&root);
+    let part = tmp_path(&out);
+    if part.exists() {
+        std::fs::remove_dir_all(&part)?;
+    }
+    let made = (|| -> anyhow::Result<()> {
+        std::fs::create_dir_all(part.join(sub))?;
+        let mut names: Vec<_> = std::fs::read_dir(base.join(sub))?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|d| d.file_type().is_ok_and(|t| t.is_file()))
+            .map(|d| d.file_name())
+            .collect();
+        names.sort();
+        for n in names {
+            std::fs::copy(base.join(sub).join(&n), part.join(sub).join(&n))?;
+        }
+        std::fs::write(part.join(target), inject(e, entries, dir)?)?;
+        check(e, &part.join(&rel), dir)
+    })();
+    if let Err(err) = made {
+        let _ = std::fs::remove_dir_all(&part);
+        return Err(err);
+    }
+    if out.exists() {
+        std::fs::remove_dir_all(&out)?;
+    }
+    std::fs::rename(&part, &out)?;
+    Ok(())
+}
+
+/// Fichiers (nom, contenu) du dossier `folder`, dans l'ordre des noms.
+fn folder_files(folder: &Path) -> anyhow::Result<Vec<(std::ffi::OsString, Vec<u8>)>> {
+    let mut names: Vec<_> = std::fs::read_dir(folder)?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|d| d.file_type().is_ok_and(|t| t.is_file()))
+        .map(|d| d.file_name())
+        .collect();
+    names.sort();
+    names
+        .into_iter()
+        .map(|n| {
+            let b = std::fs::read(folder.join(&n))?;
+            Ok((n, b))
+        })
+        .collect()
+}
+
+/// Octets de l'empreinte d'une entrée à plusieurs fichiers : pour chaque fichier, dans l'ordre
+/// des noms, nom, 0, longueur sur 8 octets, contenu.
+fn files_bytes(files: &[(std::ffi::OsString, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (n, b) in files {
+        out.extend_from_slice(n.as_encoded_bytes());
+        out.push(0);
+        out.extend_from_slice(&(b.len() as u64).to_be_bytes());
+        out.extend_from_slice(b);
+    }
+    out
+}
+
+/// Octets dont se calcule l'empreinte d'une entrée injectée au chemin `path` : le fichier, ou,
+/// pour une entrée à plusieurs fichiers, les fichiers du dossier de `path` ([`files_bytes`]).
+fn injected_bytes(e: &Entry, path: &Path) -> anyhow::Result<Vec<u8>> {
+    if e.mp4_target.is_none() {
+        return Ok(std::fs::read(path)?);
+    }
+    let folder = path.parent().context("fichier sans dossier")?;
+    Ok(files_bytes(&folder_files(folder)?))
+}
+
+/// Empreinte d'une entrée injectée (obligatoire) : une source modifiée la change, et la
+/// génération échoue (« source modifiée : mettre à jour le manifeste »).
+fn check_injected(e: &Entry, path: &Path) -> anyhow::Result<()> {
+    let want = e
+        .fingerprint
+        .as_deref()
+        .with_context(|| format!("{} : `fingerprint` attendu", e.name))?;
+    if e.mp4_expect.is_empty() {
+        bail!(
+            "{} : `[[file.mp4_expect]]` attendu (message principal au moins)",
+            e.name
+        );
+    }
+    let got = format!("fnv1a64:{:016x}", fnv1a64(&injected_bytes(e, path)?));
+    if got != want {
+        return super::fingerprint_differs(e, &got, want);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1277,6 +1861,245 @@ mod tests {
             emsg: Vec::new(),
             pssh: Vec::new(),
         })
+    }
+
+    /// Petit MP4 construit, `moov` en tête : vidéo `avc1` sans `pasp` ni `btrt`, audio `mp4a`.
+    fn small_decl() -> Vec<u8> {
+        let samples = |n: u8, size: usize, every: u8| -> Vec<SampleSpec> {
+            (0..n)
+                .map(|k| SampleSpec {
+                    data: vec![k; size + usize::from(k < 25) * 400],
+                    duration: 1000,
+                    cts: 0,
+                    sync: k % every == 0,
+                    entry: 1,
+                })
+                .collect()
+        };
+        let video = TrackSpec {
+            track_id: 1,
+            handler: *b"vide",
+            timescale: 25_000,
+            language: *b"und",
+            entries: vec![SampleEntrySpec::Avc {
+                config: vec![1, 0x64, 0, 0x1e, 0xff, 0xe0, 0],
+                width: 64,
+                height: 64,
+            }],
+            samples: samples(60, 300, 25),
+            edits: Vec::new(),
+            length_size: 4,
+        };
+        let audio = TrackSpec {
+            track_id: 2,
+            handler: *b"soun",
+            timescale: 48_000,
+            language: *b"und",
+            entries: vec![SampleEntrySpec::Mp4a {
+                esds: bmff::aac_esds(&[0x11, 0x90]),
+                rate: 48_000,
+                channels: 2,
+                qt_version: 0,
+            }],
+            samples: samples(80, 50, 1),
+            edits: Vec::new(),
+            length_size: 4,
+        };
+        bmff::build(&Mp4Spec {
+            ftyp: Some((*b"isom", vec![*b"isom"])),
+            movie_timescale: 1000,
+            tracks: vec![video, audio],
+            layout: Layout::MoovFirst,
+            co64: false,
+            stz2: false,
+            emsg: Vec::new(),
+            pssh: Vec::new(),
+        })
+    }
+
+    /// Débits déclarés réécrits aux débits mesurés : `pasp` et `btrt` ajoutés à la vidéo,
+    /// `esds` de l'audio, mesures inchangées (offsets suivis), réécriture idempotente.
+    #[test]
+    fn declare_rates_matches_measured() {
+        let b = small_decl();
+        let rates = measured_rates(&b).unwrap();
+        // La 1re seconde est plus lourde : le max sur une seconde dépasse la moyenne.
+        assert!(rates[0].max > rates[0].avg && rates[0].avg > 0, "{rates:?}");
+        let out = declare_rates(&b).unwrap();
+        assert_eq!(out.len(), b.len() + 16 + 20, "pasp et btrt ajoutés");
+        assert_eq!(measured_rates(&out).unwrap(), rates);
+        let (_, movie) = read_movie(&out).unwrap();
+        let v = &movie.tracks[0].entries[0];
+        assert_eq!(v.visual.as_ref().unwrap().pasp, Some((1, 1)));
+        let btrt = v.btrt.unwrap();
+        assert_eq!(
+            (u64::from(btrt.max_bitrate), u64::from(btrt.avg_bitrate)),
+            (rates[0].max, rates[0].avg)
+        );
+        let a = movie.tracks[1].entries[0].esds_rates.unwrap();
+        assert_eq!(
+            (u64::from(a.0), u64::from(a.1)),
+            (rates[1].max, rates[1].avg)
+        );
+        assert_eq!(declare_rates(&out).unwrap(), out);
+    }
+
+    /// Les 4 sources propres de M8c, générées, passent leur vérification (pistes, empreinte,
+    /// débits, couleurs, SPS dans le flux, structure) ; la boîte qui déclare les drapeaux de la
+    /// vidéo du fragment 2 de `fmp4_decl` est relevée (cible de `mp4x_frag_all_sync`, Tâche 9).
+    #[test]
+    fn decl_sources_are_checked() {
+        let dir = super::super::corpus_dir(None);
+        for name in ["mp4_decl", "fmp4_decl", "mp4_intra_refresh", "mp4_open_gop"] {
+            let e = entry(name);
+            assert_eq!(kind(&e).unwrap(), Kind::Decl);
+            let path = dir.join(&e.file);
+            assert!(non_empty(&path), "{name} absent : cargo xtask corpus gen");
+            check(&e, &path, &dir).unwrap_or_else(|err| panic!("{name} : {err:#}"));
+        }
+        let b = std::fs::read(dir.join(entry("fmp4_decl").file)).unwrap();
+        let (source, offset) = video_flag_source(&b, 2).unwrap();
+        println!(
+            "fmp4_decl, fragment 2, vidéo : drapeaux déclarés par {} (offset {offset})",
+            source.name()
+        );
+        assert!(matches!(
+            source,
+            ma_bmff::FlagSource::Tfhd
+                | ma_bmff::FlagSource::Trex
+                | ma_bmff::FlagSource::TrunFirst
+                | ma_bmff::FlagSource::TrunSample
+        ));
+    }
+
+    /// Recettes de l'injecteur MP4 (feature `mp4_injected`).
+    fn injected_entries() -> Vec<Entry> {
+        entries()
+            .into_iter()
+            .filter(|e| e.has("mp4_injected"))
+            .collect()
+    }
+
+    /// Chemins de boîtes d'une modification (`box`, `parent`, `after`).
+    fn selectors(s: &ma_testkit::Mp4EditSpec) -> Vec<&str> {
+        [&s.at, &s.parent, &s.after]
+            .into_iter()
+            .filter_map(|x| x.as_deref())
+            .collect()
+    }
+
+    /// Toutes les recettes se lisent (`rows`, `bytes` compris) et désignent, à chaque étape,
+    /// des boîtes du fichier de leur source (générée) ; un champ nommé existe pour son type de
+    /// boîte.
+    #[test]
+    fn mp4_recipes_parse() {
+        let dir = super::super::corpus_dir(None);
+        let all = entries();
+        let list = injected_entries();
+        assert_eq!(list.len(), 67);
+        for e in &list {
+            assert_eq!(kind(e).unwrap(), Kind::Injected, "{}", e.name);
+            assert!(e.name.starts_with("mp4x_"), "{}", e.name);
+            assert!(
+                !e.mp4_edit.is_empty() && !e.mp4_expect.is_empty(),
+                "{}",
+                e.name
+            );
+            let (src, base) = injected_source(e, &all, &dir).unwrap();
+            assert!(
+                matches!(
+                    kind(src).unwrap(),
+                    Kind::Decl | Kind::Encode | Kind::Fmp4Emsg | Kind::Fmp4Evte | Kind::HlsCmaf
+                ),
+                "{} : source {}",
+                e.name,
+                src.name
+            );
+            let path = match &e.mp4_target {
+                Some(t) => base.join(t),
+                None => dir.join(&src.file),
+            };
+            let mut b = std::fs::read(&path).unwrap_or_else(|err| {
+                panic!(
+                    "{} : {} ({err}) : cargo xtask corpus gen",
+                    e.name,
+                    path.display()
+                )
+            });
+            for (i, s) in e.mp4_edit.iter().enumerate() {
+                let edit = if s.from.is_some() {
+                    for k in &s.boxes {
+                        BoxSel::parse(k).unwrap();
+                    }
+                    s.to_edit_from(&base)
+                } else {
+                    s.to_edit()
+                }
+                .unwrap_or_else(|err| panic!("{} : modification {i} : {err}", e.name));
+                for at in selectors(s) {
+                    let sel = BoxSel::parse(at).unwrap();
+                    bmff_edit::box_range(&b, &sel)
+                        .unwrap_or_else(|err| panic!("{} : modification {i} : {err}", e.name));
+                    if let (Some(field), true) = (&s.field, Some(at) == s.at.as_deref()) {
+                        let kind = sel.0.last().unwrap().0;
+                        assert!(
+                            bmff_edit::field_names(kind).contains(&field.as_str()),
+                            "{} : {at} sans champ {field}",
+                            e.name
+                        );
+                    }
+                }
+                b = bmff_edit::apply(&b, &[edit])
+                    .unwrap_or_else(|err| panic!("{} : modification {i} : {err}", e.name));
+            }
+        }
+    }
+
+    /// Fichiers (nom, contenu) de l'entrée injectée `e`, construits en mémoire depuis la source.
+    fn injected_files_in_memory(
+        e: &Entry,
+        all: &[Entry],
+        dir: &Path,
+    ) -> Vec<(std::ffi::OsString, Vec<u8>)> {
+        let bytes = inject(e, all, dir).unwrap();
+        let Some(target) = &e.mp4_target else {
+            return vec![(e.file.clone().into(), bytes)];
+        };
+        let (_, base) = injected_source(e, all, dir).unwrap();
+        let target = Path::new(target);
+        let mut files = folder_files(&base.join(target.parent().unwrap())).unwrap();
+        let name = target.file_name().unwrap();
+        let slot = files.iter_mut().find(|(n, _)| n == name).unwrap();
+        slot.1 = bytes;
+        files
+    }
+
+    /// Chaque recette, appliquée deux fois à la source générée, donne les mêmes octets, d'empreinte
+    /// égale au `fingerprint` du manifeste (et à celle du fichier généré).
+    #[ma_trace::covers("MP4.DECL.06")]
+    #[test]
+    fn mp4_injection_byte_identical() {
+        let dir = super::super::corpus_dir(None);
+        let all = entries();
+        for e in injected_entries() {
+            let a = injected_files_in_memory(&e, &all, &dir);
+            let b = injected_files_in_memory(&e, &all, &dir);
+            assert_eq!(a, b, "{}", e.name);
+            let bytes = if e.mp4_target.is_some() {
+                files_bytes(&a)
+            } else {
+                a[0].1.clone()
+            };
+            let got = format!("fnv1a64:{:016x}", fnv1a64(&bytes));
+            assert_eq!(Some(got.as_str()), e.fingerprint.as_deref(), "{}", e.name);
+            let path = dir.join(&e.file);
+            assert!(
+                non_empty(&path),
+                "{} absent : cargo xtask corpus gen",
+                e.name
+            );
+            check(&e, &path, &dir).unwrap_or_else(|err| panic!("{} : {err:#}", e.name));
+        }
     }
 
     /// Une recette qui change l'empreinte d'un fichier construit fait échouer `check`.

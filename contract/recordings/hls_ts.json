@@ -16,6 +16,7 @@
             "extensions": {}
           },
           "logs": null,
+          "mp4": null,
           "network": null,
           "ott": null,
           "report": {"mute_after": 1000},
@@ -44,6 +45,7 @@
           "extensions": {}
         },
         "logs": null,
+        "mp4": null,
         "network": null,
         "ott": null,
         "report": {"mute_after": 1000},
@@ -101,6 +103,7 @@
           "extensions": {}
         },
         "logs": null,
+        "mp4": null,
         "network": null,
         "ott": null,
         "report": {"mute_after": 1000},
@@ -1895,6 +1898,7 @@
     {
       "method": "manifest_text",
       "request": {
+        "original": null,
         "playlist": {"type": "master"},
         "session": 1
       },
@@ -1902,6 +1906,7 @@
         "session": 1,
         "type": "ready",
         "value": {
+          "has_original": false,
           "lines": [
             {
               "errors": 0,
@@ -1939,6 +1944,7 @@
     {
       "method": "manifest_text",
       "request": {
+        "original": null,
         "playlist": {"type": "variant", "variant": 0},
         "session": 1
       },
@@ -1946,6 +1952,7 @@
         "session": 1,
         "type": "ready",
         "value": {
+          "has_original": false,
           "lines": [
             {
               "errors": 0,
@@ -2148,6 +2155,7 @@
             "extensions": {}
           },
           "logs": null,
+          "mp4": null,
           "network": null,
           "ott": null,
           "report": {"mute_after": 1000},
@@ -2175,6 +2183,7 @@
             "extensions": {}
           },
           "logs": null,
+          "mp4": null,
           "network": null,
           "ott": null,
           "report": {"mute_after": 1000},
@@ -2203,6 +2212,7 @@
           "extensions": {}
         },
         "logs": null,
+        "mp4": null,
         "network": null,
         "ott": null,
         "report": {"mute_after": 1000},

@@ -84,6 +84,12 @@ export interface JumpBeyond {
    * l'image.
    */
   pendingShown: boolean;
+  /**
+   * Diagnostic (Tâche 0b de M8c) : champ en lecture seule à l'Entrée, étapes du saut notées par
+   * l'interface (`gotoTrace`) et appels `goto_frame` relevés depuis l'Entrée (instrumentation du
+   * banc, `__maBenchCalls`, si elle est posée).
+   */
+  diag?: { readOnly: boolean; trace: unknown[]; gotoCalls: { t0: number; t1: number; request: unknown }[] };
 }
 
 /**
@@ -102,18 +108,29 @@ export async function pageJumpBeyond(arg: { to: number; timeoutMs: number; pendi
   if (input === null) throw new Error("champ « Aller à » absent");
   const atJump = indexState();
   let pendingShown = false;
+  const w = window as unknown as { __maGotoTrace?: unknown[]; __maBenchCalls?: { m: string; t0: number; t1: number; request: unknown }[] };
+  w.__maGotoTrace = [];
+  const readOnly = input.readOnly;
   const t0 = performance.now();
+  const diag = (): NonNullable<JumpBeyond["diag"]> => {
+    const trace = w.__maGotoTrace ?? [];
+    delete w.__maGotoTrace;
+    const gotoCalls = (w.__maBenchCalls ?? [])
+      .filter((c) => c.m === "goto_frame" && c.t0 >= t0 - 1)
+      .map((c) => ({ t0: Math.round(c.t0 - t0), t1: Math.round(c.t1 - t0), request: c.request }));
+    return { readOnly, trace: trace.map((e) => ({ ...(e as object), t: Math.round((e as { t: number }).t - t0) })), gotoCalls };
+  };
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, String(arg.to));
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
   for (;;) {
     const refused = notice();
-    if (refused !== null) return { indexState: atJump, notice: refused, shownMs: null, pendingShown };
+    if (refused !== null) return { indexState: atJump, notice: refused, shownMs: null, pendingShown, diag: diag() };
     if (pres() === String(arg.to)) {
       const painted = await new Promise<number>((r) => requestAnimationFrame(() => r(performance.now())));
-      return { indexState: atJump, notice: null, shownMs: painted - t0, pendingShown };
+      return { indexState: atJump, notice: null, shownMs: painted - t0, pendingShown, diag: diag() };
     }
     if (pending()) pendingShown = true;
-    if (performance.now() - t0 > arg.timeoutMs) return { indexState: atJump, notice: null, shownMs: null, pendingShown };
+    if (performance.now() - t0 > arg.timeoutMs) return { indexState: atJump, notice: null, shownMs: null, pendingShown, diag: diag() };
     await sleep(5);
   }
 }

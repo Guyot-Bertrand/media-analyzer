@@ -90,6 +90,10 @@ pub struct Vui {
     pub sar: Option<(u32, u32)>,
     /// `video_full_range_flag`, si `video_signal_type_present_flag`.
     pub full_range: Option<bool>,
+    /// `colour_primaries` (table E-3), si `colour_description_present_flag`.
+    pub colour_primaries: Option<u8>,
+    /// `transfer_characteristics` (table E-4), si `colour_description_present_flag`.
+    pub transfer_characteristics: Option<u8>,
     /// `matrix_coefficients` (table E-5), si `colour_description_present_flag`.
     pub matrix_coefficients: Option<u8>,
     pub timing: Option<Timing>,

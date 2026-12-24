@@ -932,38 +932,26 @@ fn line_counts(state: &ManifestState, playlist: ManifestRef) -> BTreeMap<u32, (u
 pub(crate) fn manifest_text(
     state: &ManifestState,
     playlist: ManifestRef,
+    original: bool,
 ) -> Result<ManifestText, ApiError> {
     let m = &state.manifest;
     let bad = || ApiError::InvalidRequest {
         field: RequestField::Playlist,
     };
-    let (uri, text) = match playlist {
-        ManifestRef::Master => (location_text(m), m.text("master")),
-        ManifestRef::Variant { variant } => {
-            let v = m.variants.get(variant as usize).ok_or_else(bad)?;
-            let own = m.text(&playlist_key(playlist));
-            // Playlist partagée : rangée sous la 1re variante qui la cite.
-            let shared = || {
-                m.variants
-                    .iter()
-                    .filter(|o| o.uri == v.uri)
-                    .find_map(|o| m.text(&format!("variant:{}", o.id)))
-            };
-            (v.uri.clone(), own.or_else(shared))
-        }
-        ManifestRef::Rendition { rendition } => {
-            let r = m.renditions.get(rendition as usize).ok_or_else(bad)?;
-            (
-                r.uri.clone().unwrap_or_default(),
-                m.text(&playlist_key(playlist)),
-            )
-        }
+    let (uri, key) = text_key(m, playlist)?;
+    // Copie locale : texte d'origine de la playlist (`<nom>.orig`), lu à la demande seulement
+    // (un fichier borné par requête, revue I1/S17).
+    let has_original = Some(m.has_original(&key));
+    let text: Arc<str> = if original {
+        Arc::from(m.original_text(&key).ok_or_else(bad)?)
+    } else {
+        m.text(&key).ok_or_else(bad)?.clone()
     };
-    let text = text.ok_or_else(bad)?;
     let per_line = line_counts(state, playlist);
+    let original_lines = original;
     let original: Vec<&str> = text.lines().collect();
     let recon = match playlist {
-        ManifestRef::Variant { variant } => state.reconstructed_of(variant),
+        ManifestRef::Variant { variant } if !original_lines => state.reconstructed_of(variant),
         _ => None,
     };
     let line_of = |k: usize, t: &str| {
@@ -995,7 +983,11 @@ pub(crate) fn manifest_text(
     let mut lines = Vec::with_capacity(original.len());
     let Some(r) = recon else {
         lines.extend(original.iter().enumerate().map(|(k, t)| line_of(k, t)));
-        return Ok(ManifestText { uri, lines });
+        return Ok(ManifestText {
+            uri,
+            lines,
+            has_original,
+        });
     };
     // Segments d'avant : avant la 1re ligne de segment (`#EXTINF`) ; d'après : après la dernière
     // URI de segment.
@@ -1027,7 +1019,44 @@ pub(crate) fn manifest_text(
             }
         }
     }
-    Ok(ManifestText { uri, lines })
+    Ok(ManifestText {
+        uri,
+        lines,
+        has_original,
+    })
+}
+
+/// Emplacement montré et clé du texte de `playlist` : une playlist partagée est rangée sous la
+/// 1re variante qui la cite (revue M5 : son original aussi).
+///
+/// # Errors
+/// `InvalidRequest { playlist }` : variante ou rendu absent.
+fn text_key(m: &OttManifest, playlist: ManifestRef) -> Result<(String, String), ApiError> {
+    let bad = || ApiError::InvalidRequest {
+        field: RequestField::Playlist,
+    };
+    Ok(match playlist {
+        ManifestRef::Master => (location_text(m), "master".to_owned()),
+        ManifestRef::Variant { variant } => {
+            let v = m.variants.get(variant as usize).ok_or_else(bad)?;
+            let own = playlist_key(playlist);
+            let key = if m.text(&own).is_some() {
+                own
+            } else {
+                m.variants
+                    .iter()
+                    .filter(|o| o.uri == v.uri)
+                    .map(|o| format!("variant:{}", o.id))
+                    .find(|k| m.text(k).is_some())
+                    .unwrap_or(own)
+            };
+            (v.uri.clone(), key)
+        }
+        ManifestRef::Rendition { rendition } => {
+            let r = m.renditions.get(rendition as usize).ok_or_else(bad)?;
+            (r.uri.clone().unwrap_or_default(), playlist_key(playlist))
+        }
+    })
 }
 
 /// Emplacement du manifeste en texte (URL telle que saisie, identifiants compris, ou chemin).

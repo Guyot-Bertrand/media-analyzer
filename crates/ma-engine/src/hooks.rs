@@ -117,6 +117,11 @@ pub struct TestHooks {
     /// (`session_bench --gate-free`, réglage du plancher de D5, Tâche 21).
     #[cfg(feature = "bench")]
     pub gate_free: Option<(u64, std::time::Duration)>,
+    /// Banc seulement (feature `bench`) : contrôles déclaré/mesuré MP4 coupés
+    /// (`DeclaredOptions::enabled = false`) pour mesurer leur surcoût sur l'indexation
+    /// (`session_bench --no-declared`, Tâche 10 de M8c).
+    #[cfg(feature = "bench")]
+    pub no_declared: bool,
 }
 
 impl std::fmt::Debug for TestHooks {
@@ -144,7 +149,8 @@ impl std::fmt::Debug for TestHooks {
             .field("is_remote", &self.is_remote.as_ref().map(|_| ".."));
         #[cfg(feature = "bench")]
         d.field("nav_cache_frames", &self.nav_cache_frames)
-            .field("gate_free", &self.gate_free);
+            .field("gate_free", &self.gate_free)
+            .field("no_declared", &self.no_declared);
         d.finish()
     }
 }

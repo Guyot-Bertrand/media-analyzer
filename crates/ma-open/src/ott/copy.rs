@@ -1,0 +1,2420 @@
+//! Copie locale d'un contenu OTT (M8c, `NET.DL.02` ; réutilisée par M8d pour DASH, `NET.DL.03`) :
+//! playlists et segments rapatriés sous `<destination>/<hôte>/<chemin du serveur>`, pour que les
+//! URI relatives restent valables.
+//!
+//! - **Plan** ([`plan_hls`]) : le maître et les playlists médias choisies (variantes, rendus
+//!   audio des groupes de ces variantes, playlists I-frame), lus une fois en parallèle
+//!   ([`super::NET_CONNECTIONS`] requêtes au plus) ; chaque ressource une fois (une ressource lue
+//!   par plages, `EXT-X-BYTERANGE`, est téléchargée entière) ; les URI de clé
+//!   (`EXT-X-KEY`, `EXT-X-SESSION-KEY`) ne sont jamais téléchargées. Budget de lecture du
+//!   manifeste (Ruling 14, comme [`super::open_manifest`]) : au plus [`MAX_MEDIA_PLAYLISTS`]
+//!   playlists choisies, [`MAX_MANIFEST_TEXT_BYTES`] octets de texte et
+//!   [`MAX_MANIFEST_SEGMENTS`] segments, et deux fois [`MAX_MANIFEST_TEXT_BYTES`] octets de
+//!   playlists réécrites, construites de gauche à droite et décomptées avant chaque ajout, au
+//!   plus [`MAX_URI_SPANS`] URI par ligne ; taille du plan (URL et chemin local de chaque
+//!   ressource) au plus deux fois [`MAX_MANIFEST_TEXT_BYTES`] octets, au plus [`MAX_PLAN_DIRS`]
+//!   dossiers distincts (bornes injectables : [`plan_hls_with`]) ; au-delà,
+//!   [`CopyError::ManifestBudget`]. Les playlists
+//!   des variantes non choisies sont lues ensuite, dans ce qui reste du budget, pour leur durée
+//!   seule (0 : inconnue). Absents : [`MAX_MISSING_LISTED`] listés au plus, les suivants
+//!   comptés (`missing_more`) ; annulation observée dans les boucles du plan.
+//! - **Nom local** ([`safe_rel`]) : `<hôte[:port]>/<segments décodés>` ; une URL à requête reçoit
+//!   un nom distinct et déterministe (`<nom>~<empreinte de la requête>.<ext>`) ; au plus
+//!   [`MAX_REL_DEPTH`] segments de chemin sous l'hôte (au-delà : refusée) : deux ressources
+//!   qui ne diffèrent que par la requête ne sont jamais confondues. Deux URL qui donneraient
+//!   malgré tout le même nom : la seconde est absente ([`MissingReason::NameCollision`]) et sa
+//!   ligne reste distante. Un segment de chemin qui se terminerait par un suffixe que la copie
+//!   dérive (`.part`, `.orig`, [`ORIGIN_SUFFIX`]) reçoit un `~` en plus : aucun fichier dérivé
+//!   ne désigne une ressource copiée.
+//! - **Réécriture** ([`rewrite_playlist`]) : une URI relative dont la résolution locale (depuis
+//!   le dossier de la playlist copiée) désigne la même ressource que sa résolution distante est
+//!   gardée telle quelle ; une URI absolue, d'un autre hôte, ou à chemin absolu devient un chemin
+//!   relatif vers `<hôte>/…` ; une URI qui reste distante (clé, données de session, LL-HLS)
+//!   devient absolue. Dans une copie, une URI qui ne désigne pas une ressource du plan (variante
+//!   non choisie, playlist illisible, nom confondu) devient absolue elle aussi : la copie ne
+//!   désigne jamais un fichier local qu'elle n'a pas écrit (Ruling 29). Seule l'URI change dans
+//!   sa ligne : le nombre et l'ordre des lignes restent. La playlist d'origine est gardée en
+//!   `<nom>.orig` quand elle change (et un `.orig` d'une copie précédente est retiré sinon).
+//! - **Refus** (Ruling 11 de M8a, point d'attention 7), par défaut : une URI de ressource
+//!   copiée qui désigne un fichier local (`file:`, tout schéma autre que `http(s)`), une URI
+//!   relative qui remonte au-dessus de la racine du serveur (`../../x.ts`), une URI qui ne se
+//!   résout pas contre l'URL de sa playlist (`///etc/passwd`), ou plus longue que
+//!   [`MAX_URI_BYTES`], n'est jamais téléchargée : elle est comptée absente et sa ligne reçoit
+//!   [`REFUSED_URI`]. Une URI qui reste distante n'est refusée que si elle désigne un fichier
+//!   (`file:`) ou ne se résout pas. Contrôle final avant écriture : chaque URI émise, résolue
+//!   depuis l'emplacement `file://` de sa playlist copiée, ne désigne un fichier local que s'il
+//!   est une ressource du plan sous la destination ; sinon, refusée. Aucun chemin local ne sort
+//!   de la destination.
+//! - **Copie** ([`run_copy`]) : parallèle, chaque fichier écrit dans un `.part` propre à la copie,
+//!   à la racine de la destination (créé en exclusif, jamais à travers un lien), par
+//!   [`HttpClient::get_to`] (reprises, délais des réglages réseau) ; ses dossiers ne sont créés
+//!   qu'une fois le fichier reçu, puis il est validé sans jamais remplacer un fichier existant :
+//!   une ressource absente ou une copie annulée ne laisse ni fichier ni dossier. Un corps de
+//!   segment ou d'init qui est une playlist ou un MPD est refusé ([`MissingReason::NotMedia`]).
+//!   **Budget d'octets** commun à tous les fils ([`CopyBudget`] : place libre moins la marge,
+//!   borne de l'espace de travail, réservation qui grandit au fil des écritures), compté par
+//!   blocs du disque : chaque fichier compte [`DISK_BLOCK`] octets de plus que son corps, chaque
+//!   dossier créé [`DISK_BLOCK`] ; chaque lecture est plafonnée au plus haut du budget et la copie
+//!   s'arrête au-delà ([`CopyError::NoSpace`]), fichiers complets gardés. Un fichier présent (de la taille attendue
+//!   si elle est connue ; un fichier complet n'existe que par validation atomique) est sauté
+//!   (reprise) ; une annulation garde les fichiers complets et supprime les `.part` ; un segment
+//!   absent (4xx, échec après reprises, au-delà du plafond d'un segment) est noté et la copie
+//!   continue. Les playlists (et leurs `.orig`), comptées dans le budget d'octets, sont écrites
+//!   ensuite, puis, en dernier, l'origine
+//!   `<manifeste local>.media-analyzer-origin` ([`write_origin`]) : une copie annulée n'en a pas.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{File, OpenOptions};
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use ma_hls::{MediaPlaylist, Playlist, RenditionKind, Uri, tag_attributes};
+use ma_io::NetErrorKind;
+use ma_net::download::{Linked, link_new};
+use ma_net::{HttpClient, MAX_TEXT_BYTES, NetError};
+use url::Url;
+
+use super::{
+    MAX_MANIFEST_SEGMENTS, MAX_MANIFEST_TEXT_BYTES, MAX_MEDIA_PLAYLISTS, MAX_SEGMENT_BYTES,
+    NET_CONNECTIONS,
+};
+
+/// Suffixe du fichier d'origine : `<manifeste local>.media-analyzer-origin`.
+pub const ORIGIN_SUFFIX: &str = ".media-analyzer-origin";
+
+/// URI écrite à la place d'une URI refusée : un schéma qu'aucun résolveur n'ouvre (la ressource
+/// est absente de la copie ; l'URI d'origine reste lisible dans `<nom>.orig`).
+pub const REFUSED_URI: &str = "media-analyzer-refused:";
+
+/// Suffixe d'un fichier en cours d'écriture.
+const PART_SUFFIX: &str = ".part";
+/// Suffixe de l'original d'une playlist réécrite.
+const ORIG_SUFFIX: &str = ".orig";
+/// Suffixes des fichiers que la copie dérive d'un nom local (`.part`, `.orig`, origine) : aucun
+/// nom venu du serveur ne se termine ainsi (revue S12) ; un segment de chemin qui se
+/// terminerait ainsi reçoit [`RESERVED_MARK`] en plus, de façon déterministe. Un fichier
+/// dérivé ne peut donc jamais désigner (écraser, supprimer) une ressource copiée, ni une
+/// ressource tenir lieu de fichier dérivé (origine plantée).
+const RESERVED_SUFFIXES: &[&str] = &[PART_SUFFIX, ORIG_SUFFIX, ORIGIN_SUFFIX];
+/// Marque ajoutée à un segment de chemin qui se terminerait par un suffixe réservé.
+const RESERVED_MARK: char = '~';
+/// Longueur maximale d'une URI d'une playlist copiée (telle qu'écrite, et une fois résolue),
+/// en octets : au-delà, refusée (revue S14, la réécriture ne grossit pas sans borne).
+pub const MAX_URI_BYTES: usize = 4 << 10;
+/// Attributs `URI` au plus sur une ligne (une balise légitime en a un) : au-delà, la playlist
+/// est hors du budget du manifeste ([`CopyError::ManifestBudget`], revue S15).
+pub const MAX_URI_SPANS: usize = 64;
+/// Absents listés au plus (revue S16) ; au-delà, comptés ([`CopyOutcome::missing_more`]),
+/// jamais tus (Ruling 13).
+pub const MAX_MISSING_LISTED: usize = 10_000;
+/// Pas d'observation de l'annulation dans les boucles du plan (lignes, URI, segments).
+const CANCEL_EVERY: u32 = 1024;
+/// Octets au plus de l'URI d'origine gardés dans l'URL d'une URI refusée qui ne se résout pas.
+const REFUSED_SHOWN_BYTES: usize = 256;
+/// Longueur maximale d'un nom de fichier local, en octets (marge pour les suffixes).
+const MAX_NAME_BYTES: usize = ma_net::download::MAX_NAME_BYTES;
+/// Segments de chemin sous l'hôte, au plus, d'un nom local (revue finale I-1 : profondeur des
+/// dossiers créés bornée) ; au-delà, l'URI est refusée.
+pub const MAX_REL_DEPTH: usize = 32;
+/// Dossiers distincts d'un plan, au plus (revue finale I-1) ; au-delà,
+/// [`CopyError::ManifestBudget`].
+pub const MAX_PLAN_DIRS: u64 = 100_000;
+/// Bloc du disque compté par fichier écrit (en plus de son corps) et par dossier créé.
+pub const DISK_BLOCK: u64 = 4096;
+/// Écart à la permission du budget sous lequel une copie en demande davantage
+/// ([`CopyBudget::allow`]) : plus grand qu'un bloc lu (64 Kio) par fil.
+const GRANT_SLACK: u64 = 1 << 20;
+/// Taille lue au plus d'un fichier d'origine.
+const ORIGIN_MAX_BYTES: u64 = 4 << 10;
+/// Octets lus en tête d'un segment pour reconnaître une playlist ou un MPD.
+const SNIFF_BYTES: u64 = 512;
+/// Tranche d'observation de l'annulation par le fil de surveillance d'une copie.
+const WATCH: Duration = Duration::from_millis(10);
+
+/// Balises dont l'URI désigne une ressource copiée (les autres URI de balise restent
+/// distantes : clés, données de session, parties et indications LL-HLS).
+const COPIED_URI_TAGS: &[&str] = &["EXT-X-MAP", "EXT-X-MEDIA", "EXT-X-I-FRAME-STREAM-INF"];
+
+/// Une ressource à copier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyItem {
+    pub url: Url,
+    /// Chemin relatif sous la destination : « `<hôte>/<chemin du serveur>` ».
+    pub rel: PathBuf,
+    /// Taille attendue, si connue (playlists écrites depuis le plan).
+    pub expected_len: Option<u64>,
+    pub kind: CopyKind,
+    /// Ressource lue par plages (`EXT-X-BYTERANGE`) : téléchargée entière, sans le plafond d'un
+    /// segment ([`MAX_SEGMENT_BYTES`]), dans le budget d'octets de la copie.
+    pub ranged: bool,
+}
+
+/// Sorte d'une ressource copiée.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyKind {
+    Manifest,
+    Init,
+    Segment,
+}
+
+/// Variante d'un maître (fenêtre de choix) : rang, débit déclaré, résolution, durée (somme des
+/// `EXTINF` ; 0 : inconnue, playlist illisible ou hors du budget de lecture).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CopyVariant {
+    pub rank: u32,
+    pub bandwidth: u64,
+    pub resolution: Option<(u32, u32)>,
+    pub duration_s: f64,
+}
+
+/// Plan d'une copie.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CopyPlan {
+    /// Ressources, chacune une fois (playlists comprises).
+    pub items: Vec<CopyItem>,
+    /// Playlists lues : (rel, texte à écrire, texte d'origine) ; les deux textes sont égaux
+    /// quand rien n'est à réécrire (copie octet pour octet, sans `.orig`).
+    pub rewrites: Vec<(PathBuf, String, String)>,
+    /// Σ `BANDWIDTH` × durée / 8 des variantes (et playlists I-frame) choisies, en octets ; le
+    /// débit déclaré d'une variante couvre ses rendus (RFC 8216 §4.3.4.2). 0 pour une playlist
+    /// média seule (aucun débit déclaré) : le budget d'octets de [`run_copy`] borne alors la
+    /// copie.
+    pub estimate_bytes: u64,
+    /// Une playlist copiée est en direct : instantané de ce qui est listé.
+    pub live: bool,
+    /// `rel` du manifeste local à ouvrir (copie du maître, ou de la playlist média demandée).
+    pub manifest: PathBuf,
+    /// URL demandée (origine).
+    pub origin: Url,
+    /// Ressources écartées dès le plan : URI refusées, playlists choisies illisibles, noms
+    /// confondus ([`MAX_MISSING_LISTED`] au plus).
+    pub missing: Vec<Missing>,
+    /// Ressources écartées au-delà de [`MAX_MISSING_LISTED`] : comptées, non listées.
+    pub missing_more: u64,
+    /// Variantes du maître, choisies ou non (une seule, rang 0, pour une playlist média).
+    pub variants: Vec<CopyVariant>,
+}
+
+impl CopyPlan {
+    /// Le manifeste local ([`Self::manifest`]) sera réécrit par la copie (texte à écrire
+    /// différent du texte reçu) : il n'est pas copié octet pour octet.
+    #[must_use]
+    pub fn manifest_rewritten(&self) -> bool {
+        self.rewrites
+            .iter()
+            .any(|(rel, text, orig)| *rel == self.manifest && text != orig)
+    }
+}
+
+/// Choix de l'utilisateur.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CopyChoice {
+    /// Rangs des variantes ; `None` : toutes.
+    pub variants: Option<Vec<u32>>,
+    /// Rendus audio (`EXT-X-MEDIA`) des groupes des variantes choisies.
+    pub audio: bool,
+    /// Playlists I-frame (`EXT-X-I-FRAME-STREAM-INF`).
+    pub iframe: bool,
+}
+
+/// Origine d'une copie, lue à côté de son manifeste local.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyOrigin {
+    pub url: Url,
+    pub live: bool,
+}
+
+/// Progression d'une copie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CopyProgress {
+    /// Fichiers traités (copiés, sautés car complets, ou notés absents).
+    pub files_done: u32,
+    pub files_total: u32,
+    /// Octets des fichiers faits ou en cours, fichiers sautés (reprise) compris : affichage
+    /// seulement.
+    pub bytes: u64,
+    pub bytes_estimate: u64,
+    /// Place occupée par cette exécution, celle que le budget compte ([`CopyBudget`]) : corps
+    /// écrits, un bloc par fichier et par dossier créé ; sans les fichiers sautés. C'est elle
+    /// qui suit une réservation (revue de sécurité S18).
+    pub occupied: u64,
+}
+
+/// Issue d'une copie finie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyOutcome {
+    /// Manifeste local (chemin complet).
+    pub manifest: PathBuf,
+    /// Ressources absentes de la copie, avec leur raison : celles du plan d'abord, puis celles
+    /// de la copie dans l'ordre du plan ([`MAX_MISSING_LISTED`] au plus).
+    pub missing: Vec<Missing>,
+    /// Ressources absentes au-delà de [`MAX_MISSING_LISTED`] : comptées, non listées.
+    pub missing_more: u64,
+    pub live: bool,
+}
+
+/// Raison d'une ressource absente de la copie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MissingReason {
+    /// URI refusée (fichier local, chemin hors de la destination).
+    Refused,
+    /// Échec réseau (statut, délai…) après les reprises.
+    Unreachable(NetErrorKind),
+    /// Ressource au-delà du plafond d'un segment (`limit` octets).
+    TooLarge { limit: u64 },
+    /// Corps d'un segment ou d'un init qui est une playlist ou un MPD.
+    NotMedia,
+    /// Même nom local qu'une autre ressource (URL différente).
+    NameCollision,
+    /// Emplacement local inutilisable (dossier, lien, autre fichier).
+    Unwritable,
+    /// Playlist illisible (pas une playlist média HLS).
+    Unreadable,
+}
+
+/// Ressource absente de la copie et sa raison.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Missing {
+    pub url: Url,
+    pub reason: MissingReason,
+}
+
+/// Absents : chacun une fois (empreinte de l'URL, test en temps constant), [`MAX_MISSING_LISTED`]
+/// listés au plus, les suivants comptés.
+#[derive(Default)]
+struct MissingList {
+    list: Vec<Missing>,
+    seen: HashSet<u64>,
+    more: u64,
+}
+
+impl MissingList {
+    fn push(&mut self, url: Url, reason: MissingReason) {
+        if !self.seen.insert(fnv1a(url.as_str())) {
+            return;
+        }
+        if self.list.len() < MAX_MISSING_LISTED {
+            self.list.push(Missing { url, reason });
+        } else {
+            self.more = self.more.saturating_add(1);
+        }
+    }
+}
+
+/// Annulation observée une fois tous les [`CANCEL_EVERY`] pas.
+struct Ticker<'a> {
+    n: u32,
+    cancel: &'a AtomicBool,
+}
+
+impl Ticker<'_> {
+    fn tick(&mut self) -> bool {
+        self.n = self.n.wrapping_add(1);
+        self.n.is_multiple_of(CANCEL_EVERY) && self.cancel.load(Ordering::Relaxed)
+    }
+}
+
+/// Échec d'une copie : réseau (annulation comprise : `Cancelled`), ou écriture locale.
+#[derive(Debug)]
+pub enum CopyError {
+    Net(NetError),
+    Io(std::io::Error),
+    /// Budget d'octets de la copie dépassé, ou disque plein : `written` octets écrits par cette
+    /// copie, `limit` octets permis.
+    NoSpace {
+        written: u64,
+        limit: u64,
+    },
+    /// Manifeste au-delà du budget de lecture (`MAX_MEDIA_PLAYLISTS` playlists choisies,
+    /// `MAX_MANIFEST_TEXT_BYTES` octets de texte, `MAX_MANIFEST_SEGMENTS` segments, deux fois
+    /// `MAX_MANIFEST_TEXT_BYTES` octets de playlists réécrites ou de plan, [`MAX_PLAN_DIRS`]
+    /// dossiers, [`MAX_URI_SPANS`] URI sur une ligne) ; `cause` dit laquelle, `master` si le
+    /// manifeste est un maître (des variantes peuvent être écartées).
+    ManifestBudget {
+        cause: BudgetCause,
+        master: bool,
+    },
+}
+
+/// Borne du budget de lecture d'un manifeste atteinte ([`CopyError::ManifestBudget`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BudgetCause {
+    /// Playlists médias choisies.
+    Playlists,
+    /// Octets de texte lus.
+    Text,
+    /// Segments des playlists choisies.
+    Segments,
+    /// Octets de playlists réécrites (ou de leur contrôle final).
+    Rewrite,
+    /// URI sur une seule ligne.
+    UrisPerLine,
+    /// Taille du plan (URL et chemins locaux).
+    Plan,
+    /// Dossiers distincts du plan.
+    Dirs,
+}
+
+impl CopyError {
+    /// Budget du manifeste qu'un choix de moins de variantes peut faire tenir : un maître, et
+    /// une borne cumulée sur les playlists choisies (pas une ligne ou une playlist seule).
+    #[must_use]
+    pub fn fewer_variants_help(&self) -> bool {
+        matches!(
+            self,
+            CopyError::ManifestBudget {
+                cause: BudgetCause::Playlists
+                    | BudgetCause::Text
+                    | BudgetCause::Segments
+                    | BudgetCause::Plan
+                    | BudgetCause::Dirs,
+                master: true,
+            }
+        )
+    }
+}
+
+/// Budget du manifeste dépassé.
+fn over(cause: BudgetCause, master: bool) -> CopyError {
+    CopyError::ManifestBudget { cause, master }
+}
+
+impl From<NetError> for CopyError {
+    fn from(e: NetError) -> CopyError {
+        CopyError::Net(e)
+    }
+}
+
+/// Budget de lecture du manifeste d'un plan ([`plan_hls_with`]) ; [`Default`] : les bornes
+/// du produit (Ruling 14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlanLimits {
+    /// Playlists médias choisies, au plus.
+    pub media_playlists: usize,
+    /// Octets de texte lus (maître et playlists), au plus.
+    pub text_bytes: u64,
+    /// Segments des playlists choisies, au plus.
+    pub segments: u64,
+    /// Octets des playlists réécrites (somme), au plus.
+    pub rewrite_bytes: u64,
+    /// Taille du plan, au plus : somme des longueurs de l'URL et du chemin local de chaque
+    /// ressource (revue finale I-2).
+    pub plan_bytes: u64,
+    /// Dossiers distincts du plan, au plus (revue finale I-1).
+    pub dirs: u64,
+}
+
+impl Default for PlanLimits {
+    fn default() -> PlanLimits {
+        PlanLimits {
+            media_playlists: MAX_MEDIA_PLAYLISTS,
+            text_bytes: MAX_MANIFEST_TEXT_BYTES,
+            segments: MAX_MANIFEST_SEGMENTS,
+            rewrite_bytes: 2 * MAX_MANIFEST_TEXT_BYTES,
+            plan_bytes: 2 * MAX_MANIFEST_TEXT_BYTES,
+            dirs: MAX_PLAN_DIRS,
+        }
+    }
+}
+
+fn web(u: &Url) -> bool {
+    matches!(u.scheme(), "http" | "https")
+}
+
+fn net_error(kind: NetErrorKind, url: &Url, detail: &str) -> NetError {
+    NetError {
+        kind,
+        url: url.to_string(),
+        detail: detail.to_string(),
+    }
+}
+
+fn cancelled(url: &Url) -> CopyError {
+    CopyError::Net(net_error(NetErrorKind::Cancelled, url, ""))
+}
+
+/// URL sans fragment (le fragment ne désigne pas une autre ressource).
+fn same_resource(a: &Url, b: &Url) -> bool {
+    let (mut a, mut b) = (a.clone(), b.clone());
+    a.set_fragment(None);
+    b.set_fragment(None);
+    a == b
+}
+
+/// URL d'une URI refusée qui ne se résout pas (ou trop longue) : [`REFUSED_URI`] suivi de
+/// l'URI d'origine encodée (ses [`REFUSED_SHOWN_BYTES`] premiers octets), pour la liste des
+/// absents.
+fn refused_url(written: &str) -> Url {
+    let mut end = written.len().min(REFUSED_SHOWN_BYTES);
+    while !written.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut s = String::from(REFUSED_URI);
+    for b in written[..end].bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            s.push(char::from(b));
+        } else {
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            s.push('%');
+            s.push(char::from(HEX[usize::from(b >> 4)]));
+            s.push(char::from(HEX[usize::from(b & 15)]));
+        }
+    }
+    Url::parse(&s).unwrap_or_else(|_| Url::parse(REFUSED_URI).expect("URL constante"))
+}
+
+/// Décodage `%xx` d'un segment ; `None` si le résultat n'est pas de l'UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| char::from(c).to_digit(16);
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push(u8::try_from(h << 4 | l).unwrap_or(0));
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Nom local d'un segment de chemin (décodé), s'il est sûr.
+fn safe_name(encoded: &str) -> Option<String> {
+    let d = percent_decode(encoded)?;
+    let bad = d.is_empty()
+        || d == "."
+        || d == ".."
+        || d.len() > MAX_NAME_BYTES
+        || d.contains(['/', '\0']);
+    (!bad).then_some(d)
+}
+
+/// Empreinte FNV-1a 64 bits (noms locaux déterministes d'une URL à requête).
+fn fnv1a(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Segment d'un chemin relatif : (nom local décodé, forme écrite dans une URI).
+type Seg = (String, String);
+
+/// Hôte (et port s'il est explicite) d'une URL, sans identifiants : 1er dossier de la copie.
+fn host_seg(url: &Url) -> Option<Seg> {
+    let host = url.host_str().filter(|h| !h.is_empty())?;
+    let name = match url.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host.to_string(),
+    };
+    if name == "." || name == ".." || name.contains(['/', '\0']) {
+        return None;
+    }
+    let written = name.replace('[', "%5B").replace(']', "%5D");
+    Some((name, written))
+}
+
+/// Dernier segment (écrit) d'une URL à requête : `<nom>~<empreinte>.<ext>`.
+fn with_query(last: &str, query: &str) -> String {
+    let tag = format!("~{:016x}", fnv1a(query));
+    match last.rfind('.') {
+        Some(i) if i > 0 && i + 1 < last.len() => format!("{}{tag}{}", &last[..i], &last[i..]),
+        _ => format!("{last}{tag}"),
+    }
+}
+
+/// Segments de `<hôte>/<chemin>` d'une URL `http(s)` dont chaque segment est sûr ; une requête
+/// (non vide) entre dans le nom du dernier segment ; un segment qui se terminerait par un
+/// suffixe réservé ([`RESERVED_SUFFIXES`]) reçoit [`RESERVED_MARK`].
+fn rel_segs(url: &Url) -> Option<Vec<Seg>> {
+    if !web(url) {
+        return None;
+    }
+    let mut out = vec![host_seg(url)?];
+    let segs: Vec<&str> = url.path_segments()?.collect();
+    let n = segs.len();
+    if n > MAX_REL_DEPTH {
+        return None;
+    }
+    for (i, s) in segs.into_iter().enumerate() {
+        let written = match url.query() {
+            Some(q) if i + 1 == n && !q.is_empty() && !s.is_empty() => with_query(s, q),
+            _ => s.to_string(),
+        };
+        let mut name = safe_name(&written)?;
+        let mut written = written;
+        if RESERVED_SUFFIXES.iter().any(|x| name.ends_with(x)) {
+            name.push(RESERVED_MARK);
+            written.push(RESERVED_MARK);
+        }
+        out.push((name, written));
+    }
+    (out.len() >= 2).then_some(out)
+}
+
+/// Chemin relatif sous la destination (`<hôte>/<chemin du serveur>`, segments décodés ; nom
+/// distinct pour une URL à requête) d'une URL `http(s)` ; `None` pour tout chemin qui sortirait
+/// de la destination (« .. », « / » décodé, segment vide), plus profond que [`MAX_REL_DEPTH`]
+/// segments, ou qui désignerait un fichier local (`file:`, autre schéma).
+#[must_use]
+pub fn safe_rel(url: &Url) -> Option<PathBuf> {
+    rel_segs(url).map(|s| s.iter().map(|(n, _)| n.as_str()).collect())
+}
+
+/// Sort d'une URI d'une playlist copiée.
+#[derive(Debug, PartialEq, Eq)]
+enum Class {
+    /// Gardée telle quelle.
+    Keep,
+    /// Remplacée par ce texte.
+    Rewrite(String),
+    /// Refusée : jamais téléchargée, remplacée par [`REFUSED_URI`].
+    Refused,
+}
+
+/// Résolution locale d'une URI relative (chemin seul) depuis le dossier de la playlist rangée
+/// en `stored` : segments décodés, `Err(())` si elle remonte au-dessus de la racine du serveur,
+/// `Ok(None)` si elle ne se décide pas (segment illisible).
+fn local_walk(stored: &[Seg], written: &str) -> Result<Option<Vec<String>>, ()> {
+    let path = written.split(['?', '#']).next().unwrap_or_default();
+    let mut cur: Vec<String> = stored[..stored.len() - 1]
+        .iter()
+        .map(|(n, _)| n.clone())
+        .collect();
+    for piece in path.split('/') {
+        let Some(d) = percent_decode(piece) else {
+            return Ok(None);
+        };
+        match d.as_str() {
+            "." => {}
+            ".." => {
+                // `cur[0]` : dossier de l'hôte.
+                if cur.len() <= 1 {
+                    return Err(());
+                }
+                cur.pop();
+            }
+            _ => cur.push(d),
+        }
+    }
+    Ok(Some(cur))
+}
+
+/// URI relative depuis le dossier de `stored` vers `target`.
+fn relative(stored: &[Seg], target: &[Seg]) -> String {
+    let from = &stored[..stored.len() - 1];
+    let common = from
+        .iter()
+        .zip(&target[..target.len() - 1])
+        .take_while(|(a, b)| a.0 == b.0)
+        .count();
+    let mut parts: Vec<&str> = vec![".."; from.len() - common];
+    parts.extend(target[common..].iter().map(|(_, w)| w.as_str()));
+    let s = parts.join("/");
+    // Un 1er segment à « : » se lirait comme un schéma.
+    if common == from.len() && target[common].1.contains(':') {
+        format!("./{s}")
+    } else {
+        s
+    }
+}
+
+/// Sort de l'URI `written` d'une playlist lue avec la base `base` et rangée en `stored`
+/// (`remote` : URI qui reste distante), et son URL. Refus par défaut (revue S13) : une URI qui
+/// ne se résout pas contre `base` (`///etc/passwd` : hôte vide en `http`, mais fichier local
+/// depuis une base `file://`), ou plus longue que [`MAX_URI_BYTES`] (écrite ou résolue), est
+/// refusée, jamais laissée telle quelle.
+fn classify(written: &str, base: &Url, stored: &Url, remote: bool) -> (Class, Url) {
+    let resolved = match base.join(written) {
+        Ok(r) if written.len() <= MAX_URI_BYTES && r.as_str().len() <= MAX_URI_BYTES => r,
+        _ => return (Class::Refused, refused_url(written)),
+    };
+    let absolute = Url::parse(written).is_ok();
+    if remote {
+        // Ruling 11 : seul un fichier local est refusé (`skd:`, `data:`… restent tels quels).
+        let c = if resolved.scheme() == "file" {
+            Class::Refused
+        } else if absolute {
+            Class::Keep
+        } else {
+            Class::Rewrite(resolved.to_string())
+        };
+        return (c, resolved);
+    }
+    if !web(&resolved) {
+        return (Class::Refused, resolved);
+    }
+    let (Some(target), Some(from)) = (rel_segs(&resolved), rel_segs(stored)) else {
+        return (Class::Refused, resolved);
+    };
+    let relative_path = !absolute && !written.starts_with('/');
+    if relative_path {
+        match local_walk(&from, written) {
+            Err(()) => return (Class::Refused, resolved),
+            Ok(Some(walked))
+                if walked.len() == target.len()
+                    && walked.iter().zip(&target).all(|(a, b)| *a == b.0) =>
+            {
+                return (Class::Keep, resolved);
+            }
+            Ok(_) => {}
+        }
+    }
+    (Class::Rewrite(relative(&from, &target)), resolved)
+}
+
+/// Playlist réécrite : seules les URI absolues ou d'un autre hôte (ou qui ne désigneraient pas
+/// la même ressource une fois copiées) deviennent relatives vers `<hôte>/…`, les URI refusées
+/// (fichier local, chemin hors de la destination, URI qui ne se résout pas ou trop longue)
+/// reçoivent [`REFUSED_URI`] ; même nombre de lignes. `None` : rien à réécrire (copie octet
+/// pour octet).
+#[must_use]
+pub fn rewrite_playlist(text: &str, base: &Url) -> Option<String> {
+    let mut room = u64::MAX;
+    rewrite_at(text, base, base, None, &mut room, &AtomicBool::new(false))
+        .ok()
+        .and_then(|r| r.text)
+}
+
+/// Plages des URI d'une ligne (sans sa fin de ligne) : attributs `URI` des balises `#EXT`
+/// (`remote` : balise dont l'URI reste distante), ou la ligne d'URI entière (espaces exclus).
+fn uri_spans(body: &str) -> Vec<(std::ops::Range<usize>, bool)> {
+    let t = body.trim();
+    if t.is_empty() {
+        return Vec::new();
+    }
+    if let Some(tag) = t.strip_prefix('#') {
+        if !tag.starts_with("EXT") {
+            return Vec::new();
+        }
+        let name = tag.split(':').next().unwrap_or_default();
+        let remote = !COPIED_URI_TAGS.contains(&name);
+        return tag_attributes(body)
+            .into_iter()
+            .filter(|a| a.name == "URI")
+            .map(|a| (a.value, remote))
+            .collect();
+    }
+    let start = t.as_ptr() as usize - body.as_ptr() as usize;
+    vec![(start..start + t.len(), false)]
+}
+
+/// Remplace, ligne à ligne, chaque URI de `text` par ce que `decide` rend (`None` : gardée) ;
+/// `None` si rien ne change. Sortie construite de gauche à droite, chaque morceau décompté de
+/// `room` (octets encore permis) avant d'être ajouté : `ManifestBudget` dès qu'il manquerait,
+/// ou au-delà de [`MAX_URI_SPANS`] URI sur une ligne (revue S15) ; `cancel` observé toutes les
+/// [`CANCEL_EVERY`] lignes ou URI.
+fn map_uris(
+    text: &str,
+    room: &mut u64,
+    cancel: &AtomicBool,
+    on_cancel: &Url,
+    mut decide: impl FnMut(&str, bool) -> Option<String>,
+) -> Result<Option<String>, CopyError> {
+    fn take(room: &mut u64, n: usize) -> Result<(), CopyError> {
+        let n = n as u64;
+        if n > *room {
+            return Err(over(BudgetCause::Rewrite, false));
+        }
+        *room -= n;
+        Ok(())
+    }
+    let mut out = String::with_capacity(text.len().min(1 << 20) + 64);
+    let mut changed = false;
+    let mut ticker = Ticker { n: 0, cancel };
+    for line in text.split_inclusive('\n') {
+        if ticker.tick() {
+            return Err(cancelled(on_cancel));
+        }
+        let body = line.trim_end_matches(['\n', '\r']);
+        let spans = uri_spans(body);
+        if spans.len() > MAX_URI_SPANS {
+            return Err(over(BudgetCause::UrisPerLine, false));
+        }
+        let mut at = 0;
+        for (range, remote) in spans {
+            if ticker.tick() {
+                return Err(cancelled(on_cancel));
+            }
+            if range.start < at {
+                continue;
+            }
+            if let Some(rep) = decide(&body[range.clone()], remote) {
+                take(room, range.start - at)?;
+                out.push_str(&body[at..range.start]);
+                take(room, rep.len())?;
+                out.push_str(&rep);
+                at = range.end;
+                changed = true;
+            }
+        }
+        take(room, line.len() - at)?;
+        out.push_str(&line[at..]);
+    }
+    Ok(changed.then_some(out))
+}
+
+/// Playlist réécrite : texte (`None` : inchangé) et URL des URI refusées.
+struct Rewritten {
+    text: Option<String>,
+    refused: Vec<Url>,
+}
+
+/// URL du plan rangée sous un nom local ([`Builder::url_of`]).
+type PlannedUrl<'a> = &'a dyn Fn(&Path) -> Option<&'a Url>;
+
+/// Comme [`rewrite_playlist`], pour une playlist lue avec la base `base` (URL finale) et rangée
+/// à l'emplacement de `stored` (URL demandée). `planned` (copie) : ressource du plan d'un nom
+/// local ; une URI de ressource copiée qui n'y est pas (ou y désigne une autre URL) devient
+/// absolue (distante). Sortie bornée par `room` (`ManifestBudget`), annulable.
+fn rewrite_at(
+    text: &str,
+    base: &Url,
+    stored: &Url,
+    planned: Option<PlannedUrl<'_>>,
+    room: &mut u64,
+    cancel: &AtomicBool,
+) -> Result<Rewritten, CopyError> {
+    let mut refused = Vec::new();
+    let text = map_uris(text, room, cancel, stored, |written, remote| {
+        let (mut class, resolved) = classify(written, base, stored, remote);
+        if let Some(p) = planned
+            && !remote
+            && class != Class::Refused
+        {
+            let in_plan = safe_rel(&resolved)
+                .and_then(|r| p(&r).cloned())
+                .is_some_and(|u| same_resource(&u, &resolved));
+            if !in_plan {
+                class = if Url::parse(written).is_ok() {
+                    Class::Keep
+                } else {
+                    Class::Rewrite(resolved.to_string())
+                };
+            }
+        }
+        match class {
+            Class::Keep => None,
+            Class::Rewrite(s) => Some(s),
+            Class::Refused => {
+                refused.push(resolved);
+                Some(REFUSED_URI.to_string())
+            }
+        }
+    })?;
+    Ok(Rewritten { text, refused })
+}
+
+/// Contrôle final d'une playlist écrite en `local` (chemin complet) : chaque URI émise, résolue
+/// depuis l'emplacement `file://` de la playlist, se résout et ne désigne un fichier local que
+/// s'il est une ressource du plan sous la destination (`allowed`, chemin complet) ; toute autre
+/// reçoit [`REFUSED_URI`]. Rend le texte corrigé (`None` : inchangé) et les URL refusées.
+fn confine(
+    text: &str,
+    local: &Path,
+    allowed: &dyn Fn(&Path) -> bool,
+    room: &mut u64,
+    cancel: &AtomicBool,
+    origin: &Url,
+) -> Result<Rewritten, CopyError> {
+    let base = Url::from_file_path(local).map_err(|()| {
+        CopyError::Io(std::io::Error::other(format!(
+            "emplacement local sans URL : {}",
+            local.display()
+        )))
+    })?;
+    let mut refused = Vec::new();
+    let text = map_uris(text, room, cancel, origin, |written, _| {
+        if written == REFUSED_URI {
+            return None;
+        }
+        match base.join(written) {
+            Ok(r) if r.scheme() != "file" => None,
+            Ok(r) if r.to_file_path().is_ok_and(|p| allowed(&p)) => None,
+            Ok(r) => {
+                refused.push(r);
+                Some(REFUSED_URI.to_string())
+            }
+            Err(_) => {
+                refused.push(refused_url(written));
+                Some(REFUSED_URI.to_string())
+            }
+        }
+    })?;
+    Ok(Rewritten { text, refused })
+}
+
+/// Texte d'une playlist (au plus [`MAX_TEXT_BYTES`]) et son URL finale.
+fn fetch_text(
+    client: &HttpClient,
+    url: &Url,
+    cancel: &AtomicBool,
+) -> Result<(Url, String), NetError> {
+    let (final_url, body) = client.get_final(url, None, MAX_TEXT_BYTES, cancel)?;
+    Ok((final_url, String::from_utf8_lossy(&body).into_owned()))
+}
+
+/// Lecture d'une playlist : texte et URL finale, échec, ou non lue faute de budget.
+enum Got {
+    Text(Url, String),
+    Failed(NetErrorKind),
+    OverBudget,
+}
+
+/// Textes de `urls`, [`NET_CONNECTIONS`] requêtes au plus en même temps, dans le budget de
+/// texte `used`/`limit` : la lecture qui le dépasse et les suivantes valent
+/// [`Got::OverBudget`] (plus aucune requête ne part).
+fn fetch_all(
+    client: &HttpClient,
+    urls: &[Url],
+    used: &AtomicU64,
+    limit: u64,
+    cancel: &AtomicBool,
+) -> Result<Vec<Got>, CopyError> {
+    let next = AtomicUsize::new(0);
+    let over = AtomicBool::new(false);
+    let slots: Vec<Mutex<Option<Got>>> = urls.iter().map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|s| {
+        for _ in 0..NET_CONNECTIONS.min(urls.len()) {
+            s.spawn(|| {
+                loop {
+                    if cancel.load(Ordering::SeqCst) || over.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    if i >= urls.len() {
+                        break;
+                    }
+                    let got = match fetch_text(client, &urls[i], cancel) {
+                        Ok((u, t)) => {
+                            let n = t.len() as u64;
+                            if used.fetch_add(n, Ordering::SeqCst).saturating_add(n) > limit {
+                                over.store(true, Ordering::SeqCst);
+                                Got::OverBudget
+                            } else {
+                                Got::Text(u, t)
+                            }
+                        }
+                        Err(e) => Got::Failed(e.kind),
+                    };
+                    *slots[i].lock().unwrap_or_else(PoisonError::into_inner) = Some(got);
+                }
+            });
+        }
+    });
+    if cancel.load(Ordering::SeqCst) {
+        // `urls` n'est jamais vide (appelants).
+        return Err(cancelled(&urls[0]));
+    }
+    Ok(slots
+        .into_iter()
+        .map(|s| {
+            match s.into_inner().unwrap_or_else(PoisonError::into_inner) {
+                Some(Got::Failed(NetErrorKind::Cancelled)) => None,
+                g => g,
+            }
+            .unwrap_or(Got::OverBudget)
+        })
+        .collect())
+}
+
+/// Playlist lue, à réécrire une fois le plan connu (rangée sous l'URL de son `item`).
+struct Pending {
+    item: usize,
+    base: Url,
+    text: String,
+}
+
+/// Plan en construction.
+struct Builder {
+    limits: PlanLimits,
+    items: Vec<CopyItem>,
+    /// Index des noms locaux : empreinte (clé aléatoire, non forgeable) du nom ⇒ rang dans
+    /// `items` ; le nom lui-même n'est gardé qu'une fois, dans `items` (revue finale I-2).
+    index: HashMap<u64, usize>,
+    /// Rangs dont l'empreinte du nom était déjà prise par un autre nom (comparés un à un).
+    index_more: Vec<usize>,
+    hasher: RandomState,
+    /// Empreintes des dossiers du plan (revue finale I-1).
+    dirs: HashSet<u64>,
+    /// Taille du plan : URL et nom local de chaque ressource (revue finale I-2).
+    plan_bytes: u64,
+    pending: Vec<Pending>,
+    missing: MissingList,
+    live: bool,
+    segments: u64,
+    /// Le manifeste lu est un maître.
+    master: bool,
+}
+
+impl Builder {
+    fn new(limits: PlanLimits) -> Builder {
+        Builder {
+            limits,
+            items: Vec::new(),
+            index: HashMap::new(),
+            index_more: Vec::new(),
+            hasher: RandomState::new(),
+            dirs: HashSet::new(),
+            plan_bytes: 0,
+            pending: Vec::new(),
+            missing: MissingList::default(),
+            live: false,
+            segments: 0,
+            master: false,
+        }
+    }
+
+    fn missing(&mut self, url: Url, reason: MissingReason) {
+        self.missing.push(url, reason);
+    }
+
+    /// Rang de la ressource de nom local `rel`.
+    fn find(&self, rel: &Path) -> Option<usize> {
+        let at = |i: &usize| self.items[*i].rel == rel;
+        match self.index.get(&self.hasher.hash_one(rel)) {
+            Some(i) if at(i) => Some(*i),
+            Some(_) => self.index_more.iter().copied().find(|i| at(i)),
+            None => None,
+        }
+    }
+
+    /// URL de la ressource de nom local `rel` (réécriture contre le plan).
+    fn url_of(&self, rel: &Path) -> Option<&Url> {
+        self.find(rel).map(|i| &self.items[i].url)
+    }
+
+    /// Ajoute `item` au plan : taille du plan et dossiers comptés (`ManifestBudget` au-delà).
+    fn push(&mut self, item: CopyItem) -> Result<usize, CopyError> {
+        let size = (item.url.as_str().len() + item.rel.as_os_str().len()) as u64;
+        self.plan_bytes = self.plan_bytes.saturating_add(size);
+        if self.plan_bytes > self.limits.plan_bytes {
+            return Err(over(BudgetCause::Plan, self.master));
+        }
+        // Dossiers : chaque préfixe du nom (au plus `MAX_REL_DEPTH` + 1), par empreinte.
+        let parts: Vec<_> = item.rel.components().collect();
+        let mut h = self.hasher.build_hasher();
+        for c in &parts[..parts.len().saturating_sub(1)] {
+            c.as_os_str().hash(&mut h);
+            self.dirs.insert(h.finish());
+        }
+        if self.dirs.len() as u64 > self.limits.dirs {
+            return Err(over(BudgetCause::Dirs, self.master));
+        }
+        let i = self.items.len();
+        let key = self.hasher.hash_one(&item.rel);
+        match self.index.entry(key) {
+            std::collections::hash_map::Entry::Occupied(_) => self.index_more.push(i),
+            std::collections::hash_map::Entry::Vacant(v) => {
+                v.insert(i);
+            }
+        }
+        self.items.push(item);
+        Ok(i)
+    }
+
+    /// Vrai si le nom `rel` est déjà pris : par la même URL (déjà au plan), ou par une autre
+    /// (`url` absente, `NameCollision`).
+    fn taken(&mut self, url: &Url, rel: &Path, ranged: bool) -> bool {
+        let Some(i) = self.find(rel) else {
+            return false;
+        };
+        if same_resource(&self.items[i].url, url) {
+            self.items[i].ranged |= ranged;
+        } else {
+            self.missing(url.clone(), MissingReason::NameCollision);
+        }
+        true
+    }
+
+    /// Ressource `uri` (segment, init) d'une playlist rangée en `stored`.
+    fn resource(
+        &mut self,
+        uri: &Uri,
+        stored: &Url,
+        kind: CopyKind,
+        ranged: bool,
+    ) -> Result<(), CopyError> {
+        let (class, url) = classify(uri.as_written(), uri.base(), stored, false);
+        let rel = match (class, safe_rel(&url)) {
+            (Class::Refused, _) | (_, None) => {
+                self.missing(url, MissingReason::Refused);
+                return Ok(());
+            }
+            (_, Some(rel)) => rel,
+        };
+        if self.taken(&url, &rel, ranged) {
+            return Ok(());
+        }
+        self.push(CopyItem {
+            url,
+            rel,
+            expected_len: None,
+            kind,
+            ranged,
+        })?;
+        Ok(())
+    }
+
+    /// Playlist lue (`stored` : URL demandée, `base` : URL finale) ; `false` si elle est déjà
+    /// au plan, si son nom est pris, ou si son emplacement n'est pas sûr.
+    fn playlist(&mut self, stored: &Url, base: &Url, text: String) -> Result<bool, CopyError> {
+        let Some(rel) = safe_rel(stored) else {
+            self.missing(stored.clone(), MissingReason::Refused);
+            return Ok(false);
+        };
+        if self.taken(stored, &rel, false) {
+            return Ok(false);
+        }
+        let item = self.push(CopyItem {
+            url: stored.clone(),
+            rel,
+            expected_len: None,
+            kind: CopyKind::Manifest,
+            ranged: false,
+        })?;
+        self.pending.push(Pending {
+            item,
+            base: base.clone(),
+            text,
+        });
+        Ok(true)
+    }
+
+    /// Playlist média, ses inits et ses segments ; `ManifestBudget` au-delà de
+    /// `limits.segments` segments en tout.
+    fn media(
+        &mut self,
+        stored: &Url,
+        base: &Url,
+        text: String,
+        media: &MediaPlaylist,
+        cancel: &AtomicBool,
+    ) -> Result<(), CopyError> {
+        if !self.playlist(stored, base, text)? {
+            return Ok(());
+        }
+        self.segments = self.segments.saturating_add(media.segments.len() as u64);
+        if self.segments > self.limits.segments {
+            return Err(over(BudgetCause::Segments, self.master));
+        }
+        self.live |= media.is_live();
+        let mut ticker = Ticker { n: 0, cancel };
+        for seg in &media.segments {
+            if ticker.tick() {
+                return Err(cancelled(stored));
+            }
+            if let Some(map) = &seg.map {
+                self.resource(&map.uri, stored, CopyKind::Init, map.byterange.is_some())?;
+            }
+            self.resource(&seg.uri, stored, CopyKind::Segment, seg.byterange.is_some())?;
+        }
+        Ok(())
+    }
+
+    /// Playlists réécrites contre le plan complet : (rel, texte à écrire, texte d'origine) ;
+    /// les URI refusées sont comptées absentes. `ManifestBudget` au-delà de
+    /// `limits.rewrite_bytes` octets réécrits en tout. Aucune copie du plan : les noms sont
+    /// cherchés dans l'index (revue finale I-2) ; annulable.
+    fn finish(&mut self, cancel: &AtomicBool) -> Result<Vec<(PathBuf, String, String)>, CopyError> {
+        let mut room = self.limits.rewrite_bytes;
+        let mut out = Vec::with_capacity(self.pending.len());
+        for p in std::mem::take(&mut self.pending) {
+            let stored = self.items[p.item].url.clone();
+            let r = {
+                let me = &*self;
+                let lookup = |r: &Path| me.url_of(r);
+                rewrite_at(&p.text, &p.base, &stored, Some(&lookup), &mut room, cancel)?
+            };
+            for u in r.refused {
+                self.missing(u, MissingReason::Refused);
+            }
+            let text = r.text.unwrap_or_else(|| p.text.clone());
+            let item = &mut self.items[p.item];
+            item.expected_len = Some(text.len() as u64);
+            out.push((item.rel.clone(), text, p.text));
+        }
+        Ok(out)
+    }
+}
+
+fn duration(m: &MediaPlaylist) -> f64 {
+    m.segments.iter().map(|s| s.duration).sum()
+}
+
+/// Octets estimés d'une variante : débit déclaré (bit/s) × durée.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn estimate(bandwidth: u64, duration_s: f64) -> u64 {
+    let b = (bandwidth as f64 * duration_s / 8.0).ceil();
+    if b.is_finite() && b > 0.0 {
+        b as u64
+    } else {
+        0
+    }
+}
+
+/// Raison d'une playlist média à lire.
+#[derive(Clone, Copy)]
+enum Purpose {
+    Variant(usize),
+    Audio,
+    IFrame(usize),
+}
+
+/// Playlist média analysée, si `got` en est une.
+fn parsed(got: Got) -> Result<(Url, String, MediaPlaylist), MissingReason> {
+    match got {
+        Got::Text(fb, t) => match ma_hls::parse(&t, &fb) {
+            Ok((Playlist::Media(m), _)) => Ok((fb, t, m)),
+            _ => Err(MissingReason::Unreadable),
+        },
+        Got::Failed(kind) => Err(MissingReason::Unreachable(kind)),
+        Got::OverBudget => Err(MissingReason::Unreachable(NetErrorKind::TooLarge)),
+    }
+}
+
+/// Lit le maître et les playlists choisies (lecture réseau annulable), forme le plan : chaque
+/// ressource une fois (EXT-X-BYTERANGE : la ressource entière, playlist inchangée), URI de clé
+/// jamais incluses. Les playlists des variantes non choisies sont lues ensuite, dans le reste du
+/// budget, pour leur durée seule.
+///
+/// # Errors
+/// `Net` : lecture de `master` (`Cancelled` si `cancel` est levé), `Refused` si `master` n'est
+/// pas une URL `http(s)` sûre, `Protocol` si ce n'est pas une playlist HLS ;
+/// `ManifestBudget` : playlists choisies au-delà du budget de lecture du manifeste.
+pub fn plan_hls(
+    client: &HttpClient,
+    master: &Url,
+    choice: &CopyChoice,
+    cancel: &AtomicBool,
+) -> Result<CopyPlan, CopyError> {
+    plan_hls_with(client, master, choice, cancel, &PlanLimits::default())
+}
+
+/// [`plan_hls`] sous le budget de lecture `limits` (essais à petites bornes).
+///
+/// # Errors
+/// Celles de [`plan_hls`].
+#[allow(clippy::too_many_lines)] // un cas par sorte de playlist
+pub fn plan_hls_with(
+    client: &HttpClient,
+    master: &Url,
+    choice: &CopyChoice,
+    cancel: &AtomicBool,
+    limits: &PlanLimits,
+) -> Result<CopyPlan, CopyError> {
+    let Some(manifest) = safe_rel(master) else {
+        return Err(net_error(NetErrorKind::Refused, master, "URL hors http(s)").into());
+    };
+    let (base, text) = fetch_text(client, master, cancel)?;
+    let used = AtomicU64::new(text.len() as u64);
+    let (pl, _) = ma_hls::parse(&text, &base)
+        .map_err(|_| net_error(NetErrorKind::Protocol, master, "pas une playlist HLS"))?;
+    let mut b = Builder::new(*limits);
+    let mut variants = Vec::new();
+    let mut estimate_bytes = 0u64;
+    match pl {
+        Playlist::Media(m) => {
+            variants.push(CopyVariant {
+                rank: 0,
+                bandwidth: 0,
+                resolution: None,
+                duration_s: duration(&m),
+            });
+            b.media(master, &base, text, &m, cancel)?;
+        }
+        Playlist::Master(mp) => {
+            b.master = true;
+            b.playlist(master, &base, text)?;
+            let chosen = |i: usize| {
+                choice
+                    .variants
+                    .as_ref()
+                    .is_none_or(|v| u32::try_from(i).is_ok_and(|i| v.contains(&i)))
+            };
+            variants = mp
+                .variants
+                .iter()
+                .enumerate()
+                .map(|(i, v)| CopyVariant {
+                    rank: u32::try_from(i).unwrap_or(u32::MAX),
+                    bandwidth: v.bandwidth.unwrap_or(0),
+                    resolution: v.resolution,
+                    duration_s: 0.0,
+                })
+                .collect();
+            // Playlists choisies (une lecture par URL), puis les autres variantes (durées).
+            // Index par URL (temps constant, revue S16) ; borne des playlists choisies tenue dès
+            // qu'elle est franchie ; variantes non choisies : au plus autant (lues ensuite dans
+            // ce qui reste de la borne).
+            let mut wanted: Vec<(Url, Vec<Purpose>)> = Vec::new();
+            let mut wanted_at: HashMap<Url, usize> = HashMap::new();
+            let mut others: Vec<(Url, Vec<usize>)> = Vec::new();
+            let mut others_at: HashMap<Url, usize> = HashMap::new();
+            let mut ticker = Ticker { n: 0, cancel };
+            let mut add = |b: &mut Builder,
+                           uri: &Uri,
+                           purpose: Purpose,
+                           want: bool|
+             -> Result<(), CopyError> {
+                if ticker.tick() {
+                    return Err(cancelled(master));
+                }
+                match classify(uri.as_written(), uri.base(), master, false) {
+                    (Class::Refused, u) if want => b.missing(u, MissingReason::Refused),
+                    (Class::Refused, _) => {}
+                    (_, u) if want => {
+                        if let Some(&k) = wanted_at.get(&u) {
+                            wanted[k].1.push(purpose);
+                        } else {
+                            if wanted.len() >= limits.media_playlists {
+                                return Err(over(BudgetCause::Playlists, true));
+                            }
+                            wanted_at.insert(u.clone(), wanted.len());
+                            wanted.push((u, vec![purpose]));
+                        }
+                    }
+                    (_, u) => {
+                        if let Purpose::Variant(i) = purpose {
+                            match others_at.get(&u) {
+                                Some(&k) => others[k].1.push(i),
+                                None if others.len() < limits.media_playlists => {
+                                    others_at.insert(u.clone(), others.len());
+                                    others.push((u, vec![i]));
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            };
+            for (i, v) in mp.variants.iter().enumerate() {
+                add(&mut b, &v.uri, Purpose::Variant(i), chosen(i))?;
+            }
+            if choice.audio {
+                let groups: HashSet<&str> = mp
+                    .variants
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| chosen(*i))
+                    .filter_map(|(_, v)| v.audio.as_deref())
+                    .collect();
+                for r in &mp.renditions {
+                    if r.kind == RenditionKind::Audio
+                        && groups.contains(r.group_id.as_str())
+                        && let Some(u) = &r.uri
+                    {
+                        add(&mut b, u, Purpose::Audio, true)?;
+                    }
+                }
+            }
+            if choice.iframe {
+                for (i, v) in mp.iframe_variants.iter().enumerate() {
+                    add(&mut b, &v.uri, Purpose::IFrame(i), true)?;
+                }
+            }
+            let urls: Vec<Url> = wanted.iter().map(|(u, _)| u.clone()).collect();
+            let fetched = if urls.is_empty() {
+                Vec::new()
+            } else {
+                fetch_all(client, &urls, &used, limits.text_bytes, cancel)?
+            };
+            let mut read: HashMap<Url, f64> = HashMap::new();
+            for ((url, purposes), got) in wanted.into_iter().zip(fetched) {
+                if matches!(got, Got::OverBudget) {
+                    return Err(over(BudgetCause::Text, true));
+                }
+                match parsed(got) {
+                    Ok((final_url, body, media)) => {
+                        let d = duration(&media);
+                        read.insert(url.clone(), d);
+                        for p in &purposes {
+                            match *p {
+                                Purpose::Variant(i) => {
+                                    variants[i].duration_s = d;
+                                    estimate_bytes = estimate_bytes
+                                        .saturating_add(estimate(variants[i].bandwidth, d));
+                                }
+                                Purpose::IFrame(i) => {
+                                    let bw = mp.iframe_variants[i].bandwidth.unwrap_or(0);
+                                    estimate_bytes = estimate_bytes.saturating_add(estimate(bw, d));
+                                }
+                                Purpose::Audio => {}
+                            }
+                        }
+                        b.media(&url, &final_url, body, &media, cancel)?;
+                    }
+                    Err(reason) => b.missing(url, reason),
+                }
+            }
+            // Durées des variantes non choisies : celles d'une playlist déjà lue, sinon lues dans
+            // ce qui reste du budget (texte non gardé).
+            others.retain(|(u, ranks)| match read.get(u) {
+                Some(&d) => {
+                    for &i in ranks {
+                        variants[i].duration_s = d;
+                    }
+                    false
+                }
+                None => !wanted_at.contains_key(u),
+            });
+            others.truncate(limits.media_playlists.saturating_sub(urls.len()));
+            let urls: Vec<Url> = others.iter().map(|(u, _)| u.clone()).collect();
+            if !urls.is_empty() {
+                let got = fetch_all(client, &urls, &used, limits.text_bytes, cancel)?;
+                for ((_, ranks), got) in others.iter().zip(got) {
+                    if let Ok((_, _, m)) = parsed(got) {
+                        let d = duration(&m);
+                        for &i in ranks {
+                            variants[i].duration_s = d;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let rewrites = b.finish(cancel)?;
+    Ok(CopyPlan {
+        items: b.items,
+        rewrites,
+        estimate_bytes,
+        live: b.live,
+        manifest,
+        origin: master.clone(),
+        missing: b.missing.list,
+        missing_more: b.missing.more,
+        variants,
+    })
+}
+
+/// `path` suivi de `suffix`.
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+/// Fichier `.part` neuf : un `.part` existant (copie interrompue, lien) est retiré, puis créé
+/// en exclusif (`O_EXCL` : jamais à travers un lien).
+fn fresh_part(part: &Path) -> std::io::Result<File> {
+    match std::fs::remove_file(part) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(part)
+}
+
+/// Écrit `bytes` dans `path` (remplacé s'il existe) par un fichier `.part` renommé.
+fn write_replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let part = with_suffix(path, PART_SUFFIX);
+    let r = fresh_part(&part)
+        .and_then(|mut f| f.write_all(bytes))
+        .and_then(|()| std::fs::rename(&part, path));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    r
+}
+
+/// Fichier ordinaire (jamais un lien, un dossier…).
+fn is_regular(path: &Path) -> Option<u64> {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+        .map(|m| m.len())
+}
+
+/// Donne à `part` son nom `path` sans jamais remplacer un fichier
+/// ([`ma_net::download::link_new`], comme le téléchargement d'une ressource) ; un fichier
+/// ordinaire apparu entre-temps est gardé (copie déjà complète, `Ok(true)`), tout autre chose à
+/// sa place rend `Ok(false)` (emplacement inutilisable). `part` n'existe plus au retour.
+fn commit(part: &Path, path: &Path) -> std::io::Result<bool> {
+    match link_new(part, path) {
+        Ok(Linked::Done) => Ok(true),
+        Ok(Linked::Taken) => {
+            std::fs::remove_file(part)?;
+            Ok(is_regular(path).is_some())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(part);
+            Err(e)
+        }
+    }
+}
+
+fn disk_full(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+    )
+}
+
+/// Genre d'un manifeste reconnu à sa tête ([`manifest_kind`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManifestKind {
+    Hls,
+    Dash,
+}
+
+/// Genre du manifeste dont `head` est la tête (ses premiers octets), s'il en est un : une seule
+/// règle pour le téléchargement d'une ressource (moteur, refus d'une playlist) et la copie
+/// (corps de segment refusé) : BOM UTF-8 et blancs ASCII de tête ignorés, puis `#EXTM3U` (HLS)
+/// ou un document XML qui contient `<MPD` (DASH).
+#[must_use]
+pub fn manifest_kind(head: &[u8]) -> Option<ManifestKind> {
+    let b = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
+    let t = b.trim_ascii_start();
+    if t.starts_with(b"#EXTM3U") {
+        Some(ManifestKind::Hls)
+    } else if t.starts_with(b"<") && t.windows(4).any(|w| w == b"<MPD") {
+        Some(ManifestKind::Dash)
+    } else {
+        None
+    }
+}
+
+/// Tête d'une playlist HLS ou d'un MPD.
+fn is_manifest(head: &[u8]) -> bool {
+    manifest_kind(head).is_some()
+}
+
+fn head_of(path: &Path) -> Vec<u8> {
+    let mut head = Vec::new();
+    if let Ok(f) = File::open(path) {
+        let _ = f.take(SNIFF_BYTES).read_to_end(&mut head);
+    }
+    head
+}
+
+/// Issue d'un fichier.
+enum Fetch {
+    Done,
+    Missing(MissingReason),
+    /// Copie arrêtée : annulation, budget dépassé, ou erreur fatale (posée dans `fatal`).
+    Stop,
+}
+
+/// Budget d'octets d'une copie ([`run_copy`]) : place que la copie peut occuper, comptée par
+/// blocs du disque ([`DISK_BLOCK`]). Un nombre est un budget fixe.
+pub trait CopyBudget: Sync {
+    /// Octets que la copie peut avoir occupés en tout, `written` l'étant déjà et `want` de plus
+    /// étant demandés ; appelé au début, puis chaque fois que l'occupation approche de la
+    /// permission précédente (moins de 1 Mio d'écart). Peut grandir (réservation prise sous un
+    /// verrou partagé avec d'autres téléchargements) ou non ; au-delà, la copie s'arrête
+    /// ([`CopyError::NoSpace`]).
+    fn allow(&self, written: u64, want: u64) -> u64;
+
+    /// Plus haut que [`Self::allow`] puisse jamais rendre : plafond d'une lecture dont la
+    /// longueur annoncée le dépasse (refusée dès ses en-têtes).
+    fn ceiling(&self) -> u64;
+}
+
+impl CopyBudget for u64 {
+    fn allow(&self, _: u64, _: u64) -> u64 {
+        *self
+    }
+
+    fn ceiling(&self) -> u64 {
+        *self
+    }
+}
+
+/// Place comptée pour un fichier de `len` octets : son corps et un bloc du disque (fin de bloc,
+/// inœud), comme pour chaque fichier copié.
+fn on_disk(len: u64) -> u64 {
+    len.saturating_add(DISK_BLOCK)
+}
+
+/// État partagé d'une copie.
+struct Shared<'a> {
+    plan: &'a CopyPlan,
+    done: AtomicU32,
+    total: u32,
+    /// Octets des fichiers faits ou en cours (progression ; fichiers sautés compris).
+    bytes: AtomicU64,
+    /// Place occupée par cette copie (budget) : corps reçus, un bloc par fichier en cours ou
+    /// fait, un bloc par dossier créé.
+    written: AtomicU64,
+    budget: &'a dyn CopyBudget,
+    /// Dernière permission du budget ([`CopyBudget::allow`]).
+    allowed: AtomicU64,
+    /// Tenu pendant une demande de permission (une à la fois).
+    grow: Mutex<()>,
+    /// Jeton des lectures : levé par l'annulation, un dépassement du budget ou une erreur fatale.
+    halt: AtomicBool,
+    over: AtomicBool,
+    fatal: Mutex<Option<CopyError>>,
+    progress: &'a (dyn Fn(CopyProgress) + Sync),
+}
+
+impl Shared<'_> {
+    fn report(&self) {
+        (self.progress)(CopyProgress {
+            files_done: self.done.load(Ordering::SeqCst),
+            files_total: self.total,
+            bytes: self.bytes.load(Ordering::SeqCst),
+            bytes_estimate: self.plan.estimate_bytes,
+            occupied: self.written.load(Ordering::SeqCst),
+        });
+    }
+
+    fn fatal(&self, e: CopyError) -> Fetch {
+        self.halt.store(true, Ordering::SeqCst);
+        self.fatal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(e);
+        Fetch::Stop
+    }
+
+    fn no_space(&self) -> CopyError {
+        CopyError::NoSpace {
+            written: self.written.load(Ordering::SeqCst),
+            limit: self.allowed.load(Ordering::SeqCst),
+        }
+    }
+
+    /// `n` octets reçus en plus (ou en moins, reprise depuis le début) pour le fichier en
+    /// cours.
+    fn add(&self, delta: i128) {
+        let d = u64::try_from(delta.unsigned_abs()).unwrap_or(u64::MAX);
+        if delta >= 0 {
+            self.bytes.fetch_add(d, Ordering::SeqCst);
+            self.charge(d);
+        } else {
+            self.bytes.fetch_sub(d, Ordering::SeqCst);
+            self.refund(d);
+        }
+    }
+
+    /// `n` octets de place occupée en plus ; au-delà de la permission (après une demande de
+    /// plus), la copie s'arrête.
+    fn charge(&self, n: u64) -> bool {
+        let w = self
+            .written
+            .fetch_add(n, Ordering::SeqCst)
+            .saturating_add(n);
+        let mut allowed = self.allowed.load(Ordering::SeqCst);
+        if w.saturating_add(GRANT_SLACK) > allowed {
+            let _g = self.grow.lock().unwrap_or_else(PoisonError::into_inner);
+            allowed = self.allowed.load(Ordering::SeqCst);
+            if w.saturating_add(GRANT_SLACK) > allowed {
+                allowed = self.budget.allow(w, GRANT_SLACK);
+                self.allowed.store(allowed, Ordering::SeqCst);
+            }
+        }
+        if w > allowed {
+            self.over.store(true, Ordering::SeqCst);
+            self.halt.store(true, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
+    /// `n` octets de place rendus (fichier ou dossier retirés).
+    fn refund(&self, n: u64) {
+        self.written.fetch_sub(n, Ordering::SeqCst);
+    }
+}
+
+/// Dossiers manquants entre `dest` (exclu) et `dir` (compris), du plus haut au plus profond.
+fn missing_dirs(dest: &Path, dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut cur = dir;
+    while cur != dest && cur.starts_with(dest) && std::fs::symlink_metadata(cur).is_err() {
+        out.push(cur.to_path_buf());
+        match cur.parent() {
+            Some(p) => cur = p,
+            None => break,
+        }
+    }
+    out.reverse();
+    out
+}
+
+/// Retire les dossiers `dirs` créés pour un fichier qui n'a pas abouti (du plus profond au plus
+/// haut ; un dossier qu'un autre fichier occupe entre-temps reste) ; rend la place de ceux
+/// retirés.
+fn remove_dirs(dirs: &[PathBuf], sh: &Shared<'_>) {
+    for d in dirs.iter().rev() {
+        if std::fs::remove_dir(d).is_ok() {
+            sh.refund(DISK_BLOCK);
+        }
+    }
+}
+
+/// Copie d'un fichier du plan. Le corps est écrit dans `part` (à la racine de la destination,
+/// propre à la copie) ; les dossiers du fichier ne sont créés qu'une fois le corps reçu et
+/// reconnu (revue finale I-1 : une ressource absente ne crée aucun dossier), puis le fichier est
+/// validé ; tout ce qui a été créé pour un fichier qui n'aboutit pas est retiré.
+#[allow(clippy::too_many_lines)] // un cas par issue d'un fichier
+fn fetch_item(
+    client: &HttpClient,
+    item: &CopyItem,
+    dest: &Path,
+    part: &Path,
+    cancel: &AtomicBool,
+    sh: &Shared<'_>,
+) -> Fetch {
+    let path = dest.join(&item.rel);
+    match std::fs::symlink_metadata(&path) {
+        Ok(md) if md.is_file() && item.expected_len.is_none_or(|n| n == md.len()) => {
+            sh.bytes.fetch_add(md.len(), Ordering::SeqCst);
+            return Fetch::Done;
+        }
+        // Dossier, lien, autre chose : jamais suivi ni remplacé.
+        Ok(md) if !md.is_file() => return Fetch::Missing(MissingReason::Unwritable),
+        _ => {}
+    }
+    let local = |e: std::io::Error| {
+        if disk_full(&e) {
+            sh.fatal(sh.no_space())
+        } else {
+            // Emplacement inutilisable (un fichier tient lieu de dossier…) : ressource absente.
+            Fetch::Missing(MissingReason::Unwritable)
+        }
+    };
+    let mut file = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(part)
+    {
+        Ok(f) => f,
+        Err(e) => return local(e),
+    };
+    // Un bloc pour le fichier (sa fin de bloc, son inœud), rendu s'il n'aboutit pas.
+    if !sh.charge(DISK_BLOCK) {
+        drop(file);
+        let _ = std::fs::remove_file(part);
+        sh.refund(DISK_BLOCK);
+        return Fetch::Stop;
+    }
+    let per_file = match item.kind {
+        CopyKind::Manifest => MAX_TEXT_BYTES,
+        _ if item.ranged => u64::MAX,
+        _ => MAX_SEGMENT_BYTES,
+    };
+    let per_file = item.expected_len.map_or(per_file, |n| n.min(per_file));
+    let remaining = sh
+        .budget
+        .ceiling()
+        .saturating_sub(sh.written.load(Ordering::SeqCst));
+    // Une lecture plafonnée par le plus haut du budget (et non par le plafond d'un fichier)
+    // qui le dépasse arrête la copie.
+    let by_budget = remaining < per_file;
+    let cap = per_file.min(remaining);
+    let mut last = 0u64;
+    let got = client.get_to(&item.url, &mut file, cap, &sh.halt, &mut |received, _| {
+        sh.add(i128::from(received) - i128::from(last));
+        last = received;
+        sh.report();
+        true
+    });
+    drop(file);
+    let fail = |r: Fetch| {
+        let _ = std::fs::remove_file(part);
+        sh.add(-i128::from(last));
+        sh.refund(DISK_BLOCK);
+        r
+    };
+    match got {
+        Ok(_) => {
+            if matches!(item.kind, CopyKind::Segment | CopyKind::Init)
+                && is_manifest(&head_of(part))
+            {
+                return fail(Fetch::Missing(MissingReason::NotMedia));
+            }
+            // Budget dépassé (par ce fichier ou un autre fil) : rien de plus n'est validé.
+            if sh.over.load(Ordering::SeqCst) {
+                let err = sh.no_space();
+                let _ = fail(Fetch::Stop);
+                return sh.fatal(err);
+            }
+            // Dossiers du fichier, comptés avant d'être créés.
+            let dirs = path
+                .parent()
+                .map(|p| missing_dirs(dest, p))
+                .unwrap_or_default();
+            let mut made: Vec<PathBuf> = Vec::new();
+            for d in &dirs {
+                if !sh.charge(DISK_BLOCK) {
+                    sh.refund(DISK_BLOCK);
+                    remove_dirs(&made, sh);
+                    let err = sh.no_space();
+                    let _ = fail(Fetch::Stop);
+                    return sh.fatal(err);
+                }
+                match std::fs::create_dir(d) {
+                    Ok(()) => made.push(d.clone()),
+                    // Créé entre-temps par un autre fil : sa place est comptée par lui.
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        sh.refund(DISK_BLOCK);
+                    }
+                    Err(e) => {
+                        sh.refund(DISK_BLOCK);
+                        remove_dirs(&made, sh);
+                        return fail(local(e));
+                    }
+                }
+            }
+            match commit(part, &path) {
+                Ok(true) => Fetch::Done,
+                Ok(false) => {
+                    remove_dirs(&made, sh);
+                    fail(Fetch::Missing(MissingReason::Unwritable))
+                }
+                Err(e) => {
+                    remove_dirs(&made, sh);
+                    fail(local(e))
+                }
+            }
+        }
+        Err(e) => {
+            if sh.over.load(Ordering::SeqCst) || (e.kind == NetErrorKind::TooLarge && by_budget) {
+                let err = sh.no_space();
+                let _ = fail(Fetch::Stop);
+                return sh.fatal(err);
+            }
+            if cancel.load(Ordering::SeqCst) || sh.halt.load(Ordering::SeqCst) {
+                return fail(Fetch::Stop);
+            }
+            if e.is_disk_full() {
+                let err = sh.no_space();
+                let _ = fail(Fetch::Stop);
+                return sh.fatal(err);
+            }
+            if e.local_write().is_some() {
+                return fail(Fetch::Missing(MissingReason::Unwritable));
+            }
+            let reason = match e.kind {
+                NetErrorKind::TooLarge => MissingReason::TooLarge { limit: cap },
+                k => MissingReason::Unreachable(k),
+            };
+            fail(Fetch::Missing(reason))
+        }
+    }
+}
+
+/// Préfixe des `.part` d'une copie, à la racine de la destination : propre à la copie (deux
+/// copies simultanées vers la même destination ne se gênent pas), caché.
+fn part_prefix() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        ".media-analyzer-copy-{}-{nanos:x}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    )
+}
+
+/// Exécute le plan sous `dest` (dossier existant) : parallèle (au plus `connections`), dans
+/// `budget` (place occupée comptée par blocs du disque, permission demandée au fil des
+/// écritures ; chaque lecture plafonnée au plus haut du budget), reprise (fichier présent de
+/// taille attendue sauté), annulation qui garde les fichiers complets ; écrit en dernier
+/// `<dest>/<manifest>.media-analyzer-origin` ; rend les absents.
+///
+/// # Errors
+/// `CopyError::Net` de genre `Cancelled` si `cancel` est levé (fichiers complets gardés, aucun
+/// `.part`, pas de fichier d'origine) ; `NoSpace` au-delà du budget ou disque plein (fichiers
+/// complets gardés) ; `CopyError::Io` si une playlist ou l'origine ne peut être écrite.
+#[allow(clippy::too_many_lines)] // fils, surveillance et écritures finales
+pub fn run_copy(
+    client: &HttpClient,
+    plan: &CopyPlan,
+    dest: &Path,
+    connections: usize,
+    budget: &dyn CopyBudget,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(CopyProgress) + Sync),
+) -> Result<CopyOutcome, CopyError> {
+    let written: HashSet<&Path> = plan.rewrites.iter().map(|(r, _, _)| r.as_path()).collect();
+    let fetch: Vec<(usize, &CopyItem)> = plan
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| !(i.kind == CopyKind::Manifest && written.contains(i.rel.as_path())))
+        .collect();
+    let sh = Shared {
+        plan,
+        done: AtomicU32::new(0),
+        total: u32::try_from(plan.items.len()).unwrap_or(u32::MAX),
+        bytes: AtomicU64::new(0),
+        written: AtomicU64::new(0),
+        budget,
+        allowed: AtomicU64::new(budget.allow(0, GRANT_SLACK)),
+        grow: Mutex::new(()),
+        halt: AtomicBool::new(false),
+        over: AtomicBool::new(false),
+        fatal: Mutex::new(None),
+        progress,
+    };
+    let next = AtomicUsize::new(0);
+    let prefix = part_prefix();
+    let missing: Mutex<Vec<(usize, MissingReason)>> = Mutex::new(Vec::new());
+    let finished = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        // Surveillance : l'annulation lève le jeton des lectures.
+        s.spawn(|| {
+            while !finished.load(Ordering::SeqCst) {
+                if cancel.load(Ordering::SeqCst) {
+                    sh.halt.store(true, Ordering::SeqCst);
+                    break;
+                }
+                std::thread::sleep(WATCH);
+            }
+        });
+        let workers: Vec<_> = (0..connections.max(1).min(fetch.len()))
+            .map(|_| {
+                s.spawn(|| {
+                    loop {
+                        if sh.halt.load(Ordering::SeqCst) || cancel.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let k = next.fetch_add(1, Ordering::SeqCst);
+                        let Some(&(i, item)) = fetch.get(k) else {
+                            break;
+                        };
+                        let part = dest.join(format!("{prefix}-{i}{PART_SUFFIX}"));
+                        match fetch_item(client, item, dest, &part, cancel, &sh) {
+                            Fetch::Done => {}
+                            Fetch::Missing(r) => missing
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .push((i, r)),
+                            Fetch::Stop => break,
+                        }
+                        sh.done.fetch_add(1, Ordering::SeqCst);
+                        sh.report();
+                    }
+                })
+            })
+            .collect();
+        for w in workers {
+            let _ = w.join();
+        }
+        finished.store(true, Ordering::SeqCst);
+    });
+    if let Some(e) = sh
+        .fatal
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+    {
+        return Err(e);
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled(&plan.origin));
+    }
+    // Revue N1 : des fils ont franchi le budget ensemble sans qu'aucun ne soit dans une lecture.
+    if sh.over.load(Ordering::SeqCst) {
+        return Err(sh.no_space());
+    }
+    // Contrôle final (revue S13) : chaque URI émise, résolue depuis l'emplacement `file://` de
+    // sa playlist, ne désigne un fichier local que s'il est une ressource du plan.
+    // Une ressource à l'emplacement inutilisable (lien, dossier…) n'est jamais désignée.
+    let mut idx = missing.into_inner().unwrap_or_else(PoisonError::into_inner);
+    idx.sort_unstable_by_key(|(i, _)| *i);
+    let unusable: HashSet<usize> = idx
+        .iter()
+        .filter(|(_, r)| *r == MissingReason::Unwritable)
+        .map(|(i, _)| *i)
+        .collect();
+    let root = std::path::absolute(dest).map_err(CopyError::Io)?;
+    // Noms du plan empruntés (aucune copie des chemins), annulable (revue finale I-2).
+    let mut allowed: HashSet<&Path> = HashSet::with_capacity(plan.items.len());
+    let mut ticker = Ticker { n: 0, cancel };
+    for (i, item) in plan.items.iter().enumerate() {
+        if ticker.tick() {
+            return Err(cancelled(&plan.origin));
+        }
+        if !unusable.contains(&i) {
+            allowed.insert(item.rel.as_path());
+        }
+    }
+    let allowed = |p: &Path| p.strip_prefix(&root).is_ok_and(|r| allowed.contains(r));
+    let mut refused: Vec<Url> = Vec::new();
+    let mut pages: Vec<(PathBuf, std::borrow::Cow<'_, str>, &str)> = Vec::new();
+    // Une URI remplacée par `REFUSED_URI` grossit sa ligne au plus de quelques fois.
+    let mut confine_room = plan
+        .rewrites
+        .iter()
+        .map(|(_, t, _)| t.len() as u64)
+        .sum::<u64>()
+        .saturating_mul(4)
+        .saturating_add(4096);
+    for (rel, text, orig) in &plan.rewrites {
+        let path = root.join(rel);
+        let r = confine(
+            text,
+            &path,
+            &allowed,
+            &mut confine_room,
+            cancel,
+            &plan.origin,
+        )?;
+        refused.extend(r.refused);
+        let text = r
+            .text
+            .map_or(std::borrow::Cow::Borrowed(text.as_str()), Into::into);
+        pages.push((path, text, orig));
+    }
+    // Revue S14 : playlists et `.orig` comptés dans le budget (par blocs du disque, dossiers
+    // à créer compris) avant d'être écrits.
+    let mut new_dirs: HashSet<PathBuf> = HashSet::new();
+    for (path, _, _) in &pages {
+        if let Some(p) = path.parent() {
+            new_dirs.extend(missing_dirs(&root, p));
+        }
+    }
+    let need: u64 = pages
+        .iter()
+        .map(|(_, t, o)| on_disk(t.len() as u64) + if t == o { 0 } else { on_disk(o.len() as u64) })
+        .sum::<u64>()
+        .saturating_add(DISK_BLOCK.saturating_mul(new_dirs.len() as u64));
+    let written = sh.written.load(Ordering::SeqCst);
+    let total = written.saturating_add(need);
+    let limit = budget.allow(written, need);
+    if total > limit {
+        return Err(CopyError::NoSpace {
+            written: total,
+            limit,
+        });
+    }
+    for (path, text, orig) in &pages {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled(&plan.origin));
+        }
+        write_replace(path, text.as_bytes()).map_err(CopyError::Io)?;
+        // Jamais le nom d'une ressource copiée (suffixe réservé, `RESERVED_SUFFIXES`).
+        let orig_path = with_suffix(path, ORIG_SUFFIX);
+        if text == orig {
+            // `.orig` d'une copie précédente qui ne vaut plus.
+            match std::fs::remove_file(&orig_path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(CopyError::Io(e)),
+            }
+        } else {
+            write_replace(&orig_path, orig.as_bytes()).map_err(CopyError::Io)?;
+        }
+        sh.done.fetch_add(1, Ordering::SeqCst);
+        sh.report();
+    }
+    // Annulée pendant l'écriture des playlists : pas d'origine, la copie n'est pas finie.
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled(&plan.origin));
+    }
+    let manifest = root.join(&plan.manifest);
+    write_origin(
+        &manifest,
+        &CopyOrigin {
+            url: plan.origin.clone(),
+            live: plan.live,
+        },
+    )
+    .map_err(CopyError::Io)?;
+    let mut out = MissingList {
+        seen: plan.missing.iter().map(|m| fnv1a(m.url.as_str())).collect(),
+        list: plan.missing.clone(),
+        more: plan.missing_more,
+    };
+    for url in refused {
+        out.push(url, MissingReason::Refused);
+    }
+    for (i, reason) in idx {
+        out.push(plan.items[i].url.clone(), reason);
+    }
+    Ok(CopyOutcome {
+        manifest,
+        missing: out.list,
+        missing_more: out.more,
+        live: plan.live,
+    })
+}
+
+/// Écrit l'origine (UTF-8, deux lignes : URL, puis `live` ou `vod`) à côté de `manifest`.
+///
+/// # Errors
+/// Celles de l'écriture.
+pub fn write_origin(manifest: &Path, origin: &CopyOrigin) -> std::io::Result<()> {
+    let kind = if origin.live { "live" } else { "vod" };
+    write_replace(
+        &with_suffix(manifest, ORIGIN_SUFFIX),
+        format!("{}\n{kind}\n", origin.url).as_bytes(),
+    )
+}
+
+/// `<nom>.orig` de la playlist locale `playlist`, gardé par la copie quand elle l'a réécrite :
+/// fichier ordinaire (jamais un lien), dont le chemin réel est dans le dossier `root` de la
+/// copie ; `None` sinon.
+#[must_use]
+pub fn original_path(playlist: &Path, root: &Path) -> Option<PathBuf> {
+    let path = with_suffix(playlist, ORIG_SUFFIX);
+    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let real = std::fs::canonicalize(&path).ok()?;
+    let root = std::fs::canonicalize(root).ok()?;
+    real.starts_with(&root).then_some(real)
+}
+
+/// Texte d'origine (`<nom>.orig`) de la playlist locale `playlist` ([`original_path`] : dans
+/// `root`, fichier ordinaire), lecture bornée à [`MAX_TEXT_BYTES`] ; `None` s'il est absent,
+/// hors de `root`, illisible ou trop grand.
+#[must_use]
+pub fn read_original(playlist: &Path, root: &Path) -> Option<String> {
+    let path = original_path(playlist, root)?;
+    let mut bytes = Vec::new();
+    File::open(&path)
+        .ok()?
+        .take(MAX_TEXT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_TEXT_BYTES {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Origine de la copie dont `manifest` est le manifeste local : lecture bornée à 4 Kio ;
+/// `None` si absente, illisible, ou si l'URL n'est pas `http(s)`.
+#[must_use]
+pub fn read_origin(manifest: &Path) -> Option<CopyOrigin> {
+    let mut bytes = Vec::new();
+    File::open(with_suffix(manifest, ORIGIN_SUFFIX))
+        .ok()?
+        .take(ORIGIN_MAX_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    let mut lines = text.lines();
+    let url = Url::parse(lines.next()?.trim()).ok().filter(web)?;
+    let live = match lines.next()?.trim() {
+        "live" => true,
+        "vod" => false,
+        _ => return None,
+    };
+    Some(CopyOrigin { url, live })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Revue I1/S17 : un original n'est lu que dans le dossier de la copie, jamais à travers un
+    /// lien, au plus `MAX_TEXT_BYTES`.
+    #[ma_trace::covers("NET.DL.02")]
+    #[test]
+    fn original_confined_to_the_copy_and_bounded() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let inside = root.path().join("master.m3u8");
+        std::fs::write(with_suffix(&inside, ORIG_SUFFIX), "#EXTM3U\n").unwrap();
+        assert_eq!(
+            read_original(&inside, root.path()).as_deref(),
+            Some("#EXTM3U\n")
+        );
+        // Hors du dossier de la copie : jamais lu.
+        let far = outside.path().join("x.m3u8");
+        std::fs::write(with_suffix(&far, ORIG_SUFFIX), "#EXTM3U\n").unwrap();
+        assert_eq!(original_path(&far, root.path()), None);
+        let escaping = root
+            .path()
+            .join("..")
+            .join(outside.path().file_name().unwrap())
+            .join("x.m3u8");
+        assert_eq!(read_original(&escaping, root.path()), None);
+        // Lien vers un fichier extérieur : refusé.
+        let link = root.path().join("link.m3u8");
+        std::os::unix::fs::symlink(
+            with_suffix(&far, ORIG_SUFFIX),
+            with_suffix(&link, ORIG_SUFFIX),
+        )
+        .unwrap();
+        assert_eq!(original_path(&link, root.path()), None);
+        // Plus grand que `MAX_TEXT_BYTES` : refusé (fichier creux).
+        let big = root.path().join("big.m3u8");
+        let f = File::create(with_suffix(&big, ORIG_SUFFIX)).unwrap();
+        f.set_len(MAX_TEXT_BYTES + 1).unwrap();
+        assert!(original_path(&big, root.path()).is_some());
+        assert_eq!(read_original(&big, root.path()), None);
+        // Absent.
+        assert_eq!(
+            original_path(&root.path().join("none.m3u8"), root.path()),
+            None
+        );
+    }
+
+    fn u(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn classify_relative_and_absolute() {
+        let pl = u("http://h.test/a/b/index.m3u8");
+        let c = |w: &str| classify(w, &pl, &pl, false).0;
+        assert_eq!(c("seg.ts"), Class::Keep);
+        assert_eq!(c("../c/seg.ts"), Class::Keep);
+        assert_eq!(
+            c("http://h.test/a/b/seg.ts"),
+            Class::Rewrite("seg.ts".into())
+        );
+        assert_eq!(c("/x/seg.ts"), Class::Rewrite("../../x/seg.ts".into()));
+        assert_eq!(
+            c("//o.test:81/seg.ts"),
+            Class::Rewrite("../../../o.test:81/seg.ts".into())
+        );
+        assert_eq!(c("../../../x.ts"), Class::Refused);
+        assert_eq!(c("file:///etc/passwd"), Class::Refused);
+        assert_eq!(
+            c("http://h.test/a/b/a:b.ts"),
+            Class::Rewrite("./a:b.ts".into())
+        );
+        // Requête : nom distinct, déterministe.
+        let q = c("./seg.ts?tok=1");
+        assert_eq!(q, Class::Rewrite(format!("seg~{:016x}.ts", fnv1a("tok=1"))));
+        assert_eq!(c("seg.ts?tok=1#f"), q);
+        // URI distante : rendue absolue ; seul `file:` est refusé.
+        let r = |w: &str| classify(w, &pl, &pl, true).0;
+        assert_eq!(
+            r("../k.bin"),
+            Class::Rewrite("http://h.test/a/k.bin".into())
+        );
+        assert_eq!(r("skd://key-id"), Class::Keep);
+        assert_eq!(r("data:text/plain,abc"), Class::Keep);
+        assert_eq!(r("file:///etc/passwd"), Class::Refused);
+        // Refus par défaut (S13) : URI qui ne se résout pas, URI trop longue.
+        for w in ["///etc/passwd", "///%20/../etc/passwd"] {
+            assert_eq!(c(w), Class::Refused, "{w}");
+            assert_eq!(r(w), Class::Refused, "{w}");
+            assert_eq!(
+                classify(w, &pl, &pl, false).1.scheme(),
+                "media-analyzer-refused"
+            );
+        }
+        let long = format!("{}.ts", "a".repeat(MAX_URI_BYTES));
+        assert_eq!(c(&long), Class::Refused);
+        assert_eq!(
+            classify(&long, &pl, &pl, false).1.as_str().len(),
+            REFUSED_URI.len() + REFUSED_SHOWN_BYTES
+        );
+        // Suffixes réservés (S12) : marqués, en tout segment.
+        assert_eq!(
+            safe_rel(&u("http://h.test/a.part/v.m3u8.orig")),
+            Some(PathBuf::from("h.test/a.part~/v.m3u8.orig~"))
+        );
+        assert_eq!(c("x.ts.part"), Class::Rewrite("x.ts.part~".into()));
+    }
+
+    #[test]
+    fn manifests_are_sniffed() {
+        assert!(is_manifest(b"#EXTM3U\n"));
+        assert!(is_manifest(b"\xEF\xBB\xBF  #EXTM3U\n"));
+        assert!(is_manifest(b"<?xml version=\"1.0\"?>\n<MPD>"));
+        assert!(!is_manifest(&[0x47, 0x40, 0x00, 0x10]));
+        assert!(!is_manifest(b"\0\0\0\x18ftypiso6"));
+    }
+
+    #[test]
+    fn commit_never_follows_or_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("a.ts.part");
+        std::fs::write(&part, b"x").unwrap();
+        // Un dossier à la place de la ressource : emplacement inutilisable.
+        std::fs::create_dir(dir.path().join("a.ts")).unwrap();
+        assert!(!commit(&part, &dir.path().join("a.ts")).unwrap());
+        assert!(!part.exists());
+        // Un `.part` lien vers un fichier extérieur : retiré, jamais suivi.
+        let outside = dir.path().join("dehors");
+        std::fs::write(&outside, b"garde").unwrap();
+        let link = dir.path().join("b.ts.part");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let mut f = fresh_part(&link).unwrap();
+        f.write_all(b"neuf").unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), b"garde");
+    }
+
+    /// Revue N1 : une lecture finie alors que le budget est déjà franchi (par un autre fil) n'est
+    /// jamais validée : `NoSpace`, rien sous son nom.
+    #[test]
+    fn nothing_committed_once_over_budget() {
+        let srv = tempfile::tempdir().unwrap();
+        std::fs::write(srv.path().join("s.ts"), [0x47u8; 188]).unwrap();
+        let server = ma_testkit::http::TestServer::start(srv.path().to_path_buf());
+        let url = server.url("s.ts");
+        let item = CopyItem {
+            url: url.clone(),
+            rel: safe_rel(&url).unwrap(),
+            expected_len: None,
+            kind: CopyKind::Segment,
+            ranged: false,
+        };
+        let plan = CopyPlan {
+            items: vec![item.clone()],
+            rewrites: Vec::new(),
+            estimate_bytes: 0,
+            live: false,
+            manifest: item.rel.clone(),
+            origin: url,
+            missing: Vec::new(),
+            missing_more: 0,
+            variants: Vec::new(),
+        };
+        let sh = Shared {
+            plan: &plan,
+            done: AtomicU32::new(0),
+            total: 1,
+            bytes: AtomicU64::new(0),
+            written: AtomicU64::new(0),
+            budget: &(1u64 << 20),
+            allowed: AtomicU64::new(1 << 20),
+            grow: Mutex::new(()),
+            halt: AtomicBool::new(false),
+            over: AtomicBool::new(true),
+            fatal: Mutex::new(None),
+            progress: &|_| {},
+        };
+        let dest = tempfile::tempdir().unwrap();
+        let client = HttpClient::new(ma_net::HttpConfig::default()).unwrap();
+        let part = dest
+            .path()
+            .join(format!("{}-0{PART_SUFFIX}", part_prefix()));
+        let r = fetch_item(
+            &client,
+            &item,
+            dest.path(),
+            &part,
+            &AtomicBool::new(false),
+            &sh,
+        );
+        assert!(matches!(r, Fetch::Stop));
+        assert!(matches!(
+            sh.fatal.lock().unwrap().take(),
+            Some(CopyError::NoSpace { .. })
+        ));
+        // Ni fichier, ni `.part`, ni dossier : la destination est vide, et sa place rendue.
+        assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 0);
+        assert_eq!(sh.written.load(Ordering::SeqCst), 0);
+    }
+
+    /// Revue finale I-2 : la construction de la table du plan (20 000 segments) s'arrête à
+    /// l'annulation, en moins de 500 ms, et la réécriture contre le plan ne copie aucun nom.
+    #[test]
+    fn plan_table_build_cancels_quickly() {
+        let mut text = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:1\n");
+        for k in 0..20_000 {
+            text.push_str("#EXTINF:1,\n");
+            text.push_str(&k.to_string());
+            text.push_str(".ts\n");
+        }
+        let base = u("http://h.test/a/index.m3u8");
+        let Ok((Playlist::Media(m), _)) = ma_hls::parse(&text, &base) else {
+            panic!("playlist média");
+        };
+        let cancel = AtomicBool::new(true);
+        let mut b = Builder::new(PlanLimits::default());
+        let t0 = std::time::Instant::now();
+        let r = b.media(&base, &base, text.clone(), &m, &cancel);
+        assert!(matches!(r, Err(CopyError::Net(ref e)) if e.kind == NetErrorKind::Cancelled));
+        assert!(
+            t0.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            t0.elapsed()
+        );
+        // Sans annulation : la table est faite, chaque nom retrouvé par l'index.
+        let cancel = AtomicBool::new(false);
+        let mut b = Builder::new(PlanLimits::default());
+        b.media(&base, &base, text, &m, &cancel).unwrap();
+        assert_eq!(b.items.len(), 20_001);
+        for i in [0, 1, 9_999, 20_000] {
+            assert_eq!(b.find(&b.items[i].rel.clone()), Some(i));
+        }
+        let rewrites = b.finish(&cancel).unwrap();
+        assert_eq!(rewrites.len(), 1);
+        assert_eq!(rewrites[0].1, rewrites[0].2, "copie octet pour octet");
+    }
+
+    /// Revue S15 : une réécriture très longue s'arrête moins de 500 ms après l'annulation
+    /// (attente d'état : l'annulation est levée par la réécriture elle-même).
+    #[test]
+    fn huge_rewrite_cancels_quickly() {
+        let text = "#EXT-X-FOO:URI=\"a\"\nseg.ts\n".repeat(1_000_000);
+        let base = u("http://h.test/a/index.m3u8");
+        let cancel = AtomicBool::new(false);
+        let mut at = None;
+        let mut calls = 0u32;
+        let mut room = u64::MAX;
+        let r = map_uris(&text, &mut room, &cancel, &base, |w, _| {
+            calls += 1;
+            if calls == 10_000 {
+                cancel.store(true, Ordering::SeqCst);
+                at = Some(std::time::Instant::now());
+            }
+            Some(format!("http://h.test/a/{w}"))
+        });
+        let at = at.expect("annulation levée");
+        assert!(
+            at.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            at.elapsed()
+        );
+        assert!(
+            matches!(r, Err(CopyError::Net(ref e)) if e.kind == NetErrorKind::Cancelled),
+            "{:?}",
+            r.as_ref().map(|_| ())
+        );
+        // Plus de `MAX_URI_SPANS` URI sur une ligne : hors budget, sans rien construire.
+        let line = format!("#EXT-X-FOO:{}\n", "URI=\"a\",".repeat(MAX_URI_SPANS + 1));
+        let mut room = u64::MAX;
+        let r = map_uris(&line, &mut room, &AtomicBool::new(false), &base, |_, _| {
+            Some(String::new())
+        });
+        assert!(matches!(r, Err(CopyError::ManifestBudget { .. })));
+        // Le budget est décompté avant chaque ajout.
+        let mut room = 10;
+        let r = map_uris("a\n", &mut room, &AtomicBool::new(false), &base, |_, _| {
+            Some("x".repeat(100))
+        });
+        assert!(matches!(r, Err(CopyError::ManifestBudget { .. })));
+    }
+
+    #[test]
+    fn origin_round_trip_and_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = dir.path().join("master.m3u8");
+        assert_eq!(read_origin(&m), None);
+        let o = CopyOrigin {
+            url: u("http://user:pw@h.test/master.m3u8"),
+            live: true,
+        };
+        write_origin(&m, &o).unwrap();
+        assert_eq!(read_origin(&m), Some(o));
+        std::fs::write(with_suffix(&m, ORIGIN_SUFFIX), "file:///etc/passwd\nvod\n").unwrap();
+        assert_eq!(read_origin(&m), None);
+    }
+}

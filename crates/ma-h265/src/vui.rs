@@ -70,8 +70,8 @@ fn body<R: Recorder>(
         s.u("video_format", 3)?;
         v.full_range = Some(s.flag("video_full_range_flag")?);
         if s.flag("colour_description_present_flag")? {
-            s.u("colour_primaries", 8)?;
-            s.u("transfer_characteristics", 8)?;
+            v.colour_primaries = Some(sat8(s.u("colour_primaries", 8)?));
+            v.transfer_characteristics = Some(sat8(s.u("transfer_characteristics", 8)?));
             v.matrix_coefficients = Some(sat8(s.u("matrix_coeffs", 8)?));
         }
     }

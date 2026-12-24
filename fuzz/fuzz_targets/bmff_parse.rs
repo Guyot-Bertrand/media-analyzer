@@ -5,7 +5,8 @@
 //! (`FragmentReader`, avec et sans film) bornés par `Limits`, échantillons d'événements
 //! (`parse_event_sample`) sur les octets entiers et sur ceux de chaque échantillon ; champs de
 //! chaque boîte (`decode_fields`, page bornée par `MAX_TABLE_PAGE`, texte et données bornés) et
-//! pages d'octets (`hex_page`).
+//! pages d'octets (`hex_page`) ; nœud de chaque offset (`node_starting_at`), boîtes qui déclarent
+//! (`SampleEntry::decl`, `Traf::flag_source`).
 #![no_main]
 
 use std::sync::atomic::AtomicBool;
@@ -52,6 +53,8 @@ fuzz_target!(|data: &[u8]| {
         assert!(n.header.offset < len);
         let path = tree.path_of(i as u32);
         assert!(path.0.len() <= usize::from(limits.max_depth));
+        // Nœuds dans l'ordre du fichier, offsets distincts.
+        assert_eq!(tree.node_starting_at(n.header.offset), Some(i as u32));
         let kinds: Vec<_> = path.0.iter().map(|(k, _)| *k).collect();
         let lazy = children(&data, &n.header, &n.state, &kinds, &limits)
             .expect("une tranche en mémoire ne fait pas échouer la lecture");
@@ -79,6 +82,13 @@ fuzz_target!(|data: &[u8]| {
     for track in &movie.tracks {
         assert!(track.entries.len() <= limits.max_sample_entries as usize);
         assert_eq!(tree.node_at(&track.path), Some(track.node));
+        // Boîtes déclarantes : des nœuds de l'arbre.
+        for e in &track.entries {
+            let d = e.decl;
+            for o in [d.pasp, d.colr, d.btrt, d.esds].into_iter().flatten() {
+                assert!(tree.node_starting_at(o).is_some());
+            }
+        }
         let list = samples(&data, &tree, track, &limits, &mut budget, &cancel)
             .expect("une tranche en mémoire ne fait pas échouer la lecture");
         list.findings.iter().for_each(resolves);
@@ -162,6 +172,9 @@ fn fragments(data: &[u8], movie: Option<&Movie>, limits: &Limits) {
         assert!(f.emsg.iter().all(|e| e.data.len() <= EMSG_DATA_MAX));
         for t in &f.trafs {
             total += t.samples.len() as u64;
+            for i in 0..=t.samples.len() as u32 {
+                assert!(t.flag_source(i).1 < len);
+            }
             for s in t.samples.iter().take(16) {
                 let start = usize::try_from(s.offset).unwrap_or(usize::MAX);
                 let end = start.saturating_add(s.size as usize);

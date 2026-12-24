@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{
-    AnalysisKind, ApiError, DecodeModeName, DecodeNotice, FrameOutcome, FrameTicket, IndexInfo,
-    JobInfo, MsgRef, ReportCounts, SessionId, SessionState, Severity,
+    AnalysisKind, ApiError, DecodeModeName, DecodeNotice, DownloadInfo, FrameOutcome, FrameTicket,
+    IndexInfo, JobInfo, MsgRef, ReportCounts, SessionId, SessionState, Severity,
 };
 
 /// Message du cycle de vie (ouverture, réglages…), numéroté.
@@ -97,6 +97,10 @@ pub enum Event {
     /// certificat (`network.insecure_tls`) ; une fois par hôte et par session, avec un
     /// avertissement `net-tls-insecure` au rapport (marque de la barre d'état).
     TlsInsecure { session: SessionId, host: String },
+    /// Ajout v1 (M8c, NET.DL.01) : état d'un téléchargement ; `running` au plus 4 fois par
+    /// seconde (fusionné par téléchargement), chaque changement d'état en file. Accesseur :
+    /// `download_info()`.
+    Download { info: DownloadInfo },
     /// File d'événements débordée : relire `jobs()`, `session()`, `lifecycle()`, `structure()`,
     /// `decode_mode()` et `report_counts()`, et l'issue de chaque ticket d'image encore attendu
     /// par `wait_frame`.

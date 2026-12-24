@@ -3,7 +3,8 @@
 //! Deux parties sous un même verrou :
 //! - les **derniers états**, une entrée par clé fusionnable (progression de l'indexation d'une
 //!   session, état `Pending` ou `Running` d'une tâche, génération de la structure d'une session,
-//!   mode de décodage d'une session, compteurs du rapport d'une session) : une nouvelle valeur
+//!   mode de décodage d'une session, compteurs du rapport d'une session, progression d'un
+//!   téléchargement) : une nouvelle valeur
 //!   remplace l'ancienne ;
 //! - la **file** des événements qui ne se fusionnent pas (changement d'état de session, qui peut
 //!   porter une erreur ; fin de tâche ; fin de l'indexation, `IndexProgress` complet ; message du
@@ -33,7 +34,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::api::{Event, JobId, JobState, SessionId, SessionState};
+use crate::api::{DownloadId, DownloadState, Event, JobId, JobState, SessionId, SessionState};
 
 /// Événements gardés au plus, file et derniers états ensemble (au-delà : `Event::Resync`).
 pub const EVENT_QUEUE_CAP: usize = 1_024;
@@ -50,6 +51,7 @@ enum Key {
     Structure(SessionId),
     DecodeMode(SessionId),
     Report(SessionId),
+    Download(DownloadId),
 }
 
 /// Clé de fusion de l'événement ; `None` : il va en file.
@@ -65,6 +67,10 @@ fn merge_key(e: &Event) -> Option<Key> {
         Event::Job { job } if matches!(job.state, JobState::Pending | JobState::Running) => {
             Some(Key::Job(job.job))
         }
+        // Le premier état (`running`, rien reçu) va en file : il est toujours rendu.
+        Event::Download { info } if info.state == DownloadState::Running && info.received > 0 => {
+            Some(Key::Download(info.id))
+        }
         Event::Session { .. }
         | Event::IndexProgress { .. }
         | Event::Job { .. }
@@ -73,6 +79,7 @@ fn merge_key(e: &Event) -> Option<Key> {
         | Event::Decode { .. }
         | Event::AnalysisAvailable { .. }
         | Event::TlsInsecure { .. }
+        | Event::Download { .. }
         | Event::Resync => None,
     }
 }
@@ -139,6 +146,10 @@ impl State {
             // Une fin de tâche remplace la progression en attente de la même tâche.
             Event::Job { job } => {
                 self.latest.remove(&Key::Job(job.job));
+            }
+            // De même pour la fin d'un téléchargement.
+            Event::Download { info } => {
+                self.latest.remove(&Key::Download(info.id));
             }
             // La fin de l'indexation remplace sa progression en attente, et suit la dernière
             // structure (émise avant elle par `index_work`) : une structure encore fusionnée

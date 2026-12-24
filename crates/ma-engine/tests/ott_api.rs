@@ -616,7 +616,7 @@ fn manifest_line_counts_its_muted_occurrences() {
     );
     let text = value(
         &t,
-        t.manifest_text(id, ManifestRef::Variant { variant: 0 }),
+        t.manifest_text(id, ManifestRef::Variant { variant: 0 }, false),
         JobResult::into_manifest_text,
     );
     let mut lines_with_messages = 0;
@@ -859,7 +859,7 @@ fn manifest_text_marks_reconstructed() {
     wait_ready(&t.rx, id);
     let text = value(
         &t,
-        t.manifest_text(id, ManifestRef::Variant { variant: 0 }),
+        t.manifest_text(id, ManifestRef::Variant { variant: 0 }, false),
         JobResult::into_manifest_text,
     );
     let original = std::fs::read_to_string(fx.dir().join(fx.media(0))).expect("playlist");
@@ -1289,7 +1289,7 @@ fn credentials_shown_as_entered() {
     wait_control(&t, id);
     let text = value(
         &t,
-        t.manifest_text(id, ManifestRef::Variant { variant: 0 }),
+        t.manifest_text(id, ManifestRef::Variant { variant: 0 }, false),
         JobResult::into_manifest_text,
     );
     assert_credentials(&text.uri);
@@ -1668,7 +1668,7 @@ fn derived_session_answers_manifest_requests_while_opening() {
     let next = t.reconstruct(id, 0).expect("reconstruct");
     std::thread::sleep(Duration::from_millis(100));
     assert!(t.variants(next).is_ok(), "{:?}", t.variants(next));
-    assert!(t.manifest_text(next, ManifestRef::Master).is_ok());
+    assert!(t.manifest_text(next, ManifestRef::Master, false).is_ok());
     assert!(t.segment_alignment(next, 0, 10).is_ok());
     let s = value(&t, t.structure(next), JobResult::into_structure);
     assert!(matches!(s.root.kind, NodeKind::Manifest { .. }));

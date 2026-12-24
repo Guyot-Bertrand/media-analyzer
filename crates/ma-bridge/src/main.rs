@@ -65,6 +65,7 @@ async fn main() -> ExitCode {
         workspace: None,
         decoders: Arc::new(ma_ffmpeg::FfmpegFactory::default()),
         resolver: Arc::new(ma_open::FsResolver),
+        downloads_dir: None,
         test: TestHooks::default(),
     };
     let (engine, events) = match Engine::start(opts) {

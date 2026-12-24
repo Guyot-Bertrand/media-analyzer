@@ -11,6 +11,9 @@
 //! - [`CorruptingSource`] : source qui corrompt des AU choisies.
 //! - [`bmff`] : écrivain et réécrivain ISO BMFF (MP4, MOV, fMP4) des corpus construits et des
 //!   fichiers fautifs.
+//! - [`bmff_edit`] : réécrivain de boîtes désignées par leur chemin (champs nommés, tables,
+//!   retraits, insertions, fautes de structure), offsets suivis ; sources propres et injecteur
+//!   de M8c.
 //! - `http::TestServer` (feature `http`) : serveur HTTP(S) local des tests réseau, avec fautes
 //!   injectables ; binaire `test-http-server` pour les tests e2e.
 //! - [`shift_timestamps`] : décalage des PCR, PTS et DTS d'un TS (variantes HLS décalées).
@@ -25,6 +28,7 @@
 //! de M1 est retirée.
 
 pub mod bmff;
+pub mod bmff_edit;
 mod catalog;
 mod conformance;
 mod corpus;
@@ -45,8 +49,9 @@ pub use conformance::{
 };
 pub use corpus::{
     CencInfo, CorpusEntry, EmsgExpected, Expected, FragmentFiles, Gap, HlsFault, HlsLayout,
-    HlsVariant, PublicStream, SyntaxExpected, TrackExpected, Zone, all, corpus_annex, corpus_dir,
-    corpus_file, corpus_file_if_present, manifest, public_file, public_streams, require_vaapi,
+    HlsVariant, Mp4EditSpec, Mp4Expect, PublicStream, SyntaxExpected, TrackExpected, Zone, all,
+    corpus_annex, corpus_dir, corpus_file, corpus_file_if_present, manifest, public_file,
+    public_streams, require_vaapi,
 };
 pub use corrupt::CorruptingSource;
 pub use frame_code::{read_frame_code, read_frame_code_bits};

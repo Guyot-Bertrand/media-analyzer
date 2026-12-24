@@ -1063,6 +1063,54 @@ pub(crate) const EXPORT_VIEW_CHROMA_MONOCHROME: MsgDef = MsgDef {
     params: &[],
 };
 
+/// Téléchargement refusé ou arrêté faute de place (`ApiError::Workspace`) : octets nécessaires
+/// (au moins, sans `Content-Length`) et disponibles dans la destination.
+pub(crate) const DOWNLOAD_NO_SPACE: MsgDef = MsgDef {
+    id: "download-no-space",
+    params: &["needed", "free"],
+};
+/// Dossier Téléchargements introuvable (`ApiError::Workspace`) : `dir`, déterminé, n'existe pas.
+pub(crate) const DOWNLOAD_NO_DIR: MsgDef = MsgDef {
+    id: "download-no-dir",
+    params: &["dir"],
+};
+/// Dossier Téléchargements indéterminé (`ApiError::Workspace`) : ni `user-dirs.dirs`, ni
+/// `~/Téléchargements`, ni `~/Downloads` ; aucun nom technique montré.
+pub(crate) const DOWNLOAD_DIR_UNKNOWN: MsgDef = MsgDef {
+    id: "download-dir-unknown",
+    params: &[],
+};
+/// Corps reçu plus court que `Content-Length`, reprises épuisées (`ApiError::Download`).
+pub(crate) const DOWNLOAD_LENGTH_MISMATCH: MsgDef = MsgDef {
+    id: "download-length-mismatch",
+    params: &["received", "expected"],
+};
+/// Arrêt du flux plus long que le délai de lecture (`ApiError::Download`).
+pub(crate) const DOWNLOAD_STALLED: MsgDef = MsgDef {
+    id: "download-stalled",
+    params: &["ms"],
+};
+/// Ressource seule dont le contenu est un manifeste (HLS, DASH) : refusée, jamais ouverte comme
+/// manifeste local (ses URI désigneraient des fichiers locaux) ; l'URL s'ouvre directement, ou
+/// par la copie HLS. `kind` : `hls` ou `dash`, tiré du contenu lu.
+pub(crate) const DOWNLOAD_IS_PLAYLIST: MsgDef = MsgDef {
+    id: "download-is-playlist",
+    params: &["kind"],
+};
+/// Copie HLS (`NET.DL.02`) dont les playlists choisies dépassent le budget de lecture d'un
+/// manifeste (`ApiError::Download`) : `playlists` playlists, `text` octets de texte, `segments`
+/// segments au plus ; `cause` : borne atteinte (`playlists`, `text`, `segments`, `rewrite`,
+/// `uris`, `plan`, `dirs`) ; `fewer` (`yes`/`no`) : choisir moins de variantes peut aider.
+pub(crate) const DOWNLOAD_MANIFEST_BUDGET: MsgDef = MsgDef {
+    id: "download-manifest-budget",
+    params: &["playlists", "text", "segments", "cause", "fewer"],
+};
+/// Téléchargement fini (message du cycle de vie) : fichier local et taille.
+pub(crate) const DOWNLOAD_DONE: MsgDef = MsgDef {
+    id: "download-done",
+    params: &["path", "bytes"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     API_NO_SESSION,
@@ -1271,6 +1319,14 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_VIEW_SCAN_INTERLACED,
     EXPORT_VIEW_SCAN_UNKNOWN,
     EXPORT_VIEW_CHROMA_MONOCHROME,
+    DOWNLOAD_NO_SPACE,
+    DOWNLOAD_NO_DIR,
+    DOWNLOAD_DIR_UNKNOWN,
+    DOWNLOAD_LENGTH_MISMATCH,
+    DOWNLOAD_STALLED,
+    DOWNLOAD_IS_PLAYLIST,
+    DOWNLOAD_MANIFEST_BUDGET,
+    DOWNLOAD_DONE,
 ];
 
 #[cfg(test)]

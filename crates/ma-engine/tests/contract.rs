@@ -483,7 +483,7 @@ fn every_io_kind() -> [IoKind; 7] {
 }
 
 /// Tous les paramètres refusables ; même garde.
-fn every_request_field() -> [RequestField; 17] {
+fn every_request_field() -> [RequestField; 18] {
     let all = [
         RequestField::Count,
         RequestField::Kinds,
@@ -502,6 +502,7 @@ fn every_request_field() -> [RequestField; 17] {
         RequestField::Buckets,
         RequestField::Playlist,
         RequestField::Len,
+        RequestField::Download,
     ];
     for field in all {
         match field {
@@ -521,7 +522,8 @@ fn every_request_field() -> [RequestField; 17] {
             | RequestField::Segment
             | RequestField::Buckets
             | RequestField::Playlist
-            | RequestField::Len => {}
+            | RequestField::Len
+            | RequestField::Download => {}
         }
     }
     all
@@ -736,7 +738,7 @@ fn example(request: &str, field: &str) -> serde_json::Value {
         serde_json::to_value(x).unwrap()
     }
     match field {
-        "session" | "job" | "ticket" | "seq" => serde_json::json!(1),
+        "session" | "job" | "ticket" | "seq" | "download" => serde_json::json!(1),
         "video" | "pres_idx" | "decode_idx" | "pid" | "variant" | "rendition" | "segment"
         | "buckets" => serde_json::json!(0),
         "count" | "limit" | "points" | "window_ms" | "out_width" | "out_height" => {
@@ -772,6 +774,14 @@ fn example(request: &str, field: &str) -> serde_json::Value {
         }),
         // Champs obligatoires de `ReportExport` seuls (`filter`, `lang` facultatifs).
         "export" => serde_json::json!({"path": "/tmp/rapport.csv", "format": "csv"}),
+        // Téléchargement (M8c).
+        "request" if request == "DownloadStartRequest" => serde_json::json!({
+            "url": "http://127.0.0.1:1/a.ts",
+            "dest": "workspace",
+        }),
+        // Copie HLS (M8c, Tâche 9c) : `DownloadRequest.hls` reste facultatif (exemple ci-dessus).
+        "choice" => serde_json::json!({"variants": null, "audio": false, "iframe": false}),
+        "dest" => serde_json::json!("workspace"),
         "request" => v(&FrameRequest {
             video: 0,
             pres_idx: 0,
@@ -864,6 +874,10 @@ fn every_request_parses_from_its_required_fields_only() {
         BoxGroupsRequest,
         BoxGotoRequest,
         BoxSearchRequest,
+        DownloadStartRequest,
+        DownloadCancelRequest,
+        DownloadInfoRequest,
+        DownloadPlanRequest,
         FramePixelsRequest,
         SyntaxBytesRequest,
     );
@@ -890,8 +904,9 @@ fn every_request_parses_from_its_required_fields_only() {
     // `EventsRequest.segment` (M8a, Tâche 14), dix-huit depuis `FragmentTimelineRequest.from_s`
     // et `to_s`, `BoxGroupsRequest.group`, `BoxSearchRequest.kind` (M8b, Tâche 17b),
     // dix-neuf depuis `BoxesRequest.from` (Tâche 17b, tour 1), vingt et un depuis
-    // `EventsRequest.order` et `at_seq` (Tâche 19, tour 1).
-    assert_eq!(optional, 21, "champs facultatifs des requêtes");
+    // `EventsRequest.order` et `at_seq` (Tâche 19, tour 1), vingt-deux depuis
+    // `ManifestTextRequest.original` (M8c, Tâche 9d).
+    assert_eq!(optional, 22, "champs facultatifs des requêtes");
     // Le filtre du rapport : tous ses champs sont facultatifs, `{}` est le filtre vide.
     assert!(
         names
@@ -944,7 +959,8 @@ fn method_table_is_exact() {
         SegmentAlignmentRequest, WorkspaceUsageRequest, EmptyWorkspaceRequest, BoxesRequest,
         BoxDetailRequest, BoxBytesRequest, Mp4SummaryRequest, SetInitSegmentRequest,
         BoxMapRequest, InterleaveRequest, FragmentTimelineRequest, BoxGroupsRequest,
-        BoxGotoRequest, BoxSearchRequest;
+        BoxGotoRequest, BoxSearchRequest, DownloadStartRequest, DownloadCancelRequest,
+        DownloadInfoRequest, DownloadPlanRequest;
         bytes: FramePixelsRequest, SyntaxBytesRequest,
     );
     let table: Vec<(&str, String, Option<String>)> = ts::methods()
@@ -981,7 +997,7 @@ fn method_table_is_exact() {
 )]
 fn bounds_are_exported_with_their_values() {
     use ma_engine::api as box_api;
-    let expected: [(&str, u64); 37] = [
+    let expected: [(&str, u64); 40] = [
         (
             "SETTINGS_VERSION",
             u64::from(ma_engine::api::SETTINGS_VERSION),
@@ -1016,6 +1032,9 @@ fn bounds_are_exported_with_their_values() {
         ("MAX_SIZE_MIB_MAX", 1_048_576),
         ("MAX_SIZE_MIB_DEFAULT", 20_480),
         ("ALIGN_TOLERANCE_MS_MAX", 1000),
+        ("BITRATE_TOLERANCE_PCT_MIN", 1),
+        ("BITRATE_TOLERANCE_PCT_MAX", 100),
+        ("BITRATE_TOLERANCE_PCT_DEFAULT", 10),
         ("MAX_BOX_PAGE", u64::from(ma_engine::api::MAX_BOX_PAGE)),
         (
             "MAX_BOX_ENTRIES",

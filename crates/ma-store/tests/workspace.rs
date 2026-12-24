@@ -887,3 +887,35 @@ impl Drop for Restore0700 {
         let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
     }
 }
+
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn downloads_counted_and_emptied() {
+    let d = private_tempdir();
+    let (ws, _) = Workspace::open(d.path()).unwrap();
+    let before = ws.usage().unwrap();
+    let dl = ws.downloads_dir().unwrap();
+    assert_eq!(dl, d.path().join("downloads"));
+    assert_eq!(mode(&dl) & 0o777, 0o700);
+    fs::write(dl.join("a.ts"), vec![0u8; 1 << 20]).unwrap();
+    // Arborescence d'une copie HLS (Tâche 9c) : comptée aussi.
+    fs::create_dir_all(dl.join("h/p")).unwrap();
+    fs::write(dl.join("h/p/s.ts"), vec![0u8; 1000]).unwrap();
+    let after = ws.usage().unwrap();
+    assert_eq!(after.used_bytes - before.used_bytes, (1 << 20) + 1000);
+    assert_eq!(
+        after.instance_bytes - before.instance_bytes,
+        (1 << 20) + 1000
+    );
+    ws.empty().unwrap();
+    assert!(names(&dl).is_empty(), "{:?}", names(&dl));
+    assert_eq!(ws.usage().unwrap().used_bytes, before.used_bytes);
+    // Dossier remplacé par un lien : refusé, rien n'est suivi.
+    fs::remove_dir(&dl).unwrap();
+    let elsewhere = private_tempdir();
+    std::os::unix::fs::symlink(elsewhere.path(), &dl).unwrap();
+    assert!(ws.downloads_dir().is_err());
+    fs::write(elsewhere.path().join("x"), b"x").unwrap();
+    ws.empty().unwrap();
+    assert!(elsewhere.path().join("x").exists());
+}

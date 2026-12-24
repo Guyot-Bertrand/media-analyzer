@@ -34,10 +34,13 @@ use super::methods::{
     BoxGotoRequest, BoxGroupsRequest, BoxMapRequest, BoxSearchRequest, FragmentTimelineRequest,
     InterleaveRequest,
 };
+use super::methods::{
+    DownloadCancelRequest, DownloadInfoRequest, DownloadPlanRequest, DownloadStartRequest,
+};
 use super::settings::{
-    ALIGN_TOLERANCE_MS, CONNECT_TIMEOUT_MS, DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_MAX_SIZE_MIB,
-    DEFAULT_READ_TIMEOUT_MS, DEFAULT_RETRIES, JUMP_GOPS, MAX_SIZE_MIB, MEAN_RATE_WINDOW_S,
-    READ_TIMEOUT_MS, RETRIES,
+    ALIGN_TOLERANCE_MS, BITRATE_TOLERANCE_PCT, CONNECT_TIMEOUT_MS, DEFAULT_BITRATE_TOLERANCE_PCT,
+    DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_MAX_SIZE_MIB, DEFAULT_READ_TIMEOUT_MS, DEFAULT_RETRIES,
+    JUMP_GOPS, MAX_SIZE_MIB, MEAN_RATE_WINDOW_S, READ_TIMEOUT_MS, RETRIES,
 };
 use super::{
     API_VERSION, ActiveParamView, AlignRuleName, AlignStatusName, Alignment, Analyses,
@@ -65,10 +68,11 @@ use super::{
 use super::{
     AlignmentPage, AlignmentRow, BoxPosView, CleanupSummary, EventKindName, EventOrder, EventPage,
     EventSourceView, EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef,
-    ManifestText, NetErrorName, NetFailure, NetworkSettings, OttEventBucket, OttFormatName,
-    OttMarks, OttSettings, PsiPacketView, RenditionKindName, RenditionSummaryRow, SegmentBrief,
-    SegmentDetail, SegmentMarkName, SegmentPage, SegmentStateName, SegmentUnit, SegmentUnitKind,
-    SegmentView, VariantSummaryRow, VariantsSummary, WorkspaceSettings, WorkspaceUsageView,
+    ManifestText, Mp4Settings, NetErrorName, NetFailure, NetworkSettings, OttEventBucket,
+    OttFormatName, OttMarks, OttSettings, PsiPacketView, RenditionKindName, RenditionSummaryRow,
+    SegmentBrief, SegmentDetail, SegmentMarkName, SegmentPage, SegmentStateName, SegmentUnit,
+    SegmentUnitKind, SegmentView, VariantSummaryRow, VariantsSummary, WorkspaceSettings,
+    WorkspaceUsageView,
 };
 use super::{
     BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName, BoxPage,
@@ -79,6 +83,10 @@ use super::{
     BoxGroupKind, BoxGroupView, BoxGroups, BoxLocation, BoxMap, BoxMapBlock, BoxPlace,
     BoxSearchPage, BoxTarget, FragmentAggregate, FragmentBlock, FragmentTimeline, Interleave,
     InterleaveSlice,
+};
+use super::{
+    DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState, HlsCopyChoice,
+    HlsCopyPlanView, HlsVariantChoice, MissingCause, MissingResource,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, commentaire du type (`JSDoc`), dépendances
@@ -286,6 +294,8 @@ pub const TYPES: &[TypeEntry] = contract_types![
     NetworkSettings,
     WorkspaceSettings,
     OttSettings,
+    // Ajout M8c : contrôles MP4.
+    Mp4Settings,
     OttFormatName,
     RenditionKindName,
     SegmentStateName,
@@ -346,6 +356,17 @@ pub const TYPES: &[TypeEntry] = contract_types![
     BoxSearchPage,
     BoxPlace,
     BoxLocation,
+    // Téléchargement (M8c, NET.DL.01).
+    DownloadDest,
+    DownloadId,
+    DownloadRequest,
+    DownloadState,
+    DownloadInfo,
+    HlsCopyChoice,
+    HlsVariantChoice,
+    HlsCopyPlanView,
+    MissingResource,
+    MissingCause,
     // Requêtes des méthodes (`methods.rs`), dans l'ordre des tables de méthodes.
     OpenRequest,
     CloseRequest,
@@ -407,6 +428,10 @@ pub const TYPES: &[TypeEntry] = contract_types![
     BoxGroupsRequest,
     BoxGotoRequest,
     BoxSearchRequest,
+    DownloadStartRequest,
+    DownloadCancelRequest,
+    DownloadInfoRequest,
+    DownloadPlanRequest,
     FramePixelsRequest,
     SyntaxBytesRequest,
 ];
@@ -606,6 +631,21 @@ pub const BOUNDS: &[Bound] = &[
         name: "ALIGN_TOLERANCE_MS_MAX",
         value: *ALIGN_TOLERANCE_MS.end() as u64,
         doc: "Valeur maximale de `ott.align_tolerance_ms` (ramenée à la borne ; 0 : automatique).",
+    },
+    Bound {
+        name: "BITRATE_TOLERANCE_PCT_MIN",
+        value: *BITRATE_TOLERANCE_PCT.start() as u64,
+        doc: "Valeur minimale de `mp4.bitrate_tolerance_pct` (ramenée à la borne).",
+    },
+    Bound {
+        name: "BITRATE_TOLERANCE_PCT_MAX",
+        value: *BITRATE_TOLERANCE_PCT.end() as u64,
+        doc: "Valeur maximale de `mp4.bitrate_tolerance_pct` (ramenée à la borne).",
+    },
+    Bound {
+        name: "BITRATE_TOLERANCE_PCT_DEFAULT",
+        value: DEFAULT_BITRATE_TOLERANCE_PCT as u64,
+        doc: "Valeur de `mp4.bitrate_tolerance_pct` quand la section `mp4` est absente.",
     },
     Bound {
         name: "MAX_BOX_PAGE",

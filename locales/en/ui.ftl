@@ -77,6 +77,7 @@ err-unsupported-not-ott = Operation only possible on OTT content (HLS manifest).
 err-unsupported-not-mp4 = Operation only possible on an MP4 (ISO BMFF) file.
 err-unsupported-not-fragment = An initialization segment can only be designated for a fragment opened on its own.
 err-init-incompatible = Initialization segment refused; the fragment stays open.
+err-download = Download failed.
 err-unsupported-path-not-utf8 = File path not supported: it is not valid UTF-8 text.
 err-unsupported-other = Operation not supported for this file.
 err-workspace = The working database could not be created or used.
@@ -342,6 +343,8 @@ goto-not-a-number = "{ $value }" is not a picture index: type a positive whole n
 goto-beyond-end = Picture { $n } is beyond the last picture in the file.
 goto-pending = Waiting for indexing: picture { $n }
 goto-index-stopped = Indexing stopped before picture { $n }.
+goto-no-answer = No answer from the engine for picture { $n }: try "Go to" again.
+goto-not-ready = The file is not ready yet: try "Go to" again in a moment.
 bar-label = Position bar
 bar-tip = Position in file: click to jump. Markers: errors (red), warnings (orange)
 bar-not-indexed = Hatched part: file not indexed yet
@@ -617,6 +620,7 @@ report-sub-mp4-structure = Structure
 report-sub-mp4-samples = Samples
 report-sub-mp4-fragments = Fragments
 report-sub-mp4-cmaf = CMAF
+report-sub-mp4-declared = Declared vs measured
 report-subfamily = Subfamily
 report-subfamily-tip = Filter by subfamily, exact name (for example p1, continuity, h264)
 report-search = Search descriptions
@@ -1557,6 +1561,8 @@ set-sec-workspace = Workspace
 set-sec-workspace-desc = Folder holding the databases of open contents and the cache of downloaded or reconstructed segments.
 set-sec-ott = OTT
 set-sec-ott-desc = HLS sources: reconstruction of live segments and check of segment alignment across variants.
+set-sec-mp4 = MP4
+set-sec-mp4-desc = MP4, MOV and fMP4 files: comparison of what the file declares with what its stream measures.
 set-net-grp-timeouts = Timeouts and retries
 set-net-connect = Connection timeout
 set-net-connect-tip = Maximum time to establish the TCP and TLS connection, from { $min } to { $max } ms
@@ -1609,6 +1615,11 @@ set-ott-tolerance = Segment alignment tolerance
 set-ott-tolerance-tip = Allowed gap between the segment starts of each variant and those of the base variant, from 0 to { $max } ms; 0: automatic
 set-ott-tolerance-note = 0: automatic (half the duration of a picture). Compares the variants of a playlist with each other; unrelated to aligning the tracks of a program on a picture (Video view).
 set-unit-mib = MiB
+set-unit-pct = %
+set-mp4-grp-rates = Declared bit rates
+set-mp4-bitrate-tol = Declared bit rate tolerance
+set-mp4-bitrate-tol-tip = Allowed gap between the bit rates declared by btrt and esds and those measured on the samples, from { $min } to { $max } %
+set-mp4-bitrate-tol-note = The average bit rate is reported if it differs from the measured one by more than this share; the max bit rate is reported if the max measured over one second exceeds it by more than this share (unless the declared max equals the declared average, as FFmpeg writes it: it is then not compared). Applies the next time a file is opened.
 
 ## Open URL (OpenUrlDialog.dc.html, UI.URL.01)
 menu-file-open-url = Open URL…
@@ -2502,3 +2513,83 @@ frag-init-remote = Fragment read over the network: set the URL of its initializa
 frag-init-use-remembered = Use { $name } (remembered)
 frag-init-use-remembered-tip = Associate the initialization segment remembered for fragments in this folder
 analysis-status-starting = Analyses being started
+
+## Download, then open (M8c, NET.DL.01, NET.DL.02; no mockup, Ruling 4)
+
+open-url-download = Download, then open
+open-url-download-tip = Optional: unchecked, the URL opens directly from the server. Checked, the resource is first copied locally, then opened as a local file; an HLS playlist (.m3u8) is copied with its segments (offline analysis, a frozen state of a live stream)
+open-url-dest = Save to
+open-url-dest-workspace = Workspace
+open-url-dest-workspace-tip = In the workspace: counted in its maximum size, deleted by “Empty the workspace”
+open-url-dest-downloads = Downloads folder
+open-url-dest-downloads-tip = In your Downloads folder (XDG_DOWNLOAD_DIR), kept; an existing file is never overwritten
+open-url-download-go-tip = Download, then open (Enter)
+open-url-direct-warn = Opened directly from the server. Check “Download, then open” for a local copy (offline analysis, a frozen state of a live stream).
+open-url-dash-later = The DASH local copy is not available yet.
+download-title = Download
+download-title-hls = HLS local copy
+download-starting = Starting the download…
+download-bar = Download progress
+download-progress = { $received } received of { $total }
+download-progress-estimate = { $received } received of { $total } estimated
+download-progress-unknown = { $received } received (size unknown)
+download-files = Files: { $done } of { $total }
+download-files-unknown = Files: { $done }
+download-rate = Rate: { $rate }/s
+download-cancel = Cancel
+download-cancel-tip = Stop the download: the partial file is deleted; an HLS copy keeps its complete files, which a new run skips (Esc)
+download-live = Live playlist: the copy is a snapshot of the segments listed at download time; the rest of the live stream is not copied.
+download-finished = { $n ->
+    [one] Copy finished: { $count } file, { $bytes }. The local manifest is opening.
+   *[other] Copy finished: { $count } files, { $bytes }. The local manifest is opening.
+}
+download-missing = { $count ->
+    [one] { $count } missing resource, kept missing in the copy:
+   *[other] { $count } missing resources, kept missing in the copy:
+}
+download-missing-more = { $n ->
+    [one] and { $count } other
+   *[other] and { $count } others
+}
+download-missing-list = Resources missing from the copy
+download-missing-refused = Refused or unresolvable URI: { $uri }
+download-cause-refused = refused (local file, outside the server or unresolvable)
+download-cause-unreachable = unreachable
+download-cause-status = HTTP status { $status }
+download-cause-too-large = too large (over { $limit })
+download-cause-not-media = not media (playlist or MPD)
+download-cause-name-collision = local name already taken by another resource
+download-cause-unwritable = could not be written
+download-cause-unreadable = unreadable playlist
+download-close = Close
+download-close-tip = Close (Esc); the copy stays open
+hls-copy-title = HLS local copy
+hls-copy-dest-workspace = Destination: workspace
+hls-copy-dest-downloads = Destination: Downloads folder
+hls-copy-pending = Reading the master and playlists… (up to one minute)
+hls-copy-variants = Variants
+hls-copy-all = All variants
+hls-copy-all-tip = Check or uncheck all variants
+hls-copy-variant = Variant { $rank }
+hls-copy-variant-rate-unknown = bandwidth not declared
+hls-copy-variant-duration-unknown = unknown duration
+hls-copy-variant-size-unknown = unknown size
+hls-copy-audio = Audio renditions (EXT-X-MEDIA)
+hls-copy-audio-tip = Also copy the audio renditions of the groups of the chosen variants
+hls-copy-iframe = I-frame playlists (EXT-X-I-FRAME-STREAM-INF)
+hls-copy-iframe-tip = Also copy the I-frame playlists of the master
+hls-copy-estimate = Estimate: { $estimate } (declared bandwidth × duration) · free space: { $free }
+hls-copy-estimate-unknown = Unknown estimate (bandwidth or duration not declared) · free space: { $free }; space is checked during the copy
+hls-copy-estimating = Estimating the size…
+hls-copy-too-large = Not enough space: the estimate ({ $estimate }) exceeds the free space ({ $free }) at the destination. Choose fewer variants, or the other destination.
+hls-copy-none = Check at least one variant.
+hls-copy-live = Live playlist: the copy will be a snapshot of the segments listed at download time; the rest of the live stream is not copied.
+hls-copy-rewritten = The master will be rewritten: the URIs of the variants, renditions or I-frame playlists not chosen become absolute remote URLs; it is not copied byte for byte (the original is kept as “.orig”).
+hls-copy-start = Download
+hls-copy-start-tip = Copy the chosen playlists and segments, then open the local manifest
+hls-copy-cancel-tip = Esc
+hls-copy-close = Close
+hls-copy-close-tip = Close (Esc)
+recent-origin = Downloaded from { $url }
+manifest-show-original = Show original
+manifest-show-original-tip = Local copy: show the playlist as received from the server (“.orig”), before its URIs were rewritten; same line numbers

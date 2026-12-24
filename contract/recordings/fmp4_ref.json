@@ -16,6 +16,7 @@
             "extensions": {}
           },
           "logs": null,
+          "mp4": null,
           "network": null,
           "ott": null,
           "report": {"mute_after": 1000},
@@ -44,6 +45,7 @@
           "extensions": {}
         },
         "logs": null,
+        "mp4": null,
         "network": null,
         "ott": null,
         "report": {"mute_after": 1000},
@@ -101,6 +103,7 @@
           "extensions": {}
         },
         "logs": null,
+        "mp4": null,
         "network": null,
         "ott": null,
         "report": {"mute_after": 1000},
@@ -2294,6 +2297,7 @@
             "extensions": {}
           },
           "logs": null,
+          "mp4": null,
           "network": null,
           "ott": null,
           "report": {"mute_after": 1000},
@@ -2321,6 +2325,7 @@
             "extensions": {}
           },
           "logs": null,
+          "mp4": null,
           "network": null,
           "ott": null,
           "report": {"mute_after": 1000},
@@ -2349,6 +2354,7 @@
           "extensions": {}
         },
         "logs": null,
+        "mp4": null,
         "network": null,
         "ott": null,
         "report": {"mute_after": 1000},

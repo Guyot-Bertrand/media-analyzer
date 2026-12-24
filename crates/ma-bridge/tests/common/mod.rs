@@ -61,6 +61,7 @@ pub fn engine_in(
         workspace: Some(workspace),
         decoders: Arc::new(SoftwareFfmpeg(ma_ffmpeg::FfmpegFactory::default())),
         resolver: Arc::new(ma_open::FsResolver),
+        downloads_dir: None,
         test: TestHooks::default(),
     };
     let (engine, events) = Engine::start(opts).expect("démarrage du moteur");

@@ -1304,6 +1304,7 @@ mod tests {
                     entry: 1,
                     chunk: 1,
                 }],
+                flag_decl: ma_bmff::FlagDecl::default(),
             }],
             mdat: None,
             findings: Vec::new(),

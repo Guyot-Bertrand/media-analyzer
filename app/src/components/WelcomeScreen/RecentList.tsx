@@ -160,7 +160,15 @@ export function RecentList({
               });
             }
             return (
-              <Tooltip key={r.path} content={t("recent-row-tip", { path: shownPath })}>
+              <Tooltip
+                key={r.path}
+                content={
+                  // Fichier téléchargé (NET.DL.01) : l'URL d'origine, entière, sous le chemin.
+                  r.origin === undefined
+                    ? t("recent-row-tip", { path: shownPath })
+                    : `${t("recent-row-tip", { path: shownPath })}\n${t("recent-origin", { url: r.origin })}`
+                }
+              >
                 <li
                   id={`${id}-${i}`}
                   role="option"

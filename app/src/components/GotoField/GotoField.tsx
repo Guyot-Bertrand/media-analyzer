@@ -4,7 +4,11 @@
 // indexée n'est pas refusée (PERF.OPEN.01) : le saut attend l'indexation (`gotoWait.ts`), avec un
 // indicateur (`goto-pending`) jusqu'à l'image peinte. Hors saisie, le champ montre l'image
 // courante ; Échap rend cette valeur et annule l'attente d'un saut en cours. Après un saut réussi le focus quitte le champ (vue vidéo) ;
-// après un refus il y reste, avec son message.
+// après un refus il y reste, avec son message. Un saut n'est jamais perdu sans message (Tâche 0b de
+// M8c) : Entrée avant que le fichier soit prêt dit « pas encore prêt » (`goto-not-ready`) ; seul un
+// autre geste de l'utilisateur retire une attente sans rien dire (le dernier geste gagne). La
+// première réponse de `goto_frame` montre l'indicateur si elle tarde et finit par un message si elle
+// ne vient pas (`watchGotoAnswer`, Ruling 10).
 import type { SessionId } from "@contract";
 import { useState, type JSX, type KeyboardEvent, type RefObject } from "react";
 import type { StoreApi } from "zustand";
@@ -14,7 +18,8 @@ import { formatInt } from "../../i18n/format";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { beginNavigation } from "../../store/goto";
 import type { AppState } from "../../store/app";
-import { waitForIndexedFrame } from "../../store/gotoWait";
+import { waitForIndexedFrame, watchGotoAnswer } from "../../store/gotoWait";
+import { gotoTrace } from "../../store/gotoTrace";
 import { focusVideo } from "../../store/videoFocus";
 import { useFailureText } from "../EmptyState/EmptyState";
 import { Tooltip } from "../Tooltip/Tooltip";
@@ -57,7 +62,14 @@ export function GotoField({
   const shown = draft ?? (presIdx === null ? "" : String(presIdx));
 
   const submit = (raw: string): void => {
-    if (session === null || video === null) return;
+    if (session === null || video === null) {
+      const st = store.getState();
+      gotoTrace("not-ready", { raw, session, video, state: st.session?.state ?? null, current: st.current });
+      // Fichier pas encore prêt (ouverture, vidéo pas encore choisie) : le saut n'est pas fait, et
+      // c'est dit (jamais perdu sans message).
+      onNotice(t("goto-not-ready"));
+      return;
+    }
     const parsed = parseGoto(raw);
     if (!parsed.ok) {
       onNotice(t("goto-not-a-number", { value: raw.trim() }));
@@ -79,13 +91,27 @@ export function GotoField({
     };
     const dropped = (): boolean => {
       if (holds()) return false;
+      const now = store.getState();
+      gotoTrace("dropped", {
+        currentChanged: now.current !== asked.current,
+        askedCurrent: asked.current,
+        current: now.current,
+        sessionChanged: now.sessionId !== asked.sessionId,
+      });
       yieldDraft();
       return true;
     };
     const n = formatInt(parsed.presIdx, locale === "en" ? "en" : "fr");
+    gotoTrace("asked", { presIdx: parsed.presIdx, session, video, current: asked.current });
+    // Première réponse : indicateur si elle tarde, message si elle ne vient pas (Ruling 10 de M8c).
+    const answered = watchGotoAnswer(store, { session, video, presIdx: parsed.presIdx }, holds, () => {
+      yieldDraft();
+      onNotice(t("goto-no-answer", { n }));
+    });
     client.answer("goto_frame", { session, video, pres_idx: parsed.presIdx }).then(
       (g) => {
-        if (dropped()) return;
+        gotoTrace("answer", { target: g.target.type });
+        if (!answered() || dropped()) return;
         if (g.target.type === "frame") {
           setDraft(null);
           onNotice(null);
@@ -103,6 +129,7 @@ export function GotoField({
               releaseFocus(store, inputRef.current);
             },
             end: (e) => {
+              gotoTrace("wait-end", { end: e.type });
               // Attente remplacée (Entrée répétée, autre geste) : même règle qu'une réponse dépassée.
               if (e.type === "cancelled") yieldDraft();
               else if (e.type === "none") onNotice(t("goto-beyond-end", { n }));
@@ -113,7 +140,8 @@ export function GotoField({
         }
       },
       (e: unknown) => {
-        if (dropped()) return;
+        gotoTrace("answer-failed", { error: String(e) });
+        if (!answered() || dropped()) return;
         const f = asFailure(e);
         onNotice(failureText(f).message);
       },

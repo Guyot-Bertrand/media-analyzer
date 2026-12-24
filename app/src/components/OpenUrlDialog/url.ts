@@ -47,6 +47,21 @@ export function stripUserinfo(url: string): string {
   }
 }
 
+/** Chemin d'une URL sans requête ni fragment. */
+function pathOf(url: string): string {
+  return /^[^?#]*/.exec(url)?.[0] ?? "";
+}
+
+/** URL d'une playlist HLS, d'après l'extension de son chemin (`.m3u8`). */
+export function isHlsUrl(url: string): boolean {
+  return /\.m3u8$/i.test(pathOf(url));
+}
+
+/** URL d'un manifeste DASH, d'après l'extension de son chemin (`.mpd`). */
+export function isDashUrl(url: string): boolean {
+  return /\.mpd$/i.test(pathOf(url));
+}
+
 /** Nom et hôte d'une URL pour une liste : dernier segment du chemin (sans requête), hôte (port compris). */
 export function urlParts(url: string): { name: string; host: string } {
   const bare = stripUserinfo(url);
