@@ -1,0 +1,410 @@
+//! Télécharger une ressource puis l'ouvrir (M8c, `NET.DL.01`, moteur) : `download_start`,
+//! `download_cancel`, `download_info`, événements `Download`. Serveur HTTP local
+//! (`TestServer`), jamais Internet ; dossiers temporaires supprimés à la fin.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::{TestEngine, WAIT};
+use ma_engine::api::{
+    ApiError, DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState, Event,
+    NetworkSettings, SessionState, Settings,
+};
+use ma_engine::events::EventReceiver;
+use ma_store::Workspace;
+use ma_testkit::hls::{HlsFixture, HlsSpec};
+use ma_testkit::http::{Fault, TestServer};
+
+const FIVE_MIB: usize = 5 << 20;
+
+/// Contenu reconnaissable : l'octet `i` vaut `i * 7 + i / 251` (mod 256).
+fn pattern(len: usize) -> Vec<u8> {
+    (0..len)
+        .map(|i| u8::try_from((i * 7 + i / 251) % 256).unwrap())
+        .collect()
+}
+
+/// Moteur dont l'espace de travail est `ws`, dossier Téléchargements `downloads`.
+fn engine(ws: &Arc<Workspace>, downloads: Option<PathBuf>) -> TestEngine {
+    let ws = Arc::clone(ws);
+    common::engine_with_options(move |o| {
+        o.workspace = Some(ws);
+        o.downloads_dir = downloads;
+    })
+}
+
+fn workspace() -> Arc<Workspace> {
+    Arc::new(Workspace::temporary().expect("espace temporaire"))
+}
+
+/// Serveur d'un dossier temporaire qui contient `name` (`data`).
+fn serve(name: &str, data: &[u8]) -> (tempfile::TempDir, TestServer) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(name), data).unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    (dir, server)
+}
+
+/// États successifs de `id` jusqu'à un état final, et l'information finale.
+fn wait_download(rx: &EventReceiver, id: DownloadId) -> (Vec<DownloadState>, DownloadInfo) {
+    let deadline = Instant::now() + WAIT;
+    let mut states = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let e = rx
+            .recv_timeout(left)
+            .unwrap_or_else(|| panic!("téléchargement {id:?} pas fini en {WAIT:?}"));
+        if let Event::Download { info } = e
+            && info.id == id
+        {
+            if states.last() != Some(&info.state) {
+                states.push(info.state);
+            }
+            if info.state != DownloadState::Running {
+                return (states, info);
+            }
+        }
+    }
+}
+
+/// Attend une session `Ready` et rend sa racine.
+fn ready_root(t: &TestEngine) -> ma_engine::api::RootInfo {
+    let id = common::wait_state(&t.rx, SessionState::Ready, WAIT).expect("session prête");
+    let s = t.session();
+    assert_eq!(s.session, Some(id));
+    s.file.expect("fichier").root
+}
+
+/// Fichiers d'un dossier (noms), triés.
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|r| {
+            r.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+fn no_part(dir: &Path) {
+    let n = names(dir);
+    assert!(
+        n.iter()
+            .all(|f| f.rsplit_once('.').is_none_or(|(_, e)| e != "part")),
+        "{n:?}"
+    );
+}
+
+fn error_id(info: &DownloadInfo) -> String {
+    info.error.as_ref().expect("erreur").message().id
+}
+
+fn request(url: &str, dest: DownloadDest) -> DownloadRequest {
+    DownloadRequest {
+        url: url.to_owned(),
+        dest,
+    }
+}
+
+/// Réglages réseau courts (délai de lecture, reprises).
+fn set_network(t: &TestEngine, read_timeout_ms: u32, retries: u8) {
+    let mut s: Settings = t.settings();
+    let mut n = s.network.unwrap_or_default();
+    n.read_timeout_ms = read_timeout_ms;
+    n.retries = retries;
+    s.network = Some(NetworkSettings { ..n });
+    t.set_settings(s).expect("réglages");
+}
+
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn download_then_open_local() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 1));
+    let server = TestServer::start(fx.dir().to_owned());
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let url = server.url(&fx.segment(0, 0));
+    let id = t
+        .download_start(request(url.as_str(), DownloadDest::Workspace))
+        .expect("download_start");
+    let (states, info) = wait_download(&t.rx, id);
+    assert_eq!(
+        states,
+        [DownloadState::Running, DownloadState::Done],
+        "{info:?}"
+    );
+    let path = PathBuf::from(info.path.clone().expect("chemin"));
+    assert_eq!(path, ws.dir().join("downloads").join("seg0.ts"));
+    assert_eq!(info.received, std::fs::metadata(&path).unwrap().len());
+    assert_eq!(info.total, Some(info.received));
+    assert_eq!(info.url, url.as_str());
+    assert_eq!(t.download_info(id).unwrap(), info);
+    no_part(path.parent().unwrap());
+    // Ouvert comme un fichier local : même racine qu'une ouverture du fichier d'origine.
+    t.open(&path, None);
+    let downloaded = ready_root(&t);
+    t.open(&fx.dir().join(fx.segment(0, 0)), None);
+    let local = ready_root(&t);
+    assert_eq!(downloaded, local);
+    // Une seconde copie ne remplace pas la première.
+    let id = t
+        .download_start(request(url.as_str(), DownloadDest::Workspace))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, id);
+    assert!(
+        info.path.as_deref().unwrap().ends_with("seg0 (1).ts"),
+        "{info:?}"
+    );
+    // Identifiant inconnu, URL refusée.
+    assert!(matches!(
+        t.download_info(DownloadId(999)),
+        Err(ApiError::InvalidRequest { .. })
+    ));
+    assert!(matches!(
+        t.download_cancel(DownloadId(999)),
+        Err(ApiError::InvalidRequest { .. })
+    ));
+    for bad in ["ftp://h/a.ts", "file:///home/demo/a.ts", "pas une url"] {
+        assert!(matches!(
+            t.download_start(request(bad, DownloadDest::Workspace)),
+            Err(ApiError::InvalidRequest { .. })
+        ));
+    }
+}
+
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn download_refused_when_no_space() {
+    let (_src, server) = serve("big.ts", &pattern(FIVE_MIB));
+    let ws = workspace();
+    let t = engine(&ws, None);
+    ws.set_max_bytes(Some(1 << 20));
+    let id = t
+        .download_start(request(
+            server.url("/big.ts").as_str(),
+            DownloadDest::Workspace,
+        ))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, id);
+    assert_eq!(info.state, DownloadState::Failed);
+    assert_eq!(error_id(&info), "download-no-space");
+    let params = info.error.as_ref().unwrap().message().params;
+    assert!(params.iter().any(|(k, _)| k == "needed"), "{params:?}");
+    assert!(params.iter().any(|(k, _)| k == "free"), "{params:?}");
+    assert_eq!(info.received, 0);
+    assert_eq!(names(&ws.dir().join("downloads")), Vec::<String>::new());
+    // Aucun corps lu : un seul HEAD, aucun GET.
+    let reqs = server.requests();
+    assert_eq!(
+        reqs.iter().filter(|(m, _, _)| m == "GET").count(),
+        0,
+        "{reqs:?}"
+    );
+}
+
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn download_without_length_stops_when_space_runs_out() {
+    let (_src, server) = serve("big.ts", &pattern(FIVE_MIB));
+    server.fault("/big.ts", Fault::NoLength);
+    let ws = workspace();
+    let t = engine(&ws, None);
+    ws.set_max_bytes(Some(1 << 20));
+    let id = t
+        .download_start(request(
+            server.url("/big.ts").as_str(),
+            DownloadDest::Workspace,
+        ))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, id);
+    assert_eq!(info.state, DownloadState::Failed, "{info:?}");
+    assert_eq!(error_id(&info), "download-no-space");
+    assert!(info.path.is_none());
+    assert_eq!(names(&ws.dir().join("downloads")), Vec::<String>::new());
+}
+
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn download_failures_remove_partial() {
+    let (_src, server) = serve("a.ts", &pattern(FIVE_MIB));
+    let ws = workspace();
+    let t = engine(&ws, None);
+    set_network(&t, 300, 2);
+    let dl = ws.dir().join("downloads");
+    for (fault, want) in [
+        (Fault::CutAfter(1000), "download-length-mismatch"),
+        (Fault::StallAfter(1000), "download-stalled"),
+        (Fault::Status(404), "net-status"),
+    ] {
+        server.clear_faults("/a.ts");
+        server.fault("/a.ts", fault.clone());
+        let id = t
+            .download_start(request(
+                server.url("/a.ts").as_str(),
+                DownloadDest::Workspace,
+            ))
+            .unwrap();
+        let (_, info) = wait_download(&t.rx, id);
+        assert_eq!(info.state, DownloadState::Failed, "{fault:?} : {info:?}");
+        assert_eq!(error_id(&info), want, "{fault:?}");
+        assert!(info.path.is_none());
+        assert!(names(&dl).is_empty(), "{fault:?} : {:?}", names(&dl));
+    }
+    server.clear_faults("/a.ts");
+}
+
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn download_cancel_removes_partial() {
+    let (_src, server) = serve("a.ts", &pattern(FIVE_MIB));
+    // HEAD servi, GET retenu : le fichier partiel existe pendant l'attente.
+    server.fault("/a.ts", Fault::OnGet(Box::new(Fault::Hold)));
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let id = t
+        .download_start(request(
+            server.url("/a.ts").as_str(),
+            DownloadDest::Workspace,
+        ))
+        .unwrap();
+    // Attendre le GET retenu.
+    let deadline = Instant::now() + WAIT;
+    while !server.requests().iter().any(|(m, _, _)| m == "GET") {
+        assert!(Instant::now() < deadline, "GET jamais reçu");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let at = Instant::now();
+    t.download_cancel(id).expect("download_cancel");
+    let (_, info) = wait_download(&t.rx, id);
+    let took = at.elapsed();
+    assert_eq!(info.state, DownloadState::Cancelled);
+    assert!(info.error.is_none());
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    assert_eq!(names(&ws.dir().join("downloads")), Vec::<String>::new());
+    // Annuler un téléchargement fini ne fait rien.
+    t.download_cancel(id).expect("déjà fini");
+    server.clear_faults("/a.ts");
+}
+
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn download_https_settings_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.ts"), pattern(10_000)).unwrap();
+    let (server, ca) = TestServer::start_tls(dir.path().to_path_buf());
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let url = server.url("/a.ts");
+    let id = t
+        .download_start(request(url.as_str(), DownloadDest::Workspace))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, id);
+    assert_eq!(info.state, DownloadState::Failed);
+    assert_eq!(error_id(&info), "net-certificate");
+    no_part(&ws.dir().join("downloads"));
+    let mut s = t.settings();
+    let mut n = s.network.unwrap_or_default();
+    n.ca_file = Some(ca.to_string_lossy().into_owned());
+    s.network = Some(n);
+    t.set_settings(s).unwrap();
+    let id = t
+        .download_start(request(url.as_str(), DownloadDest::Workspace))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, id);
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+    assert_eq!(info.received, 10_000);
+}
+
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn download_redirect_and_url_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("b.ts"), pattern(20_000)).unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    server.fault("/a.ts", Fault::Redirect("/b.ts".into()));
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let mut url = server.url("/a.ts?token=t0k");
+    url.set_username("alice").unwrap();
+    url.set_password(Some("secret")).unwrap();
+    let id = t
+        .download_start(request(url.as_str(), DownloadDest::Workspace))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, id);
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+    let path = PathBuf::from(info.path.clone().unwrap());
+    // Nom de l'URL demandée, octets de la cible de la redirection.
+    assert_eq!(path.file_name().unwrap(), "a.ts");
+    assert_eq!(std::fs::read(&path).unwrap(), pattern(20_000));
+    // URL montrée entière (décision du porteur, comme `credentials_shown_in_failures`).
+    assert!(info.url.contains("alice:secret@"));
+    // Erreur d'une URL de mêmes identifiants : montrée entière.
+    let mut absent = server.url("/absent.ts?token=t0k");
+    absent.set_username("alice").unwrap();
+    absent.set_password(Some("secret")).unwrap();
+    let id = t
+        .download_start(request(absent.as_str(), DownloadDest::Workspace))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, id);
+    let err = info.error.clone().expect("erreur");
+    assert_eq!(err.message().id, "net-status");
+    assert!(
+        err.message()
+            .params
+            .iter()
+            .any(|(k, v)| k == "url" && format!("{v:?}").contains("alice:secret@"))
+    );
+    // Journal du moteur (cycle de vie : `download-done`) : chemins et tailles, jamais l'URL.
+    for m in t.lifecycle().messages {
+        let log = format!("{m:?}");
+        assert!(!log.contains("alice") && !log.contains("secret"), "{log}");
+    }
+    assert!(
+        t.lifecycle()
+            .messages
+            .iter()
+            .any(|m| m.message.id == "download-done")
+    );
+}
+
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn download_dest_downloads_dir() {
+    let (_src, server) = serve("a.ts", &pattern(10_000));
+    let user = tempfile::tempdir().unwrap();
+    std::fs::write(user.path().join("a.ts"), b"ancien").unwrap();
+    let ws = workspace();
+    let t = engine(&ws, Some(user.path().to_path_buf()));
+    let id = t
+        .download_start(request(
+            server.url("/a.ts").as_str(),
+            DownloadDest::Downloads,
+        ))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, id);
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+    let path = PathBuf::from(info.path.unwrap());
+    // Jamais d'écrasement.
+    assert_eq!(path, user.path().join("a (1).ts"));
+    assert_eq!(std::fs::read(user.path().join("a.ts")).unwrap(), b"ancien");
+    t.empty_workspace().expect("vider");
+    assert!(path.exists(), "gardé après le vidage de l'espace");
+    // Dossier absent.
+    let gone = user.path().join("absent");
+    let ws2 = workspace();
+    let t2 = engine(&ws2, Some(gone.clone()));
+    let id = t2
+        .download_start(request(
+            server.url("/a.ts").as_str(),
+            DownloadDest::Downloads,
+        ))
+        .unwrap();
+    let (_, info) = wait_download(&t2.rx, id);
+    assert_eq!(info.state, DownloadState::Failed);
+    assert_eq!(error_id(&info), "download-no-dir");
+    assert!(!gone.exists());
+}

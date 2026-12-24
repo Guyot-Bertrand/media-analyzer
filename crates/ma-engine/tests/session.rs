@@ -829,6 +829,7 @@ fn lifecycle_messages_reach_the_caller() {
         workspace: Some(Arc::new(ws)),
         decoders: Arc::new(ma_decode::fake::FakeFactory::new(&src)),
         resolver: Arc::new(FsResolver),
+        downloads_dir: None,
         test: TestHooks {
             cleanup: Some(report),
             ..TestHooks::default()
@@ -1438,6 +1439,7 @@ fn engine_in(ws: &Arc<Workspace>, src: &FakeSource) -> TestEngine {
         workspace: Some(Arc::clone(ws)),
         decoders: Arc::new(ma_decode::fake::FakeFactory::new(src)),
         resolver: Arc::new(FsResolver),
+        downloads_dir: None,
         test: TestHooks {
             registry: Some(common::fake_registry(src)),
             fallback_dir: Some(fallback),
@@ -1734,6 +1736,7 @@ fn remote_work_dir_falling_back_on_the_startup_dir_reports_its_cleanup_once() {
         workspace: Some(Arc::new(ws)),
         decoders: Arc::new(ma_decode::fake::FakeFactory::new(&src)),
         resolver: Arc::new(FsResolver),
+        downloads_dir: None,
         test: TestHooks {
             registry: Some(common::fake_registry(&src)),
             cleanup: Some(report),

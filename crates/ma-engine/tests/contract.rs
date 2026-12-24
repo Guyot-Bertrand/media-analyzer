@@ -483,7 +483,7 @@ fn every_io_kind() -> [IoKind; 7] {
 }
 
 /// Tous les paramètres refusables ; même garde.
-fn every_request_field() -> [RequestField; 17] {
+fn every_request_field() -> [RequestField; 18] {
     let all = [
         RequestField::Count,
         RequestField::Kinds,
@@ -502,6 +502,7 @@ fn every_request_field() -> [RequestField; 17] {
         RequestField::Buckets,
         RequestField::Playlist,
         RequestField::Len,
+        RequestField::Download,
     ];
     for field in all {
         match field {
@@ -521,7 +522,8 @@ fn every_request_field() -> [RequestField; 17] {
             | RequestField::Segment
             | RequestField::Buckets
             | RequestField::Playlist
-            | RequestField::Len => {}
+            | RequestField::Len
+            | RequestField::Download => {}
         }
     }
     all
@@ -736,7 +738,7 @@ fn example(request: &str, field: &str) -> serde_json::Value {
         serde_json::to_value(x).unwrap()
     }
     match field {
-        "session" | "job" | "ticket" | "seq" => serde_json::json!(1),
+        "session" | "job" | "ticket" | "seq" | "download" => serde_json::json!(1),
         "video" | "pres_idx" | "decode_idx" | "pid" | "variant" | "rendition" | "segment"
         | "buckets" => serde_json::json!(0),
         "count" | "limit" | "points" | "window_ms" | "out_width" | "out_height" => {
@@ -772,6 +774,11 @@ fn example(request: &str, field: &str) -> serde_json::Value {
         }),
         // Champs obligatoires de `ReportExport` seuls (`filter`, `lang` facultatifs).
         "export" => serde_json::json!({"path": "/tmp/rapport.csv", "format": "csv"}),
+        // Téléchargement (M8c).
+        "request" if request == "DownloadStartRequest" => serde_json::json!({
+            "url": "http://127.0.0.1:1/a.ts",
+            "dest": "workspace",
+        }),
         "request" => v(&FrameRequest {
             video: 0,
             pres_idx: 0,
@@ -864,6 +871,9 @@ fn every_request_parses_from_its_required_fields_only() {
         BoxGroupsRequest,
         BoxGotoRequest,
         BoxSearchRequest,
+        DownloadStartRequest,
+        DownloadCancelRequest,
+        DownloadInfoRequest,
         FramePixelsRequest,
         SyntaxBytesRequest,
     );
@@ -944,7 +954,8 @@ fn method_table_is_exact() {
         SegmentAlignmentRequest, WorkspaceUsageRequest, EmptyWorkspaceRequest, BoxesRequest,
         BoxDetailRequest, BoxBytesRequest, Mp4SummaryRequest, SetInitSegmentRequest,
         BoxMapRequest, InterleaveRequest, FragmentTimelineRequest, BoxGroupsRequest,
-        BoxGotoRequest, BoxSearchRequest;
+        BoxGotoRequest, BoxSearchRequest, DownloadStartRequest, DownloadCancelRequest,
+        DownloadInfoRequest;
         bytes: FramePixelsRequest, SyntaxBytesRequest,
     );
     let table: Vec<(&str, String, Option<String>)> = ts::methods()

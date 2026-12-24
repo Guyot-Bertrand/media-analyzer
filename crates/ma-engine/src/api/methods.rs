@@ -38,6 +38,7 @@ use super::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
 use super::{
     BoxGroups, BoxLocation, BoxMap, BoxSearchPage, BoxTarget, FragmentTimeline, Interleave,
 };
+use super::{DownloadId, DownloadInfo, DownloadRequest};
 use crate::Engine;
 
 /// Requête d'une méthode du moteur.
@@ -795,6 +796,33 @@ request!(
     |r| (r.session, r.scope, r.kind, r.with_message, r.from)
 );
 
+/// `download_start` (M8c, NET.DL.01) : télécharge la ressource `request.url` dans la destination
+/// `request.dest`, sur un fil dédié ; rend l'identifiant sans attendre (`Event::Download`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DownloadStartRequest {
+    pub request: DownloadRequest,
+}
+request!(
+    DownloadStartRequest,
+    download_start -> DownloadId,
+    |r| (r.request)
+);
+
+/// `download_cancel` (M8c) : arrête le téléchargement `download` et supprime son fichier
+/// partiel ; sans effet s'il est fini.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DownloadCancelRequest {
+    pub download: DownloadId,
+}
+request!(DownloadCancelRequest, download_cancel -> (), |r| (r.download));
+
+/// `download_info` (M8c) : état du téléchargement `download`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DownloadInfoRequest {
+    pub download: DownloadId,
+}
+request!(DownloadInfoRequest, download_info -> DownloadInfo, |r| (r.download));
+
 /// Liste unique des requêtes des méthodes à réponse JSON, dans l'ordre de `EngineMethods` :
 /// appelle la macro `$cb` avec ces types (chemins complets, sans import chez l'appelant). Les
 /// tables du TypeScript ([`super::ts`]) et le répartiteur (`dispatch`) en sont tirés.
@@ -860,7 +888,10 @@ macro_rules! with_json_methods {
             $crate::api::methods::FragmentTimelineRequest,
             $crate::api::methods::BoxGroupsRequest,
             $crate::api::methods::BoxGotoRequest,
-            $crate::api::methods::BoxSearchRequest
+            $crate::api::methods::BoxSearchRequest,
+            $crate::api::methods::DownloadStartRequest,
+            $crate::api::methods::DownloadCancelRequest,
+            $crate::api::methods::DownloadInfoRequest
         ]
     };
 }

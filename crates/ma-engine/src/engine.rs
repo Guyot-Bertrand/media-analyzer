@@ -78,7 +78,9 @@ use crate::api::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
 use crate::api::{
     BoxGroups, BoxLocation, BoxMap, BoxSearchPage, BoxTarget, FragmentTimeline, Interleave,
 };
+use crate::api::{DownloadDest, DownloadId, DownloadInfo, DownloadRequest};
 use crate::convert;
+use crate::download::{self, Downloads};
 use crate::events::{EventHub, EventReceiver};
 use crate::export;
 use crate::fluent::Renderer;
@@ -121,6 +123,8 @@ pub const FRAMES_STOP: Duration = Duration::from_millis(500);
 const INDEX_POLL: Duration = Duration::from_millis(50);
 /// Attente au plus de la fin du fil `ma-reaper` à l'arrêt du moteur.
 const REAPER_STOP: Duration = Duration::from_millis(500);
+/// Attente au plus de l'arrêt des téléchargements (annulés) à l'arrêt du moteur.
+const DOWNLOADS_STOP: Duration = Duration::from_millis(500);
 /// Attente au plus de la dernière écriture des réglages à la fermeture du moteur.
 const SETTINGS_STOP: Duration = Duration::from_secs(2);
 
@@ -136,6 +140,10 @@ pub struct EngineOptions {
     /// Crochets de test (pré-vol F4) ; `TestHooks::default()` en production.
     #[doc(hidden)]
     pub test: TestHooks,
+    /// Dossier Téléchargements (`NET.DL.01`, destination `downloads`). `None` :
+    /// `ma_net::download::user_downloads_dir` de `HOME` et `XDG_CONFIG_HOME`, lus au démarrage
+    /// (comme `config_dir`) ; `Some(d)` : `d` tel quel (tests).
+    pub downloads_dir: Option<PathBuf>,
 }
 
 /// Échec du démarrage.
@@ -304,6 +312,10 @@ pub(crate) struct Core {
     fallback_dir: Option<PathBuf>,
     /// Crochet de test : test « réseau » des dossiers de `logs.work_dir` (`TestHooks::is_remote`).
     is_remote: Option<crate::hooks::RemoteHook>,
+    /// Téléchargements (`NET.DL.01`).
+    downloads: Downloads,
+    /// Dossier Téléchargements de l'utilisateur, résolu au démarrage (`None` : indéterminé).
+    user_downloads: Option<PathBuf>,
     /// Crochet de banc : capacité du cache du navigateur (`TestHooks::nav_cache_frames`).
     #[cfg(feature = "bench")]
     nav_cache_frames: Option<usize>,
@@ -1391,7 +1403,13 @@ impl Engine {
             decoders,
             resolver,
             test,
+            downloads_dir,
         } = opts;
+        let user_downloads = downloads_dir.or_else(|| {
+            let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+            let xdg = std::env::var_os("XDG_CONFIG_HOME").filter(|x| !x.is_empty());
+            ma_net::download::user_downloads_dir(Path::new(&home), xdg.as_deref().map(Path::new))
+        });
         let dir = config_dir
             .or_else(|| {
                 config_dir_from(
@@ -1448,6 +1466,8 @@ impl Engine {
             offset_read: test.offset_read,
             fallback_dir: test.fallback_dir,
             is_remote: test.is_remote,
+            downloads: Downloads::default(),
+            user_downloads,
             #[cfg(feature = "bench")]
             nav_cache_frames: test.nav_cache_frames,
             reaper,
@@ -2393,7 +2413,9 @@ impl Engine {
                 params: Vec::new(),
             },
         };
-        if self.lock().session.as_ref().is_some_and(|s| !s.is_closed()) {
+        if self.lock().session.as_ref().is_some_and(|s| !s.is_closed())
+            || self.core.downloads.running_in_workspace()
+        {
             return Err(busy());
         }
         let ws = self.current_workspace();
@@ -2407,6 +2429,81 @@ impl Engine {
             removed_files: u32::try_from(report.removed.len()).unwrap_or(u32::MAX),
             freed_bytes: before.saturating_sub(after),
         })
+    }
+
+    /// Télécharge la ressource `request.url` (`http`, `https`) dans la destination
+    /// `request.dest` (M8c, `NET.DL.01`, méthode globale), sur un fil dédié : rend
+    /// l'identifiant sans attendre ; l'état suit par `Event::Download` (`running` d'abord) et
+    /// `download_info`. Réglages réseau courants (délais, reprises, CA, certificats ignorés).
+    /// Fini, `DownloadInfo::path` est le fichier à ouvrir par `open`. Voir `crate::download`.
+    ///
+    /// # Errors
+    /// `InvalidRequest { url }` : URL illisible, ou d'un autre schéma que `http`, `https`. Les
+    /// autres échecs (espace, client, réseau, place) rendent le téléchargement `failed`.
+    // Signature fixée par le plan M8c (Tâche 9b) : la requête du contrat, passée par valeur.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn download_start(&self, request: DownloadRequest) -> Result<DownloadId, ApiError> {
+        let url = url::Url::parse(&request.url)
+            .ok()
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
+            .ok_or(ApiError::InvalidRequest {
+                field: RequestField::Url,
+            })?;
+        let core = &self.core;
+        let entry = core.downloads.create(&request.url, request.dest);
+        let id = entry.info().id;
+        download::emit(&core.hub, entry.info());
+        let target = match request.dest {
+            DownloadDest::Workspace => match core.session_workspace() {
+                Ok(ws) => download::Target::Workspace(ws),
+                Err(e) => {
+                    download::fail_now(&core.hub, &entry, e);
+                    return Ok(id);
+                }
+            },
+            DownloadDest::Downloads => download::Target::Dir(core.user_downloads.clone()),
+        };
+        let client = match core.http_client() {
+            Ok(c) => c,
+            Err(e) => {
+                download::fail_now(&core.hub, &entry, e);
+                return Ok(id);
+            }
+        };
+        let read_timeout_ms = core
+            .settings
+            .get()
+            .network
+            .unwrap_or_default()
+            .read_timeout_ms;
+        download::spawn(download::Job {
+            entry,
+            url,
+            client,
+            target,
+            hub: Arc::clone(&core.hub),
+            journal: Arc::clone(&core.journal),
+            read_timeout_ms,
+        });
+        Ok(id)
+    }
+
+    /// Arrête le téléchargement `download` (M8c) : son fichier partiel est supprimé, l'état
+    /// `cancelled` suit en moins de 500 ms. Sans effet s'il est fini.
+    ///
+    /// # Errors
+    /// `InvalidRequest { download }` : téléchargement inconnu.
+    pub fn download_cancel(&self, download: DownloadId) -> Result<(), ApiError> {
+        self.core.downloads.cancel(download)
+    }
+
+    /// État du téléchargement `download` (M8c).
+    ///
+    /// # Errors
+    /// `InvalidRequest { download }` : téléchargement inconnu (ou oublié : seuls les 64 derniers
+    /// finis sont gardés).
+    pub fn download_info(&self, download: DownloadId) -> Result<DownloadInfo, ApiError> {
+        self.core.downloads.get(download).map(|e| e.info())
     }
 
     /// Session courante, ou la dernière (fermée, ou en échec avec son erreur) jusqu'à
@@ -3750,6 +3847,7 @@ impl Drop for Engine {
             self.core.journal.push(lifecycle::threads_stuck(&stuck));
         }
         self.core.reaper.stop(REAPER_STOP);
+        self.core.downloads.stop_all(DOWNLOADS_STOP);
         self.core.settings.stop(SETTINGS_STOP);
     }
 }

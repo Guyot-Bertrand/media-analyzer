@@ -279,6 +279,7 @@ impl Recorder {
             )),
             decoders: Arc::new(SoftwareFfmpeg(ma_ffmpeg::FfmpegFactory::default())),
             resolver: Arc::new(FsResolver),
+            downloads_dir: None,
             test: TestHooks {
                 export_point: Some(Arc::new(move |p| at.at(p))),
                 ..TestHooks::default()

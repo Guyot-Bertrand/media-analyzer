@@ -77,6 +77,7 @@ err-unsupported-not-ott = Opération possible seulement sur un contenu OTT (mani
 err-unsupported-not-mp4 = Opération possible seulement sur un fichier MP4 (ISO BMFF).
 err-unsupported-not-fragment = Un segment d'initialisation ne se désigne que pour un fragment ouvert seul.
 err-init-incompatible = Segment d'initialisation refusé ; le fragment reste ouvert.
+err-download = Téléchargement interrompu ; le fichier partiel est supprimé.
 err-unsupported-path-not-utf8 = Chemin du fichier non pris en charge : ce n’est pas du texte UTF-8.
 err-unsupported-other = Opération non prise en charge pour ce fichier.
 err-workspace = La base de travail n’a pas pu être créée ou utilisée.

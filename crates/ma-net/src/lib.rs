@@ -52,6 +52,7 @@
 //! et retenue au même titre qu'un certificat ignoré.
 
 mod client;
+pub mod download;
 pub mod messages;
 mod source;
 

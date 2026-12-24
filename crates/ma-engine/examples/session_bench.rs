@@ -538,6 +538,7 @@ fn start(args: &Args, launch: LaunchPolicy, mute_after: Option<u32>) -> Result<B
         workspace: None,
         decoders: Arc::new(FfmpegFactory::default()),
         resolver: Arc::new(FsResolver),
+        downloads_dir: None,
         test,
     })
     .map_err(|e| format!("démarrage du moteur : {e:?}"))?;

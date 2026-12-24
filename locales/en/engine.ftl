@@ -494,6 +494,13 @@ net-cancelled = Request cancelled ({ $url }).
 net-refused = Resource refused: a playlist read over the network can only designate an HTTP or HTTPS resource, not a local file ({ $url }).
 net-tls-insecure = Certificate ignored for { $host }: the connection is not verified ("Ignore certificate errors" option; ignored error: { $detail }).
 
+# Resource download (ma-engine, NET.DL.01)
+download-no-space = Not enough space for the download: { $needed } bytes needed, { $free } available at the destination (disk, or maximum working folder size).
+download-no-dir = Downloads folder not found: "{ $dir }" does not exist (XDG_DOWNLOAD_DIR, ~/Téléchargements or ~/Downloads).
+download-length-mismatch = Download interrupted: { $received } bytes received out of { $expected } announced; the partial file is deleted.
+download-stalled = Download interrupted: no data received for { $ms } ms (network settings read timeout); the partial file is deleted.
+download-done = Download finished: { $path } ({ $bytes } bytes).
+
 # HLS playlist reading (ma-hls)
 hls-not-a-playlist = This text is not an HLS playlist: the first line is not #EXTM3U.
 hls-unknown-tag = Unknown tag ignored: { $tag }.

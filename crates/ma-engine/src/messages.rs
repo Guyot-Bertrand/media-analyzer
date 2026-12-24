@@ -1063,6 +1063,34 @@ pub(crate) const EXPORT_VIEW_CHROMA_MONOCHROME: MsgDef = MsgDef {
     params: &[],
 };
 
+/// Téléchargement refusé ou arrêté faute de place (`ApiError::Workspace`) : octets nécessaires
+/// (au moins, sans `Content-Length`) et disponibles dans la destination.
+pub(crate) const DOWNLOAD_NO_SPACE: MsgDef = MsgDef {
+    id: "download-no-space",
+    params: &["needed", "free"],
+};
+/// Dossier Téléchargements introuvable (`ApiError::Workspace`) ; `dir` vide s'il n'a pas pu être
+/// déterminé.
+pub(crate) const DOWNLOAD_NO_DIR: MsgDef = MsgDef {
+    id: "download-no-dir",
+    params: &["dir"],
+};
+/// Corps reçu plus court que `Content-Length`, reprises épuisées (`ApiError::Download`).
+pub(crate) const DOWNLOAD_LENGTH_MISMATCH: MsgDef = MsgDef {
+    id: "download-length-mismatch",
+    params: &["received", "expected"],
+};
+/// Arrêt du flux plus long que le délai de lecture (`ApiError::Download`).
+pub(crate) const DOWNLOAD_STALLED: MsgDef = MsgDef {
+    id: "download-stalled",
+    params: &["ms"],
+};
+/// Téléchargement fini (message du cycle de vie) : fichier local et taille.
+pub(crate) const DOWNLOAD_DONE: MsgDef = MsgDef {
+    id: "download-done",
+    params: &["path", "bytes"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     API_NO_SESSION,
@@ -1271,6 +1299,11 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_VIEW_SCAN_INTERLACED,
     EXPORT_VIEW_SCAN_UNKNOWN,
     EXPORT_VIEW_CHROMA_MONOCHROME,
+    DOWNLOAD_NO_SPACE,
+    DOWNLOAD_NO_DIR,
+    DOWNLOAD_LENGTH_MISMATCH,
+    DOWNLOAD_STALLED,
+    DOWNLOAD_DONE,
 ];
 
 #[cfg(test)]

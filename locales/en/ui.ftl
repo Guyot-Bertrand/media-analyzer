@@ -77,6 +77,7 @@ err-unsupported-not-ott = Operation only possible on OTT content (HLS manifest).
 err-unsupported-not-mp4 = Operation only possible on an MP4 (ISO BMFF) file.
 err-unsupported-not-fragment = An initialization segment can only be designated for a fragment opened on its own.
 err-init-incompatible = Initialization segment refused; the fragment stays open.
+err-download = Download interrupted; the partial file is deleted.
 err-unsupported-path-not-utf8 = File path not supported: it is not valid UTF-8 text.
 err-unsupported-other = Operation not supported for this file.
 err-workspace = The working database could not be created or used.

@@ -269,7 +269,7 @@ export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "
  * Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en
  * TypeScript).
  */
-export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path" | "url" | "variant" | "rendition" | "segment" | "buckets" | "playlist" | "len";
+export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path" | "url" | "variant" | "rendition" | "segment" | "buckets" | "playlist" | "len" | "download";
 
 /**
  * Numéro d'une image dans sa piste, dans l'ordre de présentation ou de décodage.
@@ -284,7 +284,7 @@ export type ApiError = { "type": "no_session" } | { "type": "session_closed", se
  * Ajout v1 (M8a) : échec réseau (ouverture ou lecture d'une ressource HTTP(S), d'une
  * playlist ou d'un segment) ; `kind` vaut alors `other`. Absent pour une erreur locale.
  */
-net?: NetFailure, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "settings_changed" } | { "type": "internal", message: MsgRef, } | { "type": "init_incompatible", message: MsgRef, };
+net?: NetFailure, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "settings_changed" } | { "type": "internal", message: MsgRef, } | { "type": "init_incompatible", message: MsgRef, } | { "type": "download", message: MsgRef, };
 
 /**
  * Réponse d'une requête bornée ou différée ; cite toujours la session qui l'a produite.
@@ -480,7 +480,7 @@ export type DecodeNotice = { "type": "fell_back_to_software", pres_idx: number |
 /**
  * Événement du canal unique du moteur.
  */
-export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, index: IndexInfo, frames: Array<VideoFrames>, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "frame", session: SessionId, ticket: FrameTicket, outcome: FrameOutcome, } | { "type": "decode_mode", session: SessionId, video: number, mode: DecodeModeName, } | { "type": "decode", session: SessionId, video: number, notice: DecodeNotice, } | { "type": "analysis_available", session: SessionId, kinds: Array<AnalysisKind>, } | { "type": "report_counts", session: SessionId, counts: ReportCounts, } | { "type": "tls_insecure", session: SessionId, host: string, } | { "type": "resync" };
+export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, index: IndexInfo, frames: Array<VideoFrames>, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "frame", session: SessionId, ticket: FrameTicket, outcome: FrameOutcome, } | { "type": "decode_mode", session: SessionId, video: number, mode: DecodeModeName, } | { "type": "decode", session: SessionId, video: number, notice: DecodeNotice, } | { "type": "analysis_available", session: SessionId, kinds: Array<AnalysisKind>, } | { "type": "report_counts", session: SessionId, counts: ReportCounts, } | { "type": "tls_insecure", session: SessionId, host: string, } | { "type": "download", info: DownloadInfo, } | { "type": "resync" };
 
 /**
  * Langue de l'interface.
@@ -2827,6 +2827,72 @@ export type BoxPlace = { offset: number, fragment: number | null, };
 export type BoxLocation = { path: Array<number>, offset: number, fragment: number | null, };
 
 /**
+ * Destination d'un téléchargement.
+ */
+export type DownloadDest = "workspace" | "downloads";
+
+/**
+ * Téléchargement : compteur du processus à partir de 1, jamais réutilisé.
+ */
+export type DownloadId = number;
+
+/**
+ * Requête d'un téléchargement (`download_start`).
+ */
+export type DownloadRequest = {
+/**
+ * URL `http` ou `https` (identifiants `user:pass@` permis).
+ */
+url: string, dest: DownloadDest, };
+
+/**
+ * État d'un téléchargement.
+ */
+export type DownloadState = "running" | "done" | "cancelled" | "failed";
+
+/**
+ * État d'un téléchargement (`download_info`, `Event::Download`).
+ */
+export type DownloadInfo = { id: DownloadId,
+/**
+ * URL telle que demandée, identifiants compris (décision du porteur du 2026-12-22), comme
+ * `NetFailure::url`.
+ */
+url: string, state: DownloadState,
+/**
+ * Octets reçus (écrits).
+ */
+received: number,
+/**
+ * Taille entière, si le serveur la donne.
+ */
+total: number | null,
+/**
+ * Fichiers finis (1 pour une ressource seule, une fois finie).
+ */
+files_done: number,
+/**
+ * Fichiers à télécharger, si connu.
+ */
+files_total: number | null,
+/**
+ * Débit récent, en octets par seconde.
+ */
+rate_bps: number,
+/**
+ * Fichier (ou manifeste local) à ouvrir, fini.
+ */
+path: string | null,
+/**
+ * Ressources absentes (copie HLS, Tâche 9c) ; vide pour une ressource seule.
+ */
+missing: Array<string>,
+/**
+ * Cause d'un échec (`Failed`).
+ */
+error: ApiError | null, };
+
+/**
  * `open` : ouvre `path` (chaîne UTF-8 ; format imposé par `format`, sinon détecté).
  */
 export type OpenRequest = { path: string, format?: FormatChoice | null,
@@ -3185,6 +3251,23 @@ export type BoxGotoRequest = { session: SessionId, scope: BoxScopeRef, target: B
 export type BoxSearchRequest = { session: SessionId, scope: BoxScopeRef, kind?: string | null, with_message: boolean, from: number, };
 
 /**
+ * `download_start` (M8c, NET.DL.01) : télécharge la ressource `request.url` dans la destination
+ * `request.dest`, sur un fil dédié ; rend l'identifiant sans attendre (`Event::Download`).
+ */
+export type DownloadStartRequest = { request: DownloadRequest, };
+
+/**
+ * `download_cancel` (M8c) : arrête le téléchargement `download` et supprime son fichier
+ * partiel ; sans effet s'il est fini.
+ */
+export type DownloadCancelRequest = { download: DownloadId, };
+
+/**
+ * `download_info` (M8c) : état du téléchargement `download`.
+ */
+export type DownloadInfoRequest = { download: DownloadId, };
+
+/**
  * `frame_pixels` : octets de l'image d'un ticket, hors JSON.
  */
 export type FramePixelsRequest = { session: SessionId, ticket: FrameTicket, };
@@ -3260,6 +3343,9 @@ export type EngineMethods = {
   box_groups: { request: BoxGroupsRequest, response: Reply<BoxGroups> },
   box_goto: { request: BoxGotoRequest, response: Reply<BoxLocation | null> },
   box_search: { request: BoxSearchRequest, response: Reply<BoxSearchPage> },
+  download_start: { request: DownloadStartRequest, response: DownloadId },
+  download_cancel: { request: DownloadCancelRequest, response: null },
+  download_info: { request: DownloadInfoRequest, response: DownloadInfo },
 };
 
 /**

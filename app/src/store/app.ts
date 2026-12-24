@@ -698,6 +698,9 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
         case "resync":
           // Le client relit l'état et le publie (`applySnapshot`).
           return;
+        case "download":
+          // Téléchargement (NET.DL.01) : suivi par l'interface de la Tâche 9d (M8c).
+          return;
         default:
           break;
       }

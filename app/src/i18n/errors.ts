@@ -118,6 +118,7 @@ const TYPES = {
   settings_changed: true,
   internal: true,
   init_incompatible: true,
+  download: true,
 } as const satisfies Record<ApiError["type"], true>;
 
 /** Types connus d'`ApiError` (pour les tests d'exhaustivité). */
@@ -195,6 +196,8 @@ export function errorMessage(e: ApiError | TransportFailure): ErrorText {
       return none("err-internal");
     case "init_incompatible":
       return none("err-init-incompatible");
+    case "download":
+      return none("err-download");
     default: {
       const unknown: never = e;
       void unknown;
