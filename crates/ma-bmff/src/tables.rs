@@ -423,6 +423,18 @@ impl SampleTables {
         acc
     }
 
+    /// Suites (compte, durée) de `stts` couvrant les [`Self::bound`] premiers échantillons (la
+    /// dernière coupée) : durée d'échantillon la plus fréquente d'une piste sans parcours des
+    /// échantillons.
+    pub fn duration_runs(&self) -> impl Iterator<Item = (u64, u32)> + '_ {
+        let mut left = self.total;
+        self.durations.iter().map_while(move |&(count, delta)| {
+            let n = u64::from(count).min(left);
+            left -= n;
+            (n > 0).then_some((n, delta))
+        })
+    }
+
     /// Octets des [`Self::bound`] premiers échantillons (somme des tailles de `stsz`/`stz2`,
     /// trames PCM `QuickTime` non converties) : débit moyen d'une piste.
     #[must_use]

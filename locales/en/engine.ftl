@@ -665,10 +665,12 @@ mp4-decl-dims = Track { $track }: declared dimension { $field } = { $declared },
 mp4-decl-pasp = Track { $track }: declared pixel aspect ratio (pasp, { $field }) { $declared }, the stream has { $measured }.
 mp4-decl-colr = Track { $track }: declared colour (colr) { $field } = { $declared }, the stream has { $measured }.
 mp4-decl-duration = Track { $track }: duration declared by { $field } is { $declared } ms ({ $declared_ticks } ticks), the samples last { $measured } ms ({ $measured_ticks } ticks, timescale { $timescale }).
-mp4-decl-elst-not-on-sample = Track { $track }: video edit list entry { $entry } starts at a media time ({ $field } declared { $declared }) that is not on a sample (measured: { $measured }).
+mp4-decl-elst-not-on-sample = Track { $track }: video edit list entry { $entry } starts at media time { $declared } ({ $field }, track timescale), which is not the composition time of any sample; the nearest sample is composed at { $measured }.
 mp4-decl-bitrate = Track { $track }: declared bit rate { $field } ({ $source }) is { $declared } bit/s, measured bit rate is { $measured } bit/s, a difference beyond { $tolerance_pct } %.
 mp4-decl-frame-rate = Track { $track }: frame rate ({ $field }) declared { $declared }, measured { $measured }.
 mp4-decl-limit = Track { $track }: declared vs measured check limit reached { $kind ->
         [findings] ({ $limit } findings kept); its other differences between declared and measured are no longer reported.
+        [edits] ({ $limit } edit list entries); its later entries are no longer compared with the samples.
+        [durations] ({ $limit } distinct sample durations); its frame duration is no longer known and its declared durations are no longer judged.
        *[flags] ({ $limit } pending flag ranges); the sync flags of its later fragments are no longer compared with the stream.
     }

@@ -1760,6 +1760,11 @@ impl Pass<'_> {
             });
         }
         self.decl_check.fragment_period(period);
+        // Durées et instants de composition de ses échantillons (fMP4 local seulement).
+        if self.table.is_some() {
+            self.decl_check.variant();
+        }
+        self.decl_check.fragment(frag);
     }
 
     /// Ligne du fragment publiée ; au-delà du plafond de la liste, `mp4-too-many-fragments`

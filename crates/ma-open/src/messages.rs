@@ -480,8 +480,9 @@ pub(crate) const MP4_DECL_DURATION: MsgDef = MsgDef {
         "timescale",
     ],
 };
-/// Avertissement : `media_time` de l'entrée `entry` d'une liste d'édition vidéo qui ne tombe
-/// sur aucun échantillon.
+/// Avertissement : `media_time` (`field`, `declared`, timescale de la piste) de l'entrée `entry`
+/// d'une liste d'édition vidéo qui n'est l'instant de composition d'aucun échantillon ;
+/// `measured` : instant de composition de l'échantillon le plus proche.
 pub(crate) const MP4_DECL_ELST_NOT_ON_SAMPLE: MsgDef = MsgDef {
     id: "mp4-decl-elst-not-on-sample",
     params: &["track", "field", "declared", "measured", "entry"],
@@ -508,7 +509,10 @@ pub(crate) const MP4_DECL_FRAME_RATE: MsgDef = MsgDef {
 /// Avertissement : limite du contrôleur déclaré/mesuré atteinte pour la piste `track`, une fois
 /// par piste et par sorte (`kind`) : `flags`, `limit` plages de drapeaux en attente (toutes
 /// pistes), les drapeaux de ses fragments suivants ne sont plus contrôlés ; `findings`, `limit`
-/// constats de valeurs gardés (toutes pistes), ses nouveaux constats ne sont plus rendus.
+/// constats de valeurs ou de jeux en attente gardés (toutes pistes), ses nouveaux constats ne
+/// sont plus rendus ; `edits`, `limit` entrées de sa liste d'édition vidéo comparées, les
+/// suivantes ne le sont plus ; `durations`, `limit` durées d'échantillon distinctes (fMP4), sa
+/// durée d'image n'est plus connue et ses durées ne sont plus jugées.
 pub(crate) const MP4_DECL_LIMIT: MsgDef = MsgDef {
     id: "mp4-decl-limit",
     params: &["track", "limit", "kind"],

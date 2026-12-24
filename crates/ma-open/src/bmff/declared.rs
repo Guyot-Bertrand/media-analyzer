@@ -37,12 +37,30 @@
 //! entrées que la passe lui rapporte ([`DeclaredChecker::map_entries`]), SPS de référence
 //! compris ; un échantillon d'un init est toujours comparé à la configuration de sa propre
 //! entrée (point d'attention 1 de M8c).
+//!
+//! Durées (MP4.DECL.04), pistes du 1er film : l'**image** d'une piste est sa durée
+//! d'échantillon la plus fréquente (vidéo : une image ; audio : une trame). MP4 non fragmenté,
+//! dès les tables lues ([`DeclaredChecker::tables`]) : `mdhd` contre la somme des durées des
+//! échantillons ; `tkhd` contre la somme des durées de la liste d'édition (timescale du film)
+//! s'il y en a une, sinon contre la somme des échantillons ; `mvhd` contre le plus grand `tkhd`
+//! mesuré, avec l'image de la piste qui le donne. fMP4 local, à la fin d'une indexation
+//! complète seulement : `mehd` contre la plus longue piste (tables du `moov` et fragments) ;
+//! `mvhd`, `tkhd`, `mdhd` d'un `moov` fragmenté ne sont pas jugés ; rien pour une variante, ni
+//! après un nouvel init, ni si un fragment a été coupé par une limite de l'analyseur. Écart
+//! jugé exactement en entiers : strictement plus d'une image ([`diverges`]). Une durée de tous
+//! les bits à 1 (inconnue) n'est pas jugée.
+//!
+//! Liste d'édition, pistes **vidéo** seulement (une liste audio de pré-roulement AAC, 2 112, ne
+//! tombe sur aucune trame et c'est normal) : chaque entrée non vide doit avoir son `media_time`
+//! sur l'instant de composition (`dts + cts_offset`) d'un échantillon ; mesuré : l'instant
+//! d'échantillon le plus proche. Un message par piste (1re entrée fautive). fMP4 : instants
+//! suivis au fil des fragments, jugé à la fin d'une indexation complète.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use ma_bmff::{
-    BoxPath, BoxTree, CodecConfig, Colr, Finding, FlagSource, FourCc, Movie, SampleEntry,
+    BoxPath, BoxTree, CodecConfig, Colr, Finding, FlagSource, FourCc, Fragment, Movie, SampleEntry,
     SampleTables, SubFamily, Track, Traf, VisualInfo,
 };
 use ma_core::{Codec, MsgDef, Param, ParamKind, PictureType, Severity};
@@ -50,8 +68,9 @@ use ma_es::{RapClass, StreamDecl, param_diff, param_set_ids, stream_decl};
 
 use super::index::BmffSample;
 use crate::messages::{
-    MP4_DECL_COLR, MP4_DECL_CONFIG_FIELD, MP4_DECL_DIMS, MP4_DECL_LIMIT, MP4_DECL_PARAM_SET,
-    MP4_DECL_PASP, MP4_DECL_RAP_NOT_SYNC, MP4_DECL_SYNC_NOT_RAP,
+    MP4_DECL_COLR, MP4_DECL_CONFIG_FIELD, MP4_DECL_DIMS, MP4_DECL_DURATION,
+    MP4_DECL_ELST_NOT_ON_SAMPLE, MP4_DECL_LIMIT, MP4_DECL_PARAM_SET, MP4_DECL_PASP,
+    MP4_DECL_RAP_NOT_SYNC, MP4_DECL_SYNC_NOT_RAP,
 };
 
 /// Réglages des contrôles déclaré/mesuré.
@@ -768,6 +787,8 @@ pub(crate) struct DeclaredChecker {
     staged: HashMap<u32, VecDeque<(u32, Staged)>>,
     /// Constats gardés dans `staged` (au plus [`MAX_STAGED`]).
     staged_len: usize,
+    /// Durées et listes d'édition du 1er film (MP4.DECL.04) ; `None` avant lui.
+    film: Option<FilmTimes>,
 }
 
 /// Fille de type `kind` du nœud `n`.
@@ -849,6 +870,7 @@ impl DeclaredChecker {
             vals_limited: HashSet::new(),
             staged: HashMap::new(),
             staged_len: 0,
+            film: None,
         }
     }
 
@@ -878,6 +900,14 @@ impl DeclaredChecker {
         }
         self.init_period = period;
         self.movie = true;
+        if let Some(f) = &mut self.film {
+            // Nouvel init : la durée du 1er film ne décrit plus le fichier.
+            f.skip = true;
+        } else {
+            let (film, limits) = FilmTimes::of(tree, movie);
+            self.film = Some(film);
+            self.limits.extend(limits);
+        }
         self.stss.clear();
         self.inits += 1;
         self.pending.clear();
@@ -1325,13 +1355,45 @@ impl DeclaredChecker {
         q.push_back((decode_idx, s));
     }
 
-    /// MP4 non fragmenté : contrôles des tables complètes (Tâches 5 à 7).
+    /// Tables du 1er film lues : MP4 non fragmenté, contrôles des durées et des listes
+    /// d'édition (Tâches 6 et 7) ; fMP4, échantillons des tables du `moov` comptés avec ceux
+    /// des fragments.
     pub(crate) fn tables(&mut self, pairs: &[(u32, &SampleTables)]) -> Vec<(Finding, Option<u32>)> {
         if !self.on() {
             return Vec::new();
         }
-        let _ = pairs;
-        Vec::new()
+        let Some(film) = &mut self.film else {
+            return Vec::new();
+        };
+        if film.fragmented {
+            let limits = film.moov_tables(pairs);
+            self.limits.extend(limits);
+            Vec::new()
+        } else {
+            film.check_tables(pairs)
+                .into_iter()
+                .map(|f| (f, None))
+                .collect()
+        }
+    }
+
+    /// Fragment lu d'un fMP4 local (pas d'une variante) : durées et instants de composition de
+    /// ses échantillons, avant leur versement aux pistes.
+    pub(crate) fn fragment(&mut self, frag: &Fragment) {
+        if !self.on() {
+            return;
+        }
+        if let Some(film) = &mut self.film {
+            let limits = film.fragment(frag);
+            self.limits.extend(limits);
+        }
+    }
+
+    /// Variante HLS : aucun contrôle d'agrégat du film (durées, liste d'édition).
+    pub(crate) fn variant(&mut self) {
+        if let Some(f) = &mut self.film {
+            f.skip = true;
+        }
     }
 
     /// `traf` `t` du fragment numéro `fragment` (à partir de 1, segment `segment`) versé à une
@@ -1430,6 +1492,10 @@ impl DeclaredChecker {
         }
         self.trafs.clear();
         self.queued = 0;
+        let film = match self.film.take() {
+            Some(f) if complete && self.on() => f.finish(),
+            _ => Vec::new(),
+        };
         let limits: Vec<(Finding, Option<u32>)> = std::mem::take(&mut self.limits)
             .into_iter()
             .map(|f| (f, None))
@@ -1472,7 +1538,496 @@ impl DeclaredChecker {
                 }
                 (f, v.frame)
             }))
+            .chain(film.into_iter().map(|f| (f, None)))
             .collect()
+    }
+}
+
+/// Entrées non vides d'une liste d'édition vidéo comparées aux échantillons, au plus, par
+/// piste ; au-delà, `mp4-decl-limit` (`kind` « edits »).
+pub(crate) const MAX_EDITS: usize = 64;
+
+/// Durées d'échantillon distinctes comptées au plus par piste d'un fMP4 (image de la piste) ;
+/// au-delà, la piste n'a plus d'image et `mp4-decl-limit` (`kind` « durations ») le dit.
+pub(crate) const MAX_DURATIONS: usize = 4096;
+
+/// Durée « inconnue » : tous les bits à 1 (version 0 ou 1 de la boîte).
+fn unknown(d: u64) -> bool {
+    d == u64::from(u32::MAX) || d == u64::MAX
+}
+
+/// Écart strictement supérieur à une image : `|d·t_m − m·t_d| · t_f > f · t_d · t_m` (`d`,
+/// `t_d` déclaré ; `m`, `t_m` mesuré ; image `f` au timescale `t_f`), exact en entiers. Un
+/// produit qui déborde de 128 bits est plus grand que le membre de droite (au plus 2⁹⁶).
+fn diverges(d: u64, t_d: u32, m: u64, t_m: u32, f: u64, t_f: u32) -> bool {
+    let (d, t_d, m, t_m, f, t_f) = (
+        u128::from(d),
+        u128::from(t_d),
+        u128::from(m),
+        u128::from(t_m),
+        u128::from(f),
+        u128::from(t_f),
+    );
+    let gap = (d * t_m).abs_diff(m * t_d);
+    match gap.checked_mul(t_f) {
+        Some(left) => left > f * t_d * t_m,
+        None => true,
+    }
+}
+
+/// `x` ticks d'un timescale `from` ramenés au timescale `to`, arrondis.
+fn rescale(x: u64, from: u32, to: u32) -> u64 {
+    let v = (u128::from(x) * u128::from(to) + u128::from(from) / 2) / u128::from(from);
+    u64::try_from(v).unwrap_or(u64::MAX)
+}
+
+/// Durée mesurée : ticks et timescale.
+#[derive(Debug, Clone, Copy)]
+struct Span {
+    ticks: u64,
+    timescale: u32,
+}
+
+impl Span {
+    /// `self` plus long que `o` (produits croisés).
+    fn longer(self, o: Span) -> bool {
+        u128::from(self.ticks) * u128::from(o.timescale)
+            > u128::from(o.ticks) * u128::from(self.timescale)
+    }
+}
+
+/// `mp4-decl-duration` : durée `declared` (timescale `t_d`) de la boîte `at` (`field`) contre
+/// `measured`, ramenée à `t_d` pour les ticks.
+fn duration_finding(
+    track: u32,
+    field: &str,
+    at: &At,
+    (declared, t_d): (u64, u32),
+    measured: Span,
+) -> Finding {
+    let mut f = Finding::new(
+        &MP4_DECL_DURATION,
+        Severity::Warning,
+        SubFamily::Declared,
+        at.offset,
+        at.path.clone(),
+    )
+    .param("track", Param::UInt(u64::from(track)))
+    .param("field", Param::Text(field.to_owned()))
+    .param("declared", Param::UInt(rescale(declared, t_d, 1000)))
+    .param(
+        "measured",
+        Param::UInt(rescale(measured.ticks, measured.timescale, 1000)),
+    )
+    .param("declared_ticks", Param::UInt(declared))
+    .param(
+        "measured_ticks",
+        Param::UInt(rescale(measured.ticks, measured.timescale, t_d)),
+    )
+    .param("timescale", Param::UInt(u64::from(t_d)));
+    f.track = Some(track);
+    f
+}
+
+/// Entrée non vide d'une liste d'édition vidéo : rang, `media_time`, instant d'échantillon le
+/// plus proche vu.
+#[derive(Debug, Clone, Copy)]
+struct Wanted {
+    entry: u32,
+    media_time: i64,
+    nearest: Option<i64>,
+}
+
+impl Wanted {
+    fn see(&mut self, ct: i64) {
+        let closer = match self.nearest {
+            None => true,
+            Some(n) => {
+                let (a, b) = (ct.abs_diff(self.media_time), n.abs_diff(self.media_time));
+                a < b || (a == b && ct < n)
+            }
+        };
+        if closer {
+            self.nearest = Some(ct);
+        }
+    }
+
+    fn found(&self) -> bool {
+        self.nearest == Some(self.media_time)
+    }
+}
+
+/// Durées déclarées d'une piste du 1er film et ce qui en est mesuré.
+struct TrackTimes {
+    track: u32,
+    timescale: u32,
+    mdhd: u64,
+    tkhd: u64,
+    mdhd_at: Option<At>,
+    tkhd_at: Option<At>,
+    elst_at: Option<At>,
+    /// Somme des durées de la liste d'édition (timescale du film) ; `None` sans liste.
+    edit_sum: Option<u64>,
+    /// Vidéo : entrées non vides de sa liste d'édition (au plus [`MAX_EDITS`]).
+    wanted: Vec<Wanted>,
+    /// fMP4 : somme des durées des échantillons vus (tables du `moov` et fragments).
+    sum: u64,
+    /// fMP4 : compte de chaque durée d'échantillon (au plus [`MAX_DURATIONS`] durées).
+    counts: HashMap<u32, u64>,
+    /// fMP4 : plus de [`MAX_DURATIONS`] durées distinctes ; plus d'image.
+    too_many: bool,
+}
+
+impl TrackTimes {
+    /// Échantillon d'instant de composition `ct` : entrées de la liste d'édition cherchées.
+    fn see_ct(&mut self, ct: i64) {
+        for w in &mut self.wanted {
+            w.see(ct);
+        }
+    }
+
+    /// `mp4-decl-elst-not-on-sample` de la 1re entrée qui ne tombe sur aucun échantillon.
+    fn elst_finding(&self) -> Option<Finding> {
+        let at = self.elst_at.as_ref()?;
+        let w = self.wanted.iter().find(|w| !w.found())?;
+        let nearest = w.nearest?;
+        let mut f = Finding::new(
+            &MP4_DECL_ELST_NOT_ON_SAMPLE,
+            Severity::Warning,
+            SubFamily::Declared,
+            at.offset,
+            at.path.clone(),
+        )
+        .param("track", Param::UInt(u64::from(self.track)))
+        .param("field", Param::Text("media_time".to_owned()))
+        .param("declared", Param::Int(w.media_time))
+        .param("measured", Param::Int(nearest))
+        .param("entry", Param::UInt(u64::from(w.entry)));
+        f.track = Some(self.track);
+        Some(f)
+    }
+
+    /// Image de la piste (fMP4) : durée la plus fréquente, la plus courte à compte égal.
+    fn frame(&self) -> Option<u64> {
+        if self.too_many {
+            return None;
+        }
+        self.counts
+            .iter()
+            .max_by_key(|&(&d, &n)| (n, std::cmp::Reverse(d)))
+            .map(|(&d, _)| u64::from(d))
+    }
+
+    fn count(&mut self, duration: u32, n: u64) -> Option<Finding> {
+        if self.too_many {
+            return None;
+        }
+        if let Some(c) = self.counts.get_mut(&duration) {
+            *c += n;
+            return None;
+        }
+        if self.counts.len() < MAX_DURATIONS {
+            self.counts.insert(duration, n);
+            return None;
+        }
+        self.too_many = true;
+        self.counts = HashMap::new();
+        let at = self.mdhd_at.as_ref()?;
+        Some(limit_finding(
+            self.track,
+            at.offset,
+            at.path.clone(),
+            None,
+            MAX_DURATIONS,
+            "durations",
+        ))
+    }
+}
+
+/// Instant de composition d'un échantillon (`dts + cts_offset`, timescale de la piste).
+fn composition(s: &ma_bmff::Sample) -> i64 {
+    i64::try_from(s.dts)
+        .unwrap_or(i64::MAX)
+        .saturating_add(i64::from(s.cts_offset))
+}
+
+/// Durée la plus fréquente de suites (compte, durée), la plus courte à compte égal.
+fn mode(runs: impl Iterator<Item = (u64, u32)>) -> Option<u64> {
+    let mut counts: HashMap<u32, u64> = HashMap::new();
+    for (n, d) in runs {
+        *counts.entry(d).or_default() += n;
+    }
+    counts
+        .into_iter()
+        .max_by_key(|&(d, n)| (n, std::cmp::Reverse(d)))
+        .map(|(d, _)| u64::from(d))
+}
+
+/// Durées et listes d'édition du 1er film (voir le module).
+struct FilmTimes {
+    fragmented: bool,
+    timescale: u32,
+    mvhd: u64,
+    mvhd_at: Option<At>,
+    /// `mehd` (timescale du film) et sa boîte.
+    mehd: Option<(u64, At)>,
+    tracks: Vec<TrackTimes>,
+    /// Variante HLS, nouvel init, fragment ou tables coupés par une limite de l'analyseur :
+    /// aucun contrôle d'agrégat d'un fMP4.
+    skip: bool,
+}
+
+/// Boîte au bout du chemin `kinds` sous le nœud `n`.
+fn descend(tree: &BoxTree, n: u32, kinds: &[[u8; 4]]) -> Option<At> {
+    let mut n = n;
+    for &k in kinds {
+        n = child(tree, n, k)?;
+    }
+    Some(At {
+        offset: tree.nodes[n as usize].header.offset,
+        path: tree.path_of(n),
+    })
+}
+
+impl FilmTimes {
+    /// Durées du film `movie` ; `mp4-decl-limit` (`edits`) des listes d'édition vidéo trop
+    /// longues.
+    fn of(tree: &BoxTree, movie: &Movie) -> (FilmTimes, Vec<Finding>) {
+        let moov = movie.moov.filter(|&n| (n as usize) < tree.nodes.len());
+        let mut limits = Vec::new();
+        let mut tracks = Vec::new();
+        for t in &movie.tracks {
+            let node = Some(t.node).filter(|&n| (n as usize) < tree.nodes.len());
+            let at = |kinds: &[[u8; 4]]| node.and_then(|n| descend(tree, n, kinds));
+            let elst_at = at(&[*b"edts", *b"elst"]);
+            let mut wanted = Vec::new();
+            if &t.handler == b"vide" {
+                let non_empty = (0u32..).zip(&t.edits).filter(|(_, e)| e.media_time >= 0);
+                for (k, e) in non_empty {
+                    if wanted.len() == MAX_EDITS {
+                        if let Some(a) = &elst_at {
+                            limits.push(limit_finding(
+                                t.track_id,
+                                a.offset,
+                                a.path.clone(),
+                                None,
+                                MAX_EDITS,
+                                "edits",
+                            ));
+                        }
+                        break;
+                    }
+                    wanted.push(Wanted {
+                        entry: k,
+                        media_time: e.media_time,
+                        nearest: None,
+                    });
+                }
+            }
+            tracks.push(TrackTimes {
+                track: t.track_id,
+                timescale: t.timescale,
+                mdhd: t.media_duration,
+                tkhd: t.tkhd_duration,
+                mdhd_at: at(&[*b"mdia", *b"mdhd"]),
+                tkhd_at: at(&[*b"tkhd"]),
+                elst_at,
+                edit_sum: (!t.edits.is_empty()).then(|| {
+                    t.edits
+                        .iter()
+                        .fold(0u64, |a, e| a.saturating_add(e.duration))
+                }),
+                wanted,
+                sum: 0,
+                counts: HashMap::new(),
+                too_many: false,
+            });
+        }
+        let film = FilmTimes {
+            fragmented: movie.extends.is_some(),
+            timescale: movie.timescale,
+            mvhd: movie.duration,
+            mvhd_at: moov.and_then(|n| descend(tree, n, &[*b"mvhd"])),
+            mehd: movie
+                .extends
+                .as_ref()
+                .and_then(|e| e.fragment_duration)
+                .zip(moov.and_then(|n| descend(tree, n, &[*b"mvex", *b"mehd"]))),
+            tracks,
+            skip: false,
+        };
+        (film, limits)
+    }
+
+    /// MP4 non fragmenté : `mdhd`, `tkhd`, `mvhd`, listes d'édition vidéo contre les tables.
+    fn check_tables(&mut self, pairs: &[(u32, &SampleTables)]) -> Vec<Finding> {
+        let mut out = Vec::new();
+        let t_m = self.timescale;
+        // `mvhd` : jugé si toutes les pistes ont leurs tables entières.
+        let mut whole = t_m > 0;
+        // Plus long `tkhd` mesuré : durée, image et timescale de sa piste, piste.
+        let mut longest: Option<(Span, u64, u32, u32)> = None;
+        for t in &mut self.tracks {
+            let tables = pairs.iter().find(|(id, _)| *id == t.track).map(|p| p.1);
+            let Some(tables) = tables.filter(|x| x.truncated.is_none()) else {
+                whole = false;
+                continue;
+            };
+            let f = mode(tables.duration_runs());
+            let Some(f) = f.filter(|_| t.timescale > 0) else {
+                // Piste sans échantillon : une liste d'édition non vide ferait d'elle la plus
+                // longue sans image pour la juger.
+                if t.edit_sum.is_some_and(|s| s > 0) {
+                    whole = false;
+                }
+                continue;
+            };
+            let samples = Span {
+                ticks: tables.end_dts(),
+                timescale: t.timescale,
+            };
+            if let Some(at) = &t.mdhd_at
+                && !unknown(t.mdhd)
+                && diverges(
+                    t.mdhd,
+                    t.timescale,
+                    samples.ticks,
+                    t.timescale,
+                    f,
+                    t.timescale,
+                )
+            {
+                out.push(duration_finding(
+                    t.track,
+                    "mdhd",
+                    at,
+                    (t.mdhd, t.timescale),
+                    samples,
+                ));
+            }
+            let tkhd = match t.edit_sum {
+                Some(s) => Span {
+                    ticks: s,
+                    timescale: t_m,
+                },
+                None => samples,
+            };
+            if tkhd.timescale > 0 {
+                if let Some(at) = &t.tkhd_at
+                    && t_m > 0
+                    && !unknown(t.tkhd)
+                    && diverges(t.tkhd, t_m, tkhd.ticks, tkhd.timescale, f, t.timescale)
+                {
+                    out.push(duration_finding(t.track, "tkhd", at, (t.tkhd, t_m), tkhd));
+                }
+                if longest.is_none_or(|(l, ..)| tkhd.longer(l)) {
+                    longest = Some((tkhd, f, t.timescale, t.track));
+                }
+            }
+            if !t.wanted.is_empty() {
+                for s in tables {
+                    t.see_ct(composition(&s));
+                    if t.wanted.iter().all(Wanted::found) {
+                        break;
+                    }
+                }
+            }
+        }
+        if whole
+            && let (Some((m, f, t_f, track)), Some(at)) = (longest, &self.mvhd_at)
+            && !unknown(self.mvhd)
+            && diverges(self.mvhd, t_m, m.ticks, m.timescale, f, t_f)
+        {
+            out.push(duration_finding(track, "mvhd", at, (self.mvhd, t_m), m));
+        }
+        out.extend(self.tracks.iter().filter_map(TrackTimes::elst_finding));
+        out
+    }
+
+    /// fMP4 : échantillons des tables du `moov` ; constats de limite.
+    fn moov_tables(&mut self, pairs: &[(u32, &SampleTables)]) -> Vec<Finding> {
+        let mut out = Vec::new();
+        for t in &mut self.tracks {
+            let Some(tables) = pairs.iter().find(|(id, _)| *id == t.track).map(|p| p.1) else {
+                continue;
+            };
+            if tables.truncated.is_some() {
+                self.skip = true;
+            }
+            t.sum = t.sum.saturating_add(tables.end_dts());
+            for (n, d) in tables.duration_runs() {
+                out.extend(t.count(d, n));
+            }
+            if !t.wanted.is_empty() && tables.bound() > 0 {
+                for s in tables {
+                    t.see_ct(composition(&s));
+                }
+            }
+        }
+        out
+    }
+
+    /// fMP4 : échantillons d'un fragment ; constats de limite.
+    fn fragment(&mut self, frag: &Fragment) -> Vec<Finding> {
+        let mut out = Vec::new();
+        if !self.fragmented || self.skip {
+            return out;
+        }
+        // Fragment coupé par une limite de l'analyseur : sommes partielles.
+        if !frag.findings.is_empty() {
+            self.skip = true;
+            return out;
+        }
+        for traf in &frag.trafs {
+            let Some(t) = self.tracks.iter_mut().find(|t| t.track == traf.track_id) else {
+                continue;
+            };
+            for s in &traf.samples {
+                t.sum = t.sum.saturating_add(u64::from(s.duration));
+                out.extend(t.count(s.duration, 1));
+                if !t.wanted.is_empty() {
+                    t.see_ct(composition(s));
+                }
+            }
+        }
+        out
+    }
+
+    /// Fin d'une indexation complète : `mehd` et listes d'édition vidéo d'un fMP4 local.
+    fn finish(self) -> Vec<Finding> {
+        if !self.fragmented || self.skip || self.timescale == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let longest = self
+            .tracks
+            .iter()
+            .filter(|t| t.timescale > 0)
+            .map(|t| {
+                (
+                    Span {
+                        ticks: t.sum,
+                        timescale: t.timescale,
+                    },
+                    t,
+                )
+            })
+            .reduce(|a, b| if b.0.longer(a.0) { b } else { a });
+        if let (Some((m, t)), Some((d, at))) = (longest, &self.mehd)
+            && let Some(f) = t.frame()
+            && !unknown(*d)
+            && diverges(*d, self.timescale, m.ticks, m.timescale, f, t.timescale)
+        {
+            out.push(duration_finding(
+                t.track,
+                "mehd",
+                at,
+                (*d, self.timescale),
+                m,
+            ));
+        }
+        out.extend(self.tracks.iter().filter_map(TrackTimes::elst_finding));
+        out
     }
 }
 
@@ -1685,6 +2240,72 @@ mod tests {
             );
         }
         assert_eq!(c.staged_len, 0);
+    }
+
+    /// Seuil des durées : strictement plus d'une image, exact quels que soient les timescales ;
+    /// un produit qui déborde de 128 bits est une divergence.
+    #[test]
+    fn duration_threshold_exact() {
+        // mdhd 12 800 : image de 512.
+        assert!(!diverges(128_512, 12_800, 128_000, 12_800, 512, 12_800));
+        assert!(diverges(128_513, 12_800, 128_000, 12_800, 512, 12_800));
+        // tkhd au timescale du film (1 000) contre 10 s d'échantillons à 48 kHz, trame de 1 024.
+        assert!(!diverges(10_021, 1000, 480_000, 48_000, 1024, 48_000));
+        assert!(diverges(10_022, 1000, 480_000, 48_000, 1024, 48_000));
+        assert!(diverges(u64::MAX, u32::MAX, 0, u32::MAX, 1, u32::MAX));
+        assert!(!diverges(
+            u64::MAX,
+            u32::MAX,
+            u64::MAX,
+            u32::MAX,
+            1,
+            u32::MAX
+        ));
+        assert!(unknown(u64::from(u32::MAX)) && unknown(u64::MAX) && !unknown(0));
+        assert_eq!(rescale(195_840, 48_000, 1000), 4080);
+        assert_eq!(rescale(u64::MAX, 1, u32::MAX), u64::MAX);
+    }
+
+    /// fMP4 : plus de [`MAX_DURATIONS`] durées d'échantillon distinctes sur une piste : plus
+    /// d'image (durées non jugées), mémoire rendue, `mp4-decl-limit` (`durations`) une fois.
+    #[test]
+    fn distinct_durations_capped() {
+        let mut t = TrackTimes {
+            track: 3,
+            timescale: 1000,
+            mdhd: 0,
+            tkhd: 0,
+            mdhd_at: Some(At {
+                offset: 10,
+                path: BoxPath(vec![(*b"mdhd", 0)]),
+            }),
+            tkhd_at: None,
+            elst_at: None,
+            edit_sum: None,
+            wanted: Vec::new(),
+            sum: 0,
+            counts: HashMap::new(),
+            too_many: false,
+        };
+        let n = u32::try_from(MAX_DURATIONS).unwrap();
+        for d in 1..=n {
+            assert!(t.count(d, 1).is_none());
+            assert!(t.count(7, 2).is_none());
+        }
+        assert_eq!(t.frame(), Some(7));
+        let limits: Vec<Finding> = (n + 1..n + 100).filter_map(|d| t.count(d, 1)).collect();
+        assert_eq!(limits.len(), 1);
+        assert_eq!(
+            limits[0].params,
+            vec![
+                ("track", Param::UInt(3)),
+                ("limit", Param::UInt(MAX_DURATIONS as u64)),
+                ("kind", Param::Text("durations".to_owned()))
+            ]
+        );
+        assert_eq!(limits[0].severity, Severity::Warning);
+        assert!(t.counts.is_empty());
+        assert_eq!(t.frame(), None);
     }
 
     /// `es_h264` aux unités coupées à 200 octets.
