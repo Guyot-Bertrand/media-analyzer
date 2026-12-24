@@ -6,8 +6,11 @@ use std::collections::VecDeque;
 
 /// Débit max sur fenêtres glissantes d'une seconde : max sur `k` de `Σ 8·taille_j` pour
 /// `dts_k − T < dts_j ≤ dts_k` (`T` = timescale), en bits par seconde. Échantillons poussés dans
-/// l'ordre de décodage (`dts` non décroissants) ; mémoire bornée aux échantillons d'une fenêtre.
-/// Timescale nul : 0.
+/// l'ordre de décodage. Un `dts` qui recule (fMP4 hostile, `tfdt` remis à zéro) est une
+/// discontinuité : la fenêtre est vidée et la mesure repart, le max déjà vu est gardé (le max est
+/// celui de chaque suite de `dts` non décroissants). Les échantillons de même `dts` sont fondus
+/// en une entrée : la mémoire est bornée par les `dts` distincts d'une fenêtre, quel que soit le
+/// fichier. Timescale nul : 0.
 #[derive(Debug, Clone)]
 pub struct SlidingMax {
     timescale: u64,
@@ -35,14 +38,29 @@ impl SlidingMax {
         if self.timescale == 0 {
             return;
         }
-        while let Some(&(d, bits)) = self.window.front() {
+        let bits = 8 * u64::from(size);
+        match self.window.back_mut() {
+            // Discontinuité : la fenêtre repart.
+            Some(back) if dts < back.0 => {
+                self.window.clear();
+                self.sum = 0;
+            }
+            // Même `dts` : fondu dans la dernière entrée (la fenêtre n'a rien à retirer).
+            Some(back) if dts == back.0 => {
+                back.1 = back.1.saturating_add(bits);
+                self.sum = self.sum.saturating_add(bits);
+                self.max = self.max.max(self.sum);
+                return;
+            }
+            _ => {}
+        }
+        while let Some(&(d, old)) = self.window.front() {
             if d.saturating_add(self.timescale) > dts {
                 break;
             }
             self.window.pop_front();
-            self.sum = self.sum.saturating_sub(bits);
+            self.sum = self.sum.saturating_sub(old);
         }
-        let bits = 8 * u64::from(size);
         self.window.push_back((dts, bits));
         self.sum = self.sum.saturating_add(bits);
         self.max = self.max.max(self.sum);
@@ -55,7 +73,8 @@ impl SlidingMax {
         self.max
     }
 
-    /// Échantillons gardés au plus à la fois (borne de la mémoire).
+    /// Diagnostic, pas un contrat : entrées gardées au plus à la fois (borne de la mémoire,
+    /// observée par les tests).
     #[must_use]
     pub fn peak_len(&self) -> usize {
         self.peak

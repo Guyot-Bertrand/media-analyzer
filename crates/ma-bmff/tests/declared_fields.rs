@@ -549,3 +549,70 @@ fn sliding_window_bounded() {
     );
     assert_eq!(m.max_bps(), brute_max(&samples, timescale));
 }
+
+/// `dts` qui recule (fMP4 hostile, `tfdt` remis à zéro) : la fenêtre repart ; le max est celui
+/// de chaque suite non décroissante, et la mémoire reste bornée à une fenêtre.
+#[test]
+fn sliding_backward_dts_resets_window() {
+    let timescale = 1000u32;
+    let mut rng = Lcg(5);
+    let mut m = SlidingMax::new(timescale);
+    let mut runs: Vec<Vec<(u64, u32)>> = Vec::new();
+    // Six suites de 2 000 échantillons, chacune repartant en arrière (dont une au même point de
+    // départ qu'une autre et une juste sous le dernier `dts`).
+    let starts = [10_000u64, 0, 50_000, 49_999, 0, 7];
+    let mut last = 0;
+    for (r, &start) in starts.iter().enumerate() {
+        let mut dts = if r == 3 { last - 1 } else { start };
+        let mut run = Vec::new();
+        for _ in 0..2000 {
+            let size = rng.next(50_000) as u32 + 1;
+            m.push(dts, size);
+            run.push((dts, size));
+            last = dts;
+            dts += rng.next(40) + 20;
+        }
+        runs.push(run);
+    }
+    let want = runs.iter().map(|r| brute_max(r, timescale)).max().unwrap();
+    assert_eq!(m.max_bps(), want);
+    // Au plus 50 échantillons par seconde (pas de 20 ticks au moins).
+    assert!(m.peak_len() <= 51, "{}", m.peak_len());
+}
+
+/// Échantillons de même `dts` (durées nulles d'un `trun` hostile) : une seule entrée, le débit
+/// les compte tous.
+#[test]
+fn sliding_equal_dts_merged() {
+    let timescale = 1000u32;
+    let mut m = SlidingMax::new(timescale);
+    let mut samples = Vec::new();
+    for k in 0..100_000u64 {
+        // 50 000 échantillons au `dts` 0, puis des suites de 1 000 au même `dts`.
+        let dts = if k < 50_000 { 0 } else { 300 * (k / 1000) };
+        m.push(dts, 10);
+        samples.push((dts, 10u32));
+    }
+    assert!(m.peak_len() <= 4, "{}", m.peak_len());
+    // Force brute groupée par `dts` (la définition, sans le coût quadratique sur 100 000).
+    let mut grouped: Vec<(u64, u64)> = Vec::new();
+    for &(d, s) in &samples {
+        match grouped.last_mut() {
+            Some(g) if g.0 == d => g.1 += 8 * u64::from(s),
+            _ => grouped.push((d, 8 * u64::from(s))),
+        }
+    }
+    let want = grouped
+        .iter()
+        .map(|&(dk, _)| {
+            grouped
+                .iter()
+                .filter(|&&(dj, _)| dj <= dk && dj + u64::from(timescale) > dk)
+                .map(|g| g.1)
+                .sum::<u64>()
+        })
+        .max()
+        .unwrap();
+    assert_eq!(m.max_bps(), want);
+    assert_eq!(want, 50_000 * 80);
+}
