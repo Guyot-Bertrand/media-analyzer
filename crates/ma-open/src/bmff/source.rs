@@ -1,6 +1,7 @@
 //! Source d'AU d'une piste vidéo d'un fichier BMFF ([`BmffAuSource`]) : `read_au` lit
-//! l'échantillon entier par le cache de blocs de la navigation et le rend en Annex B, jeux de
-//! paramètres de **son** entrée d'échantillon (`sample_description_index`) insérés devant un
+//! l'échantillon entier par le cache de blocs de la navigation et le rend en Annex B selon le codec
+//! de **son** entrée d'échantillon (il peut changer à un nouvel init : `codec_at`), jeux de
+//! paramètres de cette entrée d'échantillon (`sample_description_index`) insérés devant un
 //! échantillon marqué [`BmffSample::INSERTED`] (échantillon synchrone `stss`).
 //! MPEG-2 : l'échantillon tel quel. Comme une source TS ou ES brut, elle garde la base vivante et
 //! partage l'état constaté du fichier ([`SourceHealth`]).
@@ -185,7 +186,7 @@ impl BmffAuSource {
             .ok_or(IoError::InvalidData(SAMPLE_INVALID))?;
         let params = s.inserted().then_some(entry.params.as_slice());
         to_annex_b_with(
-            self.conf.codec,
+            entry.codec,
             raw,
             entry.length_size,
             params,
@@ -224,6 +225,12 @@ fn sample_bytes(s: &BmffSample) -> Result<usize, IoError> {
 impl AuSource for BmffAuSource {
     fn codec(&self) -> Codec {
         self.conf.codec
+    }
+
+    fn codec_at(&self, decode_idx: u32) -> Codec {
+        self.index
+            .codec_at(self.conf.track_id, decode_idx)
+            .unwrap_or(self.conf.codec)
     }
 
     fn len(&self) -> u32 {

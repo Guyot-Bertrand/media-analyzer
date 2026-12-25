@@ -16,7 +16,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use ma_bmff::{CodecConfig, Limits, parse_movie, read_tree};
-use ma_core::{AudioCodec, Param, Severity, TrackKind, Unit};
+use ma_core::{AudioCodec, Codec, Param, Severity, TrackKind, Unit};
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::{
     AlignmentTable, ControlEvent, ControlOptions, Discovery, ManifestControl, NeedMore,
@@ -32,6 +32,7 @@ use ma_store::{
     Workspace,
 };
 use ma_testkit::bmff::EmsgSpec;
+use ma_testkit::bmff_edit::{BoxEdit, BoxSel, apply};
 use ma_testkit::hls::{HlsFixture, HlsSpec};
 use ma_testkit::http::{Fault, TestServer};
 use ma_testkit::{corpus_dir, corpus_file};
@@ -778,27 +779,181 @@ fn new_init_audio_codec_change_applied_and_reported() {
     m.close();
 }
 
-/// Le nouvel init renumérote l'audio (2 → 3) : piste 2 absente (constat, ses `traf` suivants non
-/// indexés, jamais sur l'ancienne ligne de temps), piste 3 nouvelle (constat, non indexée) ; la
-/// vidéo continue.
+/// Le nouvel init renumérote l'audio (2 → 3), ses `traf` aussi : seule piste audio de chaque init,
+/// c'est la même ; ses unités continuent sous l'identifiant 2, sans message. Des `traf` restés
+/// à l'ancien identifiant ne sont plus pris.
 #[test]
-fn new_init_track_renumbered_reported() {
+fn new_init_audio_renumbered_follows() {
+    for renumbered in [true, false] {
+        let env = ref_variant(5, |b| {
+            assert!(ma_testkit::bmff::set_track_id(b, 2, 3) > 0);
+        });
+        if renumbered {
+            patch_segments(&env, 5, |b| {
+                assert!(ma_testkit::bmff::set_track_id(b, 2, 3) > 0);
+            });
+        }
+        let m = env.indexed(0);
+        let msgs = messages(&*m);
+        assert!(
+            !ids(&msgs).contains(&"mp4-init-change-track"),
+            "{:?}",
+            ids(&msgs)
+        );
+        let start = init1_start(&*m);
+        let units = m.store().units(2, 0..u64::MAX).unwrap();
+        assert_ne!(units.len(), 0);
+        assert_eq!(units.iter().any(|u| u.offset >= start), renumbered);
+        assert!(frame_offsets(&*m).iter().any(|&o| o > start));
+        assert_eq!(m.store().units(3, 0..u64::MAX).unwrap(), vec![]);
+        m.close();
+    }
+}
+
+/// Segments `from` et suivants d'une variante de [`ref_variant`] réécrits par `patch`.
+fn patch_segments(env: &Env, from: usize, patch: impl Fn(&mut Vec<u8>)) {
+    let dir = env.tmp.as_ref().unwrap().path();
+    for k in from.. {
+        let file = dir.join(format!("seg{k}.m4s"));
+        let Ok(mut b) = std::fs::read(&file) else {
+            break;
+        };
+        patch(&mut b);
+        std::fs::write(file, b).unwrap();
+    }
+}
+
+/// Échange les `track_ID` 1 et 2.
+fn swap_ids(b: &mut [u8]) {
+    for (from, to) in [(1, 9), (2, 1), (9, 2)] {
+        assert!(ma_testkit::bmff::set_track_id(b, from, to) > 0);
+    }
+}
+
+/// Le nouvel init échange les `track_ID` de la vidéo et de l'audio : chaque piste garde ses
+/// images et ses unités, sous son identifiant d'origine.
+#[ma_trace::covers("MP4.HLS.01")]
+#[test]
+fn reused_track_id_of_audio_gets_no_video() {
+    let plain = ref_variant(5, |_| {});
+    let reference = plain.indexed(0);
+    let env = ref_variant(5, |b| swap_ids(b));
+    patch_segments(&env, 5, |b| swap_ids(b));
+    let m = env.indexed(0);
+    let msgs = messages(&*m);
+    assert!(
+        !ids(&msgs).contains(&"mp4-init-change-track"),
+        "{:?}",
+        ids(&msgs)
+    );
+    assert_eq!(video(&*m), 1);
+    assert_eq!(frame_offsets(&*m), frame_offsets(&*reference));
+    let units = |m: &dyn MediaFile| m.store().units(2, 0..u64::MAX).unwrap();
+    assert_eq!(units(&*m), units(&*reference));
+    // Fragments : la piste de référence reste la vidéo.
+    let first = |m: &dyn MediaFile| -> Vec<Option<u32>> {
+        let list = m.bmff().unwrap().fragments();
+        list.rows(0, list.len())
+            .iter()
+            .map(|r| r.first_frame)
+            .collect()
+    };
+    assert_eq!(first(&*m), first(&*reference));
+    m.close();
+    reference.close();
+
+    // Nouvel init sans vidéo, l'audio au `track_ID` de la vidéo : la vidéo est absente, aucune
+    // trame audio ne devient une image.
     let env = ref_variant(5, |b| {
-        assert!(ma_testkit::bmff::set_track_id(b, 2, 3) > 0);
+        let sel = |s: &str| BoxSel::parse(s).unwrap();
+        *b = apply(
+            b,
+            &[
+                BoxEdit::Remove {
+                    at: sel("moov/trak[0]"),
+                },
+                BoxEdit::Remove {
+                    at: sel("moov/mvex/trex[0]"),
+                },
+            ],
+        )
+        .unwrap();
+        assert!(ma_testkit::bmff::set_track_id(b, 2, 1) > 0);
     });
+    patch_segments(&env, 5, |b| swap_ids(b));
     let m = env.indexed(0);
     let msgs = messages(&*m);
     let absent = init_changes(&msgs, "absent");
     assert_eq!(absent.len(), 1, "{msgs:?}");
-    assert_eq!(param(absent[0], "track"), Some(&Param::UInt(2)));
-    let new = init_changes(&msgs, "new");
-    assert_eq!(new.len(), 1, "{msgs:?}");
-    assert_eq!(param(new[0], "track"), Some(&Param::UInt(3)));
+    assert_eq!(param(absent[0], "track"), Some(&Param::UInt(1)));
     let start = init1_start(&*m);
-    let units = m.store().units(2, 0..u64::MAX).unwrap();
-    assert_ne!(units.len(), 0);
-    assert!(units.iter().all(|u| u.offset < start), "{units:?}");
-    assert!(frame_offsets(&*m).iter().any(|&o| o > start));
+    assert!(frame_offsets(&*m).iter().all(|&o| o < start));
+    assert!(units(&*m).iter().any(|u| u.offset >= start));
+    m.close();
+}
+
+/// Variante H.264, puis HEVC, puis de nouveau H.264 (`EXT-X-MAP` à chaque changement) : les trois
+/// parties sont indexées, un message par changement, chaque image dans son codec.
+#[ma_trace::covers("MP4.HLS.01", "DASH.PERIOD.01")]
+#[test]
+fn new_init_codec_change_indexes_all_parts() {
+    use std::fmt::Write as _;
+    let src = corpus_file("dash_multiperiod");
+    let src = src.parent().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut pl = String::from(
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n\
+         #EXT-X-PLAYLIST-TYPE:VOD\n",
+    );
+    for (part, dir, segs) in [(0, "", [1, 2]), (1, "p1/", [1, 2]), (2, "", [3, 4])] {
+        let init = format!("{dir}init-0.m4s");
+        std::fs::copy(src.join(init), tmp.path().join(format!("i{part}.mp4"))).unwrap();
+        writeln!(pl, "#EXT-X-MAP:URI=\"i{part}.mp4\"").unwrap();
+        for k in segs {
+            let name = format!("s{part}-{k}.m4s");
+            std::fs::copy(
+                src.join(format!("{dir}seg-0-{k}.m4s")),
+                tmp.path().join(&name),
+            )
+            .unwrap();
+            writeln!(pl, "#EXTINF:2.0,\n{name}").unwrap();
+        }
+    }
+    pl.push_str("#EXT-X-ENDLIST\n");
+    std::fs::write(tmp.path().join("v.m3u8"), pl).unwrap();
+    std::fs::write(
+        tmp.path().join("master.m3u8"),
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nv.m3u8\n",
+    )
+    .unwrap();
+    let mut env = env_at(tmp.path().to_path_buf(), "master.m3u8", None);
+    env.tmp = Some(tmp);
+    let m = env.indexed(0);
+    let msgs = messages(&*m);
+    assert_eq!(per_segment(&*m), vec![PER_SEGMENT as usize; 6]);
+    let changes = init_changes(&msgs, "codec");
+    let at: Vec<_> = changes.iter().map(|c| param(c, "segment")).collect();
+    assert_eq!(at, [Some(&Param::UInt(2)), Some(&Param::UInt(4))]);
+    assert!(changes.iter().all(|c| c.severity == Severity::Info));
+    let v = video(&*m);
+    let au = m.source(v).unwrap();
+    let syn = m.syntax(v).unwrap();
+    for d in 0..au.len() {
+        let (first, codec) = match d {
+            0..100 => (0, Codec::H264),
+            100..200 => (100, Codec::Hevc),
+            _ => (200, Codec::H264),
+        };
+        assert_eq!(au.codec_at(d), codec, "image {d}");
+        let e = au.entry(d).unwrap();
+        assert!((first..first + 100).contains(&e.pres_idx), "image {d}");
+        if d % 25 == 0 {
+            let f = syn.frame(d, &|| false).unwrap();
+            assert!(f.syntax.interpretable, "image {d}");
+            assert!(f.syntax.active.iter().all(|a| a.decode_idx >= first));
+            assert!(syn.data(d, &|| false).unwrap().poc.is_some());
+        }
+    }
     m.close();
 }
 

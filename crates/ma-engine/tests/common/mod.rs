@@ -274,6 +274,9 @@ impl AuSource for Published {
         self.source.codec()
     }
 
+    fn codec_at(&self, decode_idx: u32) -> Codec {
+        self.source.codec_at(decode_idx)
+    }
     fn len(&self) -> u32 {
         self.state.published.load(Ordering::SeqCst)
     }

@@ -14,6 +14,9 @@
 //! - **Publication** : un préfixe de l'ordre de décodage fermé en présentation (ses rangs de
 //!   présentation sont exactement `[0, n)`, comme l'index TS), jamais au-delà d'un point de
 //!   reprise non résolu.
+//! - **Codec** : celui de la piste (1er init), sauf changement à un nouvel init : la 1re image de
+//!   chaque partie et son codec sont gardés en mémoire ([`BmffIndex::codec_at`]), jamais dans les
+//!   lignes ; aucune image d'une partie n'est présentée avant la fin de la précédente.
 //! - **Type d'image, point d'accès, images de tête** : de l'analyse des têtes par le découpeur
 //!   de `ma-es` ([`EntryBuilder::resolve`]), comme pour un TS : RAP par `ma_es::rap_kind` ;
 //!   images de tête HEVC d'après le type de NAL, H.264 et MPEG-2 d'après le PTS (non RAP
@@ -178,7 +181,9 @@ impl BmffSample {
     }
 }
 
-/// Piste vidéo indexée : codec, timescale, entrées d'échantillon (rang = index − 1).
+/// Piste vidéo indexée : codec (celui du 1er init ; un nouvel init peut en changer, voir
+/// `EntryConf::codec` et [`BmffIndex::codec_at`]), timescale, entrées d'échantillon
+/// (rang = index − 1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TrackConf {
     pub(crate) track_id: u32,
@@ -208,6 +213,18 @@ struct TrackState {
     frames: FrameIndex,
     /// Octets des échantillons publiés.
     es_bytes: u64,
+    /// Changements de codec : 1re image (rang de décodage, croissant) de chaque nouvelle partie,
+    /// son codec. Vide pour une piste d'un seul codec.
+    codecs: Vec<(u32, Codec)>,
+}
+
+impl TrackState {
+    /// Partie de l'image `decode_idx` : sa 1re image et son codec.
+    fn part_of(&self, decode_idx: u32) -> (u32, Codec) {
+        let n = self.codecs.partition_point(|&(d, _)| d <= decode_idx);
+        n.checked_sub(1)
+            .map_or((0, self.conf.codec), |k| self.codecs[k])
+    }
 }
 
 #[derive(Debug)]
@@ -227,6 +244,8 @@ struct Shared {
 pub struct BmffIndex {
     store: Arc<Store>,
     inner: RwLock<Shared>,
+    /// Une piste au moins change de codec : sinon le codec d'une image se lit sans verrou.
+    several_codecs: AtomicBool,
     ended: AtomicBool,
     /// Réveil des attentes, notifié après chaque publication et à la fin de la passe.
     pub(crate) changed: Signal,
@@ -278,6 +297,7 @@ impl BmffIndex {
                 cuts: Vec::new(),
                 others: 0,
             }),
+            several_codecs: AtomicBool::new(false),
             ended: AtomicBool::new(false),
             changed: Signal::new(),
             kind: RwLock::new(None),
@@ -413,6 +433,42 @@ impl BmffIndex {
         }
     }
 
+    /// Les images de `track` à partir de `first` sont de codec `codec` : à appeler avant leur
+    /// publication. Une partie restée sans image est oubliée.
+    pub(crate) fn note_codec(&self, track: u32, first: u32, codec: Codec) {
+        {
+            let mut w = self.write();
+            let Some(t) = w.tracks.iter_mut().find(|t| t.conf.track_id == track) else {
+                return;
+            };
+            while t.codecs.last().is_some_and(|&(d, _)| d >= first) {
+                t.codecs.pop();
+            }
+            if t.codecs.last().map_or(t.conf.codec, |&(_, c)| c) != codec {
+                t.codecs.push((first, codec));
+            }
+        }
+        self.several_codecs.store(true, Ordering::Release);
+    }
+
+    /// Codec de l'image `decode_idx` de `track`, s'il peut différer de celui de la piste ; `None`
+    /// si aucune piste ne change de codec (aucun verrou pris) ou si la piste est inconnue.
+    pub(crate) fn codec_at(&self, track: u32, decode_idx: u32) -> Option<Codec> {
+        if !self.several_codecs.load(Ordering::Acquire) {
+            return None;
+        }
+        self.with(track, |t| t.part_of(decode_idx).1)
+    }
+
+    /// 1re image de la suite d'images de même codec qui contient `decode_idx` (0 pour une piste
+    /// d'un seul codec).
+    pub(crate) fn codec_start(&self, track: u32, decode_idx: u32) -> u32 {
+        if !self.several_codecs.load(Ordering::Acquire) {
+            return 0;
+        }
+        self.with(track, |t| t.part_of(decode_idx).0).unwrap_or(0)
+    }
+
     pub(crate) fn conf(&self, track: u32) -> Option<Arc<TrackConf>> {
         self.with(track, |t| Arc::clone(&t.conf))
     }
@@ -497,6 +553,7 @@ impl BmffIndex {
             conf,
             frames: FrameIndex::new(track, BMFF_RECORD_BYTES),
             es_bytes: 0,
+            codecs: Vec::new(),
         });
         self.changed.notify();
     }
@@ -658,6 +715,21 @@ impl EntryBuilder {
             period: None,
             last_key: None,
         }
+    }
+
+    /// Repart dans le codec `codec` (nouvel init), tout ce qui précède étant publié
+    /// ([`Self::take`] de fin de piste) : point d'accès, point de reprise et plus grand PTS
+    /// oubliés ; rangs continus. L'ordre des PTS reste jugé (`closed_max`, clés) tant que la
+    /// période ne change pas.
+    pub(crate) fn restart(&mut self, codec: Codec) {
+        debug_assert!(
+            self.pending.is_empty(),
+            "entrées de l'ancien codec en attente"
+        );
+        self.codec = codec;
+        self.max_pts = None;
+        self.last_rap = None;
+        self.waiting.clear();
     }
 
     /// Entrées résolues jusqu'ici (rang de la prochaine).
@@ -1043,6 +1115,60 @@ mod tests {
         assert_eq!(batch.by_pres, [0, 2, 3, 1]);
         let pres: Vec<u32> = batch.entries.iter().map(|e| e.pres_idx).collect();
         assert_eq!(pres, [0, 3, 1, 2]);
+    }
+
+    /// Nouveau codec dans la même période : rangs continus, dernier point d'accès oublié (une image
+    /// H.264 n'est pas « de tête » d'après l'IDR de l'autre partie), ordre des PTS encore jugé.
+    #[test]
+    fn a_codec_restart_keeps_ranks_and_forgets_the_last_rap() {
+        let idr = meta(PictureType::I, RapClass::Idr);
+        let p = meta(PictureType::P, RapClass::None);
+        let mut b = EntryBuilder::new(Codec::Hevc);
+        b.resolve(sample(0, true), 10, Some(&idr), false, Some(11));
+        b.resolve(sample(1, false), 11, Some(&p), false, Some(5));
+        // Le PTS 5 de la suite retient l'image 1 ; la fin de la partie la rend quand même.
+        let first = b.take(true).unwrap();
+        assert_eq!(first.entries.len(), 2);
+        assert_eq!(b.reorder, None);
+        b.restart(Codec::H264);
+        b.resolve(sample(2, false), 5, Some(&p), false, Some(20));
+        b.resolve(sample(3, true), 20, Some(&idr), false, None);
+        let e = b.take(true).unwrap().entries;
+        assert_eq!(
+            e.iter()
+                .map(|e| (e.decode_idx, e.pres_idx, e.leading))
+                .collect::<Vec<_>>(),
+            [(2, 2, Leading::None), (3, 3, Leading::None)]
+        );
+        assert_eq!(b.reorder, Some(2));
+    }
+
+    #[test]
+    fn codec_parts_are_continuous_runs() {
+        let store = Arc::new(ma_store::Workspace::temporary().unwrap())
+            .create_store(ma_store::StoreOptions::default())
+            .unwrap();
+        let index = BmffIndex::new(0, store);
+        index.add_track(Arc::new(TrackConf {
+            track_id: 7,
+            codec: Codec::H264,
+            timescale: 1,
+            entries: Vec::new(),
+        }));
+        // Un seul codec : réponse sans verrou.
+        assert_eq!((index.codec_at(7, 3), index.codec_start(7, 3)), (None, 0));
+        index.note_codec(7, 10, Codec::Hevc);
+        // Partie HEVC sans image : la suite H.264 reste d'un seul tenant.
+        index.note_codec(7, 10, Codec::H264);
+        assert_eq!(index.codec_start(7, 12), 0);
+        index.note_codec(7, 20, Codec::Mpeg2);
+        index.note_codec(7, 30, Codec::H264);
+        let at = |d| (index.codec_at(7, d).unwrap(), index.codec_start(7, d));
+        assert_eq!(at(19), (Codec::H264, 0));
+        assert_eq!(at(20), (Codec::Mpeg2, 20));
+        assert_eq!(at(29), (Codec::Mpeg2, 20));
+        assert_eq!(at(30), (Codec::H264, 30));
+        assert_eq!(index.codec_at(8, 0), None);
     }
 
     /// Discontinuité : l'horloge repart de zéro dans la période 1. Ses images viennent après

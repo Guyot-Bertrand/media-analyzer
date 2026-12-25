@@ -891,6 +891,9 @@ impl AuSource for IndexOnly {
         self.0.codec()
     }
 
+    fn codec_at(&self, decode_idx: u32) -> ma_core::Codec {
+        self.0.codec_at(decode_idx)
+    }
     fn len(&self) -> u32 {
         self.0.len()
     }

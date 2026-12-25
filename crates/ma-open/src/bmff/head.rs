@@ -40,8 +40,10 @@ const REMOTE_RUN_BYTES: u64 = 2 << 20;
 pub(crate) const REMOTE_MAX_GAP: u64 = 64 << 10;
 
 /// Configuration d'une entrée d'échantillon vidéo, pour la conversion en Annex B.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EntryConf {
+    /// Codec de l'entrée (sans objet si elle n'est pas utilisable).
+    pub(crate) codec: Codec,
     /// Taille du préfixe de longueur (0 : MPEG-2, échantillon recopié).
     pub(crate) length_size: u8,
     /// Jeux insérés devant un échantillon synchrone, dans l'ordre (VPS, SPS, PPS).
@@ -50,8 +52,8 @@ pub(crate) struct EntryConf {
     pub(crate) config_offset: u64,
     /// Entrée chiffrée (`sinf`).
     pub(crate) encrypted: bool,
-    /// Entrée du codec de la piste : sinon (autre codec, entrée non vidéo), ses échantillons ne
-    /// sont ni analysés ni rendus.
+    /// Entrée du codec de son init (celui de la 1re entrée prise en charge) : sinon (autre codec
+    /// du même init, entrée non vidéo), ses échantillons ne sont ni analysés ni rendus.
     pub(crate) usable: bool,
 }
 
@@ -351,6 +353,7 @@ mod tests {
         data.extend([0, 0, 0, 2, 0x01, 0x22]);
         let s = sample(1000, u32::try_from(data.len()).unwrap(), 1);
         let entry = EntryConf {
+            codec: Codec::H264,
             length_size: 4,
             params: vec![vec![0x67, 7], vec![0x68, 8]],
             config_offset: 50,
@@ -382,7 +385,14 @@ mod tests {
 
     #[test]
     fn cut_units_lose_trailing_zeros_and_mpeg2_is_copied() {
-        let entry = EntryConf::default();
+        let entry = EntryConf {
+            codec: Codec::Mpeg2,
+            length_size: 0,
+            params: Vec::new(),
+            config_offset: 0,
+            encrypted: false,
+            usable: true,
+        };
         let data = [0, 0, 1, 0xB3, 7, 0, 0];
         let s = sample(0, 10, 1);
         let h = head_of(Codec::Mpeg2, &s, &entry, &data, true, &mut no_fetch()).unwrap();

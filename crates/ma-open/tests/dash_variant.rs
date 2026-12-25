@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use ma_core::{Family, Param, Severity, Unit};
+use ma_core::{Codec, Family, Param, RapKind, Severity, Unit};
 use ma_dash::RepRef;
 use ma_io::{IoError, NetErrorKind};
 use ma_net::{HttpClient, HttpConfig, MAX_UNRANGED_BYTES};
@@ -32,9 +32,10 @@ use ma_store::{
     EventRow, MessageFilter, PageFrom, ReadLane, StoreOptions, StoredMessage, Workspace,
 };
 use ma_testkit::bmff::{
-    EmsgSpec, SidxLeaf, emsg_box, find_boxes, insert_top, sidx_tree, top_level,
+    EmsgSpec, SidxLeaf, emsg_box, find_boxes, insert_top, set_track_id, shift_tfdt, sidx_tree,
+    top_level,
 };
-use ma_testkit::bmff_edit::{BoxEdit, BoxSel, apply};
+use ma_testkit::bmff_edit::{BoxEdit, BoxSel, apply, box_range};
 use ma_testkit::dash::{DashFixture, DashSpec, MpdEdit};
 use ma_testkit::http::{Fault, TestServer};
 use ma_testkit::{corpus_file, manifest};
@@ -702,32 +703,468 @@ fn repeated_period_urls_still_change_init() {
     m.close();
 }
 
-/// Changement de codec à la jonction (`dash_multiperiod` : H.264 puis HEVC) : la table couvre les
-/// deux Period, sans défaut de continuité ; le lecteur BMFF n'a qu'un codec par piste, les images
-/// de la Period 1 ne sont donc pas indexées, et `mp4-init-change-track` (`codec`) le dit au
-/// segment qui ouvre la Period.
-#[covers("DASH.PERIOD.01")]
+/// Messages `mp4-init-change-track` de raison `reason`.
+fn init_changes<'a>(msgs: &'a [StoredMessage], reason: &str) -> Vec<&'a StoredMessage> {
+    msgs.iter()
+        .filter(|x| {
+            x.id == "mp4-init-change-track"
+                && param(x, "reason") == Some(&Param::Text(reason.into()))
+        })
+        .collect()
+}
+
+/// Vidéo de chaque Period de `dash_multiperiod`, fichiers de `env` mis bout à bout (init, puis
+/// segments) et ouverts comme un fMP4 local.
+fn originals(env: &Env) -> [Box<dyn MediaFile>; 2] {
+    [("", 6), ("p1/", 5)].map(|(dir, n)| {
+        let mut bytes = std::fs::read(env.path(&format!("{dir}init-0.m4s"))).unwrap();
+        for k in 1..=n {
+            bytes.extend(std::fs::read(env.path(&format!("{dir}seg-0-{k}.m4s"))).unwrap());
+        }
+        let path = env.path(&format!("original-{n}.mp4"));
+        std::fs::write(&path, bytes).unwrap();
+        let m = env
+            .registry
+            .open(
+                Location::File(path),
+                Arc::new(FsResolver),
+                &env.ws,
+                StoreOptions::default(),
+            )
+            .unwrap();
+        wait_end(&*m).unwrap();
+        m
+    })
+}
+
+/// Les 550 images de `dash_multiperiod` : rangs continus, aucune image de la Period 1 avant la
+/// jonction, un codec par Period, 50 images par segment, octets de chaque AU égaux à ceux du
+/// fichier d'origine converti.
+fn assert_two_codecs(env: &Env, m: &dyn MediaFile) {
+    assert_eq!(frames(m), 550);
+    assert_eq!(per_segment(m), vec![PER_SEGMENT; 11]);
+    let src = m.source(video(m)).unwrap();
+    assert_eq!(src.codec(), Codec::H264);
+    let originals = originals(env);
+    let parts = originals.each_ref().map(|o| o.source(video(&**o)).unwrap());
+    assert_eq!((parts[0].len(), parts[1].len()), (300, 250));
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    for d in 0..550 {
+        let (part, base) = if d < 300 { (0, 0) } else { (1, 300) };
+        let e = src.entry(d).unwrap();
+        let o = parts[part].entry(d - base).unwrap();
+        assert_eq!(
+            (e.decode_idx, e.pres_idx, e.picture, e.rap, e.leading),
+            (d, o.pres_idx + base, o.picture, o.rap, o.leading),
+            "image {d}"
+        );
+        assert_eq!(src.decode_idx_of(e.pres_idx), Some(d));
+        let codec = [Codec::H264, Codec::Hevc][part];
+        assert_eq!(src.codec_at(d), codec, "image {d}");
+        src.read_au(d, &mut got).unwrap();
+        parts[part].read_au(d - base, &mut want).unwrap();
+        assert!(got == want, "octets de l'AU {d}");
+    }
+    assert_ne!(src.entry(300).unwrap().rap, RapKind::None);
+}
+
+/// Changement de codec à la jonction (`dash_multiperiod` : H.264 puis HEVC) : les images des deux
+/// Period sont indexées, chacune dans son codec, et `mp4-init-change-track` (`codec`,
+/// information) le dit au segment qui ouvre la Period.
+#[covers("DASH.PERIOD.01", "MP4.HLS.01")]
 #[test]
-fn codec_change_between_periods_is_reported() {
+fn codec_change_between_periods_is_indexed() {
     let env = corpus("dash_multiperiod");
     let m = env.indexed(0);
     let rows = rows(&*m);
     assert_eq!(rows.len(), 11);
-    assert!(rows[6].marks.period_change);
-    assert!(rows.iter().all(|r| missing(r).is_none()));
+    for (i, r) in rows.iter().enumerate() {
+        assert_eq!(r.marks.period_change, i == 6, "segment {i}");
+        assert!(missing(r).is_none());
+    }
     let msgs = messages(&*m);
     assert_continuous(&msgs);
-    let change: Vec<_> = msgs
-        .iter()
-        .filter(|x| x.id == "mp4-init-change-track")
-        .collect();
-    assert_eq!(change.len(), 1, "{:?}", ids(&msgs));
-    assert_eq!(
-        param(change[0], "reason"),
-        Some(&Param::Text("codec".into()))
+    assert_eq!(count(&msgs, "mp4-presentation-order"), 0);
+    assert_eq!(count(&msgs, "mp4-init-change-track"), 1, "{:?}", ids(&msgs));
+    let change = init_changes(&msgs, "codec")[0];
+    assert_eq!(change.severity, Severity::Info);
+    assert_eq!(param(change, "track"), Some(&Param::UInt(1)));
+    assert_eq!(param(change, "segment"), Some(&Param::UInt(6)));
+    // Rien n'est comparé entre les deux codecs.
+    assert!(
+        msgs.iter().all(|x| !x.id.starts_with("mp4-decl-")),
+        "{:?}",
+        ids(&msgs)
     );
-    assert_eq!(param(change[0], "segment"), Some(&Param::UInt(6)));
+    assert_two_codecs(&env, &*m);
+    m.close();
+}
+
+/// Renumérote la piste `from` en `to` dans les fichiers `files` de `env`.
+fn renumber(env: &Env, files: &[String], from: u32, to: u32) {
+    for f in files {
+        let mut b = std::fs::read(env.path(f)).unwrap();
+        assert!(set_track_id(&mut b, from, to) > 0, "{f}");
+        std::fs::write(env.path(f), b).unwrap();
+    }
+}
+
+/// `track_ID` 1 puis 2 d'une Period à l'autre : seule vidéo de chaque init, c'est la même piste
+/// (identifiant public : celui du 1er init) ; même codec, puis codec différent.
+#[covers("DASH.PERIOD.01")]
+#[test]
+fn track_id_change_between_periods() {
+    // Même codec : la Period 1 est une copie des 5 premiers segments H.264.
+    let env = same_codec_periods("p1/h-");
+    for (from, to) in std::iter::once(("init-0.m4s".to_owned(), "p1/h-init.m4s".to_owned()))
+        .chain((1..=5).map(|k| (format!("seg-0-{k}.m4s"), format!("p1/h-{k}.m4s"))))
+    {
+        std::fs::copy(env.path(&from), env.path(&to)).unwrap();
+        renumber(&env, &[to], 1, 2);
+    }
+    let m = env.indexed(0);
+    let msgs = messages(&*m);
+    assert_continuous(&msgs);
+    assert_eq!(count(&msgs, "mp4-init-change-track"), 0, "{:?}", ids(&msgs));
+    assert_eq!(video(&*m), 1);
+    assert_eq!(per_segment(&*m), vec![PER_SEGMENT; 11]);
+    let src = m.source(1).unwrap();
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    for d in [0, 1, 249] {
+        src.read_au(d, &mut a).unwrap();
+        src.read_au(300 + d, &mut b).unwrap();
+        assert!(a == b, "image {d}");
+        assert_eq!(src.codec_at(300 + d), Codec::H264);
+    }
+    m.close();
+
+    let env = corpus("dash_multiperiod");
+    let files: Vec<String> = std::iter::once("p1/init-0.m4s".to_owned())
+        .chain((1..=5).map(|k| format!("p1/seg-0-{k}.m4s")))
+        .collect();
+    renumber(&env, &files, 1, 2);
+    let m = env.indexed(0);
+    let msgs = messages(&*m);
+    assert_continuous(&msgs);
+    assert_eq!(count(&msgs, "mp4-init-change-track"), 1, "{:?}", ids(&msgs));
+    assert_eq!(init_changes(&msgs, "codec").len(), 1);
+    assert_two_codecs(&env, &*m);
+    m.close();
+}
+
+/// Drapeau synchrone faux dans une Period dont la piste est renumérotée : le contrôleur
+/// déclaré/mesuré suit les `traf` du nouveau `track_ID`, sous l'identifiant public.
+#[covers("DASH.PERIOD.01")]
+#[test]
+fn renumbered_track_is_still_checked() {
+    let env = corpus("dash_multiperiod");
+    let files: Vec<String> = std::iter::once("p1/init-0.m4s".to_owned())
+        .chain((1..=5).map(|k| format!("p1/seg-0-{k}.m4s")))
+        .collect();
+    let path = env.path("p1/seg-0-2.m4s");
+    let mut seg = std::fs::read(&path).unwrap();
+    // Drapeaux du 1er échantillon du `trun` (synchrone) remplacés par « non synchrone » : après
+    // l'en-tête, le compte et `data_offset`, chaque échantillon a taille, drapeaux et décalage.
+    let (trun, _) = find_boxes(&seg, &[*b"moof", *b"traf", *b"trun"])[0];
+    let flags = u32::from_be_bytes(seg[trun + 8..trun + 12].try_into().unwrap());
+    assert_eq!(flags & 0xFF_FFFF, 0xE01);
+    let at = trun + 24;
+    seg[at..at + 4].copy_from_slice(&0x0101_0000u32.to_be_bytes());
+    std::fs::write(&path, seg).unwrap();
+    renumber(&env, &files, 1, 2);
+    let m = env.indexed(0);
+    let msgs = messages(&*m);
+    let found: Vec<_> = msgs
+        .iter()
+        .filter(|x| x.id == "mp4-decl-rap-not-sync")
+        .collect();
+    assert_eq!(found.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(param(found[0], "track"), Some(&Param::UInt(1)));
+    assert_eq!(found[0].decode_idx, Some(350));
+    assert_eq!(param(found[0], "segment"), Some(&Param::UInt(7)));
+    m.close();
+}
+
+/// Nouvel init à deux vidéos, aucune du `track_ID` du film : rien n'est deviné, la vidéo est
+/// absente comme avant.
+#[covers("DASH.PERIOD.01")]
+#[test]
+fn two_candidate_videos_not_guessed() {
+    let env = corpus("dash_multiperiod");
+    let segs: Vec<String> = (1..=5).map(|k| format!("p1/seg-0-{k}.m4s")).collect();
+    renumber(&env, &segs, 1, 2);
+    let init = env.path("p1/init-0.m4s");
+    let sel = |s: &str| BoxSel::parse(s).unwrap();
+    let mut b = apply(
+        &std::fs::read(&init).unwrap(),
+        &[
+            BoxEdit::Duplicate {
+                at: sel("moov/trak"),
+            },
+            BoxEdit::Duplicate {
+                at: sel("moov/mvex/trex"),
+            },
+        ],
+    )
+    .unwrap();
+    assert!(set_track_id(&mut b, 1, 3) > 0);
+    let b = apply(
+        &b,
+        &[
+            BoxEdit::Set {
+                at: sel("moov/trak[0]/tkhd"),
+                field: "track_id".into(),
+                value: 2,
+            },
+            BoxEdit::Bytes {
+                at: sel("moov/mvex/trex[0]"),
+                offset: 4,
+                bytes: vec![0, 0, 0, 2],
+            },
+        ],
+    )
+    .unwrap();
+    std::fs::write(&init, b).unwrap();
+    let m = env.indexed(0);
+    let msgs = messages(&*m);
     assert_eq!(frames(&*m), 300);
+    let absent = init_changes(&msgs, "absent");
+    assert_eq!(absent.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(absent[0].severity, Severity::Warning);
+    assert_eq!(param(absent[0], "track"), Some(&Param::UInt(1)));
+    assert_eq!(param(absent[0], "segment"), Some(&Param::UInt(6)));
+    assert_eq!(init_changes(&msgs, "new").len(), 2);
+    assert_eq!(init_changes(&msgs, "codec").len(), 0);
+    m.close();
+}
+
+/// Vidéo de la Period 1 d'un codec que l'analyseur ne lit pas : ses images ne sont pas indexées,
+/// et le message ne dit pas le contraire.
+#[covers("DASH.PERIOD.01")]
+#[test]
+fn unsupported_codec_after_change_is_a_warning() {
+    let env = corpus("dash_multiperiod");
+    let init = env.path("p1/init-0.m4s");
+    let mut b = std::fs::read(&init).unwrap();
+    let at = b.windows(4).position(|w| w == b"hvc1").unwrap();
+    // Boîte `ftyp` : les marques ne contiennent pas `hvc1`, seule l'entrée change.
+    b[at..at + 4].copy_from_slice(b"vp09");
+    std::fs::write(&init, b).unwrap();
+    let m = env.indexed(0);
+    let msgs = messages(&*m);
+    assert_eq!(frames(&*m), 300);
+    let change = init_changes(&msgs, "unsupported");
+    assert_eq!(change.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(change[0].severity, Severity::Warning);
+    assert_eq!(count(&msgs, "mp4-init-change-track"), 1);
+    m.close();
+}
+
+/// Jeux H.264 de l'init 0 : PPS 0 recopié sous l'identifiant 5.
+fn with_second_pps(init: &[u8]) -> Vec<u8> {
+    let sel = BoxSel::parse("moov/trak/mdia/minf/stbl/stsd/avc1/avcC").unwrap();
+    let (at, size) = box_range(init, &sel).unwrap();
+    let c = &init[at + 8..at + size];
+    assert_eq!(c[5] & 0x1F, 1, "un SPS");
+    let sps = 8 + usize::from(u16::from_be_bytes([c[6], c[7]]));
+    assert_eq!(c[sps], 1, "un PPS");
+    let len = usize::from(u16::from_be_bytes([c[sps + 1], c[sps + 2]]));
+    let pps = &c[sps + 3..sps + 3 + len];
+    // Bits de la charge : `ue(0)` = `1` remplacé par `ue(5)` = `00110`, complétés à l'octet.
+    let bit = |k: usize| (pps[1 + k / 8] >> (7 - k % 8)) & 1;
+    assert_eq!(bit(0), 1, "PPS 0");
+    let mut bits = vec![0, 0, 1, 1, 0];
+    bits.extend((1..8 * (pps.len() - 1)).map(bit));
+    bits.resize(bits.len().next_multiple_of(8), 0);
+    let mut second = vec![pps[0]];
+    second.extend(
+        bits.chunks(8)
+            .map(|b| b.iter().fold(0, |acc, x| acc << 1 | x)),
+    );
+    let mut body = c[..sps].to_vec();
+    body.push(2);
+    body.extend_from_slice(&c[sps + 1..sps + 3 + len]);
+    body.extend_from_slice(&(second.len() as u16).to_be_bytes());
+    body.extend_from_slice(&second);
+    body.extend_from_slice(&c[sps + 3 + len..]);
+    let mut avcc = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+    avcc.extend_from_slice(b"avcC");
+    avcc.extend_from_slice(&body);
+    let edits = [
+        BoxEdit::Insert {
+            parent: Some(BoxSel::parse("moov/trak/mdia/minf/stbl/stsd/avc1").unwrap()),
+            after: Some(sel.clone()),
+            bytes: avcc,
+        },
+        BoxEdit::Remove { at: sel },
+    ];
+    apply(init, &edits).unwrap()
+}
+
+/// Syntaxe et données de part et d'autre du changement : celles des fichiers d'origine, chaque
+/// image dans son codec, jeux actifs de la même partie.
+#[covers("DASH.PERIOD.01")]
+#[test]
+fn syntax_after_codec_change() {
+    let env = corpus("dash_multiperiod");
+    let init = env.path("init-0.m4s");
+    let b = with_second_pps(&std::fs::read(&init).unwrap());
+    std::fs::write(&init, b).unwrap();
+    let m = env.indexed(0);
+    let v = video(&*m);
+    let originals = originals(&env);
+    let (parts, never) = (
+        originals.each_ref().map(|o| o.syntax(video(&**o)).unwrap()),
+        || false,
+    );
+    // Le PPS 5 est en base, et reste le dernier de son identifiant après le changement.
+    m.store().flush().unwrap();
+    let before = m
+        .store()
+        .param_sets_for(ReadLane::Query, v, 310)
+        .unwrap()
+        .before;
+    assert!(before.iter().any(|r| r.id == 5 && r.decode_idx == 0));
+    let syn = m.syntax(v).unwrap();
+    // Aller et retour : ni l'arbre ni le parcours de POC gardé ne passent d'un codec à l'autre.
+    for d in [299, 300, 310, 299, 549, 0] {
+        let (part, base) = if d < 300 { (0, 0) } else { (1, 300) };
+        let codec = [Codec::H264, Codec::Hevc][part];
+        assert_eq!(syn.codec_at(d), codec);
+        let got = syn.frame(d, &never).unwrap();
+        let want = parts[part].frame(d - base, &never).unwrap();
+        assert!(got.syntax.interpretable, "image {d}");
+        assert_eq!(got.au, want.au, "image {d}");
+        assert_eq!(got.syntax.units, want.syntax.units, "image {d}");
+        assert_eq!(got.inserted, want.inserted);
+        assert_ne!(got.syntax.active.len(), 0);
+        assert_eq!(got.syntax.active.len(), want.syntax.active.len());
+        for (a, w) in got.syntax.active.iter().zip(&want.syntax.active) {
+            assert_eq!((a.kind, a.id, &a.trees), (w.kind, w.id, &w.trees));
+            assert!(
+                a.decode_idx >= base,
+                "image {d} : jeu de l'image {}",
+                a.decode_idx
+            );
+        }
+        let got = syn.data(d, &never).unwrap();
+        let want = parts[part].data(d - base, &never).unwrap();
+        assert!(got.poc.is_some(), "image {d}");
+        assert_eq!(
+            (got.poc, got.pic, got.seq, got.grids, got.tiles),
+            (want.poc, want.pic, want.seq, want.grids, want.tiles),
+            "image {d}"
+        );
+        assert_eq!(
+            syn.seq_size(d).unwrap(),
+            parts[part].seq_size(d - base).unwrap()
+        );
+    }
+    m.close();
+}
+
+/// HEVC sans jeux (configuration vidée, jeux du flux rendus illisibles) après une partie H.264 : aucun jeu H.264 de même genre et
+/// identifiant n'est pris pour le jeu actif.
+#[covers("DASH.PERIOD.01")]
+#[test]
+fn sets_of_the_other_codec_are_never_active() {
+    let env = corpus("dash_multiperiod");
+    let init = env.path("p1/init-0.m4s");
+    let b = apply(
+        &std::fs::read(&init).unwrap(),
+        &[BoxEdit::Bytes {
+            at: BoxSel::parse("moov/trak/mdia/minf/stbl/stsd/hvc1/hvcC").unwrap(),
+            // `numOfArrays` nul.
+            offset: 22,
+            bytes: vec![0],
+        }],
+    )
+    .unwrap();
+    std::fs::write(&init, b).unwrap();
+    for k in 1..=5 {
+        let path = env.path(&format!("p1/seg-0-{k}.m4s"));
+        let mut seg = std::fs::read(&path).unwrap();
+        let (mdat, size) = find_boxes(&seg, &[*b"mdat"])[0];
+        let (mut at, mut hidden) = (mdat + 8, 0);
+        while at < mdat + size {
+            let n = u32::from_be_bytes(seg[at..at + 4].try_into().unwrap()) as usize;
+            // VPS, SPS, PPS : type d'unité réservé (41).
+            if (32..=34).contains(&((seg[at + 4] >> 1) & 0x3F)) {
+                seg[at + 4] = 41 << 1;
+                hidden += 1;
+            }
+            at += 4 + n;
+        }
+        assert_eq!((at, hidden % 3), (mdat + size, 0));
+        assert_ne!(hidden, 0);
+        std::fs::write(&path, seg).unwrap();
+    }
+    let m = env.indexed(0);
+    assert_eq!(frames(&*m), 550);
+    let syn = m.syntax(video(&*m)).unwrap();
+    for d in [300, 310] {
+        let f = syn.frame(d, &|| false).unwrap();
+        assert!(!f.syntax.interpretable, "image {d}");
+        assert_eq!(f.syntax.active, vec![], "image {d}");
+        let data = syn.data(d, &|| false).unwrap();
+        assert_eq!((data.poc, data.seq), (None, None), "image {d}");
+        assert_eq!(syn.seq_size(d).unwrap(), None);
+    }
+    assert!(syn.frame(299, &|| false).unwrap().syntax.interpretable);
+    m.close();
+}
+
+/// `moov` d'un autre codec au milieu d'un fMP4 local, horloge continue : une seule période, deux
+/// codecs, ordre de présentation continu.
+#[covers("DASH.PERIOD.01")]
+#[test]
+fn codec_change_inside_a_file() {
+    let env = corpus("dash_multiperiod");
+    let read = |p: &str| std::fs::read(env.path(p)).unwrap();
+    let mut bytes = read("init-0.m4s");
+    for k in 1..=6 {
+        bytes.extend(read(&format!("seg-0-{k}.m4s")));
+    }
+    let init = read("p1/init-0.m4s");
+    let mdhd = BoxSel::parse("moov/trak/mdia/mdhd").unwrap();
+    let (at, _) = box_range(&init, &mdhd).unwrap();
+    let ts = u32::from_be_bytes(init[at + 20..at + 24].try_into().unwrap());
+    bytes.extend(init);
+    for k in 1..=5 {
+        let mut seg = read(&format!("p1/seg-0-{k}.m4s"));
+        shift_tfdt(&mut seg, 0, 12 * i64::from(ts));
+        bytes.extend(seg);
+    }
+    let path = env.path("both.mp4");
+    std::fs::write(&path, bytes).unwrap();
+    let m = env
+        .registry
+        .open(
+            Location::File(path),
+            Arc::new(FsResolver),
+            &env.ws,
+            StoreOptions::default(),
+        )
+        .unwrap();
+    wait_end(&*m).unwrap();
+    let msgs = messages(&*m);
+    assert_eq!(
+        count(&msgs, "mp4-presentation-order"),
+        0,
+        "{:?}",
+        ids(&msgs)
+    );
+    assert_eq!(init_changes(&msgs, "codec").len(), 1);
+    let src = m.source(video(&*m)).unwrap();
+    assert_eq!(src.len(), 550);
+    let pts: Vec<i64> = (0..550)
+        .map(|p| src.entry(src.decode_idx_of(p).unwrap()).unwrap().pts)
+        .collect();
+    assert!(pts.is_sorted_by(|a, b| a < b));
+    assert_eq!(
+        (src.codec_at(299), src.codec_at(300)),
+        (Codec::H264, Codec::Hevc)
+    );
     m.close();
 }
 

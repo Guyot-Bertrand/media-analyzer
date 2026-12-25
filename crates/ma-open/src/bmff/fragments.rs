@@ -26,7 +26,7 @@ pub struct FragmentRow {
     pub sequence: Option<u32>,
     /// Période (discontinuités d'une source segmentée ; 0 pour un fichier).
     pub period: u32,
-    /// `track_ID` des `traf`, dans l'ordre du `moof`.
+    /// `track_ID` des `traf` tels que lus dans le fichier, dans l'ordre du `moof`.
     pub tracks: Vec<u32>,
     /// Instant de présentation de son 1er échantillon (le plus petit), en secondes dans
     /// l'horloge commune (listes d'édition comprises), et somme des durées de ses échantillons,
@@ -44,7 +44,8 @@ pub struct FragmentRow {
     /// suite du fragment précédent), en secondes dans l'horloge commune : fin du précédent de
     /// la piste plus sa durée sans trou ni recouvrement (frise des fragments).
     pub decode_s: Option<f64>,
-    /// Piste de référence (celle de `start_s`, `decode_s` et `duration_s`).
+    /// Piste de référence (celle de `start_s`, `decode_s` et `duration_s`), sous l'identifiant
+    /// du 1er init si un nouvel init l'a renumérotée.
     pub track: Option<u32>,
     /// La 1re `traf` de la piste de référence porte un `tfdt`.
     pub tfdt: bool,

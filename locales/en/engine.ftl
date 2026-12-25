@@ -599,7 +599,8 @@ mp4-too-many-fragments = Analyzer limit reached: the fragment list stops at { $l
 mp4-fragments-without-mvex = Non-conforming file: { $fragments } fragment(s) (moof) without a fragmented-movie declaration (mvex) in the moov; only the moov samples are read, the fragments are ignored.
 mp4-video-tracks-limit = Analyzer limit reached: { $tracks } video tracks; { $limit } are indexed frame by frame (clear ones first, then encrypted ones, in file order), the others are listed without a frame index.
 mp4-init-change-track = New init: { $reason ->
-        [codec] video track { $track } changes codec; its following frames are not indexed.
+        [codec] video track { $track } changes codec; its following frames are indexed in the new codec.
+        [unsupported] video track { $track } switches to a codec the analyzer does not read; its following frames are not indexed.
         [config] track { $track } changes codec; its new configuration is applied.
         [new] track { $track } appears without being in the movie; its samples are not indexed.
         [entries] analyzer limit reached, more than { $limit } sample entries for video track { $track }; frames of the new entries are not read.

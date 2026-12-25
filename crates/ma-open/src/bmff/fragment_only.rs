@@ -529,7 +529,7 @@ fn check_codecs(
                 Err(e) => return Err(read_failure(&bytes, &e)),
             }
             // Longueur annoncée comparée à la taille de l'échantillon, pas à la tête lue.
-            if !plausible(conf.codec, entry.length_size, &head, sample.size) {
+            if !plausible(entry.codec, entry.length_size, &head, sample.size) {
                 return Err(OpenError::InitIncompatible(InitMismatch::CodecMismatch {
                     track: traf.track_id,
                 }));

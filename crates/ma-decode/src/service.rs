@@ -756,6 +756,9 @@ mod tests {
         fn codec(&self) -> crate::Codec {
             self.inner.codec()
         }
+        fn codec_at(&self, decode_idx: u32) -> crate::Codec {
+            self.inner.codec_at(decode_idx)
+        }
         fn len(&self) -> u32 {
             self.inner.len()
         }
@@ -1312,6 +1315,9 @@ mod tests {
     impl AuSource for GrowingSource {
         fn codec(&self) -> crate::Codec {
             self.inner.codec()
+        }
+        fn codec_at(&self, decode_idx: u32) -> crate::Codec {
+            self.inner.codec_at(decode_idx)
         }
         fn len(&self) -> u32 {
             self.visible().min(self.inner.len())

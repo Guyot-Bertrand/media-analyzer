@@ -579,7 +579,14 @@ impl FrameJob {
             .map_err(|e| convert::store_error(&e))?;
         Ok(sets.own.iter().find(|r| r.serial == a.serial).map_or_else(
             || vec![None; a.trees.len()],
-            |r| set_offsets(self.acc.codec(), carrier, &r.bytes, a.trees.len()),
+            |r| {
+                set_offsets(
+                    self.acc.codec_at(a.decode_idx),
+                    carrier,
+                    &r.bytes,
+                    a.trees.len(),
+                )
+            },
         ))
     }
 }

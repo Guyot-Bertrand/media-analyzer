@@ -599,7 +599,8 @@ mp4-too-many-fragments = Limite de l'analyseur atteinte : la liste des fragment
 mp4-fragments-without-mvex = Fichier non conforme : { $fragments } fragment(s) (moof) sans déclaration de film fragmenté (mvex) dans le moov ; seuls les échantillons du moov sont lus, les fragments sont ignorés.
 mp4-video-tracks-limit = Limite de l'analyseur atteinte : { $tracks } pistes vidéo ; { $limit } sont indexées image par image (en clair d'abord, puis chiffrées, dans l'ordre du fichier), les autres sont listées sans index d'images.
 mp4-init-change-track = Nouvel init : { $reason ->
-        [codec] la piste vidéo { $track } y change de codec ; ses images suivantes ne sont pas indexées.
+        [codec] la piste vidéo { $track } y change de codec ; ses images suivantes sont indexées dans le nouveau codec.
+        [unsupported] la piste vidéo { $track } y passe à un codec que l'analyseur ne lit pas ; ses images suivantes ne sont pas indexées.
         [config] la piste { $track } y change de codec ; sa nouvelle configuration est appliquée.
         [new] la piste { $track } y apparaît sans être dans le film ; ses échantillons ne sont pas indexés.
         [entries] limite de l'analyseur atteinte, plus de { $limit } entrées d'échantillon pour la piste vidéo { $track } ; les images des entrées nouvelles ne sont pas lues.

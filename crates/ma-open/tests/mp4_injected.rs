@@ -99,7 +99,8 @@ const NOT_CONTROLS: &[(&str, &str)] = &[
     ),
     (
         "mp4-init-change-track",
-        "description d'un changement d'init de variante (piste absente, codec changé…)",
+        "description d'un nouvel init de variante (piste absente, codec changé et images \
+         indexées dans le nouveau…), couverte par dash_variant et hls_fmp4",
     ),
     (
         "mp4-decl-limit",
