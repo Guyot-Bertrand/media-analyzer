@@ -90,7 +90,7 @@ const TICKS_PER_MS: f64 = 90.0;
     clippy::cast_precision_loss,
     reason = "valeur de 34 bits au plus, exacte"
 )]
-fn ticks_ms(t: i64) -> f64 {
+pub(super) fn ticks_ms(t: i64) -> f64 {
     t as f64 / TICKS_PER_MS
 }
 
@@ -124,7 +124,9 @@ pub enum ControlEvent {
     Message(Message),
     /// 1er PTS (et durée d'image) mesuré en tête du segment de séquence `seq` d'une playlist
     /// vidéo, rendu sous sa 1re variante (une fois pour toutes celles qui la partagent) ; tenu
-    /// par [`AlignmentTable`].
+    /// par [`AlignmentTable`]. DASH : `seq` = Period (32 bits de poids fort) et rang du segment ;
+    /// `first_pts` compté depuis le début de la Period (`presentationTimeOffset` retiré) ; colonnes
+    /// de [`AlignmentTable::grouped`].
     Alignment {
         seq: u64,
         variant: u32,
@@ -1008,7 +1010,7 @@ impl Control<'_, '_> {
 }
 
 /// Code de quatre lettres d'un codec (paramètre `codec` de `hls-codecs-mismatch`).
-fn fourcc(c: Codec) -> &'static str {
+pub(super) fn fourcc(c: Codec) -> &'static str {
     match c {
         Codec::H264 => "avc1",
         Codec::Hevc => "hvc1",
@@ -1018,7 +1020,7 @@ fn fourcc(c: Codec) -> &'static str {
 
 /// Codec vidéo déclaré dans `CODECS` (1re entrée reconnue) et, s'il est lisible, son profil et
 /// son niveau : `avc1.PPCCLL`, `hvc1.[A-C]P.compat.[LH]niveau…`, `mp4v.6x` (MPEG-2).
-fn declared_video(codecs: &str) -> Option<(Codec, Option<(u8, u8)>)> {
+pub(super) fn declared_video(codecs: &str) -> Option<(Codec, Option<(u8, u8)>)> {
     codecs.split(',').map(str::trim).find_map(|c| {
         let (tag, rest) = c.split_once('.').unwrap_or((c, ""));
         match tag {
@@ -1338,8 +1340,8 @@ fn targets(m: &OttManifest, opts: &ControlOptions) -> Vec<Target> {
     out
 }
 
-/// Case de [`AlignmentTable`] : 1er PTS et durée d'image mesurés.
-type Cell = Option<(i64, Option<i64>)>;
+/// Mesure de [`AlignmentTable`] : colonne, 1er PTS et durée d'image.
+type Cell = (usize, i64, Option<i64>);
 
 /// Table d'alignement entre variantes, tenue par l'état de manifeste du moteur (Tâche 14) à
 /// partir des [`ControlEvent::Alignment`].
@@ -1353,7 +1355,10 @@ pub struct AlignmentTable {
     pub base: u32,
     /// Colonne de chaque variante (celles de `variants` et de `shared`).
     columns: HashMap<u32, usize>,
-    /// Par séquence, par colonne : 1er PTS et durée d'image.
+    /// Colonne de base de chaque colonne.
+    bases: Vec<Option<usize>>,
+    /// Mesures de chaque séquence, dans l'ordre des colonnes : les groupes de Period différentes
+    /// n'ont aucune séquence commune.
     cells: BTreeMap<u64, Vec<Cell>>,
     /// Durée d'image mesurée de chaque variante (la 1re connue).
     frames: Vec<Option<i64>>,
@@ -1380,7 +1385,9 @@ impl AlignmentTable {
     /// depuis `base`.
     #[must_use]
     pub fn new(variants: Vec<u32>, base: u32) -> AlignmentTable {
+        let at = variants.iter().position(|&v| v == base);
         AlignmentTable {
+            bases: vec![at; variants.len()],
             frames: vec![None; variants.len()],
             shared: vec![Vec::new(); variants.len()],
             columns: variants.iter().enumerate().map(|(k, &v)| (v, k)).collect(),
@@ -1388,6 +1395,23 @@ impl AlignmentTable {
             base,
             cells: BTreeMap::new(),
             listed: None,
+        }
+    }
+
+    /// Table vide de variantes comparées par groupe (DASH : Representations vidéo d'un même
+    /// `AdaptationSet`), la 1re de chaque groupe étant sa base. `base` est celle du 1er groupe.
+    #[must_use]
+    pub fn grouped(groups: Vec<Vec<u32>>) -> AlignmentTable {
+        let mut bases = Vec::new();
+        for g in &groups {
+            let first = bases.len();
+            bases.extend(g.iter().map(|_| Some(first)));
+        }
+        let variants: Vec<u32> = groups.into_iter().flatten().collect();
+        let base = variants.first().copied().unwrap_or(0);
+        AlignmentTable {
+            bases,
+            ..AlignmentTable::new(variants, base)
         }
     }
 
@@ -1438,9 +1462,16 @@ impl AlignmentTable {
         let Some(k) = self.column(variant) else {
             return;
         };
-        let n = self.variants.len();
-        let row = self.cells.entry(seq).or_insert_with(|| vec![None; n]);
-        row[k] = first_pts.map(|p| (p, frame_duration));
+        let row = self.cells.entry(seq).or_default();
+        let at = row.binary_search_by_key(&k, |c| c.0);
+        match (first_pts, at) {
+            (Some(p), Ok(i)) => row[i] = (k, p, frame_duration),
+            (Some(p), Err(i)) => row.insert(i, (k, p, frame_duration)),
+            (None, Ok(i)) => {
+                row.remove(i);
+            }
+            (None, Err(_)) => {}
+        }
         if self.frames[k].is_none() {
             self.frames[k] = frame_duration;
         }
@@ -1461,16 +1492,22 @@ impl AlignmentTable {
     /// d'image mesurée, à défaut 20 ms) : `count` séquences à partir du rang `from`.
     #[must_use]
     pub fn rows(&self, from: u32, count: u32, tolerance_ms: f64) -> Vec<AlignmentRowData> {
-        let base = self.column(self.base);
         self.cells
             .iter()
             .skip(from as usize)
             .take(count as usize)
-            .map(|(&seq, row)| {
-                let base_pts = base.and_then(|b| row[b]).map(|(p, _)| p);
+            .map(|(&seq, measured)| {
+                let mut row = vec![None; self.variants.len()];
+                for &(k, p, f) in measured {
+                    row[k] = Some((p, f));
+                }
                 let offsets_ms: Vec<Option<f64>> = row
                     .iter()
-                    .map(|c| c.zip(base_pts).map(|((p, _), b)| ticks_ms(ts_diff(p, b))))
+                    .zip(&self.bases)
+                    .map(|(c, b)| {
+                        let (b, _) = b.and_then(|b| row[b])?;
+                        c.map(|(p, _): (i64, Option<i64>)| ticks_ms(ts_diff(p, b)))
+                    })
                     .collect();
                 let out_of_tolerance = offsets_ms
                     .iter()
@@ -1483,7 +1520,7 @@ impl AlignmentTable {
                                 row[k]
                                     .and_then(|(_, f)| f)
                                     .or(self.frames[k])
-                                    .or_else(|| base.and_then(|b| self.frames[b]))
+                                    .or_else(|| self.bases[k].and_then(|b| self.frames[b]))
                                     .map_or(DEFAULT_ALIGN_TOLERANCE_MS, |d| ticks_ms(d) / 2.0)
                             };
                             o.abs() > tol
@@ -1754,6 +1791,35 @@ mod tests {
             &mut |e| done |= matches!(e, ControlEvent::Progress(p) if p >= 1.0),
         );
         assert!(done);
+    }
+
+    /// Groupes d'`AdaptationSet` : chacun a sa base, aucun écart d'un groupe à l'autre.
+    #[test]
+    fn grouped_table_has_one_base_per_group() {
+        let mut t = AlignmentTable::grouped(vec![vec![0, 2], vec![1, 3], vec![4]]);
+        assert_eq!((t.variants.as_slice(), t.base), (&[0, 2, 1, 3, 4][..], 0));
+        let period = 1u64 << 32;
+        for (seq, variant, pts) in [
+            (0, 0, 0),
+            (0, 2, 18_000),
+            (0, 1, 90_000),
+            (0, 3, 90_000),
+            (period, 4, 0),
+        ] {
+            t.record(seq, variant, Some(pts), Some(3_600));
+        }
+        let rows = t.rows(0, 10, 0.0);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].offsets_ms,
+            [Some(0.0), Some(200.0), Some(0.0), Some(0.0), None]
+        );
+        assert_eq!(rows[0].out_of_tolerance, [false, true, false, false, false]);
+        assert_eq!(rows[1].offsets_ms, [None, None, None, None, Some(0.0)]);
+        // Mesure retirée.
+        t.record(0, 2, None, None);
+        assert_eq!(t.rows(0, 1, 0.0)[0].offsets_ms[1], None);
+        assert!(AlignmentTable::grouped(Vec::new()).is_empty());
     }
 
     #[test]

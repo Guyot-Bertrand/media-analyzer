@@ -56,7 +56,7 @@ pub struct SegmentRef {
 }
 
 /// Suite de segments de même durée d'une `SegmentTimeline` (un `S`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Run {
     first: u64,
     t: u64,
@@ -987,37 +987,63 @@ impl SegmentIter {
         self.findings
     }
 
-    /// Segment de rang `rank` ; `None` au-delà de [`Self::len`] ou sur débordement.
+    /// `presentationTimeOffset` et son `timescale` (non nul) ; `SegmentBase` : 0 et 1, sa
+    /// déclaration ([`Self::base`]) donne les siens.
     #[must_use]
-    pub fn get(&self, rank: u64) -> Option<SegmentRef> {
+    pub fn presentation_offset(&self) -> (u64, u64) {
+        (self.pto, self.timescale)
+    }
+
+    /// Vrai si `other` donne à chaque rang le même début déclaré, établi sans les comparer (même
+    /// timeline partagée, ou même durée fixe) ; faux : à comparer rang par rang.
+    #[must_use]
+    pub fn same_timing(&self, other: &SegmentIter) -> bool {
+        (self.pto, self.timescale, self.seg_d, self.open)
+            == (other.pto, other.timescale, other.seg_d, other.open)
+            && (Arc::ptr_eq(&self.runs, &other.runs)
+                || (self.runs.is_empty() && other.runs.is_empty()))
+    }
+
+    /// Instant du segment `rank` sur la ligne de temps du média, en [`Self::presentation_offset`]`.1`
+    /// par seconde, et sa durée ; aucune URI calculée. `None` comme [`Self::get`].
+    #[must_use]
+    pub fn time(&self, rank: u64) -> Option<(u64, u64)> {
         if rank >= self.len {
             return None;
         }
-        let rank32 = u32::try_from(rank).ok()?;
-        let timeline = !self.runs.is_empty() || self.open.is_some();
-        let (time, rel, dur): (u64, u128, u128) = if timeline {
-            let run = match self.open {
-                Some(o) if rank >= o.first => o,
-                _ => {
-                    let i = self
-                        .runs
-                        .partition_point(|r| r.first <= rank)
-                        .checked_sub(1)?;
-                    self.runs[i]
-                }
-            };
-            let k = rank - run.first;
-            if k >= run.count {
-                return None;
-            }
-            let time = u64::try_from(u128::from(run.t) + u128::from(k) * u128::from(run.d)).ok()?;
-            let rel = u128::from(time).saturating_sub(u128::from(self.pto));
-            (time, rel, u128::from(run.d))
-        } else {
+        if self.runs.is_empty() && self.open.is_none() {
             let rel = u128::from(rank) * u128::from(self.seg_d);
             let time = u64::try_from(u128::from(self.pto) + rel).ok()?;
-            (time, rel, u128::from(self.seg_d))
+            return Some((time, self.seg_d));
+        }
+        let run = match self.open {
+            Some(o) if rank >= o.first => o,
+            _ => {
+                let i = self
+                    .runs
+                    .partition_point(|r| r.first <= rank)
+                    .checked_sub(1)?;
+                self.runs[i]
+            }
         };
+        let k = rank - run.first;
+        if k >= run.count {
+            return None;
+        }
+        let time = u64::try_from(u128::from(run.t) + u128::from(k) * u128::from(run.d)).ok()?;
+        Some((time, run.d))
+    }
+
+    /// Segment de rang `rank` ; `None` au-delà de [`Self::len`] ou sur débordement.
+    #[must_use]
+    pub fn get(&self, rank: u64) -> Option<SegmentRef> {
+        let (time, dur) = self.time(rank)?;
+        let rank32 = u32::try_from(rank).ok()?;
+        let timeline = !self.runs.is_empty() || self.open.is_some();
+        let (rel, dur) = (
+            u128::from(time).saturating_sub(u128::from(self.pto)),
+            u128::from(dur),
+        );
         let start = ticks_to_ns(rel, self.timescale);
         let mut duration = ticks_to_ns(dur, self.timescale);
         if !timeline {

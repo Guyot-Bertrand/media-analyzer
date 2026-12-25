@@ -244,6 +244,34 @@ impl DashSegments {
         self.inner.kind()
     }
 
+    /// Début déclaré du segment `rank`, en nanosecondes depuis le début de la Period (négatif : il
+    /// commence avant elle), sans calculer son URI.
+    #[must_use]
+    pub(crate) fn declared_start(&self, rank: u64) -> Option<i64> {
+        let (time, _) = self.inner.time(rank)?;
+        let (offset, timescale) = self.inner.presentation_offset();
+        let ticks = i128::from(time) - i128::from(offset);
+        i64::try_from(ticks * 1_000_000_000 / i128::from(timescale.max(1))).ok()
+    }
+
+    /// Vrai si `other` déclare les mêmes débuts, établi sans les comparer.
+    #[must_use]
+    pub(crate) fn same_timing(&self, other: &DashSegments) -> bool {
+        self.len() == other.len() && self.inner.same_timing(&other.inner)
+    }
+
+    /// `presentationTimeOffset` et son `timescale`, `SegmentBase` compris.
+    #[must_use]
+    pub(crate) fn presentation_offset(&self) -> (u64, u64) {
+        self.base().map_or_else(
+            || self.inner.presentation_offset(),
+            |b| {
+                let timescale = u64::from(b.timescale.unwrap_or(1).max(1));
+                (b.presentation_time_offset.unwrap_or(0), timescale)
+            },
+        )
+    }
+
     /// Nombre de segments (au plus `ma_dash::MAX_SEGMENTS_PER_REPRESENTATION`).
     #[must_use]
     pub fn len(&self) -> u64 {

@@ -64,8 +64,8 @@ pub use readers::{EsReader, TsReader};
 pub use registry::{
     AlignError, BackgroundReader, DEFAULT_SYNTAX_LAUNCH, ForcedFormat, FormatKind, FormatReader,
     FrameAt, FrameInfo, FsResolver, Input, LOCATION_UNSUPPORTED, LOCATION_VARIANT, Location,
-    MediaFile, OpenError, OpenOptions, RangeBody, Registry, Resolver, RootKind, VariantInput,
-    VariantRef, VideoTrack,
+    MediaFile, OpenError, OpenOptions, RangeBody, Registry, Resolver, RootKind, SizedHead,
+    VariantInput, VariantRef, VideoTrack,
 };
 pub use syntax::{FrameData, FrameSyntax, MAX_POC_WALK, SeqStats, SyntaxAccess, SyntaxError};
 pub use task::{OpenStatus, OpenTask, Opener};

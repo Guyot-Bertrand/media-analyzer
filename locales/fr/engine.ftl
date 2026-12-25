@@ -848,7 +848,41 @@ dash-bandwidth-measured = Débit moyen mesuré : { $measured } b/s{ $declared -
 dash-index-not-kept = Limite de l'analyseur atteinte : l'index sidx a été lu, mais n'est pas gardé (au plus { $limit } octets d'index par session) ; il sera relu à l'ouverture de la Representation.
 dash-control-capped = Limite de l'analyseur atteinte : { $what ->
     [references] plus de { $limit } références de sidx à comparer aux Period ; débit et durées non contrôlés pour { $skipped } Representation(s)
+    [heads] têtes de segments non lues pour { $skipped } Representation(s) (plus de { $limit } segments à lire, index non gardé, ou serveur sans lecture partielle) ; leur alignement et leurs points d'accès ne sont pas contrôlés
+    [head_bytes] 1re image introuvable dans les { $limit } premiers octets d'un segment au moins, pour { $skipped } Representation(s) ; ces segments ne sont pas contrôlés
+    [inits] segment d'initialisation de plus de { $limit } octets pour { $skipped } Representation(s) ; valeurs déclarées et protection non contrôlées
    *[segments] plus de { $limit } segments à sonder ; ceux de { $skipped } Representation(s) ne le sont pas
+}.
+dash-segment-misaligned = Défaut d'alignement des segments : le segment { $segment } commence à { $offset_ms } ms de celui de la variante de base { $base }{ $declared ->
+    [true] {" "}d'après les instants déclarés
+   *[false] {""}
+}{ $count ->
+    [1] {""}
+   *[other] {" "}(même écart sur { $count } segments de suite)
+}.
+dash-segment-not-sap = Le segment { $segment } commence par { $measured ->
+    [0] une image qui n'est pas un point d'accès
+   *[other] un point d'accès de type { $measured }
+}, alors que le type { $declared } est annoncé{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } segments dans ce cas)
+}.
+dash-codecs-mismatch = @codecs déclaré « { $declared } », mais le 1er segment montre { $codec }{ $profile ->
+    [0] {""}
+   *[other] {" "}(profil { $profile }, niveau { $level })
+}.
+dash-resolution-mismatch = Taille déclarée { $declared }, mais le 1er segment montre { $measured }.
+dash-framerate-mismatch = @frameRate déclaré { $declared }, mais le 1er segment montre { $measured } images par seconde.
+dash-sar-mismatch = @sar déclaré { $declared }, mais le 1er segment montre { $measured }.
+dash-mime-mismatch = @mimeType déclaré { $declared }, mais le 1er segment est en { $measured ->
+    [mp2t] MPEG-2 TS
+    [mp4] MP4
+   *[other] { $measured }
+}.
+dash-kid-mismatch = default_KID déclaré { $declared }, mais le segment d'initialisation a { $measured }.
+dash-protection-mismatch = { $declared ->
+    [true] ContentProtection déclaré, mais aucune piste du segment d'initialisation n'est chiffrée
+   *[false] Piste chiffrée dans le segment d'initialisation, sans ContentProtection déclaré
 }.
 dash-period-no-match = Aucune Representation analysable de la Period { $period } ne prolonge celle de la Period précédente : l'analyse s'arrête à la fin de celle-ci.
 dash-segment-uris-too-large = Les adresses des segments dépassent { $limit } octets en tout : la Representation n'est pas ouverte.

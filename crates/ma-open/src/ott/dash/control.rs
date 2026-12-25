@@ -7,23 +7,32 @@
 //!   init) est lu une fois, un index déjà lu par la session ne l'est pas. Un fichier n'est
 //!   sondé qu'après son premier index, rendu ([`ControlEvent::Indexed`]) ou illisible ; ses autres
 //!   index (autre `@indexRange` ou init) peuvent être rendus après ce sondage.
-//! - **Sondage** : `HEAD`, sinon début de la ressource ([`probe_job`]) ; le fichier d'un
+//! - **Têtes** ([`head`], [`heads`]) : un segment vidéo (fMP4 ou TS) est lu par sa tête, en une
+//!   requête qui donne aussi sa présence, sa taille et sa durée (`HEAD` en plus si la réponse tait
+//!   la taille) ; les sous-segments d'un `SegmentBase` le sont après le sondage de leur fichier.
+//!   L'init d'une Representation vidéo ou audio est lu avant ses segments.
+//! - **Sondage du reste** : `HEAD`, sinon début de la ressource ([`probe_job`]) ; le fichier d'un
 //!   `SegmentBase` est sondé une fois, quel que soit le nombre de Representations qui le lisent.
 //! - **Durées mesurées** : celles du `sidx`. Un segment de modèle à `@duration` (le MPD n'y
 //!   donne qu'une durée nominale) est mesuré par le `sidx` placé en tête du segment, s'il le couvre
 //!   entier ; sans lui, il n'est pas mesuré. Les timelines et les listes sont jugées à la lecture
 //!   du MPD (`ma_dash::check`) : pas de second message ici.
 //! - **Débit** (`DASH.CHECK.09`) : [`check_bandwidth`].
-//! - **Bornes** : [`MAX_PROBES`] segments, [`MAX_SIDX_COMPARISONS`] références
+//! - **Bornes** : [`MAX_PROBES`] segments et têtes, [`MAX_INIT_BYTES`] par init, [`MAX_SIDX_COMPARISONS`] références
 //!   (`dash-control-capped`), messages par identifiant ([`Capped`]), [`INDEX_DEADLINE`] par index.
 //! - **Mémoire** : un index lu attend la taille de son fichier pour être jugé. Tant que ce fichier
 //!   est en sondage, aucun autre de ses index n'est lu ([`Run::parked`]) : hors du budget de
-//!   [`DashIndexes`], restent au plus, par fichier, le premier index et ceux alors en vol.
+//!   [`DashIndexes`], restent au plus, par fichier, le premier index et ceux alors en vol. D'une
+//!   tête ne restent que ses faits ; les débuts gardés pour l'alignement comptent dans
+//!   [`MAX_PROBES`], les inits lus et non encore utilisés sont au plus [`QUEUED`].
 //! - **Annulation** : vue à chaque tranche d'attente ([`SLICE`]) et dans chaque boucle ; les
 //!   messages déjà rendus restent.
 
+mod align;
 mod bandwidth;
+mod declared;
 mod head;
+mod heads;
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,21 +49,26 @@ use ma_dash::{
 use ma_io::{IoError, NetErrorKind};
 use url::Url;
 
+use self::align::{Start, Starts};
 use self::bandwidth::{Overflow, Timed, average, check_bandwidth};
-use self::head::{Deadline, own_duration};
+use self::head::{Deadline, Head, HeadJob, Init, MAX_INIT_BYTES, Reads};
+use self::heads::{Facts, Group, declared_start, ns_to_90k};
 use super::sidx::IndexKey;
 use super::variant::{Limits, MAX_SIDX_COMPARISONS, Place, byte_range, not_kept, ticks_ns};
 use super::{
-    Capped, Container, DashIndexes, DashModel, DashSegments, SidxError, SidxIndex, locate,
-    read_sidx_index, situate,
+    Capped, Container, DashIndexes, DashModel, DashSegments, IndexState, SidxError, SidxIndex,
+    locate, read_sidx_index, situate,
 };
 use crate::messages::{
     DASH_BANDWIDTH_EXCEEDED, DASH_BANDWIDTH_MEASURED, DASH_BANDWIDTH_UNCHECKED,
     DASH_CONTROL_CAPPED, DASH_INIT_UNREACHABLE, DASH_SEGMENT_UNREACHABLE,
 };
-use crate::ott::control::{Job, Outcome, PROBE_PANIC, Pool, QUEUED, SLICE, fraction, probe_job};
+use crate::ott::control::{Job, PROBE_PANIC, Pool, QUEUED, SLICE, fraction, probe_job};
 use crate::ott::hls::{MAX_MANIFEST_SEGMENTS, error_code, net_kind};
-use crate::ott::{ControlEvent, ControlOptions, NET_CONNECTIONS, OttManifest, shown_url};
+use crate::ott::{
+    ControlEvent, ControlOptions, HEAD_PROBE_BYTES, InitInfo, NET_CONNECTIONS, OttManifest,
+    shown_url,
+};
 use crate::registry::Resolver;
 
 /// Segments sondés au plus par contrôle : une Representation qui n'y tient plus n'est pas sondée
@@ -98,16 +112,23 @@ impl DashControl {
             done: 0,
             total: 0,
             targets: Vec::new(),
+            sets: Vec::new(),
+            tolerance_ms: opts.align_tolerance_ms,
             groups: VecDeque::new(),
             reading: HashMap::new(),
             ready: VecDeque::new(),
             files: HashMap::new(),
             parked: HashMap::new(),
             plain: VecDeque::new(),
+            started: VecDeque::new(),
             cursor: None,
             live: HashMap::new(),
             compared: 0,
             uncompared: 0,
+            probed: 0,
+            unread_heads: 0,
+            cut_heads: 0,
+            cut_inits: 0,
         };
         run.advance(0.0);
         if run.cancelled() {
@@ -132,9 +153,19 @@ struct Target {
     /// Son fichier sert aussi une Representation d'une autre Period.
     across_periods: bool,
     index: Option<Arc<SidxIndex>>,
+    /// Vidéo lue par ses têtes (hors `WebM`) : sa variante et son groupe ([`Run::sets`]).
+    variant: Option<u32>,
+    group: Option<usize>,
+    /// Vidéo ou audio en MP4 : init lu, pas seulement sondé.
+    read_init: bool,
+    /// Init lu, le temps de ses segments.
+    init: Option<Arc<InitInfo>>,
+    /// Serveur de l'init sans `Range`.
+    no_range: bool,
 }
 
 /// Representation dont les segments sont en cours de sondage.
+#[allow(clippy::struct_excessive_bools)] // états indépendants
 struct Live {
     /// `None` : un seul segment, `whole`.
     segs: Option<DashSegments>,
@@ -144,6 +175,17 @@ struct Live {
     measured: Vec<Option<u64>>,
     left: usize,
     measure: bool,
+    /// Sous-segments d'un `SegmentBase` : son fichier et leurs plages (débit et durées déjà jugés
+    /// d'après l'index).
+    parts: Option<(Url, Vec<ma_dash::ByteRange>)>,
+    /// Têtes à lire, et ce qu'elles ont dit.
+    facts: Option<Facts>,
+    /// Pas d'init déclaré : il est dans les segments.
+    own_init: bool,
+    /// Serveur sans `Range` : les têtes suivantes ne sont pas lues.
+    stopped: bool,
+    /// Une tête au moins n'a pas été lue pour cela.
+    skipped: bool,
 }
 
 impl Live {
@@ -173,14 +215,26 @@ enum Work {
     Probe {
         what: What,
         job: Job,
-        /// Lire aussi la durée du `sidx` de tête.
-        measure: bool,
+    },
+    /// Tête du segment `rank` de la cible `t`.
+    Head {
+        t: usize,
+        rank: usize,
+        job: HeadJob,
+    },
+    /// Init de la cible `t`.
+    Init {
+        t: usize,
+        url: Url,
+        range: Option<ma_dash::ByteRange>,
     },
 }
 
 enum Done {
     Index(Result<SidxIndex, SidxError>),
-    Probe(Outcome, Option<u64>),
+    Probe(Result<Option<u64>, IoError>),
+    Head(Result<Head, IoError>),
+    Init(Result<Init, IoError>),
 }
 
 /// Sondage d'un fichier `SegmentBase`, partagé par ses Representations.
@@ -200,22 +254,34 @@ struct Run<'a> {
     done: usize,
     total: usize,
     targets: Vec<Target>,
+    /// Representations vidéo de chaque `AdaptationSet`, comparées entre elles.
+    sets: Vec<Group>,
+    tolerance_ms: f64,
     /// Index à lire, dans l'ordre, avec les Representations qui les partagent.
     groups: VecDeque<(IndexKey, Vec<usize>)>,
     /// Index en cours de lecture : ceux qui l'attendent.
     reading: HashMap<IndexKey, Vec<usize>>,
-    /// Sondages prêts, avant tout nouvel index (fichiers dont l'index est lu, inits).
+    /// Sondages prêts, avant tout nouvel index (fichiers dont l'index est lu).
     ready: VecDeque<Work>,
     files: HashMap<Url, FileState>,
     /// Index à lire de chaque fichier en sondage, repris dès qu'il est fini.
     parked: HashMap<Url, Vec<(IndexKey, Vec<usize>)>>,
     /// Representations dont les segments restent à sonder, et (cible, rang suivant) en cours.
     plain: VecDeque<usize>,
+    /// Celles dont l'init est lu, avant toute autre : au plus [`QUEUED`] inits en mémoire.
+    started: VecDeque<usize>,
     cursor: Option<(usize, usize)>,
     live: HashMap<usize, Live>,
     /// Références de `sidx` comparées aux Period, et Representations écartées par la borne.
     compared: u64,
     uncompared: u64,
+    /// Segments et têtes comptés dans [`MAX_PROBES`].
+    probed: u64,
+    /// Representations dont des têtes ne sont pas lues, ou ne montrent pas d'image ; inits trop
+    /// grands.
+    unread_heads: u64,
+    cut_heads: u64,
+    cut_inits: u64,
 }
 
 impl Run<'_> {
@@ -325,6 +391,9 @@ impl Run<'_> {
     /// Messages de fin (rendus aussi après une annulation) ; `finished` : contrôle complet.
     fn finish(mut self, finished: bool) {
         self.capped_control("references", self.uncompared, MAX_SIDX_COMPARISONS);
+        self.capped_control("heads", self.unread_heads, MAX_PROBES);
+        self.capped_control("head_bytes", self.cut_heads, HEAD_PROBE_BYTES);
+        self.capped_control("inits", self.cut_inits, MAX_INIT_BYTES);
         let mut over = Vec::new();
         std::mem::take(&mut self.capped).finish(&self.m.mpd.pos, &mut over);
         for f in &over {
@@ -342,9 +411,15 @@ impl Run<'_> {
         // Period qui lisent chaque fichier `SegmentBase`, hors de `only` aussi.
         let mut periods: HashMap<Url, BTreeSet<u32>> = HashMap::new();
         let mut groups: HashMap<IndexKey, usize> = HashMap::new();
-        let (mut probes, mut skipped) = (0u64, 0u64);
-        let reps = [&m.variant_reps, &m.rendition_reps, &m.other_reps];
-        for &r in reps.into_iter().flatten() {
+        let mut skipped = 0u64;
+        // Segments de la base du dernier groupe.
+        let mut base_segs: Option<DashSegments> = None;
+        let videos = (0u32..)
+            .zip(&m.variant_reps)
+            .map(|(n, r)| (Some(n), true, r));
+        let audios = m.rendition_reps.iter().map(|r| (None, true, r));
+        let others = m.other_reps.iter().map(|r| (None, false, r));
+        for (variant, media, &r) in videos.chain(audios).chain(others) {
             self.check()?;
             // Adressage incalculable : déjà signalé à l'ouverture.
             let Ok(segs) = m.segments_in(&mut self.sg, r) else {
@@ -358,12 +433,19 @@ impl Run<'_> {
                 continue;
             }
             let t = self.targets.len();
+            let container = m.container(r);
             let mut target = Target {
                 r,
                 base: None,
                 across_periods: false,
                 index: None,
+                variant: variant.filter(|_| container != Container::WebM),
+                group: None,
+                read_init: media && container == Container::Mp4,
+                init: None,
+                no_range: false,
             };
+            let init = init_of(&segs, target.read_init).is_some();
             if let (Some(file), Some(decl)) = (&file, segs.base()) {
                 target.base = Some((file.clone(), decl.clone()));
                 self.targets.push(target);
@@ -382,24 +464,18 @@ impl Run<'_> {
                     continue;
                 }
                 let count = if file.is_some() { 1 } else { segs.len() };
-                if probes.saturating_add(count) > MAX_PROBES {
+                if self.probed.saturating_add(count) > MAX_PROBES {
                     skipped += 1;
                     continue;
                 }
-                probes += count;
+                self.probed += count;
                 self.total += usize::try_from(count).unwrap_or(usize::MAX);
                 self.targets.push(target);
                 self.plain.push_back(t);
             }
-            // Init d'un autre fichier que celui de l'index (sondé avec lui) ; plage ou URL fautive :
-            // déjà signalée.
-            if let Some((url, range)) = segs.init()
-                && url.scheme() != ma_dash::INVALID_SCHEME
-                && file.as_ref() != Some(&url)
-            {
-                self.total += 1;
-                self.ready
-                    .push_back(probe(What::Init(t), url, range, false));
+            self.total += usize::from(init);
+            if self.targets[t].variant.is_some() {
+                self.join_group(t, &segs, &mut base_segs)?;
             }
         }
         for t in &mut self.targets {
@@ -413,14 +489,45 @@ impl Run<'_> {
         Some(())
     }
 
+    /// Range la cible vidéo `t` dans le groupe de son `AdaptationSet`, et compare ses instants
+    /// déclarés à ceux de la base (un `SegmentBase` : quand son index est lu).
+    fn join_group(
+        &mut self,
+        t: usize,
+        segs: &DashSegments,
+        base_segs: &mut Option<DashSegments>,
+    ) -> Option<()> {
+        let r = self.targets[t].r;
+        let set = (r.period, r.set);
+        // Les Representations d'un `AdaptationSet` se suivent.
+        if self.sets.last().is_none_or(|g| g.set != set) {
+            self.sets.push(Group::new(set, t));
+            *base_segs = Some(segs.clone());
+        }
+        let g = self.sets.len() - 1;
+        self.sets[g].left += 1;
+        self.targets[t].group = Some(g);
+        let base = self.sets[g].base;
+        let indexed = |t: usize| self.targets[t].base.is_some();
+        match base_segs {
+            Some(b) if t != base && !indexed(t) && !indexed(base) => {
+                self.compare_declared(t, segs, base, b)
+            }
+            _ => Some(()),
+        }
+    }
+
     /// Lit les index et sonde tout ; `None` si `cancel` est levé, ou sans plus aucun fil.
     fn probe(&mut self, resolver: &Arc<dyn Resolver>) -> Option<()> {
         let resolver = Arc::clone(resolver);
         let files = self.indexes.known_files();
-        let pool = Pool::new(
-            NET_CONNECTIONS,
-            "ma-dash-control",
-            move |w: &Work, stop| match w {
+        let pool = Pool::new(NET_CONNECTIONS, "ma-dash-control", move |w: &Work, stop| {
+            let reads = |stop| Reads {
+                resolver: resolver.as_ref(),
+                files: files.as_deref(),
+                stop,
+            };
+            match w {
                 Work::Index { file, decl, .. } => {
                     let limited: Arc<dyn Resolver> = Arc::new(Deadline {
                         inner: Arc::clone(&resolver),
@@ -434,18 +541,15 @@ impl Run<'_> {
                         stop,
                     ))
                 }
-                Work::Probe { job, measure, .. } => {
-                    let out = probe_job(resolver.as_ref(), job, stop);
-                    let measured = match &out {
-                        Ok((Some(size), _)) if *measure && !stop.load(Ordering::SeqCst) => {
-                            own_duration(resolver.as_ref(), &job.url, *size)
-                        }
-                        _ => None,
-                    };
-                    Done::Probe(out, measured)
+                Work::Probe { job, .. } => {
+                    Done::Probe(probe_job(resolver.as_ref(), job, stop).map(|(size, _)| size))
                 }
-            },
-        );
+                Work::Head { job, .. } => Done::Head(reads(stop).head(job)),
+                Work::Init { url, range, .. } => {
+                    Done::Init(reads(stop).init(url, range.and_then(byte_range)))
+                }
+            }
+        });
         let mut in_flight = 0usize;
         loop {
             while in_flight < QUEUED {
@@ -474,17 +578,7 @@ impl Run<'_> {
     fn next(&mut self) -> Option<Option<Work>> {
         loop {
             self.check()?;
-            // Les inits prêts attendent la fin des index : un fichier lu passe devant eux.
-            let file = matches!(
-                self.ready.front(),
-                Some(Work::Probe {
-                    what: What::File,
-                    ..
-                })
-            );
-            if (file || self.groups.is_empty())
-                && let Some(w) = self.ready.pop_front()
-            {
+            if let Some(w) = self.ready.pop_front() {
                 return Some(Some(w));
             }
             if let Some((key, group)) = self.groups.pop_front() {
@@ -494,21 +588,49 @@ impl Run<'_> {
                 continue;
             }
             let Some((t, rank)) = self.cursor else {
-                let Some(t) = self.plain.pop_front() else {
+                if let Some(t) = self.started.pop_front() {
+                    self.open(t)?;
+                } else if let Some(t) = self.plain.pop_front() {
+                    if let Some(w) = self.init_work(t) {
+                        return Some(Some(w));
+                    }
+                    self.open(t)?;
+                } else {
                     return Some(None);
-                };
-                self.open(t);
+                }
                 continue;
             };
-            let Some(live) = self.live.get(&t).filter(|l| rank < l.sizes.len()) else {
+            let Some(live) = self.live.get_mut(&t).filter(|l| rank < l.sizes.len()) else {
                 self.cursor = None;
                 continue;
             };
             self.cursor = Some((t, rank + 1));
-            match live.get(rank) {
-                Some(s) if !s.invalid => {
-                    let what = What::Segment(t, rank);
-                    return Some(Some(probe(what, s.uri, s.range, live.measure)));
+            let video = live.facts.is_some();
+            if live.stopped && live.parts.is_some() {
+                live.skipped = true;
+                self.segment_done(t, rank, None, None)?;
+                continue;
+            }
+            let place = match &live.parts {
+                Some((file, parts)) => Some((file.clone(), parts.get(rank).copied(), false)),
+                None => live.get(rank).map(|s| (s.uri, s.range, s.invalid)),
+            };
+            match place {
+                Some((url, range, false)) => {
+                    // Serveur sans `Range` : une plage n'est plus que sondée.
+                    if (!video && !live.measure) || (live.stopped && range.is_some()) {
+                        live.skipped |= video;
+                        return Some(Some(probe(What::Segment(t, rank), url, range)));
+                    }
+                    let job = HeadJob {
+                        url,
+                        range: range.and_then(byte_range),
+                        init: self.targets[t].init.clone(),
+                        own_init: live.own_init,
+                        video,
+                        measure: live.measure,
+                    };
+                    return Some(Some(Work::Head { t, rank, job }));
                 }
                 // `SegmentURL` fautif : déjà signalé, taille inconnue.
                 Some(_) => {}
@@ -522,12 +644,27 @@ impl Run<'_> {
         }
     }
 
-    /// Commence le sondage des segments de `t`.
-    fn open(&mut self, t: usize) {
+    /// Lecture (ou sondage) de l'init de `t`, s'il en a un.
+    fn init_work(&mut self, t: usize) -> Option<Work> {
+        let segs = self.m.segments_in(&mut self.sg, self.targets[t].r).ok()?;
+        let read = self.targets[t].read_init;
+        let (url, range) = init_of(&segs, read)?;
+        Some(if read {
+            Work::Init { t, url, range }
+        } else {
+            probe(What::Init(t), url, range)
+        })
+    }
+
+    /// Commence le sondage des segments de `t`, son init lu ; `None` : annulé.
+    fn open(&mut self, t: usize) -> Option<()> {
         let r = self.targets[t].r;
         let Ok(segs) = self.m.segments_in(&mut self.sg, r) else {
-            return;
+            return self.close(t, Starts::default());
         };
+        if self.targets[t].base.is_some() {
+            return self.open_indexed(t, &segs);
+        }
         let whole = segs.file().map(|uri| SegmentRef {
             rank: 0,
             number: None,
@@ -545,10 +682,21 @@ impl Run<'_> {
             usize::try_from(segs.len()).unwrap_or(usize::MAX)
         };
         if count == 0 {
-            return;
+            return self.close(t, Starts::default());
         }
         let measure =
             segs.kind() == AddressingKind::TemplateNumber && self.m.container(r) == Container::Mp4;
+        let facts = self.targets[t].variant.is_some().then(|| {
+            let starts = Starts {
+                all: (0..count as u64)
+                    .map(|k| declared_start(&segs, k))
+                    .collect(),
+                frame: None,
+                segs: whole.is_none().then(|| segs.clone()),
+            };
+            self.facts(t, &segs, starts)
+        });
+        let own_init = segs.init().is_none();
         self.live.insert(
             t,
             Live {
@@ -558,9 +706,93 @@ impl Run<'_> {
                 measured: vec![None; if measure { count } else { 0 }],
                 left: count,
                 measure,
+                parts: None,
+                facts,
+                own_init,
+                stopped: false,
+                skipped: false,
             },
         );
         self.cursor = Some((t, 0));
+        Some(())
+    }
+
+    /// Sous-segments vidéo d'un `SegmentBase`, son fichier sondé : ceux de la Period, jusqu'au 1er
+    /// au-delà de la fin du fichier (déjà dit). L'index est repris de la session.
+    fn open_indexed(&mut self, t: usize, segs: &DashSegments) -> Option<()> {
+        let target = &self.targets[t];
+        let (Some((file, decl)), Some(_)) = (target.base.clone(), target.variant) else {
+            return self.close(t, Starts::default());
+        };
+        let Some(i) = self.indexes.find(target.r, &IndexKey::new(&file, &decl)) else {
+            // Index illisible : déjà dit.
+            let lost = self.indexes.state(target.r) == IndexState::NotKept;
+            self.unread_heads += u64::from(lost);
+            return self.close(t, Starts::default());
+        };
+        // Un index que beaucoup de Representations se partagent : ni relu ni recopié sans borne.
+        let compared = self.compared.saturating_add(i.segments.len() as u64);
+        if compared > MAX_SIDX_COMPARISONS {
+            self.unread_heads += 1;
+            return self.close(t, Starts::default());
+        }
+        self.compared = compared;
+        let size = match self.files.get(&file) {
+            Some(FileState::Done(Ok(Some(size)))) => *size,
+            _ => u64::MAX,
+        };
+        let offset = i128::try_from(ticks_ns(
+            decl.presentation_time_offset.unwrap_or(0),
+            decl.timescale.unwrap_or(1),
+        ))
+        .unwrap_or(i128::MAX);
+        let mut starts = Starts::default();
+        let mut parts = Vec::new();
+        for (_, s) in self.kept(t, &i) {
+            self.check()?;
+            if parts.len() == starts.all.len() && s.range.end_incl < size {
+                parts.push(s.range);
+            }
+            let at = i128::try_from(ticks_ns(s.start, i.timescale)).unwrap_or(i128::MAX);
+            starts.all.push(Start {
+                declared: at.checked_sub(offset).and_then(ns_to_90k),
+                measured: None,
+            });
+        }
+        // Les débuts gardés comptent, lus ou non : ils attendent peut-être ceux d'une base figée.
+        let probed = self.probed.saturating_add(starts.all.len() as u64);
+        if probed > MAX_PROBES {
+            self.unread_heads += 1;
+            return self.close(t, Starts::default());
+        }
+        self.probed = probed;
+        let count = parts.len();
+        // Sans `Range`, chaque tête ferait relire tout ce qui la précède.
+        let unread = self.targets[t].no_range;
+        if unread || count == 0 {
+            self.unread_heads += u64::from(unread && count > 0);
+            return self.close(t, starts);
+        }
+        self.total += count;
+        let facts = self.facts(t, segs, starts);
+        self.live.insert(
+            t,
+            Live {
+                segs: None,
+                whole: None,
+                sizes: vec![None; count],
+                measured: Vec::new(),
+                left: count,
+                measure: false,
+                parts: Some((file, parts)),
+                own_init: self.targets[t].init.is_none(),
+                facts: Some(facts),
+                stopped: false,
+                skipped: false,
+            },
+        );
+        self.cursor = Some((t, 0));
+        Some(())
     }
 
     fn period(&self, r: RepRef) -> Option<Nanos> {
@@ -616,27 +848,33 @@ impl Run<'_> {
             self.targets[t].index = Some(Arc::clone(i));
         }
         self.step(1);
-        self.request_file(t, file);
-        Some(())
+        self.request_file(t, file)
     }
 
     /// Sonde le fichier de `t`, ou reprend son sondage.
-    fn request_file(&mut self, t: usize, file: Url) {
+    fn request_file(&mut self, t: usize, file: Url) -> Option<()> {
         match self.files.get_mut(&file) {
             Some(FileState::Waiting(all)) => all.push(t),
             Some(FileState::Done(r)) => {
                 let r = r.clone();
-                self.file_done(t, &file, &r);
+                return self.file_done(t, &file, &r);
             }
             None => {
                 self.files.insert(file.clone(), FileState::Waiting(vec![t]));
-                self.ready.push_front(probe(What::File, file, None, false));
+                self.ready.push_front(probe(What::File, file, None));
             }
         }
+        Some(())
     }
 
-    /// Fichier de `t` sondé : absent, ou plus court que ce que dit son index.
-    fn file_done(&mut self, t: usize, file: &Url, r: &Result<Option<u64>, NetErrorKind>) {
+    /// Fichier de `t` sondé : absent, ou plus court que ce que dit son index ; puis son init et ses
+    /// têtes.
+    fn file_done(
+        &mut self,
+        t: usize,
+        file: &Url,
+        r: &Result<Option<u64>, NetErrorKind>,
+    ) -> Option<()> {
         let index = self.targets[t].index.take();
         match (r, index) {
             (Err(k), Some(_)) => self.unreachable(t, Some((0, None)), k, Some(file)),
@@ -654,6 +892,11 @@ impl Run<'_> {
             (Ok(_), _) => {}
         }
         self.step(1);
+        if r.is_err() {
+            return self.close(t, Starts::default());
+        }
+        self.plain.push_back(t);
+        Some(())
     }
 
     fn index_unreachable(&mut self, t: usize, kind: &NetErrorKind, file: &Url) {
@@ -708,22 +951,50 @@ impl Run<'_> {
                     Err(e) => {
                         for t in waiting {
                             self.check()?;
-                            self.index_failed(t, &e, &file);
+                            self.index_failed(t, &e, &file)?;
                         }
                         Some(())
                     }
                 }
             }
-            Work::Probe { what, job, .. } => {
-                let (out, measured) = match r {
-                    Some(Done::Probe(o, m)) => (o, m),
-                    _ => (Err(IoError::InvalidData(PROBE_PANIC)), None),
+            Work::Probe { what, job } => {
+                let out = match r {
+                    Some(Done::Probe(o)) => o,
+                    _ => Err(IoError::InvalidData(PROBE_PANIC)),
                 };
-                let out = out.map(|(size, _)| size).map_err(|e| net_kind(&e));
-                if out == Err(NetErrorKind::Cancelled) {
-                    return None;
+                self.probed(what, &job.url, read_or_stop(out)?)
+            }
+            Work::Head { t, rank, job } => {
+                let out = match r {
+                    Some(Done::Head(o)) => o,
+                    _ => Err(IoError::InvalidData(PROBE_PANIC)),
+                };
+                match read_or_stop(out)? {
+                    Ok(h) => {
+                        let (size, duration) = (h.size, h.duration);
+                        if h.unranged
+                            && job.range.is_some()
+                            && let Some(live) = self.live.get_mut(&t)
+                        {
+                            live.stopped = true;
+                        }
+                        self.head_read(t, rank, h);
+                        self.segment_done(t, rank, size, duration)
+                    }
+                    Err(k) => self.probed(What::Segment(t, rank), &job.url, Err(k)),
                 }
-                self.probed(what, &job.url, out, measured)
+            }
+            Work::Init { t, url, .. } => {
+                let out = match r {
+                    Some(Done::Init(o)) => o,
+                    _ => Err(IoError::InvalidData(PROBE_PANIC)),
+                };
+                let out = read_or_stop(out)?;
+                let probed = out.as_ref().map(|_| None).map_err(Clone::clone);
+                if let Ok(i) = out {
+                    self.init_read(t, i);
+                }
+                self.probed(What::Init(t), &url, probed)
             }
         }
     }
@@ -743,7 +1014,7 @@ impl Run<'_> {
 
     /// Index illisible : la Representation garde sa ligne, et son fichier est sondé, sauf si
     /// c'est lui qui n'a pas répondu.
-    fn index_failed(&mut self, t: usize, e: &SidxError, file: &Url) {
+    fn index_failed(&mut self, t: usize, e: &SidxError, file: &Url) -> Option<()> {
         self.indexes.fail(self.targets[t].r, e.clone());
         let found = match &self.targets[t].base {
             Some((_, decl)) => e.finding(decl),
@@ -752,10 +1023,11 @@ impl Run<'_> {
         self.step(1);
         if let Some(f) = found {
             self.note(t, &f);
-            self.request_file(t, file.clone());
+            self.request_file(t, file.clone())
         } else {
             self.index_unreachable(t, &e.net_kind(), file);
             self.step(1);
+            self.close(t, Starts::default())
         }
     }
 
@@ -764,13 +1036,13 @@ impl Run<'_> {
         what: What,
         url: &Url,
         out: Result<Option<u64>, NetErrorKind>,
-        measured: Option<u64>,
     ) -> Option<()> {
         match what {
             What::Init(t) => {
                 if let Err(k) = &out {
                     self.unreachable(t, None, k, Some(url));
                 }
+                self.started.push_back(t);
                 self.step(1);
                 Some(())
             }
@@ -779,7 +1051,7 @@ impl Run<'_> {
                 if let Some(FileState::Waiting(all)) = self.files.insert(url.clone(), known) {
                     for t in all {
                         self.check()?;
-                        self.file_done(t, url, &out);
+                        self.file_done(t, url, &out)?;
                     }
                 }
                 // Ses index en attente reprennent leur place, devant les autres.
@@ -795,7 +1067,7 @@ impl Run<'_> {
                     let line = s.and_then(|s| s.line);
                     self.unreachable(t, Some((number, line)), k, Some(url));
                 }
-                self.segment_done(t, rank, out.ok().flatten(), measured)
+                self.segment_done(t, rank, out.ok().flatten(), None)
             }
         }
     }
@@ -815,9 +1087,15 @@ impl Run<'_> {
             }
             live.left -= 1;
             if live.left == 0
-                && let Some(live) = self.live.remove(&t)
+                && let Some(mut live) = self.live.remove(&t)
             {
-                self.judge_segments(t, &live)?;
+                if live.parts.is_none() {
+                    self.judge_segments(t, &live)?;
+                }
+                self.unread_heads += u64::from(live.skipped);
+                if let Some(facts) = live.facts.take() {
+                    self.heads_done(t, facts)?;
+                }
             }
         }
         self.step(1);
@@ -1002,8 +1280,27 @@ impl Run<'_> {
     }
 }
 
+/// Résultat d'une lecture, son échec réduit à son genre ; `None` : annulée.
+fn read_or_stop<T>(r: Result<T, IoError>) -> Option<Result<T, NetErrorKind>> {
+    let r = r.map_err(|e| net_kind(&e));
+    (!matches!(r, Err(NetErrorKind::Cancelled))).then_some(r)
+}
+
+/// Init à lire (`read`) ou à sonder. Celui du fichier d'un `SegmentBase` a été sondé avec lui ;
+/// non déclaré, il précède l'index. Plage ou URL fautive : déjà signalée.
+fn init_of(segs: &DashSegments, read: bool) -> Option<(Url, Option<ma_dash::ByteRange>)> {
+    let file = segs.file();
+    if let Some((url, range)) = segs.init() {
+        let valid = url.scheme() != ma_dash::INVALID_SCHEME;
+        return (valid && (read || file.as_ref() != Some(&url))).then_some((url, range));
+    }
+    let end_incl = segs.base()?.index_range?.start.checked_sub(1)?;
+    let range = ma_dash::ByteRange { start: 0, end_incl };
+    file.filter(|_| read).map(|f| (f, Some(range)))
+}
+
 /// Sondage de `url` (plage DASH `range`).
-fn probe(what: What, url: Url, range: Option<ma_dash::ByteRange>, measure: bool) -> Work {
+fn probe(what: What, url: Url, range: Option<ma_dash::ByteRange>) -> Work {
     Work::Probe {
         what,
         job: Job {
@@ -1014,6 +1311,5 @@ fn probe(what: What, url: Url, range: Option<ma_dash::ByteRange>, measure: bool)
             head: false,
             init: None,
         },
-        measure,
     }
 }

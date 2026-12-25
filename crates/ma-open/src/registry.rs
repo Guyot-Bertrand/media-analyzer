@@ -259,6 +259,43 @@ pub trait Resolver: Send + Sync {
     ) -> Result<RangeBody, IoError> {
         self.read_head(loc, range).map(RangeBody::Range)
     }
+
+    /// [`Resolver::read_head`] qui rend aussi la taille de la ressource, sans autre requête : la
+    /// lecture de la tête d'un segment tient lieu de sondage. Défaut : [`Resolver::open`], puis
+    /// lecture positionnelle bornée à la longueur.
+    ///
+    /// # Errors
+    /// Comme [`Resolver::read_head`] ; HTTP : `Status(416)` pour une ressource vide.
+    fn read_sized(
+        &self,
+        loc: &Location,
+        range: std::ops::Range<u64>,
+    ) -> Result<SizedHead, IoError> {
+        let src = self.open(loc)?;
+        let size = src.len();
+        let end = range.end.min(size);
+        let bytes = if range.start < end {
+            read_range(&src, range.start..end)?
+        } else {
+            Vec::new()
+        };
+        Ok(SizedHead {
+            bytes,
+            size: Some(size),
+            ranged: true,
+        })
+    }
+}
+
+/// Octets rendus par [`Resolver::read_sized`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SizedHead {
+    pub bytes: Vec<u8>,
+    /// Taille entière de la ressource, si la réponse la donne (HTTP : `Content-Range`, ou
+    /// `Content-Length` d'un serveur sans `Range`).
+    pub size: Option<u64>,
+    /// Faux : le serveur ignore `Range` (une plage lointaine fait lire tout ce qui la précède).
+    pub ranged: bool,
 }
 
 /// Octets rendus par [`Resolver::read_range`].

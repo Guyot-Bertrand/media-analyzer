@@ -64,7 +64,7 @@ pub use crate::messages::{
 };
 pub use crate::registry::VariantInput;
 pub use crate::registry::{LOCATION_UNSUPPORTED, LOCATION_VARIANT, VariantRef};
-use crate::registry::{Location, RangeBody, Resolver, file_url_path};
+use crate::registry::{Location, RangeBody, Resolver, SizedHead, file_url_path};
 pub(crate) use control::coherence;
 pub use control::{
     AlignmentRowData, AlignmentTable, BANDWIDTH_MARGIN, ControlEvent, ControlOptions,
@@ -274,8 +274,17 @@ impl Resolver for NetResolver {
     /// plage qui finit au-delà de [`MAX_UNRANGED_BYTES`] reste refusée (`TooLarge`) sur un tel
     /// serveur : une plage lointaine ne fait pas lire toute la ressource.
     fn read_head(&self, loc: &Location, range: Range<u64>) -> Result<Vec<u8>, IoError> {
+        if let Target::File(f) = self.target(loc)? {
+            return self.files.read_head(&f, range);
+        }
+        self.read_sized(loc, range).map(|h| h.bytes)
+    }
+
+    /// HTTP : la requête de [`Resolver::read_head`] ; taille de `Content-Range` (`206`), ou de
+    /// `Content-Length` (`200`).
+    fn read_sized(&self, loc: &Location, range: Range<u64>) -> Result<SizedHead, IoError> {
         let url = match self.target(loc)? {
-            Target::File(f) => return self.files.read_head(&f, range),
+            Target::File(f) => return self.files.read_sized(&f, range),
             Target::Http(url) => url,
         };
         if range.end.saturating_sub(range.start) > MAX_SEGMENT_BYTES {
@@ -284,22 +293,34 @@ impl Resolver for NetResolver {
                 url: shown_url(url),
             });
         }
-        let (body, whole) = if range.end <= MAX_UNRANGED_BYTES {
+        let (meta, body, whole) = if range.end <= MAX_UNRANGED_BYTES {
             self.client
-                .get_range_or_prefix(url, range.clone(), &self.cancel)?
+                .get_range_or_prefix_meta(url, range.clone(), &self.cancel)?
         } else {
-            self.client
-                .get_range_or_whole(url, range.clone(), MAX_UNRANGED_BYTES, &self.cancel)?
+            self.client.get_range_or_whole_meta(
+                url,
+                range.clone(),
+                MAX_UNRANGED_BYTES,
+                &self.cancel,
+            )?
         };
         if !whole {
-            return Ok(body);
+            return Ok(SizedHead {
+                bytes: body,
+                size: meta.total,
+                ranged: true,
+            });
         }
         let start = usize::try_from(range.start).unwrap_or(usize::MAX);
         let end = usize::try_from(range.end).unwrap_or(usize::MAX);
-        Ok(body
-            .get(start.min(body.len())..end.min(body.len()))
-            .unwrap_or_default()
-            .to_vec())
+        Ok(SizedHead {
+            bytes: body
+                .get(start.min(body.len())..end.min(body.len()))
+                .unwrap_or_default()
+                .to_vec(),
+            size: meta.len,
+            ranged: false,
+        })
     }
 
     /// HTTP : un seul `GET Range` ; serveur qui ignore `Range` : la ressource entière, au plus

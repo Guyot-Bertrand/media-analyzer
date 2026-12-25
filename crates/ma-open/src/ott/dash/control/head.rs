@@ -1,28 +1,315 @@
-//! Lectures bornées du contrôle : durée d'un segment par le `sidx` de sa tête, délai d'un index.
+//! Lectures bornées du contrôle : tête d'un segment ([`Reads::head`]), init ([`Reads::init`]), délai
+//! d'un index ([`Deadline`]).
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use ma_bmff::Movie;
 use ma_io::{IoError, NetErrorKind, Source};
 use url::Url;
 
+use crate::ott::dash::Container;
 use crate::ott::dash::sidx::header;
 use crate::ott::dash::variant::ticks_ns;
-use crate::ott::shown_url;
-use crate::registry::{Location, RangeBody, Resolver};
+use crate::ott::head_probe::{probe_head_final, probe_head_fmp4_final, read_movie};
+use crate::ott::{
+    ByteRange, HEAD_PROBE_BYTES, HEAD_PROBE_FIRST, HeadProbe, InitInfo, NeedMore, WholeFiles,
+    probe_head, probe_head_fmp4, shown_url,
+};
+use crate::registry::{Location, RangeBody, Resolver, SizedHead};
 
-/// Octets lus en tête d'un segment pour y trouver son `sidx` (`styp`, `emsg` le précèdent).
-const HEAD_BYTES: u64 = 4 << 10;
+/// Octets lus en tête d'un segment pour y trouver son seul `sidx` (`styp`, `emsg` le précèdent).
+const SIDX_BYTES: u64 = 4 << 10;
 
-/// Durée (ns) du segment `url` de `size` octets, d'après le `sidx` qui le précède ; `None` s'il
-/// n'en a pas dans ses [`HEAD_BYTES`] premiers octets, ou s'il ne le couvre pas jusqu'au bout.
-pub(super) fn own_duration(resolver: &dyn Resolver, url: &Url, size: u64) -> Option<u64> {
-    let loc = Location::Url(url.clone());
-    let head = resolver.read_head(&loc, 0..size.min(HEAD_BYTES)).ok()?;
-    head_duration(&head, size)
+/// Octets lus au plus d'un segment d'initialisation : `moov` et ses `pssh`.
+pub(super) const MAX_INIT_BYTES: u64 = 4 << 20;
+
+/// Segment à lire par sa tête.
+pub(super) struct HeadJob {
+    pub(super) url: Url,
+    /// Plage du segment dans `url` ; `None` : la ressource entière.
+    pub(super) range: Option<ByteRange>,
+    /// Init de sa Representation ; `own_init` : elle n'en déclare pas, il est dans le segment.
+    pub(super) init: Option<Arc<InitInfo>>,
+    pub(super) own_init: bool,
+    /// Lire la 1re image (sinon, la durée seule).
+    pub(super) video: bool,
+    /// Lire la durée du `sidx` de tête.
+    pub(super) measure: bool,
 }
 
+/// Ce que dit la tête d'un segment ; ses octets ne sont pas gardés.
+#[derive(Default)]
+pub(super) struct Head {
+    /// Taille du segment, si le serveur la donne.
+    pub(super) size: Option<u64>,
+    /// Durée en nanosecondes ([`head_duration`]).
+    pub(super) duration: Option<u64>,
+    /// Conteneur reconnu à ses octets.
+    pub(super) container: Option<Container>,
+    pub(super) probe: HeadProbe,
+    pub(super) own_init: Option<Arc<InitInfo>>,
+    /// 1re image hors des [`HEAD_PROBE_BYTES`] premiers octets.
+    pub(super) cut: bool,
+    /// Le serveur ignore `Range` : lire une plage lointaine fait tout lire avant elle.
+    pub(super) unranged: bool,
+}
+
+/// Init lu : son film, ou `cut` s'il dépasse [`MAX_INIT_BYTES`].
+#[derive(Default)]
+pub(super) struct Init {
+    pub(super) movie: Option<Arc<Movie>>,
+    pub(super) cut: bool,
+    /// Plage d'un serveur qui ignore `Range` ([`Head::unranged`]).
+    pub(super) unranged: bool,
+}
+
+fn is_kind(e: &IoError, k: &NetErrorKind) -> bool {
+    matches!(e, IoError::Net { kind, .. } if kind == k)
+}
+
+/// Lectures d'un fil du contrôle.
+pub(super) struct Reads<'a> {
+    pub(super) resolver: &'a dyn Resolver,
+    /// Fichiers entiers de la session : une plage d'un serveur sans `Range` s'y lit.
+    pub(super) files: Option<&'a WholeFiles>,
+    pub(super) stop: &'a AtomicBool,
+}
+
+impl Reads<'_> {
+    /// Octets `range` de `url` ; `part` : la ressource est lue par plages.
+    fn read(&self, url: &Url, range: Range<u64>, part: bool) -> Result<SizedHead, IoError> {
+        let Some(files) = self.files.filter(|_| part) else {
+            return self.resolver.read_sized(&Location::Url(url.clone()), range);
+        };
+        let bytes = match files.request(url, &range, self.resolver, self.stop)? {
+            RangeBody::Range(b) => b,
+            RangeBody::Whole(b) => {
+                let at = |n: u64| usize::try_from(n).unwrap_or(usize::MAX).min(b.len());
+                b.get(at(range.start)..at(range.end))
+                    .unwrap_or_default()
+                    .to_vec()
+            }
+        };
+        Ok(SizedHead {
+            bytes,
+            size: None,
+            ranged: true,
+        })
+    }
+
+    /// Tête d'un segment, en une requête si elle suffit : présence, taille, durée et 1re image. Sans
+    /// taille dans la réponse, `HEAD` la demande ; son échec la laisse inconnue.
+    pub(super) fn head(&self, job: &HeadJob) -> Result<Head, IoError> {
+        let (base, len) = job.range.map_or((0, None), |r| (r.offset, Some(r.len)));
+        let first = if job.video {
+            HEAD_PROBE_FIRST
+        } else {
+            SIDX_BYTES
+        };
+        let to =
+            |want: u64, size: Option<u64>| base.saturating_add(size.map_or(want, |s| want.min(s)));
+        let mut out = Head {
+            size: len,
+            ..Head::default()
+        };
+        if len == Some(0) {
+            return Ok(out);
+        }
+        let mut buf = match self.read(&job.url, base..to(first, len), job.range.is_some()) {
+            Ok(h) => {
+                out.unranged = !h.ranged;
+                out.size = len.or(h.size);
+                h.bytes
+            }
+            // Plage lointaine d'un serveur sans `Range` : présente, rien de lu.
+            Err(e) if job.range.is_some() && is_kind(&e, &NetErrorKind::TooLarge) => {
+                out.unranged = true;
+                return Ok(out);
+            }
+            // Ressource vide : aucune plage n'y est satisfaisable.
+            Err(e) if job.range.is_none() && is_kind(&e, &NetErrorKind::Status(416)) => {
+                out.size = self.size(&job.url)?;
+                return Ok(out);
+            }
+            Err(e) => return Err(e),
+        };
+        // Jamais plus que demandé (résolveur hostile).
+        buf.truncate(usize::try_from(first).unwrap_or(usize::MAX));
+        if out.size.is_none() {
+            out.size = self.size(&job.url)?;
+        }
+        if job.measure {
+            out.duration = out.size.and_then(|s| head_duration(&buf, s));
+        }
+        if !job.video {
+            return Ok(out);
+        }
+        out.container = container_of_bytes(&buf);
+        let mut want = first;
+        loop {
+            // Rien après ces octets : plus de tête à attendre.
+            let whole = (buf.len() as u64) < want || out.size.is_some_and(|s| s <= want);
+            let last = whole || want >= HEAD_PROBE_BYTES || self.stop.load(Ordering::SeqCst);
+            if Self::probe(job, &buf, last, &mut out) {
+                // Init absent ou illisible : déjà dit, ou rien à y chercher.
+                let readable = out.container == Some(Container::Mp2t)
+                    || (out.container == Some(Container::Mp4) && job.init.is_some());
+                out.cut = readable && !whole && out.probe.first_pts.is_none();
+                return Ok(out);
+            }
+            let from = buf.len() as u64;
+            want = (want * 2).min(HEAD_PROBE_BYTES);
+            match self.read(
+                &job.url,
+                base.saturating_add(from)..to(want, out.size),
+                job.range.is_some(),
+            ) {
+                Ok(h) => {
+                    let room = usize::try_from(want - from).unwrap_or(usize::MAX);
+                    buf.extend_from_slice(&h.bytes[..h.bytes.len().min(room)]);
+                }
+                Err(e) if is_kind(&e, &NetErrorKind::Cancelled) => return Err(e),
+                // Joignable, suite illisible : ce qui est connu.
+                Err(_) => {
+                    Self::probe(job, &buf, true, &mut out);
+                    return Ok(out);
+                }
+            }
+        }
+    }
+
+    /// Lit `buf` dans `out` ; faux s'il faut plus d'octets (jamais si `last`).
+    fn probe(job: &HeadJob, buf: &[u8], last: bool, out: &mut Head) -> bool {
+        let read = match out.container {
+            Some(Container::Mp2t) if last => Ok(probe_head_final(buf)),
+            Some(Container::Mp2t) => probe_head(buf),
+            Some(Container::Mp4) => {
+                if job.own_init && out.own_init.is_none() {
+                    match own_movie(buf) {
+                        Ok(m) => out.own_init = m.and_then(InitInfo::of).map(Arc::new),
+                        Err(NeedMore) if !last => return false,
+                        Err(NeedMore) => {}
+                    }
+                }
+                match out.own_init.as_deref().or(job.init.as_deref()) {
+                    Some(i) if last => Ok(probe_head_fmp4_final(buf, i)),
+                    Some(i) => probe_head_fmp4(buf, i),
+                    // Init absent ou illisible : rien à en dire de plus.
+                    None => Ok(HeadProbe::default()),
+                }
+            }
+            _ => Ok(HeadProbe::default()),
+        };
+        match read {
+            Ok(p) => {
+                out.probe = p;
+                true
+            }
+            Err(NeedMore) => false,
+        }
+    }
+
+    /// Taille par `HEAD` d'une ressource déjà lue ; seule l'annulation est un échec.
+    fn size(&self, url: &Url) -> Result<Option<u64>, IoError> {
+        match self.resolver.probe_size(&Location::Url(url.clone())) {
+            Err(e) if is_kind(&e, &NetErrorKind::Cancelled) => Err(e),
+            r => Ok(r.unwrap_or(None)),
+        }
+    }
+
+    /// Init `url` (plage `range`).
+    pub(super) fn init(&self, url: &Url, range: Option<ByteRange>) -> Result<Init, IoError> {
+        let (base, len) = range.map_or((0, None), |r| (r.offset, Some(r.len)));
+        let want = len.map_or(MAX_INIT_BYTES, |l| l.min(MAX_INIT_BYTES));
+        if want == 0 {
+            return Ok(Init::default());
+        }
+        let read = match self.read(url, base..base.saturating_add(want), range.is_some()) {
+            Ok(h) => h,
+            Err(e)
+                if (range.is_some() && is_kind(&e, &NetErrorKind::TooLarge))
+                    || (range.is_none() && is_kind(&e, &NetErrorKind::Status(416))) =>
+            {
+                return Ok(Init {
+                    unranged: range.is_some(),
+                    ..Init::default()
+                });
+            }
+            Err(e) => return Err(e),
+        };
+        let unranged = range.is_some() && !read.ranged;
+        let end = usize::try_from(want).unwrap_or(usize::MAX);
+        let bytes = &read.bytes[..read.bytes.len().min(end)];
+        Ok(match own_movie(bytes) {
+            Ok(movie) => Init {
+                movie,
+                cut: false,
+                unranged,
+            },
+            Err(NeedMore) => Init {
+                movie: None,
+                cut: bytes.len() as u64 == MAX_INIT_BYTES,
+                unranged,
+            },
+        })
+    }
+}
+
+/// Film du `moov` de premier niveau de `bytes`, s'il précède tout fragment et toutes données.
+/// [`NeedMore`] : les octets finissent avant lui, ou en lui.
+fn own_movie(bytes: &[u8]) -> Result<Option<Arc<Movie>>, NeedMore> {
+    let mut at = 0u64;
+    // Chaque boîte avance d'au moins 8 octets.
+    loop {
+        let b = usize::try_from(at)
+            .ok()
+            .and_then(|a| bytes.get(a..))
+            .ok_or(NeedMore)?;
+        let (kind, len, hlen) = header(b).ok_or(NeedMore)?;
+        // Taille 0 : jusqu'à la fin de la ressource, que ces octets ne montrent peut-être pas.
+        if len < hlen || matches!(&kind, b"moof" | b"mdat") {
+            return Ok(None);
+        }
+        at = at.checked_add(len).ok_or(NeedMore)?;
+        if kind == *b"moov" {
+            let end = usize::try_from(at).ok().filter(|e| *e <= bytes.len());
+            let head = bytes.get(..end.ok_or(NeedMore)?).ok_or(NeedMore)?;
+            return Ok(read_movie(head).map(Arc::new));
+        }
+    }
+}
+
+/// Conteneur d'un segment d'après ses premiers octets.
+fn container_of_bytes(b: &[u8]) -> Option<Container> {
+    let kind = b.get(4..8);
+    if b.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        Some(Container::WebM)
+    } else if matches!(
+        kind,
+        Some(
+            b"styp"
+                | b"sidx"
+                | b"moof"
+                | b"ftyp"
+                | b"emsg"
+                | b"prft"
+                | b"moov"
+                | b"mdat"
+                | b"free"
+                | b"skip"
+        )
+    ) {
+        Some(Container::Mp4)
+    } else {
+        ma_ts::detect_format(b).map(|_| Container::Mp2t)
+    }
+}
+
+/// Durée (ns) d'un segment de `size` octets d'après le `sidx` qui le précède dans `head` ; `None`
+/// s'il n'y en a pas, ou s'il ne le couvre pas jusqu'au bout.
 fn head_duration(head: &[u8], size: u64) -> Option<u64> {
     let mut at = 0u64;
     // Chaque boîte avance d'au moins 8 octets.
@@ -149,5 +436,42 @@ mod tests {
             read_sidx_index(&url, &decl, &limited, None, &no),
             Err(SidxError::Net(NetErrorKind::Timeout))
         );
+    }
+
+    /// `moov` cherché dans des octets distants : coupés, sans `moov`, tailles mensongères.
+    #[covers("DASH.CHECK.08")]
+    #[test]
+    fn movie_of_hostile_bytes() {
+        let boxed = |size: u32, kind: &[u8; 4]| [&size.to_be_bytes()[..], kind].concat();
+        let cut = [boxed(8, b"free"), boxed(100, b"moov"), vec![0; 20]].concat();
+        for n in 0..=cut.len() {
+            assert_eq!(own_movie(&cut[..n]), Err(NeedMore), "{n}");
+        }
+        for (bytes, what) in [
+            (boxed(4, b"free"), "plus petite que son en-tête"),
+            (boxed(50, b"mdat"), "données avant"),
+            (boxed(16, b"moof"), "fragment avant"),
+        ] {
+            assert_eq!(own_movie(&bytes), Ok(None), "{what}");
+        }
+        let huge = [boxed(1, b"free"), u64::MAX.to_be_bytes().to_vec()].concat();
+        assert_eq!(own_movie(&huge), Err(NeedMore));
+    }
+
+    #[covers("DASH.CHECK.08")]
+    #[test]
+    fn container_read_in_the_bytes() {
+        let ts: Vec<u8> = (0..188 * 8)
+            .map(|i| if i % 188 == 0 { 0x47 } else { 0 })
+            .collect();
+        assert_eq!(container_of_bytes(&ts), Some(Container::Mp2t));
+        assert_eq!(
+            container_of_bytes(b"\0\0\0\x18stypmsdh"),
+            Some(Container::Mp4)
+        );
+        let webm = [0x1A, 0x45, 0xDF, 0xA3, 0, 0, 0, 0];
+        assert_eq!(container_of_bytes(&webm), Some(Container::WebM));
+        assert_eq!(container_of_bytes(b"<html><body>"), None);
+        assert_eq!(container_of_bytes(b""), None);
     }
 }

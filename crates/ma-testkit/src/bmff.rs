@@ -2034,6 +2034,43 @@ pub fn shift_tfdt(bytes: &mut [u8], fragment: usize, delta: i64) {
     }
 }
 
+/// Retire le 1er échantillon du 1er `trun` du `moof` de rang `fragment`, sans changer aucune taille :
+/// lignes de la table décalées (la dernière place reste, hors du compte), `data_offset` avancé, octets
+/// laissés sans référence dans le `mdat`. Le `tfdt` et `first_sample_flags` sont gardés : un segment
+/// dont l'IDR de tête est ainsi retiré commence par l'image suivante, encore dite synchrone.
+///
+/// # Panics
+/// `moof` ou `trun` introuvable ; `trun` sans `data_offset`, sans taille par échantillon, ou vide.
+pub fn drop_first_sample(bytes: &mut [u8], fragment: usize) {
+    let (m, _, size) = top_level(bytes)
+        .into_iter()
+        .filter(|t| t.1 == *b"moof")
+        .nth(fragment)
+        .unwrap_or_else(|| panic!("pas de moof de rang {fragment}"));
+    let mut found = Vec::new();
+    let path = [*b"moof", *b"traf", *b"trun"];
+    find_in(bytes, m, m + size, &path, &mut found);
+    let body = found.first().expect("trun").0 + 8;
+    let flags = be32(bytes, body);
+    let has = |bit: u32| flags & bit != 0;
+    assert!(
+        has(0x1) && has(0x200),
+        "trun {flags:#x} sans offset ou sans tailles"
+    );
+    let n = be32(bytes, body + 4) as usize;
+    assert_ne!(n, 0, "trun vide");
+    let rows = body + 12 + if has(0x4) { 4 } else { 0 };
+    let width = 4 * [0x100, 0x200, 0x400, 0x800]
+        .iter()
+        .filter(|b| has(**b))
+        .count();
+    let dropped = be32(bytes, rows + if has(0x100) { 4 } else { 0 });
+    bytes.copy_within(rows + width..rows + n * width, rows);
+    patch_u32(bytes, body + 4, u32::try_from(n - 1).expect("compte"));
+    let at = be32(bytes, body + 8) + dropped;
+    patch_u32(bytes, body + 8, at);
+}
+
 /// Ajoute `b` à la fin du corps du `moov` et corrige sa taille ; offsets décalés (voir le
 /// module).
 ///

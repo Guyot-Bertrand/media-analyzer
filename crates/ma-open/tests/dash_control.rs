@@ -210,7 +210,7 @@ fn unreachable_segment_and_init() {
     // La Representation garde sa ligne et ses segments, sondés.
     assert_eq!((m.variants.len(), m.variants[1].segments), (2, 6));
     assert!(m.variants[1].error.is_none());
-    assert_eq!(env.count("HEAD", "/seg-1-6.m4s"), 1);
+    assert_eq!(env.count("GET", "/seg-1-6.m4s"), 1);
     // Rendu audio : situé par `rendition`.
     let env = corpus("dash_template_number");
     std::fs::remove_file(env.dir.path().join("seg-2-4.m4s")).unwrap();
@@ -234,13 +234,20 @@ fn at_most_four_connections() {
     assert!(finished(&env.run_on(&m)));
     assert_eq!(NET_CONNECTIONS, 4);
     assert_eq!(env.server.max_in_flight(), 4);
-    // Chaque segment et chaque init, une fois.
+    // Chaque segment et chaque init, une fois : la lecture tient lieu de sondage.
     for rep in 0..3 {
-        assert_eq!(env.count("HEAD", &format!("/init-{rep}.m4s")), 1);
+        assert_eq!(env.count("GET", &format!("/init-{rep}.m4s")), 1);
         for k in 1..=6 {
-            assert_eq!(env.count("HEAD", &format!("/seg-{rep}-{k}.m4s")), 1);
+            assert_eq!(env.count("GET", &format!("/seg-{rep}-{k}.m4s")), 1);
         }
     }
+    let asked = env.server.requests();
+    assert!(
+        asked
+            .iter()
+            .all(|(m, p, _)| m != "HEAD" || p == "/manifest.mpd"),
+        "{asked:?}"
+    );
     assert_eq!(env.count("GET", "/manifest.mpd"), 1);
 }
 
@@ -272,10 +279,12 @@ fn bandwidth_exceeded_first_segment() {
     let needed = size(&env, 1) + size(&env, 2);
     assert!(uint(m, "needed").unwrap().abs_diff(needed) <= 1, "{m:?}");
 
-    // Serveur sans `Content-Length` : rien n'est vérifié, et c'est dit.
+    // Taille que ni `Content-Length` ni `Content-Range` ne donnent : rien n'est vérifié, et c'est
+    // dit.
     let env = corpus("dash_template_number");
     let m = env.manifest();
     env.server.fault("/seg-0-3.m4s", Fault::NoLength);
+    env.server.fault("/seg-0-3.m4s", Fault::NoTotal);
     let msgs = messages(&env.run_on(&m));
     assert!(faults(&msgs).is_empty(), "{msgs:#?}");
     let un = with_id(&msgs, "dash-bandwidth-unchecked");
@@ -508,10 +517,14 @@ fn sidx_read_in_background() {
     let mut got = indexed(&events);
     got.sort_by_key(|r| (r.set, r.rep));
     assert_eq!(got, reps);
-    // Fichier sondé une fois, index lu une fois.
-    for id in 0..3 {
+    // Fichier sondé une fois ; index et init lus une fois, comme la tête de chacun des 6
+    // sous-segments vidéo.
+    for (id, gets) in [(0, 8), (1, 8), (2, 2)] {
         let path = format!("/manifest-stream{id}.mp4");
-        assert_eq!((env.count("HEAD", &path), env.count("GET", &path)), (1, 1));
+        assert_eq!(
+            (env.count("HEAD", &path), env.count("GET", &path)),
+            (1, gets)
+        );
     }
     // La reconstitution (vide) finit avant toute lecture.
     let first = |f: &dyn Fn(&ControlEvent) -> bool| events.iter().position(f).unwrap();
@@ -524,7 +537,13 @@ fn sidx_read_in_background() {
     let again = env.run_on(&m);
     assert_eq!(indexed(&again).len(), 3);
     let new = env.server.requests().split_off(before);
-    assert!(new.iter().all(|(m, _, _)| m == "HEAD"), "{new:?}");
+    let index = ["bytes=801-912", "bytes=732-855"];
+    assert_eq!(new.len(), 3 + 3 + 2 * 6, "{new:?}");
+    assert!(
+        new.iter()
+            .all(|(_, _, r)| r.as_deref().is_none_or(|r| !index.contains(&r))),
+        "{new:?}"
+    );
 }
 
 /// `indexRange` qui ne tombe pas sur un `sidx` : erreur, ligne gardée, les autres contrôlées ;

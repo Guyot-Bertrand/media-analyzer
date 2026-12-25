@@ -16,10 +16,11 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use ma_bmff::{
-    CodecConfig, FragmentReader, Limits, Movie, parse_movie, read_header, read_tree, to_90k,
+    CodecConfig, FragmentReader, Limits, Movie, Sample, SampleEntry, Track, parse_movie,
+    read_header, read_tree, to_90k,
 };
 use ma_core::Codec;
-use ma_es::RapClass;
+use ma_es::{AuMeta, Field, NalLeading, RapClass};
 use ma_ts::{
     PacketFormat, Section, StreamKind, TS_PACKET_SIZE, detect_format, parse_packet, parse_pat,
     parse_pes_header, parse_pmt, stream_kind,
@@ -48,6 +49,15 @@ pub struct HeadProbe {
     pub resolution: Option<(u32, u32)>,
     /// Durée d'une image (ticks à 90 kHz).
     pub frame_duration: Option<i64>,
+    /// Rapport d'aspect des pixels : VUI (TS) ; `pasp`, sinon VUI de l'init (fMP4).
+    pub sar: Option<(u32, u32)>,
+    /// Type de point d'accès (ISO/IEC 14496-12, annexe I) de la 1re unité vidéo, lu dans ses
+    /// octets en clair : 1 (IDR sans images de tête), 2 (IDR avec), 3 (CRA, BLA ou point de
+    /// reprise ; 1 s'il est établi qu'aucune image de tête ne le suit), 0 si elle n'en est pas un.
+    /// `None` : inconnu (chiffrée, hors de la tête, images de tête non établies).
+    pub first_sap: Option<u8>,
+    /// Durée exacte d'une image et son échelle, si elle est constante dans la tête.
+    pub frame_exact: Option<(u32, u32)>,
 }
 
 /// Le 1er PES vidéo daté (et le début du suivant) n'est pas dans les octets donnés.
@@ -148,6 +158,7 @@ struct FirstPes {
     dts: i64,
     es: Vec<u8>,
     next_dts: Option<i64>,
+    next_pts: Option<i64>,
     /// Le PES suivant commence dans la tête : le 1er est entier.
     complete: bool,
 }
@@ -165,6 +176,7 @@ fn first_pes(bytes: &[u8], fmt: PacketFormat, start: usize, pid: u16) -> Option<
             };
             if let Some(f) = cur.as_mut() {
                 f.next_dts = h.dts.or(h.pts).and_then(|t| i64::try_from(t).ok());
+                f.next_pts = h.pts.and_then(|t| i64::try_from(t).ok());
                 f.complete = true;
                 break;
             }
@@ -177,6 +189,7 @@ fn first_pes(bytes: &[u8], fmt: PacketFormat, start: usize, pid: u16) -> Option<
                 dts,
                 es: pkt.payload.get(h.header_len..).unwrap_or_default().to_vec(),
                 next_dts: None,
+                next_pts: None,
                 complete: false,
             });
         } else if let Some(f) = cur.as_mut() {
@@ -239,6 +252,28 @@ fn profile_level(codec: Codec, es: &[u8]) -> Option<(u8, u8)> {
     })
 }
 
+/// Type de point d'accès ([`HeadProbe::first_sap`]) d'une unité `first` ; `leading` : des images qui
+/// la suivent au décodage la précèdent à la présentation (`None` : non établi).
+fn sap_type(codec: Codec, first: &AuMeta, leading: Option<bool>) -> Option<u8> {
+    // Images de tête décodables (RADL, GOP fermé) si elles sont permises, ou aucune (`_N_LP`).
+    let (decodable, never) = match first.rap {
+        RapClass::None => return Some(0),
+        RapClass::Recovery { .. } => return Some(3),
+        RapClass::Idr if codec == Codec::H264 => return Some(1),
+        RapClass::Idr => (true, first.first_vcl_type == 20),
+        RapClass::Bla => (first.first_vcl_type == 17, first.first_vcl_type == 18),
+        RapClass::Cra => (false, false),
+        RapClass::Intra { closed_gop, .. } => (closed_gop, false),
+    };
+    match (leading, decodable) {
+        _ if never => Some(1),
+        (Some(false), _) => Some(1),
+        (Some(true), true) => Some(2),
+        (_, false) => Some(3),
+        (None, true) => None,
+    }
+}
+
 /// Écart `a - b` de deux horodatages de 33 bits, ramené dans `[-2^32, 2^32)`.
 pub(crate) fn ts_diff(a: i64, b: i64) -> i64 {
     let d = (a - b).rem_euclid(WRAP);
@@ -280,15 +315,35 @@ fn probe(bytes: &[u8], last: bool) -> Result<HeadProbe, NeedMore> {
     framer.finish(&mut aus);
     if let Some(first) = aus.first() {
         probe.first_is_rap = Some(first.meta.rap != RapClass::None);
+        // Unité suivante : dans le même PES, sinon au début du suivant.
+        let leading = match aus.get(1) {
+            Some(next) if codec == Codec::Hevc => Some(matches!(
+                next.meta.leading,
+                Some(NalLeading::Skippable | NalLeading::Decodable)
+            )),
+            Some(_) => None,
+            None => pes.next_pts.map(|n| ts_diff(n, pes.pts) < 0),
+        };
+        probe.first_sap = sap_type(codec, &first.meta, leading);
+        // Un PES de plusieurs unités, ou d'un champ seul, ne donne pas la durée d'une image.
+        // MPEG-2 : une image y dure 2 ou 3 champs (`repeat_first_field`).
+        if aus.len() == 1 && first.meta.field == Field::Frame && codec != Codec::Mpeg2 {
+            probe.frame_exact = probe
+                .frame_duration
+                .and_then(|d| Some((u32::try_from(d).ok()?, 90_000)));
+        }
         let au = usize::try_from(first.start)
             .ok()
             .zip(usize::try_from(first.end).ok())
             .and_then(|(a, b)| pes.es.get(a..b.min(pes.es.len())));
         if let Some(au) = au {
             probe.profile_level = profile_level(codec, au);
-            probe.resolution = ma_es::au_data(codec, au, &[], &[])
-                .seq
-                .map(|s| (s.width, s.height));
+            let seq = ma_es::au_data(codec, au, &[], &[]).seq;
+            probe.resolution = seq.as_ref().map(|s| (s.width, s.height));
+            probe.sar = seq
+                .and_then(|s| s.sar)
+                .map(|r| (r.num, r.den))
+                .filter(|&(n, d)| n > 0 && d > 0);
         }
     }
     Ok(probe)
@@ -306,6 +361,7 @@ pub struct InitInfo {
     movie: Arc<Movie>,
     codec: Option<Codec>,
     resolution: Option<(u32, u32)>,
+    sar: Option<(u32, u32)>,
 }
 
 /// Limites de lecture d'une tête (init ou début de segment), celles par défaut de `ma-bmff`.
@@ -317,34 +373,211 @@ fn head_limits() -> Limits {
 /// (arbre ou `moov` en échec), sans `moov` ou sans vidéo.
 #[must_use]
 pub fn init_info(init_bytes: &[u8]) -> Option<InitInfo> {
+    InitInfo::of(Arc::new(read_movie(init_bytes)?))
+}
+
+/// Film de `init_bytes` ; `None` : octets illisibles ou sans `moov`.
+pub(crate) fn read_movie(init_bytes: &[u8]) -> Option<Movie> {
     let cancel = AtomicBool::new(false);
     let limits = head_limits();
     let len = init_bytes.len() as u64;
     let tree = read_tree(&init_bytes, 0..len, &limits, &cancel).ok()?;
     let movie = parse_movie(&init_bytes, &tree, &limits, &cancel).ok()?;
-    let track = movie
-        .tracks
-        .iter()
-        .find(|t| &t.handler == b"vide" && t.timescale > 0)?;
-    let media_time = track
-        .edits
-        .iter()
-        .find(|e| e.media_time != -1)
-        .map_or(0, |e| e.media_time);
-    let codec = track.entries.iter().find_map(|e| match e.config {
-        CodecConfig::Avc(_) => Some(Codec::H264),
-        CodecConfig::Hevc(_) => Some(Codec::Hevc),
-        CodecConfig::Mpeg2Video => Some(Codec::Mpeg2),
-        _ => None,
-    });
-    Some(InitInfo {
-        timescale: track.timescale,
-        video_track: track.track_id,
-        media_time,
-        codec,
-        resolution: (track.width > 0 && track.height > 0).then_some((track.width, track.height)),
-        movie: Arc::new(movie),
+    Some(movie)
+}
+
+impl InitInfo {
+    /// Ce que dit `movie` de sa 1re piste vidéo (timescale non nul) ; `None` sans vidéo.
+    pub(crate) fn of(movie: Arc<Movie>) -> Option<InitInfo> {
+        let track = movie
+            .tracks
+            .iter()
+            .find(|t| &t.handler == b"vide" && t.timescale > 0)?;
+        let media_time = track
+            .edits
+            .iter()
+            .find(|e| e.media_time != -1)
+            .map_or(0, |e| e.media_time);
+        let codec = track
+            .entries
+            .iter()
+            .find_map(|e| codec_of(&e.config).map(|c| c.0));
+        let mut info = InitInfo {
+            timescale: track.timescale,
+            video_track: track.track_id,
+            media_time,
+            codec,
+            resolution: (track.width > 0 && track.height > 0)
+                .then_some((track.width, track.height)),
+            sar: None,
+            movie,
+        };
+        info.sar = info.declared().and_then(|d| d.sar);
+        Some(info)
+    }
+
+    /// Film de l'init (toutes ses pistes).
+    pub(crate) fn movie(&self) -> &Movie {
+        &self.movie
+    }
+
+    fn track(&self) -> Option<&Track> {
+        self.movie
+            .tracks
+            .iter()
+            .find(|t| &t.handler == b"vide" && t.track_id == self.video_track)
+    }
+
+    /// `default_KID` du `tenc` de la piste vidéo (sa 1re entrée qui en a un).
+    #[must_use]
+    pub fn default_kid(&self) -> Option<[u8; 16]> {
+        self.track()?
+            .entries
+            .iter()
+            .find_map(|e| e.protection.as_ref()?.default_kid)
+    }
+
+    /// Ce que déclarent l'entrée d'échantillon vidéo et le SPS de sa configuration, en clair même
+    /// dans une piste chiffrée ; `None` sans entrée d'un codec analysé.
+    pub(crate) fn declared(&self) -> Option<InitDecl> {
+        let track = self.track()?;
+        let (entry, (codec, profile, level, name)) = track
+            .entries
+            .iter()
+            .find_map(|e| codec_of(&e.config).map(|c| (e, c)))?;
+        let sps: Vec<&[u8]> = match &entry.config {
+            CodecConfig::Avc(c) => c.sps.iter().map(Vec::as_slice).collect(),
+            CodecConfig::Hevc(c) => c
+                .arrays
+                .iter()
+                .filter(|(kind, _)| matches!(kind, 32 | 33))
+                .flat_map(|(_, nals)| nals.iter().map(Vec::as_slice))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let seq = ma_es::stream_decl(codec, &sps).map(|d| d.seq);
+        let visual = entry.visual.as_ref();
+        Some(InitDecl {
+            codec,
+            profile_level: (codec != Codec::Mpeg2).then_some((profile, level)),
+            name,
+            resolution: seq
+                .as_ref()
+                .map(|s| (s.width, s.height))
+                .or_else(|| visual.map(|v| (u32::from(v.width), u32::from(v.height))))
+                .filter(|&(w, h)| w > 0 && h > 0),
+            sar: visual
+                .and_then(|v| v.pasp)
+                .or_else(|| seq.and_then(|s| s.sar).map(|r| (r.num, r.den)))
+                .filter(|&(n, d)| n > 0 && d > 0),
+        })
+    }
+}
+
+/// Valeurs d'un init à comparer à celles d'un manifeste ([`InitInfo::declared`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InitDecl {
+    pub(crate) codec: Codec,
+    pub(crate) profile_level: Option<(u8, u8)>,
+    /// Forme de `@codecs` (RFC 6381).
+    pub(crate) name: String,
+    /// Taille d'image rognée, sans le rapport d'aspect des pixels.
+    pub(crate) resolution: Option<(u32, u32)>,
+    pub(crate) sar: Option<(u32, u32)>,
+}
+
+/// Codec, profil, niveau et forme RFC 6381 d'une configuration vidéo.
+fn codec_of(c: &CodecConfig) -> Option<(Codec, u8, u8, String)> {
+    Some(match c {
+        CodecConfig::Avc(c) => (
+            Codec::H264,
+            c.profile,
+            c.level,
+            format!("avc1.{:02x}{:02x}{:02x}", c.profile, c.compat, c.level),
+        ),
+        CodecConfig::Hevc(c) => {
+            let space = ["", "A", "B", "C"][usize::from(c.profile_space & 3)];
+            let tier = if c.tier { 'H' } else { 'L' };
+            (
+                Codec::Hevc,
+                c.profile,
+                c.level,
+                format!(
+                    "hvc1.{space}{}.{:X}.{tier}{}",
+                    c.profile,
+                    c.compat.reverse_bits(),
+                    c.level
+                ),
+            )
+        }
+        CodecConfig::Mpeg2Video => (Codec::Mpeg2, 0, 0, "mp4v.61".to_owned()),
+        _ => return None,
     })
+}
+
+/// Octets gardés d'une tranche : son en-tête suffit au découpeur.
+const SLICE_HEAD: usize = 256;
+
+/// [`HeadProbe::first_sap`] du 1er échantillon de `samples`, d'entrée `entry`, d'après ses unités
+/// présentes dans `bytes` ; `None` s'il est chiffré ou si sa 1re tranche n'y est pas.
+fn sample_sap(
+    bytes: &[u8],
+    codec: Codec,
+    entry: Option<&SampleEntry>,
+    samples: &[Sample],
+) -> Option<u8> {
+    let entry = entry.filter(|e| e.protection.is_none())?;
+    let first = samples.first()?;
+    let from = usize::try_from(first.offset).ok()?;
+    let end = from
+        .checked_add(usize::try_from(first.size).ok()?)?
+        .min(bytes.len());
+    let data = bytes.get(from..end)?;
+    let prefix = match &entry.config {
+        CodecConfig::Avc(c) => usize::from(c.length_size),
+        CodecConfig::Hevc(c) => usize::from(c.length_size),
+        CodecConfig::Mpeg2Video => 0,
+        _ => return None,
+    };
+    let mut es = Vec::new();
+    if prefix == 0 {
+        es.extend_from_slice(data);
+    } else {
+        let mut rest = data;
+        loop {
+            let (len, tail) = rest.split_at_checked(prefix)?;
+            let len = len.iter().fold(0usize, |n, &b| n << 8 | usize::from(b));
+            let Some(&head) = tail.first().filter(|_| len > 0) else {
+                rest = tail.get(len..)?;
+                continue;
+            };
+            let kind = match codec {
+                Codec::Hevc => (head >> 1) & 0x3F,
+                _ => head & 0x1F,
+            };
+            es.extend_from_slice(&[0, 0, 0, 1]);
+            if ma_es::is_slice(codec, kind) {
+                es.extend_from_slice(&tail[..len.min(tail.len()).min(SLICE_HEAD)]);
+                break;
+            }
+            es.extend_from_slice(tail.get(..len)?);
+            rest = &tail[len..];
+        }
+    }
+    let mut framer = ma_es::framer(codec);
+    let mut aus = Vec::new();
+    framer.push(&es, &mut aus);
+    framer.finish(&mut aus);
+    let shown = |s: &Sample| i128::from(s.dts) + i128::from(s.cts_offset);
+    let leading = (samples.len() > 1).then(|| samples.iter().any(|s| shown(s) < shown(first)));
+    sap_type(codec, &aus.first()?.meta, leading)
+}
+
+/// Durée constante des échantillons (à une unité près, sauf le dernier).
+fn constant_duration(samples: &[Sample]) -> Option<u32> {
+    let first = samples.first()?.duration;
+    let but_last = &samples[..(samples.len() - 1).max(1)];
+    (first > 0 && but_last.iter().all(|s| s.duration.abs_diff(first) <= 1)).then_some(first)
 }
 
 /// fMP4 : 1er instant de présentation du 1er fragment (`tfdt` + plus petit décalage de
@@ -370,6 +603,7 @@ fn probe_fmp4(bytes: &[u8], init: &InitInfo, last: bool) -> Result<HeadProbe, Ne
     let known = HeadProbe {
         codec: init.codec,
         resolution: init.resolution,
+        sar: init.sar,
         ..HeadProbe::default()
     };
     let more = |known: HeadProbe| if last { Ok(known) } else { Err(NeedMore) };
@@ -421,17 +655,27 @@ fn probe_fmp4(bytes: &[u8], init: &InitInfo, last: bool) -> Result<HeadProbe, Ne
     };
     let first = &traf.samples[0];
     let ts = u64::from(init.timescale);
+    let entry = init.track().and_then(|t| {
+        t.entries
+            .get(usize::try_from(traf.entry).ok()?.checked_sub(1)?)
+    });
     Ok(HeadProbe {
         first_pts: Some(to_90k(earliest - i128::from(init.media_time), ts)),
         first_is_rap: Some(first.sync),
         frame_duration: Some(to_90k(i128::from(first.duration), ts))
             .filter(|&d| d > 0 && d < 90_000),
+        first_sap: init
+            .codec
+            .and_then(|c| sample_sap(bytes, c, entry, &traf.samples)),
+        frame_exact: constant_duration(&traf.samples).map(|d| (d, init.timescale)),
         ..known
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use ma_trace::covers;
+
     use super::*;
 
     #[test]
@@ -470,5 +714,27 @@ mod tests {
         assert!(one_packet_section(&[]).is_none());
         assert!(one_packet_section(&[200]).is_none());
         assert!(one_packet_section(&[0, 0, 0xBF, 0xFF, 1, 2]).is_none());
+    }
+
+    #[covers("DASH.CHECK.07")]
+    #[test]
+    fn access_point_types() {
+        let au = |rap, first_vcl_type| AuMeta {
+            rap,
+            first_vcl_type,
+            ..AuMeta::default()
+        };
+        let sap = |c, rap, t, leading| sap_type(c, &au(rap, t), leading);
+        let (h264, hevc) = (Codec::H264, Codec::Hevc);
+        assert_eq!(sap(h264, RapClass::None, 1, None), Some(0));
+        assert_eq!(sap(h264, RapClass::Idr, 5, None), Some(1));
+        // HEVC : IDR_N_LP, IDR_W_RADL selon ses images de tête, CRA.
+        assert_eq!(sap(hevc, RapClass::Idr, 20, None), Some(1));
+        assert_eq!(sap(hevc, RapClass::Idr, 19, None), None);
+        assert_eq!(sap(hevc, RapClass::Idr, 19, Some(false)), Some(1));
+        assert_eq!(sap(hevc, RapClass::Idr, 19, Some(true)), Some(2));
+        assert_eq!(sap(hevc, RapClass::Cra, 21, None), Some(3));
+        assert_eq!(sap(hevc, RapClass::Cra, 21, Some(true)), Some(3));
+        assert_eq!(sap(hevc, RapClass::Cra, 21, Some(false)), Some(1));
     }
 }

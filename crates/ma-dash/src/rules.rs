@@ -587,6 +587,20 @@ fn codec_profile(codecs: &str) -> Option<(&str, &str)> {
 /// Representations ; des profils AVC ou HEVC différents ne le permettent pas. La comparaison des
 /// inits elles-mêmes vient avec les segments.
 fn bitstream_switching(out: &mut Out<'_>, a: &AdaptationSet) {
+    if let Some(codecs) = mixed_profiles(a) {
+        out.emit(
+            &a.pos,
+            &DASH_BITSTREAM_SWITCHING_INCOMPATIBLE,
+            Severity::Warning,
+            vec![("codecs", text(&codecs.join(",")))],
+        );
+    }
+}
+
+/// `@codecs` distincts des Representations de `a` si leurs profils AVC ou HEVC diffèrent, sinon
+/// `None`.
+#[must_use]
+pub fn mixed_profiles(a: &AdaptationSet) -> Option<Vec<&str>> {
     let mut profiles = HashSet::new();
     let mut codecs: Vec<&str> = Vec::new();
     for r in &a.representations {
@@ -600,14 +614,7 @@ fn bitstream_switching(out: &mut Out<'_>, a: &AdaptationSet) {
             }
         }
     }
-    if profiles.len() > 1 {
-        out.emit(
-            &a.pos,
-            &DASH_BITSTREAM_SWITCHING_INCOMPATIBLE,
-            Severity::Warning,
-            vec![("codecs", text(&codecs.join(",")))],
-        );
-    }
+    (profiles.len() > 1).then_some(codecs)
 }
 
 /// Contrôles d'adressage d'une Representation ; faux si ses segments ne sont pas calculables

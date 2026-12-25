@@ -277,11 +277,78 @@ pub const DASH_INDEX_NOT_KEPT: MsgDef = MsgDef {
 
 /// Avertissement : borne du contrôle de fond d'un MPD atteinte ; `skipped` Representations non
 /// contrôlées. `what` : `segments` (leurs segments, au-delà de `limit` sondages en tout, ne sont
-/// pas sondés) ou `references` (leurs références de `sidx`, au-delà de `limit` comparaisons aux
-/// Period, ne sont pas examinées).
+/// pas sondés), `references` (leurs références de `sidx`, au-delà de `limit` comparaisons aux
+/// Period, ne sont pas examinées), `heads` (têtes des segments de leur `sidx` non lues : au-delà de
+/// `limit` sondages, index non gardé, ou serveur sans `Range`), `head_bytes` (image introuvable
+/// dans les `limit` premiers octets d'un segment au moins) ou `inits` (init de plus de `limit`
+/// octets).
 pub const DASH_CONTROL_CAPPED: MsgDef = MsgDef {
     id: "dash-control-capped",
     params: &["what", "skipped", "limit"],
+};
+
+/// DASH.CHECK.06 (erreur si `@segmentAlignment`, ou `@subsegmentAlignment` d'un `SegmentBase`, est
+/// vrai, sinon avertissement) : le segment `segment` commence à `offset_ms` ms de celui de la
+/// variante de base `base` de son `AdaptationSet`, ainsi que les suivants, `count` en tout.
+/// `declared` : `true` (instants du MPD ou du `sidx`), `false` (tête des segments).
+pub const DASH_SEGMENT_MISALIGNED: MsgDef = MsgDef {
+    id: "dash-segment-misaligned",
+    params: &["segment", "offset_ms", "base", "declared", "count"],
+};
+
+/// Erreur (DASH.CHECK.07) : le segment `segment` ne commence pas par un point d'accès du type
+/// annoncé (`declared` : `@startWithSAP` ou `@subsegmentStartsWithSAP`) ou meilleur ; `measured` :
+/// le type trouvé, 0 si ce n'en est pas un. `count` : segments de la Representation dans ce cas.
+pub const DASH_SEGMENT_NOT_SAP: MsgDef = MsgDef {
+    id: "dash-segment-not-sap",
+    params: &["segment", "declared", "measured", "count"],
+};
+
+/// Avertissement (DASH.CHECK.08) : `@codecs` (`declared`) contre l'init ou la tête du 1er segment
+/// (`codec`, `profile`, `level` ; 0 : inconnus).
+pub const DASH_CODECS_MISMATCH: MsgDef = MsgDef {
+    id: "dash-codecs-mismatch",
+    params: &["declared", "codec", "profile", "level"],
+};
+
+/// Avertissement (DASH.CHECK.08) : `@width` et `@height` (« ? » : absent) contre la taille d'image
+/// de l'init ou de la tête du 1er segment.
+pub const DASH_RESOLUTION_MISMATCH: MsgDef = MsgDef {
+    id: "dash-resolution-mismatch",
+    params: &["declared", "measured"],
+};
+
+/// Avertissement (DASH.CHECK.08) : `@frameRate` contre la durée d'image mesurée en tête du 1er
+/// segment (images par seconde).
+pub const DASH_FRAMERATE_MISMATCH: MsgDef = MsgDef {
+    id: "dash-framerate-mismatch",
+    params: &["declared", "measured"],
+};
+
+/// Avertissement (DASH.CHECK.08) : `@sar` contre celui de l'init ou de la tête du 1er segment.
+pub const DASH_SAR_MISMATCH: MsgDef = MsgDef {
+    id: "dash-sar-mismatch",
+    params: &["declared", "measured"],
+};
+
+/// Erreur (DASH.CHECK.08) : `@mimeType` contre le conteneur (`measured` : `mp4`, `mp2t`) du 1er
+/// segment.
+pub const DASH_MIME_MISMATCH: MsgDef = MsgDef {
+    id: "dash-mime-mismatch",
+    params: &["declared", "measured"],
+};
+
+/// Erreur (DASH.ENC.01) : `cenc:default_KID` du MPD différent de celui du `tenc` de l'init.
+pub const DASH_KID_MISMATCH: MsgDef = MsgDef {
+    id: "dash-kid-mismatch",
+    params: &["declared", "measured"],
+};
+
+/// Avertissement (DASH.ENC.01) : `ContentProtection` sans piste chiffrée dans l'init (`declared` :
+/// `true`), ou piste chiffrée sans `ContentProtection` (`false`).
+pub const DASH_PROTECTION_MISMATCH: MsgDef = MsgDef {
+    id: "dash-protection-mismatch",
+    params: &["declared"],
 };
 
 /// Plus de `max` balises d'événements (`EXT-X-DATERANGE`, `EXT-X-CUE-*`) dans la playlist de
@@ -642,6 +709,15 @@ pub const MESSAGES: &[MsgDef] = &[
     DASH_BANDWIDTH_MEASURED,
     DASH_INDEX_NOT_KEPT,
     DASH_CONTROL_CAPPED,
+    DASH_SEGMENT_MISALIGNED,
+    DASH_SEGMENT_NOT_SAP,
+    DASH_CODECS_MISMATCH,
+    DASH_RESOLUTION_MISMATCH,
+    DASH_FRAMERATE_MISMATCH,
+    DASH_SAR_MISMATCH,
+    DASH_MIME_MISMATCH,
+    DASH_KID_MISMATCH,
+    DASH_PROTECTION_MISMATCH,
     MP4_CODEC_UNSUPPORTED,
     MP4_SAMPLES_BEYOND_FILE,
     MP4_HEAD_UNITS_LIMIT,

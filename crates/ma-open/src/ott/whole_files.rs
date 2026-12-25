@@ -13,7 +13,7 @@ use ma_store::SegCache;
 use url::Url;
 
 use super::{MAX_SEGMENT_BYTES, shown_url};
-use crate::registry::{Location, RangeBody, Resolver};
+use crate::registry::{Location, RangeBody, Resolver, SizedHead};
 
 /// Octets lus du cache au plus entre deux vérifications de l'annulation.
 const READ_CHUNK: usize = 1 << 20;
@@ -341,6 +341,10 @@ impl Resolver for WholeFileResolver {
 
     fn read_range(&self, loc: &Location, range: Range<u64>) -> Result<RangeBody, IoError> {
         self.inner.read_range(loc, range)
+    }
+
+    fn read_sized(&self, loc: &Location, range: Range<u64>) -> Result<SizedHead, IoError> {
+        self.inner.read_sized(loc, range)
     }
 }
 
