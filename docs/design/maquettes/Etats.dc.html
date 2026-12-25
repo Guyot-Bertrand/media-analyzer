@@ -13,7 +13,7 @@
 body{margin:0}
 </style>
 </helmet>
-<div style="width: 3280px; height: 1560px; display: flex; flex-wrap: wrap; align-content: flex-start; background: #0B0E13; color: #E6EAF0; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+<div style="width: 3280px; height: 2460px; display: flex; flex-wrap: wrap; align-content: flex-start; background: #0B0E13; color: #E6EAF0; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
 <div style="width: 1600px; height: 1100px; flex: none; box-sizing: border-box; padding: 32px; display: flex; flex-direction: column; gap: 28px; background: #0B0E13; color: #E6EAF0; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
   <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px">
     <section style="display: flex; flex-direction: column; gap: 8px">
@@ -214,9 +214,44 @@ body{margin:0}
     </section>
   </div>
 </div>
+<div style="width: 3280px; height: 900px; flex: none; box-sizing: border-box; padding: 8px 32px 32px; display: flex; flex-direction: column; gap: 14px; border-top: 1px solid #262D39">
+  <div style="display: flex; align-items: baseline; gap: 12px; padding-top: 16px"><h2 style="margin: 0; font-size: 16px; font-weight: 600">États M8f — onglet Timing</h2><span style="color: #AEB7C4">Un état sans objet ou partiel se dit en clair ; une estimation n’est jamais un verdict.</span></div>
+  <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px">
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <h3 style="margin: 0; font-size: 14px; font-weight: 600">Pas de vidéo</h3>
+      <p style="margin: 0; color: #AEB7C4; line-height: 18px">Contenu sans flux vidéo : pas de courbe, renvoi à la structure.</p>
+      <div style="position: relative; height: 340px; border: 1px solid #262D39; border-radius: 6px; overflow: hidden"><dc-import name="TimingView" lang="fr" theme="dark" state="novideo" compact="{{ true }}" hint-size="100%,100%"></dc-import></div>
+    </section>
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <h3 style="margin: 0; font-size: 14px; font-weight: 600">ES brut</h3>
+      <p style="margin: 0; color: #AEB7C4; line-height: 18px">Pas d’heure d’arrivée : la dérive est sans objet ; le buffer suit le CPB déclaré.</p>
+      <div style="position: relative; height: 340px; border: 1px solid #262D39; border-radius: 6px; overflow: hidden"><dc-import name="TimingView" lang="fr" theme="dark" state="es" compact="{{ true }}" hint-size="100%,100%"></dc-import></div>
+    </section>
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <h3 style="margin: 0; font-size: 14px; font-weight: 600">Passe en cours</h3>
+      <p style="margin: 0; color: #AEB7C4; line-height: 18px">Courbe partielle jusqu’à 42 %, hachures au-delà ; « Annuler » dans le bandeau et la barre d’état.</p>
+      <div style="position: relative; height: 340px; border: 1px solid #262D39; border-radius: 6px; overflow: hidden"><dc-import name="TimingView" lang="fr" theme="dark" state="running" compact="{{ true }}" hint-size="100%,100%"></dc-import></div>
+    </section>
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <h3 style="margin: 0; font-size: 14px; font-weight: 600">Passe annulée</h3>
+      <p style="margin: 0; color: #AEB7C4; line-height: 18px">Ce qui est calculé reste ; « Relancer la passe » dans le bandeau.</p>
+      <div style="position: relative; height: 340px; border: 1px solid #262D39; border-radius: 6px; overflow: hidden"><dc-import name="TimingView" lang="fr" theme="dark" state="cancelled" compact="{{ true }}" hint-size="100%,100%"></dc-import></div>
+    </section>
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <h3 style="margin: 0; font-size: 14px; font-weight: 600">Audio absent</h3>
+      <p style="margin: 0; color: #AEB7C4; line-height: 18px">La série « écart A/V » est retirée et dite absente ; marge et cadence restent.</p>
+      <div style="position: relative; height: 340px; border: 1px solid #262D39; border-radius: 6px; overflow: hidden"><dc-import name="TimingView" lang="fr" theme="dark" state="noaudio" compact="{{ true }}" hint-size="100%,100%"></dc-import></div>
+    </section>
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <h3 style="margin: 0; font-size: 14px; font-weight: 600">HRD par unité de décodage</h3>
+      <p style="margin: 0; color: #AEB7C4; line-height: 18px">Le flux déclare un HRD par DU : simulé par access unit, la DU n’est pas jugée (information).</p>
+      <div style="position: relative; height: 340px; border: 1px solid #262D39; border-radius: 6px; overflow: hidden"><dc-import name="TimingView" lang="fr" theme="dark" state="du" compact="{{ true }}" hint-size="100%,100%"></dc-import></div>
+    </section>
+  </div>
+</div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":3280,"height":1560}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":3280,"height":2460}}'>
 class Component extends DCLogic {
   renderVals() {
     return {

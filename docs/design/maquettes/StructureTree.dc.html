@@ -109,6 +109,14 @@ function tsRows(busy,idx){return [
   N('sub',2,'sub','Sous-titres','Subtitles','non analysé · DVB Subtitles · fra','not analyzed · DVB Subtitles · fra','0x0103','259','off',{na:true}),
   N('scte',2,'data','SCTE-35','SCTE-35','non analysé · stream_type 0x86','not analyzed · stream_type 0x86','0x01F4','500','off',{na:true})
 ];}
+function ts264Rows(){return [
+  N('ts',0,'ts','Transport Stream','Transport Stream','TSID 3 · paquets de 188 o · 12,5 Mbit/s','TSID 3 · 188-byte packets · 12.5 Mbit/s','','','err',{caret:true,bold:true}),
+  N('pat',1,'table','PAT','PAT','1 programme · version 0','1 program · version 0','0x0000','0','ok'),
+  N('sdt',1,'table','SDT','SDT','DVB · ONID 0x20FA','DVB · ONID 0x20FA','0x0011','17','ok'),
+  N('prog',1,'prog','Programme 1 « Régie A »','Program 1 “Régie A”','PMT · PCR_PID 0x0100 · 2 flux','PMT · PCR_PID 0x0100 · 2 streams','0x1000','4096','err',{caret:true,bold:true}),
+  N('v',2,'video','Vidéo H.264','H.264 video','1920 × 1080i25 · High 4.0 · EB vide à 00:56:33','1920 × 1080i25 · High 4.0 · EB empty at 00:56:33','0x0100','256','err',{pcr:true,sel:true}),
+  N('a1',2,'audio','Audio MPEG-1 L2','MPEG-1 L2 audio','2.0 · 48 kHz · fra · 192 kbit/s','2.0 · 48 kHz · fra · 192 kbit/s','0x0101','257','ok')
+];}
 function hlsRows(analyzed,cmaf){
   const r=[N('m',0,'manifest','HLS · master.m3u8','HLS · master.m3u8','packager-lab.local · 4 variantes · 2 rendus','packager-lab.local · 4 variants · 2 renditions','','','err',{caret:true,bold:true,live:true,count:'4 ● 1 ▲'})];
   r.push(N('v1080',1,'variant','1080p · 6 Mb/s · avc1.640028','1080p · 6 Mb/s · avc1.640028',analyzed?'1 min listée + 4 min 30 reconstituées':'1 min listée · 10 segments',analyzed?'1 min listed + 4 min 30 reconstructed':'1 min listed · 10 segments','','','err',{caret:true,open:analyzed,bold:true,analyzedBadge:analyzed,count:'2 ●',sel:!analyzed}));
@@ -158,7 +166,7 @@ function fragRows(){return [
   N('ft1',1,'video','Piste 1','Track 1','codec inconnu : moov absent · 150 échantillons','codec unknown: no moov · 150 samples','1','','off',{na:true,sel:true}),
   N('fev',1,'event','emsg · 2 événements','emsg · 2 events','SCTE-35 · ID3','SCTE-35 · ID3','','','ok')
 ];}
-const FOOT={fr:{ts:'1 programme · 5 flux élémentaires · 4 tables',hls:'4 variantes · 2 rendus · 1 injoignable',cmaf:'4 variantes CMAF · 2 rendus · 1 injoignable',dash:'2 Period · 3 AdaptationSet · 4 Representation',mp4:'3 pistes · non fragmenté · moov en fin',fragment:'1 fragment · 2 événements emsg'},en:{ts:'1 program · 5 elementary streams · 4 tables',hls:'4 variants · 2 renditions · 1 unreachable',cmaf:'4 CMAF variants · 2 renditions · 1 unreachable',dash:'2 Periods · 3 AdaptationSets · 4 Representations',mp4:'3 tracks · not fragmented · moov at end',fragment:'1 fragment · 2 emsg events'}};
+const FOOT={fr:{ts264:'1 programme · 2 flux élémentaires · 2 tables',ts:'1 programme · 5 flux élémentaires · 4 tables',hls:'4 variantes · 2 rendus · 1 injoignable',cmaf:'4 variantes CMAF · 2 rendus · 1 injoignable',dash:'2 Period · 3 AdaptationSet · 4 Representation',mp4:'3 pistes · non fragmenté · moov en fin',fragment:'1 fragment · 2 événements emsg'},en:{ts264:'1 program · 2 elementary streams · 2 tables',ts:'1 program · 5 elementary streams · 4 tables',hls:'4 variants · 2 renditions · 1 unreachable',cmaf:'4 CMAF variants · 2 renditions · 1 unreachable',dash:'2 Periods · 3 AdaptationSets · 4 Representations',mp4:'3 tracks · not fragmented · moov at end',fragment:'1 fragment · 2 emsg events'}};
 class Component extends DCLogic {
   renderVals() {
     const theme = this.props.theme ?? 'dark';
@@ -175,6 +183,7 @@ class Component extends DCLogic {
     else if (source === 'dash') base = dashRows();
     else if (source === 'mp4') base = mp4Rows();
     else if (source === 'fragment') base = fragRows();
+    else if (source === 'ts264') base = ts264Rows();
     else base = tsRows(idx < 100, idx);
     const defSel = (base.find(r => r.sel) || {}).id;
     const selId = this.state.sel ?? defSel;
@@ -196,10 +205,10 @@ class Component extends DCLogic {
     });
     const railRows = rows.filter(r => r.isNode).slice(0, 8).map(r => Object.assign({}, r));
     const collapsed = !!this.props.collapsed;
-    const isTs = source === 'ts' || (source === 'hls' && false);
+    const isTs = source === 'ts' || source === 'ts264';
     return { t, s, theme, rows, railRows, open: !collapsed, rail: collapsed,
       footer: (FOOT[lang] || FOOT.fr)[source] || '',
-      colId: source === 'ts' || source === 'hls' ? 'PID' : 'ID', colIdTip: source === 'ts' || source === 'hls' ? s.colPidTip : s.colIdTip };
+      colId: source === 'ts' || source === 'ts264' || source === 'hls' ? 'PID' : 'ID', colIdTip: source === 'ts' || source === 'ts264' || source === 'hls' ? s.colPidTip : s.colIdTip };
   }
 }
 </script>

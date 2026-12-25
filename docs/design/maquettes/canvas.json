@@ -7,7 +7,7 @@
  "title": "Media Analyzer — maquettes MVP",
  "launch": {
   "view": "canvas",
-  "page": "conformite"
+  "page": "timing"
  },
  "pages": [
   {
@@ -33,6 +33,10 @@
   {
    "id": "conformite",
    "name": "6 · M8e — conformité vidéo"
+  },
+  {
+   "id": "timing",
+   "name": "7 · M8f — timing et buffers"
   }
  ],
  "boards": {
@@ -118,8 +122,8 @@
    "x": 0,
    "y": 2960,
    "w": 3280,
-   "h": 1560,
-   "title": "États transverses (MVP à gauche, M8 à droite, M8e en bas)",
+   "h": 2460,
+   "title": "États transverses (MVP à gauche, M8 à droite, M8e et M8f en bas)",
    "page": "ecrans-mvp"
   },
   "Systeme.dc.html": {
@@ -715,6 +719,224 @@
    "expand": "fill",
    "x": 0,
    "y": 1480
+  },
+  "TimingDerive.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 1 — TS H.264 qui dérive : onglet Timing (FR sombre)",
+   "page": "timing",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "TimingDeriveClair.dc.html": {
+   "x": 2000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 1 — onglet Timing (FR clair)",
+   "page": "timing",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "TimingDeriveEN.dc.html": {
+   "x": 4000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "Example 1 — Timing tab (EN dark)",
+   "page": "timing",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "TimingDerivePortable.dc.html": {
+   "x": 6000,
+   "y": 0,
+   "w": 1366,
+   "h": 768,
+   "title": "Exemple 1 — portable 1366 × 768 (Dérive et Buffer ouverts, Défauts replié)",
+   "page": "timing",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "TimingSain.dc.html": {
+   "x": 0,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 2 — TS HEVC UHD sain (aucun défaut)",
+   "page": "timing",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "TimingSainPortable.dc.html": {
+   "x": 2000,
+   "y": 1480,
+   "w": 1366,
+   "h": 768,
+   "title": "Exemple 2 — portable 1366 × 768",
+   "page": "timing",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "TimingMp4.dc.html": {
+   "x": 3446,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 3 — MP4 H.264 sans HRD : CPB estimé",
+   "page": "timing",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "TimingMp4Portable.dc.html": {
+   "x": 5446,
+   "y": 1480,
+   "w": 1366,
+   "h": 768,
+   "title": "Exemple 3 — portable 1366 × 768",
+   "page": "timing",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "TimingPasse.dc.html": {
+   "x": 6892,
+   "y": 1480,
+   "w": 1920,
+   "h": 1080,
+   "title": "Exemple 1 — passe des buffers en cours (42 %), barre d’état",
+   "page": "timing",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "TimingQ1Bandes.dc.html": {
+   "x": 0,
+   "y": 2960,
+   "w": 1330,
+   "h": 616,
+   "title": "Q1 décidé (A) — TB, MB, EB en trois bandes empilées, en bits",
+   "page": "timing",
+   "is_interactive": true
+  },
+  "TimingQ1Pct.dc.html": {
+   "x": 1410,
+   "y": 2960,
+   "w": 1330,
+   "h": 616,
+   "title": "Q1 décidé (A) — mêmes bandes, échelle en % de la taille max",
+   "page": "timing",
+   "is_interactive": true
+  },
+  "TimingQ2Toutes.dc.html": {
+   "x": 2820,
+   "y": 2960,
+   "w": 1330,
+   "h": 616,
+   "title": "Q2 — écartée : piste sous chaque défaut",
+   "page": "timing",
+   "is_interactive": true
+  },
+  "TimingQ2Selection.dc.html": {
+   "x": 4230,
+   "y": 2960,
+   "w": 1330,
+   "h": 616,
+   "title": "Q2 décidé (B) — piste sous le défaut sélectionné seulement",
+   "page": "timing",
+   "is_interactive": true
+  },
+  "TimingQ3Deux.dc.html": {
+   "x": 0,
+   "y": 3816,
+   "w": 1366,
+   "h": 768,
+   "title": "Q3 décidé (A) — portable : Dérive et Buffer ouverts, Défauts replié",
+   "page": "timing",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "TimingQ3Un.dc.html": {
+   "x": 1446,
+   "y": 3816,
+   "w": 1366,
+   "h": 768,
+   "title": "Q3 — écartée : un seul graphe ouvert à la fois",
+   "page": "timing",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "TimingComposant.dc.html": {
+   "x": 0,
+   "y": 4904,
+   "w": 1330,
+   "h": 616,
+   "title": "Composant — TimingView (exemple 1)",
+   "page": "timing",
+   "is_interactive": true
+  },
+  "TimingZoomFin.dc.html": {
+   "x": 1410,
+   "y": 4904,
+   "w": 1330,
+   "h": 616,
+   "title": "TimingView — zoom fin 0,8 s : rampes d’entrée, marches de sortie, n° et type d’image",
+   "page": "timing",
+   "is_interactive": true
+  },
+  "TimingMpeg2.dc.html": {
+   "x": 2820,
+   "y": 4904,
+   "w": 1330,
+   "h": 616,
+   "title": "Exemple 4 — TS MPEG-2 : rupture à 00:10:00, passe à 42 %",
+   "page": "timing",
+   "is_interactive": true
+  },
+  "TimingMpeg2Clair.dc.html": {
+   "x": 4230,
+   "y": 4904,
+   "w": 1330,
+   "h": 616,
+   "title": "Exemple 4 — compact, clair",
+   "page": "timing",
+   "is_interactive": true
+  },
+  "ReportTiming.dc.html": {
+   "x": 0,
+   "y": 5760,
+   "w": 1920,
+   "h": 360,
+   "title": "Report — sous-familles Timing et Buffer, détail avec piste et « Voir dans Timing »",
+   "page": "timing",
+   "is_interactive": true
+  },
+  "ReglagesTiming.dc.html": {
+   "x": 2000,
+   "y": 5760,
+   "w": 1100,
+   "h": 720,
+   "title": "Réglages — Timing et buffers",
+   "page": "timing",
+   "is_interactive": true
+  },
+  "DataPanelTiming.dc.html": {
+   "x": 3180,
+   "y": 5760,
+   "w": 308,
+   "h": 648,
+   "title": "DataPanel — groupe « Timing de l’image » (image 84 830)",
+   "page": "timing",
+   "is_interactive": true
+  },
+  "M8fNotes.dc.html": {
+   "x": 5640,
+   "y": 2960,
+   "w": 900,
+   "h": 900,
+   "title": "Décisions (Q1 à Q3, 2026-12-25)",
+   "page": "timing",
+   "is_interactive": true
   }
  },
  "order": [
@@ -791,7 +1013,30 @@
   "SyntaxeLisible.dc.html",
   "ReglagesConf.dc.html",
   "ReportConf.dc.html",
-  "FicheBSeule.dc.html"
+  "FicheBSeule.dc.html",
+  "TimingDerive.dc.html",
+  "TimingDeriveClair.dc.html",
+  "TimingDeriveEN.dc.html",
+  "TimingDerivePortable.dc.html",
+  "TimingSain.dc.html",
+  "TimingSainPortable.dc.html",
+  "TimingMp4.dc.html",
+  "TimingMp4Portable.dc.html",
+  "TimingPasse.dc.html",
+  "TimingQ1Bandes.dc.html",
+  "TimingQ1Pct.dc.html",
+  "TimingQ2Toutes.dc.html",
+  "TimingQ2Selection.dc.html",
+  "TimingQ3Deux.dc.html",
+  "TimingQ3Un.dc.html",
+  "TimingComposant.dc.html",
+  "TimingZoomFin.dc.html",
+  "TimingMpeg2.dc.html",
+  "TimingMpeg2Clair.dc.html",
+  "ReportTiming.dc.html",
+  "ReglagesTiming.dc.html",
+  "DataPanelTiming.dc.html",
+  "M8fNotes.dc.html"
  ],
  "notes": {
   "ecrans-mvp0": {
@@ -969,6 +1214,46 @@
    "kind": "title1",
    "maxW": 1920,
    "page": "conformite"
+  },
+  "timing1": {
+   "x": 0,
+   "y": -120,
+   "text": "Exemple 1 — TS H.264 1080i25 qui dérive (écran principal)",
+   "kind": "title1",
+   "maxW": 7366,
+   "page": "timing"
+  },
+  "timing2": {
+   "x": 0,
+   "y": 1360,
+   "text": "Exemples 2 et 3, passe en cours",
+   "kind": "title1",
+   "maxW": 8812,
+   "page": "timing"
+  },
+  "timing3": {
+   "x": 0,
+   "y": 2840,
+   "text": "Questions Q1 à Q3 — décidées le 2026-12-25",
+   "kind": "title1",
+   "maxW": 5560,
+   "page": "timing"
+  },
+  "timing4": {
+   "x": 0,
+   "y": 4784,
+   "text": "Composants : TimingView, exemple 4, zoom fin",
+   "kind": "title1",
+   "maxW": 5560,
+   "page": "timing"
+  },
+  "timing5": {
+   "x": 0,
+   "y": 5640,
+   "text": "Rapport, réglages, panneau de données",
+   "kind": "title1",
+   "maxW": 3488,
+   "page": "timing"
   }
  },
  "designSystems": []

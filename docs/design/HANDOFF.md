@@ -289,3 +289,63 @@ Données d'exemple :
 - Gardés du dépôt : `--origin-reconstructed-text`, raccourcis d'onglet par rang, `ManifesteSplit`, chemins `/home/demo/`.
 - **À compléter dans la vue brute** : l'arbre de l'access unit ne contient les VPS, SPS et PPS qu'aux points d'accès. Pour que « Champ » trouve toujours sa cible, la vue brute garde une section repliable « Paramètres actifs » au-dessus de l'access unit courante (choix du concepteur).
 - **Gravités** (décision du porteur, 2026-12-25) : obligation de la norme non tenue = erreur, recommandation non suivie = avertissement. En HEVC, l'absence de position de la chroma serait donc une erreur DVB ; l'avertissement de l'exemple 1 porte maintenant sur une recommandation (type 2 en BT.2020).
+
+## M8f — timing et buffers
+
+Brief : `docs/22-brief-design-m8f.md`. Toutes les planches sont sur la page **« 7 · M8f — timing et buffers »** du canevas ; les états sont dans la bande « États M8f » en bas de `Etats` (page 1).
+Une estimation n'est **jamais** un verdict : trait pointillé `--estimate`, bandeau des hypothèses, « estimé » dans la légende, pas de rouge, pas de LED d'erreur.
+
+Données d'exemple (noms factices, chemins sous `/home/demo/`) :
+- **Exemple 1 — TS H.264 qui dérive** (écran principal, `source="ts264"`) : `/home/demo/captures/regie_A_20261222_0600.ts`, 1080i25 High 4.0, 01:00:00 ; marge DTS − arrivée de 620 à −38 ms, pente −660 ms/h ; **EB vide à 00:56:33** (image 84 830 arrivée 2 ms après son DTS, puis −38 ms à la fin) ; 3 défauts : marche de cadence 40 ms (00:21:40:12, avert.), marge sous le seuil 40 ms (00:52:44:00, avert.), EB vide (00:56:33:05, erreur).
+- **Exemple 2 — TS HEVC sain** (`source="ts"`, le flux UHD 50p des autres maquettes) : marge 780–910 ms sans pente, EB 12–71 %, aucun défaut.
+- **Exemple 3 — MP4 H.264 sans HRD** (`source="mp4"`, `/home/demo/Vidéos/film.mp4`) : marge « sans objet : pas d'heure d'arrivée dans un MP4 » ; CPB **estimé** (High 4.0 : 30 Mb/s, 37,5 Mbit, délai de départ 1 s) ; le pic de débit de 00:03:12 vide le buffer estimé → **information** (le modèle ne déborde jamais : un pic se lit comme un creux).
+- **Exemple 4 — TS MPEG-2 avec rupture** (composant seul, `TimingView ex="mpeg2"`) : discontinuité à 00:10:00, courbes interrompues ; passe des buffers à 42 %, courbe partielle.
+
+### Fichiers nouveaux
+
+| Fichier | Rôle | Cible React |
+|---|---|---|
+| `TimingView.dc.html` | Onglet Timing : barre d'outils (Vidéo, Audio, zoom − / Tout le fichier / +, ‹ défaut n / N ›, lecture du curseur en texte `role="status"`) ; trois panneaux empilés sur un axe commun — **Dérive** (marge, écart de cadence, écart A/V, en ms ; ligne 0, seuil 40 ms ; min, max, pente, plus grande marche), **Buffer** (modèle T-STD / CPB NAL·VCL n° de test / DPB / VBV ; TB, MB, EB ; bits ou % ; ligne de taille max ; débordement en couleur + LED), **Défauts** (épisodes : début, durée, pire valeur ; Graphe / Image / Message ; piste de solution). Repli par panneau, ⤢ agrandit un panneau et réduit les autres à leur en-tête. Zoom fin (< 1 s) : entrées en rampe, retraits en marche, n° et type I/P/B. Props `ex` (h264drift, hevc, mp4, mpeg2), `state` (ok, running, cancelled, novideo, es, noaudio, du), `unit` (bands, pct), `hints` (all, selected), `layout` (auto, all, two, one), `zoom` (file, fine), `maxed`, `compact` | `TimingView.tsx`, `TimingPanel.tsx`, `DriftChart.tsx`, `BufferChart.tsx`, `DefectList.tsx` |
+| `M8fNotes.dc.html` | Décisions proposées Q1–Q3 et règles | référence |
+| `TimingDerive*`, `TimingSain*`, `TimingMp4*`, `TimingPasse`, `TimingQ3*` | Variantes de `Main` (captures de contrôle, 1920 × 1080 et 1366 × 768) | — |
+| `TimingComposant`, `TimingZoomFin`, `TimingMpeg2*`, `TimingQ1*`, `TimingQ2*`, `ReportTiming`, `ReglagesTiming`, `DataPanelTiming` | Variantes de composants | — |
+
+### Fichiers modifiés
+
+| Fichier | Changement | Cible React |
+|---|---|---|
+| `Main.dc.html` | Onglet **Timing** avec sa LED (raccourci Alt+*n* selon son rang parmi les onglets montrés) ; source `ts264` (exemple 1) ; props `tunit`, `thints`, `tlayout` (auto = deux panneaux en compact, trois sinon), `bufpass` (< 100 : passe en cours) ; le panneau Données s'ouvre sur l'onglet Transport quand Timing est actif | `AppShell.tsx` |
+| `DataPanel.dc.html` | Groupe **Timing de l'image** : arrivée (début → fin), DTS, PTS, marge (en erreur si négative), n° de PES, taille, délai dans EB ; prop `tab` | `DataPanel.tsx` |
+| `Report.dc.html` | Sous-familles **Timing** et **Buffer** (famille Vidéo) ; le message sélectionné s'ouvre sur sa **piste de solution** et un bouton **« Voir dans Timing »** ; `source="ts264"` | `ReportTable.tsx`, `MessageDetail.tsx` |
+| `Reglages.dc.html` | Section **Timing et buffers** (badge M8f) : seuil de dérive 40 ms ; « Lancer la passe » : À l'ouverture de l'onglet / Après l'indexation ; cases Timing et Buffer | `SettingsDialog.tsx` |
+| `StatusBar.dc.html` | Prop `bufpass` : « Passe des buffers 42 % · Annuler » ; source `ts264` ; chemin MP4 sous `/home/demo/` | `StatusBar.tsx` |
+| `TitleBar.dc.html`, `StructureTree.dc.html`, `Thumbnails.dc.html` | Source `ts264` (nom, arbre H.264 + MPEG-1 L2, durée 01:00:00) ; chemins sous `/home/demo/` | — |
+| `Etats.dc.html` | Bande « États M8f » : pas de vidéo, ES brut (dérive sans objet), passe en cours, passe annulée, audio absent, HRD par unité de décodage non jugé | référence |
+
+### Décisions (porteur, 2026-12-25)
+
+- **Q1 — décidé : A, trois bandes empilées** TB / MB / EB, chacune avec sa ligne de taille max. Le choix bits / % de l'en-tête ne change que l'échelle de chaque bande (100 % = taille max) ; pas de graphe unique en %, où TB (512 o, rempli et vidé à chaque paquet) couvrait EB. `TimingView unit` : `bands` (bits, défaut) ou `pct`.
+- **Q2 — décidé : B, piste de solution sous le défaut sélectionné** seulement ; ‹ › et le clic déplacent la sélection, donc la piste. La même piste est dans le détail du message du rapport. `hints="selected"` par défaut.
+- **Q3 — décidé : A, à 1366 × 768 Dérive et Buffer ouverts, Défauts replié** à son en-tête (avec le compte). Les défauts restent accessibles par ‹ défaut n / N › ; ⤢ agrandit un panneau. `layout="auto"` : deux panneaux en compact, trois sinon.
+
+### Comportements
+
+- **Axe partagé** : zoom, défilement et curseur communs aux trois panneaux ; le curseur est l'image courante de l'application ; un clic dans un graphe va à l'image.
+- **Clavier** : ← → déplacent le curseur image par image ; ses valeurs sont lues en texte dans la barre d'outils (`role="status"`). Défaut précédent / suivant : ‹ ›.
+- **Rupture de flux** : la courbe s'arrête sur un repère vertical ; aucun trait ne relie les deux côtés.
+- **Estimé** (exemple 3, MP4 sans HRD) : bandeau avec les hypothèses (profil, niveau, débit, taille, délai de départ), pointillé `--estimate`, « estimé » dans la légende ; un vidage est une **information**.
+- **Sans objet** : la marge n'existe pas sans heure d'arrivée (MP4, ES brut) — dit en clair avec le cercle barré ; un ES brut suit le CPB déclaré (NAL, test 0).
+- **Passe des buffers** : en arrière-plan, annulable (bandeau et barre d'état) ; ce qui est calculé reste affiché, le reste est hachuré ; annulée, « Relancer la passe ». Moment réglable (ouverture de l'onglet ou après l'indexation).
+- **HRD par unité de décodage** : simulé par access unit ; la DU n'est pas jugée (information).
+- **Infobulles explicatives** (FR / EN) partout dans l'onglet : nom de chaque bande et case de série (TB, MB, EB, CPB, VBV, DPB : rôle dans le décodeur de référence, taille max, signification d'un vidage ou d'un débordement), bouton du modèle (T-STD et ce que change le choix du modèle), titre de chaque panneau (ce qu'il montre, ligne 0, seuil), chiffres clés (min, max, pente, marche max), clé « taille max », étiquette du seuil, repère de rupture, bandeau « estimé », timecode et durée / pire valeur d'un défaut. Libellé souligné en pointillé = explication au survol (`cursor: help`). Les textes sont dans la table `GL` de `TimingView.dc.html` → `timingGlossary.ts` (i18n).
+- **Défaut** : couleur + forme (LED), zone teintée `--timing-defect-zone` sous la courbe ; chaque ligne mène au graphe, à l'image et au message du rapport.
+
+### Tokens ajoutés (`tokens.css`)
+
+`--timing-series-1` à `--timing-series-4`, `--estimate`, `--estimate-bg`, `--timing-defect-zone` dans les deux thèmes ; classes `.timing-line--1` à `--4`, `.timing-line--estimate`, `.timing-break`. Nommées `--timing-series-*` pour ne pas toucher aux `--series-*` existantes de `BitrateView`. Contraste sur `--bg-1` : sombre 7,1 / 9,4 / 8,8 / 8,4:1, estimé 9,5:1 ; clair 5,5 / 3,9 / 4,3 / 6,0:1, estimé 9,6:1 (≥ 3:1 exigé pour un trait de graphe ; chaque série a aussi son style de trait).
+
+### Écarts avec l'export de Claude Design (intégration du 2026-12-25)
+
+- L'export repartait des fichiers M8e d'avant leur intégration : fusion à trois, les corrections de M8e sont gardées (limite 30 Mb/s, VBV 224 Kio, sous-famille Systèmes, exemple `chroma_sample_loc_type`, `--origin-reconstructed-text`, `ManifesteSplit`, raccourcis par rang).
+- **Exemple 1** : chiffres remis en accord avec la pente de −660 ms/h : marge de 40 ms atteinte à 00:52:44, nulle vers 00:56:22, −2 ms à 00:56:33, −38 ms à la fin. Le brief donnait −38 ms à 00:56:33.
+- **MB** : 128 kbit sans HRD en High 4.0 (H.222.0 §2.14.3.1), et non 1,2 Mbit. EB = 30 Mbit (1200 × MaxCPB), à ne pas confondre avec les 37,5 Mbit du CPB NAL de l'annexe A.
