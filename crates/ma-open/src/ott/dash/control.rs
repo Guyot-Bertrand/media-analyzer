@@ -18,12 +18,14 @@
 //!   (`dash-control-capped`), messages par identifiant ([`Capped`]), [`INDEX_DEADLINE`] par index.
 //! - **Mémoire** : un index lu attend la taille de son fichier pour être jugé. Tant que ce fichier
 //!   est en sondage, aucun autre de ses index n'est lu ([`Run::parked`]) : hors du budget de
-//!   [`DashIndexes`], seuls restent ceux dont la lecture était en vol quand le sondage a commencé.
+//!   [`DashIndexes`], restent au plus, par fichier, le premier index et ceux alors en vol.
 //! - **Annulation** : vue à chaque tranche d'attente ([`SLICE`]) et dans chaque boucle ; les
 //!   messages déjà rendus restent.
 
+mod bandwidth;
+mod head;
+
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -35,10 +37,12 @@ use ma_dash::messages::{
 use ma_dash::{
     AddressingKind, Finding, Nanos, RepRef, SegmentBaseDecl, SegmentRef, Segmenter, sub,
 };
-use ma_io::{IoError, NetErrorKind, Source};
+use ma_io::{IoError, NetErrorKind};
 use url::Url;
 
-use super::sidx::{IndexKey, header};
+use self::bandwidth::{Overflow, Timed, average, check_bandwidth};
+use self::head::{Deadline, own_duration};
+use super::sidx::IndexKey;
 use super::variant::{Limits, MAX_SIDX_COMPARISONS, Place, byte_range, not_kept, ticks_ns};
 use super::{
     Capped, Container, DashIndexes, DashModel, DashSegments, SidxError, SidxIndex, locate,
@@ -51,7 +55,7 @@ use crate::messages::{
 use crate::ott::control::{Job, Outcome, PROBE_PANIC, Pool, QUEUED, SLICE, fraction, probe_job};
 use crate::ott::hls::{MAX_MANIFEST_SEGMENTS, error_code, net_kind};
 use crate::ott::{ControlEvent, ControlOptions, NET_CONNECTIONS, OttManifest, shown_url};
-use crate::registry::{Location, RangeBody, Resolver};
+use crate::registry::Resolver;
 
 /// Segments sondés au plus par contrôle : une Representation qui n'y tient plus n'est pas sondée
 /// (`dash-control-capped`).
@@ -60,9 +64,6 @@ const MAX_PROBES: u64 = MAX_MANIFEST_SEGMENTS;
 /// Délai d'un index, en plus de ceux de chaque requête : [`super::MAX_SIDX_FETCHES`] requêtes d'un
 /// serveur lent ne doivent pas occuper une connexion des heures.
 const INDEX_DEADLINE: Duration = Duration::from_mins(5);
-
-/// Octets lus en tête d'un segment pour y trouver son `sidx` (`styp`, `emsg` le précèdent).
-const HEAD_BYTES: u64 = 4 << 10;
 
 /// Nanosecondes par seconde : unité des instants calculés sur le MPD.
 const NS: u32 = 1_000_000_000;
@@ -1014,290 +1015,5 @@ fn probe(what: What, url: Url, range: Option<ma_dash::ByteRange>, measure: bool)
             init: None,
         },
         measure,
-    }
-}
-
-/// Segment d'une Representation, pour le débit : instants entiers dans l'unité de l'appelant.
-struct Timed {
-    segment: u64,
-    start: u64,
-    duration: u64,
-    size: Option<u64>,
-}
-
-/// Valeurs hors des entiers du calcul.
-#[derive(Debug, PartialEq, Eq)]
-struct Overflow;
-
-/// `@bandwidth` selon sa définition (ISO/IEC 23009-1 §5.3.5.2) : livrée à `bw` b/s à partir de
-/// n'importe quel début de segment `i`, avec `buffer` d'avance, la Representation a reçu tout
-/// segment `j ≥ i` avant sa fin. Avec `B(j)` les bits cumulés :
-/// `B(j) − B(i−1) ≤ bw · (fin(j) − début(i) + buffer)` ; une passe, avec le minimum courant de
-/// `B(i−1) − bw · début(i)`. Rend le 1er segment `j` en défaut, et le débit qu'il demande depuis
-/// le début le plus défavorable. Un segment de taille inconnue coupe le calcul, qui reprend après
-/// lui. Entiers vérifiés, dans une unité d'au moins 2^29 par seconde (`buffer` y est arrondi par
-/// excès).
-fn check_bandwidth(
-    timed: &[Timed],
-    timescale: u32,
-    bw: u64,
-    buffer: Nanos,
-) -> Result<Option<(u64, u64)>, Overflow> {
-    let timescale = timescale.max(1);
-    let factor = i128::from((NS / timescale).max(1));
-    let unit = i128::from(timescale) * factor;
-    let buffer = (i128::from(buffer.0) * unit + i128::from(NS) - 1) / i128::from(NS);
-    // Instants du MPD arrondis à la nanoseconde : 2 ns d'incertitude.
-    let slack = if timescale == NS { 2 } else { 0 };
-    let bw = i128::from(bw);
-    let mut bits = 0i128;
-    // Plus petit `B(i−1)·unité − bw·début(i)`, avec ce `B(i−1)` et ce début.
-    let mut low: Option<(i128, i128, i128)> = None;
-    for s in timed {
-        let Some(size) = s.size else {
-            (bits, low) = (0, None);
-            continue;
-        };
-        let start = i128::from(s.start) * factor;
-        let end = start + i128::from(s.duration) * factor + buffer + slack;
-        let level = |bits: i128, at: i128| {
-            let paid = bw.checked_mul(at).ok_or(Overflow)?;
-            bits.checked_mul(unit)
-                .and_then(|b| b.checked_sub(paid))
-                .ok_or(Overflow)
-        };
-        let here = level(bits, start)?;
-        let (floor, before, from) = match low {
-            Some(l) if l.0 <= here => l,
-            _ => (here, bits, start),
-        };
-        low = Some((floor, before, from));
-        bits += i128::from(size) * 8;
-        if level(bits, end)? > floor {
-            let span = (end - from).max(1);
-            let asked = (bits - before).checked_mul(unit).ok_or(Overflow)?;
-            let needed = u64::try_from((asked + span - 1) / span).unwrap_or(u64::MAX);
-            return Ok(Some((s.segment, needed)));
-        }
-    }
-    Ok(None)
-}
-
-/// Débit moyen (b/s) des segments de taille connue.
-fn average(timed: &[Timed], timescale: u32) -> Option<u64> {
-    let (bits, ticks) = timed.iter().fold((0u128, 0u128), |(b, t), s| match s.size {
-        Some(size) => (b + u128::from(size) * 8, t + u128::from(s.duration)),
-        None => (b, t),
-    });
-    let per_second = bits.checked_mul(u128::from(timescale.max(1)))?;
-    u64::try_from(per_second.checked_div(ticks)?).ok()
-}
-
-/// Durée (ns) du segment `url` de `size` octets, d'après le `sidx` qui le précède ; `None` s'il
-/// n'en a pas dans ses [`HEAD_BYTES`] premiers octets, ou s'il ne le couvre pas jusqu'au bout.
-fn own_duration(resolver: &dyn Resolver, url: &Url, size: u64) -> Option<u64> {
-    let loc = Location::Url(url.clone());
-    let head = resolver.read_head(&loc, 0..size.min(HEAD_BYTES)).ok()?;
-    head_duration(&head, size)
-}
-
-fn head_duration(head: &[u8], size: u64) -> Option<u64> {
-    let mut at = 0u64;
-    // Chaque boîte avance d'au moins 8 octets.
-    loop {
-        let b = head.get(usize::try_from(at).ok()?..)?;
-        let (kind, len, hlen) = header(b)?;
-        if len < hlen {
-            return None;
-        }
-        match &kind {
-            b"styp" | b"emsg" | b"prft" => at = at.checked_add(len)?,
-            b"sidx" => {
-                let s = ma_bmff::read_sidx(b, at)?;
-                if s.timescale == 0 || s.refs.iter().any(|r| r.is_sidx) {
-                    return None;
-                }
-                let (bytes, ticks) = s.refs.iter().fold((0u64, 0u64), |(b, t), r| {
-                    (b + u64::from(r.size), t + u64::from(r.duration))
-                });
-                let end = s.end.checked_add(s.first_offset)?.checked_add(bytes)?;
-                let ns = ticks_ns(ticks, s.timescale);
-                return (end == size && ticks > 0)
-                    .then(|| u64::try_from(ns).ok())
-                    .flatten();
-            }
-            _ => return None,
-        }
-    }
-}
-
-/// Résolveur d'une lecture d'index : plus aucune requête après `until`.
-struct Deadline {
-    inner: Arc<dyn Resolver>,
-    until: Instant,
-}
-
-impl Deadline {
-    fn check(&self, loc: &Location) -> Result<(), IoError> {
-        if Instant::now() < self.until {
-            return Ok(());
-        }
-        Err(IoError::Net {
-            kind: NetErrorKind::Timeout,
-            url: match loc {
-                Location::Url(u) => shown_url(u),
-                _ => String::new(),
-            },
-        })
-    }
-}
-
-impl Resolver for Deadline {
-    fn open(&self, loc: &Location) -> Result<Source, IoError> {
-        self.check(loc)?;
-        self.inner.open(loc)
-    }
-
-    fn allows_local_files(&self) -> bool {
-        self.inner.allows_local_files()
-    }
-
-    fn read_range(&self, loc: &Location, range: Range<u64>) -> Result<RangeBody, IoError> {
-        self.check(loc)?;
-        self.inner.read_range(loc, range)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use ma_trace::covers;
-
-    use super::*;
-
-    fn timed(all: &[(u64, Option<u64>)]) -> Vec<Timed> {
-        let mut start = 0;
-        (1u64..)
-            .zip(all)
-            .map(|(segment, &(duration, size))| {
-                let s = Timed {
-                    segment,
-                    start,
-                    duration,
-                    size,
-                };
-                start += duration;
-                s
-            })
-            .collect()
-    }
-
-    /// Définition appliquée depuis **tout** début de segment : comparée à l'énoncé, terme à terme.
-    #[covers("DASH.CHECK.09")]
-    #[test]
-    fn bandwidth_matches_the_definition() {
-        let mut x = 7u64;
-        let mut next = |n: u64| {
-            x = x
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695);
-            (x >> 33) % n
-        };
-        let mut seen = [0u32; 2];
-        for _ in 0..500 {
-            let all: Vec<_> = (0..12).map(|_| (1 + next(4), Some(next(1000)))).collect();
-            let t = timed(&all);
-            let bw = 1500 + next(2000);
-            let expected = (0..t.len()).find(|&j| {
-                (0..=j).any(|i| {
-                    let bits: u64 = t[i..=j].iter().map(|s| s.size.unwrap() * 8).sum();
-                    // `minBufferTime` : 1 s ; instants en secondes.
-                    bits > bw * (t[j].start + t[j].duration - t[i].start + 1)
-                })
-            });
-            let got = check_bandwidth(&t, 1, bw, Nanos(1_000_000_000)).unwrap();
-            assert_eq!(got.map(|g| g.0), expected.map(|j| t[j].segment));
-            if let Some((_, needed)) = got {
-                assert!(needed > bw);
-            }
-            seen[usize::from(got.is_some())] += 1;
-        }
-        assert!(seen.iter().all(|n| *n > 50), "{seen:?}");
-    }
-
-    /// Taille inconnue : le calcul reprend après elle ; valeurs extrêmes : dites, sans panique.
-    #[covers("DASH.CHECK.09")]
-    #[test]
-    fn bandwidth_restarts_and_never_overflows() {
-        let s = Nanos(0);
-        // 100 octets par seconde pour 800 b/s, puis 101.
-        let t = timed(&[(1, Some(100)), (1, None), (1, Some(100)), (1, Some(101))]);
-        assert_eq!(check_bandwidth(&t, 1, 800, s), Ok(Some((4, 804))));
-        let t = timed(&[(1, Some(101)), (1, None)]);
-        assert_eq!(check_bandwidth(&t, 1, 800, s), Ok(Some((1, 808))));
-        assert_eq!(average(&t, 1), Some(808));
-        let huge = [Timed {
-            segment: 0,
-            start: u64::MAX,
-            duration: u64::MAX,
-            size: Some(u64::MAX),
-        }];
-        for scale in [0, 1, NS, u32::MAX] {
-            assert_eq!(
-                check_bandwidth(&huge, scale, u64::MAX, Nanos(u64::MAX)),
-                Err(Overflow)
-            );
-        }
-        assert_eq!(average(&timed(&[(0, Some(1))]), 1), None);
-    }
-
-    /// `sidx` de tête d'un segment : seulement s'il le couvre jusqu'au bout.
-    #[covers("DASH.CHECK.04")]
-    #[test]
-    fn segment_measured_by_its_own_sidx() {
-        let mut b = vec![0, 0, 0, 12];
-        b.extend(b"stypmsdh");
-        b.extend([0, 0, 0, 44]);
-        b.extend(b"sidx");
-        for v in [0u32, 1, 90_000, 0, 0, 1, 100, 180_000, 0x9000_0000] {
-            b.extend(v.to_be_bytes());
-        }
-        assert_eq!(head_duration(&b, 156), Some(2_000_000_000));
-        assert_eq!(head_duration(&b, 157), None);
-        for cut in 0..b.len() {
-            assert_eq!(head_duration(&b[..cut], 156), None);
-        }
-        // Taille de boîte nulle ou plus petite que son en-tête.
-        for size in [0, 4] {
-            b[3] = size;
-            assert_eq!(head_duration(&b, 156), None);
-        }
-    }
-
-    /// Index au-delà de son délai : échec dit, sans autre requête.
-    #[covers("DASH.SEG.04")]
-    #[test]
-    fn index_deadline_stops_its_requests() {
-        let limited: Arc<dyn Resolver> = Arc::new(Deadline {
-            inner: Arc::new(crate::FsResolver),
-            until: Instant::now(),
-        });
-        let decl = SegmentBaseDecl {
-            pos: ma_dash::Pos {
-                line: 1,
-                end_line: 1,
-                path: ma_dash::ElementPath(String::new()),
-            },
-            timescale: None,
-            presentation_time_offset: None,
-            index_range: None,
-            index_range_exact: false,
-            initialization: None,
-        };
-        let url = Url::parse("file:///home/demo/absent.mp4").unwrap();
-        let no = AtomicBool::new(false);
-        assert_eq!(
-            read_sidx_index(&url, &decl, &limited, None, &no),
-            Err(SidxError::Net(NetErrorKind::Timeout))
-        );
     }
 }
