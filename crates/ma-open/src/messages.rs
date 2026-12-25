@@ -358,10 +358,11 @@ pub(crate) const MP4_VIDEO_TRACKS_LIMIT: MsgDef = MsgDef {
 /// Au nouvel init d'une variante fMP4 (ou à un `moov` en cours de fichier) : une vidéo y change
 /// de codec (`reason` = `codec`, information : ses images suivantes sont indexées dans le nouveau).
 /// Avertissement : la piste `track` n'y est plus (`absent` : ses échantillons suivants ne sont pas
-/// indexés), une vidéo y passe à un codec que l'analyseur ne lit pas (`unsupported` : idem), une autre piste y change de codec
-/// (`config` : nouvelle nature appliquée), une piste que le film n'a pas y apparaît (`new` : non
-/// indexée), ou les entrées d'échantillon d'une vidéo dépassent `limit` (`entries` : celles des
-/// entrées nouvelles sont refusées). Contexte `segment` : segment qui suit l'init (variante).
+/// indexés), une vidéo y passe à un codec que l'analyseur ne lit pas (`unsupported` : idem),
+/// une vidéo en clair y est chiffrée (`encrypted` : idem, ses images en clair restent lisibles),
+/// une autre piste y change de codec (`config` : nouvelle nature appliquée), une piste que le
+/// film n'a pas y apparaît (`new` : non indexée), ou les entrées d'échantillon d'une vidéo
+/// dépassent `limit` (`entries` : celles des entrées nouvelles sont refusées). Contexte `segment` : segment qui suit l'init (variante).
 pub(crate) const MP4_INIT_CHANGE_TRACK: MsgDef = MsgDef {
     id: "mp4-init-change-track",
     params: &["track", "reason", "limit"],

@@ -32,7 +32,7 @@ use ma_store::{
     Workspace,
 };
 use ma_testkit::bmff::EmsgSpec;
-use ma_testkit::bmff_edit::{BoxEdit, BoxSel, apply};
+use ma_testkit::bmff_edit::{BoxEdit, BoxSel, apply, encrypt_entry};
 use ma_testkit::hls::{HlsFixture, HlsSpec};
 use ma_testkit::http::{Fault, TestServer};
 use ma_testkit::{corpus_dir, corpus_file};
@@ -892,11 +892,9 @@ fn reused_track_id_of_audio_gets_no_video() {
     m.close();
 }
 
-/// Variante H.264, puis HEVC, puis de nouveau H.264 (`EXT-X-MAP` à chaque changement) : les trois
-/// parties sont indexées, un message par changement, chaque image dans son codec.
-#[ma_trace::covers("MP4.HLS.01", "DASH.PERIOD.01")]
-#[test]
-fn new_init_codec_change_indexes_all_parts() {
+/// Variante de trois parties de deux segments de `dash_multiperiod` (`EXT-X-MAP` à chacune) :
+/// Period 0 (H.264), Period 1 (HEVC, init retouché par `patch`), suite de la Period 0.
+fn three_parts(patch: impl Fn(&mut Vec<u8>)) -> Env {
     use std::fmt::Write as _;
     let src = corpus_file("dash_multiperiod");
     let src = src.parent().unwrap();
@@ -907,7 +905,11 @@ fn new_init_codec_change_indexes_all_parts() {
     );
     for (part, dir, segs) in [(0, "", [1, 2]), (1, "p1/", [1, 2]), (2, "", [3, 4])] {
         let init = format!("{dir}init-0.m4s");
-        std::fs::copy(src.join(init), tmp.path().join(format!("i{part}.mp4"))).unwrap();
+        let mut bytes = std::fs::read(src.join(init)).unwrap();
+        if part == 1 {
+            patch(&mut bytes);
+        }
+        std::fs::write(tmp.path().join(format!("i{part}.mp4")), bytes).unwrap();
         writeln!(pl, "#EXT-X-MAP:URI=\"i{part}.mp4\"").unwrap();
         for k in segs {
             let name = format!("s{part}-{k}.m4s");
@@ -928,6 +930,15 @@ fn new_init_codec_change_indexes_all_parts() {
     .unwrap();
     let mut env = env_at(tmp.path().to_path_buf(), "master.m3u8", None);
     env.tmp = Some(tmp);
+    env
+}
+
+/// Variante H.264, puis HEVC, puis de nouveau H.264 (`EXT-X-MAP` à chaque changement) : les trois
+/// parties sont indexées, un message par changement, chaque image dans son codec.
+#[ma_trace::covers("MP4.HLS.01", "DASH.PERIOD.01")]
+#[test]
+fn new_init_codec_change_indexes_all_parts() {
+    let env = three_parts(|_| {});
     let m = env.indexed(0);
     let msgs = messages(&*m);
     assert_eq!(per_segment(&*m), vec![PER_SEGMENT as usize; 6]);
@@ -954,6 +965,63 @@ fn new_init_codec_change_indexes_all_parts() {
             assert!(syn.data(d, &|| false).unwrap().poc.is_some());
         }
     }
+    m.close();
+}
+
+/// H.264 en clair, HEVC chiffré, H.264 en clair : les deux parties en clair sont indexées et
+/// lisibles, l'une à la suite de l'autre ; rien de la partie chiffrée n'est lu ni rendu.
+#[ma_trace::covers("MP4.HLS.01", "MP4.ENC.01")]
+#[test]
+fn clear_parts_around_an_encrypted_one_are_readable() {
+    let env = three_parts(|b| {
+        let sel = BoxSel::parse("moov/trak/mdia/minf/stbl/stsd/hvc1").unwrap();
+        *b = encrypt_entry(b, &sel, [7; 16]).unwrap();
+    });
+    let m = env.indexed(0);
+    let msgs = messages(&*m);
+    let full = PER_SEGMENT as usize;
+    assert_eq!(per_segment(&*m), [full, full, 0, 0, full, full]);
+    assert_eq!(init_changes(&msgs, "encrypted").len(), 1, "{msgs:?}");
+    assert_eq!(init_changes(&msgs, "codec").len(), 0);
+    let v = video(&*m);
+    let (src, syn) = (m.source(v).unwrap(), m.syntax(v).unwrap());
+    assert_eq!(src.len(), 200);
+    let mut au = Vec::new();
+    for d in 0..200 {
+        assert_eq!(src.codec_at(d), Codec::H264);
+        src.read_au(d, &mut au).unwrap();
+    }
+    for d in [99, 100, 199] {
+        let f = syn.frame(d, &|| false).unwrap();
+        assert!(f.syntax.interpretable, "image {d}");
+    }
+    m.close();
+}
+
+/// Le nouvel init échange les `track_ID` de la vidéo et de l'audio, puis un trou de `tfdt` dans la
+/// vidéo seule : le constat dit la vidéo (piste 1), pas l'audio qui portait cet identifiant.
+#[ma_trace::covers("MP4.HLS.01", "MP4.CHECK.05")]
+#[test]
+fn tfdt_gap_after_swapped_track_ids_cites_the_video() {
+    let env = ref_variant(5, |b| swap_ids(b));
+    patch_segments(&env, 5, |b| swap_ids(b));
+    let path = env.tmp.as_ref().unwrap().path().join("seg7.m4s");
+    let mut seg = std::fs::read(&path).unwrap();
+    // Vidéo : 1er `traf` du fragment.
+    let (at, _) = ma_testkit::bmff::find_boxes(&seg, &[*b"moof", *b"traf", *b"tfdt"])[0];
+    assert_eq!(seg[at + 8], 1, "tfdt version 1");
+    let v = u64::from_be_bytes(seg[at + 12..at + 20].try_into().unwrap());
+    seg[at + 12..at + 20].copy_from_slice(&(v + 1000).to_be_bytes());
+    std::fs::write(&path, seg).unwrap();
+    let m = env.indexed(0);
+    let msgs = messages(&*m);
+    let gaps: Vec<_> = msgs
+        .iter()
+        .filter(|x| x.id == "mp4-tfdt-gap")
+        .map(|x| param(x, "track"))
+        .collect();
+    assert_ne!(gaps.len(), 0);
+    assert!(gaps.iter().all(|t| *t == Some(&Param::UInt(1))), "{gaps:?}");
     m.close();
 }
 

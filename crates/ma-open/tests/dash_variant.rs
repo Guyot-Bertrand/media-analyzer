@@ -35,7 +35,7 @@ use ma_testkit::bmff::{
     EmsgSpec, SidxLeaf, emsg_box, find_boxes, insert_top, set_track_id, shift_tfdt, sidx_tree,
     top_level,
 };
-use ma_testkit::bmff_edit::{BoxEdit, BoxSel, apply, box_range};
+use ma_testkit::bmff_edit::{BoxEdit, BoxSel, apply, box_range, encrypt_entry};
 use ma_testkit::dash::{DashFixture, DashSpec, MpdEdit};
 use ma_testkit::http::{Fault, TestServer};
 use ma_testkit::{corpus_file, manifest};
@@ -883,6 +883,134 @@ fn renumbered_track_is_still_checked() {
     assert_eq!(found[0].decode_idx, Some(350));
     assert_eq!(param(found[0], "segment"), Some(&Param::UInt(7)));
     m.close();
+}
+
+/// Vidéo renumérotée de 1 en 2, puis un trou de `tfdt` : le constat de continuité dit la piste 1,
+/// comme les contrôles déclarés du même fragment.
+#[covers("DASH.PERIOD.01", "MP4.CHECK.05")]
+#[test]
+fn tfdt_gap_of_a_renumbered_video_cites_the_public_track() {
+    let env = corpus("dash_multiperiod");
+    let path = env.path("p1/seg-0-3.m4s");
+    let mut seg = std::fs::read(&path).unwrap();
+    shift_tfdt(&mut seg, 0, 1000);
+    std::fs::write(&path, seg).unwrap();
+    renumber(&env, &period1_files(), 1, 2);
+    let m = env.indexed(0);
+    let msgs = messages(&*m);
+    let tracks: Vec<_> = msgs
+        .iter()
+        .filter(|x| x.id == "mp4-tfdt-gap")
+        .map(|x| (param(x, "track"), param(x, "segment")))
+        .collect();
+    // Le trou, puis le retour à l'horloge d'origine au segment suivant.
+    let track = Some(&Param::UInt(1));
+    assert_eq!(
+        tracks,
+        [
+            (track, Some(&Param::UInt(8))),
+            (track, Some(&Param::UInt(9)))
+        ]
+    );
+    m.close();
+}
+
+/// Init et segments vidéo de la Period 1 de `dash_multiperiod`.
+fn period1_files() -> Vec<String> {
+    std::iter::once("p1/init-0.m4s".to_owned())
+        .chain((1..=5).map(|k| format!("p1/seg-0-{k}.m4s")))
+        .collect()
+}
+
+/// Entrée vidéo `kind` de l'init `file` de `env` rendue chiffrée.
+fn encrypt_init(env: &Env, file: &str, kind: &str) {
+    let path = env.path(file);
+    let sel = BoxSel::parse(&format!("moov/trak/mdia/minf/stbl/stsd/{kind}")).unwrap();
+    let b = encrypt_entry(&std::fs::read(&path).unwrap(), &sel, [7; 16]).unwrap();
+    std::fs::write(&path, b).unwrap();
+}
+
+/// Les 300 images de la Period 0 en clair, comme dans son fichier d'origine : octets et syntaxe ;
+/// aucune image de la Period 1, chiffrée. Le chiffrement et la fin de l'indexation de la piste
+/// sont dits, une fois chacun, au segment qui ouvre la Period.
+fn assert_clear_part_kept(env: &Env, m: &dyn MediaFile) {
+    let msgs = messages(m);
+    let v = video(m);
+    let src = m.source(v).expect("la partie en clair a une source");
+    assert_eq!(src.len(), 300);
+    let mut per = vec![PER_SEGMENT; 6];
+    per.resize(11, 0);
+    assert_eq!(per_segment(m), per);
+    m.store().flush().unwrap();
+    let syn = m.syntax(v).expect("la partie en clair a sa syntaxe");
+    let [origin, _] = originals(env);
+    let (o_src, o_syn) = (origin.source(1).unwrap(), origin.syntax(1).unwrap());
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    for d in [0, 150, 299] {
+        src.read_au(d, &mut a).unwrap();
+        o_src.read_au(d, &mut b).unwrap();
+        assert!(a == b, "octets de l'AU {d}");
+        let (got, want) = (
+            syn.frame(d, &|| false).unwrap(),
+            o_syn.frame(d, &|| false).unwrap(),
+        );
+        assert!(got.syntax.interpretable, "image {d}");
+        assert_eq!(got.syntax.units, want.syntax.units, "image {d}");
+        assert_eq!(
+            syn.data(d, &|| false).unwrap().poc,
+            o_syn.data(d, &|| false).unwrap().poc
+        );
+    }
+    let change = init_changes(&msgs, "encrypted");
+    assert_eq!(change.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(count(&msgs, "mp4-init-change-track"), 1);
+    assert_eq!(count(&msgs, "mp4-encrypted"), 1);
+    assert_eq!(change[0].severity, Severity::Warning);
+    assert_eq!(param(change[0], "track"), Some(&Param::UInt(1)));
+    assert_eq!(param(change[0], "segment"), Some(&Param::UInt(6)));
+}
+
+/// H.264 en clair, puis HEVC chiffré.
+#[covers("DASH.PERIOD.01", "MP4.ENC.01")]
+#[test]
+fn clear_period_kept_before_an_encrypted_one_of_another_codec() {
+    let env = corpus("dash_multiperiod");
+    encrypt_init(&env, "p1/init-0.m4s", "hvc1");
+    let m = env.indexed(0);
+    assert_clear_part_kept(&env, &*m);
+    m.close();
+}
+
+/// H.264 en clair, puis H.264 chiffré dans une piste de `track_ID` `to`.
+fn assert_clear_h264_kept_before_encrypted_h264(to: u32) {
+    let env = same_codec_periods("p1/h-");
+    std::fs::copy(env.path("init-0.m4s"), env.path("p1/h-init.m4s")).unwrap();
+    encrypt_init(&env, "p1/h-init.m4s", "avc1");
+    let mut files = vec!["p1/h-init.m4s".to_owned()];
+    for k in 1..=5 {
+        files.push(format!("p1/h-{k}.m4s"));
+        std::fs::copy(env.path(&format!("seg-0-{k}.m4s")), env.path(&files[k])).unwrap();
+    }
+    if to != 1 {
+        renumber(&env, &files, 1, to);
+    }
+    let m = env.indexed(0);
+    assert_clear_part_kept(&env, &*m);
+    m.close();
+}
+
+/// Même codec, même `track_ID`, chiffré ensuite.
+#[covers("DASH.PERIOD.01", "MP4.ENC.01")]
+#[test]
+fn clear_period_kept_before_an_encrypted_one_of_the_same_track() {
+    assert_clear_h264_kept_before_encrypted_h264(1);
+}
+
+/// Même codec, piste renumérotée et chiffrée ensuite.
+#[covers("DASH.PERIOD.01", "MP4.ENC.01")]
+#[test]
+fn clear_period_kept_before_an_encrypted_renumbered_one() {
+    assert_clear_h264_kept_before_encrypted_h264(2);
 }
 
 /// Nouvel init à deux vidéos, aucune du `track_ID` du film : rien n'est deviné, la vidéo est

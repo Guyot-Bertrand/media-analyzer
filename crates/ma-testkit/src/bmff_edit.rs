@@ -1222,6 +1222,41 @@ pub fn box_range(bytes: &[u8], sel: &BoxSel) -> Result<(usize, usize), BoxEditEr
     Ok((n.at, n.size))
 }
 
+/// Init `bytes` dont l'entrée d'échantillon `sel` (`avc1`, `hvc1`) devient `encv` avec un `sinf`
+/// `cenc` de KID `kid` : les octets des échantillons, eux, restent en clair.
+///
+/// # Errors
+/// Entrée introuvable ou qui n'est pas un conteneur connu.
+pub fn encrypt_entry(bytes: &[u8], sel: &BoxSel, kid: [u8; 16]) -> Result<Vec<u8>, BoxEditError> {
+    fn boxed(kind: FourCc, body: &[&[u8]]) -> Vec<u8> {
+        let body = body.concat();
+        let size = u32::try_from(8 + body.len()).expect("petite boîte");
+        [&size.to_be_bytes()[..], &kind, &body].concat()
+    }
+    let (at, _) = box_range(bytes, sel)?;
+    let sinf = boxed(
+        *b"sinf",
+        &[
+            &boxed(*b"frma", &[&bytes[at + 4..at + 8]]),
+            &boxed(*b"schm", &[&[0; 4], b"cenc", &[0, 1, 0, 0]]),
+            &boxed(
+                *b"schi",
+                &[&boxed(*b"tenc", &[&[0; 4], &[0, 0, 1, 8], &kid])],
+            ),
+        ],
+    );
+    let mut out = apply(
+        bytes,
+        &[BoxEdit::Insert {
+            parent: Some(sel.clone()),
+            after: None,
+            bytes: sinf,
+        }],
+    )?;
+    out[at + 4..at + 8].copy_from_slice(b"encv");
+    Ok(out)
+}
+
 /// Applique les modifications dans l'ordre ; chacune relit l'arbre. Déterministe.
 ///
 /// # Errors

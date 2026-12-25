@@ -591,7 +591,7 @@ mp4-encrypted = Track { $track } is encrypted (scheme { $scheme }, { $kid_known 
 }{ $unknown_systems ->
     [0] {""}
    *[other] , plus { $unknown_systems } unknown system(s)
-}. Nothing is decrypted: the track is neither decoded nor analyzed for syntax; an encrypted video is indexed from its tables only (access points from stss; picture types and GOPs not read).
+}. Nothing is decrypted: its encrypted samples are neither decoded nor analyzed for syntax; a video encrypted from the first init is indexed from its tables only (access points from stss; picture types and GOPs not read).
 mp4-track-id-duplicate = Two tracks share ID { $track }: only the first is read, the other is set aside.
 mp4-no-video = No video track the analyzer reads: the file is opened without pictures; its { $tracks } other track(s) are listed with their units.
 mp4-track-order = Track { $track }: sample { $sample } goes back in time beyond the analyzer window ({ $window } samples); alignments shown as complete before the end of indexing may have missed it.
@@ -601,6 +601,7 @@ mp4-video-tracks-limit = Analyzer limit reached: { $tracks } video tracks; { $li
 mp4-init-change-track = New init: { $reason ->
         [codec] video track { $track } changes codec; its following frames are indexed in the new codec.
         [unsupported] video track { $track } switches to a codec the analyzer does not read; its following frames are not indexed.
+        [encrypted] video track { $track }, in the clear until then, is encrypted; its clear frames stay readable, the following ones are not indexed.
         [config] track { $track } changes codec; its new configuration is applied.
         [new] track { $track } appears without being in the movie; its samples are not indexed.
         [entries] analyzer limit reached, more than { $limit } sample entries for video track { $track }; frames of the new entries are not read.
