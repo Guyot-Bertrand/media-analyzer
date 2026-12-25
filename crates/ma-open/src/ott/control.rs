@@ -134,7 +134,8 @@ pub enum ControlEvent {
     /// Croissante, de 0 à 1 (1 : contrôle fini).
     Progress(f32),
     /// DASH : index `sidx` de la Representation `SegmentBase` `rep`, lu par le contrôle (ou repris
-    /// de la session), rendu avant tout sondage de son fichier ([`super::DashControl`]).
+    /// de la session) ([`super::DashControl`]). Un fichier n'est sondé qu'après son premier
+    /// index, rendu ou illisible ; ses autres index peuvent être rendus après ce sondage.
     Indexed {
         rep: ma_dash::RepRef,
         index: Arc<super::SidxIndex>,

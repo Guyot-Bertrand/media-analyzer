@@ -4,8 +4,9 @@
 //! - **Ordre** : [`phase1`], puis lecture des index `sidx` (vidéo, audio, autres), puis sondage des
 //!   inits et des segments. Un seul groupe de [`NET_CONNECTIONS`] fils sert le tout : un index
 //!   lent n'en occupe qu'un, les autres avancent. Un index partagé (même fichier, `@indexRange` et
-//!   init) est lu une fois, un index déjà lu par la session ne l'est pas ; il est rendu
-//!   ([`ControlEvent::Indexed`]) avant le sondage de son fichier.
+//!   init) est lu une fois, un index déjà lu par la session ne l'est pas. Un fichier n'est
+//!   sondé qu'après son premier index, rendu ([`ControlEvent::Indexed`]) ou illisible ; ses autres
+//!   index (autre `@indexRange` ou init) peuvent être rendus après ce sondage.
 //! - **Sondage** : `HEAD`, sinon début de la ressource ([`probe_job`]) ; le fichier d'un
 //!   `SegmentBase` est sondé une fois, quel que soit le nombre de Representations qui le lisent.
 //! - **Durées mesurées** : celles du `sidx`. Un segment de modèle à `@duration` (le MPD n'y
@@ -15,6 +16,9 @@
 //! - **Débit** (`DASH.CHECK.09`) : [`check_bandwidth`].
 //! - **Bornes** : [`MAX_PROBES`] segments, [`MAX_SIDX_COMPARISONS`] références
 //!   (`dash-control-capped`), messages par identifiant ([`Capped`]), [`INDEX_DEADLINE`] par index.
+//! - **Mémoire** : un index lu attend la taille de son fichier pour être jugé. Tant que ce fichier
+//!   est en sondage, aucun autre de ses index n'est lu ([`Run::parked`]) : hors du budget de
+//!   [`DashIndexes`], seuls restent ceux dont la lecture était en vol quand le sondage a commencé.
 //! - **Annulation** : vue à chaque tranche d'attente ([`SLICE`]) et dans chaque boucle ; les
 //!   messages déjà rendus restent.
 
@@ -97,6 +101,7 @@ impl DashControl {
             reading: HashMap::new(),
             ready: VecDeque::new(),
             files: HashMap::new(),
+            parked: HashMap::new(),
             plain: VecDeque::new(),
             cursor: None,
             live: HashMap::new(),
@@ -201,6 +206,8 @@ struct Run<'a> {
     /// Sondages prêts, avant tout nouvel index (fichiers dont l'index est lu, inits).
     ready: VecDeque<Work>,
     files: HashMap<Url, FileState>,
+    /// Index à lire de chaque fichier en sondage, repris dès qu'il est fini.
+    parked: HashMap<Url, Vec<(IndexKey, Vec<usize>)>>,
     /// Representations dont les segments restent à sonder, et (cible, rang suivant) en cours.
     plain: VecDeque<usize>,
     cursor: Option<(usize, usize)>,
@@ -560,7 +567,7 @@ impl Run<'_> {
     }
 
     /// Rend l'index de chaque Representation de `group` que la session connaît ; pour les autres,
-    /// sa lecture.
+    /// sa lecture, remise à plus tard si le fichier est en sondage.
     #[allow(clippy::option_option)] // comme `next`
     fn request_index(&mut self, key: IndexKey, group: Vec<usize>) -> Option<Option<Work>> {
         let mut waiting = Vec::new();
@@ -574,6 +581,10 @@ impl Run<'_> {
         let Some((file, decl)) = first else {
             return Some(None);
         };
+        if matches!(self.files.get(&file), Some(FileState::Waiting(_))) {
+            self.parked.entry(file).or_default().push((key, waiting));
+            return Some(None);
+        }
         self.reading.insert(key.clone(), waiting);
         Some(Some(Work::Index {
             key,
@@ -769,6 +780,10 @@ impl Run<'_> {
                         self.check()?;
                         self.file_done(t, url, &out);
                     }
+                }
+                // Ses index en attente reprennent leur place, devant les autres.
+                for group in self.parked.remove(url).into_iter().flatten().rev() {
+                    self.groups.push_front(group);
                 }
                 Some(())
             }

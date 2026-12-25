@@ -69,6 +69,9 @@ pub enum Fault {
     /// La faute donnée, pour les seules requêtes `GET` (`HEAD` servi normalement) : ressource
     /// dimensionnée par `HEAD` puis perdue, ou figée, à la lecture.
     OnGet(Box<Fault>),
+    /// La faute donnée, pour les seules requêtes `HEAD` (`GET` servi normalement) : sondage figé
+    /// ou refusé d'une ressource lisible.
+    OnHead(Box<Fault>),
 }
 
 /// Une requête reçue : méthode, chemin (sans requête), en-tête `Range`.
@@ -423,7 +426,8 @@ fn apply_faults(a: &mut Active, list: &mut Vec<Fault>, req: &Request) {
     for (i, f) in list.iter().enumerate() {
         let f = match f {
             Fault::OnGet(inner) if req.method == "GET" => &**inner,
-            Fault::OnGet(_) => continue,
+            Fault::OnHead(inner) if req.method == "HEAD" => &**inner,
+            Fault::OnGet(_) | Fault::OnHead(_) => continue,
             f => f,
         };
         match f {
@@ -455,7 +459,7 @@ fn apply_faults(a: &mut Active, list: &mut Vec<Fault>, req: &Request) {
             Fault::Rate(r) => a.rate = Some(*r),
             Fault::Redirect(to) => a.redirect = Some(to.clone()),
             // Imbriquée : sans effet.
-            Fault::OnGet(_) => {}
+            Fault::OnGet(_) | Fault::OnHead(_) => {}
         }
     }
     for i in consumed.into_iter().rev() {
@@ -712,7 +716,7 @@ fn tls_config() -> (rustls::ServerConfig, String) {
 /// Faute écrite en ligne de commande (`test-http-server --fault <chemin>=<faute>`) : `404`,
 /// `status:<n>`, `status-once:<n>`, `stall`, `hold`, `stall-after:<n>`, `cut:<n>`, `cut-once:<n>`,
 /// `no-range`, `no-accept-ranges`, `no-head`, `no-length`, `latency:<ms>`, `rate:<octets/s>`, `redirect:<cible>`,
-/// `get:<faute>` (la faute pour les seules requêtes `GET`).
+/// `get:<faute>`, `head:<faute>` (la faute pour les seules requêtes `GET`, ou `HEAD`).
 ///
 /// # Errors
 /// Faute inconnue ou valeur illisible.
@@ -746,6 +750,7 @@ pub fn parse_fault(s: &str) -> Result<Fault, String> {
         "rate" => Fault::Rate(num(arg)?),
         "redirect" if !arg.is_empty() => Fault::Redirect(arg.to_string()),
         "get" if !arg.is_empty() => Fault::OnGet(Box::new(parse_fault(arg)?)),
+        "head" if !arg.is_empty() => Fault::OnHead(Box::new(parse_fault(arg)?)),
         _ => return Err(format!("faute inconnue : {s}")),
     })
 }
@@ -758,6 +763,10 @@ mod tests {
     fn faults_parse() {
         assert_eq!(parse_fault("404").unwrap(), Fault::NotFound);
         assert_eq!(parse_fault("hold").unwrap(), Fault::Hold);
+        assert_eq!(
+            parse_fault("head:stall").unwrap(),
+            Fault::OnHead(Box::new(Fault::Stall))
+        );
         assert_eq!(
             parse_fault("no-accept-ranges").unwrap(),
             Fault::NoAcceptRanges

@@ -619,6 +619,137 @@ fn shared_index_reported_once_per_representation() {
     assert_eq!(tops, 1, "{gets} lectures");
 }
 
+/// Clés d'index différentes sur `media.mp4` (un init par Representation).
+const KEYS: usize = 24;
+/// Tâches en vol au plus : index lancés avant que le sondage du fichier commence.
+const IN_FLIGHT: usize = 2 * NET_CONNECTIONS;
+
+/// [`KEYS`] variantes sur `media.mp4`, chacune avec sa clé d'index, puis une sur `other.mp4`.
+fn many_keys() -> Env {
+    use std::fmt::Write as _;
+    let index = sidx_tree(1, 90_000, 0, &[leaves(6)]);
+    let env = one_file(&index, &[("6", 0, 1)]);
+    let at = |n: &str| env.dir.path().join(n);
+    std::fs::copy(at("media.mp4"), at("other.mp4")).unwrap();
+    let mpd = std::fs::read_to_string(at("manifest.mpd")).unwrap();
+    let from = mpd.find("<Representation").unwrap();
+    let to = mpd.find("</AdaptationSet>").unwrap();
+    let rep = &mpd[from..to];
+    let mut all = String::new();
+    for k in 0..KEYS {
+        let range = format!(r#"range="0-{k}""#);
+        let one = rep.replace(r#"range="0-23""#, &range);
+        assert!(one.contains(&range));
+        write!(all, "{}", one.replace(r#"id="0""#, &format!(r#"id="{k}""#))).unwrap();
+    }
+    all += &rep
+        .replace("media.mp4", "other.mp4")
+        .replace(r#"id="0""#, r#"id="other""#);
+    std::fs::write(at("manifest.mpd"), mpd.replace(rep, &all)).unwrap();
+    env
+}
+
+/// Lance le contrôle ; `act` agit quand l'autre fichier est sondé, et rend l'instant de son
+/// action. Rend les événements, le nombre d'index de `media.mp4` rendus avant `act`, et le temps
+/// mis à rendre la main après elle.
+fn act_once_other_is_probed(
+    env: &Env,
+    m: &OttManifest,
+    cancel: &AtomicBool,
+    act: impl Fn() + Sync,
+) -> (Vec<ControlEvent>, usize, Duration) {
+    let other = m.dash().unwrap().variant_reps[KEYS];
+    let read = std::sync::atomic::AtomicUsize::new(0);
+    let mut events = Vec::new();
+    let (before, late) = std::thread::scope(|s| {
+        let raiser = s.spawn(|| {
+            wait_until(|| env.count("HEAD", "/other.mp4") == 1);
+            let before = read.load(Ordering::SeqCst);
+            act();
+            (before, Instant::now())
+        });
+        DashControl::run(
+            m,
+            &ControlOptions::default(),
+            &env.indexes,
+            &env.resolver,
+            cancel,
+            &mut |e| {
+                if matches!(&e, ControlEvent::Indexed { rep, .. } if *rep != other) {
+                    read.fetch_add(1, Ordering::SeqCst);
+                }
+                events.push(e);
+            },
+        );
+        let done = Instant::now();
+        let (before, at) = raiser.join().unwrap();
+        (before, done.saturating_duration_since(at))
+    });
+    (events, before, late)
+}
+
+/// Fichier au `HEAD` figé, lu par beaucoup de clés d'index : ses autres index attendent au lieu de
+/// s'accumuler en mémoire, un autre fichier avance, l'annulation reste immédiate.
+#[covers("DASH.SEG.04", "DASH.CHECK.12")]
+#[test]
+fn frozen_file_does_not_pile_up_indexes() {
+    let env = many_keys();
+    let m = env.manifest();
+    env.server
+        .fault("/media.mp4", Fault::OnHead(Box::new(Fault::Stall)));
+    let cancel = AtomicBool::new(false);
+    let (events, _, late) =
+        act_once_other_is_probed(&env, &m, &cancel, || cancel.store(true, Ordering::SeqCst));
+    assert!(late < Duration::from_millis(500), "{late:?}");
+    assert!(!finished(&events));
+    let read = indexed(&events);
+    assert!(read.contains(&m.dash().unwrap().variant_reps[KEYS]));
+    // Rendus et demandés : ceux qui étaient en vol quand le sondage a commencé.
+    assert!((2..=IN_FLIGHT + 1).contains(&read.len()), "{}", read.len());
+    let asked = env.server.requests();
+    let asked = asked.iter().filter(|(_, p, r)| {
+        p == "/media.mp4" && r.as_deref().is_some_and(|r| r.starts_with("bytes=24-"))
+    });
+    assert!(asked.count() <= IN_FLIGHT);
+}
+
+/// Même fichier, dont le `HEAD` finit par répondre : les index en attente sont lus, chaque
+/// Representation est jugée ; de même s'il échoue, avec son message.
+#[covers("DASH.SEG.04", "DASH.CHECK.05", "DASH.CHECK.12")]
+#[test]
+fn waiting_indexes_resume_after_the_probe() {
+    for missing in [false, true] {
+        let env = many_keys();
+        let m = env.manifest();
+        let head = |f| env.server.fault("/media.mp4", Fault::OnHead(Box::new(f)));
+        head(Fault::Hold);
+        let cancel = AtomicBool::new(false);
+        let (events, before, _) = act_once_other_is_probed(&env, &m, &cancel, || {
+            // Posée avant la levée : la requête retenue est servie avec elle.
+            if missing {
+                std::fs::remove_file(env.dir.path().join("media.mp4")).unwrap();
+            }
+            env.server.clear_faults("/media.mp4");
+        });
+        assert!((1..=IN_FLIGHT).contains(&before), "{before}");
+        assert!(finished(&events), "{events:?}");
+        let msgs = messages(&events);
+        assert_eq!(env.count("HEAD", "/other.mp4"), 1);
+        if missing {
+            // Index lus : segment injoignable ; les autres : index injoignable. Une fois chacune.
+            let read = indexed(&events).len() - 1;
+            let lost = with_id(&msgs, "dash-segment-unreachable").len();
+            let unread = with_id(&msgs, "dash-index-unreachable").len();
+            assert_eq!((lost, unread), (read, KEYS - read), "{msgs:#?}");
+        } else {
+            assert_eq!(env.count("HEAD", "/media.mp4"), 1);
+            assert_eq!(indexed(&events).len(), KEYS + 1);
+            assert!(faults(&msgs).is_empty(), "{msgs:#?}");
+            assert_eq!(with_id(&msgs, "dash-bandwidth-measured").len(), KEYS + 1);
+        }
+    }
+}
+
 /// Index au-delà de la mémoire de la session : lu et contrôlé, pas gardé, et c'est dit.
 #[covers("DASH.SEG.04")]
 #[test]
