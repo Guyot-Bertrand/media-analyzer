@@ -172,7 +172,11 @@ impl DashModel {
     ///
     /// # Errors
     /// Ceux de [`ma_dash::segments`].
-    pub fn segments_in(&self, sg: &mut Segmenter<'_>, r: RepRef) -> Result<DashSegments, Finding> {
+    pub(crate) fn segments_in(
+        &self,
+        sg: &mut Segmenter<'_>,
+        r: RepRef,
+    ) -> Result<DashSegments, Finding> {
         Ok(DashSegments {
             inner: sg.segments(r)?,
             origin: self.location.clone(),

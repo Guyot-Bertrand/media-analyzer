@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ma_core::{Message, Param};
-use ma_dash::{Finding, MpdType, RepRef, Segmenter};
+use ma_dash::{AddressingKind, Finding, MpdType, RepRef, Segmenter};
 use ma_hls::RenditionKind;
 use ma_io::{NetErrorKind, Source};
 use ma_store::Store;
@@ -144,7 +144,12 @@ fn read_mpd(
             .ok_or(OpenError::Abandoned)?;
     findings.extend(checked);
     // Constats des `BaseURL` : une fois par élément porteur, bornés (S21-1).
-    findings.extend(ma_dash::base_url_findings(&mpd, &location));
+    findings.extend(
+        ma_dash::base_url_findings_cancellable(&mpd, &location, &mut || {
+            cancel.load(Ordering::SeqCst)
+        })
+        .ok_or(OpenError::Abandoned)?,
+    );
     let live = mpd.kind == MpdType::Dynamic;
     let encrypted = mpd.periods.iter().any(|p| {
         p.adaptation_sets.iter().any(|a| {
@@ -340,6 +345,8 @@ fn summarize(model: &DashModel, sg: &mut Segmenter<'_>, rep: RepRef) -> (Summary
         Ok(it) => {
             let count = it.len();
             let first = it.get(0);
+            // Des segments sans 1er URI calculable (URL jointe trop longue) ne s'ouvrent pas.
+            let unreachable = count > 0 && first.is_none() && it.kind() != AddressingKind::Base;
             let uri = first
                 .as_ref()
                 .map_or_else(|| model.base_url(rep), |s| s.uri.clone());
@@ -357,7 +364,9 @@ fn summarize(model: &DashModel, sg: &mut Segmenter<'_>, rep: RepRef) -> (Summary
                 _ => (0.0, 0.0, 0.0),
             };
             // État d'après les vraies URI (1er segment et init), jamais la base seule.
-            let error = refused(&uri).or_else(|| it.init().and_then(|(u, _)| refused(&u)));
+            let error = refused(&uri)
+                .or_else(|| it.init().and_then(|(u, _)| refused(&u)))
+                .or_else(|| unreachable.then_some(NetErrorKind::Protocol));
             let summary = Summary {
                 uri: shown_url(&uri),
                 segments: u32::try_from(count).unwrap_or(u32::MAX),
