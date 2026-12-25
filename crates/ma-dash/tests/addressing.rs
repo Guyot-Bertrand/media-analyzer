@@ -9,8 +9,9 @@ use ma_trace::covers;
 
 use ma_dash::{
     AddressingKind, ByteRange, Finding, MAX_FINDINGS_PER_MESSAGE, MAX_REP_ID_BYTES,
-    MAX_SEGMENTS_PER_REPRESENTATION, MAX_TEMPLATE_IDENTIFIERS, MAX_URL_BYTES, Mpd, Nanos, RepRef,
-    SegmentIter, Template, Url, base_url, base_url_findings, parse, segments,
+    MAX_SEGMENTS_PER_REPRESENTATION, MAX_TEMPLATE_IDENTIFIERS, MAX_URL_BYTES, Mpd, Nanos,
+    PreparedCounts, RepRef, SegmentIter, Segmenter, Template, Url, base_url, base_url_findings,
+    parse, resolve_base, segments,
 };
 
 fn mpd_at(text: &str, location: &str) -> (Mpd, Url) {
@@ -677,5 +678,143 @@ fn base_url_findings_once_per_level_and_capped() {
             .params
             .iter()
             .any(|(n, v)| *n == "omitted" && *v == Param::UInt(500))
+    );
+}
+
+/// URL trop longues (S22-2, S22-3) : `BaseURL` (avant et après la jonction), `SegmentURL@media`,
+/// `Initialization@sourceURL` et modèle brut au-delà de [`MAX_URL_BYTES`] : refusés, jamais
+/// développés ni joints.
+#[covers("DASH.PARSE.05")]
+#[test]
+fn oversized_urls_refused() {
+    let long = "a".repeat(MAX_URL_BYTES + 1);
+    // `BaseURL` trop longue : sautée (base = emplacement), constat `too_long`.
+    let text = one_rep(
+        "PT2S",
+        &format!("<BaseURL>{long}/</BaseURL>"),
+        r#"id="0""#,
+        r#"<SegmentTemplate media="s$Number$" duration="2" timescale="1"/>"#,
+    );
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    assert_eq!(resolve_base(&mpd, rep(0, 0), &loc), loc);
+    let f = base_url_findings(&mpd, &loc);
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].def.id, "dash-malformed-attribute");
+    assert_eq!(reason(&f[0]).as_deref(), Some("too_long"));
+    assert_eq!(
+        seg_iter(&text).get(0).unwrap().uri.as_str(),
+        "http://h/a/s1"
+    );
+    // Deux niveaux qui, joints, dépassent la borne : le second est sauté.
+    let half = "b".repeat(MAX_URL_BYTES / 2 + 1);
+    let text = format!(
+        r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S">
+<BaseURL>http://h/{half}/</BaseURL>
+<Period id="p0" duration="PT2S"><AdaptationSet contentType="video"><BaseURL>{half}/</BaseURL>
+<Representation id="0" bandwidth="1000"><SegmentTemplate media="s$Number$" duration="2" timescale="1"/></Representation>
+</AdaptationSet></Period></MPD>"#
+    );
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    assert_eq!(
+        resolve_base(&mpd, rep(0, 0), &loc).as_str(),
+        format!("http://h/{half}/")
+    );
+    let f = base_url_findings(&mpd, &loc);
+    assert_eq!(f.len(), 1);
+    assert_eq!(reason(&f[0]).as_deref(), Some("too_long"));
+    assert!(f[0].pos.path.0.contains("AdaptationSet"), "{:?}", f[0].pos);
+    // `SegmentURL@media` et `Initialization@sourceURL` trop longs : aucune URL.
+    let it = seg_iter(&one_rep(
+        "PT2S",
+        "",
+        r#"id="0""#,
+        &format!(
+            r#"<SegmentList duration="2" timescale="1"><Initialization sourceURL="{long}"/><SegmentURL media="{long}"/></SegmentList>"#
+        ),
+    ));
+    assert_eq!(it.len(), 1);
+    assert!(it.get(0).is_none());
+    assert!(it.init().is_none());
+    // Modèle brut trop long : refusé avant toute analyse.
+    assert!(Template::parse(&long).is_err());
+    let text = one_rep(
+        "PT2S",
+        "",
+        r#"id="0""#,
+        &format!(r#"<SegmentTemplate media="{long}" duration="2" timescale="1"/>"#),
+    );
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    assert_eq!(
+        segments(&mpd, rep(0, 0), &loc).unwrap_err().def.id,
+        "dash-template-invalid"
+    );
+}
+
+/// Déclarations partagées lues une fois (revue T6, hors périmètre 1) : 1 000 Representations
+/// héritant d'un `SegmentTemplate` à timeline d'`AdaptationSet` ne font lire qu'un modèle de
+/// média, un d'init et une timeline ; une `SegmentList` partagée, une liste.
+#[covers("DASH.SEG.01")]
+#[test]
+fn shared_declarations_prepared_once() {
+    let reps = |n: usize| {
+        (0..n).fold(String::new(), |mut acc, i| {
+            let _ = write!(acc, r#"<Representation id="r{i}" bandwidth="1000"/>"#);
+            acc
+        })
+    };
+    let s: String = (0..500).fold(String::new(), |mut acc, i| {
+        let _ = write!(acc, r#"<S t="{}" d="2"/>"#, i * 2);
+        acc
+    });
+    let text = format!(
+        r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT1000S">
+<Period id="p0" duration="PT1000S"><AdaptationSet contentType="video">
+<SegmentTemplate media="$RepresentationID$-$Time$.m4s" initialization="$RepresentationID$-init.m4s" timescale="1"><SegmentTimeline>{s}</SegmentTimeline></SegmentTemplate>
+{}
+</AdaptationSet></Period></MPD>"#,
+        reps(1000)
+    );
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    let mut sg = Segmenter::new(&mpd, &loc);
+    for i in 0..1000 {
+        let it = sg.segments(rep(0, i)).unwrap();
+        assert_eq!(it.len(), 500);
+    }
+    let last = sg.segments(rep(0, 999)).unwrap();
+    assert_eq!(last.get(1).unwrap().uri.as_str(), "http://h/a/r999-2.m4s");
+    assert_eq!(last.init().unwrap().0.as_str(), "http://h/a/r999-init.m4s");
+    assert_eq!(
+        sg.prepared(),
+        PreparedCounts {
+            templates: 2,
+            timelines: 1,
+            lists: 0
+        }
+    );
+
+    let urls: String = (0..100).fold(String::new(), |mut acc, i| {
+        let _ = write!(acc, r#"<SegmentURL media="s{i}.m4s"/>"#);
+        acc
+    });
+    let text = format!(
+        r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT200S">
+<Period id="p0" duration="PT200S"><AdaptationSet contentType="video">
+<SegmentList duration="2" timescale="1">{urls}</SegmentList>
+{}
+</AdaptationSet></Period></MPD>"#,
+        reps(1000)
+    );
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    let mut sg = Segmenter::new(&mpd, &loc);
+    for i in 0..1000 {
+        assert_eq!(sg.segments(rep(0, i)).unwrap().len(), 100);
+    }
+    assert_eq!(
+        sg.prepared(),
+        PreparedCounts {
+            templates: 0,
+            timelines: 0,
+            lists: 1
+        }
     );
 }

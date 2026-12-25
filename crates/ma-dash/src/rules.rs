@@ -19,8 +19,8 @@ use crate::messages::{
 };
 use crate::{
     AdaptationSet, AddressingKind, ContentKind, ElementPath, Finding, MAX_FINDINGS_PER_MESSAGE,
-    MAX_PARAM_CHARS, Mpd, MpdType, MultiCommon, Nanos, Period, Pos, RepRef, Representation,
-    Timeline, Url, profile, protection, segments,
+    MAX_PARAM_CHARS, Mpd, MpdType, MultiCommon, Nanos, Period, Pos, PreparedCounts, RepRef,
+    Representation, Segmenter, Timeline, Url, profile, protection,
 };
 
 /// Messages des règles DASH-IF IOP (texte terminé par « (DASH-IF IOP) »).
@@ -33,13 +33,27 @@ pub const IOP_RULES: &[&str] = &[
 /// Entrées `S` examinées au plus par timeline (bornée par la lecture, revérifiée ici).
 const MAX_TIMELINE_STEPS: u64 = 200_000;
 
-struct Out {
+/// Constat d'une timeline situé sur la Representation qui l'utilise.
+type RepEmit = (&'static MsgDef, Severity, Vec<(&'static str, Param)>);
+
+/// Clé d'une timeline examinée : déclaration (adresse), Period, échelle, décalage, durée
+/// déclarée et `startNumber`.
+type TimelineKey = (usize, usize, u32, u64, Option<u64>, u64);
+
+struct Out<'a> {
     findings: Vec<Finding>,
     seen: HashSet<(String, &'static str)>,
     counts: HashMap<&'static str, usize>,
+    /// Segments, chaque déclaration héritée lue une fois.
+    seg: Segmenter<'a>,
+    /// Timelines déjà examinées : résultat et constats à situer sur chaque Representation.
+    timelines: HashMap<TimelineKey, (bool, Vec<RepEmit>)>,
+    timelines_checked: u32,
+    cancel: &'a mut dyn FnMut() -> bool,
+    cancelled: bool,
 }
 
-impl Out {
+impl Out<'_> {
     fn emit(
         &mut self,
         pos: &Pos,
@@ -81,7 +95,7 @@ fn at(pos: &Pos, suffix: &str) -> Pos {
     }
 }
 
-fn missing(out: &mut Out, pos: &Pos, attribute: &str) {
+fn missing(out: &mut Out<'_>, pos: &Pos, attribute: &str) {
     out.emit(
         pos,
         &DASH_MISSING_ATTRIBUTE,
@@ -90,16 +104,43 @@ fn missing(out: &mut Out, pos: &Pos, attribute: &str) {
     );
 }
 
+/// Travail d'un contrôle : déclarations lues et timelines examinées, chacune une fois quel que
+/// soit le nombre de Representations qui en héritent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CheckWork {
+    pub timelines_checked: u32,
+    pub prepared: PreparedCounts,
+}
+
 /// Contrôles du MPD (aucune requête : `location` sert seulement de base au calcul des segments).
 #[must_use]
 pub fn check(mpd: &Mpd, location: &Url) -> Vec<Finding> {
+    check_cancellable(mpd, location, &mut || false).map_or_else(Vec::new, |(f, _)| f)
+}
+
+/// [`check`] annulable : `cancelled` est consulté avant chaque Representation ; vrai, le
+/// contrôle s'arrête et rend `None`.
+#[must_use]
+pub fn check_cancellable(
+    mpd: &Mpd,
+    location: &Url,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Option<(Vec<Finding>, CheckWork)> {
     let mut out = Out {
         findings: Vec::new(),
         seen: HashSet::new(),
         counts: HashMap::new(),
+        seg: Segmenter::new(mpd, location),
+        timelines: HashMap::new(),
+        timelines_checked: 0,
+        cancel: cancelled,
+        cancelled: false,
     };
     mpd_level(&mut out, mpd);
     periods(&mut out, mpd, location);
+    if out.cancelled {
+        return None;
+    }
     profile::check(mpd, &mut |pos, def, sev, params| {
         out.emit(pos, def, sev, params);
     });
@@ -150,10 +191,14 @@ pub fn check(mpd: &Mpd, location: &Url) -> Vec<Finding> {
             ],
         });
     }
-    out.findings
+    let work = CheckWork {
+        timelines_checked: out.timelines_checked,
+        prepared: out.seg.prepared(),
+    };
+    Some((out.findings, work))
 }
 
-fn mpd_level(out: &mut Out, mpd: &Mpd) {
+fn mpd_level(out: &mut Out<'_>, mpd: &Mpd) {
     if mpd.profiles.is_empty() {
         missing(out, &at(&mpd.pos, "@profiles"), "MPD@profiles");
     }
@@ -180,7 +225,7 @@ fn mpd_level(out: &mut Out, mpd: &Mpd) {
     }
 }
 
-fn dup(out: &mut Out, pos: &Pos, element: &str, id: &str) {
+fn dup(out: &mut Out<'_>, pos: &Pos, element: &str, id: &str) {
     out.emit(
         pos,
         &DASH_DUPLICATE_ID,
@@ -189,7 +234,7 @@ fn dup(out: &mut Out, pos: &Pos, element: &str, id: &str) {
     );
 }
 
-fn periods(out: &mut Out, mpd: &Mpd, location: &Url) {
+fn periods(out: &mut Out<'_>, mpd: &Mpd, location: &Url) {
     // Fin de la Period précédente, sinon (durée inconnue) son début : un `@start` qui recule
     // reste vu.
     let mut prev_end: Option<Nanos> = None;
@@ -220,6 +265,9 @@ fn periods(out: &mut Out, mpd: &Mpd, location: &Url) {
             out.emit(&p.pos, &DASH_PERIOD_EMPTY, Severity::Warning, Vec::new());
         }
         period(out, mpd, pi, p, location);
+        if out.cancelled {
+            return;
+        }
     }
     // Fin de la dernière Period (les trous sont signalés à part) contre la durée totale, au
     // chemin de la dernière Period.
@@ -254,7 +302,7 @@ fn ms_between(a: Nanos, b: Nanos) -> Param {
     Param::UInt(b.0.saturating_sub(a.0) / 1_000_000)
 }
 
-fn period(out: &mut Out, mpd: &Mpd, pi: usize, p: &Period, location: &Url) {
+fn period(out: &mut Out<'_>, mpd: &Mpd, pi: usize, p: &Period, location: &Url) {
     let mut set_ids = HashSet::new();
     let mut rep_ids = HashSet::new();
     for es in &p.event_streams {
@@ -279,6 +327,10 @@ fn period(out: &mut Out, mpd: &Mpd, pi: usize, p: &Period, location: &Url) {
         );
         let mut broken = HashSet::new();
         for (ri, r) in a.representations.iter().enumerate() {
+            if (out.cancel)() {
+                out.cancelled = true;
+                return;
+            }
             match &r.id {
                 None => missing(out, &at(&r.pos, "@id"), "Representation@id"),
                 Some(id) => {
@@ -314,19 +366,19 @@ fn period(out: &mut Out, mpd: &Mpd, pi: usize, p: &Period, location: &Url) {
                 set: u32::try_from(si).unwrap_or(u32::MAX),
                 rep: u32::try_from(ri).unwrap_or(u32::MAX),
             };
-            if !addressing(out, mpd, (p, a, r), rep, location) {
+            if !addressing(out, mpd, (pi, p, a, r), rep, location) {
                 broken.insert(ri);
             }
         }
-        durations(out, mpd, (pi, si), p, a, &broken, location);
+        durations(out, (pi, si), p, a, &broken);
     }
 }
 
 /// Étendue déclarée des segments d'une Representation : nombre, durée totale et plus longue
 /// durée de segment (premier ou dernier), en nanosecondes. `None` : adressage `SegmentBase`,
 /// liste bornée ou vide, rang inconnu.
-fn extent(mpd: &Mpd, rep: RepRef, location: &Url) -> Option<(AddressingKind, u64, u64, u64)> {
-    let it = segments(mpd, rep, location).ok()?;
+fn extent(out: &mut Out<'_>, rep: RepRef) -> Option<(AddressingKind, u64, u64, u64)> {
+    let it = out.seg.segments(rep).ok()?;
     if it.capped() || it.is_empty() || it.kind() == AddressingKind::Base {
         return None;
     }
@@ -348,13 +400,11 @@ fn extent(mpd: &Mpd, rep: RepRef, location: &Url) -> Option<(AddressingKind, u64
 /// Somme des durées de chaque Representation contre sa Period (timeline et liste) et nombre de
 /// segments des Representations vidéo de même durée totale (DASH.CHECK.04, partie déclarée).
 fn durations(
-    out: &mut Out,
-    mpd: &Mpd,
+    out: &mut Out<'_>,
     (pi, si): (usize, usize),
     p: &Period,
     a: &AdaptationSet,
     broken: &HashSet<usize>,
-    location: &Url,
 ) {
     let (Ok(period), Ok(set)) = (u32::try_from(pi), u32::try_from(si)) else {
         return;
@@ -365,9 +415,7 @@ fn durations(
             continue;
         }
         let Ok(rep) = u32::try_from(ri) else { return };
-        let Some((kind, count, total, longest)) =
-            extent(mpd, RepRef { period, set, rep }, location)
-        else {
+        let Some((kind, count, total, longest)) = extent(out, RepRef { period, set, rep }) else {
             continue;
         };
         if kind != AddressingKind::TemplateNumber
@@ -406,7 +454,7 @@ fn durations(
     }
 }
 
-fn adaptation_set(out: &mut Out, a: &AdaptationSet) {
+fn adaptation_set(out: &mut Out<'_>, a: &AdaptationSet) {
     // `avc1`/`avc3` et `hvc1`/`hev1` : même famille (seul le placement des paramètres diffère).
     let family = |c: &str| {
         match c.split('.').next().unwrap_or("").trim() {
@@ -478,7 +526,7 @@ fn codec_profile(codecs: &str) -> Option<(&str, &str)> {
 /// `@bitstreamSwitching=true` (DASH-IF IOP) : les inits doivent convenir à toutes les
 /// Representations ; des profils AVC ou HEVC différents ne le permettent pas. La comparaison des
 /// inits elles-mêmes vient avec les segments.
-fn bitstream_switching(out: &mut Out, a: &AdaptationSet) {
+fn bitstream_switching(out: &mut Out<'_>, a: &AdaptationSet) {
     let mut profiles = HashSet::new();
     let mut codecs: Vec<&str> = Vec::new();
     for r in &a.representations {
@@ -505,9 +553,9 @@ fn bitstream_switching(out: &mut Out, a: &AdaptationSet) {
 /// Contrôles d'adressage d'une Representation ; faux si ses segments ne sont pas calculables
 /// (aucune information, modèle invalide, timeline arrêtée).
 fn addressing(
-    out: &mut Out,
+    out: &mut Out<'_>,
     mpd: &Mpd,
-    (p, a, r): (&Period, &AdaptationSet, &Representation),
+    (pi, p, a, r): (usize, &Period, &AdaptationSet, &Representation),
     rep: RepRef,
     location: &Url,
 ) -> bool {
@@ -577,14 +625,17 @@ fn addressing(
             .filter_map(|l| l.template.as_ref())
             .find_map(|t| t.media.as_deref().map(|m| (m, &t.pos)));
         if let Some((m, tpos)) = media {
-            let number = m.contains("$Number");
-            let time = m.contains("$Time");
+            let long = m.len() > crate::MAX_URL_BYTES;
+            let number = !long && m.contains("$Number");
+            let time = !long && m.contains("$Time");
             let no_timeline = timeline.is_none();
-            let bad = if time {
-                number || no_timeline
-            } else {
-                number && no_timeline && duration.is_none()
-            };
+            // Modèle brut trop long : invalide sans être lu (S22-3), en temps constant.
+            let bad = long
+                || if time {
+                    number || no_timeline
+                } else {
+                    number && no_timeline && duration.is_none()
+                };
             ok &= !bad;
             if bad {
                 out.emit(
@@ -608,7 +659,50 @@ fn addressing(
         );
     }
     if let Some(tl) = timeline {
-        ok &= timeline_checks(out, mpd, p, a, r, &tl, timescale, pto, duration);
+        ok &= shared_timeline(out, mpd, (pi, p, a, r), &tl, timescale, pto, duration);
+    }
+    ok
+}
+
+/// Contrôles d'une timeline, examinée une fois si elle est partagée ; ses constats propres à la
+/// Representation sont rejoués sur chacune.
+fn shared_timeline(
+    out: &mut Out<'_>,
+    mpd: &Mpd,
+    (pi, p, a, r): (usize, &Period, &AdaptationSet, &Representation),
+    tl: &std::sync::Arc<Timeline>,
+    timescale: u32,
+    pto: u64,
+    duration: Option<u64>,
+) -> bool {
+    let start_number = [&r.segment_info, &a.segment_info, &p.segment_info]
+        .iter()
+        .filter_map(|l| {
+            l.template
+                .as_ref()
+                .map(|t| &t.common)
+                .or(l.list.as_ref().map(|t| &t.common))
+        })
+        .find_map(|c| c.start_number)
+        .unwrap_or(1);
+    let key = (
+        std::sync::Arc::as_ptr(tl) as usize,
+        pi,
+        timescale,
+        pto,
+        duration,
+        start_number,
+    );
+    let (ok, emits) = if let Some(v) = out.timelines.get(&key) {
+        v.clone()
+    } else {
+        out.timelines_checked += 1;
+        let v = timeline_checks(out, mpd, p, tl, timescale, pto, duration, start_number);
+        out.timelines.insert(key, v.clone());
+        v
+    };
+    for (def, sev, params) in emits {
+        out.emit(&r.pos, def, sev, params);
     }
     ok
 }
@@ -629,28 +723,25 @@ fn ticks_ms(ticks: u64, timescale: u32) -> u64 {
     to_ns(ticks, timescale).map_or(u64::MAX, |n| n / 1_000_000)
 }
 
+/// Contrôles d'une timeline : constats situés sur ses `S` émis, constats situés sur la
+/// Representation rendus (le premier de chaque message) avec le résultat.
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn timeline_checks(
-    out: &mut Out,
+    out: &mut Out<'_>,
     mpd: &Mpd,
     p: &Period,
-    a: &AdaptationSet,
-    r: &Representation,
     tl: &Timeline,
     timescale: u32,
     pto: u64,
     declared: Option<u64>,
-) -> bool {
-    let start_number = [&r.segment_info, &a.segment_info, &p.segment_info]
-        .iter()
-        .filter_map(|l| {
-            l.template
-                .as_ref()
-                .map(|t| &t.common)
-                .or(l.list.as_ref().map(|t| &t.common))
-        })
-        .find_map(|c| c.start_number)
-        .unwrap_or(1);
+    start_number: u64,
+) -> (bool, Vec<RepEmit>) {
+    let mut rep_emits: Vec<RepEmit> = Vec::new();
+    let mut on_rep = |def: &'static MsgDef, sev: Severity, params: Vec<(&'static str, Param)>| {
+        if !rep_emits.iter().any(|(d, _, _)| d.id == def.id) {
+            rep_emits.push((def, sev, params));
+        }
+    };
     let mut number = start_number;
     let mut cursor: Option<u64> = None;
     let mut steps = 0u64;
@@ -678,7 +769,7 @@ fn timeline_checks(
                     ("reason", text("zero")),
                 ],
             );
-            return false;
+            return (false, rep_emits);
         }
         if s.r < -1 || (s.r == -1 && entries.get(i + 1).is_some_and(|n| n.t.is_none())) {
             out.emit(
@@ -687,7 +778,7 @@ fn timeline_checks(
                 Severity::Error,
                 vec![("repeat", Param::Int(s.r))],
             );
-            return false;
+            return (false, rep_emits);
         }
         let t = s.t.or(cursor).unwrap_or(0);
         if let Some(c) = cursor {
@@ -732,8 +823,7 @@ fn timeline_checks(
         if let Some(max) = mpd.max_segment_duration
             && to_ns(s.d, timescale).is_some_and(|ns| too_long(ns, max))
         {
-            out.emit(
-                &r.pos,
+            on_rep(
                 &DASH_SEGMENT_TOO_LONG,
                 Severity::Warning,
                 vec![("segment", Param::UInt(number))],
@@ -757,8 +847,7 @@ fn timeline_checks(
             && !last_alone
             && s.d.abs_diff(dd) > dd / 2
         {
-            out.emit(
-                &r.pos,
+            on_rep(
                 &DASH_SEGMENT_DURATION_DEVIATION,
                 Severity::Warning,
                 vec![
@@ -770,13 +859,13 @@ fn timeline_checks(
         }
         steps = steps.saturating_add(count);
         if steps > MAX_TIMELINE_STEPS {
-            return false;
+            return (false, rep_emits);
         }
         let Some(span) = s.d.checked_mul(count) else {
-            return false;
+            return (false, rep_emits);
         };
         let Some(end) = t.checked_add(span) else {
-            return false;
+            return (false, rep_emits);
         };
         number = number.saturating_add(count);
         cursor = Some(end);
@@ -798,10 +887,10 @@ fn timeline_checks(
             }
         }
     }
-    true
+    (true, rep_emits)
 }
 
-fn event_stream(out: &mut Out, p: &Period, es: &crate::EventStream) {
+fn event_stream(out: &mut Out<'_>, p: &Period, es: &crate::EventStream) {
     if es.scheme.is_none() {
         missing(out, &at(&es.pos, "@schemeIdUri"), "EventStream@schemeIdUri");
     }

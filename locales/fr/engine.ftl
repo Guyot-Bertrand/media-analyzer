@@ -716,6 +716,7 @@ dash-malformed-attribute = Valeur mal formée : { $attribute } = { $value } ({ 
     [missing] attribut obligatoire absent
     [unsafe_id] identifiant inutilisable dans un chemin, aucun segment
     [zero] valeur nulle, aucun segment
+    [too_long] URL de plus de 16 Kio, ignorée
    *[syntax] syntaxe
 }).
 dash-findings-capped = Message { $message } trop fréquent : { $omitted } occurrence(s) suivante(s) non gardée(s).

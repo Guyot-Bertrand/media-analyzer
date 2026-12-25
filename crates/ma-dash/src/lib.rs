@@ -31,7 +31,8 @@ mod time;
 mod xml;
 
 pub use addressing::{
-    AddressingKind, MAX_SEGMENTS_PER_REPRESENTATION, SegmentIter, SegmentRef, segments,
+    AddressingKind, MAX_SEGMENTS_PER_REPRESENTATION, PreparedCounts, SegmentIter, SegmentRef,
+    Segmenter, segments,
 };
 pub use base_url::{RepRef, base_url, base_url_findings, resolve_base};
 pub use finding::{ElementPath, Finding, Pos};
@@ -43,7 +44,7 @@ pub use model::{
 pub use parse::{parse, parse_str};
 pub use profile::KNOWN_PROFILES;
 pub use protection::drm_system_of_uuid;
-pub use rules::{IOP_RULES, check};
+pub use rules::{CheckWork, IOP_RULES, check, check_cancellable};
 pub use segment_info::{
     ByteRange, MultiCommon, S, SegmentBaseDecl, SegmentInfoDecl, SegmentListDecl,
     SegmentTemplateDecl, SegmentUrl, Timeline, UrlRange,

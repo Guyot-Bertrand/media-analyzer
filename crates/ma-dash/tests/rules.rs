@@ -9,8 +9,8 @@ use ma_core::{Param, Severity};
 use ma_trace::covers;
 
 use ma_dash::{
-    Finding, IOP_RULES, RepRef, Url, check, drm_system_of_uuid, live_window, messages, parse,
-    parse_datetime, sub,
+    Finding, IOP_RULES, RepRef, Url, check, check_cancellable, drm_system_of_uuid, live_window,
+    messages, parse, parse_datetime, sub,
 };
 
 fn loc() -> Url {
@@ -852,4 +852,41 @@ fn single_file_base_url_on_adaptation_set() {
         "{:?}",
         summary(&c)
     );
+}
+
+/// `check` annulable entre deux Representations (revue T6) : le rappel est consulté une fois
+/// par Representation ; levé après la 5e, le contrôle s'arrête à la 6e consultation. Une
+/// timeline partagée n'est examinée qu'une fois.
+#[covers("DASH.CHECK.02")]
+#[test]
+fn check_cancellable_between_representations() {
+    let reps = (0..100).fold(String::new(), |mut acc, i| {
+        let _ = write!(
+            acc,
+            r#"<Representation id="r{i}" bandwidth="{}"/>"#,
+            1000 + i
+        );
+        acc
+    });
+    let text = timeline(r#"<S t="0" d="270000" r="2"/>"#)
+        .replace(r#"<Representation id="0" bandwidth="1000"/>"#, &reps)
+        .replace(r#"<Representation id="1" bandwidth="2000"/>"#, "");
+    let (mpd, _) = parse(text.as_bytes(), &loc()).unwrap();
+    let mut calls = 0u32;
+    let out = check_cancellable(&mpd, &loc(), &mut || {
+        calls += 1;
+        calls > 5
+    });
+    assert!(out.is_none());
+    assert_eq!(calls, 6);
+    let mut calls = 0u32;
+    let (findings, work) = check_cancellable(&mpd, &loc(), &mut || {
+        calls += 1;
+        false
+    })
+    .unwrap();
+    assert_eq!(calls, 100);
+    assert_eq!(findings, check(&mpd, &loc()));
+    assert_eq!(work.timelines_checked, 1);
+    assert_eq!(work.prepared.timelines, 1);
 }

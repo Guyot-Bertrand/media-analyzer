@@ -71,8 +71,12 @@ impl Template {
     /// # Errors
     /// `dash-template-invalid` : identifiant inconnu, `$` non fermé, format autre que `%0Nd`
     /// (largeur de 1 à [`MAX_FORMAT_WIDTH`]), format sur `$RepresentationID$`, ou plus de
-    /// [`MAX_TEMPLATE_IDENTIFIERS`] identifiants (position par défaut, à situer par l'appelant).
+    /// [`MAX_TEMPLATE_IDENTIFIERS`] identifiants, ou modèle brut plus long que [`MAX_URL_BYTES`],
+    /// refusé avant toute analyse (position par défaut, à situer par l'appelant).
     pub fn parse(raw: &str) -> Result<Template, Finding> {
+        if raw.len() > MAX_URL_BYTES {
+            return Err(invalid(raw));
+        }
         let mut parts = Vec::new();
         let mut idents = 0usize;
         let mut lit = String::new();
@@ -133,6 +137,20 @@ impl Template {
             parts.push(Part::Lit(lit));
         }
         Ok(Template { parts })
+    }
+
+    /// Longueur maximale d'un développement pour `rep_id` (valeurs numériques les plus longues),
+    /// sans rien allouer.
+    #[must_use]
+    pub fn max_len(&self, rep_id: &str) -> usize {
+        self.parts
+            .iter()
+            .map(|p| match p {
+                Part::Lit(s) => s.len(),
+                Part::Id(Ident::RepresentationId, _) => encoded_len(rep_id),
+                Part::Id(_, w) => (*w).max(20),
+            })
+            .fold(0usize, usize::saturating_add)
     }
 
     /// Vrai si le modèle porte `ident` `$Time$`.

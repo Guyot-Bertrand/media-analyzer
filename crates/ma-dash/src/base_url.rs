@@ -8,7 +8,10 @@ use url::Url;
 use crate::messages::{
     DASH_BASEURL_ALTERNATE, DASH_FINDINGS_CAPPED, DASH_MALFORMED_ATTRIBUTE, sub_family,
 };
-use crate::{BaseUrl, ElementPath, Finding, MAX_FINDINGS_PER_MESSAGE, MAX_PARAM_CHARS, Mpd, Pos};
+use crate::{
+    BaseUrl, ElementPath, Finding, MAX_FINDINGS_PER_MESSAGE, MAX_PARAM_CHARS, MAX_URL_BYTES, Mpd,
+    Pos,
+};
 
 /// `Representation` désignée par ses rangs (`Period`, `AdaptationSet`, `Representation`), à partir de 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,7 +37,10 @@ pub fn resolve_base(mpd: &Mpd, rep: RepRef, location: &Url) -> Url {
     let mut cur = location.clone();
     if let Some(levels) = levels(mpd, rep) {
         for level in levels {
-            if let Some(u) = level.first().and_then(|b| cur.join(b.url.trim()).ok()) {
+            if let Some(u) = level
+                .first()
+                .and_then(|b| crate::addressing::join_bounded(&cur, &b.url))
+            {
                 cur = u;
             }
         }
@@ -126,9 +132,19 @@ fn level_findings(level: &[BaseUrl], cur: &mut Url, push: &mut dyn FnMut(Finding
     let Some(first) = level.first() else {
         return;
     };
-    match cur.join(first.url.trim()) {
+    // Texte borné avant la jonction, URL jointe bornée après (S22-2).
+    let reason = if first.url.trim().len() > MAX_URL_BYTES {
+        Err("too_long")
+    } else {
+        match cur.join(first.url.trim()) {
+            Ok(u) if u.as_str().len() > MAX_URL_BYTES => Err("too_long"),
+            Ok(u) => Ok(u),
+            Err(_) => Err("syntax"),
+        }
+    };
+    match reason {
         Ok(u) => *cur = u,
-        Err(_) => push(Finding {
+        Err(reason) => push(Finding {
             pos: first.pos.clone(),
             def: &DASH_MALFORMED_ATTRIBUTE,
             severity: Severity::Error,
@@ -139,7 +155,7 @@ fn level_findings(level: &[BaseUrl], cur: &mut Url, push: &mut dyn FnMut(Finding
                     "value",
                     Param::Text(first.url.chars().take(MAX_PARAM_CHARS).collect()),
                 ),
-                ("reason", Param::Text("syntax".to_owned())),
+                ("reason", Param::Text(reason.to_owned())),
             ],
         }),
     }

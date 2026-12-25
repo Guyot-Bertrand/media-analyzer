@@ -6,6 +6,9 @@
 //! Toute valeur du MPD est non fiable : arithmétique vérifiée (u128 pour les conversions), `r`
 //! négatif, `d` nul et débordements n'entraînent ni panique ni boucle.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use ma_core::{Param, Severity};
 use url::Url;
 
@@ -14,8 +17,8 @@ use crate::messages::{
     DASH_MALFORMED_ATTRIBUTE, DASH_SEGMENT_COUNT_CAPPED, DASH_SEGMENT_INFO_CONFLICT, sub_family,
 };
 use crate::{
-    ByteRange, Finding, MAX_PARAM_CHARS, Mpd, MultiCommon, Nanos, Pos, SegmentBaseDecl,
-    SegmentInfoDecl, SegmentUrl, Template, Timeline, UrlRange,
+    ByteRange, Finding, MAX_PARAM_CHARS, MAX_URL_BYTES, Mpd, MultiCommon, Nanos, Pos,
+    SegmentBaseDecl, SegmentInfoDecl, SegmentUrl, Template, Timeline, UrlRange,
 };
 
 /// Segments calculés au plus par Representation ; au-delà, `dash-segment-count-capped`.
@@ -54,11 +57,22 @@ struct Run {
     count: u64,
 }
 
+/// Source des URI des segments : modèle ou liste, **partagés** entre les Representations qui
+/// héritent de la même déclaration ([`Segmenter`]).
 #[derive(Debug, Clone)]
 enum Source {
-    Template(Template),
-    List(Vec<SegmentUrl>),
+    Template(Arc<Template>),
+    List(Arc<[SegmentUrl]>),
     None,
+}
+
+/// Segment d'initialisation : URL déjà résolue, ou modèle développé à la demande
+/// ([`SegmentIter::init`]).
+#[derive(Debug, Clone)]
+enum Init {
+    None,
+    Url(Url, Option<ByteRange>),
+    Template(Arc<Template>),
 }
 
 /// Segments d'une Representation, calculés à la demande.
@@ -67,14 +81,14 @@ pub struct SegmentIter {
     kind: AddressingKind,
     len: u64,
     capped: bool,
-    init: Option<(Url, Option<ByteRange>)>,
+    init: Init,
     base_decl: Option<SegmentBaseDecl>,
     anchor: Pos,
     findings: Vec<Finding>,
     base: Url,
     source: Source,
-    /// Vide : durée fixe `seg_d`.
-    runs: Vec<Run>,
+    /// Vide : durée fixe `seg_d`. Partagée entre les Representations de même timeline.
+    runs: Arc<[Run]>,
     rep_id: String,
     bandwidth: u64,
     start_number: u64,
@@ -185,213 +199,328 @@ fn build_runs(tl: &Timeline, pto: u64, timescale: u64, period_ns: Option<u64>) -
     (runs, total)
 }
 
-/// Segments de la Representation `rep` du MPD lu depuis `location`.
+/// Joint `rel` à `base` sous la borne [`MAX_URL_BYTES`] : texte trop long refusé avant la
+/// jonction, URL trop longue refusée après (S22-2).
+pub(crate) fn join_bounded(base: &Url, rel: &str) -> Option<Url> {
+    let rel = rel.trim();
+    if rel.len() > MAX_URL_BYTES {
+        return None;
+    }
+    base.join(rel)
+        .ok()
+        .filter(|u| u.as_str().len() <= MAX_URL_BYTES)
+}
+
+/// Clé d'une timeline compacte : déclaration (adresse), décalage, échelle, durée de la Period.
+type RunsKey = (usize, u64, u64, Option<u64>);
+
+/// Déclarations lues par un [`Segmenter`] (chacune une fois).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PreparedCounts {
+    /// Modèles d'URL analysés (`@media`, `@initialization`).
+    pub templates: u32,
+    /// Timelines compactes construites (une par timeline, décalage, échelle et durée).
+    pub timelines: u32,
+    /// Listes de `SegmentURL` partagées.
+    pub lists: u32,
+}
+
+/// Calcul des segments des Representations d'un MPD, chaque déclaration héritée
+/// (`SegmentTemplate`, `SegmentTimeline`, `SegmentList`) n'étant lue **qu'une fois** et partagée
+/// entre les Representations qui en héritent : le travail par Representation ne dépend plus de
+/// la taille de la déclaration héritée (revue T6).
+#[derive(Debug)]
+pub struct Segmenter<'a> {
+    mpd: &'a Mpd,
+    location: &'a Url,
+    templates: HashMap<(usize, usize), Result<Arc<Template>, Finding>>,
+    timelines: HashMap<RunsKey, (Arc<[Run]>, u64)>,
+    lists: HashMap<(usize, usize), Arc<[SegmentUrl]>>,
+    counts: PreparedCounts,
+}
+
+/// Segments de la Representation `rep` du MPD lu depuis `location` (un calcul isolé : pour
+/// toutes les Representations d'un MPD, un seul [`Segmenter`]).
 ///
 /// # Errors
-/// `dash-malformed-attribute` (`reason` `unsafe_id` : `@id` inutilisable dans un chemin ;
-/// `zero` : `@duration` ou `@timescale` nul), `dash-segment-info-conflict`,
-/// `dash-template-invalid` ; rang inconnu : `dash-malformed-attribute` (`syntax`).
-#[allow(clippy::too_many_lines, clippy::many_single_char_names)]
+/// Ceux de [`Segmenter::segments`].
 pub fn segments(mpd: &Mpd, rep: RepRef, location: &Url) -> Result<SegmentIter, Finding> {
-    let missing = || malformed(&mpd.pos, "rank", "", "syntax");
-    let p = mpd.periods.get(rep.period as usize).ok_or_else(missing)?;
-    let s = p
-        .adaptation_sets
-        .get(rep.set as usize)
-        .ok_or_else(missing)?;
-    let r = s
-        .representations
-        .get(rep.rep as usize)
-        .ok_or_else(missing)?;
-    let rep_id = match &r.id {
-        Some(id) if !safe_id(id) => return Err(malformed(&r.pos, "id", id, "unsafe_id")),
-        Some(id) => id.clone(),
-        None => rep.rep.to_string(),
-    };
-    let levels: [(&SegmentInfoDecl, &Pos, &str); 3] = [
-        (&p.segment_info, &p.pos, "Period"),
-        (&s.segment_info, &s.pos, "AdaptationSet"),
-        (&r.segment_info, &r.pos, "Representation"),
-    ];
-    for (d, pos, name) in levels {
-        if kinds(d) > 1 {
-            return Err(Finding {
-                pos: pos.clone(),
-                def: &DASH_SEGMENT_INFO_CONFLICT,
-                severity: Severity::Error,
-                sub_family: sub_family(&DASH_SEGMENT_INFO_CONFLICT),
-                params: vec![("level", Param::Text(name.to_owned()))],
-            });
+    Segmenter::new(mpd, location).segments(rep)
+}
+
+impl<'a> Segmenter<'a> {
+    #[must_use]
+    pub fn new(mpd: &'a Mpd, location: &'a Url) -> Segmenter<'a> {
+        Segmenter {
+            mpd,
+            location,
+            templates: HashMap::new(),
+            timelines: HashMap::new(),
+            lists: HashMap::new(),
+            counts: PreparedCounts::default(),
         }
     }
-    // Constats des `BaseURL` : une fois par élément, par `crate::base_url_findings` (S21-1).
-    let base = resolve_base(mpd, rep, location);
-    let mut findings = Vec::new();
-    let lowest = levels.iter().rev().map(|l| l.0).find(|d| kinds(d) > 0);
-    let period_ns = p.resolved_duration.map(|n| n.0);
-    let mut it = SegmentIter {
-        kind: AddressingKind::Base,
-        len: 0,
-        capped: false,
-        init: None,
-        base_decl: None,
-        anchor: r.pos.clone(),
-        findings: Vec::new(),
-        base: base.clone(),
-        source: Source::None,
-        runs: Vec::new(),
-        rep_id,
-        bandwidth: r.bandwidth.unwrap_or(0),
-        start_number: 1,
-        timescale: 1,
-        pto: 0,
-        seg_d: 0,
-        period_ns,
-    };
-    let resolve_init = |u: &UrlRange| -> Option<(Url, Option<ByteRange>)> {
-        match &u.url {
-            Some(s) => base.join(s.trim()).ok().map(|x| (x, u.range)),
-            None => Some((base.clone(), u.range)),
+
+    /// Déclarations lues jusqu'ici.
+    #[must_use]
+    pub fn prepared(&self) -> PreparedCounts {
+        self.counts
+    }
+
+    /// Modèle `raw`, analysé une fois par déclaration ; trop long : refusé sans analyse (S22-3).
+    fn template(&mut self, raw: &str) -> Result<Arc<Template>, Finding> {
+        let key = (raw.as_ptr() as usize, raw.len());
+        if let Some(t) = self.templates.get(&key) {
+            return t.clone();
         }
-    };
-    let Some(lowest) = lowest else {
-        it.findings = findings;
-        return Ok(it);
-    };
-    let common;
-    let anchor;
-    if lowest.template.is_some() {
-        let decls: Vec<_> = levels
-            .iter()
-            .filter_map(|l| l.0.template.as_ref())
-            .collect();
-        let mut media = None;
-        let mut init = None;
-        for d in &decls {
-            media = d.media.clone().or(media);
-            init = d.initialization.clone().or(init);
+        self.counts.templates += 1;
+        let t = Template::parse(raw).map(Arc::new);
+        self.templates.insert(key, t.clone());
+        t
+    }
+
+    fn list(&mut self, urls: &[SegmentUrl]) -> Arc<[SegmentUrl]> {
+        let key = (urls.as_ptr() as usize, urls.len());
+        if let Some(l) = self.lists.get(&key) {
+            return Arc::clone(l);
         }
-        anchor = decls.last().map_or_else(Pos::default, |d| d.pos.clone());
-        common = merge_common(&decls.iter().map(|d| &d.common).collect::<Vec<_>>());
-        let locate = |mut f: Finding| {
-            f.pos = anchor.clone();
-            f
+        self.counts.lists += 1;
+        let l: Arc<[SegmentUrl]> = Arc::from(urls);
+        self.lists.insert(key, Arc::clone(&l));
+        l
+    }
+
+    fn runs(
+        &mut self,
+        tl: &Arc<Timeline>,
+        pto: u64,
+        timescale: u64,
+        period_ns: Option<u64>,
+    ) -> (Arc<[Run]>, u64) {
+        let key = (Arc::as_ptr(tl) as usize, pto, timescale, period_ns);
+        if let Some((r, t)) = self.timelines.get(&key) {
+            return (Arc::clone(r), *t);
+        }
+        self.counts.timelines += 1;
+        let (runs, total) = build_runs(tl, pto, timescale, period_ns);
+        let runs: Arc<[Run]> = Arc::from(runs);
+        self.timelines.insert(key, (Arc::clone(&runs), total));
+        (runs, total)
+    }
+
+    /// Segments de la Representation `rep`.
+    ///
+    /// # Errors
+    /// `dash-malformed-attribute` (`reason` `unsafe_id` : `@id` inutilisable dans un chemin ;
+    /// `zero` : `@duration` ou `@timescale` nul), `dash-segment-info-conflict`,
+    /// `dash-template-invalid` (modèle invalide, ou URL qui dépasserait [`MAX_URL_BYTES`]) ;
+    /// rang inconnu : `dash-malformed-attribute` (`syntax`).
+    #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
+    pub fn segments(&mut self, rep: RepRef) -> Result<SegmentIter, Finding> {
+        let mpd = self.mpd;
+        let missing = || malformed(&mpd.pos, "rank", "", "syntax");
+        let p = mpd.periods.get(rep.period as usize).ok_or_else(missing)?;
+        let s = p
+            .adaptation_sets
+            .get(rep.set as usize)
+            .ok_or_else(missing)?;
+        let r = s
+            .representations
+            .get(rep.rep as usize)
+            .ok_or_else(missing)?;
+        let rep_id = match &r.id {
+            Some(id) if !safe_id(id) => return Err(malformed(&r.pos, "id", id, "unsafe_id")),
+            Some(id) => id.clone(),
+            None => rep.rep.to_string(),
         };
-        let Some(media) = media else {
-            return Err(malformed(&anchor, "media", "", "missing"));
-        };
-        let raw_media = media;
-        let media = Template::parse(&raw_media).map_err(locate)?;
-        // Développement borné (S21-2) : la borne de toute URL de ce modèle se juge une fois, avec
-        // les valeurs numériques les plus longues.
-        if media
-            .expand(&it.rep_id, u64::MAX, u64::MAX, u64::MAX)
-            .is_none()
-        {
-            return Err(locate(crate::template::invalid(&raw_media)));
-        }
-        if let Some(raw) = init {
-            let t = Template::parse(&raw).map_err(locate)?;
-            let u = t
-                .expand(&it.rep_id, 0, it.bandwidth, 0)
-                .ok_or_else(|| locate(crate::template::invalid(&raw)))?;
-            it.init = base.join(&u).ok().map(|x| (x, None));
-        }
-        it.source = Source::Template(media);
-        it.kind = if common.timeline.is_some() {
-            AddressingKind::TemplateTimeline
-        } else {
-            AddressingKind::TemplateNumber
-        };
-    } else if lowest.list.is_some() {
-        let decls: Vec<_> = levels.iter().filter_map(|l| l.0.list.as_ref()).collect();
-        anchor = decls.last().map_or_else(Pos::default, |d| d.pos.clone());
-        common = merge_common(&decls.iter().map(|d| &d.common).collect::<Vec<_>>());
-        let urls = decls
-            .iter()
-            .rev()
-            .find(|d| !d.urls.is_empty())
-            .map(|d| d.urls.clone())
-            .unwrap_or_default();
-        it.init = decls
-            .iter()
-            .rev()
-            .find_map(|d| d.initialization.as_ref())
-            .and_then(resolve_init);
-        it.source = Source::List(urls);
-        it.kind = AddressingKind::List;
-    } else {
-        // Fusion attribut par attribut, le niveau le plus bas l'emportant.
-        let mut b = SegmentBaseDecl::default();
-        for d in levels.iter().filter_map(|l| l.0.base.as_ref()) {
-            b.pos = d.pos.clone();
-            b.timescale = d.timescale.or(b.timescale);
-            b.presentation_time_offset = d.presentation_time_offset.or(b.presentation_time_offset);
-            if d.index_range.is_some() {
-                b.index_range = d.index_range;
-                b.index_range_exact = d.index_range_exact;
+        let levels: [(&SegmentInfoDecl, &Pos, &str); 3] = [
+            (&p.segment_info, &p.pos, "Period"),
+            (&s.segment_info, &s.pos, "AdaptationSet"),
+            (&r.segment_info, &r.pos, "Representation"),
+        ];
+        for (d, pos, name) in levels {
+            if kinds(d) > 1 {
+                return Err(Finding {
+                    pos: pos.clone(),
+                    def: &DASH_SEGMENT_INFO_CONFLICT,
+                    severity: Severity::Error,
+                    sub_family: sub_family(&DASH_SEGMENT_INFO_CONFLICT),
+                    params: vec![("level", Param::Text(name.to_owned()))],
+                });
             }
-            b.initialization = d.initialization.clone().or(b.initialization);
         }
-        it.anchor = b.pos.clone();
-        it.init = b.initialization.as_ref().and_then(resolve_init);
-        if b.timescale == Some(0) {
-            return Err(malformed(&b.pos, "timescale", "0", "zero"));
-        }
-        it.base_decl = Some(b);
-        it.findings = findings;
-        return Ok(it);
-    }
-    it.anchor = anchor.clone();
-    if common.timescale == Some(0) {
-        return Err(malformed(&anchor, "timescale", "0", "zero"));
-    }
-    it.timescale = u64::from(common.timescale.unwrap_or(1));
-    it.pto = common.presentation_time_offset.unwrap_or(0);
-    it.start_number = common.start_number.unwrap_or(1);
-    let total = if let Some(tl) = &common.timeline {
-        let (runs, total) = build_runs(tl, it.pto, it.timescale, period_ns);
-        it.runs = runs;
-        total
-    } else {
-        match common.duration {
-            Some(0) => return Err(malformed(&anchor, "duration", "0", "zero")),
-            Some(d) => {
-                it.seg_d = d;
-                match period_ns {
-                    Some(ns) => {
-                        let num = u128::from(ns) * u128::from(it.timescale);
-                        let den = u128::from(d) * NS;
-                        u64::try_from(num.div_ceil(den)).unwrap_or(u64::MAX)
-                    }
-                    None => 0,
+        // Constats des `BaseURL` : une fois par élément, par `crate::base_url_findings` (S21-1).
+        let base = resolve_base(mpd, rep, self.location);
+        let mut findings = Vec::new();
+        let lowest = levels.iter().rev().map(|l| l.0).find(|d| kinds(d) > 0);
+        let period_ns = p.resolved_duration.map(|n| n.0);
+        let mut it = SegmentIter {
+            kind: AddressingKind::Base,
+            len: 0,
+            capped: false,
+            init: Init::None,
+            base_decl: None,
+            anchor: r.pos.clone(),
+            findings: Vec::new(),
+            base: base.clone(),
+            source: Source::None,
+            runs: Arc::from(Vec::new()),
+            rep_id,
+            bandwidth: r.bandwidth.unwrap_or(0),
+            start_number: 1,
+            timescale: 1,
+            pto: 0,
+            seg_d: 0,
+            period_ns,
+        };
+        let resolve_init = |u: &UrlRange| -> Init {
+            match &u.url {
+                Some(s) => join_bounded(&base, s).map_or(Init::None, |x| Init::Url(x, u.range)),
+                None => Init::Url(base.clone(), u.range),
+            }
+        };
+        let Some(lowest) = lowest else {
+            it.findings = findings;
+            return Ok(it);
+        };
+        let common;
+        let anchor;
+        if lowest.template.is_some() {
+            let decls: Vec<_> = levels
+                .iter()
+                .filter_map(|l| l.0.template.as_ref())
+                .collect();
+            // Textes empruntés au modèle du MPD, jamais copiés (S22-3).
+            let mut media: Option<&str> = None;
+            let mut init: Option<&str> = None;
+            for d in &decls {
+                media = d.media.as_deref().or(media);
+                init = d.initialization.as_deref().or(init);
+            }
+            anchor = decls.last().map_or_else(Pos::default, |d| d.pos.clone());
+            common = merge_common(&decls.iter().map(|d| &d.common).collect::<Vec<_>>());
+            let locate = |mut f: Finding| {
+                f.pos = anchor.clone();
+                f
+            };
+            let Some(raw_media) = media else {
+                return Err(malformed(&anchor, "media", "", "missing"));
+            };
+            // Développement borné (S21-2) : la longueur de tout développement de ce modèle se
+            // majore une fois, sans allocation ; l'URL jointe est bornée à son tour par `get`
+            // (S22-2).
+            let fits = |t: &Template| t.max_len(&it.rep_id) <= MAX_URL_BYTES;
+            let media = self.template(raw_media).map_err(locate)?;
+            if !fits(&media) {
+                return Err(locate(crate::template::invalid(raw_media)));
+            }
+            if let Some(raw) = init {
+                let t = self.template(raw).map_err(locate)?;
+                if !fits(&t) {
+                    return Err(locate(crate::template::invalid(raw)));
+                }
+                it.init = Init::Template(t);
+            }
+            it.source = Source::Template(media);
+            it.kind = if common.timeline.is_some() {
+                AddressingKind::TemplateTimeline
+            } else {
+                AddressingKind::TemplateNumber
+            };
+        } else if lowest.list.is_some() {
+            let decls: Vec<_> = levels.iter().filter_map(|l| l.0.list.as_ref()).collect();
+            anchor = decls.last().map_or_else(Pos::default, |d| d.pos.clone());
+            common = merge_common(&decls.iter().map(|d| &d.common).collect::<Vec<_>>());
+            let urls = match decls.iter().rev().find(|d| !d.urls.is_empty()) {
+                Some(d) => self.list(&d.urls),
+                None => Arc::from(Vec::new()),
+            };
+            it.init = decls
+                .iter()
+                .rev()
+                .find_map(|d| d.initialization.as_ref())
+                .map_or(Init::None, resolve_init);
+            it.source = Source::List(urls);
+            it.kind = AddressingKind::List;
+        } else {
+            // Fusion attribut par attribut, le niveau le plus bas l'emportant ; une URL d'init
+            // trop longue n'est pas copiée (S22-2).
+            let mut b = SegmentBaseDecl::default();
+            for d in levels.iter().filter_map(|l| l.0.base.as_ref()) {
+                b.pos = d.pos.clone();
+                b.timescale = d.timescale.or(b.timescale);
+                b.presentation_time_offset =
+                    d.presentation_time_offset.or(b.presentation_time_offset);
+                if d.index_range.is_some() {
+                    b.index_range = d.index_range;
+                    b.index_range_exact = d.index_range_exact;
+                }
+                if let Some(i) = &d.initialization {
+                    let short = i.url.as_ref().is_none_or(|u| u.len() <= MAX_URL_BYTES);
+                    b.initialization = short.then(|| i.clone());
                 }
             }
-            // Ni durée ni timeline : un seul segment, celui de la Period.
-            None => 1,
+            it.anchor = b.pos.clone();
+            it.init = b.initialization.as_ref().map_or(Init::None, resolve_init);
+            if b.timescale == Some(0) {
+                return Err(malformed(&b.pos, "timescale", "0", "zero"));
+            }
+            it.base_decl = Some(b);
+            it.findings = findings;
+            return Ok(it);
         }
-    };
-    let total = match &it.source {
-        // Liste : autant de segments que de `SegmentURL` (bornés par la timeline s'il y en a une).
-        Source::List(urls) if common.timeline.is_some() => total.min(urls.len() as u64),
-        Source::List(urls) => urls.len() as u64,
-        _ => total,
-    };
-    if total > MAX_SEGMENTS_PER_REPRESENTATION {
-        it.capped = true;
-        it.len = MAX_SEGMENTS_PER_REPRESENTATION;
-        findings.push(Finding {
-            pos: anchor,
-            def: &DASH_SEGMENT_COUNT_CAPPED,
-            severity: Severity::Warning,
-            sub_family: sub_family(&DASH_SEGMENT_COUNT_CAPPED),
-            params: vec![("limit", Param::UInt(MAX_SEGMENTS_PER_REPRESENTATION))],
-        });
-    } else {
-        it.len = total;
+        it.anchor = anchor.clone();
+        if common.timescale == Some(0) {
+            return Err(malformed(&anchor, "timescale", "0", "zero"));
+        }
+        it.timescale = u64::from(common.timescale.unwrap_or(1));
+        it.pto = common.presentation_time_offset.unwrap_or(0);
+        it.start_number = common.start_number.unwrap_or(1);
+        let total = if let Some(tl) = &common.timeline {
+            let (runs, total) = self.runs(tl, it.pto, it.timescale, period_ns);
+            it.runs = runs;
+            total
+        } else {
+            match common.duration {
+                Some(0) => return Err(malformed(&anchor, "duration", "0", "zero")),
+                Some(d) => {
+                    it.seg_d = d;
+                    match period_ns {
+                        Some(ns) => {
+                            let num = u128::from(ns) * u128::from(it.timescale);
+                            let den = u128::from(d) * NS;
+                            u64::try_from(num.div_ceil(den)).unwrap_or(u64::MAX)
+                        }
+                        None => 0,
+                    }
+                }
+                // Ni durée ni timeline : un seul segment, celui de la Period.
+                None => 1,
+            }
+        };
+        let total = match &it.source {
+            // Liste : autant de segments que de `SegmentURL` (bornés par la timeline s'il y en a
+            // une).
+            Source::List(urls) if common.timeline.is_some() => total.min(urls.len() as u64),
+            Source::List(urls) => urls.len() as u64,
+            _ => total,
+        };
+        if total > MAX_SEGMENTS_PER_REPRESENTATION {
+            it.capped = true;
+            it.len = MAX_SEGMENTS_PER_REPRESENTATION;
+            findings.push(Finding {
+                pos: anchor,
+                def: &DASH_SEGMENT_COUNT_CAPPED,
+                severity: Severity::Warning,
+                sub_family: sub_family(&DASH_SEGMENT_COUNT_CAPPED),
+                params: vec![("limit", Param::UInt(MAX_SEGMENTS_PER_REPRESENTATION))],
+            });
+        } else {
+            it.len = total;
+        }
+        it.findings = findings;
+        Ok(it)
     }
-    it.findings = findings;
-    Ok(it)
 }
 
 impl SegmentIter {
@@ -417,10 +546,18 @@ impl SegmentIter {
         self.capped
     }
 
-    /// Segment d'initialisation (URI et plage).
+    /// Segment d'initialisation (URI et plage) ; `None` si absent, ou si son URL dépasserait
+    /// [`MAX_URL_BYTES`]. Un modèle est développé à chaque appel.
     #[must_use]
     pub fn init(&self) -> Option<(Url, Option<ByteRange>)> {
-        self.init.clone()
+        match &self.init {
+            Init::None => None,
+            Init::Url(u, r) => Some((u.clone(), *r)),
+            Init::Template(t) => {
+                let u = t.expand(&self.rep_id, 0, self.bandwidth, 0)?;
+                join_bounded(&self.base, &u).map(|u| (u, None))
+            }
+        }
     }
 
     /// Déclaration `SegmentBase` effective (`kind() == Base`).
@@ -486,12 +623,12 @@ impl SegmentIter {
         let (uri, range, time) = match &self.source {
             Source::Template(t) => {
                 let u = t.expand(&self.rep_id, number, self.bandwidth, time)?;
-                (self.base.join(&u).ok()?, None, Some(time))
+                (join_bounded(&self.base, &u)?, None, Some(time))
             }
             Source::List(urls) => {
                 let s = urls.get(usize::try_from(rank).ok()?)?;
                 let uri = match &s.media {
-                    Some(m) => self.base.join(m.trim()).ok()?,
+                    Some(m) => join_bounded(&self.base, m)?,
                     None => self.base.clone(),
                 };
                 (uri, s.media_range, None)
