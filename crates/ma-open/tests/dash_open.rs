@@ -681,3 +681,101 @@ fn refused_state_from_real_uris() {
     let m = open(Location::Url(fx.url(&server)), &remote());
     assert_eq!(m.variants[0].error, Some(NetErrorKind::Refused));
 }
+
+/// MPD d'une Period de 4 s, un `AdaptationSet` vidéo de contenu `set_body`, Representations
+/// `reps`.
+fn one_set_mpd(set_body: &str, reps: &str) -> String {
+    format!(
+        r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-live:2011" type="static" mediaPresentationDuration="PT4S" minBufferTime="PT2S">
+<Period id="0" duration="PT4S">
+<AdaptationSet id="0" contentType="video" mimeType="video/mp4" codecs="avc1.64001e">{set_body}
+{reps}
+</AdaptationSet>
+</Period>
+</MPD>
+"#
+    )
+}
+
+fn open_text(text: &str) -> Arc<OttManifest> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("m.mpd");
+    std::fs::write(&path, text).unwrap();
+    open(Location::File(path), &local())
+}
+
+/// Segments sans 1er URI calculable (re-revue T6 n° 3) : `SegmentURL@media` dont la jonction
+/// échoue. La variante est en erreur `Protocol`, rien ne s'ouvre d'office, et un constat
+/// `dash-malformed-attribute` (`media`, `syntax`) l'explique.
+#[covers("DASH.PARSE.05")]
+#[test]
+fn unjoinable_segment_url_is_protocol_with_finding() {
+    let m = open_text(&one_set_mpd(
+        r#"<SegmentList duration="2" timescale="1"><SegmentURL media="s0.m4s"/><SegmentURL media="http://[bad/"/></SegmentList>"#,
+        r#"<Representation id="v" bandwidth="1000" width="640" height="360"/>"#,
+    ));
+    assert_eq!(m.variants[0].error, Some(NetErrorKind::Protocol));
+    assert_eq!(m.auto_variant(), None);
+    let msgs = m.finding_messages();
+    assert!(
+        msgs.iter().any(|x| x.id == "dash-malformed-attribute"
+            && text_param(x, "attribute").as_deref() == Some("media")
+            && text_param(x, "reason").as_deref() == Some("syntax")),
+        "{:?}",
+        message_keys(&m)
+    );
+}
+
+/// URI montrées des variantes bornées en tout (S24) : sous une base de près de 16 Kio, au-delà
+/// de `MAX_SHOWN_URI_BYTES`, l'URI montrée est tronquée, et un constat d'information unique
+/// (racine) compte les URI tronquées.
+#[covers("DASH.CHECK.01")]
+#[test]
+fn shown_uris_bounded_in_total() {
+    use ma_open::ott::{MAX_SHOWN_URI_BYTES, SHOWN_URI_TRUNCATED_BYTES};
+    use std::fmt::Write as _;
+    let n = 400usize;
+    let reps = (0..n).fold(String::new(), |mut acc, i| {
+        let _ = write!(
+            acc,
+            r#"<Representation id="r{i:03}" bandwidth="{}" width="640" height="360"/>"#,
+            1000 + i
+        );
+        acc
+    });
+    let base = format!("http://h/{}/", "a".repeat(16_000));
+    let m = open_text(&one_set_mpd(
+        &format!(
+            r#"<BaseURL>{base}</BaseURL><SegmentTemplate media="$RepresentationID$-$Number$.m4s" duration="2" timescale="1"/>"#
+        ),
+        &reps,
+    ));
+    assert_eq!(m.variants.len(), n);
+    let full = m.variants[0].uri.len();
+    assert!(full > 16_000);
+    let kept = MAX_SHOWN_URI_BYTES / full;
+    let truncated = n - kept;
+    assert_eq!(
+        m.variants.iter().filter(|v| v.uri.len() == full).count(),
+        kept
+    );
+    assert!(m.variants[kept..].iter().all(|v| v.uri.len()
+        <= SHOWN_URI_TRUNCATED_BYTES + '…'.len_utf8()
+        && v.uri.starts_with("http://h/")));
+    let msgs = m.finding_messages();
+    let capped: Vec<_> = msgs
+        .iter()
+        .filter(|x| x.id == "dash-shown-uris-truncated")
+        .collect();
+    assert_eq!(capped.len(), 1, "{:?}", message_keys(&m));
+    let uint = |name: &str| {
+        capped[0]
+            .params
+            .iter()
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(uint("truncated"), Some(Param::UInt(truncated as u64)));
+    assert_eq!(uint("limit"), Some(Param::UInt(MAX_SHOWN_URI_BYTES as u64)));
+}

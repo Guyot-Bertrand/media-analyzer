@@ -721,6 +721,7 @@ dash-malformed-attribute = Valeur mal formée : { $attribute } = { $value } ({ 
 }).
 dash-findings-capped = Message { $message } trop fréquent : { $omitted } occurrence(s) suivante(s) non gardée(s).
 dash-check-budget = Budget des contrôles de SegmentTimeline épuisé ({ $limit } entrées S) : timeline de { $skipped } Representation(s) non examinée(s).
+dash-shown-uris-truncated = URI montrées des Representations au-delà de { $limit } octets en tout : { $truncated } URI tronquée(s).
 dash-segment-info-conflict = Deux types d'adressage des segments au même niveau ({ $level }) : aucun segment.
 dash-template-invalid = Modèle d'URL invalide : { $template } ; aucun segment.
 dash-segment-count-capped = Plus de { $limit } segments : liste bornée.

@@ -35,6 +35,14 @@ use super::manifest::{OttFormat, OttManifest, OttMedia, OttRendition, OttVariant
 use super::{REFUSED_SCHEME, VariantRef, shown_url};
 use crate::registry::{FormatKind, FormatReader, Input, Location, MediaFile, OpenError, Resolver};
 
+/// URI montrées (1er segment de chaque Representation) gardées entières au plus, en tout
+/// (S24) : au-delà, chacune est tronquée à [`SHOWN_URI_TRUNCATED_BYTES`] octets, et un constat
+/// d'information `dash-shown-uris-truncated` (racine) les compte.
+pub const MAX_SHOWN_URI_BYTES: usize = 4 << 20;
+
+/// Longueur d'une URI montrée tronquée (suivie de « … »).
+pub const SHOWN_URI_TRUNCATED_BYTES: usize = 64;
+
 /// Nom du lecteur DASH ([`FormatReader::name`]) et du format ([`FormatKind::Other`]).
 pub const DASH_READER: &str = "dash";
 
@@ -231,6 +239,7 @@ fn addressing(
     let mut seen: HashSet<_> = findings.iter().map(key).collect();
     let mut capped = Capped::default();
     let mut summaries = HashMap::new();
+    let mut shown = ShownBudget::default();
     // Déclarations héritées lues une fois pour toutes les Representations.
     let mut sg = model.segmenter();
     for &r in model
@@ -242,7 +251,8 @@ fn addressing(
         if cancel.load(Ordering::SeqCst) {
             return Err(OpenError::Abandoned);
         }
-        let (s, found) = summarize(model, &mut sg, r);
+        let (mut s, found) = summarize(model, &mut sg, r);
+        s.uri = shown.take(s.uri);
         for f in found {
             if seen.insert(key(&f)) {
                 capped.push(f, findings);
@@ -252,7 +262,60 @@ fn addressing(
     }
     drop(seen);
     capped.finish(&model.mpd.pos, findings);
+    shown.finish(&model.mpd.pos, findings);
     Ok(summaries)
+}
+
+/// Borne totale des URI montrées ([`MAX_SHOWN_URI_BYTES`], S24) : une base de près de 16 Kio
+/// héritée par chaque Representation ne doit pas multiplier la mémoire gardée.
+#[derive(Default)]
+struct ShownBudget {
+    used: usize,
+    truncated: u64,
+}
+
+impl ShownBudget {
+    /// `uri` entière tant que la borne n'est pas atteinte, tronquée ensuite (« … »).
+    fn take(&mut self, uri: String) -> String {
+        if self.used.saturating_add(uri.len()) <= MAX_SHOWN_URI_BYTES {
+            self.used += uri.len();
+            return uri;
+        }
+        if uri.len() <= SHOWN_URI_TRUNCATED_BYTES {
+            return uri;
+        }
+        self.truncated += 1;
+        let mut end = SHOWN_URI_TRUNCATED_BYTES;
+        while !uri.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}…", &uri[..end])
+    }
+
+    /// Un `dash-shown-uris-truncated` (situé sur la racine `root`) si une URI a été tronquée.
+    fn finish(self, root: &ma_dash::Pos, out: &mut Vec<Finding>) {
+        if self.truncated == 0 {
+            return;
+        }
+        let def = &ma_dash::messages::DASH_SHOWN_URIS_TRUNCATED;
+        out.push(Finding {
+            pos: ma_dash::Pos {
+                line: root.line,
+                end_line: root.end_line,
+                path: ma_dash::ElementPath("MPD".to_owned()),
+            },
+            def,
+            severity: ma_core::Severity::Info,
+            sub_family: ma_dash::messages::sub_family(def),
+            params: vec![
+                ("truncated", Param::UInt(self.truncated)),
+                (
+                    "limit",
+                    Param::UInt(u64::try_from(MAX_SHOWN_URI_BYTES).unwrap_or(u64::MAX)),
+                ),
+            ],
+        });
+    }
 }
 
 /// Borne par message des constats d'adressage (comme `ma_dash` le fait pour les siens).
@@ -375,7 +438,26 @@ fn summarize(model: &DashModel, sg: &mut Segmenter<'_>, rep: RepRef) -> (Summary
                 max,
                 error,
             };
-            (summary, it.take_findings())
+            let anchor = it.anchor();
+            let mut found = it.take_findings();
+            // Jamais sans constat : `ma_dash` refuse déjà toute adresse dont la jonction échoue
+            // (modèle, `SegmentList`) ; ce repli reste signalé s'il se produisait.
+            if unreachable {
+                found.push(Finding {
+                    pos: anchor,
+                    def: &ma_dash::messages::DASH_MALFORMED_ATTRIBUTE,
+                    severity: ma_core::Severity::Error,
+                    sub_family: ma_dash::messages::sub_family(
+                        &ma_dash::messages::DASH_MALFORMED_ATTRIBUTE,
+                    ),
+                    params: vec![
+                        ("attribute", Param::Text("media".to_owned())),
+                        ("value", Param::Text(String::new())),
+                        ("reason", Param::Text("syntax".to_owned())),
+                    ],
+                });
+            }
+            (summary, found)
         }
         Err(f) => {
             // Adressage incalculable : seule la base est connue.

@@ -58,6 +58,12 @@ pub const DASH_CHECK_BUDGET: MsgDef = MsgDef {
     id: "dash-check-budget",
     params: &["skipped", "limit"],
 };
+/// Information : URI montrées des Representations (ma-open) au-delà de leur borne totale ;
+/// `truncated` URI tronquées, `limit` la borne en octets.
+pub const DASH_SHOWN_URIS_TRUNCATED: MsgDef = MsgDef {
+    id: "dash-shown-uris-truncated",
+    params: &["truncated", "limit"],
+};
 /// Erreur : deux types d'adressage (`SegmentBase`, `SegmentList`, `SegmentTemplate`) au même
 /// niveau ; `level` : `Period`, `AdaptationSet` ou `Representation`.
 pub const DASH_SEGMENT_INFO_CONFLICT: MsgDef = MsgDef {
@@ -243,6 +249,7 @@ pub const MESSAGES: &[MsgDef] = &[
     DASH_MALFORMED_ATTRIBUTE,
     DASH_FINDINGS_CAPPED,
     DASH_CHECK_BUDGET,
+    DASH_SHOWN_URIS_TRUNCATED,
     DASH_SEGMENT_INFO_CONFLICT,
     DASH_TEMPLATE_INVALID,
     DASH_SEGMENT_COUNT_CAPPED,
@@ -290,6 +297,7 @@ const SUB_FAMILIES: &[(&str, &str)] = &[
     ("dash-malformed-attribute", sub::MPD),
     ("dash-findings-capped", sub::MPD),
     ("dash-check-budget", sub::MPD),
+    ("dash-shown-uris-truncated", sub::MPD),
     ("dash-segment-info-conflict", sub::ADDRESSING),
     ("dash-template-invalid", sub::ADDRESSING),
     ("dash-segment-count-capped", sub::ADDRESSING),

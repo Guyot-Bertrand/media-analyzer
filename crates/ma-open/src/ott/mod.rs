@@ -65,7 +65,10 @@ pub use control::{
     AlignmentRowData, AlignmentTable, BANDWIDTH_MARGIN, ControlEvent, ControlOptions,
     DEFAULT_ALIGN_TOLERANCE_MS, MANIFEST_SUB_FAMILY, ManifestControl,
 };
-pub use dash::{Container, DASH_READER, DashModel, DashReader, DashSegments, open_dash_manifest};
+pub use dash::{
+    Container, DASH_READER, DashModel, DashReader, DashSegments, MAX_SHOWN_URI_BYTES,
+    SHOWN_URI_TRUNCATED_BYTES, open_dash_manifest,
+};
 pub use events::{EVENTS_SUB_FAMILY, MAX_MANIFEST_EVENTS};
 pub use head_probe::{
     HEAD_PROBE_BYTES, HEAD_PROBE_FIRST, HeadProbe, InitInfo, NeedMore, init_info, probe_head,
