@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>M8e — décisions proposées</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: absolute; inset: 0; padding: 24px 28px; box-sizing: border-box; overflow: auto; background: #12161D; color: #E6EAF0; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 13px; line-height: 19px">
+  <h2 style="margin: 0 0 4px; font-size: 18px; font-weight: 600">Fiche en clair — propositions</h2>
+  <p style="margin: 0 0 16px; color: #8792A2">Brief 21 · M8e. Q1 à Q3 décidés par le porteur le 2026-12-25.</p>
+  <sc-for list="{{items}}" as="it" hint-placeholder-count="8">
+    <div style="display: flex; gap: 14px; padding: 9px 0; border-top: 1px solid #262D39">
+      <span style="width: 44px; flex: none; font-family: IBM Plex Mono, monospace; font-weight: 600; color: #AEB7C4">{{it.k}}</span>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px">
+        <span style="font-weight: 600">{{it.verdict}}</span>
+        <span style="color: #AEB7C4">{{it.why}}</span>
+        <span style="font-size: 11.5px; color: #8792A2">{{it.where}}</span>
+      </div>
+    </div>
+  </sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":900,"height":760}}'>
+const I=[
+ ['Q1','Décidé (2026-12-25) — base B : l’onglet Syntaxe affiche la fiche en clair en vue principale.','Barre d’outils conservée (recherche, Tout déplier / replier, Message suivant). « Vue hexadécimale » ouvre le panneau des octets sous la fiche ; « Vue brute » ouvre à droite l’arbre de l’access unit (AUD, VPS, SPS, PPS, SEI, tranches). La bascule Brut / Lisible disparaît ; Déc. / Hex. passe dans l’en-tête de la vue brute, seul endroit où il agit (colonne Valeur de l’arbre). Pas d’onglet Fiche séparé.','FicheB, FicheBClair, FicheBEN, FicheBPortable, FicheBSeule'],
+ ['Q2','Décidé (2026-12-25) — valeur brute en seconde colonne discrète quand la place suffit, au survol sinon.','Colonne monospace en --text-3 sur un écran large ; en mode compact (vue brute ouverte, portable 1366 × 768) la valeur brute passe dans l’infobulle de la ligne. Réglage automatique, pas d’option.','FicheQ2Colonne, FicheQ2Survol'],
+ ['Q3','Décidé (2026-12-25) — résumé dans la barre d’état en plus de la LED de l’onglet Syntaxe.','« Conformité vidéo : 0 erreur · 1 avertissement », avec LED ; un clic ouvre l’onglet Syntaxe sur la fiche. Visible quel que soit l’onglet ouvert.','Toutes les planches du flux TS'],
+ ['États','Six verdicts : trois d’état (LED vert, orange, rouge) et trois neutres, distingués par la forme : en attente (horloge), sans objet (cercle barré), non déclaré (carré pointillé).','Les trois neutres utilisent --verdict-pending, --verdict-na, --verdict-undeclared, jamais une couleur d’état ni le violet ; chacun a son libellé. « Non déclaré » met aussi la valeur en italique grisé.','FicheView (légende), FicheMpeg2'],
+ ['Règle','La fiche ne juge rien elle-même : chaque verdict d’erreur ou d’avertissement porte au moins un message du rapport, avec « Message » (et un compteur s’il y en a plusieurs) et « Champ ».','Le résumé de l’en-tête reprend les comptes du rapport (exemple 2 : 2 erreurs, même si trois lignes sont rouges : Niveau et Débit portent le même message).','FicheQ2Survol, ReportConf']
+];
+class Component extends DCLogic {
+  renderVals() { return {items: I.map(i => ({k: i[0], verdict: i[1].replace(/\*\*/g, ''), why: i[2], where: i[3]}))}; }
+}
+</script>
+</body>
+</html>

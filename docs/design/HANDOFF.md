@@ -145,7 +145,7 @@ Le code des maquettes garde quelques branches des variantes écartées (`q1="man
 
 ### Pages du canevas
 
-1. Écrans MVP · 2. M8 — HLS · 3. M8c — DASH (esquisse) · 4. Système visuel et composants (dont `TitleBarMenu`, menu Fichier ouvert) · 5. M8b — onglet Boîtes (voir ci-dessous).
+1. Écrans MVP · 2. M8 — HLS · 3. M8c — DASH (esquisse) · 4. Système visuel et composants (dont `TitleBarMenu`, menu Fichier ouvert) · 5. M8b — onglet Boîtes · 6. M8e — conformité vidéo (voir ci-dessous).
 
 ### Comportements
 
@@ -227,3 +227,64 @@ AAC `fra` kind `main`, AC-3 `eng` kind `commentary` ; `stss` cite l'échantillon
 `--track-1` à `--track-3`, dans les deux thèmes (contraste du libellé ≥ 4,5:1 sur chaque remplissage ; le `mdat` a un filet `--line-strong`).
 Classes `.box-state`, `.box-state--unknown`, `.box-state--truncated`, `.box-state--overflow`, `.box-cell--recognized`, `.box-cell--unknown`, `.box-cell--truncated`.
 
+---
+
+## M8e — conformité vidéo, paramètres en clair
+
+Brief : `docs/21-brief-design-m8e.md`. Toutes les planches sont sur la page **« 6 · M8e — conformité vidéo »** du canevas ; les états sont en bas de `Etats` (page 1).
+Le verdict est **celui du rapport** : la fiche ne juge rien ; une ligne en erreur ou en avertissement porte toujours au moins un message.
+
+Données d'exemple :
+- **Exemple 1 — HEVC UHD HDR10** (le flux `DEMO_UHD_20261014_2000.ts` des autres maquettes, PID 0x0100, séquence 2 sur 3) : 3840 × 2160p50, Main 10, Main tier, niveau 5.1, 4:2:0 10 bits, tuiles 4 × 2 ; BT.2020, PQ, BT.2020 NCL, plage limitée ; HDR10, mastering display P3-D65 1000 / 0,0050 cd/m², MaxCLL 1000, MaxFALL 400 ; image clé toutes les 1,0 s, `random_access_indicator`, AUD présents ; DVB activé ; HRD 25 Mb/s VBR, CPB 30 Mbit, mesuré max 23,8 Mb/s. **Un avertissement** Vidéo › DVB : `chroma_sample_loc` absent (il remplace l'ancien avertissement « SEI mastering display absente » du rapport, qui contredisait l'exemple).
+- **Exemple 2 — H.264 HD entrelacé** : 1920 × 1080 MBAFF 25 i/s, High 4.0, CABAC, 4 références, BT.709 ; image clé 0,64 s ; **2 erreurs** : Vidéo › Niveau (HRD NAL 40 Mb/s > 30 Mb/s, maximum du niveau 4.0 en High ; mesuré 18,2) et Vidéo › Systèmes (AUD absents). Niveau et Débit portent le même message ; DVB non activé → lignes DVB « sans objet ».
+- **Exemple 3 — MPEG-2 SD** : 720 × 576i25, 4:3, MP@ML ; couleur « non déclarée » (pas de `sequence_display_extension`) ; ordre de sortie et débit mesuré « en attente » (passe à 42 %).
+
+### Fichiers nouveaux
+
+| Fichier | Rôle | Cible React |
+|---|---|---|
+| `FicheView.dc.html` | Fiche en clair : en-tête (vidéo, séquence n / N avec images de début et fin, ‹ ›, règles DVB, résumé repris du rapport), sept thèmes repliables (Image, Cadence, Codage, Couleur, HDR, Accès, Débit), lignes : libellé, valeur lisible, valeur brute (survol ou colonne), verdict, « Message » (compteur si plusieurs) et « Champ ». Props `ex` (hevc, h264, mpeg2), `state` (ok, running, cancelled, none, noparams), `raw` (hover, column), `compact`, `narrow` (variante B) | `VideoSheet.tsx`, `SheetRow.tsx`, `VerdictMark.tsx` |
+| `M8eNotes.dc.html` | Décisions proposées Q1–Q3 et règles | référence |
+| `FicheB*`, `FicheBSeule` | Variantes de `Main` (captures de contrôle) | — |
+| `FicheQ2Survol`, `FicheQ2Colonne`, `FicheMpeg2`, `FicheH264EN`, `SyntaxeBrut`, `SyntaxeLisible`, `ReportConf`, `ReglagesConf` | Variantes de composants | — |
+
+### Fichiers modifiés
+
+| Fichier | Changement | Cible React |
+|---|---|---|
+| `SyntaxView.dc.html` | Colonne Interprétation remplie partout (valeurs nommées, unités) ; VUI `chroma_loc_info_present_flag` en avertissement avec renvoi au message ; HRD (`bit_rate_value_minus1`, `cpb_size_value_minus1`, `cbr_flag`) ; SEI décodées : `pic_timing` (`pic_struct`), mastering display (primaires, point blanc, luminances), CLL, `user_data_registered_itu_t_t35` (CEA-708 : nombre de paquets `cc_data`, bar data, AFD). Props `sheet` (fiche en vue principale), `raw` (panneau Vue brute), `hexpanel` ; Déc. / Hex. dans l'en-tête de la vue brute | `SyntaxView.tsx` |
+| `Main.dc.html` | Props `fiche` (none, syntax ; `tab` reste pour mémoire, écarté), `synraw`, `synhex`, `summary` (led, status), `ficheraw` | `AppShell.tsx` |
+| `Report.dc.html` | Famille **Vidéo** ; menu Sous-famille avec cases : Ordre des unités, Profil, Niveau, Ordre de sortie, Systèmes (13818-1), DVB, HDR ; message de niveau avec valeur déclarée, mesurée et limite ; `source="h264"` pour l'exemple 2 | `ReportTable.tsx`, `SubfamilyFilter.tsx` |
+| `Reglages.dc.html` | Section **Conformité vidéo** (badge M8e) : « Contrôler la conformité après l'indexation » (cochée), une case par sous-famille, **DVB décochée par défaut** avec la mention « sans effet hors TS » ; « Tout cocher » de la section | `SettingsDialog.tsx` |
+| `DataPanel.dc.html` | Bouton « Fiche › » sur Profil et Niveau / tier | `DataPanel.tsx` |
+| `StatusBar.dc.html` | Prop `conf` : « Conformité vidéo : 0 erreur · 1 avertissement » avec LED, clic = fiche (Q3 · B) | `StatusBar.tsx` |
+| `Etats.dc.html` | Bande « États M8e » : aucune vidéo, passe en cours, passe annulée, paramètres actifs illisibles | référence |
+
+### Décisions (porteur, 2026-12-25)
+
+- **Q1 — décidé par le porteur (2026-12-25)** : pas d'onglet Fiche. L'onglet **Syntaxe** affiche la **fiche en clair** en vue principale. Sa barre d'outils reste (recherche, Tout déplier / replier, Message suivant) avec deux bascules : **Vue hexadécimale** (panneau des octets sous la fiche) et **Vue brute** (à droite, l'arbre de l'access unit : AUD, VPS, SPS, PPS, SEI, tranches). La bascule Brut / Lisible disparaît. **Déc. / Hex.** passe dans l'en-tête de la vue brute : il ne s'applique qu'à la colonne Valeur de cet arbre (ex. `general_level_idc` 153 ou 0x99). Planches `FicheB*`, `FicheBSeule`, et `Syntaxe` (page 1).
+- **Q2 — décidé (2026-12-25)** : **valeur brute en seconde colonne discrète** (monospace, `--text-3`) quand la place suffit, **au survol** (infobulle de la ligne) sinon (vue brute ouverte, portable). Choix automatique : `FicheView raw="auto"` (défaut).
+- **Q3 — décidé (2026-12-25)** : **résumé dans la barre d'état** (« Conformité vidéo : 0 erreur · 1 avertissement », LED, clic = onglet Syntaxe sur la fiche), en plus de la LED de l'onglet. `Main summary="status"` par défaut.
+
+### Comportements
+
+- **Six verdicts** : conforme, avertissement, erreur (LED, couleur + forme) ; **en attente** (horloge), **sans objet** (cercle barré), **non déclaré** (carré pointillé, valeur en italique grisé) — neutres, `--verdict-*`, toujours avec leur libellé.
+- **Le résumé de l'en-tête compte les messages du rapport**, pas les lignes (exemple 2 : 2 erreurs pour trois lignes rouges).
+- **Séquences** : la fiche suit l'image courante ; ‹ › passent à la séquence précédente ou suivante (nouveau SPS actif) et la barre de position y va.
+- **Liens** : « Message » sélectionne le message dans le rapport (Ctrl+Entrée) ; « Champ » ouvre la vue Syntaxe avec le champ sélectionné (Entrée) ; dans la vue Syntaxe, une ligne en écart renvoie à son message ; Profil et Niveau du panneau Données ouvrent la fiche à la ligne.
+- **Passe de conformité** : en arrière-plan, annulable ; tant qu'elle tourne, les lignes qui en dépendent (ordre de sortie, débit mesuré) sont « en attente » et un bandeau montre la progression ; annulée, elles le restent avec « Relancer le contrôle ».
+- **DVB** : désactivé par défaut ; sans objet hors TS ; une règle DVB non activée donne « sans objet », jamais « conforme ».
+- **Vue brute ouverte** : la fiche passe en mode compact (actions en icônes) ; en 1366 × 768 elle devient étroite (verdict réduit à sa marque). « Champ » ouvre la vue brute si elle est fermée.
+- **Portable 1366 × 768** : fiche compacte (libellés plus courts, actions en icônes, valeur brute au survol).
+
+### Tokens ajoutés (`tokens.css`)
+
+`--verdict-pending`, `--verdict-na`, `--verdict-undeclared` dans les deux thèmes (contraste ≥ 4,5:1 sur `--bg-1`), classes `.verdict--pending`, `.verdict--na`, `.verdict--undeclared`.
+
+### Écarts avec l'export de Claude Design (intégration du 2026-12-25)
+
+- **Limite du niveau 4.0** : l'export et le brief donnaient 20 Mb/s, valeur de Baseline et Main. En High (H.264, tableau A-1 et facteurs cpbBrVclFactor / cpbBrNalFactor), le maximum est 25 Mb/s (HRD VCL) et 30 Mb/s (HRD NAL). L'exemple 2 déclare donc 40 Mb/s pour rester en erreur.
+- **VBV MPEG-2** : `vbv_buffer_size_value` = 112 vaut 224 Kio (unités de 16 384 bits), et non 112 Kio.
+- **Systèmes (13818-1)** : le T-STD et les en-têtes PES ne sont pas dans M8e (T-STD : M8f) ; textes de `Report` et `Reglages` corrigés.
+- Gardés du dépôt : `--origin-reconstructed-text`, raccourcis d'onglet par rang, `ManifesteSplit`, chemins `/home/demo/`.
+- **À compléter dans la vue brute** : l'arbre de l'access unit ne contient les VPS, SPS et PPS qu'aux points d'accès. Pour que « Champ » trouve toujours sa cible, la vue brute garde une section repliable « Paramètres actifs » au-dessus de l'access unit courante (choix du concepteur).

@@ -7,7 +7,7 @@
  "title": "Media Analyzer — maquettes MVP",
  "launch": {
   "view": "canvas",
-  "page": "boites"
+  "page": "conformite"
  },
  "pages": [
   {
@@ -29,6 +29,10 @@
   {
    "id": "boites",
    "name": "5 · M8b — onglet Boîtes"
+  },
+  {
+   "id": "conformite",
+   "name": "6 · M8e — conformité vidéo"
   }
  ],
  "boards": {
@@ -47,7 +51,7 @@
    "y": 0,
    "w": 1920,
    "h": 1080,
-   "title": "Onglet Syntaxe",
+   "title": "Onglet Syntaxe (fiche en clair + vue brute, décision M8e)",
    "expand": "fill",
    "is_interactive": true,
    "page": "ecrans-mvp"
@@ -114,8 +118,8 @@
    "x": 0,
    "y": 2960,
    "w": 3280,
-   "h": 1100,
-   "title": "États transverses (MVP à gauche, M8 à droite)",
+   "h": 1560,
+   "title": "États transverses (MVP à gauche, M8 à droite, M8e en bas)",
    "page": "ecrans-mvp"
   },
   "Systeme.dc.html": {
@@ -571,6 +575,146 @@
    "h": 84,
    "title": "Composant — FragmentTimeline (G3)",
    "page": "boites"
+  },
+  "FicheB.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "Syntaxe : fiche en clair + vue brute + vue hexadécimale (FR sombre)",
+   "page": "conformite",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "FicheBClair.dc.html": {
+   "x": 2000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "Syntaxe : fiche + vue brute + hexadécimale (FR clair)",
+   "page": "conformite",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "FicheBEN.dc.html": {
+   "x": 4000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "Syntax: sheet + raw view + hex (EN dark)",
+   "page": "conformite",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "FicheBPortable.dc.html": {
+   "x": 6000,
+   "y": 0,
+   "w": 1366,
+   "h": 768,
+   "title": "Syntaxe : fiche + vue brute, portable 1366 × 768",
+   "page": "conformite",
+   "is_interactive": true,
+   "expand": "fill"
+  },
+  "M8eNotes.dc.html": {
+   "x": 2000,
+   "y": 1480,
+   "w": 900,
+   "h": 700,
+   "title": "Décisions proposées (Q1 à Q3)",
+   "page": "conformite",
+   "is_interactive": true
+  },
+  "FicheQ2Survol.dc.html": {
+   "x": 0,
+   "y": 2960,
+   "w": 1330,
+   "h": 616,
+   "title": "Q2 décidé — valeur brute au survol (mode compact, peu de place)",
+   "page": "conformite",
+   "is_interactive": true
+  },
+  "FicheQ2Colonne.dc.html": {
+   "x": 1410,
+   "y": 2960,
+   "w": 1330,
+   "h": 616,
+   "title": "Q2 décidé — valeur brute en colonne (place suffisante)",
+   "page": "conformite",
+   "is_interactive": true
+  },
+  "FicheMpeg2.dc.html": {
+   "x": 2820,
+   "y": 2960,
+   "w": 1330,
+   "h": 616,
+   "title": "Exemple 3 — MPEG-2 SD : non déclaré, en attente",
+   "page": "conformite",
+   "is_interactive": true
+  },
+  "FicheH264EN.dc.html": {
+   "x": 4230,
+   "y": 2960,
+   "w": 1330,
+   "h": 616,
+   "title": "Example 2 — H.264 HD (EN light)",
+   "page": "conformite",
+   "is_interactive": true
+  },
+  "FicheView.dc.html": {
+   "x": 0,
+   "y": 3976,
+   "w": 1330,
+   "h": 616,
+   "title": "Composant — FicheView (exemple 1, HEVC UHD HDR10)",
+   "page": "conformite",
+   "is_interactive": true
+  },
+  "SyntaxeBrut.dc.html": {
+   "x": 2820,
+   "y": 3976,
+   "w": 1330,
+   "h": 616,
+   "title": "SyntaxView — fiche seule",
+   "page": "conformite",
+   "is_interactive": true
+  },
+  "SyntaxeLisible.dc.html": {
+   "x": 1410,
+   "y": 3976,
+   "w": 1330,
+   "h": 616,
+   "title": "SyntaxView — fiche + vue brute",
+   "page": "conformite",
+   "is_interactive": true
+  },
+  "ReglagesConf.dc.html": {
+   "x": 4230,
+   "y": 3976,
+   "w": 1100,
+   "h": 720,
+   "title": "Réglages — Conformité vidéo",
+   "page": "conformite",
+   "is_interactive": true
+  },
+  "ReportConf.dc.html": {
+   "x": 0,
+   "y": 5096,
+   "w": 1920,
+   "h": 360,
+   "title": "Report — famille Vidéo, sous-familles (exemple 2)",
+   "page": "conformite",
+   "is_interactive": true
+  },
+  "FicheBSeule.dc.html": {
+   "w": 1920,
+   "h": 1080,
+   "title": "Syntaxe : fiche seule (vue brute et vue hexadécimale masquées)",
+   "page": "conformite",
+   "is_interactive": true,
+   "expand": "fill",
+   "x": 0,
+   "y": 1480
   }
  },
  "order": [
@@ -632,7 +776,22 @@
   "BoxMap.dc.html",
   "BoxMapFull.dc.html",
   "BoxMapSeg.dc.html",
-  "FragmentTimeline.dc.html"
+  "FragmentTimeline.dc.html",
+  "FicheB.dc.html",
+  "FicheBClair.dc.html",
+  "FicheBEN.dc.html",
+  "FicheBPortable.dc.html",
+  "M8eNotes.dc.html",
+  "FicheQ2Survol.dc.html",
+  "FicheQ2Colonne.dc.html",
+  "FicheMpeg2.dc.html",
+  "FicheH264EN.dc.html",
+  "FicheView.dc.html",
+  "SyntaxeBrut.dc.html",
+  "SyntaxeLisible.dc.html",
+  "ReglagesConf.dc.html",
+  "ReportConf.dc.html",
+  "FicheBSeule.dc.html"
  ],
  "notes": {
   "ecrans-mvp0": {
@@ -770,6 +929,46 @@
    "kind": "title1",
    "maxW": 1920,
    "page": "ecrans-mp4"
+  },
+  "conformite0": {
+   "x": 0,
+   "y": -260,
+   "text": "Q1 retenue — Syntaxe : fiche en clair, « Vue brute » et « Vue hexadécimale » en panneaux",
+   "kind": "title1",
+   "maxW": 7366,
+   "page": "conformite"
+  },
+  "conformite1": {
+   "x": 0,
+   "y": 1220,
+   "text": "Fiche seule et décisions",
+   "kind": "title1",
+   "maxW": 2900,
+   "page": "conformite"
+  },
+  "conformite2": {
+   "x": 0,
+   "y": 2700,
+   "text": "Q2 décidé (colonne si la place suffit, sinon survol) et exemples 2 et 3",
+   "kind": "title1",
+   "maxW": 5560,
+   "page": "conformite"
+  },
+  "conformite3": {
+   "x": 0,
+   "y": 3716,
+   "text": "Composants mis à jour et nouveaux",
+   "kind": "title1",
+   "maxW": 5330,
+   "page": "conformite"
+  },
+  "conformite4": {
+   "x": 0,
+   "y": 4836,
+   "text": "Rapport : famille Vidéo",
+   "kind": "title1",
+   "maxW": 1920,
+   "page": "conformite"
   }
  },
  "designSystems": []

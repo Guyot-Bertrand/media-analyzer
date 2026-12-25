@@ -75,7 +75,7 @@ Famille `Video` du rapport (existante), sous-familles nouvelles : `order` (ordre
 
 - **Ordre des unités** : AVC (AUD en tête, SPS/PPS avant leurs slices, SEI avant la 1re unité VCL de l'access unit, buffering period en tête des SEI, EOS/EOB à leur place) ; HEVC (VPS/SPS/PPS, SEI préfixe et suffixe, AUD) ; MPEG-2 (en-tête de séquence avant GOP et image, extensions obligatoires).
 - **Profils** : outils employés compatibles avec le profil déclaré (par exemple CABAC ou B en Baseline, transformée 8×8 hors High, profondeur > 8 bits en Main, chroma 4:2:2 en Main10) ; cohérence des drapeaux de contrainte et de compatibilité.
-- **Niveaux** : limites des tables de niveaux (AVC tableau A-1 : MaxMBPS, MaxFS, MaxDpbMbs, MaxBR, MaxCPB, MaxVmvR ; HEVC tableaux A.6/A.7 selon le tier : MaxLumaPs, MaxCPB, MaxBR, MaxLumaSr, tuiles, segments de slices ; MPEG-2 : taille, cadence d'échantillons, débit, VBV). Débit jugé sur le **déclaré** (HRD) et sur le **mesuré**, distingués dans le message.
+- **Niveaux** : limites des tables de niveaux (AVC tableau A-1 : MaxMBPS, MaxFS, MaxDpbMbs, MaxBR, MaxCPB, MaxVmvR, avec les facteurs de débit du profil et du HRD, NAL ou VCL ; HEVC tableaux A.6/A.7 selon le tier : MaxLumaPs, MaxCPB, MaxBR, MaxLumaSr, tuiles, segments de slices ; MPEG-2 : taille, cadence d'échantillons, débit, VBV). Débit jugé sur le **déclaré** (HRD) et sur le **mesuré**, distingués dans le message.
 - **Ordre de sortie** : AVC (POC = 0 sur IDR, incréments cohérents, monotonie dans l'ordre de sortie) ; HEVC (POC et ordre des PTS cohérents) ; écarts entre ordre des POC et ordre des PTS.
 - **Systems (13818-1)** : AUD présent dans chaque access unit AVC/HEVC transporté en TS ; descripteur vidéo AVC/HEVC du PMT cohérent avec le SPS (profil, niveau, drapeaux).
 - **DVB (ETSI TS 101 154, dernière édition publiée, version citée dans les messages ; coupé par défaut)** : intervalle entre points d'accès aléatoire ≤ 5 s (valeur de la norme) ; indicateur d'accès aléatoire posé sur les paquets qui portent un point d'accès, et paramètres actifs présents à ce point ; contraintes de format SD/HD/UHD (résolutions, cadences, profils et niveaux admis selon le codec) ; VUI requis (aspect, description de couleur, timing) ; signalisation HDR (HLG, PQ) conforme.
@@ -98,7 +98,9 @@ La conformité tourne avec le contrôle de syntaxe (même passe, en fond, annula
 ### 5.6 API et interface
 
 - **API** : `video_sheet(video, sequence?)` rend les faits groupés par thème, avec pour chaque ligne une valeur structurée (le texte vient de l'interface), un verdict (conforme, avertissement, erreur, en attente, non applicable, non déclaré), les identifiants des messages liés et la position du champ source. `video_sequences(video)` liste les séquences (première image, paramètres actifs).
-- **Fiche en clair** : nouvel écran ; deux emplacements à départager par les maquettes (onglet à côté de Syntaxe, ou bascule « brut / lisible » dans la vue Syntaxe).
+- **Fiche en clair** : vue principale de l'onglet **Syntaxe** (pas d'onglet séparé ; maquettes du 2026-12-25, `docs/design/HANDOFF.md` section M8e). Deux bascules : **Vue brute** (arbre à droite) et **Vue hexadécimale** (octets, sous la fiche). La vue brute porte une section repliable « Paramètres actifs », puis l'access unit courante : les VPS, SPS et PPS ne sont dans l'access unit qu'aux points d'accès, et « Champ » doit toujours trouver sa cible.
+- **Valeur brute** : seconde colonne discrète si la place suffit, au survol sinon (automatique).
+- **Résumé** : barre d'état (« Conformité vidéo : n erreurs · n avertissements », clic = fiche), en plus de la LED de l'onglet.
 - **Colonne d'interprétation** : enrichie (5.2).
 - **Rapport** : nouvelles sous-familles, filtre par sous-famille.
 - **Réglages** : section « Conformité vidéo » (activation par sous-famille).
@@ -123,4 +125,4 @@ Nouveau fichier `requirements/m8/conformite-video.yaml`, à faire valider par le
 
 ## 7. Laissé au plan
 
-Découpage en tâches (faits et interprétation d'abord, puis règles, puis fiche et interface) ; forme exacte des types de faits ; liste définitive des contrôles et de leurs clauses ; recettes du corpus ; seuils de performance ; emplacement de la fiche selon les maquettes retenues.
+Découpage en tâches (faits et interprétation d'abord, puis règles, puis fiche et interface) ; forme exacte des types de faits ; liste définitive des contrôles et de leurs clauses ; recettes du corpus ; seuils de performance.

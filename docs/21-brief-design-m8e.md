@@ -51,7 +51,7 @@ Règles propres à M8e :
 - Codage : High, niveau 4.0, 4:2:0, 8 bits, CABAC, 4 références
 - Couleur : BT.709, plage limitée
 - Accès : image clé toutes les 0,64 s ; **AUD absents** (erreur `systems`)
-- Débit : HRD déclaré **25 Mb/s > 20 Mb/s maximum du niveau 4.0** (erreur `level`) ; mesuré 18,2 Mb/s
+- Débit : HRD NAL déclaré **40 Mb/s > 30 Mb/s maximum du niveau 4.0 en High** (erreur `level`) ; mesuré 18,2 Mb/s
 
 **Exemple 3 — MPEG-2 SD, valeurs non déclarées**
 - 720 × 576, entrelacé, 25 im/s, 4:3, MP@ML ; pas de description de couleur (ligne « non déclaré ») ; contrôle d'ordre de sortie « en attente » (passe en cours, 42 %).
@@ -73,7 +73,7 @@ Contenu (voir §3) : en-tête (vidéo choisie, codec, séquence n sur N avec ses
 Ligne type :
 
 ```
-Débit   HRD 25 Mb/s (VBR, CPB 30 Mbit) · mesuré 18,2 Mb/s   ✗ niveau 4.0 : max 20 Mb/s   [message] [champ]
+Débit   HRD 40 Mb/s (VBR, CPB 30 Mbit) · mesuré 18,2 Mb/s   ✗ niveau 4.0 High : max 30 Mb/s   [message] [champ]
 ```
 
 **Emplacement : deux variantes à présenter côte à côte** (le porteur choisira) :
