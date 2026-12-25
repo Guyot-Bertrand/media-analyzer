@@ -1,6 +1,6 @@
 # M8f — timing et buffers vidéo : conception
 
-> Préparée le 2026-12-25 avec le porteur. Contour : `2026-12-25-m9-contour.md`. Fonctions F7 (PTS/DTS, partie vidéo) et F8 (buffers) de `docs/01-analyse-fonctionnelle.md`. S'exécute après M8e. Clauses vérifiées dans H.222.0 (08/2023), H.264 (08/2024) et H.265 (07/2024) ; celles marquées « à vérifier » le seront à l'écriture du plan.
+> Préparée et **validée par le porteur** le 2026-12-25 (marge sous 40 ms en avertissement). Contour : `2026-12-25-m9-contour.md`. Fonctions F7 (PTS/DTS, partie vidéo) et F8 (buffers) de `docs/01-analyse-fonctionnelle.md`. S'exécute après M8e. Clauses vérifiées dans H.222.0 (08/2023), H.264 (08/2024) et H.265 (07/2024) ; celles marquées « à vérifier » le seront à l'écriture du plan.
 
 ## 1. Intention
 
@@ -82,11 +82,13 @@ Famille `Video`, sous-familles `timing` et `buffer`. Règle de M8e : obligation 
 | TB, MB ou EB déborde | erreur | idem |
 | TB jamais vide pendant plus de 1 s (MB aussi, MPEG-2 par fuite) | erreur | idem |
 | Délai dans le T-STD > 1 s (MPEG-2) ou > 10 s (H.264, HEVC) ; 60 s pour une image fixe | erreur | idem |
-| PTS < DTS ; DTS non croissant ; DTS sans PTS | erreur | H.222.0 §2.4.3.7 (à vérifier) |
+| PTS < DTS ; DTS non croissant ; DTS sans PTS, ou présent alors qu'il égale le PTS ; PTS absent de la première image ou après une discontinuité de décodage | erreur | H.222.0 §2.4.3.7, §2.7.5 |
+| DTS et PTS en désaccord avec les instants du HRD | erreur | H.222.0 §2.4.3.7 |
+| Marge avant décodage positive mais sous le seuil réglable (40 ms par défaut) | avertissement (exception décidée par le porteur) | sans exigence normative |
 | CPB déborde, ou se vide hors `low_delay_hrd_flag` = 1 ; `initial_cpb_removal_delay` incohérent ; DPB déborde | erreur | H.264 §C.3 ; H.265 §C.4 |
-| VBV déborde, ou se vide hors `low_delay` = 1 | erreur | H.262 annexe C (à vérifier) |
-| Instants de sortie du HRD irréguliers alors que la cadence est déclarée fixe (jugé avec les SEI de timing seulement) | erreur | H.264 E.2.1, H.265 E.3.1 (à vérifier) |
-| Écart à la cadence ou écart A/V dont la valeur absolue, depuis le début du tronçon, dépasse un seuil réglable (40 ms par défaut) ; saut ou irrégularité de PTS. Le seuil ne s'applique pas à la marge avant décodage | information | sans exigence normative |
+| VBV déborde, ou se vide hors `low_delay` = 1 | erreur | H.262 annexe C |
+| Instants de sortie du HRD irréguliers alors que la cadence est déclarée fixe (jugé avec les SEI de timing seulement) | erreur | H.264 E.2.1, H.265 E.3.1 |
+| Écart à la cadence ou écart A/V dont la valeur absolue, depuis le début du tronçon, dépasse un seuil réglable (40 ms par défaut) ; saut ou irrégularité de PTS. | information | sans exigence normative |
 | Buffer estimé vidé | information, « estimation » | — |
 | HRD ou SEI de timing absents ; élément non jugé | information | — |
 
@@ -124,9 +126,9 @@ PTS manquant et intervalle de PTS > 700 ms sont déjà dans TR 101 290 (2.5) : p
 
 **Du porteur (2026-12-25)** : ordre dérive, buffer, défauts ; présentation 1 ; courbe estimée affichée, clairement marquée ; passe Claude Design à faire.
 
-**Proposées, acceptées sauf avis contraire** : trois courbes de dérive, dont A/V ; passe des buffers à la première ouverture de l'onglet ; dérives sans norme en information, seuil 40 ms ; deux livraisons.
+**Proposées, acceptées sauf avis contraire** : trois courbes de dérive, dont A/V ; passe des buffers à la première ouverture de l'onglet ; écarts de cadence et A/V en information, seuil 40 ms ; deux livraisons.
 
-**Tranchées après relecture (2026-12-25)** : seuil de 40 ms sur la cadence et l'A/V seulement ; modèle du CPB estimé (NAL, débit variable, jamais de débordement) ; cadence reconnue ou moyenne, jamais médiane ; exceptions `low_delay` ; cadence fixe jugée sur le HRD, pas sur les PTS du conteneur.
+**Tranchées après relecture (2026-12-25)** : seuil de 40 ms sur la valeur de la marge, pas sur sa variation ; modèle du CPB estimé (NAL, débit variable, jamais de débordement) ; cadence reconnue ou moyenne, jamais médiane ; exceptions `low_delay` ; cadence fixe jugée sur le HRD, pas sur les PTS du conteneur.
 
 **Du porteur, sur maquettes (2026-12-25)** : Q1 = trois bandes TB, MB, EB, bits ou % ne changeant que l'échelle ; Q2 = piste sous le défaut choisi seulement ; Q3 = à 1366 × 768, Dérive et Buffer ouverts, Défauts replié. Infobulles explicatives dans tout l'onglet.
 

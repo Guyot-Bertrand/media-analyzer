@@ -1,0 +1,436 @@
+# Timing et buffers vidéo (lot M8, étape M8f)
+# À valider par le porteur ; PERF.TIMING.01 reste draft jusqu'à sa mesure. Conception validée le 2026-12-25 :
+# docs/superpowers/specs/2026-12-25-m8f-timing-buffers-design.md ; maquettes : docs/design/HANDOFF.md, section M8f.
+#
+# Règles communes :
+#   - Gravité : celle de M8e (obligation non tenue = erreur, recommandation = avertissement, sinon information), avec une
+#     exception décidée par le porteur : TIME.MARGIN.02.
+#   - Références : H.222.0 (08/2023), H.264 (08/2024), H.265 (07/2024), H.262 (02/2000), lues le 2026-12-25.
+#   - Un message par épisode (début, durée, pire valeur), jamais un par image.
+#   - Hors de M8f : gigue du réseau, buffers audio et synchronisation fine (M9), P-STD, flux multicouches.
+
+# ── Base de temps ─────────────────────────────────────────────────────────────
+
+- id: TIME.BASE.01
+  title: "Instant d'arrivée"
+  description: "L'instant d'arrivée d'un octet de TS est celui de H.222.0 §2.4.2 : interpolation linéaire entre les PCR du programme, sans plafond ni lissage. Hors d'un TS, il n'existe pas et l'application le dit."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "Sur un TS construit à débit connu, l'arrivée de chaque image est exacte au tick de 27 MHz près, y compris après un retour à zéro du PCR."
+    - "Un MP4 et un ES brut n'ont pas d'instant d'arrivée ; aucune valeur n'est inventée."
+  levels: [unit]
+  source: "conception M8f §5.1 ; H.222.0 §2.4.2"
+  status: draft
+
+- id: TIME.BASE.02
+  title: "Tronçons"
+  description: "L'axe est découpé aux discontinuités de PCR ou de PTS, aux pertes de paquets et aux changements de Period ou d'init. Rien n'est comparé entre deux tronçons, ni jugé avant le premier PCR et le premier point d'accès."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "Un TS avec une discontinuité annoncée au milieu donne deux tronçons et aucune erreur de timing ou de buffer à la jonction."
+    - "Une capture qui commence au milieu d'un GOP ne lève rien sur les images d'avant le premier point d'accès."
+    - "Une perte de paquets ne fait pas accuser le buffer des images suivantes."
+  levels: [unit]
+  source: "conception M8f §5.1"
+  status: draft
+
+# ── Dérive des horodatages ────────────────────────────────────────────────────
+
+- id: TIME.MARGIN.01
+  title: "Marge avant décodage"
+  description: "Pour chaque image d'un TS : DTS (ou PTS si le DTS est absent) moins arrivée de son dernier octet."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "Sur un TS construit, la marge de chaque image est égale à la valeur calculée à la main."
+    - "Un horodatage non porté par l'image est dérivé, marqué comme tel et exclu des règles d'horodatage."
+  levels: [unit]
+  source: "conception M8f §5.2"
+  status: draft
+
+- id: TIME.MARGIN.02
+  title: "Marge sous le seuil"
+  description: "Une marge positive inférieure au seuil de dérive (40 ms par défaut, réglable) lève un avertissement par épisode. Exception assumée à la règle de gravité : aucune norme ne fixe cette limite, mais elle prévient avant que le buffer se vide."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "Une marge qui descend de 620 à −38 ms lève un avertissement au passage sous 40 ms, puis l'erreur de TSTD.EB.01 quand une image arrive trop tard."
+    - "Une marge qui varie de 780 à 910 ms ne lève rien."
+    - "Seuil réglé à 0 : aucun avertissement."
+  levels: [unit]
+  source: "décision du porteur (2026-12-25) ; conception M8f §5.4"
+  status: draft
+
+- id: TIME.CADENCE.01
+  title: "Écart à la cadence"
+  description: "PTS moins PTS attendu depuis le début du tronçon, d'après la cadence déclarée ; à défaut, la cadence normalisée la plus proche de la moyenne (200 ppm au plus), dite reconnue ; à défaut la moyenne, dite mesurée, sans pente affichée. Les répétitions de trame sont prises en compte. Le dépassement du seuil et les sauts sont des informations."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "Un flux parfait à 23,976 images/s en 90 kHz a une pente nulle et un écart d'un tick au plus."
+    - "Une image répétée donne une marche de la durée d'une image et une information."
+    - "Un flux MPEG-2 en 3:2 avec repeat_first_field ne donne aucun écart."
+    - "Cadence variable déclarée : la courbe est sans objet, avec sa raison."
+  levels: [unit]
+  source: "conception M8f §5.2"
+  status: draft
+
+- id: TIME.AV.01
+  title: "Écart audio/vidéo"
+  description: "Variation, depuis le début du tronçon, du décalage entre audio et vidéo, sans décodage. Le dépassement du seuil est une information. L'analyse fine de la synchronisation relève de M9."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "Un fichier dont l'audio dérive de 100 ms par heure donne cette pente à 1 ms par heure près."
+    - "Un décalage constant de 200 ms donne une courbe à zéro."
+    - "Sans piste audio, la courbe est sans objet ; avec plusieurs, l'opérateur choisit."
+  levels: [unit]
+  source: "conception M8f §5.2"
+  status: draft
+
+- id: TIME.STATS.01
+  title: "Chiffres clés"
+  description: "Chaque courbe donne son minimum, son maximum, sa pente en ms par heure et sa plus grande marche, sur la fenêtre affichée."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "Une dérive linéaire de −660 ms par heure donne cette pente à 1 ms par heure près, malgré une gigue de ±5 ms."
+    - "Une rupture n'entre dans le calcul d'aucune pente."
+  levels: [unit]
+  source: "conception M8f §5.2"
+  status: draft
+
+- id: TIME.STAMP.01
+  title: "Règles des horodatages"
+  description: "Dans un TS : PTS supérieur ou égal au DTS, DTS strictement croissant dans un tronçon, DTS jamais présent sans PTS, DTS présent seulement s'il diffère du PTS, PTS sur la première image et après une discontinuité de décodage. Chaque manquement est une erreur, regroupée avec son compte."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "Un cas construit par règle lève son message, avec l'image et les valeurs."
+    - "PTS_DTS_flags = 01 lève l'erreur."
+    - "Un bouclage à 33 bits ne lève rien."
+    - "L'intervalle de PTS supérieur à 700 ms reste signalé par TR 101 290 (2.5) seulement."
+  levels: [unit]
+  source: "H.222.0 §2.4.3.7, §2.7.5 ; conception M8f §5.4"
+  status: draft
+
+- id: TIME.HRD.01
+  title: "Horodatages et HRD d'accord"
+  description: "Quand le flux porte les SEI de timing, DTS et PTS du TS désignent les mêmes instants que le retrait du CPB et la sortie du DPB, à la précision des horloges près. Un désaccord est une erreur."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "Un TS produit par le corpus avec HRD ne lève rien."
+    - "Des DTS décalés d'une image par rapport aux SEI lèvent l'erreur, avec les deux instants."
+  levels: [unit]
+  source: "H.222.0 §2.4.3.7"
+  status: draft
+
+# ── Buffers ───────────────────────────────────────────────────────────────────
+
+- id: TSTD.MODEL.01
+  title: "Modèle T-STD"
+  description: "TB, MB et EB sont simulés selon H.222.0 : §2.4.2 en MPEG-2, §2.14.3.1 en H.264, §2.17.2 en HEVC, avec les tailles et débits du texte, la méthode par fuite, HRD ou vbv_delay selon les descripteurs. En H.264, les limites sont 1200 × MaxBR et 1200 × MaxCPB pour tous les profils."
+  domain: F8
+  lot: M8
+  acceptance:
+    - "La simulation est égale, octet par octet, à une simulation naïve écrite pour le test, sur un flux court de chaque codec."
+    - "En High 4.0 sans HRD : EB = 30 Mbit et MB = 128 kbit."
+    - "Le descripteur de timing avec hrd_management_valid_flag = 1 fait passer à la méthode HRD."
+  levels: [unit]
+  source: "H.222.0 §2.4.2, §2.14.3.1, §2.17.2"
+  status: draft
+
+- id: TSTD.EB.01
+  title: "EB vide au décodage"
+  description: "Une image dont un octet n'est pas dans EB à son instant de décodage lève une erreur, sauf en faible délai déclaré (low_delay, low_delay_hrd_flag)."
+  domain: F8
+  lot: M8
+  acceptance:
+    - "Un dernier octet en retard d'un tick lève l'erreur ; à l'heure exacte, rien."
+    - "Le même flux avec low_delay_hrd_flag = 1 ne lève pas cette erreur."
+  levels: [unit]
+  source: "H.222.0 §2.4.2.7, §2.14.3.1, §2.17.2"
+  status: draft
+
+- id: TSTD.OVER.01
+  title: "Débordement et vidage obligatoire"
+  description: "TB, MB et EB ne débordent pas ; TB se vide au moins une fois par seconde, et MB aussi en MPEG-2 par fuite. Chaque manquement est une erreur."
+  domain: F8
+  lot: M8
+  acceptance:
+    - "Un débordement d'un octet lève l'erreur, avec le buffer, sa taille et l'occupation."
+    - "Un TB jamais vide pendant 1,1 s lève l'erreur ; pendant 0,9 s, rien."
+  levels: [unit]
+  source: "H.222.0 §2.4.2.7, §2.14.3.1, §2.17.2"
+  status: draft
+
+- id: TSTD.DELAY.01
+  title: "Délai maximal"
+  description: "Aucun octet ne reste plus de 1 s dans le T-STD en MPEG-2, 10 s en H.264 et HEVC, 60 s pour une image fixe."
+  domain: F8
+  lot: M8
+  acceptance:
+    - "Un délai de 1,2 s lève une erreur en MPEG-2 et rien en H.264."
+  levels: [unit]
+  source: "H.222.0 §2.4.2.7, §2.14.3.1, §2.17.2"
+  status: draft
+
+- id: HRD.CPB.01
+  title: "CPB déclaré"
+  description: "Avec un HRD et les SEI de timing, le CPB est simulé pour chaque test déclaré, NAL et VCL. Débordement, assèchement (hors faible délai) et initial_cpb_removal_delay incohérent sont des erreurs."
+  domain: F8
+  lot: M8
+  acceptance:
+    - "Des flux x264 et x265 avec HRD, en débit constant et variable, ne lèvent rien."
+    - "Un flux au CPB déclaré divisé par quatre lève l'erreur, avec le test, l'image et la valeur."
+    - "Un HRD HEVC par unité de décodage est simulé par access unit ; l'unité de décodage est dite non jugée."
+  levels: [unit]
+  source: "H.264 §C.3 ; H.265 §C.4"
+  status: draft
+
+- id: HRD.DPB.01
+  title: "DPB"
+  description: "L'occupation du DPB en images ne dépasse pas sa taille, déclarée ou tirée du niveau. Un dépassement est une erreur."
+  domain: F8
+  lot: M8
+  acceptance:
+    - "Un flux qui demande une image de plus que max_dec_frame_buffering lève l'erreur."
+    - "Les flux sains du corpus ne lèvent rien."
+  levels: [unit]
+  source: "H.264 §C.3, §C.4 ; H.265 §C.4, §C.5"
+  status: draft
+
+- id: HRD.OUTPUT.01
+  title: "Cadence fixe déclarée"
+  description: "Quand la cadence est déclarée fixe et que les SEI de timing existent, un instant de sortie du HRD irrégulier est une erreur. Des PTS irréguliers seuls restent une information."
+  domain: F8
+  lot: M8
+  acceptance:
+    - "Un dpb_output_delay faux sur une image lève l'erreur."
+    - "Un MP4 aux PTS irréguliers, sans SEI de timing, ne lève aucune erreur."
+  levels: [unit]
+  source: "H.264 §E.2.1 ; H.265 §E.3.1"
+  status: draft
+
+- id: VBV.MODEL.01
+  title: "VBV MPEG-2"
+  description: "Le VBV est simulé avec vbv_buffer_size et vbv_delay, ou en débit variable si vbv_delay = 0xFFFF. Débordement et assèchement (hors low_delay) sont des erreurs."
+  domain: F8
+  lot: M8
+  acceptance:
+    - "Un MPEG-2 sain à débit constant et un autre à débit variable ne lèvent rien."
+    - "Une image grossie au-delà du contenu du VBV lève l'erreur."
+  levels: [unit]
+  source: "H.262 annexe C"
+  status: draft
+
+- id: BUF.EST.01
+  title: "Buffer estimé"
+  description: "Hors TS, sans HRD ou sans SEI de timing, le CPB est estimé : modèle NAL, débit et taille déclarés ou ceux du niveau, délai de départ borné à 1 s. Il ne déborde jamais et ne donne que des informations."
+  domain: F8
+  lot: M8
+  acceptance:
+    - "Un MP4 H.264 High 4.0 sans HRD donne 30 Mb/s et 37,5 Mbit, marqués estimés, avec leurs hypothèses."
+    - "Un pic de débit qui vide ce buffer lève une information, jamais un avertissement ni une erreur."
+    - "Niveau ou cadence inconnus : pas de courbe, avec la raison."
+  levels: [unit]
+  source: "décision du porteur (2026-12-25) ; conception M8f §5.3 ; H.264 §E.2.2"
+  status: draft
+
+# ── Passe et données ──────────────────────────────────────────────────────────
+
+- id: BUF.PASS.01
+  title: "Passe des buffers"
+  description: "La passe tourne en fond, pour la vidéo choisie, à la première ouverture de l'onglet ou après l'indexation selon le réglage. Elle s'annule, se relance, montre sa progression et la courbe déjà calculée."
+  domain: F8
+  lot: M8
+  acceptance:
+    - "Ouvrir un fichier sans ouvrir l'onglet ne lance pas la passe, avec le réglage par défaut."
+    - "L'annulation prend effet en moins de 500 ms ; le calculé reste affiché et marqué partiel."
+    - "Rouvrir l'onglet ne relance pas une passe terminée."
+  levels: [unit, e2e]
+  source: "conception M8f §5.5"
+  status: draft
+
+- id: BUF.CURVE.01
+  title: "Courbes sans pic perdu"
+  description: "Une courbe réduite au nombre de points de l'écran garde le minimum et le maximum de chaque tranche. Une fenêtre courte donne le détail exact, image par image."
+  domain: F8
+  lot: M8
+  acceptance:
+    - "Un creux d'une seule image dans un fichier d'une heure est visible à l'échelle du fichier entier."
+    - "À moins d'une seconde, entrées et retraits sont ceux de la simulation, avec le numéro et le type de l'image."
+    - "La taille stockée est bornée et comptée dans l'espace de travail."
+  levels: [unit]
+  source: "conception M8f §5.5"
+  status: draft
+
+- id: BUF.ROBUST.01
+  title: "Entrées corrompues"
+  description: "PCR, HRD ou horodatages hostiles ne provoquent ni panique, ni boucle, ni mémoire sans borne ; un défaut répété donne des épisodes en nombre borné, avec le compte total."
+  domain: F8
+  lot: M8
+  acceptance:
+    - "Les modèles ont une cible de fuzz."
+    - "Des débits et tailles de HRD aux valeurs extrêmes ne débordent aucun calcul."
+  levels: [unit]
+  source: "conception M8f §6"
+  status: draft
+
+- id: BUF.CLEAN.01
+  title: "Aucune fausse erreur"
+  description: "Les flux sains du corpus ne lèvent aucune erreur ni aucun avertissement de timing ou de buffer. Un vrai défaut trouvé dans un flux produit par FFmpeg est écrit avec sa preuve, et le flux retiré de la liste saine."
+  domain: F8
+  lot: M8
+  acceptance:
+    - "Test sur toute la liste des entrées saines."
+  levels: [unit]
+  source: "conception M8f §6"
+  status: draft
+
+# ── SEI de timing, rapport et interface ───────────────────────────────────────
+
+- id: SYN.SEI.04
+  title: "SEI de timing en ms"
+  description: "buffering_period, pic_timing et vbv_delay montrent leurs délais en ms dans la colonne d'interprétation."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "initial_cpb_removal_delay = 81000 donne 900 ms."
+    - "Les délais en ticks de cadence utilisent la durée de tick du SPS actif ; sans elle, aucune valeur en ms."
+  levels: [unit]
+  source: "conception M8f §2"
+  status: draft
+
+- id: RPT.HINT.01
+  title: "Piste de solution"
+  description: "Chaque défaut de timing ou de buffer a une piste, écrite au conditionnel, en français et en anglais, dans l'onglet, le détail du message et l'export."
+  domain: F17
+  lot: M8
+  acceptance:
+    - "Chaque règle des sous-familles timing et buffer a une piste dans les deux langues (contrôle automatique)."
+    - "Une piste n'est jamais dans le texte du message lui-même."
+  levels: [unit, ui]
+  source: "conception M8f §5.4"
+  status: draft
+
+- id: UI.TIMING.01
+  title: "Onglet Timing"
+  description: "Trois panneaux empilés, Dérive, Buffer, Défauts, sur un axe commun : zoom, défilement et curseur partagés. Chacun se replie, un seul s'agrandit. À 1366 × 768, Dérive et Buffer sont ouverts et Défauts replié avec son compte."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "Zoomer un graphe zoome l'autre sur la même fenêtre."
+    - "L'onglet n'apparaît que si le fichier contient une vidéo ; sa LED suit les messages timing et buffer."
+  levels: [ui]
+  source: "maquettes M8f, Q3 ; conception M8f §5.6"
+  status: draft
+
+- id: UI.TIMING.02
+  title: "Curseur et navigation"
+  description: "Le curseur est l'image courante. Un clic va à l'image, les flèches avancent d'une image, et les valeurs du curseur sont lues en texte."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "Changer d'image ailleurs déplace le curseur."
+    - "Les valeurs annoncées égalent celles du panneau Données."
+  levels: [ui, e2e]
+  source: "maquettes M8f ; conception M8f §5.6"
+  status: draft
+
+- id: UI.TIMING.03
+  title: "Graphe des buffers"
+  description: "Le modèle se choisit parmi ceux qui s'appliquent. TB, MB et EB ont chacun leur bande et leur ligne de taille ; bits ou % ne change que l'échelle. Un défaut est marqué par une couleur et une forme."
+  domain: F8
+  lot: M8
+  acceptance:
+    - "Les trois bandes restent lisibles à 1366 × 768."
+    - "Une rupture interrompt la courbe sur un repère ; aucun trait ne relie les deux côtés."
+  levels: [ui]
+  source: "maquettes M8f, Q1"
+  status: draft
+
+- id: UI.TIMING.04
+  title: "Estimation visible"
+  description: "Une courbe estimée est en pointillé, avec un bandeau d'hypothèses et le mot « estimé » dans la légende, les infobulles et l'export. Ni rouge, ni LED d'erreur."
+  domain: F8
+  lot: M8
+  acceptance:
+    - "Le bandeau reste visible à 1366 × 768 et quand le panneau est agrandi."
+    - "Un creux du buffer estimé a la marque d'information."
+  levels: [ui]
+  source: "décision du porteur (2026-12-25) ; maquettes M8f"
+  status: draft
+
+- id: UI.TIMING.05
+  title: "Liste des défauts"
+  description: "Chaque épisode donne début, durée et pire valeur, et mène au graphe, à l'image et au message. La piste n'est ouverte que sous le défaut choisi. Précédent et Suivant marchent aussi panneau replié."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "Le nombre de défauts est égal à celui des messages timing et buffer de la vidéo, au même filtre."
+  levels: [ui]
+  source: "maquettes M8f, Q2"
+  status: draft
+
+- id: UI.TIMING.06
+  title: "États et explications"
+  description: "Sans vidéo, ES brut, audio absent, passe en cours ou annulée : chaque état est dit. Les termes (TB, MB, EB, CPB, DPB, VBV, marge, pente) ont une infobulle, au survol et au focus."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "Une courbe sans objet donne sa raison."
+    - "Chaque infobulle existe en français et en anglais."
+  levels: [ui]
+  source: "maquettes M8f"
+  status: draft
+
+- id: UI.TIMING.07
+  title: "Timing dans les autres vues"
+  description: "Le panneau Données montre arrivée, DTS, PTS, marge, numéro de PES, taille et délai de l'image. Le rapport filtre les sous-familles Timing et Buffer et ouvre l'épisode dans l'onglet."
+  domain: F7
+  lot: M8
+  acceptance:
+    - "« Voir dans Timing » ouvre l'onglet centré sur l'épisode, message choisi."
+  levels: [ui]
+  source: "maquettes M8f"
+  status: draft
+
+- id: UI.TIMING.08
+  title: "Réglages"
+  description: "Seuil de dérive, moment de la passe et sous-familles Timing et Buffer se règlent."
+  domain: F18
+  lot: M8
+  acceptance:
+    - "Le seuil s'applique aux courbes tout de suite et aux messages sans relire le fichier."
+  levels: [ui, unit]
+  source: "maquettes M8f"
+  status: draft
+
+- id: EXP.TIMING.01
+  title: "Export"
+  description: "Les séries de la fenêtre s'exportent en CSV, à la précision du calcul, avec leurs unités ; les défauts en texte, avec leur piste."
+  domain: F17
+  lot: M8
+  acceptance:
+    - "Le CSV a une ligne par image et porte la mention « estimé » quand elle s'applique."
+    - "L'export d'un fichier d'une heure s'annule et ne bloque pas l'interface."
+  levels: [unit]
+  source: "conception M8f §5.6"
+  status: draft
+
+- id: PERF.TIMING.01
+  title: "Coût"
+  description: "Le timing ne ralentit pas le reste, et l'onglet reste fluide sur un long fichier."
+  domain: TRANS
+  lot: M8
+  acceptance:
+    - "L'indexation du TS long du corpus dure au plus 1,02 fois sa durée d'avant M8f."
+    - "La passe des buffers lit le TS long au moins à la moitié du débit de l'analyse TR 101 290 (seuil proposé, à confirmer par la mesure)."
+    - "Un changement de fenêtre redessine les graphes en moins de 100 ms (seuil proposé)."
+  levels: [measure]
+  source: "conception M8f §5.5"
+  status: draft

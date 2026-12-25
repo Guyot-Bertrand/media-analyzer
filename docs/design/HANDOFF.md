@@ -296,7 +296,7 @@ Brief : `docs/22-brief-design-m8f.md`. Toutes les planches sont sur la page **«
 Une estimation n'est **jamais** un verdict : trait pointillé `--estimate`, bandeau des hypothèses, « estimé » dans la légende, pas de rouge, pas de LED d'erreur.
 
 Données d'exemple (noms factices, chemins sous `/home/demo/`) :
-- **Exemple 1 — TS H.264 qui dérive** (écran principal, `source="ts264"`) : `/home/demo/captures/regie_A_20261222_0600.ts`, 1080i25 High 4.0, 01:00:00 ; marge DTS − arrivée de 620 à −38 ms, pente −660 ms/h ; **EB vide à 00:56:33** (image 84 830 arrivée 2 ms après son DTS, puis −38 ms à la fin) ; 3 défauts : marche de cadence 40 ms (00:21:40:12, avert.), marge sous le seuil 40 ms (00:52:44:00, avert.), EB vide (00:56:33:05, erreur).
+- **Exemple 1 — TS H.264 qui dérive** (écran principal, `source="ts264"`) : `/home/demo/captures/regie_A_20261222_0600.ts`, 1080i25 High 4.0, 01:00:00 ; marge DTS − arrivée de 620 à −38 ms, pente −660 ms/h ; **EB vide à 00:56:33** (image 84 830 arrivée 2 ms après son DTS, puis −38 ms à la fin) ; 3 défauts : marche de cadence 40 ms (00:21:40:12, information), marge sous le seuil 40 ms (00:52:44:00, avert.), EB vide (00:56:33:05, erreur).
 - **Exemple 2 — TS HEVC sain** (`source="ts"`, le flux UHD 50p des autres maquettes) : marge 780–910 ms sans pente, EB 12–71 %, aucun défaut.
 - **Exemple 3 — MP4 H.264 sans HRD** (`source="mp4"`, `/home/demo/Vidéos/film.mp4`) : marge « sans objet : pas d'heure d'arrivée dans un MP4 » ; CPB **estimé** (High 4.0 : 30 Mb/s, 37,5 Mbit, délai de départ 1 s) ; le pic de débit de 00:03:12 vide le buffer estimé → **information** (le modèle ne déborde jamais : un pic se lit comme un creux).
 - **Exemple 4 — TS MPEG-2 avec rupture** (composant seul, `TimingView ex="mpeg2"`) : discontinuité à 00:10:00, courbes interrompues ; passe des buffers à 42 %, courbe partielle.
@@ -349,3 +349,4 @@ Données d'exemple (noms factices, chemins sous `/home/demo/`) :
 - L'export repartait des fichiers M8e d'avant leur intégration : fusion à trois, les corrections de M8e sont gardées (limite 30 Mb/s, VBV 224 Kio, sous-famille Systèmes, exemple `chroma_sample_loc_type`, `--origin-reconstructed-text`, `ManifesteSplit`, raccourcis par rang).
 - **Exemple 1** : chiffres remis en accord avec la pente de −660 ms/h : marge de 40 ms atteinte à 00:52:44, nulle vers 00:56:22, −2 ms à 00:56:33, −38 ms à la fin. Le brief donnait −38 ms à 00:56:33.
 - **MB** : 128 kbit sans HRD en High 4.0 (H.222.0 §2.14.3.1), et non 1,2 Mbit. EB = 30 Mbit (1200 × MaxCPB), à ne pas confondre avec les 37,5 Mbit du CPB NAL de l'annexe A.
+- **Gravités** (porteur, 2026-12-25) : marge sous le seuil = avertissement ; marche de cadence et écart A/V = information (planches corrigées).
