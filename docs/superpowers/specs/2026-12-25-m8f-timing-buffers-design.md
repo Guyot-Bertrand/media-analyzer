@@ -128,6 +128,8 @@ PTS manquant et intervalle de PTS > 700 ms sont déjà dans TR 101 290 (2.5) : p
 
 **Tranchées après relecture (2026-12-25)** : seuil de 40 ms sur la cadence et l'A/V seulement ; modèle du CPB estimé (NAL, débit variable, jamais de débordement) ; cadence reconnue ou moyenne, jamais médiane ; exceptions `low_delay` ; cadence fixe jugée sur le HRD, pas sur les PTS du conteneur.
 
+**Du porteur, sur maquettes (2026-12-25)** : Q1 = trois bandes TB, MB, EB, bits ou % ne changeant que l'échelle ; Q2 = piste sous le défaut choisi seulement ; Q3 = à 1366 × 768, Dérive et Buffer ouverts, Défauts replié. Infobulles explicatives dans tout l'onglet.
+
 **Laissées au plan** : place de l'arrivée du dernier octet ; échelles stockées ; découpage exact des crates.
 
 ## 8. Suite
