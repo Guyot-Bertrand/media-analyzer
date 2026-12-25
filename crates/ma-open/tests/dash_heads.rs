@@ -12,7 +12,7 @@ use ma_open::ott::{
     open_dash_manifest,
 };
 use ma_open::{FsResolver, Location, Resolver};
-use ma_testkit::bmff::{drop_first_sample, shift_tfdt};
+use ma_testkit::bmff::{drop_first_sample, push_media, shift_tfdt};
 use ma_testkit::dash::{DashFixture, DashSpec, MpdEdit};
 use ma_testkit::http::{Fault, TestServer};
 use ma_trace::covers;
@@ -250,6 +250,15 @@ fn constant_shift_is_one_message() {
     assert_eq!((uint(m, "segment"), uint(m, "count")), (Some(2), Some(5)));
 }
 
+/// MPD `s` dont la Representation `rep` annonce son segment 3 (rang 2) 200 ms plus tard.
+fn late_timeline(s: &str, rep: u32) -> String {
+    let rep = s.find(&format!(r#"<Representation id="{rep}""#)).unwrap();
+    let from = rep + s[rep..].find("<SegmentTimeline>").unwrap();
+    let to = from + s[from..].find("</SegmentTimeline>").unwrap();
+    let timeline = r#"<SegmentTimeline><S t="0" d="25600" r="1"/><S t="53760" d="23040"/><S d="25600" r="2"/>"#;
+    format!("{}{timeline}{}", &s[..from], &s[to..])
+}
+
 #[covers("DASH.CHECK.06")]
 #[test]
 fn declared_timelines_differ_no_request() {
@@ -257,11 +266,7 @@ fn declared_timelines_differ_no_request() {
     let env = env("dash_timeline_number", &[]);
     env.patch("manifest.mpd", |b| {
         let s = String::from_utf8(b.clone()).unwrap();
-        let rep = s.find(r#"<Representation id="1""#).unwrap();
-        let from = rep + s[rep..].find("<SegmentTimeline>").unwrap();
-        let to = from + s[from..].find("</SegmentTimeline>").unwrap();
-        let timeline = r#"<SegmentTimeline><S t="0" d="25600" r="1"/><S t="53760" d="23040"/><S d="25600" r="2"/>"#;
-        *b = format!("{}{timeline}{}", &s[..from], &s[to..]).into_bytes();
+        *b = late_timeline(&s, 1).into_bytes();
     });
     env.patch("seg-1-3.m4s", |b| shift_tfdt(b, 0, SHIFT));
     let events = env.events_with(&ControlOptions::default(), &|e| {
@@ -656,4 +661,193 @@ fn self_initialized_segments() {
             ("dash-segment-not-sap", Some(0), Some(3)),
         ]
     );
+}
+
+// ------------------------------------------------------------------ contrôles qui ne doivent pas se taire
+
+/// `@startWithSAP` d'une `Representation` : lu, et préféré à celui de l'`AdaptationSet`.
+#[covers("DASH.CHECK.07")]
+#[test]
+fn start_with_sap_of_a_representation() {
+    let set = r#" startWithSAP="1""#;
+    let rep = |n: u32| format!(r#"<Representation id="{n}""#);
+    let with = |n: u32, v: u32| format!(r#"<Representation id="{n}" startWithSAP="{v}""#);
+    let judged = |edits: &[(&str, &str)]| {
+        let env = env(TEMPLATE, edits);
+        env.patch("seg-0-2.m4s", |b| drop_first_sample(b, 0));
+        env.patch("seg-1-2.m4s", |b| drop_first_sample(b, 0));
+        let msgs = env.faults();
+        let m = only(&msgs, "dash-segment-not-sap", Severity::Error, "Alignment");
+        (uint(m, "variant"), uint(m, "declared"))
+    };
+    // Sur la 2e seule.
+    let one = judged(&[(set, ""), (&rep(1), &with(1, 2))]);
+    assert_eq!(one, (Some(1), Some(2)));
+    // Aux deux niveaux : la 1re n'annonce rien (0), la 2e hérite.
+    assert_eq!(judged(&[(&rep(0), &with(0, 0))]), (Some(1), Some(1)));
+}
+
+/// `SegmentBase` sans `@indexRange` ni `Initialization` : init et index lus depuis le début.
+#[covers("DASH.CHECK.06", "DASH.CHECK.07", "DASH.CHECK.08")]
+#[test]
+fn single_file_without_declared_ranges() {
+    let init = r#"<Initialization range="0-800" />"#;
+    let index = r#" indexRange="801-912""#;
+    let edits = [
+        (init, ""),
+        (index, ""),
+        (init, ""),
+        (index, ""),
+        ("avc1.64001e", "avc1.64001f"),
+    ];
+    let env = env("dash_single_file", &edits);
+    env.patch("manifest-stream1.mp4", |b| shift_tfdt(b, 2, SHIFT));
+    env.patch("manifest-stream0.mp4", |b| drop_first_sample(b, 0));
+    let mut found: Vec<_> = env
+        .faults()
+        .iter()
+        .map(|m| (m.id, uint(m, "variant"), uint(m, "segment")))
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            ("dash-codecs-mismatch", Some(0), None),
+            ("dash-segment-misaligned", Some(1), Some(2)),
+            ("dash-segment-not-sap", Some(0), Some(0)),
+        ]
+    );
+}
+
+/// 1re tranche loin dans le segment : la lecture continue jusqu'à 512 Kio, puis le dit ; rien de plus
+/// n'est lu si aucun point d'accès n'est annoncé.
+#[covers("DASH.CHECK.07")]
+#[test]
+fn first_slice_far_from_the_segment_start() {
+    let wide = (r#"bandwidth="1000000""#, r#"bandwidth="9000000""#);
+    let far = |edits: &[(&str, &str)], gap: u32, spoil: bool| {
+        let env = env(TEMPLATE, edits);
+        env.patch("seg-0-2.m4s", |b| {
+            if spoil {
+                drop_first_sample(b, 0);
+            }
+            push_media(b, gap);
+        });
+        let msgs = env.faults();
+        (msgs, env.count("GET", "/seg-0-2.m4s"))
+    };
+    let (msgs, reads) = far(&[wide], 100_000, true);
+    let m = only(&msgs, "dash-segment-not-sap", Severity::Error, "Alignment");
+    assert_eq!((uint(m, "segment"), uint(m, "variant")), (Some(2), Some(0)));
+    assert_eq!(reads, 2);
+    assert_eq!(ids(&far(&[wide], 100_000, false).0), [""; 0]);
+
+    let (msgs, reads) = far(&[wide], 600_000, true);
+    let m = only(
+        &msgs,
+        "dash-control-capped",
+        Severity::Warning,
+        "Reachability",
+    );
+    assert_eq!(
+        (text(m, "what"), uint(m, "skipped")),
+        ("head_bytes", Some(1))
+    );
+    assert_eq!(uint(m, "limit"), Some(512 << 10));
+    assert_eq!(reads, 4);
+
+    let quiet = [wide, (r#" startWithSAP="1""#, "")];
+    let (msgs, reads) = far(&quiet, 600_000, true);
+    assert_eq!((ids(&msgs).len(), reads), (0, 1));
+}
+
+/// Ajoute une 3e Representation vidéo (variante 2), copie de la 2e, à la fixture `name`.
+fn third(name: &str) -> Env {
+    let env = env(name, &[]);
+    env.patch("manifest.mpd", |b| {
+        let s = String::from_utf8(b.clone()).unwrap();
+        let from = s.find(r#"<Representation id="1""#).unwrap();
+        let end = "</Representation>";
+        let to = from + s[from..].find(end).unwrap() + end.len();
+        let copy = s[from..to]
+            .replace(r#"id="1""#, r#"id="3""#)
+            .replace(r#"bandwidth="400000""#, r#"bandwidth="400001""#);
+        *b = format!("{}{copy}{}", &s[..to], &s[to..]).into_bytes();
+    });
+    let at = |n: &str| env.dir.path().join(n);
+    std::fs::copy(at("init-1.m4s"), at("init-3.m4s")).unwrap();
+    for k in 1..=6 {
+        std::fs::copy(at(&format!("seg-1-{k}.m4s")), at(&format!("seg-3-{k}.m4s"))).unwrap();
+    }
+    env
+}
+
+/// 1re Representation sans tête lisible : la suivante sert de base, que l'échec soit immédiat ou
+/// qu'il arrive après toutes les autres lectures.
+#[covers("DASH.CHECK.06")]
+#[test]
+fn next_readable_representation_is_the_base() {
+    for slow in [false, true] {
+        let env = third(TEMPLATE);
+        std::fs::remove_file(env.dir.path().join("init-0.m4s")).unwrap();
+        env.patch("seg-3-3.m4s", |b| shift_tfdt(b, 0, SHIFT));
+        if slow {
+            env.server.fault("/init-0.m4s", Fault::Hold);
+        }
+        let heads = std::cell::Cell::new(0);
+        let events = env.events_with(&ControlOptions::default(), &|e| {
+            if let ControlEvent::Alignment { .. } = e {
+                heads.set(heads.get() + 1);
+                if slow && heads.get() == 12 {
+                    env.server.clear_faults("/init-0.m4s");
+                }
+            }
+        });
+        let msgs = faults(&events);
+        assert_eq!(
+            ids(&msgs),
+            ["dash-init-unreachable", "dash-segment-misaligned"],
+            "{msgs:#?}"
+        );
+        let m = &msgs[1];
+        assert_eq!((uint(m, "variant"), uint(m, "base")), (Some(2), Some(1)));
+        // De quoi former la table du moteur : groupes avant toute tête, puis la base retenue.
+        let told: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                ControlEvent::AlignmentGroups(g) => Some(format!("{g:?}")),
+                ControlEvent::AlignmentBase { variant } => Some(format!("base {variant}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told, ["[[0, 1, 2]]", "base 1"]);
+        assert_eq!(
+            (uint(m, "segment"), text(m, "offset_ms")),
+            (Some(3), "200.0")
+        );
+    }
+}
+
+/// Écart déjà dit d'après les instants déclarés : la mesure faite contre une autre base ne le redit
+/// pas.
+#[covers("DASH.CHECK.06")]
+#[test]
+fn declared_offset_not_repeated_against_another_base() {
+    let env = third("dash_timeline_number");
+    std::fs::remove_file(env.dir.path().join("init-0.m4s")).unwrap();
+    env.patch("manifest.mpd", |b| {
+        let s = String::from_utf8(b.clone()).unwrap();
+        *b = late_timeline(&s, 1).into_bytes();
+    });
+    env.patch("seg-1-3.m4s", |b| shift_tfdt(b, 0, SHIFT));
+    let mut msgs = env.faults();
+    msgs.retain(|m| m.id == "dash-segment-misaligned");
+    let m = only(
+        &msgs,
+        "dash-segment-misaligned",
+        Severity::Error,
+        "Alignment",
+    );
+    assert_eq!((uint(m, "variant"), uint(m, "base")), (Some(1), Some(0)));
+    assert_eq!(text(m, "declared"), "true");
 }

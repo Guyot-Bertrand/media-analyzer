@@ -849,7 +849,7 @@ dash-index-not-kept = Limite de l'analyseur atteinte : l'index sidx a été lu,
 dash-control-capped = Limite de l'analyseur atteinte : { $what ->
     [references] plus de { $limit } références de sidx à comparer aux Period ; débit et durées non contrôlés pour { $skipped } Representation(s)
     [heads] têtes de segments non lues pour { $skipped } Representation(s) (plus de { $limit } segments à lire, index non gardé, ou serveur sans lecture partielle) ; leur alignement et leurs points d'accès ne sont pas contrôlés
-    [head_bytes] 1re image introuvable dans les { $limit } premiers octets d'un segment au moins, pour { $skipped } Representation(s) ; ces segments ne sont pas contrôlés
+    [head_bytes] 1re image non lue dans les { $limit } premiers octets d'un segment au moins, pour { $skipped } Representation(s) ; le point d'accès de ces segments, et leur alignement si aucun horodatage n'a été lu, ne sont pas contrôlés
     [inits] segment d'initialisation de plus de { $limit } octets pour { $skipped } Representation(s) ; valeurs déclarées et protection non contrôlées
    *[segments] plus de { $limit } segments à sonder ; ceux de { $skipped } Representation(s) ne le sont pas
 }.

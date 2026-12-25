@@ -2034,6 +2034,33 @@ pub fn shift_tfdt(bytes: &mut [u8], fragment: usize, delta: i64) {
     }
 }
 
+/// Écarte les données du 1er fragment : `gap` octets de boîte `free` (au moins 8) entre son `moof` et
+/// son `mdat`, `data_offset` de chaque `trun` avancé d'autant.
+///
+/// # Panics
+/// `moof` ou `trun` introuvable, `trun` sans `data_offset`, `gap` trop petit.
+pub fn push_media(bytes: &mut Vec<u8>, gap: u32) {
+    assert!(gap >= 8, "boîte free d'au moins 8 octets");
+    let (m, _, size) = top_level(bytes)
+        .into_iter()
+        .find(|t| t.1 == *b"moof")
+        .expect("moof");
+    let mut found = Vec::new();
+    let path = [*b"moof", *b"traf", *b"trun"];
+    find_in(bytes, m, m + size, &path, &mut found);
+    assert!(!found.is_empty(), "trun");
+    for (o, _) in found {
+        assert_ne!(be32(bytes, o + 8) & 1, 0, "trun sans data_offset");
+        let at = be32(bytes, o + 16) + gap;
+        patch_u32(bytes, o + 16, at);
+    }
+    let mut free = vec![0; gap as usize];
+    free[..4].copy_from_slice(&gap.to_be_bytes());
+    free[4..8].copy_from_slice(b"free");
+    let end = m + size;
+    bytes.splice(end..end, free);
+}
+
 /// Retire le 1er échantillon du 1er `trun` du `moof` de rang `fragment`, sans changer aucune taille :
 /// lignes de la table décalées (la dernière place reste, hors du compte), `data_offset` avancé, octets
 /// laissés sans référence dans le `mdat`. Le `tfdt` et `first_sample_flags` sont gardés : un segment

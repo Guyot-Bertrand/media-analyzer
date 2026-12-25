@@ -56,6 +56,8 @@ pub struct HeadProbe {
     /// reprise ; 1 s'il est établi qu'aucune image de tête ne le suit), 0 si elle n'en est pas un.
     /// `None` : inconnu (chiffrée, hors de la tête, images de tête non établies).
     pub first_sap: Option<u8>,
+    /// `first_sap` inconnu parce que la 1re tranche, en clair, est hors des octets donnés.
+    pub first_sap_unread: bool,
     /// Durée exacte d'une image et son échelle, si elle est constante dans la tête.
     pub frame_exact: Option<(u32, u32)>,
 }
@@ -324,7 +326,11 @@ fn probe(bytes: &[u8], last: bool) -> Result<HeadProbe, NeedMore> {
             Some(_) => None,
             None => pes.next_pts.map(|n| ts_diff(n, pes.pts) < 0),
         };
-        probe.first_sap = sap_type(codec, &first.meta, leading);
+        if ma_es::first_slice_payload_offset(codec, &pes.es).is_some() {
+            probe.first_sap = sap_type(codec, &first.meta, leading);
+        } else {
+            probe.first_sap_unread = !pes.complete;
+        }
         // Un PES de plusieurs unités, ou d'un champ seul, ne donne pas la durée d'une image.
         // MPEG-2 : une image y dure 2 ou 3 champs (`repeat_first_field`).
         if aus.len() == 1 && first.meta.field == Field::Frame && codec != Codec::Mpeg2 {
@@ -519,28 +525,46 @@ fn codec_of(c: &CodecConfig) -> Option<(Codec, u8, u8, String)> {
 const SLICE_HEAD: usize = 256;
 
 /// [`HeadProbe::first_sap`] du 1er échantillon de `samples`, d'entrée `entry`, d'après ses unités
-/// présentes dans `bytes` ; `None` s'il est chiffré ou si sa 1re tranche n'y est pas.
+/// présentes dans `bytes` ; `None` s'il est chiffré ou illisible, [`NeedMore`] si `bytes` finit avant
+/// sa 1re tranche.
 fn sample_sap(
     bytes: &[u8],
     codec: Codec,
     entry: Option<&SampleEntry>,
     samples: &[Sample],
-) -> Option<u8> {
-    let entry = entry.filter(|e| e.protection.is_none())?;
-    let first = samples.first()?;
-    let from = usize::try_from(first.offset).ok()?;
-    let end = from
-        .checked_add(usize::try_from(first.size).ok()?)?
-        .min(bytes.len());
-    let data = bytes.get(from..end)?;
+) -> Result<Option<u8>, NeedMore> {
+    let Some(entry) = entry.filter(|e| e.protection.is_none()) else {
+        return Ok(None);
+    };
     let prefix = match &entry.config {
         CodecConfig::Avc(c) => usize::from(c.length_size),
         CodecConfig::Hevc(c) => usize::from(c.length_size),
         CodecConfig::Mpeg2Video => 0,
-        _ => return None,
+        _ => return Ok(None),
     };
+    let Some(first) = samples.first().filter(|s| s.size > 0) else {
+        return Ok(None);
+    };
+    let len = bytes.len() as u64;
+    let whole = first.offset.checked_add(u64::from(first.size));
+    let cut = whole.is_none_or(|end| end > len);
+    let at = |n: u64| usize::try_from(n.min(len)).unwrap_or(bytes.len());
+    let data = &bytes[at(first.offset)..at(whole.unwrap_or(len))];
+    let meta = first_slice(data, codec, prefix);
+    if meta.is_none() && cut {
+        return Err(NeedMore);
+    }
+    let shown = |s: &Sample| i128::from(s.dts) + i128::from(s.cts_offset);
+    let leading = (samples.len() > 1).then(|| samples.iter().any(|s| shown(s) < shown(first)));
+    Ok(meta.and_then(|m| sap_type(codec, &m, leading)))
+}
+
+/// 1re unité d'accès de l'échantillon `data` (longueurs de NAL sur `prefix` octets, 0 : codes de
+/// départ), lue jusqu'à sa 1re tranche ; `None` si elle n'y est pas.
+fn first_slice(data: &[u8], codec: Codec, prefix: usize) -> Option<AuMeta> {
     let mut es = Vec::new();
     if prefix == 0 {
+        ma_es::first_slice_payload_offset(codec, data)?;
         es.extend_from_slice(data);
     } else {
         let mut rest = data;
@@ -568,9 +592,7 @@ fn sample_sap(
     let mut aus = Vec::new();
     framer.push(&es, &mut aus);
     framer.finish(&mut aus);
-    let shown = |s: &Sample| i128::from(s.dts) + i128::from(s.cts_offset);
-    let leading = (samples.len() > 1).then(|| samples.iter().any(|s| shown(s) < shown(first)));
-    sap_type(codec, &aus.first()?.meta, leading)
+    aus.first().map(|a| a.meta)
 }
 
 /// Durée constante des échantillons (à une unité près, sauf le dernier).
@@ -659,14 +681,16 @@ fn probe_fmp4(bytes: &[u8], init: &InitInfo, last: bool) -> Result<HeadProbe, Ne
         t.entries
             .get(usize::try_from(traf.entry).ok()?.checked_sub(1)?)
     });
+    let sap = init
+        .codec
+        .map_or(Ok(None), |c| sample_sap(bytes, c, entry, &traf.samples));
     Ok(HeadProbe {
         first_pts: Some(to_90k(earliest - i128::from(init.media_time), ts)),
         first_is_rap: Some(first.sync),
         frame_duration: Some(to_90k(i128::from(first.duration), ts))
             .filter(|&d| d > 0 && d < 90_000),
-        first_sap: init
-            .codec
-            .and_then(|c| sample_sap(bytes, c, entry, &traf.samples)),
+        first_sap: sap.unwrap_or(None),
+        first_sap_unread: sap.is_err(),
         frame_exact: constant_duration(&traf.samples).map(|d| (d, init.timescale)),
         ..known
     })

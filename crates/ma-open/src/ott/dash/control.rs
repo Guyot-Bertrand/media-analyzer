@@ -101,7 +101,26 @@ impl DashControl {
         sink: &mut dyn FnMut(ControlEvent),
     ) {
         let Some(m) = manifest.dash() else { return };
-        let mut run = Run {
+        let mut run = Run::new(m, opts, indexes, cancel, sink);
+        run.advance(0.0);
+        if run.cancelled() {
+            return;
+        }
+        phase1(run.sink);
+        let finished = run.scan(opts.only).and_then(|()| run.probe(resolver));
+        run.finish(finished.is_some());
+    }
+}
+
+impl<'a> Run<'a> {
+    fn new(
+        m: &'a DashModel,
+        opts: &ControlOptions,
+        indexes: &'a DashIndexes,
+        cancel: &'a AtomicBool,
+        sink: &'a mut dyn FnMut(ControlEvent),
+    ) -> Run<'a> {
+        Run {
             m,
             sg: m.segmenter(),
             indexes,
@@ -125,18 +144,12 @@ impl DashControl {
             live: HashMap::new(),
             compared: 0,
             uncompared: 0,
+            max_probes: MAX_PROBES,
             probed: 0,
             unread_heads: 0,
             cut_heads: 0,
             cut_inits: 0,
-        };
-        run.advance(0.0);
-        if run.cancelled() {
-            return;
         }
-        phase1(run.sink);
-        let finished = run.scan(opts.only).and_then(|()| run.probe(resolver));
-        run.finish(finished.is_some());
     }
 }
 
@@ -156,6 +169,8 @@ struct Target {
     /// Vidéo lue par ses têtes (hors `WebM`) : sa variante et son groupe ([`Run::sets`]).
     variant: Option<u32>,
     group: Option<usize>,
+    /// Cible à laquelle ses instants déclarés ont été comparés à la lecture du MPD.
+    compared: Option<usize>,
     /// Vidéo ou audio en MP4 : init lu, pas seulement sondé.
     read_init: bool,
     /// Init lu, le temps de ses segments.
@@ -275,7 +290,8 @@ struct Run<'a> {
     /// Références de `sidx` comparées aux Period, et Representations écartées par la borne.
     compared: u64,
     uncompared: u64,
-    /// Segments et têtes comptés dans [`MAX_PROBES`].
+    /// Borne des segments et des têtes ([`MAX_PROBES`]), et ceux déjà comptés.
+    max_probes: u64,
     probed: u64,
     /// Representations dont des têtes ne sont pas lues, ou ne montrent pas d'image ; inits trop
     /// grands.
@@ -391,7 +407,7 @@ impl Run<'_> {
     /// Messages de fin (rendus aussi après une annulation) ; `finished` : contrôle complet.
     fn finish(mut self, finished: bool) {
         self.capped_control("references", self.uncompared, MAX_SIDX_COMPARISONS);
-        self.capped_control("heads", self.unread_heads, MAX_PROBES);
+        self.capped_control("heads", self.unread_heads, self.max_probes);
         self.capped_control("head_bytes", self.cut_heads, HEAD_PROBE_BYTES);
         self.capped_control("inits", self.cut_inits, MAX_INIT_BYTES);
         let mut over = Vec::new();
@@ -441,6 +457,7 @@ impl Run<'_> {
                 index: None,
                 variant: variant.filter(|_| container != Container::WebM),
                 group: None,
+                compared: None,
                 read_init: media && container == Container::Mp4,
                 init: None,
                 no_range: false,
@@ -464,7 +481,7 @@ impl Run<'_> {
                     continue;
                 }
                 let count = if file.is_some() { 1 } else { segs.len() };
-                if self.probed.saturating_add(count) > MAX_PROBES {
+                if self.probed.saturating_add(count) > self.max_probes {
                     skipped += 1;
                     continue;
                 }
@@ -485,7 +502,11 @@ impl Run<'_> {
                 .and_then(|(file, _)| periods.get(file))
                 .is_some_and(|p| p.len() > 1);
         }
-        self.capped_control("segments", skipped, MAX_PROBES);
+        let groups: Vec<Vec<u32>> = self.sets.iter().map(|g| self.variants(g)).collect();
+        if !groups.is_empty() {
+            (self.sink)(ControlEvent::AlignmentGroups(groups));
+        }
+        self.capped_control("segments", skipped, self.max_probes);
         Some(())
     }
 
@@ -501,16 +522,17 @@ impl Run<'_> {
         let set = (r.period, r.set);
         // Les Representations d'un `AdaptationSet` se suivent.
         if self.sets.last().is_none_or(|g| g.set != set) {
-            self.sets.push(Group::new(set, t));
+            self.sets.push(Group::new(set));
             *base_segs = Some(segs.clone());
         }
         let g = self.sets.len() - 1;
-        self.sets[g].left += 1;
+        self.sets[g].members.push(t);
         self.targets[t].group = Some(g);
-        let base = self.sets[g].base;
+        let base = self.sets[g].members[0];
         let indexed = |t: usize| self.targets[t].base.is_some();
         match base_segs {
             Some(b) if t != base && !indexed(t) && !indexed(base) => {
+                self.targets[t].compared = Some(base);
                 self.compare_declared(t, segs, base, b)
             }
             _ => Some(()),
@@ -606,6 +628,7 @@ impl Run<'_> {
             };
             self.cursor = Some((t, rank + 1));
             let video = live.facts.is_some();
+            let sap = live.facts.as_ref().is_some_and(|f| f.wants_sap(rank));
             if live.stopped && live.parts.is_some() {
                 live.skipped = true;
                 self.segment_done(t, rank, None, None)?;
@@ -628,6 +651,7 @@ impl Run<'_> {
                         init: self.targets[t].init.clone(),
                         own_init: live.own_init,
                         video,
+                        sap,
                         measure: live.measure,
                     };
                     return Some(Some(Work::Head { t, rank, job }));
@@ -761,7 +785,7 @@ impl Run<'_> {
         }
         // Les débuts gardés comptent, lus ou non : ils attendent peut-être ceux d'une base figée.
         let probed = self.probed.saturating_add(starts.all.len() as u64);
-        if probed > MAX_PROBES {
+        if probed > self.max_probes {
             self.unread_heads += 1;
             return self.close(t, Starts::default());
         }
@@ -1287,14 +1311,16 @@ fn read_or_stop<T>(r: Result<T, IoError>) -> Option<Result<T, NetErrorKind>> {
 }
 
 /// Init à lire (`read`) ou à sonder. Celui du fichier d'un `SegmentBase` a été sondé avec lui ;
-/// non déclaré, il précède l'index. Plage ou URL fautive : déjà signalée.
+/// non déclaré, il est cherché du début du fichier à l'index, ou dans ses [`MAX_INIT_BYTES`]
+/// premiers octets. Plage ou URL fautive : déjà signalée.
 fn init_of(segs: &DashSegments, read: bool) -> Option<(Url, Option<ma_dash::ByteRange>)> {
     let file = segs.file();
     if let Some((url, range)) = segs.init() {
         let valid = url.scheme() != ma_dash::INVALID_SCHEME;
         return (valid && (read || file.as_ref() != Some(&url))).then_some((url, range));
     }
-    let end_incl = segs.base()?.index_range?.start.checked_sub(1)?;
+    let index = segs.base()?.index_range.map(|r| r.start);
+    let end_incl = index.filter(|&at| at > 0).unwrap_or(MAX_INIT_BYTES) - 1;
     let range = ma_dash::ByteRange { start: 0, end_incl };
     file.filter(|_| read).map(|f| (f, Some(range)))
 }
@@ -1311,5 +1337,87 @@ fn probe(what: What, url: Url, range: Option<ma_dash::ByteRange>) -> Work {
             head: false,
             init: None,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ma_trace::covers;
+
+    use super::*;
+    use crate::ott::dash::SidxSegment;
+    use crate::ott::open_dash_manifest;
+    use crate::{FsResolver, Location};
+
+    /// Base au fichier figé, autres Representations d'un même index : leurs débuts, lus ou non
+    /// (serveur sans `Range`), attendent la base sans dépasser la borne, et c'est dit.
+    #[covers("DASH.CHECK.06", "DASH.CHECK.12")]
+    #[test]
+    #[allow(clippy::format_push_string)]
+    fn starts_waiting_for_a_frozen_base_are_bounded() {
+        const SEGMENTS: usize = 6;
+        const LIMIT: u64 = 15;
+        let mut mpd = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" minBufferTime="PT2S"><Period duration="PT6S"><AdaptationSet contentType="video" mimeType="video/mp4">"#.to_owned();
+        for (id, file) in ["slow", "fast", "fast", "fast", "fast", "fast"]
+            .iter()
+            .enumerate()
+        {
+            mpd += &format!(
+                r#"<Representation id="{id}" bandwidth="{id}1000"><BaseURL>{file}.mp4</BaseURL><SegmentBase timescale="90000" indexRange="100-199"/></Representation>"#
+            );
+        }
+        mpd += "</AdaptationSet></Period></MPD>";
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("manifest.mpd"), mpd).unwrap();
+        let url = Url::from_file_path(dir.path().join("manifest.mpd")).unwrap();
+        let resolver: Arc<dyn Resolver> = Arc::new(FsResolver);
+        let no = AtomicBool::new(false);
+        let manifest = open_dash_manifest(&Location::Url(url), &resolver, &no).unwrap();
+        let index = Arc::new(SidxIndex {
+            init: None,
+            timescale: 90_000,
+            earliest_pt: 0,
+            segments: (0..SEGMENTS as u64)
+                .map(|k| SidxSegment {
+                    range: ma_dash::ByteRange {
+                        start: 200 + 10 * k,
+                        end_incl: 209 + 10 * k,
+                    },
+                    start: 90_000 * k,
+                    duration: 90_000,
+                    starts_with_sap: true,
+                    sap_type: 1,
+                })
+                .collect(),
+            empty_children: 0,
+        });
+        for no_range in [false, true] {
+            let indexes = DashIndexes::default();
+            let mut sink = |_| ();
+            let opts = ControlOptions::default();
+            let mut run = Run::new(manifest.dash().unwrap(), &opts, &indexes, &no, &mut sink);
+            run.max_probes = LIMIT;
+            run.scan(None).unwrap();
+            assert_eq!(run.targets.len(), 6);
+            // La base (cible 0) n'est jamais close.
+            for t in 1..6 {
+                let (file, decl) = run.targets[t].base.clone().unwrap();
+                assert!(indexes.share(run.targets[t].r, IndexKey::new(&file, &decl), &index));
+                run.targets[t].no_range = no_range;
+                run.open(t).unwrap();
+                let count = run.live.get(&t).map_or(0, |l| l.sizes.len());
+                for rank in 0..count {
+                    run.segment_done(t, rank, None, None).unwrap();
+                }
+            }
+            assert!(run.live.is_empty());
+            let waiting = &run.sets[0].waiting;
+            assert_eq!(waiting.len(), 5);
+            let kept: usize = waiting.values().map(|s| s.all.len()).sum();
+            assert_eq!(kept, 2 * SEGMENTS, "sans Range : {no_range}");
+            assert_eq!(run.probed, 2 * SEGMENTS as u64);
+            let unread = if no_range { 5 } else { 3 };
+            assert_eq!(run.unread_heads, unread);
+        }
     }
 }

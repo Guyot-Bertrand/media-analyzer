@@ -85,7 +85,7 @@ pub struct AdaptationSet {
     pub representations: Vec<Representation>,
 }
 
-/// Representation. `codecs`, `mime_type`, `frame_rate`, `sar`, `width`, `height` : valeurs
+/// Representation. `codecs`, `mime_type`, `frame_rate`, `sar`, `width`, `height`, `start_with_sap` : valeurs
 /// effectives (héritées de l'`AdaptationSet` à défaut). `id` absent : chemin par rang.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Representation {
@@ -96,6 +96,7 @@ pub struct Representation {
     pub height: Option<u32>,
     pub frame_rate: Option<(u32, u32)>,
     pub sar: Option<(u32, u32)>,
+    pub start_with_sap: Option<u8>,
     pub scan_type: Option<String>,
     pub codecs: Option<String>,
     pub mime_type: Option<String>,

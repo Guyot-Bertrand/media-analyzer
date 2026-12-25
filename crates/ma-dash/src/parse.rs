@@ -207,6 +207,7 @@ struct Inherit {
     sar: Option<(u32, u32)>,
     width: Option<u32>,
     height: Option<u32>,
+    start_with_sap: Option<u8>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -879,6 +880,7 @@ impl Builder<'_> {
             sar: self.ratio(a, "sar", ':', false),
             width: self.num(a, "width"),
             height: self.num(a, "height"),
+            start_with_sap: self.num(a, "startWithSAP"),
         };
         let content_type = a.string("contentType");
         let mime_type = a.string("mimeType");
@@ -894,7 +896,7 @@ impl Builder<'_> {
                 par: self.ratio(a, "par", ':', false),
                 segment_alignment: self.flag(a, "segmentAlignment", true),
                 subsegment_alignment: self.flag(a, "subsegmentAlignment", true),
-                start_with_sap: self.num(a, "startWithSAP"),
+                start_with_sap: inherit.start_with_sap,
                 subsegment_starts_with_sap: self.num(a, "subsegmentStartsWithSAP"),
                 bitstream_switching: self.flag(a, "bitstreamSwitching", false),
                 roles: Vec::new(),
@@ -925,6 +927,7 @@ impl Builder<'_> {
             height: self.num(a, "height").or(i.height),
             frame_rate: self.ratio(a, "frameRate", '/', true).or(i.frame_rate),
             sar: self.ratio(a, "sar", ':', false).or(i.sar),
+            start_with_sap: self.num(a, "startWithSAP").or(i.start_with_sap),
             scan_type: a.string("scanType"),
             codecs: a.string("codecs").or(codecs),
             mime_type: a.string("mimeType").or(mime),

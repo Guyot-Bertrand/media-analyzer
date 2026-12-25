@@ -1,8 +1,11 @@
 //! Têtes de segments et inits : faits gardés par Representation vidéo, et ce qu'ils disent
 //! (`DASH.CHECK.06`, `.07`, `.08`, `.10`, `DASH.ENC.01`).
 //!
-//! - **Groupe** : les Representations vidéo d'un `AdaptationSet` d'une Period ; sa base est la 1re
-//!   dont les segments se calculent (hors `WebM`). Rien n'est comparé d'un groupe à l'autre.
+//! - **Groupe** : les Representations vidéo d'un `AdaptationSet` d'une Period dont les segments se
+//!   calculent (hors `WebM`). Rien n'est comparé d'un groupe à l'autre.
+//! - **Base** ([`First`]) : la 1re du groupe, dans l'ordre du MPD, qui a au moins un début, déclaré
+//!   pour les comparaisons déclarées, mesuré pour les autres. Elle n'est retenue que lorsque celles
+//!   qui la précèdent sont closes : l'ordre des réponses n'y change rien.
 //! - **Alignement** : instants déclarés (modèle, timeline) comparés avant toute requête, ceux des
 //!   `sidx` et des têtes dès que la Representation et sa base sont lues. Un segment absent de la
 //!   base est placé par ses voisins ([`Starts::fill_gaps`]).
@@ -10,6 +13,7 @@
 //!   au-delà de ses horodatages.
 //! - **Mémoire** : un début par segment ([`Starts`]), jusqu'à la fin de son groupe ; aucun octet lu.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ma_core::{Codec, MsgDef, Param, Severity};
@@ -62,6 +66,13 @@ pub(super) struct Facts {
     cut: bool,
 }
 
+impl Facts {
+    /// Point d'accès annoncé pour le segment `rank`.
+    pub(super) fn wants_sap(&self, rank: usize) -> bool {
+        self.sap.is_some() && (rank == 0 || !self.first_only)
+    }
+}
+
 /// Garde `v` si son rang est plus petit que celui déjà vu.
 fn keep_first<T>(slot: &mut Option<(usize, T)>, rank: usize, v: Option<T>) {
     if let Some(v) = v
@@ -82,28 +93,57 @@ impl From<&InitDecl> for Seen {
     }
 }
 
+/// 1re Representation d'un groupe qui a des débuts utiles, cherchée dans l'ordre du groupe.
+#[derive(Default)]
+struct First {
+    /// Rang du 1er membre pas encore écarté.
+    next: usize,
+    found: Option<(usize, Arc<Starts>)>,
+}
+
+impl First {
+    /// Avance parmi `members` clos (`closed`), jusqu'au 1er qui satisfait `useful`.
+    fn advance(
+        &mut self,
+        members: &[usize],
+        closed: &BTreeMap<usize, Arc<Starts>>,
+        useful: impl Fn(&Start) -> bool,
+    ) {
+        while self.found.is_none()
+            && let Some((t, s)) = members.get(self.next).and_then(|t| closed.get_key_value(t))
+        {
+            if s.all.iter().any(&useful) {
+                self.found = Some((*t, Arc::clone(s)));
+            }
+            self.next += 1;
+        }
+    }
+}
+
 /// Representations vidéo comparées entre elles.
 pub(super) struct Group {
     pub(super) set: (u32, u32),
-    /// Cible de base.
-    pub(super) base: usize,
-    /// Débuts de la base, dès qu'elle est lue.
-    base_starts: Option<Arc<Starts>>,
-    /// Cibles pas encore lues, et celles qui attendent la base.
-    pub(super) left: usize,
-    waiting: Vec<(usize, Starts)>,
+    /// Cibles, dans l'ordre du MPD (celui de leurs rangs).
+    pub(super) members: Vec<usize>,
+    /// Cibles closes.
+    done: usize,
+    declared: First,
+    measured: First,
+    /// Débuts des cibles closes qui attendent la base ; comptés dans `Run::max_probes`.
+    pub(super) waiting: BTreeMap<usize, Arc<Starts>>,
     /// Codecs et profils distincts des inits, avec leur 1re cible.
     profiles: Vec<(Codec, Option<u8>, usize, String)>,
 }
 
 impl Group {
-    pub(super) fn new(set: (u32, u32), base: usize) -> Group {
+    pub(super) fn new(set: (u32, u32)) -> Group {
         Group {
             set,
-            base,
-            base_starts: None,
-            left: 0,
-            waiting: Vec::new(),
+            members: Vec::new(),
+            done: 0,
+            declared: First::default(),
+            measured: First::default(),
+            waiting: BTreeMap::new(),
             profiles: Vec::new(),
         }
     }
@@ -119,12 +159,13 @@ impl Run<'_> {
     /// Faits vides de la cible vidéo `t`.
     pub(super) fn facts(&self, t: usize, segs: &DashSegments, starts: Starts) -> Facts {
         let a = self.m.set(self.targets[t].r);
+        let start = self.m.rep(self.targets[t].r).start_with_sap;
         let (sap, first_only) = if self.targets[t].base.is_none() {
-            (a.start_with_sap, false)
+            (start, false)
         } else if a.subsegment_starts_with_sap.is_some() {
             (a.subsegment_starts_with_sap, false)
         } else {
-            (a.start_with_sap, true)
+            (start, true)
         };
         let (offset, scale) = segs.presentation_offset();
         let offset = u128::from(offset) * 90_000 / u128::from(scale.max(1));
@@ -176,7 +217,7 @@ impl Run<'_> {
                 .or((p.first_is_rap == Some(false) && facts.sap != Some(3)).then_some(0));
             if let (Some(announced), Some(sap)) = (facts.sap, sap)
                 && (sap == 0 || sap > announced)
-                && (rank == 0 || !facts.first_only)
+                && facts.wants_sap(rank)
             {
                 facts.wrong_count += 1;
                 keep_first(&mut facts.wrong, rank, Some(sap));
@@ -269,29 +310,48 @@ impl Run<'_> {
         self.close(t, facts.starts)
     }
 
-    /// Plus rien à lire de `t` : compare ses débuts à ceux de la base, dès qu'elle est lue aussi.
+    /// Variantes de `g`, dans l'ordre.
+    pub(super) fn variants(&self, g: &Group) -> Vec<u32> {
+        let of = |&t: &usize| self.targets[t].variant;
+        g.members.iter().filter_map(of).collect()
+    }
+
+    /// Plus rien à lire de `t` : ses débuts sont comparés à ceux de la base, dès qu'elle est connue.
     /// Appelée une fois par cible vidéo.
     pub(super) fn close(&mut self, t: usize, mut starts: Starts) -> Option<()> {
         self.targets[t].init = None;
         let Some(g) = self.targets[t].group else {
             return Some(());
         };
-        let base = self.sets[g].base;
-        if t == base {
-            starts.fill_gaps(self.tolerance(starts.frame));
-            let starts = Arc::new(starts);
-            self.sets[g].base_starts = Some(Arc::clone(&starts));
-            for (other, s) in std::mem::take(&mut self.sets[g].waiting) {
-                self.compare(other, &s, base, &starts)?;
-            }
-        } else if let Some(b) = self.sets[g].base_starts.clone() {
-            self.compare(t, &starts, base, &b)?;
-        } else {
-            self.sets[g].waiting.push((t, starts));
+        starts.fill_gaps(self.tolerance(starts.frame));
+        let group = &mut self.sets[g];
+        group.waiting.insert(t, Arc::new(starts));
+        group.done += 1;
+        let done = group.done == group.members.len();
+        let known = group.measured.found.is_some();
+        let (members, waiting) = (&group.members, &group.waiting);
+        group
+            .declared
+            .advance(members, waiting, |s| s.declared.is_some());
+        group
+            .measured
+            .advance(members, waiting, |s| s.measured.is_some());
+        let base = group.measured.found.clone();
+        if !known
+            && let Some((b, _)) = base
+            && let Some(variant) = self.targets[b].variant
+        {
+            (self.sink)(ControlEvent::AlignmentBase { variant });
         }
-        self.sets[g].left -= 1;
-        if self.sets[g].left == 0 {
-            self.sets[g].base_starts = None;
+        // Sans base mesurée à la fin, il reste les instants déclarés.
+        if base.is_some() || done {
+            for (t, s) in std::mem::take(&mut self.sets[g].waiting) {
+                self.compare(g, t, &s)?;
+            }
+        }
+        if done {
+            self.sets[g].declared = First::default();
+            self.sets[g].measured = First::default();
             self.judge_switching(g);
         }
         Some(())
@@ -301,7 +361,7 @@ impl Run<'_> {
     /// incompatibles ont été dits à l'ouverture.
     fn judge_switching(&mut self, g: usize) {
         let mut profiles = std::mem::take(&mut self.sets[g].profiles);
-        let set = self.m.set(self.targets[self.sets[g].base].r);
+        let set = self.m.set(self.targets[self.sets[g].members[0]].r);
         if set.bitstream_switching != Some(true)
             || profiles.len() < 2
             || ma_dash::mixed_profiles(set).is_some()
@@ -343,26 +403,43 @@ impl Run<'_> {
         })
     }
 
-    fn compare(&mut self, t: usize, s: &Starts, base: usize, b: &Starts) -> Option<()> {
-        // Modèles et timelines : déjà comparés à la lecture du MPD.
-        if self.targets[t].base.is_some() || self.targets[base].base.is_some() {
-            let pairs = s.all.iter().zip(&b.all);
-            self.offsets(t, base, s, true, pairs.map(|(s, b)| declared_offset(s, b)))?;
+    /// Débuts `s` de `t` contre ceux des bases de `g`.
+    fn compare(&mut self, g: usize, t: usize, s: &Starts) -> Option<()> {
+        let declared = self.sets[g].declared.found.clone();
+        // Modèles et timelines : le plus souvent déjà comparés à la lecture du MPD.
+        if let Some((d, ds)) = &declared
+            && *d != t
+            && self.targets[t].compared != Some(*d)
+        {
+            let pairs = s.all.iter().zip(&ds.all);
+            self.offsets(t, *d, s, true, pairs.map(|(s, b)| declared_offset(s, b)))?;
         }
-        let known = self.tolerance(self.declared_frame(t, base));
-        let pairs = s.all.iter().zip(&b.all);
-        let frame = s.frame.or(b.frame);
-        self.offsets(
-            t,
-            base,
-            &Starts {
-                frame,
-                segs: s.segs.clone(),
-                ..Starts::default()
-            },
-            false,
-            pairs.map(|(s, b)| measured_offset(s, b, known)),
-        )
+        let Some((base, base_starts)) = self.sets[g].measured.found.clone() else {
+            return Some(());
+        };
+        if base == t {
+            return Some(());
+        }
+        // Tolérance avec laquelle l'écart déclaré de chacune des deux a été jugé.
+        let said = declared.map(|(d, ds)| {
+            let tolerance = |t| self.tolerance(self.declared_frame(t, d));
+            (tolerance(t), tolerance(base), ds)
+        });
+        let pairs = (0..).zip(s.all.iter().zip(&base_starts.all));
+        let offsets = pairs.map(|(k, (s, b)): (usize, _)| {
+            let known = said.as_ref().and_then(|(ts, tb, ds)| {
+                let first = ds.all.get(k)?;
+                let late = |s, t| declared_offset(s, first).is_some_and(|o| o.abs() > t);
+                (late(s, *ts) || late(b, *tb)).then_some((*ts).max(*tb))
+            });
+            measured_offset(s, b, known)
+        });
+        let named = Starts {
+            frame: s.frame.or(base_starts.frame),
+            segs: s.segs.clone(),
+            ..Starts::default()
+        };
+        self.offsets(t, base, &named, false, offsets)
     }
 
     /// Instants déclarés de `t` contre ceux de `base`, sans requête.

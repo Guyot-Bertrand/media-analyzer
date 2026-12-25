@@ -87,6 +87,26 @@ fn template_number_hierarchy() {
     );
 }
 
+/// `@startWithSAP` : attribut commun, celui de la Representation l'emporte.
+#[covers("DASH.PARSE.01", "DASH.CHECK.07")]
+#[test]
+fn start_with_sap_inherited_and_overridden() {
+    let read = |set: &str| {
+        let xml = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S" minBufferTime="PT2S" profiles="urn:mpeg:dash:profile:isoff-live:2011"><Period><AdaptationSet {set} mimeType="video/mp4"><Representation id="0" bandwidth="1"/><Representation id="1" bandwidth="2" startWithSAP="3"/></AdaptationSet></Period></MPD>"#
+        );
+        let (mpd, _) = ok(xml.as_bytes());
+        let a = &mpd.periods[0].adaptation_sets[0];
+        let reps: Vec<_> = a.representations.iter().map(|r| r.start_with_sap).collect();
+        (a.start_with_sap, reps)
+    };
+    assert_eq!(
+        read(r#"startWithSAP="1""#),
+        (Some(1), vec![Some(1), Some(3)])
+    );
+    assert_eq!(read(""), (None, vec![None, Some(3)]));
+}
+
 #[covers("DASH.PARSE.01")]
 #[test]
 fn codecs_inherited_and_overridden() {

@@ -27,6 +27,7 @@ const SIDX_BYTES: u64 = 4 << 10;
 pub(super) const MAX_INIT_BYTES: u64 = 4 << 20;
 
 /// Segment à lire par sa tête.
+#[allow(clippy::struct_excessive_bools)] // choix indépendants
 pub(super) struct HeadJob {
     pub(super) url: Url,
     /// Plage du segment dans `url` ; `None` : la ressource entière.
@@ -36,6 +37,8 @@ pub(super) struct HeadJob {
     pub(super) own_init: bool,
     /// Lire la 1re image (sinon, la durée seule).
     pub(super) video: bool,
+    /// Un point d'accès est annoncé : lire jusqu'à la 1re tranche.
+    pub(super) sap: bool,
     /// Lire la durée du `sidx` de tête.
     pub(super) measure: bool,
 }
@@ -51,7 +54,8 @@ pub(super) struct Head {
     pub(super) container: Option<Container>,
     pub(super) probe: HeadProbe,
     pub(super) own_init: Option<Arc<InitInfo>>,
-    /// 1re image hors des [`HEAD_PROBE_BYTES`] premiers octets.
+    /// 1re image, ou sa 1re tranche si un point d'accès est annoncé, hors des [`HEAD_PROBE_BYTES`]
+    /// premiers octets.
     pub(super) cut: bool,
     /// Le serveur ignore `Range` : lire une plage lointaine fait tout lire avant elle.
     pub(super) unranged: bool,
@@ -157,7 +161,8 @@ impl Reads<'_> {
                 // Init absent ou illisible : déjà dit, ou rien à y chercher.
                 let readable = out.container == Some(Container::Mp2t)
                     || (out.container == Some(Container::Mp4) && job.init.is_some());
-                out.cut = readable && !whole && out.probe.first_pts.is_none();
+                let unread = job.sap && out.probe.first_sap_unread;
+                out.cut = !whole && (unread || (readable && out.probe.first_pts.is_none()));
                 return Ok(out);
             }
             let from = buf.len() as u64;
@@ -204,6 +209,7 @@ impl Reads<'_> {
             _ => Ok(HeadProbe::default()),
         };
         match read {
+            Ok(p) if job.sap && p.first_sap_unread && !last => false,
             Ok(p) => {
                 out.probe = p;
                 true
@@ -220,40 +226,53 @@ impl Reads<'_> {
         }
     }
 
-    /// Init `url` (plage `range`).
+    /// Init `url` (plage `range`), lu par doublement à partir de [`HEAD_PROBE_FIRST`] : une plage
+    /// prise au début d'un fichier de média peut aller bien au-delà de lui.
     pub(super) fn init(&self, url: &Url, range: Option<ByteRange>) -> Result<Init, IoError> {
         let (base, len) = range.map_or((0, None), |r| (r.offset, Some(r.len)));
-        let want = len.map_or(MAX_INIT_BYTES, |l| l.min(MAX_INIT_BYTES));
-        if want == 0 {
-            return Ok(Init::default());
-        }
-        let read = match self.read(url, base..base.saturating_add(want), range.is_some()) {
-            Ok(h) => h,
-            Err(e)
-                if (range.is_some() && is_kind(&e, &NetErrorKind::TooLarge))
-                    || (range.is_none() && is_kind(&e, &NetErrorKind::Status(416))) =>
-            {
+        let most = len.map_or(MAX_INIT_BYTES, |l| l.min(MAX_INIT_BYTES));
+        let mut bytes = Vec::new();
+        let mut unranged = false;
+        let mut want = most.min(HEAD_PROBE_FIRST);
+        while (bytes.len() as u64) < want {
+            let from = bytes.len() as u64;
+            let part = base.saturating_add(from)..base.saturating_add(want);
+            match self.read(url, part, range.is_some()) {
+                Ok(h) => {
+                    unranged |= range.is_some() && !h.ranged;
+                    let room = usize::try_from(want - from).unwrap_or(usize::MAX);
+                    bytes.extend_from_slice(&h.bytes[..h.bytes.len().min(room)]);
+                }
+                Err(e) if range.is_some() && is_kind(&e, &NetErrorKind::TooLarge) => {
+                    unranged = true;
+                    break;
+                }
+                // Ressource vide, ou finie juste à la lecture précédente.
+                Err(e)
+                    if (range.is_none() || from > 0) && is_kind(&e, &NetErrorKind::Status(416)) =>
+                {
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
+            if let Ok(movie) = own_movie(&bytes) {
                 return Ok(Init {
-                    unranged: range.is_some(),
-                    ..Init::default()
+                    movie,
+                    cut: false,
+                    unranged,
                 });
             }
-            Err(e) => return Err(e),
-        };
-        let unranged = range.is_some() && !read.ranged;
-        let end = usize::try_from(want).unwrap_or(usize::MAX);
-        let bytes = &read.bytes[..read.bytes.len().min(end)];
-        Ok(match own_movie(bytes) {
-            Ok(movie) => Init {
-                movie,
-                cut: false,
-                unranged,
-            },
-            Err(NeedMore) => Init {
-                movie: None,
-                cut: bytes.len() as u64 == MAX_INIT_BYTES,
-                unranged,
-            },
+            if bytes.len() as u64 == want {
+                want = (want * 2).min(most);
+            } else {
+                // Lecture courte : fin de la ressource.
+                break;
+            }
+        }
+        Ok(Init {
+            movie: None,
+            cut: bytes.len() as u64 == MAX_INIT_BYTES,
+            unranged,
         })
     }
 }

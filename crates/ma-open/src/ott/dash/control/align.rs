@@ -59,13 +59,14 @@ pub(super) fn declared_offset(s: &Start, base: &Start) -> Option<i64> {
     s.declared?.checked_sub(base.declared?)
 }
 
-/// Écart mesuré de `s` à `base`, hors de celui que leurs instants déclarés donnent déjà (à
-/// `tolerance` près).
-pub(super) fn measured_offset(s: &Start, base: &Start, tolerance: i64) -> Option<i64> {
+/// Écart mesuré de `s` à `base`. `said` : l'écart déclaré de l'un des deux a déjà été dit ; `None` si
+/// la mesure ne fait que le confirmer, à cette tolérance près.
+pub(super) fn measured_offset(s: &Start, base: &Start, said: Option<i64>) -> Option<i64> {
     let offset = ts_diff(s.measured?, base.measured?);
-    let said = declared_offset(s, base)
-        .is_some_and(|d| d.abs() > tolerance && ts_diff(offset, d).abs() <= tolerance);
-    (!said).then_some(offset)
+    let confirmed = said
+        .zip(declared_offset(s, base))
+        .is_some_and(|(tolerance, d)| ts_diff(offset, d).abs() <= tolerance);
+    (!confirmed).then_some(offset)
 }
 
 /// Suite de segments décalés du même écart.
@@ -169,12 +170,13 @@ mod tests {
     fn measured_offset_not_said_twice() {
         let (base, late) = (start(0, 0), start(18_000, 18_000));
         assert_eq!(declared_offset(&late, &base), Some(18_000));
-        assert_eq!(measured_offset(&late, &base, 1_800), None);
+        assert_eq!(measured_offset(&late, &base, Some(1_800)), None);
+        assert_eq!(measured_offset(&late, &base, None), Some(18_000));
         assert_eq!(
-            measured_offset(&start(0, 18_000), &base, 1_800),
+            measured_offset(&start(0, 18_000), &base, Some(1_800)),
             Some(18_000)
         );
         let wrapped = start(0, (1 << 33) - 90);
-        assert_eq!(measured_offset(&wrapped, &base, 1_800), Some(-90));
+        assert_eq!(measured_offset(&wrapped, &base, None), Some(-90));
     }
 }

@@ -849,7 +849,7 @@ dash-index-not-kept = Analyzer limit reached: the sidx index was read but is not
 dash-control-capped = Analyzer limit reached: { $what ->
     [references] more than { $limit } sidx references to compare with the Periods; bitrate and durations not checked for { $skipped } Representation(s)
     [heads] segment heads not read for { $skipped } Representation(s) (more than { $limit } segments to read, index not kept, or server without partial reads); their alignment and access points are not checked
-    [head_bytes] first picture not found in the first { $limit } bytes of at least one segment, for { $skipped } Representation(s); these segments are not checked
+    [head_bytes] first picture not read within the first { $limit } bytes of at least one segment, for { $skipped } Representation(s); the access point of these segments, and their alignment if no timestamp was read, are not checked
     [inits] initialization segment of more than { $limit } bytes for { $skipped } Representation(s); declared values and protection not checked
    *[segments] more than { $limit } segments to probe; those of { $skipped } Representation(s) are not probed
 }.

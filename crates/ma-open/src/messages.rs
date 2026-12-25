@@ -279,7 +279,7 @@ pub const DASH_INDEX_NOT_KEPT: MsgDef = MsgDef {
 /// contrôlées. `what` : `segments` (leurs segments, au-delà de `limit` sondages en tout, ne sont
 /// pas sondés), `references` (leurs références de `sidx`, au-delà de `limit` comparaisons aux
 /// Period, ne sont pas examinées), `heads` (têtes des segments de leur `sidx` non lues : au-delà de
-/// `limit` sondages, index non gardé, ou serveur sans `Range`), `head_bytes` (image introuvable
+/// `limit` sondages, index non gardé, ou serveur sans `Range`), `head_bytes` (1re image non lue
 /// dans les `limit` premiers octets d'un segment au moins) ou `inits` (init de plus de `limit`
 /// octets).
 pub const DASH_CONTROL_CAPPED: MsgDef = MsgDef {

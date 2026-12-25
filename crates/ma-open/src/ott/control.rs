@@ -133,6 +133,16 @@ pub enum ControlEvent {
         first_pts: Option<i64>,
         frame_duration: Option<i64>,
     },
+    /// DASH : variantes comparées entre elles (vidéo d'un même `AdaptationSet` d'une Period), dans
+    /// l'ordre du MPD ; rendu une fois, avant tout [`ControlEvent::Alignment`], pour former la table
+    /// par [`AlignmentTable::grouped`].
+    AlignmentGroups(Vec<Vec<u32>>),
+    /// DASH : base des écarts mesurés du groupe de `variant` : la 1re dont une tête est lisible
+    /// ([`AlignmentTable::set_base`]). Rendu une fois par groupe qui en a une, avant ses messages
+    /// d'écart mesuré.
+    AlignmentBase {
+        variant: u32,
+    },
     /// Croissante, de 0 à 1 (1 : contrôle fini).
     Progress(f32),
     /// DASH : index `sidx` de la Representation `SegmentBase` `rep`, lu par le contrôle (ou repris
@@ -1415,6 +1425,20 @@ impl AlignmentTable {
         }
     }
 
+    /// Prend `variant` pour base de son groupe ; sans effet si elle n'est pas dans la table.
+    pub fn set_base(&mut self, variant: u32) {
+        let Some(k) = self.column(variant) else {
+            return;
+        };
+        let old = self.bases[k];
+        if old.is_some_and(|b| self.variants[b] == self.base) {
+            self.base = self.variants[k];
+        }
+        for b in self.bases.iter_mut().filter(|b| **b == old) {
+            *b = Some(k);
+        }
+    }
+
     /// Colonne de la variante `variant` (la sienne, ou celle de la playlist qu'elle partage).
     #[must_use]
     pub fn column(&self, variant: u32) -> Option<usize> {
@@ -1816,6 +1840,15 @@ mod tests {
         );
         assert_eq!(rows[0].out_of_tolerance, [false, true, false, false, false]);
         assert_eq!(rows[1].offsets_ms, [None, None, None, None, Some(0.0)]);
+        // Base du 1er groupe illisible : la suivante la remplace, dans ce groupe seulement.
+        t.set_base(2);
+        assert_eq!(t.base, 2);
+        assert_eq!(
+            t.rows(0, 1, 0.0)[0].offsets_ms,
+            [Some(-200.0), Some(0.0), Some(0.0), Some(0.0), None]
+        );
+        t.set_base(9);
+        t.set_base(0);
         // Mesure retirée.
         t.record(0, 2, None, None);
         assert_eq!(t.rows(0, 1, 0.0)[0].offsets_ms[1], None);
