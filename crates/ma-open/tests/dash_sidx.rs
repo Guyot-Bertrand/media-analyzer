@@ -14,9 +14,11 @@ use ma_core::Severity;
 use ma_io::NetErrorKind;
 use ma_net::{HttpClient, HttpConfig, MAX_UNRANGED_BYTES};
 use ma_open::ott::{
-    DashIndexes, DashModel, NetResolver, SidxError, SidxIndex, open_dash_manifest, read_sidx_index,
+    DashIndexes, DashModel, NetResolver, SidxError, SidxIndex, WholeFiles, open_dash_manifest,
+    read_sidx_index,
 };
 use ma_open::{FsResolver, Location, Resolver};
+use ma_store::Workspace;
 use ma_testkit::bmff::{BoxBuf, SidxLeaf, sidx_tree, top_level};
 use ma_testkit::dash::{DashFixture, DashSpec, MpdEdit};
 use ma_testkit::http::{Fault, TestServer};
@@ -55,7 +57,7 @@ fn index_of(
     let segs = d.segments(r).unwrap();
     let decl = segs.base().unwrap().clone();
     let url = segs.file().unwrap();
-    (read_sidx_index(&url, &decl, resolver, cancel), decl)
+    (read_sidx_index(&url, &decl, resolver, None, cancel), decl)
 }
 
 fn spec(edits: &[(&str, &str)]) -> DashSpec {
@@ -387,4 +389,137 @@ fn indexes_by_representation() {
     assert!(all.get(r).is_none());
     all.insert(r, Arc::clone(&idx));
     assert!(Arc::ptr_eq(&all.get(r).unwrap(), &idx));
+}
+
+/// Raison d'un constat `dash-index-range-invalid`.
+fn reason(e: &SidxError, decl: &ma_dash::SegmentBaseDecl) -> String {
+    let f = e.finding(decl).expect("constat");
+    assert_eq!(f.def.id, "dash-index-range-invalid");
+    match f.params.iter().find(|(k, _)| *k == "reason") {
+        Some((_, ma_core::Param::Text(t))) => t.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `n` groupes d'une feuille de `size` octets : `n` `sidx` fils mêlés à leurs données.
+fn groups(n: usize, size: u32) -> Vec<Vec<SidxLeaf>> {
+    vec![
+        vec![SidxLeaf {
+            size,
+            duration: 90_000,
+            sap_type: 1,
+        }];
+        n
+    ]
+}
+
+/// Plage qui commence après la fin du fichier : le serveur répond `416`, jamais un échec réseau
+/// sans constat (`indexRange`, recherche après l'init, `sidx` fils).
+#[covers("DASH.SEG.04")]
+#[test]
+fn range_past_end_has_finding() {
+    let res = resolver(Arc::new(AtomicBool::new(false)));
+    let no = AtomicBool::new(false);
+    let read = |edits: &[(&str, &str)]| {
+        let fx = DashFixture::build(&spec(edits));
+        let server = TestServer::start(fx.dir.path().to_path_buf());
+        let d = model(fx.url(&server), &res);
+        let (idx, decl) = index_of(&d, 0, &res, &no);
+        (idx.unwrap_err(), decl)
+    };
+    let (e, decl) = read(&[("801-912", "900000000-900000111")]);
+    assert_eq!(e, SidxError::IndexRangeInvalid);
+    assert_eq!(reason(&e, &decl), "not_sidx");
+    let (e, decl) = read(&[
+        (r#" indexRange="801-912""#, ""),
+        (r#"range="0-800""#, r#"range="0-900000000""#),
+    ]);
+    assert_eq!(e, SidxError::NotFound);
+    assert_eq!(reason(&e, &decl), "not_found");
+    // Fichier coupé juste avant le 2e `sidx` fils.
+    let dir = tempfile::tempdir().unwrap();
+    let index = sidx_tree(1, 90_000, 0, &groups(2, 100_000));
+    let (init, _) = single_file(dir.path(), &index, true);
+    let cut = init + top_level(&index)[3].0 as u64;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.path().join("media.mp4"))
+        .unwrap()
+        .set_len(cut)
+        .unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    let d = model(server.url("/m.mpd"), &res);
+    let (idx, decl) = index_of(&d, 0, &res, &no);
+    let e = idx.unwrap_err();
+    assert_eq!(e, SidxError::Malformed);
+    assert_eq!(reason(&e, &decl), "malformed");
+}
+
+/// Serveur qui ignore `Range`, `sidx` fils éloignés : le fichier est lu une seule fois, avec ou
+/// sans `indexRange` ; gardé en cache, il ne l'est plus du tout à la lecture suivante.
+#[covers("DASH.SEG.04")]
+#[test]
+fn hierarchical_without_range_reads_file_once() {
+    let res = resolver(Arc::new(AtomicBool::new(false)));
+    let no = AtomicBool::new(false);
+    let index = sidx_tree(1, 90_000, 0, &groups(10, 100_000));
+    for with_range in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        single_file(dir.path(), &index, with_range);
+        let server = TestServer::start(dir.path().to_path_buf());
+        server.fault("/media.mp4", Fault::NoRange);
+        let d = model(server.url("/m.mpd"), &res);
+        let idx = index_of(&d, 0, &res, &no).0.unwrap();
+        assert_eq!(idx.segments.len(), 10);
+        assert_eq!(get_count(&server, "/media.mp4"), 1);
+
+        let ws = Arc::new(Workspace::temporary().unwrap());
+        let files = WholeFiles::new(ws.create_seg_cache().unwrap());
+        let segs = d.segments(d.variant_reps[0]).unwrap();
+        let (url, decl) = (segs.file().unwrap(), segs.base().unwrap());
+        for _ in 0..2 {
+            let again = read_sidx_index(&url, decl, &res, Some(&files), &no).unwrap();
+            assert_eq!(again, idx);
+        }
+        assert_eq!(get_count(&server, "/media.mp4"), 2);
+        // Mêmes octets, par plage, pour la lecture des segments.
+        let bytes = std::fs::read(dir.path().join("media.mp4")).unwrap();
+        assert_eq!(files.size(&url), Some(bytes.len() as u64));
+        let r = idx.segments[3].range;
+        assert_eq!(
+            files.read(&url, r.start..r.end_incl + 1).unwrap(),
+            bytes[r.start as usize..=r.end_incl as usize]
+        );
+    }
+}
+
+/// Fichier valide de 300 `sidx` fils mêlés à leurs données : tous lus.
+#[covers("DASH.SEG.04")]
+#[test]
+fn hierarchical_with_many_children() {
+    let res = resolver(Arc::new(AtomicBool::new(false)));
+    let dir = tempfile::tempdir().unwrap();
+    single_file(
+        dir.path(),
+        &sidx_tree(1, 90_000, 0, &groups(300, 20_000)),
+        true,
+    );
+    let server = TestServer::start(dir.path().to_path_buf());
+    let d = model(server.url("/m.mpd"), &res);
+    let idx = index_of(&d, 0, &res, &AtomicBool::new(false)).0.unwrap();
+    assert_eq!(idx.segments.len(), 300);
+    assert_eq!(get_count(&server, "/media.mp4"), 301);
+}
+
+/// `sidx` sans référence : constat `empty`, jamais une Representation vide sans explication.
+#[covers("DASH.SEG.04")]
+#[test]
+fn empty_sidx_has_finding() {
+    let res = resolver(Arc::new(AtomicBool::new(false)));
+    let dir = tempfile::tempdir().unwrap();
+    single_file(dir.path(), &sidx_tree(1, 90_000, 0, &[]), true);
+    let server = TestServer::start(dir.path().to_path_buf());
+    let d = model(server.url("/m.mpd"), &res);
+    let (idx, decl) = index_of(&d, 0, &res, &AtomicBool::new(false));
+    assert_eq!(reason(&idx.unwrap_err(), &decl), "empty");
 }

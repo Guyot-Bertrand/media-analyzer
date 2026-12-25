@@ -787,6 +787,8 @@ dash-index-range-invalid = Unreadable sidx index (indexRange { $range ->
 }): { $reason ->
     [not_sidx] the range does not fall on a whole sidx box
     [not_found] no sidx box right after the initialization segment
+    [timescale] nested sidx with another timescale, not supported
+    [empty] sidx without any reference
     [too_deep] sidx nested beyond the { $limit } bound
     [too_large] { $limit } bound exceeded
     [too_many_segments] more segments than the { $limit } bound

@@ -225,8 +225,9 @@ pub const DASH_BITSTREAM_SWITCHING_INCOMPATIBLE: MsgDef = MsgDef {
 /// sa ligne, sans segment. `range` : `@indexRange` (`start-end`), `none` sans lui ; `reason` :
 /// `not_sidx` (`@indexRange` ne tombe pas sur une boîte `sidx` entière), `not_found` (aucun
 /// `sidx` de premier niveau dans la fenêtre lue après l'init), `malformed` (références
-/// incohérentes : taille, débordement, `reference_count`, `sidx` fils hors de sa référence ou
-/// d'un autre `timescale`), `too_deep`, `too_large`, `too_many_segments` (borne `limit` dépassée :
+/// incohérentes : taille, débordement, `reference_count`, `sidx` fils hors de sa
+/// référence ou du fichier), `timescale` (`sidx` fils d'un autre `timescale`), `empty` (aucune
+/// référence), `too_deep`, `too_large`, `too_many_segments` (borne `limit` dépassée :
 /// nom de la constante) ; `limit` : `none` hors des bornes.
 pub const DASH_INDEX_RANGE_INVALID: MsgDef = MsgDef {
     id: "dash-index-range-invalid",

@@ -787,6 +787,8 @@ dash-index-range-invalid = Index sidx illisible (indexRange { $range ->
 }) : { $reason ->
     [not_sidx] la plage ne tombe pas sur une boîte sidx entière
     [not_found] aucune boîte sidx juste après le segment d'initialisation
+    [timescale] sidx imbriqué d'un autre timescale, non pris en charge
+    [empty] sidx sans aucune référence
     [too_deep] sidx imbriqués au-delà de la borne { $limit }
     [too_large] borne { $limit } dépassée
     [too_many_segments] plus de segments que la borne { $limit }

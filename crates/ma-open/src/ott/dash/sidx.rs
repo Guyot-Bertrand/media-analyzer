@@ -9,20 +9,22 @@
 //!   ([`SidxError::NotFound`]).
 //! - **Hiérarchie** : une référence vers un `sidx` est suivie jusqu'à [`MAX_SIDX_DEPTH`] niveaux
 //!   ([`SidxError::TooDeep`] au-delà) ; le `sidx` fils est lu dans les octets déjà lus, sinon par
-//!   une requête (au plus [`MAX_SIDX_FETCHES`]). Les segments sont les feuilles, dans l'ordre.
+//!   une requête (au plus [`MAX_SIDX_FETCHES`]). Les segments sont les feuilles, dans l'ordre
+//!   des références.
 //! - **Entrée hostile** : chaque octet du `sidx` est une donnée distante. Bornes vérifiées avant
 //!   toute allocation (`@indexRange` et boîtes au-delà de [`MAX_SIDX_BYTES`] en tout,
 //!   [`SidxError::TooLarge`]) ; arithmétique vérifiée sur les offsets, tailles et instants
 //!   (débordement de `offset + referenced_size`, `reference_count` qui ne tient pas dans la
-//!   boîte, référence vide, fils hors de la référence qui le désigne :
+//!   boîte, référence vide, plage après la fin du fichier, fils hors de la référence qui le désigne :
 //!   [`SidxError::Malformed`]) ; au plus [`crate::ott::MAX_SEGMENTS`] segments
 //!   ([`SidxError::TooManySegments`]). Aucune borne n'échoue en silence : chaque erreur a son
 //!   constat ([`SidxError::finding`]).
 //! - **Annulation** : `cancel` est vu avant chaque requête et dans chaque boucle ; une requête en
 //!   cours s'arrête par le jeton du résolveur (celui de la session, le même en pratique).
-//! - **Serveur sans `Range`** : la requête de `@indexRange` lit alors la ressource entière, au
-//!   plus `ma_net::MAX_UNRANGED_BYTES` octets (au-delà, [`SidxError::TooLarge`] sans lire la
-//!   suite), dont la plage est extraite : une seule requête.
+//! - **Serveur sans `Range`** : la première requête rend la ressource entière, au plus
+//!   `ma_net::MAX_UNRANGED_BYTES` octets (au-delà, [`SidxError::TooLarge`] sans lire la suite).
+//!   Ce corps sert à toute la lecture, `sidx` fils compris : une seule requête. Il est aussi
+//!   gardé dans [`WholeFiles`], où l'ouverture de la Representation relit ses segments.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,7 +38,8 @@ use url::Url;
 
 use crate::ott::MAX_SEGMENTS;
 use crate::ott::hls::net_kind;
-use crate::registry::{Location, Resolver};
+use crate::ott::whole_files::WholeFiles;
+use crate::registry::{Location, RangeBody, Resolver};
 
 /// Octets de boîtes `sidx` lus au plus pour un index (`@indexRange` et `sidx` fils).
 pub const MAX_SIDX_BYTES: u64 = 4 << 20;
@@ -47,13 +50,17 @@ pub const MAX_SIDX_DEPTH: u32 = 4;
 /// Fenêtre lue après l'init pour chercher le `sidx` sans `@indexRange`.
 pub const SIDX_SEARCH_BYTES: u64 = 64 << 10;
 
-/// Requêtes de `sidx` fils au plus (hors de `@indexRange`) : une hiérarchie hostile ne
-/// multiplie pas les requêtes.
-pub const MAX_SIDX_FETCHES: u32 = 64;
+/// Octets lus d'un coup pour un `sidx` fils hors des octets déjà lus, gardés pour les fils
+/// suivants (index rangés en tête) : assez pour un fils d'environ 1 360 références.
+const CHILD_CHUNK: u64 = 16 << 10;
 
-/// Octets lus d'un coup pour un `sidx` fils hors des octets déjà lus (gardés pour les fils
-/// suivants).
-const CHILD_CHUNK: u64 = 64 << 10;
+/// Requêtes de `sidx` fils au plus (hors de `@indexRange`). La vraie borne est le volume : des
+/// morceaux de 16 Kio (`CHILD_CHUNK`) qui, en tout, ne dépassent pas ce qu'un serveur sans
+/// `Range` fait lire (`MAX_UNRANGED_BYTES`, 64 Mio) ; un fils plus grand qu'un morceau est en plus compté par
+/// [`MAX_SIDX_BYTES`]. Soit 4 096 requêtes : un `sidx` fils mêlé à ses données en coûte une, ce
+/// qui admet 68 h de contenu à un fils par minute, ou 11 h à un fils toutes les 10 s.
+#[allow(clippy::cast_possible_truncation)] // 4 096
+pub const MAX_SIDX_FETCHES: u32 = (ma_net::MAX_UNRANGED_BYTES / CHILD_CHUNK) as u32;
 
 /// Segment d'un fichier `SegmentBase` : une feuille du `sidx`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +85,8 @@ pub struct SidxIndex {
     pub timescale: u32,
     /// `earliest_presentation_time` du `sidx` de tête.
     pub earliest_pt: u64,
-    /// Feuilles, dans l'ordre du fichier (au plus [`crate::ott::MAX_SEGMENTS`]).
+    /// Feuilles, **dans l'ordre des références** (celui de la présentation) : rien ne garantit
+    /// des offsets croissants ni des plages disjointes. Jamais vide (au plus [`crate::ott::MAX_SEGMENTS`]).
     pub segments: Vec<SidxSegment>,
 }
 
@@ -93,6 +101,11 @@ pub enum SidxError {
     NotFound,
     /// Références incohérentes (voir le module).
     Malformed,
+    /// `sidx` fils d'un autre `timescale` que celui de tête (permis par la norme, non pris en
+    /// charge : aucune conversion d'instants).
+    TimescaleMismatch,
+    /// Aucune référence : un index sans segment.
+    Empty,
     /// `sidx` imbriqués au-delà de [`MAX_SIDX_DEPTH`].
     TooDeep,
     /// Borne dépassée : `MAX_SIDX_BYTES`, `MAX_SIDX_FETCHES`, ou `MAX_UNRANGED_BYTES` (serveur
@@ -113,6 +126,8 @@ impl SidxError {
             SidxError::IndexRangeInvalid
             | SidxError::NotFound
             | SidxError::Malformed
+            | SidxError::TimescaleMismatch
+            | SidxError::Empty
             | SidxError::TooDeep => NetErrorKind::Protocol,
         }
     }
@@ -126,6 +141,8 @@ impl SidxError {
             SidxError::IndexRangeInvalid => ("not_sidx", "none"),
             SidxError::NotFound => ("not_found", "none"),
             SidxError::Malformed => ("malformed", "none"),
+            SidxError::TimescaleMismatch => ("timescale", "none"),
+            SidxError::Empty => ("empty", "none"),
             SidxError::TooDeep => ("too_deep", "MAX_SIDX_DEPTH"),
             SidxError::TooLarge { limit } => ("too_large", *limit),
             SidxError::TooManySegments => ("too_many_segments", "MAX_SEGMENTS"),
@@ -175,7 +192,9 @@ impl DashIndexes {
 }
 
 /// Index du fichier `url` (URL du fichier **confinée**, `DashSegments::file`) d'une
-/// Representation déclarée par `decl` (voir le module).
+/// Representation déclarée par `decl` (voir le module). `files` : fichiers entiers des serveurs
+/// sans lecture partielle ; un fichier qui y est déjà se lit sans requête, un corps entier reçu y
+/// est mis. `None` : ce corps ne sert qu'à cet appel.
 ///
 /// # Errors
 /// Voir [`SidxError`] ; `Net(Cancelled)` si `cancel` est levé.
@@ -183,12 +202,16 @@ pub fn read_sidx_index(
     url: &Url,
     decl: &SegmentBaseDecl,
     resolver: &Arc<dyn Resolver>,
+    files: Option<&WholeFiles>,
     cancel: &AtomicBool,
 ) -> Result<SidxIndex, SidxError> {
     let mut r = Reader {
         loc: Location::Url(url.clone()),
+        url,
         resolver: resolver.as_ref(),
+        files,
         cancel,
+        whole: files.and_then(|f| f.read(url, 0..f.size(url)?)),
         main: (0, Vec::new()),
         extra: None,
         used: 0,
@@ -203,6 +226,9 @@ pub fn read_sidx_index(
     }
     let mut segments = Vec::new();
     r.walk(&top, 1, top.earliest_pt, &mut segments)?;
+    if segments.is_empty() {
+        return Err(SidxError::Empty);
+    }
     Ok(SidxIndex {
         init: decl.initialization.as_ref().and_then(|i| i.range),
         timescale: top.timescale,
@@ -215,8 +241,13 @@ pub fn read_sidx_index(
 /// morceau lu pour un fils), budget de boîtes et de requêtes.
 struct Reader<'a> {
     loc: Location,
+    url: &'a Url,
     resolver: &'a dyn Resolver,
+    files: Option<&'a WholeFiles>,
     cancel: &'a AtomicBool,
+    /// Fichier entier, dès qu'un serveur sans `Range` l'a envoyé (au plus
+    /// `ma_net::MAX_UNRANGED_BYTES` octets, le temps de la lecture).
+    whole: Option<Vec<u8>>,
     /// Octets de `@indexRange` (ou de la fenêtre de recherche), à partir de l'offset donné.
     main: (u64, Vec<u8>),
     /// Dernier morceau lu pour un `sidx` fils.
@@ -226,10 +257,15 @@ struct Reader<'a> {
     fetches: u32,
 }
 
-/// Échec d'une requête, typé ; `truncated` : erreur d'une plage hors du fichier.
+/// Échec d'une requête, typé ; `truncated` : erreur d'une plage hors du fichier (`416` d'un
+/// serveur HTTP quand elle commence après la fin).
 fn io_error(e: &IoError, truncated: SidxError) -> SidxError {
     match e {
-        IoError::Truncated { .. } => truncated,
+        IoError::Truncated { .. }
+        | IoError::Net {
+            kind: NetErrorKind::Status(416),
+            ..
+        } => truncated,
         IoError::Net {
             kind: NetErrorKind::TooLarge,
             ..
@@ -243,17 +279,9 @@ fn io_error(e: &IoError, truncated: SidxError) -> SidxError {
 /// En-tête de boîte en tête de `b` : (type, taille annoncée, longueur d'en-tête) ; `None` si
 /// incomplet ou de taille 0 (« jusqu'à la fin », sans sens pour un index).
 fn header(b: &[u8]) -> Option<([u8; 4], u64, u64)> {
-    let h = b.get(..8)?;
-    let kind = [h[4], h[5], h[6], h[7]];
-    match u32::from_be_bytes([h[0], h[1], h[2], h[3]]) {
-        0 => None,
-        1 => {
-            let l = b.get(8..16)?;
-            let size = u64::from_be_bytes([l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7]]);
-            Some((kind, size, 16))
-        }
-        n => Some((kind, u64::from(n), 8)),
-    }
+    let len = u64::try_from(b.len()).ok()?;
+    let h = ma_bmff::read_header(&b, 0, len).ok()??;
+    (!h.to_end).then_some((h.kind, h.size, u64::from(h.header_len)))
 }
 
 impl Reader<'_> {
@@ -290,16 +318,10 @@ impl Reader<'_> {
                 limit: "MAX_SIDX_BYTES",
             });
         }
-        let end = range
-            .start
-            .checked_add(len)
-            .ok_or(SidxError::IndexRangeInvalid)?;
-        self.check()?;
-        let bytes = self
-            .resolver
-            .read_known(&self.loc, range.start..end, false)
-            .map_err(|e| io_error(&e, SidxError::IndexRangeInvalid))?;
-        self.check()?;
+        if range.start.checked_add(len).is_none() {
+            return Err(SidxError::IndexRangeInvalid);
+        }
+        let bytes = self.load(range.start, len, SidxError::IndexRangeInvalid)?;
         if u64::try_from(bytes.len()).ok() != Some(len) {
             return Err(SidxError::IndexRangeInvalid);
         }
@@ -323,13 +345,7 @@ impl Reader<'_> {
             },
             _ => 0,
         };
-        let end = start.saturating_add(SIDX_SEARCH_BYTES);
-        self.check()?;
-        let bytes = self
-            .resolver
-            .read_head(&self.loc, start..end)
-            .map_err(|e| io_error(&e, SidxError::NotFound))?;
-        self.check()?;
+        let bytes = self.load(start, SIDX_SEARCH_BYTES, SidxError::NotFound)?;
         let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let mut at = 0u64;
         // Au plus `SIDX_SEARCH_BYTES / 8` boîtes : chacune avance d'au moins 8 octets.
@@ -354,8 +370,9 @@ impl Reader<'_> {
                     ma_bmff::read_sidx(&bytes[i..j], offset)
                 } else {
                     // Boîte qui déborde de la fenêtre : lue entière, bornée ci-dessus.
-                    let b = self.fetch(offset, size, SidxError::Malformed)?;
-                    ma_bmff::read_sidx(&b, offset)
+                    self.fetch(offset, size)?;
+                    self.cached(offset, size)
+                        .and_then(|b| ma_bmff::read_sidx(b, offset))
                 };
                 let s = s.ok_or(SidxError::Malformed)?;
                 self.main = (start, bytes);
@@ -368,42 +385,68 @@ impl Reader<'_> {
         }
     }
 
-    /// Lit `len` octets à `offset` par une requête comptée ([`MAX_SIDX_FETCHES`]).
-    fn fetch(&mut self, offset: u64, len: u64, truncated: SidxError) -> Result<Vec<u8>, SidxError> {
-        if self.fetches >= MAX_SIDX_FETCHES {
-            return Err(SidxError::TooLarge {
-                limit: "MAX_SIDX_FETCHES",
-            });
-        }
-        self.fetches += 1;
-        let end = offset.checked_add(len).ok_or(SidxError::Malformed)?;
+    /// Au plus `len` octets à `offset` (moins à la fin du fichier) : tirés du fichier entier s'il
+    /// est connu, sinon par une requête ; un corps entier reçu est gardé pour toute la lecture,
+    /// et dans `files`. `truncated` : erreur d'une plage hors du fichier.
+    fn load(&mut self, offset: u64, len: u64, truncated: SidxError) -> Result<Vec<u8>, SidxError> {
         self.check()?;
-        let b = self
-            .resolver
-            .read_known(&self.loc, offset..end, false)
-            .map_err(|e| io_error(&e, truncated.clone()))?;
-        self.check()?;
-        if u64::try_from(b.len()).ok() != Some(len) {
-            return Err(truncated);
+        if self.whole.is_none() {
+            let end = offset.saturating_add(len);
+            let body = self
+                .resolver
+                .read_range(&self.loc, offset..end)
+                .map_err(|e| io_error(&e, truncated))?;
+            self.check()?;
+            match body {
+                RangeBody::Range(b) => return Ok(b),
+                RangeBody::Whole(b) => {
+                    if let Some(files) = self.files {
+                        // Refus du cache (espace plein, disque) : l'index est juste quand même,
+                        // seul un nouvel accès au fichier redemandera ses octets.
+                        let _ = files.put(self.url, &b);
+                        self.check()?;
+                    }
+                    self.whole = Some(b);
+                }
+            }
         }
-        Ok(b)
+        let b = self.whole.as_deref().unwrap_or_default();
+        let clip = |v: u64| usize::try_from(v).unwrap_or(usize::MAX).min(b.len());
+        Ok(b[clip(offset)..clip(offset.saturating_add(len))].to_vec())
+    }
+
+    /// [`Self::load`] pour un `sidx` hors des octets déjà lus, gardé dans `extra` ; une requête
+    /// est comptée ([`MAX_SIDX_FETCHES`]), jamais le fichier entier déjà lu.
+    fn fetch(&mut self, offset: u64, len: u64) -> Result<(), SidxError> {
+        if self.whole.is_none() {
+            if self.fetches >= MAX_SIDX_FETCHES {
+                return Err(SidxError::TooLarge {
+                    limit: "MAX_SIDX_FETCHES",
+                });
+            }
+            self.fetches += 1;
+        }
+        let b = self.load(offset, len, SidxError::Malformed)?;
+        self.extra = Some((offset, b));
+        Ok(())
     }
 
     /// Octets `offset..offset + len` s'ils sont déjà lus.
     fn cached(&self, offset: u64, len: u64) -> Option<&[u8]> {
         let end = offset.checked_add(len)?;
-        [Some(&self.main), self.extra.as_ref()]
-            .into_iter()
-            .flatten()
-            .find_map(|(at, b)| {
-                let b_end = at.checked_add(u64::try_from(b.len()).ok()?)?;
-                if offset < *at || end > b_end {
-                    return None;
-                }
-                let i = usize::try_from(offset - at).ok()?;
-                let j = usize::try_from(end - at).ok()?;
-                b.get(i..j)
-            })
+        let slice = |at: u64, b: &'_ [u8]| {
+            let i = usize::try_from(offset.checked_sub(at)?).ok()?;
+            let j = usize::try_from(end.checked_sub(at)?).ok()?;
+            (j <= b.len()).then_some(i..j)
+        };
+        [
+            self.whole.as_deref().map(|b| (0, b)),
+            Some((self.main.0, self.main.1.as_slice())),
+            self.extra.as_ref().map(|(at, b)| (*at, b.as_slice())),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|(at, b)| b.get(slice(at, b)?))
     }
 
     /// `sidx` fils qui commence la référence `offset..limit` et y tient entier.
@@ -412,9 +455,7 @@ impl Reader<'_> {
         let head_len = room.min(16);
         if self.cached(offset, head_len).is_none() {
             // Un morceau qui contient en principe le fils entier (et peut-être les suivants).
-            let len = room.min(CHILD_CHUNK);
-            let b = self.fetch(offset, len, SidxError::Malformed)?;
-            self.extra = Some((offset, b));
+            self.fetch(offset, CHILD_CHUNK)?;
         }
         let head = self
             .cached(offset, head_len)
@@ -425,11 +466,12 @@ impl Reader<'_> {
             return Err(SidxError::Malformed);
         }
         self.take(size)?;
-        let bytes = match self.cached(offset, size) {
-            Some(b) => b.to_vec(),
-            None => self.fetch(offset, size, SidxError::Malformed)?,
-        };
-        ma_bmff::read_sidx(&bytes, offset).ok_or(SidxError::Malformed)
+        if self.cached(offset, size).is_none() {
+            self.fetch(offset, size)?;
+        }
+        self.cached(offset, size)
+            .and_then(|b| ma_bmff::read_sidx(b, offset))
+            .ok_or(SidxError::Malformed)
     }
 
     /// Feuilles de `s` (au niveau `depth`, à partir de l'instant `t`), ajoutées à `out`. Les
@@ -461,7 +503,7 @@ impl Reader<'_> {
                 }
                 let child = self.child(off, end)?;
                 if child.timescale != s.timescale {
-                    return Err(SidxError::Malformed);
+                    return Err(SidxError::TimescaleMismatch);
                 }
                 self.walk(&child, depth + 1, t, out)?;
             } else {
@@ -509,23 +551,6 @@ mod tests {
     impl Resolver for Mem {
         fn open(&self, _: &Location) -> Result<Source, IoError> {
             Err(IoError::InvalidData("mem"))
-        }
-
-        fn read_known(
-            &self,
-            _: &Location,
-            range: std::ops::Range<u64>,
-            _: bool,
-        ) -> Result<Vec<u8>, IoError> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            let (s, e) = (range.start as usize, range.end as usize);
-            self.data
-                .get(s..e)
-                .map(<[u8]>::to_vec)
-                .ok_or(IoError::Truncated {
-                    expected_len: range.end,
-                    actual_len: self.data.len() as u64,
-                })
         }
 
         fn read_head(&self, _: &Location, range: std::ops::Range<u64>) -> Result<Vec<u8>, IoError> {
@@ -585,7 +610,7 @@ mod tests {
         let r: Arc<dyn Resolver> = mem.clone();
         let url = Url::parse("http://h/f.mp4").unwrap();
         let d = decl(Some((0, top as u64 - 1)));
-        let out = read_sidx_index(&url, &d, &r, &AtomicBool::new(false));
+        let out = read_sidx_index(&url, &d, &r, None, &AtomicBool::new(false));
         (out, mem.calls.load(Ordering::SeqCst))
     }
 
@@ -597,26 +622,26 @@ mod tests {
         // Plage au-delà de `MAX_SIDX_BYTES`, et dont la longueur déborde : aucune requête.
         let big = decl(Some((0, MAX_SIDX_BYTES)));
         assert_eq!(
-            read_sidx_index(&url, &big, &r, &no),
+            read_sidx_index(&url, &big, &r, None, &no),
             Err(SidxError::TooLarge {
                 limit: "MAX_SIDX_BYTES"
             })
         );
         let over = decl(Some((0, u64::MAX)));
         assert_eq!(
-            read_sidx_index(&url, &over, &r, &no),
+            read_sidx_index(&url, &over, &r, None, &no),
             Err(SidxError::IndexRangeInvalid)
         );
         let past = decl(Some((u64::MAX - 1, u64::MAX)));
         assert_eq!(
-            read_sidx_index(&url, &past, &r, &no),
+            read_sidx_index(&url, &past, &r, None, &no),
             Err(SidxError::IndexRangeInvalid)
         );
         // Annulation avant toute requête.
         let mem = Arc::new(Mem::default());
         let r: Arc<dyn Resolver> = mem.clone();
         assert_eq!(
-            read_sidx_index(&url, &decl(Some((0, 99))), &r, &AtomicBool::new(true)),
+            read_sidx_index(&url, &decl(Some((0, 99))), &r, None, &AtomicBool::new(true)),
             Err(SidxError::Net(NetErrorKind::Cancelled))
         );
         assert_eq!(mem.calls.load(Ordering::SeqCst), 0);
@@ -650,18 +675,22 @@ mod tests {
         let top = b.len();
         b.extend(vec![0; 100]);
         malformed(b, top);
-        // Fils plus grand que sa référence ; fils d'un autre `timescale`.
+        // Fils plus grand que sa référence.
         let child = full(90, &[(false, 10, 1)]);
-        for (refs_size, ts, leaf) in [
-            (child.len() as u32 - 1, 90, 10),
-            (child.len() as u32 + 10, 45, 10),
-        ] {
-            let mut b = full(90, &[(true, refs_size, 1)]);
+        let with_child = |size: usize, child: &[u8]| {
+            let mut b = full(90, &[(true, size as u32, 1)]);
             let top = b.len();
-            b.extend(full(ts, &[(false, leaf, 1)]));
-            b.extend(vec![0; 64]);
-            malformed(b, top);
-        }
+            b.extend(child);
+            b.extend([0; 64]);
+            (b, top)
+        };
+        let (b, top) = with_child(child.len() - 1, &child);
+        malformed(b, top);
+        // Fils d'un autre `timescale` : raison propre.
+        let (b, top) = with_child(child.len() + 10, &full(45, &[(false, 10, 1)]));
+        let e = read(b, top).0.unwrap_err();
+        assert_eq!(e, SidxError::TimescaleMismatch);
+        assert!(e.finding(&decl(None)).is_some());
     }
 
     #[test]
@@ -736,11 +765,17 @@ mod tests {
         let (idx, calls) = ok(count);
         assert_eq!(idx.unwrap().segments.len(), count);
         assert_eq!(calls, count + 1);
+        let e = ok(count + 1).0.unwrap_err();
         assert_eq!(
-            ok(count + 1).0,
-            Err(SidxError::TooLarge {
+            e,
+            SidxError::TooLarge {
                 limit: "MAX_SIDX_FETCHES"
-            })
+            }
+        );
+        let f = e.finding(&decl(None)).unwrap();
+        assert!(
+            f.params
+                .contains(&("limit", Param::Text("MAX_SIDX_FETCHES".to_owned())))
         );
     }
 
@@ -768,7 +803,7 @@ mod tests {
         let r: Arc<dyn Resolver> = mem.clone();
         let url = Url::parse("http://h/f.mp4").unwrap();
         let d = decl(Some((0, index_end as u64 - 1)));
-        let idx = read_sidx_index(&url, &d, &r, &AtomicBool::new(false)).unwrap();
+        let idx = read_sidx_index(&url, &d, &r, None, &AtomicBool::new(false)).unwrap();
         let got: Vec<_> = idx
             .segments
             .iter()
@@ -793,7 +828,7 @@ mod tests {
         let r: Arc<dyn Resolver> = mem.clone();
         let url = Url::parse("http://h/f.mp4").unwrap();
         let mut d = decl(None);
-        let idx = read_sidx_index(&url, &d, &r, &AtomicBool::new(false)).unwrap();
+        let idx = read_sidx_index(&url, &d, &r, None, &AtomicBool::new(false)).unwrap();
         assert_eq!(idx.segments[0].range.start, 16 + s.len() as u64);
         // Init d'un autre fichier : recherche depuis le début du fichier.
         d.initialization = Some(UrlRange {
@@ -803,12 +838,12 @@ mod tests {
                 end_incl: 1000,
             }),
         });
-        let again = read_sidx_index(&url, &d, &r, &AtomicBool::new(false)).unwrap();
+        let again = read_sidx_index(&url, &d, &r, None, &AtomicBool::new(false)).unwrap();
         assert_eq!(again.segments, idx.segments);
         // Init du même fichier : recherche après lui (ici au-delà du fichier).
         d.initialization.as_mut().unwrap().url = None;
         assert_eq!(
-            read_sidx_index(&url, &d, &r, &AtomicBool::new(false)),
+            read_sidx_index(&url, &d, &r, None, &AtomicBool::new(false)),
             Err(SidxError::NotFound)
         );
     }

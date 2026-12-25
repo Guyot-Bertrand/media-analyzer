@@ -38,6 +38,7 @@ mod manifest;
 mod reconstruct;
 mod segmented;
 mod table;
+mod whole_files;
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -59,7 +60,7 @@ pub use crate::messages::{
 };
 pub use crate::registry::VariantInput;
 pub use crate::registry::{LOCATION_UNSUPPORTED, LOCATION_VARIANT, VariantRef};
-use crate::registry::{Location, Resolver, file_url_path};
+use crate::registry::{Location, RangeBody, Resolver, file_url_path};
 pub(crate) use control::coherence;
 pub use control::{
     AlignmentRowData, AlignmentTable, BANDWIDTH_MARGIN, ControlEvent, ControlOptions,
@@ -91,6 +92,7 @@ pub use table::{
     InitPlan, InitRow, KeyInfo, SegmentMarks, SegmentOrigin, SegmentPlan, SegmentRow, SegmentState,
     SegmentTable,
 };
+pub use whole_files::WholeFiles;
 
 /// Segments d'une variante au plus ; au-delà, refus typé ([`OTT_TOO_MANY_SEGMENTS`]).
 pub const MAX_SEGMENTS: u32 = 200_000;
@@ -293,6 +295,29 @@ impl Resolver for NetResolver {
             .get(start.min(body.len())..end.min(body.len()))
             .unwrap_or_default()
             .to_vec())
+    }
+
+    /// HTTP : un seul `GET Range` ; serveur qui ignore `Range` : la ressource entière, au plus
+    /// [`MAX_UNRANGED_BYTES`] octets (au-delà, `TooLarge` sans lire la suite).
+    fn read_range(&self, loc: &Location, range: Range<u64>) -> Result<RangeBody, IoError> {
+        let url = match self.target(loc)? {
+            Target::File(f) => return self.files.read_range(&f, range),
+            Target::Http(url) => url,
+        };
+        if range.end.saturating_sub(range.start) > MAX_SEGMENT_BYTES {
+            return Err(IoError::Net {
+                kind: NetErrorKind::TooLarge,
+                url: shown_url(url),
+            });
+        }
+        let (body, whole) =
+            self.client
+                .get_range_or_whole(url, range, MAX_UNRANGED_BYTES, &self.cancel)?;
+        Ok(if whole {
+            RangeBody::Whole(body)
+        } else {
+            RangeBody::Range(body)
+        })
     }
 
     /// HTTP : un seul `GET`, corps plafonné à `max` (au-delà, `TooLarge` sans lire la suite).

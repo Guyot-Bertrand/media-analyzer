@@ -244,6 +244,30 @@ pub trait Resolver: Send + Sync {
         }
         read_range(&src, range.start..end)
     }
+
+    /// Octets `range` de `loc` (moins si la ressource finit avant), en une seule requête, en
+    /// disant si le serveur a envoyé la ressource entière : l'appelant qui lit plusieurs plages
+    /// garde alors ce corps ([`crate::ott::NetResolver`]). Défaut : [`Resolver::read_head`].
+    ///
+    /// # Errors
+    /// Celle de la requête, de l'ouverture ou de la lecture ; HTTP : `Status(416)` pour une plage
+    /// qui commence après la fin.
+    fn read_range(
+        &self,
+        loc: &Location,
+        range: std::ops::Range<u64>,
+    ) -> Result<RangeBody, IoError> {
+        self.read_head(loc, range).map(RangeBody::Range)
+    }
+}
+
+/// Octets rendus par [`Resolver::read_range`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RangeBody {
+    /// La plage demandée, plus courte si la ressource finit avant.
+    Range(Vec<u8>),
+    /// La ressource entière : le serveur ignore `Range`. À garder plutôt qu'à redemander.
+    Whole(Vec<u8>),
 }
 
 /// Échec d'ouverture qui dit que la ressource n'existe pas : fichier absent, statut 404 ou 410.

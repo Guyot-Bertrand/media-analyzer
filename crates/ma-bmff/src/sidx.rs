@@ -1,6 +1,7 @@
 //! Index de segment (`sidx`, ISO/IEC 14496-12 §8.16.3).
 
 use crate::cursor::Cur;
+use crate::header::read_header;
 
 /// Boîte `sidx` : références de sous-segments (au plus celles présentes dans ses octets lus).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,23 +83,12 @@ pub(crate) fn parse_sidx(b: &[u8], offset: u64) -> Option<Sidx> {
 /// n'est allouée : la charge est une tranche de `b`.
 #[must_use]
 pub fn read_sidx(b: &[u8], offset: u64) -> Option<Sidx> {
-    let head = b.get(..8)?;
-    if head[4..8] != *b"sidx" {
+    let len = u64::try_from(b.len()).ok()?;
+    let h = read_header(&b, 0, len).ok()??;
+    if h.kind != *b"sidx" || h.to_end || h.size_invalid() || h.size > len {
         return None;
     }
-    let size32 = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
-    let (size, header_len) = match size32 {
-        0 => return None,
-        1 => {
-            let l = b.get(8..16)?;
-            let size = u64::from_be_bytes([l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7]]);
-            (size, 16u64)
-        }
-        n => (u64::from(n), 8u64),
-    };
-    if size < header_len || size > u64::try_from(b.len()).ok()? {
-        return None;
-    }
+    let (size, header_len) = (h.size, u64::from(h.header_len));
     let end = offset.checked_add(size)?;
     let payload = b.get(usize::try_from(header_len).ok()?..usize::try_from(size).ok()?)?;
     let s = parse_sidx(payload, offset)?;
