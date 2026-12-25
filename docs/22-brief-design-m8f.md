@@ -46,7 +46,7 @@ Timing  [Vidéo 0x100 ▾] [Audio 0x101 ▾]  [− Tout le fichier +]  ‹ défa
 
 1. **TS H.264 qui dérive** : 1080i25, 01:00:00, marge de 620 ms à −38 ms, pente −660 ms/h ; EB se vide à 00:56:33 ; 3 défauts. Écran principal.
 2. **TS HEVC sain** : UHD 50p, marge de 780 à 910 ms, aucune pente, EB entre 12 et 71 %, aucun défaut.
-3. **MP4 H.264 sans HRD** : marge « sans objet : pas d'heure d'arrivée dans un MP4 » ; CPB **estimé** : High 4.0, 25 Mb/s, 31,25 Mbit, délai de départ 1 s ; un pic au-dessus de la taille à 00:03:12, en information.
+3. **MP4 H.264 sans HRD** : marge « sans objet : pas d'heure d'arrivée dans un MP4 » ; CPB **estimé** : High 4.0, 30 Mb/s, 37,5 Mbit, délai de départ 1 s ; à 00:03:12, un pic de débit vide le buffer estimé, en information. (Ce modèle ne déborde jamais : un pic se lit comme un creux.)
 4. **TS MPEG-2 avec coupure** : discontinuité à 00:10:00, courbes interrompues ; passe des buffers en cours, 42 %, courbe partielle.
 
 ## 5. Maquettes existantes à mettre à jour
