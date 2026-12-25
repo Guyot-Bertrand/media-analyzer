@@ -25,6 +25,9 @@ use ma_io::IoError;
 use crate::error::StoreError;
 use crate::workspace::Workspace;
 
+/// Octets écrits au plus entre deux vérifications de l'arrêt ([`SegCache::put_while`]).
+const WRITE_CHUNK: usize = 1 << 20;
+
 /// Segment en cache : taille et instant de sa dernière lecture (ou mise en cache).
 #[derive(Debug, Clone, Copy)]
 struct Entry {
@@ -171,6 +174,22 @@ impl SegCache {
     /// [`StoreError::WorkspaceFull`] ; `Io` si l'écriture échoue (le fichier temporaire est
     /// supprimé).
     pub fn put(&self, key: u32, bytes: &[u8]) -> Result<(), StoreError> {
+        self.put_while(key, bytes, &|| true)
+    }
+
+    /// Comme [`Self::put`], l'écriture pouvant s'interrompre : `go_on` est vu avant chaque
+    /// morceau de [`WRITE_CHUNK`] octets ; faux, le fichier temporaire est supprimé et rien n'est
+    /// mis en cache.
+    ///
+    /// # Errors
+    /// Celles de [`Self::put`] ; `Io` ([`std::io::ErrorKind::Interrupted`]) si `go_on` a rendu
+    /// faux.
+    pub fn put_while(
+        &self,
+        key: u32,
+        bytes: &[u8],
+        go_on: &dyn Fn() -> bool,
+    ) -> Result<(), StoreError> {
         let len = bytes.len() as u64;
         {
             let _g = self.workspace.budget_guard();
@@ -191,7 +210,7 @@ impl SegCache {
         }
         let n = self.next_tmp.fetch_add(1, Ordering::Relaxed);
         let tmp = self.dir.join(format!("{key}.{n}.tmp"));
-        let written = self.write_tmp(&tmp, bytes);
+        let written = self.write_tmp(&tmp, bytes, go_on);
         let _g = self.workspace.budget_guard();
         {
             let mut st = self.state();
@@ -235,12 +254,21 @@ impl SegCache {
     }
 
     /// Écrit `bytes` dans le fichier neuf `tmp` (0600, création exclusive : jamais à travers un
-    /// lien).
+    /// lien), par morceaux de [`WRITE_CHUNK`] octets tant que `go_on`.
     #[cfg_attr(
         not(feature = "test-hooks"),
         allow(clippy::unused_self, reason = "sert au crochet de test")
     )]
-    fn write_tmp(&self, tmp: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    fn write_tmp(&self, tmp: &Path, bytes: &[u8], go_on: &dyn Fn() -> bool) -> std::io::Result<()> {
+        let write = |f: &mut File, bytes: &[u8]| {
+            for part in bytes.chunks(WRITE_CHUNK) {
+                if !go_on() {
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                f.write_all(part)?;
+            }
+            Ok(())
+        };
         let mut f = File::options()
             .write(true)
             .create_new(true)
@@ -249,13 +277,13 @@ impl SegCache {
         #[cfg(feature = "test-hooks")]
         {
             let (a, b) = bytes.split_at(bytes.len() / 2);
-            f.write_all(a)?;
+            write(&mut f, a)?;
             f.flush()?;
             Self::run_hook(&self.write_hook);
-            f.write_all(b)
+            write(&mut f, b)
         }
         #[cfg(not(feature = "test-hooks"))]
-        f.write_all(bytes)
+        write(&mut f, bytes)
     }
 
     /// Vrai si le segment `key` est en cache.
