@@ -7,10 +7,11 @@
 //!   (Ruling 11) ; jamais de `OttVariant::uri` (à montrer seulement). Une URI refusée, ou un
 //!   `SegmentURL` fautif (Ruling 17), garde sa ligne, `Missing`, et le reste s'analyse.
 //! - **Jonction de Period** : un init par (Period, Representation), même si l'URL se répète : le
-//!   changement d'init ouvre la discontinuité (fMP4) ; sans init, ou en TS, le 1er segment de la
-//!   Period est marqué discontinu.
+//!   changement d'init ouvre la discontinuité ; sans init, le 1er segment de la Period est marqué
+//!   discontinu.
 //! - **`SegmentBase`** : segments dans l'ordre des références du `sidx` (offsets ni croissants ni
-//!   disjoints), lus par plages à travers les fichiers entiers de la session
+//!   disjoints) qui recouvrent la Period (Ruling 23 : `presentationTimeOffset` et durée ; les
+//!   autres sont comptés, `dash-sidx-outside-period`), lus par plages à travers les fichiers entiers de la session
 //!   ([`WholeFileResolver`]).
 //! - **Bornes** : [`MAX_SEGMENTS`] segments et [`MAX_URI_BYTES`] octets d'URI en tout, vérifiés
 //!   avant d'ajouter ; au-delà, un message et aucune table. `cancel` est vu dans chaque boucle.
@@ -20,14 +21,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ma_core::{Message, Param, Severity};
-use ma_dash::{AddressingKind, ContentKind, Descriptor, Finding, Period, RepRef, Representation};
+use ma_dash::{
+    AddressingKind, ContentKind, Descriptor, Finding, Nanos, Period, RepRef, Representation,
+};
 use ma_io::{IoError, NetErrorKind, Source};
 use ma_store::Store;
 use url::Url;
 
 use super::model::{container_of, is_mp2t_profile, rep_kind};
 use super::{
-    Container, DashIndexes, DashModel, DashSegments, SidxError, SidxIndex, read_sidx_index,
+    Container, DashIndexes, DashModel, DashSegments, SidxError, SidxIndex, SidxSegment,
+    read_sidx_index,
 };
 use crate::bmff::{BmffExtras, BmffReader};
 use crate::messages::{OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE};
@@ -82,10 +86,18 @@ fn closest<'c, 'a>(
 where
     'a: 'c,
 {
-    let bandwidth = like.bandwidth.unwrap_or(0);
     all.clone()
         .find(|c| c.rep.id.is_some() && c.rep.id == like.id)
-        .or_else(|| all.min_by_key(|c| c.rep.bandwidth.unwrap_or(0).abs_diff(bandwidth)))
+        .or_else(|| by_bandwidth(all, like))
+}
+
+/// Parmi `all`, la Representation du débit le plus proche de `like` (la 1re à égalité).
+fn by_bandwidth<'c, 'a: 'c>(
+    all: impl Iterator<Item = &'c Candidate<'a>>,
+    like: &Representation,
+) -> Option<&'c Candidate<'a>> {
+    let bandwidth = like.bandwidth.unwrap_or(0);
+    all.min_by_key(|c| c.rep.bandwidth.unwrap_or(0).abs_diff(bandwidth))
 }
 
 fn asset(p: &Period) -> Option<(&str, Option<&str>)> {
@@ -94,7 +106,8 @@ fn asset(p: &Period) -> Option<(&str, Option<&str>)> {
 }
 
 /// Suite de la Representation `start` dans les Period suivantes (décision Q2), chacune avec la
-/// règle qui l'a désignée. Dans l'ordre : `period-continuity` d'un `AdaptationSet` ; Period du même
+/// règle qui l'a désignée. Dans l'ordre : `period-continuity` d'un `AdaptationSet` de même `@id`
+/// que celui qui a été suivi dans la Period désignée ; Period du même
 /// `AssetIdentifier` qu'une Period déjà suivie (la suite est alors celle de **cette** Period, même
 /// si une publicité les sépare : même `@id` d'`AdaptationSet` s'il existe, puis même `@id` de
 /// Representation, sinon débit le plus proche) ; mêmes `@id` ; même type de contenu et débit le
@@ -171,27 +184,20 @@ fn next_of<'a>(
     by_id: &HashMap<&'a str, RepRef>,
     by_asset: &HashMap<(&'a str, Option<&'a str>), RepRef>,
 ) -> Option<(RepRef, MatchRule)> {
-    // `period-continuity` : `AdaptationSet` de même `@id` que celui qu'il prolonge d'abord.
-    let mut declared: Option<(&Candidate<'_>, RepRef)> = None;
+    // `period-continuity` : `@value` désigne la Period prolongée ; l'ensemble prolongé y est celui
+    // de même `@id`. Une déclaration dont l'`@id` n'est pas celui de l'ensemble suivi continue
+    // autre chose.
     for set in all.chunk_by(|a, b| a.at.set == b.at.set) {
         let a = &p.adaptation_sets[set[0].at.set as usize];
-        for from in a
+        let from = a
             .supplemental
             .iter()
             .filter(|d| d.scheme.trim() == PERIOD_CONTINUITY)
             .filter_map(|d| by_id.get(d.value.as_deref()?.trim()))
-        {
-            let same = a.id.is_some() && a.id == m.set(*from).id;
-            if declared.is_none() || same {
-                declared = closest(set.iter(), m.rep(*from)).map(|c| (c, *from));
-            }
-            if same {
-                return declared.map(|(c, _)| (c.at, MatchRule::Declared));
-            }
+            .find(|from| a.id.is_some() && a.id == m.set(**from).id);
+        if let Some(from) = from {
+            return closest(set.iter(), m.rep(*from)).map(|c| (c.at, MatchRule::Declared));
         }
-    }
-    if let Some((c, _)) = declared {
-        return Some((c.at, MatchRule::Declared));
     }
     if let Some(from) = asset(p).and_then(|a| by_asset.get(&a)) {
         let id = m.set(*from).id;
@@ -205,12 +211,7 @@ fn next_of<'a>(
     all.iter()
         .find(|c| c.set_id == set_id && c.rep.id.is_some() && c.rep.id == like.id)
         .map(|c| (c.at, MatchRule::SameIds))
-        .or_else(|| {
-            let bandwidth = like.bandwidth.unwrap_or(0);
-            all.iter()
-                .min_by_key(|c| c.rep.bandwidth.unwrap_or(0).abs_diff(bandwidth))
-                .map(|c| (c.at, MatchRule::ClosestBandwidth))
-        })
+        .or_else(|| by_bandwidth(all.iter(), like).map(|c| (c.at, MatchRule::ClosestBandwidth)))
 }
 
 fn finding(
@@ -231,13 +232,18 @@ fn finding(
 
 /// `dash-period-no-match` : la Period de rang `pi` interrompt la chaîne.
 fn no_match(m: &DashModel, pi: u32) -> Message {
+    about_period(m, pi, &ma_dash::messages::DASH_PERIOD_NO_MATCH)
+}
+
+/// Information `def` (paramètre `period` seul) située sur la Period de rang `pi`.
+fn about_period(m: &DashModel, pi: u32, def: &'static ma_core::MsgDef) -> Message {
     let pos = m
         .mpd
         .periods
         .get(pi as usize)
         .map_or_else(ma_dash::Pos::default, |p| p.pos.clone());
     finding(
-        &ma_dash::messages::DASH_PERIOD_NO_MATCH,
+        def,
         Severity::Info,
         pos,
         vec![("period", Param::UInt(u64::from(pi)))],
@@ -251,7 +257,8 @@ pub(crate) struct RepPlan {
     pub(crate) container: Container,
     /// Segments reconstitués placés avant les autres.
     pub(crate) before: usize,
-    /// Constats du plan : `sidx` fils vides, Period illisible qui arrête la suite.
+    /// Constats du plan : `sidx` fils vides, segments du `sidx` hors de la Period, Period sans
+    /// segment, Period illisible qui arrête la suite.
     pub(crate) messages: Vec<Message>,
     /// Une Period illisible a arrêté le plan avant la fin de la chaîne.
     pub(crate) stopped: bool,
@@ -261,8 +268,11 @@ pub(crate) struct RepPlan {
 #[derive(Debug)]
 pub(crate) enum PlanError {
     Cancelled,
-    /// La Representation de départ est illisible pour ce motif, déjà situé (constat du manifeste)
-    /// ou propre à la requête.
+    /// Adressage incalculable, déjà situé au rapport du manifeste.
+    Reported {
+        url: String,
+    },
+    /// Requête d'index en échec : rien ne l'a encore dit.
     Net {
         kind: NetErrorKind,
         url: String,
@@ -278,7 +288,8 @@ pub(crate) struct IndexSource<'a> {
     pub(crate) resolver: &'a Arc<dyn Resolver>,
 }
 
-/// Plage DASH (bornes incluses) en plage d'origine (R10) ; `None` si sa longueur déborde.
+/// Plage DASH (bornes incluses) en plage d'origine (R10) ; `None` si sa longueur déborde (jamais :
+/// `ma_dash` refuse une telle plage, et le `sidx` contrôle les siennes).
 fn byte_range(r: ma_dash::ByteRange) -> Option<ByteRange> {
     let len = r.end_incl.checked_sub(r.start)?.checked_add(1)?;
     r.start.checked_add(len)?;
@@ -291,7 +302,7 @@ fn byte_range(r: ma_dash::ByteRange) -> Option<ByteRange> {
 /// Plage d'une ressource à lire. Refusée ou fautive : sans plage, pour que le dimensionnement la
 /// voie `Missing` (une plage a une taille connue, elle ne serait refusée qu'à la lecture).
 fn range_of(uri: &Url, r: Option<ma_dash::ByteRange>) -> Option<ByteRange> {
-    r.filter(|_| uri.scheme() != REFUSED_SCHEME && uri.scheme() != "invalid")
+    r.filter(|_| uri.scheme() != REFUSED_SCHEME && uri.scheme() != ma_dash::INVALID_SCHEME)
         .and_then(byte_range)
 }
 
@@ -302,6 +313,41 @@ fn secs(ns: u128) -> f64 {
 
 fn ticks_ns(ticks: u64, timescale: u32) -> u128 {
     u128::from(ticks) * 1_000_000_000 / u128::from(timescale.max(1))
+}
+
+/// Intervalle d'une Period dans le temps du `sidx`, comparé exactement : chaque instant est mis au
+/// dénominateur commun (`timescale` du `sidx` × celui de la déclaration × 10⁹), sans arrondi.
+struct Limits {
+    /// Facteur d'un instant du `sidx` (moins de 2^62 : un instant y tient dans 126 bits).
+    scale: u128,
+    start: u128,
+    /// `None` : sans limite (durée inconnue, ou fin au-delà de tout instant du `sidx`).
+    end: Option<u128>,
+}
+
+impl Limits {
+    fn new(decl: &ma_dash::SegmentBaseDecl, sidx: u32, duration: Option<Nanos>) -> Limits {
+        const NS: u128 = 1_000_000_000;
+        let declared = u128::from(decl.timescale.unwrap_or(1).max(1));
+        let sidx = u128::from(sidx.max(1));
+        // Au plus 2^64 × 2^32 × 2^30.
+        let start = u128::from(decl.presentation_time_offset.unwrap_or(0)) * sidx * NS;
+        Limits {
+            scale: declared * NS,
+            start,
+            end: duration
+                .and_then(|d| u128::from(d.0).checked_mul(declared)?.checked_mul(sidx))
+                .and_then(|d| d.checked_add(start)),
+        }
+    }
+
+    fn overlaps(&self, s: &SidxSegment) -> bool {
+        let from = u128::from(s.start) * self.scale;
+        // Au plus 2^65 × 2^62.
+        let to = (u128::from(s.start) + u128::from(s.duration)) * self.scale;
+        // Segment de durée nulle : celui qui est au début en fait partie.
+        (to > self.start || from >= self.start) && self.end.is_none_or(|e| from < e)
+    }
 }
 
 /// Segment d'une Period, avant sa place dans la ressource virtuelle.
@@ -377,10 +423,8 @@ impl Builder<'_> {
         self.check()?;
         self.charge(&item.uri)?;
         let base = u128::from(self.m.mpd.periods[r.period as usize].resolved_start.0);
-        // Jonction de Period : le changement d'init l'ouvre ; à défaut (et en TS), le segment.
-        let discontinuity = rank == 0
-            && !self.out.segments.is_empty()
-            && (init.is_none() || self.out.container == Container::Mp2t);
+        // Jonction de Period : le changement d'init l'ouvre (en TS aussi) ; à défaut, le segment.
+        let discontinuity = rank == 0 && !self.out.segments.is_empty() && init.is_none();
         self.out.segments.push(SegmentPlan {
             seq: (u64::from(r.period) << 32) | rank,
             byterange: range_of(&item.uri, item.range),
@@ -452,8 +496,7 @@ impl Builder<'_> {
         let Some(decl) = segs.base() else {
             // Sans `BaseURL`, la base est le MPD : `dash-no-segment-info` au rapport du manifeste.
             if file == self.m.location {
-                return Err(PlanError::Net {
-                    kind: NetErrorKind::Protocol,
+                return Err(PlanError::Reported {
                     url: shown_url(&file),
                 });
             }
@@ -473,10 +516,16 @@ impl Builder<'_> {
             return self.push(r, 0, None, item);
         };
         let index = self.index(&file, decl, r)?;
-        self.room(index.segments.len() as u64)?;
+        let kept = self.in_period(&index, decl, r)?;
+        self.room(kept.len() as u64)?;
+        if kept.is_empty() {
+            return Ok(());
+        }
         let first = index.segments.iter().map(|s| s.range.start).min();
         // Sans `Initialization` : le fichier s'initialise seul, par ce qui précède son index.
-        let init = segs.init().or_else(|| {
+        // `Initialization` sans URL ni plage : de même, jamais le fichier entier.
+        let declared = segs.init().filter(|(u, r)| r.is_some() || *u != file);
+        let init = declared.or_else(|| {
             let index = decl.index_range.map(|x| x.start).filter(|&x| x > 0);
             let end = index.into_iter().chain(first).min()?.checked_sub(1)?;
             let range = ma_dash::ByteRange {
@@ -493,7 +542,7 @@ impl Builder<'_> {
             decl.presentation_time_offset.unwrap_or(0),
             decl.timescale.unwrap_or(1),
         );
-        for (rank, s) in (0u64..).zip(&index.segments) {
+        for (rank, s) in (0u64..).zip(kept) {
             let item = Item {
                 uri: file.clone(),
                 range: Some(s.range),
@@ -508,6 +557,42 @@ impl Builder<'_> {
             self.push(r, rank, init, item)?;
         }
         Ok(())
+    }
+
+    /// Segments de `index` qui recouvrent la Period de `r`, dans l'ordre des références :
+    /// `[presentationTimeOffset, presentationTimeOffset + durée)`, sans limite haute si la durée
+    /// est inconnue. Les autres sont comptés dans un constat.
+    fn in_period(
+        &mut self,
+        index: &SidxIndex,
+        decl: &ma_dash::SegmentBaseDecl,
+        r: RepRef,
+    ) -> Result<Vec<SidxSegment>, PlanError> {
+        let limits = Limits::new(
+            decl,
+            index.timescale,
+            self.m.mpd.periods[r.period as usize].resolved_duration,
+        );
+        let mut kept = Vec::new();
+        for s in &index.segments {
+            self.check()?;
+            if limits.overlaps(s) {
+                kept.push(*s);
+            }
+        }
+        let out = index.segments.len() - kept.len();
+        if out > 0 {
+            self.out.messages.push(finding(
+                &ma_dash::messages::DASH_SIDX_OUTSIDE_PERIOD,
+                Severity::Info,
+                decl.pos.clone(),
+                vec![
+                    ("count", Param::UInt(out as u64)),
+                    ("period", Param::UInt(u64::from(r.period))),
+                ],
+            ));
+        }
+        Ok(kept)
     }
 
     /// Index de `r` : celui de la session, sinon lu maintenant et partagé.
@@ -635,18 +720,24 @@ pub(crate) fn representation_plan(
     let mut sg = m.segmenter();
     for (k, (r, _)) in chain.iter().enumerate() {
         b.check()?;
+        let rows = b.out.segments.len();
         // Erreur d'adressage : déjà au rapport du manifeste, située.
         let done = match m.segments_in(&mut sg, *r) {
             Ok(segs) => b.period(&segs, *r).map_err(|e| (e, segs.anchor())),
             Err(f) => Err((
-                PlanError::Net {
-                    kind: NetErrorKind::Protocol,
+                PlanError::Reported {
                     url: shown_url(&m.base_url(*r)),
                 },
                 f.pos,
             )),
         };
-        let Err((e, pos)) = done else { continue };
+        let Err((e, pos)) = done else {
+            if b.out.segments.len() == rows {
+                let def = &ma_dash::messages::DASH_PERIOD_NO_SEGMENT;
+                b.out.messages.push(about_period(m, r.period, def));
+            }
+            continue;
+        };
         match e {
             PlanError::Cancelled => return Err(e),
             _ if k == 0 => return Err(e),
@@ -655,7 +746,7 @@ pub(crate) fn representation_plan(
                 return Err(PlanError::Refused(msg));
             }
             PlanError::Refused(msg) => b.out.messages.push(*msg),
-            PlanError::Net { kind, url } if kind != NetErrorKind::Protocol => {
+            PlanError::Net { kind, url } => {
                 let (code, status) = error_code(&kind);
                 b.out.messages.push(finding(
                     &ma_dash::messages::DASH_INDEX_UNREACHABLE,
@@ -668,7 +759,7 @@ pub(crate) fn representation_plan(
                     ],
                 ));
             }
-            PlanError::Net { .. } => {}
+            PlanError::Reported { .. } => {}
         }
         b.out.messages.push(no_match(m, r.period));
         b.out.stopped = true;
@@ -764,6 +855,10 @@ pub(crate) fn open_representation(
     let mut plan = match planned(m, start, source, extra, &input.cancel) {
         Ok(p) => p,
         Err(PlanError::Cancelled) => return Err(OpenError::Abandoned),
+        Err(PlanError::Reported { url }) => {
+            let kind = NetErrorKind::Protocol;
+            return Err(open_error(IoError::Net { kind, url }));
+        }
         Err(PlanError::Net { kind, url }) => return Err(open_error(IoError::Net { kind, url })),
         Err(PlanError::Refused(msg)) => return only(None, vec![*msg]),
     };

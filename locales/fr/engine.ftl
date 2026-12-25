@@ -713,6 +713,7 @@ dash-malformed-attribute = Valeur mal formée : { $attribute } = { $value } ({ 
     [calendar] durée en années ou en mois
     [entity] entité inconnue
     [range] plage d'octets inversée
+    [overflow] plage d'octets dont la fin dépasse 64 bits
     [missing] attribut obligatoire absent
     [unsafe_id] identifiant inutilisable dans un chemin, aucun segment
     [zero] valeur nulle, aucun segment
@@ -795,6 +796,8 @@ dash-index-range-invalid = Index sidx illisible (indexRange { $range ->
    *[malformed] références incohérentes
 } ; aucun segment.
 dash-sidx-empty-child = { $count } sidx imbriqué(s) sans aucune référence : leur durée n'a pas de segment.
+dash-sidx-outside-period = { $count } segment(s) du sidx hors de la Period { $period } (presentationTimeOffset et durée) : non repris dans cette Period.
+dash-period-no-segment = Aucun segment dans la Period { $period } pour la Representation analysée : les autres Period sont analysées.
 dash-index-unreachable = Index sidx non lu ({ $uri }) : { $error ->
         [status] le serveur a répondu par le statut HTTP { $status }
         [timeout] délai dépassé

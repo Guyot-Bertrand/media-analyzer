@@ -408,6 +408,90 @@ fn faulty_segment_url_is_a_missing_row() {
     m.close();
 }
 
+/// Plage déclarée mais inutilisable : l'entrée manque, jamais la ressource entière à sa place.
+#[covers("DASH.SEG.03", "SEG.MISSING.01")]
+#[test]
+fn faulty_media_range_is_a_missing_row() {
+    for range in ["abc", "2000-1999", "5-18446744073709551615"] {
+        let env = edited(
+            "dash_list",
+            &[(
+                r#"media="seg-0-3.m4s""#,
+                &format!(r#"media="seg-0-3.m4s" mediaRange="{range}""#),
+            )],
+        );
+        let mf = env.manifest();
+        assert_eq!(mf.variants[0].error, None);
+        assert_eq!(
+            mf.finding_messages()
+                .iter()
+                .filter(|x| x.id == "dash-malformed-attribute")
+                .count(),
+            1,
+            "{range}"
+        );
+        let m = env.indexed(0);
+        assert_eq!(missing(&rows(&*m)[2]), Some(NetErrorKind::Protocol));
+        assert_eq!(per_segment(&*m), [50, 50, 0, 50, 50, 50], "{range}");
+        assert_eq!(env.gets("/seg-0-3.m4s").len(), 0);
+        m.close();
+    }
+}
+
+/// Plage d'init inutilisable : la variante est en erreur, sa table dit chaque segment absent
+/// (illisible sans init), et ni l'init ni les segments ne sont lus entiers à la place.
+#[covers("DASH.SEG.03", "DASH.SEG.04", "SEG.MISSING.01")]
+#[test]
+fn faulty_init_range_never_reads_the_whole_file() {
+    for (name, from, to, file) in [
+        (
+            "dash_list",
+            r#"sourceURL="init-0.m4s""#,
+            r#"sourceURL="init-0.m4s" range="800-1""#,
+            "/init-0.m4s",
+        ),
+        (
+            "dash_single_file",
+            r#"range="0-800""#,
+            r#"range="0-18446744073709551615""#,
+            "/manifest-stream0.mp4",
+        ),
+    ] {
+        let env = edited(name, &[(from, to)]);
+        let mf = env.manifest();
+        assert_eq!(mf.variants[0].error, Some(NetErrorKind::Protocol), "{name}");
+        let found = mf.finding_messages();
+        assert!(found.iter().any(|x| x.id == "dash-malformed-attribute"));
+        let m = env.indexed(0);
+        let rows = rows(&*m);
+        assert_eq!(rows.len(), SEGMENTS, "{name}");
+        assert!(
+            rows.iter()
+                .all(|r| missing(r) == Some(NetErrorKind::Protocol)),
+            "{name}"
+        );
+        assert!(m.videos().is_empty());
+        assert!(env.gets(file).iter().all(Option::is_some), "{name}");
+        m.close();
+    }
+}
+
+/// `Initialization` sans URL ni plage d'un `SegmentBase` : ce qui précède l'index, pas tout le
+/// fichier.
+#[covers("DASH.SEG.04")]
+#[test]
+fn bare_initialization_precedes_the_index() {
+    let env = edited(
+        "dash_single_file",
+        &[(r#"<Initialization range="0-800" />"#, "<Initialization/>")],
+    );
+    let m = env.indexed(0);
+    let table = Arc::clone(m.ott().unwrap().table.as_ref().unwrap());
+    assert_eq!(table.inits()[0].virt, 0..801);
+    assert_eq!(per_segment(&*m), vec![PER_SEGMENT; SEGMENTS]);
+    m.close();
+}
+
 #[covers("DASH.PARSE.05")]
 #[test]
 fn remote_file_url_refused() {
@@ -781,8 +865,8 @@ fn chain_rules() {
             ("2:1/q", Declared)
         ])
     );
-    // `period-continuity` : avant l'`AssetIdentifier` et les `@id` ; une valeur qui ne désigne
-    // aucune Period suivie est ignorée.
+    // `period-continuity` : avant l'`AssetIdentifier` et les `@id`, pour l'`AdaptationSet` de même
+    // `@id` que celui suivi dans la Period désignée ; ni Period inconnue, ni autre `@id`.
     let m = model(
         &[
             period("a", ASSET_A, &[("1", "video", "", "v:1000")]),
@@ -790,7 +874,7 @@ fn chain_rules() {
                 "b",
                 ASSET_A,
                 &[
-                    ("1", "video", &follows("inconnue"), "v:1000"),
+                    ("1", "video", &follows("inconnue"), "v:900 w:1000"),
                     ("2", "video", &follows("a"), "v:100 w:1000"),
                 ],
             ),
@@ -799,8 +883,309 @@ fn chain_rules() {
     );
     assert_eq!(
         chain(&m),
-        (expect(&[("0:1/v", SameIds), ("1:2/v", Declared)]), None)
+        (expect(&[("0:1/v", SameIds), ("1:1/v", Declared)]), None),
+        "l'AssetIdentifier décide"
     );
+}
+
+/// Deux ensembles déclarent la suite d'une Period : chacun celle de son homonyme (`@id`), et une
+/// déclaration d'un autre ensemble ne détourne pas la chaîne.
+#[covers("DASH.PERIOD.01")]
+#[test]
+fn continuity_follows_the_same_set() {
+    use MatchRule::{Declared, SameIds};
+    for (n, want) in [(0, "1:1/x"), (1, "1:2/y")] {
+        let m = model(
+            &[
+                period(
+                    "a",
+                    "",
+                    &[("1", "video", "", "u:1000"), ("2", "video", "", "v:1000")],
+                ),
+                period(
+                    "b",
+                    "",
+                    &[
+                        ("2", "video", &follows("a"), "y:500"),
+                        ("1", "video", &follows("a"), "x:10"),
+                    ],
+                ),
+            ]
+            .concat(),
+        );
+        let (c, _) = representation_chain(&m, m.variant_reps[n]);
+        let (r, rule) = c[1];
+        let got = format!(
+            "{}:{}/{}",
+            r.period,
+            m.set(r).id.unwrap(),
+            m.rep(r).id.as_deref().unwrap()
+        );
+        assert_eq!((got.as_str(), rule), (want, Declared));
+    }
+    // Seul l'autre ensemble déclare une suite : la règle suivante (mêmes `@id`).
+    let m = model(
+        &[
+            period(
+                "a",
+                "",
+                &[("1", "video", "", "v:1000"), ("2", "video", "", "v:1000")],
+            ),
+            period(
+                "b",
+                "",
+                &[
+                    ("2", "video", &follows("a"), "v:1000"),
+                    ("1", "video", "", "v:1000"),
+                ],
+            ),
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        chain(&m).0,
+        expect(&[("0:1/v", SameIds), ("1:1/v", SameIds)])
+    );
+}
+
+/// `WebM` : autre conteneur que MP4, jamais sa suite, même au débit le plus proche.
+#[covers("DASH.PERIOD.01")]
+#[test]
+fn webm_never_follows_mp4() {
+    let p = |id: &str, reps: &str| {
+        format!(
+            r#"<Period id="{id}" duration="PT10S"><AdaptationSet contentType="video"><SegmentTemplate media="$Number$" duration="2"/>{reps}</AdaptationSet></Period>"#
+        )
+    };
+    let m = model(&[
+        p("a", r#"<Representation id="v" mimeType="video/mp4" bandwidth="1000"/>"#),
+        p(
+            "b",
+            r#"<Representation id="w" mimeType="video/webm" bandwidth="1000"/><Representation id="x" mimeType="video/mp4" bandwidth="10"/>"#,
+        ),
+        p("c", r#"<Representation id="w" mimeType="video/WebM; codecs=vp9" bandwidth="1000"/>"#),
+    ]
+    .concat());
+    let (c, end) = representation_chain(&m, m.variant_reps[0]);
+    let ids: Vec<_> = c
+        .iter()
+        .map(|(r, _)| m.rep(*r).id.as_deref().unwrap())
+        .collect();
+    assert_eq!(ids, ["v", "x"]);
+    assert!(end.is_some());
+}
+
+/// `dash_single_file` en deux Period du même fichier : la 1re de `first` secondes, la 2e
+/// à partir de `presentationTimeOffset` = `first` (en millisecondes).
+fn shared_file(first: u32) -> Env {
+    let text = std::fs::read_to_string(corpus_file("dash_single_file")).unwrap();
+    let (a, b) = (
+        text.find("<Period").unwrap(),
+        text.find("</Period>").unwrap() + "</Period>".len(),
+    );
+    let period = &text[a..b];
+    let head = r#"id="0" start="PT0.0S""#;
+    assert!(period.contains(head));
+    let p0 = period.replace(head, &format!(r#"id="0" duration="PT{first}S""#));
+    let p1 = period.replace(head, r#"id="1""#).replace(
+        "<SegmentBase ",
+        &format!(
+            r#"<SegmentBase timescale="1000" presentationTimeOffset="{}" "#,
+            first * 1000
+        ),
+    );
+    edited("dash_single_file", &[(period, &(p0 + &p1))])
+}
+
+/// Deux Period du même fichier (Ruling 23) : chacune ne prend que les segments du `sidx` qui
+/// recouvrent son intervalle ; les autres sont comptés.
+#[covers("DASH.PERIOD.01", "DASH.SEG.04")]
+#[test]
+fn periods_share_one_file() {
+    let source = |m: &dyn MediaFile| -> Vec<(u32, u64)> {
+        rows(m)
+            .iter()
+            .map(|r| {
+                (
+                    r.dash.unwrap().period,
+                    r.source_range.as_ref().unwrap().start,
+                )
+            })
+            .collect()
+    };
+    let whole = corpus("dash_single_file");
+    let m = whole.indexed(0);
+    let at: Vec<u64> = source(&*m).iter().map(|x| x.1).collect();
+    assert_eq!(count(&messages(&*m), "dash-sidx-outside-period"), 0);
+    m.close();
+    // Limite sur un segment, puis au milieu du 3e (dans les deux Period).
+    for (first, want, frames_want) in [
+        (6, vec![(0, 0), (0, 1), (0, 2), (1, 3), (1, 4), (1, 5)], 300),
+        (
+            5,
+            vec![(0, 0), (0, 1), (0, 2), (1, 2), (1, 3), (1, 4), (1, 5)],
+            350,
+        ),
+    ] {
+        let env = shared_file(first);
+        let m = env.indexed(0);
+        assert_eq!(
+            source(&*m),
+            want.iter().map(|&(p, k)| (p, at[k])).collect::<Vec<_>>()
+        );
+        assert_eq!(frames(&*m), frames_want);
+        let rows = rows(&*m);
+        assert_eq!(rows[3].seq, 1 << 32);
+        assert!((rows[3].declared_start.unwrap() - f64::from(first)).abs() < 1e-3);
+        let msgs = messages(&*m);
+        assert_continuous(&msgs);
+        let out: Vec<_> = msgs
+            .iter()
+            .filter(|x| x.id == "dash-sidx-outside-period")
+            .map(|x| {
+                assert_eq!(x.severity, Severity::Info);
+                (param(x, "period").cloned(), param(x, "count").cloned())
+            })
+            .collect();
+        let kept = |p: u32| want.iter().filter(|x| x.0 == p).count() as u64;
+        assert_eq!(
+            out,
+            [0, 1].map(|p| (
+                Some(Param::UInt(u64::from(p))),
+                Some(Param::UInt(6 - kept(p)))
+            ))
+        );
+        m.close();
+    }
+}
+
+/// Durée de Period inconnue : aucune limite haute.
+#[covers("DASH.SEG.04")]
+#[test]
+fn unknown_period_duration_keeps_the_end() {
+    let env = edited(
+        "dash_single_file",
+        &[
+            (r#"mediaPresentationDuration="PT12.0S""#, ""),
+            (
+                "<SegmentBase ",
+                r#"<SegmentBase timescale="12800" presentationTimeOffset="51200" "#,
+            ),
+        ],
+    );
+    let m = env.indexed(0);
+    let r = rows(&*m);
+    assert_eq!(r.len(), 4, "les 2 segments avant 4 s sont exclus");
+    assert_eq!(r[0].declared_start, Some(0.0));
+    assert_eq!(count(&messages(&*m), "dash-sidx-outside-period"), 1);
+    m.close();
+}
+
+/// Instants extrêmes : ni débordement ni panique ; Period sans aucun segment, signalée.
+#[covers("DASH.PERIOD.01", "DASH.SEG.04")]
+#[test]
+fn period_without_segment_is_reported() {
+    let env = edited(
+        "dash_single_file",
+        &[(
+            "<SegmentBase ",
+            r#"<SegmentBase timescale="1" presentationTimeOffset="18446744073709551615" "#,
+        )],
+    );
+    let m = env.indexed(0);
+    assert_eq!(rows(&*m).len(), 0);
+    let msgs = messages(&*m);
+    assert_eq!(count(&msgs, "dash-sidx-outside-period"), 1);
+    assert_eq!(count(&msgs, "dash-period-no-segment"), 1);
+    m.close();
+    // Period du milieu sans segment (`SegmentList` vide) : signalée, la suivante est analysée.
+    let env = same_codec_periods("p1/h-");
+    let p = env.path("manifest.mpd");
+    let text = std::fs::read_to_string(&p).unwrap();
+    let empty = r#"<Period id="vide" start="PT12.0S" duration="PT0.0S"><AdaptationSet id="0" contentType="video" mimeType="video/mp4"><SegmentList duration="2"/><Representation id="0" bandwidth="1"/></AdaptationSet></Period>"#;
+    std::fs::write(
+        &p,
+        text.replacen("</Period>", &format!("</Period>{empty}"), 1),
+    )
+    .unwrap();
+    for k in 1..=5 {
+        std::fs::copy(
+            env.path(&format!("seg-0-{k}.m4s")),
+            env.path(&format!("p1/h-{k}.m4s")),
+        )
+        .unwrap();
+    }
+    std::fs::copy(env.path("init-0.m4s"), env.path("p1/h-init.m4s")).unwrap();
+    let m = env.indexed(0);
+    assert_eq!(rows(&*m).len(), 11);
+    assert_eq!(frames(&*m), 550);
+    let msgs = messages(&*m);
+    let empty: Vec<_> = msgs
+        .iter()
+        .filter(|x| x.id == "dash-period-no-segment")
+        .collect();
+    assert_eq!(empty.len(), 1);
+    assert_eq!(empty[0].severity, Severity::Info);
+    assert_eq!(param(empty[0], "period"), Some(&Param::UInt(1)));
+    m.close();
+}
+
+/// `dash_single_file` en deux Period, la 2e sur une copie (`/second.mp4`).
+fn second_file() -> Env {
+    let env = shared_file(6);
+    std::fs::copy(env.path("manifest-stream0.mp4"), env.path("second.mp4")).unwrap();
+    let p = env.path("manifest.mpd");
+    let text = std::fs::read_to_string(&p).unwrap();
+    let at = text.rfind("manifest-stream0.mp4").unwrap();
+    let (a, b) = text.split_at(at);
+    let b = b.replacen("manifest-stream0.mp4", "second.mp4", 1);
+    std::fs::write(&p, format!("{a}{b}")).unwrap();
+    env
+}
+
+/// Index d'une Period suivante illisible au niveau HTTP : la cause est dite, avec l'arrêt.
+#[covers("DASH.PERIOD.01", "DASH.SEG.04")]
+#[test]
+fn broken_index_of_a_later_period_keeps_its_cause() {
+    let env = second_file();
+    env.server.fault("/second.mp4", Fault::CutAfter(10));
+    let m = env.indexed(0);
+    assert_eq!(rows(&*m).len(), 3);
+    let msgs = messages(&*m);
+    assert_eq!(count(&msgs, "dash-period-no-match"), 1);
+    let cause: Vec<_> = msgs
+        .iter()
+        .filter(|x| x.id == "dash-index-unreachable")
+        .collect();
+    assert_eq!(cause.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(
+        param(cause[0], "error"),
+        Some(&Param::Text("protocol".into()))
+    );
+    m.close();
+}
+
+/// Annulation pendant la lecture de l'index, de la 1re Period ou d'une suivante : `Abandoned`,
+/// jamais une suite écourtée.
+#[covers("DASH.SEG.04", "DASH.SEG.06")]
+#[test]
+fn cancel_during_index_read_abandons() {
+    for file in ["/manifest-stream0.mp4", "/second.mp4"] {
+        let env = second_file();
+        env.server.fault(file, Fault::Stall);
+        let mf = env.manifest();
+        let e = std::thread::scope(|s| {
+            let open = s.spawn(|| env.try_open(&mf, VariantRef::Variant(0), env.input()).err());
+            let t0 = Instant::now();
+            while env.gets(file).is_empty() {
+                assert!(t0.elapsed() < Duration::from_secs(30), "{file} : pas lu");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            env.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            open.join().unwrap()
+        });
+        assert!(matches!(e, Some(OpenError::Abandoned)), "{file} : {e:?}");
+    }
 }
 
 /// Pas de suite : l'analyse s'arrête à la fin de la Period, avec le message.
@@ -865,6 +1250,7 @@ fn ts_representation_like_hls() {
     };
     assert_eq!(info(&*dash), info(&*hls));
     let (d, h) = (messages(&*dash), messages(&*hls));
+    assert_ne!(tr(&h), Vec::<String>::new(), "comparaison non vide");
     assert_eq!(tr(&d), tr(&h));
     assert_eq!(count(&d, "ott-segment-lost"), 0);
     let numbers: Vec<_> = rows(&*dash)
@@ -907,6 +1293,45 @@ fn ts_periods_joined_with_a_discontinuity() {
     assert_eq!(marked(&|r| r.marks.discontinuity), [6]);
     assert_eq!(marked(&|r| r.marks.period_change), [6]);
     assert_eq!(frames(&*m), 600);
+    assert_eq!(count(&messages(&*m), "ts-cc-gap"), 0);
+    m.close();
+}
+
+/// Init d'un TS (PAT et PMT à part) dans chaque Period : une seule discontinuité à la jonction,
+/// au 1er octet de l'init.
+#[covers("DASH.PERIOD.01", "DASH.VAR.02", "SEG.DISC.01")]
+#[test]
+fn ts_periods_with_init_have_one_discontinuity() {
+    let mut spec = DashSpec::new("dash_ts");
+    let text = std::fs::read_to_string(corpus_file("dash_ts")).unwrap();
+    let (a, b) = (
+        text.find("<Period").unwrap(),
+        text.find("</Period>").unwrap() + "</Period>".len(),
+    );
+    let first = text[a..b].replace(
+        r#"startNumber="0""#,
+        r#"startNumber="0" initialization="init.ts""#,
+    );
+    let second = first.replacen(r#"id="0" start="PT0.0S""#, r#"id="1" start="PT12S""#, 1);
+    for (from, to) in [
+        (text[a..b].to_owned(), first + &second),
+        ("PT12.0S".into(), "PT24.0S".into()),
+    ] {
+        spec.edits.push(MpdEdit::Replace { from, to });
+    }
+    let env = env(&spec);
+    // SDT, PAT et PMT en tête d'un segment de FFmpeg.
+    let seg = std::fs::read(env.path("v0/seg0.ts")).unwrap();
+    std::fs::write(env.path("init.ts"), &seg[..3 * 188]).unwrap();
+    let m = env.indexed(0);
+    let table = Arc::clone(m.ott().unwrap().table.as_ref().unwrap());
+    let inits = table.inits();
+    assert_eq!(inits.len(), 2);
+    assert_eq!(table.discontinuities().to_vec(), [inits[1].virt.start]);
+    assert_eq!(frames(&*m), 600);
+    let index = m.ts_index().unwrap();
+    let v = u16::try_from(video(&*m)).unwrap();
+    assert_eq!(index.segments(v).len(), 2);
     assert_eq!(count(&messages(&*m), "ts-cc-gap"), 0);
     m.close();
 }

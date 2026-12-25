@@ -181,6 +181,10 @@ impl SegCache {
     /// morceau de [`WRITE_CHUNK`] octets ; faux, le fichier temporaire est supprimé et rien n'est
     /// mis en cache.
     ///
+    /// `Ok` ne garantit pas la présence de `key` : une clé qu'un autre fil écrit déjà rend `Ok`
+    /// tout de suite, et cette écriture peut encore échouer ou s'interrompre. L'appelant sert sa
+    /// lecture depuis ses octets, et relit `contains` pour la suivante.
+    ///
     /// # Errors
     /// Celles de [`Self::put`] ; `Io` ([`std::io::ErrorKind::Interrupted`]) si `go_on` a rendu
     /// faux.

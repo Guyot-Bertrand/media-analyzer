@@ -31,8 +31,8 @@ mod time;
 mod xml;
 
 pub use addressing::{
-    AddressingKind, MAX_SEGMENTS_PER_REPRESENTATION, PreparedCounts, SegmentIter, SegmentRef,
-    Segmenter, segments,
+    AddressingKind, INVALID_SCHEME, MAX_SEGMENTS_PER_REPRESENTATION, PreparedCounts, SegmentIter,
+    SegmentRef, Segmenter, segments,
 };
 pub use base_url::{
     RepRef, base_url, base_url_findings, base_url_findings_cancellable, resolve_base,

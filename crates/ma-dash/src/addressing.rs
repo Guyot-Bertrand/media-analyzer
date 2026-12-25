@@ -48,9 +48,10 @@ pub struct SegmentRef {
     pub range: Option<ByteRange>,
     /// Ligne du `SegmentURL` ; `None` pour un modèle.
     pub line: Option<u32>,
-    /// `SegmentURL@media` fautif (jonction impossible, ou URL de plus de [`MAX_URL_BYTES`]) :
-    /// segment à marquer absent ; `uri` ne désigne rien (`invalid:` et le texte de `media`, borné).
-    /// Constat sur l'entrée : [`SegmentIter::findings`].
+    /// `SegmentURL` fautif : `@media` (jonction impossible, ou URL de plus de [`MAX_URL_BYTES`] ;
+    /// constat de [`SegmentIter::findings`]) ou `@mediaRange` inutilisable (constat de la
+    /// lecture). Segment à marquer absent ; `uri` ne désigne rien ([`INVALID_SCHEME`] et le texte
+    /// de `media`, borné).
     pub invalid: bool,
 }
 
@@ -349,7 +350,10 @@ struct Reported {
     by_len: [usize; 3],
 }
 
-/// URL d'une `media` inutilisable : schéma `invalid:` (que rien n'ouvre) et son texte, borné à
+/// Schéma des URI qui ne désignent rien (adresse ou plage fautive) : aucun résolveur ne l'ouvre.
+pub const INVALID_SCHEME: &str = "invalid";
+
+/// URL d'une `media` inutilisable : schéma [`INVALID_SCHEME`] et son texte, borné à
 /// [`MAX_PARAM_CHARS`] caractères.
 fn invalid_url(media: &str) -> Url {
     let shown: String = media.trim().chars().take(MAX_PARAM_CHARS).collect();
@@ -731,12 +735,20 @@ impl<'a> Segmenter<'a> {
             period_ns,
         };
         // Init d'une liste ou de `SegmentBase` : URL trop longue, seule ou jointe, signalée
-        // (re-revue T6 n° 2, Minor 1).
+        // (re-revue T6 n° 2, Minor 1). Plage inutilisable (signalée à la lecture) : l'init ne
+        // désigne rien, surtout pas la ressource entière.
         let resolve_init = |u: &UrlRange, pos: &Pos| -> Result<Init, Finding> {
             match &u.url {
                 Some(s) => join_bounded(&base, s)
-                    .map(|x| Init::Url(x, u.range))
+                    .map(|x| {
+                        if u.bad_range {
+                            Init::Url(invalid_url(s), None)
+                        } else {
+                            Init::Url(x, u.range)
+                        }
+                    })
                     .ok_or_else(|| malformed(pos, "sourceURL", s, "too_long")),
+                None if u.bad_range => Ok(Init::Url(invalid_url(""), None)),
                 None => Ok(Init::Url((*base).clone(), u.range)),
             }
         };
@@ -927,7 +939,8 @@ impl SegmentIter {
     }
 
     /// Segment d'initialisation (URI et plage) ; `None` si absent, ou si son URL dépasserait
-    /// [`MAX_URL_BYTES`]. Un modèle est développé à chaque appel.
+    /// [`MAX_URL_BYTES`]. Un modèle est développé à chaque appel. `@range` inutilisable : URI de
+    /// schéma [`INVALID_SCHEME`], qui ne désigne rien (l'init est déclaré, et illisible).
     #[must_use]
     pub fn init(&self) -> Option<(Url, Option<ByteRange>)> {
         match &self.init {
@@ -1027,15 +1040,17 @@ impl SegmentIter {
                 let (s, join) = (list.urls.get(i)?, *list.joins.get(i)?);
                 line = Some(s.line);
                 let uri = match &s.media {
-                    Some(m) => base
-                        .fault(join)
-                        .is_none()
+                    Some(m) => (!s.bad_range && base.fault(join).is_none())
                         .then(|| join_bounded(&self.base, m))
                         .flatten()
                         .unwrap_or_else(|| {
                             invalid = true;
                             invalid_url(m)
                         }),
+                    None if s.bad_range => {
+                        invalid = true;
+                        invalid_url("")
+                    }
                     None => (*self.base).clone(),
                 };
                 (uri, s.media_range, None)

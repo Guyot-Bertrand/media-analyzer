@@ -18,6 +18,9 @@ use crate::ott::confine_to;
 pub enum Container {
     /// ISO BMFF (fMP4, `SegmentBase` d'un MP4).
     Mp4,
+    /// `WebM` (`mimeType` effectif de sous-type `webm`) : aucun lecteur, distinct pour ne jamais
+    /// passer pour la suite d'un MP4.
+    WebM,
     /// MPEG-2 TS : `mimeType` effectif `video/mp2t`, ou MPD d'un profil `mp2t`.
     Mp2t,
 }
@@ -55,6 +58,13 @@ pub(crate) fn rep_kind(a: &AdaptationSet, r: &Representation) -> ContentKind {
     }
 }
 
+/// `*/webm`, paramètres ignorés (`video/webm; codecs=vp9`).
+fn is_webm(mime: &str) -> bool {
+    let kind = mime.split(';').next().unwrap_or(mime).trim();
+    kind.rsplit_once('/')
+        .is_some_and(|(_, sub)| sub.eq_ignore_ascii_case("webm"))
+}
+
 /// MPD d'un profil `mp2t`.
 pub(crate) fn is_mp2t_profile(m: &Mpd) -> bool {
     m.profiles
@@ -68,6 +78,8 @@ pub(crate) fn container_of(mp2t: bool, r: &Representation) -> Container {
     let mime = r.mime_type.as_deref().map(str::trim);
     if mp2t || mime.is_some_and(|m| m.eq_ignore_ascii_case("video/mp2t")) {
         Container::Mp2t
+    } else if mime.is_some_and(is_webm) {
+        Container::WebM
     } else {
         Container::Mp4
     }
@@ -125,7 +137,7 @@ impl DashModel {
     }
 
     /// Conteneur des segments de `r` : `Mp2t` si son `mimeType` effectif est `video/mp2t` ou si
-    /// le MPD est d'un profil `mp2t`, sinon `Mp4`.
+    /// le MPD est d'un profil `mp2t`, `WebM` s'il est de sous-type `webm`, sinon `Mp4`.
     #[must_use]
     pub fn container(&self, r: RepRef) -> Container {
         container_of(is_mp2t_profile(&self.mpd), self.rep(r))
@@ -218,6 +230,15 @@ pub struct DashSegments {
 }
 
 impl DashSegments {
+    /// `u` confinée ; une URI de `ma_dash::INVALID_SCHEME` ne désigne rien et n'est pas un refus.
+    fn confine_valid(&self, u: Url) -> Url {
+        if u.scheme() == ma_dash::INVALID_SCHEME {
+            u
+        } else {
+            confine_to(&self.origin, u)
+        }
+    }
+
     #[must_use]
     pub fn kind(&self) -> AddressingKind {
         self.inner.kind()
@@ -240,12 +261,11 @@ impl DashSegments {
         self.inner.capped()
     }
 
-    /// Segment d'initialisation (URI confinée, plage).
+    /// Segment d'initialisation (URI confinée, plage) ; plage déclarée inutilisable : URI
+    /// `invalid:`, qui ne désigne rien.
     #[must_use]
     pub fn init(&self) -> Option<(Url, Option<ma_dash::ByteRange>)> {
-        self.inner
-            .init()
-            .map(|(u, r)| (confine_to(&self.origin, u), r))
+        self.inner.init().map(|(u, r)| (self.confine_valid(u), r))
     }
 
     /// Fichier d'une Representation `SegmentBase` (`kind() == Base`), URL confinée par la
@@ -287,9 +307,7 @@ impl DashSegments {
     #[must_use]
     pub fn get(&self, rank: u64) -> Option<SegmentRef> {
         let mut s = self.inner.get(rank)?;
-        if !s.invalid {
-            s.uri = confine_to(&self.origin, s.uri);
-        }
+        s.uri = self.confine_valid(s.uri);
         Some(s)
     }
 

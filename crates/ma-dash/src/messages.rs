@@ -40,7 +40,8 @@ pub const DASH_UNKNOWN_ELEMENT: MsgDef = MsgDef {
     params: &["element"],
 };
 /// Erreur : attribut mal formé, ignoré. `reason` : `syntax`, `calendar` (durée en années ou en
-/// mois), `entity` (entité inconnue), `range` (plage d'octets inversée), `missing` (attribut
+/// mois), `entity` (entité inconnue), `range` (plage d'octets inversée),
+/// `overflow` (plage dont la fin ne tient pas dans un entier sur 64 bits), `missing` (attribut
 /// requis absent d'un `S`), `unsafe_id` (`Representation@id` « . », « .. », ou avec « / » ou un
 /// blanc : aucun modèle développé), `zero` (`@duration` ou `@timescale` nul).
 pub const DASH_MALFORMED_ATTRIBUTE: MsgDef = MsgDef {
@@ -239,6 +240,18 @@ pub const DASH_SIDX_EMPTY_CHILD: MsgDef = MsgDef {
     id: "dash-sidx-empty-child",
     params: &["count"],
 };
+/// Information : `count` segments du `sidx` laissés de côté, hors de la Period de rang `period`
+/// (à partir de 0), dont le fichier sert aussi à d'autres instants.
+pub const DASH_SIDX_OUTSIDE_PERIOD: MsgDef = MsgDef {
+    id: "dash-sidx-outside-period",
+    params: &["count", "period"],
+};
+/// Information : la Period de rang `period` (à partir de 0) n'a aucun segment pour la
+/// Representation analysée ; les autres Period restent analysées.
+pub const DASH_PERIOD_NO_SEGMENT: MsgDef = MsgDef {
+    id: "dash-period-no-segment",
+    params: &["period"],
+};
 /// Erreur : fichier d'une Representation `SegmentBase` dont l'index n'a pas pu être lu. `error`,
 /// `status` : comme `ott-segment-lost`.
 pub const DASH_INDEX_UNREACHABLE: MsgDef = MsgDef {
@@ -319,6 +332,8 @@ pub const MESSAGES: &[MsgDef] = &[
     DASH_LIVE_WINDOW,
     DASH_INDEX_RANGE_INVALID,
     DASH_SIDX_EMPTY_CHILD,
+    DASH_SIDX_OUTSIDE_PERIOD,
+    DASH_PERIOD_NO_SEGMENT,
     DASH_INDEX_UNREACHABLE,
     DASH_PERIOD_NO_MATCH,
     DASH_SEGMENT_URIS_TOO_LARGE,
@@ -372,6 +387,8 @@ const SUB_FAMILIES: &[(&str, &str)] = &[
     ("dash-live-window", sub::LIVE),
     ("dash-index-range-invalid", sub::ADDRESSING),
     ("dash-sidx-empty-child", sub::ADDRESSING),
+    ("dash-sidx-outside-period", sub::ADDRESSING),
+    ("dash-period-no-segment", sub::PERIOD),
     ("dash-index-unreachable", sub::REACHABILITY),
     ("dash-period-no-match", sub::PERIOD),
     ("dash-segment-uris-too-large", sub::ADDRESSING),

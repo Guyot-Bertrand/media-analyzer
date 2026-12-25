@@ -447,7 +447,12 @@ fn summarize(model: &DashModel, sg: &mut Segmenter<'_>, rep: RepRef) -> (Summary
             // État d'après les vraies URI (1er segment et init), jamais la base seule.
             let error = refused(&uri)
                 .or_else(|| (invalid && count == 1).then_some(NetErrorKind::Protocol))
-                .or_else(|| it.init().and_then(|(u, _)| refused(&u)))
+                .or_else(|| {
+                    // Init refusé, ou de plage inutilisable : aucun segment lisible.
+                    let (u, _) = it.init()?;
+                    let bad = u.scheme() == ma_dash::INVALID_SCHEME;
+                    refused(&u).or_else(|| bad.then_some(NetErrorKind::Protocol))
+                })
                 .or_else(|| unreachable.then_some(NetErrorKind::Protocol));
             let summary = Summary {
                 uri: shown_url(&uri),

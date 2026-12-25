@@ -891,6 +891,7 @@ mod tests {
                 start: 0,
                 end_incl: 1000,
             }),
+            bad_range: false,
         });
         let again = read_sidx_index(&url, &d, &r, None, &AtomicBool::new(false)).unwrap();
         assert_eq!(again.segments, idx.segments);

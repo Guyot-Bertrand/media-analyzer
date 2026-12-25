@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use crate::Pos;
 
-/// Plage d'octets `start-end` incluse (`end_incl >= start`, sinon `dash-malformed-attribute`).
+/// Plage d'octets `start-end` incluse : `end_incl >= start` et `end_incl < u64::MAX` (longueur
+/// et octet suivant tiennent dans un `u64`), sinon `dash-malformed-attribute`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ByteRange {
     pub start: u64,
@@ -65,6 +66,9 @@ pub struct SegmentUrl {
     pub line: u32,
     pub media: Option<String>,
     pub media_range: Option<ByteRange>,
+    /// `@mediaRange` déclarée mais inutilisable (signalée à la lecture) : l'entrée ne désigne
+    /// rien, surtout pas la ressource entière.
+    pub bad_range: bool,
 }
 
 /// `Initialization` (`@sourceURL`, `@range`).
@@ -72,6 +76,8 @@ pub struct SegmentUrl {
 pub struct UrlRange {
     pub url: Option<String>,
     pub range: Option<ByteRange>,
+    /// `@range` déclarée mais inutilisable, comme [`SegmentUrl::bad_range`].
+    pub bad_range: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

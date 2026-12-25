@@ -1024,3 +1024,68 @@ fn faulty_segment_urls_bounded_and_shared() {
     assert_eq!(found, ma_dash::MAX_FINDINGS_PER_MESSAGE);
     assert_eq!(sg.omitted_urls(), 50);
 }
+
+/// `mediaRange` déclarée mais inutilisable (mal formée, inversée, longueur hors des entiers sur
+/// 64 bits) : un constat, l'entrée invalide, jamais la ressource entière (Ruling 17).
+#[covers("DASH.SEG.03")]
+#[test]
+fn faulty_media_range_is_an_invalid_entry() {
+    for (range, why) in [
+        ("abc", "syntax"),
+        ("2000-1999", "range"),
+        ("5-18446744073709551615", "overflow"),
+        ("0-18446744073709551615", "overflow"),
+        ("0-18446744073709551616", "syntax"),
+    ] {
+        let text = one_rep(
+            "PT6S",
+            &format!(
+                r#"<SegmentList duration="2"><SegmentURL media="a" mediaRange="0-9"/><SegmentURL media="a" mediaRange="{range}"/><SegmentURL mediaRange="{range}"/></SegmentList>"#
+            ),
+            r#"id="v""#,
+            "",
+        );
+        let (mpd, found) =
+            ma_dash::parse(text.as_bytes(), &Url::parse("http://h/a/m.mpd").unwrap()).unwrap();
+        let reasons: Vec<_> = found
+            .iter()
+            .filter(|f| f.def.id == "dash-malformed-attribute")
+            .map(|f| {
+                (
+                    f.pos.path.0.rsplit('/').next().unwrap().to_owned(),
+                    reason(f),
+                )
+            })
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                ("SegmentURL@mediaRange".to_owned(), Some(why.to_owned())),
+                ("SegmentURL@mediaRange".to_owned(), Some(why.to_owned()))
+            ],
+            "{range}"
+        );
+        let it = segments(&mpd, rep(0, 0), &Url::parse("http://h/a/m.mpd").unwrap()).unwrap();
+        let got: Vec<_> = it.iter().collect();
+        assert_eq!(
+            got.iter().map(|s| s.invalid).collect::<Vec<_>>(),
+            [false, true, true],
+            "{range}"
+        );
+        assert!(got[1..].iter().all(|s| s.uri.scheme() == "invalid"));
+    }
+}
+
+/// `Initialization@range` inutilisable : l'init reste déclaré, mais ne désigne rien.
+#[covers("DASH.SEG.03", "DASH.SEG.04")]
+#[test]
+fn faulty_init_range_designates_nothing() {
+    for body in [
+        r#"<SegmentList duration="2"><Initialization sourceURL="i" range="9-1"/><SegmentURL media="a"/></SegmentList>"#,
+        r#"<SegmentBase indexRange="5-9"><Initialization range="0-18446744073709551615"/></SegmentBase>"#,
+    ] {
+        let it = seg_iter(&one_rep("PT6S", body, r#"id="v""#, ""));
+        let (uri, range) = it.init().expect("init déclaré");
+        assert_eq!((uri.scheme(), range), ("invalid", None), "{body}");
+    }
+}

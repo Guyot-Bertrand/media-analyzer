@@ -488,6 +488,12 @@ impl Builder<'_> {
         r
     }
 
+    /// Plage `name`, et si elle est déclarée mais inutilisable (constat émis).
+    fn declared_range(&mut self, a: &Attrs, name: &str) -> (Option<ByteRange>, bool) {
+        let r = self.range(a, name);
+        (r, r.is_none() && a.get(name).is_some())
+    }
+
     fn range(&mut self, a: &Attrs, name: &str) -> Option<ByteRange> {
         let v = a.get(name)?.trim().to_owned();
         let Some((s, e)) = v
@@ -499,6 +505,11 @@ impl Builder<'_> {
         };
         if e < s {
             self.malformed(a, name, &v, "range");
+            return None;
+        }
+        // Longueur, ou octet qui suit la plage, hors des entiers sur 64 bits.
+        if e == u64::MAX {
+            self.malformed(a, name, &v, "overflow");
             return None;
         }
         Some(ByteRange {
@@ -826,10 +837,12 @@ impl Builder<'_> {
                 t.entries.push(s);
             }
         } else {
+            let (media_range, bad_range) = self.declared_range(a, "mediaRange");
             let u = SegmentUrl {
                 line: a.line,
                 media: a.string("media"),
-                media_range: self.range(a, "mediaRange"),
+                media_range,
+                bad_range,
             };
             if let Some(Kind::List(l)) = self.stack.last_mut().map(|f| &mut f.kind) {
                 l.urls.push(u);
@@ -1010,10 +1023,14 @@ impl Builder<'_> {
                 pos: Pos::default(),
                 entries: Vec::new(),
             }),
-            ("Initialization", T::Template | T::List | T::Base) => Kind::Init(UrlRange {
-                url: a.string("sourceURL"),
-                range: self.range(a, "range"),
-            }),
+            ("Initialization", T::Template | T::List | T::Base) => {
+                let (range, bad_range) = self.declared_range(a, "range");
+                Kind::Init(UrlRange {
+                    url: a.string("sourceURL"),
+                    range,
+                    bad_range,
+                })
+            }
             ("BaseURL", T::Mpd | T::Period | T::As | T::Rep) => Kind::BaseUrl,
             ("Role", T::As) => Kind::Desc(DescKind::Role, Self::descriptor(a)),
             ("Accessibility", T::As) => Kind::Desc(DescKind::Accessibility, Self::descriptor(a)),
