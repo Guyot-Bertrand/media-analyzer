@@ -115,18 +115,18 @@ const L={
     readable:'Fiche en clair',rawBtn:'Vue brute',rawBtnTip:'Afficher ou masquer, à droite, l’arbre de syntaxe de l’access unit courante (AUD, VPS, SPS, PPS, SEI, tranches) · Ctrl+B',left:'Paramètres actifs',leftSub:'VPS 0 · SPS 0 · PPS 0 — activés par l’image 12 452',right:'Access unit courante',rightSub:'Image 12 452 (déc. 12 450) · CRA · 9 unités NAL · 421 876 octets',
     cEl:'Élément',cVal:'Valeur',cLen:'Long.',cLenTip:'Longueur en bits',cOff:'Offset',cOffTip:'Offset en bits',cInt:'Interprétation',
     hex:'Vue hexadécimale',hexSel:'slice_pic_order_cnt_lsb · bits 1 206 à 1 213 · octets 0x96–0x97 surlignés',
-    tipWarn:'Vidéo › DVB (ETSI TS 101 154) : chroma_loc_info absent. Clic : sélectionner · Ctrl+Entrée : aller au message du rapport',tipOk:'Valeur conforme à la contrainte',tipRow:'Clic : sélectionner · Double-clic : déplier · Ctrl+C : copier la valeur'},
+    tipWarn:'Vidéo › DVB (ETSI TS 101 154) : chroma_sample_loc_type = 0, type 2 recommandé. Clic : sélectionner · Ctrl+Entrée : aller au message du rapport',tipOk:'Valeur conforme à la contrainte',tipRow:'Clic : sélectionner · Double-clic : déplier · Ctrl+C : copier la valeur'},
   en:{toolbar:'Syntax view tools',base:'Base',baseTip:'Value column of the syntax tree: decimal or hexadecimal (Ctrl+H). Multi-bit coded fields (level_idc 153 = 0x99, flags, identifiers) read better in hex',dec:'Dec.',hexB:'Hex.',search:'Search an element',searchTip:'Search a syntax element in both trees (Ctrl+F, F3: next)',
     expand:'Expand all',expandTip:'Expand all nodes (Ctrl+Shift++)',collapse:'Collapse all',collapseTip:'Collapse all nodes (Ctrl+Shift+-)',hexBtn:'Hexadecimal view',hexBtnTip:'Show the bytes of the selected element (Ctrl+Shift+H)',next:'Next message',nextTip:'Go to the next row in error or warning (F8)',
     legend:'Length and offset in bits · offset from start of access unit',
     readable:'Plain-language sheet',rawBtn:'Raw view',rawBtnTip:'Show or hide, on the right, the syntax tree of the current access unit (AUD, VPS, SPS, PPS, SEI, slices) · Ctrl+B',left:'Active parameter sets',leftSub:'VPS 0 · SPS 0 · PPS 0 — activated by picture 12,452',right:'Current access unit',rightSub:'Picture 12,452 (dec. 12,450) · CRA · 9 NAL units · 421,876 bytes',
     cEl:'Element',cVal:'Value',cLen:'Length',cLenTip:'Length in bits',cOff:'Offset',cOffTip:'Offset in bits',cInt:'Interpretation',
     hex:'Hexadecimal view',hexSel:'slice_pic_order_cnt_lsb · bits 1,206 to 1,213 · bytes 0x96–0x97 highlighted',
-    tipWarn:'Video › DVB (ETSI TS 101 154): chroma_loc_info missing. Click: select · Ctrl+Enter: go to the report message',tipOk:'Value complies with the constraint',tipRow:'Click: select · Double-click: expand · Ctrl+C: copy value'}
+    tipWarn:'Video › DVB (ETSI TS 101 154): chroma_sample_loc_type = 0, type 2 recommended. Click: select · Ctrl+Enter: go to the report message',tipOk:'Value complies with the constraint',tipRow:'Click: select · Double-click: expand · Ctrl+C: copy value'}
 };
 const TR={'VPS 0':'VPS 0','1 sous-couche':'1 sub-layer','progressif':'progressive','Level 5.1 · conforme':'Level 5.1 · compliant','1:1 (carré)':'1:1 (square)','plage limitée':'limited range','50 i/s':'50 fps','tiles activés':'tiles enabled','4 colonnes':'4 columns','2 lignes':'2 rows','104 312 octets':'104,312 bytes','pic_type 0 · I':'pic_type 0 · I',
   'Main 10 · conforme':'Main 10 · compliant','Main tier · conforme':'Main tier · compliant','pas de recadrage':'no cropping','image complète':'full frame','largeur 3840 px':'width 3840 px','hauteur 2160 px':'height 2160 px','10 bits luma et chroma':'10-bit luma and chroma','16:9 avec SAR 1:1':'16:9 with SAR 1:1',
-  'Position chroma non déclarée · DVB ↗ message':'Chroma location not declared · DVB ↗ message','HRD présent':'HRD present','25 Mb/s · ≤ 40 Mb/s (L5.1)':'25 Mb/s · ≤ 40 Mb/s (L5.1)','30 Mbit':'30 Mbit','VBR':'VBR','1 tick':'1 tick',
+  'Position chroma type 0 · DVB ↗ message':'Chroma location type 0 · DVB ↗ message','HRD présent':'HRD present','25 Mb/s · ≤ 40 Mb/s (L5.1)':'25 Mb/s · ≤ 40 Mb/s (L5.1)','30 Mbit':'30 Mbit','VBR':'VBR','1 tick':'1 tick',
   'P3 · D65 · 1000 / 0,0050 cd/m²':'P3 · D65 · 1000 / 0.0050 cd/m²','vert x 0,265 y 0,690':'green x 0.265 y 0.690','bleu x 0,150 y 0,060':'blue x 0.150 y 0.060','rouge x 0,680 y 0,320':'red x 0.680 y 0.320','D65 · x 0,3127 y 0,3290':'D65 · x 0.3127 y 0.3290','1000 cd/m²':'1000 cd/m²','0,0050 cd/m²':'0.0050 cd/m²',
   'ATSC A/53 · CEA-708 : 20 paquets':'ATSC A/53 · CEA-708: 20 packets','20 paquets cc_data · service 1':'20 cc_data packets · service 1','barres : aucune':'bars: none','AFD 8 · image entière':'AFD 8 · full picture','image complète (pic_struct 0)':'full frame (pic_struct 0)',
   'access unit delimiter · I':'access unit delimiter · I','1re tranche de l’image':'first slice of the picture','QP init 26':'initial QP 26','I (intra)':'I (intra)','points d’entrée : 1':'entry points: 1','SAO luma activé':'luma SAO on','RPS du SPS':'RPS from SPS'};
@@ -153,7 +153,7 @@ const LEFT=[
   [2,'colour_primaries','9','0x09',8,254,'BT.2020'],
   [2,'transfer_characteristics','16','0x10',8,262,'PQ · SMPTE ST 2084'],
   [2,'matrix_coeffs','9','0x09',8,270,'BT.2020 NCL'],
-  [2,'chroma_loc_info_present_flag','0','0x0',1,278,'Position chroma non déclarée · DVB ↗ message','warn'],
+  [2,'chroma_sample_loc_type_top_field','0','0x0',1,279,'Position chroma type 0 · DVB ↗ message','warn'],
   [2,'vui_num_units_in_tick','1','0x1',32,288,'1 tick'],
   [2,'vui_time_scale','50','0x32',32,320,'50 i/s'],
   [2,'hrd_parameters()','','',96,353,'HRD présent','','n'],

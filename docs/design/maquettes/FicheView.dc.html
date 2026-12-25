@@ -165,7 +165,7 @@ const EX={
     R('colour','Transfert','Transfer','PQ · SMPTE ST 2084','PQ · SMPTE ST 2084','transfer_characteristics = 16','ok'),
     R('colour','Matrice','Matrix','BT.2020 NCL','BT.2020 NCL','matrix_coeffs = 9','ok'),
     R('colour','Plage','Range','limitée','limited','video_full_range_flag = 0','ok'),
-    R('colour','Position chroma','Chroma location','non déclarée','not declared','chroma_loc_info_present_flag = 0','warn','DVB : chroma_sample_loc absent','DVB: chroma_sample_loc missing',1),
+    R('colour','Position chroma','Chroma location','type 0 (à gauche)','type 0 (left)','chroma_sample_loc_type_top_field = 0','warn','DVB : type 2 recommandé en BT.2020','DVB: type 2 recommended for BT.2020',1),
     R('hdr','Format','Format','HDR10 (PQ + SEI mastering display + CLL)','HDR10 (PQ + mastering display + CLL SEI)','SEI 137 + SEI 144','ok'),
     R('hdr','Mastering display','Mastering display','P3-D65 · 1000 / 0,0050 cd/m²','P3-D65 · 1000 / 0.0050 cd/m²','max_display_mastering_luminance = 10000000','ok'),
     R('hdr','Lumière du contenu','Content light','MaxCLL 1000 · MaxFALL 400 cd/m²','MaxCLL 1000 · MaxFALL 400 cd/m²','max_content_light_level = 1000','ok'),

@@ -44,7 +44,7 @@ Règles propres à M8e :
 - Accès : image clé toutes les 1,0 s (max 1,0 s) ; indicateur d'accès aléatoire présent ; AUD présents
 - Règles DVB activées par l'opérateur pour ce fichier
 - Débit : HRD déclaré 25 Mb/s VBR, CPB 30 Mbit ; mesuré max 23,8 Mb/s
-- Avertissement : `dvb` — « Description de couleur : `chroma_sample_loc` absent » (exemple de ligne orange)
+- Avertissement : `dvb` — « Position de la chroma : `chroma_sample_loc_type` = 0, type 2 recommandé en BT.2020 » (exemple de ligne orange)
 
 **Exemple 2 — H.264 HD entrelacé, une erreur de niveau**
 - Image : 1920 × 1080, entrelacé (MBAFF), 25 im/s, 16:9
