@@ -1,13 +1,16 @@
 //! Modèle commun d'un manifeste OTT ouvert (HLS en M8a, DASH en M8d) : variantes, rendus et
-//! constats de lecture, tels que lus **une fois** à l'ouverture ([`crate::ott::open_manifest`]).
-//! Une variante s'ouvre ensuite depuis ce modèle, sans relire sa playlist (décision 3).
+//! constats de lecture, tels que lus **une fois** à l'ouverture ([`crate::ott::open_manifest`],
+//! [`crate::ott::open_dash_manifest`]). Une variante s'ouvre ensuite depuis ce modèle, sans relire
+//! sa playlist ni son MPD (décision 3).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use ma_core::{Family, Message};
 use ma_hls::{Finding, MediaPlaylist, RenditionKind};
 use ma_io::NetErrorKind;
 
+use super::dash::DashModel;
 use super::{KeyInfo, SegmentTable, VariantRef};
 use crate::registry::Location;
 
@@ -16,6 +19,19 @@ use crate::registry::Location;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OttFormat {
     Hls,
+    Dash,
+}
+
+impl OttFormat {
+    /// Famille des messages d'un manifeste de ce format, messages génériques `ott-*` compris
+    /// (R6) : `Hls` ou `Dash`.
+    #[must_use]
+    pub fn family(self) -> Family {
+        match self {
+            OttFormat::Hls => Family::Hls,
+            OttFormat::Dash => Family::Dash,
+        }
+    }
 }
 
 /// Manifeste ouvert : playlist maître (ou playlist média seule, vue comme une variante unique),
@@ -34,8 +50,16 @@ pub struct OttManifest {
     pub variants: Vec<OttVariant>,
     /// Rendus (`EXT-X-MEDIA`), dans l'ordre du maître (`id` = rang).
     pub renditions: Vec<OttRendition>,
-    /// Constats de lecture du maître et des playlists médias.
+    /// Constats de lecture du maître et des playlists médias (HLS seulement ; ceux d'un MPD sont
+    /// dans `messages`).
     pub findings: Vec<Finding>,
+    /// Constats d'un MPD (lecture, contrôles, adressage) déjà traduits en messages (R3), famille
+    /// `Dash`, situés dans le MPD (`playlist` = `"master"`, `line`, `path`, et `variant` ou
+    /// `rendition` quand le chemin désigne une Representation) ; rendus par
+    /// [`Self::finding_messages`]. Vide pour HLS.
+    pub(crate) messages: Vec<Message>,
+    /// Modèle DASH du MPD lu (`None` pour HLS).
+    pub(crate) dash: Option<Arc<DashModel>>,
     /// Constat `i` lu dans la playlist `playlists[i]` (`"master"`, `"variant:<n>"`,
     /// `"rendition:<n>"`), paramètre de contexte du message ([`Finding::to_message_at`]).
     pub(crate) finding_playlists: Vec<String>,
@@ -70,21 +94,25 @@ pub struct OttManifest {
 }
 
 impl OttManifest {
-    /// Constats de lecture en messages du rapport, chacun situé dans sa playlist.
+    /// Constats de lecture en messages du rapport, chacun situé dans sa playlist (ou dans le
+    /// MPD). Les messages génériques `ott-*` sont de la famille du format
+    /// ([`OttFormat::family`], R6).
     #[must_use]
     pub fn finding_messages(&self) -> Vec<ma_core::Message> {
+        let family = self.format.family();
         let mut out: Vec<ma_core::Message> = self
             .findings
             .iter()
             .zip(&self.finding_playlists)
             .map(|(f, p)| f.to_message_at(p))
             .collect();
+        out.extend(self.messages.iter().cloned());
         if self.budget_skipped > 0 {
             out.push(
                 ma_core::Message::new(
                     &crate::messages::OTT_MANIFEST_BUDGET,
                     ma_core::Severity::Warning,
-                    ma_core::Family::Hls,
+                    family,
                     super::VARIANT_SUB_FAMILY,
                 )
                 .param(
@@ -103,7 +131,7 @@ impl OttManifest {
                 ma_core::Message::new(
                     &crate::messages::OTT_LOCAL_COPY,
                     ma_core::Severity::Info,
-                    ma_core::Family::Hls,
+                    family,
                     super::VARIANT_SUB_FAMILY,
                 )
                 .param("url", url.clone()),
@@ -113,7 +141,7 @@ impl OttManifest {
                     ma_core::Message::new(
                         &crate::messages::OTT_LOCAL_COPY_LIVE,
                         ma_core::Severity::Warning,
-                        ma_core::Family::Hls,
+                        family,
                         super::VARIANT_SUB_FAMILY,
                     )
                     .param("url", url),
@@ -152,19 +180,33 @@ impl OttManifest {
         super::copy::read_original(self.originals.get(playlist)?, root)
     }
 
-    /// Variante ouverte d'office : celle d'une playlist média ouverte directement, ou la seule
-    /// variante vidéo lisible d'un maître ; `None` sinon (choix laissé à l'utilisateur).
+    /// Variante ouverte d'office : HLS, celle d'une playlist média ouverte directement, ou la
+    /// seule variante vidéo lisible d'un maître ; DASH, la première quand chaque Period a une
+    /// seule Representation vidéo (`DASH.VAR.04`) ; `None` sinon (choix laissé à
+    /// l'utilisateur).
     #[must_use]
     pub fn auto_variant(&self) -> Option<VariantRef> {
-        super::hls::auto_variant(self)
+        match self.format {
+            OttFormat::Hls => super::hls::auto_variant(self),
+            OttFormat::Dash => super::dash::auto_variant(self),
+        }
     }
 
-    /// Variante vidéo (une résolution, aucun `CODECS`, ou un codec vidéo dans `CODECS`).
+    /// Variante vidéo : HLS, une résolution, aucun `CODECS`, ou un codec vidéo dans `CODECS` ;
+    /// DASH, toute variante (les variantes d'un MPD sont ses Representations vidéo).
     #[must_use]
     pub fn is_video_variant(&self, variant: u32) -> bool {
-        self.variants
-            .get(variant as usize)
-            .is_some_and(super::hls::is_video)
+        let v = self.variants.get(variant as usize);
+        match self.format {
+            OttFormat::Hls => v.is_some_and(super::hls::is_video),
+            OttFormat::Dash => v.is_some(),
+        }
+    }
+
+    /// Modèle DASH du MPD lu ; `None` pour un manifeste HLS.
+    #[must_use]
+    pub fn dash(&self) -> Option<&Arc<DashModel>> {
+        self.dash.as_ref()
     }
 
     /// Playlist média (modèle lu) de la variante ou du rendu `which` ; `None` si elle n'a pas

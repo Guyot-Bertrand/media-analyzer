@@ -2664,6 +2664,7 @@ dependencies = [
  "ma-bits",
  "ma-bmff",
  "ma-core",
+ "ma-dash",
  "ma-es",
  "ma-hls",
  "ma-io",

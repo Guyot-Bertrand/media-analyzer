@@ -27,7 +27,7 @@ use crate::messages::{
     MP4_INIT_INCOMPATIBLE, OPEN_ABANDONED, OPEN_ACCESS_DENIED, OPEN_ANALYSIS_SETTINGS, OPEN_EMPTY,
     OPEN_IO, OPEN_NO_VIDEO, OPEN_NOT_FOUND, OPEN_UNRECOGNIZED, OPEN_WORKSPACE,
 };
-use crate::ott::{HlsReader, OttManifest, OttMedia};
+use crate::ott::{DashReader, HlsReader, OttManifest, OttMedia};
 use crate::readers::{EsReader, RAW_ES_READER, TS_READER, TsReader};
 use crate::syntax::SyntaxAccess;
 
@@ -468,6 +468,11 @@ pub enum OpenError {
     /// ([`Registry::open_with_init`], MP4.FRAG.01) : rien n'est ouvert.
     #[error("segment d'initialisation incompatible : {0:?}")]
     InitIncompatible(InitMismatch),
+    /// MPD refusé par sa lecture (`ma_dash::parse`) : encodage, XML mal formé, racine autre que
+    /// `MPD`, `DOCTYPE`, borne dépassée ; message de [`ma_dash::DashError::id`] (paramètres
+    /// `root`, `limit`).
+    #[error("MPD refusé : {0}")]
+    Dash(ma_dash::DashError),
 }
 
 impl OpenError {
@@ -486,6 +491,7 @@ impl OpenError {
             OpenError::AnalysisSettings(e) => OpenError::AnalysisSettings(*e),
             OpenError::WorkspaceFull => OpenError::WorkspaceFull,
             OpenError::InitIncompatible(m) => OpenError::InitIncompatible(m.clone()),
+            OpenError::Dash(e) => OpenError::Dash(e.clone()),
         }
     }
 
@@ -504,6 +510,7 @@ impl OpenError {
             OpenError::AnalysisSettings(_) => OPEN_ANALYSIS_SETTINGS.id,
             OpenError::WorkspaceFull => ma_store::WORKSPACE_FULL.id,
             OpenError::InitIncompatible(_) => MP4_INIT_INCOMPATIBLE.id,
+            OpenError::Dash(e) => e.id(),
         }
     }
 }
@@ -838,7 +845,8 @@ impl std::fmt::Debug for Registry {
 }
 
 impl Registry {
-    /// Lecteurs du MVP, dans l'ordre : HLS (tête `#EXTM3U`), BMFF (MP4, MOV), TS, puis ES bruts
+    /// Lecteurs du MVP, dans l'ordre : HLS (tête `#EXTM3U`), DASH (racine `MPD`, R35), BMFF (MP4,
+    /// MOV), TS, puis ES bruts
     /// (à compléter sans refonte : [`Registry::with`]).
     #[must_use]
     pub fn mvp_readers() -> Vec<Box<dyn FormatReader>> {
@@ -865,6 +873,7 @@ impl Registry {
     fn mvp_readers_with(o: OpenOptions) -> Vec<Box<dyn FormatReader>> {
         vec![
             Box::new(HlsReader::new(Self::ts_reader(&o)).with_bmff(Self::bmff_reader(&o))),
+            Box::new(DashReader),
             Box::new(Self::bmff_reader(&o)),
             Box::new(Self::ts_reader(&o)),
             Box::new(EsReader {
@@ -874,7 +883,7 @@ impl Registry {
         ]
     }
 
-    /// Registre du MVP : HLS, BMFF, TS, puis ES bruts ; `mvp_with(AnalysisOptions::default())`.
+    /// Registre du MVP : HLS, DASH, BMFF, TS, puis ES bruts ; `mvp_with(AnalysisOptions::default())`.
     #[must_use]
     pub fn mvp() -> Registry {
         Registry::mvp_with(AnalysisOptions::default())

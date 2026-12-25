@@ -1140,6 +1140,14 @@ mod tests {
     #[test]
     fn manifests_are_recognised() {
         let dir = tempfile::tempdir().unwrap();
+        let utf16: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain(
+                "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\">"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes),
+            )
+            .collect();
         for (body, want) in [
             (&b"#EXTM3U\n#EXT-X-VERSION:3\n"[..], Some("m3u8")),
             (&b"\xEF\xBB\xBF#EXTM3U\n"[..], Some("m3u8")),
@@ -1150,6 +1158,17 @@ mod tests {
             (&b"<html><body>non</body></html>"[..], None),
             // Une seule règle (copie HLS, téléchargement) : blancs de tête ignorés.
             (&b"\n  #EXTM3U\n"[..], Some("m3u8")),
+            // MPD reconnu par `ma_dash::is_mpd` (R5) : racine préfixée, UTF-16 avec BOM ; un
+            // `<MPD` cité en commentaire seulement n'en fait pas un.
+            (
+                &b"<?xml version=\"1.0\"?>\n<dash:MPD xmlns:dash=\"urn:mpeg:dash:schema:mpd:2011\">"[..],
+                Some("mpd"),
+            ),
+            (&utf16[..], Some("mpd")),
+            (
+                &b"<?xml version=\"1.0\"?>\n<!-- <MPD> --><svg xmlns=\"http://www.w3.org/2000/svg\"/>"[..],
+                None,
+            ),
         ] {
             let p = dir.path().join("x");
             std::fs::write(&p, body).unwrap();

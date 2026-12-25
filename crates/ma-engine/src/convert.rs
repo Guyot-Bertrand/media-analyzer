@@ -953,7 +953,11 @@ pub(crate) fn open_error(e: &OpenError) -> ApiError {
             net: None,
         },
         OpenError::Empty => unsupported(UnsupportedReason::EmptyFile),
-        OpenError::Unrecognized => unsupported(UnsupportedReason::Unrecognized),
+        // MPD refusé par sa lecture (M8d, Tâche 6) : pas un média lisible ; le message propre
+        // (`OpenError::message_id`) vient avec l'API DASH du moteur.
+        OpenError::Unrecognized | OpenError::Dash(_) => {
+            unsupported(UnsupportedReason::Unrecognized)
+        }
         // Segment d'initialisation désigné refusé (`Engine::set_init_segment`, M8b).
         OpenError::InitIncompatible(m) => init_incompatible(m),
         OpenError::NoVideo => unsupported(UnsupportedReason::NoVideo),

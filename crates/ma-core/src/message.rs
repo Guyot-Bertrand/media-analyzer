@@ -59,6 +59,7 @@ pub enum ArrivalSource {
 /// - `playlist` : playlist du manifeste, `"master"`, `"variant:<n>"` ou `"rendition:<n>"` ;
 /// - `line` : ligne de cette playlist (à partir de 1) ;
 /// - `variant` : rang de la variante ;
+/// - `rendition` : rang du rendu (message d'un MPD situé dans une Representation audio) ;
 /// - `segment` : rang du segment dans la variante ;
 /// - `uri` : URI de la ressource en cause ;
 /// - `reconstructed` : l'élément vient d'une reconstitution, pas du manifeste ;
@@ -70,6 +71,7 @@ pub const CONTEXT_PARAMS: &[&str] = &[
     "playlist",
     "line",
     "variant",
+    "rendition",
     "segment",
     "uri",
     "reconstructed",

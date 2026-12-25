@@ -8,8 +8,12 @@ use crate::DashError;
 /// Espace de noms DASH.
 pub(crate) const DASH_NS: &str = "urn:mpeg:dash:schema:mpd:2011";
 
-/// Décode le MPD : UTF-8 (BOM ou non), UTF-16 LE/BE avec BOM, `ISO-8859-1` déclaré.
-pub(crate) fn decode(bytes: &[u8]) -> Result<Cow<'_, str>, DashError> {
+/// Décode le MPD : UTF-8 (BOM ou non), UTF-16 LE/BE avec BOM, `ISO-8859-1` déclaré (texte du
+/// MPD gardé par `ma-open` pour la vue Manifeste, décodé par la même règle que [`crate::parse`]).
+///
+/// # Errors
+/// [`DashError::Encoding`] : autre encodage, ou octets invalides.
+pub fn decode(bytes: &[u8]) -> Result<Cow<'_, str>, DashError> {
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return std::str::from_utf8(rest)
             .map(Cow::Borrowed)

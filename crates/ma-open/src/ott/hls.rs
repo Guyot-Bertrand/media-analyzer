@@ -175,8 +175,8 @@ pub fn open_manifest(
     read_manifest(loc, None, resolver, cancel)
 }
 
-/// Emplacement d'une playlist, contre lequel ses URI se résolvent.
-fn base_url(loc: &Location) -> Result<Url, OpenError> {
+/// Emplacement d'une playlist (ou d'un MPD), contre lequel ses URI se résolvent.
+pub(super) fn base_url(loc: &Location) -> Result<Url, OpenError> {
     match loc {
         Location::Url(u) => Ok(u.clone()),
         Location::File(p) => {
@@ -198,7 +198,7 @@ fn base_url(loc: &Location) -> Result<Url, OpenError> {
 /// (après redirection, RFC 3986 §5.1.3), sinon `requested`. Règle d'origine (Rulings 11 et 36) :
 /// une playlist demandée en http(s) garde une base http(s) ; toute autre URL finale est refusée
 /// (`ma-net` ne suit déjà que celles-là).
-fn final_base(src: &Source, requested: &Url) -> Result<Url, IoError> {
+pub(super) fn final_base(src: &Source, requested: &Url) -> Result<Url, IoError> {
     let Some(text) = src.final_location() else {
         return Ok(requested.clone());
     };
@@ -212,14 +212,26 @@ fn final_base(src: &Source, requested: &Url) -> Result<Url, IoError> {
     }
 }
 
-/// Texte d'une ressource (au plus [`MAX_TEXT_BYTES`]) et base de ses URI relatives
-/// ([`final_base`] de `requested`) ; `opened` : source déjà ouverte et sa tête.
+/// Texte d'une playlist (UTF-8, avec pertes) et base de ses URI relatives : [`read_bytes`].
 fn read_text(
     loc: &Location,
     requested: &Url,
     opened: Option<(&Source, &[u8])>,
     resolver: &Arc<dyn Resolver>,
 ) -> Result<(String, Url), IoError> {
+    let (bytes, base) = read_bytes(loc, requested, opened, resolver)?;
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), base))
+}
+
+/// Octets d'une ressource (au plus [`MAX_TEXT_BYTES`]) et base de ses URI relatives
+/// ([`final_base`] de `requested`) ; `opened` : source déjà ouverte et sa tête. Le décodage
+/// revient à l'appelant (HLS : UTF-8 avec pertes ; DASH : `ma_dash::parse`, R4).
+pub(super) fn read_bytes(
+    loc: &Location,
+    requested: &Url,
+    opened: Option<(&Source, &[u8])>,
+    resolver: &Arc<dyn Resolver>,
+) -> Result<(Vec<u8>, Url), IoError> {
     let shown = shown_url(requested);
     let fresh;
     let (src, head) = if let Some((s, h)) = opened {
@@ -241,7 +253,7 @@ fn read_text(
     } else {
         read_range(src, 0..len)?
     };
-    Ok((String::from_utf8_lossy(&bytes).into_owned(), base))
+    Ok((bytes, base))
 }
 
 /// Genre d'échec réseau d'une erreur de lecture de playlist.
@@ -257,7 +269,7 @@ pub(crate) fn net_kind(e: &IoError) -> NetErrorKind {
 }
 
 /// Erreur d'ouverture du manifeste lui-même.
-fn open_error(e: IoError) -> OpenError {
+pub(super) fn open_error(e: IoError) -> OpenError {
     match e {
         IoError::Net {
             kind: NetErrorKind::Cancelled,
@@ -309,17 +321,31 @@ fn read_manifest(
             m
         }
     };
-    // Copie locale (`NET.DL.02`) : origine lue à côté du manifeste ouvert en fichier.
+    attach_local_copy(&mut manifest, loc, cancel)?;
+    Ok(Arc::new(manifest))
+}
+
+/// Copie locale (`NET.DL.02`, `NET.DL.03`) : origine lue à côté du manifeste ouvert en fichier
+/// (playlist HLS ou MPD), puis ses textes d'origine (`local_copy`, `originals`, `copy_root`,
+/// R26). Rien pour un manifeste distant.
+///
+/// # Errors
+/// `Abandoned` si `cancel` est levé pendant le relevé des originaux.
+pub(super) fn attach_local_copy(
+    manifest: &mut OttManifest,
+    loc: &Location,
+    cancel: &AtomicBool,
+) -> Result<(), OpenError> {
     if let Location::File(p) = loc {
         manifest.local_copy = super::copy::read_origin(p);
         if manifest.local_copy.is_some()
             && let Some(root) = p.parent()
         {
-            manifest.originals = local_originals(&manifest, p, root, cancel)?;
+            manifest.originals = local_originals(manifest, p, root, cancel)?;
             manifest.copy_root = Some(root.to_path_buf());
         }
     }
-    Ok(Arc::new(manifest))
+    Ok(())
 }
 
 /// Playlists lues d'une copie locale (`NET.DL.02`) qui ont un texte d'origine (`<nom>.orig`) :
@@ -339,7 +365,10 @@ fn local_originals(
             .and_then(|u| u.to_file_path().ok())
     };
     let mut wanted: Vec<(String, Option<std::path::PathBuf>)> = Vec::new();
-    if m.media_only {
+    if m.format == OttFormat::Dash {
+        // Un MPD est un seul texte (`"master"`).
+        wanted.push(("master".to_owned(), Some(manifest.to_path_buf())));
+    } else if m.media_only {
         wanted.push(("variant:0".to_owned(), Some(manifest.to_path_buf())));
     } else {
         wanted.push(("master".to_owned(), Some(manifest.to_path_buf())));
@@ -397,6 +426,8 @@ fn media_only(
         local_copy: None,
         originals: HashMap::new(),
         copy_root: None,
+        messages: Vec::new(),
+        dash: None,
     }
 }
 
@@ -580,6 +611,8 @@ fn from_master(
         local_copy: None,
         originals: HashMap::new(),
         copy_root: None,
+        messages: Vec::new(),
+        dash: None,
     })
 }
 
@@ -1367,7 +1400,10 @@ impl OttOnly {
 
 impl MediaFile for OttOnly {
     fn format(&self) -> FormatKind {
-        FormatKind::Other(HLS_READER)
+        FormatKind::Other(match self.ott.manifest.format {
+            OttFormat::Hls => HLS_READER,
+            OttFormat::Dash => super::dash::DASH_READER,
+        })
     }
 
     fn videos(&self) -> Vec<crate::VideoTrack> {

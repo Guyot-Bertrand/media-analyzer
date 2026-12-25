@@ -13,6 +13,7 @@ workspace = true
 ma-align = { path = "../ma-align" }
 ma-bmff = { path = "../ma-bmff" }
 ma-core = { path = "../ma-core" }
+ma-dash = { path = "../ma-dash" }
 ma-es = { path = "../ma-es" }
 ma-hls = { path = "../ma-hls" }
 ma-io = { path = "../ma-io" }

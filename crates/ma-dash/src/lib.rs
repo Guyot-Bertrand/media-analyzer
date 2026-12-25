@@ -51,7 +51,7 @@ pub use segment_info::{
 pub use template::{MAX_FORMAT_WIDTH, Template};
 pub use time::{DateTime, Nanos, parse_datetime, parse_duration};
 pub use url::Url;
-pub use xml::is_mpd;
+pub use xml::{decode, is_mpd};
 
 /// Taille maximale d'un MPD, en octets : la valeur de `ma_net::MAX_TEXT_BYTES` (`ma-dash` ne
 /// dépend pas de `ma-net` ; l'égalité est vérifiée dans `ma-open`).

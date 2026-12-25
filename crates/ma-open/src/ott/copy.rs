@@ -1481,15 +1481,16 @@ pub enum ManifestKind {
 
 /// Genre du manifeste dont `head` est la tête (ses premiers octets), s'il en est un : une seule
 /// règle pour le téléchargement d'une ressource (moteur, refus d'une playlist) et la copie
-/// (corps de segment refusé) : BOM UTF-8 et blancs ASCII de tête ignorés, puis `#EXTM3U` (HLS)
-/// ou un document XML qui contient `<MPD` (DASH).
+/// (corps de segment refusé) : BOM UTF-8 et blancs ASCII de tête ignorés, puis `#EXTM3U` (HLS) ;
+/// sinon un MPD reconnu par sa racine, la règle du lecteur DASH (`ma_dash::is_mpd` : préfixe
+/// d'espace de noms, UTF-16 avec BOM, commentaires de tête ; R5).
 #[must_use]
 pub fn manifest_kind(head: &[u8]) -> Option<ManifestKind> {
     let b = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
     let t = b.trim_ascii_start();
     if t.starts_with(b"#EXTM3U") {
         Some(ManifestKind::Hls)
-    } else if t.starts_with(b"<") && t.windows(4).any(|w| w == b"<MPD") {
+    } else if ma_dash::is_mpd(head) {
         Some(ManifestKind::Dash)
     } else {
         None
@@ -2343,7 +2344,16 @@ mod tests {
     fn manifests_are_sniffed() {
         assert!(is_manifest(b"#EXTM3U\n"));
         assert!(is_manifest(b"\xEF\xBB\xBF  #EXTM3U\n"));
-        assert!(is_manifest(b"<?xml version=\"1.0\"?>\n<MPD>"));
+        // Règle du lecteur DASH (R5) : racine `MPD` de l'espace DASH, préfixée ou non.
+        assert!(is_manifest(
+            b"<?xml version=\"1.0\"?>\n<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\">"
+        ));
+        assert!(is_manifest(
+            b"<d:MPD xmlns:d=\"urn:mpeg:dash:schema:mpd:2011\">"
+        ));
+        assert!(!is_manifest(
+            b"<?xml version=\"1.0\"?>\n<!-- <MPD> --><svg/>"
+        ));
         assert!(!is_manifest(&[0x47, 0x40, 0x00, 0x10]));
         assert!(!is_manifest(b"\0\0\0\x18ftypiso6"));
     }

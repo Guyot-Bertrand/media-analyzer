@@ -19,6 +19,8 @@
 //!   dimensionnement, les lectures différées et l'anticipation l'observent par tranches de 50 ms.
 //! - **Manifeste HLS** ([`open_manifest`], [`HlsReader`]) : maître et playlists médias lus une
 //!   fois ; une variante s'ouvre depuis ce modèle ([`crate::Registry::open_variant`]).
+//! - **Manifeste DASH** ([`open_dash_manifest`], [`DashReader`]) : MPD reconnu par son contenu,
+//!   lu une fois dans le même modèle ([`OttManifest::dash`]), sans requête de segment.
 //! - **Événements** (`SEG.EVENT`) : balises d'événements de la playlist écrites dans la base à
 //!   l'ouverture de la variante ; cohérence avec les sections SCTE-35 des segments contrôlée à la
 //!   fin de son indexation (`control::coherence`).
@@ -27,6 +29,7 @@
 
 mod control;
 pub mod copy;
+mod dash;
 mod events;
 mod head_probe;
 mod hls;
@@ -62,6 +65,7 @@ pub use control::{
     AlignmentRowData, AlignmentTable, BANDWIDTH_MARGIN, ControlEvent, ControlOptions,
     DEFAULT_ALIGN_TOLERANCE_MS, MANIFEST_SUB_FAMILY, ManifestControl,
 };
+pub use dash::{Container, DASH_READER, DashModel, DashReader, open_dash_manifest};
 pub use events::{EVENTS_SUB_FAMILY, MAX_MANIFEST_EVENTS};
 pub use head_probe::{
     HEAD_PROBE_BYTES, HEAD_PROBE_FIRST, HeadProbe, InitInfo, NeedMore, init_info, probe_head,
