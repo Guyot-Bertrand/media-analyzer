@@ -29,7 +29,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ma_bmff::Sidx;
 use ma_core::{Param, Severity};
@@ -209,54 +209,151 @@ impl IndexKey {
     }
 }
 
-/// Index lus, par Representation, et fichiers entiers de la session (partagés entre le contrôle de fond et l'ouverture d'une
-/// Representation).
+/// Mémoire au plus des index gardés pour une session ([`DashIndexes`]) : 2 millions de segments.
+pub const MAX_SESSION_INDEX_BYTES: usize = 64 << 20;
+
+/// État de l'index d'une Representation `SegmentBase` dans la session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum IndexState {
+    /// Pas encore lu : ses segments sont à lire (`DASH.SEG.04`).
+    #[default]
+    ToRead,
+    Read(Arc<SidxIndex>),
+    /// Lecture en échec par le contrôle de fond.
+    Failed(SidxError),
+    /// Lu, mais pas gardé ([`MAX_SESSION_INDEX_BYTES`]) : l'ouverture de la Representation le
+    /// relit.
+    NotKept,
+}
+
+/// Index gardés, sous un seul verrou.
 #[derive(Debug, Default)]
+struct Kept {
+    by_rep: HashMap<RepRef, IndexState>,
+    by_key: HashMap<IndexKey, Arc<SidxIndex>>,
+    /// Octets des index gardés, chacun compté une fois.
+    used: usize,
+}
+
+/// Index lus, par Representation, et fichiers entiers de la session (partagés entre le contrôle
+/// de fond et l'ouverture d'une Representation). Au plus [`MAX_SESSION_INDEX_BYTES`] octets
+/// d'index : au-delà, un index n'est pas gardé ([`IndexState::NotKept`]).
+#[derive(Debug)]
 pub struct DashIndexes {
-    inner: Mutex<HashMap<RepRef, Arc<SidxIndex>>>,
-    by_key: Mutex<HashMap<IndexKey, Arc<SidxIndex>>>,
+    kept: Mutex<Kept>,
+    limit: usize,
     files: Mutex<Option<Arc<WholeFiles>>>,
 }
 
+impl Default for DashIndexes {
+    fn default() -> DashIndexes {
+        DashIndexes::with_limit(MAX_SESSION_INDEX_BYTES)
+    }
+}
+
+/// Mémoire d'un index gardé (l'URL de sa clé, `url`, comprise).
+fn cost(i: &SidxIndex, url: usize) -> usize {
+    i.segments
+        .len()
+        .saturating_mul(size_of::<SidxSegment>())
+        .saturating_add(size_of::<SidxIndex>() + size_of::<IndexKey>())
+        .saturating_add(url)
+}
+
 impl DashIndexes {
+    /// Index vides, au plus `limit` octets gardés ([`MAX_SESSION_INDEX_BYTES`] par défaut).
     #[must_use]
-    pub fn get(&self, r: RepRef) -> Option<Arc<SidxIndex>> {
-        self.inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&r)
-            .cloned()
+    pub fn with_limit(limit: usize) -> DashIndexes {
+        DashIndexes {
+            kept: Mutex::default(),
+            limit,
+            files: Mutex::default(),
+        }
     }
 
-    pub fn insert(&self, r: RepRef, i: Arc<SidxIndex>) {
-        self.inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(r, i);
+    /// Borne de la mémoire des index gardés, en octets.
+    #[must_use]
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[must_use]
+    pub fn get(&self, r: RepRef) -> Option<Arc<SidxIndex>> {
+        match self.lock().by_rep.get(&r) {
+            Some(IndexState::Read(i)) => Some(Arc::clone(i)),
+            _ => None,
+        }
+    }
+
+    /// État de l'index de `r` ; [`IndexState::ToRead`] tant que rien n'a été lu.
+    #[must_use]
+    pub fn state(&self, r: RepRef) -> IndexState {
+        self.lock().by_rep.get(&r).cloned().unwrap_or_default()
+    }
+
+    /// Garde `i` pour `r` seule, dans la borne ; `false` s'il n'est pas gardé.
+    pub fn insert(&self, r: RepRef, i: Arc<SidxIndex>) -> bool {
+        self.keep(r, None, i)
     }
 
     /// Index de `r`, sinon celui déjà lu sous la même clé, qui devient alors le sien.
     pub(crate) fn find(&self, r: RepRef, key: &IndexKey) -> Option<Arc<SidxIndex>> {
-        if let Some(i) = self.get(r) {
-            return Some(i);
+        let mut kept = self.lock();
+        if let Some(IndexState::Read(i)) = kept.by_rep.get(&r) {
+            return Some(Arc::clone(i));
         }
-        let i = self
-            .by_key
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(key)
-            .cloned()?;
-        self.insert(r, Arc::clone(&i));
+        let i = Arc::clone(kept.by_key.get(key)?);
+        kept.by_rep.insert(r, IndexState::Read(Arc::clone(&i)));
         Some(i)
     }
 
-    /// Garde l'index lu pour `r` et le partage sous `key`.
-    pub(crate) fn share(&self, r: RepRef, key: IndexKey, i: &Arc<SidxIndex>) {
-        self.by_key
+    /// Garde l'index lu pour `r` et le partage sous `key` ; `false` si la borne l'interdit.
+    #[must_use]
+    pub(crate) fn share(&self, r: RepRef, key: IndexKey, i: &Arc<SidxIndex>) -> bool {
+        self.keep(r, Some(key), Arc::clone(i))
+    }
+
+    fn keep(&self, r: RepRef, key: Option<IndexKey>, i: Arc<SidxIndex>) -> bool {
+        let mut kept = self.lock();
+        // Déjà compté : même clé, lue en même temps par le contrôle et par une ouverture.
+        if let Some(known) = key.as_ref().and_then(|k| kept.by_key.get(k)) {
+            let known = IndexState::Read(Arc::clone(known));
+            kept.by_rep.insert(r, known);
+            return true;
+        }
+        let url = key.as_ref().map_or(0, |k| k.url.as_str().len());
+        let used = kept.used.saturating_add(cost(&i, url));
+        if used > self.limit {
+            kept.by_rep.insert(r, IndexState::NotKept);
+            return false;
+        }
+        kept.used = used;
+        if let Some(k) = key {
+            kept.by_key.insert(k, Arc::clone(&i));
+        }
+        kept.by_rep.insert(r, IndexState::Read(i));
+        true
+    }
+
+    /// Note l'échec de la lecture de l'index de `r`, sauf s'il a été lu entre-temps.
+    pub(crate) fn fail(&self, r: RepRef, e: SidxError) {
+        let mut kept = self.lock();
+        let state = kept.by_rep.entry(r).or_default();
+        if !matches!(state, IndexState::Read(_)) {
+            *state = IndexState::Failed(e);
+        }
+    }
+
+    /// Fichiers entiers de la session, s'ils ont déjà été créés ([`Self::whole_files`]).
+    pub(crate) fn known_files(&self) -> Option<Arc<WholeFiles>> {
+        self.files
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, Arc::clone(i));
-        self.insert(r, Arc::clone(i));
+            .clone()
     }
 
     /// Fichiers entiers des serveurs sans `Range`, communs à la lecture des index et à celle des
@@ -366,7 +463,7 @@ fn io_error(e: &IoError, truncated: SidxError) -> SidxError {
 
 /// En-tête de boîte en tête de `b` : (type, taille annoncée, longueur d'en-tête) ; `None` si
 /// incomplet ou de taille 0 (« jusqu'à la fin », sans sens pour un index).
-fn header(b: &[u8]) -> Option<([u8; 4], u64, u64)> {
+pub(super) fn header(b: &[u8]) -> Option<([u8; 4], u64, u64)> {
     let len = u64::try_from(b.len()).ok()?;
     let h = ma_bmff::read_header(&b, 0, len).ok()??;
     (!h.to_end).then_some((h.kind, h.size, u64::from(h.header_len)))
@@ -714,6 +811,57 @@ mod tests {
         let d = decl(Some((0, top as u64 - 1)));
         let out = read_sidx_index(&url, &d, &r, None, &AtomicBool::new(false));
         (out, mem.calls.load(Ordering::SeqCst))
+    }
+
+    /// Borne de la session : l'index de trop n'est pas gardé, et son état le dit ; un index
+    /// partagé n'est compté qu'une fois.
+    #[test]
+    fn session_indexes_are_bounded() {
+        let index = |n: usize| {
+            Arc::new(SidxIndex {
+                init: None,
+                timescale: 1,
+                earliest_pt: 0,
+                segments: vec![
+                    SidxSegment {
+                        range: ByteRange {
+                            start: 0,
+                            end_incl: 1
+                        },
+                        start: 0,
+                        duration: 1,
+                        starts_with_sap: true,
+                        sap_type: 1,
+                    };
+                    n
+                ],
+                empty_children: 0,
+            })
+        };
+        let key = |n: u64| {
+            IndexKey::new(
+                &Url::parse("http://h/f.mp4").unwrap(),
+                &decl(Some((n, n + 1))),
+            )
+        };
+        let r = |rep| RepRef {
+            period: 0,
+            set: 0,
+            rep,
+        };
+        let i = index(100);
+        let all = DashIndexes::with_limit(cost(&i, 14) + 10);
+        assert_eq!(all.state(r(0)), IndexState::ToRead);
+        assert!(all.share(r(0), key(0), &i));
+        assert!(all.share(r(1), key(0), &i));
+        assert!(!all.share(r(2), key(1), &index(1)));
+        assert_eq!(all.state(r(2)), IndexState::NotKept);
+        assert!(all.get(r(2)).is_none() && all.find(r(2), &key(1)).is_none());
+        assert!(all.find(r(3), &key(0)).is_some());
+        all.fail(r(3), SidxError::Empty);
+        assert!(matches!(all.state(r(3)), IndexState::Read(_)));
+        all.fail(r(4), SidxError::Empty);
+        assert_eq!(all.state(r(4)), IndexState::Failed(SidxError::Empty));
     }
 
     #[test]

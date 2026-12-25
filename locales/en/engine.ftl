@@ -815,6 +815,41 @@ dash-index-unreachable = sidx index not read ({ $uri }): { $error ->
         [refused] address refused (a remote manifest does not designate local files)
        *[unreachable] server unreachable
     }.
+dash-segment-unreachable = Segment { $segment } unreachable: { $error ->
+        [status] the server answered with HTTP status { $status }
+        [timeout] timed out
+        [certificate] certificate refused
+        [protocol] invalid or incomplete response
+        [too-large] resource too large
+        [cancelled] probe cancelled
+        [refused] address refused (a remote manifest does not designate local files)
+       *[unreachable] server unreachable
+    }.
+dash-init-unreachable = Initialization segment unreachable: { $error ->
+        [status] the server answered with HTTP status { $status }
+        [timeout] timed out
+        [certificate] certificate refused
+        [protocol] invalid or incomplete response
+        [too-large] resource too large
+        [cancelled] probe cancelled
+        [refused] address refused (a remote manifest does not designate local files)
+       *[unreachable] server unreachable
+    }.
+dash-bandwidth-exceeded = Declared bitrate too low (@bandwidth: { $declared } b/s): segment { $segment } would arrive too late with a @minBufferTime of { $buffer_ms } ms; at least { $needed } b/s would be needed.
+dash-bandwidth-unchecked = @bandwidth not checked: { $reason ->
+    [size] unknown size for { $count } segment(s), from segment { $segment } on; the computation starts again after each one
+    [overflow] sizes or times out of the accepted values
+   *[undeclared] @bandwidth, @minBufferTime or duration missing
+}.
+dash-bandwidth-measured = Measured average bitrate: { $measured } b/s{ $declared ->
+    [0] {""}
+   *[other] {" "}(@bandwidth: { $declared } b/s)
+}.
+dash-index-not-kept = Analyzer limit reached: the sidx index was read but is not kept (at most { $limit } bytes of indexes per session); it will be read again when the Representation is opened.
+dash-control-capped = Analyzer limit reached: { $what ->
+    [references] more than { $limit } sidx references to compare with the Periods; bitrate and durations not checked for { $skipped } Representation(s)
+   *[segments] more than { $limit } segments to probe; those of { $skipped } Representation(s) are not probed
+}.
 dash-period-no-match = No analyzable Representation of Period { $period } continues the one of the previous Period: analysis stops at the end of the latter.
 dash-segment-uris-too-large = Segment addresses exceed { $limit } bytes in total: the Representation is not opened.
 dash-element-misplaced = Element { $element } under { $parent }: a level where it is not read, ignored.

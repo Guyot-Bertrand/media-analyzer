@@ -247,6 +247,8 @@ impl ManifestState {
                     first_pts,
                     frame_duration,
                 } => lock(&self.alignment).record(seq, variant, first_pts, frame_duration),
+                // DASH : branché avec le contrôle d'un MPD (Tâche 13 de M8d).
+                ControlEvent::Indexed { .. } => {}
                 ControlEvent::ReconstructionDone => {
                     self.phase1_done.store(true, Ordering::SeqCst);
                     self.control_done.notify();

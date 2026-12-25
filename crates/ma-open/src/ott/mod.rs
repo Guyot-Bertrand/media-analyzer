@@ -21,6 +21,8 @@
 //!   fois ; une variante s'ouvre depuis ce modèle ([`crate::Registry::open_variant`]).
 //! - **Manifeste DASH** ([`open_dash_manifest`], [`DashReader`]) : MPD reconnu par son contenu,
 //!   lu une fois dans le même modèle ([`OttManifest::dash`]), sans requête de segment.
+//! - **Contrôle de fond d'un MPD** ([`DashControl`]) : index `sidx`, sondage des segments, durées
+//!   et débit, équivalent DASH de [`ManifestControl`].
 //! - **Événements** (`SEG.EVENT`) : balises d'événements de la playlist écrites dans la base à
 //!   l'ouverture de la variante ; cohérence avec les sections SCTE-35 des segments contrôlée à la
 //!   fin de son indexation (`control::coherence`).
@@ -49,6 +51,8 @@ use ma_net::{HttpClient, HttpSource, MAX_UNRANGED_BYTES};
 use url::Url;
 
 pub use crate::messages::{
+    DASH_BANDWIDTH_EXCEEDED, DASH_BANDWIDTH_MEASURED, DASH_BANDWIDTH_UNCHECKED,
+    DASH_CONTROL_CAPPED, DASH_INDEX_NOT_KEPT, DASH_INIT_UNREACHABLE, DASH_SEGMENT_UNREACHABLE,
     HLS_AVERAGE_BANDWIDTH_OFF, HLS_AVERAGE_BANDWIDTH_UNCHECKED, HLS_BANDWIDTH_EXCEEDED,
     HLS_CODECS_MISMATCH, HLS_CUE_WITHOUT_SCTE35, HLS_DURATION_MISMATCH, HLS_EVENTS_CAPPED,
     HLS_RECONSTRUCT_BYTERANGE, HLS_RECONSTRUCT_KEY_UNKNOWN, HLS_RECONSTRUCT_NO_PATTERN,
@@ -67,10 +71,10 @@ pub use control::{
     DEFAULT_ALIGN_TOLERANCE_MS, MANIFEST_SUB_FAMILY, ManifestControl,
 };
 pub use dash::{
-    Container, DASH_READER, DashIndexes, DashModel, DashReader, DashSegments, MAX_SHOWN_URI_BYTES,
-    MAX_SIDX_BYTES, MAX_SIDX_DEPTH, MAX_SIDX_FETCHES, MatchRule, SHOWN_URI_TRUNCATED_BYTES,
-    SIDX_SEARCH_BYTES, SidxError, SidxIndex, SidxSegment, open_dash_manifest, read_sidx_index,
-    representation_chain,
+    Container, DASH_READER, DashControl, DashIndexes, DashModel, DashReader, DashSegments,
+    IndexState, MAX_SESSION_INDEX_BYTES, MAX_SHOWN_URI_BYTES, MAX_SIDX_BYTES, MAX_SIDX_DEPTH,
+    MAX_SIDX_FETCHES, MatchRule, SHOWN_URI_TRUNCATED_BYTES, SIDX_SEARCH_BYTES, SidxError,
+    SidxIndex, SidxSegment, open_dash_manifest, read_sidx_index, representation_chain,
 };
 pub use events::{EVENTS_SUB_FAMILY, MAX_MANIFEST_EVENTS};
 pub use head_probe::{

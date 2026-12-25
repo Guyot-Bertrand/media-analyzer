@@ -227,6 +227,63 @@ pub const HLS_AVERAGE_BANDWIDTH_UNCHECKED: MsgDef = MsgDef {
     params: &["rendition"],
 };
 
+/// Erreur (DASH.CHECK.05) : segment `segment` (numéro du modèle ou de la liste ; référence d'un
+/// `sidx` : rang, à partir de 0, parmi les segments de sa Period) injoignable au sondage (`HEAD`,
+/// ou `GET` du début), ou au-delà de la fin de son fichier (`protocol`). `error`, `status` :
+/// comme `ott-segment-lost`. Contexte : `variant` ou `rendition`, `uri`, `path`.
+pub const DASH_SEGMENT_UNREACHABLE: MsgDef = MsgDef {
+    id: "dash-segment-unreachable",
+    params: &["segment", "error", "status"],
+};
+
+/// Erreur (DASH.CHECK.05) : segment d'initialisation injoignable au sondage. Paramètres et
+/// contexte de `dash-segment-unreachable`, sans segment.
+pub const DASH_INIT_UNREACHABLE: MsgDef = MsgDef {
+    id: "dash-init-unreachable",
+    params: &["error", "status"],
+};
+
+/// Avertissement (DASH.CHECK.09, ISO/IEC 23009-1 §5.3.5.2) : livrée à `@bandwidth` (`declared`,
+/// b/s) à partir d'un début de segment, la Representation ne tient pas avec `@minBufferTime`
+/// (`buffer_ms`) ; `segment` : le premier qui arrive trop tard ; `needed` : le débit qu'il
+/// demande au moins (b/s).
+pub const DASH_BANDWIDTH_EXCEEDED: MsgDef = MsgDef {
+    id: "dash-bandwidth-exceeded",
+    params: &["segment", "needed", "declared", "buffer_ms"],
+};
+
+/// Information (DASH.CHECK.09) : `@bandwidth` non vérifié. `reason` : `size` (`count` segments de
+/// taille inconnue, dont `segment` le premier : le calcul reprend après chacun), `undeclared`
+/// (`@bandwidth`, `@minBufferTime` ou durée absents), `overflow` (valeurs hors des entiers) ; `segment` et
+/// `count` : 0 hors de `size`.
+pub const DASH_BANDWIDTH_UNCHECKED: MsgDef = MsgDef {
+    id: "dash-bandwidth-unchecked",
+    params: &["reason", "segment", "count"],
+};
+
+/// Information (DASH.CHECK.09) : débit moyen mesuré de la Representation (`measured`, b/s, segments
+/// de taille connue) ; `declared` : `@bandwidth`, 0 s'il est absent.
+pub const DASH_BANDWIDTH_MEASURED: MsgDef = MsgDef {
+    id: "dash-bandwidth-measured",
+    params: &["measured", "declared"],
+};
+
+/// Information : index `sidx` lu mais pas gardé, la session en gardant déjà près de `limit` octets
+/// ([`crate::ott::MAX_SESSION_INDEX_BYTES`]) ; il sera relu à l'ouverture de la Representation.
+pub const DASH_INDEX_NOT_KEPT: MsgDef = MsgDef {
+    id: "dash-index-not-kept",
+    params: &["limit"],
+};
+
+/// Avertissement : borne du contrôle de fond d'un MPD atteinte ; `skipped` Representations non
+/// contrôlées. `what` : `segments` (leurs segments, au-delà de `limit` sondages en tout, ne sont
+/// pas sondés) ou `references` (leurs références de `sidx`, au-delà de `limit` comparaisons aux
+/// Period, ne sont pas examinées).
+pub const DASH_CONTROL_CAPPED: MsgDef = MsgDef {
+    id: "dash-control-capped",
+    params: &["what", "skipped", "limit"],
+};
+
 /// Plus de `max` balises d'événements (`EXT-X-DATERANGE`, `EXT-X-CUE-*`) dans la playlist de
 /// la variante : les suivantes ne sont pas relevées (SEG.EVENT.02).
 pub const HLS_EVENTS_CAPPED: MsgDef = MsgDef {
@@ -578,6 +635,13 @@ pub const MESSAGES: &[MsgDef] = &[
     HLS_EVENTS_CAPPED,
     HLS_CUE_WITHOUT_SCTE35,
     HLS_SCTE35_NOT_DECLARED,
+    DASH_SEGMENT_UNREACHABLE,
+    DASH_INIT_UNREACHABLE,
+    DASH_BANDWIDTH_EXCEEDED,
+    DASH_BANDWIDTH_UNCHECKED,
+    DASH_BANDWIDTH_MEASURED,
+    DASH_INDEX_NOT_KEPT,
+    DASH_CONTROL_CAPPED,
     MP4_CODEC_UNSUPPORTED,
     MP4_SAMPLES_BEYOND_FILE,
     MP4_HEAD_UNITS_LIMIT,

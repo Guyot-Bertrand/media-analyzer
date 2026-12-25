@@ -77,9 +77,11 @@ pub const DEFAULT_ALIGN_TOLERANCE_MS: f64 = 20.0;
 pub const BANDWIDTH_MARGIN: f64 = 0.10;
 
 /// Tranche d'attente des résultats (observation du jeton).
-const SLICE: Duration = Duration::from_millis(50);
+pub(super) const SLICE: Duration = Duration::from_millis(50);
 /// Sondages en file au plus.
-const QUEUED: usize = 2 * NET_CONNECTIONS;
+pub(super) const QUEUED: usize = 2 * NET_CONNECTIONS;
+/// Échec d'un sondage qui a paniqué.
+pub(super) const PROBE_PANIC: &str = "ott-probe-panic";
 /// Ticks à 90 kHz par milliseconde.
 const TICKS_PER_MS: f64 = 90.0;
 
@@ -131,6 +133,12 @@ pub enum ControlEvent {
     },
     /// Croissante, de 0 à 1 (1 : contrôle fini).
     Progress(f32),
+    /// DASH : index `sidx` de la Representation `SegmentBase` `rep`, lu par le contrôle (ou repris
+    /// de la session), rendu avant tout sondage de son fichier ([`super::DashControl`]).
+    Indexed {
+        rep: ma_dash::RepRef,
+        index: Arc<super::SidxIndex>,
+    },
     /// Fin de la phase 1 (reconstitutions) : toute variante qui devait l'être l'est (ou ne
     /// peut pas l'être) ; rendu une fois, avant tout sondage.
     ReconstructionDone,
@@ -333,7 +341,7 @@ impl Target {
 
 /// Init d'une variante fMP4, lu une fois (les sondages qui l'attendent en même temps le
 /// partagent) ; `None` : illisible, injoignable ou sans vidéo (têtes non mesurées).
-struct InitSlot {
+pub(super) struct InitSlot {
     url: Url,
     byterange: Option<ByteRange>,
     info: OnceLock<Option<InitInfo>>,
@@ -360,21 +368,21 @@ impl InitSlot {
 }
 
 /// Sondage d'un segment.
-struct Job {
-    target: usize,
-    index: usize,
-    url: Url,
-    byterange: Option<ByteRange>,
-    head: bool,
+pub(super) struct Job {
+    pub(super) target: usize,
+    pub(super) index: usize,
+    pub(super) url: Url,
+    pub(super) byterange: Option<ByteRange>,
+    pub(super) head: bool,
     /// Variante fMP4 : son init (tête lue par `probe_head_fmp4`).
-    init: Option<Arc<InitSlot>>,
+    pub(super) init: Option<Arc<InitSlot>>,
 }
 
 /// Résultat d'un sondage : taille (si connue) et tête, ou l'échec.
-type Outcome = Result<(Option<u64>, Option<HeadProbe>), IoError>;
+pub(super) type Outcome = Result<(Option<u64>, Option<HeadProbe>), IoError>;
 
 /// Sonde un segment (voir le module) ; `stop` interrompt l'élargissement de la tête.
-fn probe_job(resolver: &dyn Resolver, job: &Job, stop: &AtomicBool) -> Outcome {
+pub(super) fn probe_job(resolver: &dyn Resolver, job: &Job, stop: &AtomicBool) -> Outcome {
     let loc = Location::Url(job.url.clone());
     let (base, size) = match job.byterange {
         Some(r) => (r.offset, Some(r.len)),
@@ -463,30 +471,37 @@ fn probe_job(resolver: &dyn Resolver, job: &Job, stop: &AtomicBool) -> Outcome {
     }
 }
 
-/// Fils de sondage détachés ([`NET_CONNECTIONS`]), arrêtés au `Drop`.
-struct Pool {
-    jobs: Option<mpsc::Sender<Job>>,
-    results: mpsc::Receiver<(usize, usize, Outcome)>,
+/// Fils de travail détachés ([`NET_CONNECTIONS`]), arrêtés au `Drop` : chaque tâche `J` est
+/// rendue avec son résultat `R`, `None` si le travail a paniqué.
+pub(super) struct Pool<J, R> {
+    pub(super) jobs: Option<mpsc::Sender<J>>,
+    pub(super) results: mpsc::Receiver<(J, Option<R>)>,
     stop: Arc<AtomicBool>,
 }
 
-impl Pool {
-    /// `threads` fils de sondage ([`NET_CONNECTIONS`] ; autre nombre : tests).
-    fn new(resolver: &Arc<dyn Resolver>, threads: usize) -> Pool {
-        let (job_tx, job_rx) = mpsc::channel::<Job>();
+impl<J: Send + 'static, R: Send + 'static> Pool<J, R> {
+    /// `threads` fils nommés `name` ([`NET_CONNECTIONS`] ; autre nombre : tests) qui font `work`,
+    /// dont le jeton est levé au `Drop`.
+    pub(super) fn new(
+        threads: usize,
+        name: &str,
+        work: impl Fn(&J, &AtomicBool) -> R + Send + Sync + 'static,
+    ) -> Pool<J, R> {
+        let (job_tx, job_rx) = mpsc::channel::<J>();
         let (res_tx, res_rx) = mpsc::channel();
         let job_rx = Arc::new(Mutex::new(job_rx));
         let stop = Arc::new(AtomicBool::new(false));
+        let work = Arc::new(work);
         for _ in 0..threads {
             let job_rx = Arc::clone(&job_rx);
             let res_tx = res_tx.clone();
-            let resolver = Arc::clone(resolver);
+            let work = Arc::clone(&work);
             let stop = Arc::clone(&stop);
             // Fil refusé par le système : les autres prennent la file (aucun : l'envoi échoue,
             // le contrôle s'arrête sans conclure).
             drop(
                 std::thread::Builder::new()
-                    .name("ma-hls-control".into())
+                    .name(name.to_owned())
                     .spawn(move || {
                         loop {
                             let job = job_rx.lock().unwrap_or_else(PoisonError::into_inner).recv();
@@ -497,10 +512,10 @@ impl Pool {
                             // Un résolveur qui panique rend un échec : la boucle n'attend jamais
                             // un résultat qui ne viendra pas.
                             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                probe_job(resolver.as_ref(), &job, &stop)
+                                work(&job, &stop)
                             }))
-                            .unwrap_or(Err(IoError::InvalidData("ott-probe-panic")));
-                            if res_tx.send((job.target, job.index, r)).is_err() {
+                            .ok();
+                            if res_tx.send((job, r)).is_err() {
                                 break;
                             }
                         }
@@ -515,7 +530,7 @@ impl Pool {
     }
 }
 
-impl Drop for Pool {
+impl<J, R> Drop for Pool<J, R> {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         self.jobs = None;
@@ -1108,7 +1123,7 @@ impl ManifestControl {
     clippy::cast_precision_loss,
     reason = "fraction d'avancement, de 0 à 1"
 )]
-fn fraction(done: usize, total: usize) -> f32 {
+pub(super) fn fraction(done: usize, total: usize) -> f32 {
     if total == 0 {
         0.0
     } else {
@@ -1174,7 +1189,10 @@ impl Control<'_, '_> {
                 self.finish(t);
             }
         }
-        let pool = Pool::new(resolver, self.threads);
+        let prober = Arc::clone(resolver);
+        let pool = Pool::new(self.threads, "ma-hls-control", move |job: &Job, stop| {
+            probe_job(prober.as_ref(), job, stop)
+        });
         let mut outstanding = 0usize;
         let mut done = 0usize;
         loop {
@@ -1218,7 +1236,9 @@ impl Control<'_, '_> {
                 return false;
             }
             match pool.results.recv_timeout(SLICE) {
-                Ok((t, i, r)) => {
+                Ok((job, r)) => {
+                    let (t, i) = (job.target, job.index);
+                    let r = r.unwrap_or(Err(IoError::InvalidData(PROBE_PANIC)));
                     outstanding -= 1;
                     done += 1;
                     if matches!(

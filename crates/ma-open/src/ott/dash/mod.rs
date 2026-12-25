@@ -15,6 +15,7 @@
 //! - **Constats** : ceux de la lecture, des contrôles et de l'adressage, traduits en messages de
 //!   famille `Dash` (`OttManifest::messages`), situés dans le MPD.
 
+mod control;
 mod model;
 mod sidx;
 mod variant;
@@ -30,10 +31,11 @@ use ma_io::{NetErrorKind, Source};
 use ma_store::Store;
 use url::Url;
 
+pub use control::DashControl;
 pub use model::{Container, DashModel, DashSegments};
 pub use sidx::{
-    DashIndexes, MAX_SIDX_BYTES, MAX_SIDX_DEPTH, MAX_SIDX_FETCHES, SIDX_SEARCH_BYTES, SidxError,
-    SidxIndex, SidxSegment, read_sidx_index,
+    DashIndexes, IndexState, MAX_SESSION_INDEX_BYTES, MAX_SIDX_BYTES, MAX_SIDX_DEPTH,
+    MAX_SIDX_FETCHES, SIDX_SEARCH_BYTES, SidxError, SidxIndex, SidxSegment, read_sidx_index,
 };
 pub(crate) use variant::open_representation;
 pub use variant::{MatchRule, representation_chain};
@@ -391,10 +393,16 @@ impl Capped {
 /// Message d'un constat, situé dans le MPD, et dans sa variante ou son rendu quand le chemin
 /// désigne une Representation.
 fn locate(model: &DashModel, f: &Finding) -> Message {
+    match model.rep_of_path(&f.pos.path.0) {
+        Some(r) => situate(model, r, f),
+        None => f.to_message(),
+    }
+}
+
+/// Message d'un constat de la Representation `r`, dans sa variante ou son rendu même si le constat
+/// est situé sur une déclaration héritée.
+fn situate(model: &DashModel, r: RepRef, f: &Finding) -> Message {
     let m = f.to_message();
-    let Some(r) = model.rep_of_path(&f.pos.path.0) else {
-        return m;
-    };
     if let Some(n) = model.variant_of(r) {
         m.param("variant", Param::UInt(u64::from(n)))
     } else if let Some(n) = model.rendition_of(r) {

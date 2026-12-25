@@ -1,0 +1,850 @@
+//! Contrôle de fond d'un MPD (`ma_open::ott::DashControl`, spec M8 §3.3) contre le serveur de test
+//! local (`ma_testkit::http`) : index `sidx`, segments injoignables, durées mesurées, débit,
+//! bornes, annulation. Aucune requête ne sort de la machine.
+
+#![allow(clippy::cast_possible_truncation)]
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use ma_core::{Family, Message, Param, Severity};
+use ma_dash::RepRef;
+use ma_net::{HttpClient, HttpConfig};
+use ma_open::ott::{
+    ControlEvent, ControlOptions, DashControl, DashIndexes, IndexState, NET_CONNECTIONS,
+    NetResolver, OttManifest, SidxError, open_dash_manifest,
+};
+use ma_open::{FsResolver, Location, Resolver};
+use ma_testkit::bmff::{BoxBuf, SidxLeaf, sidx_tree, top_level};
+use ma_testkit::dash::{DashFixture, DashSpec, MpdEdit};
+use ma_testkit::http::{Fault, TestServer};
+use ma_trace::covers;
+
+struct Env {
+    // Ordre de `Drop` : le serveur s'arrête avant que le dossier servi disparaisse.
+    server: TestServer,
+    dir: tempfile::TempDir,
+    resolver: Arc<dyn Resolver>,
+    indexes: DashIndexes,
+}
+
+fn env_at(dir: tempfile::TempDir) -> Env {
+    let server = TestServer::start(dir.path().to_path_buf());
+    let resolver: Arc<dyn Resolver> = Arc::new(NetResolver::remote(
+        Arc::new(HttpClient::new(HttpConfig::default()).unwrap()),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(FsResolver),
+    ));
+    Env {
+        server,
+        dir,
+        resolver,
+        indexes: DashIndexes::default(),
+    }
+}
+
+fn env(spec: &DashSpec) -> Env {
+    env_at(DashFixture::build(spec).dir)
+}
+
+fn corpus(name: &str) -> Env {
+    env(&DashSpec::new(name))
+}
+
+fn edited(name: &str, edits: &[(&str, &str)]) -> DashSpec {
+    let mut s = DashSpec::new(name);
+    s.edits = edits
+        .iter()
+        .map(|(from, to)| MpdEdit::Replace {
+            from: (*from).to_owned(),
+            to: (*to).to_owned(),
+        })
+        .collect();
+    s
+}
+
+impl Env {
+    fn manifest(&self) -> Arc<OttManifest> {
+        open_dash_manifest(
+            &Location::Url(self.server.url("/manifest.mpd")),
+            &self.resolver,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+    }
+
+    fn run_on(&self, m: &OttManifest) -> Vec<ControlEvent> {
+        let mut out = Vec::new();
+        DashControl::run(
+            m,
+            &ControlOptions::default(),
+            &self.indexes,
+            &self.resolver,
+            &AtomicBool::new(false),
+            &mut |e| out.push(e),
+        );
+        out
+    }
+
+    /// Contrôle complet ; ses événements.
+    fn run(&self) -> Vec<ControlEvent> {
+        let events = self.run_on(&self.manifest());
+        assert!(finished(&events), "{events:?}");
+        events
+    }
+
+    /// Requêtes `method` sur `path`.
+    fn count(&self, method: &str, path: &str) -> usize {
+        self.server
+            .requests()
+            .iter()
+            .filter(|(m, p, _)| m == method && p == path)
+            .count()
+    }
+}
+
+fn finished(events: &[ControlEvent]) -> bool {
+    matches!(events.last(), Some(ControlEvent::Progress(p)) if *p >= 1.0)
+}
+
+fn messages(events: &[ControlEvent]) -> Vec<Message> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ControlEvent::Message(m) => Some(m.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn indexed(events: &[ControlEvent]) -> Vec<RepRef> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ControlEvent::Indexed { rep, .. } => Some(*rep),
+            _ => None,
+        })
+        .collect()
+}
+
+fn param<'m>(m: &'m Message, name: &str) -> Option<&'m Param> {
+    m.params.iter().find(|(k, _)| *k == name).map(|(_, v)| v)
+}
+
+fn uint(m: &Message, name: &str) -> Option<u64> {
+    match param(m, name) {
+        Some(Param::UInt(n)) => Some(*n),
+        _ => None,
+    }
+}
+
+fn text<'m>(m: &'m Message, name: &str) -> Option<&'m str> {
+    match param(m, name) {
+        Some(Param::Text(t)) => Some(t),
+        _ => None,
+    }
+}
+
+fn with_id<'m>(msgs: &'m [Message], id: &str) -> Vec<&'m Message> {
+    msgs.iter().filter(|m| m.id == id).collect()
+}
+
+/// Messages au-delà de l'information.
+fn faults(msgs: &[Message]) -> Vec<&Message> {
+    msgs.iter()
+        .filter(|m| m.severity != Severity::Info)
+        .collect()
+}
+
+/// Message de la variante `n` : l'ordre entre Representations dépend du premier index lu.
+fn of_variant<'m>(msgs: &[&'m Message], n: u64) -> &'m Message {
+    msgs.iter()
+        .find(|m| uint(m, "variant") == Some(n))
+        .expect("message de la variante")
+}
+
+/// Attend `cond` (au plus 20 s).
+fn wait_until(cond: impl Fn() -> bool) {
+    let t0 = Instant::now();
+    while !cond() {
+        assert!(
+            t0.elapsed() < Duration::from_secs(20),
+            "condition jamais vraie"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+// ------------------------------------------------------------------ joignabilité
+
+#[covers("DASH.CHECK.05")]
+#[test]
+fn unreachable_segment_and_init() {
+    let env = corpus("dash_faults");
+    std::fs::remove_file(env.dir.path().join("init-1.m4s")).unwrap();
+    let m = env.manifest();
+    let msgs = messages(&env.run_on(&m));
+    let seg = with_id(&msgs, "dash-segment-unreachable");
+    assert_eq!(seg.len(), 1, "{msgs:#?}");
+    let s = seg[0];
+    assert_eq!((s.severity, s.family), (Severity::Error, Family::Dash));
+    assert_eq!(s.sub_family, "Reachability");
+    assert_eq!((uint(s, "segment"), uint(s, "variant")), (Some(3), Some(0)));
+    assert_eq!(
+        (text(s, "error"), uint(s, "status")),
+        (Some("status"), Some(404))
+    );
+    assert!(text(s, "uri").unwrap().ends_with("/seg-0-3.m4s"));
+    assert_eq!(
+        text(s, "path"),
+        Some("Period[0]/AdaptationSet[0]/Representation[0]")
+    );
+    let init = with_id(&msgs, "dash-init-unreachable");
+    assert_eq!(init.len(), 1);
+    assert_eq!(init[0].severity, Severity::Error);
+    assert_eq!(uint(init[0], "variant"), Some(1));
+    assert_eq!(uint(init[0], "status"), Some(404));
+    assert!(text(init[0], "uri").unwrap().ends_with("/init-1.m4s"));
+    // La Representation garde sa ligne et ses segments, sondés.
+    assert_eq!((m.variants.len(), m.variants[1].segments), (2, 6));
+    assert!(m.variants[1].error.is_none());
+    assert_eq!(env.count("HEAD", "/seg-1-6.m4s"), 1);
+    // Rendu audio : situé par `rendition`.
+    let env = corpus("dash_template_number");
+    std::fs::remove_file(env.dir.path().join("seg-2-4.m4s")).unwrap();
+    let msgs = messages(&env.run());
+    let seg = with_id(&msgs, "dash-segment-unreachable");
+    assert_eq!(seg.len(), 1);
+    assert_eq!(
+        (uint(seg[0], "segment"), uint(seg[0], "rendition")),
+        (Some(4), Some(0))
+    );
+    assert_eq!(param(seg[0], "variant"), None);
+}
+
+#[covers("DASH.CHECK.05")]
+#[test]
+fn at_most_four_connections() {
+    let env = corpus("dash_template_number");
+    let m = env.manifest();
+    env.server
+        .fault("*", Fault::Latency(Duration::from_millis(40)));
+    assert!(finished(&env.run_on(&m)));
+    assert_eq!(NET_CONNECTIONS, 4);
+    assert_eq!(env.server.max_in_flight(), 4);
+    // Chaque segment et chaque init, une fois.
+    for rep in 0..3 {
+        assert_eq!(env.count("HEAD", &format!("/init-{rep}.m4s")), 1);
+        for k in 1..=6 {
+            assert_eq!(env.count("HEAD", &format!("/seg-{rep}-{k}.m4s")), 1);
+        }
+    }
+    assert_eq!(env.count("GET", "/manifest.mpd"), 1);
+}
+
+// ------------------------------------------------------------------ débit
+
+#[covers("DASH.CHECK.09")]
+#[test]
+fn bandwidth_exceeded_first_segment() {
+    let mut spec = DashSpec::new("dash_template_number");
+    // Segment 2 au triple de sa taille.
+    spec.inflate = vec![(("0".to_owned(), 2), 2 * 276_406)];
+    let env = env(&spec);
+    let msgs = messages(&env.run());
+    let found = with_id(&msgs, "dash-bandwidth-exceeded");
+    assert_eq!(found.len(), 1, "{msgs:#?}");
+    let m = found[0];
+    assert_eq!((m.severity, m.sub_family), (Severity::Warning, "Declared"));
+    assert_eq!((uint(m, "segment"), uint(m, "variant")), (Some(2), Some(0)));
+    assert_eq!(
+        (uint(m, "declared"), uint(m, "buffer_ms")),
+        (Some(1_000_000), Some(4_000))
+    );
+    // Livrés depuis le début du segment 1, le plus défavorable : 4 s et 4 s d'avance, donc 8 s
+    // pour 8 bits par octet.
+    let size = |env: &Env, k: u32| {
+        let path = env.dir.path().join(format!("seg-0-{k}.m4s"));
+        std::fs::metadata(path).unwrap().len()
+    };
+    let needed = size(&env, 1) + size(&env, 2);
+    assert!(uint(m, "needed").unwrap().abs_diff(needed) <= 1, "{m:?}");
+
+    // Serveur sans `Content-Length` : rien n'est vérifié, et c'est dit.
+    let env = corpus("dash_template_number");
+    let m = env.manifest();
+    env.server.fault("/seg-0-3.m4s", Fault::NoLength);
+    let msgs = messages(&env.run_on(&m));
+    assert!(faults(&msgs).is_empty(), "{msgs:#?}");
+    let un = with_id(&msgs, "dash-bandwidth-unchecked");
+    assert_eq!(un.len(), 1);
+    assert_eq!(
+        (un[0].severity, un[0].sub_family),
+        (Severity::Info, "Declared")
+    );
+    assert_eq!(text(un[0], "reason"), Some("size"));
+    assert_eq!(
+        (uint(un[0], "segment"), uint(un[0], "count")),
+        (Some(3), Some(1))
+    );
+    assert_eq!(uint(un[0], "variant"), Some(0));
+}
+
+/// MPD propres du corpus (chaque adressage, TS, plusieurs Period) : débit moyen donné, aucun
+/// avertissement.
+#[covers("DASH.CHECK.09", "DASH.CHECK.05", "DASH.CHECK.04")]
+#[test]
+fn clean_corpus_has_no_warning() {
+    for name in [
+        "dash_template_number",
+        "dash_template_time",
+        "dash_timeline_number",
+        "dash_list",
+        "dash_single_file",
+        "dash_events",
+        "dash_ts",
+        "dash_multiperiod",
+        "dash_protected",
+    ] {
+        let env = corpus(name);
+        if name == "dash_template_time" {
+            // FFmpeg a nommé le 1er segment audio d'après son instant réel (-1024) et écrit
+            // `t="0"` dans le MPD : le segment y est vraiment injoignable. Renommé dans la copie.
+            let at = |n: &str| env.dir.path().join(n);
+            std::fs::rename(at("seg-2--1024.m4s"), at("seg-2-0.m4s")).unwrap();
+        }
+        let m = env.manifest();
+        let msgs = messages(&env.run_on(&m));
+        assert!(
+            msgs.iter().all(|m| m.id == "dash-bandwidth-measured"),
+            "{name} : {msgs:#?}"
+        );
+        assert_eq!(msgs.len(), m.variants.len() + m.renditions.len(), "{name}");
+    }
+    let msgs = messages(&corpus("dash_single_file").run());
+    let bytes = std::fs::metadata(
+        corpus("dash_single_file")
+            .dir
+            .path()
+            .join("manifest-stream0.mp4"),
+    )
+    .unwrap()
+    .len();
+    // Débit des 12 s de segments, hors de l'init et de l'index (913 octets).
+    let first = of_variant(&with_id(&msgs, "dash-bandwidth-measured"), 0);
+    assert_eq!(uint(first, "measured"), Some((bytes - 913) * 8 / 12));
+    assert_eq!(uint(first, "declared"), Some(1_000_000));
+}
+
+// ------------------------------------------------------------------ durées
+
+/// Double la durée de la 1re référence du `sidx` en tête du segment `path`.
+fn double_duration(path: &Path) {
+    let mut b = std::fs::read(path).unwrap();
+    let t = top_level(&b)
+        .into_iter()
+        .find(|t| t.1 == *b"sidx")
+        .expect("sidx du segment");
+    let times = if b[t.0 + 8] == 0 { 8 } else { 16 };
+    let at = t.0 + 20 + times + 4 + 4;
+    let d = u32::from_be_bytes(b[at..at + 4].try_into().unwrap());
+    b[at..at + 4].copy_from_slice(&(2 * d).to_be_bytes());
+    std::fs::write(path, b).unwrap();
+}
+
+#[covers("DASH.CHECK.04")]
+#[test]
+fn duration_rules_measured() {
+    // Segment 2 deux fois plus long que `@duration` ; la somme ne s'écarte que d'un segment.
+    let env = corpus("dash_template_number");
+    double_duration(&env.dir.path().join("seg-0-2.m4s"));
+    let msgs = messages(&env.run());
+    let found = faults(&msgs);
+    assert_eq!(found.len(), 1, "{msgs:#?}");
+    let m = found[0];
+    assert_eq!(m.id, "dash-segment-duration-deviation");
+    assert_eq!(
+        (m.severity, m.sub_family),
+        (Severity::Warning, "Addressing")
+    );
+    assert_eq!((uint(m, "segment"), uint(m, "variant")), (Some(2), Some(0)));
+    assert_eq!(
+        (uint(m, "ms"), uint(m, "declared_ms")),
+        (Some(4_000), Some(2_000))
+    );
+    // Le dernier n'est pas jugé.
+    let env = corpus("dash_template_number");
+    double_duration(&env.dir.path().join("seg-0-6.m4s"));
+    assert_eq!(faults(&messages(&env.run())).len(), 0);
+
+    // Somme des durées du `sidx` (12 s) contre une Period plus longue, puis plus courte.
+    for (period, ms) in [("PT20.0S", 20_000), ("PT6.0S", 6_000)] {
+        let msgs = messages(
+            &env_edited(&[(
+                r#"mediaPresentationDuration="PT12.0S""#,
+                &format!(r#"mediaPresentationDuration="{period}""#),
+            )])
+            .run(),
+        );
+        let found = with_id(&msgs, "dash-representation-duration-mismatch");
+        assert_eq!(found.len(), 3, "{msgs:#?}");
+        let first = of_variant(&found, 0);
+        assert_eq!(faults(&msgs).len(), 3);
+        assert_eq!(
+            (first.severity, first.sub_family),
+            (Severity::Warning, "Addressing")
+        );
+        assert_eq!(
+            (uint(first, "ms"), uint(first, "period_ms")),
+            (Some(12_000), Some(ms))
+        );
+    }
+}
+
+fn env_edited(edits: &[(&str, &str)]) -> Env {
+    env(&edited("dash_single_file", edits))
+}
+
+/// Somme mesurée d'un modèle à `@duration`, dite une seule fois : chaque segment double.
+#[covers("DASH.CHECK.04")]
+#[test]
+fn template_measured_sum() {
+    let env = corpus("dash_template_number");
+    for k in 1..=6 {
+        double_duration(&env.dir.path().join(format!("seg-1-{k}.m4s")));
+    }
+    let msgs = messages(&env.run());
+    let found: Vec<_> = faults(&msgs)
+        .iter()
+        .map(|m| (m.id, uint(m, "variant")))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("dash-segment-duration-deviation", Some(1)),
+            ("dash-representation-duration-mismatch", Some(1)),
+        ]
+    );
+}
+
+// ------------------------------------------------------------------ sidx
+
+/// Dossier d'un fichier `media.mp4` (init de 24 octets, `index` et ses données), décrit par les
+/// Period `periods` : (durée en secondes, décalage en ticks à 90 kHz, nombre de Representations).
+fn one_file(index: &[u8], periods: &[(&str, u64, usize)]) -> Env {
+    use std::fmt::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let mut ftyp = BoxBuf::new(*b"ftyp");
+    ftyp.bytes(b"iso6").u32(0).bytes(b"iso6dash");
+    let mut file = ftyp.finish();
+    let init = file.len();
+    file.extend_from_slice(index);
+    std::fs::write(dir.path().join("media.mp4"), &file).unwrap();
+    let end = init + top_level(index)[0].2 - 1;
+    let mut mpd = r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" minBufferTime="PT2S">"#
+        .to_owned();
+    for (duration, offset, reps) in periods {
+        write!(
+            mpd,
+            r#"<Period duration="PT{duration}S"><AdaptationSet contentType="video" mimeType="video/mp4">"#
+        )
+        .unwrap();
+        for r in 0..*reps {
+            write!(mpd, r#"<Representation id="{r}" codecs="avc1.64001e" bandwidth="1000000" width="64" height="64"><BaseURL>media.mp4</BaseURL><SegmentBase timescale="90000" presentationTimeOffset="{offset}" indexRange="{init}-{end}"><Initialization range="0-{}"/></SegmentBase></Representation>"#, init - 1).unwrap();
+        }
+        mpd.push_str("</AdaptationSet></Period>");
+    }
+    mpd.push_str("</MPD>");
+    std::fs::write(dir.path().join("manifest.mpd"), mpd).unwrap();
+    env_at(dir)
+}
+
+fn leaves(n: usize) -> Vec<SidxLeaf> {
+    vec![
+        SidxLeaf {
+            size: 1000,
+            duration: 90_000,
+            sap_type: 1,
+        };
+        n
+    ]
+}
+
+#[covers("DASH.SEG.04", "DASH.CHECK.05")]
+#[test]
+fn sidx_read_in_background() {
+    let env = corpus("dash_single_file");
+    let m = env.manifest();
+    let d = m.dash().unwrap();
+    // Rien n'est lu à l'ouverture que le MPD : les segments sont à lire.
+    let opening = env.server.requests();
+    assert!(opening.iter().all(|(_, p, _)| p == "/manifest.mpd"));
+    let reps = [d.variant_reps[0], d.variant_reps[1], d.rendition_reps[0]];
+    assert!(
+        reps.iter()
+            .all(|r| env.indexes.state(*r) == IndexState::ToRead)
+    );
+    let mut events = Vec::new();
+    DashControl::run(
+        &m,
+        &ControlOptions::default(),
+        &env.indexes,
+        &env.resolver,
+        &AtomicBool::new(false),
+        &mut |e| {
+            if let ControlEvent::Indexed { rep, index } = &e {
+                let id = m.dash().unwrap().rep(*rep).id.clone().unwrap();
+                assert_eq!(env.count("HEAD", &format!("/manifest-stream{id}.mp4")), 0);
+                assert_ne!(index.segments.len(), 0);
+                assert_eq!(env.indexes.state(*rep), IndexState::Read(Arc::clone(index)));
+            }
+            events.push(e);
+        },
+    );
+    assert!(finished(&events));
+    let mut got = indexed(&events);
+    got.sort_by_key(|r| (r.set, r.rep));
+    assert_eq!(got, reps);
+    // Fichier sondé une fois, index lu une fois.
+    for id in 0..3 {
+        let path = format!("/manifest-stream{id}.mp4");
+        assert_eq!((env.count("HEAD", &path), env.count("GET", &path)), (1, 1));
+    }
+    // La reconstitution (vide) finit avant toute lecture.
+    let first = |f: &dyn Fn(&ControlEvent) -> bool| events.iter().position(f).unwrap();
+    assert!(
+        first(&|e| matches!(e, ControlEvent::ReconstructionDone))
+            < first(&|e| matches!(e, ControlEvent::Indexed { .. }))
+    );
+    // Index déjà lus dans la session : rendus sans requête d'index.
+    let before = env.server.requests().len();
+    let again = env.run_on(&m);
+    assert_eq!(indexed(&again).len(), 3);
+    let new = env.server.requests().split_off(before);
+    assert!(new.iter().all(|(m, _, _)| m == "HEAD"), "{new:?}");
+}
+
+/// `indexRange` qui ne tombe pas sur un `sidx` : erreur, ligne gardée, les autres contrôlées ;
+/// fichier absent : `dash-index-unreachable`, une fois, sans second message pour ses segments.
+#[covers("DASH.SEG.04")]
+#[test]
+fn unreadable_index_keeps_the_representation() {
+    let env = env_edited(&[(r#"indexRange="801-912""#, r#"indexRange="0-100""#)]);
+    let m = env.manifest();
+    let r = m.dash().unwrap().variant_reps[0];
+    let events = env.run_on(&m);
+    let msgs = messages(&events);
+    let found = faults(&msgs);
+    assert_eq!(found.len(), 1, "{msgs:#?}");
+    assert_eq!(found[0].id, "dash-index-range-invalid");
+    assert_eq!(found[0].severity, Severity::Error);
+    assert_eq!(uint(found[0], "variant"), Some(0));
+    assert_eq!(
+        env.indexes.state(r),
+        IndexState::Failed(SidxError::IndexRangeInvalid)
+    );
+    assert_eq!(indexed(&events).len(), 2);
+    assert_eq!(m.variants.len(), 2);
+    assert!(m.variants[0].error.is_none());
+    assert_eq!(env.count("HEAD", "/manifest-stream0.mp4"), 1);
+
+    let env = corpus("dash_single_file");
+    std::fs::remove_file(env.dir.path().join("manifest-stream1.mp4")).unwrap();
+    let msgs = messages(&env.run());
+    let found = faults(&msgs);
+    assert_eq!(found.len(), 1, "{msgs:#?}");
+    assert_eq!(found[0].id, "dash-index-unreachable");
+    assert_eq!(
+        (uint(found[0], "variant"), uint(found[0], "status")),
+        (Some(1), Some(404))
+    );
+}
+
+/// Fichier plus court que ce que dit son `sidx` : segment au-delà de la fin.
+#[covers("DASH.CHECK.05")]
+#[test]
+fn truncated_single_file() {
+    let env = corpus("dash_single_file");
+    let path = env.dir.path().join("manifest-stream0.mp4");
+    let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    f.set_len(1_500_000).unwrap();
+    let msgs = messages(&env.run());
+    let found = faults(&msgs);
+    assert_eq!(found.len(), 1, "{msgs:#?}");
+    assert_eq!(found[0].id, "dash-segment-unreachable");
+    assert_eq!(
+        (uint(found[0], "segment"), uint(found[0], "variant")),
+        (Some(5), Some(0))
+    );
+    assert_eq!(text(found[0], "error"), Some("protocol"));
+}
+
+/// Un fichier pour deux Period qui coupent un segment, et pour deux Representations : un index et
+/// un sondage, chaque Representation servie, ni durée ni débit fautifs ; le constat du `sidx` rendu
+/// une fois par Representation, même repris de la session.
+#[covers("DASH.SEG.04", "DASH.CHECK.04")]
+#[test]
+fn shared_index_reported_once_per_representation() {
+    let index = sidx_tree(1, 90_000, 0, &[leaves(3), Vec::new(), leaves(3)]);
+    let env = one_file(&index, &[("2.5", 0, 2), ("3.5", 225_000, 1)]);
+    let m = env.manifest();
+    for run in 1..=2 {
+        let events = env.run_on(&m);
+        assert!(finished(&events));
+        assert_eq!(indexed(&events).len(), 3);
+        let msgs = messages(&events);
+        let mut empty: Vec<_> = with_id(&msgs, "dash-sidx-empty-child")
+            .iter()
+            .map(|m| uint(m, "variant").unwrap())
+            .collect();
+        empty.sort_unstable();
+        assert_eq!(empty, [0, 1, 2], "{msgs:#?}");
+        assert_eq!(faults(&msgs).len(), 3);
+        assert_eq!(with_id(&msgs, "dash-bandwidth-unchecked").len(), 0);
+        assert_eq!(env.count("HEAD", "/media.mp4"), run);
+    }
+    let gets = env.count("GET", "/media.mp4");
+    // `sidx` de tête, puis ses fils : une seule lecture de l'index.
+    let tops = env
+        .server
+        .requests()
+        .iter()
+        .filter(|(_, p, r)| {
+            p == "/media.mp4" && r.as_deref().is_some_and(|r| r.starts_with("bytes=24-"))
+        })
+        .count();
+    assert_eq!(tops, 1, "{gets} lectures");
+}
+
+/// Index au-delà de la mémoire de la session : lu et contrôlé, pas gardé, et c'est dit.
+#[covers("DASH.SEG.04")]
+#[test]
+fn index_beyond_the_session_bound_is_said() {
+    let mut env = corpus("dash_single_file");
+    env.indexes = DashIndexes::with_limit(0);
+    let m = env.manifest();
+    let events = env.run_on(&m);
+    let msgs = messages(&events);
+    let found = with_id(&msgs, "dash-index-not-kept");
+    assert_eq!(found.len(), 3, "{msgs:#?}");
+    assert_eq!(
+        (found[0].severity, uint(found[0], "limit")),
+        (Severity::Info, Some(0))
+    );
+    assert_eq!(indexed(&events).len(), 3);
+    assert_eq!(with_id(&msgs, "dash-bandwidth-measured").len(), 3);
+    let r = m.dash().unwrap().variant_reps[0];
+    assert_eq!(env.indexes.state(r), IndexState::NotKept);
+}
+
+/// Un index figé n'en retient pas d'autres.
+#[covers("DASH.SEG.04", "DASH.CHECK.12")]
+#[test]
+fn slow_index_does_not_block_the_others() {
+    let env = corpus("dash_single_file");
+    let m = env.manifest();
+    env.server.fault("/manifest-stream0.mp4", Fault::Stall);
+    let cancel = AtomicBool::new(false);
+    let mut got = Vec::new();
+    let mut msgs = Vec::new();
+    DashControl::run(
+        &m,
+        &ControlOptions::default(),
+        &env.indexes,
+        &env.resolver,
+        &cancel,
+        &mut |e| match e {
+            ControlEvent::Indexed { rep, .. } => {
+                got.push(rep);
+                if got.len() == 2 {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            }
+            ControlEvent::Message(m) => msgs.push(m),
+            _ => {}
+        },
+    );
+    assert_eq!(got.len(), 2);
+    assert!(!got.contains(&m.dash().unwrap().variant_reps[0]));
+    assert!(faults(&msgs).is_empty(), "{msgs:#?}");
+}
+
+// ------------------------------------------------------------------ tâche de fond
+
+#[covers("DASH.CHECK.12", "NET.CANCEL.01")]
+#[test]
+fn cancel_partial_results() {
+    let env = corpus("dash_template_number");
+    std::fs::remove_file(env.dir.path().join("init-0.m4s")).unwrap();
+    for rep in 0..3 {
+        for k in 1..=6 {
+            env.server
+                .fault(&format!("/seg-{rep}-{k}.m4s"), Fault::Stall);
+        }
+    }
+    let m = env.manifest();
+    // Jeton propre au contrôle (celui du résolveur n'est pas levé), levé quand le message de
+    // l'init est rendu et que les quatre connexions sont figées.
+    let cancel = AtomicBool::new(false);
+    let seen = AtomicBool::new(false);
+    let mut events = Vec::new();
+    let late = std::thread::scope(|s| {
+        let raiser = s.spawn(|| {
+            let stalled = || {
+                env.server
+                    .requests()
+                    .iter()
+                    .filter(|(_, p, _)| p.starts_with("/seg-"))
+                    .count()
+                    >= NET_CONNECTIONS
+            };
+            wait_until(|| seen.load(Ordering::SeqCst) && stalled());
+            cancel.store(true, Ordering::SeqCst);
+            Instant::now()
+        });
+        DashControl::run(
+            &m,
+            &ControlOptions::default(),
+            &env.indexes,
+            &env.resolver,
+            &cancel,
+            &mut |e| {
+                if matches!(&e, ControlEvent::Message(_)) {
+                    seen.store(true, Ordering::SeqCst);
+                }
+                events.push(e);
+            },
+        );
+        let done = Instant::now();
+        done.saturating_duration_since(raiser.join().unwrap())
+    });
+    assert!(late < Duration::from_millis(500), "{late:?}");
+    let msgs = messages(&events);
+    assert_eq!(msgs.len(), 1, "{msgs:#?}");
+    assert_eq!(msgs[0].id, "dash-init-unreachable");
+    assert!(!finished(&events));
+}
+
+#[covers("DASH.CHECK.12")]
+#[test]
+fn progress_is_monotonic() {
+    for name in ["dash_faults", "dash_single_file"] {
+        let events = corpus(name).run();
+        let p: Vec<f32> = events
+            .iter()
+            .filter_map(|e| match e {
+                ControlEvent::Progress(p) => Some(*p),
+                _ => None,
+            })
+            .collect();
+        assert!(p.len() >= 4, "{p:?}");
+        assert_eq!((p.first(), p.last()), (Some(&0.0), Some(&1.0)));
+        assert!(p.windows(2).all(|w| w[0] < w[1]), "{p:?}");
+    }
+}
+
+/// `only` : une variante seule, dont l'index sert aussi une autre Period (pas d'écart de durée).
+#[covers("DASH.CHECK.12", "DASH.CHECK.04")]
+#[test]
+fn one_variant_only() {
+    let only = |env: &Env, n: u32| {
+        let opts = ControlOptions {
+            only: Some(n),
+            ..ControlOptions::default()
+        };
+        let mut out = Vec::new();
+        DashControl::run(
+            &env.manifest(),
+            &opts,
+            &env.indexes,
+            &env.resolver,
+            &AtomicBool::new(false),
+            &mut |e| out.push(e),
+        );
+        assert!(finished(&out));
+        out
+    };
+    let env = corpus("dash_template_number");
+    let _ = only(&env, 1);
+    let paths = env.server.requests();
+    let mut other = paths.iter().filter(|(_, p, _)| p != "/manifest.mpd");
+    assert!(other.clone().count() >= 7);
+    assert!(other.all(|(_, p, _)| p.contains("-1")), "{paths:?}");
+
+    let index = sidx_tree(1, 90_000, 0, &[leaves(8)]);
+    let env = one_file(&index, &[("4", 0, 1), ("4", 360_000, 1)]);
+    let events = only(&env, 0);
+    assert_eq!(indexed(&events).len(), 1);
+    let msgs = messages(&events);
+    assert!(faults(&msgs).is_empty(), "{msgs:#?}");
+}
+
+/// Plus de segments que la borne du contrôle : dit avant tout sondage.
+#[covers("DASH.CHECK.05")]
+#[test]
+fn too_many_segments_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let reps = (0..12).fold(String::new(), |mut all, k| {
+        use std::fmt::Write as _;
+        write!(all, r#"<Representation id="{k}" codecs="avc1.64001e" bandwidth="{k}000" width="64" height="64"/>"#).unwrap();
+        all
+    });
+    std::fs::write(
+        dir.path().join("manifest.mpd"),
+        format!(
+            r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" profiles="urn:mpeg:dash:profile:isoff-live:2011" minBufferTime="PT2S" mediaPresentationDuration="PT200000S">
+<Period><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate media="$RepresentationID$-$Number$.m4s" duration="1"/>{reps}</AdaptationSet></Period></MPD>"#
+        ),
+    )
+    .unwrap();
+    let env = env_at(dir);
+    let m = env.manifest();
+    let each = u64::from(m.variants[0].segments);
+    let cancel = AtomicBool::new(false);
+    let mut msgs = Vec::new();
+    DashControl::run(
+        &m,
+        &ControlOptions::default(),
+        &env.indexes,
+        &env.resolver,
+        &cancel,
+        &mut |e| {
+            if let ControlEvent::Message(m) = e {
+                cancel.store(true, Ordering::SeqCst);
+                msgs.push(m);
+            }
+        },
+    );
+    assert_eq!(msgs.len(), 1, "{msgs:#?}");
+    let c = &msgs[0];
+    assert_eq!(
+        (c.id, c.severity),
+        ("dash-control-capped", Severity::Warning)
+    );
+    assert_eq!(text(c, "what"), Some("segments"));
+    assert_eq!(uint(c, "limit"), Some(1_000_000));
+    assert_eq!(uint(c, "skipped"), Some(12 - 1_000_000 / each));
+    assert!(
+        env.server
+            .requests()
+            .iter()
+            .all(|(_, p, _)| p == "/manifest.mpd")
+    );
+}
+
+/// R7 : un contrôle DASH ne dit rien de HLS.
+#[covers("DASH.CHECK.12")]
+#[test]
+fn no_hls_message_in_dash_control() {
+    let msgs = messages(&corpus("dash_faults").run());
+    assert_ne!(msgs.len(), 0);
+    for m in &msgs {
+        assert!(m.id.starts_with("dash-"), "{}", m.id);
+        assert_eq!(m.family, Family::Dash, "{}", m.id);
+        assert!(ma_dash::sub::ALL.contains(&m.sub_family), "{}", m.id);
+    }
+}

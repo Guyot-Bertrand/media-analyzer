@@ -38,7 +38,7 @@ use super::{
     read_sidx_index,
 };
 use crate::bmff::{BmffExtras, BmffReader};
-use crate::messages::{OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE};
+use crate::messages::{DASH_INDEX_NOT_KEPT, OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE};
 use crate::ott::hls::{
     OttOnly, error_code, open_error, open_fmp4, probe_variant, soft_boundaries, variant_message,
 };
@@ -294,7 +294,7 @@ pub(crate) struct IndexSource<'a> {
 
 /// Plage DASH (bornes incluses) en plage d'origine (R10) ; `None` si sa longueur déborde (jamais :
 /// `ma_dash` refuse une telle plage, et le `sidx` contrôle les siennes).
-fn byte_range(r: ma_dash::ByteRange) -> Option<ByteRange> {
+pub(super) fn byte_range(r: ma_dash::ByteRange) -> Option<ByteRange> {
     let len = r.end_incl.checked_sub(r.start)?.checked_add(1)?;
     r.start.checked_add(len)?;
     Some(ByteRange {
@@ -315,7 +315,7 @@ fn secs(ns: u128) -> f64 {
     ns as f64 / 1e9
 }
 
-fn ticks_ns(ticks: u64, timescale: u32) -> u128 {
+pub(super) fn ticks_ns(ticks: u64, timescale: u32) -> u128 {
     u128::from(ticks) * 1_000_000_000 / u128::from(timescale.max(1))
 }
 
@@ -326,7 +326,7 @@ const MAX_SIDX_REFERENCES: u64 = MAX_SEGMENTS as u64;
 /// Références comparées aux limites d'une Period au plus dans un plan : beaucoup de Period sur un
 /// même grand index se refusent au lieu de durer (24 h en segments de 2 s dans 3 000 Period
 /// passent).
-const MAX_SIDX_COMPARISONS: u64 = 1 << 27;
+pub(super) const MAX_SIDX_COMPARISONS: u64 = 1 << 27;
 
 /// Travail d'un plan sur les index, compté avant de le faire.
 #[derive(Debug, Default)]
@@ -366,7 +366,7 @@ impl IndexBudget {
 
 /// Place d'un segment du `sidx` par rapport à une Period.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Place {
+pub(super) enum Place {
     Outside,
     Inside,
     /// Gardé, mais il dépasse une limite de plus que la tolérance.
@@ -375,7 +375,7 @@ enum Place {
 
 /// Intervalle d'une Period dans le temps du `sidx`, comparé exactement : chaque instant est mis au
 /// dénominateur commun (`timescale` du `sidx` × celui de la déclaration × 10⁹), sans arrondi.
-struct Limits {
+pub(super) struct Limits {
     /// Facteur d'un instant du `sidx` (moins de 2^62 : un instant y tient dans 126 bits).
     scale: u128,
     start: u128,
@@ -386,7 +386,11 @@ struct Limits {
 }
 
 impl Limits {
-    fn new(decl: &ma_dash::SegmentBaseDecl, sidx: u32, duration: Option<Nanos>) -> Limits {
+    pub(super) fn new(
+        decl: &ma_dash::SegmentBaseDecl,
+        sidx: u32,
+        duration: Option<Nanos>,
+    ) -> Limits {
         const NS: u128 = 1_000_000_000;
         let declared = u128::from(decl.timescale.unwrap_or(1).max(1));
         let sidx = u128::from(sidx.max(1));
@@ -405,7 +409,7 @@ impl Limits {
     /// Un segment est de la Period s'il la recouvre de plus de [`Self::tolerance`], ou si son
     /// milieu y est : de deux Period qui se suivent, l'une a toujours le milieu, donc la
     /// tolérance n'écarte jamais un segment des deux, même plus court qu'elle.
-    fn place(&self, s: &SidxSegment) -> Place {
+    pub(super) fn place(&self, s: &SidxSegment) -> Place {
         let from = u128::from(s.start) * self.scale;
         // Au plus 2^65 × 2^62 ; la somme des deux instants tient donc dans 128 bits.
         let to = (u128::from(s.start) + u128::from(s.duration)) * self.scale;
@@ -730,7 +734,9 @@ impl Builder<'_> {
         if known.is_none() {
             // La clé garde l'URL.
             self.charge(file)?;
-            self.source.indexes.share(r, key, &i);
+            if !self.source.indexes.share(r, key, &i) {
+                self.note(not_kept(self.source.indexes, decl).to_message());
+            }
             if let Some(f) = i.finding(decl) {
                 self.note(f.to_message());
             }
@@ -950,6 +956,17 @@ fn is_bound(m: &Message) -> bool {
         ma_dash::messages::DASH_SIDX_REFERENCES_TOO_MANY.id,
     ]
     .contains(&m.id)
+}
+
+/// Constat `dash-index-not-kept` : l'index de `decl` dépasse ce que la session garde.
+pub(super) fn not_kept(indexes: &DashIndexes, decl: &ma_dash::SegmentBaseDecl) -> Finding {
+    Finding {
+        pos: decl.pos.clone(),
+        def: &DASH_INDEX_NOT_KEPT,
+        severity: Severity::Info,
+        sub_family: ma_dash::sub::ADDRESSING,
+        params: vec![("limit", Param::UInt(indexes.limit() as u64))],
+    }
 }
 
 /// Representation de départ de `which`, et son rang. `WebM` refusé : aucun lecteur, et surtout pas

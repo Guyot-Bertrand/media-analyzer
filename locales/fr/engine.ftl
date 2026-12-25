@@ -815,6 +815,41 @@ dash-index-unreachable = Index sidx non lu ({ $uri }) : { $error ->
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
        *[unreachable] serveur injoignable
     }.
+dash-segment-unreachable = Segment { $segment } injoignable : { $error ->
+        [status] le serveur a répondu par le statut HTTP { $status }
+        [timeout] délai dépassé
+        [certificate] certificat refusé
+        [protocol] réponse invalide ou incomplète
+        [too-large] ressource trop grande
+        [cancelled] sondage annulé
+        [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+       *[unreachable] serveur injoignable
+    }.
+dash-init-unreachable = Segment d'initialisation injoignable : { $error ->
+        [status] le serveur a répondu par le statut HTTP { $status }
+        [timeout] délai dépassé
+        [certificate] certificat refusé
+        [protocol] réponse invalide ou incomplète
+        [too-large] ressource trop grande
+        [cancelled] sondage annulé
+        [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+       *[unreachable] serveur injoignable
+    }.
+dash-bandwidth-exceeded = Débit déclaré trop faible (@bandwidth : { $declared } b/s) : le segment { $segment } arriverait trop tard avec un @minBufferTime de { $buffer_ms } ms ; il faudrait au moins { $needed } b/s.
+dash-bandwidth-unchecked = @bandwidth non vérifié : { $reason ->
+    [size] taille inconnue pour { $count } segment(s), à partir du segment { $segment } ; le calcul reprend après chacun
+    [overflow] tailles ou instants hors des valeurs admises
+   *[undeclared] @bandwidth, @minBufferTime ou durée absents
+}.
+dash-bandwidth-measured = Débit moyen mesuré : { $measured } b/s{ $declared ->
+    [0] {""}
+   *[other] {" "}(@bandwidth : { $declared } b/s)
+}.
+dash-index-not-kept = Limite de l'analyseur atteinte : l'index sidx a été lu, mais n'est pas gardé (au plus { $limit } octets d'index par session) ; il sera relu à l'ouverture de la Representation.
+dash-control-capped = Limite de l'analyseur atteinte : { $what ->
+    [references] plus de { $limit } références de sidx à comparer aux Period ; débit et durées non contrôlés pour { $skipped } Representation(s)
+   *[segments] plus de { $limit } segments à sonder ; ceux de { $skipped } Representation(s) ne le sont pas
+}.
 dash-period-no-match = Aucune Representation analysable de la Period { $period } ne prolonge celle de la Period précédente : l'analyse s'arrête à la fin de celle-ci.
 dash-segment-uris-too-large = Les adresses des segments dépassent { $limit } octets en tout : la Representation n'est pas ouverte.
 dash-element-misplaced = Élément { $element } sous { $parent } : niveau où il n'est pas lu, ignoré.
