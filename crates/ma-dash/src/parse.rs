@@ -41,6 +41,10 @@ pub(crate) const DASH_NS_LEGACY: &str = "urn:mpeg:DASH:schema:MPD:2011";
 
 /// Éléments DASH connus mais non modélisés (à tout niveau) : ni lus ni signalés, leurs enfants
 /// non plus. `EssentialProperty` est à part (signalé, `dash-essential-property`).
+/// `SubRepresentation` (sous une Representation) et `ContentComponent` (sous un
+/// `AdaptationSet`) sont lus en partie à leur place ([`Kind::Sub`]) : leurs `ContentProtection`
+/// et `InbandEventStream` sont rangés dans l'élément qui les porte (Ruling 13 O1) ; ailleurs, ils
+/// sont sautés comme les autres.
 const KNOWN_UNMODELLED: &[&str] = &[
     "ProgramInformation",
     "ServiceDescription",
@@ -58,6 +62,7 @@ const KNOWN_UNMODELLED: &[&str] = &[
     "SubRepresentation",
     "ProducerReferenceTime",
     "Resync",
+    "OutputProtection",
     "InitializationSet",
     "InitializationGroup",
     "InitializationPresentation",
@@ -217,6 +222,9 @@ enum Kind {
     EventStream(EventStream),
     Event(Event, bool),
     Unknown,
+    /// `SubRepresentation` d'une Representation ou `ContentComponent` d'un `AdaptationSet` :
+    /// seuls leurs `ContentProtection` et `InbandEventStream` sont lus, rangés dans le parent.
+    Sub,
     /// Contenu d'un `Event`, enfant d'un élément inconnu, élément d'un espace connu non lu.
     Skip,
     /// `S` ou `SegmentURL`, déjà rangé dans son parent.
@@ -235,6 +243,7 @@ enum Tag {
     Base,
     EventStream,
     Cp,
+    Sub,
     Other,
 }
 
@@ -570,6 +579,13 @@ impl Builder<'_> {
             self.push_simple(Kind::Skip, line, content_start);
             return Ok(());
         }
+        if matches!(parent.kind, Kind::Sub)
+            && !(ns == Ns::Dash
+                && matches!(local.as_str(), "ContentProtection" | "InbandEventStream"))
+        {
+            self.push_simple(Kind::Skip, line, content_start);
+            return Ok(());
+        }
         let pk = parent_tag(&parent.kind);
         if ns == Ns::Dash
             && matches!(
@@ -641,12 +657,11 @@ impl Builder<'_> {
                 href: href.clone(),
             });
         }
-        let parent_skip = matches!(self.stack.last().map(|f| &f.kind), Some(Kind::Skip));
         let kind = match ns {
             Ns::Silent => Kind::Pssh,
             Ns::Unknown => Kind::Unknown,
             Ns::Dash => match self.dash_kind(&local, pk, &a, inherit) {
-                Kind::Unknown => self.unread(&local, pk, parent_skip, &a, &path, line),
+                Kind::Unknown => self.unread(&local, pk, &a, &path, line),
                 k => k,
             },
         };
@@ -681,21 +696,10 @@ impl Builder<'_> {
         Ok(())
     }
 
-    /// Élément de l'espace DASH que `dash_kind` ne lit pas à ce niveau : enfant d'un élément
-    /// ignoré, `EssentialProperty` (signalé avec son schéma), placement valide non lu, élément
-    /// modélisé mal placé (`dash-element-misplaced`), élément connu non modélisé ; sinon inconnu.
-    fn unread(
-        &mut self,
-        local: &str,
-        parent: Tag,
-        parent_skip: bool,
-        a: &Attrs,
-        path: &str,
-        line: u32,
-    ) -> Kind {
-        if parent_skip {
-            return Kind::Skip;
-        }
+    /// Élément de l'espace DASH que `dash_kind` ne lit pas à ce niveau : `EssentialProperty`
+    /// (signalé avec son schéma), placement valide non lu, élément modélisé mal placé
+    /// (`dash-element-misplaced`), élément connu non modélisé ; sinon inconnu.
+    fn unread(&mut self, local: &str, parent: Tag, a: &Attrs, path: &str, line: u32) -> Kind {
         let pos = Pos {
             line,
             end_line: line,
@@ -1006,10 +1010,11 @@ impl Builder<'_> {
             ("AudioChannelConfiguration", T::Rep) => {
                 Kind::Desc(DescKind::AudioChannels, Self::descriptor(a))
             }
-            ("InbandEventStream", T::As | T::Rep) => {
+            ("SubRepresentation", T::Rep) | ("ContentComponent", T::As) => Kind::Sub,
+            ("InbandEventStream", T::As | T::Rep | T::Sub) => {
                 Kind::Desc(DescKind::Inband, Self::descriptor(a))
             }
-            ("ContentProtection", T::As | T::Rep) => self.content_protection(a),
+            ("ContentProtection", T::As | T::Rep | T::Sub) => self.content_protection(a),
             ("EventStream", T::Period | T::As) => Kind::EventStream(EventStream {
                 pos: Pos::default(),
                 scheme: a.string("schemeIdUri"),
@@ -1058,9 +1063,16 @@ impl Builder<'_> {
                 self.root = Some(m);
             }
             Kind::Unknown => self.elements.push(pos),
-            Kind::Skip | Kind::Leaf => {}
+            Kind::Skip | Kind::Leaf | Kind::Sub => {}
             kind => {
-                let Some(parent) = self.stack.last_mut().map(|f| &mut f.kind) else {
+                // Enfant d'un `Kind::Sub` : rangé dans l'élément qui porte ce dernier.
+                let n = self.stack.len();
+                let at = match self.stack.last().map(|f| &f.kind) {
+                    Some(Kind::Sub) => n.checked_sub(2),
+                    _ => n.checked_sub(1),
+                };
+                let Some(parent) = at.and_then(|i| self.stack.get_mut(i)).map(|f| &mut f.kind)
+                else {
                     return;
                 };
                 attach(parent, kind, pos, content);
@@ -1222,6 +1234,7 @@ fn parent_tag(k: &Kind) -> Tag {
         Kind::Base(_) => Tag::Base,
         Kind::EventStream(_) => Tag::EventStream,
         Kind::Cp(_) => Tag::Cp,
+        Kind::Sub => Tag::Sub,
         _ => Tag::Other,
     }
 }

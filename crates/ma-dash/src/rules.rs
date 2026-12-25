@@ -309,7 +309,12 @@ fn period(out: &mut Out, mpd: &Mpd, pi: usize, p: &Period, location: &Url) {
                     out.emit(pos, def, sev, params);
                 },
             );
-            if !addressing(out, mpd, p, a, r) {
+            let rep = RepRef {
+                period: u32::try_from(pi).unwrap_or(u32::MAX),
+                set: u32::try_from(si).unwrap_or(u32::MAX),
+                rep: u32::try_from(ri).unwrap_or(u32::MAX),
+            };
+            if !addressing(out, mpd, (p, a, r), rep, location) {
                 broken.insert(ri);
             }
         }
@@ -499,14 +504,25 @@ fn bitstream_switching(out: &mut Out, a: &AdaptationSet) {
 
 /// Contrôles d'adressage d'une Representation ; faux si ses segments ne sont pas calculables
 /// (aucune information, modèle invalide, timeline arrêtée).
-fn addressing(out: &mut Out, mpd: &Mpd, p: &Period, a: &AdaptationSet, r: &Representation) -> bool {
+fn addressing(
+    out: &mut Out,
+    mpd: &Mpd,
+    (p, a, r): (&Period, &AdaptationSet, &Representation),
+    rep: RepRef,
+    location: &Url,
+) -> bool {
     let levels = [&r.segment_info, &a.segment_info, &p.segment_info];
     let template = levels.iter().find_map(|l| l.template.as_ref());
     let list = levels.iter().find_map(|l| l.list.as_ref());
     let base = levels.iter().find_map(|l| l.base.as_ref());
     // Sans information de segment, la Representation est un fichier unique désigné par sa
-    // propre BaseURL ; celle d'un niveau supérieur n'est qu'une base.
-    if template.is_none() && list.is_none() && base.is_none() && r.base_urls.is_empty() {
+    // `BaseURL` **résolue** (la sienne, ou celle d'un niveau supérieur, Ruling 13 N1) : il en
+    // faut une, qui ne soit pas un dossier.
+    let single_file = || {
+        let (url, _) = crate::base_url(mpd, rep, location);
+        url != *location && !url.path().ends_with('/')
+    };
+    if template.is_none() && list.is_none() && base.is_none() && !single_file() {
         out.emit(&r.pos, &DASH_NO_SEGMENT_INFO, Severity::Error, Vec::new());
         return false;
     }

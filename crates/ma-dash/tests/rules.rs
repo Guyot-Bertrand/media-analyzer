@@ -749,3 +749,100 @@ fn window_from_clock() {
     // Valeurs extrêmes : aucune panique.
     assert!(live_window(&mpd, rep, parse_datetime("9999-12-31T23:59:59Z").unwrap()).is_some());
 }
+
+/// Protection et événements déclarés sous `SubRepresentation` ou `ContentComponent` : lus et
+/// rangés dans la Representation ou l'`AdaptationSet` qui les porte, jamais sautés en silence
+/// (DASH.ENC.01 ne manque aucune protection déclarée, Ruling 13 O1).
+#[covers("DASH.ENC.01")]
+#[test]
+fn protection_under_sub_elements_is_read() {
+    let cp = r#"<ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc"/>"#;
+    let text = CLEAN
+        .replace(
+            r#"<Representation id="1" bandwidth="2000"/>"#,
+            &format!(
+                r#"<Representation id="1" bandwidth="2000"><SubRepresentation level="0" bandwidth="100">{cp}<InbandEventStream schemeIdUri="urn:x"/><Role schemeIdUri="urn:y"/></SubRepresentation></Representation>"#
+            ),
+        )
+        .replace(
+            "<SegmentTemplate",
+            &format!(r#"<ContentComponent id="1" contentType="video">{cp}</ContentComponent><SegmentTemplate"#),
+        );
+    let (mpd, parsed) = parse(text.as_bytes(), &loc()).unwrap();
+    assert!(parsed.is_empty(), "{:?}", summary(&parsed));
+    let a = &mpd.periods[0].adaptation_sets[0];
+    assert_eq!(a.content_protection.len(), 1);
+    assert_eq!(
+        a.content_protection[0].pos.path.0,
+        "Period[0]/AdaptationSet[0]/ContentComponent[0]/ContentProtection[0]"
+    );
+    let r = &a.representations[1];
+    assert_eq!(r.content_protection.len(), 1);
+    assert_eq!(
+        r.content_protection[0].pos.path.0,
+        "Period[0]/AdaptationSet[0]/Representation[1]/SubRepresentation[0]/ContentProtection[0]"
+    );
+    assert_eq!(r.inband_event_streams.len(), 1);
+    let c = check(&mpd, &loc());
+    let protected: Vec<_> = c
+        .iter()
+        .filter(|f| f.def.id == "dash-protected")
+        .map(|f| f.pos.path.0.as_str())
+        .collect();
+    assert_eq!(
+        protected,
+        [
+            "Period[0]/AdaptationSet[0]",
+            "Period[0]/AdaptationSet[0]/Representation[1]"
+        ]
+    );
+}
+
+/// `ProducerReferenceTime`, `Resync`, `OutputProtection` : connus, non modélisés, sans constat
+/// (Ruling 13 O2).
+#[test]
+fn known_unmodelled_elements_are_silent() {
+    let text = CLEAN.replace(
+        "<SegmentTemplate",
+        r#"<ProducerReferenceTime id="0" presentationTime="0"/><Resync type="0"/><OutputProtection schemeIdUri="urn:z"/><SegmentTemplate"#,
+    );
+    let (p, c) = run(&text);
+    assert!(p.is_empty(), "{:?}", summary(&p));
+    assert!(c.is_empty(), "{:?}", summary(&c));
+}
+
+/// Representation sans information de segment dont le fichier unique est désigné par la
+/// `BaseURL` de son `AdaptationSet` (une seule Representation) : URL résolue, aucun
+/// `dash-no-segment-info` (Ruling 13 N1). Sans aucune `BaseURL` : le constat reste.
+#[covers("DASH.CHECK.02")]
+#[test]
+fn single_file_base_url_on_adaptation_set() {
+    let single = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" type="static" mediaPresentationDuration="PT10S" minBufferTime="PT2S">
+<Period id="p0" duration="PT10S">
+<AdaptationSet id="0" contentType="audio" mimeType="audio/mp4" codecs="mp4a.40.2">
+<BaseURL>audio.mp4</BaseURL>
+<Representation id="0" bandwidth="128000"/>
+</AdaptationSet>
+</Period>
+</MPD>"#;
+    let c = checked(single);
+    assert!(
+        !c.iter().any(|f| f.def.id == "dash-no-segment-info"),
+        "{:?}",
+        summary(&c)
+    );
+    let none = single.replace("<BaseURL>audio.mp4</BaseURL>\n", "");
+    let c = checked(&none);
+    assert!(
+        c.iter().any(|f| f.def.id == "dash-no-segment-info"),
+        "{:?}",
+        summary(&c)
+    );
+    let dir = single.replace("audio.mp4", "audio/");
+    let c = checked(&dir);
+    assert!(
+        c.iter().any(|f| f.def.id == "dash-no-segment-info"),
+        "{:?}",
+        summary(&c)
+    );
+}
