@@ -1,0 +1,417 @@
+# M8f — timing et buffers vidéo : plan de mise en œuvre
+
+> **Pour les agents d'exécution :** SOUS-COMPÉTENCE REQUISE : superpowers:subagent-driven-development (recommandé) ou superpowers:executing-plans, tâche par tâche. Les étapes se cochent (`- [ ]`).
+
+**Objectif :** montrer dans un onglet Timing la dérive des horodatages, l'occupation des buffers du décodeur de référence et la liste des défauts expliqués, sur un axe commun.
+
+**Architecture :** deux crates pures. `ma-timing` : instants d'arrivée, tronçons, courbes de dérive, règles d'horodatage, épisodes. `ma-buffer` : modèles T-STD, CPB, DPB et VBV, calculés par événements en entiers. `ma-open` les alimente par deux analyses : `Timing` (index et PCR seulement, sans relire le fichier) et `Buffers` (une passe sur le fichier, à la demande). `ma-store` garde des courbes réduites en minimum et maximum, et des points de reprise pour recalculer une fenêtre courte. Le moteur expose les séries ; l'interface les dessine avec uPlot.
+
+**Pile :** Rust 2024, React + TS, uPlot, Fluent, Vitest, Playwright. **Aucune dépendance nouvelle.** FFmpeg avec libx264 et libx265 pour le corpus et les oracles.
+
+**Spec :** `docs/superpowers/specs/2026-12-25-m8f-timing-buffers-design.md` (validée le 2026-12-25). Exigences : `requirements/m8/timing-buffers.yaml` (34, dont `PERF.TIMING.01` en draft). Maquettes : `docs/design/HANDOFF.md`, section M8f.
+
+**Point de départ :** plan écrit le 2026-12-25 pendant M8d. **Exécution après la fusion de M8e** ; la Tâche 0 recale les noms.
+
+## Contraintes globales
+
+- Branche `feat/m8f` depuis `main` après la fusion de M8e. Ni poussée, ni fusion, ni étiquette, ni publication sans l'accord du porteur.
+- `unsafe_code = "forbid"` hors de `ma-ffmpeg` ; GPL-3.0-or-later. `ma-timing` et `ma-buffer` ne dépendent que de `ma-core` : ni lecture, ni base, ni texte.
+- **Le moteur n'émet aucun texte.** `MsgDef`, textes dans `locales/{fr,en}/engine.ftl`, interface dans `ui.ftl`. Français : U+00A0 avant « : », U+202F avant « ; », apostrophe ASCII. `cargo xtask i18n check` vert.
+- **Gravité** : obligation non tenue = `Error` ; recommandation = `Warning` ; sinon `Info`. Seule exception : `tim-margin-low` en `Warning` (décision du porteur).
+- **Une estimation n'est jamais un verdict** : `Info` seulement, trait pointillé, mot « estimé » partout où la valeur paraît, export compris.
+- **Un message par épisode**, jamais un par image.
+- **Calcul exact** : entiers (`i128` si besoin), aucun `f32` ou `f64` dans une décision. Les flottants ne servent qu'aux pentes affichées.
+- **Entrées hostiles** : aucune panique, boucle ni mémoire sans borne. Annulation en moins de 500 ms.
+- Le contrat ne fait que grandir (`contract_only_grows`) ; champs ajoutés optionnels ; régénération dans la même tâche (`MA_BLESS=1 cargo nextest run -p ma-engine contract`, puis `cargo xtask mock record`).
+- `index_guard` et `corpus_align` verts. Indexation de `mpts_long` ralentie de 2 % au plus par M8f.
+- Interface : deux thèmes, règle de focus unique, 1366 × 768 ; tests d'interface sous `xvfb-run -a` seulement.
+- Tests en local, sans Internet, sous `timeout` ; ciblés pendant les tâches ; CI complète à la Tâche 18 seulement. Disque : veille sous 50 Go.
+- `#[covers("ID")]` ou `covers("ID", …)` sur chaque test d'exigence. Seule la Tâche 18 passe une exigence à `implemented`.
+- Aucune identité réelle, aucun chemin `/home/<utilisateur>`. PDF de normes jamais commités. Commits par chemins explicites, terminés par `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`.
+
+## Points d'attention pour la revue
+
+1. **PCR et DTS de part et d'autre du bouclage à 33 bits** : la marge reste exacte (Tâche 2, `margin_across_pcr_wrap`).
+2. **Fin de fichier sans PCR suivant** : les derniers octets n'ont pas d'instant normatif ; la courbe est extrapolée, rien n'y est jugé (Tâche 2, `tail_after_last_pcr_not_judged`).
+3. **PCR répété ou en recul sans discontinuité annoncée** (multiplexeur défectueux) : nouveau tronçon, ni division par zéro ni marge de plusieurs heures (Tâche 2, `equal_or_backward_pcr_opens_segment`).
+4. **Changement de vidéo pendant la passe des buffers** : la passe de l'ancienne s'arrête, sa courbe partielle reste ; jamais de courbe d'une vidéo sous le nom d'une autre (Tâche 14, `switch_video_mid_pass`).
+5. **Image plus grosse que EB** : elle ne peut pas y tenir ; un message le dit, et la simulation avance au lieu de rester bloquée (Tâche 9, `au_larger_than_eb_does_not_stall`).
+
+## Choix de ce plan
+
+- **P1 · Instant d'arrivée : calcul propre.** `ma_ts::ArrivalClock` lisse et plafonne ; elle ne sert pas ici. `ArrivalMap` part de la table `pcrs` : interpolation entre deux PCR du programme, comptée à l'octet 10 du paquet (dernier bit de `program_clock_reference_base`), sur 188 octets par paquet quel que soit le format. Entre le dernier PCR d'une base et le premier de la suivante : débit de l'intervalle précédent (§2.4.2.3).
+- **P2 · La marge ne demande aucune relecture** : `AuInfo.end` donne le paquet du dernier octet. L'indexation ne stocke pas l'arrivée.
+- **P3 · Axe commun** : temps de décodage écoulé dans le tronçon, tronçons mis bout à bout (`AxisTime`, ticks de 27 MHz). ES brut : temps à la cadence déclarée.
+- **P4 · Image arrivée après son DTS** : c'est un assèchement certain de EB. L'analyse `Timing` le signale (`buf-late`), même si la passe des buffers n'a pas tourné. La passe ne signale (`buf-eb-underflow`) que les images arrivées à temps mais encore dans TB ou MB. Jamais deux messages pour la même image.
+- **P5 · Avec la méthode par fuite, EB ne déborde jamais** : quand il est plein, les données attendent dans MB. C'est MB qui déborde, et le message le dit. `buf-eb-overflow` n'existe qu'avec les méthodes HRD et `vbv_delay`.
+- **P6 · Départ et reprise** : les modèles partent vides, au premier point d'accès dont le PES commence dans le tronçon. Une access unit dont un octet précède ce départ n'est pas jugée. Un contenu initial inconnu ne peut que cacher un débordement, jamais en inventer un.
+- **P7 · Épisode** : ouvert au premier défaut, fermé après 1 s de temps de décodage sans défaut, ou à la fin du tronçon. Au plus 1 000 épisodes par règle et par vidéo ; au-delà, compte total seulement, et l'interface le dit.
+- **P8 · Seuil changé** : l'analyse `Timing` est relancée (index seulement). La passe des buffers ne dépend pas du seuil.
+- **P9 · Tolérance du HRD** : les temps du HRD sont rationnels ; ils sont comptés en ticks de 27 MHz × 2^20, arrondis en faveur du flux. Accord DTS / HRD : écart toléré d'un tick de 90 kHz, plus la dérive permise de l'horloge (30 ppm) depuis le dernier point d'ancrage.
+- **P10 · Courbes stockées** : minimum et maximum par tranche de 100 ms, puis ×16 et ×256. Fenêtre de plus de 1 s : tranches. En dessous : nouvelle simulation depuis le point de reprise précédent (tous les 10 s de temps de décodage).
+
+## Paramètres des modèles (relus dans les textes le 2026-12-25)
+
+TB = 512 octets dans tous les cas. Toutes les tailles sont converties en octets par `(bits + 7) / 8`.
+
+| | H.264 (§2.14.3.1) | HEVC (§2.17.2) | MPEG-2 (§2.4.2.4) |
+|---|---|---|---|
+| R (débit de niveau) | 1200 × MaxBR, tous profils | BrNalFactor × MaxBR | Rmax (tableau 8-13) |
+| Rx | 1,2 × BitRate[SchedSelIdx] | (BrNalFactor / BrVclFactor) × BitRate[SchedSelIdx] | 1,2 × Rmax |
+| EB | `CpbSize[cpb_cnt_minus1]` du HRD NAL, sinon 1200 × MaxCPB | idem, sinon CpbNalFactor × MaxCPB | `vbv_buffer_size` |
+| MB | BSmux + BSoh + 1200 × MaxCPB − EB | BSmux + BSoh + CpbNalFactor × MaxCPB − EB | Low et Main : BSmux + BSoh + VBVmax − `vbv_buffer_size` ; High-1440 et High : BSmux + BSoh |
+| BSmux ; BSoh | 0,004 s ; 1/750 s × max(R, 2 Mb/s) | idem | 0,004 s ; 1/750 s × Rmax |
+| Rbx (fuite) | R | R | Low et Main : Rmax ; High-1440 et High : min(1,05 × débit déclaré, Rmax) |
+| Délai maximal | 10 s (image fixe 60 s) | 10 s (60 s) | 1 s (60 s) |
+| Autre méthode | HRD si `hrd_management_valid_flag` = 1, `SchedSelIdx` = `cpb_cnt_minus1` | idem | `vbv_delay` si descripteur STD présent, `leak_valid` = 0 et `vbv_delay` ≠ 0xFFFF |
+
+- Sans HRD NAL, `BitRate` vaut la valeur par défaut d'E.2.2 (H.264 : 1200 × MaxBR en Baseline, Main, Extended, sinon `cpbBrNalFactor` × MaxBR) ou d'E.3.3 (HEVC).
+- **Repère de test, High 4.0 sans HRD** : R = 24 Mb/s, Rx = 36 Mb/s, EB = 30 Mbit, MB = 96 000 + 32 000 = 128 000 bits.
+- Tous les octets d'un paquet entrent dans TB et en sortent à Rx. Seuls l'en-tête et la charge PES vont dans MB ; en-tête TS et champ d'adaptation disparaissent. Un paquet dupliqué ne va pas dans MB. Un en-tête PES quitte MB avec l'octet de charge qui le suit.
+- Un paquet entre au débit du transport : le maximum de TB est atteint à son premier ou à son dernier octet.
+- Niveau sans limite (HEVC 8.5), profil hors des tableaux de M8e, MPEG-1 : pas de T-STD, `buf-unjudged` avec la raison.
+
+**CPB (H.264 C.1, C.3 ; H.265 C.2, C.4).** Arrivée `tai`, `taf` et retrait `tr,n` selon C-2 à C-11. Un test par `SchedSelIdx`, pour NAL (tous les octets) et VCL (unités VCL et données de remplissage). `cbr_flag` = 1 : `tai(n)` = `taf(n−1)`. Initialisé au premier `buffering_period` ; non réinitialisé ensuite. Contrôle C-15 : `initial_cpb_removal_delay` ≤ ⌈tg,90⌉ ; C-16, débit constant : ⌊tg,90⌋ ≤ délai ≤ ⌈tg,90⌉. H.265 : lire C.2.2 et C.2.3 pour `concatenation_flag` et `cpb_delay_offset` ; `sub_pic_hrd_params_present_flag` : simulé par access unit, `buf-unjudged` raison `decoding-unit`.
+
+**VBV (H.262 annexe C).** Taille `vbv_buffer_size`. `vbv_delay` ≠ 0xFFFF : débit R(n) de C.3.1, qui doit rester ≤ débit déclaré ; = 0xFFFF : C.3.2, entrée au débit déclaré, départ buffer plein, suspendue quand il est plein (pas de débordement possible). Intervalles de retrait : C.9 à C.12. Le débit avant la première image et après la dernière n'est pas connu : non jugé.
+
+**CPB estimé.** Modèle NAL ; débit et taille déclarés, sinon par défaut (E.2.2, E.3.3) ; entrée au débit maximal, suspendue quand le buffer est plein ; premier retrait après min(remplissage complet, 1 s) ; ensuite au DTS, ou à la cadence déclarée pour un ES. Repère : High 4.0 = 30 Mb/s et 37,5 Mbit.
+
+## Catalogue des règles
+
+`Family::Video`. **T** : analyse `Timing` ; **B** : passe `Buffers`. Chaque règle a une piste, `<id>-hint`, au conditionnel.
+
+| Sous-famille | Règle | Gravité | Où | Clause |
+|---|---|---|---|---|
+| `timing` | `tim-margin-low` (`threshold`, `worst`) | Warning | T | décision du porteur |
+| | `tim-pts-before-dts`, `tim-dts-not-increasing`, `tim-dts-without-pts` | Error | T | H.222.0 §2.4.3.7 |
+| | `tim-dts-redundant` (DTS présent et égal au PTS), `tim-pts-missing` (première image, ou après une discontinuité de décodage) | Error | T | H.222.0 §2.7.5 |
+| | `tim-cadence-drift`, `tim-cadence-step`, `tim-av-drift` | Info | T | — |
+| | `tim-hrd-mismatch` (`stamp` = dts ou pts) | Error | B | H.222.0 §2.4.3.7 |
+| | `tim-hrd-output` (sortie irrégulière, cadence fixe déclarée) | Error | B | H.264 E.2.1, H.265 E.3.1 |
+| `buffer` | `buf-late` (image arrivée après son DTS) | Error | T | H.222.0 §2.4.2.7, §2.14.3.1, §2.17.2 |
+| | `buf-eb-underflow`, `buf-tb-overflow`, `buf-mb-overflow`, `buf-eb-overflow` | Error | B | idem |
+| | `buf-tb-not-empty`, `buf-mb-not-empty` (MPEG-2 par fuite), `buf-delay`, `buf-au-too-large` | Error | B | idem |
+| | `buf-cpb-overflow`, `buf-cpb-underflow`, `buf-cpb-initial-delay` (`hrd` = nal ou vcl, `index`) | Error | B | H.264 §C.3, H.265 §C.4 |
+| | `buf-dpb-overflow` | Error | B | idem |
+| | `buf-vbv-overflow`, `buf-vbv-underflow`, `buf-vbv-rate` | Error | B | H.262 annexe C |
+| | `buf-estimated-underflow`, `buf-unjudged` (`reason`), `buf-no-hrd` | Info | B | — |
+
+Exemptions : `low_delay_hrd_flag` = 1 (H.264, HEVC) ou `low_delay` = 1 (MPEG-2) fait taire `buf-late`, `buf-eb-underflow`, `buf-cpb-underflow` et `buf-vbv-underflow`. Une access unit endommagée, ou la première après une perte, n'est jamais jugée. L'intervalle de PTS supérieur à 700 ms reste au 2.5 de TR 101 290.
+
+---
+
+### Task 0: recalage après M8e
+
+**Fichiers :** ce plan ; `docs/05-*.md` (feuille de route).
+
+- [ ] Créer `feat/m8f` depuis `main`. Vérifier par `grep` chaque nom cité dans les blocs « Interfaces » et corriger le plan ; relever `SCHEMA_VERSION`, `RECORD_BYTES`, `HrdRate`, `Vui.low_delay_hrd`, `Sequence.low_delay`, `h264_limits`, `h265_limits`, `mpeg2_limits`, `VideoFacts`, `CorpusEntry.clean`.
+- [ ] Vérifier que les textes H.222.0, H.264, H.265 et H.262 sont disponibles hors du dépôt ; sinon les télécharger dans un dossier temporaire (liens ITU de type `S`). Espace disque ≥ 50 Go.
+- [ ] Écrire les conflits entre tâches dans une section « Recalage ». Commit `docs(m8f): plan recalé après M8e`.
+
+## Livraison 1 : dérive
+
+### Task 1: multiplexeur de test et corpus
+
+**Fichiers :** créer `crates/ma-testkit/src/tstd_mux.rs` ; modifier `corpus/manifest.toml`, `xtask/src/{corpus,inject}.rs`.
+
+**Interfaces, produit :**
+```rust
+pub struct TestAu { pub bytes: Vec<u8>, pub pts: i64, pub dts: Option<i64>, pub stamps: StampFlags }   // 90 kHz ; stamps permet 01
+pub struct PacketPlan { pub at: i64 /* tick 27 MHz du 1er octet */, pub pid: u16, pub adaptation: u8, pub payload: usize, pub duplicate: bool }
+pub struct TstdMux;  impl TstdMux {
+  pub fn constant(rate_bps: u64) -> TstdMux;                 // débit constant, PCR toutes les 40 ms au plus
+  pub fn video(self, codec: Codec, aus: Vec<TestAu>) -> Self;
+  pub fn place(self, plan: Vec<PacketPlan>) -> Self;          // chaque paquet à un instant exact ; bourrage ailleurs
+  pub fn audio(self, frames: u32, drift_ms_per_hour: i64) -> Self;
+  pub fn discontinuity_at(self, packet: u64, new_base: u64) -> Self;
+  pub fn drop_packets(self, range: Range<u64>) -> Self;
+  pub fn build(self) -> (Vec<u8>, Vec<i64>);                  // flux, arrivée exacte de chaque paquet
+}
+```
+
+| Entrée du corpus | Recette |
+|---|---|
+| `h264_hrd_cbr`, `h264_hrd_vbr`, `hevc_hrd_vbr` | x264 `nal-hrd=cbr` puis `vbr`, x265 `hrd=1`, en TS ; `clean = true` |
+| `h264_hrd_cbr.mp4` | le premier, remuxé ; `clean = true` |
+| `h264_cpb_quarter` | `h264_hrd_vbr`, `cpb_size_value` divisé par 4 |
+| `h264_dpb_output_wrong` | un `dpb_output_delay` retouché, cadence fixe déclarée |
+| `mpeg2_vbv_cbr`, `mpeg2_vbv_vbr`, `mpeg2_pulldown` | FFmpeg `mpeg2video`, débit constant, variable, et 3:2 (`repeat_first_field`) ; `clean = true` |
+| `mpeg2_vbv_under` | une image grossie par du bourrage au-delà du contenu du VBV |
+| `ts_drift_660`, `ts_audio_drift_100` | DTS qui dérivent de −660 ms/h ; audio de 100 ms/h |
+| `mp4_irregular_pts` | PTS irréguliers, sans SEI de timing |
+
+- [ ] **Étape 1 :** tests : `packets_land_at_planned_ticks` (relus par un lecteur naïf du test, PCR compris) ; `corpus_hrd_fields_present` (SEI et HRD vus par `trace_headers`). ÉCHEC attendu.
+- [ ] **Étape 2 :** implémenter ; générer sous `timeout`, entrées de moins de 5 Mo ; `cargo nextest run -p ma-testkit -p xtask`, `corpus_align` ; commit `test(corpus): multiplexeur à instants exacts, cas de timing et de HRD`.
+
+### Task 2: crate `ma-timing` — arrivée, tronçons, marge
+
+**Fichiers :** créer `crates/ma-timing/{Cargo.toml,src/{lib,arrival,segments,axis}.rs,tests/}` ; `Cargo.toml` du workspace. Couvre `TIME.BASE.01`, `TIME.BASE.02`, `TIME.MARGIN.01`.
+
+**Interfaces, produit :**
+```rust
+pub const TICKS: i64 = 27_000_000;
+pub struct PcrPoint { pub packet: u64, pub pcr: u64 /* 0..2^33×300 */, pub discontinuity: bool }
+pub enum BreakCause { Start, PcrDiscontinuity, PcrAnomaly, PtsDiscontinuity, Loss, Period, Init }
+pub struct Segment { pub index: u32, pub first_packet: u64, pub end_packet: Option<u64>, pub cause: BreakCause }
+pub enum Certainty { Exact, Extrapolated }
+pub struct ArrivalMap;  impl ArrivalMap {
+  pub fn new(pcrs: impl Iterator<Item = PcrPoint>, breaks: &[(u64, BreakCause)]) -> ArrivalMap;
+  pub fn segments(&self) -> &[Segment];
+  pub fn arrival(&self, packet: u64, byte: u16) -> Option<(u32 /* segment */, i64, Certainty)>;  // octet 0..188 ; None avant le 1er PCR
+}
+pub fn margin(arrival: i64, stamp90: i64) -> i64;              // ticks ; différence ramenée à ±2^32 en 90 kHz
+pub struct AxisTime(pub i64);
+```
+Un intervalle entre deux PCR est lu au plus une fois et gardé dans une fenêtre bornée : la mémoire ne croît pas avec la durée. Un écart de PCR nul, négatif ou supérieur à 10 s sans discontinuité annoncée ouvre un tronçon `PcrAnomaly`.
+
+- [ ] **Étape 1 :** tests : `interpolation_exact_to_tick` (`TstdMux`, débit constant puis variable par morceaux) ; `margin_across_pcr_wrap` ; `equal_or_backward_pcr_opens_segment` ; `declared_discontinuity_two_segments` ; `bytes_between_bases_use_old_rate` ; `before_first_pcr_is_none` ; `tail_after_last_pcr_not_judged` (`Extrapolated`) ; `packet_204_same_as_188`.
+- [ ] **Étape 2 :** ÉCHEC, implémentation ; commit `feat(ma-timing): instants d'arrivée, tronçons et marge avant décodage`.
+
+### Task 3: index — présence des horodatages et durée affichée
+
+**Fichiers :** `crates/ma-es/src/{lib,h264,hevc,mpeg2}.rs` (`AuMeta`), `crates/ma-ts/src/{index,pes}.rs`, `crates/ma-open/src/es_file.rs`, `crates/ma-store/src/schema.rs`. Prépare `TIME.STAMP.01`, `TIME.CADENCE.01`.
+
+**Interfaces, produit :**
+```rust
+pub struct StampFlags(u8);  // pts, dts, forbidden (PTS_DTS_flags = 01), own_pes : l'access unit commence un PES
+AuInfo { …, pub stamps: StampFlags, pub display_fields: u8 }   // 0 : inconnu ; sinon 1 à 6 champs
+AuMeta { …, pub display_fields: u8 }
+```
+`display_fields` : MPEG-2, `repeat_first_field`, `top_field_first` et `progressive_sequence` (C.9 à C.12) ; H.264 et HEVC, `pic_struct` (doublement et triplement d'image compris), sinon 2, ou 1 pour un champ seul. `RECORD_BYTES` + 2, `SCHEMA_VERSION` + 1.
+
+- [ ] **Étape 1 :** tests : `stamp_flags_match_naive_reader` (`ts_ref`) ; `forbidden_flags_kept` ; `au_inside_pes_has_no_own_stamp` ; `pulldown_fields` (`mpeg2_pulldown` : 3, 2, 3, 2) ; `pic_struct_fields` ; `old_schema_refused`.
+- [ ] **Étape 2 :** ÉCHEC, implémentation ; `index_guard`, `corpus_align` ; temps d'indexation de `mpts_long` avant et après, écrit au rapport (seuil : + 2 %) ; fuzz `ts_index` 60 s ; commit `feat(index): présence de PTS et DTS, durée affichée de chaque image`.
+
+### Task 4: `ma-timing` — courbes et chiffres clés
+
+**Fichiers :** `crates/ma-timing/src/{cadence,av,stats}.rs`, tests. Couvre `TIME.CADENCE.01`, `TIME.AV.01`, `TIME.STATS.01`.
+
+**Interfaces, produit :**
+```rust
+pub struct Rational { pub num: u64, pub den: u64 }
+pub enum CadenceSource { Declared, Recognised { ppm: i32 }, Measured }
+pub enum NotApplicable { NoArrival, NoTimestamps, VariableRate, NoAudio, UnknownLevel, UnknownRate, Encrypted }
+pub fn cadence(declared: Option<Rational>, variable: bool, mean: Option<Rational>) -> Result<(Rational, CadenceSource), NotApplicable>;
+pub struct CadenceGap;  impl CadenceGap { pub fn new(rate: Rational) -> Self; pub fn push(&mut self, pres_pts: i64, fields: u8, time_base: Rational) -> i64; pub fn restart(&mut self); }
+pub struct AudioGap;    // même forme : pts, durée portée par la trame
+pub fn av_gap(video: i64, audio: i64) -> i64;                  // audio − vidéo ; positif : l'audio est en retard
+pub struct Stats { pub min: i64, pub max: i64, pub slope_ms_per_hour: Option<f64>, pub max_step: i64 }
+pub struct StatsBuilder;  // push(segment, t, v), finish()
+```
+Cadences normalisées : 24000/1001, 24, 25, 30000/1001, 30, 48, 50, 60000/1001, 60, 100, 120000/1001, 120 ; reconnue à 200 ppm au plus de la **moyenne**. La cadence attendue est comptée depuis le début du tronçon en rationnels, jamais par addition de ticks arrondis. Pente : moindres carrés, chaque tronçon centré sur ses propres moyennes. `Measured` : pente absente. L'écart vidéo utilise les images en ordre de présentation ; l'écart A/V est évalué à chaque image, l'audio interpolé entre ses deux unités voisines.
+
+- [ ] **Étape 1 :** tests : `film_rate_gap_at_most_one_tick` (24 h à 23,976) ; `repeated_picture_steps_40ms` ; `pulldown_has_no_gap` ; `recognised_at_200ppm_not_201` ; `declared_variable_not_applicable` ; `measured_has_no_slope` ; `slope_minus_660_with_jitter` (gigue ±5 ms, écart ≤ 1 ms/h) ; `slope_ignores_break` ; `av_constant_offset_is_zero` ; `av_drift_100ms_per_hour` ; `av_no_audio`.
+- [ ] **Étape 2 :** ÉCHEC, implémentation ; commit `feat(ma-timing): écart de cadence, écart audio/vidéo, pente`.
+
+### Task 5: règles d'horodatage et épisodes
+
+**Fichiers :** `crates/ma-timing/src/{rules,episodes,messages}.rs`, tests ; `locales/{fr,en}/engine.ftl` ; `xtask/src/i18n.rs` (contrôle des pistes). Couvre `TIME.MARGIN.02`, `TIME.STAMP.01`, `TSTD.EB.01` (`buf-late`), `RPT.HINT.01` (textes).
+
+**Interfaces, produit :**
+```rust
+pub struct AuTimes { pub decode_idx: u32, pub segment: u32, pub axis: AxisTime, pub pts: Option<i64>, pub dts: Option<i64>, pub stamps: StampFlags,
+  pub margin: Option<i64>, pub judged: bool, pub cadence_gap: Option<i64>, pub av_gap: Option<i64>, pub decode_discontinuity: bool, pub low_delay: bool }
+pub struct Episode { pub rule: &'static MsgDef, pub severity: Severity, pub first_idx: u32, pub last_idx: u32, pub start: AxisTime, pub end: AxisTime, pub worst: i64, pub worst_idx: u32, pub count: u64 }
+pub struct EpisodeTracker;  impl EpisodeTracker { pub fn hit(&mut self, rule: &'static MsgDef, au: &AuTimes, value: i64); pub fn advance(&mut self, au: &AuTimes); pub fn finish(self) -> Episodes; }
+pub struct Episodes { pub list: Vec<Episode>, pub totals: Vec<(&'static MsgDef, u64)> }
+pub struct TimingRules;  impl TimingRules { pub fn new(threshold_ms: u32) -> Self; pub fn push(&mut self, au: &AuTimes, out: &mut EpisodeTracker); }
+```
+`EpisodeTracker` sert aussi à `ma-buffer` : il vit dans `ma-core` (`ma-core/src/episodes.rs`) et `ma-timing` le réexporte.
+
+- [ ] **Étape 1 :** tests, un fautif et un sain par règle du catalogue marquée T, plus : `margin_620_to_minus_38` (un `tim-margin-low`, puis un `buf-late`, sans recouvrement) ; `threshold_zero_no_warning` ; `margin_780_910_silent` ; `episode_closes_after_1s` ; `break_closes_episode` ; `episodes_capped_with_total` (1 001 épisodes) ; `dts_wrap_silent` ; `redundant_dts_once_with_count` ; `low_delay_silences_late` ; `damaged_au_not_judged` ; `every_timing_and_buffer_rule_has_hint_in_both_languages`.
+- [ ] **Étape 2 :** ÉCHEC, implémentation, i18n ; commit `feat(ma-timing): règles d'horodatage, épisodes, pistes de solution`.
+
+### Task 6: analyse `Timing` et stockage des courbes
+
+**Fichiers :** créer `crates/ma-open/src/timing.rs`, `crates/ma-store/src/curves.rs`, `crates/ma-open/tests/timing.rs` ; modifier `crates/ma-store/src/{schema,runs,store,workspace}.rs`, `crates/ma-open/src/registry.rs`. Couvre `TIME.BASE.02`, `TIME.MARGIN.01`, `TIME.AV.01` (intégration), `BUF.CURVE.01` (stockage).
+
+**Interfaces, produit :**
+```rust
+pub enum RunKind { …, Timing, Buffers }
+pub enum CurveId { Margin, Cadence, Av, Tb, Mb, Eb, Cpb { vcl: bool, index: u8 }, Dpb, Vbv, CpbEstimated }
+pub struct CurveSlice { pub t: i64, pub min: i64, pub max: i64, pub first_idx: u32 }
+// curves(run, track, curve, level, block, data) : blocs de 256 tranches ; niveaux 100 ms, 1,6 s, 25,6 s ; tranche vide marquée
+// curve_segments(run, track, seg, start, end, cause) ; episodes(run, track, seq, …)
+impl Store { pub fn put_curve(…); pub fn curve(&self, run: RunId, track: u32, id: CurveId, from: AxisTime, to: AxisTime, points: u32) -> Result<Vec<CurveSlice>, StoreError>; pub fn episodes(&self, run: RunId, track: u32) -> …; }
+pub struct TimingAnalysis;  impl TimingAnalysis { pub fn run(&self, video: u32, audio: Option<u32>, threshold_ms: u32, cancel: &dyn Fn() -> bool) -> Result<RunId, StoreError>; }
+```
+Sources : TS, `AuInfo`, table `pcrs`, `units` de la piste audio ; BMFF et variantes, index et unités audio, sans marge ; ES, aucune courbe (`NoTimestamps`). `points` ≤ 4 096. Lecture de l'index par blocs, jamais une requête par image.
+
+- [ ] **Étape 1 :** tests : `ts_drift_660_end_to_end` (pente, un `tim-margin-low`) ; `mp4_has_no_margin` ; `es_has_no_drift` ; `audio_choice` ; `narrow_peak_visible_at_file_scale` (un creux d'une image sur 1 h, 1 000 points) ; `curve_size_bounded` (24 h simulées ≤ 64 Mio, comptés dans l'espace de travail) ; `rerun_replaces_previous` ; `no_file_read` (lecteur compteur : 0 octet) ; `cancel_under_500ms`.
+- [ ] **Étape 2 :** ÉCHEC, implémentation ; durée sur `mpts_long` au rapport ; commit `feat(ma-open): analyse de timing, courbes min et max en base`.
+
+### Task 7: moteur — séries, épisodes, réglages
+
+**Fichiers :** créer `crates/ma-engine/src/{timing.rs,api/timing.rs}` ; modifier `api/{methods,job,settings,ts,mod,dispatch}.rs`, `launch.rs`, `report.rs`, `settings.rs`, `contract/engine-api.ts`, simulateur. Couvre `TIME.MARGIN.02` (seuil), `UI.TIMING.08` (moteur), `RPT.HINT.01` (détail du message).
+
+**Interfaces, produit :**
+```rust
+pub fn timing_view(&self, session: SessionId, video: u32) -> Result<Reply<TimingView>, ApiError>;
+pub fn timing_series(&self, session: SessionId, q: SeriesQuery) -> Result<Reply<TimingSeries>, ApiError>;
+pub fn timing_picture(&self, session: SessionId, video: u32, decode_idx: u32) -> Result<Reply<PictureTiming>, ApiError>;
+pub struct TimingView { video: u32, audio: Vec<AudioChoice>, duration: i64, breaks: Vec<BreakView>, curves: Vec<CurveInfo>, episodes: Vec<EpisodeView>, episodes_total: u64, timing: PassState, buffers: PassState }
+pub struct CurveInfo { id: CurveName, available: bool, reason: Option<NotApplicableName>, estimated: bool, max: Option<i64>, unit: CurveUnit, assumptions: Option<Assumptions>, cadence: Option<CadenceName> }
+pub struct SeriesQuery { video: u32, audio: Option<u32>, curves: Vec<CurveName>, from: i64, to: i64, points: u32 }
+pub struct TimingSeries { from: i64, to: i64, series: Vec<Series /* points {t, min, max}, null aux ruptures, stats */>, complete_to: Option<i64>, pictures: Option<Vec<PictureMark>> }
+pub struct EpisodeView { id: String, severity: Severity, start: i64, end: i64, worst: i64, first_idx: u32, message: u64, hint: String /* clé Fluent */ }
+pub struct PictureTiming { arrival_first, arrival_last, dts, pts, margin: Option<i64>, pes: Option<u64>, size: u32, eb_delay: Option<i64>, dts_derived: bool }
+pub struct TimingSettings { drift_threshold_ms: u32 /* 40, 0 à 1000 */, buffers: BuffersLaunch /* OnOpen | AfterIndex */, timing: bool, buffer: bool }
+pub enum AnalysisKind { …, Timing, Buffers }
+```
+`Timing` est lancée après l'indexation, quelle que soit la politique de décodage : elle ne lit pas le fichier. `analysis.launch = OnDemand` la retient jusqu'à l'ouverture de l'onglet. Changer le seuil la relance. Sous-famille coupée : ni message, ni LED ; la courbe reste.
+
+- [ ] **Étape 1 :** tests : `timing_runs_after_index` ; `on_demand_waits_for_view` ; `threshold_change_updates_messages_without_reading` ; `series_window_and_stats` ; `break_yields_null` ; `picture_timing_values` (`TstdMux`) ; `message_detail_carries_hint` ; `sub_family_off_no_message` ; tests de contrat.
+- [ ] **Étape 2 :** ÉCHEC, implémentation, contrat et simulateur (< 3 Mo) ; commit `feat(ma-engine): vue de timing, séries et réglages`.
+
+### Task 8: interface — onglet Timing, dérive et défauts
+
+**Fichiers :** créer `app/src/components/TimingView/{TimingView,DriftPanel,DefectList,Toolbar,CurveChart}.tsx`, `axis.ts`, `format.ts`, CSS et tests ; `Tabs/{tabs,tabLed}.ts` ; `store/app.ts` ; `locales/*/ui.ftl`. Couvre `UI.TIMING.01`, `.02`, `.05`, `.06`. Maquettes : `TimingView`, `TimingDerive*`, `TimingSain*`, `TimingQ2Selection`, `TimingQ3Deux`.
+
+**Interfaces, produit :** store `timing { window: [from, to], open: { drift, buffer, defects }, maximized, episode }` ; `openTiming({ video, episode })`. `CurveChart` enveloppe uPlot : enveloppe min et max, ruptures, curseur commun, seuil, bandes de défaut ; repris par la Tâche 15.
+
+- [ ] **Étape 1 :** tests vitest : `zoom_is_shared` ; `cursor_follows_current_picture` et `click_goes_to_picture` ; `arrows_step_one_picture` ; `cursor_values_in_status_role` ; `defects_collapsed_at_1366x768_with_count` ; `prev_next_work_when_collapsed` ; `hint_only_under_selected` ; `not_applicable_says_why` ; `break_has_no_joining_line` ; `tab_only_for_video` ; `tab_led_counts_timing_and_buffer` ; `every_glossary_tip_has_both_languages`, au survol **et au focus** ; une seule surface agrandie. Le panneau Buffer existe, avec l'état « passe non lancée ».
+- [ ] **Étape 2 :** ÉCHEC, implémentation ; Playwright à 1366 × 768 et 1920 × 1080, deux thèmes, sous `xvfb-run -a` ; commit `feat(app): onglet Timing, dérive et défauts`.
+
+## Livraison 2 : buffers
+
+### Task 9: crate `ma-buffer` — T-STD
+
+**Fichiers :** créer `crates/ma-buffer/{Cargo.toml,src/{lib,fluid,tstd,messages}.rs,tests/{tstd,naive}.rs}`. Couvre `TSTD.MODEL.01`, `TSTD.EB.01`, `TSTD.OVER.01`, `TSTD.DELAY.01`.
+
+**Interfaces, produit :**
+```rust
+pub enum Transfer { Leak { rbx: u64 }, Schedule }              // Schedule : HRD ou vbv_delay
+pub struct TstdParams { pub tb_bytes: u32, pub rx: u64, pub mb_bytes: u64, pub eb_bytes: u64, pub transfer: Transfer, pub max_delay: i64, pub mb_must_empty: bool, pub low_delay: bool }
+pub struct Entry { pub t0: i64, pub t1: i64 /* 1er et dernier octet */, pub bytes: u16, pub pes_header: u16, pub payload: u16, pub duplicate: bool }
+pub struct Au { pub decode_idx: u32, pub payload_end: u64 /* rang du dernier octet d'ES */, pub removal: i64, pub judged: bool, pub on_time: bool }
+pub trait Sink { fn level(&mut self, buf: Buf, t: i64, bytes: u64); fn fault(&mut self, rule: &'static MsgDef, decode_idx: u32, t: i64, value: i64); }
+pub struct Tstd;  impl Tstd {
+  pub fn new(p: TstdParams) -> Tstd;  pub fn packet(&mut self, e: &Entry, out: &mut dyn Sink);  pub fn access_unit(&mut self, au: &Au, out: &mut dyn Sink);
+  pub fn schedule(&mut self, from: u64, to: u64, t0: i64, t1: i64);   // méthode Schedule : intervalle d'entrée dans EB
+  pub fn save(&self) -> Vec<u8>;  pub fn restore(b: &[u8]) -> Option<Tstd>;
+}
+```
+`fluid.rs` : niveaux en bits × 27 000 000 (`i128`), écoulement exact entre deux événements. File d'attente de MB et d'images bornée par le délai maximal ; au-delà de 65 536 images en attente, la simulation repart et le dit (`buf-unjudged`, raison `backlog`).
+
+- [ ] **Étape 1 :** écrire la **simulation naïve** du test (`tests/naive.rs` : octet par octet, sans rien reprendre de `src/`). Tests : `equals_naive_h264`, `_hevc`, `_mpeg2_leak`, `_mpeg2_vbv_delay`, `_hrd_schedule` (1 000 multiplexages aléatoires à graine fixe chacun) ; `params_high40_without_hrd` ; `one_tick_late_errors_exact_time_ok` ; `one_byte_over_tb`, `_mb` ; `tb_busy_900ms_ok_1100ms_error` ; `delay_1200ms_mpeg2_only` ; `still_picture_60s` ; `duplicate_not_in_mb` ; `au_larger_than_eb_does_not_stall` ; `low_delay_underflow_silent` ; `start_mid_gop_no_fault` ; `save_restore_same_result` ; `extreme_rates_no_overflow`.
+- [ ] **Étape 2 :** ÉCHEC, implémentation ; commit `feat(ma-buffer): modèle T-STD exact, H.264, HEVC et MPEG-2`.
+
+### Task 10: SEI de timing — valeurs par image et colonne en ms
+
+**Fichiers :** `crates/ma-h264/src/sei.rs`, `crates/ma-h265/src/sei.rs`, `crates/ma-mpeg2v/src/picture.rs`, créer `crates/ma-es/src/timing.rs` ; `crates/ma-ts/src/tables.rs` (descripteurs) ; `locales/*/engine.ftl`. Couvre `SYN.SEI.04`.
+
+**Interfaces, produit :**
+```rust
+pub struct InitialDelay { pub delay: u32, pub offset: u32 }     // 90 kHz
+pub struct BufferingPeriod { pub nal: Vec<InitialDelay>, pub vcl: Vec<InitialDelay>, pub concatenation: bool, pub cpb_delay_offset: u32, pub dpb_delay_offset: u32 }
+pub struct AuTiming { pub buffering: Option<BufferingPeriod>, pub cpb_removal_delay: Option<u32>, pub dpb_output_delay: Option<u32>, pub vbv_delay: Option<u16>, pub vcl_bytes: u32, pub nal_bytes: u32 }
+pub fn au_timing(codec: Codec, params: &[StoredParam<'_>], au: &[u8]) -> Option<AuTiming>;
+pub struct TimingDescriptor { pub hrd_management_valid: bool }  // AVC §2.6.66, HEVC §2.6.97
+pub struct StdDescriptor { pub leak_valid: bool }
+```
+`nal_bytes` compte le flux d'octets, préfixes de code de départ compris (Type II) ; `vcl_bytes` compte les unités VCL et de remplissage.
+
+- [ ] **Étape 1 :** tests : `initial_delay_81000_is_900ms` ; `removal_delay_uses_active_sps_tick` ; `no_tick_no_ms` ; `vbv_delay_ffff_named` ; `au_timing_matches_trace_headers` (les trois entrées HRD) ; `truncated_sei_is_none` ; `descriptors_parsed`.
+- [ ] **Étape 2 :** ÉCHEC, implémentation ; fuzz `syn_h264`, `syn_hevc`, `syn_mpeg2`, 60 s chacun, lancés ensemble ; commit `feat(syntaxe): SEI de timing par image, délais en ms`.
+
+### Task 11: CPB déclaré, CPB estimé, accord avec le TS
+
+**Fichiers :** `crates/ma-buffer/src/{cpb,estimate,hrd_output}.rs`, tests. Couvre `HRD.CPB.01`, `HRD.OUTPUT.01`, `TIME.HRD.01`, `BUF.EST.01`.
+
+**Interfaces, produit :**
+```rust
+pub struct Schedule { pub bit_rate: u64, pub cpb_size: u64, pub cbr: bool }
+pub struct HrdAu<'a> { pub decode_idx: u32, pub bits: u64, pub buffering: Option<&'a InitialDelay>, pub cpb_removal_delay: u32, pub dpb_output_delay: u32, pub concatenation: bool }
+pub struct Cpb;  impl Cpb { pub fn new(s: Schedule, tick: Rational, low_delay: bool) -> Cpb; pub fn push(&mut self, au: &HrdAu<'_>, out: &mut dyn Sink) -> HrdTimes; /* save, restore */ }
+pub struct HrdTimes { pub arrival: (i128, i128), pub removal: i128, pub output: i128 }
+pub struct StampAgreement;   // compare (DTS, PTS) à HrdTimes : tim-hrd-mismatch
+pub struct OutputRegularity; // cadence fixe déclarée : tim-hrd-output
+pub struct EstimatedCpb;  impl EstimatedCpb { pub fn new(rate: u64, size: u64) -> Self; pub fn push(&mut self, bits: u64, removal: i64, decode_idx: u32, out: &mut dyn Sink); }
+pub struct Assumptions { pub rate: u64, pub size: u64, pub declared: bool, pub start_delay: i64 }
+```
+`InitialDelay` vit dans `ma-core`, réexporté par `ma-es`.
+
+- [ ] **Étape 1 :** tests : `clean_x264_cbr_vbr_x265` (NAL et VCL, tous les tests déclarés) ; `quarter_cpb_faults` (`h264_cpb_quarter` : test, image, valeur) ; `equals_naive_cpb` ; `initial_delay_bounds_c15_c16` ; `one_bit_over_cpb` ; `low_delay_underflow_silent` ; `concatenation_h265` ; `dts_agrees_on_clean_ts` ; `dts_shifted_one_picture` ; `wrong_output_delay_faults` ; `irregular_mp4_pts_no_error` ; `estimate_high40_30M_37500k` ; `estimate_never_overflows` (10 000 suites aléatoires) ; `estimate_underflow_is_info` ; `estimate_start_capped_1s` ; `unknown_level_no_curve`.
+- [ ] **Étape 2 :** ÉCHEC, implémentation ; commit `feat(ma-buffer): CPB déclaré et estimé, accord entre horodatages et HRD`.
+
+### Task 12: DPB et VBV
+
+**Fichiers :** `crates/ma-h264/src/slice.rs` (opérations `memory_management_control_operation` gardées), `crates/ma-h265/src/slice.rs` (jeu de références gardé) ; créer `crates/ma-buffer/src/{dpb,vbv}.rs`, `crates/ma-es/src/marking.rs`, tests. Couvre `HRD.DPB.01`, `VBV.MODEL.01`.
+
+**Interfaces, produit :**
+```rust
+pub enum Marking { Idr { no_output_of_prior: bool }, Sliding, Adaptive(Vec<Mmco>), Hevc { keep_poc: Vec<i32> } }
+pub struct DpbPicture { pub decode_idx: u32, pub poc: i32, pub reference: bool, pub second_field: bool, pub output_needed: bool, pub removal: i128, pub output: i128, pub marking: Marking }
+pub struct Dpb;  impl Dpb { pub fn new(size: u8, max_refs: u8) -> Dpb; pub fn push(&mut self, p: &DpbPicture, out: &mut dyn Sink); }
+pub struct Vbv;  impl Vbv { pub fn new(size_bits: u64, rate: u64, low_delay: bool) -> Vbv; pub fn push(&mut self, decode_idx: u32, bits_after_start_code: u64, vbv_delay: u16, interval: i64, out: &mut dyn Sink); }
+```
+DPB : H.264 C.2, marquage 8.2.5 (fenêtre glissante, MMCO 1 à 6, références à long terme, paires de champs, `frame_num` manquants) ; H.265 C.3. Taille : `max_dec_frame_buffering` ou `sps_max_dec_pic_buffering_minus1` + 1, sinon le niveau. Temps de retrait et de sortie : HRD s'il existe, sinon DTS et PTS. Après une perte, un `frame_num` manquant n'est pas jugé jusqu'au point d'accès suivant.
+
+- [ ] **Étape 1 :** tests : `sliding_window_and_mmco` (octets construits, un cas par opération) ; `field_pair_is_one_frame` ; `dpb_clean_corpus` ; `dpb_one_over_faults` ; `dpb_exactly_full_ok` ; `hevc_rps_frees_pictures` ; `loss_not_judged_until_rap` ; `vbv_clean_cbr_vbr` ; `vbv_equals_naive` ; `vbv_under_faults` ; `vbv_ffff_never_overflows` ; `vbv_pulldown_intervals` (C.9 à C.12) ; `vbv_low_delay_silent` ; `vbv_first_and_last_not_judged`.
+- [ ] **Étape 2 :** ÉCHEC, implémentation ; les flux de conformité publics ITU-T déjà au corpus passent sans `buf-dpb-overflow` ; commit `feat(ma-buffer): DPB et VBV`.
+
+### Task 13: passe `Buffers`
+
+**Fichiers :** créer `crates/ma-open/src/buffers.rs`, `crates/ma-open/tests/buffers.rs` ; modifier `crates/ma-store/src/{curves,schema}.rs`, `crates/ma-open/src/registry.rs`. Couvre `BUF.PASS.01` (moteur), `BUF.CURVE.01`, `BUF.ROBUST.01`.
+
+**Interfaces, produit :**
+```rust
+pub struct BuffersAnalysis;  impl BuffersAnalysis {
+  pub fn run(&self, video: u32, cancel: &dyn Fn() -> bool, progress: &dyn Fn(f32)) -> Result<RunId, StoreError>;
+  pub fn fine(&self, run: RunId, video: u32, from: AxisTime, to: AxisTime, cancel: &dyn Fn() -> bool) -> Result<FineCurves, AuReadError>;   // ≤ 1 s
+}
+pub struct FineCurves { pub curves: Vec<(CurveId, Vec<(i64, u64)>)>, pub pictures: Vec<PictureMark /* t, decode_idx, kind */> }
+// curve_checkpoints(run, track, t, decode_idx, packet, state) : tous les 10 s, 64 Kio au plus chacun
+```
+TS : une passe de `PacketScanner` sur les seuls paquets de la vidéo ; instants par `ArrivalMap` ; `AuTiming` lu dans l'access unit assemblée. BMFF et ES : lecture des échantillons en fond (`read_background`). Paramètres reconstruits à chaque nouvelle séquence de M8e. Point de reprise trop gros : non écrit, le précédent sert.
+
+- [ ] **Étape 1 :** tests : `ts_models_by_codec` ; `mp4_hrd_and_estimated` ; `es_declared_and_estimated` ; `fine_equals_full_simulation` (fenêtre au milieu, égale à une simulation complète) ; `single_picture_dip_visible` ; `partial_kept_after_cancel` ; `cancel_under_500ms` ; `loss_restarts_models` ; `parameters_change_mid_stream` ; `encrypted_not_judged` ; `hostile_hrd_and_pcr` ; `curves_counted_in_workspace`.
+- [ ] **Étape 2 :** ÉCHEC, implémentation ; débit de la passe sur `mpts_long`, comparé à TR 101 290, au rapport ; commit `feat(ma-open): passe des buffers, détail exact d'une fenêtre courte`.
+
+### Task 14: moteur — buffers
+
+**Fichiers :** `crates/ma-engine/src/{timing,launch,report}.rs`, `api/{timing,methods}.rs`, contrat, simulateur. Couvre `BUF.PASS.01`, `BUF.EST.01` (API).
+
+**Interfaces :** consomme la Tâche 13 ; remplit `CurveInfo.{max, estimated, assumptions}`, `TimingSeries.{pictures, complete_to}`, `PictureTiming.eb_delay`. Produit `pub fn start_buffers(&self, session: SessionId, video: u32) -> Result<JobId, ApiError>`.
+
+- [ ] **Étape 1 :** tests : `not_started_until_view_opened` ; `after_index_setting` ; `reopen_does_not_rerun` ; `switch_video_mid_pass` ; `partial_series_has_complete_to` ; `restart_after_cancel` ; `estimated_flag_and_assumptions` ; `worst_cpb_test_first` ; `led_ignores_info` ; tests de contrat.
+- [ ] **Étape 2 :** ÉCHEC, implémentation ; commit `feat(ma-engine): passe des buffers et courbes par modèle`.
+
+### Task 15: interface — panneau Buffer
+
+**Fichiers :** `app/src/components/TimingView/{BufferPanel,BufferBand,EstimateBanner,ModelMenu}.tsx`, tests ; `StatusBar`. Couvre `UI.TIMING.03`, `UI.TIMING.04`, `BUF.PASS.01` (interface). Maquettes : `TimingQ1*`, `TimingMp4*`, `TimingPasse`, `TimingZoomFin`, `TimingMpeg2*`.
+
+- [ ] **Étape 1 :** tests vitest : `three_bands_each_with_max_line` ; `percent_changes_scale_only` ; `models_offered_by_content` ; `defect_has_colour_and_shape` ; `estimated_everywhere` (trait, bandeau, légende, infobulle ; aucune LED d'erreur) ; `banner_visible_when_maximised` ; `partial_is_hatched` ; `cancel_and_restart` ; `fine_window_shows_pictures`, avec numéro et type ; `status_bar_progress`.
+- [ ] **Étape 2 :** ÉCHEC, implémentation ; Playwright, deux tailles, deux thèmes, sous `xvfb-run -a` : les trois bandes gardent au moins 40 px chacune à 1366 × 768 ; commit `feat(app): panneau des buffers`.
+
+### Task 16: autres vues, réglages, export
+
+**Fichiers :** `app/src/components/{DataPanel,ReportTable,SettingsDialog}/` (`TimingSection.tsx`), `crates/ma-engine/src/export/{csv,text}.rs`, `api/export.rs`. Couvre `UI.TIMING.07`, `UI.TIMING.08`, `RPT.HINT.01`, `EXP.TIMING.01`. Maquettes : `DataPanelTiming`, `ReportTiming`, `ReglagesTiming`.
+
+**Décidé :** CSV, une ligne par image : `decode_index, picture_type, arrival_ms, dts_ms, pts_ms, margin_ms, cadence_gap_ms, av_gap_ms`, puis une colonne par buffer (`eb_bits`…) à l'instant du retrait, suffixe `_estimated` si estimé. Millisecondes à 6 décimales, point décimal, champ vide si sans objet.
+
+- [ ] **Étape 1 :** tests : `picture_group_values`, marge négative en erreur ; `see_in_timing_opens_episode` ; `sub_family_filter` ; `threshold_applies_at_once` ; `settings_defaults` (40 ms, à l'ouverture, deux cases cochées) ; `csv_header_and_rows` ; `csv_estimated_suffix` ; `text_export_has_hints` ; `export_cancel`.
+- [ ] **Étape 2 :** ÉCHEC, implémentation ; commit `feat(app): timing dans Données, Rapport et Réglages, export CSV`.
+
+### Task 17: absence de faux positifs, fuzz, mesures, documentation
+
+**Fichiers :** `crates/ma-engine/tests/timing_clean.rs` ; `fuzz/fuzz_targets/{timing,buffers}.rs`, `xtask/src/fuzz.rs` ; `xtask/src/measure.rs`, `crates/ma-engine/examples/session_bench.rs` ; e2e ; `docs/*-mesures-m8f.md`, `docs/05-*.md`. Couvre `BUF.CLEAN.01`, `BUF.ROBUST.01`, `PERF.TIMING.01`.
+
+- [ ] `clean_corpus_no_timing_error_or_warning` sur toutes les entrées `clean`, réparties en groupes parallèles. Pour chaque message sur un flux de FFmpeg : preuve par la simulation naïve, écrite dans le document de mesures ; vrai défaut : l'entrée quitte la liste saine de cette règle ; sinon, corriger.
+- [ ] `every_rule_has_a_faulty_case` : chaque règle du catalogue est levée par une entrée ou un test nommé.
+- [ ] Cibles `timing` (`ArrivalMap`, règles) et `buffers` (tous les modèles, `restore` compris), 60 s chacune ensemble ; porte complète à la Tâche 18.
+- [ ] Banc `PERF.TIMING.01`, 3 tours : indexation, passe des buffers contre TR 101 290, redessin d'une fenêtre. Seuil manqué : optimiser, sinon présenter le chiffre au porteur sans changer le seuil.
+- [ ] e2e : ouvrir `ts_drift_660`, aller au défaut suivant, au graphe, puis à l'image. Commit par sujet.
+
+### Task 18: relecture globale et vague de correction finale
+
+- [ ] Relecture de la branche entière par le modèle le plus capable ; une vague de correction ; relecture ciblée.
+- [ ] CI complète (`timeout 2700 xvfb-run -a cargo xtask ci`), porte de fuzz complète, `cargo xtask trace` ; exigences couvertes à `implemented`.
+- [ ] Bilan au porteur ; fusion locale. Publication : décision du porteur.
+
+## Auto-revue
+
+- **Dépendances :** 0 → 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 (livraison 1) → 9 → 10 → 11 → 12 → 13 → 14 → 15 → 16 → 17 → 18. Les Tâches 9 et 10 sont indépendantes l'une de l'autre.
+- **Tâche la plus risquée :** la 12. Le marquage des images de référence H.264 n'existe pas dans le code ; seul `memory_management_control_operation` = 5 est lu aujourd'hui.
+- **Éditions :** H.222.0 (08/2023), H.264 (08/2024), H.265 (07/2024), H.262 (02/2000, sans les amendements suivants).
