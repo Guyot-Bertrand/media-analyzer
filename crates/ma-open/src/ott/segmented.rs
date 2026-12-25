@@ -205,6 +205,11 @@ fn sized_one(b: Option<ByteRange>, s: Result<SizedSeg, IoError>) -> SizedPiece {
     }
 }
 
+/// Offsets virtuels au-delà de `u64`.
+fn overflow() -> IoError {
+    IoError::InvalidData(OTT_PLAN_OVERFLOW.id)
+}
+
 /// Plan refusé avant toute requête : trop de segments ou d'inits, plages hors des entiers sur
 /// 64 bits, init inexistant, init repris après une autre suite de segments.
 fn check_plan(plan: &[SegmentPlan], inits: &[InitPlan]) -> Result<(), IoError> {
@@ -311,7 +316,6 @@ impl SegmentedSource {
         let mut at = 0u64;
         let mut prev_key: Option<Arc<super::KeyInfo>> = None;
         let mut prev_init: Option<u32> = None;
-        let overflow = || IoError::InvalidData(OTT_PLAN_OVERFLOW.id);
         for (i, (p, s)) in plan.into_iter().zip(sized).enumerate() {
             let init_change = p.init.is_some() && p.init != prev_init;
             prev_init = p.init;
@@ -361,6 +365,7 @@ impl SegmentedSource {
                 key,
                 init: p.init,
                 init_change,
+                dash: p.dash,
             });
             missing.push(miss);
             at = end;

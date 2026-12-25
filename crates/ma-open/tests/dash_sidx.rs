@@ -379,6 +379,7 @@ fn indexes_by_representation() {
         timescale: 1,
         earliest_pt: 0,
         segments: Vec::new(),
+        empty_children: 0,
     });
     let r = ma_dash::RepRef {
         period: 0,
@@ -487,7 +488,7 @@ fn hierarchical_without_range_reads_file_once() {
         assert_eq!(files.size(&url), Some(bytes.len() as u64));
         let r = idx.segments[3].range;
         assert_eq!(
-            files.read(&url, r.start..r.end_incl + 1).unwrap(),
+            files.read(&url, r.start..r.end_incl + 1, &no).unwrap(),
             bytes[r.start as usize..=r.end_incl as usize]
         );
     }

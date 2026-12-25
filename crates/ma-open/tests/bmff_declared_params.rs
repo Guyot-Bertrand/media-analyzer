@@ -294,6 +294,7 @@ fn init_change_rekeys_config_comparison() {
         cancel,
         workspace: Arc::clone(&ws),
         reconstructed: None,
+        dash_indexes: None,
     };
     let store = ws.create_store(StoreOptions::default()).unwrap();
     let m = Registry::mvp()

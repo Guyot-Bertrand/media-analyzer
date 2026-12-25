@@ -101,6 +101,7 @@ impl Env {
             cancel: Arc::clone(&self.cancel),
             workspace: Arc::clone(&self.ws),
             reconstructed: None,
+            dash_indexes: None,
         }
     }
 
@@ -845,6 +846,7 @@ fn too_many_segments_reported() {
                 cancel: Arc::new(AtomicBool::new(false)),
                 workspace: Arc::clone(&ws),
                 reconstructed: None,
+                dash_indexes: None,
             },
             ws.create_store(StoreOptions::default()).unwrap(),
         )

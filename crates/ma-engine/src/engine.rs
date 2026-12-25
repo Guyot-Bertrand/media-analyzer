@@ -988,6 +988,7 @@ impl Core {
                         cancel: Arc::clone(&session.cancel),
                         workspace,
                         reconstructed,
+                        dash_indexes: None,
                     };
                     self.registry()
                         .open_variant(&state.manifest, w, input, store)
@@ -2239,6 +2240,7 @@ impl Engine {
             cancel,
             workspace,
             reconstructed: None,
+            dash_indexes: None,
         };
         let media: Arc<dyn MediaFile> = Arc::from(
             core.registry()

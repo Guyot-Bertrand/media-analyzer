@@ -34,6 +34,7 @@ use ma_bmff::Sidx;
 use ma_core::{Param, Severity};
 use ma_dash::{ByteRange, Finding, RepRef, SegmentBaseDecl};
 use ma_io::{IoError, NetErrorKind};
+use ma_store::{StoreError, Workspace};
 use url::Url;
 
 use crate::ott::MAX_SEGMENTS;
@@ -88,6 +89,25 @@ pub struct SidxIndex {
     /// Feuilles, **dans l'ordre des références** (celui de la présentation) : rien ne garantit
     /// des offsets croissants ni des plages disjointes. Jamais vide (au plus [`crate::ott::MAX_SEGMENTS`]).
     pub segments: Vec<SidxSegment>,
+    /// `sidx` fils sans aucune référence, parmi d'autres qui en ont : leur durée n'a pas de
+    /// segment ([`Self::finding`]).
+    pub empty_children: u32,
+}
+
+impl SidxIndex {
+    /// Constat `dash-sidx-empty-child` (Avertissement, Adressage) situé sur la déclaration ;
+    /// `None` si chaque `sidx` a des références.
+    #[must_use]
+    pub fn finding(&self, decl: &SegmentBaseDecl) -> Option<Finding> {
+        let def = &ma_dash::messages::DASH_SIDX_EMPTY_CHILD;
+        (self.empty_children > 0).then(|| Finding {
+            pos: decl.pos.clone(),
+            def,
+            severity: Severity::Warning,
+            sub_family: ma_dash::messages::sub_family(def),
+            params: vec![("count", Param::UInt(u64::from(self.empty_children)))],
+        })
+    }
 }
 
 /// Échec de la lecture d'un index.
@@ -166,11 +186,12 @@ impl SidxError {
     }
 }
 
-/// Index lus, par Representation (partagés entre le contrôle de fond et l'ouverture d'une
+/// Index lus, par Representation, et fichiers entiers de la session (partagés entre le contrôle de fond et l'ouverture d'une
 /// Representation).
 #[derive(Debug, Default)]
 pub struct DashIndexes {
     inner: Mutex<HashMap<RepRef, Arc<SidxIndex>>>,
+    files: Mutex<Option<Arc<WholeFiles>>>,
 }
 
 impl DashIndexes {
@@ -188,6 +209,22 @@ impl DashIndexes {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(r, i);
+    }
+
+    /// Fichiers entiers des serveurs sans `Range`, communs à la lecture des index et à celle des
+    /// segments : **un seul** par `DashIndexes`, donc par session, créé dans `workspace` au 1er
+    /// appel.
+    ///
+    /// # Errors
+    /// Celle de la création du cache dans l'espace de travail.
+    pub fn whole_files(&self, workspace: &Arc<Workspace>) -> Result<Arc<WholeFiles>, StoreError> {
+        let mut files = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(f) = files.as_ref() {
+            return Ok(Arc::clone(f));
+        }
+        let f = Arc::new(WholeFiles::new(workspace.create_seg_cache()?));
+        *files = Some(Arc::clone(&f));
+        Ok(f)
     }
 }
 
@@ -211,11 +248,12 @@ pub fn read_sidx_index(
         resolver: resolver.as_ref(),
         files,
         cancel,
-        whole: files.and_then(|f| f.read(url, 0..f.size(url)?)),
+        whole: None,
         main: (0, Vec::new()),
         extra: None,
         used: 0,
         fetches: 0,
+        empty_children: 0,
     };
     let top = match decl.index_range {
         Some(range) => r.top_from_range(range)?,
@@ -234,6 +272,7 @@ pub fn read_sidx_index(
         timescale: top.timescale,
         earliest_pt: top.earliest_pt,
         segments,
+        empty_children: r.empty_children,
     })
 }
 
@@ -255,6 +294,7 @@ struct Reader<'a> {
     /// Octets de boîtes `sidx` lus jusqu'ici (borne [`MAX_SIDX_BYTES`]).
     used: u64,
     fetches: u32,
+    empty_children: u32,
 }
 
 /// Échec d'une requête, typé ; `truncated` : erreur d'une plage hors du fichier (`416` d'un
@@ -385,48 +425,59 @@ impl Reader<'_> {
         }
     }
 
+    /// Au plus `len` octets à `offset` sans requête : du fichier entier reçu pendant cette
+    /// lecture, ou de `files` (la plage demandée seulement, jamais tout le fichier).
+    fn known(&self, offset: u64, len: u64) -> Option<Vec<u8>> {
+        let end = offset.saturating_add(len);
+        if let Some(b) = self.whole.as_deref() {
+            let clip = |v: u64| usize::try_from(v).unwrap_or(usize::MAX).min(b.len());
+            return Some(b[clip(offset)..clip(end)].to_vec());
+        }
+        self.files?.clipped(self.url, &(offset..end), self.cancel)
+    }
+
     /// Au plus `len` octets à `offset` (moins à la fin du fichier) : tirés du fichier entier s'il
     /// est connu, sinon par une requête ; un corps entier reçu est gardé pour toute la lecture,
     /// et dans `files`. `truncated` : erreur d'une plage hors du fichier.
     fn load(&mut self, offset: u64, len: u64, truncated: SidxError) -> Result<Vec<u8>, SidxError> {
         self.check()?;
-        if self.whole.is_none() {
-            let end = offset.saturating_add(len);
-            let body = self
-                .resolver
-                .read_range(&self.loc, offset..end)
-                .map_err(|e| io_error(&e, truncated))?;
-            self.check()?;
-            match body {
-                RangeBody::Range(b) => return Ok(b),
-                RangeBody::Whole(b) => {
-                    if let Some(files) = self.files {
-                        // Refus du cache (espace plein, disque) : l'index est juste quand même,
-                        // seul un nouvel accès au fichier redemandera ses octets.
-                        let _ = files.put(self.url, &b);
-                        self.check()?;
-                    }
-                    self.whole = Some(b);
-                }
+        if let Some(b) = self.known(offset, len) {
+            return Ok(b);
+        }
+        // Une lecture du cache interrompue par l'annulation ne devient pas une requête.
+        self.check()?;
+        let end = offset.saturating_add(len);
+        // `files` garde un corps entier.
+        let body = match self.files {
+            Some(files) => files.request(self.url, &(offset..end), self.resolver, self.cancel),
+            None => self.resolver.read_range(&self.loc, offset..end),
+        }
+        .map_err(|e| io_error(&e, truncated))?;
+        self.check()?;
+        match body {
+            RangeBody::Range(b) => Ok(b),
+            RangeBody::Whole(b) => {
+                self.whole = Some(b);
+                Ok(self.known(offset, len).unwrap_or_default())
             }
         }
-        let b = self.whole.as_deref().unwrap_or_default();
-        let clip = |v: u64| usize::try_from(v).unwrap_or(usize::MAX).min(b.len());
-        Ok(b[clip(offset)..clip(offset.saturating_add(len))].to_vec())
     }
 
     /// [`Self::load`] pour un `sidx` hors des octets déjà lus, gardé dans `extra` ; une requête
     /// est comptée ([`MAX_SIDX_FETCHES`]), jamais le fichier entier déjà lu.
     fn fetch(&mut self, offset: u64, len: u64) -> Result<(), SidxError> {
-        if self.whole.is_none() {
+        self.check()?;
+        let b = if let Some(b) = self.known(offset, len) {
+            b
+        } else {
             if self.fetches >= MAX_SIDX_FETCHES {
                 return Err(SidxError::TooLarge {
                     limit: "MAX_SIDX_FETCHES",
                 });
             }
             self.fetches += 1;
-        }
-        let b = self.load(offset, len, SidxError::Malformed)?;
+            self.load(offset, len, SidxError::Malformed)?
+        };
         self.extra = Some((offset, b));
         Ok(())
     }
@@ -504,6 +555,9 @@ impl Reader<'_> {
                 let child = self.child(off, end)?;
                 if child.timescale != s.timescale {
                     return Err(SidxError::TimescaleMismatch);
+                }
+                if child.refs.is_empty() {
+                    self.empty_children += 1;
                 }
                 self.walk(&child, depth + 1, t, out)?;
             } else {

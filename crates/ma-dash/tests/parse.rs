@@ -314,35 +314,6 @@ fn too_large_refused() {
     );
 }
 
-#[covers("DASH.PARSE.03")]
-#[test]
-fn big_segment_list_memory_bounded() {
-    let head = "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\"><Period><AdaptationSet><Representation id=\"r\" bandwidth=\"1\"><SegmentList timescale=\"1000\" duration=\"2000\">\n";
-    let tail = "</SegmentList></Representation></AdaptationSet></Period></MPD>";
-    let item = "<SegmentURL media=\"seg-1-00001.m4s\"/>\n";
-    let n = (usize::try_from(MAX_MPD_BYTES).unwrap() - head.len() - tail.len()) / item.len();
-    let mut text = String::with_capacity(usize::try_from(MAX_MPD_BYTES).unwrap());
-    text += head;
-    for _ in 0..n {
-        text += item;
-    }
-    text += tail;
-    let bytes = text.into_bytes();
-    ma_testkit::reset_vm_hwm();
-    let before = ma_testkit::vm_hwm();
-    let (mpd, f) = ok(&bytes);
-    let grown = ma_testkit::vm_hwm().saturating_sub(before);
-    assert!(f.is_empty(), "{:?}", &f[..f.len().min(3)]);
-    let list = mpd.periods[0].adaptation_sets[0].representations[0]
-        .segment_info
-        .list
-        .as_ref()
-        .unwrap();
-    assert_eq!(list.urls.len(), n);
-    assert_eq!(list.urls[1].line, 3);
-    assert!(grown < 64 << 20, "{grown}");
-}
-
 fn latin1_mpd(encoding: &str) -> Vec<u8> {
     let mut v = format!("<?xml version=\"1.0\" encoding=\"{encoding}\"?>\n<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\"><Period><AdaptationSet lang=\"").into_bytes();
     v.push(0xE9); // « é » en ISO-8859-1

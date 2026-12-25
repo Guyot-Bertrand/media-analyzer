@@ -105,6 +105,7 @@ impl Env {
             cancel: Arc::clone(&self.cancel),
             workspace: Arc::clone(&self.ws),
             reconstructed: None,
+            dash_indexes: None,
         }
     }
 
@@ -659,6 +660,7 @@ fn reconstructed_boundary_tfdt_gap_is_soft() {
             discontinuity: false,
             key: None,
             init: None,
+            dash: None,
         })
         .collect();
     let r = Arc::new(Reconstructed {

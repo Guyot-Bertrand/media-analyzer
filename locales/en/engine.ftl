@@ -794,6 +794,19 @@ dash-index-range-invalid = Unreadable sidx index (indexRange { $range ->
     [too_many_segments] more segments than the { $limit } bound
    *[malformed] inconsistent references
 }; no segment.
+dash-sidx-empty-child = { $count } nested sidx without any reference: their duration has no segment.
+dash-index-unreachable = sidx index not read ({ $uri }): { $error ->
+        [status] the server answered with HTTP status { $status }
+        [timeout] timed out
+        [certificate] certificate refused
+        [protocol] invalid or incomplete response
+        [too-large] file too large
+        [cancelled] read cancelled
+        [refused] address refused (a remote manifest does not designate local files)
+       *[unreachable] server unreachable
+    }.
+dash-period-no-match = No analyzable Representation of Period { $period } continues the one of the previous Period: analysis stops at the end of the latter.
+dash-segment-uris-too-large = Segment addresses exceed { $limit } bytes in total: the Representation is not opened.
 dash-element-misplaced = Element { $element } under { $parent }: a level where it is not read, ignored.
 dash-essential-property = EssentialProperty declared: { $scheme }{ $value ->
         [none] {""}

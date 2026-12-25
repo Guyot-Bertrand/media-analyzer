@@ -705,26 +705,63 @@ fn open_text(text: &str) -> Arc<OttManifest> {
     open(Location::File(path), &local())
 }
 
-/// Segments sans 1er URI calculable (re-revue T6 n° 3) : `SegmentURL@media` dont la jonction
-/// échoue. La variante est en erreur `Protocol`, rien ne s'ouvre d'office, et un constat
-/// `dash-malformed-attribute` (`media`, `syntax`) l'explique.
+/// `SegmentURL@media` dont la jonction échoue (Ruling 17) : un constat
+/// `dash-malformed-attribute` (`media`, `syntax`), et la variante reste ouvrable par ses autres
+/// segments. Seul segment de la liste : la variante est en erreur `Protocol`, rien ne s'ouvre
+/// d'office.
 #[covers("DASH.PARSE.05")]
 #[test]
-fn unjoinable_segment_url_is_protocol_with_finding() {
+fn unjoinable_segment_url_has_finding() {
+    let open = |urls: &str| {
+        open_text(&one_set_mpd(
+            &format!(r#"<SegmentList duration="2" timescale="1">{urls}</SegmentList>"#),
+            r#"<Representation id="v" bandwidth="1000" width="640" height="360"/>"#,
+        ))
+    };
+    let bad = r#"<SegmentURL media="http://[bad/"/>"#;
+    let good = r#"<SegmentURL media="s0.m4s"/>"#;
+    let both = open(&format!("{good}{bad}"));
+    assert_eq!(both.variants[0].error, None);
+    assert_eq!(both.variants[0].segments, 2);
+    let alone = open(bad);
+    assert_eq!(alone.variants[0].error, Some(NetErrorKind::Protocol));
+    assert_eq!(alone.auto_variant(), None);
+    for m in [both, alone] {
+        let msgs = m.finding_messages();
+        assert_eq!(
+            msgs.iter()
+                .filter(|x| x.id == "dash-malformed-attribute"
+                    && text_param(x, "attribute").as_deref() == Some("media")
+                    && text_param(x, "reason").as_deref() == Some("syntax"))
+                .count(),
+            1,
+            "{:?}",
+            message_keys(&m)
+        );
+    }
+}
+
+/// Constats de `SegmentURL` fautives d'une liste : bornés, les suivants comptés
+/// (`dash-findings-capped`).
+#[covers("DASH.CHECK.01")]
+#[test]
+fn faulty_segment_urls_capped_in_report() {
+    let n = ma_dash::MAX_FINDINGS_PER_MESSAGE + 7;
+    let urls = r#"<SegmentURL media="http://[bad/"/>"#.repeat(n);
     let m = open_text(&one_set_mpd(
-        r#"<SegmentList duration="2" timescale="1"><SegmentURL media="s0.m4s"/><SegmentURL media="http://[bad/"/></SegmentList>"#,
+        &format!(r#"<SegmentList duration="2" timescale="1">{urls}</SegmentList>"#),
         r#"<Representation id="v" bandwidth="1000" width="640" height="360"/>"#,
     ));
-    assert_eq!(m.variants[0].error, Some(NetErrorKind::Protocol));
-    assert_eq!(m.auto_variant(), None);
     let msgs = m.finding_messages();
-    assert!(
-        msgs.iter().any(|x| x.id == "dash-malformed-attribute"
-            && text_param(x, "attribute").as_deref() == Some("media")
-            && text_param(x, "reason").as_deref() == Some("syntax")),
-        "{:?}",
-        message_keys(&m)
+    let of = |id: &str| msgs.iter().filter(|x| x.id == id).collect::<Vec<_>>();
+    assert_eq!(
+        of("dash-malformed-attribute").len(),
+        ma_dash::MAX_FINDINGS_PER_MESSAGE
     );
+    let capped = of("dash-findings-capped");
+    assert_eq!(capped.len(), 1);
+    let omitted = capped[0].params.iter().find(|(k, _)| *k == "omitted");
+    assert_eq!(omitted.map(|(_, v)| v), Some(&Param::UInt(7)));
 }
 
 /// URI montrées des variantes bornées en tout (S24) : sous une base de près de 16 Kio, au-delà

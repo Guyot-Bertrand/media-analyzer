@@ -126,6 +126,7 @@ impl FormatReader for HlsReader {
                 cancel,
                 workspace,
                 reconstructed: None,
+                dash_indexes: None,
             };
             return open_variant((&self.ts, &self.bmff), &manifest, which, vi, store);
         }
@@ -822,6 +823,7 @@ pub(crate) fn plan_of(media: &MediaPlaylist) -> Vec<SegmentPlan> {
             byterange: s.byterange,
             discontinuity: s.discontinuity,
             init: None,
+            dash: None,
             key: s
                 .key
                 .as_ref()
@@ -879,9 +881,13 @@ pub(crate) fn report(store: &Arc<Store>, msgs: Vec<Message>) {
     }
 }
 
-/// Message d'un rendu, d'un chiffrement.
-fn variant_message(def: &'static ma_core::MsgDef, severity: Severity) -> Message {
-    Message::new(def, severity, Family::Hls, VARIANT_SUB_FAMILY)
+/// Message d'un rendu, d'un chiffrement, de la famille du manifeste (R6).
+pub(super) fn variant_message(
+    format: OttFormat,
+    def: &'static ma_core::MsgDef,
+    severity: Severity,
+) -> Message {
+    Message::new(def, severity, format.family(), VARIANT_SUB_FAMILY)
 }
 
 /// Code du genre d'échec dans `ott-segment-lost` (sélecteur du catalogue).
@@ -902,12 +908,15 @@ pub(crate) fn error_code(kind: &NetErrorKind) -> (&'static str, u64) {
 pub(crate) struct LostSegments {
     table: Arc<SegmentTable>,
     seen: Vec<bool>,
+    /// Famille des messages : celle du manifeste (R6).
+    family: Family,
 }
 
 impl LostSegments {
     pub(crate) fn new(table: Arc<SegmentTable>) -> LostSegments {
         let n = table.len() as usize;
         LostSegments {
+            family: table.format().family(),
             table,
             seen: vec![false; n],
         }
@@ -931,7 +940,7 @@ impl LostSegments {
             let mut m = Message::new(
                 &OTT_SEGMENT_LOST,
                 Severity::Error,
-                Family::Hls,
+                self.family,
                 SEGMENTS_SUB_FAMILY,
             )
             .param("number", Param::UInt(u64::from(i)))
@@ -993,7 +1002,8 @@ fn variant_plan(
 }
 
 /// Ouvre la variante ou le rendu `which` de `manifest` depuis le modèle déjà lu (aucune
-/// relecture de playlist, décision 3). Voir le module.
+/// relecture de playlist, décision 3). Voir le module ; un MPD est lu par
+/// [`super::dash::open_representation`].
 pub(crate) fn open_variant(
     (ts, bmff): (&TsReader, &BmffReader),
     manifest: &Arc<OttManifest>,
@@ -1001,6 +1011,10 @@ pub(crate) fn open_variant(
     input: VariantInput,
     store: Arc<Store>,
 ) -> Result<Box<dyn MediaFile>, OpenError> {
+    if manifest.format == OttFormat::Dash {
+        return super::dash::open_representation((ts, bmff), manifest, which, input, store);
+    }
+    let variant_message = |def, severity| variant_message(manifest.format, def, severity);
     let (playlist, rendition) = playlist_of(manifest, which)?;
     let ott = |table: Option<Arc<SegmentTable>>| OttMedia {
         manifest: Arc::clone(manifest),
@@ -1102,7 +1116,7 @@ pub(crate) fn open_variant(
 /// Limites qui touchent un segment reconstitué (HLS.RECON.06) : octet virtuel de début de chaque
 /// segment reconstitué, et du 1er segment listé quand des segments reconstitués le précèdent
 /// (`before` lignes avant lui). Lues par les messages seulement (gravité et marque).
-fn soft_boundaries(table: &SegmentTable, before: usize) -> Arc<[u64]> {
+pub(super) fn soft_boundaries(table: &SegmentTable, before: usize) -> Arc<[u64]> {
     let mut out: Vec<u64> = (0..table.len())
         .filter(|&i| {
             (before > 0 && i as usize == before)
@@ -1126,7 +1140,10 @@ const PROBE_MAX_LOST: usize = 16;
 /// (`ReadAt::resume_point`, qui marque le segment perdu et sa discontinuité), et le début du TS
 /// est cherché à partir de là. Seuls l'annulation, plus de [`PROBE_MAX_LOST`] segments perdus ou
 /// une variante sans segment lisible la refusent.
-fn probe_variant(src: &SegmentedSource, table: &SegmentTable) -> Result<FormatKind, OpenError> {
+pub(super) fn probe_variant(
+    src: &SegmentedSource,
+    table: &SegmentTable,
+) -> Result<FormatKind, OpenError> {
     let total = table.total_len();
     if total == 0 {
         return Err(OpenError::Empty);
@@ -1200,6 +1217,7 @@ pub(crate) fn single_segment_plan(fragment: Url, init: Url) -> (Vec<SegmentPlan>
         discontinuity: false,
         key: None,
         init: Some(0),
+        dash: None,
     };
     (
         vec![seg],
@@ -1251,7 +1269,7 @@ pub(crate) fn open_single_fmp4(
 ///
 /// # Errors
 /// Celles de [`probe_bmff`].
-fn open_fmp4(
+pub(super) fn open_fmp4(
     src: SegmentedSource,
     table: &SegmentTable,
     (workspace, extras): (Arc<Workspace>, BmffExtras),

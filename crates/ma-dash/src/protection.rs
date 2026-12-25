@@ -21,7 +21,9 @@ pub fn drm_system_of_uuid(s: &str) -> Option<[u8; 16]> {
     crate::parse::uuid(s)
 }
 
-fn hex_uuid(b: &[u8; 16]) -> String {
+/// Forme texte d'un UUID (`9a04f079-9840-4286-ab92-e65be0885f95`).
+#[must_use]
+pub fn hex_uuid(b: &[u8; 16]) -> String {
     let h: String = b.iter().fold(String::with_capacity(32), |mut acc, x| {
         let _ = write!(acc, "{x:02x}");
         acc

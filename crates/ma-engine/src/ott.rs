@@ -1381,6 +1381,7 @@ mod tests {
             cancel: Arc::clone(&cancel),
             workspace: Arc::clone(&ws),
             reconstructed: None,
+            dash_indexes: None,
         };
         let media = ma_open::Registry::mvp()
             .open_variant(&manifest, VariantRef::Variant(0), input, store)

@@ -55,6 +55,24 @@ pub(crate) fn rep_kind(a: &AdaptationSet, r: &Representation) -> ContentKind {
     }
 }
 
+/// MPD d'un profil `mp2t`.
+pub(crate) fn is_mp2t_profile(m: &Mpd) -> bool {
+    m.profiles
+        .iter()
+        .any(|p| p.trim().starts_with("urn:mpeg:dash:profile:mp2t-"))
+}
+
+/// Conteneur de `r` ([`DashModel::container`]), `mp2t` valant [`is_mp2t_profile`] : les profils,
+/// au nombre que le MPD veut, ne sont lus qu'une fois pour beaucoup de Representations.
+pub(crate) fn container_of(mp2t: bool, r: &Representation) -> Container {
+    let mime = r.mime_type.as_deref().map(str::trim);
+    if mp2t || mime.is_some_and(|m| m.eq_ignore_ascii_case("video/mp2t")) {
+        Container::Mp2t
+    } else {
+        Container::Mp4
+    }
+}
+
 impl DashModel {
     /// Classe les Representations de `mpd` lu depuis `location`.
     pub(crate) fn new(mpd: Mpd, location: Url, text: Arc<str>) -> DashModel {
@@ -110,17 +128,7 @@ impl DashModel {
     /// le MPD est d'un profil `mp2t`, sinon `Mp4`.
     #[must_use]
     pub fn container(&self, r: RepRef) -> Container {
-        let mime = self.rep(r).mime_type.as_deref().map(str::trim);
-        let mp2t_profile = self
-            .mpd
-            .profiles
-            .iter()
-            .any(|p| p.trim().starts_with("urn:mpeg:dash:profile:mp2t-"));
-        if mime.is_some_and(|m| m.eq_ignore_ascii_case("video/mp2t")) || mp2t_profile {
-            Container::Mp2t
-        } else {
-            Container::Mp4
-        }
+        container_of(is_mp2t_profile(&self.mpd), self.rep(r))
     }
 
     /// Rang de variante de `r` (Representation vidéo), sinon `None`.
@@ -262,7 +270,7 @@ impl DashSegments {
         self.inner.anchor()
     }
 
-    /// Constats du calcul (`dash-segment-count-capped`).
+    /// Constats du calcul (`dash-segment-count-capped`, `SegmentURL` fautives).
     #[must_use]
     pub fn findings(&self) -> &[Finding] {
         self.inner.findings()
@@ -274,11 +282,14 @@ impl DashSegments {
         self.inner.into_findings()
     }
 
-    /// Segment de rang `rank`, URI confinée.
+    /// Segment de rang `rank`, URI confinée ; celle d'un `SegmentURL` fautif
+    /// (`SegmentRef::invalid`) reste `invalid:` : elle ne désigne rien, et n'est pas un refus.
     #[must_use]
     pub fn get(&self, rank: u64) -> Option<SegmentRef> {
         let mut s = self.inner.get(rank)?;
-        s.uri = confine_to(&self.origin, s.uri);
+        if !s.invalid {
+            s.uri = confine_to(&self.origin, s.uri);
+        }
         Some(s)
     }
 

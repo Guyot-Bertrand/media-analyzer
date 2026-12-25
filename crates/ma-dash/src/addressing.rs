@@ -36,7 +36,7 @@ pub enum AddressingKind {
 }
 
 /// Un segment : rang (à partir de 0), `$Number$` et `$Time$` le cas échéant, début dans la
-/// Period, durée, URI résolue et plage d'octets (`SegmentList`).
+/// Period, durée, URI résolue et plage d'octets, ligne du `SegmentURL` (`SegmentList`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentRef {
     pub rank: u32,
@@ -46,6 +46,12 @@ pub struct SegmentRef {
     pub duration: Nanos,
     pub uri: Url,
     pub range: Option<ByteRange>,
+    /// Ligne du `SegmentURL` ; `None` pour un modèle.
+    pub line: Option<u32>,
+    /// `SegmentURL@media` fautif (jonction impossible, ou URL de plus de [`MAX_URL_BYTES`]) :
+    /// segment à marquer absent ; `uri` ne désigne rien (`invalid:` et le texte de `media`, borné).
+    /// Constat sur l'entrée : [`SegmentIter::findings`].
+    pub invalid: bool,
 }
 
 /// Suite de segments de même durée d'une `SegmentTimeline` (un `S`).
@@ -62,7 +68,7 @@ struct Run {
 #[derive(Debug, Clone)]
 enum Source {
     Template(Arc<Template>),
-    List(Arc<[SegmentUrl]>),
+    List(Arc<SharedList>, JoinBase),
     None,
 }
 
@@ -256,26 +262,104 @@ pub(crate) fn join_bounded(base: &Url, rel: &str) -> Option<Url> {
         .filter(|u| u.as_str().len() <= MAX_URL_BYTES)
 }
 
-/// Liste partagée et ce que sa lecture (une fois, sans la base) permet de juger de la jonction
-/// de chaque `SegmentURL@media` sous une base quelconque, en O(1) par Representation (re-revue
-/// T6 n° 3) : aucune jonction contre la base réelle, dont la copie (jusqu'à 16 Kio) par entrée
-/// serait une amplification.
-#[derive(Debug, Clone)]
+/// Forme d'une `SegmentURL@media` : part de la base que garde sa jonction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// `schéma://…` (ou `media` absente : la base même) : rien de la base.
+    Absolute,
+    /// Chemin absolu (`/…`) : l'origine de la base.
+    Root,
+    /// Relative : au plus la base entière.
+    Relative,
+}
+
+/// Ce que la lecture d'une `SegmentURL@media` (une fois, sans la base réelle) permet de juger de
+/// sa jonction sous une base quelconque, en O(1).
+#[derive(Debug, Clone, Copy)]
+struct Join {
+    /// Longueur jointe à une base courte : jointe à la base réelle, au plus la part que garde
+    /// [`Shape`] plus celle-ci. `u32::MAX` : `media` trop longue seule.
+    len: u32,
+    shape: Shape,
+    /// Jonction impossible sous une base à schéma spécial (`http`…), puis non spécial.
+    syntax: [bool; 2],
+}
+
+/// Ce que la jonction dépend de la base réelle.
+#[derive(Debug, Clone, Copy)]
+struct JoinBase {
+    /// 0 : schéma spécial ; 1 : non spécial ([`PROBE_BASES`]).
+    probe: usize,
+    opaque: bool,
+    len: usize,
+    origin: usize,
+}
+
+impl JoinBase {
+    fn of(base: &Url) -> JoinBase {
+        JoinBase {
+            probe: usize::from(!special(base)),
+            opaque: base.cannot_be_a_base(),
+            len: base.as_str().len(),
+            origin: base[..url::Position::BeforePath].len(),
+        }
+    }
+
+    /// Plus longue `len` admise d'une `media` de forme `shape`.
+    fn room(self, shape: Shape) -> usize {
+        MAX_URL_BYTES.saturating_sub(match shape {
+            Shape::Absolute => 0,
+            Shape::Root => self.origin,
+            Shape::Relative => self.len,
+        })
+    }
+
+    /// Raison (`syntax`, `too_long`) d'une `media` inutilisable sous cette base.
+    fn fault(self, j: Join) -> Option<&'static str> {
+        if j.len == u32::MAX {
+            Some("too_long")
+        } else if j.syntax[self.probe] || (self.opaque && j.shape != Shape::Absolute) {
+            Some("syntax")
+        } else {
+            (j.len as usize > self.room(j.shape)).then_some("too_long")
+        }
+    }
+}
+
+/// Liste partagée entre les Representations qui en héritent, et le jugement de la jonction de
+/// chaque `SegmentURL@media` (re-revue T6 n° 3) : aucune jonction contre la base réelle, dont la
+/// copie (jusqu'à 16 Kio) par entrée serait une amplification.
+#[derive(Debug)]
 struct SharedList {
     urls: Arc<[SegmentUrl]>,
-    /// Première `media` trop longue seule, ou absolue (`schéma://…`) et trop longue.
-    long: Option<usize>,
-    /// Première `media` dont la jonction échoue, sous une base à schéma spécial (`http`…) puis
-    /// non spécial.
-    syntax: [Option<usize>; 2],
-    /// Première `media` relative (jonction impossible sous une base sans chemin).
-    relative: Option<usize>,
-    /// `media` relative (hors chemin absolu) la plus longue, jointe à une base courte : rang et
-    /// longueur. Jointe à `base`, sa longueur est au plus `base` + celle-ci.
-    max_rel: Option<(usize, usize)>,
-    /// Idem pour les `media` à chemin absolu (`/…`), jointes à l'origine de la base seule.
-    max_root: Option<(usize, usize)>,
+    joins: Vec<Join>,
+    /// Rangs des entrées dont la jonction échoue, par sorte de base ([`JoinBase::probe`]).
+    syntax: [Vec<u32>; 2],
+    /// Rangs des entrées de chaque forme ([`Shape`]), de la plus longue à la plus courte : celles
+    /// qui débordent sous une base sont un préfixe.
+    by_len: [Vec<u32>; 3],
 }
+
+/// Entrées fautives d'une liste déjà signalées (préfixes de [`SharedList::syntax`] et
+/// [`SharedList::by_len`]) : chaque entrée n'est parcourue qu'une fois, quel que soit le nombre de
+/// Representations qui héritent de la liste.
+#[derive(Debug, Default)]
+struct Reported {
+    syntax: [usize; 2],
+    by_len: [usize; 3],
+}
+
+/// URL d'une `media` inutilisable : schéma `invalid:` (que rien n'ouvre) et son texte, borné à
+/// [`MAX_PARAM_CHARS`] caractères.
+fn invalid_url(media: &str) -> Url {
+    let shown: String = media.trim().chars().take(MAX_PARAM_CHARS).collect();
+    Url::parse(&format!("invalid:{shown}")).unwrap_or_else(|_| INVALID_URL.clone())
+}
+
+static INVALID_URL: std::sync::LazyLock<Url> = std::sync::LazyLock::new(|| {
+    // Constante, vérifiée par `invalid_url_never_panics`.
+    Url::parse("invalid:segment").unwrap_or_else(|_| unreachable!("constante"))
+});
 
 /// Bases courtes de référence, à schéma spécial et non spécial.
 const PROBE_BASES: [&str; 2] = ["http://x/", "x-ma-probe://x/"];
@@ -300,49 +384,80 @@ fn shared_list(urls: &[SegmentUrl]) -> SharedList {
     let probes = PROBE_BASES.map(|b| Url::parse(b).ok());
     let mut l = SharedList {
         urls: Arc::from(urls),
-        long: None,
-        syntax: [None; 2],
-        relative: None,
-        max_rel: None,
-        max_root: None,
+        joins: Vec::with_capacity(urls.len()),
+        syntax: [Vec::new(), Vec::new()],
+        by_len: [Vec::new(), Vec::new(), Vec::new()],
     };
-    let keep_max = |slot: &mut Option<(usize, usize)>, i: usize, n: usize| {
-        if slot.is_none_or(|(_, m)| n > m) {
-            *slot = Some((i, n));
-        }
-    };
-    for (i, m) in urls.iter().enumerate() {
-        let Some(m) = m.media.as_deref().map(str::trim) else {
-            continue;
+    for (i, u) in (0u32..).zip(urls) {
+        let mut j = Join {
+            len: 0,
+            shape: Shape::Absolute,
+            syntax: [false; 2],
         };
-        if m.len() > MAX_URL_BYTES {
-            l.long.get_or_insert(i);
-            continue;
-        }
-        let mut joined = 0;
-        for (k, probe) in probes.iter().enumerate() {
-            match probe.as_ref().map(|p| p.join(m)) {
-                Some(Ok(u)) => joined = joined.max(u.as_str().len()),
-                _ => {
-                    l.syntax[k].get_or_insert(i);
+        if let Some(m) = u.media.as_deref().map(str::trim) {
+            if m.len() > MAX_URL_BYTES {
+                j.len = u32::MAX;
+            } else {
+                j.shape = if absolute(m) {
+                    Shape::Absolute
+                } else if m.starts_with('/') {
+                    // `\…` n'est un chemin absolu que sous un schéma spécial : majorée comme
+                    // relative.
+                    Shape::Root
+                } else {
+                    Shape::Relative
+                };
+                for (k, probe) in probes.iter().enumerate() {
+                    if let Some(Ok(x)) = probe.as_ref().map(|p| p.join(m)) {
+                        // Au plus 3 fois `MAX_URL_BYTES` et la base courte : tient dans `u32`.
+                        j.len = j
+                            .len
+                            .max(u32::try_from(x.as_str().len()).unwrap_or(u32::MAX));
+                    } else {
+                        j.syntax[k] = true;
+                        l.syntax[k].push(i);
+                    }
                 }
             }
+            l.by_len[j.shape as usize].push(i);
         }
-        if absolute(m) {
-            if joined > MAX_URL_BYTES {
-                l.long.get_or_insert(i);
-            }
-        } else {
-            l.relative.get_or_insert(i);
-            // `\…` n'est un chemin absolu que sous un schéma spécial : majorée comme relative.
-            if m.starts_with('/') {
-                keep_max(&mut l.max_root, i, joined);
-            } else {
-                keep_max(&mut l.max_rel, i, joined);
-            }
-        }
+        l.joins.push(j);
+    }
+    let joins = &l.joins;
+    for v in &mut l.by_len {
+        // Tri stable : à longueur égale, dans l'ordre du document.
+        v.sort_by_key(|&i| std::cmp::Reverse(joins[i as usize].len));
     }
     l
+}
+
+impl SharedList {
+    /// Entrées fautives sous `base`, pas encore parcourues d'après `done`, dans l'ordre du
+    /// document. Coût : une recherche binaire, plus les entrées nouvelles.
+    fn new_faults(&self, base: JoinBase, done: &mut Reported) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut take = |all: &[u32], upto: usize, from: &mut usize| {
+            if upto > *from {
+                out.extend_from_slice(&all[*from..upto]);
+                *from = upto;
+            }
+        };
+        let k = base.probe;
+        take(&self.syntax[k], self.syntax[k].len(), &mut done.syntax[k]);
+        for shape in [Shape::Absolute, Shape::Root, Shape::Relative] {
+            let v = &self.by_len[shape as usize];
+            let upto = if base.opaque && shape != Shape::Absolute {
+                v.len()
+            } else {
+                let room = base.room(shape);
+                v.partition_point(|&i| self.joins[i as usize].len as usize > room)
+            };
+            take(v, upto, &mut done.by_len[shape as usize]);
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
 }
 
 /// Déclarations lues par un [`Segmenter`] (chacune une fois).
@@ -374,8 +489,10 @@ pub struct Segmenter<'a> {
     /// Par déclaration seule (adresse) : la partie propre à la Representation est calculée
     /// à part ([`open_run`]), rien n'est gardé par décalage (S23).
     timelines: HashMap<usize, Prefix>,
-    /// Liste partagée et rang de la première `SegmentURL@media` trop longue.
-    lists: HashMap<(usize, usize), SharedList>,
+    lists: HashMap<(usize, usize), (Arc<SharedList>, Reported)>,
+    /// Constats de `SegmentURL` fautives rendus, et ceux au-delà de la borne.
+    url_faults: usize,
+    omitted_urls: u64,
     /// Base résolue au niveau du MPD.
     mpd_base: Option<Arc<Url>>,
     /// Base résolue jusqu'à la Period (rang) : celle du MPD partagée si la Period n'en
@@ -405,6 +522,8 @@ impl<'a> Segmenter<'a> {
             templates: HashMap::new(),
             timelines: HashMap::new(),
             lists: HashMap::new(),
+            url_faults: 0,
+            omitted_urls: 0,
             mpd_base: None,
             period_bases: HashMap::new(),
             bases: HashMap::new(),
@@ -430,15 +549,51 @@ impl<'a> Segmenter<'a> {
         t
     }
 
-    fn list(&mut self, urls: &[SegmentUrl]) -> SharedList {
-        let key = (urls.as_ptr() as usize, urls.len());
-        if let Some(l) = self.lists.get(&key) {
-            return l.clone();
+    /// `SegmentURL` fautives (Ruling 17) non rendues par les `findings` des itérateurs : au plus
+    /// [`crate::MAX_FINDINGS_PER_MESSAGE`] constats sont rendus en tout par ce [`Segmenter`].
+    #[must_use]
+    pub fn omitted_urls(&self) -> u64 {
+        self.omitted_urls
+    }
+
+    /// Liste `urls` lue une fois, et les constats de ses entrées fautives sous `base` qui n'ont
+    /// pas encore été rendus (une fois par entrée, bornés ; les suivants sont comptés).
+    fn list(
+        &mut self,
+        d: &crate::SegmentListDecl,
+        base: JoinBase,
+        findings: &mut Vec<Finding>,
+    ) -> Arc<SharedList> {
+        let key = (d.urls.as_ptr() as usize, d.urls.len());
+        let counts = &mut self.counts;
+        let (l, done) = self.lists.entry(key).or_insert_with(|| {
+            counts.lists += 1;
+            (Arc::new(shared_list(&d.urls)), Reported::default())
+        });
+        for i in l.new_faults(base, done) {
+            let i = i as usize;
+            let Some(reason) = base.fault(l.joins[i]) else {
+                continue;
+            };
+            if self.url_faults >= crate::MAX_FINDINGS_PER_MESSAGE {
+                self.omitted_urls += 1;
+                continue;
+            }
+            self.url_faults += 1;
+            let u = &l.urls[i];
+            let pos = Pos {
+                line: u.line,
+                end_line: u.line,
+                path: crate::ElementPath(format!("{}/SegmentURL[{i}]", d.pos.path.0)),
+            };
+            findings.push(malformed(
+                &pos,
+                "media",
+                u.media.as_deref().unwrap_or_default(),
+                reason,
+            ));
         }
-        self.counts.lists += 1;
-        let l = shared_list(urls);
-        self.lists.insert(key, l.clone());
-        l
+        Arc::clone(l)
     }
 
     fn prefix(&mut self, tl: &Arc<Timeline>) -> Prefix {
@@ -511,9 +666,11 @@ impl<'a> Segmenter<'a> {
     /// `dash-malformed-attribute` (`reason` `unsafe_id` : `@id` inutilisable dans un chemin ;
     /// `zero` : `@duration` ou `@timescale` nul), `dash-segment-info-conflict`,
     /// `dash-template-invalid` (modèle invalide, ou URL qui dépasserait [`MAX_URL_BYTES`]) ;
-    /// `dash-malformed-attribute` sur une `SegmentList` dont une `media` ne se joint pas à la
-    /// base (`syntax`) ou donnerait une URL de plus de [`MAX_URL_BYTES`] (`too_long`) ;
     /// rang inconnu : `dash-malformed-attribute` (`syntax`).
+    ///
+    /// Une `SegmentURL@media` qui ne se joint pas à la base (`syntax`) ou donnerait une URL de
+    /// plus de [`MAX_URL_BYTES`] (`too_long`) n'est pas une erreur (Ruling 17) : constat sur
+    /// l'entrée ([`SegmentIter::findings`]) et [`SegmentRef::invalid`].
     #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
     pub fn segments(&mut self, rep: RepRef) -> Result<SegmentIter, Finding> {
         let mpd = self.mpd;
@@ -643,40 +800,17 @@ impl<'a> Segmenter<'a> {
             let decls: Vec<_> = levels.iter().filter_map(|l| l.0.list.as_ref()).collect();
             anchor = decls.last().map_or_else(Pos::default, |d| d.pos.clone());
             common = merge_common(&decls.iter().map(|d| &d.common).collect::<Vec<_>>());
+            let join = JoinBase::of(&base);
             let urls = match decls.iter().rev().find(|d| !d.urls.is_empty()) {
-                Some(d) => {
-                    let l = self.list(&d.urls);
-                    // Jonction de chaque `media` jugée en O(1) sous cette base : erreur de
-                    // syntaxe, ou URL jointe de plus de 16 Kio (majorée par la base et la plus
-                    // longue `media` de chaque sorte), signalée ; `get` ne rend alors jamais
-                    // `None` pour une entrée de la liste.
-                    let origin = &base[..url::Position::BeforePath];
-                    let over = |m: Option<(usize, usize)>, keep: usize| {
-                        m.filter(|(_, n)| keep.saturating_add(*n) > MAX_URL_BYTES)
-                            .map(|(i, _)| i)
-                    };
-                    let syntax = l.syntax[usize::from(!special(&base))]
-                        .or(l.relative.filter(|_| base.cannot_be_a_base()));
-                    let bad = syntax.map(|i| (i, "syntax")).or_else(|| {
-                        l.long
-                            .or_else(|| over(l.max_rel, base.as_str().len()))
-                            .or_else(|| over(l.max_root, origin.len()))
-                            .map(|i| (i, "too_long"))
-                    });
-                    if let Some((i, reason)) = bad {
-                        let m = l.urls[i].media.as_deref().unwrap_or_default();
-                        return Err(malformed(&d.pos, "media", m, reason));
-                    }
-                    l.urls
-                }
-                None => Arc::from(Vec::new()),
+                Some(d) => self.list(d, join, &mut findings),
+                None => Arc::new(shared_list(&[])),
             };
             if let Some(d) = decls.iter().rev().find(|d| d.initialization.is_some())
                 && let Some(i) = &d.initialization
             {
                 it.init = resolve_init(i, &d.pos)?;
             }
-            it.source = Source::List(urls);
+            it.source = Source::List(urls, join);
             it.kind = AddressingKind::List;
         } else {
             // Fusion attribut par attribut, le niveau le plus bas l'emportant ; une URL d'init
@@ -747,8 +881,8 @@ impl<'a> Segmenter<'a> {
         let total = match &it.source {
             // Liste : autant de segments que de `SegmentURL` (bornés par la timeline s'il y en a
             // une).
-            Source::List(urls) if common.timeline.is_some() => total.min(urls.len() as u64),
-            Source::List(urls) => urls.len() as u64,
+            Source::List(l, _) if common.timeline.is_some() => total.min(l.urls.len() as u64),
+            Source::List(l, _) => l.urls.len() as u64,
             _ => total,
         };
         if total > MAX_SEGMENTS_PER_REPRESENTATION {
@@ -826,8 +960,9 @@ impl SegmentIter {
         self.anchor.clone()
     }
 
-    /// Constats du calcul : `dash-segment-count-capped` (ceux des `BaseURL` : une fois pour tout
-    /// le MPD, [`crate::base_url_findings`]).
+    /// Constats du calcul : `dash-segment-count-capped`, et `dash-malformed-attribute` sur chaque
+    /// `SegmentURL` fautive que le même [`Segmenter`] n'a pas déjà rendue (ceux des `BaseURL` : une
+    /// fois pour tout le MPD, [`crate::base_url_findings`]).
     #[must_use]
     pub fn findings(&self) -> &[Finding] {
         &self.findings
@@ -880,15 +1015,27 @@ impl SegmentIter {
             }
         }
         let number = self.start_number.checked_add(rank)?;
+        let mut line = None;
+        let mut invalid = false;
         let (uri, range, time) = match &self.source {
             Source::Template(t) => {
                 let u = t.expand(&self.rep_id, number, self.bandwidth, time)?;
                 (join_bounded(&self.base, &u)?, None, Some(time))
             }
-            Source::List(urls) => {
-                let s = urls.get(usize::try_from(rank).ok()?)?;
+            Source::List(list, base) => {
+                let i = usize::try_from(rank).ok()?;
+                let (s, join) = (list.urls.get(i)?, *list.joins.get(i)?);
+                line = Some(s.line);
                 let uri = match &s.media {
-                    Some(m) => join_bounded(&self.base, m)?,
+                    Some(m) => base
+                        .fault(join)
+                        .is_none()
+                        .then(|| join_bounded(&self.base, m))
+                        .flatten()
+                        .unwrap_or_else(|| {
+                            invalid = true;
+                            invalid_url(m)
+                        }),
                     None => (*self.base).clone(),
                 };
                 (uri, s.media_range, None)
@@ -903,11 +1050,27 @@ impl SegmentIter {
             duration,
             uri,
             range,
+            line,
+            invalid,
         })
     }
 
     /// Segments dans l'ordre, calculés un à un.
     pub fn iter(&self) -> impl Iterator<Item = SegmentRef> + '_ {
         (0..self.len).map_while(|k| self.get(k))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_url_never_panics() {
+        assert_eq!(INVALID_URL.as_str(), "invalid:segment");
+        for m in ["", "//[bad/", "http://[bad/", "\u{0}\u{7f}", "é"] {
+            assert_eq!(invalid_url(m).scheme(), "invalid");
+        }
+        assert!(invalid_url(&"é".repeat(20_000)).as_str().len() < 1_000);
     }
 }

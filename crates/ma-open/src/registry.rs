@@ -361,6 +361,9 @@ pub struct VariantInput {
     /// l'état de manifeste du moteur) : la table devient `before`, les segments listés, puis
     /// `after`. `None` : segments listés seuls.
     pub reconstructed: Option<Arc<crate::ott::Reconstructed>>,
+    /// DASH : index des `SegmentBase` déjà lus par le contrôle de fond et fichiers entiers des
+    /// serveurs sans `Range`, **un par session**. `None` : propres à cette ouverture (et HLS).
+    pub dash_indexes: Option<Arc<crate::ott::DashIndexes>>,
 }
 
 impl std::fmt::Debug for VariantInput {

@@ -1,0 +1,832 @@
+//! Representation DASH lue comme une ressource virtuelle (`DASH.SEG.06`, `DASH.VAR.01` à
+//! `DASH.VAR.03`) : sa suite de Period en Period ([`representation_chain`], `DASH.PERIOD.01`), le
+//! plan de ses segments et de ses inits ([`representation_plan`]), puis son ouverture par les
+//! lecteurs TS ou BMFF ([`open_representation`]).
+//!
+//! - **URI** : toutes viennent de [`DashModel::segments`], donc confinées par la règle d'origine
+//!   (Ruling 11) ; jamais de `OttVariant::uri` (à montrer seulement). Une URI refusée, ou un
+//!   `SegmentURL` fautif (Ruling 17), garde sa ligne, `Missing`, et le reste s'analyse.
+//! - **Jonction de Period** : un init par (Period, Representation), même si l'URL se répète : le
+//!   changement d'init ouvre la discontinuité (fMP4) ; sans init, ou en TS, le 1er segment de la
+//!   Period est marqué discontinu.
+//! - **`SegmentBase`** : segments dans l'ordre des références du `sidx` (offsets ni croissants ni
+//!   disjoints), lus par plages à travers les fichiers entiers de la session
+//!   ([`WholeFileResolver`]).
+//! - **Bornes** : [`MAX_SEGMENTS`] segments et [`MAX_URI_BYTES`] octets d'URI en tout, vérifiés
+//!   avant d'ajouter ; au-delà, un message et aucune table. `cancel` est vu dans chaque boucle.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use ma_core::{Message, Param, Severity};
+use ma_dash::{AddressingKind, ContentKind, Descriptor, Finding, Period, RepRef, Representation};
+use ma_io::{IoError, NetErrorKind, Source};
+use ma_store::Store;
+use url::Url;
+
+use super::model::{container_of, is_mp2t_profile, rep_kind};
+use super::{
+    Container, DashIndexes, DashModel, DashSegments, SidxError, SidxIndex, read_sidx_index,
+};
+use crate::bmff::{BmffExtras, BmffReader};
+use crate::messages::{OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE};
+use crate::ott::hls::{
+    OttOnly, error_code, open_error, open_fmp4, probe_variant, soft_boundaries, variant_message,
+};
+use crate::ott::manifest::{OttManifest, OttMedia};
+use crate::ott::reconstruct::Reconstructed;
+use crate::ott::table::{DashSeg, InitPlan, SegmentOrigin, SegmentPlan};
+use crate::ott::whole_files::{WholeFileResolver, WholeFiles};
+use crate::ott::{
+    ByteRange, Identity, LostSegments, MAX_SEGMENTS, OTT_PLAN_OVERFLOW, OTT_TOO_MANY_SEGMENTS,
+    REFUSED_SCHEME, SegmentTable, SegmentedSource, VariantRef, report, shown_url,
+};
+use crate::readers::{TsExtras, TsReader};
+use crate::registry::{MediaFile, OpenError, Resolver, VariantInput};
+
+/// Octets d'URI d'un plan au plus : une `BaseURL` de 16 Kio devant 200 000 segments ne doit pas
+/// en demander 3 Gio. 64 Mio : 200 000 URI de 335 octets, ou 60 000 de 1 Kio.
+pub(crate) const MAX_URI_BYTES: usize = 64 << 20;
+
+/// Descripteur d'un `AdaptationSet` qui prolonge celui d'une Period antérieure (`@value` : son
+/// `@id`).
+const PERIOD_CONTINUITY: &str = "urn:mpeg:dash:period-continuity:2015";
+
+/// Règle qui a désigné la suite d'une Representation dans une Period (Q2 : B, C prioritaire).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchRule {
+    /// Suite déclarée par le MPD : `SupplementalProperty` `period-continuity` de
+    /// l'`AdaptationSet`, sinon même `AssetIdentifier` qu'une Period déjà suivie.
+    Declared,
+    /// Mêmes `@id` d'`AdaptationSet` et de Representation que dans la Period précédente (et la
+    /// Representation de départ elle-même).
+    SameIds,
+    /// Même type de contenu, débit le plus proche.
+    ClosestBandwidth,
+}
+
+/// Representation candidate à la suite, dans sa Period.
+struct Candidate<'a> {
+    at: RepRef,
+    set_id: Option<u32>,
+    rep: &'a Representation,
+}
+
+/// Parmi `all`, la Representation de même `@id` que `like`, sinon celle du débit le plus proche
+/// (la 1re du document à égalité).
+fn closest<'c, 'a>(
+    all: impl Iterator<Item = &'c Candidate<'a>> + Clone,
+    like: &Representation,
+) -> Option<&'c Candidate<'a>>
+where
+    'a: 'c,
+{
+    let bandwidth = like.bandwidth.unwrap_or(0);
+    all.clone()
+        .find(|c| c.rep.id.is_some() && c.rep.id == like.id)
+        .or_else(|| all.min_by_key(|c| c.rep.bandwidth.unwrap_or(0).abs_diff(bandwidth)))
+}
+
+fn asset(p: &Period) -> Option<(&str, Option<&str>)> {
+    let d: &Descriptor = p.asset_identifier.as_ref()?;
+    Some((d.scheme.trim(), d.value.as_deref().map(str::trim)))
+}
+
+/// Suite de la Representation `start` dans les Period suivantes (décision Q2), chacune avec la
+/// règle qui l'a désignée. Dans l'ordre : `period-continuity` d'un `AdaptationSet` ; Period du même
+/// `AssetIdentifier` qu'une Period déjà suivie (la suite est alors celle de **cette** Period, même
+/// si une publicité les sépare : même `@id` d'`AdaptationSet` s'il existe, puis même `@id` de
+/// Representation, sinon débit le plus proche) ; mêmes `@id` ; même type de contenu et débit le
+/// plus proche. Seules les Representations de même type et de même conteneur (TS ou fMP4)
+/// sont candidates.
+///
+/// Sans candidate, la chaîne s'arrête : le message `dash-period-no-match` (Info, Period) situe
+/// la Period qui l'interrompt.
+///
+/// # Panics
+/// Si `start` ne désigne aucune Representation du MPD.
+#[must_use]
+pub fn representation_chain(
+    m: &DashModel,
+    start: RepRef,
+) -> (Vec<(RepRef, MatchRule)>, Option<Message>) {
+    let kind = rep_kind(m.set(start), m.rep(start));
+    let mp2t = is_mp2t_profile(&m.mpd);
+    let container = container_of(mp2t, m.rep(start));
+    let mut chain = vec![(start, MatchRule::SameIds)];
+    // Dernière étape de la chaîne par `Period@id` et par `AssetIdentifier`.
+    let mut by_id: HashMap<&str, RepRef> = HashMap::new();
+    let mut by_asset: HashMap<(&str, Option<&str>), RepRef> = HashMap::new();
+    let mut prev = start;
+    for (pi, p) in (0u32..).zip(&m.mpd.periods).skip(start.period as usize) {
+        if pi > start.period {
+            let candidates = candidates(p, pi, (kind, container, mp2t));
+            let Some((next, rule)) = next_of(m, p, &candidates, prev, &by_id, &by_asset) else {
+                return (chain, Some(no_match(m, pi)));
+            };
+            chain.push((next, rule));
+            prev = next;
+        }
+        if let Some(id) = p.id.as_deref() {
+            by_id.insert(id.trim(), prev);
+        }
+        if let Some(a) = asset(p) {
+            by_asset.insert(a, prev);
+        }
+    }
+    (chain, None)
+}
+
+/// Representations de la Period `p` (rang `pi`) de ce type et de ce conteneur.
+fn candidates(
+    p: &Period,
+    pi: u32,
+    (kind, container, mp2t): (ContentKind, Container, bool),
+) -> Vec<Candidate<'_>> {
+    let mut out = Vec::new();
+    for (si, a) in (0u32..).zip(&p.adaptation_sets) {
+        for (ri, r) in (0u32..).zip(&a.representations) {
+            if rep_kind(a, r) == kind && container_of(mp2t, r) == container {
+                out.push(Candidate {
+                    at: RepRef {
+                        period: pi,
+                        set: si,
+                        rep: ri,
+                    },
+                    set_id: a.id,
+                    rep: r,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn next_of<'a>(
+    m: &'a DashModel,
+    p: &'a Period,
+    all: &[Candidate<'a>],
+    prev: RepRef,
+    by_id: &HashMap<&'a str, RepRef>,
+    by_asset: &HashMap<(&'a str, Option<&'a str>), RepRef>,
+) -> Option<(RepRef, MatchRule)> {
+    // `period-continuity` : `AdaptationSet` de même `@id` que celui qu'il prolonge d'abord.
+    let mut declared: Option<(&Candidate<'_>, RepRef)> = None;
+    for set in all.chunk_by(|a, b| a.at.set == b.at.set) {
+        let a = &p.adaptation_sets[set[0].at.set as usize];
+        for from in a
+            .supplemental
+            .iter()
+            .filter(|d| d.scheme.trim() == PERIOD_CONTINUITY)
+            .filter_map(|d| by_id.get(d.value.as_deref()?.trim()))
+        {
+            let same = a.id.is_some() && a.id == m.set(*from).id;
+            if declared.is_none() || same {
+                declared = closest(set.iter(), m.rep(*from)).map(|c| (c, *from));
+            }
+            if same {
+                return declared.map(|(c, _)| (c.at, MatchRule::Declared));
+            }
+        }
+    }
+    if let Some((c, _)) = declared {
+        return Some((c.at, MatchRule::Declared));
+    }
+    if let Some(from) = asset(p).and_then(|a| by_asset.get(&a)) {
+        let id = m.set(*from).id;
+        let same_set = all.iter().filter(|c| id.is_some() && c.set_id == id);
+        let like = m.rep(*from);
+        return closest(same_set, like)
+            .or_else(|| closest(all.iter(), like))
+            .map(|c| (c.at, MatchRule::Declared));
+    }
+    let (set_id, like) = (m.set(prev).id, m.rep(prev));
+    all.iter()
+        .find(|c| c.set_id == set_id && c.rep.id.is_some() && c.rep.id == like.id)
+        .map(|c| (c.at, MatchRule::SameIds))
+        .or_else(|| {
+            let bandwidth = like.bandwidth.unwrap_or(0);
+            all.iter()
+                .min_by_key(|c| c.rep.bandwidth.unwrap_or(0).abs_diff(bandwidth))
+                .map(|c| (c.at, MatchRule::ClosestBandwidth))
+        })
+}
+
+fn finding(
+    def: &'static ma_core::MsgDef,
+    severity: Severity,
+    pos: ma_dash::Pos,
+    params: Vec<(&'static str, Param)>,
+) -> Message {
+    Finding {
+        pos,
+        def,
+        severity,
+        sub_family: ma_dash::messages::sub_family(def),
+        params,
+    }
+    .to_message()
+}
+
+/// `dash-period-no-match` : la Period de rang `pi` interrompt la chaîne.
+fn no_match(m: &DashModel, pi: u32) -> Message {
+    let pos = m
+        .mpd
+        .periods
+        .get(pi as usize)
+        .map_or_else(ma_dash::Pos::default, |p| p.pos.clone());
+    finding(
+        &ma_dash::messages::DASH_PERIOD_NO_MATCH,
+        Severity::Info,
+        pos,
+        vec![("period", Param::UInt(u64::from(pi)))],
+    )
+}
+
+/// Plan d'une Representation et de sa suite.
+pub(crate) struct RepPlan {
+    pub(crate) segments: Vec<SegmentPlan>,
+    pub(crate) inits: Vec<InitPlan>,
+    pub(crate) container: Container,
+    /// Segments reconstitués placés avant les autres.
+    pub(crate) before: usize,
+    /// Constats du plan : `sidx` fils vides, Period illisible qui arrête la suite.
+    pub(crate) messages: Vec<Message>,
+    /// Une Period illisible a arrêté le plan avant la fin de la chaîne.
+    pub(crate) stopped: bool,
+}
+
+/// Plan impossible.
+#[derive(Debug)]
+pub(crate) enum PlanError {
+    Cancelled,
+    /// La Representation de départ est illisible pour ce motif, déjà situé (constat du manifeste)
+    /// ou propre à la requête.
+    Net {
+        kind: NetErrorKind,
+        url: String,
+    },
+    /// Refus à signaler : borne, index incohérent.
+    Refused(Box<Message>),
+}
+
+/// Ce qu'il faut pour lire l'index d'un `SegmentBase`.
+pub(crate) struct IndexSource<'a> {
+    pub(crate) indexes: &'a DashIndexes,
+    pub(crate) files: &'a WholeFiles,
+    pub(crate) resolver: &'a Arc<dyn Resolver>,
+}
+
+/// Plage DASH (bornes incluses) en plage d'origine (R10) ; `None` si sa longueur déborde.
+fn byte_range(r: ma_dash::ByteRange) -> Option<ByteRange> {
+    let len = r.end_incl.checked_sub(r.start)?.checked_add(1)?;
+    r.start.checked_add(len)?;
+    Some(ByteRange {
+        len,
+        offset: r.start,
+    })
+}
+
+/// Plage d'une ressource à lire. Refusée ou fautive : sans plage, pour que le dimensionnement la
+/// voie `Missing` (une plage a une taille connue, elle ne serait refusée qu'à la lecture).
+fn range_of(uri: &Url, r: Option<ma_dash::ByteRange>) -> Option<ByteRange> {
+    r.filter(|_| uri.scheme() != REFUSED_SCHEME && uri.scheme() != "invalid")
+        .and_then(byte_range)
+}
+
+#[allow(clippy::cast_precision_loss)] // secondes, pour l'affichage
+fn secs(ns: u128) -> f64 {
+    ns as f64 / 1e9
+}
+
+fn ticks_ns(ticks: u64, timescale: u32) -> u128 {
+    u128::from(ticks) * 1_000_000_000 / u128::from(timescale.max(1))
+}
+
+/// Segment d'une Period, avant sa place dans la ressource virtuelle.
+struct Item {
+    uri: Url,
+    range: Option<ma_dash::ByteRange>,
+    origin: SegmentOrigin,
+    /// Début dans la Period et durée, en nanosecondes.
+    start: u128,
+    duration: u128,
+    number: Option<u64>,
+    time: Option<u64>,
+}
+
+struct Builder<'a> {
+    m: &'a DashModel,
+    source: IndexSource<'a>,
+    cancel: &'a AtomicBool,
+    out: RepPlan,
+    uri_bytes: usize,
+}
+
+impl Builder<'_> {
+    fn check(&self) -> Result<(), PlanError> {
+        if self.cancel.load(Ordering::SeqCst) {
+            Err(PlanError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Place pour `more` segments de plus, avant d'en ajouter un seul.
+    fn room(&self, more: u64) -> Result<(), PlanError> {
+        let count = (self.out.segments.len() as u64).saturating_add(more);
+        if count <= u64::from(MAX_SEGMENTS) {
+            return Ok(());
+        }
+        Err(PlanError::Refused(Box::new(too_many(count))))
+    }
+
+    fn charge(&mut self, uri: &Url) -> Result<(), PlanError> {
+        self.uri_bytes = self.uri_bytes.saturating_add(uri.as_str().len());
+        if self.uri_bytes <= MAX_URI_BYTES {
+            return Ok(());
+        }
+        Err(PlanError::Refused(Box::new(finding(
+            &ma_dash::messages::DASH_SEGMENT_URIS_TOO_LARGE,
+            Severity::Error,
+            self.m.mpd.pos.clone(),
+            vec![("limit", Param::UInt(MAX_URI_BYTES as u64))],
+        ))))
+    }
+
+    /// Init de la Period : une entrée neuve, même si l'URL se répète.
+    fn init(&mut self, uri: Url, range: Option<ma_dash::ByteRange>) -> Result<u32, PlanError> {
+        self.charge(&uri)?;
+        let k = u32::try_from(self.out.inits.len()).unwrap_or(u32::MAX);
+        self.out.inits.push(InitPlan {
+            byterange: range_of(&uri, range),
+            uri,
+        });
+        Ok(k)
+    }
+
+    /// Segment de rang `rank` dans la Period de `r`.
+    fn push(
+        &mut self,
+        r: RepRef,
+        rank: u64,
+        init: Option<u32>,
+        item: Item,
+    ) -> Result<(), PlanError> {
+        self.check()?;
+        self.charge(&item.uri)?;
+        let base = u128::from(self.m.mpd.periods[r.period as usize].resolved_start.0);
+        // Jonction de Period : le changement d'init l'ouvre ; à défaut (et en TS), le segment.
+        let discontinuity = rank == 0
+            && !self.out.segments.is_empty()
+            && (init.is_none() || self.out.container == Container::Mp2t);
+        self.out.segments.push(SegmentPlan {
+            seq: (u64::from(r.period) << 32) | rank,
+            byterange: range_of(&item.uri, item.range),
+            uri: item.uri,
+            origin: item.origin,
+            declared_start: Some(secs(base + item.start)),
+            declared_duration: Some(secs(item.duration)),
+            discontinuity,
+            key: None,
+            init,
+            dash: Some(DashSeg {
+                period: r.period,
+                number: item.number,
+                time: item.time,
+            }),
+        });
+        Ok(())
+    }
+
+    /// Segments de `r` à la suite du plan.
+    fn period(&mut self, segs: &DashSegments, r: RepRef) -> Result<(), PlanError> {
+        if segs.kind() == AddressingKind::Base {
+            return self.single_file(segs, r);
+        }
+        self.room(segs.len())?;
+        if segs.is_empty() {
+            return Ok(());
+        }
+        let init = match segs.init() {
+            Some((uri, range)) => Some(self.init(uri, range)?),
+            None => None,
+        };
+        for rank in 0..segs.len() {
+            let item =
+                match segs.get(rank) {
+                    Some(s) => Item {
+                        origin: s.line.map_or(SegmentOrigin::Computed, |line| {
+                            SegmentOrigin::Listed { line }
+                        }),
+                        uri: s.uri,
+                        range: s.range,
+                        start: u128::from(s.start.0),
+                        duration: u128::from(s.duration.0),
+                        number: s.number,
+                        time: s.time,
+                    },
+                    // Numéro ou instant hors des entiers : la ligne reste, injoignable.
+                    None => Item {
+                        uri: invalid(),
+                        range: None,
+                        origin: SegmentOrigin::Computed,
+                        start: 0,
+                        duration: 0,
+                        number: None,
+                        time: None,
+                    },
+                };
+            self.push(r, rank, init, item)?;
+        }
+        Ok(())
+    }
+
+    /// Representation d'un seul fichier : les références de son `sidx`, ou le fichier entier sans
+    /// déclaration `SegmentBase` (`BaseURL` seule).
+    fn single_file(&mut self, segs: &DashSegments, r: RepRef) -> Result<(), PlanError> {
+        let Some(file) = segs.file() else {
+            return Ok(());
+        };
+        let Some(decl) = segs.base() else {
+            // Sans `BaseURL`, la base est le MPD : `dash-no-segment-info` au rapport du manifeste.
+            if file == self.m.location {
+                return Err(PlanError::Net {
+                    kind: NetErrorKind::Protocol,
+                    url: shown_url(&file),
+                });
+            }
+            self.room(1)?;
+            let p = &self.m.mpd.periods[r.period as usize];
+            let item = Item {
+                uri: file,
+                range: None,
+                origin: SegmentOrigin::Listed {
+                    line: self.m.rep(r).pos.line,
+                },
+                start: 0,
+                duration: u128::from(p.resolved_duration.map_or(0, |d| d.0)),
+                number: None,
+                time: None,
+            };
+            return self.push(r, 0, None, item);
+        };
+        let index = self.index(&file, decl, r)?;
+        self.room(index.segments.len() as u64)?;
+        let first = index.segments.iter().map(|s| s.range.start).min();
+        // Sans `Initialization` : le fichier s'initialise seul, par ce qui précède son index.
+        let init = segs.init().or_else(|| {
+            let index = decl.index_range.map(|x| x.start).filter(|&x| x > 0);
+            let end = index.into_iter().chain(first).min()?.checked_sub(1)?;
+            let range = ma_dash::ByteRange {
+                start: 0,
+                end_incl: end,
+            };
+            (self.out.container == Container::Mp4).then(|| (file.clone(), Some(range)))
+        });
+        let init = match init {
+            Some((uri, range)) => Some(self.init(uri, range)?),
+            None => None,
+        };
+        let offset = ticks_ns(
+            decl.presentation_time_offset.unwrap_or(0),
+            decl.timescale.unwrap_or(1),
+        );
+        for (rank, s) in (0u64..).zip(&index.segments) {
+            let item = Item {
+                uri: file.clone(),
+                range: Some(s.range),
+                origin: SegmentOrigin::Listed {
+                    line: decl.pos.line,
+                },
+                start: ticks_ns(s.start, index.timescale).saturating_sub(offset),
+                duration: ticks_ns(u64::from(s.duration), index.timescale),
+                number: None,
+                time: None,
+            };
+            self.push(r, rank, init, item)?;
+        }
+        Ok(())
+    }
+
+    /// Index de `r` : celui de la session, sinon lu maintenant et partagé.
+    fn index(
+        &mut self,
+        file: &Url,
+        decl: &ma_dash::SegmentBaseDecl,
+        r: RepRef,
+    ) -> Result<Arc<SidxIndex>, PlanError> {
+        if let Some(i) = self.source.indexes.get(r) {
+            return Ok(i);
+        }
+        let read = read_sidx_index(
+            file,
+            decl,
+            self.source.resolver,
+            Some(self.source.files),
+            self.cancel,
+        );
+        match read {
+            Ok(i) => {
+                let i = Arc::new(i);
+                self.source.indexes.insert(r, Arc::clone(&i));
+                self.out
+                    .messages
+                    .extend(i.finding(decl).map(|f| f.to_message()));
+                Ok(i)
+            }
+            Err(SidxError::Net(NetErrorKind::Cancelled)) => Err(PlanError::Cancelled),
+            Err(e) => Err(match e.finding(decl) {
+                Some(f) => PlanError::Refused(Box::new(f.to_message())),
+                None => PlanError::Net {
+                    kind: e.net_kind(),
+                    url: shown_url(file),
+                },
+            }),
+        }
+    }
+
+    /// Reconstitués avant et après les segments du MPD (comme HLS), avec l'init et la Period du
+    /// segment qu'ils touchent.
+    fn reconstructed(&mut self, extra: &Reconstructed) -> Result<(), PlanError> {
+        self.room((extra.before.len() as u64).saturating_add(extra.after.len() as u64))?;
+        let edge = |s: Option<&SegmentPlan>| {
+            let init = s.and_then(|s| s.init);
+            let period = s.and_then(|s| s.dash).map_or(0, |d| d.period);
+            move |p: &SegmentPlan| {
+                let mut p = p.clone();
+                p.init = init;
+                p.dash = p.dash.or(Some(DashSeg {
+                    period,
+                    number: None,
+                    time: None,
+                }));
+                p
+            }
+        };
+        let before: Vec<_> = extra
+            .before
+            .iter()
+            .map(edge(self.out.segments.first()))
+            .collect();
+        let after: Vec<_> = extra
+            .after
+            .iter()
+            .map(edge(self.out.segments.last()))
+            .collect();
+        for p in before.iter().chain(&after) {
+            self.check()?;
+            self.charge(&p.uri)?;
+        }
+        self.out.before = before.len();
+        self.out.segments.splice(0..0, before);
+        self.out.segments.extend(after);
+        Ok(())
+    }
+}
+
+/// URI d'un segment incalculable : aucun résolveur ne l'ouvre.
+fn invalid() -> Url {
+    Url::parse("invalid:segment").unwrap_or_else(|_| unreachable!("constante"))
+}
+
+fn too_many(count: u64) -> Message {
+    variant_message(
+        super::OttFormat::Dash,
+        &OTT_TOO_MANY_SEGMENTS,
+        Severity::Error,
+    )
+    .param("count", Param::UInt(count))
+    .param("max", Param::UInt(u64::from(MAX_SEGMENTS)))
+}
+
+/// Plan des segments et des inits de `chain` ([`representation_chain`]), Period après Period ;
+/// `extra` : segments reconstitués. L'index d'un `SegmentBase` absent de `source.indexes` est lu
+/// ici. Une Period illisible **après la 1re** arrête le plan, avec son message et
+/// `dash-period-no-match` : les précédentes restent analysables.
+///
+/// # Errors
+/// [`PlanError`] : annulation, Representation de départ illisible, bornes dépassées.
+pub(crate) fn representation_plan(
+    m: &DashModel,
+    chain: &[(RepRef, MatchRule)],
+    source: IndexSource<'_>,
+    extra: Option<&Reconstructed>,
+    cancel: &AtomicBool,
+) -> Result<RepPlan, PlanError> {
+    let container = chain
+        .first()
+        .map_or(Container::Mp4, |(r, _)| m.container(*r));
+    let mut b = Builder {
+        m,
+        source,
+        cancel,
+        out: RepPlan {
+            segments: Vec::new(),
+            inits: Vec::new(),
+            container,
+            before: 0,
+            messages: Vec::new(),
+            stopped: false,
+        },
+        uri_bytes: 0,
+    };
+    let mut sg = m.segmenter();
+    for (k, (r, _)) in chain.iter().enumerate() {
+        b.check()?;
+        // Erreur d'adressage : déjà au rapport du manifeste, située.
+        let done = match m.segments_in(&mut sg, *r) {
+            Ok(segs) => b.period(&segs, *r).map_err(|e| (e, segs.anchor())),
+            Err(f) => Err((
+                PlanError::Net {
+                    kind: NetErrorKind::Protocol,
+                    url: shown_url(&m.base_url(*r)),
+                },
+                f.pos,
+            )),
+        };
+        let Err((e, pos)) = done else { continue };
+        match e {
+            PlanError::Cancelled => return Err(e),
+            _ if k == 0 => return Err(e),
+            // Borne dépassée : la table entière est refusée, comme en HLS.
+            PlanError::Refused(msg) if is_bound(&msg) => {
+                return Err(PlanError::Refused(msg));
+            }
+            PlanError::Refused(msg) => b.out.messages.push(*msg),
+            PlanError::Net { kind, url } if kind != NetErrorKind::Protocol => {
+                let (code, status) = error_code(&kind);
+                b.out.messages.push(finding(
+                    &ma_dash::messages::DASH_INDEX_UNREACHABLE,
+                    Severity::Error,
+                    pos,
+                    vec![
+                        ("error", Param::Text(code.to_owned())),
+                        ("status", Param::UInt(status)),
+                        ("uri", Param::Text(url)),
+                    ],
+                ));
+            }
+            PlanError::Net { .. } => {}
+        }
+        b.out.messages.push(no_match(m, r.period));
+        b.out.stopped = true;
+        break;
+    }
+    if let Some(x) = extra {
+        b.reconstructed(x)?;
+    }
+    Ok(b.out)
+}
+
+/// Protection déclarée d'une variante TS (échantillons chiffrés) : indexée, pas décodée, comme
+/// `SAMPLE-AES` ; un fMP4 la porte dans ses boîtes (`sinf`).
+fn report_ts_protection(manifest: &OttManifest, n: u32, store: &Arc<Store>) -> bool {
+    let v = manifest.variants.get(n as usize);
+    let Some(k) = v.and_then(|v| v.encryption.as_ref()) else {
+        return false;
+    };
+    let m = variant_message(manifest.format, &OTT_ENCRYPTED_NO_DECODE, Severity::Warning);
+    report(
+        store,
+        vec![m.param("method", Param::Text(k.method.clone()))],
+    );
+    true
+}
+
+/// Suite de `start` et son plan, message de fin de suite compris.
+fn planned(
+    m: &DashModel,
+    start: RepRef,
+    source: IndexSource<'_>,
+    extra: Option<&Reconstructed>,
+    cancel: &AtomicBool,
+) -> Result<RepPlan, PlanError> {
+    let (chain, end) = representation_chain(m, start);
+    let mut plan = representation_plan(m, &chain, source, extra, cancel)?;
+    // Une Period illisible a déjà arrêté le plan plus tôt, avec le même message.
+    plan.messages.extend(end.filter(|_| !plan.stopped));
+    Ok(plan)
+}
+
+/// Messages d'une borne du plan entier, pas d'une Period.
+fn is_bound(m: &Message) -> bool {
+    m.id == OTT_TOO_MANY_SEGMENTS.id || m.id == ma_dash::messages::DASH_SEGMENT_URIS_TOO_LARGE.id
+}
+
+/// Ouvre la Representation `which` de `manifest` (décisions Q2 et Q7) : sa suite de Period en
+/// Period, son plan, sa table, puis le lecteur de son conteneur. Un rendu audio n'a que sa table
+/// (`ott-audio-rendition-m9`, comme HLS).
+///
+/// # Errors
+/// `Abandoned` (jeton levé) ; `Io(Net)` : adressage de la Representation incalculable
+/// (`Protocol`, situé au rapport du manifeste) ou index injoignable ; celles du
+/// dimensionnement et du lecteur.
+pub(crate) fn open_representation(
+    (ts, bmff): (&TsReader, &BmffReader),
+    manifest: &Arc<OttManifest>,
+    which: VariantRef,
+    input: VariantInput,
+    store: Arc<Store>,
+) -> Result<Box<dyn MediaFile>, OpenError> {
+    let m = manifest.dash().ok_or(OpenError::Unrecognized)?;
+    let (reps, n) = match which {
+        VariantRef::Variant(n) => (&m.variant_reps, n),
+        VariantRef::Rendition(n) => (&m.rendition_reps, n),
+    };
+    let start = *reps.get(n as usize).ok_or(OpenError::NotFound)?;
+    let ott = |table: Option<Arc<SegmentTable>>| OttMedia {
+        manifest: Arc::clone(manifest),
+        variant: Some(which),
+        table,
+    };
+    let only = |table, msgs: Vec<Message>| {
+        report(&store, msgs);
+        Ok(Box::new(OttOnly::new(
+            Arc::clone(&store),
+            ott(table),
+            Arc::clone(&input.cancel),
+        )) as Box<dyn MediaFile>)
+    };
+    let message = |def, severity| variant_message(manifest.format, def, severity);
+
+    let indexes = input.dash_indexes.clone().unwrap_or_default();
+    let files = indexes
+        .whole_files(&input.workspace)
+        .map_err(OpenError::Workspace)?;
+    let source = IndexSource {
+        indexes: &indexes,
+        files: &files,
+        resolver: &input.resolver,
+    };
+    let extra = input.reconstructed.as_deref();
+    let mut plan = match planned(m, start, source, extra, &input.cancel) {
+        Ok(p) => p,
+        Err(PlanError::Cancelled) => return Err(OpenError::Abandoned),
+        Err(PlanError::Net { kind, url }) => return Err(open_error(IoError::Net { kind, url })),
+        Err(PlanError::Refused(msg)) => return only(None, vec![*msg]),
+    };
+    report(&store, std::mem::take(&mut plan.messages));
+
+    let resolver: Arc<dyn Resolver> = Arc::new(WholeFileResolver {
+        inner: Arc::clone(&input.resolver),
+        files,
+        cancel: Arc::clone(&input.cancel),
+    });
+    let count = plan.segments.len() as u64;
+    let built = SegmentedSource::build_with_inits(
+        plan.segments,
+        plan.inits,
+        resolver,
+        Arc::clone(&input.cache),
+        Arc::new(Identity),
+        Arc::clone(&input.cancel),
+    );
+    let (src, table) = match built {
+        Ok(b) => b,
+        Err(IoError::InvalidData(id)) if id == OTT_PLAN_OVERFLOW.id => {
+            return only(None, vec![message(&OTT_PLAN_OVERFLOW, Severity::Error)]);
+        }
+        Err(IoError::InvalidData(id)) if id == OTT_TOO_MANY_SEGMENTS.id => {
+            return only(None, vec![too_many(count)]);
+        }
+        Err(_) if input.cancel.load(Ordering::SeqCst) => return Err(OpenError::Abandoned),
+        Err(e) => return Err(open_error(e)),
+    };
+    let lost = || LostSegments::new(Arc::clone(&table)).drain();
+    if let VariantRef::Rendition(_) = which {
+        let mut msgs = lost();
+        let name = m.rep(start).id.clone();
+        msgs.push(message(&OTT_AUDIO_RENDITION_M9, Severity::Info).param(
+            "name",
+            Param::Text(name.unwrap_or_else(|| start.rep.to_string())),
+        ));
+        return only(Some(Arc::clone(&table)), msgs);
+    }
+    // Aucun segment lisible : la table et la cause de chaque absence, plutôt qu'une erreur.
+    if table.total_len() == 0 {
+        return only(Some(Arc::clone(&table)), lost());
+    }
+    let limits = soft_boundaries(&table, plan.before);
+    if plan.container == Container::Mp4 {
+        let extras = BmffExtras {
+            table: Arc::clone(&table),
+            ott: Some(ott(Some(Arc::clone(&table)))),
+            session: Arc::clone(&input.cancel),
+            soft_boundaries: limits,
+        };
+        return open_fmp4(src, &table, (input.workspace, extras), store, bmff);
+    }
+    let kind = probe_variant(&src, &table)?;
+    let encrypted = report_ts_protection(manifest, n, &store);
+    let extras = TsExtras {
+        discontinuities: table.discontinuities(),
+        soft_boundaries: limits,
+        workspace: Some(Arc::clone(&input.workspace)),
+        ott: Some(ott(Some(Arc::clone(&table)))),
+        session: Some(Arc::clone(&input.cancel)),
+        encrypted,
+    };
+    ts.open_media(Source::Segmented(Arc::new(src)), kind, store, extras)
+}

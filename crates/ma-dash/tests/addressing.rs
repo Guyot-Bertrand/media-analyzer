@@ -732,9 +732,6 @@ fn oversized_urls_refused() {
         assert_eq!(reason(&f).as_deref(), Some("too_long"), "{body:.80}");
     };
     too_long(&format!(
-        r#"<SegmentList duration="2" timescale="1"><SegmentURL media="s0"/><SegmentURL media="{long}"/></SegmentList>"#
-    ));
-    too_long(&format!(
         r#"<SegmentList duration="2" timescale="1"><Initialization sourceURL="{long}"/><SegmentURL media="s0"/></SegmentList>"#
     ));
     too_long(&format!(
@@ -925,36 +922,105 @@ fn bases_shared_when_level_has_none() {
     assert_eq!(sg.prepared().bases, 3);
 }
 
-/// `SegmentURL@media` court dont la jonction échoue (re-revue T6 n° 3) : erreur de syntaxe, ou
-/// URL jointe de plus de 16 Kio sous une base longue, signalée par `dash-malformed-attribute`
-/// (`syntax` ou `too_long`), jamais un segment sans URI en silence. Sous la même base longue, un
-/// `media` à chemin absolu (`/…`) reste calculable.
+/// MPD d'une Representation : `base` et `SegmentList` des `media`.
+fn list_mpd(base: &str, medias: &[&str]) -> String {
+    let mut urls = String::new();
+    for m in medias {
+        let _ = write!(urls, r#"<SegmentURL media="{m}"/>"#);
+    }
+    one_rep(
+        "PT6S",
+        &format!(
+            r#"<BaseURL>{base}</BaseURL><SegmentList duration="2" timescale="1">{urls}</SegmentList>"#
+        ),
+        r#"id="v""#,
+        "",
+    )
+}
+
+/// `SegmentURL@media` dont la jonction échoue, ou trop longue (Ruling 17) : un constat situé sur
+/// l'entrée, l'entrée marquée invalide à son rang, le reste de la liste calculable.
 #[covers("DASH.SEG.03")]
 #[test]
-fn segment_url_join_failure_reported() {
-    let list = |base: &str, media: &str| {
-        one_rep(
-            "PT4S",
-            &format!(
-                r#"<BaseURL>{base}</BaseURL><SegmentList duration="2" timescale="1"><SegmentURL media="s0.m4s"/><SegmentURL media="{media}"/></SegmentList>"#
-            ),
-            r#"id="v""#,
-            "",
-        )
+fn faulty_segment_url_keeps_the_rest() {
+    let check = |base: &str, medias: &[&str], bad: &[(usize, &str)]| {
+        let (mpd, loc) = mpd_at(&list_mpd(base, medias), "http://h/a/m.mpd");
+        let it = segments(&mpd, rep(0, 0), &loc).unwrap();
+        assert_eq!(it.len(), medias.len() as u64);
+        let got: Vec<_> = it.iter().collect();
+        assert_eq!(got.len(), medias.len(), "aucune entrée ne coupe la liste");
+        for (i, s) in got.iter().enumerate() {
+            assert_eq!(s.invalid, bad.iter().any(|(k, _)| *k == i), "entrée {i}");
+            assert_eq!(s.rank as usize, i);
+            if s.invalid {
+                assert_eq!(s.uri.scheme(), "invalid");
+                assert!(s.uri.as_str().len() < 600);
+            }
+        }
+        let found: Vec<_> = it
+            .findings()
+            .iter()
+            .map(|f| {
+                assert_eq!(f.def.id, "dash-malformed-attribute");
+                assert!(f.pos.line > 0);
+                (f.pos.path.0.clone(), reason(f).unwrap())
+            })
+            .collect();
+        let want: Vec<_> = bad
+            .iter()
+            .map(|(k, r)| {
+                (
+                    format!("Period[0]/AdaptationSet[0]/SegmentList[0]/SegmentURL[{k}]"),
+                    (*r).to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(found, want);
     };
-    let (mpd, loc) = mpd_at(&list("http://h/b/", "http://[bad/"), "http://h/a/m.mpd");
-    let f = segments(&mpd, rep(0, 0), &loc).unwrap_err();
-    assert_eq!(f.def.id, "dash-malformed-attribute");
-    assert_eq!(reason(&f).as_deref(), Some("syntax"));
-
     let long = format!("http://h/{}/", "a".repeat(MAX_URL_BYTES - 16));
-    let (mpd, loc) = mpd_at(&list(&long, "s1.m4s"), "http://h/a/m.mpd");
-    let f = segments(&mpd, rep(0, 0), &loc).unwrap_err();
-    assert_eq!(f.def.id, "dash-malformed-attribute");
-    assert_eq!(reason(&f).as_deref(), Some("too_long"));
+    let huge = "b".repeat(MAX_URL_BYTES + 1);
+    check(
+        "http://h/b/",
+        &["s0", "http://[bad/", "s2"],
+        &[(1, "syntax")],
+    );
+    check(
+        "http://h/b/",
+        &["http://[a/", "s1", &huge],
+        &[(0, "syntax"), (2, "too_long")],
+    );
+    // Sous une base longue, seules les `media` relatives débordent.
+    check(&long, &["/s0", "s1.m4s", "http://x/s2"], &[(1, "too_long")]);
+}
 
-    let text = list(&long, "/s1.m4s").replace(r#"media="s0.m4s""#, r#"media="/s0.m4s""#);
+/// Constats d'entrées fautives d'une liste héritée : une fois par entrée pour tout le calcul, et
+/// au plus `MAX_FINDINGS_PER_MESSAGE` ; les suivants sont comptés.
+#[covers("DASH.SEG.03")]
+#[test]
+fn faulty_segment_urls_bounded_and_shared() {
+    let n = ma_dash::MAX_FINDINGS_PER_MESSAGE + 50;
+    let urls = r#"<SegmentURL media="http://[bad/"/>"#.repeat(n);
+    let mut reps = String::new();
+    for i in 0..20 {
+        let _ = write!(reps, r#"<Representation id="r{i}" bandwidth="1"/>"#);
+    }
+    let text = format!(
+        r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S"><Period><AdaptationSet mimeType="video/mp4"><SegmentList duration="2">{urls}</SegmentList>{reps}</AdaptationSet></Period></MPD>"#
+    );
     let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
-    let it = segments(&mpd, rep(0, 0), &loc).unwrap();
-    assert_eq!(uris(&it), ["http://h/s0.m4s", "http://h/s1.m4s"]);
+    let mut sg = Segmenter::new(&mpd, &loc);
+    let found: usize = (0..20)
+        .map(|i| {
+            sg.segments(RepRef {
+                period: 0,
+                set: 0,
+                rep: i,
+            })
+            .unwrap()
+            .findings()
+            .len()
+        })
+        .sum();
+    assert_eq!(found, ma_dash::MAX_FINDINGS_PER_MESSAGE);
+    assert_eq!(sg.omitted_urls(), 50);
 }

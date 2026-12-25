@@ -299,6 +299,7 @@ fn isolated_gap_is_missing_row() {
                 cancel: Arc::clone(&e.cancel),
                 workspace: Arc::clone(&ws),
                 reconstructed: Some(r),
+                dash_indexes: None,
             },
             ws.create_store(StoreOptions::default()).unwrap(),
         )
@@ -638,6 +639,7 @@ fn boundary_defect_downgraded() {
                 cancel: Arc::clone(&e.cancel),
                 workspace: Arc::clone(&ws),
                 reconstructed: Some(r),
+                dash_indexes: None,
             },
             ws.create_store(StoreOptions::default()).unwrap(),
         )

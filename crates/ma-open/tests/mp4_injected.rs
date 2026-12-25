@@ -172,6 +172,7 @@ fn indexed(path: &Path, ws: &Arc<Workspace>, name: &str) -> Box<dyn MediaFile> {
             cancel: Arc::new(AtomicBool::new(false)),
             workspace: Arc::clone(ws),
             reconstructed: None,
+            dash_indexes: None,
         };
         let store = ws.create_store(StoreOptions::default()).unwrap();
         registry

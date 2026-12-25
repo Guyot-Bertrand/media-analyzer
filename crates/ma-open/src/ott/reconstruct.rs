@@ -450,6 +450,7 @@ impl Maker {
             discontinuity: false,
             key: self.key.clone(),
             init: None,
+            dash: None,
         })
     }
 }

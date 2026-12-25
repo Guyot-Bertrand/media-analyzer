@@ -80,6 +80,7 @@ fn lone_fragment_with_init_matches_framemd5() {
         cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         workspace: Arc::clone(&ws),
         reconstructed: None,
+        dash_indexes: None,
     };
     let m = Registry::mvp()
         .open_with_init(

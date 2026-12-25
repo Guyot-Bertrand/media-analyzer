@@ -233,6 +233,30 @@ pub const DASH_INDEX_RANGE_INVALID: MsgDef = MsgDef {
     id: "dash-index-range-invalid",
     params: &["range", "reason", "limit"],
 };
+/// Avertissement : `count` `sidx` fils sans aucune référence parmi d'autres qui en ont : leur
+/// durée n'a pas de segment (trou dans la table).
+pub const DASH_SIDX_EMPTY_CHILD: MsgDef = MsgDef {
+    id: "dash-sidx-empty-child",
+    params: &["count"],
+};
+/// Erreur : fichier d'une Representation `SegmentBase` dont l'index n'a pas pu être lu. `error`,
+/// `status` : comme `ott-segment-lost`.
+pub const DASH_INDEX_UNREACHABLE: MsgDef = MsgDef {
+    id: "dash-index-unreachable",
+    params: &["error", "status", "uri"],
+};
+/// Information : aucune Representation analysable de la Period de rang `period` (à partir de 0)
+/// ne prolonge celle qui est analysée, qui s'arrête à la fin de la Period précédente.
+pub const DASH_PERIOD_NO_MATCH: MsgDef = MsgDef {
+    id: "dash-period-no-match",
+    params: &["period"],
+};
+/// Erreur : les URL des segments d'une Representation dépassent en tout `limit` octets : aucune
+/// table.
+pub const DASH_SEGMENT_URIS_TOO_LARGE: MsgDef = MsgDef {
+    id: "dash-segment-uris-too-large",
+    params: &["limit"],
+};
 /// Information : fenêtre de numéros d'un direct à `$Number$` sans timeline, calculée à l'heure `now`.
 pub const DASH_LIVE_WINDOW: MsgDef = MsgDef {
     id: "dash-live-window",
@@ -294,6 +318,10 @@ pub const MESSAGES: &[MsgDef] = &[
     DASH_BITSTREAM_SWITCHING_INCOMPATIBLE,
     DASH_LIVE_WINDOW,
     DASH_INDEX_RANGE_INVALID,
+    DASH_SIDX_EMPTY_CHILD,
+    DASH_INDEX_UNREACHABLE,
+    DASH_PERIOD_NO_MATCH,
+    DASH_SEGMENT_URIS_TOO_LARGE,
     DASH_ELEMENT_MISPLACED,
     DASH_ESSENTIAL_PROPERTY,
 ];
@@ -343,6 +371,10 @@ const SUB_FAMILIES: &[(&str, &str)] = &[
     ("dash-bitstream-switching-incompatible", sub::DECLARED),
     ("dash-live-window", sub::LIVE),
     ("dash-index-range-invalid", sub::ADDRESSING),
+    ("dash-sidx-empty-child", sub::ADDRESSING),
+    ("dash-index-unreachable", sub::REACHABILITY),
+    ("dash-period-no-match", sub::PERIOD),
+    ("dash-segment-uris-too-large", sub::ADDRESSING),
     ("dash-element-misplaced", sub::MPD),
     ("dash-essential-property", sub::DECLARED),
 ];

@@ -112,6 +112,7 @@ fn plan_item(i: usize, uri: Url) -> SegmentPlan {
         discontinuity: false,
         key: None,
         init: None,
+        dash: None,
     }
 }
 

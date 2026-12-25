@@ -20,15 +20,29 @@ use ma_io::NetErrorKind;
 use ma_store::SegCache;
 use url::Url;
 
-use super::{MAX_SEGMENTS, shown_url};
+use super::{MAX_SEGMENTS, OttFormat, shown_url};
 
 /// Provenance d'un segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SegmentOrigin {
-    /// Listé par la playlist, à cette ligne (à partir de 1).
+    /// Listé par la playlist, à cette ligne (à partir de 1) ; DASH : ligne du `SegmentURL`, ou
+    /// celle du `SegmentBase` pour une référence de son `sidx`.
     Listed { line: u32 },
     /// Reconstitué (absent de la playlist).
     Reconstructed,
+    /// Calculé d'un `SegmentTemplate` (DASH).
+    Computed,
+}
+
+/// Place d'un segment dans un MPD DASH.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DashSeg {
+    /// Rang de sa Period (à partir de 0).
+    pub period: u32,
+    /// `$Number$` (modèle), ou numéro de la liste ; `None` pour une référence d'un `sidx`.
+    pub number: Option<u64>,
+    /// `$Time$` ; `None` hors d'un modèle.
+    pub time: Option<u64>,
 }
 
 /// Clé de chiffrement en vigueur sur un segment (copie à plat de `ma_hls::Key`).
@@ -44,6 +58,8 @@ pub struct KeyInfo {
 /// Segment à lire, tel que le manifeste le décrit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SegmentPlan {
+    /// Numéro de séquence ; DASH : `(period << 32) | rang dans la Period` (clé d'alignement,
+    /// jamais montrée).
     pub seq: u64,
     /// URI résolue.
     pub uri: Url,
@@ -61,6 +77,8 @@ pub struct SegmentPlan {
     /// Section d'initialisation du segment : rang dans la liste des inits
     /// ([`super::SegmentedSource::build_with_inits`]) ; `None` pour un TS.
     pub init: Option<u32>,
+    /// Place dans le MPD ; `None` pour HLS.
+    pub dash: Option<DashSeg>,
 }
 
 /// Section d'initialisation (`EXT-X-MAP`) à lire, telle que le manifeste la décrit.
@@ -109,7 +127,7 @@ pub struct SegmentMarks {
     /// Changement de section d'initialisation (`EXT-X-MAP`) : l'init du segment diffère de celui
     /// du segment précédent ; ses octets précèdent le segment.
     pub init_change: bool,
-    /// Changement de période (DASH) ; jamais en M8.
+    /// Changement de Period (DASH) : 1er segment d'une Period autre que celle du précédent.
     pub period_change: bool,
     /// Suit un segment absent.
     pub after_missing: bool,
@@ -132,6 +150,8 @@ pub struct SegmentRow {
     pub source_range: Option<Range<u64>>,
     /// Section d'initialisation du segment ([`SegmentTable::inits`]) ; `None` pour un TS.
     pub init: Option<u32>,
+    /// Place dans le MPD ; `None` pour HLS.
+    pub dash: Option<DashSeg>,
     pub marks: SegmentMarks,
     pub key: Option<KeyInfo>,
     pub state: SegmentState,
@@ -156,6 +176,8 @@ pub(crate) struct Fixed {
     pub(crate) init: Option<u32>,
     /// L'init diffère de celui du segment précédent (ses octets précèdent le segment).
     pub(crate) init_change: bool,
+    /// Place dans le MPD ; `None` pour HLS.
+    pub(crate) dash: Option<DashSeg>,
 }
 
 /// Partie fixe d'une section d'initialisation.
@@ -326,14 +348,30 @@ impl SegmentTable {
             virt: f.virt.clone(),
             source_range: f.source_range.clone(),
             init: f.init,
+            dash: f.dash,
             marks: SegmentMarks {
                 discontinuity: f.discontinuity,
                 init_change: f.init_change && i > 0,
-                period_change: false,
+                period_change: self.period_change(i),
                 after_missing: d.after_missing,
             },
             key: f.key.as_deref().cloned(),
             state,
+        }
+    }
+
+    /// Le segment `i` ouvre une autre Period que celle du segment précédent (DASH).
+    fn period_change(&self, i: usize) -> bool {
+        let period = |k: usize| self.fixed[k].dash.map(|d| d.period);
+        i > 0 && period(i).is_some() && period(i) != period(i - 1)
+    }
+
+    /// Format du manifeste dont vient la table (famille de ses messages, R6).
+    pub(crate) fn format(&self) -> OttFormat {
+        if self.fixed.iter().any(|f| f.dash.is_some()) {
+            OttFormat::Dash
+        } else {
+            OttFormat::Hls
         }
     }
 

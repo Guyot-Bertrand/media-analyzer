@@ -68,8 +68,9 @@ pub use control::{
 };
 pub use dash::{
     Container, DASH_READER, DashIndexes, DashModel, DashReader, DashSegments, MAX_SHOWN_URI_BYTES,
-    MAX_SIDX_BYTES, MAX_SIDX_DEPTH, MAX_SIDX_FETCHES, SHOWN_URI_TRUNCATED_BYTES, SIDX_SEARCH_BYTES,
-    SidxError, SidxIndex, SidxSegment, open_dash_manifest, read_sidx_index,
+    MAX_SIDX_BYTES, MAX_SIDX_DEPTH, MAX_SIDX_FETCHES, MatchRule, SHOWN_URI_TRUNCATED_BYTES,
+    SIDX_SEARCH_BYTES, SidxError, SidxIndex, SidxSegment, open_dash_manifest, read_sidx_index,
+    representation_chain,
 };
 pub use events::{EVENTS_SUB_FAMILY, MAX_MANIFEST_EVENTS};
 pub use head_probe::{
@@ -89,8 +90,8 @@ pub use reconstruct::{
 };
 pub use segmented::{Identity, SegmentTransform, SegmentedSource};
 pub use table::{
-    InitPlan, InitRow, KeyInfo, SegmentMarks, SegmentOrigin, SegmentPlan, SegmentRow, SegmentState,
-    SegmentTable,
+    DashSeg, InitPlan, InitRow, KeyInfo, SegmentMarks, SegmentOrigin, SegmentPlan, SegmentRow,
+    SegmentState, SegmentTable,
 };
 pub use whole_files::WholeFiles;
 

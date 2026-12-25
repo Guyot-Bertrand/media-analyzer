@@ -225,7 +225,10 @@ impl OttManifest {
 pub struct OttVariant {
     /// Rang dans le maître (0 pour une playlist média ouverte directement).
     pub id: u32,
-    /// URI de la playlist média, résolue, entière (identifiants compris).
+    /// URI de la playlist média, résolue, entière (identifiants compris) ; DASH : celle du 1er
+    /// segment. **À montrer seulement** : en DASH elle peut être tronquée
+    /// ([`super::MAX_SHOWN_URI_BYTES`]) ou désigner une ressource refusée ; rien ne s'ouvre par
+    /// elle (les segments se lisent par [`super::DashModel::segments`]).
     pub uri: String,
     pub bandwidth: Option<u64>,
     pub average_bandwidth: Option<u64>,
@@ -245,7 +248,9 @@ pub struct OttVariant {
     /// Plus court et plus long `EXTINF` (0 sans segment).
     pub min_duration: f64,
     pub max_duration: f64,
-    /// Première clé d'une méthode autre que `NONE` (segments chiffrés ou protégés).
+    /// Première clé d'une méthode autre que `NONE` (segments chiffrés ou protégés). DASH :
+    /// `ContentProtection` de la Representation ou de son `AdaptationSet` ; `method` = schéma de
+    /// chiffrement (`cenc`, `cbcs`), `keyformat` = `urn:uuid:` du 1er système DRM.
     pub encryption: Option<KeyInfo>,
     pub live: bool,
     /// Playlist média injoignable ou illisible : la variante ne s'ouvre pas.

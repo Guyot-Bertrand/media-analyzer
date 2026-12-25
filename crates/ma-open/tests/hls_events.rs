@@ -88,6 +88,7 @@ impl Env {
             cancel: Arc::clone(&self.cancel),
             workspace: Arc::clone(&self.ws),
             reconstructed: None,
+            dash_indexes: None,
         };
         let store = self.ws.create_store(StoreOptions::default()).unwrap();
         self.registry

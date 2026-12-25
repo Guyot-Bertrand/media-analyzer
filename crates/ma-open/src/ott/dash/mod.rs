@@ -17,13 +17,14 @@
 
 mod model;
 mod sidx;
+mod variant;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ma_core::{Message, Param};
-use ma_dash::{AddressingKind, Finding, MpdType, RepRef, Segmenter};
+use ma_dash::{AdaptationSet, AddressingKind, Finding, MpdType, RepRef, Representation, Segmenter};
 use ma_hls::RenditionKind;
 use ma_io::{NetErrorKind, Source};
 use ma_store::Store;
@@ -34,10 +35,12 @@ pub use sidx::{
     DashIndexes, MAX_SIDX_BYTES, MAX_SIDX_DEPTH, MAX_SIDX_FETCHES, SIDX_SEARCH_BYTES, SidxError,
     SidxIndex, SidxSegment, read_sidx_index,
 };
+pub(crate) use variant::open_representation;
+pub use variant::{MatchRule, representation_chain};
 
 use super::hls::{OttOnly, attach_local_copy, base_url, open_error, read_bytes, report};
 use super::manifest::{OttFormat, OttManifest, OttMedia, OttRendition, OttVariant};
-use super::{REFUSED_SCHEME, VariantRef, shown_url};
+use super::{KeyInfo, REFUSED_SCHEME, VariantRef, shown_url};
 use crate::registry::{FormatKind, FormatReader, Input, Location, MediaFile, OpenError, Resolver};
 
 /// URI montrées (1er segment de chaque Representation) gardées entières au plus, en tout
@@ -51,8 +54,8 @@ pub const SHOWN_URI_TRUNCATED_BYTES: usize = 64;
 /// Nom du lecteur DASH ([`FormatReader::name`]) et du format ([`FormatKind::Other`]).
 pub const DASH_READER: &str = "dash";
 
-/// Lecteur DASH (voir le module). En M8d, Tâche 6 : le manifeste seul ; l'ouverture d'une
-/// Representation vient avec sa ressource virtuelle.
+/// Lecteur DASH (voir le module) : le manifeste seul. Une Representation s'ouvre par
+/// [`crate::Registry::open_variant`] ([`open_representation`]).
 #[derive(Debug, Clone, Default)]
 pub struct DashReader;
 
@@ -266,6 +269,11 @@ fn addressing(
         summaries.insert(r, s);
     }
     drop(seen);
+    // `SegmentURL` fautives au-delà de la borne du calcul (Ruling 17) : comptées avec les autres.
+    capped.omit(
+        ma_dash::messages::DASH_MALFORMED_ATTRIBUTE.id,
+        sg.omitted_urls(),
+    );
     capped.finish(&model.mpd.pos, findings);
     shown.finish(&model.mpd.pos, findings);
     Ok(summaries)
@@ -327,6 +335,8 @@ impl ShownBudget {
 #[derive(Default)]
 struct Capped {
     counts: HashMap<&'static str, usize>,
+    /// Constats écartés, par message.
+    omitted: HashMap<&'static str, u64>,
 }
 
 impl Capped {
@@ -335,16 +345,21 @@ impl Capped {
         *n += 1;
         if *n <= ma_dash::MAX_FINDINGS_PER_MESSAGE {
             out.push(f);
+        } else {
+            *self.omitted.entry(f.def.id).or_insert(0) += 1;
+        }
+    }
+
+    /// `n` constats `id` déjà écartés à la source.
+    fn omit(&mut self, id: &'static str, n: u64) {
+        if n > 0 {
+            *self.omitted.entry(id).or_insert(0) += n;
         }
     }
 
     /// Un `dash-findings-capped` (situé sur la racine `root`) par message borné.
     fn finish(self, root: &ma_dash::Pos, out: &mut Vec<Finding>) {
-        let mut over: Vec<_> = self
-            .counts
-            .into_iter()
-            .filter(|(_, n)| *n > ma_dash::MAX_FINDINGS_PER_MESSAGE)
-            .collect();
+        let mut over: Vec<_> = self.omitted.into_iter().collect();
         over.sort_unstable();
         for (id, n) in over {
             let def = &ma_dash::messages::DASH_FINDINGS_CAPPED;
@@ -359,12 +374,7 @@ impl Capped {
                 sub_family: ma_dash::messages::sub_family(def),
                 params: vec![
                     ("message", Param::Text(id.to_owned())),
-                    (
-                        "omitted",
-                        Param::UInt(
-                            u64::try_from(n - ma_dash::MAX_FINDINGS_PER_MESSAGE).unwrap_or(0),
-                        ),
-                    ),
+                    ("omitted", Param::UInt(n)),
                 ],
             });
         }
@@ -413,6 +423,9 @@ fn summarize(model: &DashModel, sg: &mut Segmenter<'_>, rep: RepRef) -> (Summary
         Ok(it) => {
             let count = it.len();
             let first = it.get(0);
+            // `SegmentURL` fautif (Ruling 17) : déjà signalé, sa ligne manquera ; la
+            // Representation ne reste en erreur que s'il est seul.
+            let invalid = first.as_ref().is_some_and(|s| s.invalid);
             // Des segments sans 1er URI calculable (URL jointe trop longue) ne s'ouvrent pas.
             let unreachable = count > 0 && first.is_none() && it.kind() != AddressingKind::Base;
             let uri = first
@@ -433,6 +446,7 @@ fn summarize(model: &DashModel, sg: &mut Segmenter<'_>, rep: RepRef) -> (Summary
             };
             // État d'après les vraies URI (1er segment et init), jamais la base seule.
             let error = refused(&uri)
+                .or_else(|| (invalid && count == 1).then_some(NetErrorKind::Protocol))
                 .or_else(|| it.init().and_then(|(u, _)| refused(&u)))
                 .or_else(|| unreachable.then_some(NetErrorKind::Protocol));
             let summary = Summary {
@@ -482,6 +496,38 @@ fn summarize(model: &DashModel, sg: &mut Segmenter<'_>, rep: RepRef) -> (Summary
     }
 }
 
+/// Texte d'un `ContentProtection` gardé dans une variante au plus, en caractères.
+const MAX_PROTECTION_CHARS: usize = 64;
+
+/// Chiffrement déclaré d'une Representation (`ContentProtection` de la Representation, sinon de
+/// son `AdaptationSet`), dans la forme commune [`KeyInfo`] : `method` = schéma de protection
+/// commune (`cenc`, `cbcs`…, sinon l'URI du premier schéma déclaré), `keyformat` = `urn:uuid:` du
+/// premier système DRM. MPD : ni URI de clé, ni vecteur ; `default_KID` n'a pas de place dans
+/// cette forme (constat `dash-protected`).
+fn encryption(a: &AdaptationSet, r: &Representation) -> Option<KeyInfo> {
+    let all = || r.content_protection.iter().chain(&a.content_protection);
+    let first = all().next()?;
+    let method = all()
+        .find(|c| {
+            c.scheme
+                .trim()
+                .eq_ignore_ascii_case("urn:mpeg:dash:mp4protection:2011")
+        })
+        .and_then(|c| c.value.as_deref())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| first.scheme.trim());
+    let keyformat = all()
+        .find_map(|c| c.system_id)
+        .map(|id| format!("urn:uuid:{}", ma_dash::hex_uuid(&id)));
+    Some(KeyInfo {
+        method: method.chars().take(MAX_PROTECTION_CHARS).collect(),
+        uri: None,
+        iv: None,
+        keyformat,
+    })
+}
+
 fn variant(model: &DashModel, id: u32, r: RepRef, s: &Summary, live: bool) -> OttVariant {
     let rep = model.rep(r);
     OttVariant {
@@ -501,7 +547,7 @@ fn variant(model: &DashModel, id: u32, r: RepRef, s: &Summary, live: bool) -> Ot
         listed_duration: s.duration,
         min_duration: s.min,
         max_duration: s.max,
-        encryption: None,
+        encryption: encryption(model.set(r), rep),
         live,
         error: s.error.clone(),
     }
