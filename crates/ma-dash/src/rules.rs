@@ -9,10 +9,10 @@ use ma_core::{MsgDef, Param, Severity};
 
 use crate::messages::{
     DASH_ADAPTATIONSET_MIXED, DASH_BANDWIDTH_DUPLICATE, DASH_BITSTREAM_SWITCHING_INCOMPATIBLE,
-    DASH_DUPLICATE_ID, DASH_EVENT_AFTER_PERIOD, DASH_EVENT_ID_CONFLICT, DASH_FINDINGS_CAPPED,
-    DASH_LIVE_MPD, DASH_MALFORMED_ATTRIBUTE, DASH_MISSING_ATTRIBUTE, DASH_NO_SEGMENT_INFO,
-    DASH_PERIOD_EMPTY, DASH_PERIOD_GAP, DASH_PERIOD_OVERLAP, DASH_PERIOD_SUM_MISMATCH,
-    DASH_REPRESENTATION_DURATION_MISMATCH, DASH_SEGMENT_COUNT_MISMATCH,
+    DASH_CHECK_BUDGET, DASH_DUPLICATE_ID, DASH_EVENT_AFTER_PERIOD, DASH_EVENT_ID_CONFLICT,
+    DASH_FINDINGS_CAPPED, DASH_LIVE_MPD, DASH_MALFORMED_ATTRIBUTE, DASH_MISSING_ATTRIBUTE,
+    DASH_NO_SEGMENT_INFO, DASH_PERIOD_EMPTY, DASH_PERIOD_GAP, DASH_PERIOD_OVERLAP,
+    DASH_PERIOD_SUM_MISMATCH, DASH_REPRESENTATION_DURATION_MISMATCH, DASH_SEGMENT_COUNT_MISMATCH,
     DASH_SEGMENT_DURATION_DEVIATION, DASH_SEGMENT_TOO_LONG, DASH_TEMPLATE_INVALID,
     DASH_TIMELINE_GAP, DASH_TIMELINE_OUTSIDE_PERIOD, DASH_TIMELINE_OVERLAP,
     DASH_TIMELINE_REPEAT_INVALID, DASH_XLINK_UNRESOLVED, sub_family,
@@ -33,17 +33,46 @@ pub const IOP_RULES: &[&str] = &[
 /// Entrées `S` examinées au plus par timeline (bornée par la lecture, revérifiée ici).
 const MAX_TIMELINE_STEPS: u64 = 200_000;
 
-/// Entrées `S` examinées au plus par tout le contrôle, toutes timelines distinctes comprises
-/// (S23 : une même timeline peut être examinée sous autant de décalages que de
-/// Representations) ; au-delà, les timelines suivantes ne sont pas examinées.
+/// Entrées `S` examinées au plus par tout le contrôle, toutes timelines distinctes comprises.
+/// Une timeline est examinée une fois par (déclaration, échelle, durée déclarée,
+/// `startNumber`) ; le décalage et la Period se jugent par Representation en O(1). Au-delà, les
+/// timelines suivantes ne sont pas examinées et `dash-check-budget` compte leurs
+/// Representations.
 pub const MAX_TIMELINE_WORK: u64 = 2_000_000;
 
 /// Constat d'une timeline situé sur la Representation qui l'utilise.
 type RepEmit = (&'static MsgDef, Severity, Vec<(&'static str, Param)>);
 
-/// Clé d'une timeline examinée : déclaration (adresse), Period, échelle, décalage, durée
-/// déclarée et `startNumber`.
-type TimelineKey = (usize, usize, u32, u64, Option<u64>, u64);
+/// Clé d'une timeline examinée : déclaration (adresse), échelle, durée déclarée et
+/// `startNumber` (ni la Period ni le décalage : jugés par Representation).
+type TimelineKey = (usize, u32, Option<u64>, u64);
+
+/// Fin d'une timeline examinée, à juger par Representation (Period, décalage).
+#[derive(Clone, Copy)]
+enum Tail {
+    /// Timeline vide ou arrêtée.
+    None,
+    /// Dernier `S` à répétition fixe : fin, durée et numéro de son dernier segment.
+    Closed { end: u64, d: u64, number: u64 },
+    /// Dernier `S` ouvert (`r="-1"`) : début, durée, numéro de son 1er segment, et segments
+    /// avant lui.
+    Open {
+        t: u64,
+        d: u64,
+        number: u64,
+        steps: u64,
+    },
+}
+
+/// Résultat d'une timeline indépendant du décalage et de la Period.
+#[derive(Clone)]
+struct Shape {
+    ok: bool,
+    emits: Vec<RepEmit>,
+    /// Début du 1er `S` s'il est valide (`d` non nul, `r` valide).
+    first: Option<u64>,
+    tail: Tail,
+}
 
 struct Out<'a> {
     findings: Vec<Finding>,
@@ -52,10 +81,12 @@ struct Out<'a> {
     /// Segments, chaque déclaration héritée lue une fois.
     seg: Segmenter<'a>,
     /// Timelines déjà examinées : résultat et constats à situer sur chaque Representation.
-    timelines: HashMap<TimelineKey, (bool, Vec<RepEmit>)>,
+    timelines: HashMap<TimelineKey, Shape>,
     timelines_checked: u32,
     /// Entrées `S` examinées jusqu'ici (bornées par [`MAX_TIMELINE_WORK`]).
     timeline_work: u64,
+    /// Representations dont la timeline n'est pas examinée (budget épuisé).
+    timelines_skipped: u64,
     cancel: &'a mut dyn FnMut() -> bool,
     cancelled: bool,
 }
@@ -142,6 +173,7 @@ pub fn check_cancellable(
         timelines: HashMap::new(),
         timelines_checked: 0,
         timeline_work: 0,
+        timelines_skipped: 0,
         cancel: cancelled,
         cancelled: false,
     };
@@ -177,6 +209,18 @@ pub fn check_cancellable(
                 ("time_shift_buffer_depth", ms(mpd.time_shift_buffer_depth)),
             ],
         );
+    }
+    if out.timelines_skipped > 0 {
+        out.findings.push(Finding {
+            pos: mpd.pos.clone(),
+            def: &DASH_CHECK_BUDGET,
+            severity: Severity::Info,
+            sub_family: sub_family(&DASH_CHECK_BUDGET),
+            params: vec![
+                ("skipped", Param::UInt(out.timelines_skipped)),
+                ("limit", Param::UInt(MAX_TIMELINE_WORK)),
+            ],
+        });
     }
     let mut capped: Vec<(&'static str, usize)> = out
         .counts
@@ -680,12 +724,15 @@ fn addressing(
     ok
 }
 
-/// Contrôles d'une timeline, examinée une fois si elle est partagée ; ses constats propres à la
-/// Representation sont rejoués sur chacune.
+/// Contrôles d'une timeline, examinée une fois par déclaration (et échelle, durée déclarée,
+/// `startNumber`) ; ses constats propres à la Representation sont rejoués sur chacune, et ce qui
+/// dépend de la Period et du décalage (`before_offset`, `after_end`, dernier `S` ouvert) est
+/// jugé ici en O(1).
+#[allow(clippy::too_many_lines)]
 fn shared_timeline(
     out: &mut Out<'_>,
     mpd: &Mpd,
-    (pi, p, a, r): (usize, &Period, &AdaptationSet, &Representation),
+    (_, p, a, r): (usize, &Period, &AdaptationSet, &Representation),
     tl: &std::sync::Arc<Timeline>,
     timescale: u32,
     pto: u64,
@@ -703,25 +750,111 @@ fn shared_timeline(
         .unwrap_or(1);
     let key = (
         std::sync::Arc::as_ptr(tl) as usize,
-        pi,
         timescale,
-        pto,
         duration,
         start_number,
     );
     let entries = tl.entries.len() as u64;
-    let (ok, emits) = if let Some(v) = out.timelines.get(&key) {
+    let shape = if let Some(v) = out.timelines.get(&key) {
         v.clone()
     } else if out.timeline_work.saturating_add(entries) > MAX_TIMELINE_WORK {
-        // Budget épuisé : timeline non examinée (ni constat ni rejet).
+        // Budget épuisé : timeline non examinée, comptée dans `dash-check-budget`.
+        out.timelines_skipped += 1;
         return true;
     } else {
         out.timeline_work += entries;
         out.timelines_checked += 1;
-        let v = timeline_checks(out, mpd, p, tl, timescale, pto, duration, start_number);
+        let v = timeline_checks(out, mpd, tl, timescale, duration, start_number);
         out.timelines.insert(key, v.clone());
         v
     };
+    let Shape {
+        mut ok,
+        mut emits,
+        first,
+        tail,
+    } = shape;
+    let s_pos = |i: usize| {
+        let path = at(&tl.pos, &format!("/S[{i}]")).path;
+        let line = tl.entries.get(i).map_or(tl.pos.line, |s| s.line);
+        Pos {
+            line,
+            end_line: line,
+            path,
+        }
+    };
+    if first.is_some_and(|t| t < pto) {
+        out.emit(
+            &s_pos(0),
+            &DASH_TIMELINE_OUTSIDE_PERIOD,
+            Severity::Warning,
+            vec![
+                ("segment", Param::UInt(start_number)),
+                ("where", text("before_offset")),
+            ],
+        );
+    }
+    let period_end = p.resolved_duration.and_then(|d| {
+        u64::try_from(u128::from(d.0) * u128::from(timescale.max(1)) / 1_000_000_000)
+            .ok()
+            .and_then(|t| t.checked_add(pto))
+    });
+    let last = tl.entries.len().saturating_sub(1);
+    match tail {
+        Tail::None => {}
+        Tail::Closed { end, d, number } => {
+            // Dépasse la fin de la Period de plus d'un segment.
+            if let Some(pe) = period_end
+                && end > pe.saturating_add(d)
+            {
+                out.emit(
+                    &s_pos(last),
+                    &DASH_TIMELINE_OUTSIDE_PERIOD,
+                    Severity::Warning,
+                    vec![
+                        ("segment", Param::UInt(number)),
+                        ("where", text("after_end")),
+                    ],
+                );
+            }
+        }
+        Tail::Open {
+            t,
+            d,
+            number,
+            steps,
+        } => {
+            // `-1` : jusqu'à la fin de la Period.
+            let until = period_end.unwrap_or(t);
+            let count = until
+                .saturating_sub(t)
+                .div_ceil(d)
+                .saturating_sub(1)
+                .saturating_add(1);
+            // ±50 % de `@duration`, sauf le dernier segment seul.
+            if let Some(dd) = duration.filter(|dd| *dd > 0)
+                && count != 1
+                && d.abs_diff(dd) > dd / 2
+                && !emits
+                    .iter()
+                    .any(|(def, _, _)| def.id == DASH_SEGMENT_DURATION_DEVIATION.id)
+            {
+                emits.push((
+                    &DASH_SEGMENT_DURATION_DEVIATION,
+                    Severity::Warning,
+                    vec![
+                        ("segment", Param::UInt(number)),
+                        ("ms", Param::UInt(ticks_ms(d, timescale))),
+                        ("declared_ms", Param::UInt(ticks_ms(dd, timescale))),
+                    ],
+                ));
+            }
+            ok &= steps.saturating_add(count) <= MAX_TIMELINE_STEPS
+                && d.checked_mul(count)
+                    .and_then(|span| t.checked_add(span))
+                    .is_some();
+        }
+    }
     for (def, sev, params) in emits {
         out.emit(&r.pos, def, sev, params);
     }
@@ -744,34 +877,31 @@ fn ticks_ms(ticks: u64, timescale: u32) -> u64 {
     to_ns(ticks, timescale).map_or(u64::MAX, |n| n / 1_000_000)
 }
 
-/// Contrôles d'une timeline : constats situés sur ses `S` émis, constats situés sur la
-/// Representation rendus (le premier de chaque message) avec le résultat.
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+/// Contrôles d'une timeline indépendants du décalage et de la Period : constats situés sur ses
+/// `S` émis, constats situés sur la Representation rendus (le premier de chaque message) avec
+/// le résultat, le début du 1er `S` et la fin à juger par Representation.
+#[allow(clippy::too_many_lines)]
 fn timeline_checks(
     out: &mut Out<'_>,
     mpd: &Mpd,
-    p: &Period,
     tl: &Timeline,
     timescale: u32,
-    pto: u64,
     declared: Option<u64>,
     start_number: u64,
-) -> (bool, Vec<RepEmit>) {
+) -> Shape {
     let mut rep_emits: Vec<RepEmit> = Vec::new();
     let mut on_rep = |def: &'static MsgDef, sev: Severity, params: Vec<(&'static str, Param)>| {
         if !rep_emits.iter().any(|(d, _, _)| d.id == def.id) {
             rep_emits.push((def, sev, params));
         }
     };
+    let mut first = None;
     let mut number = start_number;
     let mut cursor: Option<u64> = None;
     let mut steps = 0u64;
-    let period_end = p.resolved_duration.and_then(|d| {
-        u64::try_from(u128::from(d.0) * u128::from(timescale.max(1)) / 1_000_000_000)
-            .ok()
-            .and_then(|t| t.checked_add(pto))
-    });
     let entries = &tl.entries;
+    let mut tail = Tail::None;
+    let mut ok = true;
     for (i, s) in entries.iter().enumerate() {
         let spath = at(&tl.pos, &format!("/S[{i}]"));
         let spos = Pos {
@@ -790,7 +920,8 @@ fn timeline_checks(
                     ("reason", text("zero")),
                 ],
             );
-            return (false, rep_emits);
+            ok = false;
+            break;
         }
         if s.r < -1 || (s.r == -1 && entries.get(i + 1).is_some_and(|n| n.t.is_none())) {
             out.emit(
@@ -799,7 +930,8 @@ fn timeline_checks(
                 Severity::Error,
                 vec![("repeat", Param::Int(s.r))],
             );
-            return (false, rep_emits);
+            ok = false;
+            break;
         }
         let t = s.t.or(cursor).unwrap_or(0);
         if let Some(c) = cursor {
@@ -829,17 +961,8 @@ fn timeline_checks(
                     ],
                 );
             }
-        }
-        if cursor.is_none() && t < pto {
-            out.emit(
-                &spos,
-                &DASH_TIMELINE_OUTSIDE_PERIOD,
-                Severity::Warning,
-                vec![
-                    ("segment", Param::UInt(number)),
-                    ("where", text("before_offset")),
-                ],
-            );
+        } else {
+            first = Some(t);
         }
         if let Some(max) = mpd.max_segment_duration
             && to_ns(s.d, timescale).is_some_and(|ns| too_long(ns, max))
@@ -850,20 +973,27 @@ fn timeline_checks(
                 vec![("segment", Param::UInt(number))],
             );
         }
+        let last = i + 1 == entries.len();
         let repeat = if s.r < 0 {
-            // `-1` : jusqu'à la fin de la Period (ou au S suivant).
-            let until = entries
-                .get(i + 1)
-                .and_then(|n| n.t)
-                .or(period_end)
-                .unwrap_or(t);
-            until.saturating_sub(t).div_ceil(s.d).saturating_sub(1)
+            // `-1` suivi d'un `S` daté : jusqu'à lui ; dernier : jusqu'à la fin de la Period,
+            // jugé par Representation.
+            if let Some(until) = entries.get(i + 1).and_then(|n| n.t) {
+                until.saturating_sub(t).div_ceil(s.d).saturating_sub(1)
+            } else {
+                tail = Tail::Open {
+                    t,
+                    d: s.d,
+                    number,
+                    steps,
+                };
+                break;
+            }
         } else {
             u64::try_from(s.r).unwrap_or(0)
         };
         let count = repeat.saturating_add(1);
         // ±50 % de `@duration` (DASH-IF IOP), sauf le dernier segment de la timeline.
-        let last_alone = i + 1 == entries.len() && count == 1;
+        let last_alone = last && count == 1;
         if let Some(dd) = declared.filter(|dd| *dd > 0)
             && !last_alone
             && s.d.abs_diff(dd) > dd / 2
@@ -879,36 +1009,27 @@ fn timeline_checks(
             );
         }
         steps = steps.saturating_add(count);
-        if steps > MAX_TIMELINE_STEPS {
-            return (false, rep_emits);
-        }
-        let Some(span) = s.d.checked_mul(count) else {
-            return (false, rep_emits);
-        };
-        let Some(end) = t.checked_add(span) else {
-            return (false, rep_emits);
+        let end = s.d.checked_mul(count).and_then(|span| t.checked_add(span));
+        let Some(end) = end.filter(|_| steps <= MAX_TIMELINE_STEPS) else {
+            ok = false;
+            break;
         };
         number = number.saturating_add(count);
         cursor = Some(end);
-        if s.r >= 0
-            && i + 1 == entries.len()
-            && let Some(pe) = period_end
-        {
-            // Dépasse la fin de la Period de plus d'un segment.
-            if end > pe.saturating_add(s.d) {
-                out.emit(
-                    &spos,
-                    &DASH_TIMELINE_OUTSIDE_PERIOD,
-                    Severity::Warning,
-                    vec![
-                        ("segment", Param::UInt(number.saturating_sub(1))),
-                        ("where", text("after_end")),
-                    ],
-                );
-            }
+        if last {
+            tail = Tail::Closed {
+                end,
+                d: s.d,
+                number: number.saturating_sub(1),
+            };
         }
     }
-    (true, rep_emits)
+    Shape {
+        ok,
+        emits: rep_emits,
+        first,
+        tail,
+    }
 }
 
 fn event_stream(out: &mut Out<'_>, p: &Period, es: &crate::EventStream) {

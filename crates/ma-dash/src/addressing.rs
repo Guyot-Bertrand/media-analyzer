@@ -256,8 +256,94 @@ pub(crate) fn join_bounded(base: &Url, rel: &str) -> Option<Url> {
         .filter(|u| u.as_str().len() <= MAX_URL_BYTES)
 }
 
-/// Liste partagée et rang de sa première `SegmentURL@media` trop longue.
-type SharedList = (Arc<[SegmentUrl]>, Option<usize>);
+/// Liste partagée et ce que sa lecture (une fois, sans la base) permet de juger de la jonction
+/// de chaque `SegmentURL@media` sous une base quelconque, en O(1) par Representation (re-revue
+/// T6 n° 3) : aucune jonction contre la base réelle, dont la copie (jusqu'à 16 Kio) par entrée
+/// serait une amplification.
+#[derive(Debug, Clone)]
+struct SharedList {
+    urls: Arc<[SegmentUrl]>,
+    /// Première `media` trop longue seule, ou absolue (`schéma://…`) et trop longue.
+    long: Option<usize>,
+    /// Première `media` dont la jonction échoue, sous une base à schéma spécial (`http`…) puis
+    /// non spécial.
+    syntax: [Option<usize>; 2],
+    /// Première `media` relative (jonction impossible sous une base sans chemin).
+    relative: Option<usize>,
+    /// `media` relative (hors chemin absolu) la plus longue, jointe à une base courte : rang et
+    /// longueur. Jointe à `base`, sa longueur est au plus `base` + celle-ci.
+    max_rel: Option<(usize, usize)>,
+    /// Idem pour les `media` à chemin absolu (`/…`), jointes à l'origine de la base seule.
+    max_root: Option<(usize, usize)>,
+}
+
+/// Bases courtes de référence, à schéma spécial et non spécial.
+const PROBE_BASES: [&str; 2] = ["http://x/", "x-ma-probe://x/"];
+
+/// Schéma spécial au sens de WHATWG URL (analyse des chemins et des hôtes).
+fn special(u: &Url) -> bool {
+    matches!(u.scheme(), "http" | "https" | "ws" | "wss" | "ftp" | "file")
+}
+
+/// `media` absolue : un schéma suivi de `//` (jointe sans la base).
+fn absolute(m: &str) -> bool {
+    m.split_once(':').is_some_and(|(scheme, rest)| {
+        rest.starts_with("//")
+            && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
+}
+
+fn shared_list(urls: &[SegmentUrl]) -> SharedList {
+    let probes = PROBE_BASES.map(|b| Url::parse(b).ok());
+    let mut l = SharedList {
+        urls: Arc::from(urls),
+        long: None,
+        syntax: [None; 2],
+        relative: None,
+        max_rel: None,
+        max_root: None,
+    };
+    let keep_max = |slot: &mut Option<(usize, usize)>, i: usize, n: usize| {
+        if slot.is_none_or(|(_, m)| n > m) {
+            *slot = Some((i, n));
+        }
+    };
+    for (i, m) in urls.iter().enumerate() {
+        let Some(m) = m.media.as_deref().map(str::trim) else {
+            continue;
+        };
+        if m.len() > MAX_URL_BYTES {
+            l.long.get_or_insert(i);
+            continue;
+        }
+        let mut joined = 0;
+        for (k, probe) in probes.iter().enumerate() {
+            match probe.as_ref().map(|p| p.join(m)) {
+                Some(Ok(u)) => joined = joined.max(u.as_str().len()),
+                _ => {
+                    l.syntax[k].get_or_insert(i);
+                }
+            }
+        }
+        if absolute(m) {
+            if joined > MAX_URL_BYTES {
+                l.long.get_or_insert(i);
+            }
+        } else {
+            l.relative.get_or_insert(i);
+            // `\…` n'est un chemin absolu que sous un schéma spécial : majorée comme relative.
+            if m.starts_with('/') {
+                keep_max(&mut l.max_root, i, joined);
+            } else {
+                keep_max(&mut l.max_rel, i, joined);
+            }
+        }
+    }
+    l
+}
 
 /// Déclarations lues par un [`Segmenter`] (chacune une fois).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -271,7 +357,8 @@ pub struct PreparedCounts {
     pub lists: u32,
     /// Suites gardées en tout par les timelines compactes (au plus une par `S` du MPD).
     pub retained_runs: u64,
-    /// Bases résolues gardées (une par `AdaptationSet`).
+    /// Bases résolues gardées : une pour le MPD, puis une par Period ou `AdaptationSet` dont
+    /// la `BaseURL` se résout (un niveau sans `BaseURL` propre partage celle de son parent).
     pub bases: u32,
 }
 
@@ -289,7 +376,13 @@ pub struct Segmenter<'a> {
     timelines: HashMap<usize, Prefix>,
     /// Liste partagée et rang de la première `SegmentURL@media` trop longue.
     lists: HashMap<(usize, usize), SharedList>,
-    /// Base résolue jusqu'à l'`AdaptationSet` (Period, rang), sans copie par Representation.
+    /// Base résolue au niveau du MPD.
+    mpd_base: Option<Arc<Url>>,
+    /// Base résolue jusqu'à la Period (rang) : celle du MPD partagée si la Period n'en
+    /// déclare pas (S24).
+    period_bases: HashMap<u32, Arc<Url>>,
+    /// Base résolue jusqu'à l'`AdaptationSet` (Period, rang) : celle de la Period partagée si
+    /// l'`AdaptationSet` n'en déclare pas (S24) ; aucune copie par Representation.
     bases: HashMap<(u32, u32), Arc<Url>>,
     counts: PreparedCounts,
 }
@@ -312,6 +405,8 @@ impl<'a> Segmenter<'a> {
             templates: HashMap::new(),
             timelines: HashMap::new(),
             lists: HashMap::new(),
+            mpd_base: None,
+            period_bases: HashMap::new(),
             bases: HashMap::new(),
             counts: PreparedCounts::default(),
         }
@@ -335,20 +430,15 @@ impl<'a> Segmenter<'a> {
         t
     }
 
-    fn list(&mut self, urls: &[SegmentUrl]) -> (Arc<[SegmentUrl]>, Option<usize>) {
+    fn list(&mut self, urls: &[SegmentUrl]) -> SharedList {
         let key = (urls.as_ptr() as usize, urls.len());
-        if let Some((l, long)) = self.lists.get(&key) {
-            return (Arc::clone(l), *long);
+        if let Some(l) = self.lists.get(&key) {
+            return l.clone();
         }
         self.counts.lists += 1;
-        let l: Arc<[SegmentUrl]> = Arc::from(urls);
-        let long = urls.iter().position(|u| {
-            u.media
-                .as_ref()
-                .is_some_and(|m| m.trim().len() > MAX_URL_BYTES)
-        });
-        self.lists.insert(key, (Arc::clone(&l), long));
-        (l, long)
+        let l = shared_list(urls);
+        self.lists.insert(key, l.clone());
+        l
     }
 
     fn prefix(&mut self, tl: &Arc<Timeline>) -> Prefix {
@@ -363,24 +453,49 @@ impl<'a> Segmenter<'a> {
         p
     }
 
-    /// URL de base effective de `rep` (comme [`resolve_base`]), les niveaux MPD, Period et
-    /// `AdaptationSet` résolus une fois par `AdaptationSet` ; aucune copie si la Representation
-    /// n'a pas de `BaseURL` propre.
+    /// URL de base effective de `rep` (comme [`resolve_base`]), chaque niveau résolu une fois ;
+    /// un niveau sans `BaseURL` résoluble partage l'URL de son parent, sans copie (S24), et la
+    /// Representation sans `BaseURL` propre celle de son `AdaptationSet`.
     pub(crate) fn base(&mut self, rep: RepRef) -> Arc<Url> {
         let Some(levels) = crate::base_url::levels(self.mpd, rep) else {
             return Arc::new(self.location.clone());
         };
+        // Niveau `own` sous `parent` : nouvelle URL seulement si sa `BaseURL` se résout.
+        let next =
+            |counts: &mut PreparedCounts, parent: &Arc<Url>, own: &[crate::BaseUrl]| match own
+                .first()
+                .and_then(|b| join_bounded(parent, &b.url))
+            {
+                Some(u) => {
+                    counts.bases += 1;
+                    Arc::new(u)
+                }
+                None => Arc::clone(parent),
+            };
+        let m = if let Some(m) = &self.mpd_base {
+            Arc::clone(m)
+        } else {
+            self.counts.bases += 1;
+            let m = Arc::new(
+                levels[0]
+                    .first()
+                    .and_then(|b| join_bounded(self.location, &b.url))
+                    .unwrap_or_else(|| self.location.clone()),
+            );
+            self.mpd_base = Some(Arc::clone(&m));
+            m
+        };
+        let p = if let Some(p) = self.period_bases.get(&rep.period) {
+            Arc::clone(p)
+        } else {
+            let p = next(&mut self.counts, &m, levels[1]);
+            self.period_bases.insert(rep.period, Arc::clone(&p));
+            p
+        };
         let set = if let Some(b) = self.bases.get(&(rep.period, rep.set)) {
             Arc::clone(b)
         } else {
-            let mut cur = self.location.clone();
-            for level in &levels[..3] {
-                if let Some(u) = level.first().and_then(|b| join_bounded(&cur, &b.url)) {
-                    cur = u;
-                }
-            }
-            self.counts.bases += 1;
-            let b = Arc::new(cur);
+            let b = next(&mut self.counts, &p, levels[2]);
             self.bases.insert((rep.period, rep.set), Arc::clone(&b));
             b
         };
@@ -396,6 +511,8 @@ impl<'a> Segmenter<'a> {
     /// `dash-malformed-attribute` (`reason` `unsafe_id` : `@id` inutilisable dans un chemin ;
     /// `zero` : `@duration` ou `@timescale` nul), `dash-segment-info-conflict`,
     /// `dash-template-invalid` (modèle invalide, ou URL qui dépasserait [`MAX_URL_BYTES`]) ;
+    /// `dash-malformed-attribute` sur une `SegmentList` dont une `media` ne se joint pas à la
+    /// base (`syntax`) ou donnerait une URL de plus de [`MAX_URL_BYTES`] (`too_long`) ;
     /// rang inconnu : `dash-malformed-attribute` (`syntax`).
     #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
     pub fn segments(&mut self, rep: RepRef) -> Result<SegmentIter, Finding> {
@@ -528,11 +645,29 @@ impl<'a> Segmenter<'a> {
             common = merge_common(&decls.iter().map(|d| &d.common).collect::<Vec<_>>());
             let urls = match decls.iter().rev().find(|d| !d.urls.is_empty()) {
                 Some(d) => {
-                    let (urls, long) = self.list(&d.urls);
-                    if let Some(m) = long.and_then(|i| urls[i].media.as_deref()) {
-                        return Err(malformed(&d.pos, "media", m, "too_long"));
+                    let l = self.list(&d.urls);
+                    // Jonction de chaque `media` jugée en O(1) sous cette base : erreur de
+                    // syntaxe, ou URL jointe de plus de 16 Kio (majorée par la base et la plus
+                    // longue `media` de chaque sorte), signalée ; `get` ne rend alors jamais
+                    // `None` pour une entrée de la liste.
+                    let origin = &base[..url::Position::BeforePath];
+                    let over = |m: Option<(usize, usize)>, keep: usize| {
+                        m.filter(|(_, n)| keep.saturating_add(*n) > MAX_URL_BYTES)
+                            .map(|(i, _)| i)
+                    };
+                    let syntax = l.syntax[usize::from(!special(&base))]
+                        .or(l.relative.filter(|_| base.cannot_be_a_base()));
+                    let bad = syntax.map(|i| (i, "syntax")).or_else(|| {
+                        l.long
+                            .or_else(|| over(l.max_rel, base.as_str().len()))
+                            .or_else(|| over(l.max_root, origin.len()))
+                            .map(|i| (i, "too_long"))
+                    });
+                    if let Some((i, reason)) = bad {
+                        let m = l.urls[i].media.as_deref().unwrap_or_default();
+                        return Err(malformed(&d.pos, "media", m, reason));
                     }
-                    urls
+                    l.urls
                 }
                 None => Arc::from(Vec::new()),
             };

@@ -879,3 +879,82 @@ fn timeline_shared_across_pto_overrides() {
     let n = sg.prepared();
     assert_eq!((n.timelines, n.retained_runs), (1, 2000));
 }
+
+/// Bases partagées (S24) : un niveau sans `BaseURL` propre reprend l'URL de son parent, sans
+/// copie ; une seule URL gardée pour le MPD, puis une par Period ou `AdaptationSet` qui en
+/// déclare une.
+#[covers("DASH.SEG.05")]
+#[test]
+fn bases_shared_when_level_has_none() {
+    let sets = |n: usize, own: bool| {
+        (0..n).fold(String::new(), |mut acc, i| {
+            let base = if own && i == 0 { "<BaseURL>a/</BaseURL>" } else { "" };
+            let _ = write!(
+                acc,
+                r#"<AdaptationSet contentType="video">{base}<Representation id="r{i}" bandwidth="1000"/></AdaptationSet>"#
+            );
+            acc
+        })
+    };
+    let text = format!(
+        r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT4S">
+<BaseURL>http://cdn/x/</BaseURL>
+<Period id="p0" duration="PT2S"><SegmentTemplate media="$RepresentationID$-$Number$.m4s" duration="2" timescale="1"/>{}</Period>
+<Period id="p1" duration="PT2S"><BaseURL>p1/</BaseURL><SegmentTemplate media="$RepresentationID$-$Number$.m4s" duration="2" timescale="1"/>{}</Period></MPD>"#,
+        sets(300, false),
+        sets(2, true)
+    );
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    let mut sg = Segmenter::new(&mpd, &loc);
+    let first = |sg: &mut Segmenter<'_>, period: u32, set: u32| {
+        let it = sg
+            .segments(RepRef {
+                period,
+                set,
+                rep: 0,
+            })
+            .unwrap();
+        it.get(0).unwrap().uri.to_string()
+    };
+    for i in 0..300 {
+        assert_eq!(first(&mut sg, 0, i), format!("http://cdn/x/r{i}-1.m4s"));
+    }
+    assert_eq!(first(&mut sg, 1, 0), "http://cdn/x/p1/a/r0-1.m4s");
+    assert_eq!(first(&mut sg, 1, 1), "http://cdn/x/p1/r1-1.m4s");
+    // MPD, Period p1, `AdaptationSet` 0 de p1.
+    assert_eq!(sg.prepared().bases, 3);
+}
+
+/// `SegmentURL@media` court dont la jonction échoue (re-revue T6 n° 3) : erreur de syntaxe, ou
+/// URL jointe de plus de 16 Kio sous une base longue, signalée par `dash-malformed-attribute`
+/// (`syntax` ou `too_long`), jamais un segment sans URI en silence. Sous la même base longue, un
+/// `media` à chemin absolu (`/…`) reste calculable.
+#[covers("DASH.SEG.03")]
+#[test]
+fn segment_url_join_failure_reported() {
+    let list = |base: &str, media: &str| {
+        one_rep(
+            "PT4S",
+            &format!(
+                r#"<BaseURL>{base}</BaseURL><SegmentList duration="2" timescale="1"><SegmentURL media="s0.m4s"/><SegmentURL media="{media}"/></SegmentList>"#
+            ),
+            r#"id="v""#,
+            "",
+        )
+    };
+    let (mpd, loc) = mpd_at(&list("http://h/b/", "http://[bad/"), "http://h/a/m.mpd");
+    let f = segments(&mpd, rep(0, 0), &loc).unwrap_err();
+    assert_eq!(f.def.id, "dash-malformed-attribute");
+    assert_eq!(reason(&f).as_deref(), Some("syntax"));
+
+    let long = format!("http://h/{}/", "a".repeat(MAX_URL_BYTES - 16));
+    let (mpd, loc) = mpd_at(&list(&long, "s1.m4s"), "http://h/a/m.mpd");
+    let f = segments(&mpd, rep(0, 0), &loc).unwrap_err();
+    assert_eq!(f.def.id, "dash-malformed-attribute");
+    assert_eq!(reason(&f).as_deref(), Some("too_long"));
+
+    let text = list(&long, "/s1.m4s").replace(r#"media="s0.m4s""#, r#"media="/s0.m4s""#);
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    let it = segments(&mpd, rep(0, 0), &loc).unwrap();
+    assert_eq!(uris(&it), ["http://h/s0.m4s", "http://h/s1.m4s"]);
+}

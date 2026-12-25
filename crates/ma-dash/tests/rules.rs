@@ -893,8 +893,8 @@ fn check_cancellable_between_representations() {
     assert_eq!(work.prepared.timelines, 1);
 }
 
-/// `base_url_findings` annulable (re-revue T6 n° 2) : une consultation par Representation ;
-/// levé à mi-chemin, rien n'est rendu.
+/// `base_url_findings` annulable (re-revues T6 n° 2 et 3) : une consultation par Period, par
+/// `AdaptationSet` et par Representation ; levé à mi-chemin, rien n'est rendu.
 #[covers("DASH.CHECK.02")]
 #[test]
 fn base_url_findings_cancellable_between_representations() {
@@ -925,8 +925,38 @@ fn base_url_findings_cancellable_between_representations() {
         false
     })
     .unwrap();
-    assert_eq!(calls, 100);
+    // Une Period, un `AdaptationSet`, 100 Representations.
+    assert_eq!(calls, 102);
     assert_eq!(f.len(), 0);
+
+    // `AdaptationSet` vides portant une `BaseURL` courte (re-revue T6 n° 3) : consultation par
+    // Period et par `AdaptationSet` aussi.
+    let empty = (0..200).fold(String::new(), |mut acc, _| {
+        acc.push_str("<AdaptationSet><BaseURL>a/</BaseURL></AdaptationSet>");
+        acc
+    });
+    let text = CLEAN.replace(
+        "<Period id=\"p0\" duration=\"PT10S\">",
+        &format!("<Period id=\"p0\" duration=\"PT10S\"><BaseURL>http://h/p/</BaseURL>{empty}"),
+    );
+    let (mpd, _) = parse(text.as_bytes(), &loc()).unwrap();
+    let mut calls = 0u32;
+    assert!(
+        base_url_findings_cancellable(&mpd, &loc(), &mut || {
+            calls += 1;
+            calls > 10
+        })
+        .is_none()
+    );
+    assert_eq!(calls, 11);
+    let mut calls = 0u32;
+    base_url_findings_cancellable(&mpd, &loc(), &mut || {
+        calls += 1;
+        false
+    })
+    .unwrap();
+    // Period, 201 `AdaptationSet`, 2 Representations.
+    assert_eq!(calls, 204);
 }
 
 /// Timeline partagée sous autant de décalages que de Representations (S23) : le travail total
@@ -939,21 +969,87 @@ fn timeline_checks_bounded_across_pto_overrides() {
         let _ = write!(acc, r#"<S t="{i}" d="1"/>"#);
         acc
     });
-    let reps = (0..20).fold(String::new(), |mut acc, i| {
-        let _ = write!(
-            acc,
-            r#"<Representation id="r{i}" bandwidth="1000"><SegmentTemplate presentationTimeOffset="{i}"/></Representation>"#
-        );
-        acc
-    });
-    let text = CLEAN.replace(
-        r#"<SegmentTemplate timescale="1000" duration="2000" media="s-$RepresentationID$-$Number$.m4s" initialization="i-$RepresentationID$.m4s"/>"#,
-        &format!(r#"<SegmentTemplate timescale="1000" media="s-$RepresentationID$-$Time$.m4s"><SegmentTimeline>{s}</SegmentTimeline></SegmentTemplate>"#),
-    )
-    .replace(r#"<Representation id="0" bandwidth="1000"/>"#, &reps)
-    .replace(r#"<Representation id="1" bandwidth="2000"/>"#, "");
+    let mpd_with = |over: &dyn Fn(u64) -> String| {
+        let reps = (0..20).fold(String::new(), |mut acc, i| {
+            let _ = write!(
+                acc,
+                r#"<Representation id="r{i}" bandwidth="1000"><SegmentTemplate {}/></Representation>"#,
+                over(i)
+            );
+            acc
+        });
+        CLEAN.replace(
+            r#"<SegmentTemplate timescale="1000" duration="2000" media="s-$RepresentationID$-$Number$.m4s" initialization="i-$RepresentationID$.m4s"/>"#,
+            &format!(r#"<SegmentTemplate timescale="1000" media="s-$RepresentationID$-$Time$.m4s"><SegmentTimeline>{s}</SegmentTimeline></SegmentTemplate>"#),
+        )
+        .replace(r#"<Representation id="0" bandwidth="1000"/>"#, &reps)
+        .replace(r#"<Representation id="1" bandwidth="2000"/>"#, "")
+    };
+    let budget = |f: &[Finding]| -> Vec<Finding> {
+        f.iter()
+            .filter(|f| f.def.id == "dash-check-budget")
+            .cloned()
+            .collect()
+    };
+
+    // Décalages distincts : la timeline est examinée une fois, le décalage jugé par
+    // Representation en O(1) ; aucun budget consommé au-delà.
+    let text = mpd_with(&|i| format!(r#"presentationTimeOffset="{i}""#));
     let (mpd, _) = parse(text.as_bytes(), &loc()).unwrap();
-    let (_, work) = check_cancellable(&mpd, &loc(), &mut || false).unwrap();
-    assert_eq!(u64::from(work.timelines_checked), MAX_TIMELINE_WORK / n);
+    let (f, work) = check_cancellable(&mpd, &loc(), &mut || false).unwrap();
+    assert_eq!(work.timelines_checked, 1);
     assert_eq!(work.prepared.timelines, 1);
+    assert!(budget(&f).is_empty(), "{:?}", summary(&f));
+    // Le 1er S (t = 0) est avant le décalage des Representations r1 à r19 : un constat situé
+    // sur ce S.
+    assert_eq!(
+        f.iter()
+            .filter(|f| f.def.id == "dash-timeline-outside-period"
+                && txt(f, "where") == "before_offset")
+            .count(),
+        1
+    );
+
+    // Échelles distinctes : budget épuisé après 13 examens ; les 7 Representations restantes
+    // sont comptées dans un constat d'information unique, situé sur la racine.
+    let text = mpd_with(&|i| format!(r#"timescale="{}""#, 1000 + i));
+    let (mpd, _) = parse(text.as_bytes(), &loc()).unwrap();
+    let (f, work) = check_cancellable(&mpd, &loc(), &mut || false).unwrap();
+    assert_eq!(u64::from(work.timelines_checked), MAX_TIMELINE_WORK / n);
+    let b = budget(&f);
+    assert_eq!(b.len(), 1, "{:?}", summary(&f));
+    assert_eq!(b[0].severity, Severity::Info);
+    assert_eq!(b[0].pos.path, mpd.pos.path);
+    assert_eq!(
+        param(&b[0], "skipped"),
+        Param::UInt(20 - MAX_TIMELINE_WORK / n)
+    );
+    assert_eq!(param(&b[0], "limit"), Param::UInt(MAX_TIMELINE_WORK));
+}
+
+/// Dernier `S` ouvert (`r="-1"`) jugé par Representation contre son décalage : seul `t = 9 s`
+/// dans une Period de 10 s, un segment pour un décalage nul (le dernier, seul : pas d'écart à
+/// `@duration`), trois pour un décalage de 4 s (écart de plus de 50 % à 5 s déclarées).
+#[test]
+fn open_final_run_judged_per_offset() {
+    let text = CLEAN
+        .replace(
+            r#"<SegmentTemplate timescale="1000" duration="2000" media="s-$RepresentationID$-$Number$.m4s" initialization="i-$RepresentationID$.m4s"/>"#,
+            r#"<SegmentTemplate timescale="1000" duration="5000" media="s-$RepresentationID$-$Number$.m4s"><SegmentTimeline><S t="9000" d="2000" r="-1"/></SegmentTimeline></SegmentTemplate>"#,
+        )
+        .replace(
+            r#"<Representation id="1" bandwidth="2000"/>"#,
+            r#"<Representation id="1" bandwidth="2000"><SegmentTemplate presentationTimeOffset="4000"/></Representation>"#,
+        );
+    let f = checked(&text);
+    let dev: Vec<_> = f
+        .iter()
+        .filter(|f| f.def.id == "dash-segment-duration-deviation")
+        .collect();
+    assert_eq!(dev.len(), 1, "{:?}", summary(&f));
+    assert!(
+        dev[0].pos.path.0.contains("Representation[1]"),
+        "{}",
+        dev[0].pos.path.0
+    );
 }

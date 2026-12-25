@@ -3,13 +3,14 @@
 //! des segments (`segments`) borné et sans panique, aux extrémités de chaque liste ; contrôles
 //! (`check`) sans panique, constats bornés par message ; fenêtre d'un direct (`live_window`) à
 //! une heure fixe, sans panique ; constats des `BaseURL` bornés par message ; URL d'un segment
-//! bornée (`MAX_URL_BYTES` plus la base).
+//! bornée (`MAX_URL_BYTES` plus la base) ; liste acceptée : chaque `media` jointe.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use ma_dash::{
-    MAX_FINDINGS_PER_MESSAGE, MAX_SEGMENTS_PER_REPRESENTATION, MAX_URL_BYTES, RepRef, Url,
-    base_url_findings, check, is_mpd, live_window, messages, parse, parse_datetime, segments,
+    AddressingKind, MAX_FINDINGS_PER_MESSAGE, MAX_SEGMENTS_PER_REPRESENTATION, MAX_URL_BYTES,
+    RepRef, Url, base_url_findings, check, is_mpd, live_window, messages, parse, parse_datetime,
+    segments,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -58,6 +59,16 @@ fuzz_target!(|data: &[u8]| {
             }
             if let Ok(it) = segments(&mpd, rep, &base) {
                 assert!(it.len() <= MAX_SEGMENTS_PER_REPRESENTATION);
+                // Liste acceptée : chaque `media` se joint à la base (jamais de segment sans URI
+                // en silence, re-revue T6 n° 3).
+                if it.kind() == AddressingKind::List && !it.is_empty() {
+                    let last = it.len() - 1;
+                    assert!(
+                        (0..it.len().min(4))
+                            .chain([last])
+                            .all(|k| it.get(k).is_some())
+                    );
+                }
                 for seg in it.iter().take(4).chain(it.get(it.len().saturating_sub(1))) {
                     assert!(seg.uri.as_str().len() <= url_max);
                 }

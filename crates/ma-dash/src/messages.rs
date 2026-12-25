@@ -52,6 +52,12 @@ pub const DASH_FINDINGS_CAPPED: MsgDef = MsgDef {
     id: "dash-findings-capped",
     params: &["message", "omitted"],
 };
+/// Information : budget des contrôles de timeline ([`crate::MAX_TIMELINE_WORK`] entrées `S`)
+/// épuisé ; `skipped` Representations dont la timeline n'est pas examinée.
+pub const DASH_CHECK_BUDGET: MsgDef = MsgDef {
+    id: "dash-check-budget",
+    params: &["skipped", "limit"],
+};
 /// Erreur : deux types d'adressage (`SegmentBase`, `SegmentList`, `SegmentTemplate`) au même
 /// niveau ; `level` : `Period`, `AdaptationSet` ou `Representation`.
 pub const DASH_SEGMENT_INFO_CONFLICT: MsgDef = MsgDef {
@@ -236,6 +242,7 @@ pub const MESSAGES: &[MsgDef] = &[
     DASH_UNKNOWN_ELEMENT,
     DASH_MALFORMED_ATTRIBUTE,
     DASH_FINDINGS_CAPPED,
+    DASH_CHECK_BUDGET,
     DASH_SEGMENT_INFO_CONFLICT,
     DASH_TEMPLATE_INVALID,
     DASH_SEGMENT_COUNT_CAPPED,
@@ -282,6 +289,7 @@ const SUB_FAMILIES: &[(&str, &str)] = &[
     ("dash-unknown-element", sub::MPD),
     ("dash-malformed-attribute", sub::MPD),
     ("dash-findings-capped", sub::MPD),
+    ("dash-check-budget", sub::MPD),
     ("dash-segment-info-conflict", sub::ADDRESSING),
     ("dash-template-invalid", sub::ADDRESSING),
     ("dash-segment-count-capped", sub::ADDRESSING),

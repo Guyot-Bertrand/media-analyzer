@@ -75,9 +75,10 @@ pub fn base_url_findings(mpd: &Mpd, location: &Url) -> Vec<Finding> {
     base_url_findings_cancellable(mpd, location, &mut || false).unwrap_or_default()
 }
 
-/// [`base_url_findings`] annulable : `cancelled` est consulté avant chaque Representation ;
-/// vrai, le parcours s'arrête et rend `None`. Une URL n'est copiée que pour un élément qui porte
-/// ses propres `BaseURL` : le travail suit la taille du MPD, pas le nombre d'héritiers.
+/// [`base_url_findings`] annulable : `cancelled` est consulté avant chaque Period, chaque
+/// `AdaptationSet` et chaque Representation (chacun peut copier une base de 16 Kio) ; vrai, le
+/// parcours s'arrête et rend `None`. Une URL n'est copiée que pour un élément qui porte ses
+/// propres `BaseURL` : le travail suit la taille du MPD, pas le nombre d'héritiers.
 #[must_use]
 pub fn base_url_findings_cancellable(
     mpd: &Mpd,
@@ -112,9 +113,15 @@ pub fn base_url_findings_cancellable(
     let m = level(&mpd.base_urls, location, &mut push);
     let m = m.as_ref().unwrap_or(location);
     for p in &mpd.periods {
+        if cancelled() {
+            return None;
+        }
         let pu = level(&p.base_urls, m, &mut push);
         let pu = pu.as_ref().unwrap_or(m);
         for a in &p.adaptation_sets {
+            if cancelled() {
+                return None;
+            }
             let au = level(&a.base_urls, pu, &mut push);
             let au = au.as_ref().unwrap_or(pu);
             for r in &a.representations {
