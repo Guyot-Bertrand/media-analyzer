@@ -9,7 +9,7 @@
 use ma_core::{Param, Severity};
 use url::Url;
 
-use crate::base_url::{RepRef, base_url};
+use crate::base_url::{RepRef, resolve_base};
 use crate::messages::{
     DASH_MALFORMED_ATTRIBUTE, DASH_SEGMENT_COUNT_CAPPED, DASH_SEGMENT_INFO_CONFLICT, sub_family,
 };
@@ -106,9 +106,14 @@ fn malformed(pos: &Pos, attribute: &str, value: &str, reason: &str) -> Finding {
     }
 }
 
-/// `Representation@id` utilisable dans un chemin (C6) : ni « . », ni « .. », ni « / », ni blanc.
+/// `Representation@id` utilisable dans un chemin (C6) : ni « . », ni « .. », ni « / », ni blanc,
+/// au plus [`crate::MAX_REP_ID_BYTES`] octets (S21-2).
 pub(crate) fn safe_id(id: &str) -> bool {
-    id != "." && id != ".." && !id.contains('/') && !id.chars().any(char::is_whitespace)
+    id.len() <= crate::MAX_REP_ID_BYTES
+        && id != "."
+        && id != ".."
+        && !id.contains('/')
+        && !id.chars().any(char::is_whitespace)
 }
 
 fn kinds(d: &SegmentInfoDecl) -> usize {
@@ -219,7 +224,9 @@ pub fn segments(mpd: &Mpd, rep: RepRef, location: &Url) -> Result<SegmentIter, F
             });
         }
     }
-    let (base, mut findings) = base_url(mpd, rep, location);
+    // Constats des `BaseURL` : une fois par élément, par `crate::base_url_findings` (S21-1).
+    let base = resolve_base(mpd, rep, location);
+    let mut findings = Vec::new();
     let lowest = levels.iter().rev().map(|l| l.0).find(|d| kinds(d) > 0);
     let period_ns = p.resolved_duration.map(|n| n.0);
     let mut it = SegmentIter {
@@ -273,10 +280,21 @@ pub fn segments(mpd: &Mpd, rep: RepRef, location: &Url) -> Result<SegmentIter, F
         let Some(media) = media else {
             return Err(malformed(&anchor, "media", "", "missing"));
         };
-        let media = Template::parse(&media).map_err(locate)?;
+        let raw_media = media;
+        let media = Template::parse(&raw_media).map_err(locate)?;
+        // Développement borné (S21-2) : la borne de toute URL de ce modèle se juge une fois, avec
+        // les valeurs numériques les plus longues.
+        if media
+            .expand(&it.rep_id, u64::MAX, u64::MAX, u64::MAX)
+            .is_none()
+        {
+            return Err(locate(crate::template::invalid(&raw_media)));
+        }
         if let Some(raw) = init {
             let t = Template::parse(&raw).map_err(locate)?;
-            let u = t.expand(&it.rep_id, 0, it.bandwidth, 0);
+            let u = t
+                .expand(&it.rep_id, 0, it.bandwidth, 0)
+                .ok_or_else(|| locate(crate::template::invalid(&raw)))?;
             it.init = base.join(&u).ok().map(|x| (x, None));
         }
         it.source = Source::Template(media);
@@ -417,10 +435,17 @@ impl SegmentIter {
         self.anchor.clone()
     }
 
-    /// Constats du calcul : `dash-baseurl-alternate`, `dash-segment-count-capped`.
+    /// Constats du calcul : `dash-segment-count-capped` (ceux des `BaseURL` : une fois pour tout
+    /// le MPD, [`crate::base_url_findings`]).
     #[must_use]
     pub fn findings(&self) -> &[Finding] {
         &self.findings
+    }
+
+    /// Constats du calcul, sortis (sans copie).
+    #[must_use]
+    pub fn into_findings(self) -> Vec<Finding> {
+        self.findings
     }
 
     /// Segment de rang `rank` ; `None` au-delà de [`Self::len`] ou sur débordement.
@@ -460,7 +485,7 @@ impl SegmentIter {
         let number = self.start_number.checked_add(rank)?;
         let (uri, range, time) = match &self.source {
             Source::Template(t) => {
-                let u = t.expand(&self.rep_id, number, self.bandwidth, time);
+                let u = t.expand(&self.rep_id, number, self.bandwidth, time)?;
                 (self.base.join(&u).ok()?, None, Some(time))
             }
             Source::List(urls) => {

@@ -118,14 +118,28 @@ const MAX_NAME_CHARS: usize = 64;
 /// # Errors
 /// [`DashError`] : encodage, XML mal formé, racine autre que `MPD`, `DOCTYPE`, borne dépassée.
 pub fn parse(bytes: &[u8], base: &Url) -> Result<(Mpd, Vec<Finding>), DashError> {
-    let _ = base;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_MPD_BYTES {
         return Err(DashError::TooLarge {
             limit: "MAX_MPD_BYTES",
         });
     }
-    let text = decode(bytes)?;
-    let mut b = build(&text)?;
+    parse_str(&decode(bytes)?, base)
+}
+
+/// Comme [`parse`], sur le texte déjà décodé par [`crate::decode`] (un seul décodage chez
+/// l'appelant qui garde le texte). Borne : le texte d'un MPD de [`MAX_MPD_BYTES`] octets au plus,
+/// soit au plus deux fois plus d'octets UTF-8 (ISO-8859-1) ; au-delà, `TooLarge`.
+///
+/// # Errors
+/// Comme [`parse`], sauf l'encodage.
+pub fn parse_str(text: &str, base: &Url) -> Result<(Mpd, Vec<Finding>), DashError> {
+    let _ = base;
+    if u64::try_from(text.len()).unwrap_or(u64::MAX) > 2 * MAX_MPD_BYTES {
+        return Err(DashError::TooLarge {
+            limit: "MAX_MPD_BYTES",
+        });
+    }
+    let mut b = build(text)?;
     let Some(mut mpd) = b.root.take() else {
         return Err(DashError::Xml {
             line: b.lines.line(u64::try_from(text.len()).unwrap_or(0)),

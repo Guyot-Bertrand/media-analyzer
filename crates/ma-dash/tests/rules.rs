@@ -766,12 +766,19 @@ fn protection_under_sub_elements_is_read() {
         )
         .replace(
             "<SegmentTemplate",
-            &format!(r#"<ContentComponent id="1" contentType="video">{cp}</ContentComponent><SegmentTemplate"#),
+            &format!(
+                r#"<ContentComponent id="1" contentType="video">{cp}<InbandEventStream schemeIdUri="urn:w"/></ContentComponent><SegmentTemplate"#
+            ),
         );
     let (mpd, parsed) = parse(text.as_bytes(), &loc()).unwrap();
     assert!(parsed.is_empty(), "{:?}", summary(&parsed));
     let a = &mpd.periods[0].adaptation_sets[0];
     assert_eq!(a.content_protection.len(), 1);
+    assert_eq!(a.inband_event_streams.len(), 1);
+    assert_eq!(
+        a.inband_event_streams[0].pos.path.0,
+        "Period[0]/AdaptationSet[0]/ContentComponent[0]/InbandEventStream[0]"
+    );
     assert_eq!(
         a.content_protection[0].pos.path.0,
         "Period[0]/AdaptationSet[0]/ContentComponent[0]/ContentProtection[0]"

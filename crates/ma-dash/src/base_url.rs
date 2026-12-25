@@ -5,8 +5,10 @@
 use ma_core::{Param, Severity};
 use url::Url;
 
-use crate::messages::{DASH_BASEURL_ALTERNATE, DASH_MALFORMED_ATTRIBUTE, sub_family};
-use crate::{BaseUrl, Finding, MAX_PARAM_CHARS, Mpd};
+use crate::messages::{
+    DASH_BASEURL_ALTERNATE, DASH_FINDINGS_CAPPED, DASH_MALFORMED_ATTRIBUTE, sub_family,
+};
+use crate::{BaseUrl, ElementPath, Finding, MAX_FINDINGS_PER_MESSAGE, MAX_PARAM_CHARS, Mpd, Pos};
 
 /// `Representation` désignée par ses rangs (`Period`, `AdaptationSet`, `Representation`), à partir de 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -24,12 +26,28 @@ pub(crate) fn levels(mpd: &Mpd, rep: RepRef) -> Option<[&[BaseUrl]; 4]> {
     Some([&mpd.base_urls, &p.base_urls, &s.base_urls, &r.base_urls])
 }
 
-/// URL de base effective de la Representation et constats `dash-baseurl-alternate` (et
-/// `dash-malformed-attribute` pour une `BaseURL` irrésoluble, sautée). Rang inconnu : l'emplacement.
+/// URL de base effective de la Representation, sans constat : la première `BaseURL`
+/// résoluble de chaque niveau (MPD, Period, `AdaptationSet`, Representation). Rang inconnu :
+/// l'emplacement. Coût borné par le nombre de niveaux (S21-1).
+#[must_use]
+pub fn resolve_base(mpd: &Mpd, rep: RepRef, location: &Url) -> Url {
+    let mut cur = location.clone();
+    if let Some(levels) = levels(mpd, rep) {
+        for level in levels {
+            if let Some(u) = level.first().and_then(|b| cur.join(b.url.trim()).ok()) {
+                cur = u;
+            }
+        }
+    }
+    cur
+}
+
+/// URL de base effective de la Representation et constats de **sa** chaîne :
+/// `dash-baseurl-alternate` et `dash-malformed-attribute` (`BaseURL` irrésoluble, sautée).
+/// Rang inconnu : l'emplacement.
 ///
 /// Les constats des niveaux `MPD`, `Period` et `AdaptationSet` reviennent pour chaque
-/// Representation qui en hérite : à dédoublonner par position chez l'appelant qui les parcourt
-/// toutes.
+/// Representation qui en hérite : pour tout le MPD, [`base_url_findings`] les rend une fois.
 #[must_use]
 pub fn base_url(mpd: &Mpd, rep: RepRef, location: &Url) -> (Url, Vec<Finding>) {
     let mut cur = location.clone();
@@ -38,38 +56,103 @@ pub fn base_url(mpd: &Mpd, rep: RepRef, location: &Url) -> (Url, Vec<Finding>) {
         return (cur, findings);
     };
     for level in levels {
-        let Some(first) = level.first() else {
-            continue;
-        };
-        match cur.join(first.url.trim()) {
-            Ok(u) => cur = u,
-            Err(_) => findings.push(Finding {
-                pos: first.pos.clone(),
-                def: &DASH_MALFORMED_ATTRIBUTE,
-                severity: Severity::Error,
-                sub_family: sub_family(&DASH_MALFORMED_ATTRIBUTE),
-                params: vec![
-                    ("attribute", Param::Text("BaseURL".to_owned())),
-                    (
-                        "value",
-                        Param::Text(first.url.chars().take(MAX_PARAM_CHARS).collect()),
-                    ),
-                    ("reason", Param::Text("syntax".to_owned())),
-                ],
-            }),
+        level_findings(level, &mut cur, &mut |f| findings.push(f));
+    }
+    (cur, findings)
+}
+
+/// Constats des `BaseURL` de tout le MPD, **une fois par élément** qui les porte (MPD, chaque
+/// Period, `AdaptationSet` et Representation ; S21-1), au plus [`MAX_FINDINGS_PER_MESSAGE`] par
+/// message, les suivants comptés dans `dash-findings-capped` (situé sur la racine).
+#[must_use]
+pub fn base_url_findings(mpd: &Mpd, location: &Url) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let mut counts: Vec<(&'static str, usize)> = Vec::new();
+    let mut push = |f: Finding| {
+        let id = f.def.id;
+        let i = counts
+            .iter()
+            .position(|(i, _)| *i == id)
+            .unwrap_or_else(|| {
+                counts.push((id, 0));
+                counts.len() - 1
+            });
+        counts[i].1 += 1;
+        if counts[i].1 <= MAX_FINDINGS_PER_MESSAGE {
+            out.push(f);
         }
-        for alt in &level[1..] {
-            findings.push(Finding {
-                pos: alt.pos.clone(),
-                def: &DASH_BASEURL_ALTERNATE,
+    };
+    let mut m = location.clone();
+    level_findings(&mpd.base_urls, &mut m, &mut push);
+    for p in &mpd.periods {
+        let mut pu = m.clone();
+        level_findings(&p.base_urls, &mut pu, &mut push);
+        for a in &p.adaptation_sets {
+            let mut au = pu.clone();
+            level_findings(&a.base_urls, &mut au, &mut push);
+            for r in &a.representations {
+                let mut ru = au.clone();
+                level_findings(&r.base_urls, &mut ru, &mut push);
+            }
+        }
+    }
+    for (id, n) in counts {
+        if n > MAX_FINDINGS_PER_MESSAGE {
+            out.push(Finding {
+                pos: Pos {
+                    line: mpd.pos.line,
+                    end_line: mpd.pos.end_line,
+                    path: ElementPath("MPD".to_owned()),
+                },
+                def: &DASH_FINDINGS_CAPPED,
                 severity: Severity::Info,
-                sub_family: sub_family(&DASH_BASEURL_ALTERNATE),
-                params: vec![(
-                    "url",
-                    Param::Text(alt.url.chars().take(MAX_PARAM_CHARS).collect()),
-                )],
+                sub_family: sub_family(&DASH_FINDINGS_CAPPED),
+                params: vec![
+                    ("message", Param::Text(id.to_owned())),
+                    (
+                        "omitted",
+                        Param::UInt(u64::try_from(n - MAX_FINDINGS_PER_MESSAGE).unwrap_or(0)),
+                    ),
+                ],
             });
         }
     }
-    (cur, findings)
+    out
+}
+
+/// Un niveau de la chaîne : `cur` avance par sa première `BaseURL` résoluble ; constats de
+/// celle-ci si elle ne l'est pas, et de chaque `BaseURL` de rechange.
+fn level_findings(level: &[BaseUrl], cur: &mut Url, push: &mut dyn FnMut(Finding)) {
+    let Some(first) = level.first() else {
+        return;
+    };
+    match cur.join(first.url.trim()) {
+        Ok(u) => *cur = u,
+        Err(_) => push(Finding {
+            pos: first.pos.clone(),
+            def: &DASH_MALFORMED_ATTRIBUTE,
+            severity: Severity::Error,
+            sub_family: sub_family(&DASH_MALFORMED_ATTRIBUTE),
+            params: vec![
+                ("attribute", Param::Text("BaseURL".to_owned())),
+                (
+                    "value",
+                    Param::Text(first.url.chars().take(MAX_PARAM_CHARS).collect()),
+                ),
+                ("reason", Param::Text("syntax".to_owned())),
+            ],
+        }),
+    }
+    for alt in &level[1..] {
+        push(Finding {
+            pos: alt.pos.clone(),
+            def: &DASH_BASEURL_ALTERNATE,
+            severity: Severity::Info,
+            sub_family: sub_family(&DASH_BASEURL_ALTERNATE),
+            params: vec![(
+                "url",
+                Param::Text(alt.url.chars().take(MAX_PARAM_CHARS).collect()),
+            )],
+        });
+    }
 }

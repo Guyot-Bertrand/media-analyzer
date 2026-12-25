@@ -33,14 +33,14 @@ mod xml;
 pub use addressing::{
     AddressingKind, MAX_SEGMENTS_PER_REPRESENTATION, SegmentIter, SegmentRef, segments,
 };
-pub use base_url::{RepRef, base_url};
+pub use base_url::{RepRef, base_url, base_url_findings, resolve_base};
 pub use finding::{ElementPath, Finding, Pos};
 pub use live::{LiveWindow, live_window};
 pub use model::{
     AdaptationSet, BaseUrl, ContentKind, ContentProtection, Descriptor, Event, EventStream, Mpd,
     MpdType, Period, Representation, Xlink,
 };
-pub use parse::parse;
+pub use parse::{parse, parse_str};
 pub use profile::KNOWN_PROFILES;
 pub use protection::drm_system_of_uuid;
 pub use rules::{IOP_RULES, check};
@@ -68,6 +68,18 @@ pub const MAX_PATH_BYTES: usize = 32 << 20;
 pub const MAX_FINDINGS_PER_MESSAGE: usize = 1_000;
 /// Caractères gardés au plus d'une valeur du MPD citée dans un constat.
 pub const MAX_PARAM_CHARS: usize = 120;
+/// Octets au plus d'une URL développée depuis un `SegmentTemplate` (16 Kio), vérifiés pendant le
+/// développement ([`Template::expand`]) ; au-delà, `dash-template-invalid` au lieu d'une URL.
+/// La plupart des serveurs HTTP refusent déjà une ligne de requête de plus de 8 Kio (414) : 16 Kio
+/// laisse une marge pour les URL longues mais réelles (jetons signés) et borne le travail et la
+/// mémoire de chaque segment calculé.
+pub const MAX_URL_BYTES: usize = 16 << 10;
+/// Identifiants (`$Number$`, `$RepresentationID$`…) au plus dans un modèle ; au-delà,
+/// `dash-template-invalid`.
+pub const MAX_TEMPLATE_IDENTIFIERS: usize = 16;
+/// Octets au plus d'un `Representation@id` utilisable (chemin, modèle) ; au-delà,
+/// `dash-malformed-attribute` (`unsafe_id`).
+pub const MAX_REP_ID_BYTES: usize = 256;
 
 /// Sous-familles des messages DASH (noms d'API ; libellés `report-sub-dash-<nom en minuscules>`).
 pub mod sub {

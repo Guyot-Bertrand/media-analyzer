@@ -8,8 +8,9 @@ use ma_core::Param;
 use ma_trace::covers;
 
 use ma_dash::{
-    AddressingKind, ByteRange, Finding, MAX_SEGMENTS_PER_REPRESENTATION, Mpd, Nanos, RepRef,
-    SegmentIter, Template, Url, base_url, parse, segments,
+    AddressingKind, ByteRange, Finding, MAX_FINDINGS_PER_MESSAGE, MAX_REP_ID_BYTES,
+    MAX_SEGMENTS_PER_REPRESENTATION, MAX_TEMPLATE_IDENTIFIERS, MAX_URL_BYTES, Mpd, Nanos, RepRef,
+    SegmentIter, Template, Url, base_url, base_url_findings, parse, segments,
 };
 
 fn mpd_at(text: &str, location: &str) -> (Mpd, Url) {
@@ -124,8 +125,9 @@ fn template_format_and_dollar() {
     assert_eq!(
         Template::parse("$RepresentationID$_$Bandwidth$_$Time$_$Number%03d$")
             .unwrap()
-            .expand("v", 4, 1000, 90),
-        "v_1000_90_004"
+            .expand("v", 4, 1000, 90)
+            .as_deref(),
+        Some("v_1000_90_004")
     );
 }
 
@@ -388,8 +390,9 @@ fn template_query_and_special_id() {
     assert_eq!(
         Template::parse("seg_$RepresentationID$_$Number$.m4s?tok=a%2Fb")
             .unwrap()
-            .expand("video 1", 1, 0, 0),
-        "seg_video%201_1.m4s?tok=a%2Fb"
+            .expand("video 1", 1, 0, 0)
+            .as_deref(),
+        Some("seg_video%201_1.m4s?tok=a%2Fb")
     );
     let it = seg_iter(&one_rep(
         "PT2S",
@@ -556,4 +559,123 @@ fn unresolvable_base_url_reported() {
     assert_eq!(u.as_str(), "http://h/a/m.mpd");
     assert_eq!(f.len(), 1);
     assert_eq!(f[0].def.id, "dash-malformed-attribute");
+}
+
+/// Développement borné (S21-2) : URL au plus [`MAX_URL_BYTES`], au plus
+/// [`MAX_TEMPLATE_IDENTIFIERS`] identifiants par modèle, `@id` au plus [`MAX_REP_ID_BYTES`].
+#[covers("DASH.SEG.01")]
+#[test]
+fn template_expansion_bounded() {
+    // `@id` long (encodé trois fois plus long) répété dans le modèle : URL au-delà de la borne,
+    // `dash-template-invalid` au lieu d'une URL.
+    let id = "!".repeat(MAX_REP_ID_BYTES);
+    let media = format!(
+        "{}{}",
+        "x".repeat(MAX_URL_BYTES / 2),
+        "$RepresentationID$".repeat(MAX_TEMPLATE_IDENTIFIERS - 1)
+    ) + "$Number$";
+    let text = one_rep(
+        "PT2S",
+        "",
+        &format!(r#"id="{id}""#),
+        &format!(r#"<SegmentTemplate media="{media}" duration="2" timescale="1"/>"#),
+    );
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    let e = segments(&mpd, rep(0, 0), &loc).unwrap_err();
+    assert_eq!(e.def.id, "dash-template-invalid");
+    // Même modèle à l'init : refusé aussi.
+    let text = one_rep(
+        "PT2S",
+        "",
+        &format!(r#"id="{id}""#),
+        &format!(
+            r#"<SegmentTemplate media="s$Number$" initialization="{media}" duration="2" timescale="1"/>"#
+        ),
+    );
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    assert_eq!(
+        segments(&mpd, rep(0, 0), &loc).unwrap_err().def.id,
+        "dash-template-invalid"
+    );
+    let ok = Template::parse("$RepresentationID$").unwrap();
+    assert!(ok.expand(&"a".repeat(MAX_URL_BYTES + 1), 1, 1, 1).is_none());
+    assert_eq!(ok.expand("a", 1, 1, 1).as_deref(), Some("a"));
+    // Trop d'identifiants.
+    assert!(Template::parse(&"$Number$".repeat(MAX_TEMPLATE_IDENTIFIERS)).is_ok());
+    assert!(Template::parse(&"$Number$".repeat(MAX_TEMPLATE_IDENTIFIERS + 1)).is_err());
+    // `@id` trop long : inutilisable dans un chemin.
+    let text = one_rep(
+        "PT2S",
+        "",
+        &format!(r#"id="{}""#, "a".repeat(MAX_REP_ID_BYTES + 1)),
+        r#"<SegmentTemplate media="$RepresentationID$-$Number$" duration="2" timescale="1"/>"#,
+    );
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    let e = segments(&mpd, rep(0, 0), &loc).unwrap_err();
+    assert_eq!(e.def.id, "dash-malformed-attribute");
+    assert_eq!(reason(&e).as_deref(), Some("unsafe_id"));
+}
+
+/// Constats des `BaseURL` (S21-1) : une fois par élément porteur, jamais par Representation
+/// qui en hérite ; bornés par message.
+#[covers("DASH.PARSE.05")]
+#[test]
+fn base_url_findings_once_per_level_and_capped() {
+    let reps: String = (0..2000).fold(String::new(), |mut acc, i| {
+        let _ = write!(acc, r#"<Representation id="r{i}" bandwidth="1000"/>"#);
+        acc
+    });
+    let text = format!(
+        r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S">
+<BaseURL>http://[bad/</BaseURL>
+<Period id="p0" duration="PT2S"><AdaptationSet contentType="video"><BaseURL>one/</BaseURL><BaseURL>two/</BaseURL>
+<SegmentTemplate media="$RepresentationID$-$Number$.m4s" duration="2" timescale="1"/>
+{reps}
+</AdaptationSet></Period></MPD>"#
+    );
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    let f = base_url_findings(&mpd, &loc);
+    let ids: Vec<_> = f.iter().map(|f| f.def.id).collect();
+    assert_eq!(ids, ["dash-malformed-attribute", "dash-baseurl-alternate"]);
+    // Le calcul des segments ne les répète pas.
+    let it = segments(&mpd, rep(0, 1999), &loc).unwrap();
+    assert!(it.findings().is_empty(), "{:?}", it.findings());
+    assert_eq!(
+        it.get(0).unwrap().uri.as_str(),
+        "http://h/a/one/r1999-1.m4s"
+    );
+
+    // Une `BaseURL` de rechange dans chacune de 1 500 Representations : bornées.
+    let reps: String = (0..1500).fold(String::new(), |mut acc, i| {
+        let _ = write!(
+            acc,
+            r#"<Representation id="r{i}" bandwidth="1000"><BaseURL>a/</BaseURL><BaseURL>b/</BaseURL></Representation>"#
+        );
+        acc
+    });
+    let text = format!(
+        r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S">
+<Period id="p0" duration="PT2S"><AdaptationSet contentType="video">
+<SegmentTemplate media="$Number$.m4s" duration="2" timescale="1"/>
+{reps}
+</AdaptationSet></Period></MPD>"#
+    );
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    let f = base_url_findings(&mpd, &loc);
+    let alt = f
+        .iter()
+        .filter(|f| f.def.id == "dash-baseurl-alternate")
+        .count();
+    assert_eq!(alt, MAX_FINDINGS_PER_MESSAGE);
+    let capped: Vec<_> = f
+        .iter()
+        .filter(|f| f.def.id == "dash-findings-capped")
+        .collect();
+    assert_eq!(capped.len(), 1);
+    assert!(
+        capped[0]
+            .params
+            .iter()
+            .any(|(n, v)| *n == "omitted" && *v == Param::UInt(500))
+    );
 }

@@ -2,13 +2,14 @@
 //! bornés et numéros de ligne dans le texte ; `is_mpd` jamais en panique non plus ; adressage
 //! des segments (`segments`) borné et sans panique, aux extrémités de chaque liste ; contrôles
 //! (`check`) sans panique, constats bornés par message ; fenêtre d'un direct (`live_window`) à
-//! une heure fixe, sans panique.
+//! une heure fixe, sans panique ; constats des `BaseURL` bornés par message ; URL d'un segment
+//! bornée (`MAX_URL_BYTES` plus la base).
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use ma_dash::{
-    MAX_FINDINGS_PER_MESSAGE, MAX_SEGMENTS_PER_REPRESENTATION, RepRef, Url, check, is_mpd,
-    live_window, messages, parse, parse_datetime, segments,
+    MAX_FINDINGS_PER_MESSAGE, MAX_SEGMENTS_PER_REPRESENTATION, MAX_URL_BYTES, RepRef, Url,
+    base_url_findings, check, is_mpd, live_window, messages, parse, parse_datetime, segments,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -30,6 +31,13 @@ fuzz_target!(|data: &[u8]| {
             let n = checked.iter().filter(|f| f.def.id == def.id).count();
             assert!(n <= MAX_FINDINGS_PER_MESSAGE, "{}", def.id);
         }
+        let based = base_url_findings(&mpd, &base);
+        for def in messages::MESSAGES {
+            let n = based.iter().filter(|f| f.def.id == def.id).count();
+            assert!(n <= MAX_FINDINGS_PER_MESSAGE, "{}", def.id);
+        }
+        // Base la plus longue : celle d'un MPD de cette taille (toutes ses `BaseURL`).
+        let url_max = (MAX_URL_BYTES + data.len()).saturating_mul(3) + base.as_str().len();
         let reps = mpd.periods.iter().enumerate().flat_map(|(p, period)| {
             period
                 .adaptation_sets
@@ -50,8 +58,9 @@ fuzz_target!(|data: &[u8]| {
             }
             if let Ok(it) = segments(&mpd, rep, &base) {
                 assert!(it.len() <= MAX_SEGMENTS_PER_REPRESENTATION);
-                let _ = it.iter().take(4).count();
-                let _ = it.get(it.len().saturating_sub(1));
+                for seg in it.iter().take(4).chain(it.get(it.len().saturating_sub(1))) {
+                    assert!(seg.uri.as_str().len() <= url_max);
+                }
             }
         }
     }

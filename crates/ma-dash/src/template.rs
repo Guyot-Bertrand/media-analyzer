@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use ma_core::{Param, Severity};
 
 use crate::messages::{DASH_TEMPLATE_INVALID, sub_family};
-use crate::{Finding, MAX_PARAM_CHARS, Pos};
+use crate::{Finding, MAX_PARAM_CHARS, MAX_TEMPLATE_IDENTIFIERS, MAX_URL_BYTES, Pos};
 
 /// Largeur maximale d'un format `%0Nd`.
 pub const MAX_FORMAT_WIDTH: usize = 32;
@@ -31,7 +31,7 @@ pub struct Template {
     parts: Vec<Part>,
 }
 
-fn invalid(raw: &str) -> Finding {
+pub(crate) fn invalid(raw: &str) -> Finding {
     Finding {
         pos: Pos::default(),
         def: &DASH_TEMPLATE_INVALID,
@@ -44,11 +44,15 @@ fn invalid(raw: &str) -> Finding {
     }
 }
 
+fn unreserved(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')
+}
+
 /// Encodage en pourcentage d'une valeur substituée, comme segment de chemin (non réservés
 /// seuls gardés).
 fn encode(v: &str, out: &mut String) {
     for b in v.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+        if unreserved(b) {
             out.push(char::from(b));
         } else {
             let _ = write!(out, "%{b:02X}");
@@ -56,15 +60,21 @@ fn encode(v: &str, out: &mut String) {
     }
 }
 
+/// Longueur de `v` encodé par [`encode`].
+fn encoded_len(v: &str) -> usize {
+    v.bytes().map(|b| if unreserved(b) { 1 } else { 3 }).sum()
+}
+
 impl Template {
     /// Lit un modèle.
     ///
     /// # Errors
     /// `dash-template-invalid` : identifiant inconnu, `$` non fermé, format autre que `%0Nd`
-    /// (largeur de 1 à [`MAX_FORMAT_WIDTH`]) ou format sur `$RepresentationID$` (position par
-    /// défaut, à situer par l'appelant).
+    /// (largeur de 1 à [`MAX_FORMAT_WIDTH`]), format sur `$RepresentationID$`, ou plus de
+    /// [`MAX_TEMPLATE_IDENTIFIERS`] identifiants (position par défaut, à situer par l'appelant).
     pub fn parse(raw: &str) -> Result<Template, Finding> {
         let mut parts = Vec::new();
+        let mut idents = 0usize;
         let mut lit = String::new();
         let mut rest = raw;
         while let Some(i) = rest.find('$') {
@@ -109,6 +119,10 @@ impl Template {
                     w
                 }
             };
+            idents += 1;
+            if idents > MAX_TEMPLATE_IDENTIFIERS {
+                return Err(invalid(raw));
+            }
             if !lit.is_empty() {
                 parts.push(Part::Lit(std::mem::take(&mut lit)));
             }
@@ -130,24 +144,43 @@ impl Template {
     }
 
     /// Développe le modèle ; chaque valeur substituée est encodée en pourcentage comme segment de
-    /// chemin, le reste (requête comprise) est gardé tel quel.
+    /// chemin, le reste (requête comprise) est gardé tel quel. `None` si l'URL dépasserait
+    /// [`MAX_URL_BYTES`] (vérifié avant chaque ajout, rien n'est alloué au-delà).
+    ///
+    /// Les valeurs numériques les plus longues étant `u64::MAX`, `expand(id, u64::MAX, u64::MAX,
+    /// u64::MAX)` borne la longueur de tout développement du modèle pour cet `id`.
     #[must_use]
-    pub fn expand(&self, rep_id: &str, number: u64, bandwidth: u64, time: u64) -> String {
+    pub fn expand(&self, rep_id: &str, number: u64, bandwidth: u64, time: u64) -> Option<String> {
         let mut out = String::new();
+        let fits = |out: &String, more: usize| out.len().saturating_add(more) <= MAX_URL_BYTES;
         for p in &self.parts {
             match p {
-                Part::Lit(s) => out.push_str(s),
-                Part::Id(Ident::RepresentationId, _) => encode(rep_id, &mut out),
+                Part::Lit(s) => {
+                    if !fits(&out, s.len()) {
+                        return None;
+                    }
+                    out.push_str(s);
+                }
+                Part::Id(Ident::RepresentationId, _) => {
+                    if !fits(&out, encoded_len(rep_id)) {
+                        return None;
+                    }
+                    encode(rep_id, &mut out);
+                }
                 Part::Id(id, w) => {
                     let v = match id {
                         Ident::Number => number,
                         Ident::Bandwidth => bandwidth,
                         _ => time,
                     };
+                    // Au plus `MAX_FORMAT_WIDTH` (32) ou 20 chiffres.
+                    if !fits(&out, (*w).max(20)) {
+                        return None;
+                    }
                     let _ = write!(out, "{v:0w$}");
                 }
             }
         }
-        out
+        Some(out)
     }
 }

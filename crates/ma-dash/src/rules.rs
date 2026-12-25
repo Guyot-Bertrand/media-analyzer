@@ -519,7 +519,7 @@ fn addressing(
     // `BaseURL` **résolue** (la sienne, ou celle d'un niveau supérieur, Ruling 13 N1) : il en
     // faut une, qui ne soit pas un dossier.
     let single_file = || {
-        let (url, _) = crate::base_url(mpd, rep, location);
+        let url = crate::resolve_base(mpd, rep, location);
         url != *location && !url.path().ends_with('/')
     };
     if template.is_none() && list.is_none() && base.is_none() && !single_file() {
