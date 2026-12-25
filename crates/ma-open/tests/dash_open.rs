@@ -599,3 +599,85 @@ fn latin1_mpd_opens() {
     assert_eq!(m.variants.len(), 2);
     assert!(m.text("master").unwrap().contains("<Title>Été</Title>"));
 }
+
+/// S22-1 : une URL déjà de schéma `x-ma-refused`, dont le chemin commence par `//`, ne fait
+/// jamais paniquer la règle d'origine, en HLS (`cited`) comme en DASH ; elle reste refusée.
+#[covers("DASH.PARSE.05")]
+#[test]
+fn refused_scheme_url_never_panics() {
+    let evil = "x-ma-refused://h//[bad/";
+    // HLS : segment cité par une playlist lue en HTTP.
+    let base = url::Url::parse("http://h/a/index.m3u8").unwrap();
+    let text =
+        format!("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n{evil}s.ts\n#EXT-X-ENDLIST\n");
+    let (ma_hls::Playlist::Media(media), _) = ma_hls::parse(&text, &base).unwrap() else {
+        panic!("playlist média attendue");
+    };
+    let u = ma_open::ott::cited(&media.segments[0].uri).unwrap();
+    assert_eq!(u.scheme(), REFUSED_SCHEME);
+    // DASH : `BaseURL` d'un MPD lu en HTTP.
+    let anchor = r#"<Period id="0" start="PT0.0S">"#;
+    let fx = DashFixture::build(&spec(
+        "dash_template_number",
+        &[(anchor, &format!("{anchor}<BaseURL>{evil}</BaseURL>"))],
+    ));
+    let server = TestServer::start(fx.dir.path().to_path_buf());
+    let m = open(Location::Url(fx.url(&server)), &remote());
+    let dash = m.dash().unwrap();
+    for &r in &dash.variant_reps {
+        assert_eq!(dash.base_url(r).scheme(), REFUSED_SCHEME);
+        let segs = dash.segments(r).unwrap();
+        assert_eq!(segs.get(0).unwrap().uri.scheme(), REFUSED_SCHEME);
+    }
+    assert!(
+        m.variants
+            .iter()
+            .all(|v| v.error == Some(NetErrorKind::Refused))
+    );
+}
+
+/// L'état `Refused` d'une variante vient de ses vraies URI (1er segment et init), pas de la
+/// base seule (re-revue T6, Minor 1).
+#[covers("DASH.PARSE.05")]
+#[test]
+fn refused_state_from_real_uris() {
+    let anchor = r#"<Period id="0" start="PT0.0S">"#;
+    let tpl = r#"initialization="init-$RepresentationID$.m4s" media="seg-$RepresentationID$-$Number$.m4s""#;
+    // Base refusée, mais modèles absolus en HTTP : lisible.
+    let fx = DashFixture::build(&spec(
+        "dash_template_number",
+        &[
+            (anchor, &format!("{anchor}<BaseURL>file:///x/</BaseURL>")),
+            (
+                tpl,
+                r#"initialization="http://cdn.invalid/i-$RepresentationID$.m4s" media="http://cdn.invalid/s-$RepresentationID$-$Number$.m4s""#,
+            ),
+        ],
+    ));
+    let server = TestServer::start(fx.dir.path().to_path_buf());
+    let m = open(Location::Url(fx.url(&server)), &remote());
+    assert_eq!(m.variants[0].error, None, "{}", m.variants[0].uri);
+    // Base HTTP, mais média absolu en `file:` : refusée.
+    let fx = DashFixture::build(&spec(
+        "dash_template_number",
+        &[(
+            tpl,
+            r#"initialization="init-$RepresentationID$.m4s" media="file:///etc/s-$RepresentationID$-$Number$.m4s""#,
+        )],
+    ));
+    let server = TestServer::start(fx.dir.path().to_path_buf());
+    let m = open(Location::Url(fx.url(&server)), &remote());
+    assert_eq!(m.variants[0].error, Some(NetErrorKind::Refused));
+    assert_eq!(m.auto_variant(), None);
+    // Base HTTP, init absolue en `file:` seulement : refusée aussi.
+    let fx = DashFixture::build(&spec(
+        "dash_template_number",
+        &[(
+            tpl,
+            r#"initialization="file:///etc/i-$RepresentationID$.m4s" media="seg-$RepresentationID$-$Number$.m4s""#,
+        )],
+    ));
+    let server = TestServer::start(fx.dir.path().to_path_buf());
+    let m = open(Location::Url(fx.url(&server)), &remote());
+    assert_eq!(m.variants[0].error, Some(NetErrorKind::Refused));
+}

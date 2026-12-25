@@ -22,10 +22,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ma_core::{Message, Param};
-use ma_dash::{Finding, MpdType, RepRef};
+use ma_dash::{Finding, MpdType, RepRef, Segmenter};
 use ma_hls::RenditionKind;
 use ma_io::{NetErrorKind, Source};
 use ma_store::Store;
+use url::Url;
 
 pub use model::{Container, DashModel, DashSegments};
 
@@ -137,7 +138,11 @@ fn read_mpd(
     if cancel.load(Ordering::SeqCst) {
         return Err(OpenError::Abandoned);
     }
-    findings.extend(ma_dash::check(&mpd, &location));
+    // Contrôles annulables entre deux Representations.
+    let (checked, _) =
+        ma_dash::check_cancellable(&mpd, &location, &mut || cancel.load(Ordering::SeqCst))
+            .ok_or(OpenError::Abandoned)?;
+    findings.extend(checked);
     // Constats des `BaseURL` : une fois par élément porteur, bornés (S21-1).
     findings.extend(ma_dash::base_url_findings(&mpd, &location));
     let live = mpd.kind == MpdType::Dynamic;
@@ -221,6 +226,8 @@ fn addressing(
     let mut seen: HashSet<_> = findings.iter().map(key).collect();
     let mut capped = Capped::default();
     let mut summaries = HashMap::new();
+    // Déclarations héritées lues une fois pour toutes les Representations.
+    let mut sg = model.segmenter();
     for &r in model
         .variant_reps
         .iter()
@@ -230,7 +237,7 @@ fn addressing(
         if cancel.load(Ordering::SeqCst) {
             return Err(OpenError::Abandoned);
         }
-        let (s, found) = summarize(model, r);
+        let (s, found) = summarize(model, &mut sg, r);
         for f in found {
             if seen.insert(key(&f)) {
                 capped.push(f, findings);
@@ -316,8 +323,8 @@ struct Summary {
     duration: f64,
     min: f64,
     max: f64,
-    /// Adressage incalculable (`Protocol`) ou base refusée par la règle d'origine (`Refused`) :
-    /// la Representation ne s'ouvre pas.
+    /// Adressage incalculable (`Protocol`), ou 1er segment ou init refusés par la règle
+    /// d'origine (`Refused`) : la Representation ne s'ouvre pas.
     error: Option<NetErrorKind>,
 }
 
@@ -327,10 +334,9 @@ fn secs(ns: u64) -> f64 {
 }
 
 /// Résumé des segments d'une Representation et constats de leur calcul (sortis, sans copie).
-fn summarize(model: &DashModel, rep: RepRef) -> (Summary, Vec<Finding>) {
-    // Base refusée par la règle d'origine : toute URI relative l'est aussi.
-    let refused = (model.base_url(rep).scheme() == REFUSED_SCHEME).then_some(NetErrorKind::Refused);
-    match model.segments(rep) {
+fn summarize(model: &DashModel, sg: &mut Segmenter<'_>, rep: RepRef) -> (Summary, Vec<Finding>) {
+    let refused = |u: &Url| (u.scheme() == REFUSED_SCHEME).then_some(NetErrorKind::Refused);
+    match model.segments_in(sg, rep) {
         Ok(it) => {
             let count = it.len();
             let first = it.get(0);
@@ -350,27 +356,33 @@ fn summarize(model: &DashModel, rep: RepRef) -> (Summary, Vec<Finding>) {
                 }
                 _ => (0.0, 0.0, 0.0),
             };
+            // État d'après les vraies URI (1er segment et init), jamais la base seule.
+            let error = refused(&uri).or_else(|| it.init().and_then(|(u, _)| refused(&u)));
             let summary = Summary {
                 uri: shown_url(&uri),
                 segments: u32::try_from(count).unwrap_or(u32::MAX),
                 duration,
                 min,
                 max,
-                error: refused,
+                error,
             };
             (summary, it.take_findings())
         }
-        Err(f) => (
-            Summary {
-                uri: shown_url(&model.base_url(rep)),
-                segments: 0,
-                duration: 0.0,
-                min: 0.0,
-                max: 0.0,
-                error: refused.or(Some(NetErrorKind::Protocol)),
-            },
-            vec![f],
-        ),
+        Err(f) => {
+            // Adressage incalculable : seule la base est connue.
+            let base = model.base_url(rep);
+            (
+                Summary {
+                    uri: shown_url(&base),
+                    segments: 0,
+                    duration: 0.0,
+                    min: 0.0,
+                    max: 0.0,
+                    error: refused(&base).or(Some(NetErrorKind::Protocol)),
+                },
+                vec![f],
+            )
+        }
     }
 }
 

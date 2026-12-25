@@ -388,18 +388,28 @@ pub fn cited(u: &ma_hls::Uri) -> Result<Url, url::ParseError> {
 /// (`DashModel::confine`) : une ressource désignée depuis `base` en HTTP(S) est HTTP(S) ; toute
 /// autre URL devient une URL [`REFUSED_SCHEME`] qui garde sa désignation, jamais lue.
 ///
-/// # Panics
-/// Jamais : `shown_url` commence toujours par `schéma:`, et `x-ma-refused:<schéma>:…` est un
-/// chemin opaque que `Url::parse` accepte toujours.
+/// Jamais de panique (S22-1) : une URL déjà refusée est rendue telle quelle ; sinon sa
+/// désignation (`schéma:…`, jamais `/` en tête) donne un chemin opaque ; à défaut, l'URL
+/// constante [`REFUSED_INVALID`].
 #[must_use]
 pub(crate) fn confine_to(base: &Url, url: Url) -> Url {
     let web = |x: &Url| matches!(x.scheme(), "http" | "https");
-    if web(base) && !web(&url) {
-        return Url::parse(&format!("{REFUSED_SCHEME}:{}", shown_url(&url)))
-            .expect("URL refusée bien formée");
+    if !web(base) || web(&url) || url.scheme() == REFUSED_SCHEME {
+        return url;
     }
-    url
+    Url::parse(&format!("{REFUSED_SCHEME}:{}", url.as_str()))
+        .ok()
+        .filter(|u| u.scheme() == REFUSED_SCHEME)
+        .unwrap_or_else(|| REFUSED_INVALID_URL.clone())
 }
+
+/// Désignation d'une ressource refusée dont l'URL d'origine ne se garde pas.
+pub const REFUSED_INVALID: &str = "x-ma-refused:invalid";
+
+static REFUSED_INVALID_URL: std::sync::LazyLock<Url> = std::sync::LazyLock::new(|| {
+    // Constante vérifiée par `refused_invalid_parses`.
+    Url::parse(REFUSED_INVALID).unwrap_or_else(|_| unreachable!("constante"))
+});
 
 /// URL telle que montrée (table, erreurs, messages) : entière, identifiants (`user:pass@`) et
 /// chaîne de requête compris, l'outil servant au diagnostic (décision du porteur du
@@ -412,4 +422,33 @@ pub fn shown_url(url: &url::Url) -> String {
         return url.path().to_string();
     }
     url.as_str().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refused_invalid_parses() {
+        assert_eq!(REFUSED_INVALID_URL.scheme(), REFUSED_SCHEME);
+        assert_eq!(shown_url(&REFUSED_INVALID_URL), "invalid");
+    }
+
+    /// S22-1 : aucune entrée ne fait paniquer la règle d'origine.
+    #[test]
+    fn confine_never_panics() {
+        let base = Url::parse("http://h/a/m").unwrap();
+        for u in [
+            "x-ma-refused://h//[bad/",
+            "file:///etc/passwd",
+            "x-other://h//[bad",
+            "data:,x",
+        ] {
+            let c = confine_to(&base, Url::parse(u).unwrap());
+            assert_eq!(c.scheme(), REFUSED_SCHEME, "{u}");
+        }
+        let local = Url::parse("file:///m.mpd").unwrap();
+        let f = Url::parse("file:///etc/x").unwrap();
+        assert_eq!(confine_to(&local, f.clone()), f);
+    }
 }

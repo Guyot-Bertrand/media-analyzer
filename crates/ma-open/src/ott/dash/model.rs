@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ma_dash::{
     AdaptationSet, AddressingKind, ContentKind, Finding, Mpd, RepRef, Representation, SegmentIter,
-    SegmentRef, resolve_base,
+    SegmentRef, Segmenter, resolve_base,
 };
 use url::Url;
 
@@ -158,8 +158,23 @@ impl DashModel {
     /// # Errors
     /// Ceux de [`ma_dash::segments`].
     pub fn segments(&self, r: RepRef) -> Result<DashSegments, Finding> {
+        self.segments_in(&mut self.segmenter(), r)
+    }
+
+    /// Calcul des segments de plusieurs Representations, chaque déclaration héritée lue une
+    /// fois ([`ma_dash::Segmenter`]).
+    #[must_use]
+    pub fn segmenter(&self) -> Segmenter<'_> {
+        Segmenter::new(&self.mpd, &self.location)
+    }
+
+    /// [`Self::segments`] par `sg` (obtenu de [`Self::segmenter`] sur ce modèle).
+    ///
+    /// # Errors
+    /// Ceux de [`ma_dash::segments`].
+    pub fn segments_in(&self, sg: &mut Segmenter<'_>, r: RepRef) -> Result<DashSegments, Finding> {
         Ok(DashSegments {
-            inner: ma_dash::segments(&self.mpd, r, &self.location)?,
+            inner: sg.segments(r)?,
             origin: self.location.clone(),
         })
     }
@@ -221,7 +236,8 @@ impl DashSegments {
             .map(|(u, r)| (confine_to(&self.origin, u), r))
     }
 
-    /// Déclaration `SegmentBase` effective (`kind() == Base`).
+    /// Déclaration `SegmentBase` effective (`kind() == Base`). Ses URL (`Initialization@sourceURL`)
+    /// sont brutes, **non confinées** : n'en lire que les plages ; l'URI d'init est [`Self::init`].
     #[must_use]
     pub fn base(&self) -> Option<&ma_dash::SegmentBaseDecl> {
         self.inner.base()
