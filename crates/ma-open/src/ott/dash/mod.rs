@@ -341,13 +341,20 @@ struct Capped {
 
 impl Capped {
     fn push(&mut self, f: Finding, out: &mut Vec<Finding>) {
-        let n = self.counts.entry(f.def.id).or_insert(0);
-        *n += 1;
-        if *n <= ma_dash::MAX_FINDINGS_PER_MESSAGE {
+        if self.admit(f.def.id) {
             out.push(f);
-        } else {
-            *self.omitted.entry(f.def.id).or_insert(0) += 1;
         }
+    }
+
+    /// Compte un constat `id` ; `false` s'il est à écarter.
+    fn admit(&mut self, id: &'static str) -> bool {
+        let n = self.counts.entry(id).or_insert(0);
+        *n += 1;
+        let kept = *n <= ma_dash::MAX_FINDINGS_PER_MESSAGE;
+        if !kept {
+            *self.omitted.entry(id).or_insert(0) += 1;
+        }
+        kept
     }
 
     /// `n` constats `id` déjà écartés à la source.

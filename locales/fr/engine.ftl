@@ -797,7 +797,9 @@ dash-index-range-invalid = Index sidx illisible (indexRange { $range ->
 } ; aucun segment.
 dash-sidx-empty-child = { $count } sidx imbriqué(s) sans aucune référence : leur durée n'a pas de segment.
 dash-sidx-outside-period = { $count } segment(s) du sidx hors de la Period { $period } (presentationTimeOffset et durée) : non repris dans cette Period.
-dash-period-no-segment = Aucun segment dans la Period { $period } pour la Representation analysée : les autres Period sont analysées.
+dash-sidx-straddles-period = { $count } segment(s) du sidx à cheval sur une limite de la Period { $period } : gardé(s) en entier, leurs images peuvent figurer aussi dans la Period voisine.
+dash-sidx-references-too-many = L'ouverture de la Representation demande d'examiner { $count } références de sidx, toutes Period comprises, au-delà de la limite de { $limit } : elle n'est pas ouverte.
+dash-period-no-segment = Aucun segment dans la Period { $period } pour la Representation analysée.
 dash-index-unreachable = Index sidx non lu ({ $uri }) : { $error ->
         [status] le serveur a répondu par le statut HTTP { $status }
         [timeout] délai dépassé

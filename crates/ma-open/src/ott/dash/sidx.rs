@@ -1,6 +1,7 @@
 //! Index d'une Representation `SegmentBase` (`DASH.SEG.04`) : un seul fichier, découpé en
 //! segments par les références de son `sidx` ([`read_sidx_index`]). Lu par le contrôle de fond,
-//! jamais à l'ouverture ; gardé par Representation ([`DashIndexes`]).
+//! jamais à l'ouverture ; gardé par Representation, et partagé entre celles qui déclarent le même
+//! ([`DashIndexes`]).
 //!
 //! - **Lecture** : une requête `Range` sur `@indexRange`, qui doit commencer par une boîte `sidx`
 //!   entière ([`SidxError::IndexRangeInvalid`] sinon). Sans `@indexRange`, les
@@ -186,11 +187,34 @@ impl SidxError {
     }
 }
 
+/// Ce qui détermine un index : deux Representations de même clé ont le même.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct IndexKey {
+    url: Url,
+    range: Option<ByteRange>,
+    /// Init déclaré : dans le même fichier ou non, et sa plage (début de la recherche).
+    init: Option<(bool, Option<ByteRange>)>,
+}
+
+impl IndexKey {
+    pub(crate) fn new(url: &Url, decl: &SegmentBaseDecl) -> IndexKey {
+        IndexKey {
+            url: url.clone(),
+            range: decl.index_range,
+            init: decl
+                .initialization
+                .as_ref()
+                .map(|i| (i.url.is_none(), i.range)),
+        }
+    }
+}
+
 /// Index lus, par Representation, et fichiers entiers de la session (partagés entre le contrôle de fond et l'ouverture d'une
 /// Representation).
 #[derive(Debug, Default)]
 pub struct DashIndexes {
     inner: Mutex<HashMap<RepRef, Arc<SidxIndex>>>,
+    by_key: Mutex<HashMap<IndexKey, Arc<SidxIndex>>>,
     files: Mutex<Option<Arc<WholeFiles>>>,
 }
 
@@ -209,6 +233,30 @@ impl DashIndexes {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(r, i);
+    }
+
+    /// Index de `r`, sinon celui déjà lu sous la même clé, qui devient alors le sien.
+    pub(crate) fn find(&self, r: RepRef, key: &IndexKey) -> Option<Arc<SidxIndex>> {
+        if let Some(i) = self.get(r) {
+            return Some(i);
+        }
+        let i = self
+            .by_key
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+            .cloned()?;
+        self.insert(r, Arc::clone(&i));
+        Some(i)
+    }
+
+    /// Garde l'index lu pour `r` et le partage sous `key`.
+    pub(crate) fn share(&self, r: RepRef, key: IndexKey, i: &Arc<SidxIndex>) {
+        self.by_key
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, Arc::clone(i));
+        self.insert(r, Arc::clone(i));
     }
 
     /// Fichiers entiers des serveurs sans `Range`, communs à la lecture des index et à celle des

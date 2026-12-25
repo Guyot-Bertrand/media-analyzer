@@ -11,10 +11,13 @@
 //!   discontinu.
 //! - **`SegmentBase`** : segments dans l'ordre des références du `sidx` (offsets ni croissants ni
 //!   disjoints) qui recouvrent la Period (Ruling 23 : `presentationTimeOffset` et durée ; les
-//!   autres sont comptés, `dash-sidx-outside-period`), lus par plages à travers les fichiers entiers de la session
-//!   ([`WholeFileResolver`]).
+//!   autres sont comptés, `dash-sidx-outside-period`), lus par plages à travers les fichiers
+//!   entiers de la session ([`WholeFileResolver`]). Un recouvrement d'une milliseconde au plus est
+//!   un arrondi du MPD (Ruling 24) ; au-delà, le segment est dans les deux Period
+//!   (`dash-sidx-straddles-period`).
 //! - **Bornes** : [`MAX_SEGMENTS`] segments et [`MAX_URI_BYTES`] octets d'URI en tout, vérifiés
-//!   avant d'ajouter ; au-delà, un message et aucune table. `cancel` est vu dans chaque boucle.
+//!   avant d'ajouter ; de même les références de `sidx` lues ([`MAX_SIDX_REFERENCES`]) et
+//!   comparées ([`MAX_SIDX_COMPARISONS`]) ; au-delà, un message et aucune table. `cancel` est vu dans chaque boucle.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -29,8 +32,9 @@ use ma_store::Store;
 use url::Url;
 
 use super::model::{container_of, is_mp2t_profile, rep_kind};
+use super::sidx::IndexKey;
 use super::{
-    Container, DashIndexes, DashModel, DashSegments, SidxError, SidxIndex, SidxSegment,
+    Capped, Container, DashIndexes, DashModel, DashSegments, SidxError, SidxIndex, SidxSegment,
     read_sidx_index,
 };
 use crate::bmff::{BmffExtras, BmffReader};
@@ -257,7 +261,7 @@ pub(crate) struct RepPlan {
     pub(crate) container: Container,
     /// Segments reconstitués placés avant les autres.
     pub(crate) before: usize,
-    /// Constats du plan : `sidx` fils vides, segments du `sidx` hors de la Period, Period sans
+    /// Constats du plan : `sidx` fils vides, segments du `sidx` hors ou à cheval, Period sans
     /// segment, Period illisible qui arrête la suite.
     pub(crate) messages: Vec<Message>,
     /// Une Period illisible a arrêté le plan avant la fin de la chaîne.
@@ -315,6 +319,60 @@ fn ticks_ns(ticks: u64, timescale: u32) -> u128 {
     u128::from(ticks) * 1_000_000_000 / u128::from(timescale.max(1))
 }
 
+/// Références de `sidx` d'un plan au plus, toutes Period comprises, segments écartés compris : un
+/// index partagé n'est compté qu'une fois.
+const MAX_SIDX_REFERENCES: u64 = MAX_SEGMENTS as u64;
+
+/// Références comparées aux limites d'une Period au plus dans un plan : beaucoup de Period sur un
+/// même grand index se refusent au lieu de durer (24 h en segments de 2 s dans 3 000 Period
+/// passent).
+const MAX_SIDX_COMPARISONS: u64 = 1 << 27;
+
+/// Travail d'un plan sur les index, compté avant de le faire.
+#[derive(Debug, Default)]
+struct IndexBudget {
+    references: u64,
+    compared: u64,
+    /// Index déjà comptés, tenus pour que leur adresse ne resserve pas.
+    seen: HashMap<*const SidxIndex, Arc<SidxIndex>>,
+}
+
+impl IndexBudget {
+    fn spend(total: &mut u64, more: usize, limit: u64) -> Result<(), (u64, u64)> {
+        *total = total.saturating_add(more as u64);
+        if *total <= limit {
+            Ok(())
+        } else {
+            Err((*total, limit))
+        }
+    }
+
+    /// Compte `i`, sauf s'il l'est déjà ; (total, limite) au-delà.
+    fn read(&mut self, i: &Arc<SidxIndex>) -> Result<(), (u64, u64)> {
+        if self.seen.contains_key(&Arc::as_ptr(i)) {
+            return Ok(());
+        }
+        // Un `sidx` fils vide coûte sa lecture sans donner de segment.
+        let more = i.segments.len().saturating_add(i.empty_children as usize);
+        Self::spend(&mut self.references, more, MAX_SIDX_REFERENCES)?;
+        self.seen.insert(Arc::as_ptr(i), Arc::clone(i));
+        Ok(())
+    }
+
+    fn compare(&mut self, i: &SidxIndex) -> Result<(), (u64, u64)> {
+        Self::spend(&mut self.compared, i.segments.len(), MAX_SIDX_COMPARISONS)
+    }
+}
+
+/// Place d'un segment du `sidx` par rapport à une Period.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Outside,
+    Inside,
+    /// Gardé, mais il dépasse une limite de plus que la tolérance.
+    Straddling,
+}
+
 /// Intervalle d'une Period dans le temps du `sidx`, comparé exactement : chaque instant est mis au
 /// dénominateur commun (`timescale` du `sidx` × celui de la déclaration × 10⁹), sans arrondi.
 struct Limits {
@@ -323,6 +381,8 @@ struct Limits {
     start: u128,
     /// `None` : sans limite (durée inconnue, ou fin au-delà de tout instant du `sidx`).
     end: Option<u128>,
+    /// Une milliseconde : arrondi admis d'une limite écrite dans le MPD (Ruling 24).
+    tolerance: u128,
 }
 
 impl Limits {
@@ -338,15 +398,29 @@ impl Limits {
             end: duration
                 .and_then(|d| u128::from(d.0).checked_mul(declared)?.checked_mul(sidx))
                 .and_then(|d| d.checked_add(start)),
+            tolerance: declared * sidx * (NS / 1000),
         }
     }
 
-    fn overlaps(&self, s: &SidxSegment) -> bool {
+    /// Un segment est de la Period s'il la recouvre de plus de [`Self::tolerance`], ou si son
+    /// milieu y est : de deux Period qui se suivent, l'une a toujours le milieu, donc la
+    /// tolérance n'écarte jamais un segment des deux, même plus court qu'elle.
+    fn place(&self, s: &SidxSegment) -> Place {
         let from = u128::from(s.start) * self.scale;
-        // Au plus 2^65 × 2^62.
+        // Au plus 2^65 × 2^62 ; la somme des deux instants tient donc dans 128 bits.
         let to = (u128::from(s.start) + u128::from(s.duration)) * self.scale;
-        // Segment de durée nulle : celui qui est au début en fait partie.
-        (to > self.start || from >= self.start) && self.end.is_none_or(|e| from < e)
+        let end = self.end.unwrap_or(u128::MAX);
+        let middle = u128::midpoint(from, to);
+        let shared = to.min(end).saturating_sub(from.max(self.start));
+        if shared <= self.tolerance && !(self.start..end).contains(&middle) {
+            Place::Outside
+        } else if self.start.saturating_sub(from) > self.tolerance
+            || to.saturating_sub(end) > self.tolerance
+        {
+            Place::Straddling
+        } else {
+            Place::Inside
+        }
     }
 }
 
@@ -368,9 +442,29 @@ struct Builder<'a> {
     cancel: &'a AtomicBool,
     out: RepPlan,
     uri_bytes: usize,
+    budget: IndexBudget,
+    /// Constats du plan, bornés par message comme ceux du manifeste.
+    capped: Capped,
 }
 
 impl Builder<'_> {
+    /// Ajoute un constat au plan, dans la borne de son message.
+    fn note(&mut self, m: Message) {
+        if self.capped.admit(m.id) {
+            self.out.messages.push(m);
+        }
+    }
+
+    /// Plan fini : les constats écartés sont comptés.
+    fn finish(mut self) -> RepPlan {
+        let mut over = Vec::new();
+        self.capped.finish(&self.m.mpd.pos, &mut over);
+        self.out
+            .messages
+            .extend(over.iter().map(Finding::to_message));
+        self.out
+    }
+
     fn check(&self) -> Result<(), PlanError> {
         if self.cancel.load(Ordering::SeqCst) {
             Err(PlanError::Cancelled)
@@ -542,15 +636,25 @@ impl Builder<'_> {
             decl.presentation_time_offset.unwrap_or(0),
             decl.timescale.unwrap_or(1),
         );
+        // Temps déclarés : la part du segment dans la Period, début et fin.
+        let whole = self.m.mpd.periods[r.period as usize]
+            .resolved_duration
+            .map_or(u128::MAX, |d| u128::from(d.0));
+        let in_period = |ticks: u128| {
+            let ns = ticks * 1_000_000_000 / u128::from(index.timescale.max(1));
+            ns.saturating_sub(offset).min(whole)
+        };
         for (rank, s) in (0u64..).zip(kept) {
+            let start = in_period(u128::from(s.start));
+            let end = in_period(u128::from(s.start) + u128::from(s.duration));
             let item = Item {
                 uri: file.clone(),
                 range: Some(s.range),
                 origin: SegmentOrigin::Listed {
                     line: decl.pos.line,
                 },
-                start: ticks_ns(s.start, index.timescale).saturating_sub(offset),
-                duration: ticks_ns(u64::from(s.duration), index.timescale),
+                start,
+                duration: end - start,
                 number: None,
                 time: None,
             };
@@ -559,52 +663,86 @@ impl Builder<'_> {
         Ok(())
     }
 
-    /// Segments de `index` qui recouvrent la Period de `r`, dans l'ordre des références :
+    /// Segments de `index` de la Period de `r`, dans l'ordre des références :
     /// `[presentationTimeOffset, presentationTimeOffset + durée)`, sans limite haute si la durée
-    /// est inconnue. Les autres sont comptés dans un constat.
+    /// est inconnue ([`Limits::place`]). Les autres sont comptés dans un constat, ceux qui
+    /// traversent une limite dans un autre.
     fn in_period(
         &mut self,
         index: &SidxIndex,
         decl: &ma_dash::SegmentBaseDecl,
         r: RepRef,
     ) -> Result<Vec<SidxSegment>, PlanError> {
+        let spent = self.budget.compare(index);
+        spent.map_err(|over| too_many_references(decl, over))?;
         let limits = Limits::new(
             decl,
             index.timescale,
             self.m.mpd.periods[r.period as usize].resolved_duration,
         );
         let mut kept = Vec::new();
+        let mut straddling = 0u64;
         for s in &index.segments {
             self.check()?;
-            if limits.overlaps(s) {
-                kept.push(*s);
+            match limits.place(s) {
+                Place::Outside => continue,
+                Place::Inside => {}
+                Place::Straddling => straddling += 1,
             }
+            kept.push(*s);
         }
-        let out = index.segments.len() - kept.len();
-        if out > 0 {
-            self.out.messages.push(finding(
-                &ma_dash::messages::DASH_SIDX_OUTSIDE_PERIOD,
-                Severity::Info,
-                decl.pos.clone(),
-                vec![
-                    ("count", Param::UInt(out as u64)),
-                    ("period", Param::UInt(u64::from(r.period))),
-                ],
-            ));
+        let out = (index.segments.len() - kept.len()) as u64;
+        for (def, count) in [
+            (&ma_dash::messages::DASH_SIDX_OUTSIDE_PERIOD, out),
+            (&ma_dash::messages::DASH_SIDX_STRADDLES_PERIOD, straddling),
+        ] {
+            if count > 0 {
+                self.note(finding(
+                    def,
+                    Severity::Info,
+                    decl.pos.clone(),
+                    vec![
+                        ("count", Param::UInt(count)),
+                        ("period", Param::UInt(u64::from(r.period))),
+                    ],
+                ));
+            }
         }
         Ok(kept)
     }
 
-    /// Index de `r` : celui de la session, sinon lu maintenant et partagé.
+    /// Index de `r` : celui de la session (le sien, ou celui d'une Representation de même
+    /// fichier, `@indexRange` et init), sinon lu maintenant et partagé. Compté avant d'être gardé.
     fn index(
         &mut self,
         file: &Url,
         decl: &ma_dash::SegmentBaseDecl,
         r: RepRef,
     ) -> Result<Arc<SidxIndex>, PlanError> {
-        if let Some(i) = self.source.indexes.get(r) {
-            return Ok(i);
+        let key = IndexKey::new(file, decl);
+        let known = self.source.indexes.find(r, &key);
+        let i = match &known {
+            Some(i) => Arc::clone(i),
+            None => Arc::new(self.read_index(file, decl)?),
+        };
+        let spent = self.budget.read(&i);
+        spent.map_err(|over| too_many_references(decl, over))?;
+        if known.is_none() {
+            // La clé garde l'URL.
+            self.charge(file)?;
+            self.source.indexes.share(r, key, &i);
+            if let Some(f) = i.finding(decl) {
+                self.note(f.to_message());
+            }
         }
+        Ok(i)
+    }
+
+    fn read_index(
+        &self,
+        file: &Url,
+        decl: &ma_dash::SegmentBaseDecl,
+    ) -> Result<SidxIndex, PlanError> {
         let read = read_sidx_index(
             file,
             decl,
@@ -612,24 +750,16 @@ impl Builder<'_> {
             Some(self.source.files),
             self.cancel,
         );
-        match read {
-            Ok(i) => {
-                let i = Arc::new(i);
-                self.source.indexes.insert(r, Arc::clone(&i));
-                self.out
-                    .messages
-                    .extend(i.finding(decl).map(|f| f.to_message()));
-                Ok(i)
-            }
-            Err(SidxError::Net(NetErrorKind::Cancelled)) => Err(PlanError::Cancelled),
-            Err(e) => Err(match e.finding(decl) {
+        read.map_err(|e| match e {
+            SidxError::Net(NetErrorKind::Cancelled) => PlanError::Cancelled,
+            e => match e.finding(decl) {
                 Some(f) => PlanError::Refused(Box::new(f.to_message())),
                 None => PlanError::Net {
                     kind: e.net_kind(),
                     url: shown_url(file),
                 },
-            }),
-        }
+            },
+        })
     }
 
     /// Reconstitués avant et après les segments du MPD (comme HLS), avec l'init et la Period du
@@ -686,6 +816,15 @@ fn too_many(count: u64) -> Message {
     .param("max", Param::UInt(u64::from(MAX_SEGMENTS)))
 }
 
+fn too_many_references(decl: &ma_dash::SegmentBaseDecl, (count, limit): (u64, u64)) -> PlanError {
+    PlanError::Refused(Box::new(finding(
+        &ma_dash::messages::DASH_SIDX_REFERENCES_TOO_MANY,
+        Severity::Error,
+        decl.pos.clone(),
+        vec![("count", Param::UInt(count)), ("limit", Param::UInt(limit))],
+    )))
+}
+
 /// Plan des segments et des inits de `chain` ([`representation_chain`]), Period après Period ;
 /// `extra` : segments reconstitués. L'index d'un `SegmentBase` absent de `source.indexes` est lu
 /// ici. Une Period illisible **après la 1re** arrête le plan, avec son message et
@@ -716,6 +855,8 @@ pub(crate) fn representation_plan(
             stopped: false,
         },
         uri_bytes: 0,
+        budget: IndexBudget::default(),
+        capped: Capped::default(),
     };
     let mut sg = m.segmenter();
     for (k, (r, _)) in chain.iter().enumerate() {
@@ -734,7 +875,7 @@ pub(crate) fn representation_plan(
         let Err((e, pos)) = done else {
             if b.out.segments.len() == rows {
                 let def = &ma_dash::messages::DASH_PERIOD_NO_SEGMENT;
-                b.out.messages.push(about_period(m, r.period, def));
+                b.note(about_period(m, r.period, def));
             }
             continue;
         };
@@ -745,10 +886,10 @@ pub(crate) fn representation_plan(
             PlanError::Refused(msg) if is_bound(&msg) => {
                 return Err(PlanError::Refused(msg));
             }
-            PlanError::Refused(msg) => b.out.messages.push(*msg),
+            PlanError::Refused(msg) => b.note(*msg),
             PlanError::Net { kind, url } => {
                 let (code, status) = error_code(&kind);
-                b.out.messages.push(finding(
+                b.note(finding(
                     &ma_dash::messages::DASH_INDEX_UNREACHABLE,
                     Severity::Error,
                     pos,
@@ -761,14 +902,14 @@ pub(crate) fn representation_plan(
             }
             PlanError::Reported { .. } => {}
         }
-        b.out.messages.push(no_match(m, r.period));
+        b.note(no_match(m, r.period));
         b.out.stopped = true;
         break;
     }
     if let Some(x) = extra {
         b.reconstructed(x)?;
     }
-    Ok(b.out)
+    Ok(b.finish())
 }
 
 /// Protection déclarée d'une variante TS (échantillons chiffrés) : indexée, pas décodée, comme
@@ -803,7 +944,26 @@ fn planned(
 
 /// Messages d'une borne du plan entier, pas d'une Period.
 fn is_bound(m: &Message) -> bool {
-    m.id == OTT_TOO_MANY_SEGMENTS.id || m.id == ma_dash::messages::DASH_SEGMENT_URIS_TOO_LARGE.id
+    [
+        OTT_TOO_MANY_SEGMENTS.id,
+        ma_dash::messages::DASH_SEGMENT_URIS_TOO_LARGE.id,
+        ma_dash::messages::DASH_SIDX_REFERENCES_TOO_MANY.id,
+    ]
+    .contains(&m.id)
+}
+
+/// Representation de départ de `which`, et son rang. `WebM` refusé : aucun lecteur, et surtout pas
+/// la détection d'un TS ; un rendu, lui, n'a que sa table.
+fn first_representation(m: &DashModel, which: VariantRef) -> Result<(RepRef, u32), OpenError> {
+    let (r, n) = match which {
+        VariantRef::Variant(n) => (m.variant_reps.get(n as usize), n),
+        VariantRef::Rendition(n) => (m.rendition_reps.get(n as usize), n),
+    };
+    let r = *r.ok_or(OpenError::NotFound)?;
+    if matches!(which, VariantRef::Variant(_)) && m.container(r) == Container::WebM {
+        return Err(OpenError::Unrecognized);
+    }
+    Ok((r, n))
 }
 
 /// Ouvre la Representation `which` de `manifest` (décisions Q2 et Q7) : sa suite de Period en
@@ -811,7 +971,7 @@ fn is_bound(m: &Message) -> bool {
 /// (`ott-audio-rendition-m9`, comme HLS).
 ///
 /// # Errors
-/// `Abandoned` (jeton levé) ; `Io(Net)` : adressage de la Representation incalculable
+/// `Unrecognized` (`WebM`) ; `Abandoned` (jeton levé) ; `Io(Net)` : adressage de la Representation incalculable
 /// (`Protocol`, situé au rapport du manifeste) ou index injoignable ; celles du
 /// dimensionnement et du lecteur.
 pub(crate) fn open_representation(
@@ -822,11 +982,7 @@ pub(crate) fn open_representation(
     store: Arc<Store>,
 ) -> Result<Box<dyn MediaFile>, OpenError> {
     let m = manifest.dash().ok_or(OpenError::Unrecognized)?;
-    let (reps, n) = match which {
-        VariantRef::Variant(n) => (&m.variant_reps, n),
-        VariantRef::Rendition(n) => (&m.rendition_reps, n),
-    };
-    let start = *reps.get(n as usize).ok_or(OpenError::NotFound)?;
+    let (start, n) = first_representation(m, which)?;
     let ott = |table: Option<Arc<SegmentTable>>| OttMedia {
         manifest: Arc::clone(manifest),
         variant: Some(which),
@@ -924,4 +1080,93 @@ pub(crate) fn open_representation(
         encrypted,
     };
     ts.open_media(Source::Segmented(Arc::new(src)), kind, store, extras)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decl(timescale: u32, offset: u64) -> ma_dash::SegmentBaseDecl {
+        ma_dash::SegmentBaseDecl {
+            pos: ma_dash::Pos::default(),
+            timescale: Some(timescale),
+            presentation_time_offset: Some(offset),
+            index_range: None,
+            index_range_exact: false,
+            initialization: None,
+        }
+    }
+
+    fn segment(start: u64, duration: u32) -> SidxSegment {
+        SidxSegment {
+            range: ma_dash::ByteRange {
+                start: 0,
+                end_incl: 0,
+            },
+            start,
+            duration,
+            starts_with_sap: true,
+            sap_type: 1,
+        }
+    }
+
+    /// Toute limite entre deux Period, tout segment, plus court ou plus long que la tolérance
+    /// (1 ms = 10 tops) : dans l'une au moins, et dans les deux seulement s'il dépasse la limite
+    /// de plus d'1 ms des deux côtés.
+    #[test]
+    fn tolerance_never_drops_a_segment_from_both_periods() {
+        const TICKS: u32 = 10_000;
+        for limit in 100..=160u64 {
+            let first = Limits::new(&decl(TICKS, 0), TICKS, Some(Nanos(limit * 100_000)));
+            let second = Limits::new(&decl(TICKS, limit), TICKS, None);
+            for duration in 0..=60u32 {
+                let s = segment(100, duration);
+                let (a, b) = (first.place(&s), second.place(&s));
+                let before = limit - 100;
+                let after = u64::from(duration).saturating_sub(before);
+                let both = before > 10 && after > 10;
+                let what = format!("limite {limit}, durée {duration} : {a:?} {b:?}");
+                assert_eq!(a != Place::Outside && b != Place::Outside, both, "{what}");
+                assert!(a != Place::Outside || b != Place::Outside, "{what}");
+                assert_eq!(a == Place::Straddling, both, "{what}");
+                assert_eq!(b == Place::Straddling, both, "{what}");
+            }
+        }
+    }
+
+    /// Instants extrêmes : aucun débordement.
+    #[test]
+    fn extreme_instants_do_not_overflow() {
+        let last = segment(u64::MAX, u32::MAX);
+        let l = Limits::new(&decl(u32::MAX, u64::MAX), u32::MAX, Some(Nanos(u64::MAX)));
+        assert_eq!(l.place(&last), Place::Inside);
+        assert_eq!(l.place(&segment(0, 1)), Place::Outside);
+        let l = Limits::new(&decl(1, 0), 1, None);
+        assert_eq!(l.place(&last), Place::Inside);
+    }
+
+    #[test]
+    fn index_budget_counts_before_the_work() {
+        let index = |n: usize| {
+            Arc::new(SidxIndex {
+                init: None,
+                timescale: 1,
+                earliest_pt: 0,
+                segments: vec![segment(0, 1); n],
+                empty_children: 1,
+            })
+        };
+        let max = MAX_SEGMENTS as usize;
+        let mut b = IndexBudget::default();
+        let a = index(max - 1);
+        // Un index partagé n'est compté qu'une fois.
+        assert_eq!(b.read(&a), Ok(()));
+        assert_eq!(b.read(&a), Ok(()));
+        let over = (MAX_SIDX_REFERENCES + 1, MAX_SIDX_REFERENCES);
+        assert_eq!(b.read(&index(0)), Err(over));
+        // Comparaisons : à chaque Period, index partagé compris.
+        b.compared = MAX_SIDX_COMPARISONS - a.segments.len() as u64;
+        assert_eq!(b.compare(&a), Ok(()));
+        assert!(b.compare(&a).is_err());
+    }
 }

@@ -246,8 +246,21 @@ pub const DASH_SIDX_OUTSIDE_PERIOD: MsgDef = MsgDef {
     id: "dash-sidx-outside-period",
     params: &["count", "period"],
 };
+/// Information : `count` segments du `sidx` traversent une limite de la Period de rang `period` (à
+/// partir de 0) de plus d'une milliseconde ; ils y sont gardés entiers, et aussi dans la Period
+/// voisine si elle les recouvre.
+pub const DASH_SIDX_STRADDLES_PERIOD: MsgDef = MsgDef {
+    id: "dash-sidx-straddles-period",
+    params: &["count", "period"],
+};
+/// Erreur : l'ouverture d'une Representation demande d'examiner `count` références de `sidx`,
+/// toutes Period comprises, au-delà de `limit` : aucune table.
+pub const DASH_SIDX_REFERENCES_TOO_MANY: MsgDef = MsgDef {
+    id: "dash-sidx-references-too-many",
+    params: &["count", "limit"],
+};
 /// Information : la Period de rang `period` (à partir de 0) n'a aucun segment pour la
-/// Representation analysée ; les autres Period restent analysées.
+/// Representation analysée.
 pub const DASH_PERIOD_NO_SEGMENT: MsgDef = MsgDef {
     id: "dash-period-no-segment",
     params: &["period"],
@@ -333,6 +346,8 @@ pub const MESSAGES: &[MsgDef] = &[
     DASH_INDEX_RANGE_INVALID,
     DASH_SIDX_EMPTY_CHILD,
     DASH_SIDX_OUTSIDE_PERIOD,
+    DASH_SIDX_STRADDLES_PERIOD,
+    DASH_SIDX_REFERENCES_TOO_MANY,
     DASH_PERIOD_NO_SEGMENT,
     DASH_INDEX_UNREACHABLE,
     DASH_PERIOD_NO_MATCH,
@@ -388,6 +403,8 @@ const SUB_FAMILIES: &[(&str, &str)] = &[
     ("dash-index-range-invalid", sub::ADDRESSING),
     ("dash-sidx-empty-child", sub::ADDRESSING),
     ("dash-sidx-outside-period", sub::ADDRESSING),
+    ("dash-sidx-straddles-period", sub::ADDRESSING),
+    ("dash-sidx-references-too-many", sub::ADDRESSING),
     ("dash-period-no-segment", sub::PERIOD),
     ("dash-index-unreachable", sub::REACHABILITY),
     ("dash-period-no-match", sub::PERIOD),

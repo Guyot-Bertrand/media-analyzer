@@ -976,8 +976,13 @@ fn webm_never_follows_mp4() {
 }
 
 /// `dash_single_file` en deux Period du même fichier : la 1re de `first` secondes, la 2e
-/// à partir de `presentationTimeOffset` = `first` (en millisecondes).
+/// (`presentationTimeOffset` au même instant) jusqu'à la fin.
 fn shared_file(first: u32) -> Env {
+    shared_file_at(u64::from(first) * 1_000_000)
+}
+
+/// [`shared_file`], limite en microsecondes.
+fn shared_file_at(us: u64) -> Env {
     let text = std::fs::read_to_string(corpus_file("dash_single_file")).unwrap();
     let (a, b) = (
         text.find("<Period").unwrap(),
@@ -986,13 +991,11 @@ fn shared_file(first: u32) -> Env {
     let period = &text[a..b];
     let head = r#"id="0" start="PT0.0S""#;
     assert!(period.contains(head));
-    let p0 = period.replace(head, &format!(r#"id="0" duration="PT{first}S""#));
+    let duration = format!("PT{}.{:06}S", us / 1_000_000, us % 1_000_000);
+    let p0 = period.replace(head, &format!(r#"id="0" duration="{duration}""#));
     let p1 = period.replace(head, r#"id="1""#).replace(
         "<SegmentBase ",
-        &format!(
-            r#"<SegmentBase timescale="1000" presentationTimeOffset="{}" "#,
-            first * 1000
-        ),
+        &format!(r#"<SegmentBase timescale="1000000" presentationTimeOffset="{us}" "#),
     );
     edited("dash_single_file", &[(period, &(p0 + &p1))])
 }
@@ -1036,6 +1039,13 @@ fn periods_share_one_file() {
         assert_eq!(frames(&*m), frames_want);
         let rows = rows(&*m);
         assert_eq!(rows[3].seq, 1 << 32);
+        // Temps déclarés : la part du segment dans sa Period, sans recouvrement.
+        let mut at = 0.0;
+        for r in &rows {
+            assert!((r.declared_start.unwrap() - at).abs() < 1e-3, "{first} s");
+            at += r.declared_duration.unwrap();
+        }
+        assert!((at - 12.0).abs() < 1e-3);
         assert!((rows[3].declared_start.unwrap() - f64::from(first)).abs() < 1e-3);
         let msgs = messages(&*m);
         assert_continuous(&msgs);
@@ -1057,6 +1067,210 @@ fn periods_share_one_file() {
         );
         m.close();
     }
+}
+
+/// (Period, nombre) de chaque constat `id`, tous des Informations.
+fn per_period(msgs: &[StoredMessage], id: &str) -> Vec<(u64, u64)> {
+    let uint = |m: &StoredMessage, name: &str| match param(m, name) {
+        Some(Param::UInt(n)) => *n,
+        p => panic!("{name} : {p:?}"),
+    };
+    msgs.iter()
+        .filter(|m| m.id == id)
+        .map(|m| {
+            assert_eq!(m.severity, Severity::Info);
+            (uint(m, "period"), uint(m, "count"))
+        })
+        .collect()
+}
+
+/// Limite de Period arrondie dans le MPD (Ruling 24) : un recouvrement d'une milliseconde au plus
+/// ne répète pas le segment, d'un côté comme de l'autre ; au-delà, il est dans les deux tables,
+/// et chaque Period le dit.
+#[covers("DASH.PERIOD.01", "DASH.SEG.04")]
+#[test]
+fn rounded_period_limit_does_not_repeat_a_segment() {
+    // Segments de 2 s : limite exacte à 6 s.
+    for (us, periods, straddling) in [
+        (6_000_000, [3, 3], false),
+        (6_000_300, [3, 3], false),
+        (5_999_700, [3, 3], false),
+        (6_001_000, [3, 3], false),
+        (5_999_000, [3, 3], false),
+        (6_001_001, [4, 3], true),
+        (5_998_999, [3, 4], true),
+        (5_000_000, [3, 4], true),
+    ] {
+        let env = shared_file_at(us);
+        let m = env.indexed(0);
+        let r = rows(&*m);
+        let got = [0, 1].map(|p| r.iter().filter(|r| r.dash.unwrap().period == p).count());
+        assert_eq!(got, periods, "limite à {us} us");
+        assert_eq!(frames(&*m) as usize, r.len() * PER_SEGMENT);
+        let msgs = messages(&*m);
+        assert_continuous(&msgs);
+        let want = if straddling {
+            vec![(0, 1), (1, 1)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            per_period(&msgs, "dash-sidx-straddles-period"),
+            want,
+            "limite à {us} us"
+        );
+        m.close();
+    }
+}
+
+/// Même fichier, même `indexRange`, même init : un seul index, lu une fois et partagé.
+#[covers("DASH.PERIOD.01", "DASH.SEG.04")]
+#[test]
+fn shared_index_is_read_once() {
+    let index = |env: &Env, path: &str| {
+        let gets = env.gets(path);
+        let want = Some("bytes=801-912".to_owned());
+        gets.iter().filter(|r| **r == want).count()
+    };
+    let env = shared_file(6);
+    let m = env.indexed(0);
+    assert_eq!(rows(&*m).len(), 6);
+    assert_eq!(index(&env, "/manifest-stream0.mp4"), 1);
+    let mf = env.manifest();
+    let r = mf.dash().unwrap().variant_reps[0];
+    let get = |period| {
+        env.indexes
+            .get(RepRef { period, ..r })
+            .expect("index gardé")
+    };
+    assert!(Arc::ptr_eq(&get(0), &get(1)));
+    m.close();
+    // Autre fichier : autre index.
+    let env = second_file();
+    let m = env.indexed(0);
+    assert_eq!(index(&env, "/manifest-stream0.mp4"), 1);
+    assert_eq!(index(&env, "/second.mp4"), 1);
+    m.close();
+}
+
+/// `periods` Period d'une seconde, chacune sur `file(k)` : un index de 60 000 références d'une
+/// seconde, dont une seule est dans la Period.
+fn big_indexes(periods: usize, file: impl Fn(usize) -> String) -> (Env, String) {
+    const REFS: usize = 60_000;
+    let env = corpus("dash_single_file");
+    let leaf = SidxLeaf {
+        size: 8,
+        duration: 1000,
+        sap_type: 1,
+    };
+    let tree = sidx_tree(1, 1000, 0, &[vec![leaf; REFS]]);
+    let range = format!("801-{}", 800 + top_level(&tree)[0].2);
+    let data = std::fs::read(env.path("manifest-stream0.mp4")).unwrap();
+    let data = [&data[..801], &tree].concat();
+    let mut xml = String::new();
+    for k in 0..periods {
+        std::fs::write(env.path(&file(k)), &data).unwrap();
+        write!(
+            xml,
+            r#"<Period duration="PT1S"><AdaptationSet id="0" contentType="video" mimeType="video/mp4"><Representation id="0" codecs="avc1.64001f" bandwidth="1000"><BaseURL>{}</BaseURL><SegmentBase indexRange="{range}"><Initialization range="0-800"/></SegmentBase></Representation></AdaptationSet></Period>"#,
+            file(k)
+        )
+        .unwrap();
+    }
+    let mpd = format!(
+        r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" minBufferTime="PT2S">{xml}</MPD>"#
+    );
+    std::fs::write(env.path("manifest.mpd"), mpd).unwrap();
+    (env, format!("bytes={range}"))
+}
+
+/// Références lues sur toutes les Period bornées en tout, même presque toutes écartées (S25) :
+/// au-delà, aucune table. Un index partagé n'est compté qu'une fois.
+#[covers("DASH.PERIOD.01", "DASH.SEG.04")]
+#[test]
+fn sidx_references_are_bounded_across_periods() {
+    let opened = |env: &Env| {
+        env.try_open(&env.manifest(), VariantRef::Variant(0), env.input())
+            .unwrap()
+    };
+    // 4 fichiers : 240 000 références.
+    let (env, range) = big_indexes(5, |k| format!("f{k}.mp4"));
+    let m = opened(&env);
+    assert!(m.ott().unwrap().table.is_none());
+    let msgs = messages(&*m);
+    let over: Vec<_> = msgs
+        .iter()
+        .filter(|x| x.id == "dash-sidx-references-too-many")
+        .collect();
+    assert_eq!(over.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(over[0].severity, Severity::Error);
+    assert_eq!(param(over[0], "count"), Some(&Param::UInt(240_000)));
+    let reads = |env: &Env, k: usize| {
+        let gets = env.gets(&format!("/f{k}.mp4"));
+        gets.iter().filter(|r| r.as_deref() == Some(&range)).count()
+    };
+    assert_eq!([0, 1, 2, 3, 4].map(|k| reads(&env, k)), [1, 1, 1, 1, 0]);
+    // L'index refusé n'est pas gardé.
+    let r = env.manifest().dash().unwrap().variant_reps[0];
+    let kept = |period| env.indexes.get(RepRef { period, ..r }).is_some();
+    assert_eq!([0, 1, 2, 3].map(kept), [true, true, true, false]);
+    m.close();
+    // Le même fichier 5 fois : 60 000 références.
+    let (env, _) = big_indexes(5, |_| "f0.mp4".to_owned());
+    let m = opened(&env);
+    let _ = wait_end(&*m);
+    assert_eq!(rows(&*m).len(), 5);
+    assert_eq!(reads(&env, 0), 1);
+    assert_eq!(count(&messages(&*m), "dash-sidx-references-too-many"), 0);
+    m.close();
+}
+
+/// Constats par Period bornés comme ceux du manifeste.
+#[covers("DASH.PERIOD.01")]
+#[test]
+fn per_period_findings_are_capped() {
+    const EMPTY: usize = ma_dash::MAX_FINDINGS_PER_MESSAGE + 7;
+    let env = corpus("dash_template_number");
+    let p = env.path("manifest.mpd");
+    let text = std::fs::read_to_string(&p).unwrap();
+    let empty = r#"<Period start="PT12.0S" duration="PT0.0S"><AdaptationSet id="0" contentType="video" mimeType="video/mp4"><SegmentList duration="2"/><Representation id="0" bandwidth="1"/></AdaptationSet></Period>"#;
+    let text = text.replacen("</Period>", &format!("</Period>{}", empty.repeat(EMPTY)), 1);
+    std::fs::write(&p, text).unwrap();
+    let m = env.indexed(0);
+    assert_eq!(rows(&*m).len(), SEGMENTS);
+    let msgs = messages(&*m);
+    assert_eq!(
+        count(&msgs, "dash-period-no-segment"),
+        ma_dash::MAX_FINDINGS_PER_MESSAGE
+    );
+    let capped: Vec<_> = msgs
+        .iter()
+        .filter(|x| {
+            x.id == "dash-findings-capped"
+                && param(x, "message") == Some(&Param::Text("dash-period-no-segment".into()))
+        })
+        .collect();
+    assert_eq!(capped.len(), 1);
+    assert_eq!(param(capped[0], "omitted"), Some(&Param::UInt(7)));
+    m.close();
+}
+
+/// `WebM` : refusé avant toute requête, sans passer par la détection d'un TS.
+#[covers("DASH.VAR.01")]
+#[test]
+fn webm_is_refused_without_a_request() {
+    let env = edited(
+        "dash_template_number",
+        &[(r#"mimeType="video/mp4""#, r#"mimeType="video/webm""#)],
+    );
+    let mf = env.manifest();
+    let before = env.server.requests().len();
+    let e = env
+        .try_open(&mf, VariantRef::Variant(0), env.input())
+        .err()
+        .unwrap();
+    assert!(matches!(e, OpenError::Unrecognized), "{e:?}");
+    assert_eq!(env.server.requests().len(), before);
 }
 
 /// Durée de Period inconnue : aucune limite haute.

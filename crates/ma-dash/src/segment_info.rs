@@ -8,7 +8,7 @@ use crate::Pos;
 
 /// Plage d'octets `start-end` incluse : `end_incl >= start` et `end_incl < u64::MAX` (longueur
 /// et octet suivant tiennent dans un `u64`), sinon `dash-malformed-attribute`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ByteRange {
     pub start: u64,
     pub end_incl: u64,
