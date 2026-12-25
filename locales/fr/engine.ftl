@@ -591,7 +591,10 @@ mp4-encrypted = Piste { $track } chiffrée (schéma { $scheme }, { $kid_known ->
 }{ $unknown_systems ->
     [0] {""}
    *[other] , plus { $unknown_systems } système(s) inconnu(s)
-}. Rien n'est déchiffré : ses échantillons chiffrés ne sont ni décodés ni analysés en syntaxe ; une vidéo chiffrée dès le premier init est indexée d'après ses tables seules (points d'accès d'après stss ; types d'image et GOP non lus).
+}. Rien n'est déchiffré : { $part ->
+    [part] la partie chiffrée de la piste n'est ni décodée, ni analysée en syntaxe, ni indexée ; ses images en clair restent lisibles
+   *[all] la piste entière n'est ni décodée ni analysée en syntaxe, échantillons en clair compris ; une vidéo est indexée d'après ses tables seules (points d'accès d'après stss ; types d'image et GOP non lus)
+}.
 mp4-track-id-duplicate = Deux pistes portent l'identifiant { $track } : seule la première est lue, l'autre est écartée.
 mp4-no-video = Aucune piste vidéo lue par l'analyseur : le fichier s'ouvre sans images ; ses { $tracks } autre(s) piste(s) sont listées avec leurs unités.
 mp4-track-order = Piste { $track } : l'échantillon { $sample } recule dans le temps au-delà de la fenêtre de l'analyseur ({ $window } échantillons) ; des alignements donnés complets avant la fin de l'indexation ont pu l'omettre.
@@ -601,7 +604,7 @@ mp4-video-tracks-limit = Limite de l'analyseur atteinte : { $tracks } pistes vi
 mp4-init-change-track = Nouvel init : { $reason ->
         [codec] la piste vidéo { $track } y change de codec ; ses images suivantes sont indexées dans le nouveau codec.
         [unsupported] la piste vidéo { $track } y passe à un codec que l'analyseur ne lit pas ; ses images suivantes ne sont pas indexées.
-        [encrypted] la piste vidéo { $track }, en clair jusque-là, y est chiffrée ; ses images en clair restent lisibles, les suivantes ne sont pas indexées.
+        [encrypted] la piste vidéo { $track }, en clair jusque-là, y est chiffrée ; ses images en clair restent lisibles, celles de la partie chiffrée ne sont pas indexées.
         [config] la piste { $track } y change de codec ; sa nouvelle configuration est appliquée.
         [new] la piste { $track } y apparaît sans être dans le film ; ses échantillons ne sont pas indexés.
         [entries] limite de l'analyseur atteinte, plus de { $limit } entrées d'échantillon pour la piste vidéo { $track } ; les images des entrées nouvelles ne sont pas lues.

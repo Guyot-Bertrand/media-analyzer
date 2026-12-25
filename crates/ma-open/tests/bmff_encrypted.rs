@@ -105,6 +105,7 @@ fn encrypted_of(msgs: &[StoredMessage], track: u32) -> StoredMessage {
         .filter(|m| param(m, "track") == Some(Param::UInt(u64::from(track))))
         .collect();
     assert_eq!(found.len(), 1, "piste {track} : {found:#?}");
+    assert_eq!(param(found[0], "part"), text("all"));
     found[0].clone()
 }
 

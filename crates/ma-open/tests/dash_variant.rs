@@ -964,7 +964,12 @@ fn assert_clear_part_kept(env: &Env, m: &dyn MediaFile) {
     let change = init_changes(&msgs, "encrypted");
     assert_eq!(change.len(), 1, "{:?}", ids(&msgs));
     assert_eq!(count(&msgs, "mp4-init-change-track"), 1);
-    assert_eq!(count(&msgs, "mp4-encrypted"), 1);
+    let encrypted: Vec<_> = msgs.iter().filter(|m| m.id == "mp4-encrypted").collect();
+    assert_eq!(encrypted.len(), 1);
+    assert_eq!(
+        param(encrypted[0], "part"),
+        Some(&Param::Text("part".to_owned()))
+    );
     assert_eq!(change[0].severity, Severity::Warning);
     assert_eq!(param(change[0], "track"), Some(&Param::UInt(1)));
     assert_eq!(param(change[0], "segment"), Some(&Param::UInt(6)));

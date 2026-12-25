@@ -2278,7 +2278,7 @@ impl Pass<'_> {
                 vr.detached = true;
                 vr.timeline = Timeline::of(track, movie.timescale);
                 if !std::mem::replace(&mut vr.encrypted_init, true) {
-                    if let Some(m) = encrypted_message(track, &systems) {
+                    if let Some(m) = encrypted_message(track, &systems, "part") {
                         self.warn(with_segment(m, segment));
                     }
                     self.warn(init_change_message(id, "encrypted", moov_at, segment));
@@ -2936,8 +2936,9 @@ fn hex(id: &[u8; 16]) -> String {
 }
 
 /// Avertissement `mp4-encrypted` d'une piste chiffrée (1re entrée protégée : schéma, KID par
-/// défaut) ; `systems` : [`drm_systems`] du film. `None` pour une piste en clair.
-fn encrypted_message(track: &Track, systems: &DrmSystems) -> Option<Message> {
+/// défaut) ; `systems` : [`drm_systems`] du film ; `part` : `all` (piste entière) ou `part` (la
+/// partie que chiffre un nouvel init). `None` pour une piste en clair.
+fn encrypted_message(track: &Track, systems: &DrmSystems, part: &'static str) -> Option<Message> {
     let p = track.entries.iter().find_map(|e| e.protection.as_ref())?;
     Some(
         Message::new(
@@ -2956,7 +2957,8 @@ fn encrypted_message(track: &Track, systems: &DrmSystems) -> Option<Message> {
         .param("kid_known", Param::UInt(u64::from(p.default_kid.is_some())))
         .param("systems", Param::Text(systems.names.clone()))
         .param("known_systems", Param::UInt(systems.known))
-        .param("unknown_systems", Param::UInt(systems.unknown)),
+        .param("unknown_systems", Param::UInt(systems.unknown))
+        .param("part", Param::Text(part.to_owned())),
     )
 }
 
@@ -3170,7 +3172,7 @@ fn read_movie(pass: &mut Pass<'_>, head: &[u8]) -> Result<MoviePlan, IndexError>
         }
         // Piste chiffrée, quelle qu'elle soit (vidéo, audio `enca`…, au-delà du plafond des
         // vidéos) : un avertissement.
-        if let Some(m) = encrypted_message(track, &systems) {
+        if let Some(m) = encrypted_message(track, &systems, "all") {
             pass.warn(m);
         }
         let conf = if &track.handler == b"vide" {

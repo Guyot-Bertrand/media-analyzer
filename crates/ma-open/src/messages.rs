@@ -303,8 +303,10 @@ pub(crate) const MP4_SAMPLE_ENTRY_INVALID: MsgDef = MsgDef {
 /// du `moov`, chacun une fois, dans l'ordre, joints par « , » (noms normatifs, vide s'il n'y en
 /// a pas) ; `unknown_systems` : nombre de `SystemID` inconnus distincts. `kid_known` (0 ou 1) et
 /// `known_systems` (nombre de noms de `systems`) choisissent le texte quand `kid` ou `systems`
-/// est vide (Ruling 30). Rien n'est déchiffré : une vidéo chiffrée est indexée d'après ses tables
-/// seules, ni décodée ni lue en syntaxe.
+/// est vide (Ruling 30). `part` : `all`, piste chiffrée dès le premier init (ou dont un même `moov`
+/// mêle entrées en clair et chiffrées), ni décodée ni lue en syntaxe du tout, une vidéo indexée
+/// d'après ses tables seules ; `part`, vidéo en clair qu'un nouvel init chiffre, dont seule cette
+/// partie n'est ni lue ni indexée.
 pub(crate) const MP4_ENCRYPTED: MsgDef = MsgDef {
     id: "mp4-encrypted",
     params: &[
@@ -315,6 +317,7 @@ pub(crate) const MP4_ENCRYPTED: MsgDef = MsgDef {
         "systems",
         "known_systems",
         "unknown_systems",
+        "part",
     ],
 };
 
@@ -359,7 +362,8 @@ pub(crate) const MP4_VIDEO_TRACKS_LIMIT: MsgDef = MsgDef {
 /// de codec (`reason` = `codec`, information : ses images suivantes sont indexées dans le nouveau).
 /// Avertissement : la piste `track` n'y est plus (`absent` : ses échantillons suivants ne sont pas
 /// indexés), une vidéo y passe à un codec que l'analyseur ne lit pas (`unsupported` : idem),
-/// une vidéo en clair y est chiffrée (`encrypted` : idem, ses images en clair restent lisibles),
+/// une vidéo en clair y est chiffrée (`encrypted` : les images de la partie chiffrée ne sont pas
+/// indexées, celles en clair restent lisibles),
 /// une autre piste y change de codec (`config` : nouvelle nature appliquée), une piste que le
 /// film n'a pas y apparaît (`new` : non indexée), ou les entrées d'échantillon d'une vidéo
 /// dépassent `limit` (`entries` : celles des entrées nouvelles sont refusées). Contexte `segment` : segment qui suit l'init (variante).

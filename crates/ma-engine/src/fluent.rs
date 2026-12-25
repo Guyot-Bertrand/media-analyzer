@@ -293,6 +293,7 @@ mod tests {
                     ("systems", ParamValue::Text(systems.to_owned())),
                     ("known_systems", ParamValue::UInt(known)),
                     ("unknown_systems", ParamValue::UInt(unknown)),
+                    ("part", ParamValue::Text("all".to_owned())),
                 ],
             )
         };
@@ -328,6 +329,60 @@ mod tests {
                     "{t}"
                 );
             }
+        }
+    }
+
+    /// `mp4-encrypted` : une piste chiffrée n'est pas lue du tout (`all`), une piste en clair que
+    /// chiffre un nouvel init ne l'est pas pour cette partie seulement (`part`), et
+    /// `mp4-init-change-track` (`encrypted`) ne dit rien des images d'un init en clair qui revient.
+    #[test]
+    fn encrypted_texts_tell_the_whole_track_from_a_part() {
+        let part = |p: &str| {
+            msg(
+                "mp4-encrypted",
+                vec![
+                    ("track", ParamValue::UInt(1)),
+                    ("scheme", ParamValue::Text("cenc".to_owned())),
+                    ("kid", ParamValue::Text(String::new())),
+                    ("kid_known", ParamValue::UInt(0)),
+                    ("systems", ParamValue::Text(String::new())),
+                    ("known_systems", ParamValue::UInt(0)),
+                    ("unknown_systems", ParamValue::UInt(0)),
+                    ("part", ParamValue::Text(p.to_owned())),
+                ],
+            )
+        };
+        let change = msg(
+            "mp4-init-change-track",
+            vec![
+                ("track", ParamValue::UInt(1)),
+                ("reason", ParamValue::Text("encrypted".to_owned())),
+                ("limit", ParamValue::UInt(0)),
+            ],
+        );
+        for (lang, all, some, images) in [
+            (
+                Locale::Fr,
+                "la piste entière",
+                "la partie chiffrée",
+                "celles de la partie chiffrée ne sont pas indexées",
+            ),
+            (
+                Locale::En,
+                "the whole track",
+                "the encrypted part",
+                "those of the encrypted part are not indexed",
+            ),
+        ] {
+            let r = Renderer::new(lang);
+            let (a, p, c) = (
+                r.render(&part("all")),
+                r.render(&part("part")),
+                r.render(&change),
+            );
+            assert!(a.contains(all) && !a.contains(some), "{a}");
+            assert!(p.contains(some) && !p.contains(all), "{p}");
+            assert!(c.contains(images), "{c}");
         }
     }
 
