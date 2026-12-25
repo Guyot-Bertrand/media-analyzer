@@ -15,7 +15,7 @@ pub(super) struct Start {
 }
 
 /// Débuts des segments d'une Representation vidéo.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Starts {
     pub(super) all: Vec<Start>,
     /// Durée d'image mesurée.
@@ -32,7 +32,8 @@ impl Starts {
 
     /// Donne aux segments non mesurés (absents) l'instant que leurs voisins mesurés, avant et
     /// après, permettent : leur début déclaré, plus l'écart du mesuré au déclaré de ces deux
-    /// voisins, s'il est le même à `tolerance` près. Ils servent alors de base aux autres.
+    /// voisins, s'il est le même à `tolerance` près. Pour la base d'un groupe seulement : un début déduit sert à
+    /// juger les autres, il n'est jamais jugé.
     pub(super) fn fill_gaps(&mut self, tolerance: i64) {
         let drift = |s: &Start| Some(ts_diff(s.measured?, s.declared?));
         let mut before: Option<(usize, i64)> = None;

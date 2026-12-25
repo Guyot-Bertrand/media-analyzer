@@ -851,3 +851,45 @@ fn declared_offset_not_repeated_against_another_base() {
     assert_eq!((uint(m, "variant"), uint(m, "base")), (Some(1), Some(0)));
     assert_eq!(text(m, "declared"), "true");
 }
+
+/// Messages d'une fixture où le segment `gone` manque à la 2e Representation, `shifts` =
+/// (Representation, segment, ticks) appliqués.
+fn without_segment(gone: u32, shifts: &[(u32, u32, i64)]) -> Vec<Message> {
+    let env = env(TEMPLATE, &[]);
+    for (rep, k, ticks) in shifts {
+        env.patch(&format!("seg-{rep}-{k}.m4s"), |b| shift_tfdt(b, 0, *ticks));
+    }
+    std::fs::remove_file(env.dir.path().join(format!("seg-1-{gone}.m4s"))).unwrap();
+    env.faults()
+}
+
+/// Coupe réelle à 1,92 s pour 2 s annoncées, la même dans les deux Representations : un segment
+/// absent n'a pas de début mesuré, il est seulement injoignable.
+#[covers("DASH.CHECK.05", "DASH.CHECK.06")]
+#[test]
+fn missing_segment_is_not_misaligned() {
+    let msgs = without_segment(2, &[(0, 2, -1_024), (1, 2, -1_024)]);
+    let id = "dash-segment-unreachable";
+    let m = only(&msgs, id, Severity::Error, "Reachability");
+    assert_eq!((uint(m, "variant"), uint(m, "segment")), (Some(1), Some(2)));
+}
+
+/// Segment décalé dans la base, absent de l'autre : aucun écart pour le segment absent.
+#[covers("DASH.CHECK.05", "DASH.CHECK.06")]
+#[test]
+fn missing_segment_against_a_shifted_base() {
+    let msgs = without_segment(3, &[(0, 3, SHIFT)]);
+    let id = "dash-segment-unreachable";
+    only(&msgs, id, Severity::Error, "Reachability");
+}
+
+/// Décalage durable : le segment absent n'est pas dans `count`.
+#[covers("DASH.CHECK.06")]
+#[test]
+fn missing_segment_is_not_counted() {
+    let shifts = [2, 3, 5, 6].map(|k| (1, k, SHIFT));
+    let mut msgs = without_segment(4, &shifts);
+    msgs.retain(|m| m.id == "dash-segment-misaligned");
+    let count: Option<u64> = msgs.iter().map(|m| uint(m, "count")).sum();
+    assert_eq!(count, Some(4), "{msgs:#?}");
+}

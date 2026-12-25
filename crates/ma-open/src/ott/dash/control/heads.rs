@@ -318,12 +318,11 @@ impl Run<'_> {
 
     /// Plus rien à lire de `t` : ses débuts sont comparés à ceux de la base, dès qu'elle est connue.
     /// Appelée une fois par cible vidéo.
-    pub(super) fn close(&mut self, t: usize, mut starts: Starts) -> Option<()> {
+    pub(super) fn close(&mut self, t: usize, starts: Starts) -> Option<()> {
         self.targets[t].init = None;
         let Some(g) = self.targets[t].group else {
             return Some(());
         };
-        starts.fill_gaps(self.tolerance(starts.frame));
         let group = &mut self.sets[g];
         group.waiting.insert(t, Arc::new(starts));
         group.done += 1;
@@ -336,12 +335,12 @@ impl Run<'_> {
         group
             .measured
             .advance(members, waiting, |s| s.measured.is_some());
-        let base = group.measured.found.clone();
-        if !known
-            && let Some((b, _)) = base
-            && let Some(variant) = self.targets[b].variant
-        {
-            (self.sink)(ControlEvent::AlignmentBase { variant });
+        let base = group.measured.found.as_ref().map(|f| f.0);
+        if !known && let Some(b) = base {
+            self.fill_base(g);
+            if let Some(variant) = self.targets[b].variant {
+                (self.sink)(ControlEvent::AlignmentBase { variant });
+            }
         }
         // Sans base mesurée à la fin, il reste les instants déclarés.
         if base.is_some() || done {
@@ -355,6 +354,26 @@ impl Run<'_> {
             self.judge_switching(g);
         }
         Some(())
+    }
+
+    /// Comble les trous de la base mesurée de `g`, tout juste retenue sur ses seuls débuts lus. Celle
+    /// des débuts déclarés, et les cibles en attente, partagent les mêmes : aucune copie gardée.
+    fn fill_base(&mut self, g: usize) {
+        let Some((b, mut starts)) = self.sets[g].measured.found.take() else {
+            return;
+        };
+        let tolerance = self.tolerance(starts.frame);
+        let group = &mut self.sets[g];
+        let waits = group.waiting.remove(&b).is_some();
+        let declared = group.declared.found.take_if(|f| f.0 == b).is_some();
+        Arc::make_mut(&mut starts).fill_gaps(tolerance);
+        if waits {
+            group.waiting.insert(b, Arc::clone(&starts));
+        }
+        if declared {
+            group.declared.found = Some((b, Arc::clone(&starts)));
+        }
+        group.measured.found = Some((b, starts));
     }
 
     /// Inits d'un `AdaptationSet` à `@bitstreamSwitching` : un même profil. Des `@codecs` déjà
