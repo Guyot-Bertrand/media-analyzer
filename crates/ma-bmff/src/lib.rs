@@ -74,7 +74,7 @@ pub use path::{BoxPath, fourcc_text, write_fourcc};
 pub use protection::{DrmSystem, Protection, Pssh, drm_system};
 pub use registry::{BoxInfo, Family, box_info, registry_len};
 pub use sample_entry::{Btrt, Colr, DeclOffsets, SampleEntry, VisualInfo};
-pub use sidx::{Sidx, SidxRef};
+pub use sidx::{Sidx, SidxRef, read_sidx};
 pub use source::{ByteSource, ReadError};
 pub use tables::{
     Sample, SampleBudget, SampleIter, SampleList, SampleTables, Truncation, sample_tables, samples,

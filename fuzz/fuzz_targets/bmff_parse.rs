@@ -6,7 +6,8 @@
 //! (`parse_event_sample`) sur les octets entiers et sur ceux de chaque échantillon ; champs de
 //! chaque boîte (`decode_fields`, page bornée par `MAX_TABLE_PAGE`, texte et données bornés) et
 //! pages d'octets (`hex_page`) ; nœud de chaque offset (`node_starting_at`), boîtes qui déclarent
-//! (`SampleEntry::decl`, `Traf::flag_source`).
+//! (`SampleEntry::decl`, `Traf::flag_source`) ; `sidx` entier lu par `read_sidx` en tête des
+//! octets et à chaque nœud (fin = offset + taille, toutes les références présentes).
 #![no_main]
 
 use std::sync::atomic::AtomicBool;
@@ -15,7 +16,7 @@ use libfuzzer_sys::fuzz_target;
 use ma_bmff::{
     BYTES_HEAD, BoxTree, DecodeContext, EMSG_DATA_MAX, FieldValue, FragmentReader, HEX_PAGE,
     Limits, MAX_TABLE_PAGE, Movie, ReadError, SampleBudget, TEXT_MAX, Timeline, children,
-    decode_fields, hex_page, parse_event_sample, parse_movie, read_tree, samples,
+    decode_fields, hex_page, parse_event_sample, parse_movie, read_sidx, read_tree, samples,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -104,10 +105,26 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     fields(data, &tree, &limits);
+    sidx(data, &tree);
     fragments(data, Some(&movie), &limits);
     fragments(data, None, &limits);
     event_sample(data, &limits);
 });
+
+/// `sidx` entier en tête des octets et au début de chaque nœud : jamais de panique, la boîte tient
+/// dans les octets donnés et garde toutes ses références.
+fn sidx(data: &[u8], tree: &BoxTree) {
+    let starts = std::iter::once(0).chain(tree.nodes.iter().map(|n| n.header.offset));
+    for at in starts.take(257) {
+        let Some(b) = usize::try_from(at).ok().and_then(|i| data.get(i..)) else {
+            continue;
+        };
+        if let Some(s) = read_sidx(b, at) {
+            assert!(s.end > at && s.end - at <= b.len() as u64);
+            assert!(s.refs.len() * 12 < b.len());
+        }
+    }
+}
 
 /// Champs de chaque boîte (au plus 256) : deux pages, jamais d'erreur autre qu'une structure
 /// invalide, lignes et valeurs bornées ; une page d'octets.

@@ -16,6 +16,7 @@
 //!   famille `Dash` (`OttManifest::messages`), situés dans le MPD.
 
 mod model;
+mod sidx;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -29,6 +30,10 @@ use ma_store::Store;
 use url::Url;
 
 pub use model::{Container, DashModel, DashSegments};
+pub use sidx::{
+    DashIndexes, MAX_SIDX_BYTES, MAX_SIDX_DEPTH, MAX_SIDX_FETCHES, SIDX_SEARCH_BYTES, SidxError,
+    SidxIndex, SidxSegment, read_sidx_index,
+};
 
 use super::hls::{OttOnly, attach_local_copy, base_url, open_error, read_bytes, report};
 use super::manifest::{OttFormat, OttManifest, OttMedia, OttRendition, OttVariant};

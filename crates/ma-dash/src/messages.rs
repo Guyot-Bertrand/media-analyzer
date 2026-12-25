@@ -221,6 +221,17 @@ pub const DASH_BITSTREAM_SWITCHING_INCOMPATIBLE: MsgDef = MsgDef {
     id: "dash-bitstream-switching-incompatible",
     params: &["codecs"],
 };
+/// Erreur : index `sidx` d'une Representation `SegmentBase` illisible ; la Representation garde
+/// sa ligne, sans segment. `range` : `@indexRange` (`start-end`), `none` sans lui ; `reason` :
+/// `not_sidx` (`@indexRange` ne tombe pas sur une boîte `sidx` entière), `not_found` (aucun
+/// `sidx` de premier niveau dans la fenêtre lue après l'init), `malformed` (références
+/// incohérentes : taille, débordement, `reference_count`, `sidx` fils hors de sa référence ou
+/// d'un autre `timescale`), `too_deep`, `too_large`, `too_many_segments` (borne `limit` dépassée :
+/// nom de la constante) ; `limit` : `none` hors des bornes.
+pub const DASH_INDEX_RANGE_INVALID: MsgDef = MsgDef {
+    id: "dash-index-range-invalid",
+    params: &["range", "reason", "limit"],
+};
 /// Information : fenêtre de numéros d'un direct à `$Number$` sans timeline, calculée à l'heure `now`.
 pub const DASH_LIVE_WINDOW: MsgDef = MsgDef {
     id: "dash-live-window",
@@ -281,6 +292,7 @@ pub const MESSAGES: &[MsgDef] = &[
     DASH_SEGMENT_COUNT_MISMATCH,
     DASH_BITSTREAM_SWITCHING_INCOMPATIBLE,
     DASH_LIVE_WINDOW,
+    DASH_INDEX_RANGE_INVALID,
     DASH_ELEMENT_MISPLACED,
     DASH_ESSENTIAL_PROPERTY,
 ];
@@ -329,6 +341,7 @@ const SUB_FAMILIES: &[(&str, &str)] = &[
     ("dash-segment-count-mismatch", sub::ADDRESSING),
     ("dash-bitstream-switching-incompatible", sub::DECLARED),
     ("dash-live-window", sub::LIVE),
+    ("dash-index-range-invalid", sub::ADDRESSING),
     ("dash-element-misplaced", sub::MPD),
     ("dash-essential-property", sub::DECLARED),
 ];

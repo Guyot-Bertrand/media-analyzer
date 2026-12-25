@@ -66,8 +66,9 @@ pub use control::{
     DEFAULT_ALIGN_TOLERANCE_MS, MANIFEST_SUB_FAMILY, ManifestControl,
 };
 pub use dash::{
-    Container, DASH_READER, DashModel, DashReader, DashSegments, MAX_SHOWN_URI_BYTES,
-    SHOWN_URI_TRUNCATED_BYTES, open_dash_manifest,
+    Container, DASH_READER, DashIndexes, DashModel, DashReader, DashSegments, MAX_SHOWN_URI_BYTES,
+    MAX_SIDX_BYTES, MAX_SIDX_DEPTH, MAX_SIDX_FETCHES, SHOWN_URI_TRUNCATED_BYTES, SIDX_SEARCH_BYTES,
+    SidxError, SidxIndex, SidxSegment, open_dash_manifest, read_sidx_index,
 };
 pub use events::{EVENTS_SUB_FAMILY, MAX_MANIFEST_EVENTS};
 pub use head_probe::{

@@ -781,6 +781,17 @@ dash-representation-duration-mismatch = Representation segments total { $ms } ms
 dash-segment-count-mismatch = Video Representation with { $count } segments, against { $reference } for the first of the AdaptationSet, at equal duration.
 dash-bitstream-switching-incompatible = bitstreamSwitching declared over different codec profiles: { $codecs }, incompatible initialisations (DASH-IF IOP)
 dash-live-window = Live window computed at { $now }: segments { $first } to { $last }.
+dash-index-range-invalid = Unreadable sidx index (indexRange { $range ->
+    [none] absent
+   *[other] { $range }
+}): { $reason ->
+    [not_sidx] the range does not fall on a whole sidx box
+    [not_found] no sidx box right after the initialization segment
+    [too_deep] sidx nested beyond the { $limit } bound
+    [too_large] { $limit } bound exceeded
+    [too_many_segments] more segments than the { $limit } bound
+   *[malformed] inconsistent references
+}; no segment.
 dash-element-misplaced = Element { $element } under { $parent }: a level where it is not read, ignored.
 dash-essential-property = EssentialProperty declared: { $scheme }{ $value ->
         [none] {""}

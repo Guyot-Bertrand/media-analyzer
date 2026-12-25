@@ -806,6 +806,14 @@ impl SegmentIter {
         }
     }
 
+    /// URL de base effective de la Representation (chaîne des `BaseURL`, **non confinée**) : le
+    /// fichier d'une Representation `SegmentBase`, que désignent `@indexRange` et les
+    /// références de son `sidx`.
+    #[must_use]
+    pub fn base_url(&self) -> &Url {
+        &self.base
+    }
+
     /// Déclaration `SegmentBase` effective (`kind() == Base`).
     #[must_use]
     pub fn base(&self) -> Option<&SegmentBaseDecl> {

@@ -451,7 +451,10 @@ fn bmff_entries_are_not_guarded() {
     assert!(bmff.iter().all(|e| !old.contains_key(&e.name)));
     let dash: Vec<&CorpusEntry> = ma_testkit::all().iter().filter(|e| e.has("dash")).collect();
     assert_eq!(dash.len(), 11);
-    assert!(dash.iter().all(|e| !guarded(e) && !old.contains_key(&e.name)));
+    assert!(
+        dash.iter()
+            .all(|e| !guarded(e) && !old.contains_key(&e.name))
+    );
 }
 
 /// Régénère la fixture, à lancer **sur le code de c988648** (voir le module).

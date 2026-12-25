@@ -240,6 +240,15 @@ impl DashSegments {
             .map(|(u, r)| (confine_to(&self.origin, u), r))
     }
 
+    /// Fichier d'une Representation `SegmentBase` (`kind() == Base`), URL confinée par la
+    /// règle d'origine : celle que lisent `@indexRange` et les références de son `sidx`
+    /// ([`crate::ott::read_sidx_index`]). `None` pour un autre adressage.
+    #[must_use]
+    pub fn file(&self) -> Option<Url> {
+        (self.inner.kind() == AddressingKind::Base)
+            .then(|| confine_to(&self.origin, self.inner.base_url().clone()))
+    }
+
     /// Déclaration `SegmentBase` effective (`kind() == Base`). Ses URL (`Initialization@sourceURL`)
     /// sont brutes, **non confinées** : n'en lire que les plages ; l'URI d'init est [`Self::init`].
     #[must_use]
