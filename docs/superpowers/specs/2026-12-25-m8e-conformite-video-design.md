@@ -1,6 +1,6 @@
 # M8e : conformité vidéo et lecture lisible des paramètres — conception
 
-Statut : brouillon du 2026-12-25, à valider par le porteur. Contour : `2026-12-25-m9-contour.md`. Brief de maquettes : `docs/21-brief-design-m8e.md`.
+Statut : validée par le porteur le 2026-12-25 (section « Paramètres actifs » comprise). Contour : `2026-12-25-m9-contour.md`. Brief de maquettes : `docs/21-brief-design-m8e.md`.
 
 ## 1. Intention
 
@@ -78,8 +78,8 @@ Famille `Video` du rapport (existante), sous-familles nouvelles : `order` (ordre
 - **Niveaux** : limites des tables de niveaux (AVC tableau A-1 : MaxMBPS, MaxFS, MaxDpbMbs, MaxBR, MaxCPB, MaxVmvR, avec les facteurs de débit du profil et du HRD, NAL ou VCL ; HEVC tableaux A.6/A.7 selon le tier : MaxLumaPs, MaxCPB, MaxBR, MaxLumaSr, tuiles, segments de slices ; MPEG-2 : taille, cadence d'échantillons, débit, VBV). Débit jugé sur le **déclaré** (HRD) et sur le **mesuré**, distingués dans le message.
 - **Ordre de sortie** : AVC (POC = 0 sur IDR, incréments cohérents, monotonie dans l'ordre de sortie) ; HEVC (POC et ordre des PTS cohérents) ; écarts entre ordre des POC et ordre des PTS.
 - **Systems (13818-1)** : AUD présent dans chaque access unit AVC/HEVC transporté en TS ; descripteur vidéo AVC/HEVC du PMT cohérent avec le SPS (profil, niveau, drapeaux).
-- **DVB (ETSI TS 101 154, dernière édition publiée, version citée dans les messages ; coupé par défaut)** : intervalle entre points d'accès aléatoire ≤ 5 s (valeur de la norme) ; indicateur d'accès aléatoire posé sur les paquets qui portent un point d'accès, et paramètres actifs présents à ce point ; contraintes de format SD/HD/UHD (résolutions, cadences, profils et niveaux admis selon le codec) ; VUI requis (aspect, description de couleur, timing) ; signalisation HDR (HLG, PQ) conforme.
-- **HDR** : PQ sans SEI mastering display ou CLL ; MaxFALL > MaxCLL ; CLL au-delà de la luminance maximale du mastering display ; PQ ou HLG sans primaires BT.2020 ; RPU Dolby Vision sans signalisation (ou l'inverse) ; HDR10+ sans PQ.
+- **DVB (ETSI TS 101 154 V2.10.1 (2026-05), version citée dans les messages ; coupé par défaut)** : intervalle entre points d'accès aléatoire ≤ 5 s en AVC et HEVC, mesuré en DTS (en MPEG-2, 500 ms recommandés seulement) ; indicateur d'accès aléatoire posé sur les paquets qui portent un point d'accès, et paramètres actifs présents à ce point ; contraintes de format SD/HD/UHD (résolutions, cadences, profils et niveaux admis selon le codec) ; VUI requis (aspect, description de couleur, timing) ; signalisation HDR (HLG, PQ) conforme.
+- **HDR** : PQ sans SEI mastering display ni CLL (information : TS 101 154 §5.14.4.4.3 l'admet) ; MaxFALL > MaxCLL ; CLL au-delà de la luminance maximale du mastering display ; PQ ou HLG sans primaires BT.2020 ; RPU Dolby Vision sans signalisation (ou l'inverse) ; HDR10+ sans PQ.
 - **Reports** : point de reprise HEVC (`recovery_poc_cnt` résolu par POC, comme point d'accès) ; cadence HEVC doublée seulement si `field_seq_flag` = 1, exposée pour l'entrelacé codé en images ; fautes posées sur les trois `ue` hors plage.
 
 ### 5.4 Données à ajouter à l'index
