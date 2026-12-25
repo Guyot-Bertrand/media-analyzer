@@ -27,11 +27,11 @@ use ma_hls::RenditionKind;
 use ma_io::{NetErrorKind, Source};
 use ma_store::Store;
 
-pub use model::{Container, DashModel};
+pub use model::{Container, DashModel, DashSegments};
 
 use super::hls::{OttOnly, attach_local_copy, base_url, open_error, read_bytes, report};
 use super::manifest::{OttFormat, OttManifest, OttMedia, OttRendition, OttVariant};
-use super::{VariantRef, shown_url};
+use super::{REFUSED_SCHEME, VariantRef, shown_url};
 use crate::registry::{FormatKind, FormatReader, Input, Location, MediaFile, OpenError, Resolver};
 
 /// Nom du lecteur DASH ([`FormatReader::name`]) et du format ([`FormatKind::Other`]).
@@ -125,10 +125,21 @@ fn read_mpd(
     if cancel.load(Ordering::SeqCst) {
         return Err(OpenError::Abandoned);
     }
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > ma_dash::MAX_MPD_BYTES {
+        return Err(OpenError::Dash(ma_dash::DashError::TooLarge {
+            limit: "MAX_MPD_BYTES",
+        }));
+    }
+    // Un seul décodage : le texte gardé pour la vue Manifeste est celui que lit `parse_str`.
     let text: Arc<str> = Arc::from(ma_dash::decode(&bytes).map_err(OpenError::Dash)?.as_ref());
-    let (mpd, mut findings) = ma_dash::parse(&bytes, &location).map_err(OpenError::Dash)?;
     drop(bytes);
+    let (mpd, mut findings) = ma_dash::parse_str(&text, &location).map_err(OpenError::Dash)?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(OpenError::Abandoned);
+    }
     findings.extend(ma_dash::check(&mpd, &location));
+    // Constats des `BaseURL` : une fois par élément porteur, bornés (S21-1).
+    findings.extend(ma_dash::base_url_findings(&mpd, &location));
     let live = mpd.kind == MpdType::Dynamic;
     let encrypted = mpd.periods.iter().any(|p| {
         p.adaptation_sets.iter().any(|a| {
@@ -139,25 +150,7 @@ fn read_mpd(
         })
     });
     let model = DashModel::new(mpd, location, Arc::clone(&text));
-    // Constats de l'adressage (`BaseURL` de rechange ou irrésoluble, segments bornés…) :
-    // dédoublonnés par position, ceux des niveaux communs revenant pour chaque Representation.
-    let key = |f: &Finding| (f.def.id, f.pos.line, f.pos.path.0.clone());
-    let mut seen: HashSet<_> = findings.iter().map(key).collect();
-    let mut summaries = HashMap::new();
-    for &r in model
-        .variant_reps
-        .iter()
-        .chain(&model.rendition_reps)
-        .chain(&model.other_reps)
-    {
-        let s = summarize(&model, r);
-        for f in &s.findings {
-            if seen.insert(key(f)) {
-                findings.push(f.clone());
-            }
-        }
-        summaries.insert(r, s);
-    }
+    let summaries = addressing(&model, &mut findings, cancel)?;
     let variants: Vec<OttVariant> = model
         .variant_reps
         .iter()
@@ -213,6 +206,91 @@ fn read_mpd(
     Ok(Arc::new(manifest))
 }
 
+/// Résumé des segments de chaque Representation. Ses constats d'adressage (segments bornés,
+/// adressage incalculable) sont sortis du calcul, dédoublonnés contre ceux des contrôles (même
+/// position) et bornés par message (S21-1) ; `cancel` est vu entre deux Representations.
+fn addressing(
+    model: &DashModel,
+    findings: &mut Vec<Finding>,
+    cancel: &AtomicBool,
+) -> Result<HashMap<RepRef, Summary>, OpenError> {
+    // Constats de l'adressage de chaque Representation (segments bornés, adressage
+    // incalculable) : sortis du calcul, dédoublonnés contre ceux des contrôles (même position),
+    // au plus `MAX_FINDINGS_PER_MESSAGE` par message (S21-1).
+    let key = |f: &Finding| (f.def.id, f.pos.line, f.pos.path.0.clone());
+    let mut seen: HashSet<_> = findings.iter().map(key).collect();
+    let mut capped = Capped::default();
+    let mut summaries = HashMap::new();
+    for &r in model
+        .variant_reps
+        .iter()
+        .chain(&model.rendition_reps)
+        .chain(&model.other_reps)
+    {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(OpenError::Abandoned);
+        }
+        let (s, found) = summarize(model, r);
+        for f in found {
+            if seen.insert(key(&f)) {
+                capped.push(f, findings);
+            }
+        }
+        summaries.insert(r, s);
+    }
+    drop(seen);
+    capped.finish(&model.mpd.pos, findings);
+    Ok(summaries)
+}
+
+/// Borne par message des constats d'adressage (comme `ma_dash` le fait pour les siens).
+#[derive(Default)]
+struct Capped {
+    counts: HashMap<&'static str, usize>,
+}
+
+impl Capped {
+    fn push(&mut self, f: Finding, out: &mut Vec<Finding>) {
+        let n = self.counts.entry(f.def.id).or_insert(0);
+        *n += 1;
+        if *n <= ma_dash::MAX_FINDINGS_PER_MESSAGE {
+            out.push(f);
+        }
+    }
+
+    /// Un `dash-findings-capped` (situé sur la racine `root`) par message borné.
+    fn finish(self, root: &ma_dash::Pos, out: &mut Vec<Finding>) {
+        let mut over: Vec<_> = self
+            .counts
+            .into_iter()
+            .filter(|(_, n)| *n > ma_dash::MAX_FINDINGS_PER_MESSAGE)
+            .collect();
+        over.sort_unstable();
+        for (id, n) in over {
+            let def = &ma_dash::messages::DASH_FINDINGS_CAPPED;
+            out.push(Finding {
+                pos: ma_dash::Pos {
+                    line: root.line,
+                    end_line: root.end_line,
+                    path: ma_dash::ElementPath("MPD".to_owned()),
+                },
+                def,
+                severity: ma_core::Severity::Info,
+                sub_family: ma_dash::messages::sub_family(def),
+                params: vec![
+                    ("message", Param::Text(id.to_owned())),
+                    (
+                        "omitted",
+                        Param::UInt(
+                            u64::try_from(n - ma_dash::MAX_FINDINGS_PER_MESSAGE).unwrap_or(0),
+                        ),
+                    ),
+                ],
+            });
+        }
+    }
+}
+
 /// Message d'un constat, situé dans le MPD, et dans sa variante ou son rendu quand le chemin
 /// désigne une Representation.
 fn locate(model: &DashModel, f: &Finding) -> Message {
@@ -238,9 +316,9 @@ struct Summary {
     duration: f64,
     min: f64,
     max: f64,
-    /// Adressage incalculable : la Representation ne s'ouvre pas.
+    /// Adressage incalculable (`Protocol`) ou base refusée par la règle d'origine (`Refused`) :
+    /// la Representation ne s'ouvre pas.
     error: Option<NetErrorKind>,
-    findings: Vec<Finding>,
 }
 
 #[allow(clippy::cast_precision_loss)] // durées en secondes, pour l'affichage
@@ -248,14 +326,17 @@ fn secs(ns: u64) -> f64 {
     ns as f64 / 1e9
 }
 
-fn summarize(model: &DashModel, rep: RepRef) -> Summary {
+/// Résumé des segments d'une Representation et constats de leur calcul (sortis, sans copie).
+fn summarize(model: &DashModel, rep: RepRef) -> (Summary, Vec<Finding>) {
+    // Base refusée par la règle d'origine : toute URI relative l'est aussi.
+    let refused = (model.base_url(rep).scheme() == REFUSED_SCHEME).then_some(NetErrorKind::Refused);
     match model.segments(rep) {
         Ok(it) => {
             let count = it.len();
             let first = it.get(0);
             let uri = first
                 .as_ref()
-                .map_or_else(|| model.base_url(rep), |s| model.confine(s.uri.clone()));
+                .map_or_else(|| model.base_url(rep), |s| s.uri.clone());
             let last = count.checked_sub(1).and_then(|l| it.get(l));
             let (duration, min, max) = match (first, last) {
                 (Some(first), Some(last)) => {
@@ -269,25 +350,27 @@ fn summarize(model: &DashModel, rep: RepRef) -> Summary {
                 }
                 _ => (0.0, 0.0, 0.0),
             };
-            Summary {
+            let summary = Summary {
                 uri: shown_url(&uri),
                 segments: u32::try_from(count).unwrap_or(u32::MAX),
                 duration,
                 min,
                 max,
-                error: None,
-                findings: it.findings().to_vec(),
-            }
+                error: refused,
+            };
+            (summary, it.take_findings())
         }
-        Err(f) => Summary {
-            uri: shown_url(&model.base_url(rep)),
-            segments: 0,
-            duration: 0.0,
-            min: 0.0,
-            max: 0.0,
-            error: Some(NetErrorKind::Protocol),
-            findings: vec![f],
-        },
+        Err(f) => (
+            Summary {
+                uri: shown_url(&model.base_url(rep)),
+                segments: 0,
+                duration: 0.0,
+                min: 0.0,
+                max: 0.0,
+                error: refused.or(Some(NetErrorKind::Protocol)),
+            },
+            vec![f],
+        ),
     }
 }
 

@@ -263,27 +263,42 @@ fn remote_mpd_never_reads_local() {
         let resolver = remote_with(Arc::clone(&spy) as Arc<dyn Resolver>);
         let m = open(Location::Url(fx.url(&server)), &resolver);
         let dash = m.dash().unwrap();
+        let web = base.starts_with("../");
         for &r in dash.variant_reps.iter().chain(&dash.rendition_reps) {
-            let first = dash.segments(r).unwrap().get(0).unwrap().uri;
-            let confined = dash.confine(first);
-            assert!(
-                matches!(confined.scheme(), "http" | "https" | REFUSED_SCHEME),
-                "{base} : {confined}"
-            );
-            let loc = Location::Url(confined.clone());
-            if confined.scheme() == REFUSED_SCHEME {
-                assert!(matches!(
-                    resolver.open(&loc),
-                    Err(IoError::Net {
-                        kind: NetErrorKind::Refused,
-                        ..
-                    })
-                ));
+            // L'API ne rend que des URI confinées (sûre par construction) : segments et init.
+            let segs = dash.segments(r).unwrap();
+            let (init, _) = segs.init().unwrap();
+            let mut all: Vec<_> = segs.iter().map(|s| s.uri).collect();
+            all.push(init);
+            all.push(dash.base_url(r));
+            for confined in all {
+                assert!(
+                    matches!(confined.scheme(), "http" | "https" | REFUSED_SCHEME),
+                    "{base} : {confined}"
+                );
+                assert_eq!(
+                    confined.scheme() == REFUSED_SCHEME,
+                    !web,
+                    "{base} : {confined}"
+                );
+                if confined.scheme() == REFUSED_SCHEME {
+                    assert!(matches!(
+                        resolver.open(&Location::Url(confined.clone())),
+                        Err(IoError::Net {
+                            kind: NetErrorKind::Refused,
+                            ..
+                        })
+                    ));
+                }
             }
         }
         for v in &m.variants {
             assert!(!v.uri.starts_with("x-ma-refused"), "{}", v.uri);
+            // Base refusée : la variante ne s'ouvre pas, ni d'office.
+            let want = (!web).then_some(NetErrorKind::Refused);
+            assert_eq!(v.error, want, "{base} : {}", v.uri);
         }
+        assert_eq!(m.auto_variant(), None);
         assert_eq!(spy.0.load(Ordering::SeqCst), 0, "{base}");
     }
     // Redirection vers un fichier : refusée, rien de local n'est lu.
@@ -498,4 +513,89 @@ fn container_from_mime_or_profile() {
     let m = open(Location::File(profile.mpd.clone()), &local());
     let d = m.dash().unwrap();
     assert_eq!(d.container(d.variant_reps[0]), Container::Mp2t);
+}
+
+/// Constats d'adressage bornés (S21-1) : 1 200 Representations dont la liste de segments est
+/// bornée lèvent au plus `MAX_FINDINGS_PER_MESSAGE` `dash-segment-count-capped`, puis un
+/// `dash-findings-capped` ; les `BaseURL` d'un `AdaptationSet` partagé, une fois chacune.
+#[covers("DASH.CHECK.01")]
+#[test]
+fn addressing_findings_bounded() {
+    use std::fmt::Write as _;
+    let reps = (0..1200).fold(String::new(), |mut acc, i| {
+        let _ = write!(
+            acc,
+            r#"<Representation id="r{i}" bandwidth="1000" width="640" height="360"><SegmentTemplate media="$RepresentationID$-$Number$.m4s" timescale="1"><SegmentTimeline><S t="0" d="1" r="1000000000"/></SegmentTimeline></SegmentTemplate></Representation>"#
+        );
+        acc
+    });
+    let text = format!(
+        r#"<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-live:2011" type="static" mediaPresentationDuration="PT10S" minBufferTime="PT2S">
+<Period id="0" duration="PT10S">
+<AdaptationSet id="0" contentType="video" mimeType="video/mp4" codecs="avc1.64001e"><BaseURL>http://[bad/</BaseURL><BaseURL>two/</BaseURL>
+{reps}
+</AdaptationSet>
+</Period>
+</MPD>
+"#
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("many.mpd");
+    std::fs::write(&path, text).unwrap();
+    let m = open(Location::File(path.clone()), &local());
+    assert_eq!(m.variants.len(), 1200);
+    let msgs = m.finding_messages();
+    let count = |id: &str| msgs.iter().filter(|x| x.id == id).count();
+    assert_eq!(
+        count("dash-segment-count-capped"),
+        ma_dash::MAX_FINDINGS_PER_MESSAGE
+    );
+    let capped: Vec<_> = msgs
+        .iter()
+        .filter(|x| x.id == "dash-findings-capped")
+        .filter(|x| text_param(x, "message").as_deref() == Some("dash-segment-count-capped"))
+        .collect();
+    assert_eq!(capped.len(), 1);
+    assert!(
+        capped[0]
+            .params
+            .iter()
+            .any(|(n, v)| *n == "omitted" && *v == Param::UInt(200))
+    );
+    assert_eq!(count("dash-baseurl-alternate"), 1);
+    let bad_base = msgs
+        .iter()
+        .filter(|x| {
+            x.id == "dash-malformed-attribute"
+                && text_param(x, "attribute").as_deref() == Some("BaseURL")
+        })
+        .count();
+    assert_eq!(bad_base, 1);
+    // Annulation vue avant toute lecture.
+    let e =
+        open_dash_manifest(&Location::File(path), &local(), &AtomicBool::new(true)).unwrap_err();
+    assert!(matches!(e, OpenError::Abandoned), "{e:?}");
+}
+
+/// MPD déclaré ISO-8859-1 : ouvert, texte décodé une fois pour la vue Manifeste.
+#[test]
+fn latin1_mpd_opens() {
+    let utf8 = std::fs::read_to_string(ma_testkit::corpus_file("dash_template_number"))
+        .unwrap()
+        .replace("encoding=\"utf-8\"", "encoding=\"ISO-8859-1\"")
+        .replace(
+            "<ProgramInformation>",
+            "<ProgramInformation><Title>Été</Title>",
+        );
+    let bytes: Vec<u8> = utf8
+        .chars()
+        .map(|c| u8::try_from(u32::from(c)).unwrap())
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("latin1.mpd");
+    std::fs::write(&path, bytes).unwrap();
+    let m = open(Location::File(path), &local());
+    assert_eq!(m.variants.len(), 2);
+    assert!(m.text("master").unwrap().contains("<Title>Été</Title>"));
 }

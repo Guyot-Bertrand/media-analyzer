@@ -65,7 +65,7 @@ pub use control::{
     AlignmentRowData, AlignmentTable, BANDWIDTH_MARGIN, ControlEvent, ControlOptions,
     DEFAULT_ALIGN_TOLERANCE_MS, MANIFEST_SUB_FAMILY, ManifestControl,
 };
-pub use dash::{Container, DASH_READER, DashModel, DashReader, open_dash_manifest};
+pub use dash::{Container, DASH_READER, DashModel, DashReader, DashSegments, open_dash_manifest};
 pub use events::{EVENTS_SUB_FAMILY, MAX_MANIFEST_EVENTS};
 pub use head_probe::{
     HEAD_PROBE_BYTES, HEAD_PROBE_FIRST, HeadProbe, InitInfo, NeedMore, init_info, probe_head,
@@ -381,12 +381,24 @@ pub const REFUSED_SCHEME: &str = "x-ma-refused";
 /// # Errors
 /// Seulement si la résolution échoue, ce que la lecture de la playlist a déjà exclu.
 pub fn cited(u: &ma_hls::Uri) -> Result<Url, url::ParseError> {
-    let url = u.url()?;
+    Ok(confine_to(u.base(), u.url()?))
+}
+
+/// Règle d'origine (décision 11), seule écriture de la règle pour HLS ([`cited`]) et DASH
+/// (`DashModel::confine`) : une ressource désignée depuis `base` en HTTP(S) est HTTP(S) ; toute
+/// autre URL devient une URL [`REFUSED_SCHEME`] qui garde sa désignation, jamais lue.
+///
+/// # Panics
+/// Jamais : `shown_url` commence toujours par `schéma:`, et `x-ma-refused:<schéma>:…` est un
+/// chemin opaque que `Url::parse` accepte toujours.
+#[must_use]
+pub(crate) fn confine_to(base: &Url, url: Url) -> Url {
     let web = |x: &Url| matches!(x.scheme(), "http" | "https");
-    if web(u.base()) && !web(&url) {
-        return Url::parse(&format!("{REFUSED_SCHEME}:{}", shown_url(&url)));
+    if web(base) && !web(&url) {
+        return Url::parse(&format!("{REFUSED_SCHEME}:{}", shown_url(&url)))
+            .expect("URL refusée bien formée");
     }
-    Ok(url)
+    url
 }
 
 /// URL telle que montrée (table, erreurs, messages) : entière, identifiants (`user:pass@`) et

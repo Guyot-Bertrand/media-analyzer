@@ -6,12 +6,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ma_dash::{
-    AdaptationSet, ContentKind, Finding, Mpd, RepRef, Representation, SegmentIter, base_url,
+    AdaptationSet, AddressingKind, ContentKind, Finding, Mpd, RepRef, Representation, SegmentIter,
+    SegmentRef, resolve_base,
 };
 use url::Url;
 
-use crate::ott::REFUSED_SCHEME;
-use crate::ott::shown_url;
+use crate::ott::confine_to;
 
 /// Conteneur des segments d'une Representation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,36 +151,110 @@ impl DashModel {
         self.paths.get(&format!("{p}/{a}/{r}")).copied()
     }
 
-    /// Segments de `r` (calculés à la demande, sans requête), contre [`Self::location`]. Toute
-    /// URI rendue passe par [`Self::confine`] avant d'être lue.
+    /// Segments de `r` (calculés à la demande, sans requête), contre [`Self::location`] : toute
+    /// URI rendue (segments, init) est déjà confinée ([`Self::confine`], Ruling 11), sûre par
+    /// construction.
     ///
     /// # Errors
     /// Ceux de [`ma_dash::segments`].
-    pub fn segments(&self, r: RepRef) -> Result<SegmentIter, Finding> {
-        ma_dash::segments(&self.mpd, r, &self.location)
+    pub fn segments(&self, r: RepRef) -> Result<DashSegments, Finding> {
+        Ok(DashSegments {
+            inner: ma_dash::segments(&self.mpd, r, &self.location)?,
+            origin: self.location.clone(),
+        })
     }
 
     /// URL de base effective de `r` (chaîne des `BaseURL`), **règle d'origine appliquée**.
     #[must_use]
     pub fn base_url(&self, r: RepRef) -> Url {
-        self.confine(base_url(&self.mpd, r, &self.location).0)
+        self.confine(resolve_base(&self.mpd, r, &self.location))
     }
 
     /// Règle d'origine (Ruling 11 de M8a) : un MPD lu en HTTP(S) ne désigne que des ressources
     /// HTTP(S). Toute autre URL (`file://`, autre schéma, obtenue par une `BaseURL` absolue ou
-    /// par la résolution) devient une URL [`REFUSED_SCHEME`], que [`crate::ott::NetResolver`]
-    /// refuse sans rien ouvrir (`net-refused`). Un MPD local garde ses URL.
-    ///
-    /// # Panics
-    /// Jamais : une URL analysée se réécrit toujours sous [`REFUSED_SCHEME`] (chemin opaque).
+    /// par la résolution) devient une URL `REFUSED_SCHEME`, que [`crate::ott::NetResolver`]
+    /// refuse sans rien ouvrir (`net-refused`). Un MPD local garde ses URL. Même règle que
+    /// [`crate::ott::cited`] (une seule écriture, `confine_to`).
     #[must_use]
     pub fn confine(&self, u: Url) -> Url {
-        let web = |x: &Url| matches!(x.scheme(), "http" | "https");
-        if web(&self.location) && !web(&u) {
-            // Une URL déjà analysée se réécrit toujours sous ce schéma (chemin opaque).
-            return Url::parse(&format!("{REFUSED_SCHEME}:{}", shown_url(&u)))
-                .expect("URL refusée bien formée");
-        }
-        u
+        confine_to(&self.location, u)
+    }
+}
+
+/// Segments d'une Representation ([`DashModel::segments`]) : ceux de [`ma_dash::SegmentIter`],
+/// chaque URI confinée par la règle d'origine.
+#[derive(Debug, Clone)]
+pub struct DashSegments {
+    inner: SegmentIter,
+    /// Emplacement du MPD (après redirection), contre lequel la règle d'origine se juge.
+    origin: Url,
+}
+
+impl DashSegments {
+    #[must_use]
+    pub fn kind(&self) -> AddressingKind {
+        self.inner.kind()
+    }
+
+    /// Nombre de segments (au plus `ma_dash::MAX_SEGMENTS_PER_REPRESENTATION`).
+    #[must_use]
+    pub fn len(&self) -> u64 {
+        self.inner.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    /// Vrai si la liste a été bornée.
+    #[must_use]
+    pub fn capped(&self) -> bool {
+        self.inner.capped()
+    }
+
+    /// Segment d'initialisation (URI confinée, plage).
+    #[must_use]
+    pub fn init(&self) -> Option<(Url, Option<ma_dash::ByteRange>)> {
+        self.inner
+            .init()
+            .map(|(u, r)| (confine_to(&self.origin, u), r))
+    }
+
+    /// Déclaration `SegmentBase` effective (`kind() == Base`).
+    #[must_use]
+    pub fn base(&self) -> Option<&ma_dash::SegmentBaseDecl> {
+        self.inner.base()
+    }
+
+    /// Position de la déclaration effective (la Representation à défaut).
+    #[must_use]
+    pub fn anchor(&self) -> ma_dash::Pos {
+        self.inner.anchor()
+    }
+
+    /// Constats du calcul (`dash-segment-count-capped`).
+    #[must_use]
+    pub fn findings(&self) -> &[Finding] {
+        self.inner.findings()
+    }
+
+    /// Constats du calcul, sortis (aucune copie).
+    #[must_use]
+    pub(crate) fn take_findings(self) -> Vec<Finding> {
+        self.inner.into_findings()
+    }
+
+    /// Segment de rang `rank`, URI confinée.
+    #[must_use]
+    pub fn get(&self, rank: u64) -> Option<SegmentRef> {
+        let mut s = self.inner.get(rank)?;
+        s.uri = confine_to(&self.origin, s.uri);
+        Some(s)
+    }
+
+    /// Segments dans l'ordre, URI confinées.
+    pub fn iter(&self) -> impl Iterator<Item = SegmentRef> + '_ {
+        (0..self.len()).map_while(|k| self.get(k))
     }
 }
