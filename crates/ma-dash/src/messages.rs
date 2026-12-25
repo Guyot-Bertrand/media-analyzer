@@ -246,9 +246,9 @@ pub const DASH_SIDX_OUTSIDE_PERIOD: MsgDef = MsgDef {
     id: "dash-sidx-outside-period",
     params: &["count", "period"],
 };
-/// Information : `count` segments du `sidx` traversent une limite de la Period de rang `period` (à
-/// partir de 0) de plus d'une milliseconde ; ils y sont gardés entiers, et aussi dans la Period
-/// voisine si elle les recouvre.
+/// Information : `count` segments du `sidx` dépassent une limite de la Period de rang `period` (à
+/// partir de 0) de plus d'une milliseconde ; ils y sont gardés entiers, et aussi dans une Period
+/// voisine s'il y en a une qui les recouvre.
 pub const DASH_SIDX_STRADDLES_PERIOD: MsgDef = MsgDef {
     id: "dash-sidx-straddles-period",
     params: &["count", "period"],

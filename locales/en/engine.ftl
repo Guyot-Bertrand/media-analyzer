@@ -797,7 +797,7 @@ dash-index-range-invalid = Unreadable sidx index (indexRange { $range ->
 }; no segment.
 dash-sidx-empty-child = { $count } nested sidx without any reference: their duration has no segment.
 dash-sidx-outside-period = { $count } sidx segment(s) outside Period { $period } (presentationTimeOffset and duration): not used in this Period.
-dash-sidx-straddles-period = { $count } sidx segment(s) cross a limit of Period { $period }: kept whole, their pictures may also appear in the neighboring Period.
+dash-sidx-straddles-period = { $count } sidx segment(s) extend past a limit of Period { $period }: kept whole; their pictures may also be counted in a neighboring Period, if there is one.
 dash-sidx-references-too-many = Opening the Representation requires examining { $count } sidx references across all Periods, beyond the limit of { $limit }: it is not opened.
 dash-period-no-segment = No segment in Period { $period } for the analyzed Representation.
 dash-index-unreachable = sidx index not read ({ $uri }): { $error ->

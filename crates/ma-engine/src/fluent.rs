@@ -208,6 +208,26 @@ mod tests {
         }
     }
 
+    /// `dash-sidx-straddles-period` sort aussi d'un MPD à une seule Period (durée arrondie) : le
+    /// texte n'affirme pas qu'il y a une Period voisine.
+    #[test]
+    fn dash_straddling_segment_supposes_no_neighbor() {
+        let m = msg(
+            "dash-sidx-straddles-period",
+            vec![
+                ("count", ParamValue::UInt(1)),
+                ("period", ParamValue::UInt(0)),
+            ],
+        );
+        for (lang, end) in [
+            (Locale::Fr, "dans une Period voisine, s'il y en a une."),
+            (Locale::En, "in a neighboring Period, if there is one."),
+        ] {
+            let t = Renderer::new(lang).render(&m);
+            assert!(t.ends_with(end), "{t}");
+        }
+    }
+
     /// Valeurs DASH absentes (`"none"`) : rendues par un libellé, jamais « none ».
     #[test]
     fn dash_absent_values_render_as_words() {
