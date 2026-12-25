@@ -33,6 +33,11 @@ pub const IOP_RULES: &[&str] = &[
 /// Entrées `S` examinées au plus par timeline (bornée par la lecture, revérifiée ici).
 const MAX_TIMELINE_STEPS: u64 = 200_000;
 
+/// Entrées `S` examinées au plus par tout le contrôle, toutes timelines distinctes comprises
+/// (S23 : une même timeline peut être examinée sous autant de décalages que de
+/// Representations) ; au-delà, les timelines suivantes ne sont pas examinées.
+pub const MAX_TIMELINE_WORK: u64 = 2_000_000;
+
 /// Constat d'une timeline situé sur la Representation qui l'utilise.
 type RepEmit = (&'static MsgDef, Severity, Vec<(&'static str, Param)>);
 
@@ -49,6 +54,8 @@ struct Out<'a> {
     /// Timelines déjà examinées : résultat et constats à situer sur chaque Representation.
     timelines: HashMap<TimelineKey, (bool, Vec<RepEmit>)>,
     timelines_checked: u32,
+    /// Entrées `S` examinées jusqu'ici (bornées par [`MAX_TIMELINE_WORK`]).
+    timeline_work: u64,
     cancel: &'a mut dyn FnMut() -> bool,
     cancelled: bool,
 }
@@ -107,6 +114,7 @@ fn missing(out: &mut Out<'_>, pos: &Pos, attribute: &str) {
 /// Travail d'un contrôle : déclarations lues et timelines examinées, chacune une fois quel que
 /// soit le nombre de Representations qui en héritent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CheckWork {
     pub timelines_checked: u32,
     pub prepared: PreparedCounts,
@@ -118,8 +126,8 @@ pub fn check(mpd: &Mpd, location: &Url) -> Vec<Finding> {
     check_cancellable(mpd, location, &mut || false).map_or_else(Vec::new, |(f, _)| f)
 }
 
-/// [`check`] annulable : `cancelled` est consulté avant chaque Representation ; vrai, le
-/// contrôle s'arrête et rend `None`.
+/// [`check`] annulable : `cancelled` est consulté avant chaque Representation, dans chacune des
+/// deux passes (contrôles, puis durées) ; vrai, le contrôle s'arrête et rend `None`.
 #[must_use]
 pub fn check_cancellable(
     mpd: &Mpd,
@@ -133,6 +141,7 @@ pub fn check_cancellable(
         seg: Segmenter::new(mpd, location),
         timelines: HashMap::new(),
         timelines_checked: 0,
+        timeline_work: 0,
         cancel: cancelled,
         cancelled: false,
     };
@@ -371,6 +380,9 @@ fn period(out: &mut Out<'_>, mpd: &Mpd, pi: usize, p: &Period, location: &Url) {
             }
         }
         durations(out, (pi, si), p, a, &broken);
+        if out.cancelled {
+            return;
+        }
     }
 }
 
@@ -411,6 +423,10 @@ fn durations(
     };
     let mut reference: Option<(u64, u64)> = None;
     for (ri, r) in a.representations.iter().enumerate() {
+        if (out.cancel)() {
+            out.cancelled = true;
+            return;
+        }
         if broken.contains(&ri) {
             continue;
         }
@@ -566,9 +582,9 @@ fn addressing(
     // Sans information de segment, la Representation est un fichier unique désigné par sa
     // `BaseURL` **résolue** (la sienne, ou celle d'un niveau supérieur, Ruling 13 N1) : il en
     // faut une, qui ne soit pas un dossier.
-    let single_file = || {
-        let url = crate::resolve_base(mpd, rep, location);
-        url != *location && !url.path().ends_with('/')
+    let mut single_file = || {
+        let url = out.seg.base(rep);
+        *url != *location && !url.path().ends_with('/')
     };
     if template.is_none() && list.is_none() && base.is_none() && !single_file() {
         out.emit(&r.pos, &DASH_NO_SEGMENT_INFO, Severity::Error, Vec::new());
@@ -693,9 +709,14 @@ fn shared_timeline(
         duration,
         start_number,
     );
+    let entries = tl.entries.len() as u64;
     let (ok, emits) = if let Some(v) = out.timelines.get(&key) {
         v.clone()
+    } else if out.timeline_work.saturating_add(entries) > MAX_TIMELINE_WORK {
+        // Budget épuisé : timeline non examinée (ni constat ni rejet).
+        return true;
     } else {
+        out.timeline_work += entries;
         out.timelines_checked += 1;
         let v = timeline_checks(out, mpd, p, tl, timescale, pto, duration, start_number);
         out.timelines.insert(key, v.clone());

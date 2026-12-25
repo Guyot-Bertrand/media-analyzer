@@ -9,9 +9,9 @@ use ma_trace::covers;
 
 use ma_dash::{
     AddressingKind, ByteRange, Finding, MAX_FINDINGS_PER_MESSAGE, MAX_REP_ID_BYTES,
-    MAX_SEGMENTS_PER_REPRESENTATION, MAX_TEMPLATE_IDENTIFIERS, MAX_URL_BYTES, Mpd, Nanos,
-    PreparedCounts, RepRef, SegmentIter, Segmenter, Template, Url, base_url, base_url_findings,
-    parse, resolve_base, segments,
+    MAX_SEGMENTS_PER_REPRESENTATION, MAX_TEMPLATE_IDENTIFIERS, MAX_URL_BYTES, Mpd, Nanos, RepRef,
+    SegmentIter, Segmenter, Template, Url, base_url, base_url_findings, parse, resolve_base,
+    segments,
 };
 
 fn mpd_at(text: &str, location: &str) -> (Mpd, Url) {
@@ -723,18 +723,49 @@ fn oversized_urls_refused() {
     assert_eq!(f.len(), 1);
     assert_eq!(reason(&f[0]).as_deref(), Some("too_long"));
     assert!(f[0].pos.path.0.contains("AdaptationSet"), "{:?}", f[0].pos);
-    // `SegmentURL@media` et `Initialization@sourceURL` trop longs : aucune URL.
-    let it = seg_iter(&one_rep(
+    // `SegmentURL@media`, `Initialization@sourceURL` (liste ou `SegmentBase`) trop longs : un
+    // constat `too_long`, jamais un silence (re-revue T6 n° 2, Minor 1).
+    let too_long = |body: &str| {
+        let (mpd, loc) = mpd_at(&one_rep("PT2S", "", r#"id="0""#, body), "http://h/a/m.mpd");
+        let f = segments(&mpd, rep(0, 0), &loc).unwrap_err();
+        assert_eq!(f.def.id, "dash-malformed-attribute");
+        assert_eq!(reason(&f).as_deref(), Some("too_long"), "{body:.80}");
+    };
+    too_long(&format!(
+        r#"<SegmentList duration="2" timescale="1"><SegmentURL media="s0"/><SegmentURL media="{long}"/></SegmentList>"#
+    ));
+    too_long(&format!(
+        r#"<SegmentList duration="2" timescale="1"><Initialization sourceURL="{long}"/><SegmentURL media="s0"/></SegmentList>"#
+    ));
+    too_long(&format!(
+        r#"<SegmentBase indexRange="0-9"><Initialization sourceURL="{long}"/></SegmentBase>"#
+    ));
+    // Base et développement qui ne tiennent ensemble que trop longs : `dash-template-invalid`.
+    let base = "c".repeat(MAX_URL_BYTES - 100);
+    let text = one_rep(
         "PT2S",
-        "",
+        &format!("<BaseURL>http://h/{base}/</BaseURL>"),
         r#"id="0""#,
         &format!(
-            r#"<SegmentList duration="2" timescale="1"><Initialization sourceURL="{long}"/><SegmentURL media="{long}"/></SegmentList>"#
+            r#"<SegmentTemplate media="{}$Number$" duration="2" timescale="1"/>"#,
+            "m".repeat(200)
         ),
-    ));
-    assert_eq!(it.len(), 1);
-    assert!(it.get(0).is_none());
-    assert!(it.init().is_none());
+    );
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    assert_eq!(
+        segments(&mpd, rep(0, 0), &loc).unwrap_err().def.id,
+        "dash-template-invalid"
+    );
+    // Modèle absolu : la base ne compte pas.
+    let text = one_rep(
+        "PT2S",
+        &format!("<BaseURL>http://h/{base}/</BaseURL>"),
+        r#"id="0""#,
+        r#"<SegmentTemplate media="http://cdn/s$Number$" duration="2" timescale="1"/>"#,
+    );
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    let it = segments(&mpd, rep(0, 0), &loc).unwrap();
+    assert_eq!(it.get(0).unwrap().uri.as_str(), "http://cdn/s1");
     // Modèle brut trop long : refusé avant toute analyse.
     assert!(Template::parse(&long).is_err());
     let text = one_rep(
@@ -783,13 +814,10 @@ fn shared_declarations_prepared_once() {
     let last = sg.segments(rep(0, 999)).unwrap();
     assert_eq!(last.get(1).unwrap().uri.as_str(), "http://h/a/r999-2.m4s");
     assert_eq!(last.init().unwrap().0.as_str(), "http://h/a/r999-init.m4s");
+    let n = sg.prepared();
     assert_eq!(
-        sg.prepared(),
-        PreparedCounts {
-            templates: 2,
-            timelines: 1,
-            lists: 0
-        }
+        (n.templates, n.timelines, n.lists, n.retained_runs),
+        (2, 1, 0, 500)
     );
 
     let urls: String = (0..100).fold(String::new(), |mut acc, i| {
@@ -809,12 +837,45 @@ fn shared_declarations_prepared_once() {
     for i in 0..1000 {
         assert_eq!(sg.segments(rep(0, i)).unwrap().len(), 100);
     }
-    assert_eq!(
-        sg.prepared(),
-        PreparedCounts {
-            templates: 0,
-            timelines: 0,
-            lists: 1
-        }
+    let n = sg.prepared();
+    assert_eq!((n.templates, n.timelines, n.lists), (0, 0, 1));
+}
+
+/// Timeline partagée, `presentationTimeOffset` redéfini par chaque Representation (S23) : la
+/// timeline compacte n'est gardée qu'une fois, la partie ouverte (`r="-1"` final) se calcule par
+/// Representation, contre sa Period et son décalage.
+#[covers("DASH.SEG.01")]
+#[test]
+fn timeline_shared_across_pto_overrides() {
+    let s: String = (0..2000).fold(String::new(), |mut acc, i| {
+        let _ = write!(acc, r#"<S t="{}" d="2"/>"#, i * 2);
+        acc
+    });
+    // Dernier `S` ouvert : jusqu'à la fin de la Period (10 000 s, décalée de `pto`).
+    let reps = (0..500).fold(String::new(), |mut acc, i| {
+        let _ = write!(
+            acc,
+            r#"<Representation id="r{i}" bandwidth="1000"><SegmentTemplate presentationTimeOffset="{}"/></Representation>"#,
+            i * 2
+        );
+        acc
+    });
+    let text = format!(
+        r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT10000S">
+<Period id="p0" duration="PT10000S"><AdaptationSet contentType="video">
+<SegmentTemplate media="$RepresentationID$-$Time$.m4s" timescale="1"><SegmentTimeline>{s}<S t="4000" d="2" r="-1"/></SegmentTimeline></SegmentTemplate>
+{reps}
+</AdaptationSet></Period></MPD>"#
     );
+    let (mpd, loc) = mpd_at(&text, "http://h/a/m.mpd");
+    let mut sg = Segmenter::new(&mpd, &loc);
+    for i in 0..500u32 {
+        let it = sg.segments(rep(0, i)).unwrap();
+        // 2 000 segments fermés, puis (10 000 + pto − 4 000) / 2 ouverts.
+        assert_eq!(it.len(), 2000 + 3000 + u64::from(i), "r{i}");
+        let last = it.get(it.len() - 1).unwrap();
+        assert_eq!(last.time, Some(10_000 + 2 * u64::from(i) - 2));
+    }
+    let n = sg.prepared();
+    assert_eq!((n.timelines, n.retained_runs), (1, 2000));
 }

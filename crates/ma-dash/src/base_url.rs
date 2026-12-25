@@ -72,6 +72,18 @@ pub fn base_url(mpd: &Mpd, rep: RepRef, location: &Url) -> (Url, Vec<Finding>) {
 /// message, les suivants comptés dans `dash-findings-capped` (situé sur la racine).
 #[must_use]
 pub fn base_url_findings(mpd: &Mpd, location: &Url) -> Vec<Finding> {
+    base_url_findings_cancellable(mpd, location, &mut || false).unwrap_or_default()
+}
+
+/// [`base_url_findings`] annulable : `cancelled` est consulté avant chaque Representation ;
+/// vrai, le parcours s'arrête et rend `None`. Une URL n'est copiée que pour un élément qui porte
+/// ses propres `BaseURL` : le travail suit la taille du MPD, pas le nombre d'héritiers.
+#[must_use]
+pub fn base_url_findings_cancellable(
+    mpd: &Mpd,
+    location: &Url,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Option<Vec<Finding>> {
     let mut out = Vec::new();
     let mut counts: Vec<(&'static str, usize)> = Vec::new();
     let mut push = |f: Finding| {
@@ -88,17 +100,28 @@ pub fn base_url_findings(mpd: &Mpd, location: &Url) -> Vec<Finding> {
             out.push(f);
         }
     };
-    let mut m = location.clone();
-    level_findings(&mpd.base_urls, &mut m, &mut push);
+    // Niveau suivant : copie de `cur` seulement s'il porte des `BaseURL`.
+    let level = |own: &[BaseUrl], cur: &Url, push: &mut dyn FnMut(Finding)| -> Option<Url> {
+        if own.is_empty() {
+            return None;
+        }
+        let mut next = cur.clone();
+        level_findings(own, &mut next, push);
+        Some(next)
+    };
+    let m = level(&mpd.base_urls, location, &mut push);
+    let m = m.as_ref().unwrap_or(location);
     for p in &mpd.periods {
-        let mut pu = m.clone();
-        level_findings(&p.base_urls, &mut pu, &mut push);
+        let pu = level(&p.base_urls, m, &mut push);
+        let pu = pu.as_ref().unwrap_or(m);
         for a in &p.adaptation_sets {
-            let mut au = pu.clone();
-            level_findings(&a.base_urls, &mut au, &mut push);
+            let au = level(&a.base_urls, pu, &mut push);
+            let au = au.as_ref().unwrap_or(pu);
             for r in &a.representations {
-                let mut ru = au.clone();
-                level_findings(&r.base_urls, &mut ru, &mut push);
+                if cancelled() {
+                    return None;
+                }
+                level(&r.base_urls, au, &mut push);
             }
         }
     }
@@ -123,7 +146,7 @@ pub fn base_url_findings(mpd: &Mpd, location: &Url) -> Vec<Finding> {
             });
         }
     }
-    out
+    Some(out)
 }
 
 /// Un niveau de la chaîne : `cur` avance par sa première `BaseURL` résoluble ; constats de

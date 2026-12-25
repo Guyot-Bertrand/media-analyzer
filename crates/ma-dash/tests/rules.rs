@@ -9,8 +9,8 @@ use ma_core::{Param, Severity};
 use ma_trace::covers;
 
 use ma_dash::{
-    Finding, IOP_RULES, RepRef, Url, check, check_cancellable, drm_system_of_uuid, live_window,
-    messages, parse, parse_datetime, sub,
+    Finding, IOP_RULES, MAX_TIMELINE_WORK, RepRef, Url, base_url_findings_cancellable, check,
+    check_cancellable, drm_system_of_uuid, live_window, messages, parse, parse_datetime, sub,
 };
 
 fn loc() -> Url {
@@ -855,8 +855,9 @@ fn single_file_base_url_on_adaptation_set() {
 }
 
 /// `check` annulable entre deux Representations (revue T6) : le rappel est consulté une fois
-/// par Representation ; levé après la 5e, le contrôle s'arrête à la 6e consultation. Une
-/// timeline partagée n'est examinée qu'une fois.
+/// par Representation dans chacune des deux passes (contrôles, puis durées) ; levé après la 5e
+/// ou la 150e consultation, le contrôle s'arrête à la suivante. Une timeline partagée n'est
+/// examinée qu'une fois.
 #[covers("DASH.CHECK.02")]
 #[test]
 fn check_cancellable_between_representations() {
@@ -872,21 +873,87 @@ fn check_cancellable_between_representations() {
         .replace(r#"<Representation id="0" bandwidth="1000"/>"#, &reps)
         .replace(r#"<Representation id="1" bandwidth="2000"/>"#, "");
     let (mpd, _) = parse(text.as_bytes(), &loc()).unwrap();
+    for stop in [5u32, 150] {
+        let mut calls = 0u32;
+        let out = check_cancellable(&mpd, &loc(), &mut || {
+            calls += 1;
+            calls > stop
+        });
+        assert!(out.is_none());
+        assert_eq!(calls, stop + 1);
+    }
     let mut calls = 0u32;
-    let out = check_cancellable(&mpd, &loc(), &mut || {
+    let (_, work) = check_cancellable(&mpd, &loc(), &mut || {
         calls += 1;
-        calls > 5
+        false
+    })
+    .unwrap();
+    assert_eq!(calls, 200);
+    assert_eq!(work.timelines_checked, 1);
+    assert_eq!(work.prepared.timelines, 1);
+}
+
+/// `base_url_findings` annulable (re-revue T6 n° 2) : une consultation par Representation ;
+/// levé à mi-chemin, rien n'est rendu.
+#[covers("DASH.CHECK.02")]
+#[test]
+fn base_url_findings_cancellable_between_representations() {
+    let reps = (0..100).fold(String::new(), |mut acc, i| {
+        let _ = write!(
+            acc,
+            r#"<Representation id="r{i}" bandwidth="{}"/>"#,
+            1000 + i
+        );
+        acc
     });
-    assert!(out.is_none());
-    assert_eq!(calls, 6);
+    let text = CLEAN
+        .replace(r#"<Representation id="0" bandwidth="1000"/>"#, &reps)
+        .replace(r#"<Representation id="1" bandwidth="2000"/>"#, "");
+    let (mpd, _) = parse(text.as_bytes(), &loc()).unwrap();
     let mut calls = 0u32;
-    let (findings, work) = check_cancellable(&mpd, &loc(), &mut || {
+    assert!(
+        base_url_findings_cancellable(&mpd, &loc(), &mut || {
+            calls += 1;
+            calls > 50
+        })
+        .is_none()
+    );
+    assert_eq!(calls, 51);
+    let mut calls = 0u32;
+    let f = base_url_findings_cancellable(&mpd, &loc(), &mut || {
         calls += 1;
         false
     })
     .unwrap();
     assert_eq!(calls, 100);
-    assert_eq!(findings, check(&mpd, &loc()));
-    assert_eq!(work.timelines_checked, 1);
+    assert_eq!(f.len(), 0);
+}
+
+/// Timeline partagée sous autant de décalages que de Representations (S23) : le travail total
+/// des contrôles de timeline est borné par `MAX_TIMELINE_WORK` entrées.
+#[covers("DASH.CHECK.02")]
+#[test]
+fn timeline_checks_bounded_across_pto_overrides() {
+    let n: u64 = 150_000;
+    let s = (0..n).fold(String::new(), |mut acc, i| {
+        let _ = write!(acc, r#"<S t="{i}" d="1"/>"#);
+        acc
+    });
+    let reps = (0..20).fold(String::new(), |mut acc, i| {
+        let _ = write!(
+            acc,
+            r#"<Representation id="r{i}" bandwidth="1000"><SegmentTemplate presentationTimeOffset="{i}"/></Representation>"#
+        );
+        acc
+    });
+    let text = CLEAN.replace(
+        r#"<SegmentTemplate timescale="1000" duration="2000" media="s-$RepresentationID$-$Number$.m4s" initialization="i-$RepresentationID$.m4s"/>"#,
+        &format!(r#"<SegmentTemplate timescale="1000" media="s-$RepresentationID$-$Time$.m4s"><SegmentTimeline>{s}</SegmentTimeline></SegmentTemplate>"#),
+    )
+    .replace(r#"<Representation id="0" bandwidth="1000"/>"#, &reps)
+    .replace(r#"<Representation id="1" bandwidth="2000"/>"#, "");
+    let (mpd, _) = parse(text.as_bytes(), &loc()).unwrap();
+    let (_, work) = check_cancellable(&mpd, &loc(), &mut || false).unwrap();
+    assert_eq!(u64::from(work.timelines_checked), MAX_TIMELINE_WORK / n);
     assert_eq!(work.prepared.timelines, 1);
 }

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use ma_core::{Param, Severity};
 use url::Url;
 
-use crate::base_url::{RepRef, resolve_base};
+use crate::base_url::RepRef;
 use crate::messages::{
     DASH_MALFORMED_ATTRIBUTE, DASH_SEGMENT_COUNT_CAPPED, DASH_SEGMENT_INFO_CONFLICT, sub_family,
 };
@@ -85,10 +85,13 @@ pub struct SegmentIter {
     base_decl: Option<SegmentBaseDecl>,
     anchor: Pos,
     findings: Vec<Finding>,
-    base: Url,
+    base: Arc<Url>,
     source: Source,
-    /// Vide : durée fixe `seg_d`. Partagée entre les Representations de même timeline.
+    /// Vide (et `open` absent) : durée fixe `seg_d`. Partagée entre les Representations de
+    /// même timeline.
     runs: Arc<[Run]>,
+    /// Suite du `S` ouvert, propre à la Representation (après `runs`).
+    open: Option<Run>,
     rep_id: String,
     bandwidth: u64,
     start_number: u64,
@@ -149,12 +152,21 @@ fn merge_common(levels: &[&MultiCommon]) -> MultiCommon {
     m
 }
 
-/// Timeline compacte ; rend aussi le nombre total (borné à `MAX + 1`).
-fn build_runs(tl: &Timeline, pto: u64, timescale: u64, period_ns: Option<u64>) -> (Vec<Run>, u64) {
-    let end_ticks: Option<u128> =
-        period_ns.map(|ns| u128::from(pto) + u128::from(ns) * u128::from(timescale) / NS);
+/// Timeline compacte d'une déclaration, indépendante de la Representation (S23) : suites
+/// fermées, leur nombre total (borné à `MAX + 1`), et le dernier `S` ouvert (`r="-1"` sans `S`
+/// suivant daté) dont le nombre dépend de la fin de la Period, donc du décalage.
+#[derive(Debug, Clone)]
+struct Prefix {
+    runs: Arc<[Run]>,
+    total: u64,
+    /// `(t, d)` du `S` ouvert ; la timeline s'y arrête.
+    open: Option<(u64, u64)>,
+}
+
+fn build_prefix(tl: &Timeline) -> Prefix {
     let mut runs = Vec::new();
     let mut total: u64 = 0;
+    let mut open = None;
     // Premier `S` sans `@t` : 0 (ISO/IEC 23009-1, `S@t`).
     let mut prev_end: u128 = 0;
     for (i, s) in tl.entries.iter().enumerate() {
@@ -170,12 +182,16 @@ fn build_runs(tl: &Timeline, pto: u64, timescale: u64, period_ns: Option<u64>) -
             let until = tl.entries[i + 1..]
                 .iter()
                 .find(|n| n.d != 0)
-                .and_then(|n| n.t.map(u128::from))
-                .or(end_ticks);
+                .and_then(|n| n.t.map(u128::from));
             match until {
                 Some(u) if u > t => (u - t).div_ceil(d),
                 Some(_) => 0,
-                None => 1,
+                None => {
+                    // Ouvert : jusqu'à la fin de la Period ; la timeline s'arrête là (un `S`
+                    // suivant non daté est invalide, `dash-timeline-repeat-invalid`).
+                    open = Some((t64, s.d));
+                    break;
+                }
             }
         } else {
             1
@@ -193,10 +209,39 @@ fn build_runs(tl: &Timeline, pto: u64, timescale: u64, period_ns: Option<u64>) -
         total = total.saturating_add(count64);
         prev_end = t.saturating_add(d.saturating_mul(count));
         if total > MAX_SEGMENTS_PER_REPRESENTATION {
+            open = None;
             break;
         }
     }
-    (runs, total)
+    Prefix {
+        runs: Arc::from(runs),
+        total,
+        open,
+    }
+}
+
+/// Suite du `S` ouvert pour une Representation : jusqu'à la fin de sa Period (décalage et
+/// échelle compris), un seul segment si cette fin est inconnue.
+fn open_run(
+    (t, d): (u64, u64),
+    first: u64,
+    pto: u64,
+    timescale: u64,
+    period_ns: Option<u64>,
+) -> Option<Run> {
+    let end: Option<u128> =
+        period_ns.map(|ns| u128::from(pto) + u128::from(ns) * u128::from(timescale) / NS);
+    let count = match end {
+        Some(u) if u > u128::from(t) => (u - u128::from(t)).div_ceil(u128::from(d)),
+        Some(_) => 0,
+        None => 1,
+    };
+    (count > 0).then(|| Run {
+        first,
+        t,
+        d,
+        count: u64::try_from(count).unwrap_or(u64::MAX),
+    })
 }
 
 /// Joint `rel` à `base` sous la borne [`MAX_URL_BYTES`] : texte trop long refusé avant la
@@ -211,18 +256,23 @@ pub(crate) fn join_bounded(base: &Url, rel: &str) -> Option<Url> {
         .filter(|u| u.as_str().len() <= MAX_URL_BYTES)
 }
 
-/// Clé d'une timeline compacte : déclaration (adresse), décalage, échelle, durée de la Period.
-type RunsKey = (usize, u64, u64, Option<u64>);
+/// Liste partagée et rang de sa première `SegmentURL@media` trop longue.
+type SharedList = (Arc<[SegmentUrl]>, Option<usize>);
 
 /// Déclarations lues par un [`Segmenter`] (chacune une fois).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PreparedCounts {
     /// Modèles d'URL analysés (`@media`, `@initialization`).
     pub templates: u32,
-    /// Timelines compactes construites (une par timeline, décalage, échelle et durée).
+    /// Timelines compactes construites (une par déclaration `SegmentTimeline`).
     pub timelines: u32,
     /// Listes de `SegmentURL` partagées.
     pub lists: u32,
+    /// Suites gardées en tout par les timelines compactes (au plus une par `S` du MPD).
+    pub retained_runs: u64,
+    /// Bases résolues gardées (une par `AdaptationSet`).
+    pub bases: u32,
 }
 
 /// Calcul des segments des Representations d'un MPD, chaque déclaration héritée
@@ -234,8 +284,13 @@ pub struct Segmenter<'a> {
     mpd: &'a Mpd,
     location: &'a Url,
     templates: HashMap<(usize, usize), Result<Arc<Template>, Finding>>,
-    timelines: HashMap<RunsKey, (Arc<[Run]>, u64)>,
-    lists: HashMap<(usize, usize), Arc<[SegmentUrl]>>,
+    /// Par déclaration seule (adresse) : la partie propre à la Representation est calculée
+    /// à part ([`open_run`]), rien n'est gardé par décalage (S23).
+    timelines: HashMap<usize, Prefix>,
+    /// Liste partagée et rang de la première `SegmentURL@media` trop longue.
+    lists: HashMap<(usize, usize), SharedList>,
+    /// Base résolue jusqu'à l'`AdaptationSet` (Period, rang), sans copie par Representation.
+    bases: HashMap<(u32, u32), Arc<Url>>,
     counts: PreparedCounts,
 }
 
@@ -257,6 +312,7 @@ impl<'a> Segmenter<'a> {
             templates: HashMap::new(),
             timelines: HashMap::new(),
             lists: HashMap::new(),
+            bases: HashMap::new(),
             counts: PreparedCounts::default(),
         }
     }
@@ -279,33 +335,59 @@ impl<'a> Segmenter<'a> {
         t
     }
 
-    fn list(&mut self, urls: &[SegmentUrl]) -> Arc<[SegmentUrl]> {
+    fn list(&mut self, urls: &[SegmentUrl]) -> (Arc<[SegmentUrl]>, Option<usize>) {
         let key = (urls.as_ptr() as usize, urls.len());
-        if let Some(l) = self.lists.get(&key) {
-            return Arc::clone(l);
+        if let Some((l, long)) = self.lists.get(&key) {
+            return (Arc::clone(l), *long);
         }
         self.counts.lists += 1;
         let l: Arc<[SegmentUrl]> = Arc::from(urls);
-        self.lists.insert(key, Arc::clone(&l));
-        l
+        let long = urls.iter().position(|u| {
+            u.media
+                .as_ref()
+                .is_some_and(|m| m.trim().len() > MAX_URL_BYTES)
+        });
+        self.lists.insert(key, (Arc::clone(&l), long));
+        (l, long)
     }
 
-    fn runs(
-        &mut self,
-        tl: &Arc<Timeline>,
-        pto: u64,
-        timescale: u64,
-        period_ns: Option<u64>,
-    ) -> (Arc<[Run]>, u64) {
-        let key = (Arc::as_ptr(tl) as usize, pto, timescale, period_ns);
-        if let Some((r, t)) = self.timelines.get(&key) {
-            return (Arc::clone(r), *t);
+    fn prefix(&mut self, tl: &Arc<Timeline>) -> Prefix {
+        let key = Arc::as_ptr(tl) as usize;
+        if let Some(p) = self.timelines.get(&key) {
+            return p.clone();
         }
         self.counts.timelines += 1;
-        let (runs, total) = build_runs(tl, pto, timescale, period_ns);
-        let runs: Arc<[Run]> = Arc::from(runs);
-        self.timelines.insert(key, (Arc::clone(&runs), total));
-        (runs, total)
+        let p = build_prefix(tl);
+        self.counts.retained_runs += p.runs.len() as u64;
+        self.timelines.insert(key, p.clone());
+        p
+    }
+
+    /// URL de base effective de `rep` (comme [`resolve_base`]), les niveaux MPD, Period et
+    /// `AdaptationSet` résolus une fois par `AdaptationSet` ; aucune copie si la Representation
+    /// n'a pas de `BaseURL` propre.
+    pub(crate) fn base(&mut self, rep: RepRef) -> Arc<Url> {
+        let Some(levels) = crate::base_url::levels(self.mpd, rep) else {
+            return Arc::new(self.location.clone());
+        };
+        let set = if let Some(b) = self.bases.get(&(rep.period, rep.set)) {
+            Arc::clone(b)
+        } else {
+            let mut cur = self.location.clone();
+            for level in &levels[..3] {
+                if let Some(u) = level.first().and_then(|b| join_bounded(&cur, &b.url)) {
+                    cur = u;
+                }
+            }
+            self.counts.bases += 1;
+            let b = Arc::new(cur);
+            self.bases.insert((rep.period, rep.set), Arc::clone(&b));
+            b
+        };
+        match levels[3].first().and_then(|b| join_bounded(&set, &b.url)) {
+            Some(u) => Arc::new(u),
+            None => set,
+        }
     }
 
     /// Segments de la Representation `rep`.
@@ -350,7 +432,7 @@ impl<'a> Segmenter<'a> {
             }
         }
         // Constats des `BaseURL` : une fois par élément, par `crate::base_url_findings` (S21-1).
-        let base = resolve_base(mpd, rep, self.location);
+        let base = self.base(rep);
         let mut findings = Vec::new();
         let lowest = levels.iter().rev().map(|l| l.0).find(|d| kinds(d) > 0);
         let period_ns = p.resolved_duration.map(|n| n.0);
@@ -365,6 +447,7 @@ impl<'a> Segmenter<'a> {
             base: base.clone(),
             source: Source::None,
             runs: Arc::from(Vec::new()),
+            open: None,
             rep_id,
             bandwidth: r.bandwidth.unwrap_or(0),
             start_number: 1,
@@ -373,10 +456,14 @@ impl<'a> Segmenter<'a> {
             seg_d: 0,
             period_ns,
         };
-        let resolve_init = |u: &UrlRange| -> Init {
+        // Init d'une liste ou de `SegmentBase` : URL trop longue, seule ou jointe, signalée
+        // (re-revue T6 n° 2, Minor 1).
+        let resolve_init = |u: &UrlRange, pos: &Pos| -> Result<Init, Finding> {
             match &u.url {
-                Some(s) => join_bounded(&base, s).map_or(Init::None, |x| Init::Url(x, u.range)),
-                None => Init::Url(base.clone(), u.range),
+                Some(s) => join_bounded(&base, s)
+                    .map(|x| Init::Url(x, u.range))
+                    .ok_or_else(|| malformed(pos, "sourceURL", s, "too_long")),
+                None => Ok(Init::Url((*base).clone(), u.range)),
             }
         };
         let Some(lowest) = lowest else {
@@ -407,9 +494,17 @@ impl<'a> Segmenter<'a> {
                 return Err(malformed(&anchor, "media", "", "missing"));
             };
             // Développement borné (S21-2) : la longueur de tout développement de ce modèle se
-            // majore une fois, sans allocation ; l'URL jointe est bornée à son tour par `get`
-            // (S22-2).
-            let fits = |t: &Template| t.max_len(&it.rep_id) <= MAX_URL_BYTES;
+            // majore une fois, sans allocation. Base comprise, la majoration dépassée, l'URL
+            // jointe la plus longue est jugée une fois (re-revue T6 n° 2, Minor 1) : `get` ne
+            // rend alors jamais `None` pour cette raison.
+            let fits = |t: &Template| {
+                let max = t.max_len(&it.rep_id);
+                max <= MAX_URL_BYTES
+                    && (base.as_str().len().saturating_add(max) <= MAX_URL_BYTES
+                        || t.expand(&it.rep_id, u64::MAX, u64::MAX, u64::MAX)
+                            .and_then(|u| join_bounded(&base, &u))
+                            .is_some())
+            };
             let media = self.template(raw_media).map_err(locate)?;
             if !fits(&media) {
                 return Err(locate(crate::template::invalid(raw_media)));
@@ -432,14 +527,20 @@ impl<'a> Segmenter<'a> {
             anchor = decls.last().map_or_else(Pos::default, |d| d.pos.clone());
             common = merge_common(&decls.iter().map(|d| &d.common).collect::<Vec<_>>());
             let urls = match decls.iter().rev().find(|d| !d.urls.is_empty()) {
-                Some(d) => self.list(&d.urls),
+                Some(d) => {
+                    let (urls, long) = self.list(&d.urls);
+                    if let Some(m) = long.and_then(|i| urls[i].media.as_deref()) {
+                        return Err(malformed(&d.pos, "media", m, "too_long"));
+                    }
+                    urls
+                }
                 None => Arc::from(Vec::new()),
             };
-            it.init = decls
-                .iter()
-                .rev()
-                .find_map(|d| d.initialization.as_ref())
-                .map_or(Init::None, resolve_init);
+            if let Some(d) = decls.iter().rev().find(|d| d.initialization.is_some())
+                && let Some(i) = &d.initialization
+            {
+                it.init = resolve_init(i, &d.pos)?;
+            }
             it.source = Source::List(urls);
             it.kind = AddressingKind::List;
         } else {
@@ -456,12 +557,17 @@ impl<'a> Segmenter<'a> {
                     b.index_range_exact = d.index_range_exact;
                 }
                 if let Some(i) = &d.initialization {
-                    let short = i.url.as_ref().is_none_or(|u| u.len() <= MAX_URL_BYTES);
-                    b.initialization = short.then(|| i.clone());
+                    // Trop longue : signalée, jamais copiée.
+                    if let Some(u) = i.url.as_ref().filter(|u| u.len() > MAX_URL_BYTES) {
+                        return Err(malformed(&d.pos, "sourceURL", u, "too_long"));
+                    }
+                    b.initialization = Some(i.clone());
                 }
             }
             it.anchor = b.pos.clone();
-            it.init = b.initialization.as_ref().map_or(Init::None, resolve_init);
+            if let Some(i) = &b.initialization {
+                it.init = resolve_init(i, &b.pos)?;
+            }
             if b.timescale == Some(0) {
                 return Err(malformed(&b.pos, "timescale", "0", "zero"));
             }
@@ -477,8 +583,13 @@ impl<'a> Segmenter<'a> {
         it.pto = common.presentation_time_offset.unwrap_or(0);
         it.start_number = common.start_number.unwrap_or(1);
         let total = if let Some(tl) = &common.timeline {
-            let (runs, total) = self.runs(tl, it.pto, it.timescale, period_ns);
-            it.runs = runs;
+            let prefix = self.prefix(tl);
+            let mut total = prefix.total;
+            if let Some(o) = prefix.open {
+                it.open = open_run(o, total, it.pto, it.timescale, period_ns);
+                total = total.saturating_add(it.open.map_or(0, |r| r.count));
+            }
+            it.runs = prefix.runs;
             total
         } else {
             match common.duration {
@@ -592,16 +703,18 @@ impl SegmentIter {
             return None;
         }
         let rank32 = u32::try_from(rank).ok()?;
-        let (time, rel, dur): (u64, u128, u128) = if self.runs.is_empty() {
-            let rel = u128::from(rank) * u128::from(self.seg_d);
-            let time = u64::try_from(u128::from(self.pto) + rel).ok()?;
-            (time, rel, u128::from(self.seg_d))
-        } else {
-            let i = self
-                .runs
-                .partition_point(|r| r.first <= rank)
-                .checked_sub(1)?;
-            let run = self.runs[i];
+        let timeline = !self.runs.is_empty() || self.open.is_some();
+        let (time, rel, dur): (u64, u128, u128) = if timeline {
+            let run = match self.open {
+                Some(o) if rank >= o.first => o,
+                _ => {
+                    let i = self
+                        .runs
+                        .partition_point(|r| r.first <= rank)
+                        .checked_sub(1)?;
+                    self.runs[i]
+                }
+            };
             let k = rank - run.first;
             if k >= run.count {
                 return None;
@@ -609,10 +722,14 @@ impl SegmentIter {
             let time = u64::try_from(u128::from(run.t) + u128::from(k) * u128::from(run.d)).ok()?;
             let rel = u128::from(time).saturating_sub(u128::from(self.pto));
             (time, rel, u128::from(run.d))
+        } else {
+            let rel = u128::from(rank) * u128::from(self.seg_d);
+            let time = u64::try_from(u128::from(self.pto) + rel).ok()?;
+            (time, rel, u128::from(self.seg_d))
         };
         let start = ticks_to_ns(rel, self.timescale);
         let mut duration = ticks_to_ns(dur, self.timescale);
-        if self.runs.is_empty() {
+        if !timeline {
             match (self.seg_d, self.period_ns) {
                 (0, Some(p)) => duration = Nanos(p),
                 (_, Some(p)) => duration = Nanos(duration.0.min(p.saturating_sub(start.0))),
@@ -629,7 +746,7 @@ impl SegmentIter {
                 let s = urls.get(usize::try_from(rank).ok()?)?;
                 let uri = match &s.media {
                     Some(m) => join_bounded(&self.base, m)?,
-                    None => self.base.clone(),
+                    None => (*self.base).clone(),
                 };
                 (uri, s.media_range, None)
             }

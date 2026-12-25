@@ -34,7 +34,9 @@ pub use addressing::{
     AddressingKind, MAX_SEGMENTS_PER_REPRESENTATION, PreparedCounts, SegmentIter, SegmentRef,
     Segmenter, segments,
 };
-pub use base_url::{RepRef, base_url, base_url_findings, resolve_base};
+pub use base_url::{
+    RepRef, base_url, base_url_findings, base_url_findings_cancellable, resolve_base,
+};
 pub use finding::{ElementPath, Finding, Pos};
 pub use live::{LiveWindow, live_window};
 pub use model::{
@@ -44,7 +46,7 @@ pub use model::{
 pub use parse::{parse, parse_str};
 pub use profile::KNOWN_PROFILES;
 pub use protection::drm_system_of_uuid;
-pub use rules::{CheckWork, IOP_RULES, check, check_cancellable};
+pub use rules::{CheckWork, IOP_RULES, MAX_TIMELINE_WORK, check, check_cancellable};
 pub use segment_info::{
     ByteRange, MultiCommon, S, SegmentBaseDecl, SegmentInfoDecl, SegmentListDecl,
     SegmentTemplateDecl, SegmentUrl, Timeline, UrlRange,
