@@ -1834,6 +1834,21 @@ fn copy_to_downloads_never_replaces_a_file() {
     assert_eq!(error_id(&info), "download-occupied");
     assert_eq!(std::fs::read(&master).unwrap(), b"temoin");
     std::fs::remove_file(&master).unwrap();
+    // Un dossier à cette place : la raison le dit.
+    std::fs::create_dir(&master).unwrap();
+    let Some(ApiError::Download { message }) = copy().error else {
+        panic!("copie acceptée");
+    };
+    let text = |s: &str| ParamValue::Text(s.to_owned());
+    assert_eq!(message.id, "download-occupied");
+    assert_eq!(
+        message.params,
+        [
+            ("path".to_owned(), text(master.to_str().unwrap())),
+            ("folder".to_owned(), text("yes")),
+        ]
+    );
+    std::fs::remove_dir(&master).unwrap();
     assert_eq!(copy().state, DownloadState::Done);
     let seg = host.join(fx.segment(0, 1));
     std::fs::write(&seg, b"temoin").unwrap();

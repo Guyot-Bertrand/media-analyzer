@@ -2457,7 +2457,7 @@ fn foreign_manifest_is_never_overwritten() {
         let before = gets(&server).len();
         let e = try_copy(&p, dest.path(), NO_LIMIT).unwrap_err();
         assert!(
-            matches!(&e, CopyError::Occupied { path: p } if *p == path),
+            matches!(&e, CopyError::Occupied { path: p, folder: false } if *p == path),
             "{name} : {e:?}"
         );
         assert_eq!(std::fs::read(&path).unwrap(), b"temoin");
@@ -2568,4 +2568,48 @@ fn identical_playlist_changed_by_the_copy_is_kept_aside() {
     assert_ne!(std::fs::read(&local).unwrap(), served);
     let kept = PathBuf::from(format!("{}.old-1", local.display()));
     assert_eq!(std::fs::read(kept).unwrap(), served);
+}
+
+/// Relecture du lot 1 (N2) : playlist et segments servis sous le même nom (`/live/ch1`,
+/// `/live/ch1/seg1.ts`). Le dossier des segments n'est jamais déplacé : la copie échoue et le nomme.
+/// Même refus, avant tout segment, si le dossier est déjà là.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn folder_in_place_of_a_playlist_is_never_moved() {
+    let srv = tempfile::tempdir().unwrap();
+    let ch1 = srv.path().join("live/ch1");
+    std::fs::create_dir_all(&ch1).unwrap();
+    // `/live/ch1` rend `index.html` de ce dossier.
+    std::fs::write(
+        ch1.join("index.html"),
+        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nch1/seg1.ts\n#EXT-X-ENDLIST\n",
+    )
+    .unwrap();
+    std::fs::write(ch1.join("seg1.ts"), [0x47u8; 188]).unwrap();
+    let server = TestServer::start(srv.path().to_path_buf());
+    let p = plan(&server, "live/ch1", &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    let local = host_dir(dest.path(), &server).join("live/ch1");
+    for _ in 0..2 {
+        let before = gets(&server).len();
+        let e = try_copy(&p, dest.path(), NO_LIMIT).unwrap_err();
+        assert!(
+            matches!(&e, CopyError::Occupied { path, folder: true } if *path == local),
+            "{e:?}"
+        );
+        let files: Vec<_> = walk(dest.path())
+            .into_iter()
+            .filter(|f| f.is_file())
+            .collect();
+        assert_eq!(files, [local.join("seg1.ts")]);
+        // 1re copie : le segment seul ; 2e : aucune requête.
+        assert!(gets(&server).len() - before <= 1);
+    }
+    // Là où une copie est finie aussi.
+    let mark = local.with_file_name(format!("autre.m3u8{ORIGIN_SUFFIX}"));
+    std::fs::write(&mark, "").unwrap();
+    let e = try_copy(&p, dest.path(), NO_LIMIT).unwrap_err();
+    assert!(matches!(&e, CopyError::Occupied { path, folder: true } if *path == local));
+    assert!(local.join("seg1.ts").is_file());
+    assert!(!local.with_file_name("ch1.old-1").exists());
 }

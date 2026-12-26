@@ -1109,10 +1109,11 @@ pub(crate) const DOWNLOAD_LINK: MsgDef = MsgDef {
     params: &["path", "outside"],
 };
 /// Copie impossible (`NET.DL.02`, `NET.DL.03`) : le manifeste, une playlist ou un `.orig` irait à la
-/// place de `path`, déjà là, différent, dans un dossier sans copie finie : peut-être à l'utilisateur.
+/// place de `path`, déjà là, différent, dans un dossier sans copie finie : peut-être à l'utilisateur ;
+/// `folder` (`yes`/`no`) : c'est un dossier.
 pub(crate) const DOWNLOAD_OCCUPIED: MsgDef = MsgDef {
     id: "download-occupied",
-    params: &["path"],
+    params: &["path", "folder"],
 };
 /// Copie HLS (`NET.DL.02`) dont les playlists choisies dépassent le budget de lecture d'un
 /// manifeste (`ApiError::Download`) : `playlists` playlists, `text` octets de texte, `segments`

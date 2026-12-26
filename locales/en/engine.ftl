@@ -539,7 +539,10 @@ download-link = Copy not possible: nothing is written, because “{ $path }” i
         [yes] that leads outside the destination folder
        *[no] that the copy does not follow
     }. Replace this link with a real folder, or choose another destination.
-download-occupied = Copy not possible: “{ $path }” already exists and was not replaced, because it may come from something other than a previous copy. Delete or move it, or choose another destination.
+download-occupied = Copy not possible: “{ $path }” { $folder ->
+        [yes] is a folder, where the copy must write a file of the same name; it was not moved. If the server gives this name both to a playlist and to the folder of its segments, the copy is not possible: open the address directly. Otherwise, move this folder or choose another destination.
+       *[no] already exists and was not replaced, because it may come from something other than a previous copy. Delete or move it, or choose another destination.
+    }
 download-manifest-budget = Copy not possible: { $cause ->
         [rewrite] { $kind ->
             [dash] the rewritten MPD exceeds the manifest writing budget.

@@ -1445,15 +1445,21 @@ fn copy_error(e: &CopyError, estimate: u64, kind: &str) -> ApiError {
                 ),
             }
         }
-        CopyError::Occupied { path } => ApiError::Download {
-            message: MsgRef::with(
-                messages::DOWNLOAD_OCCUPIED,
-                vec![(
-                    "path",
-                    ParamValue::Text(path.to_string_lossy().into_owned()),
-                )],
-            ),
-        },
+        CopyError::Occupied { path, folder } => {
+            let folder = if *folder { "yes" } else { "no" };
+            ApiError::Download {
+                message: MsgRef::with(
+                    messages::DOWNLOAD_OCCUPIED,
+                    vec![
+                        (
+                            "path",
+                            ParamValue::Text(path.to_string_lossy().into_owned()),
+                        ),
+                        ("folder", ParamValue::Text(folder.to_owned())),
+                    ],
+                ),
+            }
+        }
         CopyError::NoSpace { written, limit } => {
             no_space(estimate.max(*written).max(limit.saturating_add(1)), *limit)
         }

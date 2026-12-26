@@ -447,9 +447,11 @@ pub enum CopyError {
         outside: bool,
     },
     /// Le manifeste, une playlist ou un `.orig` irait à la place de `path`, déjà là et peut-être à
-    /// l'utilisateur.
+    /// l'utilisateur ; `folder` : c'est un dossier (celui de segments servis sous le même nom, par
+    /// exemple).
     Occupied {
         path: PathBuf,
+        folder: bool,
     },
 }
 
@@ -1932,6 +1934,7 @@ fn holds(path: &Path, bytes: &[u8]) -> bool {
 
 /// Garde ce qui se trouve à `path`, s'il y a quelque chose d'autre que `bytes`, sous un nom libre
 /// (`<nom>.old-1`, `.old-2`…), jamais par-dessus un fichier existant : ce peut être à l'utilisateur.
+/// Jamais un dossier ([`not_a_folder`], à appeler avant).
 fn set_aside(path: &Path, bytes: &[u8]) -> Result<(), CopyError> {
     if std::fs::symlink_metadata(path).is_err() || holds(path, bytes) {
         return Ok(());
@@ -1944,7 +1947,20 @@ fn set_aside(path: &Path, bytes: &[u8]) -> Result<(), CopyError> {
     }
     Err(CopyError::Occupied {
         path: path.to_owned(),
+        folder: false,
     })
+}
+
+/// Refuse un dossier à la place d'un fichier (un lien n'en est pas un) : il peut contenir les segments
+/// de la copie, et n'est jamais déplacé.
+fn not_a_folder(path: &Path) -> Result<(), CopyError> {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+        return Err(CopyError::Occupied {
+            path: path.to_owned(),
+            folder: true,
+        });
+    }
+    Ok(())
 }
 
 /// Écrit `bytes` dans `path` (remplacé s'il existe) par un fichier `.part` renommé ; `budget` :
@@ -2236,9 +2252,13 @@ fn foreign_pages(
             (with_suffix(&path, ORIG_SUFFIX), received),
             (path, text.as_bytes()),
         ] {
+            not_a_folder(&path)?;
             let there = std::fs::symlink_metadata(&path).is_ok();
             if there && !holds(&path, bytes) && !in_copied_folder(dest, &path) {
-                return Err(CopyError::Occupied { path });
+                return Err(CopyError::Occupied {
+                    path,
+                    folder: false,
+                });
             }
         }
     }
@@ -2808,8 +2828,9 @@ type Page<'a> = (PathBuf, std::borrow::Cow<'a, str>, Option<&'a [u8]>);
 /// # Errors
 /// `CopyError::Net` de genre `Cancelled` si `cancel` est levé (fichiers complets gardés, aucun
 /// `.part`, pas de fichier d'origine) ; `NoSpace` au-delà du budget ou disque plein (fichiers
-/// complets gardés) ; `Link` si le manifeste irait derrière un lien ; `Occupied`, avant toute requête, si une playlist
-/// irait à la place d'un fichier étranger ; `CopyError::Io` si une playlist ou l'origine ne peut être écrite ; `Location`,
+/// complets gardés) ; `Link` si le manifeste irait derrière un lien ; `Occupied` si une playlist
+/// irait à la place d'un fichier étranger ou d'un dossier (jugé avant toute requête, puis de nouveau
+/// après les segments, juste avant l'écriture) ; `CopyError::Io` si une playlist ou l'origine ne peut être écrite ; `Location`,
 /// avant toute requête et toute écriture, si un MPD ou une playlist ne peut pas être rangé là sans risque.
 #[allow(clippy::too_many_lines)] // fils, surveillance et écritures finales
 pub fn run_copy(
@@ -3031,6 +3052,8 @@ pub fn run_copy(
         // `.part`, manifeste et `.orig` : même dossier.
         allowed_page(&root, path)?;
         let orig_path = with_suffix(path, ORIG_SUFFIX);
+        not_a_folder(path)?;
+        not_a_folder(&orig_path)?;
         if !plan.replace {
             set_aside(path, text.as_bytes())?;
             // Sans `.orig` à écrire, le texte est celui reçu : un `.orig` identique ne perd rien.
