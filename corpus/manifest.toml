@@ -5049,7 +5049,8 @@ track = 2
 
 # `dash_template_number` : `testsrc2` numéroté en deux vidéos (640×360 à 1 Mb/s, 320×180 à 400 kb/s, comme
 # `hls_ts_ref`) et AAC, muxeur `dash` (`-seg_duration 2`, `-use_template 1 -use_timeline 0`, AdaptationSet vidéo et
-# audio) : `manifest.mpd`, `init-<id>.m4s`, `seg-<id>-<n>.m4s` (n à partir de 1). L'audio a un 7e segment court.
+# audio) : `manifest.mpd`, `init-<id>.m4s`, `seg-<id>-<n>.m4s` (n à partir de 1). Son de 11,9 s : 6 segments, ceux que le
+# MPD calcule de `@duration` (plus long, il finirait dans un 7e que rien n'adresse).
 [[file]]
 name = "dash_template_number"
 file = "dash_template_number/manifest.mpd"
@@ -5064,7 +5065,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["dash", "audio"]
 big = false
-fingerprint = "fnv1a64:f20b7c8d2b6d2e18"
+fingerprint = "fnv1a64:8e524b55fd986a20"
 
 [file.dash]
 mpd = "manifest.mpd"
@@ -5089,9 +5090,10 @@ segments = 6
 id = "2"
 kind = "audio"
 bitrate = 64000
-segments = 7
+segments = 6
 
-# `dash_template_time` : même encodage, `-use_timeline 1`, segments `seg-<id>-<t>.m4s` (`$Time$`).
+# `dash_template_time` : même encodage, son de 12 s, `-use_timeline 1`, segments `seg-<id>-<t>.m4s` (`$Time$`), `t` pris
+# de la timeline (FFmpeg nomme le 1er segment audio d'après son amorçage, -1024, et y écrit `t="0"`).
 [[file]]
 name = "dash_template_time"
 file = "dash_template_time/manifest.mpd"
@@ -5106,7 +5108,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["dash", "audio"]
 big = false
-fingerprint = "fnv1a64:5ec2e146495b6b74"
+fingerprint = "fnv1a64:06bbb4eb4a202fe4"
 
 [file.dash]
 mpd = "manifest.mpd"
@@ -5133,7 +5135,7 @@ kind = "audio"
 bitrate = 64000
 segments = 7
 
-# `dash_timeline_number` : même encodage, `SegmentTimeline` et `$Number$`.
+# `dash_timeline_number` : même encodage que `dash_template_time`, `SegmentTimeline` et `$Number$`.
 [[file]]
 name = "dash_timeline_number"
 file = "dash_timeline_number/manifest.mpd"
@@ -5148,7 +5150,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["dash", "audio"]
 big = false
-fingerprint = "fnv1a64:665223fd90876605"
+fingerprint = "fnv1a64:c421873b649e99c6"
 
 [file.dash]
 mpd = "manifest.mpd"
@@ -5175,7 +5177,7 @@ kind = "audio"
 bitrate = 64000
 segments = 7
 
-# `dash_single_file` : même encodage, `-single_file 1 -global_sidx 1` (`manifest-stream<id>.mp4`). FFmpeg 6.1.1 écrit
+# `dash_single_file` : même encodage que `dash_template_time`, `-single_file 1 -global_sidx 1` (`manifest-stream<id>.mp4`). FFmpeg 6.1.1 écrit
 # une `SegmentList` à `mediaRange` : réécrite en `SegmentBase` (`indexRange` = `sidx` global du fichier,
 # `Initialization` = ce qui le précède), profil `isoff-on-demand:2011`. `segments` = `moof` du fichier.
 [[file]]
@@ -5192,7 +5194,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["dash", "audio"]
 big = false
-fingerprint = "fnv1a64:739fcd0777501baf"
+fingerprint = "fnv1a64:b8a06cd3efa2c9b3"
 
 [file.dash]
 mpd = "manifest.mpd"
@@ -5236,7 +5238,7 @@ code_modulo = 65536
 features = ["dash", "audio"]
 big = false
 derived_from = "dash_template_number"
-fingerprint = "fnv1a64:e1f362b88343600d"
+fingerprint = "fnv1a64:0fb32c6ae4954a44"
 
 [file.dash]
 mpd = "manifest.mpd"
@@ -5261,7 +5263,7 @@ segments = 6
 id = "2"
 kind = "audio"
 bitrate = 64000
-segments = 7
+segments = 6
 
 # `dash_events` : `dash_template_number` + `EventStream` SCTE-35 (`urn:scte:scte35:2013:xml`, 2 `Event` à 3 et 8 s)
 # en tête de la Period, `InbandEventStream` SCTE-35 (`urn:scte:scte35:2013:bin`) déclaré dans l'AdaptationSet vidéo,
@@ -5282,7 +5284,7 @@ code_modulo = 65536
 features = ["dash", "audio"]
 big = false
 derived_from = "dash_template_number"
-fingerprint = "fnv1a64:2937d1d4787415b0"
+fingerprint = "fnv1a64:aabef3b7f012eb5b"
 
 [file.dash]
 mpd = "manifest.mpd"
@@ -5307,7 +5309,7 @@ segments = 6
 id = "2"
 kind = "audio"
 bitrate = 64000
-segments = 7
+segments = 6
 
 [[file.emsg]]
 variant = 0
@@ -5351,7 +5353,7 @@ code_modulo = 65536
 features = ["dash", "audio"]
 big = false
 derived_from = "dash_template_number"
-fingerprint = "fnv1a64:91f2f00e484a7bac"
+fingerprint = "fnv1a64:67e31e49c7758c16"
 
 [file.dash]
 mpd = "manifest.mpd"
@@ -5376,7 +5378,7 @@ segments = 6
 id = "2"
 kind = "audio"
 bitrate = 64000
-segments = 7
+segments = 6
 
 [[file.dash_expect]]
 id = "dash-segment-unreachable"
@@ -5431,7 +5433,7 @@ segments = 6
 
 # `dash_multiperiod` : Period 0 (`duration` 12 s) = Representations 0 (vidéo 640×360) et 2 (audio) de
 # `dash_template_number` ; Period 1 (`start` 12 s) = `mp4_hevc` passé au muxeur `dash` en `-c copy` (dossier `p1/`,
-# Representations `p1-0` HEVC 640×360 et `p1-1` AAC, modèles écrits avec l'id d'origine) : changement de codec.
+# Representations `p1-0` HEVC 640×360 et `p1-1` AAC de 9,9 s, modèles écrits avec l'id d'origine) : changement de codec.
 [[file]]
 name = "dash_multiperiod"
 file = "dash_multiperiod/manifest.mpd"
@@ -5447,7 +5449,7 @@ code_modulo = 65536
 features = ["dash", "audio"]
 big = false
 derived_from = "dash_template_number"
-fingerprint = "fnv1a64:c5ff8e3fff655bbe"
+fingerprint = "fnv1a64:46ff2f8d2073d639"
 
 [file.dash]
 mpd = "manifest.mpd"
@@ -5465,7 +5467,7 @@ segments = 6
 id = "2"
 kind = "audio"
 bitrate = 64000
-segments = 7
+segments = 6
 
 [[file.representation]]
 id = "p1-0"
@@ -5478,7 +5480,7 @@ segments = 5
 id = "p1-1"
 kind = "audio"
 bitrate = 64018
-segments = 6
+segments = 5
 
 # `dash_protected` (R18) : source claire de `mp4_cenc` (`mp4_h264_aac`) découpée par le muxeur `dash` (MPD, noms des
 # segments) ; chaque piste chiffrée par le muxeur `mp4` fragmenté (`cenc-aes-ctr`, clé et KID de `mp4_cenc`,
@@ -5548,7 +5550,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["dash", "audio"]
 big = false
-fingerprint = "fnv1a64:acd2cd5a36c720cd"
+fingerprint = "fnv1a64:2e30f70b80cc25d2"
 
 [file.dash]
 mpd = "manifest.mpd"

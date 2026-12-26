@@ -318,12 +318,6 @@ fn clean_corpus_has_no_warning() {
         "dash_protected",
     ] {
         let env = corpus(name);
-        if name == "dash_template_time" {
-            // FFmpeg a nommé le 1er segment audio d'après son instant réel (-1024) et écrit
-            // `t="0"` dans le MPD : le segment y est vraiment injoignable. Renommé dans la copie.
-            let at = |n: &str| env.dir.path().join(n);
-            std::fs::rename(at("seg-2--1024.m4s"), at("seg-2-0.m4s")).unwrap();
-        }
         let m = env.manifest();
         let msgs = messages(&env.run_on(&m));
         assert!(

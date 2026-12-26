@@ -2,12 +2,13 @@
 //!
 //! Chaque entrée est un dossier `<nom>/` avec son MPD (`[file.dash] mpd`), ses init et ses
 //! segments. Les sources sont celles de `hls_ts_ref` (640×360 et 320×180 H.264 à 25 i/s, AAC),
-//! découpées par le muxeur `dash` de `FFmpeg` 6.1.1 (`-seg_duration 2`, sorties `bitexact`, fils
-//! fixés) ; les entrées « écrites » réécrivent le MPD (et au besoin les segments) d'une entrée
+//! découpées par le muxeur `dash` de `FFmpeg` 6.1.1 (`-seg_duration 2`, sorties `bitexact`, un
+//! fil d'encodage) ; les entrées « écrites » réécrivent le MPD (et au besoin les segments) d'une entrée
 //! déjà générée. La génération écrit `<nom>.part/`, le vérifie ([`check`]) puis le met en place.
 //! Empreinte (`fingerprint`) : celle des fichiers du dossier, chemins relatifs compris
 //! (`mp4::files_bytes`), pour toute entrée.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,7 +16,7 @@ use std::process::Command;
 use anyhow::{Context, bail};
 use ma_testkit::bmff;
 
-use super::mp4::{BITEXACT, ENCODE_THREADS, emsg_spec, ffmpeg, files_bytes, run_tool};
+use super::mp4::{BITEXACT, emsg_spec, ffmpeg, files_bytes, run_tool};
 use super::{Entry, fnv1a64, non_empty, tmp_path};
 
 /// Recette d'une entrée DASH, choisie par son nom.
@@ -148,10 +149,11 @@ fn make(e: &Entry, out: &Path, entries: &[Entry], dir: &Path) -> anyhow::Result<
     match kind(e)? {
         Kind::Mux => {
             encode(e, out, &mpd_name)?;
-            if e.name == "dash_single_file" {
-                on_demand(out, &mpd_name)?;
+            match e.name.as_str() {
+                "dash_single_file" => on_demand(out, &mpd_name),
+                "dash_template_time" => names_from_timeline(out, &mpd_name),
+                _ => Ok(()),
             }
-            Ok(())
         }
         Kind::List | Kind::Events | Kind::Faults => {
             let src = source_dir(e, entries, dir)?;
@@ -185,6 +187,26 @@ fn copy_files(from: &Path, to: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Fils de x264 : un seul. À plusieurs, sous débit borné (`-maxrate`), sa sortie change d'une
+/// exécution à l'autre, et l'empreinte avec elle.
+const REPRODUCIBLE_THREADS: &str = "1";
+
+/// Son retiré de la fin des entrées à `@duration` (`$Number$`) : l'AAC du muxeur se coupe un peu
+/// avant chaque multiple de 2 s, donc un son aussi long que l'image finit dans un segment de plus
+/// que ceux que le MPD calcule, que rien n'adresse.
+const AUDIO_TRIM_MS: u32 = 100;
+
+/// Durée du son de l'entrée `e`, d'une durée d'image de `secs`, en secondes.
+fn audio_secs(e: &Entry, secs: u32) -> String {
+    let trim = if e.name == "dash_template_number" {
+        AUDIO_TRIM_MS
+    } else {
+        0
+    };
+    let ms = secs * 1000 - trim;
+    format!("{}.{:03}", ms / 1000, ms % 1000)
+}
+
 /// Encode la source de `hls_ts_ref` (deux vidéos, AAC) par le muxeur `dash` dans `out`.
 fn encode(e: &Entry, out: &Path, mpd_name: &str) -> anyhow::Result<()> {
     let secs = e.frames / e.fps;
@@ -198,7 +220,8 @@ fn encode(e: &Entry, out: &Path, mpd_name: &str) -> anyhow::Result<()> {
         ))
         .args(["-f", "lavfi", "-i"])
         .arg(format!(
-            "sine=frequency=1000:sample_rate=48000:duration={secs}"
+            "sine=frequency=1000:sample_rate=48000:duration={}",
+            audio_secs(e, secs)
         ));
     let videos: Vec<&ma_testkit::DashRepresentation> = e
         .representation
@@ -232,7 +255,7 @@ fn encode(e: &Entry, out: &Path, mpd_name: &str) -> anyhow::Result<()> {
         ])
         .args(["-pix_fmt", "yuv420p", "-bf", &e.bframes.to_string()])
         .args(["-g", &gop, "-keyint_min", &gop, "-sc_threshold", "0"])
-        .args(["-threads", ENCODE_THREADS]);
+        .args(["-threads", REPRODUCIBLE_THREADS]);
     for (i, v) in videos.iter().enumerate() {
         let rate = v.bitrate.to_string();
         cmd.args([&format!("-b:v:{i}"), &rate])
@@ -262,6 +285,52 @@ fn attr<'a>(line: &'a str, name: &str) -> Option<&'a str> {
         from = at + key.len();
     }
     None
+}
+
+/// `dash_template_time` : `FFmpeg` nomme le 1er segment audio d'après son vrai premier instant
+/// (-1024, amorçage de l'AAC) mais écrit `t="0"` dans la timeline. Chaque segment prend le nom que
+/// son `S` donne à `$Time$`.
+fn names_from_timeline(out: &Path, mpd_name: &str) -> anyhow::Result<()> {
+    let text = std::fs::read_to_string(out.join(mpd_name))?;
+    for (rep, segments) in timelines(period_block(&text)?)? {
+        let have = segment_times(out, &rep)?;
+        if have.len() != segments.len() {
+            bail!(
+                "Representation {rep} : {} segments, {} dans la timeline",
+                have.len(),
+                segments.len()
+            );
+        }
+        for (old, (new, _)) in have.into_iter().zip(segments) {
+            if old == i128::from(new) {
+                continue;
+            }
+            let to = out.join(format!("seg-{rep}-{new}.m4s"));
+            if to.exists() {
+                bail!("{} existe déjà", to.display());
+            }
+            std::fs::rename(out.join(format!("seg-{rep}-{old}.m4s")), to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Instants des noms `seg-<rep>-<t>.m4s` du dossier, croissants.
+fn segment_times(out: &Path, rep: &str) -> anyhow::Result<Vec<i128>> {
+    let prefix = format!("seg-{rep}-");
+    let mut times = Vec::new();
+    for d in std::fs::read_dir(out)? {
+        let name = d?.file_name();
+        let name = name.to_string_lossy();
+        if let Some(t) = name
+            .strip_prefix(&prefix)
+            .and_then(|x| x.strip_suffix(".m4s"))
+        {
+            times.push(t.parse().with_context(|| name.to_string())?);
+        }
+    }
+    times.sort_unstable();
+    Ok(times)
 }
 
 /// `dash_single_file` : si `FFmpeg` n'écrit pas `SegmentBase` + `indexRange` (6.1.1 écrit une
@@ -627,12 +696,16 @@ fn make_multiperiod(
             std::fs::copy(src.join(&*n), out.join(&*n))?;
         }
     }
-    let hevc = entries
+    let source = entries
         .iter()
         .find(|x| x.name == "mp4_hevc")
-        .map(|x| dir.join(&x.file))
-        .filter(|p| non_empty(p))
-        .context("mp4_hevc absent : le générer avant dash_multiperiod")?;
+        .context("mp4_hevc attendu au manifeste")?;
+    let hevc = dir.join(&source.file);
+    if !non_empty(&hevc) {
+        bail!("mp4_hevc absent : le générer avant dash_multiperiod");
+    }
+    let ms = source.frames / source.fps * 1000 - AUDIO_TRIM_MS;
+    let audio_secs = format!("{}.{:03}", ms / 1000, ms % 1000);
     let p1 = out.join("p1");
     std::fs::create_dir_all(&p1)?;
     run_tool(
@@ -640,7 +713,11 @@ fn make_multiperiod(
             .current_dir(&p1)
             .arg("-i")
             .arg(&hevc)
-            .args(["-map", "0", "-c", "copy"])
+            // Son un peu plus court que l'image, comme celui de la Period 0 ([`AUDIO_TRIM_MS`]).
+            .args(["-t", &audio_secs])
+            .arg("-i")
+            .arg(&hevc)
+            .args(["-map", "0:v", "-map", "1:a", "-c", "copy"])
             .args(BITEXACT)
             .args(["-f", "dash", "-seg_duration", "2"])
             .args(["-adaptation_sets", "id=0,streams=v id=1,streams=a"])
@@ -898,6 +975,26 @@ fn timeline(lines: &[&str]) -> anyhow::Result<Vec<(u64, u64)>> {
     Ok(out)
 }
 
+/// `(t, d)` de chaque segment de chaque Representation d'une Period à `SegmentTimeline`.
+fn timelines(block: &str) -> anyhow::Result<BTreeMap<String, Vec<(u64, u64)>>> {
+    let mut lines = block.lines().map(str::trim).peekable();
+    let mut times = BTreeMap::new();
+    let mut rep = String::new();
+    while let Some(t) = lines.next() {
+        if t.starts_with("<Representation") {
+            attr(t, "id").context("id")?.clone_into(&mut rep);
+        }
+        if t.starts_with("<SegmentTimeline") {
+            let mut s = Vec::new();
+            while let Some(x) = lines.next_if(|x| x.starts_with("<S ")) {
+                s.push(x);
+            }
+            times.insert(rep.clone(), timeline(&s)?);
+        }
+    }
+    Ok(times)
+}
+
 /// `dash_dynamic` : MPD du muxeur (`SegmentTimeline`, `$Number$`) réécrit en direct
 /// (`type="dynamic"`, dates fixes) à deux Period ; chaque timeline ne liste que la fenêtre
 /// ([`DYN_P0`], [`DYN_P1`]), en `S` explicites ; `EventStream` SCTE-35 de deux `Event` dans la
@@ -906,24 +1003,9 @@ fn timeline(lines: &[&str]) -> anyhow::Result<Vec<(u64, u64)>> {
 fn make_dynamic(out: &Path, mpd_name: &str) -> anyhow::Result<()> {
     let text = std::fs::read_to_string(out.join(mpd_name))?;
     let block = period_block(&text)?;
-    // Timeline de chaque Representation.
-    let mut lines = block.lines().peekable();
-    let mut times = std::collections::BTreeMap::new();
+    let times = timelines(block)?;
     let mut rep = String::new();
-    while let Some(l) = lines.next() {
-        let t = l.trim();
-        if t.starts_with("<Representation") {
-            attr(t, "id").context("id")?.clone_into(&mut rep);
-        }
-        if t.starts_with("<SegmentTimeline") {
-            let mut s = Vec::new();
-            while let Some(x) = lines.next_if(|x| x.trim().starts_with("<S ")) {
-                s.push(x);
-            }
-            times.insert(rep.clone(), timeline(&s)?);
-        }
-    }
-    let mut timescales = std::collections::BTreeMap::new();
+    let mut timescales = BTreeMap::new();
     for l in block.lines() {
         let t = l.trim();
         if t.starts_with("<Representation") {
@@ -1260,14 +1342,23 @@ fn check_segments(e: &Entry, root: &Path, text: &str) -> anyhow::Result<()> {
             Kind::Ts => (0..MAX_SEGMENTS)
                 .take_while(|k| root.join(format!("v{}/seg{k}.ts", r.id)).is_file())
                 .count() as u64,
-            Kind::Mux if e.name == "dash_template_time" => std::fs::read_dir(root)?
-                .filter_map(Result::ok)
-                .filter(|d| {
-                    d.file_name()
-                        .to_string_lossy()
-                        .starts_with(&format!("seg-{}-", r.id))
-                })
-                .count() as u64,
+            Kind::Mux if e.name == "dash_template_time" => {
+                let have = segment_times(root, &r.id)?;
+                let all = timelines(period_block(text)?)?;
+                let want = all.get(&r.id).context("SegmentTimeline attendue")?;
+                if !have
+                    .iter()
+                    .copied()
+                    .eq(want.iter().map(|s| i128::from(s.0)))
+                {
+                    bail!(
+                        "{} : Representation {} : noms {have:?}, timeline {want:?}",
+                        e.name,
+                        r.id
+                    );
+                }
+                have.len() as u64
+            }
             Kind::Mux if e.name == "dash_single_file" => {
                 let file = format!("manifest-stream{}.mp4", r.id);
                 if !text.contains(&format!("<BaseURL>{file}</BaseURL>")) {

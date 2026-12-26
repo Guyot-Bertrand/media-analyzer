@@ -783,8 +783,6 @@ fn absent_window_edges_are_not_faults() {
             std::fs::remove_file(env.dir.path().join(format!("seg-{rep}-{n}.m4s"))).unwrap();
         }
     }
-    // L'audio (id 2) déborde un peu : il a un 7e segment.
-    std::fs::remove_file(env.dir.path().join("seg-2-7.m4s")).unwrap();
     let msgs = messages(&env.run("2026-01-01T00:00:16Z"));
     let mut edges = with_id(&msgs, "dash-live-edge-missing");
     assert_eq!(edges.len(), 3, "{msgs:#?}");
@@ -831,7 +829,6 @@ fn a_stopped_broadcast_is_a_fault() {
         r#"timeShiftBufferDepth="PT10S""#,
     )];
     let env = live_number(&deep);
-    std::fs::remove_file(env.dir.path().join("seg-2-7.m4s")).unwrap();
     let msgs = messages(&env.run("2026-01-01T00:00:18Z"));
     assert_eq!(with_id(&msgs, "dash-live-edge-missing").len(), 0);
     assert_eq!(lost_numbers(&msgs, 0), [7, 8, 9]);
