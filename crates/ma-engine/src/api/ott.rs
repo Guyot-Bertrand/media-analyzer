@@ -103,6 +103,27 @@ pub struct SegmentView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub time: Option<u64>,
+    /// Ajout v1 (M8d, DASH) : événements du MPD parmi `events` ; absent si `events` vaut 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub manifest_events: Option<u32>,
+}
+
+/// Ajout v1 (M8d, DASH) : segments d'une même Period et d'une même origine, dans toute la table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SegmentTally {
+    /// Rang de la Period (à partir de 0).
+    pub period: u32,
+    pub origin: SegmentOriginName,
+    pub count: u32,
+    /// `$Number$` du premier et du dernier, si leur adressage en a un.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "[number, number]")]
+    pub numbers: Option<(u64, u64)>,
+    /// `$Time$` du premier et du dernier, si leur adressage en a un.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "[number, number]")]
+    pub times: Option<(u64, u64)>,
 }
 
 /// Page de la table des segments (`Engine::segments`).
@@ -111,6 +132,11 @@ pub struct SegmentPage {
     /// Segments de la table.
     pub total: u32,
     pub rows: Vec<SegmentView>,
+    /// Ajout v1 (M8d, DASH) : compte des segments de toute la table (pas de la page), par Period
+    /// puis par origine, dans l'ordre de la table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub tallies: Option<Vec<SegmentTally>>,
 }
 
 /// Paquet marquant d'un segment TS (PAT et PMT en tête, paquets d'événements).
@@ -274,6 +300,20 @@ pub struct OttMarks {
     pub events: Vec<OttEventBucket>,
     /// Zones `[début, fin)` des segments reconstitués, à teinter (HLS.RECON.07).
     pub reconstructed: Vec<(f64, f64)>,
+    /// Ajout v1 (M8d, DASH) : limites de Period, dans l'ordre (la première Period n'en a pas ;
+    /// vide pour une seule Period).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub periods: Option<Vec<PeriodMark>>,
+}
+
+/// Ajout v1 (M8d, DASH) : début d'une Period sur la barre de position, qui est aussi une limite de
+/// segment.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+pub struct PeriodMark {
+    /// Rang de la Period (à partir de 0).
+    pub period: u32,
+    pub fraction: f64,
 }
 
 /// Playlist d'un manifeste. Le MPD d'une session DASH est `Master`.
@@ -602,6 +642,11 @@ pub struct AlignmentPage {
     pub rows: Vec<AlignmentRow>,
     /// Tolérance en vigueur (ms ; 0 : automatique, demi-durée d'image).
     pub tolerance_ms: f64,
+    /// Ajout v1 (M8d, DASH) : variante de base de chaque colonne (celle de son `AdaptationSet` ;
+    /// une Representation seule dans le sien est sa propre base). `base` est celle du premier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub bases: Option<Vec<u32>>,
 }
 
 /// Occupation de l'espace de travail (`Engine::workspace_usage`).

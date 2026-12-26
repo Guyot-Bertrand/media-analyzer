@@ -3,7 +3,7 @@
 // listé ou reconstitué, URI copiable entière), segment précédent et suivant (boutons et
 // Page préc. / Page suiv.), qui mènent à la 1re image indexée du segment voisin. Absent hors OTT
 // (`FrameData.segment` absent). Les vues TR 101 290 et débits restent celles du TS.
-import type { SegmentBrief, SegmentView, SessionId } from "@contract";
+import type { SegmentBrief, SegmentOriginName, SegmentView, SessionId } from "@contract";
 import { useState, type JSX } from "react";
 import { asFailure } from "../../api/errors";
 import { useEngineQuery, valueOf } from "../../hooks/useEngineQuery";
@@ -14,12 +14,19 @@ import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { copyText } from "../DataPanel/KeyValue";
 import { useFailureText } from "../EmptyState/EmptyState";
-import { NBSP, goToDecode, seconds, timecode, uriParts } from "../SegmentsView/format";
+import { NBSP, ORIGIN_LETTER, goToDecode, hasPeriod, originOf, seconds, timecode, uriParts } from "../SegmentsView/format";
 import { useOttVersion } from "../SegmentsView/paged";
 import { Tooltip } from "../Tooltip/Tooltip";
 
 /** Segments lus d'un coup pour trouver le voisin qui a une image (segments absents sautés). */
 const SCAN = 50;
+
+/** Infobulle de chaque origine. */
+const ORIGIN_TIP: Record<SegmentOriginName, string> = {
+  listed: "tr-seg-origin-listed-tip",
+  reconstructed: "tr-seg-origin-reconstructed-tip",
+  computed: "tr-seg-origin-computed-tip",
+};
 
 /** Raccourcis du segment précédent et suivant. */
 export const SEGMENT_SHORTCUTS = { prev: "PageUp", next: "PageDown" } as const;
@@ -143,19 +150,19 @@ export function SegmentBanner({ session }: { session: SessionId }): JSX.Element 
       {field("index", t("tr-seg-index"), t("tr-seg-index-tip"), total === null ? n(seg.index) : t("tr-seg-of", { index: n(seg.index), total: n(total) }))}
       {field("first", t("tr-seg-first"), t("tr-seg-first-tip"), r?.first_frame == null ? "—" : n(r.first_frame))}
       {field("start", t("tr-seg-start"), t("tr-seg-start-tip"), r?.start_s == null ? "—" : timecode(r.start_s))}
-      {field("duration", t("tr-seg-duration"), t(r?.measured === true ? "tr-seg-duration-measured-tip" : "tr-seg-duration-tip"), duration)}
+      {field("duration", t("tr-seg-duration"), t(r?.measured === true ? "tr-seg-duration-measured-tip" : r != null && hasPeriod(r) ? "seg-dash-col-duration-tip" : "tr-seg-duration-tip"), duration)}
       {r !== null && (
-        <Tooltip content={t(r.reconstructed ? "tr-seg-origin-reconstructed-tip" : "tr-seg-origin-listed-tip")}>
+        <Tooltip content={t(ORIGIN_TIP[originOf(r)])}>
           <span
-            className={r.reconstructed ? "tr-seg-origin tr-seg-origin-r" : "tr-seg-origin"}
+            className={originOf(r) === "listed" ? "tr-seg-origin" : `tr-seg-origin tr-seg-origin-${originOf(r) === "computed" ? "c" : "r"}`}
             tabIndex={0}
             data-testid="tr-seg-origin"
-            data-origin={r.reconstructed ? "reconstructed" : "listed"}
+            data-origin={originOf(r)}
           >
             <span className="tr-seg-chip mono" aria-hidden="true">
-              {r.reconstructed ? "R" : "L"}
+              {ORIGIN_LETTER[originOf(r)]}
             </span>
-            {t(r.reconstructed ? "seg-origin-reconstructed" : "seg-origin-listed")}
+            {t(`seg-origin-${originOf(r)}`)}
           </span>
         </Tooltip>
       )}

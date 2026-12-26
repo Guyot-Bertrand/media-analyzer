@@ -161,7 +161,7 @@ test("a segment out of tolerance beyond the strip's 200 sequences: the row is no
 });
 
 /** Synthèse d'un MPD ; l'alignement a deux groupes, dont les clés `seq` portent la Period. */
-function dashEngine(summary = syntheticDashSummary()): FakeTransport {
+function dashEngine(summary = syntheticDashSummary(), bases = [0, 0, 0, 3, 3]): FakeTransport {
   const rows = [0, 1].flatMap((period) =>
     [0, 1, 2].map((k) => ({
       seq: period * 2 ** 32 + k,
@@ -178,7 +178,7 @@ function dashEngine(summary = syntheticDashSummary()): FakeTransport {
     .on("segment_alignment", (r) => ({
       type: "ready",
       session: r.session,
-      value: { variants: [0, 1, 2, 3, 4], shared: [[], [], [], [], []], base: 0, total: 6, rows, tolerance_ms: 0 },
+      value: { variants: [0, 1, 2, 3, 4], shared: [[], [], [], [], []], base: 0, bases, total: 6, rows, tolerance_ms: 0 },
     }))
     .on("session", () => syntheticReadySession(1));
 }
@@ -222,8 +222,8 @@ test("a DASH row: same action as HLS, audio with M9, no engine key shown as a nu
   const { container } = renderWithApp(<VariantsSummary />, { transport, state: READY });
   await waitFor(() => expect(screen.getAllByTestId("vs-variant")).toHaveLength(5));
   await waitFor(() => expect(within(row(1)).getByTestId("vs-strip-text")).toHaveTextContent("hors tolérance"));
-  expect(within(row(0)).getByTestId("vs-strip-text")).toHaveTextContent("aligné");
-  expect(within(row(3)).getByTestId("vs-strip-text")).toHaveTextContent("aligné");
+  // Chaque AdaptationSet a sa base.
+  expect([0, 2, 3, 4].map((v) => within(row(v)).getByTestId("vs-strip-text").textContent)).toEqual(["base", "aligné", "base", "aligné"]);
   // Chaque frise ne montre que les segments de sa Period.
   expect(within(row(0)).getAllByTestId("vs-strip-cell")).toHaveLength(3);
   expect(within(row(3)).getAllByTestId("vs-strip-cell")).toHaveLength(3);
@@ -235,6 +235,17 @@ test("a DASH row: same action as HLS, audio with M9, no engine key shown as a nu
   expect(within(audio).queryByRole("button")).toBeNull();
   fireEvent.click(within(row(4)).getByTestId("vs-analyze"));
   expect(transport.calls.filter((c) => c.method === "analyze_variant").map((c) => c.request)).toEqual([{ session: 1, variant: 4 }]);
+});
+
+test("a Representation alone in its AdaptationSet is neither a base nor aligned", async () => {
+  covers("DASH.CHECK.06", "DASH.VAR.04");
+  renderWithApp(<VariantsSummary />, { transport: dashEngine(syntheticDashSummary(), [0, 0, 0, 3, 4]), state: READY });
+  await waitFor(() => expect(screen.getAllByTestId("vs-variant")).toHaveLength(5));
+  await waitFor(() => expect(within(row(0)).getByTestId("vs-strip-text")).toHaveTextContent("base"));
+  for (const v of [3, 4]) {
+    expect(within(row(v)).getByTestId("vs-strip-text")).toHaveTextContent(/^—$/);
+    expect(row(v)).not.toHaveTextContent("aligné");
+  }
 });
 
 test("DASH segments: to read, unknown, or counted in the window; never a zero", async () => {

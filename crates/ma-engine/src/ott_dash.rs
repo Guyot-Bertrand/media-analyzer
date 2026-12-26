@@ -17,14 +17,15 @@ use ma_core::{Message, Param, Severity};
 use ma_open::MediaFile;
 use ma_open::ott::{
     AdaptationSet, AddressingKind, ContentKind, DashClock, DashIndexes, DashModel, DashSeg,
-    DashSegments, EventStream, IndexState, MpdPos, RepRef, SegmentInfoDecl, SegmentRow,
-    SegmentTable, SidxIndex, VariantRef, indexed_segments, representation_chain, shown_url,
+    DashSegments, EventStream, IndexState, MpdPos, RepRef, SegmentInfoDecl, SegmentOrigin,
+    SegmentRow, SegmentTable, SidxIndex, VariantRef, indexed_segments, representation_chain,
+    shown_url,
 };
 
 use crate::api::{
     AddressingName, AlignmentRow, ApiError, ComputedPage, ComputedSegmentLine, DashContentName,
-    DashRepInfo, ManifestLine, NodeKind, OttFormatName, PeriodSummary, RequestField,
-    SegmentOriginName, SetSummary, Structure, StructureNode,
+    DashRepInfo, ManifestLine, NodeKind, OttFormatName, PeriodMark, PeriodSummary, RequestField,
+    SegmentOriginName, SegmentTally, SetSummary, Structure, StructureNode,
 };
 use crate::manifest_state::ManifestState;
 use crate::ott::{node, rendition_kind, text_param, uint_param};
@@ -698,6 +699,57 @@ pub(crate) type Place = (Option<u32>, Option<u64>, Option<u64>);
 
 pub(crate) fn place(d: Option<DashSeg>) -> Place {
     d.map_or((None, None, None), |d| (Some(d.period), d.number, d.time))
+}
+
+pub(crate) fn origin_name(o: SegmentOrigin) -> SegmentOriginName {
+    match o {
+        SegmentOrigin::Listed { .. } => SegmentOriginName::Listed,
+        SegmentOrigin::Reconstructed => SegmentOriginName::Reconstructed,
+        SegmentOrigin::Computed => SegmentOriginName::Computed,
+    }
+}
+
+/// Segments de toute la table par Period et par origine (`SegmentPage::tallies`) ; `None` pour HLS.
+pub(crate) fn tallies(table: &SegmentTable) -> Option<Vec<SegmentTally>> {
+    let mut out: Vec<SegmentTally> = Vec::new();
+    for (d, origin) in table.dash_places() {
+        let origin = origin_name(origin);
+        let numbers = d.number.map(|n| (n, n));
+        let times = d.time.map(|t| (t, t));
+        // Une Period a au plus trois origines, et ses lignes se suivent.
+        let same = |t: &&mut SegmentTally| (t.period, t.origin) == (d.period, origin);
+        match out.iter_mut().rev().take(3).find(same) {
+            Some(t) => {
+                t.count += 1;
+                t.numbers = t.numbers.zip(numbers).map(|(a, b)| (a.0, b.1));
+                t.times = t.times.zip(times).map(|(a, b)| (a.0, b.1));
+            }
+            None => out.push(SegmentTally {
+                period: d.period,
+                origin,
+                count: 1,
+                numbers,
+                times,
+            }),
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Débuts de Period (`OttMarks::periods`) ; `None` pour HLS.
+pub(crate) fn period_marks(
+    rows: &[SegmentRow],
+    fraction: impl Fn(u64) -> f64,
+) -> Option<Vec<PeriodMark>> {
+    rows.first()?.dash?;
+    let changes = rows.iter().filter(|r| r.marks.period_change);
+    let mark = |r: &SegmentRow| {
+        Some(PeriodMark {
+            period: r.dash?.period,
+            fraction: fraction(r.virt.start),
+        })
+    };
+    Some(changes.filter_map(mark).collect())
 }
 
 /// Numéro à montrer d'une ligne : `$Number$`, sinon `$Time$`, sinon rang dans la Period ; HLS,

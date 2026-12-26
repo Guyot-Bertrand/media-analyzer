@@ -89,6 +89,21 @@ export function dashStripOf(page: AlignmentPage, c: number): DashStrip {
   return { cells, worst };
 }
 
+/** Place d'une colonne dans la comparaison de son AdaptationSet. */
+export type DashRole = "base" | "compared" | "alone" | "unmeasured";
+
+/**
+ * Rôle de la colonne `c` d'après les bases du moteur : seule de son groupe, elle n'est comparée à
+ * rien ; sans aucun écart dans la page (base pas mesurée), elle n'est pas dite « aligné ».
+ */
+export function dashRoleOf(page: AlignmentPage, c: number): DashRole {
+  const base = page.bases?.[c];
+  if (base === undefined) return "compared";
+  if (page.bases?.filter((b) => b === base).length === 1) return "alone";
+  if (base === page.variants[c]) return "base";
+  return page.rows.some((r) => (r.offsets_ms[c] ?? null) !== null) ? "compared" : "unmeasured";
+}
+
 /** Séquences de la mini-frise : la fenêtre listée de la page lue, toutes s'il n'y en a pas. */
 function stripRows(page: AlignmentPage): AlignmentPage["rows"] {
   const listed = page.rows.filter((r) => !r.reconstructed);
@@ -179,15 +194,32 @@ function MiniStrip({
 }
 
 /** Mini-frise d'une Representation : état dit par le total du moteur (`misaligned`). */
-function DashMiniStrip({ strip, label, misaligned, partial }: { strip: DashStrip; label: string; misaligned: number; partial: string | null }): JSX.Element {
+function DashMiniStrip({
+  strip,
+  role,
+  label,
+  misaligned,
+  partial,
+}: {
+  strip: DashStrip;
+  role: DashRole;
+  label: string;
+  misaligned: number;
+  partial: string | null;
+}): JSX.Element {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
   const { cells, worst } = strip;
-  if (cells.length === 0 && misaligned === 0)
+  if ((cells.length === 0 || role === "unmeasured") && misaligned === 0)
     return <span className="vs-none">{t(partial === null ? "vs-align-none" : "variants-dash-align-beyond")}</span>;
   const total = Math.max(misaligned, cells.filter(Boolean).length);
-  const bad = total > 0;
-  const main = !bad
+  const alone = role === "alone";
+  const bad = role !== "base" && !alone && total > 0;
+  const ok = role === "base" ? t("vs-align-base") : alone ? "—" : t("vs-align-ok");
+  const text = bad ? t("vs-align-out", { count: formatInt(total, l) }) : ok;
+  const main = role === "base" || alone
+    ? t(alone ? "variants-dash-align-alone-tip" : "variants-dash-align-base-tip")
+    : !bad
     ? t("vs-align-ok-tip", { variant: label })
     : worst === null
       ? t("vs-align-out-far-tip", { variant: label, n: total })
@@ -202,7 +234,7 @@ function DashMiniStrip({ strip, label, misaligned, partial }: { strip: DashStrip
           ))}
         </span>
         <span className={bad ? "vs-align-text vs-align-bad" : "vs-align-text"} data-testid="vs-strip-text" data-bad={bad || undefined}>
-          {bad ? t("vs-align-out", { count: formatInt(total, l) }) : t("vs-align-ok")}
+          {text}
         </span>
       </span>
     </Tooltip>
@@ -445,7 +477,7 @@ export function VariantsSummary({
           ) : align === null || c === null ? (
             <span className="vs-none">{t("vs-align-none")}</span>
           ) : dash ? (
-            <DashMiniStrip strip={dashStripOf(align, c)} label={label} misaligned={v.misaligned} partial={partial} />
+            <DashMiniStrip strip={dashStripOf(align, c)} role={dashRoleOf(align, c)} label={label} misaligned={v.misaligned} partial={partial} />
           ) : (
             <MiniStrip
               cells={stripOf(align, c)}

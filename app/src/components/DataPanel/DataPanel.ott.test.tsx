@@ -8,6 +8,7 @@ import { covers } from "../../test/covers";
 import { syntheticDataEngine, syntheticFrameData } from "../../test/fixtures/syntheticData";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { syntheticEvent, syntheticSegment } from "../../test/fixtures/syntheticOtt";
+import { dashSegment } from "../../test/fixtures/syntheticDash";
 import { ottVariant, syntheticOttTree } from "../../test/fixtures/syntheticTree";
 import { renderWithApp } from "../../test/render";
 import { DataPanel } from "./DataPanel";
@@ -76,6 +77,27 @@ describe("data panel of a variant", () => {
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
   });
   afterEach(() => vi.restoreAllMocks());
+
+  test("a segment of an MPD: its number and Period, never the key, and « calculé »", async () => {
+    covers("DATA.SEG.01", "DASH.PERIOD.01", "UI.DASH.SEG.01");
+    const nav = engine();
+    const seg = dashSegment(7, 1, 1);
+    nav.transport
+      .on("frame_data", (r) => ({
+        type: "ready",
+        session: r.session,
+        value: { ...syntheticFrameData(r.decode_idx, r.video), segment: { index: 7, seq: seg.seq, uri: seg.uri, period: 1, number: 2, time: 25_600 } },
+      }))
+      .on("segments", (r) => ({ type: "ready", session: r.session, value: { total: 11, rows: [seg] } }));
+    renderPanel(nav);
+    await waitFor(() => expect(value("data-seg-origin")).toBe("calculé"));
+    expect(value("data-seg-seq")).toBe("Period[1] · 2");
+    expect(screen.getByTestId("data-seg-chip")).toHaveTextContent("C");
+    // Aucun texte propre à HLS.
+    for (const key of ["data-seg-seq", "data-seg-origin", "data-seg-duration"]) {
+      expect(row(key).innerHTML).not.toMatch(/EXTINF|EXT-X|RFC 8216/);
+    }
+  });
 
   test("the Segment group gives number, URI (copied whole, credentials included), origin, start and duration", async () => {
     covers("DATA.SEG.01", "HLS.RECON.07");

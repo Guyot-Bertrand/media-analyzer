@@ -11,10 +11,10 @@ use common::{TestEngine, WAIT, engine_with_ffmpeg, engine_with_hooks};
 use ma_dash::{DateTime, parse_datetime};
 use ma_engine::api::{
     AddressingName, AnalysisKind, ApiError, ComputedPage, DashContentName, DashRepInfo, Event,
-    ExportFormat, FamilyName, JobResult, JobState, Locale, ManifestLineKind, ManifestPos,
-    ManifestRef, NodeKind, OttFormatName, Reply, ReportExport, ReportFilter, ReportFrom,
-    ReportPage, ReportRow, RequestField, RunState, SegmentOriginName, SegmentPage, SegmentView,
-    SessionId, SessionState, Structure, StructureNode, VariantsSummary,
+    EventSourceView, ExportFormat, FamilyName, JobResult, JobState, Locale, ManifestLineKind,
+    ManifestPos, ManifestRef, NodeKind, OttFormatName, Reply, ReportExport, ReportFilter,
+    ReportFrom, ReportPage, ReportRow, RequestField, RunState, SegmentOriginName, SegmentPage,
+    SegmentTally, SegmentView, SessionId, SessionState, Structure, StructureNode, VariantsSummary,
 };
 use ma_engine::{MAX_COMPUTED_PAGE, TestHooks};
 use ma_open::ott::DashClock;
@@ -1113,6 +1113,156 @@ fn live_table_over_two_periods() {
     assert_eq!(same, numbers.iter().copied().map(Some).collect::<Vec<_>>());
 }
 
+/// Compte des segments de toute la table, par Period et par origine, quelle que soit la page lue.
+#[covers("UI.DASH.SEG.01", "DASH.PERIOD.01")]
+#[test]
+fn segment_tallies_by_period_and_origin() {
+    let e = corpus("dash_multiperiod");
+    let id = e.open();
+    let page = e.value(e.t.segments(id, 3, 1), JobResult::into_segments);
+    assert_eq!(page.rows.len(), 1);
+    let tally = |period, count, last: u64| SegmentTally {
+        period,
+        origin: SegmentOriginName::Computed,
+        count,
+        numbers: Some((1, last)),
+        times: Some((0, (last - 1) * 2_000_000)),
+    };
+    assert_eq!(page.tallies, Some(vec![tally(0, 6, 6), tally(1, 5, 5)]));
+    // Références d'un `sidx` : ni numéro ni instant.
+    let e = corpus("dash_single_file");
+    let id = e.open();
+    let id = e.analyze(id, 1);
+    let tallies = e.segments(id).tallies.expect("comptes");
+    let got: Vec<_> = tallies
+        .iter()
+        .map(|t| (t.period, t.origin, t.count, t.numbers, t.times))
+        .collect();
+    assert_eq!(got, [(0, SegmentOriginName::Listed, 6, None, None)]);
+    // Direct : reconstitués avant et après la fenêtre dans un seul compte par Period.
+    let e = corpus("dash_dynamic");
+    let id = e.open();
+    let id = e.analyze(id, 0);
+    let page = e.segments(id);
+    let tallies = page.tallies.expect("comptes");
+    let keys: Vec<_> = tallies.iter().map(|t| (t.period, t.origin)).collect();
+    let mut once = keys.clone();
+    once.dedup();
+    assert_eq!(keys, once);
+    assert!(keys.contains(&(0, SegmentOriginName::Reconstructed)));
+    for t in &tallies {
+        let own = |r: &&SegmentView| (r.period, r.origin) == (Some(t.period), Some(t.origin));
+        let numbers: Vec<_> = page
+            .rows
+            .iter()
+            .filter(own)
+            .filter_map(|r| r.number)
+            .collect();
+        assert_eq!(numbers.len(), t.count as usize);
+        assert_eq!(t.numbers, Some((numbers[0], numbers[numbers.len() - 1])));
+    }
+    assert_eq!(tallies.iter().map(|t| t.count).sum::<u32>(), page.total);
+}
+
+/// La limite de Period est l'une des limites de segment de la barre.
+#[covers("DASH.PERIOD.01")]
+#[test]
+fn marks_name_the_period_boundary() {
+    let e = corpus("dash_multiperiod");
+    let id = e.open();
+    let marks = e.value(e.t.ott_marks(id, 1000), JobResult::into_ott_marks);
+    let periods: Vec<_> = marks
+        .periods
+        .expect("Period")
+        .iter()
+        .map(|p| (p.period, p.fraction))
+        .collect();
+    assert_eq!(periods, [(1, marks.boundaries[5])]);
+    // Une seule Period : aucune limite, mais bien un MPD.
+    let e = corpus("dash_template_time");
+    let id = e.open();
+    let id = e.analyze(id, 0);
+    let marks = e.value(e.t.ott_marks(id, 1000), JobResult::into_ott_marks);
+    assert_eq!(marks.periods, Some(Vec::new()));
+}
+
+/// Un événement du MPD est compté à part sur la ligne de son segment.
+#[covers("DASH.EVENT.01")]
+#[test]
+fn segment_row_counts_its_manifest_events() {
+    let e = corpus("dash_events");
+    let id = e.open();
+    let id = e.analyze(id, 0);
+    let rows = Env::until("événements du MPD", || {
+        let rows = e.segments(id).rows;
+        (rows.iter().map(|r| r.events).sum::<u32>() >= 2).then_some(rows)
+    });
+    let said: Vec<_> = rows
+        .iter()
+        .filter_map(|r| Some((r.index, r.manifest_events?)))
+        .collect();
+    let events = e.value(
+        e.t.events(
+            id,
+            1,
+            100,
+            None,
+            Some(ma_engine::api::EventOrder::Seq),
+            None,
+        ),
+        JobResult::into_events,
+    );
+    let mut wanted: Vec<(u32, u32)> = Vec::new();
+    for ev in events
+        .rows
+        .iter()
+        .filter(|e| matches!(e.source, EventSourceView::DashEvent { .. }))
+    {
+        let segment = ev.segment.expect("événement placé");
+        match wanted.iter_mut().find(|w| w.0 == segment) {
+            Some(w) => w.1 += 1,
+            None => wanted.push((segment, 1)),
+        }
+    }
+    assert_eq!(wanted.iter().map(|w| w.1).sum::<u32>(), 2);
+    assert_eq!(said, wanted);
+}
+
+/// Chaque colonne de l'alignement nomme la base de son `AdaptationSet`.
+#[covers("DASH.CHECK.06")]
+#[test]
+fn alignment_names_the_base_of_each_column() {
+    let e = corpus("dash_dynamic");
+    let id = e.open();
+    e.control(id);
+    let page = e.value(
+        e.t.segment_alignment(id, 0, 1),
+        JobResult::into_segment_alignment,
+    );
+    let sum = e.variants(id);
+    let set = |v: u32| {
+        let d = sum.variants[v as usize]
+            .dash
+            .as_ref()
+            .expect("Representation");
+        (d.period, d.aset)
+    };
+    let wanted: Vec<_> = page
+        .variants
+        .iter()
+        .map(|&v| {
+            *page
+                .variants
+                .iter()
+                .find(|&&b| set(b) == set(v))
+                .expect("base")
+        })
+        .collect();
+    let distinct: std::collections::BTreeSet<_> = wanted.iter().collect();
+    assert_eq!(distinct.len(), 2, "une base par Period");
+    assert_eq!(page.bases, Some(wanted));
+}
+
 /// Une image dit son segment par la Period et le numéro ; la position d'une boîte aussi.
 #[covers("SEG.TABLE.03", "DASH.PERIOD.01")]
 #[test]
@@ -1303,4 +1453,30 @@ fn report_export_of_a_mpd() {
     assert_eq!(end.state, JobState::Done, "{end:?}");
     let text = std::fs::read_to_string(path).expect("rapport");
     assert!(text.lines().count() > 7, "{text}");
+}
+
+/// Segment absent de la base : placé par ses voisins comme pour le message, son début reste inconnu,
+/// et l'écart de l'autre Representation est dit (rapport, alignement et synthèse d'accord).
+#[covers("DASH.CHECK.06")]
+#[test]
+fn alignment_judges_a_segment_missing_from_the_base() {
+    let e = corpus("dash_faults");
+    let id = e.open();
+    e.control(id);
+    assert_eq!(e.with_id(id, "dash-segment-misaligned").rows.len(), 1);
+    let page = e.value(
+        e.t.segment_alignment(id, 0, 100),
+        JobResult::into_segment_alignment,
+    );
+    let row = &page.rows[2];
+    assert_eq!((row.number, row.starts_s[0]), (Some(3), None));
+    assert_eq!(row.offsets_ms, [None, Some(200.0)]);
+    assert_eq!(row.out_of_tolerance, [false, true]);
+    let misaligned: Vec<_> = e
+        .variants(id)
+        .variants
+        .iter()
+        .map(|v| v.misaligned)
+        .collect();
+    assert_eq!(misaligned, [0, 1]);
 }

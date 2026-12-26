@@ -283,8 +283,10 @@ impl ManifestState {
                 ControlEvent::AlignmentGroups(groups) => {
                     *lock(&self.alignment) = AlignmentTable::grouped(groups);
                 }
-                ControlEvent::AlignmentBase { variant } => {
-                    lock(&self.alignment).set_base(variant);
+                ControlEvent::AlignmentBase { variant, placed } => {
+                    let mut table = lock(&self.alignment);
+                    table.set_base(variant);
+                    table.place_base(variant, placed);
                 }
                 ControlEvent::ReconstructionDone => {
                     self.phase1_done.store(true, Ordering::SeqCst);

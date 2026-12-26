@@ -12,19 +12,21 @@ import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore } from "../../store/context";
 import { FragmentTimeline } from "../FragmentTimeline/FragmentTimeline";
-import { bmffSource } from "../StructureTree/tree";
+import { isDash } from "../StructureTree/dash";
+import { analyzedOf, bmffSource } from "../StructureTree/tree";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { AlignmentView } from "./AlignmentView";
+import { DashAlignmentView } from "./DashAlignmentView";
 import { EventsList } from "./EventsList";
 import { SegmentTable } from "./SegmentTable";
 import "./SegmentsView.css";
 
 export type SegmentsSubtab = "segments" | "events" | "alignment";
 
-const SUBTABS: readonly { id: SegmentsSubtab; label: string; tip: string }[] = [
-  { id: "segments", label: "seg-sub-segments", tip: "seg-sub-segments-tip" },
-  { id: "events", label: "seg-sub-events", tip: "seg-sub-events-tip" },
-  { id: "alignment", label: "seg-sub-alignment", tip: "seg-sub-alignment-tip" },
+const SUBTABS: readonly { id: SegmentsSubtab; label: string; tip: string; dashTip: string }[] = [
+  { id: "segments", label: "seg-sub-segments", tip: "seg-sub-segments-tip", dashTip: "seg-dash-sub-segments-tip" },
+  { id: "events", label: "seg-sub-events", tip: "seg-sub-events-tip", dashTip: "seg-dash-sub-events-tip" },
+  { id: "alignment", label: "seg-sub-alignment", tip: "seg-sub-alignment-tip", dashTip: "seg-dash-sub-alignment-tip" },
 ];
 
 export function SegmentsView({ compact = false, root = null }: { compact?: boolean; root?: StructureNode | null }): JSX.Element | null {
@@ -71,6 +73,10 @@ export function SegmentsView({ compact = false, root = null }: { compact?: boole
   const [picked, setPicked] = useState<{ session: number | null; row: number } | null>(null);
   const pickRow = useCallback((row: number) => store.getState().showSegments("segments", row), [store]);
   const onActiveRow = useCallback((row: number) => setPicked({ session, row }), [session]);
+  // MPD : index (`sidx`) de la Representation pas encore lu, jamais « 0 segment ».
+  const kind = root === null ? undefined : analyzedOf(root)?.kind;
+  const rep = kind?.type === "variant" || kind?.type === "rendition" ? (kind.dash ?? null) : null;
+  const dash = isDash(root) ? { pending: rep?.index_pending === true } : null;
   if (session === null) return null;
   // Alignement demandé (lien d'une autre vue) pour un fMP4 local : la table.
   const sub: SegmentsSubtab = local && chosenTab === "alignment" ? "segments" : chosenTab;
@@ -93,9 +99,9 @@ export function SegmentsView({ compact = false, root = null }: { compact?: boole
       <div role="tablist" aria-label={t("seg-sub-label")} className="sg-subtabs">
         {subtabs.map((s, i) => {
           const selected = s.id === sub;
-          const count = counts[s.id];
+          const count = dash?.pending === true && counts[s.id] === 0 ? undefined : counts[s.id];
           return (
-            <Tooltip key={s.id} content={t(local && s.id === "segments" ? "seg-sub-segments-fmp4-tip" : s.tip)}>
+            <Tooltip key={s.id} content={t(local && s.id === "segments" ? "seg-sub-segments-fmp4-tip" : dash !== null ? s.dashTip : s.tip)}>
               <button
                 ref={(el) => {
                   if (el === null) refs.current.delete(s.id);
@@ -139,12 +145,14 @@ export function SegmentsView({ compact = false, root = null }: { compact?: boole
             onRevealed={served}
             onActiveRow={onActiveRow}
             local={local}
+            dash={dash}
           />
         )}
         {sub === "events" && (
-          <EventsList session={session} compact={compact} onTotal={onEvents} reveal={target?.sub === "events" ? target : null} onRevealed={served} />
+          <EventsList session={session} compact={compact} onTotal={onEvents} dash={dash !== null} reveal={target?.sub === "events" ? target : null} onRevealed={served} />
         )}
-        {sub === "alignment" && <AlignmentView session={session} onTotal={onAlignment} />}
+        {sub === "alignment" &&
+          (dash !== null ? <DashAlignmentView session={session} onTotal={onAlignment} /> : <AlignmentView session={session} onTotal={onAlignment} />)}
       </div>
     </div>
   );

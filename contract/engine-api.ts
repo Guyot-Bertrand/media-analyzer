@@ -2230,7 +2230,11 @@ number?: number,
 /**
  * Ajout v1 (M8d, DASH) : `$Time$` du segment, si son adressage en a un.
  */
-time?: number, };
+time?: number,
+/**
+ * Ajout v1 (M8d, DASH) : événements du MPD parmi `events` ; absent si `events` vaut 0.
+ */
+manifest_events?: number | null, };
 
 /**
  * Page de la table des segments (`Engine::segments`).
@@ -2239,7 +2243,12 @@ export type SegmentPage = {
 /**
  * Segments de la table.
  */
-total: number, rows: Array<SegmentView>, };
+total: number, rows: Array<SegmentView>,
+/**
+ * Ajout v1 (M8d, DASH) : compte des segments de toute la table (pas de la page), par Period
+ * puis par origine, dans l'ordre de la table.
+ */
+tallies?: Array<SegmentTally> | null, };
 
 /**
  * Paquet marquant d'un segment TS (PAT et PMT en tête, paquets d'événements).
@@ -2398,7 +2407,12 @@ events: Array<OttEventBucket>,
 /**
  * Zones `[début, fin)` des segments reconstitués, à teinter (HLS.RECON.07).
  */
-reconstructed: Array<[number, number]>, };
+reconstructed: Array<[number, number]>,
+/**
+ * Ajout v1 (M8d, DASH) : limites de Period, dans l'ordre (la première Period n'en a pas ;
+ * vide pour une seule Period).
+ */
+periods?: Array<PeriodMark> | null, };
 
 /**
  * Playlist d'un manifeste. Le MPD d'une session DASH est `Master`.
@@ -2578,7 +2592,12 @@ total: number, rows: Array<AlignmentRow>,
 /**
  * Tolérance en vigueur (ms ; 0 : automatique, demi-durée d'image).
  */
-tolerance_ms: number, };
+tolerance_ms: number,
+/**
+ * Ajout v1 (M8d, DASH) : variante de base de chaque colonne (celle de son `AdaptationSet` ;
+ * une Representation seule dans le sien est sa propre base). `base` est celle du premier.
+ */
+bases?: Array<number> | null, };
 
 /**
  * Occupation de l'espace de travail (`Engine::workspace_usage`).
@@ -2725,6 +2744,33 @@ total: number,
  * Le calcul s'est arrêté à la borne d'expansion : `total` en est le nombre gardé.
  */
 capped: boolean, rows: Array<ComputedSegmentLine>, };
+
+/**
+ * Ajout v1 (M8d, DASH) : segments d'une même Period et d'une même origine, dans toute la table.
+ */
+export type SegmentTally = {
+/**
+ * Rang de la Period (à partir de 0).
+ */
+period: number, origin: SegmentOriginName, count: number,
+/**
+ * `$Number$` du premier et du dernier, si leur adressage en a un.
+ */
+numbers?: [number, number],
+/**
+ * `$Time$` du premier et du dernier, si leur adressage en a un.
+ */
+times?: [number, number], };
+
+/**
+ * Ajout v1 (M8d, DASH) : début d'une Period sur la barre de position, qui est aussi une limite de
+ * segment.
+ */
+export type PeriodMark = {
+/**
+ * Rang de la Period (à partir de 0).
+ */
+period: number, fraction: number, };
 
 /**
  * Forme d'un fichier ISO BMFF.

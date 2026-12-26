@@ -337,9 +337,9 @@ impl Run<'_> {
             .advance(members, waiting, |s| s.measured.is_some());
         let base = group.measured.found.as_ref().map(|f| f.0);
         if !known && let Some(b) = base {
-            self.fill_base(g);
+            let placed = self.fill_base(g);
             if let Some(variant) = self.targets[b].variant {
-                (self.sink)(ControlEvent::AlignmentBase { variant });
+                (self.sink)(ControlEvent::AlignmentBase { variant, placed });
             }
         }
         // Sans base mesurée à la fin, il reste les instants déclarés.
@@ -357,16 +357,24 @@ impl Run<'_> {
     }
 
     /// Comble les trous de la base mesurée de `g`, tout juste retenue sur ses seuls débuts lus. Celle
-    /// des débuts déclarés, et les cibles en attente, partagent les mêmes : aucune copie gardée.
-    fn fill_base(&mut self, g: usize) {
+    /// des débuts déclarés, et les cibles en attente, partagent les mêmes : aucune copie gardée. Rend les
+    /// débuts déduits (Period et rang, début).
+    fn fill_base(&mut self, g: usize) -> Vec<(u64, i64)> {
         let Some((b, mut starts)) = self.sets[g].measured.found.take() else {
-            return;
+            return Vec::new();
         };
         let tolerance = self.tolerance(starts.frame);
+        let gap = |s: &Start| s.measured.is_none();
+        let gaps: Vec<usize> = (0..starts.all.len())
+            .filter(|&k| gap(&starts.all[k]))
+            .collect();
+        let period = u64::from(self.targets[b].r.period) << 32;
         let group = &mut self.sets[g];
         let waits = group.waiting.remove(&b).is_some();
         let declared = group.declared.found.take_if(|f| f.0 == b).is_some();
         Arc::make_mut(&mut starts).fill_gaps(tolerance);
+        let start = |k: usize| Some((period | k as u64, starts.all[k].measured?));
+        let placed = gaps.into_iter().filter_map(start).collect();
         if waits {
             group.waiting.insert(b, Arc::clone(&starts));
         }
@@ -374,6 +382,7 @@ impl Run<'_> {
             group.declared.found = Some((b, Arc::clone(&starts)));
         }
         group.measured.found = Some((b, starts));
+        placed
     }
 
     /// Inits d'un `AdaptationSet` à `@bitstreamSwitching` : un même profil. Des `@codecs` déjà

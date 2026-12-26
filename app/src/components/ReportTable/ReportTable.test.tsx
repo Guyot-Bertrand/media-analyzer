@@ -8,6 +8,7 @@ import { covers } from "../../test/covers";
 import { SYNTHETIC_VIDEO, syntheticReadySession, syntheticStructure } from "../../test/fixtures/syntheticEngine";
 import { syntheticFrameItem } from "../../test/fixtures/syntheticNav";
 import { syntheticReportEngine, syntheticReportRow } from "../../test/fixtures/syntheticReport";
+import { syntheticDashTree } from "../../test/fixtures/syntheticDash";
 import { syntheticOttTree } from "../../test/fixtures/syntheticTree";
 import { useTheme } from "../../theme";
 import { renderWithApp } from "../../test/render";
@@ -445,7 +446,8 @@ describe("report table", () => {
     const input = screen.getByTestId("report-subfamily");
     const list = document.getElementById(input.getAttribute("list") ?? "") as HTMLElement;
     const offered = [...list.querySelectorAll("option")].map((o) => o.getAttribute("value"));
-    expect(offered).toContain("Declared");
+    // Par son libellé ; le nom du moteur reste accepté à la saisie.
+    expect(offered).toContain("Déclaré/mesuré");
     // Liste tirée des lignes chargées, pas une liste fixe.
     expect(offered).toContain("stsz");
     fireEvent.change(input, { target: { value: "Declared" } });
@@ -489,6 +491,83 @@ describe("report table", () => {
     fireEvent.click(pos(2));
     await waitFor(() => expect(store.getState().current?.presIdx).toBe(2));
     expect(store.getState().viewRequest?.tab).toBe("boxes");
+  });
+
+  test("report_family_dash_filter: sub-families by their label in the column and in the filter", async () => {
+    covers("DASH.CHECK.01");
+    const none = { indicator: null, tr_priority: null, frame: null };
+    const of = (r: number) =>
+      syntheticReportRow(r, {
+        ...none,
+        ...([
+          { family: "dash" as const, sub_family: "Addressing" },
+          { family: "mp4" as const, sub_family: "Declared" },
+          { family: "dash" as const, sub_family: "Declared" },
+          // Sans libellé au catalogue : nom du moteur.
+          { family: "dash" as const, sub_family: "Unheard" },
+          { family: "hls" as const, sub_family: "Manifest" },
+        ][r] ?? {}),
+      });
+    for (const locale of ["fr", "en"] as const) {
+      const fr = locale === "fr";
+      const { transport } = syntheticReportEngine({ rowsOf: () => ({ count: 5, row: of }) });
+      const { unmount } = renderWithApp(<ReportTable />, { transport, state: ready, locale });
+      ungroup();
+      await waitFor(() => expect(seqs()).toEqual([0, 1, 2, 3, 4]));
+      const labels = [fr ? "Adressage" : "Addressing", fr ? "Déclaré/mesuré" : "Declared vs measured", fr ? "Déclaré" : "Declared", "Unheard", "Manifest"];
+      expect(rows().map((r) => within(r).getAllByRole("gridcell")[2]?.textContent)).toEqual(labels);
+      const input = screen.getByTestId("report-subfamily");
+      const options = (): (string | null)[] =>
+        [...(document.getElementById(input.getAttribute("list") ?? "") as HTMLElement).querySelectorAll("option")].map((o) => o.getAttribute("value"));
+      expect(new Set(options())).toEqual(new Set(labels));
+      const asked = async (text: string, filter: object): Promise<void> => {
+        fireEvent.change(input, { target: { value: text } });
+        await waitFor(() => expect(pageRequests(transport).at(-1)?.filter).toEqual(filter));
+      };
+      // Le moteur reçoit son propre nom.
+      await asked(fr ? "Adressage" : "Addressing", fr ? { families: ["dash"], sub_families: ["Addressing"] } : { sub_families: ["Addressing"] });
+      await asked(labels[1] as string, { families: ["mp4"], sub_families: ["Declared"] });
+      await asked("Reachability", { sub_families: ["Reachability"] });
+      await asked("Unheard", { sub_families: ["Unheard"] });
+      fireEvent.change(screen.getByTestId("report-family"), { target: { value: "dash" } });
+      await asked(labels[2] as string, { families: ["dash"], sub_families: ["Declared"] });
+      unmount();
+    }
+  });
+
+  test("report_dash_path_position: the path of the element, its line in the tooltip, a click opens it", async () => {
+    covers("RPT.POS.02", "DASH.PERIOD.01");
+    const path = "Period[1]/AdaptationSet[0]/Representation[1]/SegmentTemplate@timescale";
+    const at = { playlist: { type: "master" as const }, line: 1234, path };
+    const none = { indicator: null, tr_priority: null, frame: null };
+    const { transport } = syntheticReportEngine({
+      rowsOf: () => ({
+        count: 2,
+        row: (r) =>
+          r === 0
+            ? syntheticReportRow(0, { ...none, family: "dash", sub_family: "Addressing", offset: null, manifest: at })
+            : syntheticReportRow(1, { ...none, family: "mp4", sub_family: "Fragments", offset: 0x9c, segment: 7, box_pos: { path: "moof/traf/tfdt", offset: 0x9c, unit: { kind: "segment", number: 2, period: 1 } } }),
+      }),
+    });
+    const opened: unknown[] = [];
+    const ott = { manifest: syntheticDashTree().root, reconstructed: new Set<number>(), openManifest: (p: unknown) => opened.push(p) };
+    const { store } = renderWithApp(<ReportTable ott={ott} />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toEqual([0, 1]));
+    const pos = screen.getByTestId("report-pos-manifest");
+    expect(pos.textContent).toBe(path);
+    const tip = (pos.getAttribute("data-tip") ?? "").replace(/[\u00a0\u202f]/g, " ");
+    expect(tip).toContain(path);
+    expect(tip).toContain("ligne 1 234");
+    fireEvent.click(pos);
+    expect(opened).toEqual([at]);
+    // Boîte d'un segment : numéro et Period.
+    expect((screen.getByTestId("report-pos-box").textContent ?? "").replace(/[\u00a0\u202f]/g, " ")).toBe("Period[1] · seg. 2 + 0x9C");
+    // Pastille de ligne : le MPD, pas une « playlist maître ».
+    act(() => store.setState({ reportLine: { pos: at, nonce: 1 } }));
+    const pill = await screen.findByTestId("report-line-filter");
+    expect(pill).toHaveTextContent("MPD");
+    expect(pill).not.toHaveTextContent(/maître/i);
   });
 
   test("a failed read is shown as a failure, never as no message", async () => {

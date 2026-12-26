@@ -5,7 +5,7 @@
 // 3) MPD servi sans extension, case « Télécharger puis ouvrir » décochée : la session s'ouvre ;
 // 4) index d'un
 // `SegmentBase` lu par le contrôle de fond ; 5) largeur du panneau Structure à 1366 px ; 6) MPD mal
-// formé : la cause est dite. Valeurs attendues tirées du manifeste du corpus
+// formé : la cause est dite ; 7) onglet Segments, événements du MPD et rapport. Valeurs attendues tirées du manifeste du corpus
 // (`dashLayout`), jamais de la réponse du moteur.
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -201,4 +201,100 @@ test("a malformed MPD tells its cause", async ({ app }) => {
   const dialog = page.getByRole("alertdialog");
   await expect(dialog).toContainText("Manifeste refusé", { timeout: DASH_TIMEOUT_MS });
   await expect(dialog).toContainText("XML mal formé");
+});
+
+const plain = (s: string | null): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
+/** Textes de la colonne `i` de la table des segments. */
+const column = async (page: Page, i: number): Promise<string[]> =>
+  (await page.getByTestId("seg-table-row").locator(`[role="gridcell"]:nth-child(${i + 1})`).allTextContents()).map(plain);
+
+test("segments of a two-Period MPD: computed, by number and Period, a mark on the bar", async ({ app }) => {
+  covers("UI.DASH.SEG.01", "DASH.PERIOD.01", "DASH.CHECK.06");
+  test.setTimeout(180_000);
+  const { page } = app;
+  const layout = dashLayout("dash_multiperiod");
+  const videos = layout.representations.filter((r) => r.kind === "video");
+  const counts = videos.map((v) => v.segments);
+  // Toutes les lignes de la table à l'écran (liste virtualisée).
+  await page.setViewportSize({ width: 1920, height: 1500 });
+  await app.openPath(mpdFile("dash_multiperiod"));
+  await ready(page);
+  await page.locator("#tab-segments").click();
+  const total = counts.reduce((a, b) => a + b, 0);
+  await expect(page.getByTestId("seg-table-row")).toHaveCount(total, { timeout: DASH_TIMEOUT_MS });
+  expect(await column(page, 1)).toEqual(counts.flatMap((n, p) => Array.from({ length: n }, (_, k) => `Period[${p}] · ${k + 1}`)));
+  expect(new Set(await column(page, 2))).toEqual(new Set(["Ccalculé"]));
+  const summary = page.getByTestId("seg-summary");
+  expect(plain(await summary.textContent())).toBe(`${total} segments calculés · ${layout.periods} Period`);
+  expect(plain(await summary.getAttribute("data-tip"))).toBe(
+    counts.map((n, p) => `Period[${p}] : ${n} segments calculés · $Number$ 1 à ${n}`).join("\n"),
+  );
+  // Une limite de Period sur la barre, à sa place ; la table marque la même ligne.
+  await expect(page.getByTestId("posbar-period")).toHaveCount(layout.periods - 1);
+  expect((await page.getByTestId("posbar-period").first().boundingBox())?.height ?? 0).toBeGreaterThan(8);
+  await expect(page.locator(".sg-row.sg-period-start")).toHaveCount(layout.periods - 1);
+  // Alignement : chaque Representation est seule dans son AdaptationSet, rien n'est « aligné ».
+  await page.getByTestId("seg-sub-alignment").click();
+  await expect(page.getByTestId("al-period")).toHaveCount(layout.periods, { timeout: DASH_TIMEOUT_MS });
+  await expect(page.getByTestId("al-track")).toContainText(videos.map((v) => v.id));
+  await expect(page.getByTestId("al-max")).toHaveText(videos.map(() => "—"));
+});
+
+test("an audio Representation of a SegmentTemplate: its numbers and how many are computed", async ({ app }) => {
+  covers("UI.DASH.SEG.01", "DASH.VAR.03", "DASH.CHECK.06");
+  test.setTimeout(120_000);
+  const { page } = app;
+  const reps = dashLayout("dash_template_number").representations;
+  const n = reps.find((r) => r.kind === "audio")?.segments ?? 0;
+  await app.openPath(mpdFile("dash_template_number"));
+  await ready(page);
+  await row(page, "rendition:0").click();
+  await page.getByTestId("tree-analyze-variant").click();
+  await expect(page.getByTestId("seg-table-row")).toHaveCount(n, { timeout: DASH_TIMEOUT_MS });
+  expect(await column(page, 1)).toEqual(Array.from({ length: n }, (_, k) => `Period[0] · ${k + 1}`));
+  expect(plain(await page.getByTestId("seg-summary").textContent())).toBe(`${n} segments calculés · $Number$ 1 à ${n}`);
+  await page.getByTestId("seg-sub-alignment").click();
+  await expect(page.getByTestId("al-max")).toHaveText(["—", "aligné"], { timeout: DASH_TIMEOUT_MS });
+});
+
+test("the events of the MPD are on the row of their segment, source « manifeste »", async ({ app }) => {
+  covers("DASH.EVENT.01");
+  test.setTimeout(120_000);
+  const { page } = app;
+  await app.openPath(mpdFile("dash_events"));
+  await ready(page);
+  await row(page, "variant:0").click();
+  await page.getByTestId("tree-analyze-variant").click();
+  await expect(row(page, "variant:0")).toHaveAttribute("aria-current", "true", { timeout: DASH_TIMEOUT_MS });
+  await page.locator("#tab-segments").click();
+  // Événements du MPD à 3 s et 8 s, segments de 2 s : numéros 2 et 5.
+  const marked = page.getByTestId("seg-table-row").filter({ has: page.getByTestId("seg-row-manifest") });
+  await expect(marked).toHaveCount(2, { timeout: DASH_TIMEOUT_MS });
+  await expect(marked.nth(0)).toContainText("Period[0] · 2");
+  await expect(marked.nth(1)).toContainText("Period[0] · 5");
+  await expect(marked.nth(0)).toContainText("manifeste");
+});
+
+test("the report of an MPD: DASH family, sub-family by its label, the path opens the element", async ({ app }) => {
+  covers("DASH.CHECK.01", "RPT.POS.02");
+  test.setTimeout(120_000);
+  const { page } = app;
+  const layout = dashLayout("dash_faults");
+  const gone = layout.expects.find((e) => e.id === "dash-segment-unreachable");
+  await app.openPath(mpdFile("dash_faults"));
+  await ready(page);
+  if ((await page.getByTestId("report-view").count()) === 0) await page.keyboard.press("Control+2");
+  await page.getByTestId("report-group").uncheck();
+  await page.getByTestId("report-family").selectOption("dash");
+  await page.getByTestId("report-subfamily").fill("Joignabilité");
+  const line = page.locator('[data-testid="report-row"][data-msg="dash-segment-unreachable"]');
+  await expect(line).toHaveCount(gone?.count ?? 0, { timeout: DASH_TIMEOUT_MS });
+  await expect(line.locator(".rp-c-sub")).toHaveText("Joignabilité");
+  const pos = line.getByTestId("report-pos-manifest");
+  await expect(pos).toHaveText(gone?.path ?? "?");
+  // Ligne de `Representation[0]` dans le fichier.
+  const at = readFileSync(mpdFile("dash_faults"), "utf8").split("\n").findIndex((l) => l.includes('<Representation id="0"')) + 1;
+  await pos.click();
+  await expect(page.locator("#tab-manifest")).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(`[data-testid="mf-line"][data-line="${at}"]`)).toHaveClass(/mf-active/);
 });

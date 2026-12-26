@@ -215,6 +215,11 @@
   color: var(--origin-reconstructed-text);
 }
 
+.dp-origin-c {
+  border-color: var(--origin-computed);
+  color: var(--origin-computed);
+}
+
 /* Événements actifs (DataPanel.dc.html) : cartes à en-tête bg-2, losange neutre, hexadécimal dessous. */
 .dp-event {
   margin: 4px 8px 4px var(--space-3);

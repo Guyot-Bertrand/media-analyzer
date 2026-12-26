@@ -816,7 +816,7 @@ fn next_readable_representation_is_the_base() {
             .iter()
             .filter_map(|e| match e {
                 ControlEvent::AlignmentGroups(g) => Some(format!("{g:?}")),
-                ControlEvent::AlignmentBase { variant } => Some(format!("base {variant}")),
+                ControlEvent::AlignmentBase { variant, .. } => Some(format!("base {variant}")),
                 _ => None,
             })
             .collect();

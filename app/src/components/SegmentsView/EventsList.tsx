@@ -18,12 +18,15 @@ import { VirtualGrid, useGridScroll, type GridColumn } from "./VirtualGrid";
 export function EventsList({
   session,
   compact,
+  dash = false,
   onTotal,
   reveal = null,
   onRevealed,
 }: {
   session: SessionId;
   compact: boolean;
+  /** Variante d'un MPD : infobulles et texte vide sans terme de HLS. */
+  dash?: boolean;
   onTotal?: (n: number) => void;
   /** Événement demandé ailleurs (rang dans la liste, à partir de 0). */
   reveal?: { row: number; nonce: number } | null;
@@ -86,10 +89,10 @@ export function EventsList({
 
   const columns: GridColumn[] = [
     { key: "type", label: t("ev-col-type"), tip: t("ev-col-type-tip"), className: "sg-c-type" },
-    { key: "origin", label: t("ev-col-origin"), tip: t("ev-col-origin-tip"), className: "sg-c-src" },
-    { key: "time", label: t("ev-col-time"), tip: t("ev-col-time-tip"), className: "sg-c-num" },
+    { key: "origin", label: t("ev-col-origin"), tip: t(dash ? "ev-dash-col-origin-tip" : "ev-col-origin-tip"), className: "sg-c-src" },
+    { key: "time", label: t("ev-col-time"), tip: t(dash ? "ev-dash-col-time-tip" : "ev-col-time-tip"), className: "sg-c-num" },
     { key: "segment", label: t("ev-col-segment"), tip: t("ev-col-segment-tip"), className: "sg-c-num" },
-    { key: "frame", label: t("ev-col-frame"), tip: t("ev-col-frame-tip"), className: "sg-c-num" },
+    { key: "frame", label: t("ev-col-frame"), tip: t(dash ? "ev-dash-col-frame-tip" : "ev-col-frame-tip"), className: "sg-c-num" },
     { key: "scheme", label: t("ev-col-scheme"), tip: t("ev-col-scheme-tip"), className: "sg-c-text" },
     { key: "id", label: t("ev-col-id"), tip: t("ev-col-id-tip"), className: "sg-c-text" },
     { key: "duration", label: t("ev-col-duration"), tip: t("ev-col-duration-tip"), className: "sg-c-num" },
@@ -104,7 +107,7 @@ export function EventsList({
       <VirtualGrid
         scroll={scroll}
         count={total}
-        label={t("ev-table")}
+        label={t(dash ? "ev-dash-table" : "ev-table")}
         tip={t("ev-table-tip")}
         columns={columns}
         template={
@@ -116,7 +119,7 @@ export function EventsList({
         active={active}
         onActive={(i) => setActiveState({ owner, index: i })}
         onOpen={open}
-        empty={t("ev-none")}
+        empty={t(dash ? "ev-dash-none" : "ev-none")}
         reveal={reveal}
         {...(onRevealed === undefined ? {} : { onRevealed })}
         renderRow={(i) => {
@@ -125,7 +128,10 @@ export function EventsList({
           const kind = EVENT_KIND_NAME[e.kind];
           const when = e.time_s === null ? t("seg-event-unplaced") : timecode(e.time_s);
           return {
-            tip: t("ev-row-tip", { kind, time: when }),
+            tip:
+              e.source.type === "dash_event"
+                ? `${t("ev-row-tip", { kind, time: when })}\nPeriod[${e.source.period}]/EventStream[${e.source.stream}]/Event[${e.source.event}]`
+                : t("ev-row-tip", { kind, time: when }),
             className: e.kind === "id3" ? "sg-ev-regular" : undefined,
             data: { kind: e.kind, source: e.source.type },
             cells: [

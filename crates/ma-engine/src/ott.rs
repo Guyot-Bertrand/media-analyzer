@@ -27,9 +27,8 @@ use crate::api::{
     EventPage, EventSourceView, EventView, ManifestLine, ManifestLineKind, ManifestPos,
     ManifestRef, ManifestText, NodeKind, NodeState, OttEventBucket, OttFormatName, OttMarks,
     PsiPacketView, RenditionKindName, RenditionSummaryRow, RequestField, SegmentBrief,
-    SegmentDetail, SegmentMarkName, SegmentOriginName, SegmentPage, SegmentStateName, SegmentUnit,
-    SegmentUnitKind, SegmentView, Structure, StructureNode, UnsupportedReason, VariantSummaryRow,
-    VariantsSummary,
+    SegmentDetail, SegmentMarkName, SegmentPage, SegmentStateName, SegmentUnit, SegmentUnitKind,
+    SegmentView, Structure, StructureNode, UnsupportedReason, VariantSummaryRow, VariantsSummary,
 };
 use crate::convert;
 use crate::manifest_state::{ManifestState, segment_of, variant_of};
@@ -394,6 +393,16 @@ pub(crate) fn segments(
         let events = store
             .event_count(ReadLane::Query, Some(filter_of(r.index, &r.virt)))
             .map_err(se)?;
+        // Les événements du MPD seuls : aucun octet.
+        let manifest_events = match r.dash {
+            Some(_) if events > 0 => {
+                let own = store
+                    .event_count(ReadLane::Query, Some(filter_of(r.index, &(0..0))))
+                    .map_err(se)?;
+                Some(u32::try_from(own).unwrap_or(u32::MAX))
+            }
+            _ => None,
+        };
         let (state_name, error) = state_name(&r.state);
         let (period, number, time) = ott_dash::place(r.dash);
         rows.push(SegmentView {
@@ -413,19 +422,17 @@ pub(crate) fn segments(
             events: u32::try_from(events).unwrap_or(u32::MAX),
             first_frame,
             marks: marks(&r),
-            origin: Some(match r.origin {
-                SegmentOrigin::Listed { .. } => SegmentOriginName::Listed,
-                SegmentOrigin::Reconstructed => SegmentOriginName::Reconstructed,
-                SegmentOrigin::Computed => SegmentOriginName::Computed,
-            }),
+            origin: Some(ott_dash::origin_name(r.origin)),
             period,
             number,
             time,
+            manifest_events,
         });
     }
     Ok(SegmentPage {
         total: table.len(),
         rows,
+        tallies: ott_dash::tallies(&table),
     })
 }
 
@@ -815,6 +822,7 @@ pub(crate) fn ott_marks(
         .skip(1)
         .map(|r| fraction(r.virt.start))
         .collect();
+    let periods = ott_dash::period_marks(&rows, fraction);
     let mut reconstructed: Vec<(f64, f64)> = Vec::new();
     for r in rows
         .iter()
@@ -888,6 +896,7 @@ pub(crate) fn ott_marks(
         boundaries,
         events: cases.into_values().collect(),
         reconstructed,
+        periods,
     })
 }
 
@@ -1335,6 +1344,7 @@ pub(crate) fn alignment_page(
         total: table.len(),
         rows,
         tolerance_ms,
+        bases: state.dash.is_some().then(|| table.column_bases()),
     }
 }
 

@@ -11,7 +11,7 @@ import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { EventSource, eventSummary } from "../SegmentsView/SegmentDetail";
-import { EVENT_KIND_NAME, NBSP, seconds, showEvent, timecode, uriParts } from "../SegmentsView/format";
+import { EVENT_KIND_NAME, NBSP, ORIGIN_LETTER, dashPlace, hasPeriod, originOf, seconds, showEvent, timecode, uriParts } from "../SegmentsView/format";
 import { useOttVersion } from "../SegmentsView/paged";
 import { bandwidthLabel, durationLabel, ottNodes, variantLabel } from "../StructureTree/tree";
 import { Tooltip } from "../Tooltip/Tooltip";
@@ -52,6 +52,9 @@ export function SegmentGroup({ session, frame }: { session: SessionId; frame: Fr
   const row = page?.rows[0]?.index === brief.index ? page.rows[0] : null;
   const uri = uriParts(row?.uri ?? brief.uri);
   const dash = "—";
+  // MPD : numéro et Period à la place de la clé `seq`, infobulles sans terme de HLS.
+  const mpd = hasPeriod(brief);
+  const origin = row === null ? "listed" : originOf(row);
   const duration =
     row?.duration_s == null
       ? dash
@@ -61,7 +64,7 @@ export function SegmentGroup({ session, frame }: { session: SessionId; frame: Fr
   return (
     <Group id="segment" titleId="data-group-segment" error={row === null ? errorOf(q) : null}>
       <KeyValue keyId="data-seg-n" tipId="data-seg-n-tip" value={page === null ? n(brief.index) : `${n(brief.index)} / ${n(page.total)}`} />
-      <KeyValue keyId="data-seg-seq" tipId="data-seg-seq-tip" value={n(brief.seq)} />
+      <KeyValue keyId="data-seg-seq" tipId={mpd ? "data-seg-dash-seq-tip" : "data-seg-seq-tip"} value={mpd ? dashPlace(brief) : n(brief.seq)} />
       <KeyValue keyId="data-seg-uri" tipId="data-seg-uri-tip" value={uri.short} copyValue={uri.full} raw />
       {row === null ? (
         errorOf(q) === null && <Pending />
@@ -69,17 +72,17 @@ export function SegmentGroup({ session, frame }: { session: SessionId; frame: Fr
         <>
           <KeyValue
             keyId="data-seg-origin"
-            tipId="data-seg-origin-tip"
-            value={t(row.reconstructed ? "seg-origin-reconstructed" : "seg-origin-listed")}
+            tipId={mpd ? "data-seg-dash-origin-tip" : "data-seg-origin-tip"}
+            value={t(`seg-origin-${origin}`)}
             mono={false}
             lead={
-              <span className={row.reconstructed ? "dp-origin dp-origin-r mono" : "dp-origin mono"} aria-hidden="true" data-testid="data-seg-chip">
-                {row.reconstructed ? "R" : "L"}
+              <span className={origin === "listed" ? "dp-origin mono" : `dp-origin dp-origin-${origin === "computed" ? "c" : "r"} mono`} aria-hidden="true" data-testid="data-seg-chip">
+                {ORIGIN_LETTER[origin]}
               </span>
             }
           />
           <KeyValue keyId="data-seg-start" tipId="data-seg-start-tip" value={row.start_s === null ? dash : timecode(row.start_s)} />
-          <KeyValue keyId="data-seg-duration" tipId="data-seg-duration-tip" value={duration} />
+          <KeyValue keyId="data-seg-duration" tipId={mpd ? "data-seg-dash-duration-tip" : "data-seg-duration-tip"} value={duration} />
         </>
       )}
       <div className="dp-links">

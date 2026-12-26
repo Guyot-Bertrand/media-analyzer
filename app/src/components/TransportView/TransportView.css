@@ -483,6 +483,11 @@
   border-color: var(--origin-reconstructed);
 }
 
+.tr-seg-origin-c .tr-seg-chip {
+  border-color: var(--origin-computed);
+  color: var(--origin-computed);
+}
+
 .tr-seg-spacer {
   flex: 1;
 }

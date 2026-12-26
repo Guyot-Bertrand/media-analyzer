@@ -46,6 +46,7 @@ import { ExportDialog } from "../ExportDialog/ExportDialog";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
 import { playlistName } from "../ManifestView/manifest";
+import { isDash } from "../StructureTree/dash";
 import { shortBoxPath } from "../BoxTree/boxes";
 import { formatHex } from "../../format/pid";
 import type { StructureNode } from "@contract";
@@ -62,6 +63,23 @@ const COUNT_OF: Record<Severity, keyof Pick<ReportCounts, "errors" | "warnings" 
   error: "errors",
   warning: "warnings",
   info: "infos",
+};
+/** Sous-familles à libellé (`report-sub-<famille>-<nom en minuscules>`) ; les autres ont leur nom. */
+const NAMED_SUBS: Partial<Record<FamilyName, readonly string[]>> = {
+  mp4: ["Structure", "Samples", "Fragments", "Cmaf", "Declared"],
+  dash: [
+    "Mpd",
+    "Period",
+    "Addressing",
+    "SegmentTimeline",
+    "Profile",
+    "Reachability",
+    "Alignment",
+    "Declared",
+    "Events",
+    "Protection",
+    "Live",
+  ],
 };
 /** Hauteur d'une ligne (`--row-h` de tokens.css), si le style ne la donne pas (jsdom). */
 const ROW_H = 22;
@@ -153,17 +171,34 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
     if (had) chipsRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
   };
 
+  /** Libellé d'une sous-famille ; son nom si le catalogue n'en a pas. */
+  const subLabel = useCallback(
+    (fam: FamilyName | null, raw: string): string => {
+      const id = `report-sub-${fam}-${raw.toLowerCase()}`;
+      const text = t(id);
+      return text === id ? raw : text;
+    },
+    [t],
+  );
   /** Filtre sans les gravités : celui des compteurs des puces. */
   const base = useMemo<ReportFilter>(() => {
     const f: ReportFilter = {};
     if (line !== null) f.manifest = line;
     if (family !== "") f.families = [family];
     const sub = subFamily.trim();
-    if (sub !== "") f.sub_families = [sub];
+    if (sub !== "") {
+      // Nom du moteur, tel quel ; sinon le libellé d'une sous-famille, dans sa famille.
+      const named = Object.entries(NAMED_SUBS).flatMap(([fam, raws]) => raws.map((raw) => ({ fam: fam as FamilyName, raw })));
+      const of = named.some((x) => x.raw === sub)
+        ? []
+        : named.filter((x) => (family === "" || x.fam === family) && subLabel(x.fam, x.raw).toLowerCase() === sub.toLowerCase());
+      if (of.length > 0) f.families = [...new Set(of.map((x) => x.fam))];
+      f.sub_families = of.length > 0 ? [...new Set(of.map((x) => x.raw))] : [sub];
+    }
     const q = text.trim();
     if (q !== "") f.text = q;
     return f;
-  }, [line, family, subFamily, text]);
+  }, [line, family, subFamily, text, subLabel]);
   const filter = useMemo<ReportFilter>(
     () => (severities.length === 0 ? base : { severities: [...severities], ...base }),
     [severities, base],
@@ -466,7 +501,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
   const renderRow = (i: number, top: number): JSX.Element => {
     const it = itemAt(i);
     const r: ReportRow | undefined = it.seg.count > 0 ? rows.row(it.seg, it.row) : undefined;
-    if (r !== undefined) subFamilies.add(r.sub_family);
+    if (r !== undefined) subFamilies.add(subLabel(r.family, r.sub_family));
     const g = it.group;
     const severity = r?.severity ?? g?.severity ?? "info";
     const fam = r?.family ?? g?.family ?? null;
@@ -536,7 +571,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
             {fam === null ? "" : t(`report-family-${fam}`)}
           </span>
           <span role="gridcell" className="rp-c-sub mono" translate="no">
-            {r?.sub_family ?? ""}
+            {r === undefined ? "" : subLabel(r.family, r.sub_family)}
           </span>
           <span role="gridcell" className="rp-c-num rp-c-img mono">
             {r === undefined ? "" : pres === null ? "—" : n(pres)}
@@ -703,7 +738,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
   const mine = notice !== null && notice.session === session ? notice.text : null;
 
   return (
-    <div className="rp" data-testid="report-view" data-running={session !== null && running}>
+    <div className={isDash(ott?.manifest ?? null) ? "rp rp-dash" : "rp"} data-testid="report-view" data-running={session !== null && running}>
       <div className="rp-head">
         <span className="rp-title">{t("report-title")}</span>
         <div ref={chipsRef} role="group" aria-label={t("report-quick")} className="rp-chips">
@@ -883,7 +918,7 @@ function LinePill({
   const l = useLocale() === "en" ? "en" : "fr";
   const label = t("report-line-filter", {
     line: formatInt(pos.line, l),
-    playlist: playlistName(pos.playlist, ott?.manifest ?? null, t, l),
+    playlist: isDash(ott?.manifest ?? null) ? "MPD" : playlistName(pos.playlist, ott?.manifest ?? null, t, l),
   });
   return (
     <Tooltip content={t("report-line-filter-tip")}>
@@ -922,10 +957,11 @@ function BoxPosition({ pos, segment, onOpen }: { pos: BoxPosView; segment: numbe
   // par le moteur (`unit`) ; à défaut, le rang compté à partir de 1.
   const unit = segment === null ? null : (pos.unit ?? { kind: "segment" as const, number: segment + 1 });
   const number = unit === null ? "" : formatInt(unit.number, l);
+  const period = pos.unit?.period == null ? "" : `Period[${pos.unit.period}] · `;
   const label =
-    unit === null ? t("report-pos-box", { path: shortBoxPath(pos.path), offset }) : t(`report-pos-box-${unit.kind}`, { number, offset });
+    unit === null ? t("report-pos-box", { path: shortBoxPath(pos.path), offset }) : `${period}${t(`report-pos-box-${unit.kind}`, { number, offset })}`;
   const tip =
-    unit === null ? t("report-pos-box-tip", { path: pos.path, offset }) : t(`report-pos-box-${unit.kind}-tip`, { path: pos.path, number, offset });
+    unit === null ? t("report-pos-box-tip", { path: pos.path, offset }) : `${period}${t(`report-pos-box-${unit.kind}-tip`, { path: pos.path, number, offset })}`;
   return (
     <Tooltip content={tip}>
       <button
@@ -946,8 +982,20 @@ function BoxPosition({ pos, segment, onOpen }: { pos: BoxPosView; segment: numbe
   );
 }
 
+/** Chemin d'un élément du MPD : coupé avant son dernier élément, celui que le message vise. */
+function PathText({ path }: { path: string }): JSX.Element {
+  const cut = path.lastIndexOf("/") + 1;
+  return (
+    <span className="rp-path" translate="no">
+      <span className="rp-path-head">{path.slice(0, cut)}</span>
+      <span className="rp-path-tail">{path.slice(cut)}</span>
+    </span>
+  );
+}
+
 /**
- * Position d'un message de manifeste : « 1080p · ligne 37 », lien vers la vue Manifeste (pas un arrêt
+ * Position d'un message d'un MPD : le chemin de l'élément, sa ligne en infobulle (RPT.POS.02) ; d'un
+ * message d'une playlist : « 1080p · ligne 37 », lien vers la vue Manifeste (pas un arrêt
  * de tabulation : Entrée sur le message fait de même).
  */
 function ManifestPosition({
@@ -962,13 +1010,13 @@ function ManifestPosition({
 }): JSX.Element {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
-  const label = t("report-pos-manifest", {
-    playlist: playlistName(pos.playlist, ott?.manifest ?? null, t, l),
-    line: formatInt(pos.line, l),
-  });
+  const line = formatInt(pos.line, l);
+  const path = pos.path ?? null;
+  const playlist = playlistName(pos.playlist, ott?.manifest ?? null, t, l);
+  const label = path === null ? t("report-pos-manifest", { playlist, line }) : <PathText path={path} />;
   if (ott === null) return <span data-testid="report-pos-manifest">{label}</span>;
   return (
-    <Tooltip content={t("report-pos-manifest-tip")}>
+    <Tooltip content={path === null ? t("report-pos-manifest-tip") : t("report-pos-dash", { path, line })}>
       <button
         type="button"
         tabIndex={-1}

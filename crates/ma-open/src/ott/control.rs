@@ -142,6 +142,9 @@ pub enum ControlEvent {
     /// d'écart mesuré.
     AlignmentBase {
         variant: u32,
+        /// Segments absents de la base, placés par leurs voisins (`seq`, début) : ils jugent les
+        /// autres variantes, sans être des mesures ([`AlignmentTable::place_base`]).
+        placed: Vec<(u64, i64)>,
     },
     /// Croissante, de 0 à 1 (1 : contrôle fini).
     Progress(f32),
@@ -1374,6 +1377,9 @@ pub struct AlignmentTable {
     /// Mesures de chaque séquence, dans l'ordre des colonnes : les groupes de Period différentes
     /// n'ont aucune séquence commune.
     cells: BTreeMap<u64, Vec<Cell>>,
+    /// Débuts déduits des segments absents d'une base (séquence, colonne) : jamais montrés comme
+    /// mesurés, ils servent aux écarts des autres colonnes.
+    placed: HashMap<(u64, usize), i64>,
     /// Durée d'image mesurée de chaque variante (la 1re connue).
     frames: Vec<Option<i64>>,
     /// Séquences listées par la playlist de la base (au-delà : reconstitué).
@@ -1408,6 +1414,7 @@ impl AlignmentTable {
             variants,
             base,
             cells: BTreeMap::new(),
+            placed: HashMap::new(),
             listed: None,
         }
     }
@@ -1440,6 +1447,21 @@ impl AlignmentTable {
         }
         for b in self.bases.iter_mut().filter(|b| **b == old) {
             *b = Some(k);
+        }
+    }
+
+    /// Variante de base de chaque colonne (elle-même sans base connue).
+    #[must_use]
+    pub fn column_bases(&self) -> Vec<u32> {
+        let of = |(k, b): (usize, &Option<usize>)| self.variants[b.unwrap_or(k)];
+        self.bases.iter().enumerate().map(of).collect()
+    }
+
+    /// Débuts déduits (`seq`, début) des segments absents de `variant`, base de son groupe.
+    pub fn place_base(&mut self, variant: u32, placed: Vec<(u64, i64)>) {
+        if let Some(k) = self.column(variant) {
+            let at = placed.into_iter().map(|(seq, p)| ((seq, k), p));
+            self.placed.extend(at);
         }
     }
 
@@ -1533,7 +1555,11 @@ impl AlignmentTable {
                     .iter()
                     .zip(&self.bases)
                     .map(|(c, b)| {
-                        let (b, _) = b.and_then(|b| row[b])?;
+                        let b = (*b)?;
+                        let b = match row[b] {
+                            Some((p, _)) => p,
+                            None => *self.placed.get(&(seq, b))?,
+                        };
                         c.map(|(p, _): (i64, Option<i64>)| ticks_ms(ts_diff(p, b)))
                     })
                     .collect();

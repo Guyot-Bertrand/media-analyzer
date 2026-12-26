@@ -1,7 +1,8 @@
 // MPD synthétique (M8d) : l'arbre et la synthèse tels que le moteur les rend pour la maquette
 // `StructureTree` `source="dash"` (deux Period, cinq Representations vidéo, un rendu audio, des
 // sous-titres stpp, un EventStream SCTE-35).
-import type { DashRepInfo, NodeState, Structure, StructureNode, VariantsSummary } from "@contract";
+import type { AlignmentPage, DashRepInfo, NodeState, SegmentPage, SegmentView, Structure, StructureNode, VariantsSummary } from "@contract";
+import { syntheticSegment } from "./syntheticOtt";
 import { ottVariant } from "./syntheticTree";
 
 type Kind = StructureNode["kind"];
@@ -145,4 +146,68 @@ export function syntheticDashSummary(o: { rep?: Partial<DashRepInfo>; analyzed?:
       { period: 1, aset: 0, content: "video", codecs: "avc1", addressing: "template_timeline", lang: null, protected: false },
     ],
   };
+}
+
+/** Rang de la clé `seq` d'un segment d'un MPD : Period dans les 32 bits hauts. */
+export const DASH_KEY = 2 ** 32;
+
+/** Segment calculé de rang `rank` dans la Period `period`, à la ligne `index` de la table. */
+export function dashSegment(index: number, period: number, rank: number, over: Partial<SegmentView> = {}): SegmentView {
+  return syntheticSegment(index, {
+    seq: period * DASH_KEY + rank,
+    uri: `https://user:secret@demo-host/p${period}/seg-0-${rank + 1}.m4s`,
+    start_s: index * 2,
+    duration_s: 2,
+    origin: "computed",
+    period,
+    number: rank + 1,
+    time: rank * 25_600,
+    marks: index > 0 && rank === 0 ? ["init_change", "period_change"] : [],
+    ...over,
+  });
+}
+
+/** Table de `counts[p]` segments calculés par Period, avec le compte que le moteur en rend. */
+export function dashSegmentPage(counts: readonly number[], over: (r: SegmentView) => Partial<SegmentView> = () => ({})): SegmentPage {
+  const rows: SegmentView[] = [];
+  counts.forEach((n, period) => {
+    for (let rank = 0; rank < n; rank++) {
+      const r = dashSegment(rows.length, period, rank);
+      rows.push({ ...r, ...over(r) });
+    }
+  });
+  return {
+    total: rows.length,
+    rows,
+    tallies: counts.flatMap((count, period) =>
+      count === 0 ? [] : [{ period, origin: "computed" as const, count, numbers: [1, count] as [number, number], times: [0, (count - 1) * 25_600] as [number, number] }],
+    ),
+  };
+}
+
+/**
+ * Alignement de `syntheticDashSummary` : `v1080` (base), `v720` et `v540` sur 6 segments de la
+ * Period 0 (numéros 1 à 6), `v1080-b` (base) et `v720-b` sur 5 de la Period 1. Le segment 4 de
+ * `v720` commence 80 ms trop tard ; le segment 2 de `v540` n'est pas mesuré.
+ */
+export function syntheticDashAlignment(): AlignmentPage {
+  const variants = [0, 1, 2, 3, 4];
+  const rows: AlignmentPage["rows"] = [6, 5].flatMap((n, period) =>
+    Array.from({ length: n }, (_, rank) => {
+      const start = period * 12 + rank * 2;
+      const own = (v: number): boolean => (v < 3 ? 0 : 1) === period && !(v === 2 && rank === 1);
+      const late = (v: number): number => (v === 1 && rank === 3 ? 80 : 0);
+      return {
+        seq: period * DASH_KEY + rank,
+        reconstructed: false,
+        starts_s: variants.map((v) => (own(v) ? start + late(v) / 1000 : null)),
+        offsets_ms: variants.map((v) => (own(v) ? late(v) : null)),
+        out_of_tolerance: variants.map((v) => own(v) && late(v) > 0),
+        period,
+        number: rank + 1,
+        time: rank * 25_600,
+      };
+    }),
+  );
+  return { variants, shared: variants.map(() => []), base: 0, bases: [0, 0, 0, 3, 3], total: rows.length, rows, tolerance_ms: 40 };
 }

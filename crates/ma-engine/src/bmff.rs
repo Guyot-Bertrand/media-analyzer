@@ -488,11 +488,13 @@ pub(crate) fn fragment_segments(
             period: None,
             number: None,
             time: None,
+            manifest_events: None,
         });
     }
     Ok(SegmentPage {
         total: list.len(),
         rows: out,
+        tallies: None,
     })
 }
 

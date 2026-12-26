@@ -1,5 +1,5 @@
 // Formats et navigation partagés par l'onglet Segments et la synthèse des variantes.
-import type { EventKindName, SessionId } from "@contract";
+import type { EventKindName, SegmentOriginName, SegmentView, SessionId } from "@contract";
 import type { EngineClient } from "../../api/client";
 import { formatDecimal } from "../../i18n/format";
 import type { StoreApi } from "zustand";
@@ -9,6 +9,33 @@ import { urlParts } from "../OpenUrlDialog/url";
 
 /** Espace insécable entre une valeur et son unité. */
 export const NBSP = "\u00a0";
+
+/** Origine d'un segment (absente d'un fragment local, ou d'un moteur antérieur : le drapeau seul). */
+export function originOf(r: Pick<SegmentView, "origin" | "reconstructed">): SegmentOriginName {
+  return r.origin ?? (r.reconstructed ? "reconstructed" : "listed");
+}
+
+/** Lettre de chaque origine (jamais une couleur d'état) ; son nom : `seg-origin-<origine>`. */
+export const ORIGIN_LETTER: Record<SegmentOriginName, string> = { listed: "L", reconstructed: "R", computed: "C" };
+
+/** Place d'un segment d'un MPD, telle que le moteur la donne. */
+export interface DashPlace {
+  period?: number | null;
+  number?: number | null;
+  time?: number | null;
+}
+
+/** Vrai pour un segment d'un MPD : sa clé `seq` n'est alors pas un numéro. */
+export const hasPeriod = (p: DashPlace): boolean => p.period != null;
+
+/** `$Number$` d'un segment d'un MPD, sinon son `$Time$` ; `null` sans l'un ni l'autre (index `sidx`). */
+export function dashNumber(p: DashPlace): string | null {
+  // Tels que l'URL les écrit : sans séparateur de milliers.
+  return p.number != null ? String(p.number) : p.time != null ? `$Time$ ${p.time}` : null;
+}
+
+/** « Period[1] · 5 ». */
+export const dashPlace = (p: DashPlace): string => `Period[${p.period ?? 0}] · ${dashNumber(p) ?? "—"}`;
 
 /** Instant dans la variante : « 00:04:48.000 » (heures, minutes, secondes, millisecondes). */
 export function timecode(seconds: number): string {

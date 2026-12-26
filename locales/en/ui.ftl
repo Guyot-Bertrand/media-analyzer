@@ -2692,3 +2692,49 @@ variants-dash-align-out-tip = { $variant }: { $n ->
 variants-dash-align-window = Strip: first { $count } segments out of { $total }
 variants-dash-foot = Double-click a row or “Analyze” to analyze the Representation. The segments of a live MPD are those of its window at opening time.
 dlg-manifest-title = Manifest refused
+
+## Segments, report and position bar of an MPD (M8d)
+seg-origin-computed = computed
+seg-computed-summary = { $n ->
+    [one] { $count } computed segment · $Number$ { $first }
+   *[other] { $count } computed segments · $Number$ { $first } to { $last }
+}
+seg-computed-summary-time = { $n ->
+    [one] { $count } computed segment · $Time$ { $first }
+   *[other] { $count } computed segments · $Time$ { $first } to { $last }
+}
+seg-dash-period-segments = { $period }: { $segments }
+seg-events-manifest = { $count } manifest
+seg-dash-rank = no. { $n }
+seg-dash-table = Segment table of the Representation
+seg-dash-sub-segments-tip = Segment table of the analyzed Representation
+seg-dash-sub-events-tip = Events of the MPD EventStreams and of the segments (emsg)
+seg-dash-sub-alignment-tip = Segment starts of each Representation, compared with the base of its AdaptationSet
+seg-dash-col-n-tip = Rank in the table, all Periods together
+seg-dash-col-seq-tip = Period, then the $Number$ of the segment, else its $Time$; “—” for a segment taken from an index (sidx)
+seg-dash-col-origin-tip = Computed: from a SegmentTemplate; listed: SegmentList or index (sidx); reconstructed: found on the server, outside the live window
+seg-dash-col-start-tip = Start within the presentation
+seg-dash-col-duration-tip = Duration declared by the MPD or the index, or “≈” measured on the PTS
+seg-dash-col-events-tip = Number of events in the segment; “manifest”: from an EventStream of the MPD
+ev-dash-table = Events of the Representation
+ev-dash-none = No event found
+ev-dash-col-origin-tip = Manifest: Event of an EventStream of the MPD; segment: emsg box
+ev-dash-col-time-tip = Time within the presentation, or “not placed”
+ev-dash-col-frame-tip = Picture (decode order) at the time of the event
+al-dash-hint = Each Representation is compared with the base of its AdaptationSet
+al-dash-cell-tip = Segment { $segment }, { $variant }: start { $start }, offset { $offset }
+al-dash-cell-out-tip = Segment { $segment }, { $variant }: { $offset } from the base Representation ({ $base }), out of tolerance ({ $tolerance })
+al-dash-cell-none-tip = Segment { $segment }, { $variant }: start not measured
+al-dash-prev = Previous segments
+al-dash-next = Next segments
+al-dash-none = No segment measured yet
+al-dash-nothing = nothing to compare
+al-dash-unreachable = Representation unreachable
+variants-dash-align-base-tip = Base Representation of its AdaptationSet
+variants-dash-align-alone-tip = Only measurable Representation of its AdaptationSet: nothing to compare
+data-seg-dash-seq-tip = Period, then the $Number$ of the segment, else its $Time$
+data-seg-dash-origin-tip = Computed: from a SegmentTemplate. Listed: SegmentList or index (sidx). Reconstructed: found on the server, outside the live window
+data-seg-dash-duration-tip = Duration declared by the MPD or the index, or “≈” measured on the PTS
+tr-seg-origin-computed-tip = Segment origin: computed from a SegmentTemplate of the MPD
+bar-period-tip = Thick marks: start of a Period
+report-pos-dash = { $path }, line { $line } of the MPD: open the Manifest view on this element

@@ -317,6 +317,11 @@ impl SegmentTable {
         self.fixed.is_empty()
     }
 
+    /// Place dans le MPD et provenance de chaque ligne, dans l'ordre (vide pour HLS).
+    pub fn dash_places(&self) -> impl Iterator<Item = (DashSeg, SegmentOrigin)> + '_ {
+        self.fixed.iter().filter_map(|f| Some((f.dash?, f.origin)))
+    }
+
     /// DASH : ligne du segment du MPD (pas reconstitué) que les messages du contrôle nomment
     /// `segment` dans la Period `period` : son `$Number$`, sinon son rang dans la Period. Deux
     /// recherches dichotomiques : les Period, puis les numéros d'une Period, se suivent.
