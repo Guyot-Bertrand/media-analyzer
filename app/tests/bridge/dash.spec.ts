@@ -4,7 +4,8 @@
 // d'un MPD : avertissement d'ouverture directe, onglet Variantes, récents, rendu audio analysé ;
 // 3) MPD servi sans extension, case « Télécharger puis ouvrir » décochée : la session s'ouvre ;
 // 4) index d'un
-// `SegmentBase` lu par le contrôle de fond ; 5) MPD mal formé : la cause est dite. Valeurs attendues tirées du manifeste du corpus
+// `SegmentBase` lu par le contrôle de fond ; 5) largeur du panneau Structure à 1366 px ; 6) MPD mal
+// formé : la cause est dite. Valeurs attendues tirées du manifeste du corpus
 // (`dashLayout`), jamais de la réponse du moteur.
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -87,8 +88,15 @@ test("a local multi-period MPD: tree, then the Representation of the second Peri
   await expect(row(page, "variant:1")).toHaveAttribute("aria-current", "true", { timeout: DASH_TIMEOUT_MS });
   await ready(page);
   await expect(page.locator("#tab-segments")).toBeVisible();
-  // MPD statique : rien à reconstituer.
+  // Jamais « Reconstituer » sur un MPD.
   await expect(page.getByTestId("tree-reconstruct")).toHaveCount(0);
+  // Retour à la 1re Period : la 2e, dépliée à la main, le reste, et la ligne choisie reste active.
+  await row(page, "variant:0").click();
+  await page.getByTestId("tree-analyze-variant").click();
+  await expect(row(page, "variant:0")).toHaveAttribute("aria-current", "true", { timeout: DASH_TIMEOUT_MS });
+  await ready(page);
+  await expect(row(page, "period:1")).toHaveAttribute("aria-expanded", "true");
+  await expect(row(page, "variant:0")).toHaveClass(/st-active/);
 });
 
 test("the URL of an MPD: direct warning, Variantes tab, audio Representation, recents", async ({ app }) => {
@@ -107,13 +115,19 @@ test("the URL of an MPD: direct warning, Variantes tab, audio Representation, re
   await expect(page.getByTestId("vs-variant")).toHaveCount(of("video").length);
   await expect(page.getByTestId("vs-variant").locator("th")).toHaveText(of("video"));
   await expect(page.locator('[data-testid="tree-row"][aria-current="true"]')).toHaveCount(0);
-  // Rendu audio : table des segments, sans vue image.
+  // Barre d'état : l'hôte, pas de taille (inconnue).
+  await expect(page.getByTestId("status-host")).toHaveText(server.origin.replace(/^https?:\/\//, ""));
+  await expect(page.getByTestId("status-size")).toHaveCount(0);
+  // Rendu audio : sa table des segments s'ouvre d'elle-même, sans vue image.
   await row(page, "rendition:0").click();
   await page.getByTestId("tree-analyze-variant").click();
   await expect(row(page, "rendition:0")).toHaveAttribute("aria-current", "true", { timeout: DASH_TIMEOUT_MS });
   await expect(row(page, "rendition:0").getByTestId("tree-m9")).toContainText("analyse audio avec M9");
-  await page.locator("#tab-segments").click();
+  await expect(page.locator("#tab-segments")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByTestId("seg-table-row").first()).toBeVisible({ timeout: DASH_TIMEOUT_MS });
+  // Seule la table est lue : ni tableau de bord TR 101 290, ni débits.
+  await expect(page.locator("#tab-transport")).toHaveCount(0);
+  await expect(page.locator("#tab-bitrate")).toHaveCount(0);
   // Récents : l'URL entière y est, et se rouvre.
   await page.getByTestId("toolbar-recent").click();
   const recent = page.getByTestId("recent-row").filter({ hasText: layout.mpd });
@@ -152,6 +166,27 @@ test("an index read by the background control updates its row by itself", async 
   const audio = reps.find((r) => r.kind === "audio");
   if (audio === undefined) throw new Error("dash_single_file : aucun rendu audio");
   await expect(row(page, "rendition:0").getByTestId("tree-info")).toContainText(`${audio.segments} segments listés`, { timeout: DASH_TIMEOUT_MS });
+});
+
+test("at 1366 px the structure panel opens at the mockup's 280 px, the picture keeps its size", async ({ app }) => {
+  covers("UI.LAYOUT.02", "UI.LAYOUT.03", "UI.DASH.TREE.01");
+  test.setTimeout(120_000);
+  const { page } = app;
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await app.openPath(mpdFile("dash_multiperiod"));
+  await ready(page);
+  await page.locator("#tab-video").click();
+  const picture = page.getByTestId("video-canvas");
+  await expect(picture).toBeVisible({ timeout: DASH_TIMEOUT_MS });
+  await page.getByTestId("rail-structure").locator(".rail-button").click();
+  const panel = page.getByTestId("panel-structure");
+  await expect(panel).toBeVisible();
+  const width = (await panel.boundingBox())?.width ?? 0;
+  expect(width).toBeGreaterThan(270);
+  expect(width).toBeLessThan(290);
+  // L'image reste bornée par la hauteur : la place prise au centre ne la rétrécit pas.
+  const stage = (await page.getByTestId("video-stage").boundingBox())?.width ?? 0;
+  expect((await picture.boundingBox())?.width ?? Infinity).toBeLessThan(stage);
 });
 
 test("a malformed MPD tells its cause", async ({ app }) => {

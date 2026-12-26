@@ -21,7 +21,7 @@ import { useEngineQuery } from "../../hooks/useEngineQuery";
 import { formatDecimal, formatInt } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { publishedOf } from "../../store/app";
-import { analysisPending, cancellable, pendingAction, pendingRendition, pendingVariant, waitingRequest, type VariantTarget } from "../../store/app";
+import { analysisPending, cancellable, manifestSession, pendingAction, pendingRendition, pendingVariant, waitingRequest, type VariantTarget } from "../../store/app";
 import { useApp, useAppStore } from "../../store/context";
 import { AUDIO_CODEC_NAMES, CODEC_NAMES } from "../DataPanel/labels";
 import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
@@ -251,13 +251,7 @@ function rowTip(
     const rep = k.dash != null;
     if (k.type === "variant" && k.error !== null) tip = t(rep ? "tree-dash-error" : "tree-variant-error-tip", { reason: k.error });
     if (action === "pending") {
-      const waiting = reconstructing
-        ? rep
-          ? "tree-dash-reconstruct-pending-tip"
-          : "tree-reconstruct-pending-tip"
-        : rep
-          ? "tree-dash-pending-tip"
-          : "tree-variant-pending-tip";
+      const waiting = reconstructing ? "tree-reconstruct-pending-tip" : rep ? "tree-dash-pending-tip" : "tree-variant-pending-tip";
       tip = `${t(waiting)} — ${tip}`;
     } else if (action !== null) tip = `${t(rep ? "tree-variant-failed" : "tree-variant-failed-tip", { reason: action.failed })} — ${tip}`;
     else if (k.analyzed) tip = `${t(rep ? "tree-dash-analyzed-tip" : "tree-variant-analyzed-tip")} — ${tip}`;
@@ -698,13 +692,13 @@ function Row({
 /**
  * Variante d'une VOD dont les segments non listés ne sont pas encore reconstitués (`reconstructed`
  * absent) et dont la playlist a été lue : « Reconstituer les segments non listés » lui est proposé
- * (HLS.RECON.04). Un direct les reconstitue au contrôle, selon le réglage. MPD : l'inverse, un MPD
- * statique n'a pas de segment hors de sa fenêtre ; rien si le réglage les refuse (Ruling 43).
+ * (HLS.RECON.04). Un direct les reconstitue au contrôle, selon le réglage. Jamais sur un MPD : son
+ * contrôle reconstitue de lui-même et « Analyser » attend son résultat (Ruling 46).
  */
-function canReconstruct(root: StructureNode | null, row: TreeRow, allowed: boolean): boolean {
+function canReconstruct(root: StructureNode | null, row: TreeRow): boolean {
   const k = row.node?.kind;
-  if (root?.kind.type !== "manifest" || k?.type !== "variant" || k.error !== null || k.reconstructed !== null) return false;
-  return isDash(root) ? root.kind.live && allowed : !root.kind.live;
+  if (root?.kind.type !== "manifest" || isDash(root) || root.kind.live) return false;
+  return k?.type === "variant" && k.error === null && k.reconstructed === null;
 }
 
 /** Playlist d'une ligne de l'arbre d'un manifeste (maître, variante, rendu ; un MPD est d'un seul tenant), ou `null`. */
@@ -812,7 +806,7 @@ function ActionRow({
         </Tooltip>
       )}
       {reconstructable && (
-        <Tooltip content={t(dash ? "tree-dash-reconstruct-tip" : "tree-reconstruct-tip")}>
+        <Tooltip content={t("tree-reconstruct-tip")}>
           <button
             type="button"
             className="st-action"
@@ -841,9 +835,12 @@ function useSelect(): (row: TreeRow) => void {
   };
 }
 
-/** Ligne sélectionnée (flux du store) parmi les lignes. */
+/**
+ * Ligne sélectionnée (flux du store) parmi les lignes. Piste d'un même `track_ID` sous plusieurs
+ * segments d'initialisation : la première seule (le moteur ne dit pas lequel vaut pour l'image courante).
+ */
 function isSelected(row: TreeRow, selection: { pid: number | null; video: number | null }): boolean {
-  if (row.stream === null) return false;
+  if (row.stream === null || row.repeated) return false;
   if (row.stream.pid !== null) return row.stream.pid === selection.pid;
   return row.stream.video === selection.video && selection.video !== null;
 }
@@ -874,7 +871,6 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
   const store = useAppStore();
   const pending = useApp(pendingVariant);
   const pendingRep = useApp(pendingRendition);
-  const allowed = useApp((s) => s.settings?.ott?.reconstruct !== false);
   const busy = useApp(analysisPending);
   const canCancel = useApp(cancellable);
   const reconstructing = useApp((s) => pendingAction(s) === "reconstruct");
@@ -889,7 +885,7 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
     if (sessionId === null || busy || (k?.type !== "variant" && k?.type !== "rendition")) return;
     if (k.type === "variant" ? k.error !== null : !isAudioRep(row)) return;
     if (how === "analyze" && k.analyzed) return;
-    if (how === "reconstruct" && !canReconstruct(root, row, allowed)) return;
+    if (how === "reconstruct" && !canReconstruct(root, row)) return;
     const session = sessionId;
     setRefusal(null);
     setCancelFailure(null);
@@ -930,10 +926,6 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
     if (refusal !== null && refusal.session === sessionId && refusal.row === row.id) return { failed: refusal.message };
     return null;
   };
-  // Nœuds repliés ou dépliés par l'utilisateur (`open`) et ligne active : propres à la session qui les a vus.
-  // Propriétaire de l'état de l'arbre : la session, ou celle d'où la variante est demandée tant
-  // qu'elle attend (l'arbre ne change pas de session aux yeux de l'utilisateur).
-  const treeOwner = useApp((st) => waitingRequest(st)?.from ?? st.sessionId);
   const [folds, setFolds] = useState<{ owner: number | null; open: ReadonlyMap<string, boolean> }>({
     owner: null,
     open: new Map(),
@@ -943,10 +935,14 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
   const state = query.state;
   const value = state.status === "ready" ? state.value : state.status === "idle" ? null : state.previous;
   const root = value?.root ?? null;
+  const dash = isDash(root);
+  // Propriétaire des nœuds repliés ou dépliés par l'utilisateur (`open`) et de la ligne active. MPD :
+  // le manifeste, d'une analyse à l'autre (analyse, retour, annulation). Sinon la session, ou celle
+  // d'où la variante est demandée tant qu'elle attend.
+  const treeOwner = useApp((st) => (dash ? manifestSession(st) : (waitingRequest(st)?.from ?? st.sessionId)));
   const chosenFolds = folds.owner === treeOwner ? folds.open : new Map<string, boolean>();
   // Tout est déplié, sauf les Period d'un MPD après la première ; le choix de l'utilisateur prime.
   const collapsedIds = new Set([...chosenFolds].filter(([, open]) => !open).map(([id]) => id));
-  const dash = isDash(root);
   if (root !== null && dash) {
     const analyzedNode = analyzedOf(root);
     for (const id of foldedPeriods(root, (node) => node === analyzedNode || isPending(node))) if (!chosenFolds.has(id)) collapsedIds.add(id);
@@ -1107,7 +1103,7 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
                 action={actionOf(row)}
                 canCancel={canCancel}
                 busy={busy}
-                canReconstruct={!busy && canReconstruct(root, row, allowed)}
+                canReconstruct={!busy && canReconstruct(root, row)}
                 reconstructing={reconstructing}
                 onAnalyze={() => {
                   setActive(row.id);

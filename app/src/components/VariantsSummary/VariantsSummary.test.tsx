@@ -256,3 +256,44 @@ test("DASH segments: to read, unknown, or counted in the window; never a zero", 
   expect(cell(1)).toBe("—");
   expect(cell(2)).toBe("6 segments · 12 s");
 });
+
+test("a DASH audio Representation: a tip that agrees with the tree, its wait shown with Cancel", async () => {
+  covers("DASH.VAR.03");
+  let analyzed = false;
+  const base = syntheticDashSummary();
+  const transport = dashEngine()
+    .on("variants", (r) => ({ type: "ready", session: r.session, value: { ...base, renditions: base.renditions.map((x) => ({ ...x, analyzed })) } }))
+    .on("analyze_rendition", () => 2)
+    .on("analyze_variant", () => 3);
+  const { store } = renderWithApp(<VariantsSummary />, { transport, state: READY });
+  await waitFor(() => expect(screen.getAllByTestId("vs-variant")).toHaveLength(5));
+  const audio = (): HTMLElement => screen.getByTestId("vs-rendition");
+  expect(plain(within(audio()).getByText("Avec M9").getAttribute("data-tip"))).toBe(
+    "Analyse audio avec M9. Table des segments et événements : « Analyser cette Representation » dans l'arbre",
+  );
+  const emit = (session: number, state: "opening" | "ready") =>
+    act(async () => {
+      transport.emit({ type: "session", session, state, error: null });
+      await Promise.resolve();
+    });
+  await act(async () => store.getState().analyzeRendition(0, null));
+  await emit(2, "opening");
+  await waitFor(() => expect(audio()).toHaveAttribute("aria-busy", "true"));
+  expect(audio()).toHaveAttribute("data-led", "run");
+  expect(audio()).toHaveTextContent("Analyse en attente");
+  const cancel = within(audio()).getByTestId("vs-cancel");
+  cancel.focus();
+  fireEvent.click(cancel);
+  await waitFor(() =>
+    expect(transport.calls.filter((c) => c.method === "analyze_variant").map((c) => c.request)).toEqual([{ session: 2, variant: null }]),
+  );
+  await emit(3, "opening");
+  await emit(3, "ready");
+  await waitFor(() => expect(audio()).not.toHaveAttribute("aria-busy"));
+  // « Annuler » parti : le focus reste dans la synthèse.
+  await waitFor(() => expect(screen.getByTestId("variants-summary").contains(document.activeElement)).toBe(true));
+  // Analysée : dite comme telle.
+  analyzed = true;
+  await emit(4, "ready");
+  await waitFor(() => expect(within(audio()).getByTestId("vs-analyzed")).toBeInTheDocument());
+});

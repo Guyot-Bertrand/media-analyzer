@@ -46,7 +46,7 @@ import { SyntaxView } from "../SyntaxView/SyntaxView";
 import { TransportView } from "../TransportView/TransportView";
 import { BitrateView } from "../BitrateView/BitrateView";
 import { useStructure } from "../StructureTree/useStructure";
-import { LED_OF_STATE, analyzedOf, bmffSource } from "../StructureTree/tree";
+import { LED_OF_STATE, analyzedOf, bmffSource, isDashRendition } from "../StructureTree/tree";
 import { SegmentsView } from "../SegmentsView/SegmentsView";
 import { BoxesView } from "../BoxesView/BoxesView";
 import { FragmentInitPrompt, INIT_SHORTCUT } from "../FragmentInitPrompt/FragmentInitPrompt";
@@ -58,7 +58,7 @@ import { analysisPending } from "../../store/app";
 import { ThumbnailBar, type NavActions } from "../ThumbnailBar/ThumbnailBar";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { VideoView } from "../VideoView/VideoView";
-import { NARROW_WIDTH, PANEL_IDS, afterUserResize, defaultHidden, layoutFor, type PanelId } from "./layout";
+import { NARROW_WIDTH, PANEL_IDS, afterUserResize, chosenSizes, defaultHidden, layoutFor, shownLayout, type PanelId } from "./layout";
 import { StreamHead } from "./StreamHead";
 import { fedByTransport, transportRunning } from "./exportPartial";
 import "./AppShell.css";
@@ -186,7 +186,7 @@ export function AppShell(): JSX.Element {
   const updatePrefs = (p: Partial<UiPrefs>): void => store.getState().updatePrefs(p);
   const narrow = useNarrow();
   const hidden: PanelHidden = prefs.hidden ?? defaultHidden(narrow);
-  const layouts = layoutFor(prefs.layout, hidden);
+  const layouts = layoutFor(shownLayout(prefs.layout, narrow), hidden);
   const hGroup = useGroupRef();
   const vGroup = useGroupRef();
   const navActions = useRef<NavActions | null>(null);
@@ -216,7 +216,7 @@ export function AppShell(): JSX.Element {
       if (size !== undefined) sizes[id] = size;
     }
     const { prefs: p } = store.getState();
-    updatePrefs(afterUserResize(p.layout, p.hidden ?? hidden, sizes));
+    updatePrefs(afterUserResize(p.layout, p.hidden ?? hidden, chosenSizes(p.layout, sizes, narrow)));
   };
 
   // Arbre de structure : une lecture pour l'arbre, son rail et le genre du flux sélectionné.
@@ -240,7 +240,8 @@ export function AppShell(): JSX.Element {
   const analyzedNode = manifest === null || !ready ? null : analyzedOf(manifest);
   // Source ISO BMFF (M8b) : onglets et onglet par défaut de `Main.dc.html`.
   const source = bmffSource(root);
-  const tabs = tabsFor({ kind }, MVP_TABS, manifest === null ? null : { analyzed: analyzedNode !== null }, source);
+  const audioRep = isDashRendition(analyzedNode) ? analyzedNode.id : null;
+  const tabs = tabsFor({ kind }, MVP_TABS, manifest === null ? null : { analyzed: analyzedNode !== null, tableOnly: audioRep !== null }, source);
   const tabLeds = useTabLeds(ready ? sessionId : null);
   const leds = {
     ...tabLeds,
@@ -254,6 +255,13 @@ export function AppShell(): JSX.Element {
   if (viewRequest !== null && viewRequest.nonce !== seenView) {
     setSeenView(viewRequest.nonce);
     setChosenTab(viewRequest.tab);
+  }
+  // Representation audio d'un MPD tout juste analysée : l'onglet choisi avant cède à sa table des
+  // segments, premier onglet (DASH.VAR.03) ; un choix fait ensuite est gardé.
+  const [seenAudio, setSeenAudio] = useState<string | null>(null);
+  if (audioRep !== seenAudio) {
+    setSeenAudio(audioRep);
+    if (audioRep !== null) setChosenTab(null);
   }
   // Rapport d'un manifeste (RPT.POS.01, HLS.RECON.07) : un message de manifeste ouvre la vue
   // Manifeste à sa ligne ; les messages des segments reconstitués sont marqués.

@@ -8,7 +8,7 @@ import { covers } from "../../test/covers";
 import { contrast, themeTokens } from "../../test/contrast";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
-import { syntheticDashTree } from "../../test/fixtures/syntheticDash";
+import { dashNode, syntheticDashTree } from "../../test/fixtures/syntheticDash";
 import { mp4Track, ottVariant, syntheticOttTree } from "../../test/fixtures/syntheticTree";
 import { installPanelGeometry } from "../../test/panelGeometry";
 import { renderWithApp } from "../../test/render";
@@ -29,6 +29,41 @@ const serve = (tree: Structure | (() => Structure)): FakeTransport =>
   new FakeTransport()
     .on("structure", (r) => ({ type: "ready", session: r.session, value: typeof tree === "function" ? tree() : tree }))
     .on("select_video", (r) => ({ session: r.session, value: null }));
+
+/** Moteur dont chaque demande ouvre une session (2, 3…) qui analyse ce qui est demandé ; états émis par le test. */
+function dashSessions() {
+  type Target = { variant?: number | null; rendition?: number };
+  const which = new Map<number, Target>();
+  const ready = new Set<number>();
+  let next = 2;
+  let refused = false;
+  const ask = (target: Target): number => {
+    if (refused) return { type: "invalid_request", field: "variant" } as never;
+    which.set(next, target);
+    return next++;
+  };
+  const transport = new FakeTransport()
+    .on("structure", (r) => {
+      const w = ready.has(r.session) ? which.get(r.session) : undefined;
+      return { type: "ready", session: r.session, value: syntheticDashTree({ analyzed: w?.variant ?? null, audioAnalyzed: w?.rendition === 0 }) };
+    })
+    .on("session", (() => syntheticReadySession(next - 1)))
+    .on("analyze_variant", (r) => ask({ variant: r.variant }))
+    .on("analyze_rendition", (r) => ask({ rendition: r.rendition }))
+    .on("select_video", (r) => ({ session: r.session, value: null }));
+  return {
+    transport,
+    refuse: () => {
+      refused = true;
+    },
+    emit: (session: number, state: "opening" | "ready") =>
+      act(async () => {
+        if (state === "ready") ready.add(session);
+        transport.emit({ type: "session", session, state, error: null });
+        await Promise.resolve();
+      }),
+  };
+}
 
 const rows = (): HTMLElement[] => screen.getAllByTestId("tree-row");
 const ids = (): (string | undefined)[] => rows().map((r) => r.dataset["node"]);
@@ -248,25 +283,69 @@ describe("DASH tree", () => {
     expect(screen.queryByTestId("tree-analyze-variant")).toBeNull();
   });
 
-  test("« Reconstituer » only on a live MPD, and only with the setting on", async () => {
+  test("« Reconstituer » is never offered on an MPD: its control already does it", async () => {
     covers("DASH.VAR.04");
-    const settings = (reconstruct: boolean) => {
-      return { ...syntheticSettings(), ott: { reconstruct, align_tolerance_ms: 0 } };
-    };
-    for (const [live, on, shown] of [
-      [true, true, true],
-      [true, false, false],
-      [false, true, false],
-    ] as const) {
+    for (const live of [true, false]) {
       const { unmount } = renderWithApp(<Harness />, {
         transport: serve(syntheticDashTree({ live })),
-        state: { ...READY, settings: settings(on) },
+        state: { ...READY, settings: { ...syntheticSettings(), ott: { reconstruct: true, align_tolerance_ms: 0 } } },
       });
       await loaded();
       fireEvent.click(row("variant:0"));
-      expect([live, on, screen.queryByTestId("tree-reconstruct") !== null]).toEqual([live, on, shown]);
+      expect(screen.getByTestId("tree-analyze-variant")).toBeInTheDocument();
+      expect(screen.queryByTestId("tree-reconstruct")).toBeNull();
       unmount();
     }
+  });
+
+  test("folds and active row survive an analysis, its cancellation and a refusal; another MPD starts afresh", async () => {
+    covers("UI.DASH.TREE.01", "DASH.VAR.04");
+    const e = dashSessions();
+    renderWithApp(<Harness />, { transport: e.transport, state: READY });
+    await loaded();
+    const open = (node: string): string | null => row(node).getAttribute("aria-expanded");
+    const active = (): string | undefined => rows().find((r) => r.classList.contains("st-active"))?.dataset["node"];
+    // Period[1] dépliée, un ensemble de Period[0] replié.
+    fireEvent.click(row("period:1"));
+    fireEvent.keyDown(screen.getByTestId("tree"), { key: "ArrowRight" });
+    fireEvent.click(row("aset:0:2"));
+    fireEvent.keyDown(screen.getByTestId("tree"), { key: "ArrowLeft" });
+    const kept = (): void => {
+      expect([open("period:1"), open("aset:0:2")]).toEqual(["true", "false"]);
+    };
+    kept();
+    // Analyse dans Period[0], jusqu'à la session prête, puis une seconde à la suite.
+    for (const [node, session] of [["variant:1", 2], ["variant:2", 3]] as const) {
+      fireEvent.click(row(node));
+      fireEvent.click(screen.getByTestId("tree-analyze-variant"));
+      await e.emit(session, "opening");
+      await e.emit(session, "ready");
+      await waitFor(() => expect(row(node)).toHaveAttribute("aria-current", "true"));
+      kept();
+      expect(active()).toBe(node);
+    }
+    // Annulation d'une Representation de Period[1] : elle reste sous les yeux.
+    fireEvent.click(row("variant:4"));
+    fireEvent.click(screen.getByTestId("tree-analyze-variant"));
+    await e.emit(4, "opening");
+    fireEvent.click(await screen.findByTestId("tree-analyze-cancel"));
+    await e.emit(5, "opening");
+    await e.emit(5, "ready");
+    await waitFor(() => expect(row("variant:2")).toHaveAttribute("aria-current", "true"));
+    kept();
+    expect(active()).toBe("variant:4");
+    // Refus : la session ne change pas, l'arbre non plus.
+    e.refuse();
+    fireEvent.click(screen.getByTestId("tree-analyze-variant"));
+    await waitFor(() => expect(within(row("variant:4")).getByTestId("tree-variant-state")).toHaveAttribute("data-state", "failed"));
+    kept();
+    expect(active()).toBe("variant:4");
+    // Un autre manifeste (session ouverte sans demande) : replis par défaut.
+    await e.emit(50, "opening");
+    await e.emit(50, "ready");
+    await waitFor(() => expect(open("period:1")).toBe("false"));
+    expect(open("aset:0:2")).toBe("true");
+    expect(active()).toBe("manifest");
   });
 
   test("an index still to read says so, then the row updates by itself", async () => {
@@ -310,6 +389,24 @@ describe("DASH tree", () => {
     errors.mockRestore();
   });
 
+  test("row ids do not depend on folds, and one track only is selected", async () => {
+    covers("UI.DASH.TREE.01", "STRUCT.TREE.06");
+    const init = (n: number) => dashNode(`init:${n}`, { type: "init_segment", index: n, uri: `init-${n}.m4s` }, [mp4Track(1)]);
+    renderWithApp(<Harness />, {
+      transport: serve(syntheticDashTree({ analyzed: 0, children: [init(0), init(1)] })),
+      state: { ...READY, selection: { pid: 1, video: 1 } },
+    });
+    await loaded();
+    const picked = (): (string | undefined)[] => rows().filter((r) => r.getAttribute("aria-selected") === "true").map((r) => r.dataset["node"]);
+    expect(picked()).toEqual(["track:1"]);
+    // Seconde piste active, puis le premier segment d'initialisation replié : elle reste la même ligne.
+    const second = ids().filter((i) => i?.includes("track:1"))[1];
+    fireEvent.click(row("init:0"));
+    fireEvent.keyDown(screen.getByTestId("tree"), { key: "ArrowLeft" });
+    expect(ids().filter((i) => i?.includes("track:1"))).toEqual([second]);
+    expect(picked()).toEqual([]);
+  });
+
   test("live_mark_in_root_and_status: a readable mark in both", async () => {
     covers("DASH.LIVE.01");
     const shell = (
@@ -336,23 +433,51 @@ describe("DASH tree", () => {
     expect(plain(screen.getByTestId("status-format").textContent)).toBe("DASH · static · 2 Period");
   });
 
-  test("the shell finds the analyzed Representation under its AdaptationSet: Segments tab open", async () => {
-    covers("DASH.VAR.04");
-    const shell = (
-      <OpenFlowProvider>
-        <SettingsFlowProvider>
-          <AppShell />
-        </SettingsFlowProvider>
-      </OpenFlowProvider>
-    );
-    const first = renderWithApp(shell, { prefs: { hidden: { structure: false, data: true, report: true } }, transport: serve(syntheticDashTree()), state: READY });
+  const shell = (
+    <OpenFlowProvider>
+      <SettingsFlowProvider>
+        <AppShell />
+      </SettingsFlowProvider>
+    </OpenFlowProvider>
+  );
+  const PREFS = { hidden: { structure: false, data: true, report: true } };
+  const selectedTab = (): (string | undefined)[] =>
+    [...document.querySelectorAll('[role="tab"][aria-selected="true"]')].map((el) => el.id).filter((id) => id.startsWith("tab-"));
+
+  test("the shell finds the analyzed Representation under its AdaptationSet: an audio one opens Segments by itself", async () => {
+    covers("DASH.VAR.04", "DASH.VAR.03");
+    const e = dashSessions();
+    renderWithApp(shell, { prefs: PREFS, transport: e.transport, state: READY });
     await loaded();
-    // Aucune analysée : l'onglet Variantes est celui qui s'ouvre.
-    await waitFor(() => expect(document.getElementById("tab-variants")).toHaveAttribute("aria-selected", "true"));
+    // Aucune analysée : l'onglet Variantes est celui qui s'ouvre. Choisi à la main, il cède aussi la place.
+    await waitFor(() => expect(selectedTab()).toEqual(["tab-variants"]));
     expect(document.getElementById("tab-segments")).toBeNull();
-    first.unmount();
-    renderWithApp(shell, { prefs: { hidden: { structure: false, data: true, report: true } }, transport: serve(syntheticDashTree({ audioAnalyzed: true })), state: READY });
+    fireEvent.click(document.getElementById("tab-variants") as HTMLElement);
+    fireEvent.click(row("rendition:0"));
+    fireEvent.click(screen.getByTestId("tree-analyze-variant"));
+    await e.emit(2, "opening");
+    await e.emit(2, "ready");
+    await waitFor(() => expect(row("rendition:0")).toHaveAttribute("aria-current", "true"));
+    await waitFor(() => expect(selectedTab()).toEqual(["tab-segments"]));
+    // Un choix fait ensuite est gardé.
+    fireEvent.click(document.getElementById("tab-manifest") as HTMLElement);
+    expect(selectedTab()).toEqual(["tab-manifest"]);
+  });
+
+  test("an audio Representation has no Transport nor Bitrate tab, which have nothing to show; an HLS rendition keeps them", async () => {
+    covers("DASH.VAR.03");
+    const tabs = (): string[] => [...document.querySelectorAll('.center-head [role="tab"]')].map((el) => el.id);
+    const first = renderWithApp(shell, { prefs: PREFS, transport: serve(syntheticDashTree({ audioAnalyzed: true })), state: READY });
     await loaded();
-    await waitFor(() => expect(document.getElementById("tab-segments")).not.toBeNull());
+    await waitFor(() => expect(tabs()).toEqual(["tab-segments", "tab-manifest", "tab-variants"]));
+    first.unmount();
+    const hls = syntheticOttTree([ottVariant(1)]);
+    const audio = hls.root.children.find((c) => c.kind.type === "rendition");
+    if (audio?.kind.type !== "rendition") throw new Error("rendu absent");
+    audio.kind.analyzed = true;
+    renderWithApp(shell, { prefs: PREFS, transport: serve(hls), state: READY });
+    await loaded();
+    await waitFor(() => expect(selectedTab()).toEqual(["tab-transport"]));
+    expect(tabs()).toEqual(["tab-transport", "tab-bitrate", "tab-segments", "tab-manifest", "tab-variants"]);
   });
 });

@@ -53,6 +53,12 @@ export const BOXES_TAB: TabSpec = { id: "boxes", labelId: "tab-boxes", available
  */
 export interface OttTabs {
   analyzed: boolean;
+  /**
+   * Representation audio d'un MPD (DASH.VAR.03) : le moteur n'en lit que la table des segments, ni
+   * trames ni paquets. Aucun onglet de flux (Transport et Débits n'auraient rien à montrer) :
+   * Segments est le premier, donc celui qui s'ouvre.
+   */
+  tableOnly?: boolean;
 }
 
 /**
@@ -91,7 +97,7 @@ export function tabsFor(
   const kind = selection.kind;
   if (ott !== null) {
     if (!ott.analyzed || kind === null) return [{ ...OTT_TABS.variants }, { ...OTT_TABS.manifest }];
-    const base = rules.filter((r) => r.kinds.includes(kind)).map((r) => ({ ...r.spec }));
+    const base = ott.tableOnly === true ? [] : rules.filter((r) => r.kinds.includes(kind)).map((r) => ({ ...r.spec }));
     return [...base, { ...OTT_TABS.segments }, { ...OTT_TABS.manifest }, { ...OTT_TABS.variants }];
   }
   if (kind === null) return MVP_TABS.map((r) => ({ ...r.spec, available: false }));

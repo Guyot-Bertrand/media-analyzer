@@ -748,6 +748,37 @@ describe("DASH marks", () => {
     expect(screen.queryByTestId("status-encrypted")).toBeNull();
   });
 
+  test("a network source shows its host, never « 0 o »; an unknown size is left out", () => {
+    covers("UI.STATUS.01", "DASH.OPEN.01");
+    const of = (path: string, size: number): Session => {
+      const s = syntheticReadySession(1);
+      if (s.file === null) throw new Error("fichier absent");
+      return { ...s, file: { ...s.file, path, name: "live.mpd", size } };
+    };
+    const url = "https://user:secret@cdn.example:8443/a/live.mpd?token=1";
+    for (const [locale, tip, known] of [
+      ["fr", "Hôte de la source réseau ; taille totale inconnue", "Hôte de la source réseau"],
+      ["en", "Network source host; total size unknown", "Network source host"],
+    ] as const) {
+      const first = renderBar({ session: of(url, 0), root: syntheticDashTree().root, locale });
+      const host = screen.getByTestId("status-host");
+      expect(host).toHaveTextContent("cdn.example:8443");
+      expect(host.textContent).not.toContain("secret");
+      expect(plain(host.getAttribute("data-tip"))).toBe(tip);
+      expect(host).toHaveAttribute("tabindex", "0");
+      expect(screen.queryByTestId("status-size")).toBeNull();
+      first.unmount();
+      const second = renderBar({ session: of(url, 2_000_000), root: syntheticDashTree().root, locale });
+      expect(plain(screen.getByTestId("status-host").getAttribute("data-tip"))).toBe(known);
+      expect(screen.getByTestId("status-size")).toBeInTheDocument();
+      second.unmount();
+    }
+    // MPD local sans Representation analysée : ni hôte, ni taille inventée.
+    renderBar({ session: of("/home/demo/live.mpd", 0), root: syntheticDashTree().root });
+    expect(screen.queryByTestId("status-host")).toBeNull();
+    expect(screen.queryByTestId("status-size")).toBeNull();
+  });
+
   test("an HLS manifest keeps its bar unchanged", () => {
     covers("HLS.ENC.01");
     renderBar({ root: syntheticOttTree([ottVariant(1)], { live: true, encrypted: true }).root });

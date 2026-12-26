@@ -11,7 +11,7 @@ import { asFailure } from "../../api/errors";
 import { useEngineQuery, valueOf } from "../../hooks/useEngineQuery";
 import { formatInt, formatTrimmed } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
-import { analysisPending, cancellable, pendingVariant, waitingRequest, type VariantTarget } from "../../store/app";
+import { analysisPending, cancellable, pendingRendition, pendingVariant, waitingRequest, type VariantTarget } from "../../store/app";
 import { useApp, useAppStore } from "../../store/context";
 import { LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
@@ -233,6 +233,7 @@ export function VariantsSummary({
   const waiting = useApp((s) => analysisPending(s) && s.session?.state === "opening");
   const session = (ready || waiting) && sessionId !== null ? sessionId : null;
   const pending = useApp(pendingVariant);
+  const pendingRep = useApp(pendingRendition);
   const busy = useApp(analysisPending);
   const canCancel = useApp(cancellable);
   const owner = useApp((s) => waitingRequest(s)?.from ?? s.sessionId);
@@ -250,7 +251,7 @@ export function VariantsSummary({
    * l'attente finie (`settle`), la ligne de la variante analysée, sinon le bouton « Analyser » de la
    * variante demandée, sinon la synthèse ; après un refus, le bouton « Analyser ».
    */
-  const focusWanted = useRef<{ what: "cancel" | "settle" | "analyze"; variant: number } | null>(null);
+  const focusWanted = useRef<{ what: "cancel" | "settle" | "analyze"; variant: number | null } | null>(null);
   const settled = q.status === "ready" && !busy;
   // Remonté pendant une attente (la vue disparaît le temps que l'arbre de la session ouverte
   // arrive) avec le focus perdu : l'intention est reprise de la demande en cours du store.
@@ -332,7 +333,7 @@ export function VariantsSummary({
     // Le bouton disparaît : le focus ira, l'attente finie, à la ligne de la variante d'avant.
     const back = store.getState().variantRequest?.previous;
     const variant = back?.kind === "variant" ? back.index : pending;
-    if (variant !== null) focusWanted.current = { what: "settle", variant };
+    if (variant !== null || pendingRep !== null) focusWanted.current = { what: "settle", variant };
     store
       .getState()
       .cancelVariant()
@@ -352,6 +353,20 @@ export function VariantsSummary({
     return seconds === null ? count : `${count} · ${durationLabel(seconds).text.replace(/ /g, NBSP)}`;
   };
 
+  /** Attente d'une variante ou d'un rendu, avec « Annuler » dès qu'elle est annulable. */
+  const pendingAction = (
+    <span className="vs-pending">
+      <span className="vs-pending-text">{t("tree-variant-pending")}</span>
+      {canCancel && (
+        <Tooltip content={t("tree-analyze-cancel-tip")}>
+          <button type="button" className="vs-button" data-testid="vs-cancel" onClick={cancel}>
+            {t("tree-analyze-cancel")}
+          </button>
+        </Tooltip>
+      )}
+    </span>
+  );
+
   const variantRow = (v: VariantSummaryRow): JSX.Element => {
     const unreachable = v.error !== null;
     const isPending = pending === v.variant;
@@ -367,18 +382,7 @@ export function VariantsSummary({
         </span>
       );
     } else if (isPending) {
-      action = (
-        <span className="vs-pending">
-          <span className="vs-pending-text">{t("tree-variant-pending")}</span>
-          {canCancel && (
-            <Tooltip content={t("tree-analyze-cancel-tip")}>
-              <button type="button" className="vs-button" data-testid="vs-cancel" onClick={cancel}>
-                {t("tree-analyze-cancel")}
-              </button>
-            </Tooltip>
-          )}
-        </span>
-      );
+      action = pendingAction;
     } else if (unreachable) {
       action = <span className="vs-none">—</span>;
     } else {
@@ -459,13 +463,14 @@ export function VariantsSummary({
   };
 
   const renditionRow = (r: RenditionSummaryRow): JSX.Element => {
-    const led = LED_OF_STATE[r.led];
+    const isPending = pendingRep === r.rendition;
+    const led: LedState = isPending ? "run" : LED_OF_STATE[r.led];
     const kind = t(`tree-rendition-${r.kind}`);
     const d = r.dash ?? null;
     const codecs = d === null ? r.group_id : (summary.sets?.find((s) => s.period === d.period && s.aset === d.aset)?.codecs ?? "—");
     const label = d !== null ? d.rep_id : r.language === null ? `${kind} · ${r.name}` : t("tree-rendition-lang", { kind, language: r.language });
     return (
-      <tr key={`r${r.rendition}`} className="vs-row" data-testid="vs-rendition" data-rendition={r.rendition} aria-current={r.analyzed ? "true" : undefined}>
+      <tr key={`r${r.rendition}`} className="vs-row" data-testid="vs-rendition" data-rendition={r.rendition} data-led={led} aria-current={r.analyzed && !(d !== null && busy) ? "true" : undefined} aria-busy={isPending || undefined}>
         <td>
           <Led state={led} size={12} label={t(LED_LABEL_IDS[led])} />
         </td>
@@ -485,8 +490,14 @@ export function VariantsSummary({
           <td>{d.protected ? t("variants-dash-protected") : <span className="vs-none">{t("vs-clear")}</span>}</td>
         )}
         <td className="vs-action">
-          {r.kind === "audio" ? (
-            <Tooltip content={t("vs-m9-tip")}>
+          {isPending ? (
+            pendingAction
+          ) : d !== null && r.analyzed && !busy ? (
+            <span className="vs-analyzed" data-testid="vs-analyzed">
+              {t("vs-analyzed")}
+            </span>
+          ) : r.kind === "audio" ? (
+            <Tooltip content={t(d === null ? "vs-m9-tip" : "variants-dash-m9-tip")}>
               <span className="vs-m9" tabIndex={0}>
                 {t("vs-m9")}
               </span>

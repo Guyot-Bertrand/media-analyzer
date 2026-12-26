@@ -30,6 +30,7 @@ import {
   LOCK_PATH,
   isEncrypted,
 } from "../StructureTree/tree";
+import { urlParts } from "../OpenUrlDialog/url";
 import { isDash, mpdType } from "../StructureTree/dash";
 import { useOptionalSettingsFlow } from "../SettingsDialog/settingsFlow";
 import { fileFormat } from "./fileFormat";
@@ -266,6 +267,8 @@ export function StatusBar({
 
   const connectionLed: LedState =
     connection === "up" ? "ok" : connection === "connecting" ? "run" : "warn";
+  // Source réseau : son hôte, sans les identifiants de l'URL (le nom donne l'URL entière).
+  const host = file !== null && /^https?:\/\//i.test(file.path) ? urlParts(file.path).host : "";
   const resolvedLang = locale === "en" ? "en" : locale === "fr" ? "fr" : null;
 
   return (
@@ -288,17 +291,47 @@ export function StatusBar({
               {file.name}
             </span>
           </Tooltip>
-          <Tooltip
-            content={t("status-size-tip", { bytes: formatInt(file.size, l) })}
-          >
-            <span
-              className="sb-item mono"
-              tabIndex={0}
-              data-testid="status-size"
+          {host !== "" && (
+            <Tooltip
+              content={t(file.size > 0 ? "status-host-tip" : "status-host-unsized-tip")}
             >
-              {formatBytes(file.size, l)}
-            </span>
-          </Tooltip>
+              <span
+                className="sb-item mono"
+                tabIndex={0}
+                data-testid="status-host"
+                translate="no"
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  role="img"
+                  aria-label="URL"
+                >
+                  <path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18" />
+                </svg>
+                {host}
+              </span>
+            </Tooltip>
+          )}
+          {/* Taille 0 : inconnue (manifeste sans variante analysée), jamais « 0 o ». */}
+          {file.size > 0 && (
+            <Tooltip
+              content={t("status-size-tip", { bytes: formatInt(file.size, l) })}
+            >
+              <span
+                className="sb-item mono"
+                tabIndex={0}
+                data-testid="status-size"
+              >
+                {formatBytes(file.size, l)}
+              </span>
+            </Tooltip>
+          )}
           <FormatItem format={fileFormat(file.root, root)} />
           {isDash(root) && root?.kind.type === "manifest" && root.kind.live && (
             <Tooltip content={t("tree-dash-live-tip")}>

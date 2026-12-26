@@ -71,6 +71,8 @@ export interface TreeRow {
   pcr: boolean;
   /** Programme : place de son PCR quand aucun de ses flux ne le porte. */
   pcrPlace: PcrPlace | null;
+  /** Piste dont le `track_ID` est déjà celui d'une ligne précédente (autre segment d'initialisation). */
+  repeated: boolean;
 }
 
 /**
@@ -205,13 +207,15 @@ export function pcrPlace(program: StructureNode, streams: ReadonlyMap<number, nu
 /**
  * Lignes visibles de l'arbre, parent avant enfants, dans l'ordre du moteur ; les enfants d'un nœud
  * replié (`collapsed`) sont omis. Un identifiant déjà vu (deux segments d'initialisation d'un MPD à
- * plusieurs Period ont chacun leur piste 1) prend celui de son parent en tête.
+ * plusieurs Period ont chacun leur piste 1) prend celui de son parent en tête ; l'arbre entier est
+ * parcouru, replis compris : un identifiant n'en dépend jamais.
  */
 export function treeRows(root: StructureNode, collapsed: ReadonlySet<string>): TreeRow[] {
   const rows: TreeRow[] = [];
   const streams = streamPrograms(root);
   const seen = new Set<string>();
-  const visit = (node: StructureNode, depth: number, parent: string | null): void => {
+  const tracks = new Set<number>();
+  const visit = (node: StructureNode, depth: number, parent: string | null, shown: boolean): void => {
     const k = node.kind;
     const id = seen.has(node.id) && parent !== null ? `${parent}/${node.id}` : node.id;
     seen.add(id);
@@ -225,6 +229,12 @@ export function treeRows(root: StructureNode, collapsed: ReadonlySet<string>): T
     else if (k.type === "raw_es") stream = { pid: null, video: k.video };
     // Piste MP4 (M8b) : son track_ID tient lieu de PID.
     else if (k.type === "track") stream = { pid: k.track_id, video: k.video };
+    const repeated = k.type === "track" && tracks.has(k.track_id);
+    if (k.type === "track") tracks.add(k.track_id);
+    if (!shown) {
+      for (const child of node.children) visit(child, depth + 1, id, false);
+      return;
+    }
     rows.push({
       id,
       depth,
@@ -239,10 +249,10 @@ export function treeRows(root: StructureNode, collapsed: ReadonlySet<string>): T
       notAnalysed: isNotAnalysed(node),
       pcr: (k.type === "stream" && k.carries_pcr) || place?.type === "pmt",
       pcrPlace: place,
+      repeated,
     });
-    if (!expanded) return;
-    for (const child of node.children) visit(child, depth + 1, id);
-    if (pcrPid !== null) {
+    for (const child of node.children) visit(child, depth + 1, id, expanded);
+    if (expanded && pcrPid !== null) {
       rows.push({
         id: `${id}/pcr`,
         depth: depth + 1,
@@ -257,10 +267,11 @@ export function treeRows(root: StructureNode, collapsed: ReadonlySet<string>): T
         notAnalysed: false,
         pcr: true,
         pcrPlace: null,
+        repeated: false,
       });
     }
   };
-  visit(root, 0, null);
+  visit(root, 0, null, true);
   return rows;
 }
 
@@ -340,6 +351,11 @@ export function ottNodes(manifest: StructureNode): StructureNode[] {
 /** Variante ou rendu analysé d'un manifeste, ou `null`. */
 export function analyzedOf(manifest: StructureNode): StructureNode | null {
   return ottNodes(manifest).find((c) => (c.kind.type === "variant" || c.kind.type === "rendition") && c.kind.analyzed) ?? null;
+}
+
+/** Representation audio d'un MPD (rendu ; DASH.VAR.03). */
+export function isDashRendition(node: StructureNode | null): node is StructureNode {
+  return node?.kind.type === "rendition" && node.kind.dash != null;
 }
 
 type Variant = Extract<NodeKind, { type: "variant" }>;

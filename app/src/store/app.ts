@@ -74,6 +74,8 @@ export interface VariantTarget {
 export interface VariantRequest {
   /** Session d'où la variante est demandée. */
   from: SessionId;
+  /** Première session du manifeste : celle qui l'a ouvert, avant toute demande ([`manifestSession`]). */
+  origin: SessionId;
   /** Variante attendue (`null` : retour à un rendu analysé avant la demande). */
   variant: number | null;
   /** Rendu attendu (Representation audio d'un MPD, DASH.VAR.03) ; `variant` est alors `null`. */
@@ -149,6 +151,18 @@ export function waitingRequest(s: Pick<AppState, "variantRequest" | "sessionId" 
   if (s.sessionId === r.from) return r;
   const derived = r.session === null ? s.sessionId > r.from : s.sessionId === r.session;
   return derived && s.session?.state === "opening" ? r : null;
+}
+
+/**
+ * Session qui a ouvert le manifeste de la session courante : celle-ci, ou celle d'où sont parties, de
+ * proche en proche, les demandes (analyse, retour) qui ont mené à elle. Une session ouverte sans
+ * demande est la sienne : un autre manifeste.
+ */
+export function manifestSession(s: Pick<AppState, "variantRequest" | "sessionId">): number | null {
+  const r = s.variantRequest;
+  if (r === null || s.sessionId === null) return s.sessionId;
+  const derived = r.session === null ? s.sessionId > r.from : s.sessionId === r.session;
+  return derived || s.sessionId === r.from ? r.origin : s.sessionId;
 }
 
 /**
@@ -548,7 +562,8 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     if (from === null || waitingRequest(s) !== null) return Promise.resolve();
     const { index } = target;
     const wanted = target.kind === "variant" ? { variant: index } : { variant: null, rendition: index };
-    set({ variantRequest: { from, ...wanted, session: null, previous, kind: "analysis", action } });
+    const before = s.variantRequest;
+    set({ variantRequest: { from, origin: manifestSession(s) ?? from, ...wanted, session: null, previous, kind: "analysis", action } });
     const sent =
       target.kind === "rendition"
         ? client.call("analyze_rendition", { session: from, rendition: index })
@@ -562,7 +577,8 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
         );
       },
       (e: unknown) => {
-        set((cur) => (cur.variantRequest?.from === from ? { variantRequest: null } : {}));
+        // Refus : la demande d'avant, qui a mené à la session courante, reprend sa place.
+        set((cur) => (cur.variantRequest?.from === from ? { variantRequest: before } : {}));
         throw e;
       },
     );
@@ -654,6 +670,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
       // répondre, et un second clic ou Échap n'a plus rien à annuler.
       const back: VariantRequest = {
         from: r.session,
+        origin: r.origin,
         variant: r.previous?.kind === "variant" ? r.previous.index : null,
         session: null,
         previous: null,
@@ -683,6 +700,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
       const session = s.sessionId;
       const back: VariantRequest = {
         from: session,
+        origin: r.origin,
         variant: r.previous?.kind === "variant" ? r.previous.index : null,
         session: null,
         previous: null,

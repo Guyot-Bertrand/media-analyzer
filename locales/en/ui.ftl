@@ -1248,6 +1248,8 @@ status-cert-ignored-tip = { $n ->
    *[other] Hosts opened despite a certificate error (“Ignore certificate errors”, Settings › Network): { $hosts }
 }
 status-file-tip = Open file: { $path }
+status-host-tip = Network source host
+status-host-unsized-tip = Network source host; total size unknown
 status-size-tip = { $bytes } bytes
 status-format-packet = { $size } B
 status-format-programs = { $n ->
@@ -2658,8 +2660,6 @@ tree-dash-analyze-tip = Index this Representation and show it in the views (repl
 tree-dash-analyze-audio-tip = Open the segment table and events of this Representation, without picture view (audio analysis with M9)
 tree-dash-pending-tip = Analysis requested: it starts when the Representation is ready
 tree-dash-error = Unreachable Representation: { $reason }
-tree-dash-reconstruct-tip = Look on the server for segments that left the live window, then analyze the Representation with them (Settings › OTT)
-tree-dash-reconstruct-pending-tip = Reconstruction requested: the Representation is analyzed with the segments found once the search ends
 tree-dash-col-id-tip = Identifier: PID, track_ID or @id
 status-format-dash-tip = MPEG-DASH manifest: MPD@type and number of Periods
 
@@ -2679,6 +2679,7 @@ variants-dash-segments-window = { $n ->
 }
 variants-dash-protected = protected
 variants-dash-analyze-tip = Analyze this Representation: thumbnails, views and report (double-click on the row)
+variants-dash-m9-tip = Audio analysis comes with M9. Segment table and events: “Analyze this Representation” in the tree
 variants-dash-align-tip = Segment starts compared with the base Representation of the same AdaptationSet
 variants-dash-align-beyond = beyond the strip
 variants-dash-align-out-tip = { $variant }: { $n ->
