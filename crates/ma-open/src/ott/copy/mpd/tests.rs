@@ -1037,6 +1037,17 @@ mod naive {
         if remote(v) || v.starts_with('/') || v.to_ascii_lowercase().starts_with("file:") {
             return [v.to_owned(), v.to_owned()];
         }
+        // Premier délimiteur « : » : un schéma pour `FFmpeg`. Écrit avec d'autres caractères que
+        // ceux d'un schéma (blanc devant `http`, lettre accentuée), il n'en connaît aucun de ce
+        // nom et ouvre le texte entier comme un fichier, depuis le dossier courant.
+        let scheme = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
+        if let Some(i) = v.find([':', '/', '?', '#'])
+            && v[i..].starts_with(':')
+            && !v[..i].chars().all(scheme)
+        {
+            let elsewhere = format!("/dossier-courant/{v}");
+            return [elsewhere.clone(), elsewhere];
+        }
         let dir = |b: &str| format!("{}{v}", &b[..=b.rfind('/').unwrap_or(0)]);
         [
             dir(base),
@@ -1044,9 +1055,68 @@ mod naive {
         ]
     }
 
-    /// `v` tel quel, puis relu comme du XML (`FFmpeg` réécrit le contenu de ses nœuds) : coupé à la
-    /// première entité, et toutes ses entités disparues. Un « & » sans « ; » après lui ne change rien.
-    fn reread(v: &str) -> Vec<String> {
+    /// Nœuds que donne `xmlNodeSetContent(v)` : textes, et références d'entité (`None`). `recent` :
+    /// libxml2 2.13 et suivantes, où un « & » sans « ; » après lui disparaît seul ; avant, tout le
+    /// texte qui suit la dernière entité est perdu.
+    fn set_content(v: &str, recent: bool) -> Vec<Option<String>> {
+        let mut nodes = Vec::new();
+        let mut buf = String::new();
+        let mut rest = v;
+        while let Some(i) = rest.find('&') {
+            buf.push_str(&rest[..i]);
+            let tail = &rest[i + 1..];
+            if let Some(number) = tail.strip_prefix('#') {
+                let (radix, digits) = match number.strip_prefix('x') {
+                    Some(h) => (16, h),
+                    None => (10, number),
+                };
+                let n = digits
+                    .find(|c: char| !c.is_digit(radix))
+                    .unwrap_or(digits.len());
+                let closed = digits[n..].starts_with(';');
+                if closed {
+                    let code = u32::from_str_radix(&digits[..n], radix).ok();
+                    buf.extend(code.filter(|c| *c != 0).and_then(char::from_u32));
+                }
+                rest = &digits[n + usize::from(closed)..];
+                continue;
+            }
+            let Some(e) = tail.find(';') else {
+                if recent {
+                    buf.push_str(tail);
+                    rest = "";
+                    break;
+                }
+                return nodes;
+            };
+            match &tail[..e] {
+                "" => {}
+                "amp" => buf.push('&'),
+                "lt" => buf.push('<'),
+                "gt" => buf.push('>'),
+                "quot" => buf.push('"'),
+                "apos" => buf.push('\''),
+                _ => {
+                    if !buf.is_empty() {
+                        nodes.push(Some(std::mem::take(&mut buf)));
+                    }
+                    nodes.push(None);
+                }
+            }
+            rest = &tail[e + 1..];
+        }
+        buf.push_str(rest);
+        if !buf.is_empty() {
+            nodes.push(Some(buf));
+        }
+        nodes
+    }
+
+    /// `v` tel quel, puis relu comme du XML autant de fois qu'il y a de Representations (`FFmpeg`
+    /// réécrit le contenu de ses nœuds, puis lit le nœud entier ou son premier texte), avec l'une
+    /// et l'autre libxml2 ; et coupé à chaque entité. Un texte vide est un nœud que le lecteur ne
+    /// voit plus.
+    pub fn reread(v: &str) -> Vec<String> {
         let mut out = vec![v.to_owned()];
         let (mut kept, mut rest) = (String::new(), v);
         while let Some((i, n)) = rest.find('&').and_then(|i| Some((i, rest[i..].find(';')?))) {
@@ -1055,6 +1125,21 @@ mod naive {
             rest = &rest[i + n + 1..];
         }
         out.push(kept + rest);
+        let mut i = 0;
+        while i < out.len() && out.len() < 256 {
+            for recent in [false, true] {
+                let nodes = set_content(&out[i], recent);
+                let whole: String = nodes.iter().flatten().map(String::as_str).collect();
+                let first = nodes.into_iter().next().flatten().unwrap_or_default();
+                for s in [whole, first] {
+                    if !out.contains(&s) {
+                        out.push(s);
+                    }
+                }
+            }
+            i += 1;
+        }
+        out.retain(|s| !s.is_empty() || v.is_empty());
         out
     }
 
@@ -1184,12 +1269,22 @@ fn naive_escape(text: &str, rel: &str) -> Option<String> {
 }
 
 /// [`naive_escape`], destination `root`.
+///
+/// Une destination à « & » ou à `$$` se lit ailleurs sous son propre nom, ces caractères retirés
+/// (libxml2 récente, modèle) : un dossier voisin que le serveur ne choisit pas, admis. Le contrôle
+/// d'emplacement refuse les noms qui deviendraient alors vides, « . » ou « .. ».
 fn naive_escape_from(text: &str, root: &str, rel: &str) -> Option<String> {
     let at = format!("{root}/{rel}");
-    let root = naive::path(root).unwrap();
-    naive::opened(text, &at)
-        .into_iter()
-        .find(|p| *p != root && !p.starts_with(&format!("{root}/")))
+    let roots: Vec<String> = naive::reread(root)
+        .iter()
+        .flat_map(|r| [r.clone(), r.replace("$$", "$")])
+        .filter_map(|r| naive::path(&r))
+        .collect();
+    naive::opened(text, &at).into_iter().find(|p| {
+        !roots
+            .iter()
+            .any(|root| p == root || p.starts_with(&format!("{root}/")))
+    })
 }
 
 fn assert_naive_inside(text: &str, rel: &str, from: &str) {
@@ -1814,7 +1909,10 @@ fn hostile_locations_refused() {
             true,
         ),
         ("/home/demo/; 100 % (é) : $1 & co|", "b/c/d", None, false),
-        ("/home/demo/Tom & Jerry", "l'été (1)/c & d/e", None, false),
+        ("/home/demo/Tom & Jerry", "l'été (1)/c + d/e", None, false),
+        ("/home/demo/R&D", "b/c/d", None, false),
+        (ROOT, ".&./c/d", named('&'), false),
+        (ROOT, "%26%2e%26%2e/c/d", named('&'), false),
         ("/home/demo/a/../copies", "b/c/d", None, false),
         (ROOT, "b/c/d", None, false),
         (ROOT, "b%20c/100%25/d:e", None, false),
@@ -1859,6 +1957,18 @@ fn hostile_locations_refused() {
         })
     ));
     assert!(stored("h.test/a/m?x#&y;.mpd").is_ok());
+    // « & » du serveur dans un dossier ordinaire : aucune sortie, mais refusé comme les autres.
+    let served = check_mpd_location(
+        Path::new("h.test/c & d/m.mpd"),
+        Path::new("/home/demo/Tom & Jerry"),
+    );
+    assert!(matches!(
+        served,
+        Err(CopyError::MpdLocation {
+            cause: Character('&'),
+            destination: false
+        })
+    ));
     assert!(stored("h.test/../m.mpd").is_err());
 }
 
@@ -1976,20 +2086,22 @@ fn entity_in_a_baseurl_stays_inside() {
     assert_eq!(escapes, Vec::<String>::new());
     // Lu décodé, puis relu : il ne compte pas dans la profondeur.
     assert_eq!(super::Steps::of("x%26y%3B/c/").unwrap().end, 0);
-    // « & » seul : une version de libxml2 oublie toute la `BaseURL`, une autre pourrait la couper là.
-    assert_eq!(super::place::ambiguous("a;b & c/d"), None);
-    assert_eq!(super::Steps::of("b/Tom & Jerry/c/").unwrap().end, 1);
+    // « & » seul : hors de la liste admise pour ce que le serveur écrit.
+    assert_eq!(super::place::ambiguous("a;b & c/d"), Some('&'));
+    assert!(super::Steps::of("b/Tom & Jerry/c/").is_none());
 }
 
 /// Noms ordinaires, dans une URI et dans l'emplacement : gardés.
 #[ma_trace::covers("NET.DL.03")]
 #[test]
 fn ordinary_names_are_kept() {
+    let plain = Path::new("h.test/Un été (1)/m.mpd");
+    check_mpd_location(plain, Path::new("/home/demo/Tom & Jerry (R&D) [v2]")).unwrap();
     for name in [
         "Un été à Noël",
         "L'an 2 (suite) [v1.2]",
         "e\u{301}te\u{301}",
-        "Tom &amp; Jerry",
+        "Tom et Jerry",
         "100 % réel, + de 5 € = 1/2 ~ fin!",
         "日本語・한국어",
         "a@b;c=d,e_f",
@@ -2013,5 +2125,544 @@ fn ordinary_names_are_kept() {
             &[],
         );
         assert_eq!(c.text, None, "{name}");
+    }
+}
+
+// --- Tour 4 : « & » seul, destination résolue, blancs devant une adresse, tirage au hasard ---
+
+/// « & » sans « ; » : une libxml2 récente le retire seul du texte que `FFmpeg` réécrit. `.&.` se
+/// lit alors « .. », et `&/x/` un chemin absolu (les quatre formes de la relecture 3, et des
+/// voisines).
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn lone_ampersand_stays_inside() {
+    let secret = "http://h.test/secret.mp4";
+    let list = |m: &str| format!("<SegmentList><SegmentURL media=\"{m}\"/></SegmentList>");
+    let base = |v: &str| format!("<BaseURL>{v}</BaseURL>");
+    let mut escapes: Vec<String> = Vec::new();
+    let mut seen = 0;
+    for (at, v, media) in [
+        ("http://h.test/m.mpd", "&amp;/hors/prive/", "v.mp4"),
+        ("http://h.test/m.mpd", ".&amp;./", "../secret.mp4"),
+        ("http://h.test/a/m.mpd", "../.&amp;./", "../secret.mp4"),
+        (
+            "http://h.test/a/m.mpd",
+            "&amp;.&amp;./&amp;../",
+            "../secret.mp4",
+        ),
+        (
+            "http://h.test/a/m.mpd",
+            "<![CDATA[.&.]]>/x/",
+            "../../../secret.mp4",
+        ),
+        (
+            "http://h.test/a/m.mpd",
+            "x/&amp;/",
+            "../../../../secret.mp4",
+        ),
+        ("http://h.test/a/m.mpd", "&amp;&amp;/", "../../secret.mp4"),
+        ("http://h.test/a/m.mpd", "&#38;/hors/", "v.mp4"),
+    ] {
+        let rel = safe_rel(&u(at)).unwrap();
+        let rel = rel.to_str().unwrap();
+        for level in 0..4 {
+            let b = base(v);
+            let at_level = |n: usize| if n == level { b.as_str() } else { "" };
+            let rep = format!("{}{}", at_level(3), list(media));
+            let text = mpd_with(at_level(0), at_level(1), at_level(2), &rep, "");
+            seen += usize::from(naive_escape(&text, rel).is_some());
+            let c = confine_mpd(&text, rel, &["h.test/secret.mp4"], &[]).text;
+            let r = rewrite_mpd(&text, at, Some(&[secret])).unwrap().text;
+            for (how, copy) in [("contrôle", c), ("réécriture", r)] {
+                let p = naive_escape(copy.as_deref().unwrap_or(&text), rel);
+                escapes.extend(p.map(|p| format!("{v} (niveau {level}, {how}) : {p}")));
+            }
+        }
+    }
+    assert_eq!(seen, 32, "l'oracle voit chaque sortie");
+    assert_eq!(escapes, Vec::<String>::new());
+    // Dans l'adresse du MPD : refusée, et l'oracle voit pourquoi.
+    let text = mpd_with("", "", "", &list("../secret.mp4"), "");
+    assert!(naive_escape(&text, "h.test/.&./m.mpd").is_some());
+    // Rien de ce que le serveur écrit ne garde un « & », encodé ou non.
+    for v in ["Tom & Jerry/", "R&D/x/", "a&b", "x/&", "&"] {
+        assert!(super::Steps::of(v).is_none(), "{v}");
+    }
+    assert_eq!(super::Steps::of("x%26y/c/").unwrap().end, 0);
+}
+
+/// Un « & » du serveur n'est jamais gardé dans un texte local, quelle que soit la forme écrite ;
+/// la ressource reste lisible à distance, sans refus.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn served_ampersand_goes_remote() {
+    let at = "http://h.test/a/m.mpd";
+    for (v, media, url) in [
+        ("R&amp;D/", "i.mp4", "http://h.test/a/R&D/i.mp4"),
+        (
+            "",
+            "Tom &amp; Jerry.mp4",
+            "http://h.test/a/Tom%20&%20Jerry.mp4",
+        ),
+        ("x/", "a&amp;b/i.mp4", "http://h.test/a/x/a&b/i.mp4"),
+    ] {
+        let list = format!("<SegmentList><SegmentURL media=\"{media}\"/></SegmentList>");
+        let base = if v.is_empty() {
+            String::new()
+        } else {
+            format!("<BaseURL>{v}</BaseURL>")
+        };
+        let text = mpd_with(&base, "", "", &list, "");
+        let r = rewrite_mpd(&text, at, Some(&[url])).unwrap();
+        assert_eq!(r.refused, Vec::new(), "{v}{media}");
+        let out = r
+            .text
+            .unwrap_or_else(|| panic!("gardé tel quel : {v}{media}"));
+        let read = designated(&out, &u("file:///home/demo/copie/h.test/a/m.mpd"));
+        assert_eq!(read, vec![u(url)], "{out}");
+        assert_naive_inside(&out, "h.test/a/m.mpd", v);
+        let rel = safe_rel(&u(url)).unwrap();
+        let c = confine_mpd(&out, "h.test/a/m.mpd", &[rel.to_str().unwrap()], &[]);
+        assert_eq!((c.text, c.refused), (None, Vec::new()), "{out}");
+    }
+}
+
+/// Destination à « & » : admise (« Tom & Jerry », `R&D`), sauf si un dossier, ses « & » retirés,
+/// est vide, « . » ou « .. », ou si le chemin nomme alors un identifiant.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn destination_ampersand_judged_by_what_is_left() {
+    use LocationCause::{Character, Identifier};
+    let rel = Path::new("h.test/a/m.mpd");
+    for (root, want) in [
+        ("/home/demo/Tom & Jerry", None),
+        ("/home/demo/R&D/copies", None),
+        ("/home/demo/&co/a&", None),
+        ("/home/demo/...&", None),
+        ("/home/demo/&", Some(Character('&'))),
+        ("/home/demo/&&&/copie", Some(Character('&'))),
+        ("/home/demo/.&./copie", Some(Character('&'))),
+        ("/home/demo/&.", Some(Character('&'))),
+        ("/home/demo/&.&.&", Some(Character('&'))),
+        ("/home/demo/$Num&ber$/copie", Some(Identifier)),
+        ("/home/demo/$&RepresentationID&$", Some(Identifier)),
+    ] {
+        let got = match check_mpd_location(rel, Path::new(root)) {
+            Ok(()) => None,
+            Err(CopyError::MpdLocation { cause, destination }) => {
+                assert!(destination, "{root}");
+                Some(cause)
+            }
+            Err(e) => panic!("{root} : {e:?}"),
+        };
+        assert_eq!(got, want, "{root}");
+        let text = mpd_with("", "", "", "<SegmentBase/>", "");
+        let c = confine_under(root, &text, "h.test/a/m.mpd", &[], &[]);
+        assert_eq!(c.is_err(), want.is_some(), "contrôle : {root}");
+    }
+}
+
+/// Adresse absolue précédée d'un blanc (U+2028, espace, fin de ligne) : `FFmpeg` n'y voit pas
+/// `http` et ouvre le texte comme un fichier du dossier courant. Elle est écrite sans ce blanc.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn leading_blank_never_hides_an_address() {
+    let rel = "h.test/a/m.mpd";
+    let list = |m: &str| format!("<SegmentList><SegmentURL media=\"{m}\"/></SegmentList>");
+    for blank in ["\u{2028}", "\u{a0}", " ", "\n  ", "&#x2028;", "\u{3000}\t"] {
+        for (base, media) in [
+            (format!("{blank}http://o.test/x/"), "i.mp4".to_owned()),
+            (String::new(), format!("{blank}http://o.test/x/i.mp4")),
+            (format!("{blank}https://o.test/x/ "), "../i.mp4".to_owned()),
+        ] {
+            let base = if base.is_empty() {
+                base
+            } else {
+                format!("<BaseURL>{base}</BaseURL>")
+            };
+            let text = mpd_with(&base, "", "", &list(&media), "");
+            assert!(naive_escape(&text, rel).is_some(), "l'oracle : {text}");
+            let r = rewrite_mpd(&text, "http://h.test/a/m.mpd", Some(&[])).unwrap();
+            let out = r.text.unwrap_or_else(|| text.clone());
+            assert_eq!(naive_escape(&out, rel), None, "{out}");
+            assert_eq!(r.refused, Vec::new(), "{out}");
+            assert!(out.contains("://o.test/x/"), "{out}");
+            // Le contrôle seul la refuse ; écrite sans blanc, il la garde.
+            let c = confine_mpd(&text, rel, &[], &[]);
+            assert!(c.text.is_some_and(|t| t.contains(REFUSED_URI)), "{text}");
+            assert_eq!(confine_mpd(&out, rel, &[], &[]).text, None, "{out}");
+        }
+    }
+    // Sans blanc devant : gardée telle quelle, blancs de fin compris.
+    let text = mpd_with(
+        "<BaseURL>http://o.test/x/ \n</BaseURL>",
+        "",
+        "",
+        &list("i.mp4"),
+        "",
+    );
+    let r = rewrite_mpd(&text, "http://h.test/a/m.mpd", Some(&[])).unwrap();
+    assert_eq!(r.text, None);
+}
+
+/// Destination résolue une fois : un lien suivi de « .. » se lit alors partout comme le noyau le
+/// lit, et c'est le chemin résolu qui est jugé.
+#[cfg(unix)]
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn destination_resolved_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let real = std::fs::canonicalize(tmp.path()).unwrap();
+    std::fs::create_dir_all(real.join("a/b")).unwrap();
+    std::fs::create_dir_all(real.join("x & y;")).unwrap();
+    std::os::unix::fs::symlink(real.join("a/b"), real.join("lien")).unwrap();
+    std::os::unix::fs::symlink(real.join("x & y;"), real.join("simple")).unwrap();
+    let resolved = |p: &str| resolve_destination(&real.join(p)).unwrap();
+    assert_eq!(resolved("lien/../copies"), real.join("a/copies"));
+    assert_eq!(resolved("lien"), real.join("a/b"));
+    assert_eq!(resolved("a/./b/../neuf/sous/../x"), real.join("a/neuf/x"));
+    assert_eq!(resolved("absent/../.."), real.parent().unwrap());
+    assert_eq!(resolved("lien/neuf/../.."), real.join("a"));
+    let manifest = Path::new("h.test/a/m.mpd");
+    check_mpd_location(manifest, &real.join("lien/../copies")).unwrap();
+    assert!(matches!(
+        check_mpd_location(manifest, &real.join("simple/copies")),
+        Err(CopyError::MpdLocation {
+            cause: LocationCause::Character('&'),
+            destination: true
+        })
+    ));
+}
+
+/// Tirage sans dépendance (xorshift64*).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        usize::try_from(self.next() % n as u64).unwrap()
+    }
+
+    fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
+        of[self.below(of.len())]
+    }
+}
+
+/// Morceaux d'une valeur hostile ; ceux de `RAW` sont écrits tels quels dans le XML.
+const PLAIN: &[&str] = &[
+    "a",
+    "b",
+    "v0",
+    "i.mp4",
+    "s.m4s",
+    "/",
+    "/",
+    "/",
+    "/",
+    "..",
+    "..",
+    "..",
+    ".",
+    "&",
+    "&",
+    "&",
+    ";",
+    "%2e",
+    "%2E%2e",
+    "%2F",
+    "%26",
+    "%3B",
+    "%3F",
+    "%23",
+    "?",
+    "#",
+    "\\",
+    ":",
+    "$",
+    "$$",
+    "$RepresentationID$",
+    "$Number$",
+    "$Bandwidth$",
+    "$Time$",
+    "$Number%05d$",
+    " ",
+    "\u{2028}",
+    "\u{a0}",
+    "\t",
+    "\n",
+    "http://h.test/",
+    "http://o.test/x/",
+    "https://o.test/",
+    "HTTP://o.test/",
+    "file:",
+    "file:///",
+    "é",
+    "Tom & Jerry",
+    "R&D",
+    "'",
+    "%",
+    "=",
+    "x:",
+];
+const RAW: &[&str] = &[
+    "&y;",
+    "&#46;",
+    "&#x2e;",
+    "&#38;",
+    "&#x2028;",
+    "&;",
+    "&amp;amp;",
+];
+const RAW_TEXT: &[&str] = &["<![CDATA[.&.]]>", "<![CDATA[&]]>", "<!--c-->"];
+const DIRS: &[&str] = &[
+    "a",
+    "b",
+    "c",
+    "x y",
+    "é",
+    ".&.",
+    "&",
+    "x&y",
+    "a;b",
+    "R&D",
+    "%2e%2e",
+    "%26",
+    "x%3Fy",
+    "$Number$",
+    "$$",
+    "Tom & Jerry",
+    "..&",
+    "&.",
+    "a&b;c",
+    "x:y",
+    "(1) [v2]",
+    "100%25",
+];
+const DESTS: &[&str] = &[
+    "copie",
+    "copie",
+    "copie",
+    "Tom & Jerry",
+    "R&D",
+    "&",
+    ".&.",
+    "&.",
+    "a&",
+    "x;y",
+    "$$",
+    "$Num&ber$",
+    "a b",
+    "é",
+    "..&",
+    "&..",
+    "l'été (1) [v2]",
+    "100 %",
+    "a:b",
+    "&&",
+    "a&&b",
+];
+const IDS: &[&str] = &[
+    "v0",
+    "v1",
+    "1",
+    "..",
+    ".",
+    "a/b",
+    "",
+    "$Number$",
+    "x&amp;y",
+    "&amp;",
+    "Bandwidth",
+    "$",
+];
+
+/// Valeur hostile, écrite pour un texte (`text`) ou un attribut entre guillemets.
+fn hostile_value(rng: &mut Rng, text: bool) -> String {
+    let mut out = String::new();
+    for _ in 0..=rng.below(5) {
+        match rng.below(12) {
+            0 => out.push_str(rng.pick(RAW)),
+            1 if text => out.push_str(rng.pick(RAW_TEXT)),
+            _ => {
+                let t = rng.pick(PLAIN);
+                out.push_str(&t.replace('&', "&amp;").replace('"', "&quot;"));
+            }
+        }
+    }
+    out
+}
+
+/// MPD au hasard : `BaseURL` à deux niveaux au plus, modèle ou liste, identifiants hostiles.
+fn random_mpd(rng: &mut Rng) -> String {
+    let mut bases = [String::new(), String::new(), String::new(), String::new()];
+    for _ in 0..rng.below(3) {
+        let v = hostile_value(rng, true);
+        bases[rng.below(4)] = format!("<BaseURL>{v}</BaseURL>");
+    }
+    let [mpd, period, set, rep] = bases;
+    let (media, init) = (hostile_value(rng, false), hostile_value(rng, false));
+    let template =
+        format!("<SegmentTemplate duration=\"2\" initialization=\"{init}\" media=\"{media}\"/>");
+    let list = format!(
+        "<SegmentList><Initialization sourceURL=\"{init}\"/><SegmentURL media=\"{media}\"/></SegmentList>"
+    );
+    let (set, v0, v1) = match rng.below(3) {
+        0 => (format!("{set}{template}"), rep, String::new()),
+        1 => (set, format!("{rep}{list}"), template),
+        _ => (set, format!("{rep}{list}"), "<SegmentBase/>".to_owned()),
+    };
+    let text = mpd_with(&mpd, &period, &set, &v0, &v1);
+    let text = text.replace("id=\"v0\"", &format!("id=\"{}\"", rng.pick(IDS)));
+    if rng.below(4) == 0 {
+        text.replace("bandwidth=\"200\"", "bandwidth=\"../..\"")
+    } else {
+        text
+    }
+}
+
+/// Contrôle différentiel au hasard : adresses, destinations, `BaseURL`, identifiants et modèles
+/// tirés d'un alphabet hostile, passés par le contrôle d'emplacement, la réécriture et le contrôle
+/// final réels ; le lecteur naïf (les deux libxml2 comprises) ne sort jamais d'une copie admise.
+/// `MA_MPD_RANDOM_SECS` : durée du tirage (à défaut, 300 tirages d'une graine fixe) ;
+/// `MA_MPD_RANDOM_SEED` : graine.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn random_copies_stay_inside() {
+    let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok());
+    let secs = env("MA_MPD_RANDOM_SECS");
+    let seed = env("MA_MPD_RANDOM_SEED").unwrap_or(0x17A_2026);
+    let mut rng = Rng(seed | 1);
+    let start = std::time::Instant::now();
+    let (mut drawn, mut refused, mut unread, mut admitted, mut local) = (0, 0, 0, 0, 0);
+    while secs.map_or(drawn < 300, |s| start.elapsed().as_secs() < s) {
+        drawn += 1;
+        let dirs: Vec<&str> = (0..rng.below(4)).map(|_| rng.pick(DIRS)).collect();
+        let at = format!("http://h.test/{}/m.mpd", dirs.join("/")).replace("//m.mpd", "/m.mpd");
+        let root = format!("/home/demo/{}", rng.pick(DESTS));
+        let root = if rng.below(4) == 0 {
+            format!("{root}/{}", rng.pick(DESTS))
+        } else {
+            root
+        };
+        let text = random_mpd(&mut rng);
+        let from = format!("graine {seed}, tirage {drawn} : {at} sous {root}\n{text}");
+        let Some(rel) = Url::parse(&at).ok().and_then(|a| safe_rel(&a)) else {
+            unread += 1;
+            continue;
+        };
+        let rel = rel.to_str().unwrap();
+        let at = u(&at);
+        let Ok((model, _)) = ma_dash::parse(text.as_bytes(), &at) else {
+            unread += 1;
+            continue;
+        };
+        drop(model);
+        let mut urls: Vec<String> = designated(&text, &at)
+            .into_iter()
+            .filter(|d| web(d) && safe_rel(d).is_some())
+            .map(|d| d.to_string())
+            .collect();
+        urls.sort();
+        urls.dedup();
+        let rels: Vec<PathBuf> = urls.iter().map(|x| safe_rel(&u(x)).unwrap()).collect();
+        let rels: Vec<&str> = rels.iter().map(|r| r.to_str().unwrap()).collect();
+        let urls: Vec<&str> = urls.iter().map(String::as_str).collect();
+        let placed = check_mpd_location(Path::new(rel), Path::new(&root));
+        let inside = |text: &str, how: &str| {
+            let p = naive_escape_from(text, &root, rel);
+            assert_eq!(p, None, "{how}, {from}\n{text}");
+        };
+        // Le contrôle seul, sur le texte du serveur.
+        let alone = confine_under(&root, &text, rel, &rels, &[]);
+        if placed.is_err() {
+            assert!(
+                matches!(placed, Err(CopyError::MpdLocation { .. })),
+                "{from}"
+            );
+            assert!(
+                matches!(alone, Err(CopyError::MpdLocation { .. })),
+                "{from}"
+            );
+            refused += 1;
+            continue;
+        }
+        let Ok(alone) = alone else {
+            unread += 1;
+            continue;
+        };
+        inside(alone.text.as_deref().unwrap_or(&text), "contrôle seul");
+        // La copie : réécriture, puis contrôle.
+        let Ok(r) = rewrite_mpd(&text, at.as_str(), Some(&urls)) else {
+            unread += 1;
+            continue;
+        };
+        let out = r.text.unwrap_or_else(|| text.clone());
+        let c =
+            confine_under(&root, &out, rel, &rels, &[]).unwrap_or_else(|e| panic!("{e:?}, {from}"));
+        let out = c.text.unwrap_or(out);
+        inside(&out, "copie");
+        admitted += 1;
+        let read = designated(
+            &out,
+            &Url::from_file_path(Path::new(&root).join(rel)).unwrap(),
+        );
+        local += usize::from(read.iter().any(|d| d.scheme() == "file"));
+        if let Some(dir) = std::env::var_os("MA_MPD_RANDOM_DUMP") {
+            let at = PathBuf::from(dir).join(format!("{drawn}"));
+            let file = at.join(root.trim_start_matches('/')).join(rel);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, &out).unwrap();
+            std::fs::write(at.join("racine"), &root).unwrap();
+        }
+    }
+    eprintln!(
+        "{drawn} tirages : {refused} emplacements refusés, {unread} illisibles, {admitted} copies admises dont {local} lues en local"
+    );
+    if secs.is_none() {
+        assert!(
+            admitted > 50 && refused > 20 && local > 10,
+            "{admitted}, {refused}, {local}"
+        );
+    }
+}
+
+/// Jetons signés dans la requête d'un segment (« & », « ; », « = », « ~ ») : la ressource reste
+/// copiée, sous un nom local sans « & », et rien n'est refusé.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn signed_queries_stay_local() {
+    let at = "http://h.test/a/m.mpd";
+    for query in [
+        "Policy=eyJ9&amp;Signature=a~b-c_&amp;Key-Pair-Id=K1",
+        "hdnts=st=1~exp=2~acl=/*~hmac=ab",
+        "a=1&amp;b=2;c=3",
+        "token=x%26y",
+    ] {
+        let media = format!("v/i.mp4?{query}");
+        let list = format!("<SegmentList><SegmentURL media=\"{media}\"/></SegmentList>");
+        let text = mpd_with("<BaseURL>Un été (1)/</BaseURL>", "", "", &list, "");
+        let url = u(at)
+            .join("Un été (1)/")
+            .unwrap()
+            .join(&media.replace("&amp;", "&"))
+            .unwrap();
+        let rel = safe_rel(&url).unwrap();
+        let rel = rel.to_str().unwrap();
+        assert!(!rel.contains('&'), "{rel}");
+        let r = rewrite_mpd(&text, at, Some(&[url.as_str()])).unwrap();
+        assert_eq!(r.refused, Vec::new(), "{query}");
+        let out = r.text.unwrap();
+        let c = confine_mpd(&out, "h.test/a/m.mpd", &[rel], &[]);
+        assert_eq!((c.text, c.refused), (None, Vec::new()), "{out}");
+        let local = Url::from_file_path(Path::new(ROOT).join("h.test/a/m.mpd")).unwrap();
+        let want = Url::from_file_path(Path::new(ROOT).join(rel)).unwrap();
+        assert_eq!(designated(&out, &local), vec![want], "{out}");
+        assert_naive_inside(&out, "h.test/a/m.mpd", query);
     }
 }

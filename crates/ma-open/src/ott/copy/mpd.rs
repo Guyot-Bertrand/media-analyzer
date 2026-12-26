@@ -16,16 +16,22 @@
 //!   ignore les espaces de noms ou la casse, ne voit pas une `BaseURL` (CDATA, préfixe), colle des
 //!   textes au lieu de résoudre des URL, ou substitue `$RepresentationID$` dans tout le chemin
 //!   (`FFmpeg`). Un texte relatif n'est donc écrit que s'il est **simple** ([`Steps`] : caractères
-//!   d'une liste admise, ni entité « &…; », ni segment vide) et ne remonte pas au-dessus de la destination même sans les `BaseURL`
-//!   qui le précèdent, et sans identifiant `$…$` hors d'un modèle ([`names_identifier`]) ; une
-//!   adresse absolue, sous sa forme canonique ([`canonical`]). À défaut : absolu, ou refusé.
+//!   d'une liste admise, sans « & », ni segment vide) et ne remonte pas au-dessus de la
+//!   destination même sans les `BaseURL` qui le précèdent, et sans identifiant `$…$` hors d'un
+//!   modèle ([`names_identifier`]) ; une adresse absolue, sous sa forme canonique ([`canonical`])
+//!   et sans blanc devant elle ([`leading_blank`]). À défaut : absolu, ou refusé.
+//! - **« & »** : `FFmpeg` réécrit le contenu de ses nœuds `BaseURL`, que libxml2 relit comme du XML.
+//!   « &…; » y disparaît ; un « & » seul fait perdre tout le texte (2.9 à 2.12) ou disparaît seul
+//!   (2.13 et suivantes : `.&.` devient « .. », `&/x/` un chemin absolu). Aucun texte du serveur
+//!   gardé local n'en porte donc ; la ressource reste distante.
 //! - **Valeurs insérées** : un modèle ne reste local que si toute valeur qu'un lecteur pourrait y
 //!   insérer (chaque `@id` et chaque `@bandwidth` à sa portée, lus ou non par le modèle) est
 //!   inoffensive par elle-même : des chiffres, ou un identifiant sans séparateur, « % », « : » ni
 //!   « $ ». Aucune passe de substitution ne peut alors en faire sortir, quel que soit leur ordre.
 //! - **Emplacement** ([`check_location`]) : un MPD rangé sous un chemin que des lecteurs coupent
-//!   (« ? », « # »), relisent comme du XML (« &…; »), substituent (`$Time$`) ou réduisent
-//!   (`%2e%2e`) est refusé en entier.
+//!   (« ? », « # »), relisent comme du XML (« & » dans l'adresse ; dans la destination, résolue,
+//!   « &…; » ou un dossier réduit à rien, « . » ou « .. » sans ses « & »), substituent (`$Time$`)
+//!   ou réduisent (`%2e%2e`) est refusé en entier.
 //! - **Refus** : `file:`, sortie au-dessus de la racine du serveur, URI illisible ou trop longue,
 //!   modèle invalide, `@id` qui change le chemin ([`path_safe_id`]), valeur qui finirait un encodage
 //!   (`%$Number$E`) ; ce qui dépend d'une `BaseURL` refusée l'est aussi.
@@ -377,6 +383,20 @@ fn value(text: &str, range: &Range<usize>, attribute: bool) -> Option<String> {
     Some(v.trim().to_owned())
 }
 
+/// Octets de blancs juste avant l'URI `range` : ceux que l'extracteur laisse hors d'elle.
+fn blank_before(text: &str, range: &Range<usize>) -> usize {
+    let head = &text[..range.start];
+    head.len() - head.trim_end().len()
+}
+
+/// Vrai si un blanc peut précéder l'URI `range` : écrit tel quel devant elle, ou encodé
+/// (`&#x2028;`, toute référence en tête compte). Un lecteur qui ne le retire pas (`FFmpeg`) ne
+/// reconnaît plus une adresse `http`, et ouvre le texte comme un fichier du dossier courant.
+fn leading_blank(text: &str, range: &Range<usize>) -> bool {
+    let first = |c: char| c == '&' || c.is_whitespace();
+    blank_before(text, range) > 0 || text[range.clone()].starts_with(first)
+}
+
 /// `by` à écrire à la place du texte `raw` : échappé une fois, pour un attribut (entre guillemets ou
 /// apostrophes) comme pour un texte ; autant de fins de ligne que `raw`, à la fin (blancs de bord
 /// d'une URI), pour qu'aucun élément ne change de ligne.
@@ -436,7 +456,8 @@ fn names_identifier(v: &str) -> bool {
 
 /// Pas d'un chemin relatif, comptés sur le texte : dossiers remontés au plus haut, et profondeur
 /// finale. Un « .. » encodé remonte (lecteur d'URL) sans qu'aucun lecteur n'en descende ; un dossier
-/// à « & », ou à « ? » ou « # » encodés, et ce qui le suit, ne descend pas (coupé ou relu là).
+/// à « & », « ? » ou « # » encodés, et ce qui le suit, ne descend pas (coupé ou relu là par un
+/// lecteur qui décode).
 #[derive(Clone, Copy)]
 struct Steps {
     climb: usize,
@@ -445,8 +466,8 @@ struct Steps {
 
 impl Steps {
     /// `None` : texte que deux lecteurs liraient différemment (absolu, caractère hors de la liste
-    /// admise ou entité, [`place::ambiguous`], segment vide, séparateur ou contrôle encodé, « : » qui se lirait comme un
-    /// schéma).
+    /// admise, dont « & », [`place::ambiguous`], segment vide, séparateur ou contrôle encodé,
+    /// « : » qui se lirait comme un schéma).
     fn of(v: &str) -> Option<Steps> {
         if v.is_empty() {
             return Some(Steps { climb: 0, end: 0 });
@@ -469,7 +490,7 @@ impl Steps {
             if d.contains(['/', '\\']) || d.chars().any(char::is_control) {
                 return None;
             }
-            cut |= d.contains('&') || place::ambiguous(&d).is_some();
+            cut |= place::ambiguous(&d).is_some();
             match &*d {
                 "." => {}
                 ".." => {
@@ -500,15 +521,20 @@ fn under(depth: Floor, v: &str) -> Floor {
     Some(depth.min(depth.saturating_add_signed(steps.end)))
 }
 
-/// Refuse un MPD rangé en `rel` sous la destination `root` ([`super::check_mpd_location`]) : règle
-/// commune ([`place::check`]), et aucun identifiant, que des lecteurs substitueraient là aussi.
+/// Refuse un MPD rangé en `rel` sous la destination `root`, résolue
+/// ([`super::check_mpd_location`]) : règle commune ([`place::check`]), et aucun identifiant, que des
+/// lecteurs substitueraient là aussi ; dans la destination, « & » retirés compris (`$Num&ber$`).
 pub(super) fn check_location(rel: &Path, root: Option<&Path>) -> Result<(), CopyError> {
     place::check(rel, root)?;
-    for (path, destination) in [(Some(rel), false), (root, true)] {
-        if path.is_some_and(|p| names_identifier(&p.to_string_lossy())) {
-            let cause = LocationCause::Identifier;
-            return Err(CopyError::MpdLocation { cause, destination });
-        }
+    let named = |p: &Path| names_identifier(&p.to_string_lossy());
+    let cause = LocationCause::Identifier;
+    if named(rel) {
+        let destination = false;
+        return Err(CopyError::MpdLocation { cause, destination });
+    }
+    if root.is_some_and(|r| named(r) || names_identifier(&place::without_ampersands(r))) {
+        let destination = true;
+        return Err(CopyError::MpdLocation { cause, destination });
     }
     Ok(())
 }
@@ -1034,10 +1060,13 @@ pub(super) fn rewrite(
                 Some(_) => shared_fate(&rw, v, same, &mut chain, &top, step, &mut work)?,
             },
         };
-        // Commentaire ou CDATA : un autre lecteur n'en lirait qu'un morceau.
+        // Commentaire ou CDATA : un autre lecteur n'en lirait qu'un morceau. Blanc devant une
+        // adresse : il n'y lirait pas une adresse.
         let split = !first.attribute && raw.contains('<');
+        let hidden = v.as_deref().is_some_and(|v| Url::parse(v).is_ok())
+            && leading_blank(text, &first.range);
         let by = match fate {
-            Fate::Keep if split => v.clone().unwrap_or_default(),
+            Fate::Keep if split || hidden => v.clone().unwrap_or_default(),
             Fate::Keep => continue,
             Fate::Rewrite(s) => s,
             Fate::Refused(url) => {
@@ -1049,7 +1078,9 @@ pub(super) fn rewrite(
                 REFUSED_URI.to_owned()
             }
         };
-        out.replace(&first.range, &written(raw, &by))?;
+        // Les blancs laissés devant l'URI partent avec elle : rien ne précède le texte écrit.
+        let whole = first.range.start - blank_before(text, &first.range)..first.range.end;
+        out.replace(&whole, &written(&text[whole.clone()], &by))?;
     }
     Ok(Rewritten {
         text: out.finish()?,
@@ -1304,8 +1335,11 @@ pub(super) fn confine(
         if v.as_deref() == Some(REFUSED_URI) {
             continue;
         }
+        let hidden = v.as_deref().is_some_and(|v| Url::parse(v).is_ok())
+            && leading_blank(text, &first.range);
         let ok = match (&v, first.role) {
             (None, _) => false,
+            _ if hidden => false,
             (_, SpanRole::Base) => {
                 let up = chain.at(&top, &first.base_chain, &mut work, step)?;
                 cf.base(up.as_ref(), &first.range).is_some()
@@ -1348,7 +1382,8 @@ pub(super) fn confine(
                 Ok(u) if first.base_chain.is_empty() => u,
                 _ => refused_url(v),
             });
-            out.replace(&first.range, &written(raw, REFUSED_URI))?;
+            let whole = first.range.start - blank_before(text, &first.range)..first.range.end;
+            out.replace(&whole, &written(&text[whole.clone()], REFUSED_URI))?;
         }
     }
     Ok(Rewritten {

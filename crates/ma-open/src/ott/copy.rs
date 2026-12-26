@@ -369,8 +369,9 @@ pub enum CopyError {
 /// ([`CopyError::MpdLocation`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocationCause {
-    /// Caractère hors de la liste admise : « ? », « # » (le chemin y est coupé), « & » suivi
-    /// d'un « ; » (relu comme une entité XML)…
+    /// Caractère hors de la liste admise : « ? », « # » (le chemin y est coupé), « & » (relu comme
+    /// du XML) dans l'adresse du MPD ; dans la destination, « & » suivi d'un « ; », ou seul dans
+    /// un dossier qui sans lui serait vide, « . » ou « .. »…
     Character(char),
     /// Identifiant de modèle (`$RepresentationID$`…), substitué dans tout le chemin (`FFmpeg`).
     Identifier,
@@ -378,14 +379,24 @@ pub enum LocationCause {
     Dots,
 }
 
-/// Vérifie qu'un MPD peut être rangé en `manifest` ([`CopyPlan::manifest`]) sous `dest` : à appeler
-/// dès le plan, avant tout téléchargement ; [`run_copy`] le refait avant sa première requête.
+/// Destination d'une copie, résolue une fois : liens suivis, « .. » réduits. C'est sous ce chemin
+/// que [`run_copy`] écrit et rend son manifeste ([`CopyOutcome::manifest`]), et lui que juge
+/// [`check_mpd_location`] : un lien suivi de « .. » se lit alors de même par tout lecteur.
 ///
 /// # Errors
-/// [`CopyError::MpdLocation`] ; [`CopyError::Io`] si `dest` est relatif et le dossier courant
-/// illisible.
+/// Dossier courant introuvable (`dest` relatif), ou début de chemin illisible.
+pub fn resolve_destination(dest: &Path) -> std::io::Result<PathBuf> {
+    place::resolved(dest)
+}
+
+/// Vérifie qu'un MPD peut être rangé en `manifest` ([`CopyPlan::manifest`]) sous `dest` : à appeler
+/// dès le plan, avant tout téléchargement ; [`run_copy`] le refait avant sa première requête.
+/// `dest` est jugé résolu ([`resolve_destination`]).
+///
+/// # Errors
+/// [`CopyError::MpdLocation`] ; [`CopyError::Io`] si `dest` ne peut pas être résolu.
 pub fn check_mpd_location(manifest: &Path, dest: &Path) -> Result<(), CopyError> {
-    let root = std::path::absolute(dest).map_err(CopyError::Io)?;
+    let root = place::resolved(dest).map_err(CopyError::Io)?;
     mpd::check_location(manifest, Some(&root))
 }
 
@@ -2218,7 +2229,8 @@ fn sweep_orphan_parts(dest: &Path) {
     }
 }
 
-/// Exécute le plan sous `dest` (dossier existant) : parallèle (au plus `connections`), dans
+/// Exécute le plan sous `dest` (dossier existant, résolu une fois au départ :
+/// [`resolve_destination`]) : parallèle (au plus `connections`), dans
 /// `budget` (place occupée comptée par blocs du disque, permission demandée au fil des
 /// écritures ; chaque lecture plafonnée au plus haut du budget), reprise (fichier présent de
 /// taille attendue sauté), annulation qui garde les fichiers complets ; écrit en dernier
@@ -2241,8 +2253,10 @@ pub fn run_copy(
     cancel: &AtomicBool,
     progress: &(dyn Fn(CopyProgress) + Sync),
 ) -> Result<CopyOutcome, CopyError> {
+    // Résolue une fois : le contrôle, les écritures et le manifeste rendu partent du même chemin.
+    let dest = &place::resolved(dest).map_err(CopyError::Io)?;
     if plan.format == ManifestKind::Dash {
-        check_mpd_location(&plan.manifest, dest)?;
+        mpd::check_location(&plan.manifest, Some(dest))?;
     }
     let written: HashSet<&Path> = plan.rewrites.iter().map(|(r, _, _)| r.as_path()).collect();
     let fetch: Vec<(usize, &CopyItem)> = plan

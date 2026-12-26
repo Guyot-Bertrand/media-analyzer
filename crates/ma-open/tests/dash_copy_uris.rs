@@ -180,3 +180,55 @@ fn run_copy_refuses_an_unsafe_place_first() {
         assert_eq!(server.requests(), Vec::new());
     }
 }
+
+/// Destination donnée par un lien suivi de « .. » : résolue une fois, la copie et son manifeste
+/// rendu sont sous le chemin réel, sans lien ni « .. ».
+#[cfg(unix)]
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn run_copy_resolves_the_destination_once() {
+    let empty = tempfile::tempdir().unwrap();
+    let server = TestServer::start(empty.path().to_path_buf());
+    let text = "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"/>".to_owned();
+    let url = server.url("a/m.mpd");
+    let manifest = safe_rel(&url).unwrap();
+    let plan = CopyPlan {
+        format: ManifestKind::Dash,
+        rewrites: vec![(manifest.clone(), text.clone(), text.clone())],
+        estimate_bytes: 0,
+        live: false,
+        manifest: manifest.clone(),
+        origin: url.clone(),
+        missing: Vec::new(),
+        missing_more: 0,
+        variants: Vec::new(),
+        items: vec![CopyItem {
+            url: url.clone(),
+            rel: manifest.clone(),
+            expected_len: None,
+            kind: CopyKind::Manifest,
+            ranged: false,
+        }],
+    };
+    let outer = tempfile::tempdir().unwrap();
+    let real = std::fs::canonicalize(outer.path()).unwrap();
+    std::fs::create_dir_all(real.join("a/b")).unwrap();
+    std::fs::create_dir_all(real.join("a/copies")).unwrap();
+    std::os::unix::fs::symlink(real.join("a/b"), real.join("lien")).unwrap();
+    let out = run_copy(
+        &HttpClient::new(HttpConfig::default()).unwrap(),
+        &plan,
+        &real.join("lien/../copies"),
+        NET_CONNECTIONS,
+        &(1u64 << 40),
+        &AtomicBool::new(false),
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(out.manifest, real.join("a/copies").join(&manifest));
+    assert_eq!(std::fs::read_to_string(&out.manifest).unwrap(), text);
+    assert_eq!(
+        ma_open::ott::copy::resolve_destination(&real.join("lien/../copies")).unwrap(),
+        real.join("a/copies")
+    );
+}
