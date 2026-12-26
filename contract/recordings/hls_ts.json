@@ -1729,6 +1729,7 @@
         "session": 1,
         "type": "ready",
         "value": {
+          "format": "hls",
           "renditions": [],
           "tolerance_ms": 0.0,
           "variants": [
@@ -1771,6 +1772,7 @@
               "led": "ok",
               "marks": [],
               "measured": false,
+              "origin": "listed",
               "reconstructed": false,
               "seq": 0,
               "size": 375624,
@@ -1789,6 +1791,7 @@
               "led": "ok",
               "marks": [],
               "measured": false,
+              "origin": "listed",
               "reconstructed": false,
               "seq": 1,
               "size": 374684,
@@ -1807,6 +1810,7 @@
               "led": "ok",
               "marks": [],
               "measured": false,
+              "origin": "listed",
               "reconstructed": false,
               "seq": 2,
               "size": 740908,

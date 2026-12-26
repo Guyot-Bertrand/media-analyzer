@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use ma_core::{AlignStatus, Family, Param};
+use ma_core::{AlignStatus, Family, Param, Severity};
 use ma_io::NetErrorKind;
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::{
@@ -101,6 +101,7 @@ impl Env {
             cancel: Arc::clone(&self.cancel),
             workspace: Arc::clone(&self.ws),
             reconstructed: None,
+            dash_indexes: None,
         }
     }
 
@@ -380,6 +381,62 @@ fn segment_lost_during_index_continues() {
     media.close();
 }
 
+/// Segment perdu pendant la lecture, le suivant commençant au milieu d'un PES vidéo : toutes les
+/// images indexées se lisent et le contrôle de syntaxe va jusqu'au bout.
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn images_and_syntax_check_survive_a_lost_segment() {
+    let spec = HlsSpec::new("ts_ref", 1, 4);
+    let video = |p: &[u8]| (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]);
+    let pid = {
+        let env = env(&spec);
+        let m = env.manifest();
+        let media = env.variant(&m, 0);
+        wait_end(&*media).unwrap();
+        let v = media.videos()[0].id;
+        media.close();
+        u16::try_from(v).unwrap()
+    };
+    let env = env(&spec);
+    let path = env.fx.dir().join(env.fx.segment(0, 2));
+    let mut seg = std::fs::read(&path).unwrap();
+    let at = seg
+        .chunks(188)
+        .position(|p| video(p) == pid && p[1] & 0x40 != 0)
+        .unwrap();
+    // 1er paquet (en-tête PES) ôté.
+    seg.drain(at * 188..(at + 1) * 188);
+    std::fs::write(&path, seg).unwrap();
+    env.server.fault(
+        &format!("/{}", env.fx.segment(0, 1)),
+        Fault::OnGet(Box::new(Fault::NotFound)),
+    );
+    let m = env.manifest();
+    let media = env.variant(&m, 0);
+    wait_end(&*media).unwrap();
+    let v = media.videos()[0].id;
+    let src = media.source(v).unwrap();
+    let mut buf = Vec::new();
+    let damaged = (0..src.len())
+        .filter(|&i| {
+            src.read_au(i, &mut buf)
+                .unwrap_or_else(|e| panic!("image {i} : {e:?}"));
+            media.frame_info(v, i).unwrap().unwrap().damaged
+        })
+        .count();
+    assert_eq!(damaged, 1);
+    let check = media.syntax_analysis().unwrap();
+    check.check().unwrap();
+    let end = check.wait(Duration::from_secs(60));
+    assert_eq!(
+        end,
+        Some(ma_store::RunStatus::Complete),
+        "{:?}",
+        check.failure()
+    );
+    media.close();
+}
+
 /// Segment perdu pendant la lecture de la tête de la variante (`SEG.MISSING.01`, anti-but :
 /// jamais toute la variante refusée) : `lost` répond au `HEAD` du dimensionnement puis échoue
 /// au `GET` ; la variante s'ouvre et s'indexe à partir du segment lisible suivant.
@@ -573,6 +630,16 @@ fn unreachable_media_playlist_in_master() {
     assert_eq!(m.variants[1].error, Some(NetErrorKind::Status(404)));
     assert_eq!(m.variants[1].segments, 0);
     assert!(m.variants[0].error.is_none());
+    // Dit au rapport (z2-I2).
+    let msgs = m.finding_messages();
+    let found: Vec<_> = msgs
+        .iter()
+        .filter(|m| m.id == "hls-playlist-unreachable")
+        .collect();
+    assert_eq!(found.len(), 1, "{msgs:?}");
+    assert_eq!(found[0].severity, Severity::Error);
+    assert!(found[0].params.contains(&("variant", Param::UInt(1))));
+    assert!(found[0].params.contains(&("status", Param::UInt(404))));
     let err = env
         .registry
         .open_variant(&m, VariantRef::Variant(1), env.input(), env.store())
@@ -582,6 +649,144 @@ fn unreachable_media_playlist_in_master() {
     let media = env.variant(&m, 0);
     wait_end(&*media).unwrap();
     assert_eq!(frames(&*media), TS_REF_FRAMES);
+    media.close();
+}
+
+/// Playlist du rendu audio injoignable : un lecteur n'aurait pas de son (z2-I2).
+#[ma_trace::covers("HLS.CHECK.06")]
+#[test]
+fn unreachable_rendition_playlist_is_reported() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 3);
+    spec.audio_rendition = Some("fr".into());
+    let env = env(&spec);
+    env.server.fault("a/index.m3u8", Fault::NotFound);
+    let m = env.manifest();
+    assert_eq!(m.renditions[0].error, Some(NetErrorKind::Status(404)));
+    let msgs = m.finding_messages();
+    let found: Vec<_> = msgs
+        .iter()
+        .filter(|m| m.id == "hls-playlist-unreachable")
+        .collect();
+    assert_eq!(found.len(), 1, "{msgs:?}");
+    assert!(
+        found[0]
+            .params
+            .contains(&("playlist", Param::Text("rendition:0".into())))
+    );
+}
+
+/// `ott-segment-lost` cite le numéro de séquence, comme le contrôle, et la ligne de la table
+/// (T-I3).
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn lost_segment_is_named_by_its_sequence_number() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 4);
+    spec.window = Some((1, 3));
+    spec.removed.push((0, 2));
+    let env = env(&spec);
+    let m = env.manifest();
+    let media = env.variant(&m, 0);
+    wait_end(&*media).unwrap();
+    let msgs = messages(&*media);
+    let lost: Vec<_> = msgs.iter().filter(|m| m.id == "ott-segment-lost").collect();
+    assert_eq!(lost.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(param(lost[0], "segment"), Some(&Param::UInt(1)));
+    assert_eq!(param(lost[0], "number"), Some(&Param::UInt(2)));
+    media.close();
+}
+
+/// Segment `EXT-X-GAP` : ligne absente déclarée, sans requête ni erreur, discontinuité après
+/// (z2-I6).
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn declared_gap_opens_without_error() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 4);
+    spec.tags.push((1, "#EXT-X-GAP".into()));
+    let env = env(&spec);
+    let m = env.manifest();
+    let media = env.variant(&m, 0);
+    wait_end(&*media).unwrap();
+    let table = media.ott().unwrap().table.clone().unwrap();
+    let rows = table.rows(0, 10);
+    assert_eq!(
+        rows.iter().map(|r| r.gap).collect::<Vec<_>>(),
+        [false, true, false, false]
+    );
+    assert!(rows[1].virt.is_empty());
+    assert!(rows[2].marks.after_missing);
+    let msgs = messages(&*media);
+    assert!(
+        !msgs.iter().any(|m| m.severity == Severity::Error),
+        "{:?}",
+        ids(&msgs)
+    );
+    let gap = format!("/{}", env.fx.segment(0, 1));
+    assert!(env.server.requests().iter().all(|(_, p, _)| *p != gap));
+    media.close();
+}
+
+/// Init employé seulement par des segments `EXT-X-GAP` : pas demandé à l'ouverture (relecture du
+/// lot 2, I2).
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn init_of_declared_gaps_is_not_requested() {
+    let mut spec = HlsSpec::fmp4("hls_cmaf", 1, 5);
+    spec.map_change_at = Some(3);
+    spec.tags = vec![(3, "#EXT-X-GAP".into()), (4, "#EXT-X-GAP".into())];
+    let env = env(&spec);
+    let m = env.manifest();
+    let media = env.variant(&m, 0);
+    wait_end(&*media).unwrap();
+    assert_eq!(env.requests_to(&env.fx.init(0, 1)), 0);
+    let msgs = messages(&*media);
+    assert!(
+        !msgs.iter().any(|m| m.severity == Severity::Error),
+        "{:?}",
+        ids(&msgs)
+    );
+    media.close();
+}
+
+/// Segment reconstitué, hors de la playlist, disparu avant l'ouverture : une information
+/// (relecture du lot 2, m3).
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn lost_reconstructed_segment_is_only_information() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 5);
+    spec.live = true;
+    spec.window = Some((2, 4));
+    let env = env(&spec);
+    let m = env.manifest();
+    let mut found = None;
+    ma_open::ott::ManifestControl::run(
+        &m,
+        &ma_open::ott::ControlOptions {
+            reconstruct_live: true,
+            ..Default::default()
+        },
+        &env.resolver,
+        &AtomicBool::new(false),
+        &mut |e| {
+            if let ma_open::ott::ControlEvent::Reconstructed { result, .. } = e {
+                found = Some(result);
+            }
+        },
+    );
+    assert_eq!(found.as_ref().unwrap().before.len(), 2);
+    env.server.fault(&env.fx.segment(0, 1), Fault::NotFound);
+    let input = VariantInput {
+        reconstructed: found,
+        ..env.input()
+    };
+    let media = env
+        .registry
+        .open_variant(&m, VariantRef::Variant(0), input, env.store())
+        .unwrap();
+    wait_end(&*media).unwrap();
+    let msgs = messages(&*media);
+    let lost: Vec<_> = msgs.iter().filter(|m| m.id == "ott-segment-lost").collect();
+    assert_eq!(lost.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(lost[0].severity, Severity::Info);
     media.close();
 }
 
@@ -845,6 +1050,7 @@ fn too_many_segments_reported() {
                 cancel: Arc::new(AtomicBool::new(false)),
                 workspace: Arc::clone(&ws),
                 reconstructed: None,
+                dash_indexes: None,
             },
             ws.create_store(StoreOptions::default()).unwrap(),
         )
@@ -916,6 +1122,9 @@ fn manifest_reads_at_most_max_media_playlists() {
         .filter(|v| v.error == Some(NetErrorKind::TooLarge))
         .count();
     assert_eq!((read, refused), (MAX_MEDIA_PLAYLISTS, 44));
+    // Un seul message : les playlists non lues ne sont pas dites injoignables une à une.
+    let all = m.finding_messages();
+    assert!(!all.iter().any(|m| m.id == "hls-playlist-unreachable"));
     let msgs = budget_messages(&m);
     assert_eq!(msgs.len(), 1);
     assert!(

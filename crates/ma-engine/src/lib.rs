@@ -46,6 +46,7 @@ pub mod lifecycle;
 mod manifest_state;
 pub mod messages;
 mod ott;
+mod ott_dash;
 mod query;
 mod report;
 mod sched;
@@ -56,6 +57,7 @@ mod structure;
 mod syntax;
 mod transport;
 
+pub use api::MAX_COMPUTED_PAGE;
 pub use engine::{
     Engine, EngineOptions, FRAMES_STOP, KNOWN_EXTENSIONS, OPEN_SLICE, RETIRE_WAIT, StartError,
 };

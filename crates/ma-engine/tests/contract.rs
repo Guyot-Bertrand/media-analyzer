@@ -346,6 +346,7 @@ fn each_reason_has_its_own_catalogued_message() {
         UnsupportedReason::PathNotUtf8,
         UnsupportedReason::NotMp4,
         UnsupportedReason::NotFragment,
+        UnsupportedReason::NotCopied,
     ]
     .map(|reason| ApiError::Unsupported { reason })
     .into_iter()
@@ -483,7 +484,7 @@ fn every_io_kind() -> [IoKind; 7] {
 }
 
 /// Tous les paramètres refusables ; même garde.
-fn every_request_field() -> [RequestField; 18] {
+fn every_request_field() -> [RequestField; 19] {
     let all = [
         RequestField::Count,
         RequestField::Kinds,
@@ -503,6 +504,7 @@ fn every_request_field() -> [RequestField; 18] {
         RequestField::Playlist,
         RequestField::Len,
         RequestField::Download,
+        RequestField::Dash,
     ];
     for field in all {
         match field {
@@ -523,7 +525,8 @@ fn every_request_field() -> [RequestField; 18] {
             | RequestField::Buckets
             | RequestField::Playlist
             | RequestField::Len
-            | RequestField::Download => {}
+            | RequestField::Download
+            | RequestField::Dash => {}
         }
     }
     all
@@ -759,7 +762,11 @@ fn example(request: &str, field: &str) -> serde_json::Value {
         "kinds" => serde_json::json!([]),
         "mode" => v(&NavMode::All),
         "from" if request == "EventsRequest" => serde_json::json!(1),
-        "from" if request == "SegmentsRequest" || request == "SegmentAlignmentRequest" => {
+        "from"
+            if request == "SegmentsRequest"
+                || request == "SegmentAlignmentRequest"
+                || request == "ComputedSegmentsRequest" =>
+        {
             serde_json::json!(0)
         }
         "from" => v(&ReportFrom::Start),
@@ -780,6 +787,9 @@ fn example(request: &str, field: &str) -> serde_json::Value {
             "dest": "workspace",
         }),
         // Copie HLS (M8c, Tâche 9c) : `DownloadRequest.hls` reste facultatif (exemple ci-dessus).
+        "choice" if request == "DownloadDashPlanRequest" => {
+            serde_json::json!({"reps": null, "audio": true, "text": false, "images": false})
+        }
         "choice" => serde_json::json!({"variants": null, "audio": false, "iframe": false}),
         "dest" => serde_json::json!("workspace"),
         "request" => v(&FrameRequest {
@@ -859,8 +869,10 @@ fn every_request_parses_from_its_required_fields_only() {
         OttMarksRequest,
         ReconstructRequest,
         ManifestTextRequest,
+        ManifestCountsRequest,
         VariantsRequest,
         SegmentAlignmentRequest,
+        ComputedSegmentsRequest,
         WorkspaceUsageRequest,
         EmptyWorkspaceRequest,
         BoxesRequest,
@@ -878,6 +890,7 @@ fn every_request_parses_from_its_required_fields_only() {
         DownloadCancelRequest,
         DownloadInfoRequest,
         DownloadPlanRequest,
+        DownloadDashPlanRequest,
         FramePixelsRequest,
         SyntaxBytesRequest,
     );
@@ -905,8 +918,9 @@ fn every_request_parses_from_its_required_fields_only() {
     // et `to_s`, `BoxGroupsRequest.group`, `BoxSearchRequest.kind` (M8b, Tâche 17b),
     // dix-neuf depuis `BoxesRequest.from` (Tâche 17b, tour 1), vingt et un depuis
     // `EventsRequest.order` et `at_seq` (Tâche 19, tour 1), vingt-deux depuis
-    // `ManifestTextRequest.original` (M8c, Tâche 9d).
-    assert_eq!(optional, 22, "champs facultatifs des requêtes");
+    // `ManifestTextRequest.original` (M8c, Tâche 9d), vingt-trois depuis
+    // `ComputedSegmentsRequest.rendition` (M8d, Tâche 16, tour 1).
+    assert_eq!(optional, 23, "champs facultatifs des requêtes");
     // Le filtre du rapport : tous ses champs sont facultatifs, `{}` est le filtre vide.
     assert!(
         names
@@ -955,12 +969,14 @@ fn method_table_is_exact() {
         TrHistogramRequest, PcrInfoRequest, BitrateStatsRequest, BitrateSeriesRequest,
         ExportReportRequest, ExportViewRequest, OpenUrlRequest, AnalyzeVariantRequest,
         AnalyzeRenditionRequest, SegmentsRequest, SegmentDetailRequest, EventsRequest,
-        OttMarksRequest, ReconstructRequest, ManifestTextRequest, VariantsRequest,
-        SegmentAlignmentRequest, WorkspaceUsageRequest, EmptyWorkspaceRequest, BoxesRequest,
+        OttMarksRequest, ReconstructRequest, ManifestTextRequest, ManifestCountsRequest,
+        VariantsRequest,
+        SegmentAlignmentRequest, ComputedSegmentsRequest,
+        WorkspaceUsageRequest, EmptyWorkspaceRequest, BoxesRequest,
         BoxDetailRequest, BoxBytesRequest, Mp4SummaryRequest, SetInitSegmentRequest,
         BoxMapRequest, InterleaveRequest, FragmentTimelineRequest, BoxGroupsRequest,
         BoxGotoRequest, BoxSearchRequest, DownloadStartRequest, DownloadCancelRequest,
-        DownloadInfoRequest, DownloadPlanRequest;
+        DownloadInfoRequest, DownloadPlanRequest, DownloadDashPlanRequest;
         bytes: FramePixelsRequest, SyntaxBytesRequest,
     );
     let table: Vec<(&str, String, Option<String>)> = ts::methods()
@@ -968,13 +984,15 @@ fn method_table_is_exact() {
         .collect();
     assert_eq!(table, rust);
     // Méthodes publiques d'`Engine` (hors démarrage, crochets de test et accès réservés au
-    // binaire : `custom_workspace`, attendu à l'arrêt, n'est pas une méthode du contrat).
+    // binaire : `custom_workspace`, attendu à l'arrêt, et `sweep_unfinished_downloads`, appelé au
+    // lancement, ne sont pas des méthodes du contrat).
     let source = include_str!("../src/engine.rs");
     let engine: BTreeSet<&str> = source
         .lines()
         .filter_map(|l| l.strip_prefix("    pub fn "))
         .filter_map(|l| l.split(['(', '<']).next())
-        .filter(|n| !["start", "custom_workspace"].contains(n) && !n.starts_with("test_"))
+        .filter(|n| !["start", "custom_workspace", "sweep_unfinished_downloads"].contains(n))
+        .filter(|n| !n.starts_with("test_"))
         .collect();
     let listed: BTreeSet<&str> = table.iter().map(|(m, _, _)| *m).collect();
     assert_eq!(listed.len(), table.len(), "méthode listée deux fois");
@@ -997,12 +1015,16 @@ fn method_table_is_exact() {
 )]
 fn bounds_are_exported_with_their_values() {
     use ma_engine::api as box_api;
-    let expected: [(&str, u64); 40] = [
+    let expected: [(&str, u64); 41] = [
         (
             "SETTINGS_VERSION",
             u64::from(ma_engine::api::SETTINGS_VERSION),
         ),
         ("MAX_PAGE", u64::from(ma_engine::api::MAX_PAGE)),
+        (
+            "MAX_COMPUTED_PAGE",
+            u64::from(ma_engine::api::MAX_COMPUTED_PAGE),
+        ),
         ("MAX_GROUPS", u64::from(ma_engine::api::MAX_GROUPS)),
         ("EXPORT_PAGE", u64::from(ma_engine::api::EXPORT_PAGE)),
         ("MAX_WINDOW", u64::from(ma_engine::MAX_WINDOW)),

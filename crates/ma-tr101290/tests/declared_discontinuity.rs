@@ -218,7 +218,7 @@ impl SourceImpl for Lossy {
 
     fn resume_after(&self, failed_offset: u64) -> Option<u64> {
         (failed_offset < self.lost.end).then(|| {
-            self.disc.push(self.lost.end);
+            self.disc.push(self.lost.clone());
             self.lost.end
         })
     }
@@ -280,4 +280,41 @@ fn lost_segment_resumes_without_tr_errors() {
     assert!(ta.wait_idle(IDLE), "réanalyse non terminée");
     assert_eq!(disc.to_vec(), vec![lost.end]);
     check(&tr_messages(&store));
+}
+
+/// Deux clips à une seule PAT et une seule PMT chacun, toutes au compteur 0 : les tables du 2e
+/// (autre PID de PMT, autre PID vidéo) sont lues, pas prises pour des doublons ; aucune PMT ni
+/// aucun PID du 1er clip n'est attendu ensuite.
+#[ma_trace::covers("SEG.DISC.01")]
+#[test]
+fn tables_after_a_declared_join_are_never_duplicates() {
+    let clip = |pmt_pid: u16, video: u16, pcr0: u64| -> Vec<u8> {
+        let mut packets = vec![psi_packets(0, &pat(1, 0, &[(1, pmt_pid)]), 0)[0]];
+        let section = pmt(1, 0, video, &[], &[(0x02, video, &[])]);
+        packets.extend(psi_packets(pmt_pid, &section, 0));
+        for i in 0..45u64 {
+            let af = AfSpec {
+                discontinuity: false,
+                random_access: false,
+                pcr: Some(Pcr {
+                    base: pcr0 + i * 900,
+                    ext: 0,
+                }),
+            };
+            packets.push(packet(video, false, i as u8 & 0x0F, Some(af), &[0x55; 100]));
+        }
+        packets.concat()
+    };
+    let a = clip(PMT_PID, VIDEO, 90_000);
+    let cut = a.len() as u64;
+    let data = [a, clip(PMT_PID + 1, VIDEO + 1, 9_000_000)].concat();
+    let (_ta, store) = analyse(data, &[cut]);
+    let msgs = tr_messages(&store);
+    // La nouvelle carte des programmes est celle du 2e clip : son PID vidéo y est déclaré.
+    let undeclared: Vec<_> = msgs
+        .iter()
+        .filter(|m| m.offset.is_some_and(|o| o >= cut))
+        .map(|m| (&m.id, m.pid))
+        .collect();
+    assert!(undeclared.is_empty(), "{undeclared:?}");
 }

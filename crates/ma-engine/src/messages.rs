@@ -153,6 +153,11 @@ pub(crate) const API_UNSUPPORTED_NOT_FRAGMENT: MsgDef = MsgDef {
     id: "api-unsupported-not-fragment",
     params: &[],
 };
+/// Variante, rendu ou Representation absent de la copie locale ouverte (M8d).
+pub(crate) const API_UNSUPPORTED_NOT_COPIED: MsgDef = MsgDef {
+    id: "api-unsupported-not-copied",
+    params: &[],
+};
 /// Image non décodable : avant le premier point d'accès aléatoire.
 pub(crate) const API_NOT_DECODABLE_BEFORE_FIRST_RAP: MsgDef = MsgDef {
     id: "api-not-decodable-before-first-rap",
@@ -492,6 +497,11 @@ pub(crate) const EXPORT_FAMILY_HLS: MsgDef = MsgDef {
 /// Famille : MP4.
 pub(crate) const EXPORT_FAMILY_MP4: MsgDef = MsgDef {
     id: "export-family-mp4",
+    params: &[],
+};
+/// Famille : DASH.
+pub(crate) const EXPORT_FAMILY_DASH: MsgDef = MsgDef {
+    id: "export-family-dash",
     params: &[],
 };
 
@@ -1092,18 +1102,49 @@ pub(crate) const DOWNLOAD_STALLED: MsgDef = MsgDef {
 };
 /// Ressource seule dont le contenu est un manifeste (HLS, DASH) : refusée, jamais ouverte comme
 /// manifeste local (ses URI désigneraient des fichiers locaux) ; l'URL s'ouvre directement, ou
-/// par la copie HLS. `kind` : `hls` ou `dash`, tiré du contenu lu.
+/// par la copie HLS ou DASH. `kind` : `hls` ou `dash`, tiré du contenu lu.
 pub(crate) const DOWNLOAD_IS_PLAYLIST: MsgDef = MsgDef {
     id: "download-is-playlist",
     params: &["kind"],
 };
+/// Copie impossible (`NET.DL.02`, `NET.DL.03`) : `path`, sous-dossier de la destination, est un lien
+/// symbolique, que la copie ne suit pas ; `outside` (`yes`/`no`) : il mène hors de la destination.
+pub(crate) const DOWNLOAD_LINK: MsgDef = MsgDef {
+    id: "download-link",
+    params: &["path", "outside"],
+};
+/// Copie impossible (`NET.DL.02`, `NET.DL.03`) : le manifeste, une playlist ou un `.orig` irait à la
+/// place de `path`, déjà là, différent, dans un dossier sans copie finie : peut-être à l'utilisateur ;
+/// `folder` (`yes`/`no`) : c'est un dossier.
+pub(crate) const DOWNLOAD_OCCUPIED: MsgDef = MsgDef {
+    id: "download-occupied",
+    params: &["path", "folder"],
+};
 /// Copie HLS (`NET.DL.02`) dont les playlists choisies dépassent le budget de lecture d'un
 /// manifeste (`ApiError::Download`) : `playlists` playlists, `text` octets de texte, `segments`
 /// segments au plus ; `cause` : borne atteinte (`playlists`, `text`, `segments`, `rewrite`,
-/// `uris`, `plan`, `dirs`) ; `fewer` (`yes`/`no`) : choisir moins de variantes peut aider.
+/// `uris`, `uris_element`, `plan`, `dirs`, `representations` : `reps` au plus) ; `fewer` (`yes`/`no`) : choisir moins de variantes peut
+/// aider ; `kind` : `hls`, ou `dash` (`NET.DL.03`).
 pub(crate) const DOWNLOAD_MANIFEST_BUDGET: MsgDef = MsgDef {
     id: "download-manifest-budget",
-    params: &["playlists", "text", "segments", "cause", "fewer"],
+    params: &[
+        "playlists",
+        "text",
+        "segments",
+        "reps",
+        "cause",
+        "fewer",
+        "kind",
+    ],
+};
+/// Copie refusée (`NET.DL.02`, `NET.DL.03`) : le manifeste `url` (`kind` : `hls` ou `dash`) serait
+/// rangé dans un dossier que d'autres lecteurs liraient autrement que le disque. `place` : `folder`
+/// (dossier choisi, un autre convient) ou `address` (dossiers de l'adresse du serveur) ; `cause` :
+/// `character` (`character` : lequel), `identifier` (identifiant de modèle DASH) ou `dots` (« . » ou
+/// « .. » encodé).
+pub(crate) const DOWNLOAD_LOCATION_REFUSED: MsgDef = MsgDef {
+    id: "download-location-refused",
+    params: &["kind", "place", "cause", "character", "url"],
 };
 /// Téléchargement fini (message du cycle de vie) : fichier local et taille.
 pub(crate) const DOWNLOAD_DONE: MsgDef = MsgDef {
@@ -1142,6 +1183,7 @@ pub const MESSAGES: &[MsgDef] = &[
     API_UNSUPPORTED_ENCRYPTED,
     API_UNSUPPORTED_NOT_MP4,
     API_UNSUPPORTED_NOT_FRAGMENT,
+    API_UNSUPPORTED_NOT_COPIED,
     API_SETTINGS_CHANGED,
     API_INTERNAL,
     API_NOT_DECODABLE_BEFORE_FIRST_RAP,
@@ -1206,6 +1248,7 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_FAMILY_SYNTAX,
     EXPORT_FAMILY_HLS,
     EXPORT_FAMILY_MP4,
+    EXPORT_FAMILY_DASH,
     EXPORT_VIEW_TITLE_STRUCTURE,
     EXPORT_VIEW_TITLE_SYNTAX_TREE,
     EXPORT_VIEW_TITLE_FRAME_DATA,
@@ -1325,7 +1368,10 @@ pub const MESSAGES: &[MsgDef] = &[
     DOWNLOAD_LENGTH_MISMATCH,
     DOWNLOAD_STALLED,
     DOWNLOAD_IS_PLAYLIST,
+    DOWNLOAD_LINK,
+    DOWNLOAD_OCCUPIED,
     DOWNLOAD_MANIFEST_BUDGET,
+    DOWNLOAD_LOCATION_REFUSED,
     DOWNLOAD_DONE,
 ];
 

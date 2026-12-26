@@ -82,10 +82,13 @@ pub struct HttpMeta {
     pub total: Option<u64>,
     /// En-tête `Content-Disposition` brut (nom proposé d'un téléchargement).
     pub content_disposition: Option<String>,
+    /// Ni `Content-Length` ni découpage en blocs (`Transfer-Encoding`) : le corps finit à la
+    /// fermeture de la connexion, une coupure ne se distingue pas d'une fin.
+    pub until_close: bool,
 }
 
 /// Échec d'une requête : genre, URL demandée, diagnostic technique (non traduit ; pour
-/// `TooLarge`, le plafond en octets). `url` et `detail` sont montrés tels quels, identifiants
+/// `TooLarge`, le plafond en octets), genre d'une écriture locale impossible. `url` et `detail` sont montrés tels quels, identifiants
 /// (`user:pass@`) et chaîne de requête compris (décision du porteur du 2026-12-22) ; les formes
 /// de journal (`Debug`, `Display`) les masquent ([`ma_core::mask_userinfo`]).
 #[derive(Clone, thiserror::Error)]
@@ -98,6 +101,9 @@ pub struct NetError {
     pub kind: NetErrorKind,
     pub url: String,
     pub detail: String,
+    /// Écriture locale impossible autrement que faute de place ([`HttpClient::get_to`]) : genre
+    /// de l'erreur d'entrée/sortie ; `None` pour toute autre erreur (revue N4 de M8c).
+    pub write: Option<std::io::ErrorKind>,
 }
 
 impl NetError {
@@ -117,23 +123,11 @@ impl NetError {
 
     /// Écriture locale impossible autrement que faute de place ([`HttpClient::get_to`] :
     /// droits, système de fichiers en lecture seule, erreur d'entrée/sortie…) : son genre.
-    /// `None` pour toute autre erreur (réseau, protocole).
+    /// `None` pour toute autre erreur (réseau, protocole). Lu dans [`NetError::write`], jamais
+    /// dans le texte du détail (qui reste pour les journaux).
     #[must_use]
     pub fn local_write(&self) -> Option<std::io::ErrorKind> {
-        use std::io::ErrorKind as K;
-        let rest = self.detail.strip_prefix(WRITE)?;
-        let name = rest.split(' ').next().unwrap_or_default();
-        Some(
-            [
-                K::NotFound,
-                K::PermissionDenied,
-                K::ReadOnlyFilesystem,
-                K::IsADirectory,
-            ]
-            .into_iter()
-            .find(|k| format!("{k:?}") == name)
-            .unwrap_or(K::Other),
-        )
+        self.write
     }
 }
 
@@ -144,6 +138,7 @@ impl std::fmt::Debug for NetError {
             .field("kind", &self.kind)
             .field("url", &ma_core::mask_userinfo(&self.url))
             .field("detail", &ma_core::mask_userinfo(&self.detail))
+            .field("write", &self.write)
             .finish()
     }
 }
@@ -163,6 +158,8 @@ struct Failure {
     kind: NetErrorKind,
     detail: String,
     retry: bool,
+    /// Écriture locale impossible ([`write_failure`]) : son genre.
+    write: Option<std::io::ErrorKind>,
 }
 
 impl Failure {
@@ -171,11 +168,16 @@ impl Failure {
             kind,
             detail: detail.into(),
             retry,
+            write: None,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Décision sur le début d'un corps ([`HttpClient::get_if`]) : `None`, à revoir avec plus
+/// d'octets ; `Some(true)`, la ressource est voulue entière ; `Some(false)`, corps abandonné.
+pub type Want = fn(&[u8]) -> Option<bool>;
+
+#[derive(Debug, Clone, Copy)]
 enum Method {
     Head,
     Get,
@@ -186,6 +188,8 @@ enum Method {
         whole_cap: u64,
         prefix: bool,
     },
+    /// `GET Range` d'une ressource entière dont le début décide si elle est lue jusqu'au bout.
+    GetIf(Want),
     /// Corps écrit dans un fichier par [`HttpClient::get_to`] : les en-têtes puis chaque bloc
     /// sont passés à l'appelant ([`Msg`]) ; `Range: bytes=<from>-` pour une reprise.
     Stream {
@@ -242,7 +246,9 @@ impl Stream<'_> {
         let append = status == 206
             && self.written > 0
             && start == Some(self.written)
-            && self.validators.as_ref() == Some(&validators);
+            && self.validators.as_ref() == Some(&validators)
+            // Sans validateur, seule la longueur entière peut dire que la ressource a changé.
+            && (meta.total.is_none() || self.total.is_none() || meta.total == self.total);
         if status == 206 && !append {
             // Plage décalée ou ressource changée : la suite ne se raccorde pas ; la reprise
             // suivante redemande la ressource entière.
@@ -296,8 +302,9 @@ const DISK_FULL: &str = "0 (disque plein";
 /// ([`NetError::is_refused`]).
 const REFUSED: &str = "0 (place refusée";
 
-/// Début du détail d'une écriture locale impossible ([`NetError::local_write`]), suivi du
-/// genre de l'erreur (`Debug` de `std::io::ErrorKind`).
+/// Début du détail d'une écriture locale impossible, suivi du genre de l'erreur (`Debug` de
+/// `std::io::ErrorKind`) : pour les journaux seulement, le genre est porté par
+/// [`NetError::write`].
 const WRITE: &str = "écriture locale : ";
 
 /// Écriture du fichier impossible : place qui manque (`TooLarge`), sinon `Protocol` marqué
@@ -309,11 +316,14 @@ fn write_failure(e: &std::io::Error) -> Failure {
     ) {
         Failure::new(NetErrorKind::TooLarge, format!("{DISK_FULL} : {e})"), false)
     } else {
-        Failure::new(
-            NetErrorKind::Protocol,
-            format!("{WRITE}{:?} ({e})", e.kind()),
-            false,
-        )
+        Failure {
+            write: Some(e.kind()),
+            ..Failure::new(
+                NetErrorKind::Protocol,
+                format!("{WRITE}{:?} ({e})", e.kind()),
+                false,
+            )
+        }
     }
 }
 
@@ -390,8 +400,8 @@ impl HttpClient {
     ///
     /// Reprises (au plus [`HttpConfig::retries`], pauses de `get`) : une erreur reprenable avant
     /// le 1er octet du corps rejoue la requête ; après, `Range: bytes=<octets écrits>-`. Une
-    /// réponse `206` qui commence à cette longueur, aux mêmes `ETag`/`Last-Modified` que la
-    /// 1re, est écrite à la suite ; une réponse `200` (serveur qui ignore `Range`) vide `out`
+    /// réponse `206` qui commence à cette longueur, aux mêmes `ETag`/`Last-Modified` et à la même
+    /// longueur entière que la 1re, est écrite à la suite ; une réponse `200` (serveur qui ignore `Range`) vide `out`
     /// et tout est réécrit ; tout autre `206` vide `out` et la reprise suivante redemande la
     /// ressource entière. Jamais d'octets ajoutés en double. Corps encore court, reprises
     /// épuisées : `Protocol`. Rend les en-têtes de la dernière réponse, `len` et `total` étant
@@ -564,6 +574,33 @@ impl HttpClient {
         )
     }
 
+    /// Ressource lue en **une seule requête**, dont le début décide de la suite : `want` juge le
+    /// corps qui grandit (dès 64 octets, puis à chaque doublement, et à la fin) ; un refus abandonne la
+    /// connexion et rend ce qui est lu. Rend le corps et `true` s'il est entier. Le serveur peut
+    /// ignorer `Range`.
+    ///
+    /// # Errors
+    /// Comme [`HttpClient::get`] ; `TooLarge` pour une ressource voulue (ou jamais jugée) de plus
+    /// de `max_bytes` octets.
+    pub fn get_if(
+        &self,
+        url: &Url,
+        max_bytes: u64,
+        want: Want,
+        cancel: &AtomicBool,
+    ) -> Result<(HttpMeta, Vec<u8>, bool), NetError> {
+        // Un octet de plus que le plafond : une ressource trop longue se voit sans sa taille.
+        let range = 0..max_bytes.saturating_add(1);
+        self.call(
+            Method::GetIf(want),
+            url,
+            Some(&range),
+            max_bytes,
+            cancel,
+            None,
+        )
+    }
+
     /// Hôtes dont une connexion n'a pas été vérifiée (option `insecure`) : certificat refusé
     /// puis ignoré, ou hôte atteint en clair par une redirection depuis HTTPS. Triés ; détail
     /// dans [`HttpClient::insecure_events`].
@@ -605,6 +642,7 @@ impl HttpClient {
             kind: f.kind,
             url: url.to_string(),
             detail: f.detail,
+            write: f.write,
         }
     }
 
@@ -662,7 +700,7 @@ impl HttpClient {
                         );
                         return Err(Self::error(url, f));
                     }
-                    let next = cur.join(&location).map_err(|e| {
+                    let mut next = cur.join(&location).map_err(|e| {
                         Self::error(
                             &cur,
                             Failure::new(
@@ -682,6 +720,7 @@ impl HttpClient {
                             ),
                         ));
                     }
+                    keep_credentials(&cur, &mut next);
                     if cur.scheme() == "https" && next.scheme() == "http" {
                         let detail = format!(
                             "redirection de HTTPS vers {} ({} → {})",
@@ -820,6 +859,18 @@ impl HttpClient {
     }
 }
 
+/// Une cible absolue perd les identifiants de l'URL (`Url::join` ne les garde que pour une cible
+/// relative) : ceux de `cur` sont recopiés dans `next`, vers la **même origine** seulement (schéma,
+/// hôte, port), et jamais à la place de ceux que la redirection donne.
+fn keep_credentials(cur: &Url, next: &mut Url) {
+    let bare = next.username().is_empty() && next.password().is_none();
+    if bare && cur.origin() == next.origin() {
+        // Échec impossible : une URL `http(s)` a un hôte.
+        let _ = next.set_username(cur.username());
+        let _ = next.set_password(cur.password());
+    }
+}
+
 /// Reprise d'un téléchargement (`Method::Stream`) : à la suite de ce qui est écrit.
 fn resume_from(method: Method, stream: Option<&Stream<'_>>) -> Method {
     match (method, stream) {
@@ -854,6 +905,7 @@ fn read_ca_file(path: &std::path::Path) -> Result<Vec<Certificate<'static>>, Net
         kind: NetErrorKind::Certificate,
         url: path.display().to_string(),
         detail,
+        write: None,
     };
     let pem = std::fs::read(path).map_err(|e| err(e.to_string()))?;
     let mut certs = Vec::new();
@@ -932,12 +984,39 @@ fn header(resp: &ureq::http::Response<ureq::Body>, name: &str) -> Option<String>
         .map(str::to_string)
 }
 
+/// En-têtes utiles de `resp`, reçue de `url` ; `len` : son `Content-Length`.
+fn meta_of(
+    resp: &ureq::http::Response<ureq::Body>,
+    status: u16,
+    len: Option<u64>,
+    url: &Url,
+) -> HttpMeta {
+    let total = (status == 206)
+        .then(|| header(resp, "content-range"))
+        .flatten()
+        .and_then(|v| v.rsplit_once('/')?.1.trim().parse::<u64>().ok());
+    HttpMeta {
+        len,
+        accept_ranges: header(resp, "accept-ranges")
+            .is_some_and(|v| v.split(',').any(|t| t.trim().eq_ignore_ascii_case("bytes"))),
+        etag: header(resp, "etag"),
+        last_modified: header(resp, "last-modified"),
+        // Posée par `HttpClient::call`, qui suit les redirections.
+        final_url: url.clone(),
+        total,
+        content_disposition: header(resp, "content-disposition"),
+        until_close: len.is_none() && header(resp, "transfer-encoding").is_none(),
+    }
+}
+
 impl Job {
     fn run(self) -> Result<Outcome, Failure> {
         let url = self.url.as_str();
         let builder = match self.method {
             Method::Head => self.agent.head(url),
-            Method::Get | Method::GetOrWhole { .. } | Method::Stream { .. } => self.agent.get(url),
+            Method::Get | Method::GetOrWhole { .. } | Method::GetIf(_) | Method::Stream { .. } => {
+                self.agent.get(url)
+            }
         };
         let builder = match (&self.range, self.method) {
             (Some(r), _) => builder.header(
@@ -975,22 +1054,8 @@ impl Job {
             ));
         }
         let len = header(&resp, "content-length").and_then(|v| v.trim().parse::<u64>().ok());
-        let total = (status == 206)
-            .then(|| header(&resp, "content-range"))
-            .flatten()
-            .and_then(|v| v.rsplit_once('/')?.1.trim().parse::<u64>().ok());
-        let meta = HttpMeta {
-            len,
-            accept_ranges: header(&resp, "accept-ranges")
-                .is_some_and(|v| v.split(',').any(|t| t.trim().eq_ignore_ascii_case("bytes"))),
-            etag: header(&resp, "etag"),
-            last_modified: header(&resp, "last-modified"),
-            // Posée par `HttpClient::call`, qui suit les redirections.
-            final_url: self.url.clone(),
-            total,
-            content_disposition: header(&resp, "content-disposition"),
-        };
-        if self.method == Method::Head {
+        let meta = meta_of(&resp, status, len, &self.url);
+        if matches!(self.method, Method::Head) {
             return Ok(Outcome::Done(meta, Vec::new(), false));
         }
         if let Some(sink) = &self.sink {
@@ -1004,6 +1069,16 @@ impl Job {
             let reader = resp.into_body().into_with_config().limit(u64::MAX).reader();
             self.stream_body(reader, sink, len)?;
             return Ok(Outcome::Done(meta, Vec::new(), false));
+        }
+        if let Method::GetIf(want) = self.method {
+            if let Some(r) = self.range.as_ref().filter(|_| status != 200) {
+                check_partial(&resp, status, r)?;
+            }
+            // Longueur entière annoncée : `Content-Range`, ou `Content-Length` sans plage.
+            let full = if status == 200 { len } else { meta.total };
+            let reader = resp.into_body().into_with_config().limit(u64::MAX).reader();
+            let (out, whole) = self.read_judged(reader, full, want)?;
+            return Ok(Outcome::Done(meta, out, whole));
         }
         let mut max_bytes = self.max_bytes;
         let mut whole = false;
@@ -1067,6 +1142,57 @@ impl Job {
             ));
         }
         Ok(())
+    }
+
+    /// Corps jugé par `want` au fil de l'eau ([`HttpClient::get_if`]) ; vrai s'il est entier.
+    /// `full` : longueur entière annoncée.
+    fn read_judged(
+        &self,
+        mut reader: impl Read,
+        full: Option<u64>,
+        want: Want,
+    ) -> Result<(Vec<u8>, bool), Failure> {
+        let max = self.max_bytes;
+        let mut out = Vec::new();
+        let mut buf = vec![0u8; CHUNK];
+        let mut wanted = None;
+        let mut judge_at = 64;
+        loop {
+            if self.stop.load(Ordering::SeqCst) {
+                return Err(cancelled());
+            }
+            let n = match reader.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(map_io(&e)),
+            };
+            out.extend_from_slice(&buf[..n]);
+            self.progress.fetch_add(1, Ordering::SeqCst);
+            let over = out.len() as u64 > max;
+            if wanted.is_none() && (n == 0 || over || out.len() >= judge_at) {
+                wanted = want(&out);
+                judge_at = out.len().saturating_mul(2);
+            }
+            if wanted == Some(false) {
+                return Ok((out, false));
+            }
+            if over || (wanted == Some(true) && full.is_some_and(|f| f > max)) {
+                return Err(too_large(max));
+            }
+            if n == 0 {
+                break;
+            }
+        }
+        if let Some(f) = full
+            && (out.len() as u64) < f
+        {
+            return Err(Failure::new(
+                NetErrorKind::Protocol,
+                format!("corps tronqué : {} octets sur {f}", out.len()),
+                true,
+            ));
+        }
+        Ok((out, true))
     }
 
     /// Corps de la réponse, au plus `max_bytes` octets : au-delà, `TooLarge`, ou corps coupé à
@@ -1196,5 +1322,40 @@ fn map_io(e: &std::io::Error) -> Failure {
         }
         I::TimedOut | I::WouldBlock => Failure::new(K::Timeout, d, false),
         _ => Failure::new(K::Protocol, d, true),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Revue N4 (Ruling 38 de M8c) : le genre d'une écriture locale impossible est un champ
+    /// typé, et non lu dans le texte du détail.
+    #[ma_trace::covers("NET.DL.02")]
+    #[test]
+    fn local_write_is_typed() {
+        use std::io::ErrorKind as K;
+        let url = Url::parse("http://h.test/a.ts").unwrap();
+        let e = HttpClient::error(
+            &url,
+            write_failure(&std::io::Error::from(K::PermissionDenied)),
+        );
+        assert_eq!(e.kind, NetErrorKind::Protocol);
+        assert_eq!(e.write, Some(K::PermissionDenied));
+        assert_eq!(e.local_write(), Some(K::PermissionDenied));
+        // Le texte du détail ne décide plus : sans le champ, pas d'écriture locale.
+        let forged = NetError {
+            kind: NetErrorKind::Protocol,
+            url: url.to_string(),
+            detail: format!("{WRITE}PermissionDenied (x)"),
+            write: None,
+        };
+        assert!(forged.detail.starts_with("écriture locale : "));
+        assert_eq!(forged.local_write(), None);
+        // Disque plein : `TooLarge`, jamais une écriture locale.
+        let full = HttpClient::error(&url, write_failure(&std::io::Error::from(K::StorageFull)));
+        assert!(full.is_disk_full());
+        assert_eq!(full.write, None);
+        assert_eq!(full.local_write(), None);
     }
 }

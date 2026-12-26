@@ -72,7 +72,8 @@ type Row =
   | { type: "box"; key: string; box: BoxView; depth: number; parent: string | null; level: string }
   | { type: "group"; key: string; group: BoxGroupView; depth: number; parent: string | null; hour: boolean }
   | { type: "more"; key: string; depth: number; level: string; path: number[]; from: number }
-  | { type: "status"; key: string; depth: number; level: string; error: Failure | null };
+  /** `hour` : groupe horaire dont les sous-groupes se lisent (« Réessayer » les relit). */
+  | { type: "status"; key: string; depth: number; level: string; error: Failure | null; hour?: BoxGroupView };
 
 /** Clé du niveau d'un groupe (`g:3`, sous-groupe `g:3.2`). */
 const groupKey = (g: BoxGroupView, parent: BoxGroupView | null): string => (parent === null ? `g:${g.index}` : `g:${parent.index}.${g.index}`);
@@ -194,7 +195,8 @@ export function BoxTree({
   // attend la réponse de `box_groups`, sans quoi elle parcourrait la liste à plat des fragments.
   const groupsRef = useRef<BoxGroupView[] | null>(null);
   const groupsReady = useRef<Promise<void>>(Promise.resolve());
-  const subs = useRef(new Map<number, BoxGroupView[] | "loading">());
+  /** Sous-groupes lus d'un groupe horaire, `loading`, ou l'échec de leur lecture. */
+  const subs = useRef(new Map<number, BoxGroupView[] | "loading" | { error: Failure }>());
   useEffect(() => {
     if (initial === undefined) void load("", [], 0);
     if (!grouped) return;
@@ -235,8 +237,9 @@ export function BoxTree({
         subs.current.set(g.index, r.groups);
         bump();
         return r.groups;
-      } catch {
-        subs.current.delete(g.index);
+      } catch (e) {
+        if (isAbort(e)) subs.current.delete(g.index);
+        else subs.current.set(g.index, { error: asFailure(e) });
         bump();
         return [];
       }
@@ -285,7 +288,7 @@ export function BoxTree({
       if (hour) {
         const list = subs.current.get(g.index);
         if (Array.isArray(list)) for (const sg of list) pushGroup(sg, g, depth + 1);
-        else out.push({ type: "status", key: `${key}#status`, depth: depth + 1, level: key, error: null });
+        else out.push({ type: "status", key: `${key}#status`, depth: depth + 1, level: key, error: typeof list === "object" ? list.error : null, hour: g });
         return;
       }
       pushLevel(key, [], depth + 1, key, { min: g.first_rank ?? 0, max: g.end_rank ?? 0 });
@@ -678,7 +681,10 @@ export function BoxTree({
       const stts = await detailOf(await childOf(stbl?.path ?? null, "stts"));
       const col = stts?.entries?.columns.indexOf("sample_delta") ?? -1;
       const delta = col < 0 ? null : intOf(stts?.entries?.rows[0]?.[col]);
-      return { movie, media, delta };
+      // Durée d'une image : piste vidéo seulement (un échantillon audio n'est pas une image).
+      const hdlr = await detailOf(await childOf(mdia?.path ?? null, "hdlr"));
+      const handler = hdlr?.fields.find((f) => f.name === "handler_type")?.value;
+      return { movie, media, delta: handler?.type === "text" && handler.value === "vide" ? delta : null };
     },
     [client, session, scope, load],
   );
@@ -752,6 +758,10 @@ export function BoxTree({
         }}
         onRetry={() => {
           if (r.type !== "status") return;
+          if (r.hour !== undefined) {
+            void loadSubs(r.hour);
+            return;
+          }
           const lv = levels.current.get(r.level);
           const last = lv?.boxes.at(-1)?.path.at(-1);
           const top = r.level.startsWith("g:") || r.level === AFTER || r.level === "";

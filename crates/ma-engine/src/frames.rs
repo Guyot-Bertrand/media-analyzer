@@ -363,7 +363,12 @@ impl<'a> Raps<'a> {
         self.extend_to(d);
         let upto = self.known.partition_point(|r| r.decode_idx <= d);
         let mut nearest = true;
+        let codec = self.src.codec_at(d);
         for r in self.known[..upto].iter().rev() {
+            // Aucun départ au-delà d'un changement de codec (nouvel init).
+            if self.src.codec_at(r.decode_idx) != codec {
+                return false;
+            }
             let skipped = nearest && e.leading == Leading::Skippable;
             if skipped && r.rap == RapKind::Bla {
                 return false;
@@ -571,6 +576,9 @@ mod tests {
         fn codec(&self) -> Codec {
             self.inner.codec()
         }
+        fn codec_at(&self, decode_idx: u32) -> Codec {
+            self.inner.codec_at(decode_idx)
+        }
         fn len(&self) -> u32 {
             self.inner.len()
         }
@@ -657,6 +665,8 @@ mod tests {
             FakeSource::recovery(4, 10, 4),
             FakeSource::recovery(4, 10, 25),
             FakeSource::starting_mid_gop(0, 10, 2, 5),
+            // Changement de codec au milieu d'un GOP : images sans départ jusqu'au suivant.
+            FakeSource::open_gops(4, 8, 2).with_codec_change(12, Codec::H264),
         ];
         for s in &sources {
             for from in 0..s.len() {

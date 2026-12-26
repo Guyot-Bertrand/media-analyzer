@@ -13,6 +13,7 @@
 //! ISO BMFF (M8b) : les entrées de feature `bmff` (MP4, MOV, fMP4, CMAF) ont leurs recettes et
 //! leurs vérifications dans [`mp4`].
 
+pub(crate) mod dash;
 mod mp4;
 
 use anyhow::{Context, bail};
@@ -120,6 +121,15 @@ pub struct Entry {
     /// exhaustive), lus par le test `mp4_injected` de `ma-open`.
     #[serde(default)]
     pub mp4_expect: Vec<ma_testkit::Mp4Expect>,
+    /// DASH (`[file.dash]`, M8d) : MPD et adressage.
+    pub dash: Option<ma_testkit::DashLayout>,
+    /// DASH (`[[file.representation]]`) : Representations, dans l'ordre du MPD.
+    #[serde(default)]
+    pub representation: Vec<ma_testkit::DashRepresentation>,
+    /// DASH (`[[file.dash_expect]]`) : messages de familles `Dash` et `Mp4` attendus (liste exhaustive),
+    /// lus par le test `dash_corpus_messages_exact` de `ma-open`.
+    #[serde(default)]
+    pub dash_expect: Vec<ma_testkit::DashExpect>,
 }
 
 /// Découpe d'une entrée HLS (`[file.hls]`) : dossier `<nom>/` avec `master.m3u8`, puis
@@ -3910,6 +3920,7 @@ fn verify_hls(e: &Entry, master: &Path, source: Option<&Path>) -> anyhow::Result
 /// Recette de génération d'une entrée du manifeste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Recipe {
+    Dash,
     Bmff,
     Hls,
     HlsFaults,
@@ -3939,6 +3950,9 @@ enum Recipe {
 
 /// Recette d'une entrée : dérivée (`derived_from`) ou générée.
 fn recipe(e: &Entry) -> Recipe {
+    if e.has("dash") {
+        return Recipe::Dash;
+    }
     if e.has("bmff") {
         return Recipe::Bmff;
     }
@@ -4002,6 +4016,9 @@ fn check(e: &Entry, path: &Path, entries: &[Entry], dir: &Path) -> anyhow::Resul
     if recipe(e) == Recipe::Bmff {
         return mp4::check(e, path, dir);
     }
+    if recipe(e) == Recipe::Dash {
+        return dash::check(e, path, dir);
+    }
     let source = source_of(e, entries)?;
     let source_path = source.map(|s| dir.join(&s.file));
     if is_hls(e) {
@@ -4045,6 +4062,7 @@ fn recheck_present(e: &Entry) -> bool {
                 // Couleurs de la 2e séquence ajoutées en M7 : une ancienne génération est refaite.
                 | Recipe::SizeChange
                 | Recipe::Bmff
+                | Recipe::Dash
         )
 }
 
@@ -4138,6 +4156,12 @@ fn generate_in(
             created.push(e.name.clone());
             continue;
         }
+        if recipe(e) == Recipe::Dash {
+            dash::generate(e, &dest, &entries, &dir)
+                .with_context(|| format!("génération de {}", e.name))?;
+            created.push(e.name.clone());
+            continue;
+        }
         let src_e = source_of(e, &entries)?;
         let source = src_e.map_or_else(PathBuf::new, |s| dir.join(&s.file));
         if is_hls(e) {
@@ -4171,6 +4195,7 @@ fn generate_in(
             Recipe::Afd => make_afd(e, &dest)?,
             Recipe::Hls | Recipe::HlsFaults => unreachable!("dossier HLS : generate_hls"),
             Recipe::Bmff => unreachable!("ISO BMFF : mp4::generate"),
+            Recipe::Dash => unreachable!("DASH : dash::generate"),
         }
         let part = tmp_path(&dest);
         check(e, &part, &entries, &dir).with_context(|| format!("vérification de {}", e.name))?;
@@ -4439,7 +4464,8 @@ mod tests {
                 n += 1;
             }
         }
-        assert_eq!(n, 7);
+        // 7 des entrées ISO BMFF, 2 de `dash_events` (M8d).
+        assert_eq!(n, 7 + 2);
     }
 
     #[test]
@@ -4474,8 +4500,10 @@ mod tests {
     fn manifest_in_repo_is_complete() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        // 79 entrées de M8b et des sources propres de M8c, 67 recettes de l'injecteur MP4 (M8c).
-        assert_eq!(entries.len(), 79 + 67);
+        // 79 entrées de M8b et des sources propres de M8c, 67 recettes de l'injecteur MP4 (M8c),
+        // 11 entrées DASH (M8d).
+        assert_eq!(entries.len(), 79 + 67 + 11);
+        assert_eq!(entries.iter().filter(|e| e.has("dash")).count(), 11);
         assert_eq!(entries.iter().filter(|e| e.has("mp4_injected")).count(), 67);
         assert_eq!(entries.iter().filter(|e| e.big).count(), 5);
         for e in &entries {

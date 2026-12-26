@@ -914,19 +914,46 @@ fn reply_names_the_new_run_right_after_a_relaunch() {
     assert_eq!(wait_job(&t.rx, again, WAIT).state, JobState::Done);
 }
 
-/// Annule `job` (lectures à la vitesse du disque dès la demande, voir [`Slow`]) : la fin
-/// `Cancelled` arrive en moins de 500 ms, fils de l'analyse arrêtés ; puis ralenti rétabli.
+/// Annule `job` : la fin `Cancelled` arrive en moins de 500 ms, fils de l'analyse arrêtés ; puis
+/// ralenti rétabli.
+///
+/// Le ralenti n'est levé (voir [`Slow`]) qu'une fois l'annulation passée à l'analyse, sa ligne
+/// `Cancelled` lisible en base : elle seule peut alors arrêter les fils. Levé dès la demande, le
+/// reste d'un fichier court se lisait entre deux consultations de l'annulation par le suivi
+/// (`CANCEL_SLICE`, 50 ms), et l'analyse finissait `Complete`, la tâche `Done`, à juste titre.
 fn cancel_fast(t: &TestEngine, s: SessionId, job: JobId, hurry: &AtomicBool) {
-    hurry.store(true, Ordering::Release);
+    let runs = analysis_jobs(t, s)
+        .into_iter()
+        .find(|j| j.job == job)
+        .expect("tâche listée")
+        .runs;
+    assert!(!runs.is_empty(), "analyse pas encore lancée");
+    let media = t.test_media(s).expect("média");
     let asked = Instant::now();
     t.cancel_job(s, job).expect("annulation");
+    let seen = wait_until(WAIT, || {
+        runs.iter().all(|r| {
+            let kind = match r.kind {
+                AnalysisKind::Tr101290 => RunKind::Tr,
+                AnalysisKind::Bitrate => RunKind::Bitrate,
+                AnalysisKind::Syntax => RunKind::Syntax,
+                AnalysisKind::Manifest => RunKind::Manifest,
+            };
+            media
+                .store()
+                .run_info(kind)
+                .expect("base")
+                .is_some_and(|i| i.run == r.run && i.status == ma_store::RunStatus::Cancelled)
+        })
+    });
+    assert!(seen, "annulation jamais passée à l'analyse");
+    hurry.store(true, Ordering::Release);
     let end = wait_job(&t.rx, job, WAIT);
     let took = asked.elapsed();
     assert_eq!(end.state, JobState::Cancelled, "{end:?}");
     assert!(took < Duration::from_millis(500), "annulée en {took:?}");
     // Ralenti rétabli une fois les fils arrêtés seulement : un fil encore vivant ne reprend
     // jamais des lectures lentes.
-    let media = t.test_media(s).expect("média");
     let idle = match media.transport() {
         Some(ta) => ta.wait_idle(WAIT),
         None => media
@@ -971,11 +998,10 @@ fn cancelled_analysis_stops_under_500ms_and_keeps_partial_results() {
         RunState::Cancelled
     );
 
-    // Contrôle de syntaxe (ES brut, relu par blocs ralentis). `es_h264` ne fait que 64 Kio :
-    // à 500 ms par Mio il se relisait en ~30 ms et finissait parfois avant l'annulation sous
-    // charge (échec intermittent, revue de la tâche 14 de M8a) ; 60 s par Mio ⇒ ~4 s.
+    // Contrôle de syntaxe (ES brut, relu entrée par entrée). `es_h264` fait 5 Mo et 250 images :
+    // à 5 s par Mio, environ 24 s, dont 0,1 s par image en moyenne.
     let hurry = Arc::new(AtomicBool::new(false));
-    let hooks = slowed_until(Duration::from_secs(60), &hurry);
+    let hooks = slowed_until(Duration::from_secs(5), &hurry);
     let t = engine_with_hooks(hooks);
     let s = open_indexed(&t, "es_h264");
     let job = start(&t, s, &[AnalysisKind::Syntax])[0];
@@ -988,9 +1014,10 @@ fn cancelled_analysis_stops_under_500ms_and_keeps_partial_results() {
         .expect("média")
         .syntax_analysis()
         .expect("syntaxe");
-    assert!(
-        sa.wait(Duration::ZERO).is_some(),
-        "contrôle de syntaxe encore en cours"
+    // Fil fini (`Some`), arrêté par l'annulation et non allé au bout du fichier.
+    assert_eq!(
+        sa.wait(Duration::ZERO),
+        Some(ma_store::RunStatus::Cancelled)
     );
     let current = status(&t, s, AnalysisKind::Syntax)
         .current

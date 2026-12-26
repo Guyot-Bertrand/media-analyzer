@@ -236,6 +236,65 @@ pub struct CorpusEntry {
     /// Injecteur MP4 : messages attendus ; voir [`CorpusEntry::mp4_expects`].
     #[serde(default)]
     mp4_expect: Vec<Mp4Expect>,
+    /// DASH : MPD et adressage ; voir [`CorpusEntry::dash`].
+    #[serde(default)]
+    dash: Option<DashLayout>,
+    /// DASH : Representations ; voir [`CorpusEntry::representations`].
+    #[serde(default)]
+    representation: Vec<DashRepresentation>,
+    /// DASH : messages attendus ; voir [`CorpusEntry::dash_expects`].
+    #[serde(default)]
+    dash_expect: Vec<DashExpect>,
+}
+
+/// Entrée DASH (`[file.dash]`, M8d) : dossier `<nom>/` avec le MPD (`mpd`, égal au nom de fichier
+/// de `file`), les init et les segments.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DashLayout {
+    /// Nom du MPD dans le dossier de l'entrée.
+    pub mpd: String,
+    /// Adressage des segments : `template_number`, `template_time`, `timeline_number`, `list`,
+    /// `single_file` ou `mixed`.
+    pub addressing: String,
+    /// Nombre de `Period`.
+    pub periods: u32,
+    /// MPD `type="dynamic"`.
+    #[serde(default)]
+    pub dynamic: bool,
+}
+
+/// Representation d'une entrée DASH (`[[file.representation]]`), dans l'ordre du MPD.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DashRepresentation {
+    /// `Representation@id`.
+    pub id: String,
+    /// `video`, `audio`.
+    pub kind: String,
+    /// Taille de l'image « `WxH` » (vidéo) ; vide pour l'audio.
+    #[serde(default)]
+    pub size: String,
+    /// `@bandwidth`, en bit/s.
+    pub bitrate: u64,
+    /// Segments de média écrits.
+    pub segments: u32,
+}
+
+/// Message de famille `Dash` ou `Mp4` attendu d'une entrée DASH (`[[file.dash_expect]]`, M8d
+/// `DASH.CORPUS.01`) ; la liste d'une entrée est exhaustive. `count` : nombre d'occurrences
+/// (1 par défaut) ; `path` : chemin de l'élément du MPD, s'il est donné.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DashExpect {
+    pub id: String,
+    #[serde(default = "one")]
+    pub count: u64,
+    pub path: Option<String>,
+}
+
+fn one() -> u64 {
+    1
 }
 
 /// Piste attendue d'une entrée ISO BMFF (`[[file.track]]`), dans l'ordre du `moov`.
@@ -728,6 +787,24 @@ impl CorpusEntry {
         &self.mp4_expect
     }
 
+    /// MPD et adressage d'une entrée DASH ; `None` ailleurs.
+    #[must_use]
+    pub fn dash(&self) -> Option<&DashLayout> {
+        self.dash.as_ref()
+    }
+
+    /// Representations d'une entrée DASH, dans l'ordre du MPD ; vide ailleurs.
+    #[must_use]
+    pub fn representations(&self) -> &[DashRepresentation] {
+        &self.representation
+    }
+
+    /// Messages de familles `Dash` et `Mp4` attendus (liste exhaustive) ; vide ailleurs.
+    #[must_use]
+    pub fn dash_expects(&self) -> &[DashExpect] {
+        &self.dash_expect
+    }
+
     /// Fichiers d'un fragment seul ; `None` ailleurs.
     #[must_use]
     pub fn fragment(&self) -> Option<&FragmentFiles> {
@@ -781,6 +858,16 @@ fn parse_dims(s: &str) -> Option<Size> {
         w: w.parse().ok()?,
         h: h.parse().ok()?,
     })
+}
+
+/// Entrées d'un texte au format de `corpus/manifest.toml` (essais des lecteurs).
+///
+/// # Errors
+/// Texte qui n'est pas un manifeste valide.
+pub fn parse_manifest(text: &str) -> Result<Vec<CorpusEntry>, String> {
+    toml::from_str::<Manifest>(text)
+        .map(|m| m.file)
+        .map_err(|e| e.to_string())
 }
 
 /// Toutes les entrées du manifeste, dans son ordre.
@@ -939,9 +1026,11 @@ mod tests {
 
     #[test]
     fn manifest_lists_the_corpus() {
-        // 79 entrées de M8b et des sources propres de M8c, 67 recettes de l'injecteur MP4 (M8c).
-        assert_eq!(entries().len(), 79 + 67);
-        assert_eq!(all().len(), 79 + 67);
+        // 79 entrées de M8b et des sources propres de M8c, 67 recettes de l'injecteur MP4 (M8c),
+        // 11 entrées DASH (M8d).
+        assert_eq!(entries().len(), 79 + 67 + 11);
+        assert_eq!(all().len(), 79 + 67 + 11);
+        assert_eq!(all().iter().filter(|e| e.has("dash")).count(), 11);
         assert_eq!(all().iter().filter(|e| e.has("mp4_injected")).count(), 67);
         assert_eq!(all().iter().filter(|e| e.has("tr_injected")).count(), 9);
         assert_eq!(all().iter().filter(|e| e.has("syntax_error")).count(), 4);

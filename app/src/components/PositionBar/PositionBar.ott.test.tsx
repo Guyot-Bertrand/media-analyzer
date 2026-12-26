@@ -101,6 +101,22 @@ describe("OTT position bar", () => {
     expect(onFrame).toHaveBeenCalledWith(350);
   });
 
+  test("period_boundary_mark: a Period starts at its own mark, apart from the segment boundaries", () => {
+    covers("DASH.PERIOD.01", "UI.SEG.MARKS.01");
+    const { onSegment, rerender } = renderBar({ ...marks(11, []), periods: [{ period: 1, fraction: 6 / 11 }] });
+    const shown = screen.getAllByTestId("posbar-period");
+    expect(shown.map((p) => [p.dataset["period"], p.style.left])).toEqual([["1", "54.545%"]]);
+    expect(screen.getByTestId("posbar-bounds")).toHaveAttribute("data-count", "10");
+    expect(screen.getByTestId("posbar").getAttribute("data-tip")).toContain("Period");
+    // Un clic sur la limite mène au premier segment de la Period.
+    fireEvent.click(screen.getByTestId("posbar"), { clientX: 545 });
+    expect(onSegment).toHaveBeenCalledWith(6);
+    // Une seule Period, ou HLS : ni trait ni phrase.
+    rerender(0.5, marks(11, []));
+    expect(screen.queryByTestId("posbar-period")).toBeNull();
+    expect(screen.getByTestId("posbar").getAttribute("data-tip")).not.toContain("Period");
+  });
+
   test("diamonds have one tab stop and ←, →, Home, End move between them without moving the picture", () => {
     covers("UI.SEG.MARKS.01");
     const { onEvent } = renderBar(marks(4, [bucket(0.1, 1), bucket(0.4, 2), bucket(0.7, 3)]), 0.42);

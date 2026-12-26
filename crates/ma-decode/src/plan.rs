@@ -1,6 +1,6 @@
 //! Plan d'accès aléatoire : choix de l'image de départ du décodage pour atteindre une image cible.
 
-use crate::{AuSource, FrameEntry, Leading, RapKind};
+use crate::{AuSource, Codec, FrameEntry, Leading, RapKind};
 
 /// Raison pour laquelle une image ne peut pas être décodée.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -17,10 +17,12 @@ pub enum NotDecodable {
 
 /// Dernier RAP d'index de décodage au plus égal à `from` (recherche arrière linéaire : elle
 /// s'arrête au premier RAP rencontré, donc au plus un GOP en arrière ; sans RAP avant `from`,
-/// elle parcourt tout jusqu'à l'entrée 0).
-fn rap_at_or_before(src: &dyn AuSource, from: u32) -> Option<FrameEntry> {
+/// elle parcourt tout jusqu'à l'entrée 0). Elle ne sort pas des images de codec `codec` : un
+/// décodeur ne franchit pas un changement de codec.
+fn rap_at_or_before(src: &dyn AuSource, from: u32, codec: Codec) -> Option<FrameEntry> {
     (0..=from)
         .rev()
+        .take_while(|&i| src.codec_at(i) == codec)
         .filter_map(|i| src.entry(i))
         .find(|e| e.rap != RapKind::None)
 }
@@ -31,7 +33,8 @@ fn rap_at_or_before(src: &dyn AuSource, from: u32) -> Option<FrameEntry> {
 /// (RASL, B précédant un I de GOP ouvert), ou si elle précède la fin de l'intervalle de reprise
 /// d'un `Recovery { pres_span }`, on part du RAP précédent. Exception : une cible `Skippable` dont le
 /// RAP le plus proche est un `Bla` (lien rompu) n'est pas décodable : le RAP précédent a été
-/// remplacé par un raccordement.
+/// remplacé par un raccordement. Un changement de codec ([`AuSource::codec_at`]) vaut un début de
+/// source : aucun départ avant lui.
 ///
 /// # Errors
 /// `OutOfRange` si `decode_idx` n'est pas dans la source ; `BeforeFirstRap` si aucun RAP ne
@@ -41,10 +44,11 @@ fn rap_at_or_before(src: &dyn AuSource, from: u32) -> Option<FrameEntry> {
 /// (`pres_span == u32::MAX`) n'est jamais un départ suffisant : on recule.
 pub fn start_for(src: &dyn AuSource, decode_idx: u32) -> Result<u32, NotDecodable> {
     let target = src.entry(decode_idx).ok_or(NotDecodable::OutOfRange)?;
+    let codec = src.codec_at(decode_idx);
     let mut from = decode_idx;
     let mut nearest = true;
     loop {
-        let Some(rap) = rap_at_or_before(src, from) else {
+        let Some(rap) = rap_at_or_before(src, from, codec) else {
             return Err(if nearest {
                 NotDecodable::BeforeFirstRap
             } else {
@@ -130,9 +134,13 @@ fn entry_within(
 fn rap_at_or_before_within(
     src: &dyn AuSource,
     from: u32,
+    codec: Codec,
     budget: &mut u32,
 ) -> Result<Option<FrameEntry>, Exhausted> {
     for i in (0..=from).rev() {
+        if src.codec_at(i) != codec {
+            break;
+        }
         if let Some(e) = entry_within(src, i, budget)?
             && e.rap != RapKind::None
         {
@@ -150,10 +158,11 @@ fn start_for_bounded(
     let Some(target) = entry_within(src, decode_idx, budget)? else {
         return Ok(Err(NotDecodable::OutOfRange));
     };
+    let codec = src.codec_at(decode_idx);
     let mut from = decode_idx;
     let mut nearest = true;
     loop {
-        let Some(rap) = rap_at_or_before_within(src, from, budget)? else {
+        let Some(rap) = rap_at_or_before_within(src, from, codec, budget)? else {
             return Ok(Err(if nearest {
                 NotDecodable::BeforeFirstRap
             } else {
@@ -271,8 +280,8 @@ pub fn last_decodable_within(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PictureType;
     use crate::fake::FakeSource;
-    use crate::{Codec, PictureType};
 
     #[ma_trace::covers("NAV.ORACLE.02")]
     #[test]
@@ -305,6 +314,27 @@ mod tests {
         assert_eq!(start_for(&s, 1), Err(NotDecodable::LeadingOfFirstRap));
         assert_eq!(start_for(&s, 2), Err(NotDecodable::LeadingOfFirstRap));
         assert_eq!(start_for(&s, 3), Ok(0));
+    }
+
+    /// Changement de codec : aucun départ dans l'autre codec (images de tête du 1er RAP de la
+    /// nouvelle partie, images avant lui).
+    #[test]
+    fn start_never_crosses_a_codec_change() {
+        let s = FakeSource::open_gops(3, 8, 2).with_codec_change(8, Codec::H264);
+        let both = |d| {
+            let r = start_for(&s, d);
+            assert_eq!(start_for_within(&s, d, &mut 1_000), Some(r), "image {d}");
+            r
+        };
+        assert_eq!(both(8), Ok(8));
+        assert_eq!(both(9), Err(NotDecodable::LeadingOfFirstRap));
+        assert_eq!(both(12), Ok(8));
+        assert_eq!(both(17), Ok(8));
+        assert_eq!(both(7), Ok(0));
+        let s = FakeSource::with_raps(20, &[(0, RapKind::Idr), (13, RapKind::Idr)])
+            .with_codec_change(10, Codec::Hevc);
+        assert_eq!(start_for(&s, 11), Err(NotDecodable::BeforeFirstRap));
+        assert_eq!(start_for(&s, 14), Ok(13));
     }
 
     #[ma_trace::covers("NAV.ORACLE.03")]

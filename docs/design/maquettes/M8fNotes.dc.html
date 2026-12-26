@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>M8f — décisions proposées</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: absolute; inset: 0; padding: 24px 28px; box-sizing: border-box; overflow: auto; background: #12161D; color: #E6EAF0; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 13px; line-height: 19px">
+  <h2 style="margin: 0 0 4px; font-size: 18px; font-weight: 600">Timing et buffers — décisions</h2>
+  <p style="margin: 0 0 16px; color: #8792A2">Brief 22 · M8f. Q1 à Q3 décidés par le porteur le 2026-12-25.</p>
+  <sc-for list="{{items}}" as="it" hint-placeholder-count="8">
+    <div style="display: flex; gap: 14px; padding: 9px 0; border-top: 1px solid #262D39">
+      <span style="width: 44px; flex: none; font-family: IBM Plex Mono, monospace; font-weight: 600; color: #AEB7C4">{{it.k}}</span>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px">
+        <span style="font-weight: 600">{{it.verdict}}</span>
+        <span style="color: #AEB7C4">{{it.why}}</span>
+        <span style="font-size: 11.5px; color: #8792A2">{{it.where}}</span>
+      </div>
+    </div>
+  </sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":900,"height":900}}'>
+const I=[["Q1","Décidé (2026-12-25) — A : trois bandes empilées TB, MB, EB, avec la ligne de taille max dans chacune.","Dans un seul graphe en %, TB (512 o) se remplit et se vide à chaque paquet : sa courbe couvre EB, qui est la série utile (voir TimingQ1Pct). En bandes, chaque buffer garde sa lisibilité ; le choix bits / % ne change que l’échelle de chaque bande (100 % = taille max).","TimingQ1Bandes, TimingQ1Pct"],
+ ["Q2", "Décidé (2026-12-25) — B : piste sous le défaut sélectionné seulement (défaut : hints=\"selected\").", "La liste reste lisible à 22 px par ligne ; la navigation ‹ › et le clic déplacent la sélection, donc la piste. Le rapport montre la même piste dans le détail du message.", "TimingQ2Selection, ReportTiming"], ["Q3", "Décidé (2026-12-25) — A : à 1366 × 768, Dérive et Buffer ouverts, Défauts replié à son en-tête (avec son compte).", "La lecture utile est la correspondance marge / EB sur le même axe. Les défauts restent accessibles par ‹ défaut n / N › dans la barre d’outils, et ⤢ agrandit un panneau quand il le faut.", "TimingQ3Deux, TimingQ3Un, TimingDerivePortable"], ["Estimé", "Une estimation n’est jamais un verdict : trait pointillé gris (--estimate), bandeau des hypothèses, « estimé » dans la légende, pas de rouge ni de LED d’erreur.", "Exemple 3 : le pic de 00:03:12 vide le CPB estimé ; il est marqué en information (le modèle ne déborde jamais : un pic se lit comme un creux).", "TimingMp4, TimingMp4Portable"], ["Rupture", "La courbe s’arrête sur un repère vertical ; aucun trait ne relie les deux côtés.", "Exemple 4 (MPEG-2), discontinuité à 00:10:00 ; la passe à 42 % laisse la suite hachurée.", "TimingMpeg2, TimingMpeg2Clair"], ["Séries", "Quatre couleurs au plus par graphe, doublées par le style de trait (plein, tirets, tiret-point, pointillé).", "Tokens --series-1 à --series-4, contraste ≥ 3:1 sur --bg-1 dans les deux thèmes. Le seuil de dérive (40 ms) est un tireté en --warn avec son libellé.", "TimingComposant, TimingZoomFin"], ["Clavier", "Le curseur est l’image courante de l’application : ← → image par image, ses valeurs lues en texte dans la barre d’outils (role=\"status\").", "Un clic dans un graphe va à l’image ; zoom, défilement et curseur sont partagés par les trois panneaux.", "Toutes les planches"]];
+class Component extends DCLogic {
+  renderVals() { return {items: I.map(i => ({k: i[0], verdict: i[1].replace(/\*\*/g, ''), why: i[2], where: i[3]}))}; }
+}
+</script>
+</body>
+</html>

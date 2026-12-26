@@ -119,6 +119,19 @@
   white-space: nowrap;
 }
 
+/* Marque « direct » d'un MPD (StatusBar.dc.html) : avertissement encadré, ondes et mot. */
+.sb-mark-live {
+  height: 17px;
+  box-sizing: border-box;
+  gap: 4px;
+  padding: 0 5px;
+  border: 1px solid var(--mark-live);
+  border-radius: 3px;
+  color: var(--mark-live);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 /* Marque « certificat ignoré » (StatusBar.dc.html, Systeme.dc.html) : avertissement encadré, écusson barré ; bouton vers Réglages › Réseau. */
 .sb-mark-cert {
   height: 18px;

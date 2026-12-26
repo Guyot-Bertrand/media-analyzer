@@ -8,6 +8,8 @@
 // Contenu OTT (UI.OTT.TREE.01) : manifeste, variantes (« 1080p · 6 Mb/s · avc1.640028 », durées listée
 // et reconstituée, cadenas du contenu chiffré HLS.ENC.01, « Analyser cette variante ») et rendus ;
 // aucun nœud par segment. Les URL sont montrées entières, identifiants compris (diagnostic).
+// MPD (UI.DASH.TREE.01, `dash.ts`) : Period, AdaptationSet, Representation et EventStream nommés
+// comme dans la norme ; Period repliées après la première.
 // MP4 (UI.MP4.TREE.01) : racine `bmff`, `moov` ou segment d'initialisation d'une variante, pistes
 // « 1 · vidéo · avc1 · und » (track_ID dans la colonne d'identifiant, cadenas d'une piste chiffrée,
 // compteurs des messages) ; aucun nœud par fragment.
@@ -18,8 +20,8 @@ import { formatHex, formatPid } from "../../format/pid";
 import { useEngineQuery } from "../../hooks/useEngineQuery";
 import { formatDecimal, formatInt } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
-import { publishedOf } from "../../store/app";
-import { analysisPending, cancellable, pendingAction, pendingVariant, waitingRequest, type VariantTarget } from "../../store/app";
+import { publishedOf, type ChosenRep } from "../../store/app";
+import { analysisPending, cancellable, manifestSession, pendingAction, pendingRendition, pendingVariant, waitingRequest, type VariantTarget } from "../../store/app";
 import { useApp, useAppStore } from "../../store/context";
 import { AUDIO_CODEC_NAMES, CODEC_NAMES } from "../DataPanel/labels";
 import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
@@ -29,9 +31,25 @@ import type { ManifestRef } from "@contract";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
 import {
+  dashCounts,
+  dashCountsLabel,
+  dashId,
+  dashInfo,
+  eventStreamLabel,
+  foldedPeriods,
+  isDash,
+  isProtected,
+  mpdType,
+  periodLabel,
+  repLabel,
+  setLabel,
+} from "./dash";
+import {
+  LIVE_PATH,
   LOCK_PATH,
   NULL_PID,
   TREE_ICONS,
+  analyzedOf,
   clockLabel,
   durationLabel,
   isMp4Node,
@@ -96,6 +114,9 @@ function kindName(node: StructureNode, t: T): string {
 /** Forme d'un MP4 dans le libellé de la racine (noms normatifs). */
 const BMFF_FORM = { mp4: "MP4", mov: "MOV", fragmented: "fMP4" } as const;
 
+/** Format d'un manifeste dans le libellé de la racine (noms normatifs). */
+const MANIFEST_FORMAT = { hls: "HLS", dash: "DASH" } as const;
+
 /** Libellé d'une ligne. */
 export function rowLabel(row: TreeRow, t: T, fileName: string | null, l: "fr" | "en" = "fr"): string {
   const node = row.node;
@@ -120,10 +141,21 @@ export function rowLabel(row: TreeRow, t: T, fileName: string | null, l: "fr" | 
       return fileName ?? k.name;
     // Contenu OTT (M8a) : nom tel que rendu par le moteur (identifiants d'URL compris).
     case "manifest":
-      return fileName === null ? t("tree-manifest") : t("tree-manifest-named", { format: "HLS", name: fileName });
+      return fileName === null ? t("tree-manifest") : t("tree-manifest-named", { format: MANIFEST_FORMAT[k.format], name: fileName });
+    // MPD (M8d) : éléments nommés comme dans la norme.
+    case "period":
+      return periodLabel(k);
+    case "adaptation_set":
+      return setLabel(k, t);
+    case "dash_representation":
+      return repLabel(k, l);
+    case "event_stream":
+      return eventStreamLabel(k.stream, k.scheme);
     case "variant":
+      if (k.dash != null) return repLabel({ rep_id: k.dash.rep_id, bandwidth: k.bandwidth }, l);
       return variantLabel(k, l) ?? t("tree-variant", { number: k.variant });
     case "rendition": {
+      if (k.dash != null) return repLabel(k.dash, l);
       const kind = t(`tree-rendition-${k.kind}`);
       const head = k.language === null ? kind : t("tree-rendition-lang", { kind, language: k.language });
       return `${head} · ${k.name}`;
@@ -169,6 +201,9 @@ export function rawLabel(row: TreeRow): boolean {
     type === "sdt" ||
     type === "other" ||
     type === "manifest" ||
+    type === "period" ||
+    type === "dash_representation" ||
+    type === "event_stream" ||
     type === "variant" ||
     type === "rendition" ||
     type === "movie" ||
@@ -191,6 +226,12 @@ function stateSummary(node: StructureNode, t: T, n: (v: number) => string): stri
 /** Action de l'utilisateur sur une variante : en attente de la reconstitution, ou refusée. */
 export type VariantAction = "pending" | { failed: string } | null;
 
+/** Libellé et information entiers d'un nœud d'un MPD, en tête de son infobulle (la ligne les coupe). */
+function dashLead(row: TreeRow, live: boolean, t: T, l: "fr" | "en"): string | null {
+  const info = row.node === null ? null : dashInfo(row.node, live, t, l);
+  return info === null ? null : [rowLabel(row, t, null, l), info].filter((x) => x !== "").join(" · ");
+}
+
 /** Infobulle d'une ligne (une seule, qui dit aussi ce que signale le badge PCR). */
 function rowTip(
   row: TreeRow,
@@ -206,12 +247,18 @@ function rowTip(
   let tip = summary;
   if (row.notAnalysed) tip = `${t("tree-tip-na")} — ${summary}`;
   else if (node.children.length > 0) tip = t("tree-tip-agg", { summary });
-  if (k.type === "variant") {
-    if (k.error !== null) tip = t("tree-variant-error-tip", { reason: k.error });
-    if (action === "pending") tip = `${t(reconstructing ? "tree-reconstruct-pending-tip" : "tree-variant-pending-tip")} — ${tip}`;
-    else if (action !== null) tip = `${t("tree-variant-failed-tip", { reason: action.failed })} — ${tip}`;
-    else if (k.analyzed) tip = `${t("tree-variant-analyzed-tip")} — ${tip}`;
+  if (k.type === "rendition" && k.dash == null && k.error != null) tip = t("tree-rendition-error-tip", { reason: k.error });
+  if (k.type === "variant" || (k.type === "rendition" && k.dash != null)) {
+    const rep = k.dash != null;
+    if (k.error != null) tip = t(rep ? "tree-dash-error" : "tree-variant-error-tip", { reason: k.error });
+    if (action === "pending") {
+      const waiting = reconstructing ? "tree-reconstruct-pending-tip" : rep ? "tree-dash-pending-tip" : "tree-variant-pending-tip";
+      tip = `${t(waiting)} — ${tip}`;
+    } else if (action !== null) tip = `${t(rep ? "tree-variant-failed" : "tree-variant-failed-tip", { reason: action.failed })} — ${tip}`;
+    else if (k.analyzed) tip = `${t(rep ? "tree-dash-analyzed-tip" : "tree-variant-analyzed-tip")} — ${tip}`;
   }
+  if (isProtected(node) || (k.type === "manifest" && k.format === "dash" && k.encrypted) || (k.type === "variant" && k.dash != null && k.encrypted))
+    return `${tip} — ${t("tree-dash-protected-tip")}`;
   if ((k.type === "manifest" || k.type === "variant" || k.type === "track") && k.encrypted) tip = `${tip} — ${t("tree-encrypted-tip")}`;
   if (!row.pcr) return tip;
   return `${tip} — ${t(row.pcrPlace?.type === "pmt" ? "tree-pcr-pmt-tip" : "tree-pcr-tip")}`;
@@ -282,12 +329,15 @@ function VideoInfo({ video }: { video: number }): JSX.Element {
 /** Ligne d'information sous le libellé (`programs` : programmes de l'arbre, pour la PAT). */
 function RowInfo({
   row,
+  live,
   programs,
   t,
   l,
   action,
 }: {
   row: TreeRow;
+  /** Manifeste en direct. */
+  live: boolean;
   programs: number;
   t: T;
   l: "fr" | "en";
@@ -349,11 +399,39 @@ function RowInfo({
     case "raw_es":
       return <VideoInfo video={k.video} />;
     case "manifest": {
+      if (k.format === "dash") {
+        const periods = k.periods == null ? "" : ` · ${t("tree-dash-periods", { n: k.periods, count: n(k.periods) })}`;
+        return <>{`type="${mpdType(k.live)}"${periods}`}</>;
+      }
       const count = node.children.filter((c) => c.kind.type === "variant").length;
       const variants = t("tree-footer-variants", { n: count, count: n(count) });
       return <>{k.live ? `${variants} · ${t("tree-live")}` : variants}</>;
     }
-    case "variant": {
+    case "period": {
+      const text = dashInfo(node, live, t, l) ?? "";
+      return <>{row.hasChildren && !row.expanded ? `${text} · ${t("tree-dash-folded")}` : text}</>;
+    }
+    case "adaptation_set":
+    case "dash_representation":
+    case "event_stream":
+      return <>{dashInfo(node, live, t, l)}</>;
+    case "variant":
+    case "rendition": {
+      // Playlist ou Representation injoignable : dite de même pour une variante et un rendu.
+      const unreachable =
+        k.error == null ? null : (
+          <span className="st-error" data-testid="tree-variant-state" data-state="error">
+            {t(k.dash != null ? "tree-dash-error" : "tree-variant-error", { reason: k.error })}
+          </span>
+        );
+      if (k.type === "rendition" && unreachable !== null && action === null) return unreachable;
+      if (k.type === "rendition" && k.dash == null)
+        // Rendu audio analysé : le contenu audio est l'objet de M9.
+        return k.analyzed && k.kind === "audio" ? (
+          <span data-testid="tree-m9">{t("tree-rendition-m9")}</span>
+        ) : (
+          <span translate="no">{k.language ?? ""}</span>
+        );
       if (action === "pending")
         return (
           <span data-testid="tree-variant-state" data-state="pending">
@@ -366,16 +444,23 @@ function RowInfo({
             {t("tree-variant-failed", { reason: action.failed })}
           </span>
         );
-      if (k.error !== null)
+      if (k.type === "rendition") {
+        const segments = dashInfo(node, live, t, l);
         return (
-          <span className="st-error" data-testid="tree-variant-state" data-state="error">
-            {t("tree-variant-error", { reason: k.error })}
-          </span>
+          <>
+            {segments}
+            {k.kind === "audio" && (
+              <span data-testid="tree-m9">{`${segments === null ? "" : " · "}${t("tree-rendition-m9")}`}</span>
+            )}
+          </>
         );
+      }
+      if (unreachable !== null) return unreachable;
       // Durées listée et reconstituée (HLS.RECON.07) : la reconstituée seulement une fois mesurée,
       // sinon le nombre de segments reconstitués (jamais une estimation).
       const dur = (s: number): string => durationLabel(s).text.replace(/ /g, NBSP);
       const recon = k.reconstructed ?? 0;
+      if (k.dash != null) return <>{dashInfo(node, live, t, l)}</>;
       if (k.listed_s !== null) {
         const listed = dur(k.listed_s);
         if (k.reconstructed_s !== null) return <>{t("tree-variant-listed-reconstructed", { listed, reconstructed: dur(k.reconstructed_s) })}</>;
@@ -386,13 +471,6 @@ function RowInfo({
       if (recon > 0) return <>{t("tree-segments-reconstructed", { n: recon, count: n(recon) })}</>;
       return null;
     }
-    case "rendition":
-      // Rendu audio analysé : le contenu audio est l'objet de M9.
-      return k.analyzed && k.kind === "audio" ? (
-        <span data-testid="tree-m9">{t("tree-rendition-m9")}</span>
-      ) : (
-        <span translate="no">{k.language ?? ""}</span>
-      );
     case "bmff": {
       if (k.init_missing) return <>{t("tree-bmff-no-init")}</>;
       const brands = [k.major_brand, ...k.compatible].filter((b, i, all): b is string => b !== null && all.indexOf(b) === i);
@@ -433,6 +511,8 @@ function RowInfo({
 /** Ligne de l'arbre. */
 function Row({
   row,
+  dash,
+  live,
   programs,
   domId,
   active,
@@ -443,6 +523,9 @@ function Row({
   onToggle,
 }: {
   row: TreeRow;
+  /** Ligne d'un MPD. */
+  dash: boolean;
+  live: boolean;
   programs: number;
   domId: string;
   active: boolean;
@@ -465,23 +548,31 @@ function Row({
   const kind = node?.kind;
   // Attente de la reconstitution : « en cours », jamais « analysée ».
   const led = action === "pending" ? "run" : action !== null ? "err" : rowLed(row);
-  const encrypted = (kind?.type === "manifest" || kind?.type === "variant" || kind?.type === "track") && kind.encrypted;
-  // Compteurs des messages d'un nœud MP4 (StructureTree.dc.html : « 2 ● 1 ▲ »).
+  const encrypted =
+    ((kind?.type === "manifest" || kind?.type === "variant" || kind?.type === "track") && kind.encrypted) ||
+    (node !== null && isProtected(node));
+  // MPD : « protégé » (ContentProtection) ; une piste garde les mots du conteneur.
+  const lockIds =
+    dash && kind?.type !== "track" ? ({ name: "tree-dash-protected", tip: "tree-dash-protected-tip" } as const) : ({ name: "tree-encrypted", tip: "tree-encrypted-tip" } as const);
+  const nodeId = node === null ? null : dashId(node);
+  // Compteurs des messages d'un nœud MP4 ou d'un MPD (StructureTree.dc.html : « 2 ● 1 ▲ »).
   const counts =
-    node === null || !isMp4Node(node)
+    node === null || !(dash || isMp4Node(node))
       ? []
       : [node.errors > 0 ? `${n(node.errors)} ●` : null, node.warnings > 0 ? `${n(node.warnings)} ▲` : null].filter(
           (x): x is string => x !== null,
         );
   const analyzed = (kind?.type === "variant" || kind?.type === "rendition") && kind.analyzed;
-  const classes = ["st-row"];
+  const lead = dashLead(row, live, t, l);
+  const tip = rowTip(row, t, n, action, reconstructing);
+  const classes = dash ? ["st-row", "st-dash"] : ["st-row"];
   if (active) classes.push("st-active");
   if (selected) classes.push("st-selected");
   if (row.notAnalysed) classes.push("st-na");
   if (row.depth < 2 && row.hasChildren) classes.push("st-strong");
   if (analyzed) classes.push("st-analyzed");
   return (
-    <Tooltip content={rowTip(row, t, n, action, reconstructing)}>
+    <Tooltip content={lead === null ? tip : `${lead} — ${tip}`}>
       <div
         id={domId}
         role="treeitem"
@@ -527,17 +618,32 @@ function Row({
               {rowLabel(row, t, fileName, l)}
             </span>
             {encrypted && (
-              <Tooltip content={t("tree-encrypted-tip")}>
-                <span className="st-lock" role="img" aria-label={t("tree-encrypted")} data-testid="tree-lock">
+              <Tooltip content={t(lockIds.tip)}>
+                <span className="st-lock" role="img" aria-label={t(lockIds.name)} data-testid="tree-lock">
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d={LOCK_PATH} />
                   </svg>
                 </span>
               </Tooltip>
             )}
-            {kind?.type === "manifest" && kind.live && (
+            {kind?.type === "manifest" && kind.live && !dash && (
               <span className="st-live" data-testid="tree-live" translate="no">
                 {t("tree-live-badge")}
+              </span>
+            )}
+            {kind?.type === "manifest" && kind.live && dash && (
+              <Tooltip content={t("tree-dash-live-tip")}>
+                <span className="st-live st-live-dash" data-testid="tree-live">
+                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+                    <path d={LIVE_PATH} />
+                  </svg>
+                  {t("tree-live-badge")}
+                </span>
+              </Tooltip>
+            )}
+            {dash && analyzed && (
+              <span className="st-badge" data-testid="tree-analyzed">
+                {t("tree-dash-analyzed")}
               </span>
             )}
             {row.pcr && (
@@ -555,10 +661,15 @@ function Row({
             )}
           </span>
           <span className="st-info" data-testid="tree-info">
-            <RowInfo row={row} programs={programs} t={t} l={l} action={action} />
+            <RowInfo row={row} live={live} programs={programs} t={t} l={l} action={action} />
           </span>
         </span>
-        <span className="st-pid mono">
+        <span className={dash ? "st-pid st-pid-dash mono" : "st-pid mono"}>
+          {nodeId !== null && (
+            <span className="st-hex" data-testid="tree-dash-id" translate="no">
+              {nodeId}
+            </span>
+          )}
           {kind?.type === "track" && (
             <Tooltip content={t("tree-track-id-tip")}>
               <span className="st-hex" data-testid="tree-track-id">
@@ -585,20 +696,38 @@ function Row({
 /**
  * Variante d'une VOD dont les segments non listés ne sont pas encore reconstitués (`reconstructed`
  * absent) et dont la playlist a été lue : « Reconstituer les segments non listés » lui est proposé
- * (HLS.RECON.04). Un direct les reconstitue au contrôle, selon le réglage.
+ * (HLS.RECON.04). Un direct les reconstitue au contrôle, selon le réglage. Jamais sur un MPD : son
+ * contrôle reconstitue de lui-même et « Analyser » attend son résultat (Ruling 46).
  */
 function canReconstruct(root: StructureNode | null, row: TreeRow): boolean {
   const k = row.node?.kind;
-  return root?.kind.type === "manifest" && !root.kind.live && k?.type === "variant" && k.error === null && k.reconstructed === null;
+  if (root?.kind.type !== "manifest" || isDash(root) || root.kind.live) return false;
+  return k?.type === "variant" && k.error === null && k.reconstructed === null;
 }
 
-/** Playlist d'une ligne de l'arbre d'un manifeste (maître, variante, rendu), ou `null`. */
+/** Playlist d'une ligne de l'arbre d'un manifeste (maître, variante, rendu ; un MPD est d'un seul tenant), ou `null`. */
 function playlistOf(row: TreeRow): ManifestRef | null {
   const k = row.node?.kind;
-  if (k?.type === "manifest") return { type: "master" };
+  if (k?.type === "manifest" || k?.type === "dash_representation") return { type: "master" };
+  if ((k?.type === "variant" || k?.type === "rendition") && k.dash != null) return { type: "master" };
   if (k?.type === "variant") return { type: "variant", variant: k.variant };
   if (k?.type === "rendition" && k.kind !== "closed_captions") return { type: "rendition", rendition: k.rendition };
   return null;
+}
+
+/** Representation d'un MPD (la vue Manifeste montre ses segments calculés), ou `null`. */
+function representationOf(row: TreeRow): ChosenRep | null {
+  const k = row.node?.kind;
+  if (k?.type === "dash_representation") return "other";
+  if (k?.type === "variant" && k.dash != null) return { type: "variant", variant: k.variant };
+  if (k?.type === "rendition" && k.dash != null) return { type: "rendition", rendition: k.rendition };
+  return null;
+}
+
+/** Representation audio d'un MPD : elle s'analyse (table des segments, événements ; DASH.VAR.03). */
+function isAudioRep(row: TreeRow): boolean {
+  const k = row.node?.kind;
+  return k?.type === "rendition" && k.dash != null && k.kind === "audio";
 }
 
 /**
@@ -635,7 +764,9 @@ function ActionRow({
 }): JSX.Element | null {
   const t = useT();
   const k = row.node?.kind;
-  if (k?.type !== "variant" || !shown) return null;
+  if (!shown || (k?.type !== "variant" && !isAudioRep(row))) return null;
+  if (k?.type !== "variant" && k?.type !== "rendition") return null;
+  const dash = k.dash != null;
   const pending = action === "pending";
   if (pending) {
     // « Annuler » n'existe qu'une fois la session de la variante rendue, et à l'autre bord de la
@@ -664,12 +795,12 @@ function ActionRow({
       </div>
     );
   }
-  const analyzable = !busy && !k.analyzed && k.error === null;
+  const analyzable = !busy && !k.analyzed && k.error == null;
   if (!analyzable && !reconstructable) return null;
   return (
     <div role="none" className="st-actionrow" style={{ paddingLeft: 8 + (row.depth + 1) * 14 }} data-testid="tree-action-row">
       {analyzable && (
-        <Tooltip content={t("tree-analyze-variant-tip")}>
+        <Tooltip content={t(k.type === "rendition" ? "tree-dash-analyze-audio-tip" : dash ? "tree-dash-analyze-tip" : "tree-analyze-variant-tip")}>
           <button
             type="button"
             className="st-action"
@@ -683,7 +814,7 @@ function ActionRow({
             <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M7 5l12 7-12 7z" />
             </svg>
-            {t("tree-analyze-variant")}
+            {t(dash ? "tree-dash-analyze" : "tree-analyze-variant")}
           </button>
         </Tooltip>
       )}
@@ -717,11 +848,27 @@ function useSelect(): (row: TreeRow) => void {
   };
 }
 
-/** Ligne sélectionnée (flux du store) parmi les lignes. */
+/** Ligne d'un flux sélectionné (store). */
 function isSelected(row: TreeRow, selection: { pid: number | null; video: number | null }): boolean {
   if (row.stream === null) return false;
   if (row.stream.pid !== null) return row.stream.pid === selection.pid;
   return row.stream.video === selection.video && selection.video !== null;
+}
+
+/**
+ * Ligne mise en évidence parmi `rows`, une au plus : plusieurs lignes peuvent désigner le flux
+ * sélectionné (même `track_ID` sous plusieurs segments d'initialisation) ; celle que l'utilisateur a
+ * choisie (`picked`), sinon la première.
+ */
+function selectedOf(rows: readonly TreeRow[], selection: { pid: number | null; video: number | null }, picked: string | null): TreeRow | null {
+  const own = rows.filter((r) => isSelected(r, selection));
+  return own.find((r) => r.id === picked) ?? own[0] ?? null;
+}
+
+/** Pied du panneau d'un MPD : « 2 Period · 4 AdaptationSet · 7 Representation ». */
+function dashFooter(root: StructureNode, t: T, l: "fr" | "en"): string {
+  const c = dashCounts(root);
+  return dashCountsLabel(c, t("tree-dash-reps", { n: c.reps, count: formatInt(c.reps, l) }), t, l);
 }
 
 export function StructureTree({ query, onHide }: { query: StructureQuery; onHide?: () => void }): JSX.Element {
@@ -743,34 +890,45 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
   // moteur le dit. Refus de la demande : dit sur la variante, propre à la session.
   const store = useAppStore();
   const pending = useApp(pendingVariant);
-  const busy = useApp(analysisPending);
+  const pendingRep = useApp(pendingRendition);
+  const waiting = useApp(analysisPending);
+  // Arbre d'avant la lecture faite à `ready` : il ne dit pas encore ce qui est analysé.
+  const busy = waiting || query.held;
   const canCancel = useApp(cancellable);
   const reconstructing = useApp((s) => pendingAction(s) === "reconstruct");
   const [cancelFailure, setCancelFailure] = useState<{ session: number | null; message: string } | null>(null);
-  const [refusal, setRefusal] = useState<{ session: number; variant: number; message: string } | null>(null);
+  const [refusal, setRefusal] = useState<{ session: number; row: string; message: string } | null>(null);
   /**
    * Analyse (`analyze`) ou « Reconstituer les segments non listés » (`reconstruct`, VOD) de la
    * variante de `row` : même attente, annulable, et même refus dit sur la variante.
    */
   const requestVariant = (row: TreeRow, how: "analyze" | "reconstruct"): void => {
     const k = row.node?.kind;
-    if (sessionId === null || k?.type !== "variant" || k.error !== null || busy) return;
+    if (sessionId === null || busy || (k?.type !== "variant" && k?.type !== "rendition")) return;
+    if (k.error != null || (k.type === "rendition" && !isAudioRep(row))) return;
     if (how === "analyze" && k.analyzed) return;
     if (how === "reconstruct" && !canReconstruct(root, row)) return;
     const session = sessionId;
-    const variant = k.variant;
     setRefusal(null);
     setCancelFailure(null);
     // Ce qui est analysé avant la demande : l'annulation y revient.
-    let previous: VariantTarget | null = null;
-    for (const c of root?.children ?? []) {
-      if (c.kind.type === "variant" && c.kind.analyzed) previous = { kind: "variant", index: c.kind.variant };
-      else if (c.kind.type === "rendition" && c.kind.analyzed) previous = { kind: "rendition", index: c.kind.rendition };
-    }
+    const was = root === null ? undefined : analyzedOf(root)?.kind;
+    const previous: VariantTarget | null =
+      was?.type === "variant"
+        ? { kind: "variant", index: was.variant }
+        : was?.type === "rendition"
+          ? { kind: "rendition", index: was.rendition }
+          : null;
     const st = store.getState();
-    (how === "reconstruct" ? st.reconstructVariant(variant, previous) : st.analyzeVariant(variant, previous)).catch((e: unknown) =>
-      setRefusal({ session, variant, message: failureText(asFailure(e)).message }),
-    );
+    const rep = representationOf(row);
+    if (rep !== null && rep !== "other") st.chooseAnalyzed(rep);
+    const sent =
+      k.type === "rendition"
+        ? st.analyzeRendition(k.rendition, previous)
+        : how === "reconstruct"
+          ? st.reconstructVariant(k.variant, previous)
+          : st.analyzeVariant(k.variant, previous);
+    sent.catch((e: unknown) => setRefusal({ session, row: row.id, message: failureText(asFailure(e)).message }));
   };
   const analyzeVariant = (row: TreeRow): void => requestVariant(row, "analyze");
   // Abandon de l'attente (Échap, Entrée sur la variante, « Annuler ») : retour à l'analyse d'avant, ou
@@ -783,30 +941,42 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
       .cancelVariant()
       .catch((e: unknown) => setCancelFailure({ session, message: failureText(asFailure(e)).message }));
   };
+  const isPending = (node: StructureNode): boolean =>
+    node.kind.type === "variant"
+      ? pending === node.kind.variant
+      : node.kind.type === "rendition" && pendingRep !== null && pendingRep === node.kind.rendition;
   const actionOf = (row: TreeRow): VariantAction => {
-    const k = row.node?.kind;
-    if (k?.type !== "variant") return null;
-    if (pending === k.variant) return "pending";
-    if (refusal !== null && refusal.session === sessionId && refusal.variant === k.variant) return { failed: refusal.message };
+    if (row.node !== null && isPending(row.node)) return "pending";
+    if (refusal !== null && refusal.session === sessionId && refusal.row === row.id) return { failed: refusal.message };
     return null;
   };
-  // Nœuds repliés et ligne active : propres à la session qui les a vus.
-  // Propriétaire de l'état de l'arbre : la session, ou celle d'où la variante est demandée tant
-  // qu'elle attend (l'arbre ne change pas de session aux yeux de l'utilisateur).
-  const treeOwner = useApp((st) => waitingRequest(st)?.from ?? st.sessionId);
-  const [collapsed, setCollapsed] = useState<{ owner: number | null; ids: ReadonlySet<string> }>({
+  const [folds, setFolds] = useState<{ owner: number | null; open: ReadonlyMap<string, boolean> }>({
     owner: null,
-    ids: new Set(),
+    open: new Map(),
   });
   const [activeState, setActiveState] = useState<{ owner: number | null; id: string } | null>(null);
+  /** Ligne de flux choisie. */
+  const [picked, setPicked] = useState<{ owner: number | null; id: string } | null>(null);
 
   const state = query.state;
   const value = state.status === "ready" ? state.value : state.status === "idle" ? null : state.previous;
   const root = value?.root ?? null;
-  const collapsedIds = collapsed.owner === treeOwner ? collapsed.ids : new Set<string>();
+  const dash = isDash(root);
+  // Propriétaire des nœuds repliés ou dépliés par l'utilisateur (`open`) et de la ligne active. MPD :
+  // le manifeste, d'une analyse à l'autre (analyse, retour, annulation). Sinon la session, ou celle
+  // d'où la variante est demandée tant qu'elle attend.
+  const treeOwner = useApp((st) => (dash ? manifestSession(st) : (waitingRequest(st)?.from ?? st.sessionId)));
+  const chosenFolds = folds.owner === treeOwner ? folds.open : new Map<string, boolean>();
+  // Tout est déplié, sauf les Period d'un MPD après la première ; le choix de l'utilisateur prime.
+  const collapsedIds = new Set([...chosenFolds].filter(([, open]) => !open).map(([id]) => id));
+  if (root !== null && dash) {
+    const analyzedNode = analyzedOf(root);
+    for (const id of foldedPeriods(root, (node) => node === analyzedNode || isPending(node))) if (!chosenFolds.has(id)) collapsedIds.add(id);
+  }
+  const live = root?.kind.type === "manifest" && root.kind.live;
   const rows = root === null ? [] : treeRows(root, collapsedIds);
   const counts = root === null ? null : treeCounts(root);
-  const selectedRow = rows.find((r) => isSelected(r, selection)) ?? null;
+  const selectedRow = selectedOf(rows, selection, picked !== null && picked.owner === treeOwner ? picked.id : null);
   const activeId =
     (activeState !== null && activeState.owner === treeOwner && rows.some((r) => r.id === activeState.id)
       ? activeState.id
@@ -833,15 +1003,12 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
   // playlist de la vue Manifeste (UI.MANIFEST.01).
   const select = (row: TreeRow): void => {
     const ref = playlistOf(row);
-    if (ref !== null) store.getState().showManifest(ref, null);
+    if (ref !== null) store.getState().showManifest(ref, null, null, representationOf(row));
+    if (row.stream !== null) setPicked({ owner: treeOwner, id: row.id });
     selectStream(row);
   };
   const toggle = (row: TreeRow, open?: boolean): void => {
-    const ids = new Set(collapsedIds);
-    const willOpen = open ?? !row.expanded;
-    if (willOpen) ids.delete(row.id);
-    else ids.add(row.id);
-    setCollapsed({ owner: treeOwner, ids });
+    setFolds({ owner: treeOwner, open: new Map(chosenFolds).set(row.id, open ?? !row.expanded) });
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
@@ -887,8 +1054,8 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
       case " ": {
         if (row === undefined) return;
         const k = row.node?.kind;
-        if (e.key === "Enter" && k?.type === "variant") {
-          if (pending === k.variant) {
+        if (e.key === "Enter" && (k?.type === "variant" || (k?.type === "rendition" && isAudioRep(row)))) {
+          if (row.node !== null && isPending(row.node)) {
             if (canCancel) cancelWait();
           } else if (k.analyzed) {
             // Variante analysée : sa première piste vidéo (sous-arbre déplié) est sélectionnée.
@@ -939,11 +1106,13 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
               <Fragment key={row.id}>
               <Row
                 row={row}
+                dash={dash}
+                live={live}
                 programs={c.programs}
                 domId={domId(row.id)}
                 active={row.id === activeId}
                 describedBy={row.id === activeId ? descId : undefined}
-                selected={isSelected(row, selection)}
+                selected={row === selectedRow}
                 action={actionOf(row)}
                 onPick={() => {
                   setActive(row.id);
@@ -984,7 +1153,9 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
           </div>
         </Tooltip>
         <div id={descId} className="st-active-desc" data-testid="tree-active-desc" hidden={!focused}>
-          {activeRow === undefined ? "" : rowTip(activeRow, t, n, actionOf(activeRow), reconstructing)}
+          {activeRow === undefined
+            ? ""
+            : [dashLead(activeRow, live, t, l), rowTip(activeRow, t, n, actionOf(activeRow), reconstructing)].filter((x) => x !== null).join(" — ")}
         </div>
         {cancelFailure !== null && cancelFailure.session === sessionId && (
           <div className="st-alert" role="alert" data-testid="tree-cancel-error">
@@ -1010,6 +1181,8 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
                     ? t("tree-bmff-not-fragmented")
                     : null,
               ].filter((x): x is string => x !== null)
+            : dash
+            ? [dashFooter(root, t, l)]
             : root.kind.type === "manifest"
             ? [
                 t("tree-footer-variants", { n: c.variants, count: n(c.variants) }),
@@ -1045,9 +1218,9 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
         <Tooltip content={t("tree-col-hier-tip")}>
           <span className="st-col-hier">{t("tree-col-hier")}</span>
         </Tooltip>
-        <Tooltip content={t("tree-col-pid-tip")}>
-          <span className="st-col-pid" translate="no">
-            PID
+        <Tooltip content={t(dash ? "tree-dash-col-id-tip" : "tree-col-pid-tip")}>
+          <span className="st-col-pid" translate="no" data-testid="tree-col-id">
+            {dash ? "ID" : "PID"}
           </span>
         </Tooltip>
       </div>
@@ -1072,13 +1245,15 @@ export function StructureRail({ query, onShow }: { query: StructureQuery; onShow
   const fileName = useApp((s) => s.session?.file?.name ?? null);
   const select = useSelect();
   const [focusState, setFocusState] = useState<{ owner: number | null; id: string } | null>(null);
+  const [picked, setPicked] = useState<{ owner: number | null; id: string } | null>(null);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   const state = query.state;
   const value = state.status === "ready" ? state.value : state.status === "idle" ? null : state.previous;
   const rows = value === null ? [] : streamRows(value.root);
+  const selectedRow = selectedOf(rows, selection, picked !== null && picked.owner === sessionId ? picked.id : null);
   const current =
     (focusState !== null && focusState.owner === sessionId && rows.some((r) => r.id === focusState.id) ? focusState.id : null) ??
-    rows.find((r) => isSelected(r, selection))?.id ??
+    selectedRow?.id ??
     rows[0]?.id ??
     null;
 
@@ -1130,7 +1305,7 @@ export function StructureRail({ query, onShow }: { query: StructureQuery; onShow
                 pid,
                 state: railState(row, t, n),
               });
-              const selected = isSelected(row, selection);
+              const selected = row === selectedRow;
               return (
                 <Tooltip key={row.id} content={tip}>
                   <button
@@ -1146,7 +1321,10 @@ export function StructureRail({ query, onShow }: { query: StructureQuery; onShow
                     data-testid="rail-stream"
                     data-pid={row.pid ?? undefined}
                     onFocus={() => setFocusState({ owner: sessionId, id: row.id })}
-                    onClick={() => select(row)}
+                    onClick={() => {
+                      setPicked({ owner: sessionId, id: row.id });
+                      select(row);
+                    }}
                   >
                     <TreeIconSvg icon={row.icon} size={16} />
                     {led !== null && (

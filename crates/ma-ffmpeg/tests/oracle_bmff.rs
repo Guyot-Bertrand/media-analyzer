@@ -80,6 +80,7 @@ fn lone_fragment_with_init_matches_framemd5() {
         cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         workspace: Arc::clone(&ws),
         reconstructed: None,
+        dash_indexes: None,
     };
     let m = Registry::mvp()
         .open_with_init(
@@ -107,6 +108,93 @@ fn lone_fragment_with_init_matches_framemd5() {
             &oracle[100 + pres as usize].1,
             "image {pres} du fragment (image {} de la source)",
             100 + pres
+        );
+    }
+    m.close();
+}
+
+/// DASH.PERIOD.01 : `dash_multiperiod` (H.264, puis HEVC) décodé de part et d'autre de la jonction,
+/// et en revenant : chaque image a la somme MD5 de celle du fichier d'origine de sa Period (init et
+/// segments mis bout à bout) chez `ffmpeg -f framemd5`, et son numéro incrusté.
+#[ma_trace::covers("DASH.PERIOD.01")]
+#[test]
+fn dash_codec_change_matches_framemd5_of_each_period() {
+    use common::{band, code_of};
+    use ma_decode::Codec;
+    use ma_open::VariantInput;
+    use ma_open::ott::{VariantRef, open_dash_manifest};
+    quiet_ffmpeg();
+    let mpd = corpus_file("dash_multiperiod");
+    let dir = mpd.parent().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut oracle: Vec<String> = Vec::new();
+    for (period, segments) in [("", 6), ("p1/", 5)] {
+        let mut bytes = std::fs::read(dir.join(format!("{period}init-0.m4s"))).unwrap();
+        for k in 1..=segments {
+            bytes.extend(std::fs::read(dir.join(format!("{period}seg-0-{k}.m4s"))).unwrap());
+        }
+        let path = tmp.path().join(format!("{segments}.mp4"));
+        std::fs::write(&path, bytes).unwrap();
+        let mut md5 = ffmpeg_framemd5(&path);
+        md5.sort_by_key(|(pts, _)| *pts);
+        oracle.extend(md5.into_iter().map(|(_, m)| m));
+    }
+    assert_eq!(oracle.len(), 550);
+
+    let ws = Arc::new(Workspace::temporary().unwrap());
+    let resolver: Arc<dyn ma_open::Resolver> = Arc::new(FsResolver);
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let manifest = open_dash_manifest(&Location::File(mpd.clone()), &resolver, &cancel).unwrap();
+    let input = VariantInput {
+        resolver,
+        cache: ws.create_seg_cache().unwrap(),
+        cancel,
+        workspace: Arc::clone(&ws),
+        reconstructed: None,
+        dash_indexes: None,
+    };
+    let m = Registry::mvp()
+        .open_variant(
+            &manifest,
+            VariantRef::Variant(0),
+            input,
+            ws.create_store(StoreOptions::default()).unwrap(),
+        )
+        .unwrap();
+    let t0 = std::time::Instant::now();
+    while m.index_end().is_none() {
+        assert!(t0.elapsed().as_secs() < 60, "indexation sans fin");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let src: Arc<dyn AuSource> = m.source(m.videos()[0].id).unwrap();
+    assert_eq!(src.len(), 550);
+    assert_eq!(
+        (src.codec_at(299), src.codec_at(300)),
+        (Codec::H264, Codec::Hevc)
+    );
+    let jumps = [0, 299, 300, 549, 299, 300, 298, 301];
+    let mut nav = navigator(Arc::clone(&src), ModePref::SoftwareOnly);
+    let full = nav.probe_size(&never).unwrap();
+    for pres in jumps.into_iter().chain(0..550).chain((290..310).rev()) {
+        let frame = nav
+            .frame(pres, whole(full), None, &never)
+            .unwrap_or_else(|e| panic!("image {pres} : {e}"));
+        assert_eq!(
+            md5_hex(&frame_bytes(&frame.image)),
+            oracle[pres as usize],
+            "image {pres}"
+        );
+    }
+    assert_eq!(nav.take_events(), []);
+    // Décodeur au choix de la machine (matériel s'il y en a un) : numéro incrusté.
+    let mut nav = navigator(src, ModePref::Auto);
+    for pres in jumps {
+        let frame = nav.frame(pres, band(full), None, &never).unwrap();
+        let base = if pres < 300 { 0 } else { 300 };
+        assert_eq!(
+            code_of(&frame, band(full)),
+            Some(pres - base),
+            "image {pres}"
         );
     }
     m.close();

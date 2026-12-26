@@ -1,6 +1,6 @@
 //! Enregistreur du mock de M6 (D8) : rejoue le scénario du contrat sur des fichiers du corpus
 //! **généré** et écrit `contract/recordings/<nom>.json`. Lancé par `cargo xtask mock record`
-//! (`--check` compare aux fichiers commités) ; le test `recordings_are_fresh` rejoue les quatre
+//! (`--check` compare aux fichiers commités) ; le test `recordings_are_fresh` rejoue tous les
 //! fichiers par ce même code (et `ts_ref`, `es_h264` sous charge, en différé).
 //!
 //! Scénario (identique pour chaque fichier) : `session` avant toute ouverture (état `Idle` que
@@ -49,6 +49,10 @@
 //! contrôle, qui tourne en même temps que l'indexation), une valeur ramenée aux bornes et
 //! `lifecycle`. L'URL du serveur (port variable) est enregistrée `http://server`.
 //!
+//! Scénario DASH [`DASH`] (M8d) : le scénario OTT sur `dash_multiperiod` (deux Period, vidéo et
+//! audio, adressage par `SegmentTemplate`), servi de même ; en plus, `computed_segments` des
+//! variantes 0 et 1 (10 lignes), `manifest_text` et `manifest_counts` du seul MPD.
+//!
 //! Scénario MP4 (M8b, [`MP4_RECORDED`]) : `mp4_h264_aac` (MP4) et `fmp4_ref` (fMP4), court comme
 //! le scénario OTT : ouverture jusqu'à `Ready`, fin de l'indexation et des analyses ; `session`,
 //! `settings`, `jobs`, `analyses`, `structure`, `frames_window` (10 images), `frame_data` des
@@ -89,8 +93,9 @@ use ma_engine::api::{
     FragmentTimelineRequest, InterleaveRequest,
 };
 use ma_engine::api::{
-    EventsRequest, ManifestRef, ManifestTextRequest, OpenUrlRequest, OttMarksRequest,
-    SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest, VariantsRequest,
+    ComputedSegmentsRequest, EventsRequest, ManifestCountsRequest, ManifestRef,
+    ManifestTextRequest, OpenUrlRequest, OttMarksRequest, SegmentAlignmentRequest,
+    SegmentDetailRequest, SegmentsRequest, VariantsRequest,
 };
 use ma_engine::events::EventReceiver;
 use ma_engine::{Engine, EngineOptions, ExportPoint, TestHooks};
@@ -117,6 +122,12 @@ pub const HLS_FILE: &str = "master.m3u8";
 
 /// Origine enregistrée du serveur local du scénario OTT (son port varie d'une fois à l'autre).
 pub const HLS_SERVER: &str = "http://server";
+
+/// Enregistrement du scénario DASH (M8d) : dossier du corpus généré, servi en local.
+pub const DASH: &str = "dash_multiperiod";
+
+/// Nom enregistré du manifeste du scénario DASH.
+pub const DASH_FILE: &str = "manifest.mpd";
 
 /// Attente maximale d'une étape du scénario (indexation, analyses, image).
 const STEP_WAIT: Duration = Duration::from_secs(600);
@@ -904,9 +915,8 @@ impl Recorder {
         })
     }
 
-    /// Requêtes OTT du scénario `hls_ts` : variantes, segments, événements, marques, textes des
-    /// playlists, alignement.
-    fn hls_queries(&mut self) {
+    /// Requêtes OTT : variantes, segments, événements, marques, textes des `playlists`, alignement.
+    fn ott_queries(&mut self, playlists: &[ManifestRef]) {
         let session = self.session;
         let _ = self.reply(VariantsRequest { session });
         let _ = self.reply(SegmentsRequest {
@@ -930,7 +940,7 @@ impl Recorder {
             session,
             buckets: 100,
         });
-        for playlist in [ManifestRef::Master, ManifestRef::Variant { variant: 0 }] {
+        for &playlist in playlists {
             let _ = self.reply(ManifestTextRequest {
                 session,
                 playlist,
@@ -944,8 +954,37 @@ impl Recorder {
         });
     }
 
-    /// Le scénario OTT (voir la documentation du module) sur le maître `url`.
+    /// Le scénario OTT sur le maître HLS `url`.
     fn scenario_hls(&mut self, url: &str) {
+        self.scenario_ott(url, |r| {
+            r.ott_queries(&[ManifestRef::Master, ManifestRef::Variant { variant: 0 }]);
+        });
+    }
+
+    /// Le scénario OTT sur le MPD `url`, avec les segments calculés de deux variantes.
+    fn scenario_dash(&mut self, url: &str) {
+        self.scenario_ott(url, |r| {
+            r.ott_queries(&[ManifestRef::Master]);
+            let session = r.session;
+            let _ = r.reply(ManifestCountsRequest {
+                session,
+                playlist: ManifestRef::Master,
+            });
+            for variant in [0, 1] {
+                let _ = r.reply(ComputedSegmentsRequest {
+                    session,
+                    variant,
+                    from: 0,
+                    count: 10,
+                    rendition: None,
+                });
+            }
+        });
+    }
+
+    /// Le scénario OTT (voir la documentation du module) sur le manifeste `url`, dont les requêtes
+    /// propres au format sont `queries`.
+    fn scenario_ott(&mut self, url: &str, queries: impl FnOnce(&mut Self)) {
         self.call(SessionRequest {})
             .expect("session avant l'ouverture");
         let mut settings = Settings::default();
@@ -1017,7 +1056,7 @@ impl Recorder {
             .expect("demande d'image")
             .value;
         self.until("image 0", |r| r.frames.contains_key(&ticket.0));
-        self.hls_queries();
+        queries(self);
         let _ = self.reply(ReportCountsRequest {
             session,
             filter: ReportFilter::default(),
@@ -1510,14 +1549,34 @@ pub fn record_hls() -> String {
     spec.variants[0].resolution = Some((1280, 720));
     let fx = HlsFixture::build(&spec);
     let server = ma_testkit::http::TestServer::start(fx.dir().to_owned());
-    let url = server.url(fx.master());
+    let (mut r, url) = served(&server, fx.master(), HLS_FILE);
+    r.scenario_hls(&url);
+    r.finish()
+}
+
+/// Enregistre le scénario DASH : [`DASH`], servi par un serveur HTTP local le temps de
+/// l'enregistrement.
+///
+/// # Panics
+/// Corpus généré absent.
+#[must_use]
+pub fn record_dash() -> String {
+    let mpd = ma_testkit::corpus_file(DASH);
+    let dir = mpd.parent().expect("dossier du MPD").to_owned();
+    let server = ma_testkit::http::TestServer::start(dir);
+    let (mut r, url) = served(&server, DASH_FILE, DASH_FILE);
+    r.scenario_dash(&url);
+    r.finish()
+}
+
+/// Enregistreur du manifeste `path` de `server`, enregistré sous le nom `file`, et son URL.
+fn served(server: &ma_testkit::http::TestServer, path: &str, file: &str) -> (Recorder, String) {
+    let url = server.url(path);
     let mut origin = url.clone();
     origin.set_path("");
-    let origin = origin.as_str().trim_end_matches('/').to_owned();
-    let mut r = Recorder::start_as(url.as_str().to_owned(), HLS_FILE.to_owned(), false);
-    r.server = Some(origin);
-    r.scenario_hls(url.as_str());
-    r.finish()
+    let mut r = Recorder::start_as(url.as_str().to_owned(), file.to_owned(), false);
+    r.server = Some(origin.as_str().trim_end_matches('/').to_owned());
+    (r, url.as_str().to_owned())
 }
 
 fn repo_root() -> PathBuf {
@@ -1542,8 +1601,9 @@ fn main() {
         assert!(
             RECORDED.contains(&name.as_str())
                 || MP4_RECORDED.contains(&name.as_str())
-                || name == HLS,
-            "{name} n'est pas enregistré ({RECORDED:?}, {MP4_RECORDED:?}, {HLS})"
+                || name == HLS
+                || name == DASH,
+            "{name} n'est pas enregistré ({RECORDED:?}, {MP4_RECORDED:?}, {HLS}, {DASH})"
         );
     }
     std::fs::create_dir_all(&out).expect("dossier de sortie");
@@ -1569,9 +1629,16 @@ fn main() {
         std::fs::write(&dest, &text).expect("écriture de l'enregistrement");
         println!("{} : {} octets", dest.display(), text.len());
     }
-    if only.as_deref().is_none_or(|o| o == HLS) {
-        let text = record_hls();
-        let dest = out.join(format!("{HLS}.json"));
+    for name in [HLS, DASH] {
+        if only.as_deref().is_some_and(|o| o != name) {
+            continue;
+        }
+        let text = if name == HLS {
+            record_hls()
+        } else {
+            record_dash()
+        };
+        let dest = out.join(format!("{name}.json"));
         std::fs::write(&dest, &text).expect("écriture de l'enregistrement");
         println!("{} : {} octets", dest.display(), text.len());
     }

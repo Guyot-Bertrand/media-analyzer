@@ -271,3 +271,30 @@ fn soft_boundary_marks_cc_and_pcr_defects_at_the_join() {
     // Les époques suivent la rupture réelle du PCR (saut de plus d'1 s), pas la limite.
     assert_eq!(index.epochs(1).len(), 2, "{:?}", index.epochs(1));
 }
+
+/// 1er paquet de la vidéo après la limite sans charge utile (champ d'adaptation seul, PCR) : son
+/// compteur n'est pas contrôlé, le saut se voit au paquet suivant, qui porte la marque.
+#[ma_trace::covers("HLS.RECON.06")]
+#[test]
+fn soft_boundary_mark_waits_for_a_payload_packet() {
+    let (data, cut) = joined();
+    // Paquet AF seul (longueur 183), même PID, PCR et compteur que le 1er de la vidéo après la
+    // limite, inséré devant lui.
+    let video = (cut as usize..data.len())
+        .step_by(188)
+        .find(|&i| u16::from_be_bytes([data[i + 1] & 0x1F, data[i + 2]]) == VIDEO)
+        .unwrap();
+    let mut only = data[video..video + 188].to_vec();
+    only[3] = 0x20 | (only[3] & 0x0F);
+    let af = usize::from(only[4]);
+    only[4] = 183;
+    only[5 + af..].fill(0xFF);
+    let data = [&data[..video], &only, &data[video..]].concat();
+    let (ta, store, _) = analyse(data, &[cut]);
+    let msgs = tr_messages(&store);
+    let cc = at(&msgs, CC_ERROR, video as u64 + 188);
+    assert_eq!(cc.len(), 1, "{msgs:?}");
+    assert_eq!(cc[0].severity, Severity::Warning, "{:?}", cc[0]);
+    assert!(reconstructed(cc[0]), "{:?}", cc[0]);
+    assert_eq!(cc_state(&ta, VIDEO), IndicatorState::Warning);
+}

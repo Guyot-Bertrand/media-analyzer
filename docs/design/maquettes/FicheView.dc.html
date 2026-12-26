@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Fiche en clair de la vidéo</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: {{t.bg1}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+  <div role="toolbar" aria-label="{{s.head}}" style="min-height: 38px; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 4px 10px; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">
+    <button title="{{s.videoTip}}" aria-haspopup="listbox" style="height: 26px; max-width: {{videoW}}px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.field}}; color: {{t.tx}}; font: inherit; cursor: pointer; white-space: nowrap; overflow: hidden">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M3 6h13v12H3zM16 10l5-3v10l-5-3"></path></svg>
+      <span style="font-family: IBM Plex Mono, monospace; font-size: 11.5px; color: {{t.tx2}}">{{d.pid}}</span>
+      <span style="font-weight: 600; overflow: hidden; text-overflow: ellipsis">{{d.codec}}</span>
+      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="{{t.tx3}}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M6 9l6 6 6-6"></path></svg>
+    </button>
+    <div role="group" aria-label="{{s.seq}}" style="display: inline-flex; align-items: center; gap: 4px">
+      <button title="{{s.prevSeq}}" aria-label="{{s.prevSeq}}" disabled="{{d.firstSeq}}" style="width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid {{t.line2}}; border-radius: 4px; background: transparent; color: {{t.tx2}}; cursor: pointer"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"></path></svg></button>
+      <span title="{{s.seqTip}}" style="white-space: nowrap"><span style="color: {{t.tx3}}">{{s.seq}}</span> <span style="font-family: IBM Plex Mono, monospace; font-weight: 600">{{d.seqTxt}}</span></span>
+      <button title="{{s.nextSeq}}" aria-label="{{s.nextSeq}}" style="width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid {{t.line2}}; border-radius: 4px; background: transparent; color: {{t.tx2}}; cursor: pointer"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"></path></svg></button>
+      <span style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx3}}; white-space: nowrap; display: {{rangeD}}">{{d.range}}</span>
+    </div>
+    <div style="flex: 1"></div>
+    <span title="{{s.dvbTip}}" style="display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border: 1px solid {{t.line2}}; border-radius: 10px; font-size: 11px; color: {{t.tx2}}; white-space: nowrap">{{d.dvb}}</span>
+    <div role="group" aria-label="{{s.summary}}" title="{{s.summaryTip}}" style="display: inline-flex; align-items: center; gap: 10px; white-space: nowrap">
+      <sc-for list="{{summary}}" as="sm" hint-placeholder-count="3">
+        <span style="display: inline-flex; align-items: center; gap: 5px; color: {{sm.color}}"><sc-if value="{{sm.isLed}}" hint-placeholder-val="{{ true }}"><dc-import name="Led" state="{{sm.k}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import></sc-if><sc-if value="{{sm.isPend}}" hint-placeholder-val="{{ false }}"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.8" fill="none" stroke="{{t.pend}}" stroke-width="1.4"></circle><path d="M6 3.4V6l1.8 1.2" fill="none" stroke="{{t.pend}}" stroke-width="1.4" stroke-linecap="round"></path></svg></sc-if><span style="font-family: IBM Plex Mono, monospace; font-weight: 600">{{sm.n}}</span>{{sm.label}}</span>
+      </sc-for>
+    </div>
+  </div>
+
+  <sc-if value="{{hasBanner}}" hint-placeholder-val="{{ false }}">
+    <div role="status" style="flex: none; display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid {{t.line}}; background: {{t.bg2}}">
+      <sc-if value="{{bannerRun}}" hint-placeholder-val="{{ true }}"><dc-import name="Led" state="run" theme="{{theme}}" size="12" hint-size="12px,12px"></dc-import></sc-if>
+      <sc-if value="{{bannerStop}}" hint-placeholder-val="{{ false }}"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="1.5" fill="none" stroke="{{t.tx2}}" stroke-width="1.4"></rect><rect x="4" y="4" width="4" height="4" fill="{{t.tx2}}"></rect></svg></sc-if>
+      <span style="flex: 1; min-width: 0">{{bannerTxt}}</span>
+      <sc-if value="{{bannerRun}}" hint-placeholder-val="{{ true }}"><span role="progressbar" aria-valuenow="{{pct}}" aria-valuemin="0" aria-valuemax="100" style="width: 140px; height: 6px; border-radius: 3px; background: {{t.line2}}; overflow: hidden"><span style="display: block; width: {{pct}}%; height: 100%; background: {{t.tx2}}"></span></span></sc-if>
+      <button style="height: 24px; padding: 0 10px; border: 1px solid {{t.line2}}; border-radius: 5px; background: transparent; color: {{t.tx}}; font: inherit; cursor: pointer; white-space: nowrap">{{bannerBtn}}</button>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{isEmpty}}" hint-placeholder-val="{{ false }}">
+    <div style="flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 24px">
+      <div style="max-width: 460px; display: flex; gap: 12px; padding: 16px 18px; border: 1px solid {{t.line2}}; border-radius: 8px; background: {{t.bg2}}">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="{{t.tx2}}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-top: 1px"><path d="{{emptyIcon}}"></path></svg>
+        <div style="display: flex; flex-direction: column; gap: 6px">
+          <span style="font-weight: 600">{{emptyTitle}}</span>
+          <span style="color: {{t.tx2}}; line-height: 18px">{{emptyBody}}</span>
+          <span style="display: flex; gap: 8px; margin-top: 4px"><button style="height: 26px; padding: 0 10px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.bg3}}; color: {{t.tx}}; font: inherit; cursor: pointer">{{emptyBtn}}</button></span>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{hasBody}}" hint-placeholder-val="{{ true }}">
+    <div role="row" style="height: 22px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 12px 0 30px; border-bottom: 1px solid {{t.line}}; font-size: 11px; color: {{t.tx3}}">
+      <span role="columnheader" style="width: {{labelW}}px; flex: none">{{s.cLabel}}</span>
+      <span role="columnheader" style="flex: 1; min-width: 0">{{s.cValue}}</span>
+      <sc-if value="{{rawCol}}" hint-placeholder-val="{{ false }}"><span role="columnheader" title="{{s.cRawTip}}" style="width: {{rawW}}px; flex: none">{{s.cRaw}}</span></sc-if>
+      <span role="columnheader" style="width: {{verdW}}px; flex: none">{{s.cVerdict}}</span>
+      <span role="columnheader" style="width: {{actW}}px; flex: none; text-align: right">{{s.cActions}}</span>
+    </div>
+    <div ref="{{bodyRef}}" style="flex: 1; min-height: 0; overflow: auto">
+      <sc-for list="{{sections}}" as="g" hint-placeholder-count="7">
+        <section aria-label="{{g.title}}">
+          <button aria-expanded="{{g.open}}" onClick="{{g.toggle}}" title="{{s.foldTip}}" style="width: 100%; height: 26px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border: 0; border-bottom: 1px solid {{t.line}}; background: {{t.bg2}}; color: {{t.tx}}; font: inherit; text-align: left; cursor: pointer">
+            <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="{{t.tx3}}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="transform: rotate({{g.rot}}deg)"><path d="M9 6l6 6-6 6"></path></svg>
+            <span style="font-weight: 600">{{g.title}}</span>
+            <sc-if value="{{g.hasLed}}" hint-placeholder-val="{{ false }}"><dc-import name="Led" state="{{g.led}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import></sc-if>
+            <span style="font-size: 11px; color: {{t.tx3}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{g.sum}}</span>
+          </button>
+          <sc-if value="{{g.open}}" hint-placeholder-val="{{ true }}">
+            <sc-for list="{{g.rows}}" as="r" hint-placeholder-count="4">
+              <div role="row" title="{{r.tip}}" style="min-height: 24px; display: flex; align-items: center; gap: 10px; padding: 1px 12px 1px 28px; border-left: 2px solid {{r.bar}}; border-bottom: 1px solid {{t.hov}}; background: {{r.bg}}">
+                <span role="rowheader" style="width: {{labelW}}px; flex: none; color: {{t.tx2}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.label}}</span>
+                <span role="cell" style="flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; overflow: hidden">
+                  <span style="color: {{r.vColor}}; font-style: {{r.vStyle}}; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.value}}</span>
+                  <sc-if value="{{r.rawInline}}" hint-placeholder-val="{{ false }}"><span style="flex: none; max-width: 45%; font-family: IBM Plex Mono, monospace; font-size: 10.5px; color: {{t.tx3}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.raw}}</span></sc-if>
+                </span>
+                <sc-if value="{{rawCol}}" hint-placeholder-val="{{ false }}"><span role="cell" style="width: {{rawW}}px; flex: none; font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx3}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.raw}}</span></sc-if>
+                <span role="cell" style="width: {{verdW}}px; flex: none; display: flex; align-items: center; gap: 6px; overflow: hidden">
+                  <sc-if value="{{r.isLed}}" hint-placeholder-val="{{ true }}"><dc-import name="Led" state="{{r.k}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import></sc-if>
+                  <sc-if value="{{r.isPend}}" hint-placeholder-val="{{ false }}"><svg role="img" aria-label="{{s.v.pend}}" width="12" height="12" viewBox="0 0 12 12" style="flex: none"><circle cx="6" cy="6" r="4.8" fill="none" stroke="{{t.pend}}" stroke-width="1.4"></circle><path d="M6 3.4V6l1.8 1.2" fill="none" stroke="{{t.pend}}" stroke-width="1.4" stroke-linecap="round"></path></svg></sc-if>
+                  <sc-if value="{{r.isNa}}" hint-placeholder-val="{{ false }}"><svg role="img" aria-label="{{s.v.na}}" width="12" height="12" viewBox="0 0 12 12" style="flex: none"><circle cx="6" cy="6" r="4.8" fill="none" stroke="{{t.na}}" stroke-width="1.3"></circle><path d="M2.8 9.2L9.2 2.8" stroke="{{t.na}}" stroke-width="1.3"></path></svg></sc-if>
+                  <sc-if value="{{r.isUnd}}" hint-placeholder-val="{{ false }}"><svg role="img" aria-label="{{s.v.und}}" width="12" height="12" viewBox="0 0 12 12" style="flex: none"><rect x="1.4" y="1.4" width="9.2" height="9.2" rx="1" fill="none" stroke="{{t.und}}" stroke-width="1.3" stroke-dasharray="2 1.6"></rect></svg></sc-if>
+                  <span style="font-size: 11.5px; color: {{r.kColor}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: {{verdTxtD}}">{{r.verdict}}</span>
+                </span>
+                <span role="cell" style="width: {{actW}}px; flex: none; display: flex; justify-content: flex-end; gap: 4px">
+                  <button title="{{r.msgTip}}" aria-label="{{r.msgTip}}" disabled="{{r.noMsg}}" style="height: 20px; display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; border: 1px solid {{r.msgBorder}}; border-radius: 4px; background: transparent; color: {{r.msgColor}}; font: inherit; font-size: 11px; cursor: {{r.msgCursor}}; white-space: nowrap; visibility: {{r.msgVis}}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"></path></svg><span style="display: {{actTxtD}}">{{s.msg}}</span><span style="font-family: IBM Plex Mono, monospace; display: {{r.cntD}}">{{r.cnt}}</span></button>
+                  <button title="{{r.fieldTip}}" aria-label="{{r.fieldTip}}" style="height: 20px; display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; border: 1px solid {{t.line2}}; border-radius: 4px; background: transparent; color: {{t.tx2}}; font: inherit; font-size: 11px; cursor: pointer; white-space: nowrap; visibility: {{r.fieldVis}}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6l-5 6 5 6M16 6l5 6-5 6"></path></svg><span style="display: {{actTxtD}}">{{s.field}}</span></button>
+                </span>
+              </div>
+            </sc-for>
+          </sc-if>
+        </section>
+      </sc-for>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 8px 12px 10px 30px; font-size: 11px; color: {{t.tx3}}">
+        <sc-for list="{{legend}}" as="lg" hint-placeholder-count="6">
+          <span style="display: inline-flex; align-items: center; gap: 5px; white-space: nowrap">
+            <sc-if value="{{lg.isLed}}" hint-placeholder-val="{{ true }}"><dc-import name="Led" state="{{lg.k}}" theme="{{theme}}" size="10" hint-size="10px,10px"></dc-import></sc-if>
+            <sc-if value="{{lg.isPend}}" hint-placeholder-val="{{ false }}"><svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.8" fill="none" stroke="{{t.pend}}" stroke-width="1.4"></circle><path d="M6 3.4V6l1.8 1.2" fill="none" stroke="{{t.pend}}" stroke-width="1.4" stroke-linecap="round"></path></svg></sc-if>
+            <sc-if value="{{lg.isNa}}" hint-placeholder-val="{{ false }}"><svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.8" fill="none" stroke="{{t.na}}" stroke-width="1.3"></circle><path d="M2.8 9.2L9.2 2.8" stroke="{{t.na}}" stroke-width="1.3"></path></svg></sc-if>
+            <sc-if value="{{lg.isUnd}}" hint-placeholder-val="{{ false }}"><svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.4" y="1.4" width="9.2" height="9.2" rx="1" fill="none" stroke="{{t.und}}" stroke-width="1.3" stroke-dasharray="2 1.6"></rect></svg></sc-if>
+            {{lg.label}}
+          </span>
+        </sc-for>
+        <span style="flex: 1"></span>
+        <span>{{s.foot}}</span>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"ex":{"editor":"enum","options":["hevc","h264","mpeg2"],"default":"hevc"},"state":{"editor":"enum","options":["ok","running","cancelled","none","noparams"],"default":"ok"},"raw":{"editor":"enum","options":["auto","hover","column"],"default":"auto"},"compact":{"editor":"boolean","default":false},"narrow":{"editor":"boolean","default":false},"$preview":{"width":1330,"height":616}}'>
+const TH={dark:{bg1:'#12161D',bg2:'#181D26',bg3:'#222937',hov:'#1B212B',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',field:'#0E1218',ok:'#3FB950',warn:'#F0883E',err:'#FF6B61',warnBg:'rgba(240,136,62,0.10)',errBg:'rgba(255,107,97,0.10)',pend:'#B4BCC8',na:'#8792A2',und:'#A3ADBB'},
+  light:{bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',hov:'#F0F2F6',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',field:'#FFFFFF',ok:'#1A7F37',warn:'#B54708',err:'#C4232D',warnBg:'rgba(181,71,8,0.07)',errBg:'rgba(196,35,45,0.07)',pend:'#3B4655',na:'#576274',und:'#4A5568'}};
+const L={
+  fr:{head:'En-tête de la fiche',videoTip:'Vidéo analysée : choisir une autre vidéo du contenu',seq:'Séquence',seqTip:'Les paramètres peuvent changer en cours de flux : chaque séquence a sa fiche. La fiche suit l’image courante.',prevSeq:'Séquence précédente',nextSeq:'Séquence suivante',
+    dvbTip:'Les règles DVB (ETSI TS 101 154) s’activent dans Réglages › Conformité vidéo',summary:'Résumé',summaryTip:'Comptes repris du rapport : la fiche ne juge rien elle-même',
+    cLabel:'Paramètre',cValue:'Valeur',cRaw:'Valeur brute',cRawTip:'Élément de syntaxe et valeur codée',cVerdict:'Verdict',cActions:'Aller à',foldTip:'Replier ou déplier ce thème',
+    msg:'Message',field:'Champ',msgTip:'Aller au message du rapport',noMsgTip:'Aucun message pour cette ligne',fieldTip:'Aller au champ dans la vue Syntaxe',
+    v:{ok:'conforme',warn:'avertissement',err:'erreur',pend:'en attente',na:'sans objet',und:'non déclaré'},
+    sumL:{err:['erreur','erreurs'],warn:['avertissement','avertissements'],pend:['en attente','en attente']},
+    themes:{image:'Image',rate:'Cadence',coding:'Codage',colour:'Couleur',hdr:'HDR',access:'Accès',bitrate:'Débit'},
+    rows:'lignes',foot:'Valeur brute au survol d’une ligne · Entrée : aller au champ · Ctrl+Entrée : aller au message',footCol:'Entrée : aller au champ · Ctrl+Entrée : aller au message',
+    st:{none:['Aucune vidéo dans ce contenu','Le contenu ouvert n’a pas de flux vidéo reconnu (H.264, HEVC, MPEG-2). La fiche s’applique aux flux vidéo seulement.','Voir la structure'],
+      noparams:['Paramètres actifs illisibles','Aucun SPS valide n’a été trouvé pour la séquence courante : la fiche ne peut pas être établie. Le rapport donne la cause (Vidéo › Ordre des unités).','Aller au message'],
+      running:'Contrôle de conformité en cours sur le flux entier : 42 %. Les lignes qui en dépendent sont « en attente ».',cancelled:'Contrôle annulé à 63 % : les verdicts « en attente » ne seront pas établis.',stop:'Interrompre',relaunch:'Relancer le contrôle'}},
+  en:{head:'Sheet header',videoTip:'Analyzed video: choose another video of the content',seq:'Sequence',seqTip:'Parameters can change mid-stream: each sequence has its own sheet. The sheet follows the current picture.',prevSeq:'Previous sequence',nextSeq:'Next sequence',
+    dvbTip:'DVB rules (ETSI TS 101 154) are enabled in Settings › Video compliance',summary:'Summary',summaryTip:'Counts taken from the report: the sheet does not judge anything itself',
+    cLabel:'Parameter',cValue:'Value',cRaw:'Raw value',cRawTip:'Syntax element and coded value',cVerdict:'Verdict',cActions:'Go to',foldTip:'Fold or unfold this topic',
+    msg:'Message',field:'Field',msgTip:'Go to the report message',noMsgTip:'No message for this row',fieldTip:'Go to the field in the Syntax view',
+    v:{ok:'compliant',warn:'warning',err:'error',pend:'pending',na:'not applicable',und:'not declared'},
+    sumL:{err:['error','errors'],warn:['warning','warnings'],pend:['pending','pending']},
+    themes:{image:'Picture',rate:'Frame rate',coding:'Coding',colour:'Colour',hdr:'HDR',access:'Access',bitrate:'Bitrate'},
+    rows:'rows',foot:'Raw value on row hover · Enter: go to field · Ctrl+Enter: go to message',footCol:'Enter: go to field · Ctrl+Enter: go to message',
+    st:{none:['No video in this content','The open content has no recognized video stream (H.264, HEVC, MPEG-2). The sheet applies to video streams only.','Show structure'],
+      noparams:['Active parameters unreadable','No valid SPS was found for the current sequence: the sheet cannot be built. The report gives the cause (Video › Unit order).','Go to message'],
+      running:'Compliance check running on the whole stream: 42 %. Rows depending on it are “pending”.',cancelled:'Check cancelled at 63 %: “pending” verdicts will not be established.',stop:'Stop',relaunch:'Run the check again'}}
+};
+/* ligne : [thème, libellé FR, EN, valeur FR, EN, brut, verdict, texte du verdict FR, EN, messages, champ] */
+const R=(th,lf,le,vf,ve,raw,k,tf,te,n,fld)=>({th,lf,le,vf,ve:ve||vf,raw,k,tf:tf||'',te:te||tf||'',n:n||0,fld:fld||raw.split(' ')[0]});
+const EX={
+  hevc:{msgs:{err:0,warn:1},pid:'0x0100',codec:'HEVC Main 10 · 3840 × 2160',seq:'2 / 3',first:false,range:['images 12 000 – 34 999','pictures 12,000 – 34,999'],dvb:['Règles DVB activées','DVB rules on'],rows:[
+    R('image','Définition','Resolution','3840 × 2160 px','3840 × 2160 px','pic_width_in_luma_samples = 3840','ok'),
+    R('image','Balayage','Scan','progressif','progressive','general_progressive_source_flag = 1','ok'),
+    R('image','Rapport d’aspect','Aspect ratio','SAR 1:1 · 16:9','SAR 1:1 · 16:9','aspect_ratio_idc = 1','ok'),
+    R('image','Recadrage','Cropping','aucun','none','conformance_window_flag = 0','ok'),
+    R('rate','Fréquence','Frame rate','50 im/s','50 fps','vui_time_scale = 50 · vui_num_units_in_tick = 1','ok'),
+    R('rate','Structure d’image','Picture structure','image complète','full frame','pic_struct = 0','ok'),
+    R('rate','Ordre de sortie','Output order','POC croissant, tampon 5 images','increasing POC, 5-picture buffer','sps_max_num_reorder_pics = 2','ok'),
+    R('coding','Profil','Profile','Main 10','Main 10','general_profile_idc = 2','ok'),
+    R('coding','Tier · niveau','Tier · level','Main · 5.1','Main · 5.1','general_tier_flag = 0 · general_level_idc = 153','ok'),
+    R('coding','Échantillonnage','Chroma format','4:2:0','4:2:0','chroma_format_idc = 1','ok'),
+    R('coding','Profondeur','Bit depth','10 bits','10-bit','bit_depth_luma_minus8 = 2','ok'),
+    R('coding','Tuiles','Tiles','4 × 2 · CTB 64 × 64','4 × 2 · CTB 64 × 64','num_tile_columns_minus1 = 3 · num_tile_rows_minus1 = 1','ok'),
+    R('colour','Primaires','Primaries','BT.2020','BT.2020','colour_primaries = 9','ok'),
+    R('colour','Transfert','Transfer','PQ · SMPTE ST 2084','PQ · SMPTE ST 2084','transfer_characteristics = 16','ok'),
+    R('colour','Matrice','Matrix','BT.2020 NCL','BT.2020 NCL','matrix_coeffs = 9','ok'),
+    R('colour','Plage','Range','limitée','limited','video_full_range_flag = 0','ok'),
+    R('colour','Position chroma','Chroma location','type 0 (à gauche)','type 0 (left)','chroma_sample_loc_type_top_field = 0','warn','DVB : type 2 recommandé en BT.2020','DVB: type 2 recommended for BT.2020',1),
+    R('hdr','Format','Format','HDR10 (PQ + SEI mastering display + CLL)','HDR10 (PQ + mastering display + CLL SEI)','SEI 137 + SEI 144','ok'),
+    R('hdr','Mastering display','Mastering display','P3-D65 · 1000 / 0,0050 cd/m²','P3-D65 · 1000 / 0.0050 cd/m²','max_display_mastering_luminance = 10000000','ok'),
+    R('hdr','Lumière du contenu','Content light','MaxCLL 1000 · MaxFALL 400 cd/m²','MaxCLL 1000 · MaxFALL 400 cd/m²','max_content_light_level = 1000','ok'),
+    R('hdr','HDR10+','HDR10+','absent','absent','SEI 4 · ST 2094-40 absente','und'),
+    R('access','Image clé','Key picture','toutes les 1,0 s (max 1,0 s)','every 1.0 s (max 1.0 s)','CRA_NUT tous les 50 AU','ok'),
+    R('access','Accès aléatoire','Random access','indicateur présent','indicator present','random_access_indicator = 1','ok','ISO/IEC 13818-1','ISO/IEC 13818-1'),
+    R('access','Délimiteurs (AUD)','Delimiters (AUD)','présents','present','AUD_NUT (35) dans chaque AU','ok'),
+    R('bitrate','Débit','Bitrate','HRD 25 Mb/s (VBR, CPB 30 Mbit) · mesuré max 23,8 Mb/s','HRD 25 Mb/s (VBR, CPB 30 Mbit) · measured max 23.8 Mb/s','bit_rate_value_minus1[0] = 390624 · cbr_flag = 0','ok','≤ 40 Mb/s (niveau 5.1, Main)','≤ 40 Mb/s (level 5.1, Main)')]},
+  h264:{msgs:{err:2,warn:0},pid:'0x0100',codec:'H.264 High · 1920 × 1080',seq:'1 / 1',first:true,range:['images 0 – 89 999','pictures 0 – 89,999'],dvb:['Règles DVB non activées','DVB rules off'],rows:[
+    R('image','Définition','Resolution','1920 × 1080 px (codé 1920 × 1088)','1920 × 1080 px (coded 1920 × 1088)','frame_crop_bottom_offset = 4','ok'),
+    R('image','Balayage','Scan','entrelacé · MBAFF','interlaced · MBAFF','frame_mbs_only_flag = 0 · mb_adaptive_frame_field_flag = 1','ok'),
+    R('image','Rapport d’aspect','Aspect ratio','SAR 1:1 · 16:9','SAR 1:1 · 16:9','aspect_ratio_idc = 1','ok'),
+    R('rate','Fréquence','Frame rate','25 im/s (50 trames/s)','25 fps (50 fields/s)','time_scale = 50 · num_units_in_tick = 1','ok'),
+    R('rate','Structure d’image','Picture structure','trame haute puis basse','top field then bottom','pic_struct = 3','ok'),
+    R('rate','Ordre de sortie','Output order','conforme au DPB','fits the DPB','max_num_reorder_frames = 2','ok'),
+    R('coding','Profil','Profile','High','High','profile_idc = 100','ok'),
+    R('coding','Niveau','Level','4.0','4.0','level_idc = 40','err','débit HRD > maximum du niveau','HRD bitrate > level maximum',1,'level_idc'),
+    R('coding','Échantillonnage','Chroma format','4:2:0 · 8 bits','4:2:0 · 8-bit','chroma_format_idc = 1 · bit_depth_luma_minus8 = 0','ok'),
+    R('coding','Codage entropique','Entropy coding','CABAC','CABAC','entropy_coding_mode_flag = 1','ok'),
+    R('coding','Références','References','4 images','4 pictures','max_num_ref_frames = 4','ok'),
+    R('colour','Primaires · transfert · matrice','Primaries · transfer · matrix','BT.709 · BT.709 · BT.709','BT.709 · BT.709 · BT.709','colour_primaries = 1 · transfer_characteristics = 1 · matrix_coefficients = 1','ok'),
+    R('colour','Plage','Range','limitée','limited','video_full_range_flag = 0','ok'),
+    R('colour','Position chroma','Chroma location','non déclarée','not declared','chroma_loc_info_present_flag = 0','na','DVB non activé','DVB not enabled'),
+    R('hdr','Format','Format','SDR','SDR','transfer_characteristics = 1','na','pas de HDR','no HDR'),
+    R('access','Image clé','Key picture','toutes les 0,64 s','every 0.64 s','IDR tous les 16 AU','ok'),
+    R('access','Délimiteurs (AUD)','Delimiters (AUD)','absents','missing','nal_unit_type 9 absent','err','13818-1 : AUD requis pour H.264 en TS','13818-1: AUD required for H.264 in TS',1,'access_unit_delimiter'),
+    R('bitrate','Débit','Bitrate','HRD 40 Mb/s (VBR, CPB 30 Mbit) · mesuré 18,2 Mb/s','HRD 40 Mb/s (VBR, CPB 30 Mbit) · measured 18.2 Mb/s','bit_rate_value_minus1[0] = 624999','err','niveau 4.0 High : max 30 Mb/s (HRD NAL)','level 4.0 High: max 30 Mb/s (NAL HRD)',1,'bit_rate_value_minus1')]},
+  mpeg2:{msgs:{err:0,warn:0},pid:'0x0200',codec:'MPEG-2 MP@ML · 720 × 576',seq:'1 / 2',first:true,range:['images 0 – 14 999','pictures 0 – 14,999'],dvb:['Règles DVB activées','DVB rules on'],rows:[
+    R('image','Définition','Resolution','720 × 576 px','720 × 576 px','horizontal_size_value = 720 · vertical_size_value = 576','ok'),
+    R('image','Balayage','Scan','entrelacé','interlaced','progressive_sequence = 0','ok'),
+    R('image','Rapport d’aspect','Aspect ratio','4:3','4:3','aspect_ratio_information = 2','ok'),
+    R('rate','Fréquence','Frame rate','25 im/s','25 fps','frame_rate_code = 3','ok'),
+    R('rate','Structure d’image','Picture structure','trame haute en premier','top field first','top_field_first = 1','ok'),
+    R('rate','Ordre de sortie','Output order','contrôle en cours (42 %)','check running (42 %)','temporal_reference','pend','passe sur le flux entier','whole-stream pass'),
+    R('coding','Profil · niveau','Profile · level','Main · Main (MP@ML)','Main · Main (MP@ML)','profile_and_level_indication = 0x48','ok'),
+    R('coding','Échantillonnage','Chroma format','4:2:0 · 8 bits','4:2:0 · 8-bit','chroma_format = 1','ok'),
+    R('colour','Primaires','Primaries','—','—','sequence_display_extension absente','und','','',0,'sequence_extension'),
+    R('colour','Transfert','Transfer','—','—','sequence_display_extension absente','und','','',0,'sequence_extension'),
+    R('colour','Matrice','Matrix','—','—','sequence_display_extension absente','und','','',0,'sequence_extension'),
+    R('hdr','Format','Format','SDR','SDR','—','na','pas de HDR en MPEG-2','no HDR in MPEG-2'),
+    R('access','GOP','GOP','12 images · 0,48 s · fermé','12 pictures · 0.48 s · closed','closed_gop = 1','ok'),
+    R('access','En-tête de séquence','Sequence header','répété à chaque GOP','repeated every GOP','sequence_header_code','ok'),
+    R('bitrate','Débit','Bitrate','déclaré 6 Mb/s · VBV 224 Kio · mesuré : en attente','declared 6 Mb/s · VBV 224 KiB · measured: pending','bit_rate_value = 15000 · vbv_buffer_size_value = 112','pend','passe en cours','pass running')]}
+};
+const ORD=['image','rate','coding','colour','hdr','access','bitrate'];
+const RANK={err:3,warn:2,ok:1};
+class Component extends DCLogic {
+  renderVals() {
+    const lang = this.props.lang ?? 'fr', en = lang === 'en';
+    const theme = this.props.theme ?? 'dark';
+    const t = TH[theme] || TH.dark;
+    const s = L[lang] || L.fr;
+    const ex = EX[this.props.ex ?? 'hevc'] || EX.hevc;
+    const state = this.props.state ?? 'ok';
+    const rawPick = this.props.raw ?? 'auto';
+    const rawMode = rawPick === 'auto' ? (this.props.compact || this.props.narrow ? 'hover' : 'column') : rawPick;
+    const narrow = !!this.props.narrow, compact = !!this.props.compact || narrow;
+    const closed = this.state.closed ?? {};
+    let rows = ex.rows;
+    if (state === 'running' || state === 'cancelled') rows = rows.map(r => (r.fld === 'sps_max_num_reorder_pics' || r.th === 'bitrate') ? Object.assign({}, r, {k: 'pend', tf: state === 'running' ? 'passe en cours' : 'passe annulée', te: state === 'running' ? 'pass running' : 'pass cancelled', vf: r.th === 'bitrate' ? 'HRD 25 Mb/s (VBR, CPB 30 Mbit) · mesuré : —' : r.vf, ve: r.th === 'bitrate' ? 'HRD 25 Mb/s (VBR, CPB 30 Mbit) · measured: —' : r.ve}) : r);
+    const cnt = {err: ex.msgs.err, warn: ex.msgs.warn, pend: rows.filter(r => r.k === 'pend').length};
+    const kColor = k => k === 'err' ? t.err : (k === 'warn' ? t.warn : (k === 'ok' ? t.tx2 : t.tx3));
+    const sections = ORD.map(th => {
+      const list = rows.filter(r => r.th === th);
+      if (!list.length) return null;
+      const worst = list.reduce((a, r) => (RANK[r.k] || 0) > (RANK[a] || 0) ? r.k : a, '');
+      const open = !closed[th];
+      const nPb = list.filter(r => r.k === 'err' || r.k === 'warn').length;
+      return {title: s.themes[th], open: String(open), rot: open ? 90 : 0, hasLed: !!worst, led: worst || 'ok',
+        sum: list.length + ' ' + s.rows + (nPb ? ' · ' + list.filter(r => r.k === 'err').length + ' ' + s.v.err + ' · ' + list.filter(r => r.k === 'warn').length + ' ' + s.v.warn : ''),
+        toggle: () => this.setState({closed: Object.assign({}, closed, {[th]: open})}),
+        rows: list.map(r => {
+          const k = r.k, pb = k === 'err' || k === 'warn';
+          const neutral = k === 'pend' || k === 'na' || k === 'und';
+          const vtxt = r.tf ? (en ? r.te : r.tf) : s.v[k];
+          return {label: en ? r.le : r.lf, value: en ? r.ve : r.vf, raw: r.raw, k, kColor: kColor(k),
+            vColor: neutral && (r.vf === '—' || k === 'und') ? t.tx3 : t.tx, vStyle: k === 'und' ? 'italic' : 'normal',
+            rawInline: rawMode === 'inline', isLed: !neutral, isPend: k === 'pend', isNa: k === 'na', isUnd: k === 'und',
+            verdict: k === 'ok' && !r.tf ? s.v.ok : (neutral && !r.tf ? s.v[k] : (pb || neutral ? vtxt : s.v.ok + ' · ' + vtxt)),
+            bg: k === 'err' ? t.errBg : (k === 'warn' ? t.warnBg : 'transparent'), bar: k === 'err' ? t.err : (k === 'warn' ? t.warn : 'transparent'),
+            tip: (en ? r.le : r.lf) + ' — ' + (en ? r.ve : r.vf) + '\n' + r.raw + (rawMode === 'hover' ? '' : ''),
+            noMsg: String(!r.n), msgVis: 'visible', msgTip: r.n ? s.msgTip : s.noMsgTip, msgBorder: r.n ? t.line2 : t.line, msgColor: r.n ? t.tx : t.tx3, msgCursor: r.n ? 'pointer' : 'default',
+            cnt: String(r.n), cntD: r.n > 1 ? 'inline' : 'none', fieldTip: s.fieldTip + ' : ' + r.fld, fieldVis: r.raw === '—' ? 'hidden' : 'visible'};
+        })};
+    }).filter(Boolean);
+    const sl = (k, n) => n + ' ' + s.sumL[k][n > 1 ? 1 : 0];
+    const summary = [{k: 'err', n: String(cnt.err), label: s.sumL.err[(en ? cnt.err !== 1 : cnt.err > 1) ? 1 : 0], color: cnt.err ? t.err : t.tx2, isLed: true, isPend: false},
+      {k: 'warn', n: String(cnt.warn), label: s.sumL.warn[(en ? cnt.warn !== 1 : cnt.warn > 1) ? 1 : 0], color: cnt.warn ? t.warn : t.tx2, isLed: true, isPend: false}]
+      .concat(cnt.pend ? [{k: 'pend', n: String(cnt.pend), label: s.sumL.pend[0], color: t.tx2, isLed: false, isPend: true}] : []);
+    const legend = ['ok', 'warn', 'err', 'pend', 'na', 'und'].map(k => ({k, label: s.v[k], isLed: k === 'ok' || k === 'warn' || k === 'err', isPend: k === 'pend', isNa: k === 'na', isUnd: k === 'und'}));
+    const empty = state === 'none' || state === 'noparams';
+    const st = s.st;
+    return {t, s, theme, sections, summary, legend,
+      d: {pid: ex.pid, codec: ex.codec, seqTxt: ex.seq, firstSeq: String(ex.first), range: en ? ex.range[1] : ex.range[0], dvb: en ? ex.dvb[1] : ex.dvb[0]},
+      rangeD: narrow ? 'none' : 'inline', videoW: narrow ? 220 : 360,
+      hasBanner: state === 'running' || state === 'cancelled', bannerRun: state === 'running', bannerStop: state === 'cancelled', pct: '42',
+      bannerTxt: state === 'running' ? st.running : st.cancelled, bannerBtn: state === 'running' ? st.stop : st.relaunch,
+      isEmpty: empty, hasBody: !empty, emptyTitle: empty ? st[state][0] : '', emptyBody: empty ? st[state][1] : '', emptyBtn: empty ? st[state][2] : '',
+      emptyIcon: state === 'none' ? 'M3 6h13v12H3zM16 10l5-3v10l-5-3M3 3l18 18' : 'M12 9v4M12 17h.01M10.3 3.9L2 18a2 2 0 001.7 3h16.6a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z',
+      rawCol: rawMode === 'column' && !compact, labelW: narrow ? 118 : (compact ? 150 : 190), rawW: 300, verdW: narrow ? 26 : (compact ? 200 : 260), actW: narrow ? 56 : (compact ? 64 : 150),
+      verdTxtD: narrow ? 'none' : 'inline', actTxtD: compact ? 'none' : 'inline',
+      bodyRef: () => {}
+    };
+  }
+}
+</script>
+</body>
+</html>

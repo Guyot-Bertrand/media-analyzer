@@ -31,7 +31,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use ma_core::{Family, Message, Param, Severity};
+use ma_core::{Message, Param, Severity};
 use ma_hls::MediaSegment;
 use ma_io::{IoError, NetErrorKind};
 use url::Url;
@@ -40,7 +40,8 @@ use super::hls::{VARIANT_SUB_FAMILY, plan_of, playlist_of};
 use super::listing;
 use super::table::{SegmentOrigin, SegmentPlan};
 use super::{
-    MAX_MANIFEST_SEGMENTS, MAX_SEGMENTS, NET_CONNECTIONS, OttManifest, VariantRef, shown_url,
+    MAX_MANIFEST_SEGMENTS, MAX_SEGMENTS, NET_CONNECTIONS, OttFormat, OttManifest, VariantRef,
+    shown_url,
 };
 use crate::messages::{
     HLS_RECONSTRUCT_BYTERANGE, HLS_RECONSTRUCT_KEY_UNKNOWN, HLS_RECONSTRUCT_NO_PATTERN,
@@ -59,26 +60,37 @@ const MAX_DIGITS: usize = 19;
 const SLICE: Duration = Duration::from_millis(50);
 
 /// Motif de nommage des segments d'une variante : `prefix`, numéro, `suffix`, où
-/// `numéro = seq + offset`. `width` : largeur du numéro complété de zéros (0 : sans zéros).
+/// `numéro = seq × step + offset`. `width` : largeur du numéro complété de zéros (0 : sans zéros).
+/// HLS : dernier élément du chemin et requête ; DASH ([`super::template_pattern`]) : URL entière.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UriPattern {
     pub prefix: String,
     pub width: usize,
     pub suffix: String,
     pub offset: i64,
+    /// Pas entre deux numéros : 1, ou la durée d'un segment (`$Time$` d'un MPD).
+    pub step: u64,
 }
 
 impl UriPattern {
     /// Numéro du segment de séquence `seq` (`None` : hors des entiers).
     #[must_use]
     pub fn number(&self, seq: u64) -> Option<u64> {
-        u64::try_from(i128::from(seq) + i128::from(self.offset)).ok()
+        let n = i128::from(seq).checked_mul(i128::from(self.step))?;
+        u64::try_from(n.checked_add(i128::from(self.offset))?).ok()
     }
 
     /// Séquence du segment de numéro `number` (`None` : hors des entiers).
     #[must_use]
     pub fn seq(&self, number: u64) -> Option<u64> {
-        u64::try_from(i128::from(number) - i128::from(self.offset)).ok()
+        let n = i128::from(number) - i128::from(self.offset);
+        (self.on_step(number)).then(|| u64::try_from(n / i128::from(self.step)).ok())?
+    }
+
+    /// `number` est à un nombre entier de pas de `offset`.
+    fn on_step(&self, number: u64) -> bool {
+        let n = i128::from(number) - i128::from(self.offset);
+        n.checked_rem(i128::from(self.step)) == Some(0)
     }
 
     /// Nom (dernier élément du chemin et requête) du segment de numéro `number`. La largeur est
@@ -94,9 +106,9 @@ impl UriPattern {
         )
     }
 
-    /// Motif utilisable : largeur d'au plus 19 chiffres (celle d'un `u64` écrit).
+    /// Motif utilisable : largeur d'au plus 19 chiffres (celle d'un `u64` écrit), pas non nul.
     fn is_valid(&self) -> bool {
-        self.width <= MAX_DIGITS
+        self.width <= MAX_DIGITS && self.step > 0
     }
 
     /// Numéro d'un nom qui suit le motif.
@@ -105,7 +117,7 @@ impl UriPattern {
         let digits = name
             .strip_prefix(self.prefix.as_str())?
             .strip_suffix(self.suffix.as_str())?;
-        parse_digits(digits, self.width)
+        parse_digits(digits, self.width).filter(|&n| self.on_step(n))
     }
 
     /// Numéro d'un élément de chemin `segment` (et de sa requête `query`) qui suit le motif.
@@ -119,7 +131,7 @@ impl UriPattern {
         let digits = segment
             .strip_prefix(self.prefix.as_str())?
             .strip_suffix(suffix)?;
-        parse_digits(digits, self.width)
+        parse_digits(digits, self.width).filter(|&n| self.on_step(n))
     }
 }
 
@@ -238,6 +250,7 @@ fn check_run(names: &[(u64, String)], prefix: &str, suffix: &str) -> Option<UriP
         width,
         suffix: suffix.to_string(),
         offset: offset?,
+        step: 1,
     })
 }
 
@@ -324,19 +337,22 @@ pub(crate) fn reconstruct_within(
     }
     let maker = Maker::new(listed, pattern);
     let max = u64::from(RECONSTRUCT_MAX);
+    let reach = max.saturating_mul(pattern.step);
+    let away = |k: u64| k.checked_mul(pattern.step);
     let down: Vec<u64> = (1..=max)
-        .map_while(|k| first_n.checked_sub(k))
+        .map_while(|k| first_n.checked_sub(away(k)?))
         .take_while(|&n| pattern.seq(n).is_some())
         .collect();
     let up: Vec<u64> = (1..=max)
-        .map_while(|k| last_n.checked_add(k))
+        .map_while(|k| last_n.checked_add(away(k)?))
         .take_while(|&n| pattern.seq(n).is_some())
         .collect();
     let listed_numbers: HashSet<u64> = listed
         .iter()
         .filter_map(|p| pattern.number(p.seq))
         .collect();
-    let window = |n: u64| (n < first_n && first_n - n <= max) || (n > last_n && n - last_n <= max);
+    let window =
+        |n: u64| (n < first_n && first_n - n <= reach) || (n > last_n && n - last_n <= reach);
     let found = listing::list(base, pattern, resolver, cancel, &listed_numbers, window)?;
     let (before, after, via) = if let Some(present) = found {
         let mut oracle = |batch: &[u64]| Ok(batch.iter().map(|n| present.contains(n)).collect());
@@ -362,13 +378,17 @@ pub(crate) fn reconstruct_within(
 }
 
 /// Présence d'un lot de numéros.
-type Oracle<'o> = dyn FnMut(&[u64]) -> Result<Vec<bool>, IoError> + 'o;
+pub(super) type Oracle<'o> = dyn FnMut(&[u64]) -> Result<Vec<bool>, IoError> + 'o;
 
 /// Numéros retenus en parcourant `candidates` dans l'ordre (en s'éloignant de la fenêtre) :
 /// chaque présent, et les absents isolés qui le précèdent ; [`RECONSTRUCT_STOP_AFTER`] absences
 /// de suite, ou `budget` numéros retenus, arrêtent. `oracle` dit la présence d'un lot de
 /// numéros consécutifs ([`NET_CONNECTIONS`] à la fois).
-fn walk(candidates: &[u64], budget: u64, oracle: &mut Oracle<'_>) -> Result<Vec<u64>, IoError> {
+pub(super) fn walk(
+    candidates: &[u64],
+    budget: u64,
+    oracle: &mut Oracle<'_>,
+) -> Result<Vec<u64>, IoError> {
     let mut kept = Vec::new();
     let mut gap: Vec<u64> = Vec::new();
     for batch in candidates.chunks(NET_CONNECTIONS) {
@@ -448,14 +468,16 @@ impl Maker {
             declared_duration: None,
             byterange: None,
             discontinuity: false,
+            gap: false,
             key: self.key.clone(),
             init: None,
+            dash: None,
         })
     }
 }
 
 /// Sondage en parallèle sur [`NET_CONNECTIONS`] fils détachés (voir le module).
-struct Prober<'c> {
+pub(super) struct Prober<'c> {
     jobs: Option<mpsc::Sender<(usize, Url)>>,
     results: mpsc::Receiver<(usize, Result<bool, IoError>)>,
     cancel: &'c AtomicBool,
@@ -465,7 +487,11 @@ struct Prober<'c> {
 }
 
 impl<'c> Prober<'c> {
-    fn new(resolver: &Arc<dyn Resolver>, cancel: &'c AtomicBool, base: &Url) -> Prober<'c> {
+    pub(super) fn new(
+        resolver: &Arc<dyn Resolver>,
+        cancel: &'c AtomicBool,
+        base: &Url,
+    ) -> Prober<'c> {
         let (job_tx, job_rx) = mpsc::channel::<(usize, Url)>();
         let (res_tx, res_rx) = mpsc::channel();
         let job_rx = Arc::new(Mutex::new(job_rx));
@@ -511,7 +537,7 @@ impl<'c> Prober<'c> {
 
     /// Présence de chaque URI de `urls` (`None` : numéro sans URI, absent). Un échec autre que
     /// l'annulation vaut absence.
-    fn probe(&mut self, urls: &[Option<Url>]) -> Result<Vec<bool>, IoError> {
+    pub(super) fn probe(&mut self, urls: &[Option<Url>]) -> Result<Vec<bool>, IoError> {
         let mut out = vec![false; urls.len()];
         let mut waiting = 0usize;
         if let Some(jobs) = &self.jobs {
@@ -562,13 +588,14 @@ impl Drop for Prober<'_> {
     }
 }
 
-/// Message de la reconstitution d'une variante ou d'un rendu.
+/// Message de la reconstitution d'une variante ou d'un rendu, de la famille du manifeste (R6).
 fn variant_message(
+    format: OttFormat,
     def: &'static ma_core::MsgDef,
     severity: Severity,
     which: VariantRef,
 ) -> Message {
-    let m = Message::new(def, severity, Family::Hls, VARIANT_SUB_FAMILY);
+    let m = Message::new(def, severity, format.family(), VARIANT_SUB_FAMILY);
     match which {
         VariantRef::Variant(n) => m
             .param("variant", Param::UInt(u64::from(n)))
@@ -611,11 +638,21 @@ pub fn reconstruct_variant(
         return Ok((None, Vec::new()));
     };
     if playlist.segments.iter().any(|s| s.byterange.is_some()) {
-        let m = variant_message(&HLS_RECONSTRUCT_BYTERANGE, Severity::Info, which);
+        let m = variant_message(
+            manifest.format,
+            &HLS_RECONSTRUCT_BYTERANGE,
+            Severity::Info,
+            which,
+        );
         return Ok((None, vec![m]));
     }
     let Some(pattern) = infer_pattern(&playlist.segments) else {
-        let m = variant_message(&HLS_RECONSTRUCT_NO_PATTERN, Severity::Info, which);
+        let m = variant_message(
+            manifest.format,
+            &HLS_RECONSTRUCT_NO_PATTERN,
+            Severity::Info,
+            which,
+        );
         return Ok((None, vec![m]));
     };
     let listed = plan_of(&playlist);
@@ -625,7 +662,7 @@ pub fn reconstruct_variant(
         .min(u64::from(MAX_SEGMENTS).saturating_sub(listed.len() as u64));
     let r = reconstruct_within(&listed, &pattern, resolver, cancel, budget)?;
     let mut msgs = vec![
-        variant_message(&HLS_RECONSTRUCTED, Severity::Info, which)
+        variant_message(manifest.format, &HLS_RECONSTRUCTED, Severity::Info, which)
             .param("before", Param::UInt(r.before.len() as u64))
             .param("after", Param::UInt(r.after.len() as u64))
             .param(
@@ -646,6 +683,7 @@ pub fn reconstruct_variant(
             .any(|p| p.key.as_deref() != first_key.as_deref())
     {
         msgs.push(variant_message(
+            manifest.format,
             &HLS_RECONSTRUCT_KEY_UNKNOWN,
             Severity::Warning,
             which,
@@ -701,6 +739,7 @@ mod tests {
             width: 0,
             suffix: ".ts".into(),
             offset: i64::MIN,
+            step: 1,
         };
         assert_eq!(p.number(0), None);
         assert_eq!(p.seq(u64::MAX), None);
@@ -718,6 +757,7 @@ mod tests {
             width: usize::MAX,
             suffix: ".ts".into(),
             offset: 0,
+            step: 1,
         };
         assert!(!p.is_valid());
         assert_eq!(p.name(5), format!("s{:019}.ts", 5));

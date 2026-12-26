@@ -7,7 +7,7 @@ import { App } from "./App";
 import { TransportFailure } from "./api/errors";
 import { covers } from "./test/covers";
 import { FakeTransport } from "./test/fakeTransport";
-import { syntheticOpeningSession, syntheticReadySession } from "./test/fixtures/syntheticEngine";
+import { syntheticOpeningSession, syntheticReadySession, syntheticSettings } from "./test/fixtures/syntheticEngine";
 import { ottVariant, syntheticOttTree } from "./test/fixtures/syntheticTree";
 import { installPanelGeometry } from "./test/panelGeometry";
 import { renderWithApp } from "./test/render";
@@ -45,20 +45,34 @@ function engine(previous: boolean) {
     waiting: null,
   };
   const transport = new QuietTransport();
-  /** Évènement de session émis tout de suite (dans l'`act` de l'appel qui le provoque, ou celui du test). */
-  const announce = (session: number, state: "opening" | "ready" | "failed", error: unknown = null): void => {
+  /** Arbre d'une session de variante prête : retenu jusqu'à cette promesse. */
+  const readyTree = { gate: Promise.resolve() };
+  /** Vérification faite une fois `closed` montré. */
+  const onClosed = { run: (): void => undefined };
+  /**
+   * Évènement de session émis tout de suite (dans l'`act` de l'appel qui le provoque, ou celui du test).
+   * `opening` suit `closed` de la session remplacée, montré avant lui (deux événements séparés).
+   */
+  const announce = async (session: number, state: "opening" | "ready" | "failed", error: unknown = null): Promise<void> => {
+    if (state === "opening") {
+      transport.emit({ type: "session", session: holder.current, state: "closed", error: null });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      onClosed.run();
+    }
     states.set(session, state);
     holder.current = session;
     transport.emit({ type: "session", session, state, error: error as never });
   };
   transport
-    .on("structure", (r) => ({
-      type: "ready",
-      session: r.session,
-      value: syntheticOttTree(
-        [0, 1].map((n) => ottVariant(n, { analyzed: states.get(r.session) === "ready" && which.get(r.session) === n })),
-      ),
-    }))
+    .on("structure", async (r) => {
+      const ready = states.get(r.session) === "ready";
+      if (ready && r.session !== 1) await readyTree.gate;
+      return {
+        type: "ready",
+        session: r.session,
+        value: syntheticOttTree([0, 1].map((n) => ottVariant(n, { analyzed: ready && which.get(r.session) === n }))),
+      };
+    })
     .on("session", () => {
       const st = states.get(holder.current) ?? "opening";
       return st === "ready" ? syntheticReadySession(holder.current) : syntheticOpeningSession(holder.current);
@@ -76,12 +90,14 @@ function engine(previous: boolean) {
   return {
     transport,
     calls,
+    onClosed,
+    readyTree,
     /** `opening` de la session que la requête en cours ouvre : émis AVANT la réponse, comme le moteur. */
     opening: async (): Promise<number> => {
       for (let i = 0; i < 100 && holder.waiting === null; i++) await new Promise((resolve) => setTimeout(resolve, 5));
       const id = holder.waiting?.id ?? 0;
       await act(async () => {
-        announce(id, "opening");
+        await announce(id, "opening");
         await Promise.resolve();
       });
       return id;
@@ -95,12 +111,12 @@ function engine(previous: boolean) {
       }),
     finish: (session: number) =>
       act(async () => {
-        announce(session, "ready");
+        await announce(session, "ready");
         await Promise.resolve();
       }),
-    fail: (session: number) =>
+    fail: (session: number, error: unknown = { type: "io" }) =>
       act(async () => {
-        announce(session, "failed", { type: "io" });
+        await announce(session, "failed", error);
         await Promise.resolve();
       }),
   };
@@ -267,9 +283,16 @@ test("the manifest tree and the tab bar stay rendered while the variant session'
   const tabs = (): string[] => screen.queryAllByRole("tab").map((t) => t.id);
   const before = tabs();
   expect(before.length).toBeGreaterThan(0);
+  let closed = 0;
+  e.onClosed.run = () => {
+    closed++;
+    expect(screen.getAllByTestId("tree-row")).toHaveLength(4);
+    expect(tabs()).toEqual(before);
+  };
   fireEvent.click(rowOf(1));
   fireEvent.click(screen.getByTestId("tree-analyze-variant"));
   await e.opening();
+  expect(closed).toBe(1);
   expect(screen.getAllByTestId("tree-row")).toHaveLength(4);
   expect(tabs()).toEqual(before);
   await e.answer();
@@ -280,9 +303,83 @@ test("the manifest tree and the tab bar stay rendered while the variant session'
   expect(screen.getAllByTestId("tree-row")).toHaveLength(4);
   expect(tabs()).toEqual(before);
   expect(rowOf(1)).toHaveAttribute("aria-busy", "true");
+  // Session prête avant son arbre : de même.
+  await e.finish(2);
+  expect(screen.getAllByTestId("tree-row")).toHaveLength(4);
+  expect(tabs()).toEqual(before);
   await act(async () => {
     release();
     await Promise.resolve();
   });
   expect(screen.getAllByTestId("tree-row")).toHaveLength(4);
+});
+
+test("between ready and its tree, no second analysis can start and the tabs do not move", async () => {
+  // L'arbre lu pendant l'attente (celui du manifeste) ne dit aucune variante analysée : tant que
+  // celui de la session prête n'est pas lu, il est montré occupé.
+  covers("UI.OTT.TREE.01");
+  const e = engine(true);
+  let release: () => void = () => undefined;
+  e.readyTree.gate = new Promise<void>((resolve) => (release = resolve));
+  renderWithApp(<App />, { transport: e.transport, state: READY, prefs: PREFS });
+  await startAnalysis(e, 1);
+  // Arbre de la session 2 lu pendant l'attente.
+  await waitFor(() => expect(e.calls("structure")).toContainEqual({ session: 2 }));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+  const tabs = (): string[] => screen.queryAllByRole("tab").map((t) => t.id);
+  const before = tabs();
+  await e.finish(2);
+  fireEvent.click(rowOf(1));
+  expect(screen.queryByTestId("tree-analyze-variant")).toBeNull();
+  fireEvent.keyDown(screen.getByTestId("tree"), { key: "Enter" });
+  expect(e.calls("analyze_variant")).toHaveLength(1);
+  expect(tabs()).toEqual(before);
+  await act(async () => {
+    release();
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(rowOf(1)).toHaveAttribute("aria-current", "true"));
+  expect(e.calls("analyze_variant")).toHaveLength(1);
+});
+
+test("a failed variant session keeps the main screen, its tab and its tree, before and after « Fermer »", async () => {
+  covers("UI.OTT.TREE.01");
+  const e = engine(false);
+  renderWithApp(<App />, { transport: e.transport, state: READY, prefs: PREFS });
+  await waitFor(() => expect(screen.getAllByTestId("tree-row")).toHaveLength(4));
+  const shell = screen.getByTestId("shell");
+  const tab = (): string | undefined => screen.queryAllByRole("tab").find((x) => x.getAttribute("aria-selected") === "true" && x.id.startsWith("tab-"))?.id;
+  fireEvent.click(document.getElementById("tab-manifest") as HTMLElement);
+  await startAnalysis(e, 1);
+  await e.fail(2);
+  const dialog = await screen.findByRole("alertdialog");
+  expect(screen.getByTestId("shell")).toBe(shell);
+  expect(screen.queryByTestId("welcome")).toBeNull();
+  expect(screen.getAllByTestId("tree-row")).toHaveLength(4);
+  expect(tab()).toBe("tab-manifest");
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  await e.opening();
+  expect(screen.getByTestId("shell")).toBe(shell);
+  await e.answer();
+  await e.finish(3);
+  await waitFor(() => expect(rowOf(1)).not.toHaveAttribute("aria-busy"));
+  expect(screen.getByTestId("shell")).toBe(shell);
+  expect(tab()).toBe("tab-manifest");
+});
+
+test("a variant missing from a local copy: the dialog says so, with what to do, and nothing about the network", async () => {
+  covers("NET.DL.03");
+  const e = engine(false);
+  renderWithApp(<App />, { transport: e.transport, state: { ...READY, settings: syntheticSettings() }, prefs: PREFS });
+  await waitFor(() => expect(screen.getAllByTestId("tree-row")).toHaveLength(4));
+  await startAnalysis(e, 1);
+  await e.fail(2, { type: "unsupported", reason: "not_copied" });
+  const dialog = await screen.findByRole("alertdialog");
+  expect(dialog).toHaveTextContent("Contenu absent de la copie locale");
+  expect(dialog).not.toHaveTextContent("Format non pris en charge");
+  expect(dialog).toHaveTextContent("Absent de la copie locale");
+  expect(dialog).toHaveTextContent("ouvrir le manifeste d’origine ou refaire la copie");
+  expect(dialog).not.toHaveTextContent(/injoignable|serveur/i);
 });

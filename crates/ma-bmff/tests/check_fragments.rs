@@ -697,6 +697,7 @@ fn bare(index: u32) -> Fragment {
         trafs: Vec::new(),
         mdat: None,
         findings: Vec::new(),
+        faults: Vec::new(),
     }
 }
 

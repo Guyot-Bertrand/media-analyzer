@@ -22,10 +22,10 @@ use super::methods::{
     TrHistogramRequest, WaitFrameRequest, with_byte_methods, with_json_methods,
 };
 use super::methods::{
-    AnalyzeRenditionRequest, AnalyzeVariantRequest, EmptyWorkspaceRequest, EventsRequest,
-    ManifestTextRequest, OpenUrlRequest, OttMarksRequest, ReconstructRequest,
-    SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest, VariantsRequest,
-    WorkspaceUsageRequest,
+    AnalyzeRenditionRequest, AnalyzeVariantRequest, ComputedSegmentsRequest, EmptyWorkspaceRequest,
+    EventsRequest, ManifestCountsRequest, ManifestTextRequest, OpenUrlRequest, OttMarksRequest,
+    ReconstructRequest, SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest,
+    VariantsRequest, WorkspaceUsageRequest,
 };
 use super::methods::{
     BoxBytesRequest, BoxDetailRequest, BoxesRequest, Mp4SummaryRequest, SetInitSegmentRequest,
@@ -35,7 +35,8 @@ use super::methods::{
     InterleaveRequest,
 };
 use super::methods::{
-    DownloadCancelRequest, DownloadInfoRequest, DownloadPlanRequest, DownloadStartRequest,
+    DownloadCancelRequest, DownloadDashPlanRequest, DownloadInfoRequest, DownloadPlanRequest,
+    DownloadStartRequest,
 };
 use super::settings::{
     ALIGN_TOLERANCE_MS, BITRATE_TOLERANCE_PCT, CONNECT_TIMEOUT_MS, DEFAULT_BITRATE_TOLERANCE_PCT,
@@ -66,13 +67,15 @@ use super::{
     UnsupportedReason, VideoFrames, VideoInfo, VideoSettings, ViewExport, ViewRect,
 };
 use super::{
-    AlignmentPage, AlignmentRow, BoxPosView, CleanupSummary, EventKindName, EventOrder, EventPage,
-    EventSourceView, EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef,
-    ManifestText, Mp4Settings, NetErrorName, NetFailure, NetworkSettings, OttEventBucket,
-    OttFormatName, OttMarks, OttSettings, PsiPacketView, RenditionKindName, RenditionSummaryRow,
-    SegmentBrief, SegmentDetail, SegmentMarkName, SegmentPage, SegmentStateName, SegmentUnit,
-    SegmentUnitKind, SegmentView, VariantSummaryRow, VariantsSummary, WorkspaceSettings,
-    WorkspaceUsageView,
+    AddressingName, AlignmentPage, AlignmentRow, BoxPosView, CleanupSummary, ComputedPage,
+    ComputedSegmentLine, DashContentName, DashRepInfo, EventKindName, EventOrder, EventPage,
+    EventSourceView, EventView, LineCounts, ManifestCounts, ManifestElement, ManifestLine,
+    ManifestLineKind, ManifestPos, ManifestRef, ManifestText, Mp4Settings, NetErrorName,
+    NetFailure, NetworkSettings, OttEventBucket, OttFormatName, OttMarks, OttSettings, PeriodMark,
+    PeriodSummary, PsiPacketView, RenditionKindName, RenditionSummaryRow, SegmentBrief,
+    SegmentDetail, SegmentMarkName, SegmentOriginName, SegmentPage, SegmentPlace, SegmentStateName,
+    SegmentTally, SegmentUnit, SegmentUnitKind, SegmentView, SetSummary, VariantSummaryRow,
+    VariantsSummary, WorkspaceSettings, WorkspaceUsageView,
 };
 use super::{
     BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName, BoxPage,
@@ -85,8 +88,9 @@ use super::{
     InterleaveSlice,
 };
 use super::{
-    DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState, HlsCopyChoice,
-    HlsCopyPlanView, HlsVariantChoice, MissingCause, MissingResource,
+    DashCopyChoiceView, DashCopyPlanView, DashRepChoice, DashRepKey, DownloadDest, DownloadId,
+    DownloadInfo, DownloadRequest, DownloadState, HlsCopyChoice, HlsCopyPlanView, HlsVariantChoice,
+    MissingCause, MissingResource,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, commentaire du type (`JSDoc`), dépendances
@@ -315,6 +319,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     ManifestRef,
     ManifestPos,
     ManifestLineKind,
+    ManifestElement,
     ManifestLine,
     ManifestText,
     VariantSummaryRow,
@@ -324,6 +329,20 @@ pub const TYPES: &[TypeEntry] = contract_types![
     AlignmentPage,
     WorkspaceUsageView,
     CleanupSummary,
+    // DASH (M8d).
+    SegmentOriginName,
+    DashContentName,
+    AddressingName,
+    DashRepInfo,
+    PeriodSummary,
+    SetSummary,
+    ComputedSegmentLine,
+    ComputedPage,
+    LineCounts,
+    ManifestCounts,
+    SegmentTally,
+    SegmentPlace,
+    PeriodMark,
     // MP4 (M8b).
     BmffKindName,
     BoxScopeRef,
@@ -367,6 +386,10 @@ pub const TYPES: &[TypeEntry] = contract_types![
     HlsCopyPlanView,
     MissingResource,
     MissingCause,
+    DashRepKey,
+    DashCopyChoiceView,
+    DashRepChoice,
+    DashCopyPlanView,
     // Requêtes des méthodes (`methods.rs`), dans l'ordre des tables de méthodes.
     OpenRequest,
     CloseRequest,
@@ -413,8 +436,10 @@ pub const TYPES: &[TypeEntry] = contract_types![
     OttMarksRequest,
     ReconstructRequest,
     ManifestTextRequest,
+    ManifestCountsRequest,
     VariantsRequest,
     SegmentAlignmentRequest,
+    ComputedSegmentsRequest,
     WorkspaceUsageRequest,
     EmptyWorkspaceRequest,
     BoxesRequest,
@@ -432,6 +457,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     DownloadCancelRequest,
     DownloadInfoRequest,
     DownloadPlanRequest,
+    DownloadDashPlanRequest,
     FramePixelsRequest,
     SyntaxBytesRequest,
 ];
@@ -497,6 +523,11 @@ pub const BOUNDS: &[Bound] = &[
         name: "MAX_PAGE",
         value: super::MAX_PAGE as u64,
         doc: "`limit` maximal de `report_page` et `report_of_frame`.",
+    },
+    Bound {
+        name: "MAX_COMPUTED_PAGE",
+        value: super::MAX_COMPUTED_PAGE as u64,
+        doc: "`count` maximal de `computed_segments`.",
     },
     Bound {
         name: "MAX_GROUPS",

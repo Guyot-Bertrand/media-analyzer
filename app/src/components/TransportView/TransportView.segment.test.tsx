@@ -80,6 +80,19 @@ describe("transport segment banner", () => {
     expect(await screen.findAllByTestId("tr-row")).not.toHaveLength(0);
   });
 
+  test("a segment of a SegmentTemplate is « calculé »", async () => {
+    covers("UI.SEG.TRANSPORT.01", "UI.DASH.SEG.01");
+    const transport = engine().on("segments", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { total: 5, rows: SEGMENTS.slice(r.from, r.from + r.count).map((s) => ({ ...s, origin: "computed" as const, period: 0, number: s.index + 1 })) },
+    }));
+    renderView(transport);
+    await waitFor(() => expect(screen.getByTestId("tr-seg-origin")).toHaveAttribute("data-origin", "computed"));
+    expect(field("origin")).toBe("Ccalculé");
+    expect(screen.getByTestId("tr-seg-origin").getAttribute("data-tip")).toContain("SegmentTemplate");
+  });
+
   test("Page Down and Page Up change segment, skipping a segment without picture; buttons too", async () => {
     covers("UI.SEG.TRANSPORT.01");
     const { store } = renderView();

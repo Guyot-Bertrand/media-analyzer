@@ -333,6 +333,31 @@
   width: 120px;
 }
 
+/* MPD : la position est un chemin d'élément. */
+.rp-dash .rp-c-pos {
+  width: 330px;
+}
+
+.rp-path {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.rp-path-head {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rp-path-tail {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .rp-c-desc {
   flex: 1;
   min-width: 0;

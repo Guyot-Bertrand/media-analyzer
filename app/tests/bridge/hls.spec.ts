@@ -9,6 +9,7 @@ import { dirname } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
 import { bridgePerFile, corpusFile, expect, test } from "./fixtures";
+import { expectSegmentsLayout } from "./segments-layout";
 import { startTestHttpServer, type TestHttpServer } from "./http-server";
 import { hlsLayout, manifestFile } from "./manifest";
 
@@ -112,6 +113,7 @@ test("hls_ts_ref: open the URL, analyze the first variant, go to segment 3, see 
   await expect(group.getByTestId("data-seg-chip")).toHaveText("L");
   // Barre de position : une limite par segment, aucune zone reconstituée.
   await expect(page.getByTestId("posbar-bounds")).toHaveAttribute("data-count", String(layout.segments - 1));
+  expect((await page.getByTestId("posbar").boundingBox())?.height).toBe(14);
   await expect(page.getByTestId("posbar-recon")).toHaveCount(0);
   // Vue Vidéo : la même image, décodée depuis le segment.
   await page.locator("#tab-video").click();
@@ -162,6 +164,7 @@ test("hls_ts_window: reconstructed segments are shown and told apart in Segments
   expect([...seen.values()].filter((recon) => recon)).toHaveLength(reconstructed);
   // Barre de position : zones reconstituées teintées (avant et après la fenêtre listée).
   await expect(page.getByTestId("posbar-recon")).toHaveCount(2);
+  expect((await page.getByTestId("posbar").boundingBox())?.height).toBe(14);
   // Vue Manifeste : texte d'origine numéroté, paires de lignes reconstituées marquées « R », masquables.
   await page.locator("#tab-manifest").click();
   const lines = page.getByTestId("mf-line");
@@ -205,6 +208,22 @@ test("hls_ts_ref: each picture gives its segment, first and last position includ
   await expect(kv(page, "data-seg-n")).toHaveText(new RegExp(`^4\\s/\\s${layout.segments}$`), { timeout: OTT_TIMEOUT_MS });
 });
 
+test("hls_cmaf: double-click on a segment of an fMP4 variant goes to its first picture", async ({ app }) => {
+  covers("SEG.TABLE.03", "UI.SEG.TAB.01");
+  test.setTimeout(180_000);
+  const layout = hlsLayout("hls_cmaf");
+  const perSegment = layout.segment_s * manifestFile("hls_cmaf").fps;
+  server = await startTestHttpServer(hlsDir("hls_cmaf"));
+  const { page } = app;
+  await openUrl(page, server.url("master.m3u8"));
+  await analyzeVariant(page, 0);
+  await page.locator("#tab-segments").click();
+  await expect(segRow(page, 2)).toBeVisible({ timeout: OTT_TIMEOUT_MS });
+  await segRow(page, 2).dblclick();
+  await expect(page.getByTestId("posbar-cursor")).toHaveAttribute("data-pres", String(2 * perSegment), { timeout: OTT_TIMEOUT_MS });
+  await expect(kv(page, "data-seg-n")).toHaveText(new RegExp(`^2\\s/\\s${layout.segments}$`), { timeout: OTT_TIMEOUT_MS });
+});
+
 test("hls_ts_faults: playlist tags become events sourced from the manifest, placed on their segment or marked unplaced", async ({ app }) => {
   covers("SEG.EVENT.02", "UI.SEG.TAB.01");
   test.setTimeout(180_000);
@@ -240,4 +259,60 @@ test("hls_ts_faults: playlist tags become events sourced from the manifest, plac
   await expect(detail.getByTestId("seg-event-manifest")).toBeVisible();
   await segRow(page, 1).click();
   await expect(page.getByTestId("seg-detail-event").and(page.locator('[data-kind="hls_date_range"]'))).toHaveCount(1, { timeout: OTT_TIMEOUT_MS });
+});
+
+for (const name of ["hls_ts_ref", "hls_cmaf"]) {
+  test(`${name}: at 1366×768 the segment table takes the place of an empty detail, keeps three rows beside an open one`, async ({ app }) => {
+    covers("UI.SEG.TAB.01");
+    test.setTimeout(120_000);
+    const { page } = app;
+    server = await startTestHttpServer(hlsDir(name));
+    await openUrl(page, server.url("master.m3u8"));
+    await analyzeVariant(page, 0);
+    // L'arbre se replie en rail à cette largeur : la variante est analysée avant.
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.locator("#tab-segments").click();
+    await expectSegmentsLayout(page, hlsLayout(name).segments);
+  });
+}
+
+test("hls_ts_window: leaving the Manifest tab and coming back shows the same playlist, place, active line and option", async ({ app }) => {
+  covers("UI.MANIFEST.01");
+  test.setTimeout(120_000);
+  server = await startTestHttpServer(hlsDir("hls_ts_window"));
+  const { page } = app;
+  await openUrl(page, server.url("master.m3u8"));
+  await expect(row(page, "variant:0")).toHaveAttribute("aria-current", "true", { timeout: OTT_TIMEOUT_MS });
+  await expect(page.getByTestId("status-index")).toHaveAttribute("data-state", "complete", { timeout: OTT_TIMEOUT_MS });
+  await page.setViewportSize({ width: 1920, height: 700 });
+  await page.locator("#tab-manifest").click();
+  const scroller = page.getByTestId("mf-scroller");
+  await expect(page.locator('[data-testid="mf-line"][data-origin="reconstructed"]').first()).toBeVisible({ timeout: OTT_TIMEOUT_MS });
+  const seen = (): Promise<unknown> =>
+    scroller.evaluate((el) => ({
+      top: el.scrollTop,
+      active: el.querySelector(".mf-active")?.textContent ?? null,
+      blocks: [...el.querySelectorAll('[data-testid="mf-block"]')].map((b) => b.getAttribute("aria-expanded")),
+      playlist: document.querySelector('[data-testid="manifest-view"]')?.getAttribute("data-playlist"),
+      recon: document.querySelector<HTMLInputElement>('[data-testid="mf-show-recon"]')?.checked,
+    }));
+  const back = async (): Promise<void> => {
+    await page.locator("#tab-variants").click();
+    await expect(page.getByTestId("variants-summary")).toBeVisible();
+    await page.locator("#tab-manifest").click();
+    await expect(page.getByTestId("mf-line").first()).toBeVisible();
+  };
+  // Milieu de la playlist, une ligne active.
+  await scroller.evaluate((el) => (el.scrollTop = 333));
+  await page.getByTestId("mf-line").nth(4).click();
+  const before = (await seen()) as { top: number; active: string | null };
+  expect(before.top).toBeGreaterThan(300);
+  expect(before.active).not.toBeNull();
+  await back();
+  expect(await seen()).toEqual(before);
+  // Lignes reconstituées masquées : elles le restent.
+  await page.getByTestId("mf-show-recon").uncheck();
+  await back();
+  await expect(page.getByTestId("mf-show-recon")).not.toBeChecked();
+  await expect(page.locator('[data-testid="mf-line"][data-origin="reconstructed"]')).toHaveCount(0);
 });

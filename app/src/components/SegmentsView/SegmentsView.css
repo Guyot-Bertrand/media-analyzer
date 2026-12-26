@@ -114,6 +114,17 @@
   position: relative;
 }
 
+/* Table des segments : trois lignes entières au moins sous l'en-tête (22 px) ; le détail cède la
+   place qui manque. Base en `px` : la hauteur de la liste ne compte pas dans celle de la zone. */
+.sg-segments > .sg-table-area {
+  min-height: auto;
+}
+
+.sg-segments .sg-grid {
+  flex: 1 1 0px;
+  min-height: calc(22px + 3 * var(--row-h));
+}
+
 .sg-colhead-row,
 .sg-row {
   display: grid;
@@ -174,6 +185,26 @@
 .sg-row.sg-reconstructed .sg-origin {
   font-style: italic;
   color: var(--origin-reconstructed-text);
+}
+
+/* DASH : segment calculé d'un SegmentTemplate (trame de points + « C »), première ligne d'une Period. */
+.sg-row.sg-computed:not(.sg-active),
+.sg-computed-sample {
+  background: radial-gradient(var(--origin-computed-dot) 1px, transparent 1.3px) 0 0 / 6px 6px;
+}
+
+.sg-computed-sample {
+  padding: 0 4px;
+}
+
+.sg-row.sg-computed .sg-origin-chip,
+.sg-computed-sample .sg-origin-chip {
+  border-color: var(--origin-computed);
+  color: var(--origin-computed);
+}
+
+.sg-row.sg-period-start {
+  box-shadow: 0 -2px 0 var(--text-3);
 }
 
 .sg-none {
@@ -311,7 +342,8 @@
 /* Détail du segment (dessous) */
 .sg-detail {
   height: 240px;
-  flex: none;
+  min-height: 0;
+  flex: 0 1 auto;
   display: flex;
   flex-direction: column;
   border-top: 1px solid var(--line);
@@ -330,6 +362,12 @@
 
 .compact .sg-detail--boxes {
   height: 270px;
+}
+
+/* Aucun segment choisi : l'invite sur une ligne, la place reste à la table. */
+.sg-detail.sg-detail--empty {
+  height: 26px;
+  flex: none;
 }
 
 .sg-detail-boxes {
@@ -624,6 +662,35 @@
 .al-max-out {
   color: var(--err);
   font-weight: 600;
+}
+
+/* DASH : une frise par Period, ses Representation groupées par AdaptationSet. */
+.al-grid + .al-grid {
+  margin-top: var(--space-3);
+}
+
+.al-period + .al-period {
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 2px solid var(--line-strong);
+}
+
+.al-period-head {
+  margin: 0 0 var(--space-2);
+  font-size: var(--fs-ui);
+  font-weight: 600;
+}
+
+.al-period-info {
+  margin-left: var(--space-2);
+  font-weight: 400;
+  color: var(--text-3);
+}
+
+.al-set {
+  grid-column: 1 / -1;
+  font-size: var(--fs-small);
+  color: var(--text-2);
 }
 
 .al-others {

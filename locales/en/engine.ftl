@@ -46,6 +46,7 @@ store-workspace-busy = The workspace cannot be emptied while content is open.
 open-empty = The file is empty: nothing to analyze.
 open-access-denied = Access denied: the file cannot be read (insufficient permissions).
 open-not-found = File not found: it may have been moved or deleted.
+open-not-copied = Not in the local copy: this variant, rendition or Representation has no file in the copy (not selected, copy failed, or files removed since). To analyze it, open the original manifest or make the copy again.
 open-unrecognized = Unrecognized or unsupported format.
 open-no-video = No video stream in this file.
 open-io = The file could not be read (read error, file truncated or modified while reading).
@@ -55,8 +56,8 @@ open-analysis-settings = Analysis settings refused: a duration is zero or the me
 
 # Raw elementary stream index (ma-open)
 es-recovery-unresolved = Recovery point without a recovery picture found: recovery interval limited to { $frames } pictures.
-ott-too-many-segments = The playlist has { $count } segments, beyond the limit of { $max } segments.
-ott-plan-overflow = The playlist describes out-of-range byte ranges (EXT-X-BYTERANGE): the variant is not opened.
+ott-too-many-segments = The playlist or Representation has { $count } segments, beyond the limit of { $max } segments.
+ott-plan-overflow = The manifest describes out-of-range byte ranges: the variant or Representation is not opened.
 ott-segment-lost = Segment { $number } missing: { $error ->
         [status] the server answered with HTTP status { $status }
         [timeout] timed out
@@ -72,7 +73,7 @@ ott-encrypted-no-decode = Encrypted variant ({ $method }): the transport stream 
 ott-audio-rendition-m9 = Separate audio rendition “{ $name }”: only the segment table and events are read; audio analysis will come in a later version.
 ott-manifest-budget = Manifest too large: { $skipped } media playlists are not read (at most { $max } playlists, 64 MiB of text and 1,000,000 segments per manifest).
 ott-local-copy = Local copy of "{ $url }".
-ott-local-copy-live = Local copy of a live playlist ("{ $url }"): snapshot of the segments listed at download time; the rest of the live stream is not copied.
+ott-local-copy-live = Local copy of live content ("{ $url }"): snapshot of the segments listed at download time; the rest of the live stream is not copied.
 hls-reconstructed = Unlisted segments reconstructed: { $before } before the playlist window and { $after } after, found { $mode ->
         [listing] by listing the directory
        *[probe] by probing the server
@@ -82,6 +83,17 @@ hls-reconstruct-byterange = EXT-X-BYTERANGE variant (a single file): unlisted se
 hls-reconstruct-key-unknown = The listed segments do not all share the same key: the key of the reconstructed segments is unknown.
 hls-duration-mismatch = Total duration of { $duration } s, differing from that of base variant { $base } ({ $base_duration } s) by more than one target duration ({ $target } s).
 hls-segment-count-mismatch = { $count } segments, against { $base_count } for base variant { $base }, for the same total duration.
+hls-playlist-unreachable = Media playlist unreachable: { $error ->
+        [status] the server answered with HTTP status { $status }
+        [timeout] timed out
+        [certificate] certificate refused
+        [protocol] invalid response, or not an HLS media playlist
+        [too-large] playlist too large
+        [cancelled] read cancelled
+        [refused] address refused (a remote manifest does not designate local files)
+       *[unreachable] server unreachable
+    }.
+hls-playlist-not-copied = Not copied: this media playlist is not in the local copy. It is neither read from the server nor checked.
 hls-segment-unreachable = Segment { $number } unreachable: { $error ->
         [status] the server answered with HTTP status { $status }
         [timeout] timed out
@@ -92,11 +104,27 @@ hls-segment-unreachable = Segment { $number } unreachable: { $error ->
         [refused] address refused (a remote manifest does not designate local files)
        *[unreachable] server unreachable
     }.
+hls-init-unreachable = Initialization section (EXT-X-MAP) unreachable: { $error ->
+        [status] the server answered with HTTP status { $status }
+        [timeout] timed out
+        [certificate] certificate refused
+        [protocol] invalid or incomplete response
+        [too-large] resource too large
+        [cancelled] probe cancelled
+        [refused] address refused (a remote manifest does not designate local files)
+       *[unreachable] server unreachable
+    }.
+hls-init-unreadable = Initialization section (EXT-X-MAP) unreadable: the server answers, but these bytes are not the header of an MP4 (moov box missing or damaged).
+hls-segment-empty = Segment { $number } empty: the server answers, but without a single byte.
+hls-media-sequence-shifted = Sequence numbers shifted by { $shift } from base variant { $base }, for the same content: RFC 8216 allows it (§6.2.4, §6.3.2), and segments are compared with this shift.
 hls-segment-misaligned = Segment alignment fault: segment { $number } starts { $offset_ms } ms away from that of base variant { $base } (tolerance: { $tolerance_ms } ms).
 hls-segment-not-rap = Segment { $number } does not start with a random access point, although EXT-X-INDEPENDENT-SEGMENTS announces it.
-hls-codecs-mismatch = Declared CODECS “{ $declared }”, but the head of the first segment shows { $codec } (profile { $profile }, level { $level }).
+hls-codecs-mismatch = Declared CODECS “{ $declared }”, but the head of the first segment shows { $codec }{ $profile ->
+    [0] {""}
+   *[other] {" "}(profile { $profile }, level { $level })
+}.
 hls-resolution-mismatch = Declared RESOLUTION { $declared }, but the head of the first segment shows { $measured }.
-hls-bandwidth-exceeded = Measured peak bitrate of { $measured } b/s (segment { $number }), above BANDWIDTH ({ $declared } b/s) by more than 10%.
+hls-bandwidth-exceeded = Measured peak bitrate of { $measured } b/s (group of segments starting at segment { $number }), above BANDWIDTH ({ $declared } b/s) by more than 10%.
 hls-average-bandwidth-off = Measured average bitrate of { $measured } b/s, more than 10% away from AVERAGE-BANDWIDTH ({ $declared } b/s).
 hls-average-bandwidth-unchecked = Bitrate of audio rendition { $rendition } unknown: AVERAGE-BANDWIDTH, which covers video and audio, not checked.
 hls-events-capped = More than { $max } event tags in the variant playlist: the following ones are not recorded.
@@ -273,6 +301,7 @@ api-unsupported-encrypted = Encrypted variant: its pictures are indexed and can 
 api-unsupported-not-ott = Request only available for manifests: the open content is not one, or no variant is open.
 api-unsupported-not-mp4 = Request only available for MP4 (ISO BMFF) files: the open content is not one.
 api-unsupported-not-fragment = An initialization segment can only be designated for a fragment opened on its own.
+api-unsupported-not-copied = Not in the local copy: this variant, rendition or Representation has no file in the copy (not selected, copy failed, or files removed since). To analyze it, open the original manifest or make the copy again.
 api-settings-changed = The settings changed since they were read: nothing was written, read them again and retry.
 api-internal = Internal engine error.
 api-not-decodable-before-first-rap = Picture not decodable: it precedes the first random access point.
@@ -369,6 +398,7 @@ export-family-tr101290 = TR 101 290
 export-family-syntax = Syntax
 export-family-hls = HLS
 export-family-mp4 = MP4
+export-family-dash = DASH
 
 # View content export (ma-engine)
 export-view-title-structure = Structure: { $file }
@@ -503,19 +533,52 @@ download-dir-unknown = Downloads folder not found: it could not be determined. C
 download-length-mismatch = Download interrupted: { $received } bytes received out of { $expected } announced; the partial file is deleted.
 download-stalled = Download interrupted: no data received for { $ms } ms (network settings read timeout); the partial file is deleted.
 download-is-playlist = This address is { $kind ->
-        [dash] a DASH manifest: it opens directly from the server
+        [dash] a DASH manifest: it opens directly from the server, or through the DASH local copy (MPD and segments)
         [hls] an HLS playlist: it opens directly from the server, or through the HLS local copy (playlist and segments)
        *[other] a playlist or a manifest: it opens directly from the server
     }, not as a single downloaded file. The downloaded file is deleted.
+download-link = Copy not possible: nothing is written, because “{ $path }” is a symbolic link { $outside ->
+        [yes] that leads outside the destination folder
+       *[no] that the copy does not follow
+    }. Replace this link with a real folder, or choose another destination.
+download-occupied = Copy not possible: “{ $path }” { $folder ->
+        [yes] is a folder, where the copy must write a file of the same name; it was not moved. If the server gives this name both to a playlist and to the folder of its segments, the copy is not possible: open the address directly. Otherwise, move this folder or choose another destination.
+       *[no] already exists and was not replaced, because it may come from something other than a previous copy. Delete or move it, or choose another destination.
+    }
 download-manifest-budget = Copy not possible: { $cause ->
-        [rewrite] a rewritten playlist exceeds the manifest writing budget.
+        [rewrite] { $kind ->
+            [dash] the rewritten MPD exceeds the manifest writing budget.
+           *[hls] a rewritten playlist exceeds the manifest writing budget.
+        }
         [uris] a playlist line carries too many URIs.
+        [uris_element] an MPD element carries too many URIs.
         [plan] the copy plan (addresses and local paths) exceeds the manifest budget.
         [dirs] the copy would create too many folders.
-       *[other] the playlists exceed the manifest reading budget (at most { $playlists } playlists, { $text } bytes of text and { $segments } segments).
+        [representations] the MPD carries too many Representations (at most { $reps }).
+       *[other] { $kind ->
+            [dash] the MPD exceeds the manifest reading budget (at most { $text } bytes of text and { $segments } segments).
+           *[hls] the playlists exceed the manifest reading budget (at most { $playlists } playlists, { $text } bytes of text and { $segments } segments).
+        }
     }{ $fewer ->
-        [yes] {" "}Choose fewer variants.
+        [yes] {" "}{ $kind ->
+            [dash] Choose fewer Representations.
+           *[hls] Choose fewer variants.
+        }
        *[no] {""}
+    }
+download-location-refused = Copy not possible: { $place ->
+        [folder] the chosen folder
+       *[address] the server address
+    } { $cause ->
+        [character] contains the character "{ $character }", which other readers take for the end or a part of an address
+        [identifier] contains a DASH template identifier (a name between two dollar signs), which other readers replace
+       *[dots] contains a folder that reads as "." or ".."
+    }. { $kind ->
+        [dash] The MPD "{ $url }" would be misread there.
+       *[hls] The playlist "{ $url }" would be misread there.
+    }{ $place ->
+        [folder] {" "}Choose another destination.
+       *[address] {""}
     }
 download-done = Download finished: { $path } ({ $bytes } bytes).
 
@@ -552,6 +615,7 @@ hls-cue-unmatched = { $kind ->
    *[cue] EXT-X-CUE-OUT without EXT-X-CUE-IN
 }: break never returns.
 hls-group-missing = Group { $attribute } "{ $group }" referenced by the variant but defined by no EXT-X-MEDIA of that type.
+hls-gap-segments = { $count } segment(s) declared absent by EXT-X-GAP: neither read nor checked.
 hls-invalid-uri = URI that cannot be resolved against the playlist location: { $value }.
 hls-mixed-playlist = Master playlist and media playlist tags mixed: read as a master playlist.
 hls-findings-capped = Message { $message } too frequent: { $omitted } further occurrence(s) not kept.
@@ -566,10 +630,10 @@ hls-too-many-entries = Playlist too long: { $omitted } { $kind ->
 } dropped beyond { $limit }; the first ones are still analyzed.
 
 # ISO BMFF reading: box tree (ma-bmff)
-mp4-box-truncated = Truncated box: { $size } bytes declared, { $available } present before the end of the file.
+mp4-box-truncated = Truncated box: { $size } bytes declared, { $available } present before the end of the file or segment.
 mp4-box-overflow = Box overflowing its parent ({ $parent }); reading resumes at the parent.
 mp4-box-size-invalid = Invalid box size ({ $size } bytes, less than its header); the rest of the parent is not read.
-mp4-box-header-truncated = Box header cut by the end of the file: { $needed } bytes expected, { $available } present.
+mp4-box-header-truncated = Box header cut by the end of the file or segment: { $needed } bytes expected, { $available } present.
 mp4-box-remnant = { $size } byte(s) left at the end of the parent box, too few for a box; they are not read.
 mp4-box-limit = Reading limit reached ({ $kind ->
     [depth] depth
@@ -577,6 +641,7 @@ mp4-box-limit = Reading limit reached ({ $kind ->
 }: { $limit }); the rest of the branch is not read.
 mp4-codec-unsupported = Video track { $track } in { $format } format, which the analyzer does not read: it is listed without pictures.
 mp4-samples-beyond-file = Track { $track } cut short: its samples run past the end of the file from sample { $sample } on ({ $announced } announced); the samples before remain readable.
+mp4-samples-beyond-segment = Track { $track }: { $count } sample(s) run past the end of their segment, shorter than declared; they are dropped, reading resumes at the next segment.
 mp4-head-units-limit = Analyzer limit reached on track { $track }: more than { $limit } units before the first slice of sample { $sample }; its picture type stays unknown.
 mp4-param-sets-limit = Analyzer limit reached on track { $track }: { $limit } parameter sets kept; the following ones are not kept.
 mp4-presentation-order = Track { $track }: pictures reordered beyond the analyzer window ({ $window } samples); from here on, presentation order no longer follows the timestamps.
@@ -590,7 +655,10 @@ mp4-encrypted = Track { $track } is encrypted (scheme { $scheme }, { $kid_known 
 }{ $unknown_systems ->
     [0] {""}
    *[other] , plus { $unknown_systems } unknown system(s)
-}. Nothing is decrypted: the track is neither decoded nor analyzed for syntax; an encrypted video is indexed from its tables only (access points from stss; picture types and GOPs not read).
+}. Nothing is decrypted: { $part ->
+    [part] the encrypted part of the track is neither decoded, analyzed for syntax, nor indexed; its clear frames stay readable
+   *[all] the whole track is neither decoded nor analyzed for syntax, clear samples included; a video is indexed from its tables only (access points from stss; picture types and GOPs not read)
+}.
 mp4-track-id-duplicate = Two tracks share ID { $track }: only the first is read, the other is set aside.
 mp4-no-video = No video track the analyzer reads: the file is opened without pictures; its { $tracks } other track(s) are listed with their units.
 mp4-track-order = Track { $track }: sample { $sample } goes back in time beyond the analyzer window ({ $window } samples); alignments shown as complete before the end of indexing may have missed it.
@@ -598,7 +666,9 @@ mp4-too-many-fragments = Analyzer limit reached: the fragment list stops at { $l
 mp4-fragments-without-mvex = Non-conforming file: { $fragments } fragment(s) (moof) without a fragmented-movie declaration (mvex) in the moov; only the moov samples are read, the fragments are ignored.
 mp4-video-tracks-limit = Analyzer limit reached: { $tracks } video tracks; { $limit } are indexed frame by frame (clear ones first, then encrypted ones, in file order), the others are listed without a frame index.
 mp4-init-change-track = New init: { $reason ->
-        [codec] video track { $track } changes codec; its following frames are not indexed.
+        [codec] video track { $track } changes codec; its following frames are indexed in the new codec.
+        [unsupported] video track { $track } switches to a codec the analyzer does not read; its following frames are not indexed.
+        [encrypted] video track { $track }, in the clear until then, is encrypted; its clear frames stay readable, those of the encrypted part are not indexed.
         [config] track { $track } changes codec; its new configuration is applied.
         [new] track { $track } appears without being in the movie; its samples are not indexed.
         [entries] analyzer limit reached, more than { $limit } sample entries for video track { $track }; frames of the new entries are not read.
@@ -699,3 +769,222 @@ mp4-decl-limit = Track { $track }: declared vs measured check limit reached { $k
         [durations] ({ $limit } distinct sample durations); its frame duration is no longer known, and neither its declared durations nor its edit list are judged any more.
        *[flags] ({ $limit } pending flag ranges); the sync flags of its later fragments are no longer compared with the stream.
     }
+
+## MPEG-DASH MPD (ma-dash)
+
+dash-encoding-unsupported = Unsupported MPD encoding (UTF-8, UTF-16 with BOM or ISO-8859-1 only).
+dash-xml-malformed = Malformed XML: the MPD cannot be read.
+dash-not-mpd = Not an MPD: the root is { $root }.
+dash-doctype-refused = DOCTYPE refused: an MPD declares no DTD and no entity.
+dash-too-large = MPD refused, limit exceeded: { $limit }.
+dash-unknown-element = Unknown element kept without being read: { $element }.
+dash-malformed-attribute = Malformed value: { $attribute } = { $value } ({ $reason ->
+    [calendar] duration in years or months
+    [entity] unknown entity
+    [range] inverted byte range
+    [overflow] byte range whose end exceeds 64 bits
+    [missing] required attribute missing
+    [unsafe_id] identifier unusable in a path, no segment
+    [zero] zero value, no segment
+    [too_long] URL longer than 16 KiB, ignored
+   *[syntax] syntax
+}).
+dash-findings-capped = Message { $message } too frequent: { $omitted } further occurrence(s) not kept.
+dash-check-budget = SegmentTimeline check budget exhausted ({ $limit } S entries): timeline of { $skipped } Representation(s) not checked.
+dash-shown-uris-truncated = Shown Representation URIs beyond { $limit } bytes in total: { $truncated } URI(s) truncated.
+dash-segment-info-conflict = Two segment addressing types at the same level ({ $level }): no segment.
+dash-template-invalid = Invalid URL template: { $template }; no segment.
+dash-segment-count-capped = More than { $limit } segments: list capped.
+dash-baseurl-alternate = Alternate BaseURL not followed: { $url }.
+dash-missing-attribute = Required attribute missing: { $attribute }.
+dash-attribute-ignored = Unsupported attribute, ignored: { $attribute }. The computed segment count or numbers may be wrong.
+dash-duplicate-id = Repeated identifier: { $element }@id = { $id }.
+dash-no-segment-info = Representation without segment information or BaseURL: no segment.
+dash-timeline-gap = Gap of { $ticks } units ({ $ms } ms) in the SegmentTimeline before segment { $segment }.
+dash-timeline-overlap = Overlap of { $ticks } units ({ $ms } ms) in the SegmentTimeline before segment { $segment }.
+dash-timeline-repeat-invalid = Invalid S@r repeat ({ $repeat }); the SegmentTimeline is not read further.
+dash-timeline-outside-period = Segment { $segment } outside its Period ({ $where ->
+    [before_offset] before presentationTimeOffset
+   *[after_end] after the Period end
+}).
+dash-segment-too-long = Segment { $segment } longer than MPD@maxSegmentDuration.
+dash-period-overlap = Period starting { $ms } ms before the end of the previous one.
+dash-period-gap = Gap of { $ms } ms before this Period.
+dash-period-sum-mismatch = Sum of Period durations ({ $sum_ms } ms) differs from mediaPresentationDuration ({ $total_ms } ms).
+dash-period-empty = Period without AdaptationSet.
+dash-profile-violation = Profile { $profile } not followed: { $rule ->
+    [segment_base_index] SegmentBase with indexRange expected, one file per Representation
+   *[segment_template] SegmentTemplate expected
+}.
+dash-profile-unknown = Unrecognised profile: { $profile }.
+dash-namespace-legacy = Old MPD namespace accepted: { $namespace }.
+dash-adaptationset-mixed = Heterogeneous AdaptationSet: { $what ->
+    [content_type] different content types (ISO/IEC 23009-1)
+    [container] different containers (ISO/IEC 23009-1)
+   *[codec] different codec families (DASH-IF IOP)
+}
+dash-bandwidth-duplicate = Two Representations of the AdaptationSet declare the same bandwidth.
+dash-xlink-unresolved = xlink link not followed: { $href }.
+dash-live-mpd = Dynamic (live) MPD, never reloaded: availabilityStartTime { $availability_start ->
+        [none] absent
+       *[other] { $availability_start }
+    }, minimumUpdatePeriod { $minimum_update_period ->
+        [none] absent
+       *[other] { $minimum_update_period } ms
+    }, timeShiftBufferDepth { $time_shift_buffer_depth ->
+        [none] absent
+       *[other] { $time_shift_buffer_depth } ms
+    }.
+dash-protected = Protected content: { $scheme }{ $value ->
+        [none] {""}
+       *[other] {" "}({ $value })
+    }, { $kid ->
+        [none] no default_KID
+       *[other] default_KID { $kid }
+    }, { $systems ->
+        [none] no DRM system declared
+       *[other] systems { $systems }
+    }.
+dash-event-id-conflict = Two Events with identifier { $id } carry different data or times.
+dash-event-after-period = Event at { $ms } ms, after the end of its Period.
+dash-inband-unused = InbandEventStream { $scheme } declared, but no emsg of this scheme in the analyzed Representation.
+dash-emsg-undeclared = { $count } emsg of scheme { $scheme } without an InbandEventStream of this scheme in the MPD (DASH-IF IOP)
+dash-inband-not-checked = InbandEventStream declared for this MPEG-TS Representation, whose emsg are not read: consistency not checked.
+dash-events-capped = More than { $max } Events in the MPD: the following ones are not recorded.
+dash-segment-duration-deviation = Segment { $segment } of { $ms } ms, more than 50% away from the { $declared_ms } ms of @duration (DASH-IF IOP)
+dash-representation-duration-mismatch = { $basis ->
+    [end] Last described segment of the Representation ends at { $ms } ms, for a closed Period of { $period_ms } ms.
+   *[total] Representation segments total { $ms } ms, for a Period of { $period_ms } ms.
+}
+dash-segment-count-mismatch = Video Representation with { $count } segments, against { $reference } for the first of the AdaptationSet, at equal duration.
+dash-bitstream-switching-incompatible = bitstreamSwitching declared over different codec profiles: { $codecs }, incompatible initialisations (DASH-IF IOP)
+dash-live-window = Live window computed at { $now }: segments { $first } to { $last }.
+dash-live-window-empty = Live window computed at { $now }: { $reason ->
+    [undated] availabilityStartTime missing, the window cannot be computed
+   *[none] no segment available (Period not started yet, already out of the window, or machine clock off)
+}.
+dash-index-range-invalid = Unreadable sidx index (indexRange { $range ->
+    [none] absent
+   *[other] { $range }
+}): { $reason ->
+    [not_sidx] the range does not fall on a whole sidx box
+    [not_found] no sidx box right after the initialization segment
+    [timescale] nested sidx with another timescale, not supported
+    [empty] sidx without any reference
+    [too_deep] sidx nested beyond the { $limit } bound
+    [too_large] { $limit } bound exceeded
+    [too_many_segments] more segments than the { $limit } bound
+   *[malformed] inconsistent references
+}; no segment.
+dash-sidx-empty-child = { $count } nested sidx without any reference: their duration has no segment.
+dash-sidx-outside-period = { $count } sidx segment(s) outside Period { $period } (presentationTimeOffset and duration): not used in this Period.
+dash-sidx-straddles-period = { $count } sidx segment(s) extend past a limit of Period { $period }: kept whole; their pictures may also be counted in a neighboring Period, if there is one.
+dash-sidx-references-too-many = Opening the Representation requires examining { $count } sidx references across all Periods, beyond the limit of { $limit }: it is not opened.
+dash-period-no-segment = No segment in Period { $period } for the analyzed Representation.
+dash-index-unreachable = sidx index not read ({ $uri }): { $error ->
+        [status] the server answered with HTTP status { $status }
+        [timeout] timed out
+        [certificate] certificate refused
+        [protocol] invalid or incomplete response
+        [too-large] file too large
+        [cancelled] read cancelled
+        [refused] address refused (a remote manifest does not designate local files)
+       *[unreachable] server unreachable
+    }.
+dash-rep-not-copied = Representation { $online ->
+        [yes] read online: its segments are neither copied nor checked in the local copy
+       *[no] not copied: none of its segments is in the local copy
+    }.
+dash-segment-empty = Segment { $segment } empty: the server answers, but without a single byte.
+dash-init-unreadable = Initialization segment unreadable: the server answers, but these bytes are not the header of an MP4 (moov box missing or damaged).
+dash-segment-unreachable = Segment { $segment } unreachable: { $error ->
+        [status] the server answered with HTTP status { $status }
+        [timeout] timed out
+        [certificate] certificate refused
+        [protocol] invalid or incomplete response
+        [too-large] resource too large
+        [cancelled] probe cancelled
+        [refused] address refused (a remote manifest does not designate local files)
+       *[unreachable] server unreachable
+    }.
+dash-init-unreachable = Initialization segment unreachable: { $error ->
+        [status] the server answered with HTTP status { $status }
+        [timeout] timed out
+        [certificate] certificate refused
+        [protocol] invalid or incomplete response
+        [too-large] resource too large
+        [cancelled] probe cancelled
+        [refused] address refused (a remote manifest does not designate local files)
+       *[unreachable] server unreachable
+    }.
+dash-bandwidth-exceeded = Declared bitrate too low (@bandwidth: { $declared } b/s): segment { $segment } would arrive too late with a @minBufferTime of { $buffer_ms } ms; at least { $needed } b/s would be needed.
+dash-bandwidth-unchecked = @bandwidth not checked: { $reason ->
+    [size] unknown size for { $count } segment(s), from segment { $segment } on; the computation starts again after each one
+    [overflow] sizes or times out of the accepted values
+   *[undeclared] @bandwidth, @minBufferTime or duration missing
+}.
+dash-bandwidth-measured = Measured average bitrate: { $measured } b/s{ $declared ->
+    [0] {""}
+   *[other] {" "}(@bandwidth: { $declared } b/s)
+}.
+dash-index-not-kept = Analyzer limit reached: the sidx index was read but is not kept (at most { $limit } bytes of indexes per session); it will be read again when the Representation is opened.
+dash-reconstructed = Segments outside the MPD window, found by probing the server: { $before } before and { $after } after.
+dash-reconstructed-cut = Representation table almost full (at most { $segments } segments and { $bytes } bytes of addresses): { $kept } segments outside the live window kept, the closest to it, and { $left_out } left out.
+dash-reconstruct-not-template = Live stream in { $addressing }: only a SegmentTemplate makes it possible to look for segments outside the MPD window.
+dash-reconstruct-variable-duration = The segment duration (S@d) changes within the SegmentTimeline: Time addresses outside the window cannot be computed, those segments are not looked for.
+dash-reconstruct-no-pattern = The address template does not vary by a single Number or Time, or its values are out of range: segments outside the MPD window are not looked for.
+dash-live-edge-missing = Segments missing from the server, or still empty, at the edge of the live window: { $before ->
+    [0] none at the start
+   *[other] { $before } at the start, from segment { $before_number } ({ $before_uri }), which the server may have removed since the time of the window
+}; { $after ->
+    [0] none at the end
+   *[other] { $after } at the end, from segment { $after_number } ({ $after_uri }), possibly not published yet or machine clock ahead
+}.
+dash-control-capped = Analyzer limit reached: { $what ->
+    [reconstruct] segments outside the live window not looked for, or only in part, for { $skipped } Representation(s) (budget of { $limit } probes for the whole MPD, which also counts the Periods walked through and long addresses)
+    [reconstruct_side] { $limit } segments looked for on one side of the live window for { $skipped } Representation(s); the server may hold more
+    [reconstruct_table] search for segments outside the live window stopped or not done for { $skipped } Representation(s), their table being full (at most { $limit } segments, those of the MPD first); the server may hold others
+    [references] more than { $limit } sidx references to compare with the Periods; bitrate and durations not checked for { $skipped } Representation(s)
+    [heads] segment heads not read for { $skipped } Representation(s) (more than { $limit } segments to read, index not kept, or server without partial reads); their alignment and access points are not checked
+    [head_bytes] first picture not read within the first { $limit } bytes of at least one segment, for { $skipped } Representation(s); the access point of these segments, and their alignment if no timestamp was read, are not checked
+    [inits] initialization segment of more than { $limit } bytes for { $skipped } Representation(s); declared values and protection not checked
+   *[segments] more than { $limit } segments to probe; those of { $skipped } Representation(s) are not probed
+}.
+dash-segment-misaligned = Segment alignment fault: segment { $segment } starts { $offset_ms } ms away from that of base variant { $base }{ $declared ->
+    [true] {" "}according to the declared times
+   *[false] {""}
+}{ $count ->
+    [1] {""}
+   *[other] {" "}(same offset over { $count } consecutive segments)
+}.
+dash-segment-not-sap = Segment { $segment } starts with { $measured ->
+    [0] a picture that is not an access point
+   *[other] an access point of type { $measured }
+}, although type { $declared } is announced{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } such segments)
+}.
+dash-codecs-mismatch = Declared @codecs “{ $declared }”, but the first segment shows { $codec }{ $profile ->
+    [0] {""}
+   *[other] {" "}(profile { $profile }, level { $level })
+}.
+dash-resolution-mismatch = Declared size { $declared }, but the first segment shows { $measured }.
+dash-framerate-mismatch = Declared @frameRate { $declared }, but the first segment shows { $measured } frames per second.
+dash-sar-mismatch = Declared @sar { $declared }, but the first segment shows { $measured }.
+dash-mime-mismatch = Declared @mimeType { $declared }, but the first segment is { $measured ->
+    [mp2t] MPEG-2 TS
+    [mp4] MP4
+   *[other] { $measured }
+}.
+dash-kid-mismatch = Declared default_KID { $declared }, but the initialization segment has { $measured }.
+dash-protection-mismatch = { $declared ->
+    [true] ContentProtection declared, but no track of the initialization segment is encrypted
+   *[false] Encrypted track in the initialization segment, without any declared ContentProtection
+}.
+dash-period-no-match = No analyzable Representation of Period { $period } continues the one of the previous Period: analysis stops at the end of the latter.
+dash-segment-uris-too-large = Segment addresses exceed { $limit } bytes in total: the Representation is not opened.
+dash-element-misplaced = Element { $element } under { $parent }: a level where it is not read, ignored.
+dash-essential-property = EssentialProperty declared: { $scheme }{ $value ->
+        [none] {""}
+       *[other] {" "}({ $value })
+    }; a player that does not understand this scheme ignores the element carrying it.

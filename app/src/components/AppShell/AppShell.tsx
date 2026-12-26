@@ -46,7 +46,8 @@ import { SyntaxView } from "../SyntaxView/SyntaxView";
 import { TransportView } from "../TransportView/TransportView";
 import { BitrateView } from "../BitrateView/BitrateView";
 import { useStructure } from "../StructureTree/useStructure";
-import { LED_OF_STATE, bmffSource } from "../StructureTree/tree";
+import { isDash } from "../StructureTree/dash";
+import { LED_OF_STATE, analyzedOf, bmffSource, isDashRendition } from "../StructureTree/tree";
 import { SegmentsView } from "../SegmentsView/SegmentsView";
 import { BoxesView } from "../BoxesView/BoxesView";
 import { FragmentInitPrompt, INIT_SHORTCUT } from "../FragmentInitPrompt/FragmentInitPrompt";
@@ -54,11 +55,11 @@ import { VariantsSummary } from "../VariantsSummary/VariantsSummary";
 import { ManifestView } from "../ManifestView/ManifestView";
 import { useReconstructed } from "../ManifestView/useReconstructed";
 import type { ReportOtt } from "../ReportTable/ReportTable";
-import { analysisPending } from "../../store/app";
+import { manifestKept } from "../../store/app";
 import { ThumbnailBar, type NavActions } from "../ThumbnailBar/ThumbnailBar";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { VideoView } from "../VideoView/VideoView";
-import { NARROW_WIDTH, PANEL_IDS, afterUserResize, defaultHidden, layoutFor, type PanelId } from "./layout";
+import { NARROW_WIDTH, PANEL_IDS, afterUserResize, chosenSizes, defaultHidden, layoutFor, shownLayout, type PanelId } from "./layout";
 import { StreamHead } from "./StreamHead";
 import { fedByTransport, transportRunning } from "./exportPartial";
 import "./AppShell.css";
@@ -186,7 +187,7 @@ export function AppShell(): JSX.Element {
   const updatePrefs = (p: Partial<UiPrefs>): void => store.getState().updatePrefs(p);
   const narrow = useNarrow();
   const hidden: PanelHidden = prefs.hidden ?? defaultHidden(narrow);
-  const layouts = layoutFor(prefs.layout, hidden);
+  const layouts = layoutFor(shownLayout(prefs.layout, narrow), hidden);
   const hGroup = useGroupRef();
   const vGroup = useGroupRef();
   const navActions = useRef<NavActions | null>(null);
@@ -216,12 +217,14 @@ export function AppShell(): JSX.Element {
       if (size !== undefined) sizes[id] = size;
     }
     const { prefs: p } = store.getState();
-    updatePrefs(afterUserResize(p.layout, p.hidden ?? hidden, sizes));
+    updatePrefs(afterUserResize(p.layout, p.hidden ?? hidden, chosenSizes(p.layout, sizes, narrow)));
   };
 
   // Arbre de structure : une lecture pour l'arbre, son rail et le genre du flux sélectionné.
-  const ready = session?.state === "ready" && sessionId !== null;
   const structure = useStructure();
+  const sessionReady = session?.state === "ready" && sessionId !== null;
+  // Session prête dont l'arbre n'est pas encore lu, celui d'avant l'analyse restant montré : attente.
+  const ready = sessionReady && !structure.held;
   const tree = structure.state;
   const root =
     tree.status === "ready" ? tree.value.root : tree.status === "idle" ? null : (tree.previous?.root ?? null);
@@ -234,18 +237,19 @@ export function AppShell(): JSX.Element {
   }
   // Manifeste (UI.SEG.TAB.01) : onglet Variantes, et Segments dès qu'une variante ou un rendu est
   // analysé. Pendant l'attente d'une reconstitution, le moteur sert l'arbre du manifeste : la
-  // synthèse des variantes reste affichée (attente et « Annuler » sur la ligne de la variante).
-  const waitingVariant = useApp((s) => analysisPending(s) && s.session?.state === "opening");
-  const manifest = root?.kind.type === "manifest" && (ready || waitingVariant) ? root : null;
-  const analyzedNode =
-    manifest === null || !ready
-      ? null
-      : (manifest.children.find(
-          (c) => (c.kind.type === "variant" || c.kind.type === "rendition") && c.kind.analyzed,
-        ) ?? null);
+  // synthèse des variantes reste affichée (attente et « Annuler » sur la ligne de la variante). Les
+  // onglets et la vue restent aussi entre `closed` de la session d'avant et l'arbre de la nouvelle, et
+  // sous le dialogue d'une analyse en échec.
+  const kept = useApp(manifestKept);
+  const manifest = root?.kind.type === "manifest" && (sessionReady || kept) ? root : null;
+  const analyzedNode = manifest === null || !ready ? null : analyzedOf(manifest);
   // Source ISO BMFF (M8b) : onglets et onglet par défaut de `Main.dc.html`.
   const source = bmffSource(root);
-  const tabs = tabsFor({ kind }, MVP_TABS, manifest === null ? null : { analyzed: analyzedNode !== null }, source);
+  // Le moteur ne lit que la table des segments : Representation audio, ou variante sans média
+  // lisible (racine `other`, le lecteur du manifeste, au lieu d'un flux ou d'un MP4).
+  const noMedia = useApp((s) => s.session?.file?.root.type === "other");
+  const tableRep = isDashRendition(analyzedNode) || (manifest !== null && noMedia) ? (analyzedNode?.id ?? null) : null;
+  const tabs = tabsFor({ kind }, MVP_TABS, manifest === null ? null : { analyzed: analyzedNode !== null, tableOnly: tableRep !== null, dash: isDash(manifest) }, source);
   const tabLeds = useTabLeds(ready ? sessionId : null);
   const leds = {
     ...tabLeds,
@@ -260,6 +264,17 @@ export function AppShell(): JSX.Element {
     setSeenView(viewRequest.nonce);
     setChosenTab(viewRequest.tab);
   }
+  // Representation d'un MPD sans autre contenu que sa table, tout juste analysée : l'onglet choisi
+  // avant cède à ses segments, premier onglet (DASH.VAR.03) ; un choix fait ensuite est gardé, retour
+  // d'une autre analyse (annulée, en échec) compris : rien n'est jugé pendant l'attente, ni avant que
+  // le fichier de la session soit connu.
+  const [seenTable, setSeenTable] = useState<string | null>(null);
+  const settled = ready && session.file !== null;
+  if (settled && tableRep !== seenTable) {
+    setSeenTable(tableRep);
+    // MPD seulement : une variante HLS garde l'onglet d'où elle est analysée (Ruling 29 de M8a).
+    if (tableRep !== null && isDash(manifest)) setChosenTab(null);
+  }
   // Rapport d'un manifeste (RPT.POS.01, HLS.RECON.07) : un message de manifeste ouvre la vue
   // Manifeste à sa ligne ; les messages des segments reconstitués sont marqués.
   const reconstructed = useReconstructed(analyzedNode);
@@ -270,7 +285,7 @@ export function AppShell(): JSX.Element {
           manifest,
           reconstructed,
           openManifest: (pos) => {
-            store.getState().showManifest(pos.playlist, pos.line);
+            store.getState().showManifest(pos.playlist, pos.line, pos.path);
             setChosenTab("manifest");
           },
         };
@@ -489,7 +504,7 @@ export function AppShell(): JSX.Element {
                         {activeTab === "segments" && <SegmentsView compact={narrow} root={root} />}
                         {activeTab === "boxes" && <BoxesView root={root} compact={narrow} />}
                         {activeTab === "manifest" && manifest !== null && <ManifestView manifest={manifest} compact={narrow} />}
-                        {activeTab === "variants" && <VariantsSummary compact={narrow} onAnalyze={() => setChosenTab("variants")} />}
+                        {activeTab === "variants" && <VariantsSummary compact={narrow} live={manifest?.kind.type === "manifest" && manifest.kind.live} onAnalyze={() => setChosenTab("variants")} />}
                       </div>
                     </Tooltip>
                   </div>

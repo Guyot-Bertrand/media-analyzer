@@ -40,6 +40,14 @@ export function isAbort(e: unknown): boolean {
   return e instanceof DOMException && e.name === "AbortError";
 }
 
+/**
+ * Lecture d'une session close (remplacée par celle d'une analyse, ou fermée) : rien à dire à
+ * l'utilisateur, la session suivante la refait.
+ */
+export function isSessionClosed(e: unknown): boolean {
+  return e instanceof EngineFailure && e.error.type === "session_closed";
+}
+
 /** Erreur d'abandon, rendue par une requête annulée par son signal. */
 export function abortError(): DOMException {
   return new DOMException("query aborted", "AbortError");

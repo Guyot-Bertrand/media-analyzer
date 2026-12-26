@@ -35,6 +35,7 @@
     - Une image qui commence dans le segment k donne le segment k, y compris à la première et à la dernière position du segment.
     - Le numéro et l'URI du segment sont disponibles pour toute image.
     - "Double-clic sur un segment : on va à sa première image."
+    - Un segment (TS ou fMP4, HLS ou DASH) donne sa première image dès qu'elle est indexée ; les messages rattachés à ses images comptent dans sa ligne.
   levels: [unit, ui]
   source: spec M8 §3.2, §3.5 ; plan M8a, Tâches 7 et 17
   status: implemented
@@ -62,7 +63,11 @@
     - Une variante dont le 3e segment répond 404 s'ouvre ; la ligne 3 est « absent », avec son erreur.
     - Le segment absent n'occupe aucun octet de la ressource virtuelle.
     - Aucune erreur de CC, de PCR ni de PTS n'est levée à la jonction.
-    - Le message d'erreur cite le segment.
+    - La dernière image d'avant un segment perdu est marquée endommagée quand le PES a pu perdre sa fin (la suite de la piste reprend au milieu d'un PES) ; les octets d'après ne lui sont jamais ajoutés.
+    - "Les images des segments sains se lisent toutes, même voisines d'un segment perdu en cours de lecture (échec réseau ou réponse courte), et le contrôle de syntaxe va jusqu'au bout. Limite : un segment local supprimé après l'ouverture fait encore échouer le bloc de lecture qui le touche."
+    - Des octets de synchro abîmés juste avant le segment perdu n'empêchent pas la lecture de reprendre après lui.
+    - Le message d'erreur cite le segment par le numéro montré dans la table (numéro de séquence en HLS), comme le contrôle du manifeste, et désigne sa ligne.
+    - Un segment reconstitué absent n'est qu'une information ; un segment déclaré absent (EXT-X-GAP) ne produit aucun message.
   levels: [unit, e2e]
   source: spec M8 §3.2, §7 ; plan M8a, Tâches 7 et 8
   status: implemented
@@ -89,6 +94,7 @@
     - "Chaque programme ouvre une nouvelle époque à l'offset du segment marqué, pas au PCR suivant : l'audio et les sections multiplexés avant le 1er PCR appartiennent à la nouvelle époque."
     - Chaque vidéo ouvre un nouveau segment de PTS à son point d'accès suivant ; chaque autre piste, à sa 1re unité de l'époque.
     - Aucune erreur de CC, de PCR ni de PTS n'est levée à la jonction.
+    - Aucune image ni unité n'est perdue ni altérée à la jonction, quel que soit le compteur de continuité qui suit (un compteur égal au dernier n'est pas un doublon) ; une image n'est pas marquée endommagée à une jonction saine.
     - Une image rend uniquement des unités de son côté de la jonction, même quand les PTS bruts des deux côtés se recouvrent.
     - Une rupture donne une seule époque, même si le PCR suivant porte discontinuity_indicator.
     - Au-delà de 4 096 discontinuités déclarées dans un programme, la dernière époque s'étend, sans jamais rendre une image complète avec des unités mêlées.

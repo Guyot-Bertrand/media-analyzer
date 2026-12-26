@@ -5,7 +5,7 @@
 // URL récentes sont entières (identifiants compris, sauf réglage « Ne pas mémoriser les identifiants
 // dans les récents ») : en choisir une remplit le champ avec l'URL mémorisée.
 //
-// « Télécharger puis ouvrir » (M8c, NET.DL.01, NET.DL.02 ; Ruling 35, décision du porteur) : la
+// « Télécharger puis ouvrir » (M8c, M8d ; NET.DL.01 à NET.DL.03 ; Ruling 35, décision du porteur) : la
 // case et un seul bouton « Ouvrir » ; la case décide (Entrée aussi). Case décochée à chaque
 // ouverture du dialogue (cochée seulement au retour d'un vrai échec de téléchargement,
 // `downloadChecked`, Ruling 31) ; sous elle, la destination (espace de travail par défaut, ou
@@ -13,10 +13,8 @@
 // `onDestChange`). Décochée : « Ouvrir » ouvre l'URL directement (`onOpen`) ; une URL de playlist
 // d'après son extension (`.m3u8`, `.mpd`, requête ignorée) reçoit un avertissement ambre discret
 // (ouverte depuis le serveur, cocher la case pour une copie locale) ; sans extension, rien (jamais
-// deviné). Cochée : « Ouvrir » rend l'URL à `onDownload` (une playlist HLS passe par la fenêtre
-// de copie locale, voir `openFlow`) ; une URL DASH (`.mpd`, ou genre lu par le moteur au retour)
-// reçoit un simple message : la copie locale DASH vient en M8d (NET.DL.03), et « Ouvrir » ne fait
-// rien tant que la case est cochée. Retour d'un échec : le message (`failure`) est dit dans le
+// deviné). Cochée : « Ouvrir » rend l'URL à `onDownload`, sans avertissement (une playlist HLS ou
+// un MPD passe par la fenêtre de copie locale de son format, voir `openFlow`). Retour d'un échec : le message (`failure`) est dit dans le
 // dialogue.
 import type { DownloadDest } from "@contract";
 import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
@@ -45,19 +43,10 @@ const DEST_KEYS: Record<DownloadDest, { label: string; tip: string }> = {
   downloads: { label: "open-url-dest-downloads", tip: "open-url-dest-downloads-tip" },
 };
 
-/** Genre d'une playlist refusée au téléchargement, d'après le contenu lu (paramètre `kind`). */
-export type PlaylistKind = "hls" | "dash";
-
 /** Échec d'un téléchargement, dit dans le dialogue au retour : message, précision du moteur. */
 export interface DownloadFailureText {
   message: string;
   detail: string | null;
-  /**
-   * La ressource est une playlist (`download-is-playlist`) dont le moteur dit le genre : pas un
-   * échec (HLS va à la copie locale sans revenir ici ; DASH revient avec le message « copie DASH
-   * pas encore disponible »). `null` : échec ordinaire.
-   */
-  playlist: PlaylistKind | null;
 }
 
 export function OpenUrlDialog({
@@ -70,6 +59,7 @@ export function OpenUrlDialog({
   failure = null,
   onDestChange,
   onDownload,
+  forgetCredentials = false,
 }: {
   /** Saisie de départ (échec d'une ouverture : l'URL tapée). */
   initial?: string;
@@ -87,6 +77,8 @@ export function OpenUrlDialog({
   onDestChange?: (dest: DownloadDest) => void;
   /** « Ouvrir », la case cochée. */
   onDownload?: (url: string, dest: DownloadDest) => void;
+  /** Les identifiants sont retirés des récents (`prefs.forgetUrlCredentials`). */
+  forgetCredentials?: boolean;
 }): JSX.Element {
   useModal();
   const t = useT();
@@ -101,13 +93,10 @@ export function OpenUrlDialog({
   const checked = validateUrl(value);
   const canDownload = onDownload !== undefined;
   const urls = recents.filter((r) => r.kind === "url");
-  // Manifeste DASH lu par le moteur au lieu d'une ressource seule (retour, case décochée).
-  const dashRead = shownFailure?.playlist === "dash";
-  // Copie locale DASH demandée : pas avant M8d.
-  const dashLater = canDownload && checked.ok && ((download && isDashUrl(checked.url)) || dashRead);
+  // Ce que dit l'infobulle suit le réglage « Ne pas mémoriser les identifiants dans les récents ».
+  const recentTip = t(forgetCredentials ? "open-url-recent-bare-tip" : "open-url-recent-tip");
   // Ouverture directe d'une playlist reconnue à son extension : avertissement discret.
-  const directWarn = canDownload && !download && checked.ok && !dashRead && (isHlsUrl(checked.url) || isDashUrl(checked.url));
-  const blocked = !checked.ok || (download && dashLater);
+  const directWarn = canDownload && !download && checked.ok && (isHlsUrl(checked.url) || isDashUrl(checked.url));
 
   useEffect(() => {
     const before = document.activeElement;
@@ -116,7 +105,7 @@ export function OpenUrlDialog({
   }, []);
 
   const confirm = (): void => {
-    if (!checked.ok || blocked) return;
+    if (!checked.ok) return;
     if (download && onDownload !== undefined) onDownload(checked.url, dest);
     else onOpen(checked.url);
   };
@@ -255,12 +244,7 @@ export function OpenUrlDialog({
             <span>{t("open-url-direct-warn")}</span>
           </div>
         )}
-        {dashLater && (
-          <div className="open-url-note" role="status" data-testid="open-url-dash-later">
-            {t("open-url-dash-later")}
-          </div>
-        )}
-        {shownFailure !== null && shownFailure.playlist === null && (
+        {shownFailure !== null && (
           <div className="open-url-failure" role="alert" data-testid="open-url-failure">
             <Led state="err" size={12} label={t(LED_LABEL_IDS.err)} />
             <div className="open-url-failure-text">
@@ -278,7 +262,7 @@ export function OpenUrlDialog({
                 const { name, host } = urlParts(url);
                 return (
                   <li key={url}>
-                    <Tooltip content={r.insecureTls === true ? `${t("open-url-recent-tip")}\n${t("open-url-recent-cert-tip")}` : t("open-url-recent-tip")}>
+                    <Tooltip content={r.insecureTls === true ? `${recentTip}\n${t("open-url-recent-cert-tip")}` : recentTip}>
                       <button
                         type="button"
                         className="open-url-recent-row"
@@ -323,7 +307,7 @@ export function OpenUrlDialog({
               type="button"
               className="button button-primary"
               data-testid="open-url-open"
-              aria-disabled={blocked || undefined}
+              aria-disabled={!checked.ok || undefined}
               onClick={confirm}
             >
               {t("open-url-open")}

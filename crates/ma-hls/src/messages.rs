@@ -55,6 +55,12 @@ pub const HLS_DATERANGE_INVALID: MsgDef = MsgDef {
     id: "hls-daterange-invalid",
     params: &["id", "reason"],
 };
+/// Information : segments déclarés absents par `EXT-X-GAP` (`count`), ni lus ni contrôlés ; un
+/// constat par playlist, à la ligne du premier.
+pub const HLS_GAP_SEGMENTS: MsgDef = MsgDef {
+    id: "hls-gap-segments",
+    params: &["count"],
+};
 /// Avertissement : coupure sans retour ; `kind` : `cue` (`EXT-X-CUE-OUT` sans `EXT-X-CUE-IN`,
 /// `id` = `"none"`) ou `scte35` (`SCTE35-OUT` sans `SCTE35-IN` de même `ID`).
 pub const HLS_CUE_UNMATCHED: MsgDef = MsgDef {
@@ -106,6 +112,7 @@ pub const MESSAGES: &[MsgDef] = &[
     HLS_LIVE_PLAYLIST,
     HLS_ENCRYPTED,
     HLS_DATERANGE_INVALID,
+    HLS_GAP_SEGMENTS,
     HLS_CUE_UNMATCHED,
     HLS_GROUP_MISSING,
     HLS_INVALID_URI,

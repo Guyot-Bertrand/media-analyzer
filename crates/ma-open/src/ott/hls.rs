@@ -29,7 +29,7 @@ use ma_store::{Store, StoreError, Workspace};
 use ma_ts::detect_format;
 use url::Url;
 
-use super::events::manifest_events;
+use super::events::{manifest_events, playlist_name};
 use super::manifest::{OttFormat, OttManifest, OttMedia, OttRendition, OttVariant};
 use super::reconstruct::Reconstructed;
 use super::table::{InitPlan, SegmentOrigin, SegmentPlan};
@@ -39,7 +39,8 @@ use super::{
 };
 use crate::bmff::{BmffExtras, BmffMedia, BmffReader, detect_bmff};
 use crate::messages::{
-    OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE, OTT_ENCRYPTED_NOT_INDEXED, OTT_SEGMENT_LOST,
+    HLS_PLAYLIST_NOT_COPIED, HLS_PLAYLIST_UNREACHABLE, OTT_AUDIO_RENDITION_M9,
+    OTT_ENCRYPTED_NO_DECODE, OTT_ENCRYPTED_NOT_INDEXED, OTT_SEGMENT_LOST,
 };
 use crate::readers::{TsExtras, TsReader};
 use crate::registry::{
@@ -126,6 +127,7 @@ impl FormatReader for HlsReader {
                 cancel,
                 workspace,
                 reconstructed: None,
+                dash_indexes: None,
             };
             return open_variant((&self.ts, &self.bmff), &manifest, which, vi, store);
         }
@@ -142,11 +144,12 @@ impl FormatReader for HlsReader {
 }
 
 /// Variante ouverte d'office : celle d'une playlist média ouverte directement, ou la seule
-/// variante vidéo lisible d'un maître.
+/// variante vidéo d'un maître, si sa playlist a été lue (joignable, et copiée dans une copie
+/// locale).
 pub(crate) fn auto_variant(m: &OttManifest) -> Option<VariantRef> {
     let mut video = m.variants.iter().filter(|v| is_video(v));
-    let first = video.next()?;
-    (video.next().is_none() && first.error.is_none()).then_some(VariantRef::Variant(first.id))
+    let first = VariantRef::Variant(video.next()?.id);
+    (video.next().is_none() && m.playlist(first).is_some()).then_some(first)
 }
 
 /// Variante vidéo : une résolution, aucun `CODECS`, ou un codec vidéo dans `CODECS`.
@@ -175,8 +178,8 @@ pub fn open_manifest(
     read_manifest(loc, None, resolver, cancel)
 }
 
-/// Emplacement d'une playlist, contre lequel ses URI se résolvent.
-fn base_url(loc: &Location) -> Result<Url, OpenError> {
+/// Emplacement d'une playlist (ou d'un MPD), contre lequel ses URI se résolvent.
+pub(super) fn base_url(loc: &Location) -> Result<Url, OpenError> {
     match loc {
         Location::Url(u) => Ok(u.clone()),
         Location::File(p) => {
@@ -198,28 +201,48 @@ fn base_url(loc: &Location) -> Result<Url, OpenError> {
 /// (après redirection, RFC 3986 §5.1.3), sinon `requested`. Règle d'origine (Rulings 11 et 36) :
 /// une playlist demandée en http(s) garde une base http(s) ; toute autre URL finale est refusée
 /// (`ma-net` ne suit déjà que celles-là).
-fn final_base(src: &Source, requested: &Url) -> Result<Url, IoError> {
-    let Some(text) = src.final_location() else {
-        return Ok(requested.clone());
+pub(super) fn final_base(src: &Source, requested: &Url) -> Result<Url, IoError> {
+    let refused = |_| IoError::Net {
+        kind: NetErrorKind::Refused,
+        url: shown_url(requested),
     };
+    let last = src.final_location().map(|t| Url::parse(&t)).transpose();
+    final_url(last.map_err(refused)?, requested)
+}
+
+/// [`final_base`] d'une URL finale déjà connue.
+pub(super) fn final_url(last: Option<Url>, requested: &Url) -> Result<Url, IoError> {
     let web = |u: &Url| matches!(u.scheme(), "http" | "https");
-    match Url::parse(&text) {
-        Ok(u) if !web(requested) || web(&u) => Ok(u),
-        _ => Err(IoError::Net {
+    match last {
+        None => Ok(requested.clone()),
+        Some(u) if !web(requested) || web(&u) => Ok(u),
+        Some(_) => Err(IoError::Net {
             kind: NetErrorKind::Refused,
             url: shown_url(requested),
         }),
     }
 }
 
-/// Texte d'une ressource (au plus [`MAX_TEXT_BYTES`]) et base de ses URI relatives
-/// ([`final_base`] de `requested`) ; `opened` : source déjà ouverte et sa tête.
+/// Texte d'une playlist (UTF-8, avec pertes) et base de ses URI relatives : [`read_bytes`].
 fn read_text(
     loc: &Location,
     requested: &Url,
     opened: Option<(&Source, &[u8])>,
     resolver: &Arc<dyn Resolver>,
 ) -> Result<(String, Url), IoError> {
+    let (bytes, base) = read_bytes(loc, requested, opened, resolver)?;
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), base))
+}
+
+/// Octets d'une ressource (au plus [`MAX_TEXT_BYTES`]) et base de ses URI relatives
+/// ([`final_base`] de `requested`) ; `opened` : source déjà ouverte et sa tête. Le décodage
+/// revient à l'appelant (HLS : UTF-8 avec pertes ; DASH : `ma_dash::parse`, R4).
+pub(super) fn read_bytes(
+    loc: &Location,
+    requested: &Url,
+    opened: Option<(&Source, &[u8])>,
+    resolver: &Arc<dyn Resolver>,
+) -> Result<(Vec<u8>, Url), IoError> {
     let shown = shown_url(requested);
     let fresh;
     let (src, head) = if let Some((s, h)) = opened {
@@ -241,7 +264,7 @@ fn read_text(
     } else {
         read_range(src, 0..len)?
     };
-    Ok((String::from_utf8_lossy(&bytes).into_owned(), base))
+    Ok((bytes, base))
 }
 
 /// Genre d'échec réseau d'une erreur de lecture de playlist.
@@ -257,7 +280,7 @@ pub(crate) fn net_kind(e: &IoError) -> NetErrorKind {
 }
 
 /// Erreur d'ouverture du manifeste lui-même.
-fn open_error(e: IoError) -> OpenError {
+pub(super) fn open_error(e: IoError) -> OpenError {
     match e {
         IoError::Net {
             kind: NetErrorKind::Cancelled,
@@ -303,23 +326,39 @@ fn read_manifest(
             m
         }
         Playlist::Master(master) => {
-            let mut m = from_master(loc, &master, findings, resolver, cancel)
+            // Copie locale partielle : ce qui n'a pas été copié garde son URL distante (T-I4).
+            let copied = matches!(loc, Location::File(p) if super::copy::read_origin(p).is_some());
+            let mut m = from_master((loc, copied), &master, findings, resolver, cancel)
                 .ok_or(OpenError::Abandoned)?;
             m.texts.insert("master".to_string(), text);
             m
         }
     };
-    // Copie locale (`NET.DL.02`) : origine lue à côté du manifeste ouvert en fichier.
+    attach_local_copy(&mut manifest, loc, cancel)?;
+    Ok(Arc::new(manifest))
+}
+
+/// Copie locale (`NET.DL.02`, `NET.DL.03`) : origine lue à côté du manifeste ouvert en fichier
+/// (playlist HLS ou MPD), puis ses textes d'origine (`local_copy`, `originals`, `copy_root`,
+/// R26). Rien pour un manifeste distant.
+///
+/// # Errors
+/// `Abandoned` si `cancel` est levé pendant le relevé des originaux.
+pub(super) fn attach_local_copy(
+    manifest: &mut OttManifest,
+    loc: &Location,
+    cancel: &AtomicBool,
+) -> Result<(), OpenError> {
     if let Location::File(p) = loc {
         manifest.local_copy = super::copy::read_origin(p);
         if manifest.local_copy.is_some()
             && let Some(root) = p.parent()
         {
-            manifest.originals = local_originals(&manifest, p, root, cancel)?;
+            manifest.originals = local_originals(manifest, p, root, cancel)?;
             manifest.copy_root = Some(root.to_path_buf());
         }
     }
-    Ok(Arc::new(manifest))
+    Ok(())
 }
 
 /// Playlists lues d'une copie locale (`NET.DL.02`) qui ont un texte d'origine (`<nom>.orig`) :
@@ -339,7 +378,10 @@ fn local_originals(
             .and_then(|u| u.to_file_path().ok())
     };
     let mut wanted: Vec<(String, Option<std::path::PathBuf>)> = Vec::new();
-    if m.media_only {
+    if m.format == OttFormat::Dash {
+        // Un MPD est un seul texte (`"master"`).
+        wanted.push(("master".to_owned(), Some(manifest.to_path_buf())));
+    } else if m.media_only {
         wanted.push(("variant:0".to_owned(), Some(manifest.to_path_buf())));
     } else {
         wanted.push(("master".to_owned(), Some(manifest.to_path_buf())));
@@ -397,6 +439,9 @@ fn media_only(
         local_copy: None,
         originals: HashMap::new(),
         copy_root: None,
+        first_absent: false,
+        messages: Vec::new(),
+        dash: None,
     }
 }
 
@@ -440,13 +485,19 @@ pub(crate) fn key_info(k: &Key) -> KeyInfo {
 }
 
 /// Première clé d'une méthode autre que `NONE` de la playlist.
-fn first_key(media: &MediaPlaylist) -> Option<KeyInfo> {
+pub(super) fn first_key(media: &MediaPlaylist) -> Option<KeyInfo> {
     media
         .segments
         .iter()
         .filter_map(|s| s.key.as_deref())
         .find(|k| k.method != KeyMethod::None)
         .map(key_info)
+}
+
+/// Conteneur en clair sous la clé `key` d'une playlist : sans clé, ou `SAMPLE-AES` et ses
+/// variantes, qui ne chiffrent que les échantillons.
+pub(super) fn clear_container(key: Option<&KeyInfo>) -> bool {
+    key.is_none_or(|k| k.method.starts_with("SAMPLE-AES"))
 }
 
 /// Résumé d'une playlist média dans sa variante.
@@ -462,11 +513,33 @@ fn summarize(v: &mut OttVariant, media: &MediaPlaylist) {
     v.live = media.is_live();
 }
 
+/// Message d'une playlist média de `which` (`uri`) qui n'a pas été lue : `error` donné,
+/// `hls-playlist-unreachable` avec sa raison (`HLS.CHECK.06`) ; sinon elle n'est pas dans la copie
+/// locale (`hls-playlist-not-copied`, `NET.DL.02`).
+fn unread_playlist(which: VariantRef, uri: &str, error: Option<&NetErrorKind>) -> Message {
+    let m = match error {
+        Some(kind) => {
+            let (code, status) = error_code(kind);
+            variant_message(OttFormat::Hls, &HLS_PLAYLIST_UNREACHABLE, Severity::Error)
+                .param("error", Param::Text(code.to_string()))
+                .param("status", Param::UInt(status))
+        }
+        None => variant_message(OttFormat::Hls, &HLS_PLAYLIST_NOT_COPIED, Severity::Info),
+    };
+    let m = match which {
+        VariantRef::Variant(n) => m.param("variant", Param::UInt(u64::from(n))),
+        VariantRef::Rendition(_) => m,
+    };
+    m.param("playlist", Param::Text(playlist_name(which)))
+        .param("uri", Param::Text(uri.to_owned()))
+}
+
 /// Manifeste d'un maître : chaque playlist média (variantes, puis rendus qui en ont une) lue en
-/// parallèle. `None` : annulé.
+/// parallèle ; `copied` : le maître est une copie locale, où une playlist à l'URL distante n'a pas
+/// été copiée (dite, jamais demandée au serveur). `None` : annulé.
 #[allow(clippy::too_many_lines)] // une ligne par champ du manifeste
 fn from_master(
-    loc: &Location,
+    (loc, copied): (&Location, bool),
     master: &MasterPlaylist,
     findings: Vec<Finding>,
     resolver: &Arc<dyn Resolver>,
@@ -482,8 +555,23 @@ fn from_master(
             r.uri.as_ref().and_then(|u| u.url().ok()),
         ));
     }
-    let urls: Vec<Option<Url>> = jobs.iter().map(|(_, u)| u.clone()).collect();
+    let absent = |u: &Option<Url>| {
+        copied
+            && u.as_ref()
+                .is_some_and(|u| matches!(u.scheme(), "http" | "https"))
+    };
+    let urls: Vec<Option<Url>> = jobs
+        .iter()
+        .map(|(_, u)| u.clone().filter(|_| !absent(u)))
+        .collect();
     let (mut fetched, skipped) = fetch_all(&urls, resolver, cancel)?;
+    let mut messages = Vec::new();
+    // Une playlist hors budget est comptée par `ott-manifest-budget`, pas dite injoignable.
+    let mut unread = |slot: usize, which: VariantRef, uri: &str, error: Option<&NetErrorKind>| {
+        if absent(&jobs[slot].1) || (error.is_some() && !skipped[slot]) {
+            messages.push(unread_playlist(which, uri, error));
+        }
+    };
     let mut all_findings = findings;
     let mut playlists = vec!["master".to_string(); all_findings.len()];
     let mut variants = Vec::with_capacity(master.variants.len());
@@ -531,6 +619,7 @@ fn from_master(
             // URI qui ne se résout pas : variante injoignable, jamais choisie d'office.
             ov.error = Some(NetErrorKind::Protocol);
         }
+        unread(i, VariantRef::Variant(id), &ov.uri, ov.error.as_ref());
         if let Some(Some(media)) = variant_playlists.last() {
             summarize(&mut ov, media);
         }
@@ -542,23 +631,32 @@ fn from_master(
     let mut rendition_playlists = Vec::with_capacity(master.renditions.len());
     let n = master.variants.len();
     for (i, r) in master.renditions.iter().enumerate() {
-        let _ = take(n + i, &jobs[n + i].0, &mut rendition_playlists);
+        let id = u32::try_from(i).unwrap_or(u32::MAX);
+        let uri = r.uri.as_ref().map(|u| {
+            u.url()
+                .map_or_else(|_| u.as_written().to_string(), |u| shown_url(&u))
+        });
+        let error = take(n + i, &jobs[n + i].0, &mut rendition_playlists);
+        unread(
+            n + i,
+            VariantRef::Rendition(id),
+            uri.as_deref().unwrap_or_default(),
+            error.as_ref(),
+        );
         if let Some(Some(media)) = rendition_playlists.last() {
             live |= media.is_live();
             encrypted |= first_key(media).is_some();
         }
         renditions.push(OttRendition {
-            id: u32::try_from(i).unwrap_or(u32::MAX),
+            id,
             kind: r.kind,
             group_id: r.group_id.clone(),
             name: r.name.clone(),
             language: r.language.clone(),
             default: r.default,
             autoselect: r.autoselect,
-            uri: r.uri.as_ref().map(|u| {
-                u.url()
-                    .map_or_else(|_| u.as_written().to_string(), |u| shown_url(&u))
-            }),
+            uri,
+            error,
         });
     }
     Some(OttManifest {
@@ -573,13 +671,16 @@ fn from_master(
         variant_playlists,
         rendition_playlists,
         media_only: false,
-        budget_skipped: skipped,
+        budget_skipped: u32::try_from(skipped.iter().filter(|&&k| k).count()).unwrap_or(u32::MAX),
         independent_segments: master.independent_segments,
         variant_audio: master.variants.iter().map(|v| v.audio.clone()).collect(),
         texts,
         local_copy: None,
         originals: HashMap::new(),
         copy_root: None,
+        first_absent: false,
+        messages,
+        dash: None,
     })
 }
 
@@ -658,8 +759,8 @@ fn plan_fetches(urls: &[Option<Url>]) -> Plan {
 }
 
 /// Lit les playlists `urls` (`None` : rien à lire) sur [`NET_CONNECTIONS`] fils ; rend un
-/// résultat par entrée (`None` pour une entrée sans URL) et le nombre de playlists non lues
-/// faute de budget. Une URL répétée n'est lue qu'une fois (ses constats vont à sa première
+/// résultat par entrée (`None` pour une entrée sans URL) et si elle n'a pas été lue faute de
+/// budget. Une URL répétée n'est lue qu'une fois (ses constats vont à sa première
 /// entrée). Au plus [`MAX_MEDIA_PLAYLISTS`] URL lues, [`MAX_MANIFEST_TEXT_BYTES`] octets de
 /// texte et [`MAX_MANIFEST_SEGMENTS`] segments en tout : au-delà, les entrées restantes valent
 /// `TooLarge` et plus aucune requête ne part. Annulé : `None`, sans attendre les fils (ils
@@ -668,7 +769,7 @@ fn fetch_all(
     urls: &[Option<Url>],
     resolver: &Arc<dyn Resolver>,
     cancel: &AtomicBool,
-) -> Option<(Vec<Option<Fetched>>, u32)> {
+) -> Option<(Vec<Option<Fetched>>, Vec<bool>)> {
     let Plan {
         mut out,
         todo,
@@ -759,7 +860,6 @@ fn fetch_all(
         });
         skipped[i] = skipped[j];
     }
-    let skipped = u32::try_from(skipped.iter().filter(|&&k| k).count()).unwrap_or(u32::MAX);
     Some((out, skipped))
 }
 
@@ -788,7 +888,9 @@ pub(crate) fn plan_of(media: &MediaPlaylist) -> Vec<SegmentPlan> {
             declared_duration: Some(s.duration),
             byterange: s.byterange,
             discontinuity: s.discontinuity,
+            gap: s.gap,
             init: None,
+            dash: None,
             key: s
                 .key
                 .as_ref()
@@ -846,9 +948,13 @@ pub(crate) fn report(store: &Arc<Store>, msgs: Vec<Message>) {
     }
 }
 
-/// Message d'un rendu, d'un chiffrement.
-fn variant_message(def: &'static ma_core::MsgDef, severity: Severity) -> Message {
-    Message::new(def, severity, Family::Hls, VARIANT_SUB_FAMILY)
+/// Message d'un rendu, d'un chiffrement, de la famille du manifeste (R6).
+pub(super) fn variant_message(
+    format: OttFormat,
+    def: &'static ma_core::MsgDef,
+    severity: Severity,
+) -> Message {
+    Message::new(def, severity, format.family(), VARIANT_SUB_FAMILY)
 }
 
 /// Code du genre d'échec dans `ott-segment-lost` (sélecteur du catalogue).
@@ -869,19 +975,23 @@ pub(crate) fn error_code(kind: &NetErrorKind) -> (&'static str, u64) {
 pub(crate) struct LostSegments {
     table: Arc<SegmentTable>,
     seen: Vec<bool>,
+    /// Famille des messages : celle du manifeste (R6).
+    family: Family,
 }
 
 impl LostSegments {
     pub(crate) fn new(table: Arc<SegmentTable>) -> LostSegments {
         let n = table.len() as usize;
         LostSegments {
+            family: table.format().family(),
             table,
             seen: vec![false; n],
         }
     }
 
     /// Messages des segments passés à `Missing` depuis l'appel précédent, puis ceux de la table
-    /// (`store-cache-full`).
+    /// (`store-cache-full`). Un segment déclaré absent (`EXT-X-GAP`) n'en a pas ; un segment
+    /// reconstitué, hors du manifeste, n'est qu'une information.
     pub(crate) fn drain(&mut self) -> Vec<Message> {
         let mut out = Vec::new();
         for (i, seen) in self.seen.iter_mut().enumerate() {
@@ -894,14 +1004,22 @@ impl LostSegments {
             };
             *seen = true;
             let fixed = self.table.fixed(i);
+            if fixed.gap {
+                continue;
+            }
             let (code, status) = error_code(&kind);
+            let severity = if fixed.origin == SegmentOrigin::Reconstructed {
+                Severity::Info
+            } else {
+                Severity::Error
+            };
             let mut m = Message::new(
                 &OTT_SEGMENT_LOST,
-                Severity::Error,
-                Family::Hls,
+                severity,
+                self.family,
                 SEGMENTS_SUB_FAMILY,
             )
-            .param("number", Param::UInt(u64::from(i)))
+            .param("number", Param::UInt(fixed.shown_number()))
             .param("error", Param::Text(code.to_string()))
             .param("status", Param::UInt(status))
             .param("segment", Param::UInt(u64::from(i)))
@@ -960,7 +1078,8 @@ fn variant_plan(
 }
 
 /// Ouvre la variante ou le rendu `which` de `manifest` depuis le modèle déjà lu (aucune
-/// relecture de playlist, décision 3). Voir le module.
+/// relecture de playlist, décision 3). Voir le module ; un MPD est lu par
+/// [`super::dash::open_representation`].
 pub(crate) fn open_variant(
     (ts, bmff): (&TsReader, &BmffReader),
     manifest: &Arc<OttManifest>,
@@ -968,6 +1087,10 @@ pub(crate) fn open_variant(
     input: VariantInput,
     store: Arc<Store>,
 ) -> Result<Box<dyn MediaFile>, OpenError> {
+    if manifest.format == OttFormat::Dash {
+        return super::dash::open_representation((ts, bmff), manifest, which, input, store);
+    }
+    let variant_message = |def, severity| variant_message(manifest.format, def, severity);
     let (playlist, rendition) = playlist_of(manifest, which)?;
     let ott = |table: Option<Arc<SegmentTable>>| OttMedia {
         manifest: Arc::clone(manifest),
@@ -1026,9 +1149,7 @@ pub(crate) fn open_variant(
         return only(store, Some(table), msgs, input.cancel);
     }
     let key = first_key(&playlist);
-    let sample_aes = key
-        .as_ref()
-        .is_some_and(|k| k.method.starts_with("SAMPLE-AES"));
+    let sample_aes = key.is_some() && clear_container(key.as_ref());
     if let Some(k) = key.as_ref().filter(|_| !sample_aes) {
         // AES-128 (ou méthode inconnue) : conteneur chiffré, rien n'est indexé (décision 10).
         let mut msgs = LostSegments::new(Arc::clone(&table)).drain();
@@ -1047,6 +1168,7 @@ pub(crate) fn open_variant(
     }
     if fmp4 {
         let extras = BmffExtras {
+            iframes_only: playlist.iframes_only,
             table: Arc::clone(&table),
             ott: Some(ott(Some(Arc::clone(&table)))),
             session: input.cancel,
@@ -1069,7 +1191,7 @@ pub(crate) fn open_variant(
 /// Limites qui touchent un segment reconstitué (HLS.RECON.06) : octet virtuel de début de chaque
 /// segment reconstitué, et du 1er segment listé quand des segments reconstitués le précèdent
 /// (`before` lignes avant lui). Lues par les messages seulement (gravité et marque).
-fn soft_boundaries(table: &SegmentTable, before: usize) -> Arc<[u64]> {
+pub(super) fn soft_boundaries(table: &SegmentTable, before: usize) -> Arc<[u64]> {
     let mut out: Vec<u64> = (0..table.len())
         .filter(|&i| {
             (before > 0 && i as usize == before)
@@ -1093,7 +1215,10 @@ const PROBE_MAX_LOST: usize = 16;
 /// (`ReadAt::resume_point`, qui marque le segment perdu et sa discontinuité), et le début du TS
 /// est cherché à partir de là. Seuls l'annulation, plus de [`PROBE_MAX_LOST`] segments perdus ou
 /// une variante sans segment lisible la refusent.
-fn probe_variant(src: &SegmentedSource, table: &SegmentTable) -> Result<FormatKind, OpenError> {
+pub(super) fn probe_variant(
+    src: &SegmentedSource,
+    table: &SegmentTable,
+) -> Result<FormatKind, OpenError> {
     let total = table.total_len();
     if total == 0 {
         return Err(OpenError::Empty);
@@ -1165,8 +1290,10 @@ pub(crate) fn single_segment_plan(fragment: Url, init: Url) -> (Vec<SegmentPlan>
         declared_duration: None,
         byterange: None,
         discontinuity: false,
+        gap: false,
         key: None,
         init: Some(0),
+        dash: None,
     };
     (
         vec![seg],
@@ -1205,6 +1332,7 @@ pub(crate) fn open_single_fmp4(
         Err(e) => return Err(open_error(e)),
     };
     let extras = BmffExtras {
+        iframes_only: false,
         table: Arc::clone(&table),
         ott: None,
         session: input.cancel,
@@ -1218,7 +1346,7 @@ pub(crate) fn open_single_fmp4(
 ///
 /// # Errors
 /// Celles de [`probe_bmff`].
-fn open_fmp4(
+pub(super) fn open_fmp4(
     src: SegmentedSource,
     table: &SegmentTable,
     (workspace, extras): (Arc<Workspace>, BmffExtras),
@@ -1279,11 +1407,19 @@ fn read_full(src: &SegmentedSource, offset: u64, buf: &mut [u8]) -> Result<usize
 }
 
 /// Playlist média de la variante ou du rendu `which` (et le rendu), lue à l'ouverture du
-/// manifeste.
+/// manifeste. Non lue sans erreur : absente de la copie locale ouverte ([`from_master`]).
 pub(crate) fn playlist_of(
     manifest: &OttManifest,
     which: VariantRef,
 ) -> Result<(Arc<MediaPlaylist>, Option<&OttRendition>), OpenError> {
+    let unread = |error: &Option<NetErrorKind>, uri: &str| match error {
+        Some(kind) => OpenError::Io(IoError::Net {
+            kind: kind.clone(),
+            url: uri.to_owned(),
+        }),
+        None if manifest.local_copy.is_some() => OpenError::NotCopied,
+        None => OpenError::NotFound,
+    };
     Ok(match which {
         VariantRef::Variant(n) => {
             let v = manifest
@@ -1295,16 +1431,7 @@ pub(crate) fn playlist_of(
                 .get(n as usize)
                 .cloned()
                 .flatten();
-            match (p, &v.error) {
-                (Some(p), _) => (p, None),
-                (None, Some(kind)) => {
-                    return Err(OpenError::Io(IoError::Net {
-                        kind: kind.clone(),
-                        url: v.uri.clone(),
-                    }));
-                }
-                (None, None) => return Err(OpenError::NotFound),
-            }
+            (p.ok_or_else(|| unread(&v.error, &v.uri))?, None)
         }
         VariantRef::Rendition(n) => {
             let r = manifest
@@ -1315,8 +1442,12 @@ pub(crate) fn playlist_of(
                 .rendition_playlists
                 .get(n as usize)
                 .cloned()
-                .flatten()
-                .ok_or(OpenError::NotFound)?;
+                .flatten();
+            let p = match &r.uri {
+                Some(uri) => p.ok_or_else(|| unread(&r.error, uri))?,
+                // Rendu porté par les variantes : aucune playlist à lui.
+                None => p.ok_or(OpenError::NotFound)?,
+            };
             (p, Some(r))
         }
     })
@@ -1367,7 +1498,10 @@ impl OttOnly {
 
 impl MediaFile for OttOnly {
     fn format(&self) -> FormatKind {
-        FormatKind::Other(HLS_READER)
+        FormatKind::Other(match self.ott.manifest.format {
+            OttFormat::Hls => HLS_READER,
+            OttFormat::Dash => super::dash::DASH_READER,
+        })
     }
 
     fn videos(&self) -> Vec<crate::VideoTrack> {

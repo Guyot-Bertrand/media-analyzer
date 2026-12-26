@@ -428,6 +428,89 @@ fn truncated_fmp4_keeps_frames_before_the_cut() {
         .collect();
     assert!(!cut.is_empty(), "{msgs:?}");
     assert!(cut.iter().all(|x| x.severity == ma_core::Severity::Warning));
+    // La boîte coupée, avec son offset, une seule fois (Ruling 36 de M8b).
+    assert_eq!(structure(&msgs), [("mp4-box-truncated", last_mdat as u64)]);
+}
+
+/// Constats de structure des boîtes : identifiant et offset.
+fn structure(msgs: &[StoredMessage]) -> Vec<(&str, u64)> {
+    msgs.iter()
+        .filter(|m| m.id.starts_with("mp4-box-"))
+        .map(|m| (m.id.as_str(), m.offset.expect("offset")))
+        .collect()
+}
+
+/// Boîtes de premier niveau de type `kind` : leurs offsets.
+fn offsets_of(bytes: &[u8], kind: [u8; 4]) -> Vec<usize> {
+    let all = top_level(bytes);
+    all.iter().filter(|b| b.1 == kind).map(|b| b.0).collect()
+}
+
+/// fMP4 indexé depuis la mémoire jusqu'à la fin : images de la vidéo, constats de structure.
+fn structure_of(bytes: Vec<u8>) -> (u32, Vec<(String, u64)>) {
+    let src = Arc::new(Gated::new(bytes, u64::MAX));
+    let m = open_gated(&src, &BmffReader::default());
+    wait_end(&m).unwrap();
+    let found = structure(&messages(&m))
+        .into_iter()
+        .map(|(id, at)| (id.to_owned(), at))
+        .collect();
+    (m.source(1).unwrap().len(), found)
+}
+
+/// Boîte de premier niveau abîmée après le `moov` : la lecture s'arrête là (rien ne dit où est la
+/// suivante), et le dit, avec la boîte et son offset (MP4.PARSE.01, MP4.CHECK.02).
+#[ma_trace::covers("MP4.PARSE.01", "MP4.CHECK.02")]
+#[test]
+fn damaged_box_between_fragments_is_reported() {
+    let bytes = fmp4(100, 10, true);
+    // Rien à dire du fichier sain.
+    assert_eq!(structure_of(bytes.clone()), (100, vec![]));
+    // Taille du 6e `moof` : 4, moins que son en-tête.
+    let moof = offsets_of(&bytes, *b"moof")[5];
+    let mut b = bytes.clone();
+    patch_u32(&mut b, moof, 4);
+    let expected = vec![("mp4-box-size-invalid".to_owned(), moof as u64)];
+    assert_eq!(structure_of(b), (50, expected));
+    // Taille du 6e `mdat` au-delà de la fin du fichier, données entières : ses images restent.
+    let mdat = offsets_of(&bytes, *b"mdat")[5];
+    let mut b = bytes.clone();
+    patch_u32(&mut b, mdat, 0x7000_0000);
+    let expected = vec![("mp4-box-truncated".to_owned(), mdat as u64)];
+    assert_eq!(structure_of(b), (60, expected));
+}
+
+/// Fichier coupé dans le `styp` ou dans le `moof` du dernier fragment, ou dans un en-tête : dit
+/// une fois, à la boîte en cause.
+#[ma_trace::covers("MP4.PARSE.01", "MP4.CHECK.02")]
+#[test]
+fn cut_before_the_last_samples_is_reported() {
+    let bytes = fmp4(100, 10, true);
+    let styp = *offsets_of(&bytes, *b"styp").last().unwrap();
+    let moof = *offsets_of(&bytes, *b"moof").last().unwrap();
+    for (cut, at, id) in [
+        (styp + 10, styp, "mp4-box-truncated"),
+        (moof + 12, moof, "mp4-box-truncated"),
+        (moof + 5, moof, "mp4-box-header-truncated"),
+    ] {
+        let expected = vec![(id.to_owned(), at as u64)];
+        assert_eq!(structure_of(bytes[..cut].to_vec()), (90, expected), "{cut}");
+    }
+}
+
+/// `moov` coupé par la fin du fichier : jugé par la lecture de l'arbre, pas une 2e fois par celle
+/// des fragments.
+#[test]
+fn boxes_up_to_the_moov_are_judged_once() {
+    let mut b = fmp4(20, 10, false);
+    let moov = offsets_of(&b, *b"moov")[0];
+    let end = offsets_of(&b, *b"styp")[0];
+    b.truncate(end);
+    let size = u32::try_from(end - moov).unwrap();
+    patch_u32(&mut b, moov, size + 100);
+    let (_, found) = structure_of(b);
+    let n = found.iter().filter(|f| f.1 == moov as u64).count();
+    assert_eq!(n, 1, "{found:?}");
 }
 
 /// `mvex` hors de la tête lue à l'ouverture (`moov` plus grand que la tête) : film fragmenté

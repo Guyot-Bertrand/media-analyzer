@@ -207,3 +207,62 @@ export function fragmentFiles(name: string): FragmentFiles {
   if (f === undefined) throw new Error(`${name} : [file.fragment] absent de corpus/manifest.toml`);
   return { segment: String(f["segment"]), init: String(f["init"]), bad_init: String(f["bad_init"]) };
 }
+
+/** Representation d'une entrée DASH (`[[file.representation]]`), dans l'ordre du MPD. */
+export interface DashRepresentation {
+  id: string;
+  /** `video` ou `audio`. */
+  kind: string;
+  /** « `WxH` » (vidéo) ; vide pour l'audio. */
+  size: string;
+  /** `@bandwidth`, en bit/s. */
+  bitrate: number;
+  /** Segments de média écrits. */
+  segments: number;
+}
+
+/** Message de famille `Dash` ou `Mp4` attendu (`[[file.dash_expect]]`) ; liste exhaustive d'une entrée. */
+export interface DashExpect {
+  id: string;
+  /** Occurrences (1 par défaut). */
+  count: number;
+  /** Chemin de l'élément du MPD, s'il est donné. */
+  path?: string;
+}
+
+/** Entrée DASH (`[file.dash]`), ses Representations et ses messages attendus. */
+export interface DashLayout {
+  /** Nom du MPD dans le dossier de l'entrée. */
+  mpd: string;
+  /** `template_number`, `template_time`, `timeline_number`, `list`, `single_file` ou `mixed`. */
+  addressing: string;
+  periods: number;
+  dynamic: boolean;
+  representations: DashRepresentation[];
+  expects: DashExpect[];
+}
+
+/** Entrée DASH `name` ; absente (entrée d'une autre sorte) ⇒ échec explicite. */
+export function dashLayout(name: string): DashLayout {
+  const f = manifestFile(name);
+  const d = f.lists["dash"]?.[0];
+  if (d === undefined) throw new Error(`${name} : [file.dash] absent de corpus/manifest.toml`);
+  return {
+    mpd: String(d["mpd"]),
+    addressing: String(d["addressing"]),
+    periods: Number(d["periods"]),
+    dynamic: d["dynamic"] === true,
+    representations: (f.lists["representation"] ?? []).map((r) => ({
+      id: String(r["id"]),
+      kind: String(r["kind"]),
+      size: r["size"] === undefined ? "" : String(r["size"]),
+      bitrate: Number(r["bitrate"]),
+      segments: Number(r["segments"]),
+    })),
+    expects: (f.lists["dash_expect"] ?? []).map((x) => ({
+      id: String(x["id"]),
+      count: x["count"] === undefined ? 1 : Number(x["count"]),
+      ...(x["path"] === undefined ? {} : { path: String(x["path"]) }),
+    })),
+  };
+}

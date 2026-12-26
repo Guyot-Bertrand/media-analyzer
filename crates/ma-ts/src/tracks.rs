@@ -784,6 +784,15 @@ impl TrackState {
         }
     }
 
+    /// Jonction déclarée devant `pkt` (voir `PesAssembler::junction`).
+    fn junction(&mut self, pkt: &ScannedPacket<'_>, lost: bool, sink: &mut dyn MessageSink) {
+        match &mut self.ex {
+            Extractor::Audio(a) => a.asm.junction(pkt, lost, sink),
+            Extractor::Pes(p) => p.asm.junction(pkt, lost, sink),
+            Extractor::Section(_) | Extractor::Undecided => {}
+        }
+    }
+
     /// Offset du paquet de début de la plus ancienne unité commencée mais pas encore rendue
     /// (PES ouvert, section en cours d'assemblage, trame audio dont des octets sont reçus).
     fn open_offset(&self) -> Option<u64> {
@@ -1264,6 +1273,20 @@ impl Units {
     pub(crate) fn track_of(&self, pid: u16) -> Option<(usize, u16)> {
         let i = usize::from(*self.slot.get(usize::from(pid))?).checked_sub(1)?;
         Some((i, self.states.get(i)?.as_ref()?.program))
+    }
+
+    /// Jonction déclarée devant `pkt`, 1er paquet de la piste `i` qui la suit (voir
+    /// `PesAssembler::junction`). Les sections suivent `discontinuity_indicator`.
+    pub(crate) fn junction(
+        &mut self,
+        i: usize,
+        pkt: &ScannedPacket<'_>,
+        lost: bool,
+        sink: &mut dyn MessageSink,
+    ) {
+        if let Some(state) = self.states.get_mut(i).and_then(Option::as_mut) {
+            state.junction(pkt, lost, sink);
+        }
     }
 
     /// Paquet de la piste `i` ; `epochs` : époques PCR vues jusqu'à ce paquet. Rend la piste

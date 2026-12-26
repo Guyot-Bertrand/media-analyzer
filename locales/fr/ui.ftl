@@ -49,6 +49,7 @@ err-unknown-frame = { $order ->
    *[pres] Image { $index } (ordre de présentation) inconnue dans la piste vidéo { $video }.
 }
 err-unknown-job = Tâche inconnue ou déjà terminée.
+err-unknown-download = Le moteur ne suit plus ce téléchargement : il a été relancé, ou le téléchargement est fini depuis longtemps.
 err-invalid-request = Requête refusée : champ « { $field } » incorrect.
 err-cancelled = Opération annulée.
 err-io-truncated = Le fichier a été tronqué pendant la lecture.
@@ -73,11 +74,13 @@ err-unsupported-no-reference-frame = Pas d’image de même instant dans la vid�
 err-unsupported-codec = Codec ou profil vidéo non pris en charge par le décodeur.
 err-unsupported-no-syntax = Syntaxe non disponible pour ce format de fichier.
 err-unsupported-encrypted = Variante chiffrée : images indexées et navigables, jamais décodées.
-err-unsupported-not-ott = Opération possible seulement sur un contenu OTT (manifeste HLS).
+err-unsupported-not-ott = Opération possible seulement sur un contenu OTT (manifeste HLS ou DASH).
 err-unsupported-not-mp4 = Opération possible seulement sur un fichier MP4 (ISO BMFF).
 err-unsupported-not-fragment = Un segment d'initialisation ne se désigne que pour un fragment ouvert seul.
+err-unsupported-not-copied = Absent de la copie locale : cette variante, ce rendu ou cette Representation n’a aucun fichier dans la copie (non choisi, échec de sa copie, ou fichiers retirés depuis). Pour l’analyser, ouvrir le manifeste d’origine ou refaire la copie.
 err-init-incompatible = Segment d'initialisation refusé ; le fragment reste ouvert.
 err-download = Échec du téléchargement.
+err-manifest = Manifeste illisible.
 err-unsupported-path-not-utf8 = Chemin du fichier non pris en charge : ce n’est pas du texte UTF-8.
 err-unsupported-other = Opération non prise en charge pour ce fichier.
 err-workspace = La base de travail n’a pas pu être créée ou utilisée.
@@ -137,7 +140,7 @@ about-version-unknown = Version inconnue : l’hôte n’a pas répondu
 info-dlg-close-tip = Fermer cette fenêtre
 toolbar-label = Barre d’outils
 tb-open = Ouvrir…
-tb-open-tip = Ouvrir un fichier : TS, ES brut, MP4/MOV/fMP4 ou playlist HLS
+tb-open-tip = Ouvrir un fichier : TS, ES brut, MP4/MOV/fMP4, playlist HLS ou MPD DASH
 tb-recent = Récents
 tb-recent-tip = Rouvrir un fichier ouvert récemment
 tb-export = Exporter la vue
@@ -207,6 +210,7 @@ led-off = Inactif
 state-loading = Chargement en cours…
 dlg-unreadable-title = Impossible de lire ce fichier
 dlg-unsupported-title = Format non pris en charge pour l’instant
+dlg-not-copied-title = Contenu absent de la copie locale
 dlg-engine-title = Le moteur ne répond plus
 dlg-failed-title = L’opération n’a pas abouti
 dlg-choose-file = Choisir un autre fichier…
@@ -405,6 +409,7 @@ data-mp4-fragment = fragment { $n }
 data-group-segment = Segment
 data-group-events = Événements actifs à cette image
 data-group-manifest = Manifeste maître
+data-group-manifest-dash = MPD
 data-group-variant = Variante choisie
 data-group-rendition = Rendu choisi
 data-codec = Codec
@@ -481,12 +486,13 @@ data-stat-skip = Saut / fusion
 data-stat-tip = Avec les décodeurs instrumentés (versions suivantes)
 data-tab-manifest = Manifeste
 data-tab-manifest-tip = Propriétés du manifeste maître et de la playlist choisie dans l’arbre
+data-tab-manifest-dash-tip = Propriétés du MPD
 data-seg-n = N°
 data-seg-n-tip = Rang du segment dans la variante (0 = premier segment connu), sur le nombre de segments
 data-seg-seq = Séquence
 data-seg-seq-tip = Numéro de séquence média (EXT-X-MEDIA-SEQUENCE + rang, RFC 8216 §4.3.3.2)
 data-seg-uri = URI
-data-seg-uri-tip = Nom du fichier du segment ; cliquer pour copier l’URL entière, sans identifiants
+data-seg-uri-tip = Nom du fichier du segment ; cliquer pour copier l’URL entière, identifiants compris
 data-seg-origin = Origine
 data-seg-origin-tip = Listé : dans le manifeste. Reconstitué : trouvé sur le serveur, hors du manifeste
 data-seg-start = Début
@@ -507,7 +513,7 @@ data-event-show-tip = Montrer cet événement dans Segments › Événements
 data-event-line = Manifeste, ligne { $line }
 data-event-line-tip = Montrer la balise de cet événement dans la vue Manifeste
 data-man-url = URL
-data-man-url-tip = URL du manifeste maître, sans identifiants
+data-man-url-tip = URL du manifeste maître, identifiants compris
 data-man-format = Format
 data-man-format-tip = Format du manifeste
 data-man-type = Type
@@ -544,6 +550,7 @@ data-var-access = Playlist
 data-var-access-tip = Lecture de la playlist de la variante
 data-var-reachable = lue
 data-var-unreachable = injoignable : { $reason }
+data-rend-access-tip = Lecture de la playlist du rendu
 data-rend-name = Nom
 data-rend-name-tip = NAME du rendu (EXT-X-MEDIA)
 data-rend-kind = Genre
@@ -621,6 +628,18 @@ report-sub-mp4-samples = Échantillons
 report-sub-mp4-fragments = Fragments
 report-sub-mp4-cmaf = CMAF
 report-sub-mp4-declared = Déclaré/mesuré
+report-family-dash = DASH
+report-sub-dash-mpd = MPD
+report-sub-dash-period = Period
+report-sub-dash-addressing = Adressage
+report-sub-dash-segmenttimeline = SegmentTimeline
+report-sub-dash-profile = Profil
+report-sub-dash-reachability = Joignabilité
+report-sub-dash-alignment = Alignement
+report-sub-dash-declared = Déclaré
+report-sub-dash-events = Événements
+report-sub-dash-protection = Protection
+report-sub-dash-live = Direct
 report-subfamily = Sous-famille
 report-subfamily-tip = Filtrer par sous-famille, nom exact (par exemple p1, continuity, h264)
 report-search = Rechercher dans les descriptions
@@ -676,6 +695,10 @@ report-empty = Aucun message
 report-empty-body = Aucun message enregistré pour ce fichier.
 report-empty-filtered = Aucun message ne correspond aux filtres
 report-empty-filtered-body = Modifier les filtres ou la recherche.
+report-empty-filtered-muted-body = { $n ->
+    [one] { $count } occurrence en sourdine, toutes gravités confondues, est comptée sans être listée.
+   *[other] { $count } occurrences en sourdine, toutes gravités confondues, sont comptées sans être listées.
+}
 report-empty-muted = { $n ->
     [one] { $count } occurrence en sourdine
    *[other] { $count } occurrences en sourdine
@@ -794,6 +817,7 @@ tree-variant-pending-tip = Analyse demandée : elle commence quand la reconstit
 tree-variant-analyzed-tip = Variante analysée
 tree-variant-error = Playlist injoignable : { $reason }
 tree-variant-error-tip = Playlist de la variante injoignable : { $reason }
+tree-rendition-error-tip = Playlist du rendu injoignable : { $reason }
 tree-variant-failed = Analyse refusée : { $reason }
 tree-variant-failed-tip = Analyse de la variante refusée : { $reason }
 tree-variant-listed = { $listed } listée
@@ -1007,7 +1031,7 @@ tr-seg-duration-measured-tip = Durée mesurée sur les PTS (segment reconstitué
 tr-seg-origin-listed-tip = Origine du segment : listé dans le manifeste
 tr-seg-origin-reconstructed-tip = Origine du segment : reconstitué (trouvé sur le serveur, hors du manifeste)
 tr-seg-copy = Copier l’URL du segment { $uri }
-tr-seg-copy-tip = Copier l’URL entière du segment, sans identifiants
+tr-seg-copy-tip = Copier l’URL entière du segment, identifiants compris
 tr-pid = PID
 tr-pid-tip = Limiter les indicateurs à un PID
 tr-program = Programme
@@ -1235,6 +1259,8 @@ status-cert-ignored-tip = { $n ->
    *[other] Hôtes ouverts malgré une erreur de certificat (« Ignorer les erreurs de certificat », Réglages › Réseau) : { $hosts }
 }
 status-file-tip = Fichier ouvert : { $path }
+status-host-tip = Hôte de la source réseau
+status-host-unsized-tip = Hôte de la source réseau ; taille totale inconnue
 status-size-tip = { $bytes } octets
 status-format-packet = { $size } o
 status-format-programs = { $n ->
@@ -1309,10 +1335,10 @@ journal-fallback = Image { $pres } : { $reason }
 ## Accueil (Accueil.dc.html) et fichiers récents
 welcome-label = Accueil
 welcome-title = Ouvrir un fichier à analyser
-welcome-intro = Transport Stream, flux élémentaire brut, MP4/MOV/fMP4 ou HLS. Les fichiers de plusieurs Go s’ouvrent immédiatement : l’indexation se poursuit en arrière-plan.
+welcome-intro = Transport Stream, flux élémentaire brut, MP4/MOV/fMP4, HLS ou DASH. Les fichiers de plusieurs Go s’ouvrent immédiatement : l’indexation se poursuit en arrière-plan.
 welcome-open = Ouvrir un fichier…
-welcome-open-tip = Ouvrir un fichier : TS, ES brut, MP4/MOV/fMP4 ou playlist HLS
-welcome-extensions = .ts .m2ts .mts .tts .trp · .h264 .264 .avc · .h265 .265 .hevc · .m2v .mpv · .mp4 .mov .m4v .m4a .m4s .cmfv .cmfa · .m3u8
+welcome-open-tip = Ouvrir un fichier : TS, ES brut, MP4/MOV/fMP4, playlist HLS ou MPD DASH
+welcome-extensions = .ts .m2ts .mts .tts .trp · .h264 .264 .avc · .h265 .265 .hevc · .m2v .mpv · .mp4 .mov .m4v .m4a .m4s .cmfv .cmfa · .m3u8 .mpd
 welcome-extensions-tip = Extensions reconnues ; pour une autre extension, le format est demandé à l’ouverture
 welcome-opening = Ouverture de { $path }…
 welcome-drop-hint = ou déposez un fichier ici
@@ -1342,6 +1368,9 @@ welcome-mod-mp4-tip = ISO/IEC 14496-12 et 14496-14 ; arbre des boîtes, pistes
 welcome-mod-hls = HLS
 welcome-mod-hls-v = playlist locale ou URL · segments TS et fMP4
 welcome-mod-hls-tip = RFC 8216 ; variantes, segments, manifeste et contrôle des playlists
+welcome-mod-dash = DASH
+welcome-mod-dash-v = MPD local ou URL · segments fMP4 et TS
+welcome-mod-dash-tip = ISO/IEC 23009-1 ; Period, Representations, segments, MPD et ses contrôles
 welcome-mod-audio = Audio
 welcome-mod-audio-v = AAC, AC-3/E-AC-3, MPEG Audio : détection
 welcome-mod-audio-tip = Flux audio reconnus et découpés en trames ; pas d’analyse audio détaillée
@@ -1380,7 +1409,7 @@ recent-row-tip = { $path } — Entrée pour l’ouvrir
 
 ## Fenêtre d'ouverture (navigation dans le disque local, saisie du chemin, autocomplétion)
 open-dlg-title = Ouvrir un fichier
-open-dlg-hint = Transport Stream, flux élémentaire brut, MP4/MOV/fMP4 ou playlist HLS. Double-clic ou Entrée pour ouvrir un fichier ou entrer dans un dossier ; Retour arrière remonte au dossier parent.
+open-dlg-hint = Transport Stream, flux élémentaire brut, MP4/MOV/fMP4, playlist HLS ou MPD DASH. Double-clic ou Entrée pour ouvrir un fichier ou entrer dans un dossier ; Retour arrière remonte au dossier parent.
 open-dlg-suggestions = Entrées du dossier
 open-dlg-completion-failed = Propositions indisponibles : saisir le chemin complet.
 open-dlg-open = Ouvrir
@@ -1560,7 +1589,7 @@ set-sec-network-desc = Accès HTTP et HTTPS aux playlists et aux segments. Aucun
 set-sec-workspace = Espace de travail
 set-sec-workspace-desc = Dossier des bases des contenus ouverts et du cache des segments téléchargés ou reconstitués.
 set-sec-ott = OTT
-set-sec-ott-desc = Sources HLS : reconstitution des segments d’un direct et contrôle de l’alignement des segments entre variantes.
+set-sec-ott-desc = Sources HLS et DASH : reconstitution des segments d’un direct et contrôle de l’alignement des segments entre variantes.
 set-sec-mp4 = MP4
 set-sec-mp4-desc = Fichiers MP4, MOV et fMP4 : comparaison de ce que le fichier déclare avec ce que son flux mesure.
 set-net-grp-timeouts = Délais et reprises
@@ -1633,7 +1662,8 @@ open-url-ok-m3u8 = URL valide · playlist HLS (.m3u8)
 open-url-ok-mpd = URL valide · manifeste DASH (.mpd)
 open-url-ok-other = URL valide · le type sera détecté à la lecture
 open-url-recent = URL récentes
-open-url-recent-tip = Choisir cette URL ; les identifiants ne sont jamais mémorisés
+open-url-recent-tip = Choisir cette URL, mémorisée telle que saisie, identifiants compris
+open-url-recent-bare-tip = Choisir cette URL ; ses identifiants ne sont pas mémorisés (réglage)
 open-url-recent-cert = certificat ignoré
 open-url-recent-cert-tip = Dernière ouverture avec « Ignorer les erreurs de certificat »
 open-url-hint = Entrée : ouvrir · ↓ : URL récentes
@@ -1644,7 +1674,8 @@ open-url-open = Ouvrir
 open-url-open-tip = Ouvrir l’URL (Entrée)
 welcome-open-url = Ouvrir une URL…
 welcome-open-url-tip = Ouvrir une playlist HLS, un manifeste DASH ou un fichier par HTTP ou HTTPS
-recent-info-url = URL : état non vérifié avant l’ouverture ; les identifiants ne sont pas mémorisés
+recent-info-url = URL : état non vérifié avant l’ouverture ; mémorisée telle que saisie, identifiants compris
+recent-info-url-bare = URL : état non vérifié avant l’ouverture ; ses identifiants ne sont pas mémorisés (réglage)
 err-net-unreachable = Serveur injoignable : { $url }.
 err-net-timeout = Délai dépassé : le serveur ne répond plus ({ $url }).
 err-net-status = Le serveur a refusé la requête : statut HTTP { $status } ({ $url }).
@@ -1702,6 +1733,7 @@ seg-error-protocol = erreur de protocole
 seg-error-too-large = trop volumineux
 seg-error-cancelled = annulé
 seg-error-refused = refusé
+seg-error-gap = déclaré par EXT-X-GAP
 seg-row-tip = { $uri } — { $state } — double-clic ou Entrée : 1re image
 seg-none = Aucun segment
 seg-total = { $n ->
@@ -1719,7 +1751,7 @@ seg-detail-title = Segment { $seq }
 seg-detail-go = Aller à la 1re image
 seg-detail-go-tip = Aller à la première image du segment (Entrée ou double-clic dans la table)
 seg-detail-copy = Copier l’URL
-seg-detail-copy-tip = Copier l’URL entière du segment (sans identifiants)
+seg-detail-copy-tip = Copier l’URL entière du segment, identifiants compris
 seg-detail-copied = URL copiée
 seg-detail-copy-failed = Copie impossible
 seg-detail-packets = Paquets marquants
@@ -1883,7 +1915,7 @@ manifest-lines = { $n ->
    *[other] { $count } lignes
 }
 manifest-copy = Copier
-manifest-copy-tip = Copier le texte d’origine (sans les lignes reconstituées ni les identifiants des URL)
+manifest-copy-tip = Copier le texte d'origine, identifiants des URL compris, sans les lignes reconstituées ; fins de ligne normalisées (LF)
 manifest-copied = Texte copié
 manifest-copy-failed = Copie impossible
 manifest-count-errors = { $n ->
@@ -2421,6 +2453,10 @@ frag-timeline-sub = tfdt et durée de chaque moof, en temps de décodage · { $c
     [one] { $n } fragment
    *[other] { $n } fragments
 }
+frag-timeline-sub-dash = tfdt et durée de chaque moof, placés dans la présentation · { $count ->
+    [one] { $n } fragment
+   *[other] { $n } fragments
+}
 frag-timeline-fold = Replier la frise
 frag-timeline-unfold = Déplier la frise
 frag-timeline-fold-tip = Replier ou déplier la frise des fragments (le choix est retenu)
@@ -2517,7 +2553,7 @@ analysis-status-starting = Analyses en cours de lancement
 ## Télécharger puis ouvrir (M8c, NET.DL.01, NET.DL.02 ; sans maquette, Ruling 4)
 
 open-url-download = Télécharger puis ouvrir
-open-url-download-tip = Facultatif : sans cette case, l’URL s’ouvre directement depuis le serveur. Cochée, la ressource est d’abord copiée en local puis ouverte comme un fichier local ; une playlist HLS (.m3u8) est copiée avec ses segments (analyse hors ligne, état figé d’un direct)
+open-url-download-tip = Facultatif : sans cette case, l’URL s’ouvre directement depuis le serveur. Cochée, la ressource est d’abord copiée en local puis ouverte comme un fichier local ; une playlist HLS (.m3u8) ou un MPD DASH (.mpd) sont copiés avec leurs segments (analyse hors ligne, état figé d’un direct)
 open-url-dest = Destination
 open-url-dest-workspace = Espace de travail
 open-url-dest-workspace-tip = Dans l’espace de travail : compté dans sa taille maximale, supprimé par « Vider l’espace de travail »
@@ -2525,9 +2561,9 @@ open-url-dest-downloads = Dossier Téléchargements
 open-url-dest-downloads-tip = Dans votre dossier Téléchargements (XDG_DOWNLOAD_DIR), gardé ; un fichier existant n’est jamais écrasé
 open-url-download-go-tip = Télécharger puis ouvrir (Entrée)
 open-url-direct-warn = Ouverte directement depuis le serveur. Cochez « Télécharger puis ouvrir » pour une copie locale (analyse hors ligne, état figé d’un direct).
-open-url-dash-later = La copie locale DASH n’est pas encore disponible.
 download-title = Téléchargement
 download-title-hls = Copie locale HLS
+download-title-dash = Copie locale DASH
 download-starting = Démarrage du téléchargement…
 download-bar = Progression du téléchargement
 download-progress = { $received } reçus sur { $total }
@@ -2537,11 +2573,32 @@ download-files = Fichiers : { $done } sur { $total }
 download-files-unknown = Fichiers : { $done }
 download-rate = Débit : { $rate }/s
 download-cancel = Annuler
-download-cancel-tip = Arrêter le téléchargement : le fichier partiel est supprimé ; une copie HLS garde ses fichiers complets, qu’une relance saute (Échap)
-download-live = Playlist en direct : la copie est un instantané des segments listés au moment du téléchargement ; la suite du direct n’est pas copiée.
+download-cancel-tip = Arrêter le téléchargement : le fichier partiel est supprimé ; une copie locale garde ses fichiers complets, qu’une relance saute (Échap)
+download-taken-over = Application ouverte dans un autre onglet.
+download-cancel-lost = L’annulation n’a pas été confirmée : le téléchargement peut continuer dans le moteur. { $state ->
+    [taken-over] Pour reprendre la main, fermer cette fenêtre, puis « Reprendre ici » dans la barre d’état.
+    [down] Pour rétablir la liaison, fermer cette fenêtre, puis « Reconnecter » dans la barre d’état.
+   *[other] {""}
+}
+download-live = { $kind ->
+    [dash] MPD en direct
+   *[hls] Playlist en direct
+} : la copie est un instantané des segments listés au moment du téléchargement ; la suite du direct n’est pas copiée.
 download-finished = { $n ->
     [one] Copie terminée : { $count } fichier, { $bytes }. Le manifeste local s’ouvre.
    *[other] Copie terminée : { $count } fichiers, { $bytes }. Le manifeste local s’ouvre.
+}
+download-online = { $n ->
+    [one] { $count } Representation de la copie est lue en ligne : la copie n'est pas entièrement hors ligne.
+   *[other] { $count } Representations de la copie sont lues en ligne : la copie n'est pas entièrement hors ligne.
+}
+download-replaced = { $n ->
+    [one] { $count } fichier d’une copie précédente remplacé : sa taille a changé sur le serveur.
+   *[other] { $count } fichiers d’une copie précédente remplacés : leur taille a changé sur le serveur.
+}
+download-unverified = { $n ->
+    [one] { $count } fichier d’une copie précédente gardé sans vérification : le serveur n’a pas donné sa taille.
+   *[other] { $count } fichiers d’une copie précédente gardés sans vérification : le serveur n’a pas donné leur taille.
 }
 download-missing = { $count ->
     [one] { $count } ressource absente, que la copie garde absente :
@@ -2560,7 +2617,12 @@ download-cause-too-large = trop grande (plus de { $limit })
 download-cause-not-media = pas un média (playlist ou MPD)
 download-cause-name-collision = nom local déjà pris par une autre ressource
 download-cause-unwritable = écriture impossible
-download-cause-unreadable = playlist illisible
+download-cause-link = non écrit : « { $path } » est un lien symbolique { $outside ->
+    [yes] qui mène hors du dossier de destination
+   *[no] que la copie ne suit pas
+}
+download-cause-occupied = non écrit : « { $path } » existe déjà et n’a pas été remplacé ; supprimez-le ou choisissez une autre destination
+download-cause-unreadable = manifeste illisible
 download-close = Fermer
 download-close-tip = Fermer (Échap) ; la copie reste ouverte
 hls-copy-title = Copie locale HLS
@@ -2590,6 +2652,218 @@ hls-copy-start-tip = Copier les playlists et segments choisis, puis ouvrir le ma
 hls-copy-cancel-tip = Échap
 hls-copy-close = Fermer
 hls-copy-close-tip = Fermer (Échap)
+dash-copy-title = Copie locale DASH
+dash-copy-pending = Lecture du MPD… (jusqu'à une minute)
+dash-copy-reps = Representations
+dash-copy-all = Toutes les Representations de la liste
+dash-copy-all-tip = Cocher ou décocher toutes les Representations de la liste
+dash-copy-set = Period { $period } · AdaptationSet { $aset } · { $kind ->
+    [video] vidéo
+   *[other] autre contenu
+}
+dash-copy-audio = Audio ({ $count })
+dash-copy-audio-tip = Copier aussi toutes les Representations audio du MPD
+dash-copy-text = Sous-titres ({ $count })
+dash-copy-text-tip = Copier aussi toutes les Representations de texte du MPD
+dash-copy-images = Vignettes ({ $count })
+dash-copy-images-tip = Copier aussi toutes les Representations d'images du MPD
+dash-copy-too-large = Place insuffisante : l'estimation ({ $estimate }) dépasse la place libre ({ $free }) de la destination. Choisissez moins de Representations, ou l'autre destination.
+dash-copy-none = Cochez au moins une Representation ou une option.
+dash-copy-live = MPD en direct : la copie sera un instantané des segments disponibles au moment du téléchargement ; la suite du direct n'est pas copiée.
+dash-copy-online = { $n ->
+    [one] { $count } Representation choisie sera lue en ligne (adresse que la copie ne peut pas rendre locale) : la copie ne se lira pas entièrement hors ligne.
+   *[other] { $count } Representations choisies seront lues en ligne (adresses que la copie ne peut pas rendre locales) : la copie ne se lira pas entièrement hors ligne.
+}
+dash-copy-partial = { $n ->
+    [one] { $count } Representation non choisie ne sera pas copiée ; la copie la signalera à l'ouverture.
+   *[other] { $count } Representations non choisies ne seront pas copiées ; la copie les signalera à l'ouverture.
+}
+dash-copy-xlinks = { $n ->
+    [one] { $count } élément xlink n'est ni résolu ni copié.
+   *[other] { $count } éléments xlink ne sont ni résolus ni copiés.
+}
+dash-copy-rewritten = Le MPD sera réécrit (adresses locales, encodage) : il n'est pas copié octet pour octet (l'original est gardé sous « .orig »).
+dash-copy-start-tip = Copier le MPD et les segments choisis, puis ouvrir le MPD local
 recent-origin = Téléchargé depuis { $url }
 manifest-show-original = Voir l’original
-manifest-show-original-tip = Copie locale : afficher la playlist telle que reçue du serveur (« .orig »), avant la réécriture de ses URI ; mêmes numéros de ligne
+manifest-show-original-tip = Copie locale : afficher le manifeste tel que reçu du serveur (« .orig »), avant la réécriture de ses URI ; mêmes numéros de ligne
+
+## Arbre d'un MPD (M8d, UI.DASH.TREE.01) ; Period, AdaptationSet et Representation ne se traduisent pas
+tree-dash-periods = { $n ->
+    [0] aucune Period
+   *[other] { $count } Period
+}
+tree-dash-sets = { $n ->
+    [0] aucun AdaptationSet
+   *[other] { $count } AdaptationSet
+}
+tree-dash-reps = { $n ->
+    [0] aucune Representation
+   *[other] { $count } Representation
+}
+tree-dash-events = { $n ->
+    [0] aucun Event
+   *[other] { $count } Event
+}
+tree-dash-duration = durée { $duration }
+tree-dash-folded = replié
+tree-dash-content-video = vidéo
+tree-dash-content-audio = audio
+tree-dash-content-text = texte
+tree-dash-content-image = image
+tree-dash-content-other = autre
+tree-dash-segments-pending = segments à lire
+tree-dash-segments-computed = { $n ->
+    [one] { $count } segment calculé
+   *[other] { $count } segments calculés
+}
+tree-dash-segments-listed = { $n ->
+    [one] { $count } segment listé
+   *[other] { $count } segments listés
+}
+tree-dash-segments-computed-window = { $n ->
+    [one] { $count } segment calculé dans la fenêtre
+   *[other] { $count } segments calculés dans la fenêtre
+}
+tree-dash-segments-listed-window = { $n ->
+    [one] { $count } segment listé dans la fenêtre
+   *[other] { $count } segments listés dans la fenêtre
+}
+tree-dash-live-tip = Contenu en direct (MPD@type="dynamic") : segments de la fenêtre à l'heure de l'ouverture
+tree-dash-protected = Protégé
+tree-dash-protected-tip = Contenu protégé : signalé, jamais déchiffré
+tree-dash-analyzed = analysée
+tree-dash-analyzed-tip = Representation analysée
+tree-dash-analyze = Analyser cette Representation
+tree-dash-analyze-tip = Indexer cette Representation et l'afficher dans les vues (remplace celle qui est analysée)
+tree-dash-analyze-audio-tip = Ouvrir la table des segments et les événements de cette Representation, sans vue image (analyse audio avec M9)
+tree-dash-pending-tip = Analyse demandée : elle commence quand la Representation est prête
+tree-dash-error = Representation injoignable : { $reason }
+tree-dash-col-id-tip = Identifiant : PID, track_ID ou @id
+status-format-dash-tip = Manifeste MPEG-DASH : MPD@type et nombre de Period
+
+## Onglet Variantes d'un MPD (M8d)
+variants-dash-title = Synthèse des Representation
+variants-dash-reps = { $n ->
+    [one] { $count } Representation analysable
+   *[other] { $count } Representation analysables
+}
+variants-dash-segments = { $n ->
+    [one] { $count } segment
+   *[other] { $count } segments
+}
+variants-dash-segments-window = { $n ->
+    [one] { $count } segment dans la fenêtre
+   *[other] { $count } segments dans la fenêtre
+}
+variants-dash-protected = protégé
+variants-dash-analyze-tip = Analyser cette Representation : vignettes, vues et rapport (double-clic sur la ligne)
+variants-dash-m9-tip = Analyse audio avec M9. Table des segments et événements : « Analyser cette Representation » dans l'arbre
+variants-dash-align-tip = Débuts de segment comparés à la Representation de base du même AdaptationSet
+variants-dash-align-beyond = au-delà de la frise
+variants-dash-align-out-tip = { $variant } : { $n ->
+    [one] 1 segment hors tolérance
+   *[other] { $n } segments hors tolérance
+}, pire écart { $offset }{ $at ->
+    [none] { "" }
+   *[other] { " " }({ $at })
+}
+variants-dash-align-window = Frise : { $count } premiers segments sur { $total }
+variants-dash-foot = Double-clic sur une ligne ou « Analyser » : analyser la Representation. Les segments d'un direct sont ceux de sa fenêtre à l'heure de l'ouverture.
+dlg-manifest-title = Manifeste refusé
+
+## Segments, rapport et barre d'un MPD (M8d)
+seg-origin-computed = calculé
+seg-computed-summary = { $n ->
+    [one] { $count } segment calculé · $Number$ { $first }
+   *[other] { $count } segments calculés · $Number$ { $first } à { $last }
+}
+seg-computed-summary-time = { $n ->
+    [one] { $count } segment calculé · $Time$ { $first }
+   *[other] { $count } segments calculés · $Time$ { $first } à { $last }
+}
+seg-dash-period-segments = { $period } : { $segments }
+seg-events-manifest = { $count } manifeste
+seg-dash-rank = n° { $n }
+seg-dash-table = Table des segments de la Representation
+seg-dash-sub-segments-tip = Table des segments de la Representation analysée
+seg-dash-sub-events-tip = Événements des EventStream du MPD et des segments (emsg)
+seg-dash-sub-alignment-tip = Débuts de segment de chaque Representation, comparés à la base de son AdaptationSet
+seg-dash-col-n-tip = Rang dans la table, toutes Period confondues
+seg-dash-col-seq-tip = Period, puis $Number$ du segment, à défaut son $Time$ ; « — » pour un segment tiré d'un index (sidx)
+seg-dash-col-origin-tip = Calculé : tiré d'un SegmentTemplate ; listé : SegmentList ou index (sidx) ; reconstitué : trouvé sur le serveur, hors de la fenêtre du direct
+seg-dash-col-start-tip = Début dans la présentation
+seg-dash-col-duration-tip = Durée déclarée par le MPD ou l'index, ou « ≈ » mesurée sur les PTS
+seg-dash-col-events-tip = Nombre d'événements du segment ; « manifeste » : tirés d'un EventStream du MPD
+ev-dash-table = Événements de la Representation
+ev-dash-none = Aucun événement relevé
+ev-dash-col-origin-tip = Manifeste : Event d'un EventStream du MPD ; segment : boîte emsg
+ev-dash-col-time-tip = Instant dans la présentation, ou « non placé »
+ev-dash-col-frame-tip = Image (ordre de décodage) à l'instant de l'événement
+al-dash-hint = Chaque Representation est comparée à la base de son AdaptationSet
+al-dash-cell-tip = Segment { $segment }, { $variant } : début { $start }, écart { $offset }
+al-dash-cell-out-tip = Segment { $segment }, { $variant } : { $offset } par rapport à la Representation de base ({ $base }), hors de la tolérance ({ $tolerance })
+al-dash-cell-none-tip = Segment { $segment }, { $variant } : début non mesuré
+al-dash-prev = Segments précédents
+al-dash-next = Segments suivants
+al-dash-none = Aucun segment mesuré pour l'instant
+seg-dash-index-failed = L'index (sidx) de cette Representation n'a pas pu être lu ; ses segments sont inconnus, la cause est au rapport
+al-dash-index-failed = index illisible
+al-dash-nothing = rien à comparer
+al-dash-unreachable = Representation injoignable
+variants-dash-align-base-tip = Representation de base de son AdaptationSet
+variants-dash-align-alone-tip = Seule Representation mesurable de son AdaptationSet : rien à comparer
+data-seg-dash-seq-tip = Period, puis $Number$ du segment, à défaut son $Time$
+data-seg-dash-origin-tip = Calculé : tiré d'un SegmentTemplate. Listé : SegmentList ou index (sidx). Reconstitué : trouvé sur le serveur, hors de la fenêtre du direct
+data-seg-dash-duration-tip = Durée déclarée par le MPD ou l'index, ou « ≈ » mesurée sur les PTS
+tr-seg-origin-computed-tip = Origine du segment : calculé d'un SegmentTemplate du MPD
+bar-period-tip = Traits épais : début d'une Period
+report-pos-dash = { $path }, ligne { $line } du MPD : ouvrir la vue Manifeste sur cet élément
+
+## Vue Manifeste d'un MPD (M8d)
+manifest-show-computed = Afficher les segments calculés
+manifest-show-computed-tip = Insère sous leur élément les segments calculés de la Representation choisie dans l'arbre, en lignes synthétiques non numérotées. Décoché : MPD reçu exact.
+manifest-computed-tip = Ligne synthétique : segment calculé d'un SegmentTemplate, absent du texte du MPD (non numérotée)
+manifest-computed-more = { $count } de plus — afficher la suite
+manifest-computed-capped = calcul arrêté à cette borne
+manifest-computed-choose = Segments calculés : choisir une Representation dans l'arbre
+manifest-computed-other = Segments calculés : Representation vidéo ou audio seulement
+manifest-dash-text = Texte du MPD
+manifest-dash-text-tip = Flèches, Page préc./suiv., Début et Fin pour parcourir ; ← et → : replier et déplier l'élément ; Entrée sur une ligne à messages : les voir dans le rapport
+manifest-dash-copy-tip = Copier le texte du MPD, identifiants des URL compris, sans les segments calculés ; fins de ligne normalisées (LF)
+manifest-dash-fold-tip = Replier ou déplier l'élément (← et →)
+manifest-dash-folded = { $n ->
+    [one] { $count } ligne repliée
+   *[other] { $count } lignes repliées
+}. Clic : déplier
+manifest-dash-count-errors = { $n ->
+    [0] aucune erreur
+    [one] { $count } erreur
+   *[other] { $count } erreurs
+} sur les lignes du MPD
+manifest-dash-count-warnings = { $n ->
+    [0] aucun avertissement
+    [one] { $count } avertissement
+   *[other] { $count } avertissements
+} sur les lignes du MPD
+manifest-dash-count-infos = { $n ->
+    [0] aucune information
+    [one] { $count } information
+   *[other] { $count } informations
+} sur les lignes du MPD
+tab-manifest-dash-tip = Texte du MPD avec les messages en marge et les segments calculés
+data-man-live-dash = Direct (type="dynamic")
+data-man-vod-dash = Statique (type="static")
+data-man-url-dash-tip = URL du MPD, identifiants compris
+data-man-video-reps = Representations vidéo
+data-man-video-reps-tip = Representations vidéo du MPD, toutes Period confondues, dont celles qui sont injoignables
+data-man-reps-value = { $count }{ $unreachable ->
+    [0] {""}
+    [one] {" · 1 injoignable"}
+   *[other] {" · "}{ $failed } injoignables
+}
+data-man-audio-reps = Representations audio
+data-man-audio-reps-tip = Representations audio du MPD, toutes Period confondues
+data-man-encryption-dash-tip = Descripteurs ContentProtection du MPD
+data-man-encrypted-dash = protégé (ContentProtection)
+data-man-type-dash-tip = Direct : MPD de type dynamic, relu par les lecteurs ; statique : MPD de type static

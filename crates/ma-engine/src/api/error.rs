@@ -90,6 +90,9 @@ pub enum UnsupportedReason {
     /// Ajout v1 (M8b) : segment d'initialisation désigné pour un contenu qui n'est pas un
     /// fragment seul.
     NotFragment,
+    /// Ajout v1 (M8d) : variante, rendu ou Representation absent de la copie locale ouverte : pas
+    /// choisi à la copie, ou aucun de ses fichiers reçu.
+    NotCopied,
 }
 
 /// Raison d'un `ApiError::NotDecodable`.
@@ -149,6 +152,8 @@ pub enum RequestField {
     Len,
     /// Ajout v1 (M8c) : téléchargement inconnu (`download_info`, `download_cancel`).
     Download,
+    /// Ajout v1 (M8d) : copie DASH demandée en même temps qu'une copie HLS (`download_start`).
+    Dash,
 }
 
 impl RequestField {
@@ -174,6 +179,7 @@ impl RequestField {
             Self::Playlist => "playlist",
             Self::Len => "len",
             Self::Download => "download",
+            Self::Dash => "dash",
         }
     }
 }
@@ -254,6 +260,11 @@ pub enum ApiError {
     /// (`download-length-mismatch`). Les erreurs HTTP restent `Io` (`net`), la place qui manque
     /// et le dossier Téléchargements introuvable `Workspace`.
     Download {
+        message: MsgRef,
+    },
+    /// Ajout v1 (M8d) : MPD reconnu mais refusé par sa lecture (`dash-xml-malformed`,
+    /// `dash-not-mpd`, `dash-doctype-refused`, `dash-too-large`, `dash-encoding-unsupported`).
+    Manifest {
         message: MsgRef,
     },
 }
@@ -364,13 +375,15 @@ impl ApiError {
                 UnsupportedReason::Encrypted => messages::API_UNSUPPORTED_ENCRYPTED,
                 UnsupportedReason::NotMp4 => messages::API_UNSUPPORTED_NOT_MP4,
                 UnsupportedReason::NotFragment => messages::API_UNSUPPORTED_NOT_FRAGMENT,
+                UnsupportedReason::NotCopied => messages::API_UNSUPPORTED_NOT_COPIED,
             }),
             Self::SettingsChanged => MsgRef::plain(messages::API_SETTINGS_CHANGED),
             Self::Decode { message }
             | Self::Workspace { message }
             | Self::Internal { message }
             | Self::InitIncompatible { message }
-            | Self::Download { message } => message.clone(),
+            | Self::Download { message }
+            | Self::Manifest { message } => message.clone(),
         }
     }
 }

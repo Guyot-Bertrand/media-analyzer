@@ -24,6 +24,11 @@ pub(crate) const OPEN_UNRECOGNIZED: MsgDef = MsgDef {
     id: "open-unrecognized",
     params: &[],
 };
+/// Variante, rendu ou Representation absent de la copie locale.
+pub(crate) const OPEN_NOT_COPIED: MsgDef = MsgDef {
+    id: "open-not-copied",
+    params: &[],
+};
 /// Format reconnu, mais aucune image vidéo.
 pub(crate) const OPEN_NO_VIDEO: MsgDef = MsgDef {
     id: "open-no-video",
@@ -169,12 +174,54 @@ pub const HLS_SEGMENT_COUNT_MISMATCH: MsgDef = MsgDef {
     params: &["count", "base", "base_count"],
 };
 
+/// Playlist média d'une variante ou d'un rendu injoignable ou illisible à l'ouverture du
+/// maître : `error` et `status` comme `ott-segment-lost` (HLS.CHECK.06). Contexte : `playlist`,
+/// `variant`, `uri`.
+pub const HLS_PLAYLIST_UNREACHABLE: MsgDef = MsgDef {
+    id: "hls-playlist-unreachable",
+    params: &["error", "status"],
+};
+
+/// Information (NET.DL.02) : dans une copie locale, playlist média non copiée ; ni lue sur le
+/// serveur ni contrôlée. Contexte : `playlist`, `variant`, `uri`.
+pub const HLS_PLAYLIST_NOT_COPIED: MsgDef = MsgDef {
+    id: "hls-playlist-not-copied",
+    params: &[],
+};
+
 /// Segment `number` (séquence) injoignable au sondage (`HEAD`, ou `GET` du début) :
 /// `error` et `status` comme `ott-segment-lost` (HLS.CHECK.06). Contexte : `variant`,
 /// `segment`, `uri`.
 pub const HLS_SEGMENT_UNREACHABLE: MsgDef = MsgDef {
     id: "hls-segment-unreachable",
     params: &["number", "error", "status"],
+};
+
+/// Section d'initialisation (`EXT-X-MAP`) injoignable au sondage : `error` et `status` comme
+/// `ott-segment-lost` ; une fois par section et par playlist (HLS.CHECK.06). Contexte :
+/// `playlist`, `variant`, `uri`.
+pub const HLS_INIT_UNREACHABLE: MsgDef = MsgDef {
+    id: "hls-init-unreachable",
+    params: &["error", "status"],
+};
+
+/// Section d'initialisation joignable, lue en entier, sans film lisible (HLS.CHECK.06).
+pub const HLS_INIT_UNREADABLE: MsgDef = MsgDef {
+    id: "hls-init-unreadable",
+    params: &[],
+};
+
+/// Segment `number` (séquence) servi sans aucun octet (HLS.CHECK.06).
+pub const HLS_SEGMENT_EMPTY: MsgDef = MsgDef {
+    id: "hls-segment-empty",
+    params: &["number"],
+};
+
+/// Information : les numéros de séquence de la variante sont ceux de la variante de base `base`
+/// plus `shift` (avec son signe) pour les mêmes instants (HLS.CHECK.07).
+pub const HLS_MEDIA_SEQUENCE_SHIFTED: MsgDef = MsgDef {
+    id: "hls-media-sequence-shifted",
+    params: &["shift", "base"],
 };
 
 /// Alignement des segments : le 1er PTS du segment `number` est à `offset_ms` ms de celui de la
@@ -193,7 +240,7 @@ pub const HLS_SEGMENT_NOT_RAP: MsgDef = MsgDef {
 };
 
 /// `CODECS` déclaré (`declared`) contre la tête du 1er segment : `codec` (`avc1`, `hvc1`,
-/// `mp2v`), `profile` et `level` (`profile_idc`, `level_idc` ; 0 inconnu) (HLS.CHECK.09).
+/// `mp2v`), `profile` et `level` (`profile_idc`, `level_idc` ; 0 inconnu, alors non montrés) (HLS.CHECK.09).
 pub const HLS_CODECS_MISMATCH: MsgDef = MsgDef {
     id: "hls-codecs-mismatch",
     params: &["declared", "codec", "profile", "level"],
@@ -206,7 +253,8 @@ pub const HLS_RESOLUTION_MISMATCH: MsgDef = MsgDef {
     params: &["declared", "measured"],
 };
 
-/// Débit crête mesuré (`measured`, b/s, au segment `number`) au-delà de `BANDWIDTH`
+/// Débit crête mesuré (`measured`, b/s, sur un groupe de segments contigus dont le 1er est
+/// `number` ; RFC 8216 §4.1) au-delà de `BANDWIDTH`
 /// (`declared`) + 10 % (HLS.CHECK.11).
 pub const HLS_BANDWIDTH_EXCEEDED: MsgDef = MsgDef {
     id: "hls-bandwidth-exceeded",
@@ -225,6 +273,216 @@ pub const HLS_AVERAGE_BANDWIDTH_OFF: MsgDef = MsgDef {
 pub const HLS_AVERAGE_BANDWIDTH_UNCHECKED: MsgDef = MsgDef {
     id: "hls-average-bandwidth-unchecked",
     params: &["rendition"],
+};
+
+/// Erreur (DASH.CHECK.05) : segment `segment` (numéro du modèle ou de la liste ; référence d'un
+/// `sidx` : rang, à partir de 0, parmi les segments de sa Period) injoignable au sondage (`HEAD`,
+/// ou `GET` du début), ou au-delà de la fin de son fichier (`protocol`). `error`, `status` :
+/// comme `ott-segment-lost`. Contexte : `variant` ou `rendition`, `uri`, `path`.
+pub const DASH_SEGMENT_UNREACHABLE: MsgDef = MsgDef {
+    id: "dash-segment-unreachable",
+    params: &["segment", "error", "status"],
+};
+
+/// Erreur (DASH.CHECK.05) : segment d'initialisation injoignable au sondage. Paramètres et
+/// contexte de `dash-segment-unreachable`, sans segment.
+pub const DASH_INIT_UNREACHABLE: MsgDef = MsgDef {
+    id: "dash-init-unreachable",
+    params: &["error", "status"],
+};
+
+/// Erreur (DASH.CHECK.05) : segment `segment` servi sans aucun octet, confirmé par une lecture.
+/// Contexte : `uri`.
+pub const DASH_SEGMENT_EMPTY: MsgDef = MsgDef {
+    id: "dash-segment-empty",
+    params: &["segment"],
+};
+
+/// Erreur (DASH.CHECK.05) : segment d'initialisation déclaré, joignable, lu, sans `moov` lisible.
+/// Contexte : `uri`.
+pub const DASH_INIT_UNREADABLE: MsgDef = MsgDef {
+    id: "dash-init-unreadable",
+    params: &[],
+};
+
+/// Copie locale d'un MPD (`NET.DL.03`) : aucun segment de la Representation n'a été copié. `online`
+/// (`yes`/`no`) : ses adresses désignent encore le serveur, ou des fichiers absents de la copie.
+/// Information, une par Representation, à la place d'une erreur par segment. Contexte : `variant`
+/// ou `rendition`, `path`.
+pub const DASH_REP_NOT_COPIED: MsgDef = MsgDef {
+    id: "dash-rep-not-copied",
+    params: &["online"],
+};
+
+/// Avertissement (DASH.CHECK.09, ISO/IEC 23009-1 §5.3.5.2) : livrée à `@bandwidth` (`declared`,
+/// b/s) à partir d'un début de segment, la Representation ne tient pas avec `@minBufferTime`
+/// (`buffer_ms`) ; `segment` : le premier qui arrive trop tard ; `needed` : le débit qu'il
+/// demande au moins (b/s).
+pub const DASH_BANDWIDTH_EXCEEDED: MsgDef = MsgDef {
+    id: "dash-bandwidth-exceeded",
+    params: &["segment", "needed", "declared", "buffer_ms"],
+};
+
+/// Information (DASH.CHECK.09) : `@bandwidth` non vérifié. `reason` : `size` (`count` segments de
+/// taille inconnue, dont `segment` le premier : le calcul reprend après chacun), `undeclared`
+/// (`@bandwidth`, `@minBufferTime` ou durée absents), `overflow` (valeurs hors des entiers) ; `segment` et
+/// `count` : 0 hors de `size`.
+pub const DASH_BANDWIDTH_UNCHECKED: MsgDef = MsgDef {
+    id: "dash-bandwidth-unchecked",
+    params: &["reason", "segment", "count"],
+};
+
+/// Information (DASH.CHECK.09) : débit moyen mesuré de la Representation (`measured`, b/s, segments
+/// de taille connue) ; `declared` : `@bandwidth`, 0 s'il est absent.
+pub const DASH_BANDWIDTH_MEASURED: MsgDef = MsgDef {
+    id: "dash-bandwidth-measured",
+    params: &["measured", "declared"],
+};
+
+/// Information : index `sidx` lu mais pas gardé, la session en gardant déjà près de `limit` octets
+/// ([`crate::ott::MAX_SESSION_INDEX_BYTES`]) ; il sera relu à l'ouverture de la Representation.
+pub const DASH_INDEX_NOT_KEPT: MsgDef = MsgDef {
+    id: "dash-index-not-kept",
+    params: &["limit"],
+};
+
+/// Avertissement : plus de `max` `Event` dans le MPD ([`crate::ott::MAX_MANIFEST_EVENTS`]) ; situé
+/// au 1er écarté.
+pub const DASH_EVENTS_CAPPED: MsgDef = MsgDef {
+    id: "dash-events-capped",
+    params: &["max"],
+};
+
+/// Avertissement : borne du contrôle de fond d'un MPD atteinte ; `skipped` Representations non
+/// contrôlées. `what` : `reconstruct` (segments hors de la fenêtre d'un direct pas ou pas tous
+/// cherchés, au-delà de `limit` sondages pour le MPD), `reconstruct_side` (information : `limit`
+/// segments cherchés d'un côté de la fenêtre, d'autres peuvent exister), `reconstruct_table`
+/// (information : recherche hors de la fenêtre arrêtée ou pas faite, la table de la Representation
+/// n'admettant que `limit` segments en tout ; rien ne dit qu'il en reste sur le serveur), `segments` (leurs segments, au-delà de `limit` sondages en tout, ne sont
+/// pas sondés), `references` (leurs références de `sidx`, au-delà de `limit` comparaisons aux
+/// Period, ne sont pas examinées), `heads` (têtes des segments de leur `sidx` non lues : au-delà de
+/// `limit` sondages, index non gardé, ou serveur sans `Range`), `head_bytes` (1re image non lue
+/// dans les `limit` premiers octets d'un segment au moins) ou `inits` (init de plus de `limit`
+/// octets).
+pub const DASH_CONTROL_CAPPED: MsgDef = MsgDef {
+    id: "dash-control-capped",
+    params: &["what", "skipped", "limit"],
+};
+
+/// Information (DASH.RECON.01) : segments d'un MPD dynamique trouvés avant sa fenêtre (`before`) et
+/// après (`after`), lignes absentes entre deux présents comprises. Contexte : `variant`, `path`.
+pub const DASH_RECONSTRUCTED: MsgDef = MsgDef {
+    id: "dash-reconstructed",
+    params: &["before", "after"],
+};
+
+/// Information (DASH.RECON.01) : segments reconstitués coupés à l'ouverture d'une Representation,
+/// ceux du MPD laissant peu de place dans la table (`segments` au plus, et `bytes` octets d'URI) :
+/// `kept` gardés, les plus proches de la fenêtre, `left_out` écartés.
+pub const DASH_RECONSTRUCTED_CUT: MsgDef = MsgDef {
+    id: "dash-reconstructed-cut",
+    params: &["kept", "left_out", "segments", "bytes"],
+};
+
+/// Information (DASH.RECON.01) : segments hors de la fenêtre pas cherchés, la Representation
+/// n'étant pas en `SegmentTemplate` ; `addressing` : `SegmentList`, `SegmentBase` ou `BaseURL`.
+pub const DASH_RECONSTRUCT_NOT_TEMPLATE: MsgDef = MsgDef {
+    id: "dash-reconstruct-not-template",
+    params: &["addressing"],
+};
+
+/// Information (DASH.RECON.01) : idem, `$Time$` d'une timeline dont la durée des segments change.
+pub const DASH_RECONSTRUCT_VARIABLE_DURATION: MsgDef = MsgDef {
+    id: "dash-reconstruct-variable-duration",
+    params: &[],
+};
+
+/// Information (DASH.RECON.01) : idem, le modèle ne varie pas par un seul `$Number$` ou `$Time$`
+/// (ou ses valeurs sortent des entiers).
+pub const DASH_RECONSTRUCT_NO_PATTERN: MsgDef = MsgDef {
+    id: "dash-reconstruct-no-pattern",
+    params: &[],
+};
+
+/// Segments absents du serveur (404 ou 410) au bord de la fenêtre d'un direct : `before` au début
+/// (retirés depuis), `after` à la fin (fenêtre calculée : pas encore publiés), et pour chacun le
+/// numéro et l'URI de son premier segment absent (0 et vide si le bord n'en a aucun). Information :
+/// au-delà de ce que le direct explique, chacun est un `dash-segment-unreachable`. Contexte :
+/// `variant` ou `rendition`, `path`.
+pub const DASH_LIVE_EDGE_MISSING: MsgDef = MsgDef {
+    id: "dash-live-edge-missing",
+    params: &[
+        "before",
+        "before_number",
+        "before_uri",
+        "after",
+        "after_number",
+        "after_uri",
+    ],
+};
+
+/// DASH.CHECK.06 (erreur si `@segmentAlignment`, ou `@subsegmentAlignment` d'un `SegmentBase`, est
+/// vrai, sinon avertissement) : le segment `segment` commence à `offset_ms` ms de celui de la
+/// variante de base `base` de son `AdaptationSet`, ainsi que les suivants, `count` en tout.
+/// `declared` : `true` (instants du MPD ou du `sidx`), `false` (tête des segments).
+pub const DASH_SEGMENT_MISALIGNED: MsgDef = MsgDef {
+    id: "dash-segment-misaligned",
+    params: &["segment", "offset_ms", "base", "declared", "count"],
+};
+
+/// Erreur (DASH.CHECK.07) : le segment `segment` ne commence pas par un point d'accès du type
+/// annoncé (`declared` : `@startWithSAP` ou `@subsegmentStartsWithSAP`) ou meilleur ; `measured` :
+/// le type trouvé, 0 si ce n'en est pas un. `count` : segments de la Representation dans ce cas.
+pub const DASH_SEGMENT_NOT_SAP: MsgDef = MsgDef {
+    id: "dash-segment-not-sap",
+    params: &["segment", "declared", "measured", "count"],
+};
+
+/// Avertissement (DASH.CHECK.08) : `@codecs` (`declared`) contre l'init ou la tête du 1er segment
+/// (`codec`, `profile`, `level` ; 0 : inconnus).
+pub const DASH_CODECS_MISMATCH: MsgDef = MsgDef {
+    id: "dash-codecs-mismatch",
+    params: &["declared", "codec", "profile", "level"],
+};
+
+/// Avertissement (DASH.CHECK.08) : `@width` et `@height` (« ? » : absent) contre la taille d'image
+/// de l'init ou de la tête du 1er segment.
+pub const DASH_RESOLUTION_MISMATCH: MsgDef = MsgDef {
+    id: "dash-resolution-mismatch",
+    params: &["declared", "measured"],
+};
+
+/// Avertissement (DASH.CHECK.08) : `@frameRate` contre la durée d'image mesurée en tête du 1er
+/// segment (images par seconde).
+pub const DASH_FRAMERATE_MISMATCH: MsgDef = MsgDef {
+    id: "dash-framerate-mismatch",
+    params: &["declared", "measured"],
+};
+
+/// Avertissement (DASH.CHECK.08) : `@sar` contre celui de l'init ou de la tête du 1er segment.
+pub const DASH_SAR_MISMATCH: MsgDef = MsgDef {
+    id: "dash-sar-mismatch",
+    params: &["declared", "measured"],
+};
+
+/// Erreur (DASH.CHECK.08) : `@mimeType` contre le conteneur (`measured` : `mp4`, `mp2t`) du 1er
+/// segment.
+pub const DASH_MIME_MISMATCH: MsgDef = MsgDef {
+    id: "dash-mime-mismatch",
+    params: &["declared", "measured"],
+};
+
+/// Erreur (DASH.ENC.01) : `cenc:default_KID` du MPD différent de celui du `tenc` de l'init.
+pub const DASH_KID_MISMATCH: MsgDef = MsgDef {
+    id: "dash-kid-mismatch",
+    params: &["declared", "measured"],
+};
+
+/// Avertissement (DASH.ENC.01) : `ContentProtection` sans piste chiffrée dans l'init (`declared` :
+/// `true`), ou piste chiffrée sans `ContentProtection` (`false`).
+pub const DASH_PROTECTION_MISMATCH: MsgDef = MsgDef {
+    id: "dash-protection-mismatch",
+    params: &["declared"],
 };
 
 /// Plus de `max` balises d'événements (`EXT-X-DATERANGE`, `EXT-X-CUE-*`) dans la playlist de
@@ -267,6 +525,15 @@ pub(crate) const MP4_SAMPLES_BEYOND_FILE: MsgDef = MsgDef {
     params: &["track", "sample", "announced"],
 };
 
+/// Avertissement : dans une variante (HLS fMP4, DASH), les derniers échantillons d'un segment
+/// dépassent sa fin (segment coupé à l'origine) ; ils sont écartés, la piste continue au segment
+/// suivant. Un par piste et par segment. `track`, `count` : échantillons écartés ; contexte
+/// `segment`.
+pub(crate) const MP4_SAMPLES_BEYOND_SEGMENT: MsgDef = MsgDef {
+    id: "mp4-samples-beyond-segment",
+    params: &["track", "count"],
+};
+
 /// Avertissement : tête d'un échantillon vidéo coupée à `limit` unités avant sa 1re tranche
 /// (son type d'image et son point d'accès restent inconnus). `track`, `sample` (1er échantillon
 /// concerné, à partir de 1).
@@ -303,8 +570,10 @@ pub(crate) const MP4_SAMPLE_ENTRY_INVALID: MsgDef = MsgDef {
 /// du `moov`, chacun une fois, dans l'ordre, joints par « , » (noms normatifs, vide s'il n'y en
 /// a pas) ; `unknown_systems` : nombre de `SystemID` inconnus distincts. `kid_known` (0 ou 1) et
 /// `known_systems` (nombre de noms de `systems`) choisissent le texte quand `kid` ou `systems`
-/// est vide (Ruling 30). Rien n'est déchiffré : une vidéo chiffrée est indexée d'après ses tables
-/// seules, ni décodée ni lue en syntaxe.
+/// est vide (Ruling 30). `part` : `all`, piste chiffrée dès le premier init (ou dont un même `moov`
+/// mêle entrées en clair et chiffrées), ni décodée ni lue en syntaxe du tout, une vidéo indexée
+/// d'après ses tables seules ; `part`, vidéo en clair qu'un nouvel init chiffre, dont seule cette
+/// partie n'est ni lue ni indexée.
 pub(crate) const MP4_ENCRYPTED: MsgDef = MsgDef {
     id: "mp4-encrypted",
     params: &[
@@ -315,6 +584,7 @@ pub(crate) const MP4_ENCRYPTED: MsgDef = MsgDef {
         "systems",
         "known_systems",
         "unknown_systems",
+        "part",
     ],
 };
 
@@ -355,12 +625,15 @@ pub(crate) const MP4_VIDEO_TRACKS_LIMIT: MsgDef = MsgDef {
     params: &["tracks", "limit"],
 };
 
-/// Avertissement : au nouvel init d'une variante fMP4 (ou à un `moov` en cours de fichier), la
-/// piste `track` n'y est plus (`reason` = `absent` : ses échantillons suivants ne sont pas
-/// indexés), une vidéo y change de codec (`codec` : idem), une autre piste y change de codec
-/// (`config` : nouvelle nature appliquée), une piste que le film n'a pas y apparaît (`new` : non
-/// indexée), ou les entrées d'échantillon d'une vidéo dépassent `limit` (`entries` : celles des
-/// entrées nouvelles sont refusées). Contexte `segment` : segment qui suit l'init (variante).
+/// Au nouvel init d'une variante fMP4 (ou à un `moov` en cours de fichier) : une vidéo y change
+/// de codec (`reason` = `codec`, information : ses images suivantes sont indexées dans le nouveau).
+/// Avertissement : la piste `track` n'y est plus (`absent` : ses échantillons suivants ne sont pas
+/// indexés), une vidéo y passe à un codec que l'analyseur ne lit pas (`unsupported` : idem),
+/// une vidéo en clair y est chiffrée (`encrypted` : les images de la partie chiffrée ne sont pas
+/// indexées, celles en clair restent lisibles),
+/// une autre piste y change de codec (`config` : nouvelle nature appliquée), une piste que le
+/// film n'a pas y apparaît (`new` : non indexée), ou les entrées d'échantillon d'une vidéo
+/// dépassent `limit` (`entries` : celles des entrées nouvelles sont refusées). Contexte `segment` : segment qui suit l'init (variante).
 pub(crate) const MP4_INIT_CHANGE_TRACK: MsgDef = MsgDef {
     id: "mp4-init-change-track",
     params: &["track", "reason", "limit"],
@@ -540,6 +813,7 @@ pub const MESSAGES: &[MsgDef] = &[
     OPEN_ACCESS_DENIED,
     OPEN_NOT_FOUND,
     OPEN_UNRECOGNIZED,
+    OPEN_NOT_COPIED,
     OPEN_NO_VIDEO,
     OPEN_IO,
     OPEN_WORKSPACE,
@@ -561,7 +835,13 @@ pub const MESSAGES: &[MsgDef] = &[
     HLS_RECONSTRUCT_KEY_UNKNOWN,
     HLS_DURATION_MISMATCH,
     HLS_SEGMENT_COUNT_MISMATCH,
+    HLS_PLAYLIST_UNREACHABLE,
+    HLS_PLAYLIST_NOT_COPIED,
     HLS_SEGMENT_UNREACHABLE,
+    HLS_INIT_UNREACHABLE,
+    HLS_INIT_UNREADABLE,
+    HLS_SEGMENT_EMPTY,
+    HLS_MEDIA_SEQUENCE_SHIFTED,
     HLS_SEGMENT_MISALIGNED,
     HLS_SEGMENT_NOT_RAP,
     HLS_CODECS_MISMATCH,
@@ -572,8 +852,35 @@ pub const MESSAGES: &[MsgDef] = &[
     HLS_EVENTS_CAPPED,
     HLS_CUE_WITHOUT_SCTE35,
     HLS_SCTE35_NOT_DECLARED,
+    DASH_SEGMENT_UNREACHABLE,
+    DASH_INIT_UNREACHABLE,
+    DASH_SEGMENT_EMPTY,
+    DASH_INIT_UNREADABLE,
+    DASH_REP_NOT_COPIED,
+    DASH_BANDWIDTH_EXCEEDED,
+    DASH_BANDWIDTH_UNCHECKED,
+    DASH_BANDWIDTH_MEASURED,
+    DASH_INDEX_NOT_KEPT,
+    DASH_EVENTS_CAPPED,
+    DASH_CONTROL_CAPPED,
+    DASH_RECONSTRUCTED,
+    DASH_RECONSTRUCTED_CUT,
+    DASH_RECONSTRUCT_NOT_TEMPLATE,
+    DASH_RECONSTRUCT_VARIABLE_DURATION,
+    DASH_RECONSTRUCT_NO_PATTERN,
+    DASH_LIVE_EDGE_MISSING,
+    DASH_SEGMENT_MISALIGNED,
+    DASH_SEGMENT_NOT_SAP,
+    DASH_CODECS_MISMATCH,
+    DASH_RESOLUTION_MISMATCH,
+    DASH_FRAMERATE_MISMATCH,
+    DASH_SAR_MISMATCH,
+    DASH_MIME_MISMATCH,
+    DASH_KID_MISMATCH,
+    DASH_PROTECTION_MISMATCH,
     MP4_CODEC_UNSUPPORTED,
     MP4_SAMPLES_BEYOND_FILE,
+    MP4_SAMPLES_BEYOND_SEGMENT,
     MP4_HEAD_UNITS_LIMIT,
     MP4_PARAM_SETS_LIMIT,
     MP4_PRESENTATION_ORDER,

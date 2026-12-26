@@ -237,3 +237,45 @@ fn downgrade_target_stays_verified_over_https() {
     assert_eq!(lax.insecure_events().len(), 3);
     assert_eq!(lax.insecure_hosts(), vec!["127.0.0.1".to_string()]);
 }
+
+/// URL lue par le processus fils de [`system_certificates_stay_accepted`].
+const CHILD_URL: &str = "MA_TEST_TLS_URL";
+/// Fichier de CA donné en plus au processus fils, s'il y en a un.
+const CHILD_CA: &str = "MA_TEST_TLS_CA";
+
+/// Les autorités du système valent sans fichier de CA, et en plus de celui des réglages. Elles se
+/// lisent dans `SSL_CERT_FILE`, propre à un processus : la lecture se fait dans un processus fils
+/// (ce même test, relancé avec l'URL à lire).
+#[ma_trace::covers("NET.TLS.01")]
+#[test]
+fn system_certificates_stay_accepted() {
+    if let Ok(url) = std::env::var(CHILD_URL) {
+        let c = HttpClient::new(HttpConfig {
+            ca_file: std::env::var_os(CHILD_CA).map(Into::into),
+            ..HttpConfig::default()
+        })
+        .unwrap();
+        let url = url.parse().unwrap();
+        let body = c.get(&url, None, 100, &AtomicBool::new(false)).unwrap();
+        assert_eq!(body, b"0123456789abcdef");
+        return;
+    }
+    let (_dir, server, ca) = tls_server();
+    let (_other_dir, _other, other_ca) = tls_server();
+    let child = |system: &std::path::Path, extra: Option<&std::path::Path>| {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "system_certificates_stay_accepted"])
+            .env(CHILD_URL, server.url("/a.ts").to_string())
+            .env("SSL_CERT_FILE", system)
+            .env_remove("SSL_CERT_DIR")
+            .env_remove(CHILD_CA);
+        if let Some(extra) = extra {
+            cmd.env(CHILD_CA, extra);
+        }
+        cmd.output().unwrap().status.success()
+    };
+    assert!(child(&ca, None), "autorité du système seule");
+    assert!(child(&ca, Some(&other_ca)), "avec un autre fichier de CA");
+    // Témoin : une autre autorité du système ne suffit pas.
+    assert!(!child(&other_ca, None), "autorité inconnue acceptée");
+}

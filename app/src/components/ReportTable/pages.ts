@@ -70,6 +70,23 @@ export function scrollTopFor(row: number, count: number, rowH: number, scrollTop
   return s.maxVirtual > 0 ? (target * s.maxScroll) / s.maxVirtual : 0;
 }
 
+/**
+ * Position de défilement qui garde une ligne à sa hauteur dans la vue quand la liste passe de `count`
+ * à `next.count` lignes et la ligne du rang `row` à `next.row`.
+ */
+export function scrollTopKeeping(row: number, count: number, next: { row: number; count: number }, rowH: number, scrollTop: number, viewport: number): number {
+  const { vt } = virtualOf(scaleOf(count, rowH, viewport), scrollTop);
+  const s = scaleOf(next.count, rowH, viewport);
+  const target = Math.min(Math.max(0, vt + (next.row - row) * rowH), s.maxVirtual);
+  return s.maxVirtual > 0 ? (target * s.maxScroll) / s.maxVirtual : 0;
+}
+
+/** La ligne `row` recoupe la vue, même coupée par un bord. */
+export function rowTouches(row: number, count: number, rowH: number, scrollTop: number, viewport: number): boolean {
+  const { vt } = virtualOf(scaleOf(count, rowH, viewport), scrollTop);
+  return row * rowH < vt + viewport && (row + 1) * rowH > vt;
+}
+
 /** Clé d'un groupe `(id, pid)`. */
 export function groupKey(g: Pick<ReportGroup, "id" | "pid">): string {
   return `${g.id}|${g.pid ?? "none"}`;

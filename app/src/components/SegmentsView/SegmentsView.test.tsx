@@ -51,6 +51,7 @@ function engine(
   o: {
     segments?: number;
     missing?: number;
+    gap?: number;
     reconstructed?: number[];
     events?: number;
     /** Rang (à partir de 1) d'une balise `EXT-X-CUE-IN` non placée (après le dernier segment). */
@@ -69,6 +70,7 @@ function engine(
         rows: Array.from({ length: Math.max(0, Math.min(r.count, total - r.from)) }, (_, k) => {
           const i = r.from + k;
           if (i === o.missing) return seg(i, { state: "missing", error: "404", size: null, led: "error", first_frame: null });
+          if (i === o.gap) return seg(i, { state: "missing", error: "gap", size: null, first_frame: null });
           // Segment reconstitué indexé : durée mesurée, début inconnu.
           if (o.reconstructed?.includes(i) === true) return seg(i, { reconstructed: true, measured: true, duration_s: 5.96, start_s: null });
           return seg(i);
@@ -255,6 +257,80 @@ describe("segments table", () => {
     fireEvent.keyDown(grid, { key: "Enter" });
     await waitFor(() => expect(store.getState().current).toEqual({ video: SYNTHETIC_VIDEO, presIdx: 452 }));
     expect(grid).toHaveFocus();
+  });
+
+  test("the chosen row stays in view when the detail takes the place, a row scrolled away does not come back", async () => {
+    covers("UI.SEG.TAB.01");
+    let viewport = VIEWPORT;
+    const observers: (() => void)[] = [];
+    const saved = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(private readonly cb: () => void) {}
+      observe(): void {
+        observers.push(this.cb);
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+    } as unknown as typeof ResizeObserver;
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return (this.dataset["testid"] ?? "").endsWith("-scroller") ? viewport : 0;
+      },
+    });
+    const resize = (h: number): void => {
+      viewport = h;
+      act(() => observers.forEach((cb) => cb()));
+    };
+    try {
+      renderWithApp(<SegmentsView />, { transport: engine(), state: READY });
+      const grid = await screen.findByTestId("seg-table");
+      const scroller = screen.getByTestId("seg-table-scroller");
+      await waitFor(() => expect(within(grid).getAllByTestId("seg-table-row").length).toBeGreaterThan(8));
+      fireEvent.click(within(grid).getAllByTestId("seg-table-row")[7] as HTMLElement);
+      expect(scroller.scrollTop).toBe(0);
+      resize(66);
+      expect(scroller.scrollTop).toBe(8 * 22 - 66);
+      // Ligne coupée par le bas de la zone (10 px visibles sur 22) : choisie, elle revient en entier.
+      resize(230);
+      scroller.scrollTop = 0;
+      fireEvent.scroll(scroller);
+      fireEvent.click(document.querySelector('[data-testid="seg-table-row"][data-index="10"]') as HTMLElement);
+      expect(scroller.scrollTop).toBe(0);
+      resize(66);
+      expect(scroller.scrollTop).toBe(11 * 22 - 66);
+      // Coupée par le haut : de même.
+      resize(230);
+      scroller.scrollTop = 10 * 22 + 12;
+      fireEvent.scroll(scroller);
+      resize(66);
+      expect(scroller.scrollTop).toBe(10 * 22);
+      // Dernière ligne, puis zone encore réduite.
+      fireEvent.keyDown(grid, { key: "End" });
+      resize(44);
+      expect(scroller.scrollTop).toBe(450 * 22 - 44);
+      // Ligne choisie quittée au défilement : le redimensionnement n'y ramène pas.
+      scroller.scrollTop = 0;
+      fireEvent.scroll(scroller);
+      resize(22);
+      expect(scroller.scrollTop).toBe(0);
+    } finally {
+      globalThis.ResizeObserver = saved;
+    }
+  });
+
+  test("no segment to choose: nothing asks to choose one", async () => {
+    covers("UI.SEG.TAB.01");
+    renderWithApp(<SegmentsView />, { transport: engine({ segments: 0 }), state: READY });
+    await waitFor(() => expect(screen.getByTestId("seg-segments")).toHaveTextContent("Aucun segment"));
+    expect(screen.queryByText(/Choisissez un segment/)).toBeNull();
+  });
+
+  test("a segment declared absent (EXT-X-GAP) is an information, not an error", async () => {
+    covers("HLS.PARSE.02");
+    renderWithApp(<SegmentsView />, { transport: engine({ gap: 3 }), state: READY });
+    await waitFor(() => expect(segRow(3)).toHaveAttribute("data-led", "info"));
+    expect(segRow(3)).toHaveTextContent("absent (déclaré par EXT-X-GAP)");
   });
 
   test("a missing segment has no first picture: Enter says so", async () => {
@@ -523,6 +599,15 @@ describe("fragment timeline band", () => {
     // Sous-onglet Événements : pas de frise.
     fireEvent.click(screen.getByTestId("seg-sub-events"));
     expect(screen.queryByTestId("frag-timeline")).toBeNull();
+  });
+
+  test("double-click on a segment of a CMAF variant goes to its first picture too", async () => {
+    covers("SEG.TABLE.03");
+    const transport = withTimeline();
+    const { store } = renderWithApp(<SegmentsView root={syntheticCmafTree().root} />, { transport, state: READY });
+    await waitFor(() => expect(segRow(2)).toBeInTheDocument());
+    fireEvent.doubleClick(segRow(2));
+    await waitFor(() => expect(store.getState().current).toEqual({ video: SYNTHETIC_VIDEO, presIdx: 302 }));
   });
 
   test("a local fMP4 has no Alignment subtab, no origin legend, and an empty detail about its boxes", async () => {

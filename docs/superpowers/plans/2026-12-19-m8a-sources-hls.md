@@ -703,6 +703,8 @@ pub const RECONSTRUCT_MAX: u32 = 10_000;        // par sens
 
 ### Task 12: contrôle des manifestes (analyse de fond)
 
+> **Révisé en M8d (Tâche 19, lot 2)** ; les exigences `HLS.CHECK.04` à `.11` et `.14` font foi. Débit crête sur des groupes de segments contigus de 0,5 à 1,5 durée cible (RFC 8216 §4.1), et non segment par segment ; segments appariés par rang en VOD, par numéro en direct, avec le décalage constant que montrent les instants (RFC 8216 §6.3.2, `ControlEvent::AlignmentShift`) ; base de l'alignement remplacée si aucune de ses têtes n'est lisible (`ControlEvent::AlignmentBase`) ; durées et nombres comparés même si tout est chiffré ; inits et playlists médias injoignables signalés ; messages bornés par variante.
+
 **Fichiers :**
 - Créer : `crates/ma-open/src/ott/control.rs`, `crates/ma-open/src/ott/head_probe.rs`
 - Modifier : `crates/ma-store/src/runs.rs` (`RunKind::Manifest`, 4e emplacement), `crates/ma-engine/src/api/job.rs` (`AnalysisKind::Manifest`), `crates/ma-engine/src/convert.rs`, `crates/ma-engine/src/transport.rs` (`KINDS`), `crates/ma-engine/src/launch.rs`, `crates/ma-open/src/messages.rs`, `locales/{fr,en}/engine.ftl`, `contract/` (régénéré : `AnalysisKind::Manifest`)

@@ -161,6 +161,17 @@ impl<'s> PacketScanner<'s> {
         usize::try_from(self.buf_end().saturating_sub(at)).unwrap_or(usize::MAX)
     }
 
+    /// Fin (exclusive) des données connues : celle du dernier bloc s'il est court (données
+    /// illisibles au-delà : segment perdu d'une ressource segmentée, fichier tronqué), sinon
+    /// `limit`.
+    fn data_end(&self) -> u64 {
+        if self.exhausted {
+            self.buf_end().min(self.limit)
+        } else {
+            self.limit
+        }
+    }
+
     fn byte(&self, at: u64) -> Option<u8> {
         let i = usize::try_from(at.checked_sub(self.buf_start)?).ok()?;
         self.buf.get(i).copied()
@@ -183,11 +194,12 @@ impl<'s> PacketScanner<'s> {
             } else {
                 (self.buf_end() + 1).saturating_sub(span).max(q + 1)
             };
+            let data_end = self.data_end();
             while q < end {
                 if self.byte(q) == Some(SYNC_BYTE)
                     && (1..SYNC_RUN as u64).all(|k| {
                         let at = q + k * period;
-                        at >= self.limit || self.byte(at) == Some(SYNC_BYTE)
+                        at >= data_end || self.byte(at) == Some(SYNC_BYTE)
                     })
                 {
                     return Ok(Some(q));
@@ -235,6 +247,10 @@ impl<'s> PacketScanner<'s> {
         }
         let follows = self.pos + (period as u64) < self.limit;
         self.ensure(self.pos, if follows { period + 1 } else { tail })?;
+        // Fin des données lisibles : elle tient lieu de fin de la ressource pour la recherche de
+        // synchro (rien n'est sauté ni demandé au-delà : la lecture y reprend peut-être).
+        let mut end = self.data_end();
+        let follows = self.pos + (period as u64) < end;
         let avail = self
             .available(self.pos)
             .min(usize::try_from(self.limit - self.pos).unwrap_or(usize::MAX));
@@ -244,7 +260,9 @@ impl<'s> PacketScanner<'s> {
         }
         let mut resumed = None;
         if self.byte(self.pos) != Some(SYNC_BYTE) {
-            resumed = Some(self.find_sync(self.pos + 1)?.unwrap_or(self.limit));
+            let found = self.find_sync(self.pos + 1)?;
+            end = self.data_end();
+            resumed = Some(found.unwrap_or(end));
         } else if follows && self.byte(self.pos + period as u64) != Some(SYNC_BYTE) {
             // Candidat suspect : le paquet suivant n'est pas à la période. Une vraie suite de
             // synchros qui commence avant lui prouve qu'il est faux (0x47 parasite) ; sinon
@@ -256,10 +274,10 @@ impl<'s> PacketScanner<'s> {
             // fragment final (paquet « repris » finissant pile à la fin) ne peut pas être
             // distingué d'un vrai paquet précédé d'octets parasites ; la reprise est retenue.
             let lost = self.pos;
-            let limit = self.limit;
-            resumed = self.find_sync(lost + 1)?.filter(|&q| {
-                q < lost + period as u64
-                    && (q + (period as u64) < limit || q + tail as u64 == limit)
+            let found = self.find_sync(lost + 1)?;
+            end = self.data_end();
+            resumed = found.filter(|&q| {
+                q < lost + period as u64 && (q + (period as u64) < end || q + tail as u64 == end)
             });
             self.ensure(lost, tail)?;
         }
@@ -271,7 +289,7 @@ impl<'s> PacketScanner<'s> {
                     .at(lost),
             );
             // Sans reprise, la fin des données tient lieu de créneau suivant.
-            let next_slot = if resumed == self.limit {
+            let next_slot = if resumed == end {
                 resumed + self.format.sync_offset() as u64
             } else {
                 resumed

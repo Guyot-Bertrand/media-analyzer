@@ -39,7 +39,8 @@
 //!   `(track, offset)`, `(offset)`, `(segment)` et `(unit)`, index d'expression `events_time`
 //!   (ordre par instant affiché, voir `events.rs`).
 //!
-//! Version 21 (M8b, Tâche 19) : index `events_time` (liste des événements par temps, rang d'un
+//! Version 22 (M8d, Tâche 12) : colonnes `mpd_period`, `mpd_stream` et `mpd_event` de `events`
+//! (`Event` d'un MPD). Version 21 (M8b, Tâche 19) : index `events_time` (liste des événements par temps, rang d'un
 //! événement dans cet ordre). Version 20 (M8b, Tâche 17) : index partiel `messages_mp4` des messages MP4 par position
 //! (LED des boîtes, une requête par boîte). Version 19 (M8b, Tâche 13) : colonnes `timescale` et `unit` de `events` (événements MP4,
 //! index partiel `(unit)`). Version 18 (M8b, Tâche 11) : colonne `track` de `messages` et de `message_counts` (dans la
@@ -54,7 +55,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta` (publique : vérifiée par les tests des lecteurs).
-pub const SCHEMA_VERSION: &str = "21";
+pub const SCHEMA_VERSION: &str = "22";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 /// `synchronous=OFF` est posé avant le passage en WAL : sinon ce passage (journal de retour
@@ -101,13 +102,14 @@ const TRACKS_SCHEMA: &str = "CREATE TABLE pcrs(
          PRIMARY KEY(pid, seg)) WITHOUT ROWID;";
 
 /// Table des événements (voir `events.rs`) : source d'octets (`offset`, `track`, `tseg`) ou ligne
-/// de manifeste (`line`, `segment`).
+/// de manifeste (`line`, `segment` ; `mpd_*` pour l'`Event` d'un MPD).
 const EVENTS_SCHEMA: &str = "CREATE TABLE events(
          seq INTEGER PRIMARY KEY, kind INTEGER NOT NULL,
          offset INTEGER, track INTEGER, tseg INTEGER, line INTEGER, segment INTEGER,
          pts INTEGER, time_s REAL, duration_s REAL, scheme TEXT, value TEXT, ident TEXT,
          payload BLOB NOT NULL, payload_len INTEGER NOT NULL, placed INTEGER NOT NULL,
-         timescale INTEGER, unit INTEGER);
+         timescale INTEGER, unit INTEGER,
+         mpd_period INTEGER, mpd_stream INTEGER, mpd_event INTEGER);
      CREATE INDEX events_unit ON events(track, offset) WHERE offset IS NOT NULL;
      CREATE INDEX events_mp4_unit ON events(unit) WHERE unit IS NOT NULL;
      CREATE INDEX events_bytes ON events(offset) WHERE offset IS NOT NULL;

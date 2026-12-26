@@ -21,8 +21,9 @@ import { syntheticCmafTree, syntheticMp4Tree } from "../../test/fixtures/synthet
 import { syntheticBox, syntheticDetail } from "../../test/fixtures/syntheticBoxes";
 import type { AnalysisKind, AnalysisRef, ExportViewRequest, ReportCountsRequest, RunState } from "@contract";
 import { shortcutGroups } from "../ShortcutsDialog/shortcuts";
+import type { UiPrefs } from "../../store/prefs";
 import { AppShell, viewToExport } from "./AppShell";
-import { layoutFor } from "./layout";
+import { chosenSizes, layoutFor, shownLayout } from "./layout";
 
 // Touches passées à `useShortcuts` par toutes les vues montées (test des raccourcis de l'aide).
 const bound = vi.hoisted(() => new Set<string>());
@@ -144,6 +145,37 @@ describe("app shell", () => {
     } finally {
       window.innerWidth = width;
     }
+  });
+
+  test("the structure panel is wider by default on a narrow window, never over the user's choice", () => {
+    covers("UI.LAYOUT.02", "UI.LAYOUT.03");
+    const hidden = { structure: false, data: true, report: true };
+    const width = window.innerWidth;
+    const shown = (inner: number, prefs: Partial<UiPrefs>): number => {
+      window.innerWidth = inner;
+      const { unmount } = renderWithApp(<Shell />, { prefs: { hidden, ...prefs } });
+      const size = Number(panelSize("structure"));
+      unmount();
+      return size;
+    };
+    try {
+      const wide = shown(1920, {});
+      const ratio = shown(1366, {}) / wide;
+      expect(ratio).toBeCloseTo(21 / 15, 1);
+      expect(shown(1366, { layout: { structure: 12, data: 16, report: 20 } }) / wide).toBeCloseTo(12 / 15, 1);
+    } finally {
+      window.innerWidth = width;
+    }
+  });
+
+  test("resizing another panel on a narrow window does not keep the adapted structure width", () => {
+    covers("UI.LAYOUT.02");
+    const unset = { structure: 15, data: 16, report: 20 };
+    expect(shownLayout(unset, true).structure).toBe(21);
+    expect(shownLayout(unset, false)).toEqual(unset);
+    expect(chosenSizes(unset, { structure: 21.01, data: 30 }, true)).toEqual({ data: 30 });
+    expect(chosenSizes(unset, { structure: 27, data: 16 }, true)).toEqual({ structure: 27, data: 16 });
+    expect(chosenSizes(unset, { structure: 21, data: 16 }, false)).toEqual({ structure: 21, data: 16 });
   });
 
   test("tabs follow the selected stream and alt+2 opens syntax", async () => {

@@ -3,6 +3,7 @@
 // repliables et masquables) et coloration des balises HLS. Le texte n'est jamais modifié, ni à
 // l'affichage ni à la copie (identifiants des URI compris : l'outil sert au diagnostic).
 import type { ManifestLine, ManifestRef, StructureNode } from "@contract";
+import { isDash } from "../StructureTree/dash";
 import { bandwidthLabel } from "../StructureTree/tree";
 
 /** Clé d'une playlist (comme les paramètres `playlist` du moteur). */
@@ -54,7 +55,7 @@ type T = (id: string, args?: Record<string, string | number>) => string;
  * vue et position des messages du rapport. Jamais d'URL.
  */
 export function playlistName(ref: ManifestRef, manifest: StructureNode | null, t: T, l: "fr" | "en"): string {
-  if (ref.type === "master") return t("manifest-pl-master");
+  if (ref.type === "master") return isDash(manifest) ? "MPD" : t("manifest-pl-master");
   const node =
     manifest?.children.find((c) =>
       ref.type === "variant"
@@ -136,6 +137,13 @@ export function shownRows(
     if (open) out.push({ type: "line", line, at: i, block: b });
   }
   return out;
+}
+
+/** Nom d'une ligne affichée, le même après un repli ou une relecture du texte. */
+export function rowName(r: ShownRow): string {
+  if (r.type === "block") return `block:${r.block}`;
+  const k = r.line.kind;
+  return k.type === "original" ? `line:${k.line}` : `segment:${k.segment}:${r.line.text}`;
 }
 
 /** Texte d'origine : les lignes du fichier, dans l'ordre, sans aucune ligne reconstituée. */

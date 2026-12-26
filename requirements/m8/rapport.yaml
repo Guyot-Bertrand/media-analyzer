@@ -7,6 +7,7 @@
   lot: M8
   acceptance:
     - Un message HLS d'une variante porte le numéro de son segment, d'après son octet ou son paramètre segment (ReportRow.segment), et son octet.
+    - Un message du contrôle d'une autre playlist que celle ouverte (variante ou rendu) n'a pas de segment ; deux variantes de même playlist partagent leurs messages de segment.
     - Un message de manifeste porte la playlist (maître, variante ou rendu) et la ligne (ReportRow.manifest).
     - Un message sans position de segment ni de manifeste n'a ni l'un ni l'autre.
     - Cliquer sur un message qui porte une ligne de manifeste ouvre la vue Manifeste à cette ligne.

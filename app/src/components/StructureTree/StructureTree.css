@@ -349,6 +349,53 @@
   color: var(--text-2);
 }
 
+/* MPD (maquette `source="dash"`) : marque « direct » en avertissement, badge « analysée », `@id`
+   dans la colonne d'identifiant, coupé s'il est long (il est entier dans le libellé). */
+.st-live-dash {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border-color: var(--mark-live);
+  font-weight: 600;
+  color: var(--mark-live);
+}
+
+/* Panneau étroit : le badge cède la place au libellé (la ligne reste en gras et `aria-current`). */
+.st-badge {
+  flex: 0 8 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--bg-3);
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.st-dash .st-line {
+  overflow: hidden;
+}
+
+.st-dash .st-label {
+  min-width: 5ch;
+}
+
+.st-pid-dash {
+  width: auto;
+  max-width: 54px;
+}
+
+.st-pid-dash .st-hex {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .st-error {
   color: var(--err);
 }
@@ -378,7 +425,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 22px;
+  min-height: 22px;
   padding: 0 8px;
   border: 1px solid var(--line-strong);
   border-radius: 3px;

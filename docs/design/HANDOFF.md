@@ -145,11 +145,13 @@ Le code des maquettes garde quelques branches des variantes écartées (`q1="man
 
 ### Pages du canevas
 
-1. Écrans MVP · 2. M8 — HLS · 3. M8c — DASH (esquisse) · 4. Système visuel et composants (dont `TitleBarMenu`, menu Fichier ouvert) · 5. M8b — onglet Boîtes (voir ci-dessous).
+1. Écrans MVP · 2. M8 — HLS · 3. M8c — DASH (esquisse) · 4. Système visuel et composants (dont `TitleBarMenu`, menu Fichier ouvert) · 5. M8b — onglet Boîtes · 6. M8e — conformité vidéo (voir ci-dessous).
 
 ### Comportements
 
 - **Origine ≠ état** : un segment reconstitué garde sa LED (OK, avertissement, erreur) ; l'origine passe par motif + lettre (`--origin-*`), jamais par vert/orange/rouge/violet.
+- **Légende de la table des segments d'un MPD** (écart avec `SegmentsView.dc.html`, M8d) : listé, reconstitué, calculé, sans l'entrée « absent » à LED rouge. La gravité d'un segment absent y vient du moteur : erreur, avertissement, ou simple information au bord d'un direct. La ligne porte sa LED et « absent (…) ». En HLS, l'entrée reste.
+- **Vue Manifeste d'un MPD** (écarts avec `ManifestView.dc.html`, M8d) : nom du fichier en simple étiquette (un MPD n'a rien à choisir) ; segments calculés de la seule Representation choisie dans l'arbre, vidéo ou audio (texte et images : la vue dit qu'il n'y en a pas), amenés à l'écran à ce choix et jamais ensuite, URL complète (le début s'efface en premier), sans la plage de `$Number$` dans l'en-tête ; élément replié terminé par « … </Period> » ; ligne plus large que la vue coupée à l'affichage, jamais dans la copie.
 - **Chiffré** : cadenas neutre, jamais une erreur. **Direct** : marque DIRECT en avertissement (+ picto).
 - **Réseau non bloquant** : ouverture d'URL, contrôle des manifestes, sondage, téléchargements : progression + annulation, ce qui est déjà lu reste utilisable.
 - **Sélection synchronisée** : segment ↔ lignes du manifeste ↔ vignettes ↔ barre de position ↔ Données ; double-clic ou Entrée sur un segment = 1re image ; clic sur une position de manifeste du Rapport = vue Manifeste à la ligne.
@@ -227,3 +229,126 @@ AAC `fra` kind `main`, AC-3 `eng` kind `commentary` ; `stss` cite l'échantillon
 `--track-1` à `--track-3`, dans les deux thèmes (contraste du libellé ≥ 4,5:1 sur chaque remplissage ; le `mdat` a un filet `--line-strong`).
 Classes `.box-state`, `.box-state--unknown`, `.box-state--truncated`, `.box-state--overflow`, `.box-cell--recognized`, `.box-cell--unknown`, `.box-cell--truncated`.
 
+---
+
+## M8e — conformité vidéo, paramètres en clair
+
+Brief : `docs/21-brief-design-m8e.md`. Toutes les planches sont sur la page **« 6 · M8e — conformité vidéo »** du canevas ; les états sont en bas de `Etats` (page 1).
+Le verdict est **celui du rapport** : la fiche ne juge rien ; une ligne en erreur ou en avertissement porte toujours au moins un message.
+
+Données d'exemple :
+- **Exemple 1 — HEVC UHD HDR10** (le flux `DEMO_UHD_20261014_2000.ts` des autres maquettes, PID 0x0100, séquence 2 sur 3) : 3840 × 2160p50, Main 10, Main tier, niveau 5.1, 4:2:0 10 bits, tuiles 4 × 2 ; BT.2020, PQ, BT.2020 NCL, plage limitée ; HDR10, mastering display P3-D65 1000 / 0,0050 cd/m², MaxCLL 1000, MaxFALL 400 ; image clé toutes les 1,0 s, `random_access_indicator`, AUD présents ; DVB activé ; HRD 25 Mb/s VBR, CPB 30 Mbit, mesuré max 23,8 Mb/s. **Un avertissement** Vidéo › DVB : `chroma_sample_loc_type` = 0 alors que le type 2 est recommandé en BT.2020 (il remplace l'ancien avertissement « SEI mastering display absente » du rapport, qui contredisait l'exemple).
+- **Exemple 2 — H.264 HD entrelacé** : 1920 × 1080 MBAFF 25 i/s, High 4.0, CABAC, 4 références, BT.709 ; image clé 0,64 s ; **2 erreurs** : Vidéo › Niveau (HRD NAL 40 Mb/s > 30 Mb/s, maximum du niveau 4.0 en High ; mesuré 18,2) et Vidéo › Systèmes (AUD absents). Niveau et Débit portent le même message ; DVB non activé → lignes DVB « sans objet ».
+- **Exemple 3 — MPEG-2 SD** : 720 × 576i25, 4:3, MP@ML ; couleur « non déclarée » (pas de `sequence_display_extension`) ; ordre de sortie et débit mesuré « en attente » (passe à 42 %).
+
+### Fichiers nouveaux
+
+| Fichier | Rôle | Cible React |
+|---|---|---|
+| `FicheView.dc.html` | Fiche en clair : en-tête (vidéo, séquence n / N avec images de début et fin, ‹ ›, règles DVB, résumé repris du rapport), sept thèmes repliables (Image, Cadence, Codage, Couleur, HDR, Accès, Débit), lignes : libellé, valeur lisible, valeur brute (survol ou colonne), verdict, « Message » (compteur si plusieurs) et « Champ ». Props `ex` (hevc, h264, mpeg2), `state` (ok, running, cancelled, none, noparams), `raw` (hover, column), `compact`, `narrow` (variante B) | `VideoSheet.tsx`, `SheetRow.tsx`, `VerdictMark.tsx` |
+| `M8eNotes.dc.html` | Décisions proposées Q1–Q3 et règles | référence |
+| `FicheB*`, `FicheBSeule` | Variantes de `Main` (captures de contrôle) | — |
+| `FicheQ2Survol`, `FicheQ2Colonne`, `FicheMpeg2`, `FicheH264EN`, `SyntaxeBrut`, `SyntaxeLisible`, `ReportConf`, `ReglagesConf` | Variantes de composants | — |
+
+### Fichiers modifiés
+
+| Fichier | Changement | Cible React |
+|---|---|---|
+| `SyntaxView.dc.html` | Colonne Interprétation remplie partout (valeurs nommées, unités) ; VUI `chroma_sample_loc_type_top_field` en avertissement avec renvoi au message ; HRD (`bit_rate_value_minus1`, `cpb_size_value_minus1`, `cbr_flag`) ; SEI décodées : `pic_timing` (`pic_struct`), mastering display (primaires, point blanc, luminances), CLL, `user_data_registered_itu_t_t35` (CEA-708 : nombre de paquets `cc_data`, bar data, AFD). Props `sheet` (fiche en vue principale), `raw` (panneau Vue brute), `hexpanel` ; Déc. / Hex. dans l'en-tête de la vue brute | `SyntaxView.tsx` |
+| `Main.dc.html` | Props `fiche` (none, syntax ; `tab` reste pour mémoire, écarté), `synraw`, `synhex`, `summary` (led, status), `ficheraw` | `AppShell.tsx` |
+| `Report.dc.html` | Famille **Vidéo** ; menu Sous-famille avec cases : Ordre des unités, Profil, Niveau, Ordre de sortie, Systèmes (13818-1), DVB, HDR ; message de niveau avec valeur déclarée, mesurée et limite ; `source="h264"` pour l'exemple 2 | `ReportTable.tsx`, `SubfamilyFilter.tsx` |
+| `Reglages.dc.html` | Section **Conformité vidéo** (badge M8e) : « Contrôler la conformité après l'indexation » (cochée), une case par sous-famille, **DVB décochée par défaut** avec la mention « sans effet hors TS » ; « Tout cocher » de la section | `SettingsDialog.tsx` |
+| `DataPanel.dc.html` | Bouton « Fiche › » sur Profil et Niveau / tier | `DataPanel.tsx` |
+| `StatusBar.dc.html` | Prop `conf` : « Conformité vidéo : 0 erreur · 1 avertissement » avec LED, clic = fiche (Q3 · B) | `StatusBar.tsx` |
+| `Etats.dc.html` | Bande « États M8e » : aucune vidéo, passe en cours, passe annulée, paramètres actifs illisibles | référence |
+
+### Décisions (porteur, 2026-12-25)
+
+- **Q1 — décidé par le porteur (2026-12-25)** : pas d'onglet Fiche. L'onglet **Syntaxe** affiche la **fiche en clair** en vue principale. Sa barre d'outils reste (recherche, Tout déplier / replier, Message suivant) avec deux bascules : **Vue hexadécimale** (panneau des octets sous la fiche) et **Vue brute** (à droite, l'arbre de l'access unit : AUD, VPS, SPS, PPS, SEI, tranches). La bascule Brut / Lisible disparaît. **Déc. / Hex.** passe dans l'en-tête de la vue brute : il ne s'applique qu'à la colonne Valeur de cet arbre (ex. `general_level_idc` 153 ou 0x99). Planches `FicheB*`, `FicheBSeule`, et `Syntaxe` (page 1).
+- **Q2 — décidé (2026-12-25)** : **valeur brute en seconde colonne discrète** (monospace, `--text-3`) quand la place suffit, **au survol** (infobulle de la ligne) sinon (vue brute ouverte, portable). Choix automatique : `FicheView raw="auto"` (défaut).
+- **Q3 — décidé (2026-12-25)** : **résumé dans la barre d'état** (« Conformité vidéo : 0 erreur · 1 avertissement », LED, clic = onglet Syntaxe sur la fiche), en plus de la LED de l'onglet. `Main summary="status"` par défaut.
+
+### Comportements
+
+- **Six verdicts** : conforme, avertissement, erreur (LED, couleur + forme) ; **en attente** (horloge), **sans objet** (cercle barré), **non déclaré** (carré pointillé, valeur en italique grisé) — neutres, `--verdict-*`, toujours avec leur libellé.
+- **Le résumé de l'en-tête compte les messages du rapport**, pas les lignes (exemple 2 : 2 erreurs pour trois lignes rouges).
+- **Séquences** : la fiche suit l'image courante ; ‹ › passent à la séquence précédente ou suivante (nouveau SPS actif) et la barre de position y va.
+- **Liens** : « Message » sélectionne le message dans le rapport (Ctrl+Entrée) ; « Champ » ouvre la vue Syntaxe avec le champ sélectionné (Entrée) ; dans la vue Syntaxe, une ligne en écart renvoie à son message ; Profil et Niveau du panneau Données ouvrent la fiche à la ligne.
+- **Passe de conformité** : en arrière-plan, annulable ; tant qu'elle tourne, les lignes qui en dépendent (ordre de sortie, débit mesuré) sont « en attente » et un bandeau montre la progression ; annulée, elles le restent avec « Relancer le contrôle ».
+- **DVB** : désactivé par défaut ; sans objet hors TS ; une règle DVB non activée donne « sans objet », jamais « conforme ».
+- **Vue brute ouverte** : la fiche passe en mode compact (actions en icônes) ; en 1366 × 768 elle devient étroite (verdict réduit à sa marque). « Champ » ouvre la vue brute si elle est fermée.
+- **Portable 1366 × 768** : fiche compacte (libellés plus courts, actions en icônes, valeur brute au survol).
+
+### Tokens ajoutés (`tokens.css`)
+
+`--verdict-pending`, `--verdict-na`, `--verdict-undeclared` dans les deux thèmes (contraste ≥ 4,5:1 sur `--bg-1`), classes `.verdict--pending`, `.verdict--na`, `.verdict--undeclared`.
+
+### Écarts avec l'export de Claude Design (intégration du 2026-12-25)
+
+- **Limite du niveau 4.0** : l'export et le brief donnaient 20 Mb/s, valeur de Baseline et Main. En High (H.264, tableau A-1 et facteurs cpbBrVclFactor / cpbBrNalFactor), le maximum est 25 Mb/s (HRD VCL) et 30 Mb/s (HRD NAL). L'exemple 2 déclare donc 40 Mb/s pour rester en erreur.
+- **VBV MPEG-2** : `vbv_buffer_size_value` = 112 vaut 224 Kio (unités de 16 384 bits), et non 112 Kio.
+- **Systèmes (13818-1)** : le T-STD et les en-têtes PES ne sont pas dans M8e (T-STD : M8f) ; textes de `Report` et `Reglages` corrigés.
+- Gardés du dépôt : `--origin-reconstructed-text`, raccourcis d'onglet par rang, `ManifesteSplit`, chemins `/home/demo/`.
+- **À compléter dans la vue brute** : l'arbre de l'access unit ne contient les VPS, SPS et PPS qu'aux points d'accès. Pour que « Champ » trouve toujours sa cible, la vue brute garde une section repliable « Paramètres actifs » au-dessus de l'access unit courante (choix du concepteur).
+- **Gravités** (décision du porteur, 2026-12-25) : obligation de la norme non tenue = erreur, recommandation non suivie = avertissement. En HEVC, l'absence de position de la chroma serait donc une erreur DVB ; l'avertissement de l'exemple 1 porte maintenant sur une recommandation (type 2 en BT.2020).
+
+## M8f — timing et buffers
+
+Brief : `docs/22-brief-design-m8f.md`. Toutes les planches sont sur la page **« 7 · M8f — timing et buffers »** du canevas ; les états sont dans la bande « États M8f » en bas de `Etats` (page 1).
+Une estimation n'est **jamais** un verdict : trait pointillé `--estimate`, bandeau des hypothèses, « estimé » dans la légende, pas de rouge, pas de LED d'erreur.
+
+Données d'exemple (noms factices, chemins sous `/home/demo/`) :
+- **Exemple 1 — TS H.264 qui dérive** (écran principal, `source="ts264"`) : `/home/demo/captures/regie_A_20261222_0600.ts`, 1080i25 High 4.0, 01:00:00 ; marge DTS − arrivée de 620 à −38 ms, pente −660 ms/h ; **EB vide à 00:56:33** (image 84 830 arrivée 2 ms après son DTS, puis −38 ms à la fin) ; 3 défauts : marche de cadence 40 ms (00:21:40:12, information), marge sous le seuil 40 ms (00:52:44:00, avert.), EB vide (00:56:33:05, erreur).
+- **Exemple 2 — TS HEVC sain** (`source="ts"`, le flux UHD 50p des autres maquettes) : marge 780–910 ms sans pente, EB 12–71 %, aucun défaut.
+- **Exemple 3 — MP4 H.264 sans HRD** (`source="mp4"`, `/home/demo/Vidéos/film.mp4`) : marge « sans objet : pas d'heure d'arrivée dans un MP4 » ; CPB **estimé** (High 4.0 : 30 Mb/s, 37,5 Mbit, délai de départ 1 s) ; le pic de débit de 00:03:12 vide le buffer estimé → **information** (le modèle ne déborde jamais : un pic se lit comme un creux).
+- **Exemple 4 — TS MPEG-2 avec rupture** (composant seul, `TimingView ex="mpeg2"`) : discontinuité à 00:10:00, courbes interrompues ; passe des buffers à 42 %, courbe partielle.
+
+### Fichiers nouveaux
+
+| Fichier | Rôle | Cible React |
+|---|---|---|
+| `TimingView.dc.html` | Onglet Timing : barre d'outils (Vidéo, Audio, zoom − / Tout le fichier / +, ‹ défaut n / N ›, lecture du curseur en texte `role="status"`) ; trois panneaux empilés sur un axe commun — **Dérive** (marge, écart de cadence, écart A/V, en ms ; ligne 0, seuil 40 ms ; min, max, pente, plus grande marche), **Buffer** (modèle T-STD / CPB NAL·VCL n° de test / DPB / VBV ; TB, MB, EB ; bits ou % ; ligne de taille max ; débordement en couleur + LED), **Défauts** (épisodes : début, durée, pire valeur ; Graphe / Image / Message ; piste de solution). Repli par panneau, ⤢ agrandit un panneau et réduit les autres à leur en-tête. Zoom fin (< 1 s) : entrées en rampe, retraits en marche, n° et type I/P/B. Props `ex` (h264drift, hevc, mp4, mpeg2), `state` (ok, running, cancelled, novideo, es, noaudio, du), `unit` (bands, pct), `hints` (all, selected), `layout` (auto, all, two, one), `zoom` (file, fine), `maxed`, `compact` | `TimingView.tsx`, `TimingPanel.tsx`, `DriftChart.tsx`, `BufferChart.tsx`, `DefectList.tsx` |
+| `M8fNotes.dc.html` | Décisions proposées Q1–Q3 et règles | référence |
+| `TimingDerive*`, `TimingSain*`, `TimingMp4*`, `TimingPasse`, `TimingQ3*` | Variantes de `Main` (captures de contrôle, 1920 × 1080 et 1366 × 768) | — |
+| `TimingComposant`, `TimingZoomFin`, `TimingMpeg2*`, `TimingQ1*`, `TimingQ2*`, `ReportTiming`, `ReglagesTiming`, `DataPanelTiming` | Variantes de composants | — |
+
+### Fichiers modifiés
+
+| Fichier | Changement | Cible React |
+|---|---|---|
+| `Main.dc.html` | Onglet **Timing** avec sa LED (raccourci Alt+*n* selon son rang parmi les onglets montrés) ; source `ts264` (exemple 1) ; props `tunit`, `thints`, `tlayout` (auto = deux panneaux en compact, trois sinon), `bufpass` (< 100 : passe en cours) ; le panneau Données s'ouvre sur l'onglet Transport quand Timing est actif | `AppShell.tsx` |
+| `DataPanel.dc.html` | Groupe **Timing de l'image** : arrivée (début → fin), DTS, PTS, marge (en erreur si négative), n° de PES, taille, délai dans EB ; prop `tab` | `DataPanel.tsx` |
+| `Report.dc.html` | Sous-familles **Timing** et **Buffer** (famille Vidéo) ; le message sélectionné s'ouvre sur sa **piste de solution** et un bouton **« Voir dans Timing »** ; `source="ts264"` | `ReportTable.tsx`, `MessageDetail.tsx` |
+| `Reglages.dc.html` | Section **Timing et buffers** (badge M8f) : seuil de dérive 40 ms ; « Lancer la passe » : À l'ouverture de l'onglet / Après l'indexation ; cases Timing et Buffer | `SettingsDialog.tsx` |
+| `StatusBar.dc.html` | Prop `bufpass` : « Passe des buffers 42 % · Annuler » ; source `ts264` ; chemin MP4 sous `/home/demo/` | `StatusBar.tsx` |
+| `TitleBar.dc.html`, `StructureTree.dc.html`, `Thumbnails.dc.html` | Source `ts264` (nom, arbre H.264 + MPEG-1 L2, durée 01:00:00) ; chemins sous `/home/demo/` | — |
+| `Etats.dc.html` | Bande « États M8f » : pas de vidéo, ES brut (dérive sans objet), passe en cours, passe annulée, audio absent, HRD par unité de décodage non jugé | référence |
+
+### Décisions (porteur, 2026-12-25)
+
+- **Q1 — décidé : A, trois bandes empilées** TB / MB / EB, chacune avec sa ligne de taille max. Le choix bits / % de l'en-tête ne change que l'échelle de chaque bande (100 % = taille max) ; pas de graphe unique en %, où TB (512 o, rempli et vidé à chaque paquet) couvrait EB. `TimingView unit` : `bands` (bits, défaut) ou `pct`.
+- **Q2 — décidé : B, piste de solution sous le défaut sélectionné** seulement ; ‹ › et le clic déplacent la sélection, donc la piste. La même piste est dans le détail du message du rapport. `hints="selected"` par défaut.
+- **Q3 — décidé : A, à 1366 × 768 Dérive et Buffer ouverts, Défauts replié** à son en-tête (avec le compte). Les défauts restent accessibles par ‹ défaut n / N › ; ⤢ agrandit un panneau. `layout="auto"` : deux panneaux en compact, trois sinon.
+
+### Comportements
+
+- **Axe partagé** : zoom, défilement et curseur communs aux trois panneaux ; le curseur est l'image courante de l'application ; un clic dans un graphe va à l'image.
+- **Clavier** : ← → déplacent le curseur image par image ; ses valeurs sont lues en texte dans la barre d'outils (`role="status"`). Défaut précédent / suivant : ‹ ›.
+- **Rupture de flux** : la courbe s'arrête sur un repère vertical ; aucun trait ne relie les deux côtés.
+- **Estimé** (exemple 3, MP4 sans HRD) : bandeau avec les hypothèses (profil, niveau, débit, taille, délai de départ), pointillé `--estimate`, « estimé » dans la légende ; un vidage est une **information**.
+- **Sans objet** : la marge n'existe pas sans heure d'arrivée (MP4, ES brut) — dit en clair avec le cercle barré ; un ES brut suit le CPB déclaré (NAL, test 0).
+- **Passe des buffers** : en arrière-plan, annulable (bandeau et barre d'état) ; ce qui est calculé reste affiché, le reste est hachuré ; annulée, « Relancer la passe ». Moment réglable (ouverture de l'onglet ou après l'indexation).
+- **HRD par unité de décodage** : simulé par access unit ; la DU n'est pas jugée (information).
+- **Infobulles explicatives** (FR / EN) partout dans l'onglet : nom de chaque bande et case de série (TB, MB, EB, CPB, VBV, DPB : rôle dans le décodeur de référence, taille max, signification d'un vidage ou d'un débordement), bouton du modèle (T-STD et ce que change le choix du modèle), titre de chaque panneau (ce qu'il montre, ligne 0, seuil), chiffres clés (min, max, pente, marche max), clé « taille max », étiquette du seuil, repère de rupture, bandeau « estimé », timecode et durée / pire valeur d'un défaut. Libellé souligné en pointillé = explication au survol (`cursor: help`). Les textes sont dans la table `GL` de `TimingView.dc.html` → `timingGlossary.ts` (i18n).
+- **Défaut** : couleur + forme (LED), zone teintée `--timing-defect-zone` sous la courbe ; chaque ligne mène au graphe, à l'image et au message du rapport.
+
+### Tokens ajoutés (`tokens.css`)
+
+`--timing-series-1` à `--timing-series-4`, `--estimate`, `--estimate-bg`, `--timing-defect-zone` dans les deux thèmes ; classes `.timing-line--1` à `--4`, `.timing-line--estimate`, `.timing-break`. Nommées `--timing-series-*` pour ne pas toucher aux `--series-*` existantes de `BitrateView`. Contraste sur `--bg-1` : sombre 7,1 / 9,4 / 8,8 / 8,4:1, estimé 9,5:1 ; clair 5,5 / 3,9 / 4,3 / 6,0:1, estimé 9,6:1 (≥ 3:1 exigé pour un trait de graphe ; chaque série a aussi son style de trait).
+
+### Écarts avec l'export de Claude Design (intégration du 2026-12-25)
+
+- L'export repartait des fichiers M8e d'avant leur intégration : fusion à trois, les corrections de M8e sont gardées (limite 30 Mb/s, VBV 224 Kio, sous-famille Systèmes, exemple `chroma_sample_loc_type`, `--origin-reconstructed-text`, `ManifesteSplit`, raccourcis par rang).
+- **Exemple 1** : chiffres remis en accord avec la pente de −660 ms/h : marge de 40 ms atteinte à 00:52:44, nulle vers 00:56:22, −2 ms à 00:56:33, −38 ms à la fin. Le brief donnait −38 ms à 00:56:33.
+- **MB** : 128 kbit sans HRD en High 4.0 (H.222.0 §2.14.3.1), et non 1,2 Mbit. EB = 30 Mbit (1200 × MaxCPB), à ne pas confondre avec les 37,5 Mbit du CPB NAL de l'annexe A.
+- **Gravités** (porteur, 2026-12-25) : marge sous le seuil = avertissement ; marche de cadence et écart A/V = information (planches corrigées).

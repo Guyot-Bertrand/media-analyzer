@@ -11,7 +11,7 @@
   acceptance:
     - Un MP4 du corpus donne ftyp, moov (mvhd, trak › tkhd, mdia › mdhd, hdlr, minf › stbl), mdat, avec offset et taille exacts.
     - Une boîte inconnue est gardée comme boîte opaque (type, offset, taille), sans faire échouer la lecture.
-    - Une boîte dont la taille dépasse son parent ou la fin du fichier est signalée et la lecture continue avec ce qui est lisible.
+    - Une boîte dont la taille dépasse son parent ou la fin du fichier est signalée et la lecture continue avec ce qui est lisible ; dans un fMP4, les boîtes d'après le moov aussi (moof, mdat, styp, sidx…), et une taille invalide qui y arrête la lecture.
     - L'analyse est bornée (profondeur, nombre de boîtes, tailles annoncées) et ne s'effondre pas sur une entrée hostile (cible de fuzz).
   levels: [unit]
   source: spec M8 §3.4
@@ -139,6 +139,8 @@
     - Une variante CMAF du corpus (muxeur hls de FFmpeg, hls_segment_type fmp4) donne le même nombre d'images que le MP4 d'origine et aucune erreur de continuité aux limites de segment.
     - Un changement de EXT-X-MAP en cours de playlist ouvre une discontinuité et le nouveau segment d'initialisation s'applique aux fragments suivants.
     - Un segment absent ne fait pas échouer la variante (SEG.MISSING.01).
+    - "Un segment coupé dans son mdat (fichier court à l'origine) garde ses échantillons présents ; ceux qui en dépassent la fin sont écartés et signalés (mp4-samples-beyond-segment, un par piste et par segment), jamais lus dans le segment suivant, qui reste intact."
+    - "Dans une playlist EXT-X-I-FRAMES-ONLY, un segment sans la fin de son mdat est conforme (RFC 8216 §3.3) : son I-frame est lue, sans message."
   levels: [unit, e2e]
   source: spec M8 §3.2, §4
   status: implemented
@@ -329,9 +331,9 @@
   domain: F1
   lot: M8
   acceptance:
-    - Sur le MP4 long du corpus, la 1re image s'affiche en moins de 1 s et l'indexation finit en moins de 10 % du temps d'indexation du TS de même contenu.
+    - Sur le MP4 long du corpus, la 1re image s'affiche en moins de 1 s et l'indexation finit en moins de 200 ms.
   levels: [measure]
-  source: spec M8 §10
+  source: spec M8 §10 ; décision du porteur du 2026-12-24 (option B)
   status: validated
 
 - id: PERF.MP4.NAV.01

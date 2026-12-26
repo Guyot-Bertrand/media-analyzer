@@ -296,7 +296,10 @@ fn fmp4_500_fragments_no_fragment_node() {
 
 /// Variante 0 de `hls_cmaf` (manifeste local), indexée.
 fn cmaf_variant() -> (TestEngine, SessionId) {
-    let t = engine_with_ffmpeg();
+    cmaf_variant_in(engine_with_ffmpeg())
+}
+
+fn cmaf_variant_in(t: TestEngine) -> (TestEngine, SessionId) {
     let id = t.open(&corpus_file("hls_cmaf"), None);
     assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(id));
     let next = t.analyze_variant(id, Some(0)).expect("analyze_variant");
@@ -937,6 +940,7 @@ fn report_box_pos_round_trip() {
         Some(SegmentUnit {
             kind: SegmentUnitKind::Fragment,
             number: segs.rows[0].seq,
+            period: None,
         }),
         "{pos:?}"
     );
@@ -1155,4 +1159,52 @@ fn lone_fragment_box_pos_is_absolute() {
     assert_eq!(row.segment, None, "{row:#?}");
     assert_eq!(pos.unit, None, "{pos:?}");
     assert_eq!(Some(pos.offset), row.offset, "offset absolu : {pos:?}");
+}
+
+/// Chaque segment d'une variante fMP4 a sa 1re image, qui commence dans le segment ; celle d'avant
+/// est dans le précédent (z5-I1).
+#[ma_trace::covers("SEG.TABLE.01", "SEG.TABLE.03")]
+#[test]
+fn segments_first_frame_cmaf() {
+    let (t, s) = cmaf_variant();
+    let rows = value(&t, t.segments(s, 0, 100), JobResult::into_segments).rows;
+    assert!(rows.len() > 2, "{rows:#?}");
+    let video = t.session().file.and_then(|f| f.video).expect("vidéo");
+    let segment = |f| {
+        let data = value(&t, t.frame_data(s, video, f), JobResult::into_frame_data);
+        data.segment.expect("segment de l'image").index
+    };
+    for r in &rows {
+        let f = r
+            .first_frame
+            .unwrap_or_else(|| panic!("sans 1re image : {r:#?}"));
+        assert_eq!(segment(f), r.index);
+        match r.index {
+            0 => assert_eq!(f, 0),
+            k => assert_eq!(segment(f - 1), k - 1),
+        }
+    }
+}
+
+/// Liste des fragments arrêtée à sa borne : les 1res images viennent de la position des images, les
+/// mêmes qu'avec la liste entière.
+#[ma_trace::covers("SEG.TABLE.03")]
+#[test]
+fn segments_first_frame_beyond_the_fragment_list() {
+    let first = |(t, s): (TestEngine, SessionId)| {
+        let rows = value(&t, t.segments(s, 0, 100), JobResult::into_segments).rows;
+        rows.iter().map(|r| r.first_frame).collect::<Vec<_>>()
+    };
+    let short = common::engine_with_hooks(TestHooks {
+        registry: Some(Arc::new(|o: ma_open::OpenOptions| {
+            ma_open::Registry::mvp_opts(o).with_bmff(ma_open::bmff::BmffReader {
+                max_fragments: 1,
+                ..ma_open::bmff::BmffReader::default()
+            })
+        })),
+        ..TestHooks::default()
+    });
+    let whole = first(cmaf_variant());
+    assert!(whole.len() > 2 && whole.iter().all(Option::is_some));
+    assert_eq!(first(cmaf_variant_in(short)), whole);
 }

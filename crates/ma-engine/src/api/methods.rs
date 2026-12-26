@@ -31,15 +31,17 @@ use super::{
     ViewExport,
 };
 use super::{
-    AlignmentPage, CleanupSummary, EventOrder, EventPage, ManifestRef, ManifestText, OttMarks,
-    SegmentDetail, SegmentPage, VariantsSummary, WorkspaceUsageView,
+    AlignmentPage, CleanupSummary, ComputedPage, EventOrder, EventPage, ManifestCounts,
+    ManifestRef, ManifestText, OttMarks, SegmentDetail, SegmentPage, VariantsSummary,
+    WorkspaceUsageView,
 };
 use super::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
 use super::{
     BoxGroups, BoxLocation, BoxMap, BoxSearchPage, BoxTarget, FragmentTimeline, Interleave,
 };
 use super::{
-    DownloadDest, DownloadId, DownloadInfo, DownloadRequest, HlsCopyChoice, HlsCopyPlanView,
+    DashCopyChoiceView, DashCopyPlanView, DownloadDest, DownloadId, DownloadInfo, DownloadRequest,
+    HlsCopyChoice, HlsCopyPlanView,
 };
 use crate::Engine;
 
@@ -617,12 +619,39 @@ request!(
     |r| (r.session, r.playlist, r.original.unwrap_or(false))
 );
 
+/// `manifest_counts` (ajout v1, M8d) : messages par ligne d'une playlist, sans relire son texte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ManifestCountsRequest {
+    pub session: SessionId,
+    pub playlist: ManifestRef,
+}
+request!(ManifestCountsRequest, manifest_counts -> Reply<ManifestCounts>, |r| (r.session, r.playlist));
+
 /// `variants` (M8a) : résumé des variantes et rendus du manifeste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct VariantsRequest {
     pub session: SessionId,
 }
 request!(VariantsRequest, variants -> Reply<VariantsSummary>, |r| (r.session));
+
+/// `computed_segments` (ajout v1, M8d) : page des segments calculés de la variante `variant`, ou du
+/// rendu `rendition` s'il est donné (`variant` est alors ignorée) (DASH.SEG.02), à partir du rang `from` (à partir de 0) ; au plus `MAX_COMPUTED_PAGE` lignes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ComputedSegmentsRequest {
+    pub session: SessionId,
+    pub variant: u32,
+    pub from: u32,
+    pub count: u32,
+    /// Rendu (Representation audio) au lieu d'une variante.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub rendition: Option<u32>,
+}
+request!(
+    ComputedSegmentsRequest,
+    computed_segments -> Reply<ComputedPage>,
+    |r| (r.session, r.variant, r.rendition, r.from, r.count)
+);
 
 /// `segment_alignment` (M8a) : page de l'alignement des segments entre variantes (HLS.CHECK.07),
 /// sans rapport avec `alignment` (pistes d'un programme sur une image).
@@ -846,6 +875,21 @@ request!(
     |r| (r.url, r.choice, r.dest)
 );
 
+/// `download_plan_dash` (M8d, NET.DL.03) : lit le MPD `url` (une requête, et la taille annoncée des
+/// fichiers entiers), rend ses Representations, l'estimation de la taille de `choice` et la place
+/// disponible dans `dest` ; délai borné.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DownloadDashPlanRequest {
+    pub url: String,
+    pub choice: DashCopyChoiceView,
+    pub dest: DownloadDest,
+}
+request!(
+    DownloadDashPlanRequest,
+    download_plan_dash -> DashCopyPlanView,
+    |r| (r.url, r.choice, r.dest)
+);
+
 /// Liste unique des requêtes des méthodes à réponse JSON, dans l'ordre de `EngineMethods` :
 /// appelle la macro `$cb` avec ces types (chemins complets, sans import chez l'appelant). Les
 /// tables du TypeScript ([`super::ts`]) et le répartiteur (`dispatch`) en sont tirés.
@@ -897,8 +941,10 @@ macro_rules! with_json_methods {
             $crate::api::methods::OttMarksRequest,
             $crate::api::methods::ReconstructRequest,
             $crate::api::methods::ManifestTextRequest,
+            $crate::api::methods::ManifestCountsRequest,
             $crate::api::methods::VariantsRequest,
             $crate::api::methods::SegmentAlignmentRequest,
+            $crate::api::methods::ComputedSegmentsRequest,
             $crate::api::methods::WorkspaceUsageRequest,
             $crate::api::methods::EmptyWorkspaceRequest,
             $crate::api::methods::BoxesRequest,
@@ -915,7 +961,8 @@ macro_rules! with_json_methods {
             $crate::api::methods::DownloadStartRequest,
             $crate::api::methods::DownloadCancelRequest,
             $crate::api::methods::DownloadInfoRequest,
-            $crate::api::methods::DownloadPlanRequest
+            $crate::api::methods::DownloadPlanRequest,
+            $crate::api::methods::DownloadDashPlanRequest
         ]
     };
 }

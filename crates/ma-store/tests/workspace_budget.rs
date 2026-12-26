@@ -92,6 +92,30 @@ fn seg_cache_roundtrip() {
     assert!(!cache.contains(4));
 }
 
+/// Écriture interrompue ([`SegCache::put_while`]) : vue avant chaque Mio, rien n'est gardé.
+#[ma_trace::covers("SEG.TABLE.04")]
+#[test]
+fn seg_cache_put_can_be_interrupted() {
+    let d = private_tempdir();
+    let ws = open(d.path());
+    let cache = ws.create_seg_cache().unwrap();
+    let asked = std::cell::Cell::new(0u32);
+    let e = cache
+        .put_while(1, &pattern(mib(8.0), 1), &|| {
+            asked.set(asked.get() + 1);
+            asked.get() <= 2
+        })
+        .unwrap_err();
+    assert!(
+        matches!(&e, StoreError::Io(e) if e.kind() == std::io::ErrorKind::Interrupted),
+        "{e:?}"
+    );
+    assert_eq!(asked.get(), 3, "arrêt au 3e morceau, pas à la fin");
+    assert!(!cache.contains(1));
+    assert_eq!(cache.bytes(), 0);
+    assert_eq!(std::fs::read_dir(cache.dir()).unwrap().count(), 0);
+}
+
 #[ma_trace::covers("SEG.TABLE.04")]
 #[ma_trace::covers("WORK.MAX.01")]
 #[test]

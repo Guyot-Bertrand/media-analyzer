@@ -455,3 +455,71 @@ fn get_to_local_write_error_is_typed() {
     assert!(e.local_write().is_some(), "{e:?}");
     assert!(!e.is_disk_full() && !e.is_refused());
 }
+
+/// Relecture z1-I1 : une redirection **absolue** vers la même origine garde les identifiants de
+/// l'URL demandée (comme une cible relative) ; une autre origine (autre port) ne les reçoit
+/// jamais.
+#[ma_trace::covers("NET.DL.01", "NET.HTTP.03")]
+#[test]
+fn absolute_redirect_keeps_credentials_on_the_same_origin_only() {
+    let (_dir, server) = server_with("b.ts", b"0123456789");
+    let (_other_dir, other) = server_with("b.ts", b"0123456789");
+    server.fault("/abs.ts", Fault::Redirect(server.url("/b.ts").to_string()));
+    server.fault("/far.ts", Fault::Redirect(other.url("/b.ts").to_string()));
+    let mut own = server.url("/b.ts");
+    own.set_username("bob").unwrap();
+    server.fault("/own.ts", Fault::Redirect(own.to_string()));
+    let c = client_with(|_| {});
+    let cancel = AtomicBool::new(false);
+    let with_user = |path: &str| {
+        let mut u = server.url(path);
+        u.set_username("alice").unwrap();
+        u.set_password(Some("secret")).unwrap();
+        u
+    };
+    let (last, _) = c
+        .get_final(&with_user("/abs.ts"), None, 100, &cancel)
+        .unwrap();
+    let alice = Some("Basic YWxpY2U6c2VjcmV0".to_owned());
+    assert_eq!(server.authorizations(), [alice.clone(), alice.clone()]);
+    assert_eq!(last, with_user("/b.ts"));
+    // Autre origine : rien n'y est envoyé.
+    let (last, _) = c
+        .get_final(&with_user("/far.ts"), None, 100, &cancel)
+        .unwrap();
+    assert_eq!(other.authorizations(), [None]);
+    assert_eq!(last, other.url("/b.ts"));
+    // Identifiants donnés par la redirection elle-même : gardés tels quels.
+    let (last, _) = c
+        .get_final(&with_user("/own.ts"), None, 100, &cancel)
+        .unwrap();
+    assert_eq!(last, own);
+}
+
+/// Relecture z1-m2 : sans `ETag` ni `Last-Modified`, une ressource remplacée entre deux essais
+/// par une autre de longueur différente n'est jamais raccordée à la première.
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn resume_without_validators_checks_the_whole_length() {
+    let (old, new) = (vec![0xAAu8; 300_000], vec![0xBBu8; 400_000]);
+    let (dir, server) = server_with("a.ts", &old);
+    server.fault("/a.ts", Fault::NoValidators);
+    server.fault("/a.ts", Fault::CutOnce(100_000));
+    let out = tempfile::tempdir().unwrap();
+    let mut f = part_file(out.path());
+    let c = client_with(|_| {});
+    c.get_to(
+        &server.url("/a.ts"),
+        &mut f,
+        u64::MAX,
+        &AtomicBool::new(false),
+        &mut |received, _| {
+            if received == 100_000 {
+                std::fs::write(dir.path().join("a.ts"), &new).unwrap();
+            }
+            true
+        },
+    )
+    .unwrap();
+    assert!(same_bytes(&mut f, &new), "fichier mêlé");
+}

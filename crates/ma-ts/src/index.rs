@@ -107,7 +107,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
+use std::sync::{
+    Arc, Mutex, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
+};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -128,6 +130,7 @@ use ma_store::{
 use crate::bad_sync::{BadSyncRun, HeldSlot, continues};
 use crate::clock::ArrivalClock;
 use crate::epochs::{Epoch, Epochs};
+use crate::es_read::{EsMap, read_entry, read_es_across};
 use crate::file::{BaseGuard, WeakGuard};
 use crate::messages::{
     AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, CC_GAP, FORCED_PUBLISH, PTS_DISCONTINUITY,
@@ -807,6 +810,9 @@ pub struct TsIndex {
     ended: AtomicBool,
     /// Passe d'indexation annulée ([`TsIndex::pass_cancelled`]).
     cancelled: AtomicBool,
+    /// Discontinuités déclarées de l'indexation (posées à son départ) : la relecture d'une entrée
+    /// les franchit comme elle.
+    disc: OnceLock<Arc<Discontinuities>>,
     /// Réveil des attentes ([`TsIndex::wait_pass_end`], `TsFile::wait_first_frame`), notifié
     /// après chaque publication de l'index (verrou de l'index relâché) et à la fin de la passe.
     changed: Signal,
@@ -845,6 +851,7 @@ impl TsIndex {
             facts_cache: ma_align::FactsCache::default(),
             ended: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
+            disc: OnceLock::new(),
             changed: Signal::new(),
             inner: RwLock::new(Shared {
                 structure: TsStructure {
@@ -887,6 +894,40 @@ impl TsIndex {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .upgrade()
+    }
+
+    /// Octets d'ES de l'entrée `au` du PID `pid`, relus dans `reader` ([`crate::read_es`]),
+    /// exactement ceux de l'indexation, discontinuités déclarées comprises.
+    ///
+    /// # Errors
+    /// Celles de [`crate::read_es`].
+    pub fn read_es(
+        &self,
+        reader: &dyn ReadAt,
+        pid: u16,
+        au: &AuInfo,
+        buf: &mut Vec<u8>,
+    ) -> Result<(), IoError> {
+        let disc = self.disc.get().map(|d| &**d);
+        read_es_across(reader, self.format, disc, pid, (au.start, au.end), buf)
+    }
+
+    /// Relit l'entrée `au` du PID `pid` dans `buf` (comme [`TsIndex::read_es`]) et remplit sa carte
+    /// `map` : paquet de chaque octet (numéros comptés depuis `au.packet_index`) et, pour une
+    /// entrée endommagée, 1er paquet reçu après la perte.
+    ///
+    /// # Errors
+    /// Celles de [`crate::read_es`].
+    pub fn read_entry(
+        &self,
+        reader: &dyn ReadAt,
+        pid: u16,
+        au: &AuInfo,
+        buf: &mut Vec<u8>,
+        map: &mut EsMap,
+    ) -> Result<(), IoError> {
+        let disc = self.disc.get().map(|d| &**d);
+        read_entry(reader, self.format, disc, pid, au, buf, map)
     }
 
     /// Base de travail de l'index (détail, PCR, messages).
@@ -2982,8 +3023,11 @@ struct Indexer<'o> {
     disc: DiscCursor,
     /// Discontinuités déclarées atteintes, et par PID celles déjà vues par un de ses paquets :
     /// le 1er paquet de chaque PID qui suit une jonction est lu avec `discontinuity_indicator`
-    /// (assembleurs de PES et de sections : aucun trou de compteur signalé). O(1) par paquet.
+    /// (sections : aucun trou de compteur signalé), les assembleurs de PES repartent à neuf
+    /// (`PesAssembler::junction`). O(1) par paquet.
     declared: u32,
+    /// Valeur de `declared` à la dernière qui suit un segment perdu.
+    declared_lost: u32,
     pid_declared: Vec<u32>,
     /// Limites reconstituées (`IndexOptions::soft_boundaries`), prochaine à atteindre, nombre
     /// atteint, et par PID le nombre vu par son dernier paquet.
@@ -3032,6 +3076,8 @@ fn reference_videos(structure: &TsStructure, slot: &[u16]) -> Vec<(u16, Option<u
 
 impl<'o> Indexer<'o> {
     fn new(out: &'o TsIndex, syntax: SyntaxLevel, disc: &Arc<Discontinuities>) -> Self {
+        // Une 2e passe sur le même index garde la liste de la 1re (la même en production).
+        let _ = out.disc.set(Arc::clone(disc));
         Indexer {
             out,
             structure: StructureBuilder::new(out.format()),
@@ -3051,6 +3097,7 @@ impl<'o> Indexer<'o> {
             last_cc: vec![NO_CC; PID_COUNT],
             disc: disc.cursor(),
             declared: 0,
+            declared_lost: 0,
             pid_declared: vec![0; PID_COUNT],
             soft: Arc::from([]),
             soft_next: 0,
@@ -3069,8 +3116,10 @@ impl<'o> Indexer<'o> {
     }
 
     /// Limites reconstituées atteintes par le paquet d'offset `offset` (chaque piste marquera
-    /// son prochain RAP daté), puis `true` si c'est le 1er paquet de `pid` depuis la dernière.
-    fn soft_first(&mut self, offset: u64, pid: u16) -> bool {
+    /// son prochain RAP daté), puis `true` si aucun paquet de `pid` à charge utile n'a été lu
+    /// depuis la dernière. Seul un tel paquet (`payload`) consomme la marque : le compteur n'est
+    /// pas contrôlé sur les autres.
+    fn soft_first(&mut self, offset: u64, pid: u16, payload: bool) -> bool {
         if self.pid_soft.is_empty() {
             return false;
         }
@@ -3083,7 +3132,9 @@ impl<'o> Indexer<'o> {
         }
         let seen = &mut self.pid_soft[usize::from(pid)];
         let first = *seen != self.soft_reached;
-        *seen = self.soft_reached;
+        if payload {
+            *seen = self.soft_reached;
+        }
         first
     }
 
@@ -3097,6 +3148,9 @@ impl<'o> Indexer<'o> {
     /// pistes et PID de PCR.
     fn declare(&mut self, offset: u64) {
         self.declared = self.declared.wrapping_add(1);
+        if self.disc.lost() {
+            self.declared_lost = self.declared;
+        }
         for t in self.pcr.values_mut() {
             t.unwrap = TsUnwrapper::new(33);
             t.declared = true;
@@ -3220,7 +3274,8 @@ impl<'o> Indexer<'o> {
         if self.disc.hit(p.offset) {
             self.declare(p.offset);
         }
-        if self.soft_first(p.offset, p.packet.header.pid) {
+        let h = p.packet.header;
+        if self.soft_first(p.offset, h.pid, h.afc & 1 != 0) {
             // 1er paquet du PID après une limite reconstituée : son trou de compteur est marqué.
             let mut soft = SoftSink {
                 inner: sink,
@@ -3238,10 +3293,14 @@ impl<'o> Indexer<'o> {
         p: &ScannedPacket<'_>,
         sink: &mut dyn MessageSink,
     ) -> Result<(), StoreError> {
-        let seen = &mut self.pid_declared[usize::from(p.packet.header.pid)];
+        let pid = p.packet.header.pid;
+        let seen = &mut self.pid_declared[usize::from(pid)];
         if *seen != self.declared {
-            // 1er paquet du PID après une jonction déclarée : lu avec `discontinuity_indicator`.
+            // 1er paquet du PID après une jonction déclarée : assembleurs de PES repartis à neuf,
+            // paquet lu avec `discontinuity_indicator`.
+            let lost = *seen < self.declared_lost;
             *seen = self.declared;
+            self.junction(p, lost, sink);
             let mut packet = p.packet;
             packet
                 .adaptation
@@ -3259,6 +3318,23 @@ impl<'o> Indexer<'o> {
             return self.read_packet(&marked, sink);
         }
         self.read_packet(p, sink)
+    }
+
+    /// Jonction déclarée devant `p`, 1er paquet de son PID qui la suit (`lost` : un segment a été
+    /// perdu depuis le dernier paquet du PID) : les assembleurs de PES du PID la franchissent.
+    fn junction(&mut self, p: &ScannedPacket<'_>, lost: bool, sink: &mut dyn MessageSink) {
+        let pid = p.packet.header.pid;
+        let slot = usize::from(self.slot[usize::from(pid)]);
+        if let Some(track) = slot
+            .checked_sub(1)
+            .and_then(|i| self.tracks.get_mut(i))
+            .and_then(Option::as_mut)
+        {
+            track.asm.junction(p, lost, sink);
+        }
+        if let Some((i, _)) = self.units.track_of(pid) {
+            self.units.junction(i, p, lost, sink);
+        }
     }
 
     fn read_packet(
@@ -3375,7 +3451,7 @@ impl<'o> Indexer<'o> {
                 }
                 match sh.videos.iter().position(|v| v.pid == pid) {
                     // PID revenu : son index (figé) reprend, en ajout, dans un nouveau segment de
-                    // PTS (`ts-pts-discontinuity`).
+                    // PTS (`ts-pts-discontinuity`, sauf à une discontinuité déclarée).
                     Some(i) if sh.videos[i].codec == codec && self.tracks[i].is_none() => {
                         let v = &sh.videos[i];
                         let base = v.published();
@@ -3383,7 +3459,11 @@ impl<'o> Indexer<'o> {
                         t.builder.events.set_serial_base(self.serials[i]);
                         let seg = v.segments.last().map_or(0, |s| s.seg + 1);
                         t.builder.resume(seg, self.frame_steps[i]);
-                        resumed.push((pid, base));
+                        // PID pas revu depuis une discontinuité déclarée : son retour y est
+                        // annoncé, ce n'est pas un défaut (SEG.DISC.01).
+                        if self.pid_declared[p] == self.declared {
+                            resumed.push((pid, base));
+                        }
                         self.tracks[i] = Some(t);
                         self.slot[p] = u16::try_from(i + 1).unwrap_or(0);
                     }
@@ -3841,6 +3921,12 @@ impl<'s> Guarded<'s> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
+    }
+
+    /// Une erreur est retenue : les données rendues s'arrêtent avant elle.
+    pub(crate) fn failed(&self) -> bool {
+        let f = self.failure.lock().unwrap_or_else(PoisonError::into_inner);
+        f.is_some()
     }
 
     /// Offset de la dernière lecture rendue en erreur.

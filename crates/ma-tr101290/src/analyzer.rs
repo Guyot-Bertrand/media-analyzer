@@ -26,8 +26,8 @@ use ma_core::{
 };
 use ma_store::{PcrInfoRow, TrStateRow};
 use ma_ts::{
-    Packet, PacketFormat, PacketHeader, ScanEvent, ScannedPacket, Section, SectionAssembler,
-    StreamKind, parse_header, parse_packet_unsynced,
+    AdaptationField, Packet, PacketFormat, PacketHeader, ScanEvent, ScannedPacket, Section,
+    SectionAssembler, StreamKind, parse_header, parse_packet_unsynced,
 };
 
 use crate::config::{TeiPolicy, TrConfig};
@@ -156,9 +156,16 @@ impl SoftBoundaries {
         }
     }
 
-    /// Le paquet courant est le 1er de `pid` depuis la dernière limite atteinte.
-    fn first_of(&mut self, pid: u16) -> bool {
-        Self::first(&mut self.pid_seen, self.reached, pid)
+    /// Aucun paquet de `pid` à charge utile depuis la dernière limite atteinte, avant le paquet
+    /// courant. Seul un tel paquet (`payload`) consomme la marque : le compteur ne compte pas les
+    /// autres, un saut ne se voit qu'à lui.
+    fn first_of(&mut self, pid: u16, payload: bool) -> bool {
+        if payload {
+            return Self::first(&mut self.pid_seen, self.reached, pid);
+        }
+        self.pid_seen
+            .get(usize::from(pid) % PIDS)
+            .is_some_and(|&s| s != self.reached)
     }
 
     /// Le PCR du paquet courant est le 1er de `pid` depuis la dernière limite atteinte.
@@ -203,6 +210,11 @@ pub struct TrAnalyzer {
     sections: Vec<Section>,
     /// Discontinuités déclarées hors bande (ressource segmentée), parcourues avec le flux.
     disc: Option<DiscCursor>,
+    /// Discontinuités déclarées atteintes, et par PID de tables celles déjà vues par un de ses
+    /// paquets à charge utile : le 1er qui suit une jonction est lu avec
+    /// `discontinuity_indicator`, comme par l'index (un compteur égal n'est pas un doublon).
+    declared: u32,
+    tables_declared: BTreeMap<u16, u32>,
     /// Limites reconstituées (voir [`TrAnalyzer::set_soft_boundaries`]).
     soft: SoftBoundaries,
     /// Assembleurs ajoutés ou retirés (PID de PMT apparus ou disparus).
@@ -234,6 +246,8 @@ impl TrAnalyzer {
             section_starts: BTreeMap::new(),
             sections: Vec::new(),
             disc: None,
+            declared: 0,
+            tables_declared: BTreeMap::new(),
             soft: SoftBoundaries::default(),
             #[cfg(test)]
             assembler_syncs: 0,
@@ -274,6 +288,7 @@ impl TrAnalyzer {
                 ScanEvent::Resync { .. } => None,
             };
             if at.is_some_and(|o| c.hit(o)) {
+                self.declared = self.declared.wrapping_add(1);
                 self.cc.reanchor_all();
                 self.pcr.declare();
             }
@@ -548,7 +563,7 @@ impl TrAnalyzer {
             return;
         }
         // 1er paquet du PID (et 1er PCR du PID) depuis la dernière limite reconstituée.
-        let soft_cc = self.soft.first_of(pid);
+        let soft_cc = self.soft.first_of(pid, header.afc & 1 != 0);
         let soft_pcr = pkt
             .and_then(|p| p.adaptation)
             .is_some_and(|a| a.pcr.is_some())
@@ -622,11 +637,25 @@ impl TrAnalyzer {
         let Some(asm) = self.assemblers.get_mut(&pid) else {
             return;
         };
-        let scanned = ScannedPacket {
+        let mut scanned = ScannedPacket {
             offset: slot.offset,
             index: slot.index,
             packet: *pkt,
         };
+        if self.declared > 0
+            && pkt.header.afc & 1 != 0
+            && self.tables_declared.insert(pid, self.declared) != Some(self.declared)
+        {
+            scanned
+                .packet
+                .adaptation
+                .get_or_insert(AdaptationField {
+                    discontinuity: false,
+                    random_access: false,
+                    pcr: None,
+                })
+                .discontinuity = true;
+        }
         self.sections.clear();
         asm.push(&scanned, &mut self.sections, &mut Discard);
         let pending = asm.pending_start() == Some(slot.offset);

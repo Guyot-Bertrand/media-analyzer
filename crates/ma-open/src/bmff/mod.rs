@@ -41,6 +41,7 @@ pub use aggregate::{
 };
 pub use annexb::{AnnexBError, to_annex_b};
 pub use declared::DeclaredOptions;
+pub(crate) use events::bounded_text;
 pub use events::{EMSG_TRACK, MAX_MP4_EVENTS};
 pub use fragment_only::{
     FragmentOnly, InitMismatch, MAX_CHECKED_FRAGMENTS, MAX_LISTED, MAX_LONE_TRACKS, suggest_init,

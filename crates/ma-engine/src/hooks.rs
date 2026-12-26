@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use ma_open::ott::DashClock;
 use ma_open::{OpenOptions, Registry};
 use ma_store::{CleanupReport, StoreError, StoreOptions};
 
@@ -105,6 +106,9 @@ pub struct TestHooks {
     /// Dossier de repli des espaces ouverts par `logs.work_dir` (`Workspace::open_with_fs`) à la
     /// place de `/var/tmp/media-analyzer-<uid>/work` : les tests ne touchent jamais au vrai.
     pub fallback_dir: Option<std::path::PathBuf>,
+    /// Horloge des directs DASH (fenêtre à l'ouverture du MPD, contrôle) à la place de celle de la
+    /// machine.
+    pub dash_clock: Option<Arc<dyn DashClock>>,
     /// Voir [`RemoteHook`] (avec `fallback_dir` seulement).
     pub is_remote: Option<RemoteHook>,
     /// Banc seulement (feature `bench`) : capacité du cache du navigateur à la place de celle de
@@ -139,6 +143,7 @@ impl std::fmt::Debug for TestHooks {
                 "search_rebuild",
                 &self.search_rebuild.as_ref().map(|_| ".."),
             )
+            .field("dash_clock", &self.dash_clock.as_ref().map(|_| ".."))
             .field("offset_read", &self.offset_read.as_ref().map(|_| ".."))
             .field(
                 "settings_write",

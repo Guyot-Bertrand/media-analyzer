@@ -15,11 +15,13 @@ body{margin:0}
 </helmet>
 <div style="position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: {{t.bg1}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
   <div role="toolbar" aria-label="{{s.toolbar}}" style="min-height: 36px; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 4px 10px; border-bottom: 1px solid {{t.line}}">
+    <sc-if value="{{baseTop}}" hint-placeholder-val="{{ true }}">
     <div role="radiogroup" aria-label="{{s.base}}" title="{{s.baseTip}}" style="display: flex; padding: 2px; gap: 2px; border: 1px solid {{t.line}}; border-radius: 6px">
       <sc-for list="{{bases}}" as="b" hint-placeholder-count="2">
         <button role="radio" aria-checked="{{b.on}}" onClick="{{b.pick}}" style="height: 22px; padding: 0 9px; border: 0; border-radius: 4px; background: {{b.bg}}; color: {{b.color}}; font: inherit; font-size: 11px; cursor: pointer">{{b.label}}</button>
       </sc-for>
     </div>
+    </sc-if>
     <label style="display: flex; align-items: center; gap: 6px; height: 26px; width: 260px; box-sizing: border-box; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.field}}; color: {{t.tx3}}">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4"></path></svg>
       <input type="search" value="pic_order" aria-label="{{s.search}}" title="{{s.searchTip}}" style="flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: {{t.tx}}; font-family: IBM Plex Mono, monospace; font-size: 11.5px">
@@ -31,15 +33,27 @@ body{margin:0}
       </button>
     </sc-for>
     <div style="flex: 1"></div>
-    <span style="color: {{t.tx3}}; font-size: 11px; white-space: nowrap">{{s.legend}}</span>
+    <span style="color: {{t.tx3}}; font-size: 11px; white-space: nowrap">{{legendTxt}}</span>
   </div>
 
   <div style="flex: 1; min-height: 0; display: flex; gap: 1px; background: {{t.line}}">
+    <sc-if value="{{readable}}" hint-placeholder-val="{{ false }}">
+      <section aria-label="{{s.readable}}" style="flex: {{ficheFlex}}; min-width: 0; position: relative; background: {{t.bg1}}">
+        <dc-import name="FicheView" lang="{{lang}}" theme="{{theme}}" ex="hevc" narrow="{{ficheNarrow}}" compact="{{ficheCompact}}" hint-size="100%,100%"></dc-import>
+      </section>
+    </sc-if>
     <sc-for list="{{panes}}" as="p" hint-placeholder-count="2">
       <section aria-label="{{p.title}}" style="flex: {{p.flex}}; min-width: 0; display: flex; flex-direction: column; background: {{t.bg1}}">
         <div style="height: 30px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">
           <span style="font-weight: 600">{{p.title}}</span>
-          <span style="color: {{t.tx3}}; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{p.sub}}</span>
+          <span style="flex: 1; min-width: 0; color: {{t.tx3}}; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{p.sub}}</span>
+          <sc-if value="{{p.hasBase}}" hint-placeholder-val="{{ false }}">
+          <div role="radiogroup" aria-label="{{s.base}}" title="{{s.baseTip}}" style="display: flex; padding: 2px; gap: 2px; border: 1px solid {{t.line}}; border-radius: 6px">
+            <sc-for list="{{bases}}" as="b" hint-placeholder-count="2">
+              <button role="radio" aria-checked="{{b.on}}" onClick="{{b.pick}}" style="height: 22px; padding: 0 9px; border: 0; border-radius: 4px; background: {{b.bg}}; color: {{b.color}}; font: inherit; font-size: 11px; cursor: pointer">{{b.label}}</button>
+            </sc-for>
+          </div>
+          </sc-if>
         </div>
         <div role="row" style="height: 22px; flex: none; display: flex; align-items: center; padding: 0 10px; border-bottom: 1px solid {{t.line}}; color: {{t.tx3}}; font-size: 11px">
           <span role="columnheader" style="flex: 1; min-width: 0">{{s.cEl}}</span>
@@ -92,48 +106,60 @@ body{margin:0}
   </sc-if>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"compact":{"editor":"boolean","default":false},"$preview":{"width":1330,"height":616}}'>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"compact":{"editor":"boolean","default":false},"sheet":{"editor":"boolean","default":false},"raw":{"editor":"boolean","default":true},"hexpanel":{"editor":"boolean","default":true},"$preview":{"width":1330,"height":616}}'>
 const TH={dark:{bg1:'#12161D',bg2:'#181D26',bg3:'#222937',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',acc:'#A994FF',accBg:'rgba(169,148,255,0.16)',accHl:'rgba(169,148,255,0.38)',field:'#0E1218',ok:'#3FB950',warn:'#F0883E',err:'#FF6B61',warnBg:'rgba(240,136,62,0.12)',errBg:'rgba(255,107,97,0.12)'},light:{bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',acc:'#6440D8',accBg:'rgba(100,64,216,0.10)',accHl:'rgba(100,64,216,0.24)',field:'#FFFFFF',ok:'#1A7F37',warn:'#B54708',err:'#C4232D',warnBg:'rgba(181,71,8,0.09)',errBg:'rgba(196,35,45,0.08)'}};
 const L={
-  fr:{toolbar:'Outils de la vue Syntaxe',base:'Base',baseTip:'Affichage des valeurs en décimal ou en hexadécimal (Ctrl+H)',dec:'Déc.',hexB:'Hex.',search:'Rechercher un élément',searchTip:'Rechercher un élément de syntaxe dans les deux arbres (Ctrl+F, F3 : suivant)',
+  fr:{toolbar:'Outils de la vue Syntaxe',base:'Base',baseTip:'Colonne Valeur de l’arbre de syntaxe : décimal ou hexadécimal (Ctrl+H). Les champs codés sur plusieurs bits (level_idc 153 = 0x99, flags, identifiants) se lisent mieux en hexadécimal',dec:'Déc.',hexB:'Hex.',search:'Rechercher un élément',searchTip:'Rechercher un élément de syntaxe dans les deux arbres (Ctrl+F, F3 : suivant)',
     expand:'Tout déplier',expandTip:'Déplier tous les nœuds (Ctrl+Maj++)',collapse:'Tout replier',collapseTip:'Replier tous les nœuds (Ctrl+Maj+-)',hexBtn:'Vue hexadécimale',hexBtnTip:'Afficher les octets de l’élément sélectionné (Ctrl+Maj+H)',next:'Message suivant',nextTip:'Aller à la prochaine ligne en erreur ou en avertissement (F8)',
     legend:'Longueur et offset en bits · offset depuis le début de l’access unit',
-    left:'Paramètres actifs',leftSub:'VPS 0 · SPS 0 · PPS 0 — activés par l’image 12 452',right:'Access unit courante',rightSub:'Image 12 452 (déc. 12 450) · CRA · 8 unités NAL · 421 876 octets',
+    readable:'Fiche en clair',rawBtn:'Vue brute',rawBtnTip:'Afficher ou masquer, à droite, l’arbre de syntaxe de l’access unit courante (AUD, VPS, SPS, PPS, SEI, tranches) · Ctrl+B',left:'Paramètres actifs',leftSub:'VPS 0 · SPS 0 · PPS 0 — activés par l’image 12 452',right:'Access unit courante',rightSub:'Image 12 452 (déc. 12 450) · CRA · 9 unités NAL · 421 876 octets',
     cEl:'Élément',cVal:'Valeur',cLen:'Long.',cLenTip:'Longueur en bits',cOff:'Offset',cOffTip:'Offset en bits',cInt:'Interprétation',
     hex:'Vue hexadécimale',hexSel:'slice_pic_order_cnt_lsb · bits 1 206 à 1 213 · octets 0x96–0x97 surlignés',
-    tipWarn:'ETSI TS 101 154 §5.14.4 : la SEI mastering_display_colour_volume doit accompagner une signalisation PQ (HDR10)',tipOk:'Valeur conforme à la contrainte',tipRow:'Clic : sélectionner · Double-clic : déplier · Ctrl+C : copier la valeur'},
-  en:{toolbar:'Syntax view tools',base:'Base',baseTip:'Show values in decimal or hexadecimal (Ctrl+H)',dec:'Dec.',hexB:'Hex.',search:'Search an element',searchTip:'Search a syntax element in both trees (Ctrl+F, F3: next)',
+    tipWarn:'Vidéo › DVB (ETSI TS 101 154) : chroma_sample_loc_type = 0, type 2 recommandé. Clic : sélectionner · Ctrl+Entrée : aller au message du rapport',tipOk:'Valeur conforme à la contrainte',tipRow:'Clic : sélectionner · Double-clic : déplier · Ctrl+C : copier la valeur'},
+  en:{toolbar:'Syntax view tools',base:'Base',baseTip:'Value column of the syntax tree: decimal or hexadecimal (Ctrl+H). Multi-bit coded fields (level_idc 153 = 0x99, flags, identifiers) read better in hex',dec:'Dec.',hexB:'Hex.',search:'Search an element',searchTip:'Search a syntax element in both trees (Ctrl+F, F3: next)',
     expand:'Expand all',expandTip:'Expand all nodes (Ctrl+Shift++)',collapse:'Collapse all',collapseTip:'Collapse all nodes (Ctrl+Shift+-)',hexBtn:'Hexadecimal view',hexBtnTip:'Show the bytes of the selected element (Ctrl+Shift+H)',next:'Next message',nextTip:'Go to the next row in error or warning (F8)',
     legend:'Length and offset in bits · offset from start of access unit',
-    left:'Active parameter sets',leftSub:'VPS 0 · SPS 0 · PPS 0 — activated by picture 12,452',right:'Current access unit',rightSub:'Picture 12,452 (dec. 12,450) · CRA · 8 NAL units · 421,876 bytes',
+    readable:'Plain-language sheet',rawBtn:'Raw view',rawBtnTip:'Show or hide, on the right, the syntax tree of the current access unit (AUD, VPS, SPS, PPS, SEI, slices) · Ctrl+B',left:'Active parameter sets',leftSub:'VPS 0 · SPS 0 · PPS 0 — activated by picture 12,452',right:'Current access unit',rightSub:'Picture 12,452 (dec. 12,450) · CRA · 9 NAL units · 421,876 bytes',
     cEl:'Element',cVal:'Value',cLen:'Length',cLenTip:'Length in bits',cOff:'Offset',cOffTip:'Offset in bits',cInt:'Interpretation',
     hex:'Hexadecimal view',hexSel:'slice_pic_order_cnt_lsb · bits 1,206 to 1,213 · bytes 0x96–0x97 highlighted',
-    tipWarn:'ETSI TS 101 154 §5.14.4: the mastering_display_colour_volume SEI must accompany PQ signalling (HDR10)',tipOk:'Value complies with the constraint',tipRow:'Click: select · Double-click: expand · Ctrl+C: copy value'}
+    tipWarn:'Video › DVB (ETSI TS 101 154): chroma_sample_loc_type = 0, type 2 recommended. Click: select · Ctrl+Enter: go to the report message',tipOk:'Value complies with the constraint',tipRow:'Click: select · Double-click: expand · Ctrl+C: copy value'}
 };
-const TR={'1 sous-couche':'1 sub-layer','progressif':'progressive','Level 5.1 · conforme':'Level 5.1 · compliant','1:1 (carré)':'1:1 (square)','plage limitée':'limited range','50 i/s':'50 fps','tiles activés':'tiles enabled','4 colonnes':'4 columns','2 lignes':'2 rows','Absente : requise avec PQ (HDR10)':'Missing: required with PQ (HDR10)','absente':'missing','104 312 octets':'104,312 bytes','pic_type 0 · I':'pic_type 0 · I'};
+const TR={'VPS 0':'VPS 0','1 sous-couche':'1 sub-layer','progressif':'progressive','Level 5.1 · conforme':'Level 5.1 · compliant','1:1 (carré)':'1:1 (square)','plage limitée':'limited range','50 i/s':'50 fps','tiles activés':'tiles enabled','4 colonnes':'4 columns','2 lignes':'2 rows','104 312 octets':'104,312 bytes','pic_type 0 · I':'pic_type 0 · I',
+  'Main 10 · conforme':'Main 10 · compliant','Main tier · conforme':'Main tier · compliant','pas de recadrage':'no cropping','image complète':'full frame','largeur 3840 px':'width 3840 px','hauteur 2160 px':'height 2160 px','10 bits luma et chroma':'10-bit luma and chroma','16:9 avec SAR 1:1':'16:9 with SAR 1:1',
+  'Position chroma type 0 · DVB ↗ message':'Chroma location type 0 · DVB ↗ message','HRD présent':'HRD present','25 Mb/s · ≤ 40 Mb/s (L5.1)':'25 Mb/s · ≤ 40 Mb/s (L5.1)','30 Mbit':'30 Mbit','VBR':'VBR','1 tick':'1 tick',
+  'P3 · D65 · 1000 / 0,0050 cd/m²':'P3 · D65 · 1000 / 0.0050 cd/m²','vert x 0,265 y 0,690':'green x 0.265 y 0.690','bleu x 0,150 y 0,060':'blue x 0.150 y 0.060','rouge x 0,680 y 0,320':'red x 0.680 y 0.320','D65 · x 0,3127 y 0,3290':'D65 · x 0.3127 y 0.3290','1000 cd/m²':'1000 cd/m²','0,0050 cd/m²':'0.0050 cd/m²',
+  'ATSC A/53 · CEA-708 : 20 paquets':'ATSC A/53 · CEA-708: 20 packets','20 paquets cc_data · service 1':'20 cc_data packets · service 1','barres : aucune':'bars: none','AFD 8 · image entière':'AFD 8 · full picture','image complète (pic_struct 0)':'full frame (pic_struct 0)',
+  'access unit delimiter · I':'access unit delimiter · I','1re tranche de l’image':'first slice of the picture','QP init 26':'initial QP 26','I (intra)':'I (intra)','points d’entrée : 1':'entry points: 1','SAO luma activé':'luma SAO on','RPS du SPS':'RPS from SPS'};
 const LEFT=[
   [0,'VPS · video_parameter_set_rbsp()','','',184,'','','','c'],
   [0,'SPS · seq_parameter_set_rbsp()','','',584,'','','','n'],
-  [1,'sps_video_parameter_set_id','0','0x0',4,16,''],
+  [1,'sps_video_parameter_set_id','0','0x0',4,16,'VPS 0'],
   [1,'sps_max_sub_layers_minus1','0','0x0',3,20,'1 sous-couche'],
   [1,'profile_tier_level( 1, 0 )','','',88,24,'Main 10 · Main tier · L5.1','','n'],
-  [2,'general_tier_flag','0','0x0',1,26,'Main tier'],
-  [2,'general_profile_idc','2','0x02',5,27,'Main 10','ok'],
+  [2,'general_tier_flag','0','0x0',1,26,'Main tier · conforme'],
+  [2,'general_profile_idc','2','0x02',5,27,'Main 10 · conforme','ok'],
   [2,'general_progressive_source_flag','1','0x1',1,64,'progressif'],
   [2,'general_level_idc','153','0x99',8,104,'Level 5.1 · conforme','ok'],
   [1,'chroma_format_idc','1','0x1',3,113,'4:2:0'],
-  [1,'pic_width_in_luma_samples','3840','0xF00',23,116,''],
-  [1,'pic_height_in_luma_samples','2160','0x870',23,139,''],
-  [1,'bit_depth_luma_minus8','2','0x2',3,163,'10 bits'],
+  [1,'pic_width_in_luma_samples','3840','0xF00',23,116,'largeur 3840 px'],
+  [1,'pic_height_in_luma_samples','2160','0x870',23,139,'hauteur 2160 px'],
+  [1,'conformance_window_flag','0','0x0',1,162,'pas de recadrage'],
+  [1,'bit_depth_luma_minus8','2','0x2',3,163,'10 bits luma et chroma'],
   [1,'log2_max_pic_order_cnt_lsb_minus4','4','0x4',5,169,'MaxPicOrderCntLsb = 256'],
   [1,'log2_diff_max_min_luma_coding_block_size','3','0x3',5,175,'CTB 64 × 64'],
   [1,'vui_parameters()','','',212,237,'','','n'],
-  [2,'aspect_ratio_idc','1','0x01',8,238,'1:1 (carré)'],
+  [2,'aspect_ratio_idc','1','0x01',8,238,'16:9 avec SAR 1:1'],
   [2,'video_full_range_flag','0','0x0',1,252,'plage limitée'],
   [2,'colour_primaries','9','0x09',8,254,'BT.2020'],
   [2,'transfer_characteristics','16','0x10',8,262,'PQ · SMPTE ST 2084'],
   [2,'matrix_coeffs','9','0x09',8,270,'BT.2020 NCL'],
+  [2,'chroma_sample_loc_type_top_field','0','0x0',1,279,'Position chroma type 0 · DVB ↗ message','warn'],
+  [2,'vui_num_units_in_tick','1','0x1',32,288,'1 tick'],
   [2,'vui_time_scale','50','0x32',32,320,'50 i/s'],
+  [2,'hrd_parameters()','','',96,353,'HRD présent','','n'],
+  [3,'bit_rate_value_minus1[ 0 ]','390624','0x5F5E0',23,372,'25 Mb/s · ≤ 40 Mb/s (L5.1)','ok'],
+  [3,'cpb_size_value_minus1[ 0 ]','468749','0x7270D',23,395,'30 Mbit'],
+  [3,'cbr_flag[ 0 ]','0','0x0',1,418,'VBR'],
   [0,'PPS · pic_parameter_set_rbsp()','','',200,'','','','n'],
   [1,'init_qp_minus26','0','0x0',1,24,'QP init 26'],
   [1,'tiles_enabled_flag','1','0x1',1,41,'tiles activés'],
@@ -141,29 +167,40 @@ const LEFT=[
   [1,'num_tile_rows_minus1','1','0x1',3,49,'2 lignes']
 ];
 const RIGHT=[
-  [0,'AUD (35) · access_unit_delimiter','','',56,0,'pic_type 0 · I','','c'],
+  [0,'AUD (35) · access_unit_delimiter','','',56,0,'access unit delimiter · I','','c'],
   [0,'VPS (32)','','',192,56,'','','c'],
   [0,'SPS (33)','','',600,248,'','','c'],
   [0,'PPS (34)','','',200,848,'','','c'],
-  [0,'SEI prefix (39)','','',104,1048,'','','n'],
-  [1,'content_light_level_info (144)','','',48,1096,'MaxCLL 1000 · MaxFALL 400 cd/m²'],
-  [1,'mastering_display_colour_volume (137)','absente','','—','—','Absente : requise avec PQ (HDR10)','warn'],
-  [0,'CRA_NUT (21) · slice 0','','',834528,1152,'','','n'],
-  [1,'nal_unit_type','21','0x15',6,1185,'CRA_NUT'],
-  [1,'nuh_temporal_id_plus1','1','0x1',3,1197,'TemporalId 0'],
-  [1,'slice_segment_header()','','',40,1200,'','','n'],
-  [2,'first_slice_segment_in_pic_flag','1','0x1',1,1200,''],
-  [2,'slice_pic_parameter_set_id','0','0x0',1,1202,'PPS 0'],
-  [2,'slice_type','2','0x2',3,1203,'I'],
-  [2,'slice_pic_order_cnt_lsb','196','0xC4',8,1206,'POC 452','','',true],
-  [2,'short_term_ref_pic_set_sps_flag','1','0x1',1,1214,''],
-  [2,'slice_sao_luma_flag','1','0x1',1,1215,''],
-  [2,'slice_qp_delta','−4','−0x4',7,1217,'SliceQpY = 22'],
-  [2,'num_entry_point_offsets','1','0x1',3,1224,''],
-  [1,'slice_segment_data()','104 312 octets','','834 488',1240,'','','c'],
-  [0,'CRA_NUT (21) · slice 1','','','832 760','835 680','','','c'],
-  [0,'CRA_NUT (21) · slice 2','','','841 016','1 668 440','','','c'],
-  [0,'CRA_NUT (21) · slice 3','','','862 104','2 509 456','','','c']
+  [0,'SEI prefix (39)','','',696,1048,'','','n'],
+  [1,'pic_timing (1) · pic_struct','0','0x0',4,1064,'image complète (pic_struct 0)'],
+  [1,'mastering_display_colour_volume (137)','','',192,1096,'P3 · D65 · 1000 / 0,0050 cd/m²','','n'],
+  [2,'display_primaries_x/y[ 0 ]','13250 / 34500','','32',1112,'vert x 0,265 y 0,690'],
+  [2,'display_primaries_x/y[ 1 ]','7500 / 3000','','32',1144,'bleu x 0,150 y 0,060'],
+  [2,'display_primaries_x/y[ 2 ]','34000 / 16000','','32',1176,'rouge x 0,680 y 0,320'],
+  [2,'white_point_x/y','15635 / 16450','','32',1208,'D65 · x 0,3127 y 0,3290'],
+  [2,'max_display_mastering_luminance','10000000','0x989680',32,1240,'1000 cd/m²','ok'],
+  [2,'min_display_mastering_luminance','50','0x32',32,1272,'0,0050 cd/m²'],
+  [1,'content_light_level_info (144)','','',48,1304,'MaxCLL 1000 · MaxFALL 400 cd/m²','ok'],
+  [1,'user_data_registered_itu_t_t35 (4)','','',296,1352,'ATSC A/53 · CEA-708 : 20 paquets','','n'],
+  [2,'cc_data() · cc_count','20','0x14',5,1416,'20 paquets cc_data · service 1'],
+  [2,'bar_data()','','',16,1600,'barres : aucune'],
+  [2,'afd_data() · active_format','8','0x8',4,1624,'AFD 8 · image entière'],
+  [0,'CRA_NUT (21) · slice 0','','',834528,1744,'','','n'],
+  [1,'nal_unit_type','21','0x15',6,1777,'CRA_NUT'],
+  [1,'nuh_temporal_id_plus1','1','0x1',3,1789,'TemporalId 0'],
+  [1,'slice_segment_header()','','',40,1792,'','','n'],
+  [2,'first_slice_segment_in_pic_flag','1','0x1',1,1792,'1re tranche de l’image'],
+  [2,'slice_pic_parameter_set_id','0','0x0',1,1794,'PPS 0'],
+  [2,'slice_type','2','0x2',3,1795,'I (intra)'],
+  [2,'slice_pic_order_cnt_lsb','196','0xC4',8,1798,'POC 452','','',true],
+  [2,'short_term_ref_pic_set_sps_flag','1','0x1',1,1806,'RPS du SPS'],
+  [2,'slice_sao_luma_flag','1','0x1',1,1807,'SAO luma activé'],
+  [2,'slice_qp_delta','−4','−0x4',7,1809,'SliceQpY = 22'],
+  [2,'num_entry_point_offsets','1','0x1',3,1816,'points d’entrée : 1'],
+  [1,'slice_segment_data()','104 312 octets','','834 488',1832,'','','c'],
+  [0,'CRA_NUT (21) · slice 1','','','832 760','836 272','','','c'],
+  [0,'CRA_NUT (21) · slice 2','','','841 016','1 669 032','','','c'],
+  [0,'CRA_NUT (21) · slice 3','','','862 104','2 510 048','','','c']
 ];
 const HEX=[[0x80,'6B 1C 80 00 00 00 01 4E 01 90 04 03 E8 01 90 80'],[0x90,'00 00 00 01 2A 01 AF 13 89 5C 7B 52 E0 9D 3F 0A'],[0xA0,'61 C2 88 F4 17 5B E0 23 9C 46 D1 0B 7A 58 E2 91']];
 const nf=(n,l)=>typeof n==='number'?String(n).replace(/\B(?=(\d{3})+(?!\d))/g,l==='en'?',':' '):n;
@@ -174,7 +211,7 @@ class Component extends DCLogic {
     const t = TH[theme] || TH.dark;
     const s = L[lang] || L.fr;
     const hex = this.state.hex ?? false;
-    const showHex = this.state.showHex ?? true;
+    const showHex = this.state.showHex ?? (this.props.hexpanel ?? true);
     const sel = this.state.sel ?? 'R:slice_pic_order_cnt_lsb';
     const tr = (x) => lang === 'en' && TR[x] ? TR[x] : x;
     const mk = (side) => (r) => {
@@ -195,6 +232,8 @@ class Component extends DCLogic {
       };
     };
     const compact = !!this.props.compact;
+    const readable = !!this.props.sheet;
+    const showRaw = this.state.showRaw ?? (this.props.raw ?? true);
     const pressed = (on) => ({border: on ? t.acc : t.line2, bg: on ? t.accBg : 'transparent', color: on ? t.tx : t.tx2});
     return {
       t, s, theme, showHex, interpW: compact ? 150 : 210, hexH: compact ? 92 : 112,
@@ -203,12 +242,13 @@ class Component extends DCLogic {
         Object.assign({label: s.expand, tip: s.expandTip, icon: 'M7 9l5-5 5 5M7 15l5 5 5-5', on: false, click: null}, pressed(false)),
         Object.assign({label: s.collapse, tip: s.collapseTip, icon: 'M7 4l5 5 5-5M7 20l5-5 5 5', on: false, click: null}, pressed(false)),
         Object.assign({label: s.hexBtn, tip: s.hexBtnTip, icon: 'M4 5h16v14H4zM8 9h2M8 12h2M8 15h2M13 9h3M13 12h3M13 15h3', on: showHex, click: () => this.setState({showHex: !showHex})}, pressed(showHex)),
+        ...(readable ? [Object.assign({label: s.rawBtn, tip: s.rawBtnTip, icon: 'M4 5h16v14H4zM13 5v14M16 9h2M16 12h2M16 15h2', on: showRaw, click: () => this.setState({showRaw: !showRaw})}, pressed(showRaw))] : []),
         Object.assign({label: s.next, tip: s.nextTip, icon: 'M10 6l6 6-6 6M5 6v8M5 18v0.5', on: false, click: null}, pressed(false))
       ],
-      panes: [
-        {title: s.left, sub: s.leftSub, flex: '1 1 0', rows: LEFT.map(mk('L'))},
-        {title: s.right, sub: s.rightSub, flex: '1 1 0', rows: RIGHT.map(mk('R'))}
-      ],
+      lang, readable, baseTop: !readable, legendTxt: readable ? '' : s.legend,
+      ficheFlex: showRaw ? '1.25 1 0' : '1 1 0', ficheNarrow: readable && showRaw && compact, ficheCompact: readable && (showRaw || compact),
+      panes: readable ? (showRaw ? [{title: s.right, sub: s.rightSub, flex: '1 1 0', hasBase: true, rows: RIGHT.map(mk('R'))}] : [])
+        : [{title: s.left, sub: s.leftSub, flex: '1 1 0', hasBase: false, rows: LEFT.map(mk('L'))}, {title: s.right, sub: s.rightSub, flex: '1 1 0', hasBase: false, rows: RIGHT.map(mk('R'))}],
       hexRows: HEX.map(([o, line]) => {
         const bytes = line.split(' ').map((v, i) => {
           const addr = o + i;

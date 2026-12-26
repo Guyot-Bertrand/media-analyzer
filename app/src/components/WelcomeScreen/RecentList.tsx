@@ -7,7 +7,7 @@ import { useEffect, useId, useState, type JSX, type KeyboardEvent } from "react"
 import type { FileStat } from "../../api/types";
 import { formatBytes, formatDate } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
-import { useHost } from "../../store/context";
+import { useApp, useHost } from "../../store/context";
 import type { RecentFile } from "../../store/prefs";
 import { dirOf } from "../ExportDialog/ExportDialog";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
@@ -62,6 +62,7 @@ export function RecentList({
   const locale = useLocale();
   const lang = locale === "en" ? "en" : "fr";
   const host = useHost();
+  const forget = useApp((s) => s.prefs.forgetUrlCredentials);
   const id = useId();
   /** États lus pour la liste `list` ; ceux d'une liste précédente ne valent plus. */
   const [checked, setChecked] = useState<{ list: readonly RecentFile[]; states: ReadonlyMap<string, RecentState> }>(
@@ -150,7 +151,7 @@ export function RecentList({
             const shownPath = r.path;
             const parts = isUrl ? urlParts(shownPath) : null;
             let info: string | null = null;
-            if (isUrl) info = t("recent-info-url");
+            if (isUrl) info = t(forget ? "recent-info-url-bare" : "recent-info-url");
             else if (state.kind === "missing") info = t("recent-info-missing");
             else if (state.kind === "unknown") info = t("recent-info-unknown");
             else if (state.kind === "changed") {

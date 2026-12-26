@@ -7,7 +7,8 @@ import { describe, expect, test, vi } from "vitest";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { renderWithApp } from "../../test/render";
-import { ESTIMATE_DEBOUNCE_MS, formatClock, HlsCopyDialog } from "./HlsCopyDialog";
+import { formatClock, HlsCopyDialog } from "./HlsCopyDialog";
+import { ESTIMATE_DEBOUNCE_MS } from "./useCopyEstimate";
 
 const URL = "https://bob:pw@cdn.lab/live/master.m3u8";
 
@@ -114,6 +115,8 @@ describe("HLS copy dialog", () => {
     renderDialog(transport);
     const dialog = screen.getByTestId("hls-copy-dialog");
     await waitFor(() => expect(within(dialog).getByTestId("hls-copy-reason")).toHaveTextContent("Choisissez moins de variantes"));
+    // Rien n'a été lancé : pas d'« Échec du téléchargement ».
+    expect(within(dialog).getByTestId("hls-copy-reason")).not.toHaveTextContent("Échec du téléchargement");
     expect(within(dialog).getAllByTestId("hls-copy-variant")).toHaveLength(2);
     expect(within(dialog).getByTestId("hls-copy-start")).toHaveAttribute("aria-disabled", "true");
   });

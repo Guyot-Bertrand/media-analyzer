@@ -338,6 +338,7 @@ describe("errors", () => {
       { type: "internal", message },
       { type: "init_incompatible", message },
       { type: "download", message },
+      { type: "manifest", message },
     ];
     // Chaque type d'`ApiError` du contrat est représenté (table exhaustive de `errors.ts`), et
     // chaque raison des types qui en portent une.

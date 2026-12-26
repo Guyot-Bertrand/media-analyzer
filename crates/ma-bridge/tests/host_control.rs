@@ -121,9 +121,17 @@ async fn quit_during_indexing_stops_cleanly() {
         len,
         ma_ts::test_hooks::HoldPoint::Published,
     ));
-    let workspace = ma_store::Workspace::temporary().expect("espace de travail temporaire");
+    // Dossier de travail ouvert comme celui du produit : à l'arrêt, le moteur doit en retirer
+    // lui-même sa base et son verrou.
+    let root = tempfile::tempdir().unwrap();
+    let (workspace, _) = ma_store::Workspace::open(&root.path().join("work")).unwrap();
     let dir = workspace.dir().to_owned();
-    assert!(dir.is_dir());
+    let left = || -> Vec<String> {
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    };
     let h = start_on(
         engine_in(Arc::new(workspace)),
         BridgeConfig {
@@ -142,6 +150,7 @@ async fn quit_during_indexing_stops_cleanly() {
         .await
         .unwrap();
     assert!(reached, "indexation de ts_cbr25 retenue à mi-parcours");
+    assert!(left().iter().any(|n| n.contains(".sqlite")), "{:?}", left());
 
     let r = post(&h.bridge, "/host/quit")
         .header("x-ma-token", token())
@@ -157,7 +166,7 @@ async fn quit_during_indexing_stops_cleanly() {
     let common::Harness {
         bridge,
         engine,
-        config: _config,
+        dirs: _dirs,
     } = h;
     bridge.shutdown().await;
     // Le pont arrêté ne tient plus le moteur : l'arrêter ici annule l'indexation retenue.
@@ -167,12 +176,12 @@ async fn quit_during_indexing_stops_cleanly() {
         .await
         .unwrap();
     let stopped = started.elapsed();
-    // Le dossier peut survivre quelques millisecondes au retour de `Engine::drop` : la fermeture
+    // La base peut survivre quelques millisecondes au retour de `Engine::drop` : la fermeture
     // de la session se finit sur des fils que le moteur ne joint pas (corvées de `ma-reaper`,
     // `ma-frames-stop`), qui tiennent l'espace de travail jusque-là (mesuré : 0 à 12 ms après,
-    // sous la charge de la suite). Il doit disparaître dans le même budget de 5 s.
+    // sous la charge de la suite). Elle doit disparaître dans le même budget de 5 s.
     let budget = Duration::from_secs(5);
-    while dir.exists() && started.elapsed() < budget {
+    while !left().is_empty() && started.elapsed() < budget {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let elapsed = started.elapsed();
@@ -181,10 +190,11 @@ async fn quit_during_indexing_stops_cleanly() {
         "arrêt du pont et du moteur en {stopped:?}"
     );
     assert!(
-        !dir.exists(),
-        "dossier de travail {} toujours là après {elapsed:?}",
-        dir.display()
+        left().is_empty(),
+        "fichiers restés dans {} après {elapsed:?} : {:?}",
+        dir.display(),
+        left()
     );
-    assert!(elapsed < budget, "dossier retiré en {elapsed:?}");
+    assert!(elapsed < budget, "dossier vidé en {elapsed:?}");
     drop(c);
 }

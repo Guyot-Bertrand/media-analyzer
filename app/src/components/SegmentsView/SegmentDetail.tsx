@@ -14,7 +14,7 @@ import { BoxTree } from "../BoxTree/BoxTree";
 import { formatHex, formatPid } from "../../format/pid";
 import { LoadingState, ViewError } from "../EmptyState/EmptyState";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { EVENT_KIND_NAME, NBSP, seconds, timecode, uriParts } from "./format";
+import { EVENT_KIND_NAME, NBSP, ORIGIN_LETTER, dashNumber, hasPeriod, originOf, seconds, timecode, uriParts } from "./format";
 
 /**
  * Source d'un événement : « manifeste, ligne 16 » (marqué), « segment · PID 0x01F4 » (TS),
@@ -24,7 +24,7 @@ import { EVENT_KIND_NAME, NBSP, seconds, timecode, uriParts } from "./format";
  */
 export function EventSource({ e, upper }: { e: EventView; upper: boolean }): JSX.Element {
   const t = useT();
-  if (e.source.type === "manifest") {
+  if (e.source.type !== "bytes") {
     return (
       <span className="sg-src" data-source="manifest">
         <span className="sg-manifest-mark" data-testid="seg-event-manifest">
@@ -57,10 +57,13 @@ export function eventSummary(e: EventView): string {
 export function SegmentDetail({
   session,
   segment,
+  chosen = false,
   local = false,
   onGo,
 }: {
   session: SessionId;
+  /** Un segment est choisi, même si sa ligne n'est pas encore lue (`segment` nul) : la place du détail est tenue. */
+  chosen?: boolean;
   segment: SegmentView | null;
   /** fMP4 local : le détail d'un fragment est son arbre de boîtes (pas de paquets marquants). */
   local?: boolean;
@@ -85,12 +88,17 @@ export function SegmentDetail({
 
   if (segment === null) {
     return (
-      <section className="sg-detail" aria-label={t("seg-detail-label")} data-testid="seg-detail">
-        <span className="sg-detail-none">{t(local ? "seg-detail-none-boxes" : "seg-detail-none")}</span>
+      <section className={chosen ? "sg-detail" : "sg-detail sg-detail--empty"} aria-label={t("seg-detail-label")} data-testid="seg-detail">
+        {!chosen && <span className="sg-detail-none">{t(local ? "seg-detail-none-boxes" : "seg-detail-none")}</span>}
       </section>
     );
   }
   const uri = uriParts(segment.uri);
+  const origin = originOf(segment);
+  // MPD : `seq` n'est qu'une clé ; sans numéro ni instant, le rang de la colonne « N° ».
+  const title = !hasPeriod(segment)
+    ? t("seg-detail-title", { seq: formatInt(segment.seq, l) })
+    : `${t("seg-detail-title", { seq: dashNumber(segment) ?? t("seg-dash-rank", { n: formatInt(segment.index, l) }) })} · Period[${segment.period}]`;
   const facts = [
     segment.size === null ? null : formatBytes(segment.size, l).replace(" ", NBSP),
     segment.duration_s === null ? null : segment.measured ? `≈${NBSP}${seconds(segment.duration_s, l)}` : seconds(segment.duration_s, l),
@@ -195,15 +203,15 @@ export function SegmentDetail({
   return (
     <section className={shown?.boxes !== undefined ? "sg-detail sg-detail--boxes" : "sg-detail"} aria-label={t("seg-detail-label")} data-testid="seg-detail">
       <div className="sg-detail-head">
-        <span className="sg-detail-title">{t("seg-detail-title", { seq: formatInt(segment.seq, l) })}</span>
+        <span className="sg-detail-title">{title}</span>
         <span className="sg-detail-uri mono" data-testid="seg-detail-uri">
           {uri.full}
         </span>
         <span className="sg-origin">
           <span className="sg-origin-chip mono" aria-hidden="true">
-            {segment.reconstructed ? "R" : "L"}
+            {ORIGIN_LETTER[origin]}
           </span>
-          {t(segment.reconstructed ? "seg-origin-reconstructed" : "seg-origin-listed")}
+          {t(`seg-origin-${origin}`)}
         </span>
         {facts.length > 0 && <span className="sg-detail-facts mono">{facts.join(" · ")}</span>}
         <span className="sg-spacer" />

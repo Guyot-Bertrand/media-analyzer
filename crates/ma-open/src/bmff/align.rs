@@ -24,7 +24,8 @@ use super::index::BmffIndex;
 use crate::registry::AlignError;
 
 /// Durée de l'image `pres_idx` (90 kHz) : écart au PTS de l'image suivante en présentation,
-/// sinon à celui de la précédente ; 0 pour une image seule.
+/// sinon à celui de la précédente ; 0 pour une image seule. Saturé : un fichier forgé peut écarter
+/// deux PTS de plus que `i64::MAX`.
 pub(super) fn frame_duration(index: &BmffIndex, track: u32, pres_idx: u32) -> i64 {
     let pts = |p: u32| {
         index
@@ -33,8 +34,11 @@ pub(super) fn frame_duration(index: &BmffIndex, track: u32, pres_idx: u32) -> i6
             .map(|e| e.pts)
     };
     match (pts(pres_idx), pres_idx.checked_add(1).and_then(pts)) {
-        (Some(a), Some(b)) => b - a,
-        (Some(a), None) => pres_idx.checked_sub(1).and_then(pts).map_or(0, |p| a - p),
+        (Some(a), Some(b)) => b.saturating_sub(a),
+        (Some(a), None) => pres_idx
+            .checked_sub(1)
+            .and_then(pts)
+            .map_or(0, |p| a.saturating_sub(p)),
         _ => 0,
     }
 }

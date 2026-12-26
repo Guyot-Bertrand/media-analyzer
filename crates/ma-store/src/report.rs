@@ -309,6 +309,7 @@ fn family_code(f: Family) -> i64 {
         Family::Syntax => 5,
         Family::Hls => 6,
         Family::Mp4 => 7,
+        Family::Dash => 8,
     }
 }
 
@@ -322,6 +323,7 @@ fn family_of(code: i64) -> Option<Family> {
         5 => Family::Syntax,
         6 => Family::Hls,
         7 => Family::Mp4,
+        8 => Family::Dash,
         _ => return None,
     })
 }

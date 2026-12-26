@@ -5,6 +5,8 @@
 same_text = [
     # Noms normatifs, acronymes, formats et termes de syntaxe : jamais traduits (I18N.TERMS.01).
     "br-col-pid",
+    "dash-copy-audio",
+    "dash-copy-reps",
     "data-afd",
     "data-aspect",
     "data-captions",
@@ -49,6 +51,8 @@ same_text = [
     "welcome-mod-ts-tip",
     "welcome-mod-mp4",
     "welcome-mod-hls",
+    "welcome-mod-dash",
+    "data-group-manifest-dash",
     "export-view-col-pid",
     "export-view-col-stream-type",
     "export-view-key-slices",
@@ -139,6 +143,10 @@ same_text = [
     "vs-col-codecs",
     "vs-col-segments",
     "vs-segments",
+    # MPD (M8d) : « audio », « image », « segments ».
+    "tree-dash-content-audio",
+    "tree-dash-content-image",
+    "variants-dash-segments",
     # Données et Transport d'une variante (M8a, Tâche 18) : « Segment », « URI », « URL », « Format »,
     # « Type », « Codecs », « Playlist », « Index ».
     "data-group-segment",
@@ -168,6 +176,12 @@ same_text = [
     "export-family-hls",
     "report-family-mp4",
     "export-family-mp4",
+    "report-family-dash",
+    "export-family-dash",
+    "report-sub-dash-mpd",
+    "report-sub-dash-period",
+    "report-sub-dash-segmenttimeline",
+    "report-sub-dash-protection",
     "report-sub-mp4-structure",
     "report-sub-mp4-fragments",
     "report-sub-mp4-cmaf",
@@ -276,6 +290,11 @@ file = "app/src/components/AnalysisBanner/AnalysisBanner.tsx"
 prefix = "tree-rendition-"
 file = "app/src/components/StructureTree/StructureTree.tsx"
 needle = "tree-rendition-${"
+
+[[dynamic_prefixes]]
+prefix = "tree-dash-content-"
+file = "app/src/components/StructureTree/dash.ts"
+needle = "tree-dash-content-${"
 
 [[dynamic_prefixes]]
 prefix = "tree-track-kind-"
@@ -527,6 +546,11 @@ file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
 needle = "welcome-mod-${it}"
 
 [[dynamic_prefixes]]
+prefix = "welcome-mod-dash"
+file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
+needle = "welcome-mod-${it}"
+
+[[dynamic_prefixes]]
 prefix = "welcome-mod-audio"
 file = "app/src/components/WelcomeScreen/WelcomeScreen.tsx"
 needle = "welcome-mod-${it}"
@@ -599,6 +623,12 @@ needle = "report-pos-box-${"
 [[dynamic_prefixes]]
 prefix = "report-sub-mp4-"
 file = "crates/ma-bmff/src/finding.rs"
+
+# Libellés des sous-familles DASH : `report-sub-dash-` suivi du nom de `ma_dash::sub` en
+# minuscules, composé par l'interface (M8d, Tâche 3).
+[[dynamic_prefixes]]
+prefix = "report-sub-dash-"
+file = "crates/ma-dash/src/finding.rs"
 
 # Carte des octets (Tâche 19b) : familles de boîtes (`boxmap-fam-` suivi de `BoxFamily`) et notes des
 # états de la carte entière (`boxmap-note-` suivi de l'état), composées par la carte.

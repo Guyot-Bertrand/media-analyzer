@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Onglet Timing</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; background: {{t.bg1}}; color: {{t.tx}}; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 12px; line-height: 16px">
+  <div role="toolbar" aria-label="{{s.toolbar}}" style="min-height: 36px; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 10px; border-bottom: 1px solid {{t.line}}">
+    <sc-for list="{{pickers}}" as="pk" hint-placeholder-count="2">
+      <button title="{{pk.tip}}" aria-haspopup="listbox" disabled="{{pk.dis}}" style="height: 26px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 5px; background: {{t.field}}; color: {{pk.color}}; font: inherit; cursor: pointer; white-space: nowrap">
+        <span style="color: {{t.tx3}}">{{pk.label}}</span><span style="font-family: IBM Plex Mono, monospace; font-size: 11.5px">{{pk.value}}</span>
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="{{t.tx3}}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
+      </button>
+    </sc-for>
+    <div role="group" aria-label="{{s.zoom}}" style="display: inline-flex; align-items: center; border: 1px solid {{t.line2}}; border-radius: 5px; overflow: hidden">
+      <button title="{{s.zoomOut}}" aria-label="{{s.zoomOut}}" style="width: 24px; height: 24px; border: 0; background: transparent; color: {{t.tx2}}; font: inherit; font-size: 14px; cursor: pointer">−</button>
+      <span title="{{s.zoomTip}}" style="padding: 0 8px; font-family: IBM Plex Mono, monospace; font-size: 11.5px; white-space: nowrap; color: {{t.tx}}">{{zoomTxt}}</span>
+      <button title="{{s.zoomIn}}" aria-label="{{s.zoomIn}}" style="width: 24px; height: 24px; border: 0; background: transparent; color: {{t.tx2}}; font: inherit; font-size: 14px; cursor: pointer">+</button>
+    </div>
+    <div role="group" aria-label="{{s.defNav}}" style="display: {{defNavD}}; align-items: center; gap: 4px">
+      <button title="{{s.defPrev}}" aria-label="{{s.defPrev}}" style="width: 24px; height: 24px; border: 1px solid {{t.line2}}; border-radius: 4px; background: transparent; color: {{t.tx2}}; cursor: pointer">‹</button>
+      <span style="white-space: nowrap; color: {{t.tx2}}">{{s.defect}} <span style="font-family: IBM Plex Mono, monospace; color: {{t.tx}}">{{defPos}}</span></span>
+      <button title="{{s.defNext}}" aria-label="{{s.defNext}}" style="width: 24px; height: 24px; border: 1px solid {{t.line2}}; border-radius: 4px; background: transparent; color: {{t.tx2}}; cursor: pointer">›</button>
+    </div>
+    <div style="flex: 1"></div>
+    <span role="status" aria-live="polite" title="{{s.cursorTip}}" style="display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border: 1px solid {{t.line2}}; border-radius: 4px; background: {{t.bg2}}; font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx2}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: {{readW}}px"><span aria-hidden="true" style="width: 2px; height: 12px; background: {{t.acc}}"></span>{{readout}}</span>
+  </div>
+
+  <sc-if value="{{hasBanner}}" hint-placeholder-val="{{ false }}">
+    <div role="status" style="flex: none; display: flex; align-items: center; gap: 10px; padding: 5px 12px; border-bottom: 1px solid {{t.line}}; background: {{t.bg2}}">
+      <sc-if value="{{bannerRun}}" hint-placeholder-val="{{ false }}"><dc-import name="Led" state="run" theme="{{theme}}" size="12" hint-size="12px,12px"></dc-import></sc-if>
+      <sc-if value="{{bannerInfo}}" hint-placeholder-val="{{ true }}"><dc-import name="Led" state="info" theme="{{theme}}" size="12" hint-size="12px,12px"></dc-import></sc-if>
+      <span style="flex: 1; min-width: 0">{{bannerTxt}}</span>
+      <sc-if value="{{bannerRun}}" hint-placeholder-val="{{ false }}"><span role="progressbar" aria-valuenow="{{pct}}" aria-valuemin="0" aria-valuemax="100" style="width: 140px; height: 6px; border-radius: 3px; background: {{t.line2}}; overflow: hidden"><span style="display: block; width: {{pct}}%; height: 100%; background: {{t.tx2}}"></span></span></sc-if>
+      <sc-if value="{{hasBannerBtn}}" hint-placeholder-val="{{ false }}"><button style="height: 24px; padding: 0 10px; border: 1px solid {{t.line2}}; border-radius: 5px; background: transparent; color: {{t.tx}}; font: inherit; cursor: pointer; white-space: nowrap">{{bannerBtn}}</button></sc-if>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{isEmpty}}" hint-placeholder-val="{{ false }}">
+    <div style="flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 24px">
+      <div style="max-width: 480px; display: flex; gap: 12px; padding: 16px 18px; border: 1px solid {{t.line2}}; border-radius: 8px; background: {{t.bg2}}">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="{{t.tx2}}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-top: 1px"><path d="M3 6h13v12H3zM16 10l5-3v10l-5-3M3 3l18 18"></path></svg>
+        <div style="display: flex; flex-direction: column; gap: 6px"><span style="font-weight: 600">{{s.noVideo}}</span><span style="color: {{t.tx2}}; line-height: 18px">{{s.noVideoBody}}</span></div>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{hasBody}}" hint-placeholder-val="{{ true }}">
+  <div style="flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 1px; background: {{t.line}}">
+    <sc-for list="{{panels}}" as="p" hint-placeholder-count="3">
+      <section aria-label="{{p.title}}" style="flex: {{p.flex}}; min-height: {{p.minH}}px; display: flex; flex-direction: column; background: {{t.bg1}}">
+        <div style="min-height: 28px; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 1px 8px; background: {{t.bg2}}; border-bottom: 1px solid {{t.line}}">
+          <button aria-expanded="{{p.open}}" onClick="{{p.toggle}}" title="{{p.titleTip}}&#10;{{s.foldTip}}" style="height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 4px; border: 0; background: transparent; color: {{t.tx}}; font: inherit; font-weight: 600; cursor: pointer">
+            <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="{{t.tx3}}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="transform: rotate({{p.rot}}deg)"><path d="M9 6l6 6-6 6"></path></svg>{{p.title}}
+          </button>
+          <sc-if value="{{p.hasLed}}" hint-placeholder-val="{{ false }}"><dc-import name="Led" state="{{p.led}}" theme="{{theme}}" size="11" hint-size="11px,11px"></dc-import></sc-if>
+          <sc-if value="{{p.hasModel}}" hint-placeholder-val="{{ false }}">
+            <button title="{{p.modelTip}}" aria-haspopup="listbox" style="height: 22px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid {{t.line2}}; border-radius: 4px; background: {{t.field}}; color: {{t.tx}}; font: inherit; font-size: 11.5px; cursor: pointer; white-space: nowrap">{{p.model}}<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="{{t.tx3}}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
+          </sc-if>
+          <sc-for list="{{p.checks}}" as="c" hint-placeholder-count="3">
+            <label title="{{c.tip}}" style="display: inline-flex; align-items: center; gap: 5px; color: {{c.color}}; white-space: nowrap; cursor: pointer; font-size: 11.5px">
+              <input type="checkbox" checked="{{c.on}}" disabled="{{c.dis}}" style="margin: 0; accent-color: {{t.acc}}">
+              <svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true"><line x1="1" y1="4" x2="17" y2="4" stroke="{{c.c}}" stroke-width="2" stroke-dasharray="{{c.dash}}"></line></svg>{{c.label}}
+            </label>
+          </sc-for>
+          <sc-if value="{{p.hasUnit}}" hint-placeholder-val="{{ false }}">
+            <div role="radiogroup" aria-label="{{s.unit}}" title="{{s.unitTip}}" style="display: flex; padding: 1px; gap: 1px; border: 1px solid {{t.line2}}; border-radius: 4px">
+              <sc-for list="{{p.units}}" as="u" hint-placeholder-count="2">
+                <button role="radio" aria-checked="{{u.on}}" style="height: 20px; padding: 0 8px; border: 0; border-radius: 3px; background: {{u.bg}}; color: {{u.color}}; font: inherit; font-size: 11px; cursor: pointer">{{u.label}}</button>
+              </sc-for>
+            </div>
+          </sc-if>
+          <sc-if value="{{p.hasMaxKey}}" hint-placeholder-val="{{ false }}"><span title="{{maxKeyTip}}" style="display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: {{t.tx3}}"><svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true"><line x1="1" y1="4" x2="17" y2="4" stroke="{{t.tx2}}" stroke-width="1.5" stroke-dasharray="4 3"></line></svg>{{s.max}}</span></sc-if>
+          <div style="flex: 1"></div>
+          <span title="{{p.statsTip}}" style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx2}}; white-space: nowrap">{{p.stats}}</span>
+          <button title="{{s.maxTip}}" aria-label="{{s.maxTip}}" aria-pressed="{{p.maxed}}" style="width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 4px; background: transparent; color: {{t.tx2}}; cursor: pointer"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path></svg></button>
+        </div>
+        <sc-if value="{{p.showBody}}" hint-placeholder-val="{{ true }}">
+          <sc-if value="{{p.isGraph}}" hint-placeholder-val="{{ true }}">
+            <sc-if value="{{p.hasEst}}" hint-placeholder-val="{{ false }}">
+              <div role="note" title="{{estTip}}" style="flex: none; display: flex; align-items: center; gap: 8px; padding: 3px 10px; border-bottom: 1px dashed {{t.est}}; background: {{t.estBg}}; font-size: 11.5px; color: {{t.tx2}}"><svg width="18" height="8" viewBox="0 0 18 8" aria-hidden="true"><line x1="1" y1="4" x2="17" y2="4" stroke="{{t.est}}" stroke-width="2" stroke-dasharray="1.5 3" stroke-linecap="round"></line></svg><span style="font-weight: 600; color: {{t.tx}}">{{s.estimated}}</span><span>{{p.estTxt}}</span></div>
+            </sc-if>
+            <sc-if value="{{p.hasNa}}" hint-placeholder-val="{{ false }}">
+              <div role="note" style="flex: none; display: flex; align-items: center; gap: 8px; padding: 3px 10px; border-bottom: 1px solid {{t.line}}; font-size: 11.5px; color: {{t.tx2}}"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.8" fill="none" stroke="{{t.tx3}}" stroke-width="1.3"></circle><path d="M2.8 9.2L9.2 2.8" stroke="{{t.tx3}}" stroke-width="1.3"></path></svg>{{p.naTxt}}</div>
+            </sc-if>
+            <div style="flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 4px 12px 2px 0">
+              <sc-for list="{{p.bands}}" as="b" hint-placeholder-count="1">
+                <div style="flex: 1; min-height: 0; display: flex; border-bottom: 1px solid {{b.sep}}">
+                  <div style="width: 64px; flex: none; position: relative; font-family: IBM Plex Mono, monospace; font-size: 10.5px; color: {{t.tx3}}">
+                    <span title="{{b.tip}}" style="position: absolute; left: 8px; top: 2px; cursor: help; text-decoration: underline dotted {{t.tx3}}; text-underline-offset: 3px; font-family: IBM Plex Sans, system-ui, sans-serif; font-size: 11px; font-weight: 600; color: {{t.tx2}}">{{b.name}}</span>
+                    <sc-for list="{{b.yticks}}" as="yt" hint-placeholder-count="3"><span aria-hidden="true" style="position: absolute; right: 8px; top: {{yt.top}}%; transform: translateY(-50%)">{{yt.label}}</span></sc-for>
+                  </div>
+                  <div style="position: relative; flex: 1; min-width: 0; border-left: 1px solid {{t.line2}}">
+                    <svg role="img" aria-label="{{b.alt}}" viewBox="0 0 1000 200" preserveAspectRatio="none" style="position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible">
+                      <sc-for list="{{b.zones}}" as="z" hint-placeholder-count="1"><rect x="{{z.x}}" y="0" width="{{z.w}}" height="200" fill="{{z.fill}}"></rect></sc-for>
+                      <sc-for list="{{b.grid}}" as="g" hint-placeholder-count="3"><line x1="0" y1="{{g.y}}" x2="1000" y2="{{g.y}}" stroke="{{g.c}}" stroke-width="{{g.w}}" stroke-dasharray="{{g.dash}}" vector-effect="non-scaling-stroke"></line></sc-for>
+                      <sc-for list="{{b.lines}}" as="l" hint-placeholder-count="3"><polyline points="{{l.pts}}" fill="none" stroke="{{l.c}}" stroke-width="{{l.w}}" stroke-dasharray="{{l.dash}}" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"></polyline></sc-for>
+                      <sc-for list="{{breaks}}" as="br" hint-placeholder-count="0"><line x1="{{br.x}}" y1="0" x2="{{br.x}}" y2="200" stroke="{{t.tx}}" stroke-width="1.5" stroke-dasharray="2 2" vector-effect="non-scaling-stroke"></line></sc-for>
+                      <line x1="{{cursorX}}" y1="0" x2="{{cursorX}}" y2="200" stroke="{{t.acc}}" stroke-width="1.5" vector-effect="non-scaling-stroke"></line>
+                    </svg>
+                    <sc-for list="{{b.labels}}" as="lb" hint-placeholder-count="0"><span style="position: absolute; left: {{lb.x}}%; top: {{lb.y}}%; transform: translate(-50%, 2px); font-family: IBM Plex Mono, monospace; font-size: 9.5px; line-height: 11px; color: {{t.tx2}}; text-align: center; white-space: nowrap">{{lb.n}}<br><span style="padding: 0 3px; border-radius: 2px; background: {{lb.bg}}; color: #FFFFFF; font-weight: 600">{{lb.ty}}</span></span></sc-for>
+                    <sc-for list="{{b.marks}}" as="mk" hint-placeholder-count="0"><span title="{{mk.tip}}" style="position: absolute; left: {{mk.x}}%; top: {{mk.y}}%; transform: translate(-50%, -50%); display: inline-flex"><dc-import name="Led" state="{{mk.led}}" theme="{{theme}}" size="12" hint-size="12px,12px"></dc-import></span></sc-for>
+                    <sc-for list="{{breaks}}" as="br" hint-placeholder-count="0"><span title="{{br.tip}}" style="position: absolute; left: {{br.pct}}%; top: 0; bottom: 0; width: 10px; margin-left: -5px; cursor: help"></span></sc-for>
+                    <sc-for list="{{b.tags}}" as="tg" hint-placeholder-count="0"><span title="{{thrTip}}" style="position: absolute; left: {{tg.x}}%; top: 2px; margin-left: 4px; padding: 0 4px; border-radius: 3px; background: {{t.bg2}}; border: 1px solid {{t.line2}}; font-size: 10.5px; color: {{t.tx2}}; white-space: nowrap">{{tg.txt}}</span></sc-for>
+                    <sc-if value="{{b.hasPartial}}" hint-placeholder-val="{{ false }}"><div style="position: absolute; top: 0; bottom: 0; left: {{b.partX}}%; right: 0; display: flex; align-items: center; justify-content: center; background: repeating-linear-gradient(135deg, {{t.line}} 0 1px, transparent 1px 7px); color: {{t.tx2}}; font-size: 11px">{{b.partTxt}}</div></sc-if>
+                  </div>
+                </div>
+              </sc-for>
+              <div aria-hidden="true" style="height: 16px; flex: none; position: relative; margin-left: 64px; font-family: IBM Plex Mono, monospace; font-size: 10.5px; color: {{t.tx3}}">
+                <sc-for list="{{xticks}}" as="xt" hint-placeholder-count="5"><span style="position: absolute; left: {{xt.x}}%; top: 2px; transform: translateX({{xt.tx}})">{{xt.label}}</span></sc-for>
+              </div>
+            </div>
+          </sc-if>
+          <sc-if value="{{p.isList}}" hint-placeholder-val="{{ false }}">
+            <div role="list" aria-label="{{p.title}}" style="flex: 1; min-height: 0; overflow: auto">
+              <sc-if value="{{noDefect}}" hint-placeholder-val="{{ false }}"><div style="display: flex; align-items: center; gap: 8px; padding: 10px 14px; color: {{t.tx2}}"><dc-import name="Led" state="ok" theme="{{theme}}" size="12" hint-size="12px,12px"></dc-import>{{noDefectTxt}}</div></sc-if>
+              <sc-for list="{{defects}}" as="d" hint-placeholder-count="3">
+                <div role="listitem" style="display: flex; flex-direction: column; gap: 2px; padding: 4px 12px 5px 10px; border-left: 2px solid {{d.bar}}; border-bottom: 1px solid {{t.line}}; background: {{d.bg}}">
+                  <div style="display: flex; align-items: center; gap: 10px; min-height: 22px">
+                    <dc-import name="Led" state="{{d.k}}" theme="{{theme}}" size="12" hint-size="12px,12px"></dc-import>
+                    <span title="{{d.tcTip}}" style="font-family: IBM Plex Mono, monospace; font-size: 11.5px; color: {{t.tx2}}; white-space: nowrap">{{d.tc}}</span>
+                    <span style="flex: 1; min-width: 0; font-weight: {{d.weight}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{d.title}}</span>
+                    <span title="{{d.metaTip}}" style="font-family: IBM Plex Mono, monospace; font-size: 11px; color: {{t.tx3}}; white-space: nowrap; display: {{metaD}}">{{d.meta}}</span>
+                    <span style="display: flex; gap: 4px">
+                      <sc-for list="{{d.acts}}" as="a" hint-placeholder-count="3"><button title="{{a.tip}}" style="height: 20px; display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; border: 1px solid {{t.line2}}; border-radius: 4px; background: transparent; color: {{t.tx2}}; font: inherit; font-size: 11px; cursor: pointer; white-space: nowrap"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{a.icon}}"></path></svg><span style="display: {{actTxtD}}">{{a.label}}</span></button></sc-for>
+                    </span>
+                  </div>
+                  <sc-if value="{{d.showHint}}" hint-placeholder-val="{{ true }}">
+                    <div style="display: flex; gap: 6px; padding-left: 22px; color: {{t.tx2}}; line-height: 17px"><span style="flex: none; color: {{t.tx3}}">{{s.hint}}</span><span>{{d.hint}}</span></div>
+                  </sc-if>
+                </div>
+              </sc-for>
+            </div>
+          </sc-if>
+        </sc-if>
+      </section>
+    </sc-for>
+  </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"ex":{"editor":"enum","options":["h264drift","hevc","mp4","mpeg2"],"default":"h264drift"},"state":{"editor":"enum","options":["ok","running","cancelled","novideo","es","noaudio","du"],"default":"ok"},"unit":{"editor":"enum","options":["bands","pct"],"default":"bands"},"hints":{"editor":"enum","options":["selected","all"],"default":"selected"},"layout":{"editor":"enum","options":["auto","all","two","one"],"default":"auto"},"zoom":{"editor":"enum","options":["file","fine"],"default":"file"},"maxed":{"editor":"enum","options":["","drift","buffer","defects"],"default":""},"compact":{"editor":"boolean","default":false},"$preview":{"width":1330,"height":616}}'>
+const GL={fr:{
+  TB:'TB — Transport Buffer (512 octets). Premier étage du décodeur de référence T-STD : reçoit les paquets TS du PID au débit du multiplex et se vide vers MB au débit Rx. Il ne doit jamais déborder ; il oscille à chaque paquet, c’est normal.',
+  MB:'MB — Multiplexing Buffer. Deuxième étage du T-STD : absorbe la gigue du multiplexage et les en-têtes PES, puis alimente EB au débit Rbx (ou en mode « leak »). Un débordement signale un multiplexage trop en avance.',
+  EB:'EB — Elementary stream Buffer. Dernier étage du T-STD : contient les images codées en attente de décodage ; chaque image en est retirée d’un coup à son DTS. Vide à un DTS = image arrivée trop tard (sous-dépassement) ; plein = débordement.',
+  CPB:'CPB — Coded Picture Buffer (H.264, HEVC). Buffer du décodeur hypothétique (HRD) déclaré dans le SPS / VUI : débit, taille et délai de départ. Chaque access unit est retirée à son instant de décodage.',
+  VBV:'VBV — Video Buffering Verifier (MPEG-2). Équivalent du CPB : taille vbv_buffer_size, remplissage au débit déclaré, retrait de chaque image à son décodage.',
+  DPB:'DPB — Decoded Picture Buffer : images décodées gardées pour la référence et le réordonnancement de sortie. Se mesure en images, pas en bits.',
+  'T-STD':'T-STD — décodeur de référence du Transport Stream (ISO/IEC 13818-1, §2.4.2). Trois buffers en chaîne par flux élémentaire : TB → MB → EB.',
+  est:'Estimé : le flux ne déclare pas de HRD. Le buffer est simulé avec les limites du niveau ; le résultat est indicatif, jamais une erreur.',
+  model:'Modèle de buffer simulé. T-STD pour un TS ; CPB NAL ou VCL avec le n° de test HRD pour H.264 / HEVC ; DPB ; VBV pour MPEG-2. Changer de modèle relance la passe.',
+  drift:'Dérive des horodatages par rapport à l’horloge du flux (PCR), en ms. Ligne 0 : image arrivée pile à son DTS ; tireté orange : seuil de dérive (Réglages › Timing et buffers).',
+  buffer:'Remplissage simulé des buffers du décodeur au fil du fichier. Tireté : taille maximale ; une zone teintée et une LED marquent un débordement ou un vidage.',
+  defects:'Épisodes où la marge passe sous le seuil, où la cadence saute ou où un buffer déborde ou se vide : début, durée, pire valeur.',
+  dstats:'min / max : marge la plus faible et la plus forte sur la vue · pente : variation de la marge par heure (dérive d’horloge du codeur) · marche max : plus grand saut d’une image à la suivante',
+  bstats:'Résumé de la passe des buffers sur la vue affichée',
+  maxKey:'Tireté : taille maximale du buffer (100 %). Au-dessus : débordement.',
+  thr:'Seuil de dérive : sous cette marge, un épisode « Timing » est signalé (40 ms, réglable)',
+  brk:'Rupture de flux (discontinuité) : nouvelle base de temps. Les courbes s’arrêtent ; rien ne relie les deux côtés.',
+  tc:'Début de l’épisode (timecode) · Entrée : aller à l’image',
+  meta:'Durée de l’épisode · pire valeur atteinte',
+  zone:'Épisode de défaut'},
+en:{
+  TB:'TB — Transport Buffer (512 bytes). First stage of the T-STD reference decoder: receives the PID’s TS packets at multiplex rate and drains to MB at rate Rx. It must never overflow; it oscillates at every packet, which is normal.',
+  MB:'MB — Multiplexing Buffer. Second T-STD stage: absorbs multiplexing jitter and PES headers, then feeds EB at rate Rbx (or in leak mode). An overflow means the multiplex runs too early.',
+  EB:'EB — Elementary stream Buffer. Last T-STD stage: holds coded pictures waiting to be decoded; each picture leaves at once at its DTS. Empty at a DTS = picture arrived late (underflow); full = overflow.',
+  CPB:'CPB — Coded Picture Buffer (H.264, HEVC). Hypothetical reference decoder (HRD) buffer declared in the SPS / VUI: bitrate, size and initial delay. Each access unit leaves at its decoding time.',
+  VBV:'VBV — Video Buffering Verifier (MPEG-2). The CPB equivalent: vbv_buffer_size, filled at the declared bitrate, each picture removed when decoded.',
+  DPB:'DPB — Decoded Picture Buffer: decoded pictures kept for reference and output reordering. Measured in pictures, not bits.',
+  'T-STD':'T-STD — Transport Stream reference decoder (ISO/IEC 13818-1, §2.4.2). Three chained buffers per elementary stream: TB → MB → EB.',
+  est:'Estimated: the stream declares no HRD. The buffer is simulated with the level limits; the result is indicative, never an error.',
+  model:'Simulated buffer model. T-STD for a TS; NAL or VCL CPB with the HRD test number for H.264 / HEVC; DPB; VBV for MPEG-2. Changing the model reruns the pass.',
+  drift:'Timestamp drift against the stream clock (PCR), in ms. Line 0: picture arrived exactly at its DTS; orange dashes: drift threshold (Settings › Timing and buffers).',
+  buffer:'Simulated decoder buffer fullness along the file. Dashes: maximum size; a tinted zone and a LED mark an overflow or underflow.',
+  defects:'Episodes where the margin drops below the threshold, the cadence jumps, or a buffer overflows or empties: start, duration, worst value.',
+  dstats:'min / max: lowest and highest margin in view · slope: margin change per hour (encoder clock drift) · max step: largest jump from one picture to the next',
+  bstats:'Summary of the buffer pass for the displayed view',
+  maxKey:'Dashes: maximum buffer size (100 %). Above it: overflow.',
+  thr:'Drift threshold: below this margin, a “Timing” episode is reported (40 ms, adjustable)',
+  brk:'Stream break (discontinuity): new time base. Curves stop; nothing joins the two sides.',
+  tc:'Episode start (timecode) · Enter: go to the picture',
+  meta:'Episode duration · worst value reached',
+  zone:'Defect episode'}};
+const TH={dark:{bg1:'#12161D',bg2:'#181D26',bg3:'#222937',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',dis:'#6E7888',acc:'#A994FF',accBg:'rgba(169,148,255,0.16)',field:'#0E1218',err:'#FF6B61',errBg:'rgba(255,107,97,0.10)',errZone:'rgba(255,107,97,0.14)',warn:'#F0883E',warnBg:'rgba(240,136,62,0.08)',
+  s:['#5AA9E6','#E0B45C','#3CC9B8','#E59AC6'],est:'#B4BCC8',estBg:'rgba(180,188,200,0.07)',I:'#C8323A',P:'#237A35',B:'#2563D6'},
+  light:{bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',dis:'#8A94A3',acc:'#6440D8',accBg:'rgba(100,64,216,0.10)',field:'#FFFFFF',err:'#C4232D',errBg:'rgba(196,35,45,0.07)',errZone:'rgba(196,35,45,0.10)',warn:'#B54708',warnBg:'rgba(181,71,8,0.06)',
+  s:['#1E6BB0','#A8771A','#14897C','#A0407A'],est:'#3B4655',estBg:'rgba(59,70,85,0.05)',I:'#C8323A',P:'#237A35',B:'#2563D6'}};
+const L={
+  fr:{toolbar:'Outils de la vue Timing',video:'Vidéo',audio:'Audio',zoom:'Zoom',zoomIn:'Zoomer (Ctrl++)',zoomOut:'Dézoomer (Ctrl+−)',zoomTip:'Zoom, défilement et curseur communs aux trois panneaux. Molette : zoom · glisser : défiler',all:'Tout le fichier',
+    defNav:'Défauts',defect:'défaut',defPrev:'Défaut précédent (Maj+F8)',defNext:'Défaut suivant (F8)',cursorTip:'Curseur = image courante. ← → : image par image ; les valeurs sous le curseur sont lues ici',
+    foldTip:'Replier ou déplier le panneau',maxTip:'Agrandir ce panneau, réduire les autres à leur en-tête',modelTip:'Modèle de buffer',unit:'Unité',unitTip:'Bits : chaque buffer à sa propre échelle · % : remplissage rapporté à la taille maximale',max:'taille max',
+    drift:'Dérive',buffer:'Buffer',defects:'Défauts',margin:'marge',marginTip:'Marge avant décodage : DTS − heure d’arrivée du dernier octet de l’image',cadence:'cadence',cadenceTip:'Écart à la cadence nominale (DTS successifs)',av:'audio/vidéo',avTip:'Écart de synchronisation audio/vidéo (PTS)',
+    estimated:'Estimé',hint:'Piste :',noVideo:'Pas de vidéo',noVideoBody:'Ce contenu n’a pas de flux vidéo : la dérive et les buffers se calculent sur une vidéo. L’onglet reste visible, grisé.',
+    acts:[['Graphe','Centrer les graphes sur cet épisode'],['Image','Aller à la pire image de l’épisode'],['Message','Ouvrir le message du rapport']],
+    zero:'0',thr:'seuil',bits:'bits',pct:'%',noDef:'Aucun défaut de timing ni de buffer sur tout le fichier'},
+  en:{toolbar:'Timing view tools',video:'Video',audio:'Audio',zoom:'Zoom',zoomIn:'Zoom in (Ctrl++)',zoomOut:'Zoom out (Ctrl+−)',zoomTip:'Zoom, scroll and cursor shared by the three panels. Wheel: zoom · drag: scroll',all:'Whole file',
+    defNav:'Defects',defect:'defect',defPrev:'Previous defect (Shift+F8)',defNext:'Next defect (F8)',cursorTip:'Cursor = current picture. ← →: picture by picture; values under the cursor are read here',
+    foldTip:'Fold or unfold the panel',maxTip:'Enlarge this panel, reduce the others to their header',modelTip:'Buffer model',unit:'Unit',unitTip:'Bits: each buffer on its own scale · %: fullness relative to maximum size',max:'max size',
+    drift:'Drift',buffer:'Buffer',defects:'Defects',margin:'margin',marginTip:'Margin before decoding: DTS − arrival time of the picture’s last byte',cadence:'cadence',cadenceTip:'Deviation from nominal cadence (successive DTS)',av:'audio/video',avTip:'Audio/video sync offset (PTS)',
+    estimated:'Estimated',hint:'Hint:',noVideo:'No video',noVideoBody:'This content has no video stream: drift and buffers are computed on a video. The tab stays visible, greyed out.',
+    acts:[['Graph','Centre the graphs on this episode'],['Picture','Go to the worst picture of the episode'],['Message','Open the report message']],
+    zero:'0',thr:'threshold',bits:'bits',pct:'%',noDef:'No timing or buffer defect in the whole file'}
+};
+const rnd=i=>{const x=Math.sin(i*12.9898+78.233)*43758.5453;return x-Math.floor(x);};
+const N=240;
+/* Exemples : dur (s), séries de dérive (ms) par point, buffer (% ou valeur), défauts */
+function buildEx(key){
+  const T=k=>{const h=Math.floor(k/3600),m=Math.floor(k%3600/60),s=Math.floor(k%60);return String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')+':'+String(s).padStart(2,'0');};
+  if(key==='hevc'){const dur=1381.84;const m=[],c=[],a=[],tb=[],mb=[],eb=[];
+    for(let i=0;i<N;i++){m.push(845+55*Math.sin(i/17)+10*Math.sin(i/3.1));c.push(0.6*(rnd(i)-0.5));a.push(2.5*Math.sin(i/40));tb.push(18+40*rnd(i+7));mb.push(30+22*rnd(i+3));eb.push(41+27*Math.sin(i/9)+3*Math.sin(i/2.3));}
+    return {dur,tc:T,video:'0x0100 · HEVC',audio:'0x0101 · AAC',drift:{min:-100,max:1000,ticks:[0,250,500,750,1000],thr:40,m,c,a},stats:{fr:'marge 780 – 910 ms · pente 0 ms/h · marche max 2 ms',en:'margin 780 – 910 ms · slope 0 ms/h · max step 2 ms'},
+      buf:{model:'T-STD',bands:[['TB','512 o',tb],['MB','3,6 Mbit',mb],['EB','40 Mbit',eb]],stats:{fr:'EB 12 – 71 %',en:'EB 12 – 71 %'}},cursor:249/dur,
+      read:{fr:'00:04:09:02 · image 12 452 · marge 862 ms · cadence 0 ms · A/V +1 ms · EB 48 %',en:'00:04:09:02 · picture 12,452 · margin 862 ms · cadence 0 ms · A/V +1 ms · EB 48 %'},defects:[],led:'ok'};}
+  if(key==='mp4'){const dur=1800;const c=[],a=[],cpb=[];
+    for(let i=0;i<N;i++){c.push(0.5*(rnd(i)-0.5));a.push(1+0.8*Math.sin(i/30));const t=i/(N-1)*dur;const dip=Math.max(0,1-Math.abs(t-192)/14);cpb.push(Math.max(0,86+8*Math.sin(i/7)-90*dip));}
+    return {dur,tc:T,video:'track 1 · H.264',audio:'track 2 · AAC',mp4:true,drift:{min:-20,max:20,ticks:[-20,-10,0,10,20],m:null,c,a},
+      stats:{fr:'cadence 0 ms · A/V +0 – +2 ms',en:'cadence 0 ms · A/V +0 – +2 ms'},
+      buf:{model:'CPB estimé',modelEn:'Estimated CPB',bands:[['CPB','37,5 Mbit',cpb]],est:true,stats:{fr:'estimé · 0 – 94 %',en:'estimated · 0 – 94 %'},marks:[[192/dur,'info',{fr:'Pic de débit : le CPB estimé se vide (information)',en:'Bitrate peak: the estimated CPB empties (information)'}]]},
+      cursor:192/dur,read:{fr:'00:03:12:00 · image 4 800 · cadence 0 ms · A/V +1 ms · CPB estimé 0 %',en:'00:03:12:00 · picture 4,800 · cadence 0 ms · A/V +1 ms · estimated CPB 0 %'},
+      defects:[{k:'info',tc:'00:03:11:13',fr:'Le CPB estimé se vide : pic de débit à 41 Mb/s sur 2 s',en:'The estimated CPB empties: bitrate peak of 41 Mb/s over 2 s',meta:{fr:'2,0 s · estimé · 0 %',en:'2.0 s · estimated · 0 %'},hint:{fr:'Estimation, pas un verdict : le fichier n’a pas de HRD. Si le codeur en publie un, le comparer ; sinon ce pic n’est un problème que pour un décodeur au buffer de cette taille.',en:'Estimate, not a verdict: the file has no HRD. If the encoder publishes one, compare it; otherwise this peak only matters to a decoder with a buffer of this size.'}}],led:'info'};}
+  if(key==='mpeg2'){const dur=1500;const m=[],c=[],a=[],vbv=[];const brk=600/dur;
+    for(let i=0;i<N;i++){const f=i/(N-1);m.push(f<brk?430+25*Math.sin(i/6):340+30*Math.sin(i/5));c.push(0.8*(rnd(i)-0.5));a.push(f<brk?-3+Math.sin(i/9):6+Math.sin(i/9));vbv.push(f<=0.42?55+22*Math.sin(i/4)+6*rnd(i):null);}
+    return {dur,tc:T,video:'0x0200 · MPEG-2',audio:'0x0201 · MP2',drift:{min:-100,max:600,ticks:[0,200,400,600],thr:40,m,c,a},brk,
+      stats:{fr:'marge 300 – 460 ms · coupure à 00:10:00',en:'margin 300 – 460 ms · break at 00:10:00'},
+      buf:{model:'VBV',bands:[['VBV','1,75 Mbit',vbv]],partial:0.42,stats:{fr:'passe 42 % · 31 – 79 %',en:'pass 42 % · 31 – 79 %'}},cursor:0.3,
+      read:{fr:'00:07:30:00 · image 11 250 · marge 441 ms · cadence 0 ms · A/V −3 ms · VBV 63 %',en:'00:07:30:00 · picture 11,250 · margin 441 ms · cadence 0 ms · A/V −3 ms · VBV 63 %'},running:true,
+      defects:[{k:'info',tc:'00:10:00:00',fr:'Discontinuité : nouvelle base de temps (discontinuity_indicator)',en:'Discontinuity: new time base (discontinuity_indicator)',meta:{fr:'repère · courbes interrompues',en:'marker · curves broken'},hint:{fr:'Attendue après une commutation de source ; vérifier que la régie l’a voulue. Les valeurs ne sont pas comparées d’un côté à l’autre.',en:'Expected after a source switch; check the gallery intended it. Values are not compared across the break.'}}],led:'info'};}
+  /* h264drift */
+  const dur=3600;const m=[],c=[],a=[],tb=[],mb=[],eb=[];
+  for(let i=0;i<N;i++){const t=i/(N-1)*dur;m.push(620-660*t/3600+6*(rnd(i)-0.5)+(t>3500?2:0));c.push(Math.abs(t-1300)<8?40:0.8*(rnd(i+5)-0.5));a.push(-4+13*t/3600+0.8*Math.sin(i/7));
+    tb.push(15+45*rnd(i+2));mb.push(25+20*rnd(i+9));const base=58+14*Math.sin(i/8);eb.push(t<2880?base:Math.max(0,base*(1-(t-2880)/(3393-2880))+(t>3393?2*rnd(i)*(rnd(i+1)>0.6?1:0):0)));}
+  return {dur,tc:T,video:'0x0100 · H.264',audio:'0x0101 · MP2',drift:{min:-100,max:700,ticks:[0,200,400,600],thr:40,m,c,a,neg:3382/dur},
+    stats:{fr:'min −38 · max 620 ms · pente −660 ms/h · marche max 40 ms',en:'min −38 · max 620 ms · slope −660 ms/h · max step 40 ms'},
+    buf:{model:'T-STD',bands:[['TB','512 o',tb],['MB','128 kbit',mb],['EB','30 Mbit',eb]],under:[3393/dur,1],stats:{fr:'EB vide à 00:56:33',en:'EB empty at 00:56:33'},marks:[[3393/dur,'err',{fr:'EB vide : sous-dépassement',en:'EB empty: underflow'}]]},
+    cursor:3393.2/dur,read:{fr:'00:56:33:05 · image 84 830 (P) · marge −2 ms · cadence 0 ms · A/V +8 ms · EB 0 % (vide)',en:'00:56:33:05 · picture 84,830 (P) · margin −2 ms · cadence 0 ms · A/V +8 ms · EB 0 % (empty)'},
+    defects:[
+      {k:'info',tc:'00:21:40:12',fr:'Marche de cadence de 40 ms : une image en trop',en:'40 ms cadence step: one extra picture',meta:{fr:'1 image · +40 ms',en:'1 picture · +40 ms'},hint:{fr:'Le codeur a peut-être répété une image (pic_struct, ou entrée qui saute) ; vérifier la source à cet instant.',en:'The encoder may have repeated a picture (pic_struct, or a jumping input); check the source at that time.'}},
+      {k:'warn',tc:'00:52:44:00',fr:'Marge sous le seuil de 40 ms',en:'Margin below the 40 ms threshold',meta:{fr:'3 min 38 s · 40 → 0 ms',en:'3 min 38 s · 40 → 0 ms'},hint:{fr:'La marge baisse de 11 ms par minute : l’horloge du codeur dérive par rapport au PCR.',en:'The margin drops 11 ms per minute: the encoder clock drifts against the PCR.'}},
+      {k:'err',tc:'00:56:33:05',fr:'EB vide : image 84 830 arrivée 2 ms après son DTS',en:'EB empty: picture 84,830 arrived 2 ms after its DTS',meta:{fr:'3 min 27 s · pire −38 ms',en:'3 min 27 s · worst −38 ms'},hint:{fr:'Le délai du multiplexeur est peut-être trop court, ou l’horloge du codeur dérive (−660 ms/h) : vérifier sa référence d’horloge.',en:'The multiplexer delay may be too short, or the encoder clock drifts (−660 ms/h): check its clock reference.'}}],led:'err',sel:2};
+}
+/* zoom fort : 0,8 s autour de l'image 84 830 */
+function fineEB(){const types=['B','B','P','B','B','I','B','B','P','B','B','P','B','B','P','B','B','P','B','B'];
+  const pts=[],labels=[];let lvl=22;const n=20;
+  for(let k=0;k<n;k++){const x0=k/n*1000,x1=(k+1)/n*1000;const sz=types[k]==='I'?14:(types[k]==='P'?6:3);
+    pts.push([x0,lvl]);const top=lvl+4.5;pts.push([x1-0.1,top]);lvl=Math.max(0,top-sz-(k>12?2.4:0));pts.push([x1,lvl]);
+    labels.push({x:((x1)/10).toFixed(2),n:String(84817+k).replace(/\B(?=(\d{3})+(?!\d))/g,'\u202F'),ty:types[k]});}
+  return {pts,labels};}
+class Component extends DCLogic {
+  renderVals() {
+    const lang = this.props.lang ?? 'fr', en = lang === 'en';
+    const theme = this.props.theme ?? 'dark';
+    const t = TH[theme] || TH.dark;
+    const s = L[lang] || L.fr;
+    const exKey = this.props.ex ?? 'h264drift';
+    const state = this.props.state ?? 'ok';
+    const compact = !!this.props.compact;
+    const unit = this.props.unit ?? 'bands';
+    const G = GL[en ? 'en' : 'fr'];
+    const gtip = n => G[n] || G[String(n).split(' ')[0]] || (String(n).indexOf('CPB') >= 0 ? G.CPB : '');
+    const hintMode = this.props.hints ?? 'selected';
+    const fine = (this.props.zoom ?? 'file') === 'fine';
+    const E = buildEx(state === 'running' || state === 'cancelled' ? (exKey === 'mpeg2' ? 'mpeg2' : exKey) : exKey);
+    const layout = this.props.layout && this.props.layout !== 'auto' ? this.props.layout : (compact ? 'two' : 'all');
+    const closed = this.state.closed ?? (layout === 'one' ? {drift: true, defects: true} : (layout === 'two' ? {defects: true} : {}));
+    const maxed = this.state.maxed || this.props.maxed || '';
+    const Y = (v, d) => (200 - (v - d.min) / (d.max - d.min) * 200);
+    const X = i => (i / (N - 1) * 1000);
+    const poly = (arr, d, from, to) => { const out = []; for (let i = 0; i < N; i++) { const f = i / (N - 1); if (arr[i] == null || f < from || f > to) continue; out.push(X(i).toFixed(1) + ',' + Y(arr[i], d).toFixed(1)); } return out.join(' '); };
+    const segs = (arr, d) => E.brk ? [poly(arr, d, 0, E.brk - 0.002), poly(arr, d, E.brk + 0.002, 1)] : [poly(arr, d, 0, 1)];
+    const noAudio = state === 'noaudio', es = state === 'es';
+    /* Dérive */
+    let D = E.drift;
+    if (fine) { const m = [], c = [], a = []; for (let i = 0; i < N; i++) { const k = Math.floor(i / N * 20); m.push(-30 - k * 0.45 + 2 * rnd(k)); c.push(0); a.push(8); } D = {min: -100, max: 100, ticks: [-100, -50, 0, 50, 100], thr: 40, m, c, a, neg: 0}; }
+    const dLines = [];
+    const sty = [['', 2], ['6 4', 1.6], ['7 3 1.5 3', 1.6]];
+    if (D.m && !es) segs(D.m, D).forEach(p => dLines.push({pts: p, c: t.s[0], w: 2, dash: ''}));
+    segs(D.c, D).forEach(p => dLines.push({pts: p, c: t.s[1], w: 1.6, dash: '6 4'}));
+    if (!noAudio) segs(D.a, D).forEach(p => dLines.push({pts: p, c: t.s[2], w: 1.6, dash: '7 3 1.5 3'}));
+    const dGrid = D.ticks.map(v => ({y: Y(v, D).toFixed(1), c: v === 0 ? t.tx2 : t.line, w: v === 0 ? 1.2 : 1, dash: ''}));
+    if (D.thr && D.m && !es) dGrid.push({y: Y(D.thr, D).toFixed(1), c: t.warn, w: 1, dash: '3 3'});
+    const dZones = D.neg && !es ? [{x: (D.neg * 1000).toFixed(1), w: ((1 - D.neg) * 1000).toFixed(1), fill: t.errZone}] : [];
+    const driftBand = {tip: (GL[en ? 'en' : 'fr']).drift, name: 'ms', alt: en ? 'Drift in ms over the file' : 'Dérive en ms sur le fichier', sep: 'transparent', zones: dZones, grid: dGrid, lines: dLines,
+      yticks: D.ticks.map(v => ({top: (Y(v, D) / 2).toFixed(1), label: (v < 0 ? '−' : '') + Math.abs(v)})), labels: [], marks: [], tags: D.thr && D.m && !es ? [{x: '0', txt: s.thr + ' ' + D.thr + ' ms'}] : [], hasPartial: false, partX: 0, partTxt: ''};
+    /* Buffer */
+    const B = es ? {model: 'CPB NAL · test 0', modelEn: 'NAL CPB · test 0', bands: [['CPB', '25 Mbit', E.buf.bands[E.buf.bands.length - 1][2]]], under: E.buf.under, marks: E.buf.marks, stats: E.buf.stats} : E.buf;
+    let bBands;
+    const bCols = [t.s[3], t.s[1], t.s[0]];
+    if (fine) {
+      const fe = fineEB();
+      const pts = fe.pts.map(p => p[0].toFixed(1) + ',' + (200 - p[1] / 40 * 200).toFixed(1)).join(' ');
+      bBands = [{name: 'EB', alt: en ? 'EB fullness, entries as ramps and removals as steps' : 'Remplissage d’EB : entrées en rampe, retraits en marche', sep: 'transparent', zones: [{x: '850', w: '150', fill: t.errZone}],
+        grid: [{y: '0', c: t.tx2, w: 1.2, dash: '4 3'}, {y: '100', c: t.line, w: 1, dash: ''}, {y: '200', c: t.line, w: 1, dash: ''}],
+        lines: [{pts, c: t.s[0], w: 2, dash: ''}], yticks: [{top: '0', label: '30M'}, {top: '50', label: '15M'}, {top: '100', label: '0'}],
+        labels: fe.labels.filter((l, k) => k % (compact ? 2 : 1) === 0).map(l => ({x: (parseFloat(l.x) - 2.5).toFixed(2), y: '72', n: l.n, ty: l.ty, bg: t[l.ty]})), marks: [{x: '87', y: '96', led: 'err', tip: en ? 'EB empty' : 'EB vide'}], tags: [], hasPartial: false, partX: 0, partTxt: ''}];
+    } else if (B.bands.length === 1) {
+      const lines = [];
+      const sel = B.bands.length === 1 ? B.bands : B.bands;
+      sel.forEach((bd, k) => { const d = {min: 0, max: 105}; const ps = E.brk && B.model !== 'VBV' ? [poly(bd[2], d, 0, 1)] : (E.brk ? [poly(bd[2], d, 0, E.brk - 0.002), poly(bd[2], d, E.brk + 0.002, 1)] : [poly(bd[2], d, 0, 1)]);
+        ps.forEach(p => lines.push({pts: p, c: B.est ? t.est : (B.bands.length === 1 ? t.s[0] : bCols[k]), w: B.est ? 2 : (k === 2 ? 2 : 1.4), dash: B.est ? '1.5 4' : ['3 3', '8 3', ''][k] || ''})); });
+      const d = {min: 0, max: 105};
+      bBands = [{name: B.bands.length === 1 ? B.bands[0][0] : '%', alt: en ? 'Buffer fullness in percent' : 'Remplissage des buffers en pourcentage', sep: 'transparent',
+        zones: B.under ? [{x: (B.under[0] * 1000).toFixed(1), w: ((B.under[1] - B.under[0]) * 1000).toFixed(1), fill: t.errZone}] : [],
+        grid: [{y: Y(100, d).toFixed(1), c: t.tx2, w: 1.2, dash: '4 3'}, {y: Y(50, d).toFixed(1), c: t.line, w: 1, dash: ''}, {y: Y(0, d).toFixed(1), c: t.line2, w: 1, dash: ''}],
+        lines, yticks: [{top: (Y(100, d) / 2).toFixed(1), label: B.bands.length === 1 ? B.bands[0][1] : '100 %'}, {top: (Y(50, d) / 2).toFixed(1), label: '50 %'}, {top: (Y(0, d) / 2).toFixed(1), label: '0'}],
+        labels: [], marks: (B.marks || []).map(m => ({x: (m[0] * 100).toFixed(2), y: '92', led: m[1], tip: en ? m[2].en : m[2].fr})), tags: [],
+        hasPartial: !!B.partial || state === 'running' || state === 'cancelled', partX: ((B.partial || (state === 'cancelled' ? 0.63 : 0.42)) * 100).toFixed(1), partTxt: state === 'cancelled' ? (en ? 'Pass cancelled at 63 %' : 'Passe annulée à 63 %') : (en ? 'Buffer pass running · 42 %' : 'Passe des buffers en cours · 42 %')}];
+      if (state === 'running' || state === 'cancelled') { const cut = state === 'cancelled' ? 0.63 : 0.42; bBands[0].lines = bBands[0].lines.map(l => ({pts: l.pts.split(' ').filter(p => parseFloat(p) <= cut * 1000).join(' '), c: l.c, w: l.w, dash: l.dash})); }
+    } else {
+      bBands = B.bands.map((bd, k) => { const d = {min: 0, max: 105};
+        const last = k === B.bands.length - 1;
+        return {name: bd[0], alt: bd[0] + (en ? ' fullness, maximum ' : ' : remplissage, maximum ') + bd[1], sep: last ? 'transparent' : t.line,
+          zones: last && B.under ? [{x: (B.under[0] * 1000).toFixed(1), w: ((B.under[1] - B.under[0]) * 1000).toFixed(1), fill: t.errZone}] : [],
+          grid: [{y: Y(100, d).toFixed(1), c: t.tx2, w: 1.2, dash: '4 3'}, {y: Y(0, d).toFixed(1), c: t.line2, w: 1, dash: ''}],
+          lines: [{pts: poly(bd[2], d, 0, 1), c: bCols[k], w: last ? 2 : 1.4, dash: ''}],
+          yticks: [{top: (Y(100, d) / 2).toFixed(1), label: unit === 'pct' ? '100 %' : bd[1]}, {top: (Y(0, d) / 2).toFixed(1), label: '0'}],
+          labels: [], marks: last ? (B.marks || []).map(m => ({x: (m[0] * 100).toFixed(2), y: '88', led: m[1], tip: en ? m[2].en : m[2].fr})) : [], tags: [], hasPartial: false, partX: 0, partTxt: ''};});
+    }
+    if (bBands.length > 1 && (state === 'running' || state === 'cancelled')) { const cut = state === 'cancelled' ? 0.63 : 0.42;
+      bBands = bBands.map((bb, k) => Object.assign({}, bb, {lines: bb.lines.map(l => Object.assign({}, l, {pts: l.pts.split(' ').filter(q => parseFloat(q) <= cut * 1000).join(' ')})), hasPartial: true, partX: (cut * 100).toFixed(1), partTxt: k === 0 ? (state === 'cancelled' ? (en ? 'Pass cancelled at 63 %' : 'Passe annulée à 63 %') : (en ? 'Buffer pass running · 42 %' : 'Passe des buffers en cours · 42 %')) : ''})); }
+    bBands = bBands.map(bb => Object.assign({}, bb, {tip: B.est ? gtip(bb.name) + '\n' + G.est : (bb.name === '%' ? G.buffer : gtip(bb.name))}));
+    /* Défauts */
+    const selD = E.sel ?? 0;
+    const icons = ['M3 17l5-6 4 4 6-8 3 3', 'M4 5h16v14H4zM9 9l6 3-6 3z', 'M4 5h16v11H9l-5 4z'];
+    const defects = E.defects.map((d, k) => ({k: d.k, tc: d.tc, title: en ? d.en : d.fr, meta: en ? d.meta.en : d.meta.fr, hint: en ? d.hint.en : d.hint.fr, tcTip: G.tc, metaTip: G.meta,
+      showHint: hintMode === 'all' || k === selD, weight: k === selD ? 600 : 400, bg: k === selD ? t.accBg : (d.k === 'err' ? t.errBg : 'transparent'), bar: k === selD ? t.acc : (d.k === 'err' ? t.err : (d.k === 'warn' ? t.warn : 'transparent')),
+      acts: s.acts.map((a, i) => ({label: a[0], tip: a[1], icon: icons[i]}))}));
+    const nDef = E.defects.length;
+    const mkPanel = (key, title, o) => {
+      const isClosed = !!closed[key] || (maxed && maxed !== key);
+      const open = !isClosed;
+      return Object.assign({title, open: String(open), rot: open ? 90 : 0, showBody: open, maxed: String(maxed === key), flex: open ? (o.weight + ' 1 0') : '0 0 auto', minH: open ? o.minH : 0,
+        toggle: () => this.setState({closed: Object.assign({}, closed, {[key]: open})}), hasLed: false, led: 'ok', hasModel: false, model: '', checks: [], hasUnit: false, units: [], hasMaxKey: false, stats: '', isGraph: false, isList: false, bands: [], hasEst: false, estTxt: '', hasNa: false, naTxt: '', titleTip: '', statsTip: '', modelTip: ''}, o);
+    };
+    const chk = (label, tip, c, dash, on, dis) => ({label, tip, c, dash, on, dis: String(!!dis), color: dis ? t.dis : t.tx2});
+    const driftNa = E.mp4 ? (en ? 'Margin not applicable: no arrival time in an MP4' : 'Marge sans objet : pas d’heure d’arrivée dans un MP4') : (es ? (en ? 'Drift not applicable: an elementary stream has no transport timestamps (no PCR, no arrival time)' : 'Dérive sans objet : un flux élémentaire brut n’a pas d’horodatage de transport (ni PCR, ni heure d’arrivée)') : '');
+    const panels = [
+      mkPanel('drift', s.drift, {weight: 1, minH: 90, isGraph: true, bands: es ? [] : [driftBand], stats: es ? '' : (en ? E.stats.en : E.stats.fr), hasLed: !!(E.led === 'err' || E.led === 'warn'), led: 'warn',
+        checks: [chk(s.margin, s.marginTip, t.s[0], '', !!D.m && !E.mp4 && !es, E.mp4 || es), chk(s.cadence, s.cadenceTip, t.s[1], '4 3', true, es), chk(s.av, noAudio ? (en ? 'No audio stream' : 'Pas de flux audio') : s.avTip, t.s[2], '5 2 1.5 2', !noAudio && !es, noAudio || es)],
+        hasNa: !!driftNa, naTxt: driftNa, titleTip: G.drift, statsTip: G.dstats}),
+      mkPanel('buffer', s.buffer, {weight: 1.25, minH: 110, isGraph: true, bands: bBands, stats: en ? B.stats.en : B.stats.fr, hasLed: E.led === 'err', led: 'err',
+        hasModel: true, model: (en && B.modelEn ? B.modelEn : B.model) + (B.model === 'T-STD' ? '' : ''), titleTip: G.buffer, statsTip: G.bstats, modelTip: (gtip(B.model) || (B.est ? G.est : gtip(B.bands[0][0]))) + '\n' + G.model,
+        checks: B.bands.length > 1 && !fine ? B.bands.map((bd, k) => chk(bd[0], gtip(bd[0]) + ' Taille max : '.replace('Taille max', en ? 'Max size' : 'Taille max') + bd[1] + '.', bCols[k], unit === 'pct' ? ['3 3', '8 3', ''][k] : '', true, false)) : [],
+        hasUnit: B.bands.length > 1 && !fine, units: [['bands', s.bits], ['pct', s.pct]].map(u => ({label: u[1], on: String(unit === u[0]), bg: unit === u[0] ? t.accBg : 'transparent', color: unit === u[0] ? t.tx : t.tx3})),
+        hasMaxKey: true, hasEst: !!B.est, estTxt: en ? 'no HRD in the stream · assumed High 4.0: 30 Mb/s, CPB 37.5 Mbit, initial delay 1 s · a peak reads as a dip, this model never overflows' : 'pas de HRD dans le flux · hypothèses High 4.0 : 30 Mb/s, CPB 37,5 Mbit, délai de départ 1 s · un pic se lit comme un creux, ce modèle ne déborde jamais'}),
+      mkPanel('defects', s.defects + ' (' + nDef + ')', {weight: 0.85, minH: 70, isList: true, hasLed: nDef > 0, led: E.defects.some(d => d.k === 'err') ? 'err' : (E.defects.some(d => d.k === 'warn') ? 'warn' : 'info'), stats: E.running ? (en ? 'partial list · pass 42 %' : 'liste partielle · passe 42 %') : '', titleTip: G.defects, statsTip: ''})
+    ];
+    const ticksN = compact ? 3 : 5;
+    const xticks = fine ? ['56:32.6', '56:32.8', '56:33.0', '56:33.2', '56:33.4'].map((l, i, a) => ({x: (i / (a.length - 1) * 100).toFixed(1), tx: i === 0 ? '0' : (i === a.length - 1 ? '-100%' : '-50%'), label: l}))
+      : Array.from({length: ticksN}, (_, i) => ({x: (i / (ticksN - 1) * 100).toFixed(1), tx: i === 0 ? '0' : (i === ticksN - 1 ? '-100%' : '-50%'), label: E.tc(E.dur * i / (ticksN - 1))}));
+    const banner = state === 'running' ? (en ? 'Buffer pass running on the whole stream: 42 %. Curves stop where the pass is.' : 'Passe des buffers en cours sur le flux entier : 42 %. Les courbes s’arrêtent où en est la passe.')
+      : state === 'cancelled' ? (en ? 'Buffer pass cancelled at 63 %: curves and defects cover the start only.' : 'Passe des buffers annulée à 63 % : courbes et défauts ne couvrent que le début.')
+      : state === 'du' ? (en ? 'HRD per decoding unit (sub_pic_hrd_params) not judged: the check covers whole access units.' : 'HRD par unité de décodage (sub_pic_hrd_params) non jugé : le contrôle porte sur les access units entières.')
+      : state === 'noaudio' ? (en ? 'No audio stream: the audio/video offset is not computed.' : 'Pas de flux audio : l’écart audio/vidéo n’est pas calculé.') : '';
+    return {t, s, theme, panels, defects, xticks, noDefect: nDef === 0, noDefectTxt: s.noDef,
+      breaks: E.brk && !fine ? [{x: (E.brk * 1000).toFixed(1), pct: (E.brk * 100).toFixed(2), tip: G.brk}] : [], maxKeyTip: G.maxKey, thrTip: G.thr, estTip: G.est, cursorX: fine ? '950' : (E.cursor * 1000).toFixed(1),
+      pickers: [{label: s.video, value: state === 'novideo' ? '—' : E.video, tip: s.video, dis: String(state === 'novideo'), color: t.tx}, {label: s.audio, value: noAudio || state === 'novideo' ? (en ? 'none' : 'aucun') : E.audio, tip: s.audio, dis: String(noAudio || state === 'novideo'), color: noAudio ? t.dis : t.tx}],
+      zoomTxt: fine ? '0,8 s · 00:56:32.6 – 00:56:33.4' : s.all, defNavD: nDef ? 'inline-flex' : 'none', defPos: nDef ? ((E.sel ?? 0) + 1) + ' / ' + nDef : '',
+      readout: fine ? (en ? '00:56:33:05 · picture 84,830 P · EB 0 bits (empty) · margin −2 ms' : '00:56:33:05 · image 84 830 P · EB 0 bit (vide) · marge −2 ms') : (en ? E.read.en : E.read.fr), readW: compact ? 420 : 760,
+      hasBanner: !!banner, bannerTxt: banner, bannerRun: state === 'running', bannerInfo: state !== 'running', pct: '42', hasBannerBtn: state === 'running' || state === 'cancelled', bannerBtn: state === 'running' ? (en ? 'Stop' : 'Interrompre') : (en ? 'Run again' : 'Relancer'),
+      isEmpty: state === 'novideo', hasBody: state !== 'novideo', metaD: compact ? 'none' : 'inline', actTxtD: compact ? 'none' : 'inline'};
+  }
+}
+</script>
+</body>
+</html>

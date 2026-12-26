@@ -1,4 +1,5 @@
-// Onglet Manifeste (ManifestView.dc.html, M8Manifeste.dc.html ; UI.MANIFEST.01, HLS.RECON.07) :
+// Onglet Manifeste (ManifestView.dc.html, M8Manifeste.dc.html ; UI.MANIFEST.01, HLS.RECON.07) ; un
+// MPD a sa propre vue (`MpdView`) :
 // texte d'une playlist du manifeste (maître, variante ou rendu : celle choisie dans l'arbre, dans le
 // sélecteur de la vue, ou celle d'un message du rapport), en chasse fixe et jamais modifiable.
 // Gouttière des numéros de ligne du fichier ; marge des messages du rapport (LED de la gravité et
@@ -16,20 +17,25 @@
 //
 // Identifiants d'URL : le moteur rend le texte reçu tel quel, l'affichage et la copie aussi
 // (`user:pass@` et jetons compris : l'outil sert au diagnostic, décision du porteur du 2026-12-22).
-import type { ManifestRef, ManifestText, StructureNode } from "@contract";
+import type { ManifestRef, ManifestText, SessionId, StructureNode } from "@contract";
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type JSX, type KeyboardEvent } from "react";
 import { useEngineQuery } from "../../hooks/useEngineQuery";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
+import { manifestSession } from "../../store/app";
 import { useApp, useAppStore } from "../../store/context";
+import { freshHlsView, type HlsViewState } from "../../store/manifestView";
 import { LoadingState, ViewError } from "../EmptyState/EmptyState";
-import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
+import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { filterReportByLine } from "../ReportTable/reveal";
-import { scrollTopFor, windowFor } from "../ReportTable/pages";
+import { windowFor } from "../ReportTable/pages";
 import { useGridScroll } from "../SegmentsView/VirtualGrid";
 import { useOttVersion } from "../SegmentsView/paged";
+import { isDash } from "../StructureTree/dash";
 import { LED_OF_STATE } from "../StructureTree/tree";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { ManifestFrame, MarginCount, bringRow, copyText, rowAfter, totalOf } from "./ManifestFrame";
+import { MpdView } from "./MpdView";
 import {
   blocksOf,
   defaultPlaylist,
@@ -37,26 +43,35 @@ import {
   playlistKey,
   playlistName,
   playlistsOf,
+  rowName,
   shownRows,
   tokensOf,
   type ShownRow,
 } from "./manifest";
+import { useKeptPlace } from "./useKeptPlace";
 import "./ManifestView.css";
-
-/** LED de la marge : la gravité la plus haute des messages de la ligne. */
-function marginLed(e: number, w: number): LedState {
-  return e > 0 ? "err" : w > 0 ? "warn" : "info";
-}
 
 /** Pas du défilement horizontal au clavier (← et → sur une ligne de texte), en pixels. */
 const H_STEP = 64;
+const NO_BLOCKS: ReadonlySet<number> = new Set();
 
-export function ManifestView({ manifest, compact = false }: { manifest: StructureNode; compact?: boolean }): JSX.Element | null {
+export function ManifestView(props: { manifest: StructureNode; compact?: boolean }): JSX.Element | null {
+  const session = useApp((s) => s.sessionId);
+  const owner = useApp(manifestSession);
+  if (session === null || owner === null) return null;
+  return isDash(props.manifest) ? <MpdView key={owner} owner={owner} {...props} /> : <HlsView key={session} session={session} {...props} />;
+}
+
+/** Une autre session remonte la vue ; onglet quitté puis rouvert, elle est rétablie (`hlsView` du store). */
+function HlsView({ manifest, session, compact = false }: { manifest: StructureNode; session: SessionId; compact?: boolean }): JSX.Element | null {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
   const n = (v: number): string => formatInt(v, l);
   const store = useAppStore();
-  const session = useApp((s) => s.sessionId);
+  const stored = useApp((s) => s.hlsView);
+  const fresh = useMemo(() => freshHlsView(session), [session]);
+  const view = stored?.owner === session ? stored : fresh;
+  const keep = (change: Partial<HlsViewState>): void => store.getState().keepHlsView(session, () => change);
   const target = useApp((s) => s.manifestTarget);
   const version = useOttVersion();
 
@@ -66,16 +81,15 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
   const asked = target === null ? null : playlists.find((p) => playlistKey(p.ref) === playlistKey(target.playlist));
   const playlist = asked?.ref ?? defaultPlaylist(manifest);
   const key = playlistKey(playlist);
-  const owner = `${session ?? ""}|${key}`;
+  const owner = `${session}|${key}`;
 
   const [attempt, setAttempt] = useState(0);
   /** « Voir l'original » coché pour cette playlist (copie locale). */
-  const [originalOf, setOriginalOf] = useState<string | null>(null);
-  const original = originalOf === owner;
+  const original = view.original === key;
   const textOwner = original ? `${owner}|orig` : owner;
   const q = useEngineQuery(
     "manifest_text",
-    session === null ? null : { session, playlist, ...(original ? { original: true } : {}) },
+    { session, playlist, ...(original ? { original: true } : {}) },
     { version, attempt },
   );
   // Texte montré : la réponse, ou la dernière de cette playlist pendant une relecture (jamais celle
@@ -85,25 +99,20 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
   const text = q.status === "ready" ? q.value : kept !== null && kept.owner === textOwner ? kept.value : null;
   const hasOriginal = text?.has_original === true;
 
-  const [showRecon, setShowRecon] = useState(true);
-  const [collapsed, setCollapsed] = useState<{ owner: string; blocks: ReadonlySet<number> }>({ owner, blocks: new Set() });
-  const collapsedBlocks = useMemo(() => (collapsed.owner === owner ? collapsed.blocks : new Set<number>()), [collapsed, owner]);
+  const { showRecon, collapsed, place } = view;
+  const collapsedBlocks = collapsed?.key === key ? collapsed.blocks : NO_BLOCKS;
   const lines = useMemo(() => text?.lines ?? [], [text]);
   const blocks = useMemo(() => blocksOf(lines), [lines]);
   const rows = useMemo(() => shownRows(lines, blocks, showRecon, collapsedBlocks), [lines, blocks, showRecon, collapsedBlocks]);
+  const totals = useMemo(() => totalOf(lines), [lines]);
   const originals = useMemo(() => lines.filter((x) => x.kind.type === "original").length, [lines]);
-  const totals = useMemo(
-    () =>
-      lines.reduce(
-        (a, x) => ({ errors: a.errors + x.errors, warnings: a.warnings + x.warnings, infos: a.infos + x.infos }),
-        { errors: 0, warnings: 0, infos: 0 },
-      ),
-    [lines],
-  );
 
   // Ligne active (focus unique de la liste) ; propre à la playlist affichée.
-  const [activeState, setActiveState] = useState<{ owner: string; row: number } | null>(null);
-  const active = activeState !== null && activeState.owner === owner && activeState.row < rows.length ? activeState.row : null;
+  const active = view.active !== null && view.active.key === key && view.active.row < rows.length ? view.active.row : null;
+  const setActive = (row: number): void => {
+    const r = rows[row];
+    if (r !== undefined) keep({ active: { key, row, name: rowName(r) } });
+  };
   const scroll = useGridScroll(owner);
   const scroller = useRef<HTMLDivElement | null>(null);
   const { rowH, viewport } = scroll;
@@ -115,32 +124,43 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
   const focusRow = (i: number, center = false): void => {
     if (rows.length === 0) return;
     const to = Math.min(Math.max(0, i), rows.length - 1);
-    setActiveState({ owner, row: to });
-    const el = scroller.current;
-    if (el === null) return;
-    // Saut depuis le rapport : la ligne au milieu de la vue (la ligne d'une demi-vue plus bas, mise
-    // en bas de la vue depuis le haut de la liste).
-    const half = Math.floor(viewport / rowH / 2);
-    const raw = center
-      ? scrollTopFor(Math.min(rows.length - 1, to + half), rows.length, rowH, 0, viewport)
-      : scrollTopFor(to, rows.length, rowH, el.scrollTop, viewport);
-    const st = raw > el.scrollTop ? Math.ceil(raw) : Math.floor(raw);
-    if (el.scrollTop !== st) el.scrollTop = st;
-    scroll.setTop(st);
+    setActive(to);
+    bringRow(scroller.current, scroll, to, rows.length, center);
   };
 
-  // Ligne demandée (message du rapport) : rendue active et visible une fois le texte de sa playlist lu.
-  const handled = useRef<number | null>(null);
-  useLayoutEffect(() => {
-    if (target === null || target.line === null || handled.current === target.nonce) return;
-    if (playlistKey(target.playlist) !== key || text === null) return;
-    const at = rows.findIndex((r) => r.type === "line" && r.line.kind.type === "original" && r.line.kind.line === target.line);
-    handled.current = target.nonce;
-    // Après la mise en page (hauteur défilable de la liste lue).
-    if (at >= 0) queueMicrotask(() => focusRow(at, true));
-  });
+  // Vue remontée : la même place et la même ligne active, si la playlist est la même (son texte a pu
+  // être relu, avec d'autres lignes reconstituées).
+  useKeptPlace(
+    scroller,
+    scroll,
+    rows.length,
+    () => {
+      const was = view.active;
+      if (was !== null && was.key === key) {
+        const at = rows.findIndex((r) => rowName(r) === was.name);
+        if (at >= 0 && at !== was.row) setActive(at);
+      }
+      const row = place?.key === key ? rows.findIndex((r) => rowName(r) === place.name) : -1;
+      return row < 0 ? null : { row, part: place?.part ?? 0 };
+    },
+    (row, part) => {
+      const r = rows[row];
+      // La ligne active garde son rang quand les lignes changent : son nom est celui de la fin.
+      const a = active === null ? undefined : rows[active];
+      if (r === undefined) return;
+      keep({ place: { key, name: rowName(r), part }, ...(active === null || a === undefined ? {} : { active: { key, row: active, name: rowName(a) } }) });
+    },
+  );
 
-  if (session === null) return null;
+  // Ligne demandée (message du rapport) : rendue active et visible une fois le texte de sa playlist lu
+  // et la hauteur visible connue ; chaque demande est honorée une fois.
+  useLayoutEffect(() => {
+    if (target === null || target.line === null || target.nonce <= view.served) return;
+    if (playlistKey(target.playlist) !== key || text === null || viewport === 0) return;
+    const at = rows.findIndex((r) => r.type === "line" && r.line.kind.type === "original" && r.line.kind.line === target.line);
+    keep({ served: target.nonce });
+    if (at >= 0) focusRow(at, true);
+  });
 
   const pick = (ref: ManifestRef): void => store.getState().showManifest(ref, null);
   const toggleBlock = (b: number, open?: boolean): void => {
@@ -148,7 +168,7 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
     const willOpen = open ?? next.has(b);
     if (willOpen) next.delete(b);
     else next.add(b);
-    setCollapsed({ owner, blocks: next });
+    keep({ collapsed: { key, blocks: next } });
   };
   /** Rapport filtré sur la ligne `line` de la playlist affichée (rouvert s'il est replié). */
   const revealLine = (line: number): void => filterReportByLine(store, { playlist, line });
@@ -158,42 +178,16 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
     if (r.type === "block") toggleBlock(r.block);
     else if (r.line.kind.type === "original" && r.line.errors + r.line.warnings + r.line.infos > 0) revealLine(r.line.kind.line);
   };
-  const copy = (): void => {
-    const done = (ok: boolean): void => setCopied({ owner, ok });
-    if (text === null || typeof navigator === "undefined" || navigator.clipboard === undefined) {
-      done(false);
-      return;
-    }
-    navigator.clipboard.writeText(originalText(text.lines)).then(
-      () => done(true),
-      () => done(false),
-    );
-  };
-
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (rows.length === 0) return;
-    const page = Math.max(1, Math.floor(viewport / rowH));
-    const at = active ?? -1;
+    const to = rowAfter(e.key, active, rows.length, scroll);
+    if (to !== null) {
+      focusRow(to);
+      e.preventDefault();
+      return;
+    }
     const r = active === null ? undefined : rows[active];
     switch (e.key) {
-      case "ArrowDown":
-        focusRow(at + 1);
-        break;
-      case "ArrowUp":
-        focusRow(at <= 0 ? 0 : at - 1);
-        break;
-      case "PageDown":
-        focusRow(at + page);
-        break;
-      case "PageUp":
-        focusRow(at - page);
-        break;
-      case "Home":
-        focusRow(0);
-        break;
-      case "End":
-        focusRow(rows.length - 1);
-        break;
       case "ArrowRight":
       case "ArrowLeft": {
         if (r?.type === "block") {
@@ -237,7 +231,7 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
           style={style}
           data-testid="mf-block"
           onClick={(e) => {
-            setActiveState({ owner, row: i });
+            setActive(i);
             e.currentTarget.closest<HTMLElement>('[role="grid"]')?.focus({ preventScroll: true });
             toggleBlock(r.block);
           }}
@@ -266,7 +260,6 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
     if (x.errors > 0) classes.push("mf-has-err");
     const shown = x.text;
     const lineNo = x.kind.type === "original" ? x.kind.line : null;
-    const led = marginLed(x.errors, x.warnings);
     return (
       <div
         key={`l${r.at}`}
@@ -280,7 +273,7 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
         data-origin={recon ? "reconstructed" : "original"}
         data-line={lineNo ?? undefined}
         onClick={(e) => {
-          setActiveState({ owner, row: i });
+          setActive(i);
           e.currentTarget.closest<HTMLElement>('[role="grid"]')?.focus({ preventScroll: true });
         }}
       >
@@ -296,12 +289,7 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
             </Tooltip>
           )}
           {count > 0 && lineNo !== null && (
-            <Tooltip content={t("manifest-margin-tip", { errors: x.errors, warnings: x.warnings, infos: x.infos, line: n(lineNo) })}>
-              <span className={`mf-count mf-count-${led}`} data-testid="mf-count" data-reveal={lineNo}>
-                <Led state={led} size={10} label={t(LED_LABEL_IDS[led])} />
-                <span className="mono">{n(count)}</span>
-              </span>
-            </Tooltip>
+            <MarginCount counts={x} no={lineNo} />
           )}
         </span>
         <span role="gridcell" className="mf-text" data-testid="mf-text">
@@ -388,142 +376,90 @@ export function ManifestView({ manifest, compact = false }: { manifest: Structur
   };
 
   const hasRecon = blocks.length > 0;
-  const copyState = copied !== null && copied.owner === owner ? copied : null;
-  const counters: [LedState, number, string][] = [
-    ["err", totals.errors, "manifest-count-errors"],
-    ["warn", totals.warnings, "manifest-count-warnings"],
-    ["info", totals.infos, "manifest-count-infos"],
-  ];
   return (
-    <div className={compact ? "mf compact" : "mf"} data-testid="manifest-view" data-playlist={key}>
-      <div role="toolbar" aria-label={t("manifest-toolbar")} className="mf-toolbar">
-        <Tooltip content={t("manifest-playlist-tip")} hover={false}>
-          <div role="radiogroup" aria-label={t("manifest-playlist")} className="mf-playlists">
-            {playlists.map((p, i) => {
-              const pk = playlistKey(p.ref);
-              const on = pk === key;
-              const name = playlistName(p.ref, manifest, t, l);
-              const state = p.node?.state;
-              const led = state === "error" || state === "warning" ? LED_OF_STATE[state] : null;
-              return (
-                <Tooltip key={pk} content={t("manifest-playlist-item-tip", { playlist: name })}>
-                  <button
-                    ref={(el) => {
-                      if (el === null) radios.current.delete(pk);
-                      else radios.current.set(pk, el);
-                    }}
-                    type="button"
-                    role="radio"
-                    aria-checked={on}
-                    tabIndex={on ? 0 : -1}
-                    className="mf-pl"
-                    data-testid="mf-playlist"
-                    data-playlist={pk}
-                    onClick={() => pick(p.ref)}
-                    onKeyDown={(e) => onRadioKey(e, i)}
-                  >
-                    <span translate="no">{name}</span>
-                    {led !== null && <Led state={led} size={9} label={t(LED_LABEL_IDS[led])} />}
-                  </button>
-                </Tooltip>
-              );
-            })}
-          </div>
-        </Tooltip>
-        {hasRecon && (
-          <Tooltip content={t("manifest-show-reconstructed-tip")}>
-            <label className="mf-check">
-              <input
-                type="checkbox"
-                checked={showRecon}
-                data-testid="mf-show-recon"
-                onChange={(e) => setShowRecon(e.currentTarget.checked)}
-              />
-              {t("manifest-show-reconstructed")}
-            </label>
-          </Tooltip>
-        )}
-        {(hasOriginal || original) && (
-          <Tooltip content={t("manifest-show-original-tip")}>
-            <label className="mf-check">
-              <input
-                type="checkbox"
-                checked={original}
-                data-testid="mf-show-original"
-                onChange={(e) => setOriginalOf(e.currentTarget.checked ? owner : null)}
-              />
-              {t("manifest-show-original")}
-            </label>
-          </Tooltip>
-        )}
-        <div className="mf-spacer" />
-        <Tooltip content={t("manifest-readonly-tip")}>
-          <span className="mf-ro" role="note" tabIndex={0} data-testid="mf-readonly">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z" />
-            </svg>
-            {t("manifest-readonly")}
-          </span>
-        </Tooltip>
-        {text !== null && (
-          <span className="mf-meta mono" data-testid="mf-lines">
-            {t("manifest-lines", { n: originals, count: n(originals) })}
-          </span>
-        )}
-        <Tooltip content={t("manifest-copy-tip")}>
-          <button
-            type="button"
-            className="mf-icon-button"
-            aria-label={t("manifest-copy")}
-            aria-disabled={text === null ? true : undefined}
-            data-testid="mf-copy"
-            onClick={() => {
-              if (text !== null) copy();
-            }}
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M9 9h11v11H9zM5 15H4V4h11v1" />
-            </svg>
-          </button>
-        </Tooltip>
-      </div>
-      <div className="mf-urlbar">
-        <span className="mf-url mono" translate="no" data-testid="mf-url">
-          {text === null ? "" : text.uri}
-        </span>
-        <span className="mf-status" role="status">
-          {copyState !== null ? t(copyState.ok ? "manifest-copied" : "manifest-copy-failed") : ""}
-        </span>
-        <div className="mf-spacer" />
-        {text !== null &&
-          counters.map(([led, v, id]) => (
-            <Tooltip key={led} content={t(id, { n: v, count: n(v) })}>
-              <span className="mf-total" data-testid={`mf-total-${led}`} tabIndex={0}>
-                <Led state={led} size={10} label={t(id, { n: v, count: n(v) })} />
-                <span className="mono">{n(v)}</span>
-              </span>
-            </Tooltip>
-          ))}
-      </div>
-      <div className="mf-body">{body}</div>
-      <div className="mf-legend" data-testid="mf-legend">
-        <span className="mf-legend-item">
-          <span className="mf-legend-no mono" aria-hidden="true">
-            37
-          </span>
-          {t("manifest-legend-line")}
-        </span>
+    <ManifestFrame
+      compact={compact}
+      playlist={key}
+      text={text}
+      totals={totals}
+      originals={originals}
+      copyTip={t("manifest-copy-tip")}
+      copied={copied !== null && copied.owner === owner ? copied.ok : null}
+      onCopy={() => copyText(originalText(lines), (ok) => setCopied({ owner, ok }))}
+      totalIds={{ err: "manifest-count-errors", warn: "manifest-count-warnings", info: "manifest-count-infos" }}
+      legend={
         <span className="mf-legend-item mf-recon-sample">
           <span className="mf-chip mono" aria-hidden="true">
             R
           </span>
           {t("manifest-reconstructed-mark")}
         </span>
-        <span className="mf-legend-item">
-          <Led state="err" size={10} label={t(LED_LABEL_IDS.err)} />
-          {t("manifest-legend-margin")}
-        </span>
-      </div>
-    </div>
+      }
+      tools={
+        <>
+          <Tooltip content={t("manifest-playlist-tip")} hover={false}>
+            <div role="radiogroup" aria-label={t("manifest-playlist")} className="mf-playlists">
+              {playlists.map((p, i) => {
+                const pk = playlistKey(p.ref);
+                const on = pk === key;
+                const name = playlistName(p.ref, manifest, t, l);
+                const state = p.node?.state;
+                const led = state === "error" || state === "warning" ? LED_OF_STATE[state] : null;
+                return (
+                  <Tooltip key={pk} content={t("manifest-playlist-item-tip", { playlist: name })}>
+                    <button
+                      ref={(el) => {
+                        if (el === null) radios.current.delete(pk);
+                        else radios.current.set(pk, el);
+                      }}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      tabIndex={on ? 0 : -1}
+                      className="mf-pl"
+                      data-testid="mf-playlist"
+                      data-playlist={pk}
+                      onClick={() => pick(p.ref)}
+                      onKeyDown={(e) => onRadioKey(e, i)}
+                    >
+                      <span translate="no">{name}</span>
+                      {led !== null && <Led state={led} size={9} label={t(LED_LABEL_IDS[led])} />}
+                    </button>
+                  </Tooltip>
+                );
+              })}
+            </div>
+          </Tooltip>
+          {hasRecon && (
+            <Tooltip content={t("manifest-show-reconstructed-tip")}>
+              <label className="mf-check">
+                <input
+                  type="checkbox"
+                  checked={showRecon}
+                  data-testid="mf-show-recon"
+                  onChange={(e) => keep({ showRecon: e.currentTarget.checked })}
+                />
+                {t("manifest-show-reconstructed")}
+              </label>
+            </Tooltip>
+          )}
+          {(hasOriginal || original) && (
+            <Tooltip content={t("manifest-show-original-tip")}>
+              <label className="mf-check">
+                <input
+                  type="checkbox"
+                  checked={original}
+                  data-testid="mf-show-original"
+                  onChange={(e) => keep({ original: e.currentTarget.checked ? key : null })}
+                />
+                {t("manifest-show-original")}
+              </label>
+            </Tooltip>
+          )}
+        </>
+      }
+    >
+      {body}
+    </ManifestFrame>
   );
 }

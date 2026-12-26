@@ -124,6 +124,12 @@ impl std::error::Error for AuReadError {}
 /// Source d'unités d'accès (une AU par image), indexée en ordre de décodage.
 pub trait AuSource: Send + Sync {
     fn codec(&self) -> Codec;
+    /// Codec de l'image `decode_idx` ; celui de la source par défaut. Seule une source dont le codec
+    /// change en route (nouvel init d'une variante MP4) en rend plusieurs ; une source qui en
+    /// enveloppe une autre doit déléguer cette fonction comme `codec`.
+    fn codec_at(&self, _decode_idx: u32) -> Codec {
+        self.codec()
+    }
     /// Nombre d'images (ordre de décodage).
     fn len(&self) -> u32;
     fn entry(&self, decode_idx: u32) -> Option<FrameEntry>;

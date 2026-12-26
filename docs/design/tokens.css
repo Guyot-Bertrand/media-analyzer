@@ -31,6 +31,10 @@
   --origin-reconstructed: #8FA3B5;                 /* texte, lettre « R », filet B — 6,9:1 sur --bg-1 */
   --origin-reconstructed-hatch: rgba(143, 163, 181, 0.20); /* variante A : hachures 135°, 1 px tous les 6 px */
   --origin-reconstructed-text: #A3B4C4;            /* texte d'une ligne reconstituée (Manifeste, Segments) — AA sur les hachures, même sur --bg-3 et --bg-selected */
+  /* M8e — verdicts neutres de la fiche en clair (jamais une couleur d'état ni le violet ; la forme les distingue) */
+  --verdict-pending: #B4BCC8;                      /* en attente : horloge — 9,5:1 sur --bg-1 */
+  --verdict-na: #8792A2;                           /* sans objet : cercle barré — 5,6:1 */
+  --verdict-undeclared: #A3ADBB;                   /* non déclaré : carré pointillé, valeur en italique — 7,9:1 */
   --origin-computed: #A9B4C2;                      /* DASH SegmentTemplate, lettre « C » */
   --origin-computed-dot: rgba(169, 180, 194, 0.28);       /* variante A : trame de points 6 px */
   --event: #C3CAD6;                                /* losange d'événement, couleur neutre */
@@ -49,6 +53,14 @@
   --track-1: #5AA9E6;
   --track-2: #D9B44A;
   --track-3: #E59AC6;
+  /* M8f — onglet Timing : 4 séries au plus par graphe, doublées par le style de trait (plein, tirets 6/4, tiret-point, pointillé) ; contraste sur --bg-1 */
+  --timing-series-1: #5AA9E6;                      /* marge DTS − arrivée, EB — trait plein — 7,1:1 */
+  --timing-series-2: #E0B45C;                      /* écart de cadence, MB — tirets 6/4 — 9,4:1 */
+  --timing-series-3: #3CC9B8;                      /* écart A/V — tiret-point — 8,8:1 */
+  --timing-series-4: #E59AC6;                      /* TB — tirets 3/3 — 8,4:1 */
+  --estimate: #B4BCC8;                             /* courbe estimée : pointillé 1,5/4, jamais de rouge — 9,5:1 */
+  --estimate-bg: rgba(180, 188, 200, 0.07);        /* bandeau des hypothèses */
+  --timing-defect-zone: rgba(255, 107, 97, 0.14);  /* épisode de défaut sous la courbe (jamais pour un estimé) */
 }
 
 :root[data-theme="light"] {
@@ -82,6 +94,9 @@
   --origin-reconstructed: #5E7487;                 /* 4,9:1 sur blanc */
   --origin-reconstructed-hatch: rgba(94, 116, 135, 0.16);
   --origin-reconstructed-text: #4A5D6E;            /* texte reconstitué : AA sur les hachures, même sur --bg-3 et --bg-selected */
+  --verdict-pending: #3B4655;
+  --verdict-na: #576274;
+  --verdict-undeclared: #4A5568;
   --origin-computed: #66707E;
   --origin-computed-dot: rgba(102, 112, 126, 0.25);
   --event: #4A5568;
@@ -98,6 +113,14 @@
   --track-1: #1E6BB0;
   --track-2: #8A6A00;
   --track-3: #A0407A;
+  /* M8f — onglet Timing, thème clair */
+  --timing-series-1: #1E6BB0;   /* 5,5:1 */
+  --timing-series-2: #A8771A;   /* 3,9:1 */
+  --timing-series-3: #14897C;   /* 4,3:1 */
+  --timing-series-4: #A0407A;   /* 6,0:1 */
+  --estimate: #3B4655;          /* 9,6:1 */
+  --estimate-bg: rgba(59, 70, 85, 0.05);
+  --timing-defect-zone: rgba(196, 35, 45, 0.10);
   /* Séries du graphe de débits, thème clair (BitrateView.dc.html) */
   --series-1: #4A5FD6; --series-2: #A8771A; --series-3: #14897C;
   --series-4: #9A48B8; --series-5: #5C6878; --series-6: #B4BCC8;
@@ -161,3 +184,17 @@
 .box-cell--recognized { background: var(--bg-2); box-shadow: inset 0 0 0 1.5px currentColor; }
 .box-cell--unknown { background: var(--bg-3); }
 .box-cell--truncated { box-shadow: inset 0 0 0 1.5px var(--err); }
+
+/* M8e — pictos des verdicts neutres (12 px, trait 1,3–1,4 px) */
+.verdict--pending { color: var(--verdict-pending); }     /* cercle + aiguilles */
+.verdict--na { color: var(--verdict-na); }               /* cercle barré en diagonale */
+.verdict--undeclared { color: var(--verdict-undeclared); } /* carré en pointillés 2 / 1,6 */
+.verdict--undeclared + .value { font-style: italic; color: var(--text-3); }
+
+/* M8f — styles de trait des séries Timing (SVG) ; un estimé n'a ni LED d'erreur ni zone rouge */
+.timing-line--1 { stroke: var(--timing-series-1); stroke-dasharray: none; }
+.timing-line--2 { stroke: var(--timing-series-2); stroke-dasharray: 6 4; }
+.timing-line--3 { stroke: var(--timing-series-3); stroke-dasharray: 7 3 1.5 3; }
+.timing-line--4 { stroke: var(--timing-series-4); stroke-dasharray: 3 3; }
+.timing-line--estimate { stroke: var(--estimate); stroke-dasharray: 1.5 4; stroke-linecap: round; }
+.timing-break { stroke: var(--text-2); stroke-dasharray: 2 2; } /* repère de rupture : la courbe s'arrête, rien ne relie les deux côtés */

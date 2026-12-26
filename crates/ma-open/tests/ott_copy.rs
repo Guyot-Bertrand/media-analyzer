@@ -14,20 +14,23 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use ma_core::Severity;
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::copy::{
-    BudgetCause, CopyChoice, CopyError, CopyKind, CopyOutcome, CopyPlan, CopyProgress, DISK_BLOCK,
-    MAX_MISSING_LISTED, MAX_REL_DEPTH, MAX_URI_BYTES, MissingReason, ORIGIN_SUFFIX, PlanLimits,
-    REFUSED_URI, plan_hls, plan_hls_with, read_origin, rewrite_playlist, run_copy, safe_rel,
+    BudgetCause, CopyBudget, CopyChoice, CopyError, CopyKind, CopyOutcome, CopyPlan, CopyProgress,
+    DISK_BLOCK, LocationCause, MAX_MISSING_LISTED, MAX_REL_DEPTH, MAX_URI_BYTES, MissingReason,
+    ORIGIN_SUFFIX, PlanLimits, REFUSED_URI, plan_hls, plan_hls_with, read_origin, rewrite_playlist,
+    run_copy, safe_rel,
 };
 use ma_open::ott::{
-    MAX_MANIFEST_SEGMENTS, MAX_MEDIA_PLAYLISTS, MAX_SEGMENT_BYTES, NET_CONNECTIONS, open_manifest,
+    ControlEvent, ControlOptions, MAX_MANIFEST_SEGMENTS, MAX_MEDIA_PLAYLISTS, MAX_SEGMENT_BYTES,
+    ManifestControl, NET_CONNECTIONS, NetResolver, OttManifest, VariantInput, VariantRef,
+    open_manifest,
 };
-use ma_open::{FsResolver, Location, Resolver};
+use ma_open::{FsResolver, Location, OpenError, Resolver};
 use ma_testkit::hls::{HlsFixture, HlsKeySpec, HlsSpec};
 use ma_testkit::http::{Fault, TestServer};
 use url::Url;
@@ -47,6 +50,23 @@ fn plan(server: &TestServer, path: &str, choice: &CopyChoice) -> CopyPlan {
         &AtomicBool::new(false),
     )
     .expect("plan")
+}
+
+/// Issue de l'ouverture de `which` dans la copie `m`.
+fn open_copied(m: &Arc<OttManifest>, which: VariantRef) -> Result<(), OpenError> {
+    let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
+    let store = ws.create_store(ma_store::StoreOptions::default()).unwrap();
+    let input = VariantInput {
+        resolver: Arc::new(FsResolver),
+        cache: ws.create_seg_cache().unwrap(),
+        cancel: Arc::new(AtomicBool::new(false)),
+        workspace: ws,
+        reconstructed: None,
+        dash_indexes: None,
+    };
+    ma_open::Registry::mvp()
+        .open_variant(m, which, input, store)
+        .map(|media| media.close())
 }
 
 /// Budget d'octets sans effet (copies de quelques Mio).
@@ -503,6 +523,178 @@ fn origin_is_per_copy() {
     );
 }
 
+/// Copie d'une variante sur deux, rouverte sans serveur puis avec : la variante et le rendu non
+/// copiés sont une information, ni une erreur ni une lecture en ligne (T-I4).
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn partial_copy_does_not_go_back_to_the_server() {
+    let mut spec = HlsSpec::new("ts_ref", 2, 2);
+    spec.audio_rendition = Some("fr".into());
+    let fx = HlsFixture::build(&spec);
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let choice = CopyChoice {
+        variants: Some(vec![0]),
+        audio: false,
+        iframe: false,
+    };
+    let dest = tempfile::tempdir().unwrap();
+    let out = copy(&plan(&server, fx.master(), &choice), dest.path());
+    let before = server.requests().len();
+    let resolver: Arc<dyn Resolver> = Arc::new(NetResolver::local(
+        Arc::new(client()),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(FsResolver),
+    ));
+    let m = open_manifest(
+        &Location::File(out.manifest.clone()),
+        &resolver,
+        &AtomicBool::new(false),
+    )
+    .expect("copie rouverte");
+    let mut msgs = m.finding_messages();
+    ManifestControl::run(
+        &m,
+        &ControlOptions::default(),
+        &resolver,
+        &AtomicBool::new(false),
+        &mut |e| {
+            if let ControlEvent::Message(m) = e {
+                msgs.push(m);
+            }
+        },
+    );
+    assert!(m.variants.iter().all(|v| v.error.is_none()));
+    assert!(
+        !msgs.iter().any(|m| m.severity == Severity::Error),
+        "{msgs:?}"
+    );
+    let skipped: Vec<_> = msgs
+        .iter()
+        .filter(|m| m.id == "hls-playlist-not-copied")
+        .map(|m| {
+            (
+                m.severity,
+                m.params.iter().find(|p| p.0 == "playlist").cloned(),
+            )
+        })
+        .collect();
+    let at = |s: &str| {
+        (
+            Severity::Info,
+            Some(("playlist", ma_core::Param::Text(s.into()))),
+        )
+    };
+    assert_eq!(skipped, [at("variant:1"), at("rendition:0")]);
+    // Les ouvrir dit la vraie raison, pas « introuvable ».
+    assert!(open_copied(&m, VariantRef::Variant(0)).is_ok());
+    for which in [VariantRef::Variant(1), VariantRef::Rendition(0)] {
+        let e = open_copied(&m, which).expect_err("pas copiée");
+        assert!(matches!(e, OpenError::NotCopied), "{which:?} : {e:?}");
+    }
+    let e = open_copied(&m, VariantRef::Variant(9)).expect_err("inconnue");
+    assert!(matches!(e, OpenError::NotFound), "{e:?}");
+    assert_eq!(server.requests().len(), before, "aucune requête");
+}
+
+/// Rendu à l'`URI` illisible, dans une copie : écartée à la lecture avec un constat à sa ligne ; le
+/// rendu n'a alors pas de playlist, il n'est jamais dit « non copié ».
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn rendition_with_a_bad_uri_is_not_said_not_copied() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let choice = CopyChoice {
+        variants: None,
+        audio: true,
+        iframe: false,
+    };
+    let dest = tempfile::tempdir().unwrap();
+    let out = copy(&plan(&server, fx.master(), &choice), dest.path());
+    let mut text = std::fs::read_to_string(&out.manifest).unwrap();
+    text.push_str("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"fr\",URI=\"http://[\"\n");
+    std::fs::write(&out.manifest, text).unwrap();
+    let m = open_manifest(
+        &Location::File(out.manifest),
+        &(Arc::new(FsResolver) as Arc<dyn Resolver>),
+        &AtomicBool::new(false),
+    )
+    .expect("copie rouverte");
+    assert!(m.local_copy.is_some());
+    let msgs = m.finding_messages();
+    assert!(msgs.iter().any(|m| m.id == "hls-invalid-uri"), "{msgs:?}");
+    assert_eq!(m.renditions[0].uri, None);
+    let e = open_copied(&m, VariantRef::Rendition(0)).expect_err("sans playlist");
+    assert!(matches!(e, OpenError::NotFound), "{e:?}");
+}
+
+/// Segment `EXT-X-GAP` : ni demandé ni compté absent de la copie (z2-I6).
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn declared_gap_is_not_copied_nor_missing() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 4);
+    spec.tags.push((1, "#EXT-X-GAP".into()));
+    spec.removed = vec![(0, 1)];
+    let fx = HlsFixture::build(&spec);
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    assert_eq!(count(&p, CopyKind::Segment), 3);
+    let dest = tempfile::tempdir().unwrap();
+    assert_eq!(missing_urls(&copy(&p, dest.path())), []);
+}
+
+/// Init employé seulement par des segments `EXT-X-GAP` : ni copié, ni demandé au serveur quand la
+/// copie est rouverte (relecture du lot 2, I2).
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn copy_does_not_fetch_the_init_of_declared_gaps() {
+    let mut spec = HlsSpec::fmp4("hls_cmaf", 1, 5);
+    spec.map_change_at = Some(3);
+    spec.tags = vec![(3, "#EXT-X-GAP".into()), (4, "#EXT-X-GAP".into())];
+    let fx = HlsFixture::build(&spec);
+    let server = TestServer::start(fx.dir().to_path_buf());
+    // Adresse absolue : la copie ne peut pas la rendre locale.
+    let media = fx.dir().join(fx.media(0));
+    let text = std::fs::read_to_string(&media).unwrap();
+    let init = server.url(&fx.init(0, 1));
+    let absolute = text.replace("URI=\"init1.mp4\"", &format!("URI=\"{init}\""));
+    assert_ne!(absolute, text);
+    std::fs::write(&media, absolute).unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let out = copy(
+        &plan(&server, fx.master(), &CopyChoice::default()),
+        dest.path(),
+    );
+    assert_eq!(missing_urls(&out), []);
+    let before = server.requests().len();
+    let resolver: Arc<dyn Resolver> = Arc::new(NetResolver::local(
+        Arc::new(client()),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(FsResolver),
+    ));
+    let m = open_manifest(
+        &Location::File(out.manifest.clone()),
+        &resolver,
+        &AtomicBool::new(false),
+    )
+    .expect("copie rouverte");
+    let mut errors = Vec::new();
+    ManifestControl::run(
+        &m,
+        &ControlOptions::default(),
+        &resolver,
+        &AtomicBool::new(false),
+        &mut |e| {
+            if let ControlEvent::Message(m) = e
+                && m.severity == Severity::Error
+            {
+                errors.push(m);
+            }
+        },
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(server.requests().len(), before, "aucune requête");
+}
+
 #[ma_trace::covers("NET.DL.02")]
 #[test]
 fn missing_segment_listed_copy_continues() {
@@ -600,13 +792,10 @@ fn cancel_keeps_complete_files_resume_skips_them() {
     for k in 3..6 {
         server.clear_faults(&fx.segment(0, k));
     }
-    let before = server.requests().len();
+    let before = gets(&server).len();
     let out = copy(&p, dest.path());
     assert!(out.missing.is_empty());
-    let again: Vec<String> = server.requests()[before..]
-        .iter()
-        .map(|(_, p, _)| p.clone())
-        .collect();
+    let again = gets(&server)[before..].to_vec();
     for k in 0..3 {
         let seg = format!("/{}", fx.segment(0, k));
         assert!(!again.contains(&seg), "{seg} redemandé : {again:?}");
@@ -1025,6 +1214,7 @@ fn manifest_budget_is_typed() {
         rewrite_bytes: 1 << 20,
         plan_bytes: 1 << 30,
         dirs: 1000,
+        ..PlanLimits::default()
     };
     let dir = tempfile::tempdir().unwrap();
     let uris: Vec<String> = (0..5).map(|i| format!("v{i}.m3u8")).collect();
@@ -1200,6 +1390,140 @@ fn playlists_count_in_byte_budget() {
     ));
 }
 
+/// Budget dont la mesure faite pour les playlists (la 2e demande) est interrompue par une
+/// annulation : il rend alors sa permission précédente, trop petite pour elles.
+struct CancelledWhileMeasured<'a> {
+    asked: AtomicBool,
+    cancel: &'a AtomicBool,
+}
+
+impl CopyBudget for CancelledWhileMeasured<'_> {
+    fn allow(&self, _: u64, _: u64) -> u64 {
+        if self.asked.swap(true, Ordering::SeqCst) {
+            self.cancel.store(true, Ordering::SeqCst);
+            return 0;
+        }
+        NO_LIMIT
+    }
+
+    fn ceiling(&self) -> u64 {
+        NO_LIMIT
+    }
+}
+
+/// Une annulation pendant la mesure de la place des playlists est une annulation, jamais une
+/// place insuffisante ; segments complets gardés, ni playlist ni origine.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn cancel_while_measuring_playlists_is_a_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("s.ts"), vec![0x47u8; 188]).unwrap();
+    std::fs::write(
+        dir.path().join("media.m3u8"),
+        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\ns.ts\n#EXT-X-ENDLIST\n",
+    )
+    .unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    let p = plan(&server, "media.m3u8", &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    let cancel = AtomicBool::new(false);
+    let budget = CancelledWhileMeasured {
+        asked: AtomicBool::new(false),
+        cancel: &cancel,
+    };
+    let r = run_copy(&client(), &p, dest.path(), 1, &budget, &cancel, &|_| {});
+    assert!(cancel.load(Ordering::SeqCst), "playlists mesurées");
+    assert!(
+        matches!(r, Err(CopyError::Net(ref e)) if e.kind == ma_io::NetErrorKind::Cancelled),
+        "{r:?}"
+    );
+    let host = host_dir(dest.path(), &server);
+    assert_eq!(walk(dest.path()), [host.join("s.ts")]);
+}
+
+/// Budget sans borne qui note le sort de chaque fichier créé.
+#[derive(Default)]
+struct FileLog(Mutex<Vec<(&'static str, PathBuf)>>);
+
+impl FileLog {
+    fn note(&self, what: &'static str, part: &Path) {
+        self.0.lock().unwrap().push((what, part.to_owned()));
+    }
+
+    /// Fichiers `what`, triés.
+    fn of(&self, what: &str) -> Vec<PathBuf> {
+        let log = self.0.lock().unwrap();
+        let mut v: Vec<PathBuf> = log
+            .iter()
+            .filter(|(w, _)| *w == what)
+            .map(|(_, p)| p.clone())
+            .collect();
+        v.sort();
+        v
+    }
+}
+
+impl CopyBudget for FileLog {
+    fn allow(&self, _: u64, _: u64) -> u64 {
+        u64::MAX
+    }
+
+    fn ceiling(&self) -> u64 {
+        u64::MAX
+    }
+
+    fn opened(&self, part: &Path, file: &std::fs::File) {
+        assert_eq!(file.metadata().unwrap().len(), 0, "prévenu avant d'écrire");
+        self.note("opened", part);
+    }
+
+    fn kept(&self, part: &Path) {
+        self.note("kept", part);
+    }
+
+    fn removed(&self, part: &Path) {
+        assert!(!part.exists(), "prévenu une fois supprimé");
+        self.note("removed", part);
+    }
+}
+
+/// Le budget apprend le sort de chaque fichier que la copie crée : vide à sa création, puis gardé
+/// ou supprimé, une fois (segment, segment absent, playlist réécrite et son `.orig`).
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn budget_learns_the_fate_of_every_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("s.ts"), vec![0x47u8; 188]).unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    std::fs::write(
+        dir.path().join("media.m3u8"),
+        format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\n{}\n#EXTINF:2.000,\nabsent.ts\n#EXT-X-ENDLIST\n",
+            server.url("s.ts")
+        ),
+    )
+    .unwrap();
+    let p = plan(&server, "media.m3u8", &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    let log = FileLog::default();
+    let out = run_copy(
+        &client(),
+        &p,
+        dest.path(),
+        NET_CONNECTIONS,
+        &log,
+        &AtomicBool::new(false),
+        &|_| {},
+    )
+    .expect("copie");
+    assert_eq!(out.missing.len(), 1);
+    let (kept, removed) = (log.of("kept"), log.of("removed"));
+    assert_eq!((kept.len(), removed.len()), (3, 1), "{kept:?} {removed:?}");
+    let mut ended = [kept, removed].concat();
+    ended.sort();
+    assert_eq!(log.of("opened"), ended);
+}
+
 /// Revue N1 : des fils parallèles qui franchissent ensemble le budget d'octets ne rendent
 /// jamais une copie « finie » incomplète : `NoSpace`, sans origine ni `.part`, et rien de validé
 /// au-delà du budget.
@@ -1293,7 +1617,9 @@ fn server_names_never_collide_with_derived_names() {
         "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nv.m3u8\n",
     )
     .unwrap();
-    let p = plan(&server, "master.m3u8", &CopyChoice::default());
+    let mut p = plan(&server, "master.m3u8", &CopyChoice::default());
+    // Dossier de l'application ; ailleurs, l'ancien `.orig` ferait échouer la copie.
+    p.replace = true;
     let dest = dir.path().join("dest");
     let host = host_dir(&dest, &server);
     // M3 : `.orig` d'une copie précédente du maître (copié tel quel) : retiré.
@@ -1703,4 +2029,697 @@ fn plan_size_is_bounded() {
         ..PlanLimits::default()
     };
     assert!(plan_with(&server, &path, &CopyChoice::default(), &exact).is_ok());
+}
+
+/// Cause d'une copie refusée pour l'emplacement d'une playlist, et si elle vient de la destination.
+fn misplaced<T: std::fmt::Debug>(r: Result<T, CopyError>) -> (LocationCause, bool) {
+    match r {
+        Err(CopyError::Location {
+            cause, destination, ..
+        }) => (cause, destination),
+        r => panic!("emplacement refusé attendu : {r:?}"),
+    }
+}
+
+/// Dossier `srv` : maître dont une variante, un rendu ou une playlist I-frame est rangé sous `odd`,
+/// et playlist média `odd/c/d/p.m3u8` qui remonte à `secret.ts`.
+fn serve_odd(srv: &Path, odd: &str) {
+    std::fs::create_dir_all(srv.join(odd).join("c/d")).unwrap();
+    std::fs::create_dir_all(srv.join("v")).unwrap();
+    std::fs::write(srv.join("secret.ts"), b"public").unwrap();
+    let media = |uri: &str| {
+        format!("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n{uri}\n#EXT-X-ENDLIST\n")
+    };
+    std::fs::write(
+        srv.join(odd).join("c/d/p.m3u8"),
+        media("../../../secret.ts"),
+    )
+    .unwrap();
+    std::fs::write(srv.join("v/p.m3u8"), media("../secret.ts")).unwrap();
+    let odd = format!("{odd}/c/d/p.m3u8");
+    let master = |tail: &str| {
+        format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO=\"a\"\nv/p.m3u8\n{tail}\n")
+    };
+    for (name, tail) in [
+        ("variant", format!("#EXT-X-STREAM-INF:BANDWIDTH=2\n{odd}")),
+        (
+            "audio",
+            format!("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"x\",URI=\"{odd}\""),
+        ),
+        (
+            "iframe",
+            format!("#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=1,URI=\"{odd}\""),
+        ),
+    ] {
+        std::fs::write(srv.join(format!("{name}.m3u8")), master(&tail)).unwrap();
+    }
+}
+
+/// Playlist demandée, variante, rendu audio ou playlist I-frame dans un dossier que des lecteurs
+/// coupent ou réduisent : refus dès le plan, avant de la demander. Non choisie, elle ne gêne pas.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn playlists_in_ambiguous_folders_are_refused_at_plan() {
+    for (odd, cause) in [
+        ("x%3Fy", LocationCause::Character('?')),
+        ("x%23y", LocationCause::Character('#')),
+        ("x%5Cy", LocationCause::Character('\\')),
+        ("x%0Ay", LocationCause::Character('\n')),
+        ("%252e%252e", LocationCause::Dots),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        serve_odd(dir.path(), odd);
+        let server = TestServer::start(dir.path().to_path_buf());
+        let try_plan = |path: &str, choice: &CopyChoice| {
+            let cancel = AtomicBool::new(false);
+            plan_hls(&client(), &server.url(path), choice, &cancel)
+        };
+        let all = CopyChoice {
+            variants: None,
+            audio: true,
+            iframe: true,
+        };
+        let r = try_plan(&format!("{odd}/c/d/p.m3u8"), &all);
+        assert_eq!(misplaced(r), (cause, false), "{odd}");
+        assert_eq!(gets(&server), Vec::<String>::new());
+        for name in ["variant", "audio", "iframe"] {
+            let r = try_plan(&format!("{name}.m3u8"), &all);
+            assert_eq!(misplaced(r), (cause, false), "{odd}, {name}");
+            assert_eq!(gets(&server).last(), Some(&format!("/{name}.m3u8")));
+            let first = CopyChoice {
+                variants: Some(vec![0]),
+                ..CopyChoice::default()
+            };
+            let dest = tempfile::tempdir().unwrap();
+            let out = copy(
+                &try_plan(&format!("{name}.m3u8"), &first).unwrap(),
+                dest.path(),
+            );
+            assert_eq!(out.missing, []);
+        }
+    }
+}
+
+/// Destination que des lecteurs coupent, ou plan dont une playlist autre que le manifeste est mal
+/// rangée : refus avant toute requête et toute écriture ; une destination ordinaire convient.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn copy_into_ambiguous_places_is_refused_first() {
+    let srv = tempfile::tempdir().unwrap();
+    serve_odd(srv.path(), "x");
+    let server = TestServer::start(srv.path().to_path_buf());
+    let good = plan(&server, "variant.m3u8", &CopyChoice::default());
+    let mut odd = good.clone();
+    let at = odd.rewrites.last_mut().unwrap();
+    at.0 = PathBuf::from("h.test/x?y/c/d/p.m3u8");
+    let seen = server.requests().len();
+    for (name, plan, want) in [
+        ("copie #1", &good, Some(('#', true))),
+        ("copie ?", &good, Some(('?', true))),
+        ("copie", &odd, Some(('?', false))),
+        ("Tom & Jerry (été) l'a", &good, None),
+    ] {
+        let outer = tempfile::tempdir().unwrap();
+        let dest = outer.path().join(name);
+        std::fs::create_dir(&dest).unwrap();
+        let r = try_copy(plan, &dest, NO_LIMIT);
+        let Some((c, destination)) = want else {
+            assert_eq!(r.unwrap().missing, []);
+            continue;
+        };
+        assert_eq!(misplaced(r), (LocationCause::Character(c), destination));
+        assert_eq!(walk(outer.path()), Vec::<PathBuf>::new());
+        assert_eq!(server.requests().len(), seen);
+    }
+}
+
+/// Dossier de l'adresse à « & » (`R&B/`) : copié, HLS n'étant jamais relu comme du XML ; la
+/// destination garde sa règle.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn ampersand_folders_are_copied() {
+    for odd in ["R&B;x", "a%26b", ".&."] {
+        let srv = tempfile::tempdir().unwrap();
+        serve_odd(srv.path(), odd);
+        let server = TestServer::start(srv.path().to_path_buf());
+        let own = format!("{odd}/c/d/p.m3u8");
+        for name in ["variant.m3u8", &own] {
+            let p = plan(&server, name, &CopyChoice::default());
+            let outer = tempfile::tempdir().unwrap();
+            let out = copy(&p, outer.path());
+            assert_eq!(out.missing, []);
+            let bad = outer.path().join("x & y;");
+            std::fs::create_dir(&bad).unwrap();
+            let cause = LocationCause::Character('&');
+            assert_eq!(misplaced(try_copy(&p, &bad, NO_LIMIT)), (cause, true));
+        }
+    }
+}
+
+/// `Location` nomme la playlist en cause, telle que demandée ; ses identifiants ne sont masqués que
+/// dans la forme de journal.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn misplaced_playlist_is_named() {
+    let srv = tempfile::tempdir().unwrap();
+    serve_odd(srv.path(), "x%3Fy");
+    let server = TestServer::start(srv.path().to_path_buf());
+    let mut master = server.url("variant.m3u8");
+    master.set_username("moi").unwrap();
+    master.set_password(Some("secret")).unwrap();
+    let odd = master.join("x%3Fy/c/d/p.m3u8").unwrap();
+    let cancel = AtomicBool::new(false);
+    let choose = |ranks| CopyChoice {
+        variants: Some(ranks),
+        ..CopyChoice::default()
+    };
+    let named = |r: Result<CopyError, String>| {
+        let e = r.unwrap();
+        let shown = format!("{e:?}");
+        assert!(
+            !shown.contains("secret") && shown.contains("x%3Fy"),
+            "{shown}"
+        );
+        match e {
+            CopyError::Location { url, .. } => url.0,
+            e => panic!("{e:?}"),
+        }
+    };
+    let r = plan_hls(&client(), &master, &choose(vec![0, 1]), &cancel);
+    assert_eq!(named(r.err().ok_or_else(String::new)), odd);
+    // Au moment de la copie : la playlist, et non le manifeste.
+    let mut p = plan_hls(&client(), &master, &choose(vec![0]), &cancel).unwrap();
+    let rel = PathBuf::from("h.test/x?y/c/d/p.m3u8");
+    let variant = p.items.iter_mut().rfind(|i| i.kind == CopyKind::Manifest);
+    let variant = variant.unwrap();
+    (variant.rel, variant.url) = (rel.clone(), odd.clone());
+    p.rewrites.last_mut().unwrap().0 = rel;
+    let dest = tempfile::tempdir().unwrap();
+    let r = try_copy(&p, dest.path(), NO_LIMIT);
+    assert_eq!(named(r.err().ok_or_else(String::new)), odd);
+}
+
+/// Attaque de la relecture : `x?q` prend la place du dossier de `x~<empreinte>/y`, qui n'est pas
+/// écrit ; son URI, remplacée au dernier moment, allonge la ligne du maître, que `FFmpeg` coupe à
+/// 4095 octets. Aucune longueur ne laisse la coupe finir sur l'original d'une playlist.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn late_refusal_never_moves_the_cut_onto_an_original() {
+    let srv = tempfile::tempdir().unwrap();
+    let server = TestServer::start(srv.path().to_path_buf());
+    let file = safe_rel(&server.url("x?q")).unwrap();
+    let file = file.file_name().unwrap().to_str().unwrap();
+    let under = format!("{file}/y");
+    std::fs::write(srv.path().join("x"), b"un").unwrap();
+    std::fs::create_dir(srv.path().join(file)).unwrap();
+    std::fs::write(srv.path().join(&under), b"deux").unwrap();
+    let media = format!(
+        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n../../secret.ts\n\
+         #EXTINF:2,\nx?q\n#EXTINF:2,\n{under}\n#EXT-X-ENDLIST\n"
+    );
+    for name in ["v.m3u8", "v.m3u8.orig"] {
+        std::fs::write(srv.path().join(name), &media).unwrap();
+    }
+    let head = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"";
+    let tail = format!("\",URI=\"{under}\",URI=\"v.m3u8.orig~\"");
+    let mut cut = Vec::new();
+    for total in 4086..4100 {
+        let long = "n".repeat(total - head.len() - tail.len());
+        let master = format!(
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=2\nv.m3u8.orig\n{head}{long}{}\n",
+            tail.replace(".orig~", ".orig")
+        );
+        std::fs::write(srv.path().join("m.m3u8"), master).unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let p = plan(&server, "m.m3u8", &CopyChoice::default());
+        let out = run_copy(
+            &client(),
+            &p,
+            dest.path(),
+            1,
+            &NO_LIMIT,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(reason(&out, &server.url(&under)), MissingReason::Unwritable);
+        assert!(host_dir(dest.path(), &server).join("v.m3u8.orig").is_file());
+        let text = std::fs::read(&out.manifest).unwrap();
+        for line in text.split(|b| *b == b'\n') {
+            if line[..line.len().min(4095)].ends_with(b".orig") {
+                cut.push((total, line.len()));
+            }
+        }
+    }
+    assert_eq!(cut, []);
+}
+
+/// Relecture z1-I2 : copie relancée après un réencodage sous les mêmes noms. Le segment dont la
+/// taille a changé sur le serveur est repris ; les autres sont gardés sans être redemandés.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn relaunched_copy_replaces_a_segment_of_another_size() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 3));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let mut p = plan(&server, fx.master(), &CopyChoice::default());
+    p.replace = true;
+    let dest = tempfile::tempdir().unwrap();
+    copy(&p, dest.path());
+    let mut new = std::fs::read(fx.dir().join(fx.segment(0, 1))).unwrap();
+    new.truncate(new.len() - 188);
+    new[4] ^= 0xFF;
+    std::fs::write(fx.dir().join(fx.segment(0, 1)), &new).unwrap();
+    let before = gets(&server).len();
+    let out = copy(&p, dest.path());
+    assert!(out.missing.is_empty(), "{:?}", out.missing);
+    let host = host_dir(dest.path(), &server);
+    assert_eq!(std::fs::read(host.join(fx.segment(0, 1))).unwrap(), new);
+    assert_eq!(gets(&server)[before..], [format!("/{}", fx.segment(0, 1))]);
+    assert_eq!((out.replaced, out.unverified), (1, 0));
+    // Rien n'a changé depuis : rien n'est repris.
+    let out = copy(&p, dest.path());
+    assert_eq!((out.replaced, out.unverified), (0, 0));
+}
+
+/// Relecture z1-I2 : une taille que le serveur ne donne pas (`HEAD` refusé, sans longueur, muet) ne
+/// fait rien retélécharger ; les fichiers gardés sont comptés non vérifiés. Un serveur muet n'est
+/// pas attendu à chaque fichier.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn relaunched_copy_keeps_files_of_unknown_size() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 12));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    copy(&p, dest.path());
+    let heads = || {
+        let r = server.requests();
+        r.iter().filter(|(m, _, _)| m == "HEAD").count()
+    };
+    let quick = HttpClient::new(HttpConfig {
+        read_timeout: Duration::from_millis(200),
+        ..HttpConfig::default()
+    })
+    .unwrap();
+    for (fault, asked) in [
+        (Fault::Status(403), 12),
+        (Fault::NoLength, 12),
+        // Au plus 3 échecs d'affilée, et ceux partis en même temps.
+        (Fault::Stall, 3 + NET_CONNECTIONS - 1),
+    ] {
+        for k in 0..12 {
+            server.clear_faults(&fx.segment(0, k));
+            server.fault(&fx.segment(0, k), Fault::OnHead(Box::new(fault.clone())));
+        }
+        let (g, h) = (gets(&server).len(), heads());
+        let out = run_copy(
+            &quick,
+            &p,
+            dest.path(),
+            NET_CONNECTIONS,
+            &NO_LIMIT,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .unwrap();
+        assert!(out.missing.is_empty(), "{fault:?}");
+        assert_eq!((out.replaced, out.unverified), (0, 12), "{fault:?}");
+        assert_eq!(gets(&server).len(), g, "{fault:?}");
+        assert!(heads() - h <= asked, "{fault:?} : {}", heads() - h);
+    }
+}
+
+/// Relecture z1-I2 : une ressource dont la taille a changé puis dont la lecture échoue est absente :
+/// l'ancien fichier, que le manifeste copié désignerait, est retiré. Une copie arrêtée le garde.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn stale_file_is_removed_when_its_resource_is_missing() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let mut p = plan(&server, fx.master(), &CopyChoice::default());
+    p.replace = true;
+    let dest = tempfile::tempdir().unwrap();
+    copy(&p, dest.path());
+    let seg = fx.segment(0, 1);
+    let local = host_dir(dest.path(), &server).join(&seg);
+    let old = std::fs::read(&local).unwrap();
+    std::fs::write(fx.dir().join(&seg), &old[..old.len() / 2]).unwrap();
+    // Place insuffisante : la copie s'arrête, l'ancien fichier reste.
+    try_copy(&p, dest.path(), 8192).unwrap_err();
+    assert_eq!(std::fs::read(&local).unwrap(), old);
+    server.fault(&seg, Fault::OnGet(Box::new(Fault::NotFound)));
+    let out = copy(&p, dest.path());
+    assert_eq!(missing_urls(&out), [server.url(&seg)]);
+    assert_eq!((out.replaced, out.unverified), (0, 0));
+    assert!(!local.exists());
+    assert!(
+        !walk(dest.path())
+            .iter()
+            .any(|p| p.extension().is_some_and(|e| e == "part"))
+    );
+}
+
+/// Relecture z1-I2 : une copie relancée se laisse annuler pendant qu'elle demande une taille.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn cancel_while_asking_a_size() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    copy(&p, dest.path());
+    server.fault("*", Fault::OnHead(Box::new(Fault::Stall)));
+    let cancel = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let h = s.spawn(|| run_copy(&client(), &p, dest.path(), 4, &NO_LIMIT, &cancel, &|_| {}));
+        let deadline = Instant::now() + WAIT;
+        while !server.requests().iter().any(|(m, _, _)| m == "HEAD") {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let at = Instant::now();
+        cancel.store(true, Ordering::SeqCst);
+        let r = h.join().unwrap();
+        assert!(at.elapsed() < Duration::from_millis(500));
+        assert!(matches!(r, Err(CopyError::Net(e)) if e.kind == ma_io::NetErrorKind::Cancelled));
+    });
+}
+
+/// Relecture z1-I3 : une playlist qui n'est pas en UTF-8 (défaut du serveur) garde ses octets reçus
+/// dans `<nom>.orig` ; le texte écrit est celui que le contrôle final a jugé.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn playlists_not_in_utf8_keep_their_received_bytes() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let mut sent = Vec::new();
+    for name in [fx.master().to_string(), fx.media(0)] {
+        let mut bytes = std::fs::read(fx.dir().join(&name)).unwrap();
+        bytes.extend_from_slice(b"# M\xE9t\xE9o\n");
+        std::fs::write(fx.dir().join(&name), &bytes).unwrap();
+        sent.push((name, bytes));
+    }
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    assert!(p.manifest_rewritten());
+    let dest = tempfile::tempdir().unwrap();
+    copy(&p, dest.path());
+    let host = host_dir(dest.path(), &server);
+    for (name, bytes) in &sent {
+        let orig = std::fs::read(host.join(format!("{name}.orig")));
+        assert_eq!(&orig.unwrap(), bytes, "{name}");
+        let written = std::fs::read(host.join(name)).unwrap();
+        assert_eq!(written, String::from_utf8_lossy(bytes).as_bytes());
+    }
+}
+
+/// Revue de sécurité : un sous-dossier de la destination est un lien vers un dossier extérieur, qui
+/// porte déjà des fichiers aux noms de la copie. Rien n'y est lu, écrit, remplacé ni supprimé ; ce
+/// qui devrait y aller est inutilisable et le manifeste copié ne le désigne pas.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn linked_subfolder_is_never_written_through() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    // Copie précédente (marque d'origine), dont `v0` est devenu un lien.
+    copy(&p, dest.path());
+    let host = host_dir(dest.path(), &server);
+    let v0 = host.join("v0");
+    std::fs::rename(&v0, outside.path().join("v0")).unwrap();
+    let real = outside.path().join("v0");
+    for f in walk(&real) {
+        std::fs::write(f, b"temoin").unwrap();
+    }
+    std::fs::write(real.join("seg9.ts"), b"temoin").unwrap();
+    let before = walk(outside.path());
+    std::os::unix::fs::symlink(&real, &v0).unwrap();
+    for missing in [false, true] {
+        if missing {
+            server.fault(&fx.segment(0, 1), Fault::OnGet(Box::new(Fault::NotFound)));
+        }
+        let out = copy(&p, dest.path());
+        assert_eq!(walk(outside.path()), before);
+        for f in &before {
+            assert_eq!(std::fs::read(f).unwrap(), b"temoin", "{f:?}");
+        }
+        for name in [fx.media(0), fx.segment(0, 0), fx.segment(0, 1)] {
+            let link = MissingReason::Link {
+                path: v0.clone(),
+                outside: true,
+            };
+            assert_eq!(reason(&out, &server.url(&name)), link);
+        }
+        assert_confined(&host.join("master.m3u8"), dest.path());
+        let master = std::fs::read_to_string(host.join("master.m3u8")).unwrap();
+        assert!(!master.contains("v0/"), "{master}");
+        assert!(master.contains("v1/"), "{master}");
+    }
+    // Le dossier du manifeste lui-même : rien à ouvrir, la copie échoue sans rien écrire.
+    let moved = outside.path().join("host");
+    std::fs::rename(&host, &moved).unwrap();
+    for f in walk(&moved).iter().filter(|f| f.is_file()) {
+        if !f.starts_with(moved.join("v0")) {
+            std::fs::write(f, b"temoin").unwrap();
+        }
+    }
+    let before = walk(&moved);
+    std::os::unix::fs::symlink(&moved, &host).unwrap();
+    let e = try_copy(&p, dest.path(), NO_LIMIT).unwrap_err();
+    assert!(
+        matches!(&e, CopyError::Link { path, outside: true } if *path == host),
+        "{e:?}"
+    );
+    assert_eq!(walk(&moved), before);
+    for f in &before {
+        assert_eq!(std::fs::read(f).unwrap(), b"temoin", "{f:?}");
+    }
+}
+
+/// Relecture du lot 1 (I1) : hors de l'espace de travail, un fichier d'une autre taille peut être à
+/// l'utilisateur ; il n'est jamais remplacé ni supprimé, même là où une copie est déjà finie, et la
+/// raison le nomme.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn unmarked_folder_keeps_its_files() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    let first = CopyChoice {
+        variants: Some(vec![0]),
+        ..CopyChoice::default()
+    };
+    let one = plan(&server, fx.master(), &first);
+    let dest = tempfile::tempdir().unwrap();
+    let place = |v, s| host_dir(dest.path(), &server).join(fx.segment(v, s));
+    let local = place(0, 1);
+    for f in [&local, &place(1, 0)] {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, b"temoin").unwrap();
+    }
+    let kept = |out: &CopyOutcome, v, s| {
+        assert_eq!(std::fs::read(place(v, s)).unwrap(), b"temoin");
+        assert_eq!(
+            reason(out, &server.url(&fx.segment(v, s))),
+            MissingReason::Occupied { path: place(v, s) }
+        );
+        assert_eq!(out.replaced, 0);
+    };
+    kept(&copy(&one, dest.path()), 0, 1);
+    // Copie finie, puis relancée avec toutes les variantes, puis alors que le serveur ne sert plus
+    // le segment.
+    let out = copy(&p, dest.path());
+    kept(&out, 0, 1);
+    kept(&out, 1, 0);
+    let gone = Fault::OnGet(Box::new(Fault::NotFound));
+    server.fault(&fx.segment(0, 1), gone);
+    kept(&copy(&p, dest.path()), 0, 1);
+    // Un lien à la place du fichier, vers la copie elle-même : dit, sans le dire « hors ».
+    let other = host_dir(dest.path(), &server).join(fx.segment(0, 0));
+    std::fs::remove_file(&local).unwrap();
+    std::os::unix::fs::symlink(&other, &local).unwrap();
+    let out = copy(&p, dest.path());
+    assert_eq!(
+        reason(&out, &server.url(&fx.segment(0, 1))),
+        MissingReason::Link {
+            path: local,
+            outside: false
+        }
+    );
+}
+
+/// Relecture du lot 1 (m1) : une playlist ou un `.orig` déjà là, hors de toute copie finie, est
+/// laissé ; la copie échoue avant toute requête de segment et nomme le fichier.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn foreign_manifest_is_never_overwritten() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    let master = fx.master().to_owned();
+    for name in [master.clone(), format!("{master}.orig"), fx.media(0)] {
+        let dest = tempfile::tempdir().unwrap();
+        let path = host_dir(dest.path(), &server).join(&name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"temoin").unwrap();
+        let before = gets(&server).len();
+        let e = try_copy(&p, dest.path(), NO_LIMIT).unwrap_err();
+        assert!(
+            matches!(&e, CopyError::Occupied { path: p, folder: false } if *p == path),
+            "{name} : {e:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"temoin");
+        assert_eq!(gets(&server).len(), before);
+        // Retiré : la copie se fait ; relancée, elle réécrit ses propres playlists.
+        std::fs::remove_file(&path).unwrap();
+        copy(&p, dest.path());
+        let main = host_dir(dest.path(), &server).join(&master);
+        std::fs::write(&main, b"ancienne version").unwrap();
+        copy(&p, dest.path());
+        assert_ne!(std::fs::read(&main).unwrap(), b"ancienne version");
+        let kept = main.with_file_name(format!("{master}.old-1"));
+        assert_eq!(std::fs::read(kept).unwrap(), b"ancienne version");
+    }
+}
+
+/// Relecture du lot 1 (N1) : hors de l'espace de travail, là où une copie est déjà finie, une playlist
+/// ou un `.orig` différent est gardé sous un autre nom libre avant d'être remplacé ; le `.part` d'un
+/// autre programme n'est pas touché. Rien de tel quand rien ne change.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn differing_playlists_are_kept_aside_in_a_copied_folder() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let first = CopyChoice {
+        variants: Some(vec![0]),
+        ..CopyChoice::default()
+    };
+    let dest = tempfile::tempdir().unwrap();
+    let host = host_dir(dest.path(), &server);
+    copy(&plan(&server, fx.master(), &first), dest.path());
+    let old_master = std::fs::read(host.join(fx.master())).unwrap();
+    let media = fx.media(1);
+    let file = |end: &str| host.join(format!("{media}{end}"));
+    std::fs::create_dir_all(file("").parent().unwrap()).unwrap();
+    for (end, text) in [
+        ("", "playlist"),
+        (".orig", "original"),
+        (".part", "partiel"),
+        (".old-1", "deja la"),
+    ] {
+        std::fs::write(file(end), text).unwrap();
+    }
+    let all = plan(&server, fx.master(), &CopyChoice::default());
+    let out = copy(&all, dest.path());
+    assert!(out.missing.is_empty(), "{:?}", out.missing);
+    let read = |end: &str| std::fs::read_to_string(file(end)).unwrap();
+    assert!(read("").starts_with("#EXTM3U"));
+    assert_eq!(read(".part"), "partiel");
+    assert_eq!(read(".old-1"), "deja la");
+    assert_eq!(read(".old-2"), "playlist");
+    assert_eq!(read(".orig.old-1"), "original");
+    // Le maître de la 1re copie, dont le choix a changé.
+    let kept = host.join(format!("{}.old-1", fx.master()));
+    assert_eq!(std::fs::read(kept).unwrap(), old_master);
+    let before = walk(dest.path());
+    copy(&all, dest.path());
+    assert_eq!(walk(dest.path()), before);
+}
+
+/// Relecture du lot 1 : playlist en direct copiée avec son maître, puis demandée seule après avoir
+/// avancé : la copie se fait, l'ancienne est gardée à côté.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn live_variant_copied_with_its_master_can_be_copied_alone() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let served = fx.dir().join(fx.media(0));
+    let text = std::fs::read_to_string(&served).unwrap();
+    std::fs::write(&served, text.replace("#EXT-X-ENDLIST", "")).unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let master = plan(&server, fx.master(), &CopyChoice::default());
+    assert!(master.live);
+    copy(&master, dest.path());
+    let local = host_dir(dest.path(), &server).join(fx.media(0));
+    let old = std::fs::read(&local).unwrap();
+    std::fs::write(&served, &text).unwrap();
+    copy(
+        &plan(&server, &fx.media(0), &CopyChoice::default()),
+        dest.path(),
+    );
+    assert_eq!(std::fs::read_to_string(&local).unwrap(), text);
+    let kept = local.with_file_name(format!(
+        "{}.old-1",
+        local.file_name().unwrap().to_str().unwrap()
+    ));
+    assert_eq!(std::fs::read(kept).unwrap(), old);
+}
+
+/// Relecture du lot 1 (n2) : playlist de l'utilisateur identique à celle du serveur, à côté d'un
+/// segment à lui : la copie réécrit l'adresse du segment, la playlist d'origine reste à côté.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn identical_playlist_changed_by_the_copy_is_kept_aside() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let dest = tempfile::tempdir().unwrap();
+    let host = host_dir(dest.path(), &server);
+    let local = host.join(fx.media(0));
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    let served = std::fs::read(fx.dir().join(fx.media(0))).unwrap();
+    std::fs::write(&local, &served).unwrap();
+    std::fs::write(host.join(fx.segment(0, 1)), b"temoin").unwrap();
+    copy(
+        &plan(&server, fx.master(), &CopyChoice::default()),
+        dest.path(),
+    );
+    assert_ne!(std::fs::read(&local).unwrap(), served);
+    let kept = PathBuf::from(format!("{}.old-1", local.display()));
+    assert_eq!(std::fs::read(kept).unwrap(), served);
+}
+
+/// Relecture du lot 1 (N2) : playlist et segments servis sous le même nom (`/live/ch1`,
+/// `/live/ch1/seg1.ts`). Le dossier des segments n'est jamais déplacé : la copie échoue et le nomme.
+/// Même refus, avant tout segment, si le dossier est déjà là.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn folder_in_place_of_a_playlist_is_never_moved() {
+    let srv = tempfile::tempdir().unwrap();
+    let ch1 = srv.path().join("live/ch1");
+    std::fs::create_dir_all(&ch1).unwrap();
+    // `/live/ch1` rend `index.html` de ce dossier.
+    std::fs::write(
+        ch1.join("index.html"),
+        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nch1/seg1.ts\n#EXT-X-ENDLIST\n",
+    )
+    .unwrap();
+    std::fs::write(ch1.join("seg1.ts"), [0x47u8; 188]).unwrap();
+    let server = TestServer::start(srv.path().to_path_buf());
+    let p = plan(&server, "live/ch1", &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    let local = host_dir(dest.path(), &server).join("live/ch1");
+    for _ in 0..2 {
+        let before = gets(&server).len();
+        let e = try_copy(&p, dest.path(), NO_LIMIT).unwrap_err();
+        assert!(
+            matches!(&e, CopyError::Occupied { path, folder: true } if *path == local),
+            "{e:?}"
+        );
+        let files: Vec<_> = walk(dest.path())
+            .into_iter()
+            .filter(|f| f.is_file())
+            .collect();
+        assert_eq!(files, [local.join("seg1.ts")]);
+        // 1re copie : le segment seul ; 2e : aucune requête.
+        assert!(gets(&server).len() - before <= 1);
+    }
+    // Là où une copie est finie aussi.
+    let mark = local.with_file_name(format!("autre.m3u8{ORIGIN_SUFFIX}"));
+    std::fs::write(&mark, "").unwrap();
+    let e = try_copy(&p, dest.path(), NO_LIMIT).unwrap_err();
+    assert!(matches!(&e, CopyError::Occupied { path, folder: true } if *path == local));
+    assert!(local.join("seg1.ts").is_file());
+    assert!(!local.with_file_name("ch1.old-1").exists());
 }

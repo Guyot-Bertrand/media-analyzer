@@ -14,6 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::{
@@ -37,6 +38,8 @@ pub struct FakeSource {
     order: PtsOrder,
     /// Changement de séquence : à partir de cette image (présentation), taille d'affichage.
     size_change: Option<(u32, Size)>,
+    /// Changements de codec : 1re image (décodage) et codec, dans l'ordre.
+    codec_changes: Vec<(u32, Codec)>,
 }
 
 /// Images d'une suite `count` images après `start` (en présentation), `bframes` B par ancre P.
@@ -88,6 +91,7 @@ impl FakeSource {
             corrupt: HashSet::new(),
             order: PtsOrder::Presentation,
             size_change: None,
+            codec_changes: Vec::new(),
         }
     }
 
@@ -244,6 +248,14 @@ impl FakeSource {
         self
     }
 
+    /// Nouveau codec à partir de l'image `at` (décodage), comme au nouvel init d'une variante MP4
+    /// (changements donnés dans l'ordre).
+    #[must_use]
+    pub fn with_codec_change(mut self, at: u32, codec: Codec) -> FakeSource {
+        self.codec_changes.push((at, codec));
+        self
+    }
+
     /// Taille d'affichage de l'image `pres_idx`, `default` avant tout changement de séquence.
     fn size_of(&self, pres_idx: u32, default: Size) -> Size {
         match self.size_change {
@@ -273,6 +285,14 @@ impl FakeSource {
 impl AuSource for FakeSource {
     fn codec(&self) -> Codec {
         self.codec
+    }
+
+    fn codec_at(&self, decode_idx: u32) -> Codec {
+        self.codec_changes
+            .iter()
+            .rev()
+            .find(|(at, _)| *at <= decode_idx)
+            .map_or(self.codec, |c| c.1)
     }
 
     fn len(&self) -> u32 {
@@ -356,6 +376,19 @@ pub struct FakeFactory {
     /// Ordre de sortie imposé, comme le POC d'un vrai décodeur : clé de sortie de chaque
     /// `decode_idx` (croissante = sortie plus tôt). `None` : sortie par `pts` croissant.
     pub output_key: Option<Vec<i64>>,
+    /// Codec que l'appareil ne sait pas décoder : ouverture refusée (`Unsupported`).
+    pub unsupported: Option<Codec>,
+    /// Décodeurs ouverts et AU reçues, partagé avec les copies de la fabrique.
+    pub log: Arc<Mutex<FakeLog>>,
+}
+
+/// Journal d'une [`FakeFactory`].
+#[derive(Debug, Default)]
+pub struct FakeLog {
+    /// Décodeurs ouverts : codec et préférence.
+    pub opened: Vec<(Codec, ModePref)>,
+    /// AU reçues (`decode_idx`), tous décodeurs confondus.
+    pub sent: Vec<u32>,
 }
 
 impl FakeFactory {
@@ -377,6 +410,8 @@ impl FakeFactory {
             silent_drop: HashSet::new(),
             need_input_after_eof: false,
             output_key: None,
+            unsupported: None,
+            log: Arc::default(),
         }
     }
 
@@ -419,16 +454,23 @@ impl FakeFactory {
     }
 }
 
+fn lock(log: &Mutex<FakeLog>) -> MutexGuard<'_, FakeLog> {
+    log.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl DecoderFactory for FakeFactory {
     fn open(&self, codec: Codec, pref: ModePref) -> Result<Box<dyn Decoder>, DecodeError> {
-        if codec != self.source.codec {
+        let known = codec == self.source.codec
+            || self.source.codec_changes.iter().any(|(_, c)| *c == codec);
+        if !known || self.unsupported == Some(codec) {
             return Err(DecodeError {
                 kind: DecodeErrorKind::Unsupported,
                 detail: format!("codec {codec:?} différent de celui de la source"),
             });
         }
         let hw = pref == ModePref::Auto && self.hw_available;
-        Ok(Box::new(FakeDecoder::new(self, hw)))
+        lock(&self.log).opened.push((codec, pref));
+        Ok(Box::new(FakeDecoder::new(self, codec, hw)))
     }
 }
 
@@ -481,6 +523,9 @@ struct Pending {
 #[allow(clippy::struct_excessive_bools)] // simulateur : un drapeau par comportement injecté
 pub struct FakeDecoder {
     src: FakeSource,
+    /// Codec ouvert : une AU d'un autre codec est une erreur `Internal`.
+    codec: Codec,
+    log: Arc<Mutex<FakeLog>>,
     /// Décodage matériel effectif.
     hw: bool,
     /// Ouvert « avec périphérique » mais sortie logicielle (repli silencieux).
@@ -522,10 +567,12 @@ pub struct FakeDecoder {
 impl FakeDecoder {
     /// Décodeur `hw_attached` (ouvert avec un périphérique) ou logiciel. Avec `silent_sw`, un
     /// décodeur attaché sort des images logicielles.
-    fn new(f: &FakeFactory, hw_attached: bool) -> FakeDecoder {
+    fn new(f: &FakeFactory, codec: Codec, hw_attached: bool) -> FakeDecoder {
         let silent = hw_attached && f.silent_sw;
         FakeDecoder {
             src: f.source.clone(),
+            codec,
+            log: Arc::clone(&f.log),
             hw: hw_attached && !silent,
             silent,
             fail_after: f.hw_fail_after_receives,
@@ -652,6 +699,10 @@ impl Decoder for FakeDecoder {
             .map(u32::from_le_bytes)
             .and_then(|d| self.src.entry(d))
             .ok_or_else(|| error(DecodeErrorKind::InvalidData, "AU illisible"))?;
+        lock(&self.log).sent.push(entry.decode_idx);
+        if self.src.codec_at(entry.decode_idx) != self.codec {
+            return Err(error(DecodeErrorKind::Internal, "AU d'un autre codec"));
+        }
         if entry.pts != pts {
             return Err(error(
                 DecodeErrorKind::Internal,

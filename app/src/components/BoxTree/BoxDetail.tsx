@@ -356,7 +356,10 @@ function BoxBytesView({
   );
 }
 
-/** Échelles de temps d'une liste d'édition : film (`mvhd`), média (`mdhd`), durée d'une image (`stts`). */
+/**
+ * Échelles de temps d'une liste d'édition : film (`mvhd`), média (`mdhd`), durée d'une image (`stts`,
+ * piste vidéo seulement).
+ */
 export interface EditTimes {
   movie: number | null;
   media: number | null;

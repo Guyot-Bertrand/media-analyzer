@@ -56,6 +56,7 @@ pub(crate) fn family(f: Family) -> FamilyName {
         Family::Syntax => FamilyName::Syntax,
         Family::Hls => FamilyName::Hls,
         Family::Mp4 => FamilyName::Mp4,
+        Family::Dash => FamilyName::Dash,
     }
 }
 
@@ -69,6 +70,7 @@ fn store_family(f: FamilyName) -> Family {
         FamilyName::Syntax => Family::Syntax,
         FamilyName::Hls => Family::Hls,
         FamilyName::Mp4 => Family::Mp4,
+        FamilyName::Dash => Family::Dash,
     }
 }
 
@@ -96,7 +98,7 @@ pub(crate) fn message_filter(f: &ReportFilter) -> MessageFilter {
             .collect(),
         ids: f.ids.clone(),
         text: f.text.clone(),
-        manifest: f.manifest.map(|m| ManifestSel {
+        manifest: f.manifest.as_ref().map(|m| ManifestSel {
             playlist: crate::ott::playlist_key(m.playlist),
             line: m.line,
         }),
@@ -305,6 +307,8 @@ pub(crate) struct Locator<'a> {
     ts: Option<TsStructure>,
     videos: Vec<u32>,
     sources: HashMap<u32, Option<Arc<dyn AuSource>>>,
+    /// DASH : suite ouverte, qui place les messages dans la table des segments.
+    dash: crate::ott_dash::LazyReps,
 }
 
 impl<'a> Locator<'a> {
@@ -322,6 +326,7 @@ impl<'a> Locator<'a> {
             ts: media.ts_structure().map(|(s, _)| s),
             videos: media.videos().into_iter().map(|t| t.id).collect(),
             sources: HashMap::new(),
+            dash: crate::ott_dash::LazyReps::default(),
         }
     }
 
@@ -450,7 +455,7 @@ impl<'a> Locator<'a> {
 
     pub(crate) fn row(&mut self, m: StoredMessage) -> Result<ReportRow, ApiError> {
         let frame = self.frame(&m)?;
-        let segment = crate::ott::message_segment(self.media, &m.params, m.offset);
+        let segment = crate::ott::message_segment(self.media, &self.dash, &m.params, m.offset);
         let indicator = (m.family == Family::Tr101290)
             .then(|| indicator_of(&m.id))
             .flatten()
@@ -525,6 +530,7 @@ mod tests {
             manifest: Some(crate::api::ManifestPos {
                 playlist: crate::api::ManifestRef::Rendition { rendition: 3 },
                 line: 12,
+                path: None,
             }),
         });
         assert_eq!(

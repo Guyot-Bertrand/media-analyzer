@@ -68,6 +68,7 @@ fn input(ws: &Arc<Workspace>, resolver: Arc<dyn Resolver>) -> VariantInput {
         cancel: Arc::new(AtomicBool::new(false)),
         workspace: Arc::clone(ws),
         reconstructed: None,
+        dash_indexes: None,
     }
 }
 

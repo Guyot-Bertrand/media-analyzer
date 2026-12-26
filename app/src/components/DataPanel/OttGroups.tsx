@@ -11,16 +11,18 @@ import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { EventSource, eventSummary } from "../SegmentsView/SegmentDetail";
-import { EVENT_KIND_NAME, NBSP, seconds, showEvent, timecode, uriParts } from "../SegmentsView/format";
+import { EVENT_KIND_NAME, NBSP, ORIGIN_LETTER, dashPlace, hasPeriod, originOf, seconds, showEvent, timecode, uriParts } from "../SegmentsView/format";
 import { useOttVersion } from "../SegmentsView/paged";
-import { bandwidthLabel, durationLabel, variantLabel } from "../StructureTree/tree";
+import { isDash } from "../StructureTree/dash";
+import { bandwidthLabel, durationLabel, ottNodes, variantLabel } from "../StructureTree/tree";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { Group, Pending } from "./Group";
 import { KeyValue } from "./KeyValue";
 
-/** Playlist de la variante ou du rendu analysé (cible des liens vers le manifeste). */
+/** Playlist de la variante ou du rendu analysé (cible des liens vers le manifeste) ; DASH : le MPD. */
 export function playlistOf(analyzed: StructureNode | null): ManifestRef | null {
   const k = analyzed?.kind;
+  if ((k?.type === "variant" || k?.type === "rendition") && k.dash != null) return { type: "master" };
   if (k?.type === "variant") return { type: "variant", variant: k.variant };
   if (k?.type === "rendition") return { type: "rendition", rendition: k.rendition };
   return null;
@@ -51,6 +53,9 @@ export function SegmentGroup({ session, frame }: { session: SessionId; frame: Fr
   const row = page?.rows[0]?.index === brief.index ? page.rows[0] : null;
   const uri = uriParts(row?.uri ?? brief.uri);
   const dash = "—";
+  // MPD : numéro et Period à la place de la clé `seq`, infobulles sans terme de HLS.
+  const mpd = hasPeriod(brief);
+  const origin = row === null ? "listed" : originOf(row);
   const duration =
     row?.duration_s == null
       ? dash
@@ -60,7 +65,7 @@ export function SegmentGroup({ session, frame }: { session: SessionId; frame: Fr
   return (
     <Group id="segment" titleId="data-group-segment" error={row === null ? errorOf(q) : null}>
       <KeyValue keyId="data-seg-n" tipId="data-seg-n-tip" value={page === null ? n(brief.index) : `${n(brief.index)} / ${n(page.total)}`} />
-      <KeyValue keyId="data-seg-seq" tipId="data-seg-seq-tip" value={n(brief.seq)} />
+      <KeyValue keyId="data-seg-seq" tipId={mpd ? "data-seg-dash-seq-tip" : "data-seg-seq-tip"} value={mpd ? dashPlace(brief) : n(brief.seq)} />
       <KeyValue keyId="data-seg-uri" tipId="data-seg-uri-tip" value={uri.short} copyValue={uri.full} raw />
       {row === null ? (
         errorOf(q) === null && <Pending />
@@ -68,17 +73,17 @@ export function SegmentGroup({ session, frame }: { session: SessionId; frame: Fr
         <>
           <KeyValue
             keyId="data-seg-origin"
-            tipId="data-seg-origin-tip"
-            value={t(row.reconstructed ? "seg-origin-reconstructed" : "seg-origin-listed")}
+            tipId={mpd ? "data-seg-dash-origin-tip" : "data-seg-origin-tip"}
+            value={t(`seg-origin-${origin}`)}
             mono={false}
             lead={
-              <span className={row.reconstructed ? "dp-origin dp-origin-r mono" : "dp-origin mono"} aria-hidden="true" data-testid="data-seg-chip">
-                {row.reconstructed ? "R" : "L"}
+              <span className={origin === "listed" ? "dp-origin mono" : `dp-origin dp-origin-${origin === "computed" ? "c" : "r"} mono`} aria-hidden="true" data-testid="data-seg-chip">
+                {ORIGIN_LETTER[origin]}
               </span>
             }
           />
           <KeyValue keyId="data-seg-start" tipId="data-seg-start-tip" value={row.start_s === null ? dash : timecode(row.start_s)} />
-          <KeyValue keyId="data-seg-duration" tipId="data-seg-duration-tip" value={duration} />
+          <KeyValue keyId="data-seg-duration" tipId={mpd ? "data-seg-dash-duration-tip" : "data-seg-duration-tip"} value={duration} />
         </>
       )}
       <div className="dp-links">
@@ -103,7 +108,7 @@ function EventCard({ e, playlist }: { e: EventView; playlist: ManifestRef | null
   const [open, setOpen] = useState(false);
   const kind = EVENT_KIND_NAME[e.kind];
   const summary = eventSummary(e);
-  const line = e.source.type === "manifest" ? e.source.line : null;
+  const line = e.source.type === "bytes" ? null : e.source.line;
   return (
     <div className="dp-event" data-testid="data-event" data-seq={e.seq} data-kind={e.kind}>
       <Tooltip content={t(open ? "data-event-fold-tip" : "data-event-unfold-tip")}>
@@ -188,16 +193,17 @@ export function ManifestGroups({ manifest }: { manifest: StructureNode }): JSX.E
   const file = useApp((s) => s.session?.file ?? null);
   const target = useApp((s) => s.manifestTarget);
   const k = manifest.kind;
-  const variants = manifest.children.filter((c) => c.kind.type === "variant");
-  const renditions = manifest.children.filter((c) => c.kind.type === "rendition");
+  const variants = ottNodes(manifest).filter((c) => c.kind.type === "variant");
+  const renditions = ottNodes(manifest).filter((c) => c.kind.type === "rendition");
   const unreachable = variants.filter((c) => c.kind.type === "variant" && c.kind.error !== null).length;
   const live = k.type === "manifest" && k.live;
+  const mpd = isDash(manifest);
   const encrypted = k.type === "manifest" && k.encrypted;
   const ref = target?.playlist ?? null;
   const chosen =
     ref === null || ref.type === "master"
       ? null
-      : (manifest.children.find((c) =>
+      : (ottNodes(manifest).find((c) =>
           ref.type === "variant"
             ? c.kind.type === "variant" && c.kind.variant === ref.variant
             : c.kind.type === "rendition" && c.kind.rendition === ref.rendition,
@@ -205,17 +211,27 @@ export function ManifestGroups({ manifest }: { manifest: StructureNode }): JSX.E
   const ck = chosen?.kind;
   return (
     <>
-      <Group id="manifest" titleId="data-group-manifest">
-        <KeyValue keyId="data-man-url" tipId="data-man-url-tip" value={file === null ? dash() : file.path} raw />
+      <Group id="manifest" titleId={mpd ? "data-group-manifest-dash" : "data-group-manifest"}>
+        <KeyValue keyId="data-man-url" tipId={mpd ? "data-man-url-dash-tip" : "data-man-url-tip"} value={file === null ? dash() : file.path} raw />
         <KeyValue keyId="data-man-format" tipId="data-man-format-tip" value={k.type === "manifest" ? k.format.toUpperCase() : dash()} raw />
-        <KeyValue keyId="data-man-type" tipId="data-man-type-tip" value={t(live ? "data-man-live" : "data-man-vod")} mono={false} />
         <KeyValue
-          keyId="data-man-variants"
-          tipId="data-man-variants-tip"
-          value={t("data-man-variants-value", { n: variants.length, count: n(variants.length), unreachable, failed: n(unreachable) })}
+          keyId="data-man-type"
+          tipId={mpd ? "data-man-type-dash-tip" : "data-man-type-tip"}
+          value={t(live ? (mpd ? "data-man-live-dash" : "data-man-live") : mpd ? "data-man-vod-dash" : "data-man-vod")}
+          mono={false}
         />
-        <KeyValue keyId="data-man-renditions" tipId="data-man-renditions-tip" value={n(renditions.length)} />
-        <KeyValue keyId="data-man-encryption" tipId="data-man-encryption-tip" value={t(encrypted ? "data-man-encrypted" : "data-man-clear")} mono={false} />
+        <KeyValue
+          keyId={mpd ? "data-man-video-reps" : "data-man-variants"}
+          tipId={mpd ? "data-man-video-reps-tip" : "data-man-variants-tip"}
+          value={t(mpd ? "data-man-reps-value" : "data-man-variants-value", { n: variants.length, count: n(variants.length), unreachable, failed: n(unreachable) })}
+        />
+        <KeyValue keyId={mpd ? "data-man-audio-reps" : "data-man-renditions"} tipId={mpd ? "data-man-audio-reps-tip" : "data-man-renditions-tip"} value={n(renditions.length)} />
+        <KeyValue
+          keyId="data-man-encryption"
+          tipId={mpd ? "data-man-encryption-dash-tip" : "data-man-encryption-tip"}
+          value={t(encrypted ? (mpd ? "data-man-encrypted-dash" : "data-man-encrypted") : "data-man-clear")}
+          mono={false}
+        />
       </Group>
       {ck?.type === "variant" && (
         <Group id="variant" titleId="data-group-variant">
@@ -241,6 +257,7 @@ export function ManifestGroups({ manifest }: { manifest: StructureNode }): JSX.E
           <KeyValue keyId="data-rend-name" tipId="data-rend-name-tip" value={ck.name} raw />
           <KeyValue keyId="data-rend-kind" tipId="data-rend-kind-tip" value={t(`tree-rendition-${ck.kind}`)} mono={false} />
           <KeyValue keyId="data-rend-language" tipId="data-rend-language-tip" value={ck.language === null ? dash() : ck.language} raw />
+          {ck.error != null && <KeyValue keyId="data-var-access" tipId="data-rend-access-tip" value={t("data-var-unreachable", { reason: ck.error })} mono={false} />}
         </Group>
       )}
     </>

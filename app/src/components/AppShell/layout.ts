@@ -1,7 +1,7 @@
 // Disposition des panneaux de l'écran principal (UI.LAYOUT.02, UI.LAYOUT.03) : tailles des
 // préférences (en % de leur groupe) et panneaux masqués, traduites en dispositions des deux groupes
 // redimensionnables (horizontal : structure, centre, données ; vertical : principal, rapport).
-import type { PanelHidden, PanelLayout } from "../../store/prefs";
+import { DEFAULT_PREFS, type PanelHidden, type PanelLayout } from "../../store/prefs";
 
 export type PanelId = keyof PanelHidden;
 
@@ -22,6 +22,34 @@ export interface GroupLayouts {
 /** Panneaux masqués par défaut : tous sur un écran étroit, aucun sinon. */
 export function defaultHidden(narrow: boolean): PanelHidden {
   return { structure: narrow, data: narrow, report: narrow };
+}
+
+/**
+ * Largeur par défaut du panneau Structure sur un écran étroit (%) : 280 px à 1366 px, ceux de la
+ * maquette, au lieu des 200 px de la part prévue pour 1920 px.
+ */
+const NARROW_STRUCTURE = 21;
+
+/** L'utilisateur n'a pas réglé la largeur du panneau Structure (la part par défaut y est encore). */
+const structureUnset = (layout: PanelLayout): boolean => layout.structure === DEFAULT_PREFS.layout.structure;
+
+/** Tailles montrées : celles des préférences, la largeur de Structure adaptée à un écran étroit. */
+export function shownLayout(layout: PanelLayout, narrow: boolean): PanelLayout {
+  return narrow && structureUnset(layout) ? { ...layout, structure: NARROW_STRUCTURE } : layout;
+}
+
+/**
+ * Tailles que l'utilisateur a choisies parmi celles des groupes : la largeur adaptée à l'écran étroit
+ * que [`shownLayout`] montre n'en est pas une (un autre panneau redimensionné ne la retient pas).
+ */
+export function chosenSizes(
+  layout: PanelLayout,
+  sizes: Partial<Record<PanelId, number>>,
+  narrow: boolean,
+): Partial<Record<PanelId, number>> {
+  const { structure, ...others } = sizes;
+  const adapted = narrow && structureUnset(layout) && structure !== undefined && Math.abs(structure - NARROW_STRUCTURE) < 0.05;
+  return adapted ? others : sizes;
 }
 
 /** Dispositions des deux groupes ; un panneau masqué y vaut 0, le centre prend le reste. */

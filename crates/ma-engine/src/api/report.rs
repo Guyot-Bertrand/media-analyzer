@@ -37,6 +37,10 @@ pub enum FamilyName {
     /// Ajout v1 (M8b, MP4.CHECK.01) : fichiers MP4, MOV, fMP4 (sous-familles « Structure »,
     /// « Samples », « Fragments », « Cmaf » ; position : `ReportRow::box_pos`).
     Mp4,
+    /// Ajout v1 (M8d, DASH.CHECK.01) : manifestes MPEG-DASH (sous-familles « Mpd », « Period »,
+    /// « Addressing », « `SegmentTimeline` », « Profile », « Reachability », « Alignment »,
+    /// « Declared », « Events », « Protection », « Live »).
+    Dash,
 }
 
 /// Position d'un message MP4 dans l'arbre des boîtes (MP4.CHECK.01) : chemin de la boîte en
@@ -59,12 +63,17 @@ pub struct BoxPosView {
 
 /// Segment d'une position MP4 : segment d'une variante (numéro de séquence de sa table) ou
 /// fragment d'un fMP4 local (`sequence_number` de son `mfhd`, sinon son rang), comme dans la
-/// table des segments.
+/// table des segments. DASH : `$Number$`, sinon `$Time$`, sinon rang dans sa Period (à partir de
+/// 0), avec la Period.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct SegmentUnit {
     pub kind: SegmentUnitKind,
     #[ts(type = "number")]
     pub number: u64,
+    /// Ajout v1 (M8d, DASH) : Period du segment (rang à partir de 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub period: Option<u32>,
 }
 
 /// Nature d'un [`SegmentUnit`].

@@ -102,7 +102,7 @@ pub enum Event {
     /// `download_info()`.
     Download { info: DownloadInfo },
     /// File d'événements débordée : relire `jobs()`, `session()`, `lifecycle()`, `structure()`,
-    /// `decode_mode()` et `report_counts()`, et l'issue de chaque ticket d'image encore attendu
-    /// par `wait_frame`.
+    /// `decode_mode()` et `report_counts()`, `download_info()` de chaque téléchargement suivi, et
+    /// l'issue de chaque ticket d'image encore attendu par `wait_frame`.
     Resync,
 }

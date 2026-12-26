@@ -25,9 +25,9 @@ use crate::bmff::{BmffKind, BmffReader, InitMismatch, check_init, fragment_track
 use crate::check::{SyntaxAnalysis, copy_io, copy_store};
 use crate::messages::{
     MP4_INIT_INCOMPATIBLE, OPEN_ABANDONED, OPEN_ACCESS_DENIED, OPEN_ANALYSIS_SETTINGS, OPEN_EMPTY,
-    OPEN_IO, OPEN_NO_VIDEO, OPEN_NOT_FOUND, OPEN_UNRECOGNIZED, OPEN_WORKSPACE,
+    OPEN_IO, OPEN_NO_VIDEO, OPEN_NOT_COPIED, OPEN_NOT_FOUND, OPEN_UNRECOGNIZED, OPEN_WORKSPACE,
 };
-use crate::ott::{HlsReader, OttManifest, OttMedia};
+use crate::ott::{DashReader, HlsReader, OttManifest, OttMedia};
 use crate::readers::{EsReader, RAW_ES_READER, TS_READER, TsReader};
 use crate::syntax::SyntaxAccess;
 
@@ -132,7 +132,7 @@ pub enum Location {
 }
 
 /// Variante (`EXT-X-STREAM-INF`, rang) ou rendu (`EXT-X-MEDIA`, rang) d'un manifeste.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum VariantRef {
     Variant(u32),
     Rendition(u32),
@@ -207,11 +207,7 @@ pub trait Resolver: Send + Sync {
         if len > max || len > crate::ott::MAX_SEGMENT_BYTES {
             return Err(IoError::Net {
                 kind: ma_io::NetErrorKind::TooLarge,
-                url: match loc {
-                    Location::File(p) => p.display().to_string(),
-                    Location::Url(u) => crate::ott::shown_url(u),
-                    Location::Variant { .. } => String::new(),
-                },
+                url: shown(loc),
             });
         }
         read_range(&src, 0..len)
@@ -244,6 +240,126 @@ pub trait Resolver: Send + Sync {
         }
         read_range(&src, range.start..end)
     }
+
+    /// Ressource lue entière si son début convient à `want` ([`ma_net::Want`] : `None`, à revoir avec
+    /// plus d'octets ; `Some(false)`, lecture abandonnée). HTTP : **une seule requête**
+    /// ([`crate::ott::NetResolver`]). Défaut : [`Resolver::open`], puis lectures positionnelles.
+    ///
+    /// # Errors
+    /// Celle de la requête, de l'ouverture ou de la lecture ; `TooLarge` pour une ressource voulue,
+    /// ou jamais jugée, de plus de `max` octets.
+    fn read_if(&self, loc: &Location, max: u64, want: ma_net::Want) -> Result<ReadIf, IoError> {
+        let src = self.open(loc)?;
+        let len = src.len();
+        let mut n = 64;
+        loop {
+            let bytes = read_range(&src, 0..len.min(n).min(max))?;
+            let end = bytes.len() as u64 == len.min(max);
+            let whole = match want(&bytes) {
+                Some(false) => false,
+                None if !end => {
+                    n = n.saturating_mul(2);
+                    continue;
+                }
+                _ if len > max => {
+                    return Err(IoError::Net {
+                        kind: ma_io::NetErrorKind::TooLarge,
+                        url: shown(loc),
+                    });
+                }
+                _ => true,
+            };
+            return Ok(ReadIf {
+                bytes: if whole && !end {
+                    read_range(&src, 0..len)?
+                } else {
+                    bytes
+                },
+                whole,
+                location: src.final_location().and_then(|u| url::Url::parse(&u).ok()),
+            });
+        }
+    }
+
+    /// Octets `range` de `loc` (moins si la ressource finit avant), en une seule requête, en
+    /// disant si le serveur a envoyé la ressource entière : l'appelant qui lit plusieurs plages
+    /// garde alors ce corps ([`crate::ott::NetResolver`]). Défaut : [`Resolver::read_head`].
+    ///
+    /// # Errors
+    /// Celle de la requête, de l'ouverture ou de la lecture ; HTTP : `Status(416)` pour une plage
+    /// qui commence après la fin.
+    fn read_range(
+        &self,
+        loc: &Location,
+        range: std::ops::Range<u64>,
+    ) -> Result<RangeBody, IoError> {
+        self.read_head(loc, range).map(RangeBody::Range)
+    }
+
+    /// [`Resolver::read_head`] qui rend aussi la taille de la ressource, sans autre requête : la
+    /// lecture de la tête d'un segment tient lieu de sondage. Défaut : [`Resolver::open`], puis
+    /// lecture positionnelle bornée à la longueur.
+    ///
+    /// # Errors
+    /// Comme [`Resolver::read_head`] ; HTTP : `Status(416)` pour une ressource vide.
+    fn read_sized(
+        &self,
+        loc: &Location,
+        range: std::ops::Range<u64>,
+    ) -> Result<SizedHead, IoError> {
+        let src = self.open(loc)?;
+        let size = src.len();
+        let end = range.end.min(size);
+        let bytes = if range.start < end {
+            read_range(&src, range.start..end)?
+        } else {
+            Vec::new()
+        };
+        Ok(SizedHead {
+            bytes,
+            size: Some(size),
+            ranged: true,
+        })
+    }
+}
+
+/// `loc` montré dans une erreur.
+fn shown(loc: &Location) -> String {
+    match loc {
+        Location::File(p) => p.display().to_string(),
+        Location::Url(u) => crate::ott::shown_url(u),
+        Location::Variant { .. } => String::new(),
+    }
+}
+
+/// Ce que rend [`Resolver::read_if`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadIf {
+    pub bytes: Vec<u8>,
+    /// `bytes` est la ressource entière ; faux : son début, refusé.
+    pub whole: bool,
+    /// Emplacement après redirection, si la ressource en a un.
+    pub location: Option<url::Url>,
+}
+
+/// Octets rendus par [`Resolver::read_sized`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SizedHead {
+    pub bytes: Vec<u8>,
+    /// Taille entière de la ressource, si la réponse la donne (HTTP : `Content-Range`, ou
+    /// `Content-Length` d'un serveur sans `Range`).
+    pub size: Option<u64>,
+    /// Faux : le serveur ignore `Range` (une plage lointaine fait lire tout ce qui la précède).
+    pub ranged: bool,
+}
+
+/// Octets rendus par [`Resolver::read_range`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RangeBody {
+    /// La plage demandée, plus courte si la ressource finit avant.
+    Range(Vec<u8>),
+    /// La ressource entière : le serveur ignore `Range`. À garder plutôt qu'à redemander.
+    Whole(Vec<u8>),
 }
 
 /// Échec d'ouverture qui dit que la ressource n'existe pas : fichier absent, statut 404 ou 410.
@@ -337,6 +453,9 @@ pub struct VariantInput {
     /// l'état de manifeste du moteur) : la table devient `before`, les segments listés, puis
     /// `after`. `None` : segments listés seuls.
     pub reconstructed: Option<Arc<crate::ott::Reconstructed>>,
+    /// DASH : index des `SegmentBase` déjà lus par le contrôle de fond et fichiers entiers des
+    /// serveurs sans `Range`, **un par session**. `None` : propres à cette ouverture (et HLS).
+    pub dash_indexes: Option<Arc<crate::ott::DashIndexes>>,
 }
 
 impl std::fmt::Debug for VariantInput {
@@ -444,6 +563,10 @@ pub enum OpenError {
     /// Ressource absente.
     #[error("ressource absente")]
     NotFound,
+    /// Variante, rendu ou Representation absent d'une copie locale (`NET.DL.02`, `NET.DL.03`) :
+    /// pas choisi à la copie, ou aucun de ses fichiers reçu.
+    #[error("absent de la copie locale")]
+    NotCopied,
     #[error("format non reconnu")]
     Unrecognized,
     #[error("aucune vidéo")]
@@ -468,6 +591,11 @@ pub enum OpenError {
     /// ([`Registry::open_with_init`], MP4.FRAG.01) : rien n'est ouvert.
     #[error("segment d'initialisation incompatible : {0:?}")]
     InitIncompatible(InitMismatch),
+    /// MPD refusé par sa lecture (`ma_dash::parse`) : encodage, XML mal formé, racine autre que
+    /// `MPD`, `DOCTYPE`, borne dépassée ; message de [`ma_dash::DashError::id`] (paramètres
+    /// `root`, `limit`).
+    #[error("MPD refusé : {0}")]
+    Dash(ma_dash::DashError),
 }
 
 impl OpenError {
@@ -478,6 +606,7 @@ impl OpenError {
             OpenError::Empty => OpenError::Empty,
             OpenError::AccessDenied => OpenError::AccessDenied,
             OpenError::NotFound => OpenError::NotFound,
+            OpenError::NotCopied => OpenError::NotCopied,
             OpenError::Unrecognized => OpenError::Unrecognized,
             OpenError::NoVideo => OpenError::NoVideo,
             OpenError::Io(e) => OpenError::Io(copy_io(e)),
@@ -486,6 +615,7 @@ impl OpenError {
             OpenError::AnalysisSettings(e) => OpenError::AnalysisSettings(*e),
             OpenError::WorkspaceFull => OpenError::WorkspaceFull,
             OpenError::InitIncompatible(m) => OpenError::InitIncompatible(m.clone()),
+            OpenError::Dash(e) => OpenError::Dash(e.clone()),
         }
     }
 
@@ -496,6 +626,7 @@ impl OpenError {
             OpenError::Empty => OPEN_EMPTY.id,
             OpenError::AccessDenied => OPEN_ACCESS_DENIED.id,
             OpenError::NotFound => OPEN_NOT_FOUND.id,
+            OpenError::NotCopied => OPEN_NOT_COPIED.id,
             OpenError::Unrecognized => OPEN_UNRECOGNIZED.id,
             OpenError::NoVideo => OPEN_NO_VIDEO.id,
             OpenError::Io(_) => OPEN_IO.id,
@@ -504,6 +635,7 @@ impl OpenError {
             OpenError::AnalysisSettings(_) => OPEN_ANALYSIS_SETTINGS.id,
             OpenError::WorkspaceFull => ma_store::WORKSPACE_FULL.id,
             OpenError::InitIncompatible(_) => MP4_INIT_INCOMPATIBLE.id,
+            OpenError::Dash(e) => e.id(),
         }
     }
 }
@@ -838,7 +970,8 @@ impl std::fmt::Debug for Registry {
 }
 
 impl Registry {
-    /// Lecteurs du MVP, dans l'ordre : HLS (tête `#EXTM3U`), BMFF (MP4, MOV), TS, puis ES bruts
+    /// Lecteurs du MVP, dans l'ordre : HLS (tête `#EXTM3U`), DASH (racine `MPD`, R35), BMFF (MP4,
+    /// MOV), TS, puis ES bruts
     /// (à compléter sans refonte : [`Registry::with`]).
     #[must_use]
     pub fn mvp_readers() -> Vec<Box<dyn FormatReader>> {
@@ -865,6 +998,7 @@ impl Registry {
     fn mvp_readers_with(o: OpenOptions) -> Vec<Box<dyn FormatReader>> {
         vec![
             Box::new(HlsReader::new(Self::ts_reader(&o)).with_bmff(Self::bmff_reader(&o))),
+            Box::new(DashReader),
             Box::new(Self::bmff_reader(&o)),
             Box::new(Self::ts_reader(&o)),
             Box::new(EsReader {
@@ -874,7 +1008,7 @@ impl Registry {
         ]
     }
 
-    /// Registre du MVP : HLS, BMFF, TS, puis ES bruts ; `mvp_with(AnalysisOptions::default())`.
+    /// Registre du MVP : HLS, DASH, BMFF, TS, puis ES bruts ; `mvp_with(AnalysisOptions::default())`.
     #[must_use]
     pub fn mvp() -> Registry {
         Registry::mvp_with(AnalysisOptions::default())
@@ -1030,7 +1164,7 @@ impl Registry {
     /// Le média rendu a [`MediaFile::ott`] rempli. La base est supprimée si l'ouverture échoue.
     ///
     /// # Errors
-    /// `NotFound` (variante ou rendu inconnu), `Io` (playlist injoignable à l'ouverture du
+    /// `NotFound` (variante ou rendu inconnu), `NotCopied` (absent d'une copie locale), `Io` (playlist injoignable à l'ouverture du
     /// manifeste, segments illisibles), `Abandoned` (jeton levé), `Unrecognized` (variante qui
     /// n'est ni un TS ni du fMP4), celles du lecteur TS.
     pub fn open_variant(

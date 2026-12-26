@@ -35,7 +35,6 @@ use ma_core::{AuReadError, AuSource, Codec, FrameEntry};
 use ma_io::{BlockCache, IoError, IoStats, NetErrorKind, Source, SourceHealth};
 use ma_store::{Store, StoreError, StoreOptions, shared_workspace};
 
-use crate::es_read::read_es;
 use crate::file::published;
 use crate::file::{BaseGuard, Direct, TsFile};
 use crate::index::{AuInfo, IndexHandle, TsIndex};
@@ -320,12 +319,14 @@ impl TsAuSource {
             self.revalidate()?;
         }
         self.gate(au)?;
-        read_es(&*self.io, self.format, self.pid, au.start, au.end, buf).or_else(|e| {
-            buf.clear();
-            self.revalidate()?;
-            self.gate(au)?;
-            Err(e)
-        })
+        self.index
+            .read_es(&*self.io, self.pid, au, buf)
+            .or_else(|e| {
+                buf.clear();
+                self.revalidate()?;
+                self.gate(au)?;
+                Err(e)
+            })
     }
 }
 

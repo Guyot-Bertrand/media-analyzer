@@ -20,15 +20,29 @@ use ma_io::NetErrorKind;
 use ma_store::SegCache;
 use url::Url;
 
-use super::{MAX_SEGMENTS, shown_url};
+use super::{MAX_SEGMENTS, OttFormat, shown_url};
 
 /// Provenance d'un segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SegmentOrigin {
-    /// Listé par la playlist, à cette ligne (à partir de 1).
+    /// Listé par la playlist, à cette ligne (à partir de 1) ; DASH : ligne du `SegmentURL`, ou
+    /// celle du `SegmentBase` pour une référence de son `sidx`.
     Listed { line: u32 },
     /// Reconstitué (absent de la playlist).
     Reconstructed,
+    /// Calculé d'un `SegmentTemplate` (DASH).
+    Computed,
+}
+
+/// Place d'un segment dans un MPD DASH.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DashSeg {
+    /// Rang de sa Period (à partir de 0).
+    pub period: u32,
+    /// `$Number$` (modèle), ou numéro de la liste ; `None` pour une référence d'un `sidx`.
+    pub number: Option<u64>,
+    /// `$Time$` ; `None` hors d'un modèle.
+    pub time: Option<u64>,
 }
 
 /// Clé de chiffrement en vigueur sur un segment (copie à plat de `ma_hls::Key`).
@@ -44,6 +58,8 @@ pub struct KeyInfo {
 /// Segment à lire, tel que le manifeste le décrit.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SegmentPlan {
+    /// Numéro de séquence ; DASH : `(period << 32) | rang dans la Period` (clé d'alignement,
+    /// jamais montrée).
     pub seq: u64,
     /// URI résolue.
     pub uri: Url,
@@ -56,11 +72,15 @@ pub struct SegmentPlan {
     pub byterange: Option<ByteRange>,
     /// `EXT-X-DISCONTINUITY` précède ce segment.
     pub discontinuity: bool,
+    /// `EXT-X-GAP` : déclaré absent par la playlist, jamais demandé au serveur.
+    pub gap: bool,
     /// Clé en vigueur, partagée par tous les segments qui l'ont (une allocation par clé).
     pub key: Option<Arc<KeyInfo>>,
     /// Section d'initialisation du segment : rang dans la liste des inits
     /// ([`super::SegmentedSource::build_with_inits`]) ; `None` pour un TS.
     pub init: Option<u32>,
+    /// Place dans le MPD ; `None` pour HLS.
+    pub dash: Option<DashSeg>,
 }
 
 /// Section d'initialisation (`EXT-X-MAP`) à lire, telle que le manifeste la décrit.
@@ -109,7 +129,7 @@ pub struct SegmentMarks {
     /// Changement de section d'initialisation (`EXT-X-MAP`) : l'init du segment diffère de celui
     /// du segment précédent ; ses octets précèdent le segment.
     pub init_change: bool,
-    /// Changement de période (DASH) ; jamais en M8.
+    /// Changement de Period (DASH) : 1er segment d'une Period autre que celle du précédent.
     pub period_change: bool,
     /// Suit un segment absent.
     pub after_missing: bool,
@@ -132,12 +152,18 @@ pub struct SegmentRow {
     pub source_range: Option<Range<u64>>,
     /// Section d'initialisation du segment ([`SegmentTable::inits`]) ; `None` pour un TS.
     pub init: Option<u32>,
+    /// Place dans le MPD ; `None` pour HLS.
+    pub dash: Option<DashSeg>,
     pub marks: SegmentMarks,
     pub key: Option<KeyInfo>,
+    /// Déclaré absent par la playlist (`EXT-X-GAP`) : `state` est `Missing` sans qu'aucune requête
+    /// ne soit partie, et ce n'est pas un défaut.
+    pub gap: bool,
     pub state: SegmentState,
 }
 
 /// Partie fixe d'une ligne.
+#[allow(clippy::struct_excessive_bools)] // marques indépendantes
 #[derive(Debug)]
 pub(crate) struct Fixed {
     pub(crate) seq: u64,
@@ -150,12 +176,30 @@ pub(crate) struct Fixed {
     /// Le segment est toute sa ressource (pas d'`EXT-X-BYTERANGE`).
     pub(crate) whole: bool,
     pub(crate) discontinuity: bool,
+    /// Déclaré absent par la playlist (`EXT-X-GAP`).
+    pub(crate) gap: bool,
     /// Clé partagée par les segments consécutifs qui ont la même.
     pub(crate) key: Option<Arc<KeyInfo>>,
     /// Section d'initialisation (rang dans `inits`).
     pub(crate) init: Option<u32>,
     /// L'init diffère de celui du segment précédent (ses octets précèdent le segment).
     pub(crate) init_change: bool,
+    /// Place dans le MPD ; `None` pour HLS.
+    pub(crate) dash: Option<DashSeg>,
+}
+
+impl Fixed {
+    /// Numéro montré de la ligne : numéro de séquence en HLS ; `$Number$`, à défaut `$Time$`, à
+    /// défaut rang dans la Period en DASH.
+    pub(crate) fn shown_number(&self) -> u64 {
+        match &self.dash {
+            None => self.seq,
+            Some(d) => d
+                .number
+                .or(d.time)
+                .unwrap_or(self.seq & u64::from(u32::MAX)),
+        }
+    }
 }
 
 /// Partie fixe d'une section d'initialisation.
@@ -196,6 +240,8 @@ struct Dyn {
 /// Table des segments d'une variante (voir le module).
 pub struct SegmentTable {
     fixed: Vec<Fixed>,
+    /// Lignes du manifeste, sans les segments reconstitués avant et après elles.
+    listed: Range<usize>,
     dynamic: Mutex<Vec<Dyn>>,
     inits: Vec<InitFixed>,
     /// État de chaque init (`Cached` jamais retenu : il se lit dans le cache).
@@ -229,7 +275,7 @@ impl SegmentTable {
         cache: Arc<SegCache>,
     ) -> SegmentTable {
         let mut dynamic = Vec::with_capacity(fixed.len());
-        let mut disc = Vec::new();
+        let (mut disc, mut lost) = (Vec::new(), Vec::new());
         let mut prev_missing = false;
         for (i, (f, m)) in fixed.iter().zip(missing).enumerate() {
             // Changement d'init (pas celui de tête) : discontinuité au début de l'init.
@@ -238,7 +284,9 @@ impl SegmentTable {
             {
                 disc.push(x.virt.start);
             }
-            if f.discontinuity || prev_missing {
+            if prev_missing {
+                lost.push(f.virt.start);
+            } else if f.discontinuity {
                 disc.push(f.virt.start);
             }
             dynamic.push(Dyn {
@@ -261,13 +309,17 @@ impl SegmentTable {
                 None => SegmentState::Unread,
             })
             .collect();
+        let known = |f: &Fixed| f.origin != SegmentOrigin::Reconstructed;
+        let first = fixed.iter().position(known).unwrap_or(0);
+        let listed = first..fixed.iter().rposition(known).map_or(first, |k| k + 1);
         SegmentTable {
+            listed,
             fixed,
             dynamic: Mutex::new(dynamic),
             inits,
             init_states: Mutex::new(init_states),
             total,
-            disc: Discontinuities::new(disc),
+            disc: Discontinuities::with_lost(disc, &lost),
             cache,
             messages: Mutex::new(Vec::new()),
             cache_full_reported: AtomicBool::new(false),
@@ -287,6 +339,35 @@ impl SegmentTable {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.fixed.is_empty()
+    }
+
+    /// Place dans le MPD et provenance de chaque ligne, dans l'ordre (vide pour HLS).
+    pub fn dash_places(&self) -> impl Iterator<Item = (DashSeg, SegmentOrigin)> + '_ {
+        self.fixed.iter().filter_map(|f| Some((f.dash?, f.origin)))
+    }
+
+    /// DASH : ligne du segment du MPD (pas reconstitué) que les messages du contrôle nomment
+    /// `segment` dans la Period `period` : son `$Number$`, sinon son rang dans la Period. Deux
+    /// recherches dichotomiques : les Period, puis les numéros d'une Period, se suivent.
+    #[must_use]
+    pub fn dash_index(&self, period: u32, segment: u64) -> Option<u32> {
+        let rows = &self.fixed[self.listed.clone()];
+        let key = |f: &Fixed| {
+            let d = f.dash?;
+            Some((d.period, d.number.unwrap_or(f.seq & u64::from(u32::MAX))))
+        };
+        let at = rows.partition_point(|f| key(f) < Some((period, segment)));
+        (key(rows.get(at)?) == Some((period, segment)))
+            .then(|| u32::try_from(self.listed.start + at).ok())?
+    }
+
+    /// HLS : ligne du numéro de séquence `seq`. La numérotation croît, avec des trous (URI
+    /// illisible).
+    #[must_use]
+    pub fn seq_index(&self, seq: u64) -> Option<u32> {
+        let i = self.fixed.partition_point(|f| f.seq < seq);
+        let found = self.fixed.get(i)?.seq == seq;
+        found.then(|| u32::try_from(i).ok())?
     }
 
     /// Lignes `from..from + count` (moins à la fin de la table).
@@ -326,14 +407,31 @@ impl SegmentTable {
             virt: f.virt.clone(),
             source_range: f.source_range.clone(),
             init: f.init,
+            dash: f.dash,
             marks: SegmentMarks {
                 discontinuity: f.discontinuity,
                 init_change: f.init_change && i > 0,
-                period_change: false,
+                period_change: self.period_change(i),
                 after_missing: d.after_missing,
             },
             key: f.key.as_deref().cloned(),
+            gap: f.gap,
             state,
+        }
+    }
+
+    /// Le segment `i` ouvre une autre Period que celle du segment précédent (DASH).
+    fn period_change(&self, i: usize) -> bool {
+        let period = |k: usize| self.fixed[k].dash.map(|d| d.period);
+        i > 0 && period(i).is_some() && period(i) != period(i - 1)
+    }
+
+    /// Format du manifeste dont vient la table (famille de ses messages, R6).
+    pub(crate) fn format(&self) -> OttFormat {
+        if self.fixed.iter().any(|f| f.dash.is_some()) {
+            OttFormat::Dash
+        } else {
+            OttFormat::Hls
         }
     }
 
@@ -521,13 +619,18 @@ impl SegmentTable {
     /// (celui de son init s'il en change) entre dans les discontinuités et est rendu (`None` : pas
     /// de segment suivant).
     pub(crate) fn mark_missing(&self, i: u32, kind: NetErrorKind) -> Option<u64> {
+        self.lose(i, kind, self.fixed[i as usize].virt.start)
+    }
+
+    /// [`Self::mark_missing`] : octets perdus à partir de `from`.
+    fn lose(&self, i: u32, kind: NetErrorKind, from: u64) -> Option<u64> {
         {
             let mut d = self.dynamic();
             d[i as usize].state = SegmentState::Missing { kind };
             d.get_mut(i as usize + 1)?.after_missing = true;
         }
         let next = self.next_piece_start(i)?;
-        self.disc.push(next);
+        self.disc.push(from..next);
         Some(next)
     }
 
@@ -547,6 +650,6 @@ impl SegmentTable {
                 }
             }
         }
-        self.mark_missing(last, kind)
+        self.lose(last, kind, self.inits[k as usize].virt.start)
     }
 }

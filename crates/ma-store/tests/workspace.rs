@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ma_core::Param;
-use ma_store::{ReadLane, StoreError, StoreOptions, Workspace, work_dir_from};
+use ma_store::{ReadLane, StoreError, StoreOptions, TempWorkspace, Workspace, work_dir_from};
 
 fn names(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir(dir)
@@ -907,6 +907,11 @@ fn downloads_counted_and_emptied() {
         after.instance_bytes - before.instance_bytes,
         (1 << 20) + 1000
     );
+    // Fichier en cours de validation (lien dur, `.part` pas encore retiré) : compté une fois.
+    fs::hard_link(dl.join("a.ts"), dl.join("h/a.ts")).unwrap();
+    let linked = ws.usage().unwrap();
+    assert_eq!(linked.used_bytes, after.used_bytes);
+    assert_eq!(linked.instance_bytes, after.instance_bytes);
     ws.empty().unwrap();
     assert!(names(&dl).is_empty(), "{:?}", names(&dl));
     assert_eq!(ws.usage().unwrap().used_bytes, before.used_bytes);
@@ -918,4 +923,67 @@ fn downloads_counted_and_emptied() {
     fs::write(elsewhere.path().join("x"), b"x").unwrap();
     ws.empty().unwrap();
     assert!(elsewhere.path().join("x").exists());
+}
+
+/// Fichier téléchargé `a.ts`, arborescence d'une copie HLS et base ouverte dans `ws`.
+fn fill(ws: &Arc<Workspace>) -> Arc<ma_store::Store> {
+    let dl = ws.downloads_dir().unwrap();
+    fs::write(dl.join("a.ts"), b"a").unwrap();
+    fs::create_dir_all(dl.join("h/p")).unwrap();
+    fs::write(dl.join("h/p/s.ts"), b"s").unwrap();
+    ws.create_store(StoreOptions::default()).unwrap()
+}
+
+/// Un espace temporaire (tests) disparaît avec ses téléchargements ; un lien posé dedans n'est
+/// pas suivi.
+#[test]
+fn temporary_dir_is_removed_with_its_downloads() {
+    let outside = private_tempdir();
+    fs::write(outside.path().join("garde.ts"), b"x").unwrap();
+    let ws = Arc::new(Workspace::temporary().unwrap());
+    let dir = ws.dir().to_owned();
+    drop(fill(&ws));
+    std::os::unix::fs::symlink(outside.path(), dir.join("downloads/lien")).unwrap();
+    drop(ws);
+    assert!(!dir.exists(), "{:?}", names(&dir));
+    assert_eq!(names(outside.path()), ["garde.ts"]);
+}
+
+/// [`TempWorkspace`] : dossier supprimé à la fin du test, même si un fil détaché tient encore
+/// l'espace (le processus peut finir avant lui), même si le test échoue.
+#[test]
+fn temp_workspace_is_removed_while_still_held_and_on_panic() {
+    let ws = TempWorkspace::new().unwrap();
+    let dir = ws.dir().to_owned();
+    let store = fill(&ws);
+    let held = Arc::clone(&ws);
+    let failed = std::thread::spawn(move || {
+        let _ws = ws;
+        panic!("échec voulu");
+    })
+    .join();
+    assert!(failed.is_err());
+    assert!(!dir.exists(), "{:?}", names(&dir));
+    // Le détenteur restant ne recrée rien.
+    assert!(held.downloads_dir().is_err());
+    drop((store, held));
+    assert!(!dir.exists());
+}
+
+/// Un fichier téléchargé dans l'espace de travail du produit survit à la fin de l'instance et au
+/// démarrage de la suivante : seul « Vider » le supprime.
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn downloads_survive_the_end_of_an_instance() {
+    let d = private_tempdir();
+    let (ws, _) = Workspace::open(d.path()).unwrap();
+    let ws = Arc::new(ws);
+    drop(fill(&ws));
+    drop(ws);
+    let (ws, _) = Workspace::open(d.path()).unwrap();
+    let dl = d.path().join("downloads");
+    assert_eq!(fs::read(dl.join("a.ts")).unwrap(), b"a");
+    assert_eq!(fs::read(dl.join("h/p/s.ts")).unwrap(), b"s");
+    ws.empty().unwrap();
+    assert!(names(&dl).is_empty(), "{:?}", names(&dl));
 }

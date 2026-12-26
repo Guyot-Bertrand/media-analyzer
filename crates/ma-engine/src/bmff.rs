@@ -420,6 +420,7 @@ pub(crate) fn sample_view(
 pub(crate) fn fragment_segments(
     media: &dyn MediaFile,
     name: &str,
+    video: Option<u32>,
     (from, count): (u32, u32),
     cancel: &dyn Fn() -> bool,
 ) -> Result<SegmentPage, ApiError> {
@@ -429,24 +430,18 @@ pub(crate) fn fragment_segments(
     let indexed = media.progress().complete;
     let len = media.progress().bytes_total;
     let se = |e: ma_store::StoreError| convert::store_error(&e);
-    let rows = list.rows(from, count.min(crate::ott::MAX_OTT_PAGE).saturating_add(1));
+    let video = crate::ott::shown_video(media, video);
     let mut out = Vec::new();
-    for (i, r) in rows
-        .iter()
-        .enumerate()
-        .take(count.min(crate::ott::MAX_OTT_PAGE) as usize)
-    {
+    for r in list.rows(from, count.min(crate::ott::MAX_OTT_PAGE)) {
         if cancel() {
             return Err(ApiError::Cancelled);
         }
         let end = r.range.end.min(len.max(r.range.start));
-        let next_first = rows.get(i + 1).and_then(|n| n.first_frame).or_else(|| {
-            b.fragment_row(r.index.saturating_add(1))
-                .and_then(|n| n.first_frame)
-        });
-        let frames = r
-            .first_frame
-            .map(|f| f..next_first.unwrap_or(f.saturating_add(1)).max(f));
+        let frames = match video {
+            Some(v) => crate::ott::bmff_frames_in(media, b, v, &r.range)?,
+            None => None,
+        };
+        let first_frame = frames.as_ref().map(|f| f.start);
         let (errors, warnings) = store
             .span_counts(ReadLane::Query, r.range.start..end, frames)
             .map_err(se)?;
@@ -482,13 +477,19 @@ pub(crate) fn fragment_segments(
             errors,
             warnings,
             events: u32::try_from(events).unwrap_or(u32::MAX),
-            first_frame: r.first_frame,
+            first_frame,
             marks: Vec::new(),
+            origin: None,
+            period: None,
+            number: None,
+            time: None,
+            manifest_events: None,
         });
     }
     Ok(SegmentPage {
         total: list.len(),
         rows: out,
+        tallies: None,
     })
 }
 
@@ -574,8 +575,9 @@ pub(crate) fn fragment_timeline(
     (from_s, to_s): (Option<f64>, Option<f64>),
     cancel: &AtomicBool,
 ) -> Result<FragmentTimeline, ApiError> {
+    let shifts = ma_open::ott::presentation_shifts(media);
     let d = bmff_of(media)?
-        .fragment_timeline(from_s, to_s, cancel)
+        .fragment_timeline(from_s, to_s, shifts.as_ref(), cancel)
         .map_err(box_error)?;
     Ok(FragmentTimeline {
         blocks: d
@@ -586,6 +588,7 @@ pub(crate) fn fragment_timeline(
                 fragment: b.fragment,
                 track: b.track,
                 tfdt_s: b.tfdt_s,
+                start_s: b.start_s,
                 duration_s: b.duration_s,
                 rap: b.rap,
                 emsg: b.emsg,

@@ -18,6 +18,7 @@ import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { useApp } from "../../store/context";
 import { EngineFailure } from "../../api/errors";
 import { EmptyState, LoadingState, useFailureText, type Failure } from "../EmptyState/EmptyState";
+import { isDash } from "../StructureTree/dash";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { CopyContext, KeyValue, useCopyState } from "./KeyValue";
@@ -319,7 +320,7 @@ export function DataPanel({
       </div>
       <div role="tablist" aria-label={t("data-tabs")} className="dp-tabs">
         {tabs.map((id) => (
-          <Tooltip key={id} content={t(`data-tab-${id}-tip`)}>
+          <Tooltip key={id} content={t(id === "manifest" && isDash(manifest) ? "data-tab-manifest-dash-tip" : `data-tab-${id}-tip`)}>
             <button
               ref={(el) => {
                 if (el === null) tabRefs.current.delete(id);

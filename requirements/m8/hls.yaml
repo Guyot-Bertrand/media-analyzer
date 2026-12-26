@@ -22,6 +22,8 @@
     - L'offset implicite d'un 2e EXT-X-BYTERANGE est résolu à partir de la fin du précédent.
     - Un segment marqué EXT-X-DISCONTINUITY porte l'indicateur sur le bon segment.
     - Une playlist média ouverte directement, sans maître, est acceptée.
+    - "EXT-X-GAP (révision de la RFC 8216, §4.4.4.7) marque le segment suivant seulement : déclaré absent, il n'est ni demandé, ni copié, ni signalé en erreur, et de même la section d'initialisation que seuls de tels segments emploient ; la table le montre « absent (déclaré par EXT-X-GAP) », la suite est marquée discontinue, et une seule information hls-gap-segments par playlist donne leur nombre."
+    - "Un segment écarté à la lecture (URI illisible) garde son numéro de séquence : les suivants ne sont pas renumérotés, et sa discontinuité passe au suivant."
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 6
   status: implemented
@@ -89,31 +91,33 @@
 
 - id: HLS.CHECK.04
   title: Durée totale cohérente entre variantes
-  description: La durée totale de deux variantes vidéo ne diffère pas de plus d'un TARGETDURATION.
+  description: La durée totale de deux variantes vidéo ne diffère pas de plus d'un TARGETDURATION. Le contrôle ne lit que les playlists ; il vaut donc aussi pour des variantes chiffrées (AES-128).
   domain: F14
   lot: M8
   acceptance:
     - Deux variantes dont les durées totales diffèrent de plus d'un TARGETDURATION produisent l'avertissement hls-duration-mismatch.
     - Deux variantes dont l'écart est d'au plus un TARGETDURATION n'en produisent pas.
+    - Des variantes toutes en AES-128 sont comparées de même.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 12
   status: implemented
 
 - id: HLS.CHECK.05
   title: Nombre de segments cohérent entre variantes
-  description: Le nombre de segments ne diffère pas entre variantes vidéo dont les durées concordent.
+  description: Le nombre de segments ne diffère pas entre variantes vidéo dont les durées concordent, chiffrées ou non. En direct, il n'est pas comparé (les playlists sont lues à des instants différents).
   domain: F14
   lot: M8
   acceptance:
     - Un nombre de segments différent avec des durées concordantes produit l'avertissement hls-segment-count-mismatch.
     - Un nombre égal ne produit aucun message.
+    - Deux playlists en direct dont l'une a un segment de plus ne produisent aucun message.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 12
   status: implemented
 
 - id: HLS.CHECK.06
-  title: Segments injoignables
-  description: Chaque segment déclaré est sondé par une requête HEAD, ou par un GET de la plage du début si HEAD est refusé. Un statut en erreur produit un message qui cite le segment.
+  title: Playlists, sections d'initialisation et segments injoignables
+  description: Chaque segment déclaré est sondé par une requête HEAD, ou par un GET de la plage du début si HEAD est refusé. Un statut en erreur produit un message qui cite le segment. Une playlist média (variante ou rendu) ou une section d'initialisation (EXT-X-MAP) qui ne se lit pas est dite de même, avec sa raison.
   domain: F14
   lot: M8
   acceptance:
@@ -121,19 +125,31 @@
     - Avec HEAD refusé, le sondage passe par un GET de plage du début.
     - Un manifeste dont tous les segments répondent ne produit aucun message.
     - Le sondage ne dépasse pas 4 connexions simultanées.
+    - "Une playlist média injoignable, de variante ou de rendu, produit l'erreur hls-playlist-unreachable avec sa raison ; celles qui ne sont pas lues faute de budget sont comptées par ott-manifest-budget seulement."
+    - "Chaque section d'initialisation est lue une fois par playlist, même chiffrée : injoignable, erreur hls-init-unreachable ; joignable et lue en entier sans film MP4 (page HTML en 200), erreur hls-init-unreadable. L'en-tête d'un TS n'est pas un défaut, et une playlist AES-128 n'est pas jugée sur le contenu de son init. Une longueur 0 annoncée à HEAD ne suffit pas : la lecture tranche."
+    - "Un segment servi sans aucun octet, ce qu'une lecture confirme, produit l'erreur hls-segment-empty."
+    - "Un segment reconstitué absent ou vide n'est qu'une information : il n'est pas dans la playlist."
+    - "Au plus 1 000 messages de chaque sorte par variante ou rendu, et 20 000 par contrôle ; pour chaque variante et chaque sorte bornées, un hls-findings-capped situé, de la gravité des messages écartés, donne leur nombre ; au plus 1 000 de ces décomptes, les plus graves d'abord, puis un seul par sorte, sans variante, pour le reste (de même après une annulation)."
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 12
   status: implemented
 
 - id: HLS.CHECK.07
   title: Alignement des segments entre variantes
-  description: "Le début du segment k est comparé entre variantes vidéo différentes, par rapport à la variante de base (la 1re variante vidéo analysable). Ce contrôle n'a rien à voir avec l'alignement des pistes d'un programme sur une image (DATA.ALIGN.01) ni avec l'écart de multiplexage de 2 s : les libellés parlent d'« alignement des segments »."
+  description: "Le début du segment k est comparé entre variantes vidéo différentes, par rapport à la variante de base (la 1re variante vidéo dont une tête de segment est lue). Les numéros de séquence de deux playlists ne disent rien l'un de l'autre (RFC 8216 §4.3.3.2 et §6.3.2) : deux playlists closes par EXT-X-ENDLIST sont appariées par rang, sinon par numéro ; quand les instants montrent qu'un autre décalage constant met la plupart des segments en face, c'est lui qui sert. Ce contrôle n'a rien à voir avec l'alignement des pistes d'un programme sur une image (DATA.ALIGN.01) ni avec l'écart de multiplexage de 2 s : les libellés parlent d'« alignement des segments »."
   domain: F14
   lot: M8
   acceptance:
     - "Le premier PTS du segment k de deux variantes vidéo séparé de plus d'une demi-durée d'image (20 ms par défaut) produit un message hls-segment-misaligned : erreur si EXT-X-INDEPENDENT-SEGMENTS, sinon avertissement."
     - La tolérance se règle (ott.align_tolerance_ms ; 0 = demi-durée d'image mesurée) et n'a aucun effet sur l'alignement des pistes d'une image.
     - Les écarts sont donnés par rapport à la variante de base.
+    - "Deux variantes VOD de mêmes instants et d'EXT-X-MEDIA-SEQUENCE différents ne produisent aucun message ; en direct, une seule information hls-media-sequence-shifted donne le décalage. La table d'alignement suit le même appariement."
+    - "Un segment de plus en tête d'une seule variante VOD (RFC 8216 §6.2.4) ne met pas les autres en défaut : même décalage cherché, même information. Une ligne d'avant le numéro 0 de la base n'est pas dans la table."
+    - "Limite : des instants faux d'un nombre entier de segments ne se distinguent pas d'une numérotation décalée ; ils sont dits par hls-media-sequence-shifted (information)."
+    - "Les écarts d'une variante sont signalés quand elle et la base sont entièrement sondées ; la table se remplit au fil de l'eau."
+    - "Un vrai défaut derrière un décalage de numéros reste signalé, au numéro de sa playlist."
+    - "Si aucune tête de la base n'est lisible, la variante lisible suivante devient la base, dans le contrôle comme dans la table."
+    - "Les têtes d'une variante SAMPLE-AES, ou d'une de ses formes (SAMPLE-AES-CTR), sont lues : son conteneur est en clair."
     - Le libellé du message dit « alignement des segments ».
   levels: [unit]
   source: spec M8 §3.3, §3.5 ; plan M8a, Tâche 12
@@ -159,6 +175,7 @@
   acceptance:
     - Un CODECS faux produit l'avertissement hls-codecs-mismatch.
     - Un CODECS exact ne produit aucun message.
+    - En fMP4, le profil et le niveau viennent de l'init (avcC, hvcC). Inconnus, ils ne sont pas affichés.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 12
   status: implemented
@@ -171,17 +188,19 @@
   acceptance:
     - Une RESOLUTION fausse produit l'avertissement hls-resolution-mismatch.
     - Une RESOLUTION exacte ne produit aucun message.
+    - "RESOLUTION peut être la taille codée ou la taille en pixels carrés (rapport d'aspect des pixels appliqué, à un pixel près) ; en fMP4, aussi celle de la piste (tkhd)."
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 12
   status: implemented
 
 - id: HLS.CHECK.11
   title: BANDWIDTH et AVERAGE-BANDWIDTH contre le débit mesuré
-  description: Le débit crête mesuré sur les segments sondés (taille × 8 / durée déclarée) est comparé à BANDWIDTH ; AVERAGE-BANDWIDTH est comparé au débit moyen mesuré. Les deux couvrent le flux de variante entier (RFC 8216 §4.3.4.2) ; le débit moyen du rendu audio séparé du groupe AUDIO (DEFAULT=YES, à défaut le premier) s'ajoute à celui de la vidéo. Chaque variante d'une playlist partagée est contrôlée.
+  description: "Le débit crête mesuré sur les segments sondés est comparé à BANDWIDTH : c'est, comme le définit la RFC 8216 §4.1, le plus grand débit (somme des tailles × 8 / somme des durées déclarées) d'un groupe de segments contigus dont la durée totale est comprise entre 0,5 et 1,5 durée cible ; AVERAGE-BANDWIDTH est comparé au débit moyen mesuré. Les deux couvrent le flux de variante entier (RFC 8216 §4.3.4.2) ; le débit moyen du rendu audio séparé du groupe AUDIO (DEFAULT=YES, à défaut le premier) s'ajoute à celui de la vidéo. Chaque variante d'une playlist partagée est contrôlée."
   domain: F14
   lot: M8
   acceptance:
-    - Un débit crête supérieur à BANDWIDTH × 1,10 produit l'avertissement hls-bandwidth-exceeded.
+    - Un débit crête supérieur à BANDWIDTH × 1,10 produit l'avertissement hls-bandwidth-exceeded, qui cite le 1er segment du groupe.
+    - Un dernier segment de 0,04 s, plus court que la moitié de la durée cible, ne fait pas à lui seul un débit crête.
     - Un écart de plus de 10 % avec AVERAGE-BANDWIDTH produit l'avertissement hls-average-bandwidth-off.
     - Débit du rendu audio séparé inconnu, AVERAGE-BANDWIDTH n'est pas contrôlé et l'information hls-average-bandwidth-unchecked le dit.
     - Un manifeste cohérent ne produit aucun message.
@@ -215,12 +234,13 @@
 
 - id: HLS.CHECK.14
   title: CUE-OUT et SCTE35-OUT appariés
-  description: Un EXT-X-CUE-OUT sans EXT-X-CUE-IN, ou un SCTE35-OUT sans SCTE35-IN de même ID, est signalé.
+  description: Un EXT-X-CUE-OUT sans EXT-X-CUE-IN, ou un SCTE35-OUT sans SCTE35-IN de même ID, est signalé dans une playlist close (EXT-X-ENDLIST) ; sans elle, le retour n'est peut-être pas encore publié.
   domain: F14
   lot: M8
   acceptance:
     - Un CUE-OUT sans CUE-IN produit l'avertissement hls-cue-unmatched.
     - Un SCTE35-OUT sans SCTE35-IN de même ID produit le même avertissement.
+    - Sans EXT-X-ENDLIST, une coupure ouverte ne produit aucun message.
     - Des balises appariées ne produisent aucun message.
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 6

@@ -49,10 +49,13 @@ body{margin:0}
           <dc-import name="FragmentInit" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" hint-size="100%,100%"></dc-import>
         </sc-if>
         <sc-if value="{{isSyntax}}" hint-placeholder-val="{{ false }}">
-          <dc-import name="SyntaxView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" hint-size="100%,100%"></dc-import>
+          <dc-import name="SyntaxView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" sheet="{{synSheet}}" raw="{{synRaw}}" hexpanel="{{synHex}}" hint-size="100%,100%"></dc-import>
         </sc-if>
         <sc-if value="{{isTransport}}" hint-placeholder-val="{{ false }}">
           <dc-import name="TransportView" lang="{{lang}}" theme="{{theme}}" indexing="{{indexing}}" compact="{{compact}}" source="{{source}}" hint-size="100%,100%"></dc-import>
+        </sc-if>
+        <sc-if value="{{isTiming}}" hint-placeholder-val="{{ false }}">
+          <dc-import name="TimingView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" ex="{{timingEx}}" unit="{{timingUnit}}" hints="{{timingHints}}" layout="{{timingLayout}}" state="{{timingState}}" hint-size="100%,100%"></dc-import>
         </sc-if>
         <sc-if value="{{isBitrate}}" hint-placeholder-val="{{ false }}">
           <dc-import name="BitrateView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" hint-size="100%,100%"></dc-import>
@@ -73,6 +76,9 @@ body{margin:0}
             </div>
           </div>
         </sc-if>
+        <sc-if value="{{isFiche}}" hint-placeholder-val="{{ false }}">
+          <dc-import name="FicheView" lang="{{lang}}" theme="{{theme}}" ex="hevc" compact="{{compact}}" raw="{{ficheRaw}}" hint-size="100%,100%"></dc-import>
+        </sc-if>
         <sc-if value="{{isBoxes}}" hint-placeholder-val="{{ false }}">
           <dc-import name="BoxesView" lang="{{lang}}" theme="{{theme}}" compact="{{compact}}" file="{{boxFile}}" alone="{{boxAlone}}" map="{{boxMap}}" sub="{{boxSub}}" hint-size="100%,100%"></dc-import>
         </sc-if>
@@ -83,7 +89,7 @@ body{margin:0}
     </div>
 
     <div style="width: {{dataW}}px; flex: none; position: relative; background: {{t.bg1}}">
-      <dc-import name="DataPanel" lang="{{lang}}" theme="{{theme}}" frame="{{cur}}" collapsed="{{compact}}" source="{{source}}" analyzed="{{analyzed}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
+      <dc-import name="DataPanel" lang="{{lang}}" theme="{{theme}}" tab="{{dataTab}}" frame="{{cur}}" collapsed="{{compact}}" source="{{source}}" analyzed="{{analyzed}}" origin="{{origin}}" hint-size="100%,100%"></dc-import>
     </div>
   </div>
 
@@ -110,20 +116,20 @@ body{margin:0}
   </div>
 
   <div style="height: 24px; flex: none; position: relative; border-top: 1px solid {{t.line}}">
-    <dc-import name="StatusBar" lang="{{lang}}" theme="{{theme}}" indexing="{{indexing}}" compact="{{compact}}" source="{{source}}" hint-size="100%,24px"></dc-import>
+    <dc-import name="StatusBar" lang="{{lang}}" theme="{{theme}}" indexing="{{indexing}}" compact="{{compact}}" source="{{source}}" conf="{{confStatus}}" bufpass="{{bufpass}}" hint-size="100%,24px"></dc-import>
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"source":{"editor":"enum","options":["ts","hls","cmaf","mp4","fragment","dash"],"default":"ts"},"analyzed":{"editor":"boolean","default":true},"tab":{"editor":"enum","options":["video","syntax","transport","bitrate","segments","manifest","variants","boxes"],"default":"video"},"boxmap":{"editor":"enum","options":["band","tab"],"default":"band"},"boxsub":{"editor":"enum","options":["tree","map"],"default":"tree"},"layout":{"editor":"enum","options":["desktop","laptop"],"default":"desktop"},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"subtab":{"editor":"enum","options":["segments","events","alignment"],"default":"segments"},"split":{"editor":"boolean","default":false},"menu":{"editor":"enum","options":["none","file"],"default":"none"},"$preview":{"width":1920,"height":1080}}'>
+<script type="text/x-dc" data-dc-script data-props='{"lang":{"editor":"enum","options":["fr","en"],"default":"fr"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"source":{"editor":"enum","options":["ts","ts264","hls","cmaf","mp4","fragment","dash"],"default":"ts"},"analyzed":{"editor":"boolean","default":true},"tab":{"editor":"enum","options":["video","syntax","fiche","timing","transport","bitrate","segments","manifest","variants","boxes"],"default":"video"},"boxmap":{"editor":"enum","options":["band","tab"],"default":"band"},"boxsub":{"editor":"enum","options":["tree","map"],"default":"tree"},"fiche":{"editor":"enum","options":["none","tab","syntax"],"default":"none"},"synraw":{"editor":"boolean","default":true},"synhex":{"editor":"boolean","default":true},"summary":{"editor":"enum","options":["led","status"],"default":"status"},"ficheraw":{"editor":"enum","options":["auto","hover","column"],"default":"auto"},"tunit":{"editor":"enum","options":["bands","pct"],"default":"bands"},"thints":{"editor":"enum","options":["selected","all"],"default":"selected"},"tlayout":{"editor":"enum","options":["auto","all","two","one"],"default":"auto"},"bufpass":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"layout":{"editor":"enum","options":["desktop","laptop"],"default":"desktop"},"indexing":{"editor":"range","min":0,"max":100,"step":1,"unit":"%","default":100},"subtab":{"editor":"enum","options":["segments","events","alignment"],"default":"segments"},"split":{"editor":"boolean","default":false},"menu":{"editor":"enum","options":["none","file"],"default":"none"},"$preview":{"width":1920,"height":1080}}'>
 const TH={dark:{bg0:'#0B0E13',bg1:'#12161D',bg2:'#181D26',bg3:'#222937',hov:'#1B212B',sel:'#2B2550',line:'#262D39',line2:'#384152',tx:'#E6EAF0',tx2:'#AEB7C4',tx3:'#8792A2',dis:'#6E7888',acc:'#A994FF',accTx:'#0B0E13'},light:{bg0:'#E6E9EF',bg1:'#FFFFFF',bg2:'#F4F6F9',bg3:'#E9EDF3',hov:'#F0F2F6',sel:'#ECE6FF',line:'#D8DDE5',line2:'#BCC5D1',tx:'#121820',tx2:'#3B4655',tx3:'#576274',dis:'#8A94A3',acc:'#6440D8',accTx:'#FFFFFF'}};
 const L={
   fr:{views:'Vues d’analyse',bottom:'Panneau bas',stream:'Flux sélectionné',variant:'Variante analysée',none:'Aucune variante analysée',master:'Manifeste maître',
-    tabs:{video:'Vidéo',syntax:'Syntaxe',transport:'Transport',bitrate:'Débits',segments:'Segments',manifest:'Manifeste',variants:'Variantes',boxes:'Boîtes'},
-    tips:{video:'Image décodée, zoom, composantes Y/U/V et grilles (Alt+1)',syntax:'Syntaxe bit à bit des paramètres actifs et de l’access unit (Alt+2)',transport:'Indicateurs TR 101 290 priorités 1 et 2 (Alt+3)',bitrate:'Débit dans le temps par PID (Alt+4)',segments:'Table des segments de la variante analysée : origine, durée, messages, événements (Alt+5)',manifest:'Texte du manifeste avec les messages en marge et les segments reconstitués (Alt+6)',variants:'Synthèse des variantes et rendus du manifeste maître, avec leur alignement (Alt+5)',boxes:'Arbre des boîtes ISO BMFF (MP4RA), tables paginées, octets et carte du fichier (Alt+7)'},
+    tabs:{timing:'Timing',fiche:'Fiche',video:'Vidéo',syntax:'Syntaxe',transport:'Transport',bitrate:'Débits',segments:'Segments',manifest:'Manifeste',variants:'Variantes',boxes:'Boîtes'},
+    tips:{timing:'Dérive des horodatages, remplissage des buffers du décodeur et défauts expliqués, sur un même axe de temps',fiche:'Fiche en clair de la vidéo : image, cadence, codage, couleur, HDR, accès, débit, avec le verdict de conformité de chaque ligne (Alt+8)',video:'Image décodée, zoom, composantes Y/U/V et grilles (Alt+1)',syntax:'Syntaxe bit à bit des paramètres actifs et de l’access unit (Alt+2)',transport:'Indicateurs TR 101 290 priorités 1 et 2 (Alt+3)',bitrate:'Débit dans le temps par PID (Alt+4)',segments:'Table des segments de la variante analysée : origine, durée, messages, événements (Alt+5)',manifest:'Texte du manifeste avec les messages en marge et les segments reconstitués (Alt+6)',variants:'Synthèse des variantes et rendus du manifeste maître, avec leur alignement (Alt+5)',boxes:'Arbre des boîtes ISO BMFF (MP4RA), tables paginées, octets et carte du fichier (Alt+7)'},
     report:'Rapport',reportTip:'Messages d’analyse (Ctrl+2)',events:'Événements',eventsTip:'Liste complète des événements de la variante : SCTE-35, ID3, EXT-X-DATERANGE, emsg (Ctrl+4)'},
   en:{views:'Analysis views',bottom:'Bottom panel',stream:'Selected stream',variant:'Analyzed variant',none:'No variant analyzed',master:'Master manifest',
-    tabs:{video:'Video',syntax:'Syntax',transport:'Transport',bitrate:'Bitrates',segments:'Segments',manifest:'Manifest',variants:'Variants',boxes:'Boxes'},
-    tips:{video:'Decoded picture, zoom, Y/U/V components and grids (Alt+1)',syntax:'Bit-level syntax of active parameter sets and current access unit (Alt+2)',transport:'TR 101 290 priority 1 and 2 indicators (Alt+3)',bitrate:'Bitrate over time per PID (Alt+4)',segments:'Segment table of the analyzed variant: origin, duration, messages, events (Alt+5)',manifest:'Manifest text with messages in the margin and reconstructed segments (Alt+6)',variants:'Summary of the master manifest’s variants and renditions, with their alignment (Alt+5)',boxes:'ISO BMFF box tree (MP4RA), paged tables, bytes and file map (Alt+7)'},
+    tabs:{timing:'Timing',fiche:'Sheet',video:'Video',syntax:'Syntax',transport:'Transport',bitrate:'Bitrates',segments:'Segments',manifest:'Manifest',variants:'Variants',boxes:'Boxes'},
+    tips:{timing:'Timestamp drift, decoder buffer fullness and explained defects, on one time axis',fiche:'Plain-language sheet of the video: picture, frame rate, coding, colour, HDR, access, bitrate, with each row’s compliance verdict (Alt+8)',video:'Decoded picture, zoom, Y/U/V components and grids (Alt+1)',syntax:'Bit-level syntax of active parameter sets and current access unit (Alt+2)',transport:'TR 101 290 priority 1 and 2 indicators (Alt+3)',bitrate:'Bitrate over time per PID (Alt+4)',segments:'Segment table of the analyzed variant: origin, duration, messages, events (Alt+5)',manifest:'Manifest text with messages in the margin and reconstructed segments (Alt+6)',variants:'Summary of the master manifest’s variants and renditions, with their alignment (Alt+5)',boxes:'ISO BMFF box tree (MP4RA), paged tables, bytes and file map (Alt+7)'},
     report:'Report',reportTip:'Analysis messages (Ctrl+2)',events:'Events',eventsTip:'Full list of the variant’s events: SCTE-35, ID3, EXT-X-DATERANGE, emsg (Ctrl+4)'}
 };
 const NUT={TRAIL_N:0,TRAIL_R:1,RASL_N:8,CRA_NUT:21};
@@ -134,6 +140,9 @@ const FRAMES=RAW.map(function(r,i){var d=r[0],p=r[1];var pkt=4140593+(d-12450)*3
 const ORAW=[[7195,7194,'B',38110],[7196,7195,'B',36420],[7197,7199,'P',121880],[7198,7197,'B',37260],[7199,7198,'B',35040],[7200,7200,'I',412330],[7201,7203,'P',118470],[7202,7201,'B',39880],[7203,7202,'B',37720],[7204,7206,'P',116350],[7205,7204,'B',36910]];
 const OPTS0=900000;
 const OFRAMES=ORAW.map(function(r,i){var d=r[0],p=r[1];var seg=415+Math.floor((p-7200)/150);return {d:d,p:p,type:r[2],size:r[3],nut:r[2]==='I'?'IDR':(r[2]==='P'?'non-IDR':'non-IDR'),nutId:r[2]==='I'?5:1,poc:(p-7200)*2,pts:OPTS0+p*3600,dts:OPTS0+(d-2)*3600,pts0:OPTS0,pkt:Math.round((d-7200)*1250/50)+ (d>=7200?0:1),byte:0,seg:p>=7200?415:414,segStart:d===7200,evt:d===7200,tags:r[2]==='I'?['SPS','PPS','SEI']:[],msg:'',ott:true};});
+/* Jeu TS H.264 1080i25 qui dérive (M8f) : images 84 825 à 84 835 autour de 00:56:33 */
+const TRAW=[[84825,84827,'P',96210],[84826,84825,'B',31880],[84827,84826,'B',30420],[84828,84830,'P',98760],[84829,84828,'B',32110],[84830,84833,'P',101450],[84831,84829,'B',29980],[84832,84831,'B',30770],[84833,84836,'P',97340],[84834,84834,'B',31090],[84835,84835,'B',30210]];
+const TFRAMES=TRAW.map(function(r,i){return {d:r[0],p:r[1],type:r[2],size:r[3],nut:r[2]==='P'?'non-IDR':'non-IDR',nutId:1,poc:(r[1]-84816)*2,pts:5400000+r[1]*3600,dts:5400000+(r[0]-2)*3600,pts0:5400000,pkt:0,byte:0,tags:[],msg:r[0]===84830?'err':'',ts264:true};});
 class Component extends DCLogic {
   renderVals() {
     const lang = this.props.lang ?? 'fr';
@@ -147,8 +156,10 @@ class Component extends DCLogic {
     const s = L[lang] || L.fr;
     const ott = source === 'hls' || source === 'cmaf' || source === 'dash';
     let keys;
-    if (source === 'ts') keys = ['video', 'syntax', 'transport', 'bitrate'];
-    else if (source === 'mp4') keys = ['video', 'syntax', 'transport', 'bitrate', 'boxes'];
+    const fiche = this.props.fiche ?? 'none';
+    if (source === 'ts') keys = fiche === 'tab' ? ['video', 'syntax', 'fiche', 'transport', 'bitrate', 'timing'] : ['video', 'syntax', 'transport', 'bitrate', 'timing'];
+    else if (source === 'ts264') keys = ['video', 'syntax', 'transport', 'bitrate', 'timing'];
+    else if (source === 'mp4') keys = ['video', 'syntax', 'transport', 'bitrate', 'timing', 'boxes'];
     else if (source === 'fragment') keys = ['video', 'syntax', 'boxes'];
     else if (!analyzed) keys = q1 === 'manifest' ? ['manifest'] : ['variants', 'manifest'];
     else keys = ['video', 'syntax', 'transport', 'bitrate', 'segments', 'manifest'];
@@ -156,7 +167,7 @@ class Component extends DCLogic {
     let tab = this.state.tab ?? this.props.tab ?? defTab;
     if (keys.indexOf(tab) < 0) tab = defTab;
     const leds = ott ? {syntax: 'ok', transport: 'warn', segments: 'err', manifest: 'err', variants: 'err'}
-      : (source === 'mp4' ? {syntax: 'ok', transport: 'info', boxes: 'err'} : (source === 'fragment' ? {syntax: 'ok', boxes: 'warn'} : {syntax: 'warn', transport: indexing < 100 ? 'run' : 'err'}));
+      : (source === 'mp4' ? {syntax: 'ok', transport: 'info', boxes: 'err', timing: 'info'} : (source === 'fragment' ? {syntax: 'ok', boxes: 'warn'} : (source === 'ts264' ? {syntax: 'ok', transport: 'ok', timing: 'err'} : {syntax: 'warn', fiche: 'warn', transport: indexing < 100 ? 'run' : 'err', timing: indexing < 100 ? 'run' : 'ok'})));
     const tabs = keys.map(k => {
       const lab = s.tabs[k];
       const tip = s.tips[k];
@@ -168,8 +179,8 @@ class Component extends DCLogic {
       };
     });
     const otty = ott || source === 'mp4';
-    const frSet = otty ? OFRAMES : FRAMES;
-    const fd = this.state.frame ?? (otty ? 7200 : 12450);
+    const frSet = source === 'ts264' ? TFRAMES : (otty ? OFRAMES : FRAMES);
+    const fd = this.state.frame ?? (source === 'ts264' ? 84830 : (otty ? 7200 : 12450));
     const cur = frSet.find(f => f.d === fd) || frSet[5];
     const split = !!this.props.split && tab === 'manifest';
     const bottomTabs = (this.props.bottom ?? 'report') === 'tabs' && !compact;
@@ -178,6 +189,7 @@ class Component extends DCLogic {
     if (ott && analyzed) { streamLabel = s.variant; streamDesc = source === 'dash' ? 'v1080 · H.264 · 1920 × 1080' : '1080p · H.264 · 1920 × 1080'; streamPid = source === 'hls' ? '0x0100' : 'track 1'; streamTip = 'https://packager-lab.local/live/ch1/1080p/index.m3u8'; }
     else if (ott) { streamLabel = s.none; streamDesc = s.master + ' · master.m3u8'; streamPid = ''; streamTip = 'https://packager-lab.local/live/ch1/master.m3u8'; }
     else if (source === 'mp4') { streamDesc = 'film.mp4 · H.264 · 1920 × 1080'; streamPid = 'track 1'; }
+    else if (source === 'ts264') { streamDesc = 'H.264 High 4.0 · 1920 × 1080i25'; streamPid = '0x0100'; }
     else if (source === 'fragment') { streamDesc = 'seg_0415.m4s · fMP4'; streamPid = 'track 1'; }
     return {
       t, s, lang, theme, compact, indexing, tabs, cur, fd, source, analyzed,
@@ -186,7 +198,7 @@ class Component extends DCLogic {
       frames: compact ? frSet.slice(2, 9) : frSet,
       pick: (d) => this.setState({frame: d}),
       isVideo: tab === 'video' && source !== 'fragment', isFragment: tab === 'video' && source === 'fragment',
-      isSyntax: tab === 'syntax', isTransport: tab === 'transport', isBitrate: tab === 'bitrate',
+      isSyntax: tab === 'syntax', isTiming: tab === 'timing', dataTab: tab === 'timing' ? 'ts' : 'seq', bufpass: this.props.bufpass ?? 100, timingState: Number(this.props.bufpass ?? 100) < 100 ? 'running' : 'ok', timingEx: source === 'ts264' ? 'h264drift' : (source === 'mp4' ? 'mp4' : 'hevc'), timingUnit: this.props.tunit ?? 'bands', timingHints: this.props.thints ?? 'selected', timingLayout: this.props.tlayout && this.props.tlayout !== 'auto' ? this.props.tlayout : (compact ? 'two' : 'all'), isFiche: tab === 'fiche', synSheet: fiche === 'syntax', synRaw: this.props.synraw ?? true, synHex: this.props.synhex ?? true, confStatus: (this.props.summary ?? 'status') === 'status' && source === 'ts' ? 'warn1' : 'none', ficheRaw: this.props.ficheraw ?? 'auto', isTransport: tab === 'transport', isBitrate: tab === 'bitrate',
       isSegments: tab === 'segments', isManifest: tab === 'manifest' && !split, isSplit: split, isVariants: tab === 'variants', isBoxes: tab === 'boxes', boxFile: source === 'fragment' ? 'segment' : 'mp4', boxAlone: source === 'fragment', boxMap: this.props.boxmap ?? 'band', boxSub: this.props.boxsub ?? 'tree',
       streamLabel, streamDesc, streamPid, streamTip,
       evTab: !bottomTabs, bottomTabs, showReport: !bottomTabs || btab === 'report', showEvents: bottomTabs && btab === 'events',

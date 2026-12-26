@@ -107,6 +107,16 @@ describe("manifest view", () => {
     expect(within(five).getByTestId("mf-count").getAttribute("data-tip")).toContain("Ligne 5\u00a0: 1 erreur, 1 avertissement, aucune information");
   });
 
+  test("the copy tooltip says what the copy is", async () => {
+    covers("UI.MANIFEST.01");
+    renderWithApp(<ManifestView manifest={tree()} />, { transport: engine(), state: READY });
+    await waitFor(() => expect(lines().length).toBeGreaterThan(0));
+    const tip = screen.getByTestId("mf-copy").getAttribute("data-tip") ?? "";
+    expect(tip).toContain("sans les lignes reconstituées");
+    expect(tip).toContain("identifiants des URL compris");
+    expect(tip).toContain("fins de ligne normalisées (LF)");
+  });
+
   test("hiding the reconstructed lines leaves exactly the original text, which is also what Copy copies", async () => {
     covers("UI.MANIFEST.01", "HLS.RECON.07");
     const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
@@ -223,6 +233,59 @@ describe("manifest view", () => {
     act(() => store.getState().showManifest({ type: "variant", variant: 1 }, 437));
     await waitFor(() => expect(activeRow()).toHaveAttribute("data-line", "437"));
     expect(lines().some((l) => l.dataset["line"] === "437")).toBe(true);
+  });
+
+  test("back to the tab: same playlist, place, active line, folded block and option; a shown request is not replayed, a new one wins", async () => {
+    covers("UI.MANIFEST.01", "RPT.POS.01");
+    const long = (uri: string): ManifestText => {
+      const out: ManifestText = { uri, lines: [reconstructedLine(0, "seg_0.ts"), reconstructedLine(1, "seg_1.ts")] };
+      for (let k = 1; k <= 600; k++) out.lines.push(manifestLine(k, k % 2 === 0 ? `seg_${k}.ts` : "#EXTINF:6.000,"));
+      return out;
+    };
+    const transport = engine({ master: MASTER, "variant:1": long("https://cdn.example/1080p.m3u8"), "variant:2": long("https://cdn.example/720p.m3u8") });
+    const { store, rerender } = renderWithApp(<ManifestView manifest={tree()} />, { transport, state: READY });
+    const back = async (): Promise<void> => {
+      rerender(<></>);
+      expect(screen.queryByTestId("mf-scroller")).toBeNull();
+      rerender(<ManifestView manifest={tree()} />);
+      await waitFor(() => expect(lines().length).toBeGreaterThan(0));
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    };
+    const scrollTo = (top: number): void => {
+      const el = screen.getByTestId("mf-scroller");
+      el.scrollTop = top;
+      fireEvent.scroll(el);
+    };
+    const seen = (): unknown => ({
+      playlist: screen.getByTestId("manifest-view").dataset["playlist"],
+      top: screen.getByTestId("mf-scroller").scrollTop,
+      first: lines()[0]?.dataset["line"],
+      active: activeRow()?.dataset["line"] ?? null,
+      rows: screen.getByTestId("mf-text-area").getAttribute("aria-rowcount"),
+      recon: screen.getByTestId<HTMLInputElement>("mf-show-recon").checked,
+    });
+    act(() => store.getState().showManifest({ type: "variant", variant: 2 }, 437));
+    await waitFor(() => expect(activeRow()).toHaveAttribute("data-line", "437"));
+    // Bloc replié en haut, puis plus loin dans le texte.
+    scrollTo(0);
+    fireEvent.click(screen.getByTestId("mf-block"));
+    scrollTo(100 * 22 + 9);
+    fireEvent.click(lines()[5] as HTMLElement);
+    let before = seen();
+    await back();
+    expect(seen()).toEqual(before);
+    fireEvent.click(screen.getByTestId("mf-show-recon"));
+    before = seen();
+    await back();
+    expect(seen()).toEqual(before);
+    // Autre playlist choisie pendant l'absence : elle, depuis le début ; puis une ligne demandée.
+    act(() => store.getState().showManifest({ type: "variant", variant: 1 }, null));
+    await back();
+    expect(seen()).toMatchObject({ playlist: "variant:1", top: 0, active: null });
+    rerender(<></>);
+    act(() => store.getState().showManifest({ type: "variant", variant: 1 }, 300));
+    await back();
+    expect(activeRow()).toHaveAttribute("data-line", "300");
   });
 
   test("a long line is read to its end from the keyboard: ← and → scroll it, and still fold a block", async () => {

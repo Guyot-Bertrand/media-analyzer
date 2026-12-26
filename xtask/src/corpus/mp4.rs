@@ -31,7 +31,7 @@ use super::{Entry, code_filter, codec_args, fnv1a64, non_empty, parse_dims, tmp_
 const TOOL_LIMIT: Duration = Duration::from_secs(600);
 /// Fils d'encodage fixés : la sortie de x264 dépend du nombre de fils, l'empreinte ne doit pas
 /// dépendre de la machine.
-const ENCODE_THREADS: &str = "4";
+pub(super) const ENCODE_THREADS: &str = "4";
 /// Schémas des `emsg` du corpus.
 pub(super) const SCHEME_SCTE35: &str = "urn:scte:scte35:2013:bin";
 pub(super) const SCHEME_ID3: &str = "https://aomedia.org/emsg/ID3";
@@ -158,7 +158,7 @@ fn is_mov(e: &Entry) -> bool {
 }
 
 /// Options de sortie déterministe (flux vidéo et audio).
-const BITEXACT: [&str; 8] = [
+pub(super) const BITEXACT: [&str; 8] = [
     "-fflags",
     "+bitexact",
     "-flags:v",
@@ -170,7 +170,7 @@ const BITEXACT: [&str; 8] = [
 ];
 
 /// Lance `cmd` (sortie capturée) dans [`TOOL_LIMIT`] ; erreur si l'outil échoue.
-fn run_tool(cmd: &mut Command) -> anyhow::Result<std::process::Output> {
+pub(super) fn run_tool(cmd: &mut Command) -> anyhow::Result<std::process::Output> {
     let name = cmd.get_program().to_string_lossy().into_owned();
     let out = crate::proc::output_limited(&name, cmd, TOOL_LIMIT)?;
     if !out.status.success() {
@@ -183,7 +183,7 @@ fn run_tool(cmd: &mut Command) -> anyhow::Result<std::process::Output> {
     Ok(out)
 }
 
-fn ffmpeg() -> Command {
+pub(super) fn ffmpeg() -> Command {
     let mut c = Command::new("ffmpeg");
     c.args(["-v", "error", "-y"]);
     c
@@ -352,7 +352,7 @@ fn ftyp_to_free(b: &mut [u8]) -> anyhow::Result<()> {
 }
 
 /// Spécification d'écriture d'un `emsg` du manifeste.
-fn emsg_spec(m: &Emsg) -> anyhow::Result<EmsgSpec> {
+pub(super) fn emsg_spec(m: &Emsg) -> anyhow::Result<EmsgSpec> {
     if ![SCHEME_SCTE35, SCHEME_ID3].contains(&m.scheme.as_str()) {
         bail!("emsg {} : schéma {} hors du corpus", m.id, m.scheme);
     }
@@ -498,7 +498,7 @@ fn build_evte(e: &Entry, es: &[u8]) -> anyhow::Result<Vec<u8>> {
 }
 
 /// Identifiant de système DRM d'un `pssh`, par nom.
-fn system_id(name: &str) -> anyhow::Result<[u8; 16]> {
+pub(super) fn system_id(name: &str) -> anyhow::Result<[u8; 16]> {
     let h = match name {
         "Widevine" => "edef8ba979d64acea3c827dcd51d21ed",
         "PlayReady" => "9a04f07998404286ab92e65be0885f95",
@@ -511,7 +511,7 @@ fn system_id(name: &str) -> anyhow::Result<[u8; 16]> {
 }
 
 /// Mode de chiffrement de `FFmpeg` pour un `scheme_type`.
-fn ffmpeg_scheme(scheme: &str) -> anyhow::Result<&'static str> {
+pub(super) fn ffmpeg_scheme(scheme: &str) -> anyhow::Result<&'static str> {
     match scheme {
         "cenc" => Ok("cenc-aes-ctr"),
         other => bail!("schéma {other} non produit par FFmpeg"),
@@ -1767,7 +1767,7 @@ fn folder_files(folder: &Path) -> anyhow::Result<Vec<(std::ffi::OsString, Vec<u8
 
 /// Octets de l'empreinte d'une entrée à plusieurs fichiers : pour chaque fichier, dans l'ordre
 /// des noms, nom, 0, longueur sur 8 octets, contenu.
-fn files_bytes(files: &[(std::ffi::OsString, Vec<u8>)]) -> Vec<u8> {
+pub(super) fn files_bytes(files: &[(std::ffi::OsString, Vec<u8>)]) -> Vec<u8> {
     let mut out = Vec::new();
     for (n, b) in files {
         out.extend_from_slice(n.as_encoded_bytes());

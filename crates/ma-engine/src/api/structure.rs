@@ -3,7 +3,10 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{AudioCodecName, BmffKindName, CodecName, OttFormatName, RenditionKindName};
+use super::{
+    AddressingName, AudioCodecName, BmffKindName, CodecName, DashContentName, DashRepInfo,
+    OttFormatName, RenditionKindName,
+};
 
 /// État agrégé d'un nœud (« Choix de conception ») : `Error` si un message d'erreur ou un
 /// indicateur en erreur concerne le nœud ou un descendant ; sinon `Warning` de même ; sinon
@@ -106,6 +109,47 @@ pub enum NodeKind {
         live: bool,
         /// Une clé d'une méthode autre que `NONE`.
         encrypted: bool,
+        /// Ajout v1 (M8d, DASH) : nombre de Period.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        periods: Option<u32>,
+    },
+    /// Ajout v1 (M8d) : Period d'un MPD (nœud `period:<p>`), au début `start_s` de la
+    /// présentation ; durée absente : Period ouverte d'un direct.
+    Period {
+        period: u32,
+        id: Option<String>,
+        start_s: f64,
+        duration_s: Option<f64>,
+    },
+    /// Ajout v1 (M8d) : `AdaptationSet` (nœud `aset:<p>:<a>`), comme `SetSummary`. Ses
+    /// Representations vidéo et audio sont des nœuds `variant:<n>` et `rendition:<n>`.
+    AdaptationSet {
+        period: u32,
+        aset: u32,
+        content: DashContentName,
+        codecs: Option<String>,
+        addressing: Option<AddressingName>,
+        lang: Option<String>,
+        protected: bool,
+    },
+    /// Ajout v1 (M8d) : Representation de texte ou d'images, qui n'est ni variante ni rendu
+    /// (nœud `rep:<p>:<a>:<r>`).
+    DashRepresentation {
+        period: u32,
+        aset: u32,
+        rep_id: String,
+        #[ts(type = "number | null")]
+        bandwidth: Option<u64>,
+        codecs: Option<String>,
+    },
+    /// Ajout v1 (M8d) : `EventStream` d'une Period (nœud `events:<p>:<s>`), de rang `stream` comme
+    /// `EventSourceView::DashEvent` ; `events` : ses `Event`.
+    EventStream {
+        period: u32,
+        stream: u32,
+        scheme: Option<String>,
+        events: u32,
     },
     /// Ajout v1 (M8a) : variante du manifeste (nœud `variant:<n>`) ; la variante analysée porte
     /// son sous-arbre TS (`ts`, programmes, PID). Compteurs : messages dont le paramètre
@@ -121,13 +165,18 @@ pub enum NodeKind {
         encrypted: bool,
         /// Playlist injoignable (comme `SegmentView.error`).
         error: Option<String>,
-        /// Durée listée (somme des `EXTINF`, s).
+        /// Durée listée (somme des `EXTINF`, s). DASH : durée des segments de `dash.segments`,
+        /// `None` tant qu'ils ne sont pas connus (index à lire ou illisible).
         listed_s: Option<f64>,
         /// Segments reconstitués connus.
         reconstructed: Option<u32>,
         /// Durée **mesurée** des segments reconstitués (s) ; `None` tant qu'elle n'est pas
         /// mesurée (jamais une estimation ; M8a ne la mesure pas encore).
         reconstructed_s: Option<f64>,
+        /// Ajout v1 (M8d) : sa Representation (DASH).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        dash: Option<DashRepInfo>,
     },
     /// Ajout v1 (M8a) : rendu du manifeste (`EXT-X-MEDIA`, nœud `rendition:<n>`).
     Rendition {
@@ -136,6 +185,15 @@ pub enum NodeKind {
         language: Option<String>,
         name: String,
         analyzed: bool,
+        /// Ajout v1 (M8d) : sa Representation (DASH).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        dash: Option<DashRepInfo>,
+        /// Ajout v1 (M8d) : playlist injoignable ou illisible (HLS), comme `VariantSummaryRow.error` ;
+        /// absent sinon, et pour un rendu absent d'une copie locale.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        error: Option<String>,
     },
     /// Ajout v1 (M8b) : racine d'un fichier ISO BMFF (`bmff`) : forme, marques du `ftyp` (ou du
     /// 1er `styp`), marque CMAF, nombre de fragments (fMP4) ; fragment seul : init manquant et
@@ -177,7 +235,8 @@ pub enum NodeKind {
 }
 
 /// Nœud de l'arbre : identifiant stable (`ts`, `pat`, `cat`, `sdt`, `prog:1`, `pid:256`,
-/// `video:0`, `file` ; M8a : `manifest`, `variant:1`, `rendition:0`), nature, état agrégé et
+/// `video:0`, `file` ; M8a : `manifest`, `variant:1`, `rendition:0` ; M8d : `period:0`,
+/// `aset:0:1`, `rep:0:1:0`, `events:0:0`), nature, état agrégé et
 /// compteurs des messages enregistrés des analyses courantes qui le concernent, lui ou un
 /// descendant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

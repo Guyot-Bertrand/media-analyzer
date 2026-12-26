@@ -11,5 +11,5 @@ MimeType=video/mp2t;video/MP2T;
 Icon=media-analyzer
 Terminal=false
 Categories=AudioVideo;Video;
-Keywords=video;stream;MPEG-TS;analyzer;
-Keywords[fr]=vidéo;flux;MPEG-TS;analyseur;
+Keywords=video;stream;MPEG-TS;MP4;MOV;fMP4;HLS;DASH;analyzer;
+Keywords[fr]=vidéo;flux;MPEG-TS;MP4;MOV;fMP4;HLS;DASH;analyseur;

@@ -88,6 +88,7 @@ impl Env {
             cancel: Arc::clone(&self.cancel),
             workspace: Arc::clone(&self.ws),
             reconstructed: None,
+            dash_indexes: None,
         };
         let store = self.ws.create_store(StoreOptions::default()).unwrap();
         self.registry
@@ -439,7 +440,7 @@ fn manifest_events_are_bounded() {
         .iter()
         .map(|r| match r.source {
             EventSource::ManifestLine { line } => line,
-            EventSource::Bytes { .. } => 0,
+            EventSource::Bytes { .. } | EventSource::DashEvent { .. } => 0,
         })
         .max()
         .unwrap()
@@ -549,4 +550,22 @@ fn dated_tag_declares_the_section_of_its_segment() {
             .iter()
             .any(|m| number(m) == u64::from(s))
     );
+}
+
+/// Les messages de cohérence citent le numéro de séquence (celui de la table), et la ligne dans
+/// `segment` (T-I3).
+#[ma_trace::covers("SEG.EVENT.03")]
+#[test]
+fn coherence_messages_give_the_sequence_number() {
+    let first = 2;
+    let mut spec = HlsSpec::new("ts_tracks", 1, SEGMENTS);
+    spec.window = Some((first, SEGMENTS - 1));
+    let e = env(&spec);
+    let v = e.variant();
+    let got = messages(v.as_ref(), NOT_DECLARED);
+    assert!(!got.is_empty());
+    for m in &got {
+        let row = m.params.iter().find(|(n, _)| n == "segment").unwrap();
+        assert_eq!(row.1, Param::UInt(number(m) - first as u64), "{m:?}");
+    }
 }

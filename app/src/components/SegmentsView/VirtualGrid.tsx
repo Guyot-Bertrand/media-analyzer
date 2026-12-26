@@ -3,10 +3,10 @@
 // liste. Focus unique sur la grille (`aria-activedescendant`), lignes sans élément interactif ;
 // clavier : ↑ ↓, Page préc./suiv., Début, Fin pour la ligne active, Entrée pour l'ouvrir. Un clic
 // rend la ligne active et le focus à la grille ; un double-clic l'ouvre.
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type JSX, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import { useViewport } from "../../hooks/useViewport";
 import { useRootData } from "../../theme";
-import { scrollTopFor, windowFor } from "../ReportTable/pages";
+import { rowTouches, scrollTopFor, windowFor } from "../ReportTable/pages";
 import { Tooltip } from "../Tooltip/Tooltip";
 
 /** Hauteur d'une ligne sans `--row-h` lisible (jsdom). */
@@ -117,6 +117,10 @@ export function VirtualGrid({
     if (count === 0) return;
     const to = Math.min(Math.max(0, i), count - 1);
     onActive(to);
+    bringIntoView(to);
+  };
+
+  const bringIntoView = (to: number): void => {
     const el = scroller.current;
     if (el === null) return;
     const raw = scrollTopFor(to, count, rowH, el.scrollTop, viewport);
@@ -124,6 +128,18 @@ export function VirtualGrid({
     if (el.scrollTop !== st) el.scrollTop = st;
     setTop(st);
   };
+
+  // Zone rétrécie (détail ouvert, panneau agrandi) : la ligne active qui était visible, même
+  // coupée par un bord, revient en entier ; une ligne quittée au défilement ne ramène pas la vue.
+  const measured = useRef(viewport);
+  useLayoutEffect(() => {
+    const before = measured.current;
+    measured.current = viewport;
+    const el = scroller.current;
+    if (viewport >= before || viewport === 0 || active === null || active >= count || el === null) return;
+    if (!rowTouches(active, count, rowH, el.scrollTop, before)) return;
+    bringIntoView(active);
+  });
 
   const served = useRef<number | null>(null);
   const revealRef = useRef({ focusRow, onRevealed });

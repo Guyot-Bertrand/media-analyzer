@@ -938,7 +938,8 @@ impl DeclaredChecker {
     /// Chaque `moov` lu, le 1er compris (période `Some(0)`), puis chaque nouvel init (`None`,
     /// segment `segment`) :
     /// boîte qui déclare les drapeaux des tables de chaque vidéo (`stss`, ou `stbl` sans `stss`),
-    /// chemins des `trex`. Les points d'accès sont rangés sous la période de chaque échantillon
+    /// chemins des `trex`. Pistes d'un nouvel init sous leur identifiant public (celui de la piste
+    /// du film qui les prend, voir `media::associate`). Les points d'accès sont rangés sous la période de chaque échantillon
     /// (`BmffSample::period`).
     ///
     /// Déclarations des entrées vidéo : contrôles d'en-tête et d'image faits tout de suite pour
@@ -1021,7 +1022,7 @@ impl DeclaredChecker {
                 && let Some(r) = d.config_reference()
             {
                 let mut vals = d.reference(&r);
-                vals.extend(frame_rate_val(d, self.cadence.get(&t.track_id).copied()));
+                vals.extend(frame_rate_val(d, self.cadence_of(t.track_id, d.codec)));
                 self.add_vals(d.init, d.track, d.segment, vals);
             }
             list.push(d);
@@ -1035,6 +1036,16 @@ impl DeclaredChecker {
         } else {
             self.pending.insert(t.track_id, list);
         }
+    }
+
+    /// Cadence des tables du 1er film pour une entrée de codec `codec` de la piste `track` ;
+    /// `None` si la piste y est d'un autre codec (rien n'est comparé d'un codec à l'autre).
+    fn cadence_of(&self, track: u32, codec: Codec) -> Option<(u32, u32)> {
+        let first = self.entries.get(&(track, 1));
+        self.cadence
+            .get(&track)
+            .filter(|_| first.is_none_or(|d| d.codec == codec))
+            .copied()
     }
 
     /// Nouvel init lu par la passe : l'entrée `k + 1` de la vidéo `track` y est l'entrée
@@ -1290,8 +1301,12 @@ impl DeclaredChecker {
         if !self.on() || p.inserted {
             return;
         }
-        let cadence = self.cadence.get(&at.track).copied();
-        let Some(d) = self.entries.get_mut(&(at.track, at.entry)) else {
+        let key = (at.track, at.entry);
+        let Some(codec) = self.entries.get(&key).map(|d| d.codec) else {
+            return;
+        };
+        let cadence = self.cadence_of(at.track, codec);
+        let Some(d) = self.entries.get_mut(&key) else {
             return;
         };
         let mut vals = Vec::new();

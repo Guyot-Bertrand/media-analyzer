@@ -26,7 +26,7 @@ pub struct FragmentRow {
     pub sequence: Option<u32>,
     /// Période (discontinuités d'une source segmentée ; 0 pour un fichier).
     pub period: u32,
-    /// `track_ID` des `traf`, dans l'ordre du `moof`.
+    /// `track_ID` des `traf` tels que lus dans le fichier, dans l'ordre du `moof`.
     pub tracks: Vec<u32>,
     /// Instant de présentation de son 1er échantillon (le plus petit), en secondes dans
     /// l'horloge commune (listes d'édition comprises), et somme des durées de ses échantillons,
@@ -44,7 +44,8 @@ pub struct FragmentRow {
     /// suite du fragment précédent), en secondes dans l'horloge commune : fin du précédent de
     /// la piste plus sa durée sans trou ni recouvrement (frise des fragments).
     pub decode_s: Option<f64>,
-    /// Piste de référence (celle de `start_s`, `decode_s` et `duration_s`).
+    /// Piste de référence (celle de `start_s`, `decode_s` et `duration_s`), sous l'identifiant
+    /// du 1er init si un nouvel init l'a renumérotée.
     pub track: Option<u32>,
     /// La 1re `traf` de la piste de référence porte un `tfdt`.
     pub tfdt: bool,
@@ -122,6 +123,18 @@ impl FragmentList {
         (offset < r.range.end).then_some(r.index)
     }
 
+    /// 1re image des fragments dont le `moof` est dans `range` (un segment peut en avoir plusieurs,
+    /// dont certains sans vidéo) : la 1re à y commencer, dans l'ordre de décodage.
+    #[must_use]
+    pub fn first_frame_in(&self, range: &Range<u64>) -> Option<u32> {
+        let rows = self.read();
+        let k = rows.partition_point(|r| r.moof_offset < range.start);
+        rows[k..]
+            .iter()
+            .take_while(|r| r.moof_offset < range.end)
+            .find_map(|r| r.first_frame)
+    }
+
     /// Point de départ d'un parcours du 1er niveau vers le rang `rank` : début et 1er rang du
     /// dernier fragment rangé qui commence au plus à `rank` ; `None` avant le 1er.
     #[must_use]
@@ -196,6 +209,29 @@ mod tests {
         assert_eq!(list.seek_offset(99), None);
         assert_eq!(list.seek_offset(250), Some((200, 3)));
         assert_eq!(list.seek_offset(350), Some((200, 3)));
+    }
+
+    #[test]
+    fn first_frame_of_a_range() {
+        let list = FragmentList::with_cap(10);
+        // Segment 100..300 : `moof` audio puis vidéo ; 300..500 : deux `moof` vidéo ; 500..600 :
+        // audio seul ; 600..700 : vidéo.
+        let frames = [None, Some(0), Some(5), Some(9), None, Some(12)];
+        for (i, f) in (0u32..).zip(frames) {
+            let start = 100 * (u64::from(i) + 1);
+            let mut r = row(i, start..start + 100);
+            // `styp` avant le `moof`.
+            r.moof_offset += 24;
+            r.first_frame = f;
+            assert!(list.push(r));
+        }
+        let first = |a, b| list.first_frame_in(&(a..b));
+        assert_eq!(first(100, 300), Some(0));
+        assert_eq!(first(300, 500), Some(5));
+        assert_eq!(first(500, 600), None);
+        assert_eq!(first(500, u64::MAX), Some(12));
+        assert_eq!(first(300, 300), None);
+        assert_eq!(first(700, 800), None);
     }
 
     #[test]

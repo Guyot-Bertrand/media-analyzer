@@ -731,3 +731,29 @@ fn forged_moof_children_are_bounded_and_reported() {
     assert_eq!(k.len(), 1);
     assert!(k[0].contains("child-boxes"), "{k:?}");
 }
+
+/// Boîte qui déborde de la fin de lecture (segment de variante) : signalée une fois, et décodée
+/// sans les octets d'après (ceux du segment suivant).
+#[test]
+#[covers("MP4.PARSE.01", "MP4.PARSE.03")]
+fn boxes_never_read_past_the_end_of_their_segment() {
+    // `moof` de deux échantillons, taille de chacun en fin de `trun` ; coupé avant la 2e.
+    let whole = moof(1, &[(1, 0, None, &[10, 20])]);
+    let end = whole.len() - 4;
+    let bytes = [whole.clone(), moof(2, &[(1, 0, None, &[1])])].concat();
+    let mut r = FragmentReader::new(None);
+    let never = AtomicBool::new(false);
+    let limits = Limits::default();
+    let f = r
+        .next(&bytes, 0, end as u64, &limits, &never)
+        .unwrap()
+        .unwrap();
+    let sizes: Vec<u32> = f.trafs[0].samples.iter().map(|s| s.size).collect();
+    assert_eq!(sizes, [10]);
+    let ids: Vec<_> = f.faults.iter().map(|x| (x.def.id, x.offset)).collect();
+    assert_eq!(ids, [("mp4-box-truncated", 0)]);
+    assert!(f.findings.is_empty());
+    // Sain : aucune faute.
+    let frags = read_all(&bytes, None, 0, &limits);
+    assert!(frags.iter().all(|f| f.faults.is_empty()));
+}

@@ -1,11 +1,12 @@
 //! Téléchargement d'une ressource puis ouverture comme un fichier local (M8c, `NET.DL.01`) :
 //! `download_start`, `download_cancel`, `download_info`, événement `Event::Download` ; copie
-//! locale d'un contenu HLS (`NET.DL.02`) : `download_plan`, `DownloadRequest::hls`.
+//! locale d'un contenu HLS (`NET.DL.02`) : `download_plan`, `DownloadRequest::hls`, ou DASH
+//! (`NET.DL.03`) : `download_plan_dash`, `DownloadRequest::dash`.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{ApiError, NetFailure};
+use super::{ApiError, DashContentName, NetFailure};
 
 /// Destination d'un téléchargement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -36,6 +37,71 @@ pub struct DownloadRequest {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub hls: Option<HlsCopyChoice>,
+    /// Copie locale DASH (`NET.DL.03`) : MPD et segments choisis, rangés de même. Avec `hls` : requête
+    /// refusée. Ajout de M8d (Tâche 17).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub dash: Option<DashCopyChoiceView>,
+}
+
+/// Representation d'un MPD, par ses rangs dans le document (à partir de 0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+pub struct DashRepKey {
+    pub period: u32,
+    pub aset: u32,
+    pub rep: u32,
+}
+
+/// Choix d'une copie locale DASH (`NET.DL.03`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+pub struct DashCopyChoiceView {
+    /// Representations à copier ; `null` : toutes les vidéos.
+    pub reps: Option<Vec<DashRepKey>>,
+    /// Toutes les Representations audio, en plus.
+    pub audio: bool,
+    /// Tous les sous-titres.
+    pub text: bool,
+    /// Toutes les images (vignettes).
+    pub images: bool,
+}
+
+/// Representation proposée dans la fenêtre de choix d'une copie DASH.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DashRepChoice {
+    pub key: DashRepKey,
+    /// `@id` (vide s'il manque).
+    pub id: String,
+    pub kind: DashContentName,
+    /// `@bandwidth` déclaré, en bit/s.
+    #[ts(type = "number | null")]
+    pub bandwidth: Option<u64>,
+    pub resolution: Option<(u32, u32)>,
+    pub lang: Option<String>,
+    /// Retenue par le choix demandé.
+    pub chosen: bool,
+}
+
+/// Plan d'une copie DASH (`download_plan_dash`) : Representations du MPD (toutes, choisies ou non),
+/// estimation de la taille des choisies et place disponible dans la destination.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DashCopyPlanView {
+    pub reps: Vec<DashRepChoice>,
+    /// Σ `@bandwidth` × durée / 8 des Representations choisies, audio compris, en octets ; taille
+    /// annoncée du fichier d'une Representation en `SegmentBase`, si le serveur la donne.
+    #[ts(type = "number")]
+    pub estimate_bytes: u64,
+    /// Place disponible, comme `HlsCopyPlanView::free_bytes`.
+    #[ts(type = "number")]
+    pub free_bytes: u64,
+    /// MPD en direct : la copie sera un instantané.
+    pub live: bool,
+    /// Le MPD copié sera réécrit (adresses, encodage) ; son original est gardé sous `<nom>.orig`.
+    pub mpd_rewritten: bool,
+    /// Éléments `xlink:href` : ni résolus ni copiés.
+    pub xlinks: u32,
+    /// Representations choisies lues en ligne (adresses que la copie ne peut pas rendre locales) : elle
+    /// ne sera pas lisible entièrement hors ligne.
+    pub online: u32,
 }
 
 /// Choix d'une copie locale HLS (`NET.DL.02`).
@@ -124,24 +190,40 @@ pub struct DownloadInfo {
     pub rate_bps: u64,
     /// Fichier (ou manifeste local) à ouvrir, fini.
     pub path: Option<String>,
-    /// Ressources absentes (copie HLS, Tâche 9c) ; vide pour une ressource seule.
+    /// Ressources absentes (copie HLS ou DASH) ; vide pour une ressource seule.
     pub missing: Vec<String>,
-    /// Ressources absentes d'une copie HLS finie, avec leur raison (même ordre que `missing`) ;
+    /// Ressources absentes d'une copie finie, avec leur raison (même ordre que `missing`) ;
     /// `null` pour une ressource seule. Ajout de la Tâche 9c, ronde 1.
     #[serde(default)]
     #[ts(optional = nullable)]
     pub missing_detail: Option<Vec<MissingResource>>,
-    /// Ressources absentes d'une copie HLS finie au-delà des 10 000 listées dans `missing` :
+    /// Ressources absentes d'une copie finie au-delà des 10 000 listées dans `missing` :
     /// comptées, non listées (Ruling 13) ; `null` pour une ressource seule. Ajout de la
     /// Tâche 9c, ronde 3.
     #[serde(default)]
     #[ts(optional = nullable, type = "number | null")]
     pub missing_more: Option<u64>,
+    /// Representations d'une copie DASH finie lues en ligne (adresses restées
+    /// distantes) ; `null` hors d'une telle copie. Ajout de M8d (Tâche 17).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub online: Option<u32>,
+    /// Copie finie, relancée sur une précédente : fichiers remplacés, leur taille ayant changé sur
+    /// le serveur ; `null` pour une ressource seule. Ajout de M8d (Tâche 19).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub replaced: Option<u32>,
+    /// Copie finie, relancée sur une précédente : fichiers gardés sans que le serveur ait donné
+    /// leur taille (rien ne dit qu'ils sont encore ceux du serveur) ; `null` pour une ressource
+    /// seule. Ajout de M8d (Tâche 19).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub unverified: Option<u32>,
     /// Cause d'un échec (`Failed`).
     pub error: Option<ApiError>,
 }
 
-/// Ressource absente d'une copie HLS (`DownloadInfo::missing_detail`).
+/// Ressource absente d'une copie (`DownloadInfo::missing_detail`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct MissingResource {
     /// URL entière (identifiants compris, décision du porteur du 2026-12-22).
@@ -149,7 +231,7 @@ pub struct MissingResource {
     pub cause: MissingCause,
 }
 
-/// Raison d'une ressource absente d'une copie HLS.
+/// Raison d'une ressource absente d'une copie.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MissingCause {
@@ -166,8 +248,14 @@ pub enum MissingCause {
     NotMedia,
     /// Même nom local qu'une autre ressource : gardée distante dans la copie.
     NameCollision,
-    /// Emplacement local inutilisable (dossier, lien…).
+    /// Écriture locale impossible.
     Unwritable,
-    /// Playlist choisie illisible (pas une playlist média HLS).
+    /// Non écrite : `path`, dans la destination, est un lien symbolique, que la copie ne suit pas ;
+    /// `outside` : il mène hors du dossier de destination. Ajout de M8d (Tâche 19).
+    Link { path: String, outside: bool },
+    /// Non écrite : `path` existe déjà et n'a pas été remplacé (dossier, ou fichier d'une autre
+    /// taille hors de l'espace de travail, peut-être à l'utilisateur). Ajout de M8d (Tâche 19).
+    Occupied { path: String },
+    /// Manifeste illisible : playlist choisie (pas une playlist média HLS), ou MPD.
     Unreadable,
 }

@@ -5,6 +5,11 @@
 //! décodage en cours quand c'est possible (image suivante, saut court en avant), sinon il repart du
 //! point d'accès aléatoire donné par [`start_for`]. Pendant le décodage, seules les images d'une
 //! fenêtre autour de la cible sont converties ; les autres sont jetées sans conversion.
+//!
+//! Codec qui change en route ([`AuSource::codec_at`], nouvel init d'une variante) : un décodeur par
+//! codec, un seul ouvert à la fois. Le décodeur courant est vidé à la fin de sa partie, comme à la
+//! fin du fichier ; une demande dans l'autre partie le remplace et part d'un point d'accès de
+//! cette partie. Aucune session, fenêtre ni départ ne franchit le changement.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -13,9 +18,10 @@ use ma_es::{ColorTracker, DeclaredColors};
 
 use crate::decoder::EventQueue;
 use crate::{
-    AuReadError, AuSource, ColorMatrix, ColorSpec, DecodeError, DecodeErrorKind, DecodeEvent,
-    DecodeMode, DecodedFrame, Decoder, DecoderFactory, DecoderStats, FrameEntry, ModePref,
-    NotDecodable, PtsOrder, RapKind, Received, Rect, Size, Viewport, ViewportError, start_for,
+    AuReadError, AuSource, Codec, ColorMatrix, ColorSpec, DecodeError, DecodeErrorKind,
+    DecodeEvent, DecodeMode, DecodedFrame, Decoder, DecoderFactory, DecoderStats, FrameEntry,
+    ModePref, NotDecodable, PtsOrder, RapKind, Received, Rect, Size, Viewport, ViewportError,
+    start_for,
 };
 
 /// Côté minimal de la sortie du viewport de sondage : le traitement vidéo VA-API (VPP) refuse les
@@ -420,6 +426,8 @@ pub struct Navigator {
     pref: ModePref,
     cfg: NavConfig,
     decoder: Box<dyn Decoder>,
+    /// Codec du décodeur courant.
+    codec: Codec,
     /// Vrai une fois le repli logiciel effectué : il n'a lieu qu'une fois par session.
     fell_back: bool,
     /// Vrai une fois le repli silencieux traité (décodeur rouvert, ou réouverture impossible).
@@ -441,21 +449,22 @@ pub struct Navigator {
 }
 
 impl Navigator {
-    /// Ouvre un décodeur pour le codec de la source.
+    /// Ouvre un décodeur pour le codec de la 1re image de la source.
     pub fn new(
         src: Arc<dyn AuSource>,
         factory: Arc<dyn DecoderFactory>,
         pref: ModePref,
         cfg: NavConfig,
     ) -> Result<Self, DecodeError> {
-        let decoder = factory.open(src.codec(), pref)?;
-        let src_codec = src.codec();
+        let codec = src.codec_at(0);
+        let decoder = factory.open(codec, pref)?;
         Ok(Navigator {
             src,
             factory,
             pref,
             cfg,
             decoder,
+            codec,
             fell_back: false,
             silent_handled: false,
             software_reopens: 0,
@@ -471,7 +480,7 @@ impl Navigator {
             aus_sent: 0,
             cache_hits: 0,
             buf: Vec::new(),
-            colors: ColorTracker::new(src_codec),
+            colors: ColorTracker::new(codec),
         })
     }
 
@@ -596,6 +605,13 @@ impl Navigator {
             .and_then(|d| self.src.entry(d))
     }
 
+    /// L'image `pres_idx` est de codec `codec`.
+    fn in_codec(&self, pres_idx: u32, codec: Codec) -> bool {
+        self.src
+            .decode_idx_of(pres_idx)
+            .is_some_and(|d| self.src.codec_at(d) == codec)
+    }
+
     /// Images à essayer pour apprendre la taille : la première AU décodable (en ordre de
     /// décodage), puis les RAP décodables suivants, 8 au plus en tout.
     fn probe_candidates(&self) -> Result<Vec<u32>, FrameError> {
@@ -642,8 +658,10 @@ impl Navigator {
         if pres_idx >= len {
             return Err(FrameError::OutOfRange { pres_idx, len });
         }
-        // Taille inconnue : seuls les viewports vides sont détectables ici.
-        let bound = full.or(self.size).unwrap_or(Size {
+        // Taille inconnue (aucune image décodée, ou la dernière dans un autre codec) : seuls les
+        // viewports vides sont détectables ici.
+        let known = self.size.filter(|_| self.in_codec(pres_idx, self.codec));
+        let bound = full.or(known).unwrap_or(Size {
             w: u32::MAX,
             h: u32::MAX,
         });
@@ -655,8 +673,16 @@ impl Navigator {
     /// (la cible y est toujours) ; la cible seule pour une demande proche. Un `pts` porté par
     /// plusieurs images de la fenêtre (index qui viole R20) n'y reste que pour la cible ; les
     /// autres images de ce `pts` ne sont pas converties (une AU de même `pts` effectivement envoyée
-    /// rend la cible ambiguë : voir [`Session::sent`]).
-    fn window(&self, target: u32, vp: Viewport, purpose: Purpose) -> HashMap<i64, u32> {
+    /// rend la cible ambiguë : voir [`Session::sent`]). La fenêtre s'arrête à un changement de codec
+    /// (`codec` : celui de la cible) : ce décodeur ne sort aucune image de l'autre côté, où les PTS
+    /// peuvent se répéter.
+    fn window(
+        &self,
+        target: u32,
+        codec: Codec,
+        vp: Viewport,
+        purpose: Purpose,
+    ) -> HashMap<i64, u32> {
         let last = self.src.len().saturating_sub(1);
         let (lo, hi) = match purpose {
             Purpose::Near => (target, target),
@@ -669,7 +695,13 @@ impl Navigator {
         };
         let mut map = HashMap::new();
         let mut doubled = HashSet::new();
-        for p in (lo..=hi).filter(|&p| p == target || !self.cache.contains(&(p, vp))) {
+        let before = (lo..=target).rev();
+        let after = target.saturating_add(1)..=hi;
+        for p in before
+            .take_while(|&p| self.in_codec(p, codec))
+            .chain(after.take_while(|&p| self.in_codec(p, codec)))
+            .filter(|&p| p == target || !self.cache.contains(&(p, vp)))
+        {
             if let Some(e) = self.entry_of(p)
                 && map.insert(e.pts, p).is_some()
             {
@@ -735,15 +767,50 @@ impl Navigator {
             )
     }
 
-    /// Remplace le décodeur par un décodeur logiciel ; vide le cache et la session. Rend faux si
-    /// le décodeur logiciel ne peut pas être ouvert (le décodeur courant est alors conservé).
+    /// Décodeur ouvert pour le codec `codec` : celui en place s'il l'est déjà ; sinon rouvert avec
+    /// la préférence du navigateur, ou en logiciel si un repli (silencieux ou non) a eu lieu.
+    ///
+    /// # Errors
+    /// Celle de l'ouverture : le décodeur courant et sa session sont alors gardés.
+    fn switch_to(&mut self, codec: Codec) -> Result<(), DecodeError> {
+        if codec == self.codec {
+            return Ok(());
+        }
+        let pref = if self.fell_back || self.software_reopens > 0 {
+            ModePref::SoftwareOnly
+        } else {
+            self.pref
+        };
+        let decoder = self.factory.open(codec, pref)?;
+        self.install(decoder, codec);
+        Ok(())
+    }
+
+    /// Met en place `decoder`, ouvert pour `codec` : session oubliée ; couleurs et taille aussi si
+    /// le codec change.
+    fn install(&mut self, decoder: Box<dyn Decoder>, codec: Codec) {
+        self.decoder = decoder;
+        self.session = None;
+        if codec != self.codec {
+            self.codec = codec;
+            self.colors = ColorTracker::new(codec);
+            self.size = None;
+        }
+    }
+
+    /// Remplace le décodeur par un décodeur logiciel, dans le codec de l'image demandée
+    /// `pres_idx` ; vide le cache et la session. Rend faux si le décodeur logiciel ne peut pas être
+    /// ouvert (le décodeur courant est alors conservé).
     fn fall_back(&mut self, pres_idx: u32, cause: &DecodeError) -> bool {
-        let Ok(decoder) = self.factory.open(self.src.codec(), ModePref::SoftwareOnly) else {
+        let codec = self
+            .src
+            .decode_idx_of(pres_idx)
+            .map_or(self.codec, |d| self.src.codec_at(d));
+        let Ok(decoder) = self.factory.open(codec, ModePref::SoftwareOnly) else {
             return false;
         };
         self.fell_back = true;
-        self.decoder = decoder;
-        self.session = None;
+        self.install(decoder, codec);
         self.cache.map.clear();
         self.events.push(DecodeEvent::FellBackToSoftware {
             reason: cause.to_string(),
@@ -762,7 +829,7 @@ impl Navigator {
             return false;
         }
         self.silent_handled = true;
-        let Ok(decoder) = self.factory.open(self.src.codec(), ModePref::SoftwareOnly) else {
+        let Ok(decoder) = self.factory.open(self.codec, ModePref::SoftwareOnly) else {
             return false;
         };
         self.decoder = decoder;
@@ -788,7 +855,7 @@ impl Navigator {
         let start = start_for(&*self.src, target.decode_idx)
             .map_err(|reason| FrameError::NotDecodable { pres_idx, reason })?;
         let wanted = Wanted {
-            frames: self.window(pres_idx, vp, purpose),
+            frames: self.window(pres_idx, self.src.codec_at(target.decode_idx), vp, purpose),
             vp,
             cache: purpose != Purpose::Near,
         };
@@ -809,7 +876,8 @@ impl Navigator {
 
     /// Un essai : poursuit le décodage en cours si possible (jamais si `restart`), sinon repart de
     /// `start`. Rend aussi vrai si le décodage en cours a été poursuivi. Une erreur du décodeur
-    /// autre que `InvalidData` abandonne le décodage en cours.
+    /// autre que `InvalidData` abandonne le décodage en cours. Le décodeur est d'abord remplacé si la
+    /// cible est d'un autre codec ([`Self::switch_to`]).
     fn attempt(
         &mut self,
         target: &FrameEntry,
@@ -818,17 +886,19 @@ impl Navigator {
         restart: bool,
         cancel: &dyn Fn() -> bool,
     ) -> Result<(Outcome, bool), FrameError> {
-        let len = self.src.len();
+        self.switch_to(self.src.codec_at(target.decode_idx))
+            .map_err(FrameError::Decoder)?;
         let limit = self.limit_for(target);
+        let kept = self.session.take();
         let reusable = |s: &Session| {
             s.start <= start
                 && (start..=limit).contains(&s.next)
                 && s.drained.is_none()
                 // Après `send_eof`, aucune AU ne peut plus être envoyée.
-                && (!s.eof_sent || s.next >= len)
+                && (!s.eof_sent || !self.has_input(s))
                 && s.may_still_output(target)
         };
-        let (mut session, reused) = match self.session.take() {
+        let (mut session, reused) = match kept {
             Some(s) if !restart && reusable(&s) => (s, true),
             _ => {
                 self.decoder.reset();
@@ -857,6 +927,12 @@ impl Navigator {
             self.session = Some(session);
         }
         r.map(|outcome| (outcome, reused))
+    }
+
+    /// La prochaine AU de la session existe et va au décodeur courant : ni fin de la source, ni
+    /// changement de codec (l'ancien décodeur est alors vidé, comme en fin de fichier).
+    fn has_input(&self, s: &Session) -> bool {
+        s.next < self.src.len() && self.src.codec_at(s.next) == self.codec
     }
 
     /// Dernière AU envoyée pour atteindre `target` : `reorder_margin + latency` AU au-delà.
@@ -928,7 +1004,6 @@ impl Navigator {
     ) -> Result<Outcome, FrameError> {
         let vp = wanted.vp;
         let want = |pts: i64| wanted.frames.contains_key(&pts).then_some(vp);
-        let len = self.src.len();
         let missing = |s: &Session| Outcome::Missing {
             corrupt: s.corrupt.get(&target.decode_idx).cloned(),
         };
@@ -1023,7 +1098,7 @@ impl Navigator {
             if s.drained.is_some() {
                 return Ok(missing(s));
             }
-            if !s.eof_sent && s.next <= limit && s.next < len {
+            if !s.eof_sent && s.next <= limit && self.has_input(s) {
                 if cancel() {
                     return Err(FrameError::Preempted);
                 }
@@ -2567,6 +2642,264 @@ mod tests {
         }
     }
 
+    // ------------------------------------------------ changement de codec (nouvel init, Period)
+
+    /// 1re image (décodage et présentation) de la partie HEVC de [`two_codecs`].
+    const CHANGE: u32 = 24;
+
+    /// Deux GOP fermés de 12 images en H.264, puis deux en HEVC.
+    fn two_codecs() -> FakeSource {
+        FakeSource::closed_gops(4, 12, 2).with_codec_change(CHANGE, crate::Codec::Hevc)
+    }
+
+    fn opened(f: &FakeFactory) -> Vec<(crate::Codec, ModePref)> {
+        f.log.lock().unwrap().opened.clone()
+    }
+
+    /// AU reçues par les décodeurs depuis le dernier appel.
+    fn sent(f: &FakeFactory) -> Vec<u32> {
+        std::mem::take(&mut f.log.lock().unwrap().sent)
+    }
+
+    const H264: crate::Codec = crate::Codec::H264;
+    const HEVC: crate::Codec = crate::Codec::Hevc;
+
+    #[ma_trace::covers("DASH.PERIOD.01")]
+    #[test]
+    fn reopens_at_codec_change() {
+        for latency in [0, 1, 4] {
+            let f = FakeFactory {
+                latency,
+                ..FakeFactory::new(&two_codecs())
+            };
+            let mut nav = nav_with(f.clone());
+            for p in 0..48 {
+                assert!(!get(&mut nav, p).corrupt);
+            }
+            assert_eq!(opened(&f), [(H264, ModePref::Auto), (HEVC, ModePref::Auto)]);
+            assert_eq!(nav.take_events(), []);
+            // Chaque AU envoyée une fois : la suite de la nouvelle partie poursuit sa session.
+            assert_eq!(sent(&f), (0..48).collect::<Vec<_>>());
+        }
+    }
+
+    #[ma_trace::covers("DASH.PERIOD.01")]
+    #[test]
+    fn last_frames_before_change_are_served() {
+        for latency in [0, 1, 4] {
+            for p in CHANGE - 6..CHANGE {
+                let f = FakeFactory {
+                    latency,
+                    ..FakeFactory::new(&two_codecs())
+                };
+                let mut nav = nav_with(f.clone());
+                get(&mut nav, p);
+                // La suite de l'ancienne partie poursuit la même session, jusqu'au vidage.
+                for q in p..CHANGE {
+                    get(&mut nav, q);
+                }
+                let got = sent(&f);
+                assert!(got.iter().all(|&d| d < CHANGE), "{got:?}");
+                assert_eq!(got.iter().collect::<HashSet<_>>().len(), got.len());
+                assert_eq!(opened(&f), [(H264, ModePref::Auto)]);
+                assert_eq!(nav.take_events(), []);
+            }
+        }
+    }
+
+    #[ma_trace::covers("DASH.PERIOD.01")]
+    #[test]
+    fn seek_after_change_sends_no_old_au() {
+        for p in [CHANGE, CHANGE + 1, 40] {
+            let f = FakeFactory::new(&two_codecs());
+            let mut nav = nav_with(f.clone());
+            get(&mut nav, p);
+            let got = sent(&f);
+            assert!(got.iter().all(|&d| d >= CHANGE), "image {p} : {got:?}");
+        }
+    }
+
+    #[ma_trace::covers("DASH.PERIOD.01")]
+    #[test]
+    fn step_back_across_change() {
+        for cache_frames in [48, 0] {
+            let f = FakeFactory::new(&two_codecs());
+            let mut nav = Navigator::new(
+                Arc::new(f.source.clone()),
+                Arc::new(f.clone()),
+                ModePref::Auto,
+                NavConfig {
+                    cache_frames,
+                    ..NavConfig::default()
+                },
+            )
+            .unwrap();
+            for p in [25, 24, 23, 22, 23, 24, 25, 24, 23] {
+                assert!(!get(&mut nav, p).corrupt);
+            }
+            assert_eq!(nav.take_events(), []);
+        }
+    }
+
+    /// Sauts au hasard, avec préemptions, dans une source qui change trois fois de codec.
+    #[test]
+    fn random_walk_across_changes() {
+        let src = FakeSource::closed_gops(4, 6, 1)
+            .with_codec_change(6, HEVC)
+            .with_codec_change(12, H264)
+            .with_codec_change(18, crate::Codec::Mpeg2);
+        let mut nav = nav(&src);
+        let mut rng = Lcg(0xC0DEC);
+        for _ in 0..200 {
+            let p = rng.below(24);
+            assert!(!get_maybe_preempted(&mut nav, &mut rng, p).corrupt);
+        }
+        assert_eq!(nav.take_events(), []);
+    }
+
+    /// Horloge qui repart de 0 au changement (Period DASH) : mêmes PTS de part et d'autre, chaque
+    /// image rendue est la bonne.
+    #[test]
+    fn clock_restart_at_codec_change() {
+        let base = FakeSource::closed_gops(4, 12, 2);
+        let entries: Vec<FrameEntry> = (0..base.len())
+            .map(|d| {
+                let e = base.entry(d).unwrap();
+                FrameEntry {
+                    pts: i64::from(e.pres_idx % CHANGE) * crate::fake::PTS_STEP,
+                    ..e
+                }
+            })
+            .collect();
+        let keys = entries.iter().map(|e| i64::from(e.pres_idx)).collect();
+        let src = FakeSource::from_entries(H264, entries).with_codec_change(CHANGE, HEVC);
+        let mut nav = nav_with(FakeFactory {
+            output_key: Some(keys),
+            ..FakeFactory::new(&src)
+        });
+        for p in (0..48).chain((0..48).rev()).chain([20, 26, 2, 46, 23, 24]) {
+            get(&mut nav, p);
+        }
+        assert_eq!(nav.take_events(), []);
+    }
+
+    #[ma_trace::covers("DASH.PERIOD.01")]
+    #[test]
+    fn fallback_reopens_current_codec() {
+        // Panne du GPU dans la nouvelle partie : logiciel, dans son codec, puis gardé partout.
+        let f = FakeFactory {
+            hw_fail_on_send: Some(CHANGE + 2),
+            ..FakeFactory::new(&two_codecs())
+        };
+        let mut nav = nav_with(f.clone());
+        for p in [5, 30, 5, 30] {
+            get(&mut nav, p);
+        }
+        let sw = ModePref::SoftwareOnly;
+        assert_eq!(
+            opened(&f),
+            [
+                (H264, ModePref::Auto),
+                (HEVC, ModePref::Auto),
+                (HEVC, sw),
+                (H264, sw)
+            ],
+            "la dernière demande vient du cache"
+        );
+        let events = nav.take_events();
+        assert!(
+            matches!(
+                events[..],
+                [DecodeEvent::FellBackToSoftware {
+                    at_pres: Some(30),
+                    ..
+                }]
+            ),
+            "{events:?}"
+        );
+
+        // Repli silencieux : de même, compté une fois.
+        let f = FakeFactory {
+            silent_sw: true,
+            ..FakeFactory::new(&two_codecs())
+        };
+        let mut nav = nav_with(f.clone());
+        for p in [30, 5] {
+            get(&mut nav, p);
+        }
+        assert_eq!(
+            opened(&f),
+            [
+                (H264, ModePref::Auto),
+                (HEVC, ModePref::Auto),
+                (HEVC, sw),
+                (H264, sw)
+            ]
+        );
+        assert_eq!(nav.stats().software_reopens, 1);
+        assert_eq!(nav.take_events(), []);
+    }
+
+    #[ma_trace::covers("DASH.PERIOD.01")]
+    #[test]
+    fn unsupported_second_codec_keeps_first() {
+        let f = FakeFactory {
+            unsupported: Some(HEVC),
+            ..FakeFactory::new(&two_codecs())
+        };
+        let mut nav = nav_with(f.clone());
+        get(&mut nav, 23);
+        for p in [24, 30, 47] {
+            let r = nav.frame(p, small(), None, &never);
+            assert!(
+                matches!(&r, Err(FrameError::Decoder(e)) if e.kind == DecodeErrorKind::Unsupported),
+                "image {p} : {r:?}"
+            );
+        }
+        get(&mut nav, 23);
+        get(&mut nav, 2);
+        assert_eq!(nav.frame_size(), Some(FAKE_SIZE));
+        assert_eq!(opened(&f), [(H264, ModePref::Auto)]);
+        assert_eq!(nav.take_events(), []);
+        // Le 1er codec refusé : l'ouverture échoue, comme pour un fichier d'un seul codec.
+        let f = FakeFactory {
+            unsupported: Some(H264),
+            ..FakeFactory::new(&two_codecs())
+        };
+        let r = Navigator::new(
+            Arc::new(f.source.clone()),
+            Arc::new(f),
+            ModePref::Auto,
+            NavConfig::default(),
+        );
+        assert!(matches!(r, Err(e) if e.kind == DecodeErrorKind::Unsupported));
+    }
+
+    /// La taille repart avec le décodeur : un viewport de la nouvelle partie n'est pas jugé contre
+    /// la taille de l'ancienne.
+    #[test]
+    fn size_restarts_with_the_decoder() {
+        let big = Size { w: 1920, h: 1080 };
+        let mut nav = nav(&two_codecs().with_size_change(CHANGE, big));
+        get(&mut nav, 23);
+        let vp = Viewport::region_1to1(
+            big,
+            Rect {
+                x: 1600,
+                y: 900,
+                w: 64,
+                h: 36,
+            },
+        );
+        let f = nav.frame(CHANGE, vp, None, &never).unwrap();
+        assert_eq!((f.full, oracle(&f.image)), (big, Some(CHANGE)));
+        assert_eq!(nav.frame_size(), Some(big));
+        assert!(matches!(
+            nav.frame(CHANGE - 1, vp, None, &never),
+            Err(FrameError::Decoder(_))
+        ));
+    }
+
     #[test]
     fn navigator_can_move_to_a_worker_thread() {
         fn assert_send<T: Send>() {}
@@ -2620,6 +2953,9 @@ mod tests {
     impl AuSource for Patched {
         fn codec(&self) -> crate::Codec {
             self.inner().codec()
+        }
+        fn codec_at(&self, decode_idx: u32) -> crate::Codec {
+            self.inner().codec_at(decode_idx)
         }
         fn len(&self) -> u32 {
             self.inner().len()

@@ -87,6 +87,7 @@ fn family_def(f: FamilyName) -> MsgDef {
         FamilyName::Syntax => messages::EXPORT_FAMILY_SYNTAX,
         FamilyName::Hls => messages::EXPORT_FAMILY_HLS,
         FamilyName::Mp4 => messages::EXPORT_FAMILY_MP4,
+        FamilyName::Dash => messages::EXPORT_FAMILY_DASH,
     }
 }
 
@@ -195,7 +196,7 @@ impl TextExport {
         if let Some(t) = f.text.as_deref().filter(|t| !t.trim().is_empty()) {
             parts.push(self.with(messages::EXPORT_FILTER_TEXT, vec![("text", text(t))]));
         }
-        if let Some(m) = f.manifest {
+        if let Some(m) = &f.manifest {
             // Même texte que la pastille du rapport (`report-line-filter`) : numéro de ligne
             // groupé par milliers et nom court de la playlist de l'interface.
             parts.push(self.with(
@@ -210,11 +211,13 @@ impl TextExport {
     }
 
     /// Nom court d'une playlist, celui de l'interface (`playlistName` de l'application) :
-    /// « Maître », hauteur (« 1080p ») ou débit (« 800 kb/s ») d'une variante, nature et langue
+    /// « Maître » (« MPD » en DASH), hauteur (« 1080p ») ou débit (« 800 kb/s ») d'une variante, nature et langue
     /// d'un rendu (« Audio fra ») ; à défaut « Variante 2 », « Rendu 1 ». Jamais d'URL.
     fn playlist_name(&self, r: ManifestRef, manifest: Option<&OttManifest>) -> String {
         let number = |n: u32| vec![("number", ParamValue::UInt(u64::from(n)))];
         match r {
+            // Nom normatif, jamais traduit.
+            ManifestRef::Master if manifest.is_some_and(|m| m.dash().is_some()) => "MPD".to_owned(),
             ManifestRef::Master => self.plain(messages::EXPORT_PLAYLIST_MASTER),
             ManifestRef::Variant { variant } => {
                 let v = manifest.and_then(|m| m.variants.iter().find(|v| v.id == variant));
@@ -565,7 +568,11 @@ mod tests {
             runs: vec![0],
         };
         let at = |playlist, line| ReportFilter {
-            manifest: Some(ManifestPos { playlist, line }),
+            manifest: Some(ManifestPos {
+                playlist,
+                line,
+                path: None,
+            }),
             ..ReportFilter::default()
         };
         let fr = TextExport::new(Locale::Fr);

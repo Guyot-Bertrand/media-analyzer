@@ -27,7 +27,7 @@ use ma_engine::messages::MESSAGES;
 use ma_engine::{Engine, MAX_WINDOW, TestHooks};
 use ma_io::{IoError, Source};
 use ma_open::{FsResolver, Location, Resolver};
-use ma_store::{MessageFilter, ReadLane, StoreError, Workspace};
+use ma_store::{MessageFilter, ReadLane, StoreError, TempWorkspace, Workspace};
 use ma_testkit::{corpus_file, corpus_file_if_present};
 
 const FAST: Duration = Duration::from_millis(100);
@@ -1452,6 +1452,7 @@ fn engine_in(ws: &Arc<Workspace>, src: &FakeSource) -> TestEngine {
         rx,
         config,
         files,
+        workspace: None,
     }
 }
 
@@ -1468,7 +1469,7 @@ fn set_work_dir(t: &TestEngine, dir: &Path) {
 #[ma_trace::covers("SET.LOG.01")]
 fn work_dir_setting_applies_to_the_next_open_only() {
     let src = FakeSource::closed_gops(2, 4, 0);
-    let a = Arc::new(Workspace::temporary().unwrap());
+    let a = TempWorkspace::new().unwrap();
     let t = engine_in(&a, &src);
     let b_root = tempfile::TempDir::new().unwrap();
     let b = b_root.path().join("work");
@@ -1516,7 +1517,7 @@ fn work_dir_setting_applies_to_the_next_open_only() {
 #[test]
 fn unusable_work_dir_fails_the_open_with_a_workspace_error() {
     let src = FakeSource::closed_gops(1, 4, 0);
-    let a = Arc::new(Workspace::temporary().unwrap());
+    let a = TempWorkspace::new().unwrap();
     let t = engine_in(&a, &src);
     let b = t.files.path().join("not-a-dir");
     std::fs::write(&b, b"x").unwrap();
@@ -1585,7 +1586,7 @@ fn eventually(what: &str, cond: impl Fn() -> bool) {
 #[test]
 fn relative_work_dir_fails_the_open_with_a_workspace_error() {
     let src = FakeSource::closed_gops(1, 4, 0);
-    let a = Arc::new(Workspace::temporary().unwrap());
+    let a = TempWorkspace::new().unwrap();
     let t = engine_in(&a, &src);
     let file = fake_file(t.files.path(), &src);
     set_work_dir(&t, Path::new("relatif/work"));
@@ -1622,7 +1623,7 @@ fn wait_state_any(rx: &EventReceiver, state: SessionState) -> Option<SessionId> 
 #[test]
 fn new_work_dir_cleanup_reaches_the_lifecycle_journal() {
     let src = FakeSource::closed_gops(1, 4, 0);
-    let a = Arc::new(Workspace::temporary().unwrap());
+    let a = TempWorkspace::new().unwrap();
     let t = engine_in(&a, &src);
     let b_root = tempfile::TempDir::new().unwrap();
     let b = b_root.path().join("work");
@@ -1656,7 +1657,7 @@ fn new_work_dir_cleanup_reaches_the_lifecycle_journal() {
 fn work_dir_cleanup_messages_name_their_cause() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let src = FakeSource::closed_gops(1, 4, 0);
-    let a = Arc::new(Workspace::temporary().unwrap());
+    let a = TempWorkspace::new().unwrap();
     let t = engine_in(&a, &src);
     let b_root = tempfile::TempDir::new().unwrap();
     let b = b_root.path().join("work");
@@ -1751,6 +1752,7 @@ fn remote_work_dir_falling_back_on_the_startup_dir_reports_its_cleanup_once() {
         rx,
         config,
         files,
+        workspace: None,
     };
     set_work_dir(&t, &remote_dir);
     open_ready(&t, &fake_file(t.files.path(), &src));
@@ -1771,7 +1773,7 @@ fn remote_work_dir_falling_back_on_the_startup_dir_reports_its_cleanup_once() {
 #[test]
 fn back_to_the_default_work_dir_releases_the_custom_one() {
     let src = FakeSource::closed_gops(1, 4, 0);
-    let a = Arc::new(Workspace::temporary().unwrap());
+    let a = TempWorkspace::new().unwrap();
     let t = engine_in(&a, &src);
     let b_root = tempfile::TempDir::new().unwrap();
     let b = b_root.path().join("work");
@@ -1803,7 +1805,7 @@ fn back_to_the_default_work_dir_releases_the_custom_one() {
 #[test]
 fn work_dir_naming_the_default_through_a_link_reuses_it() {
     let src = FakeSource::closed_gops(1, 4, 0);
-    let a = Arc::new(Workspace::temporary().unwrap());
+    let a = TempWorkspace::new().unwrap();
     let t = engine_in(&a, &src);
     let file = fake_file(t.files.path(), &src);
     let links = tempfile::TempDir::new().unwrap();

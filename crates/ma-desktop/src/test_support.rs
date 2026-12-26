@@ -23,21 +23,31 @@ impl DecoderFactory for SoftwareFfmpeg {
     }
 }
 
-/// Moteur neuf, son récepteur d'événements et le dossier de ses réglages (à garder en vie).
-pub fn engine() -> (Arc<Engine>, EventReceiver, tempfile::TempDir) {
+/// Dossiers d'un moteur de test, à garder en vie : supprimés avec cette valeur, même si un fil
+/// tient encore le moteur à la fin du test.
+pub struct TestDirs {
+    _config: tempfile::TempDir,
+    _workspace: Option<ma_store::TempWorkspace>,
+}
+
+/// Moteur neuf, son récepteur d'événements et ses dossiers (à garder en vie).
+pub fn engine() -> (Arc<Engine>, EventReceiver, TestDirs) {
     let config = tempfile::tempdir().expect("dossier des réglages");
+    let workspace = ma_store::TempWorkspace::new().expect("espace de travail temporaire");
     let opts = EngineOptions {
         config_dir: Some(config.path().to_owned()),
-        workspace: Some(Arc::new(
-            ma_store::Workspace::temporary().expect("espace de travail temporaire"),
-        )),
+        workspace: Some(Arc::clone(&workspace)),
         decoders: Arc::new(SoftwareFfmpeg(ma_ffmpeg::FfmpegFactory::default())),
         resolver: Arc::new(ma_open::FsResolver),
         downloads_dir: None,
         test: TestHooks::default(),
     };
     let (engine, events) = Engine::start(opts).expect("démarrage du moteur");
-    (Arc::new(engine), events, config)
+    let dirs = TestDirs {
+        _config: config,
+        _workspace: Some(workspace),
+    };
+    (Arc::new(engine), events, dirs)
 }
 
 /// Premier événement (en JSON) qui vérifie `pred` ; panique après [`EVENT_WAIT`].

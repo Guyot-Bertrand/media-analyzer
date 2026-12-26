@@ -1002,3 +1002,48 @@ fn same_id_other_content_panics() {
     let msg = err.downcast_ref::<String>().cloned().unwrap_or_default();
     assert!(msg.contains("deux entrées"), "{msg}");
 }
+
+/// `sidx` à deux niveaux : un `sidx` de tête dont chaque référence couvre un `sidx` fils et les
+/// `mdat` qu'il référence, à la suite.
+#[test]
+#[allow(clippy::cast_possible_truncation)] // tailles de test bornées
+fn sidx_tree_two_levels() {
+    let leaf = |size, duration, sap_type| SidxLeaf {
+        size,
+        duration,
+        sap_type,
+    };
+    let groups = [
+        vec![leaf(100, 10, 1), leaf(50, 20, 0)],
+        vec![leaf(30, 5, 2)],
+    ];
+    let b = sidx_tree(1, 90, 7, &groups);
+    let top = top_level(&b);
+    let kinds: Vec<FourCc> = top.iter().map(|t| t.1).collect();
+    assert_eq!(
+        kinds,
+        [*b"sidx", *b"sidx", *b"mdat", *b"mdat", *b"sidx", *b"mdat"]
+    );
+    assert_eq!(top.last().map(|t| t.0 + t.2), Some(b.len()));
+    // Tête (version 1) : 2 références vers des `sidx`, tailles = fils + leurs `mdat`.
+    let (h, _) = head(&b, 0, b.len());
+    let p = h; // version, flags
+    assert_eq!((b[p], be32(&b, p + 4), be32(&b, p + 8)), (1, 1, 90));
+    assert_eq!((be64(&b, p + 12), be64(&b, p + 20)), (7, 0));
+    assert_eq!(be16(&b, p + 30), 2);
+    let r0 = be32(&b, p + 32);
+    assert_eq!(r0 >> 31, 1);
+    assert_eq!(r0 & 0x7FFF_FFFF, (top[1].2 + 150) as u32);
+    assert_eq!(be32(&b, p + 36), 30);
+    let r1 = be32(&b, p + 44);
+    assert_eq!(r1 & 0x7FFF_FFFF, (top[4].2 + 30) as u32);
+    assert_eq!(be32(&b, p + 48), 5);
+    // 2e fils : instant de début = 7 + 30, une référence de SAP 2 vers un `mdat` de 30 octets.
+    let (h, _) = head(&b, top[4].0, b.len());
+    let c = top[4].0 + h;
+    assert_eq!(be64(&b, c + 12), 37);
+    assert_eq!(be16(&b, c + 30), 1);
+    assert_eq!(be32(&b, c + 32), 30);
+    assert_eq!(be32(&b, c + 40), 0xA000_0000);
+    assert_eq!(top[5].2, 30);
+}

@@ -147,6 +147,31 @@ mod tests {
         );
     }
 
+    /// Profil et niveau inconnus (0) : le texte ne les montre pas (z2-I4).
+    #[ma_trace::covers("HLS.CHECK.09")]
+    #[test]
+    fn unknown_codec_profile_is_not_shown() {
+        let text = |id, lang, profile, level| {
+            Renderer::new(lang).render(&msg(
+                id,
+                vec![
+                    ("declared", ParamValue::Text("hvc1".to_owned())),
+                    ("codec", ParamValue::Text("avc1".to_owned())),
+                    ("profile", ParamValue::UInt(profile)),
+                    ("level", ParamValue::UInt(level)),
+                ],
+            ))
+        };
+        for id in ["hls-codecs-mismatch", "dash-codecs-mismatch"] {
+            for lang in [Locale::Fr, Locale::En] {
+                let unknown = text(id, lang, 0, 0);
+                assert!(unknown.ends_with("avc1."), "{unknown}");
+                let known = text(id, lang, 100, 30);
+                assert!(known.contains("100") && known.contains("30"), "{known}");
+            }
+        }
+    }
+
     /// Paramètres de contexte (`ma_core::CONTEXT_PARAMS`) : absents de la phrase, ignorés au
     /// rendu.
     #[test]
@@ -169,6 +194,116 @@ mod tests {
         }
     }
 
+    /// Messages DASH avec tous leurs paramètres : `what` (`dash-adaptationset-mixed`) vaut
+    /// `what`, les autres le texte `"x"`.
+    fn dash_msg(id: &str, what: &str) -> MsgRef {
+        let def = ma_dash::messages::MESSAGES
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap_or_else(|| panic!("{id} absent de ma_dash::messages::MESSAGES"));
+        msg(
+            id,
+            def.params
+                .iter()
+                .map(|p| {
+                    let v = if *p == "what" { what } else { "x" };
+                    (*p, ParamValue::Text(v.to_owned()))
+                })
+                .collect(),
+        )
+    }
+
+    /// Règles DASH-IF IOP (`ma_dash::IOP_RULES`, DASH.CHECK.10) : le texte rendu par Fluent, en
+    /// FR et en EN, se termine par « (DASH-IF IOP) » ; les variantes ISO de
+    /// `dash-adaptationset-mixed` ne le portent pas.
+    #[ma_trace::covers("DASH.CHECK.10")]
+    #[test]
+    fn dash_iop_rules_render_with_suffix() {
+        for lang in [Locale::Fr, Locale::En] {
+            let r = Renderer::new(lang);
+            for id in ma_dash::IOP_RULES {
+                let t = r.render(&dash_msg(id, "codec"));
+                assert!(t.ends_with("(DASH-IF IOP)"), "{id} : {t}");
+                assert!(!t.contains("{$"), "{id} : {t}");
+            }
+            for what in ["content_type", "container"] {
+                let t = r.render(&dash_msg("dash-adaptationset-mixed", what));
+                assert!(t.ends_with("(ISO/IEC 23009-1)"), "{what} : {t}");
+            }
+        }
+    }
+
+    /// `dash-sidx-straddles-period` sort aussi d'un MPD à une seule Period (durée arrondie) : le
+    /// texte n'affirme pas qu'il y a une Period voisine.
+    #[test]
+    fn dash_straddling_segment_supposes_no_neighbor() {
+        let m = msg(
+            "dash-sidx-straddles-period",
+            vec![
+                ("count", ParamValue::UInt(1)),
+                ("period", ParamValue::UInt(0)),
+            ],
+        );
+        for (lang, end) in [
+            (Locale::Fr, "dans une Period voisine, s'il y en a une."),
+            (Locale::En, "in a neighboring Period, if there is one."),
+        ] {
+            let t = Renderer::new(lang).render(&m);
+            assert!(t.ends_with(end), "{t}");
+        }
+    }
+
+    /// Valeurs DASH absentes (`"none"`) : rendues par un libellé, jamais « none ».
+    #[test]
+    fn dash_absent_values_render_as_words() {
+        let live = msg(
+            "dash-live-mpd",
+            vec![
+                ("availability_start", ParamValue::Text("none".to_owned())),
+                ("minimum_update_period", ParamValue::UInt(2000)),
+                (
+                    "time_shift_buffer_depth",
+                    ParamValue::Text("none".to_owned()),
+                ),
+            ],
+        );
+        let prot = |v: &str| {
+            msg(
+                "dash-protected",
+                vec![
+                    (
+                        "scheme",
+                        ParamValue::Text("urn:mpeg:dash:mp4protection:2011".to_owned()),
+                    ),
+                    ("value", ParamValue::Text(v.to_owned())),
+                    ("kid", ParamValue::Text(v.to_owned())),
+                    ("systems", ParamValue::Text(v.to_owned())),
+                ],
+            )
+        };
+        for (lang, ms, absent, no_kid) in [
+            (Locale::Fr, "2000\u{a0}ms", "absent", "sans default_KID"),
+            (Locale::En, "2000 ms", "absent", "no default_KID"),
+        ] {
+            let r = Renderer::new(lang);
+            let t = r.render(&live);
+            assert!(
+                t.contains(ms) && t.contains(absent) && !t.contains("none"),
+                "{t}"
+            );
+            let t = r.render(&prot("none"));
+            assert!(
+                t.contains(no_kid) && !t.contains("none") && !t.contains("()"),
+                "{t}"
+            );
+            let t = r.render(&prot("cenc"));
+            assert!(
+                t.contains("(cenc)") && t.contains("default_KID cenc"),
+                "{t}"
+            );
+        }
+    }
+
     /// `mp4-encrypted` (Ruling 30 de M8b) : texte propre quand le KID ou les systèmes manquent.
     #[test]
     fn mp4_encrypted_renders_with_and_without_kid_and_systems() {
@@ -183,6 +318,7 @@ mod tests {
                     ("systems", ParamValue::Text(systems.to_owned())),
                     ("known_systems", ParamValue::UInt(known)),
                     ("unknown_systems", ParamValue::UInt(unknown)),
+                    ("part", ParamValue::Text("all".to_owned())),
                 ],
             )
         };
@@ -218,6 +354,60 @@ mod tests {
                     "{t}"
                 );
             }
+        }
+    }
+
+    /// `mp4-encrypted` : une piste chiffrée n'est pas lue du tout (`all`), une piste en clair que
+    /// chiffre un nouvel init ne l'est pas pour cette partie seulement (`part`), et
+    /// `mp4-init-change-track` (`encrypted`) ne dit rien des images d'un init en clair qui revient.
+    #[test]
+    fn encrypted_texts_tell_the_whole_track_from_a_part() {
+        let part = |p: &str| {
+            msg(
+                "mp4-encrypted",
+                vec![
+                    ("track", ParamValue::UInt(1)),
+                    ("scheme", ParamValue::Text("cenc".to_owned())),
+                    ("kid", ParamValue::Text(String::new())),
+                    ("kid_known", ParamValue::UInt(0)),
+                    ("systems", ParamValue::Text(String::new())),
+                    ("known_systems", ParamValue::UInt(0)),
+                    ("unknown_systems", ParamValue::UInt(0)),
+                    ("part", ParamValue::Text(p.to_owned())),
+                ],
+            )
+        };
+        let change = msg(
+            "mp4-init-change-track",
+            vec![
+                ("track", ParamValue::UInt(1)),
+                ("reason", ParamValue::Text("encrypted".to_owned())),
+                ("limit", ParamValue::UInt(0)),
+            ],
+        );
+        for (lang, all, some, images) in [
+            (
+                Locale::Fr,
+                "la piste entière",
+                "la partie chiffrée",
+                "celles de la partie chiffrée ne sont pas indexées",
+            ),
+            (
+                Locale::En,
+                "the whole track",
+                "the encrypted part",
+                "those of the encrypted part are not indexed",
+            ),
+        ] {
+            let r = Renderer::new(lang);
+            let (a, p, c) = (
+                r.render(&part("all")),
+                r.render(&part("part")),
+                r.render(&change),
+            );
+            assert!(a.contains(all) && !a.contains(some), "{a}");
+            assert!(p.contains(some) && !p.contains(all), "{p}");
+            assert!(c.contains(images), "{c}");
         }
     }
 

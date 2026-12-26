@@ -1161,6 +1161,97 @@ fn sidx_box(t: &TrackSpec, first: usize, count: usize, referenced: usize) -> Vec
     b.finish()
 }
 
+/// Référence de données d'un [`sidx_tree`] : `size` octets (une boîte `mdat` de cette taille,
+/// en-tête compris, au moins 8), sa durée en unités du `timescale`, son type de SAP (0 : ne
+/// commence pas par un SAP).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SidxLeaf {
+    pub size: u32,
+    pub duration: u32,
+    pub sap_type: u8,
+}
+
+/// Champ SAP d'une référence : `starts_with_SAP`, `SAP_type`, `SAP_delta_time` nul.
+fn sap_field(sap_type: u8) -> u32 {
+    if sap_type == 0 {
+        0
+    } else {
+        0x8000_0000 | (u32::from(sap_type & 7) << 28)
+    }
+}
+
+/// `sidx` (version 1, `first_offset` nul) de références `(is_sidx, taille, durée, SAP)`.
+fn sidx_v1(
+    reference_id: u32,
+    timescale: u32,
+    earliest: u64,
+    refs: &[(bool, u32, u32, u8)],
+) -> Vec<u8> {
+    let mut b = BoxBuf::full(*b"sidx", 1, 0);
+    b.u32(reference_id)
+        .u32(timescale)
+        .u64(earliest)
+        .u64(0)
+        .u16(0)
+        .u16(u16::try_from(refs.len()).expect("au plus 65 535 références"));
+    for &(is_sidx, size, duration, sap) in refs {
+        b.u32(u32::from(is_sidx) << 31 | (size & 0x7FFF_FFFF))
+            .u32(duration)
+            .u32(sap_field(sap));
+    }
+    b.finish()
+}
+
+/// Index `sidx` à deux niveaux suivi de ses données : un `sidx` de tête (version 1) dont la
+/// référence `k` (vers un `sidx`) couvre le `sidx` fils du groupe `groups[k]` et les `mdat` de
+/// ses feuilles, écrits juste après lui ; chaque fils référence ses feuilles (durées, SAP), son
+/// `earliest_presentation_time` est `earliest_pt` plus la durée des groupes précédents. Les
+/// références de tête prennent le SAP de la 1re feuille du groupe. Rend les octets, à placer
+/// après l'init d'un fichier `SegmentBase` (le `sidx` de tête en premier).
+///
+/// # Panics
+/// Feuille de moins de 8 octets, groupe de plus de 65 535 feuilles, tailles ou durées au-delà de
+/// 31 et 32 bits.
+#[must_use]
+pub fn sidx_tree(
+    reference_id: u32,
+    timescale: u32,
+    earliest_pt: u64,
+    groups: &[Vec<SidxLeaf>],
+) -> Vec<u8> {
+    let mut body = Vec::new();
+    let mut top = Vec::new();
+    let mut at = earliest_pt;
+    for g in groups {
+        let refs: Vec<_> = g
+            .iter()
+            .map(|l| (false, l.size, l.duration, l.sap_type))
+            .collect();
+        let child = sidx_v1(reference_id, timescale, at, &refs);
+        let mut size = u64_of(child.len());
+        let mut duration = 0u64;
+        body.extend(child);
+        for l in g {
+            assert!(l.size >= 8, "feuille d'au moins 8 octets");
+            let mut m = BoxBuf::new(*b"mdat");
+            m.zeros(l.size as usize - 8);
+            body.extend(m.finish());
+            size += u64::from(l.size);
+            duration += u64::from(l.duration);
+        }
+        at += duration;
+        top.push((
+            true,
+            u32::try_from(size).expect("taille sur 31 bits"),
+            u32::try_from(duration).expect("durée sur 32 bits"),
+            g.first().map_or(0, |l| l.sap_type),
+        ));
+    }
+    let mut out = sidx_v1(reference_id, timescale, earliest_pt, &top);
+    out.extend(body);
+    out
+}
+
 /// Fichier décrit par `spec` (voir le module).
 ///
 /// # Panics
@@ -1941,6 +2032,70 @@ pub fn shift_tfdt(bytes: &mut [u8], fragment: usize, delta: i64) {
             patch_u32(bytes, body + 4, u32::try_from(v).unwrap_or(0));
         }
     }
+}
+
+/// Écarte les données du 1er fragment : `gap` octets de boîte `free` (au moins 8) entre son `moof` et
+/// son `mdat`, `data_offset` de chaque `trun` avancé d'autant.
+///
+/// # Panics
+/// `moof` ou `trun` introuvable, `trun` sans `data_offset`, `gap` trop petit.
+pub fn push_media(bytes: &mut Vec<u8>, gap: u32) {
+    assert!(gap >= 8, "boîte free d'au moins 8 octets");
+    let (m, _, size) = top_level(bytes)
+        .into_iter()
+        .find(|t| t.1 == *b"moof")
+        .expect("moof");
+    let mut found = Vec::new();
+    let path = [*b"moof", *b"traf", *b"trun"];
+    find_in(bytes, m, m + size, &path, &mut found);
+    assert!(!found.is_empty(), "trun");
+    for (o, _) in found {
+        assert_ne!(be32(bytes, o + 8) & 1, 0, "trun sans data_offset");
+        let at = be32(bytes, o + 16) + gap;
+        patch_u32(bytes, o + 16, at);
+    }
+    let mut free = vec![0; gap as usize];
+    free[..4].copy_from_slice(&gap.to_be_bytes());
+    free[4..8].copy_from_slice(b"free");
+    let end = m + size;
+    bytes.splice(end..end, free);
+}
+
+/// Retire le 1er échantillon du 1er `trun` du `moof` de rang `fragment`, sans changer aucune taille :
+/// lignes de la table décalées (la dernière place reste, hors du compte), `data_offset` avancé, octets
+/// laissés sans référence dans le `mdat`. Le `tfdt` et `first_sample_flags` sont gardés : un segment
+/// dont l'IDR de tête est ainsi retiré commence par l'image suivante, encore dite synchrone.
+///
+/// # Panics
+/// `moof` ou `trun` introuvable ; `trun` sans `data_offset`, sans taille par échantillon, ou vide.
+pub fn drop_first_sample(bytes: &mut [u8], fragment: usize) {
+    let (m, _, size) = top_level(bytes)
+        .into_iter()
+        .filter(|t| t.1 == *b"moof")
+        .nth(fragment)
+        .unwrap_or_else(|| panic!("pas de moof de rang {fragment}"));
+    let mut found = Vec::new();
+    let path = [*b"moof", *b"traf", *b"trun"];
+    find_in(bytes, m, m + size, &path, &mut found);
+    let body = found.first().expect("trun").0 + 8;
+    let flags = be32(bytes, body);
+    let has = |bit: u32| flags & bit != 0;
+    assert!(
+        has(0x1) && has(0x200),
+        "trun {flags:#x} sans offset ou sans tailles"
+    );
+    let n = be32(bytes, body + 4) as usize;
+    assert_ne!(n, 0, "trun vide");
+    let rows = body + 12 + if has(0x4) { 4 } else { 0 };
+    let width = 4 * [0x100, 0x200, 0x400, 0x800]
+        .iter()
+        .filter(|b| has(**b))
+        .count();
+    let dropped = be32(bytes, rows + if has(0x100) { 4 } else { 0 });
+    bytes.copy_within(rows + width..rows + n * width, rows);
+    patch_u32(bytes, body + 4, u32::try_from(n - 1).expect("compte"));
+    let at = be32(bytes, body + 8) + dropped;
+    patch_u32(bytes, body + 8, at);
 }
 
 /// Ajoute `b` à la fin du corps du `moov` et corrige sa taille ; offsets décalés (voir le

@@ -1,10 +1,12 @@
-// Panneau d'un téléchargement (M8c, NET.DL.01, NET.DL.02 ; sans maquette, Ruling 4 : cadre de
+// Panneau d'un téléchargement (M8c, M8d ; NET.DL.01 à NET.DL.03 ; sans maquette, Ruling 4 : cadre de
 // « Ouvrir une URL », barre de progression de la barre d'état). En cours : octets reçus, total
-// s'il est connu (estimé pour une copie HLS), débit, et fichiers faits sur total pour une copie
-// HLS ; « Annuler » (focalisé à l'ouverture, Échap) arrête le téléchargement. Fini avec des
-// ressources absentes (copie HLS) : leur liste, avec la raison de chacune, puis « et N autres »
+// s'il est connu (estimé pour une copie locale), débit, et fichiers faits sur total pour une copie
+// locale ; « Annuler » (focalisé à l'ouverture, Échap) arrête le téléchargement. Fini avec des
+// ressources absentes (copie locale) : leur liste, avec la raison de chacune, puis « et N autres »
 // au-delà de celles listées par le moteur ; une URI refusée (`media-analyzer-refused:`) est dite
-// refusée ou non résoluble, jamais montrée brute. Le panneau rend le focus à l'élément d'origine
+// refusée ou non résoluble, jamais montrée brute. Copie DASH encore lue sur le
+// serveur (`online`) : dite, jamais annoncée comme complète. Copie relancée : fichiers remplacés, et
+// fichiers gardés sans que le serveur ait donné leur taille. Le panneau rend le focus à l'élément d'origine
 // en se fermant. L'URL est montrée entière (identifiants compris, décision du porteur).
 import type { DownloadInfo, MissingCause } from "@contract";
 import { useEffect, useId, useRef, type JSX, type KeyboardEvent } from "react";
@@ -48,6 +50,10 @@ function causeText(cause: MissingCause, t: (id: string, args?: Record<string, st
       return t("download-cause-name-collision");
     case "unwritable":
       return t("download-cause-unwritable");
+    case "link":
+      return t("download-cause-link", { path: cause.path, outside: cause.outside ? "yes" : "no" });
+    case "occupied":
+      return t("download-cause-occupied", { path: cause.path });
     case "unreadable":
       return t("download-cause-unreadable");
     default: {
@@ -58,10 +64,15 @@ function causeText(cause: MissingCause, t: (id: string, args?: Record<string, st
   }
 }
 
+/** Format d'une copie locale. */
+export type CopyKind = "hls" | "dash";
+
+const TITLES: Record<CopyKind, string> = { hls: "download-title-hls", dash: "download-title-dash" };
+
 export function DownloadPanel({
   url,
   info,
-  hls,
+  copy,
   live,
   onCancel,
   onClose,
@@ -69,8 +80,8 @@ export function DownloadPanel({
   url: string;
   /** État rendu par le moteur ; `null` tant que `download_start` n'a pas répondu. */
   info: DownloadInfo | null;
-  /** Copie locale HLS (fichiers comptés, total estimé). */
-  hls: boolean;
+  /** Copie locale de ce format (fichiers comptés, total estimé) ; `null` : ressource seule. */
+  copy: CopyKind | null;
   /** Une playlist choisie est en direct : la copie est un instantané. */
   live: boolean;
   onCancel: () => void;
@@ -108,11 +119,12 @@ export function DownloadPanel({
 
   const received = info?.received ?? 0;
   const total = info?.total ?? null;
-  const percent = total !== null && total > 0 ? Math.min(100, Math.round((received / total) * 100)) : null;
+  // Arrondi vers le bas : 100 % à la fin seulement.
+  const percent = total !== null && total > 0 ? Math.min(done ? 100 : 99, Math.floor((received / total) * 100)) : null;
   let progress: string;
   if (info === null) progress = t("download-starting");
   else if (total === null) progress = t("download-progress-unknown", { received: bytes(received) });
-  else if (hls && !done) progress = t("download-progress-estimate", { received: bytes(received), total: bytes(total) });
+  else if (copy !== null && !done) progress = t("download-progress-estimate", { received: bytes(received), total: bytes(total) });
   else progress = t("download-progress", { received: bytes(received), total: bytes(total) });
 
   // Raisons absentes (moteur antérieur à la ronde 1 de la Tâche 9c) : l'URL seule.
@@ -120,6 +132,10 @@ export function DownloadPanel({
     info?.missing_detail ?? (info?.missing ?? []).map((u) => ({ url: u, cause: null }));
   const more = info?.missing_more ?? 0;
   const missingCount = missing.length + more;
+  const online = info?.online ?? 0;
+  const replaced = info?.replaced ?? 0;
+  const unverified = info?.unverified ?? 0;
+  const partial = missingCount > 0 || online > 0 || unverified > 0;
 
   return createPortal(
     <div className="dialog-backdrop">
@@ -135,7 +151,7 @@ export function DownloadPanel({
       >
         <div className="open-url-head">
           <span id={`${id}-title`} className="open-url-title">
-            {t(hls ? "download-title-hls" : "download-title")}
+            {t(copy === null ? "download-title" : TITLES[copy])}
           </span>
         </div>
         <span className="download-url mono" translate="no" data-testid="download-url">
@@ -155,7 +171,7 @@ export function DownloadPanel({
         </div>
         <div className="download-stats" role="status" data-testid="download-stats">
           <span data-testid="download-bytes">{progress}</span>
-          {hls && info !== null && (
+          {copy !== null && info !== null && (
             <span data-testid="download-files">
               {info.files_total === null
                 ? t("download-files-unknown", { done: formatInt(info.files_done, l) })
@@ -167,13 +183,30 @@ export function DownloadPanel({
         {live && (
           <div className="open-url-msg hls-copy-warn" data-testid="download-live">
             <Led state="warn" size={12} label={t(LED_LABEL_IDS.warn)} />
-            {t("download-live")}
+            {t("download-live", { kind: copy ?? "hls" })}
           </div>
         )}
         {done && (
           <div className="open-url-msg" data-testid="download-finished">
-            <Led state={missingCount > 0 ? "warn" : "ok"} size={12} label={t(LED_LABEL_IDS[missingCount > 0 ? "warn" : "ok"])} />
+            <Led state={partial ? "warn" : "ok"} size={12} label={t(LED_LABEL_IDS[partial ? "warn" : "ok"])} />
             {t("download-finished", { n: info.files_done, count: formatInt(info.files_done, l), bytes: bytes(info.received) })}
+          </div>
+        )}
+        {done && online > 0 && (
+          <div className="open-url-msg hls-copy-warn" data-testid="download-online">
+            <Led state="warn" size={12} label={t(LED_LABEL_IDS.warn)} />
+            {t("download-online", { n: online, count: formatInt(online, l) })}
+          </div>
+        )}
+        {done && unverified > 0 && (
+          <div className="open-url-msg hls-copy-warn" data-testid="download-unverified">
+            <Led state="warn" size={12} label={t(LED_LABEL_IDS.warn)} />
+            {t("download-unverified", { n: unverified, count: formatInt(unverified, l) })}
+          </div>
+        )}
+        {done && replaced > 0 && (
+          <div className="open-url-msg" data-testid="download-replaced">
+            {t("download-replaced", { n: replaced, count: formatInt(replaced, l) })}
           </div>
         )}
         {done && missingCount > 0 && (

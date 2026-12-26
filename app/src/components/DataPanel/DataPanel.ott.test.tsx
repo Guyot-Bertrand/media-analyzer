@@ -1,13 +1,14 @@
 // Panneau Données d'une variante OTT (DATA.SEG.01) : groupe « Segment » (n°, URI copiable entière
 // (identifiants compris), origine, début, durée), événements actifs de l'image et leurs liens vers les vues
 // existantes ; onglet « Manifeste » quand aucune variante n'est analysée.
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { EventView, FrameData, SegmentView } from "@contract";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { covers } from "../../test/covers";
 import { syntheticDataEngine, syntheticFrameData } from "../../test/fixtures/syntheticData";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { syntheticEvent, syntheticSegment } from "../../test/fixtures/syntheticOtt";
+import { dashSegment, syntheticDashTree } from "../../test/fixtures/syntheticDash";
 import { ottVariant, syntheticOttTree } from "../../test/fixtures/syntheticTree";
 import { renderWithApp } from "../../test/render";
 import { DataPanel } from "./DataPanel";
@@ -76,6 +77,27 @@ describe("data panel of a variant", () => {
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
   });
   afterEach(() => vi.restoreAllMocks());
+
+  test("a segment of an MPD: its number and Period, never the key, and « calculé »", async () => {
+    covers("DATA.SEG.01", "DASH.PERIOD.01", "UI.DASH.SEG.01");
+    const nav = engine();
+    const seg = dashSegment(7, 1, 1);
+    nav.transport
+      .on("frame_data", (r) => ({
+        type: "ready",
+        session: r.session,
+        value: { ...syntheticFrameData(r.decode_idx, r.video), segment: { index: 7, seq: seg.seq, uri: seg.uri, period: 1, number: 2, time: 25_600 } },
+      }))
+      .on("segments", (r) => ({ type: "ready", session: r.session, value: { total: 11, rows: [seg] } }));
+    renderPanel(nav);
+    await waitFor(() => expect(value("data-seg-origin")).toBe("calculé"));
+    expect(value("data-seg-seq")).toBe("Period[1] · 2");
+    expect(screen.getByTestId("data-seg-chip")).toHaveTextContent("C");
+    // Aucun texte propre à HLS.
+    for (const key of ["data-seg-seq", "data-seg-origin", "data-seg-duration"]) {
+      expect(row(key).innerHTML).not.toMatch(/EXTINF|EXT-X|RFC 8216/);
+    }
+  });
 
   test("the Segment group gives number, URI (copied whole, credentials included), origin, start and duration", async () => {
     covers("DATA.SEG.01", "HLS.RECON.07");
@@ -153,6 +175,50 @@ describe("data panel of a variant", () => {
 });
 
 describe("data panel of a manifest without an analyzed variant", () => {
+  test("a live MPD is live by its type, not by a tag of HLS", () => {
+    covers("DATA.SEG.01", "UI.DASH.MANIFEST.01");
+    const show = (live: boolean): string[] => {
+      const { unmount } = renderWithApp(<DataPanel manifest={syntheticDashTree({ live, analyzed: null }).root} analyzed={null} />, {
+        state: { sessionId: 1, session: syntheticReadySession(1) },
+      });
+      const tips = [...row("data-man-type").querySelectorAll("[data-tip]")].map((x) => x.getAttribute("data-tip") ?? "");
+      const said = [value("data-man-type"), ...tips];
+      unmount();
+      return said;
+    };
+    const live = show(true);
+    expect(live[0]).toBe('Direct (type="dynamic")');
+    expect(show(false)[0]).toBe('Statique (type="static")');
+    expect(live.join(" ")).not.toContain("ENDLIST");
+  });
+
+  test("an MPD is described in its own terms, FR and EN: no tag of HLS, no variant, no closed list", () => {
+    covers("DATA.SEG.01", "UI.DASH.MANIFEST.01");
+    const root = syntheticDashTree({ live: false, analyzed: null }).root;
+    if (root.kind.type === "manifest") root.kind.encrypted = true;
+    for (const locale of ["fr", "en"] as const) {
+      const { unmount, container } = renderWithApp(<DataPanel manifest={root} analyzed={null} />, {
+        locale,
+        state: { sessionId: 1, session: syntheticReadySession(1) },
+      });
+      const said = [container.textContent ?? "", ...[...container.querySelectorAll("[data-tip]")].map((x) => x.getAttribute("data-tip") ?? "")].join("\n");
+      expect(said).not.toMatch(/EXT-X|liste close|closed list|maître|master|variante|variant|rendu\b|rendition/i);
+      expect(value("data-man-encryption")).toBe(locale === "fr" ? "protégé (ContentProtection)" : "protected (ContentProtection)");
+      unmount();
+    }
+  });
+
+  test("a rendition whose playlist is unreachable says why, like a variant", () => {
+    covers("DATA.SEG.01");
+    const tree = syntheticOttTree([ottVariant(0)]).root;
+    const rendition = tree.children.find((c) => c.kind.type === "rendition")?.kind;
+    if (rendition?.type !== "rendition") throw new Error("rendu absent");
+    rendition.error = "404";
+    const { store } = renderWithApp(<DataPanel manifest={tree} analyzed={null} />, { state: { sessionId: 1, session: syntheticReadySession(1) } });
+    act(() => store.getState().showManifest({ type: "rendition", rendition: rendition.rendition }, null));
+    expect(value("data-var-access")).toMatch(/^injoignable\s: 404$/);
+  });
+
   test("only the Manifest tab: master manifest, then the playlist selected in the tree", () => {
     covers("DATA.SEG.01", "UI.MANIFEST.01");
     const tree = syntheticOttTree([ottVariant(0), ottVariant(1, { error: "404", resolution: [1280, 720], bandwidth: 3_000_000 })], { live: true }).root;

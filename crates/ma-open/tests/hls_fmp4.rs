@@ -16,7 +16,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use ma_bmff::{CodecConfig, Limits, parse_movie, read_tree};
-use ma_core::{AudioCodec, Param, Severity, TrackKind, Unit};
+use ma_core::{AudioCodec, Codec, Param, Severity, TrackKind, Unit};
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::{
     AlignmentTable, ControlEvent, ControlOptions, Discovery, ManifestControl, NeedMore,
@@ -32,6 +32,7 @@ use ma_store::{
     Workspace,
 };
 use ma_testkit::bmff::EmsgSpec;
+use ma_testkit::bmff_edit::{BoxEdit, BoxSel, apply, encrypt_entry};
 use ma_testkit::hls::{HlsFixture, HlsSpec};
 use ma_testkit::http::{Fault, TestServer};
 use ma_testkit::{corpus_dir, corpus_file};
@@ -105,6 +106,7 @@ impl Env {
             cancel: Arc::clone(&self.cancel),
             workspace: Arc::clone(&self.ws),
             reconstructed: None,
+            dash_indexes: None,
         }
     }
 
@@ -362,6 +364,14 @@ fn fmp4_segment_lost_during_index_continues() {
     let lost: Vec<_> = msgs.iter().filter(|x| x.id == "ott-segment-lost").collect();
     assert_eq!(lost.len(), 1, "{:?}", ids(&msgs));
     assert_eq!(param(lost[0], "segment"), Some(&Param::UInt(2)));
+    // Les images des autres segments se lisent, voisins compris.
+    let src = m.source(video(&*m)).unwrap();
+    let mut buf = Vec::new();
+    for i in 0..src.len() {
+        src.read_au(i, &mut buf)
+            .unwrap_or_else(|e| panic!("image {i} : {e:?}"));
+        assert!(!buf.is_empty(), "image {i}");
+    }
     m.close();
 }
 
@@ -465,6 +475,7 @@ fn fmp4_variants_misaligned_200ms() {
         &ControlOptions {
             reconstruct_live: false,
             only: None,
+            first: None,
             align_tolerance_ms: 0.0,
         },
         &env.resolver,
@@ -657,8 +668,10 @@ fn reconstructed_boundary_tfdt_gap_is_soft() {
             declared_duration: None,
             byterange: None,
             discontinuity: false,
+            gap: false,
             key: None,
             init: None,
+            dash: None,
         })
         .collect();
     let r = Arc::new(Reconstructed {
@@ -776,28 +789,370 @@ fn new_init_audio_codec_change_applied_and_reported() {
     m.close();
 }
 
-/// Le nouvel init renumérote l'audio (2 → 3) : piste 2 absente (constat, ses `traf` suivants non
-/// indexés, jamais sur l'ancienne ligne de temps), piste 3 nouvelle (constat, non indexée) ; la
-/// vidéo continue.
+/// Le nouvel init renumérote l'audio (2 → 3), ses `traf` aussi : seule piste audio de chaque init,
+/// c'est la même ; ses unités continuent sous l'identifiant 2, sans message. Des `traf` restés
+/// à l'ancien identifiant ne sont plus pris.
 #[test]
-fn new_init_track_renumbered_reported() {
+fn new_init_audio_renumbered_follows() {
+    for renumbered in [true, false] {
+        let env = ref_variant(5, |b| {
+            assert!(ma_testkit::bmff::set_track_id(b, 2, 3) > 0);
+        });
+        if renumbered {
+            patch_segments(&env, 5, |b| {
+                assert!(ma_testkit::bmff::set_track_id(b, 2, 3) > 0);
+            });
+        }
+        let m = env.indexed(0);
+        let msgs = messages(&*m);
+        assert!(
+            !ids(&msgs).contains(&"mp4-init-change-track"),
+            "{:?}",
+            ids(&msgs)
+        );
+        let start = init1_start(&*m);
+        let units = m.store().units(2, 0..u64::MAX).unwrap();
+        assert_ne!(units.len(), 0);
+        assert_eq!(units.iter().any(|u| u.offset >= start), renumbered);
+        assert!(frame_offsets(&*m).iter().any(|&o| o > start));
+        assert_eq!(m.store().units(3, 0..u64::MAX).unwrap(), vec![]);
+        m.close();
+    }
+}
+
+/// Segments `from` et suivants d'une variante de [`ref_variant`] réécrits par `patch`.
+fn patch_segments(env: &Env, from: usize, patch: impl Fn(&mut Vec<u8>)) {
+    let dir = env.tmp.as_ref().unwrap().path();
+    for k in from.. {
+        let file = dir.join(format!("seg{k}.m4s"));
+        let Ok(mut b) = std::fs::read(&file) else {
+            break;
+        };
+        patch(&mut b);
+        std::fs::write(file, b).unwrap();
+    }
+}
+
+/// Échange les `track_ID` 1 et 2.
+fn swap_ids(b: &mut [u8]) {
+    for (from, to) in [(1, 9), (2, 1), (9, 2)] {
+        assert!(ma_testkit::bmff::set_track_id(b, from, to) > 0);
+    }
+}
+
+/// Le nouvel init échange les `track_ID` de la vidéo et de l'audio : chaque piste garde ses
+/// images et ses unités, sous son identifiant d'origine.
+#[ma_trace::covers("MP4.HLS.01")]
+#[test]
+fn reused_track_id_of_audio_gets_no_video() {
+    let plain = ref_variant(5, |_| {});
+    let reference = plain.indexed(0);
+    let env = ref_variant(5, |b| swap_ids(b));
+    patch_segments(&env, 5, |b| swap_ids(b));
+    let m = env.indexed(0);
+    let msgs = messages(&*m);
+    assert!(
+        !ids(&msgs).contains(&"mp4-init-change-track"),
+        "{:?}",
+        ids(&msgs)
+    );
+    assert_eq!(video(&*m), 1);
+    assert_eq!(frame_offsets(&*m), frame_offsets(&*reference));
+    let units = |m: &dyn MediaFile| m.store().units(2, 0..u64::MAX).unwrap();
+    assert_eq!(units(&*m), units(&*reference));
+    // Fragments : la piste de référence reste la vidéo.
+    let first = |m: &dyn MediaFile| -> Vec<Option<u32>> {
+        let list = m.bmff().unwrap().fragments();
+        list.rows(0, list.len())
+            .iter()
+            .map(|r| r.first_frame)
+            .collect()
+    };
+    assert_eq!(first(&*m), first(&*reference));
+    m.close();
+    reference.close();
+
+    // Nouvel init sans vidéo, l'audio au `track_ID` de la vidéo : la vidéo est absente, aucune
+    // trame audio ne devient une image.
     let env = ref_variant(5, |b| {
-        assert!(ma_testkit::bmff::set_track_id(b, 2, 3) > 0);
+        let sel = |s: &str| BoxSel::parse(s).unwrap();
+        *b = apply(
+            b,
+            &[
+                BoxEdit::Remove {
+                    at: sel("moov/trak[0]"),
+                },
+                BoxEdit::Remove {
+                    at: sel("moov/mvex/trex[0]"),
+                },
+            ],
+        )
+        .unwrap();
+        assert!(ma_testkit::bmff::set_track_id(b, 2, 1) > 0);
     });
+    patch_segments(&env, 5, |b| swap_ids(b));
     let m = env.indexed(0);
     let msgs = messages(&*m);
     let absent = init_changes(&msgs, "absent");
     assert_eq!(absent.len(), 1, "{msgs:?}");
-    assert_eq!(param(absent[0], "track"), Some(&Param::UInt(2)));
-    let new = init_changes(&msgs, "new");
-    assert_eq!(new.len(), 1, "{msgs:?}");
-    assert_eq!(param(new[0], "track"), Some(&Param::UInt(3)));
+    assert_eq!(param(absent[0], "track"), Some(&Param::UInt(1)));
     let start = init1_start(&*m);
-    let units = m.store().units(2, 0..u64::MAX).unwrap();
-    assert_ne!(units.len(), 0);
-    assert!(units.iter().all(|u| u.offset < start), "{units:?}");
-    assert!(frame_offsets(&*m).iter().any(|&o| o > start));
+    assert!(frame_offsets(&*m).iter().all(|&o| o < start));
+    assert!(units(&*m).iter().any(|u| u.offset >= start));
     m.close();
+}
+
+/// Variante de trois parties de deux segments de `dash_multiperiod` (`EXT-X-MAP` à chacune) :
+/// Period 0 (H.264), Period 1 (HEVC, init retouché par `patch`), suite de la Period 0.
+fn three_parts(patch: impl Fn(&mut Vec<u8>)) -> Env {
+    use std::fmt::Write as _;
+    let src = corpus_file("dash_multiperiod");
+    let src = src.parent().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut pl = String::from(
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n\
+         #EXT-X-PLAYLIST-TYPE:VOD\n",
+    );
+    for (part, dir, segs) in [(0, "", [1, 2]), (1, "p1/", [1, 2]), (2, "", [3, 4])] {
+        let init = format!("{dir}init-0.m4s");
+        let mut bytes = std::fs::read(src.join(init)).unwrap();
+        if part == 1 {
+            patch(&mut bytes);
+        }
+        std::fs::write(tmp.path().join(format!("i{part}.mp4")), bytes).unwrap();
+        writeln!(pl, "#EXT-X-MAP:URI=\"i{part}.mp4\"").unwrap();
+        for k in segs {
+            let name = format!("s{part}-{k}.m4s");
+            std::fs::copy(
+                src.join(format!("{dir}seg-0-{k}.m4s")),
+                tmp.path().join(&name),
+            )
+            .unwrap();
+            writeln!(pl, "#EXTINF:2.0,\n{name}").unwrap();
+        }
+    }
+    pl.push_str("#EXT-X-ENDLIST\n");
+    std::fs::write(tmp.path().join("v.m3u8"), pl).unwrap();
+    std::fs::write(
+        tmp.path().join("master.m3u8"),
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nv.m3u8\n",
+    )
+    .unwrap();
+    let mut env = env_at(tmp.path().to_path_buf(), "master.m3u8", None);
+    env.tmp = Some(tmp);
+    env
+}
+
+/// Variante H.264, puis HEVC, puis de nouveau H.264 (`EXT-X-MAP` à chaque changement) : les trois
+/// parties sont indexées, un message par changement, chaque image dans son codec.
+#[ma_trace::covers("MP4.HLS.01", "DASH.PERIOD.01")]
+#[test]
+fn new_init_codec_change_indexes_all_parts() {
+    let env = three_parts(|_| {});
+    let m = env.indexed(0);
+    let msgs = messages(&*m);
+    assert_eq!(per_segment(&*m), vec![PER_SEGMENT as usize; 6]);
+    let changes = init_changes(&msgs, "codec");
+    let at: Vec<_> = changes.iter().map(|c| param(c, "segment")).collect();
+    assert_eq!(at, [Some(&Param::UInt(2)), Some(&Param::UInt(4))]);
+    assert!(changes.iter().all(|c| c.severity == Severity::Info));
+    let v = video(&*m);
+    let au = m.source(v).unwrap();
+    let syn = m.syntax(v).unwrap();
+    for d in 0..au.len() {
+        let (first, codec) = match d {
+            0..100 => (0, Codec::H264),
+            100..200 => (100, Codec::Hevc),
+            _ => (200, Codec::H264),
+        };
+        assert_eq!(au.codec_at(d), codec, "image {d}");
+        let e = au.entry(d).unwrap();
+        assert!((first..first + 100).contains(&e.pres_idx), "image {d}");
+        if d % 25 == 0 {
+            let f = syn.frame(d, &|| false).unwrap();
+            assert!(f.syntax.interpretable, "image {d}");
+            assert!(f.syntax.active.iter().all(|a| a.decode_idx >= first));
+            assert!(syn.data(d, &|| false).unwrap().poc.is_some());
+        }
+    }
+    m.close();
+}
+
+/// H.264 en clair, HEVC chiffré, H.264 en clair : les deux parties en clair sont indexées et
+/// lisibles, l'une à la suite de l'autre ; rien de la partie chiffrée n'est lu ni rendu.
+#[ma_trace::covers("MP4.HLS.01", "MP4.ENC.01")]
+#[test]
+fn clear_parts_around_an_encrypted_one_are_readable() {
+    let env = three_parts(|b| {
+        let sel = BoxSel::parse("moov/trak/mdia/minf/stbl/stsd/hvc1").unwrap();
+        *b = encrypt_entry(b, &sel, [7; 16]).unwrap();
+    });
+    let m = env.indexed(0);
+    let msgs = messages(&*m);
+    let full = PER_SEGMENT as usize;
+    assert_eq!(per_segment(&*m), [full, full, 0, 0, full, full]);
+    assert_eq!(init_changes(&msgs, "encrypted").len(), 1, "{msgs:?}");
+    assert_eq!(init_changes(&msgs, "codec").len(), 0);
+    let v = video(&*m);
+    let (src, syn) = (m.source(v).unwrap(), m.syntax(v).unwrap());
+    assert_eq!(src.len(), 200);
+    let mut au = Vec::new();
+    for d in 0..200 {
+        assert_eq!(src.codec_at(d), Codec::H264);
+        src.read_au(d, &mut au).unwrap();
+    }
+    for d in [99, 100, 199] {
+        let f = syn.frame(d, &|| false).unwrap();
+        assert!(f.syntax.interpretable, "image {d}");
+    }
+    m.close();
+}
+
+/// Le nouvel init échange les `track_ID` de la vidéo et de l'audio, puis un trou de `tfdt` dans la
+/// vidéo seule : le constat dit la vidéo (piste 1), pas l'audio qui portait cet identifiant.
+#[ma_trace::covers("MP4.HLS.01", "MP4.CHECK.05")]
+#[test]
+fn tfdt_gap_after_swapped_track_ids_cites_the_video() {
+    let env = ref_variant(5, |b| swap_ids(b));
+    patch_segments(&env, 5, |b| swap_ids(b));
+    let path = env.tmp.as_ref().unwrap().path().join("seg7.m4s");
+    let mut seg = std::fs::read(&path).unwrap();
+    // Vidéo : 1er `traf` du fragment.
+    let (at, _) = ma_testkit::bmff::find_boxes(&seg, &[*b"moof", *b"traf", *b"tfdt"])[0];
+    assert_eq!(seg[at + 8], 1, "tfdt version 1");
+    let v = u64::from_be_bytes(seg[at + 12..at + 20].try_into().unwrap());
+    seg[at + 12..at + 20].copy_from_slice(&(v + 1000).to_be_bytes());
+    std::fs::write(&path, seg).unwrap();
+    let m = env.indexed(0);
+    let msgs = messages(&*m);
+    let gaps: Vec<_> = msgs
+        .iter()
+        .filter(|x| x.id == "mp4-tfdt-gap")
+        .map(|x| param(x, "track"))
+        .collect();
+    assert_ne!(gaps.len(), 0);
+    assert!(gaps.iter().all(|t| *t == Some(&Param::UInt(1))), "{gaps:?}");
+    m.close();
+}
+
+/// `(instant, type, taille)` des images du segment `k` et rang de sa 1re image.
+fn segment_frames(m: &dyn MediaFile, k: usize) -> Vec<(i64, ma_core::PictureType, u32)> {
+    let (v, range) = (video(m), rows(m)[k].virt.clone());
+    (0..frames(m))
+        .map(|i| m.frame_info(v, i).unwrap().unwrap())
+        .filter(|i| range.contains(&i.offset))
+        .map(|i| (i.entry.pts, i.entry.picture, i.size))
+        .collect()
+}
+
+/// Segment du milieu coupé dans son `mdat` (fichier court à l'origine) : ses échantillons
+/// absents sont écartés, jamais lus dans le segment suivant ; un constat par piste sur ce
+/// segment, sa boîte coupée ; les autres segments sont intacts.
+#[ma_trace::covers("MP4.HLS.01", "MP4.CHECK.02", "MP4.PARSE.01")]
+#[test]
+fn segment_cut_in_its_mdat_does_not_borrow_from_the_next() {
+    let whole = ref_variant(usize::MAX, |_| {});
+    let whole = whole.indexed(0);
+    let env = ref_variant(usize::MAX, |_| {});
+    let path = env.tmp.as_ref().unwrap().path().join("seg3.m4s");
+    let mut seg = std::fs::read(&path).unwrap();
+    let top = ma_testkit::bmff::top_level(&seg);
+    let mdat = top.iter().find(|b| &b.1 == b"mdat").unwrap();
+    let mdat_at = mdat.0;
+    seg.truncate(mdat.0 + mdat.2 / 2);
+    std::fs::write(&path, seg).unwrap();
+    let m = env.indexed(0);
+    let rows = rows(&*m);
+    // Aucun échantillon à cheval sur deux segments.
+    let v = video(&*m);
+    for i in 0..frames(&*m) {
+        let f = m.frame_info(v, i).unwrap().unwrap();
+        let r = rows.iter().find(|r| r.virt.contains(&f.offset)).unwrap();
+        assert!(f.offset + u64::from(f.size) <= r.virt.end, "image {i}");
+    }
+    for k in 0..rows.len() {
+        let (cut, all) = (segment_frames(&*m, k), segment_frames(&*whole, k));
+        if k == 3 {
+            assert!(!cut.is_empty() && cut.len() < all.len(), "{}", cut.len());
+            assert_eq!(cut[..], all[..cut.len()]);
+        } else {
+            assert_eq!(cut, all, "segment {k}");
+        }
+    }
+    let msgs = messages(&*m);
+    let of = |id: &str| -> Vec<&StoredMessage> { msgs.iter().filter(|x| x.id == id).collect() };
+    let boxes = of("mp4-box-truncated");
+    assert_eq!(boxes.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(boxes[0].offset, Some(rows[3].virt.start + mdat_at as u64));
+    assert_eq!(param(boxes[0], "segment"), Some(&Param::UInt(3)));
+    let lost = of("mp4-samples-beyond-segment");
+    let tracks: Vec<_> = lost.iter().map(|x| param(x, "track")).collect();
+    assert_eq!(
+        tracks,
+        [Some(&Param::UInt(1)), Some(&Param::UInt(2))],
+        "{:?}",
+        ids(&msgs)
+    );
+    assert!(
+        lost.iter()
+            .all(|x| param(x, "segment") == Some(&Param::UInt(3)))
+    );
+    let missing = segment_frames(&*whole, 3).len() - segment_frames(&*m, 3).len();
+    assert_eq!(param(lost[0], "count"), Some(&Param::UInt(missing as u64)));
+    assert_eq!(of("mp4-samples-beyond-file").len(), 0);
+    assert_eq!(of("mp4-decl-sync-not-rap").len(), 0);
+    m.close();
+    whole.close();
+}
+
+/// Playlist I-frame (RFC 8216 §3.3 : la fin du `mdat`, après l'I-frame, peut manquer) : une image
+/// par segment, sans message ; la même sans `EXT-X-I-FRAMES-ONLY` est coupée, et le dit.
+#[ma_trace::covers("MP4.HLS.01")]
+#[test]
+fn iframes_only_segments_may_omit_the_end_of_their_mdat() {
+    for iframes_only in [true, false] {
+        let whole = ref_variant(usize::MAX, |_| {});
+        let first: Vec<(u64, u32)> = {
+            let m = whole.indexed(0);
+            let v = video(&*m);
+            let all: Vec<_> = (0..frames(&*m))
+                .map(|i| m.frame_info(v, i).unwrap().unwrap())
+                .collect();
+            rows(&*m)
+                .iter()
+                .map(|r| {
+                    let f = all.iter().find(|f| r.virt.contains(&f.offset)).unwrap();
+                    (f.offset - r.virt.start, f.size)
+                })
+                .collect()
+        };
+        let dir = whole.tmp.as_ref().unwrap().path();
+        for (k, (at, size)) in first.iter().enumerate() {
+            let path = dir.join(format!("seg{k}.m4s"));
+            let mut seg = std::fs::read(&path).unwrap();
+            seg.truncate(usize::try_from(at + u64::from(*size)).unwrap());
+            std::fs::write(&path, seg).unwrap();
+        }
+        if iframes_only {
+            let path = dir.join("v.m3u8");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let text = text.replacen("#EXT-X-MAP", "#EXT-X-I-FRAMES-ONLY\n#EXT-X-MAP", 1);
+            std::fs::write(&path, text).unwrap();
+        }
+        let m = whole.indexed(0);
+        let n = rows(&*m).len();
+        assert_eq!(per_segment(&*m), vec![1; n]);
+        let msgs = messages(&*m);
+        let count = |id: &str| msgs.iter().filter(|x| x.id == id).count();
+        if iframes_only {
+            assert_eq!(count("mp4-box-truncated"), 0, "{:?}", ids(&msgs));
+            assert_eq!(count("mp4-samples-beyond-segment"), 0, "{:?}", ids(&msgs));
+        } else {
+            assert_eq!(count("mp4-box-truncated"), n);
+            assert_eq!(count("mp4-samples-beyond-segment"), 2 * n);
+        }
+        m.close();
+    }
 }
 
 /// Init dont une grosse boîte précède le `moov` : l'init entier dépasse la limite de lecture,

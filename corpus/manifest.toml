@@ -42,6 +42,18 @@
 #   des indicateurs, 2.4 à part), égal à la prévision de `inject::forecast` ; pas de `[[file.expect]]`. Hors des
 #   contre-vérifications TSDuck et du corpus propre de `ma-tr101290` (test dédié, sans sourdine) ; absent de la
 #   fixture de la garde d'index (`ADDED_AFTER`).
+#
+# DASH (M8d) : feature `dash`, dossier `<nom>/` (recettes : `xtask/src/corpus/dash.rs`).
+# - [file.dash] : mpd (nom du MPD dans le dossier, fin de `file`), addressing (`template_number` | `template_time` |
+#   `timeline_number` | `list` | `single_file` | `mixed`), periods (nombre de Period), dynamic (`type="dynamic"`).
+# - [[file.representation]] : id (`Representation@id`), kind (`video` | `audio`), size (`WxH`, vidéo seulement),
+#   bitrate (`@bandwidth`, bit/s), segments (segments de média écrits).
+# - [[file.dash_expect]] : liste EXHAUSTIVE des messages de familles `Dash` et `Mp4` levés par l'ouverture, le contrôle de
+#   fond et l'analyse de la Representation 0 (id, count = occurrences, 1 par défaut, path = chemin de l'élément du MPD,
+#   absent si le message n'en a pas ; une entrée par couple id et path). Toute entrée a au moins l'information
+#   `dash-bandwidth-measured` de chaque Representation ; `[[file.expect]]` reste aux attendus TR 101 290.
+# - fingerprint : empreinte FNV-1a 64 bits des fichiers du dossier (chemin relatif, 0, longueur, contenu, dans l'ordre
+#   des chemins), vérifiée à chaque génération.
 
 [[file]]
 name = "h264_720p_closed"
@@ -4488,7 +4500,7 @@ track = 2
 fragment = 4
 
 # `mp4x_samples_beyond_file` : fichier coupé au milieu du dernier `mdat` (316 166 + 57 600).
-# Conséquences : un message par piste (vidéo et audio coupées).
+# Conséquences : la boîte coupée, et un message par piste (vidéo et audio coupées).
 [[file]]
 name = "mp4x_samples_beyond_file"
 file = "mp4x_samples_beyond_file.mp4"
@@ -4519,6 +4531,9 @@ sample = 89
 id = "mp4-samples-beyond-file"
 track = 2
 sample = 139
+
+[[file.mp4_expect]]
+id = "mp4-box-truncated"
 
 # `mp4x_fragments_without_mvex` : `moov/mvex` retiré.
 [[file]]
@@ -5033,3 +5048,752 @@ bytes = "78787878"
 [[file.mp4_expect]]
 id = "mp4-event-sample-invalid"
 track = 2
+
+# ---------------------------------------------------------------------------------------------
+# DASH (M8d, Tâche 2)
+
+# `dash_template_number` : `testsrc2` numéroté en deux vidéos (640×360 à 1 Mb/s, 320×180 à 400 kb/s, comme
+# `hls_ts_ref`) et AAC, muxeur `dash` (`-seg_duration 2`, `-use_template 1 -use_timeline 0`, AdaptationSet vidéo et
+# audio) : `manifest.mpd`, `init-<id>.m4s`, `seg-<id>-<n>.m4s` (n à partir de 1). Son de 11,9 s : 6 segments, ceux que le
+# MPD calcule de `@duration` (plus long, il finirait dans un 7e que rien n'adresse).
+[[file]]
+name = "dash_template_number"
+file = "dash_template_number/manifest.mpd"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 300
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["dash", "audio"]
+big = false
+fingerprint = "fnv1a64:8e524b55fd986a20"
+
+[file.dash]
+mpd = "manifest.mpd"
+addressing = "template_number"
+periods = 1
+
+[[file.representation]]
+id = "0"
+kind = "video"
+size = "640x360"
+bitrate = 1000000
+segments = 6
+
+[[file.representation]]
+id = "1"
+kind = "video"
+size = "320x180"
+bitrate = 400000
+segments = 6
+
+[[file.representation]]
+id = "2"
+kind = "audio"
+bitrate = 64000
+segments = 6
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[2]"
+
+# `dash_template_time` : même encodage, son de 12 s, `-use_timeline 1`, segments `seg-<id>-<t>.m4s` (`$Time$`), `t` pris
+# de la timeline (FFmpeg nomme le 1er segment audio d'après son amorçage, -1024, et y écrit `t="0"`).
+[[file]]
+name = "dash_template_time"
+file = "dash_template_time/manifest.mpd"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 300
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["dash", "audio"]
+big = false
+fingerprint = "fnv1a64:06bbb4eb4a202fe4"
+
+[file.dash]
+mpd = "manifest.mpd"
+addressing = "template_time"
+periods = 1
+
+[[file.representation]]
+id = "0"
+kind = "video"
+size = "640x360"
+bitrate = 1000000
+segments = 6
+
+[[file.representation]]
+id = "1"
+kind = "video"
+size = "320x180"
+bitrate = 400000
+segments = 6
+
+[[file.representation]]
+id = "2"
+kind = "audio"
+bitrate = 64000
+segments = 7
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[2]"
+
+# `dash_timeline_number` : même encodage que `dash_template_time`, `SegmentTimeline` et `$Number$`.
+[[file]]
+name = "dash_timeline_number"
+file = "dash_timeline_number/manifest.mpd"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 300
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["dash", "audio"]
+big = false
+fingerprint = "fnv1a64:c421873b649e99c6"
+
+[file.dash]
+mpd = "manifest.mpd"
+addressing = "timeline_number"
+periods = 1
+
+[[file.representation]]
+id = "0"
+kind = "video"
+size = "640x360"
+bitrate = 1000000
+segments = 6
+
+[[file.representation]]
+id = "1"
+kind = "video"
+size = "320x180"
+bitrate = 400000
+segments = 6
+
+[[file.representation]]
+id = "2"
+kind = "audio"
+bitrate = 64000
+segments = 7
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[2]"
+
+# `dash_single_file` : même encodage que `dash_template_time`, `-single_file 1 -global_sidx 1` (`manifest-stream<id>.mp4`). FFmpeg 6.1.1 écrit
+# une `SegmentList` à `mediaRange` : réécrite en `SegmentBase` (`indexRange` = `sidx` global du fichier,
+# `Initialization` = ce qui le précède), profil `isoff-on-demand:2011`. `segments` = `moof` du fichier.
+[[file]]
+name = "dash_single_file"
+file = "dash_single_file/manifest.mpd"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 300
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["dash", "audio"]
+big = false
+fingerprint = "fnv1a64:b8a06cd3efa2c9b3"
+
+[file.dash]
+mpd = "manifest.mpd"
+addressing = "single_file"
+periods = 1
+
+[[file.representation]]
+id = "0"
+kind = "video"
+size = "640x360"
+bitrate = 1000000
+segments = 6
+
+[[file.representation]]
+id = "1"
+kind = "video"
+size = "320x180"
+bitrate = 400000
+segments = 6
+
+[[file.representation]]
+id = "2"
+kind = "audio"
+bitrate = 64000
+segments = 7
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[2]"
+
+# `dash_list` : `dash_template_number` dont chaque `SegmentTemplate` devient une `SegmentList` (`Initialization` et un
+# `SegmentURL` par segment du dossier).
+[[file]]
+name = "dash_list"
+file = "dash_list/manifest.mpd"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 300
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["dash", "audio"]
+big = false
+derived_from = "dash_template_number"
+fingerprint = "fnv1a64:0fb32c6ae4954a44"
+
+[file.dash]
+mpd = "manifest.mpd"
+addressing = "list"
+periods = 1
+
+[[file.representation]]
+id = "0"
+kind = "video"
+size = "640x360"
+bitrate = 1000000
+segments = 6
+
+[[file.representation]]
+id = "1"
+kind = "video"
+size = "320x180"
+bitrate = 400000
+segments = 6
+
+[[file.representation]]
+id = "2"
+kind = "audio"
+bitrate = 64000
+segments = 6
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[2]"
+
+# `dash_events` : `dash_template_number` + `EventStream` SCTE-35 (`urn:scte:scte35:2013:xml`, 2 `Event` à 3 et 8 s)
+# en tête de la Period, `InbandEventStream` SCTE-35 (`urn:scte:scte35:2013:bin`) déclaré dans l'AdaptationSet vidéo,
+# `emsg` SCTE-35 `splice_null` (v1) après le `styp` des segments 2 et 4 de la Representation 0 (`variant` = rang de
+# la Representation, `segment` = numéro).
+[[file]]
+name = "dash_events"
+file = "dash_events/manifest.mpd"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 300
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["dash", "audio"]
+big = false
+derived_from = "dash_template_number"
+fingerprint = "fnv1a64:aabef3b7f012eb5b"
+
+[file.dash]
+mpd = "manifest.mpd"
+addressing = "template_number"
+periods = 1
+
+[[file.representation]]
+id = "0"
+kind = "video"
+size = "640x360"
+bitrate = 1000000
+segments = 6
+
+[[file.representation]]
+id = "1"
+kind = "video"
+size = "320x180"
+bitrate = 400000
+segments = 6
+
+[[file.representation]]
+id = "2"
+kind = "audio"
+bitrate = 64000
+segments = 6
+
+[[file.emsg]]
+variant = 0
+segment = 2
+version = 1
+scheme = "urn:scte:scte35:2013:bin"
+value = ""
+timescale = 90000
+time = 270000
+duration = 0
+id = 1
+data = "fc301100000000000000fff0000000007a4fbfff"
+
+[[file.emsg]]
+variant = 0
+segment = 4
+version = 1
+scheme = "urn:scte:scte35:2013:bin"
+value = ""
+timescale = 90000
+time = 630000
+duration = 0
+id = 2
+data = "fc301100000000000000fff0000000007a4fbfff"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[2]"
+
+# `dash_faults` : copie de `dash_template_number` (`segmentAlignment="true"`) : segment 3 de `0` retiré du dossier,
+# `tfdt` du segment 3 de `1` avancé de 200 ms (timescale de la piste), `codecs` de `0` faux (`avc1.4d401f`), `width`
+# de `1` faux (352). `[[file.dash_expect]]` : liste exhaustive (exactitude vérifiée par `ma-open`, Tâche 12).
+[[file]]
+name = "dash_faults"
+file = "dash_faults/manifest.mpd"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 300
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["dash", "audio"]
+big = false
+derived_from = "dash_template_number"
+fingerprint = "fnv1a64:67e31e49c7758c16"
+
+[file.dash]
+mpd = "manifest.mpd"
+addressing = "template_number"
+periods = 1
+
+[[file.representation]]
+id = "0"
+kind = "video"
+size = "640x360"
+bitrate = 1000000
+segments = 6
+
+[[file.representation]]
+id = "1"
+kind = "video"
+size = "320x180"
+bitrate = 400000
+segments = 6
+
+[[file.representation]]
+id = "2"
+kind = "audio"
+bitrate = 64000
+segments = 6
+
+# Messages : les 4 défauts posés, et leurs suites : `codecs` faux = deux profils sous `bitstreamSwitching="true"` ;
+# segment absent = débit de `0` jugé sans lui, et segment perdu à l'analyse (`ott-segment-lost`). Débits mesurés : info.
+[[file.dash_expect]]
+id = "dash-segment-unreachable"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-segment-misaligned"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-codecs-mismatch"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-resolution-mismatch"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bitstream-switching-incompatible"
+path = "Period[0]/AdaptationSet[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-unchecked"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "ott-segment-lost"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[2]"
+
+# `dash_ts` : MPD `mp2t-simple:2011` (`mimeType="video/mp2t"`) sur les segments des deux variantes de `hls_ts_ref`,
+# copiés en `v<n>/seg<k>.ts` (k à partir de 0) : `SegmentTemplate` `$Number$`, `startNumber="0"` ; `bandwidth` et
+# `codecs` repris de la playlist maître (vidéo et audio multiplexés).
+[[file]]
+name = "dash_ts"
+file = "dash_ts/manifest.mpd"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 300
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["dash", "audio"]
+big = false
+derived_from = "hls_ts_ref"
+fingerprint = "fnv1a64:1ed8a8216e55076d"
+
+[file.dash]
+mpd = "manifest.mpd"
+addressing = "template_number"
+periods = 1
+
+[[file.representation]]
+id = "0"
+kind = "video"
+size = "640x360"
+bitrate = 1170400
+segments = 6
+
+[[file.representation]]
+id = "1"
+kind = "video"
+size = "320x180"
+bitrate = 510400
+segments = 6
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+# `dash_multiperiod` : Period 0 (`duration` 12 s) = Representations 0 (vidéo 640×360) et 2 (audio) de
+# `dash_template_number` ; Period 1 (`start` 12 s) = `mp4_hevc` passé au muxeur `dash` en `-c copy` (dossier `p1/`,
+# Representations `p1-0` HEVC 640×360 et `p1-1` AAC de 9,9 s, modèles écrits avec l'id d'origine) : changement de codec.
+[[file]]
+name = "dash_multiperiod"
+file = "dash_multiperiod/manifest.mpd"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 300
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["dash", "audio"]
+big = false
+derived_from = "dash_template_number"
+fingerprint = "fnv1a64:46ff2f8d2073d639"
+
+[file.dash]
+mpd = "manifest.mpd"
+addressing = "template_number"
+periods = 2
+
+[[file.representation]]
+id = "0"
+kind = "video"
+size = "640x360"
+bitrate = 1000000
+segments = 6
+
+[[file.representation]]
+id = "2"
+kind = "audio"
+bitrate = 64000
+segments = 6
+
+[[file.representation]]
+id = "p1-0"
+kind = "video"
+size = "640x360"
+bitrate = 1067384
+segments = 5
+
+[[file.representation]]
+id = "p1-1"
+kind = "audio"
+bitrate = 64018
+segments = 5
+
+# Messages : débits mesurés (info) ; `mp4-init-change-track` = passage voulu d'AVC à HEVC (info).
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[2]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[1]/AdaptationSet[0]/Representation[p1-0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[1]/AdaptationSet[1]/Representation[p1-1]"
+
+[[file.dash_expect]]
+id = "mp4-init-change-track"
+
+# `dash_protected` (R18) : source claire de `mp4_cenc` (`mp4_h264_aac`) découpée par le muxeur `dash` (MPD, noms des
+# segments) ; chaque piste chiffrée par le muxeur `mp4` fragmenté (`cenc-aes-ctr`, clé et KID de `mp4_cenc`,
+# `-min_frag_duration 2000000`), coupée par xtask en init (+ `pssh` Widevine et PlayReady) et segments (`moof` +
+# `mdat`) ; `ContentProtection` `mp4protection` (`cenc`, `cenc:default_KID`) + un par système (`cenc:pssh`) dans
+# chaque AdaptationSet.
+[[file]]
+name = "dash_protected"
+file = "dash_protected/manifest.mpd"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["dash", "encrypted", "audio"]
+big = false
+derived_from = "mp4_h264_aac"
+fingerprint = "fnv1a64:cf0e99b30ec63e26"
+
+[file.dash]
+mpd = "manifest.mpd"
+addressing = "template_number"
+periods = 1
+
+[file.cenc]
+scheme = "cenc"
+kid = "0123456789abcdef0123456789abcdef"
+key = "00112233445566778899aabbccddeeff"
+systems = ["Widevine", "PlayReady"]
+
+[[file.representation]]
+id = "0"
+kind = "video"
+size = "640x360"
+bitrate = 995082
+segments = 5
+
+[[file.representation]]
+id = "1"
+kind = "audio"
+bitrate = 64018
+segments = 5
+
+# Messages : `dash-protected` par AdaptationSet (info), vidéo chiffrée non décodée (`mp4-encrypted`), débits mesurés.
+[[file.dash_expect]]
+id = "dash-protected"
+path = "Period[0]/AdaptationSet[0]"
+
+[[file.dash_expect]]
+id = "dash-protected"
+path = "Period[0]/AdaptationSet[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[1]"
+
+[[file.dash_expect]]
+id = "mp4-encrypted"
+
+# `dash_dynamic` : trois vidéos (640×360, 480×270, 320×180) et AAC, 12 segments de 2 s (`SegmentTimeline`,
+# `$Number$`), MPD réécrit en direct (`type="dynamic"`, `availabilityStartTime` 2026-01-01T00:00:00Z,
+# `timeShiftBufferDepth` 10 s) à deux Period : Period 0 liste les segments 6 à 8 (+ `EventStream` SCTE-35 de deux
+# `Event`), Period 1 (`start` = début du segment 9, `presentationTimeOffset`) les segments 9 et 10 ; le dossier garde
+# les 5 segments d'avant (1 à 5) et les 2 d'après (11, 12), à reconstituer.
+[[file]]
+name = "dash_dynamic"
+file = "dash_dynamic/manifest.mpd"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 600
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["dash", "audio"]
+big = false
+fingerprint = "fnv1a64:2e30f70b80cc25d2"
+
+[file.dash]
+mpd = "manifest.mpd"
+addressing = "timeline_number"
+periods = 2
+dynamic = true
+
+[[file.representation]]
+id = "0"
+kind = "video"
+size = "640x360"
+bitrate = 1000000
+segments = 12
+
+[[file.representation]]
+id = "1"
+kind = "video"
+size = "480x270"
+bitrate = 700000
+segments = 12
+
+[[file.representation]]
+id = "2"
+kind = "video"
+size = "320x180"
+bitrate = 400000
+segments = 12
+
+[[file.representation]]
+id = "3"
+kind = "audio"
+bitrate = 64000
+segments = 13
+
+# Messages : direct (`dash-live-mpd`), segments trouvés avant et après la fenêtre pour chaque vidéo (info), débits
+# mesurés (info).
+[[file.dash_expect]]
+id = "dash-live-mpd"
+path = "MPD"
+
+[[file.dash_expect]]
+id = "dash-reconstructed"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-reconstructed"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-reconstructed"
+path = "Period[0]/AdaptationSet[0]/Representation[2]"
+
+[[file.dash_expect]]
+id = "dash-reconstructed"
+path = "Period[1]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-reconstructed"
+path = "Period[1]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-reconstructed"
+path = "Period[1]/AdaptationSet[0]/Representation[2]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[2]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[3]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[1]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[1]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[1]/AdaptationSet[0]/Representation[2]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[1]/AdaptationSet[1]/Representation[3]"

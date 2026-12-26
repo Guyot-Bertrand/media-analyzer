@@ -54,8 +54,9 @@ pub use boxes::{
     MAX_TIMELINE_BLOCKS, SEARCH_PAGE,
 };
 pub use download::{
-    DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState, HlsCopyChoice,
-    HlsCopyPlanView, HlsVariantChoice, MissingCause, MissingResource,
+    DashCopyChoiceView, DashCopyPlanView, DashRepChoice, DashRepKey, DownloadDest, DownloadId,
+    DownloadInfo, DownloadRequest, DownloadState, HlsCopyChoice, HlsCopyPlanView, HlsVariantChoice,
+    MissingCause, MissingResource,
 };
 pub use error::{
     ApiError, FrameIndex, IoKind, NotDecodableReason, NotReadyReason, RequestField,
@@ -90,10 +91,10 @@ pub use methods::{
     TrHistogramRequest, WaitFrameRequest,
 };
 pub use methods::{
-    AnalyzeRenditionRequest, AnalyzeVariantRequest, EmptyWorkspaceRequest, EventsRequest,
-    ManifestTextRequest, OpenUrlRequest, OttMarksRequest, ReconstructRequest,
-    SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest, VariantsRequest,
-    WorkspaceUsageRequest,
+    AnalyzeRenditionRequest, AnalyzeVariantRequest, ComputedSegmentsRequest, EmptyWorkspaceRequest,
+    EventsRequest, ManifestCountsRequest, ManifestTextRequest, OpenUrlRequest, OttMarksRequest,
+    ReconstructRequest, SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest,
+    VariantsRequest, WorkspaceUsageRequest,
 };
 pub use methods::{
     BoxBytesRequest, BoxDetailRequest, BoxesRequest, Mp4SummaryRequest, SetInitSegmentRequest,
@@ -103,15 +104,18 @@ pub use methods::{
     InterleaveRequest,
 };
 pub use methods::{
-    DownloadCancelRequest, DownloadInfoRequest, DownloadPlanRequest, DownloadStartRequest,
+    DownloadCancelRequest, DownloadDashPlanRequest, DownloadInfoRequest, DownloadPlanRequest,
+    DownloadStartRequest,
 };
 pub use ott::{
-    AlignmentPage, AlignmentRow, CleanupSummary, EventKindName, EventOrder, EventPage,
-    EventSourceView, EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef,
-    ManifestText, NetErrorName, NetFailure, OttEventBucket, OttFormatName, OttMarks, PsiPacketView,
-    RenditionKindName, RenditionSummaryRow, SegmentBrief, SegmentDetail, SegmentMarkName,
-    SegmentPage, SegmentStateName, SegmentView, VariantSummaryRow, VariantsSummary,
-    WorkspaceUsageView,
+    AddressingName, AlignmentPage, AlignmentRow, CleanupSummary, ComputedPage, ComputedSegmentLine,
+    DashContentName, DashRepInfo, EventKindName, EventOrder, EventPage, EventSourceView, EventView,
+    LineCounts, MAX_COMPUTED_PAGE, ManifestCounts, ManifestElement, ManifestLine, ManifestLineKind,
+    ManifestPos, ManifestRef, ManifestText, NetErrorName, NetFailure, OttEventBucket,
+    OttFormatName, OttMarks, PeriodMark, PeriodSummary, PsiPacketView, RenditionKindName,
+    RenditionSummaryRow, SegmentBrief, SegmentDetail, SegmentMarkName, SegmentOriginName,
+    SegmentPage, SegmentPlace, SegmentStateName, SegmentTally, SegmentView, SetSummary,
+    VariantSummaryRow, VariantsSummary, WorkspaceUsageView,
 };
 pub use report::{
     BoxPosView, CauseRef, FamilyName, FrameRef, Locale, MAX_GROUPS, MAX_PAGE, PidFilter,

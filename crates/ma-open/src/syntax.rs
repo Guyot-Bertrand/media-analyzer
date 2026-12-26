@@ -56,7 +56,7 @@ use ma_core::{
 use ma_es::{AuData, AuSyntax, PocWalker, StoredParam, au_data, au_syntax};
 use ma_io::{IoError, IoStats, ReadAt};
 use ma_store::{ParamSetRow, ParamSetsFor, ReadLane, Store, StoreError};
-use ma_ts::{AuInfo, MAX_AU_BYTES, TsAuSource, io_read_error, read_es, store_read_error};
+use ma_ts::{AuInfo, MAX_AU_BYTES, TsAuSource, io_read_error, store_read_error};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
@@ -446,9 +446,25 @@ impl SyntaxAccess {
         self
     }
 
+    /// Codec de la piste (celui de sa 1re partie si un nouvel init en change :
+    /// [`Self::codec_at`]).
     #[must_use]
     pub fn codec(&self) -> Codec {
         self.codec
+    }
+
+    /// Codec de l'image `decode_idx`.
+    #[must_use]
+    pub fn codec_at(&self, decode_idx: u32) -> Codec {
+        self.source.au().codec_at(decode_idx)
+    }
+
+    /// 1re image de la suite d'images de même codec qui contient `decode_idx`.
+    fn codec_start(&self, decode_idx: u32) -> u32 {
+        match &self.source {
+            Source::Bmff(s) => s.index().codec_start(s.track(), decode_idx),
+            Source::Ts(_) | Source::Es(_) => 0,
+        }
     }
 
     /// Voie de la base où se lit la position des entrées.
@@ -519,7 +535,12 @@ impl SyntaxAccess {
         at: &mut Place,
         cancel: &dyn Fn() -> bool,
     ) -> Result<EntrySets, SyntaxError> {
-        let sets = self.store.param_sets_for(lane, self.track, at.decode_idx)?;
+        let mut sets = self.store.param_sets_for(lane, self.track, at.decode_idx)?;
+        // Jeux d'avant un changement de codec : ceux de l'autre codec, jamais en vigueur.
+        let start = self.codec_start(at.decode_idx);
+        if start > 0 {
+            sets.before.retain(|r| r.decode_idx >= start);
+        }
         if cancel() {
             return Err(SyntaxError::Cancelled);
         }
@@ -568,7 +589,8 @@ impl SyntaxAccess {
         let mut au = Vec::new();
         let inserted = self.read_entry(&mut at, &mut au)?;
         let sets = self.sets(lane, &mut at, cancel)?.sets;
-        let mut syntax = au_syntax(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
+        let codec = self.codec_at(decode_idx);
+        let mut syntax = au_syntax(codec, &au, &stored(&sets.before), &stored(&sets.own));
         if sets.truncated {
             // Jeux en vigueur à la fin de l'entrée inconnus : aucun montré, entrée non
             // interprétable (jamais un jeu périmé sans le dire).
@@ -664,8 +686,8 @@ impl SyntaxAccess {
                 .map_err(io_read_error),
             (Source::Ts(s), Placed::Ts(au)) => {
                 s.check_au(au).map_err(io_read_error)?;
-                let format = s.index().format();
-                read_es(reader, format, s.pid(), au.start, au.end, buf)
+                s.index()
+                    .read_es(reader, s.pid(), au, buf)
                     .or_else(|e| {
                         buf.clear();
                         s.check_file()?;
@@ -735,7 +757,12 @@ impl SyntaxAccess {
             pic,
             mut grids,
             mut tiles,
-        } = au_data(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
+        } = au_data(
+            self.codec_at(decode_idx),
+            &au,
+            &stored(&sets.before),
+            &stored(&sets.own),
+        );
         let poc = if own.before_known {
             self.poc(lane, decode_idx, &au, &own, cancel)?
         } else {
@@ -800,7 +827,8 @@ impl SyntaxAccess {
         own: &EntrySets,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Option<i32>, SyntaxError> {
-        if self.codec == Codec::Mpeg2 {
+        let codec = self.codec_at(decode_idx);
+        if codec == Codec::Mpeg2 {
             return Ok(None);
         }
         let src = self.source.au();
@@ -816,20 +844,22 @@ impl SyntaxAccess {
             }
             Ok(None)
         };
+        // Le parcours ne remonte pas au-delà d'un changement de codec.
+        let first = self.codec_start(decode_idx);
         let mut walk = self.walk_lock(cancel)?;
         // Point de reprise du parcours gardé, s'il couvre encore l'image : seules les entrées
         // qui le suivent sont à examiner (un point de reprise plus récent l'emporte).
         let kept = walk
             .as_ref()
             .map(|w| w.start)
-            .filter(|&s| s <= decode_idx && decode_idx - s < MAX_POC_WALK);
+            .filter(|&s| (first..=decode_idx).contains(&s) && decode_idx - s < MAX_POC_WALK);
         let start = if let Some(s) = kept {
             last_rap(s + 1..=decode_idx)?.unwrap_or(s)
         } else {
-            let lowest = decode_idx.saturating_sub(MAX_POC_WALK - 1);
+            let lowest = decode_idx.saturating_sub(MAX_POC_WALK - 1).max(first);
             match last_rap(lowest..=decode_idx)? {
                 Some(r) => r,
-                None if lowest == 0 => 0,
+                None if lowest == first => first,
                 None => return Ok(None),
             }
         };
@@ -875,7 +905,7 @@ impl SyntaxAccess {
                     start,
                     pos: None,
                     poc: None,
-                    walker: PocWalker::new(self.codec, &stored(&rap.sets.before)),
+                    walker: PocWalker::new(codec, &stored(&rap.sets.before)),
                 });
             }
             let Some(w) = cur.as_mut() else {
@@ -908,7 +938,12 @@ impl SyntaxAccess {
             if !before_known {
                 continue;
             }
-            let data = au_data(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
+            let data = au_data(
+                self.codec_at(i),
+                &au,
+                &stored(&sets.before),
+                &stored(&sets.own),
+            );
             if let Some(seq) = data.seq {
                 return Ok(Rate::Fixed(seq.frame_rate));
             }
@@ -1007,7 +1042,8 @@ impl SyntaxAccess {
         }
         // Lignes coupées : le dernier jeu de séquence de l'entrée n'est pas connu, la taille
         // n'est pas gardée (elle se lit dans les octets de l'entrée).
-        let key = seq_key(self.codec, &sets).filter(|_| !sets.truncated);
+        let codec = self.codec_at(decode_idx);
+        let key = seq_key(codec, &sets).filter(|_| !sets.truncated);
         if let Some(k) = key
             && let Some((kept, size)) = *lock(&self.size)
             && kept == k
@@ -1016,7 +1052,7 @@ impl SyntaxAccess {
         }
         let mut au = Vec::new();
         self.read_entry(&mut at, &mut au)?;
-        let size = au_data(self.codec, &au, &stored(&sets.before), &stored(&sets.own))
+        let size = au_data(codec, &au, &stored(&sets.before), &stored(&sets.own))
             .seq
             .map(|s| (s.width, s.height));
         if let (Some(k), Some(size)) = (key, size) {

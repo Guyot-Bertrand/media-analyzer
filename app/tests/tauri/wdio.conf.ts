@@ -89,6 +89,8 @@ const SETUPS: Record<string, Setup> = {
   "image.e2e.ts": { file: "bars_8bit.ts" },
   // Corpus HLS servi par `test-http-server`, ouvert par son URL dans le test.
   "hls.e2e.ts": {},
+  // MPD DASH servis par `test-http-server`, ouverts par leur URL dans le test.
+  "dash.e2e.ts": {},
   // MP4 local (commande), par URL et CMAF servis par `test-http-server` ; fragment seul par la fenêtre d'ouverture.
   "mp4.e2e.ts": { file: "mp4_h264_aac.mp4", dialog: "frag_lone.m4s" },
   "workspace.e2e.ts": { file: "ts_cbr25.ts" },
@@ -244,6 +246,8 @@ function prepare(spec: string): { env: E2eEnv; args: string[]; wrapper: string }
   sessionRoot = root;
   const dirs = { config: join(root, "config"), work: join(root, "work"), runtime: join(root, "runtime") };
   for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true, mode: 0o700 });
+  // Téléchargements du test : l'application les lit à son lancement, jamais le vrai dossier.
+  writeFileSync(join(dirs.config, "user-dirs.dirs"), `XDG_DOWNLOAD_DIR="${join(root, "downloads")}"\n`);
   if (setup.settings !== undefined) {
     mkdirSync(join(dirs.config, "media-analyzer"));
     writeFileSync(join(dirs.config, "media-analyzer", "settings.toml"), setup.settings);

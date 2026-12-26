@@ -1,0 +1,565 @@
+# Conformité vidéo et paramètres en clair (lot M8, étape M8e)
+# Validées par le porteur le 2026-12-25, règle de gravité comprise ; PERF.CONF.01 reste draft jusqu'à sa mesure. Conception validée le 2026-12-25 :
+# docs/superpowers/specs/2026-12-25-m8e-conformite-video-design.md ; maquettes : docs/design/HANDOFF.md, section M8e.
+#
+# Règles communes :
+#   - Conformité aux normes seulement, sans gabarit de livraison (décision du porteur ; gabarits : M15 ou plus tard).
+#   - Gravité : une obligation de la norme (« shall ») non tenue est une erreur ; une recommandation non suivie est un
+#     avertissement ; un fait utile sans exigence de la norme est une information. Les exceptions sont écrites dans l'exigence.
+#   - Références : Rec. ITU-T H.264, H.265, H.262, H.273, H.222.0 (ISO/IEC 13818-1) ; ETSI TS 101 154 V2.10.1 (2026-05),
+#     lue le 2026-12-25 (numéros de clause vérifiés dans ce texte).
+#   - Hors de M8e : PTS/DTS, T-STD, simulation HRD et VBV (M8f) ; texte des sous-titres (M10) ; audio (M9).
+#
+# Exigences existantes étendues sans être dupliquées :
+#   mvp/syntaxe.yaml  : SYN.TREE.01, SYN.TREE.02, SYN.VIEW.01 à SYN.VIEW.03, SYN.ERR.01, SYN.ROBUST.01
+#   mvp/donnees.yaml  : DATA.SEQ.01, DATA.PIC.01 ; mvp rapport : RPT.FILTER.01, RPT.NAV.01
+#   m8/mp4.yaml       : MP4.DECL.01 à MP4.DECL.03 (déclaré contre mesuré dans un MP4)
+
+# ── Faits et fiche en clair ───────────────────────────────────────────────────
+
+- id: SHEET.FACT.01
+  title: "Faits vidéo typés"
+  description: "Chaque vidéo H.264, HEVC ou MPEG-2 donne des faits typés par thème (image, cadence, codage, couleur, HDR, accès, débit), tirés de ses paramètres actifs et de ses SEI. Un champ absent du flux donne un fait non déclaré, jamais une valeur supposée. Le moteur n'émet aucun texte."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Sur les flux du corpus, taille affichée, SAR, balayage, cadence, profil, niveau, chroma, profondeur et couleurs égalent ceux de ffprobe."
+    - "Un flux sans description de couleur donne « non déclaré » pour les primaires, le transfert et la matrice."
+    - "Les données de séquence du panneau Données sont dérivées des mêmes faits et ne changent pas de valeur."
+  levels: [unit]
+  source: "conception M8e §5.1"
+  status: validated
+
+- id: SHEET.FACT.02
+  title: "Source de chaque fait"
+  description: "Chaque fait tiré du flux porte l'unité et le champ dont il vient ; un fait mesuré est marqué comme tel."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Le champ source du profil est profile_idc du SPS actif, même quand l'image courante ne contient aucun SPS."
+    - "Le débit mesuré n'a pas de champ source et se distingue du débit déclaré."
+  levels: [unit]
+  source: "conception M8e §5.1, §5.6"
+  status: validated
+
+- id: SHEET.SEQ.01
+  title: "Séquences"
+  description: "Une nouvelle séquence commence quand un paramètre actif change de contenu ; la répétition d'un paramètre identique n'en ouvre pas."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un flux qui passe de 1280 × 720 à 1920 × 1080 donne deux séquences, avec leurs images de début et de fin."
+    - "Un flux qui répète le même SPS à chaque image clé donne une seule séquence."
+  levels: [unit]
+  source: "conception M8e §5.1"
+  status: validated
+
+- id: SHEET.VERDICT.01
+  title: "Verdict de chaque ligne"
+  description: "Chaque ligne a un verdict parmi six : conforme, avertissement, erreur, en attente, sans objet, non déclaré. Le verdict vient des messages du rapport : la fiche ne juge rien elle-même."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Toute ligne en erreur ou en avertissement porte au moins un message du rapport, et le verdict est la gravité la plus forte de ses messages."
+    - "Une règle DVB non activée, ou hors d'un TS, donne « sans objet », jamais « conforme »."
+    - "Une règle coupée dans les réglages ou une passe annulée ne donne jamais « conforme » aux lignes qui en dépendent."
+  levels: [unit, ui]
+  source: "conception M8e §5.6"
+  status: validated
+
+- id: SHEET.HDR.01
+  title: "Nature HDR déduite"
+  description: "La fiche nomme la nature du signal : SDR, HLG, PQ, HDR10 (PQ avec mastering display ou niveau de lumière), HDR10+, Dolby Vision et son profil. HLG est reconnu par transfer_characteristics = 18, ou par 14 avec la SEI alternative_transfer_characteristics = 18 (signalisation DVB)."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Des flux HEVC générés SDR, HLG (les deux signalisations), PQ sans SEI et HDR10 donnent chacun la bonne nature."
+    - "Dolby Vision et HDR10+ sont reconnus sur des octets construits ; aucun fichier réel n'est disponible (porteur, 2026-12-25)."
+  levels: [unit]
+  source: "conception M8e §5.1, §5.7 ; TS 101 154 §5.14.4.4.2.1"
+  status: validated
+
+# ── Interprétation et SEI ─────────────────────────────────────────────────────
+
+- id: SYN.INTERP.01
+  title: "Champs nommés et en unités"
+  description: "La colonne d'interprétation nomme les valeurs énumérées (couleurs de H.273, video_format, pic_struct, AFD, types de SEI) et donne les valeurs dérivées avec leur unité : taille après recadrage, cadence, débit et CPB du HRD, délais, luminances."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "colour_primaries = 9 affiche BT.2020 ; transfer_characteristics = 16 affiche PQ (SMPTE ST 2084)."
+    - "Une valeur réservée est dite réservée, avec sa valeur ; aucun nom n'est inventé."
+    - "bit_rate_value_minus1 = 390624 avec bit_rate_scale = 0 affiche 25 Mb/s."
+    - "Les noms normatifs ne sont pas traduits ; les libellés descriptifs existent en français et en anglais."
+  levels: [unit, ui]
+  source: "conception M8e §5.2 ; Rec. ITU-T H.273"
+  status: validated
+
+- id: SYN.SEI.01
+  title: "SEI HDR décodées"
+  description: "Les SEI mastering display (137), niveau de lumière (144) et alternative_transfer_characteristics (147) sont décodées champ par champ, avec primaires, point blanc et luminances en cd/m²."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un flux HEVC généré avec un mastering display P3-D65 1000 / 0,0050 cd/m², MaxCLL 1000 et MaxFALL 400 affiche ces valeurs."
+    - "Une SEI tronquée donne un message et n'arrête pas l'analyse."
+  levels: [unit]
+  source: "conception M8e §5.2"
+  status: validated
+
+- id: SYN.SEI.02
+  title: "Données utilisateur T.35"
+  description: "Les données T.35 sont décodées : AFD, bar data, CEA-708 (nombre et type des paquets cc_data, sans texte), en-tête HDR10+ (ST 2094-40)."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un cc_data construit de 20 paquets affiche leur nombre et leur type."
+    - "Un fournisseur T.35 inconnu est affiché comme tel, avec son code."
+  levels: [unit]
+  source: "conception M8e §5.2"
+  status: validated
+
+- id: SYN.SEI.03
+  title: "Horodatage de pic_timing H.264"
+  description: "Les horodatages de pic_timing H.264 (heures, minutes, secondes, images) sont décodés et affichés en clair."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un horodatage construit 10:20:30:12 est affiché tel quel, avec drop frame signalé s'il est posé."
+  levels: [unit]
+  source: "conception M8e §5.2"
+  status: validated
+
+- id: SYN.DOVI.01
+  title: "Dolby Vision détecté"
+  description: "Les unités Dolby Vision (type 62 en HEVC, 28 en H.264) sont reconnues, et la configuration est lue dans le descripteur du PMT ou dans dvcC, dvvC du MP4. Les métadonnées dynamiques ne sont pas décodées."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Des octets construits donnent le profil, le niveau et la compatibilité déclarés."
+    - "Une unité de type 62 ou 28 sans signalisation reste affichée comme non spécifiée par la norme, avec la mention Dolby Vision probable."
+  levels: [unit]
+  source: "conception M8e §5.2"
+  status: validated
+
+# ── Contrôles sur tout conteneur ──────────────────────────────────────────────
+
+- id: VCONF.CLEAN.01
+  title: "Aucun faux positif"
+  description: "Les flux sains du corpus ne lèvent aucun message de conformité vidéo, les règles DVB étant à leur valeur par défaut (coupées)."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "La liste des entrées saines est écrite dans le corpus ; chacune donne zéro erreur et zéro avertissement de conformité vidéo."
+    - "Chaque règle a au moins un cas fautif qui la déclenche et un cas sain qui ne la déclenche pas."
+  levels: [unit]
+  source: "conception M8e §2, §5.7"
+  status: validated
+
+- id: VCONF.ORDER.01
+  title: "Ordre des unités H.264"
+  description: "Dans chaque access unit : AUD en première position s'il est présent, SPS et PPS disponibles avant la slice qui les active, SEI avant la première unité VCL, buffering_period en première SEI, fin de séquence et fin de flux à leur place."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un flux construit par défaut (AUD déplacé, SEI après la première slice, PPS après sa slice, unité après une fin de flux) lève le message, avec l'image et l'unité."
+  levels: [unit]
+  source: "conception M8e §5.3 ; H.264 §7.4.1.2.3"
+  status: validated
+
+- id: VCONF.ORDER.02
+  title: "Ordre des unités HEVC"
+  description: "Mêmes contrôles pour HEVC : AUD, VPS, SPS, PPS, SEI préfixe et suffixe, fins de séquence et de flux."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un cas construit par défaut lève le message, avec l'image et l'unité."
+    - "Une SEI suffixe après la dernière slice ne lève rien."
+  levels: [unit]
+  source: "conception M8e §5.3 ; H.265 §7.4.2.4.4"
+  status: validated
+
+- id: VCONF.ORDER.03
+  title: "Ordre des en-têtes MPEG-2"
+  description: "L'en-tête de séquence précède le GOP et l'image, et les extensions obligatoires suivent leur en-tête."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un flux MPEG-2 sans picture_coding_extension après un picture_header lève le message."
+    - "Un flux MPEG-1 n'est pas jugé selon ces extensions."
+  levels: [unit]
+  source: "conception M8e §5.3 ; H.262 §6.1.1"
+  status: validated
+
+- id: VCONF.PROFILE.01
+  title: "Outils et profil déclaré"
+  description: "Les outils employés sont admis par le profil déclaré, pour H.264, HEVC et MPEG-2 ; un profil que l'application ne sait pas juger est dit non jugé."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "CABAC ou une slice B en Baseline, la transformée 8 × 8 en Main et plus de 8 bits en HEVC Main lèvent chacun une erreur qui nomme l'outil et le profil."
+    - "Un profil non pris en charge (extensions multicouches, par exemple) donne une information, sans verdict conforme."
+  levels: [unit]
+  source: "conception M8e §5.3 ; H.264, H.265 annexe A, H.262 §8"
+  status: validated
+
+- id: VCONF.PROFILE.02
+  title: "Drapeaux de contrainte et de compatibilité"
+  description: "Les drapeaux de contrainte H.264 et de compatibilité HEVC sont cohérents avec le profil déclaré et avec les outils employés."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un flux HEVC Main 10 bits qui se déclare compatible Main lève l'erreur."
+  levels: [unit]
+  source: "conception M8e §5.3"
+  status: validated
+
+- id: VCONF.LEVEL.01
+  title: "Limites de niveau H.264"
+  description: "Taille d'image, cadence de macroblocs, DPB, vecteurs verticaux déclarés, débit et CPB du HRD respectent le niveau déclaré. Les limites de débit et de CPB suivent le profil et le type de HRD (VCL ou NAL)."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "En High, niveau 4.0, un HRD NAL de 40 Mb/s lève l'erreur avec la valeur, la limite (30 Mb/s) et le type de HRD ; 25 Mb/s ne lève rien."
+    - "Un 1920 × 1080 à 50 images/s déclaré niveau 4.0 lève l'erreur de cadence de macroblocs."
+  levels: [unit]
+  source: "conception M8e §5.3 ; H.264 tableau A-1, §A.3"
+  status: validated
+
+- id: VCONF.LEVEL.02
+  title: "Limites de niveau HEVC"
+  description: "Taille d'image, cadence d'échantillons, DPB, tuiles, segments de slice, débit et CPB du HRD respectent le niveau et le tier déclarés."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un 3840 × 2160 à 50 images/s déclaré niveau 5.0 lève l'erreur de cadence ; déclaré 5.1, il ne lève rien."
+    - "Un nombre de colonnes de tuiles au-delà de la limite du niveau lève l'erreur."
+  levels: [unit]
+  source: "conception M8e §5.3 ; H.265 §A.4"
+  status: validated
+
+- id: VCONF.LEVEL.03
+  title: "Limites de niveau MPEG-2"
+  description: "Taille, cadence, cadence d'échantillons, débit déclaré et taille du VBV respectent le profil et le niveau déclarés."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un 1920 × 1080 déclaré MP@ML lève l'erreur."
+    - "vbv_buffer_size_value = 112 (224 Kio) en MP@ML ne lève rien ; 113 lève l'erreur."
+  levels: [unit]
+  source: "conception M8e §5.3 ; H.262 §8"
+  status: validated
+
+- id: VCONF.LEVEL.04
+  title: "Débit mesuré contre niveau"
+  description: "Le débit vidéo mesuré sur une seconde glissante est comparé à la limite du niveau, séparément du débit déclaré. Cette mesure n'est pas une simulation de buffer : un dépassement est un avertissement."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un flux dont une seconde dépasse la limite lève un avertissement avec le débit, la limite et l'instant."
+    - "Le message dit que la valeur est mesurée et ne se confond pas avec celui du débit déclaré."
+  levels: [unit]
+  source: "conception M8e §5.3"
+  status: validated
+
+- id: VCONF.OUTPUT.01
+  title: "Ordre de sortie"
+  description: "Le POC est cohérent : nul sur une image IDR H.264, unique dans une séquence, compatible avec le réordonnancement déclaré, et dans le même ordre que les PTS quand le conteneur en porte."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un flux dont deux images échangent leur PTS lève l'erreur, avec les deux images."
+    - "Un POC en double dans une séquence lève l'erreur."
+    - "Un flux avec images B et une boucle de PTS à 33 bits ne lève rien."
+  levels: [unit]
+  source: "conception M8e §5.3 ; H.264 §8.2.1, H.265 §8.3.1"
+  status: validated
+
+- id: VCONF.HDR.01
+  title: "Cohérence HDR"
+  description: "Les métadonnées HDR sont cohérentes entre elles et avec le VUI. PQ sans mastering display ni niveau de lumière est admis par la DVB : c'est une information."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "MaxFALL supérieur à MaxCLL lève un avertissement ; une valeur 0 (inconnue) ne lève rien."
+    - "PQ ou HLG sans primaires BT.2020 lève un avertissement."
+    - "MaxCLL supérieur à la luminance maximale du mastering display est une information."
+    - "HDR10+ sans PQ lève un avertissement ; une unité Dolby Vision sans signalisation, ou l'inverse, lève un avertissement (octets construits)."
+  levels: [unit]
+  source: "conception M8e §5.3 ; TS 101 154 §5.14.4.4.3"
+  status: validated
+
+# ── Contrôles propres au TS ───────────────────────────────────────────────────
+
+- id: VCONF.SYS.01
+  title: "AUD dans le TS"
+  description: "Chaque access unit H.264 ou HEVC portée par un TS commence par un AUD. Le contrôle ne s'applique à aucun autre conteneur."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un TS H.264 sans AUD lève une seule erreur regroupée, avec le nombre d'images touchées et la première."
+    - "Le même flux en MP4 ou en ES brut ne lève rien, et la ligne AUD est sans objet."
+  levels: [unit]
+  source: "conception M8e §5.3 ; H.222.0 §2.14.1, §2.17.1"
+  status: validated
+
+- id: VCONF.SYS.02
+  title: "Descripteur vidéo du PMT"
+  description: "Le descripteur vidéo AVC ou HEVC du PMT, s'il est présent, est cohérent avec le SPS : profil, tier, niveau, drapeaux."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un descripteur qui déclare un niveau inférieur à celui du SPS lève l'erreur, avec les deux valeurs."
+    - "Un TS sans descripteur ne lève rien."
+  levels: [unit]
+  source: "conception M8e §5.3 ; H.222.0 §2.6.64, §2.6.95"
+  status: validated
+
+- id: VCONF.DVB.01
+  title: "Règles DVB activées explicitement"
+  description: "Les règles DVB sont coupées par défaut et s'activent dans les réglages. Elles ne s'appliquent qu'à un TS. Chaque message cite ETSI TS 101 154, son édition et sa clause."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Par défaut, aucun fichier ne lève de message DVB, même avec une SDT."
+    - "Une fois activées, elles s'appliquent à un TS et restent sans effet sur un MP4 ou un fMP4."
+  levels: [unit, ui]
+  source: "décision du porteur (2026-12-25) ; TS 101 154 V2.10.1"
+  status: validated
+
+- id: VCONF.DVB.02
+  title: "Intervalle entre points d'accès"
+  description: "En H.264 et HEVC, l'écart de DTS entre deux points d'accès aléatoire ne dépasse pas 5 s, et sa moyenne ne dépasse pas 2 s (recommandation). En MPEG-2, un en-tête de séquence suivi d'une image I est recommandé toutes les 500 ms."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un intervalle de 6 s lève une erreur avec l'intervalle et les deux images ; 5 s exactement ne lève rien."
+    - "Une moyenne de 3 s sans intervalle supérieur à 5 s lève un avertissement."
+    - "En MPEG-2, un intervalle de 1 s lève un avertissement, pas une erreur."
+  levels: [unit]
+  source: "TS 101 154 §5.5.5.1, §5.14.1.8.1, §5.1.7"
+  status: validated
+
+- id: VCONF.DVB.03
+  title: "Signalisation des points d'accès"
+  description: "Le paquet TS qui porte l'en-tête PES d'un point d'accès H.264 ou HEVC a random_access_indicator à 1, et le point d'accès contient ses paramètres. En MPEG-2, l'indicateur est recommandé."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un point d'accès H.264 ou HEVC sans l'indicateur lève une erreur ; en MPEG-2, un avertissement."
+    - "Un point d'accès HEVC sans VPS lève une erreur."
+  levels: [unit]
+  source: "TS 101 154 §4.1.5.1, §5.5.5.0, §5.14.1.8.0"
+  status: validated
+
+- id: VCONF.DVB.04
+  title: "Formats vidéo DVB"
+  description: "Profil, tier, niveau, définition, cadence et rapport d'aspect appartiennent à un ensemble admis par TS 101 154 pour le codec (SD, HD, UHD) ; le message nomme l'ensemble le plus proche et ce qui s'en écarte."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un H.264 SD de niveau 3.1 lève l'erreur (level_idc doit valoir 30)."
+    - "Un 640 × 360 H.264 lève l'erreur ; un 1920 × 1080i25 High 4.0 ne lève rien."
+    - "Une définition HEVC HD hors tableau 20 mais à pixels carrés n'est pas une erreur."
+  levels: [unit]
+  source: "TS 101 154 §5.1, §5.6, §5.7, §5.14.2, §5.14.3"
+  status: validated
+
+- id: VCONF.DVB.05
+  title: "VUI et couleur DVB"
+  description: "Les éléments de VUI demandés sont présents et admis : aspect, description de couleur, plage limitée et position de la chroma en HEVC, cadence, et signalisation HLG ou PQ en UHD HDR."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un HEVC sans chroma_loc_info lève une erreur ; un H.264 sans cette information, un avertissement (recommandation)."
+    - "Un HEVC UHD HLG10 avec transfer_characteristics = 14 mais sans la SEI alternative_transfer_characteristics lève une erreur."
+    - "Un HEVC en plage complète lève une erreur."
+  levels: [unit]
+  source: "TS 101 154 §5.5.3, §5.14.1.5, §5.14.4.4"
+  status: validated
+
+# ── Passe de conformité ───────────────────────────────────────────────────────
+
+- id: VCONF.RUN.01
+  title: "Passe en fond"
+  description: "La conformité tourne avec le contrôle de syntaxe, une fois par vidéo, en fond. Elle démarre après l'indexation pour la vidéo choisie, sauf si le réglage la coupe. Elle est annulable et montre sa progression."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Après l'indexation, la passe démarre sans action ; réglage coupé, elle ne démarre qu'à la demande."
+    - "L'annulation prend effet en moins de 500 ms ; les lignes qui en dépendent restent en attente et la passe peut être relancée."
+    - "La fiche s'affiche avant la fin de la passe."
+  levels: [unit, e2e]
+  source: "conception M8e §5.5"
+  status: validated
+
+- id: VCONF.RUN.02
+  title: "MP4, MOV et fMP4"
+  description: "Une passe à la demande, par vidéo, applique aux MP4, MOV, fMP4 et variantes OTT en fMP4 les mêmes règles que sur un TS, sauf celles propres au TS."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Le même flux fautif en TS, en MP4 et en fMP4 lève les mêmes messages hors règles propres au TS."
+    - "L'indexation d'un MP4 ne lit pas plus d'octets qu'avant M8e."
+  levels: [unit]
+  source: "décision du porteur (2026-12-25) ; conception M8e §5.5"
+  status: validated
+
+- id: VCONF.ROBUST.01
+  title: "Entrées corrompues"
+  description: "Un flux corrompu ou hostile ne provoque ni panique, ni boucle, ni mémoire sans borne dans les faits, les SEI et les règles."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Les cibles de fuzz des analyseurs couvrent les nouvelles SEI et le calcul des faits."
+    - "Une règle qui se répète à chaque image donne un nombre borné de messages, avec le compte total."
+  levels: [unit]
+  source: "conception M8e §3"
+  status: validated
+
+# ── Reports rattachés à M8e ───────────────────────────────────────────────────
+
+- id: SYN.HEVC.RECOVERY.01
+  title: "Point de reprise HEVC"
+  description: "recovery_poc_cnt est résolu par POC, et l'image qui porte le point de reprise compte comme point d'accès."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un HEVC en rafraîchissement intra progressif, avec SEI recovery_point et sans IRAP après la première image, donne ses points d'accès."
+  levels: [unit]
+  source: "conception M8e §2"
+  status: validated
+
+- id: SYN.HEVC.FIELD.01
+  title: "Cadence HEVC entrelacée"
+  description: "La cadence d'images n'est déduite d'une cadence de trames que si field_seq_flag vaut 1."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Un HEVC codé en trames (field_seq_flag = 1) à 50 trames/s donne 25 images/s."
+    - "Un HEVC entrelacé codé en images (field_seq_flag = 0) à 25 images/s donne 25 images/s."
+  levels: [unit]
+  source: "conception M8e §2"
+  status: validated
+
+- id: SYN.HEVC.RANGE.01
+  title: "Valeurs HEVC hors plage signalées"
+  description: "Trois champs hors plage lèvent une faute : vps_num_layer_sets_minus1, vps_num_hrd_parameters et chroma_qp_offset_list_len_minus1."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Chaque champ, poussé une unité au-delà de sa borne, lève le message ; à la borne, il ne lève rien."
+  levels: [unit]
+  source: "conception M8e §2"
+  status: validated
+
+- id: RPT.VIDEO.01
+  title: "Messages sur la vidéo choisie"
+  description: "L'image citée par un message est celle de la vidéo choisie quand elle appartient au programme du message, et non celle de la vidéo par défaut."
+  domain: F17
+  lot: M8
+  acceptance:
+    - "Sur un programme à deux vidéos, la seconde étant choisie, un message mène à l'image de la seconde."
+    - "Un message propre à une vidéo mène toujours à une image de cette vidéo."
+  levels: [unit, ui]
+  source: "conception M8e §5.6"
+  status: validated
+
+# ── Interface ─────────────────────────────────────────────────────────────────
+
+- id: UI.SHEET.01
+  title: "Fiche en vue principale de l'onglet Syntaxe"
+  description: "L'onglet Syntaxe affiche la fiche de la séquence de l'image courante. Deux bascules ouvrent la vue brute à droite et la vue hexadécimale dessous."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Aller à une image d'une autre séquence change la fiche ; les flèches passent d'une séquence à l'autre."
+    - "Les états sans vidéo, paramètres illisibles, passe en cours et passe annulée suivent les maquettes."
+    - "À 1366 × 768, vue brute ouverte, aucune ligne ne perd sa valeur ni sa marque de verdict."
+  levels: [ui, e2e]
+  source: "décision du porteur (maquettes, 2026-12-25) ; HANDOFF M8e"
+  status: validated
+
+- id: UI.SHEET.02
+  title: "Liens de la fiche"
+  description: "Chaque ligne mène à son message et à son champ. « Champ » ouvre la vue brute si elle est fermée."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Depuis une image P, « Champ » sur le profil sélectionne profile_idc dans la section Paramètres actifs de la vue brute."
+    - "« Message » sélectionne le message dans le rapport, même si un filtre le cachait."
+    - "Tout est accessible au clavier."
+  levels: [ui, e2e]
+  source: "décision du porteur (2026-12-25) ; HANDOFF M8e"
+  status: validated
+
+- id: UI.SHEET.03
+  title: "Valeur brute"
+  description: "La valeur brute s'affiche en seconde colonne quand la place suffit, et au survol ou au focus sinon."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Vue brute fermée en 1920 × 1080, la colonne est visible ; en vue compacte, l'infobulle la donne."
+  levels: [ui]
+  source: "décision du porteur (maquettes, 2026-12-25)"
+  status: validated
+
+- id: UI.SHEET.04
+  title: "Marques de verdict"
+  description: "Les six verdicts se distinguent par leur forme, sans dépendre de la couleur, dans les deux thèmes."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Chaque marque a un libellé accessible ; le contraste des trois marques neutres atteint 4,5:1 dans les deux thèmes."
+  levels: [ui]
+  source: "HANDOFF M8e"
+  status: validated
+
+- id: UI.CONF.STATUS.01
+  title: "Résumé dans la barre d'état"
+  description: "La barre d'état donne le nombre d'erreurs et d'avertissements de conformité de la vidéo choisie ; un clic ouvre la fiche."
+  domain: F5
+  lot: M8
+  acceptance:
+    - "Les nombres égalent ceux du rapport pour cette vidéo."
+    - "Tant que la passe n'est pas finie, le résumé dit que le contrôle est en cours."
+  levels: [ui]
+  source: "décision du porteur (maquettes, 2026-12-25)"
+  status: validated
+
+- id: UI.CONF.REPORT.01
+  title: "Sous-familles du rapport"
+  description: "La famille Vidéo a sept sous-familles : Ordre des unités, Profil, Niveau, Ordre de sortie, Systèmes (13818-1), DVB, HDR ; le rapport se filtre par sous-famille."
+  domain: F17
+  lot: M8
+  acceptance:
+    - "Décocher une sous-famille cache ses messages et met à jour les comptes ; l'export suit le filtre."
+  levels: [ui]
+  source: "HANDOFF M8e"
+  status: validated
+
+- id: UI.CONF.SET.01
+  title: "Réglages de conformité"
+  description: "Une section Conformité vidéo active ou coupe chaque sous-famille et le démarrage après l'indexation. DVB est décochée par défaut."
+  domain: F18
+  lot: M8
+  acceptance:
+    - "Au premier lancement, tout est coché sauf DVB."
+    - "Un changement s'applique à la passe suivante ; « Relancer le contrôle » l'applique tout de suite."
+  levels: [ui]
+  source: "HANDOFF M8e"
+  status: validated
+
+# ── Performance ───────────────────────────────────────────────────────────────
+
+- id: PERF.CONF.01
+  title: "Coût de la passe"
+  description: "La conformité alourdit peu le contrôle de syntaxe et ne ralentit ni l'indexation ni la navigation."
+  domain: TRANS
+  lot: M8
+  acceptance:
+    - "Sur le TS long du corpus, la passe complète dure au plus 1,25 fois le contrôle de syntaxe seul (seuil proposé, à confirmer par la mesure)."
+    - "Les seuils existants d'indexation et de navigation restent tenus pendant la passe."
+  levels: [measure]
+  source: "conception M8e §5.8"
+  status: draft

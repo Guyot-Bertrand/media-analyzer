@@ -1,6 +1,7 @@
 // Frise des fragments d'un fMP4 (G3, FragmentTimeline.dc.html, MP4.PARSE.03) : un bloc par fragment
 // sur sa piste de référence, placé par son `tfdt` et sa durée en temps de décodage (horloge commune,
-// Tâche 17b) ; trous et recouvrements (écart au fragment précédent de la piste au-delà de 1 ms) en
+// Tâche 17b), ou à sa place dans la présentation quand le moteur la donne (DASH, `start_s` : le média
+// de chaque Period a son propre temps) ; trous et recouvrements (écart au fragment précédent de la piste au-delà de 1 ms) en
 // rouge, points d'accès, `emsg`, références `sidx`, segments reconstitués hachurés. Au-delà de
 // `MAX_TIMELINE_BLOCKS` fragments, le moteur rend des agrégats, dessinés comme tels (jamais tous les
 // fragments en mémoire). Un clic sur un fragment choisit son segment (sa ligne de la table), ou le
@@ -89,7 +90,7 @@ export function FragmentTimeline({ session, onPick, selected = null, compact = f
           </Tooltip>
         )}
         <span className="ft-title">{t("frag-timeline-title")}</span>
-        {!folded && view !== null && <span className="ft-sub">{t("frag-timeline-sub", { count: view.count, n: formatInt(view.count, l) })}</span>}
+        {!folded && view !== null && <span className="ft-sub">{t(view.presented ? "frag-timeline-sub-dash" : "frag-timeline-sub", { count: view.count, n: formatInt(view.count, l) })}</span>}
         {!folded && gaps + overlaps > 0 && (
           <span className="ft-summary" data-testid="ft-summary">
             <Led state="err" size={10} label={t(LED_LABEL_IDS.err)} />
@@ -232,15 +233,20 @@ interface Geometry {
   track: number | null;
   /** Fragments sans `tfdt` : comptés, non placés. */
   undated: number;
+  /** Placés dans la présentation (DASH). */
+  presented: boolean;
 }
 
-/** Placement en % de la fenêtre couverte (du 1er `tfdt` à la fin du dernier fragment ou agrégat). */
+/** Place d'un fragment sur la frise. */
+const startOf = (b: FragmentBlock): number => b.start_s ?? b.tfdt_s ?? 0;
+
+/** Placement en % de la fenêtre couverte (du 1er fragment à la fin du dernier fragment ou agrégat). */
 function geometry(v: Timeline): Geometry {
   const dated = v.blocks.filter((b) => b.tfdt_s !== null);
   let lo = Infinity;
   let hi = -Infinity;
   for (const b of dated) {
-    const s = b.tfdt_s ?? 0;
+    const s = startOf(b);
     lo = Math.min(lo, s);
     hi = Math.max(hi, s + Math.max(0, b.duration_s ?? 0));
   }
@@ -250,7 +256,7 @@ function geometry(v: Timeline): Geometry {
   }
   const span = hi > lo ? hi - lo : 1;
   const X = (s: number): number => ((s - lo) / span) * 100;
-  const blocks = dated.map((b) => ({ b, x: X(b.tfdt_s ?? 0), w: (Math.max(0, b.duration_s ?? 0) / span) * 100 }));
+  const blocks = dated.map((b) => ({ b, x: X(startOf(b)), w: (Math.max(0, b.duration_s ?? 0) / span) * 100 }));
   const aggs = v.aggregates.map((a) => ({ a, x: X(a.from_s), w: ((a.to_s - a.from_s) / span) * 100 }));
   // Segments : suites de fragments du même segment.
   const segments: Geometry["segments"] = [];
@@ -274,5 +280,5 @@ function geometry(v: Timeline): Geometry {
     gaps += a.gaps;
     overlaps += a.overlaps;
   }
-  return { blocks, aggs, segments, count: v.blocks.length + v.aggregates.reduce((n, a) => n + a.fragments, 0), gaps, overlaps, track: v.blocks[0]?.track ?? null, undated: v.blocks.length - dated.length };
+  return { blocks, aggs, segments, count: v.blocks.length + v.aggregates.reduce((n, a) => n + a.fragments, 0), gaps, overlaps, track: v.blocks[0]?.track ?? null, undated: v.blocks.length - dated.length, presented: v.blocks.some((b) => b.start_s != null) };
 }

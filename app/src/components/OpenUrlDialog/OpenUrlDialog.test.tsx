@@ -262,6 +262,19 @@ describe("URL in the recents", () => {
     expect(stat).not.toHaveBeenCalled();
   });
 
+  test("the tips say what the recents keep: credentials, or not with the setting", async () => {
+    covers("UI.URL.01");
+    for (const forget of [false, true]) {
+      const { unmount } = renderApp(new FakeTransport(), { recent: [urlRecent("https://cdn.lab/a/master.m3u8")], forgetUrlCredentials: forget });
+      const said = forget ? "ses identifiants ne sont pas mémorisés" : "mémorisée telle que saisie, identifiants compris";
+      fireEvent.focus(screen.getByTestId("recent-row"));
+      await waitFor(() => expect(document.body.textContent + [...document.querySelectorAll("[data-tip]")].map((x) => x.getAttribute("data-tip")).join()).toContain(said));
+      fireEvent.keyDown(document.body, CTRL_U);
+      expect(document.body.textContent + [...document.querySelectorAll("[data-tip]")].map((x) => x.getAttribute("data-tip")).join()).toContain(`Choisir cette URL${forget ? "\u00a0; " : ", "}${said}`);
+      unmount();
+    }
+  });
+
   test("picked in the URL dialog, the recent fills the field with the whole URL", () => {
     covers("UI.URL.01");
     renderApp(new FakeTransport(), { recent: [urlRecent("https://u:p@cdn.lab/a/master.m3u8?token=t0k")] });
@@ -479,37 +492,6 @@ describe("download, then open", () => {
     expect(transport.calls.some((c) => c.method === "download_start")).toBe(false);
   });
 
-  test("box checked, DASH URL by its extension: a plain message, nothing else, nothing sent", () => {
-    covers("NET.DL.01");
-    const transport = new FakeTransport();
-    renderApp(transport);
-    downloadPlaylist("https://cdn.lab/vod/manifest.mpd");
-    const note = screen.getByTestId("open-url-dash-later");
-    expect(note).toHaveTextContent("La copie locale DASH n’est pas encore disponible.");
-    expect(within(note).queryByRole("img")).toBeNull();
-    expect(within(note).queryByRole("button")).toBeNull();
-    expect(screen.queryByTestId("open-url-direct-warn")).toBeNull();
-    expect(screen.getByTestId("open-url-open")).toHaveAttribute("aria-disabled", "true");
-    fireEvent.keyDown(screen.getByTestId("open-url-field"), { key: "Enter" });
-    expect(transport.calls).toHaveLength(0);
-    expect(screen.getByTestId("open-url-dialog")).toBeInTheDocument();
-  });
-
-  test("DASH read by the engine: back to the dialog, box unchecked, plain message; Enter opens directly", async () => {
-    covers("NET.DL.01");
-    const transport = new FakeTransport().on("download_start", () => isPlaylist("dash")).on("open_url", () => 4);
-    renderApp(transport);
-    downloadPlaylist("https://cdn.lab/vod/manifest");
-    const note = await screen.findByTestId("open-url-dash-later");
-    expect(note).toHaveTextContent("La copie locale DASH n’est pas encore disponible.");
-    expect(screen.getByTestId("open-url-download")).not.toBeChecked();
-    expect(screen.queryByTestId("open-url-failure")).toBeNull();
-    expect(screen.queryByTestId("hls-copy-dialog")).toBeNull();
-    fireEvent.keyDown(screen.getByTestId("open-url-field"), { key: "Enter" });
-    await waitFor(() => expect(transport.calls.filter((c) => c.method === "open_url")).toHaveLength(1));
-    expect(transport.calls.filter((c) => c.method === "download_start")).toHaveLength(1);
-  });
-
   test("a playlist refusal whose kind the engine does not say is a plain failure, box kept checked", async () => {
     covers("NET.DL.01");
     // Le genre n'est jamais deviné (une URL en .m3u8 va d'emblée à la copie HLS, jamais ici).
@@ -519,7 +501,7 @@ describe("download, then open", () => {
     const failure = await screen.findByTestId("open-url-failure");
     expect(failure).toHaveTextContent("Échec du téléchargement");
     expect(screen.getByTestId("open-url-download")).toBeChecked();
-    expect(screen.queryByTestId("open-url-dash-later")).toBeNull();
+    expect(screen.queryByTestId("dash-copy-dialog")).toBeNull();
     expect(screen.queryByTestId("hls-copy-dialog")).toBeNull();
   });
 });

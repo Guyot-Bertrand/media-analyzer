@@ -8,8 +8,9 @@
 // seul tracé, borné à une case par 1/2000 de la barre ; un clic à moins de 3 px d'une limite mène au
 // début du segment qui suit), losanges des cases d'événements au-dessus de la barre (clic : premier
 // événement de la case). Les losanges sont une barre d'outils à un seul arrêt de tabulation (←, →,
-// Début, Fin entre eux). Un événement non placé n'a pas de case (le moteur ne la rend pas).
-import type { OttEventBucket } from "@contract";
+// Début, Fin entre eux). Un événement non placé n'a pas de case (le moteur ne la rend pas). MPD : un
+// trait épais au début de chaque Period après la première (DASH.PERIOD.01).
+import type { OttEventBucket, PeriodMark } from "@contract";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FocusEvent, type JSX, type KeyboardEvent, type MouseEvent } from "react";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
@@ -85,6 +86,8 @@ export interface OttMarksView {
   boundaries: readonly number[];
   events: readonly OttEventBucket[];
   reconstructed: readonly (readonly [number, number])[];
+  /** MPD : débuts de Period, aussi des limites de segment (vide pour une seule Period). */
+  periods?: readonly PeriodMark[] | null;
 }
 
 /** Distance (px) en deçà de laquelle un clic vise une limite de segment. */
@@ -204,6 +207,9 @@ const SegmentLayer = memo(function SegmentLayer({ marks }: { marks: OttMarksView
       >
         <path d={path} vectorEffect="non-scaling-stroke" />
       </svg>
+      {marks.periods?.map((p) => (
+        <div key={p.period} className="posbar-period" data-testid="posbar-period" data-period={p.period} style={{ left: pct(p.fraction) }} />
+      ))}
     </div>
   );
 });
@@ -289,6 +295,7 @@ export function PositionBar({
   const tip = [
     t("bar-tip"),
     ...(ottMarks === null ? [] : [t("bar-ott-tip")]),
+    ...((ottMarks?.periods?.length ?? 0) > 0 ? [t("bar-period-tip")] : []),
     ...(indexing ? [t("bar-not-indexed")] : []),
     ...(markersNote === null ? [] : [markersNote]),
   ].join("\n");

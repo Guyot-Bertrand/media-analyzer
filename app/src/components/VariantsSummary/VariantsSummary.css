@@ -94,6 +94,27 @@
   font-weight: 600;
 }
 
+/* MPD : en-têtes de Period puis d'AdaptationSet. */
+.vs-table .vs-period th {
+  background: var(--bg-2);
+}
+
+.vs-group-info {
+  margin-left: 6px;
+  font-weight: 400;
+  color: var(--text-2);
+}
+
+.vs-table .vs-set th {
+  padding-left: 22px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.vs-table .vs-set ~ .vs-row th {
+  padding-left: 34px;
+}
+
 .vs-num {
   text-align: right;
 }

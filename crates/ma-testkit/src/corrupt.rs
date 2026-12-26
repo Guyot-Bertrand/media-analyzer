@@ -20,6 +20,9 @@ impl<S: AuSource> AuSource for CorruptingSource<S> {
         self.inner.codec()
     }
 
+    fn codec_at(&self, decode_idx: u32) -> Codec {
+        self.inner.codec_at(decode_idx)
+    }
     fn len(&self) -> u32 {
         self.inner.len()
     }
@@ -35,12 +38,13 @@ impl<S: AuSource> AuSource for CorruptingSource<S> {
     fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
         self.inner.read_au(decode_idx, buf)?;
         if self.corrupt.contains(&decode_idx) {
-            let from = first_slice_payload_offset(self.codec(), buf).ok_or_else(|| {
-                AuReadError::Other {
-                    kind: io::ErrorKind::InvalidData,
-                    detail: format!("AU {decode_idx} : aucune tranche à corrompre"),
-                }
-            })?;
+            let from =
+                first_slice_payload_offset(self.codec_at(decode_idx), buf).ok_or_else(|| {
+                    AuReadError::Other {
+                        kind: io::ErrorKind::InvalidData,
+                        detail: format!("AU {decode_idx} : aucune tranche à corrompre"),
+                    }
+                })?;
             buf[from..].fill(0);
         }
         Ok(())

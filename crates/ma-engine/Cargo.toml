@@ -12,7 +12,7 @@ workspace = true
 [features]
 # Crochets des bancs (`examples/session_bench.rs`, Tâche 21 de M5) : hors du produit, jamais
 # activée par défaut ; voir `TestHooks::nav_cache_frames`.
-bench = []
+bench = ["ma-store/bench"]
 # Crochets `Engine::test_*` des tests d'intégration et des exemples : activée par l'auto-
 # dépendance de développement ci-dessous, jamais par le produit.
 test-hooks = []
@@ -47,6 +47,7 @@ url = "2"
 [dev-dependencies]
 ma-engine = { path = ".", features = ["test-hooks", "dispatch"] }
 ma-bits = { path = "../ma-bits", features = ["writer"] }
+ma-dash = { path = "../ma-dash" }
 ma-decode = { path = "../ma-decode", features = ["fake"] }
 ma-ffmpeg = { path = "../ma-ffmpeg" }
 ma-testkit = { path = "../ma-testkit", features = ["http"] }

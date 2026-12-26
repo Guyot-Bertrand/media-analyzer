@@ -30,6 +30,7 @@ import { EngineFailure, type TransportFailure } from "../api/errors";
 import type { HostInfo } from "../api/types";
 import { markAutomaticCurrent } from "./goto";
 import type { GotoPending } from "./gotoWait";
+import { freshHlsView, freshMpdView, type HlsViewState, type MpdViewState } from "./manifestView";
 import { capFragmentInits, capRecent, type PrefsStorage, type UiPrefs } from "./prefs";
 
 /** Image courante : piste vidéo et rang de présentation. */
@@ -74,8 +75,12 @@ export interface VariantTarget {
 export interface VariantRequest {
   /** Session d'où la variante est demandée. */
   from: SessionId;
+  /** Première session du manifeste : celle qui l'a ouvert, avant toute demande ([`manifestSession`]). */
+  origin: SessionId;
   /** Variante attendue (`null` : retour à un rendu analysé avant la demande). */
   variant: number | null;
+  /** Rendu attendu (Representation audio d'un MPD, DASH.VAR.03) ; `variant` est alors `null`. */
+  rendition?: number;
   /** Session de la variante, une fois rendue par le moteur. */
   session: SessionId | null;
   /** Ce qui était analysé avant la demande (`null` : le manifeste seul) : l'annulation y revient. */
@@ -90,6 +95,12 @@ export interface VariantRequest {
 }
 
 /**
+ * Representation d'un MPD : variante ou rendu du manifeste ; `other` : ni l'un ni l'autre (texte,
+ * image), le moteur n'en rend pas les segments calculés.
+ */
+export type ChosenRep = ManifestRef | "other";
+
+/**
  * Playlist montrée par la vue Manifeste (UI.MANIFEST.01) et ligne à y montrer : choisie dans l'arbre,
  * dans la vue, ou par un message du rapport qui porte une ligne (RPT.POS.01). `nonce` change à chaque
  * demande (deux clics sur le même message ramènent deux fois la ligne en vue).
@@ -97,6 +108,13 @@ export interface VariantRequest {
 export interface ManifestTarget {
   playlist: ManifestRef;
   line: number | null;
+  /** Élément d'un MPD sur cette ligne (`ManifestPos.path`). */
+  path: string | null;
+  /**
+   * Representation d'un MPD choisie dans l'arbre (ses segments calculés sont montrés) ; gardée quand
+   * un message mène à une ligne. `null` : aucune, ou playlist HLS.
+   */
+  chosen: ChosenRep | null;
   nonce: number;
 }
 
@@ -139,6 +157,12 @@ export interface ViewRequest {
   nonce: number;
 }
 
+function sameRep(a: ChosenRep | null, b: ManifestRef): boolean {
+  if (a === null || a === "other") return false;
+  if (a.type === "variant") return b.type === "variant" && a.variant === b.variant;
+  return a.type === "rendition" && b.type === "rendition" && a.rendition === b.rendition;
+}
+
 /** Demande dont la session de la variante attend encore sa reconstitution, ou `null`. */
 export function waitingRequest(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): VariantRequest | null {
   const r = s.variantRequest;
@@ -150,12 +174,59 @@ export function waitingRequest(s: Pick<AppState, "variantRequest" | "sessionId" 
 }
 
 /**
+ * Session qui a ouvert le manifeste de la session courante : celle-ci, ou celle d'où sont parties, de
+ * proche en proche, les demandes (analyse, retour) qui ont mené à elle. Une session ouverte sans
+ * demande est la sienne : un autre manifeste.
+ */
+export function manifestSession(s: Pick<AppState, "variantRequest" | "sessionId">): number | null {
+  const r = s.variantRequest;
+  if (r === null || s.sessionId === null) return s.sessionId;
+  const derived = r.session === null ? s.sessionId > r.from : s.sessionId === r.session;
+  return derived || s.sessionId === r.from ? r.origin : s.sessionId;
+}
+
+/** Rien de gardé de la vue Manifeste d'un MPD. */
+const NO_MPD = { manifestTarget: null, mpdView: null } as const;
+
+/**
+ * Vue Manifeste d'un MPD (demande et état) gardée quand la session `next` remplace la courante, tant
+ * que les sessions viennent du même (analyse, annulation, retour, échec) ; sinon oubliée. HLS : rien,
+ * la vue suit la variante analysée.
+ */
+function keptMpd(s: Pick<AppState, "manifestTarget" | "mpdView" | "variantRequest" | "sessionId">, next: SessionId | null): Pick<AppState, "manifestTarget" | "mpdView"> {
+  if (next === null || manifestSession({ variantRequest: s.variantRequest, sessionId: next }) !== manifestSession(s)) return NO_MPD;
+  const last = s.manifestTarget;
+  // `chosen` et `path` ne viennent que d'un MPD.
+  return { manifestTarget: last !== null && (last.chosen !== null || last.path !== null) ? last : null, mpdView: s.mpdView };
+}
+
+/**
+ * Demande d'analyse réglée (`request`). La session courante peut n'en être pas issue (fichier ouvert
+ * avant la réponse) : ce qui était gardé pour elle dans la vue Manifeste est alors oublié.
+ */
+function settledRequest(s: AppState, request: VariantRequest | null): Partial<AppState> {
+  const same = manifestSession({ variantRequest: request, sessionId: s.sessionId }) === manifestSession(s);
+  return same ? { variantRequest: request } : { variantRequest: request, ...NO_MPD };
+}
+
+/** Session fermée sans qu'une analyse la remplace : plus rien à garder de ses vues. */
+function closedForGood(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): boolean {
+  return s.session?.state === "closed" && waitingRequest(s) === null;
+}
+
+/**
  * Variante dont l'analyse attend sa reconstitution, ou `null`. Jamais « analysée » avant que la
  * session soit prête.
  */
 export function pendingVariant(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): number | null {
   const r = waitingRequest(s);
   return r !== null && r.kind === "analysis" ? r.variant : null;
+}
+
+/** Rendu dont l'analyse attend (DASH.VAR.03), ou `null`. */
+export function pendingRendition(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): number | null {
+  const r = waitingRequest(s);
+  return r !== null && r.kind === "analysis" ? (r.rendition ?? null) : null;
 }
 
 /** Méthode de la demande en attente (`analyze`, `reconstruct`), ou `null` sans attente d'une variante. */
@@ -181,6 +252,14 @@ export function failedVariant(s: Pick<AppState, "variantRequest" | "sessionId" |
   if (r === null || s.sessionId === null || s.session?.state !== "failed" || s.session.error === null) return null;
   const mine = r.session === null ? s.sessionId > r.from : s.sessionId === r.session;
   return mine ? r : null;
+}
+
+/**
+ * L'écran du manifeste est gardé sans session prête : analyse en attente, ou en échec (dit dans un
+ * dialogue) tant que l'utilisateur n'en est pas revenu.
+ */
+export function manifestKept(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): boolean {
+  return analysisPending(s) || failedVariant(s) !== null;
 }
 
 export interface AppState {
@@ -236,8 +315,15 @@ export interface AppState {
    * (`gotoWait.ts`) ; propre à la session.
    */
   gotoPending: GotoPending | null;
-  /** Playlist et ligne de la vue Manifeste ; `null` : celle par défaut (variante analysée, sinon maître). */
+  /**
+   * Playlist et ligne de la vue Manifeste ; `null` : celle par défaut (variante analysée, sinon maître).
+   * MPD : gardée par les sessions qui viennent du même (`keptMpd`).
+   */
   manifestTarget: ManifestTarget | null;
+  /** État de la vue Manifeste d'un MPD, gardé comme `manifestTarget` ; `null` : jamais montrée. */
+  mpdView: MpdViewState | null;
+  /** État de la vue Manifeste d'une playlist HLS, propre à la session. */
+  hlsView: HlsViewState | null;
   /** Filtre du rapport par ligne de manifeste, ou `null` ; propre à la session (`ReportTable/reveal.ts`). */
   reportLine: ReportLine | null;
   /**
@@ -265,8 +351,20 @@ export interface AppState {
   showBox(scope: BoxScopeRef, offset: number): void;
   /** Demande l'onglet `tab` de la vue centrale. */
   showView(tab: string): void;
-  /** Montre la playlist `playlist` dans la vue Manifeste, à la ligne `line` (`null` : sans ligne). */
-  showManifest(playlist: ManifestRef, line: number | null): void;
+  /**
+   * Montre la playlist `playlist` dans la vue Manifeste, à la ligne `line` (`null` : sans ligne) ; MPD :
+   * sur l'élément `path` de cette ligne ; sans ligne, `chosen` devient la Representation choisie.
+   */
+  showManifest(playlist: ManifestRef, line: number | null, path?: string | null, chosen?: ChosenRep | null): void;
+  /**
+   * L'analyse de la Representation `rep` d'un MPD est lancée : elle est choisie dans la vue Manifeste.
+   * Sans effet si la vue, à l'écran, la montre déjà.
+   */
+  chooseAnalyzed(rep: ManifestRef): void;
+  /** Modifie l'état de la vue Manifeste du MPD `owner` ; sans effet si ce n'est plus le courant. */
+  keepMpdView(owner: SessionId, change: (v: MpdViewState) => Partial<MpdViewState>): void;
+  /** De même pour la vue d'une playlist HLS de la session `owner`. */
+  keepHlsView(owner: SessionId, change: (v: HlsViewState) => Partial<HlsViewState>): void;
   /** Image `presIdx` de `video` (par défaut : piste de l'image courante, sinon de la sélection). */
   setCurrent(presIdx: number, video?: number): void;
   /** Sélection d'un flux de l'arbre ; une autre piste vidéo y amène l'image courante (image 0). */
@@ -277,6 +375,8 @@ export interface AppState {
    * rendu la session de la variante (qui attend alors sa reconstitution) ; rejette son refus.
    */
   analyzeVariant(variant: number, previous: VariantTarget | null): Promise<void>;
+  /** Analyse d'un rendu (Representation audio d'un MPD) : même attente que `analyzeVariant`. */
+  analyzeRendition(rendition: number, previous: VariantTarget | null): Promise<void>;
   /**
    * « Reconstituer les segments non listés » d'une variante de VOD (`reconstruct`, HLS.RECON.04) :
    * même attente que `analyzeVariant` (session de la variante en ouverture le temps de la
@@ -358,6 +458,8 @@ function sessionReset(): Pick<
   | "reportReveal"
   | "gotoPending"
   | "manifestTarget"
+  | "mpdView"
+  | "hlsView"
   | "reportLine"
   | "insecureHosts"
   | "segmentsTarget"
@@ -377,7 +479,8 @@ function sessionReset(): Pick<
     analysisAvailable: null,
     reportReveal: null,
     gotoPending: null,
-    manifestTarget: null,
+    ...NO_MPD,
+    hlsView: null,
     reportLine: null,
     insecureHosts: [],
     segmentsTarget: null,
@@ -528,24 +631,35 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
    * zéro (la demande servie est remise à `null`, la suivante doit rester nouvelle).
    */
   let segmentsNonce = 0;
-  /** Demande d'analyse (`analyze_variant`) ou de reconstitution (`reconstruct`) d'une variante. */
-  const requestVariant = (variant: number, previous: VariantTarget | null, action: VariantRequest["action"]): Promise<void> => {
+  /** Numéro des demandes de la vue Manifeste : de même, la vue reste montée d'une session à l'autre. */
+  let manifestNonce = 0;
+  /**
+   * Demande d'analyse (`analyze_variant`, `analyze_rendition`) ou de reconstitution (`reconstruct`)
+   * d'une variante ou d'un rendu.
+   */
+  const requestVariant = (target: VariantTarget, previous: VariantTarget | null, action: VariantRequest["action"]): Promise<void> => {
     const s = get();
     const from = s.sessionId;
     if (from === null || waitingRequest(s) !== null) return Promise.resolve();
-    set({ variantRequest: { from, variant, session: null, previous, kind: "analysis", action } });
+    const { index } = target;
+    const wanted = target.kind === "variant" ? { variant: index } : { variant: null, rendition: index };
+    const before = s.variantRequest;
+    set({ variantRequest: { from, origin: manifestSession(s) ?? from, ...wanted, session: null, previous, kind: "analysis", action } });
     const sent =
-      action === "reconstruct"
-        ? client.call("reconstruct", { session: from, variant })
-        : client.call("analyze_variant", { session: from, variant });
+      target.kind === "rendition"
+        ? client.call("analyze_rendition", { session: from, rendition: index })
+        : action === "reconstruct"
+          ? client.call("reconstruct", { session: from, variant: index })
+          : client.call("analyze_variant", { session: from, variant: index });
     return sent.then(
       (id) => {
         set((cur) =>
-          cur.variantRequest?.from === from ? { variantRequest: { ...cur.variantRequest, session: id } } : {},
+          cur.variantRequest?.from === from ? settledRequest(cur, { ...cur.variantRequest, session: id }) : {},
         );
       },
       (e: unknown) => {
-        set((cur) => (cur.variantRequest?.from === from ? { variantRequest: null } : {}));
+        // Refus : la demande d'avant, qui a mené à la session courante, reprend sa place.
+        set((cur) => (cur.variantRequest?.from === from ? settledRequest(cur, before) : {}));
         throw e;
       },
     );
@@ -614,15 +728,45 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     },
 
     analyzeVariant(variant, previous) {
-      return requestVariant(variant, previous, "analyze");
+      return requestVariant({ kind: "variant", index: variant }, previous, "analyze");
+    },
+
+    analyzeRendition(rendition, previous) {
+      return requestVariant({ kind: "rendition", index: rendition }, previous, "analyze");
     },
 
     reconstructVariant(variant, previous) {
-      return requestVariant(variant, previous, "reconstruct");
+      return requestVariant({ kind: "variant", index: variant }, previous, "reconstruct");
     },
 
-    showManifest(playlist, line) {
-      set((cur) => ({ manifestTarget: { playlist, line, nonce: (cur.manifestTarget?.nonce ?? 0) + 1 } }));
+    showManifest(playlist, line, path = null, chosen = null) {
+      set((cur) => {
+        const last = cur.manifestTarget;
+        const kept = line === null ? chosen : (last?.chosen ?? null);
+        return { manifestTarget: { playlist, line, path, chosen: kept, nonce: ++manifestNonce } };
+      });
+    },
+
+    chooseAnalyzed(rep) {
+      const s = get();
+      if (s.mpdView?.shown === true && sameRep(s.manifestTarget?.chosen ?? null, rep)) return;
+      s.showManifest({ type: "master" }, null, null, rep);
+    },
+
+    keepMpdView(owner, change) {
+      set((cur) => {
+        if (manifestSession(cur) !== owner || closedForGood(cur)) return {};
+        const v = cur.mpdView?.owner === owner ? cur.mpdView : freshMpdView(owner);
+        return { mpdView: { ...v, ...change(v) } };
+      });
+    },
+
+    keepHlsView(owner, change) {
+      set((cur) => {
+        if (cur.sessionId !== owner || closedForGood(cur)) return {};
+        const v = cur.hlsView?.owner === owner ? cur.hlsView : freshHlsView(owner);
+        return { hlsView: { ...v, ...change(v) } };
+      });
     },
 
     async cancelVariant() {
@@ -633,6 +777,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
       // répondre, et un second clic ou Échap n'a plus rien à annuler.
       const back: VariantRequest = {
         from: r.session,
+        origin: r.origin,
         variant: r.previous?.kind === "variant" ? r.previous.index : null,
         session: null,
         previous: null,
@@ -648,9 +793,9 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
                 session: r.session,
                 variant: r.previous?.kind === "variant" ? r.previous.index : null,
               });
-        set((cur) => (cur.variantRequest === back ? { variantRequest: { ...back, session: id } } : {}));
+        set((cur) => (cur.variantRequest === back ? settledRequest(cur, { ...back, session: id }) : {}));
       } catch (e) {
-        set((cur) => (cur.variantRequest === back ? { variantRequest: r } : {}));
+        set((cur) => (cur.variantRequest === back ? settledRequest(cur, r) : {}));
         throw e;
       }
     },
@@ -662,6 +807,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
       const session = s.sessionId;
       const back: VariantRequest = {
         from: session,
+        origin: r.origin,
         variant: r.previous?.kind === "variant" ? r.previous.index : null,
         session: null,
         previous: null,
@@ -677,9 +823,9 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
                 session,
                 variant: r.previous?.kind === "variant" ? r.previous.index : null,
               });
-        set((cur) => (cur.variantRequest === back ? { variantRequest: { ...back, session: id } } : {}));
+        set((cur) => (cur.variantRequest === back ? settledRequest(cur, { ...back, session: id }) : {}));
       } catch (e) {
-        set((cur) => (cur.variantRequest === back ? { variantRequest: r } : {}));
+        set((cur) => (cur.variantRequest === back ? settledRequest(cur, r) : {}));
         throw e;
       }
     },
@@ -697,7 +843,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
           const fresh = e.session !== s.sessionId;
           const prev = fresh ? null : s.session;
           set({
-            ...(fresh ? sessionReset() : {}),
+            ...(fresh ? { ...sessionReset(), ...keptMpd(s, e.session) } : {}),
             sessionId: e.session,
             session: {
               session: e.session,
@@ -707,6 +853,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
               suggested: prev?.suggested ?? null,
             },
           });
+          if (closedForGood(get())) set({ mpdView: null, hlsView: null });
           // Pendant la relecture initiale : les événements mis de côté de cette session sont
           // rejoués tout de suite, avant ceux qui suivent (sinon la fin de la relecture les
           // rejouerait après eux, et une valeur plus ancienne réécrirait la plus récente).
@@ -791,7 +938,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
       }
       const progress = fileProgress(snap.session);
       if (fresh) {
-        set({ ...sessionReset(), sessionId: id, session: snap.session, jobs, lifecycle, ...progress });
+        set({ ...sessionReset(), ...keptMpd(s, id), sessionId: id, session: snap.session, jobs, lifecycle, ...progress });
       } else {
         const known = s.session;
         // État de la session : le plus avancé (un `ready` vu par un événement n'est pas écrasé
