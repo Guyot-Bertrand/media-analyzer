@@ -208,6 +208,17 @@ pub struct DownloadInfo {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub online: Option<u32>,
+    /// Copie finie, relancée sur une précédente : fichiers remplacés, leur taille ayant changé sur
+    /// le serveur ; `null` pour une ressource seule. Ajout de M8d (Tâche 19).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub replaced: Option<u32>,
+    /// Copie finie, relancée sur une précédente : fichiers gardés sans que le serveur ait donné
+    /// leur taille (rien ne dit qu'ils sont encore ceux du serveur) ; `null` pour une ressource
+    /// seule. Ajout de M8d (Tâche 19).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub unverified: Option<u32>,
     /// Cause d'un échec (`Failed`).
     pub error: Option<ApiError>,
 }

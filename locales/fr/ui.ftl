@@ -2569,6 +2569,14 @@ download-online = { $n ->
     [one] { $count } Representation de la copie est lue en ligne : la copie n'est pas entièrement hors ligne.
    *[other] { $count } Representations de la copie sont lues en ligne : la copie n'est pas entièrement hors ligne.
 }
+download-replaced = { $n ->
+    [one] { $count } fichier d’une copie précédente remplacé : sa taille a changé sur le serveur.
+   *[other] { $count } fichiers d’une copie précédente remplacés : leur taille a changé sur le serveur.
+}
+download-unverified = { $n ->
+    [one] { $count } fichier d’une copie précédente gardé sans vérification : le serveur n’a pas donné sa taille.
+   *[other] { $count } fichiers d’une copie précédente gardés sans vérification : le serveur n’a pas donné leur taille.
+}
 download-missing = { $count ->
     [one] { $count } ressource absente, que la copie garde absente :
    *[other] { $count } ressources absentes, que la copie garde absentes :

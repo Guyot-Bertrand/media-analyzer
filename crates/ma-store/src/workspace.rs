@@ -14,10 +14,12 @@
 
 use std::collections::HashSet;
 use std::collections::hash_map::RandomState;
-use std::ffi::OsString;
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, DirBuilder, File, TryLockError};
 use std::hash::{BuildHasher, Hasher};
 use std::ops::ControlFlow;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -25,6 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
 
 use ma_core::{Family, Message, Param, Severity};
+use rustix::io::Errno;
 
 use crate::error::StoreError;
 use crate::messages::{
@@ -1055,6 +1058,65 @@ fn entry_bytes(path: &Path) -> u64 {
     })
 }
 
+/// Ouvre le dossier `name` de `parent`, jamais à travers un lien.
+fn open_dir_at(parent: impl AsFd, name: impl rustix::path::Arg) -> Result<OwnedFd, Errno> {
+    use rustix::fs::{Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    rustix::fs::openat(parent, name, flags, Mode::empty())
+}
+
+/// Noms des entrées du dossier ouvert `dir`, triés.
+fn names_in(dir: &OwnedFd) -> Result<Vec<CString>, Errno> {
+    let mut names = Vec::new();
+    for e in rustix::fs::Dir::read_from(dir)? {
+        let e = e?;
+        let name = e.file_name();
+        if !matches!(name.to_bytes(), b"." | b"..") {
+            names.push(name.to_owned());
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// Supprime tout le contenu du dossier ouvert `dir`, connu sous le nom `shown` (rapport
+/// seulement) : tout part du descripteur, le chemin n'est jamais relu, donc un dossier ou un lien mis
+/// à sa place entre-temps n'est pas touché.
+fn empty_dir(dir: &OwnedFd, shown: &Path, report: &mut CleanupReport) {
+    let Ok(names) = names_in(dir) else {
+        report.unreadable.push(shown.to_owned());
+        return;
+    };
+    for name in names {
+        let path = shown.join(OsStr::from_bytes(name.to_bytes()));
+        match remove_at(dir, &name) {
+            Ok(()) => report.removed.push(path),
+            Err(Errno::NOENT) => {}
+            Err(_) => report.failed.push(path),
+        }
+    }
+}
+
+/// Supprime l'entrée `name` du dossier ouvert `parent` : un dossier avec son contenu, tout le reste
+/// (lien compris) par `unlink`. Aucun lien n'est suivi, à aucun niveau.
+fn remove_at(parent: &OwnedFd, name: &CStr) -> Result<(), Errno> {
+    use rustix::fs::{AtFlags, unlinkat};
+    match unlinkat(parent, name, AtFlags::empty()) {
+        Err(e @ (Errno::ISDIR | Errno::PERM)) => {
+            // `PERM` : aussi un fichier que l'utilisateur ne peut pas supprimer.
+            let dir = open_dir_at(parent, name).map_err(|_| e)?;
+            for child in names_in(&dir)? {
+                match remove_at(&dir, &child) {
+                    Ok(()) | Err(Errno::NOENT) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            unlinkat(parent, name, AtFlags::REMOVEDIR)
+        }
+        r => r,
+    }
+}
+
 /// Octets des fichiers de l'arborescence `path`, sans suivre de lien ; un fichier lié plusieurs
 /// fois (validation d'un `.part` : lien dur, puis suppression) compte une fois. `stat` lit une
 /// entrée : `Continue(None)` l'ignore, `Break` arrête le parcours (`None` rendu).
@@ -1094,6 +1156,34 @@ fn tree_bytes(
 pub fn free_disk_bytes(dir: &Path) -> Option<u64> {
     let s = rustix::fs::statvfs(dir).ok()?;
     Some(s.f_bavail.saturating_mul(s.f_frsize))
+}
+
+/// Disque d'un dossier, pour savoir si deux dossiers se partagent la même place libre
+/// ([`Disk::may_share`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Disk {
+    /// Périphérique (`st_dev`).
+    pub device: u64,
+    /// Taille entière du système de fichiers, en octets.
+    pub size: u64,
+}
+
+impl Disk {
+    /// Disque de `dir` ; `None` s'il ne se lit pas.
+    #[must_use]
+    pub fn of(dir: &Path) -> Option<Disk> {
+        let device = fs::metadata(dir).ok()?.dev();
+        let s = rustix::fs::statvfs(dir).ok()?;
+        let size = s.f_blocks.saturating_mul(s.f_frsize);
+        Some(Disk { device, size })
+    }
+
+    /// Faux seulement si la place des deux est sûrement distincte. Le périphérique ne suffit pas à le
+    /// dire : deux sous-volumes btrfs en ont deux, pour une seule place ; ils ont la même taille.
+    #[must_use]
+    pub fn may_share(&self, other: &Disk) -> bool {
+        self.device == other.device || self.size == other.size
+    }
 }
 
 /// `store-workspace-low-disk` si `free < max` (paramètres en Mio, arrondis vers le bas).
@@ -1362,10 +1452,7 @@ impl Workspace {
         let downloads = self.downloads_bytes();
         Ok(WorkspaceUsage {
             used_bytes: used.saturating_add(downloads),
-            instance_bytes: self
-                .bases_bytes()
-                .saturating_add(self.caches_bytes())
-                .saturating_add(downloads),
+            instance_bytes: self.open_bytes().saturating_add(downloads),
             max_bytes: self.max_bytes(),
             free_disk_bytes: free_disk_bytes(&self.dir),
         })
@@ -1472,8 +1559,12 @@ impl Workspace {
             .unwrap_or(0)
     }
 
-    /// [`Self::downloads_bytes`], chaque entrée lue par `stat` ([`tree_bytes`]).
-    fn downloads_bytes_with(
+    /// Octets des fichiers sous `downloads` (0 s'il n'existe pas ou n'est pas un dossier) ; chaque
+    /// entrée (fichier ou dossier) est lue par `stat`, qui doit rendre ses métadonnées **sans suivre
+    /// de lien** : `Continue(None)` ne la compte pas, `Break` arrête la mesure (`None` rendu).
+    /// L'appelant écarte ainsi les fichiers en cours d'écriture, qu'il compte lui-même. Parcourt tout
+    /// le dossier : à ne pas refaire à chaque écriture (M-13).
+    pub fn downloads_bytes_with(
         &self,
         stat: &mut dyn FnMut(&Path) -> ControlFlow<(), Option<fs::Metadata>>,
     ) -> Option<u64> {
@@ -1493,7 +1584,7 @@ impl Workspace {
     }
 
     /// Banc seulement (feature `bench`) : durée de chaque parcours de `downloads` depuis
-    /// l'ouverture ([`Workspace::usage`], [`Workspace::instance_bytes_with`]), dans l'ordre (M-13).
+    /// l'ouverture ([`Workspace::usage`], [`Workspace::downloads_bytes_with`]), dans l'ordre (M-13).
     #[cfg(feature = "bench")]
     pub fn downloads_walks(&self) -> Vec<std::time::Duration> {
         self.walks
@@ -1502,46 +1593,21 @@ impl Workspace {
             .clone()
     }
 
-    /// Comme [`WorkspaceUsage::instance_bytes`], mais chaque entrée de `downloads` (fichier ou
-    /// dossier) est lue par `stat`, qui doit rendre ses métadonnées **sans suivre de lien** :
-    /// `Continue(None)` ne la compte pas, `Break` arrête la mesure (`None` rendu). L'appelant
-    /// écarte ainsi les fichiers en cours d'écriture, qu'il compte lui-même.
-    pub fn instance_bytes_with(
-        &self,
-        stat: &mut dyn FnMut(&Path) -> ControlFlow<(), Option<fs::Metadata>>,
-    ) -> Option<u64> {
-        let downloads = self.downloads_bytes_with(stat)?;
-        Some(
-            self.bases_bytes()
-                .saturating_add(self.caches_bytes())
-                .saturating_add(downloads),
-        )
+    /// Octets des bases et des caches ouverts de l'instance ([`WorkspaceUsage::instance_bytes`] sans
+    /// les téléchargements) : quelques `stat`, aucun parcours.
+    pub fn open_bytes(&self) -> u64 {
+        self.bases_bytes().saturating_add(self.caches_bytes())
     }
 
     /// Supprime le contenu de `downloads` (dossiers compris, sans suivre de lien) ; le dossier
     /// lui-même reste. Un `downloads` qui n'est pas un dossier n'est pas touché.
     fn empty_downloads(&self, report: &mut CleanupReport) {
         let path = self.dir.join(DOWNLOADS);
-        if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
-            return;
-        }
-        let Ok(entries) = fs::read_dir(&path) else {
-            report.unreadable.push(path);
-            return;
-        };
-        let mut names: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
-        names.sort();
-        for p in names {
-            let r = match fs::symlink_metadata(&p) {
-                Ok(m) if m.is_dir() => fs::remove_dir_all(&p),
-                Ok(_) => fs::remove_file(&p),
-                Err(e) => Err(e),
-            };
-            match r {
-                Ok(()) => report.removed.push(p),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => report.failed.push(p),
-            }
+        match open_dir_at(&self.dir_handle, DOWNLOADS) {
+            Ok(downloads) => empty_dir(&downloads, &path, report),
+            // Absent, ou autre chose qu'un dossier (lien compris).
+            Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => {}
+            Err(_) => report.unreadable.push(path),
         }
     }
 
@@ -1787,6 +1853,53 @@ mod tests {
     use super::*;
     use crate::store::StoreOptions;
     use std::os::unix::fs::PermissionsExt;
+
+    /// `downloads` remplacé par un lien une fois ouvert : seul le contenu du dossier ouvert est
+    /// supprimé, jamais celui de la cible.
+    #[ma_trace::covers("WORK.EMPTY.01")]
+    #[test]
+    fn downloads_replaced_after_opening_never_empties_the_target() {
+        let d = tempfile::tempdir().unwrap();
+        let (dl, moved, victim) = (
+            d.path().join("downloads"),
+            d.path().join("moved"),
+            d.path().join("victim"),
+        );
+        fs::create_dir_all(dl.join("a/b")).unwrap();
+        fs::write(dl.join("a/b/x.ts"), b"x").unwrap();
+        fs::write(dl.join("y.ts"), b"y").unwrap();
+        fs::create_dir(&victim).unwrap();
+        fs::write(victim.join("keep"), b"k").unwrap();
+        std::os::unix::fs::symlink(&victim, dl.join("a/lien")).unwrap();
+        let parent = File::open(d.path()).unwrap();
+        let open = open_dir_at(&parent, "downloads").unwrap();
+        fs::rename(&dl, &moved).unwrap();
+        std::os::unix::fs::symlink(&victim, &dl).unwrap();
+        let mut report = CleanupReport::default();
+        empty_dir(&open, &dl, &mut report);
+        assert_eq!(report.removed, [dl.join("a"), dl.join("y.ts")]);
+        assert!(report.failed.is_empty() && report.unreadable.is_empty());
+        assert_eq!(fs::read_dir(&moved).unwrap().count(), 0);
+        assert_eq!(fs::read(victim.join("keep")).unwrap(), b"k");
+        // Un lien n'est jamais ouvert.
+        assert!(matches!(
+            open_dir_at(&parent, "downloads"),
+            Err(Errno::LOOP | Errno::NOTDIR)
+        ));
+    }
+
+    #[test]
+    fn disks_are_distinct_only_when_certain() {
+        let disk = |device, size| Disk { device, size };
+        assert!(disk(1, 10).may_share(&disk(1, 10)));
+        // Sous-volumes btrfs : périphériques différents, même système de fichiers.
+        assert!(disk(1, 10).may_share(&disk(2, 10)));
+        assert!(!disk(1, 10).may_share(&disk(2, 20)));
+        let d = tempfile::tempdir().unwrap();
+        let here = Disk::of(d.path()).unwrap();
+        assert!(here.may_share(&Disk::of(d.path()).unwrap()));
+        assert_eq!(Disk::of(&d.path().join("absent")), None);
+    }
 
     /// Revue finale M6a R-m11 : le repli du produit est `/var/tmp/media-analyzer-<uid>/work`
     /// (jamais touché par les tests, qui injectent le leur).

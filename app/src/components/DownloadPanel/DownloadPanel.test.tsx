@@ -190,6 +190,33 @@ describe("download panel", () => {
     expect(screen.queryByTestId("download-panel")).toBeNull();
   });
 
+  test("a relaunched copy says what it replaced and what it could not check, and stays open", async () => {
+    covers("NET.DL.02");
+    const url = "https://cdn.lab/v/index.m3u8";
+    const transport = new FakeTransport()
+      .on("download_plan", () => ({ variants: [{ rank: 0, bandwidth: 0, resolution: null, duration_s: 12 }], estimate_bytes: 0, free_bytes: 1e9, live: false }))
+      .on("download_start", () => 6)
+      .on("open", () => 2);
+    renderApp(transport);
+    startDownload(url);
+    const dialog = await screen.findByTestId("hls-copy-dialog");
+    await waitFor(() => expect(within(dialog).getByTestId("hls-copy-start")).not.toHaveAttribute("aria-disabled"));
+    fireEvent.click(within(dialog).getByTestId("hls-copy-start"));
+    const panel = await screen.findByTestId("download-panel");
+    act(() =>
+      transport.emit({
+        type: "download",
+        info: info(6, { url, state: "done", received: 10, files_done: 4, files_total: 4, path: "/home/demo/ws/index.m3u8", replaced: 1, unverified: 2 }),
+      }),
+    );
+    expect(await within(panel).findByTestId("download-replaced")).toHaveTextContent("1 fichier d’une copie précédente remplacé");
+    expect(within(panel).getByTestId("download-unverified")).toHaveTextContent("2 fichiers d’une copie précédente gardés sans vérification");
+    expect(within(panel).queryByTestId("download-missing")).toBeNull();
+    await waitFor(() => expect(transport.calls.at(-1)).toEqual({ method: "open", request: { path: "/home/demo/ws/index.m3u8" } }));
+    fireEvent.click(within(panel).getByTestId("download-close"));
+    expect(screen.queryByTestId("download-panel")).toBeNull();
+  });
+
   test("refused URIs are decoded, other URLs are not", () => {
     covers("NET.DL.02");
     expect(refusedUri("media-analyzer-refused:file%3A%2F%2F%2Fetc%2Fpasswd")).toBe("file:///etc/passwd");

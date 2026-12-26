@@ -3269,6 +3269,17 @@ missing_more?: number | null,
  */
 online?: number | null,
 /**
+ * Copie finie, relancée sur une précédente : fichiers remplacés, leur taille ayant changé sur
+ * le serveur ; `null` pour une ressource seule. Ajout de M8d (Tâche 19).
+ */
+replaced?: number | null,
+/**
+ * Copie finie, relancée sur une précédente : fichiers gardés sans que le serveur ait donné
+ * leur taille (rien ne dit qu'ils sont encore ceux du serveur) ; `null` pour une ressource
+ * seule. Ajout de M8d (Tâche 19).
+ */
+unverified?: number | null,
+/**
  * Cause d'un échec (`Failed`).
  */
 error: ApiError | null, };

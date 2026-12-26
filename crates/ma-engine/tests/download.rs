@@ -14,7 +14,8 @@ use ma_engine::api::{
     ApiError, DashContentName, DashCopyChoiceView, DashRepKey, DownloadDest, DownloadId,
     DownloadInfo, DownloadRequest, DownloadState, Event, HlsCopyChoice, HlsVariantChoice,
     JobResult, LogSettings, ManifestRef, MissingCause, NetworkSettings, ParamValue, Reply,
-    ReportFilter, ReportFrom, RequestField, SessionState, Settings,
+    ReportFilter, ReportFrom, ReportPage, RequestField, SessionId, SessionState, Settings,
+    Severity,
 };
 use ma_engine::events::EventReceiver;
 use ma_store::{TempWorkspace, Workspace};
@@ -574,6 +575,107 @@ fn download_https_settings_apply() {
     assert_eq!(info.received, 10_000);
 }
 
+/// Relecture z1-I4 : un certificat ignoré pendant un téléchargement ou une copie laisse un
+/// avertissement au journal, échec compris, puis au rapport et en événement `TlsInsecure` du fichier
+/// ouvert, comme une ouverture à distance.
+#[ma_trace::covers("NET.DL.01", "NET.DL.02", "NET.TLS.02")]
+#[test]
+fn ignored_certificate_leaves_a_trace() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let (server, _ca) = TestServer::start_tls(fx.dir().to_owned());
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let mut s = t.settings();
+    s.network = Some(NetworkSettings {
+        insecure_tls: true,
+        ..NetworkSettings::default()
+    });
+    t.set_settings(s).unwrap();
+    let logged = || {
+        let m = t.lifecycle().messages;
+        let m = m.iter().filter(|m| m.message.id == "net-tls-insecure");
+        m.map(|m| (m.severity, m.message.params[0].clone()))
+            .collect::<Vec<_>>()
+    };
+    let one = (
+        Severity::Warning,
+        ("host".to_owned(), ParamValue::Text("127.0.0.1".to_owned())),
+    );
+    let url = |p: &str| server.url(p).to_string();
+    let requests = [
+        request(&url(&fx.segment(0, 0)), DownloadDest::Workspace),
+        hls_request(
+            &url(fx.master()),
+            DownloadDest::Workspace,
+            HlsCopyChoice::default(),
+        ),
+        request(&url("/absent.ts"), DownloadDest::Workspace),
+    ];
+    for (k, r) in requests.into_iter().enumerate() {
+        let id = t.download_start(r).unwrap();
+        let (_, info) = wait_download(&t.rx, id);
+        assert_eq!(logged(), vec![one.clone(); k + 1], "{info:?}");
+        let Some(path) = info.path else {
+            assert_eq!(info.state, DownloadState::Failed);
+            continue;
+        };
+        let session = t.open(Path::new(&path), None);
+        assert_eq!(insecure_hosts(&t, session), ["127.0.0.1"], "{path}");
+        assert_eq!(
+            report_of(&t, session, &["net-tls-insecure"]).total,
+            1,
+            "{path}"
+        );
+        // Un autre fichier local n'hérite de rien.
+        let session = t.open(&fx.dir().join(fx.segment(0, 1)), None);
+        assert_eq!(insecure_hosts(&t, session), [""; 0]);
+    }
+}
+
+/// Hôtes des événements `TlsInsecure` de `session`, jusqu'à la fin de l'index.
+fn insecure_hosts(t: &TestEngine, session: SessionId) -> Vec<String> {
+    let mut hosts = Vec::new();
+    let mut quiet = false;
+    let end = Instant::now() + WAIT;
+    loop {
+        assert!(Instant::now() < end, "index pas fini");
+        let done = t.session().file.is_some_and(|f| f.index.complete);
+        match t.rx.recv_timeout(Duration::from_millis(100)) {
+            Some(Event::TlsInsecure { session: s, host }) if s == session => hosts.push(host),
+            Some(_) => {}
+            // Index fini, puis plus rien : les derniers événements sont passés.
+            None if quiet => return hosts,
+            None => quiet = done,
+        }
+    }
+}
+
+/// Lignes du rapport de `session` aux identifiants `ids`.
+fn report_of(t: &TestEngine, session: SessionId, ids: &[&str]) -> ReportPage {
+    let filter = ReportFilter {
+        ids: ids.iter().map(|&i| i.to_owned()).collect(),
+        ..ReportFilter::default()
+    };
+    match t
+        .report_page(session, filter, ReportFrom::Start, 10)
+        .expect("report_page")
+    {
+        Reply::Ready { value, .. } => value,
+        Reply::Deferred { session, job } => {
+            let deadline = Instant::now() + WAIT;
+            loop {
+                match t.job_result(session, job) {
+                    Ok(a) => break JobResult::into_report_page(a.value).expect("page"),
+                    Err(ApiError::NotReady { .. }) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("{e:?}"),
+                }
+            }
+        }
+    }
+}
+
 #[ma_trace::covers("NET.DL.01")]
 #[test]
 fn download_redirect_and_url_credentials() {
@@ -928,31 +1030,7 @@ fn hls_copy_opens_as_local_manifest() {
     // Ouverte comme un manifeste local : message « copie locale de <URL d'origine> ».
     t.open(&path, None);
     let session = common::wait_state(&t.rx, SessionState::Ready, WAIT).expect("session prête");
-    let filter = ReportFilter {
-        ids: vec![
-            "ott-local-copy".to_owned(),
-            "ott-local-copy-live".to_owned(),
-        ],
-        ..ReportFilter::default()
-    };
-    let page = match t
-        .report_page(session, filter, ReportFrom::Start, 10)
-        .expect("report_page")
-    {
-        Reply::Ready { value, .. } => value,
-        Reply::Deferred { session, job } => {
-            let deadline = Instant::now() + WAIT;
-            loop {
-                match t.job_result(session, job) {
-                    Ok(a) => break JobResult::into_report_page(a.value).expect("page"),
-                    Err(ApiError::NotReady { .. }) if Instant::now() < deadline => {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(e) => panic!("{e:?}"),
-                }
-            }
-        }
-    };
+    let page = report_of(&t, session, &["ott-local-copy", "ott-local-copy-live"]);
     assert_eq!(page.rows.len(), 1, "{:?}", page.rows);
     let row = &page.rows[0];
     assert_eq!(row.description.id, "ott-local-copy");
@@ -1644,6 +1722,33 @@ fn resumed_copy_reserves_what_it_writes_not_what_it_skips() {
     assert!(now <= max, "{now} > {max} ({oinfo:?}, {info:?})");
     assert_eq!(oinfo.state, DownloadState::Failed, "{oinfo:?}");
     assert_eq!(info.state, DownloadState::Done, "{info:?}");
+}
+
+/// Relecture z1-I2 : le bilan d'une copie relancée compte les fichiers remplacés et ceux gardés
+/// sans vérification.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn relaunched_copy_reports_replaced_and_unverified_files() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 3));
+    let server = TestServer::start(fx.dir().to_owned());
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let copy = || {
+        let r = hls_request(
+            server.url(fx.master()).as_str(),
+            DownloadDest::Workspace,
+            HlsCopyChoice::default(),
+        );
+        let info = wait_download(&t.rx, t.download_start(r).unwrap()).1;
+        assert_eq!(info.state, DownloadState::Done, "{info:?}");
+        (info.replaced, info.unverified)
+    };
+    assert_eq!(copy(), (Some(0), Some(0)));
+    let seg = fx.dir().join(fx.segment(0, 0));
+    let bytes = std::fs::read(&seg).unwrap();
+    std::fs::write(&seg, &bytes[188..]).unwrap();
+    server.fault(&fx.segment(0, 2), Fault::NoHead);
+    assert_eq!(copy(), (Some(1), Some(1)));
 }
 
 /// MPD du corpus servi, avec ses éditions `(de, vers)`.

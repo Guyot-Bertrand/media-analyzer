@@ -2569,6 +2569,14 @@ download-online = { $n ->
     [one] { $count } Representation of the copy is read online: the copy is not fully offline.
    *[other] { $count } Representations of the copy are read online: the copy is not fully offline.
 }
+download-replaced = { $n ->
+    [one] { $count } file from a previous copy replaced: its size changed on the server.
+   *[other] { $count } files from a previous copy replaced: their size changed on the server.
+}
+download-unverified = { $n ->
+    [one] { $count } file from a previous copy kept unchecked: the server did not give its size.
+   *[other] { $count } files from a previous copy kept unchecked: the server did not give their size.
+}
 download-missing = { $count ->
     [one] { $count } missing resource, kept missing in the copy:
    *[other] { $count } missing resources, kept missing in the copy:

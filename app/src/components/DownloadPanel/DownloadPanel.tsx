@@ -5,7 +5,8 @@
 // ressources absentes (copie locale) : leur liste, avec la raison de chacune, puis « et N autres »
 // au-delà de celles listées par le moteur ; une URI refusée (`media-analyzer-refused:`) est dite
 // refusée ou non résoluble, jamais montrée brute. Copie DASH encore lue sur le
-// serveur (`online`) : dite, jamais annoncée comme complète. Le panneau rend le focus à l'élément d'origine
+// serveur (`online`) : dite, jamais annoncée comme complète. Copie relancée : fichiers remplacés, et
+// fichiers gardés sans que le serveur ait donné leur taille. Le panneau rend le focus à l'élément d'origine
 // en se fermant. L'URL est montrée entière (identifiants compris, décision du porteur).
 import type { DownloadInfo, MissingCause } from "@contract";
 import { useEffect, useId, useRef, type JSX, type KeyboardEvent } from "react";
@@ -127,7 +128,9 @@ export function DownloadPanel({
   const more = info?.missing_more ?? 0;
   const missingCount = missing.length + more;
   const online = info?.online ?? 0;
-  const partial = missingCount > 0 || online > 0;
+  const replaced = info?.replaced ?? 0;
+  const unverified = info?.unverified ?? 0;
+  const partial = missingCount > 0 || online > 0 || unverified > 0;
 
   return createPortal(
     <div className="dialog-backdrop">
@@ -188,6 +191,17 @@ export function DownloadPanel({
           <div className="open-url-msg hls-copy-warn" data-testid="download-online">
             <Led state="warn" size={12} label={t(LED_LABEL_IDS.warn)} />
             {t("download-online", { n: online, count: formatInt(online, l) })}
+          </div>
+        )}
+        {done && unverified > 0 && (
+          <div className="open-url-msg hls-copy-warn" data-testid="download-unverified">
+            <Led state="warn" size={12} label={t(LED_LABEL_IDS.warn)} />
+            {t("download-unverified", { n: unverified, count: formatInt(unverified, l) })}
+          </div>
+        )}
+        {done && replaced > 0 && (
+          <div className="open-url-msg" data-testid="download-replaced">
+            {t("download-replaced", { n: replaced, count: formatInt(replaced, l) })}
           </div>
         )}
         {done && missingCount > 0 && (

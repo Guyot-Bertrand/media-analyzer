@@ -430,8 +430,10 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     setSeenEnd(end.id);
     if (end.state === "done" && end.path !== null) {
       setToOpen({ n: end.id, path: end.path, origin: download.url });
-      // Absents à lire, ou copie lue en ligne : le panneau reste ouvert pour le dire.
-      if (end.missing.length + (end.missing_more ?? 0) + (end.online ?? 0) === 0) setDownload(null);
+      // Absents à lire, copie lue en ligne, fichiers d'une copie précédente remplacés ou non
+      // vérifiés : le panneau reste ouvert pour le dire.
+      const said = [end.missing.length, end.missing_more, end.online, end.replaced, end.unverified];
+      if (said.every((n) => (n ?? 0) === 0)) setDownload(null);
     } else if (end.state === "done") {
       // Fini sans fichier à ouvrir (jamais attendu du moteur) : dit, pas tu (revue M10).
       setDownload(null);

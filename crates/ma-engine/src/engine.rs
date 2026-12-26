@@ -1129,11 +1129,10 @@ impl Core {
             };
             let ctx = &mut d.net;
             let mut fresh: Vec<(String, String)> = Vec::new();
-            for c in &ctx.clients {
-                for (host, reason) in c.insecure_events() {
-                    if !ctx.tls_seen.contains(&host) && !fresh.iter().any(|(h, _)| *h == host) {
-                        fresh.push((host, reason));
-                    }
+            let read = ctx.clients.iter().flat_map(|c| c.insecure_events());
+            for (host, reason) in ctx.inherited.iter().cloned().chain(read) {
+                if !ctx.tls_seen.contains(&host) && !fresh.iter().any(|(h, _)| *h == host) {
+                    fresh.push((host, reason));
                 }
             }
             for (host, _) in &fresh {
@@ -1710,6 +1709,7 @@ impl Engine {
             );
             return id;
         }
+        session.lock().net.inherited = self.core.downloads.insecure_of(path);
         let plan = self.core.plan(path, format, remember);
         self.spawn_session(&session, move |core, s| core.follow(s, plan));
         id
@@ -1806,6 +1806,8 @@ impl Engine {
                 which,
             }),
         );
+        let inherited = s.lock().net.inherited.clone();
+        next.lock().net.inherited = inherited;
         let id = next.id;
         self.spawn_session(&next, move |core, n| {
             core.follow_variant(n, &state, which, reconstruct);
@@ -2363,11 +2365,13 @@ impl Engine {
             core.close_media(media.as_ref());
             return Err(e);
         }
+        let inherited = s.lock().net.inherited.clone();
         let next = self.new_session_with(&s.path, false, None);
         {
             let mut d = next.lock();
             d.search.created(locale);
             d.net.register(&client);
+            d.net.inherited = inherited;
         }
         let id = next.id;
         self.spawn_session(&next, move |core, n| core.ready(n, media, None));
@@ -2589,11 +2593,13 @@ impl Engine {
                 params: Vec::new(),
             },
         };
-        if self.lock().session.as_ref().is_some_and(|s| !s.is_closed())
-            || self.core.downloads.running_in_workspace()
-        {
+        if self.lock().session.as_ref().is_some_and(|s| !s.is_closed()) {
             return Err(busy());
         }
+        // Tenue jusqu'au bout : un téléchargement lancé pendant le vidage ne perd pas ses fichiers.
+        let Some(_idle) = self.core.downloads.idle() else {
+            return Err(busy());
+        };
         let ws = self.current_workspace();
         let before = ws.usage().map_or(0, |u| u.used_bytes);
         let report = ws.empty().map_err(|e| match e {

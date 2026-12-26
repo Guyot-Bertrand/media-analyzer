@@ -27,6 +27,8 @@ use crate::convert;
 pub(crate) struct NetCtx {
     pub clients: Vec<Arc<ma_net::HttpClient>>,
     pub tls_seen: std::collections::BTreeSet<String>,
+    /// Connexions non vérifiées (hôte, raison) du téléchargement dont la session ouvre le fichier.
+    pub inherited: Vec<(String, String)>,
 }
 
 impl NetCtx {
