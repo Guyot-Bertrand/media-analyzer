@@ -950,3 +950,26 @@ fn linked_subfolder_is_never_written_through() {
         b"temoin"
     );
 }
+
+/// Relecture du lot 1 (I2) : un seul segment laissé en place rend inutilisable le modèle d'adresses de
+/// sa Representation ; le bilan nomme le segment **et** le modèle, avec la vraie raison.
+#[covers("NET.DL.03")]
+#[test]
+fn occupied_segment_reports_its_unusable_template() {
+    let e = env("dash_template_number", vec![]);
+    let p = e.plan(&ALL);
+    let path = e.host().join("seg-0-2.m4s");
+    std::fs::create_dir_all(e.host()).unwrap();
+    std::fs::write(&path, b"temoin").unwrap();
+    for _ in 0..2 {
+        let out = e.copy(&p);
+        assert_eq!(std::fs::read(&path).unwrap(), b"temoin");
+        let occupied = MissingReason::Occupied { path: path.clone() };
+        let named = |end: &str| {
+            let mut m = out.missing.iter();
+            m.any(|m| m.reason == occupied && m.url.path().ends_with(end))
+        };
+        assert!(named("/seg-0-2.m4s"), "{:?}", out.missing);
+        assert!(named("-$Number$.m4s"), "{:?}", out.missing);
+    }
+}

@@ -1108,6 +1108,12 @@ pub(crate) const DOWNLOAD_LINK: MsgDef = MsgDef {
     id: "download-link",
     params: &["path", "outside"],
 };
+/// Copie impossible (`NET.DL.02`, `NET.DL.03`) : le manifeste, une playlist ou un `.orig` irait à la
+/// place de `path`, déjà là et qui ne vient pas d'une copie finie.
+pub(crate) const DOWNLOAD_OCCUPIED: MsgDef = MsgDef {
+    id: "download-occupied",
+    params: &["path"],
+};
 /// Copie HLS (`NET.DL.02`) dont les playlists choisies dépassent le budget de lecture d'un
 /// manifeste (`ApiError::Download`) : `playlists` playlists, `text` octets de texte, `segments`
 /// segments au plus ; `cause` : borne atteinte (`playlists`, `text`, `segments`, `rewrite`,
@@ -1356,6 +1362,7 @@ pub const MESSAGES: &[MsgDef] = &[
     DOWNLOAD_STALLED,
     DOWNLOAD_IS_PLAYLIST,
     DOWNLOAD_LINK,
+    DOWNLOAD_OCCUPIED,
     DOWNLOAD_MANIFEST_BUDGET,
     DOWNLOAD_LOCATION_REFUSED,
     DOWNLOAD_DONE,

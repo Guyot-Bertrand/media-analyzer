@@ -75,7 +75,7 @@
 //!   dossier créé [`DISK_BLOCK`] ; chaque lecture est plafonnée au plus haut du budget et la copie
 //!   s'arrête au-delà ([`CopyError::NoSpace`]), fichiers complets gardés. Un fichier présent (complet : il
 //!   n'existe que par validation atomique) est sauté (reprise) s'il a la taille qu'annonce le
-//!   serveur (`HEAD`), et remplacé sinon (seulement si une copie finie a laissé son origine là ;
+//!   serveur (`HEAD`), et remplacé sinon (seulement dans un dossier de l'application, [`CopyPlan::replace`] ;
 //!   autrement, laissé et compté absent, [`MissingReason::Occupied`]) ; taille non donnée : gardé, et compté non vérifié ; une annulation garde les fichiers complets et supprime les `.part` ; un segment
 //!   absent (4xx, échec après reprises, au-delà du plafond d'un segment) est noté et la copie
 //!   continue. Les playlists (et leurs `.orig`), comptées dans le budget d'octets, sont écrites
@@ -253,6 +253,10 @@ pub struct CopyPlan {
     pub raw: HashMap<PathBuf, Vec<u8>>,
     /// Heure de la fenêtre d'un MPD en direct ; `None` pour tout autre plan.
     pub at: Option<MpdTime>,
+    /// La destination est un dossier de l'application (espace de travail) : un fichier périmé y est
+    /// remplacé ou retiré. Faux (défaut) : il peut être à l'utilisateur, il est laissé
+    /// ([`MissingReason::Occupied`], [`CopyError::Occupied`]). À poser par l'appelant.
+    pub replace: bool,
 }
 
 impl CopyPlan {
@@ -437,6 +441,11 @@ pub enum CopyError {
     Link {
         path: PathBuf,
         outside: bool,
+    },
+    /// Le manifeste, une playlist ou un `.orig` irait à la place de `path`, déjà là et peut-être à
+    /// l'utilisateur.
+    Occupied {
+        path: PathBuf,
     },
 }
 
@@ -1897,6 +1906,7 @@ pub fn plan_hls_with(
         xlinks: 0,
         raw: b.raw,
         at: None,
+        replace: false,
     })
 }
 
@@ -2145,9 +2155,6 @@ struct Shared<'a> {
     /// [`CopyOutcome::replaced`] et [`CopyOutcome::unverified`].
     replaced: AtomicU32,
     unverified: AtomicU32,
-    /// Une copie finie a laissé son origine à côté du manifeste : ses fichiers périmés peuvent être
-    /// remplacés ou retirés. Sans elle, un fichier d'une autre taille est peut-être étranger.
-    marked: bool,
     /// `HEAD` en échec d'affilée, par serveur ([`MAX_HEAD_FAILURES`]).
     head_failures: Mutex<HashMap<url::Origin, u32>>,
     progress: &'a (dyn Fn(CopyProgress) + Sync),
@@ -2195,6 +2202,40 @@ fn allowed_page(dest: &Path, path: &Path) -> Result<(), CopyError> {
         Some(MissingReason::Link { path, outside }) => Err(CopyError::Link { path, outside }),
         _ => Ok(()),
     }
+}
+
+/// Playlists et `.orig` déjà là, sans copie finie : refusés s'ils ne sont pas exactement ceux de ce
+/// plan (copie interrompue pendant leur écriture). Une playlist qui porte sa propre origine est celle
+/// d'une autre copie.
+fn foreign_pages(
+    plan: &CopyPlan,
+    dest: &Path,
+    linked: &HashMap<&Path, MissingReason>,
+) -> Result<(), CopyError> {
+    let ours = |path: &Path, bytes: &[u8]| match std::fs::symlink_metadata(path) {
+        Err(_) => true,
+        Ok(m) => {
+            m.is_file()
+                && m.len() == bytes.len() as u64
+                && std::fs::read(path).is_ok_and(|b| b == bytes)
+        }
+    };
+    for (rel, text, orig) in &plan.rewrites {
+        let path = dest.join(rel);
+        if linked.contains_key(rel.as_path()) || read_origin(&path).is_some() {
+            continue;
+        }
+        let received = plan.raw.get(rel).map_or(orig.as_bytes(), Vec::as_slice);
+        for (path, bytes) in [
+            (with_suffix(&path, ORIG_SUFFIX), received),
+            (path, text.as_bytes()),
+        ] {
+            if !ours(&path, bytes) {
+                return Err(CopyError::Occupied { path });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Sort d'un fichier déjà présent ([`Shared::present`]).
@@ -2406,7 +2447,7 @@ fn place(dest: &Path, path: &Path, part: &Path, replace: bool, sh: &Shared<'_>) 
 }
 
 /// Copie d'un fichier du plan ; celui d'une copie précédente est jugé d'abord ([`Shared::present`]).
-/// Périmé, il est remplacé (dans une copie déjà finie une fois, [`Shared::marked`] ; sinon il est
+/// Périmé, il est remplacé (si [`CopyPlan::replace`] ; sinon il est
 /// laissé et la ressource absente) une fois le nouveau corps reçu et reconnu ; une copie arrêtée le garde. Si
 /// la ressource est finalement absente, il est retiré : la copie ne montre jamais un ancien
 /// contenu pour une ressource qu'elle dit absente.
@@ -2433,7 +2474,7 @@ fn fetch_item(
             return Fetch::Done;
         }
         Present::Stop => return Fetch::Stop,
-        Present::Stale if !sh.marked => return Fetch::Missing(occupied(dest, &path)),
+        Present::Stale if !sh.plan.replace => return Fetch::Missing(occupied(dest, &path)),
         Present::Stale => {}
     }
     let got = fetch_body(client, item, dest, true, cancel, sh);
@@ -2748,7 +2789,8 @@ type Page<'a> = (PathBuf, std::borrow::Cow<'a, str>, Option<&'a [u8]>);
 /// # Errors
 /// `CopyError::Net` de genre `Cancelled` si `cancel` est levé (fichiers complets gardés, aucun
 /// `.part`, pas de fichier d'origine) ; `NoSpace` au-delà du budget ou disque plein (fichiers
-/// complets gardés) ; `Link` si le manifeste irait derrière un lien ; `CopyError::Io` si une playlist ou l'origine ne peut être écrite ; `Location`,
+/// complets gardés) ; `Link` si le manifeste irait derrière un lien ; `Occupied`, avant toute requête, si une playlist
+/// irait à la place d'un fichier étranger ; `CopyError::Io` si une playlist ou l'origine ne peut être écrite ; `Location`,
 /// avant toute requête et toute écriture, si un MPD ou une playlist ne peut pas être rangé là sans risque.
 #[allow(clippy::too_many_lines)] // fils, surveillance et écritures finales
 pub fn run_copy(
@@ -2765,7 +2807,6 @@ pub fn run_copy(
     check_locations(plan, dest)?;
     let manifest = dest.join(&plan.manifest);
     allowed_page(dest, &manifest)?;
-    let marked = read_origin(&manifest).is_some();
     // Playlists dont le dossier mène ailleurs : ni écrites, ni désignées.
     let linked: HashMap<&Path, MissingReason> = plan
         .rewrites
@@ -2773,6 +2814,9 @@ pub fn run_copy(
         .map(|(r, _, _)| r.as_path())
         .filter_map(|r| Some((r, refusal(dest, &dest.join(r))?)))
         .collect();
+    if !plan.replace && read_origin(&manifest).is_none() {
+        foreign_pages(plan, dest, &linked)?;
+    }
     let written: HashSet<&Path> = plan.rewrites.iter().map(|(r, _, _)| r.as_path()).collect();
     let fetch: Vec<(usize, &CopyItem)> = plan
         .items
@@ -2795,7 +2839,6 @@ pub fn run_copy(
         fatal: Mutex::new(None),
         replaced: AtomicU32::new(0),
         unverified: AtomicU32::new(0),
-        marked,
         head_failures: Mutex::new(HashMap::new()),
         progress,
     };
@@ -3004,21 +3047,30 @@ pub fn run_copy(
         list: plan.missing.clone(),
         more: plan.missing_more,
     };
-    // Une ressource à l'emplacement inutilisable a sa propre ligne, avec la vraie raison ; un modèle
-    // de MPD (« seg-$Number$.m4s ») est reconnu au dossier de ses segments.
-    let own: HashSet<PathBuf> = idx
+    // Une ressource à l'emplacement inutilisable a sa propre ligne, avec la vraie raison. Un modèle de
+    // MPD (« seg-$Number$.m4s ») est reconnu au dossier de ses segments : derrière un lien, chacun a
+    // sa ligne ; sinon un seul segment laissé en place le rend inutilisable, sa ligne dit pourquoi.
+    let barred: HashMap<PathBuf, &MissingReason> = idx
         .iter()
         .filter(|(_, r)| r.bars_place())
-        .map(|(i, _)| root.join(&plan.items[*i].rel))
+        .map(|(i, r)| (root.join(&plan.items[*i].rel), r))
         .collect();
-    let folders: HashSet<&Path> = match plan.format {
-        ManifestKind::Hls => HashSet::new(),
-        ManifestKind::Dash => own.iter().filter_map(|p| p.parent()).collect(),
+    let folders: HashMap<&Path, &MissingReason> = match plan.format {
+        ManifestKind::Hls => HashMap::new(),
+        ManifestKind::Dash => barred
+            .iter()
+            .filter_map(|(p, r)| Some((p.parent()?, *r)))
+            .collect(),
     };
-    let said = |p: &Path| own.contains(p) || p.parent().is_some_and(|d| folders.contains(d));
     for url in refused {
-        if !url.to_file_path().is_ok_and(|p| said(&p)) {
-            out.push(url, MissingReason::Refused);
+        let path = url.to_file_path().unwrap_or_default();
+        if barred.contains_key(&path) {
+            continue;
+        }
+        match path.parent().and_then(|d| folders.get(d)) {
+            Some(MissingReason::Link { path: link, .. }) if path.starts_with(link) => {}
+            Some(reason) => out.push(url, (*reason).clone()),
+            None => out.push(url, MissingReason::Refused),
         }
     }
     for (i, reason) in idx {
@@ -3274,6 +3326,7 @@ mod tests {
             ranged: false,
         };
         let plan = CopyPlan {
+            replace: false,
             reps: Vec::new(),
             online: 0,
             xlinks: 0,
@@ -3305,7 +3358,6 @@ mod tests {
             fatal: Mutex::new(None),
             replaced: AtomicU32::new(0),
             unverified: AtomicU32::new(0),
-            marked: true,
             head_failures: Mutex::new(HashMap::new()),
             progress: &|_| {},
         };
@@ -3457,6 +3509,7 @@ mod tests {
     fn dirs_race_never_spurious() {
         let url = Url::parse("http://h.test/a.ts").unwrap();
         let plan = CopyPlan {
+            replace: false,
             reps: Vec::new(),
             online: 0,
             xlinks: 0,
@@ -3488,7 +3541,6 @@ mod tests {
             fatal: Mutex::new(None),
             replaced: AtomicU32::new(0),
             unverified: AtomicU32::new(0),
-            marked: true,
             head_failures: Mutex::new(HashMap::new()),
             progress: &|_| {},
         };

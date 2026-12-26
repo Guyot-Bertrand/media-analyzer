@@ -1426,7 +1426,9 @@ fn server_names_never_collide_with_derived_names() {
         "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nv.m3u8\n",
     )
     .unwrap();
-    let p = plan(&server, "master.m3u8", &CopyChoice::default());
+    let mut p = plan(&server, "master.m3u8", &CopyChoice::default());
+    // Dossier de l'application ; ailleurs, l'ancien `.orig` ferait échouer la copie.
+    p.replace = true;
     let dest = dir.path().join("dest");
     let host = host_dir(&dest, &server);
     // M3 : `.orig` d'une copie précédente du maître (copié tel quel) : retiré.
@@ -2089,7 +2091,8 @@ fn late_refusal_never_moves_the_cut_onto_an_original() {
 fn relaunched_copy_replaces_a_segment_of_another_size() {
     let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 3));
     let server = TestServer::start(fx.dir().to_path_buf());
-    let p = plan(&server, fx.master(), &CopyChoice::default());
+    let mut p = plan(&server, fx.master(), &CopyChoice::default());
+    p.replace = true;
     let dest = tempfile::tempdir().unwrap();
     copy(&p, dest.path());
     let mut new = std::fs::read(fx.dir().join(fx.segment(0, 1))).unwrap();
@@ -2163,7 +2166,8 @@ fn relaunched_copy_keeps_files_of_unknown_size() {
 fn stale_file_is_removed_when_its_resource_is_missing() {
     let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
     let server = TestServer::start(fx.dir().to_path_buf());
-    let p = plan(&server, fx.master(), &CopyChoice::default());
+    let mut p = plan(&server, fx.master(), &CopyChoice::default());
+    p.replace = true;
     let dest = tempfile::tempdir().unwrap();
     copy(&p, dest.path());
     let seg = fx.segment(0, 1);
@@ -2303,30 +2307,44 @@ fn linked_subfolder_is_never_written_through() {
     }
 }
 
-/// Revue de sécurité : un fichier d'une autre taille n'est remplacé ou retiré que si une copie
-/// précédente est finie là (`.media-analyzer-origin`) ; sinon il peut être à quelqu'un d'autre.
+/// Relecture du lot 1 (I1) : hors de l'espace de travail, un fichier d'une autre taille peut être à
+/// l'utilisateur ; il n'est jamais remplacé ni supprimé, même là où une copie est déjà finie, et la
+/// raison le nomme.
 #[ma_trace::covers("NET.DL.02")]
 #[test]
 fn unmarked_folder_keeps_its_files() {
-    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 2));
     let server = TestServer::start(fx.dir().to_path_buf());
     let p = plan(&server, fx.master(), &CopyChoice::default());
+    let first = CopyChoice {
+        variants: Some(vec![0]),
+        ..CopyChoice::default()
+    };
+    let one = plan(&server, fx.master(), &first);
     let dest = tempfile::tempdir().unwrap();
-    let local = host_dir(dest.path(), &server).join(fx.segment(0, 1));
-    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
-    std::fs::write(&local, b"temoin").unwrap();
+    let place = |v, s| host_dir(dest.path(), &server).join(fx.segment(v, s));
+    let local = place(0, 1);
+    for f in [&local, &place(1, 0)] {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, b"temoin").unwrap();
+    }
+    let kept = |out: &CopyOutcome, v, s| {
+        assert_eq!(std::fs::read(place(v, s)).unwrap(), b"temoin");
+        assert_eq!(
+            reason(out, &server.url(&fx.segment(v, s))),
+            MissingReason::Occupied { path: place(v, s) }
+        );
+        assert_eq!(out.replaced, 0);
+    };
+    kept(&copy(&one, dest.path()), 0, 1);
+    // Copie finie, puis relancée avec toutes les variantes, puis alors que le serveur ne sert plus
+    // le segment.
     let out = copy(&p, dest.path());
-    assert_eq!(std::fs::read(&local).unwrap(), b"temoin");
-    assert_eq!(
-        reason(&out, &server.url(&fx.segment(0, 1))),
-        MissingReason::Occupied {
-            path: local.clone()
-        }
-    );
-    assert_eq!(out.replaced, 0);
-    // La copie est finie, donc marquée : relancée, elle remplace.
-    let out = copy(&p, dest.path());
-    assert_eq!((out.missing.len(), out.replaced), (0, 1));
+    kept(&out, 0, 1);
+    kept(&out, 1, 0);
+    let gone = Fault::OnGet(Box::new(Fault::NotFound));
+    server.fault(&fx.segment(0, 1), gone);
+    kept(&copy(&p, dest.path()), 0, 1);
     // Un lien à la place du fichier, vers la copie elle-même : dit, sans le dire « hors ».
     let other = host_dir(dest.path(), &server).join(fx.segment(0, 0));
     std::fs::remove_file(&local).unwrap();
@@ -2339,4 +2357,36 @@ fn unmarked_folder_keeps_its_files() {
             outside: false
         }
     );
+}
+
+/// Relecture du lot 1 (m1) : une playlist ou un `.orig` déjà là, hors de toute copie finie, est
+/// laissé ; la copie échoue avant toute requête de segment et nomme le fichier.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn foreign_manifest_is_never_overwritten() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    let master = fx.master().to_owned();
+    for name in [master.clone(), format!("{master}.orig"), fx.media(0)] {
+        let dest = tempfile::tempdir().unwrap();
+        let path = host_dir(dest.path(), &server).join(&name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"temoin").unwrap();
+        let before = gets(&server).len();
+        let e = try_copy(&p, dest.path(), NO_LIMIT).unwrap_err();
+        assert!(
+            matches!(&e, CopyError::Occupied { path: p } if *p == path),
+            "{name} : {e:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"temoin");
+        assert_eq!(gets(&server).len(), before);
+        // Retiré : la copie se fait ; relancée, elle réécrit ses propres playlists.
+        std::fs::remove_file(&path).unwrap();
+        copy(&p, dest.path());
+        let main = host_dir(dest.path(), &server).join(&master);
+        std::fs::write(&main, b"ancienne version").unwrap();
+        copy(&p, dest.path());
+        assert_ne!(std::fs::read(&main).unwrap(), b"ancienne version");
+    }
 }

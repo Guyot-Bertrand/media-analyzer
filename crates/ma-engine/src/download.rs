@@ -1360,10 +1360,11 @@ fn transfer_copy(job: &Job, copy: &LocalCopy) -> Outcome {
         CopyError::Net(e) if e.kind == NetErrorKind::Cancelled => Outcome::Cancelled,
         e => Outcome::Failed(copy_error(e, estimate, copy.kind())),
     };
-    let plan = match copy.plan(&job.client, &job.url, &FileSizes::default(), cancel) {
+    let mut plan = match copy.plan(&job.client, &job.url, &FileSizes::default(), cancel) {
         Ok(p) => p,
         Err(e) => return failed(&e, 0),
     };
+    plan.replace = ws.is_some();
     // Place : l'estimation, calculée et réservée sous le verrou des téléchargements, avant
     // toute requête de segment ; la réservation grandit ensuite au fil des écritures (`Grant`,
     // budget de la copie).
@@ -1444,6 +1445,15 @@ fn copy_error(e: &CopyError, estimate: u64, kind: &str) -> ApiError {
                 ),
             }
         }
+        CopyError::Occupied { path } => ApiError::Download {
+            message: MsgRef::with(
+                messages::DOWNLOAD_OCCUPIED,
+                vec![(
+                    "path",
+                    ParamValue::Text(path.to_string_lossy().into_owned()),
+                )],
+            ),
+        },
         CopyError::NoSpace { written, limit } => {
             no_space(estimate.max(*written).max(limit.saturating_add(1)), *limit)
         }

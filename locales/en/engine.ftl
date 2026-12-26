@@ -512,6 +512,7 @@ download-link = Copy not possible: nothing is written, because “{ $path }” i
         [yes] that leads outside the destination folder
        *[no] that the copy does not follow
     }. Replace this link with a real folder, or choose another destination.
+download-occupied = Copy not possible: “{ $path }” already exists and does not come from a finished copy; it was not replaced. Delete or move it, or choose another destination.
 download-manifest-budget = Copy not possible: { $cause ->
         [rewrite] { $kind ->
             [dash] the rewritten MPD exceeds the manifest writing budget.

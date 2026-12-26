@@ -2598,7 +2598,7 @@ download-cause-link = non écrit : « { $path } » est un lien symbolique { $
     [yes] qui mène hors du dossier de destination
    *[no] que la copie ne suit pas
 }
-download-cause-occupied = non écrit : « { $path } » existe déjà et n’a pas été remplacé
+download-cause-occupied = non écrit : « { $path } » existe déjà et n’a pas été remplacé ; supprimez-le ou choisissez une autre destination
 download-cause-unreadable = manifeste illisible
 download-close = Fermer
 download-close-tip = Fermer (Échap) ; la copie reste ouverte

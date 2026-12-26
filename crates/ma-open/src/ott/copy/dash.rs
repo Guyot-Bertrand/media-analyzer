@@ -241,6 +241,7 @@ pub fn plan_dash_sized(
         xlinks: u32::try_from(model.xlinks.len()).unwrap_or(u32::MAX),
         raw: b.raw,
         at: live.then_some(now),
+        replace: false,
     })
 }
 

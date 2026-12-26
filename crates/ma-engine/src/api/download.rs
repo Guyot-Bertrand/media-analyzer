@@ -253,8 +253,8 @@ pub enum MissingCause {
     /// Non écrite : `path`, dans la destination, est un lien symbolique, que la copie ne suit pas ;
     /// `outside` : il mène hors du dossier de destination. Ajout de M8d (Tâche 19).
     Link { path: String, outside: bool },
-    /// Non écrite : `path` existe déjà et n'a pas été remplacé (dossier, ou fichier qui n'est pas
-    /// sûrement celui d'une copie précédente). Ajout de M8d (Tâche 19).
+    /// Non écrite : `path` existe déjà et n'a pas été remplacé (dossier, ou fichier d'une autre
+    /// taille hors de l'espace de travail, peut-être à l'utilisateur). Ajout de M8d (Tâche 19).
     Occupied { path: String },
     /// Manifeste illisible : playlist choisie (pas une playlist média HLS), ou MPD.
     Unreadable,

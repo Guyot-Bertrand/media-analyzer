@@ -2598,7 +2598,7 @@ download-cause-link = not written: “{ $path }” is a symbolic link { $outside
     [yes] that leads outside the destination folder
    *[no] that the copy does not follow
 }
-download-cause-occupied = not written: “{ $path }” already exists and was not replaced
+download-cause-occupied = not written: “{ $path }” already exists and was not replaced; delete it or choose another destination
 download-cause-unreadable = unreadable manifest
 download-close = Close
 download-close-tip = Close (Esc); the copy stays open

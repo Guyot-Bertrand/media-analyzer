@@ -1806,6 +1806,47 @@ fn relaunched_copy_reports_replaced_and_unverified_files() {
     assert_eq!(copy(), (Some(1), Some(1)));
 }
 
+/// Relecture du lot 1 (I1, m1) : dans le dossier Téléchargements, rien n'est remplacé ; le bilan ou
+/// l'échec nomme le fichier.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn copy_to_downloads_never_replaces_a_file() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_owned());
+    let ws = workspace();
+    let downloads = tempfile::tempdir().unwrap();
+    let t = engine(&ws, Some(downloads.path().to_owned()));
+    let copy = || {
+        let r = hls_request(
+            server.url(fx.master()).as_str(),
+            DownloadDest::Downloads,
+            HlsCopyChoice::default(),
+        );
+        wait_download(&t.rx, t.download_start(r).unwrap()).1
+    };
+    let host = downloads
+        .path()
+        .join(format!("127.0.0.1:{}", server.port()));
+    std::fs::create_dir(&host).unwrap();
+    let master = host.join(fx.master());
+    std::fs::write(&master, b"temoin").unwrap();
+    let info = copy();
+    assert_eq!(error_id(&info), "download-occupied");
+    assert_eq!(std::fs::read(&master).unwrap(), b"temoin");
+    std::fs::remove_file(&master).unwrap();
+    assert_eq!(copy().state, DownloadState::Done);
+    let seg = host.join(fx.segment(0, 1));
+    std::fs::write(&seg, b"temoin").unwrap();
+    let info = copy();
+    assert_eq!(std::fs::read(&seg).unwrap(), b"temoin");
+    assert_eq!(info.replaced, Some(0));
+    let path = seg.to_str().unwrap().to_owned();
+    assert_eq!(
+        info.missing_detail.unwrap()[0].cause,
+        MissingCause::Occupied { path }
+    );
+}
+
 /// MPD du corpus servi, avec ses éditions `(de, vers)`.
 fn dash_server(source: &str, edits: &[(&str, &str)]) -> (DashFixture, TestServer) {
     let mut spec = DashSpec::new(source);
