@@ -49,7 +49,8 @@ use ma_dash::messages::{
     DASH_INDEX_UNREACHABLE, DASH_REPRESENTATION_DURATION_MISMATCH, DASH_SEGMENT_DURATION_DEVIATION,
 };
 use ma_dash::{
-    AddressingKind, DateTime, Finding, Nanos, RepRef, SegmentBaseDecl, SegmentRef, Segmenter, sub,
+    AddressingKind, DateTime, Finding, MpdType, Nanos, RepRef, SegmentBaseDecl, SegmentRef,
+    Segmenter, sub,
 };
 use ma_io::{IoError, NetErrorKind};
 use url::Url;
@@ -1449,7 +1450,10 @@ impl Run<'_> {
         let Some(period) = self.period(self.targets[t].r) else {
             return;
         };
-        if total.abs_diff(u128::from(period.0)) <= longest {
+        let period_ns = u128::from(period.0);
+        // Un direct ne liste que sa fenêtre : plus courte que la Period, rien ne manque.
+        let window = self.m.mpd.kind == MpdType::Dynamic && total < period_ns;
+        if window || total.abs_diff(period_ns) <= longest {
             return;
         }
         let ms = u64::try_from(total / 1_000_000).unwrap_or(u64::MAX);

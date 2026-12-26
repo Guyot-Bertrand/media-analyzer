@@ -28,6 +28,7 @@ pub const IOP_RULES: &[&str] = &[
     "dash-adaptationset-mixed",
     "dash-segment-duration-deviation",
     "dash-bitstream-switching-incompatible",
+    "dash-emsg-undeclared",
 ];
 
 /// Entrées `S` examinées au plus par timeline (bornée par la lecture, revérifiée ici).
@@ -423,7 +424,7 @@ fn period(out: &mut Out<'_>, mpd: &Mpd, pi: usize, p: &Period, location: &Url) {
                 broken.insert(ri);
             }
         }
-        durations(out, (pi, si), p, a, &broken);
+        durations(out, mpd, (pi, si), a, &broken);
         if out.cancelled {
             return;
         }
@@ -457,14 +458,16 @@ fn extent(out: &mut Out<'_>, rep: RepRef) -> Option<(AddressingKind, u64, u64, u
 /// segments des Representations vidéo de même durée totale (DASH.CHECK.04, partie déclarée).
 fn durations(
     out: &mut Out<'_>,
+    mpd: &Mpd,
     (pi, si): (usize, usize),
-    p: &Period,
     a: &AdaptationSet,
     broken: &HashSet<usize>,
 ) {
     let (Ok(period), Ok(set)) = (u32::try_from(pi), u32::try_from(si)) else {
         return;
     };
+    // Un direct ne liste que sa fenêtre : plus courte que la Period, rien ne manque.
+    let live = mpd.kind == MpdType::Dynamic;
     let mut reference: Option<(u64, u64)> = None;
     for (ri, r) in a.representations.iter().enumerate() {
         if (out.cancel)() {
@@ -479,8 +482,9 @@ fn durations(
             continue;
         };
         if kind != AddressingKind::TemplateNumber
-            && let Some(pd) = p.resolved_duration
+            && let Some(pd) = mpd.periods[pi].resolved_duration
             && total.abs_diff(pd.0) > longest
+            && !(live && total < pd.0)
         {
             out.emit(
                 &r.pos,

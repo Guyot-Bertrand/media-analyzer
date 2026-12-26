@@ -65,11 +65,12 @@ pub use crate::messages::{
 pub use crate::registry::VariantInput;
 pub use crate::registry::{LOCATION_UNSUPPORTED, LOCATION_VARIANT, VariantRef};
 use crate::registry::{Location, RangeBody, Resolver, SizedHead, file_url_path};
-pub(crate) use control::coherence;
 pub use control::{
     AlignmentRowData, AlignmentTable, BANDWIDTH_MARGIN, ControlEvent, ControlOptions,
     DEFAULT_ALIGN_TOLERANCE_MS, MANIFEST_SUB_FAMILY, ManifestControl,
 };
+pub(crate) use control::{coherence, write_coherence};
+pub(crate) use dash::InbandCheck;
 pub use dash::{
     Container, DASH_READER, DashClock, DashControl, DashIndexes, DashModel, DashReader,
     DashSegments, IndexState, MAX_SESSION_INDEX_BYTES, MAX_SHOWN_URI_BYTES, MAX_SIDX_BYTES,

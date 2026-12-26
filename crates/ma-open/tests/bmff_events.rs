@@ -343,7 +343,7 @@ fn emib_one_event_per_sample_emeb_none() {
     // Écrits à mesure qu'ils sont tranchés : rangés ici par échantillon.
     ev.sort_by_key(|e| match e.source {
         EventSource::Bytes { offset, .. } => offset,
-        EventSource::ManifestLine { .. } => u64::MAX,
+        EventSource::ManifestLine { .. } | EventSource::DashEvent { .. } => u64::MAX,
     });
     let units = m.store().units(2, 0..100).unwrap();
     assert_eq!(units.len(), 10);

@@ -275,6 +275,13 @@ pub const DASH_INDEX_NOT_KEPT: MsgDef = MsgDef {
     params: &["limit"],
 };
 
+/// Avertissement : plus de `max` `Event` dans le MPD ([`crate::ott::MAX_MANIFEST_EVENTS`]) ; situé
+/// au 1er écarté.
+pub const DASH_EVENTS_CAPPED: MsgDef = MsgDef {
+    id: "dash-events-capped",
+    params: &["max"],
+};
+
 /// Avertissement : borne du contrôle de fond d'un MPD atteinte ; `skipped` Representations non
 /// contrôlées. `what` : `reconstruct` (segments hors de la fenêtre d'un direct pas ou pas tous
 /// cherchés, au-delà de `limit` sondages pour le MPD), `reconstruct_side` (information : `limit`
@@ -764,6 +771,7 @@ pub const MESSAGES: &[MsgDef] = &[
     DASH_BANDWIDTH_UNCHECKED,
     DASH_BANDWIDTH_MEASURED,
     DASH_INDEX_NOT_KEPT,
+    DASH_EVENTS_CAPPED,
     DASH_CONTROL_CAPPED,
     DASH_RECONSTRUCTED,
     DASH_RECONSTRUCTED_CUT,

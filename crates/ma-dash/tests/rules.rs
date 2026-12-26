@@ -645,6 +645,7 @@ fn iop_rules_listed() {
         "dash-adaptationset-mixed",
         "dash-segment-duration-deviation",
         "dash-bitstream-switching-incompatible",
+        "dash-emsg-undeclared",
     ] {
         assert!(IOP_RULES.contains(&id), "{id}");
     }
@@ -1116,4 +1117,26 @@ fn open_final_run_judged_per_offset() {
         "{}",
         dev[0].pos.path.0
     );
+}
+
+/// Un direct ne liste que sa fenêtre : plus courte que sa Period sans que rien ne manque ; plus
+/// longue, c'est un défaut comme ailleurs.
+#[covers("DASH.CHECK.04", "DASH.LIVE.01")]
+#[test]
+fn live_window_shorter_than_its_period() {
+    let of = |text: &str| {
+        checked(text)
+            .iter()
+            .filter(|f| f.def.id == "dash-representation-duration-mismatch")
+            .count()
+    };
+    let live = corpus_mpd("dash_dynamic");
+    assert_eq!(of(&live), 0);
+    // La même Period, close après 2 s, en a 6 dans sa timeline.
+    let short = live.replace(
+        r#"<Period id="0" start="PT0.0S">"#,
+        r#"<Period id="0" start="PT0.0S" duration="PT2S">"#,
+    );
+    assert_ne!(short, live);
+    assert!(of(&short) > 0);
 }

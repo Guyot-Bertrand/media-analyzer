@@ -221,7 +221,7 @@ export interface DashRepresentation {
   segments: number;
 }
 
-/** Message de famille `Dash` attendu (`[[file.dash_expect]]`) ; liste exhaustive d'une entrée. */
+/** Message de famille `Dash` ou `Mp4` attendu (`[[file.dash_expect]]`) ; liste exhaustive d'une entrée. */
 export interface DashExpect {
   id: string;
   /** Occurrences (1 par défaut). */

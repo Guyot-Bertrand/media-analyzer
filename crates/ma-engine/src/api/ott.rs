@@ -130,6 +130,8 @@ pub enum EventKindName {
     Emsg,
     /// `emib` d'une piste d'événements MP4 (`evte`).
     Emib,
+    /// Ajout v1 (M8d) : `Event` d'un `EventStream` d'un MPD (données non décodées).
+    DashEvent,
 }
 
 /// Source d'un événement.
@@ -145,6 +147,15 @@ pub enum EventSourceView {
     },
     /// Déclaré par la ligne `line` (à partir de 1) de la playlist média.
     Manifest { line: u32 },
+    /// Ajout v1 (M8d) : `Event` de rang `event` de l'`EventStream` de rang `stream` de la Period de
+    /// rang `period` (à partir de 0 ; `stream` compte ceux de la Period, puis ceux de ses
+    /// `AdaptationSet`), à la ligne `line` (à partir de 1) du MPD.
+    DashEvent {
+        period: u32,
+        stream: u32,
+        event: u32,
+        line: u32,
+    },
 }
 
 /// Événement relevé.
@@ -175,7 +186,8 @@ pub struct EventView {
     /// Placé dans le temps ; faux : gardé dans la liste, « non placé ».
     pub placed: bool,
     /// `timescale` de l'événement MP4 (`emsg` : le sien ; `emib` : celui de sa piste,
-    /// MP4.EVENT.01) ; absent pour un événement TS ou de manifeste.
+    /// MP4.EVENT.01) ou de l'`EventStream` d'un MPD ; absent pour un événement TS ou d'une playlist
+    /// HLS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub timescale: Option<u32>,

@@ -1692,6 +1692,15 @@ pub(crate) fn coherence(
             }),
         HLS_SCTE35_NOT_DECLARED.id,
     );
+    write_coherence(store, msgs)
+}
+
+/// Écrit les messages de cohérence `msgs` dans l'analyse `RunKind::Manifest` courante de la base,
+/// commencée et close ici s'il n'y en a pas.
+///
+/// # Errors
+/// Celles de la base (`Discarded`, `WriterStopped`, `WriterFailed`, `Sqlite`).
+pub(crate) fn write_coherence(store: &Arc<Store>, msgs: Vec<Message>) -> Result<(), StoreError> {
     if msgs.is_empty() {
         return Ok(());
     }

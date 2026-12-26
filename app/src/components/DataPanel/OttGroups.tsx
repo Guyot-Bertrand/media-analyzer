@@ -103,7 +103,7 @@ function EventCard({ e, playlist }: { e: EventView; playlist: ManifestRef | null
   const [open, setOpen] = useState(false);
   const kind = EVENT_KIND_NAME[e.kind];
   const summary = eventSummary(e);
-  const line = e.source.type === "manifest" ? e.source.line : null;
+  const line = e.source.type === "bytes" ? null : e.source.line;
   return (
     <div className="dp-event" data-testid="data-event" data-seq={e.seq} data-kind={e.kind}>
       <Tooltip content={t(open ? "data-event-fold-tip" : "data-event-unfold-tip")}>

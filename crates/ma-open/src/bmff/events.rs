@@ -95,7 +95,7 @@ pub(crate) enum EventNotice {
 }
 
 /// Texte coupé à `MAX_EVENT_TEXT` octets, à une frontière de caractère.
-fn bounded(s: &str) -> String {
+pub(crate) fn bounded_text(s: &str) -> String {
     let mut at = s.len().min(MAX_EVENT_TEXT);
     while !s.is_char_boundary(at) {
         at -= 1;
@@ -144,8 +144,8 @@ fn row(f: &Fields<'_>) -> EventRow {
         pts: f.time,
         time_s: f.time.map(seconds),
         duration_s: f.duration_s,
-        scheme: Some(bounded(f.scheme)),
-        value: Some(bounded(f.value)),
+        scheme: Some(bounded_text(f.scheme)),
+        value: Some(bounded_text(f.value)),
         id: Some(f.id.to_string()),
         payload: f.data[..f.data.len().min(MAX_EVENT_PAYLOAD)].to_vec(),
         payload_len: f.data_len,

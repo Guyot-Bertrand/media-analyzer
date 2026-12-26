@@ -1,14 +1,21 @@
 //! Exactitude du corpus DASH (`DASH.CORPUS.01`) : dans une entrée propre, le MPD et les fichiers
-//! concordent.
+//! concordent ; chaque entrée, ouverte et contrôlée contre le serveur de test local, donne
+//! exactement les messages `Dash` de ses `[[file.dash_expect]]`. Aucune requête ne sort de la
+//! machine.
 
-use std::collections::BTreeSet;
+#[path = "common/dash.rs"]
+mod dash;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use ma_core::{Family, Param};
 use ma_open::ott::open_dash_manifest;
 use ma_open::{FsResolver, Location, Resolver};
 use ma_testkit::corpus_file;
+use ma_testkit::dash::{DashFixture, DashSpec};
 use ma_trace::covers;
 
 /// Fichiers de `dir`, sous-dossiers compris, sauf le MPD.
@@ -69,4 +76,54 @@ fn clean_entries_match_their_files() {
         wrong.is_empty(),
         "(entrée, sans fichier, hors du MPD) : {wrong:#?}"
     );
+}
+
+/// Heure du contrôle d'un direct : 20 s après le début de `dash_dynamic`.
+const NOW: &str = "2026-01-01T00:00:20Z";
+
+/// Messages `Dash` et `Mp4` de `name` : ouverture du MPD, contrôle de fond fini, Representation 0
+/// analysée jusqu'au bout ; (identifiant, chemin dans le MPD) et leur compte.
+fn measured(name: &str) -> BTreeMap<(String, Option<String>), u64> {
+    let env = dash::env_at(DashFixture::build(&DashSpec::new(name)).dir);
+    let m = env.manifest();
+    let path = |name: &str, v: &Param| match v {
+        Param::Text(t) if name == "path" => Some(t.clone()),
+        _ => None,
+    };
+    let mut all = Vec::new();
+    for x in m.finding_messages().into_iter().chain(env.control(&m, NOW)) {
+        let at = x.params.iter().find_map(|(n, v)| path(n, v));
+        all.push((x.family, x.id.to_owned(), at));
+    }
+    let v = env.indexed(&m, 0);
+    for x in dash::stored(&*v) {
+        let at = x.params.iter().find_map(|(n, v)| path(n, v));
+        all.push((x.family, x.id, at));
+    }
+    let mut out = BTreeMap::new();
+    for (family, id, at) in all {
+        if matches!(family, Family::Dash | Family::Mp4) {
+            *out.entry((id, at)).or_insert(0) += 1;
+        }
+    }
+    out
+}
+
+/// Chaque entrée lève exactement ses `[[file.dash_expect]]` : identifiant, chemin et compte.
+#[covers("DASH.CORPUS.01")]
+#[test]
+fn dash_corpus_messages_exact() {
+    let mut wrong = Vec::new();
+    for e in ma_testkit::all().iter().filter(|e| e.dash().is_some()) {
+        let want: BTreeMap<_, _> = e
+            .dash_expects()
+            .iter()
+            .map(|x| ((x.id.clone(), x.path.clone()), x.count))
+            .collect();
+        let got = measured(&e.name);
+        if got != want {
+            wrong.push((e.name.clone(), got, want));
+        }
+    }
+    assert!(wrong.is_empty(), "(entrée, relevés, attendus) : {wrong:#?}");
 }

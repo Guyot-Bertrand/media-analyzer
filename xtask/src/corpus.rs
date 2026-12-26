@@ -126,7 +126,7 @@ pub struct Entry {
     /// DASH (`[[file.representation]]`) : Representations, dans l'ordre du MPD.
     #[serde(default)]
     pub representation: Vec<ma_testkit::DashRepresentation>,
-    /// DASH (`[[file.dash_expect]]`) : messages de famille `Dash` attendus (liste exhaustive),
+    /// DASH (`[[file.dash_expect]]`) : messages de familles `Dash` et `Mp4` attendus (liste exhaustive),
     /// lus par le test `dash_corpus_messages_exact` de `ma-open`.
     #[serde(default)]
     pub dash_expect: Vec<ma_testkit::DashExpect>,

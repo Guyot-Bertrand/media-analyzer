@@ -2233,12 +2233,12 @@ version: number | null, };
 /**
  * Genre d'un événement (`SEG.EVENT`).
  */
-export type EventKindName = "id3" | "scte35_section" | "hls_date_range" | "hls_cue" | "emsg" | "emib";
+export type EventKindName = "id3" | "scte35_section" | "hls_date_range" | "hls_cue" | "emsg" | "emib" | "dash_event";
 
 /**
  * Source d'un événement.
  */
-export type EventSourceView = { "type": "bytes", offset: number, track: number, } | { "type": "manifest", line: number, };
+export type EventSourceView = { "type": "bytes", offset: number, track: number, } | { "type": "manifest", line: number, } | { "type": "dash_event", period: number, stream: number, event: number, line: number, };
 
 /**
  * Événement relevé.
@@ -2275,7 +2275,8 @@ payload_hex: string,
 placed: boolean,
 /**
  * `timescale` de l'événement MP4 (`emsg` : le sien ; `emib` : celui de sa piste,
- * MP4.EVENT.01) ; absent pour un événement TS ou de manifeste.
+ * MP4.EVENT.01) ou de l'`EventStream` d'un MPD ; absent pour un événement TS ou d'une playlist
+ * HLS.
  */
 timescale?: number | null, };
 

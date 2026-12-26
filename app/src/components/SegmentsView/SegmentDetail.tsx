@@ -24,7 +24,7 @@ import { EVENT_KIND_NAME, NBSP, seconds, timecode, uriParts } from "./format";
  */
 export function EventSource({ e, upper }: { e: EventView; upper: boolean }): JSX.Element {
   const t = useT();
-  if (e.source.type === "manifest") {
+  if (e.source.type !== "bytes") {
     return (
       <span className="sg-src" data-source="manifest">
         <span className="sg-manifest-mark" data-testid="seg-event-manifest">

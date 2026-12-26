@@ -48,8 +48,10 @@
 #   `timeline_number` | `list` | `single_file` | `mixed`), periods (nombre de Period), dynamic (`type="dynamic"`).
 # - [[file.representation]] : id (`Representation@id`), kind (`video` | `audio`), size (`WxH`, vidéo seulement),
 #   bitrate (`@bandwidth`, bit/s), segments (segments de média écrits).
-# - [[file.dash_expect]] : liste EXHAUSTIVE des messages de famille `Dash` attendus (id, count = occurrences, 1 par
-#   défaut, path = chemin de l'élément du MPD, facultatif) ; `[[file.expect]]` reste aux attendus TR 101 290.
+# - [[file.dash_expect]] : liste EXHAUSTIVE des messages de familles `Dash` et `Mp4` levés par l'ouverture, le contrôle de
+#   fond et l'analyse de la Representation 0 (id, count = occurrences, 1 par défaut, path = chemin de l'élément du MPD,
+#   absent si le message n'en a pas ; une entrée par couple id et path). Toute entrée a au moins l'information
+#   `dash-bandwidth-measured` de chaque Representation ; `[[file.expect]]` reste aux attendus TR 101 290.
 # - fingerprint : empreinte FNV-1a 64 bits des fichiers du dossier (chemin relatif, 0, longueur, contenu, dans l'ordre
 #   des chemins), vérifiée à chaque génération.
 
@@ -5092,6 +5094,18 @@ kind = "audio"
 bitrate = 64000
 segments = 6
 
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[2]"
+
 # `dash_template_time` : même encodage, son de 12 s, `-use_timeline 1`, segments `seg-<id>-<t>.m4s` (`$Time$`), `t` pris
 # de la timeline (FFmpeg nomme le 1er segment audio d'après son amorçage, -1024, et y écrit `t="0"`).
 [[file]]
@@ -5135,6 +5149,18 @@ kind = "audio"
 bitrate = 64000
 segments = 7
 
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[2]"
+
 # `dash_timeline_number` : même encodage que `dash_template_time`, `SegmentTimeline` et `$Number$`.
 [[file]]
 name = "dash_timeline_number"
@@ -5176,6 +5202,18 @@ id = "2"
 kind = "audio"
 bitrate = 64000
 segments = 7
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[2]"
 
 # `dash_single_file` : même encodage que `dash_template_time`, `-single_file 1 -global_sidx 1` (`manifest-stream<id>.mp4`). FFmpeg 6.1.1 écrit
 # une `SegmentList` à `mediaRange` : réécrite en `SegmentBase` (`indexRange` = `sidx` global du fichier,
@@ -5221,6 +5259,18 @@ kind = "audio"
 bitrate = 64000
 segments = 7
 
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[2]"
+
 # `dash_list` : `dash_template_number` dont chaque `SegmentTemplate` devient une `SegmentList` (`Initialization` et un
 # `SegmentURL` par segment du dossier).
 [[file]]
@@ -5264,6 +5314,18 @@ id = "2"
 kind = "audio"
 bitrate = 64000
 segments = 6
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[2]"
 
 # `dash_events` : `dash_template_number` + `EventStream` SCTE-35 (`urn:scte:scte35:2013:xml`, 2 `Event` à 3 et 8 s)
 # en tête de la Period, `InbandEventStream` SCTE-35 (`urn:scte:scte35:2013:bin`) déclaré dans l'AdaptationSet vidéo,
@@ -5335,6 +5397,18 @@ duration = 0
 id = 2
 data = "fc301100000000000000fff0000000007a4fbfff"
 
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[2]"
+
 # `dash_faults` : copie de `dash_template_number` (`segmentAlignment="true"`) : segment 3 de `0` retiré du dossier,
 # `tfdt` du segment 3 de `1` avancé de 200 ms (timescale de la piste), `codecs` de `0` faux (`avc1.4d401f`), `width`
 # de `1` faux (352). `[[file.dash_expect]]` : liste exhaustive (exactitude vérifiée par `ma-open`, Tâche 12).
@@ -5380,17 +5454,46 @@ kind = "audio"
 bitrate = 64000
 segments = 6
 
+# Messages : les 4 défauts posés, et leurs suites : `codecs` faux = deux profils sous `bitstreamSwitching="true"` ;
+# segment absent = débit de `0` jugé sans lui, et segment perdu à l'analyse (`ott-segment-lost`). Débits mesurés : info.
 [[file.dash_expect]]
 id = "dash-segment-unreachable"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
 
 [[file.dash_expect]]
 id = "dash-segment-misaligned"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
 
 [[file.dash_expect]]
 id = "dash-codecs-mismatch"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
 
 [[file.dash_expect]]
 id = "dash-resolution-mismatch"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bitstream-switching-incompatible"
+path = "Period[0]/AdaptationSet[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-unchecked"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "ott-segment-lost"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[2]"
 
 # `dash_ts` : MPD `mp2t-simple:2011` (`mimeType="video/mp2t"`) sur les segments des deux variantes de `hls_ts_ref`,
 # copiés en `v<n>/seg<k>.ts` (k à partir de 0) : `SegmentTemplate` `$Number$`, `startNumber="0"` ; `bandwidth` et
@@ -5430,6 +5533,14 @@ kind = "video"
 size = "320x180"
 bitrate = 510400
 segments = 6
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
 
 # `dash_multiperiod` : Period 0 (`duration` 12 s) = Representations 0 (vidéo 640×360) et 2 (audio) de
 # `dash_template_number` ; Period 1 (`start` 12 s) = `mp4_hevc` passé au muxeur `dash` en `-c copy` (dossier `p1/`,
@@ -5482,6 +5593,26 @@ kind = "audio"
 bitrate = 64018
 segments = 5
 
+# Messages : débits mesurés (info) ; `mp4-init-change-track` = passage voulu d'AVC à HEVC (info).
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[2]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[1]/AdaptationSet[0]/Representation[p1-0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[1]/AdaptationSet[1]/Representation[p1-1]"
+
+[[file.dash_expect]]
+id = "mp4-init-change-track"
+
 # `dash_protected` (R18) : source claire de `mp4_cenc` (`mp4_h264_aac`) découpée par le muxeur `dash` (MPD, noms des
 # segments) ; chaque piste chiffrée par le muxeur `mp4` fragmenté (`cenc-aes-ctr`, clé et KID de `mp4_cenc`,
 # `-min_frag_duration 2000000`), coupée par xtask en init (+ `pssh` Widevine et PlayReady) et segments (`moof` +
@@ -5528,8 +5659,25 @@ kind = "audio"
 bitrate = 64018
 segments = 5
 
+# Messages : `dash-protected` par AdaptationSet (info), vidéo chiffrée non décodée (`mp4-encrypted`), débits mesurés.
 [[file.dash_expect]]
 id = "dash-protected"
+path = "Period[0]/AdaptationSet[0]"
+
+[[file.dash_expect]]
+id = "dash-protected"
+path = "Period[0]/AdaptationSet[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[1]"
+
+[[file.dash_expect]]
+id = "mp4-encrypted"
 
 # `dash_dynamic` : trois vidéos (640×360, 480×270, 320×180) et AAC, 12 segments de 2 s (`SegmentTimeline`,
 # `$Number$`), MPD réécrit en direct (`type="dynamic"`, `availabilityStartTime` 2026-01-01T00:00:00Z,
@@ -5585,5 +5733,64 @@ kind = "audio"
 bitrate = 64000
 segments = 13
 
+# Messages : direct (`dash-live-mpd`), segments trouvés avant et après la fenêtre pour chaque vidéo (info), débits
+# mesurés (info).
 [[file.dash_expect]]
 id = "dash-live-mpd"
+path = "MPD"
+
+[[file.dash_expect]]
+id = "dash-reconstructed"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-reconstructed"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-reconstructed"
+path = "Period[0]/AdaptationSet[0]/Representation[2]"
+
+[[file.dash_expect]]
+id = "dash-reconstructed"
+path = "Period[1]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-reconstructed"
+path = "Period[1]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-reconstructed"
+path = "Period[1]/AdaptationSet[0]/Representation[2]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[0]/Representation[2]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[0]/AdaptationSet[1]/Representation[3]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[1]/AdaptationSet[0]/Representation[0]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[1]/AdaptationSet[0]/Representation[1]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[1]/AdaptationSet[0]/Representation[2]"
+
+[[file.dash_expect]]
+id = "dash-bandwidth-measured"
+path = "Period[1]/AdaptationSet[1]/Representation[3]"

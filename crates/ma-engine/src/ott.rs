@@ -396,6 +396,7 @@ fn kind_name(k: EventKind) -> EventKindName {
         EventKind::HlsCue => EventKindName::HlsCue,
         EventKind::Emsg => EventKindName::Emsg,
         EventKind::Emib => EventKindName::Emib,
+        EventKind::DashEvent => EventKindName::DashEvent,
     }
 }
 
@@ -437,9 +438,11 @@ fn event_frame(media: &dyn MediaFile, shown: Shown, e: &EventRow) -> Option<u32>
             let time = e.pts.filter(|_| e.placed)?;
             media.frame_at_time(shown.video?, seg, time).ok().flatten()
         }
-        EventKind::Id3 | EventKind::Scte35Section | EventKind::HlsDateRange | EventKind::HlsCue => {
-            media.frame_at(shown.program?, offset).ok().flatten()
-        }
+        EventKind::Id3
+        | EventKind::Scte35Section
+        | EventKind::HlsDateRange
+        | EventKind::HlsCue
+        | EventKind::DashEvent => media.frame_at(shown.program?, offset).ok().flatten(),
     }
 }
 
@@ -461,6 +464,22 @@ fn event_view(
         ),
         EventSource::ManifestLine { line } => (
             EventSourceView::Manifest { line },
+            e.segment,
+            None,
+            e.time_s,
+        ),
+        EventSource::DashEvent {
+            period,
+            stream,
+            event,
+            line,
+        } => (
+            EventSourceView::DashEvent {
+                period,
+                stream,
+                event,
+                line,
+            },
             e.segment,
             None,
             e.time_s,
@@ -652,7 +671,7 @@ pub(crate) fn segment_detail(
             .to_owned(),
             version: None,
         }),
-        EventSourceView::Manifest { .. } => None,
+        EventSourceView::Manifest { .. } | EventSourceView::DashEvent { .. } => None,
     });
     psi.extend(events_psi);
     psi.truncate(MAX_DETAIL_PACKETS);
@@ -779,7 +798,7 @@ pub(crate) fn ott_marks(
         for e in &page {
             let (offset, manifest) = match e.source {
                 EventSource::Bytes { offset, .. } => (Some(offset), false),
-                EventSource::ManifestLine { .. } => (
+                EventSource::ManifestLine { .. } | EventSource::DashEvent { .. } => (
                     e.segment
                         .and_then(|s| rows.get(s as usize))
                         .map(|r| r.virt.start),
@@ -896,7 +915,7 @@ pub(crate) fn frame_events(
         let left = cap - out.len();
         out.extend(
             rows.into_iter()
-                .filter(|e| matches!(e.source, EventSource::ManifestLine { .. }))
+                .filter(|e| !matches!(e.source, EventSource::Bytes { .. }))
                 .filter(|e| seen.insert(e.seq))
                 .take(left)
                 .map(|e| event_view(media, Some(t), shown, e)),
@@ -1353,8 +1372,82 @@ pub(crate) fn manifest_structure(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
 
     use super::*;
+
+    type Read = fn(
+        &ma_open::Location,
+        &Arc<dyn ma_open::Resolver>,
+        &AtomicBool,
+    ) -> Result<Arc<OttManifest>, ma_open::OpenError>;
+
+    /// Variante 0 du manifeste local `path`, lu par `read`, indexation lancée.
+    fn first_variant(path: &std::path::Path, read: Read) -> Box<dyn MediaFile> {
+        let files: Arc<dyn ma_open::Resolver> = Arc::new(ma_open::FsResolver);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let manifest =
+            read(&ma_open::Location::File(path.to_owned()), &files, &cancel).expect("manifeste");
+        let ws = Arc::new(ma_store::Workspace::temporary().expect("espace"));
+        let store = ws
+            .create_store(ma_store::StoreOptions::default())
+            .expect("base");
+        let input = ma_open::ott::VariantInput {
+            resolver: files,
+            cache: ws.create_seg_cache().expect("cache"),
+            cancel,
+            workspace: ws,
+            reconstructed: None,
+            dash_indexes: None,
+        };
+        ma_open::Registry::mvp()
+            .open_variant(&manifest, VariantRef::Variant(0), input, store)
+            .expect("variante")
+    }
+
+    /// `Event` d'un MPD : liste, segment où il tombe, images de ce segment, marque « manifeste ».
+    #[ma_trace::covers("DASH.EVENT.01", "SEG.EVENT.02")]
+    #[test]
+    fn dash_events_reach_the_views() {
+        let path = ma_testkit::corpus_file("dash_events");
+        let media = first_variant(&path, ma_open::ott::open_dash_manifest);
+        let media = media.as_ref();
+        let t0 = std::time::Instant::now();
+        while media.index_end().is_none() {
+            assert!(t0.elapsed().as_secs() < 60, "indexation sans fin");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        media.store().flush().expect("base");
+        let list = |segment| {
+            events(media, None, (1, 100), segment, (EventOrder::Seq, None))
+                .expect("événements")
+                .rows
+        };
+        // 2 `Event` et 2 `emsg`.
+        let all = list(None);
+        assert_eq!(all.len(), 4, "{all:#?}");
+        let first = &all[0];
+        assert_eq!(first.kind, EventKindName::DashEvent);
+        assert!(
+            matches!(
+                first.source,
+                EventSourceView::DashEvent { period: 0, stream: 0, event: 0, line } if line > 1
+            ),
+            "{first:?}"
+        );
+        assert_eq!((first.time_s, first.segment), (Some(3.0), Some(1)));
+        assert_eq!((first.timescale, first.frame), (Some(1000), None));
+        let has = |rows: &[EventView]| rows.iter().any(|e| e.seq == first.seq);
+        assert!(has(&list(Some(1))) && !has(&list(Some(2))));
+        let video = media.videos()[0].id;
+        let on = |segment| frame_events(media, video, 0, Some(segment)).unwrap_or_default();
+        assert!(has(&on(1)) && !has(&on(2)));
+        let marks = ott_marks(media, 1000, &|| false).expect("marques");
+        assert_eq!(marks.events.iter().filter(|b| b.manifest).count(), 2);
+        let detail = segment_detail(media, None, 1, &AtomicBool::new(false)).expect("détail");
+        assert!(has(&detail.events), "{detail:#?}");
+        media.close();
+    }
 
     /// Revue de la tâche 14 (I4) : la page de segments et les marques vérifient l'annulation de
     /// leur tâche à chaque ligne (ou page d'événements) : annulées après la 3e vérification,
@@ -1363,29 +1456,7 @@ mod tests {
     fn segments_and_marks_check_cancellation() {
         use ma_testkit::hls::{HlsFixture, HlsSpec};
         let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 20));
-        let files: Arc<dyn ma_open::Resolver> = Arc::new(ma_open::FsResolver);
-        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let manifest = ma_open::ott::open_manifest(
-            &ma_open::Location::File(fx.dir().join(fx.master())),
-            &files,
-            &cancel,
-        )
-        .expect("manifeste");
-        let ws = Arc::new(ma_store::Workspace::temporary().expect("espace"));
-        let store = ws
-            .create_store(ma_store::StoreOptions::default())
-            .expect("base");
-        let input = ma_open::ott::VariantInput {
-            resolver: Arc::clone(&files),
-            cache: ws.create_seg_cache().expect("cache"),
-            cancel: Arc::clone(&cancel),
-            workspace: Arc::clone(&ws),
-            reconstructed: None,
-            dash_indexes: None,
-        };
-        let media = ma_open::Registry::mvp()
-            .open_variant(&manifest, VariantRef::Variant(0), input, store)
-            .expect("variante");
+        let media = first_variant(&fx.dir().join(fx.master()), ma_open::ott::open_manifest);
         let _ = media.wait_first_frame();
         let calls = std::sync::atomic::AtomicU32::new(0);
         let after_three = || calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2;

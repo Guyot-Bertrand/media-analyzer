@@ -144,7 +144,7 @@ use crate::messages::{
     MP4_SAMPLES_BEYOND_FILE, MP4_TOO_MANY_FRAGMENTS, MP4_TRACK_ID_DUPLICATE, MP4_TRACK_ORDER,
     MP4_VIDEO_TRACKS_LIMIT, RECOVERY_UNRESOLVED,
 };
-use crate::ott::{LostSegments, OttMedia, SegmentTable};
+use crate::ott::{InbandCheck, LostSegments, OttMedia, SegmentTable, write_coherence};
 use crate::readers::{IndexOnly, after_wait, background, first_frame, index_error, syntax_level};
 use crate::registry::{
     AlignError, FormatKind, FrameInfo, Input, Location, MediaFile, OpenError, VideoTrack,
@@ -1057,6 +1057,8 @@ struct Pass<'a> {
     relabel: bool,
     /// Contrôleur déclaré/mesuré (M8c). Jamais `declared` : [`Self::declared`] = pistes du `moov`.
     decl_check: DeclaredChecker,
+    /// Representation d'un MPD : `InbandEventStream` déclarés contre `emsg` lus.
+    inband: Option<InbandCheck>,
 }
 
 /// Borne de l'espace de travail d'un MP4 ou d'une variante fMP4 (`WORK.MAX.01`, comme
@@ -1161,6 +1163,14 @@ impl Pass<'_> {
             for m in LostSegments::new(Arc::clone(t)).drain() {
                 self.sinks.main.push(m);
             }
+        }
+    }
+
+    /// Cohérence des flux d'événements de la Representation (une fois ; `complete` : la passe est
+    /// allée au bout). Une erreur de la base (jetée, écrivain arrêté) n'a rien à signaler de plus.
+    fn report_inband(&mut self, complete: bool) {
+        if let Some(check) = self.inband.take() {
+            let _ = write_coherence(self.index.store(), check.finish(complete));
         }
     }
 
@@ -2043,6 +2053,9 @@ impl Pass<'_> {
     ) {
         let mut notices = Vec::new();
         for e in emsg {
+            if let Some(check) = &mut self.inband {
+                check.see(e);
+            }
             let time = emsg_time(e, v0, |t, ts| {
                 v1.and_then(|tl| tl.common_at(i128::from(t), ts))
             });
@@ -2780,6 +2793,8 @@ struct PassSettings {
     lone: Option<Lone>,
     /// Contrôles déclaré/mesuré.
     declared: DeclaredOptions,
+    /// Voir `Pass::inband`.
+    inband: Option<InbandCheck>,
 }
 
 /// Fragment seul vu dans la tête.
@@ -2826,6 +2841,7 @@ fn run(
         lone_tracks: None,
         relabel: false,
         decl_check: DeclaredChecker::new(settings.declared),
+        inband: settings.inband,
     };
     let r = index_all(&mut pass, head, health);
     if let Err(e) = &r {
@@ -2837,6 +2853,7 @@ fn run(
         // Constats de ce qui a été indexé, aucun d'agrégat (indexation incomplète).
         pass.finish_declared(false);
         pass.report_lost();
+        pass.report_inband(false);
         let _ = pass.sinks.flush();
         let _ = pass.sinks.end(status, 0);
     }
@@ -3452,6 +3469,7 @@ fn index_all(pass: &mut Pass<'_>, head: Vec<u8>, health: &SourceHealth) -> Resul
     lookup?;
     pass.publish_events(true)?;
     pass.report_lost();
+    pass.report_inband(true);
     pass.sinks.flush()?;
     health.revalidate(src)?;
     health.gate(len)?;
@@ -3601,6 +3619,10 @@ impl BmffMedia {
             soft,
             lone,
             declared: reader.declared,
+            inband: extras
+                .as_ref()
+                .and_then(|x| x.ott.as_ref())
+                .and_then(InbandCheck::new),
         };
         let spawned = std::thread::Builder::new()
             .name("ma-index".into())

@@ -202,12 +202,24 @@ pub const DASH_EVENT_AFTER_PERIOD: MsgDef = MsgDef {
     params: &["ms"],
 };
 
+/// Information : `InbandEventStream` du schéma `scheme` déclaré pour la Representation analysée, sans
+/// aucun `emsg` de ce schéma dans les segments de sa Period, tous lus.
+pub const DASH_INBAND_UNUSED: MsgDef = MsgDef {
+    id: "dash-inband-unused",
+    params: &["scheme"],
+};
+/// Avertissement (DASH-IF IOP) : `count` `emsg` du schéma `scheme` dans la Representation analysée
+/// (le 1er dans le segment `segment`, contexte) sans `InbandEventStream` de ce schéma dans la Period.
+pub const DASH_EMSG_UNDECLARED: MsgDef = MsgDef {
+    id: "dash-emsg-undeclared",
+    params: &["scheme", "count"],
+};
 /// Avertissement (DASH-IF IOP) : segment (autre que le dernier) dont la durée s'écarte de plus de 50 % de `@duration` ; ici la durée déclarée par la timeline (la mesure vient avec les segments).
 pub const DASH_SEGMENT_DURATION_DEVIATION: MsgDef = MsgDef {
     id: "dash-segment-duration-deviation",
     params: &["segment", "ms", "declared_ms"],
 };
-/// Avertissement : somme des durées des segments d'une Representation différente de la durée de sa `Period` de plus d'un segment.
+/// Avertissement : somme des durées des segments d'une Representation différente de la durée de sa `Period` de plus d'un segment (d'un direct : plus longue seulement, il ne liste que sa fenêtre).
 pub const DASH_REPRESENTATION_DURATION_MISMATCH: MsgDef = MsgDef {
     id: "dash-representation-duration-mismatch",
     params: &["ms", "period_ms"],
@@ -345,6 +357,8 @@ pub const MESSAGES: &[MsgDef] = &[
     DASH_PROTECTED,
     DASH_EVENT_ID_CONFLICT,
     DASH_EVENT_AFTER_PERIOD,
+    DASH_INBAND_UNUSED,
+    DASH_EMSG_UNDECLARED,
     DASH_SEGMENT_DURATION_DEVIATION,
     DASH_REPRESENTATION_DURATION_MISMATCH,
     DASH_SEGMENT_COUNT_MISMATCH,
@@ -403,6 +417,8 @@ const SUB_FAMILIES: &[(&str, &str)] = &[
     ("dash-protected", sub::PROTECTION),
     ("dash-event-id-conflict", sub::EVENTS),
     ("dash-event-after-period", sub::EVENTS),
+    ("dash-inband-unused", sub::EVENTS),
+    ("dash-emsg-undeclared", sub::EVENTS),
     ("dash-segment-duration-deviation", sub::ADDRESSING),
     ("dash-representation-duration-mismatch", sub::ADDRESSING),
     ("dash-segment-count-mismatch", sub::ADDRESSING),

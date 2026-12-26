@@ -124,7 +124,7 @@ fn events_roundtrip_and_page() {
     assert!(manifest.iter().all(|e| e.segment == Some(50)));
     assert!(all.iter().all(|e| match e.source {
         EventSource::Bytes { offset, .. } => f.bytes.contains(&offset),
-        EventSource::ManifestLine { .. } => true,
+        EventSource::ManifestLine { .. } | EventSource::DashEvent { .. } => true,
     }));
     // Page dans le filtre : à partir du `seq` du 41e, 20 lignes.
     let from = all[40].seq;
@@ -307,4 +307,31 @@ fn events_by_time_and_rank() {
         s.event_time_rank(ReadLane::Query, 2, Some(f)).unwrap(),
         None
     );
+}
+
+/// Source d'un `Event` de MPD : chemin et ligne relus ; segment stocké, donc rendu par son filtre,
+/// et jamais par l'octet.
+#[test]
+fn dash_event_round_trips() {
+    let (_w, s) = store();
+    let mut e = manifest_event(1, 3);
+    e.kind = EventKind::DashEvent;
+    e.source = EventSource::DashEvent {
+        period: 1,
+        stream: 2,
+        event: u32::MAX,
+        line: 40,
+    };
+    e.timescale = Some(1000);
+    s.put_events(vec![e.clone(), manifest_event(2, 4)]).unwrap();
+    s.flush().unwrap();
+    e.seq = 1;
+    let all = s.events(ReadLane::Query, 1, 10, None).unwrap();
+    assert_eq!(all[0], e);
+    assert!(matches!(all[1].source, EventSource::ManifestLine { .. }));
+    let f = EventFilter {
+        segment: 3,
+        bytes: 0..u64::MAX,
+    };
+    assert_eq!(s.events(ReadLane::Query, 1, 10, Some(f)).unwrap(), [e]);
 }

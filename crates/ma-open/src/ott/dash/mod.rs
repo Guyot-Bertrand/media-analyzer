@@ -16,6 +16,7 @@
 //!   famille `Dash` (`OttManifest::messages`), situés dans le MPD.
 
 mod control;
+mod events;
 mod model;
 mod reconstruct;
 mod sidx;
@@ -33,6 +34,7 @@ use ma_store::Store;
 use url::Url;
 
 pub use control::DashControl;
+pub(crate) use events::InbandCheck;
 pub use model::{Container, DashModel, DashSegments};
 pub use reconstruct::{DashClock, SystemClock, live_window, template_pattern};
 pub use sidx::{

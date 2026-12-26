@@ -782,6 +782,9 @@ dash-protected = Protected content: { $scheme }{ $value ->
     }.
 dash-event-id-conflict = Two Events with identifier { $id } carry different data or times.
 dash-event-after-period = Event at { $ms } ms, after the end of its Period.
+dash-inband-unused = InbandEventStream { $scheme } declared, but no emsg of this scheme in the analyzed Representation.
+dash-emsg-undeclared = { $count } emsg of scheme { $scheme } without an InbandEventStream of this scheme in the MPD (DASH-IF IOP)
+dash-events-capped = More than { $max } Events in the MPD: the following ones are not recorded.
 dash-segment-duration-deviation = Segment { $segment } of { $ms } ms, more than 50% away from the { $declared_ms } ms of @duration (DASH-IF IOP)
 dash-representation-duration-mismatch = Representation segments total { $ms } ms, for a Period of { $period_ms } ms.
 dash-segment-count-mismatch = Video Representation with { $count } segments, against { $reference } for the first of the AdaptationSet, at equal duration.

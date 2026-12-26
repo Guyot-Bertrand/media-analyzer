@@ -19,13 +19,14 @@ describe("manifeste du corpus : DASH", () => {
     ]);
     expect(d.representations[0]).toMatchObject({ size: "640x360", bitrate: 1_000_000, segments: 6 });
     expect(d.representations[2]?.size).toBe("");
-    expect(d.expects).toEqual([]);
+    // Débits mesurés : une information par Representation, et rien d'autre dans une entrée propre.
+    expect(d.expects.map((x) => x.id)).toEqual(Array(3).fill("dash-bandwidth-measured"));
   });
 
   it("lit [[file.dash_expect]] d'une entrée fautive", () => {
     const d = dashLayout("dash_faults");
     expect(d.expects.length).toBeGreaterThan(0);
-    expect(d.expects.every((x) => x.id.startsWith("dash-") && x.count >= 1)).toBe(true);
+    expect(d.expects.every((x) => /^(dash|ott)-/.test(x.id) && x.count >= 1)).toBe(true);
   });
 
   it("chaque entrée de feature `dash` a son [file.dash] et ses Representations", () => {

@@ -440,7 +440,7 @@ fn manifest_events_are_bounded() {
         .iter()
         .map(|r| match r.source {
             EventSource::ManifestLine { line } => line,
-            EventSource::Bytes { .. } => 0,
+            EventSource::Bytes { .. } | EventSource::DashEvent { .. } => 0,
         })
         .max()
         .unwrap()

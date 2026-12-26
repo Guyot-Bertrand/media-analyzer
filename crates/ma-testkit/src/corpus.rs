@@ -281,7 +281,7 @@ pub struct DashRepresentation {
     pub segments: u32,
 }
 
-/// Message de famille `Dash` attendu d'une entrée DASH (`[[file.dash_expect]]`, M8d
+/// Message de famille `Dash` ou `Mp4` attendu d'une entrée DASH (`[[file.dash_expect]]`, M8d
 /// `DASH.CORPUS.01`) ; la liste d'une entrée est exhaustive. `count` : nombre d'occurrences
 /// (1 par défaut) ; `path` : chemin de l'élément du MPD, s'il est donné.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -799,7 +799,7 @@ impl CorpusEntry {
         &self.representation
     }
 
-    /// Messages de famille `Dash` attendus (liste exhaustive) ; vide ailleurs.
+    /// Messages de familles `Dash` et `Mp4` attendus (liste exhaustive) ; vide ailleurs.
     #[must_use]
     pub fn dash_expects(&self) -> &[DashExpect] {
         &self.dash_expect

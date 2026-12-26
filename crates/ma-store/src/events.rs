@@ -1,6 +1,6 @@
 //! Événements (spec M8 §3.4, `SEG.EVENT`) : ceux portés par les segments (ID3, SCTE-35 en TS ;
 //! `emsg`, `emib` en M8b), dont la source est une position d'octet, et ceux déclarés dans le
-//! manifeste (`EXT-X-DATERANGE`, `EXT-X-CUE-*`), dont la source est une ligne.
+//! manifeste (`EXT-X-DATERANGE`, `EXT-X-CUE-*`, `Event` d'un MPD), dont la source est une ligne.
 //!
 //! - **Table** `events` : `seq` = rowid, attribué par l'écrivain dans l'ordre d'envoi, à partir
 //!   de 1, sans trou (aucune suppression : la base est jetée avec le fichier) ;
@@ -31,8 +31,7 @@ pub const MAX_EVENT_TEXT: usize = 256;
 /// (`WRITE_QUEUE` lots) ne retient pas plus de 64 Mio d'événements.
 pub const EVENT_BATCH_BYTES: usize = 4 << 20;
 
-/// Genre d'un événement. Fermé (un genre oublié par un lecteur ne compile pas) : un genre de
-/// M8d le rouvrira s'il le faut.
+/// Genre d'un événement. Fermé : un genre oublié par un lecteur ne compile pas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventKind {
     /// PES ID3 (métadonnées temporisées HLS) d'une piste TS.
@@ -47,6 +46,8 @@ pub enum EventKind {
     Emsg,
     /// `emib` d'un échantillon d'une piste d'événements `evte` (ISO/IEC 23001-18).
     Emib,
+    /// `Event` d'un `EventStream` d'un MPD (ISO/IEC 23009-1 §5.10.2).
+    DashEvent,
 }
 
 impl EventKind {
@@ -59,6 +60,7 @@ impl EventKind {
             EventKind::HlsCue => 3,
             EventKind::Emsg => 4,
             EventKind::Emib => 5,
+            EventKind::DashEvent => 6,
         }
     }
 
@@ -70,6 +72,7 @@ impl EventKind {
             3 => EventKind::HlsCue,
             4 => EventKind::Emsg,
             5 => EventKind::Emib,
+            6 => EventKind::DashEvent,
             _ => return None,
         })
     }
@@ -83,6 +86,15 @@ pub enum EventSource {
     Bytes { offset: u64, track: u32, seg: u32 },
     /// Déclaré par la ligne `line` (à partir de 1) de la playlist média.
     ManifestLine { line: u32 },
+    /// `Event` de rang `event` de l'`EventStream` de rang `stream` de la Period de rang `period`
+    /// d'un MPD (à partir de 0), à la ligne `line` (à partir de 1). `stream` compte les
+    /// `EventStream` de la Period, puis ceux de ses `AdaptationSet` dans l'ordre du document.
+    DashEvent {
+        period: u32,
+        stream: u32,
+        event: u32,
+        line: u32,
+    },
 }
 
 /// Événement relevé.
@@ -111,8 +123,8 @@ pub struct EventRow {
     pub payload_len: u32,
     /// Événement placé dans le temps ; faux : gardé dans la liste, « non placé ».
     pub placed: bool,
-    /// `timescale` de l'événement MP4 (`emsg` : le sien ; `emib` : celui de sa piste) ; `None`
-    /// pour un événement TS ou de manifeste.
+    /// `timescale` de l'événement MP4 (`emsg` : le sien ; `emib` : celui de sa piste) ou de
+    /// l'`EventStream` d'un MPD ; `None` pour un événement TS ou d'une playlist HLS.
     pub timescale: Option<u32>,
     /// Rang (`seq`) de l'unité de la pseudo-piste des événements MP4 qui porte l'événement à
     /// son instant ([`crate::Store::events_of_units`]) ; `None` pour un événement TS ou de
@@ -187,15 +199,28 @@ fn sql_offset(v: u64) -> i64 {
 pub(crate) fn insert(tx: &Transaction<'_>, rows: &[EventRow]) -> rusqlite::Result<()> {
     let mut st = tx.prepare_cached(
         "INSERT INTO events(kind, offset, track, tseg, line, segment, pts, time_s, duration_s, \
-         scheme, value, ident, payload, payload_len, placed, timescale, unit) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+         scheme, value, ident, payload, payload_len, placed, timescale, unit, \
+         mpd_period, mpd_stream, mpd_event) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
+         ?18, ?19, ?20)",
     )?;
     for e in rows {
         let (offset, track, tseg, line) = match e.source {
             EventSource::Bytes { offset, track, seg } => {
                 (Some(sql_offset(offset)), Some(track), Some(seg), None)
             }
-            EventSource::ManifestLine { line } => (None, None, None, Some(line)),
+            EventSource::ManifestLine { line } | EventSource::DashEvent { line, .. } => {
+                (None, None, None, Some(line))
+            }
+        };
+        let (period, stream, event) = match e.source {
+            EventSource::DashEvent {
+                period,
+                stream,
+                event,
+                ..
+            } => (Some(period), Some(stream), Some(event)),
+            _ => (None, None, None),
         };
         // Segment stocké pour un événement de manifeste seulement (voir le module).
         let segment = line.and(e.segment);
@@ -216,14 +241,18 @@ pub(crate) fn insert(tx: &Transaction<'_>, rows: &[EventRow]) -> rusqlite::Resul
             e.payload_len,
             e.placed,
             e.timescale,
-            e.unit.map(sql_offset)
+            e.unit.map(sql_offset),
+            period,
+            stream,
+            event
         ])?;
     }
     Ok(())
 }
 
 const COLUMNS: &str = "seq, kind, offset, track, tseg, line, segment, pts, time_s, duration_s, \
-     scheme, value, ident, payload, payload_len, placed, timescale, unit";
+     scheme, value, ident, payload, payload_len, placed, timescale, unit, \
+     mpd_period, mpd_stream, mpd_event";
 
 fn row_of(r: &Row<'_>) -> rusqlite::Result<EventRow> {
     let code: u8 = r.get(1)?;
@@ -236,9 +265,18 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<EventRow> {
             track: r.get::<_, Option<u32>>(3)?.unwrap_or(0),
             seg: r.get::<_, Option<u32>>(4)?.unwrap_or(0),
         },
-        (None, line) => EventSource::ManifestLine {
-            line: line.unwrap_or(0),
-        },
+        (None, line) => {
+            let line = line.unwrap_or(0);
+            match r.get::<_, Option<u32>>(18)? {
+                Some(period) => EventSource::DashEvent {
+                    period,
+                    stream: r.get::<_, Option<u32>>(19)?.unwrap_or(0),
+                    event: r.get::<_, Option<u32>>(20)?.unwrap_or(0),
+                    line,
+                },
+                None => EventSource::ManifestLine { line },
+            }
+        }
     };
     Ok(EventRow {
         seq: r.get(0)?,
@@ -633,12 +671,13 @@ mod tests {
             EventKind::HlsCue,
             EventKind::Emsg,
             EventKind::Emib,
+            EventKind::DashEvent,
         ];
         for (k, kind) in all.into_iter().enumerate() {
             assert_eq!(usize::from(kind.code()), k);
             assert_eq!(EventKind::of(kind.code()), Some(kind));
         }
-        assert_eq!(EventKind::of(6), None);
+        assert_eq!(EventKind::of(7), None);
     }
 
     #[test]
