@@ -1317,3 +1317,6 @@ pub(super) fn confine(
         refused,
     })
 }
+
+#[cfg(test)]
+mod tests;
