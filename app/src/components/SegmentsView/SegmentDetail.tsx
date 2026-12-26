@@ -57,10 +57,13 @@ export function eventSummary(e: EventView): string {
 export function SegmentDetail({
   session,
   segment,
+  chosen = false,
   local = false,
   onGo,
 }: {
   session: SessionId;
+  /** Un segment est choisi, même si sa ligne n'est pas encore lue (`segment` nul) : la place du détail est tenue. */
+  chosen?: boolean;
   segment: SegmentView | null;
   /** fMP4 local : le détail d'un fragment est son arbre de boîtes (pas de paquets marquants). */
   local?: boolean;
@@ -85,8 +88,8 @@ export function SegmentDetail({
 
   if (segment === null) {
     return (
-      <section className="sg-detail" aria-label={t("seg-detail-label")} data-testid="seg-detail">
-        <span className="sg-detail-none">{t(local ? "seg-detail-none-boxes" : "seg-detail-none")}</span>
+      <section className={chosen ? "sg-detail" : "sg-detail sg-detail--empty"} aria-label={t("seg-detail-label")} data-testid="seg-detail">
+        {!chosen && <span className="sg-detail-none">{t(local ? "seg-detail-none-boxes" : "seg-detail-none")}</span>}
       </section>
     );
   }

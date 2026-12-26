@@ -114,6 +114,17 @@
   position: relative;
 }
 
+/* Table des segments : trois lignes entières au moins sous l'en-tête (22 px) ; le détail cède la
+   place qui manque. Base en `px` : la hauteur de la liste ne compte pas dans celle de la zone. */
+.sg-segments > .sg-table-area {
+  min-height: auto;
+}
+
+.sg-segments .sg-grid {
+  flex: 1 1 0px;
+  min-height: calc(22px + 3 * var(--row-h));
+}
+
 .sg-colhead-row,
 .sg-row {
   display: grid;
@@ -331,7 +342,8 @@
 /* Détail du segment (dessous) */
 .sg-detail {
   height: 240px;
-  flex: none;
+  min-height: 0;
+  flex: 0 1 auto;
   display: flex;
   flex-direction: column;
   border-top: 1px solid var(--line);
@@ -350,6 +362,12 @@
 
 .compact .sg-detail--boxes {
   height: 270px;
+}
+
+/* Aucun segment choisi : l'invite sur une ligne, la place reste à la table. */
+.sg-detail.sg-detail--empty {
+  height: 26px;
+  flex: none;
 }
 
 .sg-detail-boxes {

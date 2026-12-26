@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
 import { bridgePerFile, corpusFile, expect, test } from "./fixtures";
+import { expectSegmentsLayout } from "./segments-layout";
 import { startTestHttpServer, type TestHttpServer } from "./http-server";
 import { dashLayout, manifestFile } from "./manifest";
 
@@ -307,4 +308,15 @@ test("the report of an MPD: DASH family, sub-family by its label, the path opens
   await pos.click();
   await expect(page.locator("#tab-manifest")).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(`[data-testid="mf-line"][data-line="${at}"]`)).toHaveClass(/mf-active/);
+});
+
+test("at 1366×768 the segment table takes the place of an empty detail, keeps three rows beside an open one", async ({ app }) => {
+  covers("UI.SEG.TAB.01", "UI.DASH.SEG.01");
+  test.setTimeout(120_000);
+  const { page } = app;
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await app.openPath(mpdFile("dash_multiperiod"));
+  await ready(page);
+  await page.locator("#tab-segments").click();
+  await expectSegmentsLayout(page, 11);
 });

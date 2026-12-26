@@ -338,7 +338,7 @@ export function SegmentTable({
           )}
         </div>
       </div>
-      <SegmentDetail session={session} segment={selected ?? null} local={local} onGo={() => active !== null && open(active)} />
+      <SegmentDetail session={session} segment={selected ?? null} chosen={active !== null} local={local} onGo={() => active !== null && open(active)} />
     </div>
   );
 }

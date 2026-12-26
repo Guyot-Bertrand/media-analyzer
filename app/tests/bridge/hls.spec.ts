@@ -9,6 +9,7 @@ import { dirname } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
 import { bridgePerFile, corpusFile, expect, test } from "./fixtures";
+import { expectSegmentsLayout } from "./segments-layout";
 import { startTestHttpServer, type TestHttpServer } from "./http-server";
 import { hlsLayout, manifestFile } from "./manifest";
 
@@ -243,3 +244,18 @@ test("hls_ts_faults: playlist tags become events sourced from the manifest, plac
   await segRow(page, 1).click();
   await expect(page.getByTestId("seg-detail-event").and(page.locator('[data-kind="hls_date_range"]'))).toHaveCount(1, { timeout: OTT_TIMEOUT_MS });
 });
+
+for (const name of ["hls_ts_ref", "hls_cmaf"]) {
+  test(`${name}: at 1366×768 the segment table takes the place of an empty detail, keeps three rows beside an open one`, async ({ app }) => {
+    covers("UI.SEG.TAB.01");
+    test.setTimeout(120_000);
+    const { page } = app;
+    server = await startTestHttpServer(hlsDir(name));
+    await openUrl(page, server.url("master.m3u8"));
+    await analyzeVariant(page, 0);
+    // L'arbre se replie en rail à cette largeur : la variante est analysée avant.
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.locator("#tab-segments").click();
+    await expectSegmentsLayout(page, hlsLayout(name).segments);
+  });
+}
