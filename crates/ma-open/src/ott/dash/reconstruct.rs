@@ -467,6 +467,7 @@ impl<'a, 's> Phase1<'a, 's> {
                 declared_duration: None,
                 byterange: None,
                 discontinuity: false,
+                gap: false,
                 key: None,
                 init: None,
                 dash: Some(DashSeg {
@@ -643,6 +644,7 @@ mod tests {
                     declared_duration: None,
                     byterange: None,
                     discontinuity: false,
+                    gap: false,
                     key: None,
                     init: None,
                     dash: None,

@@ -110,6 +110,7 @@ fn plan_item(i: usize, uri: Url) -> SegmentPlan {
         declared_duration: Some(4.0),
         byterange: None,
         discontinuity: false,
+        gap: false,
         key: None,
         init: None,
         dash: None,

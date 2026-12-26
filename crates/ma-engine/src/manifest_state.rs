@@ -16,7 +16,8 @@
 //!   L'analyse est ouverte au rattachement, avant toute indexation (la cohérence des événements,
 //!   écrite à la fin de l'indexation, y va donc aussi) ; une analyse `Manifest` déjà ouverte
 //!   dans la base est reprise telle quelle (jamais remplacée : ses messages resteraient perdus).
-//! - **Mémoire** : messages bornés par ceux du contrôle (plafonds par genre de `ma-open`),
+//! - **Mémoire** : messages bornés par ceux du contrôle (plafonds de `ma-open`, par variante et
+//!   en tout),
 //!   alignement par séquence (une ligne par segment de la base), segments reconstitués par
 //!   variante (`RECONSTRUCT_MAX` au plus chacun).
 
@@ -269,24 +270,14 @@ impl ManifestState {
                         self.control_done.notify();
                     }
                 }
-                ControlEvent::Alignment {
-                    seq,
-                    variant,
-                    first_pts,
-                    frame_duration,
-                } => lock(&self.alignment).record(seq, variant, first_pts, frame_duration),
+                e @ (ControlEvent::Alignment { .. }
+                | ControlEvent::AlignmentGroups(_)
+                | ControlEvent::AlignmentBase { .. }
+                | ControlEvent::AlignmentShift { .. }) => lock(&self.alignment).apply(e),
                 ControlEvent::Indexed { rep, index } => {
                     if let Some(d) = &self.dash {
                         d.indexed(rep, &index);
                     }
-                }
-                ControlEvent::AlignmentGroups(groups) => {
-                    *lock(&self.alignment) = AlignmentTable::grouped(groups);
-                }
-                ControlEvent::AlignmentBase { variant, placed } => {
-                    let mut table = lock(&self.alignment);
-                    table.set_base(variant);
-                    table.place_base(variant, placed);
                 }
                 ControlEvent::ReconstructionDone => {
                     self.phase1_done.store(true, Ordering::SeqCst);

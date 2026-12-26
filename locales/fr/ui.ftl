@@ -1717,6 +1717,7 @@ seg-error-protocol = erreur de protocole
 seg-error-too-large = trop volumineux
 seg-error-cancelled = annulé
 seg-error-refused = refusé
+seg-error-gap = déclaré par EXT-X-GAP
 seg-row-tip = { $uri } — { $state } — double-clic ou Entrée : 1re image
 seg-none = Aucun segment
 seg-total = { $n ->

@@ -2386,6 +2386,7 @@ fn reconstructed_segments_take_the_edge_init() {
         declared_duration: None,
         byterange: None,
         discontinuity: false,
+        gap: false,
         key: None,
         init: None,
         dash: None,

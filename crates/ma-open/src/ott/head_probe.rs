@@ -45,8 +45,10 @@ pub struct HeadProbe {
     pub codec: Option<Codec>,
     /// `profile_idc` et `level_idc` du SPS (H.264, HEVC).
     pub profile_level: Option<(u8, u8)>,
-    /// Taille d'image affichée (rognage appliqué).
+    /// Taille d'image affichée (rognage appliqué) ; fMP4 : celle de la piste (`tkhd`).
     pub resolution: Option<(u32, u32)>,
+    /// fMP4 : taille d'image rognée du SPS de l'init, sans le rapport d'aspect des pixels.
+    pub coded: Option<(u32, u32)>,
     /// Durée d'une image (ticks à 90 kHz).
     pub frame_duration: Option<i64>,
     /// Rapport d'aspect des pixels : VUI (TS) ; `pasp`, sinon VUI de l'init (fMP4).
@@ -366,7 +368,9 @@ pub struct InitInfo {
     /// Film de l'init (pour les `trex`) ; codec et dimensions de la piste.
     movie: Arc<Movie>,
     codec: Option<Codec>,
+    profile_level: Option<(u8, u8)>,
     resolution: Option<(u32, u32)>,
+    coded: Option<(u32, u32)>,
     sar: Option<(u32, u32)>,
 }
 
@@ -415,10 +419,14 @@ impl InitInfo {
             codec,
             resolution: (track.width > 0 && track.height > 0)
                 .then_some((track.width, track.height)),
+            profile_level: None,
+            coded: None,
             sar: None,
             movie,
         };
-        info.sar = info.declared().and_then(|d| d.sar);
+        if let Some(d) = info.declared() {
+            (info.profile_level, info.coded, info.sar) = (d.profile_level, d.resolution, d.sar);
+        }
         Some(info)
     }
 
@@ -624,7 +632,9 @@ pub(crate) fn probe_head_fmp4_final(bytes: &[u8], init: &InitInfo) -> HeadProbe 
 fn probe_fmp4(bytes: &[u8], init: &InitInfo, last: bool) -> Result<HeadProbe, NeedMore> {
     let known = HeadProbe {
         codec: init.codec,
+        profile_level: init.profile_level,
         resolution: init.resolution,
+        coded: init.coded,
         sar: init.sar,
         ..HeadProbe::default()
     };

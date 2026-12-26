@@ -280,11 +280,13 @@ fn table_of(media: &dyn MediaFile) -> Result<Arc<SegmentTable>, ApiError> {
         .ok_or_else(not_ott)
 }
 
-fn state_name(s: &SegmentState) -> (SegmentStateName, Option<String>) {
+/// `gap` : absent déclaré par la playlist (`EXT-X-GAP`), jamais demandé.
+fn state_name(s: &SegmentState, gap: bool) -> (SegmentStateName, Option<String>) {
     match s {
         SegmentState::Unread => (SegmentStateName::Unread, None),
         SegmentState::Cached => (SegmentStateName::Cached, None),
         SegmentState::Read => (SegmentStateName::Read, None),
+        SegmentState::Missing { .. } if gap => (SegmentStateName::Missing, Some("gap".into())),
         SegmentState::Missing { kind } => {
             (SegmentStateName::Missing, Some(convert::net_short(kind)))
         }
@@ -404,7 +406,7 @@ pub(crate) fn segments(
             }
             _ => None,
         };
-        let (state_name, error) = state_name(&r.state);
+        let (state_name, error) = state_name(&r.state, r.gap);
         let (period, number, time) = ott_dash::place(r.dash);
         rows.push(SegmentView {
             index: r.index,

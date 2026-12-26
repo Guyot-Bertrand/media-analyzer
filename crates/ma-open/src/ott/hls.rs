@@ -484,13 +484,19 @@ pub(crate) fn key_info(k: &Key) -> KeyInfo {
 }
 
 /// Première clé d'une méthode autre que `NONE` de la playlist.
-fn first_key(media: &MediaPlaylist) -> Option<KeyInfo> {
+pub(super) fn first_key(media: &MediaPlaylist) -> Option<KeyInfo> {
     media
         .segments
         .iter()
         .filter_map(|s| s.key.as_deref())
         .find(|k| k.method != KeyMethod::None)
         .map(key_info)
+}
+
+/// Conteneur en clair sous la clé `key` d'une playlist : sans clé, ou `SAMPLE-AES` et ses
+/// variantes, qui ne chiffrent que les échantillons.
+pub(super) fn clear_container(key: Option<&KeyInfo>) -> bool {
+    key.is_none_or(|k| k.method.starts_with("SAMPLE-AES"))
 }
 
 /// Résumé d'une playlist média dans sa variante.
@@ -880,6 +886,7 @@ pub(crate) fn plan_of(media: &MediaPlaylist) -> Vec<SegmentPlan> {
             declared_duration: Some(s.duration),
             byterange: s.byterange,
             discontinuity: s.discontinuity,
+            gap: s.gap,
             init: None,
             dash: None,
             key: s
@@ -981,7 +988,8 @@ impl LostSegments {
     }
 
     /// Messages des segments passés à `Missing` depuis l'appel précédent, puis ceux de la table
-    /// (`store-cache-full`).
+    /// (`store-cache-full`). Un segment déclaré absent (`EXT-X-GAP`) n'en a pas ; un segment
+    /// reconstitué, hors du manifeste, n'est qu'une information.
     pub(crate) fn drain(&mut self) -> Vec<Message> {
         let mut out = Vec::new();
         for (i, seen) in self.seen.iter_mut().enumerate() {
@@ -994,14 +1002,22 @@ impl LostSegments {
             };
             *seen = true;
             let fixed = self.table.fixed(i);
+            if fixed.gap {
+                continue;
+            }
             let (code, status) = error_code(&kind);
+            let severity = if fixed.origin == SegmentOrigin::Reconstructed {
+                Severity::Info
+            } else {
+                Severity::Error
+            };
             let mut m = Message::new(
                 &OTT_SEGMENT_LOST,
-                Severity::Error,
+                severity,
                 self.family,
                 SEGMENTS_SUB_FAMILY,
             )
-            .param("number", Param::UInt(u64::from(i)))
+            .param("number", Param::UInt(fixed.shown_number()))
             .param("error", Param::Text(code.to_string()))
             .param("status", Param::UInt(status))
             .param("segment", Param::UInt(u64::from(i)))
@@ -1131,9 +1147,7 @@ pub(crate) fn open_variant(
         return only(store, Some(table), msgs, input.cancel);
     }
     let key = first_key(&playlist);
-    let sample_aes = key
-        .as_ref()
-        .is_some_and(|k| k.method.starts_with("SAMPLE-AES"));
+    let sample_aes = key.is_some() && clear_container(key.as_ref());
     if let Some(k) = key.as_ref().filter(|_| !sample_aes) {
         // AES-128 (ou méthode inconnue) : conteneur chiffré, rien n'est indexé (décision 10).
         let mut msgs = LostSegments::new(Arc::clone(&table)).drain();
@@ -1274,6 +1288,7 @@ pub(crate) fn single_segment_plan(fragment: Url, init: Url) -> (Vec<SegmentPlan>
         declared_duration: None,
         byterange: None,
         discontinuity: false,
+        gap: false,
         key: None,
         init: Some(0),
         dash: None,

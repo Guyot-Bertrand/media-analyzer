@@ -564,6 +564,7 @@ impl Builder<'_> {
             declared_start: Some(secs(base + item.start)),
             declared_duration: Some(secs(item.duration)),
             discontinuity,
+            gap: false,
             key: None,
             init,
             dash: Some(DashSeg {

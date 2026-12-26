@@ -415,6 +415,51 @@ fn daterange_and_cues() {
     );
 }
 
+/// En direct, une coupure ouverte n'est pas « sans retour » : il n'est pas encore publié (z2-M2).
+#[covers("HLS.CHECK.14")]
+#[test]
+fn open_cue_of_a_live_playlist_is_not_reported() {
+    let (_, f) = media(
+        "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-CUE-OUT:30\n\
+         #EXT-X-DATERANGE:ID=\"x\",START-DATE=\"2026-12-19T10:00:00Z\",SCTE35-OUT=0xFC\n\
+         #EXTINF:6,\na.ts\n",
+    );
+    assert!(of(&f, "hls-cue-unmatched").is_empty(), "{f:?}");
+}
+
+/// `EXT-X-GAP` ne vaut que pour le segment suivant ; un seul constat par playlist (z2-I6).
+#[covers("HLS.PARSE.02")]
+#[test]
+fn gap_marks_the_next_segment_only() {
+    let (m, f) = media(
+        "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\na.ts\n#EXT-X-GAP\n#EXTINF:6,\nb.ts\n\
+         #EXTINF:6,\n#EXT-X-GAP\nc.ts\n#EXTINF:6,\nd.ts\n#EXT-X-ENDLIST\n",
+    );
+    let gaps: Vec<bool> = m.segments.iter().map(|s| s.gap).collect();
+    assert_eq!(gaps, [false, true, true, false]);
+    assert_eq!(of(&f, "hls-gap-segments"), [(5, Severity::Info)]);
+    assert_eq!(param(&f[0], "count"), &Param::UInt(2));
+    assert_eq!(f.len(), 1, "{f:?}");
+}
+
+/// Un segment à l'URI illisible garde son numéro ; sa discontinuité passe au suivant (z2-M3).
+#[covers("HLS.PARSE.02")]
+#[test]
+fn unreadable_uri_keeps_the_numbering() {
+    let (m, f) = media(
+        "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:6,\na.ts\n\
+         #EXT-X-DISCONTINUITY\n#EXTINF:6,\nhttp://[bad\n#EXTINF:6,\nc.ts\n#EXTINF:6,\nd.ts\n\
+         #EXT-X-ENDLIST\n",
+    );
+    assert_eq!(of(&f, "hls-invalid-uri").len(), 1, "{f:?}");
+    let got: Vec<(u64, bool)> = m
+        .segments
+        .iter()
+        .map(|s| (s.seq, s.discontinuity))
+        .collect();
+    assert_eq!(got, [(10, false), (12, true), (13, false)]);
+}
+
 #[covers("HLS.CHECK.14")]
 #[test]
 fn unmatched_cues_are_reported() {

@@ -7,20 +7,27 @@
 //!   variante. Le budget du manifeste (`MAX_MANIFEST_SEGMENTS`) compte les segments déjà
 //!   reconstitués.
 //! - **Contrôles entre variantes** (sous-famille `Manifest`) : durée totale et nombre de
-//!   segments des variantes vidéo, comparés à la **variante de base** (1re variante vidéo
-//!   analysable dans l'ordre du maître).
+//!   segments (VOD) des variantes vidéo, chiffrées comprises, comparés à la **variante de base**
+//!   (1re variante vidéo lue, dans l'ordre du maître).
 //! - **Phase 2, sondages** (sous-famille `Segments`) : chaque segment de chaque playlist média
 //!   distincte (variantes, puis rendus), reconstitués compris (`reconstructed`), est sondé
 //!   ([`Resolver::probe_size`] : `HEAD`, ou `GET` du premier octet si `HEAD` est refusé) ; pour
 //!   une variante vidéo lisible (claire ou `SAMPLE-AES`), sa tête est lue
 //!   ([`super::probe_head`] : 64 Kio, puis par doublement jusqu'à [`HEAD_PROBE_BYTES`]) pour
 //!   l'alignement des segments ([`ControlEvent::Alignment`], `hls-segment-misaligned`), le point
-//!   d'accès en tête, `CODECS` et `RESOLUTION` (tête du 1er segment qui les montre). Le débit
-//!   crête et moyen (taille × 8 / `EXTINF` ; durée moyenne des listés pour un reconstitué) est
+//!   d'accès en tête, `CODECS` et `RESOLUTION` (tête du 1er segment qui les montre). Chaque
+//!   section d'initialisation est lue une fois par playlist, têtes lues ou non. Un segment
+//!   `EXT-X-GAP` n'est ni sondé ni signalé. Le débit crête (groupes de segments contigus de 0,5 à
+//!   1,5 durée cible, RFC 8216 §4.1) et moyen (durée moyenne des listés pour un reconstitué) est
 //!   comparé à `BANDWIDTH` et `AVERAGE-BANDWIDTH` à la fin de la variante et de son rendu audio
 //!   séparé, dont le débit moyen s'ajoute (flux de variante entier).
 //! - **Alignement des segments** : écart entre le 1er PTS du segment k d'une variante vidéo et
-//!   celui de la variante de base, tolérance [`ControlOptions::align_tolerance_ms`] en vigueur
+//!   celui de la variante de base (1re dont une tête est lue ; [`ControlEvent::AlignmentBase`] si
+//!   elle change en cours de contrôle). Les numéros de séquence ne disent rien d'une playlist à
+//!   l'autre (RFC 8216 §6.3.2) : segments appariés par rang en VOD, par numéro en direct ; quand
+//!   cet appariement ne place pas la plupart des segments à leur instant et qu'un autre décalage
+//!   constant le fait, ce décalage est pris ([`ControlEvent::AlignmentShift`],
+//!   `hls-media-sequence-shifted`). Tolérance [`ControlOptions::align_tolerance_ms`] en vigueur
 //!   au contrôle (0 : demi-durée d'image mesurée, 20 ms à défaut), notée dans le message. Rien à
 //!   voir avec l'écart de multiplexage des pistes d'un programme (`MUX_SKEW_LIMIT_S`).
 //! - **Résultats au fil de l'eau** : chaque message, alignement et progression est rendu au
@@ -35,12 +42,13 @@
 //!   chacun (au-delà, écartés à la lecture, `hls-too-many-entries`). Sans fil de sondage, le
 //!   contrôle s'arrête sans conclure (pas de progression 1).
 //!   Mémoire : le 1er PTS de chaque segment de la variante de base, et les écarts en attente de
-//!   la base.
+//!   la base. Messages : bornés par variante ou rendu et en tout ([`Capped`]), les écartés comptés
+//!   par un `hls-findings-capped` situé, de leur gravité.
 //! - **Annulation** (`NET.CANCEL.01`) : `cancel` est observé par tranches de 50 ms ; [`ManifestControl::run`]
 //!   rend la main sans attendre les sondages en cours. Les fils détachés s'arrêtent après leur
 //!   requête en cours (délais du client, ou 50 ms après la levée du jeton du résolveur).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -52,19 +60,24 @@ use ma_io::{IoError, NetErrorKind};
 use ma_store::{ReadLane, RunKind, RunStatus, Store, StoreError};
 use url::Url;
 
+use super::capped::{Capped, worst};
 use super::events::{EVENTS_SUB_FAMILY, declared_tags, playlist_name};
 use super::head_probe::{
-    HEAD_PROBE_BYTES, HEAD_PROBE_FIRST, HeadProbe, InitInfo, init_info, probe_head,
-    probe_head_final, probe_head_fmp4, probe_head_fmp4_final, ts_diff,
+    HEAD_PROBE_BYTES, HEAD_PROBE_FIRST, HeadProbe, InitInfo, probe_head, probe_head_final,
+    probe_head_fmp4, probe_head_fmp4_final, read_movie, ts_diff,
 };
-use super::hls::{SEGMENTS_SUB_FAMILY, error_code, inits_of, is_video, net_kind, playlist_of};
+use super::hls::{
+    SEGMENTS_SUB_FAMILY, clear_container, error_code, first_key, inits_of, is_video, net_kind,
+    playlist_of,
+};
 use super::reconstruct::{Reconstructed, reconstruct_variant};
 use super::table::SegmentState;
 use super::{NET_CONNECTIONS, OttManifest, OttMedia, VariantRef, shown_url};
 use crate::messages::{
     HLS_AVERAGE_BANDWIDTH_OFF, HLS_AVERAGE_BANDWIDTH_UNCHECKED, HLS_BANDWIDTH_EXCEEDED,
-    HLS_CODECS_MISMATCH, HLS_CUE_WITHOUT_SCTE35, HLS_DURATION_MISMATCH, HLS_RESOLUTION_MISMATCH,
-    HLS_SCTE35_NOT_DECLARED, HLS_SEGMENT_COUNT_MISMATCH, HLS_SEGMENT_MISALIGNED,
+    HLS_CODECS_MISMATCH, HLS_CUE_WITHOUT_SCTE35, HLS_DURATION_MISMATCH, HLS_INIT_UNREACHABLE,
+    HLS_INIT_UNREADABLE, HLS_MEDIA_SEQUENCE_SHIFTED, HLS_RESOLUTION_MISMATCH,
+    HLS_SCTE35_NOT_DECLARED, HLS_SEGMENT_COUNT_MISMATCH, HLS_SEGMENT_EMPTY, HLS_SEGMENT_MISALIGNED,
     HLS_SEGMENT_NOT_RAP, HLS_SEGMENT_UNREACHABLE,
 };
 use crate::registry::{Location, Resolver};
@@ -137,14 +150,21 @@ pub enum ControlEvent {
     /// l'ordre du MPD ; rendu une fois, avant tout [`ControlEvent::Alignment`], pour former la table
     /// par [`AlignmentTable::grouped`].
     AlignmentGroups(Vec<Vec<u32>>),
-    /// DASH : base des écarts mesurés du groupe de `variant` : la 1re dont une tête est lisible
-    /// ([`AlignmentTable::set_base`]). Rendu une fois par groupe qui en a une, avant ses messages
-    /// d'écart mesuré.
+    /// Base des écarts mesurés (du groupe de `variant`, en DASH) : la 1re dont une tête est lisible
+    /// ([`AlignmentTable::set_base`]). DASH : rendu une fois par groupe qui en a une, avant ses
+    /// messages d'écart mesuré ; HLS : seulement si ce n'est pas celle de
+    /// [`AlignmentTable::from_manifest`].
     AlignmentBase {
         variant: u32,
         /// Segments absents de la base, placés par leurs voisins (`seq`, début) : ils jugent les
         /// autres variantes, sans être des mesures ([`AlignmentTable::place_base`]).
         placed: Vec<(u64, i64)>,
+    },
+    /// HLS : numéros de séquence de `variant` décalés de `shift` de plus pour tomber sur ceux des
+    /// autres variantes aux mêmes instants ([`AlignmentTable::shift`]).
+    AlignmentShift {
+        variant: u32,
+        shift: i64,
     },
     /// Croissante, de 0 à 1 (1 : contrôle fini).
     Progress(f32),
@@ -201,10 +221,22 @@ struct Target {
     video: bool,
     /// Tête lisible (vidéo claire ou `SAMPLE-AES`).
     heads: bool,
+    /// Conteneur en clair ([`clear_container`]).
+    clear: bool,
+    /// Ajouté au numéro de séquence pour l'apparier à ceux des autres variantes.
+    shift: i64,
+    /// Un 1er PTS au moins a été lu.
+    measured: bool,
+    /// 1ers PTS dont l'appariement attend la fin de la variante et de la base.
+    deferred: Vec<Start>,
     independent: bool,
     /// Durée prise pour un segment reconstitué : moyenne des `EXTINF` listés.
     mean_duration: f64,
     remaining: usize,
+    /// Taille de chaque segment ([`UNKNOWN_SIZE`] : inconnue, absent ou pas encore sondé) jusqu'à
+    /// la fin de la cible, puis vide.
+    sizes: Vec<u64>,
+    /// Débit crête et numéro du 1er segment de son groupe, à la fin de la cible.
     peak: Option<(f64, u64)>,
     bits: f64,
     secs: f64,
@@ -218,6 +250,8 @@ struct Target {
     /// lu une fois par cible et par section d'initialisation, au 1er sondage qui en a besoin.
     seg_inits: Vec<Option<u32>>,
     inits: Vec<Arc<InitSlot>>,
+    /// Sections d'initialisation distinctes, sondées chacune une fois.
+    distinct_inits: Vec<Arc<InitSlot>>,
     /// Sondages finis.
     finished: bool,
 }
@@ -263,9 +297,109 @@ struct Seg {
     reconstructed: bool,
     duration: Option<f64>,
     byterange: Option<ByteRange>,
+    /// Déclaré absent (`EXT-X-GAP`).
+    gap: bool,
+}
+
+impl Seg {
+    /// Gravité d'un segment absent ou vide : hors de la playlist (reconstitué), il ne contredit
+    /// pas le manifeste.
+    fn fault(&self) -> Severity {
+        if self.reconstructed {
+            Severity::Info
+        } else {
+            Severity::Error
+        }
+    }
+}
+
+/// Taille inconnue ([`Target::sizes`]).
+const UNKNOWN_SIZE: u64 = u64::MAX;
+/// Segments au plus d'un groupe du débit crête (durées minuscules d'une entrée hostile).
+const MAX_PEAK_GROUP: usize = 128;
+
+/// Durée cible d'une playlist ; à défaut, son plus long segment arrondi au-dessus.
+fn target_duration(p: &MediaPlaylist) -> f64 {
+    p.target_duration.map_or_else(
+        || {
+            let longest = p.segments.iter().map(|s| s.duration).fold(0.0, f64::max);
+            longest.ceil()
+        },
+        f64::from,
+    )
+}
+
+/// `RESOLUTION` déclarée conforme à une taille mesurée : la même, ou celle en pixels carrés que
+/// donne le rapport d'aspect des pixels `sar` (une dimension étirée, à un pixel près).
+pub(super) fn size_matches(
+    declared: (u32, u32),
+    measured: (u32, u32),
+    sar: Option<(u32, u32)>,
+) -> bool {
+    if declared == measured {
+        return true;
+    }
+    let Some((n, d)) = sar.filter(|&(n, d)| n > 0 && d > 0) else {
+        return false;
+    };
+    let near = |got: u32, from: u32, n: u32, d: u32| {
+        (f64::from(got) - f64::from(from) * f64::from(n) / f64::from(d)).abs() <= 1.0
+    };
+    (declared.1 == measured.1 && near(declared.0, measured.0, n, d))
+        || (declared.0 == measured.0 && near(declared.1, measured.1, d, n))
 }
 
 impl Target {
+    /// Numéro de séquence `seq` ramené à la numérotation commune aux variantes.
+    fn key(&self, seq: u64) -> i64 {
+        seq.cast_signed().wrapping_add(self.shift)
+    }
+
+    /// Débit crête (RFC 8216 §4.1) : le plus grand débit d'un groupe de segments contigus dont la
+    /// durée est comprise entre 0,5 et 1,5 durée cible, et le numéro de son 1er segment. Un segment
+    /// de taille inconnue coupe la suite. `None` : aucun groupe mesuré, ou annulé.
+    fn peak_rate(&self, cancel: &AtomicBool) -> Option<(f64, u64)> {
+        const EPS: f64 = 1e-6;
+        let target = target_duration(&self.playlist);
+        let before = self.recon.as_ref().map_or(0, |r| r.before.len());
+        let duration = |i: usize| {
+            let listed = i
+                .checked_sub(before)
+                .and_then(|k| self.playlist.segments.get(k));
+            listed.map_or(self.mean_duration, |s| s.duration)
+        };
+        let mut peak: Option<(f64, usize)> = None;
+        for first in 0..self.sizes.len() {
+            if first % 1024 == 0 && cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let (mut bits, mut secs) = (0.0, 0.0);
+            for (i, &size) in self
+                .sizes
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take(MAX_PEAK_GROUP)
+            {
+                if size == UNKNOWN_SIZE {
+                    break;
+                }
+                bits += real(size) * 8.0;
+                secs += duration(i);
+                if secs > 1.5 * target + EPS {
+                    break;
+                }
+                if secs > 0.0
+                    && secs >= 0.5 * target - EPS
+                    && peak.is_none_or(|(p, _)| bits / secs > p)
+                {
+                    peak = Some((bits / secs, first));
+                }
+            }
+        }
+        peak.and_then(|(rate, i)| Some((rate, self.seg(i)?.seq)))
+    }
+
     fn len(&self) -> usize {
         self.playlist.segments.len() + self.recon.as_ref().map_or(0, |r| r.len())
     }
@@ -279,6 +413,7 @@ impl Target {
             reconstructed: true,
             duration: None,
             byterange: None,
+            gap: p.gap,
         };
         if i < before {
             return self.recon.as_ref().and_then(|r| r.before.get(i)).map(plan);
@@ -290,6 +425,7 @@ impl Target {
                 reconstructed: false,
                 duration: Some(s.duration),
                 byterange: s.byterange,
+                gap: s.gap,
             });
         }
         self.recon
@@ -360,32 +496,63 @@ impl Target {
 }
 
 /// Init d'une variante fMP4, lu une fois (les sondages qui l'attendent en même temps le
-/// partagent) ; `None` : illisible, injoignable ou sans vidéo (têtes non mesurées).
+/// partagent).
 pub(super) struct InitSlot {
     url: Url,
     byterange: Option<ByteRange>,
-    info: OnceLock<Option<InitInfo>>,
+    read: OnceLock<InitRead>,
+}
+
+/// Ce que donne la lecture d'un init.
+enum InitRead {
+    Info(Box<InitInfo>),
+    /// Joignable, sans rien à mesurer : sans vidéo, en-tête d'un TS (RFC 8216 §3.2), ou plus long
+    /// que [`HEAD_PROBE_BYTES`].
+    Other,
+    /// Lu en entier, sans film lisible.
+    Unreadable,
+    Failed(NetErrorKind),
 }
 
 impl InitSlot {
-    /// Ce que l'init donne (lu au 1er appel, au plus [`HEAD_PROBE_BYTES`] octets).
-    fn get(&self, resolver: &dyn Resolver) -> Option<&InitInfo> {
-        self.info
-            .get_or_init(|| {
-                let loc = Location::Url(self.url.clone());
-                let range = if let Some(r) = self.byterange {
-                    r.offset..r.offset.saturating_add(r.len.min(HEAD_PROBE_BYTES))
-                } else {
-                    let size = resolver.probe_size(&loc).ok()?;
-                    0..size.map_or(HEAD_PROBE_BYTES, |s| s.min(HEAD_PROBE_BYTES))
-                };
-                let bytes = resolver.read_head(&loc, range.clone()).ok()?;
-                let room = usize::try_from(range.end - range.start).unwrap_or(usize::MAX);
-                init_info(&bytes[..bytes.len().min(room)])
-            })
-            .as_ref()
+    /// Lecture de l'init (au 1er appel, au plus [`HEAD_PROBE_BYTES`] octets).
+    fn read(&self, resolver: &dyn Resolver) -> &InitRead {
+        self.read.get_or_init(|| {
+            self.fetch(resolver)
+                .unwrap_or_else(|e| InitRead::Failed(net_kind(&e)))
+        })
+    }
+
+    fn fetch(&self, resolver: &dyn Resolver) -> Result<InitRead, IoError> {
+        let loc = Location::Url(self.url.clone());
+        let (from, size) = match self.byterange {
+            Some(r) => (r.offset, Some(r.len)),
+            None => (0, resolver.probe_size(&loc)?),
+        };
+        let room = size.map_or(HEAD_PROBE_BYTES, |s| s.min(HEAD_PROBE_BYTES));
+        let bytes = match resolver.read_head(&loc, from..from.saturating_add(room)) {
+            Ok(b) => b,
+            // Serveur sans `Range` et plage lointaine : présent, rien de lu.
+            Err(IoError::Net {
+                kind: NetErrorKind::TooLarge,
+                ..
+            }) => return Ok(InitRead::Other),
+            Err(e) => return Err(e),
+        };
+        let room = usize::try_from(room).unwrap_or(usize::MAX);
+        let whole = bytes.len() < room || size.is_some_and(|s| s <= HEAD_PROBE_BYTES);
+        let bytes = &bytes[..bytes.len().min(room)];
+        Ok(match read_movie(bytes).filter(|m| !m.tracks.is_empty()) {
+            Some(movie) => InitInfo::of(Arc::new(movie))
+                .map_or(InitRead::Other, |i| InitRead::Info(Box::new(i))),
+            None if whole && bytes.first() != Some(&TS_SYNC) => InitRead::Unreadable,
+            None => InitRead::Other,
+        })
     }
 }
+
+/// Octet de synchronisation d'un paquet TS.
+const TS_SYNC: u8 = 0x47;
 
 /// Sondage d'un segment.
 pub(super) struct Job {
@@ -425,9 +592,9 @@ pub(super) fn probe_job(resolver: &dyn Resolver, job: &Job, stop: &AtomicBool) -
     }
     // fMP4 : init lu (une fois) avant la tête ; illisible : tête non mesurée.
     let init = match &job.init {
-        Some(slot) => match slot.get(resolver) {
-            Some(i) => Some(i),
-            None => return Ok((size, None)),
+        Some(slot) => match slot.read(resolver) {
+            InitRead::Info(i) => Some(&**i),
+            _ => return Ok((size, None)),
         },
         None => None,
     };
@@ -557,10 +724,51 @@ impl<J, R> Drop for Pool<J, R> {
     }
 }
 
-/// 1er PTS mesuré d'un segment d'une variante qui attend celui de la base.
-struct Pending {
+/// Travail d'un fil de sondage.
+enum Work {
+    Segment(Job),
+    Init { target: usize, slot: Arc<InitSlot> },
+}
+
+/// Fait `work` ; un init rend son échec, ou `Ok` (résultat dans son [`InitSlot`]).
+fn do_work(resolver: &dyn Resolver, work: &Work, stop: &AtomicBool) -> Outcome {
+    match work {
+        Work::Segment(job) => probe_segment(resolver, job, stop),
+        Work::Init { slot, .. } => match slot.read(resolver) {
+            InitRead::Failed(kind) => Err(IoError::Net {
+                kind: kind.clone(),
+                url: shown_url(&slot.url),
+            }),
+            _ => Ok((None, None)),
+        },
+    }
+}
+
+/// [`probe_job`], où la taille 0 est celle d'un segment vide confirmé par une lecture (un serveur
+/// peut annoncer 0 octet à `HEAD` et servir le segment).
+fn probe_segment(resolver: &dyn Resolver, job: &Job, stop: &AtomicBool) -> Outcome {
+    let (size, head) = probe_job(resolver, job, stop)?;
+    if size != Some(0) || job.byterange.is_some() {
+        return Ok((size, head));
+    }
+    match resolver.read_head(&Location::Url(job.url.clone()), 0..1) {
+        Ok(b) if b.is_empty() => Ok((Some(0), None)),
+        Ok(_) => Ok((None, None)),
+        // Aucun octet à l'offset 0.
+        Err(IoError::Net {
+            kind: NetErrorKind::Status(416),
+            ..
+        }) => Ok((Some(0), None)),
+        Err(e) => Err(e),
+    }
+}
+
+/// 1er PTS mesuré d'un segment d'une variante vidéo.
+#[derive(Debug, Clone, Copy)]
+struct Start {
     target: usize,
     index: usize,
+    seq: u64,
     pts: i64,
     frame: Option<i64>,
 }
@@ -570,11 +778,15 @@ struct Control<'m, 's> {
     manifest: &'m OttManifest,
     opts: ControlOptions,
     targets: Vec<Target>,
-    /// Cible de la variante de base.
+    /// Cible de la variante de base de l'alignement.
     base: Option<usize>,
-    /// 1er PTS (et durée d'image) de chaque segment de la base, par séquence.
-    base_pts: HashMap<u64, (i64, Option<i64>)>,
-    pending: HashMap<u64, Vec<Pending>>,
+    /// Base connue de la table ([`AlignmentTable::from_manifest`], puis
+    /// [`ControlEvent::AlignmentBase`]).
+    announced: Option<usize>,
+    /// 1er PTS (et durée d'image) de chaque segment de la base, par numéro ([`Target::key`]).
+    base_pts: HashMap<i64, (i64, Option<i64>)>,
+    pending: HashMap<i64, Vec<Start>>,
+    capped: Capped<VariantRef>,
     sink: &'s mut dyn FnMut(ControlEvent),
     progress: f32,
     /// Fils de sondage.
@@ -591,8 +803,27 @@ struct Control<'m, 's> {
 }
 
 impl Control<'_, '_> {
-    fn emit(&mut self, m: Message) {
-        (self.sink)(ControlEvent::Message(m));
+    /// Rend un message de la variante ou du rendu `which`, s'il est sous les bornes ([`Capped`]).
+    fn emit(&mut self, which: VariantRef, m: Message) {
+        if self.capped.admit(which, m.id, m.severity) {
+            (self.sink)(ControlEvent::Message(m));
+        }
+    }
+
+    /// Un `hls-findings-capped` par variante (ou rendu) et par message borné, de la gravité des
+    /// messages écartés.
+    fn emit_omitted(&mut self) {
+        for o in self.capped.take_omitted() {
+            let m = Message::new(
+                &ma_hls::messages::HLS_FINDINGS_CAPPED,
+                o.severity,
+                Family::Hls,
+                SEGMENTS_SUB_FAMILY,
+            )
+            .param("message", Param::Text(o.id.to_owned()))
+            .param("omitted", Param::UInt(o.count));
+            (self.sink)(ControlEvent::Message(place(m, o.place)));
+        }
     }
 
     /// Progression `p`, rendue seulement si elle avance d'au moins 0,1 % (ou atteint 1).
@@ -607,7 +838,10 @@ impl Control<'_, '_> {
     /// Durée totale et nombre de segments des variantes vidéo contre la base (`HLS.CHECK.04`,
     /// `HLS.CHECK.05`).
     fn compare_variants(&mut self) {
-        let Some(b) = self.base else { return };
+        // Déclaratif : une base dont aucune tête n'est lisible (AES-128) convient.
+        let Some(b) = self.targets.iter().position(|t| t.video) else {
+            return;
+        };
         let (Some(base_id), base_pl) = (
             self.targets[b].variant_id(),
             Arc::clone(&self.targets[b].playlist),
@@ -620,26 +854,17 @@ impl Control<'_, '_> {
             if t == b || !target.video {
                 continue;
             }
-            let td = |p: &MediaPlaylist| {
-                p.target_duration.map_or_else(
-                    || {
-                        p.segments
-                            .iter()
-                            .map(|s| s.duration)
-                            .fold(0.0, f64::max)
-                            .ceil()
-                    },
-                    f64::from,
-                )
-            };
-            let target_d = td(&base_pl).max(td(&target.playlist));
+            let target_d = target_duration(&base_pl).max(target_duration(&target.playlist));
+            // En direct, les playlists sont lues à des instants différents.
+            let counted = !base_pl.is_live() && !target.playlist.is_live();
             for id in target.variant_ids() {
                 if self.cancel.load(Ordering::Relaxed) {
                     return;
                 }
                 let v = &self.manifest.variants[id as usize];
                 if (v.listed_duration - base_v.listed_duration).abs() > target_d {
-                    out.push(
+                    out.push((
+                        id,
                         variant_message(
                             id,
                             &HLS_DURATION_MISMATCH,
@@ -653,9 +878,10 @@ impl Control<'_, '_> {
                             Param::Text(format!("{:.3}", base_v.listed_duration)),
                         )
                         .param("target", Param::Text(format!("{target_d}"))),
-                    );
-                } else if v.listed != base_v.listed {
-                    out.push(
+                    ));
+                } else if counted && v.listed != base_v.listed {
+                    out.push((
+                        id,
                         variant_message(
                             id,
                             &HLS_SEGMENT_COUNT_MISMATCH,
@@ -665,12 +891,12 @@ impl Control<'_, '_> {
                         .param("count", Param::UInt(u64::from(v.listed)))
                         .param("base", Param::UInt(u64::from(base_id)))
                         .param("base_count", Param::UInt(u64::from(base_v.listed))),
-                    );
+                    ));
                 }
             }
         }
-        for m in out {
-            self.emit(m);
+        for (id, m) in out {
+            self.emit(VariantRef::Variant(id), m);
         }
     }
 
@@ -687,7 +913,7 @@ impl Control<'_, '_> {
     }
 
     /// Alignement d'un segment d'une variante sur celui de la base (`HLS.CHECK.07`).
-    fn compare_start(&mut self, p: &Pending, base: (i64, Option<i64>)) {
+    fn compare_start(&mut self, p: &Start, base: (i64, Option<i64>)) {
         let target = &self.targets[p.target];
         let Some(seg) = target.seg(p.index) else {
             return;
@@ -717,7 +943,195 @@ impl Control<'_, '_> {
             .param("offset_ms", Param::Text(format!("{offset_ms:.1}")))
             .param("base", Param::UInt(u64::from(base_id)))
             .param("tolerance_ms", Param::Text(format!("{tol:.1}")));
-        self.emit(m);
+        let which = target.which;
+        self.emit(which, m);
+    }
+
+    /// Range un 1er PTS mesuré : base, comparaison, ou attente ([`Control::judge`] quand les
+    /// numéros ne suffisent pas à l'apparier).
+    fn place_start(&mut self, p: Start) {
+        let Some(b) = self.base else { return };
+        let key = self.targets[p.target].key(p.seq);
+        if p.target == b {
+            if self.announced != Some(b)
+                && let Some(variant) = self.targets[b].variant_id()
+            {
+                self.announced = Some(b);
+                (self.sink)(ControlEvent::AlignmentBase {
+                    variant,
+                    placed: Vec::new(),
+                });
+            }
+            self.base_pts.insert(key, (p.pts, p.frame));
+            for q in self.pending.remove(&key).unwrap_or_default() {
+                self.compare_start(&q, (p.pts, p.frame));
+            }
+            return;
+        }
+        let (own, base) = (&self.targets[p.target].playlist, &self.targets[b].playlist);
+        let sure = own.endlist && base.endlist && own.media_sequence == base.media_sequence;
+        if !sure {
+            self.targets[p.target].deferred.push(p);
+        } else if let Some(&base) = self.base_pts.get(&key) {
+            self.compare_start(&p, base);
+        } else if !self.targets[b].finished {
+            self.pending.entry(key).or_default().push(p);
+        }
+    }
+
+    /// Alignement à la fin des sondages de la cible `t` : la base sans aucune tête lue laisse la
+    /// place à la variante lisible suivante ; appariements en attente jugés dès que la variante et
+    /// la base sont finies.
+    fn align_finished(&mut self, t: usize) {
+        if Some(t) != self.base {
+            self.judge(t);
+            return;
+        }
+        if self.targets[t].measured {
+            // Les écarts en attente n'auront plus de base.
+            self.pending.clear();
+        } else {
+            self.base = (t + 1..self.targets.len()).find(|&n| {
+                let n = &self.targets[n];
+                n.heads && n.video && (n.measured || !n.finished)
+            });
+            let mut starts: Vec<Start> = self.pending.drain().flat_map(|(_, p)| p).collect();
+            for target in &mut self.targets {
+                starts.append(&mut target.deferred);
+            }
+            // Ceux de la nouvelle base d'abord : elle est peut-être finie.
+            starts.sort_unstable_by_key(|p| (Some(p.target) != self.base, p.target, p.index));
+            for p in starts {
+                self.place_start(p);
+            }
+        }
+        for n in 0..self.targets.len() {
+            self.judge(n);
+        }
+    }
+
+    /// Compare à la base les 1ers PTS en attente de la cible `t`, si toutes deux sont finies, avec
+    /// le décalage de numéros que montrent leurs instants ([`Control::numbering`]).
+    fn judge(&mut self, t: usize) {
+        let Some(b) = self.base else { return };
+        if t == b
+            || !self.targets[t].finished
+            || !self.targets[b].finished
+            || self.targets[t].deferred.is_empty()
+        {
+            return;
+        }
+        let starts = std::mem::take(&mut self.targets[t].deferred);
+        let shift = self.numbering(t, &starts);
+        if shift != 0 {
+            self.renumber(t, b, shift);
+        }
+        for (k, p) in starts.iter().enumerate() {
+            if k % 1024 == 0 && self.cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Some(&base) = self.base_pts.get(&self.targets[t].key(p.seq)) {
+                self.compare_start(p, base);
+            }
+        }
+    }
+
+    /// Décalage à ajouter aux numéros de la cible `t` : celui qui met la plupart de ses segments (deux
+    /// au moins) sur le segment de la base le plus proche dans le temps, à moins d'un demi-segment ;
+    /// 0 sans majorité.
+    fn numbering(&self, t: usize, starts: &[Start]) -> i64 {
+        // Instants de la base, dans l'ordre, comptés depuis l'un d'eux (33 bits).
+        let Some(&(origin, _)) = self.base_pts.values().next() else {
+            return 0;
+        };
+        let mut base: Vec<(i64, i64)> = self
+            .base_pts
+            .iter()
+            .map(|(&key, &(pts, _))| (ts_diff(pts, origin), key))
+            .collect();
+        base.sort_unstable();
+        let mut votes: HashMap<i64, usize> = HashMap::new();
+        for p in starts {
+            let at = ts_diff(p.pts, origin);
+            let after = base.partition_point(|&(pts, _)| pts < at);
+            let nearest = (after.saturating_sub(1)..(after + 1).min(base.len()))
+                .min_by_key(|&k| base[k].0.abs_diff(at));
+            let Some(k) = nearest else { continue };
+            // Durée du segment : écart avec le plus proche de ses voisins.
+            let gap = |a: usize, b: usize| Some(base.get(a)?.0.abs_diff(base.get(b)?.0));
+            let before = k.checked_sub(1).and_then(|j| gap(j, k));
+            let Some(length) = before.into_iter().chain(gap(k, k + 1)).min() else {
+                continue;
+            };
+            if base[k].0.abs_diff(at) * 2 < length {
+                let shift = base[k].1.wrapping_sub(self.targets[t].key(p.seq));
+                *votes.entry(shift).or_default() += 1;
+            }
+        }
+        let cast: usize = votes.values().sum();
+        votes
+            .into_iter()
+            .find(|&(_, n)| n >= 2 && n * 2 > cast)
+            .map_or(0, |(shift, _)| shift)
+    }
+
+    /// Applique le décalage `shift` de plus aux numéros de la cible `t` ; dit l'écart de
+    /// numérotation avec la base `b` s'il en reste un.
+    fn renumber(&mut self, t: usize, b: usize, shift: i64) {
+        self.targets[t].shift = self.targets[t].shift.wrapping_add(shift);
+        let (Some(variant), Some(base)) =
+            (self.targets[t].variant_id(), self.targets[b].variant_id())
+        else {
+            return;
+        };
+        (self.sink)(ControlEvent::AlignmentShift { variant, shift });
+        let numbers = self.targets[b].shift.wrapping_sub(self.targets[t].shift);
+        if numbers != 0 {
+            let m = variant_message(
+                variant,
+                &HLS_MEDIA_SEQUENCE_SHIFTED,
+                Severity::Info,
+                MANIFEST_SUB_FAMILY,
+            )
+            .param("shift", Param::Text(format!("{numbers:+}")))
+            .param("base", Param::UInt(u64::from(base)));
+            self.emit(VariantRef::Variant(variant), m);
+        }
+    }
+
+    /// Un sondage de la cible `t` est réglé ; le dernier la finit.
+    fn settle(&mut self, t: usize) {
+        self.targets[t].remaining = self.targets[t].remaining.saturating_sub(1);
+        if self.targets[t].remaining == 0 {
+            self.finish(t);
+        }
+    }
+
+    /// Résultat du sondage de l'init `slot` de la cible `t` (`HLS.CHECK.06`).
+    fn init_probed(&mut self, t: usize, slot: &InitSlot, outcome: &Outcome) {
+        let target = &self.targets[t];
+        let m = match outcome {
+            Err(e) => {
+                let (code, status) = error_code(&net_kind(e));
+                Some(
+                    target
+                        .message(&HLS_INIT_UNREACHABLE, Severity::Error, SEGMENTS_SUB_FAMILY)
+                        .param("error", Param::Text(code.to_string()))
+                        .param("status", Param::UInt(status)),
+                )
+            }
+            // Chiffré en entier (AES-128) : illisible sans que ce soit un défaut.
+            Ok(_) => {
+                (target.clear && matches!(slot.read.get(), Some(InitRead::Unreadable))).then(|| {
+                    target.message(&HLS_INIT_UNREADABLE, Severity::Error, SEGMENTS_SUB_FAMILY)
+                })
+            }
+        };
+        if let Some(m) = m {
+            let which = target.which;
+            self.emit(which, m.param("uri", Param::Text(shown_url(&slot.url))));
+        }
+        self.settle(t);
     }
 
     /// Résultat du sondage du segment `index` de la cible `t`.
@@ -725,44 +1139,50 @@ impl Control<'_, '_> {
         let Some(seg) = self.targets[t].seg(index) else {
             return;
         };
-        self.targets[t].remaining = self.targets[t].remaining.saturating_sub(1);
+        let which = self.targets[t].which;
         match outcome {
             Err(e) => {
                 let (code, status) = error_code(&net_kind(&e));
                 let m = self.targets[t]
                     .seg_message(
                         &HLS_SEGMENT_UNREACHABLE,
-                        Severity::Error,
+                        seg.fault(),
                         SEGMENTS_SUB_FAMILY,
                         index,
                         &seg,
                     )
                     .param("error", Param::Text(code.to_string()))
                     .param("status", Param::UInt(status));
-                self.emit(m);
+                self.emit(which, m);
+            }
+            Ok((Some(0), _)) if seg.byterange.is_none() => {
+                let m = self.targets[t].seg_message(
+                    &HLS_SEGMENT_EMPTY,
+                    seg.fault(),
+                    SEGMENTS_SUB_FAMILY,
+                    index,
+                    &seg,
+                );
+                self.emit(which, m);
             }
             Ok((size, head)) => {
                 let target = &mut self.targets[t];
                 let dur = seg.duration.unwrap_or(target.mean_duration);
-                if let Some(size) = size
-                    && dur > 0.0
-                {
-                    let bits = real(size) * 8.0;
-                    let bps = bits / dur;
-                    if target.peak.is_none_or(|(p, _)| bps > p) {
-                        target.peak = Some((bps, seg.seq));
+                if let Some(size) = size {
+                    if let Some(slot) = target.sizes.get_mut(index) {
+                        *slot = size;
                     }
-                    target.bits += bits;
-                    target.secs += dur;
+                    if dur > 0.0 {
+                        target.bits += real(size) * 8.0;
+                        target.secs += dur;
+                    }
                 }
                 if let Some(h) = head {
                     self.head(t, index, &seg, h);
                 }
             }
         }
-        if self.targets[t].remaining == 0 {
-            self.finish(t);
-        }
+        self.settle(t);
     }
 
     /// Tête mesurée d'un segment d'une variante vidéo.
@@ -778,6 +1198,7 @@ impl Control<'_, '_> {
         {
             target.head_codec = Some((index, c));
         }
+        target.measured |= h.first_pts.is_some();
         // Un alignement par playlist, sous sa 1re variante (celles qui la partagent sont des
         // alias : `AlignmentTable::column`).
         let Some(variant) = target.variant_id() else {
@@ -798,39 +1219,29 @@ impl Control<'_, '_> {
                 index,
                 seg,
             );
-            self.emit(m);
+            self.emit(VariantRef::Variant(variant), m);
         }
         let Some(pts) = h.first_pts else { return };
-        let p = Pending {
-            target: t,
-            index,
-            pts,
-            frame: h.frame_duration,
-        };
-        if Some(t) == self.base {
-            self.base_pts.insert(seg.seq, (pts, h.frame_duration));
-            for q in self.pending.remove(&seg.seq).unwrap_or_default() {
-                self.compare_start(&q, (pts, h.frame_duration));
-            }
-        } else if self.targets[t].video
-            && let Some(b) = self.base
-        {
-            if let Some(&base) = self.base_pts.get(&seg.seq) {
-                self.compare_start(&p, base);
-            } else if self.targets[b].remaining > 0 {
-                self.pending.entry(seg.seq).or_default().push(p);
-            }
+        if self.targets[t].video {
+            self.place_start(Start {
+                target: t,
+                index,
+                seq: seg.seq,
+                pts,
+                frame: h.frame_duration,
+            });
         }
     }
 
     /// Fin des sondages d'une cible : `CODECS`, `RESOLUTION` de chaque variante de sa playlist
     /// (`HLS.CHECK.09`, `HLS.CHECK.10`), puis les débits prêts ([`Control::check_bandwidths`]).
     fn finish(&mut self, t: usize) {
-        if Some(t) == self.base {
-            // Les écarts en attente n'auront plus de base.
-            self.pending.clear();
-        }
-        self.targets[t].finished = true;
+        let peak = self.targets[t].peak_rate(self.cancel);
+        let target = &mut self.targets[t];
+        target.peak = peak;
+        target.sizes = Vec::new();
+        target.finished = true;
+        self.align_finished(t);
         let target = &self.targets[t];
         let mut out = Vec::new();
         for id in target.variant_ids() {
@@ -846,7 +1257,8 @@ impl Control<'_, '_> {
                     family != codec || matches!((pl, measured), (Some(a), Some(b)) if a != b);
                 if differs {
                     let (profile, level) = measured.unwrap_or((0, 0));
-                    out.push(
+                    out.push((
+                        id,
                         variant_message(
                             id,
                             &HLS_CODECS_MISMATCH,
@@ -857,15 +1269,18 @@ impl Control<'_, '_> {
                         .param("codec", Param::Text(fourcc(codec).to_string()))
                         .param("profile", Param::UInt(u64::from(profile)))
                         .param("level", Param::UInt(u64::from(level))),
-                    );
+                    ));
                 }
             }
-            if let (Some(d), Some(m)) = (
-                v.resolution,
-                target.head_full.and_then(|(_, h)| h.resolution),
-            ) && d != m
+            if let (Some(d), Some((_, h))) = (v.resolution, target.head_full)
+                && let Some(m) = h.resolution.or(h.coded)
+                && ![h.resolution, h.coded]
+                    .into_iter()
+                    .flatten()
+                    .any(|m| size_matches(d, m, h.sar))
             {
-                out.push(
+                out.push((
+                    id,
                     variant_message(
                         id,
                         &HLS_RESOLUTION_MISMATCH,
@@ -874,11 +1289,11 @@ impl Control<'_, '_> {
                     )
                     .param("declared", Param::Text(format!("{}x{}", d.0, d.1)))
                     .param("measured", Param::Text(format!("{}x{}", m.0, m.1))),
-                );
+                ));
             }
         }
-        for m in out {
-            self.emit(m);
+        for (id, m) in out {
+            self.emit(VariantRef::Variant(id), m);
         }
         self.check_bandwidths(t);
     }
@@ -979,7 +1394,8 @@ impl Control<'_, '_> {
             if let (Some(bw), Some((peak, seq))) = (v.bandwidth, target.peak)
                 && peak + audio > real(bw) * (1.0 + BANDWIDTH_MARGIN)
             {
-                out.push(
+                out.push((
+                    id,
                     variant_message(
                         id,
                         &HLS_BANDWIDTH_EXCEEDED,
@@ -989,13 +1405,14 @@ impl Control<'_, '_> {
                     .param("measured", Param::UInt(bps(peak + audio)))
                     .param("declared", Param::UInt(bw))
                     .param("number", Param::UInt(seq)),
-                );
+                ));
             }
             let Some(abw) = v.average_bandwidth.filter(|_| target.secs > 0.0) else {
                 continue;
             };
             if rate.is_none() {
-                out.push(
+                out.push((
+                    id,
                     variant_message(
                         id,
                         &HLS_AVERAGE_BANDWIDTH_UNCHECKED,
@@ -1003,12 +1420,13 @@ impl Control<'_, '_> {
                         SEGMENTS_SUB_FAMILY,
                     )
                     .param("rendition", Param::UInt(u64::from(rendition.unwrap_or(0)))),
-                );
+                ));
                 continue;
             }
             let avg = target.bits / target.secs + audio;
             if (avg - real(abw)).abs() > real(abw) * BANDWIDTH_MARGIN {
-                out.push(
+                out.push((
+                    id,
                     variant_message(
                         id,
                         &HLS_AVERAGE_BANDWIDTH_OFF,
@@ -1017,11 +1435,11 @@ impl Control<'_, '_> {
                     )
                     .param("measured", Param::UInt(bps(avg)))
                     .param("declared", Param::UInt(abw)),
-                );
+                ));
             }
         }
-        for m in out {
-            self.emit(m);
+        for (id, m) in out {
+            self.emit(VariantRef::Variant(id), m);
         }
     }
 }
@@ -1096,8 +1514,10 @@ impl ManifestControl {
             opts: *opts,
             targets: targets(manifest, opts),
             base: None,
+            announced: None,
             base_pts: HashMap::new(),
             pending: HashMap::new(),
+            capped: Capped::new(),
             sink,
             progress: 0.0,
             threads,
@@ -1109,7 +1529,19 @@ impl ManifestControl {
         };
         c.link();
         (c.sink)(ControlEvent::Progress(0.0));
-        let recon: Vec<usize> = c
+        let concluded = c.run(resolver);
+        c.emit_omitted();
+        if concluded && !cancel.load(Ordering::SeqCst) {
+            c.advance(1.0);
+        }
+    }
+}
+
+impl Control<'_, '_> {
+    /// Les deux phases ; `false` si le contrôle est arrêté sans conclure.
+    fn run(&mut self, resolver: &Arc<dyn Resolver>) -> bool {
+        let (opts, cancel) = (self.opts, self.cancel);
+        let recon: Vec<usize> = self
             .targets
             .iter()
             .enumerate()
@@ -1121,20 +1553,19 @@ impl ManifestControl {
             })
             .map(|(i, _)| i)
             .collect();
-        let listed: usize = c.targets.iter().map(Target::len).sum();
+        let listed: usize = self.targets.iter().map(Target::len).sum();
         // Part de la phase 1 dans la progression : une reconstitution compte pour un segment.
         let share = fraction(recon.len(), recon.len() + listed);
-        if !c.reconstruct(&recon, resolver, cancel, share) {
-            return;
+        if !self.reconstruct(&recon, resolver, cancel, share) {
+            return false;
         }
-        (c.sink)(ControlEvent::ReconstructionDone);
-        c.base = c.targets.iter().position(|t| t.heads);
+        (self.sink)(ControlEvent::ReconstructionDone);
+        self.base = self.targets.iter().position(|t| t.heads);
+        self.announced = self.base;
         if opts.only.is_none() {
-            c.compare_variants();
+            self.compare_variants();
         }
-        if c.probe(resolver, cancel, share) && !cancel.load(Ordering::SeqCst) {
-            c.advance(1.0);
-        }
+        self.probe(resolver, cancel, share)
     }
 }
 
@@ -1180,7 +1611,7 @@ impl Control<'_, '_> {
                         self.targets[t].recon = Some(r);
                     }
                     for m in msgs {
-                        self.emit(m);
+                        self.emit(which, m);
                     }
                 }
                 Err(_) if cancel.load(Ordering::SeqCst) => return false,
@@ -1193,33 +1624,62 @@ impl Control<'_, '_> {
 
     /// Phase 2 : sondages de tous les segments ; `false` si le contrôle est arrêté (`cancel`,
     /// jeton du résolveur levé, ou plus aucun fil de sondage).
+    #[allow(clippy::too_many_lines)] // une seule boucle : file, résultats, annulation
     fn probe(&mut self, resolver: &Arc<dyn Resolver>, cancel: &AtomicBool, share: f32) -> bool {
         for t in &mut self.targets {
-            t.remaining = t.len();
+            t.sizes = vec![UNKNOWN_SIZE; t.len()];
+            t.remaining = t.len() + t.distinct_inits.len();
         }
         let lens: Vec<usize> = self.targets.iter().map(Target::len).collect();
-        let total: usize = lens.iter().sum();
+        let total: usize = self.targets.iter().map(|t| t.remaining).sum();
+        // Inits d'abord : une playlist sans son init ne se lit pas.
+        let mut inits: VecDeque<(usize, Arc<InitSlot>)> = self
+            .targets
+            .iter()
+            .enumerate()
+            .flat_map(|(t, target)| {
+                target
+                    .distinct_inits
+                    .iter()
+                    .map(move |x| (t, Arc::clone(x)))
+            })
+            .collect();
         let mut jobs = lens
             .iter()
             .enumerate()
             .flat_map(|(t, &n)| (0..n).map(move |i| (t, i)));
         // Cibles vides : finies tout de suite.
-        for (t, &n) in lens.iter().enumerate() {
-            if n == 0 {
+        for t in 0..self.targets.len() {
+            if self.targets[t].remaining == 0 {
                 self.finish(t);
             }
         }
         let prober = Arc::clone(resolver);
-        let pool = Pool::new(self.threads, "ma-hls-control", move |job: &Job, stop| {
-            probe_job(prober.as_ref(), job, stop)
+        let pool = Pool::new(self.threads, "ma-hls-control", move |work: &Work, stop| {
+            do_work(prober.as_ref(), work, stop)
         });
         let mut outstanding = 0usize;
         let mut done = 0usize;
         loop {
             while outstanding < QUEUED {
+                if let Some((target, slot)) = inits.pop_front() {
+                    let work = Work::Init { target, slot };
+                    if pool.jobs.as_ref().is_none_or(|j| j.send(work).is_err()) {
+                        return false;
+                    }
+                    outstanding += 1;
+                    continue;
+                }
                 let Some((t, i)) = jobs.next() else { break };
                 let target = &self.targets[t];
-                let job = target.seg(i).and_then(|seg| {
+                let seg = target.seg(i);
+                if seg.as_ref().is_some_and(|s| s.gap) {
+                    // Déclaré absent : ni demandé ni signalé.
+                    done += 1;
+                    self.settle(t);
+                    continue;
+                }
+                let job = seg.and_then(|seg| {
                     Some(Job {
                         target: t,
                         index: i,
@@ -1230,7 +1690,11 @@ impl Control<'_, '_> {
                     })
                 });
                 if let Some(job) = job {
-                    if pool.jobs.as_ref().is_none_or(|j| j.send(job).is_err()) {
+                    if pool
+                        .jobs
+                        .as_ref()
+                        .is_none_or(|j| j.send(Work::Segment(job)).is_err())
+                    {
                         // Plus aucun fil (refusés par le système) : sondages perdus, contrôle
                         // arrêté sans conclure (aucun faux « injoignable », pas de fin).
                         return false;
@@ -1256,8 +1720,7 @@ impl Control<'_, '_> {
                 return false;
             }
             match pool.results.recv_timeout(SLICE) {
-                Ok((job, r)) => {
-                    let (t, i) = (job.target, job.index);
+                Ok((work, r)) => {
                     let r = r.unwrap_or(Err(IoError::InvalidData(PROBE_PANIC)));
                     outstanding -= 1;
                     done += 1;
@@ -1271,7 +1734,10 @@ impl Control<'_, '_> {
                         // Jeton du résolveur levé (fermeture de la session) : contrôle arrêté.
                         return false;
                     }
-                    self.handle(t, i, r);
+                    match work {
+                        Work::Segment(job) => self.handle(job.target, job.index, r),
+                        Work::Init { target, slot } => self.init_probed(target, &slot, &r),
+                    }
                     self.advance(share + (1.0 - share) * fraction(done, total) * 0.999);
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -1287,7 +1753,7 @@ fn targets(m: &OttManifest, opts: &ControlOptions) -> Vec<Target> {
     // Playlist (adresse) → cible.
     let mut seen: HashMap<usize, usize> = HashMap::new();
     let mut out: Vec<Target> = Vec::new();
-    let mut add = |which: VariantRef, playlist: &Arc<MediaPlaylist>, video: bool, heads: bool| {
+    let mut add = |which: VariantRef, playlist: &Arc<MediaPlaylist>, video: bool| {
         let key = Arc::as_ptr(playlist) as usize;
         if let Some(&t) = seen.get(&key) {
             // Playlist déjà sondée : une variante de plus sous la cible d'une variante.
@@ -1298,16 +1764,26 @@ fn targets(m: &OttManifest, opts: &ControlOptions) -> Vec<Target> {
         }
         seen.insert(key, out.len());
         let (seg_inits, plans) = inits_of(playlist);
+        // Une section reprise plus loin est la même : lue et signalée une fois.
+        let mut distinct_inits: Vec<Arc<InitSlot>> = Vec::new();
+        let mut slots: HashMap<_, Arc<InitSlot>> = HashMap::new();
         let inits = plans
             .into_iter()
             .map(|p| {
-                Arc::new(InitSlot {
-                    url: p.uri,
-                    byterange: p.byterange,
-                    info: OnceLock::new(),
-                })
+                let key = (p.uri.clone(), p.byterange.map(|r| (r.offset, r.len)));
+                let slot = slots.entry(key).or_insert_with(|| {
+                    let slot = Arc::new(InitSlot {
+                        url: p.uri,
+                        byterange: p.byterange,
+                        read: OnceLock::new(),
+                    });
+                    distinct_inits.push(Arc::clone(&slot));
+                    slot
+                });
+                Arc::clone(slot)
             })
             .collect();
+        let clear = clear_container(first_key(playlist).as_ref());
         let listed = playlist.segments.len();
         let mean = if listed == 0 {
             0.0
@@ -1319,10 +1795,15 @@ fn targets(m: &OttManifest, opts: &ControlOptions) -> Vec<Target> {
             playlist: Arc::clone(playlist),
             recon: None,
             video,
-            heads,
+            heads: video && clear,
+            clear,
+            shift: 0,
+            measured: false,
+            deferred: Vec::new(),
             independent: m.independent_segments || playlist.independent_segments,
             mean_duration: mean,
             remaining: 0,
+            sizes: Vec::new(),
             peak: None,
             bits: 0.0,
             secs: 0.0,
@@ -1331,6 +1812,7 @@ fn targets(m: &OttManifest, opts: &ControlOptions) -> Vec<Target> {
             also: Vec::new(),
             seg_inits,
             inits,
+            distinct_inits,
             finished: false,
         });
     };
@@ -1339,18 +1821,25 @@ fn targets(m: &OttManifest, opts: &ControlOptions) -> Vec<Target> {
             continue;
         }
         let Some(pl) = pl else { continue };
-        let video = is_video(v);
-        // Tête lisible : claire, ou `SAMPLE-AES` (en-têtes et jeux de paramètres en clair).
-        let clear = v
-            .encryption
-            .as_ref()
-            .is_none_or(|k| k.method == "SAMPLE-AES");
-        add(VariantRef::Variant(v.id), pl, video, video && clear);
+        add(VariantRef::Variant(v.id), pl, is_video(v));
     }
     if opts.only.is_none() {
         for (r, pl) in m.renditions.iter().zip(&m.rendition_playlists) {
             if let Some(pl) = pl {
-                add(VariantRef::Rendition(r.id), pl, false, false);
+                add(VariantRef::Rendition(r.id), pl, false);
+            }
+        }
+    }
+    // VOD : segments appariés par rang (numéros ramenés à ceux de la 1re base).
+    if let Some(base) = out
+        .iter()
+        .find(|t| t.heads)
+        .map(|t| Arc::clone(&t.playlist))
+    {
+        for t in out.iter_mut().filter(|t| t.video) {
+            if base.endlist && t.playlist.endlist {
+                let (from, to) = (t.playlist.media_sequence, base.media_sequence);
+                t.shift = to.cast_signed().wrapping_sub(from.cast_signed());
             }
         }
     }
@@ -1374,22 +1863,26 @@ pub struct AlignmentTable {
     columns: HashMap<u32, usize>,
     /// Colonne de base de chaque colonne.
     bases: Vec<Option<usize>>,
-    /// Mesures de chaque séquence, dans l'ordre des colonnes : les groupes de Period différentes
-    /// n'ont aucune séquence commune.
-    cells: BTreeMap<u64, Vec<Cell>>,
-    /// Débuts déduits des segments absents d'une base (séquence, colonne) : jamais montrés comme
+    /// Ajouté aux séquences de chaque colonne pour les ramener à une numérotation commune (HLS).
+    shifts: Vec<i64>,
+    /// Mesures de chaque séquence commune, dans l'ordre des colonnes : les groupes de Period
+    /// différentes n'ont aucune séquence commune.
+    cells: BTreeMap<i64, Vec<Cell>>,
+    /// Débuts déduits des segments absents d'une base (séquence commune, colonne) : jamais montrés comme
     /// mesurés, ils servent aux écarts des autres colonnes.
-    placed: HashMap<(u64, usize), i64>,
+    placed: HashMap<(i64, usize), i64>,
     /// Durée d'image mesurée de chaque variante (la 1re connue).
     frames: Vec<Option<i64>>,
-    /// Séquences listées par la playlist de la base (au-delà : reconstitué).
-    listed: Option<(u64, u64)>,
+    /// Séquences listées par la playlist de chaque colonne (hors de celles de la base :
+    /// reconstitué).
+    listed: Vec<Option<(u64, u64)>>,
 }
 
 /// Ligne de [`AlignmentTable::rows`] : une séquence, une valeur par variante de
 /// [`AlignmentTable::variants`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlignmentRowData {
+    /// Numéro de séquence dans la variante de base.
     pub seq: u64,
     /// Hors de la fenêtre listée par la playlist de la base.
     pub reconstructed: bool,
@@ -1409,13 +1902,14 @@ impl AlignmentTable {
         AlignmentTable {
             bases: vec![at; variants.len()],
             frames: vec![None; variants.len()],
+            shifts: vec![0; variants.len()],
+            listed: vec![None; variants.len()],
             shared: vec![Vec::new(); variants.len()],
             columns: variants.iter().enumerate().map(|(k, &v)| (v, k)).collect(),
             variants,
             base,
             cells: BTreeMap::new(),
             placed: HashMap::new(),
-            listed: None,
         }
     }
 
@@ -1436,6 +1930,26 @@ impl AlignmentTable {
         }
     }
 
+    /// Tient compte d'un résultat du contrôle (mesure, groupes, base, décalage de numéros) ; les
+    /// autres sont sans effet.
+    pub fn apply(&mut self, ev: ControlEvent) {
+        match ev {
+            ControlEvent::Alignment {
+                seq,
+                variant,
+                first_pts,
+                frame_duration,
+            } => self.record(seq, variant, first_pts, frame_duration),
+            ControlEvent::AlignmentGroups(groups) => *self = AlignmentTable::grouped(groups),
+            ControlEvent::AlignmentBase { variant, placed } => {
+                self.set_base(variant);
+                self.place_base(variant, placed);
+            }
+            ControlEvent::AlignmentShift { variant, shift } => self.shift(variant, shift),
+            _ => {}
+        }
+    }
+
     /// Prend `variant` pour base de son groupe ; sans effet si elle n'est pas dans la table.
     pub fn set_base(&mut self, variant: u32) {
         let Some(k) = self.column(variant) else {
@@ -1450,6 +1964,28 @@ impl AlignmentTable {
         }
     }
 
+    /// Décale de `by` de plus les séquences de `variant` (la numérotation d'une playlist lui est
+    /// propre) ; sans effet si elle n'est pas dans la table.
+    pub fn shift(&mut self, variant: u32, by: i64) {
+        let Some(k) = self.column(variant) else {
+            return;
+        };
+        self.shifts[k] = self.shifts[k].wrapping_add(by);
+        let mut moved = Vec::new();
+        self.cells.retain(|&key, row| {
+            if let Ok(i) = row.binary_search_by_key(&k, |c| c.0) {
+                moved.push((key.wrapping_add(by), row.remove(i)));
+            }
+            !row.is_empty()
+        });
+        for (key, cell) in moved {
+            let row = self.cells.entry(key).or_default();
+            if let Err(i) = row.binary_search_by_key(&k, |c| c.0) {
+                row.insert(i, cell);
+            }
+        }
+    }
+
     /// Variante de base de chaque colonne (elle-même sans base connue).
     #[must_use]
     pub fn column_bases(&self) -> Vec<u32> {
@@ -1460,7 +1996,10 @@ impl AlignmentTable {
     /// Débuts déduits (`seq`, début) des segments absents de `variant`, base de son groupe.
     pub fn place_base(&mut self, variant: u32, placed: Vec<(u64, i64)>) {
         if let Some(k) = self.column(variant) {
-            let at = placed.into_iter().map(|(seq, p)| ((seq, k), p));
+            let by = self.shifts[k];
+            let at = placed
+                .into_iter()
+                .map(|(seq, p)| ((seq.cast_signed().wrapping_add(by), k), p));
             self.placed.extend(at);
         }
     }
@@ -1490,13 +2029,10 @@ impl AlignmentTable {
                 table.columns.insert(v, k);
             }
             table.shared[k].clone_from(&t.also);
+            table.shifts[k] = t.shift;
+            let segs = &t.playlist.segments;
+            table.listed[k] = segs.first().zip(segs.last()).map(|(a, b)| (a.seq, b.seq));
         }
-        table.listed = base
-            .playlist
-            .segments
-            .first()
-            .zip(base.playlist.segments.last())
-            .map(|(a, b)| (a.seq, b.seq));
         Some(table)
     }
 
@@ -1512,7 +2048,8 @@ impl AlignmentTable {
         let Some(k) = self.column(variant) else {
             return;
         };
-        let row = self.cells.entry(seq).or_default();
+        let key = seq.cast_signed().wrapping_add(self.shifts[k]);
+        let row = self.cells.entry(key).or_default();
         let at = row.binary_search_by_key(&k, |c| c.0);
         match (first_pts, at) {
             (Some(p), Ok(i)) => row[i] = (k, p, frame_duration),
@@ -1542,11 +2079,15 @@ impl AlignmentTable {
     /// d'image mesurée, à défaut 20 ms) : `count` séquences à partir du rang `from`.
     #[must_use]
     pub fn rows(&self, from: u32, count: u32, tolerance_ms: f64) -> Vec<AlignmentRowData> {
+        let (by, listed) = self
+            .column(self.base)
+            .map_or((0, None), |b| (self.shifts[b], self.listed[b]));
         self.cells
             .iter()
             .skip(from as usize)
             .take(count as usize)
-            .map(|(&seq, measured)| {
+            .map(|(&key, measured)| {
+                let seq = key.wrapping_sub(by).cast_unsigned();
                 let mut row = vec![None; self.variants.len()];
                 for &(k, p, f) in measured {
                     row[k] = Some((p, f));
@@ -1558,7 +2099,7 @@ impl AlignmentTable {
                         let b = (*b)?;
                         let b = match row[b] {
                             Some((p, _)) => p,
-                            None => *self.placed.get(&(seq, b))?,
+                            None => *self.placed.get(&(key, b))?,
                         };
                         c.map(|(p, _): (i64, Option<i64>)| ticks_ms(ts_diff(p, b)))
                     })
@@ -1583,7 +2124,7 @@ impl AlignmentTable {
                     .collect();
                 AlignmentRowData {
                     seq,
-                    reconstructed: self.listed.is_some_and(|(a, b)| seq < a || seq > b),
+                    reconstructed: listed.is_some_and(|(a, b)| seq < a || seq > b),
                     starts_s: row
                         .iter()
                         .map(|c| c.map(|(p, _)| ticks_ms(p) / 1000.0))
@@ -1601,16 +2142,18 @@ impl AlignmentTable {
 const MAX_COHERENCE_MESSAGES: usize = ma_hls::MAX_FINDINGS_PER_MESSAGE;
 
 /// Ajoute à `out` au plus [`MAX_COHERENCE_MESSAGES`] messages de `found`, puis, s'il en reste,
-/// un `hls-findings-capped` (information) pour `id` avec le nombre d'écartés.
+/// un `hls-findings-capped` pour `id`, de la gravité des écartés, avec leur nombre.
 fn capped(out: &mut Vec<Message>, found: impl Iterator<Item = Message>, id: &str) {
     let mut found = found;
     out.extend(found.by_ref().take(MAX_COHERENCE_MESSAGES));
-    let omitted = found.count() as u64;
+    let (omitted, severity) = found.fold((0u64, Severity::Info), |(n, s), m| {
+        (n + 1, worst(s, m.severity))
+    });
     if omitted > 0 {
         out.push(
             Message::new(
                 &ma_hls::messages::HLS_FINDINGS_CAPPED,
-                Severity::Info,
+                severity,
                 Family::Hls,
                 EVENTS_SUB_FAMILY,
             )
@@ -1638,7 +2181,7 @@ fn capped(out: &mut Vec<Message>, found: impl Iterator<Item = Message>, id: &str
 /// coupure n'est signalée que si son segment et le précédent (s'il existe) l'ont été.
 ///
 /// Au plus [`MAX_COHERENCE_MESSAGES`] messages de chaque genre ; au-delà, un
-/// `hls-findings-capped` (information) par genre, avec le nombre d'écartés. Sections : positions
+/// `hls-findings-capped` par genre, avec le nombre d'écartés. Sections : positions
 /// relevées par l'indexation (`Store::event_offsets`), placées dans les segments par la table.
 ///
 /// # Errors
@@ -1690,7 +2233,7 @@ pub(crate) fn coherence(
     let uri = |k: u32| Param::Text(shown_url(&table.fixed(k).url));
     let message = |def: &'static MsgDef, severity, k: u32| {
         Message::new(def, severity, Family::Hls, EVENTS_SUB_FAMILY)
-            .param("number", Param::UInt(u64::from(k)))
+            .param("number", Param::UInt(table.fixed(k).shown_number()))
             .param("segment", Param::UInt(u64::from(k)))
             .param("uri", uri(k))
     };
@@ -1775,6 +2318,20 @@ mod tests {
         assert_eq!(declared_video("mp4v.61"), Some((Codec::Mpeg2, None)));
         assert_eq!(declared_video("vp09.00.10.08,mp4a.40.2"), None);
         assert_eq!(fourcc(Codec::Mpeg2), "mp2v");
+    }
+
+    /// `RESOLUTION` en pixels carrés d'une image anamorphosée : conforme (z2-M7).
+    #[test]
+    fn square_pixel_size_is_accepted() {
+        // 1440×1080 en 4:3 affiché 1920×1080, et 720×576 en 16:9 affiché 1024×576.
+        assert!(size_matches((1920, 1080), (1440, 1080), Some((4, 3))));
+        assert!(size_matches((1024, 576), (720, 576), Some((64, 45))));
+        assert!(size_matches((720, 405), (720, 576), Some((64, 45))));
+        assert!(size_matches((1440, 1080), (1440, 1080), Some((4, 3))));
+        assert!(!size_matches((1920, 1080), (1440, 1080), None));
+        assert!(!size_matches((1920, 1080), (1440, 1080), Some((1, 1))));
+        assert!(!size_matches((1920, 1080), (1280, 720), Some((3, 2))));
+        assert!(!size_matches((1920, 1080), (1440, 1080), Some((4, 0))));
     }
 
     /// Au-delà de la borne de cohérence : un seul `hls-findings-capped` avec le nombre d'écartés.

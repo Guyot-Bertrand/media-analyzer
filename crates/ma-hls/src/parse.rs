@@ -19,14 +19,13 @@ use crate::{
 };
 
 /// Balises reconnues mais pas modélisées (RFC 8216 et sa révision) : ni constat ni effet.
-const IGNORED_TAGS: [&str; 14] = [
+const IGNORED_TAGS: [&str; 13] = [
     "EXTM3U",
     "EXT-X-START",
     "EXT-X-ALLOW-CACHE",
     "EXT-X-DEFINE",
     "EXT-X-SESSION-DATA",
     "EXT-X-CONTENT-STEERING",
-    "EXT-X-GAP",
     "EXT-X-BITRATE",
     "EXT-X-PART",
     "EXT-X-PART-INF",
@@ -320,6 +319,12 @@ struct Reader<'a> {
     pending_extinf: Option<(u32, f64, &'a str)>,
     pending_range: Option<(u64, Option<u64>, &'a str, u32)>,
     pending_discontinuity: bool,
+    /// `EXT-X-GAP` du segment suivant (sa ligne).
+    pending_gap: Option<u32>,
+    /// Ligne du 1er segment déclaré absent, et leur nombre.
+    gaps: Option<(u32, u64)>,
+    /// Rang du prochain segment, segments écartés compris.
+    rank: u64,
     pending_pdt: Option<String>,
     /// Clé et section d'initialisation en vigueur, partagées par les segments (une copie par
     /// balise, pas par segment).
@@ -514,6 +519,8 @@ impl<'a> Reader<'a> {
                 }
             }
             "EXT-X-DISCONTINUITY" => self.pending_discontinuity = true,
+            // Révision de la RFC 8216 (§4.4.4.7) : vaut pour le segment suivant seulement.
+            "EXT-X-GAP" => self.pending_gap = Some(n),
             "EXT-X-PROGRAM-DATE-TIME" => {
                 if attr::date_seconds(v).is_none() {
                     self.sink.malformed(n, name, "PROGRAM-DATE-TIME", v);
@@ -884,16 +891,24 @@ impl<'a> Reader<'a> {
         }
         let extinf = self.pending_extinf.take();
         let range = self.pending_range.take();
-        let discontinuity = std::mem::take(&mut self.pending_discontinuity);
+        let gap = self.pending_gap.take();
         let pdt = self.pending_pdt.take();
         let seg_line = extinf.map_or(n, |e| e.0);
         let len = self.segments.len();
         if self.full("segments", len, MAX_SEGMENTS_PER_PLAYLIST, seg_line) {
             return;
         }
+        // Rang dans la playlist ; `finish` y ajoute `EXT-X-MEDIA-SEQUENCE`. Un segment écarté (URI
+        // illisible) garde son numéro, et sa discontinuité passe au suivant.
+        let seq = self.rank;
+        self.rank += 1;
         let Some(resolved) = self.check(n, line, base) else {
             return;
         };
+        let discontinuity = std::mem::take(&mut self.pending_discontinuity);
+        if let Some(line) = gap {
+            self.gaps.get_or_insert((line, 0)).1 += 1;
+        }
         let (seg_line, duration, raw) = extinf.unwrap_or_else(|| {
             self.sink.missing(n, "EXTINF", "duration");
             (n, 0.0, "")
@@ -914,11 +929,12 @@ impl<'a> Reader<'a> {
         self.last_range_end = byterange.map(|r| (resolved, r.offset.saturating_add(r.len)));
         self.segments.push(MediaSegment {
             line: seg_line,
-            seq: 0,
+            seq,
             uri: Uri::new(line, base),
             duration,
             byterange,
             discontinuity,
+            gap: gap.is_some(),
             map: self.current_map.clone(),
             key: self.current_key.clone(),
             program_date_time: pdt,
@@ -1040,8 +1056,17 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        // Coupures sans retour.
-        if let Some(open) = self.open_cue_out.take() {
+        if let Some((line, count)) = self.gaps {
+            self.sink.push(
+                line,
+                &msg::HLS_GAP_SEGMENTS,
+                Severity::Info,
+                vec![("count", Param::UInt(count))],
+            );
+        }
+        // Coupures sans retour. Sans `EXT-X-ENDLIST`, une coupure ouverte est peut-être en cours :
+        // son retour n'est pas encore publié.
+        if let Some(open) = self.open_cue_out.take().filter(|_| self.endlist) {
             self.cue_unmatched(open, "cue", NONE);
         }
         let ins: HashSet<&str> = self
@@ -1053,7 +1078,8 @@ impl<'a> Reader<'a> {
         let mut reported = HashSet::new();
         let mut unmatched = Vec::new();
         for d in &self.dateranges {
-            if d.scte35_out.is_some()
+            if self.endlist
+                && d.scte35_out.is_some()
                 && !d.id.is_empty()
                 && !ins.contains(d.id.as_str())
                 && reported.insert(d.id.as_str())
@@ -1078,10 +1104,8 @@ impl<'a> Reader<'a> {
 
     fn media_playlist(&mut self) -> MediaPlaylist {
         let mut segments = std::mem::take(&mut self.segments);
-        for (k, s) in segments.iter_mut().enumerate() {
-            s.seq = self
-                .media_sequence
-                .saturating_add(u64::try_from(k).unwrap_or(u64::MAX));
+        for s in &mut segments {
+            s.seq = self.media_sequence.saturating_add(s.seq);
         }
         MediaPlaylist {
             version: self.version,

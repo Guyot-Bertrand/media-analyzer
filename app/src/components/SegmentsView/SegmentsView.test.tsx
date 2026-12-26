@@ -51,6 +51,7 @@ function engine(
   o: {
     segments?: number;
     missing?: number;
+    gap?: number;
     reconstructed?: number[];
     events?: number;
     /** Rang (à partir de 1) d'une balise `EXT-X-CUE-IN` non placée (après le dernier segment). */
@@ -69,6 +70,7 @@ function engine(
         rows: Array.from({ length: Math.max(0, Math.min(r.count, total - r.from)) }, (_, k) => {
           const i = r.from + k;
           if (i === o.missing) return seg(i, { state: "missing", error: "404", size: null, led: "error", first_frame: null });
+          if (i === o.gap) return seg(i, { state: "missing", error: "gap", size: null, first_frame: null });
           // Segment reconstitué indexé : durée mesurée, début inconnu.
           if (o.reconstructed?.includes(i) === true) return seg(i, { reconstructed: true, measured: true, duration_s: 5.96, start_s: null });
           return seg(i);
@@ -322,6 +324,13 @@ describe("segments table", () => {
     renderWithApp(<SegmentsView />, { transport: engine({ segments: 0 }), state: READY });
     await waitFor(() => expect(screen.getByTestId("seg-segments")).toHaveTextContent("Aucun segment"));
     expect(screen.queryByText(/Choisissez un segment/)).toBeNull();
+  });
+
+  test("a segment declared absent (EXT-X-GAP) is an information, not an error", async () => {
+    covers("HLS.PARSE.02");
+    renderWithApp(<SegmentsView />, { transport: engine({ gap: 3 }), state: READY });
+    await waitFor(() => expect(segRow(3)).toHaveAttribute("data-led", "info"));
+    expect(segRow(3)).toHaveTextContent("absent (déclaré par EXT-X-GAP)");
   });
 
   test("a missing segment has no first picture: Enter says so", async () => {

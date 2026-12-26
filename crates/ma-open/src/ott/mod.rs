@@ -29,6 +29,7 @@
 //! - **Mémoire** : la table vit en mémoire, bornée par [`MAX_SEGMENTS`] (de l'ordre de 300 octets
 //!   par ligne, URI comprise : environ 60 Mo à la borne).
 
+mod capped;
 mod control;
 pub mod copy;
 mod dash;

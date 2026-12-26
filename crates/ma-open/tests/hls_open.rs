@@ -675,6 +675,56 @@ fn unreachable_rendition_playlist_is_reported() {
     );
 }
 
+/// `ott-segment-lost` cite le numéro de séquence, comme le contrôle, et la ligne de la table
+/// (T-I3).
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn lost_segment_is_named_by_its_sequence_number() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 4);
+    spec.window = Some((1, 3));
+    spec.removed.push((0, 2));
+    let env = env(&spec);
+    let m = env.manifest();
+    let media = env.variant(&m, 0);
+    wait_end(&*media).unwrap();
+    let msgs = messages(&*media);
+    let lost: Vec<_> = msgs.iter().filter(|m| m.id == "ott-segment-lost").collect();
+    assert_eq!(lost.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(param(lost[0], "segment"), Some(&Param::UInt(1)));
+    assert_eq!(param(lost[0], "number"), Some(&Param::UInt(2)));
+    media.close();
+}
+
+/// Segment `EXT-X-GAP` : ligne absente déclarée, sans requête ni erreur, discontinuité après
+/// (z2-I6).
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn declared_gap_opens_without_error() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 4);
+    spec.tags.push((1, "#EXT-X-GAP".into()));
+    let env = env(&spec);
+    let m = env.manifest();
+    let media = env.variant(&m, 0);
+    wait_end(&*media).unwrap();
+    let table = media.ott().unwrap().table.clone().unwrap();
+    let rows = table.rows(0, 10);
+    assert_eq!(
+        rows.iter().map(|r| r.gap).collect::<Vec<_>>(),
+        [false, true, false, false]
+    );
+    assert!(rows[1].virt.is_empty());
+    assert!(rows[2].marks.after_missing);
+    let msgs = messages(&*media);
+    assert!(
+        !msgs.iter().any(|m| m.severity == Severity::Error),
+        "{:?}",
+        ids(&msgs)
+    );
+    let gap = format!("/{}", env.fx.segment(0, 1));
+    assert!(env.server.requests().iter().all(|(_, p, _)| *p != gap));
+    media.close();
+}
+
 #[ma_trace::covers("HLS.ENC.01")]
 #[test]
 fn aes128_variant_not_indexed() {

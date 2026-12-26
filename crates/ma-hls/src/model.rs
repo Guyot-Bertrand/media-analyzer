@@ -148,7 +148,8 @@ impl MediaPlaylist {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MediaSegment {
     pub line: u32,
-    /// Numéro de séquence : `EXT-X-MEDIA-SEQUENCE` + rang dans la playlist.
+    /// Numéro de séquence : `EXT-X-MEDIA-SEQUENCE` + rang dans la playlist (segments écartés à
+    /// la lecture compris).
     pub seq: u64,
     pub uri: Uri,
     /// Durée déclarée (`EXTINF`), en secondes.
@@ -156,6 +157,9 @@ pub struct MediaSegment {
     pub byterange: Option<ByteRange>,
     /// `EXT-X-DISCONTINUITY` précède ce segment.
     pub discontinuity: bool,
+    /// `EXT-X-GAP` précède ce segment : déclaré absent, à ne pas charger (révision de la RFC 8216,
+    /// §4.4.4.7).
+    pub gap: bool,
     /// `EXT-X-MAP` en vigueur, partagée par les segments qu'elle couvre.
     pub map: Option<Arc<MapRef>>,
     /// Dernière `EXT-X-KEY` en vigueur, partagée par les segments qu'elle couvre (`None` sans clé

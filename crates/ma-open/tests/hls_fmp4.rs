@@ -668,6 +668,7 @@ fn reconstructed_boundary_tfdt_gap_is_soft() {
             declared_duration: None,
             byterange: None,
             discontinuity: false,
+            gap: false,
             key: None,
             init: None,
             dash: None,

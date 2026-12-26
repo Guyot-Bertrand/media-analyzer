@@ -1590,6 +1590,10 @@ impl Builder {
             if ticker.tick() {
                 return Err(cancelled(stored));
             }
+            if seg.gap {
+                // Déclaré absent (`EXT-X-GAP`) : rien à copier.
+                continue;
+            }
             if let Some(map) = &seg.map {
                 self.resource(&map.uri, stored, CopyKind::Init, map.byterange.is_some())?;
             }

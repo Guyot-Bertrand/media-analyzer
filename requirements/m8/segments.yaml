@@ -65,7 +65,8 @@
     - La dernière image d'avant un segment perdu est marquée endommagée quand le PES a pu perdre sa fin (la suite de la piste reprend au milieu d'un PES) ; les octets d'après ne lui sont jamais ajoutés.
     - Les images des segments sains se lisent toutes, même voisines d'un segment perdu en cours de lecture, et le contrôle de syntaxe va jusqu'au bout.
     - Des octets de synchro abîmés juste avant le segment perdu n'empêchent pas la lecture de reprendre après lui.
-    - Le message d'erreur cite le segment.
+    - Le message d'erreur cite le segment par le numéro montré dans la table (numéro de séquence en HLS), comme le contrôle du manifeste, et désigne sa ligne.
+    - Un segment reconstitué absent n'est qu'une information ; un segment déclaré absent (EXT-X-GAP) ne produit aucun message.
   levels: [unit, e2e]
   source: spec M8 §3.2, §7 ; plan M8a, Tâches 7 et 8
   status: implemented

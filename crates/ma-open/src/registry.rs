@@ -132,7 +132,7 @@ pub enum Location {
 }
 
 /// Variante (`EXT-X-STREAM-INF`, rang) ou rendu (`EXT-X-MEDIA`, rang) d'un manifeste.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum VariantRef {
     Variant(u32),
     Rendition(u32),

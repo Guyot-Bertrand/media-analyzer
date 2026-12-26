@@ -25,7 +25,7 @@ use ma_open::ott::{
     NetResolver, OttManifest, open_manifest, probe_head,
 };
 use ma_open::{FsResolver, Location, Resolver};
-use ma_testkit::hls::{HlsFixture, HlsSpec};
+use ma_testkit::hls::{HlsFixture, HlsKeySpec, HlsSpec};
 use ma_testkit::http::{Fault, TestServer};
 
 /// `CODECS` exact de `ts_ref` (HEVC Main 10, niveau 4).
@@ -96,6 +96,11 @@ impl Env {
         let p = self.fx.dir().join(path);
         let text = std::fs::read_to_string(&p).unwrap();
         std::fs::write(&p, f(text)).unwrap();
+    }
+
+    /// Remplace les octets du fichier `path` de la fixture.
+    fn rewrite_bytes(&self, path: &str, bytes: &[u8]) {
+        std::fs::write(self.fx.dir().join(path), bytes).unwrap();
     }
 
     /// `EXT-X-INDEPENDENT-SEGMENTS` dans la playlist maître.
@@ -685,6 +690,8 @@ fn live_reconstruction_first() {
     assert_eq!(lost.len(), 1, "{:?}", ids(&msgs));
     // Plan : 4 reconstitués, 3 listés, 3 reconstitués ; seg8 au rang 8.
     assert_eq!(uint(lost[0], "segment"), Some(8));
+    // Hors de la playlist : pas un défaut du manifeste (T-m2).
+    assert_eq!(lost[0].severity, Severity::Info);
     assert_eq!(
         param(lost[0], "reconstructed"),
         Some(&Param::Text("true".into()))
@@ -1188,5 +1195,424 @@ fn many_variants_sharing_playlists_stay_linear() {
         returned.saturating_duration_since(raised) < Duration::from_millis(500),
         "{:?}",
         returned.saturating_duration_since(raised)
+    );
+}
+
+// ------------------------------------------------------------------ relecture globale de M8 (zone 2)
+
+/// `variants` variantes de `ts_ref`, toutes avec une clé de méthode `method`.
+fn keyed_spec(variants: usize, method: &str) -> HlsSpec {
+    let mut spec = clean_spec(variants);
+    for v in &mut spec.variants {
+        v.key = Some(HlsKeySpec {
+            method: method.into(),
+            keyformat: None,
+        });
+    }
+    spec
+}
+
+/// Contenu tout en AES-128 : aucune tête lisible, mais durées et nombres de segments ne viennent
+/// que des playlists (z2-I1).
+#[ma_trace::covers("HLS.CHECK.04", "HLS.CHECK.05", "HLS.ENC.01")]
+#[test]
+fn encrypted_variants_keep_the_playlist_checks() {
+    let e = env_spec(&keyed_spec(2, "AES-128"));
+    e.rewrite(&e.fx.media(1), |t| {
+        t.replace("#EXTINF:2.000,", "#EXTINF:4.000,")
+            .replace("TARGETDURATION:2", "TARGETDURATION:4")
+    });
+    let msgs = messages(&e.run(&default_opts()));
+    let found = with_id(&msgs, "hls-duration-mismatch");
+    assert_eq!(found.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(uint(found[0], "variant"), Some(1));
+
+    // Base chiffrée, variantes 1 et 2 en clair : la 1re lisible sert de base aux têtes.
+    let mut spec = clean_spec(3);
+    spec.variants[0].key = keyed_spec(1, "AES-128").variants[0].key.clone();
+    spec.pts_shift.push(((2, 1), 3600));
+    let e = env_spec(&spec);
+    let msgs = messages(&e.run(&default_opts()));
+    assert_eq!(places(&msgs, "hls-segment-misaligned"), vec![(2, 1)]);
+    let m = with_id(&msgs, "hls-segment-misaligned")[0];
+    assert_eq!(uint(m, "base"), Some(1));
+}
+
+/// `SAMPLE-AES-CTR` : conteneur en clair, comme à l'ouverture de la variante (z2-I1).
+#[ma_trace::covers("HLS.CHECK.07", "HLS.ENC.01")]
+#[test]
+fn sample_aes_ctr_heads_are_read() {
+    let mut spec = HlsSpec::fmp4("hls_cmaf", 2, 5);
+    for v in &mut spec.variants {
+        v.key = keyed_spec(1, "SAMPLE-AES-CTR").variants[0].key.clone();
+    }
+    // Bien plus qu'une demi-image, quel que soit le timescale.
+    spec.tfdt_shift.push(((1, 3), 100_000));
+    let e = env_spec(&spec);
+    let msgs = messages(&e.run(&default_opts()));
+    assert_eq!(
+        places(&msgs, "hls-segment-misaligned"),
+        vec![(1, 3)],
+        "{:?}",
+        ids(&msgs)
+    );
+}
+
+/// Aucune tête de la base n'est lisible : la suivante la remplace, dans le contrôle et dans la
+/// table d'alignement (z2-M5).
+#[ma_trace::covers("HLS.CHECK.07")]
+#[test]
+fn unreadable_base_is_replaced_by_the_next_variant() {
+    let mut spec = clean_spec(3);
+    spec.removed = vec![(0, 0), (0, 1), (0, 2)];
+    spec.pts_shift.push(((2, 1), 3600));
+    let e = env_spec(&spec);
+    let m = e.manifest();
+    let mut table = AlignmentTable::from_manifest(&m).unwrap();
+    let mut msgs = Vec::new();
+    ManifestControl::run(
+        &m,
+        &default_opts(),
+        &e.resolver,
+        &AtomicBool::new(false),
+        &mut |ev| match ev {
+            ControlEvent::Message(m) => msgs.push(m),
+            ev => table.apply(ev),
+        },
+    );
+    assert_eq!(
+        places(&msgs, "hls-segment-misaligned"),
+        vec![(2, 1)],
+        "{:?}",
+        ids(&msgs)
+    );
+    let found = with_id(&msgs, "hls-segment-misaligned")[0];
+    assert_eq!(uint(found, "base"), Some(1));
+    assert_eq!(table.base, 1);
+    let rows = table.rows(0, 10, 0.0);
+    assert_eq!(rows[1].offsets_ms, vec![None, Some(0.0), Some(40.0)]);
+}
+
+/// Init en 404, segments joignables : la variante ne se lit pas, le contrôle le dit une fois ;
+/// de même pour une variante dont les têtes ne sont pas lues (z2-I3).
+#[ma_trace::covers("HLS.CHECK.06")]
+#[test]
+fn init_unreachable() {
+    for key in [None, Some("AES-128")] {
+        let mut spec = HlsSpec::fmp4("hls_cmaf", 2, 5);
+        for v in &mut spec.variants {
+            v.key = key.and_then(|k| keyed_spec(1, k).variants[0].key.clone());
+        }
+        let e = env_spec(&spec);
+        e.server.fault(&e.fx.init(1, 0), Fault::NotFound);
+        let msgs = messages(&e.run(&default_opts()));
+        let found = with_id(&msgs, "hls-init-unreachable");
+        assert_eq!(found.len(), 1, "{key:?} : {:?}", ids(&msgs));
+        assert_eq!(found[0].severity, Severity::Error);
+        assert_eq!(uint(found[0], "variant"), Some(1));
+        assert_eq!(uint(found[0], "status"), Some(404));
+        match param(found[0], "uri") {
+            Some(Param::Text(u)) => assert!(u.ends_with("/v1/init0.mp4"), "{u}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(with_id(&msgs, "hls-segment-unreachable").is_empty());
+    }
+}
+
+/// Init joignable qui n'est pas un MP4 (page HTML en 200) : dit, avec sa raison (T-m3).
+#[ma_trace::covers("HLS.CHECK.06")]
+#[test]
+fn init_that_is_not_mp4() {
+    let e = env_spec(&HlsSpec::fmp4("hls_cmaf", 2, 5));
+    e.rewrite_bytes(&e.fx.init(1, 0), b"<html><body>Connexion</body></html>");
+    let msgs = messages(&e.run(&default_opts()));
+    let found = with_id(&msgs, "hls-init-unreadable");
+    assert_eq!(found.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(found[0].severity, Severity::Error);
+    assert_eq!(uint(found[0], "variant"), Some(1));
+    assert!(with_id(&msgs, "hls-init-unreachable").is_empty());
+}
+
+/// Segment servi sans aucun octet (z2-M8).
+#[ma_trace::covers("HLS.CHECK.06")]
+#[test]
+fn empty_segment() {
+    let e = env_spec(&clean_spec(2));
+    e.rewrite_bytes(&e.fx.segment(1, 1), b"");
+    let msgs = messages(&e.run(&default_opts()));
+    assert_eq!(
+        places(&msgs, "hls-segment-empty"),
+        vec![(1, 1)],
+        "{:?}",
+        ids(&msgs)
+    );
+    assert_eq!(
+        with_id(&msgs, "hls-segment-empty")[0].severity,
+        Severity::Error
+    );
+}
+
+/// Variantes fMP4 aux `CODECS` et `RESOLUTION` de `hls_cmaf`.
+fn cmaf_spec() -> HlsSpec {
+    let mut spec = HlsSpec::fmp4("hls_cmaf", 2, 5);
+    let real = [("avc1.64001e", (640, 360)), ("avc1.64000c", (320, 180))];
+    for (v, (codecs, size)) in spec.variants.iter_mut().zip(real) {
+        v.codecs = Some(codecs.into());
+        v.resolution = Some(size);
+        v.bandwidth = 50_000_000;
+    }
+    spec
+}
+
+/// fMP4 : profil et niveau lus dans l'init (z2-I4).
+#[ma_trace::covers("HLS.CHECK.09")]
+#[test]
+fn fmp4_codecs_mismatch() {
+    let e = env_spec(&cmaf_spec());
+    let msgs = messages(&e.run(&default_opts()));
+    assert!(msgs.is_empty(), "{:?}", ids(&msgs));
+
+    let mut spec = cmaf_spec();
+    spec.variants[0].codecs = Some("avc1.42c01e".into());
+    spec.variants[1].codecs = Some("hvc1.2.4.L120.90".into());
+    let e = env_spec(&spec);
+    let msgs = messages(&e.run(&default_opts()));
+    let mut found = with_id(&msgs, "hls-codecs-mismatch");
+    found.sort_by_key(|m| uint(m, "variant"));
+    assert_eq!(found.len(), 2, "{:?}", ids(&msgs));
+    assert_eq!(uint(found[0], "profile"), Some(0x64));
+    assert_eq!(uint(found[0], "level"), Some(0x1e));
+    assert_eq!(uint(found[1], "profile"), Some(0x64));
+    assert_eq!(uint(found[1], "level"), Some(0x0c));
+}
+
+/// Profil et niveau inconnus : le texte ne montre pas de zéros (z2-I4).
+#[ma_trace::covers("HLS.CHECK.09")]
+#[test]
+fn unknown_profile_is_not_shown_as_zero() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
+    for lang in ["fr", "en"] {
+        let text = std::fs::read_to_string(root.join(lang).join("engine.ftl")).unwrap();
+        let at = text.find("\nhls-codecs-mismatch =").unwrap();
+        let msg = &text[at..at + 400];
+        assert!(msg.contains("[0]"), "{lang} : {msg}");
+    }
+}
+
+/// Playlist média de `n` segments `<name><k>.ts` absents du serveur.
+fn missing_media(n: usize, name: &str) -> String {
+    let mut t = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:2\n");
+    for k in 0..n {
+        t.push_str(&format!("#EXTINF:2,\n{name}{k}.ts\n"));
+    }
+    t + "#EXT-X-ENDLIST\n"
+}
+
+/// Serveur qui refuse tous les segments : messages bornés par variante, chaque variante garde
+/// ses erreurs, et le reste est compté avec la gravité des messages écartés (T-I1).
+#[ma_trace::covers("HLS.CHECK.06")]
+#[test]
+fn control_messages_are_bounded_per_variant() {
+    const N: usize = 1_020;
+    let e = env_spec(&clean_spec(1));
+    let dir = e.fx.dir();
+    let mut master = String::from("#EXTM3U\n");
+    for v in 0..2 {
+        std::fs::write(
+            dir.join(format!("m{v}.m3u8")),
+            missing_media(N, &format!("x{v}_")),
+        )
+        .unwrap();
+        master.push_str(&format!("#EXT-X-STREAM-INF:BANDWIDTH=1\nm{v}.m3u8\n"));
+    }
+    std::fs::write(dir.join(e.fx.master()), master).unwrap();
+    let msgs = messages(&e.run(&default_opts()));
+    for v in 0..2u64 {
+        let lost = places(&msgs, "hls-segment-unreachable");
+        let own = lost.iter().filter(|p| p.0 == v).count();
+        assert_eq!(own, ma_hls::MAX_FINDINGS_PER_MESSAGE, "variante {v}");
+        let over: Vec<_> = with_id(&msgs, "hls-findings-capped")
+            .into_iter()
+            .filter(|m| uint(m, "variant") == Some(v))
+            .collect();
+        assert_eq!(over.len(), 1, "variante {v}");
+        assert_eq!(over[0].severity, Severity::Error);
+        assert_eq!(uint(over[0], "omitted"), Some(20));
+    }
+}
+
+/// Playlist média de texte `t`, au premier numéro de séquence `first`.
+fn with_media_sequence(t: &str, first: u64) -> String {
+    let mut out = String::new();
+    for l in t
+        .lines()
+        .filter(|l| !l.starts_with("#EXT-X-MEDIA-SEQUENCE"))
+    {
+        out.push_str(l);
+        out.push('\n');
+        if l == "#EXTM3U" {
+            out.push_str(&format!("#EXT-X-MEDIA-SEQUENCE:{first}\n"));
+        }
+    }
+    out
+}
+
+/// Contrôle de `e` sans reconstitution, et table d'alignement tenue par ses événements.
+fn run_with_table(e: &Env) -> (Vec<Message>, AlignmentTable) {
+    let m = e.manifest();
+    let mut table = AlignmentTable::from_manifest(&m).unwrap();
+    let mut msgs = Vec::new();
+    ManifestControl::run(
+        &m,
+        &ControlOptions {
+            reconstruct_live: false,
+            ..default_opts()
+        },
+        &e.resolver,
+        &AtomicBool::new(false),
+        &mut |ev| match ev {
+            ControlEvent::Message(m) => msgs.push(m),
+            ev => table.apply(ev),
+        },
+    );
+    (msgs, table)
+}
+
+/// Dernier segment très court : seul, il ne fait pas un débit crête (RFC 8216 §4.1, z2-I5).
+#[ma_trace::covers("HLS.CHECK.11")]
+#[test]
+fn short_last_segment_is_not_a_peak() {
+    let short_tail = |t: String| {
+        let at = t.rfind("#EXTINF:2.000,").unwrap();
+        format!("{}#EXTINF:0.040,{}", &t[..at], &t[at + 14..])
+    };
+    let e = env_spec(&clean_spec(1));
+    e.rewrite(&e.fx.media(0), short_tail);
+    let sizes = e.fx.segment_sizes(0).to_vec();
+    assert!(sizes[2] * 8 * 25 > 55_000_000, "{sizes:?}");
+    let msgs = messages(&e.run(&default_opts()));
+    assert!(msgs.is_empty(), "{:?}", ids(&msgs));
+
+    // Débit crête : le plus grand des groupes contigus de 1 à 3 s.
+    let mut spec = clean_spec(1);
+    spec.variants[0].bandwidth = 100_000;
+    let e = env_spec(&spec);
+    e.rewrite(&e.fx.media(0), short_tail);
+    let msgs = messages(&e.run(&default_opts()));
+    let found = with_id(&msgs, "hls-bandwidth-exceeded");
+    assert_eq!(found.len(), 1, "{:?}", ids(&msgs));
+    let groups = [
+        (0, sizes[0] as f64 * 8.0 / 2.0),
+        (1, sizes[1] as f64 * 8.0 / 2.0),
+        (1, (sizes[1] + sizes[2]) as f64 * 8.0 / 2.04),
+    ];
+    let (number, rate) = groups
+        .into_iter()
+        .reduce(|a, b| if b.1 > a.1 { b } else { a })
+        .unwrap();
+    assert_eq!(uint(found[0], "number"), Some(number));
+    let measured = uint(found[0], "measured").unwrap() as f64;
+    assert!((measured - rate).abs() <= 1.0, "{measured} contre {rate}");
+}
+
+/// Segment déclaré absent par `EXT-X-GAP` : ni demandé, ni en erreur (z2-I6).
+#[ma_trace::covers("HLS.CHECK.06")]
+#[test]
+fn declared_gap_is_not_probed() {
+    let mut spec = clean_spec(2);
+    spec.removed = vec![(1, 1)];
+    let e = env_spec(&spec);
+    e.rewrite(&e.fx.media(1), |t| {
+        t.replace(
+            "#EXTINF:2.000,\nseg1.ts",
+            "#EXT-X-GAP\n#EXTINF:2.000,\nseg1.ts",
+        )
+    });
+    let events = e.run(&default_opts());
+    let msgs = messages(&events);
+    assert!(msgs.is_empty(), "{:?}", ids(&msgs));
+    assert!(matches!(
+        events.last(),
+        Some(ControlEvent::Progress(p)) if *p >= 1.0
+    ));
+    let gap = format!("/{}", e.fx.segment(1, 1));
+    assert!(e.server.requests().iter().all(|(_, p, _)| *p != gap));
+}
+
+/// Numéros de séquence décalés d'une variante à l'autre pour les mêmes instants : permis
+/// (RFC 8216 §6.3.2). VOD : appariés par rang, sans message ; direct : décalage trouvé par les
+/// instants, une seule information (z2-I7).
+#[ma_trace::covers("HLS.CHECK.07")]
+#[test]
+fn shifted_media_sequence_is_not_a_misalignment() {
+    for live in [false, true] {
+        let mut spec = clean_spec(2);
+        spec.live = live;
+        spec.segments = 5;
+        let e = env_spec(&spec);
+        e.rewrite(&e.fx.media(1), |t| with_media_sequence(&t, 1));
+        e.independent();
+        let (msgs, table) = run_with_table(&e);
+        assert_eq!(
+            places(&msgs, "hls-segment-misaligned"),
+            vec![],
+            "direct {live}"
+        );
+        let shifted = with_id(&msgs, "hls-media-sequence-shifted");
+        assert_eq!(shifted.len(), usize::from(live), "{:?}", ids(&msgs));
+        if let Some(m) = shifted.first() {
+            assert_eq!(m.severity, Severity::Info);
+            assert_eq!(uint(m, "variant"), Some(1));
+            assert_eq!(uint(m, "base"), Some(0));
+            assert_eq!(param(m, "shift"), Some(&Param::Text("+1".into())));
+        }
+        let rows = table.rows(0, 10, 0.0);
+        assert_eq!(
+            rows.iter().map(|r| r.seq).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4]
+        );
+        for r in rows {
+            assert_eq!(r.offsets_ms, vec![Some(0.0), Some(0.0)], "direct {live}");
+            assert!(!r.reconstructed);
+        }
+    }
+}
+
+/// Décalage de numéros et un vrai défaut : le défaut reste dit, au bon numéro (z2-I7).
+#[ma_trace::covers("HLS.CHECK.07")]
+#[test]
+fn misalignment_is_still_found_behind_a_shift() {
+    let mut spec = clean_spec(2);
+    spec.live = true;
+    spec.segments = 5;
+    spec.pts_shift.push(((1, 2), 3600));
+    let e = env_spec(&spec);
+    e.rewrite(&e.fx.media(1), |t| with_media_sequence(&t, 7));
+    let (msgs, _) = run_with_table(&e);
+    let found = with_id(&msgs, "hls-segment-misaligned");
+    assert_eq!(found.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(uint(found[0], "number"), Some(9));
+    assert_eq!(uint(found[0], "segment"), Some(2));
+    assert_eq!(
+        param(found[0], "offset_ms"),
+        Some(&Param::Text("40.0".into()))
+    );
+}
+
+/// En direct, une playlist lue un peu plus tard a un segment de plus (z2-M1).
+#[ma_trace::covers("HLS.CHECK.05")]
+#[test]
+fn live_segment_counts_are_not_compared() {
+    let mut spec = clean_spec(2);
+    spec.live = true;
+    let e = env_spec(&spec);
+    e.rewrite(&e.fx.media(1), |t| {
+        t.replace("#EXTINF:2.000,\nseg2.ts\n", "")
+    });
+    let (msgs, _) = run_with_table(&e);
+    assert!(
+        with_id(&msgs, "hls-segment-count-mismatch").is_empty(),
+        "{:?}",
+        ids(&msgs)
     );
 }

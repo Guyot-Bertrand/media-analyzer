@@ -72,6 +72,8 @@ pub struct SegmentPlan {
     pub byterange: Option<ByteRange>,
     /// `EXT-X-DISCONTINUITY` précède ce segment.
     pub discontinuity: bool,
+    /// `EXT-X-GAP` : déclaré absent par la playlist, jamais demandé au serveur.
+    pub gap: bool,
     /// Clé en vigueur, partagée par tous les segments qui l'ont (une allocation par clé).
     pub key: Option<Arc<KeyInfo>>,
     /// Section d'initialisation du segment : rang dans la liste des inits
@@ -154,10 +156,14 @@ pub struct SegmentRow {
     pub dash: Option<DashSeg>,
     pub marks: SegmentMarks,
     pub key: Option<KeyInfo>,
+    /// Déclaré absent par la playlist (`EXT-X-GAP`) : `state` est `Missing` sans qu'aucune requête
+    /// ne soit partie, et ce n'est pas un défaut.
+    pub gap: bool,
     pub state: SegmentState,
 }
 
 /// Partie fixe d'une ligne.
+#[allow(clippy::struct_excessive_bools)] // marques indépendantes
 #[derive(Debug)]
 pub(crate) struct Fixed {
     pub(crate) seq: u64,
@@ -170,6 +176,8 @@ pub(crate) struct Fixed {
     /// Le segment est toute sa ressource (pas d'`EXT-X-BYTERANGE`).
     pub(crate) whole: bool,
     pub(crate) discontinuity: bool,
+    /// Déclaré absent par la playlist (`EXT-X-GAP`).
+    pub(crate) gap: bool,
     /// Clé partagée par les segments consécutifs qui ont la même.
     pub(crate) key: Option<Arc<KeyInfo>>,
     /// Section d'initialisation (rang dans `inits`).
@@ -178,6 +186,20 @@ pub(crate) struct Fixed {
     pub(crate) init_change: bool,
     /// Place dans le MPD ; `None` pour HLS.
     pub(crate) dash: Option<DashSeg>,
+}
+
+impl Fixed {
+    /// Numéro montré de la ligne : numéro de séquence en HLS ; `$Number$`, à défaut `$Time$`, à
+    /// défaut rang dans la Period en DASH.
+    pub(crate) fn shown_number(&self) -> u64 {
+        match &self.dash {
+            None => self.seq,
+            Some(d) => d
+                .number
+                .or(d.time)
+                .unwrap_or(self.seq & u64::from(u32::MAX)),
+        }
+    }
 }
 
 /// Partie fixe d'une section d'initialisation.
@@ -384,6 +406,7 @@ impl SegmentTable {
                 after_missing: d.after_missing,
             },
             key: f.key.as_deref().cloned(),
+            gap: f.gap,
             state,
         }
     }

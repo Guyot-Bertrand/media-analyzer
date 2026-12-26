@@ -199,9 +199,10 @@ fn sized_one(b: Option<ByteRange>, s: Result<SizedSeg, IoError>) -> SizedPiece {
     match (b, s) {
         (Some(b), _) if b.len > MAX_SEGMENT_BYTES => (0, None, Some(NetErrorKind::TooLarge), None),
         // Somme contrôlée avant le dimensionnement.
-        (Some(b), _) => (b.len, Some(b.offset..b.offset + b.len), None, None),
+        (Some(b), Ok(_)) => (b.len, Some(b.offset..b.offset + b.len), None, None),
         (None, Ok(s)) => (s.len, Some(0..s.len), None, s.bytes),
-        (None, Err(e)) => (0, None, Some(missing_kind(&e)), None),
+        // Une plage n'est pas demandée : seul un absent déclaré y est en échec.
+        (_, Err(e)) => (0, None, Some(missing_kind(&e)), None),
     }
 }
 
@@ -286,6 +287,7 @@ impl SegmentedSource {
     /// Celles de [`Self::build`] ; `InvalidData(OTT_TOO_MANY_SEGMENTS.id)` aussi au-delà de
     /// [`MAX_SEGMENTS`] inits, `InvalidData(OTT_PLAN_OVERFLOW.id)` pour un segment qui désigne un
     /// init inexistant ou un init repris après une autre suite.
+    #[allow(clippy::too_many_lines)] // une ligne par champ de la table
     pub fn build_with_inits(
         plan: Vec<SegmentPlan>,
         inits: Vec<InitPlan>,
@@ -296,10 +298,11 @@ impl SegmentedSource {
     ) -> Result<(SegmentedSource, Arc<SegmentTable>), IoError> {
         check_plan(&plan, &inits)?;
         let locality = plan_locality(&plan, resolver.allows_local_files());
-        let targets: Vec<(Url, Option<ByteRange>)> = plan
+        // Déclaré absent (`EXT-X-GAP`) : rien à demander.
+        let targets: Vec<(Url, Option<ByteRange>, bool)> = plan
             .iter()
-            .map(|p| (p.uri.clone(), p.byterange))
-            .chain(inits.iter().map(|x| (x.uri.clone(), x.byterange)))
+            .map(|p| (p.uri.clone(), p.byterange, p.gap))
+            .chain(inits.iter().map(|x| (x.uri.clone(), x.byterange, false)))
             .collect();
         let mut sized = size_all(&targets, &resolver, &cancel)?;
         let init_sized = sized.split_off(plan.len());
@@ -362,6 +365,7 @@ impl SegmentedSource {
                 source_range,
                 whole: p.byterange.is_none(),
                 discontinuity: p.discontinuity,
+                gap: p.gap,
                 key,
                 init: p.init,
                 init_change,
@@ -415,22 +419,30 @@ impl SegmentedSource {
 }
 
 /// Dimensionne chaque segment sans plage, sur `NET_CONNECTIONS` fils ; rend un résultat par
-/// segment (`Ok` sans requête pour une plage). Annulé : rend `Cancelled` sans attendre les fils,
+/// segment (`Ok` sans requête pour une plage, `Refused` sans requête pour un absent déclaré, 3e
+/// champ). Annulé : rend `Cancelled` sans attendre les fils,
 /// qui s'arrêtent d'eux-mêmes (même jeton, ou délais du client).
+#[allow(clippy::too_many_lines)] // une seule boucle : file, résultats, annulation
 fn size_all(
-    plan: &[(Url, Option<ByteRange>)],
+    plan: &[(Url, Option<ByteRange>, bool)],
     resolver: &Arc<dyn Resolver>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<Vec<Result<SizedSeg, IoError>>, IoError> {
     let todo: Arc<Vec<(usize, Url)>> = Arc::new(
         plan.iter()
             .enumerate()
-            .filter(|(_, p)| p.1.is_none())
+            .filter(|(_, p)| p.1.is_none() && !p.2)
             .map(|(i, p)| (i, p.0.clone()))
             .collect(),
     );
     let mut out: Vec<Option<Result<SizedSeg, IoError>>> = (0..plan.len())
         .map(|i| {
+            if plan[i].2 {
+                return Some(Err(IoError::Net {
+                    kind: NetErrorKind::Refused,
+                    url: shown_url(&plan[i].0),
+                }));
+            }
             plan[i].1.map(|b| {
                 Ok(SizedSeg {
                     len: b.len,

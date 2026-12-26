@@ -24,10 +24,12 @@ import { VirtualGrid, useGridScroll, type GridColumn } from "./VirtualGrid";
 
 /**
  * LED d'un segment : rouge s'il est absent, sinon l'état agrégé de ses messages. MPD : toujours
- * l'état du moteur ; absent sans message grave, une information.
+ * l'état du moteur ; absent sans message grave, une information. Absence déclarée par la playlist
+ * (`EXT-X-GAP`) : une information.
  */
 export function segmentLed(r: SegmentView): LedState {
   if (r.state !== "missing") return LED_OF_STATE[r.led];
+  if (r.error === "gap") return "info";
   if (!hasPeriod(r)) return "err";
   return r.led === "error" || r.led === "warning" ? LED_OF_STATE[r.led] : "info";
 }
@@ -83,6 +85,8 @@ export function useMissingReason(): (error: string | null) => string {
         return t("seg-error-cancelled");
       case "refused":
         return t("seg-error-refused");
+      case "gap":
+        return t("seg-error-gap");
       default:
         return error;
     }

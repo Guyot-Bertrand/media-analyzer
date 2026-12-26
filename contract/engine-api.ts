@@ -2204,7 +2204,8 @@ measured: boolean,
 size: number | null, state: SegmentStateName,
 /**
  * Échec d'un segment `missing` : statut HTTP (« 404 ») ou genre (`timeout`,
- * `unreachable`, `certificate`, `protocol`, `too_large`, `cancelled`, `refused`).
+ * `unreachable`, `certificate`, `protocol`, `too_large`, `cancelled`, `refused`), ou `gap` : absent
+ * déclaré par la playlist (`EXT-X-GAP`), jamais demandé, ce n'est pas un défaut.
  */
 error: string | null,
 /**

@@ -468,6 +468,7 @@ impl Maker {
             declared_duration: None,
             byterange: None,
             discontinuity: false,
+            gap: false,
             key: self.key.clone(),
             init: None,
             dash: None,

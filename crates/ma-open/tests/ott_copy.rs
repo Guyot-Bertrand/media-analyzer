@@ -570,6 +570,21 @@ fn partial_copy_does_not_go_back_to_the_server() {
     assert_eq!(server.requests().len(), before, "aucune requête");
 }
 
+/// Segment `EXT-X-GAP` : ni demandé ni compté absent de la copie (z2-I6).
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn declared_gap_is_not_copied_nor_missing() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 4);
+    spec.tags.push((1, "#EXT-X-GAP".into()));
+    spec.removed = vec![(0, 1)];
+    let fx = HlsFixture::build(&spec);
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    assert_eq!(count(&p, CopyKind::Segment), 3);
+    let dest = tempfile::tempdir().unwrap();
+    assert_eq!(missing_urls(&copy(&p, dest.path())), []);
+}
+
 #[ma_trace::covers("NET.DL.02")]
 #[test]
 fn missing_segment_listed_copy_continues() {
