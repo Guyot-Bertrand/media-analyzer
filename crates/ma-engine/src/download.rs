@@ -1144,7 +1144,7 @@ fn budget_cause(c: BudgetCause) -> &'static str {
         BudgetCause::Text => "text",
         BudgetCause::Segments => "segments",
         BudgetCause::Rewrite => "rewrite",
-        BudgetCause::UrisPerLine => "uris",
+        BudgetCause::UrisPerLine | BudgetCause::UrisPerElement => "uris",
         BudgetCause::Plan => "plan",
         BudgetCause::Dirs => "dirs",
     }

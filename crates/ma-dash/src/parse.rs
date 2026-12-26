@@ -10,7 +10,7 @@ use quick_xml::NsReader;
 use quick_xml::events::{BytesStart, Event as XEvent};
 use quick_xml::name::ResolveResult;
 
-const XML_1_0: quick_xml::XmlVersion = quick_xml::XmlVersion::Implicit1_0;
+pub(crate) const XML_1_0: quick_xml::XmlVersion = quick_xml::XmlVersion::Implicit1_0;
 
 use crate::messages::{
     DASH_ELEMENT_MISPLACED, DASH_ESSENTIAL_PROPERTY, DASH_FINDINGS_CAPPED,
@@ -195,7 +195,7 @@ fn build(text: &str) -> Result<Builder<'_>, DashError> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Ns {
+pub(crate) enum Ns {
     Dash,
     Silent,
     Unknown,
@@ -1246,29 +1246,53 @@ fn attach(parent: &mut Kind, kind: Kind, pos: Pos, content: &str) {
 }
 
 /// Texte d'un élément à partir de son contenu brut (revue M3) : commentaires retirés, sections
-/// CDATA gardées telles quelles, texte déséchappé (entités prédéfinies), espaces de bord retirés.
+/// CDATA gardées telles quelles, texte déséchappé (entités prédéfinies ; gardé tel quel si une autre
+/// y figure), espaces de bord retirés.
 fn element_text(raw: &str) -> String {
-    let unescape = |t: &str| {
-        quick_xml::escape::unescape(t).map_or_else(|_| t.to_owned(), std::borrow::Cow::into_owned)
-    };
     let mut out = String::new();
+    pieces(raw, |t, cdata| match unescaped(t, cdata) {
+        Some(v) => out += &v,
+        None => out += t,
+    });
+    out.trim().to_owned()
+}
+
+/// Comme [`element_text`] ; `None` si une entité n'est pas lisible.
+pub(crate) fn text_value(raw: &str) -> Option<String> {
+    let mut out = Some(String::new());
+    pieces(raw, |t, cdata| match (unescaped(t, cdata), &mut out) {
+        (Some(v), Some(o)) => *o += &v,
+        _ => out = None,
+    });
+    out.map(|o| o.trim().to_owned())
+}
+
+fn unescaped(t: &str, cdata: bool) -> Option<std::borrow::Cow<'_, str>> {
+    if cdata {
+        return Some(t.into());
+    }
+    quick_xml::escape::unescape(t).ok()
+}
+
+/// Morceaux de texte d'un contenu brut, dans l'ordre (`true` : section CDATA) ; commentaires et
+/// balises sautés.
+fn pieces<'t>(raw: &'t str, mut each: impl FnMut(&'t str, bool)) {
     let mut rest = raw;
     while let Some(i) = rest.find('<') {
-        out += &unescape(&rest[..i]);
+        each(&rest[..i], false);
         let tail = &rest[i..];
         if let Some(t) = tail.strip_prefix("<!--") {
             rest = t.find("-->").map_or("", |e| &t[e + 3..]);
         } else if let Some(t) = tail.strip_prefix("<![CDATA[") {
             let e = t.find("]]>").unwrap_or(t.len());
-            out += &t[..e];
+            each(&t[..e], true);
             rest = t.get(e + 3..).unwrap_or("");
         } else {
             // Élément enfant : ignoré jusqu'à son `>`.
             rest = tail.find('>').map_or("", |e| &tail[e + 1..]);
         }
     }
-    out += &unescape(rest);
-    out.trim().to_owned()
+    each(rest, false);
 }
 
 fn parent_tag(k: &Kind) -> Tag {
@@ -1296,7 +1320,7 @@ fn seg_info(k: &mut Kind) -> Option<&mut SegmentInfoDecl> {
     }
 }
 
-fn ns_kind(ns: &ResolveResult<'_>) -> Ns {
+pub(crate) fn ns_kind(ns: &ResolveResult<'_>) -> Ns {
     match ns {
         ResolveResult::Unbound => Ns::Dash,
         ResolveResult::Bound(n) => {

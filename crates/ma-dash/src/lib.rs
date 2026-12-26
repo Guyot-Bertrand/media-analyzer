@@ -28,6 +28,7 @@ mod rules;
 mod segment_info;
 mod template;
 mod time;
+mod uris;
 mod xml;
 
 pub use addressing::{
@@ -56,6 +57,10 @@ pub use segment_info::{
 };
 pub use template::{MAX_FORMAT_WIDTH, Template};
 pub use time::{DateTime, Nanos, format_datetime, parse_datetime, parse_duration};
+pub use uris::{
+    MAX_MPD_URIS, MAX_URI_SCOPE_BYTES, MAX_URIS_PER_ELEMENT, MpdUri, mpd_uris,
+    mpd_uris_cancellable, uri_value,
+};
 pub use url::Url;
 pub use xml::{decode, is_mpd};
 

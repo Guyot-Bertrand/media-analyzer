@@ -213,4 +213,63 @@ impl Template {
         }
         Some(out)
     }
+
+    /// Vrai si le développement dépend de la Representation (`$RepresentationID$`, `$Bandwidth$`).
+    #[must_use]
+    pub fn varies_by_representation(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|p| matches!(p, Part::Id(Ident::RepresentationId | Ident::Bandwidth, _)))
+    }
+
+    /// Vrai si le modèle porte `$RepresentationID$`.
+    #[must_use]
+    pub fn uses_representation_id(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|p| matches!(p, Part::Id(Ident::RepresentationId, _)))
+    }
+
+    /// Vrai si une valeur substituée pourrait achever un encodage en pourcentage (`%$Number$E`
+    /// donne `%2E` pour le numéro 2) : le texte développé change alors de sens selon la valeur.
+    #[must_use]
+    pub fn splits_escape(&self) -> bool {
+        self.parts.windows(2).any(|w| match w {
+            [Part::Lit(s), Part::Id(..)] => s.bytes().rev().take(2).any(|b| b == b'%'),
+            _ => false,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn representation_values_and_split_escapes() {
+        let t = Template::parse("$RepresentationID$/$Number%03d$").unwrap();
+        assert_eq!(t.expand("a/..", 7, 0, 0).unwrap(), "a%2F../007");
+        assert!(t.varies_by_representation() && t.uses_representation_id());
+        let t = Template::parse("$Bandwidth$").unwrap();
+        assert!(t.varies_by_representation() && !t.uses_representation_id());
+        assert!(
+            !Template::parse("$Time$")
+                .unwrap()
+                .varies_by_representation()
+        );
+        for (raw, split) in [
+            ("%$Number$E", true),
+            ("a%2$Number$", true),
+            ("%2F$Number$", false),
+            ("$Number$%2F", false),
+            // Deux identifiants : le premier peut finir l'encodage, comme un texte.
+            ("%$Time$$Number$", true),
+        ] {
+            assert_eq!(
+                Template::parse(raw).unwrap().splits_escape(),
+                split,
+                "{raw}"
+            );
+        }
+    }
 }

@@ -3,18 +3,47 @@
 //! des segments (`segments`) borné et sans panique, aux extrémités de chaque liste ; contrôles
 //! (`check`) sans panique, constats bornés par message ; fenêtre d'un direct (`live_window`) à
 //! une heure fixe, sans panique ; constats des `BaseURL` bornés par message ; URL d'un segment
-//! bornée (`MAX_URL_BYTES` plus la base) ; liste acceptée : chaque `media` jointe.
+//! bornée (`MAX_URL_BYTES` plus la base) ; liste acceptée : chaque `media` jointe ; places des URI
+//! (`mpd_uris`, copie locale) : dans le texte, dans l'ordre, disjointes, bornées, relisibles.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use ma_dash::{
-    AddressingKind, MAX_FINDINGS_PER_MESSAGE, MAX_SEGMENTS_PER_REPRESENTATION, MAX_URL_BYTES,
-    RepRef, Url, base_url_findings, check, is_mpd, live_window, messages, parse, parse_datetime,
-    segments,
+    AddressingKind, MAX_FINDINGS_PER_MESSAGE, MAX_MPD_URIS, MAX_SEGMENTS_PER_REPRESENTATION,
+    MAX_URL_BYTES, RepRef, Url, base_url_findings, check, is_mpd, live_window, messages, mpd_uris,
+    parse, parse_datetime, segments, uri_value,
 };
+
+/// Places des URI d'un texte quelconque : ce que la copie locale remplace, sans jamais déborder.
+fn uris(text: &str) {
+    let Ok(found) = mpd_uris(text) else { return };
+    assert!(found.len() <= MAX_MPD_URIS);
+    for u in &found {
+        // Une plage hors du texte ou au milieu d'un caractère paniquerait ici.
+        let raw = &text[u.range.clone()];
+        assert_eq!(text.as_bytes()[u.tag], b'<');
+        assert!(u.tag < u.range.start);
+        assert!(!raw.contains('<') || u.attr.is_none());
+        let _ = uri_value(raw, u.attr.is_some());
+        assert!(u.base_chain.len() <= 4);
+        assert!(!u.remote || u.base_chain.is_empty());
+        for b in &u.base_chain {
+            let _ = uri_value(&text[b.clone()], false);
+        }
+    }
+    // Même place (valeur héritée) ou place suivante, jamais un chevauchement.
+    assert!(
+        found
+            .windows(2)
+            .all(|w| w[0].range == w[1].range || w[0].range.end <= w[1].range.start)
+    );
+}
 
 fuzz_target!(|data: &[u8]| {
     let _ = is_mpd(data);
+    if let Ok(text) = std::str::from_utf8(data) {
+        uris(text);
+    }
     let base = Url::parse("http://h/p/manifest.mpd").expect("base constante");
     if let Ok((mpd, findings)) = parse(data, &base) {
         // Une ligne au plus par octet (UTF-16 : moins encore).
