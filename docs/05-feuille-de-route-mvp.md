@@ -708,6 +708,7 @@ Points ouverts à la clôture de la Tâche 18 (mesures : `21-mesures-m8d.md`) :
 - **Dette DASH (relecture du lot 3)** : la tolérance d'arrondi entre Period croît d'1 ms par Period sans `@start`, sans plafond ; avec 200 Period de ce type, un recouvrement de 150 ms n'est plus dit (n1).
 - **Dette de l'interface (relecture finale, zone 6)**, non corrigée :
   - Apostrophes droites et typographiques mêlées dans `fr/ui.ftl` (z6-m7), et espaces ordinaires devant certaines unités (« ms », « Mio ») avec « Mb/s » dans l'arbre contre « Mbit/s » dans les fenêtres de copie (z6-m8) : présentation seulement, une centaine de textes à reprendre d'un coup, hors d'une fin de jalon.
+  - « Annuler » perdu sur une simple coupure : la reconnexion automatique peut revenir pendant que la fenêtre « Ouvrir une URL » est encore affichée ; sa consigne « Reconnecter » reste alors, sans bouton (relecture du lot 6, n2). Sans conséquence : la liaison est revenue.
   - Échec de la lecture d'une boîte sans « Réessayer », onglet Octets compris (z6-m10) : choisir une autre boîte puis revenir relance la lecture.
   - « Aller à l'entrée » d'une table de boîte ne dit rien d'un numéro hors bornes (z6-m11) : aucun faux résultat.
   - Table des variantes : regroupement au coût quadratique (z6-m13), et vues d'alignement non virtualisées (z6-m14) : sensibles seulement à des milliers de Representations ; à traiter avec la virtualisation de la table, sur mesure.

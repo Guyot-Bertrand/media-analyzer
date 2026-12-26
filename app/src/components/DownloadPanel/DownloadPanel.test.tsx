@@ -200,9 +200,27 @@ describe("download panel", () => {
     expect(screen.getByTestId("open-url-field")).toHaveValue("https://cdn.lab/x.ts");
     const failure = screen.getByTestId("open-url-failure");
     expect(failure).toHaveTextContent(said);
-    expect(failure).toHaveTextContent("L’annulation n’a pas été transmise");
+    expect(failure).toHaveTextContent("L’annulation n’a pas été confirmée");
     expect(failure).toHaveTextContent("peut continuer");
     expect(failure).toHaveTextContent(button);
+  });
+
+  test("Cancel refused while the link is up never points to a “Reconnect” button that is not shown", async () => {
+    covers("NET.DL.01");
+    const transport = snapshot(new FakeTransport()).on("download_start", () => 4).on("download_info", () => info(4)).on("download_cancel", () => {
+      throw new TransportFailure("bad_request", "réponse du pont illisible");
+    });
+    renderApp(transport);
+    startDownload("https://cdn.lab/x.ts");
+    const panel = await screen.findByTestId("download-panel");
+    await act(async () => Promise.resolve());
+    act(() => transport.connect(true));
+    fireEvent.click(within(panel).getByTestId("download-cancel"));
+    const failure = await screen.findByTestId("open-url-failure");
+    expect(failure).toHaveTextContent("L’annulation n’a pas été confirmée");
+    expect(failure).toHaveTextContent("peut continuer dans le moteur");
+    expect(screen.queryByTestId("status-reconnect")).toBeNull();
+    expect(failure).not.toHaveTextContent("Reconnecter");
   });
 
   test("a file opened while the copy window is shown closes that window", async () => {

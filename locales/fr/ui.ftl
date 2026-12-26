@@ -2575,9 +2575,10 @@ download-rate = Débit : { $rate }/s
 download-cancel = Annuler
 download-cancel-tip = Arrêter le téléchargement : le fichier partiel est supprimé ; une copie locale garde ses fichiers complets, qu’une relance saute (Échap)
 download-taken-over = Application ouverte dans un autre onglet.
-download-cancel-lost = L’annulation n’a pas été transmise : le téléchargement peut continuer dans le moteur. { $state ->
+download-cancel-lost = L’annulation n’a pas été confirmée : le téléchargement peut continuer dans le moteur. { $state ->
     [taken-over] Pour reprendre la main, fermer cette fenêtre, puis « Reprendre ici » dans la barre d’état.
-   *[down] Pour rétablir la liaison, fermer cette fenêtre, puis « Reconnecter » dans la barre d’état.
+    [down] Pour rétablir la liaison, fermer cette fenêtre, puis « Reconnecter » dans la barre d’état.
+   *[other] {""}
 }
 download-live = { $kind ->
     [dash] MPD en direct

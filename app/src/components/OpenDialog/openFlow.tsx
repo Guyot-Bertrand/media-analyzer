@@ -424,7 +424,10 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     const { message, detail } = failureText(f);
     if (!cancelLost) return { message, detail };
     const taken = store.getState().connection === "taken-over";
-    return { message: taken ? t("download-taken-over") : message, detail: t("download-cancel-lost", { state: taken ? "taken-over" : "down" }) };
+    // « Reconnecter » n'existe que liaison perdue : un autre échec du transport n'y renvoie pas.
+    const down = f instanceof TransportFailure && f.kind === "disconnected";
+    const state = taken ? "taken-over" : down ? "down" : "other";
+    return { message: taken ? t("download-taken-over") : message, detail: t("download-cancel-lost", { state }) };
   };
 
   // Application à fenêtre : abonnements aux fichiers, puis fichier de la commande (dans cet ordre).

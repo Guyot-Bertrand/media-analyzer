@@ -2574,10 +2574,11 @@ download-files-unknown = Files: { $done }
 download-rate = Rate: { $rate }/s
 download-cancel = Cancel
 download-cancel-tip = Stop the download: the partial file is deleted; a local copy keeps its complete files, which a new run skips (Esc)
-download-taken-over = Application opened in another tab.
-download-cancel-lost = The cancellation did not reach the engine: the download may still be running there. { $state ->
+download-taken-over = Application open in another tab.
+download-cancel-lost = The cancellation was not confirmed: the download may still be running in the engine. { $state ->
     [taken-over] To take over again, close this window, then “Resume here” in the status bar.
-   *[down] To restore the link, close this window, then “Reconnect” in the status bar.
+    [down] To restore the link, close this window, then “Reconnect” in the status bar.
+   *[other] {""}
 }
 download-live = { $kind ->
     [dash] Live MPD
