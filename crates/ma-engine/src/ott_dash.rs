@@ -672,21 +672,23 @@ fn each_element<'a>(m: &'a DashModel, see: &mut impl FnMut(&'a MpdPos)) {
 
 // ------------------------------------------------------------------ segments calculés
 
-/// Page des segments calculés de la variante `variant` (`Engine::computed_segments`).
+/// Page des segments calculés de `which` (`Engine::computed_segments`) ; `text` : le MPD.
 ///
 /// # Errors
-/// `InvalidRequest { variant }`.
+/// `InvalidRequest { variant }`, `InvalidRequest { rendition }`.
 pub(crate) fn computed_segments(
     dash: &DashState,
-    variant: u32,
+    text: &str,
+    which: VariantRef,
     from: u32,
     count: u32,
 ) -> Result<ComputedPage, ApiError> {
-    let r = dash
-        .rep(VariantRef::Variant(variant))
-        .ok_or(ApiError::InvalidRequest {
-            field: RequestField::Variant,
-        })?;
+    let r = dash.rep(which).ok_or(ApiError::InvalidRequest {
+        field: match which {
+            VariantRef::Variant(_) => RequestField::Variant,
+            VariantRef::Rendition(_) => RequestField::Rendition,
+        },
+    })?;
     let m = &dash.model;
     let Ok((segs, _)) = m.segments_at(&mut m.segmenter(), r, dash.now()) else {
         return Ok(ComputedPage::default());
@@ -713,24 +715,26 @@ pub(crate) fn computed_segments(
         })
         .collect();
     Ok(ComputedPage {
-        anchor_line: timeline_line(m, r).unwrap_or_else(|| segs.anchor().line),
+        anchor_line: timeline(m, r).map_or_else(
+            || segs.anchor().open_end_line(text),
+            |p| p.open_end_line(text),
+        ),
         total,
         capped: segs.capped(),
         rows,
     })
 }
 
-/// Ligne de la `SegmentTimeline` en vigueur : celle du niveau le plus bas qui en a une.
-fn timeline_line(m: &DashModel, r: RepRef) -> Option<u32> {
+/// Position de la `SegmentTimeline` en vigueur : celle du niveau le plus bas qui en a une.
+fn timeline(m: &DashModel, r: RepRef) -> Option<&MpdPos> {
     let levels = [
         &m.rep(r).segment_info,
         &m.set(r).segment_info,
         &m.mpd.periods[r.period as usize].segment_info,
     ];
-    levels.into_iter().find_map(|i| {
-        let t = i.template.as_ref()?.common.timeline.as_ref()?;
-        Some(t.pos.line)
-    })
+    levels
+        .into_iter()
+        .find_map(|i| Some(&i.template.as_ref()?.common.timeline.as_ref()?.pos))
 }
 
 // ------------------------------------------------------------------ table des segments

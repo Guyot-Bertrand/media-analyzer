@@ -8,7 +8,7 @@ import { covers } from "../../test/covers";
 import { syntheticDataEngine, syntheticFrameData } from "../../test/fixtures/syntheticData";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { syntheticEvent, syntheticSegment } from "../../test/fixtures/syntheticOtt";
-import { dashSegment } from "../../test/fixtures/syntheticDash";
+import { dashSegment, syntheticDashTree } from "../../test/fixtures/syntheticDash";
 import { ottVariant, syntheticOttTree } from "../../test/fixtures/syntheticTree";
 import { renderWithApp } from "../../test/render";
 import { DataPanel } from "./DataPanel";
@@ -175,6 +175,23 @@ describe("data panel of a variant", () => {
 });
 
 describe("data panel of a manifest without an analyzed variant", () => {
+  test("a live MPD is live by its type, not by a tag of HLS", () => {
+    covers("DATA.SEG.01", "UI.DASH.MANIFEST.01");
+    const show = (live: boolean): string[] => {
+      const { unmount } = renderWithApp(<DataPanel manifest={syntheticDashTree({ live, analyzed: null }).root} analyzed={null} />, {
+        state: { sessionId: 1, session: syntheticReadySession(1) },
+      });
+      const tips = [...row("data-man-type").querySelectorAll("[data-tip]")].map((x) => x.getAttribute("data-tip") ?? "");
+      const said = [value("data-man-type"), ...tips];
+      unmount();
+      return said;
+    };
+    const live = show(true);
+    expect(live[0]).toBe('Direct (type="dynamic")');
+    expect(show(false)[0]).toBe('VOD (liste close)');
+    expect(live.join(" ")).not.toContain("ENDLIST");
+  });
+
   test("only the Manifest tab: master manifest, then the playlist selected in the tree", () => {
     covers("DATA.SEG.01", "UI.MANIFEST.01");
     const tree = syntheticOttTree([ottVariant(0), ottVariant(1, { error: "404", resolution: [1280, 720], bandwidth: 3_000_000 })], { live: true }).root;

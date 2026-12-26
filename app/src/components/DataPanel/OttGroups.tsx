@@ -13,6 +13,7 @@ import { useApp, useAppStore, useClient } from "../../store/context";
 import { EventSource, eventSummary } from "../SegmentsView/SegmentDetail";
 import { EVENT_KIND_NAME, NBSP, ORIGIN_LETTER, dashPlace, hasPeriod, originOf, seconds, showEvent, timecode, uriParts } from "../SegmentsView/format";
 import { useOttVersion } from "../SegmentsView/paged";
+import { isDash } from "../StructureTree/dash";
 import { bandwidthLabel, durationLabel, ottNodes, variantLabel } from "../StructureTree/tree";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { Group, Pending } from "./Group";
@@ -196,6 +197,7 @@ export function ManifestGroups({ manifest }: { manifest: StructureNode }): JSX.E
   const renditions = ottNodes(manifest).filter((c) => c.kind.type === "rendition");
   const unreachable = variants.filter((c) => c.kind.type === "variant" && c.kind.error !== null).length;
   const live = k.type === "manifest" && k.live;
+  const mpd = isDash(manifest);
   const encrypted = k.type === "manifest" && k.encrypted;
   const ref = target?.playlist ?? null;
   const chosen =
@@ -212,7 +214,7 @@ export function ManifestGroups({ manifest }: { manifest: StructureNode }): JSX.E
       <Group id="manifest" titleId="data-group-manifest">
         <KeyValue keyId="data-man-url" tipId="data-man-url-tip" value={file === null ? dash() : file.path} raw />
         <KeyValue keyId="data-man-format" tipId="data-man-format-tip" value={k.type === "manifest" ? k.format.toUpperCase() : dash()} raw />
-        <KeyValue keyId="data-man-type" tipId="data-man-type-tip" value={t(live ? "data-man-live" : "data-man-vod")} mono={false} />
+        <KeyValue keyId="data-man-type" tipId={mpd ? "data-man-type-dash-tip" : "data-man-type-tip"} value={t(live ? (mpd ? "data-man-live-dash" : "data-man-live") : "data-man-vod")} mono={false} />
         <KeyValue
           keyId="data-man-variants"
           tipId="data-man-variants-tip"

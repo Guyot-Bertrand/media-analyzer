@@ -1,8 +1,8 @@
 // Parties communes de la vue Manifeste d'une playlist HLS et d'un MPD : barre d'outils (lecture
 // seule, nombre de lignes, copie), barre de l'URL et des compteurs, légende, compteur de la marge,
 // navigation au clavier et ligne ramenée dans la vue.
-import type { ManifestLine, ManifestText } from "@contract";
-import { useMemo, type JSX, type ReactNode } from "react";
+import type { LineCounts, ManifestText } from "@contract";
+import type { JSX, ReactNode } from "react";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
@@ -10,13 +10,27 @@ import { scrollTopFor } from "../ReportTable/pages";
 import type { GridScroll } from "../SegmentsView/VirtualGrid";
 import { Tooltip } from "../Tooltip/Tooltip";
 
+/** Messages d'une ligne, ou de toutes. */
+export type Counts = Pick<LineCounts, "errors" | "warnings" | "infos">;
+
+/** Somme des messages de `all`. */
+export function totalOf(all: Iterable<Counts>): Counts {
+  const out = { errors: 0, warnings: 0, infos: 0 };
+  for (const x of all) {
+    out.errors += x.errors;
+    out.warnings += x.warnings;
+    out.infos += x.infos;
+  }
+  return out;
+}
+
 /** LED de la marge : la gravité la plus haute des messages de la ligne. */
 function marginLed(e: number, w: number): "err" | "warn" | "info" {
   return e > 0 ? "err" : w > 0 ? "warn" : "info";
 }
 
 /** Compteur des messages de la ligne `no` (clic délégué à la grille par `data-reveal`). */
-export function MarginCount({ line: x, no }: { line: ManifestLine; no: number }): JSX.Element {
+export function MarginCount({ counts: x, no }: { counts: Counts; no: number }): JSX.Element {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
   const led = marginLed(x.errors, x.warnings);
@@ -83,7 +97,9 @@ export function ManifestFrame({
   compact,
   playlist,
   text,
+  totals,
   tools,
+  originals,
   copyTip,
   copied,
   onCopy,
@@ -96,8 +112,12 @@ export function ManifestFrame({
   playlist: string;
   /** Texte lu ; `null` tant qu'il ne l'est pas. */
   text: ManifestText | null;
+  /** Messages de toutes ses lignes. */
+  totals: Counts;
   /** Début de la barre d'outils. */
   tools: ReactNode;
+  /** Lignes du texte d'origine. */
+  originals: number;
   copyTip: string;
   /** Issue de la dernière copie. */
   copied: boolean | null;
@@ -111,16 +131,7 @@ export function ManifestFrame({
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
   const n = (v: number): string => formatInt(v, l);
-  const sums = useMemo(() => {
-    const out = { originals: 0, err: 0, warn: 0, info: 0 };
-    for (const x of text?.lines ?? []) {
-      if (x.kind.type === "original") out.originals += 1;
-      out.err += x.errors;
-      out.warn += x.warnings;
-      out.info += x.infos;
-    }
-    return out;
-  }, [text]);
+  const sums = { err: totals.errors, warn: totals.warnings, info: totals.infos };
   return (
     <div className={compact ? "mf compact" : "mf"} data-testid="manifest-view" data-playlist={playlist}>
       <div role="toolbar" aria-label={t("manifest-toolbar")} className="mf-toolbar">
@@ -136,7 +147,7 @@ export function ManifestFrame({
         </Tooltip>
         {text !== null && (
           <span className="mf-meta mono" data-testid="mf-lines">
-            {t("manifest-lines", { n: sums.originals, count: n(sums.originals) })}
+            {t("manifest-lines", { n: originals, count: n(originals) })}
           </span>
         )}
         <Tooltip content={copyTip}>

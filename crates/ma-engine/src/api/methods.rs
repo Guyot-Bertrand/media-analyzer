@@ -31,8 +31,9 @@ use super::{
     ViewExport,
 };
 use super::{
-    AlignmentPage, CleanupSummary, ComputedPage, EventOrder, EventPage, ManifestRef, ManifestText,
-    OttMarks, SegmentDetail, SegmentPage, VariantsSummary, WorkspaceUsageView,
+    AlignmentPage, CleanupSummary, ComputedPage, EventOrder, EventPage, ManifestCounts,
+    ManifestRef, ManifestText, OttMarks, SegmentDetail, SegmentPage, VariantsSummary,
+    WorkspaceUsageView,
 };
 use super::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
 use super::{
@@ -617,6 +618,14 @@ request!(
     |r| (r.session, r.playlist, r.original.unwrap_or(false))
 );
 
+/// `manifest_counts` (ajout v1, M8d) : messages par ligne d'une playlist, sans relire son texte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ManifestCountsRequest {
+    pub session: SessionId,
+    pub playlist: ManifestRef,
+}
+request!(ManifestCountsRequest, manifest_counts -> Reply<ManifestCounts>, |r| (r.session, r.playlist));
+
 /// `variants` (M8a) : résumé des variantes et rendus du manifeste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct VariantsRequest {
@@ -624,19 +633,23 @@ pub struct VariantsRequest {
 }
 request!(VariantsRequest, variants -> Reply<VariantsSummary>, |r| (r.session));
 
-/// `computed_segments` (ajout v1, M8d) : page des segments calculés de la variante `variant`
-/// (DASH.SEG.02), à partir du rang `from` (à partir de 0) ; au plus `MAX_COMPUTED_PAGE` lignes.
+/// `computed_segments` (ajout v1, M8d) : page des segments calculés de la variante `variant`, ou du
+/// rendu `rendition` s'il est donné (`variant` est alors ignorée) (DASH.SEG.02), à partir du rang `from` (à partir de 0) ; au plus `MAX_COMPUTED_PAGE` lignes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ComputedSegmentsRequest {
     pub session: SessionId,
     pub variant: u32,
     pub from: u32,
     pub count: u32,
+    /// Rendu (Representation audio) au lieu d'une variante.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub rendition: Option<u32>,
 }
 request!(
     ComputedSegmentsRequest,
     computed_segments -> Reply<ComputedPage>,
-    |r| (r.session, r.variant, r.from, r.count)
+    |r| (r.session, r.variant, r.rendition, r.from, r.count)
 );
 
 /// `segment_alignment` (M8a) : page de l'alignement des segments entre variantes (HLS.CHECK.07),
@@ -912,6 +925,7 @@ macro_rules! with_json_methods {
             $crate::api::methods::OttMarksRequest,
             $crate::api::methods::ReconstructRequest,
             $crate::api::methods::ManifestTextRequest,
+            $crate::api::methods::ManifestCountsRequest,
             $crate::api::methods::VariantsRequest,
             $crate::api::methods::SegmentAlignmentRequest,
             $crate::api::methods::ComputedSegmentsRequest,

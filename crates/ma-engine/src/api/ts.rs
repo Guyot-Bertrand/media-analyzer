@@ -23,9 +23,9 @@ use super::methods::{
 };
 use super::methods::{
     AnalyzeRenditionRequest, AnalyzeVariantRequest, ComputedSegmentsRequest, EmptyWorkspaceRequest,
-    EventsRequest, ManifestTextRequest, OpenUrlRequest, OttMarksRequest, ReconstructRequest,
-    SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest, VariantsRequest,
-    WorkspaceUsageRequest,
+    EventsRequest, ManifestCountsRequest, ManifestTextRequest, OpenUrlRequest, OttMarksRequest,
+    ReconstructRequest, SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest,
+    VariantsRequest, WorkspaceUsageRequest,
 };
 use super::methods::{
     BoxBytesRequest, BoxDetailRequest, BoxesRequest, Mp4SummaryRequest, SetInitSegmentRequest,
@@ -68,13 +68,13 @@ use super::{
 use super::{
     AddressingName, AlignmentPage, AlignmentRow, BoxPosView, CleanupSummary, ComputedPage,
     ComputedSegmentLine, DashContentName, DashRepInfo, EventKindName, EventOrder, EventPage,
-    EventSourceView, EventView, ManifestElement, ManifestLine, ManifestLineKind, ManifestPos,
-    ManifestRef, ManifestText, Mp4Settings, NetErrorName, NetFailure, NetworkSettings,
-    OttEventBucket, OttFormatName, OttMarks, OttSettings, PeriodMark, PeriodSummary, PsiPacketView,
-    RenditionKindName, RenditionSummaryRow, SegmentBrief, SegmentDetail, SegmentMarkName,
-    SegmentOriginName, SegmentPage, SegmentPlace, SegmentStateName, SegmentTally, SegmentUnit,
-    SegmentUnitKind, SegmentView, SetSummary, VariantSummaryRow, VariantsSummary,
-    WorkspaceSettings, WorkspaceUsageView,
+    EventSourceView, EventView, LineCounts, ManifestCounts, ManifestElement, ManifestLine,
+    ManifestLineKind, ManifestPos, ManifestRef, ManifestText, Mp4Settings, NetErrorName,
+    NetFailure, NetworkSettings, OttEventBucket, OttFormatName, OttMarks, OttSettings, PeriodMark,
+    PeriodSummary, PsiPacketView, RenditionKindName, RenditionSummaryRow, SegmentBrief,
+    SegmentDetail, SegmentMarkName, SegmentOriginName, SegmentPage, SegmentPlace, SegmentStateName,
+    SegmentTally, SegmentUnit, SegmentUnitKind, SegmentView, SetSummary, VariantSummaryRow,
+    VariantsSummary, WorkspaceSettings, WorkspaceUsageView,
 };
 use super::{
     BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName, BoxPage,
@@ -336,6 +336,8 @@ pub const TYPES: &[TypeEntry] = contract_types![
     SetSummary,
     ComputedSegmentLine,
     ComputedPage,
+    LineCounts,
+    ManifestCounts,
     SegmentTally,
     SegmentPlace,
     PeriodMark,
@@ -428,6 +430,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     OttMarksRequest,
     ReconstructRequest,
     ManifestTextRequest,
+    ManifestCountsRequest,
     VariantsRequest,
     SegmentAlignmentRequest,
     ComputedSegmentsRequest,

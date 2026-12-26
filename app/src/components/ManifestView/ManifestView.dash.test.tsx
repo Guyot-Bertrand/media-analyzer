@@ -1,6 +1,6 @@
 // Vue Manifeste d'un MPD (UI.DASH.MANIFEST.01) : texte reçu exact et numéroté, éléments repliables,
 // segments calculés de la Representation choisie par pages, renvoi du rapport sur un élément.
-import type { ComputedPage, ComputedSegmentsRequest, DashRepInfo, ManifestText, StructureNode } from "@contract";
+import type { ComputedPage, ComputedSegmentsRequest, DashRepInfo, LineCounts, ManifestText, StructureNode } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { covers } from "../../test/covers";
@@ -9,21 +9,31 @@ import { computedPage, mpdLine, syntheticDashTree, syntheticMpdSource, synthetic
 import { syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { renderWithApp } from "../../test/render";
 import { ManifestView } from "./ManifestView";
+import { mpdRows, wrapOf } from "./mpd";
 import { XmlLexer, type XmlKind } from "./xml";
 
-/** Hauteur visible simulée de la liste : 40 lignes de 22 px. */
+// Découpe du texte en lignes affichées : la vraie, chaque appel noté.
+vi.mock("./mpd", async (original) => {
+  const real = await original<typeof import("./mpd")>();
+  return { ...real, mpdRows: vi.fn(real.mpdRows) };
+});
+
+/** Hauteur visible simulée de la liste : 40 lignes de 22 px, sauf dans un test qui la réduit. */
 const VIEWPORT = 880;
+let viewport = VIEWPORT;
 /** Lignes montées au plus : celles de la vue et une de marge. */
 const MOUNTED = 41;
 
 let restore: (() => void) | null = null;
 beforeEach(() => {
+  viewport = VIEWPORT;
+  vi.mocked(mpdRows).mockClear();
   const proto = HTMLElement.prototype;
   const saved = Object.getOwnPropertyDescriptor(proto, "clientHeight");
   Object.defineProperty(proto, "clientHeight", {
     configurable: true,
     get(this: HTMLElement) {
-      return (this.dataset["testid"] ?? "").endsWith("-scroller") ? VIEWPORT : 0;
+      return (this.dataset["testid"] ?? "").endsWith("-scroller") ? viewport : 0;
     },
   });
   restore = () => {
@@ -47,14 +57,21 @@ const tree = (o: DashOptions = {}): StructureNode => syntheticDashTree({ live: f
 
 type Pages = (r: ComputedSegmentsRequest) => ComputedPage | Promise<ComputedPage>;
 const pages: Pages = (r) =>
-  r.variant === 0 ? computedPage(r, { anchor_line: TIMELINE, total: 1800 }) : computedPage(r, { anchor_line: TIMELINE_720, total: 1800, rep: "v720" });
+  r.rendition != null
+    ? computedPage(r, { anchor_line: TIMELINE_720, total: 7, rep: "a-fra" })
+    : r.variant === 0 ? computedPage(r, { anchor_line: TIMELINE, total: 1800 }) : computedPage(r, { anchor_line: TIMELINE_720, total: 1800, rep: "v720" });
 
-/** Moteur : le MPD, et les pages de segments calculés (au plus 100, comme le vrai). */
+/** Compteurs que porte le texte lui-même. */
+const countsOf = (text: ManifestText): LineCounts[] =>
+  text.lines.flatMap((x, i) => (x.errors + x.warnings + x.infos === 0 ? [] : [{ line: i + 1, errors: x.errors, warnings: x.warnings, infos: x.infos }]));
+
+/** Moteur : le MPD, ses messages par ligne, et les pages de segments calculés (au plus 100, comme le vrai). */
 function engine(text: ManifestText = syntheticMpdText(SOURCE), computed: Pages = pages): FakeTransport {
   return new FakeTransport()
     .on("manifest_text", (r) =>
       r.playlist.type === "master" ? { type: "ready", session: r.session, value: text } : ({ type: "invalid_request", field: "playlist" } as never),
     )
+    .on("manifest_counts", (r) => ({ type: "ready", session: r.session, value: { lines: countsOf(text) } }))
     .on("computed_segments", async (r) => {
       if (r.count > 100) return { type: "invalid_request", field: "count" } as never;
       return { type: "ready" as const, session: r.session, value: await computed(r) };
@@ -76,6 +93,12 @@ const active = (): HTMLElement | null => document.getElementById(grid().getAttri
 const plain = (s: string | null | undefined): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
 const requests = (t: FakeTransport): ComputedSegmentsRequest[] =>
   t.calls.filter((c) => c.method === "computed_segments").map((c) => c.request as ComputedSegmentsRequest);
+const called = (t: FakeTransport, method: string): number => t.calls.filter((c) => c.method === method).length;
+const scrollTop = (): number => screen.getByTestId("mf-scroller").scrollTop;
+/** Le rapport a de nouveaux compteurs (jusqu'à dix fois par seconde pendant un contrôle). */
+const reported = (t: FakeTransport, errors: number): void =>
+  act(() => t.emit({ type: "report_counts", session: 1, counts: { errors, warnings: 0, infos: 0, muted: 0, runs: [0] } }));
+const settle = (): Promise<void> => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
 const key = (k: string): void => void fireEvent.keyDown(grid(), { key: k });
 const uncheck = (): void => void fireEvent.click(screen.getByRole("checkbox", { name: "Afficher les segments calculés" }));
 
@@ -218,6 +241,25 @@ describe("manifest view of an MPD", () => {
     expect(numbers()).toEqual(["1", "2", "4", "7"]);
   });
 
+  test("the last line of a folded element stays shown when it holds anything but the end of that element", async () => {
+    covers("UI.DASH.MANIFEST.01");
+    // Le moteur ne situe ni `S` ni `SegmentURL` : ces lignes n'ont pas de `path`.
+    const at = async (end: string): Promise<string[]> => {
+      const source = ["<MPD>", "<SegmentTimeline>", '<S d="1"/>', end, "</MPD>"].join("\n");
+      const text = syntheticMpdText(source, { 2: { path: "x", fold_end: 4 }, 1: { fold_end: null } });
+      const { unmount } = renderWithApp(<ManifestView manifest={tree({ analyzed: null })} />, { transport: engine(text), state: READY });
+      await waitFor(() => expect(lines()).toHaveLength(5));
+      fireEvent.click(within(lineEl(2)).getByTestId("mf-fold"));
+      const left = numbers();
+      unmount();
+      return left;
+    };
+    expect(await at('</SegmentTimeline><S d="2"/>')).toEqual(["1", "2", "4", "5"]);
+    expect(await at("</SegmentTimeline> <!-- suite -->")).toEqual(["1", "2", "4", "5"]);
+    expect(await at('<S d="2"/></SegmentTimeline>')).toEqual(["1", "2", "4", "5"]);
+    expect(await at("  </SegmentTimeline >  ")).toEqual(["1", "2", "5"]);
+  });
+
   test("report_path_navigates_to_element", async () => {
     covers("UI.DASH.MANIFEST.01", "RPT.POS.02");
     const second = mpdLine(SOURCE, "<Period", 1);
@@ -301,9 +343,6 @@ describe("manifest view of an MPD", () => {
     view = await show({ analyzed: null });
     expect(plain(screen.getByTestId("mf-computed-note").textContent)).toBe("Segments calculés : choisir une Representation dans l'arbre");
     view.unmount();
-    view = await show({ analyzed: null, audioAnalyzed: true });
-    expect(plain(screen.getByTestId("mf-computed-note").textContent)).toBe("Segments calculés : Representation vidéo seulement");
-    view.unmount();
     await show({ analyzed: null, rep: { origin: "listed" } });
     expect(screen.queryByTestId("mf-computed-note")).toBeNull();
   });
@@ -373,6 +412,173 @@ describe("manifest view of an MPD", () => {
     let at = from;
     const token = [...within(active() as HTMLElement).getByTestId("mf-text").children].find((c) => (at += (c.textContent ?? "").length) > column);
     expect(token).toHaveClass("mf-tok-tag");
+  });
+
+  test("the text is cut into rows only once the width is known, into no more rows than it needs", async () => {
+    covers("UI.DASH.MANIFEST.01");
+    const source = `<MPD>${'<S t="0" d="1"/>'.repeat(20_000)}</MPD>`;
+    renderWithApp(<ManifestView manifest={tree({ analyzed: null })} />, { transport: engine(syntheticMpdText(source)), state: READY });
+    await waitFor(() => expect(lines().length).toBeGreaterThan(1));
+    // Largeur d'une vue sans mise en page (jsdom) : 160 caractères.
+    const width = src(lines()[0] as HTMLElement).length;
+    expect(width).toBe(160);
+    const cuts = vi.mocked(mpdRows).mock.calls.map(([, , cols], i) => ({ cols, rows: (vi.mocked(mpdRows).mock.results[i]?.value as unknown[]).length }));
+    expect(cuts.filter((c) => c.cols !== width)).toEqual([]);
+    expect(Math.max(...cuts.map((c) => c.rows))).toBe(Math.ceil(source.length / width));
+    expect(wrapOf(source, width)).toHaveLength(Math.ceil(source.length / width) + 1);
+  });
+
+  test("a burst of report counters neither drops nor repeats a slow read of the text; only the margin follows", async () => {
+    covers("UI.DASH.MANIFEST.01");
+    const text = syntheticMpdText(SOURCE);
+    const slow: (() => void)[] = [];
+    let errors = 0;
+    const transport = engine(text)
+      .on("manifest_text", (r) => new Promise((resolve) => slow.push(() => resolve({ type: "ready", session: r.session, value: text }))))
+      .on("manifest_counts", (r) => ({ type: "ready", session: r.session, value: { lines: errors === 0 ? [] : [{ line: 5, errors, warnings: 0, infos: 0 }] } }));
+    renderWithApp(<ManifestView manifest={tree()} />, { transport, state: READY });
+    await waitFor(() => expect(slow).toHaveLength(1));
+    for (errors = 1; errors < 30; errors++) reported(transport, errors);
+    expect(called(transport, "manifest_text")).toBe(1);
+    // La première lecture, celle d'avant la rafale, s'affiche.
+    await act(async () => {
+      slow[0]?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(shown()).toContain("<BaseURL>"));
+    errors = 42;
+    reported(transport, errors);
+    await waitFor(() => expect(within(lineEl(5)).getByTestId("mf-count")).toHaveTextContent("42"));
+    expect(screen.getByTestId("mf-total-err")).toHaveTextContent("42");
+    expect(called(transport, "manifest_text")).toBe(1);
+    // La rafale tient en peu de lectures des compteurs.
+    expect(called(transport, "manifest_counts")).toBeLessThan(6);
+    // Le texte n'est pas redécoupé pour un compteur.
+    const cut = vi.mocked(mpdRows).mock.calls.length;
+    errors = 43;
+    reported(transport, errors);
+    await waitFor(() => expect(within(lineEl(5)).getByTestId("mf-count")).toHaveTextContent("43"));
+    expect(vi.mocked(mpdRows).mock.calls.length).toBe(cut);
+  });
+
+  test("the block of the Representation chosen in the tree comes into view; nothing else scrolls", async () => {
+    covers("UI.DASH.MANIFEST.01");
+    viewport = 10 * 22;
+    const transport = engine();
+    const { store } = renderWithApp(<ManifestView manifest={tree()} />, { transport, state: READY });
+    await waitFor(() => expect(requests(transport)).toHaveLength(1));
+    await settle();
+    // Vue ouverte par son onglet : en haut.
+    expect(scrollTop()).toBe(0);
+    act(() => store.getState().showManifest(MASTER, null, null, { type: "variant", variant: 1 }));
+    await waitFor(() => expect(plain(screen.queryByTestId("mf-block")?.textContent)).toContain("v720 · 3 Mb/s"));
+    expect(active()).toBe(screen.getByTestId("mf-block"));
+    expect(scrollTop()).toBeGreaterThan(0);
+    // Ni un compteur, ni une autre page ne ramènent au bloc.
+    key("Home");
+    expect(scrollTop()).toBe(0);
+    reported(transport, 3);
+    await settle();
+    expect(scrollTop()).toBe(0);
+    // Même Representation choisie de nouveau, repliée entre-temps : dépliée et ramenée.
+    const period = mpdLine(SOURCE, "<Period");
+    fireEvent.click(within(lineEl(period)).getByTestId("mf-fold"));
+    expect(screen.queryByTestId("mf-block")).toBeNull();
+    act(() => store.getState().showManifest(MASTER, null, null, { type: "variant", variant: 1 }));
+    await waitFor(() => expect(active()).toBe(screen.getByTestId("mf-block")));
+    // Le manifeste choisi dans l'arbre : bloc de la Representation analysée.
+    act(() => store.getState().showManifest(MASTER, null));
+    await waitFor(() => expect(plain(screen.queryByTestId("mf-block")?.textContent)).toContain("v1080 · 6 Mb/s"));
+    // Page suivante : la vue reste où la touche l'a laissée.
+    for (let k = 0; k < 101; k++) key("ArrowDown");
+    const before = scrollTop();
+    expect(active()).toBe(screen.getByTestId("mf-more"));
+    key("Enter");
+    await waitFor(() => expect(active()).toHaveAttribute("data-rank", "100"));
+    expect(scrollTop()).toBe(before);
+  }, 20_000);
+
+  test("segments unchecked or folded header: a choice in the tree does not fight the reader; a report message goes first", async () => {
+    covers("UI.DASH.MANIFEST.01", "RPT.POS.02");
+    viewport = 10 * 22;
+    const late: (() => void)[] = [];
+    const transport = engine(undefined, (r) => (r.variant === 1 ? new Promise((resolve) => late.push(() => resolve(computedPage(r, { anchor_line: TIMELINE_720, total: 1800, rep: "v720" })))) : pages(r)));
+    const { store } = renderWithApp(<ManifestView manifest={tree()} />, { transport, state: READY });
+    await waitFor(() => expect(screen.getByTestId("mf-show-computed")).toBeInTheDocument());
+    // Representation choisie, sa page tarde ; un message du rapport mène ailleurs avant elle.
+    act(() => store.getState().showManifest(MASTER, null, null, { type: "variant", variant: 1 }));
+    const last = mpdLine(SOURCE, "</MPD>");
+    act(() => store.getState().showManifest(MASTER, last, "MPD"));
+    await waitFor(() => expect(active()).toHaveAttribute("data-line", String(last)));
+    await waitFor(() => expect(late).toHaveLength(1));
+    await act(async () => {
+      late[0]?.();
+      await Promise.resolve();
+    });
+    await settle();
+    expect(active()).toHaveAttribute("data-line", String(last));
+    key("Home");
+    uncheck();
+    act(() => store.getState().showManifest(MASTER, null, null, { type: "variant", variant: 0 }));
+    await waitFor(() => expect(requests(transport)).toHaveLength(3));
+    await settle();
+    expect(scrollTop()).toBe(0);
+    // Recochée : les segments reviennent, la vue ne bouge pas.
+    uncheck();
+    await settle();
+    expect(scrollTop()).toBe(0);
+  });
+
+  test("the MPD chosen while nothing is analyzed: segments that come later do not scroll the view", async () => {
+    covers("UI.DASH.MANIFEST.01");
+    viewport = 10 * 22;
+    const { store, rerender } = renderWithApp(<ManifestView manifest={tree({ analyzed: null })} />, { transport: engine(), state: READY });
+    await waitFor(() => expect(lines().length).toBeGreaterThan(1));
+    act(() => store.getState().showManifest(MASTER, null));
+    await settle();
+    rerender(<ManifestView manifest={tree()} />);
+    await waitFor(() => expect(screen.getByTestId("mf-show-computed")).toBeInTheDocument());
+    await settle();
+    await settle();
+    expect(scrollTop()).toBe(0);
+  });
+
+  test("an audio Representation has its segments too; a text one says why it has none", async () => {
+    covers("UI.DASH.MANIFEST.01", "DASH.SEG.02");
+    const transport = engine();
+    const { store } = renderWithApp(<ManifestView manifest={tree()} />, { transport, state: READY });
+    await waitFor(() => expect(computed().length).toBeGreaterThan(0));
+    act(() => store.getState().showManifest(MASTER, null, null, { type: "rendition", rendition: 0 }));
+    await waitFor(() => expect(plain(screen.queryByTestId("mf-block")?.textContent)).toContain("a-fra · 128 kb/s · 7 segments calculés"));
+    expect(requests(transport).at(-1)).toMatchObject({ rendition: 0, from: 0 });
+    expect(computed()).toHaveLength(7);
+    expect(computed()[0]).toHaveTextContent("seg-a-fra-0.m4s");
+    expect(screen.queryByTestId("mf-computed-note")).toBeNull();
+    act(() => store.getState().showManifest(MASTER, null, null, "other"));
+    await waitFor(() => expect(screen.queryByTestId("mf-block")).toBeNull());
+    expect(plain(screen.getByTestId("mf-computed-note").textContent)).toBe("Segments calculés : Representation vidéo ou audio seulement");
+  });
+
+  test("a click renders the view once", async () => {
+    covers("UI.DASH.MANIFEST.01");
+    renderWithApp(<ManifestView manifest={tree()} />, { transport: engine(), state: READY });
+    await waitFor(() => expect(computed().length).toBeGreaterThan(0));
+    await settle();
+    act(() => grid().focus());
+    const colored = vi.spyOn(XmlLexer.prototype, "tokens");
+    fireEvent.click(lineEl(3));
+    expect(active()).toBe(lineEl(3));
+    expect(colored.mock.calls.length).toBe(lines().length);
+    colored.mockRestore();
+  });
+
+  test("the copy tooltip says what the copy is", async () => {
+    covers("UI.DASH.MANIFEST.01");
+    renderWithApp(<ManifestView manifest={tree()} />, { transport: engine(), state: READY });
+    await waitFor(() => expect(lines().length).toBeGreaterThan(0));
+    const tip = plain(screen.getByTestId("mf-copy").getAttribute("data-tip"));
+    expect(tip).toContain("identifiants des URL compris");
+    expect(tip).toContain("fins de ligne normalisées (LF)");
   });
 
   test("a copied selection is the original text: folded lines in, computed lines and numbers out", async () => {
@@ -446,6 +652,13 @@ describe("XML coloring", () => {
     expect(kinds(lexer, 3, 0, 10)).toEqual([['e="f"> -->', "comment"]]);
     expect(kinds(lexer, 4, 0, 21)).toEqual([["t &amp; ", "text"], ["<ns:h/>", "tag"], ["é", "text"], ["</a", "tag"], [" ", "text"], [">", "tag"]]);
     expect(kinds(lexer, 5, 15, 18)).toEqual([["<z>", "tag"]]);
+    // Déclaration entre apostrophes, comme entre guillemets ; section CDATA : ses bornes, puis du texte.
+    const quoted = new XmlLexer(["<?xml version='1.0' x=\"'\"?><a/>", "<a><![CDATA[ <b> ]] ]]>t</a>"]);
+    expect(kinds(quoted, 0, 0, 34)).toEqual([
+      ["<?xml", "tag"], [" ", "text"], ["version", "attr"], ["=", "punct"], ["'1.0'", "value"], [" ", "text"],
+      ["x", "attr"], ["=", "punct"], ['"\'"', "value"], ["?><a/>", "tag"],
+    ]);
+    expect(kinds(quoted, 1, 0, 30)).toEqual([["<a>", "tag"], ["<![CDATA[", "comment"], [" <b> ]] ", "text"], ["]]>", "comment"], ["t", "text"], ["</a>", "tag"]]);
     // Même résultat pris en plein milieu, dans n'importe quel ordre.
     const cold = new XmlLexer(source);
     expect(kinds(cold, 4, 9, 14)).toEqual([["ns:h/", "tag"]]);

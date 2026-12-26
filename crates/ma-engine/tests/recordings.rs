@@ -25,7 +25,7 @@ use ma_engine::api::{
 };
 use ma_engine::api::{
     BoxBytesRequest, BoxDetailRequest, BoxesRequest, ComputedSegmentsRequest, EventsRequest,
-    ManifestTextRequest, Mp4SummaryRequest, OpenUrlRequest, OttMarksRequest,
+    ManifestCountsRequest, ManifestTextRequest, Mp4SummaryRequest, OpenUrlRequest, OttMarksRequest,
     SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest, VariantsRequest,
 };
 use ma_engine::api::{
@@ -120,7 +120,7 @@ macro_rules! dispatch {
 }
 
 /// Méthodes appelées par le scénario de `record_mock`.
-const SCENARIO_METHODS: [&str; 55] = [
+const SCENARIO_METHODS: [&str; 56] = [
     "set_settings",
     "open",
     "close",
@@ -169,6 +169,7 @@ const SCENARIO_METHODS: [&str; 55] = [
     "segment_alignment",
     // Scénario DASH (M8d).
     "computed_segments",
+    "manifest_counts",
     // Scénario MP4 (M8b).
     "mp4_summary",
     "boxes",
@@ -253,6 +254,7 @@ fn recordings_deserialize_into_contract_types() {
                 EventsRequest,
                 OttMarksRequest,
                 ManifestTextRequest,
+                ManifestCountsRequest,
                 VariantsRequest,
                 SegmentAlignmentRequest,
                 ComputedSegmentsRequest,

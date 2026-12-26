@@ -11,11 +11,11 @@ use common::{TestEngine, WAIT, engine_with_ffmpeg, engine_with_hooks};
 use ma_dash::{DateTime, parse_datetime};
 use ma_engine::api::{
     AddressingName, AnalysisKind, ApiError, ComputedPage, DashContentName, DashRepInfo, Event,
-    EventSourceView, ExportFormat, FamilyName, JobResult, JobState, Locale, ManifestLineKind,
-    ManifestPos, ManifestRef, NodeKind, OttFormatName, Reply, ReportExport, ReportFilter,
-    ReportFrom, ReportPage, ReportRow, RequestField, RunState, SegmentOriginName, SegmentPage,
-    SegmentPlace, SegmentTally, SegmentView, SessionId, SessionState, Structure, StructureNode,
-    VariantsSummary,
+    EventSourceView, ExportFormat, FamilyName, JobResult, JobState, LineCounts, Locale,
+    ManifestLineKind, ManifestPos, ManifestRef, NodeKind, OttFormatName, Reply, ReportExport,
+    ReportFilter, ReportFrom, ReportPage, ReportRow, RequestField, RunState, SegmentOriginName,
+    SegmentPage, SegmentPlace, SegmentTally, SegmentView, SessionId, SessionState, Structure,
+    StructureNode, VariantsSummary,
 };
 use ma_engine::{MAX_COMPUTED_PAGE, TestHooks};
 use ma_open::ott::DashClock;
@@ -173,7 +173,8 @@ impl Env {
     }
 
     fn computed(&self, id: SessionId, variant: u32, from: u32, count: u32) -> ComputedPage {
-        self.value(self.t.computed_segments(id, variant, from, count), |_| None)
+        let page = self.t.computed_segments(id, variant, None, from, count);
+        self.value(page, |_| None)
     }
 
     /// Attend la fin du contrôle, et que le rapport ait reçu tous ses messages (écrits par un autre
@@ -1018,13 +1019,14 @@ fn computed_pages() {
     );
     assert_eq!(e.computed(id, 0, 1800, 100).rows, []);
     assert_eq!(
-        e.t.computed_segments(id, 0, 0, MAX_COMPUTED_PAGE + 1).err(),
+        e.t.computed_segments(id, 0, None, 0, MAX_COMPUTED_PAGE + 1)
+            .err(),
         Some(ApiError::InvalidRequest {
             field: RequestField::Count
         })
     );
     assert_eq!(
-        e.t.computed_segments(id, 9, 0, 1).err(),
+        e.t.computed_segments(id, 9, None, 0, 1).err(),
         Some(ApiError::InvalidRequest {
             field: RequestField::Variant
         })
@@ -1034,6 +1036,88 @@ fn computed_pages() {
     let id = e.open();
     let page = e.computed(id, 0, 0, 100);
     assert_eq!((page.total, page.rows.len()), (0, 0));
+}
+
+/// Balise ouvrante sur plusieurs lignes : le bloc vient après sa fin, jamais au milieu.
+#[covers("DASH.SEG.02", "UI.DASH.MANIFEST.01")]
+#[test]
+fn computed_anchor_follows_the_whole_start_tag() {
+    let e = env(&spec(
+        "dash_template_time",
+        &[(
+            "<SegmentTimeline>",
+            "<SegmentTimeline\nxmlns:x=\"urn:demo:a>b\"\n  >",
+        )],
+    ));
+    let id = e.open();
+    let page = e.computed(id, 0, 0, 1);
+    assert_eq!(page.anchor_line, e.line("<SegmentTimeline", 0) + 2);
+    // Sans `SegmentTimeline` : l'élément de segment.
+    let e = env(&spec(
+        "dash_template_number",
+        &[("<SegmentTemplate ", "<SegmentTemplate\n\n ")],
+    ));
+    let id = e.open();
+    let page = e.computed(id, 0, 0, 1);
+    assert_eq!(page.anchor_line, e.line("<SegmentTemplate", 0) + 2);
+}
+
+/// Representation audio : un rendu du manifeste, mêmes pages et mêmes bornes qu'une variante.
+#[covers("DASH.SEG.02", "UI.DASH.MANIFEST.01")]
+#[test]
+fn computed_segments_of_a_rendition() {
+    let e = corpus("dash_template_time");
+    let id = e.open();
+    let of = |rendition, from, count| e.t.computed_segments(id, 0, Some(rendition), from, count);
+    let page = e.value(of(0, 0, 100), JobResult::into_computed_segments);
+    assert_eq!(page.anchor_line, e.line("<SegmentTimeline>", 2));
+    assert!(
+        page.rows[0].uri.ends_with("/seg-2-0.m4s"),
+        "{:?}",
+        page.rows[0]
+    );
+    let segments = rep_info(find(&e.structure(id).root, "rendition:0")).segments;
+    assert_eq!(Some(page.total), segments);
+    let last = e.value(
+        of(0, page.total - 1, 100),
+        JobResult::into_computed_segments,
+    );
+    assert_eq!(last.rows.len(), 1);
+    let refused = |field| Some(ApiError::InvalidRequest { field });
+    assert_eq!(of(9, 0, 1).err(), refused(RequestField::Rendition));
+    assert_eq!(of(0, 0, 101).err(), refused(RequestField::Count));
+}
+
+/// Les compteurs seuls : ceux de la marge du texte, les lignes sans message absentes.
+#[covers("UI.DASH.MANIFEST.01", "RPT.POS.02")]
+#[test]
+fn manifest_counts_are_those_of_the_text() {
+    let mut s = v720();
+    s.removed = vec![("0".to_owned(), 3)];
+    let e = env(&s);
+    let id = e.open();
+    e.control(id);
+    let text = e.t.manifest_text(id, ManifestRef::Master, false);
+    let text = e.value(text, JobResult::into_manifest_text);
+    let wanted: Vec<LineCounts> = (1u32..)
+        .zip(&text.lines)
+        .filter(|(_, l)| l.errors + l.warnings + l.infos > 0)
+        .map(|(line, l)| LineCounts {
+            line,
+            errors: l.errors,
+            warnings: l.warnings,
+            infos: l.infos,
+        })
+        .collect();
+    assert!(wanted.len() > 1);
+    let got = e.t.manifest_counts(id, ManifestRef::Master);
+    let got = e.value(got, JobResult::into_manifest_counts);
+    assert_eq!(got.lines, wanted);
+    let absent = ManifestRef::Variant { variant: 99 };
+    assert_eq!(
+        e.t.manifest_counts(id, absent).err(),
+        e.t.manifest_text(id, absent, false).err()
+    );
 }
 
 /// Direct à durée fixe : les segments de la fenêtre à l'heure de l'ouverture ; Period suivante :

@@ -245,7 +245,7 @@ export function AppShell(): JSX.Element {
   // lisible (racine `other`, le lecteur du manifeste, au lieu d'un flux ou d'un MP4).
   const noMedia = useApp((s) => s.session?.file?.root.type === "other");
   const tableRep = isDashRendition(analyzedNode) || (isDash(manifest) && noMedia) ? (analyzedNode?.id ?? null) : null;
-  const tabs = tabsFor({ kind }, MVP_TABS, manifest === null ? null : { analyzed: analyzedNode !== null, tableOnly: tableRep !== null }, source);
+  const tabs = tabsFor({ kind }, MVP_TABS, manifest === null ? null : { analyzed: analyzedNode !== null, tableOnly: tableRep !== null, dash: isDash(manifest) }, source);
   const tabLeds = useTabLeds(ready ? sessionId : null);
   const leds = {
     ...tabLeds,

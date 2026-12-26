@@ -470,6 +470,22 @@ describe("DASH tree", () => {
     // Un choix fait ensuite est gardé.
     fireEvent.click(document.getElementById("tab-manifest") as HTMLElement);
     expect(selectedTab()).toEqual(["tab-manifest"]);
+    expect(document.getElementById("tab-manifest")?.getAttribute("data-tip")).toBe("Texte du MPD avec les messages en marge et les segments calculés");
+  });
+
+  test("the Manifest view follows the Representation chosen: video, audio, one that is neither, then the MPD", async () => {
+    covers("UI.DASH.MANIFEST.01");
+    const { store } = renderWithApp(<Harness />, { transport: serve(syntheticDashTree({ analyzed: null })), state: READY });
+    await loaded();
+    const chosen = (node: string): unknown => {
+      fireEvent.click(row(node));
+      return store.getState().manifestTarget?.chosen;
+    };
+    expect(chosen("variant:1")).toEqual({ type: "variant", variant: 1 });
+    expect(chosen("rendition:0")).toEqual({ type: "rendition", rendition: 0 });
+    expect(chosen("rep:0:2:0")).toBe("other");
+    expect(chosen("manifest")).toBeNull();
+    expect(store.getState().manifestTarget?.playlist).toEqual({ type: "master" });
   });
 
   test("an audio Representation has no Transport nor Bitrate tab, which have nothing to show; an HLS rendition keeps them", async () => {

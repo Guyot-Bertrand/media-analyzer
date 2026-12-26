@@ -51,7 +51,7 @@
 //!
 //! Scénario DASH [`DASH`] (M8d) : le scénario OTT sur `dash_multiperiod` (deux Period, vidéo et
 //! audio, adressage par `SegmentTemplate`), servi de même ; en plus, `computed_segments` des
-//! variantes 0 et 1 (10 lignes), et `manifest_text` du seul MPD.
+//! variantes 0 et 1 (10 lignes), `manifest_text` et `manifest_counts` du seul MPD.
 //!
 //! Scénario MP4 (M8b, [`MP4_RECORDED`]) : `mp4_h264_aac` (MP4) et `fmp4_ref` (fMP4), court comme
 //! le scénario OTT : ouverture jusqu'à `Ready`, fin de l'indexation et des analyses ; `session`,
@@ -93,9 +93,9 @@ use ma_engine::api::{
     FragmentTimelineRequest, InterleaveRequest,
 };
 use ma_engine::api::{
-    ComputedSegmentsRequest, EventsRequest, ManifestRef, ManifestTextRequest, OpenUrlRequest,
-    OttMarksRequest, SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest,
-    VariantsRequest,
+    ComputedSegmentsRequest, EventsRequest, ManifestCountsRequest, ManifestRef,
+    ManifestTextRequest, OpenUrlRequest, OttMarksRequest, SegmentAlignmentRequest,
+    SegmentDetailRequest, SegmentsRequest, VariantsRequest,
 };
 use ma_engine::events::EventReceiver;
 use ma_engine::{Engine, EngineOptions, ExportPoint, TestHooks};
@@ -966,12 +966,17 @@ impl Recorder {
         self.scenario_ott(url, |r| {
             r.ott_queries(&[ManifestRef::Master]);
             let session = r.session;
+            let _ = r.reply(ManifestCountsRequest {
+                session,
+                playlist: ManifestRef::Master,
+            });
             for variant in [0, 1] {
                 let _ = r.reply(ComputedSegmentsRequest {
                     session,
                     variant,
                     from: 0,
                     count: 10,
+                    rendition: None,
                 });
             }
         });

@@ -53,13 +53,22 @@ export function wrapOf(text: string, cols: number): number[] {
 }
 
 /**
- * Dernière ligne cachée par le repli de la ligne `at` : la fin de son bloc, moins cette fin si un
- * autre élément y commence ; `null` : rien à replier.
+ * La ligne ne tient que la fin d'une balise (`</a>`, ou `x="1"/>` d'une balise sur plusieurs lignes) :
+ * aucun autre élément, texte ni commentaire.
+ */
+function onlyCloses(text: string): boolean {
+  const t = text.trim();
+  return t.lastIndexOf("<") <= 0 && (t.startsWith("</") || !t.startsWith("<")) && t.indexOf(">") === t.length - 1;
+}
+
+/**
+ * Dernière ligne cachée par le repli de la ligne `at` : la fin de son bloc, moins cette ligne si elle
+ * tient autre chose ; `null` : rien à replier.
  */
 export function hiddenTo(lines: readonly ManifestLine[], at: number): number | null {
   const end = lines[at]?.fold_end;
   if (end == null) return null;
-  const to = lines[end - 1]?.path == null ? end : end - 1;
+  const to = onlyCloses(lines[end - 1]?.text ?? "") ? end : end - 1;
   return to > at + 1 ? to : null;
 }
 
@@ -101,6 +110,31 @@ export function sameRow(a: MpdRow, b: MpdRow): boolean {
   if (a.type === "text") return b.type === "text" && a.at === b.at && a.from >= b.from && (a.from < b.to || b.last);
   if (a.type === "segment") return b.type === "segment" && a.segment.rank === b.segment.rank;
   return a.type === b.type;
+}
+
+/** Rang, dans `rows`, de la ligne `row` d'avant ; -1 si elle n'y est plus. */
+export function placeOf(rows: readonly MpdRow[], row: MpdRow): number {
+  return rows.findIndex((r) => sameRow(row, r));
+}
+
+/**
+ * Ligne qui tient lieu de repère quand `was` devient `rows` : celle du rang `i`, ou, partie (repli,
+ * segments retirés), la ligne de texte qui la précède. Rangs d'avant et d'après ; `null` : aucune.
+ */
+export function anchorOf(was: readonly MpdRow[], rows: readonly MpdRow[], i: number): { from: number; to: number } | null {
+  const row = was[i];
+  if (row === undefined) return null;
+  const same = placeOf(rows, row);
+  if (same >= 0) return { from: i, to: same };
+  let from = i;
+  while (from > 0 && was[from]?.type !== "text") from--;
+  const text = was[from];
+  if (text?.type !== "text") return null;
+  for (let to = rows.length - 1; to >= 0; to--) {
+    const r = rows[to];
+    if (r?.type === "text" && (r.at < text.at || (r.at === text.at && r.from <= text.from))) return { from, to };
+  }
+  return null;
 }
 
 /** `folded` sans les blocs qui cachent la ligne `line`, ni celui qu'elle ouvre. */

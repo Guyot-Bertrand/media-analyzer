@@ -586,6 +586,23 @@ pub struct VariantsSummary {
     pub sets: Option<Vec<SetSummary>>,
 }
 
+/// Ajout v1 (M8d) : messages qui citent une ligne d'une playlist, comptés comme dans `ManifestLine`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct LineCounts {
+    /// Ligne du texte d'origine (à partir de 1).
+    pub line: u32,
+    pub errors: u32,
+    pub warnings: u32,
+    pub infos: u32,
+}
+
+/// Ajout v1 (M8d) : compteurs par ligne d'une playlist (`Engine::manifest_counts`), sans son texte.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ManifestCounts {
+    /// Lignes citées par au moins un message, dans l'ordre.
+    pub lines: Vec<LineCounts>,
+}
+
 /// Lignes au plus d'une page de `Engine::computed_segments`.
 pub const MAX_COMPUTED_PAGE: u32 = 100;
 
@@ -611,8 +628,9 @@ pub struct ComputedSegmentLine {
 /// DASH.SEG.02).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 pub struct ComputedPage {
-    /// Ligne du MPD sous laquelle les montrer : la `SegmentTimeline`, sinon l'élément de segment le
-    /// plus bas ; 0 si la variante n'a aucun segment calculé.
+    /// Ligne du MPD sous laquelle les montrer : celle où finit la balise ouvrante de la
+    /// `SegmentTimeline`, sinon de l'élément de segment le plus bas ; 0 si la Representation n'a
+    /// aucun segment calculé.
     pub anchor_line: u32,
     /// Segments calculés (ceux de la fenêtre à l'heure de l'ouverture pour un direct) ; 0 : aucun
     /// calcul (HLS, `SegmentList`, `SegmentBase`, adressage incalculable).

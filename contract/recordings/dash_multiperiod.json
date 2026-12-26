@@ -2678,6 +2678,25 @@
       }
     },
     {
+      "method": "manifest_counts",
+      "request": {
+        "playlist": {"type": "master"},
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "lines": [
+            {"errors": 0, "infos": 1, "line": 17, "warnings": 0},
+            {"errors": 0, "infos": 1, "line": 23, "warnings": 0},
+            {"errors": 0, "infos": 1, "line": 32, "warnings": 0},
+            {"errors": 0, "infos": 1, "line": 38, "warnings": 0}
+          ]
+        }
+      }
+    },
+    {
       "method": "computed_segments",
       "request": {"count": 10, "from": 0, "session": 1, "variant": 0},
       "response": {

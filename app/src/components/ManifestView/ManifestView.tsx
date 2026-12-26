@@ -32,7 +32,7 @@ import { useOttVersion } from "../SegmentsView/paged";
 import { isDash } from "../StructureTree/dash";
 import { LED_OF_STATE } from "../StructureTree/tree";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { ManifestFrame, MarginCount, bringRow, copyText, rowAfter } from "./ManifestFrame";
+import { ManifestFrame, MarginCount, bringRow, copyText, rowAfter, totalOf } from "./ManifestFrame";
 import { MpdView } from "./MpdView";
 import {
   blocksOf,
@@ -94,6 +94,8 @@ function HlsView({ manifest, compact = false }: { manifest: StructureNode; compa
   const lines = useMemo(() => text?.lines ?? [], [text]);
   const blocks = useMemo(() => blocksOf(lines), [lines]);
   const rows = useMemo(() => shownRows(lines, blocks, showRecon, collapsedBlocks), [lines, blocks, showRecon, collapsedBlocks]);
+  const totals = useMemo(() => totalOf(lines), [lines]);
+  const originals = useMemo(() => lines.filter((x) => x.kind.type === "original").length, [lines]);
 
   // Ligne active (focus unique de la liste) ; propre à la playlist affichée.
   const [activeState, setActiveState] = useState<{ owner: string; row: number } | null>(null);
@@ -253,7 +255,7 @@ function HlsView({ manifest, compact = false }: { manifest: StructureNode; compa
             </Tooltip>
           )}
           {count > 0 && lineNo !== null && (
-            <MarginCount line={x} no={lineNo} />
+            <MarginCount counts={x} no={lineNo} />
           )}
         </span>
         <span role="gridcell" className="mf-text" data-testid="mf-text">
@@ -345,6 +347,8 @@ function HlsView({ manifest, compact = false }: { manifest: StructureNode; compa
       compact={compact}
       playlist={key}
       text={text}
+      totals={totals}
+      originals={originals}
       copyTip={t("manifest-copy-tip")}
       copied={copied !== null && copied.owner === owner ? copied.ok : null}
       onCopy={() => copyText(originalText(lines), (ok) => setCopied({ owner, ok }))}

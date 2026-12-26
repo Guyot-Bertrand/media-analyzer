@@ -20,7 +20,7 @@ import { formatHex, formatPid } from "../../format/pid";
 import { useEngineQuery } from "../../hooks/useEngineQuery";
 import { formatDecimal, formatInt } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
-import { publishedOf } from "../../store/app";
+import { publishedOf, type ChosenRep } from "../../store/app";
 import { analysisPending, cancellable, manifestSession, pendingAction, pendingRendition, pendingVariant, waitingRequest, type VariantTarget } from "../../store/app";
 import { useApp, useAppStore } from "../../store/context";
 import { AUDIO_CODEC_NAMES, CODEC_NAMES } from "../DataPanel/labels";
@@ -704,7 +704,7 @@ function canReconstruct(root: StructureNode | null, row: TreeRow): boolean {
 /** Playlist d'une ligne de l'arbre d'un manifeste (maître, variante, rendu ; un MPD est d'un seul tenant), ou `null`. */
 function playlistOf(row: TreeRow): ManifestRef | null {
   const k = row.node?.kind;
-  if (k?.type === "manifest") return { type: "master" };
+  if (k?.type === "manifest" || k?.type === "dash_representation") return { type: "master" };
   if ((k?.type === "variant" || k?.type === "rendition") && k.dash != null) return { type: "master" };
   if (k?.type === "variant") return { type: "variant", variant: k.variant };
   if (k?.type === "rendition" && k.kind !== "closed_captions") return { type: "rendition", rendition: k.rendition };
@@ -712,8 +712,9 @@ function playlistOf(row: TreeRow): ManifestRef | null {
 }
 
 /** Representation d'un MPD (la vue Manifeste montre ses segments calculés), ou `null`. */
-function representationOf(row: TreeRow): ManifestRef | null {
+function representationOf(row: TreeRow): ChosenRep | null {
   const k = row.node?.kind;
+  if (k?.type === "dash_representation") return "other";
   if (k?.type === "variant" && k.dash != null) return { type: "variant", variant: k.variant };
   if (k?.type === "rendition" && k.dash != null) return { type: "rendition", rendition: k.rendition };
   return null;

@@ -24,11 +24,12 @@ use ma_store::{EventFilter, EventKind, EventRow, EventSource, ReadLane};
 
 use crate::api::{
     AlignmentPage, AlignmentRow, ApiError, BoxPosView, ComputedPage, EventKindName, EventOrder,
-    EventPage, EventSourceView, EventView, ManifestLine, ManifestLineKind, ManifestPos,
-    ManifestRef, ManifestText, NodeKind, NodeState, OttEventBucket, OttFormatName, OttMarks,
-    PsiPacketView, RenditionKindName, RenditionSummaryRow, RequestField, SegmentBrief,
-    SegmentDetail, SegmentMarkName, SegmentPage, SegmentStateName, SegmentUnit, SegmentUnitKind,
-    SegmentView, Structure, StructureNode, UnsupportedReason, VariantSummaryRow, VariantsSummary,
+    EventPage, EventSourceView, EventView, LineCounts, ManifestCounts, ManifestLine,
+    ManifestLineKind, ManifestPos, ManifestRef, ManifestText, NodeKind, NodeState, OttEventBucket,
+    OttFormatName, OttMarks, PsiPacketView, RenditionKindName, RenditionSummaryRow, RequestField,
+    SegmentBrief, SegmentDetail, SegmentMarkName, SegmentPage, SegmentStateName, SegmentUnit,
+    SegmentUnitKind, SegmentView, Structure, StructureNode, UnsupportedReason, VariantSummaryRow,
+    VariantsSummary,
 };
 use crate::convert;
 use crate::manifest_state::{ManifestState, segment_of, variant_of};
@@ -1013,6 +1014,32 @@ fn line_counts(state: &ManifestState, playlist: ManifestRef) -> BTreeMap<u32, (u
     per_line
 }
 
+/// Messages par ligne d'une playlist (`Engine::manifest_counts`).
+///
+/// # Errors
+/// Ceux de [`manifest_text`].
+pub(crate) fn manifest_counts(
+    state: &ManifestState,
+    playlist: ManifestRef,
+) -> Result<ManifestCounts, ApiError> {
+    let (_, key) = text_key(&state.manifest, playlist)?;
+    if state.manifest.text(&key).is_none() {
+        return Err(ApiError::InvalidRequest {
+            field: RequestField::Playlist,
+        });
+    }
+    let lines = line_counts(state, playlist)
+        .into_iter()
+        .map(|(line, (errors, warnings, infos))| LineCounts {
+            line,
+            errors,
+            warnings,
+            infos,
+        })
+        .collect();
+    Ok(ManifestCounts { lines })
+}
+
 /// Texte d'une playlist, avec les lignes des segments reconstitués à leur place
 /// (`Engine::manifest_text`, HLS.RECON.07).
 ///
@@ -1267,23 +1294,28 @@ pub(crate) fn variants(
     }
 }
 
-/// Page des segments calculés d'une variante (`Engine::computed_segments`).
+/// Page des segments calculés d'une variante ou d'un rendu (`Engine::computed_segments`).
 ///
 /// # Errors
-/// `InvalidRequest { variant }`.
+/// `InvalidRequest { variant }`, `InvalidRequest { rendition }`.
 pub(crate) fn computed_segments(
     state: &ManifestState,
-    variant: u32,
+    which: VariantRef,
     from: u32,
     count: u32,
 ) -> Result<ComputedPage, ApiError> {
+    let m = &state.manifest;
     if let Some(d) = &state.dash {
-        return ott_dash::computed_segments(d, variant, from, count);
+        let (_, key) = text_key(m, ManifestRef::Master)?;
+        let text = m.text(&key).map_or("", |t| &**t);
+        return ott_dash::computed_segments(d, text, which, from, count);
     }
-    if variant as usize >= state.manifest.variants.len() {
-        return Err(ApiError::InvalidRequest {
-            field: RequestField::Variant,
-        });
+    let (n, len, field) = match which {
+        VariantRef::Variant(n) => (n, m.variants.len(), RequestField::Variant),
+        VariantRef::Rendition(n) => (n, m.renditions.len(), RequestField::Rendition),
+    };
+    if n as usize >= len {
+        return Err(ApiError::InvalidRequest { field });
     }
     Ok(ComputedPage::default())
 }

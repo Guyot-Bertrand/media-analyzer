@@ -863,6 +863,7 @@ fn every_request_parses_from_its_required_fields_only() {
         OttMarksRequest,
         ReconstructRequest,
         ManifestTextRequest,
+        ManifestCountsRequest,
         VariantsRequest,
         SegmentAlignmentRequest,
         ComputedSegmentsRequest,
@@ -910,8 +911,9 @@ fn every_request_parses_from_its_required_fields_only() {
     // et `to_s`, `BoxGroupsRequest.group`, `BoxSearchRequest.kind` (M8b, Tâche 17b),
     // dix-neuf depuis `BoxesRequest.from` (Tâche 17b, tour 1), vingt et un depuis
     // `EventsRequest.order` et `at_seq` (Tâche 19, tour 1), vingt-deux depuis
-    // `ManifestTextRequest.original` (M8c, Tâche 9d).
-    assert_eq!(optional, 22, "champs facultatifs des requêtes");
+    // `ManifestTextRequest.original` (M8c, Tâche 9d), vingt-trois depuis
+    // `ComputedSegmentsRequest.rendition` (M8d, Tâche 16, tour 1).
+    assert_eq!(optional, 23, "champs facultatifs des requêtes");
     // Le filtre du rapport : tous ses champs sont facultatifs, `{}` est le filtre vide.
     assert!(
         names
@@ -960,7 +962,8 @@ fn method_table_is_exact() {
         TrHistogramRequest, PcrInfoRequest, BitrateStatsRequest, BitrateSeriesRequest,
         ExportReportRequest, ExportViewRequest, OpenUrlRequest, AnalyzeVariantRequest,
         AnalyzeRenditionRequest, SegmentsRequest, SegmentDetailRequest, EventsRequest,
-        OttMarksRequest, ReconstructRequest, ManifestTextRequest, VariantsRequest,
+        OttMarksRequest, ReconstructRequest, ManifestTextRequest, ManifestCountsRequest,
+        VariantsRequest,
         SegmentAlignmentRequest, ComputedSegmentsRequest,
         WorkspaceUsageRequest, EmptyWorkspaceRequest, BoxesRequest,
         BoxDetailRequest, BoxBytesRequest, Mp4SummaryRequest, SetInitSegmentRequest,

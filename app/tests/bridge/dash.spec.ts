@@ -405,6 +405,7 @@ test("the Manifest view of an MPD: exact text, computed segments of the chosen R
   await expect(page.getByTestId("mf-file")).toHaveText(layout.mpd);
   await expect(page.getByTestId("mf-computed-note")).toContainText("choisir une Representation dans l'arbre");
   await expect(page.getByTestId("mf-show-computed")).toHaveCount(0);
+  await expect(mpdLines(page).first()).toBeVisible();
   expect(await mpdText(page)).toEqual(source);
   expect((await page.getByTestId("mf-no").allTextContents()).filter((no) => no !== "")).toEqual(source.map((_, i) => String(i + 1)));
   // Celle que l'on choisit dans l'arbre, puis une autre.
@@ -491,4 +492,27 @@ test("an MPD on one line: wrapped to the view, a report message lands on its ele
   // Coupée à la largeur de la vue : rien à faire défiler de côté.
   const over = await page.getByTestId("mf-scroller").evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(over).toBeLessThanOrEqual(0);
+});
+
+test("at 1366×768 a Representation chosen in the tree, video then audio, brings its computed segments into view", async ({ app }) => {
+  covers("UI.DASH.MANIFEST.01", "DASH.SEG.02");
+  test.setTimeout(120_000);
+  const { page } = app;
+  const layout = dashLayout("dash_template_time");
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await app.openPath(mpdFile("dash_template_time"));
+  await ready(page);
+  await page.locator("#tab-manifest").click();
+  await expect(mpdLines(page).first()).toBeVisible();
+  await page.getByRole("button", { name: "Afficher le panneau Structure" }).click();
+  for (const kind of ["video", "audio"]) {
+    const rep = layout.representations.find((r) => r.kind === kind);
+    await row(page, kind === "video" ? "variant:0" : "rendition:0").click();
+    const block = page.getByTestId("mf-block");
+    await expect(block).toContainText(`${rep?.id ?? "?"} · `);
+    await expect(block).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("mf-computed").first()).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("mf-computed").first()).toContainText(`seg-${rep?.id ?? "?"}-0.m4s`);
+    await expect(block).toContainText(new RegExp(`· ${rep?.segments ?? 0}\\D`));
+  }
 });

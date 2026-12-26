@@ -356,7 +356,7 @@ export type Jobs = { jobs: Array<JobInfo>, };
  * Résultat d'une tâche finie, pris par `Engine::job_result`. Chaque requête différable y ajoute
  * sa variante (portant `value`), nommée comme sa méthode (`frames_window` ⇒ `FramesWindow`).
  */
-export type JobResult = { "type": "unit" } | { "type": "structure", value: Structure, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, } | { "type": "segments", value: SegmentPage, } | { "type": "segment_detail", value: SegmentDetail, } | { "type": "events", value: EventPage, } | { "type": "ott_marks", value: OttMarks, } | { "type": "manifest_text", value: ManifestText, } | { "type": "variants", value: VariantsSummary, } | { "type": "segment_alignment", value: AlignmentPage, } | { "type": "computed_segments", value: ComputedPage, } | { "type": "boxes", value: BoxPage, } | { "type": "box_detail", value: BoxDetail, } | { "type": "box_bytes", value: BoxBytes, } | { "type": "mp4_summary", value: Mp4Summary, } | { "type": "box_map", value: BoxMap, } | { "type": "interleave", value: Interleave, } | { "type": "fragment_timeline", value: FragmentTimeline, } | { "type": "box_groups", value: BoxGroups, } | { "type": "box_goto", value: BoxLocation | null, } | { "type": "box_search", value: BoxSearchPage, };
+export type JobResult = { "type": "unit" } | { "type": "structure", value: Structure, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, } | { "type": "segments", value: SegmentPage, } | { "type": "segment_detail", value: SegmentDetail, } | { "type": "events", value: EventPage, } | { "type": "ott_marks", value: OttMarks, } | { "type": "manifest_text", value: ManifestText, } | { "type": "variants", value: VariantsSummary, } | { "type": "segment_alignment", value: AlignmentPage, } | { "type": "computed_segments", value: ComputedPage, } | { "type": "manifest_counts", value: ManifestCounts, } | { "type": "boxes", value: BoxPage, } | { "type": "box_detail", value: BoxDetail, } | { "type": "box_bytes", value: BoxBytes, } | { "type": "mp4_summary", value: Mp4Summary, } | { "type": "box_map", value: BoxMap, } | { "type": "interleave", value: Interleave, } | { "type": "fragment_timeline", value: FragmentTimeline, } | { "type": "box_groups", value: BoxGroups, } | { "type": "box_goto", value: BoxLocation | null, } | { "type": "box_search", value: BoxSearchPage, };
 
 /**
  * Message du cycle de vie (ouverture, réglages…), numéroté.
@@ -2770,8 +2770,9 @@ start_s: number, duration_s: number, };
  */
 export type ComputedPage = {
 /**
- * Ligne du MPD sous laquelle les montrer : la `SegmentTimeline`, sinon l'élément de segment le
- * plus bas ; 0 si la variante n'a aucun segment calculé.
+ * Ligne du MPD sous laquelle les montrer : celle où finit la balise ouvrante de la
+ * `SegmentTimeline`, sinon de l'élément de segment le plus bas ; 0 si la Representation n'a
+ * aucun segment calculé.
  */
 anchor_line: number,
 /**
@@ -2783,6 +2784,24 @@ total: number,
  * Le calcul s'est arrêté à la borne d'expansion : `total` en est le nombre gardé.
  */
 capped: boolean, rows: Array<ComputedSegmentLine>, };
+
+/**
+ * Ajout v1 (M8d) : messages qui citent une ligne d'une playlist, comptés comme dans `ManifestLine`.
+ */
+export type LineCounts = {
+/**
+ * Ligne du texte d'origine (à partir de 1).
+ */
+line: number, errors: number, warnings: number, infos: number, };
+
+/**
+ * Ajout v1 (M8d) : compteurs par ligne d'une playlist (`Engine::manifest_counts`), sans son texte.
+ */
+export type ManifestCounts = {
+/**
+ * Lignes citées par au moins un message, dans l'ordre.
+ */
+lines: Array<LineCounts>, };
 
 /**
  * Ajout v1 (M8d, DASH) : segments d'une même Period et d'une même origine, dans toute la table.
@@ -3591,6 +3610,11 @@ export type ManifestTextRequest = { session: SessionId, playlist: ManifestRef,
 original?: boolean | null, };
 
 /**
+ * `manifest_counts` (ajout v1, M8d) : messages par ligne d'une playlist, sans relire son texte.
+ */
+export type ManifestCountsRequest = { session: SessionId, playlist: ManifestRef, };
+
+/**
  * `variants` (M8a) : résumé des variantes et rendus du manifeste.
  */
 export type VariantsRequest = { session: SessionId, };
@@ -3602,10 +3626,14 @@ export type VariantsRequest = { session: SessionId, };
 export type SegmentAlignmentRequest = { session: SessionId, from: number, count: number, };
 
 /**
- * `computed_segments` (ajout v1, M8d) : page des segments calculés de la variante `variant`
- * (DASH.SEG.02), à partir du rang `from` (à partir de 0) ; au plus `MAX_COMPUTED_PAGE` lignes.
+ * `computed_segments` (ajout v1, M8d) : page des segments calculés de la variante `variant`, ou du
+ * rendu `rendition` s'il est donné (`variant` est alors ignorée) (DASH.SEG.02), à partir du rang `from` (à partir de 0) ; au plus `MAX_COMPUTED_PAGE` lignes.
  */
-export type ComputedSegmentsRequest = { session: SessionId, variant: number, from: number, count: number, };
+export type ComputedSegmentsRequest = { session: SessionId, variant: number, from: number, count: number,
+/**
+ * Rendu (Representation audio) au lieu d'une variante.
+ */
+rendition?: number | null, };
 
 /**
  * `workspace_usage` (M8a) : occupation de l'espace de travail (méthode globale).
@@ -3775,6 +3803,7 @@ export type EngineMethods = {
   ott_marks: { request: OttMarksRequest, response: Reply<OttMarks> },
   reconstruct: { request: ReconstructRequest, response: SessionId },
   manifest_text: { request: ManifestTextRequest, response: Reply<ManifestText> },
+  manifest_counts: { request: ManifestCountsRequest, response: Reply<ManifestCounts> },
   variants: { request: VariantsRequest, response: Reply<VariantsSummary> },
   segment_alignment: { request: SegmentAlignmentRequest, response: Reply<AlignmentPage> },
   computed_segments: { request: ComputedSegmentsRequest, response: Reply<ComputedPage> },

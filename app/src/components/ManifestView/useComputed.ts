@@ -1,11 +1,12 @@
 // Segments calculés de la Representation choisie (DASH.SEG.02), lus par pages de `MAX_COMPUTED_PAGE`
 // rangs : la première aussitôt, les suivantes à la demande. Une page demandée pour une autre
 // Representation (ou une autre session) est abandonnée, et n'est jamais montrée sous celle-ci.
-import { MAX_COMPUTED_PAGE, type SessionId } from "@contract";
+import { MAX_COMPUTED_PAGE, type ManifestRef, type SessionId } from "@contract";
 import { useEffect, useRef, useState } from "react";
 import { asFailure, isAbort } from "../../api/errors";
 import { useClient } from "../../store/context";
 import type { Failure } from "../EmptyState/EmptyState";
+import { playlistKey } from "./manifest";
 import type { Computed } from "./mpd";
 
 interface State {
@@ -22,20 +23,21 @@ export interface ComputedSegments {
   more: () => void;
 }
 
-/** `variant` : rang de la variante, `null` : aucune Representation à calculer. */
-export function useComputed(session: SessionId | null, variant: number | null): ComputedSegments {
+/** `rep` : variante ou rendu du manifeste ; `null` : aucune Representation à calculer. */
+export function useComputed(session: SessionId | null, rep: ManifestRef | null): ComputedSegments {
   const client = useClient();
-  const owner = session === null || variant === null ? null : `${session}|${variant}`;
+  const owner = session === null || rep === null ? null : `${session}|${playlistKey(rep)}`;
   const [state, setState] = useState<State>({ owner, value: null, error: null });
   if (state.owner !== owner) setState({ owner, value: null, error: null });
   const own: State = state.owner === owner ? state : { owner, value: null, error: null };
   const flying = useRef<AbortController | null>(null);
 
   const read = (from: number): void => {
-    if (session === null || variant === null || flying.current !== null) return;
+    if (session === null || rep === null || flying.current !== null) return;
     const ctrl = new AbortController();
     flying.current = ctrl;
-    client.query("computed_segments", { session, variant, from, count: MAX_COMPUTED_PAGE }, { signal: ctrl.signal }).then(
+    const which = rep.type === "rendition" ? { variant: 0, rendition: rep.rendition } : { variant: rep.type === "variant" ? rep.variant : 0 };
+    client.query("computed_segments", { session, ...which, from, count: MAX_COMPUTED_PAGE }, { signal: ctrl.signal }).then(
       (page) => {
         if (ctrl.signal.aborted) return;
         flying.current = null;

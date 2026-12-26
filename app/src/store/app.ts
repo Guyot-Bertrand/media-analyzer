@@ -94,6 +94,12 @@ export interface VariantRequest {
 }
 
 /**
+ * Representation d'un MPD : variante ou rendu du manifeste ; `other` : ni l'un ni l'autre (texte,
+ * image), le moteur n'en rend pas les segments calculés.
+ */
+export type ChosenRep = ManifestRef | "other";
+
+/**
  * Playlist montrée par la vue Manifeste (UI.MANIFEST.01) et ligne à y montrer : choisie dans l'arbre,
  * dans la vue, ou par un message du rapport qui porte une ligne (RPT.POS.01). `nonce` change à chaque
  * demande (deux clics sur le même message ramènent deux fois la ligne en vue).
@@ -107,7 +113,7 @@ export interface ManifestTarget {
    * Representation d'un MPD choisie dans l'arbre (ses segments calculés sont montrés) ; gardée quand
    * un message mène à une ligne. `null` : aucune, ou playlist HLS.
    */
-  chosen: ManifestRef | null;
+  chosen: ChosenRep | null;
   nonce: number;
 }
 
@@ -298,7 +304,7 @@ export interface AppState {
    * Montre la playlist `playlist` dans la vue Manifeste, à la ligne `line` (`null` : sans ligne) ; MPD :
    * sur l'élément `path` de cette ligne ; sans ligne, `chosen` devient la Representation choisie.
    */
-  showManifest(playlist: ManifestRef, line: number | null, path?: string | null, chosen?: ManifestRef | null): void;
+  showManifest(playlist: ManifestRef, line: number | null, path?: string | null, chosen?: ChosenRep | null): void;
   /** Image `presIdx` de `video` (par défaut : piste de l'image courante, sinon de la sélection). */
   setCurrent(presIdx: number, video?: number): void;
   /** Sélection d'un flux de l'arbre ; une autre piste vidéo y amène l'image courante (image 0). */

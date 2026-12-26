@@ -59,6 +59,8 @@ export interface OttTabs {
    * Segments est le premier, donc celui qui s'ouvre.
    */
   tableOnly?: boolean;
+  /** Le manifeste est un MPD : infobulle propre de l'onglet Manifeste. */
+  dash?: boolean;
 }
 
 /**
@@ -96,9 +98,10 @@ export function tabsFor(
 ): TabSpec[] {
   const kind = selection.kind;
   if (ott !== null) {
-    if (!ott.analyzed || kind === null) return [{ ...OTT_TABS.variants }, { ...OTT_TABS.manifest }];
+    const manifest = ott.dash === true ? { ...OTT_TABS.manifest, tipId: "tab-manifest-dash-tip" } : { ...OTT_TABS.manifest };
+    if (!ott.analyzed || kind === null) return [{ ...OTT_TABS.variants }, manifest];
     const base = ott.tableOnly === true ? [] : rules.filter((r) => r.kinds.includes(kind)).map((r) => ({ ...r.spec }));
-    return [...base, { ...OTT_TABS.segments }, { ...OTT_TABS.manifest }, { ...OTT_TABS.variants }];
+    return [...base, { ...OTT_TABS.segments }, manifest, { ...OTT_TABS.variants }];
   }
   if (kind === null) return MVP_TABS.map((r) => ({ ...r.spec, available: false }));
   // Fragment seul : Vidéo et Syntaxe, quelle que soit la sélection (sans segment d'initialisation,

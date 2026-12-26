@@ -9,8 +9,8 @@ use super::{
     SyntaxFrame, TrDashboard, TrHistogram,
 };
 use super::{
-    AlignmentPage, ComputedPage, EventPage, ManifestText, OttMarks, SegmentDetail, SegmentPage,
-    VariantsSummary,
+    AlignmentPage, ComputedPage, EventPage, ManifestCounts, ManifestText, OttMarks, SegmentDetail,
+    SegmentPage, VariantsSummary,
 };
 use super::{BoxBytes, BoxDetail, BoxPage, Mp4Summary};
 use super::{BoxGroups, BoxLocation, BoxMap, BoxSearchPage, FragmentTimeline, Interleave};
@@ -160,6 +160,8 @@ pub enum JobResult {
     SegmentAlignment { value: AlignmentPage },
     /// Ajout v1 (M8d) : réponse différée de `Engine::computed_segments`.
     ComputedSegments { value: ComputedPage },
+    /// Ajout v1 (M8d) : réponse différée de `Engine::manifest_counts`.
+    ManifestCounts { value: ManifestCounts },
     /// Ajout v1 (M8b) : réponse différée de `Engine::boxes`.
     Boxes { value: BoxPage },
     /// Ajout v1 (M8b) : réponse différée de `Engine::box_detail`.
@@ -228,6 +230,7 @@ into_variant! {
     into_variants => Variants: VariantsSummary,
     into_segment_alignment => SegmentAlignment: AlignmentPage,
     into_computed_segments => ComputedSegments: ComputedPage,
+    into_manifest_counts => ManifestCounts: ManifestCounts,
     into_boxes => Boxes: BoxPage,
     into_box_detail => BoxDetail: BoxDetail,
     into_box_bytes => BoxBytes: BoxBytes,

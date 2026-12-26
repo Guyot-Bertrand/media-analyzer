@@ -23,6 +23,28 @@ pub struct Pos {
     pub path: ElementPath,
 }
 
+impl Pos {
+    /// Ligne où finit la balise ouvrante de l'élément, dans `text`, le texte lu ; celle de l'élément
+    /// si `start` n'y désigne pas une balise. Un « > » d'une valeur d'attribut ne la ferme pas.
+    #[must_use]
+    pub fn open_end_line(&self, text: &str) -> u32 {
+        let tag = text.as_bytes().get(self.start as usize..);
+        let tag = tag.filter(|t| t.first() == Some(&b'<')).unwrap_or(&[]);
+        let mut line = self.line;
+        let mut quote = None;
+        for &b in tag {
+            match b {
+                b'\n' => line += 1,
+                b'"' | b'\'' if quote.is_none() => quote = Some(b),
+                b'>' if quote.is_none() => return line,
+                _ if quote == Some(b) => quote = None,
+                _ => {}
+            }
+        }
+        self.line
+    }
+}
+
 /// Constat de la lecture : position, message, gravité, sous-famille ([`crate::sub`]) et
 /// paramètres déclarés par `def`, dans leur ordre.
 #[derive(Debug, Clone, PartialEq)]

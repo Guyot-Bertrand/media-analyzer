@@ -1898,7 +1898,7 @@ manifest-lines = { $n ->
    *[other] { $count } lignes
 }
 manifest-copy = Copier
-manifest-copy-tip = Copier le texte d’origine (sans les lignes reconstituées ni les identifiants des URL)
+manifest-copy-tip = Copier le texte d'origine, identifiants des URL compris, sans les lignes reconstituées ; fins de ligne normalisées (LF)
 manifest-copied = Texte copié
 manifest-copy-failed = Copie impossible
 manifest-count-errors = { $n ->
@@ -2752,10 +2752,10 @@ manifest-computed-tip = Ligne synthétique : segment calculé d'un SegmentTempl
 manifest-computed-more = { $count } de plus — afficher la suite
 manifest-computed-capped = calcul arrêté à cette borne
 manifest-computed-choose = Segments calculés : choisir une Representation dans l'arbre
-manifest-computed-video = Segments calculés : Representation vidéo seulement
+manifest-computed-other = Segments calculés : Representation vidéo ou audio seulement
 manifest-dash-text = Texte du MPD
 manifest-dash-text-tip = Flèches, Page préc./suiv., Début et Fin pour parcourir ; ← et → : replier et déplier l'élément ; Entrée sur une ligne à messages : les voir dans le rapport
-manifest-dash-copy-tip = Copier le MPD reçu, identifiants des URL compris (sans les segments calculés)
+manifest-dash-copy-tip = Copier le texte du MPD, identifiants des URL compris, sans les segments calculés ; fins de ligne normalisées (LF)
 manifest-dash-fold-tip = Replier ou déplier l'élément (← et →)
 manifest-dash-folded = { $n ->
     [one] { $count } ligne repliée
@@ -2776,3 +2776,6 @@ manifest-dash-count-infos = { $n ->
     [one] { $count } information
    *[other] { $count } informations
 } sur les lignes du MPD
+tab-manifest-dash-tip = Texte du MPD avec les messages en marge et les segments calculés
+data-man-live-dash = Direct (type="dynamic")
+data-man-type-dash-tip = Direct : MPD de type dynamic, relu par les lecteurs ; VOD : type static

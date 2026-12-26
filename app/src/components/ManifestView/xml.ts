@@ -26,7 +26,10 @@ const TAG = 3;
 /** Dans une valeur entre guillemets, entre apostrophes. */
 const DOUBLE = 4;
 const SINGLE = 5;
-/** Instruction de traitement : son nom, son contenu, une valeur ; après un « ? » de chacun. */
+/**
+ * Instruction de traitement : son nom, son contenu, une valeur entre guillemets (entre apostrophes :
+ * `PI_SINGLE`) ; après un « ? » de chacun.
+ */
 const PI_NAME = 6;
 const PI = 7;
 const PI_VALUE = 8;
@@ -44,6 +47,10 @@ const COMMENT_2 = 16;
 const CDATA = 17;
 const CDATA_1 = 18;
 const CDATA_2 = 19;
+const PI_SINGLE = 20;
+const PI_SINGLE_END = 21;
+/** Après « <![ » : nom de la section, jusqu'au second « [ ». */
+const CDATA_NAME = 22;
 
 const LT = 60;
 const GT = 62;
@@ -87,6 +94,7 @@ function next(s: number, c: number): number {
       return next(PI, c);
     case PI:
       if (c === QUESTION) return PI_END;
+      if (c === APOSTROPHE) return PI_SINGLE;
       return c === QUOTE ? PI_VALUE : PI;
     case PI_VALUE_END:
       if (c === GT) return TEXT;
@@ -94,9 +102,15 @@ function next(s: number, c: number): number {
     case PI_VALUE:
       if (c === QUESTION) return PI_VALUE_END;
       return c === QUOTE ? PI : PI_VALUE;
+    case PI_SINGLE_END:
+      if (c === GT) return TEXT;
+      return next(PI_SINGLE, c);
+    case PI_SINGLE:
+      if (c === QUESTION) return PI_SINGLE_END;
+      return c === APOSTROPHE ? PI : PI_SINGLE;
     case BANG:
       if (c === DASH) return BANG_DASH;
-      if (c === OPEN_BRACKET) return CDATA;
+      if (c === OPEN_BRACKET) return CDATA_NAME;
       return c === GT ? TEXT : DECL;
     case BANG_DASH:
       return c === DASH ? COMMENT : DECL;
@@ -109,6 +123,8 @@ function next(s: number, c: number): number {
     case COMMENT_2:
       if (c === GT) return TEXT;
       return c === DASH ? COMMENT_2 : COMMENT;
+    case CDATA_NAME:
+      return c === OPEN_BRACKET ? CDATA : CDATA_NAME;
     case CDATA:
       return c === CLOSE_BRACKET ? CDATA_1 : CDATA;
     case CDATA_1:
@@ -119,12 +135,13 @@ function next(s: number, c: number): number {
   }
 }
 
-/** Couleur du caractère `c`, lu dans l'état `s` et suivi de `after` (`NaN` : fin de ligne). */
-function kindOf(s: number, c: number, after: number): XmlKind {
+/** Couleur du caractère `p` de `line`, lu dans l'état `s`. */
+function kindOf(s: number, line: string, p: number): XmlKind {
+  const c = line.charCodeAt(p);
   switch (s) {
     case TEXT:
       if (c !== LT) return "text";
-      return after === EXCLAMATION ? "comment" : "tag";
+      return line.charCodeAt(p + 1) === EXCLAMATION ? "comment" : "tag";
     case OPEN:
       return c === EXCLAMATION ? "comment" : "tag";
     case NAME:
@@ -141,11 +158,16 @@ function kindOf(s: number, c: number, after: number): XmlKind {
     case SINGLE:
     case PI_VALUE:
     case PI_VALUE_END:
+    case PI_SINGLE:
+    case PI_SINGLE_END:
       return "value";
+    // Contenu d'une section : du texte, sauf « ]]> » qui la ferme.
     case CDATA:
+      return line.startsWith("]]>", p) ? "comment" : "text";
     case CDATA_1:
+      return line.startsWith("]>", p) || line.startsWith("]]>", p) ? "comment" : "text";
     case CDATA_2:
-      return "text";
+      return c === GT || line.startsWith("]>", p) || line.startsWith("]]>", p) ? "comment" : "text";
     default:
       return "comment";
   }
@@ -178,7 +200,7 @@ export class XmlLexer {
     let kind: XmlKind | null = null;
     for (let p = from; p < end; p++) {
       const c = line.charCodeAt(p);
-      const k = kindOf(state, c, line.charCodeAt(p + 1));
+      const k = kindOf(state, line, p);
       if (kind !== null && k !== kind) {
         out.push({ text: line.slice(start, p), kind });
         start = p;

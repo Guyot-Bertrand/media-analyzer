@@ -107,6 +107,16 @@ describe("manifest view", () => {
     expect(within(five).getByTestId("mf-count").getAttribute("data-tip")).toContain("Ligne 5\u00a0: 1 erreur, 1 avertissement, aucune information");
   });
 
+  test("the copy tooltip says what the copy is", async () => {
+    covers("UI.MANIFEST.01");
+    renderWithApp(<ManifestView manifest={tree()} />, { transport: engine(), state: READY });
+    await waitFor(() => expect(lines().length).toBeGreaterThan(0));
+    const tip = screen.getByTestId("mf-copy").getAttribute("data-tip") ?? "";
+    expect(tip).toContain("sans les lignes reconstituées");
+    expect(tip).toContain("identifiants des URL compris");
+    expect(tip).toContain("fins de ligne normalisées (LF)");
+  });
+
   test("hiding the reconstructed lines leaves exactly the original text, which is also what Copy copies", async () => {
     covers("UI.MANIFEST.01", "HLS.RECON.07");
     const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());

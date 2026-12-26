@@ -1898,7 +1898,7 @@ manifest-lines = { $n ->
    *[other] { $count } lines
 }
 manifest-copy = Copy
-manifest-copy-tip = Copy the original text (without reconstructed lines or URL credentials)
+manifest-copy-tip = Copy the original text, URL credentials included, without the reconstructed lines; line endings normalized (LF)
 manifest-copied = Text copied
 manifest-copy-failed = Copy failed
 manifest-count-errors = { $n ->
@@ -2752,10 +2752,10 @@ manifest-computed-tip = Synthetic line: segment computed from a SegmentTemplate,
 manifest-computed-more = { $count } more — show next
 manifest-computed-capped = calculation stopped at this limit
 manifest-computed-choose = Computed segments: select a Representation in the tree
-manifest-computed-video = Computed segments: video Representations only
+manifest-computed-other = Computed segments: video and audio Representations only
 manifest-dash-text = Text of the MPD
 manifest-dash-text-tip = Arrows, Page Up/Down, Home and End to browse; ← and →: collapse and expand the element; Enter on a line with messages: see them in the report
-manifest-dash-copy-tip = Copy the MPD received, URL credentials included (without the computed segments)
+manifest-dash-copy-tip = Copy the text of the MPD, URL credentials included, without the computed segments; line endings normalized (LF)
 manifest-dash-fold-tip = Collapse or expand the element (← and →)
 manifest-dash-folded = { $n ->
     [one] { $count } collapsed line
@@ -2776,3 +2776,6 @@ manifest-dash-count-infos = { $n ->
     [one] { $count } information message
    *[other] { $count } information messages
 } on the lines of the MPD
+tab-manifest-dash-tip = Text of the MPD with messages in the margin and computed segments
+data-man-live-dash = Live (type="dynamic")
+data-man-type-dash-tip = Live: MPD of type dynamic, reloaded by players; VOD: type static

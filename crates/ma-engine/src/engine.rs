@@ -2471,17 +2471,36 @@ impl Engine {
         value.map(|value| Reply::Ready { session, value })
     }
 
-    /// Page des segments calculés de la variante `variant` d'un MPD (M8d, DASH.SEG.02), à partir
-    /// du rang `from` ; vide pour une variante qui n'en a pas (HLS, `SegmentList`, `SegmentBase`).
+    /// Messages par ligne d'une playlist (M8d), sans son texte : ceux que compte `manifest_text`,
+    /// relus à chaque changement du rapport. En mémoire.
+    ///
+    /// # Errors
+    /// Ceux de [`Engine::manifest_text`].
+    pub fn manifest_counts(
+        &self,
+        session: SessionId,
+        playlist: crate::api::ManifestRef,
+    ) -> Result<Reply<crate::api::ManifestCounts>, ApiError> {
+        let value = self
+            .ott_ctx(session)
+            .and_then(|(_, ctx)| ott::manifest_counts(&ctx.state, playlist));
+        self.still_open(session)?;
+        value.map(|value| Reply::Ready { session, value })
+    }
+
+    /// Page des segments calculés d'un MPD (M8d, DASH.SEG.02), à partir du rang `from` : de la
+    /// variante `variant`, ou du rendu `rendition` s'il est donné ; vide pour une Representation qui
+    /// n'en a pas (HLS, `SegmentList`, `SegmentBase`).
     /// Un segment dont l'URL n'est pas calculable n'a pas de ligne, son rang manque. En mémoire.
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `Unsupported { NotOtt }`, `InvalidRequest { count }` (plus de
-    /// `MAX_COMPUTED_PAGE`), `InvalidRequest { variant }`.
+    /// `MAX_COMPUTED_PAGE`), `InvalidRequest { variant }`, `InvalidRequest { rendition }`.
     pub fn computed_segments(
         &self,
         session: SessionId,
         variant: u32,
+        rendition: Option<u32>,
         from: u32,
         count: u32,
     ) -> Result<Reply<crate::api::ComputedPage>, ApiError> {
@@ -2491,7 +2510,8 @@ impl Engine {
                     field: RequestField::Count,
                 });
             }
-            ott::computed_segments(&ctx.state, variant, from, count)
+            let which = rendition.map_or(VariantRef::Variant(variant), VariantRef::Rendition);
+            ott::computed_segments(&ctx.state, which, from, count)
         });
         self.still_open(session)?;
         value.map(|value| Reply::Ready { session, value })
