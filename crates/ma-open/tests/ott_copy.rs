@@ -1843,7 +1843,9 @@ fn plan_size_is_bounded() {
 /// Cause d'une copie refusée pour l'emplacement d'une playlist, et si elle vient de la destination.
 fn misplaced<T: std::fmt::Debug>(r: Result<T, CopyError>) -> (LocationCause, bool) {
     match r {
-        Err(CopyError::Location { cause, destination }) => (cause, destination),
+        Err(CopyError::Location {
+            cause, destination, ..
+        }) => (cause, destination),
         r => panic!("emplacement refusé attendu : {r:?}"),
     }
 }
@@ -1958,4 +1960,70 @@ fn copy_into_ambiguous_places_is_refused_first() {
         assert_eq!(walk(outer.path()), Vec::<PathBuf>::new());
         assert_eq!(server.requests().len(), seen);
     }
+}
+
+/// Dossier de l'adresse à « & » (`R&B/`) : copié, HLS n'étant jamais relu comme du XML ; la
+/// destination garde sa règle.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn ampersand_folders_are_copied() {
+    for odd in ["R&B;x", "a%26b", ".&."] {
+        let srv = tempfile::tempdir().unwrap();
+        serve_odd(srv.path(), odd);
+        let server = TestServer::start(srv.path().to_path_buf());
+        let own = format!("{odd}/c/d/p.m3u8");
+        for name in ["variant.m3u8", &own] {
+            let p = plan(&server, name, &CopyChoice::default());
+            let outer = tempfile::tempdir().unwrap();
+            let out = copy(&p, outer.path());
+            assert_eq!(out.missing, []);
+            let bad = outer.path().join("x & y;");
+            std::fs::create_dir(&bad).unwrap();
+            let cause = LocationCause::Character('&');
+            assert_eq!(misplaced(try_copy(&p, &bad, NO_LIMIT)), (cause, true));
+        }
+    }
+}
+
+/// `Location` nomme la playlist en cause, telle que demandée ; ses identifiants ne sont masqués que
+/// dans la forme de journal.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn misplaced_playlist_is_named() {
+    let srv = tempfile::tempdir().unwrap();
+    serve_odd(srv.path(), "x%3Fy");
+    let server = TestServer::start(srv.path().to_path_buf());
+    let mut master = server.url("variant.m3u8");
+    master.set_username("moi").unwrap();
+    master.set_password(Some("secret")).unwrap();
+    let odd = master.join("x%3Fy/c/d/p.m3u8").unwrap();
+    let cancel = AtomicBool::new(false);
+    let choose = |ranks| CopyChoice {
+        variants: Some(ranks),
+        ..CopyChoice::default()
+    };
+    let named = |r: Result<CopyError, String>| {
+        let e = r.unwrap();
+        let shown = format!("{e:?}");
+        assert!(
+            !shown.contains("secret") && shown.contains("x%3Fy"),
+            "{shown}"
+        );
+        match e {
+            CopyError::Location { url, .. } => url.0,
+            e => panic!("{e:?}"),
+        }
+    };
+    let r = plan_hls(&client(), &master, &choose(vec![0, 1]), &cancel);
+    assert_eq!(named(r.err().ok_or_else(String::new)), odd);
+    // Au moment de la copie : la playlist, et non le manifeste.
+    let mut p = plan_hls(&client(), &master, &choose(vec![0]), &cancel).unwrap();
+    let rel = PathBuf::from("h.test/x?y/c/d/p.m3u8");
+    let variant = p.items.iter_mut().rfind(|i| i.kind == CopyKind::Manifest);
+    let variant = variant.unwrap();
+    (variant.rel, variant.url) = (rel.clone(), odd.clone());
+    p.rewrites.last_mut().unwrap().0 = rel;
+    let dest = tempfile::tempdir().unwrap();
+    let r = try_copy(&p, dest.path(), NO_LIMIT);
+    assert_eq!(named(r.err().ok_or_else(String::new)), odd);
 }

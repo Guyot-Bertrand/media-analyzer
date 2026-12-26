@@ -173,7 +173,7 @@ fn run_copy_refuses_an_unsafe_place_first() {
         );
         let cause = LocationCause::Character(cause);
         assert!(
-            matches!(r, Err(CopyError::Location { cause: c, destination: d }) if c == cause && d == destination),
+            matches!(r, Err(CopyError::Location { cause: c, destination: d, ref url }) if c == cause && url.0 == plan.origin && d == destination),
             "{name}, {dir} : {r:?}"
         );
         assert_eq!(walk(outer.path()), Vec::<PathBuf>::new());

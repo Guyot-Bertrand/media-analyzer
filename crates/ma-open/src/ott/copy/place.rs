@@ -1,6 +1,6 @@
 //! Emplacement d'un manifeste copié, tel que d'autres lecteurs le lisent : règle des caractères
-//! d'un chemin et destination résolue, sans rien de propre à un format (le MPD y ajoute ses
-//! identifiants, `super::mpd`).
+//! d'un chemin et destination résolue. Le MPD y ajoute ses identifiants (`super::mpd`) ; une
+//! playlist HLS, jamais relue comme du XML, admet « & » dans les dossiers de l'adresse.
 //!
 //! Un lecteur qui prend un chemin pour une URL (`FFmpeg`) le coupe à « ? » ou « # » ; un lecteur qui
 //! le range dans un nœud XML puis l'y relit y perd « &…; », et selon sa libxml2 un « & » seul
@@ -15,8 +15,9 @@
 //!   vide, « . » ou « .. ». Ailleurs, le lecteur qui retire le « & » cherche la copie sous un
 //!   dossier voisin du même nom sans « & », que le serveur ne choisit pas.
 
-use super::{CopyError, LocationCause, percent_decode};
+use super::{CopyError, LocationCause, ManifestKind, PlaylistUrl, percent_decode};
 use std::path::{Component, Path, PathBuf};
+use url::Url;
 
 /// Ponctuation ASCII qu'un chemin peut porter : liste fermée, chaque caractère essayé seul avec
 /// `FFmpeg` 6.1 sans effet sur le dossier lu. Absents : « ? », « # », « \ » (séparateur pour
@@ -96,18 +97,33 @@ pub(super) fn resolved(dest: &Path) -> std::io::Result<PathBuf> {
     Ok(literal)
 }
 
-/// Refuse un manifeste rangé en `rel` sous la destination `root` (résolue, [`resolved`] ; `None` :
-/// pas encore connue) si des lecteurs liraient ce dossier autrement que le disque : caractère
+/// Refuse un manifeste `format` demandé en `url`, rangé en `rel` sous la destination `root`
+/// (résolue, [`resolved`] ; `None` : pas encore connue) si des lecteurs liraient ce dossier autrement que le disque : caractère
 /// [`ambiguous`], dossier qui se lit « . » ou « .. » une fois décodé, « & » de la destination suivi
 /// d'un « ; » (le chemin complet compte : ils peuvent venir de deux parties) ou seul dans un
-/// dossier qui, sans lui, serait vide, « . » ou « .. ».
+/// dossier qui, sans lui, serait vide, « . » ou « .. ». HLS : un « & » de `rel` est un caractère
+/// ordinaire.
 ///
 /// # Errors
 /// [`CopyError::Location`] ; `destination` dit si un autre dossier de destination convient.
-pub(super) fn check(rel: &Path, root: Option<&Path>) -> Result<(), CopyError> {
-    let rel = rel.to_string_lossy();
+pub(super) fn check(
+    format: ManifestKind,
+    rel: &Path,
+    root: Option<&Path>,
+    url: &Url,
+) -> Result<(), CopyError> {
+    let mut rel = rel.to_string_lossy();
+    if format == ManifestKind::Hls {
+        rel = rel.replace('&', "_").into();
+    }
     let rel = dir(&rel);
-    let refused = |cause, destination| Err(CopyError::Location { cause, destination });
+    let refused = |cause, destination| {
+        Err(CopyError::Location {
+            cause,
+            destination,
+            url: PlaylistUrl(url.clone()),
+        })
+    };
     if let Some(c) = ambiguous(rel) {
         return refused(LocationCause::Character(c), false);
     }

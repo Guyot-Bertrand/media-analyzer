@@ -366,10 +366,23 @@ pub enum CopyError {
     /// lisent autrement que le disque : ses URI relatives y sortiraient de la destination.
     /// `destination` : la cause est dans le dossier choisi (un autre convient) ; sinon dans
     /// l'adresse du manifeste.
+    /// `url` : le manifeste en cause, tel que demandé.
     Location {
         cause: LocationCause,
         destination: bool,
+        url: PlaylistUrl,
     },
+}
+
+/// URL d'un manifeste citée par une erreur : telle que demandée, identifiants (`user:pass@`)
+/// compris ; masqués dans sa forme de journal (`Debug`), comme ceux de [`NetError`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct PlaylistUrl(pub Url);
+
+impl std::fmt::Debug for PlaylistUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&ma_core::mask_userinfo(self.0.as_str()))
+    }
 }
 
 /// Ce qui, dans le chemin d'un manifeste copié, change de sens d'un lecteur à l'autre
@@ -377,7 +390,7 @@ pub enum CopyError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocationCause {
     /// Caractère hors de la liste admise : « ? », « # » (le chemin y est coupé), « & » (relu comme
-    /// du XML) dans l'adresse du manifeste ; dans la destination, « & » suivi d'un « ; », ou seul dans
+    /// du XML) dans l'adresse d'un MPD ; dans la destination, « & » suivi d'un « ; », ou seul dans
     /// un dossier qui sans lui serait vide, « . » ou « .. »…
     Character(char),
     /// MPD : identifiant de modèle (`$RepresentationID$`…), substitué dans tout le chemin (`FFmpeg`).
@@ -396,29 +409,33 @@ pub fn resolve_destination(dest: &Path) -> std::io::Result<PathBuf> {
     place::resolved(dest)
 }
 
-/// Vérifie qu'un MPD peut être rangé en `manifest` ([`CopyPlan::manifest`]) sous `dest` : à appeler
-/// dès le plan, avant tout téléchargement ; [`run_copy`] le refait avant sa première requête.
+/// Vérifie que le MPD demandé en `url` peut être rangé en `manifest` ([`CopyPlan::manifest`]) sous
+/// `dest` : à appeler dès le plan, avant tout téléchargement ; [`run_copy`] le refait avant sa première requête.
 /// `dest` est jugé résolu ([`resolve_destination`]).
 ///
 /// # Errors
 /// [`CopyError::Location`] ; [`CopyError::Io`] si `dest` ne peut pas être résolu.
-pub fn check_mpd_location(manifest: &Path, dest: &Path) -> Result<(), CopyError> {
+pub fn check_mpd_location(manifest: &Path, dest: &Path, url: &Url) -> Result<(), CopyError> {
     let root = place::resolved(dest).map_err(CopyError::Io)?;
-    mpd::check_location(manifest, Some(&root))
+    mpd::check_location(manifest, Some(&root), url)
 }
 
 /// Vérifie l'emplacement, sous la destination résolue `root`, du MPD ou de chaque playlist de
 /// `plan` (maître, variantes, rendus) : les URI relatives de chacune partent de son dossier.
 fn check_locations(plan: &CopyPlan, root: &Path) -> Result<(), CopyError> {
     if plan.format == ManifestKind::Dash {
-        return mpd::check_location(&plan.manifest, Some(root));
+        return mpd::check_location(&plan.manifest, Some(root), &plan.origin);
     }
-    let listed = plan.items.iter().filter(|i| i.kind == CopyKind::Manifest);
-    listed
-        .map(|i| &i.rel)
-        .chain(plan.rewrites.iter().map(|(rel, _, _)| rel))
-        .chain([&plan.manifest])
-        .try_for_each(|rel| place::check(rel, Some(root)))
+    let listed = || plan.items.iter().filter(|i| i.kind == CopyKind::Manifest);
+    let urls: HashMap<&Path, &Url> = listed().map(|i| (i.rel.as_path(), &i.url)).collect();
+    listed()
+        .map(|i| i.rel.as_path())
+        .chain(plan.rewrites.iter().map(|(rel, _, _)| rel.as_path()))
+        .chain([plan.manifest.as_path()])
+        .try_for_each(|rel| {
+            let url = urls.get(rel).copied().unwrap_or(&plan.origin);
+            place::check(ManifestKind::Hls, rel, Some(root), url)
+        })
 }
 
 /// Borne du budget de lecture d'un manifeste atteinte ([`CopyError::ManifestBudget`]).
@@ -616,6 +633,18 @@ fn with_query(last: &str, query: &str) -> String {
     }
 }
 
+/// Vrai si `name` se termine par un suffixe que la copie se réserve ([`RESERVED_SUFFIXES`]), à la
+/// casse et aux points ou espaces de fin près : certains systèmes de fichiers n'en tiennent pas
+/// compte.
+fn reserved(name: &str) -> bool {
+    let name = name.trim_end_matches(['.', ' ']).as_bytes();
+    RESERVED_SUFFIXES.iter().any(|x| {
+        name.len()
+            .checked_sub(x.len())
+            .is_some_and(|i| name[i..].eq_ignore_ascii_case(x.as_bytes()))
+    })
+}
+
 /// Segments de `<hôte>/<chemin>` d'une URL `http(s)` dont chaque segment est sûr ; une requête
 /// (non vide) entre dans le nom du dernier segment ; un segment qui se terminerait par un
 /// suffixe réservé ([`RESERVED_SUFFIXES`]) reçoit [`RESERVED_MARK`].
@@ -636,7 +665,7 @@ fn rel_segs(url: &Url) -> Option<Vec<Seg>> {
         };
         let mut name = safe_name(&written)?;
         let mut written = written;
-        if RESERVED_SUFFIXES.iter().any(|x| name.ends_with(x)) {
+        if reserved(&name) {
             name.push(RESERVED_MARK);
             written.push(RESERVED_MARK);
         }
@@ -1534,7 +1563,7 @@ pub fn plan_hls_with(
         return Err(net_error(NetErrorKind::Refused, master, "URL hors http(s)").into());
     };
     // Dossiers venus de l'adresse seule ; avec la destination : [`run_copy`].
-    place::check(&manifest, None)?;
+    place::check(ManifestKind::Hls, &manifest, None, master)?;
     let (base, text) = fetch_text(client, master, cancel)?;
     let used = AtomicU64::new(text.len() as u64);
     let (pl, _) = ma_hls::parse(&text, &base)
@@ -1594,7 +1623,7 @@ pub fn plan_hls_with(
                     (Class::Refused, _) => {}
                     (_, u) if want => {
                         if let Some(rel) = safe_rel(&u) {
-                            place::check(&rel, None)?;
+                            place::check(ManifestKind::Hls, &rel, None, &u)?;
                         }
                         if let Some(&k) = wanted_at.get(&u) {
                             wanted[k].1.push(purpose);

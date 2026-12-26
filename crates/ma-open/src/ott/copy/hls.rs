@@ -1,6 +1,8 @@
 //! Playlist HLS copiée, telle que d'autres lecteurs la lisent (`NET.DL.02`) : ce que la copie garde
 //! ne doit pas y désigner un fichier que notre lecture n'a pas vu. L'emplacement des playlists est
-//! jugé à part ([`super::place`]).
+//! jugé à part ([`super::place`]). Une URI que nous ne lisons pas est refusée quel que soit son nom :
+//! le fichier voisin peut être l'original d'une playlist (`<nom>.orig`), gardé avec le texte du
+//! serveur, que le lecteur suivrait hors de la destination.
 //!
 //! `FFmpeg` 6.1, fichiers ouverts relevés sous `strace`, sur une playlist locale :
 //! - il finit une ligne à LF, mais aussi à CR et à NUL, et ne retire pas les blancs de tête : une
@@ -10,9 +12,10 @@
 //! - il joint l'URI au dossier sans la décoder ni la réduire, « ? » et « # » compris, et laisse le
 //!   noyau suivre les « .. » : « // » n'y compte pas pour un dossier, `x.ts#/..` en est un
 //!   ([`plain`]) ;
+//! - il ne lit que 4095 octets d'une ligne : `URI="v.m3u8.orig~"` peut y perdre son « ~ » ([`line`]) ;
 //! - il ouvre un fichier à travers un protocole imbriqué (`crypto:/…`, [`stays_remote`]).
 
-use super::{REFUSED_URI, percent_decode};
+use super::{REFUSED_URI, percent_decode, reserved};
 use std::ops::Range;
 use url::Url;
 
@@ -22,12 +25,17 @@ const LOCAL_SCHEMES: &[&str] = &[
     "subfile", "tee", "unix",
 ];
 
+/// Octets d'une ligne que lit `FFmpeg` (`MAX_URL_SIZE`, NUL final compris) ; la suite est perdue.
+const LINE_BYTES: usize = 4095;
+
 /// Vrai si l'URI relative `v` désigne le même fichier pour tout lecteur, qu'il la décode ou non,
-/// qu'il la coupe ou non à « ? » et « # », qu'il réduise « .. » sur le texte ou par le noyau.
+/// qu'il la coupe ou non à « ? » et « # », qu'il réduise « .. » sur le texte ou par le noyau, et si
+/// ce fichier n'a pas un nom que la copie se réserve ([`reserved`]).
 pub(super) fn plain(v: &str) -> bool {
     let path = v.split(['?', '#']).next().unwrap_or_default();
     // `{$x}` : variable d'`EXT-X-DEFINE`, dont la valeur n'est pas contrôlée.
-    if v.contains(['\\', '\0']) || v.contains("{$") || v[path.len()..].contains('/') {
+    if v.contains(['\\', '\0']) || v.contains("{$") || v[path.len()..].contains('/') || reserved(v)
+    {
         return false;
     }
     let mut segs = path.split('/').peekable();
@@ -45,6 +53,7 @@ pub(super) fn plain(v: &str) -> bool {
         if d.contains(['/', '\\'])
             || d.chars().any(char::is_control)
             || (d != s && matches!(&*d, "." | ".."))
+            || reserved(&d)
         {
             return false;
         }
@@ -89,11 +98,6 @@ pub(super) enum Line {
     Refused(String),
 }
 
-/// Vrai si `v`, prise pour une URI, peut sortir du dossier de la playlist.
-fn leaves(v: &str) -> bool {
-    v.contains(['/', ':'])
-}
-
 /// Examine la ligne `body` (sans sa fin), dont notre lecture tire les URI `spans`.
 pub(super) fn line(body: &str, spans: impl Iterator<Item = Range<usize>>) -> Line {
     let tag = body.trim_start();
@@ -101,17 +105,24 @@ pub(super) fn line(body: &str, spans: impl Iterator<Item = Range<usize>>) -> Lin
     let mut pieces = body.split(['\r', '\0']);
     let first = pieces.next().unwrap_or_default();
     let cut = first.len() < body.len();
-    let mut refused = pieces.any(leaves) || (cut && !is_tag && leaves(body));
+    // Une URI coupée à la fin d'une ligne trop longue : sans danger si elle reste distante.
+    let long = first.len() > LINE_BYTES;
+    let short = &first[..first.floor_char_boundary(LINE_BYTES)];
+    let far = |v: &str| Url::parse(v).is_ok() && stays_remote(v) == Remote::Keep;
+    let mut refused =
+        pieces.any(|p| !p.trim().is_empty()) || (!is_tag && (cut || long && !far(short)));
     // Le reste d'une ligne coupée est déjà jugé : ses attributs sont lus dans le 1er morceau.
     if !refused && first.trim_start().starts_with("#EXT") && first.contains("URI=") {
         let known: Vec<&str> = spans.map(|r| &body[r]).collect();
-        refused = lax_uris(first).any(|v| leaves(&v) && !known.contains(&&*v));
+        let hidden = |v: &String| !v.is_empty() && !known.contains(&&**v);
+        refused = lax_uris(first).any(|v| hidden(&v))
+            || long && lax_uris(short).any(|v| hidden(&v) && !far(&v));
     }
     if refused {
         let mark = if is_tag { "#" } else { "" };
         return Line::Refused(format!("{mark}{REFUSED_URI}"));
     }
-    if is_tag && tag.len() < body.len() && tag.contains('/') {
+    if is_tag && tag.len() < body.len() {
         return Line::Blank(body.len() - tag.len());
     }
     Line::Same

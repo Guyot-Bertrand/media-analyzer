@@ -51,10 +51,12 @@ fn confined<'a>(text: &str, rel: &Path, rels: impl Iterator<Item = &'a Path>) ->
 }
 
 /// URI qu'un lecteur naïf (`FFmpeg`) voit dans `text` : lignes finies par LF, CR ou NUL, blancs
-/// gardés en tête ; attributs séparés aussi par des blancs, « \ » qui protège le caractère suivant.
+/// gardés en tête, 4095 octets au plus ; attributs séparés aussi par des blancs, « \ » qui protège le
+/// caractère suivant.
 fn naive_uris(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.split(['\n', '\r', '\0']) {
+        let line = &line[..line.floor_char_boundary(4095)];
         let line = line.trim_end_matches([' ', '\t', '\x0b', '\x0c']);
         if line.is_empty() {
             continue;
@@ -104,17 +106,53 @@ fn naive_uris(text: &str) -> Vec<String> {
     out
 }
 
-/// Fichier hors de `root` qu'un lecteur naïf ouvrirait pour la playlist rangée en `rel` : base
+/// Fichier que la copie écrit à un autre titre que celui de ressource : original, partiel, origine.
+/// Casse et points de fin ne comptent pas (systèmes de fichiers de Windows).
+fn derived(path: &str) -> bool {
+    let name = path.trim_end_matches(['.', ' ']).to_lowercase();
+    [".orig", ".part", ".media-analyzer-origin"]
+        .iter()
+        .any(|s| name.ends_with(s))
+}
+
+/// Premier fichier ouvert hors de `root`, ou que la copie n'a pas écrit comme une ressource.
+fn naive_escape(text: &str, root: &str, rel: &str) -> Option<String> {
+    let inside = |p: &String| p.starts_with(&format!("{root}/")) && !derived(p);
+    naive_opened(text, root, rel)
+        .into_iter()
+        .find(|p| !inside(p))
+}
+
+/// Fichier hors de `root` atteint depuis la playlist `rel` en suivant chaque URI vers un voisin
+/// (`files` : nom sous `root`, texte), quel que soit son nom.
+fn naive_reach(files: &[(&str, &str)], root: &str, rel: &str) -> Option<String> {
+    let (mut next, mut seen) = (vec![format!("{root}/{rel}")], Vec::new());
+    while let Some(at) = next.pop() {
+        let Some(rel) = at.strip_prefix(&format!("{root}/")) else {
+            return Some(at);
+        };
+        if let Some((_, text)) = files.iter().find(|(n, _)| *n == rel)
+            && !seen.contains(&at)
+        {
+            next.extend(naive_opened(text, root, rel));
+            seen.push(at);
+        }
+    }
+    None
+}
+
+/// Fichiers qu'un lecteur naïf ouvrirait pour la playlist rangée en `rel` : base
 /// entière, ou coupée au premier « ? » ou « # » ; URI jointe sans être décodée, puis réduite comme
 /// le noyau (« // » ne compte pas) ; schéma inconnu ou `http(s)` : aucun fichier.
-fn naive_escape(text: &str, root: &str, rel: &str) -> Option<String> {
+fn naive_opened(text: &str, root: &str, rel: &str) -> Vec<String> {
+    let mut out = Vec::new();
     let full = format!("{root}/{rel}");
     let cut = full.split(['?', '#']).next().unwrap();
     for uri in naive_uris(text) {
         let lower = uri.to_ascii_lowercase();
         for wrapper in ["file:", "crypto:", "concat:", "subfile,", "pipe:"] {
             if lower.starts_with(wrapper) {
-                return Some(uri);
+                out.push(uri.clone());
             }
         }
         let word = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
@@ -138,13 +176,10 @@ fn naive_escape(text: &str, root: &str, rel: &str) -> Option<String> {
                     s => path.push(s),
                 }
             }
-            let path = format!("/{}", path.join("/"));
-            if !path.starts_with(&format!("{root}/")) {
-                return Some(path);
-            }
+            out.push(format!("/{}", path.join("/")));
         }
     }
-    None
+    out
 }
 
 fn media(lines: &str) -> String {
@@ -352,6 +387,82 @@ fn final_check_stands_alone() {
     }
 }
 
+/// Lectures cachées qui mènent à l'original d'une playlist (`<nom>.orig`), gardé avec le texte du
+/// serveur : aucune ne reste, quel que soit le nom désigné.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn hidden_readings_never_reach_a_neighbour() {
+    const NAME: &str = "TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"";
+    let rel = "h.test/a/b/p.m3u8";
+    let served = media(&format!("#EXTINF:2,\n{OUT}"));
+    // `.orig` finit au dernier octet que lit `FFmpeg` : le « ~ » qui le suit est perdu.
+    let head = format!("#EXT-X-MEDIA:{NAME}");
+    let tail = "\",URI=\"v.m3u8.orig";
+    let long = "n".repeat(4095 - head.len() - tail.len());
+    let forms = |n: &str| {
+        [
+            format!("#EXT-X-STREAM-INF:BANDWIDTH=2\r{n}"),
+            format!("#EXT-X-STREAM-INF:BANDWIDTH=2\0{n}"),
+            format!("#EXT-X-MEDIA:{NAME}x\",Z=b URI=\"{n}\""),
+            format!("#EXT-X-MEDIA:{NAME}x\\\",Y=\",URI=\"{n}\""),
+            format!("#EXT-X-STREAM-INF:BANDWIDTH=2\n #{n}"),
+            format!("#EXT-X-STREAM-INF:BANDWIDTH=2\n\u{2028}#{n}"),
+        ]
+    };
+    let mut lines: Vec<(String, &str)> = Vec::new();
+    for n in ["v.m3u8.orig", "p.m3u8.orig", "autre.m3u8"] {
+        lines.extend(forms(n).map(|l| (l, n)));
+    }
+    lines.push((format!("{head}{long}{tail}~\""), "v.m3u8.orig"));
+    for (l, n) in lines {
+        let master = format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n{l}\n");
+        let blank = l.split_once('\n').map_or(n, |(_, b)| b);
+        let neighbours = [format!("h.test/a/b/{n}"), format!("h.test/a/b/{blank}")];
+        let reach = |text: &str| {
+            let files = [
+                (rel, text),
+                (&*neighbours[0], &*served),
+                (&*neighbours[1], &*served),
+            ];
+            naive_reach(&files, ROOT, rel)
+        };
+        assert_eq!(
+            reach(&master).as_deref(),
+            Some("/home/demo/secret.ts"),
+            "{l:?}"
+        );
+        let (out, _) = copied(&master, AT);
+        assert_eq!(reach(&out), None, "{l:?} ⇒\n{out}");
+        assert_eq!(naive_escape(&out, ROOT, rel), None, "{l:?} ⇒\n{out}");
+        assert_eq!(out.split('\n').count(), master.split('\n').count());
+        // Le contrôle final seul.
+        let names = ["h.test/a/b/v.m3u8", "h.test/a/b/v.m3u8.orig~"].map(Path::new);
+        let c = confined(&master, Path::new(rel), names.into_iter());
+        assert_eq!(reach(&c.text.unwrap_or(master)), None, "{l:?}");
+    }
+}
+
+/// URI ordinaire au nom réservé : jamais gardée en relatif, à la casse et aux points de fin près.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn reserved_names_are_never_kept() {
+    for n in [
+        "v.ts.orig",
+        "./v.ts%2Eorig",
+        "v.ts.orig#f",
+        "v.ts.orig?",
+        "v.ts.ORIG",
+        "v.ts.Part",
+        "v.ts.orig.",
+        "v.ts.orig%20",
+        "../b/v.media-analyzer-origin",
+    ] {
+        let (out, refused) = copied(&media(&format!("#EXTINF:2,\n{n}")), AT);
+        assert_eq!(naive_escape(&out, ROOT, "h.test/a/b/p.m3u8"), None, "{out}");
+        assert!(out.contains("~\n") && refused.is_empty(), "{n} ⇒ {out}");
+    }
+}
+
 /// Playlist ordinaire : inchangée, octet pour octet ; noms à espaces, accents, apostrophes,
 /// parenthèses, crochets, « & », BOM et CRLF compris.
 #[ma_trace::covers("NET.DL.02")]
@@ -394,6 +505,8 @@ fn ordinary_playlists_are_untouched() {
 #[test]
 fn random_playlists_stay_inside() {
     const PIECES: &[&str] = &[
+        "p.m3u8.orig",
+        ".orig",
         "../",
         "..",
         "/",

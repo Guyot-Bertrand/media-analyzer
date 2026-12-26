@@ -6,6 +6,11 @@ fn u(s: &str) -> Url {
     Url::parse(s).unwrap()
 }
 
+/// [`super::super::check_mpd_location`], pour une adresse quelconque.
+fn check_mpd_location(manifest: &Path, dest: &Path) -> Result<(), CopyError> {
+    super::super::check_mpd_location(manifest, dest, &u("http://h.test/m.mpd"))
+}
+
 /// Destination fictive des essais de MPD (rien n'y est écrit).
 const ROOT: &str = "/home/demo/copie";
 
@@ -1281,10 +1286,103 @@ fn naive_escape_from(text: &str, root: &str, rel: &str) -> Option<String> {
         .filter_map(|r| naive::path(&r))
         .collect();
     naive::opened(text, &at).into_iter().find(|p| {
-        !roots
-            .iter()
-            .any(|root| p == root || p.starts_with(&format!("{root}/")))
+        derived(p)
+            || !roots
+                .iter()
+                .any(|root| p == root || p.starts_with(&format!("{root}/")))
     })
+}
+
+/// Fichier que la copie écrit à un autre titre que celui de ressource (original gardé avec le texte
+/// du serveur, partiel, origine) : à compter comme une sortie.
+fn derived(path: &str) -> bool {
+    let name = path.trim_end_matches(['.', ' ']).to_lowercase();
+    [".orig", ".part", ".media-analyzer-origin"]
+        .iter()
+        .any(|s| name.ends_with(s))
+}
+
+/// Aucune URI d'un MPD copié ne désigne son original (`m.mpd.orig`), qu'un lecteur relirait comme un
+/// manifeste : liste, `BaseURL`, modèle, Representations qui se le partagent.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn derived_files_are_never_designated() {
+    let rel = "h.test/a/m.mpd";
+    let list = |m: &str| format!("<SegmentList><SegmentURL media=\"{m}\"/></SegmentList>");
+    let template = |m: &str| format!("<SegmentTemplate media=\"{m}\"/>");
+    let cases = [
+        (list("m.mpd.orig"), "v0"),
+        (list("m.mpd%2Eorig"), "v0"),
+        (list("m.mpd.ORIG"), "v0"),
+        (list("m.mpd.orig."), "v0"),
+        (list("x.part"), "v0"),
+        // Representation à `BaseURL` refusée : le modèle qu'elle partage reste pour l'autre.
+        (
+            format!(
+                "<BaseURL>file:///x/</BaseURL>{}",
+                template("m.mpd$RepresentationID$")
+            ),
+            ".orig",
+        ),
+        ("<BaseURL>file:///x/</BaseURL>partagé".to_owned(), ".orig"),
+        (
+            format!("<BaseURL>http://h.test/a/</BaseURL>{}", list("m.mpd.orig/")),
+            "v0",
+        ),
+        (list("m.mpd.media-analyzer-origin"), "v0"),
+        (
+            "<BaseURL>m.mpd.orig</BaseURL><SegmentBase/>".to_owned(),
+            "v0",
+        ),
+        // `BaseURL` distante pour nous, qu'un autre lecteur peut ne pas voir.
+        (
+            format!("<BaseURL>http://h.test/a/</BaseURL>{}", list("m.mpd.orig")),
+            "v0",
+        ),
+        (template("m.mpd.orig$RepresentationID$"), "v0"),
+        (template("m.mpd.$RepresentationID$"), "orig"),
+        (template("m.mpd.$$RepresentationID$$"), "orig"),
+        (template("m.mpd$RepresentationID$"), ".orig"),
+        (template("$Number$.orig"), "v0"),
+        (list("m.mpd.$RepresentationID$"), "orig"),
+    ];
+    let rels = [
+        "h.test/a/m.mpd.orig~",
+        "h.test/a/m.mpd.v1",
+        "h.test/a/m.mpdv1",
+        "h.test/a/m.mpd.ORIG",
+        "h.test/a/m.mpd.orig.",
+        "h.test/a/1.orig~",
+        "h.test/a/m.mpd.origv0",
+        "h.test/a/m.mpd.origv1",
+    ];
+    for (body, id) in cases {
+        for text in [
+            mpd_with("", "", "", &body, ""),
+            mpd_with("", "", &body, "", ""),
+        ] {
+            let text = text.replace("id=\"v0\"", &format!("id=\"{id}\""));
+            let shared = format!("<AdaptationSet>{}", template("m.mpd$RepresentationID$"));
+            let text = if text.contains("partagé") {
+                text.replace("partagé", "")
+                    .replace("<AdaptationSet>", &shared)
+            } else {
+                text
+            };
+            for planned in [
+                None,
+                Some(&["http://h.test/a/m.mpd.v1", "http://h.test/a/m.mpdv1"][..]),
+            ] {
+                let r = rewrite_mpd(&text, "http://h.test/a/m.mpd", planned).unwrap();
+                let out = r.text.unwrap_or_else(|| text.clone());
+                assert_naive_inside(&out, rel, "réécrit");
+                let c = confine_mpd(&out, rel, &rels, &[]);
+                assert_naive_inside(&c.text.unwrap_or(out), rel, "les deux");
+            }
+            let c = confine_mpd(&text, rel, &rels, &[]);
+            assert_naive_inside(&c.text.unwrap_or(text), rel, "contrôle seul");
+        }
+    }
 }
 
 fn assert_naive_inside(text: &str, rel: &str, from: &str) {
@@ -1516,7 +1614,7 @@ fn stray_representations_and_location() {
     let text = mpd_with("", "", NUMBERED, "", "");
     let refused = |r: Result<Rewritten, CopyError>| {
         let cause = LocationCause::Identifier;
-        matches!(r, Err(CopyError::Location { cause: c, destination: false }) if c == cause)
+        matches!(r, Err(CopyError::Location { cause: c, destination: false, .. }) if c == cause)
     };
     for dir in ["$RepresentationID$", "%24bandwidth%24", "x$Number$"] {
         let at = format!("http://h.test/{dir}/m.mpd");
@@ -1926,7 +2024,9 @@ fn hostile_locations_refused() {
         }
         let want = want.map(|cause| (cause, destination));
         let cause = |r: Result<(), CopyError>| match r {
-            Err(CopyError::Location { cause, destination }) => Some((cause, destination)),
+            Err(CopyError::Location {
+                cause, destination, ..
+            }) => Some((cause, destination)),
             Err(e) => panic!("{from} : {e:?}"),
             Ok(()) => None,
         };
@@ -1966,7 +2066,8 @@ fn hostile_locations_refused() {
         served,
         Err(CopyError::Location {
             cause: Character('&'),
-            destination: false
+            destination: false,
+            ..
         })
     ));
     assert!(stored("h.test/../m.mpd").is_err());
@@ -2249,7 +2350,9 @@ fn destination_ampersand_judged_by_what_is_left() {
     ] {
         let got = match check_mpd_location(rel, Path::new(root)) {
             Ok(()) => None,
-            Err(CopyError::Location { cause, destination }) => {
+            Err(CopyError::Location {
+                cause, destination, ..
+            }) => {
                 assert!(destination, "{root}");
                 Some(cause)
             }
@@ -2329,7 +2432,8 @@ fn destination_resolved_once() {
         check_mpd_location(manifest, &real.join("simple/copies")),
         Err(CopyError::Location {
             cause: LocationCause::Character('&'),
-            destination: true
+            destination: true,
+            ..
         })
     ));
 }
@@ -2356,6 +2460,9 @@ impl Rng {
 
 /// Morceaux d'une valeur hostile ; ceux de `RAW` sont écrits tels quels dans le XML.
 const PLAIN: &[&str] = &[
+    "m.mpd.orig",
+    ".orig",
+    ".part",
     "a",
     "b",
     "v0",
@@ -2468,6 +2575,8 @@ const DESTS: &[&str] = &[
     "a&&b",
 ];
 const IDS: &[&str] = &[
+    "orig",
+    ".orig",
     "v0",
     "v1",
     "1",

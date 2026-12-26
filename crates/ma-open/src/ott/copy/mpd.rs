@@ -39,10 +39,10 @@
 //!   [`MAX_WORK_BYTES`] octets d'URI examinés ; annulable.
 
 use super::{
-    Allowed, BudgetCause, Class, CopyError, LocationCause, MAX_REL_DEPTH, MAX_URI_BYTES, Output,
-    Planned, REFUSED_URI, Rewritten, Seg, SpanRole, TemplateVars, Ticker, UriSpan, cancelled,
-    classify, host_seg, local_walk, net_error, over, percent_decode, place, refused_url, rel_segs,
-    relative, safe_rel, same_resource, web,
+    Allowed, BudgetCause, Class, CopyError, LocationCause, MAX_REL_DEPTH, MAX_URI_BYTES,
+    ManifestKind, Output, Planned, PlaylistUrl, REFUSED_URI, Rewritten, Seg, SpanRole,
+    TemplateVars, Ticker, UriSpan, cancelled, classify, host_seg, local_walk, net_error, over,
+    percent_decode, place, refused_url, rel_segs, relative, reserved, safe_rel, same_resource, web,
 };
 use std::collections::HashSet;
 use std::ops::Range;
@@ -467,7 +467,9 @@ struct Steps {
 impl Steps {
     /// `None` : texte que deux lecteurs liraient différemment (absolu, caractère hors de la liste
     /// admise, dont « & », [`place::ambiguous`], segment vide, séparateur ou contrôle encodé,
-    /// « : » qui se lirait comme un schéma).
+    /// « : » qui se lirait comme un schéma), ou nom que la copie se réserve ([`reserved`], « / » de fin
+    /// ou non) : un lecteur qui ne voit pas la `BaseURL` distante y lirait l'original du MPD, gardé tel
+    /// que servi.
     fn of(v: &str) -> Option<Steps> {
         if v.is_empty() {
             return Some(Steps { climb: 0, end: 0 });
@@ -487,7 +489,7 @@ impl Steps {
                 return None;
             }
             let d = percent_decode(s)?;
-            if d.contains(['/', '\\']) || d.chars().any(char::is_control) {
+            if d.contains(['/', '\\']) || d.chars().any(char::is_control) || reserved(&d) {
                 return None;
             }
             cut |= place::ambiguous(&d).is_some();
@@ -524,26 +526,30 @@ fn under(depth: Floor, v: &str) -> Floor {
 /// Refuse un MPD rangé en `rel` sous la destination `root`, résolue
 /// ([`super::check_mpd_location`]) : règle commune ([`place::check`]), et aucun identifiant, que des
 /// lecteurs substitueraient là aussi ; dans la destination, « & » retirés compris (`$Num&ber$`).
-pub(super) fn check_location(rel: &Path, root: Option<&Path>) -> Result<(), CopyError> {
-    place::check(rel, root)?;
+pub(super) fn check_location(rel: &Path, root: Option<&Path>, url: &Url) -> Result<(), CopyError> {
+    place::check(ManifestKind::Dash, rel, root, url)?;
     let named = |p: &Path| names_identifier(&p.to_string_lossy());
-    let cause = LocationCause::Identifier;
+    let refused = |destination| {
+        Err(CopyError::Location {
+            cause: LocationCause::Identifier,
+            destination,
+            url: PlaylistUrl(url.clone()),
+        })
+    };
     if named(rel) {
-        let destination = false;
-        return Err(CopyError::Location { cause, destination });
+        return refused(false);
     }
     if root.is_some_and(|r| named(r) || names_identifier(&place::without_ampersands(r))) {
-        let destination = true;
-        return Err(CopyError::Location { cause, destination });
+        return refused(true);
     }
     Ok(())
 }
 
 /// Profondeur du dossier où le MPD est rangé, `rel` sous la destination, si aucun lecteur ne la lit
 /// autrement.
-fn location(rel: Option<&str>, root: Option<&Path>) -> Result<Floor, CopyError> {
+fn location(rel: Option<&str>, root: Option<&Path>, url: &Url) -> Result<Floor, CopyError> {
     let Some(r) = rel else { return Ok(None) };
-    check_location(Path::new(r), root)?;
+    check_location(Path::new(r), root, url)?;
     Ok(Some(r.matches('/').count()))
 }
 
@@ -573,10 +579,13 @@ fn stays_remote(v: &str) -> bool {
 }
 
 /// Vrai si le modèle `text`, ses variables lues vides (`@id` ou `@bandwidth` absents), porte un
-/// « .. » que son auteur n'a pas écrit : `.$RepresentationID$.`.
+/// « .. » que son auteur n'a pas écrit (`.$RepresentationID$.`), ou un nom que la copie se réserve
+/// (`m.mpd.orig$RepresentationID$`).
 fn climbs_when_empty(text: &str) -> bool {
     text.split('/')
-        .any(|s| s.contains('$') && s.split('$').step_by(2).collect::<String>() == "..")
+        .filter(|s| s.contains('$'))
+        .map(|s| s.split('$').step_by(2).collect::<String>())
+        .any(|s| s == ".." || reserved(&s))
 }
 
 /// Une valeur et, si c'est un modèle, de quoi la développer.
@@ -624,6 +633,21 @@ impl<'a> Model<'a> {
             Some((t, v)) if t.varies_by_representation() => v.rep_ids.len().max(1),
             _ => 1,
         }
+    }
+
+    /// Vrai si le modèle, pour une de ses Representations, donne un nom que la copie se réserve
+    /// ([`reserved`]) ; à juger même sous une `BaseURL` refusée, qu'un autre lecteur peut ne pas voir.
+    fn names_reserved(&self, work: &mut Work<'_>) -> Result<bool, CopyError> {
+        for case in 0..self.cases() {
+            work.spend(self.text.len())?;
+            let v = self.expand(case, NUMBER, TIME).unwrap_or_default();
+            if v.split('/')
+                .any(|s| reserved(s) || percent_decode(s).is_some_and(|d| reserved(&d)))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Développement `case` ; `None` : trop long.
@@ -1033,7 +1057,7 @@ pub(super) fn rewrite(
     let top = Level {
         url: base.clone(),
         place: rel_segs(stored).map_or(Place::Refused, Place::Local),
-        floor: location(rel, None)?,
+        floor: location(rel, None, stored)?,
     };
     let local = |r: &Range<usize>| rw.needed.as_ref().is_none_or(|n| n.contains(&r.start));
     let step = &mut |up: &Level, r: &Range<usize>| {
@@ -1124,6 +1148,9 @@ fn shared_fate(
         };
         let at = chain.at(root, &s.base_chain, work, step)?;
         match (rw.leaf(&m, at, work)?.0, &chosen) {
+            (Fate::Dead, _) if m.names_reserved(work)? => {
+                return Ok(Fate::Refused(refused_url(v)));
+            }
             (Fate::Dead, _) | (Fate::Keep, Some(Fate::Keep)) => {}
             (f @ Fate::Refused(_), _) => return Ok(f),
             (f, None) => chosen = Some(f),
@@ -1318,7 +1345,7 @@ pub(super) fn confine(
     // Tout le chemin compte, destination comprise.
     let whole = base.to_file_path().unwrap_or_default();
     let rel = whole.strip_prefix(allowed.root).ok().and_then(Path::to_str);
-    let floor = location(rel, Some(allowed.root))?;
+    let floor = location(rel, Some(allowed.root), origin)?;
     let top = Some(Spot {
         url: base.clone(),
         floor,
@@ -1362,7 +1389,15 @@ pub(super) fn confine(
                 for s in same {
                     let at = chain.at(&top, &s.base_chain, &mut work, step)?;
                     if at.is_none() && !absolute {
-                        continue;
+                        let m = Model::new(v, s.template.as_ref());
+                        ok = match m {
+                            Some(m) => !m.names_reserved(&mut work)?,
+                            None => false,
+                        };
+                        if ok {
+                            continue;
+                        }
+                        break;
                     }
                     alive = true;
                     ok = match Model::new(v, s.template.as_ref()) {
