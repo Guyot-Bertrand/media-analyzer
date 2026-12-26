@@ -351,7 +351,7 @@ export function PositionBar({
   if (ottMarks !== null) {
     return (
       <div className="posbar-row posbar-row-ott">
-        <div className={ottMarks.periods == null ? "posbar-stack" : "posbar-stack posbar-stack-mpd"}>
+        <div className="posbar-stack">
           <EventRow events={ottMarks.events} labels={eventLabels} stop={evStop} onEvent={eventClick} />
           {bar}
         </div>

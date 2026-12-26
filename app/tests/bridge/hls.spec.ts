@@ -112,6 +112,7 @@ test("hls_ts_ref: open the URL, analyze the first variant, go to segment 3, see 
   await expect(group.getByTestId("data-seg-chip")).toHaveText("L");
   // Barre de position : une limite par segment, aucune zone reconstituée.
   await expect(page.getByTestId("posbar-bounds")).toHaveAttribute("data-count", String(layout.segments - 1));
+  expect((await page.getByTestId("posbar").boundingBox())?.height).toBe(14);
   await expect(page.getByTestId("posbar-recon")).toHaveCount(0);
   // Vue Vidéo : la même image, décodée depuis le segment.
   await page.locator("#tab-video").click();
@@ -162,6 +163,7 @@ test("hls_ts_window: reconstructed segments are shown and told apart in Segments
   expect([...seen.values()].filter((recon) => recon)).toHaveLength(reconstructed);
   // Barre de position : zones reconstituées teintées (avant et après la fenêtre listée).
   await expect(page.getByTestId("posbar-recon")).toHaveCount(2);
+  expect((await page.getByTestId("posbar").boundingBox())?.height).toBe(14);
   // Vue Manifeste : texte d'origine numéroté, paires de lignes reconstituées marquées « R », masquables.
   await page.locator("#tab-manifest").click();
   const lines = page.getByTestId("mf-line");

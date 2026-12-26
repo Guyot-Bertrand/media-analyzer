@@ -168,8 +168,8 @@
   stroke-width: 1;
 }
 
-/* MPD : la barre garde sa hauteur dans la colonne (sinon `flex: 1` la réduit à ses bordures). */
-.posbar-stack-mpd > .posbar {
+/* La barre garde sa hauteur dans la colonne (sinon `flex: 1` la réduit à ses bordures). */
+.posbar-stack > .posbar {
   flex: none;
 }
 
