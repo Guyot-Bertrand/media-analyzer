@@ -23,6 +23,7 @@ use ma_open::ott::{
     OttManifest, VariantInput, VariantRef, open_dash_manifest,
 };
 use ma_open::{FsResolver, Location, OpenError, Resolver};
+use ma_store::{MessageFilter, PageFrom};
 use ma_testkit::dash::{DashFixture, DashSpec, MpdEdit};
 use ma_testkit::http::{Fault, TestServer};
 use ma_trace::covers;
@@ -48,8 +49,8 @@ fn replace(from: &str, to: &str) -> MpdEdit {
     }
 }
 
-/// Issue de l'ouverture de `which` dans la copie `m`.
-fn open_copied(m: &Arc<OttManifest>, which: VariantRef) -> Result<(), OpenError> {
+/// Segments de la table et messages de `which`, ouvert dans la copie `m`.
+fn open_copied(m: &Arc<OttManifest>, which: VariantRef) -> Result<(u32, Vec<String>), OpenError> {
     let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
     let store = ws.create_store(ma_store::StoreOptions::default()).unwrap();
     let input = VariantInput {
@@ -62,7 +63,17 @@ fn open_copied(m: &Arc<OttManifest>, which: VariantRef) -> Result<(), OpenError>
     };
     ma_open::Registry::mvp()
         .open_variant(m, which, input, store)
-        .map(|media| media.close())
+        .map(|media| {
+            let rows = media.ott().and_then(|o| o.table.as_ref());
+            let rows = rows.map_or(0, |t| t.len());
+            media.store().flush().unwrap();
+            let msgs = media
+                .store()
+                .messages(&MessageFilter::default(), PageFrom::Start, 1000)
+                .unwrap();
+            media.close();
+            (rows, msgs.iter().map(|m| m.id.clone()).collect())
+        })
 }
 
 /// Serveur d'un MPD du corpus et destination vide.
@@ -452,6 +463,91 @@ fn shared_template_not_copied_is_one_info() {
         .collect();
     assert_eq!(lost.len(), 1, "{lost:?}");
     assert_eq!(lost[0].severity, Severity::Error);
+}
+
+/// Init absent d'une Representation copiée : elle s'ouvre avec sa table et la cause, jamais « non
+/// copiée ».
+#[covers("NET.DL.03")]
+#[test]
+fn copied_rep_without_its_init_opens() {
+    let e = env("dash_template_number", vec![]);
+    let out = e.copy(&e.plan(&only(vec![rep(0, 1)])));
+    std::fs::remove_file(e.host().join("init-1.m4s")).unwrap();
+    let copied = open(&Location::File(out.manifest));
+    let (rows, msgs) = open_copied(&copied, VariantRef::Variant(1)).expect("copiée");
+    assert_eq!(rows, 6);
+    assert!(msgs.iter().any(|m| m == "ott-segment-lost"), "{msgs:?}");
+    // Un seul segment présent suffit.
+    for n in 2..=6 {
+        std::fs::remove_file(e.host().join(format!("seg-1-{n}.m4s"))).unwrap();
+    }
+    assert!(open_copied(&copied, VariantRef::Variant(1)).is_ok());
+}
+
+/// Adresses à plages (fichier unique et son index, `SegmentList`), fichiers refusés par le serveur
+/// pendant la copie : ouvrir la Representation dit la vraie raison, avant toute lecture.
+#[covers("NET.DL.03")]
+#[test]
+fn ranged_rep_not_copied_says_so() {
+    let not_copied = |e: &Env, gone: &[&str], which| {
+        for f in gone {
+            std::fs::remove_file(e.fx.dir.path().join(f)).unwrap();
+        }
+        let out = e.copy(&e.plan(&ALL));
+        assert!(!out.missing.is_empty());
+        let copied = open(&Location::File(out.manifest));
+        assert!(open_copied(&copied, VariantRef::Variant(1)).is_ok());
+        let e = open_copied(&copied, which).expect_err("pas copiée");
+        assert!(matches!(e, OpenError::NotCopied), "{which:?} : {e:?}");
+    };
+    let single = || env("dash_single_file", vec![]);
+    not_copied(&single(), &["manifest-stream0.mp4"], VariantRef::Variant(0));
+    not_copied(
+        &single(),
+        &["manifest-stream2.mp4"],
+        VariantRef::Rendition(0),
+    );
+    let tpl = "<SegmentTemplate timescale=\"1000000\" duration=\"2000000\" initialization=\"init-$RepresentationID$.m4s\" media=\"seg-$RepresentationID$-$Number$.m4s\" startNumber=\"1\">\n\t\t\t\t</SegmentTemplate>";
+    let list = "<SegmentList duration=\"2\"><Initialization sourceURL=\"init-0.m4s\" range=\"0-99\"/><SegmentURL media=\"seg-0-1.m4s\" mediaRange=\"0-999\"/></SegmentList>";
+    let ranges = env("dash_template_number", vec![replace(tpl, list)]);
+    let gone = ["init-0.m4s", "seg-0-1.m4s"];
+    not_copied(&ranges, &gone, VariantRef::Variant(0));
+}
+
+/// Seule vidéo du MPD absente de la copie : jamais ouverte d'office ; perdue en partie seulement,
+/// elle l'est encore.
+#[covers("NET.DL.03", "DASH.VAR.04")]
+#[test]
+fn absent_video_is_not_opened_by_itself() {
+    let e = env("dash_multiperiod", vec![]);
+    let out = e.copy(&e.plan(&ALL));
+    let at = Location::File(out.manifest);
+    let m = open(&at);
+    assert_eq!(m.auto_variant(), Some(VariantRef::Variant(0)));
+    let d = m.dash().unwrap();
+    let mut files: Vec<PathBuf> = Vec::new();
+    for &r in &d.variant_reps {
+        let segs = d.segments(r).unwrap();
+        let init = segs.init().map(|(u, _)| u);
+        files.extend(
+            segs.iter()
+                .map(|s| s.uri)
+                .chain(init)
+                .map(|u| u.to_file_path().unwrap()),
+        );
+    }
+    files.sort();
+    files.dedup();
+    let last = files.pop().unwrap();
+    for f in &files {
+        std::fs::remove_file(f).unwrap();
+    }
+    assert_eq!(open(&at).auto_variant(), Some(VariantRef::Variant(0)));
+    std::fs::remove_file(last).unwrap();
+    let m = open(&at);
+    assert_eq!(m.auto_variant(), None);
+    let e = open_copied(&m, VariantRef::Variant(0)).expect_err("absente");
+    assert!(matches!(e, OpenError::NotCopied), "{e:?}");
 }
 
 /// Modèle à requête variable, ou chemin à « & » : les adresses restent distantes, et le plan comme

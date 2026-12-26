@@ -61,6 +61,7 @@ use self::align::{Start, Starts};
 use self::bandwidth::{Overflow, Timed, average, check_bandwidth};
 use self::head::{Deadline, Head, HeadJob, Init, MAX_INIT_BYTES, Reads};
 use self::heads::{Facts, Group, declared_start, ns_to_90k};
+use super::copied::{InCopy, in_copy};
 use super::reconstruct::{Cuts, DashClock, PROBE_BUDGET, Phase1, SystemClock};
 use super::sidx::IndexKey;
 use super::variant::{
@@ -89,7 +90,7 @@ use crate::registry::Resolver;
 
 /// Segments sondés au plus par contrôle : une Representation qui n'y tient plus n'est pas sondée
 /// (`dash-control-capped`).
-const MAX_PROBES: u64 = MAX_MANIFEST_SEGMENTS;
+pub(super) const MAX_PROBES: u64 = MAX_MANIFEST_SEGMENTS;
 
 /// Délai d'un index, en plus de ceux de chaque requête : [`super::MAX_SIDX_FETCHES`] requêtes d'un
 /// serveur lent ne doivent pas occuper une connexion des heures.
@@ -375,7 +376,7 @@ struct Run<'a> {
     max_probes: u64,
     probed: u64,
     /// Le MPD est celui d'une copie locale, et les fichiers qu'il reste à y chercher au plus
-    /// ([`Run::absent_from_copy`]).
+    /// ([`in_copy`]).
     local_copy: bool,
     to_look: u64,
     /// Representations dont des têtes ne sont pas lues, ou ne montrent pas d'image ; inits trop
@@ -593,11 +594,15 @@ impl Run<'_> {
             if only.is_some_and(|o| o != Some(r)) {
                 continue;
             }
-            if self.local_copy
-                && let Some(online) = self.absent_from_copy(&segs)?
-            {
-                self.not_copied(r, online);
-                continue;
+            if self.local_copy {
+                match in_copy(&segs, &mut self.to_look, self.cancel)? {
+                    // Jugée comme une Representation copiée.
+                    InCopy::Present => {}
+                    found => {
+                        self.not_copied(r, found == InCopy::Online);
+                        continue;
+                    }
+                }
             }
             let t = self.targets.len();
             let container = m.container(r);
@@ -659,44 +664,6 @@ impl Run<'_> {
         }
         self.capped_control("segments", skipped, self.max_probes);
         Some(())
-    }
-
-    /// Representation d'une copie locale dont aucun segment n'y est : `Some(vrai)` si ses adresses
-    /// désignent encore le serveur, `Some(faux)` si leurs fichiers manquent tous (modèle partagé avec
-    /// une Representation copiée). Un seul fichier présent, init compris, et ceux qui manquent
-    /// restent des erreurs. `None` : annulé.
-    #[allow(clippy::option_option)] // annulation, puis réponse
-    fn absent_from_copy(&mut self, segs: &DashSegments) -> Option<Option<bool>> {
-        // `None` : adresse distante ; sinon le fichier est là, ou non.
-        let present = |u: &Url| match u.scheme() {
-            "http" | "https" => None,
-            "file" => Some(u.to_file_path().is_ok_and(|p| p.is_file())),
-            _ => Some(false),
-        };
-        let whole = segs.file();
-        let count = if whole.is_some() { 1 } else { segs.len() };
-        let mut online = count > 0;
-        for k in 0..count {
-            if k % 256 == 0 {
-                self.check()?;
-            }
-            // Au-delà de la borne, jugée comme une Representation copiée.
-            let Some(left) = self.to_look.checked_sub(1) else {
-                return Some(None);
-            };
-            self.to_look = left;
-            let url = whole.clone().or_else(|| segs.get(k).map(|s| s.uri));
-            match url.as_ref().map(present) {
-                Some(None) => {}
-                Some(Some(true)) => return Some(None),
-                _ => online = false,
-            }
-        }
-        if online {
-            return Some(Some(true));
-        }
-        let init = segs.init().and_then(|(u, _)| present(&u));
-        Some((count > 0 && init != Some(true)).then_some(false))
     }
 
     /// Constat unique d'une Representation absente de la copie locale.

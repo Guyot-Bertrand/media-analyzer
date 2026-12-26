@@ -31,6 +31,7 @@ use ma_io::{IoError, NetErrorKind, Source};
 use ma_store::Store;
 use url::Url;
 
+use super::copied::not_copied;
 use super::events::{inband_not_checked, mpd_events};
 use super::model::{container_of, is_mp2t_profile, rep_kind};
 use super::reconstruct::SystemClock;
@@ -1128,17 +1129,19 @@ fn first_representation(m: &DashModel, which: VariantRef) -> Result<(RepRef, u32
     Ok((r, n))
 }
 
-/// Copie locale sans aucun fichier de la Representation ouverte (`table`) : la cause, plutôt qu'une
-/// table de segments absents.
-fn check_copied(manifest: &OttManifest, table: &SegmentTable) -> Result<(), OpenError> {
-    let absent = manifest.local_copy.is_some()
-        && !table.is_empty()
-        && table.total_len() == 0
-        && (0..table.len()).all(|i| table.fixed(i).url.scheme() == "file");
-    if absent {
-        return Err(OpenError::NotCopied);
+/// Refuse une Representation sans aucun fichier dans la copie locale : la cause, plutôt qu'une table
+/// de segments absents.
+fn check_copied(
+    manifest: &OttManifest,
+    m: &DashModel,
+    start: RepRef,
+    cancel: &AtomicBool,
+) -> Result<(), OpenError> {
+    match not_copied(manifest, m, start, cancel) {
+        None => Err(OpenError::Abandoned),
+        Some(true) => Err(OpenError::NotCopied),
+        Some(false) => Ok(()),
     }
-    Ok(())
 }
 
 /// Ouvre la Representation `which` de `manifest` (décisions Q2 et Q7) : sa suite de Period en
@@ -1158,6 +1161,8 @@ pub(crate) fn open_representation(
 ) -> Result<Box<dyn MediaFile>, OpenError> {
     let m = manifest.dash().ok_or(OpenError::Unrecognized)?;
     let (start, n) = first_representation(m, which)?;
+    // Avant toute lecture : un index absent serait dit injoignable.
+    check_copied(manifest, m, start, &input.cancel)?;
     let ott = |table: Option<Arc<SegmentTable>>| OttMedia {
         manifest: Arc::clone(manifest),
         variant: Some(which),
@@ -1218,7 +1223,6 @@ pub(crate) fn open_representation(
         Err(_) if input.cancel.load(Ordering::SeqCst) => return Err(OpenError::Abandoned),
         Err(e) => return Err(open_error(e)),
     };
-    check_copied(manifest, &table)?;
     // Événements déclarés dans le MPD, placés sur la table, avant tout lecteur (comme HLS).
     let (rows, capped) = mpd_events(m, start, &table);
     let _ = store.put_events(rows);

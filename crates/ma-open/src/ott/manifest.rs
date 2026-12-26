@@ -91,6 +91,9 @@ pub struct OttManifest {
     /// Dossier de la copie locale ouverte (celui du manifeste) : un original n'est lu que
     /// dedans.
     pub(crate) copy_root: Option<std::path::PathBuf>,
+    /// Copie locale d'un MPD sans aucun fichier de la variante qui s'ouvrirait d'office, relevé à
+    /// l'ouverture.
+    pub(crate) first_absent: bool,
 }
 
 impl OttManifest {

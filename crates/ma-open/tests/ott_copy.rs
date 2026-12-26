@@ -596,6 +596,37 @@ fn partial_copy_does_not_go_back_to_the_server() {
     assert_eq!(server.requests().len(), before, "aucune requête");
 }
 
+/// Rendu à l'`URI` illisible, dans une copie : écartée à la lecture avec un constat à sa ligne ; le
+/// rendu n'a alors pas de playlist, il n'est jamais dit « non copié ».
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn rendition_with_a_bad_uri_is_not_said_not_copied() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let choice = CopyChoice {
+        variants: None,
+        audio: true,
+        iframe: false,
+    };
+    let dest = tempfile::tempdir().unwrap();
+    let out = copy(&plan(&server, fx.master(), &choice), dest.path());
+    let mut text = std::fs::read_to_string(&out.manifest).unwrap();
+    text.push_str("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"fr\",URI=\"http://[\"\n");
+    std::fs::write(&out.manifest, text).unwrap();
+    let m = open_manifest(
+        &Location::File(out.manifest),
+        &(Arc::new(FsResolver) as Arc<dyn Resolver>),
+        &AtomicBool::new(false),
+    )
+    .expect("copie rouverte");
+    assert!(m.local_copy.is_some());
+    let msgs = m.finding_messages();
+    assert!(msgs.iter().any(|m| m.id == "hls-invalid-uri"), "{msgs:?}");
+    assert_eq!(m.renditions[0].uri, None);
+    let e = open_copied(&m, VariantRef::Rendition(0)).expect_err("sans playlist");
+    assert!(matches!(e, OpenError::NotFound), "{e:?}");
+}
+
 /// Segment `EXT-X-GAP` : ni demandé ni compté absent de la copie (z2-I6).
 #[ma_trace::covers("NET.DL.02")]
 #[test]

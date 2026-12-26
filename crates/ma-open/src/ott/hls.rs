@@ -439,6 +439,7 @@ fn media_only(
         local_copy: None,
         originals: HashMap::new(),
         copy_root: None,
+        first_absent: false,
         messages: Vec::new(),
         dash: None,
     }
@@ -677,6 +678,7 @@ fn from_master(
         local_copy: None,
         originals: HashMap::new(),
         copy_root: None,
+        first_absent: false,
         messages,
         dash: None,
     })

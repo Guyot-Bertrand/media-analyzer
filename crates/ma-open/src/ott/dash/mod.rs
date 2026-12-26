@@ -16,6 +16,7 @@
 //!   famille `Dash` (`OttManifest::messages`), situés dans le MPD.
 
 mod control;
+mod copied;
 mod events;
 mod model;
 mod reconstruct;
@@ -123,10 +124,11 @@ pub fn open_dash_manifest(
 }
 
 /// Variante ouverte d'office (`DASH.VAR.04`) : la première, quand chaque Period a exactement
-/// une Representation vidéo et qu'aucune variante n'est en erreur.
+/// une Representation vidéo et qu'aucune variante n'est en erreur ; jamais absente de la copie
+/// locale : le manifeste doit s'ouvrir.
 pub(crate) fn auto_variant(m: &OttManifest) -> Option<VariantRef> {
     let d = m.dash()?;
-    if d.variant_reps.is_empty() || m.variants.iter().any(|v| v.error.is_some()) {
+    if m.first_absent || d.variant_reps.is_empty() || m.variants.iter().any(|v| v.error.is_some()) {
         return None;
     }
     let one_each = (0..d.mpd.periods.len()).all(|pi| {
@@ -278,8 +280,16 @@ fn from_bytes(
         local_copy: None,
         originals: HashMap::new(),
         copy_root: None,
+        first_absent: false,
     };
     attach_local_copy(&mut manifest, loc, cancel)?;
+    if auto_variant(&manifest).is_some()
+        && let Some(m) = &manifest.dash
+        && let Some(&first) = m.variant_reps.first()
+    {
+        manifest.first_absent =
+            copied::not_copied(&manifest, m, first, cancel).ok_or(OpenError::Abandoned)?;
+    }
     Ok(Arc::new(manifest))
 }
 

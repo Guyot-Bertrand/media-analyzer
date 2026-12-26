@@ -1983,6 +1983,44 @@ fn dash_copy_opens_as_local_manifest() {
     common::wait_state(&t.rx, SessionState::Ready, WAIT).expect("session prête");
 }
 
+/// Seule vidéo d'un MPD sans aucun fichier dans la copie : le manifeste s'ouvre quand même ; la
+/// demander dit qu'elle n'est pas copiée.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn dash_copy_without_its_video_still_opens() {
+    let (fx, server) = dash_server("dash_multiperiod", &[]);
+    let video = ma_open::ott::open_dash_manifest(
+        &ma_open::Location::File(fx.mpd.clone()),
+        &(Arc::new(ma_open::FsResolver) as Arc<dyn ma_open::Resolver>),
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+    let d = video.dash().unwrap();
+    for &r in &d.variant_reps {
+        let segs = d.segments(r).unwrap();
+        let init = segs.init().map(|(u, _)| u);
+        for u in segs.iter().map(|s| s.uri).chain(init) {
+            let _ = std::fs::remove_file(u.to_file_path().unwrap());
+        }
+    }
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let url = server.url("/manifest.mpd").to_string();
+    let id = t
+        .download_start(dash_request(&url, DownloadDest::Workspace))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, id);
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+    let path = PathBuf::from(info.path.expect("manifeste local"));
+    let s = t.open(&path, None);
+    assert_eq!(
+        common::wait_state(&t.rx, SessionState::Ready, WAIT),
+        Some(s)
+    );
+    t.analyze_variant(s, Some(0)).expect("analyze_variant");
+    common::wait_state(&t.rx, SessionState::Failed, WAIT).expect("variante refusée");
+}
+
 /// Horloge arrêtée bien après la copie.
 struct Later;
 
