@@ -70,6 +70,12 @@ export function scrollTopFor(row: number, count: number, rowH: number, scrollTop
   return s.maxVirtual > 0 ? (target * s.maxScroll) / s.maxVirtual : 0;
 }
 
+/** La ligne `row` recoupe la vue, même coupée par un bord. */
+export function rowTouches(row: number, count: number, rowH: number, scrollTop: number, viewport: number): boolean {
+  const { vt } = virtualOf(scaleOf(count, rowH, viewport), scrollTop);
+  return row * rowH < vt + viewport && (row + 1) * rowH > vt;
+}
+
 /** Clé d'un groupe `(id, pid)`. */
 export function groupKey(g: Pick<ReportGroup, "id" | "pid">): string {
   return `${g.id}|${g.pid ?? "none"}`;

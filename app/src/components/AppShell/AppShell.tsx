@@ -46,6 +46,7 @@ import { SyntaxView } from "../SyntaxView/SyntaxView";
 import { TransportView } from "../TransportView/TransportView";
 import { BitrateView } from "../BitrateView/BitrateView";
 import { useStructure } from "../StructureTree/useStructure";
+import { isDash } from "../StructureTree/dash";
 import { LED_OF_STATE, analyzedOf, bmffSource, isDashRendition } from "../StructureTree/tree";
 import { SegmentsView } from "../SegmentsView/SegmentsView";
 import { BoxesView } from "../BoxesView/BoxesView";
@@ -240,8 +241,11 @@ export function AppShell(): JSX.Element {
   const analyzedNode = manifest === null || !ready ? null : analyzedOf(manifest);
   // Source ISO BMFF (M8b) : onglets et onglet par défaut de `Main.dc.html`.
   const source = bmffSource(root);
-  const audioRep = isDashRendition(analyzedNode) ? analyzedNode.id : null;
-  const tabs = tabsFor({ kind }, MVP_TABS, manifest === null ? null : { analyzed: analyzedNode !== null, tableOnly: audioRep !== null }, source);
+  // Le moteur ne lit que la table des segments : Representation audio, ou vidéo d'un MPD sans média
+  // lisible (racine `other`, le lecteur du manifeste, au lieu d'un flux ou d'un MP4).
+  const noMedia = useApp((s) => s.session?.file?.root.type === "other");
+  const tableRep = isDashRendition(analyzedNode) || (isDash(manifest) && noMedia) ? (analyzedNode?.id ?? null) : null;
+  const tabs = tabsFor({ kind }, MVP_TABS, manifest === null ? null : { analyzed: analyzedNode !== null, tableOnly: tableRep !== null }, source);
   const tabLeds = useTabLeds(ready ? sessionId : null);
   const leds = {
     ...tabLeds,
@@ -256,12 +260,12 @@ export function AppShell(): JSX.Element {
     setSeenView(viewRequest.nonce);
     setChosenTab(viewRequest.tab);
   }
-  // Representation audio d'un MPD tout juste analysée : l'onglet choisi avant cède à sa table des
-  // segments, premier onglet (DASH.VAR.03) ; un choix fait ensuite est gardé.
-  const [seenAudio, setSeenAudio] = useState<string | null>(null);
-  if (audioRep !== seenAudio) {
-    setSeenAudio(audioRep);
-    if (audioRep !== null) setChosenTab(null);
+  // Representation d'un MPD sans autre contenu que sa table, tout juste analysée : l'onglet choisi
+  // avant cède à ses segments, premier onglet (DASH.VAR.03) ; un choix fait ensuite est gardé.
+  const [seenTable, setSeenTable] = useState<string | null>(null);
+  if (tableRep !== seenTable) {
+    setSeenTable(tableRep);
+    if (tableRep !== null) setChosenTab(null);
   }
   // Rapport d'un manifeste (RPT.POS.01, HLS.RECON.07) : un message de manifeste ouvre la vue
   // Manifeste à sa ligne ; les messages des segments reconstitués sont marqués.

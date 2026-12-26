@@ -205,6 +205,7 @@ describe("segments of an MPD", () => {
     const view = screen.getByTestId("segments-view");
     await waitFor(() => expect(view).toHaveTextContent("L'index (sidx) de cette Representation n'a pas pu être lu"));
     expect(view).not.toHaveTextContent(/Aucun segment|0\s*segment|à lire/);
+    expect(view).not.toHaveTextContent("Choisissez un segment");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByTestId("seg-sub-segments")).toHaveTextContent(/^Segments$/);
   });

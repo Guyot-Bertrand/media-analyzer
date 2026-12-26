@@ -488,4 +488,28 @@ describe("DASH tree", () => {
     await waitFor(() => expect(selectedTab()).toEqual(["tab-transport"]));
     expect(tabs()).toEqual(["tab-transport", "tab-bitrate", "tab-segments", "tab-manifest", "tab-variants"]);
   });
+
+  test("a video Representation without readable media has no stream tab: Segments opens; with media it keeps them", async () => {
+    covers("DASH.VAR.04", "DASH.SEG.04");
+    const tabs = (): string[] => [...document.querySelectorAll('.center-head [role="tab"]')].map((el) => el.id);
+    const file = READY.session.file;
+    if (file === null) throw new Error("fichier absent");
+    // Table seule : le moteur nomme le lecteur du manifeste, pas un flux.
+    const none = (name: string): typeof READY => ({ ...READY, session: { ...READY.session, file: { ...file, root: { type: "other", name }, videos: [], video: null } } });
+    const bare = { selection: { video: null, pid: null } };
+    const first = renderWithApp(shell, { prefs: PREFS, transport: serve(syntheticDashTree({ analyzed: 0 })), state: { ...none("dash"), ...bare } });
+    await loaded();
+    await waitFor(() => expect(selectedTab()).toEqual(["tab-segments"]));
+    expect(tabs()).toEqual(["tab-segments", "tab-manifest", "tab-variants"]);
+    first.unmount();
+    const second = renderWithApp(shell, { prefs: PREFS, transport: serve(syntheticDashTree({ analyzed: 0 })), state: READY });
+    await loaded();
+    await waitFor(() => expect(tabs()).toEqual(expect.arrayContaining(["tab-transport", "tab-bitrate", "tab-segments"])));
+    second.unmount();
+    // HLS sans média lisible : onglets inchangés.
+    const hls = syntheticOttTree([ottVariant(1, { analyzed: true })]);
+    renderWithApp(shell, { prefs: PREFS, transport: serve(hls), state: { ...none("hls"), ...bare } });
+    await loaded();
+    await waitFor(() => expect(tabs()).toEqual(["tab-transport", "tab-bitrate", "tab-segments", "tab-manifest", "tab-variants"]));
+  });
 });

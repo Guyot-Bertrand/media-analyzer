@@ -289,6 +289,20 @@ describe("segments table", () => {
       expect(scroller.scrollTop).toBe(0);
       resize(66);
       expect(scroller.scrollTop).toBe(8 * 22 - 66);
+      // Ligne coupée par le bas de la zone (10 px visibles sur 22) : choisie, elle revient en entier.
+      resize(230);
+      scroller.scrollTop = 0;
+      fireEvent.scroll(scroller);
+      fireEvent.click(document.querySelector('[data-testid="seg-table-row"][data-index="10"]') as HTMLElement);
+      expect(scroller.scrollTop).toBe(0);
+      resize(66);
+      expect(scroller.scrollTop).toBe(11 * 22 - 66);
+      // Coupée par le haut : de même.
+      resize(230);
+      scroller.scrollTop = 10 * 22 + 12;
+      fireEvent.scroll(scroller);
+      resize(66);
+      expect(scroller.scrollTop).toBe(10 * 22);
       // Dernière ligne, puis zone encore réduite.
       fireEvent.keyDown(grid, { key: "End" });
       resize(44);
@@ -301,6 +315,13 @@ describe("segments table", () => {
     } finally {
       globalThis.ResizeObserver = saved;
     }
+  });
+
+  test("no segment to choose: nothing asks to choose one", async () => {
+    covers("UI.SEG.TAB.01");
+    renderWithApp(<SegmentsView />, { transport: engine({ segments: 0 }), state: READY });
+    await waitFor(() => expect(screen.getByTestId("seg-segments")).toHaveTextContent("Aucun segment"));
+    expect(screen.queryByText(/Choisissez un segment/)).toBeNull();
   });
 
   test("a missing segment has no first picture: Enter says so", async () => {

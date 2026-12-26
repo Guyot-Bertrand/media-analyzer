@@ -2672,7 +2672,8 @@ segments?: number | null, origin: SegmentOriginName,
  */
 index_pending: boolean,
 /**
- * Ajout v1 (M8d) : l'index (`sidx`) n'a pas pu être lu ; ses segments resteront inconnus.
+ * Ajout v1 (M8d) : l'index (`sidx`) n'a pas pu être lu : ses segments sont inconnus. Une
+ * réouverture de la Representation le relit.
  */
 index_failed?: boolean,
 /**

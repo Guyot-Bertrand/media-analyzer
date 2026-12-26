@@ -175,7 +175,7 @@ export function SegmentTable({
   const mpd = dash !== null;
   const columns: GridColumn[] = [
     { key: "n", label: t("seg-col-n"), tip: t(mpd ? "seg-dash-col-n-tip" : "seg-col-n-tip"), className: "sg-c-num" },
-    { key: "seq", label: t("seg-col-seq"), tip: t(mpd ? "seg-dash-col-seq-tip" : "seg-col-seq-tip"), className: mpd ? "sg-c-num" : "sg-c-num" },
+    { key: "seq", label: t("seg-col-seq"), tip: t(mpd ? "seg-dash-col-seq-tip" : "seg-col-seq-tip"), className: "sg-c-num" },
     { key: "origin", label: t("seg-col-origin"), tip: t(mpd ? "seg-dash-col-origin-tip" : "seg-col-origin-tip"), className: "sg-c-origin" },
     { key: "uri", label: t("seg-col-uri"), tip: t("seg-col-uri-tip"), className: "sg-c-uri" },
     { key: "start", label: t("seg-col-start"), tip: t(mpd ? "seg-dash-col-start-tip" : "seg-col-start-tip"), className: "sg-c-num" },
@@ -338,7 +338,10 @@ export function SegmentTable({
           )}
         </div>
       </div>
-      <SegmentDetail session={session} segment={selected ?? null} chosen={active !== null} local={local} onGo={() => active !== null && open(active)} />
+      {/* Table vide ou illisible : aucun segment à choisir, donc pas d'invite. */}
+      {count !== 0 && !(count === null && rows.error !== null) && (
+        <SegmentDetail session={session} segment={selected ?? null} chosen={active !== null} local={local} onGo={() => active !== null && open(active)} />
+      )}
     </div>
   );
 }

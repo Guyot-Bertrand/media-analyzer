@@ -6,7 +6,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import { useViewport } from "../../hooks/useViewport";
 import { useRootData } from "../../theme";
-import { scrollTopFor, windowFor } from "../ReportTable/pages";
+import { rowTouches, scrollTopFor, windowFor } from "../ReportTable/pages";
 import { Tooltip } from "../Tooltip/Tooltip";
 
 /** Hauteur d'une ligne sans `--row-h` lisible (jsdom). */
@@ -129,15 +129,15 @@ export function VirtualGrid({
     setTop(st);
   };
 
-  // Zone rétrécie (détail ouvert, panneau agrandi) : la ligne active qui était visible le reste ; une
-  // ligne quittée au défilement ne ramène pas la vue.
+  // Zone rétrécie (détail ouvert, panneau agrandi) : la ligne active qui était visible, même
+  // coupée par un bord, revient en entier ; une ligne quittée au défilement ne ramène pas la vue.
   const measured = useRef(viewport);
   useLayoutEffect(() => {
     const before = measured.current;
     measured.current = viewport;
     const el = scroller.current;
     if (viewport >= before || viewport === 0 || active === null || active >= count || el === null) return;
-    if (scrollTopFor(active, count, rowH, el.scrollTop, before) !== el.scrollTop) return;
+    if (!rowTouches(active, count, rowH, el.scrollTop, before)) return;
     bringIntoView(active);
   });
 

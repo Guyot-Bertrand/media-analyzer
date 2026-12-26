@@ -444,7 +444,8 @@ pub struct DashRepInfo {
     pub origin: SegmentOriginName,
     /// Les segments sont ceux d'un `sidx` pas encore lu : « à lire » (DASH.SEG.04).
     pub index_pending: bool,
-    /// Ajout v1 (M8d) : l'index (`sidx`) n'a pas pu être lu ; ses segments resteront inconnus.
+    /// Ajout v1 (M8d) : l'index (`sidx`) n'a pas pu être lu : ses segments sont inconnus. Une
+    /// réouverture de la Representation le relit.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub index_failed: bool,

@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
 import { bridgePerFile, corpusFile, expect, test } from "./fixtures";
-import { expectSegmentsLayout } from "./segments-layout";
+import { expectActiveRowWhole, expectSegmentsLayout } from "./segments-layout";
 import { startTestHttpServer, type TestHttpServer } from "./http-server";
 import { dashLayout, manifestFile } from "./manifest";
 
@@ -319,4 +319,60 @@ test("at 1366×768 the segment table takes the place of an empty detail, keeps t
   await ready(page);
   await page.locator("#tab-segments").click();
   await expectSegmentsLayout(page, 11);
+});
+
+test("a click on a row cut by the bottom of the table keeps it in view when the detail opens", async ({ app }) => {
+  covers("UI.SEG.TAB.01", "UI.DASH.SEG.01");
+  test.setTimeout(120_000);
+  const { page } = app;
+  // 2e Period prolongée à 24 segments, copies des siens : 30 lignes, plus que la zone n'en montre.
+  const root = copyOf("dash_multiperiod");
+  const mpd = join(root, dashLayout("dash_multiperiod").mpd);
+  for (let k = 6; k <= 24; k++) cpSync(join(root, `p1/seg-0-${((k - 1) % 5) + 1}.m4s`), join(root, `p1/seg-0-${k}.m4s`));
+  writeFileSync(mpd, readFileSync(mpd, "utf8").replace('mediaPresentationDuration="PT22.0S"', 'mediaPresentationDuration="PT60.0S"'));
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await app.openPath(mpd);
+  await ready(page);
+  await page.locator("#tab-segments").click();
+  await expect(page.getByTestId("seg-sub-segments")).toContainText("30", { timeout: DASH_TIMEOUT_MS });
+  const scroller = page.getByTestId("seg-table-scroller");
+  await expect(page.getByTestId("ft-frag")).toHaveCount(30, { timeout: DASH_TIMEOUT_MS });
+  // Dernière ligne visible coupée à mi-hauteur.
+  const cut = await scroller.evaluate((el) => {
+    el.scrollTop = 11 + ((22 - (el.clientHeight % 22)) % 22);
+    const box = el.getBoundingClientRect();
+    return { index: Math.floor((el.scrollTop + el.clientHeight) / 22), x: box.left + 200, y: box.top + el.clientHeight - 4, part: (el.scrollTop + el.clientHeight) % 22 };
+  });
+  expect(cut.part).toBe(11);
+  await expect(page.locator(`[data-testid="seg-table-row"][data-index="${cut.index}"]`)).toBeAttached();
+  // Souris seule : Playwright ramènerait lui-même la ligne dans la vue.
+  await page.mouse.click(cut.x, cut.y);
+  await expect(page.getByTestId("seg-detail-uri")).toBeVisible({ timeout: DASH_TIMEOUT_MS });
+  await expectActiveRowWhole(page, cut.index);
+});
+
+test("an unreadable index: Segments opens and says so, no stream tab, nothing to choose", async ({ app }) => {
+  covers("DASH.SEG.04", "DASH.VAR.04");
+  test.setTimeout(120_000);
+  const { page } = app;
+  const root = copyOf("dash_single_file");
+  const mpd = join(root, dashLayout("dash_single_file").mpd);
+  writeFileSync(mpd, readFileSync(mpd, "utf8").replace(/indexRange="[^"]*"/, 'indexRange="0-40"'));
+  await app.openPath(mpd);
+  await ready(page);
+  await row(page, "variant:0").click();
+  await page.getByTestId("tree-analyze-variant").click();
+  await expect(row(page, "variant:0")).toHaveAttribute("aria-current", "true", { timeout: DASH_TIMEOUT_MS });
+  await ready(page);
+  await expect(page.locator("#tab-segments")).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#tab-transport")).toHaveCount(0);
+  await expect(page.locator("#tab-bitrate")).toHaveCount(0);
+  await expect(page.getByTestId("segments-view")).toContainText("n'a pas pu être lu");
+  await expect(page.getByTestId("segments-view")).not.toContainText("Choisissez un segment");
+  // L'autre Representation, lisible, a ses onglets.
+  await row(page, "variant:1").click();
+  await page.getByTestId("tree-analyze-variant").click();
+  await expect(row(page, "variant:1")).toHaveAttribute("aria-current", "true", { timeout: DASH_TIMEOUT_MS });
+  await expect(page.locator("#tab-transport")).toHaveCount(1);
+  await expect(page.locator("#tab-bitrate")).toHaveCount(1);
 });

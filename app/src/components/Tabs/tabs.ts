@@ -54,8 +54,8 @@ export const BOXES_TAB: TabSpec = { id: "boxes", labelId: "tab-boxes", available
 export interface OttTabs {
   analyzed: boolean;
   /**
-   * Representation audio d'un MPD (DASH.VAR.03) : le moteur n'en lit que la table des segments, ni
-   * trames ni paquets. Aucun onglet de flux (Transport et Débits n'auraient rien à montrer) :
+   * Representation d'un MPD dont le moteur ne lit que la table des segments, ni trames ni paquets :
+   * audio (DASH.VAR.03), ou vidéo sans média lisible (index illisible, plan refusé, aucun segment). Aucun onglet de flux (Transport et Débits n'auraient rien à montrer) :
    * Segments est le premier, donc celui qui s'ouvre.
    */
   tableOnly?: boolean;

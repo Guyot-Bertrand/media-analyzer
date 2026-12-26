@@ -31,3 +31,9 @@ export async function expectSegmentsLayout(page: Page, total: number): Promise<v
   // Le détail reste utilisable.
   expect((await detail.boundingBox())?.height ?? 0).toBeGreaterThan(100);
 }
+
+/** La ligne `index` est la ligne choisie, entière dans la zone, le détail ouvert à sa hauteur. */
+export async function expectActiveRowWhole(page: Page, index: number): Promise<void> {
+  await expect(page.locator(`[data-testid="seg-table-row"][data-index="${index}"]`)).toHaveAttribute("aria-selected", "true");
+  await expect.poll(async () => ((r) => r.active && r.rows <= 4)(await wholeRows(page))).toBe(true);
+}
