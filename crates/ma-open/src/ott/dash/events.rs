@@ -150,6 +150,28 @@ pub(super) fn mpd_events(
     (rows, capped)
 }
 
+/// Décalage (s) du temps du média à la présentation, par Period de la chaîne analysée : début de la
+/// Period moins `presentationTimeOffset`. `None` : pas une Representation d'un MPD.
+#[must_use]
+pub fn presentation_shifts(media: &dyn MediaFile) -> Option<HashMap<u32, f64>> {
+    let ott = media.ott()?;
+    let m = ott.manifest.dash()?;
+    let start = match ott.variant? {
+        VariantRef::Variant(n) => *m.variant_reps.get(n as usize)?,
+        VariantRef::Rendition(n) => *m.rendition_reps.get(n as usize)?,
+    };
+    let mut sg = m.segmenter();
+    let chain = representation_chain(m, start).0;
+    let shifts = chain.into_iter().filter_map(|(r, _)| {
+        let (offset, timescale) = m.segments_in(&mut sg, r).ok()?.presentation_offset();
+        let begin = i128::from(m.mpd.periods.get(r.period as usize)?.resolved_start.0);
+        // `offset` < 2^64 : loin des bornes d'un i128.
+        let origin = i128::from(offset) * 1_000_000_000 / i128::from(timescale.max(1));
+        Some((r.period, secs(begin - origin)))
+    });
+    Some(shifts.collect())
+}
+
 /// Instant de `e` dans le temps du média de la Representation, dont le `presentationTimeOffset` est
 /// `offset / timescale` : 90 kHz, arrondi au-dessus (celui d'une image au plus égal à l'instant exact
 /// l'est encore après arrondi). `None` sans instant ou hors des bornes.

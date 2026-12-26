@@ -35,7 +35,7 @@ use url::Url;
 
 pub use control::DashControl;
 pub(crate) use events::InbandCheck;
-pub use events::dash_event_frame;
+pub use events::{dash_event_frame, presentation_shifts};
 pub use model::{Container, DashModel, DashSegments};
 pub use reconstruct::{DashClock, SystemClock, live_window, template_pattern};
 pub use sidx::{

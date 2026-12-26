@@ -85,6 +85,11 @@ pub struct FragmentBlock {
     /// Instant de décodage de son 1er échantillon (son `tfdt`), en secondes de l'horloge
     /// commune : la frise est en temps de décodage.
     pub tfdt_s: Option<f64>,
+    /// Ajout v1 (M8d, DASH) : place de `tfdt_s` dans la présentation (début de sa Period,
+    /// `presentationTimeOffset` retiré) ; absent hors DASH, où `tfdt_s` est la place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub start_s: Option<f64>,
     pub duration_s: Option<f64>,
     /// Son 1er échantillon est un point d'accès.
     pub rap: bool,
@@ -107,7 +112,8 @@ pub struct FragmentAggregate {
     pub emsg: u32,
 }
 
-/// Frise des fragments (`fragment_timeline`, G3).
+/// Frise des fragments (`fragment_timeline`, G3). DASH (M8d) : fenêtre demandée et bornes des
+/// agrégats dans la présentation, comme `FragmentBlock.start_s` ; blocs dans l'ordre de lecture.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct FragmentTimeline {
     pub blocks: Vec<FragmentBlock>,

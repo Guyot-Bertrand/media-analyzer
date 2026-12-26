@@ -2436,6 +2436,10 @@ frag-timeline-sub = tfdt and duration of each moof, in decoding time · { $count
     [one] { $n } fragment
    *[other] { $n } fragments
 }
+frag-timeline-sub-dash = tfdt and duration of each moof, placed in the presentation · { $count ->
+    [one] { $n } fragment
+   *[other] { $n } fragments
+}
 frag-timeline-fold = Fold the timeline
 frag-timeline-unfold = Unfold the timeline
 frag-timeline-fold-tip = Fold or unfold the fragment timeline (the choice is kept)

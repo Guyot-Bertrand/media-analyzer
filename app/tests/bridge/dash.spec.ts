@@ -233,6 +233,16 @@ test("segments of a two-Period MPD: computed, by number and Period, a mark on th
   await expect(page.getByTestId("posbar-period")).toHaveCount(layout.periods - 1);
   expect((await page.getByTestId("posbar-period").first().boundingBox())?.height ?? 0).toBeGreaterThan(8);
   await expect(page.locator(".sg-row.sg-period-start")).toHaveCount(layout.periods - 1);
+  // Frise : autant de fragments que l'en-tête en dit, l'un après l'autre, chacun choisi à la souris.
+  const frags = page.getByTestId("ft-frag");
+  await expect(frags).toHaveCount(total, { timeout: DASH_TIMEOUT_MS });
+  await expect(page.getByTestId("frag-timeline")).toContainText(`${total} fragments`);
+  const boxes = await frags.evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => [r.left, r.right] as const));
+  boxes.slice(1).forEach(([left], k) => expect(left).toBeGreaterThanOrEqual((boxes[k]?.[1] ?? Infinity) - 1));
+  for (let k = 0; k < total; k++) {
+    await frags.nth(k).click({ timeout: 5_000 });
+    await expect(page.locator('[data-testid="seg-table-row"][aria-selected="true"]')).toHaveAttribute("data-index", String(k));
+  }
   // Alignement : chaque Representation est seule dans son AdaptationSet, rien n'est « aligné ».
   await page.getByTestId("seg-sub-alignment").click();
   await expect(page.getByTestId("al-period")).toHaveCount(layout.periods, { timeout: DASH_TIMEOUT_MS });

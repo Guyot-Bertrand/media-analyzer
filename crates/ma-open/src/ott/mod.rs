@@ -76,8 +76,8 @@ pub use dash::{
     DashSegments, IndexFindings, IndexState, MAX_SESSION_INDEX_BYTES, MAX_SHOWN_URI_BYTES,
     MAX_SIDX_BYTES, MAX_SIDX_DEPTH, MAX_SIDX_FETCHES, MatchRule, SHOWN_URI_TRUNCATED_BYTES,
     SIDX_SEARCH_BYTES, SidxError, SidxIndex, SidxSegment, SystemClock, dash_event_frame,
-    indexed_segments, live_window, open_dash_manifest, open_dash_manifest_bytes, read_sidx_index,
-    representation_chain, sniff_mpd, template_pattern,
+    indexed_segments, live_window, open_dash_manifest, open_dash_manifest_bytes,
+    presentation_shifts, read_sidx_index, representation_chain, sniff_mpd, template_pattern,
 };
 pub use events::{EVENTS_SUB_FAMILY, MAX_MANIFEST_EVENTS};
 pub use head_probe::{

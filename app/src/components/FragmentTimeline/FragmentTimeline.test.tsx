@@ -84,6 +84,37 @@ describe("fragment timeline", () => {
     expect(pick).toHaveBeenLastCalledWith(2);
   });
 
+  test("two Periods: each fragment at the place the engine gives, its own tfdt in the tooltip, all of them to be picked", async () => {
+    // tfdt de la 2e Period reparti de 0 : place donnée par `start_s`.
+    const blocks: FragmentBlock[] = Array.from({ length: 11 }, (_, k) => ({
+      segment: k,
+      fragment: k,
+      track: 1,
+      tfdt_s: (k < 6 ? k : k - 6) * 2,
+      start_s: k * 2,
+      duration_s: 2,
+      rap: true,
+      emsg: 0,
+      sidx: false,
+      gap_s: k === 0 || k === 6 ? null : 0,
+      reconstructed: false,
+    }));
+    const transport = new FakeTransport().on("fragment_timeline", (r) => ({ type: "ready", session: r.session, value: { blocks, aggregates: [] } }));
+    const pick = vi.fn();
+    renderWithApp(<FragmentTimeline session={1} onPick={pick} />, { transport, state: READY });
+    await waitFor(() => expect(frags()).toHaveLength(11));
+    const box = frags().map((f) => [Number.parseFloat(f.style.left), Number.parseFloat(f.style.width)] as const);
+    box.forEach(([x, w], k) => {
+      expect(x).toBeCloseTo((k * 100) / 11, 5);
+      expect(w).toBeCloseTo(100 / 11, 5);
+    });
+    expect(frags()[7]?.getAttribute("title")).toContain("00:00:02.000");
+    expect(frags()[7]?.getAttribute("title")).not.toContain("00:00:14.000");
+    frags().forEach((f) => fireEvent.click(f));
+    expect(pick.mock.calls.map((c) => c[0] as number)).toEqual(blocks.map((b) => b.segment));
+    expect(screen.getByTestId("frag-timeline")).toHaveTextContent("placés dans la présentation · 11 fragments");
+  });
+
   test("fragments beyond the engine's bound come as aggregates, with their gaps", async () => {
     const t = timeline({ aggregates: [{ from_s: 48, to_s: 4_048, fragments: 2_000, gaps: 3, overlaps: 0, emsg: 0 }] });
     const transport = new FakeTransport().on("fragment_timeline", (r) => ({ type: "ready", session: r.session, value: t }));

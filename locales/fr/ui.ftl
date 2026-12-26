@@ -2436,6 +2436,10 @@ frag-timeline-sub = tfdt et durée de chaque moof, en temps de décodage · { $c
     [one] { $n } fragment
    *[other] { $n } fragments
 }
+frag-timeline-sub-dash = tfdt et durée de chaque moof, placés dans la présentation · { $count ->
+    [one] { $n } fragment
+   *[other] { $n } fragments
+}
 frag-timeline-fold = Replier la frise
 frag-timeline-unfold = Déplier la frise
 frag-timeline-fold-tip = Replier ou déplier la frise des fragments (le choix est retenu)

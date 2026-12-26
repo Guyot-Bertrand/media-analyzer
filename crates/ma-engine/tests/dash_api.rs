@@ -1649,3 +1649,59 @@ fn unreadable_index_is_said() {
     let id = e.analyze(id, 0);
     assert_eq!(said(id), wanted);
 }
+
+/// Frise de deux Period : chaque fragment à sa place dans la présentation, `tfdt_s` tel que lu, que
+/// le média de la 2e Period commence à 0 ou à 4 s (`presentationTimeOffset`).
+#[covers("MP4.PARSE.03", "DASH.PERIOD.01")]
+#[test]
+fn fragment_timeline_is_placed_in_the_presentation() {
+    let init = r#"initialization="p1/init-0.m4s""#;
+    let with_offset = format!(r#"{init} presentationTimeOffset="4000000""#);
+    let mut shifted = spec("dash_multiperiod", &[(init, &with_offset)]);
+    // 4 s à 12 800 Hz.
+    shifted.tfdt_shift = (1..=5).map(|n| (("p1-0".to_owned(), n), 51_200)).collect();
+    // Décodage : 80 ms avant la présentation (deux images B, liste d'édition).
+    let near = |got: Vec<f64>, wanted: &[f64]| {
+        let same = got
+            .iter()
+            .zip(wanted)
+            .all(|(a, b)| (a + 0.08 - b).abs() < 1e-3);
+        assert!(got.len() == wanted.len() && same, "{got:?} ≠ {wanted:?}");
+    };
+    for (spec, raw) in [(spec("dash_multiperiod", &[]), 0.0), (shifted, 4.0)] {
+        let e = env(&spec);
+        let id = e.open();
+        let id = e.analyze(id, 0);
+        e.index();
+        let read = |from, to| {
+            e.value(
+                e.t.fragment_timeline(id, from, to),
+                JobResult::into_fragment_timeline,
+            )
+        };
+        let all = read(None, None);
+        let tfdt: Vec<_> = (0..6).map(|k| f64::from(k) * 2.0).collect();
+        let second = (0..5).map(|k| raw + f64::from(k) * 2.0);
+        near(
+            all.blocks.iter().filter_map(|b| b.tfdt_s).collect(),
+            &tfdt.iter().copied().chain(second).collect::<Vec<_>>(),
+        );
+        let placed: Vec<_> = (0..11).map(|k| f64::from(k) * 2.0).collect();
+        near(
+            all.blocks.iter().filter_map(|b| b.start_s).collect(),
+            &placed,
+        );
+        // Aucun trou annoncé, à la limite des Period non plus.
+        assert!(
+            all.blocks
+                .iter()
+                .all(|b| b.gap_s.is_none_or(|g| g.abs() < 1e-3))
+        );
+        // Fenêtre dans la présentation : 1er segment de la 2e Period.
+        let w = read(Some(12.0), Some(13.0));
+        assert_eq!(
+            w.blocks.iter().map(|b| b.segment).collect::<Vec<_>>(),
+            [Some(6)]
+        );
+    }
+}

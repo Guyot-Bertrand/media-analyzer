@@ -580,8 +580,9 @@ pub(crate) fn fragment_timeline(
     (from_s, to_s): (Option<f64>, Option<f64>),
     cancel: &AtomicBool,
 ) -> Result<FragmentTimeline, ApiError> {
+    let shifts = ma_open::ott::presentation_shifts(media);
     let d = bmff_of(media)?
-        .fragment_timeline(from_s, to_s, cancel)
+        .fragment_timeline(from_s, to_s, shifts.as_ref(), cancel)
         .map_err(box_error)?;
     Ok(FragmentTimeline {
         blocks: d
@@ -592,6 +593,7 @@ pub(crate) fn fragment_timeline(
                 fragment: b.fragment,
                 track: b.track,
                 tfdt_s: b.tfdt_s,
+                start_s: b.start_s,
                 duration_s: b.duration_s,
                 rap: b.rap,
                 emsg: b.emsg,

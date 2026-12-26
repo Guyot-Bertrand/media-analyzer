@@ -21,7 +21,7 @@
 //! de l'entrelacement (au-delà de [`MAX_INTERLEAVE_SLICES`] tranches, table illisible ou coupée),
 //! agrégats de la frise, `capped` de la recherche.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -116,6 +116,8 @@ pub struct TimelineBlock {
     /// Instant de décodage de son 1er échantillon (son `tfdt`, horloge commune) : la frise est
     /// en temps de décodage, sans trou entre fragments contigus.
     pub tfdt_s: Option<f64>,
+    /// Sa place dans la présentation, si `fragment_timeline` a reçu les décalages des Period.
+    pub start_s: Option<f64>,
     pub duration_s: Option<f64>,
     pub rap: bool,
     pub emsg: u32,
@@ -135,6 +137,26 @@ pub struct TimelineAggregate {
     pub gaps: u32,
     pub overlaps: u32,
     pub emsg: u32,
+}
+
+impl TimelineAggregate {
+    fn empty(from_s: f64, to_s: f64) -> TimelineAggregate {
+        TimelineAggregate {
+            from_s,
+            to_s,
+            fragments: 0,
+            gaps: 0,
+            overlaps: 0,
+            emsg: 0,
+        }
+    }
+}
+
+/// Le segment `k` est reconstitué.
+fn reconstructed_at(table: &crate::ott::SegmentTable, k: u32) -> bool {
+    let row = table.rows(k, 1);
+    row.first()
+        .is_some_and(|r| r.origin == crate::ott::SegmentOrigin::Reconstructed)
 }
 
 /// Frise des fragments (G3).
@@ -860,19 +882,37 @@ impl BmffMedia {
     /// suivants sont agrégés par lots consécutifs (au plus autant d'agrégats). Un fragment sans
     /// instant n'est rendu que sans fenêtre.
     ///
+    /// `shifts` (DASH, `presentation_shifts`) : décalage de chaque Period du MPD vers la
+    /// présentation ; fenêtre, places et agrégats y sont alors. L'écart au précédent reste celui
+    /// des `tfdt`.
+    ///
     /// # Errors
     /// [`BoxError::Cancelled`].
     pub fn fragment_timeline(
         &self,
         from_s: Option<f64>,
         to_s: Option<f64>,
+        shifts: Option<&HashMap<u32, f64>>,
         cancel: &AtomicBool,
     ) -> Result<TimelineData, BoxError> {
         let windowed = from_s.is_some() || to_s.is_some();
         let lo = from_s.unwrap_or(f64::NEG_INFINITY);
         let hi = to_s.unwrap_or(f64::INFINITY);
+        let table = self.segment_table();
+        // Place dans la présentation, d'après la Period du segment.
+        let place = |r: &super::FragmentRow| {
+            let period = table?.fixed(table?.locate(r.moof_offset)?).dash?.period;
+            Some(r.decode_s? + shifts?.get(&period)?)
+        };
+        let at = |r: &super::FragmentRow| {
+            if shifts.is_some() {
+                place(r)
+            } else {
+                r.decode_s
+            }
+        };
         // Fenêtre semi-ouverte : un fragment qui finit à `from_s` n'y est pas.
-        let inside = |r: &super::FragmentRow| match r.decode_s {
+        let inside = |r: &super::FragmentRow| match at(r) {
             Some(s) => {
                 let end = s + r.duration_s.unwrap_or(0.0).max(0.0);
                 if end > s {
@@ -888,7 +928,6 @@ impl BmffMedia {
         let cap = u64::from(MAX_TIMELINE_BLOCKS);
         let rest = count.saturating_sub(cap);
         let per_aggregate = rest.div_ceil(cap).max(1);
-        let table = self.segment_table();
         let mut seg_cache: Option<(u32, bool)> = None;
         let mut prev_end: BTreeMap<u32, (u32, f64)> = BTreeMap::new();
         let mut out = TimelineData::default();
@@ -915,11 +954,7 @@ impl BmffMedia {
                 let reconstructed = match (segment, seg_cache) {
                     (Some(k), Some((c, v))) if c == k => v,
                     (Some(k), _) => {
-                        let v = table.is_some_and(|t| {
-                            t.rows(k, 1).first().is_some_and(|row| {
-                                row.origin == crate::ott::SegmentOrigin::Reconstructed
-                            })
-                        });
+                        let v = table.is_some_and(|t| reconstructed_at(t, k));
                         seg_cache = Some((k, v));
                         v
                     }
@@ -930,6 +965,7 @@ impl BmffMedia {
                     fragment: r.index,
                     track,
                     tfdt_s: r.decode_s,
+                    start_s: place(r),
                     duration_s: r.duration_s,
                     rap: r.rap,
                     emsg: r.emsg,
@@ -939,21 +975,14 @@ impl BmffMedia {
                 });
                 return;
             }
-            let start = r.decode_s.unwrap_or(0.0);
+            let start = at(r).unwrap_or(0.0);
             let end = start + r.duration_s.unwrap_or(0.0).max(0.0);
             // Liste qui grandit entre les deux passes (indexation en cours) : jamais plus de
             // `cap` agrégats, le dernier prend le reste.
             let fresh = (seen - cap - 1).is_multiple_of(per_aggregate)
                 && (out.aggregates.len() as u64) < cap;
             if fresh || out.aggregates.is_empty() {
-                out.aggregates.push(TimelineAggregate {
-                    from_s: start,
-                    to_s: end,
-                    fragments: 0,
-                    gaps: 0,
-                    overlaps: 0,
-                    emsg: 0,
-                });
+                out.aggregates.push(TimelineAggregate::empty(start, end));
             }
             if let Some(a) = out.aggregates.last_mut() {
                 a.from_s = a.from_s.min(start);

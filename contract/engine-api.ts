@@ -3043,7 +3043,12 @@ segment: number | null, fragment: number, track: number,
  * Instant de décodage de son 1er échantillon (son `tfdt`), en secondes de l'horloge
  * commune : la frise est en temps de décodage.
  */
-tfdt_s: number | null, duration_s: number | null,
+tfdt_s: number | null,
+/**
+ * Ajout v1 (M8d, DASH) : place de `tfdt_s` dans la présentation (début de sa Period,
+ * `presentationTimeOffset` retiré) ; absent hors DASH, où `tfdt_s` est la place.
+ */
+start_s?: number | null, duration_s: number | null,
 /**
  * Son 1er échantillon est un point d'accès.
  */
@@ -3063,7 +3068,8 @@ gap_s: number | null, reconstructed: boolean, };
 export type FragmentAggregate = { from_s: number, to_s: number, fragments: number, gaps: number, overlaps: number, emsg: number, };
 
 /**
- * Frise des fragments (`fragment_timeline`, G3).
+ * Frise des fragments (`fragment_timeline`, G3). DASH (M8d) : fenêtre demandée et bornes des
+ * agrégats dans la présentation, comme `FragmentBlock.start_s` ; blocs dans l'ordre de lecture.
  */
 export type FragmentTimeline = { blocks: Array<FragmentBlock>, aggregates: Array<FragmentAggregate>, };
 
