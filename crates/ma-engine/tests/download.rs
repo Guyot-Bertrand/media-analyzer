@@ -71,6 +71,19 @@ fn wait_download(rx: &EventReceiver, id: DownloadId) -> (Vec<DownloadState>, Dow
     }
 }
 
+/// Prochain téléchargement fini, quel qu'il soit.
+fn wait_any_end(rx: &EventReceiver) -> DownloadInfo {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Some(Event::Download { info }) if info.state != DownloadState::Running => return info,
+            Some(_) => {}
+            None => panic!("aucun téléchargement fini en {WAIT:?}"),
+        }
+    }
+}
+
 /// Attend une session `Ready` et rend sa racine.
 fn ready_root(t: &TestEngine) -> ma_engine::api::RootInfo {
     let id = common::wait_state(&t.rx, SessionState::Ready, WAIT).expect("session prête");
@@ -422,10 +435,16 @@ fn download_dest_downloads_dir() {
 
 /// Attend que le serveur ait reçu un `GET` de `path`.
 fn wait_get(server: &TestServer, path: &str) {
+    wait_get_after(server, path, 0);
+}
+
+/// Comme [`wait_get`], sans compter les `seen` premières requêtes du serveur.
+fn wait_get_after(server: &TestServer, path: &str, seen: usize) {
     let deadline = Instant::now() + WAIT;
     while !server
         .requests()
         .iter()
+        .skip(seen)
         .any(|(m, p, _)| m == "GET" && p == path)
     {
         assert!(Instant::now() < deadline, "GET {path} jamais reçu");
@@ -825,11 +844,230 @@ fn hls_copy_parallel_segments_share_the_workspace_budget() {
     parallel_copy_stays_within(|total| total * 3 / 4);
 }
 
-/// Une borne abaissée pendant la copie vaut pour la suite de la copie.
+/// Une borne abaissée pendant la copie, près de sa fin de permission (plafond de départ si petit
+/// que chaque bloc redemande de la place), vaut dès le bloc suivant. Une grosse copie la voit au
+/// pas suivant : `big_copy_sees_a_lowered_budget_within_one_step`.
 #[ma_trace::covers("NET.DL.02")]
 #[test]
 fn hls_copy_obeys_a_budget_lowered_while_it_runs() {
     parallel_copy_stays_within(|total| total / 10);
+}
+
+/// Serveur d'une playlist média seule (`/media.m3u8`) de `count` segments de `len` octets
+/// (`/s0.ts`…), d'une demi-seconde chacun, et de `/other.ts` (`other` octets) ; `bandwidth` :
+/// aussi un maître `/master.m3u8` qui la déclare à ce débit.
+struct Flat {
+    _dir: tempfile::TempDir,
+    server: TestServer,
+    segments: Vec<String>,
+    /// Place d'une copie de `/media.m3u8` dans un espace vide, comme la copie la compte : un bloc
+    /// de 4 Kio par fichier et pour le dossier de l'hôte, en plus des corps.
+    copy_bytes: u64,
+}
+
+impl Flat {
+    fn new(count: usize, len: usize, other: usize, bandwidth: Option<u64>) -> Flat {
+        let dir = tempfile::tempdir().unwrap();
+        let mut text = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:1\n");
+        let mut segments = Vec::new();
+        for k in 0..count {
+            std::fs::write(dir.path().join(format!("s{k}.ts")), vec![0x47u8; len]).unwrap();
+            segments.push(format!("/s{k}.ts"));
+            text += "#EXTINF:0.500,\n";
+            text += segments[k].trim_start_matches('/');
+            text.push('\n');
+        }
+        text.push_str("#EXT-X-ENDLIST\n");
+        std::fs::write(dir.path().join("media.m3u8"), &text).unwrap();
+        std::fs::write(dir.path().join("other.ts"), pattern(other)).unwrap();
+        if let Some(b) = bandwidth {
+            std::fs::write(
+                dir.path().join("master.m3u8"),
+                format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH={b}\nmedia.m3u8\n"),
+            )
+            .unwrap();
+        }
+        let server = TestServer::start(dir.path().to_path_buf());
+        let copy_bytes = 4096 + (count * (len + 4096) + text.len() + 4096) as u64;
+        Flat {
+            _dir: dir,
+            server,
+            segments,
+            copy_bytes,
+        }
+    }
+
+    /// Retient les `GET` de `path` jusqu'à [`Flat::release`].
+    fn hold(&self, path: &str) {
+        self.server.fault(path, Fault::OnGet(Box::new(Fault::Hold)));
+    }
+
+    fn release(&self, path: &str) {
+        self.server.clear_faults(path);
+    }
+
+    fn hold_segments(&self) {
+        self.segments.iter().for_each(|s| self.hold(s));
+    }
+
+    fn release_segments(&self) {
+        self.segments.iter().for_each(|s| self.release(s));
+    }
+
+    /// Lance la copie HLS de `path` dans l'espace de travail.
+    fn copy(&self, t: &TestEngine, path: &str) -> DownloadId {
+        t.download_start(hls_request(
+            self.server.url(path).as_str(),
+            DownloadDest::Workspace,
+            HlsCopyChoice::default(),
+        ))
+        .unwrap()
+    }
+
+    /// Lance le téléchargement de `/other.ts` dans l'espace de travail.
+    fn other(&self, t: &TestEngine) -> DownloadId {
+        t.download_start(request(
+            self.server.url("/other.ts").as_str(),
+            DownloadDest::Workspace,
+        ))
+        .unwrap()
+    }
+}
+
+/// Relecture I1 : une copie qui dépasse ce qu'elle avait réservé (aucun débit déclaré) ne prend
+/// jamais la place promise à un téléchargement lancé après elle : elle s'arrête, l'autre finit.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn copy_never_takes_the_room_promised_to_another_download() {
+    let fx = Flat::new(20, 1 << 20, 7 << 20, None);
+    fx.hold_segments();
+    fx.hold("/other.ts");
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let max = 24 << 20;
+    ws.set_max_bytes(Some(max));
+    let copy = fx.copy(&t, "/media.m3u8");
+    wait_get(&fx.server, "/s0.ts");
+    let other = fx.other(&t);
+    wait_get(&fx.server, "/other.ts");
+    fx.release_segments();
+    let (_, info) = wait_download(&t.rx, copy);
+    fx.release("/other.ts");
+    let (_, oinfo) = wait_download(&t.rx, other);
+    let now = ws.usage().unwrap().instance_bytes;
+    assert!(now <= max, "{now} > {max} ({info:?}, {oinfo:?})");
+    assert_eq!(info.state, DownloadState::Failed, "{info:?}");
+    assert_eq!(error_id(&info), "download-no-space");
+    assert_eq!(oinfo.state, DownloadState::Done, "{oinfo:?}");
+}
+
+/// Relecture I2 : une copie estimée à 64 Mio garde cette place réservée, mais redemande de la
+/// place tous les 16 Mio : une borne abaissée à 24 Mio en cours de copie est tenue.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn big_copy_sees_a_lowered_budget_within_one_step() {
+    // 16 segments de 0,5 s à 64 Mib/s : 64 Mio, estimés et réels.
+    let fx = Flat::new(16, 4 << 20, 0, Some(64 << 20));
+    fx.hold_segments();
+    let ws = workspace();
+    let t = engine(&ws, None);
+    ws.set_max_bytes(Some(100 << 20));
+    let copy = fx.copy(&t, "/master.m3u8");
+    wait_get(&fx.server, "/s0.ts");
+    assert_eq!(t.download_info(copy).unwrap().total, Some(64 << 20));
+    let max = 24 << 20;
+    ws.set_max_bytes(Some(max));
+    fx.release_segments();
+    let (_, info) = wait_download(&t.rx, copy);
+    let now = ws.usage().unwrap().instance_bytes;
+    assert!(now <= max, "{now} > {max} ({info:?})");
+    assert_eq!(info.state, DownloadState::Failed, "{info:?}");
+    assert_eq!(error_id(&info), "download-no-space");
+}
+
+/// Relecture I2 : la place estimée reste réservée en entier pendant que la copie écrit par pas de
+/// 16 Mio : un téléchargement qui n'y tient pas est refusé.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn big_copy_keeps_its_whole_estimate_reserved() {
+    let fx = Flat::new(16, 4 << 20, 8 << 20, Some(64 << 20));
+    // Le dernier segment retenu : le reste (60 Mio) est écrit, par pas.
+    fx.hold("/s15.ts");
+    let ws = workspace();
+    let t = engine(&ws, None);
+    ws.set_max_bytes(Some(70 << 20));
+    let copy = fx.copy(&t, "/master.m3u8");
+    wait_get(&fx.server, "/s15.ts");
+    let (_, oinfo) = wait_download(&t.rx, fx.other(&t));
+    assert_eq!(oinfo.state, DownloadState::Failed, "{oinfo:?}");
+    assert_eq!(error_id(&oinfo), "download-no-space");
+    fx.release("/s15.ts");
+    let (_, info) = wait_download(&t.rx, copy);
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+}
+
+/// Une copie qui remplit exactement la borne réussit à chaque fois, ses fichiers étant validés
+/// (lien dur, puis `.part` retiré) pendant que d'autres fils mesurent la place.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn copy_that_fills_the_budget_exactly_succeeds() {
+    let fx = Flat::new(12, 1 << 20, 0, None);
+    for round in 0..15 {
+        let ws = workspace();
+        let t = engine(&ws, None);
+        ws.set_max_bytes(Some(fx.copy_bytes));
+        let (_, info) = wait_download(&t.rx, fx.copy(&t, "/media.m3u8"));
+        assert_eq!(info.state, DownloadState::Done, "tour {round} : {info:?}");
+    }
+}
+
+/// Un octet de moins que la place d'une copie ne suffit pas.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn copy_is_refused_one_byte_short() {
+    let fx = Flat::new(12, 1 << 20, 0, None);
+    let ws = workspace();
+    let t = engine(&ws, None);
+    ws.set_max_bytes(Some(fx.copy_bytes - 1));
+    let (_, info) = wait_download(&t.rx, fx.copy(&t, "/media.m3u8"));
+    assert_eq!(info.state, DownloadState::Failed, "{info:?}");
+    assert_eq!(error_id(&info), "download-no-space");
+}
+
+/// Un téléchargement voisin qui écrit en même temps ne fait jamais arrêter à tort une copie : il
+/// y a exactement la place des deux, ils finissent tous deux, à chaque fois.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn copy_and_neighbour_that_both_fit_both_succeed() {
+    let other = 12 << 20;
+    let fx = Flat::new(12, 1 << 20, other, None);
+    for round in 0..15 {
+        fx.hold_segments();
+        fx.hold("/other.ts");
+        let ws = workspace();
+        let t = engine(&ws, None);
+        ws.set_max_bytes(Some(fx.copy_bytes + other as u64));
+        // Le voisin d'abord : sa longueur est réservée, la copie a le reste.
+        let seen = fx.server.requests().len();
+        let neighbour = fx.other(&t);
+        wait_get_after(&fx.server, "/other.ts", seen);
+        let copy = fx.copy(&t, "/media.m3u8");
+        wait_get_after(&fx.server, "/s0.ts", seen);
+        fx.release("/other.ts");
+        fx.release_segments();
+        let (mut info, mut oinfo) = (None, None);
+        while info.is_none() || oinfo.is_none() {
+            let i = wait_any_end(&t.rx);
+            if i.id == copy {
+                info = Some(i);
+            } else if i.id == neighbour {
+                oinfo = Some(i);
+            }
+        }
+        let (info, oinfo) = (info.unwrap(), oinfo.unwrap());
+        assert_eq!(info.state, DownloadState::Done, "tour {round} : {info:?}");
+        assert_eq!(oinfo.state, DownloadState::Done, "tour {round} : {oinfo:?}");
+    }
 }
 
 /// Revue S13 : une ligne `///<chemin absolu>` (rejetée par la résolution `http`, mais résolue vers

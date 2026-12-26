@@ -12,10 +12,12 @@
 //! l'utilisateur (ou root) le peut : les ancêtres vérifiés n'admettent pas d'autre écrivain, hors
 //! dossiers à bit sticky, où un tiers ne peut ni renommer ni supprimer nos entrées.
 
+use std::collections::HashSet;
 use std::collections::hash_map::RandomState;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, TryLockError};
 use std::hash::{BuildHasher, Hasher};
+use std::ops::ControlFlow;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -1050,19 +1052,37 @@ fn entry_bytes(path: &Path) -> u64 {
     })
 }
 
-/// Octets des fichiers de l'arborescence `path`, sans suivre de lien.
-fn tree_bytes(path: &Path) -> u64 {
+/// Octets des fichiers de l'arborescence `path`, sans suivre de lien ; un fichier lié plusieurs
+/// fois (validation d'un `.part` : lien dur, puis suppression) compte une fois. `stat` lit une
+/// entrée : `Continue(None)` l'ignore, `Break` arrête le parcours (`None` rendu).
+fn tree_bytes(
+    path: &Path,
+    linked: &mut HashSet<(u64, u64)>,
+    stat: &mut dyn FnMut(&Path) -> ControlFlow<(), Option<fs::Metadata>>,
+) -> Option<u64> {
     let Ok(entries) = fs::read_dir(path) else {
-        return 0;
+        return Some(0);
     };
-    entries
-        .filter_map(Result::ok)
-        .map(|e| match fs::symlink_metadata(e.path()) {
-            Ok(m) if m.is_file() => m.len(),
-            Ok(m) if m.is_dir() => tree_bytes(&e.path()),
+    let mut sum = 0u64;
+    for e in entries.filter_map(Result::ok) {
+        let path = e.path();
+        let ControlFlow::Continue(md) = stat(&path) else {
+            return None;
+        };
+        let n = match md {
+            Some(m) if m.is_file() => {
+                if m.nlink() > 1 && !linked.insert((m.dev(), m.ino())) {
+                    0
+                } else {
+                    m.len()
+                }
+            }
+            Some(m) if m.is_dir() => tree_bytes(&path, linked, stat)?,
             _ => 0,
-        })
-        .fold(0u64, u64::saturating_add)
+        };
+        sum = sum.saturating_add(n);
+    }
+    Some(sum)
 }
 
 /// Place libre du disque de `dir` pour un utilisateur ordinaire (`statvfs` : `f_bavail` blocs de
@@ -1433,11 +1453,36 @@ impl Workspace {
     /// Octets des fichiers sous `downloads` (sans suivre de lien) ; 0 s'il n'existe pas ou
     /// n'est pas un dossier.
     fn downloads_bytes(&self) -> u64 {
+        self.downloads_bytes_with(&mut |p| ControlFlow::Continue(fs::symlink_metadata(p).ok()))
+            .unwrap_or(0)
+    }
+
+    /// [`Self::downloads_bytes`], chaque entrée lue par `stat` ([`tree_bytes`]).
+    fn downloads_bytes_with(
+        &self,
+        stat: &mut dyn FnMut(&Path) -> ControlFlow<(), Option<fs::Metadata>>,
+    ) -> Option<u64> {
         let path = self.dir.join(DOWNLOADS);
         if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
-            return 0;
+            return Some(0);
         }
-        tree_bytes(&path)
+        tree_bytes(&path, &mut HashSet::new(), stat)
+    }
+
+    /// Comme [`WorkspaceUsage::instance_bytes`], mais chaque entrée de `downloads` (fichier ou
+    /// dossier) est lue par `stat`, qui doit rendre ses métadonnées **sans suivre de lien** :
+    /// `Continue(None)` ne la compte pas, `Break` arrête la mesure (`None` rendu). L'appelant
+    /// écarte ainsi les fichiers en cours d'écriture, qu'il compte lui-même.
+    pub fn instance_bytes_with(
+        &self,
+        stat: &mut dyn FnMut(&Path) -> ControlFlow<(), Option<fs::Metadata>>,
+    ) -> Option<u64> {
+        let downloads = self.downloads_bytes_with(stat)?;
+        Some(
+            self.bases_bytes()
+                .saturating_add(self.caches_bytes())
+                .saturating_add(downloads),
+        )
     }
 
     /// Supprime le contenu de `downloads` (dossiers compris, sans suivre de lien) ; le dossier

@@ -907,6 +907,11 @@ fn downloads_counted_and_emptied() {
         after.instance_bytes - before.instance_bytes,
         (1 << 20) + 1000
     );
+    // Fichier en cours de validation (lien dur, `.part` pas encore retiré) : compté une fois.
+    fs::hard_link(dl.join("a.ts"), dl.join("h/a.ts")).unwrap();
+    let linked = ws.usage().unwrap();
+    assert_eq!(linked.used_bytes, after.used_bytes);
+    assert_eq!(linked.instance_bytes, after.instance_bytes);
     ws.empty().unwrap();
     assert!(names(&dl).is_empty(), "{:?}", names(&dl));
     assert_eq!(ws.usage().unwrap().used_bytes, before.used_bytes);

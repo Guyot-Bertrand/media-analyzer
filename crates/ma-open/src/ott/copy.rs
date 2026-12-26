@@ -1424,17 +1424,34 @@ fn fresh_part(part: &Path) -> std::io::Result<File> {
         .open(part)
 }
 
-/// Écrit `bytes` dans `path` (remplacé s'il existe) par un fichier `.part` renommé.
-fn write_replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Écrit `bytes` dans `path` (remplacé s'il existe) par un fichier `.part` renommé ; `budget` :
+/// celui qui a compté ces octets, prévenu du fichier.
+fn write_replace(
+    path: &Path,
+    bytes: &[u8],
+    budget: Option<&dyn CopyBudget>,
+) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let part = with_suffix(path, PART_SUFFIX);
     let r = fresh_part(&part)
-        .and_then(|mut f| f.write_all(bytes))
+        .and_then(|mut f| {
+            if let Some(b) = budget {
+                b.opened(&part, &f);
+            }
+            f.write_all(bytes)
+        })
         .and_then(|()| std::fs::rename(&part, path));
     if r.is_err() {
         let _ = std::fs::remove_file(&part);
+    }
+    if let Some(b) = budget {
+        if r.is_ok() {
+            b.kept(&part);
+        } else {
+            b.removed(&part);
+        }
     }
     r
 }
@@ -1531,6 +1548,23 @@ pub trait CopyBudget: Sync {
     /// Plus haut que [`Self::allow`] puisse jamais rendre : plafond d'une lecture dont la
     /// longueur annoncée le dépasse (refusée dès ses en-têtes).
     fn ceiling(&self) -> u64;
+
+    /// Fichier `file` créé par la copie à `part`, encore vide : appelé avant toute écriture.
+    /// Toute place mesurée sur le disque peut ainsi écarter les fichiers de la copie, déjà
+    /// comptés par elle.
+    fn opened(&self, part: &Path, file: &File) {
+        let _ = (part, file);
+    }
+
+    /// Le fichier créé à `part` a reçu son nom final : il est gardé.
+    fn kept(&self, part: &Path) {
+        let _ = part;
+    }
+
+    /// Le fichier créé à `part` a été supprimé.
+    fn removed(&self, part: &Path) {
+        let _ = part;
+    }
 }
 
 impl CopyBudget for u64 {
@@ -1763,10 +1797,12 @@ fn fetch_item(
         Ok(f) => f,
         Err(e) => return local(e),
     };
+    sh.budget.opened(part, &file);
     // Un bloc pour le fichier (sa fin de bloc, son inœud), rendu s'il n'aboutit pas.
     if !sh.charge(DISK_BLOCK) {
         drop(file);
         let _ = std::fs::remove_file(part);
+        sh.budget.removed(part);
         sh.refund(DISK_BLOCK);
         return Fetch::Stop;
     }
@@ -1794,6 +1830,7 @@ fn fetch_item(
     drop(file);
     let fail = |r: Fetch| {
         let _ = std::fs::remove_file(part);
+        sh.budget.removed(part);
         sh.add(-i128::from(last));
         sh.refund(DISK_BLOCK);
         r
@@ -1812,7 +1849,10 @@ fn fetch_item(
                 return sh.fatal(err);
             }
             match place(dest, &path, part, sh) {
-                Placed::Done => Fetch::Done,
+                Placed::Done => {
+                    sh.budget.kept(part);
+                    Fetch::Done
+                }
                 Placed::NoSpace => {
                     let err = sh.no_space();
                     let _ = fail(Fetch::Stop);
@@ -2118,7 +2158,7 @@ pub fn run_copy(
         if cancel.load(Ordering::SeqCst) {
             return Err(cancelled(&plan.origin));
         }
-        write_replace(path, text.as_bytes()).map_err(CopyError::Io)?;
+        write_replace(path, text.as_bytes(), Some(budget)).map_err(CopyError::Io)?;
         // Jamais le nom d'une ressource copiée (suffixe réservé, `RESERVED_SUFFIXES`).
         let orig_path = with_suffix(path, ORIG_SUFFIX);
         if text == orig {
@@ -2129,7 +2169,7 @@ pub fn run_copy(
                 Err(e) => return Err(CopyError::Io(e)),
             }
         } else {
-            write_replace(&orig_path, orig.as_bytes()).map_err(CopyError::Io)?;
+            write_replace(&orig_path, orig.as_bytes(), Some(budget)).map_err(CopyError::Io)?;
         }
         sh.done.fetch_add(1, Ordering::SeqCst);
         sh.report();
@@ -2175,6 +2215,7 @@ pub fn write_origin(manifest: &Path, origin: &CopyOrigin) -> std::io::Result<()>
     write_replace(
         &with_suffix(manifest, ORIGIN_SUFFIX),
         format!("{}\n{kind}\n", origin.url).as_bytes(),
+        None,
     )
 }
 

@@ -14,15 +14,16 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use ma_core::Severity;
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::copy::{
-    BudgetCause, CopyChoice, CopyError, CopyKind, CopyOutcome, CopyPlan, CopyProgress, DISK_BLOCK,
-    MAX_MISSING_LISTED, MAX_REL_DEPTH, MAX_URI_BYTES, MissingReason, ORIGIN_SUFFIX, PlanLimits,
-    REFUSED_URI, plan_hls, plan_hls_with, read_origin, rewrite_playlist, run_copy, safe_rel,
+    BudgetCause, CopyBudget, CopyChoice, CopyError, CopyKind, CopyOutcome, CopyPlan, CopyProgress,
+    DISK_BLOCK, MAX_MISSING_LISTED, MAX_REL_DEPTH, MAX_URI_BYTES, MissingReason, ORIGIN_SUFFIX,
+    PlanLimits, REFUSED_URI, plan_hls, plan_hls_with, read_origin, rewrite_playlist, run_copy,
+    safe_rel,
 };
 use ma_open::ott::{
     MAX_MANIFEST_SEGMENTS, MAX_MEDIA_PLAYLISTS, MAX_SEGMENT_BYTES, NET_CONNECTIONS, open_manifest,
@@ -1198,6 +1199,89 @@ fn playlists_count_in_byte_budget() {
         try_copy(&p, dest.path(), need - 1),
         Err(CopyError::NoSpace { .. })
     ));
+}
+
+/// Budget sans borne qui note le sort de chaque fichier créé.
+#[derive(Default)]
+struct FileLog(Mutex<Vec<(&'static str, PathBuf)>>);
+
+impl FileLog {
+    fn note(&self, what: &'static str, part: &Path) {
+        self.0.lock().unwrap().push((what, part.to_owned()));
+    }
+
+    /// Fichiers `what`, triés.
+    fn of(&self, what: &str) -> Vec<PathBuf> {
+        let log = self.0.lock().unwrap();
+        let mut v: Vec<PathBuf> = log
+            .iter()
+            .filter(|(w, _)| *w == what)
+            .map(|(_, p)| p.clone())
+            .collect();
+        v.sort();
+        v
+    }
+}
+
+impl CopyBudget for FileLog {
+    fn allow(&self, _: u64, _: u64) -> u64 {
+        u64::MAX
+    }
+
+    fn ceiling(&self) -> u64 {
+        u64::MAX
+    }
+
+    fn opened(&self, part: &Path, file: &std::fs::File) {
+        assert_eq!(file.metadata().unwrap().len(), 0, "prévenu avant d'écrire");
+        self.note("opened", part);
+    }
+
+    fn kept(&self, part: &Path) {
+        self.note("kept", part);
+    }
+
+    fn removed(&self, part: &Path) {
+        assert!(!part.exists(), "prévenu une fois supprimé");
+        self.note("removed", part);
+    }
+}
+
+/// Le budget apprend le sort de chaque fichier que la copie crée : vide à sa création, puis gardé
+/// ou supprimé, une fois (segment, segment absent, playlist réécrite et son `.orig`).
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn budget_learns_the_fate_of_every_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("s.ts"), vec![0x47u8; 188]).unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    std::fs::write(
+        dir.path().join("media.m3u8"),
+        format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\n{}\n#EXTINF:2.000,\nabsent.ts\n#EXT-X-ENDLIST\n",
+            server.url("s.ts")
+        ),
+    )
+    .unwrap();
+    let p = plan(&server, "media.m3u8", &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    let log = FileLog::default();
+    let out = run_copy(
+        &client(),
+        &p,
+        dest.path(),
+        NET_CONNECTIONS,
+        &log,
+        &AtomicBool::new(false),
+        &|_| {},
+    )
+    .expect("copie");
+    assert_eq!(out.missing.len(), 1);
+    let (kept, removed) = (log.of("kept"), log.of("removed"));
+    assert_eq!((kept.len(), removed.len()), (3, 1), "{kept:?} {removed:?}");
+    let mut ended = [kept, removed].concat();
+    ended.sort();
+    assert_eq!(log.of("opened"), ended);
 }
 
 /// Revue N1 : des fils parallèles qui franchissent ensemble le budget d'octets ne rendent

@@ -32,20 +32,22 @@
 //! plus. Annulée, la copie garde ses fichiers complets (une relance les saute) ; finie,
 //! `path` est le manifeste local et `missing` les ressources absentes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::Read;
+use std::ops::ControlFlow;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use ma_net::download::{Linked, link_new, local_name, unique_path};
 use ma_net::{HttpClient, NetError, NetErrorKind};
 use ma_open::ott::NET_CONNECTIONS;
 use ma_open::ott::copy::{
-    BudgetCause, CopyBudget, CopyChoice, CopyError, CopyPlan, CopyProgress, ManifestKind, Missing,
-    MissingReason, manifest_kind, plan_hls, run_copy,
+    BudgetCause, CopyBudget, CopyChoice, CopyError, CopyPlan, CopyProgress, DISK_BLOCK,
+    ManifestKind, Missing, MissingReason, manifest_kind, plan_hls, run_copy,
 };
 use ma_open::ott::{MAX_MANIFEST_SEGMENTS, MAX_MANIFEST_TEXT_BYTES, MAX_MEDIA_PLAYLISTS};
 use ma_store::Workspace;
@@ -82,9 +84,11 @@ pub(crate) struct Entry {
     pub(crate) dest: DownloadDest,
     info: Mutex<DownloadInfo>,
     cancel: Arc<AtomicBool>,
-    /// Octets que ce téléchargement peut encore écrire sans redemander de place ([`Grant`]),
-    /// réservés sur la place des autres téléchargements ; 0 une fois fini.
-    reserved: AtomicU64,
+    /// Octets promis en tout à ce téléchargement, écrits ou non ([`Grant`]) : les autres n'y
+    /// touchent pas. Écrit sous le verrou `room` seulement ; 0 une fois fini.
+    promised: AtomicU64,
+    /// Copie HLS : sa promesse compte [`DISK_BLOCK`] de plus par fichier.
+    counts_blocks: bool,
 }
 
 impl Entry {
@@ -114,11 +118,107 @@ pub(crate) struct Downloads {
     /// Tenu pendant le calcul de la place d'un téléchargement et la pose de sa réservation :
     /// deux téléchargements qui commencent ensemble ne comptent pas deux fois la même place.
     room: Mutex<()>,
+    /// Fichiers des téléchargements en cours. Pris après `room`, jamais avec `map`.
+    files: Mutex<Files>,
+}
+
+/// Fichiers écrits par les téléchargements en cours. Chacun compte pour ce qui lui est promis en
+/// tout (`Entry::promised`), et ses fichiers sont écartés de la place mesurée : un bloc écrit
+/// mais pas encore déduit, ou un fichier en cours de validation (deux noms), ne compte jamais
+/// deux fois.
+#[derive(Default)]
+struct Files {
+    by_id: BTreeMap<u32, Written>,
+}
+
+/// Fichiers d'un téléchargement.
+#[derive(Default)]
+struct Written {
+    /// En cours, par chemin de création. Le descripteur gardé empêche la réutilisation de
+    /// l'inœud d'un fichier supprimé tant que celui-ci est écarté.
+    open: HashMap<PathBuf, (Inode, File)>,
+    /// Tous, gardés compris.
+    inodes: HashSet<Inode>,
+    /// Octets des fichiers gardés.
+    kept: u64,
+}
+
+/// Périphérique et inœud.
+type Inode = (u64, u64);
+
+impl Written {
+    fn removed(&mut self, part: &Path) {
+        if let Some((inode, _)) = self.open.remove(part) {
+            self.inodes.remove(&inode);
+        }
+    }
+
+    /// Octets sur le disque.
+    fn on_disk(&self) -> u64 {
+        self.open
+            .values()
+            .filter_map(|(_, f)| f.metadata().ok())
+            .map(|m| m.len())
+            .fold(self.kept, u64::saturating_add)
+    }
+}
+
+impl Files {
+    /// `file`, vide, vient d'être créé à `part` par `id`.
+    fn opened(&mut self, id: DownloadId, part: &Path, file: &File) {
+        // Descripteur ou métadonnées indisponibles : fichier compté sur le disque, comme un
+        // fichier étranger (place comptée en trop, jamais en moins).
+        let (Ok(md), Ok(file)) = (file.metadata(), file.try_clone()) else {
+            return;
+        };
+        let inode = (md.dev(), md.ino());
+        let w = self.by_id.entry(id.0).or_default();
+        w.inodes.insert(inode);
+        w.open.insert(part.to_path_buf(), (inode, file));
+    }
+
+    /// Le fichier créé à `part` a son nom final. Supprimé en fait (nom déjà pris par un autre
+    /// fichier) : oublié.
+    fn kept(&mut self, id: DownloadId, part: &Path) {
+        let Some(w) = self.by_id.get_mut(&id.0) else {
+            return;
+        };
+        let len = w
+            .open
+            .get(part)
+            .and_then(|(_, f)| f.metadata().ok())
+            .filter(|m| m.nlink() > 0)
+            .map(|m| m.len());
+        match len {
+            Some(n) => {
+                w.kept = w.kept.saturating_add(n);
+                w.open.remove(part);
+            }
+            None => w.removed(part),
+        }
+    }
+
+    fn removed(&mut self, id: DownloadId, part: &Path) {
+        if let Some(w) = self.by_id.get_mut(&id.0) {
+            w.removed(part);
+        }
+    }
+
+    fn owns(&self, inode: Inode) -> bool {
+        self.by_id.values().any(|w| w.inodes.contains(&inode))
+    }
+
+    /// Octets sur le disque et nombre de fichiers de `id`.
+    fn of(&self, id: u32) -> (u64, u64) {
+        self.by_id
+            .get(&id)
+            .map_or((0, 0), |w| (w.on_disk(), w.inodes.len() as u64))
+    }
 }
 
 impl Downloads {
-    /// Nouveau téléchargement `running` de `url`.
-    pub(crate) fn create(&self, url: &str, dest: DownloadDest) -> Arc<Entry> {
+    /// Nouveau téléchargement `running` de `url` ; `hls` : copie HLS.
+    pub(crate) fn create(&self, url: &str, dest: DownloadDest, hls: bool) -> Arc<Entry> {
         let id = DownloadId(self.next.fetch_add(1, Ordering::SeqCst) + 1);
         let entry = Arc::new(Entry {
             dest,
@@ -138,7 +238,8 @@ impl Downloads {
                 error: None,
             }),
             cancel: Arc::new(AtomicBool::new(false)),
-            reserved: AtomicU64::new(0),
+            promised: AtomicU64::new(0),
+            counts_blocks: hls,
         });
         let mut map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
         let finished: Vec<u32> = map
@@ -180,23 +281,94 @@ impl Downloads {
         Ok(())
     }
 
-    /// Octets réservés par les téléchargements en cours autres que `me` : tous, et ceux
-    /// dont la destination est l'espace de travail.
-    fn reserved_by_others(&self, me: DownloadId) -> (u64, u64) {
-        let map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut all = 0u64;
-        let mut ws = 0u64;
-        for (k, e) in map.iter() {
-            if *k == me.0 {
-                continue;
+    fn files(&self) -> MutexGuard<'_, Files> {
+        self.files.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Octets que `me` peut occuper **en tout** dans `dir` (`written` l'étant déjà), au plus :
+    /// place libre du disque moins la marge, borne de l'espace de travail, moins ce qui est
+    /// promis aux autres. Moins que `written` si la place est dépassée. `None` si `cancel` est
+    /// levé pendant la mesure. À appeler sous `room` : les promesses n'y changent pas.
+    fn limit(
+        &self,
+        me: DownloadId,
+        written: u64,
+        dir: &Path,
+        ws: Option<&Workspace>,
+        cancel: &AtomicBool,
+    ) -> Option<u64> {
+        // Autres téléchargements : identifiant, destination, promesse, blocs comptés par fichier.
+        let others: Vec<(u32, bool, u64, bool)> = self
+            .map
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(k, _)| **k != me.0)
+            .map(|(k, e)| {
+                (
+                    *k,
+                    e.dest == DownloadDest::Workspace,
+                    e.promised.load(Ordering::SeqCst),
+                    e.counts_blocks,
+                )
+            })
+            .filter(|(_, _, promised, _)| *promised > 0)
+            .collect();
+        // Une copie compte un bloc par fichier, que la mesure de l'espace ne voit pas.
+        let bodies = |promised: u64, files: u64, blocks: bool| {
+            promised.saturating_sub(if blocks {
+                files.saturating_mul(DISK_BLOCK)
+            } else {
+                0
+            })
+        };
+        let space = match ws.and_then(|w| Some((w, w.max_bytes()?))) {
+            None => u64::MAX,
+            Some((w, max)) => {
+                let foreign = w.instance_bytes_with(&mut |p| {
+                    if cancel.load(Ordering::SeqCst) {
+                        return ControlFlow::Break(());
+                    }
+                    // Lecture et contrôle sous le même verrou : un fichier non vide est encore
+                    // inscrit, ou déjà supprimé.
+                    let files = self.files();
+                    ControlFlow::Continue(
+                        std::fs::symlink_metadata(p)
+                            .ok()
+                            .filter(|m| !(m.is_file() && files.owns((m.dev(), m.ino())))),
+                    )
+                })?;
+                let files = self.files();
+                let promised = others
+                    .iter()
+                    .filter(|o| o.1)
+                    .map(|&(id, _, promised, blocks)| bodies(promised, files.of(id).1, blocks))
+                    .fold(0u64, u64::saturating_add);
+                max.saturating_sub(foreign).saturating_sub(promised)
             }
-            let r = e.reserved.load(Ordering::SeqCst);
-            all = all.saturating_add(r);
-            if e.dest == DownloadDest::Workspace {
-                ws = ws.saturating_add(r);
-            }
-        }
-        (all, ws)
+        };
+        // Place libre lue avant les fichiers : un bloc écrit entre les deux ne compte pas deux
+        // fois.
+        let free = ma_store::free_disk_bytes(dir).unwrap_or(u64::MAX);
+        let files = self.files();
+        let (mine, count) = files.of(me.0);
+        let mine = mine.saturating_add(count.saturating_mul(DISK_BLOCK));
+        let left = others
+            .iter()
+            .map(|&(id, _, promised, blocks)| {
+                let (disk, count) = files.of(id);
+                bodies(promised, count, blocks).saturating_sub(disk)
+            })
+            .fold(0u64, u64::saturating_add);
+        Some(disk_limit(written.max(mine), free, left).min(space))
+    }
+
+    /// Fin de `entry` : sa promesse est rendue et ses fichiers comptent sur le disque, d'un coup
+    /// pour les autres.
+    fn finished(&self, entry: &Entry) {
+        let _room = self.room.lock().unwrap_or_else(PoisonError::into_inner);
+        entry.promised.store(0, Ordering::SeqCst);
+        self.files().by_id.remove(&entry.info().id.0);
     }
 
     /// Vrai si un téléchargement vers l'espace de travail est en cours.
@@ -305,7 +477,7 @@ fn run(job: &Job) {
         Some(choice) => transfer_hls(job, choice),
         None => transfer(job),
     };
-    job.entry.reserved.store(0, Ordering::SeqCst);
+    job.downloads.finished(&job.entry);
     let info = job.entry.update(|i| match outcome {
         Outcome::Done(path, bytes) => {
             i.state = DownloadState::Done;
@@ -397,55 +569,11 @@ fn io_error(e: &std::io::Error, space: (u64, u64)) -> ApiError {
     }
 }
 
-/// Place disponible dans `dir` : disque, et borne restante de l'espace de travail.
-fn room(dir: &Path, ws: Option<&Workspace>) -> (u64, u64) {
-    let free = ma_store::free_disk_bytes(dir).unwrap_or(u64::MAX);
-    let ws_room = ws
-        .and_then(|w| {
-            let max = w.max_bytes()?;
-            let used = w.usage().map_or(0, |u| u.instance_bytes);
-            Some(max.saturating_sub(used))
-        })
-        .unwrap_or(u64::MAX);
-    (free, ws_room)
-}
-
-/// Place déjà prise au-delà de ce qui est permis dans `dir` : marge du disque entamée, ou borne de
-/// l'espace de travail dépassée (la plus grande des deux). Mesurée, sans les réservations des
-/// autres : un bloc écrit mais encore réservé ne fait jamais croire à un dépassement.
-fn overdraft(dir: &Path, ws: Option<&Workspace>) -> u64 {
-    let disk = ma_store::free_disk_bytes(dir).map_or(0, |free| DISK_MARGIN.saturating_sub(free));
-    let space = ws
-        .and_then(|w| {
-            Some(
-                w.usage()
-                    .ok()?
-                    .instance_bytes
-                    .saturating_sub(w.max_bytes()?),
-            )
-        })
-        .unwrap_or(0);
-    disk.max(space)
-}
-
-/// Octets permis en tout à un téléchargement qui en a écrit `written` et en demande `ask` de
-/// plus : au plus `avail` de plus, `over` ([`overdraft`]) de moins, jamais plus que `ceiling`.
-/// Rend **moins** que `written` quand la place est dépassée : c'est ainsi que la copie HLS
-/// (`CopyBudget::allow`), qui compte ses octets une fois écrits, sait qu'elle doit s'arrêter.
-fn permitted(written: u64, ask: u64, avail: u64, over: u64, ceiling: u64) -> u64 {
-    written
-        .saturating_add(ask.min(avail))
-        .saturating_sub(over)
-        .min(ceiling)
-}
-
-/// Plafond d'un téléchargement : place libre du disque moins la marge, et borne restante de
-/// l'espace de travail, moins les réservations des autres téléchargements en cours (`others` :
-/// tous, et ceux vers l'espace de travail).
-fn cap_of(free: u64, ws_room: u64, others: (u64, u64)) -> u64 {
-    free.saturating_sub(DISK_MARGIN)
-        .saturating_sub(others.0)
-        .min(ws_room.saturating_sub(others.1))
+/// Octets qu'un téléchargement qui en occupe `mine` peut occuper en tout sur un disque où il
+/// reste `free` : la marge et ce que les autres ont encore à écrire (`others`) n'y sont pas.
+fn disk_limit(mine: u64, free: u64, others: u64) -> u64 {
+    mine.saturating_add(free)
+        .saturating_sub(DISK_MARGIN.saturating_add(others))
 }
 
 /// Extension d'après le contenu (nom par défaut `telechargement.<ext>`).
@@ -521,17 +649,20 @@ fn commit(
     }
 }
 
-/// Réservation d'un téléchargement qui grandit sous le verrou `room` au fil des écritures
-/// (revue finale I-3) : à chaque demande, la place libre (disque moins la marge, borne de
-/// l'espace de travail) moins les réservations des autres ; la réservation posée est ce qui
-/// reste à écrire de ce qui est permis.
+/// Place d'un téléchargement, demandée sous le verrou `room` au fil des écritures (revue finale
+/// I-3). Deux nombres, en octets occupés en tout :
+/// - la **promesse** (`Entry::promised`), que les autres ne touchent pas : ce qui est écrit, et
+///   ce qui reste de l'annonce ([`GRANT_STEP`] au moins), si la place le permet ;
+/// - la **permission** rendue à l'appelant : au plus la promesse. Une copie HLS n'a droit qu'à
+///   [`GRANT_STEP`] de plus à la fois, pour voir à temps une place réduite ; moins que ce qui
+///   est écrit si la place est dépassée, et la copie s'arrête.
 struct Grant<'a> {
     job: &'a Job,
     dir: &'a Path,
     ws: Option<&'a Workspace>,
     /// Plus haut permis : la place calculée au départ (les autres ne font que la réduire).
     ceiling: u64,
-    /// Octets annoncés (longueur, estimation d'une copie) : réservés tant qu'ils ne sont pas
+    /// Octets annoncés (longueur, estimation d'une copie) : promis tant qu'ils ne sont pas
     /// écrits, si la place le permet.
     announced: u64,
     /// Dernière permission (octets en tout).
@@ -539,28 +670,32 @@ struct Grant<'a> {
 }
 
 impl Grant<'_> {
-    /// Permission initiale (posée sous le verrou par l'appelant) : `reserved` octets.
+    /// Promesse et permission initiales (posées sous le verrou par l'appelant).
     fn new<'a>(
         job: &'a Job,
         dir: &'a Path,
         ws: Option<&'a Workspace>,
         ceiling: u64,
         announced: u64,
-        reserved: u64,
+        promised: u64,
     ) -> Grant<'a> {
-        job.entry.reserved.store(reserved, Ordering::SeqCst);
+        job.entry.promised.store(promised, Ordering::SeqCst);
         Grant {
             job,
             dir,
             ws,
             ceiling,
             announced,
-            allowed: AtomicU64::new(reserved),
+            allowed: AtomicU64::new(promised),
         }
     }
 
-    /// Octets permis en tout, `written` étant écrits et au moins `want` de plus demandés ; moins
-    /// que `written` si la place est dépassée ([`permitted`]).
+    fn id(&self) -> DownloadId {
+        self.job.entry.info().id
+    }
+
+    /// Octets promis en tout, `written` étant écrits et au moins `want` de plus demandés ; moins
+    /// que `written` si la place est dépassée. Annulé : la permission précédente.
     fn grow(&self, written: u64, want: u64) -> u64 {
         let _room = self
             .job
@@ -568,48 +703,49 @@ impl Grant<'_> {
             .room
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let (free, ws_room) = room(self.dir, self.ws);
-        let avail = cap_of(
-            free,
-            ws_room,
-            self.job
-                .downloads
-                .reserved_by_others(self.job.entry.info().id),
-        );
+        let Some(limit) = self.job.downloads.limit(
+            self.id(),
+            written,
+            self.dir,
+            self.ws,
+            &self.job.entry.cancel,
+        ) else {
+            return self.allowed.load(Ordering::SeqCst);
+        };
         let ask = want
             .max(GRANT_STEP)
             .max(self.announced.saturating_sub(written));
-        // Dépassement possible seulement quand il ne reste rien.
-        let over = if avail == 0 {
-            overdraft(self.dir, self.ws)
-        } else {
-            0
-        };
-        let allowed = permitted(written, ask, avail, over, self.ceiling);
+        let allowed = written.saturating_add(ask).min(limit).min(self.ceiling);
+        // Ce qui est déjà écrit reste compté, même au-delà de la permission.
         self.job
             .entry
-            .reserved
-            .store(allowed.saturating_sub(written), Ordering::SeqCst);
+            .promised
+            .store(allowed.max(written), Ordering::SeqCst);
         self.allowed.store(allowed, Ordering::SeqCst);
         allowed
-    }
-
-    /// Réservation suivie entre deux demandes : ce qui reste permis après `written` octets.
-    fn written(&self, written: u64) {
-        self.job.entry.reserved.store(
-            self.allowed.load(Ordering::SeqCst).saturating_sub(written),
-            Ordering::SeqCst,
-        );
     }
 }
 
 impl CopyBudget for Grant<'_> {
     fn allow(&self, written: u64, want: u64) -> u64 {
         self.grow(written, want)
+            .min(written.saturating_add(want.max(GRANT_STEP)))
     }
 
     fn ceiling(&self) -> u64 {
         self.ceiling
+    }
+
+    fn opened(&self, part: &Path, file: &File) {
+        self.job.downloads.files().opened(self.id(), part, file);
+    }
+
+    fn kept(&self, part: &Path) {
+        self.job.downloads.files().kept(self.id(), part);
+    }
+
+    fn removed(&self, part: &Path) {
+        self.job.downloads.files().removed(self.id(), part);
     }
 }
 
@@ -642,7 +778,6 @@ impl Progress<'_> {
             self.refused = Some((received.saturating_add(want).max(need), allowed));
             return false;
         }
-        self.grant.written(received);
         self.emit(received, total);
         true
     }
@@ -705,12 +840,12 @@ fn transfer(job: &Job) -> Outcome {
             .room
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let (free, ws_room) = room(&dir, ws);
-        let cap = cap_of(
-            free,
-            ws_room,
-            job.downloads.reserved_by_others(job.entry.info().id),
-        );
+        let Some(cap) = job
+            .downloads
+            .limit(job.entry.info().id, 0, &dir, ws, cancel)
+        else {
+            return Outcome::Cancelled;
+        };
         if let Some(l) = len
             && l > cap
         {
@@ -725,6 +860,7 @@ fn transfer(job: &Job) -> Outcome {
         Ok(x) => x,
         Err(e) => return Outcome::Failed(io_error(&e, (len.unwrap_or(1), 0))),
     };
+    grant.opened(&part, &file);
     let mut progress = Progress {
         job,
         grant: &grant,
@@ -833,9 +969,11 @@ pub(crate) fn plan_view(
             .room
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let (free, ws_room) = room(&dir, ws);
-        // Aucun téléchargement n'a l'identifiant 0 : toutes les réservations comptent.
-        cap_of(free, ws_room, downloads.reserved_by_others(DownloadId(0)))
+        // Aucun téléchargement n'a l'identifiant 0 : toutes les promesses comptent. Jeton jamais
+        // levé ici : la mesure va au bout.
+        downloads
+            .limit(DownloadId(0), 0, &dir, ws, &AtomicBool::new(false))
+            .unwrap_or(0)
     };
     Ok(HlsCopyPlanView {
         variants: plan
@@ -855,11 +993,11 @@ pub(crate) fn plan_view(
     })
 }
 
-/// Progression d'une copie HLS : réservation suivie à chaque bloc ([`Grant::written`]), émise
-/// au plus 4 fois par seconde (appelée depuis les fils de la copie).
+/// Progression d'une copie HLS, émise au plus 4 fois par seconde (appelée depuis les fils de la
+/// copie). Elle ne sert jamais à compter la place (fichiers sautés compris, revue de sécurité
+/// S18) : c'est le rôle de [`Grant`].
 struct CopyMeter<'a> {
     job: &'a Job,
-    grant: &'a Grant<'a>,
     /// Dernière émission : instant et octets.
     last: Mutex<(Instant, u64)>,
     latest: Mutex<Option<CopyProgress>>,
@@ -868,9 +1006,6 @@ struct CopyMeter<'a> {
 impl CopyMeter<'_> {
     fn update(&self, p: CopyProgress) {
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(p);
-        // Place que le budget compte, jamais la progression affichée (fichiers sautés compris,
-        // revue de sécurité S18).
-        self.grant.written(p.occupied);
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         let dt = now.duration_since(last.0);
@@ -920,12 +1055,12 @@ fn transfer_hls(job: &Job, choice: &CopyChoice) -> Outcome {
             .room
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let (free, ws_room) = room(&dir, ws);
-        let cap = cap_of(
-            free,
-            ws_room,
-            job.downloads.reserved_by_others(job.entry.info().id),
-        );
+        let Some(cap) = job
+            .downloads
+            .limit(job.entry.info().id, 0, &dir, ws, cancel)
+        else {
+            return Outcome::Cancelled;
+        };
         if estimate > cap {
             return Outcome::Failed(no_space(estimate, cap));
         }
@@ -940,7 +1075,6 @@ fn transfer_hls(job: &Job, choice: &CopyChoice) -> Outcome {
     emit(&job.hub, info);
     let meter = CopyMeter {
         job,
-        grant: &grant,
         last: Mutex::new((Instant::now(), 0)),
         latest: Mutex::new(None),
     };
@@ -1160,27 +1294,103 @@ mod tests {
     }
 
     #[test]
-    fn cap_keeps_margin_and_others_reservations() {
+    fn disk_limit_keeps_the_margin_and_what_others_still_write() {
         const MIB: u64 = 1 << 20;
-        // Longueur connue ou non : la marge du disque vaut toujours.
-        assert_eq!(cap_of(100 * MIB, u64::MAX, (0, 0)), 36 * MIB);
-        assert_eq!(cap_of(10 * MIB, u64::MAX, (0, 0)), 0);
-        // Réservations des autres : sur le disque, et sur la borne de l'espace.
-        assert_eq!(cap_of(1000 * MIB, 8 * MIB, (5 * MIB, 5 * MIB)), 3 * MIB);
-        assert_eq!(cap_of(1000 * MIB, 8 * MIB, (5 * MIB, 0)), 8 * MIB);
-        assert_eq!(cap_of(100 * MIB, u64::MAX, (30 * MIB, 0)), 6 * MIB);
+        assert_eq!(disk_limit(0, 100 * MIB, 0), 36 * MIB);
+        assert_eq!(disk_limit(0, 10 * MIB, 0), 0);
+        assert_eq!(disk_limit(0, 100 * MIB, 30 * MIB), 6 * MIB);
+        // Déjà 50 Mio écrits, 80 libres : les 30 promis à un autre ne sont pas à prendre.
+        assert_eq!(disk_limit(50 * MIB, 80 * MIB, 0), 66 * MIB);
+        assert_eq!(disk_limit(50 * MIB, 80 * MIB, 30 * MIB), 36 * MIB);
     }
 
-    /// La permission passe sous les octets écrits dès que la place est dépassée (plafond du
-    /// départ, ou place réduite depuis) ; à la limite exacte, elle les vaut.
+    /// Téléchargements de test dans un espace neuf.
+    fn downloads() -> (Downloads, Arc<Workspace>, PathBuf) {
+        let ws = Arc::new(Workspace::temporary().unwrap());
+        let dir = ws.downloads_dir().unwrap();
+        (Downloads::default(), ws, dir)
+    }
+
+    /// Place que `me` peut occuper dans l'espace.
+    fn limit(d: &Downloads, ws: &Workspace, dir: &Path, me: &Entry) -> u64 {
+        d.limit(me.info().id, 0, dir, Some(ws), &AtomicBool::new(false))
+            .unwrap()
+    }
+
+    fn promise(e: &Entry, n: u64) {
+        e.promised.store(n, Ordering::SeqCst);
+    }
+
+    /// Un bloc écrit par un autre téléchargement, pas encore déduit de ce qu'il lui reste, ne
+    /// compte pas deux fois ; son fichier fini redevient un fichier ordinaire.
     #[test]
-    fn permission_drops_below_what_is_written_once_over() {
-        assert_eq!(permitted(100, 50, 30, 0, 1000), 130);
-        assert_eq!(permitted(100, 50, 80, 0, 1000), 150);
-        assert_eq!(permitted(100, 50, 0, 0, 100), 100);
-        assert_eq!(permitted(101, 50, 0, 0, 100), 100);
-        assert_eq!(permitted(100, 50, 0, 1, 1000), 99);
-        assert_eq!(permitted(100, 50, 0, 200, 1000), 0);
+    fn another_downloads_unreported_block_counts_once() {
+        let (d, ws, dir) = downloads();
+        ws.set_max_bytes(Some(10_000));
+        let me = d.create("http://x/a", DownloadDest::Workspace, true);
+        let other = d.create("http://x/b", DownloadDest::Workspace, false);
+        let id = other.info().id;
+        promise(&other, 6_000);
+        assert_eq!(limit(&d, &ws, &dir, &me), 4_000);
+        let part = dir.join("b.part");
+        let f = File::create(&part).unwrap();
+        d.files().opened(id, &part, &f);
+        std::fs::write(&part, [0; 5_000]).unwrap();
+        assert_eq!(limit(&d, &ws, &dir, &me), 4_000);
+        d.finished(&other);
+        assert_eq!(limit(&d, &ws, &dir, &me), 5_000);
+    }
+
+    /// Un fichier de la copie en cours de validation (deux noms) n'est pas compté sur le disque :
+    /// la copie le compte elle-même.
+    #[test]
+    fn a_file_being_validated_is_never_counted_on_disk() {
+        let (d, ws, dir) = downloads();
+        ws.set_max_bytes(Some(10_000));
+        let me = d.create("http://x/a", DownloadDest::Workspace, true);
+        let id = me.info().id;
+        let part = dir.join("s.part");
+        let f = File::create(&part).unwrap();
+        d.files().opened(id, &part, &f);
+        std::fs::write(&part, [0; 5_000]).unwrap();
+        std::fs::hard_link(&part, dir.join("s.ts")).unwrap();
+        assert_eq!(limit(&d, &ws, &dir, &me), 10_000);
+        std::fs::remove_file(&part).unwrap();
+        d.files().kept(id, &part);
+        assert_eq!(limit(&d, &ws, &dir, &me), 10_000);
+        assert_eq!(d.files().of(id.0), (5_000, 1));
+    }
+
+    /// Une annulation arrête la mesure de l'espace, si grand soit-il.
+    #[test]
+    fn cancellation_stops_the_measure() {
+        let (d, ws, dir) = downloads();
+        std::fs::write(dir.join("a.ts"), [0; 10]).unwrap();
+        let me = d.create("http://x/a", DownloadDest::Workspace, true);
+        me.cancel.store(true, Ordering::SeqCst);
+        assert_eq!(d.limit(me.info().id, 0, &dir, Some(&ws), &me.cancel), None);
+    }
+
+    /// Un fichier supprimé est oublié : ni ses octets ni son inœud ne restent écartés.
+    #[test]
+    fn a_removed_file_is_forgotten() {
+        let (d, _ws, dir) = downloads();
+        let me = d.create("http://x/a", DownloadDest::Workspace, true);
+        let id = me.info().id;
+        for kept in [false, true] {
+            let part = dir.join("s.part");
+            let f = File::create(&part).unwrap();
+            d.files().opened(id, &part, &f);
+            std::fs::write(&part, [0; 5_000]).unwrap();
+            std::fs::remove_file(&part).unwrap();
+            // `kept` : nom final déjà pris par un autre fichier, le nôtre a été supprimé.
+            if kept {
+                d.files().kept(id, &part);
+            } else {
+                d.files().removed(id, &part);
+            }
+            assert_eq!(d.files().of(id.0), (0, 0));
+        }
     }
 
     #[test]

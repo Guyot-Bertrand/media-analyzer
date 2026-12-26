@@ -2469,7 +2469,9 @@ impl Engine {
                 field: RequestField::Url,
             })?;
         let core = &self.core;
-        let entry = core.downloads.create(&request.url, request.dest);
+        let entry = core
+            .downloads
+            .create(&request.url, request.dest, request.hls.is_some());
         let id = entry.info().id;
         download::emit(&core.hub, entry.info());
         let target = match request.dest {
