@@ -2829,8 +2829,9 @@ type Page<'a> = (PathBuf, std::borrow::Cow<'a, str>, Option<&'a [u8]>);
 /// `CopyError::Net` de genre `Cancelled` si `cancel` est levé (fichiers complets gardés, aucun
 /// `.part`, pas de fichier d'origine) ; `NoSpace` au-delà du budget ou disque plein (fichiers
 /// complets gardés) ; `Link` si le manifeste irait derrière un lien ; `Occupied` si une playlist
-/// irait à la place d'un fichier étranger ou d'un dossier (jugé avant toute requête, puis de nouveau
-/// après les segments, juste avant l'écriture) ; `CopyError::Io` si une playlist ou l'origine ne peut être écrite ; `Location`,
+/// irait à la place d'un fichier étranger ou d'un dossier (jugé avant toute requête si le manifeste
+/// n'a pas encore de fichier d'origine, et dans tous les cas après les segments, juste avant
+/// l'écriture) ; `CopyError::Io` si une playlist ou l'origine ne peut être écrite ; `Location`,
 /// avant toute requête et toute écriture, si un MPD ou une playlist ne peut pas être rangé là sans risque.
 #[allow(clippy::too_many_lines)] // fils, surveillance et écritures finales
 pub fn run_copy(

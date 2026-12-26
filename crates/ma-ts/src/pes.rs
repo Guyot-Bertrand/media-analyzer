@@ -222,8 +222,8 @@ impl PesAssembler {
     /// inachevé est signalé (`ts-pes-invalid`), sauf si c'est la perte qui le coupe.
     ///
     /// `lost` : des octets manquent devant la jonction (segment perdu). Un trou n'est noté que
-    /// dans ce cas, et si le 1er paquet à charge utile continue un PES (celui d'avant a donc perdu
-    /// sa fin) : une jonction saine n'abîme pas l'image qui la précède.
+    /// dans ce cas, et si le 1er paquet à charge utile continue un PES (celui d'avant a donc pu
+    /// perdre sa fin) : une jonction saine n'abîme pas l'image qui la précède.
     pub(crate) fn junction(
         &mut self,
         pkt: &ScannedPacket<'_>,

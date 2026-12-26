@@ -1661,6 +1661,35 @@ fn misalignment_is_still_found_behind_a_shift() {
     );
 }
 
+/// En direct, le maître et la playlist sont lus une seule fois : ni la reconstitution ni le contrôle
+/// de fond ne les relisent (le direct complet relève de M14).
+#[ma_trace::covers("HLS.LIVE.01")]
+#[test]
+fn a_live_playlist_is_never_read_again() {
+    let mut spec = clean_spec(2);
+    spec.segments = 10;
+    spec.window = Some((4, 6));
+    spec.live = true;
+    let e = env_spec(&spec);
+    let events = e.run(&default_opts());
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ControlEvent::Reconstructed { .. })),
+        "le contrôle a reconstitué"
+    );
+    let log = e.server.requests();
+    let master = e.fx.master().to_owned();
+    for file in [master, e.fx.media(0), e.fx.media(1)] {
+        // L'ouverture : un `HEAD` (taille) puis le `GET` du texte, et rien d'autre.
+        let reads = log
+            .iter()
+            .filter(|r| r.0 == "GET" && r.1.ends_with(&file))
+            .count();
+        assert_eq!(reads, 1, "{file} : {log:?}");
+    }
+}
+
 /// En direct, une playlist lue un peu plus tard a un segment de plus (z2-M1).
 #[ma_trace::covers("HLS.CHECK.05")]
 #[test]
