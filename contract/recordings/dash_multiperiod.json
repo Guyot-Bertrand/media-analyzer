@@ -2531,6 +2531,10 @@
               "offsets_ms": [0.0, null],
               "out_of_tolerance": [false, false],
               "period": 0,
+              "places": [
+                {"number": 1, "time": 0},
+                null
+              ],
               "reconstructed": false,
               "seq": 0,
               "starts_s": [0.0, null],
@@ -2541,6 +2545,10 @@
               "offsets_ms": [0.0, null],
               "out_of_tolerance": [false, false],
               "period": 0,
+              "places": [
+                {"number": 2, "time": 2000000},
+                null
+              ],
               "reconstructed": false,
               "seq": 1,
               "starts_s": [2.0, null],
@@ -2551,6 +2559,10 @@
               "offsets_ms": [0.0, null],
               "out_of_tolerance": [false, false],
               "period": 0,
+              "places": [
+                {"number": 3, "time": 4000000},
+                null
+              ],
               "reconstructed": false,
               "seq": 2,
               "starts_s": [4.0, null],
@@ -2561,6 +2573,10 @@
               "offsets_ms": [0.0, null],
               "out_of_tolerance": [false, false],
               "period": 0,
+              "places": [
+                {"number": 4, "time": 6000000},
+                null
+              ],
               "reconstructed": false,
               "seq": 3,
               "starts_s": [6.0, null],
@@ -2571,6 +2587,10 @@
               "offsets_ms": [0.0, null],
               "out_of_tolerance": [false, false],
               "period": 0,
+              "places": [
+                {"number": 5, "time": 8000000},
+                null
+              ],
               "reconstructed": false,
               "seq": 4,
               "starts_s": [8.0, null],
@@ -2581,6 +2601,10 @@
               "offsets_ms": [0.0, null],
               "out_of_tolerance": [false, false],
               "period": 0,
+              "places": [
+                {"number": 6, "time": 10000000},
+                null
+              ],
               "reconstructed": false,
               "seq": 5,
               "starts_s": [10.0, null],
@@ -2591,6 +2615,10 @@
               "offsets_ms": [null, 0.0],
               "out_of_tolerance": [false, false],
               "period": 1,
+              "places": [
+                null,
+                {"number": 1, "time": 0}
+              ],
               "reconstructed": false,
               "seq": 4294967296,
               "starts_s": [null, 12.0],
@@ -2601,6 +2629,10 @@
               "offsets_ms": [null, 0.0],
               "out_of_tolerance": [false, false],
               "period": 1,
+              "places": [
+                null,
+                {"number": 2, "time": 2000000}
+              ],
               "reconstructed": false,
               "seq": 4294967297,
               "starts_s": [null, 14.0],
@@ -2611,6 +2643,10 @@
               "offsets_ms": [null, 0.0],
               "out_of_tolerance": [false, false],
               "period": 1,
+              "places": [
+                null,
+                {"number": 3, "time": 4000000}
+              ],
               "reconstructed": false,
               "seq": 4294967298,
               "starts_s": [null, 16.0],
@@ -2621,6 +2657,10 @@
               "offsets_ms": [null, 0.0],
               "out_of_tolerance": [false, false],
               "period": 1,
+              "places": [
+                null,
+                {"number": 4, "time": 6000000}
+              ],
               "reconstructed": false,
               "seq": 4294967299,
               "starts_s": [null, 18.0],
