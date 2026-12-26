@@ -79,6 +79,12 @@ pub(crate) fn container_of(mp2t: bool, r: &Representation) -> Container {
     }
 }
 
+/// Rang de `r` dans `reps`, rangées dans l'ordre du MPD.
+fn rank_in(reps: &[RepRef], r: RepRef) -> Option<u32> {
+    let rank = reps.binary_search(&r).ok()?;
+    u32::try_from(rank).ok()
+}
+
 impl DashModel {
     /// Classe les Representations de `mpd` lu depuis `location`.
     pub(crate) fn new(mpd: Mpd, location: Url, text: Arc<str>) -> DashModel {
@@ -140,19 +146,13 @@ impl DashModel {
     /// Rang de variante de `r` (Representation vidéo), sinon `None`.
     #[must_use]
     pub fn variant_of(&self, r: RepRef) -> Option<u32> {
-        self.variant_reps
-            .iter()
-            .position(|x| *x == r)
-            .and_then(|i| u32::try_from(i).ok())
+        rank_in(&self.variant_reps, r)
     }
 
     /// Rang de rendu de `r` (Representation audio), sinon `None`.
     #[must_use]
     pub fn rendition_of(&self, r: RepRef) -> Option<u32> {
-        self.rendition_reps
-            .iter()
-            .position(|x| *x == r)
-            .and_then(|i| u32::try_from(i).ok())
+        rank_in(&self.rendition_reps, r)
     }
 
     /// Representation que désigne le chemin d'un constat (`Period[0]/AdaptationSet[1]/

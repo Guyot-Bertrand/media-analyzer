@@ -1108,9 +1108,13 @@ impl SegmentIter {
                     ..r
                 }
             };
-            if skip > 0 {
-                let kept = self.runs.iter().map(|r| cut(*r)).filter(|r| r.count > 0);
-                self.runs = kept.collect();
+            // Fenêtre dans la suite sans fin, ordinaire en direct : aucun `S` fini n'est relu.
+            if skip >= open.first {
+                self.runs = Arc::default();
+            } else if skip > 0 {
+                let gone = |r: &Run| r.first.saturating_add(r.count) <= skip;
+                let from = self.runs.partition_point(gone);
+                self.runs = self.runs[from..].iter().map(|r| cut(*r)).collect();
             }
             // Gardée même vide : son `@t` et sa durée restent ceux des segments à venir.
             let end = self.skip.saturating_add(self.len);

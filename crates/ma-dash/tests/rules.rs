@@ -519,6 +519,24 @@ fn period_bounds_admit_their_rounding() {
         ),
         ("PT6S", "PT6S", "PT9.998S", vec!["dash-period-sum-mismatch"]),
     ];
+    // Débuts déduits : chaque durée arrondie ajoute son écart.
+    let chain = |start: &str| {
+        let sets = CLEAN.find("<AdaptationSet").unwrap()..CLEAN.find("</Period>").unwrap();
+        let sets = &CLEAN[sets].replace(r#"duration="2000""#, r#"duration="1000""#);
+        let one = |k: u32| {
+            let start = if k == 3 { start } else { "" };
+            format!(r#"<Period id="p{k}" {start} duration="PT2.0005S">{sets}</Period>"#)
+        };
+        let from = CLEAN.find("<Period").unwrap();
+        let head = CLEAN[..from].replace("PT10S", "PT8S");
+        let all: String = (0..4).map(one).collect();
+        let f = checked(&format!("{head}{all}</MPD>"));
+        f.iter().map(|f| f.def.id).collect::<Vec<_>>()
+    };
+    assert_eq!(chain(""), [""; 0]);
+    let last = r#"start="PT6.0015S""#;
+    let short = chain(last);
+    assert_eq!(short, ["dash-period-sum-mismatch"]);
     let mut wrong = Vec::new();
     for (first, start, total, expected) in ids {
         let got = of(first, start, total);

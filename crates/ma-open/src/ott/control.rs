@@ -816,9 +816,11 @@ impl Control<'_, '_> {
     }
 
     /// Un `hls-findings-capped` par variante (ou rendu) et par message borné, de la gravité des
-    /// messages écartés.
+    /// messages écartés ; au-delà de la borne des décomptes, ou après une annulation, un par
+    /// message pour toute la playlist maîtresse ([`Capped::close`]).
     fn emit_omitted(&mut self) {
-        for o in self.capped.take_omitted() {
+        let sink = &mut *self.sink;
+        self.capped.close(self.cancel, |o| {
             let m = Message::new(
                 &ma_hls::messages::HLS_FINDINGS_CAPPED,
                 o.severity,
@@ -827,8 +829,12 @@ impl Control<'_, '_> {
             )
             .param("message", Param::Text(o.id.to_owned()))
             .param("omitted", Param::UInt(o.count));
-            (self.sink)(ControlEvent::Message(place(m, o.place)));
-        }
+            let m = match o.place {
+                Some(which) => place(m, which),
+                None => m,
+            };
+            sink(ControlEvent::Message(m));
+        });
     }
 
     /// Progression `p`, rendue seulement si elle avance d'au moins 0,1 % (ou atteint 1).

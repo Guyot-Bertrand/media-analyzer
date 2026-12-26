@@ -256,8 +256,22 @@ struct Live {
     stopped: bool,
     /// Une tête au moins n'a pas été lue pour cela.
     skipped: bool,
-    /// Segments d'un direct absents du serveur, jugés à la fin ([`Run::judge_edges`]).
-    absent: Vec<(usize, NetErrorKind)>,
+    /// Segments d'un direct absents du serveur ou vides, jugés à la fin ([`Run::judge_edges`]).
+    absent: Vec<(usize, Missing)>,
+}
+
+/// Segment d'un direct que le serveur n'a pas donné.
+enum Missing {
+    /// Refusé (404, 410).
+    Gone(NetErrorKind),
+    /// Servi sans aucun octet : à la fin d'une fenêtre, créé et pas encore écrit.
+    Empty,
+}
+
+impl Missing {
+    fn gone(&self) -> bool {
+        matches!(self, Missing::Gone(_))
+    }
 }
 
 impl Live {
@@ -525,10 +539,14 @@ impl Run<'_> {
         self.capped_control("heads", self.unread_heads, self.max_probes);
         self.capped_control("head_bytes", self.cut_heads, HEAD_PROBE_BYTES);
         self.capped_control("inits", self.cut_inits, MAX_INIT_BYTES);
-        for o in self.capped.take_omitted() {
+        let (model, sink) = (self.m, &mut *self.sink);
+        self.capped.close(self.cancel, |o| {
             let def = &DASH_FINDINGS_CAPPED;
             let f = Finding {
-                pos: self.m.rep(o.place).pos.clone(),
+                pos: o
+                    .place
+                    .map_or(&model.mpd.pos, |r| &model.rep(r).pos)
+                    .clone(),
                 def,
                 severity: o.severity,
                 sub_family: sub_family(def),
@@ -537,8 +555,11 @@ impl Run<'_> {
                     ("omitted", Param::UInt(o.count)),
                 ],
             };
-            (self.sink)(ControlEvent::Message(situate(self.m, o.place, &f)));
-        }
+            sink(ControlEvent::Message(match o.place {
+                Some(r) => situate(model, r, &f),
+                None => f.to_message(),
+            }));
+        });
         if finished {
             self.advance(1.0);
         }
@@ -1311,7 +1332,7 @@ impl Run<'_> {
                     if let Some(live) = live.filter(|_| gone && self.now.is_some())
                         && live.segs.as_ref().is_some_and(is_template)
                     {
-                        live.absent.push((rank, k.clone()));
+                        live.absent.push((rank, Missing::Gone(k.clone())));
                     } else {
                         self.lost_segment(t, rank, k, Some(url));
                     }
@@ -1329,13 +1350,14 @@ impl Run<'_> {
         self.unreachable(t, Some((number, line)), k, url);
     }
 
-    /// Segments absents (404, 410) d'un direct en modèle, `t` finie : des défauts, sauf une suite
-    /// que le direct explique, dite par une information :
+    /// Segments absents (404, 410) ou, à la fin seulement, encore vides ([`Missing`]) d'un
+    /// direct en modèle, `t` finie : des défauts, sauf une suite que le direct explique, dite par
+    /// une information :
     ///
     /// - au début, ceux qui ont pu quitter le serveur depuis l'heure de la fenêtre
     ///   ([`Run::expired`]), et [`EDGE_MARGIN`] ;
-    /// - à la fin d'une fenêtre calculée, [`EDGE_MARGIN`] pas encore publiés (horloge de la machine
-    ///   en avance), sauf si la Period est finie ;
+    /// - à la fin d'une fenêtre calculée, [`EDGE_MARGIN`] pas encore publiés ou pas
+    ///   encore écrits (horloge de la machine en avance), sauf si la Period est finie ;
     /// - toute la fenêtre, comptée à la fin, si la Period commence : pas finie, d'au plus
     ///   [`EDGE_MARGIN`] segments, dont son premier ; sinon, comptée au début, si son dernier
     ///   segment a pu partir ([`DashModel::leaves_at`]).
@@ -1355,13 +1377,17 @@ impl Run<'_> {
             let r = self.targets[t].r;
             if growing && count <= EDGE_MARGIN && segs.is_some_and(DashSegments::starts_period) {
                 after = count;
-            } else if let Some(leaves) = segs.and_then(|s| self.m.leaves_at(r, s))
+            } else if absent.iter().all(|a| a.1.gone())
+                && let Some(leaves) = segs.and_then(|s| self.m.leaves_at(r, s))
                 && self.clock.is_some_and(|c| c.now() >= leaves)
             {
                 before = count;
             }
         } else {
-            before = (0..).zip(&absent).take_while(|(k, a)| *k == a.0).count();
+            let before_run = (0..)
+                .zip(&absent)
+                .take_while(|(k, a)| *k == a.0 && a.1.gone());
+            before = before_run.count();
             let ends = (0..count).rev().zip(absent.iter().rev());
             after = ends.take_while(|(k, a)| *k == a.0).count();
             if before > EDGE_MARGIN && before > self.expired(t, before)? + EDGE_MARGIN {
@@ -1374,7 +1400,10 @@ impl Run<'_> {
         let last = absent.len() - after;
         for (rank, k) in &absent[before..last] {
             self.check()?;
-            self.lost_segment(t, *rank, k, None);
+            match k {
+                Missing::Gone(k) => self.lost_segment(t, *rank, k, None),
+                Missing::Empty => self.empty_segment(t, *rank),
+            }
         }
         if before + after > 0 {
             let first = |n: usize, at: usize| {
@@ -1452,11 +1481,18 @@ impl Run<'_> {
         &mut self,
         t: usize,
         rank: usize,
-        size: Option<u64>,
+        mut size: Option<u64>,
         measured: Option<u64>,
     ) -> Option<()> {
         if size == Some(0) {
-            self.empty_segment(t, rank);
+            let live = self.live.get_mut(&t).filter(|_| self.now.is_some());
+            let growing = |s: &DashSegments| is_template(s) && s.growing();
+            if let Some(live) = live.filter(|l| l.segs.as_ref().is_some_and(growing)) {
+                live.absent.push((rank, Missing::Empty));
+                size = None;
+            } else {
+                self.empty_segment(t, rank);
+            }
         }
         if let Some(live) = self.live.get_mut(&t) {
             live.sizes[rank] = size;

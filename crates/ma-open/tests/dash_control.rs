@@ -158,8 +158,13 @@ fn faults(msgs: &[Message]) -> Vec<&Message> {
         .collect()
 }
 
-/// [`faults`] d'un dossier de [`one_file`], dont l'init, sans `moov`, est dit illisible à bon droit.
-fn index_faults(msgs: &[Message]) -> Vec<&Message> {
+/// [`faults`] d'un dossier de [`one_file`], sans ceux des inits : sans `moov`, ils sont dits
+/// illisibles à bon droit, une fois pour chacune des `inits` premières variantes.
+fn index_faults(msgs: &[Message], inits: usize) -> Vec<&Message> {
+    let unreadable = with_id(msgs, "dash-init-unreadable");
+    let mut said: Vec<_> = unreadable.iter().map(|m| uint(m, "variant")).collect();
+    said.sort_unstable();
+    assert_eq!(said, (0..inits as u64).map(Some).collect::<Vec<_>>());
     let mut all = faults(msgs);
     all.retain(|m| m.id != "dash-init-unreadable");
     all
@@ -697,7 +702,7 @@ fn shared_index_reported_once_per_representation() {
             .collect();
         empty.sort_unstable();
         assert_eq!(empty, [0, 1, 2], "{msgs:#?}");
-        assert_eq!(index_faults(&msgs).len(), 3);
+        assert_eq!(index_faults(&msgs, 3).len(), 3);
         assert_eq!(with_id(&msgs, "dash-bandwidth-unchecked").len(), 0);
         assert_eq!(env.count("HEAD", "/media.mp4"), run);
     }
@@ -839,7 +844,7 @@ fn waiting_indexes_resume_after_the_probe() {
         } else {
             assert_eq!(env.count("HEAD", "/media.mp4"), 1);
             assert_eq!(indexed(&events).len(), KEYS + 1);
-            assert!(index_faults(&msgs).is_empty(), "{msgs:#?}");
+            assert!(index_faults(&msgs, KEYS + 1).is_empty(), "{msgs:#?}");
             assert_eq!(with_id(&msgs, "dash-bandwidth-measured").len(), KEYS + 1);
         }
     }
@@ -1005,7 +1010,7 @@ fn one_variant_only() {
     let events = only(&env, 0);
     assert_eq!(indexed(&events).len(), 1);
     let msgs = messages(&events);
-    assert!(index_faults(&msgs).is_empty(), "{msgs:#?}");
+    assert!(index_faults(&msgs, 1).is_empty(), "{msgs:#?}");
 }
 
 /// Une Representation dont tous les segments manquent n'use pas les messages d'une autre : chacune

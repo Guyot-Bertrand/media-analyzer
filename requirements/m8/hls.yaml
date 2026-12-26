@@ -129,7 +129,7 @@
     - "Chaque section d'initialisation est lue une fois par playlist, même chiffrée : injoignable, erreur hls-init-unreachable ; joignable et lue en entier sans film MP4 (page HTML en 200), erreur hls-init-unreadable. L'en-tête d'un TS n'est pas un défaut, et une playlist AES-128 n'est pas jugée sur le contenu de son init. Une longueur 0 annoncée à HEAD ne suffit pas : la lecture tranche."
     - "Un segment servi sans aucun octet, ce qu'une lecture confirme, produit l'erreur hls-segment-empty."
     - "Un segment reconstitué absent ou vide n'est qu'une information : il n'est pas dans la playlist."
-    - "Au plus 1 000 messages de chaque sorte par variante ou rendu, et 20 000 par contrôle ; pour chaque variante et chaque sorte bornées, un hls-findings-capped situé, de la gravité des messages écartés, donne leur nombre."
+    - "Au plus 1 000 messages de chaque sorte par variante ou rendu, et 20 000 par contrôle ; pour chaque variante et chaque sorte bornées, un hls-findings-capped situé, de la gravité des messages écartés, donne leur nombre ; au plus 1 000 de ces décomptes, les plus graves d'abord, puis un seul par sorte, sans variante, pour le reste (de même après une annulation)."
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 12
   status: implemented

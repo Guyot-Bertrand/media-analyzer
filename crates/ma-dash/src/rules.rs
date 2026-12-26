@@ -296,16 +296,20 @@ fn periods(out: &mut Out<'_>, mpd: &Mpd, location: &Url) {
     // Fin de la Period précédente, sinon (durée inconnue) son début : un `@start` qui recule
     // reste vu.
     let mut prev_end: Option<Nanos> = None;
+    // Period de début déduit qui se suivent jusqu'à `prev_end` : chacune y ajoute l'arrondi de sa
+    // durée.
+    let mut deduced = 0u64;
     for (pi, p) in mpd.periods.iter().enumerate() {
         if let (Some(start), Some(end)) = (p.start, prev_end) {
-            if apart(start, end) && start < end {
+            let apart = apart(start, end, deduced);
+            if apart && start < end {
                 out.emit(
                     &p.pos,
                     &DASH_PERIOD_OVERLAP,
                     Severity::Error,
                     vec![("ms", ms_between(start, end))],
                 );
-            } else if apart(start, end) && ended(mpd, pi) {
+            } else if apart && ended(mpd, pi) {
                 out.emit(
                     &p.pos,
                     &DASH_PERIOD_GAP,
@@ -314,6 +318,7 @@ fn periods(out: &mut Out<'_>, mpd: &Mpd, location: &Url) {
                 );
             }
         }
+        deduced = if p.start.is_some() { 0 } else { deduced + 1 };
         prev_end = Some(
             p.resolved_duration
                 .and_then(|d| p.resolved_start.0.checked_add(d.0))
@@ -335,7 +340,7 @@ fn periods(out: &mut Out<'_>, mpd: &Mpd, location: &Url) {
         mpd.periods.last(),
         prev_end,
         mpd.media_presentation_duration,
-    ) && apart(s, total)
+    ) && apart(s, total, deduced)
     {
         out.emit(
             &last.pos,
@@ -356,9 +361,10 @@ fn ended(mpd: &Mpd, pi: usize) -> bool {
         .is_some_and(|p| p.resolved_duration.is_some())
 }
 
-/// Vrai si `a` et `b` s'écartent de plus que l'arrondi admis ([`ROUNDING_NS`]).
-fn apart(a: Nanos, b: Nanos) -> bool {
-    a.0.abs_diff(b.0) > ROUNDING_NS
+/// Vrai si `a` et `b` s'écartent de plus que l'arrondi admis : [`ROUNDING_NS`] par Period de début
+/// déduit (`deduced`), au moins un.
+fn apart(a: Nanos, b: Nanos, deduced: u64) -> bool {
+    a.0.abs_diff(b.0) > ROUNDING_NS.saturating_mul(deduced.max(1))
 }
 
 fn ms_between(a: Nanos, b: Nanos) -> Param {

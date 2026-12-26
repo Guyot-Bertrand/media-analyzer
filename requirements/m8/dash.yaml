@@ -137,7 +137,7 @@
 
 - id: DASH.SEG.02
   title: SegmentTimeline
-  description: "Une SegmentTimeline donne les segments par ses éléments S (@t, @d, @r) : @t absent suit la fin du précédent, @r répète, @r=-1 répète jusqu'au S suivant ou à la fin de la Period. Elle sert avec $Time$ (instant du segment) ou $Number$ (numéro à partir de @startNumber). Les instants tiennent compte de @presentationTimeOffset et du début de la Period."
+  description: "Une SegmentTimeline donne les segments par ses éléments S (@t, @d, @r) : @t absent suit la fin du précédent, @r répète, @r=-1 répète jusqu'au S suivant ou à la fin de la Period (en direct, jusqu'à l'heure de la lecture : DASH.LIVE.01). Elle sert avec $Time$ (instant du segment) ou $Number$ (numéro à partir de @startNumber). Les instants tiennent compte de @presentationTimeOffset et du début de la Period."
   domain: F14
   lot: M8
   acceptance:
@@ -232,12 +232,12 @@
 
 - id: DASH.PERIOD.02
   title: Cohérence des Period
-  description: "Sont signalés : Period qui commence avant la fin de la précédente ou laisse un trou, somme des durées différente de mediaPresentationDuration, Period sans AdaptationSet, @id de Period en double. Un écart d'une milliseconde au plus (durées du MPD arrondies à la milliseconde) n'est pas signalé."
+  description: "Sont signalés : Period qui commence avant la fin de la précédente ou laisse un trou, somme des durées différente de mediaPresentationDuration, Period sans AdaptationSet, @id de Period en double. Un écart d'une milliseconde au plus (durées du MPD arrondies à la milliseconde), ou d'une par Period de suite dont le début est déduit des durées précédentes, n'est pas signalé."
   domain: F14
   lot: M8
   acceptance:
     - "Chaque cas a un MPD construit et lève exactement son message, avec le chemin de la Period."
-    - "Un recouvrement, un trou ou une somme fausse de 0,667 ms ne lève aucun message ; de 2 ms, il est signalé."
+    - "Un recouvrement, un trou ou une somme fausse de 0,667 ms ne lève aucun message ; de 2 ms, il est signalé, sauf si au moins deux Period de suite sans @start l'expliquent."
     - "Le cas dash_multiperiod propre ne lève aucun de ces messages."
   levels: [unit]
   source: "ISO/IEC 23009-1 §5.3.2 ; plan M8d, Tâche 5"
@@ -275,7 +275,7 @@
 
 - id: DASH.ENC.01
   title: ContentProtection signalé, jamais déchiffré
-  description: "Chaque ContentProtection est signalé en avertissement : schéma (urn:mpeg:dash:mp4protection:2011 et sa valeur cenc, cbcs…), cenc:default_KID, système DRM reconnu par son UUID (Widevine, PlayReady, FairPlay, ClearKey), présence d'un cenc:pssh décodé (identifiant du système). Un chiffrement des segments entiers (urn:mpeg:dash:sea:2012) déclaré seul est signalé sans comparaison à l'init. Rien n'est déchiffré ; une Representation protégée garde sa table, son contrôle de manifeste et la lecture de son conteneur (MP4.ENC.01), sans décodage. Le nœud et l'en-tête portent la marque « protégé »."
+  description: "Chaque ContentProtection est signalé en avertissement : schéma (urn:mpeg:dash:mp4protection:2011 et sa valeur cenc, cbcs…), cenc:default_KID, système DRM reconnu par son UUID (Widevine, PlayReady, FairPlay, ClearKey), présence d'un cenc:pssh décodé (identifiant du système). Un chiffrement des segments entiers (urn:mpeg:dash:sea:2012) déclaré seul est signalé et ne compte pas comme une annonce de pistes chiffrées : un init en clair est normal, une piste chiffrée dans l'init reste une contradiction (dash-protection-mismatch). Rien n'est déchiffré ; une Representation protégée garde sa table, son contrôle de manifeste et la lecture de son conteneur (MP4.ENC.01), sans décodage. Le nœud et l'en-tête portent la marque « protégé »."
   domain: F14
   lot: M8
   acceptance:
@@ -376,12 +376,13 @@
 
 - id: DASH.CHECK.05
   title: Segments injoignables
-  description: "Chaque segment décrit (initialisation comprise) est sondé comme en HLS (HLS.CHECK.06 : HEAD, ou GET de la plage du début, au plus 4 connexions) : tous les segments de toutes les Representations, sans échantillonnage, en tâche de fond annulable. Un réglage « sonder au plus N segments par Representation » ne serait ajouté que si les mesures montrent un sondage trop long. Pour un SegmentBase, le fichier est sondé une fois et le sidx lu. Un statut en erreur produit un message qui cite le segment, la Representation et l'URI ; un segment servi sans aucun octet (confirmé par une lecture) et un init déclaré qui n'est pas l'en-tête d'un MP4 aussi (dash-segment-empty, dash-init-unreadable). Un init placé hors du fichier SegmentBase est sondé même si ce fichier manque. Au-delà de 1 000 fois un même message pour une Representation (20 000 messages en tout), le reste est compté par dash-findings-capped, sur la Representation et avec la gravité la plus haute des messages tus."
+  description: "Chaque segment décrit (initialisation comprise) est sondé comme en HLS (HLS.CHECK.06 : HEAD, ou GET de la plage du début, au plus 4 connexions) : tous les segments de toutes les Representations, sans échantillonnage, en tâche de fond annulable. Un réglage « sonder au plus N segments par Representation » ne serait ajouté que si les mesures montrent un sondage trop long. Pour un SegmentBase, le fichier est sondé une fois et le sidx lu. Un statut en erreur produit un message qui cite le segment, la Representation et l'URI ; un segment servi sans aucun octet (confirmé par une lecture) et un init déclaré qui n'est pas l'en-tête d'un MP4 aussi (dash-segment-empty, dash-init-unreadable). Un init placé hors du fichier SegmentBase est sondé même si ce fichier manque. Au-delà de 1 000 fois un même message pour une Representation (20 000 messages en tout), le reste est compté par dash-findings-capped, sur la Representation et avec la gravité la plus haute des messages tus ; au plus 1 000 de ces décomptes, les plus graves d'abord, puis un seul par sorte de message, sur la racine du MPD, pour toutes les autres Representations (de même après une annulation). En direct, un segment vide parmi les deux derniers de la fenêtre n'est pas encore publié : il est dit avec les absents du bord (dash-live-edge-missing)."
   domain: F14
   lot: M8
   acceptance:
     - "Le cas dash_template_number avec un segment en 404 produit l'erreur dash-segment-unreachable sur le bon segment et la bonne Representation."
     - "Deux Representations dont plus de 1 000 segments sont en 404 ont chacune leurs erreurs et leur décompte."
+    - "Un MPD dynamique de 21 100 Representations sans segment disponible donne 20 000 messages, 1 000 décomptes situés et un décompte sur la racine."
     - "Un segment d'initialisation en 404 produit l'erreur dash-init-unreachable ; la Representation garde sa ligne et sa table."
     - "Le sondage ne dépasse pas 4 connexions simultanées."
   levels: [unit]

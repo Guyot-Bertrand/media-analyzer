@@ -695,7 +695,7 @@ Points ouverts à la clôture de la Tâche 18 (mesures : `21-mesures-m8d.md`) :
   - Règles de modèle et de profil cherchées à tout niveau, alors que le calcul s'arrête au type d'adressage du plus bas (z4-m9) : faux constat possible si un `SegmentTemplate` de Period surmonte un `SegmentBase`. Cas rare, demande de refaire l'héritage des contrôles.
   - `Representation@id` en double dans un `AdaptationSet` (z4-m12) : le doublon est dit, mais les autres constats de la 2e sont pris pour des redites, et le chemin désigne la dernière. Demande un autre chemin, donc une autre clé partout.
   - `sidx` cherché sans `@indexRange` dans les 64 premiers Kio (z4-m13) : introuvable derrière un `moov` plus gros. Change le nombre de lectures de l'ouverture.
-  - `variant_of` et `rendition_of` linéaires (z4-m14), et chemins gardés au-delà du plafond de messages (z4-m15) : lenteur et mémoire sur un MPD hostile seulement, dans les bornes de la lecture.
+  - Chemins gardés au-delà du plafond de messages (z4-m15) : mémoire sur un MPD hostile seulement, dans les bornes de la lecture.
   - Dérive : un message `dash-segment-misaligned` par segment dont l'écart change (T10 m3), dans la limite de 1 000 par Representation. Le regroupement d'une dérive relève de l'onglet Timing (M8f).
   - `SegmentList` dont la timeline finit par `S r="-1"` dans une Period sans fin : un seul segment, sans fenêtre calculée. Combinaison jamais vue ; les adresses y sont listées.
   - `@endNumber`, `S@n` et `S@k` sont dits ignorés (`dash-attribute-ignored`), pas pris en compte : le nombre ou les numéros des segments peuvent être faux.

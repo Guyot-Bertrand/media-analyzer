@@ -157,8 +157,8 @@ pub(super) fn mime(declared: Option<&str>, seen: Container) -> Option<Fault> {
 }
 
 /// `ContentProtection` effectifs `declared` contre les pistes vidéo et audio de `movie` ; un
-/// chiffrement des segments entiers ([`is_sea`]) n'y laisse aucune trace : déclaré seul, il n'est pas
-/// jugé.
+/// chiffrement des segments entiers ([`is_sea`]) n'y laisse aucune trace : il ne compte pas
+/// comme une annonce de pistes chiffrées, et déclaré seul contre un init en clair ne dit rien.
 pub(super) fn protection<'a>(
     declared: impl Iterator<Item = &'a ContentProtection> + Clone,
     movie: &Movie,
@@ -171,12 +171,8 @@ pub(super) fn protection<'a>(
         .peekable();
     entries.peek()?;
     let locked: Vec<_> = entries.filter_map(|e| e.protection.as_ref()).collect();
-    let sealed = declared.clone().any(is_sea);
     let declared = declared.filter(|c| !is_sea(c));
     let announced = declared.clone().next().is_some();
-    if sealed && !announced {
-        return None;
-    }
     if announced == locked.is_empty() {
         return Some((
             (

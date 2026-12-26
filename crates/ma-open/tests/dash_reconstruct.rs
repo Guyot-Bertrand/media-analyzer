@@ -803,6 +803,104 @@ fn window_of_an_open_timeline() {
     assert_eq!((said.len(), text(said[0], "reason")), (1, Some("undated")));
 }
 
+/// Direct de 21 100 Representations sans segment disponible : un message chacune, sans requête.
+fn crowded() -> Env {
+    use std::fmt::Write as _;
+    let mut body = r#"<Period start="PT0S"><SegmentTemplate media="$RepresentationID$-$Number$.m4s" duration="2"/><AdaptationSet contentType="video" mimeType="video/mp4">"#.to_owned();
+    for k in 0..21_100 {
+        write!(body, r#"<Representation id="{k}" bandwidth="1"/>"#).unwrap();
+    }
+    body += "</AdaptationSet></Period>";
+    inline("", &body)
+}
+
+/// Les messages de fin sont bornés eux aussi : 1 000 Representations nommées, puis un seul décompte
+/// sur la racine pour les autres.
+#[covers("DASH.CHECK.05", "DASH.CHECK.12")]
+#[test]
+fn closing_messages_are_bounded() {
+    let env = crowded();
+    let msgs = messages(&env.run("2025-12-31T23:00:00Z"));
+    assert_eq!(with_id(&msgs, "dash-live-window-empty").len(), 20_000);
+    let capped = with_id(&msgs, "dash-findings-capped");
+    assert_eq!(capped.len(), 1_001);
+    let (rest, named) = capped.split_last().unwrap();
+    assert!(named.iter().all(|m| uint(m, "omitted") == Some(1)));
+    assert!(
+        (20_000..)
+            .zip(named)
+            .all(|(n, m)| uint(m, "variant") == Some(n))
+    );
+    assert_eq!(uint(rest, "omitted"), Some(100));
+    assert_eq!(text(rest, "message"), Some("dash-live-window-empty"));
+    assert_eq!(
+        (uint(rest, "variant"), text(rest, "path")),
+        (None, Some("MPD"))
+    );
+    assert_eq!(rest.severity, Severity::Info);
+}
+
+/// Annulation pendant les messages de fin : le reste tient en un décompte.
+#[covers("DASH.CHECK.12")]
+#[test]
+fn cancel_shortens_the_closing_messages() {
+    let env = crowded();
+    let m = env.manifest();
+    let cancel = AtomicBool::new(false);
+    let mut capped = Vec::new();
+    DashControl::run_at(
+        &m,
+        &ControlOptions::default(),
+        &env.indexes,
+        &env.resolver,
+        &cancel,
+        &at("2025-12-31T23:00:00Z"),
+        &mut |e| {
+            if let ControlEvent::Message(m) = e
+                && m.id == "dash-findings-capped"
+            {
+                cancel.store(true, Ordering::SeqCst);
+                capped.push(m);
+            }
+        },
+    );
+    let omitted: Vec<_> = capped.iter().map(|m| uint(m, "omitted").unwrap()).collect();
+    assert_eq!(omitted, [1, 1_099]);
+}
+
+/// Dernier segment d'un direct créé et pas encore écrit (200, 0 octet) : pas encore publié. Un
+/// segment vide plus tôt est un défaut.
+#[covers("DASH.LIVE.01", "DASH.CHECK.05")]
+#[test]
+fn an_empty_last_segment_is_not_published_yet() {
+    let deep = [(
+        r#"timeShiftBufferDepth="PT4S""#,
+        r#"timeShiftBufferDepth="PT12S""#,
+    )];
+    let run = |n: u32| {
+        let env = live_number(&deep);
+        std::fs::write(env.dir.path().join(format!("seg-0-{n}.m4s")), []).unwrap();
+        // Fenêtre 1 à 6.
+        messages(&env.run("2026-01-01T00:00:12Z"))
+    };
+    let msgs = run(6);
+    assert!(faults(&msgs).is_empty(), "{msgs:#?}");
+    let edges = with_id(&msgs, "dash-live-edge-missing");
+    assert_eq!(edges.len(), 1);
+    assert_eq!(
+        (uint(edges[0], "after"), uint(edges[0], "after_number")),
+        (Some(1), Some(6))
+    );
+    // Au bord, mais suivi d'un segment entier ; puis loin du bord.
+    for n in [5, 3] {
+        let msgs = run(n);
+        let found = faults(&msgs);
+        assert_eq!(found.len(), 1, "{msgs:#?}");
+        assert_eq!(found[0].id, "dash-segment-empty");
+        assert_eq!(uint(found[0], "segment"), Some(u64::from(n)));
+    }
+}
+
 /// Horloge en retard sur `availabilityStartTime` : fenêtre vide, dite, et rien n'est demandé hors
 /// des inits.
 #[covers("DASH.LIVE.01")]

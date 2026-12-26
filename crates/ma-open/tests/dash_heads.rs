@@ -647,6 +647,21 @@ fn whole_segment_encryption_is_not_judged() {
     assert_eq!(ids(&env.faults()), [""; 0]);
     env.patch("init-0.m4s", |b| b.reverse());
     assert_eq!(ids(&env.faults()), [""; 0]);
+
+    // Init en clair dont une piste est chiffrée : la contradiction, elle, se lit.
+    let env = crate::env("dash_protected", &[]);
+    env.patch("manifest.mpd", |b| {
+        let mut s = String::from_utf8(b.clone()).unwrap();
+        while let Some(at) = s.find("<ContentProtection") {
+            let end = at + s[at..].find("</ContentProtection>").unwrap();
+            s.replace_range(at..end + "</ContentProtection>".len(), "");
+        }
+        let sea = r#"<ContentProtection schemeIdUri="urn:mpeg:dash:sea:2012"/><Representation "#;
+        *b = s.replace("<Representation ", sea).into_bytes();
+    });
+    let msgs = env.faults();
+    assert_eq!(ids(&msgs), ["dash-protection-mismatch"; 2], "{msgs:#?}");
+    assert!(msgs.iter().all(|m| text(m, "declared") == "false"));
 }
 
 /// Images chiffrées : jugées sur les seuls en-têtes de boîtes. Une image dite non synchrone n'est
