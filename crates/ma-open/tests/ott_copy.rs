@@ -2027,3 +2027,59 @@ fn misplaced_playlist_is_named() {
     let r = try_copy(&p, dest.path(), NO_LIMIT);
     assert_eq!(named(r.err().ok_or_else(String::new)), odd);
 }
+
+/// Attaque de la relecture : `x?q` prend la place du dossier de `x~<empreinte>/y`, qui n'est pas
+/// écrit ; son URI, remplacée au dernier moment, allonge la ligne du maître, que `FFmpeg` coupe à
+/// 4095 octets. Aucune longueur ne laisse la coupe finir sur l'original d'une playlist.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn late_refusal_never_moves_the_cut_onto_an_original() {
+    let srv = tempfile::tempdir().unwrap();
+    let server = TestServer::start(srv.path().to_path_buf());
+    let file = safe_rel(&server.url("x?q")).unwrap();
+    let file = file.file_name().unwrap().to_str().unwrap();
+    let under = format!("{file}/y");
+    std::fs::write(srv.path().join("x"), b"un").unwrap();
+    std::fs::create_dir(srv.path().join(file)).unwrap();
+    std::fs::write(srv.path().join(&under), b"deux").unwrap();
+    let media = format!(
+        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n../../secret.ts\n\
+         #EXTINF:2,\nx?q\n#EXTINF:2,\n{under}\n#EXT-X-ENDLIST\n"
+    );
+    for name in ["v.m3u8", "v.m3u8.orig"] {
+        std::fs::write(srv.path().join(name), &media).unwrap();
+    }
+    let head = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"";
+    let tail = format!("\",URI=\"{under}\",URI=\"v.m3u8.orig~\"");
+    let mut cut = Vec::new();
+    for total in 4086..4100 {
+        let long = "n".repeat(total - head.len() - tail.len());
+        let master = format!(
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=2\nv.m3u8.orig\n{head}{long}{}\n",
+            tail.replace(".orig~", ".orig")
+        );
+        std::fs::write(srv.path().join("m.m3u8"), master).unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let p = plan(&server, "m.m3u8", &CopyChoice::default());
+        let out = run_copy(
+            &client(),
+            &p,
+            dest.path(),
+            1,
+            &NO_LIMIT,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(reason(&out, &server.url(&under)), MissingReason::Unwritable);
+        assert!(host_dir(dest.path(), &server).join("v.m3u8.orig").is_file());
+        let text = std::fs::read(&out.manifest).unwrap();
+        for line in text.split(|b| *b == b'\n') {
+            if line[..line.len().min(4095)].ends_with(b".orig") {
+                cut.push((total, line.len()));
+            }
+        }
+    }
+    assert_eq!(cut, []);
+}

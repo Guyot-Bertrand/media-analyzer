@@ -99,6 +99,11 @@ use super::{
     NET_CONNECTIONS,
 };
 
+/// Passages au plus du contrôle final sur sa propre sortie ([`confine`]). Trois suffisent en HLS : le
+/// premier juge chaque URI, le second ne remplace plus que des lignes entières (coupées ailleurs), le
+/// dernier ne change rien. Un MPD n'en demande que deux (aucune coupe).
+const MAX_CONFINE_PASSES: u32 = 4;
+
 /// Suffixe du fichier d'origine : `<manifeste local>.media-analyzer-origin`.
 pub const ORIGIN_SUFFIX: &str = ".media-analyzer-origin";
 
@@ -1128,7 +1133,38 @@ fn apply(class: Class, url: Url, refused: &mut Vec<Url>) -> Option<String> {
 /// tout lecteur ([`hls::plain`], [`hls::stays_remote`], [`hls::line`]) ; toute autre
 /// reçoit [`REFUSED_URI`]. Rend le texte corrigé (`None` : inchangé) et les URL refusées. MPD :
 /// [`mpd::confine`] (chaîne des `BaseURL`, modèles développés).
+///
+/// Le texte rendu est un point fixe : un remplacement change la longueur d'une ligne, donc ce qu'en
+/// lit un lecteur qui la coupe ([`hls::line`]) ; le contrôle est refait sur sa propre sortie jusqu'à
+/// ce qu'il n'y change plus rien. Chaque passage est décompté de `room` ; au-delà de
+/// [`MAX_CONFINE_PASSES`], `ManifestBudget`.
 fn confine(
+    format: ManifestKind,
+    text: &str,
+    local: &Path,
+    allowed: &Allowed<'_>,
+    room: &mut u64,
+    cancel: &AtomicBool,
+    origin: &Url,
+) -> Result<Rewritten, CopyError> {
+    let mut done = Rewritten {
+        text: None,
+        refused: Vec::new(),
+    };
+    for _ in 0..MAX_CONFINE_PASSES {
+        let now = done.text.as_deref().unwrap_or(text);
+        let mut pass = confine_once(format, now, local, allowed, room, cancel, origin)?;
+        done.refused.append(&mut pass.refused);
+        if pass.text.is_none() {
+            return Ok(done);
+        }
+        done.text = pass.text;
+    }
+    Err(over(BudgetCause::Rewrite, false))
+}
+
+/// Un passage de [`confine`].
+fn confine_once(
     format: ManifestKind,
     text: &str,
     local: &Path,
@@ -2476,14 +2512,16 @@ pub fn run_copy(
     };
     let mut refused: Vec<Url> = Vec::new();
     let mut pages: Vec<(PathBuf, std::borrow::Cow<'_, str>, &str)> = Vec::new();
-    // Une URI remplacée par `REFUSED_URI` grossit sa ligne au plus de quelques fois.
+    // Une URI remplacée par `REFUSED_URI` grossit sa ligne au plus de quelques fois ; autant pour
+    // chaque passage du contrôle.
     let mut confine_room = plan
         .rewrites
         .iter()
         .map(|(_, t, _)| t.len() as u64)
         .sum::<u64>()
         .saturating_mul(4)
-        .saturating_add(4096);
+        .saturating_add(4096)
+        .saturating_mul(u64::from(MAX_CONFINE_PASSES));
     for (rel, text, orig) in &plan.rewrites {
         let path = root.join(rel);
         let r = confine(

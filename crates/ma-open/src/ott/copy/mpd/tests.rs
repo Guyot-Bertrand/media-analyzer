@@ -2710,6 +2710,8 @@ fn random_copies_stay_inside() {
             confine_under(&root, &out, rel, &rels, &[]).unwrap_or_else(|e| panic!("{e:?}, {from}"));
         let out = c.text.unwrap_or(out);
         inside(&out, "copie");
+        let again = confine_under(&root, &out, rel, &rels, &[]).unwrap();
+        assert_eq!(again.text, None, "point fixe, {from}\n{out}");
         admitted += 1;
         let read = designated(
             &out,

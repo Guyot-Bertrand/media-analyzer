@@ -442,6 +442,93 @@ fn hidden_readings_never_reach_a_neighbour() {
     }
 }
 
+/// La ligne jugée est celle qui est écrite : une URI au plan mais non écrite, remplacée par le
+/// contrôle final, décale la coupe à 4095 octets d'une ligne ; le texte rendu est un point fixe.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn final_check_judges_the_text_it_writes() {
+    let rel = "h.test/a/b/p.m3u8";
+    let served = media(&format!("#EXTINF:2,\n{OUT}"));
+    let names = ["h.test/a/b/v.m3u8", "h.test/a/b/v.m3u8.orig~"].map(Path::new);
+    let (mut escapes, mut moving) = (Vec::new(), Vec::new());
+    // URI plus courte, aussi longue et plus longue que son remplacement ; blancs en tête.
+    for absent in [
+        "x",
+        "x~0123456789abcdef/y",
+        &"d/".repeat(11),
+        &"d/".repeat(30),
+    ] {
+        for (blank, count) in [("", 1), ("  ", 1), ("", 3)] {
+            let head = format!("{blank}#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"");
+            let gone = format!(",URI=\"{absent}x\"").repeat(count);
+            let tail = format!("\"{gone},URI=\"v.m3u8.orig~\"");
+            // `total` : longueur de la ligne servie.
+            for total in 4000..4200 {
+                let long = "n".repeat(total - head.len() - tail.len());
+                let text =
+                    format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n{head}{long}{tail}\n");
+                let out = confined(&text, Path::new(rel), names.into_iter())
+                    .text
+                    .unwrap();
+                let files = [(rel, &*out), ("h.test/a/b/v.m3u8.orig", &*served)];
+                if naive_reach(&files, ROOT, rel).is_some()
+                    || naive_escape(&out, ROOT, rel).is_some()
+                {
+                    escapes.push((absent.len(), blank, count, total));
+                }
+                let again = confined(&out, Path::new(rel), names.into_iter());
+                if again.text.is_some() {
+                    moving.push((absent.len(), blank, count, total));
+                }
+            }
+        }
+    }
+    assert_eq!(escapes, []);
+    assert_eq!(moving, []);
+}
+
+/// Chaque passage du contrôle final est décompté de la place permise ; ses refus s'ajoutent à ceux
+/// des précédents.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn every_final_pass_is_counted() {
+    let head = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"";
+    let tail = "\",URI=\"x~0123456789abcdef/y\",URI=\"v.m3u8.orig~\"";
+    let long = "n".repeat(4094 - head.len() - tail.len());
+    let text = format!("#EXTM3U\n{head}{long}{tail}\n");
+    let run = |mut room: u64| {
+        let allowed = Allowed {
+            root: Path::new(ROOT),
+            rels: std::iter::once(Path::new("h.test/a/b/v.m3u8.orig~")).collect(),
+            names: mpd::Names::default(),
+            unusable: mpd::Names::default(),
+        };
+        let r = confine(
+            ManifestKind::Hls,
+            &text,
+            &Path::new(ROOT).join("h.test/a/b/p.m3u8"),
+            &allowed,
+            &mut room,
+            &AtomicBool::new(false),
+            &u(AT),
+        );
+        (r, room)
+    };
+    let (r, left) = run(1 << 20);
+    let r = r.unwrap();
+    let out = r.text.unwrap();
+    assert_eq!(out, format!("#EXTM3U\n#{REFUSED_URI}\n"));
+    assert_eq!(r.refused.len(), 2, "{:?}", r.refused);
+    // 1er passage : ligne allongée de 3 octets ; 2e : ligne refusée ; 3e : rien ne change.
+    let used = (1 << 20) - left;
+    assert_eq!(used, (text.len() + 3 + 2 * out.len()) as u64);
+    assert!(run(used).0.is_ok());
+    assert!(matches!(
+        run(used - 1).0,
+        Err(CopyError::ManifestBudget { .. })
+    ));
+}
+
 /// URI ordinaire au nom réservé : jamais gardée en relatif, à la casse et aux points de fin près.
 #[ma_trace::covers("NET.DL.02")]
 #[test]
