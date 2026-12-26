@@ -1201,7 +1201,7 @@ pub(crate) fn variants(
                 segments: info
                     .as_ref()
                     .map_or(v.segments, |i| i.segments.unwrap_or(0)),
-                listed_s: rep.map_or(v.listed_duration, |(d, r)| d.covered_s(r)),
+                listed_s: rep.map_or(v.listed_duration, |(d, r)| d.covered_s(r).unwrap_or(0.0)),
                 // Pas encore mesurée (M1 de la revue) : jamais une estimation.
                 reconstructed_s: None,
                 led: led(errors, warnings, state.control_ended()),

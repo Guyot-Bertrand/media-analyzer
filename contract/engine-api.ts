@@ -762,7 +762,8 @@ analyzed: boolean, encrypted: boolean,
  */
 error: string | null,
 /**
- * Durée listée (somme des `EXTINF`, s).
+ * Durée listée (somme des `EXTINF`, s). DASH : durée des segments de `dash.segments`,
+ * `None` tant qu'ils ne sont pas connus (index à lire ou illisible).
  */
 listed_s: number | null,
 /**
@@ -2485,7 +2486,8 @@ analyzed: boolean,
 misaligned: number,
 /**
  * Ajout v1 (M8d) : sa Representation (DASH). `segments` vaut alors 0 tant que
- * `dash.segments` est `None`, et `listed_s` est la durée de ces segments.
+ * `dash.segments` est `None`, et `listed_s` est la durée de ces segments
+ * (0 aussi tant qu'ils ne sont pas connus).
  */
 dash?: DashRepInfo | null, };
 
@@ -2524,7 +2526,8 @@ export type AlignmentRow = { seq: number,
  */
 reconstructed: boolean,
 /**
- * 1er PTS mesuré (s), par colonne (ordre de `AlignmentPage.variants`).
+ * 1er PTS mesuré (s), par colonne (ordre de `AlignmentPage.variants`). DASH : instant dans la
+ * présentation, comme `ComputedSegmentLine.start_s`.
  */
 starts_s: Array<number | null>,
 /**

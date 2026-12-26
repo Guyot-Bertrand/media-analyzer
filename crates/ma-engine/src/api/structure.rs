@@ -165,7 +165,8 @@ pub enum NodeKind {
         encrypted: bool,
         /// Playlist injoignable (comme `SegmentView.error`).
         error: Option<String>,
-        /// Durée listée (somme des `EXTINF`, s).
+        /// Durée listée (somme des `EXTINF`, s). DASH : durée des segments de `dash.segments`,
+        /// `None` tant qu'ils ne sont pas connus (index à lire ou illisible).
         listed_s: Option<f64>,
         /// Segments reconstitués connus.
         reconstructed: Option<u32>,

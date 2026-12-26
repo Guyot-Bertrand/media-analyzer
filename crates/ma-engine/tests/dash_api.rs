@@ -578,6 +578,106 @@ fn index_pending_until_read() {
     assert!((sum.variants[1].listed_s - 12.0).abs() < 1e-6);
 }
 
+/// Ce que l'arbre (« à lire », segments, durée listée) et le résumé (segments, durée listée) disent
+/// de la variante 0.
+type Listed = ((bool, Option<u32>, Option<f64>), (u32, f64));
+
+fn listed(e: &Env, id: SessionId) -> Listed {
+    let root = e.structure(id).root;
+    let n = find(&root, "variant:0");
+    let NodeKind::Variant { listed_s, .. } = &n.kind else {
+        panic!("nature {:?}", n.kind);
+    };
+    let info = rep_info(n);
+    let v = e.variants(id).variants.swap_remove(0);
+    assert_eq!(v.dash.as_ref(), Some(info));
+    (
+        (info.index_pending, info.segments, *listed_s),
+        (v.segments, v.listed_s),
+    )
+}
+
+/// `dash_single_file` dont la 1re vidéo n'a aucun `SegmentBase`, retouché ensuite par `edits`.
+fn base_url_alone(edits: &[(&str, &str)]) -> Env {
+    let base = "<SegmentBase indexRange=\"801-912\">\n\t\t\t\t\t<Initialization range=\"0-800\" />\n\t\t\t\t</SegmentBase>";
+    let all: Vec<_> = [(base, "")].iter().chain(edits).copied().collect();
+    env(&spec("dash_single_file", &all))
+}
+
+/// `dash_single_file`, fichiers retenus : aucun index n'est lu.
+fn hold_files(e: &Env) {
+    for f in 0..3 {
+        e.server
+            .fault(&format!("/manifest-stream{f}.mp4"), Fault::Hold);
+    }
+}
+
+/// `BaseURL` seule : le fichier entier est le segment, aucun index n'est à lire.
+#[covers("DASH.SEG.04")]
+#[test]
+fn base_url_alone_is_one_segment_at_opening() {
+    let e = base_url_alone(&[]);
+    hold_files(&e);
+    let id = e.open();
+    assert_eq!(listed(&e, id), ((false, Some(1), Some(12.0)), (1, 12.0)));
+}
+
+#[covers("DASH.SEG.04")]
+#[test]
+fn base_url_alone_is_one_segment_after_the_control() {
+    let e = base_url_alone(&[]);
+    let id = e.open();
+    e.control(id);
+    assert_eq!(listed(&e, id), ((false, Some(1), Some(12.0)), (1, 12.0)));
+}
+
+/// Ni `SegmentBase` ni `BaseURL` : l'adresse serait celle du MPD, aucun segment.
+#[covers("DASH.SEG.04")]
+#[test]
+fn no_address_has_no_segment_and_nothing_to_read() {
+    let e = base_url_alone(&[("<BaseURL>manifest-stream0.mp4</BaseURL>", "")]);
+    let id = e.open();
+    assert_eq!(listed(&e, id), ((false, None, None), (0, 0.0)));
+}
+
+#[covers("DASH.SEG.04")]
+#[test]
+fn index_to_read_has_no_listed_duration() {
+    let e = corpus("dash_single_file");
+    hold_files(&e);
+    let id = e.open();
+    assert_eq!(listed(&e, id), ((true, None, None), (0, 0.0)));
+}
+
+#[covers("DASH.SEG.04")]
+#[test]
+fn invalid_index_has_no_listed_duration() {
+    let e = env(&spec("dash_single_file", &[("801-912", "0-100")]));
+    let id = e.open();
+    e.control(id);
+    assert_eq!(listed(&e, id), ((false, None, None), (0, 0.0)));
+}
+
+/// Index de 12 s dans une Period de 16 s : la durée est celle des segments.
+#[covers("DASH.SEG.04")]
+#[test]
+fn index_shorter_than_its_period_lists_its_own_duration() {
+    let e = env(&spec("dash_single_file", &[("PT12.0S", "PT16.0S")]));
+    let id = e.open();
+    e.control(id);
+    assert_eq!(listed(&e, id), ((false, Some(6), Some(12.0)), (6, 12.0)));
+}
+
+/// Index de 12 s dans une Period de 7 s : 4 segments de 2 s, le dernier coupé à la fin de la Period.
+#[covers("DASH.SEG.04")]
+#[test]
+fn index_longer_than_its_period_lists_the_kept_segments() {
+    let e = env(&spec("dash_single_file", &[("PT12.0S", "PT7.0S")]));
+    let id = e.open();
+    e.control(id);
+    assert_eq!(listed(&e, id), ((false, Some(4), Some(7.0)), (4, 7.0)));
+}
+
 // ------------------------------------------------------------------ ouverture
 
 #[covers("DASH.VAR.04")]
@@ -794,12 +894,10 @@ fn index_finding_said_once() {
     assert_eq!(rows.len(), 1, "{rows:#?}");
 }
 
-/// La Representation ouverte d'office est lue d'abord, dans toutes ses Period. (Le contrôle lit déjà
-/// les vidéos avant l'audio : l'effet propre de `ControlOptions::first` est prouvé dans ma-open,
-/// `first_variant_is_read_first`.)
-#[covers("DASH.VAR.04")]
+/// Le contrôle lit les inits des vidéos de toutes les Period avant ceux de l'audio. (L'effet de
+/// `ControlOptions::first` est prouvé dans ma-open, `first_variant_is_read_first`.)
 #[test]
-fn opened_variant_is_checked_first() {
+fn control_reads_videos_before_audio() {
     // Plus d'inits audio que de connexions entre les deux vidéos de la suite.
     let mut s = DashSpec::new("dash_multiperiod");
     let audio = |k: u32| {
@@ -1056,6 +1154,26 @@ fn alignment_rows_name_period_and_number() {
     assert_eq!(got[0], (Some(0), Some(6)));
     let numbers: Vec<_> = got.iter().map(|(_, n)| *n).collect();
     assert!(numbers.is_sorted(), "{numbers:?}");
+}
+
+/// Instants d'alignement dans la présentation, comme ceux des segments calculés : la 2e Period
+/// commence à 12 s.
+#[covers("DASH.CHECK.07")]
+#[test]
+fn alignment_starts_are_in_the_presentation() {
+    let e = corpus("dash_multiperiod");
+    let id = e.open();
+    e.control(id);
+    let page = e.value(
+        e.t.segment_alignment(id, 0, 100),
+        JobResult::into_segment_alignment,
+    );
+    let second = page.rows.iter().filter(|r| r.period == Some(1));
+    let starts: Vec<_> = second.map(|r| r.starts_s[1]).collect();
+    let computed = e.computed(id, 1, 0, 100).rows;
+    let declared: Vec<_> = computed.iter().map(|r| Some(r.start_s)).collect();
+    assert_eq!(declared[0], Some(12.0));
+    assert_eq!(starts, declared);
 }
 
 // ------------------------------------------------------------------ résumé

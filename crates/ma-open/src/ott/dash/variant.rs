@@ -669,21 +669,9 @@ impl Builder<'_> {
             Some((uri, range)) => Some(self.init(uri, range)?),
             None => None,
         };
-        let offset = ticks_ns(
-            decl.presentation_time_offset.unwrap_or(0),
-            decl.timescale.unwrap_or(1),
-        );
-        // Temps déclarés : la part du segment dans la Period, début et fin.
-        let whole = self.m.mpd.periods[r.period as usize]
-            .resolved_duration
-            .map_or(u128::MAX, |d| u128::from(d.0));
-        let in_period = |ticks: u128| {
-            let ns = ticks * 1_000_000_000 / u128::from(index.timescale.max(1));
-            ns.saturating_sub(offset).min(whole)
-        };
+        let part = part_in_period(self.m, r, decl, index.timescale);
         for (rank, s) in (0u64..).zip(kept) {
-            let start = in_period(u128::from(s.start));
-            let end = in_period(u128::from(s.start) + u128::from(s.duration));
+            let (start, end) = part(&s);
             let item = Item {
                 uri: file.clone(),
                 range: Some(s.range),
@@ -1065,18 +1053,53 @@ pub(super) fn is_index_finding(id: &str) -> bool {
     .contains(&id)
 }
 
-/// Segments de `index` dans la Period de `r` : ceux de son ouverture ([`open_representation`]).
+/// Part d'un segment d'index dans la Period de `r` : début et fin déclarés, en nanosecondes depuis le
+/// début de la Period.
+fn part_in_period(
+    m: &DashModel,
+    r: RepRef,
+    decl: &ma_dash::SegmentBaseDecl,
+    timescale: u32,
+) -> impl Fn(&SidxSegment) -> (u128, u128) + use<> {
+    let offset = ticks_ns(
+        decl.presentation_time_offset.unwrap_or(0),
+        decl.timescale.unwrap_or(1),
+    );
+    let whole = m.mpd.periods[r.period as usize]
+        .resolved_duration
+        .map_or(u128::MAX, |d| u128::from(d.0));
+    let at = move |ticks: u128| {
+        let ns = ticks * 1_000_000_000 / u128::from(timescale.max(1));
+        ns.saturating_sub(offset).min(whole)
+    };
+    move |s| {
+        let start = u128::from(s.start);
+        (at(start), at(start + u128::from(s.duration)))
+    }
+}
+
+/// Segments de `index` dans la Period de `r`, ceux de son ouverture ([`open_representation`]) : leur
+/// nombre et la somme de leurs durées déclarées, en nanosecondes.
 /// `None` : `r` n'est pas un `SegmentBase`. Coûte une comparaison par référence.
 ///
 /// # Panics
 /// Si `r` ne désigne aucune Representation du MPD.
 #[must_use]
-pub fn indexed_segments(m: &DashModel, r: RepRef, index: &SidxIndex) -> Option<u32> {
+pub fn indexed_segments(m: &DashModel, r: RepRef, index: &SidxIndex) -> Option<(u32, u64)> {
     let segs = m.segments(r).ok()?;
     let duration = m.mpd.periods[r.period as usize].resolved_duration;
-    let limits = Limits::new(segs.base()?, index.timescale, duration);
-    let inside = |s: &&SidxSegment| limits.place(s) != Place::Outside;
-    u32::try_from(index.segments.iter().filter(inside).count()).ok()
+    let decl = segs.base()?;
+    let limits = Limits::new(decl, index.timescale, duration);
+    let part = part_in_period(m, r, decl, index.timescale);
+    let (mut count, mut covered) = (0u32, 0u128);
+    for s in &index.segments {
+        if limits.place(s) != Place::Outside {
+            let (start, end) = part(s);
+            count = count.saturating_add(1);
+            covered = covered.saturating_add(end - start);
+        }
+    }
+    Some((count, u64::try_from(covered).unwrap_or(u64::MAX)))
 }
 
 /// Constat `dash-index-not-kept` : l'index de `decl` dépasse ce que la session garde.

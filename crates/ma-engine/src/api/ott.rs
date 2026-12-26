@@ -470,7 +470,8 @@ pub struct VariantSummaryRow {
     /// Segments hors tolérance de l'alignement (contrôle de fond).
     pub misaligned: u32,
     /// Ajout v1 (M8d) : sa Representation (DASH). `segments` vaut alors 0 tant que
-    /// `dash.segments` est `None`, et `listed_s` est la durée de ces segments.
+    /// `dash.segments` est `None`, et `listed_s` est la durée de ces segments
+    /// (0 aussi tant qu'ils ne sont pas connus).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub dash: Option<DashRepInfo>,
@@ -552,7 +553,8 @@ pub struct AlignmentRow {
     pub seq: u64,
     /// Hors de la fenêtre listée par la variante de base.
     pub reconstructed: bool,
-    /// 1er PTS mesuré (s), par colonne (ordre de `AlignmentPage.variants`).
+    /// 1er PTS mesuré (s), par colonne (ordre de `AlignmentPage.variants`). DASH : instant dans la
+    /// présentation, comme `ComputedSegmentLine.start_s`.
     pub starts_s: Vec<Option<f64>>,
     /// Écart au début du segment de la variante de base (ms), par colonne.
     pub offsets_ms: Vec<Option<f64>>,

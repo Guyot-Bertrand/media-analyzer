@@ -38,16 +38,19 @@ const MAX_COUNT_COMPARISONS: usize = 1 << 27;
 struct RepFacts {
     /// `None` : adressage incalculable (constat du manifeste).
     kind: Option<AddressingKind>,
-    /// Segments, ceux de la fenêtre pour un direct ; `None` : dans un index, ou incalculables.
-    segments: Option<u32>,
-    /// Durée de ces segments (s) ; celle de la Period pour un index.
-    covered_s: f64,
+    /// Ses segments sont dans un index (`SegmentBase`).
+    has_index: bool,
+    /// Ceux de la fenêtre pour un direct ; `None` : dans un index, ou incalculables.
+    segments: Option<Covered>,
 }
+
+/// Des segments : leur nombre et leur durée (s).
+type Covered = (u32, f64);
 
 /// Comptes tirés des index lus. Les index eux-mêmes ne sont gardés que par `DashIndexes`.
 #[derive(Debug, Default)]
 struct IndexCounts {
-    by_rep: HashMap<RepRef, Option<u32>>,
+    by_rep: HashMap<RepRef, Option<Covered>>,
     compared: usize,
 }
 
@@ -123,16 +126,20 @@ impl DashState {
         let Some(s) = segs else {
             return RepFacts {
                 kind: None,
+                has_index: false,
                 segments: None,
-                covered_s: 0.0,
             };
         };
         if s.kind() == AddressingKind::Base {
+            // `BaseURL` seule : le fichier entier, un segment ; sans elle, l'adresse est le MPD.
+            let has_index = s.base().is_some();
+            let whole = !has_index && s.file().is_some_and(|f| f != self.model.location);
             let period = &self.model.mpd.periods[r.period as usize];
+            let lasts = period.resolved_duration.map_or(0.0, |d| secs(d.0));
             return RepFacts {
                 kind: Some(AddressingKind::Base),
-                segments: None,
-                covered_s: period.resolved_duration.map_or(0.0, |d| secs(d.0)),
+                has_index,
+                segments: whole.then_some((1, lasts)),
             };
         }
         let last = s.len().checked_sub(1).and_then(|k| s.get(k));
@@ -142,8 +149,8 @@ impl DashState {
         });
         RepFacts {
             kind: Some(s.kind()),
-            segments: Some(u32::try_from(s.len()).unwrap_or(u32::MAX)),
-            covered_s: secs(covered),
+            has_index: false,
+            segments: Some((u32::try_from(s.len()).unwrap_or(u32::MAX), secs(covered))),
         }
     }
 
@@ -161,7 +168,8 @@ impl DashState {
         };
         let count = allowed
             .then(|| indexed_segments(&self.model, r, i))
-            .flatten();
+            .flatten()
+            .map(|(n, ns)| (n, secs(ns)));
         self.counts().by_rep.insert(r, count);
     }
 
@@ -178,10 +186,10 @@ impl DashState {
     pub(crate) fn rep_info(&self, r: RepRef) -> DashRepInfo {
         let facts = self.facts.get(&r);
         let kind = facts.and_then(|f| f.kind);
-        let counted = self.counts().by_rep.get(&r).copied();
+        let counted = self.counts().by_rep.contains_key(&r);
         // Lu mais pas encore compté : le contrôle le rend juste après.
-        let index_pending = kind == Some(AddressingKind::Base)
-            && counted.is_none()
+        let index_pending = facts.is_some_and(|f| f.has_index)
+            && !counted
             && matches!(
                 self.indexes.state(r),
                 IndexState::ToRead | IndexState::Read(_)
@@ -190,7 +198,7 @@ impl DashState {
             period: r.period,
             aset: r.set,
             rep_id: rep_id(&self.model, r),
-            segments: counted.unwrap_or_else(|| facts.and_then(|f| f.segments)),
+            segments: self.covered(r).map(|(n, _)| n),
             origin: match kind {
                 Some(AddressingKind::TemplateNumber | AddressingKind::TemplateTimeline) => {
                     SegmentOriginName::Computed
@@ -203,9 +211,15 @@ impl DashState {
         }
     }
 
-    /// Durée des segments de `r` (s).
-    pub(crate) fn covered_s(&self, r: RepRef) -> f64 {
-        self.facts.get(&r).map_or(0.0, |f| f.covered_s)
+    /// Segments connus de `r` : ceux de son index une fois lu, sinon ceux du MPD.
+    fn covered(&self, r: RepRef) -> Option<Covered> {
+        let counted = self.counts().by_rep.get(&r).copied();
+        counted.unwrap_or_else(|| self.facts.get(&r)?.segments)
+    }
+
+    /// Durée des segments de `r` (s) ; `None` tant qu'ils ne sont pas connus.
+    pub(crate) fn covered_s(&self, r: RepRef) -> Option<f64> {
+        self.covered(r).map(|(_, s)| s)
     }
 
     /// Period du MPD.
@@ -483,7 +497,7 @@ impl Tree<'_> {
                     analyzed,
                     encrypted: v.encryption.is_some(),
                     error: v.error.as_ref().map(crate::convert::net_short),
-                    listed_s: v.error.is_none().then(|| self.dash.covered_s(r)),
+                    listed_s: self.dash.covered_s(r).filter(|_| v.error.is_none()),
                     reconstructed: extra.map(|x| index(x.len())),
                     reconstructed_s: None,
                     dash: Some(info),
@@ -773,8 +787,19 @@ pub(crate) fn row_counts(
 
 // ------------------------------------------------------------------ alignement
 
+/// Période des PTS (33 bits à 90 kHz), en secondes.
+const PTS_WRAP_S: f64 = 8_589_934_592.0 / 90_000.0;
+
+/// Instant dans la présentation d'un PTS mesuré `at`, relatif à sa Period et connu modulo 2^33 : le
+/// tour est celui du début déclaré du segment, quand il est connu.
+fn in_presentation(period_start: f64, at: f64, declared: Option<f64>) -> f64 {
+    let turns = declared.map_or(0.0, |d| ((d - at) / PTS_WRAP_S).round());
+    period_start + at + turns * PTS_WRAP_S
+}
+
 /// Donne à chaque ligne de l'alignement sa Period et le numéro de son segment dans la 1re variante
-/// mesurée. `seq` porte la Period et le rang.
+/// mesurée, et met ses instants dans la présentation (le contrôle les mesure dans la Period). `seq`
+/// porte la Period et le rang.
 pub(crate) fn place_alignment(dash: &DashState, columns: &[u32], rows: &mut [AlignmentRow]) {
     let m = &dash.model;
     let mut sg = m.segmenter();
@@ -792,11 +817,16 @@ pub(crate) fn place_alignment(dash: &DashState, columns: &[u32], rows: &mut [Ali
             let at = m.segments_at(&mut sg, r, dash.now());
             at.ok().map(|(s, _)| s)
         });
-        if let Some(s) = segs
+        let declared = segs
             .as_ref()
-            .and_then(|s| s.get(row.seq & u64::from(u32::MAX)))
-        {
+            .and_then(|s| s.get(row.seq & u64::from(u32::MAX)));
+        if let Some(s) = &declared {
             (row.number, row.time) = (s.number, s.time);
+        }
+        let start = secs(m.mpd.periods[r.period as usize].resolved_start.0);
+        let declared = declared.map(|s| secs(s.start.0));
+        for at in row.starts_s.iter_mut().flatten() {
+            *at = in_presentation(start, *at, declared);
         }
     }
 }
@@ -804,6 +834,15 @@ pub(crate) fn place_alignment(dash: &DashState, columns: &[u32], rows: &mut [Ali
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measured_start_follows_the_declared_turn() {
+        // Period à 100 s ; segment déclaré après 300 jours, mesuré modulo 2^33 et 20 ms plus tard.
+        let declared = 300.0 * 86_400.0;
+        let at = (declared + 0.02) % PTS_WRAP_S;
+        let got = in_presentation(100.0, at, Some(declared));
+        assert!((got - declared - 100.02).abs() < 1e-3, "{got}");
+    }
 
     #[test]
     fn prefixes_stop_at_the_representation() {
