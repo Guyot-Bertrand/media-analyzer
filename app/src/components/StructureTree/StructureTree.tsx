@@ -96,6 +96,9 @@ function kindName(node: StructureNode, t: T): string {
 /** Forme d'un MP4 dans le libellé de la racine (noms normatifs). */
 const BMFF_FORM = { mp4: "MP4", mov: "MOV", fragmented: "fMP4" } as const;
 
+/** Format d'un manifeste dans le libellé de la racine (noms normatifs). */
+const MANIFEST_FORMAT = { hls: "HLS", dash: "DASH" } as const;
+
 /** Libellé d'une ligne. */
 export function rowLabel(row: TreeRow, t: T, fileName: string | null, l: "fr" | "en" = "fr"): string {
   const node = row.node;
@@ -120,7 +123,16 @@ export function rowLabel(row: TreeRow, t: T, fileName: string | null, l: "fr" | 
       return fileName ?? k.name;
     // Contenu OTT (M8a) : nom tel que rendu par le moteur (identifiants d'URL compris).
     case "manifest":
-      return fileName === null ? t("tree-manifest") : t("tree-manifest-named", { format: "HLS", name: fileName });
+      return fileName === null ? t("tree-manifest") : t("tree-manifest-named", { format: MANIFEST_FORMAT[k.format], name: fileName });
+    // MPD (M8d) : éléments nommés comme dans leur chemin (rang, ou `@id` de la Representation).
+    case "period":
+      return `Period[${String(k.period)}]`;
+    case "adaptation_set":
+      return `AdaptationSet[${String(k.aset)}]`;
+    case "dash_representation":
+      return `Representation[${k.rep_id}]`;
+    case "event_stream":
+      return `EventStream[${String(k.stream)}]`;
     case "variant":
       return variantLabel(k, l) ?? t("tree-variant", { number: k.variant });
     case "rendition": {
@@ -169,6 +181,10 @@ export function rawLabel(row: TreeRow): boolean {
     type === "sdt" ||
     type === "other" ||
     type === "manifest" ||
+    type === "period" ||
+    type === "adaptation_set" ||
+    type === "dash_representation" ||
+    type === "event_stream" ||
     type === "variant" ||
     type === "rendition" ||
     type === "movie" ||

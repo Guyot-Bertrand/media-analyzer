@@ -31,8 +31,8 @@ use super::{
     ViewExport,
 };
 use super::{
-    AlignmentPage, CleanupSummary, EventOrder, EventPage, ManifestRef, ManifestText, OttMarks,
-    SegmentDetail, SegmentPage, VariantsSummary, WorkspaceUsageView,
+    AlignmentPage, CleanupSummary, ComputedPage, EventOrder, EventPage, ManifestRef, ManifestText,
+    OttMarks, SegmentDetail, SegmentPage, VariantsSummary, WorkspaceUsageView,
 };
 use super::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
 use super::{
@@ -624,6 +624,21 @@ pub struct VariantsRequest {
 }
 request!(VariantsRequest, variants -> Reply<VariantsSummary>, |r| (r.session));
 
+/// `computed_segments` (ajout v1, M8d) : page des segments calculés de la variante `variant`
+/// (DASH.SEG.02), à partir du rang `from` (à partir de 0) ; au plus `MAX_COMPUTED_PAGE` lignes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ComputedSegmentsRequest {
+    pub session: SessionId,
+    pub variant: u32,
+    pub from: u32,
+    pub count: u32,
+}
+request!(
+    ComputedSegmentsRequest,
+    computed_segments -> Reply<ComputedPage>,
+    |r| (r.session, r.variant, r.from, r.count)
+);
+
 /// `segment_alignment` (M8a) : page de l'alignement des segments entre variantes (HLS.CHECK.07),
 /// sans rapport avec `alignment` (pistes d'un programme sur une image).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -899,6 +914,7 @@ macro_rules! with_json_methods {
             $crate::api::methods::ManifestTextRequest,
             $crate::api::methods::VariantsRequest,
             $crate::api::methods::SegmentAlignmentRequest,
+            $crate::api::methods::ComputedSegmentsRequest,
             $crate::api::methods::WorkspaceUsageRequest,
             $crate::api::methods::EmptyWorkspaceRequest,
             $crate::api::methods::BoxesRequest,

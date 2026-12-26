@@ -284,7 +284,7 @@ export type ApiError = { "type": "no_session" } | { "type": "session_closed", se
  * Ajout v1 (M8a) : échec réseau (ouverture ou lecture d'une ressource HTTP(S), d'une
  * playlist ou d'un segment) ; `kind` vaut alors `other`. Absent pour une erreur locale.
  */
-net?: NetFailure, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "settings_changed" } | { "type": "internal", message: MsgRef, } | { "type": "init_incompatible", message: MsgRef, } | { "type": "download", message: MsgRef, };
+net?: NetFailure, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "settings_changed" } | { "type": "internal", message: MsgRef, } | { "type": "init_incompatible", message: MsgRef, } | { "type": "download", message: MsgRef, } | { "type": "manifest", message: MsgRef, };
 
 /**
  * Réponse d'une requête bornée ou différée ; cite toujours la session qui l'a produite.
@@ -351,7 +351,7 @@ export type Jobs = { jobs: Array<JobInfo>, };
  * Résultat d'une tâche finie, pris par `Engine::job_result`. Chaque requête différable y ajoute
  * sa variante (portant `value`), nommée comme sa méthode (`frames_window` ⇒ `FramesWindow`).
  */
-export type JobResult = { "type": "unit" } | { "type": "structure", value: Structure, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, } | { "type": "segments", value: SegmentPage, } | { "type": "segment_detail", value: SegmentDetail, } | { "type": "events", value: EventPage, } | { "type": "ott_marks", value: OttMarks, } | { "type": "manifest_text", value: ManifestText, } | { "type": "variants", value: VariantsSummary, } | { "type": "segment_alignment", value: AlignmentPage, } | { "type": "boxes", value: BoxPage, } | { "type": "box_detail", value: BoxDetail, } | { "type": "box_bytes", value: BoxBytes, } | { "type": "mp4_summary", value: Mp4Summary, } | { "type": "box_map", value: BoxMap, } | { "type": "interleave", value: Interleave, } | { "type": "fragment_timeline", value: FragmentTimeline, } | { "type": "box_groups", value: BoxGroups, } | { "type": "box_goto", value: BoxLocation | null, } | { "type": "box_search", value: BoxSearchPage, };
+export type JobResult = { "type": "unit" } | { "type": "structure", value: Structure, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, } | { "type": "segments", value: SegmentPage, } | { "type": "segment_detail", value: SegmentDetail, } | { "type": "events", value: EventPage, } | { "type": "ott_marks", value: OttMarks, } | { "type": "manifest_text", value: ManifestText, } | { "type": "variants", value: VariantsSummary, } | { "type": "segment_alignment", value: AlignmentPage, } | { "type": "computed_segments", value: ComputedPage, } | { "type": "boxes", value: BoxPage, } | { "type": "box_detail", value: BoxDetail, } | { "type": "box_bytes", value: BoxBytes, } | { "type": "mp4_summary", value: Mp4Summary, } | { "type": "box_map", value: BoxMap, } | { "type": "interleave", value: Interleave, } | { "type": "fragment_timeline", value: FragmentTimeline, } | { "type": "box_groups", value: BoxGroups, } | { "type": "box_goto", value: BoxLocation | null, } | { "type": "box_search", value: BoxSearchPage, };
 
 /**
  * Message du cycle de vie (ouverture, réglages…), numéroté.
@@ -748,7 +748,11 @@ live: boolean,
 /**
  * Une clé d'une méthode autre que `NONE`.
  */
-encrypted: boolean, } | { "type": "variant", variant: number, bandwidth: number | null, resolution: [number, number] | null, codecs: string | null,
+encrypted: boolean,
+/**
+ * Ajout v1 (M8d, DASH) : nombre de Period.
+ */
+periods?: number | null, } | { "type": "period", period: number, id: string | null, start_s: number, duration_s: number | null, } | { "type": "adaptation_set", period: number, aset: number, content: DashContentName, codecs: string | null, addressing: AddressingName | null, lang: string | null, protected: boolean, } | { "type": "dash_representation", period: number, aset: number, rep_id: string, bandwidth: number | null, codecs: string | null, } | { "type": "event_stream", period: number, stream: number, scheme: string | null, events: number, } | { "type": "variant", variant: number, bandwidth: number | null, resolution: [number, number] | null, codecs: string | null,
 /**
  * Variante de la session ouverte.
  */
@@ -769,11 +773,20 @@ reconstructed: number | null,
  * Durée **mesurée** des segments reconstitués (s) ; `None` tant qu'elle n'est pas
  * mesurée (jamais une estimation ; M8a ne la mesure pas encore).
  */
-reconstructed_s: number | null, } | { "type": "rendition", rendition: number, kind: RenditionKindName, language: string | null, name: string, analyzed: boolean, } | { "type": "bmff", kind: BmffKindName, major_brand: string | null, compatible: Array<string>, cmaf: boolean, fragments: number | null, init_missing: boolean, suggested_init: string | null, } | { "type": "movie", timescale: number, duration_s: number | null, } | { "type": "init_segment", index: number, uri: string, } | { "type": "track", track_id: number, handler: string, codec: string | null, language: string | null, kind: StreamKindName, video: number | null, encrypted: boolean, samples: number, duration_s: number | null, };
+reconstructed_s: number | null,
+/**
+ * Ajout v1 (M8d) : sa Representation (DASH).
+ */
+dash?: DashRepInfo | null, } | { "type": "rendition", rendition: number, kind: RenditionKindName, language: string | null, name: string, analyzed: boolean,
+/**
+ * Ajout v1 (M8d) : sa Representation (DASH).
+ */
+dash?: DashRepInfo | null, } | { "type": "bmff", kind: BmffKindName, major_brand: string | null, compatible: Array<string>, cmaf: boolean, fragments: number | null, init_missing: boolean, suggested_init: string | null, } | { "type": "movie", timescale: number, duration_s: number | null, } | { "type": "init_segment", index: number, uri: string, } | { "type": "track", track_id: number, handler: string, codec: string | null, language: string | null, kind: StreamKindName, video: number | null, encrypted: boolean, samples: number, duration_s: number | null, };
 
 /**
  * Nœud de l'arbre : identifiant stable (`ts`, `pat`, `cat`, `sdt`, `prog:1`, `pid:256`,
- * `video:0`, `file` ; M8a : `manifest`, `variant:1`, `rendition:0`), nature, état agrégé et
+ * `video:0`, `file` ; M8a : `manifest`, `variant:1`, `rendition:0` ; M8d : `period:0`,
+ * `aset:0:1`, `rep:0:1:0`, `events:0:0`), nature, état agrégé et
  * compteurs des messages enregistrés des analyses courantes qui le concernent, lui ou un
  * descendant.
  */
@@ -1773,9 +1786,14 @@ export type SegmentUnitKind = "segment" | "fragment";
 /**
  * Segment d'une position MP4 : segment d'une variante (numéro de séquence de sa table) ou
  * fragment d'un fMP4 local (`sequence_number` de son `mfhd`, sinon son rang), comme dans la
- * table des segments.
+ * table des segments. DASH : `$Number$`, sinon `$Time$`, sinon rang dans sa Period (à partir de
+ * 0), avec la Period.
  */
-export type SegmentUnit = { kind: SegmentUnitKind, number: number, };
+export type SegmentUnit = { kind: SegmentUnitKind, number: number,
+/**
+ * Ajout v1 (M8d, DASH) : Period du segment (rang à partir de 0).
+ */
+period?: number | null, };
 
 /**
  * Position d'un message MP4 dans l'arbre des boîtes (MP4.CHECK.01) : chemin de la boîte en
@@ -2122,7 +2140,7 @@ bitrate_tolerance_pct: number, };
 /**
  * Format d'un manifeste.
  */
-export type OttFormatName = "hls";
+export type OttFormatName = "hls" | "dash";
 
 /**
  * Genre d'un rendu (`EXT-X-MEDIA:TYPE`).
@@ -2148,7 +2166,8 @@ export type SegmentView = {
  */
 index: number,
 /**
- * Numéro de séquence (média séquence HLS).
+ * Numéro de séquence (média séquence HLS). DASH : clé de la table, jamais un numéro à
+ * montrer ; voir `period`, `number` et `time`.
  */
 seq: number,
 /**
@@ -2194,7 +2213,23 @@ events: number,
  * 1re image (ordre de décodage, piste montrée) qui commence dans le segment ; `None` tant
  * qu'aucune n'est indexée.
  */
-first_frame: number | null, marks: Array<SegmentMarkName>, };
+first_frame: number | null, marks: Array<SegmentMarkName>,
+/**
+ * Ajout v1 (M8d) : origine du segment.
+ */
+origin?: SegmentOriginName | null,
+/**
+ * Ajout v1 (M8d, DASH) : Period du segment (rang à partir de 0).
+ */
+period?: number | null,
+/**
+ * Ajout v1 (M8d, DASH) : `$Number$` du segment, si son adressage en a un.
+ */
+number?: number,
+/**
+ * Ajout v1 (M8d, DASH) : `$Time$` du segment, si son adressage en a un.
+ */
+time?: number, };
 
 /**
  * Page de la table des segments (`Engine::segments`).
@@ -2314,7 +2349,19 @@ boxes?: BoxPage, };
 /**
  * Segment d'une image (`FrameData.segment`, SEG.TABLE.03).
  */
-export type SegmentBrief = { index: number, seq: number, uri: string, };
+export type SegmentBrief = { index: number, seq: number, uri: string,
+/**
+ * Ajout v1 (M8d, DASH) : comme `SegmentView::period`.
+ */
+period?: number | null,
+/**
+ * Ajout v1 (M8d, DASH) : comme `SegmentView::number`.
+ */
+number?: number,
+/**
+ * Ajout v1 (M8d, DASH) : comme `SegmentView::time`.
+ */
+time?: number, };
 
 /**
  * Case de la barre de position qui porte des événements.
@@ -2353,14 +2400,21 @@ events: Array<OttEventBucket>,
 reconstructed: Array<[number, number]>, };
 
 /**
- * Playlist d'un manifeste.
+ * Playlist d'un manifeste. Le MPD d'une session DASH est `Master`.
  */
 export type ManifestRef = { "type": "master" } | { "type": "variant", variant: number, } | { "type": "rendition", rendition: number, };
 
 /**
  * Position d'un message de manifeste : playlist et ligne (à partir de 1).
  */
-export type ManifestPos = { playlist: ManifestRef, line: number, };
+export type ManifestPos = { playlist: ManifestRef, line: number,
+/**
+ * Ajout v1 (M8d, RPT.POS.02) : élément du MPD
+ * (« `Period[0]/AdaptationSet[0]/Representation[v720]` », « `MPD` » pour un message sans
+ * élément précis) ; `line` est celle où il commence. Absent pour une playlist HLS. Sans effet
+ * dans un filtre du rapport, qui ne regarde que la ligne.
+ */
+path?: string | null, };
 
 /**
  * Nature d'une ligne de `ManifestText`.
@@ -2372,7 +2426,17 @@ export type ManifestLineKind = { "type": "original", line: number, } | { "type":
  * `infos` comptent toutes les occurrences du contrôle, enregistrées au rapport ou en sourdine
  * (le rapport filtré sur la ligne en montre la somme : lignes plus `muted`).
  */
-export type ManifestLine = { kind: ManifestLineKind, text: string, errors: number, warnings: number, infos: number, };
+export type ManifestLine = { kind: ManifestLineKind, text: string, errors: number, warnings: number, infos: number,
+/**
+ * Ajout v1 (M8d) : dernière ligne du bloc repliable qui commence ici (élément d'un MPD sur
+ * plusieurs lignes).
+ */
+fold_end?: number | null,
+/**
+ * Ajout v1 (M8d) : élément du MPD qui commence à cette ligne (le plus extérieur s'il y en a
+ * plusieurs), écrit comme `ManifestPos::path`.
+ */
+path?: string | null, };
 
 /**
  * Texte d'une playlist (`Engine::manifest_text`) : texte d'origine intact, lignes
@@ -2418,7 +2482,12 @@ analyzed: boolean,
 /**
  * Segments hors tolérance de l'alignement (contrôle de fond).
  */
-misaligned: number, };
+misaligned: number,
+/**
+ * Ajout v1 (M8d) : sa Representation (DASH). `segments` vaut alors 0 tant que
+ * `dash.segments` est `None`, et `listed_s` est la durée de ces segments.
+ */
+dash?: DashRepInfo | null, };
 
 /**
  * Ligne d'un rendu du résumé.
@@ -2432,7 +2501,19 @@ export type VariantsSummary = { variants: Array<VariantSummaryRow>, renditions: 
 /**
  * Tolérance de l'alignement des segments en vigueur (ms ; 0 : automatique).
  */
-tolerance_ms: number, };
+tolerance_ms: number,
+/**
+ * Ajout v1 (M8d) : format du manifeste.
+ */
+format?: OttFormatName | null,
+/**
+ * Ajout v1 (M8d, DASH) : Period du MPD, dans l'ordre.
+ */
+periods?: Array<PeriodSummary> | null,
+/**
+ * Ajout v1 (M8d, DASH) : `AdaptationSet` du MPD, par Period.
+ */
+sets?: Array<SetSummary> | null, };
 
 /**
  * Ligne de l'alignement des segments entre variantes : une séquence.
@@ -2449,7 +2530,21 @@ starts_s: Array<number | null>,
 /**
  * Écart au début du segment de la variante de base (ms), par colonne.
  */
-offsets_ms: Array<number | null>, out_of_tolerance: Array<boolean>, };
+offsets_ms: Array<number | null>, out_of_tolerance: Array<boolean>,
+/**
+ * Ajout v1 (M8d, DASH) : Period du segment (rang à partir de 0) ; `seq` n'est qu'une clé.
+ */
+period?: number | null,
+/**
+ * Ajout v1 (M8d, DASH) : `$Number$` du segment de la 1re variante mesurée de
+ * la ligne.
+ */
+number?: number,
+/**
+ * Ajout v1 (M8d, DASH) : `$Time$` du segment de la 1re variante mesurée de
+ * la ligne.
+ */
+time?: number, };
 
 /**
  * Page de l'alignement des segments entre variantes (`Engine::segment_alignment`,
@@ -2498,6 +2593,122 @@ can_empty: boolean, };
  * Bilan de `Engine::empty_workspace`.
  */
 export type CleanupSummary = { removed_files: number, freed_bytes: number, };
+
+/**
+ * Ajout v1 (M8d) : d'où vient un segment.
+ */
+export type SegmentOriginName = "listed" | "reconstructed" | "computed";
+
+/**
+ * Ajout v1 (M8d) : contenu d'un `AdaptationSet`.
+ */
+export type DashContentName = "video" | "audio" | "text" | "image" | "other";
+
+/**
+ * Ajout v1 (M8d) : adressage des segments d'un MPD.
+ */
+export type AddressingName = "template_number" | "template_timeline" | "list" | "base";
+
+/**
+ * Ajout v1 (M8d) : Representation d'une variante ou d'un rendu DASH.
+ */
+export type DashRepInfo = {
+/**
+ * Rang de sa Period (à partir de 0).
+ */
+period: number,
+/**
+ * Rang de son `AdaptationSet` dans la Period.
+ */
+aset: number,
+/**
+ * `Representation@id` (son rang à défaut).
+ */
+rep_id: string,
+/**
+ * Segments : ceux de la fenêtre à l'heure de l'ouverture pour un direct (jamais un total de
+ * la Period) ; `None` : index pas encore lu, illisible, ou nombre incalculable.
+ */
+segments?: number | null, origin: SegmentOriginName,
+/**
+ * Les segments sont ceux d'un `sidx` pas encore lu : « à lire » (DASH.SEG.04).
+ */
+index_pending: boolean, };
+
+/**
+ * Ajout v1 (M8d) : Period d'un MPD.
+ */
+export type PeriodSummary = { period: number, id: string | null,
+/**
+ * Début dans la présentation (s).
+ */
+start_s: number,
+/**
+ * `None` : Period ouverte d'un direct.
+ */
+duration_s: number | null, };
+
+/**
+ * Ajout v1 (M8d) : `AdaptationSet` d'un MPD.
+ */
+export type SetSummary = { period: number, aset: number, content: DashContentName,
+/**
+ * `@codecs` de l'ensemble, sinon celui que toutes ses Representations partagent.
+ */
+codecs: string | null,
+/**
+ * Adressage que toutes ses Representations partagent ; `None` s'il diffère.
+ */
+addressing: AddressingName | null, lang: string | null,
+/**
+ * Au moins une protection (`ContentProtection`).
+ */
+protected: boolean, };
+
+/**
+ * Ajout v1 (M8d) : segment calculé d'un `SegmentTemplate`.
+ */
+export type ComputedSegmentLine = {
+/**
+ * Rang (à partir de 0) parmi les segments calculés.
+ */
+rank: number,
+/**
+ * `$Number$`.
+ */
+number: number | null,
+/**
+ * `$Time$`.
+ */
+time: number | null,
+/**
+ * URI résolue, entière (identifiants et chaîne de requête compris).
+ */
+uri: string,
+/**
+ * Début dans la présentation (s).
+ */
+start_s: number, duration_s: number, };
+
+/**
+ * Ajout v1 (M8d) : page des segments calculés d'une Representation (`Engine::computed_segments`,
+ * DASH.SEG.02).
+ */
+export type ComputedPage = {
+/**
+ * Ligne du MPD sous laquelle les montrer : la `SegmentTimeline`, sinon l'élément de segment le
+ * plus bas ; 0 si la variante n'a aucun segment calculé.
+ */
+anchor_line: number,
+/**
+ * Segments calculés (ceux de la fenêtre à l'heure de l'ouverture pour un direct) ; 0 : aucun
+ * calcul (HLS, `SegmentList`, `SegmentBase`, adressage incalculable).
+ */
+total: number,
+/**
+ * Le calcul s'est arrêté à la borne d'expansion : `total` en est le nombre gardé.
+ */
+capped: boolean, rows: Array<ComputedSegmentLine>, };
 
 /**
  * Forme d'un fichier ISO BMFF.
@@ -3278,6 +3489,12 @@ export type VariantsRequest = { session: SessionId, };
 export type SegmentAlignmentRequest = { session: SessionId, from: number, count: number, };
 
 /**
+ * `computed_segments` (ajout v1, M8d) : page des segments calculés de la variante `variant`
+ * (DASH.SEG.02), à partir du rang `from` (à partir de 0) ; au plus `MAX_COMPUTED_PAGE` lignes.
+ */
+export type ComputedSegmentsRequest = { session: SessionId, variant: number, from: number, count: number, };
+
+/**
  * `workspace_usage` (M8a) : occupation de l'espace de travail (méthode globale).
  */
 export type WorkspaceUsageRequest = Record<symbol, never>;
@@ -3447,6 +3664,7 @@ export type EngineMethods = {
   manifest_text: { request: ManifestTextRequest, response: Reply<ManifestText> },
   variants: { request: VariantsRequest, response: Reply<VariantsSummary> },
   segment_alignment: { request: SegmentAlignmentRequest, response: Reply<AlignmentPage> },
+  computed_segments: { request: ComputedSegmentsRequest, response: Reply<ComputedPage> },
   workspace_usage: { request: WorkspaceUsageRequest, response: WorkspaceUsageView },
   empty_workspace: { request: EmptyWorkspaceRequest, response: CleanupSummary },
   boxes: { request: BoxesRequest, response: Reply<BoxPage> },

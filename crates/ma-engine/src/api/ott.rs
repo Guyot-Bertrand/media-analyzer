@@ -35,12 +35,25 @@ pub enum SegmentMarkName {
     AfterMissing,
 }
 
+/// Ajout v1 (M8d) : d'où vient un segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SegmentOriginName {
+    /// Écrit dans le manifeste (URI d'une playlist, `SegmentURL`, référence d'un `sidx`).
+    Listed,
+    /// Trouvé hors du manifeste (HLS.RECON.07, DASH.RECON.01).
+    Reconstructed,
+    /// Calculé d'un `SegmentTemplate`.
+    Computed,
+}
+
 /// Ligne de l'onglet Segments.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct SegmentView {
     /// Rang dans la table (à partir de 0).
     pub index: u32,
-    /// Numéro de séquence (média séquence HLS).
+    /// Numéro de séquence (média séquence HLS). DASH : clé de la table, jamais un numéro à
+    /// montrer ; voir `period`, `number` et `time`.
     #[ts(type = "number")]
     pub seq: u64,
     /// URI résolue, entière (identifiants et chaîne de requête compris).
@@ -74,6 +87,22 @@ pub struct SegmentView {
     /// qu'aucune n'est indexée.
     pub first_frame: Option<u32>,
     pub marks: Vec<SegmentMarkName>,
+    /// Ajout v1 (M8d) : origine du segment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub origin: Option<SegmentOriginName>,
+    /// Ajout v1 (M8d, DASH) : Period du segment (rang à partir de 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub period: Option<u32>,
+    /// Ajout v1 (M8d, DASH) : `$Number$` du segment, si son adressage en a un.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub number: Option<u64>,
+    /// Ajout v1 (M8d, DASH) : `$Time$` du segment, si son adressage en a un.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub time: Option<u64>,
 }
 
 /// Page de la table des segments (`Engine::segments`).
@@ -247,7 +276,7 @@ pub struct OttMarks {
     pub reconstructed: Vec<(f64, f64)>,
 }
 
-/// Playlist d'un manifeste.
+/// Playlist d'un manifeste. Le MPD d'une session DASH est `Master`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ManifestRef {
@@ -260,10 +289,17 @@ pub enum ManifestRef {
 }
 
 /// Position d'un message de manifeste : playlist et ligne (à partir de 1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ManifestPos {
     pub playlist: ManifestRef,
     pub line: u32,
+    /// Ajout v1 (M8d, RPT.POS.02) : élément du MPD
+    /// (« `Period[0]/AdaptationSet[0]/Representation[v720]` », « `MPD` » pour un message sans
+    /// élément précis) ; `line` est celle où il commence. Absent pour une playlist HLS. Sans effet
+    /// dans un filtre du rapport, qui ne regarde que la ligne.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub path: Option<String>,
 }
 
 /// Nature d'une ligne de `ManifestText`.
@@ -287,6 +323,16 @@ pub struct ManifestLine {
     pub errors: u32,
     pub warnings: u32,
     pub infos: u32,
+    /// Ajout v1 (M8d) : dernière ligne du bloc repliable qui commence ici (élément d'un MPD sur
+    /// plusieurs lignes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub fold_end: Option<u32>,
+    /// Ajout v1 (M8d) : élément du MPD qui commence à cette ligne (le plus extérieur s'il y en a
+    /// plusieurs), écrit comme `ManifestPos::path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub path: Option<String>,
 }
 
 /// Texte d'une playlist (`Engine::manifest_text`) : texte d'origine intact, lignes
@@ -308,6 +354,78 @@ pub struct ManifestText {
 #[serde(rename_all = "snake_case")]
 pub enum OttFormatName {
     Hls,
+    /// Ajout v1 (M8d) : MPEG-DASH (MPD).
+    Dash,
+}
+
+/// Ajout v1 (M8d) : contenu d'un `AdaptationSet`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum DashContentName {
+    Video,
+    Audio,
+    Text,
+    Image,
+    Other,
+}
+
+/// Ajout v1 (M8d) : adressage des segments d'un MPD.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AddressingName {
+    /// `SegmentTemplate` à `@duration`.
+    TemplateNumber,
+    /// `SegmentTemplate` à `SegmentTimeline`.
+    TemplateTimeline,
+    /// `SegmentList`.
+    List,
+    /// `SegmentBase` (ou aucun élément de segment : le fichier de `BaseURL`).
+    Base,
+}
+
+/// Ajout v1 (M8d) : Representation d'une variante ou d'un rendu DASH.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DashRepInfo {
+    /// Rang de sa Period (à partir de 0).
+    pub period: u32,
+    /// Rang de son `AdaptationSet` dans la Period.
+    pub aset: u32,
+    /// `Representation@id` (son rang à défaut).
+    pub rep_id: String,
+    /// Segments : ceux de la fenêtre à l'heure de l'ouverture pour un direct (jamais un total de
+    /// la Period) ; `None` : index pas encore lu, illisible, ou nombre incalculable.
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub segments: Option<u32>,
+    pub origin: SegmentOriginName,
+    /// Les segments sont ceux d'un `sidx` pas encore lu : « à lire » (DASH.SEG.04).
+    pub index_pending: bool,
+}
+
+/// Ajout v1 (M8d) : Period d'un MPD.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct PeriodSummary {
+    pub period: u32,
+    pub id: Option<String>,
+    /// Début dans la présentation (s).
+    pub start_s: f64,
+    /// `None` : Period ouverte d'un direct.
+    pub duration_s: Option<f64>,
+}
+
+/// Ajout v1 (M8d) : `AdaptationSet` d'un MPD.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SetSummary {
+    pub period: u32,
+    pub aset: u32,
+    pub content: DashContentName,
+    /// `@codecs` de l'ensemble, sinon celui que toutes ses Representations partagent.
+    pub codecs: Option<String>,
+    /// Adressage que toutes ses Representations partagent ; `None` s'il diffère.
+    pub addressing: Option<AddressingName>,
+    pub lang: Option<String>,
+    /// Au moins une protection (`ContentProtection`).
+    pub protected: bool,
 }
 
 /// Genre d'un rendu (`EXT-X-MEDIA:TYPE`).
@@ -351,6 +469,11 @@ pub struct VariantSummaryRow {
     pub analyzed: bool,
     /// Segments hors tolérance de l'alignement (contrôle de fond).
     pub misaligned: u32,
+    /// Ajout v1 (M8d) : sa Representation (DASH). `segments` vaut alors 0 tant que
+    /// `dash.segments` est `None`, et `listed_s` est la durée de ces segments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub dash: Option<DashRepInfo>,
 }
 
 /// Ligne d'un rendu du résumé.
@@ -372,6 +495,54 @@ pub struct VariantsSummary {
     pub renditions: Vec<RenditionSummaryRow>,
     /// Tolérance de l'alignement des segments en vigueur (ms ; 0 : automatique).
     pub tolerance_ms: f64,
+    /// Ajout v1 (M8d) : format du manifeste.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub format: Option<OttFormatName>,
+    /// Ajout v1 (M8d, DASH) : Period du MPD, dans l'ordre.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub periods: Option<Vec<PeriodSummary>>,
+    /// Ajout v1 (M8d, DASH) : `AdaptationSet` du MPD, par Period.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub sets: Option<Vec<SetSummary>>,
+}
+
+/// Lignes au plus d'une page de `Engine::computed_segments`.
+pub const MAX_COMPUTED_PAGE: u32 = 100;
+
+/// Ajout v1 (M8d) : segment calculé d'un `SegmentTemplate`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ComputedSegmentLine {
+    /// Rang (à partir de 0) parmi les segments calculés.
+    pub rank: u32,
+    /// `$Number$`.
+    #[ts(type = "number | null")]
+    pub number: Option<u64>,
+    /// `$Time$`.
+    #[ts(type = "number | null")]
+    pub time: Option<u64>,
+    /// URI résolue, entière (identifiants et chaîne de requête compris).
+    pub uri: String,
+    /// Début dans la présentation (s).
+    pub start_s: f64,
+    pub duration_s: f64,
+}
+
+/// Ajout v1 (M8d) : page des segments calculés d'une Representation (`Engine::computed_segments`,
+/// DASH.SEG.02).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+pub struct ComputedPage {
+    /// Ligne du MPD sous laquelle les montrer : la `SegmentTimeline`, sinon l'élément de segment le
+    /// plus bas ; 0 si la variante n'a aucun segment calculé.
+    pub anchor_line: u32,
+    /// Segments calculés (ceux de la fenêtre à l'heure de l'ouverture pour un direct) ; 0 : aucun
+    /// calcul (HLS, `SegmentList`, `SegmentBase`, adressage incalculable).
+    pub total: u32,
+    /// Le calcul s'est arrêté à la borne d'expansion : `total` en est le nombre gardé.
+    pub capped: bool,
+    pub rows: Vec<ComputedSegmentLine>,
 }
 
 /// Ligne de l'alignement des segments entre variantes : une séquence.
@@ -386,6 +557,20 @@ pub struct AlignmentRow {
     /// Écart au début du segment de la variante de base (ms), par colonne.
     pub offsets_ms: Vec<Option<f64>>,
     pub out_of_tolerance: Vec<bool>,
+    /// Ajout v1 (M8d, DASH) : Period du segment (rang à partir de 0) ; `seq` n'est qu'une clé.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub period: Option<u32>,
+    /// Ajout v1 (M8d, DASH) : `$Number$` du segment de la 1re variante mesurée de
+    /// la ligne.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub number: Option<u64>,
+    /// Ajout v1 (M8d, DASH) : `$Time$` du segment de la 1re variante mesurée de
+    /// la ligne.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub time: Option<u64>,
 }
 
 /// Page de l'alignement des segments entre variantes (`Engine::segment_alignment`,
@@ -435,6 +620,18 @@ pub struct SegmentBrief {
     #[ts(type = "number")]
     pub seq: u64,
     pub uri: String,
+    /// Ajout v1 (M8d, DASH) : comme `SegmentView::period`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub period: Option<u32>,
+    /// Ajout v1 (M8d, DASH) : comme `SegmentView::number`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub number: Option<u64>,
+    /// Ajout v1 (M8d, DASH) : comme `SegmentView::time`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub time: Option<u64>,
 }
 
 /// Genre d'échec réseau (`ApiError::Io.net`).

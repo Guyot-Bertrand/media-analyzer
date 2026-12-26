@@ -218,6 +218,8 @@ struct Dyn {
 /// Table des segments d'une variante (voir le module).
 pub struct SegmentTable {
     fixed: Vec<Fixed>,
+    /// Lignes du manifeste, sans les segments reconstitués avant et après elles.
+    listed: Range<usize>,
     dynamic: Mutex<Vec<Dyn>>,
     inits: Vec<InitFixed>,
     /// État de chaque init (`Cached` jamais retenu : il se lit dans le cache).
@@ -283,7 +285,11 @@ impl SegmentTable {
                 None => SegmentState::Unread,
             })
             .collect();
+        let known = |f: &Fixed| f.origin != SegmentOrigin::Reconstructed;
+        let first = fixed.iter().position(known).unwrap_or(0);
+        let listed = first..fixed.iter().rposition(known).map_or(first, |k| k + 1);
         SegmentTable {
+            listed,
             fixed,
             dynamic: Mutex::new(dynamic),
             inits,
@@ -309,6 +315,21 @@ impl SegmentTable {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.fixed.is_empty()
+    }
+
+    /// DASH : ligne du segment du MPD (pas reconstitué) que les messages du contrôle nomment
+    /// `segment` dans la Period `period` : son `$Number$`, sinon son rang dans la Period. Deux
+    /// recherches dichotomiques : les Period, puis les numéros d'une Period, se suivent.
+    #[must_use]
+    pub fn dash_index(&self, period: u32, segment: u64) -> Option<u32> {
+        let rows = &self.fixed[self.listed.clone()];
+        let key = |f: &Fixed| {
+            let d = f.dash?;
+            Some((d.period, d.number.unwrap_or(f.seq & u64::from(u32::MAX))))
+        };
+        let at = rows.partition_point(|f| key(f) < Some((period, segment)));
+        (key(rows.get(at)?) == Some((period, segment)))
+            .then(|| u32::try_from(self.listed.start + at).ok())?
     }
 
     /// Lignes `from..from + count` (moins à la fin de la table).

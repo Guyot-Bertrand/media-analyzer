@@ -941,6 +941,22 @@ pub(crate) fn unsupported(reason: UnsupportedReason) -> ApiError {
     ApiError::Unsupported { reason }
 }
 
+/// MPD refusé : le message de sa cause, et la ligne de l'erreur si elle est connue (paramètre de
+/// contexte `line`, comme un message situé).
+fn mpd_error(e: &ma_open::ott::DashError) -> ApiError {
+    use ma_open::ott::DashError;
+    let line = |n: u32| vec![("line", ParamValue::UInt(u64::from(n)))];
+    let params = match e {
+        DashError::Encoding => Vec::new(),
+        DashError::Xml { line: n } | DashError::Doctype { line: n } => line(*n),
+        DashError::NotMpd { root } => vec![("root", ParamValue::Text(root.clone()))],
+        DashError::TooLarge { limit } => vec![("limit", ParamValue::Text((*limit).to_owned()))],
+    };
+    ApiError::Manifest {
+        message: MsgRef::with(*e.def(), params),
+    }
+}
+
 /// Échec d'une ouverture.
 pub(crate) fn open_error(e: &OpenError) -> ApiError {
     match e {
@@ -953,11 +969,8 @@ pub(crate) fn open_error(e: &OpenError) -> ApiError {
             net: None,
         },
         OpenError::Empty => unsupported(UnsupportedReason::EmptyFile),
-        // MPD refusé par sa lecture (M8d, Tâche 6) : pas un média lisible ; le message propre
-        // (`OpenError::message_id`) vient avec l'API DASH du moteur.
-        OpenError::Unrecognized | OpenError::Dash(_) => {
-            unsupported(UnsupportedReason::Unrecognized)
-        }
+        OpenError::Unrecognized => unsupported(UnsupportedReason::Unrecognized),
+        OpenError::Dash(e) => mpd_error(e),
         // Segment d'initialisation désigné refusé (`Engine::set_init_segment`, M8b).
         OpenError::InitIncompatible(m) => init_incompatible(m),
         OpenError::NoVideo => unsupported(UnsupportedReason::NoVideo),

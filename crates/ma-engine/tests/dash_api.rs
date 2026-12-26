@@ -1,0 +1,1150 @@
+//! API DASH du moteur (M8d, Tâche 13) : ouverture d'un MPD par URL ou en fichier, arbre,
+//! positions des messages, segments, segments calculés, résumé par Period, contrôle partagé d'une
+//! variante à l'autre. Serveur HTTP local (`TestServer`), jamais Internet ; horloge injectée.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::{TestEngine, WAIT, engine_with_ffmpeg, engine_with_hooks};
+use ma_dash::{DateTime, parse_datetime};
+use ma_engine::api::{
+    AddressingName, AnalysisKind, ApiError, ComputedPage, DashContentName, DashRepInfo, Event,
+    ExportFormat, FamilyName, JobResult, JobState, Locale, ManifestLineKind, ManifestPos,
+    ManifestRef, NodeKind, OttFormatName, Reply, ReportExport, ReportFilter, ReportFrom,
+    ReportPage, ReportRow, RequestField, RunState, SegmentOriginName, SegmentPage, SegmentView,
+    SessionId, SessionState, Structure, StructureNode, VariantsSummary,
+};
+use ma_engine::{MAX_COMPUTED_PAGE, TestHooks};
+use ma_open::ott::DashClock;
+use ma_testkit::dash::{DashFixture, DashSpec, MpdEdit};
+use ma_testkit::http::{Fault, TestServer};
+use ma_trace::covers;
+
+/// Heure de publication de `dash_dynamic` : 3 segments par Period dans la fenêtre.
+const LIVE: &str = "2026-01-01T00:00:20Z";
+
+/// Horloge arrêtée.
+struct Fixed(DateTime);
+
+impl DashClock for Fixed {
+    fn now(&self) -> DateTime {
+        self.0
+    }
+}
+
+fn fixed(at: &str) -> Arc<Fixed> {
+    Arc::new(Fixed(parse_datetime(at).expect("instant")))
+}
+
+fn spec(name: &str, edits: &[(&str, &str)]) -> DashSpec {
+    let mut s = DashSpec::new(name);
+    s.edits = edits
+        .iter()
+        .map(|(from, to)| MpdEdit::Replace {
+            from: (*from).to_owned(),
+            to: (*to).to_owned(),
+        })
+        .collect();
+    s
+}
+
+/// MPD servi en HTTP et moteur à l'heure [`LIVE`].
+struct Env {
+    // Ordre de `Drop` : le moteur, puis le serveur, puis le dossier servi.
+    t: TestEngine,
+    server: TestServer,
+    fx: DashFixture,
+}
+
+fn env(spec: &DashSpec) -> Env {
+    env_at(spec, fixed(LIVE))
+}
+
+fn env_at(spec: &DashSpec, clock: Arc<dyn DashClock>) -> Env {
+    let fx = DashFixture::build(spec);
+    let server = TestServer::start(fx.dir.path().to_path_buf());
+    let t = engine_with_hooks(TestHooks {
+        dash_clock: Some(clock),
+        ..TestHooks::default()
+    });
+    Env { t, server, fx }
+}
+
+fn corpus(name: &str) -> Env {
+    env(&DashSpec::new(name))
+}
+
+impl Env {
+    /// Session ouverte sur le MPD, pas attendue.
+    fn start(&self) -> SessionId {
+        let url = self.fx.url(&self.server);
+        self.t.open_url(url.as_str()).expect("open_url")
+    }
+
+    fn open(&self) -> SessionId {
+        let id = self.start();
+        self.ready(id);
+        id
+    }
+
+    fn ready(&self, id: SessionId) {
+        if let Err(e) = self.settled(id) {
+            panic!("échec : {e:?}");
+        }
+    }
+
+    /// Attend `Ready` ou l'erreur de `Failed`.
+    fn settled(&self, id: SessionId) -> Result<(), Option<ApiError>> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let e = self.t.rx.recv_timeout(left).expect("session jamais prête");
+            if let Event::Session {
+                session: Some(s),
+                state,
+                error,
+            } = e
+                && s == id
+            {
+                match state {
+                    SessionState::Ready => return Ok(()),
+                    SessionState::Failed => return Err(error),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn analyze(&self, from: SessionId, variant: u32) -> SessionId {
+        let id = self
+            .t
+            .analyze_variant(from, Some(variant))
+            .expect("analyze_variant");
+        self.ready(id);
+        id
+    }
+
+    fn value<T>(&self, reply: Result<Reply<T>, ApiError>, into: fn(JobResult) -> Option<T>) -> T {
+        match reply.expect("réponse") {
+            Reply::Ready { value, .. } => value,
+            Reply::Deferred { session, job } => {
+                let deadline = Instant::now() + WAIT;
+                loop {
+                    match self.t.job_result(session, job) {
+                        Ok(a) => return into(a.value).expect("variante du résultat"),
+                        Err(ApiError::NotReady { .. }) if Instant::now() < deadline => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(e) => panic!("résultat différé : {e:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    fn structure(&self, id: SessionId) -> Structure {
+        self.value(self.t.structure(id), JobResult::into_structure)
+    }
+
+    fn variants(&self, id: SessionId) -> VariantsSummary {
+        self.value(self.t.variants(id), JobResult::into_variants)
+    }
+
+    fn segments(&self, id: SessionId) -> SegmentPage {
+        self.value(self.t.segments(id, 0, 500), JobResult::into_segments)
+    }
+
+    fn report(&self, id: SessionId, filter: ReportFilter) -> ReportPage {
+        let page = self.t.report_page(id, filter, ReportFrom::Start, 500);
+        self.value(page, JobResult::into_report_page)
+    }
+
+    fn with_id(&self, id: SessionId, msg: &str) -> ReportPage {
+        self.report(
+            id,
+            ReportFilter {
+                ids: vec![msg.to_owned()],
+                ..ReportFilter::default()
+            },
+        )
+    }
+
+    fn computed(&self, id: SessionId, variant: u32, from: u32, count: u32) -> ComputedPage {
+        self.value(self.t.computed_segments(id, variant, from, count), |_| None)
+    }
+
+    /// Attend la fin du contrôle, et que le rapport ait reçu tous ses messages (écrits par un autre
+    /// fil) : autant que ceux que compte la marge du MPD.
+    fn control(&self, id: SessionId) {
+        let state = Env::until("contrôle", || {
+            let all = self.t.analyses(id).ok()?.value.analyses;
+            let run = all.into_iter().find(|a| a.kind == AnalysisKind::Manifest)?;
+            let state = run.current?.state;
+            (state != RunState::Running).then_some(state)
+        });
+        assert_eq!(state, RunState::Complete);
+        let margin = self.t.manifest_text(id, ManifestRef::Master, false);
+        let margin = self.value(margin, JobResult::into_manifest_text);
+        let said: u32 = margin
+            .lines
+            .iter()
+            .map(|l| l.errors + l.warnings + l.infos)
+            .sum();
+        Env::until("messages du contrôle", || {
+            let rows = self.report(id, ReportFilter::default()).rows;
+            let located = rows.iter().filter(|r| r.manifest.is_some()).count();
+            (located >= said as usize).then_some(())
+        });
+    }
+
+    /// Attend la fin de l'indexation de la session courante.
+    fn index(&self) {
+        Env::until("indexation", || {
+            let f = self.t.session().file?;
+            f.index.complete.then_some(())
+        });
+    }
+
+    fn until<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if let Some(v) = ready() {
+                return v;
+            }
+            assert!(Instant::now() < deadline, "{what} : jamais fini");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Requêtes reçues pour `path`, toutes méthodes.
+    fn count(&self, path: &str) -> usize {
+        let all = self.server.requests();
+        all.iter().filter(|(_, p, _)| p == path).count()
+    }
+
+    /// Texte du MPD servi.
+    fn mpd(&self) -> String {
+        std::fs::read_to_string(&self.fx.mpd).expect("MPD")
+    }
+
+    /// Ligne (à partir de 1) de la `nth` occurrence de `needle` dans le MPD.
+    fn line(&self, needle: &str, nth: usize) -> u32 {
+        let mpd = self.mpd();
+        let mut lines = mpd.lines().enumerate().filter(|(_, l)| l.contains(needle));
+        let (i, _) = lines.nth(nth).expect("ligne");
+        u32::try_from(i + 1).expect("ligne")
+    }
+}
+
+fn master(line: u32, path: &str) -> ManifestPos {
+    ManifestPos {
+        playlist: ManifestRef::Master,
+        line,
+        path: Some(path.to_owned()),
+    }
+}
+
+fn ids(nodes: &[StructureNode]) -> Vec<&str> {
+    nodes.iter().map(|n| n.id.as_str()).collect()
+}
+
+fn find<'a>(n: &'a StructureNode, id: &str) -> &'a StructureNode {
+    fn walk<'a>(n: &'a StructureNode, id: &str) -> Option<&'a StructureNode> {
+        if n.id == id {
+            return Some(n);
+        }
+        n.children.iter().find_map(|c| walk(c, id))
+    }
+    walk(n, id).unwrap_or_else(|| panic!("nœud {id} absent"))
+}
+
+fn rep_info(n: &StructureNode) -> &DashRepInfo {
+    match &n.kind {
+        NodeKind::Variant { dash, .. } | NodeKind::Rendition { dash, .. } => {
+            dash.as_ref().expect("Representation")
+        }
+        k => panic!("nature {k:?}"),
+    }
+}
+
+/// 1er segment de la variante 0 absent, dont la Representation s'appelle `v720`.
+fn v720() -> DashSpec {
+    let mut s = spec(
+        "dash_template_number",
+        &[
+            (r#"<Representation id="0""#, r#"<Representation id="v720""#),
+            ("init-$RepresentationID$.m4s", "init-0.m4s"),
+            ("seg-$RepresentationID$-", "seg-0-"),
+            (r#"minBufferTime="PT4.0S""#, r#"minBufferTime="oups""#),
+        ],
+    );
+    s.removed = vec![("v720".to_owned(), 3)];
+    s
+}
+
+// ------------------------------------------------------------------ positions
+
+#[covers("RPT.POS.02")]
+#[test]
+fn report_row_has_path() {
+    let e = {
+        // Le segment retiré se nomme d'après le MPD d'origine.
+        let mut s = v720();
+        s.removed = vec![("0".to_owned(), 3)];
+        env(&s)
+    };
+    let id = e.open();
+    e.control(id);
+    let page = e.with_id(id, "dash-segment-unreachable");
+    let rows = page.rows;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    let path = "Period[0]/AdaptationSet[0]/Representation[v720]";
+    let pos = master(e.line("v720", 0), path);
+    assert_eq!(rows[0].manifest.as_ref(), Some(&pos));
+    assert_eq!(rows[0].family, FamilyName::Dash);
+    // Attribut de la racine : la ligne est celle de l'élément.
+    let page = e.with_id(id, "dash-malformed-attribute");
+    let root = e.line("<MPD", 0);
+    assert_eq!(
+        page.rows[0].manifest,
+        Some(master(root, "MPD@minBufferTime"))
+    );
+    // Filtre par ligne : l'élément n'y change rien.
+    let on_line = |path: Option<String>| {
+        e.report(
+            id,
+            ReportFilter {
+                manifest: Some(ManifestPos {
+                    path,
+                    ..pos.clone()
+                }),
+                ..ReportFilter::default()
+            },
+        )
+    };
+    let all = on_line(None);
+    assert!(all.rows.iter().any(|r| r.seq == rows[0].seq));
+    assert_eq!(on_line(pos.path.clone()).total, all.total);
+    // Message sans élément précis : la racine.
+    let e = corpus("dash_dynamic");
+    let id = e.open();
+    e.control(id);
+    let page = e.with_id(id, "dash-live-mpd");
+    assert_eq!(
+        page.rows[0].manifest,
+        Some(master(e.line("<MPD", 0), "MPD"))
+    );
+}
+
+/// Texte du MPD : chaque ligne dit son élément et la fin de son bloc, ses messages, et aucune
+/// ligne n'est insérée pour un segment reconstitué.
+#[covers("RPT.POS.02", "DASH.RECON.01")]
+#[test]
+fn manifest_text_has_paths_and_folds() {
+    let e = corpus("dash_dynamic");
+    let id = e.open();
+    e.control(id);
+    let v0 = e.analyze(id, 0);
+    let text = e.value(
+        e.t.manifest_text(v0, ManifestRef::Master, false),
+        JobResult::into_manifest_text,
+    );
+    let mpd = e.mpd();
+    let got: Vec<&str> = text.lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(got, mpd.lines().collect::<Vec<_>>());
+    let line = |needle: &str, nth| &text.lines[e.line(needle, nth) as usize - 1];
+    let period = line("<Period", 1);
+    assert_eq!(period.path.as_deref(), Some("Period[1]"));
+    assert_eq!(period.fold_end, Some(e.line("</Period>", 1)));
+    let rep = line("<Representation", 0);
+    let path = "Period[0]/AdaptationSet[0]/Representation[0]";
+    assert_eq!(rep.path.as_deref(), Some(path));
+    let timeline = line("<SegmentTimeline>", 0);
+    assert_eq!(timeline.fold_end, Some(e.line("</SegmentTimeline>", 0)));
+    // Élément d'une seule ligne : rien à replier ; fin de bloc : aucun élément.
+    let event = line("<Event ", 0);
+    assert!(event.path.is_some() && event.fold_end.is_none());
+    assert_eq!(line("</Period>", 0).path, None);
+    assert!(
+        text.lines
+            .iter()
+            .all(|l| matches!(l.kind, ManifestLineKind::Original { .. }))
+    );
+    // Ses messages : ceux du rapport du manifeste à cette ligne.
+    let rows = e.report(id_of(&e), ReportFilter::default()).rows;
+    let listed: u32 = text
+        .lines
+        .iter()
+        .map(|l| l.errors + l.warnings + l.infos)
+        .sum();
+    let located = rows.iter().filter(|r| r.manifest.is_some()).count();
+    assert!(located > 0 && listed as usize >= located);
+}
+
+/// Session courante.
+fn id_of(e: &Env) -> SessionId {
+    e.t.session().session.expect("session")
+}
+
+// ------------------------------------------------------------------ arbre
+
+#[covers("DASH.PERIOD.01", "DASH.SEG.04")]
+#[test]
+fn tree_periods_sets_reps() {
+    let e = corpus("dash_multiperiod");
+    let id = e.open();
+    e.control(id);
+    e.index();
+    let root = e.structure(id).root;
+    assert!(
+        matches!(
+            root.kind,
+            NodeKind::Manifest {
+                format: OttFormatName::Dash,
+                live: false,
+                periods: Some(2),
+                ..
+            }
+        ),
+        "{:?}",
+        root.kind
+    );
+    assert_eq!(ids(&root.children), ["period:0", "period:1"]);
+    let period = &root.children[1];
+    assert_eq!(
+        period.kind,
+        NodeKind::Period {
+            period: 1,
+            id: Some("1".to_owned()),
+            start_s: 12.0,
+            duration_s: Some(10.0),
+        }
+    );
+    assert_eq!(ids(&period.children), ["aset:1:0", "aset:1:1"]);
+    let set = &period.children[0];
+    assert_eq!(
+        set.kind,
+        NodeKind::AdaptationSet {
+            period: 1,
+            aset: 0,
+            content: DashContentName::Video,
+            // Codec de cette Period, pas celui du 1er init.
+            codecs: Some("hvc1".to_owned()),
+            addressing: Some(AddressingName::TemplateNumber),
+            lang: None,
+            protected: false,
+        }
+    );
+    assert_eq!(ids(&set.children), ["variant:1"]);
+    assert_eq!(ids(&period.children[1].children), ["rendition:1"]);
+    let info = rep_info(&set.children[0]);
+    assert_eq!(
+        *info,
+        DashRepInfo {
+            period: 1,
+            aset: 0,
+            rep_id: "p1-0".to_owned(),
+            segments: Some(5),
+            origin: SegmentOriginName::Computed,
+            index_pending: false,
+        }
+    );
+    // Aucun nœud de segment ; la variante analysée porte ses pistes.
+    let first = find(&root, "variant:0");
+    assert!(matches!(
+        first.kind,
+        NodeKind::Variant { analyzed: true, .. }
+    ));
+    assert!(
+        first
+            .children
+            .iter()
+            .all(|n| matches!(n.kind, NodeKind::InitSegment { .. })),
+        "{first:#?}"
+    );
+}
+
+/// `EventStream` d'une Period, texte et images : dans l'arbre ; compteurs d'une Period et d'un
+/// `AdaptationSet` : les messages situés sous eux.
+#[covers("DASH.PERIOD.01", "DASH.EVENT.01")]
+#[test]
+fn tree_counts_by_path() {
+    let mut s = DashSpec::new("dash_dynamic");
+    s.edits = vec![MpdEdit::InsertAfter {
+        anchor: "</EventStream>".to_owned(),
+        xml: r#"<AdaptationSet contentType="text" mimeType="application/ttml+xml" lang="fr"><Representation id="sub/1" bandwidth="1"><BaseURL>absent.ttml</BaseURL></Representation></AdaptationSet>"#.to_owned(),
+    }];
+    let e = env(&s);
+    let id = e.open();
+    e.control(id);
+    let root = e.structure(id).root;
+    let p0 = find(&root, "period:0");
+    let stream = find(p0, "events:0:0");
+    assert_eq!(
+        stream.kind,
+        NodeKind::EventStream {
+            period: 0,
+            stream: 0,
+            scheme: Some("urn:scte:scte35:2013:xml".to_owned()),
+            events: 2,
+        }
+    );
+    let text = find(p0, "rep:0:0:0");
+    assert_eq!(
+        text.kind,
+        NodeKind::DashRepresentation {
+            period: 0,
+            aset: 0,
+            rep_id: "sub/1".to_owned(),
+            bandwidth: Some(1),
+            codecs: None,
+        }
+    );
+    let NodeKind::AdaptationSet { content, lang, .. } = &find(p0, "aset:0:0").kind else {
+        panic!("ensemble");
+    };
+    assert_eq!(
+        (*content, lang.as_deref()),
+        (DashContentName::Text, Some("fr"))
+    );
+    // Comptes égaux à ceux du rapport, par chemin.
+    let rows = e.report(id, ReportFilter::default()).rows;
+    let errors = |prefix: &str| {
+        let under = |p: &str| p == prefix || p.starts_with(&format!("{prefix}/"));
+        rows.iter()
+            .filter(|r| r.severity == ma_engine::api::Severity::Error)
+            .filter(|r| {
+                r.manifest
+                    .as_ref()
+                    .and_then(|m| m.path.as_deref())
+                    .is_some_and(under)
+            })
+            .count() as u64
+    };
+    assert_eq!(text.errors, 1, "{rows:#?}");
+    for (node, path) in [
+        ("period:0", "Period[0]"),
+        ("period:1", "Period[1]"),
+        ("aset:0:0", "Period[0]/AdaptationSet[0]"),
+        ("rep:0:0:0", "Period[0]/AdaptationSet[0]/Representation[0]"),
+    ] {
+        assert_eq!(find(&root, node).errors, errors(path), "{node}");
+    }
+}
+
+/// Index d'un `SegmentBase` : « segments à lire » tant qu'il n'est pas lu, puis son compte ;
+/// illisible, il ne reste pas « à lire ».
+#[covers("DASH.SEG.04")]
+#[test]
+fn index_pending_until_read() {
+    let e = env(&spec(
+        "dash_single_file",
+        &[(r#"indexRange="732-855""#, r#"indexRange="0-100""#)],
+    ));
+    for f in 0..3 {
+        e.server
+            .fault(&format!("/manifest-stream{f}.mp4"), Fault::Hold);
+    }
+    let id = e.open();
+    let all = ["variant:0", "variant:1", "rendition:0"];
+    let root = e.structure(id).root;
+    for node in all {
+        let info = rep_info(find(&root, node));
+        assert!(info.index_pending, "{node}");
+        assert_eq!(
+            (info.segments, info.origin),
+            (None, SegmentOriginName::Listed)
+        );
+    }
+    let sum = e.variants(id);
+    assert!(sum.variants[0].dash.as_ref().expect("dash").index_pending);
+    for f in 0..3 {
+        e.server.clear_faults(&format!("/manifest-stream{f}.mp4"));
+    }
+    e.control(id);
+    let root = e.structure(id).root;
+    let got: Vec<_> = all
+        .iter()
+        .map(|n| {
+            let i = rep_info(find(&root, n));
+            (i.index_pending, i.segments)
+        })
+        .collect();
+    assert_eq!(got, [(false, Some(6)), (false, Some(6)), (false, None)]);
+    let sum = e.variants(id);
+    assert_eq!(sum.variants[1].segments, 6);
+    assert!((sum.variants[1].listed_s - 12.0).abs() < 1e-6);
+}
+
+// ------------------------------------------------------------------ ouverture
+
+#[covers("DASH.VAR.04")]
+#[test]
+fn auto_or_choice() {
+    let e = corpus("dash_multiperiod");
+    let id = e.open();
+    let sum = e.variants(id);
+    assert_eq!(
+        sum.variants.iter().map(|v| v.analyzed).collect::<Vec<_>>(),
+        [true, false]
+    );
+    assert!(e.segments(id).total > 0);
+    let e = corpus("dash_dynamic");
+    let id = e.open();
+    let sum = e.variants(id);
+    assert_eq!(sum.variants.len(), 6);
+    assert!(sum.variants.iter().all(|v| !v.analyzed));
+    assert!(e.t.segments(id, 0, 10).is_err());
+}
+
+#[covers("DASH.CHECK.12")]
+#[test]
+fn change_rep_no_new_request() {
+    let e = corpus("dash_template_number");
+    let id = e.open();
+    e.control(id);
+    let progress = |id| {
+        let all = e.t.analyses(id).expect("analyses").value.analyses;
+        let run = all.into_iter().find(|a| a.kind == AnalysisKind::Manifest);
+        run.expect("contrôle").current.expect("analyse").state
+    };
+    let probes = |rep: &str| e.count(&format!("/seg-{rep}-6.m4s"));
+    let before = (probes("1"), probes("2"));
+    let v0 = e.analyze(id, 0);
+    assert_eq!(progress(v0), RunState::Complete);
+    let v1 = e.analyze(v0, 1);
+    assert_eq!(progress(v1), RunState::Complete);
+    e.index();
+    assert_eq!(e.count("/manifest.mpd"), 1);
+    // Rien de sondé à nouveau par un contrôle : le rendu n'est plus demandé.
+    assert_eq!(probes("2"), before.1);
+    let v = &e.variants(v1).variants[1];
+    assert!(v.analyzed);
+    // Les messages du contrôle suivent, une fois chacun.
+    let rows = e.report(v1, ReportFilter::default()).rows;
+    let measured = rows
+        .iter()
+        .filter(|r| r.description.id == "dash-bandwidth-measured");
+    assert_eq!(measured.count(), 3, "{rows:#?}");
+}
+
+#[covers("DASH.LIVE.01", "DASH.OPEN.01")]
+#[test]
+fn single_mpd_request_per_session() {
+    // Au-delà de la tête lue pour reconnaître un format (1 Mio).
+    let mut s = DashSpec::new("dash_dynamic");
+    s.edits = vec![MpdEdit::InsertAfter {
+        anchor: "</ProgramInformation>".to_owned(),
+        xml: format!("<!--{}-->", " ".repeat(3 << 19)),
+    }];
+    for s in [DashSpec::new("dash_dynamic"), s] {
+        let e = env(&s);
+        let id = e.open();
+        e.control(id);
+        let v = e.analyze(id, 0);
+        e.index();
+        let _ = e.segments(v);
+        assert_eq!(e.count("/manifest.mpd"), 1);
+    }
+}
+
+/// Horloge qui note le fil de chaque lecture et avance d'une heure après la 1re.
+struct Moving(Mutex<Vec<String>>);
+
+impl DashClock for Moving {
+    fn now(&self) -> DateTime {
+        let mut reads = self.0.lock().expect("lectures");
+        let thread = std::thread::current();
+        reads.push(thread.name().unwrap_or_default().to_owned());
+        let at = if reads.len() == 1 {
+            LIVE
+        } else {
+            "2026-01-01T01:00:20Z"
+        };
+        parse_datetime(at).expect("instant")
+    }
+}
+
+/// L'heure de la fenêtre est celle de l'ouverture du MPD : lue par le fil de la session, avant que
+/// le contrôle existe, et la même pour lui, l'arbre et la variante ouverte.
+#[covers("DASH.LIVE.01")]
+#[test]
+fn live_time_fixed_at_opening() {
+    let clock = Arc::new(Moving(Mutex::default()));
+    let e = env_at(&live_number(), clock.clone());
+    let id = e.open();
+    let reads = clock.0.lock().expect("lectures").clone();
+    assert_eq!(reads.first().map(String::as_str), Some("ma-session"));
+    e.control(id);
+    let numbers = |p: &ComputedPage| p.rows.iter().map(|r| r.number).collect::<Vec<_>>();
+    assert_eq!(numbers(&e.computed(id, 0, 0, 100)), [Some(9), Some(10)]);
+    let v0 = e.analyze(id, 0);
+    let rows = e.segments(v0).rows;
+    let listed = rows.iter().filter(|r| !r.reconstructed);
+    assert_eq!(
+        listed.map(|r| r.number).collect::<Vec<_>>(),
+        [Some(9), Some(10)]
+    );
+}
+
+/// `dash_template_number` en direct : 6 segments de 2 s sur le serveur, fenêtre de 4 s.
+fn live_number() -> DashSpec {
+    spec(
+        "dash_template_number",
+        &[
+            (
+                r#"type="static""#,
+                r#"type="dynamic" availabilityStartTime="2026-01-01T00:00:00Z" timeShiftBufferDepth="PT4S""#,
+            ),
+            (r#"mediaPresentationDuration="PT12.0S""#, ""),
+        ],
+    )
+}
+
+/// MPD refusé : l'erreur dit pourquoi ; une ressource quelconque reste « non reconnue ».
+#[covers("DASH.PARSE.01")]
+#[test]
+fn refused_mpd_says_why() {
+    let e = env(&spec("dash_template_number", &[("</MPD>", "</MPX>")]));
+    let id = e.start();
+    let err = e.settled(id).expect_err("MPD mal formé").expect("erreur");
+    let ApiError::Manifest { message } = &err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(message.id, "dash-xml-malformed");
+    assert_eq!(err.message(), *message);
+    // En fichier : la même cause.
+    let id = e.t.open(&e.fx.mpd, None);
+    assert_eq!(e.settled(id), Err(Some(err)));
+    std::fs::write(e.fx.dir.path().join("page.html"), "<html></html>").expect("page");
+    let id =
+        e.t.open_url(e.server.url("page.html").as_str())
+            .expect("url");
+    assert!(matches!(
+        e.settled(id),
+        Err(Some(ApiError::Unsupported { .. }))
+    ));
+}
+
+/// MPD local : ouvert, analysé, sans réseau.
+#[covers("DASH.OPEN.01")]
+#[test]
+fn local_mpd_opens() {
+    let fx = DashFixture::build(&DashSpec::new("dash_multiperiod"));
+    let t = engine_with_ffmpeg();
+    let server = TestServer::start(fx.dir.path().to_path_buf());
+    let e = Env { t, server, fx };
+    let id = e.t.open(&e.fx.mpd, None);
+    e.ready(id);
+    e.control(id);
+    assert_eq!(e.segments(id).total, 11);
+    let rows = e.report(id, ReportFilter::default()).rows;
+    assert!(
+        rows.iter()
+            .all(|r| r.severity != ma_engine::api::Severity::Error),
+        "{rows:#?}"
+    );
+    assert_eq!(e.server.requests(), []);
+}
+
+/// Fermée pendant la lecture du MPD : abandonnée en moins de 500 ms.
+#[covers("NET.CANCEL.01")]
+#[test]
+fn close_while_reading_the_mpd() {
+    let e = corpus("dash_template_number");
+    e.server.fault("/manifest.mpd", Fault::Hold);
+    let id = e.start();
+    Env::until("requête", || (e.count("/manifest.mpd") == 1).then_some(()));
+    let t0 = Instant::now();
+    e.t.close(id).expect("fermeture");
+    assert!(t0.elapsed() < Duration::from_millis(500));
+}
+
+/// Serveur sans `Range` : le fichier d'une Representation n'est envoyé qu'une fois, contrôle et
+/// ouverture compris ; les constats de l'index, une fois au rapport.
+#[covers("DASH.SEG.04", "DASH.SEG.06")]
+#[test]
+fn whole_file_sent_once_per_session() {
+    let e = corpus("dash_single_file");
+    let file = "/manifest-stream0.mp4";
+    e.server.fault(file, Fault::NoRange);
+    let id = e.open();
+    let v0 = e.analyze(id, 0);
+    e.control(v0);
+    e.index();
+    let gets = |m: &str| {
+        let all = e.server.requests();
+        all.iter().filter(|(x, p, _)| x == m && p == file).count()
+    };
+    assert_eq!(gets("GET"), 1, "{:?}", e.server.requests());
+}
+
+/// Index illisible : dit une fois par session, que le contrôle ou l'ouverture le trouve.
+#[covers("DASH.SEG.04")]
+#[test]
+fn index_finding_said_once() {
+    let e = env(&spec("dash_single_file", &[("801-912", "0-100")]));
+    let id = e.open();
+    let id = e.analyze(id, 0);
+    e.control(id);
+    e.index();
+    let rows = e.with_id(id, "dash-index-range-invalid").rows;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+}
+
+/// La Representation ouverte d'office est lue d'abord, dans toutes ses Period. (Le contrôle lit déjà
+/// les vidéos avant l'audio : l'effet propre de `ControlOptions::first` est prouvé dans ma-open,
+/// `first_variant_is_read_first`.)
+#[covers("DASH.VAR.04")]
+#[test]
+fn opened_variant_is_checked_first() {
+    // Plus d'inits audio que de connexions entre les deux vidéos de la suite.
+    let mut s = DashSpec::new("dash_multiperiod");
+    let audio = |k: u32| {
+        format!(
+            r#"<AdaptationSet contentType="audio" mimeType="audio/mp4" codecs="mp4a.40.2"><Representation id="x{k}" bandwidth="1000"><SegmentTemplate timescale="1" duration="2" media="x{k}-$Number$.m4s" initialization="x{k}-init.m4s"/></Representation></AdaptationSet>"#
+        )
+    };
+    s.edits = vec![MpdEdit::Replace {
+        from: "</Period>".to_owned(),
+        to: (0..12).map(audio).chain(["</Period>".to_owned()]).collect(),
+    }];
+    let e = env(&s);
+    let held = (0..12).map(|k| format!("/x{k}-init.m4s"));
+    for path in held.chain(["/init-0.m4s", "/init-2.m4s", "/p1/init-0.m4s"].map(str::to_owned)) {
+        e.server.fault(&path, Fault::Hold);
+    }
+    let _id = e.start();
+    // Rien ne répond : seules partent autant de lectures que de connexions, celles des deux vidéos de
+    // la suite d'abord. Les inits audio ne sont lus que par le contrôle.
+    let asked = |p: &str| e.server.requests().iter().any(|(_, q, _)| q == p);
+    Env::until("1er init audio ajouté", || {
+        asked("/x0-init.m4s").then_some(())
+    });
+    assert!(asked("/p1/init-0.m4s"));
+    assert!(!asked("/x1-init.m4s"), "{:?}", e.server.requests());
+}
+
+// ------------------------------------------------------------------ segments
+
+/// 1 800 segments de 2 s dans une timeline.
+fn long_timeline() -> DashSpec {
+    spec(
+        "dash_template_time",
+        &[
+            (
+                r#"mediaPresentationDuration="PT12.0S""#,
+                r#"mediaPresentationDuration="PT3600S""#,
+            ),
+            (
+                r#"<S t="0" d="25600" r="5" />"#,
+                r#"<S t="0" d="25600" r="1799" />"#,
+            ),
+        ],
+    )
+}
+
+#[covers("DASH.SEG.02")]
+#[test]
+fn computed_pages() {
+    let e = env(&long_timeline());
+    let id = e.open();
+    let page = e.computed(id, 0, 0, MAX_COMPUTED_PAGE);
+    assert_eq!((page.total, page.capped), (1800, false));
+    assert_eq!(page.anchor_line, e.line("<SegmentTimeline>", 0));
+    assert_eq!(page.rows.len(), 100);
+    let last = e.computed(id, 0, 1799, 100).rows;
+    assert_eq!(last.len(), 1);
+    assert_eq!((last[0].rank, last[0].time), (1799, Some(1799 * 25600)));
+    assert_eq!((last[0].start_s, last[0].duration_s), (3598.0, 2.0));
+    assert!(
+        last[0].uri.ends_with("/seg-0-46054400.m4s"),
+        "{}",
+        last[0].uri
+    );
+    assert_eq!(e.computed(id, 0, 1800, 100).rows, []);
+    assert_eq!(
+        e.t.computed_segments(id, 0, 0, MAX_COMPUTED_PAGE + 1).err(),
+        Some(ApiError::InvalidRequest {
+            field: RequestField::Count
+        })
+    );
+    assert_eq!(
+        e.t.computed_segments(id, 9, 0, 1).err(),
+        Some(ApiError::InvalidRequest {
+            field: RequestField::Variant
+        })
+    );
+    // Liste ou fichier unique : rien de calculé.
+    let e = corpus("dash_single_file");
+    let id = e.open();
+    let page = e.computed(id, 0, 0, 100);
+    assert_eq!((page.total, page.rows.len()), (0, 0));
+}
+
+/// Direct à durée fixe : les segments de la fenêtre à l'heure de l'ouverture ; Period suivante :
+/// instants dans la présentation.
+#[covers("DASH.LIVE.01", "DASH.SEG.02")]
+#[test]
+fn computed_segments_follow_window_and_period() {
+    let e = env(&live_number());
+    let id = e.open();
+    let page = e.computed(id, 0, 0, 100);
+    let numbers: Vec<_> = page.rows.iter().map(|r| r.number).collect();
+    assert_eq!(numbers, [Some(9), Some(10)]);
+    let v = &e.variants(id).variants[0];
+    // Pas un total de la Period : ceux de la fenêtre.
+    assert_eq!((v.segments, v.listed_s), (2, 4.0));
+    let e = corpus("dash_multiperiod");
+    let id = e.open();
+    let row = &e.computed(id, 1, 1, 1).rows[0];
+    assert_eq!((row.start_s, row.number), (14.0, Some(2)));
+}
+
+type Place = (Option<u32>, Option<u64>, Option<u64>);
+
+fn place(s: &SegmentView) -> Place {
+    (s.period, s.number, s.time)
+}
+
+#[covers("SEG.TABLE.01")]
+#[test]
+fn segment_view_origin_period() {
+    let e = corpus("dash_template_time");
+    let id = e.open();
+    let id = e.analyze(id, 0);
+    let rows = e.segments(id).rows;
+    assert_eq!(rows.len(), 6);
+    for (k, r) in (0u64..).zip(&rows) {
+        assert_eq!(r.origin, Some(SegmentOriginName::Computed));
+        assert_eq!(place(r), (Some(0), Some(k + 1), Some(k * 25_600)));
+    }
+}
+
+/// Reconstitution demandée sur un MPD statique : rien à chercher, et aucun message d'une playlist.
+#[covers("DASH.RECON.01")]
+#[test]
+fn reconstruct_on_demand_says_nothing_of_hls() {
+    let e = corpus("dash_template_number");
+    let id = e.open();
+    e.control(id);
+    let v0 = e.t.reconstruct(id, 0).expect("reconstruct");
+    e.ready(v0);
+    e.control(v0);
+    assert!(e.segments(v0).rows.iter().all(|r| !r.reconstructed));
+    let rows = e.report(v0, ReportFilter::default()).rows;
+    let foreign =
+        |r: &&ReportRow| r.family == FamilyName::Hls || r.description.id.starts_with("hls-");
+    assert_eq!(rows.iter().filter(foreign).count(), 0, "{rows:#?}");
+}
+
+/// Références d'un `sidx` : ni numéro ni instant, la Period seule.
+#[covers("SEG.TABLE.01", "DASH.SEG.04")]
+#[test]
+fn indexed_segments_have_no_number() {
+    let e = corpus("dash_single_file");
+    let id = e.open();
+    let id = e.analyze(id, 1);
+    let rows = e.segments(id).rows;
+    assert_eq!(rows.len(), 6);
+    for r in &rows {
+        assert_eq!(r.origin, Some(SegmentOriginName::Listed));
+        assert_eq!(place(r), (Some(0), None, None));
+    }
+}
+
+/// Deux Period, segments reconstitués avant et après : la table garde l'ordre de lecture, chaque
+/// ligne dit sa Period et son numéro, et les messages vont à leur segment.
+#[covers("DASH.RECON.01", "DASH.PERIOD.01", "RPT.POS.02")]
+#[test]
+fn live_table_over_two_periods() {
+    let e = corpus("dash_dynamic");
+    // Segment listé de la Period 1, retiré : `dash-segment-unreachable` et `ott-segment-lost`.
+    let listed = e.line("<Period", 1);
+    assert!(listed > 1);
+    let gone = "/seg-0-10.m4s";
+    std::fs::remove_file(e.fx.dir.path().join(&gone[1..])).expect("segment");
+    // Même Period, autre Representation : jamais dans la table de la première.
+    std::fs::remove_file(e.fx.dir.path().join("seg-1-7.m4s")).expect("segment");
+    let id = e.open();
+    let v0 = e.analyze(id, 0);
+    e.control(v0);
+    e.index();
+    let rows = e.segments(v0).rows;
+    let numbers: Vec<_> = rows.iter().map(|r| r.number.expect("numéro")).collect();
+    let mut sorted = numbers.clone();
+    sorted.sort_unstable();
+    assert_eq!(numbers, sorted, "ordre de lecture");
+    assert_eq!(numbers.first(), Some(&1));
+    let origin = |o| rows.iter().filter(|r| r.origin == Some(o)).count();
+    let found = origin(SegmentOriginName::Reconstructed);
+    assert!(found >= 5, "{rows:#?}");
+    assert!(origin(SegmentOriginName::Computed) >= 4);
+    let first = &rows[0];
+    assert!(first.reconstructed && first.period == Some(0));
+    let periods: Vec<_> = rows.iter().map(|r| r.period.expect("Period")).collect();
+    assert!(
+        periods.is_sorted() && periods.ends_with(&[1]),
+        "{periods:?}"
+    );
+    // Le message du contrôle est compté sur sa ligne, elle seule.
+    let k = numbers.iter().position(|&n| n == 10).expect("segment 10");
+    let page = e.with_id(v0, "dash-segment-unreachable");
+    let of_gone: Vec<_> = page.rows.iter().filter(|r| r.segment.is_some()).collect();
+    assert_eq!(of_gone.len(), 1, "{:#?}", page.rows);
+    assert_eq!(of_gone[0].segment, u32::try_from(k).ok());
+    for (i, r) in rows.iter().enumerate() {
+        assert_eq!(r.errors > 0, i == k, "segment {i} : {r:?}");
+    }
+    let lost = e.with_id(v0, "ott-segment-lost").rows;
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0].segment, u32::try_from(k).ok());
+    // Reconstitution demandée : celle du contrôle.
+    let again = e.t.reconstruct(v0, 0).expect("reconstruct");
+    e.ready(again);
+    let same: Vec<_> = e.segments(again).rows.iter().map(|r| r.number).collect();
+    assert_eq!(same, numbers.iter().copied().map(Some).collect::<Vec<_>>());
+}
+
+/// Une image dit son segment par la Period et le numéro ; la position d'une boîte aussi.
+#[covers("SEG.TABLE.03", "DASH.PERIOD.01")]
+#[test]
+fn frame_segment_names_period_and_number() {
+    let e = corpus("dash_multiperiod");
+    let id = e.open();
+    e.index();
+    let video = e.t.session().file.expect("fichier").video.expect("vidéo");
+    // Period 1 : 300 images avant elle, 50 par segment.
+    let brief = Env::until("données d'image", || {
+        let data = match e.t.frame_data(id, video, 360).ok()? {
+            Reply::Ready { value, .. } => value,
+            Reply::Deferred { session, job } => match e.t.job_result(session, job) {
+                Ok(a) => a.value.into_frame_data()?,
+                Err(_) => return None,
+            },
+        };
+        data.segment
+    });
+    assert_eq!(
+        (brief.index, brief.period, brief.number, brief.time),
+        (7, Some(1), Some(2), Some(2_000_000))
+    );
+}
+
+#[covers("DASH.CHECK.07")]
+#[test]
+fn alignment_rows_name_period_and_number() {
+    let e = corpus("dash_dynamic");
+    let id = e.open();
+    e.control(id);
+    let page = e.value(
+        e.t.segment_alignment(id, 0, 100),
+        JobResult::into_segment_alignment,
+    );
+    assert_eq!(page.variants, [0, 1, 2, 3, 4, 5]);
+    let got: Vec<_> = page.rows.iter().map(|r| (r.period, r.number)).collect();
+    let wanted: Vec<_> = got
+        .iter()
+        .map(|(p, n)| (p.is_some(), n.is_some()))
+        .collect();
+    assert!(
+        !got.is_empty() && wanted.iter().all(|w| *w == (true, true)),
+        "{got:?}"
+    );
+    assert_eq!(got[0], (Some(0), Some(6)));
+    let numbers: Vec<_> = got.iter().map(|(_, n)| *n).collect();
+    assert!(numbers.is_sorted(), "{numbers:?}");
+}
+
+// ------------------------------------------------------------------ résumé
+
+/// R15 : le format vient du manifeste ; DASH : Period et ensembles résumés.
+#[covers("DASH.VAR.04")]
+#[test]
+fn variants_format_dash() {
+    use ma_testkit::hls::{HlsFixture, HlsSpec};
+    let e = corpus("dash_multiperiod");
+    let id = e.open();
+    let sum = e.variants(id);
+    assert_eq!(sum.format, Some(OttFormatName::Dash));
+    let periods = sum.periods.expect("Period");
+    let starts: Vec<_> = periods.iter().map(|p| (p.period, p.start_s)).collect();
+    assert_eq!(starts, [(0, 0.0), (1, 12.0)]);
+    let sets = sum.sets.expect("ensembles");
+    let codecs: Vec<_> = sets
+        .iter()
+        .map(|s| (s.period, s.aset, s.codecs.as_deref()))
+        .collect();
+    assert_eq!(
+        codecs,
+        [
+            (0, 0, Some("avc1.64001e")),
+            (0, 1, Some("mp4a.40.2")),
+            (1, 0, Some("hvc1")),
+            (1, 1, Some("mp4a.40.2")),
+        ]
+    );
+    let rows: Vec<_> = sum.variants.iter().map(|v| v.codecs.as_deref()).collect();
+    assert_eq!(rows, [Some("avc1.64001e"), Some("hvc1")]);
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let id = e.t.open(&fx.dir().join(fx.master()), None);
+    e.ready(id);
+    let sum = e.variants(id);
+    assert_eq!(sum.format, Some(OttFormatName::Hls));
+    assert!(sum.periods.is_none() && sum.variants[0].dash.is_none());
+}
+
+/// Un contrôle DASH ne rend aucun message HLS ; un message d'un rendu est à son rendu.
+#[covers("DASH.CHECK.05")]
+#[test]
+fn rendition_messages_stay_on_their_node() {
+    let mut s = DashSpec::new("dash_template_number");
+    s.removed = vec![("2".to_owned(), 4)];
+    let e = env(&s);
+    let id = e.open();
+    e.control(id);
+    let sum = e.variants(id);
+    assert_eq!(sum.renditions[0].led, ma_engine::api::NodeState::Error);
+    assert!(sum.variants.iter().all(|v| v.errors == 0));
+    let root = e.structure(id).root;
+    assert_eq!(find(&root, "rendition:0").errors, 1);
+    // Rendu ouvert : le message est à sa ligne.
+    let id = e.t.analyze_rendition(id, 0).expect("analyze_rendition");
+    e.ready(id);
+    let errors: Vec<_> = e.segments(id).rows.iter().map(|r| r.errors).collect();
+    assert_eq!(errors, [0, 0, 0, 1, 0, 0]);
+    e.control(id);
+    let rows = e.report(id, ReportFilter::default()).rows;
+    assert!(
+        rows.iter()
+            .all(|r| !r.description.id.starts_with("hls-") && r.family != FamilyName::Hls),
+        "{rows:#?}"
+    );
+}
+
+/// Export du rapport : l'élément du MPD ne casse pas les écritures existantes.
+#[covers("RPT.POS.02")]
+#[test]
+fn report_export_of_a_mpd() {
+    let e = corpus("dash_template_number");
+    let id = e.open();
+    e.control(id);
+    let path = e.t.files.path().join("rapport.txt");
+    let a =
+        e.t.export_report(
+            id,
+            ReportExport {
+                format: ExportFormat::Text,
+                path: path.display().to_string(),
+                filter: ReportFilter::default(),
+                lang: Some(Locale::Fr),
+            },
+        )
+        .expect("export");
+    let end = common::wait_job(&e.t.rx, a.value.job, WAIT);
+    assert_eq!(end.state, JobState::Done, "{end:?}");
+    let text = std::fs::read_to_string(path).expect("rapport");
+    assert!(text.lines().count() > 7, "{text}");
+}

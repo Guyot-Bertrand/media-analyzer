@@ -22,8 +22,8 @@ use super::methods::{
     TrHistogramRequest, WaitFrameRequest, with_byte_methods, with_json_methods,
 };
 use super::methods::{
-    AnalyzeRenditionRequest, AnalyzeVariantRequest, EmptyWorkspaceRequest, EventsRequest,
-    ManifestTextRequest, OpenUrlRequest, OttMarksRequest, ReconstructRequest,
+    AnalyzeRenditionRequest, AnalyzeVariantRequest, ComputedSegmentsRequest, EmptyWorkspaceRequest,
+    EventsRequest, ManifestTextRequest, OpenUrlRequest, OttMarksRequest, ReconstructRequest,
     SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest, VariantsRequest,
     WorkspaceUsageRequest,
 };
@@ -66,13 +66,14 @@ use super::{
     UnsupportedReason, VideoFrames, VideoInfo, VideoSettings, ViewExport, ViewRect,
 };
 use super::{
-    AlignmentPage, AlignmentRow, BoxPosView, CleanupSummary, EventKindName, EventOrder, EventPage,
+    AddressingName, AlignmentPage, AlignmentRow, BoxPosView, CleanupSummary, ComputedPage,
+    ComputedSegmentLine, DashContentName, DashRepInfo, EventKindName, EventOrder, EventPage,
     EventSourceView, EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef,
     ManifestText, Mp4Settings, NetErrorName, NetFailure, NetworkSettings, OttEventBucket,
-    OttFormatName, OttMarks, OttSettings, PsiPacketView, RenditionKindName, RenditionSummaryRow,
-    SegmentBrief, SegmentDetail, SegmentMarkName, SegmentPage, SegmentStateName, SegmentUnit,
-    SegmentUnitKind, SegmentView, VariantSummaryRow, VariantsSummary, WorkspaceSettings,
-    WorkspaceUsageView,
+    OttFormatName, OttMarks, OttSettings, PeriodSummary, PsiPacketView, RenditionKindName,
+    RenditionSummaryRow, SegmentBrief, SegmentDetail, SegmentMarkName, SegmentOriginName,
+    SegmentPage, SegmentStateName, SegmentUnit, SegmentUnitKind, SegmentView, SetSummary,
+    VariantSummaryRow, VariantsSummary, WorkspaceSettings, WorkspaceUsageView,
 };
 use super::{
     BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName, BoxPage,
@@ -324,6 +325,15 @@ pub const TYPES: &[TypeEntry] = contract_types![
     AlignmentPage,
     WorkspaceUsageView,
     CleanupSummary,
+    // DASH (M8d).
+    SegmentOriginName,
+    DashContentName,
+    AddressingName,
+    DashRepInfo,
+    PeriodSummary,
+    SetSummary,
+    ComputedSegmentLine,
+    ComputedPage,
     // MP4 (M8b).
     BmffKindName,
     BoxScopeRef,
@@ -415,6 +425,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     ManifestTextRequest,
     VariantsRequest,
     SegmentAlignmentRequest,
+    ComputedSegmentsRequest,
     WorkspaceUsageRequest,
     EmptyWorkspaceRequest,
     BoxesRequest,

@@ -79,6 +79,7 @@ function iconOf(node: StructureNode): TreeIcon {
     case "transport_stream":
     case "other":
     case "manifest":
+    case "period":
     case "bmff":
     case "movie":
     case "init_segment":
@@ -95,6 +96,19 @@ function iconOf(node: StructureNode): TreeIcon {
         default:
           return "data";
       }
+    case "adaptation_set":
+      switch (k.content) {
+        case "video":
+        case "audio":
+          return k.content;
+        case "text":
+          return "sub";
+        default:
+          return "data";
+      }
+    case "dash_representation":
+    case "event_stream":
+      return "data";
     case "variant":
       return "video";
     case "rendition":

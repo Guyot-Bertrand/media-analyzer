@@ -196,7 +196,7 @@ impl TextExport {
         if let Some(t) = f.text.as_deref().filter(|t| !t.trim().is_empty()) {
             parts.push(self.with(messages::EXPORT_FILTER_TEXT, vec![("text", text(t))]));
         }
-        if let Some(m) = f.manifest {
+        if let Some(m) = &f.manifest {
             // Même texte que la pastille du rapport (`report-line-filter`) : numéro de ligne
             // groupé par milliers et nom court de la playlist de l'interface.
             parts.push(self.with(
@@ -566,7 +566,11 @@ mod tests {
             runs: vec![0],
         };
         let at = |playlist, line| ReportFilter {
-            manifest: Some(ManifestPos { playlist, line }),
+            manifest: Some(ManifestPos {
+                playlist,
+                line,
+                path: None,
+            }),
             ..ReportFilter::default()
         };
         let fr = TextExport::new(Locale::Fr);

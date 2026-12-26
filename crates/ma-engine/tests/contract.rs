@@ -759,7 +759,11 @@ fn example(request: &str, field: &str) -> serde_json::Value {
         "kinds" => serde_json::json!([]),
         "mode" => v(&NavMode::All),
         "from" if request == "EventsRequest" => serde_json::json!(1),
-        "from" if request == "SegmentsRequest" || request == "SegmentAlignmentRequest" => {
+        "from"
+            if request == "SegmentsRequest"
+                || request == "SegmentAlignmentRequest"
+                || request == "ComputedSegmentsRequest" =>
+        {
             serde_json::json!(0)
         }
         "from" => v(&ReportFrom::Start),
@@ -861,6 +865,7 @@ fn every_request_parses_from_its_required_fields_only() {
         ManifestTextRequest,
         VariantsRequest,
         SegmentAlignmentRequest,
+        ComputedSegmentsRequest,
         WorkspaceUsageRequest,
         EmptyWorkspaceRequest,
         BoxesRequest,
@@ -956,7 +961,8 @@ fn method_table_is_exact() {
         ExportReportRequest, ExportViewRequest, OpenUrlRequest, AnalyzeVariantRequest,
         AnalyzeRenditionRequest, SegmentsRequest, SegmentDetailRequest, EventsRequest,
         OttMarksRequest, ReconstructRequest, ManifestTextRequest, VariantsRequest,
-        SegmentAlignmentRequest, WorkspaceUsageRequest, EmptyWorkspaceRequest, BoxesRequest,
+        SegmentAlignmentRequest, ComputedSegmentsRequest,
+        WorkspaceUsageRequest, EmptyWorkspaceRequest, BoxesRequest,
         BoxDetailRequest, BoxBytesRequest, Mp4SummaryRequest, SetInitSegmentRequest,
         BoxMapRequest, InterleaveRequest, FragmentTimelineRequest, BoxGroupsRequest,
         BoxGotoRequest, BoxSearchRequest, DownloadStartRequest, DownloadCancelRequest,

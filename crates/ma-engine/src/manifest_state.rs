@@ -29,9 +29,12 @@ use std::time::{Duration, Instant};
 use ma_core::{Message, MessageSink, Param, Severity, Signal};
 use ma_open::Resolver;
 use ma_open::ott::{
-    AlignmentTable, ControlEvent, ControlOptions, ManifestControl, OttManifest, Reconstructed,
+    AlignmentTable, ControlEvent, ControlOptions, DashControl, ManifestControl, OttManifest,
+    Reconstructed,
 };
 use ma_store::{RunId, RunKind, RunStatus, Store};
+
+use crate::ott_dash::DashState;
 
 /// Messages du contrôle gardés avant d'être recopiés dans les bases (ou au plus tard après
 /// [`DELIVER_EVERY`]).
@@ -98,6 +101,8 @@ struct Batch {
 /// État de manifeste partagé (voir le module).
 pub(crate) struct ManifestState {
     pub manifest: Arc<OttManifest>,
+    /// Partie DASH ; `None` pour une playlist HLS.
+    pub dash: Option<DashState>,
     delivery: Mutex<Delivery>,
     /// Sérialise les recopies dans les bases (ordre des messages gardé, hors du verrou des
     /// messages).
@@ -159,9 +164,15 @@ impl ManifestState {
         manifest: Arc<OttManifest>,
         tolerance_ms: f64,
         control_client: Arc<ma_net::HttpClient>,
+        dash: Option<DashState>,
     ) -> Arc<ManifestState> {
-        let alignment = AlignmentTable::from_manifest(&manifest).unwrap_or_default();
-        Arc::new(ManifestState {
+        // DASH : table formée par les groupes que rend le contrôle.
+        let alignment = match dash {
+            Some(_) => AlignmentTable::default(),
+            None => AlignmentTable::from_manifest(&manifest).unwrap_or_default(),
+        };
+        let state = Arc::new(ManifestState {
+            dash,
             delivery: Mutex::new(Delivery {
                 messages: manifest.finding_messages(),
                 sinks: Vec::new(),
@@ -181,7 +192,18 @@ impl ManifestState {
             control_tolerance_ms: tolerance_ms,
             control_client,
             tick: Mutex::new(None),
-        })
+        });
+        if let Some(d) = &state.dash {
+            // Constats d'index : une fois par session, trouvés par l'ouverture d'une Representation
+            // ou par le contrôle.
+            let to = Arc::downgrade(&state);
+            d.indexes.on_finding(Arc::new(move |m| {
+                if let Some(s) = to.upgrade() {
+                    s.push(vec![m]);
+                }
+            }));
+        }
+        state
     }
 
     /// Rappel d'avancée du contrôle (celui de la dernière session ouverte sur ce manifeste).
@@ -198,14 +220,19 @@ impl ManifestState {
     }
 
     /// Lance le contrôle sur un fil `ma-manifest` (`resolver` : son jeton est
-    /// [`ManifestState::control_cancel`]). Fil impossible à créer : contrôle arrêté sans
-    /// conclure.
-    pub(crate) fn start_control(self: &Arc<Self>, resolver: Arc<dyn Resolver>, reconstruct: bool) {
+    /// [`ManifestState::control_cancel`]). DASH : la suite de la variante `first` est lue avant les
+    /// autres. Fil impossible à créer : contrôle arrêté sans conclure.
+    pub(crate) fn start_control(
+        self: &Arc<Self>,
+        resolver: Arc<dyn Resolver>,
+        reconstruct: bool,
+        first: Option<u32>,
+    ) {
         let state = Arc::clone(self);
         let opts = ControlOptions {
             reconstruct_live: reconstruct,
             only: None,
-            first: None,
+            first,
             align_tolerance_ms: self.control_tolerance_ms,
         };
         let spawned = thread::Builder::new()
@@ -220,12 +247,8 @@ impl ManifestState {
         let mut pending: Vec<Message> = Vec::new();
         let mut last = Instant::now();
         let mut complete = false;
-        ManifestControl::run(
-            &self.manifest,
-            opts,
-            resolver,
-            &self.control_cancel,
-            &mut |e| match e {
+        {
+            let mut sink = |e| match e {
                 ControlEvent::Message(m) => {
                     if RECONSTRUCT_IDS.contains(&m.id)
                         && let Some(v) = variant_of(&m)
@@ -241,6 +264,10 @@ impl ManifestState {
                 }
                 ControlEvent::Reconstructed { variant, result } => {
                     lock(&self.reconstructed).insert(variant, result);
+                    if self.dash.is_some() {
+                        lock(&self.settled).insert(variant);
+                        self.control_done.notify();
+                    }
                 }
                 ControlEvent::Alignment {
                     seq,
@@ -248,10 +275,17 @@ impl ManifestState {
                     first_pts,
                     frame_duration,
                 } => lock(&self.alignment).record(seq, variant, first_pts, frame_duration),
-                // DASH : branché avec le contrôle d'un MPD (Tâche 13 de M8d).
-                ControlEvent::Indexed { .. }
-                | ControlEvent::AlignmentGroups(_)
-                | ControlEvent::AlignmentBase { .. } => {}
+                ControlEvent::Indexed { rep, index } => {
+                    if let Some(d) = &self.dash {
+                        d.indexed(rep, &index);
+                    }
+                }
+                ControlEvent::AlignmentGroups(groups) => {
+                    *lock(&self.alignment) = AlignmentTable::grouped(groups);
+                }
+                ControlEvent::AlignmentBase { variant } => {
+                    lock(&self.alignment).set_base(variant);
+                }
                 ControlEvent::ReconstructionDone => {
                     self.phase1_done.store(true, Ordering::SeqCst);
                     self.control_done.notify();
@@ -263,8 +297,21 @@ impl ManifestState {
                     lock(&self.delivery).progress.fraction = p;
                     self.tick();
                 }
-            },
-        );
+            };
+            let cancel = &*self.control_cancel;
+            match &self.dash {
+                Some(d) => DashControl::run_at(
+                    &self.manifest,
+                    opts,
+                    &d.indexes,
+                    resolver,
+                    cancel,
+                    d.clock.as_ref(),
+                    &mut sink,
+                ),
+                None => ManifestControl::run(&self.manifest, opts, resolver, cancel, &mut sink),
+            }
+        }
         self.push(pending);
         let end = if complete {
             ControlEnd::Complete
@@ -421,6 +468,15 @@ impl ManifestState {
         out
     }
 
+    /// Parcourt les messages gardés, une fois, sans les copier.
+    pub(crate) fn fold<T>(&self, init: T, mut f: impl FnMut(&mut T, &Message)) -> T {
+        let mut out = init;
+        for m in &lock(&self.delivery).messages {
+            f(&mut out, m);
+        }
+        out
+    }
+
     pub(crate) fn progress(&self) -> ControlProgress {
         lock(&self.delivery).progress
     }
@@ -481,7 +537,8 @@ mod tests {
         .expect("manifeste");
         let client =
             Arc::new(ma_net::HttpClient::new(ma_net::HttpConfig::default()).expect("client"));
-        let state = ManifestState::new(manifest, 0.0, client);
+        let family = manifest.format.family();
+        let state = ManifestState::new(manifest, 0.0, client, None);
         let ws = Arc::new(ma_store::Workspace::temporary().expect("espace"));
         let store = ws
             .create_store(ma_store::StoreOptions::default())
@@ -495,7 +552,7 @@ mod tests {
                     state.push(vec![Message::new(
                         &DEF,
                         Severity::Warning,
-                        Family::Hls,
+                        family,
                         "Variant",
                     )]);
                 }

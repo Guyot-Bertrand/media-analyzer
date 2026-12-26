@@ -484,6 +484,10 @@ pub(crate) fn fragment_segments(
             events: u32::try_from(events).unwrap_or(u32::MAX),
             first_frame: r.first_frame,
             marks: Vec::new(),
+            origin: None,
+            period: None,
+            number: None,
+            time: None,
         });
     }
     Ok(SegmentPage {

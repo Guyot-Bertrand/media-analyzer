@@ -17,21 +17,23 @@ use std::sync::Arc;
 use ma_core::{Param, Severity};
 use ma_open::MediaFile;
 use ma_open::ott::{
-    OttManifest, RenditionKind, SegmentOrigin, SegmentRow, SegmentState, SegmentTable, VariantRef,
-    dash_event_frame,
+    OttFormat, OttManifest, RenditionKind, SegmentOrigin, SegmentRow, SegmentState, SegmentTable,
+    VariantRef, dash_event_frame,
 };
 use ma_store::{EventFilter, EventKind, EventRow, EventSource, ReadLane};
 
 use crate::api::{
-    AlignmentPage, AlignmentRow, ApiError, BoxPosView, EventKindName, EventOrder, EventPage,
-    EventSourceView, EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef,
-    ManifestText, NodeKind, NodeState, OttEventBucket, OttFormatName, OttMarks, PsiPacketView,
-    RenditionKindName, RenditionSummaryRow, RequestField, SegmentBrief, SegmentDetail,
-    SegmentMarkName, SegmentPage, SegmentStateName, SegmentUnit, SegmentUnitKind, SegmentView,
-    Structure, StructureNode, UnsupportedReason, VariantSummaryRow, VariantsSummary,
+    AlignmentPage, AlignmentRow, ApiError, BoxPosView, ComputedPage, EventKindName, EventOrder,
+    EventPage, EventSourceView, EventView, ManifestLine, ManifestLineKind, ManifestPos,
+    ManifestRef, ManifestText, NodeKind, NodeState, OttEventBucket, OttFormatName, OttMarks,
+    PsiPacketView, RenditionKindName, RenditionSummaryRow, RequestField, SegmentBrief,
+    SegmentDetail, SegmentMarkName, SegmentOriginName, SegmentPage, SegmentStateName, SegmentUnit,
+    SegmentUnitKind, SegmentView, Structure, StructureNode, UnsupportedReason, VariantSummaryRow,
+    VariantsSummary,
 };
 use crate::convert;
 use crate::manifest_state::{ManifestState, segment_of, variant_of};
+use crate::ott_dash::{self, DashState, LazyReps};
 
 /// Lignes au plus d'une page de segments ou d'événements.
 pub const MAX_OTT_PAGE: u32 = 500;
@@ -65,7 +67,10 @@ pub(crate) fn not_ott() -> ApiError {
 }
 
 /// Texte d'un paramètre.
-fn text_param<'a, K: AsRef<str>>(params: &'a [(K, Param)], key: &str) -> Option<&'a str> {
+pub(crate) fn text_param<'a, K: AsRef<str>>(
+    params: &'a [(K, Param)],
+    key: &str,
+) -> Option<&'a str> {
     params.iter().find_map(|(k, v)| match v {
         Param::Text(t) if k.as_ref() == key => Some(t.as_str()),
         _ => None,
@@ -73,7 +78,7 @@ fn text_param<'a, K: AsRef<str>>(params: &'a [(K, Param)], key: &str) -> Option<
 }
 
 /// Entier d'un paramètre.
-fn uint_param<K: AsRef<str>>(params: &[(K, Param)], key: &str) -> Option<u64> {
+pub(crate) fn uint_param<K: AsRef<str>>(params: &[(K, Param)], key: &str) -> Option<u64> {
     params.iter().find_map(|(k, v)| match v {
         Param::UInt(n) if k.as_ref() == key => Some(*n),
         Param::Int(n) if k.as_ref() == key => u64::try_from(*n).ok(),
@@ -106,18 +111,30 @@ pub(crate) fn playlist_key(r: ManifestRef) -> String {
     }
 }
 
-/// Position d'un message de manifeste (paramètres `playlist` et `line`, RPT.POS.01).
-pub(crate) fn message_manifest_pos<K: AsRef<str>>(params: &[(K, Param)]) -> Option<ManifestPos> {
+/// Playlist et ligne d'un message de manifeste (paramètres `playlist` et `line`).
+fn manifest_line<K: AsRef<str>>(params: &[(K, Param)]) -> Option<(ManifestRef, u32)> {
     let playlist = playlist_ref(text_param(params, "playlist")?)?;
     let line = u32::try_from(uint_param(params, "line")?).ok()?;
-    Some(ManifestPos { playlist, line })
+    Some((playlist, line))
+}
+
+/// Position d'un message de manifeste (RPT.POS.01) ; dans un MPD, avec son élément (paramètre
+/// `path`, RPT.POS.02).
+pub(crate) fn message_manifest_pos<K: AsRef<str>>(params: &[(K, Param)]) -> Option<ManifestPos> {
+    let (playlist, line) = manifest_line(params)?;
+    Some(ManifestPos {
+        playlist,
+        line,
+        path: text_param(params, "path").map(str::to_owned),
+    })
 }
 
 /// Segment de la table de la variante ouverte qui porte un message (RPT.POS.01) : par sa
 /// position, sinon par ses paramètres `segment` et `number` (séquence), vérifiés contre la
-/// table ; un message d'une autre variante n'a pas de segment.
+/// table ; un message d'une autre variante n'a pas de segment. DASH : [`ott_dash::OpenReps`].
 pub(crate) fn message_segment(
     media: &dyn MediaFile,
+    dash: &LazyReps,
     params: &[(String, Param)],
     offset: Option<u64>,
 ) -> Option<u32> {
@@ -133,6 +150,9 @@ pub(crate) fn message_segment(
     let table = ott.table.as_ref()?;
     if let Some(o) = offset {
         return table.locate(o);
+    }
+    if ott.manifest.dash().is_some() {
+        return dash.get(media)?.segment(table, params);
     }
     let variant = uint_param(params, "variant");
     if let (Some(v), Some(VariantRef::Variant(open))) = (variant, ott.variant)
@@ -170,6 +190,7 @@ pub(crate) fn message_box_pos(
                     Some(SegmentUnit {
                         kind: SegmentUnitKind::Fragment,
                         number,
+                        period: None,
                     }),
                 )
             } else {
@@ -179,7 +200,8 @@ pub(crate) fn message_box_pos(
                     row.virt.start,
                     Some(SegmentUnit {
                         kind: SegmentUnitKind::Segment,
-                        number: row.seq,
+                        number: ott_dash::shown_number(&row),
+                        period: row.dash.map(|d| d.period),
                     }),
                 )
             }
@@ -328,6 +350,11 @@ pub(crate) fn segments(
     let video = shown_video(media, video);
     let program = video.and_then(|v| program_of(media, v));
     let se = |e: ma_store::StoreError| convert::store_error(&e);
+    // DASH : `seq` n'est pas un numéro ; les messages du contrôle sont placés en une passe.
+    let dash = LazyReps::default();
+    let placed = state
+        .filter(|s| s.dash.is_some())
+        .and_then(|s| Some(ott_dash::row_counts(s, dash.get(media)?, &table)));
     let mut rows = Vec::new();
     for r in table.rows(from, count.min(MAX_OTT_PAGE)) {
         if cancel() {
@@ -349,7 +376,11 @@ pub(crate) fn segments(
         let (mut errors, mut warnings) = store
             .span_counts(ReadLane::Query, r.virt.clone(), frames)
             .map_err(se)?;
-        if let (Some(s), Some(v)) = (state, open_variant) {
+        if let Some(placed) = &placed {
+            let (e, w) = placed.get(&r.index).copied().unwrap_or_default();
+            errors += e;
+            warnings += w;
+        } else if let (Some(s), Some(v)) = (state, open_variant) {
             let (e, w) = s.counts(|m| {
                 variant_of(m) == Some(v)
                     && segment_of(m).is_some()
@@ -364,6 +395,7 @@ pub(crate) fn segments(
             .event_count(ReadLane::Query, Some(filter_of(r.index, &r.virt)))
             .map_err(se)?;
         let (state_name, error) = state_name(&r.state);
+        let (period, number, time) = ott_dash::place(r.dash);
         rows.push(SegmentView {
             index: r.index,
             seq: r.seq,
@@ -381,6 +413,14 @@ pub(crate) fn segments(
             events: u32::try_from(events).unwrap_or(u32::MAX),
             first_frame,
             marks: marks(&r),
+            origin: Some(match r.origin {
+                SegmentOrigin::Listed { .. } => SegmentOriginName::Listed,
+                SegmentOrigin::Reconstructed => SegmentOriginName::Reconstructed,
+                SegmentOrigin::Computed => SegmentOriginName::Computed,
+            }),
+            period,
+            number,
+            time,
         });
     }
     Ok(SegmentPage {
@@ -861,10 +901,14 @@ pub(crate) fn frame_segment(
     let info = media.frame_info(video, decode_idx).ok()??;
     let index = table.locate(info.offset)?;
     let row = table.rows(index, 1).into_iter().next()?;
+    let (period, number, time) = ott_dash::place(row.dash);
     Some(SegmentBrief {
         index,
         seq: row.seq,
         uri: row.uri,
+        period,
+        number,
+        time,
     })
 }
 
@@ -944,10 +988,9 @@ fn line_counts(state: &ManifestState, playlist: ManifestRef) -> BTreeMap<u32, (u
     let key = playlist_key(playlist);
     let mut per_line: BTreeMap<u32, (u32, u32, u32)> = BTreeMap::new();
     for msg in &state.messages() {
-        if let Some(pos) =
-            message_manifest_pos(&msg.params).filter(|p| playlist_key(p.playlist) == key)
+        if let Some((_, line)) = manifest_line(&msg.params).filter(|(p, _)| playlist_key(*p) == key)
         {
-            let c = per_line.entry(pos.line).or_default();
+            let c = per_line.entry(line).or_default();
             match msg.severity {
                 Severity::Error => c.0 += 1,
                 Severity::Warning => c.1 += 1,
@@ -999,6 +1042,8 @@ pub(crate) fn manifest_text(
             errors,
             warnings,
             infos,
+            fold_end: None,
+            path: None,
         }
     };
     let recon_pair = |segment: u32, p: &ma_open::ott::SegmentPlan| {
@@ -1012,11 +1057,16 @@ pub(crate) fn manifest_text(
             errors: 0,
             warnings: 0,
             infos: 0,
+            fold_end: None,
+            path: None,
         })
     };
     let mut lines = Vec::with_capacity(original.len());
     let Some(r) = recon else {
         lines.extend(original.iter().enumerate().map(|(k, t)| line_of(k, t)));
+        if let Some(model) = m.dash().filter(|_| !original_lines) {
+            ott_dash::mark_lines(model, &mut lines);
+        }
         return Ok(ManifestText {
             uri,
             lines,
@@ -1102,7 +1152,7 @@ fn location_text(m: &OttManifest) -> String {
     }
 }
 
-fn rendition_kind(k: RenditionKind) -> RenditionKindName {
+pub(crate) fn rendition_kind(k: RenditionKind) -> RenditionKindName {
     match k {
         RenditionKind::Audio => RenditionKindName::Audio,
         RenditionKind::Video => RenditionKindName::Video,
@@ -1127,20 +1177,31 @@ pub(crate) fn variants(
     tolerance_ms: f64,
 ) -> VariantsSummary {
     let m = &state.manifest;
+    let dash = state.dash.as_ref();
+    let tally = dash.map(|_| ott_dash::Tally::of(state));
     let misaligned = misaligned_by_variant(state, tolerance_ms);
     let variants = m
         .variants
         .iter()
         .map(|v| {
-            let (errors, warnings) = state.counts(|msg| variant_of(msg) == Some(v.id));
+            let which_of = VariantRef::Variant(v.id);
+            let (errors, warnings) = match &tally {
+                Some(t) => t.which(which_of),
+                None => state.counts(|msg| variant_of(msg) == Some(v.id)),
+            };
+            let rep = dash.and_then(|d| Some((d, d.rep(which_of)?)));
+            let info = rep.map(|(d, r)| d.rep_info(r));
             VariantSummaryRow {
                 variant: v.id,
                 label: variant_label(v),
                 bandwidth: v.bandwidth,
                 resolution: v.resolution,
                 codecs: v.codecs.clone(),
-                segments: v.segments,
-                listed_s: v.listed_duration,
+                // DASH : jamais `v.segments`, qui ignore la fenêtre d'un direct.
+                segments: info
+                    .as_ref()
+                    .map_or(v.segments, |i| i.segments.unwrap_or(0)),
+                listed_s: rep.map_or(v.listed_duration, |(d, r)| d.covered_s(r)),
                 // Pas encore mesurée (M1 de la revue) : jamais une estimation.
                 reconstructed_s: None,
                 led: led(errors, warnings, state.control_ended()),
@@ -1150,6 +1211,7 @@ pub(crate) fn variants(
                 error: v.error.as_ref().map(convert::net_short),
                 analyzed: which == Some(VariantRef::Variant(v.id)),
                 misaligned: misaligned.get(&v.id).copied().unwrap_or(0),
+                dash: info,
             }
         })
         .collect();
@@ -1158,11 +1220,14 @@ pub(crate) fn variants(
         .iter()
         .map(|r| {
             let key = format!("rendition:{}", r.id);
-            let (errors, warnings) = state.counts(|msg| {
-                msg.params
-                    .iter()
-                    .any(|(k, p)| *k == "playlist" && matches!(p, Param::Text(t) if *t == key))
-            });
+            let (errors, warnings) = match &tally {
+                Some(t) => t.which(VariantRef::Rendition(r.id)),
+                None => state.counts(|msg| {
+                    msg.params
+                        .iter()
+                        .any(|(k, p)| *k == "playlist" && matches!(p, Param::Text(t) if *t == key))
+                }),
+            };
             RenditionSummaryRow {
                 rendition: r.id,
                 kind: rendition_kind(r.kind),
@@ -1178,7 +1243,34 @@ pub(crate) fn variants(
         variants,
         renditions,
         tolerance_ms,
+        format: Some(match m.format {
+            OttFormat::Dash => OttFormatName::Dash,
+            _ => OttFormatName::Hls,
+        }),
+        periods: dash.map(DashState::periods),
+        sets: dash.map(DashState::sets),
     }
+}
+
+/// Page des segments calculés d'une variante (`Engine::computed_segments`).
+///
+/// # Errors
+/// `InvalidRequest { variant }`.
+pub(crate) fn computed_segments(
+    state: &ManifestState,
+    variant: u32,
+    from: u32,
+    count: u32,
+) -> Result<ComputedPage, ApiError> {
+    if let Some(d) = &state.dash {
+        return ott_dash::computed_segments(d, variant, from, count);
+    }
+    if variant as usize >= state.manifest.variants.len() {
+        return Err(ApiError::InvalidRequest {
+            field: RequestField::Variant,
+        });
+    }
+    Ok(ComputedPage::default())
 }
 
 /// Segments hors tolérance par variante (celles d'une même playlist partagent leur colonne).
@@ -1218,7 +1310,7 @@ pub(crate) fn alignment_page(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    let rows = table
+    let mut rows: Vec<AlignmentRow> = table
         .rows(from, count.min(MAX_OTT_PAGE), tolerance_ms)
         .into_iter()
         .map(|r| AlignmentRow {
@@ -1227,8 +1319,14 @@ pub(crate) fn alignment_page(
             starts_s: r.starts_s,
             offsets_ms: r.offsets_ms,
             out_of_tolerance: r.out_of_tolerance,
+            period: None,
+            number: None,
+            time: None,
         })
         .collect();
+    if let Some(d) = &state.dash {
+        ott_dash::place_alignment(d, &table.variants, &mut rows);
+    }
     AlignmentPage {
         variants: table.variants.clone(),
         shared: table.shared.clone(),
@@ -1239,7 +1337,7 @@ pub(crate) fn alignment_page(
     }
 }
 
-fn node(
+pub(crate) fn node(
     id: String,
     kind: NodeKind,
     errors: u64,
@@ -1300,6 +1398,9 @@ pub(crate) fn manifest_structure(
     which: Option<VariantRef>,
     indexed: bool,
 ) -> Structure {
+    if let Some(d) = &state.dash {
+        return ott_dash::structure(inner, state, d, which, indexed);
+    }
     let m = &state.manifest;
     let done = state.control_ended();
     let ts_root = matches!(inner.root.kind, NodeKind::TransportStream { .. });
@@ -1337,6 +1438,7 @@ pub(crate) fn manifest_structure(
                         .map(|r| u32::try_from(r.len()).unwrap_or(u32::MAX)),
                     // Pas encore mesurée : jamais une estimation.
                     reconstructed_s: None,
+                    dash: None,
                 },
                 errors,
                 warnings,
@@ -1360,6 +1462,7 @@ pub(crate) fn manifest_structure(
                 language: r.language.clone(),
                 name: r.name.clone(),
                 analyzed: which == Some(VariantRef::Rendition(r.id)),
+                dash: None,
             },
             errors,
             warnings,
@@ -1373,6 +1476,7 @@ pub(crate) fn manifest_structure(
             format: OttFormatName::Hls,
             live: m.live,
             encrypted: m.encrypted,
+            periods: None,
         },
         root_errors,
         root_warnings,
@@ -1704,7 +1808,8 @@ mod tests {
             message_manifest_pos(&p),
             Some(ManifestPos {
                 playlist: ManifestRef::Variant { variant: 0 },
-                line: 7
+                line: 7,
+                path: None,
             })
         );
         assert_eq!(message_manifest_pos(&p[..1]), None);

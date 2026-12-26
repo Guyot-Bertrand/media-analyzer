@@ -432,6 +432,18 @@ fn node_cells(kind: &NodeKind, program: Option<u16>) -> [Cell; 5] {
             Cell::Absent,
             codecs.clone().map_or(Cell::Absent, Cell::Plain),
         ],
+        NodeKind::Period { .. } => name_and_codec(Cell::Name("period", "Period"), None),
+        NodeKind::AdaptationSet { codecs, .. } => name_and_codec(
+            Cell::Name("adaptation_set", "AdaptationSet"),
+            codecs.as_ref(),
+        ),
+        NodeKind::DashRepresentation { codecs, .. } => name_and_codec(
+            Cell::Name("representation", "Representation"),
+            codecs.as_ref(),
+        ),
+        NodeKind::EventStream { .. } => {
+            name_and_codec(Cell::Name("event_stream", "EventStream"), None)
+        }
         NodeKind::Rendition { .. } => [
             Cell::Enum("rendition", msg::EXPORT_VIEW_KIND_RENDITION),
             Cell::Absent,
@@ -444,6 +456,12 @@ fn node_cells(kind: &NodeKind, program: Option<u16>) -> [Cell; 5] {
         | NodeKind::InitSegment { .. }
         | NodeKind::Track { .. } => mp4_cells(kind),
     }
+}
+
+/// Cellules d'un élément d'un MPD : son nom normatif et son codec.
+fn name_and_codec(name: Cell, codec: Option<&String>) -> [Cell; 5] {
+    let codec = codec.cloned().map_or(Cell::Absent, Cell::Plain);
+    [name, Cell::Absent, Cell::Absent, Cell::Absent, codec]
 }
 
 /// Cellules d'un nœud MP4 (M8b) : noms normatifs ; la colonne du PID porte le `track_ID` d'une

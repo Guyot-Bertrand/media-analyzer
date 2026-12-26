@@ -433,6 +433,7 @@ fn report_row_has_manifest_line() {
         Some(ManifestPos {
             playlist: ManifestRef::Variant { variant: 0 },
             line: u32::try_from(line).unwrap(),
+            path: None,
         })
     );
 }
@@ -488,6 +489,15 @@ fn export_text(t: &common::TestEngine, id: SessionId, filter: ReportFilter) -> S
     std::fs::read_to_string(&path).expect("export lu")
 }
 
+/// Ligne `line` de la playlist `playlist`.
+fn line_of(playlist: ManifestRef, line: u32) -> ManifestPos {
+    ManifestPos {
+        playlist,
+        line,
+        path: None,
+    }
+}
+
 /// Filtre du rapport par ligne de manifeste (Tâche 17c) : pages, compteurs, groupes et export
 /// ne gardent que les messages de cette ligne de cette playlist, combinés aux autres critères ;
 /// une playlist ou une ligne sans message ne rend rien.
@@ -508,26 +518,30 @@ fn report_filters_by_manifest_line() {
         .rows
         .iter()
         .filter(|r| r.description.id == "hls-extinf-over-target")
-        .filter_map(|r| r.manifest)
+        .filter_map(|r| r.manifest.clone())
         .collect();
     assert_eq!(over.len(), 2, "{over:?}");
-    let pos = over[0];
+    let pos = &over[0];
     let on = |extra: ReportFilter| ReportFilter {
-        manifest: Some(pos),
+        manifest: Some(pos.clone()),
         ..extra
     };
     let want: Vec<u64> = all
         .rows
         .iter()
-        .filter(|r| r.manifest == Some(pos))
+        .filter(|r| r.manifest.as_ref() == Some(pos))
         .map(|r| r.seq)
         .collect();
     let got = page(on(ReportFilter::default()));
     assert_eq!(got.rows.iter().map(|r| r.seq).collect::<Vec<_>>(), want);
     assert_eq!(got.total, want.len() as u64);
-    assert!(got.rows.iter().all(|r| r.manifest == Some(pos)));
+    assert!(got.rows.iter().all(|r| r.manifest.as_ref() == Some(pos)));
     // L'autre ligne en message n'y est pas.
-    assert!(got.rows.iter().all(|r| r.manifest != Some(over[1])));
+    assert!(
+        got.rows
+            .iter()
+            .all(|r| r.manifest.as_ref() != Some(&over[1]))
+    );
     let severity = got.rows[0].severity;
     let counts = value(
         &t,
@@ -572,14 +586,8 @@ fn report_filters_by_manifest_line() {
     );
     // Playlist inconnue, ligne sans message.
     for p in [
-        ManifestPos {
-            playlist: ManifestRef::Variant { variant: 9 },
-            line: pos.line,
-        },
-        ManifestPos {
-            playlist: pos.playlist,
-            line: 100_000,
-        },
+        line_of(ManifestRef::Variant { variant: 9 }, pos.line),
+        line_of(pos.playlist, 100_000),
     ] {
         let none = ReportFilter {
             manifest: Some(p),
@@ -633,6 +641,7 @@ fn manifest_line_counts_its_muted_occurrences() {
         let pos = ManifestPos {
             playlist: ManifestRef::Variant { variant: 0 },
             line,
+            path: None,
         };
         let filter = ReportFilter {
             manifest: Some(pos),

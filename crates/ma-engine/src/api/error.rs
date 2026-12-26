@@ -256,6 +256,11 @@ pub enum ApiError {
     Download {
         message: MsgRef,
     },
+    /// Ajout v1 (M8d) : MPD reconnu mais refusé par sa lecture (`dash-xml-malformed`,
+    /// `dash-not-mpd`, `dash-doctype-refused`, `dash-too-large`, `dash-encoding-unsupported`).
+    Manifest {
+        message: MsgRef,
+    },
 }
 
 impl NetFailure {
@@ -370,7 +375,8 @@ impl ApiError {
             | Self::Workspace { message }
             | Self::Internal { message }
             | Self::InitIncompatible { message }
-            | Self::Download { message } => message.clone(),
+            | Self::Download { message }
+            | Self::Manifest { message } => message.clone(),
         }
     }
 }

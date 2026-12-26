@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { JSX } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { Structure } from "@contract";
+import type { Structure, StructureNode } from "@contract";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticOpeningSession, syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
@@ -401,6 +401,32 @@ describe("OTT nodes", () => {
     expect(screen.getByTestId("tree-footer")).toHaveTextContent(
       "3 variantes · 1 rendu",
     );
+  });
+
+  test("an MPD shows its Periods, AdaptationSets and Representations by their element names", async () => {
+    const node = (id: string, kind: StructureNode["kind"], children: StructureNode[] = []): StructureNode => ({
+      id, kind, state: "ok", errors: 0, warnings: 0, children,
+    });
+    const set = { type: "adaptation_set", period: 0, codecs: null, addressing: null, lang: null, protected: false } as const;
+    const tree: Structure = {
+      generation: 1,
+      root: node("manifest", { type: "manifest", format: "dash", live: false, encrypted: false, periods: 1 }, [
+        node("period:0", { type: "period", period: 0, id: null, start_s: 0, duration_s: 12 }, [
+          node("aset:0:0", { ...set, aset: 0, content: "video" }, [ottVariant(0)]),
+          node("aset:0:1", { ...set, aset: 1, content: "text" }, [
+            node("rep:0:1:0", { type: "dash_representation", period: 0, aset: 1, rep_id: "st", bandwidth: null, codecs: null }),
+          ]),
+          node("events:0:0", { type: "event_stream", period: 0, stream: 0, scheme: null, events: 2 }),
+        ]),
+      ]),
+    };
+    renderWithApp(<Harness />, { transport: ott(tree), state: READY });
+    await waitFor(() => expect(rows().length).toBeGreaterThan(1));
+    expect(label("manifest")).toMatch(/^DASH/);
+    expect(label("period:0")).toBe("Period[0]");
+    expect(label("aset:0:0")).toBe("AdaptationSet[0]");
+    expect(label("rep:0:1:0")).toBe("Representation[st]");
+    expect(label("events:0:0")).toBe("EventStream[0]");
   });
 
   test("a variant tells its listed and reconstructed durations, or its reconstructed segment count while unmeasured", async () => {

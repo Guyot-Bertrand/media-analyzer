@@ -937,6 +937,7 @@ fn report_box_pos_round_trip() {
         Some(SegmentUnit {
             kind: SegmentUnitKind::Fragment,
             number: segs.rows[0].seq,
+            period: None,
         }),
         "{pos:?}"
     );

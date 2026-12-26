@@ -24,9 +24,9 @@ use ma_engine::api::{
     TrHistogramRequest, WaitFrameRequest, ts,
 };
 use ma_engine::api::{
-    BoxBytesRequest, BoxDetailRequest, BoxesRequest, EventsRequest, ManifestTextRequest,
-    Mp4SummaryRequest, OpenUrlRequest, OttMarksRequest, SegmentAlignmentRequest,
-    SegmentDetailRequest, SegmentsRequest, VariantsRequest,
+    BoxBytesRequest, BoxDetailRequest, BoxesRequest, ComputedSegmentsRequest, EventsRequest,
+    ManifestTextRequest, Mp4SummaryRequest, OpenUrlRequest, OttMarksRequest,
+    SegmentAlignmentRequest, SegmentDetailRequest, SegmentsRequest, VariantsRequest,
 };
 use ma_engine::api::{
     BoxGotoRequest, BoxGroupsRequest, BoxMapRequest, BoxSearchRequest, FragmentTimelineRequest,
@@ -68,6 +68,7 @@ fn recordings() -> Vec<(String, String)> {
             let mut r = record_mock::RECORDED.to_vec();
             r.extend(record_mock::MP4_RECORDED);
             r.push(record_mock::HLS);
+            r.push(record_mock::DASH);
             r.sort_unstable();
             r
         },
@@ -119,7 +120,7 @@ macro_rules! dispatch {
 }
 
 /// Méthodes appelées par le scénario de `record_mock`.
-const SCENARIO_METHODS: [&str; 54] = [
+const SCENARIO_METHODS: [&str; 55] = [
     "set_settings",
     "open",
     "close",
@@ -166,6 +167,8 @@ const SCENARIO_METHODS: [&str; 54] = [
     "ott_marks",
     "manifest_text",
     "segment_alignment",
+    // Scénario DASH (M8d).
+    "computed_segments",
     // Scénario MP4 (M8b).
     "mp4_summary",
     "boxes",
@@ -252,6 +255,7 @@ fn recordings_deserialize_into_contract_types() {
                 ManifestTextRequest,
                 VariantsRequest,
                 SegmentAlignmentRequest,
+                ComputedSegmentsRequest,
                 Mp4SummaryRequest,
                 BoxesRequest,
                 BoxDetailRequest,
@@ -408,6 +412,15 @@ fn recordings_come_from_the_generated_corpus_only() {
             );
             continue;
         }
+        // Scénario DASH : dossier du corpus généré, servi en local.
+        if name == record_mock::DASH {
+            assert_eq!(file, record_mock::DASH_FILE);
+            let entry = ma_testkit::manifest(&name);
+            assert_eq!(entry.file, format!("{name}/{file}"));
+            assert!(!entry.big);
+            assert!(!text.contains("127.0.0.1"), "{name} : origine gardée");
+            continue;
+        }
         assert_eq!(file, ma_testkit::manifest(&name).file, "{name}");
         assert!(
             public.contains(&file),
@@ -487,13 +500,16 @@ fn recordings_are_fresh() {
             first_difference(&committed[name], &calm)
         );
     }
-    let hls = record_mock::record_hls();
-    assert!(
-        hls == committed[record_mock::HLS],
-        "{} : enregistrement périmé : cargo xtask mock record\n{}",
-        record_mock::HLS,
-        first_difference(&committed[record_mock::HLS], &hls)
-    );
+    for (name, fresh) in [
+        (record_mock::HLS, record_mock::record_hls()),
+        (record_mock::DASH, record_mock::record_dash()),
+    ] {
+        assert!(
+            fresh == committed[name],
+            "{name} : enregistrement périmé (`cargo xtask mock record`)\n{}",
+            first_difference(&committed[name], &fresh)
+        );
+    }
     for name in record_mock::MP4_RECORDED {
         let fresh = record_mock::record_mp4(name);
         assert!(

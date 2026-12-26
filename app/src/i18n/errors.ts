@@ -119,6 +119,7 @@ const TYPES = {
   internal: true,
   init_incompatible: true,
   download: true,
+  manifest: true,
 } as const satisfies Record<ApiError["type"], true>;
 
 /** Types connus d'`ApiError` (pour les tests d'exhaustivité). */
@@ -198,6 +199,8 @@ export function errorMessage(e: ApiError | TransportFailure): ErrorText {
       return none("err-init-incompatible");
     case "download":
       return none("err-download");
+    case "manifest":
+      return none("err-manifest");
     default: {
       const unknown: never = e;
       void unknown;
@@ -208,7 +211,7 @@ export function errorMessage(e: ApiError | TransportFailure): ErrorText {
 
 /**
  * Message du moteur qui précise une erreur (`decode`, `workspace`, `internal`,
- * `init_incompatible`, `download`), à rendre par
+ * `init_incompatible`, `download`, `manifest`), à rendre par
  * `useMsg` sous le message de `errorMessage` ; `null` pour les autres erreurs.
  */
 export function errorDetail(e: ApiError | TransportFailure): MsgRef | null {
@@ -219,6 +222,7 @@ export function errorDetail(e: ApiError | TransportFailure): MsgRef | null {
     case "internal":
     case "init_incompatible":
     case "download":
+    case "manifest":
       return e.message;
     default:
       return null;

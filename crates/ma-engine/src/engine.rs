@@ -51,11 +51,12 @@ use ma_decode::DecoderFactory;
 use ma_decode::{NavStats, Readiness};
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::{
-    NetResolver, VariantInput, VariantRef, manifest_media, open_manifest, reconstruct_variant,
+    DashClock, DashIndexes, NetResolver, OttManifest, SystemClock, VariantInput, VariantRef,
+    manifest_media, open_dash_manifest_bytes, open_manifest, reconstruct_variant,
 };
 use ma_open::{
     BackgroundReader, Input, Launch, Location, MediaFile, OpenError, OpenOptions, OpenStatus,
-    Opener, Registry, Resolver,
+    Opener, ReadIf, Registry, Resolver,
 };
 use ma_store::{
     CleanupReport, ReadLane, StoreOptions, Workspace, default_work_dir, shared_workspace,
@@ -97,6 +98,7 @@ use crate::lifecycle::{self, Journal};
 use crate::manifest_state::{ControlEnd, ManifestState};
 use crate::messages;
 use crate::ott::{self, OttCtx};
+use crate::ott_dash::DashState;
 use crate::query::QUERY_BUDGET;
 use crate::report;
 use crate::sched::{JobCtx, JobSpec, SHUTDOWN_TIMEOUT, Scheduler};
@@ -312,6 +314,8 @@ pub(crate) struct Core {
     /// Crochet de test : dossier de repli des espaces de `logs.work_dir`
     /// (`TestHooks::fallback_dir`).
     fallback_dir: Option<PathBuf>,
+    /// Horloge des directs DASH.
+    dash_clock: Arc<dyn DashClock>,
     /// Crochet de test : test « réseau » des dossiers de `logs.work_dir` (`TestHooks::is_remote`).
     is_remote: Option<crate::hooks::RemoteHook>,
     /// Téléchargements (`NET.DL.01`).
@@ -494,12 +498,20 @@ impl Core {
     /// `Failed`, ou jusqu'à sa fermeture.
     fn follow(self: &Arc<Self>, session: &Arc<Session>, plan: Plan) {
         let registry = Arc::new(self.registry());
-        // Manifeste HLS (tête `#EXTM3U`) : session de manifeste, jamais par l'ouvreur de
-        // fichiers (H4).
+        // Manifeste (HLS, tête `#EXTM3U` ; DASH, racine `MPD`) : session de manifeste, jamais par
+        // l'ouvreur de fichiers (H4).
         let forced_none = matches!(plan, Plan::Ask | Plan::Open { forced: None, .. });
-        if forced_none && self.is_manifest(&session.path) {
+        if forced_none {
             let loc = Location::File(session.path.clone());
-            return self.follow_manifest(session, &loc, false);
+            match sniff(&self.resolver, &loc) {
+                Ok(Sniffed::Hls) => return self.follow_manifest(session, &loc, false, None),
+                Ok(Sniffed::Mpd(read)) => {
+                    return self.follow_manifest(session, &loc, false, Some(read));
+                }
+                Err(SniffError::Mpd(e)) => return self.fail(session, convert::open_error(&e)),
+                // Illisible : l'ouvreur dit pourquoi.
+                Ok(Sniffed::Other) | Err(SniffError::Io(_)) => {}
+            }
         }
         match plan {
             Plan::Ask => self.ask(session, &registry),
@@ -769,12 +781,59 @@ fn decodable(media: &dyn MediaFile, video: u32) -> Result<(), ApiError> {
 }
 
 /// La playlist de `which` est lue en HTTP(S) : ce qu'elle cite l'est aussi (décision 11).
-fn cites_web(m: &ma_open::ott::OttManifest, which: VariantRef) -> bool {
+fn cites_web(m: &OttManifest, which: VariantRef) -> bool {
+    if m.dash().is_some() {
+        return false;
+    }
     let uri = match which {
         VariantRef::Variant(v) => m.variants.get(v as usize).map(|v| v.uri.as_str()),
         VariantRef::Rendition(r) => m.renditions.get(r as usize).and_then(|r| r.uri.as_deref()),
     };
     uri.is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"))
+}
+
+/// Nature d'une ressource à ouvrir ([`sniff`]).
+enum Sniffed {
+    Hls,
+    /// MPD, lu en entier.
+    Mpd(ReadIf),
+    Other,
+}
+
+/// Échec de [`sniff`].
+enum SniffError {
+    /// MPD refusé.
+    Mpd(OpenError),
+    Io(ma_io::IoError),
+}
+
+/// Nature de `loc` d'après son début, en **une** requête : playlist HLS (`#EXTM3U`, BOM UTF-8
+/// permis), MPD (alors lu en entier, il ne sera jamais relu : DASH.LIVE.01), ou autre chose
+/// (lecture abandonnée après sa tête).
+fn sniff(resolver: &Arc<dyn Resolver>, loc: &Location) -> Result<Sniffed, SniffError> {
+    let max = ma_open::ott::MAX_MPD_BYTES;
+    let read = match resolver.read_if(loc, max, ma_open::ott::sniff_mpd) {
+        Ok(r) => r,
+        // Seul un MPD est lu en entier.
+        Err(ma_io::IoError::Net {
+            kind: ma_io::NetErrorKind::TooLarge,
+            ..
+        }) => {
+            let limit = "MAX_MPD_BYTES";
+            let e = ma_open::ott::DashError::TooLarge { limit };
+            return Err(SniffError::Mpd(OpenError::Dash(e)));
+        }
+        Err(e) => return Err(SniffError::Io(e)),
+    };
+    let head = &read.bytes;
+    let text = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
+    Ok(if text.starts_with(b"#EXTM3U") {
+        Sniffed::Hls
+    } else if read.whole && ma_open::ott::is_mpd(head) {
+        Sniffed::Mpd(read)
+    } else {
+        Sniffed::Other
+    })
 }
 
 /// Média d'une session OTT, son état de manifeste et la piste vidéo montrée.
@@ -815,14 +874,31 @@ impl Core {
         }
     }
 
-    /// La tête de `path` est celle d'une playlist HLS (`#EXTM3U`, BOM UTF-8 permis).
-    fn is_manifest(&self, path: &Path) -> bool {
-        self.resolver
-            .read_head(&Location::File(path.to_owned()), 0..16)
-            .is_ok_and(|head| {
-                let head = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&head);
-                head.starts_with(b"#EXTM3U")
-            })
+    /// Manifeste `loc` et sa partie DASH : une playlist HLS, lue ici, ou le MPD déjà lu `mpd`.
+    /// L'heure d'un direct est fixée d'abord, à la réception du MPD.
+    fn read_manifest(
+        &self,
+        loc: &Location,
+        mpd: Option<ReadIf>,
+        resolver: &Arc<dyn Resolver>,
+        cancel: &AtomicBool,
+    ) -> Result<(Arc<OttManifest>, Option<DashState>), ApiError> {
+        let failed = |e: OpenError| convert::open_error(&e);
+        let Some(read) = mpd else {
+            return Ok((open_manifest(loc, resolver, cancel).map_err(failed)?, None));
+        };
+        let indexes = Arc::new(DashIndexes::default());
+        let clock = Arc::clone(&self.dash_clock);
+        indexes.live_time(clock.as_ref());
+        let manifest = open_dash_manifest_bytes(loc, read, cancel).map_err(failed)?;
+        // Avant le contrôle : un serveur sans `Range` n'envoie un fichier qu'une fois.
+        let workspace = self.session_workspace()?;
+        indexes
+            .whole_files(&workspace)
+            .map_err(|e| convert::workspace_error(&e))?;
+        let model = manifest.dash().ok_or_else(internal)?;
+        let dash = DashState::new(model, indexes, clock, cancel).ok_or(ApiError::Cancelled)?;
+        Ok((manifest, Some(dash)))
     }
 
     /// Client réseau selon les réglages `[network]` courants (reconstruit à chaque ouverture).
@@ -862,25 +938,33 @@ impl Core {
         })
     }
 
-    /// Manifeste `loc` : lu (annulable), état de manifeste créé, contrôle lancé, puis session de
-    /// la variante ouverte d'office (`OttManifest::auto_variant`) ou du manifeste seul.
-    fn follow_manifest(self: &Arc<Self>, session: &Arc<Session>, loc: &Location, remote: bool) {
+    /// Manifeste `loc` (MPD déjà lu : `mpd`) : lu (annulable), état de manifeste créé, contrôle
+    /// lancé, puis session de la variante ouverte d'office (`OttManifest::auto_variant`) ou du
+    /// manifeste seul.
+    fn follow_manifest(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        loc: &Location,
+        remote: bool,
+        mpd: Option<ReadIf>,
+    ) {
         let client = match self.http_client() {
             Ok(c) => c,
             Err(e) => return self.fail(session, e),
         };
         session.lock().net.register(&client);
         let resolver = self.net_resolver(&client, &session.cancel, remote);
-        let manifest = match open_manifest(loc, &resolver, &session.cancel) {
+        let (manifest, dash) = match self.read_manifest(loc, mpd, &resolver, &session.cancel) {
             Ok(m) => m,
             Err(_) if session.is_closed() => return,
-            Err(e) => return self.fail(session, convert::open_error(&e)),
+            Err(e) => return self.fail(session, e),
         };
         let ott = self.settings.get().ott.unwrap_or_default();
         let state = ManifestState::new(
             Arc::clone(&manifest),
             f64::from(ott.align_tolerance_ms),
             Arc::clone(&client),
+            dash,
         );
         // Client du contrôle : le même (connexions non vérifiées relevées une fois), jeton à lui.
         let control = self.net_resolver(&client, &state.control_cancel, remote);
@@ -894,12 +978,16 @@ impl Core {
                 which: None,
             });
         }
-        state.start_control(control, ott.reconstruct);
+        let which = manifest.auto_variant();
+        let first = match which {
+            Some(VariantRef::Variant(v)) => Some(v),
+            _ => None,
+        };
+        state.start_control(control, ott.reconstruct, first);
         // Fermée entre-temps sans changement de variante : le contrôle s'arrête.
         if session.is_closed() && !session.keeps_control() {
             state.cancel_control();
         }
-        let which = manifest.auto_variant();
         {
             let mut d = session.lock();
             if let Some(ctx) = d.ott.as_mut() {
@@ -961,6 +1049,7 @@ impl Core {
         }));
         // Règle d'origine par playlist (décision 11) : variante dont la playlist est lue en
         // HTTP(S) ⇒ résolveur distant, même sous un maître local.
+        // DASH : l'origine est celle du MPD seul, ses URL sont déjà confinées.
         let remote = remote || which.is_some_and(|w| cites_web(&state.manifest, w));
         let store = match workspace.create_store(self.store_options(locale)) {
             Ok(s) => s,
@@ -988,7 +1077,7 @@ impl Core {
                         cancel: Arc::clone(&session.cancel),
                         workspace,
                         reconstructed,
-                        dash_indexes: None,
+                        dash_indexes: state.dash.as_ref().map(|d| Arc::clone(&d.indexes)),
                     };
                     self.registry()
                         .open_variant(&state.manifest, w, input, store)
@@ -1057,7 +1146,7 @@ impl Core {
         }
     }
 
-    /// Ouverture d'une URL HTTP(S) : tête lue ; manifeste HLS ⇒ session de manifeste, sinon
+    /// Ouverture d'une URL HTTP(S) : tête lue ; manifeste (HLS, MPD) ⇒ session de manifeste, sinon
     /// ressource ouverte par l'ouvreur (lue par plages, résolveur réseau de la session).
     fn follow_url(self: &Arc<Self>, session: &Arc<Session>, url: url::Url) {
         let loc = Location::Url(url);
@@ -1067,14 +1156,15 @@ impl Core {
         };
         session.lock().net.register(&client);
         let resolver = self.net_resolver(&client, &session.cancel, true);
-        let head = match resolver.read_head(&loc, 0..16) {
-            Ok(h) => h,
+        match sniff(&resolver, &loc) {
+            Ok(Sniffed::Hls) => return self.follow_manifest(session, &loc, true, None),
+            Ok(Sniffed::Mpd(read)) => {
+                return self.follow_manifest(session, &loc, true, Some(read));
+            }
+            Ok(Sniffed::Other) => {}
             Err(_) if session.is_closed() => return,
-            Err(e) => return self.fail(session, convert::io_error(&e)),
-        };
-        let head = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&head);
-        if head.starts_with(b"#EXTM3U") {
-            return self.follow_manifest(session, &loc, true);
+            Err(SniffError::Mpd(e)) => return self.fail(session, convert::open_error(&e)),
+            Err(SniffError::Io(e)) => return self.fail(session, convert::io_error(&e)),
         }
         let workspace = match self.session_workspace() {
             Ok(ws) => ws,
@@ -1140,8 +1230,10 @@ impl Core {
                 }
                 // Déjà reconstituée (par le contrôle ou une demande précédente) : reprise telle
                 // quelle, une seule reconstitution par variante.
-                if let Some(r) = state.reconstructed_of(v) {
-                    return self.open_ott(session, state, which, Some(r), &client, remote);
+                // DASH : seul le contrôle reconstitue (un direct) ; rien d'autre à chercher.
+                let known = state.reconstructed_of(v);
+                if known.is_some() || state.dash.is_some() {
+                    return self.open_ott(session, state, which, known, &client, remote);
                 }
                 let resolver = self.net_resolver(&client, &session.cancel, remote);
                 let already = state.reconstructed_elsewhere(v);
@@ -1477,6 +1569,7 @@ impl Engine {
             export_point: test.export_point,
             offset_read: test.offset_read,
             fallback_dir: test.fallback_dir,
+            dash_clock: test.dash_clock.unwrap_or_else(|| Arc::new(SystemClock)),
             is_remote: test.is_remote,
             downloads: Arc::default(),
             user_downloads,
@@ -2374,6 +2467,32 @@ impl Engine {
         let value = self
             .ott_ctx(session)
             .map(|(_, ctx)| ott::variants(&ctx.state, ctx.which, tolerance));
+        self.still_open(session)?;
+        value.map(|value| Reply::Ready { session, value })
+    }
+
+    /// Page des segments calculés de la variante `variant` d'un MPD (M8d, DASH.SEG.02), à partir
+    /// du rang `from` ; vide pour une variante qui n'en a pas (HLS, `SegmentList`, `SegmentBase`).
+    /// Un segment dont l'URL n'est pas calculable n'a pas de ligne, son rang manque. En mémoire.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `Unsupported { NotOtt }`, `InvalidRequest { count }` (plus de
+    /// `MAX_COMPUTED_PAGE`), `InvalidRequest { variant }`.
+    pub fn computed_segments(
+        &self,
+        session: SessionId,
+        variant: u32,
+        from: u32,
+        count: u32,
+    ) -> Result<Reply<crate::api::ComputedPage>, ApiError> {
+        let value = self.ott_ctx(session).and_then(|(_, ctx)| {
+            if count > crate::api::MAX_COMPUTED_PAGE {
+                return Err(ApiError::InvalidRequest {
+                    field: RequestField::Count,
+                });
+            }
+            ott::computed_segments(&ctx.state, variant, from, count)
+        });
         self.still_open(session)?;
         value.map(|value| Reply::Ready { session, value })
     }
