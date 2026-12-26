@@ -2237,3 +2237,85 @@ fn playlists_not_in_utf8_keep_their_received_bytes() {
         assert_eq!(written, String::from_utf8_lossy(bytes).as_bytes());
     }
 }
+
+/// Revue de sécurité : un sous-dossier de la destination est un lien vers un dossier extérieur, qui
+/// porte déjà des fichiers aux noms de la copie. Rien n'y est lu, écrit, remplacé ni supprimé ; ce
+/// qui devrait y aller est inutilisable et le manifeste copié ne le désigne pas.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn linked_subfolder_is_never_written_through() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    // Copie précédente (marque d'origine), dont `v0` est devenu un lien.
+    copy(&p, dest.path());
+    let host = host_dir(dest.path(), &server);
+    let v0 = host.join("v0");
+    std::fs::rename(&v0, outside.path().join("v0")).unwrap();
+    let real = outside.path().join("v0");
+    for f in walk(&real) {
+        std::fs::write(f, b"temoin").unwrap();
+    }
+    std::fs::write(real.join("seg9.ts"), b"temoin").unwrap();
+    let before = walk(outside.path());
+    std::os::unix::fs::symlink(&real, &v0).unwrap();
+    for missing in [false, true] {
+        if missing {
+            server.fault(&fx.segment(0, 1), Fault::OnGet(Box::new(Fault::NotFound)));
+        }
+        let out = copy(&p, dest.path());
+        assert_eq!(walk(outside.path()), before);
+        for f in &before {
+            assert_eq!(std::fs::read(f).unwrap(), b"temoin", "{f:?}");
+        }
+        for name in [fx.media(0), fx.segment(0, 0), fx.segment(0, 1)] {
+            assert_eq!(reason(&out, &server.url(&name)), MissingReason::Unwritable);
+        }
+        assert_confined(&host.join("master.m3u8"), dest.path());
+        let master = std::fs::read_to_string(host.join("master.m3u8")).unwrap();
+        assert!(!master.contains("v0/"), "{master}");
+        assert!(master.contains("v1/"), "{master}");
+    }
+    // Le dossier du manifeste lui-même : rien à ouvrir, la copie échoue sans rien écrire.
+    let moved = outside.path().join("host");
+    std::fs::rename(&host, &moved).unwrap();
+    for f in walk(&moved).iter().filter(|f| f.is_file()) {
+        if !f.starts_with(moved.join("v0")) {
+            std::fs::write(f, b"temoin").unwrap();
+        }
+    }
+    let before = walk(&moved);
+    std::os::unix::fs::symlink(&moved, &host).unwrap();
+    let e = try_copy(&p, dest.path(), NO_LIMIT).unwrap_err();
+    assert!(matches!(e, CopyError::Io(_)), "{e:?}");
+    assert_eq!(walk(&moved), before);
+    for f in &before {
+        assert_eq!(std::fs::read(f).unwrap(), b"temoin", "{f:?}");
+    }
+}
+
+/// Revue de sécurité : un fichier d'une autre taille n'est remplacé ou retiré que si une copie
+/// précédente est finie là (`.media-analyzer-origin`) ; sinon il peut être à quelqu'un d'autre.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn unmarked_folder_keeps_its_files() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    let local = host_dir(dest.path(), &server).join(fx.segment(0, 1));
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, b"temoin").unwrap();
+    let out = copy(&p, dest.path());
+    assert_eq!(std::fs::read(&local).unwrap(), b"temoin");
+    assert_eq!(
+        reason(&out, &server.url(&fx.segment(0, 1))),
+        MissingReason::Unwritable
+    );
+    assert_eq!(out.replaced, 0);
+    // La copie est finie, donc marquée : relancée, elle remplace.
+    let out = copy(&p, dest.path());
+    assert_eq!((out.missing.len(), out.replaced), (0, 1));
+}

@@ -876,3 +876,64 @@ fn partial_stays_locked_until_named() {
     );
     assert!(!budget.free.load(Ordering::SeqCst), "partiel sans verrou");
 }
+
+/// Revue de sécurité : comme en HLS, un sous-dossier de la copie devenu un lien vers l'extérieur ne
+/// fait ni écrire, ni remplacer, ni supprimer un fichier hors de la destination.
+#[covers("NET.DL.03")]
+#[test]
+fn linked_subfolder_is_never_written_through() {
+    let e = env(
+        "dash_template_number",
+        vec![replace("media=\"", "media=\"v/")],
+    );
+    let served = e.fx.dir.path();
+    std::fs::create_dir(served.join("v")).unwrap();
+    for f in walk(served).iter().filter(|f| f.starts_with("seg-0-")) {
+        std::fs::rename(served.join(f), served.join("v").join(f)).unwrap();
+    }
+    let p = e.plan(&ALL);
+    let first = e.copy(&p);
+    assert!(first.missing.is_empty(), "{:?}", first.missing.first());
+    let real = e.out.path().join("dehors");
+    std::fs::rename(e.host().join("v"), &real).unwrap();
+    let files = walk(&real);
+    assert!(files.len() > 2, "{files:?}");
+    for f in &files {
+        std::fs::write(real.join(f), b"temoin").unwrap();
+    }
+    std::os::unix::fs::symlink(&real, e.host().join("v")).unwrap();
+    for f in &files[..2] {
+        e.server
+            .fault(&format!("/v/{f}"), Fault::OnGet(Box::new(Fault::NotFound)));
+    }
+    let out = e.copy(&p);
+    assert_eq!(walk(&real), files);
+    for f in &files {
+        assert_eq!(std::fs::read(real.join(f)).unwrap(), b"temoin", "{f}");
+    }
+    let unwritable = |m: &&ma_open::ott::copy::Missing| m.reason == MissingReason::Unwritable;
+    assert_eq!(out.missing.iter().filter(unwritable).count(), files.len());
+    let text = std::fs::read_to_string(&out.manifest).unwrap();
+    assert!(!text.contains("media=\"v/"), "{text}");
+    // Dossier de l'hôte lui-même : échec, rien d'écrit.
+    let moved = e.out.path().join("hote");
+    std::fs::rename(e.host(), &moved).unwrap();
+    std::fs::write(moved.join("manifest.mpd"), b"temoin").unwrap();
+    let before = walk(&moved);
+    std::os::unix::fs::symlink(&moved, e.host()).unwrap();
+    let r = run_copy(
+        &client(),
+        &p,
+        &e.dest(),
+        NET_CONNECTIONS,
+        &NO_LIMIT,
+        &AtomicBool::new(false),
+        &|_| {},
+    );
+    assert!(matches!(r, Err(CopyError::Io(_))), "{r:?}");
+    assert_eq!(walk(&moved), before);
+    assert_eq!(
+        std::fs::read(moved.join("manifest.mpd")).unwrap(),
+        b"temoin"
+    );
+}
