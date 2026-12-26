@@ -133,9 +133,11 @@ fn run_copy_refuses_an_unsafe_place_first() {
     let empty = tempfile::tempdir().unwrap();
     let server = TestServer::start(empty.path().to_path_buf());
     let text = "<MPD/>".to_owned();
-    for (name, dir, destination) in [
-        ("x%3Fy/m.mpd", "copie", false),
-        ("a/m.mpd", "copie #1", true),
+    for (name, dir, cause, destination) in [
+        ("x%3Fy/m.mpd", "copie", '?', false),
+        ("x&y;/m.mpd", "copie", '&', false),
+        ("a/m.mpd", "copie #1", '#', true),
+        ("a;b/m.mpd", "copie & 1", '&', true),
     ] {
         let url = server.url(name);
         let manifest = safe_rel(&url).unwrap();
@@ -169,7 +171,7 @@ fn run_copy_refuses_an_unsafe_place_first() {
             &AtomicBool::new(false),
             &|_| {},
         );
-        let cause = LocationCause::Cut;
+        let cause = LocationCause::Character(cause);
         assert!(
             matches!(r, Err(CopyError::MpdLocation { cause: c, destination: d }) if c == cause && d == destination),
             "{name}, {dir} : {r:?}"

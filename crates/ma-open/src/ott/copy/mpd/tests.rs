@@ -1044,6 +1044,20 @@ mod naive {
         ]
     }
 
+    /// `v` tel quel, puis relu comme du XML (`FFmpeg` réécrit le contenu de ses nœuds) : coupé à la
+    /// première entité, et toutes ses entités disparues. Un « & » sans « ; » après lui ne change rien.
+    fn reread(v: &str) -> Vec<String> {
+        let mut out = vec![v.to_owned()];
+        let (mut kept, mut rest) = (String::new(), v);
+        while let Some((i, n)) = rest.find('&').and_then(|i| Some((i, rest[i..].find(';')?))) {
+            kept.push_str(&rest[..i]);
+            out.push(kept.clone());
+            rest = &rest[i + n + 1..];
+        }
+        out.push(kept + rest);
+        out
+    }
+
     /// Substitutions l'une après l'autre, chacune dans le résultat de la précédente, deux fois :
     /// une valeur insérée peut nommer un autre identifiant.
     fn substituted(s: &str, id: &str, bw: &str) -> Vec<String> {
@@ -1089,7 +1103,11 @@ mod naive {
     /// aucune, ou l'une des `BaseURL` ; chaque valeur seule, et après substitution.
     pub fn opened(text: &str, at: &str) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
-        walk(&read(text), &BTreeSet::from([at.to_owned()]), &[], &mut out);
+        let (dir, name) = at.rsplit_once('/').unwrap();
+        let bases = reread(&format!("{dir}/")).into_iter();
+        // Coupé dans un dossier, le chemin ne garde pas son dernier morceau.
+        let bases = bases.map(|b| format!("{}/{name}", b.rsplit_once('/').map_or("", |(d, _)| d)));
+        walk(&read(text), &bases.collect(), &[], &mut out);
         out
     }
 
@@ -1119,7 +1137,7 @@ mod naive {
     fn walk(n: &Node, bases: &BTreeSet<String>, up: &[String], out: &mut BTreeSet<String>) {
         let mut here = bases.clone();
         for c in n.children.iter().filter(|c| c.name == "baseurl") {
-            for t in &c.texts {
+            for t in &c.texts.iter().flat_map(|t| reread(t)).collect::<Vec<_>>() {
                 here.extend(bases.iter().flat_map(|b| join(b, t)));
                 here.extend(bases.iter().flat_map(|b| join(b, t.trim())));
             }
@@ -1167,9 +1185,11 @@ fn naive_escape(text: &str, rel: &str) -> Option<String> {
 
 /// [`naive_escape`], destination `root`.
 fn naive_escape_from(text: &str, root: &str, rel: &str) -> Option<String> {
-    naive::opened(text, &format!("{root}/{rel}"))
+    let at = format!("{root}/{rel}");
+    let root = naive::path(root).unwrap();
+    naive::opened(text, &at)
         .into_iter()
-        .find(|p| p != root && !p.starts_with(&format!("{root}/")))
+        .find(|p| *p != root && !p.starts_with(&format!("{root}/")))
 }
 
 fn assert_naive_inside(text: &str, rel: &str, from: &str) {
@@ -1761,7 +1781,7 @@ fn ordinary_ids_beside_dollars() {
 #[ma_trace::covers("NET.DL.03")]
 #[test]
 fn hostile_locations_refused() {
-    use LocationCause::{Cut, Dots, Identifier};
+    use LocationCause::{Character, Dots, Identifier};
     let text = mpd_with(
         "",
         "",
@@ -1769,35 +1789,44 @@ fn hostile_locations_refused() {
         "<SegmentList><SegmentURL media=\"../../../secret.mp4\"/></SegmentList>",
         "",
     );
-    for (root, dir, want) in [
-        (ROOT, "x%3Fy/c/d", Some((Cut, false))),
-        (ROOT, "x%23y/c/d", Some((Cut, false))),
-        (ROOT, "c/x%3fy/d", Some((Cut, false))),
-        (ROOT, "%252e%252E/c/d", Some((Dots, false))),
-        (ROOT, "c/%2509.%2509./d", None),
-        (ROOT, "c/.%09./d", Some((Dots, false))),
-        (ROOT, "c/x%5C..%5C../d", Some((Dots, false))),
-        (ROOT, "c/x%5Cy/d", None),
-        (ROOT, "c/$Time$/d", Some((Identifier, false))),
-        ("/home/demo/copie #1", "b/c/d", Some((Cut, true))),
-        ("/home/demo?/copie", "b/c/d", Some((Cut, true))),
-        ("/home/%2e%2e/copie", "b/c/d", Some((Dots, true))),
+    let named = |c: char| Some(Character(c));
+    for (root, dir, want, destination) in [
+        (ROOT, "x%3Fy/c/d", named('?'), false),
+        (ROOT, "x%23y/c/d", named('#'), false),
+        (ROOT, "c/x%3fy/d", named('?'), false),
+        (ROOT, "x&y;/c/d", named('&'), false),
+        (ROOT, "x%26y/c%3B/d", named('&'), false),
+        (ROOT, "%252e%252E/c/d", Some(Dots), false),
+        (ROOT, "c/%2509.%2509./d", None, false),
+        (ROOT, "c/.%09./d", named('\t'), false),
+        (ROOT, "c/x%5C..%5C../d", named('\\'), false),
+        (ROOT, "c/$Time$/d", Some(Identifier), false),
+        ("/home/demo/copie #1", "b/c/d", named('#'), true),
+        ("/home/demo?/copie", "b/c/d", named('?'), true),
+        ("/home/demo/copie & 1;", "b/c/d", named('&'), true),
+        // « & » et « ; » de deux parties du chemin : un autre dossier convient.
+        ("/home/demo/copie & 1", "b;c/d/e", named('&'), true),
+        ("/home/%2e%2e/copie", "b/c/d", Some(Dots), true),
         (
             "/home/$RepresentationID$/copie",
             "b/c/d",
-            Some((Identifier, true)),
+            Some(Identifier),
+            true,
         ),
-        ("/home/demo/copie & 100 % (é) : $1;|", "b/c/d", None),
-        (ROOT, "b/c/d", None),
-        (ROOT, "b%20c/100%25/d:e", None),
+        ("/home/demo/; 100 % (é) : $1 & co|", "b/c/d", None, false),
+        ("/home/demo/Tom & Jerry", "l'été (1)/c & d/e", None, false),
+        ("/home/demo/a/../copies", "b/c/d", None, false),
+        (ROOT, "b/c/d", None, false),
+        (ROOT, "b%20c/100%25/d:e", None, false),
     ] {
         let at = u(&format!("http://h.test/{dir}/m.mpd"));
         let rel = safe_rel(&at).unwrap();
         let from = format!("{root}, {dir}");
-        if matches!(want, Some((Cut, _))) {
+        if matches!(want, Some(Character('?' | '#' | '&'))) {
             let p = naive_escape_from(&text, root, rel.to_str().unwrap());
             assert!(p.is_some(), "l'oracle voit la sortie : {from}");
         }
+        let want = want.map(|cause| (cause, destination));
         let cause = |r: Result<(), CopyError>| match r {
             Err(CopyError::MpdLocation { cause, destination }) => Some((cause, destination)),
             Err(e) => panic!("{from} : {e:?}"),
@@ -1808,6 +1837,7 @@ fn hostile_locations_refused() {
         let rels = [planned.to_str().unwrap()];
         let c = confine_under(root, &text, rel.to_str().unwrap(), &rels, &[]);
         if let Ok(c) = &c {
+            assert_eq!(c.text, None, "texte du plan gardé : {from}");
             let out = c.text.as_deref().unwrap_or(&text);
             let p = naive_escape_from(out, root, rel.to_str().unwrap());
             assert_eq!(p, None, "{from}");
@@ -1820,12 +1850,16 @@ fn hostile_locations_refused() {
         assert_eq!(cause(r), want.filter(|(_, dest)| !dest), "plan : {from}");
     }
     // « \ » dans le nom même du MPD : un dossier pour certains.
-    let named = |n: &str| check_mpd_location(Path::new(n), Path::new(ROOT));
+    let stored = |n: &str| check_mpd_location(Path::new(n), Path::new(ROOT));
     assert!(matches!(
-        named("h.test/a/x\\..\\..\\m.mpd"),
-        Err(CopyError::MpdLocation { cause: Dots, .. })
+        stored("h.test/a/x\\..\\..\\m.mpd"),
+        Err(CopyError::MpdLocation {
+            cause: Character('\\'),
+            ..
+        })
     ));
-    assert!(named("h.test/a/m?x#.mpd").is_ok());
+    assert!(stored("h.test/a/m?x#&y;.mpd").is_ok());
+    assert!(stored("h.test/../m.mpd").is_err());
 }
 
 /// « : » dans le premier composant d'un relatif : lu comme un schéma, toujours écrit après « ./ ».
@@ -1905,5 +1939,79 @@ fn encoded_cut_gives_no_depth() {
     ] {
         let s = super::Steps::of(v).unwrap();
         assert_eq!((s.climb, s.end), (climb, end), "{v}");
+    }
+}
+
+/// `BaseURL` relative que `FFmpeg` relit comme du XML : « &…; » y disparaît, avec les dossiers qu'on
+/// y comptait.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn entity_in_a_baseurl_stays_inside() {
+    let rel = "h.test/a/b/m.mpd";
+    let at = "http://h.test/a/b/m.mpd";
+    let secret = "http://h.test/secret.mp4";
+    let run = |base: &str, media: &str| {
+        let list = format!("<SegmentList><SegmentURL media=\"{media}\"/></SegmentList>");
+        let text = mpd_with(&format!("<BaseURL>{base}</BaseURL>"), "", "", &list, "");
+        let c = confine_mpd(&text, rel, &["h.test/secret.mp4"], &[]).text;
+        let r = rewrite_mpd(&text, at, Some(&[secret])).unwrap().text;
+        (text, [c, r])
+    };
+    let mut escapes: Vec<String> = Vec::new();
+    for base in [
+        "../&amp;y;/z/",
+        "../x&amp;y;/z/",
+        "../x&amp;y/z;/",
+        "../&#38;y;/z/",
+        "../<![CDATA[&y;]]>/z/",
+        "../&amp;y;&amp;x;/z/",
+    ] {
+        let (text, copies) = run(base, "../../../secret.mp4");
+        assert!(naive_escape(&text, rel).is_some(), "l'oracle voit {base}");
+        for c in copies {
+            let p = naive_escape(c.as_deref().unwrap_or(&text), rel);
+            escapes.extend(p.map(|p| format!("{base} : {p}")));
+        }
+    }
+    assert_eq!(escapes, Vec::<String>::new());
+    // Lu décodé, puis relu : il ne compte pas dans la profondeur.
+    assert_eq!(super::Steps::of("x%26y%3B/c/").unwrap().end, 0);
+    // « & » seul : une version de libxml2 oublie toute la `BaseURL`, une autre pourrait la couper là.
+    assert_eq!(super::place::ambiguous("a;b & c/d"), None);
+    assert_eq!(super::Steps::of("b/Tom & Jerry/c/").unwrap().end, 1);
+}
+
+/// Noms ordinaires, dans une URI et dans l'emplacement : gardés.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn ordinary_names_are_kept() {
+    for name in [
+        "Un été à Noël",
+        "L'an 2 (suite) [v1.2]",
+        "e\u{301}te\u{301}",
+        "Tom &amp; Jerry",
+        "100 % réel, + de 5 € = 1/2 ~ fin!",
+        "日本語・한국어",
+        "a@b;c=d,e_f",
+    ] {
+        let list = format!("<SegmentList><SegmentURL media=\"{name}/i.mp4\"/></SegmentList>");
+        let text = mpd_with(&format!("<BaseURL>{name}/</BaseURL>"), "", "", &list, "");
+        let raw = name.replace("&amp;", "&");
+        let at = u("http://h.test/").join(&format!("{}/m.mpd", raw.replace('%', "%25")));
+        let at = at.unwrap();
+        // Le texte porte un « % » nu : lu tel quel par l'URL comme par le disque.
+        let url = at.join(&format!("{raw}/{raw}/i.mp4")).unwrap();
+        let r = rewrite_mpd(&text, at.as_str(), Some(&[url.as_str()])).unwrap();
+        assert_eq!((r.text, r.refused), (None, Vec::new()), "{name}");
+        let manifest = safe_rel(&at).unwrap();
+        check_mpd_location(&manifest, &Path::new("/home/demo").join(&raw)).unwrap();
+        let rel = safe_rel(&url).unwrap();
+        let c = confine_mpd(
+            &text,
+            manifest.to_str().unwrap(),
+            &[rel.to_str().unwrap()],
+            &[],
+        );
+        assert_eq!(c.text, None, "{name}");
     }
 }

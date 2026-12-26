@@ -86,6 +86,7 @@ use ma_net::{HttpClient, MAX_TEXT_BYTES, NetError};
 use url::Url;
 
 mod mpd;
+mod place;
 
 use super::{
     MAX_MANIFEST_SEGMENTS, MAX_MANIFEST_TEXT_BYTES, MAX_MEDIA_PLAYLISTS, MAX_SEGMENT_BYTES,
@@ -368,11 +369,12 @@ pub enum CopyError {
 /// ([`CopyError::MpdLocation`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocationCause {
-    /// « ? » ou « # » : le chemin y est coupé, comme une URL (`FFmpeg`).
-    Cut,
+    /// Caractère hors de la liste admise : « ? », « # » (le chemin y est coupé), « & » suivi
+    /// d'un « ; » (relu comme une entité XML)…
+    Character(char),
     /// Identifiant de modèle (`$RepresentationID$`…), substitué dans tout le chemin (`FFmpeg`).
     Identifier,
-    /// Dossier qui se lit « . » ou « .. » une fois décodé (`%2e%2e`) ou sans caractère de contrôle.
+    /// Dossier qui se lit « . » ou « .. » une fois décodé (`%2e%2e`).
     Dots,
 }
 
@@ -384,8 +386,7 @@ pub enum LocationCause {
 /// illisible.
 pub fn check_mpd_location(manifest: &Path, dest: &Path) -> Result<(), CopyError> {
     let root = std::path::absolute(dest).map_err(CopyError::Io)?;
-    mpd::check_location(manifest, false)?;
-    mpd::check_location(&root, true)
+    mpd::check_location(manifest, Some(&root))
 }
 
 /// Borne du budget de lecture d'un manifeste atteinte ([`CopyError::ManifestBudget`]).
