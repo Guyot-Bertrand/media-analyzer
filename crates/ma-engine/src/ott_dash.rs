@@ -25,7 +25,7 @@ use ma_open::ott::{
 use crate::api::{
     AddressingName, AlignmentRow, ApiError, ComputedPage, ComputedSegmentLine, DashContentName,
     DashRepInfo, ManifestLine, NodeKind, OttFormatName, PeriodMark, PeriodSummary, RequestField,
-    SegmentOriginName, SegmentTally, SetSummary, Structure, StructureNode,
+    SegmentOriginName, SegmentPlace, SegmentTally, SetSummary, Structure, StructureNode,
 };
 use crate::manifest_state::ManifestState;
 use crate::ott::{node, rendition_kind, text_param, uint_param};
@@ -209,6 +209,8 @@ impl DashState {
                 }
             },
             index_pending,
+            index_failed: facts.is_some_and(|f| f.has_index)
+                && matches!(self.indexes.state(r), IndexState::Failed(_)),
             bandwidth: self.model.rep(r).bandwidth,
             protected: !self.model.set(r).content_protection.is_empty()
                 || !self.model.rep(r).content_protection.is_empty(),
@@ -852,38 +854,60 @@ fn in_presentation(period_start: f64, at: f64, declared: Option<f64>) -> f64 {
     period_start + at + turns * PTS_WRAP_S
 }
 
-/// Donne à chaque ligne de l'alignement sa Period et le numéro de son segment dans la 1re variante
-/// mesurée, et met ses instants dans la présentation (le contrôle les mesure dans la Period). `seq`
-/// porte la Period et le rang.
+/// Donne à chaque ligne de l'alignement sa Period et la place de son segment dans chaque colonne, et
+/// met ses instants dans la présentation (le contrôle les mesure dans la Period). `seq` porte la
+/// Period et le rang.
 pub(crate) fn place_alignment(dash: &DashState, columns: &[u32], rows: &mut [AlignmentRow]) {
     let m = &dash.model;
     let mut sg = m.segmenter();
-    let mut known: HashMap<RepRef, Option<DashSegments>> = HashMap::new();
+    let columns: Vec<_> = columns
+        .iter()
+        .map(|&v| {
+            let r = dash.rep(VariantRef::Variant(v))?;
+            let segs = m.segments_at(&mut sg, r, dash.now()).ok().map(|(s, _)| s);
+            Some((r, segs, dash.covered(r).map_or(0, |(n, _)| u64::from(n))))
+        })
+        .collect();
     for row in rows {
-        row.period = u32::try_from(row.seq >> 32).ok();
+        let period = u32::try_from(row.seq >> 32).ok();
+        let rank = row.seq & u64::from(u32::MAX);
+        row.period = period;
+        let mut places = Vec::with_capacity(columns.len());
+        for (k, column) in columns.iter().enumerate() {
+            let Some((r, segs, indexed)) = column.as_ref().filter(|c| Some(c.0.period) == period)
+            else {
+                places.push(None);
+                continue;
+            };
+            let at = row.starts_s.get_mut(k).and_then(Option::as_mut);
+            let measured = at.is_some();
+            // Un index ne donne ni numéro ni instant, seulement un nombre de segments.
+            let own = segs.as_ref().filter(|s| s.kind() != AddressingKind::Base);
+            let declared = own.and_then(|s| s.get(rank));
+            if let Some(at) = at {
+                let start = secs(m.mpd.periods[r.period as usize].resolved_start.0);
+                *at = in_presentation(start, *at, declared.as_ref().map(|s| secs(s.start.0)));
+            }
+            let exists = measured || declared.is_some() || (own.is_none() && rank < *indexed);
+            places.push(exists.then(|| SegmentPlace {
+                number: declared.as_ref().and_then(|s| s.number),
+                time: declared.as_ref().and_then(|s| s.time),
+            }));
+        }
         let first = row.starts_s.iter().position(Option::is_some);
-        let Some(r) = first
-            .and_then(|k| columns.get(k))
-            .and_then(|&v| dash.rep(VariantRef::Variant(v)))
-        else {
-            continue;
-        };
-        let segs = known.entry(r).or_insert_with(|| {
-            let at = m.segments_at(&mut sg, r, dash.now());
-            at.ok().map(|(s, _)| s)
-        });
-        let declared = segs
-            .as_ref()
-            .and_then(|s| s.get(row.seq & u64::from(u32::MAX)));
-        if let Some(s) = &declared {
-            (row.number, row.time) = (s.number, s.time);
+        if let Some(p) = first.and_then(|k| places.get(k).copied().flatten()) {
+            (row.number, row.time) = (p.number, p.time);
         }
-        let start = secs(m.mpd.periods[r.period as usize].resolved_start.0);
-        let declared = declared.map(|s| secs(s.start.0));
-        for at in row.starts_s.iter_mut().flatten() {
-            *at = in_presentation(start, *at, declared);
-        }
+        row.places = Some(places);
     }
+}
+
+/// Chemin de l'`Event` de rang `event` du flux `stream` (numérotation de
+/// `EventSourceView::DashEvent`) dans le MPD.
+pub(crate) fn event_path(m: &DashModel, period: u32, stream: u32, event: u32) -> Option<String> {
+    let p = m.mpd.periods.get(period as usize)?;
+    let s = event_streams(p).nth(stream as usize)?;
+    Some(s.events.get(event as usize)?.pos.path.0.clone())
 }
 
 #[cfg(test)]

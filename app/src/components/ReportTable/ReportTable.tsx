@@ -180,6 +180,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
     },
     [t],
   );
+  const mpd = isDash(ott?.manifest ?? null);
   /** Filtre sans les gravités : celui des compteurs des puces. */
   const base = useMemo<ReportFilter>(() => {
     const f: ReportFilter = {};
@@ -187,18 +188,19 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
     if (family !== "") f.families = [family];
     const sub = subFamily.trim();
     if (sub !== "") {
-      // Nom du moteur, tel quel ; sinon le libellé d'une sous-famille, dans sa famille.
+      // Libellé d'une sous-famille, dans sa famille ; nom du moteur tel quel, sauf dans un MPD s'il est
+      // le libellé d'une famille et le nom brut d'une autre (« Declared »).
       const named = Object.entries(NAMED_SUBS).flatMap(([fam, raws]) => raws.map((raw) => ({ fam: fam as FamilyName, raw })));
-      const of = named.some((x) => x.raw === sub)
-        ? []
-        : named.filter((x) => (family === "" || x.fam === family) && subLabel(x.fam, x.raw).toLowerCase() === sub.toLowerCase());
+      const labelled = named.filter((x) => (family === "" || x.fam === family) && subLabel(x.fam, x.raw).toLowerCase() === sub.toLowerCase());
+      const raws = named.filter((x) => x.raw === sub);
+      const of = raws.length === 0 || (mpd && raws.some((x) => !labelled.includes(x))) ? labelled : [];
       if (of.length > 0) f.families = [...new Set(of.map((x) => x.fam))];
       f.sub_families = of.length > 0 ? [...new Set(of.map((x) => x.raw))] : [sub];
     }
     const q = text.trim();
     if (q !== "") f.text = q;
     return f;
-  }, [line, family, subFamily, text, subLabel]);
+  }, [line, family, subFamily, text, subLabel, mpd]);
   const filter = useMemo<ReportFilter>(
     () => (severities.length === 0 ? base : { severities: [...severities], ...base }),
     [severities, base],
@@ -738,7 +740,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
   const mine = notice !== null && notice.session === session ? notice.text : null;
 
   return (
-    <div className={isDash(ott?.manifest ?? null) ? "rp rp-dash" : "rp"} data-testid="report-view" data-running={session !== null && running}>
+    <div className={mpd ? "rp rp-dash" : "rp"} data-testid="report-view" data-running={session !== null && running}>
       <div className="rp-head">
         <span className="rp-title">{t("report-title")}</span>
         <div ref={chipsRef} role="group" aria-label={t("report-quick")} className="rp-chips">

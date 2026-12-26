@@ -257,6 +257,52 @@ describe("segments table", () => {
     expect(grid).toHaveFocus();
   });
 
+  test("the chosen row stays in view when the detail takes the place, a row scrolled away does not come back", async () => {
+    covers("UI.SEG.TAB.01");
+    let viewport = VIEWPORT;
+    const observers: (() => void)[] = [];
+    const saved = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(private readonly cb: () => void) {}
+      observe(): void {
+        observers.push(this.cb);
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+    } as unknown as typeof ResizeObserver;
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return (this.dataset["testid"] ?? "").endsWith("-scroller") ? viewport : 0;
+      },
+    });
+    const resize = (h: number): void => {
+      viewport = h;
+      act(() => observers.forEach((cb) => cb()));
+    };
+    try {
+      renderWithApp(<SegmentsView />, { transport: engine(), state: READY });
+      const grid = await screen.findByTestId("seg-table");
+      const scroller = screen.getByTestId("seg-table-scroller");
+      await waitFor(() => expect(within(grid).getAllByTestId("seg-table-row").length).toBeGreaterThan(8));
+      fireEvent.click(within(grid).getAllByTestId("seg-table-row")[7] as HTMLElement);
+      expect(scroller.scrollTop).toBe(0);
+      resize(66);
+      expect(scroller.scrollTop).toBe(8 * 22 - 66);
+      // Dernière ligne, puis zone encore réduite.
+      fireEvent.keyDown(grid, { key: "End" });
+      resize(44);
+      expect(scroller.scrollTop).toBe(450 * 22 - 44);
+      // Ligne choisie quittée au défilement : le redimensionnement n'y ramène pas.
+      scroller.scrollTop = 0;
+      fireEvent.scroll(scroller);
+      resize(22);
+      expect(scroller.scrollTop).toBe(0);
+    } finally {
+      globalThis.ResizeObserver = saved;
+    }
+  });
+
   test("a missing segment has no first picture: Enter says so", async () => {
     covers("UI.SEG.TAB.01");
     const transport = engine({ missing: 0 });

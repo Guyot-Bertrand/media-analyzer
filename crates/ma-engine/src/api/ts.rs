@@ -72,9 +72,9 @@ use super::{
     ManifestText, Mp4Settings, NetErrorName, NetFailure, NetworkSettings, OttEventBucket,
     OttFormatName, OttMarks, OttSettings, PeriodMark, PeriodSummary, PsiPacketView,
     RenditionKindName, RenditionSummaryRow, SegmentBrief, SegmentDetail, SegmentMarkName,
-    SegmentOriginName, SegmentPage, SegmentStateName, SegmentTally, SegmentUnit, SegmentUnitKind,
-    SegmentView, SetSummary, VariantSummaryRow, VariantsSummary, WorkspaceSettings,
-    WorkspaceUsageView,
+    SegmentOriginName, SegmentPage, SegmentPlace, SegmentStateName, SegmentTally, SegmentUnit,
+    SegmentUnitKind, SegmentView, SetSummary, VariantSummaryRow, VariantsSummary,
+    WorkspaceSettings, WorkspaceUsageView,
 };
 use super::{
     BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName, BoxPage,
@@ -336,6 +336,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     ComputedSegmentLine,
     ComputedPage,
     SegmentTally,
+    SegmentPlace,
     PeriodMark,
     // MP4 (M8b).
     BmffKindName,

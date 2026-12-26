@@ -647,6 +647,10 @@
 }
 
 /* DASH : une frise par Period, ses Representation groupées par AdaptationSet. */
+.al-grid + .al-grid {
+  margin-top: var(--space-3);
+}
+
 .al-period + .al-period {
   margin-top: var(--space-4);
   padding-top: var(--space-3);

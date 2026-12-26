@@ -111,8 +111,8 @@ pub use ott::{
     MAX_COMPUTED_PAGE, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef, ManifestText,
     NetErrorName, NetFailure, OttEventBucket, OttFormatName, OttMarks, PeriodMark, PeriodSummary,
     PsiPacketView, RenditionKindName, RenditionSummaryRow, SegmentBrief, SegmentDetail,
-    SegmentMarkName, SegmentOriginName, SegmentPage, SegmentStateName, SegmentTally, SegmentView,
-    SetSummary, VariantSummaryRow, VariantsSummary, WorkspaceUsageView,
+    SegmentMarkName, SegmentOriginName, SegmentPage, SegmentPlace, SegmentStateName, SegmentTally,
+    SegmentView, SetSummary, VariantSummaryRow, VariantsSummary, WorkspaceUsageView,
 };
 pub use report::{
     BoxPosView, CauseRef, FamilyName, FrameRef, Locale, MAX_GROUPS, MAX_PAGE, PidFilter,

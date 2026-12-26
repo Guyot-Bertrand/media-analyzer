@@ -73,10 +73,10 @@ export function SegmentsView({ compact = false, root = null }: { compact?: boole
   const [picked, setPicked] = useState<{ session: number | null; row: number } | null>(null);
   const pickRow = useCallback((row: number) => store.getState().showSegments("segments", row), [store]);
   const onActiveRow = useCallback((row: number) => setPicked({ session, row }), [session]);
-  // MPD : index (`sidx`) de la Representation pas encore lu, jamais « 0 segment ».
+  // MPD : index (`sidx`) de la Representation pas encore lu ou illisible, jamais « 0 segment ».
   const kind = root === null ? undefined : analyzedOf(root)?.kind;
   const rep = kind?.type === "variant" || kind?.type === "rendition" ? (kind.dash ?? null) : null;
-  const dash = isDash(root) ? { pending: rep?.index_pending === true } : null;
+  const dash = isDash(root) ? { pending: rep?.index_pending === true, failed: rep?.index_failed === true } : null;
   if (session === null) return null;
   // Alignement demandé (lien d'une autre vue) pour un fMP4 local : la table.
   const sub: SegmentsSubtab = local && chosenTab === "alignment" ? "segments" : chosenTab;
@@ -99,7 +99,7 @@ export function SegmentsView({ compact = false, root = null }: { compact?: boole
       <div role="tablist" aria-label={t("seg-sub-label")} className="sg-subtabs">
         {subtabs.map((s, i) => {
           const selected = s.id === sub;
-          const count = dash?.pending === true && counts[s.id] === 0 ? undefined : counts[s.id];
+          const count = (dash?.pending === true || dash?.failed === true) && counts[s.id] === 0 ? undefined : counts[s.id];
           return (
             <Tooltip key={s.id} content={t(local && s.id === "segments" ? "seg-sub-segments-fmp4-tip" : dash !== null ? s.dashTip : s.tip)}>
               <button

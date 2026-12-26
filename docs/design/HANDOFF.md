@@ -150,6 +150,7 @@ Le code des maquettes garde quelques branches des variantes écartées (`q1="man
 ### Comportements
 
 - **Origine ≠ état** : un segment reconstitué garde sa LED (OK, avertissement, erreur) ; l'origine passe par motif + lettre (`--origin-*`), jamais par vert/orange/rouge/violet.
+- **Légende de la table des segments d'un MPD** (écart avec `SegmentsView.dc.html`, M8d) : listé, reconstitué, calculé, sans l'entrée « absent » à LED rouge. La gravité d'un segment absent y vient du moteur : erreur, avertissement, ou simple information au bord d'un direct. La ligne porte sa LED et « absent (…) ». En HLS, l'entrée reste.
 - **Chiffré** : cadenas neutre, jamais une erreur. **Direct** : marque DIRECT en avertissement (+ picto).
 - **Réseau non bloquant** : ouverture d'URL, contrôle des manifestes, sondage, téléchargements : progression + annulation, ce qui est déjà lu reste utilisable.
 - **Sélection synchronisée** : segment ↔ lignes du manifeste ↔ vignettes ↔ barre de position ↔ Données ; double-clic ou Entrée sur un segment = 1re image ; clic sur une position de manifeste du Rapport = vue Manifeste à la ligne.

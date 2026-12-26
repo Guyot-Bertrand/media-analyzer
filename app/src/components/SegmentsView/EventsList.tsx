@@ -129,8 +129,8 @@ export function EventsList({
           const when = e.time_s === null ? t("seg-event-unplaced") : timecode(e.time_s);
           return {
             tip:
-              e.source.type === "dash_event"
-                ? `${t("ev-row-tip", { kind, time: when })}\nPeriod[${e.source.period}]/EventStream[${e.source.stream}]/Event[${e.source.event}]`
+              e.source.type === "dash_event" && e.source.path != null
+                ? `${t("ev-row-tip", { kind, time: when })}\n${e.source.path}`
                 : t("ev-row-tip", { kind, time: when }),
             className: e.kind === "id3" ? "sg-ev-regular" : undefined,
             data: { kind: e.kind, source: e.source.type },

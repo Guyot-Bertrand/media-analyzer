@@ -6,7 +6,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
-import { DASH_KEY, dashSegment, dashSegmentPage, syntheticDashAlignment, syntheticDashSummary, syntheticDashTree } from "../../test/fixtures/syntheticDash";
+import { DASH_KEY, dashSegment, dashSegmentPage, syntheticDashAlignment, syntheticDashSummary, syntheticDashTree, syntheticTwoSets } from "../../test/fixtures/syntheticDash";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { syntheticEvent } from "../../test/fixtures/syntheticOtt";
 import { renderWithApp } from "../../test/render";
@@ -52,7 +52,7 @@ function engine(o: { page: () => SegmentPage; alignment?: AlignmentPage; summary
       session: r.session,
       value: {
         total: 1,
-        rows: [{ ...syntheticEvent(1, true), kind: "dash_event", source: { type: "dash_event", period: 0, stream: 0, event: 1, line: 21 } }],
+        rows: [{ ...syntheticEvent(1, true), kind: "dash_event", source: { type: "dash_event", period: 0, stream: 1, event: 0, line: 21, path: "Period[0]/AdaptationSet[2]/EventStream[0]/Event[ad]" } }],
       },
     }))
     .on("variants", (r) => ({ type: "ready", session: r.session, value: o.summary ?? syntheticDashSummary() }))
@@ -193,7 +193,20 @@ describe("segments of an MPD", () => {
     const row = await waitFor(() => within(screen.getByTestId("ev-table")).getAllByRole("row")[1] as HTMLElement);
     expect(row).toHaveTextContent("manifeste");
     expect(row).toHaveTextContent("ligne 21");
-    expect(row.getAttribute("data-tip")).toContain("Period[0]/EventStream[0]/Event[1]");
+    // Le chemin du moteur, jamais un chemin composé avec le rang du flux.
+    expect(row.getAttribute("data-tip")).toContain("\nPeriod[0]/AdaptationSet[2]/EventStream[0]/Event[ad]");
+    expect(row.getAttribute("data-tip")).not.toContain("EventStream[1]");
+  });
+
+  test("an index that could not be read is said, never « Aucun segment » nor another cause", async () => {
+    covers("DASH.SEG.04", "UI.DASH.SEG.01");
+    const transport = engine({ page: () => dashSegmentPage([0]) }).on("segments", () => ({ type: "unsupported", reason: "not_ott" }));
+    show(transport, tree({ rep: { index_failed: true, segments: null } }));
+    const view = screen.getByTestId("segments-view");
+    await waitFor(() => expect(view).toHaveTextContent("L'index (sidx) de cette Representation n'a pas pu être lu"));
+    expect(view).not.toHaveTextContent(/Aucun segment|0\s*segment|à lire/);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByTestId("seg-sub-segments")).toHaveTextContent(/^Segments$/);
   });
 });
 
@@ -231,6 +244,39 @@ describe("alignment of an MPD", () => {
     ]);
     expect(document.body.textContent ?? "").not.toMatch(/Séquence|variante de base/i);
     expect((screen.getByTestId("al-view").textContent ?? "").replace(/[\s\u00a0\u202f]/g, "")).not.toMatch(/429496/);
+  });
+
+  test("each AdaptationSet has its own rule and names its own segments", async () => {
+    covers("DASH.CHECK.06");
+    const { summary, alignment } = syntheticTwoSets();
+    await open({ summary, alignment });
+    await screen.findAllByTestId("al-period");
+    // Une case par segment qui existe : trois par Representation du second.
+    const tips = (v: number): string[] =>
+      screen.getAllByTestId("al-cell").filter((c) => c.dataset["variant"] === String(v)).map((c) => plain(c.getAttribute("aria-label")));
+    expect([0, 1, 2].map((v) => tips(v).length)).toEqual([6, 3, 3]);
+    // Le segment 12 de la base existe, son début n'est pas mesuré.
+    expect(tips(1)[2]).toBe("Segment 12, v720 : début non mesuré");
+    // Numéro de la Representation elle-même, pas celui de sa base ni de l'autre AdaptationSet.
+    expect(tips(2)[1]).toMatch(/^Segment 101, v540 : \+80 ms/);
+    expect([0, 1, 2].map(max)).toEqual(["—", "—", "+80 ms · 101"]);
+    // Une règle par AdaptationSet.
+    const sets = screen.getAllByTestId("al-set");
+    const ruler = (s: HTMLElement | undefined): (string | null)[] => within(s as HTMLElement).getAllByTestId("al-ruler").map((r) => r.textContent);
+    expect(sets.map(ruler)).toEqual([
+      ["1", "2", "3", "4", "5", "6"],
+      ["10", "11", "12"],
+    ]);
+  });
+
+  test("an unreadable index is said of its Representation", async () => {
+    covers("DASH.CHECK.06", "DASH.SEG.04");
+    const page = syntheticDashAlignment();
+    const first = page.rows.filter((r) => r.period === 0);
+    const summary = syntheticDashSummary();
+    summary.variants[3] = { ...summary.variants[3], dash: { ...summary.variants[3]?.dash, index_failed: true, segments: null } } as (typeof summary.variants)[number];
+    await open({ alignment: { ...page, rows: first, total: first.length }, summary });
+    await waitFor(() => expect(screen.getAllByTestId("al-other")[0]).toHaveTextContent("v1080-b — index illisible"));
   });
 
   test("a Representation alone in its AdaptationSet is compared to nothing", async () => {

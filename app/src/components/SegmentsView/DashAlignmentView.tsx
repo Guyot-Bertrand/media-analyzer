@@ -1,9 +1,10 @@
 // Sous-onglet « Alignement des segments » d'un MPD (DASH.CHECK.06) : une frise par Period, ses
-// Representation groupées par AdaptationSet et comparées à la base de leur groupe (`bases`), une
-// case par segment, nommée par son `$Number$` ou son `$Time$` (la clé `seq` n'est jamais montrée).
+// Representation groupées par AdaptationSet et comparées à la base de leur groupe (`bases`). Chaque
+// AdaptationSet a sa règle, bornée à ses segments ; une case par segment que la Representation a
+// (`places`), nommée par son propre `$Number$` ou `$Time$` (la clé `seq` n'est jamais montrée).
 // Une Representation seule dans son AdaptationSet n'est comparée à rien (« — ») ; une
 // Representation sans mesure est listée à part, jamais dite « aligné ». Lue par pages de 200.
-import type { AlignmentRow, SessionId, VariantSummaryRow } from "@contract";
+import type { AlignmentRow, SegmentPlace, SessionId, VariantSummaryRow } from "@contract";
 import { useEffect, useState, type JSX } from "react";
 import { useEngineQuery, valueOf } from "../../hooks/useEngineQuery";
 import { formatInt } from "../../i18n/format";
@@ -16,9 +17,12 @@ import { useToleranceText, useVariantName } from "./AlignmentView";
 import { dashNumber, signedMs, timecode } from "./format";
 import { PAGE, useOttVersion } from "./paged";
 
+/** Segment de la colonne `c` à la ligne `r` ; `null` : la Representation n'en a pas à ce rang. */
+const placeOf = (r: AlignmentRow, c: number): SegmentPlace | null => r.places?.[c] ?? null;
+
 /** Largeur d'une case : 44 px, ou de quoi écrire le plus long numéro (10 px, chasse fixe). */
-function cellWidth(rows: readonly AlignmentRow[]): string {
-  const longest = rows.reduce((w, r) => Math.max(w, (dashNumber(r) ?? "").length), 0);
+function cellWidth(names: readonly string[]): string {
+  const longest = names.reduce((w, x) => Math.max(w, x.length), 0);
   return `max(44px, ${longest * 6 + 8}px)`;
 }
 
@@ -76,7 +80,7 @@ export function DashAlignmentView({ session, onTotal }: { session: SessionId; on
   const hidden = new Set(others.map((v) => v.variant));
 
   const cellTip = (r: AlignmentRow, c: number, variant: string): string => {
-    const segment = dashNumber(r) ?? "—";
+    const segment = dashNumber(placeOf(r, c) ?? {}) ?? "—";
     const start = r.starts_s[c] ?? null;
     const offset = r.offsets_ms[c] ?? null;
     const base = baseOf(c);
@@ -114,6 +118,7 @@ export function DashAlignmentView({ session, onTotal }: { session: SessionId; on
         )}
       </span>,
       ...own.map((r) => {
+        if (placeOf(r, c) === null) return <span key={`${v}:${r.seq}`} />;
         const out = r.out_of_tolerance[c] === true;
         const none = (r.starts_s[c] ?? null) === null;
         const cls = ["al-cell", out ? "al-out" : "", none ? "al-missing" : "", r.reconstructed ? "al-reconstructed" : ""].filter((x) => x !== "").join(" ");
@@ -130,7 +135,7 @@ export function DashAlignmentView({ session, onTotal }: { session: SessionId; on
         {isBase || base === null
           ? "—"
           : worst !== null
-            ? `${signedMs(worst.offsets_ms[c] ?? 0, l)} · ${dashNumber(worst) ?? "—"}`
+            ? `${signedMs(worst.offsets_ms[c] ?? 0, l)} · ${dashNumber(placeOf(worst, c) ?? {}) ?? "—"}`
             : misaligned > 0
               ? t("al-out-elsewhere", { n: misaligned, count: n(misaligned) })
               : t(compared ? "al-aligned" : "vs-align-none")}
@@ -206,28 +211,34 @@ export function DashAlignmentView({ session, onTotal }: { session: SessionId; on
                 {periodLabel({ period, id: info?.id ?? null })}
                 {info !== null && <span className="al-period-info">{periodInfo(info, t)}</span>}
               </h3>
-              <div className="al-grid" style={{ gridTemplateColumns: `var(--al-label-w) repeat(${own.length}, ${cellWidth(own)}) var(--al-max-w)` }}>
-                <span className="al-corner" />
-                {own.map((r) => (
-                  <span key={r.seq} className="al-ruler mono" data-testid="al-ruler" aria-hidden="true">
-                    {dashNumber(r) ?? "—"}
-                  </span>
-                ))}
-                <span className="al-corner" />
-                {sets.flatMap((aset) => {
-                  const set = summary?.sets?.find((s) => s.period === period && s.aset === aset);
-                  return [
-                    ...(set === undefined
-                      ? []
-                      : [
-                          <span key={`s${set.aset}`} className="al-set">
-                            {setLabel(set, t)}
-                          </span>,
-                        ]),
-                    ...cols.filter(({ place }) => (place?.aset ?? null) === aset).flatMap((x) => track(x, own)),
-                  ];
-                })}
-              </div>
+              {sets.map((aset) => {
+                const set = summary?.sets?.find((s) => s.period === period && s.aset === aset);
+                const members = cols.filter(({ place }) => (place?.aset ?? null) === aset);
+                // Règle : numéros de la base du groupe, à défaut ceux de la première qui a ce segment.
+                const order = [...members].sort((a, b) => Number(bases[b.c] === b.v) - Number(bases[a.c] === a.v));
+                const ruled = own.flatMap((r) => {
+                  const at = order.map(({ c }) => placeOf(r, c)).find((x) => x !== null);
+                  return at === undefined ? [] : [{ r, name: dashNumber(at) ?? "—" }];
+                });
+                return (
+                  <div
+                    key={aset}
+                    className="al-grid"
+                    data-testid="al-set"
+                    style={{ gridTemplateColumns: `var(--al-label-w) repeat(${ruled.length}, ${cellWidth(ruled.map((x) => x.name))}) var(--al-max-w)` }}
+                  >
+                    {set !== undefined && <span className="al-set">{setLabel(set, t)}</span>}
+                    <span className="al-corner" />
+                    {ruled.map(({ r, name: at }) => (
+                      <span key={r.seq} className="al-ruler mono" data-testid="al-ruler" aria-hidden="true">
+                        {at}
+                      </span>
+                    ))}
+                    <span className="al-corner" />
+                    {members.flatMap((x) => track(x, ruled.map(({ r }) => r)))}
+                  </div>
+                );
+              })}
             </section>
           );
         })}
@@ -237,7 +248,7 @@ export function DashAlignmentView({ session, onTotal }: { session: SessionId; on
               <li key={v.variant} data-testid="al-other">
                 <strong>{name(v.variant)}</strong>
                 {" — "}
-                {t(v.error !== null ? "al-dash-unreachable" : v.dash?.index_pending === true ? "tree-dash-segments-pending" : "al-unmeasured")}
+                {t(v.error !== null ? "al-dash-unreachable" : v.dash?.index_pending === true ? "tree-dash-segments-pending" : v.dash?.index_failed === true ? "al-dash-index-failed" : "al-unmeasured")}
               </li>
             ))}
           </ul>

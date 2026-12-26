@@ -206,8 +206,40 @@ export function syntheticDashAlignment(): AlignmentPage {
         period,
         number: rank + 1,
         time: rank * 25_600,
+        places: variants.map((v) => ((v < 3 ? 0 : 1) === period ? { number: rank + 1, time: rank * 25_600 } : null)),
       };
     }),
   );
   return { variants, shared: variants.map(() => []), base: 0, bases: [0, 0, 0, 3, 3], total: rows.length, rows, tolerance_ms: 40 };
+}
+
+/**
+ * Une Period, deux AdaptationSet vidéo : `v1080` (seule) et ses 6 segments de 2 s numérotés de 1 ;
+ * `v720` (base) et `v540`, 3 segments de 4 s numérotés de 10 (`v720`) et de 100 (`v540`). Le segment
+ * 101 de `v540` commence 80 ms trop tard ; le segment 12 de `v720` n'est pas mesuré.
+ */
+export function syntheticTwoSets(): { summary: VariantsSummary; alignment: AlignmentPage } {
+  const summary = syntheticDashSummary();
+  const video = summary.sets?.[0];
+  if (video === undefined) throw new Error("AdaptationSet vidéo attendu");
+  summary.variants = summary.variants.slice(0, 3).map((v) => (v.dash == null ? v : { ...v, dash: { ...v.dash, aset: v.variant === 0 ? 0 : 3 } }));
+  summary.periods = summary.periods?.slice(0, 1) ?? null;
+  summary.sets = [video, { ...video, aset: 3 }];
+  const rows = Array.from({ length: 6 }, (_, rank) => {
+    const long = rank < 3;
+    const gone = rank === 2;
+    const late = rank === 1;
+    return {
+      seq: rank,
+      reconstructed: false,
+      starts_s: [rank * 2, long && !gone ? rank * 4 : null, long ? rank * 4 + (late ? 0.08 : 0) : null],
+      offsets_ms: [0, long && !gone ? 0 : null, long && !gone ? (late ? 80 : 0) : null],
+      out_of_tolerance: [false, false, late],
+      period: 0,
+      number: rank + 1,
+      time: rank * 25_600,
+      places: [{ number: rank + 1, time: rank * 25_600 }, long ? { number: 10 + rank, time: rank * 4000 } : null, long ? { number: 100 + rank, time: rank * 4000 } : null],
+    };
+  });
+  return { summary, alignment: { variants: [0, 1, 2], shared: [[], [], []], base: 0, bases: [0, 1, 1], total: 6, rows, tolerance_ms: 40 } };
 }

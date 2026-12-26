@@ -190,7 +190,7 @@ pub enum EventKindName {
 }
 
 /// Source d'un événement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventSourceView {
     /// Porté par les octets : paquet de début `offset` (ressource virtuelle), piste `track`
@@ -210,6 +210,10 @@ pub enum EventSourceView {
         stream: u32,
         event: u32,
         line: u32,
+        /// Ajout v1 (M8d) : chemin de l'`Event` dans le MPD, tel que dans une position du rapport.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        path: Option<String>,
     },
 }
 
@@ -440,6 +444,10 @@ pub struct DashRepInfo {
     pub origin: SegmentOriginName,
     /// Les segments sont ceux d'un `sidx` pas encore lu : « à lire » (DASH.SEG.04).
     pub index_pending: bool,
+    /// Ajout v1 (M8d) : l'index (`sidx`) n'a pas pu être lu ; ses segments resteront inconnus.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub index_failed: bool,
     /// `Representation@bandwidth` (bit/s), d'un rendu comme d'une variante.
     #[ts(optional = nullable, type = "number | null")]
     #[serde(default)]
@@ -622,6 +630,24 @@ pub struct AlignmentRow {
     pub number: Option<u64>,
     /// Ajout v1 (M8d, DASH) : `$Time$` du segment de la 1re variante mesurée de
     /// la ligne.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub time: Option<u64>,
+    /// Ajout v1 (M8d, DASH) : segment de ce rang dans chaque colonne (ordre de
+    /// `AlignmentPage.variants`), avec ses propres `$Number$` et `$Time$` ; `null` : la
+    /// Representation n'a pas de segment à ce rang (autre Period, ou moins de segments).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub places: Option<Vec<Option<SegmentPlace>>>,
+}
+
+/// Ajout v1 (M8d, DASH) : place d'un segment dans sa Representation ; vide pour un segment tiré
+/// d'un index (`sidx`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SegmentPlace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub number: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub time: Option<u64>,

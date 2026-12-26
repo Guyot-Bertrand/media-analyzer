@@ -123,8 +123,8 @@ export function SegmentTable({
   onActiveRow?: (row: number) => void;
   /** fMP4 local (fragments d'un fichier seul) : ni légende d'origine, détail vide propre. */
   local?: boolean;
-  /** Variante d'un MPD ; `pending` : son index (`sidx`) n'est pas encore lu. */
-  dash?: { pending: boolean } | null;
+  /** Variante d'un MPD ; `pending` : son index (`sidx`) n'est pas encore lu ; `failed` : il est illisible. */
+  dash?: { pending: boolean; failed: boolean } | null;
 }): JSX.Element {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
@@ -175,7 +175,7 @@ export function SegmentTable({
   const mpd = dash !== null;
   const columns: GridColumn[] = [
     { key: "n", label: t("seg-col-n"), tip: t(mpd ? "seg-dash-col-n-tip" : "seg-col-n-tip"), className: "sg-c-num" },
-    { key: "seq", label: t("seg-col-seq"), tip: t(mpd ? "seg-dash-col-seq-tip" : "seg-col-seq-tip"), className: mpd ? "sg-c-num sg-c-place" : "sg-c-num" },
+    { key: "seq", label: t("seg-col-seq"), tip: t(mpd ? "seg-dash-col-seq-tip" : "seg-col-seq-tip"), className: mpd ? "sg-c-num" : "sg-c-num" },
     { key: "origin", label: t("seg-col-origin"), tip: t(mpd ? "seg-dash-col-origin-tip" : "seg-col-origin-tip"), className: "sg-c-origin" },
     { key: "uri", label: t("seg-col-uri"), tip: t("seg-col-uri-tip"), className: "sg-c-uri" },
     { key: "start", label: t("seg-col-start"), tip: t(mpd ? "seg-dash-col-start-tip" : "seg-col-start-tip"), className: "sg-c-num" },
@@ -185,14 +185,17 @@ export function SegmentTable({
     { key: "events", label: t("seg-col-events"), tip: t(mpd ? "seg-dash-col-events-tip" : "seg-col-events-tip"), className: "sg-c-events" },
   ];
 
+  // Index à lire ou illisible : aucune table à montrer, la requête n'en dit pas la cause.
+  const unknown = dash?.failed === true ? "seg-dash-index-failed" : dash?.pending === true ? "tree-dash-segments-pending" : null;
+  const count = total ?? (unknown !== null && rows.error !== null ? 0 : null);
   let body: JSX.Element;
-  if (total === null) {
+  if (count === null) {
     body = rows.error !== null ? <ViewError error={rows.error} onRetry={rows.retry} /> : <LoadingState />;
   } else {
     body = (
       <VirtualGrid
         scroll={scroll}
-        count={total}
+        count={count}
         label={t(mpd ? "seg-dash-table" : "seg-table")}
         tip={t("seg-table-tip")}
         columns={columns}
@@ -210,7 +213,7 @@ export function SegmentTable({
           onActiveRow?.(i);
         }}
         onOpen={open}
-        empty={t(dash?.pending === true ? "tree-dash-segments-pending" : "seg-none")}
+        empty={t(unknown ?? "seg-none")}
         reveal={reveal}
         {...(onRevealed === undefined ? {} : { onRevealed })}
         renderRow={(i) => {
@@ -331,7 +334,7 @@ export function SegmentTable({
               </span>
             </Tooltip>
           ) : (
-            total !== null && !(total === 0 && dash?.pending === true) && <span className="mono">{t("seg-total", { n: total, count: n(total) })}</span>
+            total !== null && !(total === 0 && unknown !== null) && <span className="mono">{t("seg-total", { n: total, count: n(total) })}</span>
           )}
         </div>
       </div>

@@ -535,6 +535,24 @@ describe("report table", () => {
     }
   });
 
+  test("a label that is also another family's raw name filters its own family in an MPD", async () => {
+    covers("DASH.CHECK.01");
+    const { transport } = syntheticReportEngine({ total: 3 });
+    const ott = { manifest: syntheticDashTree().root, reconstructed: new Set<number>(), openManifest: () => undefined };
+    const { unmount } = renderWithApp(<ReportTable ott={ott} />, { transport, state: ready, locale: "en" });
+    ungroup();
+    const asked = async (filter: object): Promise<void> => {
+      fireEvent.change(screen.getByTestId("report-subfamily"), { target: { value: "Declared" } });
+      await waitFor(() => expect(pageRequests(transport).at(-1)?.filter).toEqual(filter));
+    };
+    await asked({ families: ["dash"], sub_families: ["Declared"] });
+    unmount();
+    // Hors d'un MPD, le nom du moteur garde son sens.
+    renderWithApp(<ReportTable />, { transport, state: ready, locale: "en" });
+    ungroup();
+    await asked({ sub_families: ["Declared"] });
+  });
+
   test("report_dash_path_position: the path of the element, its line in the tooltip, a click opens it", async () => {
     covers("RPT.POS.02", "DASH.PERIOD.01");
     const path = "Period[1]/AdaptationSet[0]/Representation[1]/SegmentTemplate@timescale";

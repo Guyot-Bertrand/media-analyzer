@@ -14,7 +14,8 @@ use ma_engine::api::{
     EventSourceView, ExportFormat, FamilyName, JobResult, JobState, Locale, ManifestLineKind,
     ManifestPos, ManifestRef, NodeKind, OttFormatName, Reply, ReportExport, ReportFilter,
     ReportFrom, ReportPage, ReportRow, RequestField, RunState, SegmentOriginName, SegmentPage,
-    SegmentTally, SegmentView, SessionId, SessionState, Structure, StructureNode, VariantsSummary,
+    SegmentPlace, SegmentTally, SegmentView, SessionId, SessionState, Structure, StructureNode,
+    VariantsSummary,
 };
 use ma_engine::{MAX_COMPUTED_PAGE, TestHooks};
 use ma_open::ott::DashClock;
@@ -449,6 +450,7 @@ fn tree_periods_sets_reps() {
             segments: Some(5),
             origin: SegmentOriginName::Computed,
             index_pending: false,
+            index_failed: false,
             bandwidth: Some(1_067_384),
             protected: false,
         }
@@ -1479,4 +1481,171 @@ fn alignment_judges_a_segment_missing_from_the_base() {
         .map(|v| v.misaligned)
         .collect();
     assert_eq!(misaligned, [0, 1]);
+}
+
+/// Deux `AdaptationSet` vidéo : `0` en segments de 2 s numérotés de 1, `1` en segments de 4 s
+/// numérotés de 10, d'une autre échelle de temps.
+fn two_video_sets() -> Env {
+    let e = env(&spec(
+        "dash_template_number",
+        &[
+            (
+                r#"<Representation id="1""#,
+                r#"</AdaptationSet><AdaptationSet id="5" contentType="video" segmentAlignment="true"><Representation id="1""#,
+            ),
+            (
+                r#"height="180" sar="1:1">
+				<SegmentTemplate timescale="1000000" duration="2000000" initialization="init-$RepresentationID$.m4s" media="seg-$RepresentationID$-$Number$.m4s" startNumber="1">"#,
+                r#"height="180" sar="1:1">
+				<SegmentTemplate timescale="1000" duration="4000" initialization="init-$RepresentationID$.m4s" media="long-$Number$.m4s" startNumber="10">"#,
+            ),
+        ],
+    ));
+    let dir = e.fx.dir.path();
+    for k in 0..3u64 {
+        let mut long = std::fs::read(e.fx.path("1", 2 * k + 1)).expect("segment");
+        long.extend(std::fs::read(e.fx.path("1", 2 * k + 2)).expect("segment"));
+        std::fs::write(dir.join(format!("long-{}.m4s", 10 + k)), long).expect("segment");
+    }
+    e
+}
+
+/// Chaque colonne nomme son propre segment, et dit quand elle n'en a pas à ce rang.
+#[covers("DASH.CHECK.06")]
+#[test]
+fn alignment_names_the_segment_of_each_column() {
+    let e = two_video_sets();
+    let id = e.open();
+    e.control(id);
+    let page = e.value(
+        e.t.segment_alignment(id, 0, 100),
+        JobResult::into_segment_alignment,
+    );
+    assert_eq!(page.bases, Some(vec![0, 1]));
+    let place = |number, time| {
+        Some(SegmentPlace {
+            number: Some(number),
+            time: Some(time),
+        })
+    };
+    let long = [
+        place(10, 0),
+        place(11, 4_000),
+        place(12, 8_000),
+        None,
+        None,
+        None,
+    ];
+    let wanted: Vec<_> = (0..6u64)
+        .zip(long)
+        .map(|(k, b)| Some(vec![place(k + 1, k * 2_000_000), b]))
+        .collect();
+    let got: Vec<_> = page.rows.iter().map(|r| r.places.clone()).collect();
+    assert_eq!(got, wanted);
+    let starts: Vec<_> = page.rows.iter().map(|r| r.starts_s[1]).collect();
+    assert_eq!(starts, [Some(0.0), Some(4.0), Some(8.0), None, None, None]);
+    // Representation d'une autre Period : aucun segment dans celle-ci.
+    let e = corpus("dash_multiperiod");
+    let id = e.open();
+    e.control(id);
+    let page = e.value(
+        e.t.segment_alignment(id, 0, 100),
+        JobResult::into_segment_alignment,
+    );
+    for r in &page.rows {
+        let has: Vec<_> = r.places.iter().flatten().map(Option::is_some).collect();
+        assert_eq!(has, [r.period == Some(0), r.period == Some(1)]);
+    }
+}
+
+/// Segments d'un index : ils existent, sans numéro ni instant ; ceux d'une autre Representation du
+/// même groupe aussi.
+#[covers("DASH.CHECK.06", "DASH.SEG.04")]
+#[test]
+fn alignment_places_of_indexed_segments_have_no_number() {
+    let e = corpus("dash_single_file");
+    let id = e.open();
+    e.control(id);
+    let page = e.value(
+        e.t.segment_alignment(id, 0, 100),
+        JobResult::into_segment_alignment,
+    );
+    assert_eq!(page.rows.len(), 6);
+    for r in &page.rows {
+        assert_eq!(r.places, Some(vec![Some(SegmentPlace::default()); 2]));
+    }
+}
+
+/// Le chemin d'un `Event` est celui de son élément (nommé par son `@id`), sous un `AdaptationSet`
+/// aussi.
+#[covers("DASH.EVENT.01", "RPT.POS.02")]
+#[test]
+fn event_source_gives_the_path_of_its_element() {
+    let e = env(&spec(
+        "dash_events",
+        &[(
+            r#"<InbandEventStream schemeIdUri="urn:scte:scte35:2013:bin" value="" />"#,
+            r#"<InbandEventStream schemeIdUri="urn:scte:scte35:2013:bin" value="" /><EventStream schemeIdUri="urn:demo" timescale="1"><Event presentationTime="4" id="own"/></EventStream>"#,
+        )],
+    ));
+    let id = e.open();
+    let id = e.analyze(id, 0);
+    e.index();
+    let page = e.value(
+        e.t.events(
+            id,
+            1,
+            100,
+            None,
+            Some(ma_engine::api::EventOrder::Seq),
+            None,
+        ),
+        JobResult::into_events,
+    );
+    let mut got: Vec<_> = page
+        .rows
+        .into_iter()
+        .filter_map(|r| match r.source {
+            EventSourceView::DashEvent { stream, path, .. } => Some((r.id?, stream, path?)),
+            _ => None,
+        })
+        .collect();
+    got.sort();
+    let row = |id: &str, stream, path: &str| (id.to_owned(), stream, path.to_owned());
+    assert_eq!(
+        got,
+        [
+            row("1", 0, "Period[0]/EventStream[0]/Event[1]"),
+            row("2", 0, "Period[0]/EventStream[0]/Event[2]"),
+            row(
+                "own",
+                1,
+                "Period[0]/AdaptationSet[0]/EventStream[0]/Event[own]"
+            ),
+        ]
+    );
+}
+
+/// Index illisible : dit de cette Representation seule, jamais « à lire ».
+#[covers("DASH.SEG.04")]
+#[test]
+fn unreadable_index_is_said() {
+    let e = env(&spec(
+        "dash_single_file",
+        &[(r#"indexRange="801-912""#, r#"indexRange="0-40""#)],
+    ));
+    let id = e.open();
+    e.control(id);
+    let said = |id| {
+        let sum = e.variants(id);
+        let of = |v: &ma_engine::api::VariantSummaryRow| {
+            let d = v.dash.clone().expect("Representation");
+            (d.index_failed, d.index_pending, d.segments)
+        };
+        sum.variants.iter().map(of).collect::<Vec<_>>()
+    };
+    let wanted = [(true, false, None), (false, false, Some(6))];
+    assert_eq!(said(id), wanted);
+    let id = e.analyze(id, 0);
+    assert_eq!(said(id), wanted);
 }

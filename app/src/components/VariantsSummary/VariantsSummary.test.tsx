@@ -7,9 +7,9 @@ import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticOpeningSession, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { syntheticAlignmentPage, syntheticVariantsSummary } from "../../test/fixtures/syntheticOtt";
-import { dashRep, syntheticDashSummary } from "../../test/fixtures/syntheticDash";
+import { dashRep, syntheticDashSummary, syntheticTwoSets } from "../../test/fixtures/syntheticDash";
 import { renderWithApp } from "../../test/render";
-import { VariantsSummary } from "./VariantsSummary";
+import { VariantsSummary, dashStripOf } from "./VariantsSummary";
 
 const READY = { connection: "up" as const, sessionId: 1, session: syntheticReadySession(1) };
 
@@ -167,6 +167,7 @@ function dashEngine(summary = syntheticDashSummary(), bases = [0, 0, 0, 3, 3]): 
       seq: period * 2 ** 32 + k,
       period,
       number: k + 1,
+      places: [0, 1, 2, 3, 4].map((v) => ((v < 3 ? 0 : 1) === period ? { number: k + 1 } : null)),
       reconstructed: false,
       starts_s: period === 0 ? [k * 6, k * 6 + 0.04, k * 6, null, null] : [null, null, null, 348 + k * 6, 348 + k * 6],
       offsets_ms: period === 0 ? [0, 40, 0, null, null] : [null, null, null, 0, 0],
@@ -307,4 +308,10 @@ test("a DASH audio Representation: a tip that agrees with the tree, its wait sho
   analyzed = true;
   await emit(4, "ready");
   await waitFor(() => expect(within(audio()).getByTestId("vs-analyzed")).toBeInTheDocument());
+});
+
+test("the worst offset of a Representation names its own segment", () => {
+  covers("DASH.CHECK.06");
+  const { alignment } = syntheticTwoSets();
+  expect(dashStripOf(alignment, 2).worst).toEqual({ offset: 80, at: "$Number$ 101" });
 });

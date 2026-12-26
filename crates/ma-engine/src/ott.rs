@@ -530,6 +530,9 @@ fn event_view(
                 stream,
                 event,
                 line,
+                path: media
+                    .ott()
+                    .and_then(|o| ott_dash::event_path(o.manifest.dash()?, period, stream, event)),
             },
             e.segment,
             frame,
@@ -1332,6 +1335,7 @@ pub(crate) fn alignment_page(
             period: None,
             number: None,
             time: None,
+            places: None,
         })
         .collect();
     if let Some(d) = &state.dash {
@@ -1721,7 +1725,7 @@ mod tests {
         assert!(
             matches!(
                 first.source,
-                EventSourceView::DashEvent { period: 0, stream: 0, event: 0, line } if line > 1
+                EventSourceView::DashEvent { period: 0, stream: 0, event: 0, line, .. } if line > 1
             ),
             "{first:?}"
         );

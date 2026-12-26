@@ -84,7 +84,8 @@ export function dashStripOf(page: AlignmentPage, c: number): DashStrip {
     const offset = r.offsets_ms[c] ?? null;
     if (r.out_of_tolerance[c] !== true || offset === null) continue;
     if (worst !== null && Math.abs(offset) <= Math.abs(worst.offset)) continue;
-    worst = { offset, at: r.number !== undefined ? `$Number$ ${r.number}` : r.time !== undefined ? `$Time$ ${r.time}` : null };
+    const at = r.places?.[c];
+    worst = { offset, at: at?.number !== undefined ? `$Number$ ${at.number}` : at?.time !== undefined ? `$Time$ ${at.time}` : null };
   }
   return { cells, worst };
 }

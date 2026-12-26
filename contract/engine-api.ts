@@ -2283,7 +2283,11 @@ export type EventKindName = "id3" | "scte35_section" | "hls_date_range" | "hls_c
 /**
  * Source d'un événement.
  */
-export type EventSourceView = { "type": "bytes", offset: number, track: number, } | { "type": "manifest", line: number, } | { "type": "dash_event", period: number, stream: number, event: number, line: number, };
+export type EventSourceView = { "type": "bytes", offset: number, track: number, } | { "type": "manifest", line: number, } | { "type": "dash_event", period: number, stream: number, event: number, line: number,
+/**
+ * Ajout v1 (M8d) : chemin de l'`Event` dans le MPD, tel que dans une position du rapport.
+ */
+path?: string | null, };
 
 /**
  * Événement relevé.
@@ -2566,7 +2570,13 @@ number?: number,
  * Ajout v1 (M8d, DASH) : `$Time$` du segment de la 1re variante mesurée de
  * la ligne.
  */
-time?: number, };
+time?: number,
+/**
+ * Ajout v1 (M8d, DASH) : segment de ce rang dans chaque colonne (ordre de
+ * `AlignmentPage.variants`), avec ses propres `$Number$` et `$Time$` ; `null` : la
+ * Representation n'a pas de segment à ce rang (autre Period, ou moins de segments).
+ */
+places?: Array<SegmentPlace | null> | null, };
 
 /**
  * Page de l'alignement des segments entre variantes (`Engine::segment_alignment`,
@@ -2661,6 +2671,10 @@ segments?: number | null, origin: SegmentOriginName,
  * Les segments sont ceux d'un `sidx` pas encore lu : « à lire » (DASH.SEG.04).
  */
 index_pending: boolean,
+/**
+ * Ajout v1 (M8d) : l'index (`sidx`) n'a pas pu être lu ; ses segments resteront inconnus.
+ */
+index_failed?: boolean,
 /**
  * `Representation@bandwidth` (bit/s), d'un rendu comme d'une variante.
  */
@@ -2761,6 +2775,12 @@ numbers?: [number, number],
  * `$Time$` du premier et du dernier, si leur adressage en a un.
  */
 times?: [number, number], };
+
+/**
+ * Ajout v1 (M8d, DASH) : place d'un segment dans sa Representation ; vide pour un segment tiré
+ * d'un index (`sidx`).
+ */
+export type SegmentPlace = { number?: number, time?: number, };
 
 /**
  * Ajout v1 (M8d, DASH) : début d'une Period sur la barre de position, qui est aussi une limite de
