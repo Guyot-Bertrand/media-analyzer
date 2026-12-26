@@ -62,7 +62,8 @@
     - Une variante dont le 3e segment répond 404 s'ouvre ; la ligne 3 est « absent », avec son erreur.
     - Le segment absent n'occupe aucun octet de la ressource virtuelle.
     - Aucune erreur de CC, de PCR ni de PTS n'est levée à la jonction.
-    - La dernière image d'avant un segment perdu est marquée endommagée quand la suite montre que son PES n'est pas fini, et seulement alors ; les octets d'après ne lui sont jamais ajoutés.
+    - La dernière image d'avant un segment perdu est marquée endommagée quand le PES a pu perdre sa fin (la suite de la piste reprend au milieu d'un PES) ; les octets d'après ne lui sont jamais ajoutés.
+    - Les images des segments sains se lisent toutes, même voisines d'un segment perdu en cours de lecture, et le contrôle de syntaxe va jusqu'au bout.
     - Des octets de synchro abîmés juste avant le segment perdu n'empêchent pas la lecture de reprendre après lui.
     - Le message d'erreur cite le segment.
   levels: [unit, e2e]

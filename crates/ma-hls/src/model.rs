@@ -127,6 +127,9 @@ pub struct MediaPlaylist {
     pub playlist_type: Option<PlaylistType>,
     pub endlist: bool,
     pub independent_segments: bool,
+    /// `EXT-X-I-FRAMES-ONLY` : chaque segment est une I-frame ; un segment fMP4 peut y omettre la
+    /// fin de son `mdat` (RFC 8216 §3.3).
+    pub iframes_only: bool,
     pub segments: Vec<MediaSegment>,
     pub dateranges: Vec<DateRange>,
     pub cues: Vec<Cue>,

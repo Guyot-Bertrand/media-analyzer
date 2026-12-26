@@ -364,6 +364,14 @@ fn fmp4_segment_lost_during_index_continues() {
     let lost: Vec<_> = msgs.iter().filter(|x| x.id == "ott-segment-lost").collect();
     assert_eq!(lost.len(), 1, "{:?}", ids(&msgs));
     assert_eq!(param(lost[0], "segment"), Some(&Param::UInt(2)));
+    // Les images des autres segments se lisent, voisins compris.
+    let src = m.source(video(&*m)).unwrap();
+    let mut buf = Vec::new();
+    for i in 0..src.len() {
+        src.read_au(i, &mut buf)
+            .unwrap_or_else(|e| panic!("image {i} : {e:?}"));
+        assert!(!buf.is_empty(), "image {i}");
+    }
     m.close();
 }
 
@@ -1094,6 +1102,56 @@ fn segment_cut_in_its_mdat_does_not_borrow_from_the_next() {
     assert_eq!(of("mp4-decl-sync-not-rap").len(), 0);
     m.close();
     whole.close();
+}
+
+/// Playlist I-frame (RFC 8216 §3.3 : la fin du `mdat`, après l'I-frame, peut manquer) : une image
+/// par segment, sans message ; la même sans `EXT-X-I-FRAMES-ONLY` est coupée, et le dit.
+#[ma_trace::covers("MP4.HLS.01")]
+#[test]
+fn iframes_only_segments_may_omit_the_end_of_their_mdat() {
+    for iframes_only in [true, false] {
+        let whole = ref_variant(usize::MAX, |_| {});
+        let first: Vec<(u64, u32)> = {
+            let m = whole.indexed(0);
+            let v = video(&*m);
+            let all: Vec<_> = (0..frames(&*m))
+                .map(|i| m.frame_info(v, i).unwrap().unwrap())
+                .collect();
+            rows(&*m)
+                .iter()
+                .map(|r| {
+                    let f = all.iter().find(|f| r.virt.contains(&f.offset)).unwrap();
+                    (f.offset - r.virt.start, f.size)
+                })
+                .collect()
+        };
+        let dir = whole.tmp.as_ref().unwrap().path();
+        for (k, (at, size)) in first.iter().enumerate() {
+            let path = dir.join(format!("seg{k}.m4s"));
+            let mut seg = std::fs::read(&path).unwrap();
+            seg.truncate(usize::try_from(at + u64::from(*size)).unwrap());
+            std::fs::write(&path, seg).unwrap();
+        }
+        if iframes_only {
+            let path = dir.join("v.m3u8");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let text = text.replacen("#EXT-X-MAP", "#EXT-X-I-FRAMES-ONLY\n#EXT-X-MAP", 1);
+            std::fs::write(&path, text).unwrap();
+        }
+        let m = whole.indexed(0);
+        let n = rows(&*m).len();
+        assert_eq!(per_segment(&*m), vec![1; n]);
+        let msgs = messages(&*m);
+        let count = |id: &str| msgs.iter().filter(|x| x.id == id).count();
+        if iframes_only {
+            assert_eq!(count("mp4-box-truncated"), 0, "{:?}", ids(&msgs));
+            assert_eq!(count("mp4-samples-beyond-segment"), 0, "{:?}", ids(&msgs));
+        } else {
+            assert_eq!(count("mp4-box-truncated"), n);
+            assert_eq!(count("mp4-samples-beyond-segment"), 2 * n);
+        }
+        m.close();
+    }
 }
 
 /// Init dont une grosse boîte précède le `moov` : l'init entier dépasse la limite de lecture,

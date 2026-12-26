@@ -1102,6 +1102,7 @@ pub(crate) fn open_variant(
     }
     if fmp4 {
         let extras = BmffExtras {
+            iframes_only: playlist.iframes_only,
             table: Arc::clone(&table),
             ott: Some(ott(Some(Arc::clone(&table)))),
             session: input.cancel,
@@ -1264,6 +1265,7 @@ pub(crate) fn open_single_fmp4(
         Err(e) => return Err(open_error(e)),
     };
     let extras = BmffExtras {
+        iframes_only: false,
         table: Arc::clone(&table),
         ott: None,
         session: input.cancel,

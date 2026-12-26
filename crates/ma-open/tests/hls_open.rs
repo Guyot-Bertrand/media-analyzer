@@ -381,6 +381,62 @@ fn segment_lost_during_index_continues() {
     media.close();
 }
 
+/// Segment perdu pendant la lecture, le suivant commençant au milieu d'un PES vidéo : toutes les
+/// images indexées se lisent et le contrôle de syntaxe va jusqu'au bout.
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn images_and_syntax_check_survive_a_lost_segment() {
+    let spec = HlsSpec::new("ts_ref", 1, 4);
+    let video = |p: &[u8]| (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]);
+    let pid = {
+        let env = env(&spec);
+        let m = env.manifest();
+        let media = env.variant(&m, 0);
+        wait_end(&*media).unwrap();
+        let v = media.videos()[0].id;
+        media.close();
+        u16::try_from(v).unwrap()
+    };
+    let env = env(&spec);
+    let path = env.fx.dir().join(env.fx.segment(0, 2));
+    let mut seg = std::fs::read(&path).unwrap();
+    let at = seg
+        .chunks(188)
+        .position(|p| video(p) == pid && p[1] & 0x40 != 0)
+        .unwrap();
+    // 1er paquet (en-tête PES) ôté.
+    seg.drain(at * 188..(at + 1) * 188);
+    std::fs::write(&path, seg).unwrap();
+    env.server.fault(
+        &format!("/{}", env.fx.segment(0, 1)),
+        Fault::OnGet(Box::new(Fault::NotFound)),
+    );
+    let m = env.manifest();
+    let media = env.variant(&m, 0);
+    wait_end(&*media).unwrap();
+    let v = media.videos()[0].id;
+    let src = media.source(v).unwrap();
+    let mut buf = Vec::new();
+    let damaged = (0..src.len())
+        .filter(|&i| {
+            src.read_au(i, &mut buf)
+                .unwrap_or_else(|e| panic!("image {i} : {e:?}"));
+            media.frame_info(v, i).unwrap().unwrap().damaged
+        })
+        .count();
+    assert_eq!(damaged, 1);
+    let check = media.syntax_analysis().unwrap();
+    check.check().unwrap();
+    let end = check.wait(Duration::from_secs(60));
+    assert_eq!(
+        end,
+        Some(ma_store::RunStatus::Complete),
+        "{:?}",
+        check.failure()
+    );
+    media.close();
+}
+
 /// Segment perdu pendant la lecture de la tête de la variante (`SEG.MISSING.01`, anti-but :
 /// jamais toute la variante refusée) : `lost` répond au `HEAD` du dimensionnement puis échoue
 /// au `GET` ; la variante s'ouvre et s'indexe à partir du segment lisible suivant.

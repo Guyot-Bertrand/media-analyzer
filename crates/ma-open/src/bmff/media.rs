@@ -105,6 +105,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use ma_bmff::messages::MP4_BOX_TRUNCATED;
 use ma_bmff::{
     Boundary, BoxState, ByteSource, CodecConfig, EventSample, Finding, Fragment, FragmentChecker,
     FragmentReader, Limits, ReadError, Sample, SampleBudget, SampleTables, Timeline, Track,
@@ -280,21 +281,24 @@ struct BeyondSegment {
 }
 
 impl BeyondSegment {
-    /// Retire de `frag` les échantillons qui dépassent `end`, la fin de son segment (`None` : pas
-    /// une variante, rien n'est retiré). Les offsets croissent dans un `trun` : seule sa fin est
-    /// retirée, le 1er échantillon de chacun reste le 1er.
-    fn drop_from(&mut self, frag: &mut Fragment, end: Option<u64>) {
-        let Some(end) = end else {
-            return;
-        };
-        for t in &mut frag.trafs {
+    /// Retire de `trafs` (`moof` à l'octet `moof`) les échantillons qui dépassent `end`, la fin de
+    /// leur segment ; seuls ceux des pistes de `declared` sont comptés (un segment peut citer autant
+    /// de pistes inconnues qu'il a de `traf`). Les offsets croissent dans un `trun` : seule sa fin
+    /// est retirée, le 1er échantillon de chacun reste le 1er.
+    fn drop_from(
+        &mut self,
+        trafs: &mut [ma_bmff::Traf],
+        moof: u64,
+        end: u64,
+        declared: &HashSet<u32>,
+    ) {
+        for t in trafs {
             let before = t.samples.len();
             t.samples
                 .retain(|s| s.offset.saturating_add(u64::from(s.size)) <= end);
             let lost = (before - t.samples.len()) as u64;
-            if lost > 0 {
-                let e = self.tracks.entry(t.track_id);
-                e.or_insert((0, frag.moof_offset)).0 += lost;
+            if lost > 0 && declared.contains(&t.track_id) {
+                self.tracks.entry(t.track_id).or_insert((0, moof)).0 += lost;
             }
         }
     }
@@ -1075,6 +1079,8 @@ struct Pass<'a> {
     units_written: u64,
     /// Variante : début de chaque segment qui touche un segment reconstitué (HLS.RECON.06).
     soft: Arc<[u64]>,
+    /// Variante I-frame ([`BmffExtras::iframes_only`]) : fin de `mdat` manquante admise.
+    iframes_only: bool,
     /// Pistes d'un nouvel init absentes du film, déjà signalées (une fois chacune).
     unknown_tracks: HashSet<u32>,
     /// Depuis un nouvel init : piste du film qui prend chaque `traf` ; `None` : celle du même
@@ -1173,6 +1179,17 @@ impl Pass<'_> {
         for f in found {
             self.report(f, segment, None);
         }
+    }
+
+    /// Constats du fragment `frag`. Playlist I-frame : un `mdat` plus court qu'annoncé est
+    /// conforme (RFC 8216 §3.3), il n'est pas signalé.
+    fn report_fragment(&mut self, frag: &Fragment, segment: Option<u32>) {
+        let iframes = self.iframes_only;
+        let omitted = |f: &Finding| {
+            f.def.id == MP4_BOX_TRUNCATED.id && f.path.0.last().is_some_and(|b| &b.0 == b"mdat")
+        };
+        let faults = frag.faults.iter().filter(|f| !(iframes && omitted(f)));
+        self.report_all(frag.findings.iter().chain(faults), segment);
     }
 
     fn warn(&mut self, m: Message) {
@@ -1884,7 +1901,7 @@ impl Pass<'_> {
                     continue;
                 }
             };
-            self.report_all(frag.findings.iter().chain(&frag.faults), seg);
+            self.report_fragment(&frag, seg);
             let frag_end = frag.range.end.min(len);
             // Nouvelle période au 1er fragment dont la plage contient ou suit une discontinuité
             // (une discontinuité avant le 1er fragment n'en ouvre pas : il est en période 0).
@@ -1906,7 +1923,9 @@ impl Pass<'_> {
             }
             self.place_emsg(&frag.emsg, period, cur.start, reference.map(|r| r.1));
             // Avant la ligne (rang de la 1re image) et le contrôleur (boîtes des échantillons).
-            beyond.drop_from(&mut frag, table.as_ref().map(|_| end));
+            if table.is_some() {
+                beyond.drop_from(&mut frag.trafs, frag.moof_offset, end, &self.declared);
+            }
             let mut row = fragment_row(&frag, period, runs, followers, timelines);
             row.tracks = read_ids.unwrap_or(row.tracks);
             tops.rank(&bytes, &frag, frag_end, &mut row, &limits);
@@ -1940,7 +1959,8 @@ impl Pass<'_> {
         }
         let left = std::mem::replace(&mut beyond.segment, segment);
         for (track, (count, moof)) in std::mem::take(&mut beyond.tracks) {
-            if !self.declared.contains(&track) {
+            // Playlist I-frame : ce que le segment omet est conforme (RFC 8216 §3.3).
+            if self.iframes_only {
                 continue;
             }
             let m = Message::new(
@@ -2860,6 +2880,7 @@ struct PassSettings {
     fragmented: bool,
     guard: Option<WorkspaceGuard>,
     soft: Arc<[u64]>,
+    iframes_only: bool,
     /// Fragment seul (voir `Pass::lone`).
     lone: Option<Lone>,
     /// Contrôles déclaré/mesuré.
@@ -2906,6 +2927,7 @@ fn run(
         guard: settings.guard,
         units_written: 0,
         soft: settings.soft,
+        iframes_only: settings.iframes_only,
         unknown_tracks: HashSet::new(),
         routes: None,
         lone: settings.lone,
@@ -3605,6 +3627,8 @@ pub(crate) struct BmffExtras {
     pub(crate) ott: Option<OttMedia>,
     pub(crate) session: Arc<AtomicBool>,
     pub(crate) soft_boundaries: Arc<[u64]>,
+    /// Playlist I-frame : la fin du `mdat` de chaque segment peut manquer (RFC 8216 §3.3).
+    pub(crate) iframes_only: bool,
 }
 
 impl BmffMedia {
@@ -3694,6 +3718,7 @@ impl BmffMedia {
             fragmented: kind == BmffKind::Fragmented,
             guard,
             soft,
+            iframes_only: extras.as_ref().is_some_and(|x| x.iframes_only),
             lone,
             declared: reader.declared,
             inband: extras
@@ -4038,5 +4063,34 @@ mod tests {
         assert_eq!(file_offset(&spans, 38), 10_024);
         assert_eq!(file_offset(&spans, 43), 10_025);
         assert_eq!(file_offset(&spans, 99), 10_029);
+    }
+
+    /// Segment à `track_ID` neuf par `traf` : ses échantillons coupés sont écartés, seules les
+    /// pistes du film sont comptées (mémoire bornée par elles).
+    #[test]
+    fn beyond_segment_counts_declared_tracks_only() {
+        let sample = |offset, size| Sample {
+            offset,
+            size,
+            dts: 0,
+            cts_offset: 0,
+            duration: 1,
+            sync: true,
+            entry: 1,
+            chunk: 1,
+        };
+        let mut trafs: Vec<ma_bmff::Traf> = (1..=1_000)
+            .map(|track_id| ma_bmff::Traf {
+                track_id,
+                tfdt: None,
+                entry: 1,
+                samples: vec![sample(10, 10), sample(90, 20)],
+                flag_decl: ma_bmff::FlagDecl::default(),
+            })
+            .collect();
+        let mut beyond = BeyondSegment::default();
+        beyond.drop_from(&mut trafs, 5, 100, &HashSet::from([1, 2]));
+        assert!(trafs.iter().all(|t| t.samples == [sample(10, 10)]));
+        assert_eq!(beyond.tracks, BTreeMap::from([(1, (1, 5)), (2, (1, 5))]));
     }
 }

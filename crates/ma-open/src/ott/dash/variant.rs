@@ -1225,6 +1225,7 @@ pub(crate) fn open_representation(
     let limits = soft_boundaries(&table, plan.before);
     if plan.container == Container::Mp4 {
         let extras = BmffExtras {
+            iframes_only: false,
             table: Arc::clone(&table),
             ott: Some(ott(Some(Arc::clone(&table)))),
             session: Arc::clone(&input.cancel),

@@ -1091,6 +1091,7 @@ impl<'a> Reader<'a> {
             playlist_type: self.playlist_type,
             endlist: self.endlist,
             independent_segments: self.independent_segments,
+            iframes_only: self.iframes_only,
             segments,
             dateranges: std::mem::take(&mut self.dateranges),
             cues: std::mem::take(&mut self.cues),

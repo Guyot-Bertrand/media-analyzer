@@ -140,6 +140,7 @@
     - Un changement de EXT-X-MAP en cours de playlist ouvre une discontinuité et le nouveau segment d'initialisation s'applique aux fragments suivants.
     - Un segment absent ne fait pas échouer la variante (SEG.MISSING.01).
     - "Un segment coupé dans son mdat (fichier court à l'origine) garde ses échantillons présents ; ceux qui en dépassent la fin sont écartés et signalés (mp4-samples-beyond-segment, un par piste et par segment), jamais lus dans le segment suivant, qui reste intact."
+    - "Dans une playlist EXT-X-I-FRAMES-ONLY, un segment sans la fin de son mdat est conforme (RFC 8216 §3.3) : son I-frame est lue, sans message."
   levels: [unit, e2e]
   source: spec M8 §3.2, §4
   status: implemented

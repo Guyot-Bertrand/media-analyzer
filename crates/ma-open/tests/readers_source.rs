@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use ma_core::{AuReadError, AuSource, Codec};
-use ma_io::{IoError, Locality, ReadAt, Source, SourceImpl};
+use ma_io::{IoError, Locality, NetErrorKind, ReadAt, Source, SourceImpl};
 use ma_open::{
     EsFile, ForcedFormat, FsResolver, Location, MediaFile, OpenError, Registry, Resolver,
 };
@@ -367,4 +367,76 @@ fn mem_resolver_serves_the_file() {
     let src = r.open(&Location::File(path.to_owned())).unwrap();
     assert_eq!(src.len(), std::fs::metadata(path).unwrap().len());
     assert!(matches!(src, Source::Http(_)));
+}
+
+/// ES brut servi par une source dont une étendue, au milieu, ne se lit plus : l'indexation
+/// s'arrête là, et toutes les images déjà indexées se lisent par le cache.
+struct Broken {
+    inner: Remote,
+    lost: std::ops::Range<u64>,
+}
+
+impl std::fmt::Debug for Broken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Broken").field(&self.lost).finish()
+    }
+}
+
+impl ReadAt for Broken {
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+        if offset < self.lost.end && offset + buf.len() as u64 > self.lost.start {
+            return Err(IoError::Net {
+                kind: NetErrorKind::Status(404),
+                url: "http://127.0.0.1/s1".into(),
+            });
+        }
+        self.inner.read_at(offset, buf)
+    }
+}
+
+impl SourceImpl for Broken {
+    fn check_unchanged(&self) -> Result<(), IoError> {
+        Ok(())
+    }
+
+    fn locality(&self) -> Locality {
+        Locality::Remote
+    }
+
+    fn failed_segment_start(&self, offset: u64) -> Option<u64> {
+        (offset < self.lost.end).then_some(self.lost.start)
+    }
+}
+
+fn es_file(src: Source) -> EsFile {
+    let mut f = EsFile::start(src, Codec::H264, store(&workspace()));
+    let _ = f.join();
+    f
+}
+
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn raw_es_images_before_unreadable_bytes_are_read() {
+    let data = std::fs::read(corpus_file("es_h264")).unwrap();
+    // Assez long pour que l'étendue illisible vienne après une lecture entière de l'indexation.
+    let data = data.repeat((3 << 20) / data.len() + 1);
+    let whole = es_file(http(data.clone(), Duration::ZERO));
+    let half = data.len() as u64 - 100_000;
+    let broken = es_file(Source::Http(Arc::new(Broken {
+        inner: Remote::new(data, Duration::ZERO),
+        lost: half..half + 1_000,
+    })));
+    let (src, want) = (broken.source(), whole.source());
+    assert!(src.len() > 0 && src.len() < want.len(), "{}", src.len());
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    for i in 0..src.len() {
+        src.read_au(i, &mut a)
+            .unwrap_or_else(|e| panic!("image {i} : {e:?}"));
+        want.read_au(i, &mut b).unwrap();
+        assert!(a == b, "image {i}");
+    }
 }

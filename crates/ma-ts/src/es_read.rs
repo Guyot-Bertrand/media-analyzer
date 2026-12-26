@@ -4,10 +4,10 @@
 //! l'indexation.
 
 use ma_core::{Discontinuities, Message, MessageSink};
-use ma_io::{IoError, ReadAt};
+use ma_io::{IoError, NetErrorKind, ReadAt};
 
 use crate::bad_sync::{BadSyncRun, HeldSlot, MAX_BAD_SYNC_RUN, continues, readable};
-use crate::index::AuInfo;
+use crate::index::{AuInfo, Guarded};
 use crate::packet::{PacketFormat, SYNC_RUN};
 use crate::pes::{EsChunk, EsPos, MAX_AU_BYTES, PesAssembler};
 use crate::scan::{PacketScanner, ScanEvent, ScannedPacket};
@@ -161,6 +161,17 @@ impl<'b> Replay<'b> {
         if let Some(chunk) = asm.push(p, &mut sink) {
             self.take(&chunk, (p.offset, p.index))?;
         }
+        // Perte cherchée après la fin, déjà constatée : le chunk qui la portera est au PES
+        // suivant, parfois loin.
+        if self.tail
+            && let Some(index) = self.asm.as_ref().and_then(PesAssembler::pending_loss)
+        {
+            if let Some(m) = self.map.as_deref_mut() {
+                m.loss = Some(self.base + index);
+            }
+            self.tail = false;
+            self.done = true;
+        }
         Ok(self.done)
     }
 
@@ -271,7 +282,7 @@ impl<'b> Replay<'b> {
     /// suite ouverte, rien n'est lu au-delà de `limit`.
     fn run(
         &mut self,
-        src: &dyn ReadAt,
+        src: &Guarded<'_>,
         format: PacketFormat,
         pid: u16,
         (from, limit): (u64, u64),
@@ -313,7 +324,8 @@ impl<'b> Replay<'b> {
                 return Ok(());
             }
         }
-        let Some(next) = held.next_offset().filter(|_| !self.done) else {
+        // Octets illisibles atteints : la suite ouverte est oubliée, comme à l'indexation.
+        let Some(next) = held.next_offset().filter(|_| !self.done && !src.failed()) else {
             return Ok(());
         };
         let past = (MAX_BAD_SYNC_RUN as u64 + 1) * period;
@@ -372,6 +384,63 @@ impl<'b> Replay<'b> {
         }
     }
 
+    /// [`Self::run`] sur `[from, limit)`, segments perdus sautés comme par l'indexation : lecture
+    /// en échec, reprise à la discontinuité déclarée après une perte (les octets sautés n'ont pas
+    /// de numéro de paquet). Recherche d'une perte au-delà de la fin (`tail`) : la reprise n'est
+    /// pas bornée par `limit`, le segment perdu peut être plus grand.
+    ///
+    /// # Errors
+    /// L'échec de la lecture, si rien ne dit où reprendre avant `limit`.
+    fn scan(
+        &mut self,
+        src: &dyn ReadAt,
+        format: PacketFormat,
+        pid: u16,
+        (mut from, mut limit): (u64, u64),
+        pid_budget: Option<usize>,
+    ) -> Result<(), IoError> {
+        let src = Guarded::new(src);
+        loop {
+            let end = self.run(&src, format, pid, (from, limit), pid_budget);
+            let (at, e) = match end {
+                Ok(()) => match src.take_failure() {
+                    Some(f) => f,
+                    None => return Ok(()),
+                },
+                Err(e @ (IoError::Net { .. } | IoError::Truncated { .. })) => {
+                    (src.take_failed_at().unwrap_or(from), e)
+                }
+                Err(e) => return Err(e),
+            };
+            if self.done || at >= limit {
+                return Ok(());
+            }
+            let resume = self
+                .lost_after(at)
+                .filter(|&j| j < src.len() && (self.tail || j < limit));
+            let Some(j) = resume else {
+                return Err(e);
+            };
+            self.base += self.last.take().map_or(0, |l| l + 1);
+            if self.tail {
+                limit = j.saturating_add(HEADER_TAIL_BYTES);
+            }
+            from = j;
+        }
+    }
+
+    /// 1re discontinuité déclarée après `at` qui suit un segment perdu.
+    fn lost_after(&self, mut at: u64) -> Option<u64> {
+        let disc = self.disc?;
+        loop {
+            let (next, lost) = disc.next_after(at)?;
+            if lost {
+                return Some(next);
+            }
+            at = next;
+        }
+    }
+
     /// Rejoue `[start, end)` : paquets jusqu'à celui de fin (exclu à `skip == 0`, lu en entier
     /// sinon), puis, s'il le faut, les paquets du PID qui suivent (en-tête PES de la borne
     /// `end` en cours, ou perte qui suit la fin d'une entrée).
@@ -383,17 +452,24 @@ impl<'b> Replay<'b> {
             } else {
                 format.tail() as u64
             };
-        self.run(src, format, pid, (start.packet_offset, packet_end), None)?;
+        self.scan(src, format, pid, (start.packet_offset, packet_end), None)?;
         let pending = self.asm.as_ref().is_some_and(PesAssembler::in_header);
         if !self.done && (self.tail || (end.skip > 0 && pending)) {
             let next = end.packet_offset + format.size() as u64;
             // Numérotation continue : le 1er créneau suivant suit le dernier paquet lu.
-            self.base += self.last.map_or_else(
+            self.base += self.last.take().map_or_else(
                 || (next - start.packet_offset) / format.size() as u64,
                 |l| l + 1,
             );
             let limit = next + HEADER_TAIL_BYTES;
-            self.run(src, format, pid, (next, limit), Some(HEADER_TAIL_PACKETS))?;
+            match self.scan(src, format, pid, (next, limit), Some(HEADER_TAIL_PACKETS)) {
+                // Les octets de l'entrée sont tous lus ; la perte cherchée reste inconnue.
+                Err(IoError::Net { kind, .. }) if self.tail && kind != NetErrorKind::Cancelled => {
+                    return Ok(());
+                }
+                Err(IoError::Truncated { .. }) if self.tail => return Ok(()),
+                end => end?,
+            }
             if !self.done && !self.tail {
                 // Jamais une plage silencieusement courte : l'assemblage en direct aurait des
                 // octets.
@@ -485,7 +561,7 @@ pub(crate) fn read_es_across(
 /// paquet de chaque octet (numéros comptés depuis `au.packet_index`) et, pour une entrée
 /// endommagée, 1er paquet reçu après la perte. Une perte qui suit le dernier octet de l'entrée
 /// la touche aussi (règle de l'indexation) : elle est cherchée dans les paquets du PID qui
-/// suivent (8 au plus). `disc` : discontinuités déclarées de l'indexation.
+/// suivent (8 au plus), au-delà d'un segment perdu s'il le faut. `disc` : discontinuités déclarées de l'indexation.
 ///
 /// # Errors
 /// Celles de [`read_es`].

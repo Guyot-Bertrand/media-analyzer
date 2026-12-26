@@ -663,6 +663,86 @@ fn pes_never_continues_across_a_junction() {
     }
 }
 
+/// Autour d'un segment perdu en cours de lecture, chaque image se relit : par le cache de la
+/// navigation et, avec sa carte, par la lecture directe du contrôle de syntaxe. La perte qui
+/// abîme la dernière image d'avant est le 1er paquet vidéo d'après, même loin du PES suivant.
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn every_image_around_a_lost_segment_is_read_again() {
+    let (first, second) = halves();
+    let plain = images(&file([first.clone(), second.clone()].concat(), &[]), VIDEO);
+    let n = published(file(first.clone(), &[]).index(), VIDEO) as usize;
+    // Suite d'un PES vidéo de 1 ou 20 paquets, dont le début est perdu, puis la 2e moitié.
+    for rest in [1u8, 20] {
+        let mut tail: Vec<u8> = (0..rest)
+            .flat_map(|cc| {
+                let mut p = vec![0x77u8; 188];
+                p[..4].copy_from_slice(&[0x47, 0x01, 0x00, 0x10 | (cc & 0x0F)]);
+                p
+            })
+            .collect();
+        let mut second = second.clone();
+        let bump = rest.wrapping_sub(second[3]) & 0x0F;
+        bump_cc(&mut second, bump);
+        tail.extend(second);
+        let (f, _store, lost, _) = index_lossy(first.clone(), tail);
+        let got = images(&f, VIDEO);
+        assert!(got.iter().map(|i| &i.0).eq(plain.iter().map(|i| &i.0)));
+        let (src, reader) = (f.source(VIDEO).unwrap(), f.reader());
+        let mut map = ma_ts::EsMap::default();
+        let mut buf = Vec::new();
+        for (i, want) in plain.iter().enumerate() {
+            let au = src.au_info(i as u32).unwrap().unwrap();
+            f.index()
+                .read_entry(&*reader, VIDEO, &au, &mut buf, &mut map)
+                .unwrap_or_else(|e| panic!("{rest} image {i} : {e:?}"));
+            assert!(buf == want.0, "{rest} image {i}");
+            assert_eq!(au.damaged, i == n - 1, "{rest} image {i}");
+            // Les octets sautés n'ont pas de numéro : le paquet qui suit la perte a celui du
+            // 1er créneau perdu.
+            let packet = (i == n - 1).then_some(lost.start / 188);
+            assert_eq!(map.loss_packet(), packet, "{rest} image {i}");
+        }
+    }
+}
+
+/// En-tête PES à cheval sur un segment perdu : c'est la perte qui le coupe, pas un défaut du
+/// segment suivant. À une jonction déclarée saine, l'en-tête inachevé est un vrai défaut.
+#[ma_trace::covers("SEG.MISSING.01", "SEG.DISC.01")]
+#[test]
+fn pes_header_cut_by_a_lost_segment_is_not_invalid() {
+    let (mut first, second) = halves();
+    let cc = first
+        .chunks(188)
+        .rfind(|p| pid_of(p) == VIDEO)
+        .map_or(0, |p| (p[3] + 1) & 0x0F);
+    // PUSI dont la charge utile (4 octets) ne contient pas tout l'en-tête PES.
+    let mut p = vec![0xFFu8; 188];
+    p[..6].copy_from_slice(&[0x47, 0x41, 0x00, 0x30 | cc, 179, 0]);
+    p[184..].copy_from_slice(&[0, 0, 1, 0xE0]);
+    first.extend(p);
+    let cut = first.len() as u64;
+    let data = [first, second].concat();
+    for lost in [true, false] {
+        let discontinuities = if lost {
+            Discontinuities::with_lost(Vec::new(), &[cut])
+        } else {
+            Discontinuities::new(vec![cut])
+        };
+        let options = IndexOptions {
+            discontinuities,
+            ..IndexOptions::default()
+        };
+        let (_, sink) = index_bytes(data.clone(), &options);
+        let n = sink
+            .messages
+            .iter()
+            .filter(|m| m.id == "ts-pes-invalid")
+            .count();
+        assert_eq!(n, usize::from(!lost));
+    }
+}
+
 /// Clips mis bout à bout qui portent chacun un seul paquet de données, au compteur 0 : chacun
 /// rend son unité (SEG.EVENT.01 : un événement par clip).
 #[ma_trace::covers("SEG.DISC.01", "SEG.EVENT.01")]

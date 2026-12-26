@@ -219,7 +219,7 @@ impl PesAssembler {
     /// Jonction déclarée hors bande devant `pkt`, 1er paquet du PID qui la suit : l'historique du
     /// compteur est oublié (un compteur égal au dernier n'est pas un doublon) et le PES ouvert
     /// est clos ; plus rien n'est rendu avant le début du PES suivant. Un en-tête PES resté
-    /// inachevé est signalé (`ts-pes-invalid`).
+    /// inachevé est signalé (`ts-pes-invalid`), sauf si c'est la perte qui le coupe.
     ///
     /// `lost` : des octets manquent devant la jonction (segment perdu). Un trou n'est noté que
     /// dans ce cas, et si le 1er paquet à charge utile continue un PES (celui d'avant a donc perdu
@@ -234,10 +234,17 @@ impl PesAssembler {
         self.duplicate_seen = false;
         self.cut = lost && self.phase != Phase::Skip;
         if self.phase == Phase::Header {
-            sink.push(self.message(pkt, &PES_INVALID));
+            if !lost {
+                sink.push(self.message(pkt, &PES_INVALID));
+            }
             self.header.clear();
         }
         self.phase = Phase::Skip;
+    }
+
+    /// Perte constatée que le prochain chunk portera : numéro du 1er paquet reçu après elle.
+    pub(crate) fn pending_loss(&self) -> Option<u64> {
+        self.loss_packet.filter(|_| self.gap)
     }
 
     /// Vrai tant qu'un en-tête PES attend la suite de ses octets.

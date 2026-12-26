@@ -1,4 +1,9 @@
 //! Cache de blocs alignés (LRU) avec lecture anticipée.
+//!
+//! Ressource segmentée dont un segment est illisible ([`ReadAt::failure_start`]) : la source refuse
+//! toute lecture qui le touche. Le cache ne lit alors que les blocs entiers situés devant lui ; dans
+//! un bloc qui le touche, il lit seulement les octets demandés, sans les garder. Une source saine
+//! n'est pas concernée.
 
 use std::sync::{Mutex, MutexGuard};
 
@@ -103,15 +108,38 @@ impl<S: ReadAt> BlockCache<S> {
 
     /// Lit le bloc `idx` et les `read_ahead` suivants (bornés à la fin) en un seul appel,
     /// sans tenir le verrou. Renvoie les blocs entiers reçus `(index, données)`, le bloc
-    /// demandé en premier. Seule l'illisibilité du bloc demandé est une erreur : en cas de
-    /// lecture courte ou d'erreur avec anticipation, on garde ce qui est entier, ou on
-    /// retente le bloc demandé seul.
+    /// demandé en premier ; aucun si le bloc demandé touche un segment illisible connu de la
+    /// source. Seule l'illisibilité du bloc demandé est une erreur : en cas de lecture courte ou
+    /// d'erreur avec anticipation, on garde ce qui est entier, ou on retente le bloc demandé seul.
     fn fetch(&self, idx: u64) -> Result<Vec<(u64, Vec<u8>)>, IoError> {
         let bs = u64::from(self.cfg.block_size);
         let len = self.src.len();
         let total_blocks = len.div_ceil(bs);
         let count = (1 + u64::from(self.cfg.read_ahead)).min(total_blocks.saturating_sub(idx));
-        match self.fetch_run(idx, count) {
+        // Blocs entiers devant le 1er segment illisible connu.
+        let start = idx * bs;
+        let readable = |count: u64| match self.src.failure_start(start) {
+            Some(s) => count.min(s.saturating_sub(start) / bs),
+            None => count,
+        };
+        let mut count = readable(count);
+        let mut run = if count == 0 {
+            return Ok(Vec::new());
+        } else {
+            self.fetch_run(idx, count)
+        };
+        if run.is_err() {
+            // Segment dont l'échec vient d'être constaté.
+            let left = readable(count);
+            if left == 0 {
+                return Ok(Vec::new());
+            }
+            if left < count {
+                count = left;
+                run = self.fetch_run(idx, count);
+            }
+        }
+        match run {
             Err(IoError::Os(_) | IoError::Truncated { .. } | IoError::Modified) if count > 1 => {
                 self.fetch_run(idx, 1)
             }
@@ -157,6 +185,27 @@ impl<S: ReadAt> BlockCache<S> {
         Ok(blocks)
     }
 
+    /// Lit `buf` à `pos` sans passer par les blocs (bloc qui touche un segment illisible).
+    fn read_direct(&self, pos: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        let mut done = 0;
+        while done < buf.len() {
+            let at = pos + done as u64;
+            let res = self.src.read_at(at, &mut buf[done..]);
+            let mut inner = self.lock();
+            inner.stats.syscalls += 1;
+            let n = res?;
+            inner.stats.bytes_read += n as u64;
+            if n == 0 {
+                return Err(IoError::Truncated {
+                    expected_len: self.src.len(),
+                    actual_len: at,
+                });
+            }
+            done += n;
+        }
+        Ok(())
+    }
+
     /// Lit exactement `buf.len()` octets ; au-delà de `len()` : erreur `UnexpectedEof`.
     /// Le verrou n'est jamais tenu pendant une lecture de la source : deux fils qui
     /// manquent le même bloc le lisent chacun une fois (tolérée).
@@ -178,14 +227,21 @@ impl<S: ReadAt> BlockCache<S> {
                 n
             } else {
                 let mut blocks = self.fetch(idx)?;
-                let n = copy_out(&blocks[0].1, in_block, &mut buf[done..]);
-                let mut inner = self.lock();
-                // Anticipés d'abord : le bloc demandé finit le plus récent.
-                blocks.rotate_left(1);
-                for (i, data) in blocks {
-                    inner.insert(i, data, self.cfg.max_blocks);
+                if let Some((_, block)) = blocks.first() {
+                    let n = copy_out(block, in_block, &mut buf[done..]);
+                    let mut inner = self.lock();
+                    // Anticipés d'abord : le bloc demandé finit le plus récent.
+                    blocks.rotate_left(1);
+                    for (i, data) in blocks {
+                        inner.insert(i, data, self.cfg.max_blocks);
+                    }
+                    n
+                } else {
+                    let left = usize::try_from(bs).unwrap_or(usize::MAX) - in_block;
+                    let n = left.min(buf.len() - done);
+                    self.read_direct(pos, &mut buf[done..done + n])?;
+                    n
                 }
-                n
             };
             if n == 0 {
                 return Err(IoError::InvalidData("block-short"));
@@ -493,5 +549,70 @@ mod tests {
         c.read_exact_at(KI as u64, &mut b).unwrap();
         assert_eq!(b, data[KI..KI + 8]);
         assert_eq!(c.stats().syscalls, 2);
+    }
+
+    /// Source segmentée : `[lost.start, lost.end)` illisible (connu après un 1er échec), erreur
+    /// pour toute lecture qui le touche. Lectures comptées.
+    struct Segments {
+        inner: MemSource,
+        lost: std::ops::Range<u64>,
+        known: std::sync::atomic::AtomicBool,
+        hits: std::sync::atomic::AtomicU64,
+    }
+
+    impl ReadAt for Segments {
+        fn len(&self) -> u64 {
+            self.inner.len()
+        }
+
+        fn read_at(&self, o: u64, b: &mut [u8]) -> Result<usize, IoError> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if o < self.lost.end && o + b.len() as u64 > self.lost.start {
+                self.known.store(true, SeqCst);
+                self.hits.fetch_add(1, SeqCst);
+                return Err(IoError::Net {
+                    kind: crate::NetErrorKind::Status(404),
+                    url: "http://127.0.0.1/s1".into(),
+                });
+            }
+            self.inner.read_at(o, b)
+        }
+
+        fn failure_start(&self, offset: u64) -> Option<u64> {
+            (self.known.load(std::sync::atomic::Ordering::SeqCst) && offset < self.lost.end)
+                .then_some(self.lost.start)
+        }
+    }
+
+    /// Un segment illisible ne fait refuser que les lectures qui le touchent : ses voisins se
+    /// lisent, dans le même bloc, devant (anticipation comprise) ou derrière lui, et il n'est pas
+    /// redemandé pour eux.
+    #[ma_trace::covers("SEG.MISSING.01")]
+    #[test]
+    fn healthy_bytes_around_an_unreadable_segment_are_served() {
+        let data = pattern(16 * KI);
+        let lost = 5 * KI as u64 + 100..5 * KI as u64 + 300;
+        let src = Segments {
+            inner: MemSource::new(data.clone()),
+            lost: lost.clone(),
+            known: std::sync::atomic::AtomicBool::new(false),
+            hits: std::sync::atomic::AtomicU64::new(0),
+        };
+        let c = BlockCache::new(src, cfg(KI as u32, 32, 2));
+        let mut b = [0u8; 50];
+        for round in 0..2 {
+            for at in (0..(16 * KI - 50) as u64).step_by(50) {
+                let r = c.read_exact_at(at, &mut b);
+                if at < lost.end && at + 50 > lost.start {
+                    assert!(matches!(r, Err(IoError::Net { .. })), "{round} {at}");
+                } else {
+                    r.unwrap_or_else(|e| panic!("{round} {at} : {e:?}"));
+                    assert_eq!(b, data[at as usize..at as usize + 50], "{round} {at}");
+                }
+            }
+        }
+        // Un 1er échec, puis ceux des 5 lectures refusées de chaque tour.
+        let hits = c.source().hits.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(hits, 1 + 2 * 5);
     }
 }

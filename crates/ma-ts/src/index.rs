@@ -3923,6 +3923,12 @@ impl<'s> Guarded<'s> {
             .take()
     }
 
+    /// Une erreur est retenue : les données rendues s'arrêtent avant elle.
+    pub(crate) fn failed(&self) -> bool {
+        let f = self.failure.lock().unwrap_or_else(PoisonError::into_inner);
+        f.is_some()
+    }
+
     /// Offset de la dernière lecture rendue en erreur.
     pub(crate) fn take_failed_at(&self) -> Option<u64> {
         Some(self.failed_at.swap(u64::MAX, Ordering::Relaxed)).filter(|&a| a != u64::MAX)
