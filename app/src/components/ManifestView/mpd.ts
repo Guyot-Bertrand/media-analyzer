@@ -119,13 +119,15 @@ export function placeOf(rows: readonly MpdRow[], row: MpdRow): number {
 
 /**
  * Ligne qui tient lieu de repère quand `was` devient `rows` : celle du rang `i`, ou, partie (repli,
- * segments retirés), la ligne de texte qui la précède. Rangs d'avant et d'après ; `null` : aucune.
+ * segments retirés), la ligne de texte qui la précède. « Afficher la suite » : la ligne qui en tient
+ * la place, sous celle qui la précédait (la page lue s'il y en a une). Rangs d'avant et d'après ; `null` : aucune.
  */
 export function anchorOf(was: readonly MpdRow[], rows: readonly MpdRow[], i: number): { from: number; to: number } | null {
   const row = was[i];
   if (row === undefined) return null;
-  const same = placeOf(rows, row);
-  if (same >= 0) return { from: i, to: same };
+  const above = row.type === "more" ? was[i - 1] : row;
+  const same = above === undefined ? -1 : placeOf(rows, above);
+  if (same >= 0) return { from: i, to: Math.min(rows.length - 1, above === row ? same : same + 1) };
   let from = i;
   while (from > 0 && was[from]?.type !== "text") from--;
   const text = was[from];

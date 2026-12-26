@@ -543,6 +543,133 @@ describe("manifest view of an MPD", () => {
     expect(scrollTop()).toBe(0);
   });
 
+  /** Bloc v720 choisi dans l'arbre ; chaque page demandée après `hold` attend `release` (ou `fail`). */
+  async function v720() {
+    viewport = 10 * 22;
+    const held: { release: () => void; fail: () => void }[] = [];
+    const gate = { hold: false };
+    const transport = engine().on("computed_segments", async (r) => {
+      const ok = { type: "ready" as const, session: r.session, value: await pages(r) };
+      if (!gate.hold) return ok;
+      return new Promise((resolve) => held.push({ release: () => resolve(ok), fail: () => resolve({ type: "invalid_request", field: "variant" } as never) }));
+    });
+    const { store } = renderWithApp(<ManifestView manifest={tree()} />, { transport, state: READY });
+    await waitFor(() => expect(requests(transport)).toHaveLength(1));
+    await settle();
+    act(() => store.getState().showManifest(MASTER, null, null, { type: "variant", variant: 1 }));
+    await waitFor(() => expect(active()).toBe(screen.getByTestId("mf-block")));
+    act(() => grid().focus());
+    return { store, transport, held, gate };
+  }
+  const answer = (f: (() => void) | undefined): Promise<void> => act(async () => {
+    f?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  /** « Afficher la suite » amené en haut de la vue, depuis le bas. */
+  const moreOnTop = (): void => {
+    key("End");
+    for (let k = 0; k < 60 && active()?.dataset["testid"] !== "mf-more"; k++) key("ArrowUp");
+    expect(firstRow()).toBe(screen.getByTestId("mf-more"));
+  };
+  const firstRow = (): Element | null => screen.getByTestId("mf-scroller").querySelector('[role="row"]');
+  const scrollTo = (top: number): void => {
+    const el = screen.getByTestId("mf-scroller");
+    el.scrollTop = top;
+    fireEvent.scroll(el);
+  };
+
+  test.each(["keyboard", "mouse"])("the next page takes the place of a button at the top of the view (%s), late or after a failure", async (by) => {
+    covers("UI.DASH.MANIFEST.01");
+    const { transport, gate, held } = await v720();
+    const press = (): void => (by === "mouse" ? void fireEvent.click(screen.getByTestId("mf-more")) : key("Enter"));
+    moreOnTop();
+    const top = scrollTop();
+    press();
+    await waitFor(() => expect(requests(transport).at(-1)).toMatchObject({ variant: 1, from: 100 }));
+    await settle();
+    expect(scrollTop()).toBe(top);
+    expect(active()).toHaveAttribute("data-rank", "100");
+    expect(firstRow()).toHaveAttribute("data-rank", "100");
+    // Page suivante en erreur, puis relue : le bouton, puis la page, à la même place.
+    gate.hold = true;
+    moreOnTop();
+    const second = scrollTop();
+    press();
+    await waitFor(() => expect(held).toHaveLength(1));
+    await answer(held[0]?.fail);
+    expect(scrollTop()).toBe(second);
+    expect(firstRow()).toBe(screen.getByTestId("mf-more"));
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Réessayer" }));
+    await waitFor(() => expect(held).toHaveLength(2));
+    await answer(held[1]?.release);
+    expect(scrollTop()).toBe(second);
+    expect(firstRow()).toHaveAttribute("data-rank", "200");
+    expect(active()).toHaveAttribute("data-rank", "200");
+    // Page tardive : la vue reste où l'on est allé entre-temps.
+    moreOnTop();
+    press();
+    await waitFor(() => expect(held).toHaveLength(3));
+    scrollTo(second);
+    await answer(held[2]?.release);
+    expect(scrollTop()).toBe(second);
+    expect(firstRow()).toHaveAttribute("data-rank", "200");
+  }, 20_000);
+
+  test("another session of the same MPD keeps the segments in view while and after they are read again", async () => {
+    covers("UI.DASH.MANIFEST.01");
+    const { store, transport, gate, held } = await v720();
+    moreOnTop();
+    scrollTo(scrollTop() - 2 * 22);
+    key("Enter");
+    await waitFor(() => expect(active()).toHaveAttribute("data-rank", "100"));
+    // Vue au milieu de la deuxième page, ligne active plus haut.
+    scrollTo(scrollTop() + 52 * 22);
+    const top = scrollTop();
+    const still = (): void => {
+      expect(scrollTop()).toBe(top);
+      expect(firstRow()).toHaveAttribute("data-rank", "150");
+    };
+    still();
+    gate.hold = true;
+    const analyzed = (session: number): void =>
+      act(() => store.setState({
+        sessionId: session,
+        session: syntheticReadySession(session),
+        variantRequest: { from: session - 1, origin: 1, variant: 1, session, previous: null, kind: "analysis", action: "analyze" },
+      }));
+    const read = (session: number): number[] => requests(transport).filter((r) => r.session === session).map((r) => r.from);
+    analyzed(2);
+    still();
+    await waitFor(() => expect(held).toHaveLength(1));
+    still();
+    // Relecture en erreur : les segments déjà lus restent ; relancée, elle reprend tout ce qui était lu.
+    await answer(held[0]?.fail);
+    still();
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Réessayer" }));
+    await waitFor(() => expect(held).toHaveLength(2));
+    await answer(held[1]?.release);
+    still();
+    await waitFor(() => expect(held).toHaveLength(3));
+    await answer(held[2]?.release);
+    still();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(read(2)).toEqual([0, 0, 100]);
+    // Suite demandée pendant une autre relecture : lue avec elle, à la place du bouton.
+    analyzed(3);
+    await waitFor(() => expect(held).toHaveLength(4));
+    moreOnTop();
+    const button = scrollTop();
+    key("Enter");
+    for (let k = 3; k < 6; k++) {
+      await waitFor(() => expect(held).toHaveLength(k + 1));
+      await answer(held[k]?.release);
+    }
+    expect(read(3)).toEqual([0, 100, 200]);
+    expect(scrollTop()).toBe(button);
+    expect(firstRow()).toHaveAttribute("data-rank", "200");
+    expect(active()).toHaveAttribute("data-rank", "200");
+  }, 20_000);
+
   test("an audio Representation has its segments too; a text one says why it has none", async () => {
     covers("UI.DASH.MANIFEST.01", "DASH.SEG.02");
     const transport = engine();

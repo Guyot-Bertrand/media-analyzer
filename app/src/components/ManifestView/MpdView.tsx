@@ -119,7 +119,7 @@ export function MpdView({ manifest, compact = false }: { manifest: StructureNode
   // Segments calculés de la Representation choisie.
   const rep = chosenRep(manifest, target?.chosen ?? null);
   const templated = rep !== null && rep.dash.origin === "computed" && !rep.dash.index_pending;
-  const computed = useComputed(session, templated ? rep.ref : null);
+  const computed = useComputed(session, owner, templated ? rep.ref : null);
   const [showComputed, setShowComputed] = useState(true);
   const [blockOpen, setBlockOpen] = useState(true);
 
@@ -151,7 +151,10 @@ export function MpdView({ manifest, compact = false }: { manifest: StructureNode
     if (row !== undefined) setActiveState({ owner, row, index });
     setResume(null);
   };
-  if (resume !== null && (computed.value?.next ?? 0) > resume.from) setActive(Math.min(resume.index, rows.length - 1));
+  if (resume !== null && (computed.value?.next ?? 0) > resume.from) {
+    const at = rows.findIndex((r) => r.type === "segment" && r.segment.rank >= resume.from);
+    setActive(at < 0 ? Math.min(resume.index, rows.length - 1) : at);
+  }
   const focusRow = (i: number, center = false): void => {
     if (rows.length === 0) return;
     const to = Math.min(Math.max(0, i), rows.length - 1);
@@ -407,7 +410,7 @@ export function MpdView({ manifest, compact = false }: { manifest: StructureNode
       q.status === "error"
         ? { error: q.error, retry: () => setAttempt((a) => a + 1) }
         : computed.error !== null
-          ? { error: computed.error, retry: computed.more }
+          ? { error: computed.error, retry: computed.retry }
           : countsQuery.status === "error"
             ? { error: countsQuery.error, retry: () => setCountsAttempt((a) => a + 1) }
             : null;
