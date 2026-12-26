@@ -512,7 +512,7 @@ download-link = Copie impossible : rien n’est écrit, car « { $path } » e
         [yes] qui mène hors du dossier de destination
        *[no] que la copie ne suit pas
     }. Remplacez ce lien par un vrai dossier, ou choisissez une autre destination.
-download-occupied = Copie impossible : « { $path } » existe déjà et ne vient pas d’une copie terminée ; il n’a pas été remplacé. Supprimez-le ou déplacez-le, ou choisissez une autre destination.
+download-occupied = Copie impossible : « { $path } » existe déjà et n’a pas été remplacé, car il peut venir d’ailleurs que d’une copie précédente. Supprimez-le ou déplacez-le, ou choisissez une autre destination.
 download-manifest-budget = Copie impossible : { $cause ->
         [rewrite] { $kind ->
             [dash] le MPD réécrit dépasse le budget d'écriture d'un manifeste.

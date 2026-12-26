@@ -2388,5 +2388,103 @@ fn foreign_manifest_is_never_overwritten() {
         std::fs::write(&main, b"ancienne version").unwrap();
         copy(&p, dest.path());
         assert_ne!(std::fs::read(&main).unwrap(), b"ancienne version");
+        let kept = main.with_file_name(format!("{master}.old-1"));
+        assert_eq!(std::fs::read(kept).unwrap(), b"ancienne version");
     }
+}
+
+/// Relecture du lot 1 (N1) : hors de l'espace de travail, là où une copie est déjà finie, une playlist
+/// ou un `.orig` différent est gardé sous un autre nom libre avant d'être remplacé ; le `.part` d'un
+/// autre programme n'est pas touché. Rien de tel quand rien ne change.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn differing_playlists_are_kept_aside_in_a_copied_folder() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let first = CopyChoice {
+        variants: Some(vec![0]),
+        ..CopyChoice::default()
+    };
+    let dest = tempfile::tempdir().unwrap();
+    let host = host_dir(dest.path(), &server);
+    copy(&plan(&server, fx.master(), &first), dest.path());
+    let old_master = std::fs::read(host.join(fx.master())).unwrap();
+    let media = fx.media(1);
+    let file = |end: &str| host.join(format!("{media}{end}"));
+    std::fs::create_dir_all(file("").parent().unwrap()).unwrap();
+    for (end, text) in [
+        ("", "playlist"),
+        (".orig", "original"),
+        (".part", "partiel"),
+        (".old-1", "deja la"),
+    ] {
+        std::fs::write(file(end), text).unwrap();
+    }
+    let all = plan(&server, fx.master(), &CopyChoice::default());
+    let out = copy(&all, dest.path());
+    assert!(out.missing.is_empty(), "{:?}", out.missing);
+    let read = |end: &str| std::fs::read_to_string(file(end)).unwrap();
+    assert!(read("").starts_with("#EXTM3U"));
+    assert_eq!(read(".part"), "partiel");
+    assert_eq!(read(".old-1"), "deja la");
+    assert_eq!(read(".old-2"), "playlist");
+    assert_eq!(read(".orig.old-1"), "original");
+    // Le maître de la 1re copie, dont le choix a changé.
+    let kept = host.join(format!("{}.old-1", fx.master()));
+    assert_eq!(std::fs::read(kept).unwrap(), old_master);
+    let before = walk(dest.path());
+    copy(&all, dest.path());
+    assert_eq!(walk(dest.path()), before);
+}
+
+/// Relecture du lot 1 : playlist en direct copiée avec son maître, puis demandée seule après avoir
+/// avancé : la copie se fait, l'ancienne est gardée à côté.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn live_variant_copied_with_its_master_can_be_copied_alone() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let served = fx.dir().join(fx.media(0));
+    let text = std::fs::read_to_string(&served).unwrap();
+    std::fs::write(&served, text.replace("#EXT-X-ENDLIST", "")).unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let master = plan(&server, fx.master(), &CopyChoice::default());
+    assert!(master.live);
+    copy(&master, dest.path());
+    let local = host_dir(dest.path(), &server).join(fx.media(0));
+    let old = std::fs::read(&local).unwrap();
+    std::fs::write(&served, &text).unwrap();
+    copy(
+        &plan(&server, &fx.media(0), &CopyChoice::default()),
+        dest.path(),
+    );
+    assert_eq!(std::fs::read_to_string(&local).unwrap(), text);
+    let kept = local.with_file_name(format!(
+        "{}.old-1",
+        local.file_name().unwrap().to_str().unwrap()
+    ));
+    assert_eq!(std::fs::read(kept).unwrap(), old);
+}
+
+/// Relecture du lot 1 (n2) : playlist de l'utilisateur identique à celle du serveur, à côté d'un
+/// segment à lui : la copie réécrit l'adresse du segment, la playlist d'origine reste à côté.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn identical_playlist_changed_by_the_copy_is_kept_aside() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let dest = tempfile::tempdir().unwrap();
+    let host = host_dir(dest.path(), &server);
+    let local = host.join(fx.media(0));
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    let served = std::fs::read(fx.dir().join(fx.media(0))).unwrap();
+    std::fs::write(&local, &served).unwrap();
+    std::fs::write(host.join(fx.segment(0, 1)), b"temoin").unwrap();
+    copy(
+        &plan(&server, fx.master(), &CopyChoice::default()),
+        dest.path(),
+    );
+    assert_ne!(std::fs::read(&local).unwrap(), served);
+    let kept = PathBuf::from(format!("{}.old-1", local.display()));
+    assert_eq!(std::fs::read(kept).unwrap(), served);
 }

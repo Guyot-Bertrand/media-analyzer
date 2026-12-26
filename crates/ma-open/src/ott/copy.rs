@@ -87,6 +87,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::io::{Read, Write};
 use std::ops::Range;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -125,6 +126,8 @@ pub const REFUSED_URI: &str = "media-analyzer-refused:";
 
 /// Suffixe d'un fichier en cours d'écriture.
 const PART_SUFFIX: &str = ".part";
+/// Noms essayés au plus pour garder une playlist de l'utilisateur (`set_aside`).
+const MAX_ASIDE: u32 = 1000;
 /// Suffixe de l'original d'une playlist réécrite.
 const ORIG_SUFFIX: &str = ".orig";
 /// Suffixes des fichiers que la copie dérive d'un nom local (`.part`, `.orig`, origine) : aucun
@@ -254,8 +257,9 @@ pub struct CopyPlan {
     /// Heure de la fenêtre d'un MPD en direct ; `None` pour tout autre plan.
     pub at: Option<MpdTime>,
     /// La destination est un dossier de l'application (espace de travail) : un fichier périmé y est
-    /// remplacé ou retiré. Faux (défaut) : il peut être à l'utilisateur, il est laissé
-    /// ([`MissingReason::Occupied`], [`CopyError::Occupied`]). À poser par l'appelant.
+    /// remplacé ou retiré. Faux (défaut) : il peut être à l'utilisateur ; une ressource est laissée
+    /// ([`MissingReason::Occupied`]), une playlist aussi ([`CopyError::Occupied`]) ou, là où une copie
+    /// est finie, gardée sous un autre nom (`<nom>.old-1`). À poser par l'appelant.
     pub replace: bool,
 }
 
@@ -1917,19 +1921,26 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Fichier `.part` neuf : un `.part` existant (copie interrompue, lien) est retiré, puis créé
-/// en exclusif (`O_EXCL` : jamais à travers un lien).
-fn fresh_part(part: &Path) -> std::io::Result<File> {
-    match std::fs::remove_file(part) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
+/// Vrai si `path` est un fichier ordinaire de contenu `bytes`.
+fn holds(path: &Path, bytes: &[u8]) -> bool {
+    is_regular(path) == Some(bytes.len() as u64) && std::fs::read(path).is_ok_and(|b| b == bytes)
+}
+
+/// Garde ce qui se trouve à `path`, s'il y a quelque chose d'autre que `bytes`, sous un nom libre
+/// (`<nom>.old-1`, `.old-2`…), jamais par-dessus un fichier existant : ce peut être à l'utilisateur.
+fn set_aside(path: &Path, bytes: &[u8]) -> Result<(), CopyError> {
+    if std::fs::symlink_metadata(path).is_err() || holds(path, bytes) {
+        return Ok(());
     }
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(part)
+    for n in 1..=MAX_ASIDE {
+        let kept = with_suffix(path, &format!(".old-{n}"));
+        if matches!(link_new(path, &kept).map_err(CopyError::Io)?, Linked::Done) {
+            return Ok(());
+        }
+    }
+    Err(CopyError::Occupied {
+        path: path.to_owned(),
+    })
 }
 
 /// Écrit `bytes` dans `path` (remplacé s'il existe) par un fichier `.part` renommé ; `budget` :
@@ -1942,14 +1953,13 @@ fn write_replace(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let part = with_suffix(path, PART_SUFFIX);
-    let r = fresh_part(&part)
-        .and_then(|mut f| {
-            if let Some(b) = budget {
-                b.opened(&part, &f);
-            }
-            f.write_all(bytes)
-        })
+    // Nom propre à l'application : le `<nom>.part` d'un autre programme n'est pas touché.
+    let (part, mut file) = create_part(path.parent().unwrap_or(Path::new(".")))?;
+    if let Some(b) = budget {
+        b.opened(&part, &file);
+    }
+    let r = file
+        .write_all(bytes)
         .and_then(|()| std::fs::rename(&part, path));
     if r.is_err() {
         let _ = std::fs::remove_file(&part);
@@ -2204,38 +2214,43 @@ fn allowed_page(dest: &Path, path: &Path) -> Result<(), CopyError> {
     }
 }
 
-/// Playlists et `.orig` déjà là, sans copie finie : refusés s'ils ne sont pas exactement ceux de ce
-/// plan (copie interrompue pendant leur écriture). Une playlist qui porte sa propre origine est celle
-/// d'une autre copie.
+/// Playlists et `.orig` déjà là, dans un dossier sans copie finie : refusés s'ils ne sont pas
+/// exactement ceux de ce plan (copie interrompue pendant leur écriture). Ailleurs, ils sont gardés à
+/// l'écriture ([`set_aside`]).
 fn foreign_pages(
     plan: &CopyPlan,
     dest: &Path,
     linked: &HashMap<&Path, MissingReason>,
 ) -> Result<(), CopyError> {
-    let ours = |path: &Path, bytes: &[u8]| match std::fs::symlink_metadata(path) {
-        Err(_) => true,
-        Ok(m) => {
-            m.is_file()
-                && m.len() == bytes.len() as u64
-                && std::fs::read(path).is_ok_and(|b| b == bytes)
-        }
-    };
     for (rel, text, orig) in &plan.rewrites {
-        let path = dest.join(rel);
-        if linked.contains_key(rel.as_path()) || read_origin(&path).is_some() {
+        if linked.contains_key(rel.as_path()) {
             continue;
         }
+        let path = dest.join(rel);
         let received = plan.raw.get(rel).map_or(orig.as_bytes(), Vec::as_slice);
         for (path, bytes) in [
             (with_suffix(&path, ORIG_SUFFIX), received),
             (path, text.as_bytes()),
         ] {
-            if !ours(&path, bytes) {
+            let there = std::fs::symlink_metadata(&path).is_ok();
+            if there && !holds(&path, bytes) && !in_copied_folder(dest, &path) {
                 return Err(CopyError::Occupied { path });
             }
         }
     }
     Ok(())
+}
+
+/// Une copie s'est terminée dans le dossier de `path` ou plus haut, sous `dest` (celle d'un maître
+/// range ses playlists sous le sien).
+fn in_copied_folder(dest: &Path, path: &Path) -> bool {
+    let dirs = path.ancestors().skip(1);
+    dirs.take_while(|d| *d != dest && d.starts_with(dest))
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .any(|d| {
+            d.flatten()
+                .any(|e| e.file_name().as_bytes().ends_with(ORIGIN_SUFFIX.as_bytes()))
+        })
 }
 
 /// Sort d'un fichier déjà présent ([`Shared::present`]).
@@ -3011,9 +3026,14 @@ pub fn run_copy(
         }
         // `.part`, manifeste et `.orig` : même dossier.
         allowed_page(&root, path)?;
+        let orig_path = with_suffix(path, ORIG_SUFFIX);
+        if !plan.replace {
+            set_aside(path, text.as_bytes())?;
+            // Sans `.orig` à écrire, le texte est celui reçu : un `.orig` identique ne perd rien.
+            set_aside(&orig_path, orig.unwrap_or(text.as_bytes()))?;
+        }
         write_replace(path, text.as_bytes(), Some(budget)).map_err(CopyError::Io)?;
         // Jamais le nom d'une ressource copiée (suffixe réservé, `RESERVED_SUFFIXES`).
-        let orig_path = with_suffix(path, ORIG_SUFFIX);
         if let Some(orig) = orig {
             write_replace(&orig_path, orig, Some(budget)).map_err(CopyError::Io)?;
         } else {
@@ -3300,14 +3320,14 @@ mod tests {
         std::fs::create_dir(dir.path().join("a.ts")).unwrap();
         assert!(!commit(&part, &dir.path().join("a.ts")).unwrap());
         assert!(!part.exists());
-        // Un `.part` lien vers un fichier extérieur : retiré, jamais suivi.
+        // Un `.part` lien vers un fichier extérieur : jamais suivi, laissé.
         let outside = dir.path().join("dehors");
         std::fs::write(&outside, b"garde").unwrap();
         let link = dir.path().join("b.ts.part");
         std::os::unix::fs::symlink(&outside, &link).unwrap();
-        let mut f = fresh_part(&link).unwrap();
-        f.write_all(b"neuf").unwrap();
+        write_replace(&dir.path().join("b.ts"), b"neuf", None).unwrap();
         assert_eq!(std::fs::read(&outside).unwrap(), b"garde");
+        assert!(is_link(&link));
     }
 
     /// Revue N1 : une lecture finie alors que le budget est déjà franchi (par un autre fil) n'est

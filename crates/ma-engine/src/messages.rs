@@ -1109,7 +1109,7 @@ pub(crate) const DOWNLOAD_LINK: MsgDef = MsgDef {
     params: &["path", "outside"],
 };
 /// Copie impossible (`NET.DL.02`, `NET.DL.03`) : le manifeste, une playlist ou un `.orig` irait à la
-/// place de `path`, déjà là et qui ne vient pas d'une copie finie.
+/// place de `path`, déjà là, différent, dans un dossier sans copie finie : peut-être à l'utilisateur.
 pub(crate) const DOWNLOAD_OCCUPIED: MsgDef = MsgDef {
     id: "download-occupied",
     params: &["path"],
