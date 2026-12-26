@@ -169,6 +169,7 @@ enum Phase {
 /// décodable ([`parse_pes_header`] rend `Truncated` tant que le tampon est plus court que
 /// l'en-tête annoncé). Un en-tête fait au plus `MAX_PES_HEADER` (9 + 255 = 264) octets : le
 /// tampon ne dépasse donc jamais `MAX_PES_HEADER` octets plus la charge d'un paquet (184).
+#[allow(clippy::struct_excessive_bools)] // faits indépendants du paquet précédent
 pub struct PesAssembler {
     pid: u16,
     phase: Phase,
@@ -184,6 +185,9 @@ pub struct PesAssembler {
     header: Vec<u8>,
     /// Paquet qui porte le début du PES en cours d'en-tête : (offset, index).
     header_packet: (u64, u64),
+    /// Le PES ouvert avant la dernière jonction ([`PesAssembler::junction`]) a pu perdre sa fin :
+    /// c'est le cas si le 1er paquet à charge utile qui suit le continue.
+    cut: bool,
 }
 
 impl PesAssembler {
@@ -199,6 +203,7 @@ impl PesAssembler {
             scrambled_reported: false,
             header: Vec::with_capacity(MAX_PES_HEADER + 184),
             header_packet: (0, 0),
+            cut: false,
         }
     }
 
@@ -209,6 +214,30 @@ impl PesAssembler {
             phase: Phase::Data,
             ..PesAssembler::new(pid)
         }
+    }
+
+    /// Jonction déclarée hors bande devant `pkt`, 1er paquet du PID qui la suit : l'historique du
+    /// compteur est oublié (un compteur égal au dernier n'est pas un doublon) et le PES ouvert
+    /// est clos ; plus rien n'est rendu avant le début du PES suivant. Un en-tête PES resté
+    /// inachevé est signalé (`ts-pes-invalid`).
+    ///
+    /// `lost` : des octets manquent devant la jonction (segment perdu). Un trou n'est noté que
+    /// dans ce cas, et si le 1er paquet à charge utile continue un PES (celui d'avant a donc perdu
+    /// sa fin) : une jonction saine n'abîme pas l'image qui la précède.
+    pub(crate) fn junction(
+        &mut self,
+        pkt: &ScannedPacket<'_>,
+        lost: bool,
+        sink: &mut dyn MessageSink,
+    ) {
+        self.last_cc = None;
+        self.duplicate_seen = false;
+        self.cut = lost && self.phase != Phase::Skip;
+        if self.phase == Phase::Header {
+            sink.push(self.message(pkt, &PES_INVALID));
+            self.header.clear();
+        }
+        self.phase = Phase::Skip;
     }
 
     /// Vrai tant qu'un en-tête PES attend la suite de ses octets.
@@ -281,6 +310,9 @@ impl PesAssembler {
             }
             self.lose();
             return None;
+        }
+        if std::mem::take(&mut self.cut) && !h.pusi {
+            self.gap = true;
         }
         // 1er paquet reçu après une perte (celui qui révèle une rupture de compteur compris).
         if self.gap {

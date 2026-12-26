@@ -3,7 +3,7 @@
 //! l'endommage), pour que le contrôle de syntaxe à la demande situe ses messages comme
 //! l'indexation.
 
-use ma_core::{Message, MessageSink};
+use ma_core::{Discontinuities, Message, MessageSink};
 use ma_io::{IoError, ReadAt};
 
 use crate::bad_sync::{BadSyncRun, HeldSlot, MAX_BAD_SYNC_RUN, continues, readable};
@@ -67,6 +67,10 @@ impl EsMap {
 
 /// État d'une relecture : octets collectés et bornes.
 struct Replay<'b> {
+    /// Discontinuités déclarées de la ressource (celles de l'indexation), et la prochaine :
+    /// l'assembleur les franchit comme l'indexation (`PesAssembler::junction`).
+    disc: Option<&'b Discontinuities>,
+    junction: Option<(u64, bool)>,
     start: EsPos,
     end: EsPos,
     buf: &'b mut Vec<u8>,
@@ -90,8 +94,15 @@ struct Replay<'b> {
 }
 
 impl<'b> Replay<'b> {
-    fn new(start: EsPos, end: EsPos, buf: &'b mut Vec<u8>, map: Option<&'b mut EsMap>) -> Self {
+    fn new(
+        disc: Option<&'b Discontinuities>,
+        (start, end): (EsPos, EsPos),
+        buf: &'b mut Vec<u8>,
+        map: Option<&'b mut EsMap>,
+    ) -> Self {
         Replay {
+            disc,
+            junction: disc.and_then(|d| d.next_after(start.packet_offset)),
             start,
             end,
             buf,
@@ -138,6 +149,15 @@ impl<'b> Replay<'b> {
                 PesAssembler::resuming(pid)
             }
         });
+        // 1er paquet du PID après une ou plusieurs jonctions : franchies comme à l'indexation.
+        let mut crossed = None;
+        while let Some((at, lost)) = self.junction.filter(|j| j.0 <= p.offset) {
+            crossed = Some(lost || crossed == Some(true));
+            self.junction = self.disc.and_then(|d| d.next_after(at));
+        }
+        if let Some(lost) = crossed {
+            asm.junction(p, lost, &mut sink);
+        }
         if let Some(chunk) = asm.push(p, &mut sink) {
             self.take(&chunk, (p.offset, p.index))?;
         }
@@ -441,24 +461,38 @@ pub fn read_es(
     end: EsPos,
     buf: &mut Vec<u8>,
 ) -> Result<(), IoError> {
+    read_es_across(src, format, None, pid, (start, end), buf)
+}
+
+/// [`read_es`] d'une ressource à discontinuités déclarées `disc` (celles de son indexation) : un
+/// PES ne continue pas au-delà de l'une d'elles.
+pub(crate) fn read_es_across(
+    src: &dyn ReadAt,
+    format: PacketFormat,
+    disc: Option<&Discontinuities>,
+    pid: u16,
+    (start, end): (EsPos, EsPos),
+    buf: &mut Vec<u8>,
+) -> Result<(), IoError> {
     buf.clear();
     if start >= end {
         return Ok(());
     }
-    Replay::new(start, end, buf, None).replay(src, format, pid)
+    Replay::new(disc, (start, end), buf, None).replay(src, format, pid)
 }
 
 /// Relit l'entrée `au` du PID `pid` dans `buf` (comme [`read_es`]) et remplit sa carte `map` :
 /// paquet de chaque octet (numéros comptés depuis `au.packet_index`) et, pour une entrée
 /// endommagée, 1er paquet reçu après la perte. Une perte qui suit le dernier octet de l'entrée
 /// la touche aussi (règle de l'indexation) : elle est cherchée dans les paquets du PID qui
-/// suivent (8 au plus).
+/// suivent (8 au plus). `disc` : discontinuités déclarées de l'indexation.
 ///
 /// # Errors
 /// Celles de [`read_es`].
-pub fn read_entry(
+pub(crate) fn read_entry(
     src: &dyn ReadAt,
     format: PacketFormat,
+    disc: Option<&Discontinuities>,
     pid: u16,
     au: &AuInfo,
     buf: &mut Vec<u8>,
@@ -469,7 +503,7 @@ pub fn read_entry(
     if au.start >= au.end {
         return Ok(());
     }
-    let mut r = Replay::new(au.start, au.end, buf, Some(map));
+    let mut r = Replay::new(disc, (au.start, au.end), buf, Some(map));
     r.base = au.packet_index;
     r.look_past_end = au.damaged;
     r.replay(src, format, pid)
@@ -618,6 +652,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // un flux, toutes ses pertes
     fn read_entry_maps_every_byte_and_the_loss() {
         let ts = stream();
         let (bytes, gaps) = live_carriers(&ts);
@@ -666,7 +701,16 @@ mod tests {
                     fields: 1,
                     captions: false,
                 };
-                read_entry(&src, PacketFormat::Ts188, PID, &au, &mut buf, &mut map).unwrap();
+                read_entry(
+                    &src,
+                    PacketFormat::Ts188,
+                    None,
+                    PID,
+                    &au,
+                    &mut buf,
+                    &mut map,
+                )
+                .unwrap();
                 assert_eq!(buf.len(), e - s, "{s}..{e}");
                 for (rel, b) in bytes[s..e].iter().enumerate() {
                     let at = map.pos(rel as u64).unwrap();
@@ -704,7 +748,16 @@ mod tests {
                 captions: false,
             }
         };
-        read_entry(&src, PacketFormat::Ts188, PID, &au, &mut buf, &mut map).unwrap();
+        read_entry(
+            &src,
+            PacketFormat::Ts188,
+            None,
+            PID,
+            &au,
+            &mut buf,
+            &mut map,
+        )
+        .unwrap();
         assert!(buf.is_empty() && map.pos(0).is_none() && map.loss_packet().is_none());
     }
 
@@ -745,7 +798,16 @@ mod tests {
         let read = |data: Vec<u8>| {
             let src = MemSource::new(data);
             let (mut buf, mut map) = (Vec::new(), EsMap::default());
-            read_entry(&src, PacketFormat::Ts188, PID, &au, &mut buf, &mut map).unwrap();
+            read_entry(
+                &src,
+                PacketFormat::Ts188,
+                None,
+                PID,
+                &au,
+                &mut buf,
+                &mut map,
+            )
+            .unwrap();
             (buf, map.loss_packet())
         };
         let clean = read(ts.clone());
@@ -792,7 +854,7 @@ mod tests {
     fn read_au(data: Vec<u8>, au: &AuInfo, rel: u64) -> (Vec<u8>, Option<BytePos>, Option<u64>) {
         let src = MemSource::new(data);
         let (mut buf, mut map) = (Vec::new(), EsMap::default());
-        read_entry(&src, PacketFormat::Ts188, PID, au, &mut buf, &mut map).unwrap();
+        read_entry(&src, PacketFormat::Ts188, None, PID, au, &mut buf, &mut map).unwrap();
         let at = map.pos(rel);
         (buf, at, map.loss_packet())
     }

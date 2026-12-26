@@ -9,7 +9,7 @@
 //! l'indexation d'un ES brut. Une entrée d'ES brut est relue par blocs de 1 Mio : sa taille
 //! n'est pas bornée (zéros de fin d'un ES compris), pas plus qu'à l'indexation. Les fautes rendues passent par la même file que l'indexation
 //! (`ma_ts::SyntaxEvents` : rattachement à l'entrée, message de `ma_es::fault_message`, cause,
-//! événements perdus) ; leur position vient de la carte de l'entrée (TS : `ma_ts::read_entry`,
+//! événements perdus) ; leur position vient de la carte de l'entrée (TS : `TsIndex::read_entry`,
 //! paquet de chaque octet et perte qui endommage l'entrée ; ES brut : octet du fichier). Les jeux
 //! de paramètres rendus sont ignorés : ils sont déjà en base.
 //!
@@ -40,7 +40,7 @@ use ma_store::{
     ReadLane, RunId, RunInfo, RunKind, RunReporter, RunStatus, Store, StoreError, StoreSink,
 };
 use ma_tr101290::Launch;
-use ma_ts::{BytePos, EsMap, PacketFormat, SyntaxEvents, TsIndex, VideoIndex};
+use ma_ts::{BytePos, EsMap, SyntaxEvents, TsIndex, VideoIndex};
 
 use crate::es_file::{ES_TRACK, EsIndex, read_full};
 
@@ -68,7 +68,6 @@ enum Target {
     Ts {
         index: Arc<TsIndex>,
         reader: Arc<dyn ReadAt>,
-        format: PacketFormat,
     },
     Es {
         index: Arc<EsIndex>,
@@ -266,11 +265,7 @@ impl Target {
         stopped: &dyn Fn() -> Result<(), Stop>,
     ) -> Result<u64, Stop> {
         match self {
-            Target::Ts {
-                index,
-                reader,
-                format,
-            } => {
+            Target::Ts { index, reader } => {
                 // Piste d'un TS : son identifiant est son PID (13 bits), la conversion ne peut
                 // pas échouer.
                 let pid = u16::try_from(track).expect("piste d'un TS : PID sur 13 bits");
@@ -278,7 +273,7 @@ impl Target {
                     .au_on(ReadLane::Analysis, pid, i)?
                     .ok_or(missing(track, i))?;
                 let mut map = EsMap::default();
-                ma_ts::read_entry(&**reader, *format, pid, &au, buf, &mut map)?;
+                index.read_entry(&**reader, pid, &au, buf, &mut map)?;
                 let cause = au
                     .damaged
                     .then(|| map.loss_packet())
@@ -543,14 +538,9 @@ impl SyntaxAnalysis {
         reader: Arc<dyn ReadAt>,
         store: Arc<Store>,
     ) -> SyntaxAnalysis {
-        let format = index.format();
         SyntaxAnalysis {
             launch,
-            target: Target::Ts {
-                index,
-                reader,
-                format,
-            },
+            target: Target::Ts { index, reader },
             store,
             job: Mutex::new(None),
         }

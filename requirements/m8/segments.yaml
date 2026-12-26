@@ -62,6 +62,8 @@
     - Une variante dont le 3e segment répond 404 s'ouvre ; la ligne 3 est « absent », avec son erreur.
     - Le segment absent n'occupe aucun octet de la ressource virtuelle.
     - Aucune erreur de CC, de PCR ni de PTS n'est levée à la jonction.
+    - La dernière image d'avant un segment perdu est marquée endommagée quand la suite montre que son PES n'est pas fini, et seulement alors ; les octets d'après ne lui sont jamais ajoutés.
+    - Des octets de synchro abîmés juste avant le segment perdu n'empêchent pas la lecture de reprendre après lui.
     - Le message d'erreur cite le segment.
   levels: [unit, e2e]
   source: spec M8 §3.2, §7 ; plan M8a, Tâches 7 et 8
@@ -89,6 +91,7 @@
     - "Chaque programme ouvre une nouvelle époque à l'offset du segment marqué, pas au PCR suivant : l'audio et les sections multiplexés avant le 1er PCR appartiennent à la nouvelle époque."
     - Chaque vidéo ouvre un nouveau segment de PTS à son point d'accès suivant ; chaque autre piste, à sa 1re unité de l'époque.
     - Aucune erreur de CC, de PCR ni de PTS n'est levée à la jonction.
+    - Aucune image ni unité n'est perdue ni altérée à la jonction, quel que soit le compteur de continuité qui suit (un compteur égal au dernier n'est pas un doublon) ; une image n'est pas marquée endommagée à une jonction saine.
     - Une image rend uniquement des unités de son côté de la jonction, même quand les PTS bruts des deux côtés se recouvrent.
     - Une rupture donne une seule époque, même si le PCR suivant porte discontinuity_indicator.
     - Au-delà de 4 096 discontinuités déclarées dans un programme, la dernière époque s'étend, sans jamais rendre une image complète avec des unités mêlées.

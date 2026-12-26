@@ -23,7 +23,7 @@ use common::{
 use ma_core::{AlignStatus, Alignment, Discontinuities, Pcr, VecSink};
 use ma_io::testing::MemSource;
 use ma_io::{IoError, Locality, NetErrorKind, ReadAt, Source, SourceImpl};
-use ma_store::{MessageFilter, PageFrom, StoreOptions, Workspace};
+use ma_store::{MessageFilter, PageFrom, Store, StoreOptions, Workspace};
 use ma_testkit::corpus_file;
 use ma_ts::testutil::{AfSpec, packet, pat, pes_bytes, pes_packets, pmt, psi_packets};
 use ma_ts::{IndexOptions, PacketFormat, TsFile, TsIndex};
@@ -378,6 +378,26 @@ fn declared_offset_with_pid_change_keeps_alignment() {
     assert_own_side(&idx, VIDEO, cut);
 }
 
+/// Publicité sous d'autres PID entre deux parties du programme (`EXT-X-DISCONTINUITY` aux deux
+/// jonctions) : le retour des PID du programme n'est pas un défaut. Non déclaré, il le reste.
+#[ma_trace::covers("SEG.DISC.01", "SEG.DISC.02")]
+#[test]
+fn video_pid_back_at_a_declared_junction_is_quiet() {
+    let (first, second) = halves();
+    let a = with_pmt(&first, 0, &[VIDEO, AUDIO]);
+    let mut ad = forward(second.clone());
+    repid(&mut ad, VIDEO, 0x1FFF);
+    let ad = with_pmt(&ad, 1, &[TWO, AUDIO]);
+    let back = with_pmt(&forward(forward(second)), 2, &[VIDEO, AUDIO]);
+    let cuts = [a.len() as u64, (a.len() + ad.len()) as u64];
+    let data = [a, ad, back].concat();
+    let (idx, sink) = index_bytes(data.clone(), &opts(&cuts));
+    assert_eq!(idx.segments(VIDEO).len(), 2);
+    assert_eq!(pts_discontinuities(&sink), 0, "{:?}", sink.messages);
+    let (_, sink) = index_bytes(data, &IndexOptions::default());
+    assert!(pts_discontinuities(&sink) >= 1);
+}
+
 // ------------------------------------------------------------------ SEG.MISSING.01
 
 /// Source HTTP de test : la plage `lost` est un segment perdu (toute lecture qui l'atteint
@@ -446,6 +466,34 @@ fn read_failure_resumes_as_declared() {
         "{}",
         first.len()
     );
+    let (f, store, lost, disc) = index_lossy(first, second);
+    let idx = f.index();
+    assert!(idx.progress().complete);
+    assert_eq!(disc.to_vec(), vec![lost.end]);
+    assert_eq!((published(idx, VIDEO), published(idx, TWO)), want);
+    let epochs = idx.epochs(1);
+    assert_eq!(epochs.len(), 2, "{epochs:?}");
+    assert_eq!(epochs[1].first_offset, lost.end);
+    assert_eq!(idx.segments(VIDEO).len(), 2);
+    let filter = MessageFilter {
+        ids: vec![PTS_DISCONTINUITY.to_owned(), "ts-cc-gap".to_owned()],
+        ..MessageFilter::default()
+    };
+    let got = store.messages(&filter, PageFrom::Start, 10).unwrap();
+    assert!(got.is_empty(), "{got:?}");
+}
+
+/// Indexation jusqu'au bout de `first`, d'un segment perdu de 100 paquets, puis de `second` :
+/// (fichier, base, plage perdue, discontinuités).
+fn index_lossy(
+    first: Vec<u8>,
+    second: Vec<u8>,
+) -> (
+    TsFile,
+    Arc<Store>,
+    std::ops::Range<u64>,
+    Arc<Discontinuities>,
+) {
     let start = first.len() as u64;
     let lost = start..start + 100 * 188;
     let data = [first, vec![0u8; 100 * 188], second].concat();
@@ -470,20 +518,163 @@ fn read_failure_resumes_as_declared() {
         },
     );
     f.join().unwrap();
-    let idx = f.index();
-    assert!(idx.progress().complete);
-    assert_eq!(disc.to_vec(), vec![lost.end]);
-    assert_eq!((published(idx, VIDEO), published(idx, TWO)), want);
-    let epochs = idx.epochs(1);
-    assert_eq!(epochs.len(), 2, "{epochs:?}");
-    assert_eq!(epochs[1].first_offset, lost.end);
-    assert_eq!(idx.segments(VIDEO).len(), 2);
-    let filter = MessageFilter {
-        ids: vec![PTS_DISCONTINUITY.to_owned(), "ts-cc-gap".to_owned()],
-        ..MessageFilter::default()
+    (f, store, lost, disc)
+}
+
+/// Octets, instant et marque `damaged` de chaque image de `pid`, ordre de décodage.
+fn images(f: &TsFile, pid: u16) -> Vec<(Vec<u8>, i64, bool)> {
+    let src = f.source(pid).unwrap();
+    (0..published(f.index(), pid))
+        .map(|i| {
+            let au = src.au_info(i).unwrap().unwrap();
+            let mut buf = Vec::new();
+            src.read_au_at(&au, &mut buf).unwrap();
+            (buf, au.pts_raw, au.damaged)
+        })
+        .collect()
+}
+
+/// `data` indexé jusqu'au bout, jonctions saines déclarées en `at`.
+fn file(data: Vec<u8>, at: &[u64]) -> TsFile {
+    file_across(data, Discontinuities::new(at.to_vec()))
+}
+
+fn file_across(data: Vec<u8>, discontinuities: Arc<Discontinuities>) -> TsFile {
+    let src = Source::Http(Arc::new(Lossy {
+        inner: MemSource::new(data),
+        lost: 0..0,
+        disc: Discontinuities::empty(),
+    }));
+    let store = Arc::new(Workspace::temporary().unwrap())
+        .create_store(StoreOptions::default())
+        .unwrap();
+    let mut f = TsFile::start_with_options(
+        src,
+        PacketFormat::Ts188,
+        0,
+        store,
+        Vec::new(),
+        IndexOptions {
+            discontinuities,
+            ..IndexOptions::default()
+        },
+    );
+    f.join().unwrap();
+    f
+}
+
+/// Octets de synchro abîmés dans les derniers paquets avant un segment perdu : l'indexation
+/// reprend quand même après lui, et n'annonce pas la suite de la ressource comme sautée.
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn bad_sync_just_before_a_lost_segment_does_not_stop() {
+    let (first, second) = halves();
+    let second = forward(second);
+    let (f, ..) = index_lossy(first.clone(), second.clone());
+    let want = published(f.index(), VIDEO);
+    for back in 1..=5 {
+        let mut first = first.clone();
+        let at = first.len() - back * 188;
+        first[at] = 0;
+        let (f, store, lost, _) = index_lossy(first, second.clone());
+        let idx = f.index();
+        assert!(idx.progress().complete, "{back}");
+        assert!(published(idx, VIDEO) + 1 >= want, "{back}");
+        assert_eq!(idx.segments(VIDEO).len(), 2, "{back}");
+        let filter = MessageFilter {
+            ids: vec!["ts-resync".to_owned()],
+            ..MessageFilter::default()
+        };
+        let got = store.messages(&filter, PageFrom::Start, 10).unwrap();
+        assert_eq!(got.len(), 1, "{back} : {got:?}");
+        assert_eq!(got[0].offset, Some(at as u64));
+        let skipped = got[0].params.iter().find(|p| p.0 == "skipped").unwrap();
+        let ma_core::Param::UInt(n) = skipped.1 else {
+            panic!("{skipped:?}")
+        };
+        assert!(at as u64 + n <= lost.start, "{back} : {n} octets sautés");
+    }
+}
+
+// ------------------------------------------------------------------ PES à la jonction
+
+/// Quel que soit le compteur du 1er paquet d'après une jonction déclarée (égal au dernier
+/// compris : ce n'est pas un doublon), aucune image n'est perdue, altérée ni marquée.
+#[ma_trace::covers("SEG.DISC.01")]
+#[test]
+fn any_counter_after_a_declared_junction_keeps_every_image() {
+    let (first, second) = halves();
+    let cut = first.len() as u64;
+    let plain = file([first.clone(), second.clone()].concat(), &[]);
+    let audio = |f: &TsFile| {
+        let units = f.index().store().units(u32::from(AUDIO), 0..u64::MAX);
+        let units = units.unwrap();
+        units.iter().map(|u| (u.offset, u.size)).collect::<Vec<_>>()
     };
-    let got = store.messages(&filter, PageFrom::Start, 10).unwrap();
-    assert!(got.is_empty(), "{got:?}");
+    let want = (images(&plain, VIDEO), images(&plain, TWO));
+    for n in 0..16 {
+        let mut second = second.clone();
+        bump_cc(&mut second, n);
+        let f = file([first.clone(), second].concat(), &[cut]);
+        assert!((images(&f, VIDEO), images(&f, TWO)) == want, "décalage {n}");
+        assert_eq!(audio(&f), audio(&plain), "décalage {n}");
+    }
+}
+
+/// 2e moitié qui commence au milieu d'un PES vidéo : ses 1ers octets ne sont pas collés à l'image
+/// d'avant la jonction. Un segment perdu laisse un trou, qui marque cette image ; une jonction
+/// déclarée saine, non. La relecture rend les mêmes octets que l'indexation.
+#[ma_trace::covers("SEG.DISC.01", "SEG.MISSING.01")]
+#[test]
+fn pes_never_continues_across_a_junction() {
+    let (first, second) = halves();
+    let cut = first.len();
+    let plain = images(&file([first.clone(), second.clone()].concat(), &[]), VIDEO);
+    let n = published(file(first.clone(), &[]).index(), VIDEO) as usize;
+    // Sans le 1er paquet vidéo (PUSI) : la suite de son PES ouvre la 2e moitié, à tous les
+    // compteurs (égal au dernier de la 1re, qui le suit, autre).
+    for bump in 0..16 {
+        let mut second = second[188..].to_vec();
+        bump_cc(&mut second, bump);
+        let joined = [first.clone(), second.clone()].concat();
+        for lost in [false, true] {
+            let disc = if lost {
+                Discontinuities::with_lost(Vec::new(), &[cut as u64])
+            } else {
+                Discontinuities::new(vec![cut as u64])
+            };
+            let got = images(&file_across(joined.clone(), disc), VIDEO);
+            // L'image privée de son en-tête est la seule qui manque.
+            assert_eq!(got.len(), plain.len() - 1, "{bump} {lost}");
+            assert!(got[..n - 1] == plain[..n - 1], "{bump} {lost}");
+            assert!(got[n..] == plain[n + 1..], "{bump} {lost}");
+            let (last, want) = (&got[n - 1], &plain[n - 1]);
+            assert!(last.0 == want.0, "{bump} {lost} : {}", last.0.len());
+            assert_eq!(last.2, lost, "{bump}");
+        }
+        // Segment perdu en cours de lecture : même marque.
+        let (f, ..) = index_lossy(first.clone(), second);
+        let src = f.source(VIDEO).unwrap();
+        assert_eq!(published(f.index(), VIDEO) as usize, plain.len() - 1);
+        for i in 0..plain.len() - 1 {
+            let au = src.au_info(i as u32).unwrap().unwrap();
+            assert_eq!(au.damaged, i == n - 1, "{bump} {i}");
+        }
+    }
+}
+
+/// Clips mis bout à bout qui portent chacun un seul paquet de données, au compteur 0 : chacun
+/// rend son unité (SEG.EVENT.01 : un événement par clip).
+#[ma_trace::covers("SEG.DISC.01", "SEG.EVENT.01")]
+#[test]
+fn one_packet_pes_per_clip_is_never_a_duplicate() {
+    let (mut data, starts) = pieces(3);
+    for p in data.chunks_mut(188).filter(|p| pid_of(p) == 0x102) {
+        p[3] &= 0xF0;
+    }
+    let (idx, _) = index_bytes(data, &opts(&starts[1..]));
+    let units = idx.store().units(0x102, 0..u64::MAX).unwrap();
+    assert_eq!(units.len(), 3, "{units:?}");
 }
 
 // ------------------------------------------------------------------ plafond des époques
@@ -562,4 +753,75 @@ fn declared_beyond_epoch_cap_never_mixes() {
     }
     assert_eq!(checked, 120);
     assert!(complete > 20, "{complete}");
+}
+
+/// Limite reconstituée suivie d'un paquet sans charge utile du PID : le trou de compteur, constaté
+/// au paquet suivant, porte la marque.
+#[ma_trace::covers("HLS.RECON.06")]
+#[test]
+fn soft_mark_waits_for_a_payload_packet() {
+    let (first, mut second) = halves();
+    bump_cc(&mut second, 7);
+    let mut only = vec![0xFFu8; 188];
+    only[..6].copy_from_slice(&[0x47, 0x01, 0x00, 0x20 | (second[3] & 0x0F), 183, 0]);
+    assert_eq!((pid_of(&only), pid_of(&second)), (VIDEO, VIDEO));
+    let cut = first.len() as u64;
+    let options = IndexOptions {
+        soft_boundaries: Arc::from([cut].as_slice()),
+        ..IndexOptions::default()
+    };
+    let (_, sink) = index_bytes([first, only, second].concat(), &options);
+    let gaps: Vec<_> = sink
+        .messages
+        .iter()
+        .filter(|m| m.id == "ts-cc-gap" && m.pid == Some(VIDEO))
+        .collect();
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert_eq!(gaps[0].offset, Some(cut + 188));
+    assert!(
+        gaps[0].params.iter().any(|(k, _)| *k == "reconstructed"),
+        "{:?}",
+        gaps[0]
+    );
+}
+
+/// Image qui se poursuit dans le PES d'après une jonction déclarée : la relecture franchit la
+/// jonction comme l'indexation, sans les octets du PES coupé et sans prendre pour un doublon le
+/// paquet qui ouvre le suivant, quel que soit son compteur.
+#[ma_trace::covers("SEG.DISC.01")]
+#[test]
+fn reread_crosses_a_declared_junction_like_the_index() {
+    let (first, second) = halves();
+    let cut = first.len() as u64;
+    let plain = images(&file([first.clone(), second.clone()].concat(), &[]), VIDEO);
+    let n = published(file(first.clone(), &[]).index(), VIDEO) as usize;
+    let ts_packet = |pusi: u8, cc: u8, head: &[u8], fill: u8| {
+        let mut p = vec![fill; 188];
+        p[..4].copy_from_slice(&[0x47, pusi | 0x01, 0x00, 0x10 | cc]);
+        p[4..4 + head.len()].copy_from_slice(head);
+        p
+    };
+    for cc in 0..16u8 {
+        // Fin d'un PES dont le début manque, puis un PES sans horodatage qui continue l'image.
+        let mut data = first.clone();
+        data.extend(ts_packet(0, cc, &[], 0x77));
+        data.extend(ts_packet(
+            0x40,
+            (cc + 1) & 0x0F,
+            &[0, 0, 1, 0xE0, 0, 0, 0x80, 0, 0],
+            0x55,
+        ));
+        // La suite prend les compteurs d'après.
+        let mut second = second.clone();
+        let bump = (cc + 2).wrapping_sub(second[3]) & 0x0F;
+        bump_cc(&mut second, bump);
+        data.extend(second);
+        let f = file(data, &[cut]);
+        let au = f.source(VIDEO).unwrap().au_info(n as u32 - 1).unwrap();
+        assert!(au.unwrap().end.packet_offset > cut, "{cc}");
+        let got = &images(&f, VIDEO)[n - 1].0;
+        let mut want = plain[n - 1].0.clone();
+        want.extend([0x55; 175]);
+        assert!(*got == want, "{cc} : {} pour {}", got.len(), want.len());
+    }
 }

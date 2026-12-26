@@ -56,7 +56,7 @@ use ma_core::{
 use ma_es::{AuData, AuSyntax, PocWalker, StoredParam, au_data, au_syntax};
 use ma_io::{IoError, IoStats, ReadAt};
 use ma_store::{ParamSetRow, ParamSetsFor, ReadLane, Store, StoreError};
-use ma_ts::{AuInfo, MAX_AU_BYTES, TsAuSource, io_read_error, read_es, store_read_error};
+use ma_ts::{AuInfo, MAX_AU_BYTES, TsAuSource, io_read_error, store_read_error};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
@@ -686,8 +686,8 @@ impl SyntaxAccess {
                 .map_err(io_read_error),
             (Source::Ts(s), Placed::Ts(au)) => {
                 s.check_au(au).map_err(io_read_error)?;
-                let format = s.index().format();
-                read_es(reader, format, s.pid(), au.start, au.end, buf)
+                s.index()
+                    .read_es(reader, s.pid(), au, buf)
                     .or_else(|e| {
                         buf.clear();
                         s.check_file()?;

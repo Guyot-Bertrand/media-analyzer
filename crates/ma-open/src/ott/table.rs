@@ -253,7 +253,7 @@ impl SegmentTable {
         cache: Arc<SegCache>,
     ) -> SegmentTable {
         let mut dynamic = Vec::with_capacity(fixed.len());
-        let mut disc = Vec::new();
+        let (mut disc, mut lost) = (Vec::new(), Vec::new());
         let mut prev_missing = false;
         for (i, (f, m)) in fixed.iter().zip(missing).enumerate() {
             // Changement d'init (pas celui de tête) : discontinuité au début de l'init.
@@ -262,7 +262,9 @@ impl SegmentTable {
             {
                 disc.push(x.virt.start);
             }
-            if f.discontinuity || prev_missing {
+            if prev_missing {
+                lost.push(f.virt.start);
+            } else if f.discontinuity {
                 disc.push(f.virt.start);
             }
             dynamic.push(Dyn {
@@ -295,7 +297,7 @@ impl SegmentTable {
             inits,
             init_states: Mutex::new(init_states),
             total,
-            disc: Discontinuities::new(disc),
+            disc: Discontinuities::with_lost(disc, &lost),
             cache,
             messages: Mutex::new(Vec::new()),
             cache_full_reported: AtomicBool::new(false),
