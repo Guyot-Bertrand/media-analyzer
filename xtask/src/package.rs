@@ -952,19 +952,32 @@ mod tests {
         files
     }
 
-    /// Mots d'une identité git à ne trouver nulle part : ceux du nom (4 lettres au moins), le compte
-    /// et le domaine de l'adresse.
-    fn identity_needles(name: &str, email: &str) -> Vec<String> {
-        name.split_whitespace()
+    /// Mots d'une identité git à ne trouver nulle part (4 lettres au moins) : ceux du compte de
+    /// [`REPO_URL`], ceux du nom, le compte et le domaine de l'adresse. Échec si le nom ou l'adresse
+    /// manque : le contrôle serait incomplet sans le dire.
+    fn identity_needles(name: &str, email: &str) -> Result<Vec<String>, String> {
+        for (key, value) in [("user.name", name), ("user.email", email)] {
+            if value.is_empty() {
+                return Err(format!(
+                    "contrôle d'identité des paquets impossible : git ne donne pas `{key}` \
+                     (le régler avec `git config {key} …`)"
+                ));
+            }
+        }
+        let account = REPO_URL.rsplit('/').nth(1).unwrap_or_default();
+        let words: std::collections::BTreeSet<String> = account
+            .split('-')
+            .chain(name.split_whitespace())
             .chain(email.split('@'))
             .map(str::to_lowercase)
             .filter(|w| w.chars().count() >= 4)
-            .collect()
+            .collect();
+        Ok(words.into_iter().collect())
     }
 
     /// Identité de l'auteur des commits de cette machine (`git config`), jamais écrite dans le
-    /// dépôt ; aucune aiguille si git n'en connaît pas.
-    fn git_identity_needles(root: &Path) -> Vec<String> {
+    /// dépôt.
+    fn git_identity_needles(root: &Path) -> Result<Vec<String>, String> {
         let get = |key: &str| {
             let out = std::process::Command::new("git")
                 .arg("-C")
@@ -1002,10 +1015,32 @@ mod tests {
             &root.join("packaging"),
         );
         assert!(files.len() > 5, "{files:?}");
-        assert_eq!(
-            identity_leaks(&files, &git_identity_needles(&root)),
-            Vec::<String>::new()
-        );
+        // Ce qui ne dépend pas de git d'abord : le contact publié est l'adresse factice.
+        let contact = "Media Analyzer <media-analyzer@example.invalid>";
+        assert_eq!(metadata("deb")["maintainer"].as_str(), Some(contact));
+        let copyright = std::fs::read_to_string(root.join("packaging/copyright")).unwrap();
+        assert!(copyright.contains(&format!("Upstream-Contact: {contact}\n")));
+        let needles = git_identity_needles(&root).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(identity_leaks(&files, &needles), Vec::<String>::new());
+    }
+
+    /// Sans identité git, le contrôle échoue en le disant, au lieu de ne rien chercher ; les mots du
+    /// compte du dépôt sont toujours cherchés.
+    #[test]
+    fn packaging_identity_check_is_never_silently_empty() {
+        for (name, email, key) in [
+            ("", "", "user.name"),
+            ("Jo Dupont", "", "user.email"),
+            ("", "jo@example.test", "user.name"),
+        ] {
+            let err = identity_needles(name, email).unwrap_err();
+            assert!(err.contains(key), "{err}");
+        }
+        let account = REPO_URL.rsplit('/').nth(1).unwrap();
+        let needles = identity_needles("X", "y@z").unwrap();
+        for word in account.split('-') {
+            assert!(needles.iter().any(|n| n == word), "{needles:?}");
+        }
     }
 
     #[test]
@@ -1019,7 +1054,7 @@ mod tests {
         let deep = nested.join("deep.txt");
         std::fs::write(&deep, "Mainteneur : Jo DUPONT <jo@example.test>\n").unwrap();
         let files = identity_files(&manifest, &tmp.join("packaging"));
-        let needles = identity_needles("Jo Dupont", "jo@example.test");
+        let needles = identity_needles("Jo Dupont", "jo@example.test").unwrap();
         let leaks = identity_leaks(&files, &needles);
         std::fs::remove_dir_all(&tmp).unwrap();
         assert!(files.contains(&deep), "{files:?}");
