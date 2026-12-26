@@ -50,6 +50,7 @@
     - La progression montre fichiers et octets (faits / total estimé) et le débit ; « Annuler » arrête et garde les fichiers complets ; relancer le même téléchargement saute les fichiers déjà complets (taille connue identique).
     - Les téléchargements de segments sont parallèles dans la limite de connexions des réglages OTT ; chaque requête a un délai borné.
     - Une ressource distante ne désigne jamais un fichier local (Ruling 11 de M8a) ; aucun chemin réécrit ne sort du dossier de destination.
+    - "Limite : une copie déplacée ou renommée ensuite vers un dossier dont le nom contient « # » ou « ? » n'est plus lue correctement par FFmpeg, qui peut alors ouvrir un fichier hors de la copie. Les limites propres à un MPD (« & », « $$ ») sont dans NET.DL.03."
   levels: [unit, ui]
   source: demande du porteur du 2026-12-23 ; plan M8c (tâche ajoutée)
   status: implemented

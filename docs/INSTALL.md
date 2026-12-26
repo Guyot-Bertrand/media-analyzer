@@ -132,7 +132,11 @@ Le FFmpeg de Fedora (`ffmpeg-free`) ne décode ni le H.264 ni le HEVC : le `.rpm
     d'initialisation (proposé s'il est dans le même dossier, ou désigné : Ctrl+I) ; l'onglet
     Boîtes montre l'arbre des boîtes ; un contenu chiffré (CENC) est signalé, ses images ne sont
     pas décodées ;
-  - HLS par URL (ou playlist locale) : variantes en TS ou en fMP4/CMAF (`EXT-X-MAP`).
+  - HLS par URL (ou playlist locale) : variantes en TS ou en fMP4/CMAF (`EXT-X-MAP`) ;
+  - MPEG-DASH par URL (ou MPD local, `.mpd`) : segments fMP4 ou TS, tous les adressages
+    (`SegmentTemplate`, `SegmentTimeline`, `SegmentList`, `SegmentBase`), plusieurs Period. Un MPD
+    dynamique (direct) est lu une seule fois, avec un avertissement ; les éléments `xlink` sont
+    signalés, pas résolus ; les Representations audio n'ouvrent que leur table des segments.
 - **Ouvrir un fichier** :
   - bouton « Ouvrir… » : dialogue d'ouverture du système ;
   - glisser-déposer un fichier dans la fenêtre (un dossier est refusé avec un message ; de
@@ -140,7 +144,7 @@ Le FFmpeg de Fedora (`ffmpeg-free`) ne décode ni le H.264 ni le HEVC : le `.rpm
   - en ligne de commande : `media-analyzer chemin/du/fichier.ts` ;
   - depuis le gestionnaire de fichiers : clic droit sur un fichier MPEG-TS (`.ts`), « Ouvrir
     avec », « Media Analyzer » (l'entrée du menu déclare les types `video/mp2t`).
-- **Ouvrir une URL** (source HLS, ou fichier TS ou MP4, servi en HTTP ou HTTPS) : menu Fichier,
+- **Ouvrir une URL** (source HLS ou DASH, ou fichier TS ou MP4, servi en HTTP ou HTTPS) : menu Fichier,
   « Ouvrir une URL… » (Ctrl+U), ou le lien de l'écran d'accueil. Saisir l'adresse de la playlist
   maître ou d'une playlist média (`https://exemple.invalid/live/master.m3u8`, par exemple) ; l'arbre
   montre les variantes et les rendus du manifeste, et « Analyser » (ou un double-clic) analyse une
@@ -151,6 +155,14 @@ Le FFmpeg de Fedora (`ffmpeg-free`) ne décode ni le H.264 ni le HEVC : le `.rpm
   Réglages › Espace de travail). Pour un direct, les segments encore présents sur le serveur mais
   sortis de la playlist peuvent être reconstitués (Réglages › OTT) ; ils sont marqués
   « reconstitué » dans les onglets Segments et Manifeste.
+- **Télécharger puis ouvrir** (case de « Ouvrir une URL ») : pour un contenu HLS ou DASH, une copie
+  locale du manifeste et des segments choisis, dans l'espace de travail ou le dossier Téléchargements ;
+  quand le manifeste est réécrit, l'original est gardé à côté (« <nom>.orig »). Limites de cette
+  copie, quand FFmpeg la lit :
+  - ne pas la déplacer ni la renommer vers un dossier dont le nom contient « # » ou « ? » (pour un
+    MPD, « &…; » aussi) : FFmpeg pourrait alors ouvrir un fichier hors de la copie ;
+  - pour un MPD, un dossier de destination dont le nom contient « & » ou « $$ » peut faire chercher FFmpeg dans
+    un dossier voisin (« Tom & Jerry » lu « Tom  Jerry »), s'il existe déjà.
 - **Identifiants dans l'URL** : une URL saisie avec un utilisateur et un mot de passe
   (`https://demo:motdepasse@exemple.invalid/live/master.m3u8`) ou un jeton dans sa chaîne de requête
   (URL signée) est montrée telle quelle partout (outil de diagnostic) : titre, arbre, messages,
