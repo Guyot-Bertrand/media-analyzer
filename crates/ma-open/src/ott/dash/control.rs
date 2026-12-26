@@ -71,8 +71,8 @@ use crate::messages::{
 use crate::ott::control::{Job, PROBE_PANIC, Pool, QUEUED, SLICE, fraction, probe_job};
 use crate::ott::hls::{MAX_MANIFEST_SEGMENTS, error_code, net_kind};
 use crate::ott::{
-    ControlEvent, ControlOptions, HEAD_PROBE_BYTES, InitInfo, NET_CONNECTIONS, OttManifest,
-    RECONSTRUCT_MAX, shown_url,
+    ControlEvent, ControlOptions, HEAD_PROBE_BYTES, InitInfo, MAX_SEGMENTS, NET_CONNECTIONS,
+    OttManifest, RECONSTRUCT_MAX, shown_url,
 };
 use crate::registry::Resolver;
 
@@ -83,6 +83,10 @@ const MAX_PROBES: u64 = MAX_MANIFEST_SEGMENTS;
 /// Délai d'un index, en plus de ceux de chaque requête : [`super::MAX_SIDX_FETCHES`] requêtes d'un
 /// serveur lent ne doivent pas occuper une connexion des heures.
 const INDEX_DEADLINE: Duration = Duration::from_mins(5);
+
+/// Segments absents tolérés à un bord de la fenêtre d'un direct, au-delà de ce que le temps écoulé
+/// explique : décalage d'horloge et délai de publication ou de retrait.
+const EDGE_MARGIN: usize = 2;
 
 /// Part de la progression donnée à la phase 1 d'un direct.
 const PHASE1_SHARE: f32 = 0.2;
@@ -120,8 +124,9 @@ impl DashControl {
         );
     }
 
-    /// [`Self::run`] à l'heure de `clock`, lue au plus une fois (pas du tout si un contrôle ou une
-    /// ouverture avec les mêmes `indexes` l'a déjà fait : la fenêtre est celle de la session).
+    /// [`Self::run`] à l'heure de `clock`. La fenêtre garde celle de la 1re lecture, faite par ce
+    /// contrôle, un autre ou une ouverture avec les mêmes `indexes` ; l'horloge n'est relue que pour
+    /// juger des segments absents au début de la fenêtre.
     pub fn run_at(
         manifest: &OttManifest,
         opts: &ControlOptions,
@@ -138,6 +143,7 @@ impl DashControl {
             return;
         }
         run.now = m.is_live().then(|| indexes.live_time(clock));
+        run.clock = Some(clock);
         let finished = run
             .phase1(opts, resolver)
             .and_then(|()| run.scan(opts.only))
@@ -158,6 +164,7 @@ impl<'a> Run<'a> {
             m,
             sg: m.segmenter(),
             now: None,
+            clock: None,
             indexes,
             cancel,
             sink,
@@ -297,6 +304,8 @@ struct Run<'a> {
     sg: Segmenter<'a>,
     /// Heure de la fenêtre d'un MPD dynamique.
     now: Option<DateTime>,
+    /// Horloge relue pour juger les segments absents.
+    clock: Option<&'a dyn DashClock>,
     indexes: &'a DashIndexes,
     cancel: &'a AtomicBool,
     sink: &'a mut dyn FnMut(ControlEvent),
@@ -483,6 +492,8 @@ impl Run<'_> {
         self.capped_control("reconstruct", self.cuts.budget, PROBE_BUDGET);
         let (side, limit) = (self.cuts.side, u64::from(RECONSTRUCT_MAX));
         self.bounded(Severity::Info, "reconstruct_side", side, limit);
+        let (table, limit) = (self.cuts.table, u64::from(MAX_SEGMENTS));
+        self.bounded(Severity::Info, "reconstruct_table", table, limit);
         self.capped_control("references", self.uncompared, MAX_SIDX_COMPARISONS);
         self.capped_control("heads", self.unread_heads, self.max_probes);
         self.capped_control("head_bytes", self.cut_heads, HEAD_PROBE_BYTES);
@@ -1188,10 +1199,11 @@ impl Run<'_> {
         self.unreachable(t, Some((number, line)), k, url);
     }
 
-    /// Segments absents (404, 410) d'un direct en modèle, `t` finie. Ceux du début ont pu quitter le
-    /// serveur depuis la lecture du MPD, qui n'est pas relu ; ceux de la fin d'une fenêtre calculée
-    /// peuvent n'être pas encore publiés (horloge de la machine en avance). Un trou entre des
-    /// segments présents, ou à la fin d'une timeline, est un défaut.
+    /// Segments absents (404, 410) d'un direct en modèle, `t` finie : des défauts, sauf une suite
+    /// que le direct explique, dite par une information. Au début, ceux qui ont pu quitter le
+    /// serveur depuis l'heure de la fenêtre ([`Run::expired`]) ; à la fin d'une fenêtre calculée,
+    /// [`EDGE_MARGIN`] pas encore publiés (horloge de la machine en avance), sauf si la Period est
+    /// finie. Une suite plus longue est un défaut entier, comme toute la fenêtre absente.
     fn judge_edges(&mut self, t: usize) -> Option<()> {
         let Some(live) = self.live.get_mut(&t).filter(|l| !l.absent.is_empty()) else {
             return Some(());
@@ -1199,30 +1211,69 @@ impl Run<'_> {
         let mut absent = std::mem::take(&mut live.absent);
         absent.sort_unstable_by_key(|a| a.0);
         let count = live.sizes.len();
-        let windowed = live.segs.as_ref().is_some_and(DashSegments::windowed);
-        let before = (0..).zip(&absent).take_while(|(k, a)| *k == a.0).count();
-        let rest = absent.split_off(before);
-        let ends = (0..count).rev().zip(rest.iter().rev());
-        let after = ends.take_while(|(k, a)| windowed && *k == a.0).count();
-        for (rank, k) in &rest[..rest.len() - after] {
+        let growing = live.segs.as_ref().is_some_and(DashSegments::growing);
+        let (mut before, mut after) = (0, 0);
+        if absent.len() < count {
+            before = (0..).zip(&absent).take_while(|(k, a)| *k == a.0).count();
+            let ends = (0..count).rev().zip(absent.iter().rev());
+            after = ends.take_while(|(k, a)| *k == a.0).count();
+        }
+        if before > self.expired(t, before) {
+            before = 0;
+        }
+        if !growing || after > EDGE_MARGIN {
+            after = 0;
+        }
+        let last = absent.len() - after;
+        for (rank, k) in &absent[before..last] {
             self.check()?;
             self.lost_segment(t, *rank, k, None);
         }
         if before + after > 0 {
+            let first = |n: usize, at: usize| {
+                let rank = absent.get(at).filter(|_| n > 0).map(|a| a.0);
+                let s = rank.and_then(|k| self.live.get(&t)?.get(k));
+                let number = s.as_ref().and_then(|s| s.number).unwrap_or(0);
+                (number, s.map_or_else(String::new, |s| shown_url(&s.uri)))
+            };
+            let ((b_number, b_uri), (a_number, a_uri)) = (first(before, 0), first(after, last));
             let params = vec![
                 ("before", Param::UInt(before as u64)),
+                ("before_number", Param::UInt(b_number)),
+                ("before_uri", Param::Text(b_uri)),
                 ("after", Param::UInt(after as u64)),
+                ("after_number", Param::UInt(a_number)),
+                ("after_uri", Param::Text(a_uri)),
             ];
-            let severity = if before == count {
-                Severity::Warning
-            } else {
-                Severity::Info
-            };
-            let kind = (&DASH_LIVE_EDGE_MISSING, severity, sub::LIVE);
+            let kind = (&DASH_LIVE_EDGE_MISSING, Severity::Info, sub::LIVE);
             let f = self.finding(t, None, kind, params);
             self.note(t, &f);
         }
         Some(())
+    }
+
+    /// Combien des `most` premiers segments de `t` ont pu expirer depuis l'heure de la fenêtre :
+    /// ceux que couvre le temps écoulé, le dernier en partie, et [`EDGE_MARGIN`]. Une horloge qui
+    /// recule compte pour zéro.
+    fn expired(&self, t: usize, most: usize) -> usize {
+        let (Some(then), Some(clock)) = (self.now, self.clock.filter(|_| most > 0)) else {
+            return 0;
+        };
+        let elapsed = clock.now().unix_ns.saturating_sub(then.unix_ns);
+        let mut left = u128::try_from(elapsed).unwrap_or(0);
+        let segs = self.live.get(&t).and_then(|l| l.segs.as_ref());
+        let mut n = 0;
+        while left > 0 && n < most {
+            let d = segs
+                .and_then(|s| s.get(n as u64))
+                .map_or(0, |s| s.duration.0);
+            if d == 0 {
+                break;
+            }
+            left = left.saturating_sub(u128::from(d));
+            n += 1;
+        }
+        n + EDGE_MARGIN
     }
 
     /// Segment `rank` de `t` fini ; le dernier fait juger la Representation.
@@ -1491,6 +1542,57 @@ mod tests {
     use crate::ott::dash::SidxSegment;
     use crate::ott::open_dash_manifest;
     use crate::{FsResolver, Location};
+
+    /// Les bornes de la reconstitution sont dites, chacune avec sa limite.
+    #[covers("DASH.RECON.01")]
+    #[test]
+    fn reconstruction_bounds_are_said() {
+        let mpd = r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" profiles="urn:mpeg:dash:profile:isoff-live:2011" minBufferTime="PT2S"><Period duration="PT2S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="a" bandwidth="1"><BaseURL>a.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>"#;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("manifest.mpd"), mpd).unwrap();
+        let url = Url::from_file_path(dir.path().join("manifest.mpd")).unwrap();
+        let resolver: Arc<dyn Resolver> = Arc::new(FsResolver);
+        let no = AtomicBool::new(false);
+        let manifest = open_dash_manifest(&Location::Url(url), &resolver, &no).unwrap();
+        let (indexes, opts) = (DashIndexes::default(), ControlOptions::default());
+        let mut said = Vec::new();
+        let mut sink = |e| {
+            if let ControlEvent::Message(m) = e {
+                said.push((m.id, m.severity, m.params));
+            }
+        };
+        let mut run = Run::new(manifest.dash().unwrap(), &opts, &indexes, &no, &mut sink);
+        run.cuts = Cuts {
+            budget: 1,
+            side: 2,
+            table: 3,
+        };
+        run.finish(false);
+        let want = |severity, what: &str, skipped, limit| {
+            let params = vec![
+                ("what", Param::Text(what.to_owned())),
+                ("skipped", Param::UInt(skipped)),
+                ("limit", Param::UInt(limit)),
+            ];
+            (severity, params)
+        };
+        let got: Vec<_> = said
+            .into_iter()
+            .map(|(id, severity, mut params)| {
+                assert_eq!(id, "dash-control-capped");
+                params.retain(|(k, _)| ["what", "skipped", "limit"].contains(k));
+                (severity, params)
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                want(Severity::Warning, "reconstruct", 1, 100_000),
+                want(Severity::Info, "reconstruct_side", 2, 10_000),
+                want(Severity::Info, "reconstruct_table", 3, 200_000),
+            ]
+        );
+    }
 
     /// Base au fichier figé, autres Representations d'un même index : leurs débuts, lus ou non
     /// (serveur sans `Range`), attendent la base sans dépasser la borne, et c'est dit.

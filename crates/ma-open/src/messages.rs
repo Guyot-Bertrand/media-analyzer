@@ -278,7 +278,9 @@ pub const DASH_INDEX_NOT_KEPT: MsgDef = MsgDef {
 /// Avertissement : borne du contrôle de fond d'un MPD atteinte ; `skipped` Representations non
 /// contrôlées. `what` : `reconstruct` (segments hors de la fenêtre d'un direct pas ou pas tous
 /// cherchés, au-delà de `limit` sondages pour le MPD), `reconstruct_side` (information : `limit`
-/// segments cherchés d'un côté de la fenêtre, d'autres peuvent exister), `segments` (leurs segments, au-delà de `limit` sondages en tout, ne sont
+/// segments cherchés d'un côté de la fenêtre, d'autres peuvent exister), `reconstruct_table`
+/// (information : segments hors de la fenêtre laissés de côté, la table de la Representation n'en
+/// admet que `limit` en tout), `segments` (leurs segments, au-delà de `limit` sondages en tout, ne sont
 /// pas sondés), `references` (leurs références de `sidx`, au-delà de `limit` comparaisons aux
 /// Period, ne sont pas examinées), `heads` (têtes des segments de leur `sidx` non lues : au-delà de
 /// `limit` sondages, index non gardé, ou serveur sans `Range`), `head_bytes` (1re image non lue
@@ -317,11 +319,20 @@ pub const DASH_RECONSTRUCT_NO_PATTERN: MsgDef = MsgDef {
 };
 
 /// Segments absents du serveur (404 ou 410) au bord de la fenêtre d'un direct : `before` au début
-/// (retirés depuis), `after` à la fin (fenêtre calculée : pas encore publiés). Information ;
-/// avertissement si aucun segment de la fenêtre n'est là. Contexte : `variant` ou `rendition`, `path`.
+/// (retirés depuis), `after` à la fin (fenêtre calculée : pas encore publiés), et pour chacun le
+/// numéro et l'URI de son premier segment absent (0 et vide si le bord n'en a aucun). Information :
+/// au-delà de ce que le direct explique, chacun est un `dash-segment-unreachable`. Contexte :
+/// `variant` ou `rendition`, `path`.
 pub const DASH_LIVE_EDGE_MISSING: MsgDef = MsgDef {
     id: "dash-live-edge-missing",
-    params: &["before", "after"],
+    params: &[
+        "before",
+        "before_number",
+        "before_uri",
+        "after",
+        "after_number",
+        "after_uri",
+    ],
 };
 
 /// DASH.CHECK.06 (erreur si `@segmentAlignment`, ou `@subsegmentAlignment` d'un `SegmentBase`, est

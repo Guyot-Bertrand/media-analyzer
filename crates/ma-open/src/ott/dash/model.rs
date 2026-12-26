@@ -201,6 +201,7 @@ impl DashModel {
             inner: sg.segments(r)?,
             origin: self.location.clone(),
             windowed: false,
+            growing: false,
         })
     }
 
@@ -222,6 +223,7 @@ impl DashModel {
         if let Some(w) = &window {
             s.inner = s.inner.window(&w.numbers);
             s.windowed = true;
+            s.growing = !w.ended;
         }
         Ok((s, window))
     }
@@ -258,12 +260,19 @@ pub struct DashSegments {
     origin: Url,
     /// Fenêtre calculée d'un direct, pas la Period entière ([`DashModel::segments_at`]).
     windowed: bool,
+    /// Fenêtre d'une Period pas finie : son dernier segment vient d'être publié.
+    growing: bool,
 }
 
 impl DashSegments {
     #[must_use]
     pub(crate) fn windowed(&self) -> bool {
         self.windowed
+    }
+
+    #[must_use]
+    pub(crate) fn growing(&self) -> bool {
+        self.growing
     }
 
     /// Calcul des segments : les adresses qu'il rend ne sont **pas confinées**.

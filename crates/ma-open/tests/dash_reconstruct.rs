@@ -36,6 +36,19 @@ fn at(now: &str) -> Fixed {
     Fixed(parse_datetime(now).unwrap(), Mutex::new(0))
 }
 
+/// Horloge qui donne `.0` à la 1re lecture, `.1` ensuite.
+struct Moved(DateTime, DateTime, AtomicBool);
+
+impl DashClock for Moved {
+    fn now(&self) -> DateTime {
+        if self.2.swap(true, Ordering::SeqCst) {
+            self.1
+        } else {
+            self.0
+        }
+    }
+}
+
 struct Env {
     // Ordre de `Drop` : le serveur s'arrête avant que le dossier servi disparaisse.
     server: TestServer,
@@ -122,7 +135,7 @@ impl Env {
         .unwrap()
     }
 
-    fn run_with(&self, clock: &Fixed, opts: &ControlOptions) -> Vec<ControlEvent> {
+    fn run_with(&self, clock: &dyn DashClock, opts: &ControlOptions) -> Vec<ControlEvent> {
         let mut out = Vec::new();
         DashControl::run_at(
             &self.manifest(),
@@ -770,11 +783,19 @@ fn absent_window_edges_are_not_faults() {
     // L'audio (id 2) déborde un peu : il a un 7e segment.
     std::fs::remove_file(env.dir.path().join("seg-2-7.m4s")).unwrap();
     let msgs = messages(&env.run("2026-01-01T00:00:16Z"));
-    let edges = with_id(&msgs, "dash-live-edge-missing");
+    let mut edges = with_id(&msgs, "dash-live-edge-missing");
     assert_eq!(edges.len(), 3, "{msgs:#?}");
-    for m in edges {
+    // Les Representations finissent dans un ordre quelconque.
+    edges.sort_by_key(|m| text(m, "before_uri"));
+    for (rep, m) in edges.iter().enumerate() {
         assert_eq!((m.severity, m.sub_family), (Severity::Info, "Live"));
         assert_eq!((uint(m, "before"), uint(m, "after")), (Some(1), Some(2)));
+        // Chaque bord cite son premier segment absent.
+        let uri = |n: u32| env.server.url(&format!("/seg-{rep}-{n}.m4s")).to_string();
+        assert_eq!(uint(m, "before_number"), Some(2));
+        assert_eq!(text(m, "before_uri"), Some(uri(2).as_str()));
+        assert_eq!(uint(m, "after_number"), Some(7));
+        assert_eq!(text(m, "after_uri"), Some(uri(7).as_str()));
     }
     let lost = with_id(&msgs, "dash-segment-unreachable");
     assert_eq!(lost.len(), 3);
@@ -786,14 +807,115 @@ fn absent_window_edges_are_not_faults() {
     env.server.fault("/seg-0-4.m4s", Fault::Status(500));
     let msgs = messages(&env.run("2026-01-01T00:00:08Z"));
     assert_eq!(with_id(&msgs, "dash-segment-unreachable").len(), 1);
+}
 
-    // Rien de la fenêtre n'est là : averti.
+/// Rien de la fenêtre n'est là (2 segments, pourtant sous la marge) : des défauts.
+#[covers("DASH.CHECK.05", "DASH.LIVE.01")]
+#[test]
+fn a_wholly_absent_window_is_a_fault() {
     let env = live_number(&[]);
     let msgs = messages(&env.run("2026-01-01T01:00:00Z"));
-    let edges = with_id(&msgs, "dash-live-edge-missing");
-    assert_eq!(edges.len(), 3);
-    assert!(edges.iter().all(|m| m.severity == Severity::Warning));
-    assert_eq!(with_id(&msgs, "dash-segment-unreachable").len(), 0);
+    assert_eq!(with_id(&msgs, "dash-live-edge-missing").len(), 0);
+    assert_eq!(with_id(&msgs, "dash-segment-unreachable").len(), 6);
+}
+
+/// Fin de fenêtre : 3 absents, plus que la marge d'horloge, sont tous des défauts.
+#[covers("DASH.CHECK.05", "DASH.LIVE.01")]
+#[test]
+fn a_stopped_broadcast_is_a_fault() {
+    let deep = [(
+        r#"timeShiftBufferDepth="PT4S""#,
+        r#"timeShiftBufferDepth="PT10S""#,
+    )];
+    let env = live_number(&deep);
+    std::fs::remove_file(env.dir.path().join("seg-2-7.m4s")).unwrap();
+    let msgs = messages(&env.run("2026-01-01T00:00:18Z"));
+    assert_eq!(with_id(&msgs, "dash-live-edge-missing").len(), 0);
+    assert_eq!(lost_numbers(&msgs, 0), [7, 8, 9]);
+}
+
+/// Numéros des segments injoignables de la variante `v`.
+fn lost_numbers(msgs: &[Message], v: u64) -> Vec<u64> {
+    with_id(msgs, "dash-segment-unreachable")
+        .iter()
+        .filter(|m| uint(m, "variant") == Some(v))
+        .filter_map(|m| uint(m, "segment"))
+        .collect()
+}
+
+/// Direct d'une timeline de `count` segments de 2 s (numéros 1 à `count`), les `gone` premiers
+/// absents du serveur.
+fn listed(count: u64, gone: u64) -> Env {
+    let s = format!(r#"<S t="0" d="180000" r="{}"/>"#, count - 1);
+    let info = timeline("s-$Number$.m4s", 1, &s);
+    let env = inline("", &period(r#"start="PT0S""#, &info));
+    for n in gone + 1..=count {
+        std::fs::write(env.dir.path().join(format!("s-{n}.m4s")), b"x").unwrap();
+    }
+    env
+}
+
+/// Un serveur qui a perdu presque toute la fenêtre n'est pas sain : chaque segment est cité.
+#[covers("DASH.CHECK.05")]
+#[test]
+fn a_mostly_lost_window_is_a_fault() {
+    let msgs = messages(&listed(50, 49).run("2026-01-01T00:01:40Z"));
+    assert_eq!(with_id(&msgs, "dash-live-edge-missing").len(), 0);
+    assert_eq!(lost_numbers(&msgs, 0), (1..=49).collect::<Vec<_>>());
+    let lost = with_id(&msgs, "dash-segment-unreachable");
+    assert!(lost.iter().all(|m| text(m, "uri").is_some()));
+}
+
+/// Au début, la tolérance suit le temps écoulé depuis l'heure de la fenêtre : 5 s, 3 segments de
+/// 2 s et 2 de marge.
+#[covers("DASH.CHECK.05", "DASH.LIVE.01")]
+#[test]
+fn expired_segments_follow_the_elapsed_time() {
+    for (then, gone, faulty) in [
+        ("2026-01-01T00:00:45Z", 5, false),
+        ("2026-01-01T00:00:45Z", 6, true),
+        ("2026-01-01T00:00:40Z", 2, false),
+        ("2026-01-01T00:00:40Z", 3, true),
+        // Horloge qui recule : comme si aucun temps n'avait passé.
+        ("2026-01-01T00:00:10Z", 2, false),
+        ("2026-01-01T00:00:10Z", 3, true),
+    ] {
+        let env = listed(20, gone);
+        let clock = Moved(
+            parse_datetime("2026-01-01T00:00:40Z").unwrap(),
+            parse_datetime(then).unwrap(),
+            AtomicBool::new(false),
+        );
+        let msgs = messages(&env.run_with(&clock, &ControlOptions::default()));
+        let edges = with_id(&msgs, "dash-live-edge-missing");
+        let what = format!("{then} {gone} {msgs:#?}");
+        if faulty {
+            assert_eq!(edges.len(), 0, "{what}");
+            assert_eq!(lost_numbers(&msgs, 0), (1..=gone).collect::<Vec<_>>());
+        } else {
+            assert_eq!(edges.len(), 1, "{what}");
+            assert_eq!(uint(edges[0], "before"), Some(gone));
+            assert_eq!(lost_numbers(&msgs, 0).len(), 0, "{what}");
+        }
+    }
+}
+
+/// Period finie : ses derniers segments sont publiés, leur absence est un défaut.
+#[covers("DASH.CHECK.05", "DASH.LIVE.01")]
+#[test]
+fn the_end_of_a_finished_period_is_published() {
+    let env = live_number(&[
+        (r#"start="PT0.0S""#, r#"start="PT0.0S" duration="PT12S""#),
+        (
+            r#"timeShiftBufferDepth="PT4S""#,
+            r#"timeShiftBufferDepth="PT12S""#,
+        ),
+    ]);
+    std::fs::remove_file(env.dir.path().join("seg-0-6.m4s")).unwrap();
+    // À 12 s, la Period vient de finir.
+    let msgs = messages(&env.run("2026-01-01T00:00:12Z"));
+    assert_eq!(with_id(&msgs, "dash-live-edge-missing").len(), 0);
+    assert_eq!(lost_numbers(&msgs, 0), [6]);
 }
 
 /// Segments d'une timeline : le début a pu expirer depuis la lecture du MPD, pas la fin.

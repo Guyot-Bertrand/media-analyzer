@@ -854,10 +854,17 @@ dash-reconstructed = Segments outside the MPD window, found by probing the serve
 dash-reconstruct-not-template = Live stream in { $addressing }: only a SegmentTemplate makes it possible to look for segments outside the MPD window.
 dash-reconstruct-variable-duration = The segment duration (S@d) changes within the SegmentTimeline: Time addresses outside the window cannot be computed, those segments are not looked for.
 dash-reconstruct-no-pattern = The address template does not vary by a single Number or Time, or its values are out of range: segments outside the MPD window are not looked for.
-dash-live-edge-missing = Segments missing from the server at the edge of the live window: { $before } at the start (removed since the MPD was read), { $after } at the end (not published yet, machine clock off or broadcast stopped).
+dash-live-edge-missing = Segments missing from the server at the edge of the live window: { $before ->
+    [0] none at the start
+   *[other] { $before } at the start, from segment { $before_number } ({ $before_uri }), which the server may have removed since the time of the window
+}; { $after ->
+    [0] none at the end
+   *[other] { $after } at the end, from segment { $after_number } ({ $after_uri }), possibly not published yet or machine clock ahead
+}.
 dash-control-capped = Analyzer limit reached: { $what ->
     [reconstruct] segments outside the live window not looked for, or only in part, for { $skipped } Representation(s) (budget of { $limit } probes for the whole MPD, which also counts the Periods walked through and long addresses)
     [reconstruct_side] { $limit } segments looked for on one side of the live window for { $skipped } Representation(s); the server may hold more
+    [reconstruct_table] segments outside the live window left out for { $skipped } Representation(s); a table holds at most { $limit } segments, those of the MPD first
     [references] more than { $limit } sidx references to compare with the Periods; bitrate and durations not checked for { $skipped } Representation(s)
     [heads] segment heads not read for { $skipped } Representation(s) (more than { $limit } segments to read, index not kept, or server without partial reads); their alignment and access points are not checked
     [head_bytes] first picture not read within the first { $limit } bytes of at least one segment, for { $skipped } Representation(s); the access point of these segments, and their alignment if no timestamp was read, are not checked

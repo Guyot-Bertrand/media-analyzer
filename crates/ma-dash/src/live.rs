@@ -21,12 +21,14 @@ pub struct LiveWindow {
     pub numbers: Range<u64>,
     /// Vrai si seuls les [`MAX_SEGMENTS_PER_REPRESENTATION`] derniers sont gardés.
     pub capped: bool,
+    /// Vrai si la Period est finie à l'heure du calcul : tous ses segments sont publiés.
+    pub ended: bool,
     pub finding: Finding,
 }
 
 /// Fenêtre de la Representation `rep` à l'heure `now` (ISO/IEC 23009-1 §5.3.9.5.3) :
 /// dernier numéro = `startNumber` + ⌊(`now` − `availabilityStartTime` − début de la Period) /
-/// durée⌋ − 1, premier = dernier + 1 − ⌊`timeShiftBufferDepth` / durée⌋ (au moins
+/// durée⌋ − 1, premier = dernier + 1 − ⌈`timeShiftBufferDepth` / durée⌉ (au moins
 /// `startNumber` ; `startNumber` sans `timeShiftBufferDepth`). Une Period de durée connue la borne :
 /// finie, il n'en reste que ce que `timeShiftBufferDepth` garde.
 ///
@@ -69,20 +71,19 @@ pub fn live_window(mpd: &Mpd, rep: RepRef, now: DateTime) -> Option<LiveWindow> 
     // Segments entiers en `ns` nanosecondes ; calcul exact : la durée d'un segment, en
     // nanosecondes, peut ne pas être entière.
     let seg = u128::from(d).saturating_mul(NS);
-    let whole = |ns: u128| ns.saturating_mul(u128::from(timescale)) / seg;
+    let ticks = |ns: u128| ns.saturating_mul(u128::from(timescale));
     // Avant le début, ou horloge en retard : rien n'est disponible.
     let elapsed = now
         .unix_ns
         .saturating_sub(ast.unix_ns)
         .saturating_sub(i128::from(p.resolved_start.0));
-    let available = whole(u128::try_from(elapsed).unwrap_or(0));
+    let elapsed = u128::try_from(elapsed).unwrap_or(0);
+    let available = ticks(elapsed) / seg;
     let first = mpd.time_shift_buffer_depth.map_or(0, |depth| {
-        available.saturating_sub(whole(u128::from(depth.0)).max(1))
+        available.saturating_sub(ticks(u128::from(depth.0)).div_ceil(seg).max(1))
     });
-    let end = p.resolved_duration.map_or(available, |whole_period| {
-        let ticks = u128::from(whole_period.0).saturating_mul(u128::from(timescale));
-        available.min(ticks.div_ceil(seg))
-    });
+    let period = p.resolved_duration.map(|d| u128::from(d.0));
+    let end = period.map_or(available, |d| available.min(ticks(d).div_ceil(seg)));
     let kept = first.max(end.saturating_sub(u128::from(MAX_SEGMENTS_PER_REPRESENTATION)));
     let number = |rank: u128| start_number.saturating_add(u64::try_from(rank).unwrap_or(u64::MAX));
     let numbers = number(kept.min(end))..number(end);
@@ -99,6 +100,7 @@ pub fn live_window(mpd: &Mpd, rep: RepRef, now: DateTime) -> Option<LiveWindow> 
     params.insert(0, ("now", text(&format_datetime(now))));
     Some(LiveWindow {
         capped: kept > first && !numbers.is_empty(),
+        ended: period.is_some_and(|d| elapsed >= d),
         numbers,
         finding: Finding {
             pos: r.pos.clone(),

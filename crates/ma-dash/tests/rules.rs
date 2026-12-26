@@ -790,6 +790,11 @@ fn window_of_a_finished_period_and_exact_count() {
     let start = r#"start="PT0S""#;
     assert_eq!(window(start, ended, "2026-01-01T00:01:40Z"), 36..41);
     assert!(window(start, ended, "2026-01-01T00:01:51Z").is_empty());
+    // Profondeur de 5 s pour des segments de 2 s : 3 segments, le plus ancien encore dû en partie.
+    let depth = |d: &str| window("PT30S", d, "2026-01-01T00:01:40Z");
+    assert_eq!(depth("PT5S"), 48..51);
+    assert_eq!((depth("PT4S"), depth("PT4.001S")), (49..51, 48..51));
+    assert_eq!((depth("PT0S"), depth("PT1S")), (50..51, 50..51));
     let numbers = window("$Number$", "$Time$", "2026-01-01T00:01:40Z");
     assert_eq!(numbers, 36..51);
     // Segments de 1/3 s depuis 1970.

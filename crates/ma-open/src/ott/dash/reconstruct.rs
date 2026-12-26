@@ -12,8 +12,9 @@
 //!   segments, après elle si elle finit dans la dernière ; une même fin n'est sondée qu'une fois.
 //!   Jamais sous zéro, ni (modèle à `@duration`) sous `@startNumber`, ni au-delà d'une fin de Period
 //!   connue.
-//! - **Bornes** : [`RECONSTRUCT_MAX`] segments par sens, [`PROBE_BUDGET`] pour le MPD ; les deux sont
-//!   dites (`dash-control-capped`).
+//! - **Bornes** : [`RECONSTRUCT_MAX`] segments par sens, [`PROBE_BUDGET`] pour le MPD, et la place
+//!   que les segments du MPD laissent sous [`MAX_SEGMENTS`] dans la table (au-delà, elle serait
+//!   refusée entière) ; les trois sont dites (`dash-control-capped`).
 //! - **`seq`** d'un segment trouvé : `(period << 32) | rang` ; le rang suit ceux du MPD après eux ;
 //!   avant eux il est compté à rebours depuis 2^32 (−1 : `0xFFFF_FFFF`), sans rencontrer un rang du
 //!   MPD, dont les clés d'alignement ne bougent pas.
@@ -38,8 +39,8 @@ use crate::messages::{
 use crate::ott::control::fraction;
 use crate::ott::reconstruct::{Prober, walk};
 use crate::ott::{
-    ControlEvent, DashSeg, Discovery, RECONSTRUCT_MAX, RECONSTRUCT_STOP_AFTER, Reconstructed,
-    SegmentOrigin, SegmentPlan, UriPattern,
+    ControlEvent, DashSeg, Discovery, MAX_SEGMENTS, RECONSTRUCT_MAX, RECONSTRUCT_STOP_AFTER,
+    Reconstructed, SegmentOrigin, SegmentPlan, UriPattern,
 };
 use crate::registry::Resolver;
 
@@ -153,6 +154,8 @@ pub(super) struct Cuts {
     pub(super) budget: u64,
     /// [`RECONSTRUCT_MAX`] segments examinés d'un côté sans en voir la fin.
     pub(super) side: u64,
+    /// Table pleine ([`MAX_SEGMENTS`]).
+    pub(super) table: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -177,6 +180,9 @@ pub(super) struct Phase1<'a, 's> {
     cut: bool,
     /// Un de ses côtés a [`RECONSTRUCT_MAX`] segments examinés.
     wide: bool,
+    /// Place qui reste dans sa table, et si elle a manqué.
+    left: u64,
+    full: bool,
     /// Representations dont l'absence de motif est dite.
     told: HashSet<RepRef>,
     /// Segments trouvés après une Representation, partagés par les variantes qui y finissent.
@@ -204,6 +210,8 @@ impl<'a, 's> Phase1<'a, 's> {
             cuts,
             cut: false,
             wide: false,
+            left: 0,
+            full: false,
             told: HashSet::new(),
             ends: HashMap::new(),
         }
@@ -225,8 +233,8 @@ impl<'a, 's> Phase1<'a, 's> {
         let m = self.m;
         let kept = only.map(|v| m.variant_reps.get(v as usize).copied());
         let others = m.rendition_reps.iter().chain(&m.other_reps);
-        // Representations vidéo qui ont des segments.
-        let mut described = HashSet::new();
+        // Representations vidéo qui ont des segments, et leur nombre (un fichier : au moins un).
+        let mut described = HashMap::new();
         let videos = m.variant_reps.iter().map(|r| (true, r));
         for (video, &r) in videos.chain(others.map(|r| (false, r))) {
             self.check()?;
@@ -235,7 +243,7 @@ impl<'a, 's> Phase1<'a, 's> {
                 continue;
             };
             if video && (segs.kind() == AddressingKind::Base || !segs.is_empty()) {
-                described.insert(r);
+                described.insert(r, segs.len().max(1));
             }
             if kept.is_none_or(|k| k == Some(r)) {
                 self.tell_window(r, &segs, window);
@@ -244,7 +252,7 @@ impl<'a, 's> Phase1<'a, 's> {
         if !reconstruct {
             return Some(());
         }
-        let periods = || described.iter().map(|r| r.period);
+        let periods = || described.keys().map(|r| r.period);
         let (Some(first), Some(last)) = (periods().min(), periods().max()) else {
             return Some(());
         };
@@ -288,29 +296,36 @@ impl<'a, 's> Phase1<'a, 's> {
         &mut self,
         n: u32,
         r: RepRef,
-        described: &HashSet<RepRef>,
+        described: &HashMap<RepRef, u64>,
         (first, last): (u32, u32),
     ) -> Option<()> {
         if self.budget == 0 {
             self.cuts.budget += 1;
             return Some(());
         }
-        (self.cut, self.wide) = (false, false);
+        (self.cut, self.wide, self.full) = (false, false, false);
         let (chain, _) = representation_chain(self.m, r);
         self.spend(chain.len() as u64);
-        let mut described = chain.iter().map(|c| c.0).filter(|r| described.contains(r));
+        let listed = chain.iter().filter_map(|c| described.get(&c.0)).sum();
+        self.left = u64::from(MAX_SEGMENTS).saturating_sub(listed);
+        let mut described = chain
+            .iter()
+            .map(|c| c.0)
+            .filter(|r| described.contains_key(r));
         let start = described.next();
         let end = described.next_back().or(start);
         let before = match start.filter(|s| s.period == first) {
-            Some(s) => self.side(s, Side::Before)?,
+            Some(s) => self.side(s, Side::Before, self.left)?,
             None => None,
         };
+        self.left -= before.as_ref().map_or(0, |b| b.len() as u64);
         let after = match end.filter(|e| e.period == last) {
             Some(e) => self.end(e)?,
             None => None,
         };
         self.cuts.budget += u64::from(self.cut);
         self.cuts.side += u64::from(self.wide);
+        self.cuts.table += u64::from(self.full);
         if before.is_none() && after.is_none() {
             return Some(());
         }
@@ -335,28 +350,39 @@ impl<'a, 's> Phase1<'a, 's> {
         self.budget = self.budget.saturating_sub(n);
     }
 
-    /// Segments après la Representation `r`, sondés une fois ; chaque copie compte.
+    /// Segments après la Representation `r`, dans la place qui reste ; sondés une fois sans elle,
+    /// une autre variante pouvant en avoir davantage. Chaque copie compte.
     #[allow(clippy::option_option)] // annulation, puis Representation sans motif
     fn end(&mut self, r: RepRef) -> Option<Option<Vec<SegmentPlan>>> {
+        let left = usize::try_from(self.left).unwrap_or(usize::MAX);
         if let Some(known) = self.ends.get(&r) {
             let Some(all) = known else {
                 return Some(None);
             };
             let cost = all.first().map_or(1, |p| cost(&p.uri));
             let room = usize::try_from(self.budget / cost).unwrap_or(usize::MAX);
-            self.cut |= room < all.len();
-            let copy: Vec<_> = all.iter().take(room).cloned().collect();
+            self.full |= left < all.len();
+            self.cut |= room < all.len().min(left);
+            let copy: Vec<_> = all.iter().take(room.min(left)).cloned().collect();
             self.spend(cost * copy.len() as u64);
             return Some(Some(copy));
         }
-        let found = self.side(r, Side::After)?;
+        if left == 0 {
+            return self.side(r, Side::After, 0);
+        }
+        let mut found = self.side(r, Side::After, u64::MAX)?;
         self.ends.insert(r, found.clone());
+        if let Some(all) = &mut found {
+            self.full |= left < all.len();
+            all.truncate(left);
+        }
         Some(found)
     }
 
-    /// Segments d'un côté de ceux du MPD de `r`, dans l'ordre du temps ; `None` : sans motif.
+    /// Au plus `left` segments d'un côté de ceux du MPD de `r`, dans l'ordre du temps ; `None` : sans
+    /// motif.
     #[allow(clippy::option_option)] // comme `end`
-    fn side(&mut self, r: RepRef, side: Side) -> Option<Option<Vec<SegmentPlan>>> {
+    fn side(&mut self, r: RepRef, side: Side, left: u64) -> Option<Option<Vec<SegmentPlan>>> {
         let m = self.m;
         let Ok((segs, _)) = m.segments_at(&mut self.sg, r, Some(self.now)) else {
             return Some(None);
@@ -388,7 +414,7 @@ impl<'a, 's> Phase1<'a, 's> {
         };
         let most = room.unwrap_or(u64::MAX).min(u64::from(RECONSTRUCT_MAX));
         let cost = cost(&uri);
-        let steps = most.min(self.budget / cost);
+        let steps = most.min(self.budget / cost).min(left);
         let away = |k: u64| {
             let d = k.checked_mul(p.step)?;
             match side {
@@ -419,7 +445,9 @@ impl<'a, 's> Phase1<'a, 's> {
         self.spend(cost * asked as u64);
         // Arrêté par une borne, pas par la fin des segments ni par celle des entiers.
         if absent < RECONSTRUCT_STOP_AFTER && numbers.len() as u64 == steps {
-            if steps < most {
+            if steps == left && steps < most {
+                self.full = true;
+            } else if steps < most {
                 self.cut = true;
             } else if room.is_none_or(|r| r > most) {
                 self.wide = true;
@@ -470,7 +498,9 @@ mod tests {
     use ma_trace::covers;
 
     use super::*;
-    use crate::ott::open_dash_manifest;
+    use crate::ott::dash::DashIndexes;
+    use crate::ott::dash::variant::{IndexSource, representation_plan};
+    use crate::ott::{OttManifest, open_dash_manifest};
     use crate::{FsResolver, Location};
 
     /// Serveur qui a tous les segments ; adresses sondées.
@@ -510,6 +540,18 @@ mod tests {
                 )
             })
             .collect();
+        let manifest = live(&reps);
+        let now = parse_datetime("2026-01-01T00:01:00Z").unwrap();
+        let (found, cuts, asked) = phase(manifest.dash().unwrap(), now, budget);
+        let found = found
+            .iter()
+            .map(|(v, r)| (*v, r.before.len(), r.after.len()))
+            .collect();
+        (found, cuts, asked)
+    }
+
+    /// Direct d'une Period sans durée, de Representations vidéo `reps`.
+    fn live(reps: &str) -> Arc<OttManifest> {
         let mpd = format!(
             r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="2026-01-01T00:00:00Z" profiles="urn:mpeg:dash:profile:isoff-live:2011" minBufferTime="PT2S"><Period start="PT0S"><AdaptationSet contentType="video" mimeType="video/mp4">{reps}</AdaptationSet></Period></MPD>"#
         );
@@ -517,26 +559,80 @@ mod tests {
         let path = dir.path().join("manifest.mpd");
         std::fs::write(&path, mpd).unwrap();
         let files: Arc<dyn Resolver> = Arc::new(FsResolver);
-        let no = AtomicBool::new(false);
         let url = Url::from_file_path(path).unwrap();
-        let manifest = open_dash_manifest(&Location::Url(url), &files, &no).unwrap();
+        open_dash_manifest(&Location::Url(url), &files, &AtomicBool::new(false)).unwrap()
+    }
+
+    type Found = Vec<(u32, Arc<Reconstructed>)>;
+
+    fn phase(m: &DashModel, now: DateTime, budget: u64) -> (Found, Cuts, Vec<String>) {
+        let no = AtomicBool::new(false);
         let server = Arc::new(Endless::default());
         let resolver: Arc<dyn Resolver> = server.clone();
         let (mut capped, mut cuts, mut found) = (Capped::default(), Cuts::default(), Vec::new());
         let mut sink = |e| {
             if let ControlEvent::Reconstructed { variant, result } = e {
-                found.push((variant, result.before.len(), result.after.len()));
+                found.push((variant, result));
             }
         };
-        let now = parse_datetime("2026-01-01T00:01:00Z").unwrap();
-        let at = (&**manifest.dash().unwrap(), now);
         let bounds = (&mut capped, &mut cuts);
-        let mut phase = Phase1::new(at, &resolver, &no, bounds, &mut sink);
+        let mut phase = Phase1::new((m, now), &resolver, &no, bounds, &mut sink);
         phase.budget = budget;
         phase.run(None, true).unwrap();
         drop(phase);
         let asked = std::mem::take(&mut *server.0.lock().unwrap());
         (found, cuts, asked)
+    }
+
+    /// Long direct (segments de 2 s, sans `timeShiftBufferDepth`) : ce que le serveur garde hors de
+    /// la fenêtre ne fait pas refuser la table, bornée à [`MAX_SEGMENTS`] segments.
+    #[covers("DASH.RECON.01")]
+    #[test]
+    fn a_full_window_still_opens() {
+        let rep = r#"<Representation id="a" bandwidth="1"><SegmentTemplate media="$Number$.m4s" timescale="1" duration="2"/></Representation>"#;
+        let manifest = live(rep);
+        let m = manifest.dash().unwrap();
+        for (now, added) in [
+            // 199 995 segments, puis 200 000, puis 200 010 dont les 10 premiers hors de la table.
+            ("2026-01-05T15:06:30Z", (0, 5)),
+            ("2026-01-05T15:06:40Z", (0, 0)),
+            ("2026-01-05T15:07:00Z", (0, 0)),
+        ] {
+            let now = parse_datetime(now).unwrap();
+            let (found, cuts, asked) = phase(m, now, PROBE_BUDGET);
+            let extra = found.first().map(|f| Arc::clone(&f.1));
+            let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
+            let indexes = DashIndexes::default();
+            assert_eq!(indexes.live_time(&At(now)), now);
+            let files = indexes.whole_files(&ws).unwrap();
+            let resolver: Arc<dyn Resolver> = Arc::new(FsResolver);
+            let source = IndexSource {
+                indexes: &indexes,
+                files: &files,
+                resolver: &resolver,
+            };
+            let (chain, _) = representation_chain(m, m.variant_reps[0]);
+            let no = AtomicBool::new(false);
+            let plan = representation_plan(m, &chain, source, extra.as_deref(), &no);
+            let Ok(plan) = plan else {
+                let n = extra.map_or(0, |r| r.len());
+                panic!("table refusée, {n} segments reconstitués");
+            };
+            assert_eq!(plan.segments.len(), MAX_SEGMENTS as usize);
+            let counts = extra.map_or((0, 0), |r| (r.before.len(), r.after.len()));
+            assert_eq!(counts, added);
+            // La place manque, pas les segments : dit. Aucun sondage pour rien.
+            assert_eq!(cuts.table, 1);
+            assert_eq!(asked.is_empty(), added.1 == 0);
+        }
+    }
+
+    struct At(DateTime);
+
+    impl DashClock for At {
+        fn now(&self) -> DateTime {
+            self.0
+        }
     }
 
     /// Budget de tout le MPD : la 1re variante le partage entre ses deux côtés, les suivantes
@@ -548,7 +644,11 @@ mod tests {
         // Une Period parcourue, 6 numéros avant (0 à 5), le reste après.
         assert_eq!(found, [(0, 6, 13)]);
         assert_eq!(asked.len(), 19);
-        assert_eq!(cuts, Cuts { budget: 3, side: 0 });
+        let budget = Cuts {
+            budget: 3,
+            ..Cuts::default()
+        };
+        assert_eq!(cuts, budget);
     }
 
     /// Adresses longues : elles pèsent davantage.
@@ -569,7 +669,11 @@ mod tests {
         assert_eq!(found, [(0, max, max)]);
         assert_eq!(asked.len(), 2 * max);
         // Une Representation, quel que soit le nombre de ses côtés.
-        assert_eq!(cuts, Cuts { budget: 0, side: 1 });
+        let side = Cuts {
+            side: 1,
+            ..Cuts::default()
+        };
+        assert_eq!(cuts, side);
         // Fin des entiers : rien de plus à chercher, aucune borne à dire.
         let (found, cuts, _) = endless(&[("a", 5)], PROBE_BUDGET);
         assert_eq!((found[0].1, cuts.side), (5, 1));
