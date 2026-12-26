@@ -1452,7 +1452,7 @@ describe("measure", function () {
     };
     try {
       // Fenêtre de copie d'abord, sur l'écran d'accueil : aucune table derrière elle.
-      for (const n of wide) {
+      for (const n of [100, 1_000, 10_000]) {
         await record(`dash:view-copy-${n}`, async () => {
           await typeUrl(server.url(`reps-${n}.mpd`));
           await $('[data-testid="open-url-download"]').click();
@@ -1465,6 +1465,8 @@ describe("measure", function () {
             }
             return null;
           }));
+          // Estimation ou cause du refus : dit pourquoi « Copier » reste désactivé (`estimateMs` nul).
+          const status = await limited("état de la copie", 60_000, browser.execute(() => ["pending", "failed", "estimate", "reason"].map((k) => document.querySelector(`[data-testid="dash-copy-${k}"]`)?.textContent ?? "").join(" | ")));
           const toggle: (number | null)[] = [];
           for (let i = 0; i < 5; i++) toggle.push(await showRows('[data-testid="dash-copy-rep"] input', '[data-testid="dash-copy-rep"]', n));
           const all = await showRows('[data-testid="dash-copy-all"]', '[data-testid="dash-copy-rep"]', n);
@@ -1476,7 +1478,7 @@ describe("measure", function () {
             await browser.keys("Escape");
             await until("boîte d'URL fermée", async () => !(await $('[data-testid="open-url-dialog"]').isExisting()), 60_000);
           }
-          return { representations: n, shownMs: shown, estimateMs: estimated, toggleMs: toggle, allMs: all };
+          return { representations: n, shownMs: shown, status, estimateMs: estimated, toggleMs: toggle, allMs: all };
         });
       }
       await record("dash:view-manifest", async () => {

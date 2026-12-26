@@ -1834,3 +1834,41 @@ fn fragment_timeline_is_placed_in_the_presentation() {
         );
     }
 }
+
+/// Banc du sondage (M8d, Tâche 18, question Q6 ; `docs/21-mesures-m8d.md`), hors de la CI : durée du
+/// contrôle de fond d'un gros MPD, tous segments sondés, réponses retardées de 1 et 20 ms. Une ligne
+/// JSON par essai. Lancement, en release :
+/// `MA_BENCH_DASH_DIR=<dash-open> cargo test --release -p ma-engine --features
+/// ma-engine/bench,ma-ffmpeg/<ffmpegN> --test dash_api -- --ignored --nocapture dash_probe_bench`.
+#[cfg(feature = "bench")]
+#[ignore = "banc : dizaines de milliers de requêtes"]
+#[test]
+fn dash_probe_bench() {
+    let dir = std::env::var_os("MA_BENCH_DASH_DIR").expect("MA_BENCH_DASH_DIR");
+    for (mpd, latency_ms) in [("number", 1), ("number", 20), ("capped", 1)] {
+        let server = TestServer::start(std::path::PathBuf::from(&dir));
+        server.fault("*", Fault::Latency(Duration::from_millis(latency_ms)));
+        let t = engine_with_hooks(TestHooks::default());
+        let started = Instant::now();
+        let id = t
+            .open_url(server.url(&format!("/{mpd}.mpd")).as_str())
+            .expect("open_url");
+        let state = loop {
+            assert!(
+                started.elapsed() < Duration::from_mins(10),
+                "contrôle trop long"
+            );
+            let all = t.analyses(id).map(|a| a.value.analyses).unwrap_or_default();
+            let run = all.into_iter().find(|a| a.kind == AnalysisKind::Manifest);
+            match run.and_then(|a| a.current) {
+                Some(c) if c.state != RunState::Running => break c.state,
+                _ => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        println!(
+            "{{\"mpd\":\"{mpd}\",\"latency_ms\":{latency_ms},\"state\":\"{state:?}\",\"control_ms\":{},\"requests\":{}}}",
+            started.elapsed().as_millis(),
+            server.requests().len(),
+        );
+    }
+}
