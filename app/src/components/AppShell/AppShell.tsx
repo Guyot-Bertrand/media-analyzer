@@ -272,7 +272,8 @@ export function AppShell(): JSX.Element {
   const settled = ready && session.file !== null;
   if (settled && tableRep !== seenTable) {
     setSeenTable(tableRep);
-    if (tableRep !== null) setChosenTab(null);
+    // MPD seulement : une variante HLS garde l'onglet d'où elle est analysée (Ruling 29 de M8a).
+    if (tableRep !== null && isDash(manifest)) setChosenTab(null);
   }
   // Rapport d'un manifeste (RPT.POS.01, HLS.RECON.07) : un message de manifeste ouvre la vue
   // Manifeste à sa ligne ; les messages des segments reconstitués sont marqués.

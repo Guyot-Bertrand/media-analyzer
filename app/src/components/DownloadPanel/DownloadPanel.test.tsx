@@ -5,6 +5,7 @@ import type { DownloadInfo } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import { App } from "../../App";
+import { TransportFailure } from "../../api/errors";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticSettings } from "../../test/fixtures/syntheticEngine";
@@ -12,6 +13,16 @@ import { fakeHost, renderWithApp } from "../../test/render";
 import { refusedUri } from "./DownloadPanel";
 
 vi.mock("../../video/gl", () => import("../../test/fakeGl"));
+
+/** Fichier déposé sur la fenêtre de l'application (`null` : pas encore abonnée). */
+const native = vi.hoisted(() => ({ openPath: null as ((path: string) => void) | null }));
+vi.mock("../../api/tauri", () => ({
+  listenFiles: (h: { openPath: (path: string) => void }) => {
+    native.openPath = h.openPath;
+    return Promise.resolve(() => undefined);
+  },
+  takeInitialPath: () => Promise.resolve(null),
+}));
 
 const CTRL_U = { key: "u", code: "KeyU", ctrlKey: true };
 
@@ -169,6 +180,43 @@ describe("download panel", () => {
     await act(async () => Promise.resolve());
     fireEvent.click(within(panel).getByTestId("download-cancel"));
     await waitFor(() => expect(screen.queryByTestId("download-panel")).toBeNull());
+  });
+
+  test.each([
+    ["taken-over", "Application ouverte dans un autre onglet", "Reprendre ici"],
+    [undefined, "Connexion au moteur perdue", "Reconnecter"],
+  ] as const)("Cancel that cannot reach the engine (%s) closes the panel, says the real reason and that the download may go on", async (reason, said, button) => {
+    covers("NET.DL.01");
+    const transport = new FakeTransport().on("download_start", () => 4).on("download_cancel", () => {
+      throw new TransportFailure("disconnected", "pont non connecté");
+    });
+    renderApp(transport);
+    startDownload("https://cdn.lab/x.ts");
+    const panel = await screen.findByTestId("download-panel");
+    await act(async () => Promise.resolve());
+    act(() => transport.connect(false, reason));
+    fireEvent.click(within(panel).getByTestId("download-cancel"));
+    await waitFor(() => expect(screen.queryByTestId("download-panel")).toBeNull());
+    expect(screen.getByTestId("open-url-field")).toHaveValue("https://cdn.lab/x.ts");
+    const failure = screen.getByTestId("open-url-failure");
+    expect(failure).toHaveTextContent(said);
+    expect(failure).toHaveTextContent("L’annulation n’a pas été transmise");
+    expect(failure).toHaveTextContent("peut continuer");
+    expect(failure).toHaveTextContent(button);
+  });
+
+  test("a file opened while the copy window is shown closes that window", async () => {
+    covers("NET.DL.02");
+    const transport = new FakeTransport()
+      .on("download_plan", () => new Promise(() => undefined))
+      .on("open", () => new Promise<number>(() => undefined));
+    renderWithApp(<App />, { transport, host: { ...fakeHost, kind: "tauri" }, state: { settings: syntheticSettings() } });
+    await waitFor(() => expect(native.openPath).not.toBeNull());
+    startDownload("https://cdn.lab/v/index.m3u8");
+    await screen.findByTestId("hls-copy-dialog");
+    act(() => native.openPath?.("/home/demo/a.ts"));
+    await waitFor(() => expect(transport.calls).toContainEqual({ method: "open", request: { path: "/home/demo/a.ts" } }));
+    expect(screen.queryByTestId("hls-copy-dialog")).toBeNull();
   });
 
   test("the bar never says 100 % before the end", async () => {

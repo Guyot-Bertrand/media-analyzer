@@ -550,4 +550,32 @@ describe("DASH tree", () => {
     await loaded();
     await waitFor(() => expect(tabs()).toEqual(["tab-segments", "tab-manifest", "tab-variants"]));
   });
+
+  test("an HLS variant without readable media keeps the tab it was analyzed from; that of an MPD opens Segments", async () => {
+    covers("UI.SEG.TAB.01", "DASH.VAR.04");
+    const file = READY.session.file;
+    if (file === null) throw new Error("fichier absent");
+    for (const format of ["hls", "dash"] as const) {
+      const of = (analyzed: boolean) => (format === "hls" ? syntheticOttTree([ottVariant(1, { analyzed })]) : syntheticDashTree({ analyzed: analyzed ? 0 : null }));
+      const session = (id: number): typeof READY => ({
+        ...READY,
+        sessionId: id,
+        session: { ...READY.session, session: id, file: { ...file, root: { type: "other", name: format }, videos: [], video: null } },
+      });
+      const transport = new FakeTransport().on("structure", (r) => ({ type: "ready", session: r.session, value: of(r.session === 2) }));
+      const { store, unmount } = renderWithApp(shell, { prefs: PREFS, transport, state: { ...session(1), selection: { video: null, pid: null } } });
+      await waitFor(() => expect(selectedTab()).toEqual(["tab-variants"]));
+      fireEvent.click(document.getElementById("tab-variants") as HTMLElement);
+      act(() =>
+        store.setState({
+          variantRequest: { from: 1, origin: 1, variant: 0, session: 2, previous: null, kind: "analysis", action: "analyze" },
+          ...session(2),
+          selection: { video: null, pid: null },
+        }),
+      );
+      await waitFor(() => expect(document.getElementById("tab-segments")).not.toBeNull());
+      await waitFor(() => expect(selectedTab()).toEqual([format === "hls" ? "tab-variants" : "tab-segments"]));
+      unmount();
+    }
+  });
 });
