@@ -915,13 +915,18 @@ fn control_reads_videos_before_audio() {
         e.server.fault(&path, Fault::Hold);
     }
     let _id = e.start();
-    // Rien ne répond : seules partent autant de lectures que de connexions, celles des deux vidéos de
-    // la suite d'abord. Les inits audio ne sont lus que par le contrôle.
+    // Rien ne répond : les quatre lectures en vol sont les premières de la file, arrivées dans un ordre
+    // quelconque. Les inits audio ne sont lus que par le contrôle.
     let asked = |p: &str| e.server.requests().iter().any(|(_, q, _)| q == p);
-    Env::until("1er init audio ajouté", || {
-        asked("/x0-init.m4s").then_some(())
+    let first = [
+        "/init-0.m4s",
+        "/p1/init-0.m4s",
+        "/init-2.m4s",
+        "/x0-init.m4s",
+    ];
+    Env::until("premiers inits", || {
+        first.iter().all(|p| asked(p)).then_some(())
     });
-    assert!(asked("/p1/init-0.m4s"));
     assert!(!asked("/x1-init.m4s"), "{:?}", e.server.requests());
 }
 

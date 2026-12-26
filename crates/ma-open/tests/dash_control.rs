@@ -1046,32 +1046,49 @@ fn no_hls_message_in_dash_control() {
     }
 }
 
-/// La variante à analyser passe devant : son index est demandé dès les premières requêtes, alors
-/// qu'il est le dernier du MPD.
+/// La variante à analyser passe devant : son index est parmi les premières tâches de la file, alors
+/// qu'il est le dernier du MPD. Le serveur retient chaque réponse : les requêtes reçues avant la
+/// levée sont celles des [`NET_CONNECTIONS`] premières tâches, dans un ordre quelconque.
 #[covers("DASH.SEG.04")]
 #[test]
 fn first_variant_is_read_first() {
+    const FILES: [&str; 2] = ["/media.mp4", "/other.mp4"];
     for first in [None, Some(KEYS as u32)] {
         let env = many_keys();
         let m = env.manifest();
         let before = env.server.requests().len();
+        for f in FILES {
+            env.server.fault(f, Fault::Hold);
+        }
         let opts = ControlOptions {
             first,
             ..ControlOptions::default()
         };
-        DashControl::run(
-            &m,
-            &opts,
-            &env.indexes,
-            &env.resolver,
-            &AtomicBool::new(false),
-            &mut |_| (),
-        );
-        let at = env.server.requests()[before..]
-            .iter()
-            .position(|(_, p, _)| p == "/other.mp4")
-            .expect("index lu");
-        // Tous les index du MPD, chacun une fois, dans les deux cas.
-        assert_eq!(at < NET_CONNECTIONS, first.is_some(), "requête {at}");
+        let mut events = Vec::new();
+        let held = std::thread::scope(|s| {
+            let release = s.spawn(|| {
+                wait_until(|| env.server.requests().len() >= before + NET_CONNECTIONS);
+                let held = env.server.requests().split_off(before);
+                for f in FILES {
+                    env.server.clear_faults(f);
+                }
+                held
+            });
+            DashControl::run(
+                &m,
+                &opts,
+                &env.indexes,
+                &env.resolver,
+                &AtomicBool::new(false),
+                &mut |e| events.push(e),
+            );
+            release.join().unwrap()
+        });
+        assert_eq!(held.len(), NET_CONNECTIONS, "{held:?}");
+        let asked = held.iter().any(|(_, p, _)| p == "/other.mp4");
+        assert_eq!(asked, first.is_some(), "{held:?}");
+        // Tous les index du MPD sont lus dans les deux cas.
+        assert!(finished(&events));
+        assert_eq!(indexed(&events).len(), KEYS + 1);
     }
 }
