@@ -12,6 +12,8 @@
 //! [`Discontinuities::with_lost`]) : des octets manquent devant elle, ce qui n'est pas le cas d'une
 //! jonction seulement déclarée.
 
+use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -20,6 +22,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 pub struct Discontinuities {
     /// (offset, octets perdus devant lui).
     offsets: Mutex<Vec<(u64, bool)>>,
+    /// Segments perdus à la lecture ([`Discontinuities::push`]) : fin, début.
+    lost: Mutex<BTreeMap<u64, u64>>,
     /// Génération : incrémentée à chaque ajout (un curseur ne relit la liste qu'à ce signal).
     generation: AtomicU64,
 }
@@ -42,6 +46,7 @@ impl Discontinuities {
         v.dedup_by_key(|d| d.0);
         Arc::new(Discontinuities {
             offsets: Mutex::new(v),
+            lost: Mutex::new(BTreeMap::new()),
             generation: AtomicU64::new(0),
         })
     }
@@ -56,11 +61,17 @@ impl Discontinuities {
         self.offsets.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Ajoute `offset`, où reprend la lecture après un segment perdu. Un offset déjà présent est
+    /// Ajoute la fin du segment perdu `lost`, où reprend la lecture. Un offset déjà présent est
     /// seulement marqué comme précédé d'une perte. Un offset en deçà du dernier est
     /// rangé à sa place (un segment perdu avant une discontinuité déclarée plus loin) ; un
     /// curseur qui l'a déjà dépassé ne le signale pas.
-    pub fn push(&self, offset: u64) {
+    pub fn push(&self, lost: Range<u64>) {
+        let offset = lost.end;
+        {
+            let mut all = self.lost.lock().unwrap_or_else(PoisonError::into_inner);
+            let start = all.entry(offset).or_insert(lost.start);
+            *start = lost.start.min(*start);
+        }
         let mut v = self.lock();
         match v.binary_search_by_key(&offset, |d| d.0) {
             Ok(at) if v[at].1 => return,
@@ -81,6 +92,15 @@ impl Discontinuities {
     pub fn next_after(&self, offset: u64) -> Option<(u64, bool)> {
         let v = self.lock();
         v.get(v.partition_point(|d| d.0 <= offset)).copied()
+    }
+
+    /// Fin du segment perdu à la lecture qui contient l'octet `offset`.
+    #[must_use]
+    pub fn lost_end(&self, offset: u64) -> Option<u64> {
+        let all = self.lost.lock().unwrap_or_else(PoisonError::into_inner);
+        all.range(offset.checked_add(1)?..)
+            .find(|&(_, &start)| start <= offset)
+            .map(|(&end, _)| end)
     }
 
     /// Vrai si `offset` est dans la liste.
@@ -204,8 +224,12 @@ mod tests {
         let d = Discontinuities::new(vec![100, 500]);
         let mut c = d.cursor();
         assert!(c.hit(100) && !c.lost());
-        d.push(500);
+        d.push(300..500);
         assert_eq!(d.len(), 2);
+        assert_eq!(
+            [299, 300, 499, 500].map(|at| d.lost_end(at)),
+            [None, Some(500), Some(500), None]
+        );
         assert!(c.hit(500) && c.lost());
         // Franchies d'un coup : une perte suffit.
         let mut c = Discontinuities::with_lost(vec![200], &[100]).cursor();
@@ -218,14 +242,14 @@ mod tests {
         let mut c = d.cursor();
         assert!(c.hit(188));
         assert!(!c.hit(376));
-        d.push(940);
+        d.push(900..940);
         assert!(!c.hit(752));
         assert!(c.hit(940));
         // Un ajout en deçà d'une discontinuité déclarée plus loin, pas encore atteint : vu.
         let d = Discontinuities::new(vec![5000]);
         let mut c = d.cursor();
         assert!(!c.hit(0));
-        d.push(1000);
+        d.push(900..1000);
         assert_eq!(d.to_vec(), vec![1000, 5000]);
         assert!(c.hit(1128));
         assert!(!c.hit(2000));
@@ -239,10 +263,10 @@ mod tests {
         assert!(!c.hit(0));
         assert!(c.hit(1000));
         // Doublon : ignoré.
-        d.push(100);
+        d.push(50..100);
         assert_eq!(d.len(), 1);
         // En deçà de la position du curseur : rangé, mais pas signalé par ce curseur.
-        d.push(500);
+        d.push(400..500);
         assert!(d.contains(500));
         assert!(!c.hit(1188));
         assert!(!c.hit(1376));

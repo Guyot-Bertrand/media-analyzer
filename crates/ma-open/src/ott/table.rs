@@ -610,13 +610,18 @@ impl SegmentTable {
     /// (celui de son init s'il en change) entre dans les discontinuités et est rendu (`None` : pas
     /// de segment suivant).
     pub(crate) fn mark_missing(&self, i: u32, kind: NetErrorKind) -> Option<u64> {
+        self.lose(i, kind, self.fixed[i as usize].virt.start)
+    }
+
+    /// [`Self::mark_missing`] : octets perdus à partir de `from`.
+    fn lose(&self, i: u32, kind: NetErrorKind, from: u64) -> Option<u64> {
         {
             let mut d = self.dynamic();
             d[i as usize].state = SegmentState::Missing { kind };
             d.get_mut(i as usize + 1)?.after_missing = true;
         }
         let next = self.next_piece_start(i)?;
-        self.disc.push(next);
+        self.disc.push(from..next);
         Some(next)
     }
 
@@ -636,6 +641,6 @@ impl SegmentTable {
                 }
             }
         }
-        self.mark_missing(last, kind)
+        self.lose(last, kind, self.inits[k as usize].virt.start)
     }
 }

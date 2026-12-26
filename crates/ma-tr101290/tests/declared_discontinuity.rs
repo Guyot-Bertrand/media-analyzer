@@ -218,7 +218,7 @@ impl SourceImpl for Lossy {
 
     fn resume_after(&self, failed_offset: u64) -> Option<u64> {
         (failed_offset < self.lost.end).then(|| {
-            self.disc.push(self.lost.end);
+            self.disc.push(self.lost.clone());
             self.lost.end
         })
     }

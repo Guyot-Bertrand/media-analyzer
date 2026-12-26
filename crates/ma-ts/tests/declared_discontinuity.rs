@@ -14,7 +14,7 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use common::{
     PMT_PID, bump_cc, index_bytes, mpeg2_intra, pid_of, pusi_offset, shift_pcr, shift_pes_pts,
@@ -401,12 +401,30 @@ fn video_pid_back_at_a_declared_junction_is_quiet() {
 // ------------------------------------------------------------------ SEG.MISSING.01
 
 /// Source HTTP de test : la plage `lost` est un segment perdu (toute lecture qui l'atteint
-/// échoue) ; la reprise rend sa fin et la déclare.
+/// échoue) ; la reprise rend sa fin et la déclare. `later` : segment sain qui ne se lit plus.
 #[derive(Debug)]
 struct Lossy {
     inner: MemSource,
     lost: std::ops::Range<u64>,
     disc: Arc<Discontinuities>,
+    later: Mutex<std::ops::Range<u64>>,
+    kind: Mutex<NetErrorKind>,
+}
+
+impl Lossy {
+    fn new(data: Vec<u8>, lost: std::ops::Range<u64>, disc: Arc<Discontinuities>) -> Arc<Lossy> {
+        Arc::new(Lossy {
+            inner: MemSource::new(data),
+            lost,
+            disc,
+            later: Mutex::new(0..0),
+            kind: Mutex::new(NetErrorKind::Status(404)),
+        })
+    }
+
+    fn later(&self) -> std::ops::Range<u64> {
+        self.later.lock().unwrap().clone()
+    }
 }
 
 impl ReadAt for Lossy {
@@ -416,9 +434,10 @@ impl ReadAt for Lossy {
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
         let end = offset + buf.len() as u64;
-        if offset < self.lost.end && end > self.lost.start {
+        let hit = |r: &std::ops::Range<u64>| offset < r.end && end > r.start;
+        if hit(&self.lost) || hit(&self.later()) {
             return Err(IoError::Net {
-                kind: NetErrorKind::Status(404),
+                kind: self.kind.lock().unwrap().clone(),
                 url: "http://127.0.0.1/s1.ts".into(),
             });
         }
@@ -437,13 +456,17 @@ impl SourceImpl for Lossy {
 
     fn resume_after(&self, failed_offset: u64) -> Option<u64> {
         (failed_offset < self.lost.end).then(|| {
-            self.disc.push(self.lost.end);
+            self.disc.push(self.lost.clone());
             self.lost.end
         })
     }
 
     fn failed_segment_start(&self, offset: u64) -> Option<u64> {
-        (offset < self.lost.end).then_some(self.lost.start)
+        [self.later(), self.lost.clone()]
+            .into_iter()
+            .filter(|r| offset < r.end)
+            .map(|r| r.start)
+            .min()
     }
 }
 
@@ -494,15 +517,18 @@ fn index_lossy(
     std::ops::Range<u64>,
     Arc<Discontinuities>,
 ) {
+    let (f, store, src) = index_lossy_source(first, second);
+    (f, store, src.lost.clone(), Arc::clone(&src.disc))
+}
+
+/// [`index_lossy`], avec la source.
+fn index_lossy_source(first: Vec<u8>, second: Vec<u8>) -> (TsFile, Arc<Store>, Arc<Lossy>) {
     let start = first.len() as u64;
     let lost = start..start + 100 * 188;
     let data = [first, vec![0u8; 100 * 188], second].concat();
     let disc = Discontinuities::empty();
-    let src = Source::Http(Arc::new(Lossy {
-        inner: MemSource::new(data),
-        lost: lost.clone(),
-        disc: Arc::clone(&disc),
-    }));
+    let lossy = Lossy::new(data, lost.clone(), Arc::clone(&disc));
+    let src = Source::Http(Arc::clone(&lossy) as Arc<dyn SourceImpl>);
     let ws = Arc::new(Workspace::temporary().unwrap());
     let store = ws.create_store(StoreOptions::default()).unwrap();
     let mut f = TsFile::start_with_options(
@@ -518,7 +544,7 @@ fn index_lossy(
         },
     );
     f.join().unwrap();
-    (f, store, lost, disc)
+    (f, store, lossy)
 }
 
 /// Octets, instant et marque `damaged` de chaque image de `pid`, ordre de décodage.
@@ -540,11 +566,7 @@ fn file(data: Vec<u8>, at: &[u64]) -> TsFile {
 }
 
 fn file_across(data: Vec<u8>, discontinuities: Arc<Discontinuities>) -> TsFile {
-    let src = Source::Http(Arc::new(Lossy {
-        inner: MemSource::new(data),
-        lost: 0..0,
-        disc: Discontinuities::empty(),
-    }));
+    let src = Source::Http(Lossy::new(data, 0..0, Discontinuities::empty()));
     let store = Arc::new(Workspace::temporary().unwrap())
         .create_store(StoreOptions::default())
         .unwrap();
@@ -704,6 +726,50 @@ fn every_image_around_a_lost_segment_is_read_again() {
             assert_eq!(map.loss_packet(), packet, "{rest} image {i}");
         }
     }
+}
+
+/// Image à cheval sur un segment perdu : seul ce segment est sauté à la relecture. Un segment sain
+/// qui ne se lit plus, ou une lecture annulée, est une erreur, jamais une image amputée.
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn only_the_lost_segment_is_skipped_when_read_again() {
+    let (first, second) = halves();
+    let n = published(file(first.clone(), &[]).index(), VIDEO);
+    // PES entier après la perte, sans code de début : la suite de l'image d'avant.
+    let mut p = vec![0x77u8; 188];
+    p[..4].copy_from_slice(&[0x47, 0x41, 0x00, 0x10]);
+    p[4..13].copy_from_slice(&[0, 0, 1, 0xE0, 0, 0, 0x80, 0, 0]);
+    let (f, _store, lossy) = index_lossy_source(first, [p, second].concat());
+    let (src, reader) = (f.source(VIDEO).unwrap(), f.reader());
+    let au = src.au_info(n - 1).unwrap().unwrap();
+    assert!(
+        au.start.packet_offset < lossy.lost.start && au.end.packet_offset >= lossy.lost.end,
+        "{au:?}"
+    );
+    let read = || {
+        let (mut buf, mut map) = (Vec::new(), ma_ts::EsMap::default());
+        f.index()
+            .read_entry(&*reader, VIDEO, &au, &mut buf, &mut map)
+            .map(|()| buf)
+    };
+    let whole = read().unwrap();
+    assert!(whole.windows(175).any(|w| w == [0x77; 175]));
+    // Le segment sain d'avant la perte ne se lit plus.
+    *lossy.later.lock().unwrap() = au.start.packet_offset..lossy.lost.start;
+    assert!(matches!(read(), Err(IoError::Net { .. })), "segment sain");
+    *lossy.later.lock().unwrap() = 0..0;
+    assert_eq!(read().unwrap(), whole);
+    *lossy.kind.lock().unwrap() = NetErrorKind::Cancelled;
+    assert!(
+        matches!(
+            read(),
+            Err(IoError::Net {
+                kind: NetErrorKind::Cancelled,
+                ..
+            })
+        ),
+        "annulation"
+    );
 }
 
 /// En-tête PES à cheval sur un segment perdu : c'est la perte qui le coupe, pas un défaut du

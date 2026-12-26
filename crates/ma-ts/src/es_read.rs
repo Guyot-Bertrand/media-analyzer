@@ -385,12 +385,13 @@ impl<'b> Replay<'b> {
     }
 
     /// [`Self::run`] sur `[from, limit)`, segments perdus sautés comme par l'indexation : lecture
-    /// en échec, reprise à la discontinuité déclarée après une perte (les octets sautés n'ont pas
+    /// en échec dans un segment perdu, reprise à la fin de ce segment (les octets sautés n'ont pas
     /// de numéro de paquet). Recherche d'une perte au-delà de la fin (`tail`) : la reprise n'est
     /// pas bornée par `limit`, le segment perdu peut être plus grand.
     ///
     /// # Errors
-    /// L'échec de la lecture, si rien ne dit où reprendre avant `limit`.
+    /// L'échec de la lecture, si elle est annulée, si le segment en échec n'est pas un segment
+    /// perdu, ou s'il ne finit pas avant `limit`.
     fn scan(
         &mut self,
         src: &dyn ReadAt,
@@ -416,8 +417,10 @@ impl<'b> Replay<'b> {
                 return Ok(());
             }
             let resume = self
-                .lost_after(at)
-                .filter(|&j| j < src.len() && (self.tail || j < limit));
+                .disc
+                .and_then(|d| d.lost_end(at))
+                .filter(|&j| j < src.len() && (self.tail || j < limit))
+                .filter(|_| !cancelled(&e));
             let Some(j) = resume else {
                 return Err(e);
             };
@@ -426,18 +429,6 @@ impl<'b> Replay<'b> {
                 limit = j.saturating_add(HEADER_TAIL_BYTES);
             }
             from = j;
-        }
-    }
-
-    /// 1re discontinuité déclarée après `at` qui suit un segment perdu.
-    fn lost_after(&self, mut at: u64) -> Option<u64> {
-        let disc = self.disc?;
-        loop {
-            let (next, lost) = disc.next_after(at)?;
-            if lost {
-                return Some(next);
-            }
-            at = next;
         }
     }
 
@@ -464,10 +455,11 @@ impl<'b> Replay<'b> {
             let limit = next + HEADER_TAIL_BYTES;
             match self.scan(src, format, pid, (next, limit), Some(HEADER_TAIL_PACKETS)) {
                 // Les octets de l'entrée sont tous lus ; la perte cherchée reste inconnue.
-                Err(IoError::Net { kind, .. }) if self.tail && kind != NetErrorKind::Cancelled => {
+                Err(e @ (IoError::Net { .. } | IoError::Truncated { .. }))
+                    if self.tail && !cancelled(&e) =>
+                {
                     return Ok(());
                 }
-                Err(IoError::Truncated { .. }) if self.tail => return Ok(()),
                 end => end?,
             }
             if !self.done && !self.tail {
@@ -478,6 +470,17 @@ impl<'b> Replay<'b> {
         }
         Ok(())
     }
+}
+
+/// Lecture annulée par l'appelant : jamais un segment perdu.
+fn cancelled(e: &IoError) -> bool {
+    matches!(
+        e,
+        IoError::Net {
+            kind: NetErrorKind::Cancelled,
+            ..
+        }
+    )
 }
 
 /// `ev` d'un balayage commencé au créneau numéro `by` du balayage d'origine, renuméroté comme
