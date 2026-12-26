@@ -3358,7 +3358,7 @@ url: string, cause: MissingCause, };
 /**
  * Raison d'une ressource absente d'une copie.
  */
-export type MissingCause = { "type": "refused" } | { "type": "unreachable", net: NetFailure, } | { "type": "too_large", limit: number, } | { "type": "not_media" } | { "type": "name_collision" } | { "type": "unwritable" } | { "type": "unreadable" };
+export type MissingCause = { "type": "refused" } | { "type": "unreachable", net: NetFailure, } | { "type": "too_large", limit: number, } | { "type": "not_media" } | { "type": "name_collision" } | { "type": "unwritable" } | { "type": "link", path: string, outside: boolean, } | { "type": "occupied", path: string, } | { "type": "unreadable" };
 
 /**
  * Representation d'un MPD, par ses rangs dans le document (à partir de 0).

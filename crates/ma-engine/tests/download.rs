@@ -1724,6 +1724,61 @@ fn resumed_copy_reserves_what_it_writes_not_what_it_skips() {
     assert_eq!(info.state, DownloadState::Done, "{info:?}");
 }
 
+/// Demande du porteur : un lien dans la destination est donné comme la raison, avec son chemin, qu'il
+/// touche une partie de la copie ou le manifeste (jamais droits, disque plein ou réseau).
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn linked_folder_is_named_as_the_reason() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 2, 2));
+    let server = TestServer::start(fx.dir().to_owned());
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let copy = || {
+        let r = hls_request(
+            server.url(fx.master()).as_str(),
+            DownloadDest::Workspace,
+            HlsCopyChoice::default(),
+        );
+        wait_download(&t.rx, t.download_start(r).unwrap()).1
+    };
+    let first = PathBuf::from(copy().path.unwrap());
+    let host = first.parent().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let link = |dir: &Path, name: &str| {
+        std::fs::rename(dir, outside.path().join(name)).unwrap();
+        std::os::unix::fs::symlink(outside.path().join(name), dir).unwrap();
+        dir.to_str().unwrap().to_owned()
+    };
+    let path = link(&host.join("v0"), "v0");
+    let info = copy();
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+    let detail = info.missing_detail.unwrap();
+    // Sa playlist et ses deux segments.
+    assert_eq!(detail.len(), 3, "{detail:?}");
+    for m in &detail {
+        assert_eq!(
+            m.cause,
+            MissingCause::Link {
+                path: path.clone(),
+                outside: true
+            }
+        );
+    }
+    let path = link(host, "hote");
+    let info = copy();
+    assert_eq!(error_id(&info), "download-link");
+    let Some(ApiError::Download { message }) = info.error else {
+        panic!("{:?}", info.error);
+    };
+    assert_eq!(
+        message.params,
+        [
+            ("path".to_owned(), ParamValue::Text(path)),
+            ("outside".to_owned(), ParamValue::Text("yes".to_owned())),
+        ]
+    );
+}
+
 /// Relecture z1-I2 : le bilan d'une copie relancée compte les fichiers remplacés et ceux gardés
 /// sans vérification.
 #[ma_trace::covers("NET.DL.02")]

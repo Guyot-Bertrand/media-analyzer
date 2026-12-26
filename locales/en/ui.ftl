@@ -2594,6 +2594,11 @@ download-cause-too-large = too large (over { $limit })
 download-cause-not-media = not media (playlist or MPD)
 download-cause-name-collision = local name already taken by another resource
 download-cause-unwritable = could not be written
+download-cause-link = not written: “{ $path }” is a symbolic link { $outside ->
+    [yes] that leads outside the destination folder
+   *[no] that the copy does not follow
+}
+download-cause-occupied = not written: “{ $path }” already exists and was not replaced
 download-cause-unreadable = unreadable manifest
 download-close = Close
 download-close-tip = Close (Esc); the copy stays open

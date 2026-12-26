@@ -62,7 +62,7 @@
 //!   depuis l'emplacement `file://` de sa playlist copiée, ne désigne un fichier local que s'il
 //!   est une ressource du plan sous la destination ; sinon, refusée. Aucun chemin local ne sort
 //!   de la destination. Un sous-dossier de la destination qui est un lien n'est jamais traversé
-//!   ([`MissingReason::Unwritable`] ; pour le dossier du manifeste, échec de la copie).
+//!   ([`MissingReason::Link`] ; pour le dossier du manifeste, échec de la copie, [`CopyError::Link`]).
 //! - **Copie** ([`run_copy`]) : parallèle, chaque fichier écrit dans un `.part` propre à la copie,
 //!   à la racine de la destination (créé en exclusif, jamais à travers un lien), par
 //!   [`HttpClient::get_to`] (reprises, délais des réglages réseau) ; ses dossiers ne sont créés
@@ -76,7 +76,7 @@
 //!   s'arrête au-delà ([`CopyError::NoSpace`]), fichiers complets gardés. Un fichier présent (complet : il
 //!   n'existe que par validation atomique) est sauté (reprise) s'il a la taille qu'annonce le
 //!   serveur (`HEAD`), et remplacé sinon (seulement si une copie finie a laissé son origine là ;
-//!   autrement, laissé et compté absent, [`MissingReason::Unwritable`]) ; taille non donnée : gardé, et compté non vérifié ; une annulation garde les fichiers complets et supprime les `.part` ; un segment
+//!   autrement, laissé et compté absent, [`MissingReason::Occupied`]) ; taille non donnée : gardé, et compté non vérifié ; une annulation garde les fichiers complets et supprime les `.part` ; un segment
 //!   absent (4xx, échec après reprises, au-delà du plafond d'un segment) est noté et la copie
 //!   continue. Les playlists (et leurs `.orig`), comptées dans le budget d'octets, sont écrites
 //!   ensuite, puis, en dernier, l'origine
@@ -337,10 +337,27 @@ pub enum MissingReason {
     NotMedia,
     /// Même nom local qu'une autre ressource (URL différente).
     NameCollision,
-    /// Emplacement local inutilisable (dossier, lien, autre fichier).
+    /// Écriture locale impossible.
     Unwritable,
+    /// Rien n'est écrit : `path`, sous la destination, est un lien symbolique, que la copie ne suit
+    /// pas ; `outside` : il mène hors de la destination.
+    Link { path: PathBuf, outside: bool },
+    /// Rien n'est écrit : `path` existe déjà (dossier, ou fichier qui n'est pas sûrement celui d'une
+    /// copie précédente) et n'est pas remplacé.
+    Occupied { path: PathBuf },
     /// Playlist illisible (pas une playlist média HLS).
     Unreadable,
+}
+
+impl MissingReason {
+    /// L'emplacement local lui-même est en cause : ce qui s'y trouve n'est pas de la copie, aucun
+    /// manifeste ne doit le désigner.
+    fn bars_place(&self) -> bool {
+        matches!(
+            self,
+            Self::Unwritable | Self::Link { .. } | Self::Occupied { .. }
+        )
+    }
 }
 
 /// Ressource absente de la copie et sa raison.
@@ -414,6 +431,12 @@ pub enum CopyError {
         cause: LocationCause,
         destination: bool,
         url: PlaylistUrl,
+    },
+    /// Le manifeste irait derrière `path`, un lien symbolique sous la destination ; mêmes champs
+    /// que [`MissingReason::Link`].
+    Link {
+        path: PathBuf,
+        outside: bool,
     },
 }
 
@@ -2130,33 +2153,48 @@ struct Shared<'a> {
     progress: &'a (dyn Fn(CopyProgress) + Sync),
 }
 
-/// Vrai si le dossier de `path` est réellement là où son nom le dit sous la destination `dest` :
-/// aucun lien entre les deux. Sa partie qui n'existe pas encore sera créée par la copie. Un lien mènerait
-/// à lire, écrire, remplacer ou supprimer hors de la destination. Jugé juste avant chaque usage ;
-/// un autre processus de l'utilisateur qui poserait un lien entre ce contrôle et l'usage n'est pas
-/// arrêté (les opérations partent de chemins, non de descripteurs).
-fn confined(dest: &Path, path: &Path) -> bool {
-    let Some(mut dir) = path.parent().filter(|d| d.starts_with(dest)) else {
-        return false;
-    };
-    while dir != dest
-        && std::fs::symlink_metadata(dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        && let Some(up) = dir.parent()
-    {
-        dir = up;
-    }
-    let (Ok(rel), Ok(root)) = (dir.strip_prefix(dest), std::fs::canonicalize(dest)) else {
-        return false;
-    };
-    std::fs::canonicalize(dir).is_ok_and(|real| real == root.join(rel))
+/// Raison de ne rien écrire, remplacer ni supprimer à `path` : un dossier entre la destination
+/// `dest` et lui est un lien symbolique, qui mènerait ailleurs ; `None` s'il n'y en a pas. Jugé juste
+/// avant chaque usage : un lien posé entre ce contrôle et l'usage n'est pas vu (docs/05, M8g).
+fn refusal(dest: &Path, path: &Path) -> Option<MissingReason> {
+    let dirs = path.parent()?.strip_prefix(dest).ok()?;
+    let mut cur = dest.to_owned();
+    dirs.components().find_map(|name| {
+        cur.push(name);
+        is_link(&cur).then(|| link(dest, cur.clone()))
+    })
 }
 
-/// Écriture refusée : dossier de `path` hors de la destination ([`confined`]).
-fn outside(path: &Path) -> CopyError {
-    CopyError::Io(std::io::Error::new(
-        std::io::ErrorKind::PermissionDenied,
-        format!("dossier lié hors de la destination : {}", path.display()),
-    ))
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink())
+}
+
+/// Raison d'un lien `path` sous `dest`. Un lien sans cible lisible n'est pas dit « hors ».
+fn link(dest: &Path, path: PathBuf) -> MissingReason {
+    let outside = match (std::fs::canonicalize(&path), std::fs::canonicalize(dest)) {
+        (Ok(target), Ok(root)) => !target.starts_with(root),
+        _ => false,
+    };
+    MissingReason::Link { path, outside }
+}
+
+/// Raison d'un emplacement `path` déjà pris : lien, ou autre chose.
+fn occupied(dest: &Path, path: &Path) -> MissingReason {
+    if is_link(path) {
+        link(dest, path.to_owned())
+    } else {
+        MissingReason::Occupied {
+            path: path.to_owned(),
+        }
+    }
+}
+
+/// [`refusal`] d'un manifeste : la copie échoue.
+fn allowed_page(dest: &Path, path: &Path) -> Result<(), CopyError> {
+    match refusal(dest, path) {
+        Some(MissingReason::Link { path, outside }) => Err(CopyError::Link { path, outside }),
+        _ => Ok(()),
+    }
 }
 
 /// Sort d'un fichier déjà présent ([`Shared::present`]).
@@ -2311,8 +2349,8 @@ enum Placed {
     Done,
     /// Budget franchi par un dossier à créer.
     NoSpace,
-    /// Emplacement inutilisable (autre chose qu'un fichier ordinaire à sa place).
-    Unusable,
+    /// Emplacement inutilisable, et pourquoi.
+    Unusable(MissingReason),
     Io(std::io::Error),
 }
 
@@ -2322,8 +2360,8 @@ enum Placed {
 /// (revue N3) : ni le transfert ni l'écriture du corps n'y sont.
 fn place(dest: &Path, path: &Path, part: &Path, replace: bool, sh: &Shared<'_>) -> Placed {
     let _dirs = sh.dirs.lock().unwrap_or_else(PoisonError::into_inner);
-    if !confined(dest, path) {
-        return Placed::Unusable;
+    if let Some(reason) = refusal(dest, path) {
+        return Placed::Unusable(reason);
     }
     let dirs = path
         .parent()
@@ -2358,7 +2396,7 @@ fn place(dest: &Path, path: &Path, part: &Path, replace: bool, sh: &Shared<'_>) 
         Ok(true) => Placed::Done,
         Ok(false) => {
             remove_dirs(&made, sh);
-            Placed::Unusable
+            Placed::Unusable(occupied(dest, path))
         }
         Err(e) => {
             remove_dirs(&made, sh);
@@ -2380,13 +2418,13 @@ fn fetch_item(
     sh: &Shared<'_>,
 ) -> Fetch {
     let path = dest.join(&item.rel);
-    if !confined(dest, &path) {
-        return Fetch::Missing(MissingReason::Unwritable);
+    if let Some(reason) = refusal(dest, &path) {
+        return Fetch::Missing(reason);
     }
     let old = match std::fs::symlink_metadata(&path) {
         Err(_) => return fetch_body(client, item, dest, false, cancel, sh),
         // Dossier, lien, autre chose : jamais suivi ni remplacé.
-        Ok(md) if !md.is_file() => return Fetch::Missing(MissingReason::Unwritable),
+        Ok(md) if !md.is_file() => return Fetch::Missing(occupied(dest, &path)),
         Ok(md) => md.len(),
     };
     match sh.present(client, item, old) {
@@ -2395,7 +2433,7 @@ fn fetch_item(
             return Fetch::Done;
         }
         Present::Stop => return Fetch::Stop,
-        Present::Stale if !sh.marked => return Fetch::Missing(MissingReason::Unwritable),
+        Present::Stale if !sh.marked => return Fetch::Missing(occupied(dest, &path)),
         Present::Stale => {}
     }
     let got = fetch_body(client, item, dest, true, cancel, sh);
@@ -2408,9 +2446,10 @@ fn fetch_item(
             sh.replaced.fetch_add(1, Ordering::SeqCst);
         }
         // Emplacement inutilisable : le manifeste ne le désigne pas (contrôle final).
-        Fetch::Missing(MissingReason::Unwritable) | Fetch::Stop => {}
+        Fetch::Stop => {}
+        Fetch::Missing(reason) if reason.bars_place() => {}
         Fetch::Missing(_) => {
-            if is_regular(&path).is_some() && confined(dest, &path) {
+            if is_regular(&path).is_some() && refusal(dest, &path).is_none() {
                 let _ = std::fs::remove_file(&path);
             }
         }
@@ -2509,7 +2548,7 @@ fn fetch_body(
                     let _ = fail(Fetch::Stop);
                     sh.fatal(err)
                 }
-                Placed::Unusable => fail(Fetch::Missing(MissingReason::Unwritable)),
+                Placed::Unusable(reason) => fail(Fetch::Missing(reason)),
                 Placed::Io(e) => fail(local(e)),
             }
         }
@@ -2709,7 +2748,7 @@ type Page<'a> = (PathBuf, std::borrow::Cow<'a, str>, Option<&'a [u8]>);
 /// # Errors
 /// `CopyError::Net` de genre `Cancelled` si `cancel` est levé (fichiers complets gardés, aucun
 /// `.part`, pas de fichier d'origine) ; `NoSpace` au-delà du budget ou disque plein (fichiers
-/// complets gardés) ; `CopyError::Io` si une playlist ou l'origine ne peut être écrite ; `Location`,
+/// complets gardés) ; `Link` si le manifeste irait derrière un lien ; `CopyError::Io` si une playlist ou l'origine ne peut être écrite ; `Location`,
 /// avant toute requête et toute écriture, si un MPD ou une playlist ne peut pas être rangé là sans risque.
 #[allow(clippy::too_many_lines)] // fils, surveillance et écritures finales
 pub fn run_copy(
@@ -2725,16 +2764,14 @@ pub fn run_copy(
     let dest = &place::resolved(dest).map_err(CopyError::Io)?;
     check_locations(plan, dest)?;
     let manifest = dest.join(&plan.manifest);
-    if !confined(dest, &manifest) {
-        return Err(outside(&manifest));
-    }
+    allowed_page(dest, &manifest)?;
     let marked = read_origin(&manifest).is_some();
     // Playlists dont le dossier mène ailleurs : ni écrites, ni désignées.
-    let linked: HashSet<&Path> = plan
+    let linked: HashMap<&Path, MissingReason> = plan
         .rewrites
         .iter()
         .map(|(r, _, _)| r.as_path())
-        .filter(|r| !confined(dest, &dest.join(r)))
+        .filter_map(|r| Some((r, refusal(dest, &dest.join(r))?)))
         .collect();
     let written: HashSet<&Path> = plan.rewrites.iter().map(|(r, _, _)| r.as_path()).collect();
     let fetch: Vec<(usize, &CopyItem)> = plan
@@ -2766,12 +2803,8 @@ pub fn run_copy(
     sweep_orphan_parts(dest);
     let next = AtomicUsize::new(0);
     let blocked = plan.items.iter().enumerate();
-    let blocked = blocked.filter(|(_, i)| linked.contains(i.rel.as_path()));
-    let missing: Mutex<Vec<(usize, MissingReason)>> = Mutex::new(
-        blocked
-            .map(|(i, _)| (i, MissingReason::Unwritable))
-            .collect(),
-    );
+    let blocked = blocked.filter_map(|(i, x)| Some((i, linked.get(x.rel.as_path())?.clone())));
+    let missing: Mutex<Vec<(usize, MissingReason)>> = Mutex::new(blocked.collect());
     let finished = AtomicBool::new(false);
     std::thread::scope(|s| {
         // Surveillance : l'annulation lève le jeton des lectures.
@@ -2837,7 +2870,7 @@ pub fn run_copy(
     idx.sort_unstable_by_key(|(i, _)| *i);
     let unusable: HashSet<usize> = idx
         .iter()
-        .filter(|(_, r)| *r == MissingReason::Unwritable)
+        .filter(|(_, r)| r.bars_place())
         .map(|(i, _)| *i)
         .collect();
     let root = std::path::absolute(dest).map_err(CopyError::Io)?;
@@ -2881,7 +2914,7 @@ pub fn run_copy(
         .saturating_add(4096)
         .saturating_mul(u64::from(MAX_CONFINE_PASSES));
     for (rel, text, orig) in &plan.rewrites {
-        if linked.contains(rel.as_path()) {
+        if linked.contains_key(rel.as_path()) {
             sh.done.fetch_add(1, Ordering::SeqCst);
             continue;
         }
@@ -2934,9 +2967,7 @@ pub fn run_copy(
             return Err(cancelled(&plan.origin));
         }
         // `.part`, manifeste et `.orig` : même dossier.
-        if !confined(&root, path) {
-            return Err(outside(path));
-        }
+        allowed_page(&root, path)?;
         write_replace(path, text.as_bytes(), Some(budget)).map_err(CopyError::Io)?;
         // Jamais le nom d'une ressource copiée (suffixe réservé, `RESERVED_SUFFIXES`).
         let orig_path = with_suffix(path, ORIG_SUFFIX);
@@ -2958,9 +2989,7 @@ pub fn run_copy(
         return Err(cancelled(&plan.origin));
     }
     let manifest = root.join(&plan.manifest);
-    if !confined(&root, &manifest) {
-        return Err(outside(&manifest));
-    }
+    allowed_page(&root, &manifest)?;
     write_origin(
         &manifest,
         &CopyOrigin {
@@ -2975,8 +3004,22 @@ pub fn run_copy(
         list: plan.missing.clone(),
         more: plan.missing_more,
     };
+    // Une ressource à l'emplacement inutilisable a sa propre ligne, avec la vraie raison ; un modèle
+    // de MPD (« seg-$Number$.m4s ») est reconnu au dossier de ses segments.
+    let own: HashSet<PathBuf> = idx
+        .iter()
+        .filter(|(_, r)| r.bars_place())
+        .map(|(i, _)| root.join(&plan.items[*i].rel))
+        .collect();
+    let folders: HashSet<&Path> = match plan.format {
+        ManifestKind::Hls => HashSet::new(),
+        ManifestKind::Dash => own.iter().filter_map(|p| p.parent()).collect(),
+    };
+    let said = |p: &Path| own.contains(p) || p.parent().is_some_and(|d| folders.contains(d));
     for url in refused {
-        out.push(url, MissingReason::Refused);
+        if !url.to_file_path().is_ok_and(|p| said(&p)) {
+            out.push(url, MissingReason::Refused);
+        }
     }
     for (i, reason) in idx {
         out.push(plan.items[i].url.clone(), reason);
@@ -3488,7 +3531,7 @@ mod tests {
                 match r {
                     Placed::Done => {}
                     Placed::Io(e) => panic!("tour {round} : {e}"),
-                    Placed::NoSpace | Placed::Unusable => panic!("tour {round}"),
+                    Placed::NoSpace | Placed::Unusable(_) => panic!("tour {round}"),
                 }
             });
         }

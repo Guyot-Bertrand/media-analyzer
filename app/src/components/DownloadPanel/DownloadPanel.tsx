@@ -50,6 +50,10 @@ function causeText(cause: MissingCause, t: (id: string, args?: Record<string, st
       return t("download-cause-name-collision");
     case "unwritable":
       return t("download-cause-unwritable");
+    case "link":
+      return t("download-cause-link", { path: cause.path, outside: cause.outside ? "yes" : "no" });
+    case "occupied":
+      return t("download-cause-occupied", { path: cause.path });
     case "unreadable":
       return t("download-cause-unreadable");
     default: {

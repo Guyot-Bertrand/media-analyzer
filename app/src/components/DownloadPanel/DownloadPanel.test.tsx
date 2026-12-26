@@ -171,6 +171,9 @@ describe("download panel", () => {
           missing_detail: [
             { url: seg, cause: { type: "unreachable", net: { kind: "status", status: 404, url: seg } } },
             { url: refused, cause: { type: "refused" } },
+            { url: "https://cdn.lab/v0/a.ts", cause: { type: "link", path: "/home/demo/ws/v0", outside: true } },
+            { url: "https://cdn.lab/v1/a.ts", cause: { type: "link", path: "/home/demo/ws/v1", outside: false } },
+            { url: "https://cdn.lab/b.ts", cause: { type: "occupied", path: "/home/demo/ws/b.ts" } },
           ],
           missing_more: 3,
         }),
@@ -178,13 +181,17 @@ describe("download panel", () => {
     );
     await waitFor(() => expect(transport.calls.some((c) => c.method === "open")).toBe(true));
     const rows = within(panel).getAllByTestId("download-missing-row");
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(5);
     expect(rows[0]).toHaveTextContent(seg);
     expect(rows[0]).toHaveTextContent("statut HTTP 404");
     expect(rows[1]).toHaveTextContent("URI refusée ou non résoluble : ../../x.ts");
     expect(rows[1]).not.toHaveTextContent("media-analyzer-refused");
+    // La vraie raison, avec le chemin en cause (demande du porteur) : ni droits, ni disque plein.
+    expect(rows[2]?.textContent).toContain("non écrit\u00a0: «\u00a0/home/demo/ws/v0\u00a0» est un lien symbolique qui mène hors du dossier de destination");
+    expect(rows[3]).toHaveTextContent("est un lien symbolique que la copie ne suit pas");
+    expect(rows[4]).toHaveTextContent("« /home/demo/ws/b.ts » existe déjà et n’a pas été remplacé");
     expect(within(panel).getByTestId("download-missing-more")).toHaveTextContent("et 3 autres");
-    expect(panel).toHaveTextContent("5 ressources absentes");
+    expect(panel).toHaveTextContent("8 ressources absentes");
     expect(within(panel).getByTestId("download-close")).toHaveFocus();
     fireEvent.click(within(panel).getByTestId("download-close"));
     expect(screen.queryByTestId("download-panel")).toBeNull();

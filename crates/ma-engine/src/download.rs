@@ -1429,6 +1429,21 @@ fn copy_error(e: &CopyError, estimate: u64, kind: &str) -> ApiError {
     match e {
         CopyError::Net(e) => net_error(e),
         CopyError::Io(e) => io_error(e, (estimate.max(1), 0)),
+        CopyError::Link { path, outside } => {
+            let outside = if *outside { "yes" } else { "no" };
+            ApiError::Download {
+                message: MsgRef::with(
+                    messages::DOWNLOAD_LINK,
+                    vec![
+                        (
+                            "path",
+                            ParamValue::Text(path.to_string_lossy().into_owned()),
+                        ),
+                        ("outside", ParamValue::Text(outside.to_owned())),
+                    ],
+                ),
+            }
+        }
         CopyError::NoSpace { written, limit } => {
             no_space(estimate.max(*written).max(limit.saturating_add(1)), *limit)
         }
@@ -1508,6 +1523,13 @@ fn missing_resource(m: &Missing) -> MissingResource {
         MissingReason::NotMedia => MissingCause::NotMedia,
         MissingReason::NameCollision => MissingCause::NameCollision,
         MissingReason::Unwritable => MissingCause::Unwritable,
+        MissingReason::Link { path, outside } => MissingCause::Link {
+            path: path.to_string_lossy().into_owned(),
+            outside: *outside,
+        },
+        MissingReason::Occupied { path } => MissingCause::Occupied {
+            path: path.to_string_lossy().into_owned(),
+        },
         MissingReason::Unreadable => MissingCause::Unreadable,
     };
     MissingResource { url, cause }

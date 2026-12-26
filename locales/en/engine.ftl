@@ -508,6 +508,10 @@ download-is-playlist = This address is { $kind ->
         [hls] an HLS playlist: it opens directly from the server, or through the HLS local copy (playlist and segments)
        *[other] a playlist or a manifest: it opens directly from the server
     }, not as a single downloaded file. The downloaded file is deleted.
+download-link = Copy not possible: nothing is written, because “{ $path }” is a symbolic link { $outside ->
+        [yes] that leads outside the destination folder
+       *[no] that the copy does not follow
+    }. Replace this link with a real folder, or choose another destination.
 download-manifest-budget = Copy not possible: { $cause ->
         [rewrite] { $kind ->
             [dash] the rewritten MPD exceeds the manifest writing budget.

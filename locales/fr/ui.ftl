@@ -2594,6 +2594,11 @@ download-cause-too-large = trop grande (plus de { $limit })
 download-cause-not-media = pas un média (playlist ou MPD)
 download-cause-name-collision = nom local déjà pris par une autre ressource
 download-cause-unwritable = écriture impossible
+download-cause-link = non écrit : « { $path } » est un lien symbolique { $outside ->
+    [yes] qui mène hors du dossier de destination
+   *[no] que la copie ne suit pas
+}
+download-cause-occupied = non écrit : « { $path } » existe déjà et n’a pas été remplacé
 download-cause-unreadable = manifeste illisible
 download-close = Fermer
 download-close-tip = Fermer (Échap) ; la copie reste ouverte

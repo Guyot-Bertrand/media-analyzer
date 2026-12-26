@@ -508,6 +508,10 @@ download-is-playlist = Cette adresse est { $kind ->
         [hls] une playlist HLS : elle s'ouvre directement depuis le serveur, ou par la copie locale HLS (playlist et segments)
        *[other] une playlist ou un manifeste : elle s'ouvre directement depuis le serveur
     }, pas comme un fichier téléchargé seul. Le fichier téléchargé est supprimé.
+download-link = Copie impossible : rien n’est écrit, car « { $path } » est un lien symbolique { $outside ->
+        [yes] qui mène hors du dossier de destination
+       *[no] que la copie ne suit pas
+    }. Remplacez ce lien par un vrai dossier, ou choisissez une autre destination.
 download-manifest-budget = Copie impossible : { $cause ->
         [rewrite] { $kind ->
             [dash] le MPD réécrit dépasse le budget d'écriture d'un manifeste.

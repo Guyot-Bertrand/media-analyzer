@@ -2271,7 +2271,11 @@ fn linked_subfolder_is_never_written_through() {
             assert_eq!(std::fs::read(f).unwrap(), b"temoin", "{f:?}");
         }
         for name in [fx.media(0), fx.segment(0, 0), fx.segment(0, 1)] {
-            assert_eq!(reason(&out, &server.url(&name)), MissingReason::Unwritable);
+            let link = MissingReason::Link {
+                path: v0.clone(),
+                outside: true,
+            };
+            assert_eq!(reason(&out, &server.url(&name)), link);
         }
         assert_confined(&host.join("master.m3u8"), dest.path());
         let master = std::fs::read_to_string(host.join("master.m3u8")).unwrap();
@@ -2289,7 +2293,10 @@ fn linked_subfolder_is_never_written_through() {
     let before = walk(&moved);
     std::os::unix::fs::symlink(&moved, &host).unwrap();
     let e = try_copy(&p, dest.path(), NO_LIMIT).unwrap_err();
-    assert!(matches!(e, CopyError::Io(_)), "{e:?}");
+    assert!(
+        matches!(&e, CopyError::Link { path, outside: true } if *path == host),
+        "{e:?}"
+    );
     assert_eq!(walk(&moved), before);
     for f in &before {
         assert_eq!(std::fs::read(f).unwrap(), b"temoin", "{f:?}");
@@ -2312,10 +2319,24 @@ fn unmarked_folder_keeps_its_files() {
     assert_eq!(std::fs::read(&local).unwrap(), b"temoin");
     assert_eq!(
         reason(&out, &server.url(&fx.segment(0, 1))),
-        MissingReason::Unwritable
+        MissingReason::Occupied {
+            path: local.clone()
+        }
     );
     assert_eq!(out.replaced, 0);
     // La copie est finie, donc marquée : relancée, elle remplace.
     let out = copy(&p, dest.path());
     assert_eq!((out.missing.len(), out.replaced), (0, 1));
+    // Un lien à la place du fichier, vers la copie elle-même : dit, sans le dire « hors ».
+    let other = host_dir(dest.path(), &server).join(fx.segment(0, 0));
+    std::fs::remove_file(&local).unwrap();
+    std::os::unix::fs::symlink(&other, &local).unwrap();
+    let out = copy(&p, dest.path());
+    assert_eq!(
+        reason(&out, &server.url(&fx.segment(0, 1))),
+        MissingReason::Link {
+            path: local,
+            outside: false
+        }
+    );
 }

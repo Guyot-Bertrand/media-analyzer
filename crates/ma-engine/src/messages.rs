@@ -1102,6 +1102,12 @@ pub(crate) const DOWNLOAD_IS_PLAYLIST: MsgDef = MsgDef {
     id: "download-is-playlist",
     params: &["kind"],
 };
+/// Copie impossible (`NET.DL.02`, `NET.DL.03`) : `path`, sous-dossier de la destination, est un lien
+/// symbolique, que la copie ne suit pas ; `outside` (`yes`/`no`) : il mène hors de la destination.
+pub(crate) const DOWNLOAD_LINK: MsgDef = MsgDef {
+    id: "download-link",
+    params: &["path", "outside"],
+};
 /// Copie HLS (`NET.DL.02`) dont les playlists choisies dépassent le budget de lecture d'un
 /// manifeste (`ApiError::Download`) : `playlists` playlists, `text` octets de texte, `segments`
 /// segments au plus ; `cause` : borne atteinte (`playlists`, `text`, `segments`, `rewrite`,
@@ -1349,6 +1355,7 @@ pub const MESSAGES: &[MsgDef] = &[
     DOWNLOAD_LENGTH_MISMATCH,
     DOWNLOAD_STALLED,
     DOWNLOAD_IS_PLAYLIST,
+    DOWNLOAD_LINK,
     DOWNLOAD_MANIFEST_BUDGET,
     DOWNLOAD_LOCATION_REFUSED,
     DOWNLOAD_DONE,

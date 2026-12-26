@@ -911,8 +911,18 @@ fn linked_subfolder_is_never_written_through() {
     for f in &files {
         assert_eq!(std::fs::read(real.join(f)).unwrap(), b"temoin", "{f}");
     }
-    let unwritable = |m: &&ma_open::ott::copy::Missing| m.reason == MissingReason::Unwritable;
-    assert_eq!(out.missing.iter().filter(unwritable).count(), files.len());
+    let link = MissingReason::Link {
+        path: e.host().join("v"),
+        outside: true,
+    };
+    let linked = out.missing.iter().filter(|m| m.reason == link).count();
+    // La vraie raison seulement, une fois par ressource.
+    assert_eq!(
+        (linked, out.missing.len()),
+        (files.len(), files.len()),
+        "{:?}",
+        out.missing
+    );
     let text = std::fs::read_to_string(&out.manifest).unwrap();
     assert!(!text.contains("media=\"v/"), "{text}");
     // Dossier de l'hôte lui-même : échec, rien d'écrit.
@@ -930,7 +940,10 @@ fn linked_subfolder_is_never_written_through() {
         &AtomicBool::new(false),
         &|_| {},
     );
-    assert!(matches!(r, Err(CopyError::Io(_))), "{r:?}");
+    assert!(
+        matches!(&r, Err(CopyError::Link { path, outside: true }) if *path == e.host()),
+        "{r:?}"
+    );
     assert_eq!(walk(&moved), before);
     assert_eq!(
         std::fs::read(moved.join("manifest.mpd")).unwrap(),
