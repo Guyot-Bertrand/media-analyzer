@@ -763,6 +763,75 @@ fn hls_copy_stops_at_workspace_budget() {
     assert!(kept <= total / 2, "{kept} > {}", total / 2);
 }
 
+/// Copie dont les 4 segments sont demandés ensemble : chacun tient seul dans la borne
+/// `total × 3 / 4` posée au départ, leur somme non. Les réponses sont retenues jusqu'à ce que les
+/// 4 requêtes soient parties (longueurs jugées sur la place d'avant les écritures), puis libérées
+/// une fois la borne passée à `then(total)`. La copie finit `download-no-space`, et les fichiers
+/// gardés tiennent dans la dernière borne.
+fn parallel_copy_stays_within(then: impl FnOnce(u64) -> u64) {
+    let mut spec = HlsSpec::new("ts_ref", 1, 4);
+    spec.variants[0].bandwidth = 1_000;
+    let fx = HlsFixture::build(&spec);
+    let server = TestServer::start(fx.dir().to_owned());
+    let segments: Vec<String> = (0..4).map(|k| format!("/{}", fx.segment(0, k))).collect();
+    for s in &segments {
+        server.fault(s, Fault::OnGet(Box::new(Fault::Hold)));
+    }
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let sizes = fx.segment_sizes(0);
+    let total: u64 = sizes.iter().sum();
+    let start = total * 3 / 4;
+    // 64 Kio : blocs comptés pour les fichiers et les dossiers.
+    assert!(sizes.iter().all(|n| n + (64 << 10) < start), "{sizes:?}");
+    assert_eq!(ws.usage().unwrap().instance_bytes, 0);
+    ws.set_max_bytes(Some(start));
+    let id = t
+        .download_start(hls_request(
+            server.url(fx.master()).as_str(),
+            DownloadDest::Workspace,
+            HlsCopyChoice::default(),
+        ))
+        .unwrap();
+    for s in &segments {
+        wait_get(&server, s);
+    }
+    let bound = then(total);
+    ws.set_max_bytes(Some(bound));
+    for s in &segments {
+        server.clear_faults(s);
+    }
+    let (states, info) = wait_download(&t.rx, id);
+    assert_eq!(
+        states,
+        [DownloadState::Running, DownloadState::Failed],
+        "{info:?}"
+    );
+    assert_eq!(error_id(&info), "download-no-space");
+    let dir = ws
+        .dir()
+        .join("downloads")
+        .join(format!("127.0.0.1:{}", server.port()))
+        .join("v0");
+    no_part(&dir);
+    let kept = ws.usage().unwrap().instance_bytes;
+    assert!(kept <= bound, "{kept} > {bound} : {:?}", names(&dir));
+}
+
+/// Des segments reçus ensemble, chacun sous la borne, ne la dépassent pas à eux tous.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn hls_copy_parallel_segments_share_the_workspace_budget() {
+    parallel_copy_stays_within(|total| total * 3 / 4);
+}
+
+/// Une borne abaissée pendant la copie vaut pour la suite de la copie.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn hls_copy_obeys_a_budget_lowered_while_it_runs() {
+    parallel_copy_stays_within(|total| total / 10);
+}
+
 /// Revue S13 : une ligne `///<chemin absolu>` (rejetée par la résolution `http`, mais résolue vers
 /// un fichier local depuis l'emplacement `file://` de la copie) ne fait jamais lire, à
 /// l'ouverture de la copie, un fichier hors de la copie : le fichier témoin n'apparaît dans

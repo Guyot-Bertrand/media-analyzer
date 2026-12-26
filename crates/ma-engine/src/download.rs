@@ -410,6 +410,35 @@ fn room(dir: &Path, ws: Option<&Workspace>) -> (u64, u64) {
     (free, ws_room)
 }
 
+/// Place déjà prise au-delà de ce qui est permis dans `dir` : marge du disque entamée, ou borne de
+/// l'espace de travail dépassée (la plus grande des deux). Mesurée, sans les réservations des
+/// autres : un bloc écrit mais encore réservé ne fait jamais croire à un dépassement.
+fn overdraft(dir: &Path, ws: Option<&Workspace>) -> u64 {
+    let disk = ma_store::free_disk_bytes(dir).map_or(0, |free| DISK_MARGIN.saturating_sub(free));
+    let space = ws
+        .and_then(|w| {
+            Some(
+                w.usage()
+                    .ok()?
+                    .instance_bytes
+                    .saturating_sub(w.max_bytes()?),
+            )
+        })
+        .unwrap_or(0);
+    disk.max(space)
+}
+
+/// Octets permis en tout à un téléchargement qui en a écrit `written` et en demande `ask` de
+/// plus : au plus `avail` de plus, `over` ([`overdraft`]) de moins, jamais plus que `ceiling`.
+/// Rend **moins** que `written` quand la place est dépassée : c'est ainsi que la copie HLS
+/// (`CopyBudget::allow`), qui compte ses octets une fois écrits, sait qu'elle doit s'arrêter.
+fn permitted(written: u64, ask: u64, avail: u64, over: u64, ceiling: u64) -> u64 {
+    written
+        .saturating_add(ask.min(avail))
+        .saturating_sub(over)
+        .min(ceiling)
+}
+
 /// Plafond d'un téléchargement : place libre du disque moins la marge, et borne restante de
 /// l'espace de travail, moins les réservations des autres téléchargements en cours (`others` :
 /// tous, et ceux vers l'espace de travail).
@@ -530,7 +559,8 @@ impl Grant<'_> {
         }
     }
 
-    /// Octets permis en tout, `written` étant écrits et au moins `want` de plus demandés.
+    /// Octets permis en tout, `written` étant écrits et au moins `want` de plus demandés ; moins
+    /// que `written` si la place est dépassée ([`permitted`]).
     fn grow(&self, written: u64, want: u64) -> u64 {
         let _room = self
             .job
@@ -549,9 +579,13 @@ impl Grant<'_> {
         let ask = want
             .max(GRANT_STEP)
             .max(self.announced.saturating_sub(written));
-        let allowed = written
-            .saturating_add(ask.min(avail))
-            .min(self.ceiling.max(written));
+        // Dépassement possible seulement quand il ne reste rien.
+        let over = if avail == 0 {
+            overdraft(self.dir, self.ws)
+        } else {
+            0
+        };
+        let allowed = permitted(written, ask, avail, over, self.ceiling);
         self.job
             .entry
             .reserved
@@ -1135,6 +1169,18 @@ mod tests {
         assert_eq!(cap_of(1000 * MIB, 8 * MIB, (5 * MIB, 5 * MIB)), 3 * MIB);
         assert_eq!(cap_of(1000 * MIB, 8 * MIB, (5 * MIB, 0)), 8 * MIB);
         assert_eq!(cap_of(100 * MIB, u64::MAX, (30 * MIB, 0)), 6 * MIB);
+    }
+
+    /// La permission passe sous les octets écrits dès que la place est dépassée (plafond du
+    /// départ, ou place réduite depuis) ; à la limite exacte, elle les vaut.
+    #[test]
+    fn permission_drops_below_what_is_written_once_over() {
+        assert_eq!(permitted(100, 50, 30, 0, 1000), 130);
+        assert_eq!(permitted(100, 50, 80, 0, 1000), 150);
+        assert_eq!(permitted(100, 50, 0, 0, 100), 100);
+        assert_eq!(permitted(101, 50, 0, 0, 100), 100);
+        assert_eq!(permitted(100, 50, 0, 1, 1000), 99);
+        assert_eq!(permitted(100, 50, 0, 200, 1000), 0);
     }
 
     #[test]
