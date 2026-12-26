@@ -535,8 +535,10 @@ function uncachedTargets(rows: SegRow[], count: number): SegRow[] {
 /**
  * Dans la page : clique « Ouvrir » de la boîte « Ouvrir une URL », puis mesure jusqu'à l'animation
  * qui suit l'arbre des `variants` variantes de la nouvelle session (numéro de session changé).
+ * `first` : texte attendu dans la 1re variante ; l'arbre d'avant peut rester affiché un instant sous le
+ * numéro de la nouvelle session, seul un nom propre à chaque ouverture l'écarte (`null` : non jugé).
  */
-async function pageOpenTree(a: { variants: number; timeoutMs: number }): Promise<{ ms: number; ok: boolean }> {
+async function pageOpenTree(a: { variants: number; first: string | null; timeoutMs: number }): Promise<{ ms: number; ok: boolean }> {
   const marker = (): string | null => document.querySelector('[data-testid="session"]')?.getAttribute("data-session") ?? null;
   const frame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
   const before = marker();
@@ -547,7 +549,8 @@ async function pageOpenTree(a: { variants: number; timeoutMs: number }): Promise
   for (;;) {
     await frame();
     const now = marker();
-    if (now !== null && now !== before && document.querySelectorAll('[data-testid="tree-row"][data-node^="variant:"]').length >= a.variants) {
+    const own = a.first === null || (document.querySelector('[data-testid="tree-row"][data-node="variant:0"]')?.textContent ?? "").includes(a.first);
+    if (own && now !== null && now !== before && document.querySelectorAll('[data-testid="tree-row"][data-node^="variant:"]').length >= a.variants) {
       await frame();
       return { ms: performance.now() - t0, ok: true };
     }
@@ -613,16 +616,17 @@ async function withSmallWorkspace(key: string, run: () => Promise<void>): Promis
 }
 
 /**
- * Série `name` : `OTT_OPENINGS` ouvertures de `url`, du clic sur « Ouvrir » à l'arbre peint, puis 20
+ * Série `name` : `OTT_OPENINGS` ouvertures (URL et texte de la 1re variante de chacune : `opening`), du clic sur « Ouvrir » à l'arbre peint, puis 20
  * clics sur les variantes pendant le contrôle de fond ; `facts` : champs ajoutés à la série, lus après.
  */
-async function openTreeSeries(name: string, url: string, facts: () => Promise<Record<string, unknown>>): Promise<void> {
+async function openTreeSeries(name: string, opening: (i: number) => { url: string; first: string | null }, facts: () => Promise<Record<string, unknown>>): Promise<void> {
   await record(name, async () => {
     const tree: number[] = [];
     let failures = 0;
     for (let i = 0; i < OTT_OPENINGS; i++) {
+      const { url, first } = opening(i);
       await typeUrl(url);
-      const r = await limited("pageOpenTree", 120_000, browser.execute(pageOpenTree, { variants: OTT_VARIANTS, timeoutMs: 60_000 }));
+      const r = await limited("pageOpenTree", 120_000, browser.execute(pageOpenTree, { variants: OTT_VARIANTS, first, timeoutMs: 60_000 }));
       if (r.ok) tree.push(r.ms);
       else failures += 1;
     }
@@ -1339,7 +1343,7 @@ describe("measure", function () {
       // 1. Ouverture du gros manifeste.
       const open = await startTestHttpServer(join(dir, "open"), ["*=latency:1"]);
       try {
-        await openTreeSeries("ott:open-tree", open.url("master.m3u8"), () => Promise.resolve({ variants: OTT_VARIANTS, segmentsPerVariant: OTT_OPEN_SEGMENTS }));
+        await openTreeSeries("ott:open-tree", () => ({ url: open.url("master.m3u8"), first: null }), () => Promise.resolve({ variants: OTT_VARIANTS, segmentsPerVariant: OTT_OPEN_SEGMENTS }));
       } finally {
         await open.stop();
       }
@@ -1363,12 +1367,21 @@ describe("measure", function () {
   // 2. `dash-nav/` : la vidéo de `seek/` en `$Number$`, puis en un seul fichier (`SegmentBase`).
   it("dash manifest openings, one per addressing @measure @dash-open", async function () {
     this.timeout(1_800_000);
-    const dir = ottDir(["dash-open"], "PERF.DASH.OPEN.01");
+    const src = join(ottDir(["dash-open"], "PERF.DASH.OPEN.01"), "dash-open");
+    // Un MPD par ouverture, aux `@id` de Representation propres (voir `pageOpenTree`).
+    const dir = join(session().root, "dash-open");
+    mkdirSync(dir);
+    for (const f of readdirSync(src).filter((x) => /^(v|base)\d*(\.mp4)?$/.test(x))) symlinkSync(join(src, f), join(dir, f));
     await restartApp();
-    const server = await startTestHttpServer(join(dir, "dash-open"), ["*=latency:1"]);
+    const server = await startTestHttpServer(dir, ["*=latency:1"]);
     try {
       for (const a of ["number", "timeline", "list", "base", "capped"]) {
-        await openTreeSeries(`dash:open-${a}`, server.url(`${a}.mpd`), async () => {
+        const text = readFileSync(join(src, `${a}.mpd`), "utf8");
+        const opening = (i: number): { url: string; first: string } => {
+          writeFileSync(join(dir, `${a}-${i}.mpd`), text.replace(/<Representation id="r/g, `<Representation id="${a}${i}-r`));
+          return { url: server.url(`${a}-${i}.mpd`), first: `${a}${i}-r0` };
+        };
+        await openTreeSeries(`dash:open-${a}`, opening, async () => {
           let counts: number[] = [];
           await browser
             .waitUntil(
@@ -1407,7 +1420,7 @@ describe("measure", function () {
 
   // Affichages DASH hors critère (M8d, Tâche 18 ; `docs/21-mesures-m8d.md`), sans `@measure` : jamais
   // dans une campagne, lancés à la main (`MA_MEASURE_GREP=@dash-views`). MPD d'environ 13 Mo
-  // (`SegmentList` de 275 000 `SegmentURL`) : vue Manifeste, début puis fin du texte ; MPD de 100, 1 000
+  // (`SegmentList` de 310 000 `SegmentURL`) : vue Manifeste, début puis fin du texte ; MPD de 100, 1 000
   // et 10 000 Representations de 10 segments : table Variantes (non virtualisée) et fenêtre de copie.
   it("dash big displays @dash-views", async function () {
     this.timeout(3_600_000);
@@ -1416,57 +1429,30 @@ describe("measure", function () {
     mkdirSync(dir);
     symlinkSync(src, join(dir, "v"));
     const list = (r: number): string => {
-      const urls = Array.from({ length: 55_000 }, (_, k) => `\t\t\t\t\t<SegmentURL media="v/seg-${(k % OTT_OPEN_SEGMENTS) + 1}.m4s" />\n`).join("");
+      const urls = Array.from({ length: 62_000 }, (_, k) => `\t\t\t\t\t<SegmentURL media="v/seg-${(k % OTT_OPEN_SEGMENTS) + 1}.m4s" />\n`).join("");
       return repOf(r, `\t\t\t\t<SegmentList duration="6" startNumber="1">\n\t\t\t\t\t<Initialization sourceURL="v/init.m4s" />\n${urls}\t\t\t\t</SegmentList>\n`);
     };
-    const big = mpdOf(55_000 * 6, [0, 1, 2, 3, 4].map(list).join(""));
+    const big = mpdOf(62_000 * 6, [0, 1, 2, 3, 4].map(list).join(""));
     writeFileSync(join(dir, "big.mpd"), big);
     const template = '\t\t\t\t<SegmentTemplate duration="6" startNumber="1" initialization="v/init.m4s" media="v/seg-$Number$.m4s" />\n';
     for (const n of [100, 1_000, 10_000]) writeFileSync(join(dir, `reps-${n}.mpd`), mpdOf(60, Array.from({ length: n }, (_, r) => repOf(r, template)).join("")));
     await restartApp();
     const server = await startTestHttpServer(dir);
+    // 10 000 Representations : seulement à la demande (la table des variantes prend des minutes).
+    const wide = process.env["MA_MEASURE_WIDE"] === "1" ? [100, 1_000, 10_000] : [100, 1_000];
     const openAndWait = async (name: string): Promise<number> => {
       await typeUrl(server.url(name));
       const before = await $('[data-testid="session"]').getAttribute("data-session");
       const t0 = Date.now();
       await $('[data-testid="open-url-open"]').click();
       await until(`${name} ouvert`, async () => (await $('[data-testid="session"]').getAttribute("data-session")) !== before && (await $('[data-testid="session"]').getAttribute("data-state")) === "ready", 120_000);
-      return Date.now() - t0;
+      const ms = Date.now() - t0;
+      await $("#tab-manifest").waitForExist({ timeout: 120_000 });
+      return ms;
     };
     try {
-      await record("dash:view-manifest", async () => {
-        const openMs = await openAndWait("big.mpd");
-        const first: (number | null)[] = [];
-        const again: (number | null)[] = [];
-        for (let i = 0; i < 3; i++) {
-          (i === 0 ? first : again).push(await showRows("#tab-manifest", '[data-testid="mf-line"]', 10));
-          await showRows("#tab-variants", '[data-testid="vs-variant"]', 5);
-        }
-        await showRows("#tab-manifest", '[data-testid="mf-line"]', 10);
-        const lines = big.trimEnd().split("\n").length;
-        const end = await limited("fin du manifeste", 240_000, browser.execute(async (last: number) => {
-          const t0 = performance.now();
-          const el = document.querySelector('[data-testid="mf-scroller"]');
-          el?.scrollTo(0, el.scrollHeight);
-          while (performance.now() - t0 < 60_000) {
-            await new Promise((r) => requestAnimationFrame(() => r(undefined)));
-            if (document.querySelector(`[data-testid="mf-line"][data-line="${last}"]`) !== null) return performance.now() - t0;
-          }
-          return null;
-        }, lines));
-        return { bytes: big.length, lines, openMs, firstMs: first, againMs: again, endMs: end };
-      });
-      for (const n of [100, 1_000, 10_000]) {
-        await record(`dash:view-variants-${n}`, async () => {
-          const openMs = await openAndWait(`reps-${n}.mpd`);
-          await showRows("#tab-variants", '[data-testid="vs-variant"]', n);
-          const again: (number | null)[] = [];
-          for (let i = 0; i < 3; i++) {
-            await showRows("#tab-manifest", '[data-testid="mf-line"]', 10);
-            again.push(await showRows("#tab-variants", '[data-testid="vs-variant"]', n));
-          }
-          return { representations: n, openMs, shownMs: again };
-        });
+      // Fenêtre de copie d'abord, sur l'écran d'accueil : aucune table derrière elle.
+      for (const n of wide) {
         await record(`dash:view-copy-${n}`, async () => {
           await typeUrl(server.url(`reps-${n}.mpd`));
           await $('[data-testid="open-url-download"]').click();
@@ -1491,6 +1477,40 @@ describe("measure", function () {
             await until("boîte d'URL fermée", async () => !(await $('[data-testid="open-url-dialog"]').isExisting()), 60_000);
           }
           return { representations: n, shownMs: shown, estimateMs: estimated, toggleMs: toggle, allMs: all };
+        });
+      }
+      await record("dash:view-manifest", async () => {
+        const openMs = await openAndWait("big.mpd");
+        const first: (number | null)[] = [];
+        const again: (number | null)[] = [];
+        for (let i = 0; i < 3; i++) {
+          (i === 0 ? first : again).push(await showRows("#tab-manifest", '[data-testid="mf-line"]', 10));
+          await showRows("#tab-variants", '[data-testid="vs-variant"]', 5);
+        }
+        await showRows("#tab-manifest", '[data-testid="mf-line"]', 10);
+        const lines = big.trimEnd().split("\n").length;
+        const end = await limited("fin du manifeste", 240_000, browser.execute(async (last: number) => {
+          const t0 = performance.now();
+          const el = document.querySelector('[data-testid="mf-scroller"]');
+          el?.scrollTo(0, el.scrollHeight);
+          while (performance.now() - t0 < 60_000) {
+            await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+            if (document.querySelector(`[data-testid="mf-line"][data-line="${last}"]`) !== null) return performance.now() - t0;
+          }
+          return null;
+        }, lines));
+        return { bytes: big.length, lines, openMs, firstMs: first, againMs: again, endMs: end };
+      });
+      for (const n of wide) {
+        await record(`dash:view-variants-${n}`, async () => {
+          const openMs = await openAndWait(`reps-${n}.mpd`);
+          await showRows("#tab-variants", '[data-testid="vs-variant"]', n);
+          const again: (number | null)[] = [];
+          for (let i = 0; i < 3; i++) {
+            await showRows("#tab-manifest", '[data-testid="mf-line"]', 10);
+            again.push(await showRows("#tab-variants", '[data-testid="vs-variant"]', n));
+          }
+          return { representations: n, openMs, shownMs: again };
         });
       }
     } finally {
