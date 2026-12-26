@@ -821,7 +821,7 @@ describe("report table", () => {
   });
 
   test("under a severity filter, muted occurrences of any severity are only a complement", async () => {
-    covers("RPT.UI.01");
+    covers("RPT.FILTER.01", "RPT.MUTE.01");
     const { transport } = syntheticReportEngine({
       rowsOf: (f) => (f?.severities?.includes("warning") === true ? { count: 0, row: (r) => syntheticReportRow(r) } : { count: 30, row: (r) => syntheticReportRow(r) }),
     });
