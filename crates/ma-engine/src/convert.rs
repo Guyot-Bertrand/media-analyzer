@@ -968,6 +968,7 @@ pub(crate) fn open_error(e: &OpenError) -> ApiError {
             kind: IoKind::AccessDenied,
             net: None,
         },
+        OpenError::NotCopied => unsupported(UnsupportedReason::NotCopied),
         OpenError::Empty => unsupported(UnsupportedReason::EmptyFile),
         OpenError::Unrecognized => unsupported(UnsupportedReason::Unrecognized),
         OpenError::Dash(e) => mpd_error(e),
@@ -1006,6 +1007,10 @@ mod tests {
                     kind: IoKind::AccessDenied,
                     net: None,
                 },
+            ),
+            (
+                OpenError::NotCopied,
+                unsupported(UnsupportedReason::NotCopied),
             ),
             (OpenError::Empty, unsupported(UnsupportedReason::EmptyFile)),
             (

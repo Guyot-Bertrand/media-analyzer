@@ -143,14 +143,6 @@ pub(crate) fn variant_of(m: &Message) -> Option<u32> {
     })
 }
 
-/// Segment cité par un message (paramètre `segment`).
-pub(crate) fn segment_of(m: &Message) -> Option<u32> {
-    m.params.iter().find_map(|(k, v)| match (*k, v) {
-        ("segment", Param::UInt(n)) => u32::try_from(*n).ok(),
-        _ => None,
-    })
-}
-
 /// Messages qui règlent la 1re phase du contrôle pour une variante.
 const RECONSTRUCT_IDS: [&str; 3] = [
     "hls-reconstructed",
@@ -578,9 +570,7 @@ mod tests {
     #[test]
     fn params_are_read_back() {
         let m = Message::new(&DEF, Severity::Info, Family::Hls, "Variant")
-            .param("variant", Param::UInt(3))
-            .param("segment", Param::UInt(7));
+            .param("variant", Param::UInt(3));
         assert_eq!(variant_of(&m), Some(3));
-        assert_eq!(segment_of(&m), Some(7));
     }
 }

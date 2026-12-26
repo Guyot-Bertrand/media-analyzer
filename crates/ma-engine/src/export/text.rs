@@ -211,11 +211,13 @@ impl TextExport {
     }
 
     /// Nom court d'une playlist, celui de l'interface (`playlistName` de l'application) :
-    /// « Maître », hauteur (« 1080p ») ou débit (« 800 kb/s ») d'une variante, nature et langue
+    /// « Maître » (« MPD » en DASH), hauteur (« 1080p ») ou débit (« 800 kb/s ») d'une variante, nature et langue
     /// d'un rendu (« Audio fra ») ; à défaut « Variante 2 », « Rendu 1 ». Jamais d'URL.
     fn playlist_name(&self, r: ManifestRef, manifest: Option<&OttManifest>) -> String {
         let number = |n: u32| vec![("number", ParamValue::UInt(u64::from(n)))];
         match r {
+            // Nom normatif, jamais traduit.
+            ManifestRef::Master if manifest.is_some_and(|m| m.dash().is_some()) => "MPD".to_owned(),
             ManifestRef::Master => self.plain(messages::EXPORT_PLAYLIST_MASTER),
             ManifestRef::Variant { variant } => {
                 let v = manifest.and_then(|m| m.variants.iter().find(|v| v.id == variant));

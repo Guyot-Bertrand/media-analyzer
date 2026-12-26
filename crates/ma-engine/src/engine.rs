@@ -1934,6 +1934,7 @@ impl Engine {
                             return crate::bmff::fragment_segments(
                                 media.as_ref(),
                                 &name,
+                                video,
                                 (from, count),
                                 &cancel,
                             );

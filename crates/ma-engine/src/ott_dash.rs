@@ -513,6 +513,7 @@ impl Tree<'_> {
                     name: x.name.clone(),
                     analyzed,
                     dash: Some(info),
+                    error: None,
                 };
                 (format!("rendition:{n}"), kind)
             }
@@ -855,27 +856,6 @@ impl LazyReps {
     pub(crate) fn get(&self, media: &dyn MediaFile) -> Option<&OpenReps> {
         self.0.get_or_init(|| OpenReps::of(media)).as_ref()
     }
-}
-
-/// Erreurs et avertissements du contrôle par ligne de `table`, en une passe des messages.
-pub(crate) fn row_counts(
-    state: &ManifestState,
-    reps: &OpenReps,
-    table: &SegmentTable,
-) -> HashMap<u32, (u64, u64)> {
-    state.fold(HashMap::new(), |out, m| {
-        if m.severity == Severity::Info {
-            return;
-        }
-        if let Some(i) = reps.segment(table, &m.params) {
-            let c: &mut (u64, u64) = out.entry(i).or_default();
-            if m.severity == Severity::Error {
-                c.0 += 1;
-            } else {
-                c.1 += 1;
-            }
-        }
-    })
 }
 
 // ------------------------------------------------------------------ alignement

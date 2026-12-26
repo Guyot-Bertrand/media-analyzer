@@ -27,9 +27,10 @@ use ma_open::ott::copy::{
 };
 use ma_open::ott::{
     ControlEvent, ControlOptions, MAX_MANIFEST_SEGMENTS, MAX_MEDIA_PLAYLISTS, MAX_SEGMENT_BYTES,
-    ManifestControl, NET_CONNECTIONS, NetResolver, open_manifest,
+    ManifestControl, NET_CONNECTIONS, NetResolver, OttManifest, VariantInput, VariantRef,
+    open_manifest,
 };
-use ma_open::{FsResolver, Location, Resolver};
+use ma_open::{FsResolver, Location, OpenError, Resolver};
 use ma_testkit::hls::{HlsFixture, HlsKeySpec, HlsSpec};
 use ma_testkit::http::{Fault, TestServer};
 use url::Url;
@@ -49,6 +50,23 @@ fn plan(server: &TestServer, path: &str, choice: &CopyChoice) -> CopyPlan {
         &AtomicBool::new(false),
     )
     .expect("plan")
+}
+
+/// Issue de l'ouverture de `which` dans la copie `m`.
+fn open_copied(m: &Arc<OttManifest>, which: VariantRef) -> Result<(), OpenError> {
+    let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
+    let store = ws.create_store(ma_store::StoreOptions::default()).unwrap();
+    let input = VariantInput {
+        resolver: Arc::new(FsResolver),
+        cache: ws.create_seg_cache().unwrap(),
+        cancel: Arc::new(AtomicBool::new(false)),
+        workspace: ws,
+        reconstructed: None,
+        dash_indexes: None,
+    };
+    ma_open::Registry::mvp()
+        .open_variant(m, which, input, store)
+        .map(|media| media.close())
 }
 
 /// Budget d'octets sans effet (copies de quelques Mio).
@@ -567,6 +585,14 @@ fn partial_copy_does_not_go_back_to_the_server() {
         )
     };
     assert_eq!(skipped, [at("variant:1"), at("rendition:0")]);
+    // Les ouvrir dit la vraie raison, pas « introuvable ».
+    assert!(open_copied(&m, VariantRef::Variant(0)).is_ok());
+    for which in [VariantRef::Variant(1), VariantRef::Rendition(0)] {
+        let e = open_copied(&m, which).expect_err("pas copiée");
+        assert!(matches!(e, OpenError::NotCopied), "{which:?} : {e:?}");
+    }
+    let e = open_copied(&m, VariantRef::Variant(9)).expect_err("inconnue");
+    assert!(matches!(e, OpenError::NotFound), "{e:?}");
     assert_eq!(server.requests().len(), before, "aucune requête");
 }
 

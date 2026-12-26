@@ -70,6 +70,7 @@ const UNSUPPORTED = {
   encrypted: "err-unsupported-encrypted",
   not_mp4: "err-unsupported-not-mp4",
   not_fragment: "err-unsupported-not-fragment",
+  not_copied: "err-unsupported-not-copied",
 } as const satisfies Record<UnsupportedReason, string>;
 
 /** Genre d'échec propre au mock d'enregistrements. */

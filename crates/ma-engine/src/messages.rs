@@ -153,6 +153,11 @@ pub(crate) const API_UNSUPPORTED_NOT_FRAGMENT: MsgDef = MsgDef {
     id: "api-unsupported-not-fragment",
     params: &[],
 };
+/// Variante, rendu ou Representation absent de la copie locale ouverte (M8d).
+pub(crate) const API_UNSUPPORTED_NOT_COPIED: MsgDef = MsgDef {
+    id: "api-unsupported-not-copied",
+    params: &[],
+};
 /// Image non décodable : avant le premier point d'accès aléatoire.
 pub(crate) const API_NOT_DECODABLE_BEFORE_FIRST_RAP: MsgDef = MsgDef {
     id: "api-not-decodable-before-first-rap",
@@ -1178,6 +1183,7 @@ pub const MESSAGES: &[MsgDef] = &[
     API_UNSUPPORTED_ENCRYPTED,
     API_UNSUPPORTED_NOT_MP4,
     API_UNSUPPORTED_NOT_FRAGMENT,
+    API_UNSUPPORTED_NOT_COPIED,
     API_SETTINGS_CHANGED,
     API_INTERNAL,
     API_NOT_DECODABLE_BEFORE_FIRST_RAP,

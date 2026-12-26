@@ -361,6 +361,15 @@ impl SegmentTable {
             .then(|| u32::try_from(self.listed.start + at).ok())?
     }
 
+    /// HLS : ligne du numéro de séquence `seq`. La numérotation croît, avec des trous (URI
+    /// illisible).
+    #[must_use]
+    pub fn seq_index(&self, seq: u64) -> Option<u32> {
+        let i = self.fixed.partition_point(|f| f.seq < seq);
+        let found = self.fixed.get(i)?.seq == seq;
+        found.then(|| u32::try_from(i).ok())?
+    }
+
     /// Lignes `from..from + count` (moins à la fin de la table).
     #[must_use]
     pub fn rows(&self, from: u32, count: u32) -> Vec<SegmentRow> {

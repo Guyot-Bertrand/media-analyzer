@@ -1128,12 +1128,25 @@ fn first_representation(m: &DashModel, which: VariantRef) -> Result<(RepRef, u32
     Ok((r, n))
 }
 
+/// Copie locale sans aucun fichier de la Representation ouverte (`table`) : la cause, plutôt qu'une
+/// table de segments absents.
+fn check_copied(manifest: &OttManifest, table: &SegmentTable) -> Result<(), OpenError> {
+    let absent = manifest.local_copy.is_some()
+        && !table.is_empty()
+        && table.total_len() == 0
+        && (0..table.len()).all(|i| table.fixed(i).url.scheme() == "file");
+    if absent {
+        return Err(OpenError::NotCopied);
+    }
+    Ok(())
+}
+
 /// Ouvre la Representation `which` de `manifest` (décisions Q2 et Q7) : sa suite de Period en
 /// Period, son plan, sa table, puis le lecteur de son conteneur. Un rendu audio n'a que sa table
 /// (`ott-audio-rendition-m9`, comme HLS).
 ///
 /// # Errors
-/// `Unrecognized` (`WebM`) ; `Abandoned` (jeton levé) ; `Io(Net)` : adressage de la Representation incalculable
+/// `Unrecognized` (`WebM`) ; `NotCopied` (aucun fichier dans la copie locale) ; `Abandoned` (jeton levé) ; `Io(Net)` : adressage de la Representation incalculable
 /// (`Protocol`, situé au rapport du manifeste) ou index injoignable ; celles du
 /// dimensionnement et du lecteur.
 pub(crate) fn open_representation(
@@ -1205,6 +1218,7 @@ pub(crate) fn open_representation(
         Err(_) if input.cancel.load(Ordering::SeqCst) => return Err(OpenError::Abandoned),
         Err(e) => return Err(open_error(e)),
     };
+    check_copied(manifest, &table)?;
     // Événements déclarés dans le MPD, placés sur la table, avant tout lecteur (comme HLS).
     let (rows, capped) = mpd_events(m, start, &table);
     let _ = store.put_events(rows);

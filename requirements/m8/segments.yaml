@@ -35,6 +35,7 @@
     - Une image qui commence dans le segment k donne le segment k, y compris à la première et à la dernière position du segment.
     - Le numéro et l'URI du segment sont disponibles pour toute image.
     - "Double-clic sur un segment : on va à sa première image."
+    - Un segment (TS ou fMP4, HLS ou DASH) donne sa première image dès qu'elle est indexée ; les messages rattachés à ses images comptent dans sa ligne.
   levels: [unit, ui]
   source: spec M8 §3.2, §3.5 ; plan M8a, Tâches 7 et 17
   status: implemented

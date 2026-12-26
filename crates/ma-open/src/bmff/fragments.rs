@@ -123,6 +123,18 @@ impl FragmentList {
         (offset < r.range.end).then_some(r.index)
     }
 
+    /// 1re image des fragments dont le `moof` est dans `range` (un segment peut en avoir plusieurs,
+    /// dont certains sans vidéo) : la 1re à y commencer, dans l'ordre de décodage.
+    #[must_use]
+    pub fn first_frame_in(&self, range: &Range<u64>) -> Option<u32> {
+        let rows = self.read();
+        let k = rows.partition_point(|r| r.moof_offset < range.start);
+        rows[k..]
+            .iter()
+            .take_while(|r| r.moof_offset < range.end)
+            .find_map(|r| r.first_frame)
+    }
+
     /// Point de départ d'un parcours du 1er niveau vers le rang `rank` : début et 1er rang du
     /// dernier fragment rangé qui commence au plus à `rank` ; `None` avant le 1er.
     #[must_use]
@@ -197,6 +209,29 @@ mod tests {
         assert_eq!(list.seek_offset(99), None);
         assert_eq!(list.seek_offset(250), Some((200, 3)));
         assert_eq!(list.seek_offset(350), Some((200, 3)));
+    }
+
+    #[test]
+    fn first_frame_of_a_range() {
+        let list = FragmentList::with_cap(10);
+        // Segment 100..300 : `moof` audio puis vidéo ; 300..500 : deux `moof` vidéo ; 500..600 :
+        // audio seul ; 600..700 : vidéo.
+        let frames = [None, Some(0), Some(5), Some(9), None, Some(12)];
+        for (i, f) in (0u32..).zip(frames) {
+            let start = 100 * (u64::from(i) + 1);
+            let mut r = row(i, start..start + 100);
+            // `styp` avant le `moof`.
+            r.moof_offset += 24;
+            r.first_frame = f;
+            assert!(list.push(r));
+        }
+        let first = |a, b| list.first_frame_in(&(a..b));
+        assert_eq!(first(100, 300), Some(0));
+        assert_eq!(first(300, 500), Some(5));
+        assert_eq!(first(500, 600), None);
+        assert_eq!(first(500, u64::MAX), Some(12));
+        assert_eq!(first(300, 300), None);
+        assert_eq!(first(700, 800), None);
     }
 
     #[test]

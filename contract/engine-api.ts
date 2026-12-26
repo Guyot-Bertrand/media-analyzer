@@ -263,7 +263,7 @@ export type NotReadyReason = "opening" | "not_published" | "not_committed" | "in
 /**
  * Raison d'un `ApiError::Unsupported` : ce que le fichier n'a pas pour l'opération demandée.
  */
-export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no_transport" | "not_reference_video" | "no_reference_frame" | "codec" | "no_syntax" | "path_not_utf8" | "not_ott" | "encrypted" | "not_mp4" | "not_fragment";
+export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no_transport" | "not_reference_video" | "no_reference_frame" | "codec" | "no_syntax" | "path_not_utf8" | "not_ott" | "encrypted" | "not_mp4" | "not_fragment" | "not_copied";
 
 /**
  * Raison d'un `ApiError::NotDecodable`.
@@ -787,7 +787,12 @@ dash?: DashRepInfo | null, } | { "type": "rendition", rendition: number, kind: R
 /**
  * Ajout v1 (M8d) : sa Representation (DASH).
  */
-dash?: DashRepInfo | null, } | { "type": "bmff", kind: BmffKindName, major_brand: string | null, compatible: Array<string>, cmaf: boolean, fragments: number | null, init_missing: boolean, suggested_init: string | null, } | { "type": "movie", timescale: number, duration_s: number | null, } | { "type": "init_segment", index: number, uri: string, } | { "type": "track", track_id: number, handler: string, codec: string | null, language: string | null, kind: StreamKindName, video: number | null, encrypted: boolean, samples: number, duration_s: number | null, };
+dash?: DashRepInfo | null,
+/**
+ * Ajout v1 (M8d) : playlist injoignable ou illisible (HLS), comme `VariantSummaryRow.error` ;
+ * absent sinon, et pour un rendu absent d'une copie locale.
+ */
+error?: string | null, } | { "type": "bmff", kind: BmffKindName, major_brand: string | null, compatible: Array<string>, cmaf: boolean, fragments: number | null, init_missing: boolean, suggested_init: string | null, } | { "type": "movie", timescale: number, duration_s: number | null, } | { "type": "init_segment", index: number, uri: string, } | { "type": "track", track_id: number, handler: string, codec: string | null, language: string | null, kind: StreamKindName, video: number | null, encrypted: boolean, samples: number, duration_s: number | null, };
 
 /**
  * Nœud de l'arbre : identifiant stable (`ts`, `pat`, `cat`, `sdt`, `prog:1`, `pid:256`,
@@ -2542,7 +2547,12 @@ export type RenditionSummaryRow = { rendition: number, kind: RenditionKindName, 
  * Ajout v1 (M8d) : sa Representation (DASH), pour la ranger sous sa Period et son
  * `AdaptationSet`.
  */
-dash?: DashRepInfo | null, };
+dash?: DashRepInfo | null,
+/**
+ * Ajout v1 (M8d) : playlist injoignable ou illisible (HLS), comme `VariantSummaryRow.error` ;
+ * absent sinon, et pour un rendu absent d'une copie locale.
+ */
+error?: string | null, };
 
 /**
  * Résumé des variantes et rendus du manifeste (`Engine::variants`).

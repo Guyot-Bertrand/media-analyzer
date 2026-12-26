@@ -1157,3 +1157,28 @@ fn lone_fragment_box_pos_is_absolute() {
     assert_eq!(pos.unit, None, "{pos:?}");
     assert_eq!(Some(pos.offset), row.offset, "offset absolu : {pos:?}");
 }
+
+/// Chaque segment d'une variante fMP4 a sa 1re image, qui commence dans le segment ; celle d'avant
+/// est dans le précédent (z5-I1).
+#[ma_trace::covers("SEG.TABLE.01", "SEG.TABLE.03")]
+#[test]
+fn segments_first_frame_cmaf() {
+    let (t, s) = cmaf_variant();
+    let rows = value(&t, t.segments(s, 0, 100), JobResult::into_segments).rows;
+    assert!(rows.len() > 2, "{rows:#?}");
+    let video = t.session().file.and_then(|f| f.video).expect("vidéo");
+    let segment = |f| {
+        let data = value(&t, t.frame_data(s, video, f), JobResult::into_frame_data);
+        data.segment.expect("segment de l'image").index
+    };
+    for r in &rows {
+        let f = r
+            .first_frame
+            .unwrap_or_else(|| panic!("sans 1re image : {r:#?}"));
+        assert_eq!(segment(f), r.index);
+        match r.index {
+            0 => assert_eq!(f, 0),
+            k => assert_eq!(segment(f - 1), k - 1),
+        }
+    }
+}

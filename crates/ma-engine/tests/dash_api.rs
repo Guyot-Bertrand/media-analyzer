@@ -1176,6 +1176,42 @@ fn reconstruct_on_demand_says_nothing_of_hls() {
     assert_eq!(rows.iter().filter(foreign).count(), 0, "{rows:#?}");
 }
 
+/// 1re image des segments d'une Representation, à travers une Period, un segment absent et un fichier
+/// unique indexé (z5-I1).
+#[covers("SEG.TABLE.01")]
+#[test]
+fn segments_first_frame_dash() {
+    let first = |e: &Env| {
+        let id = e.open();
+        let id = e.analyze(id, 0);
+        e.index();
+        let rows = e.segments(id).rows;
+        rows.iter().map(|r| r.first_frame).collect::<Vec<_>>()
+    };
+    // 50 images par segment, 6 dans la Period 0 ; 3e segment retiré.
+    let e = corpus("dash_multiperiod");
+    let id = e.open();
+    let id = e.analyze(id, 0);
+    let uri = e.segments(id).rows[2].uri.clone();
+    let path = uri.split_once("127.0.0.1:").expect("URL").1;
+    let path = path.split_once('/').expect("chemin").1;
+    let gone = corpus("dash_multiperiod");
+    std::fs::remove_file(gone.fx.dir.path().join(path)).expect("segment");
+    let got = first(&gone);
+    assert!(got.len() > 6, "{got:?}");
+    let want = (0..)
+        .filter(|&k| k != 2)
+        .zip(0u32..)
+        .map(|(k, n)| (k, n * 50));
+    let mut all = vec![None; got.len()];
+    for (k, f) in want.take_while(|w| w.0 < got.len()) {
+        all[k] = Some(f);
+    }
+    assert_eq!(got, all);
+    let got = first(&corpus("dash_single_file"));
+    assert_eq!(got, (0..6).map(|k| Some(k * 50)).collect::<Vec<_>>());
+}
+
 /// Références d'un `sidx` : ni numéro ni instant, la Period seule.
 #[covers("SEG.TABLE.01", "DASH.SEG.04")]
 #[test]
@@ -1568,22 +1604,31 @@ fn report_export_of_a_mpd() {
     let e = corpus("dash_template_number");
     let id = e.open();
     e.control(id);
-    let path = e.t.files.path().join("rapport.txt");
-    let a =
-        e.t.export_report(
-            id,
-            ReportExport {
-                format: ExportFormat::Text,
-                path: path.display().to_string(),
-                filter: ReportFilter::default(),
-                lang: Some(Locale::Fr),
-            },
-        )
-        .expect("export");
-    let end = common::wait_job(&e.t.rx, a.value.job, WAIT);
-    assert_eq!(end.state, JobState::Done, "{end:?}");
-    let text = std::fs::read_to_string(path).expect("rapport");
+    let export = |filter| {
+        let path = e.t.files.path().join("rapport.txt");
+        let a =
+            e.t.export_report(
+                id,
+                ReportExport {
+                    format: ExportFormat::Text,
+                    path: path.display().to_string(),
+                    filter,
+                    lang: Some(Locale::Fr),
+                },
+            )
+            .expect("export");
+        let end = common::wait_job(&e.t.rx, a.value.job, WAIT);
+        assert_eq!(end.state, JobState::Done, "{end:?}");
+        std::fs::read_to_string(path).expect("rapport")
+    };
+    let text = export(ReportFilter::default());
     assert!(text.lines().count() > 7, "{text}");
+    // Un MPD n'est pas un maître (T13-6).
+    let text = export(ReportFilter {
+        manifest: Some(master(1, "MPD")),
+        ..ReportFilter::default()
+    });
+    assert!(text.contains("MPD") && !text.contains("Maître"), "{text}");
 }
 
 /// Segment absent de la base : placé par ses voisins comme pour le message, son début reste inconnu,

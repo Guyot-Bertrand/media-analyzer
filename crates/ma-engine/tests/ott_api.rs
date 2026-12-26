@@ -1974,3 +1974,164 @@ fn open_url_plain_ts_from_limited_servers() {
         );
     }
 }
+
+/// Variante 0 et rendu audio de mêmes numéros de séquence : segment 2 de la variante et segment 3
+/// du rendu absents ; une 2e variante cite la même playlist que la 1re.
+fn rendition_fixture() -> HlsFixture {
+    let mut spec = HlsSpec::new("ts_ref", 1, 5);
+    spec.audio_rendition = Some("fr".to_owned());
+    let fx = HlsFixture::build(&spec);
+    let list = fx.dir().join("a/index.m3u8");
+    let text = std::fs::read_to_string(&list).expect("playlist du rendu");
+    std::fs::write(&list, text.replace("../v0/", "")).expect("playlist du rendu");
+    for k in [0, 1, 2, 4] {
+        let to = fx.dir().join(format!("a/seg{k}.ts"));
+        std::fs::copy(fx.dir().join(fx.segment(0, k)), to).expect("segment du rendu");
+    }
+    std::fs::remove_file(fx.dir().join(fx.segment(0, 2))).expect("segment de la variante");
+    let master = fx.dir().join(fx.master());
+    let text = std::fs::read_to_string(&master).expect("maître");
+    let again = "#EXT-X-STREAM-INF:BANDWIDTH=5000000,AUDIO=\"aud\"\nv0/index.m3u8\n";
+    std::fs::write(&master, text + again).expect("maître");
+    fx
+}
+
+/// Segments des messages `id` du rapport, et lignes de la table en erreur.
+fn placed(t: &common::TestEngine, s: SessionId, id: &str) -> (Vec<Option<u32>>, Vec<u32>) {
+    let filter = ReportFilter {
+        ids: vec![id.to_owned()],
+        ..ReportFilter::default()
+    };
+    let page = value(
+        t,
+        t.report_page(s, filter, ReportFrom::Start, 100),
+        JobResult::into_report_page,
+    );
+    let mut said: Vec<_> = page.rows.iter().map(|r| r.segment).collect();
+    said.sort_unstable();
+    let rows = value(t, t.segments(s, 0, 100), JobResult::into_segments).rows;
+    let red = rows.iter().filter(|r| r.errors > 0).map(|r| r.index);
+    (said, red.collect())
+}
+
+/// Un message du contrôle n'est rattaché qu'à la table de sa playlist : variante, rendu, ou
+/// variante qui partage la playlist d'une autre (T-I2).
+#[ma_trace::covers("RPT.POS.01", "SEG.TABLE.01")]
+#[test]
+fn control_messages_stay_on_their_playlist() {
+    let fx = rendition_fixture();
+    let server = TestServer::start(fx.dir().to_owned());
+    let t = engine_with_ffmpeg();
+    let mut id = open_main(&t, &server, &fx);
+    wait_control(&t, id);
+    for (which, line) in [(Ok(0), 2), (Ok(1), 2), (Err(0), 3)] {
+        id = match which {
+            Ok(v) => t.analyze_variant(id, Some(v)).expect("analyze_variant"),
+            Err(r) => t.analyze_rendition(id, r).expect("analyze_rendition"),
+        };
+        wait_ready(&t.rx, id);
+        wait_index(&t);
+        assert_eq!(
+            placed(&t, id, "hls-segment-unreachable"),
+            (vec![None, Some(line)], vec![line]),
+            "{which:?}"
+        );
+    }
+}
+
+/// `EXT-X-MEDIA-SEQUENCE:1` et une URI illisible au numéro 3 : le segment 6, absent, a le même
+/// numéro dans les deux messages, et leur lien mène à sa ligne, même décalée par un segment
+/// reconstitué après le contrôle (T-I3).
+#[ma_trace::covers("RPT.POS.01", "SEG.MISSING.01")]
+#[test]
+fn a_missing_segment_has_one_number_and_one_row() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 8);
+    spec.window = Some((1, 7));
+    spec.removed = vec![(0, 6)];
+    let fx = HlsFixture::build(&spec);
+    let list = fx.dir().join(fx.media(0));
+    let text = std::fs::read_to_string(&list).expect("playlist");
+    let edited = text.replace("seg3.ts", "http://[");
+    assert!(
+        edited.contains("SEQUENCE:1") && edited.contains("http://["),
+        "{edited}"
+    );
+    std::fs::write(&list, edited).expect("playlist");
+    let server = TestServer::start(fx.dir().to_owned());
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    let check = |id, want: &[u64]| {
+        wait_ready(&t.rx, id);
+        wait_index(&t);
+        wait_control(&t, id);
+        let rows = value(&t, t.segments(id, 0, 100), JobResult::into_segments).rows;
+        assert_eq!(rows.iter().map(|r| r.seq).collect::<Vec<_>>(), want);
+        let line = rows.iter().find(|r| r.seq == 6).map(|r| r.index);
+        for msg in ["ott-segment-lost", "hls-segment-unreachable"] {
+            let filter = ReportFilter {
+                ids: vec![msg.to_owned()],
+                ..ReportFilter::default()
+            };
+            let page = value(
+                &t,
+                t.report_page(id, filter, ReportFrom::Start, 10),
+                JobResult::into_report_page,
+            );
+            assert_eq!(page.rows.len(), 1, "{msg}");
+            let row = &page.rows[0];
+            let number = row.description.params.iter().find(|p| p.0 == "number");
+            assert_eq!(
+                number.map(|p| &p.1),
+                Some(&ma_engine::api::ParamValue::UInt(6)),
+                "{msg}"
+            );
+            assert_eq!(row.segment, line, "{msg}");
+        }
+    };
+    let id = t.analyze_variant(id, Some(0)).expect("analyze_variant");
+    check(id, &[1, 2, 4, 5, 6, 7]);
+    let id = t.reconstruct(id, 0).expect("reconstruct");
+    check(id, &[0, 1, 2, 4, 5, 6, 7]);
+}
+
+/// Playlist d'un rendu injoignable : dite dans le résumé, dans l'arbre et à l'ouverture, comme celle
+/// d'une variante (z2-I2).
+#[ma_trace::covers("HLS.CHECK.06")]
+#[test]
+fn rendition_says_why_its_playlist_is_unreachable() {
+    let fx = rendition_fixture();
+    let server = TestServer::start(fx.dir().to_owned());
+    server.fault("a/index.m3u8", Fault::NotFound);
+    let t = engine_with_ffmpeg();
+    let id = open_main(&t, &server, &fx);
+    let sum = value(&t, t.variants(id), JobResult::into_variants);
+    assert_eq!(sum.renditions[0].error.as_deref(), Some("404"));
+    let s = value(&t, t.structure(id), JobResult::into_structure);
+    let node = find(&s.root, "rendition:0").expect("rendu");
+    assert!(
+        matches!(&node.kind, NodeKind::Rendition { error: Some(e), .. } if e == "404"),
+        "{node:#?}"
+    );
+    let next = t.analyze_rendition(id, 0).expect("analyze_rendition");
+    let deadline = Instant::now() + WAIT;
+    let error = loop {
+        let e =
+            t.rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        if let Event::Session {
+            session: Some(s),
+            state: SessionState::Failed,
+            error,
+        } = e.expect("échec de la session")
+            && s == next
+        {
+            break error;
+        }
+    };
+    assert!(
+        matches!(
+            &error,
+            Some(ApiError::Io { net: Some(n), .. }) if n.status == Some(404)
+        ),
+        "{error:?}"
+    );
+}

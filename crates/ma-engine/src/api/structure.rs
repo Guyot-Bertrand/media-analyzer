@@ -189,6 +189,11 @@ pub enum NodeKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional = nullable)]
         dash: Option<DashRepInfo>,
+        /// Ajout v1 (M8d) : playlist injoignable ou illisible (HLS), comme `VariantSummaryRow.error` ;
+        /// absent sinon, et pour un rendu absent d'une copie locale.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        error: Option<String>,
     },
     /// Ajout v1 (M8b) : racine d'un fichier ISO BMFF (`bmff`) : forme, marques du `ftyp` (ou du
     /// 1er `styp`), marque CMAF, nombre de fragments (fMP4) ; fragment seul : init manquant et

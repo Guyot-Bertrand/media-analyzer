@@ -25,7 +25,7 @@ use crate::bmff::{BmffKind, BmffReader, InitMismatch, check_init, fragment_track
 use crate::check::{SyntaxAnalysis, copy_io, copy_store};
 use crate::messages::{
     MP4_INIT_INCOMPATIBLE, OPEN_ABANDONED, OPEN_ACCESS_DENIED, OPEN_ANALYSIS_SETTINGS, OPEN_EMPTY,
-    OPEN_IO, OPEN_NO_VIDEO, OPEN_NOT_FOUND, OPEN_UNRECOGNIZED, OPEN_WORKSPACE,
+    OPEN_IO, OPEN_NO_VIDEO, OPEN_NOT_COPIED, OPEN_NOT_FOUND, OPEN_UNRECOGNIZED, OPEN_WORKSPACE,
 };
 use crate::ott::{DashReader, HlsReader, OttManifest, OttMedia};
 use crate::readers::{EsReader, RAW_ES_READER, TS_READER, TsReader};
@@ -563,6 +563,10 @@ pub enum OpenError {
     /// Ressource absente.
     #[error("ressource absente")]
     NotFound,
+    /// Variante, rendu ou Representation absent d'une copie locale (`NET.DL.02`, `NET.DL.03`) :
+    /// pas choisi à la copie, ou aucun de ses fichiers reçu.
+    #[error("absent de la copie locale")]
+    NotCopied,
     #[error("format non reconnu")]
     Unrecognized,
     #[error("aucune vidéo")]
@@ -602,6 +606,7 @@ impl OpenError {
             OpenError::Empty => OpenError::Empty,
             OpenError::AccessDenied => OpenError::AccessDenied,
             OpenError::NotFound => OpenError::NotFound,
+            OpenError::NotCopied => OpenError::NotCopied,
             OpenError::Unrecognized => OpenError::Unrecognized,
             OpenError::NoVideo => OpenError::NoVideo,
             OpenError::Io(e) => OpenError::Io(copy_io(e)),
@@ -621,6 +626,7 @@ impl OpenError {
             OpenError::Empty => OPEN_EMPTY.id,
             OpenError::AccessDenied => OPEN_ACCESS_DENIED.id,
             OpenError::NotFound => OPEN_NOT_FOUND.id,
+            OpenError::NotCopied => OPEN_NOT_COPIED.id,
             OpenError::Unrecognized => OPEN_UNRECOGNIZED.id,
             OpenError::NoVideo => OPEN_NO_VIDEO.id,
             OpenError::Io(_) => OPEN_IO.id,
@@ -1158,7 +1164,7 @@ impl Registry {
     /// Le média rendu a [`MediaFile::ott`] rempli. La base est supprimée si l'ouverture échoue.
     ///
     /// # Errors
-    /// `NotFound` (variante ou rendu inconnu), `Io` (playlist injoignable à l'ouverture du
+    /// `NotFound` (variante ou rendu inconnu), `NotCopied` (absent d'une copie locale), `Io` (playlist injoignable à l'ouverture du
     /// manifeste, segments illisibles), `Abandoned` (jeton levé), `Unrecognized` (variante qui
     /// n'est ni un TS ni du fMP4), celles du lecteur TS.
     pub fn open_variant(

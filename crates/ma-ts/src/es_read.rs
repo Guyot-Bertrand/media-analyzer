@@ -29,7 +29,7 @@ impl MessageSink for Discard {
     fn push(&mut self, _: Message) {}
 }
 
-/// Carte d'une entrée relue par [`read_entry`] : paquet qui porte chaque octet de l'entrée (offset
+/// Carte d'une entrée relue par `read_entry` : paquet qui porte chaque octet de l'entrée (offset
 /// de son octet 0x47 et numéro dans le fichier, comme `ChunkRec::carrier` de l'indexation), et
 /// paquet de la perte qui l'endommage (cause `Cause::loss` de l'indexation).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

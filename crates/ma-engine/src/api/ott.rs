@@ -564,6 +564,11 @@ pub struct RenditionSummaryRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub dash: Option<DashRepInfo>,
+    /// Ajout v1 (M8d) : playlist injoignable ou illisible (HLS), comme `VariantSummaryRow.error` ;
+    /// absent sinon, et pour un rendu absent d'une copie locale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub error: Option<String>,
 }
 
 /// Résumé des variantes et rendus du manifeste (`Engine::variants`).

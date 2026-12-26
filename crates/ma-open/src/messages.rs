@@ -24,6 +24,11 @@ pub(crate) const OPEN_UNRECOGNIZED: MsgDef = MsgDef {
     id: "open-unrecognized",
     params: &[],
 };
+/// Variante, rendu ou Representation absent de la copie locale.
+pub(crate) const OPEN_NOT_COPIED: MsgDef = MsgDef {
+    id: "open-not-copied",
+    params: &[],
+};
 /// Format reconnu, mais aucune image vidéo.
 pub(crate) const OPEN_NO_VIDEO: MsgDef = MsgDef {
     id: "open-no-video",
@@ -808,6 +813,7 @@ pub const MESSAGES: &[MsgDef] = &[
     OPEN_ACCESS_DENIED,
     OPEN_NOT_FOUND,
     OPEN_UNRECOGNIZED,
+    OPEN_NOT_COPIED,
     OPEN_NO_VIDEO,
     OPEN_IO,
     OPEN_WORKSPACE,

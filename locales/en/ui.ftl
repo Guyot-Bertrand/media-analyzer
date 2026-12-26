@@ -76,6 +76,7 @@ err-unsupported-encrypted = Encrypted variant: pictures are indexed and navigabl
 err-unsupported-not-ott = Operation only possible on OTT content (HLS manifest).
 err-unsupported-not-mp4 = Operation only possible on an MP4 (ISO BMFF) file.
 err-unsupported-not-fragment = An initialization segment can only be designated for a fragment opened on its own.
+err-unsupported-not-copied = Not in the local copy: this variant, rendition or Representation was not copied. To analyze it, open the original manifest, or make the copy again with it selected.
 err-init-incompatible = Initialization segment refused; the fragment stays open.
 err-download = Download failed.
 err-manifest = Unreadable manifest.

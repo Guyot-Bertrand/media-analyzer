@@ -20,9 +20,9 @@ use ma_open::ott::copy::{
 };
 use ma_open::ott::{
     ControlEvent, ControlOptions, DashControl, DashIndexes, NET_CONNECTIONS, NetResolver,
-    OttManifest, open_dash_manifest,
+    OttManifest, VariantInput, VariantRef, open_dash_manifest,
 };
-use ma_open::{FsResolver, Location, Resolver};
+use ma_open::{FsResolver, Location, OpenError, Resolver};
 use ma_testkit::dash::{DashFixture, DashSpec, MpdEdit};
 use ma_testkit::http::{Fault, TestServer};
 use ma_trace::covers;
@@ -46,6 +46,23 @@ fn replace(from: &str, to: &str) -> MpdEdit {
         from: from.to_owned(),
         to: to.to_owned(),
     }
+}
+
+/// Issue de l'ouverture de `which` dans la copie `m`.
+fn open_copied(m: &Arc<OttManifest>, which: VariantRef) -> Result<(), OpenError> {
+    let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
+    let store = ws.create_store(ma_store::StoreOptions::default()).unwrap();
+    let input = VariantInput {
+        resolver: Arc::new(FsResolver),
+        cache: ws.create_seg_cache().unwrap(),
+        cancel: Arc::new(AtomicBool::new(false)),
+        workspace: ws,
+        reconstructed: None,
+        dash_indexes: None,
+    };
+    ma_open::Registry::mvp()
+        .open_variant(m, which, input, store)
+        .map(|media| media.close())
 }
 
 /// Serveur d'un MPD du corpus et destination vide.
@@ -417,7 +434,12 @@ fn shared_template_not_copied_is_one_info() {
     choice.audio = true;
     let out = e.copy(&e.plan(&choice));
     std::fs::remove_file(e.host().join("seg-1-3.m4s")).unwrap();
-    let msgs = control(&open(&Location::File(out.manifest)));
+    let copied = open(&Location::File(out.manifest));
+    // L'ouvrir dit la vraie raison ; celle qui a perdu un fichier s'ouvre.
+    let e = open_copied(&copied, VariantRef::Variant(0)).expect_err("pas copiée");
+    assert!(matches!(e, OpenError::NotCopied), "{e:?}");
+    assert!(open_copied(&copied, VariantRef::Variant(1)).is_ok());
+    let msgs = control(&copied);
     let absent: Vec<_> = msgs
         .iter()
         .filter(|m| m.id == "dash-rep-not-copied")

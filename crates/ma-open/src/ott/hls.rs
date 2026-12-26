@@ -1405,11 +1405,19 @@ fn read_full(src: &SegmentedSource, offset: u64, buf: &mut [u8]) -> Result<usize
 }
 
 /// Playlist média de la variante ou du rendu `which` (et le rendu), lue à l'ouverture du
-/// manifeste.
+/// manifeste. Non lue sans erreur : absente de la copie locale ouverte ([`from_master`]).
 pub(crate) fn playlist_of(
     manifest: &OttManifest,
     which: VariantRef,
 ) -> Result<(Arc<MediaPlaylist>, Option<&OttRendition>), OpenError> {
+    let unread = |error: &Option<NetErrorKind>, uri: &str| match error {
+        Some(kind) => OpenError::Io(IoError::Net {
+            kind: kind.clone(),
+            url: uri.to_owned(),
+        }),
+        None if manifest.local_copy.is_some() => OpenError::NotCopied,
+        None => OpenError::NotFound,
+    };
     Ok(match which {
         VariantRef::Variant(n) => {
             let v = manifest
@@ -1421,16 +1429,7 @@ pub(crate) fn playlist_of(
                 .get(n as usize)
                 .cloned()
                 .flatten();
-            match (p, &v.error) {
-                (Some(p), _) => (p, None),
-                (None, Some(kind)) => {
-                    return Err(OpenError::Io(IoError::Net {
-                        kind: kind.clone(),
-                        url: v.uri.clone(),
-                    }));
-                }
-                (None, None) => return Err(OpenError::NotFound),
-            }
+            (p.ok_or_else(|| unread(&v.error, &v.uri))?, None)
         }
         VariantRef::Rendition(n) => {
             let r = manifest
@@ -1441,8 +1440,12 @@ pub(crate) fn playlist_of(
                 .rendition_playlists
                 .get(n as usize)
                 .cloned()
-                .flatten()
-                .ok_or(OpenError::NotFound)?;
+                .flatten();
+            let p = match &r.uri {
+                Some(uri) => p.ok_or_else(|| unread(&r.error, uri))?,
+                // Rendu porté par les variantes : aucune playlist à lui.
+                None => p.ok_or(OpenError::NotFound)?,
+            };
             (p, Some(r))
         }
     })

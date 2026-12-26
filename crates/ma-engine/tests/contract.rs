@@ -346,6 +346,7 @@ fn each_reason_has_its_own_catalogued_message() {
         UnsupportedReason::PathNotUtf8,
         UnsupportedReason::NotMp4,
         UnsupportedReason::NotFragment,
+        UnsupportedReason::NotCopied,
     ]
     .map(|reason| ApiError::Unsupported { reason })
     .into_iter()
