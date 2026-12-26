@@ -1117,6 +1117,10 @@ fn copy_error(e: &CopyError, estimate: u64) -> ApiError {
         CopyError::NoSpace { written, limit } => {
             no_space(estimate.max(*written).max(limit.saturating_add(1)), *limit)
         }
+        // MPD seulement : la Tâche 17 (`plan_dash`) lui donne son message.
+        CopyError::MpdLocation { .. } => {
+            io_error(&std::io::ErrorKind::InvalidFilename.into(), (1, 0))
+        }
         CopyError::ManifestBudget { cause, .. } => ApiError::Download {
             message: MsgRef::with(
                 messages::DOWNLOAD_MANIFEST_BUDGET,

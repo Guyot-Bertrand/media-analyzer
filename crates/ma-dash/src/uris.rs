@@ -112,8 +112,7 @@ pub fn mpd_uris_cancellable(
         stack: Vec::new(),
         tags: Vec::new(),
         cursor: 0,
-        stray_id: false,
-        stray_bandwidth: false,
+        stray: false,
         n_elements: 0,
         root_done: false,
         mpd: Level::default(),
@@ -148,13 +147,13 @@ pub fn uri_value(raw: &str, attribute: bool) -> Option<String> {
 
 /// `@id` d'une Representation sans effet sur la structure d'un chemin, qu'un lecteur l'encode ou le
 /// substitue tel quel : ni « . », ni « .. », ni séparateur, ni « : », ni « % », ni caractère de
-/// contrôle.
+/// contrôle, ni « $ » (inséré par une passe, il nommerait l'identifiant de la suivante).
 #[must_use]
 pub fn path_safe_id(id: &str) -> bool {
     id.len() <= MAX_REP_ID_BYTES
         && id != "."
         && id != ".."
-        && !id.contains(['/', '\\', ':', '%'])
+        && !id.contains(['/', '\\', ':', '%', '$'])
         && !id.chars().any(char::is_control)
 }
 
@@ -272,8 +271,7 @@ struct Scan<'t, 'c> {
     /// Fin de la dernière balise ou instruction : début du texte courant.
     cursor: usize,
     /// Une valeur d'identifiant, ou de débit, dangereuse hors de `reps` ([`MpdUri::doubtful`]).
-    stray_id: bool,
-    stray_bandwidth: bool,
+    stray: bool,
     n_elements: u32,
     root_done: bool,
     mpd: Level,
@@ -616,12 +614,12 @@ impl Scan<'_, '_> {
                 let known = read && ids == 0 && name == "id";
                 ids += u32::from(name == "id");
                 if !known && !v.is_some_and(|v| !v.is_empty() && path_safe_id(&v)) {
-                    self.stray_id = true;
+                    self.stray = true;
                 }
             } else if name.eq_ignore_ascii_case("bandwidth") {
                 let digits = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
                 if !v.is_some_and(|v| digits(v.trim())) {
-                    self.stray_bandwidth = true;
+                    self.stray = true;
                 }
             }
         }
@@ -944,11 +942,11 @@ impl Scan<'_, '_> {
                 Kind::Template => (false, true, false),
             };
             let doubtful = template
-                && (self.stray_id || self.stray_bandwidth)
+                && self.stray
                 && uri_value(&self.body[f.range.clone()], f.attr.is_some()).is_some_and(|v| {
                     let v = v.to_ascii_lowercase();
-                    self.stray_id && v.contains("representationid")
-                        || self.stray_bandwidth && v.contains("bandwidth")
+                    // L'un peut faire entrer l'autre (`$$Band$RepresentationID$$$`, `id="width"`).
+                    v.contains("representationid") || v.contains("bandwidth")
                 });
             let uri = |chain: &[Range<usize>]| MpdUri {
                 range: moved(&f.range),

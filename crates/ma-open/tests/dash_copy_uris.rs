@@ -8,7 +8,8 @@ use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::NET_CONNECTIONS;
 use ma_open::ott::copy::ManifestKind;
 use ma_open::ott::copy::{
-    CopyItem, CopyKind, CopyPlan, MissingReason, REFUSED_URI, run_copy, safe_rel,
+    CopyError, CopyItem, CopyKind, CopyPlan, LocationCause, MissingReason, REFUSED_URI, run_copy,
+    safe_rel,
 };
 use ma_testkit::dash::{DashFixture, DashSpec};
 use ma_testkit::http::TestServer;
@@ -121,5 +122,59 @@ fn run_copy_confines_mpd() {
             std::fs::read(dest.join(&i.rel)).unwrap(),
             std::fs::read(fx.dir.path().join(name)).unwrap()
         );
+    }
+}
+
+/// MPD ou destination dont des lecteurs coupent le chemin : refusé avant la première requête, rien
+/// n'est créé.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn run_copy_refuses_an_unsafe_place_first() {
+    let empty = tempfile::tempdir().unwrap();
+    let server = TestServer::start(empty.path().to_path_buf());
+    let text = "<MPD/>".to_owned();
+    for (name, dir, destination) in [
+        ("x%3Fy/m.mpd", "copie", false),
+        ("a/m.mpd", "copie #1", true),
+    ] {
+        let url = server.url(name);
+        let manifest = safe_rel(&url).unwrap();
+        let plan = CopyPlan {
+            format: ManifestKind::Dash,
+            rewrites: vec![(manifest.clone(), text.clone(), text.clone())],
+            estimate_bytes: 0,
+            live: false,
+            manifest: manifest.clone(),
+            origin: url.clone(),
+            missing: Vec::new(),
+            missing_more: 0,
+            variants: Vec::new(),
+            items: vec![CopyItem {
+                url: url.join("i.mp4").unwrap(),
+                rel: manifest.with_file_name("i.mp4"),
+                expected_len: None,
+                kind: CopyKind::Segment,
+                ranged: false,
+            }],
+        };
+        let outer = tempfile::tempdir().unwrap();
+        let dest = outer.path().join(dir);
+        std::fs::create_dir(&dest).unwrap();
+        let r = run_copy(
+            &HttpClient::new(HttpConfig::default()).unwrap(),
+            &plan,
+            &dest,
+            NET_CONNECTIONS,
+            &(1u64 << 40),
+            &AtomicBool::new(false),
+            &|_| {},
+        );
+        let cause = LocationCause::Cut;
+        assert!(
+            matches!(r, Err(CopyError::MpdLocation { cause: c, destination: d }) if c == cause && d == destination),
+            "{name}, {dir} : {r:?}"
+        );
+        assert_eq!(walk(outer.path()), Vec::<PathBuf>::new());
+        assert_eq!(server.requests(), Vec::new());
     }
 }

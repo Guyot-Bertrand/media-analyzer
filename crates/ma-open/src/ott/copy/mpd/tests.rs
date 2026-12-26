@@ -59,7 +59,18 @@ fn try_confine_mpd(
     rels: &[&str],
     barred: &[&str],
 ) -> Result<Rewritten, CopyError> {
-    let dest = Path::new(ROOT);
+    confine_under(ROOT, text, rel, rels, barred)
+}
+
+/// [`try_confine_mpd`], destination `under`.
+fn confine_under(
+    under: &str,
+    text: &str,
+    rel: &str,
+    rels: &[&str],
+    barred: &[&str],
+) -> Result<Rewritten, CopyError> {
+    let dest = Path::new(under);
     let allowed = Allowed {
         root: dest,
         rels: rels.iter().chain([&rel]).map(Path::new).collect(),
@@ -1020,12 +1031,35 @@ mod naive {
         s.starts_with("http://") || s.starts_with("https://")
     }
 
-    /// `v` sous `base`, à la façon d'un collage de textes.
-    fn join(base: &str, v: &str) -> String {
+    /// `v` sous `base`, à la façon d'un collage de textes ; puis la base coupée à « ? » ou « # »,
+    /// comme une URL (`FFmpeg`).
+    fn join(base: &str, v: &str) -> [String; 2] {
         if remote(v) || v.starts_with('/') || v.to_ascii_lowercase().starts_with("file:") {
-            return v.to_owned();
+            return [v.to_owned(), v.to_owned()];
         }
-        format!("{}{v}", &base[..=base.rfind('/').unwrap_or(0)])
+        let dir = |b: &str| format!("{}{v}", &b[..=b.rfind('/').unwrap_or(0)]);
+        [
+            dir(base),
+            dir(&base[..base.find(['?', '#']).unwrap_or(base.len())]),
+        ]
+    }
+
+    /// Substitutions l'une après l'autre, chacune dans le résultat de la précédente, deux fois :
+    /// une valeur insérée peut nommer un autre identifiant.
+    fn substituted(s: &str, id: &str, bw: &str) -> Vec<String> {
+        let mut s = s.to_owned();
+        let mut out = Vec::new();
+        for _ in 0..2 {
+            // Une valeur qui se nomme elle-même ne grossit que deux fois.
+            s = replace(&s, "$representationid$", id);
+            s = replace(&s, "$bandwidth$", bw);
+            s = replace(&s, "$number$", "7");
+            s = replace(&s, "$time$", "9");
+            out.push(s.clone());
+            s = s.replace("$$", "$");
+            out.push(s.clone());
+        }
+        out
     }
 
     /// Chemin ouvert : `None`, distant. « .. » réduits sur le texte.
@@ -1086,8 +1120,8 @@ mod naive {
         let mut here = bases.clone();
         for c in n.children.iter().filter(|c| c.name == "baseurl") {
             for t in &c.texts {
-                here.extend(bases.iter().map(|b| join(b, t)));
-                here.extend(bases.iter().map(|b| join(b, t.trim())));
+                here.extend(bases.iter().flat_map(|b| join(b, t)));
+                here.extend(bases.iter().flat_map(|b| join(b, t.trim())));
             }
         }
         let mut leaves = up.to_vec();
@@ -1106,15 +1140,12 @@ mod naive {
         };
         if n.name == "representation" {
             for b in &here {
-                for v in leaves.iter().map(String::as_str).chain([""]) {
-                    let s = if v.is_empty() { b.clone() } else { join(b, v) };
+                let leaves = leaves.iter().flat_map(|v| join(b, v));
+                for s in leaves.chain([b.clone()]) {
                     for id in all("id").into_iter().chain([""]) {
                         for bw in all("bandwidth").into_iter().chain(["1"]) {
-                            let mut s = replace(&s, "$representationid$", id);
-                            s = replace(&s, "$bandwidth$", bw);
-                            s = replace(&s, "$number$", "7");
-                            s = replace(&s, "$time$", "9");
-                            out.extend(path(&s.replace("$$", "$")));
+                            let read = substituted(&s, id, bw);
+                            out.extend(read.iter().filter_map(|s| path(s)));
                         }
                     }
                 }
@@ -1131,9 +1162,14 @@ mod naive {
 /// Premier chemin hors de la destination qu'ouvrirait le lecteur naïf du MPD `text`, rangé en
 /// `rel`.
 fn naive_escape(text: &str, rel: &str) -> Option<String> {
-    naive::opened(text, &format!("{ROOT}/{rel}"))
+    naive_escape_from(text, ROOT, rel)
+}
+
+/// [`naive_escape`], destination `root`.
+fn naive_escape_from(text: &str, root: &str, rel: &str) -> Option<String> {
+    naive::opened(text, &format!("{root}/{rel}"))
         .into_iter()
-        .find(|p| p != ROOT && !p.starts_with(&format!("{ROOT}/")))
+        .find(|p| p != root && !p.starts_with(&format!("{root}/")))
 }
 
 fn assert_naive_inside(text: &str, rel: &str, from: &str) {
@@ -1363,7 +1399,10 @@ fn stray_representations_and_location() {
     }
     // Chemin du MPD, ou de la destination, à identifiant : substitué sous toute URI, refusé.
     let text = mpd_with("", "", NUMBERED, "", "");
-    let refused = |r: Result<Rewritten, CopyError>| matches!(r, Err(CopyError::Net(ref e)) if e.kind == NetErrorKind::Protocol);
+    let refused = |r: Result<Rewritten, CopyError>| {
+        let cause = LocationCause::Identifier;
+        matches!(r, Err(CopyError::MpdLocation { cause: c, destination: false }) if c == cause)
+    };
     for dir in ["$RepresentationID$", "%24bandwidth%24", "x$Number$"] {
         let at = format!("http://h.test/{dir}/m.mpd");
         assert!(refused(rewrite_mpd(&text, &at, None)), "{dir}");
@@ -1504,54 +1543,90 @@ fn other_uris_remote_and_file_refused() {
     }
 }
 
-/// Jeton levé **pendant** la réécriture, puis pendant le contrôle : rendu en moins de 500 ms.
+/// Jeton levé **pendant** la réécriture, puis pendant le contrôle : rendu en moins de 200 ms, sur
+/// 60 000 URI courtes comme sur des URL de près de 4 Kio.
 #[ma_trace::covers("NET.DL.03")]
 #[test]
 fn mpd_cancelled_midway() {
-    let n = 60_000;
-    let list = "<SegmentURL media=\"i.mp4\"/>".repeat(n);
-    let text = mpd_with(
-        "",
-        "",
-        "",
-        &format!("<SegmentList>{list}</SegmentList>"),
-        "",
-    );
+    let list = "<SegmentURL media=\"i.mp4\"/>".repeat(60_000);
+    let list = format!("<SegmentList>{list}</SegmentList>");
+    cancelled_midway(&mpd_with("", "", "", &list, ""), &["h.test/a/i.mp4"]);
+    // Base et texte de près de 4 Kio chacun : chaque pas coûte bien plus.
+    let dirs = format!("{}/", "a".repeat(250)).repeat(14);
+    let base = format!("<BaseURL>{dirs}</BaseURL>");
+    let media = format!("{}i.mp4", "./".repeat(1_900));
+    let list = format!("<SegmentURL media=\"{media}\"/>").repeat(700);
+    let list = format!("<SegmentList>{list}</SegmentList>");
+    let planned = format!("h.test/a/{dirs}i.mp4");
+    cancelled_midway(&mpd_with(&base, "", "", &list, ""), &[&planned]);
+}
+
+fn cancelled_midway(text: &str, planned: &[&str]) {
     let at = u("http://h.test/a/m.mpd");
     let extraction = {
         let t0 = std::time::Instant::now();
-        spans(ManifestKind::Dash, &text, &AtomicBool::new(false), &at).unwrap();
+        spans(ManifestKind::Dash, text, &AtomicBool::new(false), &at).unwrap();
         t0.elapsed()
     };
     let stopped = |run: &(dyn Fn(&AtomicBool, &mut u64) -> Result<(), CopyError> + Sync)| {
         let mut room = u64::MAX;
         let t0 = std::time::Instant::now();
         run(&AtomicBool::new(false), &mut room).unwrap();
-        // À mi-chemin de ce qui suit l'extraction.
-        let wait = extraction + t0.elapsed().saturating_sub(extraction) / 2;
-        let cancel = AtomicBool::new(false);
-        let (r, raised, end) = std::thread::scope(|s| {
-            let h = s.spawn(|| {
-                std::thread::sleep(wait);
-                cancel.store(true, Ordering::SeqCst);
-                std::time::Instant::now()
-            });
-            let r = run(&cancel, &mut room);
-            let end = std::time::Instant::now();
-            (r, h.join().unwrap(), end)
-        });
-        assert!(
-            matches!(r, Err(CopyError::Net(ref e)) if e.kind == NetErrorKind::Cancelled),
-            "terminé avant l'annulation"
-        );
+        let mut whole = t0.elapsed();
+        // Machine moins chargée qu'à la mesure : l'essai a fini avant le jeton, sa durée sert au suivant.
+        let (raised, end) = (0..5)
+            .find_map(|_| {
+                // À mi-chemin de ce qui suit l'extraction.
+                let wait = extraction + whole.saturating_sub(extraction) / 2;
+                let cancel = AtomicBool::new(false);
+                let t0 = std::time::Instant::now();
+                let (r, raised, end) = std::thread::scope(|s| {
+                    let h = s.spawn(|| {
+                        std::thread::sleep(wait);
+                        cancel.store(true, Ordering::SeqCst);
+                        std::time::Instant::now()
+                    });
+                    let r = run(&cancel, &mut room);
+                    let end = std::time::Instant::now();
+                    (r, h.join().unwrap(), end)
+                });
+                whole = end - t0;
+                match r {
+                    Ok(()) => None,
+                    Err(CopyError::Net(e)) if e.kind == NetErrorKind::Cancelled => {
+                        Some((raised, end))
+                    }
+                    Err(e) => panic!("{e:?}"),
+                }
+            })
+            .expect("terminé avant l'annulation");
         let late = end.saturating_duration_since(raised);
-        assert!(late < Duration::from_millis(500), "{late:?}");
+        assert!(late < Duration::from_millis(200), "{late:?}");
     };
+    let items: HashMap<PathBuf, Url> = planned
+        .iter()
+        .map(|r| (PathBuf::from(r), u(&format!("http://{r}"))))
+        .collect();
+    let lookup = |r: &Path| items.get(r);
+    let sorted = names(planned);
     stopped(&|cancel, room| {
-        rewrite_at(ManifestKind::Dash, &text, &at, &at, None, room, cancel).map(|_| ())
+        let planned = Planned {
+            url_of: &lookup,
+            names: &sorted,
+        };
+        rewrite_at(
+            ManifestKind::Dash,
+            text,
+            &at,
+            &at,
+            Some(planned),
+            room,
+            cancel,
+        )
+        .map(|_| ())
     });
     let root = Path::new(ROOT);
-    let rels = ["h.test/a/m.mpd", "h.test/a/i.mp4"];
+    let rels = [&["h.test/a/m.mpd"], planned].concat();
     let allowed = Allowed {
         root,
         rels: rels.iter().map(Path::new).collect(),
@@ -1562,7 +1637,7 @@ fn mpd_cancelled_midway() {
     stopped(&|cancel, room| {
         confine(
             ManifestKind::Dash,
-            &text,
+            text,
             &local,
             &allowed,
             room,
@@ -1571,4 +1646,264 @@ fn mpd_cancelled_midway() {
         )
         .map(|_| ())
     });
+}
+
+/// `FFmpeg` substitue en plusieurs passes : une valeur insérée peut nommer, seule ou avec le texte
+/// qui l'entoure, l'identifiant d'une passe suivante, et y faire entrer un `@bandwidth` hostile.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn chained_identifiers_stay_inside() {
+    let rel = "h.test/a/m.mpd";
+    let up = "/../../../../../../";
+    let mut escapes: Vec<String> = Vec::new();
+    let mut seen = 0;
+    for media in [
+        "$RepresentationID$/secret.mp4",
+        "$$RepresentationID$$/secret.mp4",
+        "$$Band$RepresentationID$$$/secret.mp4",
+        "$$$RepresentationID$width$$/secret.mp4",
+        "$$$RepresentationID$$$/secret.mp4",
+        "x$RepresentationID$$$/secret.mp4",
+        "$Number$$RepresentationID$/secret.mp4",
+    ] {
+        for id in [
+            "$Bandwidth$",
+            "$bandwidth$",
+            "Bandwidth",
+            "width",
+            "Band",
+            "$Band",
+            "width$",
+            "$",
+            "$$Bandwidth$$",
+            "$RepresentationID$",
+        ] {
+            let set = format!("<SegmentTemplate media=\"{media}\"/>");
+            // La Representation hostile lue par le modèle, puis dans un autre espace de noms.
+            for rep in ["Representation", "x:Representation xmlns:x=\"urn:x\""] {
+                let set = format!("{set}<{rep} id=\"{id}\" bandwidth=\"{up}\"/>");
+                let text = mpd_with("", "", &set, "", "");
+                seen += usize::from(naive_escape(&text, rel).is_some());
+                let at = u("http://h.test/a/m.mpd");
+                // Ce que donne la Representation saine `v1` : du plan.
+                let t = ma_dash::Template::parse(media);
+                let planned: Vec<String> = t
+                    .iter()
+                    .filter_map(|t| t.expand("v1", 1, 200, 0))
+                    .map(|v| at.join(&v).unwrap().to_string())
+                    .collect();
+                let urls: Vec<&str> = planned.iter().map(String::as_str).collect();
+                let rels: Vec<String> = planned
+                    .iter()
+                    .map(|x| safe_rel(&u(x)).unwrap().to_str().unwrap().to_owned())
+                    .collect();
+                let rels: Vec<&str> = rels.iter().map(String::as_str).collect();
+                let from = format!("{media}, {id}, {rep}");
+                let c = confine_mpd(&text, rel, &rels, &[]).text;
+                let p = naive_escape(c.as_deref().unwrap_or(&text), rel);
+                escapes.extend(p.map(|p| format!("contrôle, {from} : {p}")));
+                for plan in [None, Some(&urls[..])] {
+                    let r = rewrite_mpd(&text, at.as_str(), plan).unwrap().text;
+                    let p = naive_escape(r.as_deref().unwrap_or(&text), rel);
+                    escapes.extend(p.map(|p| format!("réécrit, {from} : {p}")));
+                }
+            }
+        }
+    }
+    assert!(seen >= 20, "l'oracle voit les sorties : {seen}");
+    assert_eq!(escapes, Vec::<String>::new());
+}
+
+/// `$` du serveur et `@id` ordinaires : la règle ne casse pas les copies courantes.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn ordinary_ids_beside_dollars() {
+    let run = |media: &str, id: &str, url: &str| {
+        let set = format!("<SegmentTemplate media=\"{media}\"/>");
+        let text = mpd_with("", "", &set, "", "").replace("id=\"v0\"", &format!("id=\"{id}\""));
+        let r = rewrite_mpd(&text, "http://h.test/a/m.mpd", Some(&[url])).unwrap();
+        assert_eq!(r.refused, Vec::new(), "{media}, {id}");
+        let out = r.text.unwrap_or(text);
+        let i = out.find("media=\"").unwrap() + 7;
+        out[i..].split('"').next().unwrap().to_owned()
+    };
+    let same = |m: &str, id: &str, url: &str| assert_eq!(run(m, id, url), m);
+    same(
+        "$RepresentationID$/$Number$",
+        "video_1",
+        "http://h.test/a/video_1/7",
+    );
+    same(
+        "p$$q/$Bandwidth$/$Number$",
+        "v0",
+        "http://h.test/a/p$q/100/7",
+    );
+    same(
+        "p$$q/$RepresentationID$/$Number$",
+        "v0",
+        "http://h.test/a/p$q/v0/7",
+    );
+    // `$` dans l'identifiant : il pourrait nommer l'identifiant d'une passe suivante, refusé.
+    let set = "<SegmentTemplate media=\"$RepresentationID$/$Number$\"/>";
+    let text = mpd_with("", "", set, "", "").replace("id=\"v0\"", "id=\"v$1\"");
+    let r = rewrite_mpd(
+        &text,
+        "http://h.test/a/m.mpd",
+        Some(&["http://h.test/a/v1/7"]),
+    )
+    .unwrap();
+    assert_eq!(r.refused.len(), 1);
+    assert!(r.text.unwrap().contains(REFUSED_URI));
+}
+
+/// Emplacements du MPD et de la destination que des lecteurs lisent autrement que le disque : la
+/// copie est refusée avec sa cause ; ailleurs, rien ne sort.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn hostile_locations_refused() {
+    use LocationCause::{Cut, Dots, Identifier};
+    let text = mpd_with(
+        "",
+        "",
+        "",
+        "<SegmentList><SegmentURL media=\"../../../secret.mp4\"/></SegmentList>",
+        "",
+    );
+    for (root, dir, want) in [
+        (ROOT, "x%3Fy/c/d", Some((Cut, false))),
+        (ROOT, "x%23y/c/d", Some((Cut, false))),
+        (ROOT, "c/x%3fy/d", Some((Cut, false))),
+        (ROOT, "%252e%252E/c/d", Some((Dots, false))),
+        (ROOT, "c/%2509.%2509./d", None),
+        (ROOT, "c/.%09./d", Some((Dots, false))),
+        (ROOT, "c/x%5C..%5C../d", Some((Dots, false))),
+        (ROOT, "c/x%5Cy/d", None),
+        (ROOT, "c/$Time$/d", Some((Identifier, false))),
+        ("/home/demo/copie #1", "b/c/d", Some((Cut, true))),
+        ("/home/demo?/copie", "b/c/d", Some((Cut, true))),
+        ("/home/%2e%2e/copie", "b/c/d", Some((Dots, true))),
+        (
+            "/home/$RepresentationID$/copie",
+            "b/c/d",
+            Some((Identifier, true)),
+        ),
+        ("/home/demo/copie & 100 % (é) : $1;|", "b/c/d", None),
+        (ROOT, "b/c/d", None),
+        (ROOT, "b%20c/100%25/d:e", None),
+    ] {
+        let at = u(&format!("http://h.test/{dir}/m.mpd"));
+        let rel = safe_rel(&at).unwrap();
+        let from = format!("{root}, {dir}");
+        if matches!(want, Some((Cut, _))) {
+            let p = naive_escape_from(&text, root, rel.to_str().unwrap());
+            assert!(p.is_some(), "l'oracle voit la sortie : {from}");
+        }
+        let cause = |r: Result<(), CopyError>| match r {
+            Err(CopyError::MpdLocation { cause, destination }) => Some((cause, destination)),
+            Err(e) => panic!("{from} : {e:?}"),
+            Ok(()) => None,
+        };
+        let secret = at.join("../../../secret.mp4").unwrap();
+        let planned = safe_rel(&secret).unwrap();
+        let rels = [planned.to_str().unwrap()];
+        let c = confine_under(root, &text, rel.to_str().unwrap(), &rels, &[]);
+        if let Ok(c) = &c {
+            let out = c.text.as_deref().unwrap_or(&text);
+            let p = naive_escape_from(out, root, rel.to_str().unwrap());
+            assert_eq!(p, None, "{from}");
+        }
+        assert_eq!(cause(c.map(|_| ())), want, "contrôle : {from}");
+        let known = check_mpd_location(&rel, Path::new(root));
+        assert_eq!(cause(known), want, "avant tout téléchargement : {from}");
+        // Dès le plan, pour ce qui vient de l'adresse.
+        let r = rewrite_mpd(&text, at.as_str(), Some(&[secret.as_str()])).map(|_| ());
+        assert_eq!(cause(r), want.filter(|(_, dest)| !dest), "plan : {from}");
+    }
+    // « \ » dans le nom même du MPD : un dossier pour certains.
+    let named = |n: &str| check_mpd_location(Path::new(n), Path::new(ROOT));
+    assert!(matches!(
+        named("h.test/a/x\\..\\..\\m.mpd"),
+        Err(CopyError::MpdLocation { cause: Dots, .. })
+    ));
+    assert!(named("h.test/a/m?x#.mpd").is_ok());
+}
+
+/// « : » dans le premier composant d'un relatif : lu comme un schéma, toujours écrit après « ./ ».
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn colon_never_reads_as_a_scheme() {
+    for name in ["1:a/i.mp4", "é:i.mp4"] {
+        let list = format!("<SegmentList><SegmentURL media=\"{name}\"/></SegmentList>");
+        let text = mpd_with("", "", "", &list, "");
+        let url = u("http://h.test/a/").join(name).unwrap();
+        let r = rewrite_mpd(&text, "http://h.test/a/m.mpd", Some(&[url.as_str()])).unwrap();
+        let out = r.text.unwrap();
+        assert!(out.contains("media=\"./"), "{out}");
+        let rel = safe_rel(&url).unwrap();
+        let rels = [rel.to_str().unwrap()];
+        assert!(
+            confine_mpd(&out, "h.test/a/m.mpd", &rels, &[])
+                .text
+                .is_none()
+        );
+        assert!(
+            confine_mpd(&text, "h.test/a/m.mpd", &rels, &[])
+                .text
+                .is_some()
+        );
+    }
+}
+
+/// Adresse distante à `%xx` qui n'est pas de l'UTF-8 : gardée ; un « .. » encodé, jamais.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn remote_non_utf8_escape_kept() {
+    let run = |v: &str| {
+        let xml = format!("<Location>{v}</Location>");
+        let text = mpd_with(&xml, "", "", "", "");
+        let r = rewrite_mpd(&text, "http://h.test/a/m.mpd", Some(&[])).unwrap();
+        let out = r.text.unwrap_or_else(|| text.clone());
+        let c = confine_mpd(&text, "h.test/a/m.mpd", &[], &[]);
+        (out == text, c.text.is_none())
+    };
+    assert_eq!(run("https://l.test/w?a=%E9&amp;b=%FF/%E9"), (true, true));
+    assert_eq!(run("https://l.test/w?a=/%2e%2E/"), (false, false));
+}
+
+/// Valeur absente, lue vide par certains : `.$RepresentationID$.` devient « .. ».
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn empty_value_never_makes_a_climb() {
+    let rel = "h.test/a/m.mpd";
+    for name in ["$RepresentationID$", "$Bandwidth$", "$Number$"] {
+        let media = format!("{}secret.mp4", format!(".{name}./").repeat(4));
+        let set = format!("<SegmentTemplate media=\"{media}\"/>");
+        let text = mpd_with("", "", &set, "", "");
+        let c = confine_mpd(
+            &text,
+            rel,
+            &["h.test/a/.v0./.v0./.v0./.v0./secret.mp4"],
+            &[],
+        );
+        assert!(c.text.is_some_and(|t| t.contains(REFUSED_URI)), "{name}");
+        let r = rewrite_mpd(&text, "http://h.test/a/m.mpd", None).unwrap();
+        assert!(r.text.is_some_and(|t| t.contains(REFUSED_URI)), "{name}");
+    }
+}
+
+/// Dossier à « ? » ou « # » encodé dans un texte relatif : un lecteur qui le décode y coupe sa
+/// base, il ne compte donc pas dans la profondeur.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn encoded_cut_gives_no_depth() {
+    for (v, climb, end) in [
+        ("x%3Fy/c/d/", 0, 0),
+        ("x%23y/../i.mp4", 1, -1),
+        ("b/x%3fy/c/", 0, 1),
+        ("b/i%3F.mp4", 0, 1),
+        ("b/c/", 0, 2),
+    ] {
+        let s = super::Steps::of(v).unwrap();
+        assert_eq!((s.climb, s.end), (climb, end), "{v}");
+    }
 }

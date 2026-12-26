@@ -19,6 +19,12 @@
 //!   requête, ni segment vide) et ne remonte pas au-dessus de la destination même sans les `BaseURL`
 //!   qui le précèdent, et sans identifiant `$…$` hors d'un modèle ([`names_identifier`]) ; une
 //!   adresse absolue, sous sa forme canonique ([`canonical`]). À défaut : absolu, ou refusé.
+//! - **Valeurs insérées** : un modèle ne reste local que si toute valeur qu'un lecteur pourrait y
+//!   insérer (chaque `@id` et chaque `@bandwidth` à sa portée, lus ou non par le modèle) est
+//!   inoffensive par elle-même : des chiffres, ou un identifiant sans séparateur, « % », « : » ni
+//!   « $ ». Aucune passe de substitution ne peut alors en faire sortir, quel que soit leur ordre.
+//! - **Emplacement** ([`check_location`]) : un MPD rangé sous un chemin que des lecteurs coupent
+//!   (« ? », « # »), substituent (`$Time$`) ou réduisent (`%2e%2e`) est refusé en entier.
 //! - **Refus** : `file:`, sortie au-dessus de la racine du serveur, URI illisible ou trop longue,
 //!   modèle invalide, `@id` qui change le chemin ([`path_safe_id`]), valeur qui finirait un encodage
 //!   (`%$Number$E`) ; ce qui dépend d'une `BaseURL` refusée l'est aussi.
@@ -26,10 +32,10 @@
 //!   [`MAX_WORK_BYTES`] octets d'URI examinés ; annulable.
 
 use super::{
-    Allowed, BudgetCause, Class, CopyError, MAX_REL_DEPTH, MAX_URI_BYTES, Output, Planned,
-    REFUSED_URI, Rewritten, Seg, SpanRole, TemplateVars, Ticker, UriSpan, cancelled, classify,
-    host_seg, local_walk, net_error, over, percent_decode, refused_url, rel_segs, relative,
-    safe_rel, same_resource, web,
+    Allowed, BudgetCause, Class, CopyError, LocationCause, MAX_REL_DEPTH, MAX_URI_BYTES, Output,
+    Planned, REFUSED_URI, Rewritten, Seg, SpanRole, TemplateVars, Ticker, UriSpan, cancelled,
+    classify, host_seg, local_walk, net_error, over, percent_decode, refused_url, rel_segs,
+    relative, safe_rel, same_resource, web,
 };
 use std::collections::HashSet;
 use std::ops::Range;
@@ -48,6 +54,8 @@ use url::Url;
 const MAX_WORK_BYTES: u64 = 4 << 30;
 const WORK_STEP: u64 = 64;
 const WORK_TRIAL: usize = 1 << 10;
+/// Travail entre deux lectures du jeton d'annulation.
+const CANCEL_WORK: u64 = 64 << 10;
 
 /// Valeurs de `$Number$` et `$Time$` d'un développement d'essai. Avec une valeur de `OTHER`, tous
 /// les chiffres de la variable changent, et rien d'autre : sa place s'en déduit, quels que soient
@@ -277,7 +285,9 @@ fn values(name: &str, from: usize, at: usize) -> impl Iterator<Item = u64> + '_ 
 /// Travail fait, borné et annulable.
 struct Work<'a> {
     left: u64,
-    ticker: Ticker<'a>,
+    /// Travail depuis la dernière lecture du jeton.
+    unread: u64,
+    cancel: &'a AtomicBool,
     on: &'a Url,
 }
 
@@ -285,18 +295,24 @@ impl<'a> Work<'a> {
     fn new(cancel: &'a AtomicBool, on: &'a Url) -> Work<'a> {
         Work {
             left: MAX_WORK_BYTES,
-            ticker: Ticker { n: 0, cancel },
+            unread: 0,
+            cancel,
             on,
         }
     }
 
     fn spend(&mut self, bytes: usize) -> Result<(), CopyError> {
-        if self.ticker.tick() {
-            return Err(cancelled(self.on));
+        let spent = WORK_STEP + bytes as u64;
+        self.unread += spent;
+        if self.unread >= CANCEL_WORK {
+            self.unread = 0;
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(cancelled(self.on));
+            }
         }
         self.left = self
             .left
-            .checked_sub(WORK_STEP + bytes as u64)
+            .checked_sub(spent)
             .ok_or_else(|| over(BudgetCause::Rewrite, false))?;
         Ok(())
     }
@@ -418,7 +434,8 @@ fn names_identifier(v: &str) -> bool {
 }
 
 /// Pas d'un chemin relatif, comptés sur le texte : dossiers remontés au plus haut, et profondeur
-/// finale. Un « .. » encodé remonte (lecteur d'URL) sans qu'aucun lecteur n'en descende.
+/// finale. Un « .. » encodé remonte (lecteur d'URL) sans qu'aucun lecteur n'en descende ; un dossier
+/// à « ? » ou « # » encodé, et ce qui le suit, ne descend pas (un lecteur qui le décode y coupe).
 #[derive(Clone, Copy)]
 struct Steps {
     climb: usize,
@@ -427,7 +444,8 @@ struct Steps {
 
 impl Steps {
     /// `None` : texte que deux lecteurs liraient différemment (absolu, « \ », requête, fragment,
-    /// segment vide, caractère de contrôle, séparateur encodé).
+    /// segment vide, caractère de contrôle, séparateur encodé, « : » qui se lirait comme un
+    /// schéma).
     fn of(v: &str) -> Option<Steps> {
         if v.is_empty() {
             return Some(Steps { climb: 0, end: 0 });
@@ -435,7 +453,11 @@ impl Steps {
         if v.contains(['\\', '?', '#']) || v.chars().any(char::is_control) {
             return None;
         }
+        if v.split('/').next().is_some_and(|s| s.contains(':')) {
+            return None;
+        }
         let (mut end, mut low) = (0isize, 0isize);
+        let mut cut = false;
         let mut segs = v.split('/').peekable();
         while let Some(s) = segs.next() {
             let last = segs.peek().is_none();
@@ -446,13 +468,14 @@ impl Steps {
             if d.contains(['/', '\\']) || d.chars().any(char::is_control) {
                 return None;
             }
+            cut |= d.contains(['?', '#']);
             match &*d {
                 "." => {}
                 ".." => {
                     end -= 1;
                     low = low.min(end);
                 }
-                _ if last => {}
+                _ if last || cut => {}
                 _ => end += 1,
             }
         }
@@ -476,18 +499,40 @@ fn under(depth: Floor, v: &str) -> Floor {
     Some(depth.min(depth.saturating_add_signed(steps.end)))
 }
 
-/// Profondeur du dossier où le MPD est rangé, `rel` sous la destination. Un chemin (`whole`) qui
-/// nomme un identifiant fait refuser le MPD : certains lecteurs le substitueraient là aussi, sous
-/// chaque URI.
-fn location(rel: Option<&str>, whole: Option<&str>, on: &Url) -> Result<Floor, CopyError> {
-    match (rel, whole) {
-        (Some(_), Some(w)) if names_identifier(w) => {
-            let detail = "identifiant de modèle dans le chemin du MPD";
-            Err(net_error(NetErrorKind::Protocol, on, detail).into())
-        }
-        (Some(r), Some(_)) => Ok(Some(r.matches('/').count())),
-        _ => Ok(None),
+/// Refuse un dossier de MPD (`path` : son chemin sous la destination, ou `destination` elle-même)
+/// que des lecteurs liraient autrement que le disque ([`super::check_mpd_location`]).
+pub(super) fn check_location(path: &Path, destination: bool) -> Result<(), CopyError> {
+    let refused = |cause| Err(CopyError::MpdLocation { cause, destination });
+    let whole = path.to_string_lossy();
+    if names_identifier(&whole) {
+        return refused(LocationCause::Identifier);
     }
+    // Le nom du MPD ne fait pas partie du dossier où se collent ses URI.
+    let dir = if destination {
+        &*whole
+    } else {
+        whole.rsplit_once(['/', '\\']).map_or("", |(d, _)| d)
+    };
+    if dir.contains(['?', '#']) {
+        return refused(LocationCause::Cut);
+    }
+    let climbs = |s: &str| {
+        let s: String = s.chars().filter(|c| !c.is_control()).collect();
+        let d = percent_decode(&s).unwrap_or(s);
+        d == "." || d == ".."
+    };
+    if dir.split(['/', '\\']).any(climbs) {
+        return refused(LocationCause::Dots);
+    }
+    Ok(())
+}
+
+/// Profondeur du dossier où le MPD est rangé, `rel` sous la destination, si aucun lecteur ne la lit
+/// autrement.
+fn location(rel: Option<&str>) -> Result<Floor, CopyError> {
+    let Some(r) = rel else { return Ok(None) };
+    check_location(Path::new(r), false)?;
+    Ok(Some(r.matches('/').count()))
 }
 
 /// Vrai si l'adresse absolue `v` se lit partout comme une adresse `http(s)` : schéma en minuscules,
@@ -500,7 +545,7 @@ fn canonical(v: &str) -> bool {
         && !rest.contains(|c: char| c.is_whitespace() || c.is_control())
         && !rest
             .split(['/', '?', '#'])
-            .any(|s| percent_decode(s).is_none_or(|d| d == ".."))
+            .any(|s| s.to_ascii_lowercase().replace("%2e", ".") == "..")
 }
 
 /// Vrai si `v` peut rester comme URI distante : adresse canonique, ou identifiant d'un schéma
@@ -515,6 +560,13 @@ fn stays_remote(v: &str) -> bool {
         && !ma_dash::reads_as_file(v)
 }
 
+/// Vrai si le modèle `text`, ses variables lues vides (`@id` ou `@bandwidth` absents), porte un
+/// « .. » que son auteur n'a pas écrit : `.$RepresentationID$.`.
+fn climbs_when_empty(text: &str) -> bool {
+    text.split('/')
+        .any(|s| s.contains('$') && s.split('$').step_by(2).collect::<String>() == "..")
+}
+
 /// Une valeur et, si c'est un modèle, de quoi la développer.
 struct Model<'a> {
     text: &'a str,
@@ -522,7 +574,7 @@ struct Model<'a> {
 }
 
 impl<'a> Model<'a> {
-    /// `None` : modèle invalide, ou dont une valeur change le chemin.
+    /// `None` : modèle invalide, ou dont une valeur, absente comprise, change le chemin.
     fn new(text: &'a str, vars: Option<&'a TemplateVars>) -> Option<Model<'a>> {
         let Some(vars) = vars else {
             return Some(Model {
@@ -533,6 +585,7 @@ impl<'a> Model<'a> {
         let t = Template::parse(text).ok()?;
         if vars.doubtful
             || t.splits_escape()
+            || climbs_when_empty(text)
             // Le nom seul suffit (`$$RepresentationID$$`) : un lecteur le substitue sans lire `$$`.
             || (text.to_ascii_lowercase().contains("representationid")
                 && !vars.rep_ids.iter().all(|id| path_safe_id(id)))
@@ -968,7 +1021,7 @@ pub(super) fn rewrite(
     let top = Level {
         url: base.clone(),
         place: rel_segs(stored).map_or(Place::Refused, Place::Local),
-        floor: location(rel, rel, stored)?,
+        floor: location(rel)?,
     };
     let local = |r: &Range<usize>| rw.needed.as_ref().is_none_or(|n| n.contains(&r.start));
     let step = &mut |up: &Level, r: &Range<usize>| {
@@ -1248,7 +1301,8 @@ pub(super) fn confine(
     // Tout le chemin compte, destination comprise.
     let whole = base.to_file_path().unwrap_or_default();
     let rel = whole.strip_prefix(allowed.root).ok().and_then(Path::to_str);
-    let floor = location(rel, whole.to_str(), origin)?;
+    check_location(allowed.root, true)?;
+    let floor = location(rel)?;
     let top = Some(Spot {
         url: base.clone(),
         floor,

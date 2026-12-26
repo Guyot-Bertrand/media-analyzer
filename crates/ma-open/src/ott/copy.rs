@@ -355,6 +355,37 @@ pub enum CopyError {
         cause: BudgetCause,
         master: bool,
     },
+    /// MPD qui serait rangé à un endroit que des lecteurs lisent autrement que le disque : ses URI
+    /// relatives y sortiraient de la destination. `destination` : la cause est dans le dossier
+    /// choisi (un autre convient) ; sinon dans l'adresse du MPD ([`check_mpd_location`]).
+    MpdLocation {
+        cause: LocationCause,
+        destination: bool,
+    },
+}
+
+/// Ce qui, dans le chemin d'un MPD copié, change de sens d'un lecteur à l'autre
+/// ([`CopyError::MpdLocation`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocationCause {
+    /// « ? » ou « # » : le chemin y est coupé, comme une URL (`FFmpeg`).
+    Cut,
+    /// Identifiant de modèle (`$RepresentationID$`…), substitué dans tout le chemin (`FFmpeg`).
+    Identifier,
+    /// Dossier qui se lit « . » ou « .. » une fois décodé (`%2e%2e`) ou sans caractère de contrôle.
+    Dots,
+}
+
+/// Vérifie qu'un MPD peut être rangé en `manifest` ([`CopyPlan::manifest`]) sous `dest` : à appeler
+/// dès le plan, avant tout téléchargement ; [`run_copy`] le refait avant sa première requête.
+///
+/// # Errors
+/// [`CopyError::MpdLocation`] ; [`CopyError::Io`] si `dest` est relatif et le dossier courant
+/// illisible.
+pub fn check_mpd_location(manifest: &Path, dest: &Path) -> Result<(), CopyError> {
+    let root = std::path::absolute(dest).map_err(CopyError::Io)?;
+    mpd::check_location(manifest, false)?;
+    mpd::check_location(&root, true)
 }
 
 /// Borne du budget de lecture d'un manifeste atteinte ([`CopyError::ManifestBudget`]).
@@ -2197,7 +2228,8 @@ fn sweep_orphan_parts(dest: &Path) {
 /// # Errors
 /// `CopyError::Net` de genre `Cancelled` si `cancel` est levé (fichiers complets gardés, aucun
 /// `.part`, pas de fichier d'origine) ; `NoSpace` au-delà du budget ou disque plein (fichiers
-/// complets gardés) ; `CopyError::Io` si une playlist ou l'origine ne peut être écrite.
+/// complets gardés) ; `CopyError::Io` si une playlist ou l'origine ne peut être écrite ; `MpdLocation`,
+/// avant toute requête et toute écriture, si un MPD ne peut pas être rangé là sans risque.
 #[allow(clippy::too_many_lines)] // fils, surveillance et écritures finales
 pub fn run_copy(
     client: &HttpClient,
@@ -2208,6 +2240,9 @@ pub fn run_copy(
     cancel: &AtomicBool,
     progress: &(dyn Fn(CopyProgress) + Sync),
 ) -> Result<CopyOutcome, CopyError> {
+    if plan.format == ManifestKind::Dash {
+        check_mpd_location(&plan.manifest, dest)?;
+    }
     let written: HashSet<&Path> = plan.rewrites.iter().map(|(r, _, _)| r.as_path()).collect();
     let fetch: Vec<(usize, &CopyItem)> = plan
         .items

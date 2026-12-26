@@ -444,24 +444,20 @@ fn extractor_and_model_agree_on_the_corpus() {
 #[covers("NET.DL.03")]
 #[test]
 fn doubtful_templates_are_flagged() {
-    for (stray, id, bandwidth) in [
+    // Une seule valeur dangereuse suffit pour tout modèle à identifiant : l'une peut nommer l'autre.
+    for (stray, want) in [
+        ("<x:Representation xmlns:x=\"urn:x\" id=\"..\"/>", true),
         (
-            "<x:Representation xmlns:x=\"urn:x\" id=\"..\"/>",
-            true,
-            false,
-        ),
-        ("<REPRESENTATION ID=\"a/b\"/>", true, false),
-        ("<Representation id=\"a\" id=\"..\"/>", true, false),
-        (
-            "<Representation id=\"a\" bandwidth=\"../..\"/>",
-            false,
+            "<x:Representation xmlns:x=\"urn:x\" id=\"$Bandwidth$\"/>",
             true,
         ),
+        ("<REPRESENTATION ID=\"a/b\"/>", true),
+        ("<Representation id=\"a\" id=\"..\"/>", true),
+        ("<Representation id=\"a\" bandwidth=\"../..\"/>", true),
         // Lue par le modèle : dans `rep_scope`, à l'appelant de juger.
-        ("<Representation id=\"..\" bandwidth=\"1\"/>", false, false),
+        ("<Representation id=\"..\" bandwidth=\"1\"/>", false),
         (
             "<x:Representation xmlns:x=\"urn:x\" id=\"v1\" bandwidth=\"5\"/>",
-            false,
             false,
         ),
     ] {
@@ -473,7 +469,7 @@ fn doubtful_templates_are_flagged() {
             .iter()
             .map(|u| u.doubtful)
             .collect();
-        assert_eq!(flags, [id, bandwidth, false], "{stray}");
+        assert_eq!(flags, [want, want, false], "{stray}");
     }
 }
 
