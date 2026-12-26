@@ -622,6 +622,7 @@ impl<'a> Segmenter<'a> {
             let pos = Pos {
                 line: u.line,
                 end_line: u.line,
+                start: 0,
                 path: crate::ElementPath(format!("{}/SegmentURL[{i}]", d.pos.path.0)),
             };
             findings.push(malformed(

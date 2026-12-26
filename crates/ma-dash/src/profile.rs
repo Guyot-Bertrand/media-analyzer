@@ -37,6 +37,7 @@ pub(crate) fn check(mpd: &Mpd, emit: &mut Emit<'_>) {
     let pos = Pos {
         line: mpd.pos.line,
         end_line: mpd.pos.line,
+        start: mpd.pos.start,
         path: ElementPath("MPD@profiles".to_owned()),
     };
     for p in &mpd.profiles {

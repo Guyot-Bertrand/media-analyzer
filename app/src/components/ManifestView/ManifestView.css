@@ -292,6 +292,97 @@
   cursor: pointer;
 }
 
+/* MPD (UI.DASH.MANIFEST.01) : chevron de repli, fin d'un élément replié ; segments calculés (trame de
+   points, « C »), jamais une couleur d'état. */
+.mf-mpd .mf-scroller {
+  tab-size: 2;
+}
+
+.mf-file {
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 8px;
+  border-radius: 4px;
+  background: var(--accent-bg);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+
+.mf-note {
+  color: var(--text-2);
+}
+
+.mf-fold {
+  width: 13px;
+  height: 100%;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-3);
+  user-select: none;
+}
+
+.mf-fold[data-fold],
+.mf-folded {
+  cursor: pointer;
+}
+
+.mf-folded {
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: var(--radius-badge);
+  background: var(--bg-3);
+  color: var(--text-2);
+  user-select: none;
+}
+
+.mf-row.mf-comp {
+  width: 100%;
+}
+
+.mf-row.mf-comp:not(.mf-active),
+.mf-comp-sample {
+  background: radial-gradient(var(--origin-computed-dot) 1px, transparent 1.3px) 0 0 / 6px 6px;
+}
+
+.mf-comp-sample {
+  padding: 0 4px;
+}
+
+.mf-comp .mf-text {
+  min-width: 0;
+  gap: 2ch;
+  color: var(--origin-computed);
+}
+
+.mf-comp .mf-chip,
+.mf-comp-sample .mf-chip {
+  border-color: var(--origin-computed);
+  color: var(--origin-computed);
+}
+
+.mf-comp-uri {
+  min-width: 12ch;
+  display: inline-flex;
+}
+
+.mf-comp-head {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mf-comp-tail {
+  max-width: 80ch;
+  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mf-comp-value {
+  flex: none;
+}
+
 .mf-legend {
   height: 24px;
   flex: none;

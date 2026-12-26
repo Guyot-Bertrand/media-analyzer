@@ -277,7 +277,7 @@ export function AppShell(): JSX.Element {
           manifest,
           reconstructed,
           openManifest: (pos) => {
-            store.getState().showManifest(pos.playlist, pos.line);
+            store.getState().showManifest(pos.playlist, pos.line, pos.path);
             setChosenTab("manifest");
           },
         };

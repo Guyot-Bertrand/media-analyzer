@@ -138,6 +138,7 @@ pub fn base_url_findings_cancellable(
                 pos: Pos {
                     line: mpd.pos.line,
                     end_line: mpd.pos.end_line,
+                    start: mpd.pos.start,
                     path: ElementPath("MPD".to_owned()),
                 },
                 def: &DASH_FINDINGS_CAPPED,

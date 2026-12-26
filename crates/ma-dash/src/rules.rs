@@ -132,6 +132,7 @@ fn at(pos: &Pos, suffix: &str) -> Pos {
     Pos {
         line: pos.line,
         end_line: pos.end_line,
+        start: pos.start,
         path: ElementPath(format!("{}{suffix}", pos.path.0)),
     }
 }
@@ -860,6 +861,7 @@ fn shared_timeline(
         Pos {
             line,
             end_line: line,
+            start: 0,
             path,
         }
     };
@@ -987,6 +989,7 @@ fn timeline_checks(
         let spos = Pos {
             line: s.line,
             end_line: s.line,
+            start: 0,
             path: spath.path.clone(),
         };
         if s.d == 0 {

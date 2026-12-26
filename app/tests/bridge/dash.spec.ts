@@ -376,3 +376,119 @@ test("an unreadable index: Segments opens and says so, no stream tab, nothing to
   await expect(page.locator("#tab-transport")).toHaveCount(1);
   await expect(page.locator("#tab-bitrate")).toHaveCount(1);
 });
+
+const mpdLines = (page: Page): Locator => page.getByTestId("mf-line");
+/** Lignes du MPD à l'écran, telles que rendues : une ligne coupée à la largeur de la vue est recollée. */
+const mpdText = (page: Page): Promise<string[]> =>
+  mpdLines(page).evaluateAll((els) => {
+    const out = new Map<string, string>();
+    for (const e of els) {
+      const line = e.getAttribute("data-line") ?? "";
+      out.set(line, (out.get(line) ?? "") + (e.querySelector('[data-testid="mf-text"]')?.textContent ?? ""));
+    }
+    return [...out.values()];
+  });
+
+test("the Manifest view of an MPD: exact text, computed segments of the chosen Representation, folding", async ({ app }) => {
+  covers("UI.DASH.MANIFEST.01");
+  test.setTimeout(120_000);
+  const { page } = app;
+  const layout = dashLayout("dash_template_time");
+  const source = readFileSync(mpdFile("dash_template_time"), "utf8").replace(/\n$/, "").split("\n");
+  const at = (needle: string, nth = 0): number => source.flatMap((l, i) => (l.includes(needle) ? [i + 1] : []))[nth] ?? 0;
+  // Le MPD entier à l'écran.
+  await page.setViewportSize({ width: 1920, height: 2200 });
+  await app.openPath(mpdFile("dash_template_time"));
+  await ready(page);
+  await page.locator("#tab-manifest").click();
+  // Aucune Representation choisie : le texte seul, et quoi faire.
+  await expect(page.getByTestId("mf-file")).toHaveText(layout.mpd);
+  await expect(page.getByTestId("mf-computed-note")).toContainText("choisir une Representation dans l'arbre");
+  await expect(page.getByTestId("mf-show-computed")).toHaveCount(0);
+  expect(await mpdText(page)).toEqual(source);
+  expect((await page.getByTestId("mf-no").allTextContents()).filter((no) => no !== "")).toEqual(source.map((_, i) => String(i + 1)));
+  // Celle que l'on choisit dans l'arbre, puis une autre.
+  const videos = layout.representations.filter((r) => r.kind === "video");
+  for (const [k, video] of videos.entries()) {
+    await row(page, `variant:${k}`).click();
+    await expect(page.getByTestId("mf-block")).toContainText(`${video.id} · `);
+    await expect(page.getByTestId("mf-computed")).toHaveCount(video.segments);
+    const uris = await page.getByTestId("mf-computed").evaluateAll((els) => els.map((e) => e.querySelector(".mf-comp-uri")?.textContent ?? ""));
+    expect(uris.map((u) => u.slice(u.lastIndexOf("/") + 1))).toEqual(Array.from({ length: video.segments }, (_, n) => `seg-${video.id}-${n * 25_600}.m4s`));
+    // Sous la ligne de son SegmentTimeline.
+    const above = page.locator(`[data-line="${at("<SegmentTimeline>", k)}"] + [data-testid="mf-block"]`);
+    await expect(above).toHaveCount(1);
+  }
+  await page.getByTestId("mf-show-computed").uncheck();
+  await expect(page.getByTestId("mf-computed")).toHaveCount(0);
+  expect(await mpdText(page)).toEqual(source);
+  // Repli de la Period : les lignes de son bloc partent, celles d'après suivent sans trou.
+  const [open, close] = [at("<Period"), at("</Period>")];
+  await page.locator(`[data-testid="mf-line"][data-line="${open}"]`).getByTestId("mf-fold").click();
+  await expect(page.locator(`[data-testid="mf-line"][data-line="${close - 1}"]`)).toHaveCount(0);
+  expect(await mpdText(page)).toEqual([...source.slice(0, open), ...source.slice(close)]);
+  const boxes = await mpdLines(page).evaluateAll((els) => els.map((e) => e.getBoundingClientRect().top));
+  boxes.slice(1).forEach((top, i) => expect(top - (boxes[i] ?? 0)).toBeCloseTo((boxes[1] ?? 0) - (boxes[0] ?? 0), 0));
+});
+
+test("1 800 computed segments come by pages of 100, on demand", async ({ app }) => {
+  covers("UI.DASH.MANIFEST.01");
+  test.setTimeout(120_000);
+  const { page } = app;
+  const mpd = join(copyOf("dash_template_time"), dashLayout("dash_template_time").mpd);
+  writeFileSync(mpd, readFileSync(mpd, "utf8").replace('mediaPresentationDuration="PT12.0S"', 'mediaPresentationDuration="PT3600S"').replace('r="5"', 'r="1799"'));
+  await app.openPath(mpd);
+  await ready(page);
+  await row(page, "variant:0").click();
+  await page.locator("#tab-manifest").click();
+  await expect(page.getByTestId("mf-block")).toContainText(/1.800 segments calculés/);
+  const area = page.getByTestId("mf-text-area");
+  const count = async (): Promise<number> => Number(await area.getAttribute("aria-rowcount"));
+  const lines = readFileSync(mpd, "utf8").trimEnd().split("\n").length;
+  const wrapped = (await count()) - lines - 102;
+  expect(await page.getByTestId("mf-computed").count()).toBeLessThan(100);
+  // Jusqu'à la suite au clavier : 100 segments, puis la page suivante à sa place.
+  await page.getByTestId("mf-block").click();
+  await page.keyboard.press("ArrowRight");
+  for (let k = 0; k < 101; k++) await page.keyboard.press("ArrowDown");
+  const more = page.getByTestId("mf-more");
+  await expect(more).toHaveClass(/mf-active/);
+  await expect(more).toContainText(/1.700 de plus — afficher la suite/);
+  await page.keyboard.press("Enter");
+  await expect(page.locator('[data-testid="mf-computed"][data-rank="100"]')).toHaveClass(/mf-active/);
+  await expect(more).toHaveCount(0);
+  expect(await count()).toBe(lines + wrapped + 202);
+});
+
+test("an MPD on one line: wrapped to the view, a report message lands on its element", async ({ app }) => {
+  covers("UI.DASH.MANIFEST.01", "RPT.POS.02");
+  test.setTimeout(120_000);
+  const { page } = app;
+  const gone = dashLayout("dash_faults").expects.find((e) => e.id === "dash-segment-unreachable");
+  const mpd = join(copyOf("dash_faults"), dashLayout("dash_faults").mpd);
+  // Assez long pour que l'élément soit loin du début : un commentaire de 200 000 caractères.
+  const source = readFileSync(mpd, "utf8").trimEnd().replace(/[\n\t]+/g, " ").replace("<Period", `<!-- ${"demo ".repeat(40_000)}--><Period`);
+  writeFileSync(mpd, source);
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await app.openPath(mpd);
+  await ready(page);
+  if ((await page.getByTestId("report-view").count()) === 0) await page.keyboard.press("Control+2");
+  await page.getByTestId("report-group").uncheck();
+  await page.getByTestId("report-family").selectOption("dash");
+  await page.getByTestId("report-subfamily").fill("Joignabilité");
+  const message = page.locator('[data-testid="report-row"][data-msg="dash-segment-unreachable"]').first();
+  await expect(message).toBeVisible({ timeout: DASH_TIMEOUT_MS });
+  await expect(message.getByTestId("report-pos-manifest")).toHaveText(gone?.path ?? "?");
+  await message.getByTestId("report-pos-manifest").click();
+  const active = page.locator('[data-testid="mf-line"].mf-active');
+  await expect(active).toBeInViewport({ ratio: 1 });
+  const column = source.indexOf('<Representation id="0"');
+  const from = Number(await active.getAttribute("data-from"));
+  const text = (await active.getByTestId("mf-text").textContent()) ?? "";
+  expect(from).toBeLessThanOrEqual(column);
+  expect(from + text.length).toBeGreaterThan(column);
+  expect(source.slice(from, from + text.length)).toBe(text);
+  // Coupée à la largeur de la vue : rien à faire défiler de côté.
+  const over = await page.getByTestId("mf-scroller").evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(over).toBeLessThanOrEqual(0);
+});

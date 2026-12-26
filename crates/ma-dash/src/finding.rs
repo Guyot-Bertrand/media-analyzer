@@ -12,11 +12,14 @@ use ma_core::{Family, Message, MsgDef, Param, Severity};
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct ElementPath(pub String);
 
-/// Position d'un élément : lignes de début et de fin (à partir de 1) et chemin.
+/// Position d'un élément : lignes de début et de fin (à partir de 1), octet du texte où il commence
+/// et chemin.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Pos {
     pub line: u32,
     pub end_line: u32,
+    /// Octet du « < » de l'élément dans le texte lu ; 0 pour la position formée d'un constat.
+    pub start: u32,
     pub path: ElementPath,
 }
 

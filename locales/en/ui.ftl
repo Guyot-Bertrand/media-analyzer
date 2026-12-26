@@ -2744,3 +2744,35 @@ data-seg-dash-duration-tip = Duration declared by the MPD or the index, or “�
 tr-seg-origin-computed-tip = Segment origin: computed from a SegmentTemplate of the MPD
 bar-period-tip = Thick marks: start of a Period
 report-pos-dash = { $path }, line { $line } of the MPD: open the Manifest view on this element
+
+## Manifest view of an MPD (M8d)
+manifest-show-computed = Show computed segments
+manifest-show-computed-tip = Inserts the computed segments of the Representation selected in the tree below their element, as unnumbered synthetic lines. Unchecked: exact MPD received.
+manifest-computed-tip = Synthetic line: segment computed from a SegmentTemplate, not in the text of the MPD (unnumbered)
+manifest-computed-more = { $count } more — show next
+manifest-computed-capped = calculation stopped at this limit
+manifest-computed-choose = Computed segments: select a Representation in the tree
+manifest-computed-video = Computed segments: video Representations only
+manifest-dash-text = Text of the MPD
+manifest-dash-text-tip = Arrows, Page Up/Down, Home and End to browse; ← and →: collapse and expand the element; Enter on a line with messages: see them in the report
+manifest-dash-copy-tip = Copy the MPD received, URL credentials included (without the computed segments)
+manifest-dash-fold-tip = Collapse or expand the element (← and →)
+manifest-dash-folded = { $n ->
+    [one] { $count } collapsed line
+   *[other] { $count } collapsed lines
+}. Click: expand
+manifest-dash-count-errors = { $n ->
+    [0] no error
+    [one] { $count } error
+   *[other] { $count } errors
+} on the lines of the MPD
+manifest-dash-count-warnings = { $n ->
+    [0] no warning
+    [one] { $count } warning
+   *[other] { $count } warnings
+} on the lines of the MPD
+manifest-dash-count-infos = { $n ->
+    [0] no information
+    [one] { $count } information message
+   *[other] { $count } information messages
+} on the lines of the MPD

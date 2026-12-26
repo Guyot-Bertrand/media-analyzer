@@ -711,6 +711,14 @@ function playlistOf(row: TreeRow): ManifestRef | null {
   return null;
 }
 
+/** Representation d'un MPD (la vue Manifeste montre ses segments calculés), ou `null`. */
+function representationOf(row: TreeRow): ManifestRef | null {
+  const k = row.node?.kind;
+  if (k?.type === "variant" && k.dash != null) return { type: "variant", variant: k.variant };
+  if (k?.type === "rendition" && k.dash != null) return { type: "rendition", rendition: k.rendition };
+  return null;
+}
+
 /** Representation audio d'un MPD : elle s'analyse (table des segments, événements ; DASH.VAR.03). */
 function isAudioRep(row: TreeRow): boolean {
   const k = row.node?.kind;
@@ -986,7 +994,7 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
   // playlist de la vue Manifeste (UI.MANIFEST.01).
   const select = (row: TreeRow): void => {
     const ref = playlistOf(row);
-    if (ref !== null) store.getState().showManifest(ref, null);
+    if (ref !== null) store.getState().showManifest(ref, null, null, representationOf(row));
     if (row.stream !== null) setPicked({ owner: treeOwner, id: row.id });
     selectStream(row);
   };

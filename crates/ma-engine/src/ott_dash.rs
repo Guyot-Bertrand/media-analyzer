@@ -24,8 +24,9 @@ use ma_open::ott::{
 
 use crate::api::{
     AddressingName, AlignmentRow, ApiError, ComputedPage, ComputedSegmentLine, DashContentName,
-    DashRepInfo, ManifestLine, NodeKind, OttFormatName, PeriodMark, PeriodSummary, RequestField,
-    SegmentOriginName, SegmentPlace, SegmentTally, SetSummary, Structure, StructureNode,
+    DashRepInfo, ManifestElement, ManifestLine, NodeKind, OttFormatName, PeriodMark, PeriodSummary,
+    RequestField, SegmentOriginName, SegmentPlace, SegmentTally, SetSummary, Structure,
+    StructureNode,
 };
 use crate::manifest_state::ManifestState;
 use crate::ott::{node, rendition_kind, text_param, uint_param};
@@ -547,31 +548,69 @@ impl Tree<'_> {
 
 // ------------------------------------------------------------------ texte du MPD
 
+/// Éléments situés dans leur ligne (`ManifestLine::elements`), au plus par texte (les premiers) :
+/// borne d'un MPD hostile ; au-delà, le renvoi mène à la ligne.
+const MAX_LINE_ELEMENTS: usize = 20_000;
+
 /// Élément qui commence à une ligne du MPD, et fin de son bloc.
 #[derive(Debug, Default)]
 struct LineMark<'a> {
     path: &'a str,
     fold_end: Option<u32>,
+    /// Tous ceux qui y commencent.
+    all: Vec<&'a MpdPos>,
 }
 
 /// Met sur chaque ligne du MPD l'élément qui y commence (le plus extérieur) et la fin de son bloc.
-pub(crate) fn mark_lines(m: &DashModel, lines: &mut [ManifestLine]) {
+/// `text` : le texte dont viennent ces lignes.
+pub(crate) fn mark_lines(m: &DashModel, text: &str, lines: &mut [ManifestLine]) {
     let mut marks: HashMap<u32, LineMark<'_>> = HashMap::new();
     each_element(m, &mut |p| {
         let mark = marks.entry(p.line).or_insert_with(|| LineMark {
             path: &p.path.0,
             fold_end: None,
+            all: Vec::new(),
         });
+        mark.all.push(p);
         if p.end_line > p.line {
             mark.fold_end = mark.fold_end.max(Some(p.end_line));
         }
     });
-    for (n, l) in (1u32..).zip(lines) {
-        if let Some(mark) = marks.get(&n) {
+    let mut left = MAX_LINE_ELEMENTS;
+    let mut start = 0usize;
+    for ((n, l), raw) in (1u32..).zip(lines).zip(text.split_inclusive('\n')) {
+        if let Some(mark) = marks.get_mut(&n) {
             l.path = Some(mark.path.to_owned());
             l.fold_end = mark.fold_end;
+            if mark.all.len() > 1 && left > 0 {
+                mark.all.sort_by_key(|p| p.start);
+                mark.all.truncate(left);
+                left -= mark.all.len();
+                l.elements = Some(columns(&mark.all, &l.text, start));
+            }
         }
+        start += raw.len();
     }
+}
+
+/// Place de chaque élément dans la ligne `line`, qui commence à l'octet `start` du texte, en un
+/// seul passage (`all` : dans l'ordre du texte).
+fn columns(all: &[&MpdPos], line: &str, start: usize) -> Vec<ManifestElement> {
+    let mut out = Vec::with_capacity(all.len());
+    let (mut at, mut column) = (0usize, 0usize);
+    for p in all {
+        let to = (p.start as usize).saturating_sub(start);
+        let Some(between) = line.get(at..to) else {
+            continue;
+        };
+        column += between.encode_utf16().count();
+        at = to;
+        out.push(ManifestElement {
+            path: p.path.0.clone(),
+            column: u32::try_from(column).unwrap_or(u32::MAX),
+        });
+    }
+    out
 }
 
 /// Chaque élément du modèle, un parent avant ses enfants.

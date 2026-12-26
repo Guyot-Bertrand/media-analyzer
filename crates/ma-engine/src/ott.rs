@@ -1056,6 +1056,7 @@ pub(crate) fn manifest_text(
             infos,
             fold_end: None,
             path: None,
+            elements: None,
         }
     };
     let recon_pair = |segment: u32, p: &ma_open::ott::SegmentPlan| {
@@ -1071,13 +1072,14 @@ pub(crate) fn manifest_text(
             infos: 0,
             fold_end: None,
             path: None,
+            elements: None,
         })
     };
     let mut lines = Vec::with_capacity(original.len());
     let Some(r) = recon else {
         lines.extend(original.iter().enumerate().map(|(k, t)| line_of(k, t)));
         if let Some(model) = m.dash().filter(|_| !original_lines) {
-            ott_dash::mark_lines(model, &mut lines);
+            ott_dash::mark_lines(model, &text, &mut lines);
         }
         return Ok(ManifestText {
             uri,

@@ -1003,12 +1003,16 @@ fn method_table_is_exact() {
 )]
 fn bounds_are_exported_with_their_values() {
     use ma_engine::api as box_api;
-    let expected: [(&str, u64); 40] = [
+    let expected: [(&str, u64); 41] = [
         (
             "SETTINGS_VERSION",
             u64::from(ma_engine::api::SETTINGS_VERSION),
         ),
         ("MAX_PAGE", u64::from(ma_engine::api::MAX_PAGE)),
+        (
+            "MAX_COMPUTED_PAGE",
+            u64::from(ma_engine::api::MAX_COMPUTED_PAGE),
+        ),
         ("MAX_GROUPS", u64::from(ma_engine::api::MAX_GROUPS)),
         ("EXPORT_PAGE", u64::from(ma_engine::api::EXPORT_PAGE)),
         ("MAX_WINDOW", u64::from(ma_engine::MAX_WINDOW)),

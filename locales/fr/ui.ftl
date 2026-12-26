@@ -2744,3 +2744,35 @@ data-seg-dash-duration-tip = Durée déclarée par le MPD ou l'index, ou « ≈
 tr-seg-origin-computed-tip = Origine du segment : calculé d'un SegmentTemplate du MPD
 bar-period-tip = Traits épais : début d'une Period
 report-pos-dash = { $path }, ligne { $line } du MPD : ouvrir la vue Manifeste sur cet élément
+
+## Vue Manifeste d'un MPD (M8d)
+manifest-show-computed = Afficher les segments calculés
+manifest-show-computed-tip = Insère sous leur élément les segments calculés de la Representation choisie dans l'arbre, en lignes synthétiques non numérotées. Décoché : MPD reçu exact.
+manifest-computed-tip = Ligne synthétique : segment calculé d'un SegmentTemplate, absent du texte du MPD (non numérotée)
+manifest-computed-more = { $count } de plus — afficher la suite
+manifest-computed-capped = calcul arrêté à cette borne
+manifest-computed-choose = Segments calculés : choisir une Representation dans l'arbre
+manifest-computed-video = Segments calculés : Representation vidéo seulement
+manifest-dash-text = Texte du MPD
+manifest-dash-text-tip = Flèches, Page préc./suiv., Début et Fin pour parcourir ; ← et → : replier et déplier l'élément ; Entrée sur une ligne à messages : les voir dans le rapport
+manifest-dash-copy-tip = Copier le MPD reçu, identifiants des URL compris (sans les segments calculés)
+manifest-dash-fold-tip = Replier ou déplier l'élément (← et →)
+manifest-dash-folded = { $n ->
+    [one] { $count } ligne repliée
+   *[other] { $count } lignes repliées
+}. Clic : déplier
+manifest-dash-count-errors = { $n ->
+    [0] aucune erreur
+    [one] { $count } erreur
+   *[other] { $count } erreurs
+} sur les lignes du MPD
+manifest-dash-count-warnings = { $n ->
+    [0] aucun avertissement
+    [one] { $count } avertissement
+   *[other] { $count } avertissements
+} sur les lignes du MPD
+manifest-dash-count-infos = { $n ->
+    [0] aucune information
+    [one] { $count } information
+   *[other] { $count } informations
+} sur les lignes du MPD

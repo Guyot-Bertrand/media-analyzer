@@ -384,6 +384,51 @@ fn manifest_text_has_paths_and_folds() {
     assert!(located > 0 && listed as usize >= located);
 }
 
+/// MPD sur une seule ligne : le renvoi du rapport a besoin de la place de chaque élément dans la
+/// ligne (rang UTF-16, un caractère hors du plan de base avant eux).
+#[covers("RPT.POS.02", "UI.DASH.MANIFEST.01")]
+#[test]
+fn elements_of_a_shared_line_have_their_column() {
+    let e = corpus("dash_multiperiod");
+    let one_line = e
+        .mpd()
+        .replace(['\n', '\t'], " ")
+        .replacen("<Period", "<!-- é 𝄞 --><Period", 1);
+    std::fs::write(&e.fx.mpd, &one_line).expect("MPD");
+    let id = e.open();
+    let read = |id| {
+        e.value(
+            e.t.manifest_text(id, ManifestRef::Master, false),
+            JobResult::into_manifest_text,
+        )
+    };
+    let text = read(id);
+    assert_eq!(text.lines.len(), 1);
+    assert_eq!(text.lines[0].text, one_line);
+    let units: Vec<u16> = one_line.encode_utf16().collect();
+    let at = |path: &str| {
+        let all = text.lines[0].elements.as_deref().unwrap_or_default();
+        let el = all.iter().find(|x| x.path == path);
+        let from = el.unwrap_or_else(|| panic!("{path} absent")).column as usize;
+        String::from_utf16(&units[from..]).expect("UTF-16")
+    };
+    assert!(at("MPD").starts_with("<MPD "));
+    assert!(at("Period[0]").starts_with("<Period "));
+    let second = at("Period[1]");
+    assert!(second.starts_with("<Period ") && !second[1..].contains("<Period "));
+    let rep = at("Period[1]/AdaptationSet[0]/Representation[p1-0]");
+    assert!(rep.starts_with("<Representation id=\"p1-0\"") && second.ends_with(&rep));
+    // Une ligne par élément : `path` suffit.
+    let e = corpus("dash_multiperiod");
+    let id = e.open();
+    let text = e.value(
+        e.t.manifest_text(id, ManifestRef::Master, false),
+        JobResult::into_manifest_text,
+    );
+    let shared = text.lines.iter().filter(|l| l.elements.is_some()).count();
+    assert_eq!(shared, 0);
+}
+
 /// Session courante.
 fn id_of(e: &Env) -> SessionId {
     e.t.session().session.expect("session")

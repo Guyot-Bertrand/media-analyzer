@@ -441,6 +441,7 @@ mod tests {
             pos: ma_dash::Pos {
                 line: 1,
                 end_line: 1,
+                start: 0,
                 path: ma_dash::ElementPath(String::new()),
             },
             timescale: None,

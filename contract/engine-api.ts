@@ -24,6 +24,11 @@ export const SETTINGS_VERSION = 1;
 export const MAX_PAGE = 500;
 
 /**
+ * `count` maximal de `computed_segments`.
+ */
+export const MAX_COMPUTED_PAGE = 100;
+
+/**
  * Groupes rendus au plus par `report_groups` (`truncated` au-delà).
  */
 export const MAX_GROUPS = 1000;
@@ -2441,6 +2446,20 @@ path?: string | null, };
 export type ManifestLineKind = { "type": "original", line: number, } | { "type": "reconstructed", segment: number, };
 
 /**
+ * Ajout v1 (M8d) : place d'un élément du MPD dans sa ligne.
+ */
+export type ManifestElement = {
+/**
+ * Écrit comme `ManifestPos::path`.
+ */
+path: string,
+/**
+ * Rang de son « < » dans `ManifestLine::text`, à partir de 0, en unités UTF-16 (indice d'une
+ * chaîne JavaScript).
+ */
+column: number, };
+
+/**
  * Ligne du texte d'une playlist, avec les messages qui la citent : `errors`, `warnings` et
  * `infos` comptent toutes les occurrences du contrôle, enregistrées au rapport ou en sourdine
  * (le rapport filtré sur la ligne en montre la somme : lignes plus `muted`).
@@ -2455,7 +2474,12 @@ fold_end?: number | null,
  * Ajout v1 (M8d) : élément du MPD qui commence à cette ligne (le plus extérieur s'il y en a
  * plusieurs), écrit comme `ManifestPos::path`.
  */
-path?: string | null, };
+path?: string | null,
+/**
+ * Ajout v1 (M8d) : éléments du MPD qui commencent à cette ligne, dans l'ordre du texte, quand
+ * il y en a plusieurs (MPD sur une seule ligne) ; au plus `MAX_LINE_ELEMENTS` par texte.
+ */
+elements?: Array<ManifestElement> | null, };
 
 /**
  * Texte d'une playlist (`Engine::manifest_text`) : texte d'origine intact, lignes

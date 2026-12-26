@@ -377,6 +377,21 @@ pub struct ManifestLine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub path: Option<String>,
+    /// Ajout v1 (M8d) : éléments du MPD qui commencent à cette ligne, dans l'ordre du texte, quand
+    /// il y en a plusieurs (MPD sur une seule ligne) ; au plus `MAX_LINE_ELEMENTS` par texte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub elements: Option<Vec<ManifestElement>>,
+}
+
+/// Ajout v1 (M8d) : place d'un élément du MPD dans sa ligne.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ManifestElement {
+    /// Écrit comme `ManifestPos::path`.
+    pub path: String,
+    /// Rang de son « < » dans `ManifestLine::text`, à partir de 0, en unités UTF-16 (indice d'une
+    /// chaîne JavaScript).
+    pub column: u32,
 }
 
 /// Texte d'une playlist (`Engine::manifest_text`) : texte d'origine intact, lignes

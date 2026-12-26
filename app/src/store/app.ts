@@ -101,6 +101,13 @@ export interface VariantRequest {
 export interface ManifestTarget {
   playlist: ManifestRef;
   line: number | null;
+  /** Élément d'un MPD sur cette ligne (`ManifestPos.path`). */
+  path: string | null;
+  /**
+   * Representation d'un MPD choisie dans l'arbre (ses segments calculés sont montrés) ; gardée quand
+   * un message mène à une ligne. `null` : aucune, ou playlist HLS.
+   */
+  chosen: ManifestRef | null;
   nonce: number;
 }
 
@@ -287,8 +294,11 @@ export interface AppState {
   showBox(scope: BoxScopeRef, offset: number): void;
   /** Demande l'onglet `tab` de la vue centrale. */
   showView(tab: string): void;
-  /** Montre la playlist `playlist` dans la vue Manifeste, à la ligne `line` (`null` : sans ligne). */
-  showManifest(playlist: ManifestRef, line: number | null): void;
+  /**
+   * Montre la playlist `playlist` dans la vue Manifeste, à la ligne `line` (`null` : sans ligne) ; MPD :
+   * sur l'élément `path` de cette ligne ; sans ligne, `chosen` devient la Representation choisie.
+   */
+  showManifest(playlist: ManifestRef, line: number | null, path?: string | null, chosen?: ManifestRef | null): void;
   /** Image `presIdx` de `video` (par défaut : piste de l'image courante, sinon de la sélection). */
   setCurrent(presIdx: number, video?: number): void;
   /** Sélection d'un flux de l'arbre ; une autre piste vidéo y amène l'image courante (image 0). */
@@ -658,8 +668,12 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
       return requestVariant({ kind: "variant", index: variant }, previous, "reconstruct");
     },
 
-    showManifest(playlist, line) {
-      set((cur) => ({ manifestTarget: { playlist, line, nonce: (cur.manifestTarget?.nonce ?? 0) + 1 } }));
+    showManifest(playlist, line, path = null, chosen = null) {
+      set((cur) => {
+        const last = cur.manifestTarget;
+        const kept = line === null ? chosen : (last?.chosen ?? null);
+        return { manifestTarget: { playlist, line, path, chosen: kept, nonce: (last?.nonce ?? 0) + 1 } };
+      });
     },
 
     async cancelVariant() {

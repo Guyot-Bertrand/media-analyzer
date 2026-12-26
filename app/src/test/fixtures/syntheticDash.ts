@@ -1,8 +1,8 @@
 // MPD synthétique (M8d) : l'arbre et la synthèse tels que le moteur les rend pour la maquette
 // `StructureTree` `source="dash"` (deux Period, cinq Representations vidéo, un rendu audio, des
 // sous-titres stpp, un EventStream SCTE-35).
-import type { AlignmentPage, DashRepInfo, NodeState, SegmentPage, SegmentView, Structure, StructureNode, VariantsSummary } from "@contract";
-import { syntheticSegment } from "./syntheticOtt";
+import type { AlignmentPage, ComputedPage, DashRepInfo, ManifestLine, ManifestText, NodeState, SegmentPage, SegmentView, Structure, StructureNode, VariantsSummary } from "@contract";
+import { manifestLine, syntheticSegment } from "./syntheticOtt";
 import { ottVariant } from "./syntheticTree";
 
 type Kind = StructureNode["kind"];
@@ -242,4 +242,84 @@ export function syntheticTwoSets(): { summary: VariantsSummary; alignment: Align
     };
   });
   return { summary, alignment: { variants: [0, 1, 2], shared: [[], [], []], base: 0, bases: [0, 1, 1], total: 6, rows, tolerance_ms: 40 } };
+}
+
+/** Durée (`S@d`) d'un segment de 2 s au timescale 12 800. */
+const TICKS = 25_600;
+
+/**
+ * MPD calqué sur `dash_template_time` (tabulations, attributs de `MPD` sur plusieurs lignes) :
+ * Period 0, `v1080` et `v720` (SegmentTimeline de `segments` segments), Period 1, `v1080-b`.
+ */
+export function syntheticMpdSource(segments = 1800): string {
+  const rep = (id: string, height: number): string[] => [
+    `\t\t\t<Representation id="${id}" mimeType="video/mp4" codecs="avc1.64001e" height="${height}">`,
+    '\t\t\t\t<SegmentTemplate timescale="12800" media="seg-$RepresentationID$-$Time$.m4s" startNumber="1">',
+    "\t\t\t\t\t<SegmentTimeline>",
+    `\t\t\t\t\t\t<S t="0" d="${TICKS}" r="${segments - 1}" />`,
+    "\t\t\t\t\t</SegmentTimeline>",
+    "\t\t\t\t</SegmentTemplate>",
+    "\t\t\t</Representation>",
+  ];
+  const period = (id: string, start: string, reps: string[]): string[] => [
+    `\t<Period id="${id}" start="${start}">`,
+    '\t\t<AdaptationSet id="0" contentType="video">',
+    ...reps,
+    "\t\t</AdaptationSet>",
+    "\t</Period>",
+  ];
+  return [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"',
+    '\tprofiles="urn:mpeg:dash:profile:isoff-live:2011"',
+    '\ttype="static" minBufferTime="PT4.0S">',
+    "\t<BaseURL>https://user:secret@demo-host/vod/?tok=a&amp;b</BaseURL>",
+    ...period("p0", "PT0S", [...rep("v1080", 1080), ...rep("v720", 720)]),
+    ...period("p1", "PT3600S", rep("v1080-b", 1080)),
+    "</MPD>",
+  ].join("\n");
+}
+
+/** Ligne (à partir de 1) de la `nth` ligne de `source` qui contient `needle`. */
+export function mpdLine(source: string, needle: string, nth = 0): number {
+  const at = source.split("\n").flatMap((l, i) => (l.includes(needle) ? [i + 1] : []))[nth];
+  if (at === undefined) throw new Error(`« ${needle} » absent du MPD`);
+  return at;
+}
+
+/** Texte du MPD `source` comme le moteur le rend : une ligne par élément, fin de bloc à la même indentation. */
+export function syntheticMpdText(source: string, over: Record<number, Partial<ManifestLine>> = {}): ManifestText {
+  const lines = source.split("\n");
+  return {
+    uri: "https://demo-host/vod/manifest.mpd",
+    lines: lines.map((text, i) => {
+      const open = /^(\t*)<([A-Za-z]+)/.exec(text);
+      const end = open === null || text.includes("/>") ? -1 : lines.findIndex((l, k) => k > i && l.startsWith(`${open[1] ?? ""}</${open[2] ?? ""}>`));
+      return manifestLine(i + 1, text, {
+        ...(open === null ? {} : { path: `element:${i + 1}` }),
+        ...(end < 0 ? {} : { fold_end: end + 1 }),
+        ...over[i + 1],
+      });
+    }),
+  };
+}
+
+/** Page de segments calculés : `total` segments de 2 s sous `anchor_line`, début `start` dans la présentation. */
+export function computedPage(
+  r: { from: number; count: number },
+  o: { anchor_line: number; total: number; rep?: string; start?: number; capped?: boolean; skip?: (rank: number) => boolean },
+): ComputedPage {
+  const rows: ComputedPage["rows"] = [];
+  for (let rank = r.from; rank < Math.min(o.total, r.from + r.count); rank++) {
+    if (o.skip?.(rank) === true) continue;
+    rows.push({
+      rank,
+      number: rank + 1,
+      time: rank * TICKS,
+      uri: `https://user:secret@demo-host/vod/seg-${o.rep ?? "v1080"}-${rank * TICKS}.m4s`,
+      start_s: (o.start ?? 0) + rank * 2,
+      duration_s: 2,
+    });
+  }
+  return { anchor_line: o.anchor_line, total: o.total, capped: o.capped ?? false, rows };
 }

@@ -108,11 +108,11 @@ pub use methods::{
 pub use ott::{
     AddressingName, AlignmentPage, AlignmentRow, CleanupSummary, ComputedPage, ComputedSegmentLine,
     DashContentName, DashRepInfo, EventKindName, EventOrder, EventPage, EventSourceView, EventView,
-    MAX_COMPUTED_PAGE, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef, ManifestText,
-    NetErrorName, NetFailure, OttEventBucket, OttFormatName, OttMarks, PeriodMark, PeriodSummary,
-    PsiPacketView, RenditionKindName, RenditionSummaryRow, SegmentBrief, SegmentDetail,
-    SegmentMarkName, SegmentOriginName, SegmentPage, SegmentPlace, SegmentStateName, SegmentTally,
-    SegmentView, SetSummary, VariantSummaryRow, VariantsSummary, WorkspaceUsageView,
+    MAX_COMPUTED_PAGE, ManifestElement, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef,
+    ManifestText, NetErrorName, NetFailure, OttEventBucket, OttFormatName, OttMarks, PeriodMark,
+    PeriodSummary, PsiPacketView, RenditionKindName, RenditionSummaryRow, SegmentBrief,
+    SegmentDetail, SegmentMarkName, SegmentOriginName, SegmentPage, SegmentPlace, SegmentStateName,
+    SegmentTally, SegmentView, SetSummary, VariantSummaryRow, VariantsSummary, WorkspaceUsageView,
 };
 pub use report::{
     BoxPosView, CauseRef, FamilyName, FrameRef, Locale, MAX_GROUPS, MAX_PAGE, PidFilter,

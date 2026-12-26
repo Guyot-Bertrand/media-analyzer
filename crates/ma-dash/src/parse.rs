@@ -155,6 +155,7 @@ pub fn parse_str(text: &str, base: &Url) -> Result<(Mpd, Vec<Finding>), DashErro
                 pos: Pos {
                     line: mpd.pos.line,
                     end_line: mpd.pos.end_line,
+                    start: mpd.pos.start,
                     path: ElementPath("MPD".to_owned()),
                 },
                 def: &DASH_FINDINGS_CAPPED,
@@ -266,6 +267,8 @@ struct Frame {
     kind: Kind,
     path: String,
     line: u32,
+    /// Octet du « < » de l'élément.
+    start: u64,
     ranks: HashMap<String, u32>,
     content_start: usize,
 }
@@ -407,6 +410,7 @@ impl Builder<'_> {
         let pos = Pos {
             line: a.line,
             end_line: a.line,
+            start: 0,
             path: ElementPath(path),
         };
         self.emit(
@@ -427,6 +431,7 @@ impl Builder<'_> {
         let pos = Pos {
             line: a.line,
             end_line: a.line,
+            start: 0,
             path: ElementPath(format!("{parent}/{}@d", a.leaf)),
         };
         self.emit(
@@ -580,6 +585,7 @@ impl Builder<'_> {
                     Pos {
                         line,
                         end_line: line,
+                        start: 0,
                         path: ElementPath("MPD".to_owned()),
                     },
                     &DASH_NAMESPACE_LEGACY,
@@ -592,6 +598,7 @@ impl Builder<'_> {
                 kind: Kind::Mpd(Box::new(mpd)),
                 path: "MPD".to_owned(),
                 line,
+                start,
                 ranks: HashMap::new(),
                 content_start,
             });
@@ -678,6 +685,7 @@ impl Builder<'_> {
                 pos: Pos {
                     line,
                     end_line: line,
+                    start: 0,
                     path: ElementPath(path.clone()),
                 },
                 href: href.clone(),
@@ -701,6 +709,7 @@ impl Builder<'_> {
                     Pos {
                         line,
                         end_line: line,
+                        start: 0,
                         path: ElementPath(path.clone()),
                     },
                     &DASH_UNKNOWN_ELEMENT,
@@ -716,6 +725,7 @@ impl Builder<'_> {
             kind,
             path,
             line,
+            start,
             ranks: HashMap::new(),
             content_start,
         });
@@ -729,6 +739,7 @@ impl Builder<'_> {
         let pos = Pos {
             line,
             end_line: line,
+            start: 0,
             path: ElementPath(path.to_owned()),
         };
         if local == "EssentialProperty" {
@@ -777,6 +788,7 @@ impl Builder<'_> {
             kind,
             path: String::new(),
             line,
+            start: 0,
             ranks: HashMap::new(),
             content_start,
         });
@@ -856,6 +868,7 @@ impl Builder<'_> {
             pos: Pos {
                 line: a.line,
                 end_line: a.line,
+                start: 0,
                 path: ElementPath(a.path.clone()),
             },
             scheme: a.string("schemeIdUri").unwrap_or_default(),
@@ -1083,6 +1096,7 @@ impl Builder<'_> {
         let pos = Pos {
             line: frame.line,
             end_line,
+            start: u32::try_from(frame.start).unwrap_or(u32::MAX),
             path: ElementPath(frame.path),
         };
         let content_end = usize::try_from(content_end).unwrap_or(usize::MAX);

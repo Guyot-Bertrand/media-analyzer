@@ -68,9 +68,9 @@ use super::{
 use super::{
     AddressingName, AlignmentPage, AlignmentRow, BoxPosView, CleanupSummary, ComputedPage,
     ComputedSegmentLine, DashContentName, DashRepInfo, EventKindName, EventOrder, EventPage,
-    EventSourceView, EventView, ManifestLine, ManifestLineKind, ManifestPos, ManifestRef,
-    ManifestText, Mp4Settings, NetErrorName, NetFailure, NetworkSettings, OttEventBucket,
-    OttFormatName, OttMarks, OttSettings, PeriodMark, PeriodSummary, PsiPacketView,
+    EventSourceView, EventView, ManifestElement, ManifestLine, ManifestLineKind, ManifestPos,
+    ManifestRef, ManifestText, Mp4Settings, NetErrorName, NetFailure, NetworkSettings,
+    OttEventBucket, OttFormatName, OttMarks, OttSettings, PeriodMark, PeriodSummary, PsiPacketView,
     RenditionKindName, RenditionSummaryRow, SegmentBrief, SegmentDetail, SegmentMarkName,
     SegmentOriginName, SegmentPage, SegmentPlace, SegmentStateName, SegmentTally, SegmentUnit,
     SegmentUnitKind, SegmentView, SetSummary, VariantSummaryRow, VariantsSummary,
@@ -317,6 +317,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     ManifestRef,
     ManifestPos,
     ManifestLineKind,
+    ManifestElement,
     ManifestLine,
     ManifestText,
     VariantSummaryRow,
@@ -512,6 +513,11 @@ pub const BOUNDS: &[Bound] = &[
         name: "MAX_PAGE",
         value: super::MAX_PAGE as u64,
         doc: "`limit` maximal de `report_page` et `report_of_frame`.",
+    },
+    Bound {
+        name: "MAX_COMPUTED_PAGE",
+        value: super::MAX_COMPUTED_PAGE as u64,
+        doc: "`count` maximal de `computed_segments`.",
     },
     Bound {
         name: "MAX_GROUPS",

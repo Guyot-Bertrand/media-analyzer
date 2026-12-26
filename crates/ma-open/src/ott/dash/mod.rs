@@ -365,6 +365,7 @@ impl ShownBudget {
             pos: ma_dash::Pos {
                 line: root.line,
                 end_line: root.end_line,
+                start: root.start,
                 path: ma_dash::ElementPath("MPD".to_owned()),
             },
             def,
@@ -424,6 +425,7 @@ impl Capped {
                 pos: ma_dash::Pos {
                     line: root.line,
                     end_line: root.end_line,
+                    start: root.start,
                     path: ma_dash::ElementPath("MPD".to_owned()),
                 },
                 def,
