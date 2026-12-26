@@ -15,7 +15,7 @@ use ma_engine::api::{
     ParamValue, Reply, ReportFilter, ReportFrom, SessionState, Settings,
 };
 use ma_engine::events::EventReceiver;
-use ma_store::Workspace;
+use ma_store::{TempWorkspace, Workspace};
 use ma_testkit::hls::{HlsFixture, HlsSpec};
 use ma_testkit::http::{Fault, TestServer};
 
@@ -37,8 +37,8 @@ fn engine(ws: &Arc<Workspace>, downloads: Option<PathBuf>) -> TestEngine {
     })
 }
 
-fn workspace() -> Arc<Workspace> {
-    Arc::new(Workspace::temporary().expect("espace temporaire"))
+fn workspace() -> TempWorkspace {
+    TempWorkspace::new().expect("espace temporaire")
 }
 
 /// Serveur d'un dossier temporaire qui contient `name` (`data`).
@@ -311,6 +311,46 @@ fn download_cancel_removes_partial() {
     assert_eq!(names(&ws.dir().join("downloads")), Vec::<String>::new());
     // Annuler un téléchargement fini ne fait rien.
     t.download_cancel(id).expect("déjà fini");
+    server.clear_faults("/a.ts");
+}
+
+/// Quitter pendant un téléchargement, dans les deux destinations : à l'arrêt du moteur, le fichier
+/// partiel est déjà supprimé ; un fichier fini reste, dans le dossier de travail du produit
+/// comme dans Téléchargements.
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn quit_during_download_removes_partial_and_keeps_finished() {
+    let (src, server) = serve("a.ts", &pattern(FIVE_MIB));
+    std::fs::write(src.path().join("k.ts"), pattern(10_000)).unwrap();
+    server.fault("/a.ts", Fault::OnGet(Box::new(Fault::Hold)));
+    let root = tempfile::tempdir().unwrap();
+    let user = tempfile::tempdir().unwrap();
+    let (ws, _) = Workspace::open(&root.path().join("work")).unwrap();
+    let ws = Arc::new(ws);
+    let in_ws = ws.dir().join("downloads");
+    let t = engine(&ws, Some(user.path().to_owned()));
+    for (dest, dir) in [
+        (DownloadDest::Workspace, in_ws.as_path()),
+        (DownloadDest::Downloads, user.path()),
+    ] {
+        let id = t
+            .download_start(request(server.url("/k.ts").as_str(), dest))
+            .unwrap();
+        let (_, info) = wait_download(&t.rx, id);
+        assert_eq!(info.state, DownloadState::Done, "{info:?}");
+        t.download_start(request(server.url("/a.ts").as_str(), dest))
+            .unwrap();
+        let deadline = Instant::now() + WAIT;
+        while names(dir) != ["a.ts.part", "k.ts"] {
+            assert!(Instant::now() < deadline, "{:?}", names(dir));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    drop(t);
+    assert_eq!(names(&in_ws), ["k.ts"]);
+    assert_eq!(names(user.path()), ["k.ts"]);
+    drop(ws);
+    assert_eq!(names(&in_ws), ["k.ts"]);
     server.clear_faults("/a.ts");
 }
 

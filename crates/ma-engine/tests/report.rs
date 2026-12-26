@@ -1079,22 +1079,23 @@ fn report_message_after_the_last_frame_start_is_in_the_last_frame() {
 fn workspace_bound_stops_the_index_like_a_cancellation() {
     let config = tempfile::TempDir::new().unwrap();
     let files = tempfile::TempDir::new().unwrap();
-    let mut o = common::options(
+    let ws = ma_store::TempWorkspace::new().unwrap();
+    let o = common::options(
         config.path(),
+        &ws,
         Arc::new(ma_ffmpeg::FfmpegFactory::default()),
         Arc::new(ma_open::FsResolver),
         TestHooks::default(),
     );
-    let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
     // La base seule dépasse un octet : la borne est vue dès la première image publiée.
     ws.set_max_bytes(Some(1));
-    o.workspace = Some(Arc::clone(&ws));
     let (engine, rx) = Engine::start(o).unwrap();
     let t = TestEngine {
         engine,
         rx,
         config,
         files,
+        workspace: None,
     };
     let s = t.open(&corpus_file("ts_tr"), None);
     let deadline = Instant::now() + WAIT;

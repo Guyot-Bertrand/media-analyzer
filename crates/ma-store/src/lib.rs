@@ -80,9 +80,9 @@ pub use tr::{
 };
 pub use units::{MAX_UNIT_TICKS, PcrRow, TrackRow, Untimed};
 pub use workspace::{
-    CleanupReport, DEFAULT_MAX_BYTES, WORK_DIR_ENV, Workspace, WorkspaceUsage, default_work_dir,
-    free_disk_bytes, is_remote_fs_type, path_is_on_remote_fs, release_shared_workspace,
-    shared_workspace, work_dir_from,
+    CleanupReport, DEFAULT_MAX_BYTES, TempWorkspace, WORK_DIR_ENV, Workspace, WorkspaceUsage,
+    default_work_dir, free_disk_bytes, is_remote_fs_type, path_is_on_remote_fs,
+    release_shared_workspace, shared_workspace, work_dir_from,
 };
 pub use writer::{
     MAX_BATCH_ROWS, MAX_BATCHES_PER_COMMIT, MAX_UNCOMMITTED_BATCHES, WRITE_QUEUE, WriterStats,

@@ -21,7 +21,7 @@ use ma_open::{
     AlignError, EsReader, FormatKind, FormatReader, FrameInfo, FsResolver, Input, MediaFile,
     OpenError, OpenOptions, Registry, Resolver, TsReader, VideoTrack,
 };
-use ma_store::{Store, StoreError, Workspace};
+use ma_store::{Store, StoreError, TempWorkspace};
 use tempfile::TempDir;
 
 /// En-tête d'un fichier factice.
@@ -435,6 +435,9 @@ pub struct TestEngine {
     pub config: TempDir,
     /// Dossier des fichiers du test.
     pub files: TempDir,
+    /// Espace de travail, supprimé après l'arrêt du moteur même si un de ses fils détachés le
+    /// tient encore ; `None` : l'essai tient le sien.
+    pub workspace: Option<TempWorkspace>,
 }
 
 impl std::ops::Deref for TestEngine {
@@ -453,18 +456,17 @@ impl DecoderFactory for SoftwareFfmpeg {
     }
 }
 
-/// Options d'un moteur de test : réglages dans `config`, espace temporaire neuf.
+/// Options d'un moteur de test : réglages dans `config`, espace `workspace`.
 pub fn options(
     config: &Path,
+    workspace: &TempWorkspace,
     decoders: Arc<dyn DecoderFactory>,
     resolver: Arc<dyn Resolver>,
     test: TestHooks,
 ) -> EngineOptions {
     EngineOptions {
         config_dir: Some(config.to_owned()),
-        workspace: Some(Arc::new(
-            Workspace::temporary().expect("espace de travail temporaire"),
-        )),
+        workspace: Some(Arc::clone(workspace)),
         decoders,
         resolver,
         test,
@@ -476,8 +478,10 @@ pub fn options(
 pub fn engine_with_options(f: impl FnOnce(&mut EngineOptions)) -> TestEngine {
     let config = TempDir::new().expect("dossier des réglages");
     let files = TempDir::new().expect("dossier des fichiers");
+    let workspace = TempWorkspace::new().expect("espace de travail temporaire");
     let mut opts = options(
         config.path(),
+        &workspace,
         Arc::new(SoftwareFfmpeg(ma_ffmpeg::FfmpegFactory::default())),
         Arc::new(FsResolver),
         TestHooks::default(),
@@ -490,6 +494,7 @@ pub fn engine_with_options(f: impl FnOnce(&mut EngineOptions)) -> TestEngine {
         rx,
         config,
         files,
+        workspace: Some(workspace),
     }
 }
 
@@ -501,13 +506,15 @@ pub fn engine_custom(
 ) -> TestEngine {
     let config = TempDir::new().expect("dossier des réglages");
     let files = TempDir::new().expect("dossier des fichiers");
-    let (engine, rx) = Engine::start(options(config.path(), decoders, resolver, test))
+    let workspace = TempWorkspace::new().expect("espace de travail temporaire");
+    let (engine, rx) = Engine::start(options(config.path(), &workspace, decoders, resolver, test))
         .unwrap_or_else(|e| panic!("démarrage du moteur : {e:?}"));
     TestEngine {
         engine,
         rx,
         config,
         files,
+        workspace: Some(workspace),
     }
 }
 

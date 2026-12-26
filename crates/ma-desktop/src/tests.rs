@@ -17,14 +17,14 @@ use tauri::webview::InvokeRequest;
 use tauri::{App, Listener, Manager, WebviewWindow, WebviewWindowBuilder};
 
 use crate::events::{DRAG_EVENT, DROP_EVENT, ENGINE_EVENT, OPEN_PATH_EVENT};
-use crate::test_support::{EVENT_WAIT, engine, ts_ref};
+use crate::test_support::{EVENT_WAIT, TestDirs, engine, ts_ref};
 use crate::{DesktopConfig, MAIN_WINDOW, events, setup};
 
 struct Harness {
     app: App<MockRuntime>,
     window: WebviewWindow<MockRuntime>,
     engine: Arc<Engine>,
-    _config: tempfile::TempDir,
+    _dirs: TestDirs,
 }
 
 /// Application simulée montée par `setup`, avec sa fenêtre.
@@ -34,9 +34,9 @@ fn mock_app(
     App<MockRuntime>,
     WebviewWindow<MockRuntime>,
     Arc<Engine>,
-    tempfile::TempDir,
+    TestDirs,
 ) {
-    let (engine, events, config) = engine();
+    let (engine, events, dirs) = engine();
     let cfg = DesktopConfig {
         static_dir: "/nulle-part".into(),
         initial_path: initial_path.map(Into::into),
@@ -52,16 +52,16 @@ fn mock_app(
     let window = WebviewWindowBuilder::new(&app, MAIN_WINDOW, tauri::WebviewUrl::default())
         .build()
         .expect("fenêtre simulée");
-    (app, window, engine, config)
+    (app, window, engine, dirs)
 }
 
 fn harness(initial_path: Option<&str>) -> Harness {
-    let (app, window, engine, config) = mock_app(initial_path);
+    let (app, window, engine, dirs) = mock_app(initial_path);
     Harness {
         app,
         window,
         engine,
-        _config: config,
+        _dirs: dirs,
     }
 }
 

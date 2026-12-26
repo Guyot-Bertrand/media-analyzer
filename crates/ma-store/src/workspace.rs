@@ -190,7 +190,7 @@ pub struct Workspace {
     next_db: AtomicU32,
     /// Messages produits à l'ouverture (ex. `store-workdir-remote`).
     startup_messages: Vec<Message>,
-    /// Dossier créé par [`Workspace::temporary`], supprimé au `Drop`.
+    /// Dossier créé par [`Workspace::temporary`], supprimé au `Drop` avec ses téléchargements.
     owned_dir: bool,
     /// Borne des bases et des caches de l'instance, en octets ([`NO_LIMIT`] : sans borne).
     max_bytes: AtomicU64,
@@ -1252,7 +1252,8 @@ impl Workspace {
         Ok((ws, report))
     }
 
-    /// Espace dans un dossier neuf sous `temp_dir()`, supprimé au `Drop` (tests, fuzz). Les
+    /// Espace dans un dossier neuf sous `temp_dir()`, supprimé au `Drop` avec ses
+    /// téléchargements (tests, fuzz) ; un test qui démarre un moteur prend [`TempWorkspace`]. Les
     /// dossiers `ma-store-<pid>-<nonce>` laissés par des processus tués sont d'abord supprimés
     /// (voir `sweep_temporaries`).
     pub fn temporary() -> Result<Workspace, StoreError> {
@@ -1642,6 +1643,23 @@ impl Workspace {
             .retain(|(p, _)| p != path);
     }
 
+    /// Supprime le dossier de [`Workspace::temporary`] avec tout son contenu, téléchargements
+    /// compris ; jamais le dossier de travail du produit ([`Workspace::open`]), ni un dossier
+    /// posé à la place du nôtre. Aucun lien n'est suivi. Idempotent.
+    fn remove_owned_dir(&self) {
+        /// Essais : un fil qui tient encore l'espace peut créer un fichier pendant le parcours.
+        const TRIES: usize = 100;
+        for _ in 0..TRIES {
+            if !self.owned_dir || check_same_dir(&self.dir_handle, &self.dir).is_err() {
+                return;
+            }
+            if fs::remove_dir_all(&self.dir).is_ok() {
+                return;
+            }
+            std::thread::yield_now();
+        }
+    }
+
     /// Supprime le fichier de verrou (le verrou reste tenu jusqu'à la fermeture du processus).
     /// Idempotent.
     fn remove_lock_file(&self) {
@@ -1653,8 +1671,45 @@ impl Drop for Workspace {
     fn drop(&mut self) {
         self.remove_lock_file();
         if self.owned_dir {
+            // Les téléchargements n'ont pas d'autre propriétaire. Une base ou un cache oublié
+            // garde le dossier : les essais du retrait des bases doivent le voir.
+            if check_same_dir(&self.dir_handle, &self.dir).is_ok() {
+                self.empty_downloads(&mut CleanupReport::default());
+                let _ = fs::remove_dir(self.dir.join(DOWNLOADS));
+            }
             let _ = fs::remove_dir(&self.dir);
         }
+    }
+}
+
+/// Espace temporaire d'un test ([`Workspace::temporary`]), dont le dossier est supprimé avec tout
+/// son contenu quand cette valeur est lâchée, échec d'une assertion compris, **même si un autre
+/// détenteur reste** : un fil détaché (ouverture abandonnée, encore bloquée) peut tenir l'espace
+/// jusqu'à la fin du processus, dont les `Drop` ne passent alors jamais. À lâcher après le moteur
+/// qui s'en sert.
+#[derive(Debug)]
+pub struct TempWorkspace(Arc<Workspace>);
+
+impl TempWorkspace {
+    /// [`Workspace::temporary`].
+    ///
+    /// # Errors
+    /// Comme [`Workspace::temporary`].
+    pub fn new() -> Result<TempWorkspace, StoreError> {
+        Workspace::temporary().map(|w| TempWorkspace(Arc::new(w)))
+    }
+}
+
+impl Drop for TempWorkspace {
+    fn drop(&mut self) {
+        self.0.remove_owned_dir();
+    }
+}
+
+impl std::ops::Deref for TempWorkspace {
+    type Target = Arc<Workspace>;
+    fn deref(&self) -> &Arc<Workspace> {
+        &self.0
     }
 }
 

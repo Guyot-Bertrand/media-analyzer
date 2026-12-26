@@ -44,17 +44,24 @@ pub fn cfg() -> BridgeConfig {
     }
 }
 
-/// Moteur neuf (réglages et espace de travail temporaires) et son récepteur d'événements.
-pub fn engine() -> (Arc<Engine>, EventReceiver, tempfile::TempDir) {
-    engine_in(Arc::new(
-        ma_store::Workspace::temporary().expect("espace de travail temporaire"),
-    ))
+/// Dossiers d'un moteur de test, à garder en vie : supprimés avec cette valeur, même si un fil
+/// tient encore le moteur à la fin du test.
+pub struct TestDirs {
+    _config: tempfile::TempDir,
+    workspace: Option<ma_store::TempWorkspace>,
 }
 
-/// Moteur neuf sur l'espace de travail `workspace` (réglages temporaires).
-pub fn engine_in(
-    workspace: Arc<ma_store::Workspace>,
-) -> (Arc<Engine>, EventReceiver, tempfile::TempDir) {
+/// Moteur neuf (réglages et espace de travail temporaires) et son récepteur d'événements.
+pub fn engine() -> (Arc<Engine>, EventReceiver, TestDirs) {
+    let workspace = ma_store::TempWorkspace::new().expect("espace de travail temporaire");
+    let (engine, events, mut dirs) = engine_in(Arc::clone(&workspace));
+    dirs.workspace = Some(workspace);
+    (engine, events, dirs)
+}
+
+/// Moteur neuf sur l'espace de travail `workspace`, que l'appelant supprime (réglages
+/// temporaires).
+pub fn engine_in(workspace: Arc<ma_store::Workspace>) -> (Arc<Engine>, EventReceiver, TestDirs) {
     let config = tempfile::tempdir().expect("dossier des réglages");
     let opts = EngineOptions {
         config_dir: Some(config.path().to_owned()),
@@ -65,13 +72,17 @@ pub fn engine_in(
         test: TestHooks::default(),
     };
     let (engine, events) = Engine::start(opts).expect("démarrage du moteur");
-    (Arc::new(engine), events, config)
+    let dirs = TestDirs {
+        _config: config,
+        workspace: None,
+    };
+    (Arc::new(engine), events, dirs)
 }
 
 pub struct Harness {
     pub bridge: Bridge,
     pub engine: Arc<Engine>,
-    pub config: tempfile::TempDir,
+    pub dirs: TestDirs,
 }
 
 /// Pont neuf sur un moteur neuf.
@@ -81,7 +92,7 @@ pub async fn start(cfg: BridgeConfig) -> Harness {
 
 /// Pont neuf sur le moteur `engine` (voir [`engine`], [`engine_in`]).
 pub async fn start_on(
-    (engine, events, config): (Arc<Engine>, EventReceiver, tempfile::TempDir),
+    (engine, events, dirs): (Arc<Engine>, EventReceiver, TestDirs),
     cfg: BridgeConfig,
 ) -> Harness {
     let bridge = Bridge::start(Arc::clone(&engine), events, cfg)
@@ -90,7 +101,7 @@ pub async fn start_on(
     Harness {
         bridge,
         engine,
-        config,
+        dirs,
     }
 }
 
