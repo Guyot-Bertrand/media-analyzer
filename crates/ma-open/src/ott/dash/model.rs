@@ -275,6 +275,19 @@ impl DashSegments {
         self.growing
     }
 
+    /// Vrai si le 1er segment d'un modèle à `@duration` est aussi celui de la Period.
+    #[must_use]
+    pub(crate) fn starts_period(&self) -> bool {
+        self.inner.room().0 == Some(0)
+    }
+
+    /// Durée déclarée du segment `rank`, en unités du `timescale` de
+    /// [`Self::presentation_offset`], sans calculer son URI.
+    #[must_use]
+    pub(crate) fn ticks(&self, rank: u64) -> Option<u64> {
+        self.inner.time(rank).map(|(_, d)| d)
+    }
+
     /// Calcul des segments : les adresses qu'il rend ne sont **pas confinées**.
     #[must_use]
     pub(super) fn inner(&self) -> &SegmentIter {

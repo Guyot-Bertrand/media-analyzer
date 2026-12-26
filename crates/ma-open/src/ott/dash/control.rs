@@ -14,8 +14,9 @@
 //! - **Sondage du reste** : `HEAD`, sinon début de la ressource ([`probe_job`]) ; le fichier d'un
 //!   `SegmentBase` est sondé une fois, quel que soit le nombre de Representations qui le lisent.
 //! - **Direct** : segments d'un modèle à `@duration` réduits à la fenêtre calculée ; ceux que la
-//!   reconstitution trouve hors du MPD ne sont ni comptés ni jugés ici. Des segments absents au bord
-//!   de la fenêtre ne sont pas des défauts ([`Run::judge_edges`]).
+//!   reconstitution trouve hors du MPD ne sont ni comptés ni jugés ici. Des segments absents à un
+//!   bord de la fenêtre ne sont tolérés que dans la limite de ce que le direct explique (temps
+//!   écoulé, publication en cours) ; au-delà, chacun est un défaut ([`Run::judge_edges`]).
 //! - **Durées mesurées** : celles du `sidx`. Un segment de modèle à `@duration` (le MPD n'y
 //!   donne qu'une durée nominale) est mesuré par le `sidx` placé en tête du segment, s'il le couvre
 //!   entier ; sans lui, il n'est pas mesuré. Les timelines et les listes sont jugées à la lecture
@@ -1200,10 +1201,16 @@ impl Run<'_> {
     }
 
     /// Segments absents (404, 410) d'un direct en modèle, `t` finie : des défauts, sauf une suite
-    /// que le direct explique, dite par une information. Au début, ceux qui ont pu quitter le
-    /// serveur depuis l'heure de la fenêtre ([`Run::expired`]) ; à la fin d'une fenêtre calculée,
-    /// [`EDGE_MARGIN`] pas encore publiés (horloge de la machine en avance), sauf si la Period est
-    /// finie. Une suite plus longue est un défaut entier, comme toute la fenêtre absente.
+    /// que le direct explique, dite par une information :
+    ///
+    /// - au début, ceux qui ont pu quitter le serveur depuis l'heure de la fenêtre
+    ///   ([`Run::expired`]), et [`EDGE_MARGIN`] ;
+    /// - à la fin d'une fenêtre calculée, [`EDGE_MARGIN`] pas encore publiés (horloge de la machine
+    ///   en avance), sauf si la Period est finie ;
+    /// - toute la fenêtre, si elle a pu expirer entière, sans marge ; ou, comptée à la fin, si la
+    ///   Period commence : pas finie, d'au plus [`EDGE_MARGIN`] segments, dont son premier.
+    ///
+    /// Une suite plus longue est un défaut entier.
     fn judge_edges(&mut self, t: usize) -> Option<()> {
         let Some(live) = self.live.get_mut(&t).filter(|l| !l.absent.is_empty()) else {
             return Some(());
@@ -1213,16 +1220,23 @@ impl Run<'_> {
         let count = live.sizes.len();
         let growing = live.segs.as_ref().is_some_and(DashSegments::growing);
         let (mut before, mut after) = (0, 0);
-        if absent.len() < count {
+        if absent.len() == count {
+            let starts = live.segs.as_ref().is_some_and(DashSegments::starts_period);
+            if count <= self.expired(t, count)? {
+                before = count;
+            } else if growing && starts && count <= EDGE_MARGIN {
+                after = count;
+            }
+        } else {
             before = (0..).zip(&absent).take_while(|(k, a)| *k == a.0).count();
             let ends = (0..count).rev().zip(absent.iter().rev());
             after = ends.take_while(|(k, a)| *k == a.0).count();
-        }
-        if before > self.expired(t, before) {
-            before = 0;
-        }
-        if !growing || after > EDGE_MARGIN {
-            after = 0;
+            if before > EDGE_MARGIN && before > self.expired(t, before)? + EDGE_MARGIN {
+                before = 0;
+            }
+            if !growing || after > EDGE_MARGIN {
+                after = 0;
+            }
         }
         let last = absent.len() - after;
         for (rank, k) in &absent[before..last] {
@@ -1252,28 +1266,36 @@ impl Run<'_> {
         Some(())
     }
 
-    /// Combien des `most` premiers segments de `t` ont pu expirer depuis l'heure de la fenêtre :
-    /// ceux que couvre le temps écoulé, le dernier en partie, et [`EDGE_MARGIN`]. Une horloge qui
-    /// recule compte pour zéro.
-    fn expired(&self, t: usize, most: usize) -> usize {
-        let (Some(then), Some(clock)) = (self.now, self.clock.filter(|_| most > 0)) else {
-            return 0;
+    /// Combien des `most` premiers segments de `t` ont pu expirer depuis l'heure de la fenêtre. Aucun
+    /// si aucun temps n'a passé (ou si l'horloge recule) ; sinon le premier, qui pouvait être près
+    /// d'expirer, puis les suivants tant que leurs durées tiennent dans le temps écoulé. Une durée
+    /// nulle ou inconnue arrête le compte. `None` : annulé.
+    fn expired(&self, t: usize, most: usize) -> Option<usize> {
+        let (Some(then), Some(clock)) = (self.now, self.clock) else {
+            return Some(0);
         };
         let elapsed = clock.now().unix_ns.saturating_sub(then.unix_ns);
-        let mut left = u128::try_from(elapsed).unwrap_or(0);
+        let elapsed = u128::try_from(elapsed).unwrap_or(0);
         let segs = self.live.get(&t).and_then(|l| l.segs.as_ref());
-        let mut n = 0;
-        while left > 0 && n < most {
-            let d = segs
-                .and_then(|s| s.get(n as u64))
-                .map_or(0, |s| s.duration.0);
-            if d == 0 {
+        let Some(segs) = segs.filter(|_| elapsed > 0) else {
+            return Some(0);
+        };
+        let (_, timescale) = segs.presentation_offset();
+        let elapsed = elapsed.saturating_mul(u128::from(timescale));
+        let mut sum = 0u128;
+        let mut n = 1;
+        while n < most {
+            self.check()?;
+            let Some(d) = segs.ticks(n as u64).filter(|&d| d > 0) else {
+                break;
+            };
+            sum = sum.saturating_add(u128::from(d) * u128::from(NS));
+            if sum > elapsed {
                 break;
             }
-            left = left.saturating_sub(u128::from(d));
             n += 1;
         }
-        n + EDGE_MARGIN
+        Some(n.min(most))
     }
 
     /// Segment `rank` de `t` fini ; le dernier fait juger la Representation.

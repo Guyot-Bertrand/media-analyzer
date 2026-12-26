@@ -499,7 +499,10 @@ mod tests {
 
     use super::*;
     use crate::ott::dash::DashIndexes;
-    use crate::ott::dash::variant::{IndexSource, representation_plan};
+    use crate::ott::dash::variant::{
+        Bounds, IndexSource, MAX_URI_BYTES, PlanError, RepPlan, bounded_plan, representation_plan,
+    };
+    use crate::ott::dash::{SidxIndex, SidxSegment};
     use crate::ott::{OttManifest, open_dash_manifest};
     use crate::{FsResolver, Location};
 
@@ -625,6 +628,154 @@ mod tests {
             assert_eq!(cuts.table, 1);
             assert_eq!(asked.is_empty(), added.1 == 0);
         }
+    }
+
+    /// Table de la 1re variante de `m` dans `bounds`, avec 5 reconstitués avant (`b0` à `b4`) et 5
+    /// après (`a0` à `a4`), d'URI de même longueur que celles du MPD.
+    fn table(m: &DashModel, indexes: &DashIndexes, bounds: Bounds) -> Result<RepPlan, PlanError> {
+        let plans = |side: char| {
+            (0..5u64)
+                .map(|k| SegmentPlan {
+                    seq: k,
+                    uri: m.location.join(&format!("{side}{k}.m4s")).unwrap(),
+                    origin: SegmentOrigin::Reconstructed,
+                    declared_start: None,
+                    declared_duration: None,
+                    byterange: None,
+                    discontinuity: false,
+                    key: None,
+                    init: None,
+                    dash: None,
+                })
+                .collect()
+        };
+        let extra = Reconstructed {
+            before: plans('b'),
+            after: plans('a'),
+            via: Discovery::Probe,
+        };
+        let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
+        let files = indexes.whole_files(&ws).unwrap();
+        let resolver: Arc<dyn Resolver> = Arc::new(FsResolver);
+        let source = IndexSource {
+            indexes,
+            files: &files,
+            resolver: &resolver,
+        };
+        let (chain, _) = representation_chain(m, m.variant_reps[0]);
+        bounded_plan(
+            m,
+            &chain,
+            source,
+            Some(&extra),
+            &AtomicBool::new(false),
+            bounds,
+        )
+    }
+
+    /// Reconstitués gardés par `plan`, dans l'ordre, et constat de la coupe (gardés, écartés).
+    fn cut(plan: Result<RepPlan, PlanError>) -> (Vec<String>, Vec<(Param, Param)>) {
+        let plan = plan.unwrap_or_else(|e| panic!("table refusée : {e:?}"));
+        let kept = plan
+            .segments
+            .iter()
+            .filter(|s| s.origin == SegmentOrigin::Reconstructed)
+            .map(|s| s.uri.path().rsplit('/').next().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            plan.before,
+            kept.iter().filter(|k| k.starts_with('b')).count()
+        );
+        let said = plan
+            .messages
+            .iter()
+            .filter(|m| m.id == "dash-reconstructed-cut");
+        let param = |m: &Message, name| {
+            let p = m.params.iter().find(|(k, _)| *k == name);
+            p.unwrap().1.clone()
+        };
+        let said = said
+            .map(|m| {
+                assert_eq!((m.severity, m.sub_family), (Severity::Info, "Live"));
+                (param(m, "kept"), param(m, "left_out"))
+            })
+            .collect();
+        (kept, said)
+    }
+
+    /// Timeline de 4 segments, `s0.m4s` à `s3.m4s`.
+    const FOUR: &str = r#"<Representation id="a" bandwidth="1"><SegmentTemplate media="s$Number$.m4s" startNumber="0"><SegmentTimeline><S t="0" d="1" r="3"/></SegmentTimeline></SegmentTemplate></Representation>"#;
+
+    /// Octets d'URI atteints : les reconstitués les plus proches restent, la coupe est dite.
+    #[covers("DASH.RECON.01")]
+    #[test]
+    fn uri_bytes_cut_the_reconstructed_only() {
+        let manifest = live(FOUR);
+        let m = manifest.dash().unwrap();
+        let one = m.location.join("s0.m4s").unwrap().as_str().len();
+        let bounds = |uris: usize| Bounds {
+            segments: 100,
+            uri_bytes: uris * one + one / 2,
+        };
+        let (kept, said) = cut(table(m, &DashIndexes::default(), bounds(7)));
+        assert_eq!(kept, ["b3.m4s", "b4.m4s", "a0.m4s"]);
+        assert_eq!(said, [(Param::UInt(3), Param::UInt(7))]);
+    }
+
+    /// `SegmentBase` puis modèle : le `sidx`, inconnu de la phase 1, a pris la place.
+    #[covers("DASH.RECON.01")]
+    #[test]
+    fn a_mixed_chain_cuts_the_reconstructed_only() {
+        let base = r#"<Representation id="a" bandwidth="1"><BaseURL>v.mp4</BaseURL><SegmentBase timescale="1" indexRange="100-199"/></Representation>"#;
+        let manifest = live(&format!(
+            r#"{base}</AdaptationSet></Period><Period start="PT10S"><AdaptationSet contentType="video" mimeType="video/mp4">{FOUR}"#
+        ));
+        let m = manifest.dash().unwrap();
+        let indexes = DashIndexes::default();
+        let segments = (0..10u64)
+            .map(|k| SidxSegment {
+                range: ma_dash::ByteRange {
+                    start: 200 + 10 * k,
+                    end_incl: 209 + 10 * k,
+                },
+                start: k,
+                duration: 1,
+                starts_with_sap: true,
+                sap_type: 1,
+            })
+            .collect();
+        let index = Arc::new(SidxIndex {
+            init: None,
+            timescale: 1,
+            earliest_pt: 0,
+            segments,
+            empty_children: 0,
+        });
+        indexes.insert(m.variant_reps[0], index);
+        let bounds = |segments| Bounds {
+            segments,
+            uri_bytes: MAX_URI_BYTES,
+        };
+        let (kept, said) = cut(table(m, &indexes, bounds(17)));
+        assert_eq!(kept, ["b3.m4s", "b4.m4s", "a0.m4s"]);
+        assert_eq!(said, [(Param::UInt(3), Param::UInt(7))]);
+    }
+
+    /// Tout tient : rien à dire. Trop de segments dans le MPD : la table reste refusée.
+    #[covers("DASH.RECON.01")]
+    #[test]
+    fn only_the_mpd_can_refuse_the_table() {
+        let manifest = live(FOUR);
+        let m = manifest.dash().unwrap();
+        let bounds = |segments| Bounds {
+            segments,
+            uri_bytes: MAX_URI_BYTES,
+        };
+        let indexes = DashIndexes::default();
+        let (kept, said) = cut(table(m, &indexes, bounds(14)));
+        assert_eq!((kept.len(), said.len()), (10, 0));
+        let refused = table(m, &indexes, bounds(3));
+        assert!(matches!(refused, Err(PlanError::Refused(_))));
     }
 
     struct At(DateTime);

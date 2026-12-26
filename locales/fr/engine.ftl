@@ -851,6 +851,7 @@ dash-bandwidth-measured = Débit moyen mesuré : { $measured } b/s{ $declared -
 }.
 dash-index-not-kept = Limite de l'analyseur atteinte : l'index sidx a été lu, mais n'est pas gardé (au plus { $limit } octets d'index par session) ; il sera relu à l'ouverture de la Representation.
 dash-reconstructed = Segments hors de la fenêtre du MPD, trouvés par sondage du serveur : { $before } avant et { $after } après.
+dash-reconstructed-cut = Table de la Representation presque pleine (au plus { $segments } segments et { $bytes } octets d'adresses) : { $kept } segments hors de la fenêtre du direct gardés, les plus proches d'elle, et { $left_out } écartés.
 dash-reconstruct-not-template = Direct en { $addressing } : seul un SegmentTemplate permet de chercher les segments hors de la fenêtre du MPD.
 dash-reconstruct-variable-duration = La durée des segments (S@d) change dans la SegmentTimeline : les adresses en Time hors de la fenêtre ne se calculent pas, ces segments ne sont pas cherchés.
 dash-reconstruct-no-pattern = Le modèle d'adresse ne varie pas par un seul Number ou Time, ou ses valeurs sont hors bornes : les segments hors de la fenêtre du MPD ne sont pas cherchés.
@@ -864,7 +865,7 @@ dash-live-edge-missing = Segments absents du serveur au bord de la fenêtre du d
 dash-control-capped = Limite de l'analyseur atteinte : { $what ->
     [reconstruct] segments hors de la fenêtre du direct non cherchés, ou en partie seulement, pour { $skipped } Representation(s) (budget de { $limit } sondages pour tout le MPD, où comptent aussi les Period parcourues et les adresses longues)
     [reconstruct_side] { $limit } segments cherchés d'un côté de la fenêtre du direct pour { $skipped } Representation(s) ; le serveur peut en garder d'autres
-    [reconstruct_table] segments hors de la fenêtre du direct laissés de côté pour { $skipped } Representation(s) ; une table compte au plus { $limit } segments, ceux du MPD d'abord
+    [reconstruct_table] recherche des segments hors de la fenêtre du direct arrêtée ou non faite pour { $skipped } Representation(s), leur table étant pleine (au plus { $limit } segments, ceux du MPD d'abord) ; le serveur en garde peut-être d'autres
     [references] plus de { $limit } références de sidx à comparer aux Period ; débit et durées non contrôlés pour { $skipped } Representation(s)
     [heads] têtes de segments non lues pour { $skipped } Representation(s) (plus de { $limit } segments à lire, index non gardé, ou serveur sans lecture partielle) ; leur alignement et leurs points d'accès ne sont pas contrôlés
     [head_bytes] 1re image non lue dans les { $limit } premiers octets d'un segment au moins, pour { $skipped } Representation(s) ; le point d'accès de ces segments, et leur alignement si aucun horodatage n'a été lu, ne sont pas contrôlés

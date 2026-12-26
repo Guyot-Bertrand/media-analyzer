@@ -279,8 +279,8 @@ pub const DASH_INDEX_NOT_KEPT: MsgDef = MsgDef {
 /// contrôlées. `what` : `reconstruct` (segments hors de la fenêtre d'un direct pas ou pas tous
 /// cherchés, au-delà de `limit` sondages pour le MPD), `reconstruct_side` (information : `limit`
 /// segments cherchés d'un côté de la fenêtre, d'autres peuvent exister), `reconstruct_table`
-/// (information : segments hors de la fenêtre laissés de côté, la table de la Representation n'en
-/// admet que `limit` en tout), `segments` (leurs segments, au-delà de `limit` sondages en tout, ne sont
+/// (information : recherche hors de la fenêtre arrêtée ou pas faite, la table de la Representation
+/// n'admettant que `limit` segments en tout ; rien ne dit qu'il en reste sur le serveur), `segments` (leurs segments, au-delà de `limit` sondages en tout, ne sont
 /// pas sondés), `references` (leurs références de `sidx`, au-delà de `limit` comparaisons aux
 /// Period, ne sont pas examinées), `heads` (têtes des segments de leur `sidx` non lues : au-delà de
 /// `limit` sondages, index non gardé, ou serveur sans `Range`), `head_bytes` (1re image non lue
@@ -296,6 +296,14 @@ pub const DASH_CONTROL_CAPPED: MsgDef = MsgDef {
 pub const DASH_RECONSTRUCTED: MsgDef = MsgDef {
     id: "dash-reconstructed",
     params: &["before", "after"],
+};
+
+/// Information (DASH.RECON.01) : segments reconstitués coupés à l'ouverture d'une Representation,
+/// ceux du MPD laissant peu de place dans la table (`segments` au plus, et `bytes` octets d'URI) :
+/// `kept` gardés, les plus proches de la fenêtre, `left_out` écartés.
+pub const DASH_RECONSTRUCTED_CUT: MsgDef = MsgDef {
+    id: "dash-reconstructed-cut",
+    params: &["kept", "left_out", "segments", "bytes"],
 };
 
 /// Information (DASH.RECON.01) : segments hors de la fenêtre pas cherchés, la Representation
@@ -758,6 +766,7 @@ pub const MESSAGES: &[MsgDef] = &[
     DASH_INDEX_NOT_KEPT,
     DASH_CONTROL_CAPPED,
     DASH_RECONSTRUCTED,
+    DASH_RECONSTRUCTED_CUT,
     DASH_RECONSTRUCT_NOT_TEMPLATE,
     DASH_RECONSTRUCT_VARIABLE_DURATION,
     DASH_RECONSTRUCT_NO_PATTERN,

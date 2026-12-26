@@ -707,7 +707,8 @@ fn window_from_clock() {
     assert_eq!(live_window(m.dash().unwrap(), rep(0), now), Some(36..51));
     let clock = at("2026-01-01T00:01:40Z");
     let msgs = messages(&env.run_with(&clock, &ControlOptions::default()));
-    assert_eq!(*clock.1.lock().unwrap(), 1);
+    // Une lecture pour la fenêtre, une pour juger ses segments, tous absents ici.
+    assert_eq!(*clock.1.lock().unwrap(), 2);
     let w = with_id(&msgs, "dash-live-window");
     assert_eq!(w.len(), 1, "{msgs:#?}");
     assert_eq!((w[0].severity, w[0].sub_family), (Severity::Info, "Live"));
@@ -898,6 +899,127 @@ fn expired_segments_follow_the_elapsed_time() {
             assert_eq!(lost_numbers(&msgs, 0).len(), 0, "{what}");
         }
     }
+}
+
+/// Contrôle de `env`, dont la fenêtre est à `now` et le jugement à `then`.
+fn judged(env: &Env, now: &str, then: &str) -> Vec<Message> {
+    let clock = Moved(
+        parse_datetime(now).unwrap(),
+        parse_datetime(then).unwrap(),
+        AtomicBool::new(false),
+    );
+    messages(&env.run_with(&clock, &ControlOptions::default()))
+}
+
+/// Seul constat attendu : une information, `before` et `after` segments absents aux bords.
+fn assert_edges(msgs: &[Message], before: u64, after: u64) {
+    let edges = with_id(msgs, "dash-live-edge-missing");
+    assert_eq!(edges.len(), 1, "{msgs:#?}");
+    assert_eq!(edges[0].severity, Severity::Info);
+    let got = (uint(edges[0], "before"), uint(edges[0], "after"));
+    assert_eq!(got, (Some(before), Some(after)));
+    assert_eq!(with_id(msgs, "dash-segment-unreachable").len(), 0);
+}
+
+/// Fenêtre entière expirée pendant le contrôle (3 segments de 2 s, 4 s écoulées) : un direct sain.
+#[covers("DASH.CHECK.05", "DASH.LIVE.01")]
+#[test]
+fn a_window_expired_during_the_control_is_not_a_fault() {
+    let msgs = judged(
+        &listed(3, 3),
+        "2026-01-01T00:00:06Z",
+        "2026-01-01T00:00:10Z",
+    );
+    assert_edges(&msgs, 3, 0);
+}
+
+/// Même fenêtre, 3 s écoulées : 2 segments ont pu expirer, pas 3, et la marge ne compte pas.
+#[covers("DASH.CHECK.05", "DASH.LIVE.01")]
+#[test]
+fn a_wholly_absent_window_has_no_margin() {
+    let msgs = judged(
+        &listed(3, 3),
+        "2026-01-01T00:00:06Z",
+        "2026-01-01T00:00:09Z",
+    );
+    assert_eq!(with_id(&msgs, "dash-live-edge-missing").len(), 0);
+    assert_eq!(lost_numbers(&msgs, 0), [1, 2, 3]);
+}
+
+/// Même fenêtre, aucun temps écoulé.
+#[covers("DASH.CHECK.05", "DASH.LIVE.01")]
+#[test]
+fn a_window_absent_at_once_is_a_fault() {
+    let msgs = judged(
+        &listed(3, 3),
+        "2026-01-01T00:00:06Z",
+        "2026-01-01T00:00:06Z",
+    );
+    assert_eq!(with_id(&msgs, "dash-live-edge-missing").len(), 0);
+    assert_eq!(lost_numbers(&msgs, 0), [1, 2, 3]);
+}
+
+/// Durées 10, 1, 1… et 5 s écoulées : le 1er segment, presque expiré à l'heure de la fenêtre, puis
+/// 5 autres, et la marge de 2.
+fn uneven(gone: u64) -> Vec<Message> {
+    let s = r#"<S t="0" d="900000"/><S d="90000" r="18"/>"#;
+    let info = timeline("s-$Number$.m4s", 1, s);
+    let env = inline("", &period(r#"start="PT0S""#, &info));
+    for n in gone + 1..=20 {
+        std::fs::write(env.dir.path().join(format!("s-{n}.m4s")), b"x").unwrap();
+    }
+    judged(&env, "2026-01-01T00:00:29Z", "2026-01-01T00:00:34Z")
+}
+
+#[covers("DASH.CHECK.05", "DASH.LIVE.01")]
+#[test]
+fn a_long_first_segment_does_not_hide_the_next_ones() {
+    assert_edges(&uneven(8), 8, 0);
+}
+
+#[covers("DASH.CHECK.05", "DASH.LIVE.01")]
+#[test]
+fn uneven_durations_stay_bounded() {
+    let msgs = uneven(9);
+    assert_eq!(with_id(&msgs, "dash-live-edge-missing").len(), 0);
+    assert_eq!(lost_numbers(&msgs, 0), (1..=9).collect::<Vec<_>>());
+}
+
+/// Direct à `@duration` de 2 s, `timeShiftBufferDepth` de `depth`, dont le serveur n'a aucun segment.
+fn silent(depth: &str) -> Env {
+    let info = r#"<SegmentTemplate timescale="1" duration="2" media="s-$Number$.m4s"/>"#;
+    inline(
+        &format!(r#"timeShiftBufferDepth="{depth}""#),
+        &period(r#"start="PT0S""#, info),
+    )
+}
+
+/// Period qui commence : son 1er segment peut n'être pas encore publié.
+#[covers("DASH.CHECK.05", "DASH.LIVE.01")]
+#[test]
+fn a_starting_period_may_not_be_published_yet() {
+    let msgs = messages(&silent("PT30S").run("2026-01-01T00:00:02Z"));
+    assert_edges(&msgs, 0, 1);
+    let edge = with_id(&msgs, "dash-live-edge-missing")[0];
+    assert_eq!(uint(edge, "after_number"), Some(1));
+}
+
+/// Au-delà de 2 segments, une Period n'en est plus à son début.
+#[covers("DASH.CHECK.05", "DASH.LIVE.01")]
+#[test]
+fn a_started_period_is_published() {
+    let msgs = messages(&silent("PT30S").run("2026-01-01T00:00:06Z"));
+    assert_eq!(with_id(&msgs, "dash-live-edge-missing").len(), 0);
+    assert_eq!(lost_numbers(&msgs, 0), [1, 2, 3]);
+}
+
+/// Fenêtre courte par sa profondeur, loin du début de la Period : un défaut.
+#[covers("DASH.CHECK.05", "DASH.LIVE.01")]
+#[test]
+fn a_shallow_window_is_not_a_starting_period() {
+    let msgs = messages(&silent("PT2S").run("2026-01-01T00:00:20Z"));
+    assert_eq!(with_id(&msgs, "dash-live-edge-missing").len(), 0);
+    assert_eq!(lost_numbers(&msgs, 0), [10]);
 }
 
 /// Period finie : ses derniers segments sont publiés, leur absence est un défaut.

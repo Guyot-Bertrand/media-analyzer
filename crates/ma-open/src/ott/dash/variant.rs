@@ -39,7 +39,9 @@ use super::{
     read_sidx_index,
 };
 use crate::bmff::{BmffExtras, BmffReader};
-use crate::messages::{DASH_INDEX_NOT_KEPT, OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE};
+use crate::messages::{
+    DASH_INDEX_NOT_KEPT, DASH_RECONSTRUCTED_CUT, OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE,
+};
 use crate::ott::hls::{
     OttOnly, error_code, open_error, open_fmp4, probe_variant, soft_boundaries, variant_message,
 };
@@ -57,6 +59,18 @@ use crate::registry::{MediaFile, OpenError, Resolver, VariantInput};
 /// Octets d'URI d'un plan au plus : une `BaseURL` de 16 Kio devant 200 000 segments ne doit pas
 /// en demander 3 Gio. 64 Mio : 200 000 URI de 335 octets, ou 60 000 de 1 Kio.
 pub(crate) const MAX_URI_BYTES: usize = 64 << 20;
+
+/// Bornes d'une table : segments, et octets de leurs URI.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Bounds {
+    pub(super) segments: u64,
+    pub(super) uri_bytes: usize,
+}
+
+const BOUNDS: Bounds = Bounds {
+    segments: MAX_SEGMENTS as u64,
+    uri_bytes: MAX_URI_BYTES,
+};
 
 /// Descripteur d'un `AdaptationSet` qui prolonge celui d'une Period antérieure (`@value` : son
 /// `@id`).
@@ -447,6 +461,7 @@ struct Builder<'a> {
     cancel: &'a AtomicBool,
     out: RepPlan,
     uri_bytes: usize,
+    bounds: Bounds,
     budget: IndexBudget,
     /// Constats du plan, bornés par message comme ceux du manifeste.
     capped: Capped,
@@ -481,22 +496,25 @@ impl Builder<'_> {
     /// Place pour `more` segments de plus, avant d'en ajouter un seul.
     fn room(&self, more: u64) -> Result<(), PlanError> {
         let count = (self.out.segments.len() as u64).saturating_add(more);
-        if count <= u64::from(MAX_SEGMENTS) {
+        if count <= self.bounds.segments {
             return Ok(());
         }
-        Err(PlanError::Refused(Box::new(too_many(count))))
+        Err(PlanError::Refused(Box::new(too_many(
+            count,
+            self.bounds.segments,
+        ))))
     }
 
     fn charge(&mut self, uri: &Url) -> Result<(), PlanError> {
         self.uri_bytes = self.uri_bytes.saturating_add(uri.as_str().len());
-        if self.uri_bytes <= MAX_URI_BYTES {
+        if self.uri_bytes <= self.bounds.uri_bytes {
             return Ok(());
         }
         Err(PlanError::Refused(Box::new(finding(
             &ma_dash::messages::DASH_SEGMENT_URIS_TOO_LARGE,
             Severity::Error,
             self.m.mpd.pos.clone(),
-            vec![("limit", Param::UInt(MAX_URI_BYTES as u64))],
+            vec![("limit", Param::UInt(self.bounds.uri_bytes as u64))],
         ))))
     }
 
@@ -770,9 +788,9 @@ impl Builder<'_> {
     }
 
     /// Reconstitués avant et après les segments du MPD (comme HLS), avec l'init et la Period du
-    /// segment qu'ils touchent.
+    /// segment qu'ils touchent. Ils ne font jamais refuser la table : dans les bornes, les plus
+    /// proches de la fenêtre restent, un de chaque côté à son tour, et la coupe est dite.
     fn reconstructed(&mut self, extra: &Reconstructed) -> Result<(), PlanError> {
-        self.room((extra.before.len() as u64).saturating_add(extra.after.len() as u64))?;
         let edge = |s: Option<&SegmentPlan>| {
             let init = s.and_then(|s| s.init);
             let period = s.and_then(|s| s.dash).map_or(0, |d| d.period);
@@ -787,24 +805,54 @@ impl Builder<'_> {
                 p
             }
         };
-        let before: Vec<_> = extra
-            .before
-            .iter()
-            .map(edge(self.out.segments.first()))
-            .collect();
-        let after: Vec<_> = extra
-            .after
-            .iter()
-            .map(edge(self.out.segments.last()))
-            .collect();
-        for p in before.iter().chain(&after) {
+        // Un côté s'arrête au 1er qui n'a pas de place : pas de trou.
+        let (mut before, mut after) = (0, 0);
+        let (mut open_before, mut open_after) = (true, true);
+        while open_before || open_after {
             self.check()?;
-            self.charge(&p.uri)?;
+            let near = extra.before.iter().rev().nth(before);
+            open_before = open_before && near.is_some_and(|p| self.fits(before + after, p));
+            before += usize::from(open_before);
+            let near = extra.after.get(after);
+            open_after = open_after && near.is_some_and(|p| self.fits(before + after, p));
+            after += usize::from(open_after);
         }
-        self.out.before = before.len();
-        self.out.segments.splice(0..0, before);
-        self.out.segments.extend(after);
+        let first = edge(self.out.segments.first());
+        let last = edge(self.out.segments.last());
+        let skipped = extra.before.len() - before;
+        let head: Vec<_> = extra.before[skipped..].iter().map(first).collect();
+        let tail: Vec<_> = extra.after[..after].iter().map(last).collect();
+        self.out.before = before;
+        self.out.segments.splice(0..0, head);
+        self.out.segments.extend(tail);
+        let left_out = skipped + (extra.after.len() - after);
+        if left_out > 0 {
+            let f = Finding {
+                pos: self.m.mpd.pos.clone(),
+                def: &DASH_RECONSTRUCTED_CUT,
+                severity: Severity::Info,
+                sub_family: ma_dash::sub::LIVE,
+                params: vec![
+                    ("kept", Param::UInt((before + after) as u64)),
+                    ("left_out", Param::UInt(left_out as u64)),
+                    ("segments", Param::UInt(self.bounds.segments)),
+                    ("bytes", Param::UInt(self.bounds.uri_bytes as u64)),
+                ],
+            };
+            self.note(f.to_message());
+        }
         Ok(())
+    }
+
+    /// Compte l'URI de `p` si la table, `more` segments ajoutés, a encore la place de le recevoir.
+    fn fits(&mut self, more: usize, p: &SegmentPlan) -> bool {
+        let count = self.out.segments.len().saturating_add(more) as u64;
+        let bytes = self.uri_bytes.saturating_add(p.uri.as_str().len());
+        let fits = count < self.bounds.segments && bytes <= self.bounds.uri_bytes;
+        if fits {
+            self.uri_bytes = bytes;
+        }
+        fits
     }
 }
 
@@ -813,14 +861,14 @@ fn invalid() -> Url {
     Url::parse("invalid:segment").unwrap_or_else(|_| unreachable!("constante"))
 }
 
-fn too_many(count: u64) -> Message {
+fn too_many(count: u64, max: u64) -> Message {
     variant_message(
         super::OttFormat::Dash,
         &OTT_TOO_MANY_SEGMENTS,
         Severity::Error,
     )
     .param("count", Param::UInt(count))
-    .param("max", Param::UInt(u64::from(MAX_SEGMENTS)))
+    .param("max", Param::UInt(max))
 }
 
 fn too_many_references(decl: &ma_dash::SegmentBaseDecl, (count, limit): (u64, u64)) -> PlanError {
@@ -838,13 +886,26 @@ fn too_many_references(decl: &ma_dash::SegmentBaseDecl, (count, limit): (u64, u6
 /// `dash-period-no-match` : les précédentes restent analysables.
 ///
 /// # Errors
-/// [`PlanError`] : annulation, Representation de départ illisible, bornes dépassées.
+/// [`PlanError`] : annulation, Representation de départ illisible, bornes dépassées par les segments
+/// du MPD (`extra` est coupé pour y tenir).
 pub(crate) fn representation_plan(
     m: &DashModel,
     chain: &[(RepRef, MatchRule)],
     source: IndexSource<'_>,
     extra: Option<&Reconstructed>,
     cancel: &AtomicBool,
+) -> Result<RepPlan, PlanError> {
+    bounded_plan(m, chain, source, extra, cancel, BOUNDS)
+}
+
+/// [`representation_plan`] dans les bornes `bounds`.
+pub(super) fn bounded_plan(
+    m: &DashModel,
+    chain: &[(RepRef, MatchRule)],
+    source: IndexSource<'_>,
+    extra: Option<&Reconstructed>,
+    cancel: &AtomicBool,
+    bounds: Bounds,
 ) -> Result<RepPlan, PlanError> {
     let container = chain
         .first()
@@ -863,6 +924,7 @@ pub(crate) fn representation_plan(
             stopped: false,
         },
         uri_bytes: 0,
+        bounds,
         budget: IndexBudget::default(),
         capped: Capped::default(),
     };
@@ -1059,7 +1121,7 @@ pub(crate) fn open_representation(
             return only(None, vec![message(&OTT_PLAN_OVERFLOW, Severity::Error)]);
         }
         Err(IoError::InvalidData(id)) if id == OTT_TOO_MANY_SEGMENTS.id => {
-            return only(None, vec![too_many(count)]);
+            return only(None, vec![too_many(count, u64::from(MAX_SEGMENTS))]);
         }
         Err(_) if input.cancel.load(Ordering::SeqCst) => return Err(OpenError::Abandoned),
         Err(e) => return Err(open_error(e)),
