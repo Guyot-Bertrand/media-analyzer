@@ -517,6 +517,7 @@ download-manifest-budget = Copie impossible : { $cause ->
         [uris_element] un élément du MPD porte trop d'URI.
         [plan] le plan de copie (adresses et chemins locaux) dépasse le budget d'un manifeste.
         [dirs] la copie créerait trop de dossiers.
+        [representations] le MPD porte trop de Representations (au plus { $reps }).
        *[other] { $kind ->
             [dash] le MPD dépasse le budget de lecture d'un manifeste (au plus { $text } octets de texte et { $segments } segments).
            *[hls] les playlists dépassent le budget de lecture d'un manifeste (au plus { $playlists } playlists, { $text } octets de texte et { $segments } segments).
@@ -850,9 +851,9 @@ dash-index-unreachable = Index sidx non lu ({ $uri }) : { $error ->
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
        *[unreachable] serveur injoignable
     }.
-dash-rep-not-copied = Representation non copiée : { $online ->
-        [yes] ses segments se lisent encore sur le serveur, ils ne sont pas contrôlés dans la copie locale
-       *[no] aucun de ses segments n'est dans la copie locale
+dash-rep-not-copied = Representation { $online ->
+        [yes] lue en ligne : ses segments ne sont ni copiés, ni contrôlés dans la copie locale
+       *[no] non copiée : aucun de ses segments n'est dans la copie locale
     }.
 dash-segment-unreachable = Segment { $segment } injoignable : { $error ->
         [status] le serveur a répondu par le statut HTTP { $status }

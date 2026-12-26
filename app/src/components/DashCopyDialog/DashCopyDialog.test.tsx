@@ -1,6 +1,6 @@
 // Fenêtre de choix d'une copie locale DASH (M8d, NET.DL.03) : Representations groupées par Period
 // et AdaptationSet, audio, sous-titres et vignettes en option, estimation contre la place libre,
-// et ce que la copie ne sera pas (partielle, encore lue en ligne, réécrite, instantané, xlink).
+// et ce que la copie ne sera pas (partielle, lue en ligne, réécrite, instantané, xlink).
 import type { ApiError, DashCopyChoiceView, DashCopyPlanView, DashRepChoice, DownloadDashPlanRequest } from "@contract";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
@@ -81,6 +81,8 @@ describe("DASH copy dialog", () => {
     expect(groups).toHaveLength(2);
     expect(groups[0]).toHaveTextContent("Period 0 · AdaptationSet 0 · vidéo");
     expect(groups[1]).toHaveTextContent("Period 1 · AdaptationSet 0 · vidéo");
+    // La case de tête vaut pour toute la liste, vidéos ou non.
+    expect(within(dialog).getByRole("checkbox", { name: "Toutes les Representations de la liste" })).toBeChecked();
     const rows = within(dialog).getAllByTestId("dash-copy-rep");
     expect(rows[0]).toHaveTextContent("1080p");
     expect(rows[0]).toHaveTextContent("1920×1080");
@@ -129,7 +131,7 @@ describe("DASH copy dialog", () => {
     covers("NET.DL.03");
     const transport = engine(1e12, { live: true, mpd_rewritten: true, xlinks: 2, online: 1 });
     const { dialog } = renderDialog(transport);
-    expect(await within(dialog).findByTestId("dash-copy-online")).toHaveTextContent("1 Representation choisie sera encore lue sur le serveur");
+    expect(await within(dialog).findByTestId("dash-copy-online")).toHaveTextContent("1 Representation choisie sera lue en ligne");
     expect(within(dialog).getByTestId("dash-copy-online")).toHaveTextContent("hors ligne");
     expect(within(dialog).getByTestId("dash-copy-live")).toHaveTextContent("instantané");
     expect(within(dialog).getByTestId("dash-copy-rewritten")).toHaveTextContent(".orig");
@@ -154,6 +156,9 @@ describe("DASH copy dialog", () => {
     };
     const { dialog } = renderDialog(new FakeTransport().on("download_plan_dash", () => refused));
     const failed = await within(dialog).findByTestId("dash-copy-failed");
+    // Rien n'a été lancé : pas d'« Échec du téléchargement ».
+    expect(failed).toHaveTextContent(/^\S*Copie impossible/);
+    expect(failed).not.toHaveTextContent("Échec du téléchargement");
     expect(failed).toHaveTextContent("le dossier choisi contient le caractère « ? »");
     expect(failed).toHaveTextContent("Choisissez une autre destination.");
     expect(within(dialog).getByTestId("dash-copy-start")).toHaveAttribute("aria-disabled", "true");

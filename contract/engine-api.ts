@@ -3264,7 +3264,7 @@ missing_detail?: Array<MissingResource> | null,
  */
 missing_more?: number | null,
 /**
- * Representations d'une copie DASH finie encore lues sur le serveur (adresses restées
+ * Representations d'une copie DASH finie lues en ligne (adresses restées
  * distantes) ; `null` hors d'une telle copie. Ajout de M8d (Tâche 17).
  */
 online?: number | null,
@@ -3419,8 +3419,8 @@ mpd_rewritten: boolean,
  */
 xlinks: number,
 /**
- * Representations choisies que la copie lira encore sur le serveur : elle ne sera pas lisible
- * entièrement hors ligne.
+ * Representations choisies lues en ligne (adresses que la copie ne peut pas rendre locales) : elle
+ * ne sera pas lisible entièrement hors ligne.
  */
 online: number, };
 

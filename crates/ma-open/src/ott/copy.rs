@@ -81,10 +81,11 @@
 //!   `<manifeste local>.media-analyzer-origin` ([`write_origin`]) : une copie annulée n'en a pas.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::io::{Read, Write};
 use std::ops::Range;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -101,7 +102,7 @@ mod hls;
 mod mpd;
 mod place;
 
-pub use dash::{CopyRep, DashCopyChoice, plan_dash, plan_dash_with};
+pub use dash::{CopyRep, DashCopyChoice, FileSizes, plan_dash, plan_dash_sized, plan_dash_with};
 
 use super::{
     MAX_MANIFEST_SEGMENTS, MAX_MANIFEST_TEXT_BYTES, MAX_MEDIA_PLAYLISTS, MAX_SEGMENT_BYTES,
@@ -497,6 +498,8 @@ pub enum BudgetCause {
     Plan,
     /// Dossiers distincts du plan.
     Dirs,
+    /// Representations d'un MPD, choisies ou non.
+    Representations,
 }
 
 impl CopyError {
@@ -546,6 +549,8 @@ pub struct PlanLimits {
     pub plan_bytes: u64,
     /// Dossiers distincts du plan, au plus (revue finale I-1).
     pub dirs: u64,
+    /// Representations d'un MPD, choisies ou non, au plus : autant que de variantes d'un maître.
+    pub representations: usize,
 }
 
 impl Default for PlanLimits {
@@ -557,6 +562,7 @@ impl Default for PlanLimits {
             rewrite_bytes: 2 * MAX_MANIFEST_TEXT_BYTES,
             plan_bytes: 2 * MAX_MANIFEST_TEXT_BYTES,
             dirs: MAX_PLAN_DIRS,
+            representations: ma_hls::MAX_VARIANTS_PER_PLAYLIST,
         }
     }
 }
@@ -2197,8 +2203,8 @@ fn place(dest: &Path, path: &Path, part: &Path, sh: &Shared<'_>) -> Placed {
     }
 }
 
-/// Copie d'un fichier du plan. Le corps est écrit dans `part` (à la racine de la destination,
-/// propre à la copie) ; les dossiers du fichier ne sont créés qu'une fois le corps reçu et
+/// Copie d'un fichier du plan. Le corps est écrit dans un fichier partiel à la racine de la
+/// destination ([`create_part`]) ; les dossiers du fichier ne sont créés qu'une fois le corps reçu et
 /// reconnu (revue finale I-1 : une ressource absente ne crée aucun dossier), puis le fichier est
 /// validé ; tout ce qui a été créé pour un fichier qui n'aboutit pas est retiré.
 #[allow(clippy::too_many_lines)] // un cas par issue d'un fichier
@@ -2206,7 +2212,6 @@ fn fetch_item(
     client: &HttpClient,
     item: &CopyItem,
     dest: &Path,
-    part: &Path,
     cancel: &AtomicBool,
     sh: &Shared<'_>,
 ) -> Fetch {
@@ -2228,15 +2233,11 @@ fn fetch_item(
             Fetch::Missing(MissingReason::Unwritable)
         }
     };
-    let mut file = match OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(part)
-    {
-        Ok(f) => f,
+    let (part, mut file) = match create_part(dest) {
+        Ok(x) => x,
         Err(e) => return local(e),
     };
+    let part = part.as_path();
     sh.budget.opened(part, &file);
     // Un bloc pour le fichier (sa fin de bloc, son inœud), rendu s'il n'aboutit pas.
     if !sh.charge(DISK_BLOCK) {
@@ -2267,8 +2268,9 @@ fn fetch_item(
         sh.report();
         true
     });
-    drop(file);
+    // Le fichier reste ouvert, donc verrouillé, jusqu'à son nom final ; refermé, sa place est rendue.
     let fail = |r: Fetch| {
+        drop(file);
         let _ = std::fs::remove_file(part);
         sh.budget.removed(part);
         sh.add(-i128::from(last));
@@ -2328,28 +2330,63 @@ fn fetch_item(
     }
 }
 
-/// Préfixe des `.part` d'une copie, à la racine de la destination : propre à la copie (deux
-/// copies simultanées vers la même destination ne se gênent pas), caché.
-fn part_prefix() -> String {
+/// Nom neuf d'un fichier partiel (copie, téléchargement simple) : propre à l'application et à cet
+/// appel, caché, reconnu par [`orphan_pid`] après un arrêt brutal.
+fn part_name() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     format!(
-        "{PART_PREFIX}{}-{nanos:x}-{}",
+        "{PART_PREFIX}{}-{nanos:x}-{}-0{PART_SUFFIX}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::SeqCst)
     )
 }
 
-/// Nom du fichier partiel d'un téléchargement simple (`NET.DL.01`) : celui d'une copie, propre à
-/// l'application et à cet appel, que [`sweep_dead_parts`] reconnaît après un arrêt brutal.
-#[must_use]
-pub fn part_name() -> String {
-    format!("{}-0{PART_SUFFIX}", part_prefix())
+/// Noms essayés au plus par [`create_part`].
+const CREATE_ATTEMPTS: u32 = 64;
+
+/// Crée dans `dir` le fichier partiel d'une copie ou d'un téléchargement simple, en exclusif
+/// (jamais un fichier existant, jamais à travers un lien), et le verrouille : à garder ouvert
+/// jusqu'à ce qu'il ait son nom final ou soit supprimé, car un balayage ([`sweep_dead_parts`]) ne
+/// prend que ce qui n'est pas verrouillé. Un système de fichiers sans verrou n'empêche rien :
+/// aucun balayage n'y obtient de verrou, donc n'y supprime rien.
+///
+/// # Errors
+/// Création impossible, ou aucun nom libre après [`CREATE_ATTEMPTS`] essais.
+pub fn create_part(dir: &Path) -> std::io::Result<(PathBuf, File)> {
+    for _ in 0..CREATE_ATTEMPTS {
+        let path = dir.join(part_name());
+        let file = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        match file.try_lock() {
+            Ok(()) if same_file(&path, &file) => return Ok((path, file)),
+            Err(TryLockError::Error(_)) => return Ok((path, file)),
+            // Pris par un balayage entre la création et le verrou : il le supprime.
+            Ok(()) | Err(TryLockError::WouldBlock) => {}
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
 }
 
-/// Début du nom des `.part` d'une copie ([`part_prefix`]) et d'un téléchargement ([`part_name`]).
+/// Vrai si `path` désigne encore `file` (même inœud, jamais à travers un lien).
+fn same_file(path: &Path, file: &File) -> bool {
+    match (std::fs::symlink_metadata(path), file.metadata()) {
+        (Ok(a), Ok(b)) => a.is_file() && a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+/// Début du nom de tout fichier partiel ([`part_name`]).
 const PART_PREFIX: &str = ".media-analyzer-copy-";
 /// Âge au-delà duquel le `.part` d'un autre processus est abandonné (numéro de processus
 /// réutilisé).
@@ -2389,7 +2426,7 @@ fn alive(pid: u32) -> bool {
 /// Revue N1 (Ruling 38 de M8c) : retire, à la racine de `dest` (sans récursion), les `.part`
 /// laissés par une copie interrompue (arrêt brutal) : ceux d'un processus qui n'est plus
 /// vivant, ou d'un autre processus et vieux de plus de 24 h. Ceux du processus courant (copie
-/// simultanée) ne sont jamais touchés ; un lien ou autre chose qu'un fichier ordinaire est
+/// simultanée) ne sont jamais touchés, ni aucun fichier verrouillé ([`remove_free`]) ; un lien ou autre chose qu'un fichier ordinaire est
 /// ignoré, jamais suivi. Au plus [`MAX_SWEPT_ENTRIES`] entrées examinées ; toute erreur est
 /// ignorée. Place rendue au budget : aucune (fichiers hors du compte de la copie).
 fn sweep_orphan_parts(dest: &Path) {
@@ -2398,8 +2435,9 @@ fn sweep_orphan_parts(dest: &Path) {
 
 /// Au lancement de l'application (`NET.DL.01`, décision du porteur du 2026-12-26) : comme
 /// au départ d'une copie, retire de `dir` (sans récursion) les fichiers partiels de l'application,
-/// mais seulement ceux d'un processus disparu : l'âge ne décide pas. Un processus vivant au numéro du nom est
-/// peut-être une autre instance qui télécharge : son fichier est gardé.
+/// mais seulement ceux d'un processus disparu : l'âge ne décide pas. Un processus vivant au numéro
+/// du nom est peut-être une autre instance qui télécharge : son fichier est gardé. Celui d'une
+/// instance d'un autre poste ou d'un conteneur, que `/proc` ne montre pas, est verrouillé.
 pub fn sweep_dead_parts(dir: &Path) {
     sweep_parts(dir, None);
 }
@@ -2429,8 +2467,21 @@ fn sweep_parts(dest: &Path, max_age: Option<Duration>) {
         let age = md.modified().ok().and_then(|t| now.duration_since(t).ok());
         let old = max_age.is_some_and(|max| age.is_some_and(|a| a > max));
         if old || !alive(pid) {
-            let _ = std::fs::remove_file(entry.path());
+            remove_free(&entry.path());
         }
+    }
+}
+
+/// Supprime `path` si aucun processus ne le tient ([`create_part`]) : verrou obtenu, et le nom
+/// désigne toujours le fichier verrouillé. Verrou refusé, ou que le système de fichiers ne sait pas
+/// donner : gardé. Ouvert aussi en écriture : NFS ne donne pas de verrou exclusif à une lecture, et
+/// l'ouverture ne reste pas bloquée sur un tube mis à la place du fichier.
+fn remove_free(path: &Path) {
+    let Ok(file) = OpenOptions::new().read(true).write(true).open(path) else {
+        return;
+    };
+    if file.try_lock().is_ok() && same_file(path, &file) {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -2489,7 +2540,6 @@ pub fn run_copy(
     // Revue N1 : `.part` d'une copie interrompue auparavant, avant tout fil.
     sweep_orphan_parts(dest);
     let next = AtomicUsize::new(0);
-    let prefix = part_prefix();
     let missing: Mutex<Vec<(usize, MissingReason)>> = Mutex::new(Vec::new());
     let finished = AtomicBool::new(false);
     std::thread::scope(|s| {
@@ -2514,8 +2564,7 @@ pub fn run_copy(
                         let Some(&(i, item)) = fetch.get(k) else {
                             break;
                         };
-                        let part = dest.join(format!("{prefix}-{i}{PART_SUFFIX}"));
-                        match fetch_item(client, item, dest, &part, cancel, &sh) {
+                        match fetch_item(client, item, dest, cancel, &sh) {
                             Fetch::Done => {}
                             Fetch::Missing(r) => missing
                                 .lock()
@@ -2971,17 +3020,7 @@ mod tests {
         };
         let dest = tempfile::tempdir().unwrap();
         let client = HttpClient::new(ma_net::HttpConfig::default()).unwrap();
-        let part = dest
-            .path()
-            .join(format!("{}-0{PART_SUFFIX}", part_prefix()));
-        let r = fetch_item(
-            &client,
-            &item,
-            dest.path(),
-            &part,
-            &AtomicBool::new(false),
-            &sh,
-        );
+        let r = fetch_item(&client, &item, dest.path(), &AtomicBool::new(false), &sh);
         assert!(matches!(r, Fetch::Stop));
         assert!(matches!(
             sh.fatal.lock().unwrap().take(),
@@ -3075,6 +3114,35 @@ mod tests {
         // Dossier absent ou illisible : rien, sans erreur.
         sweep_dead_parts(&dest.path().join("absent"));
         sweep_dead_parts(&user);
+    }
+
+    /// Tâche 17, Important 1 : `/proc` ne dit rien d'une instance d'un autre poste ou d'un conteneur.
+    /// Un partiel verrouillé est gardé, même au numéro d'un processus absent, même vieux ; son
+    /// verrou rendu, il est retiré.
+    #[ma_trace::covers("NET.DL.01", "NET.DL.02")]
+    #[test]
+    fn locked_parts_are_kept() {
+        let dest = tempfile::tempdir().unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_hours(48);
+        let held = |pid: u32| {
+            let p = dest
+                .path()
+                .join(format!("{PART_PREFIX}{pid}-1a2b-0-0.part"));
+            let f = File::create(&p).unwrap();
+            f.set_modified(old).unwrap();
+            f.try_lock().unwrap();
+            (p, f)
+        };
+        let (dead, dead_lock) = held(999_999_999);
+        let (alive, alive_lock) = held(1);
+        sweep_dead_parts(dest.path());
+        sweep_orphan_parts(dest.path());
+        assert!(dead.exists() && alive.exists());
+        drop((dead_lock, alive_lock));
+        sweep_dead_parts(dest.path());
+        assert!(!dead.exists() && alive.exists());
+        sweep_orphan_parts(dest.path());
+        assert!(!alive.exists());
     }
 
     /// Revue N3 (Ruling 38 de M8c) : un fil dont la validation échoue retire ses dossiers sans

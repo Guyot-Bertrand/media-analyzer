@@ -13,7 +13,7 @@ use ma_engine::api::{
     ApiError, DashContentName, DashCopyChoiceView, DashRepKey, DownloadDest, DownloadId,
     DownloadInfo, DownloadRequest, DownloadState, Event, HlsCopyChoice, HlsVariantChoice,
     JobResult, LogSettings, ManifestRef, MissingCause, NetworkSettings, ParamValue, Reply,
-    ReportFilter, ReportFrom, SessionState, Settings,
+    ReportFilter, ReportFrom, RequestField, SessionState, Settings,
 };
 use ma_engine::events::EventReceiver;
 use ma_store::{TempWorkspace, Workspace};
@@ -1810,7 +1810,8 @@ fn hls_and_dash_refused() {
         hls: Some(HlsCopyChoice::default()),
         ..dash_request("http://127.0.0.1:1/m.mpd", DownloadDest::Workspace)
     });
-    assert!(matches!(r, Err(ApiError::InvalidRequest { .. })), "{r:?}");
+    let field = RequestField::Dash;
+    assert_eq!(r.unwrap_err(), ApiError::InvalidRequest { field });
 }
 
 /// Un MPD téléchargé comme une ressource seule est refusé, genre tiré du contenu.
@@ -1920,6 +1921,98 @@ fn dash_budget_names_the_mpd() {
     assert_eq!(text_param(&e, "kind"), "dash");
     assert_eq!(text_param(&e, "cause"), "segments");
     assert_eq!(text_param(&e, "fewer"), "yes");
+}
+
+/// Trop de Representations (Tâche 17, Important 2) : refusé dès le plan d'un choix vide, avec sa
+/// cause.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn too_many_representations_are_refused() {
+    let many = "<AdaptationSet>".to_owned()
+        + &"<Representation/>".repeat(10_000)
+        + "</AdaptationSet></Period>";
+    let (_fx, server) = dash_server("dash_template_number", &[("</Period>", &many)]);
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let url = server.url("/manifest.mpd").to_string();
+    let none = DashCopyChoiceView {
+        reps: Some(Vec::new()),
+        ..DashCopyChoiceView::default()
+    };
+    let r = t.download_plan_dash(url, none, DownloadDest::Workspace);
+    let e = r
+        .map(|p| p.reps.len())
+        .expect_err("trop de Representations");
+    assert_eq!(e.message().id, "download-manifest-budget");
+    assert_eq!(text_param(&e, "cause"), "representations");
+    assert_eq!(text_param(&e, "fewer"), "no");
+}
+
+/// Chaque case cochée redemande un plan, pas la taille des fichiers déjà connue (Tâche 17,
+/// mineur 4) ; un autre MPD redemande les siennes.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn file_sizes_are_asked_once() {
+    let (fx, server) = dash_server("dash_single_file", &[]);
+    std::fs::copy(&fx.mpd, fx.dir.path().join("autre.mpd")).unwrap();
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let plan = |path: &str| {
+        let url = server.url(path).to_string();
+        let p = t.download_plan_dash(url, dash_all(), DownloadDest::Workspace);
+        p.unwrap().estimate_bytes
+    };
+    let heads = || {
+        let all = server.requests();
+        all.iter().filter(|(m, _, _)| m == "HEAD").count()
+    };
+    let first = plan("/manifest.mpd");
+    assert_eq!(heads(), 3);
+    assert_eq!(plan("/manifest.mpd"), first);
+    assert_eq!(heads(), 3);
+    assert_eq!(plan("/autre.mpd"), first);
+    assert_eq!(heads(), 6);
+}
+
+/// Le partiel d'un téléchargement, simple ou copie, est verrouillé tant qu'il s'écrit (Tâche 17,
+/// Important 1) : le balayage d'une autre instance ne le prend pas, où qu'elle tourne.
+#[ma_trace::covers("NET.DL.01", "NET.DL.03")]
+#[test]
+fn partial_files_are_locked() {
+    let (_fx, server) = dash_server("dash_template_number", &[]);
+    server.fault(
+        "/seg-0-2.m4s",
+        Fault::OnGet(Box::new(Fault::StallAfter(100))),
+    );
+    let user = tempfile::tempdir().unwrap();
+    let ws = workspace();
+    for copy in [true, false] {
+        let t = engine(&ws, Some(user.path().to_owned()));
+        let r = if copy {
+            dash_request(
+                server.url("/manifest.mpd").as_str(),
+                DownloadDest::Downloads,
+            )
+        } else {
+            request(server.url("/seg-0-2.m4s").as_str(), DownloadDest::Downloads)
+        };
+        t.download_start(r).unwrap();
+        let deadline = Instant::now() + WAIT;
+        let part = loop {
+            let mut found = names(user.path()).into_iter().filter(|n| is_app_part(n));
+            let part = found.next().map(|n| user.path().join(n));
+            // Le seul qui reste écrit ses 100 octets et attend.
+            if let Some(p) = part
+                && std::fs::metadata(&p).is_ok_and(|m| m.len() == 100)
+            {
+                break p;
+            }
+            assert!(Instant::now() < deadline, "{:?}", names(user.path()));
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let other = std::fs::File::options().read(true).write(true).open(&part);
+        assert!(other.unwrap().try_lock().is_err(), "copie : {copy}");
+    }
 }
 
 /// Annulée pendant la copie, une copie DASH finit `cancelled` en moins de 500 ms.

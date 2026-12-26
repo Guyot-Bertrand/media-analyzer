@@ -99,8 +99,8 @@ pub struct DashCopyPlanView {
     pub mpd_rewritten: bool,
     /// Éléments `xlink:href` : ni résolus ni copiés.
     pub xlinks: u32,
-    /// Representations choisies que la copie lira encore sur le serveur : elle ne sera pas lisible
-    /// entièrement hors ligne.
+    /// Representations choisies lues en ligne (adresses que la copie ne peut pas rendre locales) : elle
+    /// ne sera pas lisible entièrement hors ligne.
     pub online: u32,
 }
 
@@ -203,7 +203,7 @@ pub struct DownloadInfo {
     #[serde(default)]
     #[ts(optional = nullable, type = "number | null")]
     pub missing_more: Option<u64>,
-    /// Representations d'une copie DASH finie encore lues sur le serveur (adresses restées
+    /// Representations d'une copie DASH finie lues en ligne (adresses restées
     /// distantes) ; `null` hors d'une telle copie. Ajout de M8d (Tâche 17).
     #[serde(default)]
     #[ts(optional = nullable)]

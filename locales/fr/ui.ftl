@@ -2536,7 +2536,7 @@ analysis-status-starting = Analyses en cours de lancement
 ## Télécharger puis ouvrir (M8c, NET.DL.01, NET.DL.02 ; sans maquette, Ruling 4)
 
 open-url-download = Télécharger puis ouvrir
-open-url-download-tip = Facultatif : sans cette case, l’URL s’ouvre directement depuis le serveur. Cochée, la ressource est d’abord copiée en local puis ouverte comme un fichier local ; une playlist HLS (.m3u8) est copiée avec ses segments (analyse hors ligne, état figé d’un direct)
+open-url-download-tip = Facultatif : sans cette case, l’URL s’ouvre directement depuis le serveur. Cochée, la ressource est d’abord copiée en local puis ouverte comme un fichier local ; une playlist HLS (.m3u8) ou un MPD DASH (.mpd) sont copiés avec leurs segments (analyse hors ligne, état figé d’un direct)
 open-url-dest = Destination
 open-url-dest-workspace = Espace de travail
 open-url-dest-workspace-tip = Dans l’espace de travail : compté dans sa taille maximale, supprimé par « Vider l’espace de travail »
@@ -2557,14 +2557,17 @@ download-files-unknown = Fichiers : { $done }
 download-rate = Débit : { $rate }/s
 download-cancel = Annuler
 download-cancel-tip = Arrêter le téléchargement : le fichier partiel est supprimé ; une copie locale garde ses fichiers complets, qu’une relance saute (Échap)
-download-live = Playlist en direct : la copie est un instantané des segments listés au moment du téléchargement ; la suite du direct n’est pas copiée.
+download-live = { $kind ->
+    [dash] MPD en direct
+   *[hls] Playlist en direct
+} : la copie est un instantané des segments listés au moment du téléchargement ; la suite du direct n’est pas copiée.
 download-finished = { $n ->
     [one] Copie terminée : { $count } fichier, { $bytes }. Le manifeste local s’ouvre.
    *[other] Copie terminée : { $count } fichiers, { $bytes }. Le manifeste local s’ouvre.
 }
 download-online = { $n ->
-    [one] { $count } Representation copiée est encore lue sur le serveur : la copie n'est pas entièrement hors ligne.
-   *[other] { $count } Representations copiées sont encore lues sur le serveur : la copie n'est pas entièrement hors ligne.
+    [one] { $count } Representation de la copie est lue en ligne : la copie n'est pas entièrement hors ligne.
+   *[other] { $count } Representations de la copie sont lues en ligne : la copie n'est pas entièrement hors ligne.
 }
 download-missing = { $count ->
     [one] { $count } ressource absente, que la copie garde absente :
@@ -2616,7 +2619,7 @@ hls-copy-close-tip = Fermer (Échap)
 dash-copy-title = Copie locale DASH
 dash-copy-pending = Lecture du MPD… (jusqu'à une minute)
 dash-copy-reps = Representations
-dash-copy-all = Toutes les Representations vidéo
+dash-copy-all = Toutes les Representations de la liste
 dash-copy-all-tip = Cocher ou décocher toutes les Representations de la liste
 dash-copy-set = Period { $period } · AdaptationSet { $aset } · { $kind ->
     [video] vidéo
@@ -2632,8 +2635,8 @@ dash-copy-too-large = Place insuffisante : l'estimation ({ $estimate }) dépass
 dash-copy-none = Cochez au moins une Representation ou une option.
 dash-copy-live = MPD en direct : la copie sera un instantané des segments disponibles au moment du téléchargement ; la suite du direct n'est pas copiée.
 dash-copy-online = { $n ->
-    [one] { $count } Representation choisie sera encore lue sur le serveur (adresse que la copie ne peut pas rendre locale) : la copie ne se lira pas entièrement hors ligne.
-   *[other] { $count } Representations choisies seront encore lues sur le serveur (adresses que la copie ne peut pas rendre locales) : la copie ne se lira pas entièrement hors ligne.
+    [one] { $count } Representation choisie sera lue en ligne (adresse que la copie ne peut pas rendre locale) : la copie ne se lira pas entièrement hors ligne.
+   *[other] { $count } Representations choisies seront lues en ligne (adresses que la copie ne peut pas rendre locales) : la copie ne se lira pas entièrement hors ligne.
 }
 dash-copy-partial = { $n ->
     [one] { $count } Representation non choisie ne sera pas copiée ; la copie la signalera à l'ouverture.
@@ -2647,7 +2650,7 @@ dash-copy-rewritten = Le MPD sera réécrit (adresses locales, encodage) : il n
 dash-copy-start-tip = Copier le MPD et les segments choisis, puis ouvrir le MPD local
 recent-origin = Téléchargé depuis { $url }
 manifest-show-original = Voir l’original
-manifest-show-original-tip = Copie locale : afficher la playlist telle que reçue du serveur (« .orig »), avant la réécriture de ses URI ; mêmes numéros de ligne
+manifest-show-original-tip = Copie locale : afficher le manifeste tel que reçu du serveur (« .orig »), avant la réécriture de ses URI ; mêmes numéros de ligne
 
 ## Arbre d'un MPD (M8d, UI.DASH.TREE.01) ; Period, AdaptationSet et Representation ne se traduisent pas
 tree-dash-periods = { $n ->

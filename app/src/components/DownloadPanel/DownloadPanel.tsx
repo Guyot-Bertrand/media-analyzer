@@ -175,7 +175,7 @@ export function DownloadPanel({
         {live && (
           <div className="open-url-msg hls-copy-warn" data-testid="download-live">
             <Led state="warn" size={12} label={t(LED_LABEL_IDS.warn)} />
-            {t("download-live")}
+            {t("download-live", { kind: copy ?? "hls" })}
           </div>
         )}
         {done && (

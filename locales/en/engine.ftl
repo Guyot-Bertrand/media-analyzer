@@ -517,6 +517,7 @@ download-manifest-budget = Copy not possible: { $cause ->
         [uris_element] an MPD element carries too many URIs.
         [plan] the copy plan (addresses and local paths) exceeds the manifest budget.
         [dirs] the copy would create too many folders.
+        [representations] the MPD carries too many Representations (at most { $reps }).
        *[other] { $kind ->
             [dash] the MPD exceeds the manifest reading budget (at most { $text } bytes of text and { $segments } segments).
            *[hls] the playlists exceed the manifest reading budget (at most { $playlists } playlists, { $text } bytes of text and { $segments } segments).
@@ -850,9 +851,9 @@ dash-index-unreachable = sidx index not read ({ $uri }): { $error ->
         [refused] address refused (a remote manifest does not designate local files)
        *[unreachable] server unreachable
     }.
-dash-rep-not-copied = Representation not copied: { $online ->
-        [yes] its segments are still read from the server, they are not checked in the local copy
-       *[no] none of its segments is in the local copy
+dash-rep-not-copied = Representation { $online ->
+        [yes] read online: its segments are neither copied nor checked in the local copy
+       *[no] not copied: none of its segments is in the local copy
     }.
 dash-segment-unreachable = Segment { $segment } unreachable: { $error ->
         [status] the server answered with HTTP status { $status }

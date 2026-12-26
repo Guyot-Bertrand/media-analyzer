@@ -1105,11 +1105,19 @@ pub(crate) const DOWNLOAD_IS_PLAYLIST: MsgDef = MsgDef {
 /// Copie HLS (`NET.DL.02`) dont les playlists choisies dépassent le budget de lecture d'un
 /// manifeste (`ApiError::Download`) : `playlists` playlists, `text` octets de texte, `segments`
 /// segments au plus ; `cause` : borne atteinte (`playlists`, `text`, `segments`, `rewrite`,
-/// `uris`, `uris_element`, `plan`, `dirs`) ; `fewer` (`yes`/`no`) : choisir moins de variantes peut
+/// `uris`, `uris_element`, `plan`, `dirs`, `representations` : `reps` au plus) ; `fewer` (`yes`/`no`) : choisir moins de variantes peut
 /// aider ; `kind` : `hls`, ou `dash` (`NET.DL.03`).
 pub(crate) const DOWNLOAD_MANIFEST_BUDGET: MsgDef = MsgDef {
     id: "download-manifest-budget",
-    params: &["playlists", "text", "segments", "cause", "fewer", "kind"],
+    params: &[
+        "playlists",
+        "text",
+        "segments",
+        "reps",
+        "cause",
+        "fewer",
+        "kind",
+    ],
 };
 /// Copie refusée (`NET.DL.02`, `NET.DL.03`) : le manifeste `url` (`kind` : `hls` ou `dash`) serait
 /// rangé dans un dossier que d'autres lecteurs liraient autrement que le disque. `place` : `folder`

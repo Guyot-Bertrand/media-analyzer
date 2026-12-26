@@ -15,7 +15,8 @@
 //!    téléchargements simultanés gardent ensemble la marge du disque et la borne de l'espace
 //!    de travail (`WORK.MAX.01`), sans être mis en file.
 //! 3. Corps écrit dans un fichier partiel caché au nom propre à l'application
-//!    ([`ma_open::ott::copy::part_name`], comme une copie ; [`ma_net::HttpClient::get_to`] :
+//!    ([`ma_open::ott::copy::create_part`], comme une copie, verrouillé jusqu'à son nom
+//!    final ; [`ma_net::HttpClient::get_to`] :
 //!    reprises par `Range`, délais des réglages réseau), puis renommé en un nom libre
 //!    ([`ma_net::download::unique_path`]).
 //!    Le nom vient de l'URL **demandée** (ou de `Content-Disposition`), jamais de l'URL finale.
@@ -37,7 +38,7 @@
 //! `path` est le manifeste local et `missing` les ressources absentes.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Read;
 use std::ops::ControlFlow;
 use std::os::unix::fs::MetadataExt;
@@ -51,8 +52,9 @@ use ma_net::{HttpClient, NetError, NetErrorKind};
 use ma_open::ott::NET_CONNECTIONS;
 use ma_open::ott::copy::{
     BudgetCause, CopyBudget, CopyChoice, CopyError, CopyPlan, CopyProgress, DISK_BLOCK,
-    DashCopyChoice, LocationCause, ManifestKind, Missing, MissingReason, check_plan_location,
-    manifest_kind, part_name, plan_dash, plan_hls, run_copy, sweep_dead_parts,
+    DashCopyChoice, FileSizes, LocationCause, ManifestKind, Missing, MissingReason, PlanLimits,
+    check_plan_location, create_part, manifest_kind, plan_dash_sized, plan_hls, run_copy,
+    sweep_dead_parts,
 };
 use ma_open::ott::{ContentKind, RepRef};
 use ma_open::ott::{MAX_MANIFEST_SEGMENTS, MAX_MANIFEST_TEXT_BYTES, MAX_MEDIA_PLAYLISTS};
@@ -127,6 +129,9 @@ pub(crate) struct Downloads {
     room: Mutex<()>,
     /// Fichiers des téléchargements en cours. Pris après `room`, jamais avec `map`.
     files: Mutex<Files>,
+    /// Tailles des fichiers du dernier MPD planifié (fenêtre de choix), gardées d'une case à
+    /// l'autre ; la copie, elle, les redemande.
+    sizes: Mutex<Option<(Url, Arc<FileSizes>)>>,
 }
 
 /// Fichiers écrits par les téléchargements en cours. Chacun compte pour ce qui lui est promis en
@@ -287,6 +292,19 @@ impl Downloads {
     pub(crate) fn cancel(&self, id: DownloadId) -> Result<(), ApiError> {
         self.get(id)?.cancel.store(true, Ordering::SeqCst);
         Ok(())
+    }
+
+    /// Tailles déjà connues du MPD `url` ; celles d'un autre sont oubliées.
+    fn sizes(&self, url: &Url) -> Arc<FileSizes> {
+        let mut last = self.sizes.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*last {
+            Some((u, s)) if u == url => Arc::clone(s),
+            _ => {
+                let s = Arc::default();
+                *last = Some((url.clone(), Arc::clone(&s)));
+                s
+            }
+        }
     }
 
     fn files(&self) -> MutexGuard<'_, Files> {
@@ -465,11 +483,14 @@ impl LocalCopy {
         &self,
         client: &HttpClient,
         url: &Url,
+        sizes: &FileSizes,
         cancel: &AtomicBool,
     ) -> Result<CopyPlan, CopyError> {
         match self {
             LocalCopy::Hls(c) => plan_hls(client, url, c, cancel),
-            LocalCopy::Dash(c) => plan_dash(client, url, c, cancel),
+            LocalCopy::Dash(c) => {
+                plan_dash_sized(client, url, c, cancel, &PlanLimits::default(), sizes)
+            }
         }
     }
 
@@ -686,23 +707,6 @@ pub(crate) fn sweep_unfinished(work: [Option<PathBuf>; 2], user: Option<PathBuf>
             let work = work.filter_map(|d| Workspace::existing_downloads_dir(&d));
             work.chain(user).for_each(|d| sweep_dead_parts(&d));
         });
-}
-
-/// Crée le fichier partiel d'un téléchargement dans `dir`, en exclusif : jamais un fichier existant.
-fn create_part(dir: &Path) -> std::io::Result<(PathBuf, File)> {
-    loop {
-        let path = dir.join(part_name());
-        match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(f) => return Ok((path, f)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
-    }
 }
 
 /// Donne à `part` son nom final `<dir>/<name>` (ou `nom (n).ext`) sans jamais remplacer un
@@ -951,7 +955,7 @@ fn transfer(job: &Job) -> Outcome {
         .get_to(&job.url, &mut file, cap, cancel, &mut |r, t| {
             progress.block(r, t)
         });
-    drop(file);
+    // `file` reste ouvert, donc verrouillé, jusqu'au nom final (retour de cette fonction).
     let meta = match got {
         Ok(m) => m,
         Err(e) => {
@@ -996,6 +1000,7 @@ fn plan_bounded(
     client: &Arc<HttpClient>,
     url: &Url,
     copy: LocalCopy,
+    sizes: Arc<FileSizes>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<CopyPlan, ApiError> {
     let kind = copy.kind();
@@ -1004,7 +1009,7 @@ fn plan_bounded(
     std::thread::Builder::new()
         .name("ma-download-plan".into())
         .spawn(move || {
-            let _ = tx.send(copy.plan(&c, &u, &k));
+            let _ = tx.send(copy.plan(&c, &u, &sizes, &k));
         })
         .map_err(|_| ApiError::Internal {
             message: MsgRef::plain(messages::API_INTERNAL),
@@ -1032,7 +1037,7 @@ pub(crate) fn plan(
     let (dir, ws) = dest_dir(target)?;
     let kind = copy.kind();
     let cancel = Arc::new(AtomicBool::new(false));
-    let plan = plan_bounded(client, url, copy, &cancel)?;
+    let plan = plan_bounded(client, url, copy, downloads.sizes(url), &cancel)?;
     check_plan_location(&plan, &dir).map_err(|e| copy_error(&e, 0, kind))?;
     let _room = downloads
         .room
@@ -1157,7 +1162,7 @@ fn transfer_copy(job: &Job, copy: &LocalCopy) -> Outcome {
         CopyError::Net(e) if e.kind == NetErrorKind::Cancelled => Outcome::Cancelled,
         e => Outcome::Failed(copy_error(e, estimate, copy.kind())),
     };
-    let plan = match copy.plan(&job.client, &job.url, cancel) {
+    let plan = match copy.plan(&job.client, &job.url, &FileSizes::default(), cancel) {
         Ok(p) => p,
         Err(e) => return failed(&e, 0),
     };
@@ -1262,6 +1267,10 @@ fn copy_error(e: &CopyError, estimate: u64, kind: &str) -> ApiError {
                     ("playlists", ParamValue::UInt(MAX_MEDIA_PLAYLISTS as u64)),
                     ("text", ParamValue::UInt(MAX_MANIFEST_TEXT_BYTES)),
                     ("segments", ParamValue::UInt(MAX_MANIFEST_SEGMENTS)),
+                    (
+                        "reps",
+                        ParamValue::UInt(PlanLimits::default().representations as u64),
+                    ),
                     ("cause", ParamValue::Text(budget_cause(*cause).to_owned())),
                     (
                         "fewer",
@@ -1287,6 +1296,7 @@ fn budget_cause(c: BudgetCause) -> &'static str {
         BudgetCause::UrisPerElement => "uris_element",
         BudgetCause::Plan => "plan",
         BudgetCause::Dirs => "dirs",
+        BudgetCause::Representations => "representations",
     }
 }
 

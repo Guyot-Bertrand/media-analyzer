@@ -103,7 +103,7 @@ describe("download panel", () => {
         reps: [{ key: { period: 0, aset: 0, rep: 0 }, id: "v", kind: "video", bandwidth: null, resolution: null, lang: null, chosen: true }],
         estimate_bytes: 0,
         free_bytes: 1e9,
-        live: false,
+        live: true,
         mpd_rewritten: false,
         xlinks: 0,
         online: 2,
@@ -117,6 +117,7 @@ describe("download panel", () => {
     fireEvent.click(within(dialog).getByTestId("dash-copy-start"));
     const panel = await screen.findByTestId("download-panel");
     expect(panel).toHaveTextContent("Copie locale DASH");
+    expect(within(panel).getByTestId("download-live")).toHaveTextContent("MPD en direct");
     act(() =>
       transport.emit({
         type: "download",
@@ -124,7 +125,7 @@ describe("download panel", () => {
       }),
     );
     const online = await within(panel).findByTestId("download-online");
-    expect(online).toHaveTextContent("2 Representations copiées sont encore lues sur le serveur");
+    expect(online).toHaveTextContent("2 Representations de la copie sont lues en ligne");
     expect(online).toHaveTextContent("pas entièrement hors ligne");
     expect(within(panel).queryByTestId("download-missing")).toBeNull();
     await waitFor(() => expect(transport.calls.at(-1)).toEqual({ method: "open", request: { path: "/home/demo/ws/manifest.mpd" } }));
@@ -148,7 +149,7 @@ describe("download panel", () => {
     fireEvent.click(within(dialog).getByTestId("hls-copy-start"));
     const panel = await screen.findByTestId("download-panel");
     // Direct : la copie est un instantané.
-    expect(within(panel).getByTestId("download-live")).toHaveTextContent("instantané");
+    expect(within(panel).getByTestId("download-live")).toHaveTextContent("Playlist en direct : la copie est un instantané");
     act(() =>
       transport.emit({ type: "download", info: info(6, { url, received: 10_240, total: 20_480, files_done: 2, files_total: 5, rate_bps: 1024 }) }),
     );

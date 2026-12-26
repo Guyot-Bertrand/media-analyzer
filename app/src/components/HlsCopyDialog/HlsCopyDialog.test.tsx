@@ -115,6 +115,8 @@ describe("HLS copy dialog", () => {
     renderDialog(transport);
     const dialog = screen.getByTestId("hls-copy-dialog");
     await waitFor(() => expect(within(dialog).getByTestId("hls-copy-reason")).toHaveTextContent("Choisissez moins de variantes"));
+    // Rien n'a été lancé : pas d'« Échec du téléchargement ».
+    expect(within(dialog).getByTestId("hls-copy-reason")).not.toHaveTextContent("Échec du téléchargement");
     expect(within(dialog).getAllByTestId("hls-copy-variant")).toHaveLength(2);
     expect(within(dialog).getByTestId("hls-copy-start")).toHaveAttribute("aria-disabled", "true");
   });

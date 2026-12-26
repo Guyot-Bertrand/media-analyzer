@@ -41,7 +41,7 @@
 // (`DownloadPanel`) suit `Event::Download` (store `downloads`) ; « Annuler » envoie `download_cancel`
 // (dès que l'identifiant est connu). Fini, le fichier ou le manifeste local s'ouvre (`open`) et entre
 // aux récents avec l'URL d'origine (`RecentFile.origin`, infobulle) ; une copie aux ressources
-// absentes, ou encore lue en ligne (DASH), garde le panneau ouvert pour le dire. Échec (refus de
+// absentes, ou lue en ligne (DASH), garde le panneau ouvert pour le dire. Échec (refus de
 // `download_start` ou état `failed`) : « Ouvrir une URL » revient avec l'URL, case cochée (Ruling 31),
 // et dit le message du moteur.
 //
@@ -430,7 +430,7 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     setSeenEnd(end.id);
     if (end.state === "done" && end.path !== null) {
       setToOpen({ n: end.id, path: end.path, origin: download.url });
-      // Absents à lire, ou copie encore lue en ligne : le panneau reste ouvert pour le dire.
+      // Absents à lire, ou copie lue en ligne : le panneau reste ouvert pour le dire.
       if (end.missing.length + (end.missing_more ?? 0) + (end.online ?? 0) === 0) setDownload(null);
     } else if (end.state === "done") {
       // Fini sans fichier à ouvrir (jamais attendu du moteur) : dit, pas tu (revue M10).

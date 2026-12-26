@@ -7,8 +7,7 @@
 // l'estimation (`useCopyEstimate`).
 //
 // La fenêtre dit avant de lancer ce que la copie ne sera pas : Representations non choisies (non
-// copiées), Representations que la copie lira encore sur le serveur (`online` : pas entièrement hors
-// ligne), instantané d'un direct, MPD réécrit, éléments xlink ni résolus ni copiés. Un emplacement
+// copiées), Representations lues en ligne (`online` : copie pas entièrement hors ligne), instantané d'un direct, MPD réécrit, éléments xlink ni résolus ni copiés. Un emplacement
 // refusé (dossier choisi, adresse du serveur) est l'échec du plan, dit ici, avant tout lancement.
 // Entrée lance (hors d'une case), Échap ferme, focus piégé puis rendu.
 import type { DashCopyChoiceView, DashCopyPlanView, DashRepChoice, DashRepKey, DownloadDest } from "@contract";

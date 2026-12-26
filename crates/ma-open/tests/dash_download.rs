@@ -5,9 +5,9 @@
 #![allow(clippy::assert_is_empty)]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use ma_core::{Family, Message, Severity};
 use ma_dash::{ContentKind, RepRef};
@@ -470,6 +470,78 @@ fn empty_path_segment_stays_remote() {
     assert!(!text.contains(REFUSED_URI), "{text}");
 }
 
+/// Ce qui reste sur le serveur ne compte pas dans l'estimation (Tâche 17, mineur 2) : ni les
+/// segments d'un modèle, ni un fichier entier.
+#[covers("NET.DL.03")]
+#[test]
+fn estimate_counts_what_is_copied() {
+    let media = "seg-$RepresentationID$-$Number$.m4s";
+    let edits = vec![replace(media, "v//seg-$RepresentationID$-$Number$.m4s")];
+    let e = env("dash_template_number", edits);
+    // La 1re Representation (1 Mbit/s) reste en ligne ; les deux autres : 400 et 64 kbit/s.
+    assert_eq!(e.plan(&ALL).estimate_bytes, 464_000 * 12 / 8);
+    let edits = vec![replace("manifest-stream0.mp4", "v//manifest-stream0.mp4")];
+    let e = env("dash_single_file", edits);
+    let size = |n: u32| {
+        let f = e.fx.dir.path().join(format!("manifest-stream{n}.mp4"));
+        std::fs::metadata(f).unwrap().len()
+    };
+    assert_eq!(e.plan(&ALL).estimate_bytes, size(1) + size(2));
+}
+
+/// Un serveur muet aux `HEAD` ne fait pas échouer le plan (Tâche 17, mineur 4) : au bout d'un délai
+/// court, les fichiers sans réponse sont estimés par leur débit.
+#[covers("NET.DL.03")]
+#[test]
+fn silent_head_falls_back_to_the_declared_rate() {
+    let e = env("dash_single_file", vec![]);
+    let f = Fault::OnHead(Box::new(Fault::Stall));
+    for n in 0..3 {
+        let path = format!("/manifest-stream{n}.mp4");
+        e.server.fault(&path, f.clone());
+    }
+    let start = Instant::now();
+    assert_eq!(e.plan(&ALL).estimate_bytes, 1_464_000 * 12 / 8);
+    assert!(
+        start.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+/// Annulé pendant la lecture du MPD ou les `HEAD`, un plan rend `Cancelled` en moins de 500 ms.
+#[covers("NET.DL.03")]
+#[test]
+fn plan_cancels_quickly() {
+    let head = Fault::OnHead(Box::new(Fault::Stall));
+    for (path, fault) in [
+        ("/manifest.mpd", Fault::Stall),
+        ("/manifest.mpd", Fault::StallAfter(100)),
+        ("/manifest-stream1.mp4", head),
+    ] {
+        let e = env("dash_single_file", vec![]);
+        e.server.fault(path, fault);
+        let cancel = AtomicBool::new(false);
+        let url = e.server.url("/manifest.mpd");
+        let (r, waited) = std::thread::scope(|s| {
+            let plan = s.spawn(|| plan_dash(&client(), &url, &ALL, &cancel));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !e.server.requests().iter().any(|(_, p, _)| p == path) {
+                assert!(Instant::now() < deadline, "{path} jamais demandé");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let start = Instant::now();
+            cancel.store(true, Ordering::SeqCst);
+            (plan.join().unwrap(), start.elapsed())
+        });
+        assert!(
+            matches!(&r, Err(CopyError::Net(x)) if x.kind == NetErrorKind::Cancelled),
+            "{path} : {r:?}"
+        );
+        assert!(waited < Duration::from_millis(500), "{path} : {waited:?}");
+    }
+}
+
 /// MPD hostile : rien hors de la destination, l'adresse refusée est listée.
 #[covers("NET.DL.03")]
 #[test]
@@ -648,6 +720,27 @@ fn plan_is_bounded_and_typed() {
             ..
         })
     ));
+    // Trois Representations : deux de trop pour une, même sans en choisir aucune.
+    let count = |representations: usize| {
+        let limits = PlanLimits {
+            representations,
+            ..PlanLimits::default()
+        };
+        let none = only(Vec::new());
+        let url = e.server.url("/manifest.mpd");
+        plan_dash_with(&client(), &url, &none, &AtomicBool::new(false), &limits)
+    };
+    assert_eq!(PlanLimits::default().representations, 10_000);
+    assert!(count(3).is_ok());
+    let over = count(2).unwrap_err();
+    assert!(!over.fewer_variants_help());
+    assert!(matches!(
+        over,
+        CopyError::ManifestBudget {
+            cause: BudgetCause::Representations,
+            ..
+        }
+    ));
     let text = PlanLimits {
         text_bytes: 100,
         ..PlanLimits::default()
@@ -700,4 +793,49 @@ fn cancel_while_counting_space_is_a_cancellation() {
             "{r:?}"
         );
     }
+}
+
+/// Le verrou d'un fichier partiel tient jusqu'à son nom final, corps reçu compris (Tâche 17,
+/// Important 1) : pris à chaque demande de place, dont celle de ses dossiers, juste avant le nom.
+#[covers("NET.DL.03")]
+#[test]
+fn partial_stays_locked_until_named() {
+    #[derive(Default)]
+    struct Probe {
+        parts: Mutex<Vec<PathBuf>>,
+        whole: AtomicBool,
+        free: AtomicBool,
+    }
+    impl CopyBudget for Probe {
+        fn allow(&self, written: u64, want: u64) -> u64 {
+            for p in self.parts.lock().unwrap().iter() {
+                let Ok(f) = std::fs::File::options().read(true).write(true).open(p) else {
+                    continue;
+                };
+                if f.metadata().unwrap().len() > 0 {
+                    self.whole.store(true, Ordering::SeqCst);
+                }
+                if f.try_lock().is_ok() {
+                    self.free.store(true, Ordering::SeqCst);
+                }
+            }
+            written + want
+        }
+        fn ceiling(&self) -> u64 {
+            NO_LIMIT
+        }
+        fn opened(&self, part: &Path, _file: &std::fs::File) {
+            self.parts.lock().unwrap().push(part.to_owned());
+        }
+    }
+    let e = env("dash_template_number", vec![]);
+    let (p, budget) = (e.plan(&ALL), Probe::default());
+    let cancel = AtomicBool::new(false);
+    let out = run_copy(&client(), &p, &e.dest(), 1, &budget, &cancel, &|_| {}).unwrap();
+    assert!(out.missing.is_empty());
+    assert!(
+        budget.whole.load(Ordering::SeqCst),
+        "aucun partiel écrit vu"
+    );
+    assert!(!budget.free.load(Ordering::SeqCst), "partiel sans verrou");
 }

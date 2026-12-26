@@ -1,7 +1,7 @@
 //! Plan de la copie locale d'un MPD (`NET.DL.03`) : [`plan_dash`]. Le MPD est lu une fois ; les
 //! segments des Representations choisies sont calculés, jamais demandés ici.
 //!
-//! - **Bornes** : [`PlanLimits`] (texte, segments en tout, taille du plan, dossiers) et
+//! - **Bornes** : [`PlanLimits`] (texte, Representations du MPD, segments en tout, taille du plan, dossiers) et
 //!   [`ma_dash::MAX_SEGMENTS_PER_REPRESENTATION`] segments par Representation ; au-delà,
 //!   `ManifestBudget` : jamais une copie coupée en silence.
 //! - **Encodage** : un MPD UTF-16 ou ISO-8859-1 est copié en UTF-8, sa déclaration corrigée avant
@@ -15,7 +15,7 @@
 
 use super::{
     BudgetCause, Builder, CopyError, CopyItem, CopyKind, CopyPlan, ManifestKind, MissingReason,
-    PlanLimits, Ticker, cancelled, estimate, mpd as uris, net_error, over, refused_url,
+    PlanLimits, Ticker, WATCH, cancelled, estimate, mpd as uris, net_error, over, refused_url,
     remote_only, safe_rel, web,
 };
 use crate::ott::dash::{DashClock, SystemClock, rep_kind};
@@ -27,9 +27,11 @@ use ma_dash::{
 use ma_io::NetErrorKind;
 use ma_net::{HttpClient, MAX_TEXT_BYTES};
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 use url::Url;
 
 /// Choix de l'utilisateur pour un MPD.
@@ -85,13 +87,29 @@ pub fn plan_dash(
 ///
 /// # Errors
 /// Celles de [`plan_dash`].
-#[allow(clippy::too_many_lines)] // lecture, Representations, puis relecture
 pub fn plan_dash_with(
     client: &HttpClient,
     mpd: &Url,
     choice: &DashCopyChoice,
     cancel: &AtomicBool,
     limits: &PlanLimits,
+) -> Result<CopyPlan, CopyError> {
+    plan_dash_sized(client, mpd, choice, cancel, limits, &FileSizes::default())
+}
+
+/// [`plan_dash_with`], sans redemander les tailles de `sizes`, qui reçoit les nouvelles (fenêtre de
+/// choix : un plan par case cochée).
+///
+/// # Errors
+/// Celles de [`plan_dash`].
+#[allow(clippy::too_many_lines)] // lecture, Representations, puis relecture
+pub fn plan_dash_sized(
+    client: &HttpClient,
+    mpd: &Url,
+    choice: &DashCopyChoice,
+    cancel: &AtomicBool,
+    limits: &PlanLimits,
+    sizes: &FileSizes,
 ) -> Result<CopyPlan, CopyError> {
     let Some(manifest) = safe_rel(mpd) else {
         return Err(net_error(NetErrorKind::Refused, mpd, "URL hors http(s)").into());
@@ -108,6 +126,10 @@ pub fn plan_dash_with(
     let (text, raw) = utf8(bytes).map_err(|e| unreadable(mpd, &e))?;
     let now = SystemClock.now();
     let model = parsed(&text, &base).map_err(|e| unreadable(mpd, &e))?;
+    // Moins de Representations choisies n'y change rien : la fenêtre de choix les montre toutes.
+    if all_reps(&model).nth(limits.representations).is_some() {
+        return Err(over(BudgetCause::Representations, false));
+    }
     let live = model.kind == MpdType::Dynamic;
 
     let mut b = Builder::new(*limits);
@@ -146,22 +168,25 @@ pub fn plan_dash_with(
                 duration = span(&segs).unwrap_or(duration);
             }
             let bytes = estimate(r.bandwidth.unwrap_or(0), secs(duration));
-            if segs.kind() == AddressingKind::Base {
-                let f = segs.base_url();
-                // Sans `BaseURL` ni adressage, l'adresse est celle du MPD.
-                if *f != base && web(f) && seen.insert(f.clone()) {
-                    files.push((f.clone(), bytes));
-                }
-            } else {
-                estimate_bytes = estimate_bytes.saturating_add(bytes);
-            }
+            let mut copied = false;
             for k in 0..count(&segs) {
                 if ticker.tick() {
                     return Err(cancelled(mpd));
                 }
                 if let Some(r) = resource(&segs, k) {
-                    add(&mut b, r)?;
+                    let segment = matches!(r.kind, CopyKind::Segment);
+                    copied |= add(&mut b, r)? && segment;
                 }
+            }
+            // Ce qui reste sur le serveur, ou est refusé, ne prend pas de place.
+            if copied && segs.kind() == AddressingKind::Base {
+                let f = segs.base_url();
+                // Sans `BaseURL` ni adressage, l'adresse est celle du MPD.
+                if *f != base && web(f) && seen.insert(f.clone()) {
+                    files.push((f.clone(), bytes));
+                }
+            } else if copied {
+                estimate_bytes = estimate_bytes.saturating_add(bytes);
             }
         } else if chosen {
             // Adressage incalculable : dit à l'ouverture.
@@ -179,7 +204,7 @@ pub fn plan_dash_with(
             chosen,
         });
     }
-    estimate_bytes = lengths(client, &files, cancel)
+    estimate_bytes = lengths(client, &files, sizes, cancel)
         .into_iter()
         .fold(estimate_bytes, u64::saturating_add);
     if cancel.load(Ordering::SeqCst) {
@@ -344,13 +369,14 @@ fn resource(segs: &SegmentIter, k: u64) -> Option<Resource> {
 }
 
 /// Ajoute `r` au plan ; refusée : comptée absente ; à segment de chemin vide : laissée distante.
-fn add(b: &mut Builder, r: Resource) -> Result<(), CopyError> {
+/// Rend vrai si elle a un nom local.
+fn add(b: &mut Builder, r: Resource) -> Result<bool, CopyError> {
     let Resource { url, kind, ranged } = r;
     let Some(rel) = safe_rel(&url) else {
         if !remote_only(&url) {
             b.missing(url, MissingReason::Refused);
         }
-        return Ok(());
+        return Ok(false);
     };
     if !b.taken(&url, &rel, ranged) {
         b.push(CopyItem {
@@ -361,34 +387,75 @@ fn add(b: &mut Builder, r: Resource) -> Result<(), CopyError> {
             ranged,
         })?;
     }
-    Ok(())
+    Ok(true)
 }
 
-/// Taille de chaque fichier d'après `HEAD`, [`NET_CONNECTIONS`] à la fois ; à défaut, l'estimation
-/// donnée. Le premier serveur injoignable met fin aux demandes.
-fn lengths(client: &HttpClient, files: &[(Url, u64)], cancel: &AtomicBool) -> Vec<u64> {
-    let out: Vec<AtomicU64> = files.iter().map(|(_, n)| AtomicU64::new(*n)).collect();
-    let (next, stop) = (AtomicUsize::new(0), AtomicBool::new(false));
+/// Tailles déjà demandées par `HEAD` ([`plan_dash_sized`]) ; `None` : le serveur n'en a pas donné.
+#[derive(Debug, Default)]
+pub struct FileSizes(Mutex<HashMap<Url, Option<u64>>>);
+
+impl FileSizes {
+    fn lock(&self) -> MutexGuard<'_, HashMap<Url, Option<u64>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Durée de toutes les demandes de taille d'un plan, au plus.
+const SIZES_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Taille de chaque fichier d'après `sizes`, ou `HEAD`, [`NET_CONNECTIONS`] à la fois ; à défaut,
+/// l'estimation donnée. Le premier serveur injoignable, ou [`SIZES_TIMEOUT`], met fin aux demandes :
+/// une estimation ne fait jamais échouer le plan.
+fn lengths(
+    client: &HttpClient,
+    files: &[(Url, u64)],
+    sizes: &FileSizes,
+    cancel: &AtomicBool,
+) -> Vec<u64> {
+    let asked: Vec<&Url> = {
+        let known = sizes.lock();
+        let urls = files.iter().map(|(u, _)| u);
+        urls.filter(|u| !known.contains_key(*u)).collect()
+    };
+    let workers = NET_CONNECTIONS.min(asked.len());
+    let (next, left) = (AtomicUsize::new(0), AtomicUsize::new(workers));
+    // `stop` : plus de nouvelle demande ; `halt` : celles en cours aussi.
+    let (stop, halt) = (AtomicBool::new(false), AtomicBool::new(false));
+    let deadline = Instant::now() + SIZES_TIMEOUT;
     std::thread::scope(|s| {
-        for _ in 0..NET_CONNECTIONS.min(files.len()) {
+        for _ in 0..workers {
             s.spawn(|| {
-                while !stop.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
+                while !stop.load(Ordering::SeqCst) && !halt.load(Ordering::SeqCst) {
                     let i = next.fetch_add(1, Ordering::SeqCst);
-                    let Some((url, _)) = files.get(i) else { break };
-                    match client.head(url, cancel) {
-                        Ok(m) => {
-                            if let Some(n) = m.len {
-                                out[i].store(n, Ordering::SeqCst);
+                    let Some(url) = asked.get(i) else { break };
+                    let len = match client.head(url, &halt) {
+                        Ok(m) => m.len,
+                        Err(e) => {
+                            if !matches!(e.kind, NetErrorKind::Status(_)) {
+                                stop.store(true, Ordering::SeqCst);
                             }
+                            None
                         }
-                        Err(e) if matches!(e.kind, NetErrorKind::Status(_)) => {}
-                        Err(_) => stop.store(true, Ordering::SeqCst),
+                    };
+                    if !cancel.load(Ordering::SeqCst) {
+                        sizes.lock().insert((*url).clone(), len);
                     }
                 }
+                left.fetch_sub(1, Ordering::SeqCst);
             });
         }
+        while left.load(Ordering::SeqCst) > 0 {
+            if cancel.load(Ordering::SeqCst) || Instant::now() >= deadline {
+                halt.store(true, Ordering::SeqCst);
+                break;
+            }
+            std::thread::sleep(WATCH);
+        }
     });
-    out.into_iter().map(AtomicU64::into_inner).collect()
+    let known = sizes.lock();
+    let size =
+        |(url, estimate): &(Url, u64)| known.get(url).copied().flatten().unwrap_or(*estimate);
+    files.iter().map(size).collect()
 }
 
 /// Ce que désigne le MPD réécrit.

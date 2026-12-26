@@ -1026,6 +1026,7 @@ fn manifest_budget_is_typed() {
         rewrite_bytes: 1 << 20,
         plan_bytes: 1 << 30,
         dirs: 1000,
+        ..PlanLimits::default()
     };
     let dir = tempfile::tempdir().unwrap();
     let uris: Vec<String> = (0..5).map(|i| format!("v{i}.m3u8")).collect();

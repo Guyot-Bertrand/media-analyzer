@@ -2536,7 +2536,7 @@ analysis-status-starting = Analyses being started
 ## Download, then open (M8c, NET.DL.01, NET.DL.02; no mockup, Ruling 4)
 
 open-url-download = Download, then open
-open-url-download-tip = Optional: unchecked, the URL opens directly from the server. Checked, the resource is first copied locally, then opened as a local file; an HLS playlist (.m3u8) is copied with its segments (offline analysis, a frozen state of a live stream)
+open-url-download-tip = Optional: unchecked, the URL opens directly from the server. Checked, the resource is first copied locally, then opened as a local file; an HLS playlist (.m3u8) or a DASH MPD (.mpd) is copied with its segments (offline analysis, a frozen state of a live stream)
 open-url-dest = Save to
 open-url-dest-workspace = Workspace
 open-url-dest-workspace-tip = In the workspace: counted in its maximum size, deleted by “Empty the workspace”
@@ -2557,14 +2557,17 @@ download-files-unknown = Files: { $done }
 download-rate = Rate: { $rate }/s
 download-cancel = Cancel
 download-cancel-tip = Stop the download: the partial file is deleted; a local copy keeps its complete files, which a new run skips (Esc)
-download-live = Live playlist: the copy is a snapshot of the segments listed at download time; the rest of the live stream is not copied.
+download-live = { $kind ->
+    [dash] Live MPD
+   *[hls] Live playlist
+}: the copy is a snapshot of the segments listed at download time; the rest of the live stream is not copied.
 download-finished = { $n ->
     [one] Copy finished: { $count } file, { $bytes }. The local manifest is opening.
    *[other] Copy finished: { $count } files, { $bytes }. The local manifest is opening.
 }
 download-online = { $n ->
-    [one] { $count } copied Representation is still read from the server: the copy is not fully offline.
-   *[other] { $count } copied Representations are still read from the server: the copy is not fully offline.
+    [one] { $count } Representation of the copy is read online: the copy is not fully offline.
+   *[other] { $count } Representations of the copy are read online: the copy is not fully offline.
 }
 download-missing = { $count ->
     [one] { $count } missing resource, kept missing in the copy:
@@ -2616,7 +2619,7 @@ hls-copy-close-tip = Close (Esc)
 dash-copy-title = DASH local copy
 dash-copy-pending = Reading the MPD… (up to one minute)
 dash-copy-reps = Representations
-dash-copy-all = All video Representations
+dash-copy-all = All Representations of the list
 dash-copy-all-tip = Check or uncheck every Representation of the list
 dash-copy-set = Period { $period } · AdaptationSet { $aset } · { $kind ->
     [video] video
@@ -2632,8 +2635,8 @@ dash-copy-too-large = Not enough space: the estimate ({ $estimate }) exceeds the
 dash-copy-none = Check at least one Representation or option.
 dash-copy-live = Live MPD: the copy will be a snapshot of the segments available at download time; the rest of the live stream is not copied.
 dash-copy-online = { $n ->
-    [one] { $count } chosen Representation will still be read from the server (an address the copy cannot make local): the copy will not be fully readable offline.
-   *[other] { $count } chosen Representations will still be read from the server (addresses the copy cannot make local): the copy will not be fully readable offline.
+    [one] { $count } chosen Representation will be read online (an address the copy cannot make local): the copy will not be fully readable offline.
+   *[other] { $count } chosen Representations will be read online (addresses the copy cannot make local): the copy will not be fully readable offline.
 }
 dash-copy-partial = { $n ->
     [one] { $count } Representation not chosen will not be copied; the copy will report it when opened.
@@ -2647,7 +2650,7 @@ dash-copy-rewritten = The MPD will be rewritten (local addresses, encoding): it 
 dash-copy-start-tip = Copy the MPD and the chosen segments, then open the local MPD
 recent-origin = Downloaded from { $url }
 manifest-show-original = Show original
-manifest-show-original-tip = Local copy: show the playlist as received from the server (“.orig”), before its URIs were rewritten; same line numbers
+manifest-show-original-tip = Local copy: show the manifest as received from the server (“.orig”), before its URIs were rewritten; same line numbers
 
 ## Tree of an MPD (M8d, UI.DASH.TREE.01); Period, AdaptationSet and Representation are not translated
 tree-dash-periods = { $n ->
