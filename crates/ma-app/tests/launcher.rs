@@ -1,5 +1,5 @@
-//! Binaire `media-analyzer` : réglages et espace de travail temporaires (`XDG_CONFIG_HOME`,
-//! `MA_WORK_DIR`). Mode de la 0.6 (`--browser`) : port libre choisi par le système, jeton aléatoire
+//! Binaire `media-analyzer` : réglages, espace de travail et dossier Téléchargements temporaires
+//! (`XDG_CONFIG_HOME`, `MA_WORK_DIR`). Mode de la 0.6 (`--browser`) : port libre choisi par le système, jeton aléatoire
 //! de session lu sur la ligne `URL:`, jamais de navigateur (`--no-browser`). Fenêtre : voir
 //! « Fenêtre » plus bas.
 
@@ -32,8 +32,17 @@ impl Env {
     fn new() -> Env {
         let app = tempfile::tempdir().unwrap();
         std::fs::write(app.path().join("index.html"), "<!doctype html>").unwrap();
+        let config = tempfile::tempdir().unwrap();
+        // Téléchargements du test : le lancement les lit, jamais le vrai dossier.
+        let downloads = config.path().join("telechargements");
+        std::fs::create_dir(&downloads).unwrap();
+        std::fs::write(
+            config.path().join("user-dirs.dirs"),
+            format!("XDG_DOWNLOAD_DIR=\"{}\"\n", downloads.display()),
+        )
+        .unwrap();
         Env {
-            config: tempfile::tempdir().unwrap(),
+            config,
             work: tempfile::tempdir().unwrap(),
             app,
         }
@@ -350,6 +359,30 @@ fn browser_mode_prints_an_ephemeral_url_with_its_token() {
     });
     app.sigterm();
     assert!(app.wait().success());
+}
+
+/// Au lancement, l'application retire les fichiers partiels d'une instance tuée, et eux seuls
+/// (décision du porteur, 2026-12-26 ; `NET.DL.01`).
+#[test]
+fn launch_sweeps_unfinished_downloads() {
+    let env = Env::new();
+    let user = env.config.path().join("telechargements");
+    let work = env.work.path().join("downloads");
+    std::fs::create_dir(&work).unwrap();
+    let part = ".media-analyzer-copy-999999999-1a2b-0-0.part";
+    let dead = [user.join(part), work.join(part)];
+    let other = user.join("film.ts.part");
+    for f in dead.iter().chain([&other]) {
+        std::fs::write(f, b"x").unwrap();
+    }
+    let (_app, _url) =
+        env.spawn_until_url(&["--browser", "--no-browser", "--static", env.static_dir()]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while dead.iter().any(|f| f.exists()) {
+        assert!(Instant::now() < deadline, "partiels gardés");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(other.exists());
 }
 
 /// Deux lancements simultanés : ports et jetons différents, tous deux servis, plus de reste.

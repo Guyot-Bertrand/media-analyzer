@@ -12,8 +12,8 @@ use common::{TestEngine, WAIT};
 use ma_engine::api::{
     ApiError, DashContentName, DashCopyChoiceView, DashRepKey, DownloadDest, DownloadId,
     DownloadInfo, DownloadRequest, DownloadState, Event, HlsCopyChoice, HlsVariantChoice,
-    JobResult, ManifestRef, MissingCause, NetworkSettings, ParamValue, Reply, ReportFilter,
-    ReportFrom, SessionState, Settings,
+    JobResult, LogSettings, ManifestRef, MissingCause, NetworkSettings, ParamValue, Reply,
+    ReportFilter, ReportFrom, SessionState, Settings,
 };
 use ma_engine::events::EventReceiver;
 use ma_store::{TempWorkspace, Workspace};
@@ -41,6 +41,12 @@ fn engine(ws: &Arc<Workspace>, downloads: Option<PathBuf>) -> TestEngine {
 
 fn workspace() -> TempWorkspace {
     TempWorkspace::new().expect("espace temporaire")
+}
+
+/// Nom du fichier partiel d'un téléchargement (simple ou copie).
+fn is_app_part(name: &str) -> bool {
+    name.starts_with(".media-analyzer-copy-")
+        && Path::new(name).extension().is_some_and(|e| e == "part")
 }
 
 /// Serveur d'un dossier temporaire qui contient `name` (`data`).
@@ -345,7 +351,8 @@ fn quit_during_download_removes_partial_and_keeps_finished() {
         t.download_start(request(server.url("/a.ts").as_str(), dest))
             .unwrap();
         let deadline = Instant::now() + WAIT;
-        while names(dir) != ["a.ts.part", "k.ts"] {
+        // Fichier partiel au nom propre à l'application, caché : jamais `a.ts.part`.
+        while !matches!(&names(dir)[..], [part, done] if is_app_part(part) && done == "k.ts") {
             assert!(Instant::now() < deadline, "{:?}", names(dir));
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -356,6 +363,160 @@ fn quit_during_download_removes_partial_and_keeps_finished() {
     drop(ws);
     assert_eq!(names(&in_ws), ["k.ts"]);
     server.clear_faults("/a.ts");
+}
+
+/// Dossiers et adresse du processus de [`child_downloads_until_killed`].
+const CHILD_ROOT: &str = "MA_TEST_DOWNLOAD_ROOT";
+const CHILD_URL: &str = "MA_TEST_DOWNLOAD_URL";
+
+/// Processus tué (`SIGKILL`) et attendu à la fin du test.
+struct Killed(std::process::Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Autre instance : télécharge `url` dans l'espace de travail `root/work` et dans `root/user`, sans
+/// jamais finir (le serveur se tait).
+fn other_instance(root: &Path, url: &str) -> Killed {
+    Killed(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["child_downloads_until_killed", "--ignored", "--exact"])
+            .env(CHILD_ROOT, root)
+            .env(CHILD_URL, url)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    )
+}
+
+/// Processus lancé par [`killed_downloads_are_swept_at_launch`], qui le tue ; seul, ne fait rien.
+#[test]
+#[ignore = "processus fils d'un autre test"]
+fn child_downloads_until_killed() {
+    let (Some(root), Ok(url)) = (std::env::var_os(CHILD_ROOT), std::env::var(CHILD_URL)) else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let ws = Arc::new(Workspace::open(&root.join("work")).unwrap().0);
+    let t = engine(&ws, Some(root.join("user")));
+    for dest in [DownloadDest::Workspace, DownloadDest::Downloads] {
+        t.download_start(request(&url, dest)).unwrap();
+    }
+    std::thread::sleep(WAIT * 2);
+}
+
+/// Décision du porteur (2026-12-26) : au lancement, les fichiers partiels d'une instance tuée
+/// (`kill -9`) disparaissent de l'espace de travail et de Téléchargements (premier niveau seul) ;
+/// ceux d'une instance vivante, les fichiers finis ou d'un autre programme, les liens et les
+/// dossiers restent.
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn killed_downloads_are_swept_at_launch() {
+    let (_src, server) = serve("a.ts", &pattern(FIVE_MIB));
+    server.fault("/a.ts", Fault::OnGet(Box::new(Fault::StallAfter(100_000))));
+    let url = server.url("/a.ts").to_string();
+    let root = tempfile::tempdir().unwrap();
+    let user = root.path().join("user");
+    let in_ws = root.path().join("work/downloads");
+    std::fs::create_dir(&user).unwrap();
+    // Noms des partiels d'un processus, une fois tous deux écrits.
+    let parts = |pid: u32| -> [PathBuf; 2] {
+        let of = format!(".media-analyzer-copy-{pid}-");
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let found: Vec<PathBuf> = [&in_ws, &user]
+                .into_iter()
+                .flat_map(|d| names(d).into_iter().map(|n| d.join(n)))
+                .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(&of))
+                .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0))
+                .collect();
+            if let Ok(both) = <[PathBuf; 2]>::try_from(found) {
+                return both;
+            }
+            assert!(Instant::now() < deadline, "{:?}", names(&user));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let mut dead = other_instance(root.path(), &url);
+    let left = parts(dead.0.id());
+    dead.0.kill().unwrap();
+    dead.0.wait().unwrap();
+    assert!(left.iter().all(|p| p.exists()));
+    let alive = other_instance(root.path(), &url);
+    let running = parts(alive.0.id());
+
+    let name = left[1].file_name().unwrap().to_owned();
+    let other = |suffix: &str| {
+        let n = name.to_string_lossy().replace("-0.part", suffix);
+        assert_ne!(*n, *name);
+        user.join(n)
+    };
+    // D'un autre programme, ou fini : gardés.
+    let kept = [
+        user.join("a.ts.part"),
+        user.join("fini.ts"),
+        user.join("sous").join(&name),
+    ];
+    std::fs::create_dir(user.join("sous")).unwrap();
+    for k in &kept {
+        std::fs::write(k, b"garde").unwrap();
+    }
+    // Lien et dossier au nom d'un partiel mort.
+    let (link, dir) = (other("-1.part"), other("-2.part"));
+    std::os::unix::fs::symlink(&kept[1], &link).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+
+    let ws = Arc::new(Workspace::open(&root.path().join("work")).unwrap().0);
+    let t = engine(&ws, Some(user.clone()));
+    let start = Instant::now();
+    t.sweep_unfinished_downloads();
+    assert!(start.elapsed() < Duration::from_millis(500));
+    while left.iter().any(|p| p.exists()) {
+        assert!(start.elapsed() < WAIT, "{:?}", names(&user));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(running.iter().all(|p| p.exists()));
+    for k in &kept {
+        assert_eq!(std::fs::read(k).unwrap(), b"garde", "{}", k.display());
+    }
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink() && dir.is_dir());
+}
+
+/// Dossier de travail choisi dans les réglages : balayé aussi, sans être créé ; dossiers absents :
+/// rien, sans erreur.
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn chosen_work_dir_is_swept_at_launch() {
+    let root = tempfile::tempdir().unwrap();
+    let dead = root
+        .path()
+        .join("choisi/downloads/.media-analyzer-copy-999999999-1a2b-0-0.part");
+    std::fs::create_dir_all(dead.parent().unwrap()).unwrap();
+    std::fs::write(&dead, b"x").unwrap();
+    let ws = workspace();
+    let t = engine(&ws, Some(root.path().join("absent")));
+    let work_dir = |d: &str| Settings {
+        logs: Some(LogSettings {
+            work_dir: Some(root.path().join(d).to_string_lossy().into_owned()),
+            ..LogSettings::default()
+        }),
+        ..Settings::default()
+    };
+    t.set_settings(work_dir("choisi")).unwrap();
+    t.sweep_unfinished_downloads();
+    let deadline = Instant::now() + WAIT;
+    while dead.exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    t.set_settings(work_dir("jamais")).unwrap();
+    t.sweep_unfinished_downloads();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(names(root.path()), ["choisi"]);
 }
 
 #[ma_trace::covers("NET.DL.01")]

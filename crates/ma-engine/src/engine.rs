@@ -2701,6 +2701,19 @@ impl Engine {
         Ok(download::plan_view(&plan, free))
     }
 
+    /// Retire les fichiers partiels de téléchargements laissés par une instance tuée (`NET.DL.01`,
+    /// décision du porteur du 2026-12-26) : dans l'espace de travail, celui choisi dans les réglages
+    /// s'il y en a un, et le dossier Téléchargements. À appeler une fois, au lancement de
+    /// l'application ; rend la main aussitôt (fil à part) et n'échoue jamais. Pas fait par
+    /// [`Engine::start`] : un moteur de test ne lit pas le vrai dossier Téléchargements.
+    pub fn sweep_unfinished_downloads(&self) {
+        let core = &self.core;
+        let chosen = core.settings.get().logs.and_then(|l| l.work_dir);
+        let chosen = chosen.map(PathBuf::from).filter(|d| d.is_absolute());
+        let work = [Some(core.workspace.dir().to_owned()), chosen];
+        download::sweep_unfinished(work, core.user_downloads.clone());
+    }
+
     /// Plan d'une copie locale DASH (M8d, `NET.DL.03`) : lit le MPD `url`, rend ses
     /// Representations, l'estimation de la taille de `choice` et la place disponible dans `dest`.
     /// Mêmes délais que [`Self::download_plan`].

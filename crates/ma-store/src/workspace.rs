@@ -1451,6 +1451,15 @@ impl Workspace {
         Ok(path)
     }
 
+    /// Dossier `downloads` d'un espace de travail rangé dans `dir`, sans ouvrir l'espace ni rien
+    /// créer ; `None` s'il n'existe pas ou n'est pas un dossier (un lien n'est jamais suivi).
+    #[must_use]
+    pub fn existing_downloads_dir(dir: &Path) -> Option<PathBuf> {
+        let path = dir.join(DOWNLOADS);
+        let md = fs::symlink_metadata(&path).ok()?;
+        md.is_dir().then_some(path)
+    }
+
     /// Octets des fichiers sous `downloads` (sans suivre de lien) ; 0 s'il n'existe pas ou
     /// n'est pas un dossier.
     fn downloads_bytes(&self) -> u64 {

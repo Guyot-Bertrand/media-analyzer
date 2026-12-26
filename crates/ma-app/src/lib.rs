@@ -517,6 +517,7 @@ fn start_engine(config_dir: PathBuf, report: &Report<'_>) -> Option<Started> {
             return None;
         }
     };
+    engine.sweep_unfinished_downloads();
     // Même `Arc` que celui du moteur (l'espace partagé est ouvert une fois par processus).
     let workspace = ma_store::shared_workspace().ok().map(|(w, _)| w);
     Some((Arc::new(engine), events, workspace))

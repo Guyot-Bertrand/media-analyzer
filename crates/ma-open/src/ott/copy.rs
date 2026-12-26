@@ -2342,7 +2342,14 @@ fn part_prefix() -> String {
     )
 }
 
-/// Début du nom des `.part` d'une copie ([`part_prefix`]).
+/// Nom du fichier partiel d'un téléchargement simple (`NET.DL.01`) : celui d'une copie, propre à
+/// l'application et à cet appel, que [`sweep_dead_parts`] reconnaît après un arrêt brutal.
+#[must_use]
+pub fn part_name() -> String {
+    format!("{}-0{PART_SUFFIX}", part_prefix())
+}
+
+/// Début du nom des `.part` d'une copie ([`part_prefix`]) et d'un téléchargement ([`part_name`]).
 const PART_PREFIX: &str = ".media-analyzer-copy-";
 /// Âge au-delà duquel le `.part` d'un autre processus est abandonné (numéro de processus
 /// réutilisé).
@@ -2368,14 +2375,15 @@ fn orphan_pid(name: &str) -> Option<u32> {
     pid.parse().ok()
 }
 
-/// Processus vivant (`/proc/<pid>`, Linux seul comme les paquets) ; ailleurs, supposé vivant
-/// (seul l'âge décide).
+/// Processus vivant (`/proc/<pid>`, Linux seul comme les paquets) ; dans le doute (autre système,
+/// `/proc` absent ou illisible), supposé vivant.
 fn alive(pid: u32) -> bool {
-    if cfg!(target_os = "linux") {
-        std::fs::symlink_metadata(format!("/proc/{pid}")).is_ok()
-    } else {
-        true
-    }
+    let absent = |p: String| {
+        std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    };
+    cfg!(not(target_os = "linux"))
+        || absent("/proc/self".to_owned())
+        || !absent(format!("/proc/{pid}"))
 }
 
 /// Revue N1 (Ruling 38 de M8c) : retire, à la racine de `dest` (sans récursion), les `.part`
@@ -2385,6 +2393,19 @@ fn alive(pid: u32) -> bool {
 /// ignoré, jamais suivi. Au plus [`MAX_SWEPT_ENTRIES`] entrées examinées ; toute erreur est
 /// ignorée. Place rendue au budget : aucune (fichiers hors du compte de la copie).
 fn sweep_orphan_parts(dest: &Path) {
+    sweep_parts(dest, Some(ORPHAN_AGE));
+}
+
+/// Au lancement de l'application (`NET.DL.01`, décision du porteur du 2026-12-26) : comme
+/// au départ d'une copie, retire de `dir` (sans récursion) les fichiers partiels de l'application,
+/// mais seulement ceux d'un processus disparu : l'âge ne décide pas. Un processus vivant au numéro du nom est
+/// peut-être une autre instance qui télécharge : son fichier est gardé.
+pub fn sweep_dead_parts(dir: &Path) {
+    sweep_parts(dir, None);
+}
+
+/// `max_age` : âge au-delà duquel le `.part` d'un processus vivant est retiré ; `None` : jamais.
+fn sweep_parts(dest: &Path, max_age: Option<Duration>) {
     let Ok(entries) = std::fs::read_dir(dest) else {
         return;
     };
@@ -2405,11 +2426,8 @@ fn sweep_orphan_parts(dest: &Path) {
         if !md.is_file() {
             continue;
         }
-        let old = md
-            .modified()
-            .ok()
-            .and_then(|t| now.duration_since(t).ok())
-            .is_some_and(|age| age > ORPHAN_AGE);
+        let age = md.modified().ok().and_then(|t| now.duration_since(t).ok());
+        let old = max_age.is_some_and(|max| age.is_some_and(|a| a > max));
         if old || !alive(pid) {
             let _ = std::fs::remove_file(entry.path());
         }
@@ -3028,6 +3046,35 @@ mod tests {
         }
         assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(std::fs::read(&target).unwrap(), b"garde");
+    }
+
+    /// Au lancement de l'application (décision du porteur, 2026-12-26) : seul le partiel d'un
+    /// processus disparu est retiré ; un numéro réutilisé par un processus vivant garde le sien, si
+    /// vieux soit-il. Nom rendu par [`part_name`] reconnu, propre à chaque appel.
+    #[ma_trace::covers("NET.DL.01")]
+    #[test]
+    fn dead_parts_swept_at_launch() {
+        let dest = tempfile::tempdir().unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_hours(48);
+        let make = |name: &str| {
+            let p = dest.path().join(name);
+            File::create(&p).unwrap().set_modified(old).unwrap();
+            p
+        };
+        let me = std::process::id();
+        let mine = part_name();
+        assert_eq!(orphan_pid(&mine), Some(me));
+        assert_ne!(mine, part_name());
+        let mine = make(&mine);
+        let reused = make(".media-analyzer-copy-1-1a2b-0-1.part");
+        let user = make("film.ts.part");
+        let dead = make(".media-analyzer-copy-999999999-1a2b-0-0.part");
+        sweep_dead_parts(dest.path());
+        assert!(!dead.exists());
+        assert!(mine.exists() && reused.exists() && user.exists());
+        // Dossier absent ou illisible : rien, sans erreur.
+        sweep_dead_parts(&dest.path().join("absent"));
+        sweep_dead_parts(&user);
     }
 
     /// Revue N3 (Ruling 38 de M8c) : un fil dont la validation échoue retire ses dossiers sans

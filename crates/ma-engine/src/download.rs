@@ -14,12 +14,15 @@
 //!    écritures ; la place des autres est comptée moins leurs réservations : des
 //!    téléchargements simultanés gardent ensemble la marge du disque et la borne de l'espace
 //!    de travail (`WORK.MAX.01`), sans être mis en file.
-//! 3. Corps écrit dans `<nom>.part` ([`ma_net::HttpClient::get_to`] : reprises par `Range`,
-//!    délais des réglages réseau), puis renommé en un nom libre ([`ma_net::download::unique_path`]).
+//! 3. Corps écrit dans un fichier partiel caché au nom propre à l'application
+//!    ([`ma_open::ott::copy::part_name`], comme une copie ; [`ma_net::HttpClient::get_to`] :
+//!    reprises par `Range`, délais des réglages réseau), puis renommé en un nom libre
+//!    ([`ma_net::download::unique_path`]).
 //!    Le nom vient de l'URL **demandée** (ou de `Content-Disposition`), jamais de l'URL finale.
 //! 4. Tout échec (HTTP, délai, longueur, place, annulation) supprime le `.part` : rien n'est
 //!    ouvert, aucun fichier partiel ne reste. L'annulation est vue entre deux blocs, et au plus
-//!    50 ms après la levée du jeton pendant une attente du réseau.
+//!    50 ms après la levée du jeton pendant une attente du réseau. Ceux d'une instance tuée sont
+//!    retirés au lancement suivant ([`sweep_unfinished`]).
 //!
 //! Événements : `Event::Download` à chaque changement d'état, et en cours au plus 4 fois par
 //! seconde.
@@ -49,7 +52,7 @@ use ma_open::ott::NET_CONNECTIONS;
 use ma_open::ott::copy::{
     BudgetCause, CopyBudget, CopyChoice, CopyError, CopyPlan, CopyProgress, DISK_BLOCK,
     DashCopyChoice, LocationCause, ManifestKind, Missing, MissingReason, check_plan_location,
-    manifest_kind, plan_dash, plan_hls, run_copy,
+    manifest_kind, part_name, plan_dash, plan_hls, run_copy, sweep_dead_parts,
 };
 use ma_open::ott::{ContentKind, RepRef};
 use ma_open::ott::{MAX_MANIFEST_SEGMENTS, MAX_MANIFEST_TEXT_BYTES, MAX_MEDIA_PLAYLISTS};
@@ -671,10 +674,24 @@ fn is_playlist(ext: Option<&str>) -> bool {
     matches!(ext, Some("m3u8" | "mpd"))
 }
 
-/// Crée `<dir>/<name>` (ou `nom (n).ext`) en exclusif : jamais un fichier existant.
-fn create_unique(dir: &Path, name: &str) -> std::io::Result<(PathBuf, File)> {
+/// Retire des téléchargements des espaces de travail `work` et de `user` (dossier Téléchargements),
+/// au premier niveau seul, les fichiers partiels d'instances disparues ([`sweep_dead_parts`]), sur
+/// un fil à part : un dossier lent (réseau) ne retarde rien. Jamais d'erreur : dossier absent,
+/// illisible, ou fil impossible à créer, rien n'est retiré.
+pub(crate) fn sweep_unfinished(work: [Option<PathBuf>; 2], user: Option<PathBuf>) {
+    let _ = std::thread::Builder::new()
+        .name("ma-download-sweep".into())
+        .spawn(move || {
+            let work = work.into_iter().flatten();
+            let work = work.filter_map(|d| Workspace::existing_downloads_dir(&d));
+            work.chain(user).for_each(|d| sweep_dead_parts(&d));
+        });
+}
+
+/// Crée le fichier partiel d'un téléchargement dans `dir`, en exclusif : jamais un fichier existant.
+fn create_part(dir: &Path) -> std::io::Result<(PathBuf, File)> {
     loop {
-        let path = unique_path(dir, name);
+        let path = dir.join(part_name());
         match OpenOptions::new()
             .read(true)
             .write(true)
@@ -915,8 +932,7 @@ fn transfer(job: &Job) -> Outcome {
         Grant::new(job, &dir, ws, cap, len.unwrap_or(0), reserved)
     };
     let cap = grant.ceiling;
-    let name = local_name(&job.url, disposition.as_deref(), None);
-    let (part, mut file) = match create_unique(&dir, &format!("{name}.part")) {
+    let (part, mut file) = match create_part(&dir) {
         Ok(x) => x,
         Err(e) => return Outcome::Failed(io_error(&e, (len.unwrap_or(1), 0))),
     };
