@@ -121,7 +121,7 @@ timeout 1800 cargo nextest run -p ma-open --run-ignored only \
 
 | Test | Ce qu'il vérifie | Résultat (M8d, Tâche 17a) |
 |---|---|---|
-| `mpd_budget_real_constants` | MPD d'une ligne à 200 000 `SegmentURL` absolues, réécrit puis contrôlé (moins de 60 s, moins de 512 Mio de plus) ; la même liste héritée par 5 Representations, un million de places (moins de 120 s) ; modèles hostiles essayés contre 200 000 noms : refus `ManifestBudget` (moins de 300 s) | réussi, 118,9 s (debug) : 18,0 s et 107 Mo ; 45,1 s, pic du processus 345 Mo ; 55,5 s |
+| `mpd_budget_real_constants` | MPD d'une ligne à 200 000 `SegmentURL` absolues, réécrit puis contrôlé (moins de 60 s, moins de 512 Mio de plus) ; la même liste héritée par 5 Representations, un million de places (moins de 120 s) ; modèles hostiles essayés contre 200 000 noms, à URL courtes puis de près de 4 Kio : refus `ManifestBudget` (moins de 300 s chacun) | réussi, 207 s (debug, tour 1 de relecture) : 23 s et 110 Mo ; 67 s, pic du processus 379 Mo ; 41 s et 75 s |
 
 Les autres tests ignorés du dépôt sont des générateurs de fixtures (`regen_*`), des processus enfants lancés par leur test (`ma-store`), ou des bancs (`check_movie_cost_at_sample_budget`, `nav_bench`, `color_bench`) : ils ne sont pas dans cette liste.
 

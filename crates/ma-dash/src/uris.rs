@@ -6,10 +6,15 @@
 //! - **Copiées** : texte de `BaseURL` ; `SegmentTemplate@media`, `@initialization`, `@index`,
 //!   `@bitstreamSwitching` ; `SegmentURL@media`, `@index` ; `@sourceURL` d'`Initialization`,
 //!   `RepresentationIndex` et `BitstreamSwitching` ; `InitializationSet@initialization`.
-//! - **Distantes** : texte de `Location`, `PatchLocation`, `ContentSteering` et d'une URL de licence
-//!   (`dashif:Laurl`, `ms:laurl`, `@licenseUrl`) ; `@xlink:href` de tout élément ;
-//!   `@reportingUrl` ; `Reporting@value` et `UTCTiming@value` quand la valeur est une URL (chaque
-//!   URL de sa liste). Le contenu d'un `Event` est une donnée : ignoré.
+//! - **Distantes** : texte de `Location`, `PatchLocation`, `ContentSteering`, `ImportedMPD` et de tout
+//!   élément en `…URL` (`dashif:Laurl`, `Certurl`) ; `@xlink:href`, `@xml:base` et tout attribut
+//!   `href`, `src`, `uri` ou en `…URL` ; `Reporting@value` et `UTCTiming@value` quand la valeur est
+//!   une URL (chaque URL de sa liste), `@value` d'un descripteur de chaînage ou de repli de MPD.
+//! - **Autres lecteurs** : un lecteur sans espaces de noms (`FFmpeg`) ou indifférent à la casse lit
+//!   aussi ce que le modèle ignore. Les noms d'URI sont donc rendus, **distants**, dans tout espace
+//!   de noms, toute casse et sous un `Event` ; un modèle dont une `Representation` que le nôtre ne
+//!   lit pas pourrait changer le chemin est marqué ([`MpdUri::doubtful`]). Toute autre valeur qui se
+//!   lit comme `file:` est rendue aussi, distante : la copie la refuse.
 //! - **Même lecture que [`crate::parse`]** : nom local des attributs, mêmes espaces de noms, rang à
 //!   défaut de `Representation@id`, première `BaseURL` de chaque niveau. Un élément placé là où le
 //!   modèle ne le lit pas est rendu quand même.
@@ -32,7 +37,8 @@ use quick_xml::name::{QName, ResolveResult};
 use url::Url;
 
 use crate::parse::{Ns, XML_1_0, ns_kind, text_value};
-use crate::{DashError, MAX_MPD_BYTES, MAX_XML_DEPTH, MAX_XML_ELEMENTS};
+use crate::xml::LATIN_1;
+use crate::{DashError, MAX_MPD_BYTES, MAX_REP_ID_BYTES, MAX_XML_DEPTH, MAX_XML_ELEMENTS};
 
 /// Attributs URI au plus sur un élément (un élément légitime en a quatre) ; [`mpd_uris`] les rend
 /// tous, la copie refuse au-delà.
@@ -53,6 +59,7 @@ const CANCEL_EVERY: u32 = 1024;
 /// Une valeur héritée par des Representations dont les chaînes de `BaseURL` diffèrent est rendue
 /// une fois par chaîne, à la suite, avec la même `range`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // quatre faits indépendants sur une place
 pub struct MpdUri {
     /// Octets de la valeur dans le texte, telle qu'écrite ([`uri_value`] la lit).
     pub range: Range<usize>,
@@ -70,6 +77,10 @@ pub struct MpdUri {
     pub alternate: bool,
     /// Places des `BaseURL` qui la précèdent, du MPD à la Representation.
     pub base_chain: Vec<Range<usize>>,
+    /// Modèle qu'un autre lecteur pourrait développer hors du dossier : il nomme `$RepresentationID$`
+    /// ou `$Bandwidth$`, et le MPD porte une valeur dangereuse que `rep_scope` n'a pas (élément
+    /// d'un autre espace ou mal placé, attribut répété ou préfixé, débit qui n'est pas un nombre).
+    pub doubtful: bool,
     /// Modèle : (`@id`, rang à défaut ; `@bandwidth`) des Representations sous son niveau, celles qui
     /// le redéfinissent comprises.
     pub rep_scope: Vec<(String, Option<u64>)>,
@@ -99,6 +110,10 @@ pub fn mpd_uris_cancellable(
         ticks: 0,
         cancelled,
         stack: Vec::new(),
+        tags: Vec::new(),
+        cursor: 0,
+        stray_id: false,
+        stray_bandwidth: false,
         n_elements: 0,
         root_done: false,
         mpd: Level::default(),
@@ -129,6 +144,28 @@ pub fn uri_value(raw: &str, attribute: bool) -> Option<String> {
     } else {
         text_value(raw)
     }
+}
+
+/// `@id` d'une Representation sans effet sur la structure d'un chemin, qu'un lecteur l'encode ou le
+/// substitue tel quel : ni « . », ni « .. », ni séparateur, ni « : », ni « % », ni caractère de
+/// contrôle.
+#[must_use]
+pub fn path_safe_id(id: &str) -> bool {
+    id.len() <= MAX_REP_ID_BYTES
+        && id != "."
+        && id != ".."
+        && !id.contains(['/', '\\', ':', '%'])
+        && !id.chars().any(char::is_control)
+}
+
+/// Encodages que [`crate::decode`] lit (un texte UTF-16 garde sa déclaration une fois décodé).
+fn known_encoding(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    LATIN_1.contains(&&*name)
+        || matches!(
+            &*name,
+            "utf-8" | "utf8" | "us-ascii" | "ascii" | "utf-16" | "utf-16le" | "utf-16be"
+        )
 }
 
 enum Stop {
@@ -206,9 +243,12 @@ enum Frame {
     /// `MPD`, `Period`, `AdaptationSet` ou `Representation`, là où le modèle les lit.
     Level(Owner),
     Template,
-    Other,
-    /// `Event` : son contenu est une donnée.
-    Data,
+    /// Autre élément. `uri` : son texte est une URI distante. `data` : dans un `Event`, dont le
+    /// contenu n'est pas du DASH.
+    Other {
+        uri: Option<&'static str>,
+        data: bool,
+    },
     /// Élément dont le texte est une URI : début de son contenu.
     Text {
         tag: usize,
@@ -227,6 +267,13 @@ struct Scan<'t, 'c> {
     ticks: u32,
     cancelled: &'c mut dyn FnMut() -> bool,
     stack: Vec<Frame>,
+    /// Octet du `<` de chaque élément ouvert.
+    tags: Vec<usize>,
+    /// Fin de la dernière balise ou instruction : début du texte courant.
+    cursor: usize,
+    /// Une valeur d'identifiant, ou de débit, dangereuse hors de `reps` ([`MpdUri::doubtful`]).
+    stray_id: bool,
+    stray_bandwidth: bool,
     n_elements: u32,
     root_done: bool,
     mpd: Level,
@@ -250,6 +297,60 @@ fn copied_attrs(element: &str) -> Option<(&'static str, &'static [&'static str])
         "InitializationSet" => ("InitializationSet", &["initialization"]),
         _ => return None,
     })
+}
+
+/// Attribut `name` de l'élément `local`, noms comparés sans la casse : le nom de [`copied_attrs`].
+fn copied_like(local: &str, name: &str) -> Option<(&'static str, &'static str)> {
+    let element = [
+        "SegmentTemplate",
+        "SegmentURL",
+        "Initialization",
+        "RepresentationIndex",
+        "BitstreamSwitching",
+        "InitializationSet",
+    ]
+    .into_iter()
+    .find(|e| e.eq_ignore_ascii_case(local))?;
+    let (element, names) = copied_attrs(element)?;
+    let attr = names.iter().find(|n| n.eq_ignore_ascii_case(name))?;
+    Some((element, attr))
+}
+
+/// Élément dont le texte est une URI, quels que soient son espace de noms et sa casse.
+fn uri_element(local: &str) -> Option<&'static str> {
+    [
+        "BaseURL",
+        "Location",
+        "PatchLocation",
+        "ContentSteering",
+        "ImportedMPD",
+    ]
+    .into_iter()
+    .find(|e| e.eq_ignore_ascii_case(local))
+    .or_else(|| {
+        // `SegmentURL` n'a que des attributs.
+        (ends_with_url(local) && !local.eq_ignore_ascii_case("SegmentURL")).then_some("URL")
+    })
+}
+
+fn ends_with_url(name: &str) -> bool {
+    let b = name.as_bytes();
+    b.len() >= 3 && b[b.len() - 3..].eq_ignore_ascii_case(b"url")
+}
+
+/// Vrai si `v` se lit comme l'adresse d'un fichier local, seule ou dans une liste ou un protocole
+/// imbriqué (`crypto:file:/…`).
+#[must_use]
+pub fn reads_as_file(v: &str) -> bool {
+    // Un lecteur d'URL saute les tabulations et les fins de ligne.
+    let v: String = v
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let v = v.trim().to_ascii_lowercase();
+    v.starts_with("file:")
+        || v.match_indices("file:/")
+            .any(|(i, _)| !v[..i].ends_with(|c: char| c.is_alphanumeric()))
 }
 
 /// Vrai si `v` est une URL que la copie doit contrôler : `http(s)`, ou un fichier local.
@@ -308,6 +409,15 @@ impl Scan<'_, '_> {
                     let line = self.line(start);
                     return Err(DashError::Doctype { line }.into());
                 }
+                // Un autre lecteur suivrait un encodage déclaré que [`crate::decode`] n'a pas lu.
+                Event::Decl(d) => {
+                    if let Some(name) = d.encoding() {
+                        let known = name.is_ok_and(|n| known_encoding(&n));
+                        if !known {
+                            return Err(DashError::Encoding.into());
+                        }
+                    }
+                }
                 Event::Start(e) => {
                     let end = at(reader.buffer_position());
                     self.open(&reader, ns, &e, end)?;
@@ -318,9 +428,18 @@ impl Scan<'_, '_> {
                     // Aucun contenu : rien à lire, ni à réécrire.
                     self.close(end)?;
                 }
-                Event::End(_) => self.close(start)?,
-                Event::PI(_) if matches!(self.stack.last(), Some(Frame::Text { .. })) => {
-                    return Err(self.xml(start));
+                Event::End(_) => {
+                    self.close(start)?;
+                    self.cursor = at(reader.buffer_position());
+                }
+                Event::PI(p) => {
+                    let text: &str = &p;
+                    if matches!(self.stack.last(), Some(Frame::Text { .. })) || reads_as_file(text)
+                    {
+                        return Err(self.xml(start));
+                    }
+                    self.loose_text(start)?;
+                    self.cursor = at(reader.buffer_position());
                 }
                 Event::Eof => break,
                 _ => {}
@@ -356,6 +475,8 @@ impl Scan<'_, '_> {
         let Some(tag) = self.place(inside).and_then(|r| r.start.checked_sub(1)) else {
             return Err(self.xml(content));
         };
+        self.loose_text(tag)?;
+        self.cursor = content;
         self.n_elements += 1;
         if self.n_elements > MAX_XML_ELEMENTS {
             return Err(too_large("MAX_XML_ELEMENTS"));
@@ -377,10 +498,10 @@ impl Scan<'_, '_> {
                 Frame::Level(Owner::Mpd)
             }
             Some(Frame::Text { .. }) => return Err(self.xml(tag)),
-            Some(Frame::Data) => {
-                self.stack.push(Frame::Data);
-                return Ok(());
-            }
+            Some(Frame::Other { data: true, .. }) => Frame::Other {
+                uri: uri_element(local),
+                data: true,
+            },
             Some(parent) => {
                 let level = match parent {
                     Frame::Level(o) => Some(*o),
@@ -389,8 +510,14 @@ impl Scan<'_, '_> {
                 self.frame(local, dash, level, e, tag, content)
             }
         };
-        self.attributes(reader, e, local, dash, tag)?;
+        let data = matches!(frame, Frame::Other { data: true, .. });
+        let read = matches!(frame, Frame::Level(Owner::Rep(_)));
+        if local.eq_ignore_ascii_case("Representation") {
+            self.strays(e, read);
+        }
+        self.attributes(reader, e, local, dash && !data, tag)?;
         self.stack.push(frame);
+        self.tags.push(tag);
         Ok(())
     }
 
@@ -413,8 +540,12 @@ impl Scan<'_, '_> {
         if local.eq_ignore_ascii_case("laurl") {
             return text("Laurl", false);
         }
+        let other = Frame::Other {
+            uri: uri_element(local),
+            data: false,
+        };
         if !dash {
-            return Frame::Other;
+            return other;
         }
         match (local, level) {
             ("Period", Some(Owner::Mpd)) => {
@@ -457,13 +588,73 @@ impl Scan<'_, '_> {
                 Frame::Level(Owner::Rep(self.reps.len() - 1))
             }
             ("SegmentTemplate", _) => Frame::Template,
-            ("Event", _) => Frame::Data,
+            ("Event", _) => Frame::Other {
+                uri: None,
+                data: true,
+            },
             ("BaseURL", _) => text("BaseURL", true),
             ("Location", _) => text("Location", false),
             ("PatchLocation", _) => text("PatchLocation", false),
             ("ContentSteering", _) => text("ContentSteering", false),
-            _ => Frame::Other,
+            ("ImportedMPD", _) => text("ImportedMPD", false),
+            _ => other,
         }
+    }
+
+    /// Identifiants et débits de l'élément `e`, nommé `Representation` à la casse près, que `reps`
+    /// n'a pas (`read` : il y est, sous la première valeur de chacun).
+    fn strays(&mut self, e: &BytesStart<'_>, read: bool) {
+        let mut ids = 0;
+        for a in e.attributes().with_checks(false).flatten() {
+            if a.key.as_namespace_binding().is_some() {
+                continue;
+            }
+            let name = a.key.local_name();
+            let name: &str = name.as_ref();
+            let v = a.normalized_value(XML_1_0).ok();
+            if name.eq_ignore_ascii_case("id") {
+                let known = read && ids == 0 && name == "id";
+                ids += u32::from(name == "id");
+                if !known && !v.is_some_and(|v| !v.is_empty() && path_safe_id(&v)) {
+                    self.stray_id = true;
+                }
+            } else if name.eq_ignore_ascii_case("bandwidth") {
+                let digits = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+                if !v.is_some_and(|v| digits(v.trim())) {
+                    self.stray_bandwidth = true;
+                }
+            }
+        }
+    }
+
+    /// Texte de l'élément ouvert le plus récent, de la dernière balise à l'octet `end` : une URI
+    /// distante si l'élément en porte une, ou s'il se lit comme un fichier.
+    fn loose_text(&mut self, end: usize) -> Result<(), Stop> {
+        let uri = match self.stack.last() {
+            None | Some(Frame::Text { .. }) => return Ok(()),
+            Some(Frame::Other { uri, .. }) => *uri,
+            Some(_) => None,
+        };
+        let Some(raw) = self.body.get(self.cursor..end) else {
+            return Err(self.xml(end));
+        };
+        if raw.trim().is_empty() || uri.is_none() && !raw.contains([':', '&']) {
+            return Ok(());
+        }
+        let v = uri_value(raw, false);
+        // Entité inconnue : rendue, donc refusée par la copie.
+        let keep = match (&v, uri) {
+            (None, _) => true,
+            (Some(v), Some(_)) => !v.trim().is_empty(),
+            (Some(v), None) => reads_as_file(v),
+        };
+        if !keep {
+            return Ok(());
+        }
+        let start = self.cursor + (raw.len() - raw.trim_start().len());
+        let tag = self.tags.last().copied().unwrap_or(0);
+        let range = start..start + raw.trim().len();
+        self.add(range, tag, uri.unwrap_or("text"), None, Kind::Remote)
     }
 
     /// Attributs URI de la balise `e`, chacun à sa place, répétitions comprises.
@@ -478,21 +669,39 @@ impl Scan<'_, '_> {
         let copied = copied_attrs(local).filter(|_| dash);
         let in_template =
             local == "SegmentTemplate" || matches!(self.stack.last(), Some(Frame::Template));
-        // `UTCTiming` à schéma HTTP : toute valeur est une URL, relative comprise.
-        let mut http_timing = false;
-        if dash && local == "UTCTiming" {
-            http_timing = e.attributes().with_checks(false).flatten().any(|a| {
-                a.key.local_name().as_ref() == "schemeIdUri"
-                    && a.normalized_value(XML_1_0)
-                        .is_ok_and(|v| v.to_ascii_lowercase().contains(":utc:http-"))
+        // Descripteurs dont la valeur est une URL, relative comprise : `UTCTiming` à schéma HTTP,
+        // chaînage et repli de MPD.
+        let described = [
+            "Reporting",
+            "UTCTiming",
+            "SupplementalProperty",
+            "EssentialProperty",
+        ]
+        .into_iter()
+        .find(|d| d.eq_ignore_ascii_case(local));
+        let all = described.is_some()
+            && e.attributes().with_checks(false).flatten().any(|a| {
+                a.key
+                    .local_name()
+                    .as_ref()
+                    .eq_ignore_ascii_case("schemeIdUri")
+                    && a.normalized_value(XML_1_0).is_ok_and(|v| {
+                        let v = v.to_ascii_lowercase();
+                        [":utc:http-", ":mpd-chaining:", ":dash:fallback:"]
+                            .iter()
+                            .any(|s| v.contains(s))
+                    })
             });
-        }
         for a in e.attributes().with_checks(false) {
             self.tick()?;
             // Attribut mal formé (sans guillemets, sans valeur) : un autre lecteur pourrait le lire.
             let Ok(a) = a else {
                 return Err(self.xml(tag));
             };
+            // Interdit en XML : un autre lecteur y verrait une balise.
+            if a.value.contains('<') {
+                return Err(self.xml(tag));
+            }
             if a.key.as_namespace_binding().is_some() {
                 continue;
             }
@@ -507,20 +716,15 @@ impl Scan<'_, '_> {
             let Some(range) = self.place(&a.value) else {
                 return Err(self.xml(tag));
             };
+            let xml_base = name == "base" && a.key.prefix().is_some_and(|p| p.as_ref() == "xml");
             let (element, attr, kind) = if xlink {
                 ("xlink", "href", Kind::Remote)
-            } else if name == "reportingUrl" {
-                ("Reporting", "reportingUrl", Kind::Remote)
-            } else if local.eq_ignore_ascii_case("laurl") && name.eq_ignore_ascii_case("licenseurl")
+            } else if xml_base {
+                ("xml", "base", Kind::Remote)
+            } else if let Some(element) = described
+                && name.eq_ignore_ascii_case("value")
             {
-                ("Laurl", "licenseUrl", Kind::Remote)
-            } else if dash && name == "value" && matches!(local, "Reporting" | "UTCTiming") {
-                let element = if local == "Reporting" {
-                    "Reporting"
-                } else {
-                    "UTCTiming"
-                };
-                self.listed(element, range, tag, http_timing)?;
+                self.listed(element, range, tag, all)?;
                 continue;
             } else if let Some((element, names)) = copied
                 && let Some(attr) = names.iter().find(|n| **n == name)
@@ -531,8 +735,27 @@ impl Scan<'_, '_> {
                     Kind::Copied
                 };
                 (element, *attr, kind)
+            } else if let Some((element, attr)) = copied_like(local, name) {
+                (element, attr, Kind::Remote)
             } else {
-                continue;
+                // Autre attribut : une URL d'après son nom, ou une valeur qui se lit `file:`.
+                let named = ends_with_url(name)
+                    || ["href", "src", "uri"]
+                        .iter()
+                        .any(|n| n.eq_ignore_ascii_case(name));
+                let raw: &str = &a.value;
+                if raw.trim().is_empty() || !named && !raw.contains([':', '&']) {
+                    continue;
+                }
+                let file = uri_value(raw, true).is_none_or(|v| reads_as_file(&v));
+                if !named && !file {
+                    continue;
+                }
+                (
+                    "attribute",
+                    if named { "url" } else { "file" },
+                    Kind::Remote,
+                )
             };
             self.add(range, tag, element, Some(attr), kind)?;
         }
@@ -552,7 +775,7 @@ impl Scan<'_, '_> {
         // Blanc écrit par une référence (`&#32;`) : la liste ne se découpe pas dans le texte.
         let hidden = uri_value(raw, true)
             .is_none_or(|v| v.split_whitespace().count() != raw.split_ascii_whitespace().count());
-        if hidden {
+        if hidden || uri_value(raw, true).is_none_or(|v| reads_as_file(&v)) {
             return self.add(range, tag, element, Some("value"), Kind::Remote);
         }
         for part in raw.split_ascii_whitespace() {
@@ -599,6 +822,9 @@ impl Scan<'_, '_> {
 
     /// Ferme l'élément ouvert le plus récent, dont le contenu finit à l'octet `end`.
     fn close(&mut self, end: usize) -> Result<(), Stop> {
+        self.loose_text(end)?;
+        self.cursor = end;
+        self.tags.pop();
         let Some(frame) = self.stack.pop() else {
             return Err(self.xml(end));
         };
@@ -664,10 +890,10 @@ impl Scan<'_, '_> {
     }
 
     /// Representations sous le niveau `o`, groupées par chaîne ; aucune : la chaîne du niveau.
-    fn groups(&self, o: Owner) -> Groups {
+    fn groups(&mut self, o: Owner) -> Result<Groups, Stop> {
         let sets = match o {
             Owner::Mpd => 0..0,
-            Owner::Rep(r) => return vec![(self.chain(o, true), vec![r])],
+            Owner::Rep(r) => return Ok(vec![(self.chain(o, true), vec![r])]),
             Owner::Set(s) => s..s + 1,
             Owner::Period(p) => self.periods[p].sets.clone(),
         };
@@ -675,9 +901,12 @@ impl Scan<'_, '_> {
         // Groupe des Representations dont ni l'`AdaptationSet` ni elles n'ont de `BaseURL`.
         let mut bare: Option<usize> = None;
         for s in sets {
+            self.tick()?;
             let set = &self.sets[s];
-            let mut shared = bare.filter(|_| set.level.base.is_none());
-            for r in set.reps.clone() {
+            let (alone, reps) = (set.level.base.is_none(), set.reps.clone());
+            let mut shared = bare.filter(|_| alone);
+            for r in reps {
+                self.tick()?;
                 if self.reps[r].level.base.is_some() {
                     out.push((self.chain(Owner::Rep(r), true), vec![r]));
                 } else if let Some(g) = shared {
@@ -685,7 +914,7 @@ impl Scan<'_, '_> {
                 } else {
                     shared = Some(out.len());
                     out.push((self.chain(Owner::Rep(r), true), vec![r]));
-                    if set.level.base.is_none() {
+                    if alone {
                         bare = shared;
                     }
                 }
@@ -694,7 +923,7 @@ impl Scan<'_, '_> {
         if out.is_empty() {
             out.push((self.chain(o, true), Vec::new()));
         }
-        out
+        Ok(out)
     }
 
     /// Chaque URI lue, sous chacune de ses chaînes ; plages décalées de `shift`.
@@ -714,6 +943,13 @@ impl Scan<'_, '_> {
                 Kind::Copied => (false, false, false),
                 Kind::Template => (false, true, false),
             };
+            let doubtful = template
+                && (self.stray_id || self.stray_bandwidth)
+                && uri_value(&self.body[f.range.clone()], f.attr.is_some()).is_some_and(|v| {
+                    let v = v.to_ascii_lowercase();
+                    self.stray_id && v.contains("representationid")
+                        || self.stray_bandwidth && v.contains("bandwidth")
+                });
             let uri = |chain: &[Range<usize>]| MpdUri {
                 range: moved(&f.range),
                 tag: f.tag + shift,
@@ -722,6 +958,7 @@ impl Scan<'_, '_> {
                 remote,
                 template,
                 alternate,
+                doubtful,
                 base_chain: chain.iter().map(moved).collect(),
                 rep_scope: Vec::new(),
             };
@@ -731,7 +968,7 @@ impl Scan<'_, '_> {
                 Kind::Copied | Kind::Template => {
                     let shared = match groups.entry(f.owner) {
                         Entry::Occupied(e) => e.into_mut(),
-                        Entry::Vacant(e) => e.insert(self.groups(f.owner)),
+                        Entry::Vacant(e) => e.insert(self.groups(f.owner)?),
                     };
                     for (chain, reps) in shared.iter() {
                         self.tick()?;

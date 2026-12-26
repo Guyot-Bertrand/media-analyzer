@@ -74,12 +74,18 @@ fn uris_copied_and_remote() {
             ("BaseURL", None, copied, "http://h/a/"),
             ("Location", None, remote, "loc.mpd"),
             ("PatchLocation", None, remote, "patch.mpp"),
+            ("attribute", Some("url"), remote, "x"),
             ("ContentSteering", None, remote, "steer.json"),
             ("Reporting", Some("value"), remote, "https://h/rep"),
-            ("Reporting", Some("reportingUrl"), remote, "r/url"),
+            ("attribute", Some("url"), remote, "r/url"),
             ("UTCTiming", Some("value"), remote, "http://t/1"),
             ("UTCTiming", Some("value"), remote, "t2"),
-            ("UTCTiming", Some("value"), remote, "file:///etc/passwd"),
+            (
+                "UTCTiming",
+                Some("value"),
+                remote,
+                "pool.ntp.test file:///etc/passwd"
+            ),
             (
                 "InitializationSet",
                 Some("initialization"),
@@ -88,7 +94,7 @@ fn uris_copied_and_remote() {
             ),
             ("xlink", Some("href"), remote, "p&amp;.xml"),
             ("Laurl", None, remote, "lic?a=1"),
-            ("Laurl", Some("licenseUrl"), remote, "http://l/2"),
+            ("attribute", Some("url"), remote, "http://l/2"),
             ("SegmentTemplate", Some("media"), copied, "m-é-$Number$"),
             ("SegmentTemplate", Some("initialization"), copied, "i"),
             ("SegmentTemplate", Some("index"), copied, "x"),
@@ -252,13 +258,37 @@ fn hostile_xml_exact_or_refused() {
             );
         }
     }
-    // Élément d'un autre espace, contenu d'un `Event`, `BaseURL` vide : aucune URI.
+    // `BaseURL` vide, texte ordinaire d'une extension : aucune URI.
     for body in [
-        "<x:BaseURL xmlns:x=\"urn:x\">../../etc</x:BaseURL>",
-        "<EventStream><Event><BaseURL>a</BaseURL><x xlink:href=\"b\"/></Event></EventStream>",
         "<BaseURL/><BaseURL> </BaseURL>",
+        "<x:Foo xmlns:x=\"urn:x\" a=\"b:c\">d : e</x:Foo>",
     ] {
         assert_eq!(mpd_uris(&rep(body)).unwrap(), [], "{body}");
+    }
+    // Ce qu'un autre lecteur lirait et pas le modèle : rendu, distant.
+    for (body, want) in [
+        (
+            "<x:BaseURL xmlns:x=\"urn:x\">../../etc</x:BaseURL>",
+            &["../../etc"][..],
+        ),
+        (
+            "<EventStream><Event><BaseURL>a</BaseURL><x xlink:href=\"b\"/></Event></EventStream>",
+            &["a", "b"],
+        ),
+        (
+            "<segmenturl media=\"a\"/><SegmentURL MEDIA=\"b\"/>",
+            &["a", "b"],
+        ),
+        (
+            "<x:Foo xmlns:x=\"urn:x\" a=\"FILE:/b\"> file:c <x:B/></x:Foo>",
+            &["FILE:/b", "file:c"],
+        ),
+    ] {
+        let text = rep(body);
+        let uris = mpd_uris(&text).unwrap();
+        assert!(uris.iter().all(|u| u.remote && u.base_chain.is_empty()));
+        let got: Vec<&str> = uris.iter().map(|u| &text[u.range.clone()]).collect();
+        assert_eq!(got, want, "{body}");
     }
     // Refus typés.
     let xml = |t: &str| matches!(mpd_uris(t), Err(DashError::Xml { .. }));
@@ -267,6 +297,9 @@ fn hostile_xml_exact_or_refused() {
         "<BaseURL><?p >../../etc/?></BaseURL>",
         "<SegmentTemplate media=../../etc/passwd />",
         "<SegmentTemplate media=\"a\" initialization/>",
+        // « < » dans un attribut : interdit, un autre lecteur y verrait une balise.
+        "<SegmentTemplate media=\"a<b\"/>",
+        "<Foo a=\"<BaseURL>../../etc</BaseURL>\"/>",
         "<BaseURL>a</Location>",
         "<BaseURL>a",
     ] {
@@ -405,4 +438,55 @@ fn extractor_and_model_agree_on_the_corpus() {
         assert!(resources > 0, "{}", e.name);
     }
     assert!(entries >= 11, "{entries}");
+}
+
+/// Modèle dont un autre lecteur tirerait un chemin que nos Representations ne donnent pas.
+#[covers("NET.DL.03")]
+#[test]
+fn doubtful_templates_are_flagged() {
+    for (stray, id, bandwidth) in [
+        (
+            "<x:Representation xmlns:x=\"urn:x\" id=\"..\"/>",
+            true,
+            false,
+        ),
+        ("<REPRESENTATION ID=\"a/b\"/>", true, false),
+        ("<Representation id=\"a\" id=\"..\"/>", true, false),
+        (
+            "<Representation id=\"a\" bandwidth=\"../..\"/>",
+            false,
+            true,
+        ),
+        // Lue par le modèle : dans `rep_scope`, à l'appelant de juger.
+        ("<Representation id=\"..\" bandwidth=\"1\"/>", false, false),
+        (
+            "<x:Representation xmlns:x=\"urn:x\" id=\"v1\" bandwidth=\"5\"/>",
+            false,
+            false,
+        ),
+    ] {
+        let text = mpd(&format!(
+            "<Period><AdaptationSet><SegmentTemplate media=\"$RepresentationID$\" index=\"$Bandwidth$\" initialization=\"$Number$\"/>{stray}</AdaptationSet></Period>"
+        ));
+        let flags: Vec<bool> = mpd_uris(&text)
+            .unwrap()
+            .iter()
+            .map(|u| u.doubtful)
+            .collect();
+        assert_eq!(flags, [id, bandwidth, false], "{stray}");
+    }
+}
+
+/// Encodage déclaré que la lecture n'a pas suivi (déclaration trop longue) : refusé.
+#[covers("NET.DL.03")]
+#[test]
+fn unread_encoding_refused() {
+    let with = |decl: &str| format!("{decl}{}", mpd(""));
+    let long = " ".repeat(600);
+    let hidden = with(&format!("<?xml version=\"1.0\"{long} encoding=\"UTF-7\"?>"));
+    assert_eq!(mpd_uris(&hidden), Err(DashError::Encoding));
+    for name in ["UTF-8", "iso-8859-1", "utf-16"] {
+        let text = with(&format!("<?xml version=\"1.0\" encoding=\"{name}\"?>"));
+        assert_eq!(mpd_uris(&text), Ok(Vec::new()), "{name}");
+    }
 }

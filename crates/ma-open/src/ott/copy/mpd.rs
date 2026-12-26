@@ -12,8 +12,15 @@
 //!   choisie d'un modèle partagé) désignent un fichier absent, sous le dossier d'un hôte du plan.
 //! - **Une valeur, plusieurs chaînes** : un texte hérité par des Representations à `BaseURL`
 //!   différentes doit convenir à toutes ; sinon il devient absolu, ou refusé.
+//! - **Tout lecteur** : la copie doit rester sous la destination même lue par un autre programme, qui
+//!   ignore les espaces de noms ou la casse, ne voit pas une `BaseURL` (CDATA, préfixe), colle des
+//!   textes au lieu de résoudre des URL, ou substitue `$RepresentationID$` dans tout le chemin
+//!   (`FFmpeg`). Un texte relatif n'est donc écrit que s'il est **simple** ([`Steps`] : ni « \ », ni
+//!   requête, ni segment vide) et ne remonte pas au-dessus de la destination même sans les `BaseURL`
+//!   qui le précèdent, et sans identifiant `$…$` hors d'un modèle ([`names_identifier`]) ; une
+//!   adresse absolue, sous sa forme canonique ([`canonical`]). À défaut : absolu, ou refusé.
 //! - **Refus** : `file:`, sortie au-dessus de la racine du serveur, URI illisible ou trop longue,
-//!   modèle invalide, `@id` qui change le chemin ([`safe_id`]), valeur qui finirait un encodage
+//!   modèle invalide, `@id` qui change le chemin ([`path_safe_id`]), valeur qui finirait un encodage
 //!   (`%$Number$E`) ; ce qui dépend d'une `BaseURL` refusée l'est aussi.
 //! - **Bornes** : [`ma_dash::MAX_URIS_PER_ELEMENT`] URI par élément, celles de l'extracteur,
 //!   [`MAX_WORK_BYTES`] octets d'URI examinés ; annulable.
@@ -21,20 +28,21 @@
 use super::{
     Allowed, BudgetCause, Class, CopyError, MAX_REL_DEPTH, MAX_URI_BYTES, Output, Planned,
     REFUSED_URI, Rewritten, Seg, SpanRole, TemplateVars, Ticker, UriSpan, cancelled, classify,
-    host_seg, local_walk, net_error, over, refused_url, rel_segs, relative, safe_rel,
-    same_resource, web,
+    host_seg, local_walk, net_error, over, percent_decode, refused_url, rel_segs, relative,
+    safe_rel, same_resource, web,
 };
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Component, Path};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use ma_dash::{DashError, MAX_FORMAT_WIDTH, MAX_REP_ID_BYTES, MAX_URIS_PER_ELEMENT, Template};
+use ma_dash::{DashError, MAX_FORMAT_WIDTH, MAX_URIS_PER_ELEMENT, Template, path_safe_id};
 use ma_io::NetErrorKind;
 use url::Url;
 
 /// Octets d'URI (résolues, développées, comparées) examinés au plus pour un MPD, chaque examen en
-/// comptant [`WORK_STEP`] de plus et chaque essai d'un modèle contre un nom [`WORK_TRIAL`] ;
+/// comptant [`WORK_STEP`] de plus et chaque essai d'un modèle contre un nom [`WORK_TRIAL`] plus la
+/// longueur des URL qu'il résout ;
 /// au-delà, `ManifestBudget`. 200 000 `SegmentURL` en demandent environ 100 Mio, un million de
 /// places héritées environ 800 Mio (`mpd_budget_real_constants`).
 const MAX_WORK_BYTES: u64 = 4 << 30;
@@ -50,7 +58,7 @@ const OTHER: u64 = 3_333_333_333_333_333_333;
 
 /// URI du MPD `text` ([`super::spans`]).
 pub(super) fn spans(text: &str, cancel: &AtomicBool, on: &Url) -> Result<Vec<UriSpan>, CopyError> {
-    let stop = &mut || cancel.load(std::sync::atomic::Ordering::Relaxed);
+    let stop = &mut || cancel.load(Ordering::Relaxed);
     let found = match ma_dash::mpd_uris_cancellable(text, stop) {
         None => return Err(cancelled(on)),
         Some(Ok(v)) => v,
@@ -59,20 +67,28 @@ pub(super) fn spans(text: &str, cancel: &AtomicBool, on: &Url) -> Result<Vec<Uri
             return Err(net_error(NetErrorKind::Protocol, on, &e.to_string()).into());
         }
     };
+    let mut ticker = Ticker { n: 0, cancel };
     for element in found.chunk_by(|a, b| a.tag == b.tag) {
+        if ticker.tick() {
+            return Err(cancelled(on));
+        }
         // Une valeur rendue sous plusieurs chaînes ne compte qu'une fois.
         let n = element.chunk_by(|a, b| a.range == b.range).count();
         if n > MAX_URIS_PER_ELEMENT {
             return Err(over(BudgetCause::UrisPerElement, false));
         }
     }
-    Ok(found
-        .into_iter()
-        .map(|u| UriSpan {
+    let mut out = Vec::with_capacity(found.len());
+    for u in found {
+        if ticker.tick() {
+            return Err(cancelled(on));
+        }
+        out.push(UriSpan {
             range: u.range,
             remote: u.remote,
             base_chain: u.base_chain,
             template: u.template.then(|| {
+                let doubtful = u.doubtful;
                 let (rep_ids, bandwidths) = u
                     .rep_scope
                     .into_iter()
@@ -81,6 +97,7 @@ pub(super) fn spans(text: &str, cancel: &AtomicBool, on: &Url) -> Result<Vec<Uri
                 TemplateVars {
                     rep_ids,
                     bandwidths,
+                    doubtful,
                 }
             }),
             role: match (u.element, u.alternate) {
@@ -89,8 +106,9 @@ pub(super) fn spans(text: &str, cancel: &AtomicBool, on: &Url) -> Result<Vec<Uri
                 _ => SpanRole::Leaf,
             },
             attribute: u.attr.is_some(),
-        })
-        .collect())
+        });
+    }
+    Ok(out)
 }
 
 /// Noms locaux triés, pour trouver ceux qu'un modèle développe.
@@ -98,10 +116,30 @@ pub(super) fn spans(text: &str, cancel: &AtomicBool, on: &Url) -> Result<Vec<Uri
 pub(super) struct Names<'a>(Vec<&'a str>);
 
 impl<'a> Names<'a> {
-    pub(super) fn new(rels: impl Iterator<Item = &'a Path>) -> Names<'a> {
-        let mut v: Vec<&str> = rels.filter_map(Path::to_str).collect();
-        v.sort_unstable();
-        Names(v)
+    /// Annulable : trié par tranches, que le dernier tri réunit d'un passage.
+    pub(super) fn new(
+        rels: impl Iterator<Item = &'a Path>,
+        cancel: &AtomicBool,
+        on: &Url,
+    ) -> Result<Names<'a>, CopyError> {
+        let mut ticker = Ticker { n: 0, cancel };
+        let mut v: Vec<&str> = Vec::new();
+        for r in rels {
+            if ticker.tick() {
+                return Err(cancelled(on));
+            }
+            v.extend(r.to_str());
+        }
+        for part in v.chunks_mut(1 << 15) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(cancelled(on));
+            }
+            part.sort_unstable();
+        }
+        // Stable : seul ce tri tire parti des tranches déjà en ordre.
+        #[allow(clippy::stable_sort_primitive)]
+        v.sort();
+        Ok(Names(v))
     }
 
     /// Noms qui commencent par `prefix`, à partir du premier qui suit `prefix` + `from`.
@@ -116,12 +154,18 @@ impl<'a> Names<'a> {
 
     /// Vrai si un nom est `render(numéro, instant)` pour un numéro et un instant quelconques, et
     /// que `hit` l'accepte. `render` : nom que donne le modèle, `None` s'il n'en donne pas.
+    ///
+    /// `size` : octets que `render` résout à chaque essai.
     fn developed(
         &self,
         work: &mut Work<'_>,
+        size: usize,
         render: &dyn Fn(u64, u64) -> Option<String>,
         hit: &dyn Fn(&str, u64, u64) -> bool,
     ) -> Result<bool, CopyError> {
+        // Un essai développe et résout le modèle jusqu'à deux fois, plusieurs passes par octet : poids
+        // mesuré pour que des URL longues ne coûtent pas plus de temps que des courtes.
+        let trial = WORK_TRIAL + 16 * size;
         let Some(shown) = render(NUMBER, TIME) else {
             return Ok(false);
         };
@@ -153,7 +197,7 @@ impl<'a> Names<'a> {
                 continue;
             }
             for v in values(name, from, at) {
-                work.spend(WORK_TRIAL)?;
+                work.spend(trial)?;
                 let (n, t) = if number_first { (v, TIME) } else { (NUMBER, v) };
                 let Some(got) = render(n, t) else { continue };
                 if got == name {
@@ -173,7 +217,7 @@ impl<'a> Names<'a> {
                     continue;
                 }
                 for w in values(name, from, at) {
-                    work.spend(WORK_TRIAL)?;
+                    work.spend(trial)?;
                     let (n, t) = if number_first { (v, w) } else { (w, v) };
                     if render(n, t).as_deref() == Some(name) && hit(name, n, t) {
                         return Ok(true);
@@ -269,6 +313,12 @@ impl Cost for Option<Url> {
     }
 }
 
+impl Cost for Option<Spot> {
+    fn cost(&self) -> usize {
+        self.as_ref().map_or(0, |s| s.url.as_str().len())
+    }
+}
+
 impl Cost for Level {
     fn cost(&self) -> usize {
         self.url.as_str().len()
@@ -339,14 +389,130 @@ fn join(base: &Url, v: &str) -> Option<Url> {
         .filter(|u| u.as_str().len() <= MAX_URI_BYTES)
 }
 
-/// `@id` sans effet sur la structure d'un chemin, qu'un lecteur l'encode ou le substitue tel quel :
-/// ni « . », ni « .. », ni séparateur, ni « : », ni « % », ni caractère de contrôle.
-fn safe_id(id: &str) -> bool {
-    id.len() <= MAX_REP_ID_BYTES
-        && id != "."
-        && id != ".."
-        && !id.contains(['/', '\\', ':', '%'])
-        && !id.chars().any(char::is_control)
+/// Vrai si `v`, décodé, nomme un identifiant de modèle (`$RepresentationID$`…, à la casse près) :
+/// hors d'un modèle, un autre lecteur le substituerait dans le chemin.
+fn names_identifier(v: &str) -> bool {
+    if !v.contains(['$', '%']) {
+        return false;
+    }
+    // `%05d` d'un format se décoderait : lu tel quel aussi.
+    [Some(v.to_owned()), percent_decode(v)]
+        .into_iter()
+        .flatten()
+        .any(|v| {
+            let v = v.to_ascii_lowercase();
+            [
+                "representationid",
+                "bandwidth",
+                "number",
+                "subnumber",
+                "time",
+            ]
+            .iter()
+            .any(|n| {
+                let mark = format!("${n}");
+                v.match_indices(&mark)
+                    .any(|(i, _)| v[i + mark.len()..].starts_with(['$', '%']))
+            })
+        })
+}
+
+/// Pas d'un chemin relatif, comptés sur le texte : dossiers remontés au plus haut, et profondeur
+/// finale. Un « .. » encodé remonte (lecteur d'URL) sans qu'aucun lecteur n'en descende.
+#[derive(Clone, Copy)]
+struct Steps {
+    climb: usize,
+    end: isize,
+}
+
+impl Steps {
+    /// `None` : texte que deux lecteurs liraient différemment (absolu, « \ », requête, fragment,
+    /// segment vide, caractère de contrôle, séparateur encodé).
+    fn of(v: &str) -> Option<Steps> {
+        if v.is_empty() {
+            return Some(Steps { climb: 0, end: 0 });
+        }
+        if v.contains(['\\', '?', '#']) || v.chars().any(char::is_control) {
+            return None;
+        }
+        let (mut end, mut low) = (0isize, 0isize);
+        let mut segs = v.split('/').peekable();
+        while let Some(s) = segs.next() {
+            let last = segs.peek().is_none();
+            if s.is_empty() && !last {
+                return None;
+            }
+            let d = percent_decode(s)?;
+            if d.contains(['/', '\\']) || d.chars().any(char::is_control) {
+                return None;
+            }
+            match &*d {
+                "." => {}
+                ".." => {
+                    end -= 1;
+                    low = low.min(end);
+                }
+                _ if last => {}
+                _ => end += 1,
+            }
+        }
+        Some(Steps {
+            climb: low.unsigned_abs(),
+            end,
+        })
+    }
+}
+
+/// Profondeur sous la destination la plus faible qu'un lecteur puisse donner à un niveau, chaque
+/// `BaseURL` lue ou non ; `None` : aucun texte relatif n'y est admis.
+type Floor = Option<usize>;
+
+/// Profondeur au plus faible sous la `BaseURL` relative `v` ; `None` si `v` ne peut pas rester
+/// relative (`depth` dossiers au-dessus d'elle).
+fn under(depth: Floor, v: &str) -> Floor {
+    let steps = Steps::of(v)?;
+    let depth = depth?;
+    depth.checked_sub(steps.climb)?;
+    Some(depth.min(depth.saturating_add_signed(steps.end)))
+}
+
+/// Profondeur du dossier où le MPD est rangé, `rel` sous la destination. Un chemin (`whole`) qui
+/// nomme un identifiant fait refuser le MPD : certains lecteurs le substitueraient là aussi, sous
+/// chaque URI.
+fn location(rel: Option<&str>, whole: Option<&str>, on: &Url) -> Result<Floor, CopyError> {
+    match (rel, whole) {
+        (Some(_), Some(w)) if names_identifier(w) => {
+            let detail = "identifiant de modèle dans le chemin du MPD";
+            Err(net_error(NetErrorKind::Protocol, on, detail).into())
+        }
+        (Some(r), Some(_)) => Ok(Some(r.matches('/').count())),
+        _ => Ok(None),
+    }
+}
+
+/// Vrai si l'adresse absolue `v` se lit partout comme une adresse `http(s)` : schéma en minuscules,
+/// ni « .. », ni « \ », ni blanc.
+fn canonical(v: &str) -> bool {
+    let Some(rest) = v.strip_prefix("http://").or(v.strip_prefix("https://")) else {
+        return false;
+    };
+    !rest.contains('\\')
+        && !rest.contains(|c: char| c.is_whitespace() || c.is_control())
+        && !rest
+            .split(['/', '?', '#'])
+            .any(|s| percent_decode(s).is_none_or(|d| d == ".."))
+}
+
+/// Vrai si `v` peut rester comme URI distante : adresse canonique, ou identifiant d'un schéma
+/// qu'aucun lecteur n'ouvre comme un fichier (`concat:`, `crypto:`… en ouvrent un).
+fn stays_remote(v: &str) -> bool {
+    let Ok(u) = Url::parse(v) else { return false };
+    if web(&u) {
+        return canonical(v);
+    }
+    matches!(u.scheme(), "urn" | "data" | "skd" | "tag" | "ws" | "wss")
+        && !v.contains("..")
+        && !ma_dash::reads_as_file(v)
 }
 
 /// Une valeur et, si c'est un modèle, de quoi la développer.
@@ -365,8 +531,11 @@ impl<'a> Model<'a> {
             });
         };
         let t = Template::parse(text).ok()?;
-        if t.splits_escape()
-            || (t.uses_representation_id() && !vars.rep_ids.iter().all(|id| safe_id(id)))
+        if vars.doubtful
+            || t.splits_escape()
+            // Le nom seul suffit (`$$RepresentationID$$`) : un lecteur le substitue sans lire `$$`.
+            || (text.to_ascii_lowercase().contains("representationid")
+                && !vars.rep_ids.iter().all(|id| path_safe_id(id)))
         {
             return None;
         }
@@ -417,6 +586,7 @@ enum Place {
 struct Level {
     url: Url,
     place: Place,
+    floor: Floor,
 }
 
 /// Sort d'une URI.
@@ -508,6 +678,7 @@ impl Rewriter<'_, '_> {
         }
         p.names.developed(
             work,
+            m.text.len() + base.as_str().len(),
             &|n, t| {
                 let rel = safe_rel(&url(n, t)?)?;
                 rel.to_str().map(str::to_owned)
@@ -580,6 +751,7 @@ impl Rewriter<'_, '_> {
             let level = Level {
                 url: up.url.clone(),
                 place: Place::Refused,
+                floor: None,
             };
             (Fate::Refused(url), level)
         };
@@ -607,6 +779,11 @@ impl Rewriter<'_, '_> {
                 Ok(w) => walked = w,
             }
         }
+        // Texte relatif gardé ou écrit : simple pour tout lecteur, et sans identifiant.
+        let admitted = |v: &str| {
+            let floor = under(up.floor, v)?;
+            (!names_identifier(v)).then_some(floor)
+        };
         if let Place::Local(from) = &up.place
             && local
         {
@@ -620,18 +797,27 @@ impl Rewriter<'_, '_> {
                     *last = (String::new(), String::new());
                 }
             }
-            let fate = if walked.is_some_and(|w| same_names(&w, &target)) {
-                Fate::Keep
+            let kept = walked.is_some_and(|w| same_names(&w, &target));
+            let text = relative_to(from, &target);
+            let choice = if kept && let Some(floor) = admitted(v) {
+                Some((Fate::Keep, floor))
             } else {
-                Fate::Rewrite(relative_to(from, &target))
+                admitted(&text).map(|floor| (Fate::Rewrite(text), floor))
             };
-            let place = Place::Local(target);
-            return (fate, Level { url, place });
+            if let Some((fate, floor)) = choice {
+                let place = Place::Local(target);
+                let floor = Some(floor);
+                return (fate, Level { url, place, floor });
+            }
+            // Aucun chemin relatif sûr : distante, comme ce qui en dépend.
         }
         // Distante : absolue, sauf sous une `BaseURL` déjà distante.
-        let kept = match &absolute {
-            Some(a) => *a == url,
-            None => matches!(up.place, Place::Remote),
+        let (kept, floor) = match &absolute {
+            Some(a) => (*a == url && canonical(v), up.floor),
+            None => match admitted(v) {
+                Some(f) if matches!(up.place, Place::Remote) => (true, Some(f)),
+                _ => (false, up.floor),
+            },
         };
         let fate = if kept {
             Fate::Keep
@@ -639,11 +825,11 @@ impl Rewriter<'_, '_> {
             Fate::Rewrite(url.to_string())
         };
         let place = Place::Remote;
-        (fate, Level { url, place })
+        (fate, Level { url, place, floor })
     }
 
     /// Vrai si `c`, écrit à la place de `m` sous `at`, désigne pour chaque Representation la même
-    /// ressource : à distance, ou (`local`) son fichier dans la copie.
+    /// ressource, pour tout lecteur : à distance, ou (`local`) son fichier dans la copie.
     fn designates(
         c: &Model<'_>,
         m: &Model<'_>,
@@ -651,6 +837,9 @@ impl Rewriter<'_, '_> {
         local: bool,
         work: &mut Work<'_>,
     ) -> Result<bool, CopyError> {
+        if c.template.is_none() && Url::parse(c.text).is_err() && names_identifier(c.text) {
+            return Ok(false);
+        }
         for case in 0..m.cases().max(c.cases()) {
             work.spend(c.text.len() + m.text.len() + 2 * at.url.as_str().len())?;
             let case = |x: &Model<'_>| x.expand(case.min(x.cases() - 1), NUMBER, TIME);
@@ -658,7 +847,9 @@ impl Rewriter<'_, '_> {
                 return Ok(false);
             };
             let same = if let Ok(u) = Url::parse(&got) {
-                u == want
+                u == want && canonical(&got)
+            } else if under(at.floor, &got).is_none() {
+                false
             } else {
                 match &at.place {
                     Place::Refused => false,
@@ -772,9 +963,12 @@ pub(super) fn rewrite(
         needed: None,
     };
     rw.find_needed(&spans, base, &mut work)?;
+    let rel = safe_rel(stored);
+    let rel = rel.as_deref().and_then(Path::to_str);
     let top = Level {
         url: base.clone(),
         place: rel_segs(stored).map_or(Place::Refused, Place::Local),
+        floor: location(rel, rel, stored)?,
     };
     let local = |r: &Range<usize>| rw.needed.as_ref().is_none_or(|n| n.contains(&r.start));
     let step = &mut |up: &Level, r: &Range<usize>| {
@@ -801,7 +995,10 @@ pub(super) fn rewrite(
                 Some(_) => shared_fate(&rw, v, same, &mut chain, &top, step, &mut work)?,
             },
         };
+        // Commentaire ou CDATA : un autre lecteur n'en lirait qu'un morceau.
+        let split = !first.attribute && raw.contains('<');
         let by = match fate {
+            Fate::Keep if split => v.clone().unwrap_or_default(),
             Fate::Keep => continue,
             Fate::Rewrite(s) => s,
             Fate::Refused(url) => {
@@ -823,16 +1020,17 @@ pub(super) fn rewrite(
 
 /// URI qui reste distante : absolue, ou refusée si elle désigne un fichier.
 fn remote_fate(v: &str, base: &Url, stored: &Url) -> Fate {
+    if ma_dash::reads_as_file(v) {
+        return Fate::Refused(Url::parse(v).unwrap_or_else(|_| refused_url(v)));
+    }
     match classify(v, base, stored, true) {
-        (Class::Refused, url) => Fate::Refused(url),
-        (Class::Rewrite(s), _) => Fate::Rewrite(s),
-        // Absolue seulement en apparence (`http:x`, blancs qui cachent une seconde URL).
-        (Class::Keep, url)
-            if v.contains(char::is_whitespace) || Url::parse(v).is_ok_and(|u| u != url) =>
-        {
-            Fate::Rewrite(url.to_string())
+        (Class::Rewrite(s), _) if stays_remote(&s) => Fate::Rewrite(s),
+        (Class::Keep, url) if Url::parse(v).is_ok_and(|u| u == url) && stays_remote(v) => {
+            Fate::Keep
         }
-        (Class::Keep, _) => Fate::Keep,
+        // Absolue seulement en apparence (`http:x`, « .. », blancs qui cachent une seconde URL).
+        (Class::Keep, url) if stays_remote(url.as_str()) => Fate::Rewrite(url.to_string()),
+        (_, url) => Fate::Refused(url),
     }
 }
 
@@ -916,6 +1114,12 @@ fn shared_fate(
     Ok(Fate::Refused(refused_url(v)))
 }
 
+/// Un niveau de la copie écrite : son adresse, et sa profondeur au plus faible.
+struct Spot {
+    url: Url,
+    floor: Floor,
+}
+
 /// Contrôle d'un MPD écrit : tout part de son emplacement `file://`.
 struct Confiner<'a> {
     text: &'a str,
@@ -942,25 +1146,29 @@ impl Confiner<'_> {
     }
 
     /// Niveau qu'ouvre la `BaseURL` `r` sous `up` ; `None` : elle ne peut pas rester (dossier hors de
-    /// la destination, fichier hors du plan, illisible).
-    fn base(&self, up: Option<&Url>, r: &Range<usize>) -> Option<Url> {
+    /// la destination, fichier hors du plan, texte que des lecteurs liraient différemment).
+    fn base(&self, up: Option<&Spot>, r: &Range<usize>) -> Option<Spot> {
         let v = value(self.text, r, false)?;
-        if v == REFUSED_URI {
+        if v == REFUSED_URI || self.text[r.clone()].contains('<') {
             return None;
         }
-        let url = match up {
-            Some(b) => b.join(&v).ok()?,
-            None => Url::parse(&v).ok()?,
-        };
-        if url.scheme() == "file" {
-            let ok = if url.path().ends_with('/') {
-                self.rel(&url).is_some_and(|r| self.under_a_host(&r))
-            } else {
-                url.to_file_path().is_ok_and(|p| self.allowed.file(&p))
-            };
-            return ok.then_some(url);
+        if Url::parse(&v).is_ok() {
+            // Un lecteur peut ne pas la voir : rien ne descend pour ce qui suit.
+            let url = Url::parse(&v).ok().filter(|_| canonical(&v))?;
+            let floor = up.and_then(|u| u.floor);
+            return Some(Spot { url, floor });
         }
-        Some(url)
+        let up = up?;
+        let floor = Some(under(up.floor, &v).filter(|_| !names_identifier(&v))?);
+        let url = up.url.join(&v).ok()?;
+        let ok = if url.scheme() != "file" {
+            web(&url)
+        } else if url.path().ends_with('/') {
+            self.rel(&url).is_some_and(|r| self.under_a_host(&r))
+        } else {
+            url.to_file_path().is_ok_and(|p| self.allowed.file(&p))
+        };
+        ok.then_some(Spot { url, floor })
     }
 
     /// Vrai si l'URI copiée `m`, sous `base`, peut rester : distante, ou ressource du plan ; un
@@ -969,20 +1177,39 @@ impl Confiner<'_> {
     fn leaf(
         &self,
         m: &Model<'_>,
-        base: Option<&Url>,
+        at: Option<&Spot>,
         work: &mut Work<'_>,
     ) -> Result<bool, CopyError> {
+        let base = at.map(|a| &a.url);
         let join = |v: &str| match base {
             Some(b) => b.join(v).ok(),
             None => Url::parse(v).ok(),
         };
+        if m.template.is_none() && Url::parse(m.text).is_err() && names_identifier(m.text) {
+            return Ok(false);
+        }
         let (mut local, mut planned) = (false, false);
         for case in 0..m.cases() {
             work.spend(m.text.len() + base.map_or(0, |b| b.as_str().len()))?;
-            let Some(url) = m.expand(case, NUMBER, TIME).and_then(|v| join(&v)) else {
+            let Some(v) = m.expand(case, NUMBER, TIME) else {
                 return Ok(false);
             };
+            let Some(url) = join(&v) else {
+                return Ok(false);
+            };
+            // Un texte dont les lecteurs s'accordent, et qui reste sous la destination.
+            let agreed = if Url::parse(&v).is_ok() {
+                canonical(&v)
+            } else {
+                under(at.and_then(|a| a.floor), &v).is_some()
+            };
+            if !agreed {
+                return Ok(false);
+            }
             if url.scheme() != "file" {
+                if !web(&url) {
+                    return Ok(false);
+                }
                 continue;
             }
             if m.template.is_none() {
@@ -994,10 +1221,11 @@ impl Confiner<'_> {
             }
             let render = |n, t| self.rel(&join(&m.expand(case, n, t)?)?);
             let any = &|_: &str, _, _| true;
-            if self.allowed.unusable.developed(work, &render, any)? {
+            let size = m.text.len() + url.as_str().len();
+            if self.allowed.unusable.developed(work, size, &render, any)? {
                 return Ok(false);
             }
-            planned = planned || self.allowed.names.developed(work, &render, any)?;
+            planned = planned || self.allowed.names.developed(work, size, &render, any)?;
         }
         Ok(!local || planned)
     }
@@ -1017,9 +1245,16 @@ pub(super) fn confine(
     let spans = spans(text, cancel, origin)?;
     let mut work = Work::new(cancel, origin);
     let cf = Confiner { text, allowed };
-    let top = Some(base.clone());
-    let mut chain: Chain<Option<Url>> = Chain(Vec::new());
-    let step = &mut |up: &Option<Url>, r: &Range<usize>| cf.base(up.as_ref(), r);
+    // Tout le chemin compte, destination comprise.
+    let whole = base.to_file_path().unwrap_or_default();
+    let rel = whole.strip_prefix(allowed.root).ok().and_then(Path::to_str);
+    let floor = location(rel, whole.to_str(), origin)?;
+    let top = Some(Spot {
+        url: base.clone(),
+        floor,
+    });
+    let mut chain: Chain<Option<Spot>> = Chain(Vec::new());
+    let step = &mut |up: &Option<Spot>, r: &Range<usize>| cf.base(up.as_ref(), r);
     let mut out = Output::new(text, room);
     let mut refused = Vec::new();
     for same in spans.chunk_by(|a, b| a.range == b.range) {
@@ -1039,13 +1274,13 @@ pub(super) fn confine(
             (_, SpanRole::Alternate) => {
                 let up = chain.at(&top, &first.base_chain, &mut work, step)?;
                 cf.base(up.as_ref(), &first.range)
-                    .is_some_and(|u| u.scheme() != "file")
+                    .is_some_and(|u| u.url.scheme() != "file")
             }
             // Chaque mot : une valeur à blancs cachés peut en porter plusieurs.
-            (Some(v), _) if first.remote => v
-                .split_whitespace()
-                .chain([v.as_str()])
-                .all(|w| base.join(w).is_ok_and(|u| u.scheme() != "file")),
+            (Some(v), _) if first.remote => {
+                (first.attribute || !raw.contains('<'))
+                    && v.split_whitespace().chain([v.as_str()]).all(stays_remote)
+            }
             (Some(v), _) => {
                 // Sous une `BaseURL` refusée, une URI relative ne désigne rien : elle peut rester si
                 // une autre Representation s'en sert.

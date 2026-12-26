@@ -8,6 +8,16 @@ use crate::DashError;
 /// Espace de noms DASH.
 pub(crate) const DASH_NS: &str = "urn:mpeg:dash:schema:mpd:2011";
 
+/// Noms admis d'`ISO-8859-1`.
+pub(crate) const LATIN_1: [&str; 6] = [
+    "iso-8859-1",
+    "iso8859-1",
+    "iso_8859-1",
+    "latin1",
+    "latin-1",
+    "l1",
+];
+
 /// Décode le MPD : UTF-8 (BOM ou non), UTF-16 LE/BE avec BOM, `ISO-8859-1` déclaré (texte du
 /// MPD gardé par `ma-open` pour la vue Manifeste, décodé par la même règle que [`crate::parse`]).
 ///
@@ -32,7 +42,7 @@ pub fn decode(bytes: &[u8]) -> Result<Cow<'_, str>, DashError> {
         None | Some("utf-8" | "utf8" | "us-ascii" | "ascii") => std::str::from_utf8(bytes)
             .map(Cow::Borrowed)
             .map_err(|_| DashError::Encoding),
-        Some("iso-8859-1" | "iso8859-1" | "iso_8859-1" | "latin1" | "latin-1" | "l1") => {
+        Some(name) if LATIN_1.contains(&name) => {
             Ok(Cow::Owned(bytes.iter().map(|&b| char::from(b)).collect()))
         }
         Some(_) => Err(DashError::Encoding),
