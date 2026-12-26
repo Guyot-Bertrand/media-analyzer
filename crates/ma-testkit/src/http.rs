@@ -60,6 +60,8 @@ pub enum Fault {
     NoHead,
     /// Pas de `Content-Length` : le corps se termine à la fermeture de la connexion.
     NoLength,
+    /// Ni `ETag` ni `Last-Modified` : rien ne dit qu'une ressource a changé.
+    NoValidators,
     /// Délai avant chaque réponse.
     Latency(Duration),
     /// Débit du corps bridé, en octets par seconde (mesure `PERF.OTT.SEEK.01`).
@@ -82,6 +84,8 @@ struct State {
     faults: Mutex<HashMap<String, Vec<Fault>>>,
     log: Mutex<Vec<Logged>>,
     agents: Mutex<Vec<Option<String>>>,
+    /// En-tête `Authorization` de chaque requête.
+    auths: Mutex<Vec<Option<String>>>,
     /// Requêtes en cours de réponse, et leur plus grand nombre simultané.
     in_flight: AtomicUsize,
     max_in_flight: AtomicUsize,
@@ -144,6 +148,7 @@ impl TestServer {
             faults: Mutex::new(HashMap::new()),
             log: Mutex::new(Vec::new()),
             agents: Mutex::new(Vec::new()),
+            auths: Mutex::new(Vec::new()),
             in_flight: AtomicUsize::new(0),
             max_in_flight: AtomicUsize::new(0),
             shutdown: AtomicBool::new(false),
@@ -225,6 +230,15 @@ impl TestServer {
         self.state.agents.lock().unwrap().clone()
     }
 
+    /// En-tête `Authorization` de chaque requête reçue, dans l'ordre.
+    ///
+    /// # Panics
+    /// Si un verrou est empoisonné.
+    #[must_use]
+    pub fn authorizations(&self) -> Vec<Option<String>> {
+        self.state.auths.lock().unwrap().clone()
+    }
+
     /// Plus grand nombre de requêtes servies en même temps (de la réception de l'en-tête à la
     /// fin de la réponse, toutes connexions confondues) depuis le démarrage.
     #[must_use]
@@ -301,6 +315,7 @@ struct Request {
     path: String,
     range: Option<String>,
     agent: Option<String>,
+    auth: Option<String>,
     close: bool,
 }
 
@@ -315,6 +330,7 @@ fn serve_requests<S: Read + Write>(mut s: S, st: &State) {
             .unwrap()
             .push((req.method.clone(), req.path.clone(), req.range.clone()));
         st.agents.lock().unwrap().push(req.agent.clone());
+        st.auths.lock().unwrap().push(req.auth.clone());
         let now = st.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         st.max_in_flight.fetch_max(now, Ordering::SeqCst);
         // `Ok(true)` : la connexion reste ouverte.
@@ -366,6 +382,7 @@ fn read_request<S: Read>(s: &mut S, pending: &mut Vec<u8>, st: &State) -> Option
         path,
         range: None,
         agent: None,
+        auth: None,
         close: false,
     };
     for l in lines {
@@ -376,6 +393,7 @@ fn read_request<S: Read>(s: &mut S, pending: &mut Vec<u8>, st: &State) -> Option
         match k.trim().to_ascii_lowercase().as_str() {
             "range" => req.range = Some(v),
             "user-agent" => req.agent = Some(v),
+            "authorization" => req.auth = Some(v),
             "connection" => req.close = v.eq_ignore_ascii_case("close"),
             _ => {}
         }
@@ -398,6 +416,7 @@ struct Active {
     no_total: bool,
     no_head: bool,
     no_length: bool,
+    no_validators: bool,
     latency: Option<Duration>,
     rate: Option<u64>,
     redirect: Option<String>,
@@ -455,6 +474,7 @@ fn apply_faults(a: &mut Active, list: &mut Vec<Fault>, req: &Request) {
             }
             Fault::NoHead => a.no_head = true,
             Fault::NoLength => a.no_length = true,
+            Fault::NoValidators => a.no_validators = true,
             Fault::Latency(d) => a.latency = Some(*d),
             Fault::Rate(r) => a.rate = Some(*r),
             Fault::Redirect(to) => a.redirect = Some(to.clone()),
@@ -618,9 +638,14 @@ fn respond<S: Write>(s: &mut S, req: &Request, st: &State) -> io::Result<bool> {
     } else {
         format!("Content-Length: {count}\r\n")
     };
+    let etag = if f.no_validators {
+        String::new()
+    } else {
+        format!("ETag: {etag}\r\n")
+    };
     write!(
         s,
-        "HTTP/1.1 {status} {}\r\n{length}Content-Type: application/octet-stream\r\nETag: {etag}\r\n{ranges}{extra}\r\n",
+        "HTTP/1.1 {status} {}\r\n{length}Content-Type: application/octet-stream\r\n{etag}{ranges}{extra}\r\n",
         reason(status)
     )?;
     if head {
@@ -715,7 +740,7 @@ fn tls_config() -> (rustls::ServerConfig, String) {
 
 /// Faute écrite en ligne de commande (`test-http-server --fault <chemin>=<faute>`) : `404`,
 /// `status:<n>`, `status-once:<n>`, `stall`, `hold`, `stall-after:<n>`, `cut:<n>`, `cut-once:<n>`,
-/// `no-range`, `no-accept-ranges`, `no-head`, `no-length`, `latency:<ms>`, `rate:<octets/s>`, `redirect:<cible>`,
+/// `no-range`, `no-accept-ranges`, `no-head`, `no-length`, `no-validators`, `latency:<ms>`, `rate:<octets/s>`, `redirect:<cible>`,
 /// `get:<faute>`, `head:<faute>` (la faute pour les seules requêtes `GET`, ou `HEAD`).
 ///
 /// # Errors
@@ -746,6 +771,7 @@ pub fn parse_fault(s: &str) -> Result<Fault, String> {
         "no-total" => Fault::NoTotal,
         "no-head" => Fault::NoHead,
         "no-length" => Fault::NoLength,
+        "no-validators" => Fault::NoValidators,
         "latency" => Fault::Latency(Duration::from_millis(num(arg)?)),
         "rate" => Fault::Rate(num(arg)?),
         "redirect" if !arg.is_empty() => Fault::Redirect(arg.to_string()),

@@ -973,6 +973,14 @@ fn transfer(job: &Job) -> Outcome {
         }
     };
     let bytes = meta.len.unwrap_or(progress.received);
+    // Corps fini par la fermeture de la connexion : seule la longueur de `HEAD` dit s'il est entier.
+    if let Some(l) = len
+        && meta.until_close
+        && bytes < l
+    {
+        let _ = std::fs::remove_file(&part);
+        return Outcome::Failed(length_mismatch(bytes, l));
+    }
     let ext = match body_ext(&file) {
         Ok(x) => x,
         Err(e) => {

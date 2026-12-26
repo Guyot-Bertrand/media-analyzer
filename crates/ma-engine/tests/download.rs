@@ -520,6 +520,31 @@ fn chosen_work_dir_is_swept_at_launch() {
     assert_eq!(names(root.path()), ["choisi"]);
 }
 
+/// Relecture z1-m1 : la réponse n'annonce ni longueur ni découpage (sa fin est la fermeture de la
+/// connexion) et s'arrête avant la longueur donnée par `HEAD` : le fichier est incomplet.
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn body_shorter_than_announced_by_head_is_refused() {
+    let (_dir, server) = serve("a.ts", &pattern(200_000));
+    server.fault("/a.ts", Fault::OnGet(Box::new(Fault::NoLength)));
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let url = server.url("/a.ts").to_string();
+    let get = || {
+        let id = t
+            .download_start(request(&url, DownloadDest::Workspace))
+            .unwrap();
+        wait_download(&t.rx, id).1
+    };
+    // Entier : accepté.
+    assert_eq!(get().state, DownloadState::Done);
+    server.fault("/a.ts", Fault::OnGet(Box::new(Fault::CutAfter(50_000))));
+    let info = get();
+    assert_eq!(info.state, DownloadState::Failed, "{info:?}");
+    assert_eq!(error_id(&info), "download-length-mismatch");
+    assert_eq!(names(&ws.dir().join("downloads")), ["a.ts"]);
+}
+
 #[ma_trace::covers("NET.DL.01")]
 #[test]
 fn download_https_settings_apply() {

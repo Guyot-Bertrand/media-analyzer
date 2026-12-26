@@ -82,6 +82,9 @@ pub struct HttpMeta {
     pub total: Option<u64>,
     /// En-tête `Content-Disposition` brut (nom proposé d'un téléchargement).
     pub content_disposition: Option<String>,
+    /// Ni `Content-Length` ni découpage en blocs (`Transfer-Encoding`) : le corps finit à la
+    /// fermeture de la connexion, une coupure ne se distingue pas d'une fin.
+    pub until_close: bool,
 }
 
 /// Échec d'une requête : genre, URL demandée, diagnostic technique (non traduit ; pour
@@ -243,7 +246,9 @@ impl Stream<'_> {
         let append = status == 206
             && self.written > 0
             && start == Some(self.written)
-            && self.validators.as_ref() == Some(&validators);
+            && self.validators.as_ref() == Some(&validators)
+            // Sans validateur, seule la longueur entière peut dire que la ressource a changé.
+            && (meta.total.is_none() || self.total.is_none() || meta.total == self.total);
         if status == 206 && !append {
             // Plage décalée ou ressource changée : la suite ne se raccorde pas ; la reprise
             // suivante redemande la ressource entière.
@@ -395,8 +400,8 @@ impl HttpClient {
     ///
     /// Reprises (au plus [`HttpConfig::retries`], pauses de `get`) : une erreur reprenable avant
     /// le 1er octet du corps rejoue la requête ; après, `Range: bytes=<octets écrits>-`. Une
-    /// réponse `206` qui commence à cette longueur, aux mêmes `ETag`/`Last-Modified` que la
-    /// 1re, est écrite à la suite ; une réponse `200` (serveur qui ignore `Range`) vide `out`
+    /// réponse `206` qui commence à cette longueur, aux mêmes `ETag`/`Last-Modified` et à la même
+    /// longueur entière que la 1re, est écrite à la suite ; une réponse `200` (serveur qui ignore `Range`) vide `out`
     /// et tout est réécrit ; tout autre `206` vide `out` et la reprise suivante redemande la
     /// ressource entière. Jamais d'octets ajoutés en double. Corps encore court, reprises
     /// épuisées : `Protocol`. Rend les en-têtes de la dernière réponse, `len` et `total` étant
@@ -695,7 +700,7 @@ impl HttpClient {
                         );
                         return Err(Self::error(url, f));
                     }
-                    let next = cur.join(&location).map_err(|e| {
+                    let mut next = cur.join(&location).map_err(|e| {
                         Self::error(
                             &cur,
                             Failure::new(
@@ -715,6 +720,7 @@ impl HttpClient {
                             ),
                         ));
                     }
+                    keep_credentials(&cur, &mut next);
                     if cur.scheme() == "https" && next.scheme() == "http" {
                         let detail = format!(
                             "redirection de HTTPS vers {} ({} → {})",
@@ -853,6 +859,18 @@ impl HttpClient {
     }
 }
 
+/// Une cible absolue perd les identifiants de l'URL (`Url::join` ne les garde que pour une cible
+/// relative) : ceux de `cur` sont recopiés dans `next`, vers la **même origine** seulement (schéma,
+/// hôte, port), et jamais à la place de ceux que la redirection donne.
+fn keep_credentials(cur: &Url, next: &mut Url) {
+    let bare = next.username().is_empty() && next.password().is_none();
+    if bare && cur.origin() == next.origin() {
+        // Échec impossible : une URL `http(s)` a un hôte.
+        let _ = next.set_username(cur.username());
+        let _ = next.set_password(cur.password());
+    }
+}
+
 /// Reprise d'un téléchargement (`Method::Stream`) : à la suite de ce qui est écrit.
 fn resume_from(method: Method, stream: Option<&Stream<'_>>) -> Method {
     match (method, stream) {
@@ -987,6 +1005,7 @@ fn meta_of(
         final_url: url.clone(),
         total,
         content_disposition: header(resp, "content-disposition"),
+        until_close: len.is_none() && header(resp, "transfer-encoding").is_none(),
     }
 }
 
