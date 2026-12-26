@@ -40,7 +40,8 @@ use super::{
     BoxGroups, BoxLocation, BoxMap, BoxSearchPage, BoxTarget, FragmentTimeline, Interleave,
 };
 use super::{
-    DownloadDest, DownloadId, DownloadInfo, DownloadRequest, HlsCopyChoice, HlsCopyPlanView,
+    DashCopyChoiceView, DashCopyPlanView, DownloadDest, DownloadId, DownloadInfo, DownloadRequest,
+    HlsCopyChoice, HlsCopyPlanView,
 };
 use crate::Engine;
 
@@ -874,6 +875,21 @@ request!(
     |r| (r.url, r.choice, r.dest)
 );
 
+/// `download_plan_dash` (M8d, NET.DL.03) : lit le MPD `url` (une requête, et la taille annoncée des
+/// fichiers entiers), rend ses Representations, l'estimation de la taille de `choice` et la place
+/// disponible dans `dest` ; délai borné.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct DownloadDashPlanRequest {
+    pub url: String,
+    pub choice: DashCopyChoiceView,
+    pub dest: DownloadDest,
+}
+request!(
+    DownloadDashPlanRequest,
+    download_plan_dash -> DashCopyPlanView,
+    |r| (r.url, r.choice, r.dest)
+);
+
 /// Liste unique des requêtes des méthodes à réponse JSON, dans l'ordre de `EngineMethods` :
 /// appelle la macro `$cb` avec ces types (chemins complets, sans import chez l'appelant). Les
 /// tables du TypeScript ([`super::ts`]) et le répartiteur (`dispatch`) en sont tirés.
@@ -945,7 +961,8 @@ macro_rules! with_json_methods {
             $crate::api::methods::DownloadStartRequest,
             $crate::api::methods::DownloadCancelRequest,
             $crate::api::methods::DownloadInfoRequest,
-            $crate::api::methods::DownloadPlanRequest
+            $crate::api::methods::DownloadPlanRequest,
+            $crate::api::methods::DownloadDashPlanRequest
         ]
     };
 }

@@ -7,7 +7,8 @@ import { describe, expect, test, vi } from "vitest";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { renderWithApp } from "../../test/render";
-import { ESTIMATE_DEBOUNCE_MS, formatClock, HlsCopyDialog } from "./HlsCopyDialog";
+import { formatClock, HlsCopyDialog } from "./HlsCopyDialog";
+import { ESTIMATE_DEBOUNCE_MS } from "./useCopyEstimate";
 
 const URL = "https://bob:pw@cdn.lab/live/master.m3u8";
 

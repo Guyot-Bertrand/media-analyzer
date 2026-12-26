@@ -35,7 +35,8 @@ use super::methods::{
     InterleaveRequest,
 };
 use super::methods::{
-    DownloadCancelRequest, DownloadInfoRequest, DownloadPlanRequest, DownloadStartRequest,
+    DownloadCancelRequest, DownloadDashPlanRequest, DownloadInfoRequest, DownloadPlanRequest,
+    DownloadStartRequest,
 };
 use super::settings::{
     ALIGN_TOLERANCE_MS, BITRATE_TOLERANCE_PCT, CONNECT_TIMEOUT_MS, DEFAULT_BITRATE_TOLERANCE_PCT,
@@ -87,8 +88,9 @@ use super::{
     InterleaveSlice,
 };
 use super::{
-    DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState, HlsCopyChoice,
-    HlsCopyPlanView, HlsVariantChoice, MissingCause, MissingResource,
+    DashCopyChoiceView, DashCopyPlanView, DashRepChoice, DashRepKey, DownloadDest, DownloadId,
+    DownloadInfo, DownloadRequest, DownloadState, HlsCopyChoice, HlsCopyPlanView, HlsVariantChoice,
+    MissingCause, MissingResource,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, commentaire du type (`JSDoc`), dépendances
@@ -384,6 +386,10 @@ pub const TYPES: &[TypeEntry] = contract_types![
     HlsCopyPlanView,
     MissingResource,
     MissingCause,
+    DashRepKey,
+    DashCopyChoiceView,
+    DashRepChoice,
+    DashCopyPlanView,
     // Requêtes des méthodes (`methods.rs`), dans l'ordre des tables de méthodes.
     OpenRequest,
     CloseRequest,
@@ -451,6 +457,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     DownloadCancelRequest,
     DownloadInfoRequest,
     DownloadPlanRequest,
+    DownloadDashPlanRequest,
     FramePixelsRequest,
     SyntaxBytesRequest,
 ];

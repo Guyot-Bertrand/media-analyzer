@@ -95,6 +95,43 @@ describe("download panel", () => {
     await waitFor(() => expect(transport.calls.at(-1)).toEqual({ method: "download_cancel", request: { download: 5 } }));
   });
 
+  test("a DASH copy still read online says so at the end, and stays open", async () => {
+    covers("NET.DL.03");
+    const url = "https://cdn.lab/v/manifest.mpd";
+    const transport = new FakeTransport()
+      .on("download_plan_dash", () => ({
+        reps: [{ key: { period: 0, aset: 0, rep: 0 }, id: "v", kind: "video", bandwidth: null, resolution: null, lang: null, chosen: true }],
+        estimate_bytes: 0,
+        free_bytes: 1e9,
+        live: false,
+        mpd_rewritten: false,
+        xlinks: 0,
+        online: 2,
+      }))
+      .on("download_start", () => 6)
+      .on("open", () => 2);
+    renderApp(transport);
+    startDownload(url);
+    const dialog = await screen.findByTestId("dash-copy-dialog");
+    await waitFor(() => expect(within(dialog).getByTestId("dash-copy-start")).not.toHaveAttribute("aria-disabled"));
+    fireEvent.click(within(dialog).getByTestId("dash-copy-start"));
+    const panel = await screen.findByTestId("download-panel");
+    expect(panel).toHaveTextContent("Copie locale DASH");
+    act(() =>
+      transport.emit({
+        type: "download",
+        info: info(6, { url, state: "done", received: 10, files_done: 3, files_total: 3, path: "/home/demo/ws/manifest.mpd", online: 2 }),
+      }),
+    );
+    const online = await within(panel).findByTestId("download-online");
+    expect(online).toHaveTextContent("2 Representations copiées sont encore lues sur le serveur");
+    expect(online).toHaveTextContent("pas entièrement hors ligne");
+    expect(within(panel).queryByTestId("download-missing")).toBeNull();
+    await waitFor(() => expect(transport.calls.at(-1)).toEqual({ method: "open", request: { path: "/home/demo/ws/manifest.mpd" } }));
+    fireEvent.click(within(panel).getByTestId("download-close"));
+    expect(screen.queryByTestId("download-panel")).toBeNull();
+  });
+
   test("missing segments listed at the end", async () => {
     covers("NET.DL.02");
     const url = "https://cdn.lab/v/index.m3u8";

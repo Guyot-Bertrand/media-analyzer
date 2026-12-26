@@ -18,6 +18,11 @@
 //!   des variantes non choisies sont lues ensuite, dans ce qui reste du budget, pour leur durée
 //!   seule (0 : inconnue). Absents : [`MAX_MISSING_LISTED`] listés au plus, les suivants
 //!   comptés (`missing_more`) ; annulation observée dans les boucles du plan.
+//! - **Plan d'un MPD** ([`plan_dash`]) : le MPD, lu une fois ; Representations choisies, segments
+//!   disponibles à l'heure du plan pour un direct (heure gardée avec l'origine, [`CopyOrigin::at`] :
+//!   la copie rouverte garde ses fenêtres) ; un MPD d'un autre encodage est réécrit en UTF-8, son
+//!   original gardé octet pour octet. Le MPD réécrit est relu : Representations encore lues sur le
+//!   serveur comptées ([`CopyPlan::online`]), `xlink:href` comptés, jamais suivis.
 //! - **Nom local** ([`safe_rel`]) : `<hôte[:port]>/<segments décodés>` ; une URL à requête reçoit
 //!   un nom distinct et déterministe (`<nom>~<empreinte de la requête>.<ext>`) ; au plus
 //!   [`MAX_REL_DEPTH`] segments de chemin sous l'hôte (au-delà : refusée) : deux ressources
@@ -45,7 +50,8 @@
 //!   NUL, « \ »…) est réécrite sous une forme sans équivoque, ou refusée (module `hls`).
 //! - **Emplacement** : une playlist (ou un MPD) rangée dans un dossier que d'autres lecteurs
 //!   coupent ou réduisent (« ? », « # », « \ »…), dans l'adresse ou la destination, fait refuser la
-//!   copie ([`CopyError::Location`], module `place`), au plan ou avant la première requête.
+//!   copie ([`CopyError::Location`], module `place`), au plan ([`check_plan_location`] avec la
+//!   destination) ou avant la première requête.
 //! - **Refus** (Ruling 11 de M8a, point d'attention 7), par défaut : une URI de ressource
 //!   copiée qui désigne un fichier local (`file:`, tout schéma autre que `http(s)`), une URI
 //!   relative qui remonte au-dessus de la racine du serveur (`../../x.ts`), une URI qui ne se
@@ -90,13 +96,16 @@ use ma_net::download::{Linked, link_new};
 use ma_net::{HttpClient, MAX_TEXT_BYTES, NetError};
 use url::Url;
 
+mod dash;
 mod hls;
 mod mpd;
 mod place;
 
+pub use dash::{CopyRep, DashCopyChoice, plan_dash, plan_dash_with};
+
 use super::{
     MAX_MANIFEST_SEGMENTS, MAX_MANIFEST_TEXT_BYTES, MAX_MEDIA_PLAYLISTS, MAX_SEGMENT_BYTES,
-    NET_CONNECTIONS,
+    MpdTime, NET_CONNECTIONS,
 };
 
 /// Passages au plus du contrôle final sur sa propre sortie ([`confine`]). Trois suffisent en HLS : le
@@ -226,6 +235,17 @@ pub struct CopyPlan {
     pub missing_more: u64,
     /// Variantes du maître, choisies ou non (une seule, rang 0, pour une playlist média).
     pub variants: Vec<CopyVariant>,
+    /// Representations du MPD, choisies ou non (vide pour HLS).
+    pub reps: Vec<CopyRep>,
+    /// Representations choisies que la copie lira encore sur le serveur, en tout ou partie : une
+    /// adresse y reste distante. La copie n'est pas entièrement hors ligne.
+    pub online: u32,
+    /// Éléments `xlink:href` du MPD : ni résolus ni copiés.
+    pub xlinks: u32,
+    /// Octets reçus d'un manifeste copié dans un autre encodage (UTF-8) : ceux de son `.orig`.
+    pub raw: Option<Vec<u8>>,
+    /// Heure de la fenêtre d'un MPD en direct ; `None` pour tout autre plan.
+    pub at: Option<MpdTime>,
 }
 
 impl CopyPlan {
@@ -233,9 +253,11 @@ impl CopyPlan {
     /// différent du texte reçu) : il n'est pas copié octet pour octet.
     #[must_use]
     pub fn manifest_rewritten(&self) -> bool {
-        self.rewrites
-            .iter()
-            .any(|(rel, text, orig)| *rel == self.manifest && text != orig)
+        self.raw.is_some()
+            || self
+                .rewrites
+                .iter()
+                .any(|(rel, text, orig)| *rel == self.manifest && text != orig)
     }
 }
 
@@ -255,6 +277,8 @@ pub struct CopyChoice {
 pub struct CopyOrigin {
     pub url: Url,
     pub live: bool,
+    /// Heure de la copie d'un MPD en direct : celle de ses fenêtres ([`CopyPlan::at`]).
+    pub at: Option<MpdTime>,
 }
 
 /// Progression d'une copie.
@@ -284,6 +308,8 @@ pub struct CopyOutcome {
     /// Ressources absentes au-delà de [`MAX_MISSING_LISTED`] : comptées, non listées.
     pub missing_more: u64,
     pub live: bool,
+    /// Representations encore lues sur le serveur ([`CopyPlan::online`]).
+    pub online: u32,
 }
 
 /// Raison d'une ressource absente de la copie.
@@ -423,6 +449,15 @@ pub fn resolve_destination(dest: &Path) -> std::io::Result<PathBuf> {
 pub fn check_mpd_location(manifest: &Path, dest: &Path, url: &Url) -> Result<(), CopyError> {
     let root = place::resolved(dest).map_err(CopyError::Io)?;
     mpd::check_location(manifest, Some(&root), url)
+}
+
+/// Vérifie que les manifestes de `plan` peuvent être rangés sous `dest` : à appeler dès le plan,
+/// avant tout téléchargement ([`run_copy`] le refait).
+///
+/// # Errors
+/// [`CopyError::Location`] ; [`CopyError::Io`] si `dest` ne peut pas être résolu.
+pub fn check_plan_location(plan: &CopyPlan, dest: &Path) -> Result<(), CopyError> {
+    check_locations(plan, &place::resolved(dest).map_err(CopyError::Io)?)
 }
 
 /// Vérifie l'emplacement, sous la destination résolue `root`, du MPD ou de chaque playlist de
@@ -677,6 +712,22 @@ fn rel_segs(url: &Url) -> Option<Vec<Seg>> {
         out.push((name, written));
     }
     (out.len() >= 2).then_some(out)
+}
+
+/// Vrai pour une URL `http(s)` à segment de chemin vide (`v//i.mp4`), sans autre raison d'être
+/// refusée : elle n'a pas de nom local qui lui soit propre, elle reste distante.
+fn remote_only(url: &Url) -> bool {
+    let Some(segs) = url.path_segments() else {
+        return false;
+    };
+    let segs: Vec<&str> = segs.collect();
+    let kept: Vec<&str> = segs.iter().copied().filter(|s| !s.is_empty()).collect();
+    if kept.len() == segs.len() || segs.last().is_some_and(|s| s.is_empty()) {
+        return false;
+    }
+    let mut whole = url.clone();
+    whole.set_path(&kept.join("/"));
+    rel_segs(&whole).is_some()
 }
 
 /// Chemin relatif sous la destination (`<hôte>/<chemin du serveur>`, segments décodés ; nom
@@ -1783,6 +1834,11 @@ pub fn plan_hls_with(
         missing: b.missing.list,
         missing_more: b.missing.more,
         variants,
+        reps: Vec::new(),
+        online: 0,
+        xlinks: 0,
+        raw: None,
+        at: None,
     })
 }
 
@@ -2360,6 +2416,9 @@ fn sweep_orphan_parts(dest: &Path) {
     }
 }
 
+/// Manifeste à écrire : chemin, texte, et original s'il diffère (`.orig`).
+type Page<'a> = (PathBuf, std::borrow::Cow<'a, str>, Option<&'a [u8]>);
+
 /// Exécute le plan sous `dest` (dossier existant, résolu une fois au départ :
 /// [`resolve_destination`]) : parallèle (au plus `connections`), dans
 /// `budget` (place occupée comptée par blocs du disque, permission demandée au fil des
@@ -2457,6 +2516,10 @@ pub fn run_copy(
         }
         finished.store(true, Ordering::SeqCst);
     });
+    // Annulée : la permission rendue pendant la mesure de la place ne dit rien de la place.
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled(&plan.origin));
+    }
     if let Some(e) = sh
         .fatal
         .lock()
@@ -2464,9 +2527,6 @@ pub fn run_copy(
         .take()
     {
         return Err(e);
-    }
-    if cancel.load(Ordering::SeqCst) {
-        return Err(cancelled(&plan.origin));
     }
     // Revue N1 : des fils ont franchi le budget ensemble sans qu'aucun ne soit dans une lecture.
     if sh.over.load(Ordering::SeqCst) {
@@ -2511,7 +2571,7 @@ pub fn run_copy(
         unusable,
     };
     let mut refused: Vec<Url> = Vec::new();
-    let mut pages: Vec<(PathBuf, std::borrow::Cow<'_, str>, &str)> = Vec::new();
+    let mut pages: Vec<Page<'_>> = Vec::new();
     // Une URI remplacée par `REFUSED_URI` grossit sa ligne au plus de quelques fois ; autant pour
     // chaque passage du contrôle.
     let mut confine_room = plan
@@ -2537,6 +2597,8 @@ pub fn run_copy(
         let text = r
             .text
             .map_or(std::borrow::Cow::Borrowed(text.as_str()), Into::into);
+        let raw = plan.raw.as_deref().filter(|_| *rel == plan.manifest);
+        let orig = raw.or((text != *orig).then_some(orig.as_bytes()));
         pages.push((path, text, orig));
     }
     // Revue S14 : playlists et `.orig` comptés dans le budget (par blocs du disque, dossiers
@@ -2549,7 +2611,7 @@ pub fn run_copy(
     }
     let need: u64 = pages
         .iter()
-        .map(|(_, t, o)| on_disk(t.len() as u64) + if t == o { 0 } else { on_disk(o.len() as u64) })
+        .map(|(_, t, o)| on_disk(t.len() as u64) + o.map_or(0, |o| on_disk(o.len() as u64)))
         .sum::<u64>()
         .saturating_add(DISK_BLOCK.saturating_mul(new_dirs.len() as u64));
     let written = sh.written.load(Ordering::SeqCst);
@@ -2572,15 +2634,15 @@ pub fn run_copy(
         write_replace(path, text.as_bytes(), Some(budget)).map_err(CopyError::Io)?;
         // Jamais le nom d'une ressource copiée (suffixe réservé, `RESERVED_SUFFIXES`).
         let orig_path = with_suffix(path, ORIG_SUFFIX);
-        if text == orig {
+        if let Some(orig) = orig {
+            write_replace(&orig_path, orig, Some(budget)).map_err(CopyError::Io)?;
+        } else {
             // `.orig` d'une copie précédente qui ne vaut plus.
             match std::fs::remove_file(&orig_path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(CopyError::Io(e)),
             }
-        } else {
-            write_replace(&orig_path, orig.as_bytes(), Some(budget)).map_err(CopyError::Io)?;
         }
         sh.done.fetch_add(1, Ordering::SeqCst);
         sh.report();
@@ -2595,6 +2657,7 @@ pub fn run_copy(
         &CopyOrigin {
             url: plan.origin.clone(),
             live: plan.live,
+            at: plan.at,
         },
     )
     .map_err(CopyError::Io)?;
@@ -2614,18 +2677,23 @@ pub fn run_copy(
         missing: out.list,
         missing_more: out.more,
         live: plan.live,
+        online: plan.online,
     })
 }
 
-/// Écrit l'origine (UTF-8, deux lignes : URL, puis `live` ou `vod`) à côté de `manifest`.
+/// Écrit l'origine (UTF-8 : URL, puis `live` ou `vod`, puis, pour un MPD en direct, l'heure de la
+/// copie en nanosecondes depuis 1970) à côté de `manifest`.
 ///
 /// # Errors
 /// Celles de l'écriture.
 pub fn write_origin(manifest: &Path, origin: &CopyOrigin) -> std::io::Result<()> {
     let kind = if origin.live { "live" } else { "vod" };
+    let at = origin
+        .at
+        .map_or(String::new(), |t| format!("{}\n", t.unix_ns));
     write_replace(
         &with_suffix(manifest, ORIGIN_SUFFIX),
-        format!("{}\n{kind}\n", origin.url).as_bytes(),
+        format!("{}\n{kind}\n{at}", origin.url).as_bytes(),
         None,
     )
 }
@@ -2659,6 +2727,11 @@ pub fn read_original(playlist: &Path, root: &Path) -> Option<String> {
     if bytes.len() as u64 > MAX_TEXT_BYTES {
         return None;
     }
+    // Un MPD garde ses octets d'origine, dans leur encodage.
+    let text = ma_dash::is_mpd(&bytes).then(|| ma_dash::decode(&bytes).ok());
+    if let Some(text) = text.flatten() {
+        return Some(text.into_owned());
+    }
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -2680,7 +2753,9 @@ pub fn read_origin(manifest: &Path) -> Option<CopyOrigin> {
         "vod" => false,
         _ => return None,
     };
-    Some(CopyOrigin { url, live })
+    let unix_ns = lines.next().and_then(|l| l.trim().parse().ok());
+    let at = unix_ns.map(|unix_ns| MpdTime { unix_ns });
+    Some(CopyOrigin { url, live, at })
 }
 
 #[cfg(test)]
@@ -2845,6 +2920,11 @@ mod tests {
             ranged: false,
         };
         let plan = CopyPlan {
+            reps: Vec::new(),
+            online: 0,
+            xlinks: 0,
+            raw: None,
+            at: None,
             format: ManifestKind::Hls,
             items: vec![item.clone()],
             rewrites: Vec::new(),
@@ -2957,6 +3037,11 @@ mod tests {
     fn dirs_race_never_spurious() {
         let url = Url::parse("http://h.test/a.ts").unwrap();
         let plan = CopyPlan {
+            reps: Vec::new(),
+            online: 0,
+            xlinks: 0,
+            raw: None,
+            at: None,
             format: ManifestKind::Hls,
             items: Vec::new(),
             rewrites: Vec::new(),
@@ -3115,6 +3200,7 @@ mod tests {
         let m = dir.path().join("master.m3u8");
         assert_eq!(read_origin(&m), None);
         let o = CopyOrigin {
+            at: None,
             url: u("http://user:pw@h.test/master.m3u8"),
             live: true,
         };

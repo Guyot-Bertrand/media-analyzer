@@ -16,10 +16,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use ma_core::{Message, Param, Severity};
 use ma_open::MediaFile;
 use ma_open::ott::{
-    AdaptationSet, AddressingKind, ContentKind, DashClock, DashIndexes, DashModel, DashSeg,
-    DashSegments, EventStream, IndexState, MpdPos, RepRef, SegmentInfoDecl, SegmentOrigin,
-    SegmentRow, SegmentTable, SidxIndex, VariantRef, indexed_segments, representation_chain,
-    shown_url,
+    AdaptationSet, AddressingKind, DashClock, DashIndexes, DashModel, DashSeg, DashSegments,
+    EventStream, IndexState, MpdPos, RepRef, SegmentInfoDecl, SegmentOrigin, SegmentRow,
+    SegmentTable, SidxIndex, VariantRef, indexed_segments, representation_chain, shown_url,
 };
 
 use crate::api::{
@@ -261,13 +260,7 @@ impl DashState {
         SetSummary {
             period,
             aset,
-            content: match kind {
-                ContentKind::Video => DashContentName::Video,
-                ContentKind::Audio => DashContentName::Audio,
-                ContentKind::Text => DashContentName::Text,
-                ContentKind::Image => DashContentName::Image,
-                ContentKind::Other => DashContentName::Other,
-            },
+            content: DashContentName::from(kind),
             codecs: a.codecs.clone().or_else(|| shared().flatten().cloned()),
             addressing: addressing.flatten().map(|k| match k {
                 AddressingKind::TemplateNumber => AddressingName::TemplateNumber,

@@ -67,6 +67,11 @@ fn run_copy_confines_mpd() {
     }
     let manifest = items[0].rel.clone();
     let plan = CopyPlan {
+        reps: Vec::new(),
+        online: 0,
+        xlinks: 0,
+        raw: None,
+        at: None,
         format: ManifestKind::Dash,
         rewrites: vec![(manifest.clone(), forged.clone(), orig.clone())],
         estimate_bytes: 0,
@@ -142,6 +147,11 @@ fn run_copy_refuses_an_unsafe_place_first() {
         let url = server.url(name);
         let manifest = safe_rel(&url).unwrap();
         let plan = CopyPlan {
+            reps: Vec::new(),
+            online: 0,
+            xlinks: 0,
+            raw: None,
+            at: None,
             format: ManifestKind::Dash,
             rewrites: vec![(manifest.clone(), text.clone(), text.clone())],
             estimate_bytes: 0,
@@ -193,6 +203,11 @@ fn run_copy_resolves_the_destination_once() {
     let url = server.url("a/m.mpd");
     let manifest = safe_rel(&url).unwrap();
     let plan = CopyPlan {
+        reps: Vec::new(),
+        online: 0,
+        xlinks: 0,
+        raw: None,
+        at: None,
         format: ManifestKind::Dash,
         rewrites: vec![(manifest.clone(), text.clone(), text.clone())],
         estimate_bytes: 0,

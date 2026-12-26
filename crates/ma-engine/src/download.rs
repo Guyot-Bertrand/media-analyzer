@@ -24,9 +24,10 @@
 //! Événements : `Event::Download` à chaque changement d'état, et en cours au plus 4 fois par
 //! seconde.
 //!
-//! **Copie locale HLS** (`NET.DL.02`, `DownloadRequest::hls`) : plan lu par
-//! [`ma_open::ott::copy::plan_hls`] (maître, playlists choisies) ; estimation (Σ `BANDWIDTH` ×
-//! durée / 8) au-delà de la place (même calcul que pour une ressource seule) ⇒ refus avant toute
+//! **Copie locale** HLS (`NET.DL.02`, `DownloadRequest::hls`) ou DASH (`NET.DL.03`,
+//! `DownloadRequest::dash`) : plan lu par [`ma_open::ott::copy::plan_hls`] (maître, playlists
+//! choisies) ou [`ma_open::ott::copy::plan_dash`] (MPD) ; estimation (Σ débit déclaré × durée
+//! / 8) au-delà de la place (même calcul que pour une ressource seule) ⇒ refus avant toute
 //! requête de segment (`download-no-space`) ; puis [`ma_open::ott::copy::run_copy`] sous
 //! `<destination>/<hôte>/<chemin du serveur>`, [`ma_open::ott::NET_CONNECTIONS`] requêtes au
 //! plus. Annulée, la copie garde ses fichiers complets (une relance les saute) ; finie,
@@ -47,16 +48,19 @@ use ma_net::{HttpClient, NetError, NetErrorKind};
 use ma_open::ott::NET_CONNECTIONS;
 use ma_open::ott::copy::{
     BudgetCause, CopyBudget, CopyChoice, CopyError, CopyPlan, CopyProgress, DISK_BLOCK,
-    ManifestKind, Missing, MissingReason, manifest_kind, plan_hls, run_copy,
+    DashCopyChoice, LocationCause, ManifestKind, Missing, MissingReason, check_plan_location,
+    manifest_kind, plan_dash, plan_hls, run_copy,
 };
+use ma_open::ott::{ContentKind, RepRef};
 use ma_open::ott::{MAX_MANIFEST_SEGMENTS, MAX_MANIFEST_TEXT_BYTES, MAX_MEDIA_PLAYLISTS};
 use ma_store::Workspace;
 use url::Url;
 
 use crate::api::{
-    ApiError, DownloadDest, DownloadId, DownloadInfo, DownloadState, Event, HlsCopyChoice,
-    HlsCopyPlanView, HlsVariantChoice, IoKind, LifecycleMessage, MissingCause, MissingResource,
-    MsgRef, ParamValue, RequestField, Severity,
+    ApiError, DashContentName, DashCopyChoiceView, DashCopyPlanView, DashRepChoice, DashRepKey,
+    DownloadDest, DownloadId, DownloadInfo, DownloadState, Event, HlsCopyChoice, HlsCopyPlanView,
+    HlsVariantChoice, IoKind, LifecycleMessage, MissingCause, MissingResource, MsgRef, ParamValue,
+    RequestField, Severity,
 };
 use crate::convert;
 use crate::events::EventHub;
@@ -71,7 +75,7 @@ const DISK_MARGIN: u64 = 64 << 20;
 const KEPT_FINISHED: usize = 64;
 /// Octets lus en tête du fichier pour en reconnaître le type (nom par défaut).
 const SNIFF: usize = 512;
-/// Délai d'un plan de copie HLS (`download_plan`) : lecture du maître et des playlists.
+/// Délai d'un plan de copie (`download_plan`, `download_plan_dash`) : lecture des manifestes.
 const PLAN_TIMEOUT: Duration = Duration::from_secs(60);
 /// Pas d'une réservation qui grandit (téléchargement sans longueur, copie HLS).
 const GRANT_STEP: u64 = 16 << 20;
@@ -87,7 +91,7 @@ pub(crate) struct Entry {
     /// Octets promis en tout à ce téléchargement, écrits ou non ([`Grant`]) : les autres n'y
     /// touchent pas. Écrit sous le verrou `room` seulement ; 0 une fois fini.
     promised: AtomicU64,
-    /// Copie HLS : sa promesse compte [`DISK_BLOCK`] de plus par fichier.
+    /// Copie HLS ou DASH : sa promesse compte [`DISK_BLOCK`] de plus par fichier.
     counts_blocks: bool,
 }
 
@@ -217,8 +221,8 @@ impl Files {
 }
 
 impl Downloads {
-    /// Nouveau téléchargement `running` de `url` ; `hls` : copie HLS.
-    pub(crate) fn create(&self, url: &str, dest: DownloadDest, hls: bool) -> Arc<Entry> {
+    /// Nouveau téléchargement `running` de `url` ; `copy` : copie HLS ou DASH.
+    pub(crate) fn create(&self, url: &str, dest: DownloadDest, copy: bool) -> Arc<Entry> {
         let id = DownloadId(self.next.fetch_add(1, Ordering::SeqCst) + 1);
         let entry = Arc::new(Entry {
             dest,
@@ -235,11 +239,12 @@ impl Downloads {
                 missing: Vec::new(),
                 missing_detail: None,
                 missing_more: None,
+                online: None,
                 error: None,
             }),
             cancel: Arc::new(AtomicBool::new(false)),
             promised: AtomicU64::new(0),
-            counts_blocks: hls,
+            counts_blocks: copy,
         });
         let mut map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
         let finished: Vec<u32> = map
@@ -419,14 +424,65 @@ pub(crate) struct Job {
     pub(crate) journal: Arc<Journal>,
     /// Délai de lecture des réglages réseau (message `download-stalled`).
     pub(crate) read_timeout_ms: u32,
-    /// Copie locale HLS (`NET.DL.02`) ; `None` : ressource seule.
-    pub(crate) hls: Option<CopyChoice>,
+    /// Copie locale (`NET.DL.02`, `NET.DL.03`) ; `None` : ressource seule.
+    pub(crate) copy: Option<LocalCopy>,
+}
+
+/// Copie locale demandée : format et choix, vus par `ma-open`.
+#[derive(Clone)]
+pub(crate) enum LocalCopy {
+    Hls(CopyChoice),
+    Dash(DashCopyChoice),
+}
+
+impl LocalCopy {
+    pub(crate) fn hls(c: &HlsCopyChoice) -> LocalCopy {
+        LocalCopy::Hls(CopyChoice {
+            variants: c.variants.clone(),
+            audio: c.audio,
+            iframe: c.iframe,
+        })
+    }
+
+    pub(crate) fn dash(c: &DashCopyChoiceView) -> LocalCopy {
+        let rep = |k: &DashRepKey| RepRef {
+            period: k.period,
+            set: k.aset,
+            rep: k.rep,
+        };
+        LocalCopy::Dash(DashCopyChoice {
+            reps: c.reps.as_ref().map(|v| v.iter().map(rep).collect()),
+            audio: c.audio,
+            text: c.text,
+            images: c.images,
+        })
+    }
+
+    fn plan(
+        &self,
+        client: &HttpClient,
+        url: &Url,
+        cancel: &AtomicBool,
+    ) -> Result<CopyPlan, CopyError> {
+        match self {
+            LocalCopy::Hls(c) => plan_hls(client, url, c, cancel),
+            LocalCopy::Dash(c) => plan_dash(client, url, c, cancel),
+        }
+    }
+
+    /// Sélecteur `kind` des messages.
+    fn kind(&self) -> &'static str {
+        match self {
+            LocalCopy::Hls(_) => "hls",
+            LocalCopy::Dash(_) => "dash",
+        }
+    }
 }
 
 /// Issue d'un téléchargement.
 enum Outcome {
     Done(PathBuf, u64),
-    /// Copie HLS finie : manifeste local, octets, fichiers traités, ressources absentes.
+    /// Copie finie : manifeste local, octets, fichiers traités, ressources absentes.
     Copied {
         path: PathBuf,
         bytes: u64,
@@ -434,6 +490,8 @@ enum Outcome {
         missing: Vec<MissingResource>,
         /// Absents au-delà de ceux listés.
         missing_more: u64,
+        /// Representations encore lues en ligne (DASH).
+        online: Option<u32>,
     },
     Cancelled,
     Failed(ApiError),
@@ -473,8 +531,8 @@ pub(crate) fn spawn(job: Job) {
 }
 
 fn run(job: &Job) {
-    let outcome = match &job.hls {
-        Some(choice) => transfer_hls(job, choice),
+    let outcome = match &job.copy {
+        Some(copy) => transfer_copy(job, copy),
         None => transfer(job),
     };
     job.downloads.finished(&job.entry);
@@ -492,6 +550,7 @@ fn run(job: &Job) {
             files,
             missing,
             missing_more,
+            online,
         } => {
             i.state = DownloadState::Done;
             i.received = bytes;
@@ -501,6 +560,7 @@ fn run(job: &Job) {
             i.missing = missing.iter().map(|m| m.url.clone()).collect();
             i.missing_detail = Some(missing);
             i.missing_more = Some(missing_more);
+            i.online = online;
         }
         Outcome::Cancelled => i.state = DownloadState::Cancelled,
         Outcome::Failed(e) => {
@@ -606,7 +666,7 @@ fn sniff_ext(path: &Path) -> Option<&'static str> {
 }
 
 /// Vrai pour un manifeste (HLS, DASH) : jamais rendu à ouvrir comme une ressource seule (ses
-/// URI désigneraient des fichiers locaux, point d'attention 7) ; la copie HLS s'en charge.
+/// URI désigneraient des fichiers locaux, point d'attention 7) ; la copie locale s'en charge.
 fn is_playlist(ext: Option<&str>) -> bool {
     matches!(ext, Some("m3u8" | "mpd"))
 }
@@ -891,7 +951,7 @@ fn transfer(job: &Job) -> Outcome {
     if is_playlist(ext) {
         let _ = std::fs::remove_file(&part);
         // Genre tiré du contenu (jamais de l'URL) : l'interface propose l'ouverture directe, et
-        // la copie locale pour HLS seulement.
+        // la copie locale de ce format.
         let kind = if ext == Some("mpd") { "dash" } else { "hls" };
         return Outcome::Failed(ApiError::Download {
             message: MsgRef::with(
@@ -915,34 +975,26 @@ fn transfer(job: &Job) -> Outcome {
     }
 }
 
-/// Choix d'une copie HLS, vu par `ma-open`.
-pub(crate) fn copy_choice(c: &HlsCopyChoice) -> CopyChoice {
-    CopyChoice {
-        variants: c.variants.clone(),
-        audio: c.audio,
-        iframe: c.iframe,
-    }
-}
-
-/// Plan d'une copie HLS lu sur un fil auxiliaire, au plus [`PLAN_TIMEOUT`] (annulé au-delà).
+/// Plan d'une copie lu sur un fil auxiliaire, au plus [`PLAN_TIMEOUT`] (annulé au-delà).
 fn plan_bounded(
     client: &Arc<HttpClient>,
     url: &Url,
-    choice: CopyChoice,
+    copy: LocalCopy,
     cancel: &Arc<AtomicBool>,
 ) -> Result<CopyPlan, ApiError> {
+    let kind = copy.kind();
     let (tx, rx) = mpsc::channel();
     let (c, u, k) = (Arc::clone(client), url.clone(), Arc::clone(cancel));
     std::thread::Builder::new()
         .name("ma-download-plan".into())
         .spawn(move || {
-            let _ = tx.send(plan_hls(&c, &u, &choice, &k));
+            let _ = tx.send(copy.plan(&c, &u, &k));
         })
         .map_err(|_| ApiError::Internal {
             message: MsgRef::plain(messages::API_INTERNAL),
         })?;
     if let Ok(r) = rx.recv_timeout(PLAN_TIMEOUT) {
-        return r.map_err(|e| copy_error(&e, 0));
+        return r.map_err(|e| copy_error(&e, 0, kind));
     }
     cancel.store(true, Ordering::SeqCst);
     Err(net_error(&NetError {
@@ -953,29 +1005,34 @@ fn plan_bounded(
     }))
 }
 
-/// `download_plan` : variantes proposées, estimation de `choice`, place disponible.
-pub(crate) fn plan_view(
+/// Plan de `copy`, dont l'emplacement est jugé sous la destination, et place disponible.
+pub(crate) fn plan(
     downloads: &Downloads,
     client: &Arc<HttpClient>,
     url: &Url,
-    choice: &HlsCopyChoice,
+    copy: LocalCopy,
     target: &Target,
-) -> Result<HlsCopyPlanView, ApiError> {
+) -> Result<(CopyPlan, u64), ApiError> {
     let (dir, ws) = dest_dir(target)?;
+    let kind = copy.kind();
     let cancel = Arc::new(AtomicBool::new(false));
-    let plan = plan_bounded(client, url, copy_choice(choice), &cancel)?;
-    let free_bytes = {
-        let _room = downloads
-            .room
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        // Aucun téléchargement n'a l'identifiant 0 : toutes les promesses comptent. Jeton jamais
-        // levé ici : la mesure va au bout.
-        downloads
-            .limit(DownloadId(0), 0, &dir, ws, &AtomicBool::new(false))
-            .unwrap_or(0)
-    };
-    Ok(HlsCopyPlanView {
+    let plan = plan_bounded(client, url, copy, &cancel)?;
+    check_plan_location(&plan, &dir).map_err(|e| copy_error(&e, 0, kind))?;
+    let _room = downloads
+        .room
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    // Aucun téléchargement n'a l'identifiant 0 : toutes les promesses comptent. Jeton jamais
+    // levé ici : la mesure va au bout.
+    let free = downloads
+        .limit(DownloadId(0), 0, &dir, ws, &AtomicBool::new(false))
+        .unwrap_or(0);
+    Ok((plan, free))
+}
+
+/// `download_plan` : variantes proposées, estimation du choix, place disponible.
+pub(crate) fn plan_view(plan: &CopyPlan, free_bytes: u64) -> HlsCopyPlanView {
+    HlsCopyPlanView {
         variants: plan
             .variants
             .iter()
@@ -990,10 +1047,51 @@ pub(crate) fn plan_view(
         free_bytes,
         live: plan.live,
         master_rewritten: Some(plan.manifest_rewritten()),
-    })
+    }
 }
 
-/// Progression d'une copie HLS, émise au plus 4 fois par seconde (appelée depuis les fils de la
+/// `download_plan_dash` : Representations proposées, estimation du choix, place disponible.
+pub(crate) fn plan_view_dash(plan: &CopyPlan, free_bytes: u64) -> DashCopyPlanView {
+    DashCopyPlanView {
+        reps: plan
+            .reps
+            .iter()
+            .map(|r| DashRepChoice {
+                key: DashRepKey {
+                    period: r.rep.period,
+                    aset: r.rep.set,
+                    rep: r.rep.rep,
+                },
+                id: r.id.clone(),
+                kind: DashContentName::from(r.kind),
+                bandwidth: r.bandwidth,
+                resolution: r.resolution,
+                lang: r.lang.clone(),
+                chosen: r.chosen,
+            })
+            .collect(),
+        estimate_bytes: plan.estimate_bytes,
+        free_bytes,
+        live: plan.live,
+        mpd_rewritten: plan.manifest_rewritten(),
+        xlinks: plan.xlinks,
+        online: plan.online,
+    }
+}
+
+impl From<ContentKind> for DashContentName {
+    fn from(k: ContentKind) -> DashContentName {
+        match k {
+            ContentKind::Video => DashContentName::Video,
+            ContentKind::Audio => DashContentName::Audio,
+            ContentKind::Text => DashContentName::Text,
+            ContentKind::Image => DashContentName::Image,
+            ContentKind::Other => DashContentName::Other,
+        }
+    }
+}
+
+/// Progression d'une copie, émise au plus 4 fois par seconde (appelée depuis les fils de la
 /// copie). Elle ne sert jamais à compter la place (fichiers sautés compris, revue de sécurité
 /// S18) : c'est le rôle de [`Grant`].
 struct CopyMeter<'a> {
@@ -1030,20 +1128,22 @@ impl CopyMeter<'_> {
     }
 }
 
-fn transfer_hls(job: &Job, choice: &CopyChoice) -> Outcome {
+fn transfer_copy(job: &Job, copy: &LocalCopy) -> Outcome {
     let cancel = &*job.entry.cancel;
     let (dir, ws) = match dest_dir(&job.target) {
         Ok(x) => x,
         Err(e) => return Outcome::Failed(e),
     };
-    let plan = match plan_hls(&job.client, &job.url, choice, cancel) {
+    // Annulée, elle l'est quelle que soit l'erreur rendue : une place mesurée à moitié n'est pas une
+    // place insuffisante.
+    let failed = |e: &CopyError, estimate: u64| match e {
+        _ if cancel.load(Ordering::SeqCst) => Outcome::Cancelled,
+        CopyError::Net(e) if e.kind == NetErrorKind::Cancelled => Outcome::Cancelled,
+        e => Outcome::Failed(copy_error(e, estimate, copy.kind())),
+    };
+    let plan = match copy.plan(&job.client, &job.url, cancel) {
         Ok(p) => p,
-        Err(CopyError::Net(e))
-            if cancel.load(Ordering::SeqCst) || e.kind == NetErrorKind::Cancelled =>
-        {
-            return Outcome::Cancelled;
-        }
-        Err(e) => return Outcome::Failed(copy_error(&e, 0)),
+        Err(e) => return failed(&e, 0),
     };
     // Place : l'estimation, calculée et réservée sous le verrou des téléchargements, avant
     // toute requête de segment ; la réservation grandit ensuite au fil des écritures (`Grant`,
@@ -1098,27 +1198,47 @@ fn transfer_hls(job: &Job, choice: &CopyChoice) -> Outcome {
                 files: p.map_or(files_total, |p| p.files_done),
                 missing: out.missing.iter().map(missing_resource).collect(),
                 missing_more: out.missing_more,
+                online: matches!(copy, LocalCopy::Dash(_)).then_some(out.online),
             }
         }
-        Err(CopyError::Net(e))
-            if cancel.load(Ordering::SeqCst) || e.kind == NetErrorKind::Cancelled =>
-        {
-            Outcome::Cancelled
-        }
-        Err(e) => Outcome::Failed(copy_error(&e, estimate)),
+        Err(e) => failed(&e, estimate),
     }
 }
 
-/// Échec d'un plan ou d'une copie HLS, en erreur de l'API (`estimate` : octets estimés).
-fn copy_error(e: &CopyError, estimate: u64) -> ApiError {
+/// Échec d'un plan ou d'une copie de format `kind`, en erreur de l'API (`estimate` : octets
+/// estimés).
+fn copy_error(e: &CopyError, estimate: u64, kind: &str) -> ApiError {
+    let text = |s: &str| ParamValue::Text(s.to_owned());
     match e {
         CopyError::Net(e) => net_error(e),
         CopyError::Io(e) => io_error(e, (estimate.max(1), 0)),
         CopyError::NoSpace { written, limit } => {
             no_space(estimate.max(*written).max(limit.saturating_add(1)), *limit)
         }
-        // MPD ou playlist HLS : la Tâche 17 lui donne son message (caractère, `destination`).
-        CopyError::Location { .. } => io_error(&std::io::ErrorKind::InvalidFilename.into(), (1, 0)),
+        CopyError::Location {
+            cause,
+            destination,
+            url,
+        } => {
+            let (cause, character) = match cause {
+                LocationCause::Character(c) => ("character", c.to_string()),
+                LocationCause::Identifier => ("identifier", String::new()),
+                LocationCause::Dots => ("dots", String::new()),
+            };
+            let place = if *destination { "folder" } else { "address" };
+            ApiError::Download {
+                message: MsgRef::with(
+                    messages::DOWNLOAD_LOCATION_REFUSED,
+                    vec![
+                        ("kind", text(kind)),
+                        ("place", text(place)),
+                        ("cause", text(cause)),
+                        ("character", ParamValue::Text(character)),
+                        ("url", text(url.0.as_str())),
+                    ],
+                ),
+            }
+        }
         CopyError::ManifestBudget { cause, .. } => ApiError::Download {
             message: MsgRef::with(
                 messages::DOWNLOAD_MANIFEST_BUDGET,
@@ -1133,6 +1253,7 @@ fn copy_error(e: &CopyError, estimate: u64) -> ApiError {
                             if e.fewer_variants_help() { "yes" } else { "no" }.to_owned(),
                         ),
                     ),
+                    ("kind", text(kind)),
                 ],
             ),
         },
@@ -1146,7 +1267,8 @@ fn budget_cause(c: BudgetCause) -> &'static str {
         BudgetCause::Text => "text",
         BudgetCause::Segments => "segments",
         BudgetCause::Rewrite => "rewrite",
-        BudgetCause::UrisPerLine | BudgetCause::UrisPerElement => "uris",
+        BudgetCause::UrisPerLine => "uris",
+        BudgetCause::UrisPerElement => "uris_element",
         BudgetCause::Plan => "plan",
         BudgetCause::Dirs => "dirs",
     }
@@ -1277,7 +1399,7 @@ mod tests {
     #[test]
     fn manifest_budget_says_when_fewer_variants_help() {
         let fewer = |cause, master| {
-            let e = copy_error(&CopyError::ManifestBudget { cause, master }, 0);
+            let e = copy_error(&CopyError::ManifestBudget { cause, master }, 0, "hls");
             let m = e.message();
             assert_eq!(m.id, "download-manifest-budget");
             m.params

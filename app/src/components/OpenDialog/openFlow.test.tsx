@@ -201,6 +201,68 @@ describe("open flow", () => {
     expect(transport.calls.filter((c) => c.method === "download_start")).toEqual([]);
   });
 
+  const dashPlan = {
+    reps: [{ key: { period: 0, aset: 0, rep: 0 }, id: "v", kind: "video" as const, bandwidth: null, resolution: null, lang: null, chosen: true }],
+    estimate_bytes: 0,
+    free_bytes: 1e9,
+    live: false,
+    mpd_rewritten: false,
+    xlinks: 0,
+    online: 0,
+  };
+  const playlist = (kind: string): ApiError => ({
+    type: "download",
+    message: { id: "download-is-playlist", params: [["kind", { type: "text", value: kind }]] },
+  });
+  /** « Ouvrir une URL », case cochée, `url` lancée. */
+  const downloadThenOpen = (url: string): void => {
+    fireEvent.keyDown(document.body, { key: "u", code: "KeyU", ctrlKey: true });
+    fireEvent.change(screen.getByTestId("open-url-field"), { target: { value: url } });
+    fireEvent.click(screen.getByTestId("open-url-download"));
+    expect(screen.queryByTestId("open-url-direct-warn")).toBeNull();
+    fireEvent.click(screen.getByTestId("open-url-open"));
+  };
+
+  test("checked_dash_goes_to_copy", async () => {
+    covers("NET.DL.03");
+    const url = "https://cdn.lab/vod/manifest.mpd";
+    const transport = new FakeTransport().on("download_plan_dash", () => dashPlan).on("download_start", () => 7);
+    renderApp(transport);
+    downloadThenOpen(url);
+    const copy = await screen.findByTestId("dash-copy-dialog");
+    expect(screen.queryByTestId("open-url-dialog")).toBeNull();
+    await waitFor(() => expect(within(copy).getByTestId("dash-copy-start")).not.toHaveAttribute("aria-disabled"));
+    fireEvent.click(within(copy).getByTestId("dash-copy-start"));
+    expect(await screen.findByTestId("download-panel")).toHaveTextContent("Copie locale DASH");
+    const dash = { reps: null, audio: false, text: false, images: false };
+    expect(transport.calls.at(-1)).toEqual({ method: "download_start", request: { request: { url, dest: "workspace", dash } } });
+  });
+
+  test("dash_read_then_checked_goes_to_copy", async () => {
+    covers("NET.DL.03");
+    const url = "https://cdn.lab/vod/flux";
+    const transport = new FakeTransport().on("download_start", () => playlist("dash")).on("download_plan_dash", () => dashPlan);
+    renderApp(transport);
+    downloadThenOpen(url);
+    expect(await screen.findByTestId("dash-copy-dialog")).toBeInTheDocument();
+    expect(screen.queryByTestId("open-url-dialog")).toBeNull();
+    expect(screen.queryByTestId("hls-copy-dialog")).toBeNull();
+  });
+
+  test("dash_copy_close_keeps_url", async () => {
+    covers("NET.DL.03");
+    const url = "https://cdn.lab/vod/manifest.mpd";
+    const transport = new FakeTransport().on("download_plan_dash", () => dashPlan);
+    renderApp(transport);
+    downloadThenOpen(url);
+    fireEvent.keyDown(await screen.findByTestId("dash-copy-dialog"), { key: "Escape" });
+    expect(screen.queryByTestId("dash-copy-dialog")).toBeNull();
+    expect(await screen.findByTestId("open-url-dialog")).toBeInTheDocument();
+    expect(screen.getByTestId("open-url-field")).toHaveValue(url);
+    expect(screen.getByTestId("open-url-download")).toBeChecked();
+    expect(transport.calls.filter((c) => c.method === "download_start")).toEqual([]);
+  });
+
   test("closing the file goes back to the welcome screen", async () => {
     const transport = new FakeTransport().on("close", () => null);
     const { store } = renderWithApp(<App />, {

@@ -1,0 +1,703 @@
+//! Copie locale d'un contenu DASH (`ma_open::ott::copy::plan_dash`, M8d, `NET.DL.03`) contre le
+//! serveur de test local, sur les MPD du corpus. Aucune requête ne sort de la machine ; chaque
+//! copie est écrite dans un dossier temporaire supprimé à la fin.
+
+#![allow(clippy::assert_is_empty)]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use ma_core::{Family, Message, Severity};
+use ma_dash::{ContentKind, RepRef};
+use ma_net::{HttpClient, HttpConfig, NetErrorKind};
+use ma_open::ott::copy::{
+    BudgetCause, CopyBudget, CopyError, CopyKind, CopyOutcome, CopyPlan, DISK_BLOCK,
+    DashCopyChoice, LocationCause, MissingReason, PlanLimits, REFUSED_URI, check_plan_location,
+    plan_dash, plan_dash_with, read_origin, run_copy,
+};
+use ma_open::ott::{
+    ControlEvent, ControlOptions, DashControl, DashIndexes, NET_CONNECTIONS, NetResolver,
+    OttManifest, open_dash_manifest,
+};
+use ma_open::{FsResolver, Location, Resolver};
+use ma_testkit::dash::{DashFixture, DashSpec, MpdEdit};
+use ma_testkit::http::{Fault, TestServer};
+use ma_trace::covers;
+
+/// Budget d'octets sans effet (copies de quelques Mio).
+const NO_LIMIT: u64 = 1 << 40;
+
+const ALL: DashCopyChoice = DashCopyChoice {
+    reps: None,
+    audio: true,
+    text: true,
+    images: true,
+};
+
+fn client() -> HttpClient {
+    HttpClient::new(HttpConfig::default()).unwrap()
+}
+
+fn replace(from: &str, to: &str) -> MpdEdit {
+    MpdEdit::Replace {
+        from: from.to_owned(),
+        to: to.to_owned(),
+    }
+}
+
+/// Serveur d'un MPD du corpus et destination vide.
+struct Env {
+    server: TestServer,
+    fx: DashFixture,
+    out: tempfile::TempDir,
+}
+
+fn env(source: &str, edits: Vec<MpdEdit>) -> Env {
+    let mut spec = DashSpec::new(source);
+    spec.edits = edits;
+    let fx = DashFixture::build(&spec);
+    let server = TestServer::start(fx.dir.path().to_path_buf());
+    let out = tempfile::tempdir().unwrap();
+    std::fs::create_dir(out.path().join("dest")).unwrap();
+    Env { server, fx, out }
+}
+
+impl Env {
+    fn dest(&self) -> PathBuf {
+        self.out.path().join("dest")
+    }
+
+    fn host(&self) -> PathBuf {
+        self.dest()
+            .join(format!("127.0.0.1:{}", self.server.port()))
+    }
+
+    fn try_plan(&self, choice: &DashCopyChoice) -> Result<CopyPlan, CopyError> {
+        let url = self.server.url("/manifest.mpd");
+        plan_dash(&client(), &url, choice, &AtomicBool::new(false))
+    }
+
+    fn plan(&self, choice: &DashCopyChoice) -> CopyPlan {
+        self.try_plan(choice).expect("plan")
+    }
+
+    fn copy(&self, plan: &CopyPlan) -> CopyOutcome {
+        run_copy(
+            &client(),
+            plan,
+            &self.dest(),
+            NET_CONNECTIONS,
+            &NO_LIMIT,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .expect("copie")
+    }
+
+    fn served(&self) -> Vec<u8> {
+        std::fs::read(&self.fx.mpd).unwrap()
+    }
+
+    /// Chemins demandés par `GET`, triés.
+    fn gets(&self) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .server
+            .requests()
+            .into_iter()
+            .filter(|(m, _, _)| m == "GET")
+            .map(|(_, p, _)| p)
+            .collect();
+        v.sort();
+        v
+    }
+}
+
+/// Fichiers sous `dir`, relatifs à lui, triés.
+fn walk(dir: &Path) -> Vec<String> {
+    let (mut out, mut stack) = (Vec::new(), vec![dir.to_path_buf()]);
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push(p.strip_prefix(dir).unwrap().to_str().unwrap().to_owned());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn open(at: &Location) -> Arc<OttManifest> {
+    let resolver: Arc<dyn Resolver> = match at {
+        Location::File(_) => Arc::new(FsResolver),
+        _ => Arc::new(NetResolver::remote(
+            Arc::new(client()),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(FsResolver),
+        )),
+    };
+    open_dash_manifest(at, &resolver, &AtomicBool::new(false)).expect("ouverture")
+}
+
+/// Contrôle d'une copie, sans réseau.
+fn control(m: &OttManifest) -> Vec<Message> {
+    let mut out = Vec::new();
+    DashControl::run(
+        m,
+        &ControlOptions::default(),
+        &DashIndexes::default(),
+        &(Arc::new(FsResolver) as Arc<dyn Resolver>),
+        &AtomicBool::new(false),
+        &mut |e| {
+            if let ControlEvent::Message(m) = e {
+                out.push(m);
+            }
+        },
+    );
+    out
+}
+
+fn ids(msgs: &[Message]) -> Vec<&'static str> {
+    msgs.iter().map(|m| m.id).collect()
+}
+
+fn rep(set: u32, rep: u32) -> RepRef {
+    RepRef {
+        period: 0,
+        set,
+        rep,
+    }
+}
+
+fn only(reps: Vec<RepRef>) -> DashCopyChoice {
+    DashCopyChoice {
+        reps: Some(reps),
+        audio: false,
+        text: false,
+        images: false,
+    }
+}
+
+/// Toutes les Representations : arborescence du serveur, MPD identique octet pour octet, copie qui
+/// s'ouvre hors ligne et donne le même arbre.
+#[covers("NET.DL.03")]
+#[test]
+fn copy_template_and_open() {
+    let e = env("dash_template_number", vec![]);
+    let p = e.plan(&ALL);
+    assert_eq!(p.reps.len(), 3);
+    assert!(p.reps.iter().all(|r| r.chosen));
+    assert!(p.variants.is_empty());
+    assert!(!p.manifest_rewritten() && !p.live && p.missing.is_empty());
+    assert_eq!((p.online, p.xlinks), (0, 0));
+    let out = e.copy(&p);
+    assert!(out.missing.is_empty(), "{:?}", out.missing);
+    assert_eq!((out.online, out.live), (0, false));
+    assert_eq!(out.manifest, e.host().join("manifest.mpd"));
+    assert_eq!(std::fs::read(&out.manifest).unwrap(), e.served());
+    let mut want = walk(e.fx.dir.path());
+    want.push("manifest.mpd.media-analyzer-origin".into());
+    want.sort();
+    assert_eq!(walk(&e.host()), want);
+
+    let remote = open(&Location::Url(e.server.url("/manifest.mpd")));
+    let before = e.server.requests().len();
+    let local = open(&Location::File(out.manifest));
+    let tree = |m: &OttManifest| {
+        let v = |x: &ma_open::ott::OttVariant| (x.bandwidth, x.resolution);
+        (
+            m.variants.iter().map(v).collect::<Vec<_>>(),
+            m.renditions.len(),
+        )
+    };
+    assert_eq!(tree(&local), tree(&remote));
+    let msgs = local.finding_messages();
+    let copy = msgs.iter().find(|m| m.id == "ott-local-copy").unwrap();
+    assert_eq!(copy.family, Family::Dash);
+    assert!(!ids(&control(&local)).contains(&"dash-segment-unreachable"));
+    assert_eq!(e.server.requests().len(), before, "copie lue hors ligne");
+}
+
+/// `BaseURL` absolue vers un second hôte : chemin relatif, même ligne pour chaque élément, original
+/// gardé et montré à la réouverture.
+#[covers("NET.DL.03")]
+#[test]
+fn rewrite_absolute_baseurl_same_lines() {
+    let other = DashFixture::build(&DashSpec::new("dash_template_number"));
+    let cdn = TestServer::start(other.dir.path().to_path_buf());
+    let base = format!(
+        "<Period id=\"0\" start=\"PT0.0S\"><BaseURL>http://127.0.0.1:{}/</BaseURL>",
+        cdn.port()
+    );
+    let e = env(
+        "dash_template_number",
+        vec![replace("<Period id=\"0\" start=\"PT0.0S\">", &base)],
+    );
+    let p = e.plan(&ALL);
+    assert!(p.manifest_rewritten());
+    assert_eq!(p.online, 0);
+    let out = e.copy(&p);
+    assert!(out.missing.is_empty(), "{:?}", out.missing);
+    let text = std::fs::read_to_string(&out.manifest).unwrap();
+    let served = String::from_utf8(e.served()).unwrap();
+    assert!(
+        text.contains(&format!("<BaseURL>../127.0.0.1:{}/</BaseURL>", cdn.port())),
+        "{text}"
+    );
+    let changed = |(a, b): (&str, &str)| a != b;
+    assert_eq!(text.lines().count(), served.lines().count());
+    assert_eq!(
+        text.lines()
+            .zip(served.lines())
+            .filter(|x| changed(*x))
+            .count(),
+        1
+    );
+    let orig = e.host().join("manifest.mpd.orig");
+    assert_eq!(std::fs::read(orig).unwrap(), e.served());
+    let there = e
+        .dest()
+        .join(format!("127.0.0.1:{}/seg-0-1.m4s", cdn.port()));
+    assert!(there.is_file());
+    let m = open(&Location::File(out.manifest));
+    assert_eq!(m.original_text("master"), Some(served));
+}
+
+/// `SegmentBase` : chaque fichier téléchargé une fois, entier, MPD non modifié ; estimation tirée
+/// du `Content-Length`.
+#[covers("NET.DL.03")]
+#[test]
+fn segment_base_whole_file() {
+    let e = env("dash_single_file", vec![]);
+    let p = e.plan(&ALL);
+    let size = |n: u32| {
+        let f = e.fx.dir.path().join(format!("manifest-stream{n}.mp4"));
+        std::fs::metadata(f).unwrap().len()
+    };
+    assert_eq!(p.estimate_bytes, size(0) + size(1) + size(2));
+    assert!(!p.manifest_rewritten());
+    let out = e.copy(&p);
+    assert!(out.missing.is_empty());
+    assert_eq!(std::fs::read(&out.manifest).unwrap(), e.served());
+    let mut want = vec!["/manifest.mpd".to_owned()];
+    want.extend((0..3).map(|n| format!("/manifest-stream{n}.mp4")));
+    want.sort();
+    assert_eq!(e.gets(), want);
+
+    // Sans `HEAD` : débit × durée.
+    for n in 0..3 {
+        let f = Fault::OnHead(Box::new(Fault::Status(405)));
+        e.server.fault(&format!("/manifest-stream{n}.mp4"), f);
+    }
+    assert_eq!(e.plan(&ALL).estimate_bytes, 1_464_000 * 12 / 8);
+}
+
+/// Un `xlink` n'est ni résolu ni copié, et le MPD copié le dit ; un MPD dynamique est un
+/// instantané, avec l'avertissement du direct.
+#[covers("NET.DL.03")]
+#[test]
+fn xlink_and_dynamic_messages() {
+    let end = "</Period>";
+    let e = env(
+        "dash_template_number",
+        vec![replace(
+            end,
+            "</Period><Period xlink:href=\"more.xml\" xlink:actuate=\"onLoad\"/>",
+        )],
+    );
+    let p = e.plan(&ALL);
+    assert_eq!(p.xlinks, 1);
+    let out = e.copy(&p);
+    assert!(!e.gets().iter().any(|g| g.contains("more.xml")));
+    let m = open(&Location::File(out.manifest));
+    let msgs = m.finding_messages();
+    let x = msgs.iter().find(|m| m.id == "dash-xlink-unresolved");
+    assert_eq!(x.map(|m| m.severity), Some(Severity::Info));
+
+    let e = env("dash_dynamic", vec![]);
+    let p = e.plan(&ALL);
+    assert!(p.live);
+    let out = e.copy(&p);
+    assert!(out.live);
+    assert!(read_origin(&out.manifest).unwrap().live);
+    let m = open(&Location::File(out.manifest));
+    let msgs = ids(&m.finding_messages());
+    assert!(msgs.contains(&"ott-local-copy-live"), "{msgs:?}");
+    assert!(msgs.contains(&"dash-live-mpd"), "{msgs:?}");
+}
+
+/// Direct à `@duration` : la fenêtre est celle de l'heure de la copie, gardée avec son origine ; la
+/// copie rouverte plus tard désigne les mêmes segments.
+#[covers("NET.DL.03")]
+#[test]
+fn live_window_is_kept_with_the_copy() {
+    let start = std::time::SystemTime::now() - Duration::from_secs(9);
+    let start = start.duration_since(std::time::UNIX_EPOCH).unwrap();
+    let start = ma_dash::format_datetime(ma_dash::DateTime {
+        unix_ns: i128::try_from(start.as_nanos()).unwrap(),
+    });
+    let e = env(
+        "dash_template_number",
+        vec![replace(
+            "type=\"static\"\n\tmediaPresentationDuration=\"PT12.0S\"",
+            &format!(
+                "type=\"dynamic\"\n\tavailabilityStartTime=\"{start}\" timeShiftBufferDepth=\"PT4S\""
+            ),
+        )],
+    );
+    let p = e.plan(&only(vec![rep(0, 0)]));
+    let segments = p.items.iter().filter(|i| i.kind == CopyKind::Segment);
+    let segments = segments.count();
+    assert!((1..=3).contains(&segments), "{:?}", p.items);
+    let out = e.copy(&p);
+    let at = read_origin(&out.manifest).unwrap().at.expect("heure");
+    let m = open(&Location::File(out.manifest));
+    let window = ma_open::ott::live_window(m.dash().unwrap(), rep(0, 0), at).unwrap();
+    assert_eq!(window.end - window.start, segments as u64);
+}
+
+/// Une Representation cochée sur trois : ses seuls fichiers, son seul débit, plus l'audio s'il est
+/// coché.
+#[covers("NET.DL.03")]
+#[test]
+fn chosen_reps_only() {
+    let e = env("dash_template_number", vec![]);
+    let mut choice = only(vec![rep(0, 1)]);
+    let p = e.plan(&choice);
+    assert_eq!(p.estimate_bytes, 400_000 * 12 / 8);
+    assert_eq!(
+        p.reps
+            .iter()
+            .map(|r| (r.id.as_str(), r.kind, r.chosen))
+            .collect::<Vec<_>>(),
+        [
+            ("0", ContentKind::Video, false),
+            ("1", ContentKind::Video, true),
+            ("2", ContentKind::Audio, false)
+        ]
+    );
+    assert_eq!(p.reps[0].resolution, Some((640, 360)));
+    let out = e.copy(&p);
+    let files = walk(&e.host());
+    let media: Vec<&String> = files.iter().filter(|f| f.contains(".m4s")).collect();
+    assert_eq!(media.len(), 1 + 6, "{files:?}");
+    let chosen = |f: &str| f == "init-1.m4s" || f.starts_with("seg-1-");
+    assert!(media.iter().all(|f| chosen(f)), "{files:?}");
+    assert!(out.missing.is_empty());
+    choice.audio = true;
+    assert_eq!(e.plan(&choice).estimate_bytes, 464_000 * 12 / 8);
+}
+
+/// Modèle partagé (Ruling 57) : la Representation non copiée donne un seul message d'information ;
+/// un fichier manquant d'une Representation copiée reste une erreur.
+#[covers("NET.DL.03")]
+#[test]
+fn shared_template_not_copied_is_one_info() {
+    let tpl = "<SegmentTemplate timescale=\"1000000\" duration=\"2000000\" initialization=\"init-$RepresentationID$.m4s\" media=\"seg-$RepresentationID$-$Number$.m4s\" startNumber=\"1\">\n\t\t\t\t</SegmentTemplate>";
+    let set = "par=\"16:9\">";
+    let e = env(
+        "dash_template_number",
+        vec![
+            replace(tpl, ""),
+            replace(tpl, ""),
+            replace(set, &format!("{set}{tpl}")),
+        ],
+    );
+    let mut choice = only(vec![rep(0, 1)]);
+    choice.audio = true;
+    let out = e.copy(&e.plan(&choice));
+    std::fs::remove_file(e.host().join("seg-1-3.m4s")).unwrap();
+    let msgs = control(&open(&Location::File(out.manifest)));
+    let absent: Vec<_> = msgs
+        .iter()
+        .filter(|m| m.id == "dash-rep-not-copied")
+        .collect();
+    assert_eq!(absent.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(absent[0].severity, Severity::Info);
+    let lost: Vec<_> = msgs
+        .iter()
+        .filter(|m| m.id == "dash-segment-unreachable" || m.id == "dash-init-unreachable")
+        .collect();
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!(lost[0].severity, Severity::Error);
+}
+
+/// Modèle à requête variable, ou chemin à « & » : les adresses restent distantes, et le plan comme
+/// le bilan le comptent.
+#[covers("NET.DL.03")]
+#[test]
+fn reps_still_read_online_are_counted() {
+    let media = "seg-$RepresentationID$-$Number$.m4s";
+    for to in [
+        "seg-$RepresentationID$-1.m4s?n=$Number$",
+        "a&amp;b/seg-$RepresentationID$-$Number$.m4s",
+    ] {
+        let e = env("dash_template_number", vec![replace(media, to)]);
+        let dir = e.fx.dir.path();
+        std::fs::create_dir(dir.join("a&b")).unwrap();
+        for n in 1..=6 {
+            let name = format!("seg-0-{n}.m4s");
+            std::fs::copy(dir.join(&name), dir.join("a&b").join(&name)).unwrap();
+        }
+        let p = e.plan(&ALL);
+        assert_eq!(p.online, 1, "{to}");
+        assert_eq!(e.copy(&p).online, 1, "{to}");
+    }
+}
+
+/// Segment vide dans un chemin (`v//i.mp4`, forme réelle) : l'adresse reste distante, sans refus ;
+/// rien n'est rangé sous un autre nom.
+#[covers("NET.DL.03")]
+#[test]
+fn empty_path_segment_stays_remote() {
+    let media = "seg-$RepresentationID$-$Number$.m4s";
+    let e = env(
+        "dash_template_number",
+        vec![replace(media, "v//seg-$RepresentationID$-$Number$.m4s")],
+    );
+    let p = e.plan(&ALL);
+    assert_eq!(p.online, 1);
+    assert!(p.missing.is_empty(), "{:?}", p.missing);
+    let out = e.copy(&p);
+    assert!(out.missing.is_empty(), "{:?}", out.missing);
+    let text = std::fs::read_to_string(&out.manifest).unwrap();
+    let want = format!("media=\"{}v//seg-", e.server.url("/"));
+    assert!(text.contains(&want), "{text}");
+    assert!(!text.contains(REFUSED_URI), "{text}");
+}
+
+/// MPD hostile : rien hors de la destination, l'adresse refusée est listée.
+#[covers("NET.DL.03")]
+#[test]
+fn no_escape_from_destination() {
+    let period = "<Period id=\"0\" start=\"PT0.0S\">";
+    let cases = [
+        vec![replace(
+            period,
+            &format!("{period}<BaseURL>../../../etc/</BaseURL>"),
+        )],
+        vec![
+            replace("id=\"0\" mimeType", "id=\"..\" mimeType"),
+            replace(
+                "media=\"seg-$RepresentationID$-$Number$.m4s\"",
+                "media=\"$RepresentationID$/s.m4s\"",
+            ),
+        ],
+        vec![replace(
+            period,
+            &format!("{period}<BaseURL>file:///etc/</BaseURL>"),
+        )],
+    ];
+    for edits in cases {
+        let what = format!("{edits:?}");
+        let e = env("dash_template_number", edits);
+        let p = e.plan(&ALL);
+        let out = e.copy(&p);
+        assert!(
+            out.missing
+                .iter()
+                .any(|m| m.reason == MissingReason::Refused),
+            "{what}"
+        );
+        let text = std::fs::read_to_string(&out.manifest).unwrap();
+        assert!(text.contains(REFUSED_URI), "{what}\n{text}");
+        assert!(!text.contains("file:/"), "{text}");
+        assert!(!e.gets().iter().any(|g| g.starts_with("/etc")), "{what}");
+        let outside: Vec<_> = walk(e.out.path())
+            .into_iter()
+            .filter(|f| !f.starts_with("dest/127.0.0.1:"))
+            .collect();
+        assert!(outside.is_empty(), "{outside:?}");
+    }
+}
+
+/// Segment absent listé, annulation qui garde les fichiers complets, reprise qui les saute.
+#[covers("NET.DL.03")]
+#[test]
+fn missing_progress_cancel_resume() {
+    let e = env("dash_template_number", vec![]);
+    std::fs::remove_file(e.fx.dir.path().join("seg-0-4.m4s")).unwrap();
+    let p = e.plan(&ALL);
+    let cancel = AtomicBool::new(false);
+    let r = run_copy(&client(), &p, &e.dest(), 1, &NO_LIMIT, &cancel, &|x| {
+        if x.files_done >= 3 {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    });
+    assert!(matches!(r, Err(CopyError::Net(x)) if x.kind == NetErrorKind::Cancelled));
+    let kept = walk(&e.host());
+    assert!(kept.len() >= 3, "{kept:?}");
+    assert!(!kept.iter().any(|f| f.contains("manifest")), "{kept:?}");
+    let part = |f: &String| f.contains(".part");
+    assert!(!walk(&e.dest()).iter().any(part));
+    let first = e.gets().len();
+    let seen = std::sync::Mutex::new((0, 0));
+    let out = run_copy(
+        &client(),
+        &p,
+        &e.dest(),
+        NET_CONNECTIONS,
+        &NO_LIMIT,
+        &AtomicBool::new(false),
+        &|x| *seen.lock().unwrap() = (x.files_done, x.files_total),
+    )
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), (22, 22));
+    // Tout sauf le MPD (déjà lu) et les fichiers complets.
+    assert_eq!(e.gets().len() - first, 21 - kept.len());
+    assert_eq!(out.missing.len(), 1);
+    assert_eq!(out.missing[0].url, e.server.url("/seg-0-4.m4s"));
+}
+
+fn utf16(text: &str) -> Vec<u8> {
+    let units = text.encode_utf16().flat_map(u16::to_le_bytes);
+    [0xFF, 0xFE].into_iter().chain(units).collect()
+}
+
+/// MPD UTF-16 ou ISO-8859-1 : la copie est en UTF-8 et le déclare, mêmes lignes ; elle se rouvre, et
+/// l'original reste intact.
+#[covers("NET.DL.03")]
+#[test]
+fn other_encodings_declare_what_they_are() {
+    let served = |name: &str| {
+        let f = ma_testkit::corpus_file("dash_template_number");
+        std::fs::read_to_string(f)
+            .unwrap()
+            .replace("encoding=\"utf-8\"", name)
+            .replace("<ProgramInformation>", "<ProgramInformation><!-- é -->")
+    };
+    let latin = |t: &str| -> Vec<u8> { t.chars().map(|c| u8::try_from(c).unwrap()).collect() };
+    let cases = [
+        utf16(&served("encoding=\"UTF-16\"")),
+        utf16(&served("")),
+        latin(&served("encoding='ISO-8859-1'")),
+    ];
+    for bytes in cases {
+        let e = env("dash_template_number", vec![]);
+        std::fs::write(&e.fx.mpd, &bytes).unwrap();
+        let p = e.plan(&ALL);
+        assert!(p.manifest_rewritten());
+        let out = e.copy(&p);
+        let text = std::fs::read_to_string(&out.manifest).expect("UTF-8");
+        let head = text.lines().next().unwrap().to_ascii_lowercase();
+        assert!(!head.contains("16") && !head.contains("8859"), "{head}");
+        assert!(text.contains("<!-- é -->"));
+        let original = ma_dash::decode(&bytes).unwrap().into_owned();
+        assert_eq!(text.lines().count(), original.lines().count());
+        assert_eq!(
+            std::fs::read(e.host().join("manifest.mpd.orig")).unwrap(),
+            bytes
+        );
+        let m = open(&Location::File(out.manifest));
+        assert_eq!(m.variants.len(), 2);
+        assert_eq!(m.original_text("master"), Some(original));
+    }
+}
+
+/// Dossier que des lecteurs liraient autrement : refusé avec sa cause, dès le plan pour l'adresse,
+/// avant tout lancement pour la destination.
+#[covers("NET.DL.03")]
+#[test]
+fn ambiguous_location_is_refused_early() {
+    let e = env("dash_template_number", vec![]);
+    let bad = e.fx.dir.path().join("a#b");
+    std::fs::create_dir(&bad).unwrap();
+    std::fs::copy(&e.fx.mpd, bad.join("m.mpd")).unwrap();
+    let url = e.server.url("/a%23b/m.mpd");
+    let r = plan_dash(&client(), &url, &ALL, &AtomicBool::new(false));
+    assert!(matches!(
+        r,
+        Err(CopyError::Location { cause: LocationCause::Character('#'), destination: false, url: u }) if u.0 == url
+    ));
+    assert!(e.gets().is_empty());
+    let p = e.plan(&ALL);
+    let dest = e.out.path().join("Quoi ?");
+    std::fs::create_dir(&dest).unwrap();
+    assert!(matches!(
+        check_plan_location(&p, &dest),
+        Err(CopyError::Location {
+            cause: LocationCause::Character('?'),
+            destination: true,
+            ..
+        })
+    ));
+    assert!(check_plan_location(&p, &e.dest()).is_ok());
+}
+
+/// Bornes du plan, et ressource qui n'est pas un MPD.
+#[covers("NET.DL.03")]
+#[test]
+fn plan_is_bounded_and_typed() {
+    let e = env("dash_template_number", vec![]);
+    let plan = |limits: &PlanLimits| {
+        let url = e.server.url("/manifest.mpd");
+        plan_dash_with(&client(), &url, &ALL, &AtomicBool::new(false), limits)
+    };
+    let segments = PlanLimits {
+        segments: 17,
+        ..PlanLimits::default()
+    };
+    assert!(matches!(
+        plan(&segments),
+        Err(CopyError::ManifestBudget {
+            cause: BudgetCause::Segments,
+            ..
+        })
+    ));
+    let text = PlanLimits {
+        text_bytes: 100,
+        ..PlanLimits::default()
+    };
+    assert!(matches!(
+        plan(&text),
+        Err(CopyError::ManifestBudget {
+            cause: BudgetCause::Text,
+            ..
+        })
+    ));
+    std::fs::write(&e.fx.mpd, "#EXTM3U\n").unwrap();
+    assert!(matches!(e.try_plan(&ALL), Err(CopyError::Net(x)) if x.kind == NetErrorKind::Protocol));
+}
+
+/// Annulée pendant le décompte de la place, la copie est annulée : jamais « place insuffisante ».
+#[covers("NET.DL.03")]
+#[test]
+fn cancel_while_counting_space_is_a_cancellation() {
+    /// Accorde de quoi commencer un fichier ; annulée pendant la mesure suivante.
+    struct Counting<'a>(&'a AtomicBool);
+    impl CopyBudget for Counting<'_> {
+        fn allow(&self, written: u64, want: u64) -> u64 {
+            if written == 0 {
+                return want + DISK_BLOCK;
+            }
+            self.0.store(true, Ordering::SeqCst);
+            0
+        }
+        fn ceiling(&self) -> u64 {
+            NO_LIMIT
+        }
+    }
+    let e = env("dash_template_number", vec![]);
+    let p = e.plan(&ALL);
+    for connections in [1, NET_CONNECTIONS] {
+        let cancel = AtomicBool::new(false);
+        let budget = Counting(&cancel);
+        let r = run_copy(
+            &client(),
+            &p,
+            &e.dest(),
+            connections,
+            &budget,
+            &cancel,
+            &|_| {},
+        );
+        assert!(
+            matches!(&r, Err(CopyError::Net(x)) if x.kind == NetErrorKind::Cancelled),
+            "{r:?}"
+        );
+    }
+}

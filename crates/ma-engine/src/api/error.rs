@@ -149,6 +149,8 @@ pub enum RequestField {
     Len,
     /// Ajout v1 (M8c) : téléchargement inconnu (`download_info`, `download_cancel`).
     Download,
+    /// Ajout v1 (M8d) : copie DASH demandée en même temps qu'une copie HLS (`download_start`).
+    Dash,
 }
 
 impl RequestField {
@@ -174,6 +176,7 @@ impl RequestField {
             Self::Playlist => "playlist",
             Self::Len => "len",
             Self::Download => "download",
+            Self::Dash => "dash",
         }
     }
 }

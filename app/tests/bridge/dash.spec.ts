@@ -3,8 +3,8 @@
 // première Representation analysée seule de sa sorte, puis celle de la 2e Period analysée ; 2) URL
 // d'un MPD : avertissement d'ouverture directe, onglet Variantes, récents, rendu audio analysé ;
 // 3) MPD servi sans extension, case « Télécharger puis ouvrir » décochée : la session s'ouvre ;
-// 4) index d'un
-// `SegmentBase` lu par le contrôle de fond ; 5) largeur du panneau Structure à 1366 px ; 6) MPD mal
+// cochée : fenêtre de copie locale DASH, copie, session prête (à 1366 × 768, la fenêtre tient dans
+// l'écran avec toutes ses notes) ; 4) index d'un `SegmentBase` lu par le contrôle de fond ; 5) largeur du panneau Structure à 1366 px ; 6) MPD mal
 // formé : la cause est dite ; 7) onglet Segments, événements du MPD et rapport. Valeurs attendues tirées du manifeste du corpus
 // (`dashLayout`), jamais de la réponse du moteur.
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -154,6 +154,85 @@ test("an MPD served without extension, download box unchecked, opens from the se
   await openTyped(page);
   await expect(page.getByTestId("download-panel")).toBeHidden();
   await expect(label(page, "manifest")).toHaveText("DASH · live");
+});
+
+/** Saisit `url`, coche « Télécharger puis ouvrir » et lance. */
+async function downloadTyped(page: Page, url: string): Promise<Locator> {
+  await typeUrl(page, url);
+  await page.getByTestId("open-url-download").check();
+  await expect(page.getByTestId("open-url-direct-warn")).toHaveCount(0);
+  await page.getByTestId("open-url-open").click();
+  await expect(page.getByTestId("open-url-dialog")).toBeHidden();
+  const dialog = page.getByTestId("dash-copy-dialog");
+  await expect(dialog.getByTestId("dash-copy-estimate")).toContainText("Estimation", { timeout: DASH_TIMEOUT_MS });
+  return dialog;
+}
+
+test("an MPD served without extension, download box checked, is copied then opened", async ({ app }) => {
+  covers("NET.DL.01", "NET.DL.03");
+  test.setTimeout(180_000);
+  const { page } = app;
+  const root = copyOf("dash_template_number");
+  const layout = dashLayout("dash_template_number");
+  cpSync(join(root, layout.mpd), join(root, "live"));
+  server = await startTestHttpServer(root);
+  const url = server.url("live");
+  const dialog = await downloadTyped(page, url);
+  const videos = layout.representations.filter((r) => r.kind === "video");
+  await expect(dialog.getByTestId("dash-copy-rep")).toHaveCount(videos.length);
+  await expect(dialog.getByTestId("dash-copy-partial")).toHaveCount(0);
+  await expect(dialog.getByTestId("dash-copy-online")).toHaveCount(0);
+  const start = dialog.getByTestId("dash-copy-start");
+  await expect(start).not.toHaveAttribute("aria-disabled", "true", { timeout: DASH_TIMEOUT_MS });
+  await start.click();
+  await ready(page);
+  await expect(page.getByTestId("download-panel")).toBeHidden();
+  // Copie locale : le serveur n'est plus lu.
+  await server.stop();
+  await expect(page.getByTestId("status-host")).toHaveCount(0);
+  await expect(label(page, "manifest")).toHaveText("DASH · live");
+  const copied = page.getByTestId("report-row").filter({ hasText: "Copie locale de" });
+  await expect(copied).toHaveCount(1, { timeout: DASH_TIMEOUT_MS });
+  await expect(copied).toContainText(url);
+});
+
+test("the DASH copy window says what the copy will not be, and fits 1366×768", async ({ app }) => {
+  covers("NET.DL.03");
+  test.setTimeout(120_000);
+  const { page } = app;
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const root = copyOf("dash_template_number");
+  const mpd = join(root, dashLayout("dash_template_number").mpd);
+  const text = readFileSync(mpd, "utf8");
+  // Direct commencé il y a une minute, dix Representations vidéo, une requête variable et un
+  // xlink : toutes les notes à la fois.
+  const start = new Date(Date.now() - 60_000).toISOString();
+  const video = /<Representation[^>]*>[\s\S]*?<\/Representation>|<Representation[^>]*\/>/.exec(text)?.[0] ?? "";
+  expect(video).not.toBe("");
+  const more = Array.from({ length: 8 }, (_, i) => video.replace(/ id="[^"]*"/, ` id="${i + 10}"`)).join("\n");
+  const live = text
+    .replace(/type="static"/, `type="dynamic" availabilityStartTime="${start}" timeShiftBufferDepth="PT4S"`)
+    .replace(/mediaPresentationDuration="[^"]*"/, "")
+    .replace(video, `${video}\n${more}`)
+    .replace(/media="[^"]*"/, 'media="seg-0-1.m4s?n=$$Number$$"')
+    .replace("</Period>", '<AdaptationSet xlink:href="https://cdn.example/a.xml"/></Period>');
+  writeFileSync(mpd, live);
+  server = await startTestHttpServer(root);
+  const dialog = await downloadTyped(page, server.url(dashLayout("dash_template_number").mpd));
+  await expect(dialog.getByTestId("dash-copy-rep")).toHaveCount(10);
+  await dialog.getByTestId("dash-copy-rep").nth(9).getByRole("checkbox").uncheck();
+  for (const note of ["live", "online", "partial", "xlinks", "rewritten"]) {
+    await expect(dialog.getByTestId(`dash-copy-${note}`)).toHaveCount(1, { timeout: DASH_TIMEOUT_MS });
+  }
+  const box = await dialog.boundingBox();
+  expect(box).not.toBeNull();
+  if (box !== null) {
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(768);
+  }
+  await expect(dialog.getByTestId("dash-copy-start")).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("open-url-download")).toBeChecked();
 });
 
 test("an index read by the background control updates its row by itself", async ({ app }) => {

@@ -2,6 +2,7 @@
 //! MPD par sa racine.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use crate::DashError;
 
@@ -76,14 +77,32 @@ fn declared_encoding(bytes: &[u8]) -> Option<&str> {
     }
     let end = bytes.windows(2).take(512).position(|w| w == b"?>")?;
     let decl = std::str::from_utf8(&bytes[..end]).ok()?;
-    let at = decl.find("encoding")?;
-    let rest = decl[at + "encoding".len()..]
-        .trim_start()
-        .strip_prefix('=')?
-        .trim_start();
+    encoding_span(decl).map(|r| &decl[r])
+}
+
+/// Place de la valeur de `encoding` dans la déclaration XML `decl`.
+fn encoding_span(decl: &str) -> Option<Range<usize>> {
+    let at = decl.find("encoding")? + "encoding".len();
+    let rest = decl[at..].trim_start().strip_prefix('=')?.trim_start();
     let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
-    let rest = &rest[1..];
-    rest.find(quote).map(|e| &rest[..e])
+    let start = decl.len() - rest.len() + 1;
+    let len = decl[start..].find(quote)?;
+    Some(start..start + len)
+}
+
+/// `text`, décodé d'un autre encodage ([`decode`]), dont la déclaration XML annonce UTF-8, celui
+/// dans lequel il sera écrit ; mêmes lignes. Sans déclaration, ou sans `encoding`, UTF-8 est la règle.
+#[must_use]
+pub fn declare_utf8(text: &str) -> String {
+    let decl = text.split_once("?>").map(|(d, _)| d);
+    let span = decl
+        .filter(|d| d.starts_with("<?xml"))
+        .and_then(encoding_span);
+    let mut out = text.to_owned();
+    if let Some(r) = span {
+        out.replace_range(r, "UTF-8");
+    }
+    out
 }
 
 /// Index des fins de ligne : ligne (à partir de 1) d'une position en octets, par recherche

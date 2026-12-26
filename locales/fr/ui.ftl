@@ -2544,9 +2544,9 @@ open-url-dest-downloads = Dossier Téléchargements
 open-url-dest-downloads-tip = Dans votre dossier Téléchargements (XDG_DOWNLOAD_DIR), gardé ; un fichier existant n’est jamais écrasé
 open-url-download-go-tip = Télécharger puis ouvrir (Entrée)
 open-url-direct-warn = Ouverte directement depuis le serveur. Cochez « Télécharger puis ouvrir » pour une copie locale (analyse hors ligne, état figé d’un direct).
-open-url-dash-later = La copie locale DASH n’est pas encore disponible.
 download-title = Téléchargement
 download-title-hls = Copie locale HLS
+download-title-dash = Copie locale DASH
 download-starting = Démarrage du téléchargement…
 download-bar = Progression du téléchargement
 download-progress = { $received } reçus sur { $total }
@@ -2556,11 +2556,15 @@ download-files = Fichiers : { $done } sur { $total }
 download-files-unknown = Fichiers : { $done }
 download-rate = Débit : { $rate }/s
 download-cancel = Annuler
-download-cancel-tip = Arrêter le téléchargement : le fichier partiel est supprimé ; une copie HLS garde ses fichiers complets, qu’une relance saute (Échap)
+download-cancel-tip = Arrêter le téléchargement : le fichier partiel est supprimé ; une copie locale garde ses fichiers complets, qu’une relance saute (Échap)
 download-live = Playlist en direct : la copie est un instantané des segments listés au moment du téléchargement ; la suite du direct n’est pas copiée.
 download-finished = { $n ->
     [one] Copie terminée : { $count } fichier, { $bytes }. Le manifeste local s’ouvre.
    *[other] Copie terminée : { $count } fichiers, { $bytes }. Le manifeste local s’ouvre.
+}
+download-online = { $n ->
+    [one] { $count } Representation copiée est encore lue sur le serveur : la copie n'est pas entièrement hors ligne.
+   *[other] { $count } Representations copiées sont encore lues sur le serveur : la copie n'est pas entièrement hors ligne.
 }
 download-missing = { $count ->
     [one] { $count } ressource absente, que la copie garde absente :
@@ -2579,7 +2583,7 @@ download-cause-too-large = trop grande (plus de { $limit })
 download-cause-not-media = pas un média (playlist ou MPD)
 download-cause-name-collision = nom local déjà pris par une autre ressource
 download-cause-unwritable = écriture impossible
-download-cause-unreadable = playlist illisible
+download-cause-unreadable = manifeste illisible
 download-close = Fermer
 download-close-tip = Fermer (Échap) ; la copie reste ouverte
 hls-copy-title = Copie locale HLS
@@ -2609,6 +2613,38 @@ hls-copy-start-tip = Copier les playlists et segments choisis, puis ouvrir le ma
 hls-copy-cancel-tip = Échap
 hls-copy-close = Fermer
 hls-copy-close-tip = Fermer (Échap)
+dash-copy-title = Copie locale DASH
+dash-copy-pending = Lecture du MPD… (jusqu'à une minute)
+dash-copy-reps = Representations
+dash-copy-all = Toutes les Representations vidéo
+dash-copy-all-tip = Cocher ou décocher toutes les Representations de la liste
+dash-copy-set = Period { $period } · AdaptationSet { $aset } · { $kind ->
+    [video] vidéo
+   *[other] autre contenu
+}
+dash-copy-audio = Audio ({ $count })
+dash-copy-audio-tip = Copier aussi toutes les Representations audio du MPD
+dash-copy-text = Sous-titres ({ $count })
+dash-copy-text-tip = Copier aussi toutes les Representations de texte du MPD
+dash-copy-images = Vignettes ({ $count })
+dash-copy-images-tip = Copier aussi toutes les Representations d'images du MPD
+dash-copy-too-large = Place insuffisante : l'estimation ({ $estimate }) dépasse la place libre ({ $free }) de la destination. Choisissez moins de Representations, ou l'autre destination.
+dash-copy-none = Cochez au moins une Representation ou une option.
+dash-copy-live = MPD en direct : la copie sera un instantané des segments disponibles au moment du téléchargement ; la suite du direct n'est pas copiée.
+dash-copy-online = { $n ->
+    [one] { $count } Representation choisie sera encore lue sur le serveur (adresse que la copie ne peut pas rendre locale) : la copie ne se lira pas entièrement hors ligne.
+   *[other] { $count } Representations choisies seront encore lues sur le serveur (adresses que la copie ne peut pas rendre locales) : la copie ne se lira pas entièrement hors ligne.
+}
+dash-copy-partial = { $n ->
+    [one] { $count } Representation non choisie ne sera pas copiée ; la copie la signalera à l'ouverture.
+   *[other] { $count } Representations non choisies ne seront pas copiées ; la copie les signalera à l'ouverture.
+}
+dash-copy-xlinks = { $n ->
+    [one] { $count } élément xlink n'est ni résolu ni copié.
+   *[other] { $count } éléments xlink ne sont ni résolus ni copiés.
+}
+dash-copy-rewritten = Le MPD sera réécrit (adresses locales, encodage) : il n'est pas copié octet pour octet (l'original est gardé sous « .orig »).
+dash-copy-start-tip = Copier le MPD et les segments choisis, puis ouvrir le MPD local
 recent-origin = Téléchargé depuis { $url }
 manifest-show-original = Voir l’original
 manifest-show-original-tip = Copie locale : afficher la playlist telle que reçue du serveur (« .orig »), avant la réécriture de ses URI ; mêmes numéros de ligne

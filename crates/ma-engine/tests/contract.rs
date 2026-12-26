@@ -483,7 +483,7 @@ fn every_io_kind() -> [IoKind; 7] {
 }
 
 /// Tous les paramètres refusables ; même garde.
-fn every_request_field() -> [RequestField; 18] {
+fn every_request_field() -> [RequestField; 19] {
     let all = [
         RequestField::Count,
         RequestField::Kinds,
@@ -503,6 +503,7 @@ fn every_request_field() -> [RequestField; 18] {
         RequestField::Playlist,
         RequestField::Len,
         RequestField::Download,
+        RequestField::Dash,
     ];
     for field in all {
         match field {
@@ -523,7 +524,8 @@ fn every_request_field() -> [RequestField; 18] {
             | RequestField::Buckets
             | RequestField::Playlist
             | RequestField::Len
-            | RequestField::Download => {}
+            | RequestField::Download
+            | RequestField::Dash => {}
         }
     }
     all
@@ -784,6 +786,9 @@ fn example(request: &str, field: &str) -> serde_json::Value {
             "dest": "workspace",
         }),
         // Copie HLS (M8c, Tâche 9c) : `DownloadRequest.hls` reste facultatif (exemple ci-dessus).
+        "choice" if request == "DownloadDashPlanRequest" => {
+            serde_json::json!({"reps": null, "audio": true, "text": false, "images": false})
+        }
         "choice" => serde_json::json!({"variants": null, "audio": false, "iframe": false}),
         "dest" => serde_json::json!("workspace"),
         "request" => v(&FrameRequest {
@@ -884,6 +889,7 @@ fn every_request_parses_from_its_required_fields_only() {
         DownloadCancelRequest,
         DownloadInfoRequest,
         DownloadPlanRequest,
+        DownloadDashPlanRequest,
         FramePixelsRequest,
         SyntaxBytesRequest,
     );
@@ -969,7 +975,7 @@ fn method_table_is_exact() {
         BoxDetailRequest, BoxBytesRequest, Mp4SummaryRequest, SetInitSegmentRequest,
         BoxMapRequest, InterleaveRequest, FragmentTimelineRequest, BoxGroupsRequest,
         BoxGotoRequest, BoxSearchRequest, DownloadStartRequest, DownloadCancelRequest,
-        DownloadInfoRequest, DownloadPlanRequest;
+        DownloadInfoRequest, DownloadPlanRequest, DownloadDashPlanRequest;
         bytes: FramePixelsRequest, SyntaxBytesRequest,
     );
     let table: Vec<(&str, String, Option<String>)> = ts::methods()

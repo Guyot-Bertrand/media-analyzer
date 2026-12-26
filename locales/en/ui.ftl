@@ -2544,9 +2544,9 @@ open-url-dest-downloads = Downloads folder
 open-url-dest-downloads-tip = In your Downloads folder (XDG_DOWNLOAD_DIR), kept; an existing file is never overwritten
 open-url-download-go-tip = Download, then open (Enter)
 open-url-direct-warn = Opened directly from the server. Check “Download, then open” for a local copy (offline analysis, a frozen state of a live stream).
-open-url-dash-later = The DASH local copy is not available yet.
 download-title = Download
 download-title-hls = HLS local copy
+download-title-dash = DASH local copy
 download-starting = Starting the download…
 download-bar = Download progress
 download-progress = { $received } received of { $total }
@@ -2556,11 +2556,15 @@ download-files = Files: { $done } of { $total }
 download-files-unknown = Files: { $done }
 download-rate = Rate: { $rate }/s
 download-cancel = Cancel
-download-cancel-tip = Stop the download: the partial file is deleted; an HLS copy keeps its complete files, which a new run skips (Esc)
+download-cancel-tip = Stop the download: the partial file is deleted; a local copy keeps its complete files, which a new run skips (Esc)
 download-live = Live playlist: the copy is a snapshot of the segments listed at download time; the rest of the live stream is not copied.
 download-finished = { $n ->
     [one] Copy finished: { $count } file, { $bytes }. The local manifest is opening.
    *[other] Copy finished: { $count } files, { $bytes }. The local manifest is opening.
+}
+download-online = { $n ->
+    [one] { $count } copied Representation is still read from the server: the copy is not fully offline.
+   *[other] { $count } copied Representations are still read from the server: the copy is not fully offline.
 }
 download-missing = { $count ->
     [one] { $count } missing resource, kept missing in the copy:
@@ -2579,7 +2583,7 @@ download-cause-too-large = too large (over { $limit })
 download-cause-not-media = not media (playlist or MPD)
 download-cause-name-collision = local name already taken by another resource
 download-cause-unwritable = could not be written
-download-cause-unreadable = unreadable playlist
+download-cause-unreadable = unreadable manifest
 download-close = Close
 download-close-tip = Close (Esc); the copy stays open
 hls-copy-title = HLS local copy
@@ -2609,6 +2613,38 @@ hls-copy-start-tip = Copy the chosen playlists and segments, then open the local
 hls-copy-cancel-tip = Esc
 hls-copy-close = Close
 hls-copy-close-tip = Close (Esc)
+dash-copy-title = DASH local copy
+dash-copy-pending = Reading the MPD… (up to one minute)
+dash-copy-reps = Representations
+dash-copy-all = All video Representations
+dash-copy-all-tip = Check or uncheck every Representation of the list
+dash-copy-set = Period { $period } · AdaptationSet { $aset } · { $kind ->
+    [video] video
+   *[other] other content
+}
+dash-copy-audio = Audio ({ $count })
+dash-copy-audio-tip = Also copy every audio Representation of the MPD
+dash-copy-text = Subtitles ({ $count })
+dash-copy-text-tip = Also copy every text Representation of the MPD
+dash-copy-images = Thumbnails ({ $count })
+dash-copy-images-tip = Also copy every image Representation of the MPD
+dash-copy-too-large = Not enough space: the estimate ({ $estimate }) exceeds the free space ({ $free }) at the destination. Choose fewer Representations, or the other destination.
+dash-copy-none = Check at least one Representation or option.
+dash-copy-live = Live MPD: the copy will be a snapshot of the segments available at download time; the rest of the live stream is not copied.
+dash-copy-online = { $n ->
+    [one] { $count } chosen Representation will still be read from the server (an address the copy cannot make local): the copy will not be fully readable offline.
+   *[other] { $count } chosen Representations will still be read from the server (addresses the copy cannot make local): the copy will not be fully readable offline.
+}
+dash-copy-partial = { $n ->
+    [one] { $count } Representation not chosen will not be copied; the copy will report it when opened.
+   *[other] { $count } Representations not chosen will not be copied; the copy will report them when opened.
+}
+dash-copy-xlinks = { $n ->
+    [one] { $count } xlink element is neither resolved nor copied.
+   *[other] { $count } xlink elements are neither resolved nor copied.
+}
+dash-copy-rewritten = The MPD will be rewritten (local addresses, encoding): it is not copied byte for byte (the original is kept as “.orig”).
+dash-copy-start-tip = Copy the MPD and the chosen segments, then open the local MPD
 recent-origin = Downloaded from { $url }
 manifest-show-original = Show original
 manifest-show-original-tip = Local copy: show the playlist as received from the server (“.orig”), before its URIs were rewritten; same line numbers

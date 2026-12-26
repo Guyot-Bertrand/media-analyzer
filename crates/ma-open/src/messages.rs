@@ -243,6 +243,15 @@ pub const DASH_INIT_UNREACHABLE: MsgDef = MsgDef {
     params: &["error", "status"],
 };
 
+/// Copie locale d'un MPD (`NET.DL.03`) : aucun segment de la Representation n'a été copié. `online`
+/// (`yes`/`no`) : ses adresses désignent encore le serveur, ou des fichiers absents de la copie.
+/// Information, une par Representation, à la place d'une erreur par segment. Contexte : `variant`
+/// ou `rendition`, `path`.
+pub const DASH_REP_NOT_COPIED: MsgDef = MsgDef {
+    id: "dash-rep-not-copied",
+    params: &["online"],
+};
+
 /// Avertissement (DASH.CHECK.09, ISO/IEC 23009-1 §5.3.5.2) : livrée à `@bandwidth` (`declared`,
 /// b/s) à partir d'un début de segment, la Representation ne tient pas avec `@minBufferTime`
 /// (`buffer_ms`) ; `segment` : le premier qui arrive trop tard ; `needed` : le débit qu'il
@@ -767,6 +776,7 @@ pub const MESSAGES: &[MsgDef] = &[
     HLS_SCTE35_NOT_DECLARED,
     DASH_SEGMENT_UNREACHABLE,
     DASH_INIT_UNREACHABLE,
+    DASH_REP_NOT_COPIED,
     DASH_BANDWIDTH_EXCEEDED,
     DASH_BANDWIDTH_UNCHECKED,
     DASH_BANDWIDTH_MEASURED,

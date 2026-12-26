@@ -504,19 +504,43 @@ download-dir-unknown = Dossier Téléchargements introuvable : il n'a pas pu ê
 download-length-mismatch = Téléchargement interrompu : { $received } octets reçus sur { $expected } annoncés ; le fichier partiel est supprimé.
 download-stalled = Téléchargement interrompu : aucune donnée reçue depuis { $ms } ms (délai de lecture des réglages réseau) ; le fichier partiel est supprimé.
 download-is-playlist = Cette adresse est { $kind ->
-        [dash] un manifeste DASH : il s'ouvre directement depuis le serveur
+        [dash] un manifeste DASH : il s'ouvre directement depuis le serveur, ou par la copie locale DASH (MPD et segments)
         [hls] une playlist HLS : elle s'ouvre directement depuis le serveur, ou par la copie locale HLS (playlist et segments)
        *[other] une playlist ou un manifeste : elle s'ouvre directement depuis le serveur
     }, pas comme un fichier téléchargé seul. Le fichier téléchargé est supprimé.
 download-manifest-budget = Copie impossible : { $cause ->
-        [rewrite] une playlist réécrite dépasse le budget d'écriture d'un manifeste.
+        [rewrite] { $kind ->
+            [dash] le MPD réécrit dépasse le budget d'écriture d'un manifeste.
+           *[hls] une playlist réécrite dépasse le budget d'écriture d'un manifeste.
+        }
         [uris] une ligne de playlist porte trop d'URI.
+        [uris_element] un élément du MPD porte trop d'URI.
         [plan] le plan de copie (adresses et chemins locaux) dépasse le budget d'un manifeste.
         [dirs] la copie créerait trop de dossiers.
-       *[other] les playlists dépassent le budget de lecture d'un manifeste (au plus { $playlists } playlists, { $text } octets de texte et { $segments } segments).
+       *[other] { $kind ->
+            [dash] le MPD dépasse le budget de lecture d'un manifeste (au plus { $text } octets de texte et { $segments } segments).
+           *[hls] les playlists dépassent le budget de lecture d'un manifeste (au plus { $playlists } playlists, { $text } octets de texte et { $segments } segments).
+        }
     }{ $fewer ->
-        [yes] {" "}Choisissez moins de variantes.
+        [yes] {" "}{ $kind ->
+            [dash] Choisissez moins de Representations.
+           *[hls] Choisissez moins de variantes.
+        }
        *[no] {""}
+    }
+download-location-refused = Copie impossible : { $place ->
+        [folder] le dossier choisi
+       *[address] l'adresse du serveur
+    } { $cause ->
+        [character] contient le caractère « { $character } », que d'autres lecteurs prennent pour la fin ou une partie d'une adresse
+        [identifier] contient un identifiant de modèle DASH (un nom entre deux signes dollar), que d'autres lecteurs remplacent
+       *[dots] contient un dossier qui se lit « . » ou « .. »
+    }. { $kind ->
+        [dash] Le MPD « { $url } » y serait mal lu.
+       *[hls] La playlist « { $url } » y serait mal lue.
+    }{ $place ->
+        [folder] {" "}Choisissez une autre destination.
+       *[address] {""}
     }
 download-done = Téléchargement terminé : { $path } ({ $bytes } octets).
 
@@ -825,6 +849,10 @@ dash-index-unreachable = Index sidx non lu ({ $uri }) : { $error ->
         [cancelled] lecture annulée
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
        *[unreachable] serveur injoignable
+    }.
+dash-rep-not-copied = Representation non copiée : { $online ->
+        [yes] ses segments se lisent encore sur le serveur, ils ne sont pas contrôlés dans la copie locale
+       *[no] aucun de ses segments n'est dans la copie locale
     }.
 dash-segment-unreachable = Segment { $segment } injoignable : { $error ->
         [status] le serveur a répondu par le statut HTTP { $status }

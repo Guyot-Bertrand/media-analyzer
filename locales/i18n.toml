@@ -5,6 +5,8 @@
 same_text = [
     # Noms normatifs, acronymes, formats et termes de syntaxe : jamais traduits (I18N.TERMS.01).
     "br-col-pid",
+    "dash-copy-audio",
+    "dash-copy-reps",
     "data-afd",
     "data-aspect",
     "data-captions",

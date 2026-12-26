@@ -1,0 +1,45 @@
+/* Fenêtre de choix d'une copie locale DASH (sans maquette) : celle de la copie HLS, ses
+   Representations rangées par AdaptationSet ; la liste défile seule (1366 × 768). */
+.dash-copy-sets {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 23px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 152px;
+  overflow: auto;
+}
+
+.dash-copy-sets ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.dash-copy-set-name {
+  color: var(--text-2);
+}
+
+.dash-copy-rep {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 15px minmax(0, 1fr) 84px 110px;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.dash-copy-rep .mono {
+  font-size: var(--fs-mono);
+}
+
+.dash-copy-rep-id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dash-copy-rep-rate {
+  text-align: right;
+}

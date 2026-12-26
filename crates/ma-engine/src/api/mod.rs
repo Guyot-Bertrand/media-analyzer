@@ -54,8 +54,9 @@ pub use boxes::{
     MAX_TIMELINE_BLOCKS, SEARCH_PAGE,
 };
 pub use download::{
-    DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState, HlsCopyChoice,
-    HlsCopyPlanView, HlsVariantChoice, MissingCause, MissingResource,
+    DashCopyChoiceView, DashCopyPlanView, DashRepChoice, DashRepKey, DownloadDest, DownloadId,
+    DownloadInfo, DownloadRequest, DownloadState, HlsCopyChoice, HlsCopyPlanView, HlsVariantChoice,
+    MissingCause, MissingResource,
 };
 pub use error::{
     ApiError, FrameIndex, IoKind, NotDecodableReason, NotReadyReason, RequestField,
@@ -103,7 +104,8 @@ pub use methods::{
     InterleaveRequest,
 };
 pub use methods::{
-    DownloadCancelRequest, DownloadInfoRequest, DownloadPlanRequest, DownloadStartRequest,
+    DownloadCancelRequest, DownloadDashPlanRequest, DownloadInfoRequest, DownloadPlanRequest,
+    DownloadStartRequest,
 };
 pub use ott::{
     AddressingName, AlignmentPage, AlignmentRow, CleanupSummary, ComputedPage, ComputedSegmentLine,

@@ -10,12 +10,14 @@ use std::time::{Duration, Instant};
 
 use common::{TestEngine, WAIT};
 use ma_engine::api::{
-    ApiError, DownloadDest, DownloadId, DownloadInfo, DownloadRequest, DownloadState, Event,
-    HlsCopyChoice, HlsVariantChoice, JobResult, ManifestRef, MissingCause, NetworkSettings,
-    ParamValue, Reply, ReportFilter, ReportFrom, SessionState, Settings,
+    ApiError, DashContentName, DashCopyChoiceView, DashRepKey, DownloadDest, DownloadId,
+    DownloadInfo, DownloadRequest, DownloadState, Event, HlsCopyChoice, HlsVariantChoice,
+    JobResult, ManifestRef, MissingCause, NetworkSettings, ParamValue, Reply, ReportFilter,
+    ReportFrom, SessionState, Settings,
 };
 use ma_engine::events::EventReceiver;
 use ma_store::{TempWorkspace, Workspace};
+use ma_testkit::dash::{DashFixture, DashSpec, MpdEdit};
 use ma_testkit::hls::{HlsFixture, HlsSpec};
 use ma_testkit::http::{Fault, TestServer};
 
@@ -122,6 +124,7 @@ fn request(url: &str, dest: DownloadDest) -> DownloadRequest {
         url: url.to_owned(),
         dest,
         hls: None,
+        dash: None,
     }
 }
 
@@ -131,6 +134,7 @@ fn hls_request(url: &str, dest: DownloadDest, choice: HlsCopyChoice) -> Download
         url: url.to_owned(),
         dest,
         hls: Some(choice),
+        dash: None,
     }
 }
 
@@ -1453,4 +1457,331 @@ fn resumed_copy_reserves_what_it_writes_not_what_it_skips() {
     assert!(now <= max, "{now} > {max} ({oinfo:?}, {info:?})");
     assert_eq!(oinfo.state, DownloadState::Failed, "{oinfo:?}");
     assert_eq!(info.state, DownloadState::Done, "{info:?}");
+}
+
+/// MPD du corpus servi, avec ses éditions `(de, vers)`.
+fn dash_server(source: &str, edits: &[(&str, &str)]) -> (DashFixture, TestServer) {
+    let mut spec = DashSpec::new(source);
+    spec.edits = edits
+        .iter()
+        .map(|(from, to)| MpdEdit::Replace {
+            from: (*from).to_owned(),
+            to: (*to).to_owned(),
+        })
+        .collect();
+    let fx = DashFixture::build(&spec);
+    let server = TestServer::start(fx.dir.path().to_owned());
+    (fx, server)
+}
+
+/// Copie DASH (`NET.DL.03`) de `url`, toutes les Representations.
+fn dash_request(url: &str, dest: DownloadDest) -> DownloadRequest {
+    DownloadRequest {
+        url: url.to_owned(),
+        dest,
+        hls: None,
+        dash: Some(dash_all()),
+    }
+}
+
+fn dash_all() -> DashCopyChoiceView {
+    DashCopyChoiceView {
+        reps: None,
+        audio: true,
+        text: true,
+        images: true,
+    }
+}
+
+/// Message d'une erreur et valeur de son paramètre texte `name`.
+fn text_param(e: &ApiError, name: &str) -> String {
+    let params = e.message().params;
+    match params.iter().find(|(k, _)| k == name) {
+        Some((_, ParamValue::Text(t))) => t.clone(),
+        other => panic!("{name} : {other:?} dans {params:?}"),
+    }
+}
+
+/// `download_plan_dash` : Representations proposées, estimation du choix, place.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn dash_plan_view() {
+    let (_fx, server) = dash_server("dash_template_number", &[]);
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let url = server.url("/manifest.mpd").to_string();
+    let plan = |choice: DashCopyChoiceView| {
+        t.download_plan_dash(url.clone(), choice, DownloadDest::Workspace)
+            .expect("plan")
+    };
+    let view = plan(DashCopyChoiceView::default());
+    let reps: Vec<_> = view
+        .reps
+        .iter()
+        .map(|r| (r.key.aset, r.key.rep, r.kind, r.bandwidth, r.chosen))
+        .collect();
+    assert_eq!(
+        reps,
+        [
+            (0, 0, DashContentName::Video, Some(1_000_000), true),
+            (0, 1, DashContentName::Video, Some(400_000), true),
+            (1, 0, DashContentName::Audio, Some(64_000), false),
+        ]
+    );
+    assert_eq!(view.reps[0].id, "0");
+    assert_eq!(view.reps[0].resolution, Some((640, 360)));
+    assert_eq!(view.estimate_bytes, 1_400_000 * 12 / 8);
+    assert!(view.free_bytes > 0 && !view.live);
+    assert_eq!((view.online, view.xlinks), (0, 0));
+    let one = plan(DashCopyChoiceView {
+        reps: Some(vec![DashRepKey {
+            period: 0,
+            aset: 0,
+            rep: 1,
+        }]),
+        ..dash_all()
+    });
+    assert_eq!(one.estimate_bytes, 464_000 * 12 / 8);
+    // Aucun segment demandé par un plan.
+    assert!(
+        server
+            .requests()
+            .iter()
+            .all(|(_, p, _)| p == "/manifest.mpd")
+    );
+}
+
+/// Copie DASH finie : manifeste local rouvert, absents listés, Representations encore lues en ligne
+/// comptées.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn dash_copy_opens_as_local_manifest() {
+    let media = "seg-$RepresentationID$-$Number$.m4s";
+    let (fx, server) = dash_server(
+        "dash_template_number",
+        &[(media, "seg-$RepresentationID$-1.m4s?n=$Number$")],
+    );
+    std::fs::remove_file(fx.dir.path().join("seg-1-3.m4s")).unwrap();
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let url = server.url("/manifest.mpd").to_string();
+    let id = t
+        .download_start(dash_request(&url, DownloadDest::Workspace))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, id);
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+    assert_eq!(info.files_total, Some(22));
+    let lost = server.url("/seg-1-3.m4s").to_string();
+    assert_eq!(info.missing, std::slice::from_ref(&lost));
+    assert_eq!(info.online, Some(1));
+    let path = PathBuf::from(info.path.expect("manifeste local"));
+    assert!(path.starts_with(ws.dir().join("downloads")));
+    t.open(&path, None);
+    common::wait_state(&t.rx, SessionState::Ready, WAIT).expect("session prête");
+}
+
+/// Horloge arrêtée bien après la copie.
+struct Later;
+
+impl ma_open::ott::DashClock for Later {
+    fn now(&self) -> ma_dash::DateTime {
+        ma_dash::parse_datetime("2036-01-01T00:00:00Z").unwrap()
+    }
+}
+
+/// Copie d'un direct, rouverte bien plus tard : la fenêtre est celle de l'heure de la copie, ses
+/// segments calculés sont les segments copiés.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn live_copy_keeps_its_window() {
+    let start = std::time::SystemTime::now() - Duration::from_secs(9);
+    let start = start.duration_since(std::time::UNIX_EPOCH).unwrap();
+    let start = ma_dash::format_datetime(ma_dash::DateTime {
+        unix_ns: i128::try_from(start.as_nanos()).unwrap(),
+    });
+    let (_fx, server) = dash_server(
+        "dash_template_number",
+        &[(
+            "type=\"static\"\n\tmediaPresentationDuration=\"PT12.0S\"",
+            &format!(
+                "type=\"dynamic\"\n\tavailabilityStartTime=\"{start}\" timeShiftBufferDepth=\"PT4S\""
+            ),
+        )],
+    );
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let url = server.url("/manifest.mpd").to_string();
+    let id = t
+        .download_start(dash_request(&url, DownloadDest::Workspace))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, id);
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+    let path = PathBuf::from(info.path.expect("manifeste local"));
+    let mut copied: Vec<u64> = std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .filter_map(|f| f.strip_prefix("seg-0-")?.strip_suffix(".m4s")?.parse().ok())
+        .collect();
+    copied.sort_unstable();
+    assert!((1..=3).contains(&copied.len()), "{copied:?}");
+    drop(server);
+    let t = common::engine_with_hooks(ma_engine::TestHooks {
+        dash_clock: Some(Arc::new(Later)),
+        ..ma_engine::TestHooks::default()
+    });
+    t.open(&path, None);
+    let session = common::wait_state(&t.rx, SessionState::Ready, WAIT).expect("session prête");
+    let page = match t.computed_segments(session, 0, None, 0, 100).unwrap() {
+        Reply::Ready { value, .. } => value,
+        Reply::Deferred { .. } => panic!("page attendue"),
+    };
+    let listed: Vec<u64> = page.rows.iter().filter_map(|r| r.number).collect();
+    assert_eq!(listed, copied);
+}
+
+/// `hls` et `dash` posés ensemble : requête refusée.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn hls_and_dash_refused() {
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let r = t.download_start(DownloadRequest {
+        hls: Some(HlsCopyChoice::default()),
+        ..dash_request("http://127.0.0.1:1/m.mpd", DownloadDest::Workspace)
+    });
+    assert!(matches!(r, Err(ApiError::InvalidRequest { .. })), "{r:?}");
+}
+
+/// Un MPD téléchargé comme une ressource seule est refusé, genre tiré du contenu.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn dash_resource_is_playlist_kind() {
+    let (fx, server) = dash_server("dash_template_number", &[]);
+    std::fs::copy(&fx.mpd, fx.dir.path().join("flux")).unwrap();
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let id = t
+        .download_start(request(
+            server.url("/flux").as_str(),
+            DownloadDest::Workspace,
+        ))
+        .unwrap();
+    let (_, info) = wait_download(&t.rx, id);
+    assert_eq!(error_id(&info), "download-is-playlist");
+    assert_eq!(text_param(info.error.as_ref().unwrap(), "kind"), "dash");
+}
+
+/// Emplacement que des lecteurs liraient autrement : refusé dès le plan, HLS comme DASH, avec sa
+/// cause, le manifeste en cause, et qui doit changer (dossier choisi, ou adresse du serveur).
+#[ma_trace::covers("NET.DL.02", "NET.DL.03")]
+#[test]
+fn refused_location_is_named_at_plan() {
+    let (fx, server) = dash_server("dash_template_number", &[]);
+    let root = fx.dir.path();
+    std::fs::write(
+        root.join("m.m3u8"),
+        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nseg-0-1.m4s\n#EXT-X-ENDLIST\n",
+    )
+    .unwrap();
+    std::fs::create_dir(root.join("a#b")).unwrap();
+    for f in ["manifest.mpd", "m.m3u8"] {
+        std::fs::copy(root.join(f), root.join("a#b").join(f)).unwrap();
+    }
+    let ws = workspace();
+    let home = tempfile::tempdir().unwrap();
+    let odd = home.path().join("Quoi ?");
+    std::fs::create_dir(&odd).unwrap();
+    let t = engine(&ws, Some(odd));
+    let hls = |path: &str, dest| {
+        let url = server.url(path).to_string();
+        t.download_plan(url, HlsCopyChoice::default(), dest)
+            .expect_err("refus")
+    };
+    let dash = |path: &str, dest| {
+        let url = server.url(path).to_string();
+        t.download_plan_dash(url, dash_all(), dest)
+            .expect_err("refus")
+    };
+    let cases = [
+        (
+            hls("/m.m3u8", DownloadDest::Downloads),
+            "hls",
+            "folder",
+            "?",
+        ),
+        (
+            dash("/manifest.mpd", DownloadDest::Downloads),
+            "dash",
+            "folder",
+            "?",
+        ),
+        (
+            hls("/a%23b/m.m3u8", DownloadDest::Workspace),
+            "hls",
+            "address",
+            "#",
+        ),
+        (
+            dash("/a%23b/manifest.mpd", DownloadDest::Workspace),
+            "dash",
+            "address",
+            "#",
+        ),
+    ];
+    for (e, kind, place, character) in cases {
+        assert_eq!(e.message().id, "download-location-refused", "{e:?}");
+        assert_eq!(text_param(&e, "kind"), kind);
+        assert_eq!(text_param(&e, "place"), place);
+        assert_eq!(text_param(&e, "cause"), "character");
+        assert_eq!(text_param(&e, "character"), character);
+        assert!(text_param(&e, "url").starts_with("http://127.0.0.1:"));
+    }
+}
+
+/// Budget d'un MPD : son genre et la borne atteinte.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn dash_budget_names_the_mpd() {
+    let (_fx, server) = dash_server(
+        "dash_template_number",
+        &[(
+            "mediaPresentationDuration=\"PT12.0S\"",
+            "mediaPresentationDuration=\"PT9999999S\"",
+        )],
+    );
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let url = server.url("/manifest.mpd").to_string();
+    let e = t
+        .download_plan_dash(url, dash_all(), DownloadDest::Workspace)
+        .expect_err("trop de segments");
+    assert_eq!(e.message().id, "download-manifest-budget");
+    assert_eq!(text_param(&e, "kind"), "dash");
+    assert_eq!(text_param(&e, "cause"), "segments");
+    assert_eq!(text_param(&e, "fewer"), "yes");
+}
+
+/// Annulée pendant la copie, une copie DASH finit `cancelled` en moins de 500 ms.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn dash_copy_cancels_quickly() {
+    let (_fx, server) = dash_server("dash_template_number", &[]);
+    server.fault("/seg-0-2.m4s", Fault::Stall);
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let url = server.url("/manifest.mpd").to_string();
+    let id = t
+        .download_start(dash_request(&url, DownloadDest::Workspace))
+        .unwrap();
+    wait_get(&server, "/seg-0-2.m4s");
+    let at = Instant::now();
+    t.download_cancel(id).unwrap();
+    let (_, info) = wait_download(&t.rx, id);
+    assert_eq!(info.state, DownloadState::Cancelled, "{info:?}");
+    assert!(
+        at.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        at.elapsed()
+    );
+    no_part(&ws.dir().join("downloads"));
 }

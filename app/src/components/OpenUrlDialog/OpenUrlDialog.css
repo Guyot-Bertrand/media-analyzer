@@ -240,9 +240,3 @@
   gap: 8px;
   padding: 2px 0;
 }
-
-/* Simple message (copie locale DASH pas encore disponible) : ni voyant, ni action. */
-.open-url-note {
-  color: var(--text-2);
-  padding: 2px 0;
-}

@@ -1097,7 +1097,7 @@ pub(crate) const DOWNLOAD_STALLED: MsgDef = MsgDef {
 };
 /// Ressource seule dont le contenu est un manifeste (HLS, DASH) : refusée, jamais ouverte comme
 /// manifeste local (ses URI désigneraient des fichiers locaux) ; l'URL s'ouvre directement, ou
-/// par la copie HLS. `kind` : `hls` ou `dash`, tiré du contenu lu.
+/// par la copie HLS ou DASH. `kind` : `hls` ou `dash`, tiré du contenu lu.
 pub(crate) const DOWNLOAD_IS_PLAYLIST: MsgDef = MsgDef {
     id: "download-is-playlist",
     params: &["kind"],
@@ -1105,10 +1105,20 @@ pub(crate) const DOWNLOAD_IS_PLAYLIST: MsgDef = MsgDef {
 /// Copie HLS (`NET.DL.02`) dont les playlists choisies dépassent le budget de lecture d'un
 /// manifeste (`ApiError::Download`) : `playlists` playlists, `text` octets de texte, `segments`
 /// segments au plus ; `cause` : borne atteinte (`playlists`, `text`, `segments`, `rewrite`,
-/// `uris`, `plan`, `dirs`) ; `fewer` (`yes`/`no`) : choisir moins de variantes peut aider.
+/// `uris`, `uris_element`, `plan`, `dirs`) ; `fewer` (`yes`/`no`) : choisir moins de variantes peut
+/// aider ; `kind` : `hls`, ou `dash` (`NET.DL.03`).
 pub(crate) const DOWNLOAD_MANIFEST_BUDGET: MsgDef = MsgDef {
     id: "download-manifest-budget",
-    params: &["playlists", "text", "segments", "cause", "fewer"],
+    params: &["playlists", "text", "segments", "cause", "fewer", "kind"],
+};
+/// Copie refusée (`NET.DL.02`, `NET.DL.03`) : le manifeste `url` (`kind` : `hls` ou `dash`) serait
+/// rangé dans un dossier que d'autres lecteurs liraient autrement que le disque. `place` : `folder`
+/// (dossier choisi, un autre convient) ou `address` (dossiers de l'adresse du serveur) ; `cause` :
+/// `character` (`character` : lequel), `identifier` (identifiant de modèle DASH) ou `dots` (« . » ou
+/// « .. » encodé).
+pub(crate) const DOWNLOAD_LOCATION_REFUSED: MsgDef = MsgDef {
+    id: "download-location-refused",
+    params: &["kind", "place", "cause", "character", "url"],
 };
 /// Téléchargement fini (message du cycle de vie) : fichier local et taille.
 pub(crate) const DOWNLOAD_DONE: MsgDef = MsgDef {
@@ -1332,6 +1342,7 @@ pub const MESSAGES: &[MsgDef] = &[
     DOWNLOAD_STALLED,
     DOWNLOAD_IS_PLAYLIST,
     DOWNLOAD_MANIFEST_BUDGET,
+    DOWNLOAD_LOCATION_REFUSED,
     DOWNLOAD_DONE,
 ];
 

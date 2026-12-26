@@ -42,7 +42,8 @@ use super::{
     Allowed, BudgetCause, Class, CopyError, LocationCause, MAX_REL_DEPTH, MAX_URI_BYTES,
     ManifestKind, Output, Planned, PlaylistUrl, REFUSED_URI, Rewritten, Seg, SpanRole,
     TemplateVars, Ticker, UriSpan, cancelled, classify, host_seg, local_walk, net_error, over,
-    percent_decode, place, refused_url, rel_segs, relative, reserved, safe_rel, same_resource, web,
+    percent_decode, place, refused_url, rel_segs, relative, remote_only, reserved, safe_rel,
+    same_resource, web,
 };
 use std::collections::HashSet;
 use std::ops::Range;
@@ -985,7 +986,7 @@ impl Rewriter<'_, '_> {
             };
             if let Place::Local(from) = &at.place {
                 let climbs = !absolute && !v.starts_with('/') && local_walk(from, &v).is_err();
-                if climbs || rel_segs(&url).is_none() {
+                if climbs || rel_segs(&url).is_none() && !remote_only(&url) {
                     return refused(url);
                 }
                 planned = planned || self.case_in_plan(m, case, &at.url, work)?;

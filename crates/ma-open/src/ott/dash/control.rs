@@ -71,7 +71,8 @@ use super::{
 };
 use crate::messages::{
     DASH_BANDWIDTH_EXCEEDED, DASH_BANDWIDTH_MEASURED, DASH_BANDWIDTH_UNCHECKED,
-    DASH_CONTROL_CAPPED, DASH_INIT_UNREACHABLE, DASH_LIVE_EDGE_MISSING, DASH_SEGMENT_UNREACHABLE,
+    DASH_CONTROL_CAPPED, DASH_INIT_UNREACHABLE, DASH_LIVE_EDGE_MISSING, DASH_REP_NOT_COPIED,
+    DASH_SEGMENT_UNREACHABLE,
 };
 use crate::ott::control::{Job, PROBE_PANIC, Pool, QUEUED, SLICE, fraction, probe_job};
 use crate::ott::hls::{MAX_MANIFEST_SEGMENTS, error_code, net_kind};
@@ -149,6 +150,7 @@ impl DashControl {
         }
         run.now = m.is_live().then(|| indexes.live_time(clock));
         run.clock = Some(clock);
+        run.local_copy = manifest.local_copy.is_some();
         let finished = run
             .phase1(opts, resolver)
             .and_then(|()| run.scan(opts.only))
@@ -197,6 +199,8 @@ impl<'a> Run<'a> {
             uncompared: 0,
             max_probes: MAX_PROBES,
             probed: 0,
+            local_copy: false,
+            to_look: MAX_PROBES,
             unread_heads: 0,
             cut_heads: 0,
             cut_inits: 0,
@@ -351,6 +355,10 @@ struct Run<'a> {
     /// Borne des segments et des têtes ([`MAX_PROBES`]), et ceux déjà comptés.
     max_probes: u64,
     probed: u64,
+    /// Le MPD est celui d'une copie locale, et les fichiers qu'il reste à y chercher au plus
+    /// ([`Run::absent_from_copy`]).
+    local_copy: bool,
+    to_look: u64,
     /// Representations dont des têtes ne sont pas lues, ou ne montrent pas d'image ; inits trop
     /// grands.
     unread_heads: u64,
@@ -549,6 +557,12 @@ impl Run<'_> {
             if only.is_some_and(|o| o != Some(r)) {
                 continue;
             }
+            if self.local_copy
+                && let Some(online) = self.absent_from_copy(&segs)?
+            {
+                self.not_copied(r, online);
+                continue;
+            }
             let t = self.targets.len();
             let container = m.container(r);
             let mut target = Target {
@@ -609,6 +623,61 @@ impl Run<'_> {
         }
         self.capped_control("segments", skipped, self.max_probes);
         Some(())
+    }
+
+    /// Representation d'une copie locale dont aucun segment n'y est : `Some(vrai)` si ses adresses
+    /// désignent encore le serveur, `Some(faux)` si leurs fichiers manquent tous (modèle partagé avec
+    /// une Representation copiée). Un seul fichier présent, init compris, et ceux qui manquent
+    /// restent des erreurs. `None` : annulé.
+    #[allow(clippy::option_option)] // annulation, puis réponse
+    fn absent_from_copy(&mut self, segs: &DashSegments) -> Option<Option<bool>> {
+        // `None` : adresse distante ; sinon le fichier est là, ou non.
+        let present = |u: &Url| match u.scheme() {
+            "http" | "https" => None,
+            "file" => Some(u.to_file_path().is_ok_and(|p| p.is_file())),
+            _ => Some(false),
+        };
+        let whole = segs.file();
+        let count = if whole.is_some() { 1 } else { segs.len() };
+        let mut online = count > 0;
+        for k in 0..count {
+            if k % 256 == 0 {
+                self.check()?;
+            }
+            // Au-delà de la borne, jugée comme une Representation copiée.
+            let Some(left) = self.to_look.checked_sub(1) else {
+                return Some(None);
+            };
+            self.to_look = left;
+            let url = whole.clone().or_else(|| segs.get(k).map(|s| s.uri));
+            match url.as_ref().map(present) {
+                Some(None) => {}
+                Some(Some(true)) => return Some(None),
+                _ => online = false,
+            }
+        }
+        if online {
+            return Some(Some(true));
+        }
+        let init = segs.init().and_then(|(u, _)| present(&u));
+        Some((count > 0 && init != Some(true)).then_some(false))
+    }
+
+    /// Constat unique d'une Representation absente de la copie locale.
+    fn not_copied(&mut self, r: RepRef, online: bool) {
+        let f = Finding {
+            pos: self.m.rep(r).pos.clone(),
+            def: &DASH_REP_NOT_COPIED,
+            severity: Severity::Info,
+            sub_family: sub::REACHABILITY,
+            params: vec![(
+                "online",
+                Param::Text(if online { "yes" } else { "no" }.to_owned()),
+            )],
+        };
+        if self.capped.admit(f.def.id) {
+            (self.sink)(ControlEvent::Message(situate(self.m, r, &f)));
+        }
     }
 
     /// Demande d'abord les index et les segments de la suite de la variante `first` ; l'ordre du MPD

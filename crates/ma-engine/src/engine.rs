@@ -80,7 +80,8 @@ use crate::api::{
     BoxGroups, BoxLocation, BoxMap, BoxSearchPage, BoxTarget, FragmentTimeline, Interleave,
 };
 use crate::api::{
-    DownloadDest, DownloadId, DownloadInfo, DownloadRequest, HlsCopyChoice, HlsCopyPlanView,
+    DashCopyChoiceView, DashCopyPlanView, DownloadDest, DownloadId, DownloadInfo, DownloadRequest,
+    HlsCopyChoice, HlsCopyPlanView,
 };
 use crate::convert;
 use crate::download::{self, Downloads};
@@ -108,6 +109,15 @@ use crate::settings::{SettingsStore, config_dir_from, normalize_extension};
 use crate::structure;
 use crate::syntax;
 use crate::transport::{self, TRACK_SLICE};
+
+/// Horloge de la copie locale d'un direct : l'heure où elle a été faite.
+struct CopyClock(ma_open::ott::MpdTime);
+
+impl DashClock for CopyClock {
+    fn now(&self) -> ma_open::ott::MpdTime {
+        self.0
+    }
+}
 
 /// Extensions ouvertes sans demander le format (détection par le contenu).
 pub const KNOWN_EXTENSIONS: &[&str] = &[
@@ -888,7 +898,15 @@ impl Core {
             return Ok((open_manifest(loc, resolver, cancel).map_err(failed)?, None));
         };
         let indexes = Arc::new(DashIndexes::default());
-        let clock = Arc::clone(&self.dash_clock);
+        // Copie d'un direct : ses fenêtres restent celles de l'heure de la copie.
+        let copied = match loc {
+            Location::File(p) => ma_open::ott::copy::read_origin(p).and_then(|o| o.at),
+            _ => None,
+        };
+        let clock: Arc<dyn DashClock> = match copied {
+            Some(at) => Arc::new(CopyClock(at)),
+            None => Arc::clone(&self.dash_clock),
+        };
         indexes.live_time(clock.as_ref());
         let manifest = open_dash_manifest_bytes(loc, read, cancel).map_err(failed)?;
         // Avant le contrôle : un serveur sans `Range` n'envoie un fichier qu'une fois.
@@ -2596,8 +2614,9 @@ impl Engine {
     /// Fini, `DownloadInfo::path` est le fichier à ouvrir par `open`. Voir `crate::download`.
     ///
     /// # Errors
-    /// `InvalidRequest { url }` : URL illisible, ou d'un autre schéma que `http`, `https`. Les
-    /// autres échecs (espace, client, réseau, place) rendent le téléchargement `failed`.
+    /// `InvalidRequest { url }` : URL illisible, ou d'un autre schéma que `http`, `https` ;
+    /// `InvalidRequest { dash }` : copies HLS et DASH demandées ensemble. Les autres
+    /// échecs (espace, client, réseau, place) rendent le téléchargement `failed`.
     // Signature fixée par le plan M8c (Tâche 9b) : la requête du contrat, passée par valeur.
     #[allow(clippy::needless_pass_by_value)]
     pub fn download_start(&self, request: DownloadRequest) -> Result<DownloadId, ApiError> {
@@ -2607,10 +2626,20 @@ impl Engine {
             .ok_or(ApiError::InvalidRequest {
                 field: RequestField::Url,
             })?;
+        let copy = match (&request.hls, &request.dash) {
+            (Some(_), Some(_)) => {
+                return Err(ApiError::InvalidRequest {
+                    field: RequestField::Dash,
+                });
+            }
+            (Some(c), None) => Some(download::LocalCopy::hls(c)),
+            (None, Some(c)) => Some(download::LocalCopy::dash(c)),
+            (None, None) => None,
+        };
         let core = &self.core;
         let entry = core
             .downloads
-            .create(&request.url, request.dest, request.hls.is_some());
+            .create(&request.url, request.dest, copy.is_some());
         let id = entry.info().id;
         download::emit(&core.hub, entry.info());
         let target = match request.dest {
@@ -2645,7 +2674,7 @@ impl Engine {
             hub: Arc::clone(&core.hub),
             journal: Arc::clone(&core.journal),
             read_timeout_ms,
-            hls: request.hls.as_ref().map(download::copy_choice),
+            copy,
         });
         Ok(id)
     }
@@ -2657,7 +2686,9 @@ impl Engine {
     ///
     /// # Errors
     /// `InvalidRequest { url }` : URL autre que `http(s)` ; `Io { net }` : lecture impossible
-    /// (`Protocol` si ce n'est pas une playlist HLS) ; `Workspace` : destination introuvable.
+    /// (`Protocol` si ce n'est pas une playlist HLS) ; `Workspace` : destination introuvable ;
+    /// `Download` : manifeste hors budget, ou emplacement que des lecteurs liraient autrement
+    /// (dossier choisi, ou adresse du serveur).
     // Signature de la table des méthodes : la requête est passée par valeur.
     #[allow(clippy::needless_pass_by_value)]
     pub fn download_plan(
@@ -2666,7 +2697,36 @@ impl Engine {
         choice: HlsCopyChoice,
         dest: DownloadDest,
     ) -> Result<HlsCopyPlanView, ApiError> {
-        let url = url::Url::parse(&url)
+        let (plan, free) = self.copy_plan(&url, download::LocalCopy::hls(&choice), dest)?;
+        Ok(download::plan_view(&plan, free))
+    }
+
+    /// Plan d'une copie locale DASH (M8d, `NET.DL.03`) : lit le MPD `url`, rend ses
+    /// Representations, l'estimation de la taille de `choice` et la place disponible dans `dest`.
+    /// Mêmes délais que [`Self::download_plan`].
+    ///
+    /// # Errors
+    /// Celles de [`Self::download_plan`] (`Protocol` si ce n'est pas un MPD).
+    // Signature de la table des méthodes : la requête est passée par valeur.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn download_plan_dash(
+        &self,
+        url: String,
+        choice: DashCopyChoiceView,
+        dest: DownloadDest,
+    ) -> Result<DashCopyPlanView, ApiError> {
+        let (plan, free) = self.copy_plan(&url, download::LocalCopy::dash(&choice), dest)?;
+        Ok(download::plan_view_dash(&plan, free))
+    }
+
+    /// Plan de la copie `copy` de `url`, et place disponible dans `dest`.
+    fn copy_plan(
+        &self,
+        url: &str,
+        copy: download::LocalCopy,
+        dest: DownloadDest,
+    ) -> Result<(ma_open::ott::copy::CopyPlan, u64), ApiError> {
+        let url = url::Url::parse(url)
             .ok()
             .filter(|u| matches!(u.scheme(), "http" | "https"))
             .ok_or(ApiError::InvalidRequest {
@@ -2678,7 +2738,7 @@ impl Engine {
             DownloadDest::Downloads => download::Target::Dir(core.user_downloads.clone()),
         };
         let client = core.http_client()?;
-        download::plan_view(&core.downloads, &client, &url, &choice, &target)
+        download::plan(&core.downloads, &client, &url, copy, &target)
     }
 
     /// Arrête le téléchargement `download` (M8c) : son fichier partiel est supprimé, l'état

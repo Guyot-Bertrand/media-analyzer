@@ -274,7 +274,7 @@ export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "
  * Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en
  * TypeScript).
  */
-export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path" | "url" | "variant" | "rendition" | "segment" | "buckets" | "playlist" | "len" | "download";
+export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path" | "url" | "variant" | "rendition" | "segment" | "buckets" | "playlist" | "len" | "download" | "dash";
 
 /**
  * Numéro d'une image dans sa piste, dans l'ordre de présentation ou de décodage.
@@ -3201,7 +3201,12 @@ url: string, dest: DownloadDest,
  * alors refusée, `download-is-playlist`). Ajout de la Tâche 9c (le contrat ne fait que
  * grandir).
  */
-hls?: HlsCopyChoice | null, };
+hls?: HlsCopyChoice | null,
+/**
+ * Copie locale DASH (`NET.DL.03`) : MPD et segments choisis, rangés de même. Avec `hls` : requête
+ * refusée. Ajout de M8d (Tâche 17).
+ */
+dash?: DashCopyChoiceView | null, };
 
 /**
  * État d'un téléchargement.
@@ -3244,20 +3249,25 @@ rate_bps: number,
  */
 path: string | null,
 /**
- * Ressources absentes (copie HLS, Tâche 9c) ; vide pour une ressource seule.
+ * Ressources absentes (copie HLS ou DASH) ; vide pour une ressource seule.
  */
 missing: Array<string>,
 /**
- * Ressources absentes d'une copie HLS finie, avec leur raison (même ordre que `missing`) ;
+ * Ressources absentes d'une copie finie, avec leur raison (même ordre que `missing`) ;
  * `null` pour une ressource seule. Ajout de la Tâche 9c, ronde 1.
  */
 missing_detail?: Array<MissingResource> | null,
 /**
- * Ressources absentes d'une copie HLS finie au-delà des 10 000 listées dans `missing` :
+ * Ressources absentes d'une copie finie au-delà des 10 000 listées dans `missing` :
  * comptées, non listées (Ruling 13) ; `null` pour une ressource seule. Ajout de la
  * Tâche 9c, ronde 3.
  */
 missing_more?: number | null,
+/**
+ * Representations d'une copie DASH finie encore lues sur le serveur (adresses restées
+ * distantes) ; `null` hors d'une telle copie. Ajout de M8d (Tâche 17).
+ */
+online?: number | null,
 /**
  * Cause d'un échec (`Failed`).
  */
@@ -3326,7 +3336,7 @@ live: boolean,
 master_rewritten?: boolean | null, };
 
 /**
- * Ressource absente d'une copie HLS (`DownloadInfo::missing_detail`).
+ * Ressource absente d'une copie (`DownloadInfo::missing_detail`).
  */
 export type MissingResource = {
 /**
@@ -3335,9 +3345,84 @@ export type MissingResource = {
 url: string, cause: MissingCause, };
 
 /**
- * Raison d'une ressource absente d'une copie HLS.
+ * Raison d'une ressource absente d'une copie.
  */
 export type MissingCause = { "type": "refused" } | { "type": "unreachable", net: NetFailure, } | { "type": "too_large", limit: number, } | { "type": "not_media" } | { "type": "name_collision" } | { "type": "unwritable" } | { "type": "unreadable" };
+
+/**
+ * Representation d'un MPD, par ses rangs dans le document (à partir de 0).
+ */
+export type DashRepKey = { period: number, aset: number, rep: number, };
+
+/**
+ * Choix d'une copie locale DASH (`NET.DL.03`).
+ */
+export type DashCopyChoiceView = {
+/**
+ * Representations à copier ; `null` : toutes les vidéos.
+ */
+reps: Array<DashRepKey> | null,
+/**
+ * Toutes les Representations audio, en plus.
+ */
+audio: boolean,
+/**
+ * Tous les sous-titres.
+ */
+text: boolean,
+/**
+ * Toutes les images (vignettes).
+ */
+images: boolean, };
+
+/**
+ * Representation proposée dans la fenêtre de choix d'une copie DASH.
+ */
+export type DashRepChoice = { key: DashRepKey,
+/**
+ * `@id` (vide s'il manque).
+ */
+id: string, kind: DashContentName,
+/**
+ * `@bandwidth` déclaré, en bit/s.
+ */
+bandwidth: number | null, resolution: [number, number] | null, lang: string | null,
+/**
+ * Retenue par le choix demandé.
+ */
+chosen: boolean, };
+
+/**
+ * Plan d'une copie DASH (`download_plan_dash`) : Representations du MPD (toutes, choisies ou non),
+ * estimation de la taille des choisies et place disponible dans la destination.
+ */
+export type DashCopyPlanView = { reps: Array<DashRepChoice>,
+/**
+ * Σ `@bandwidth` × durée / 8 des Representations choisies, audio compris, en octets ; taille
+ * annoncée du fichier d'une Representation en `SegmentBase`, si le serveur la donne.
+ */
+estimate_bytes: number,
+/**
+ * Place disponible, comme `HlsCopyPlanView::free_bytes`.
+ */
+free_bytes: number,
+/**
+ * MPD en direct : la copie sera un instantané.
+ */
+live: boolean,
+/**
+ * Le MPD copié sera réécrit (adresses, encodage) ; son original est gardé sous `<nom>.orig`.
+ */
+mpd_rewritten: boolean,
+/**
+ * Éléments `xlink:href` : ni résolus ni copiés.
+ */
+xlinks: number,
+/**
+ * Representations choisies que la copie lira encore sur le serveur : elle ne sera pas lisible
+ * entièrement hors ligne.
+ */
+online: number, };
 
 /**
  * `open` : ouvre `path` (chaîne UTF-8 ; format imposé par `format`, sinon détecté).
@@ -3743,6 +3828,13 @@ export type DownloadInfoRequest = { download: DownloadId, };
 export type DownloadPlanRequest = { url: string, choice: HlsCopyChoice, dest: DownloadDest, };
 
 /**
+ * `download_plan_dash` (M8d, NET.DL.03) : lit le MPD `url` (une requête, et la taille annoncée des
+ * fichiers entiers), rend ses Representations, l'estimation de la taille de `choice` et la place
+ * disponible dans `dest` ; délai borné.
+ */
+export type DownloadDashPlanRequest = { url: string, choice: DashCopyChoiceView, dest: DownloadDest, };
+
+/**
  * `frame_pixels` : octets de l'image d'un ticket, hors JSON.
  */
 export type FramePixelsRequest = { session: SessionId, ticket: FrameTicket, };
@@ -3824,6 +3916,7 @@ export type EngineMethods = {
   download_cancel: { request: DownloadCancelRequest, response: null },
   download_info: { request: DownloadInfoRequest, response: DownloadInfo },
   download_plan: { request: DownloadPlanRequest, response: HlsCopyPlanView },
+  download_plan_dash: { request: DownloadDashPlanRequest, response: DashCopyPlanView },
 };
 
 /**

@@ -13,16 +13,15 @@
 // dit, `master_rewritten` : variante, rendu ou playlist I-frame non choisis, URI absolue…) : il
 // n'est pas copié octet pour octet (dit sous le choix, Ruling 33). Entrée lance (hors d'une case), Échap ferme, focus piégé puis rendu.
 import type { DownloadDest, HlsCopyChoice, HlsCopyPlanView, HlsVariantChoice } from "@contract";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { asFailure } from "../../api/errors";
 import { formatBytes, formatRate } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useClient } from "../../store/context";
 import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
-import { useFailureText } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { useCopyEstimate, useCopyList } from "./useCopyEstimate";
 import "../ErrorDialog/ErrorDialog.css";
 import "../OpenUrlDialog/OpenUrlDialog.css";
 import "./HlsCopyDialog.css";
@@ -37,19 +36,11 @@ export function formatClock(seconds: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
-/** Délai entre le dernier changement du choix et la demande de son estimation (revue I2). */
-export const ESTIMATE_DEBOUNCE_MS = 300;
-
 /** Choix envoyé au moteur : toutes cochées ⇒ `null` (toutes, maître copié tel quel). */
 function choiceOf(variants: readonly HlsVariantChoice[], checked: ReadonlySet<number>, audio: boolean, iframe: boolean): HlsCopyChoice {
   const all = variants.length > 0 && variants.every((v) => checked.has(v.rank));
   return { variants: all ? null : variants.filter((v) => checked.has(v.rank)).map((v) => v.rank), audio, iframe };
 }
-
-type Plan =
-  | { status: "pending" }
-  | { status: "ready"; view: HlsCopyPlanView }
-  | { status: "failed"; message: string; detail: string | null };
 
 export function HlsCopyDialog({
   url,
@@ -68,27 +59,11 @@ export function HlsCopyDialog({
   const l = useLocale() === "en" ? "en" : "fr";
   const id = useId();
   const client = useClient();
-  const failureText = useFailureText();
   const dialog = useRef<HTMLDivElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
-  /** Variantes proposées (plan du choix vide) ; `null` tant qu'il n'est pas rendu. */
-  const [list, setList] = useState<Plan>({ status: "pending" });
-  /** Dernière estimation rendue, et le choix (`choiceKey`) qu'elle estime. */
-  const [estimated, setEstimated] = useState<{ key: string; plan: Plan } | null>(null);
   const [checked, setChecked] = useState<ReadonlySet<number>>(new Set());
   const [audio, setAudio] = useState(true);
   const [iframe, setIframe] = useState(false);
-  /** Une estimation est en vol ; choix à estimer maintenant ; fenêtre encore montée. */
-  const inFlight = useRef(false);
-  const latest = useRef<string | null>(null);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
-
   useEffect(() => {
     const before = document.activeElement;
     closeButton.current?.focus();
@@ -96,62 +71,17 @@ export function HlsCopyDialog({
   }, []);
 
   // Liste des variantes : plan d'un choix vide (rendu même au-delà du budget du manifeste).
-  useEffect(() => {
-    let live = true;
-    client.call("download_plan", { url, choice: { variants: [], audio: false, iframe: false }, dest }).then(
-      (view) => {
-        if (!live) return;
-        setList({ status: "ready", view });
-        setChecked(new Set(view.variants.map((v) => v.rank)));
-      },
-      (e: unknown) => {
-        if (!live) return;
-        const f = failureText(asFailure(e));
-        setList({ status: "failed", ...f });
-      },
-    );
-    return () => {
-      live = false;
-    };
-    // Une seule lecture par fenêtre : `failureText` change avec la langue, pas le plan.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, url, dest]);
+  const planOf = (choice: HlsCopyChoice): Promise<HlsCopyPlanView> => client.call("download_plan", { url, choice, dest });
+  const list = useCopyList(
+    `${dest} ${url}`,
+    () => planOf({ variants: [], audio: false, iframe: false }),
+    (view) => setChecked(new Set(view.variants.map((v) => v.rank))),
+  );
 
   const variants = list.status === "ready" ? list.view.variants : [];
   const choice = choiceOf(variants, checked, audio, iframe);
   const none = list.status === "ready" && choice.variants !== null && choice.variants.length === 0;
-  const choiceKey = JSON.stringify(choice);
-
-  // Estimation du choix courant (revue I2) : chaque `download_plan` relit les playlists (jusqu'à
-  // une minute, sans annulation) ; un seul est donc en vol, demandé `ESTIMATE_DEBOUNCE_MS` après
-  // le dernier changement du choix. Une réponse ne vaut que pour le choix courant ; sinon, le
-  // choix courant est demandé à son tour. En attente tant qu'aucune réponse n'estime ce choix.
-  const wanted = list.status === "ready" && !none ? choiceKey : null;
-  const send = useRef<(key: string) => void>(() => undefined);
-  useLayoutEffect(() => {
-    send.current = (key: string): void => {
-      inFlight.current = true;
-      const settle = (plan: Plan): void => {
-        inFlight.current = false;
-        if (!alive.current) return;
-        if (key === latest.current) setEstimated({ key, plan });
-        else if (latest.current !== null) send.current(latest.current);
-      };
-      client.call("download_plan", { url, choice: JSON.parse(key) as HlsCopyChoice, dest }).then(
-        (view) => settle({ status: "ready", view }),
-        (e: unknown) => settle({ status: "failed", ...failureText(asFailure(e)) }),
-      );
-    };
-  });
-  useEffect(() => {
-    latest.current = wanted;
-    if (wanted === null) return;
-    const timer = window.setTimeout(() => {
-      if (!inFlight.current) send.current(wanted);
-    }, ESTIMATE_DEBOUNCE_MS);
-    return () => window.clearTimeout(timer);
-  }, [wanted]);
-  const estimate: Plan = estimated !== null && estimated.key === choiceKey ? estimated.plan : { status: "pending" };
+  const estimate = useCopyEstimate(list.status === "ready" && !none ? choice : null, planOf);
 
   const plan = estimate.status === "ready" ? estimate.view : null;
   const unknown = plan !== null && plan.estimate_bytes === 0;

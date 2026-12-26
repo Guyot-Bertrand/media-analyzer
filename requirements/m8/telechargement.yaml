@@ -71,6 +71,11 @@
     - "Éléments xlink : non résolus ni téléchargés (M14) ; un message l'indique."
     - "MPD dynamique : instantané avec avertissement (M14) ; ContentProtection : segments copiés chiffrés, jamais déchiffrés."
     - Segments absents, progression, annulation, reprise, parallélisme, délais et règle « une ressource distante ne désigne jamais un fichier local » suivent NET.DL.02.
+    - Une Representation non choisie n'est pas copiée ; la fenêtre le dit avant la copie, et la copie rouverte donne pour elle un seul message d'information. Un fichier manquant d'une Representation copiée reste une erreur.
+    - Une Representation dont une adresse reste distante (par exemple une requête qui change à chaque segment) est comptée ; la fenêtre et le bilan disent que la copie n'est pas entièrement hors ligne.
+    - "Un emplacement que d'autres lecteurs liraient autrement (« ? », « # », « \\ »…), dans le dossier choisi ou l'adresse du serveur, est refusé dès la fenêtre de copie, avec sa cause ; de même pour HLS."
+    - "Limite : une copie déplacée ou renommée ensuite vers un dossier dont le nom contient « # », « ? » ou « &…; » n'est plus lue correctement par FFmpeg, qui peut alors ouvrir un fichier hors de la copie."
+    - "Limite acceptée par le porteur (2026-12-26) : pour une destination dont le nom contient « & » ou « $$ », FFmpeg peut lire un dossier voisin (« Tom & Jerry » lu « Tom  Jerry ») au lieu de la copie, si ce dossier existe déjà."
   levels: [unit, ui]
   source: demande du porteur du 2026-12-23 ; plan M8d (tâche ajoutée)
   status: validated

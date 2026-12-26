@@ -504,19 +504,43 @@ download-dir-unknown = Downloads folder not found: it could not be determined. C
 download-length-mismatch = Download interrupted: { $received } bytes received out of { $expected } announced; the partial file is deleted.
 download-stalled = Download interrupted: no data received for { $ms } ms (network settings read timeout); the partial file is deleted.
 download-is-playlist = This address is { $kind ->
-        [dash] a DASH manifest: it opens directly from the server
+        [dash] a DASH manifest: it opens directly from the server, or through the DASH local copy (MPD and segments)
         [hls] an HLS playlist: it opens directly from the server, or through the HLS local copy (playlist and segments)
        *[other] a playlist or a manifest: it opens directly from the server
     }, not as a single downloaded file. The downloaded file is deleted.
 download-manifest-budget = Copy not possible: { $cause ->
-        [rewrite] a rewritten playlist exceeds the manifest writing budget.
+        [rewrite] { $kind ->
+            [dash] the rewritten MPD exceeds the manifest writing budget.
+           *[hls] a rewritten playlist exceeds the manifest writing budget.
+        }
         [uris] a playlist line carries too many URIs.
+        [uris_element] an MPD element carries too many URIs.
         [plan] the copy plan (addresses and local paths) exceeds the manifest budget.
         [dirs] the copy would create too many folders.
-       *[other] the playlists exceed the manifest reading budget (at most { $playlists } playlists, { $text } bytes of text and { $segments } segments).
+       *[other] { $kind ->
+            [dash] the MPD exceeds the manifest reading budget (at most { $text } bytes of text and { $segments } segments).
+           *[hls] the playlists exceed the manifest reading budget (at most { $playlists } playlists, { $text } bytes of text and { $segments } segments).
+        }
     }{ $fewer ->
-        [yes] {" "}Choose fewer variants.
+        [yes] {" "}{ $kind ->
+            [dash] Choose fewer Representations.
+           *[hls] Choose fewer variants.
+        }
        *[no] {""}
+    }
+download-location-refused = Copy not possible: { $place ->
+        [folder] the chosen folder
+       *[address] the server address
+    } { $cause ->
+        [character] contains the character "{ $character }", which other readers take for the end or a part of an address
+        [identifier] contains a DASH template identifier (a name between two dollar signs), which other readers replace
+       *[dots] contains a folder that reads as "." or ".."
+    }. { $kind ->
+        [dash] The MPD "{ $url }" would be misread there.
+       *[hls] The playlist "{ $url }" would be misread there.
+    }{ $place ->
+        [folder] {" "}Choose another destination.
+       *[address] {""}
     }
 download-done = Download finished: { $path } ({ $bytes } bytes).
 
@@ -825,6 +849,10 @@ dash-index-unreachable = sidx index not read ({ $uri }): { $error ->
         [cancelled] read cancelled
         [refused] address refused (a remote manifest does not designate local files)
        *[unreachable] server unreachable
+    }.
+dash-rep-not-copied = Representation not copied: { $online ->
+        [yes] its segments are still read from the server, they are not checked in the local copy
+       *[no] none of its segments is in the local copy
     }.
 dash-segment-unreachable = Segment { $segment } unreachable: { $error ->
         [status] the server answered with HTTP status { $status }

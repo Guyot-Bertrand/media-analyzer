@@ -62,7 +62,7 @@ pub use uris::{
     mpd_uris_cancellable, path_safe_id, reads_as_file, uri_value,
 };
 pub use url::Url;
-pub use xml::{decode, is_mpd};
+pub use xml::{declare_utf8, decode, is_mpd};
 
 /// Taille maximale d'un MPD, en octets : la valeur de `ma_net::MAX_TEXT_BYTES` (`ma-dash` ne
 /// dépend pas de `ma-net` ; l'égalité est vérifiée dans `ma-open`).
