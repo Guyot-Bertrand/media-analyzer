@@ -24,7 +24,7 @@ import "./WelcomeScreen.css";
 
 /** Rubriques du panneau « Formats et analyses disponibles » (clés `welcome-mod-*`). */
 const MODULES: readonly { title: string; items: readonly string[] }[] = [
-  { title: "welcome-formats-containers", items: ["ts", "es", "mp4", "hls", "audio"] },
+  { title: "welcome-formats-containers", items: ["ts", "es", "mp4", "hls", "dash", "audio"] },
   { title: "welcome-formats-analyses", items: ["structure", "tr", "syntax", "image", "report"] },
 ];
 

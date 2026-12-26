@@ -55,7 +55,7 @@ import { VariantsSummary } from "../VariantsSummary/VariantsSummary";
 import { ManifestView } from "../ManifestView/ManifestView";
 import { useReconstructed } from "../ManifestView/useReconstructed";
 import type { ReportOtt } from "../ReportTable/ReportTable";
-import { analysisPending } from "../../store/app";
+import { manifestKept } from "../../store/app";
 import { ThumbnailBar, type NavActions } from "../ThumbnailBar/ThumbnailBar";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { VideoView } from "../VideoView/VideoView";
@@ -238,16 +238,17 @@ export function AppShell(): JSX.Element {
   // Manifeste (UI.SEG.TAB.01) : onglet Variantes, et Segments dès qu'une variante ou un rendu est
   // analysé. Pendant l'attente d'une reconstitution, le moteur sert l'arbre du manifeste : la
   // synthèse des variantes reste affichée (attente et « Annuler » sur la ligne de la variante). Les
-  // onglets et la vue restent aussi entre `closed` de la session d'avant et l'arbre de la nouvelle.
-  const waitingVariant = useApp(analysisPending);
-  const manifest = root?.kind.type === "manifest" && (sessionReady || waitingVariant) ? root : null;
+  // onglets et la vue restent aussi entre `closed` de la session d'avant et l'arbre de la nouvelle, et
+  // sous le dialogue d'une analyse en échec.
+  const kept = useApp(manifestKept);
+  const manifest = root?.kind.type === "manifest" && (sessionReady || kept) ? root : null;
   const analyzedNode = manifest === null || !ready ? null : analyzedOf(manifest);
   // Source ISO BMFF (M8b) : onglets et onglet par défaut de `Main.dc.html`.
   const source = bmffSource(root);
-  // Le moteur ne lit que la table des segments : Representation audio, ou vidéo d'un MPD sans média
+  // Le moteur ne lit que la table des segments : Representation audio, ou variante sans média
   // lisible (racine `other`, le lecteur du manifeste, au lieu d'un flux ou d'un MP4).
   const noMedia = useApp((s) => s.session?.file?.root.type === "other");
-  const tableRep = isDashRendition(analyzedNode) || (isDash(manifest) && noMedia) ? (analyzedNode?.id ?? null) : null;
+  const tableRep = isDashRendition(analyzedNode) || (manifest !== null && noMedia) ? (analyzedNode?.id ?? null) : null;
   const tabs = tabsFor({ kind }, MVP_TABS, manifest === null ? null : { analyzed: analyzedNode !== null, tableOnly: tableRep !== null, dash: isDash(manifest) }, source);
   const tabLeds = useTabLeds(ready ? sessionId : null);
   const leds = {
@@ -264,9 +265,12 @@ export function AppShell(): JSX.Element {
     setChosenTab(viewRequest.tab);
   }
   // Representation d'un MPD sans autre contenu que sa table, tout juste analysée : l'onglet choisi
-  // avant cède à ses segments, premier onglet (DASH.VAR.03) ; un choix fait ensuite est gardé.
+  // avant cède à ses segments, premier onglet (DASH.VAR.03) ; un choix fait ensuite est gardé, retour
+  // d'une autre analyse (annulée, en échec) compris : rien n'est jugé pendant l'attente, ni avant que
+  // le fichier de la session soit connu.
   const [seenTable, setSeenTable] = useState<string | null>(null);
-  if (tableRep !== seenTable) {
+  const settled = ready && session.file !== null;
+  if (settled && tableRep !== seenTable) {
     setSeenTable(tableRep);
     if (tableRep !== null) setChosenTab(null);
   }

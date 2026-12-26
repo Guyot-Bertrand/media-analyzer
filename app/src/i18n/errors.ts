@@ -172,6 +172,7 @@ export function errorMessage(e: ApiError | TransportFailure): ErrorText {
     case "unknown_job":
       return none("err-unknown-job");
     case "invalid_request":
+      if (e.field === "download") return none("err-unknown-download");
       return { id: "err-invalid-request", args: { field: e.field } };
     case "cancelled":
       return none("err-cancelled");

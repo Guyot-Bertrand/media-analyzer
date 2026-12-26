@@ -323,7 +323,8 @@ export const LED_OF_STATE: Record<NodeState, LedState> = {
  */
 export function rowLed(row: TreeRow): LedState | null {
   if (row.node === null) return null;
-  if (row.node.kind.type === "variant" && row.node.kind.error !== null) return "err";
+  const k = row.node.kind;
+  if ((k.type === "variant" || k.type === "rendition") && k.error != null) return "err";
   return LED_OF_STATE[row.node.state];
 }
 

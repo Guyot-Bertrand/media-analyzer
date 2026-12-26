@@ -39,7 +39,9 @@
 // format (`HlsCopyDialog`, `DashCopyDialog`), sans avertissement ; fermer cette fenêtre rend « Ouvrir
 // une URL » avec l'URL et la case cochée (Ruling 38 m11 de M8c). Le panneau de progression
 // (`DownloadPanel`) suit `Event::Download` (store `downloads`) ; « Annuler » envoie `download_cancel`
-// (dès que l'identifiant est connu). Fini, le fichier ou le manifeste local s'ouvre (`open`) et entre
+// (dès que l'identifiant est connu). Son état est relu (`download_info`) après une coupure de la liaison,
+// un `resync` et une annulation : une fin dont l'événement s'est perdu ne laisse pas le panneau ouvert
+// pour toujours ; un téléchargement que le moteur ne connaît plus est dit dans « Ouvrir une URL ». Fini, le fichier ou le manifeste local s'ouvre (`open`) et entre
 // aux récents avec l'URL d'origine (`RecentFile.origin`, infobulle) ; une copie aux ressources
 // absentes, ou lue en ligne (DASH), garde le panneau ouvert pour le dire. Échec (refus de
 // `download_start` ou état `failed`) : « Ouvrir une URL » revient avec l'URL, case cochée (Ruling 31),
@@ -49,6 +51,7 @@
 import type { DashCopyChoiceView, DownloadDest, DownloadId, FormatChoice, HlsCopyChoice, OpenRequest, SessionId } from "@contract";
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -229,6 +232,7 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     const asked = ++attempt.current;
     setDialog(null);
     setUrlDialog(null);
+    setCopyDialog(null);
     setRejected(null);
     setOpened(null);
     setAsking(shown);
@@ -314,11 +318,8 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   const cancelDownload = (): void => {
     const d = download;
     if (d === null) return;
-    if (d.id === null) {
-      setDownload({ ...d, cancel: true });
-      return;
-    }
-    client.call("download_cancel", { download: d.id }).catch((e: unknown) => console.error("download cancel failed", e));
+    if (d.id === null) setDownload({ ...d, cancel: true });
+    else cancelRun(d.id);
   };
 
   const openUrl = (raw: string): void => {
@@ -365,12 +366,48 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     );
   };
 
+  /** Le moteur ne connaît plus le téléchargement suivi : panneau fermé, échec dit avec l'URL gardée. */
+  const lostDownload = (id: DownloadId, failure: Failure): void => {
+    if (download?.id !== id) return;
+    setDownload(null);
+    setUrlDialog({ initial: download.url, failure });
+  };
+
   // Gestionnaires lus par les abonnements, pris une fois : toujours ceux du dernier rendu.
-  const latest = useRef({ open, drop });
+  const latest = useRef({ open, drop, lostDownload });
   useLayoutEffect(() => {
-    latest.current = { open, drop };
+    latest.current = { open, drop, lostDownload };
   });
+  /**
+   * Refus du moteur sur le téléchargement `id` : il ne le connaît plus (relancé, ou fini depuis
+   * longtemps). Un échec de la liaison est seulement journalisé : la reconnexion relit.
+   */
+  const refusedRun = useCallback((id: DownloadId, what: string, e: unknown): void => {
+    if (e instanceof EngineFailure) latest.current.lostDownload(id, e);
+    else console.error(what, e);
+  }, []);
+  /** Relit l'état du téléchargement `id` : sa fin a pu être perdue avec la liaison. */
+  const rereadRun = useCallback(
+    (id: DownloadId): void => {
+      client.call("download_info", { download: id }).then(
+        (read) => store.getState().applyEvent({ type: "download", info: read }),
+        (e: unknown) => refusedRun(id, "download read failed", e),
+      );
+    },
+    [client, store, refusedRun],
+  );
+  /** Annule `id`, puis relit son état : déjà fini, il n'émettrait plus rien. */
+  const cancelRun = useCallback(
+    (id: DownloadId): void => {
+      client.call("download_cancel", { download: id }).then(
+        () => rereadRun(id),
+        (e: unknown) => refusedRun(id, "download cancel failed", e),
+      );
+    },
+    [client, rereadRun, refusedRun],
+  );
   const downloadDest = useApp((s) => s.prefs.downloadDest);
+  const forgetCredentials = useApp((s) => s.prefs.forgetUrlCredentials);
   /** Échec d'un téléchargement, tel que le dialogue d'URL le dit. */
   const downloadFailure = (f: Failure): DownloadFailureText => {
     const { message, detail } = failureText(f);
@@ -417,10 +454,26 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   const pendingCancel = download?.cancel === true;
   const info = useApp((s) => (runId === null ? null : (s.downloads[runId] ?? null)));
   useEffect(() => {
-    if (runId !== null && pendingCancel) {
-      client.call("download_cancel", { download: runId }).catch((e: unknown) => console.error("download cancel failed", e));
-    }
-  }, [client, runId, pendingCancel]);
+    if (runId !== null && pendingCancel) cancelRun(runId);
+  }, [cancelRun, runId, pendingCancel]);
+  // Événements perdus (liaison coupée puis rétablie, file du moteur débordée) : état relu tant que la
+  // fin n'est pas connue. L'état de liaison donné à l'abonnement même n'est pas un rétablissement.
+  const following = runId !== null && (info === null || info.state === "running");
+  useEffect(() => {
+    if (!following) return;
+    let subscribed = false;
+    const offConnection = client.onConnection((up) => {
+      if (up && subscribed) rereadRun(runId);
+    });
+    subscribed = true;
+    const offEvent = client.onEvent((e) => {
+      if (e.type === "resync") rereadRun(runId);
+    });
+    return () => {
+      offConnection();
+      offEvent();
+    };
+  }, [client, following, runId, rereadRun]);
   // Fin vue une fois par téléchargement (pendant le rendu : état dérivé des événements).
   const [seenEnd, setSeenEnd] = useState<DownloadId | null>(null);
   /** Fichier ou manifeste local à ouvrir (fin d'un téléchargement), numéroté. */
@@ -632,6 +685,7 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
           failure={urlDialog.failure === undefined ? null : downloadFailure(urlDialog.failure)}
           onDestChange={(d) => store.getState().updatePrefs({ downloadDest: d })}
           onDownload={downloadUrl}
+          forgetCredentials={forgetCredentials}
         />
       )}
       {copyDialog?.kind === "hls" && (

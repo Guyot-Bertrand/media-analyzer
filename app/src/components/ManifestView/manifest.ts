@@ -3,6 +3,7 @@
 // repliables et masquables) et coloration des balises HLS. Le texte n'est jamais modifié, ni à
 // l'affichage ni à la copie (identifiants des URI compris : l'outil sert au diagnostic).
 import type { ManifestLine, ManifestRef, StructureNode } from "@contract";
+import { isDash } from "../StructureTree/dash";
 import { bandwidthLabel } from "../StructureTree/tree";
 
 /** Clé d'une playlist (comme les paramètres `playlist` du moteur). */
@@ -54,7 +55,7 @@ type T = (id: string, args?: Record<string, string | number>) => string;
  * vue et position des messages du rapport. Jamais d'URL.
  */
 export function playlistName(ref: ManifestRef, manifest: StructureNode | null, t: T, l: "fr" | "en"): string {
-  if (ref.type === "master") return t("manifest-pl-master");
+  if (ref.type === "master") return isDash(manifest) ? "MPD" : t("manifest-pl-master");
   const node =
     manifest?.children.find((c) =>
       ref.type === "variant"

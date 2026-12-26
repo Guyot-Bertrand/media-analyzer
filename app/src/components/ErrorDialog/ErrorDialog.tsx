@@ -26,7 +26,8 @@ function titleId(error: EngineFailure | TransportFailure): string {
     case "io":
       return "dlg-unreadable-title";
     case "unsupported":
-      return "dlg-unsupported-title";
+      // Le format n'y est pour rien : la copie locale n'a pas ces fichiers.
+      return error.error.reason === "not_copied" ? "dlg-not-copied-title" : "dlg-unsupported-title";
     case "manifest":
       return "dlg-manifest-title";
     default:

@@ -254,6 +254,14 @@ export function failedVariant(s: Pick<AppState, "variantRequest" | "sessionId" |
   return mine ? r : null;
 }
 
+/**
+ * L'écran du manifeste est gardé sans session prête : analyse en attente, ou en échec (dit dans un
+ * dialogue) tant que l'utilisateur n'en est pas revenu.
+ */
+export function manifestKept(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): boolean {
+  return analysisPending(s) || failedVariant(s) !== null;
+}
+
 export interface AppState {
   /**
    * `connecting` jusqu'au premier état appris du transport ; `taken-over` : un autre onglet a pris

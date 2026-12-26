@@ -81,6 +81,20 @@ test("one row per variant and rendition; the 404 variant is red without a button
   expect(within(screen.getAllByTestId("vs-rendition")[0] as HTMLElement).queryByRole("button")).toBeNull();
 });
 
+test("a rendition whose playlist is unreachable is red and says why, like a variant", async () => {
+  covers("UI.SEG.TAB.01");
+  const value = syntheticVariantsSummary();
+  const first = value.renditions[0];
+  if (first === undefined) throw new Error("rendu absent");
+  first.error = "timeout";
+  const transport = engine().transport.on("variants", (r) => ({ type: "ready", session: r.session, value }));
+  renderWithApp(<VariantsSummary />, { transport, state: READY });
+  const r = (await screen.findAllByTestId("vs-rendition"))[0] as HTMLElement;
+  expect(r).toHaveAttribute("data-led", "err");
+  expect(within(r).getByTestId("vs-error")).toHaveTextContent("injoignable (délai dépassé)");
+  expect(screen.getByTestId("vs-counts")).toHaveTextContent("2 injoignables");
+});
+
 test("« Analyser » goes through the store: same wait, Cancel focused, cancel returns to the variant analyzed before", async () => {
   covers("UI.SEG.TAB.01");
   const e = engine();
@@ -113,6 +127,42 @@ test("« Analyser » goes through the store: same wait, Cancel focused, cancel r
   });
   await waitFor(() => expect(screen.getByTestId("variants-summary").contains(document.activeElement)).toBe(true));
   expect(document.body).not.toHaveFocus();
+});
+
+test("the rows stay from the closed session to the new one, and no analysis starts before the summary read at ready", async () => {
+  covers("UI.SEG.TAB.01");
+  const e = engine();
+  let release: () => void = () => undefined;
+  let gate: Promise<void> | null = null;
+  e.transport.on("variants", async (r) => {
+    if (gate !== null) await gate;
+    return { type: "ready", session: r.session, value: syntheticVariantsSummary() };
+  });
+  const { transport } = renderWithApp(<VariantsSummary />, { transport: e.transport, state: READY });
+  await waitFor(() => expect(screen.getAllByTestId("vs-variant")).toHaveLength(4));
+  const emit = (session: number, state: "closed" | "ready"): Promise<void> =>
+    act(async () => {
+      transport.emit({ type: "session", session, state, error: null });
+      await Promise.resolve();
+    });
+  fireEvent.click(within(row(2)).getByTestId("vs-analyze"));
+  await emit(1, "closed");
+  expect(screen.getAllByTestId("vs-variant")).toHaveLength(4);
+  const id = await e.opening();
+  expect(screen.getAllByTestId("vs-variant")).toHaveLength(4);
+  await e.answer();
+  await waitFor(() => expect(transport.calls.filter((c) => c.method === "variants").map((c) => c.request)).toContainEqual({ session: id }));
+  gate = new Promise<void>((resolve) => (release = resolve));
+  await emit(id, "ready");
+  const analyses = (): number => transport.calls.filter((c) => c.method === "analyze_variant").length;
+  expect(within(row(1)).getByTestId("vs-analyze")).toHaveAttribute("aria-disabled", "true");
+  fireEvent.click(within(row(1)).getByTestId("vs-analyze"));
+  expect(analyses()).toBe(1);
+  await act(async () => {
+    release();
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(within(row(1)).getByTestId("vs-analyze")).not.toHaveAttribute("aria-disabled"));
 });
 
 test("a refused analysis is told, and the button keeps the focus", async () => {

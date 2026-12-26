@@ -262,6 +262,19 @@ describe("URL in the recents", () => {
     expect(stat).not.toHaveBeenCalled();
   });
 
+  test("the tips say what the recents keep: credentials, or not with the setting", async () => {
+    covers("UI.URL.01");
+    for (const forget of [false, true]) {
+      const { unmount } = renderApp(new FakeTransport(), { recent: [urlRecent("https://cdn.lab/a/master.m3u8")], forgetUrlCredentials: forget });
+      const said = forget ? "ses identifiants ne sont pas mémorisés" : "mémorisée telle que saisie, identifiants compris";
+      fireEvent.focus(screen.getByTestId("recent-row"));
+      await waitFor(() => expect(document.body.textContent + [...document.querySelectorAll("[data-tip]")].map((x) => x.getAttribute("data-tip")).join()).toContain(said));
+      fireEvent.keyDown(document.body, CTRL_U);
+      expect(document.body.textContent + [...document.querySelectorAll("[data-tip]")].map((x) => x.getAttribute("data-tip")).join()).toContain(`Choisir cette URL${forget ? "\u00a0; " : ", "}${said}`);
+      unmount();
+    }
+  });
+
   test("picked in the URL dialog, the recent fills the field with the whole URL", () => {
     covers("UI.URL.01");
     renderApp(new FakeTransport(), { recent: [urlRecent("https://u:p@cdn.lab/a/master.m3u8?token=t0k")] });

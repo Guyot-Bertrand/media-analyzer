@@ -10,22 +10,23 @@ import { WelcomeScreen } from "./components/WelcomeScreen/WelcomeScreen";
 import { I18nProvider } from "./i18n/I18nProvider";
 import { resolveLocale, windowSystemLanguages, type RenderLocale } from "./i18n/locale";
 import { EngineFailure } from "./api/errors";
-import { analysisPending, failedVariant } from "./store/app";
+import { failedVariant, manifestKept } from "./store/app";
 import { useApp, useAppStore, useHostInfoLoader } from "./store/context";
 import { useTheme } from "./theme";
 
 /**
  * Écran principal avec un fichier prêt, accueil sinon. Un autre fichier ouvert depuis l'écran
  * principal le garde jusqu'à l'issue de l'ouverture (l'état des vues, filtres du rapport compris,
- * n'est pas perdu) ; un échec ou un format à choisir ramène à l'accueil.
+ * n'est pas perdu) ; un échec ou un format à choisir ramène à l'accueil. L'échec d'une variante du
+ * manifeste ouvert, lui, garde l'écran principal sous son dialogue.
  */
 function Screens(): React.JSX.Element {
   const flow = useOpenFlow();
   const state = useApp((s) => s.session?.state ?? "idle");
   const [wasMain, setWasMain] = useState(false);
-  // Analyse d'une variante en attente de sa reconstitution : l'arbre du manifeste reste là.
-  const waiting = useApp(analysisPending);
-  const main = state === "ready" || (wasMain && (flow.opening !== null || waiting));
+  // Analyse d'une variante en attente de sa reconstitution, ou en échec : l'arbre du manifeste reste là.
+  const kept = useApp(manifestKept);
+  const main = state === "ready" || (wasMain && (flow.opening !== null || kept));
   if (main !== wasMain) setWasMain(main);
   return (
     <>

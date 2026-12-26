@@ -38,6 +38,14 @@ function renderApp(transport: FakeTransport) {
   return renderWithApp(<App />, { transport, host: fakeHost, state: { settings: syntheticSettings() } });
 }
 
+/** Réponses de l'instantané que le client lit après une reconnexion. */
+function snapshot(transport: FakeTransport): FakeTransport {
+  return transport
+    .on("session", () => ({ session: null, state: "idle", file: null, error: null, suggested: null }))
+    .on("lifecycle", () => ({ messages: [], purged: null }) as never)
+    .on("settings", () => syntheticSettings());
+}
+
 /** « Ouvrir une URL », case cochée, `url` lancée. */
 function startDownload(url: string): void {
   fireEvent.keyDown(document.body, CTRL_U);
@@ -49,7 +57,10 @@ function startDownload(url: string): void {
 describe("download panel", () => {
   test("progress shows bytes, total, rate; cancel calls download_cancel", async () => {
     covers("NET.DL.01");
-    const transport = new FakeTransport().on("download_start", () => 4).on("download_cancel", () => null);
+    const transport = new FakeTransport()
+      .on("download_start", () => 4)
+      .on("download_cancel", () => null)
+      .on("download_info", () => info(4));
     renderApp(transport);
     const origin = screen.getByTestId("welcome-open-url");
     origin.focus();
@@ -68,7 +79,7 @@ describe("download panel", () => {
     expect(within(panel).getByTestId("download-bytes")).toHaveTextContent("2,00 Mo reçus (taille inconnue)");
     expect(within(panel).getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
     fireEvent.click(within(panel).getByTestId("download-cancel"));
-    await waitFor(() => expect(transport.calls.at(-1)).toEqual({ method: "download_cancel", request: { download: 4 } }));
+    await waitFor(() => expect(transport.calls).toContainEqual({ method: "download_cancel", request: { download: 4 } }));
     act(() => transport.emit({ type: "download", info: info(4, { state: "cancelled" }) }));
     await waitFor(() => expect(screen.queryByTestId("download-panel")).toBeNull());
     // Rien n'est ouvert ; le focus revient à l'élément d'origine.
@@ -81,7 +92,8 @@ describe("download panel", () => {
     let answer: (id: number) => void = () => undefined;
     const transport = new FakeTransport()
       .on("download_start", () => new Promise<number>((r) => (answer = r)))
-      .on("download_cancel", () => null);
+      .on("download_cancel", () => null)
+      .on("download_info", () => info(5));
     renderApp(transport);
     startDownload("https://cdn.lab/x.ts");
     const panel = await screen.findByTestId("download-panel");
@@ -92,7 +104,82 @@ describe("download panel", () => {
       answer(5);
       await Promise.resolve();
     });
-    await waitFor(() => expect(transport.calls.at(-1)).toEqual({ method: "download_cancel", request: { download: 5 } }));
+    await waitFor(() => expect(transport.calls).toContainEqual({ method: "download_cancel", request: { download: 5 } }));
+  });
+
+  test("an end lost with the link is read again on reconnection and on resync, and the file opens", async () => {
+    covers("NET.DL.01");
+    for (const back of ["connection", "resync"] as const) {
+      const transport = snapshot(new FakeTransport())
+        .on("download_start", () => 4)
+        .on("open", () => new Promise<number>(() => undefined))
+        .on("download_info", () => info(4, { state: "done", received: 10, total: 10, path: "/home/demo/x.ts" }));
+      const view = renderApp(transport);
+      startDownload("https://cdn.lab/x.ts");
+      await screen.findByTestId("download-panel");
+      await act(async () => Promise.resolve());
+      // L'événement de fin est perdu : la coupure, ou la file du moteur a débordé.
+      await act(async () => {
+        if (back === "resync") transport.emit({ type: "resync" });
+        else {
+          transport.connect(false);
+          transport.connect(true);
+        }
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(transport.calls.filter((c) => c.method === "open").map((c) => c.request)).toEqual([{ path: "/home/demo/x.ts" }]));
+      expect(screen.queryByTestId("download-panel")).toBeNull();
+      view.unmount();
+    }
+  });
+
+  test("a download the engine no longer knows closes the panel and says why", async () => {
+    covers("NET.DL.01");
+    const unknown = (): never => ({ type: "invalid_request", field: "download" }) as never;
+    for (const how of ["reconnect", "cancel"] as const) {
+      const transport = snapshot(new FakeTransport()).on("download_start", () => 4).on("download_info", unknown).on("download_cancel", unknown);
+      const view = renderApp(transport);
+      startDownload("https://cdn.lab/x.ts");
+      const panel = await screen.findByTestId("download-panel");
+      await act(async () => Promise.resolve());
+      await act(async () => {
+        if (how === "cancel") fireEvent.click(within(panel).getByTestId("download-cancel"));
+        else {
+          transport.connect(false);
+          transport.connect(true);
+        }
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(screen.queryByTestId("download-panel")).toBeNull());
+      expect(screen.getByTestId("open-url-field")).toHaveValue("https://cdn.lab/x.ts");
+      expect(screen.getByTestId("open-url-dialog")).toHaveTextContent("Le moteur ne suit plus ce téléchargement");
+      view.unmount();
+    }
+  });
+
+  test("Cancel on a download already over, its end lost: the end is read", async () => {
+    covers("NET.DL.01");
+    const transport = new FakeTransport()
+      .on("download_start", () => 4)
+      .on("download_cancel", () => null)
+      .on("download_info", () => info(4, { state: "cancelled" }));
+    renderApp(transport);
+    startDownload("https://cdn.lab/x.ts");
+    const panel = await screen.findByTestId("download-panel");
+    await act(async () => Promise.resolve());
+    fireEvent.click(within(panel).getByTestId("download-cancel"));
+    await waitFor(() => expect(screen.queryByTestId("download-panel")).toBeNull());
+  });
+
+  test("the bar never says 100 % before the end", async () => {
+    covers("NET.DL.01");
+    const transport = new FakeTransport().on("download_start", () => 4);
+    renderApp(transport);
+    startDownload("https://cdn.lab/x.ts");
+    const panel = await screen.findByTestId("download-panel");
+    await act(async () => Promise.resolve());
+    act(() => transport.emit({ type: "download", info: info(4, { received: 9_996, total: 10_000 }) }));
+    expect(within(panel).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "99");
   });
 
   test("a DASH copy still read online says so at the end, and stays open", async () => {

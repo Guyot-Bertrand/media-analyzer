@@ -656,10 +656,13 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
   } else if (total === 0) {
     const filtered = severities.length > 0 || Object.keys(base).length > 0;
     // Occurrences toutes en sourdine (une ligne de manifeste d'un long direct, par exemple) : jamais
-    // « aucun message ».
+    // « aucun message ». Le moteur les compte sans leur gravité : sous un filtre de gravité, elles ne
+    // sont dites qu'en complément.
     const mutedOnly = counts.muted;
     const [title, text2, led]: [string, string, LedState] =
-      mutedOnly > 0
+      mutedOnly > 0 && severities.length > 0
+        ? [t("report-empty-filtered"), t("report-empty-filtered-muted-body", { n: mutedOnly, count: n(mutedOnly) }), "info"]
+        : mutedOnly > 0
         ? [t("report-empty-muted", { n: mutedOnly, count: n(mutedOnly) }), t("report-empty-muted-body"), "warn"]
         : filtered
           ? [t("report-empty-filtered"), t("report-empty-filtered-body"), "info"]
@@ -920,7 +923,7 @@ function LinePill({
   const l = useLocale() === "en" ? "en" : "fr";
   const label = t("report-line-filter", {
     line: formatInt(pos.line, l),
-    playlist: isDash(ott?.manifest ?? null) ? "MPD" : playlistName(pos.playlist, ott?.manifest ?? null, t, l),
+    playlist: playlistName(pos.playlist, ott?.manifest ?? null, t, l),
   });
   return (
     <Tooltip content={t("report-line-filter-tip")}>

@@ -1,7 +1,7 @@
 // Panneau Données d'une variante OTT (DATA.SEG.01) : groupe « Segment » (n°, URI copiable entière
 // (identifiants compris), origine, début, durée), événements actifs de l'image et leurs liens vers les vues
 // existantes ; onglet « Manifeste » quand aucune variante n'est analysée.
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { EventView, FrameData, SegmentView } from "@contract";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { covers } from "../../test/covers";
@@ -188,8 +188,35 @@ describe("data panel of a manifest without an analyzed variant", () => {
     };
     const live = show(true);
     expect(live[0]).toBe('Direct (type="dynamic")');
-    expect(show(false)[0]).toBe('VOD (liste close)');
+    expect(show(false)[0]).toBe('Statique (type="static")');
     expect(live.join(" ")).not.toContain("ENDLIST");
+  });
+
+  test("an MPD is described in its own terms, FR and EN: no tag of HLS, no variant, no closed list", () => {
+    covers("DATA.SEG.01", "UI.DASH.MANIFEST.01");
+    const root = syntheticDashTree({ live: false, analyzed: null }).root;
+    if (root.kind.type === "manifest") root.kind.encrypted = true;
+    for (const locale of ["fr", "en"] as const) {
+      const { unmount, container } = renderWithApp(<DataPanel manifest={root} analyzed={null} />, {
+        locale,
+        state: { sessionId: 1, session: syntheticReadySession(1) },
+      });
+      const said = [container.textContent ?? "", ...[...container.querySelectorAll("[data-tip]")].map((x) => x.getAttribute("data-tip") ?? "")].join("\n");
+      expect(said).not.toMatch(/EXT-X|liste close|closed list|maître|master|variante|variant|rendu\b|rendition/i);
+      expect(value("data-man-encryption")).toBe(locale === "fr" ? "protégé (ContentProtection)" : "protected (ContentProtection)");
+      unmount();
+    }
+  });
+
+  test("a rendition whose playlist is unreachable says why, like a variant", () => {
+    covers("DATA.SEG.01");
+    const tree = syntheticOttTree([ottVariant(0)]).root;
+    const rendition = tree.children.find((c) => c.kind.type === "rendition")?.kind;
+    if (rendition?.type !== "rendition") throw new Error("rendu absent");
+    rendition.error = "404";
+    const { store } = renderWithApp(<DataPanel manifest={tree} analyzed={null} />, { state: { sessionId: 1, session: syntheticReadySession(1) } });
+    act(() => store.getState().showManifest({ type: "rendition", rendition: rendition.rendition }, null));
+    expect(value("data-var-access")).toMatch(/^injoignable\s: 404$/);
   });
 
   test("only the Manifest tab: master manifest, then the playlist selected in the tree", () => {

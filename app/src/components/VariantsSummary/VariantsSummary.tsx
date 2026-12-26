@@ -5,13 +5,13 @@
 // `cancelVariant`), même refus dit. Une variante injoignable n'a pas de bouton ; la variante
 // analysée est marquée. MPD (M8d) : lignes rangées par Period puis AdaptationSet, dans l'ordre du
 // MPD, et alignement propre à chaque AdaptationSet. Ouvert par défaut tant qu'aucune variante n'est analysée.
-import type { AlignmentPage, DashRepInfo, RenditionSummaryRow, SetSummary, VariantSummaryRow } from "@contract";
-import { Fragment, useEffect, useRef, useState, type JSX } from "react";
+import type { AlignmentPage, DashRepInfo, RenditionSummaryRow, SetSummary, VariantSummaryRow, VariantsSummary as Summary } from "@contract";
+import { Fragment, useLayoutEffect, useRef, useState, type JSX } from "react";
 import { asFailure } from "../../api/errors";
 import { useEngineQuery, valueOf } from "../../hooks/useEngineQuery";
 import { formatInt, formatTrimmed } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
-import { analysisPending, cancellable, pendingRendition, pendingVariant, waitingRequest, type VariantTarget } from "../../store/app";
+import { analysisPending, cancellable, manifestKept, manifestSession, pendingRendition, pendingVariant, waitingRequest, type VariantTarget } from "../../store/app";
 import { useApp, useAppStore } from "../../store/context";
 import { LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
@@ -267,7 +267,9 @@ export function VariantsSummary({
   const session = (ready || waiting) && sessionId !== null ? sessionId : null;
   const pending = useApp(pendingVariant);
   const pendingRep = useApp(pendingRendition);
-  const busy = useApp(analysisPending);
+  const attending = useApp(analysisPending);
+  const kept = useApp(manifestKept);
+  const origin = useApp(manifestSession);
   const canCancel = useApp(cancellable);
   const owner = useApp((s) => waitingRequest(s)?.from ?? s.sessionId);
   const file = useApp((s) => s.session?.file ?? null);
@@ -275,8 +277,24 @@ export function VariantsSummary({
   const [attempt, setAttempt] = useState(0);
   // Relue au passage à prêt : la variante analysée n'est dite qu'une fois la session prête.
   const q = useEngineQuery("variants", session === null ? null : { session }, { version: `${version}|${ready ? 1 : 0}`, attempt });
-  const align = valueOf(useEngineQuery("segment_alignment", session === null ? null : { session, from: 0, count: PAGE }, { version }));
-  const summary = valueOf(q);
+  const alignQuery = useEngineQuery("segment_alignment", session === null ? null : { session, from: 0, count: PAGE }, { version });
+  // Dernières lectures du même manifeste : montrées, occupées, entre `closed` de la session d'avant et
+  // celles de la nouvelle. `early` : lue avant que la session soit prête, elle ne dit pas ce qui est
+  // analysé ; aucune analyse ne part d'elle.
+  const [last, setLast] = useState<{ origin: number; summary: Summary; early: boolean } | null>(null);
+  if (q.status === "ready" && origin !== null && (last?.origin !== origin || last.summary !== q.value || last.early === ready)) {
+    setLast({ origin, summary: q.value, early: !ready });
+  }
+  const [lastAlign, setLastAlign] = useState<{ origin: number; align: AlignmentPage } | null>(null);
+  if (alignQuery.status === "ready" && origin !== null && (lastAlign?.origin !== origin || lastAlign.align !== alignQuery.value)) {
+    setLastAlign({ origin, align: alignQuery.value });
+  }
+  const own = valueOf(q);
+  const showLast = kept || ready;
+  const summary = own ?? (showLast && last?.origin === origin ? last.summary : null);
+  const align = valueOf(alignQuery) ?? (showLast && lastAlign?.origin === origin ? lastAlign.align : null);
+  const held = summary !== null && (own === null || (ready && q.status !== "ready" && last?.early === true && last.summary === own));
+  const busy = attending || held;
   const [notice, setNotice] = useState<{ owner: number | null; text: string } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   /**
@@ -286,9 +304,11 @@ export function VariantsSummary({
    */
   const focusWanted = useRef<{ what: "cancel" | "settle" | "analyze"; variant: number | null } | null>(null);
   const settled = q.status === "ready" && !busy;
+  // Effets de mise en page : un effet différé du rendu d'avant, vidé pendant le clic, prendrait
+  // l'intention neuve pour une attente finie (focus sur la ligne au lieu d'« Annuler »).
   // Remonté pendant une attente (la vue disparaît le temps que l'arbre de la session ouverte
   // arrive) avec le focus perdu : l'intention est reprise de la demande en cours du store.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const s = store.getState();
     const r = waitingRequest(s);
     if (r === null || focusWanted.current !== null) return;
@@ -297,7 +317,7 @@ export function VariantsSummary({
     const variant = r.kind === "return" && r.previous?.kind === "variant" ? r.previous.index : r.variant;
     if (variant !== null) focusWanted.current = { what: r.kind === "analysis" ? "cancel" : "settle", variant };
   }, [store]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const want = focusWanted.current;
     const el = root.current;
     if (want === null || el === null) return;
@@ -332,7 +352,8 @@ export function VariantsSummary({
     focusWanted.current = null;
   });
 
-  if (summary === null) {
+  // Lecture faite à `ready` en échec : dite, avec « Réessayer », plutôt qu'une table inerte.
+  if (summary === null || (held && q.status === "error")) {
     return (
       <div className="vs" ref={root} tabIndex={-1} data-testid="variants-summary">
         {q.status === "error" ? <ViewError error={q.error} onRetry={() => setAttempt((a) => a + 1)} /> : <LoadingState />}
@@ -498,13 +519,14 @@ export function VariantsSummary({
 
   const renditionRow = (r: RenditionSummaryRow): JSX.Element => {
     const isPending = pendingRep === r.rendition;
-    const led: LedState = isPending ? "run" : LED_OF_STATE[r.led];
+    const error = r.error ?? null;
+    const led: LedState = isPending ? "run" : error !== null ? "err" : LED_OF_STATE[r.led];
     const kind = t(`tree-rendition-${r.kind}`);
     const d = r.dash ?? null;
     const codecs = d === null ? r.group_id : (summary.sets?.find((s) => s.period === d.period && s.aset === d.aset)?.codecs ?? "—");
     const label = d !== null ? d.rep_id : r.language === null ? `${kind} · ${r.name}` : t("tree-rendition-lang", { kind, language: r.language });
     return (
-      <tr key={`r${r.rendition}`} className="vs-row" data-testid="vs-rendition" data-rendition={r.rendition} data-led={led} aria-current={r.analyzed && !(d !== null && busy) ? "true" : undefined} aria-busy={isPending || undefined}>
+      <tr key={`r${r.rendition}`} className={error === null ? "vs-row" : "vs-row vs-unreachable"} data-testid="vs-rendition" data-rendition={r.rendition} data-led={led} aria-current={r.analyzed && !(d !== null && busy) ? "true" : undefined} aria-busy={isPending || undefined}>
         <td>
           <Led state={led} size={12} label={t(LED_LABEL_IDS[led])} />
         </td>
@@ -517,7 +539,15 @@ export function VariantsSummary({
           {codecs}
         </td>
         {d === null ? <td className="vs-num vs-none">—</td> : <td className="vs-num">{dashSegments(d, null)}</td>}
-        <td className="vs-none">—</td>
+        {error === null ? (
+          <td className="vs-none">—</td>
+        ) : (
+          <td>
+            <span className="vs-error" data-testid="vs-error">
+              {t("vs-unreachable", { reason: reason(error) })}
+            </span>
+          </td>
+        )}
         {d === null ? (
           <td className="vs-none">—</td>
         ) : (
@@ -571,7 +601,7 @@ export function VariantsSummary({
       </Fragment>
     ));
 
-  const unreachable = summary.variants.filter((v) => v.error !== null).length;
+  const unreachable = [...summary.variants, ...summary.renditions].filter((r) => r.error != null).length;
   const shownNotice = notice !== null && notice.owner === owner ? notice.text : null;
   return (
     <div className={compact ? "vs compact" : "vs"} ref={root} tabIndex={-1} data-testid="variants-summary">

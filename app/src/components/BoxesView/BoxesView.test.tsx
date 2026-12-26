@@ -299,6 +299,27 @@ describe("boxes view", () => {
     expect(rows().find((r) => r.dataset["kind"] === "moof")?.dataset["path"]).toBe("1202");
   });
 
+  test("ten-minute groups that cannot be read say why, and Retry reads them again", async () => {
+    covers("UI.BOX.01");
+    const hour: BoxGroupView = { index: 0, kind: "hour", start_s: 0, first: 0, count: 1800, led: null, first_rank: 2, end_rank: 3602 };
+    const tens: BoxGroupView[] = [{ ...hour, kind: "ten_minutes", count: 300, end_rank: 602 }];
+    let fail = true;
+    const transport = mp4Engine()
+      .on("boxes", (r) => ({ type: "ready", session: r.session, value: page((r.from ?? 0) === 0 ? [box("ftyp", [0], 0, 28), box("moov", [1], 28, 900)] : [], (r.from ?? 0) === 0) }))
+      .on("box_groups", (r) => {
+      if (r.group == null) return { type: "ready", session: r.session, value: { groups: [hour] } };
+      return fail ? ({ type: "internal", message: { id: "err-internal-x", params: [] } } as never) : { type: "ready", session: r.session, value: { groups: tens } };
+    });
+    renderWithApp(<BoxesView root={syntheticMp4Tree({ kind: "fragmented", fragments: 1800 }).root} />, { transport, state: READY });
+    await waitFor(() => expect(screen.getAllByTestId("box-group")).toHaveLength(1));
+    fireEvent.click(within(screen.getAllByTestId("box-group")[0] as HTMLElement).getByTestId("box-caret"));
+    const retry = await screen.findByRole("button", { name: "Réessayer" });
+    fail = false;
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getAllByTestId("box-group")).toHaveLength(2));
+    expect(screen.queryByRole("button", { name: "Réessayer" })).toBeNull();
+  });
+
   test("a target served before the groups arrive waits for them: never the flat list of fragments", async () => {
     covers("UI.BOX.01");
     const groups: BoxGroupView[] = [0, 1].map((i) => ({

@@ -119,7 +119,8 @@ export function DownloadPanel({
 
   const received = info?.received ?? 0;
   const total = info?.total ?? null;
-  const percent = total !== null && total > 0 ? Math.min(100, Math.round((received / total) * 100)) : null;
+  // Arrondi vers le bas : 100 % à la fin seulement.
+  const percent = total !== null && total > 0 ? Math.min(done ? 100 : 99, Math.floor((received / total) * 100)) : null;
   let progress: string;
   if (info === null) progress = t("download-starting");
   else if (total === null) progress = t("download-progress-unknown", { received: bytes(received) });

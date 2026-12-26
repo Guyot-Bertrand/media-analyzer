@@ -208,6 +208,22 @@ test("hls_ts_ref: each picture gives its segment, first and last position includ
   await expect(kv(page, "data-seg-n")).toHaveText(new RegExp(`^4\\s/\\s${layout.segments}$`), { timeout: OTT_TIMEOUT_MS });
 });
 
+test("hls_cmaf: double-click on a segment of an fMP4 variant goes to its first picture", async ({ app }) => {
+  covers("SEG.TABLE.03", "UI.SEG.TAB.01");
+  test.setTimeout(180_000);
+  const layout = hlsLayout("hls_cmaf");
+  const perSegment = layout.segment_s * manifestFile("hls_cmaf").fps;
+  server = await startTestHttpServer(hlsDir("hls_cmaf"));
+  const { page } = app;
+  await openUrl(page, server.url("master.m3u8"));
+  await analyzeVariant(page, 0);
+  await page.locator("#tab-segments").click();
+  await expect(segRow(page, 2)).toBeVisible({ timeout: OTT_TIMEOUT_MS });
+  await segRow(page, 2).dblclick();
+  await expect(page.getByTestId("posbar-cursor")).toHaveAttribute("data-pres", String(2 * perSegment), { timeout: OTT_TIMEOUT_MS });
+  await expect(kv(page, "data-seg-n")).toHaveText(new RegExp(`^2\\s/\\s${layout.segments}$`), { timeout: OTT_TIMEOUT_MS });
+});
+
 test("hls_ts_faults: playlist tags become events sourced from the manifest, placed on their segment or marked unplaced", async ({ app }) => {
   covers("SEG.EVENT.02", "UI.SEG.TAB.01");
   test.setTimeout(180_000);

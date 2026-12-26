@@ -116,7 +116,11 @@ export function MpdView({ manifest, owner, compact = false }: { manifest: Struct
     refreshOn: countsMayChange(session),
     attempt: countsAttempt,
   });
-  const latest = valueOf(countsQuery);
+  // D'une session à la suivante, les derniers compteurs lus, jamais ceux du texte, plus anciens.
+  const read = valueOf(countsQuery);
+  const [keptCounts, setKeptCounts] = useState(read);
+  if (read !== null && read !== keptCounts) setKeptCounts(read);
+  const latest = read ?? keptCounts;
   const counts = useMemo(() => {
     const all: LineCounts[] = latest?.lines ?? lines.map((x, i) => ({ line: i + 1, errors: x.errors, warnings: x.warnings, infos: x.infos }));
     return new Map(all.filter((c) => c.errors + c.warnings + c.infos > 0).map((c) => [c.line, c]));

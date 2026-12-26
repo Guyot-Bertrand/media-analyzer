@@ -784,6 +784,21 @@ describe("OTT nodes", () => {
     ).toHaveTextContent("https://user:secret@cdn.test/360p/index.m3u8");
   });
 
+  test("a rendition whose playlist is unreachable is said like a variant", async () => {
+    covers("UI.OTT.TREE.01");
+    const tree = syntheticOttTree([ottVariant(0)]);
+    const node = tree.root.children.find((c) => c.kind.type === "rendition");
+    if (node?.kind.type !== "rendition") throw new Error("rendu absent");
+    node.kind.error = "404";
+    const transport = new FakeTransport().on("structure", (r) => ({ type: "ready", session: r.session, value: tree }));
+    renderWithApp(<Harness />, { transport, state: { connection: "up", sessionId: 1, session: syntheticReadySession(1) } });
+    await waitFor(() => expect(screen.getAllByTestId("tree-row").length).toBeGreaterThan(2));
+    const row = screen.getAllByTestId("tree-row").find((r) => r.dataset["node"]?.startsWith("rendition:")) as HTMLElement;
+    expect(row).toHaveAttribute("data-led", "err");
+    expect(within(row).getByTestId("tree-variant-state")).toHaveTextContent("Playlist injoignable : 404");
+    expect(row.getAttribute("data-tip")).toContain("Playlist du rendu injoignable");
+  });
+
   test("five variants of 1800 segments make only manifest, variant and rendition nodes", async () => {
     covers("UI.OTT.TREE.01");
     const variants = [1, 2, 3, 4, 5].map((n) =>

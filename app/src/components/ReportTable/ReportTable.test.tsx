@@ -820,6 +820,21 @@ describe("report table", () => {
     expect(screen.getByTestId("report-chip-warning")).toHaveAttribute("aria-pressed", "false");
   });
 
+  test("under a severity filter, muted occurrences of any severity are only a complement", async () => {
+    covers("RPT.UI.01");
+    const { transport } = syntheticReportEngine({
+      rowsOf: (f) => (f?.severities?.includes("warning") === true ? { count: 0, row: (r) => syntheticReportRow(r) } : { count: 30, row: (r) => syntheticReportRow(r) }),
+    });
+    transport.on("report_counts", (r) => ({ type: "ready", session: r.session, value: { errors: 30, warnings: 0, infos: 0, muted: 7, runs: [0, 1] } }) as never);
+    renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toContain(0));
+    fireEvent.click(screen.getByTestId("report-chip-warning"));
+    const empty = await screen.findByTestId("report-empty");
+    expect(empty).toHaveTextContent("Aucun message ne correspond aux filtres");
+    expect(empty).toHaveTextContent("7 occurrences en sourdine, toutes gravités confondues");
+  });
+
   test("a message request overtaken by another navigation selects nothing", async () => {
     const { transport } = syntheticReportEngine({ total: 30 });
     const { store } = renderWithApp(<ReportTable />, { transport, state: ready });

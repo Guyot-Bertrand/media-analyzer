@@ -465,6 +465,28 @@ describe("manifest view of an MPD", () => {
     expect(vi.mocked(mpdRows).mock.calls.length).toBe(cut);
   });
 
+  test("from one session to the next the margin keeps the last counters read, never the older ones of the text", async () => {
+    covers("UI.DASH.MANIFEST.01");
+    const text = syntheticMpdText(SOURCE);
+    let hold = false;
+    const transport = engine(text).on("manifest_counts", (r) =>
+      hold ? new Promise(() => undefined) : { type: "ready", session: r.session, value: { lines: [{ line: 5, errors: 42, warnings: 0, infos: 0 }] } },
+    );
+    const { store } = renderWithApp(<ManifestView manifest={tree()} />, { transport, state: READY });
+    await waitFor(() => expect(within(lineEl(5)).getByTestId("mf-count")).toHaveTextContent("42"));
+    hold = true;
+    act(() =>
+      store.setState({
+        variantRequest: { from: 1, origin: 1, variant: 1, session: 2, previous: null, kind: "analysis", action: "analyze" },
+        sessionId: 2,
+        session: syntheticReadySession(2),
+      }),
+    );
+    await settle();
+    expect(within(lineEl(5)).getByTestId("mf-count")).toHaveTextContent("42");
+    expect(screen.getByTestId("mf-total-err")).toHaveTextContent("42");
+  });
+
   test("the block of the Representation chosen in the tree comes into view; nothing else scrolls", async () => {
     covers("UI.DASH.MANIFEST.01");
     viewport = 10 * 22;

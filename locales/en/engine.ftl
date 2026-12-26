@@ -56,8 +56,8 @@ open-analysis-settings = Analysis settings refused: a duration is zero or the me
 
 # Raw elementary stream index (ma-open)
 es-recovery-unresolved = Recovery point without a recovery picture found: recovery interval limited to { $frames } pictures.
-ott-too-many-segments = The playlist has { $count } segments, beyond the limit of { $max } segments.
-ott-plan-overflow = The playlist describes out-of-range byte ranges (EXT-X-BYTERANGE): the variant is not opened.
+ott-too-many-segments = The playlist or Representation has { $count } segments, beyond the limit of { $max } segments.
+ott-plan-overflow = The manifest describes out-of-range byte ranges: the variant or Representation is not opened.
 ott-segment-lost = Segment { $number } missing: { $error ->
         [status] the server answered with HTTP status { $status }
         [timeout] timed out
@@ -73,7 +73,7 @@ ott-encrypted-no-decode = Encrypted variant ({ $method }): the transport stream 
 ott-audio-rendition-m9 = Separate audio rendition “{ $name }”: only the segment table and events are read; audio analysis will come in a later version.
 ott-manifest-budget = Manifest too large: { $skipped } media playlists are not read (at most { $max } playlists, 64 MiB of text and 1,000,000 segments per manifest).
 ott-local-copy = Local copy of "{ $url }".
-ott-local-copy-live = Local copy of a live playlist ("{ $url }"): snapshot of the segments listed at download time; the rest of the live stream is not copied.
+ott-local-copy-live = Local copy of live content ("{ $url }"): snapshot of the segments listed at download time; the rest of the live stream is not copied.
 hls-reconstructed = Unlisted segments reconstructed: { $before } before the playlist window and { $after } after, found { $mode ->
         [listing] by listing the directory
        *[probe] by probing the server
@@ -116,7 +116,7 @@ hls-init-unreachable = Initialization section (EXT-X-MAP) unreachable: { $error 
     }.
 hls-init-unreadable = Initialization section (EXT-X-MAP) unreadable: the server answers, but these bytes are not the header of an MP4 (moov box missing or damaged).
 hls-segment-empty = Segment { $number } empty: the server answers, but without a single byte.
-hls-media-sequence-shifted = Sequence numbers shifted by { $shift } from base variant { $base }, for the same content: RFC 8216 allows it (§6.3.2), and segments are compared with this shift.
+hls-media-sequence-shifted = Sequence numbers shifted by { $shift } from base variant { $base }, for the same content: RFC 8216 allows it (§6.2.4, §6.3.2), and segments are compared with this shift.
 hls-segment-misaligned = Segment alignment fault: segment { $number } starts { $offset_ms } ms away from that of base variant { $base } (tolerance: { $tolerance_ms } ms).
 hls-segment-not-rap = Segment { $number } does not start with a random access point, although EXT-X-INDEPENDENT-SEGMENTS announces it.
 hls-codecs-mismatch = Declared CODECS “{ $declared }”, but the head of the first segment shows { $codec }{ $profile ->
@@ -933,7 +933,7 @@ dash-reconstructed-cut = Representation table almost full (at most { $segments }
 dash-reconstruct-not-template = Live stream in { $addressing }: only a SegmentTemplate makes it possible to look for segments outside the MPD window.
 dash-reconstruct-variable-duration = The segment duration (S@d) changes within the SegmentTimeline: Time addresses outside the window cannot be computed, those segments are not looked for.
 dash-reconstruct-no-pattern = The address template does not vary by a single Number or Time, or its values are out of range: segments outside the MPD window are not looked for.
-dash-live-edge-missing = Segments missing from the server at the edge of the live window: { $before ->
+dash-live-edge-missing = Segments missing from the server, or still empty, at the edge of the live window: { $before ->
     [0] none at the start
    *[other] { $before } at the start, from segment { $before_number } ({ $before_uri }), which the server may have removed since the time of the window
 }; { $after ->

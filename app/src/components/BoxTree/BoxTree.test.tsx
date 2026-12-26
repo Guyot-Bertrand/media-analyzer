@@ -312,14 +312,17 @@ describe("box tree", () => {
     expect(within(screen.getByRole("table", { name: "trun" })).queryAllByRole("button", { name: /Aller à cette image/ })).toEqual([]);
   });
 
-  test("elst opens on its fields with the G4 diagram: media and presentation times in seconds, pictures skipped", async () => {
+  test.each([
+    ["vide", "2 images décodées, non présentées"],
+    ["soun", "80 ms non présentées"],
+  ])("elst of a %s track opens on its fields with the G4 diagram: media and presentation times in seconds, what is skipped", async (handler, skipped) => {
     covers("UI.BOX.01");
     const levels: Record<string, ReturnType<typeof page>> = {
       "": page([box("ftyp", [0], 0, 32), box("moov", [1], 32, 5_000)]),
       "1": page([box("mvhd", [1, 0], 40, 108), box("trak", [1, 1], 148, 4_000)]),
       "1/1": page([box("tkhd", [1, 1, 0], 156, 92), box("edts", [1, 1, 1], 248, 36, { has_children: true }), box("mdia", [1, 1, 2], 284, 3_000)]),
       "1/1/1": page([box("elst", [1, 1, 1, 0], 256, 28)]),
-      "1/1/2": page([box("mdhd", [1, 1, 2, 0], 292, 32), box("minf", [1, 1, 2, 1], 324, 2_000)]),
+      "1/1/2": page([box("mdhd", [1, 1, 2, 0], 292, 32), box("minf", [1, 1, 2, 1], 324, 2_000), box("hdlr", [1, 1, 2, 2], 2_324, 45)]),
       "1/1/2/1": page([box("stbl", [1, 1, 2, 1, 0], 332, 1_900)]),
       "1/1/2/1/0": page([box("stts", [1, 1, 2, 1, 0, 0], 340, 24)]),
     };
@@ -327,6 +330,7 @@ describe("box tree", () => {
     const details: Record<string, BoxDetailValue> = {
       mvhd: detail("mvhd", 40, 108, { fields: [{ name: "timescale", value: uint(1000), note: null, led: null }] }),
       mdhd: detail("mdhd", 292, 32, { fields: [{ name: "timescale", value: uint(12_800), note: null, led: null }] }),
+      hdlr: detail("hdlr", 2_324, 45, { fields: [{ name: "handler_type", value: { type: "text", value: handler }, note: null, led: null }] }),
       stts: detail("stts", 340, 24, { entries: { total: 1, from: 0, columns: ["sample_count", "sample_delta"], rows: [[uint(45_000), uint(512)]] } }),
       elst: detail("elst", 256, 28, {
         fields: [{ name: "entry_count", value: uint(2), note: null, led: null }],
@@ -356,10 +360,10 @@ describe("box tree", () => {
     expect(text).toContain("Temps de présentation (film)");
     expect(text).toContain("0,08 s → 30:00,08");
     expect(text).toContain("0 → 30:00,00");
-    expect(text).toContain("media_time 1 024 : 2 images décodées, non présentées");
-    expect(plain(within(figure).getByRole("img").getAttribute("aria-label"))).toBe(
-      "Le média commence 80 ms avant la présentation : les 2 premières images sont décodées mais pas montrées.",
-    );
+    await waitFor(() => expect(plain(figure.textContent)).toContain(`media_time 1 024 : ${skipped}`));
+    const alt = plain(within(figure).getByRole("img").getAttribute("aria-label"));
+    if (handler === "vide") expect(alt).toBe("Le média commence 80 ms avant la présentation : les 2 premières images sont décodées mais pas montrées.");
+    else expect(alt).not.toContain("image");
   });
 
   test("a stsz row goes to its picture, by click or Enter on the active row", async () => {

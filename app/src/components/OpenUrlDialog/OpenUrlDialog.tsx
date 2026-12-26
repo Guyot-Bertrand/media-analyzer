@@ -59,6 +59,7 @@ export function OpenUrlDialog({
   failure = null,
   onDestChange,
   onDownload,
+  forgetCredentials = false,
 }: {
   /** Saisie de départ (échec d'une ouverture : l'URL tapée). */
   initial?: string;
@@ -76,6 +77,8 @@ export function OpenUrlDialog({
   onDestChange?: (dest: DownloadDest) => void;
   /** « Ouvrir », la case cochée. */
   onDownload?: (url: string, dest: DownloadDest) => void;
+  /** Les identifiants sont retirés des récents (`prefs.forgetUrlCredentials`). */
+  forgetCredentials?: boolean;
 }): JSX.Element {
   useModal();
   const t = useT();
@@ -90,6 +93,8 @@ export function OpenUrlDialog({
   const checked = validateUrl(value);
   const canDownload = onDownload !== undefined;
   const urls = recents.filter((r) => r.kind === "url");
+  // Ce que dit l'infobulle suit le réglage « Ne pas mémoriser les identifiants dans les récents ».
+  const recentTip = t(forgetCredentials ? "open-url-recent-bare-tip" : "open-url-recent-tip");
   // Ouverture directe d'une playlist reconnue à son extension : avertissement discret.
   const directWarn = canDownload && !download && checked.ok && (isHlsUrl(checked.url) || isDashUrl(checked.url));
 
@@ -257,7 +262,7 @@ export function OpenUrlDialog({
                 const { name, host } = urlParts(url);
                 return (
                   <li key={url}>
-                    <Tooltip content={r.insecureTls === true ? `${t("open-url-recent-tip")}\n${t("open-url-recent-cert-tip")}` : t("open-url-recent-tip")}>
+                    <Tooltip content={r.insecureTls === true ? `${recentTip}\n${t("open-url-recent-cert-tip")}` : recentTip}>
                       <button
                         type="button"
                         className="open-url-recent-row"

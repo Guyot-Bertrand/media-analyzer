@@ -56,8 +56,8 @@ open-analysis-settings = Réglages d'analyse refusés : une durée est nulle ou
 
 # Index d'un flux élémentaire brut (ma-open)
 es-recovery-unresolved = Point de reprise sans image de reprise trouvée : intervalle de reprise borné à { $frames } images.
-ott-too-many-segments = La playlist compte { $count } segments, au-delà de la limite de { $max } segments.
-ott-plan-overflow = La playlist décrit des plages d'octets hors limites (EXT-X-BYTERANGE) : la variante n'est pas ouverte.
+ott-too-many-segments = La playlist ou la Representation compte { $count } segments, au-delà de la limite de { $max } segments.
+ott-plan-overflow = Le manifeste décrit des plages d'octets hors limites : la variante ou la Representation n'est pas ouverte.
 ott-segment-lost = Segment { $number } absent : { $error ->
         [status] le serveur a répondu par le statut HTTP { $status }
         [timeout] délai dépassé
@@ -73,7 +73,7 @@ ott-encrypted-no-decode = Variante chiffrée ({ $method }) : le flux de transpo
 ott-audio-rendition-m9 = Rendu audio séparé « { $name } » : seuls la table des segments et les événements sont lus ; l'analyse audio viendra dans une version ultérieure.
 ott-manifest-budget = Manifeste trop volumineux : { $skipped } playlists médias ne sont pas lues (au plus { $max } playlists, 64 Mio de texte et 1 000 000 de segments par manifeste).
 ott-local-copy = Copie locale de « { $url } ».
-ott-local-copy-live = Copie locale d'une playlist en direct (« { $url } ») : instantané des segments listés au moment du téléchargement ; la suite du direct n'est pas copiée.
+ott-local-copy-live = Copie locale d'un contenu en direct (« { $url } ») : instantané des segments listés au moment du téléchargement ; la suite du direct n'est pas copiée.
 hls-reconstructed = Segments non listés reconstitués : { $before } avant la fenêtre de la playlist et { $after } après, trouvés { $mode ->
         [listing] par listage du dossier
        *[probe] par sondage du serveur
@@ -116,7 +116,7 @@ hls-init-unreachable = Section d'initialisation (EXT-X-MAP) injoignable : { $er
     }.
 hls-init-unreadable = Section d'initialisation (EXT-X-MAP) illisible : le serveur répond, mais ces octets ne sont pas l'en-tête d'un MP4 (boîte moov absente ou abîmée).
 hls-segment-empty = Segment { $number } vide : le serveur répond, mais sans aucun octet.
-hls-media-sequence-shifted = Numéros de séquence décalés de { $shift } par rapport à la variante de base { $base }, pour un même contenu : la RFC 8216 le permet (§6.3.2), les segments sont comparés avec ce décalage.
+hls-media-sequence-shifted = Numéros de séquence décalés de { $shift } par rapport à la variante de base { $base }, pour un même contenu : la RFC 8216 le permet (§6.2.4, §6.3.2), les segments sont comparés avec ce décalage.
 hls-segment-misaligned = Défaut d'alignement des segments : le segment { $number } commence à { $offset_ms } ms de celui de la variante de base { $base } (tolérance : { $tolerance_ms } ms).
 hls-segment-not-rap = Le segment { $number } ne commence pas par un point d'accès aléatoire, alors que EXT-X-INDEPENDENT-SEGMENTS l'annonce.
 hls-codecs-mismatch = CODECS déclaré « { $declared } », mais la tête du 1er segment montre { $codec }{ $profile ->
@@ -933,7 +933,7 @@ dash-reconstructed-cut = Table de la Representation presque pleine (au plus { $s
 dash-reconstruct-not-template = Direct en { $addressing } : seul un SegmentTemplate permet de chercher les segments hors de la fenêtre du MPD.
 dash-reconstruct-variable-duration = La durée des segments (S@d) change dans la SegmentTimeline : les adresses en Time hors de la fenêtre ne se calculent pas, ces segments ne sont pas cherchés.
 dash-reconstruct-no-pattern = Le modèle d'adresse ne varie pas par un seul Number ou Time, ou ses valeurs sont hors bornes : les segments hors de la fenêtre du MPD ne sont pas cherchés.
-dash-live-edge-missing = Segments absents du serveur au bord de la fenêtre du direct : { $before ->
+dash-live-edge-missing = Segments absents du serveur, ou encore vides, au bord de la fenêtre du direct : { $before ->
     [0] aucun au début
    *[other] { $before } au début, à partir du segment { $before_number } ({ $before_uri }), que le serveur a pu retirer depuis l'heure de la fenêtre
 } ; { $after ->

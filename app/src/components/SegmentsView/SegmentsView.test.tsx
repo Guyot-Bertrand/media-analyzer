@@ -601,6 +601,15 @@ describe("fragment timeline band", () => {
     expect(screen.queryByTestId("frag-timeline")).toBeNull();
   });
 
+  test("double-click on a segment of a CMAF variant goes to its first picture too", async () => {
+    covers("SEG.TABLE.03");
+    const transport = withTimeline();
+    const { store } = renderWithApp(<SegmentsView root={syntheticCmafTree().root} />, { transport, state: READY });
+    await waitFor(() => expect(segRow(2)).toBeInTheDocument());
+    fireEvent.doubleClick(segRow(2));
+    await waitFor(() => expect(store.getState().current).toEqual({ video: SYNTHETIC_VIDEO, presIdx: 302 }));
+  });
+
   test("a local fMP4 has no Alignment subtab, no origin legend, and an empty detail about its boxes", async () => {
     covers("UI.SEG.TAB.01");
     const transport = withTimeline();

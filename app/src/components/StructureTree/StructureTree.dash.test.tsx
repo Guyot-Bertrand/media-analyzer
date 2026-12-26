@@ -473,6 +473,27 @@ describe("DASH tree", () => {
     expect(document.getElementById("tab-manifest")?.getAttribute("data-tip")).toBe("Texte du MPD avec les messages en marge et les segments calculés");
   });
 
+  test("cancelling back to the analyzed audio Representation keeps the tab chosen before", async () => {
+    covers("DASH.VAR.03");
+    const e = dashSessions();
+    renderWithApp(shell, { prefs: PREFS, transport: e.transport, state: READY });
+    await loaded();
+    fireEvent.click(row("rendition:0"));
+    fireEvent.click(screen.getByTestId("tree-analyze-variant"));
+    await e.emit(2, "opening");
+    await e.emit(2, "ready");
+    await waitFor(() => expect(selectedTab()).toEqual(["tab-segments"]));
+    fireEvent.click(document.getElementById("tab-manifest") as HTMLElement);
+    fireEvent.click(row("variant:0"));
+    fireEvent.click(screen.getByTestId("tree-analyze-variant"));
+    await e.emit(3, "opening");
+    fireEvent.click(await screen.findByTestId("tree-analyze-cancel"));
+    await e.emit(4, "opening");
+    await e.emit(4, "ready");
+    await waitFor(() => expect(row("rendition:0")).toHaveAttribute("aria-current", "true"));
+    expect(selectedTab()).toEqual(["tab-manifest"]);
+  });
+
   test("the Manifest view follows the Representation chosen: video, audio, one that is neither, then the MPD", async () => {
     covers("UI.DASH.MANIFEST.01");
     const { store } = renderWithApp(<Harness />, { transport: serve(syntheticDashTree({ analyzed: null })), state: READY });
@@ -506,7 +527,7 @@ describe("DASH tree", () => {
   });
 
   test("a video Representation without readable media has no stream tab: Segments opens; with media it keeps them", async () => {
-    covers("DASH.VAR.04", "DASH.SEG.04");
+    covers("DASH.VAR.04", "DASH.SEG.04", "UI.SEG.TAB.01");
     const tabs = (): string[] => [...document.querySelectorAll('.center-head [role="tab"]')].map((el) => el.id);
     const file = READY.session.file;
     if (file === null) throw new Error("fichier absent");
@@ -522,10 +543,11 @@ describe("DASH tree", () => {
     await loaded();
     await waitFor(() => expect(tabs()).toEqual(expect.arrayContaining(["tab-transport", "tab-bitrate", "tab-segments"])));
     second.unmount();
-    // HLS sans média lisible : onglets inchangés.
+    // HLS sans média lisible : de même, sinon Transport et Débits diraient une cause fausse (« flux
+    // élémentaire brut »).
     const hls = syntheticOttTree([ottVariant(1, { analyzed: true })]);
     renderWithApp(shell, { prefs: PREFS, transport: serve(hls), state: { ...none("hls"), ...bare } });
     await loaded();
-    await waitFor(() => expect(tabs()).toEqual(["tab-transport", "tab-bitrate", "tab-segments", "tab-manifest", "tab-variants"]));
+    await waitFor(() => expect(tabs()).toEqual(["tab-segments", "tab-manifest", "tab-variants"]));
   });
 });

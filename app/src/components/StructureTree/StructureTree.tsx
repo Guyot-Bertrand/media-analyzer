@@ -247,9 +247,10 @@ function rowTip(
   let tip = summary;
   if (row.notAnalysed) tip = `${t("tree-tip-na")} — ${summary}`;
   else if (node.children.length > 0) tip = t("tree-tip-agg", { summary });
+  if (k.type === "rendition" && k.dash == null && k.error != null) tip = t("tree-rendition-error-tip", { reason: k.error });
   if (k.type === "variant" || (k.type === "rendition" && k.dash != null)) {
     const rep = k.dash != null;
-    if (k.type === "variant" && k.error !== null) tip = t(rep ? "tree-dash-error" : "tree-variant-error-tip", { reason: k.error });
+    if (k.error != null) tip = t(rep ? "tree-dash-error" : "tree-variant-error-tip", { reason: k.error });
     if (action === "pending") {
       const waiting = reconstructing ? "tree-reconstruct-pending-tip" : rep ? "tree-dash-pending-tip" : "tree-variant-pending-tip";
       tip = `${t(waiting)} — ${tip}`;
@@ -416,6 +417,14 @@ function RowInfo({
       return <>{dashInfo(node, live, t, l)}</>;
     case "variant":
     case "rendition": {
+      // Playlist ou Representation injoignable : dite de même pour une variante et un rendu.
+      const unreachable =
+        k.error == null ? null : (
+          <span className="st-error" data-testid="tree-variant-state" data-state="error">
+            {t(k.dash != null ? "tree-dash-error" : "tree-variant-error", { reason: k.error })}
+          </span>
+        );
+      if (k.type === "rendition" && unreachable !== null && action === null) return unreachable;
       if (k.type === "rendition" && k.dash == null)
         // Rendu audio analysé : le contenu audio est l'objet de M9.
         return k.analyzed && k.kind === "audio" ? (
@@ -446,12 +455,7 @@ function RowInfo({
           </>
         );
       }
-      if (k.error !== null)
-        return (
-          <span className="st-error" data-testid="tree-variant-state" data-state="error">
-            {t(k.dash != null ? "tree-dash-error" : "tree-variant-error", { reason: k.error })}
-          </span>
-        );
+      if (unreachable !== null) return unreachable;
       // Durées listée et reconstituée (HLS.RECON.07) : la reconstituée seulement une fois mesurée,
       // sinon le nombre de segments reconstitués (jamais une estimation).
       const dur = (s: number): string => durationLabel(s).text.replace(/ /g, NBSP);
@@ -791,7 +795,7 @@ function ActionRow({
       </div>
     );
   }
-  const analyzable = !busy && !k.analyzed && (k.type === "rendition" || k.error === null);
+  const analyzable = !busy && !k.analyzed && k.error == null;
   if (!analyzable && !reconstructable) return null;
   return (
     <div role="none" className="st-actionrow" style={{ paddingLeft: 8 + (row.depth + 1) * 14 }} data-testid="tree-action-row">
@@ -887,7 +891,9 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
   const store = useAppStore();
   const pending = useApp(pendingVariant);
   const pendingRep = useApp(pendingRendition);
-  const busy = useApp(analysisPending);
+  const waiting = useApp(analysisPending);
+  // Arbre d'avant la lecture faite à `ready` : il ne dit pas encore ce qui est analysé.
+  const busy = waiting || query.held;
   const canCancel = useApp(cancellable);
   const reconstructing = useApp((s) => pendingAction(s) === "reconstruct");
   const [cancelFailure, setCancelFailure] = useState<{ session: number | null; message: string } | null>(null);
@@ -899,7 +905,7 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
   const requestVariant = (row: TreeRow, how: "analyze" | "reconstruct"): void => {
     const k = row.node?.kind;
     if (sessionId === null || busy || (k?.type !== "variant" && k?.type !== "rendition")) return;
-    if (k.type === "variant" ? k.error !== null : !isAudioRep(row)) return;
+    if (k.error != null || (k.type === "rendition" && !isAudioRep(row))) return;
     if (how === "analyze" && k.analyzed) return;
     if (how === "reconstruct" && !canReconstruct(root, row)) return;
     const session = sessionId;

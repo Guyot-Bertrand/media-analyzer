@@ -13,16 +13,21 @@
 // abandonne la lecture de l'ancienne ; d'une analyse, d'une annulation ou d'un retour à la session qui
 // les suit, le dernier arbre du même manifeste reste montré (`previous`, `held`), session d'avant close
 // (`closed`) ou nouvelle déjà prête comprises, jusqu'à ce que la nouvelle rende le sien : ni l'arbre ni
-// la barre d'onglets ne disparaissent.
+// la barre d'onglets ne disparaissent. L'arbre lu pendant l'attente est celui du manifeste seul : il
+// reste `held` jusqu'à la lecture faite à `ready` (il ne dit pas quelle variante est analysée). Après
+// l'échec d'une analyse, le dernier arbre reste aussi.
 import type { Structure } from "@contract";
 import { useState } from "react";
 import { useEngineQuery, type QueryState } from "../../hooks/useEngineQuery";
-import { analysisPending, manifestSession } from "../../store/app";
+import { analysisPending, manifestKept, manifestSession } from "../../store/app";
 import { useApp } from "../../store/context";
 
 export interface StructureQuery {
   state: QueryState<Structure>;
-  /** L'arbre montré est celui d'une session précédente du même manifeste. */
+  /**
+   * L'arbre montré est celui d'une session précédente du même manifeste, ou celui lu avant que la
+   * session soit prête : aucune analyse ne part de lui.
+   */
   held: boolean;
   /** Relance la lecture après un échec. */
   retry: () => void;
@@ -43,7 +48,7 @@ export function useStructure(): StructureQuery {
   const sessionId = useApp((s) => s.sessionId);
   const ready = useApp((s) => s.session?.state === "ready");
   // Session d'une variante qui attend sa reconstitution : le moteur sert l'arbre du manifeste.
-  const pending = useApp(analysisPending);
+  const kept = useApp(manifestKept);
   const waiting = useApp((s) => analysisPending(s) && s.session?.state === "opening");
   const origin = useApp(manifestSession);
   const generation = useApp((s) => s.generation);
@@ -88,15 +93,17 @@ export function useStructure(): StructureQuery {
   }
 
   // Dernier arbre lu, avec son manifeste : il sert jusqu'à celui de la session suivante du même.
-  const [last, setLast] = useState<{ origin: number; value: Structure } | null>(null);
-  if (state.status === "ready" && origin !== null && (last?.origin !== origin || last.value !== state.value)) {
-    setLast({ origin, value: state.value });
+  // `early` : lu avant que la session soit prête.
+  const [last, setLast] = useState<{ origin: number; value: Structure; early: boolean } | null>(null);
+  if (state.status === "ready" && origin !== null && (last?.origin !== origin || last.value !== state.value || last.early === ready)) {
+    setLast({ origin, value: state.value, early: !ready });
   }
   const retry = (): void => setAttempt((a) => a + 1);
   const noValue = state.status === "idle" || (state.status !== "ready" && state.previous === null);
-  if (noValue && (pending || ready) && last !== null && last.origin === origin) {
+  if (noValue && (kept || ready) && last !== null && last.origin === origin) {
     const previous = last.value;
     return { state: state.status === "error" ? { ...state, previous } : { status: "loading", previous }, held: true, retry };
   }
-  return { state, held: false, retry };
+  const early = ready && state.status !== "ready" && shown !== null && last?.early === true && last.value === shown;
+  return { state, held: early, retry };
 }
