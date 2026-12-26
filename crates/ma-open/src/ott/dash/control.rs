@@ -1,8 +1,8 @@
 //! Contrôle de fond d'un MPD ([`DashControl`], spec M8 §3.3) : équivalent DASH de
 //! [`crate::ott::ManifestControl`], une fois par ouverture, sans relire le MPD.
 //!
-//! - **Ordre** : [`phase1`], puis lecture des index `sidx` (vidéo, audio, autres), puis sondage des
-//!   inits et des segments. Un seul groupe de [`NET_CONNECTIONS`] fils sert le tout : un index
+//! - **Ordre** : fenêtres et reconstitution d'un direct ([`Phase1`]), puis lecture des index
+//!   `sidx` (vidéo, audio, autres), puis sondage des inits et des segments. Un seul groupe de [`NET_CONNECTIONS`] fils sert le tout : un index
 //!   lent n'en occupe qu'un, les autres avancent. Un index partagé (même fichier, `@indexRange` et
 //!   init) est lu une fois, un index déjà lu par la session ne l'est pas. Un fichier n'est
 //!   sondé qu'après son premier index, rendu ([`ControlEvent::Indexed`]) ou illisible ; ses autres
@@ -13,6 +13,9 @@
 //!   L'init d'une Representation vidéo ou audio est lu avant ses segments.
 //! - **Sondage du reste** : `HEAD`, sinon début de la ressource ([`probe_job`]) ; le fichier d'un
 //!   `SegmentBase` est sondé une fois, quel que soit le nombre de Representations qui le lisent.
+//! - **Direct** : segments d'un modèle à `@duration` réduits à la fenêtre calculée ; ceux que la
+//!   reconstitution trouve hors du MPD ne sont ni comptés ni jugés ici. Des segments absents au bord
+//!   de la fenêtre ne sont pas des défauts ([`Run::judge_edges`]).
 //! - **Durées mesurées** : celles du `sidx`. Un segment de modèle à `@duration` (le MPD n'y
 //!   donne qu'une durée nominale) est mesuré par le `sidx` placé en tête du segment, s'il le couvre
 //!   entier ; sans lui, il n'est pas mesuré. Les timelines et les listes sont jugées à la lecture
@@ -34,6 +37,7 @@ mod declared;
 mod head;
 mod heads;
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -44,7 +48,7 @@ use ma_dash::messages::{
     DASH_INDEX_UNREACHABLE, DASH_REPRESENTATION_DURATION_MISMATCH, DASH_SEGMENT_DURATION_DEVIATION,
 };
 use ma_dash::{
-    AddressingKind, Finding, Nanos, RepRef, SegmentBaseDecl, SegmentRef, Segmenter, sub,
+    AddressingKind, DateTime, Finding, Nanos, RepRef, SegmentBaseDecl, SegmentRef, Segmenter, sub,
 };
 use ma_io::{IoError, NetErrorKind};
 use url::Url;
@@ -53,6 +57,7 @@ use self::align::{Start, Starts};
 use self::bandwidth::{Overflow, Timed, average, check_bandwidth};
 use self::head::{Deadline, Head, HeadJob, Init, MAX_INIT_BYTES, Reads};
 use self::heads::{Facts, Group, declared_start, ns_to_90k};
+use super::reconstruct::{Cuts, DashClock, PROBE_BUDGET, Phase1, SystemClock};
 use super::sidx::IndexKey;
 use super::variant::{Limits, MAX_SIDX_COMPARISONS, Place, byte_range, not_kept, ticks_ns};
 use super::{
@@ -61,13 +66,13 @@ use super::{
 };
 use crate::messages::{
     DASH_BANDWIDTH_EXCEEDED, DASH_BANDWIDTH_MEASURED, DASH_BANDWIDTH_UNCHECKED,
-    DASH_CONTROL_CAPPED, DASH_INIT_UNREACHABLE, DASH_SEGMENT_UNREACHABLE,
+    DASH_CONTROL_CAPPED, DASH_INIT_UNREACHABLE, DASH_LIVE_EDGE_MISSING, DASH_SEGMENT_UNREACHABLE,
 };
 use crate::ott::control::{Job, PROBE_PANIC, Pool, QUEUED, SLICE, fraction, probe_job};
 use crate::ott::hls::{MAX_MANIFEST_SEGMENTS, error_code, net_kind};
 use crate::ott::{
     ControlEvent, ControlOptions, HEAD_PROBE_BYTES, InitInfo, NET_CONNECTIONS, OttManifest,
-    shown_url,
+    RECONSTRUCT_MAX, shown_url,
 };
 use crate::registry::Resolver;
 
@@ -78,6 +83,9 @@ const MAX_PROBES: u64 = MAX_MANIFEST_SEGMENTS;
 /// Délai d'un index, en plus de ceux de chaque requête : [`super::MAX_SIDX_FETCHES`] requêtes d'un
 /// serveur lent ne doivent pas occuper une connexion des heures.
 const INDEX_DEADLINE: Duration = Duration::from_mins(5);
+
+/// Part de la progression donnée à la phase 1 d'un direct.
+const PHASE1_SHARE: f32 = 0.2;
 
 /// Nanosecondes par seconde : unité des instants calculés sur le MPD.
 const NS: u32 = 1_000_000_000;
@@ -91,7 +99,8 @@ impl DashControl {
     /// `cancel` est levé, sans [`ControlEvent::Progress`] à 1. `opts.only` : cette variante
     /// seule. Les index sont cherchés dans `indexes` et y sont gardés ; le corps entier d'un
     /// serveur sans `Range` y est repris si la session a créé son cache
-    /// ([`DashIndexes::whole_files`]) avant le contrôle. Sans effet sur un manifeste HLS.
+    /// ([`DashIndexes::whole_files`]) avant le contrôle. Sans effet sur un manifeste HLS. La
+    /// fenêtre d'un direct est calculée à l'heure de la machine.
     pub fn run(
         manifest: &OttManifest,
         opts: &ControlOptions,
@@ -100,14 +109,39 @@ impl DashControl {
         cancel: &AtomicBool,
         sink: &mut dyn FnMut(ControlEvent),
     ) {
+        Self::run_at(
+            manifest,
+            opts,
+            indexes,
+            resolver,
+            cancel,
+            &SystemClock,
+            sink,
+        );
+    }
+
+    /// [`Self::run`] à l'heure de `clock`, lue au plus une fois (pas du tout si un contrôle ou une
+    /// ouverture avec les mêmes `indexes` l'a déjà fait : la fenêtre est celle de la session).
+    pub fn run_at(
+        manifest: &OttManifest,
+        opts: &ControlOptions,
+        indexes: &DashIndexes,
+        resolver: &Arc<dyn Resolver>,
+        cancel: &AtomicBool,
+        clock: &dyn DashClock,
+        sink: &mut dyn FnMut(ControlEvent),
+    ) {
         let Some(m) = manifest.dash() else { return };
         let mut run = Run::new(m, opts, indexes, cancel, sink);
         run.advance(0.0);
         if run.cancelled() {
             return;
         }
-        phase1(run.sink);
-        let finished = run.scan(opts.only).and_then(|()| run.probe(resolver));
+        run.now = m.is_live().then(|| indexes.live_time(clock));
+        let finished = run
+            .phase1(opts, resolver)
+            .and_then(|()| run.scan(opts.only))
+            .and_then(|()| run.probe(resolver));
         run.finish(finished.is_some());
     }
 }
@@ -123,11 +157,14 @@ impl<'a> Run<'a> {
         Run {
             m,
             sg: m.segmenter(),
+            now: None,
             indexes,
             cancel,
             sink,
             capped: Capped::default(),
+            cuts: Cuts::default(),
             progress: -1.0,
+            before: 0.0,
             done: 0,
             total: 0,
             targets: Vec::new(),
@@ -151,11 +188,6 @@ impl<'a> Run<'a> {
             cut_inits: 0,
         }
     }
-}
-
-/// Phase 1 : reconstitution d'un MPD dynamique (Tâche 11 de M8d) ; vide jusque-là.
-fn phase1(sink: &mut dyn FnMut(ControlEvent)) {
-    sink(ControlEvent::ReconstructionDone);
 }
 
 /// Representation contrôlée.
@@ -201,6 +233,8 @@ struct Live {
     stopped: bool,
     /// Une tête au moins n'a pas été lue pour cela.
     skipped: bool,
+    /// Segments d'un direct absents du serveur, jugés à la fin ([`Run::judge_edges`]).
+    absent: Vec<(usize, NetErrorKind)>,
 }
 
 impl Live {
@@ -261,11 +295,17 @@ enum FileState {
 struct Run<'a> {
     m: &'a DashModel,
     sg: Segmenter<'a>,
+    /// Heure de la fenêtre d'un MPD dynamique.
+    now: Option<DateTime>,
     indexes: &'a DashIndexes,
     cancel: &'a AtomicBool,
     sink: &'a mut dyn FnMut(ControlEvent),
     capped: Capped,
+    /// Bornes atteintes par la phase 1.
+    cuts: Cuts,
     progress: f32,
+    /// Part de la phase 1 dans la progression.
+    before: f32,
     done: usize,
     total: usize,
     targets: Vec<Target>,
@@ -321,7 +361,37 @@ impl Run<'_> {
     /// `n` unités de travail finies. 1 est réservé à la fin du contrôle.
     fn step(&mut self, n: usize) {
         self.done += n;
-        self.advance(fraction(self.done, self.total).min(0.998));
+        let done = self.before + (1.0 - self.before) * fraction(self.done, self.total);
+        self.advance(done.min(0.998));
+    }
+
+    /// Phase 1 : fenêtres et reconstitution d'un MPD dynamique ; rien pour un autre.
+    fn phase1(&mut self, opts: &ControlOptions, resolver: &Arc<dyn Resolver>) -> Option<()> {
+        if let Some(now) = self.now {
+            let (sink, progress) = (&mut *self.sink, &mut self.progress);
+            let mut relay = |e| match e {
+                ControlEvent::Progress(p) => {
+                    let p = p * PHASE1_SHARE;
+                    if p >= *progress + 0.001 {
+                        *progress = p;
+                        sink(ControlEvent::Progress(p));
+                    }
+                }
+                e => sink(e),
+            };
+            let bounds = (&mut self.capped, &mut self.cuts);
+            Phase1::new((self.m, now), resolver, self.cancel, bounds, &mut relay)
+                .run(opts.only, opts.reconstruct_live)?;
+            self.before = self.progress.max(0.0);
+        }
+        (self.sink)(ControlEvent::ReconstructionDone);
+        Some(())
+    }
+
+    /// Segments de `r`, dans la fenêtre du direct.
+    fn segments(&mut self, r: RepRef) -> Result<DashSegments, Finding> {
+        let at = self.m.segments_at(&mut self.sg, r, self.now);
+        at.map(|(segs, _)| segs)
     }
 
     /// Constat de la cible `t`, dans la borne de son message.
@@ -387,13 +457,17 @@ impl Run<'_> {
 
     /// Constat du contrôle entier, situé sur la racine.
     fn capped_control(&mut self, what: &str, skipped: u64, limit: u64) {
+        self.bounded(Severity::Warning, what, skipped, limit);
+    }
+
+    fn bounded(&mut self, severity: Severity, what: &str, skipped: u64, limit: u64) {
         if skipped == 0 {
             return;
         }
         let f = Finding {
             pos: self.m.mpd.pos.clone(),
             def: &DASH_CONTROL_CAPPED,
-            severity: Severity::Warning,
+            severity,
             sub_family: sub::REACHABILITY,
             params: vec![
                 ("what", Param::Text(what.to_owned())),
@@ -406,6 +480,9 @@ impl Run<'_> {
 
     /// Messages de fin (rendus aussi après une annulation) ; `finished` : contrôle complet.
     fn finish(mut self, finished: bool) {
+        self.capped_control("reconstruct", self.cuts.budget, PROBE_BUDGET);
+        let (side, limit) = (self.cuts.side, u64::from(RECONSTRUCT_MAX));
+        self.bounded(Severity::Info, "reconstruct_side", side, limit);
         self.capped_control("references", self.uncompared, MAX_SIDX_COMPARISONS);
         self.capped_control("heads", self.unread_heads, self.max_probes);
         self.capped_control("head_bytes", self.cut_heads, HEAD_PROBE_BYTES);
@@ -438,7 +515,7 @@ impl Run<'_> {
         for (variant, media, &r) in videos.chain(audios).chain(others) {
             self.check()?;
             // Adressage incalculable : déjà signalé à l'ouverture.
-            let Ok(segs) = m.segments_in(&mut self.sg, r) else {
+            let Ok(segs) = self.segments(r) else {
                 continue;
             };
             let file = segs.file();
@@ -670,7 +747,7 @@ impl Run<'_> {
 
     /// Lecture (ou sondage) de l'init de `t`, s'il en a un.
     fn init_work(&mut self, t: usize) -> Option<Work> {
-        let segs = self.m.segments_in(&mut self.sg, self.targets[t].r).ok()?;
+        let segs = self.segments(self.targets[t].r).ok()?;
         let read = self.targets[t].read_init;
         let (url, range) = init_of(&segs, read)?;
         Some(if read {
@@ -683,7 +760,7 @@ impl Run<'_> {
     /// Commence le sondage des segments de `t`, son init lu ; `None` : annulé.
     fn open(&mut self, t: usize) -> Option<()> {
         let r = self.targets[t].r;
-        let Ok(segs) = self.m.segments_in(&mut self.sg, r) else {
+        let Ok(segs) = self.segments(r) else {
             return self.close(t, Starts::default());
         };
         if self.targets[t].base.is_some() {
@@ -735,6 +812,7 @@ impl Run<'_> {
                 own_init,
                 stopped: false,
                 skipped: false,
+                absent: Vec::new(),
             },
         );
         self.cursor = Some((t, 0));
@@ -813,6 +891,7 @@ impl Run<'_> {
                 facts: Some(facts),
                 stopped: false,
                 skipped: false,
+                absent: Vec::new(),
             },
         );
         self.cursor = Some((t, 0));
@@ -1086,14 +1165,64 @@ impl Run<'_> {
             }
             What::Segment(t, rank) => {
                 if let Err(k) = &out {
-                    let s = self.live.get(&t).and_then(|l| l.get(rank));
-                    let number = s.as_ref().and_then(|s| s.number).unwrap_or(rank as u64);
-                    let line = s.and_then(|s| s.line);
-                    self.unreachable(t, Some((number, line)), k, Some(url));
+                    let live = self.live.get_mut(&t);
+                    let gone = matches!(k, NetErrorKind::Status(404 | 410));
+                    if let Some(live) = live.filter(|_| gone && self.now.is_some())
+                        && live.segs.as_ref().is_some_and(is_template)
+                    {
+                        live.absent.push((rank, k.clone()));
+                    } else {
+                        self.lost_segment(t, rank, k, Some(url));
+                    }
                 }
                 self.segment_done(t, rank, out.ok().flatten(), None)
             }
         }
+    }
+
+    fn lost_segment(&mut self, t: usize, rank: usize, k: &NetErrorKind, url: Option<&Url>) {
+        let s = self.live.get(&t).and_then(|l| l.get(rank));
+        let number = s.as_ref().and_then(|s| s.number).unwrap_or(rank as u64);
+        let line = s.as_ref().and_then(|s| s.line);
+        let url = url.or(s.as_ref().map(|s| &s.uri));
+        self.unreachable(t, Some((number, line)), k, url);
+    }
+
+    /// Segments absents (404, 410) d'un direct en modèle, `t` finie. Ceux du début ont pu quitter le
+    /// serveur depuis la lecture du MPD, qui n'est pas relu ; ceux de la fin d'une fenêtre calculée
+    /// peuvent n'être pas encore publiés (horloge de la machine en avance). Un trou entre des
+    /// segments présents, ou à la fin d'une timeline, est un défaut.
+    fn judge_edges(&mut self, t: usize) -> Option<()> {
+        let Some(live) = self.live.get_mut(&t).filter(|l| !l.absent.is_empty()) else {
+            return Some(());
+        };
+        let mut absent = std::mem::take(&mut live.absent);
+        absent.sort_unstable_by_key(|a| a.0);
+        let count = live.sizes.len();
+        let windowed = live.segs.as_ref().is_some_and(DashSegments::windowed);
+        let before = (0..).zip(&absent).take_while(|(k, a)| *k == a.0).count();
+        let rest = absent.split_off(before);
+        let ends = (0..count).rev().zip(rest.iter().rev());
+        let after = ends.take_while(|(k, a)| windowed && *k == a.0).count();
+        for (rank, k) in &rest[..rest.len() - after] {
+            self.check()?;
+            self.lost_segment(t, *rank, k, None);
+        }
+        if before + after > 0 {
+            let params = vec![
+                ("before", Param::UInt(before as u64)),
+                ("after", Param::UInt(after as u64)),
+            ];
+            let severity = if before == count {
+                Severity::Warning
+            } else {
+                Severity::Info
+            };
+            let kind = (&DASH_LIVE_EDGE_MISSING, severity, sub::LIVE);
+            let f = self.finding(t, None, kind, params);
+            self.note(t, &f);
+        }
+        Some(())
     }
 
     /// Segment `rank` de `t` fini ; le dernier fait juger la Representation.
@@ -1110,9 +1239,13 @@ impl Run<'_> {
                 *m = measured;
             }
             live.left -= 1;
-            if live.left == 0
-                && let Some(mut live) = self.live.remove(&t)
+            if live.left == 0 {
+                self.judge_edges(t)?;
+            }
+            if let Entry::Occupied(live) = self.live.entry(t)
+                && live.get().left == 0
             {
+                let mut live = live.remove();
                 if live.parts.is_none() {
                     self.judge_segments(t, &live)?;
                 }
@@ -1171,10 +1304,13 @@ impl Run<'_> {
             let f = self.finding(t, None, (def, Severity::Warning, sub::ADDRESSING), params);
             self.note(t, &f);
         }
-        // Somme mesurée, si chaque segment l'est.
+        // Somme mesurée, si chaque segment de la Period l'est.
         let known: Option<Vec<u64>> = live.measured.iter().copied().collect();
         if let Some(all) = known.filter(|a| !a.is_empty())
-            && live.segs.as_ref().is_some_and(|s| !s.capped())
+            && live
+                .segs
+                .as_ref()
+                .is_some_and(|s| !s.capped() && !s.windowed())
         {
             let total = all.iter().map(|&d| u128::from(d)).sum();
             let longest = all.iter().copied().max().unwrap_or(0);
@@ -1323,6 +1459,13 @@ fn init_of(segs: &DashSegments, read: bool) -> Option<(Url, Option<ma_dash::Byte
     let end_incl = index.filter(|&at| at > 0).unwrap_or(MAX_INIT_BYTES) - 1;
     let range = ma_dash::ByteRange { start: 0, end_incl };
     file.filter(|_| read).map(|f| (f, Some(range)))
+}
+
+fn is_template(segs: &DashSegments) -> bool {
+    matches!(
+        segs.kind(),
+        AddressingKind::TemplateNumber | AddressingKind::TemplateTimeline
+    )
 }
 
 /// Sondage de `url` (plage DASH `range`).

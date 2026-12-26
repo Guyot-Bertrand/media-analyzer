@@ -32,7 +32,7 @@ mod xml;
 
 pub use addressing::{
     AddressingKind, INVALID_SCHEME, MAX_SEGMENTS_PER_REPRESENTATION, PreparedCounts, SegmentIter,
-    SegmentRef, Segmenter, segments,
+    SegmentRef, Segmenter, UriShape, segments,
 };
 pub use base_url::{
     RepRef, base_url, base_url_findings, base_url_findings_cancellable, resolve_base,
@@ -54,7 +54,7 @@ pub use segment_info::{
     SegmentTemplateDecl, SegmentUrl, Timeline, UrlRange,
 };
 pub use template::{MAX_FORMAT_WIDTH, Template};
-pub use time::{DateTime, Nanos, parse_datetime, parse_duration};
+pub use time::{DateTime, Nanos, format_datetime, parse_datetime, parse_duration};
 pub use url::Url;
 pub use xml::{decode, is_mpd};
 

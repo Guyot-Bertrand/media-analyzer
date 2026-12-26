@@ -276,7 +276,9 @@ pub const DASH_INDEX_NOT_KEPT: MsgDef = MsgDef {
 };
 
 /// Avertissement : borne du contrôle de fond d'un MPD atteinte ; `skipped` Representations non
-/// contrôlées. `what` : `segments` (leurs segments, au-delà de `limit` sondages en tout, ne sont
+/// contrôlées. `what` : `reconstruct` (segments hors de la fenêtre d'un direct pas ou pas tous
+/// cherchés, au-delà de `limit` sondages pour le MPD), `reconstruct_side` (information : `limit`
+/// segments cherchés d'un côté de la fenêtre, d'autres peuvent exister), `segments` (leurs segments, au-delà de `limit` sondages en tout, ne sont
 /// pas sondés), `references` (leurs références de `sidx`, au-delà de `limit` comparaisons aux
 /// Period, ne sont pas examinées), `heads` (têtes des segments de leur `sidx` non lues : au-delà de
 /// `limit` sondages, index non gardé, ou serveur sans `Range`), `head_bytes` (1re image non lue
@@ -285,6 +287,41 @@ pub const DASH_INDEX_NOT_KEPT: MsgDef = MsgDef {
 pub const DASH_CONTROL_CAPPED: MsgDef = MsgDef {
     id: "dash-control-capped",
     params: &["what", "skipped", "limit"],
+};
+
+/// Information (DASH.RECON.01) : segments d'un MPD dynamique trouvés avant sa fenêtre (`before`) et
+/// après (`after`), lignes absentes entre deux présents comprises. Contexte : `variant`, `path`.
+pub const DASH_RECONSTRUCTED: MsgDef = MsgDef {
+    id: "dash-reconstructed",
+    params: &["before", "after"],
+};
+
+/// Information (DASH.RECON.01) : segments hors de la fenêtre pas cherchés, la Representation
+/// n'étant pas en `SegmentTemplate` ; `addressing` : `SegmentList`, `SegmentBase` ou `BaseURL`.
+pub const DASH_RECONSTRUCT_NOT_TEMPLATE: MsgDef = MsgDef {
+    id: "dash-reconstruct-not-template",
+    params: &["addressing"],
+};
+
+/// Information (DASH.RECON.01) : idem, `$Time$` d'une timeline dont la durée des segments change.
+pub const DASH_RECONSTRUCT_VARIABLE_DURATION: MsgDef = MsgDef {
+    id: "dash-reconstruct-variable-duration",
+    params: &[],
+};
+
+/// Information (DASH.RECON.01) : idem, le modèle ne varie pas par un seul `$Number$` ou `$Time$`
+/// (ou ses valeurs sortent des entiers).
+pub const DASH_RECONSTRUCT_NO_PATTERN: MsgDef = MsgDef {
+    id: "dash-reconstruct-no-pattern",
+    params: &[],
+};
+
+/// Segments absents du serveur (404 ou 410) au bord de la fenêtre d'un direct : `before` au début
+/// (retirés depuis), `after` à la fin (fenêtre calculée : pas encore publiés). Information ;
+/// avertissement si aucun segment de la fenêtre n'est là. Contexte : `variant` ou `rendition`, `path`.
+pub const DASH_LIVE_EDGE_MISSING: MsgDef = MsgDef {
+    id: "dash-live-edge-missing",
+    params: &["before", "after"],
 };
 
 /// DASH.CHECK.06 (erreur si `@segmentAlignment`, ou `@subsegmentAlignment` d'un `SegmentBase`, est
@@ -709,6 +746,11 @@ pub const MESSAGES: &[MsgDef] = &[
     DASH_BANDWIDTH_MEASURED,
     DASH_INDEX_NOT_KEPT,
     DASH_CONTROL_CAPPED,
+    DASH_RECONSTRUCTED,
+    DASH_RECONSTRUCT_NOT_TEMPLATE,
+    DASH_RECONSTRUCT_VARIABLE_DURATION,
+    DASH_RECONSTRUCT_NO_PATTERN,
+    DASH_LIVE_EDGE_MISSING,
     DASH_SEGMENT_MISALIGNED,
     DASH_SEGMENT_NOT_SAP,
     DASH_CODECS_MISMATCH,

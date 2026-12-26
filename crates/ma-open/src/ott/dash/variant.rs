@@ -32,6 +32,7 @@ use ma_store::Store;
 use url::Url;
 
 use super::model::{container_of, is_mp2t_profile, rep_kind};
+use super::reconstruct::SystemClock;
 use super::sidx::IndexKey;
 use super::{
     Capped, Container, DashIndexes, DashModel, DashSegments, SidxError, SidxIndex, SidxSegment,
@@ -848,6 +849,7 @@ pub(crate) fn representation_plan(
     let container = chain
         .first()
         .map_or(Container::Mp4, |(r, _)| m.container(*r));
+    let now = m.is_live().then(|| source.indexes.live_time(&SystemClock));
     let mut b = Builder {
         m,
         source,
@@ -869,8 +871,8 @@ pub(crate) fn representation_plan(
         b.check()?;
         let rows = b.out.segments.len();
         // Erreur d'adressage : déjà au rapport du manifeste, située.
-        let done = match m.segments_in(&mut sg, *r) {
-            Ok(segs) => b.period(&segs, *r).map_err(|e| (e, segs.anchor())),
+        let done = match m.segments_at(&mut sg, *r, now) {
+            Ok((segs, _)) => b.period(&segs, *r).map_err(|e| (e, segs.anchor())),
             Err(f) => Err((
                 PlanError::Reported {
                     url: shown_url(&m.base_url(*r)),

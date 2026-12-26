@@ -711,7 +711,7 @@ fn window_from_clock() {
     };
     let now = parse_datetime("2026-01-01T00:01:40Z").unwrap();
     let w = live_window(&mpd, rep, now).unwrap();
-    assert_eq!((w.first, w.last), (36, 50));
+    assert_eq!((w.numbers.clone(), w.capped), (36..51, false));
     let f = &w.finding;
     assert_eq!(f.def.id, "dash-live-window");
     assert_eq!(f.severity, Severity::Info);
@@ -729,8 +729,15 @@ fn window_from_clock() {
     )
     .unwrap();
     let w = live_window(&mpd2, rep, now).unwrap();
-    assert_eq!((w.first, w.last), (1, 50));
-    assert!(live_window(&mpd, rep, parse_datetime("2025-12-31T23:59:00Z").unwrap()).is_none());
+    assert_eq!(w.numbers, 1..51);
+    // Horloge en retard, ou Period pas commencée : fenêtre vide, et dite.
+    let early = parse_datetime("2025-12-31T23:59:00Z").unwrap();
+    let w = live_window(&mpd, rep, early).unwrap();
+    assert!(w.numbers.is_empty() && !w.capped);
+    assert_eq!(w.finding.def.id, "dash-live-window-empty");
+    assert_eq!(w.finding.severity, Severity::Info);
+    assert_eq!(txt(&w.finding, "now"), "2025-12-31T23:59:00Z");
+    assert_eq!(txt(&w.finding, "reason"), "none");
     // MPD statique, timeline ou rang inconnu : pas de fenêtre.
     let (stat, _) = parse(CLEAN.as_bytes(), &loc()).unwrap();
     assert!(live_window(&stat, rep, now).is_none());
@@ -746,8 +753,60 @@ fn window_from_clock() {
         )
         .is_none()
     );
+    // Sans `timeShiftBufferDepth`, une longue diffusion est bornée à ses derniers segments.
+    let far = parse_datetime("9999-12-31T23:59:59Z").unwrap();
+    let w = live_window(&mpd2, rep, far).unwrap();
+    assert!(w.capped);
+    assert_eq!(
+        w.numbers.end - w.numbers.start,
+        ma_dash::MAX_SEGMENTS_PER_REPRESENTATION
+    );
     // Valeurs extrêmes : aucune panique.
-    assert!(live_window(&mpd, rep, parse_datetime("9999-12-31T23:59:59Z").unwrap()).is_some());
+    assert!(live_window(&mpd, rep, far).is_some());
+    for unix_ns in [i128::MIN, i128::MAX] {
+        assert!(live_window(&mpd, rep, ma_dash::DateTime { unix_ns }).is_some());
+    }
+}
+
+/// Une Period finie borne sa fenêtre ; durée de segment sans nombre entier de nanosecondes, depuis
+/// 1970 : aucune dérive ; `$Time$` à durée fixe : même fenêtre.
+#[covers("DASH.LIVE.01")]
+#[test]
+fn window_of_a_finished_period_and_exact_count() {
+    let text = fixture("live_number.mpd");
+    let rep = RepRef {
+        period: 0,
+        set: 0,
+        rep: 0,
+    };
+    let window = |from: &str, to: &str, now: &str| {
+        let (mpd, _) = parse(text.replace(from, to).as_bytes(), &loc()).unwrap();
+        live_window(&mpd, rep, parse_datetime(now).unwrap())
+            .unwrap()
+            .numbers
+    };
+    // 40 segments en 80 s : à 100 s, il en reste 5 des 15 de la fenêtre ; à 111 s, aucun.
+    let ended = r#"start="PT0S" duration="PT80S""#;
+    let start = r#"start="PT0S""#;
+    assert_eq!(window(start, ended, "2026-01-01T00:01:40Z"), 36..41);
+    assert!(window(start, ended, "2026-01-01T00:01:51Z").is_empty());
+    let numbers = window("$Number$", "$Time$", "2026-01-01T00:01:40Z");
+    assert_eq!(numbers, 36..51);
+    // Segments de 1/3 s depuis 1970.
+    let (mpd, _) = parse(
+        text.replace(
+            r#"timescale="1000" duration="2000""#,
+            r#"timescale="3" duration="1""#,
+        )
+        .replace("2026-01-01T00:00:00Z", "1970-01-01T00:00:00Z")
+        .as_bytes(),
+        &loc(),
+    )
+    .unwrap();
+    let now = parse_datetime("2026-01-01T00:00:00Z").unwrap();
+    let w = live_window(&mpd, rep, now).unwrap();
+    let secs = u64::try_from(now.unix_ns / 1_000_000_000).unwrap();
+    assert_eq!(w.numbers, secs * 3 - 89..secs * 3 + 1);
 }
 
 /// Protection et événements déclarés sous `SubRepresentation` ou `ContentComponent` : lus et

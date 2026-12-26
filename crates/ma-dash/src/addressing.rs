@@ -82,6 +82,18 @@ enum Init {
     Template(Arc<Template>),
 }
 
+/// URL d'un segment de modèle, de part et d'autre de sa valeur variable ([`SegmentIter::uri_shape`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UriShape {
+    pub prefix: String,
+    /// Largeur complétée de zéros, au plus 19 (0 : sans zéros) ; les zéros d'une largeur plus grande
+    /// sont dans `prefix`.
+    pub width: usize,
+    pub suffix: String,
+    /// La valeur est `$Time$`, sinon `$Number$`.
+    pub time: bool,
+}
+
 /// Segments d'une Representation, calculés à la demande.
 #[derive(Debug, Clone)]
 pub struct SegmentIter {
@@ -106,6 +118,8 @@ pub struct SegmentIter {
     pto: u64,
     seg_d: u64,
     period_ns: Option<u64>,
+    /// Segments de la Period avant le rang 0 ([`SegmentIter::window`]).
+    skip: u64,
 }
 
 fn ticks_to_ns(ticks: u128, timescale: u64) -> Nanos {
@@ -733,6 +747,7 @@ impl<'a> Segmenter<'a> {
             pto: 0,
             seg_d: 0,
             period_ns,
+            skip: 0,
         };
         // Init d'une liste ou de `SegmentBase` : URL trop longue, seule ou jointe, signalée
         // (re-revue T6 n° 2, Minor 1). Plage inutilisable (signalée à la lecture) : l'init ne
@@ -998,10 +1013,96 @@ impl SegmentIter {
     /// timeline partagée, ou même durée fixe) ; faux : à comparer rang par rang.
     #[must_use]
     pub fn same_timing(&self, other: &SegmentIter) -> bool {
-        (self.pto, self.timescale, self.seg_d, self.open)
-            == (other.pto, other.timescale, other.seg_d, other.open)
+        (self.pto, self.timescale, self.seg_d, self.open, self.skip)
+            == (
+                other.pto,
+                other.timescale,
+                other.seg_d,
+                other.open,
+                other.skip,
+            )
             && (Arc::ptr_eq(&self.runs, &other.runs)
                 || (self.runs.is_empty() && other.runs.is_empty()))
+    }
+
+    /// Réduit un modèle à durée fixe aux segments de numéros `numbers` (fenêtre d'un direct,
+    /// [`crate::live_window`]) : le rang 0 est celui du 1er. Sans effet sur un autre adressage.
+    #[must_use]
+    pub fn window(mut self, numbers: &std::ops::Range<u64>) -> SegmentIter {
+        if self.kind == AddressingKind::TemplateNumber && self.seg_d > 0 {
+            self.skip = numbers.start.saturating_sub(self.start_number);
+            let len = numbers.end.saturating_sub(numbers.start);
+            self.capped = len > MAX_SEGMENTS_PER_REPRESENTATION;
+            self.len = len.min(MAX_SEGMENTS_PER_REPRESENTATION);
+        }
+        self
+    }
+
+    /// URL des segments d'un modèle qui varie par une seule valeur, écrite une fois (la base
+    /// comprise, **non confinée**) ; `None` sinon.
+    #[must_use]
+    pub fn uri_shape(&self) -> Option<UriShape> {
+        // Autant de chiffres qu'en gardent toujours un `u64` et `UriShape::width`.
+        const MARK: u64 = 1_111_111_111_111_111_111;
+        let Source::Template(t) = &self.source else {
+            return None;
+        };
+        let (time, width) = t.variable()?;
+        let u = t.expand(&self.rep_id, MARK, self.bandwidth, MARK)?;
+        let url = String::from(join_bounded(&self.base, &u)?);
+        let mark = MARK.to_string();
+        let mut found = url.match_indices(&mark).map(|(i, _)| i);
+        let at = found.next().filter(|_| found.next().is_none())?;
+        Some(UriShape {
+            prefix: url[..at].to_owned(),
+            width: width.min(mark.len()),
+            suffix: url[at + mark.len()..].to_owned(),
+            time,
+        })
+    }
+
+    /// Vrai si l'URL d'un segment dépend de `$Time$`.
+    #[must_use]
+    pub fn uses_time(&self) -> bool {
+        matches!(&self.source, Source::Template(t) if t.uses_time())
+    }
+
+    /// `$Time$` (`time`) ou `$Number$` du rang 0 d'un modèle, même sans segment ; `None` hors des
+    /// entiers.
+    #[must_use]
+    pub fn first_value(&self, time: bool) -> Option<u64> {
+        if !time {
+            return self.start_number.checked_add(self.skip);
+        }
+        match self.runs.first().or(self.open.as_ref()) {
+            Some(r) => Some(r.t),
+            None => self.pto.checked_add(self.skip.checked_mul(self.seg_d)?),
+        }
+    }
+
+    /// Durée commune à tous les segments d'un modèle, en ticks ; `None` si elle change ou manque.
+    #[must_use]
+    pub fn constant_duration(&self) -> Option<u64> {
+        let mut all = self.runs.iter().chain(&self.open).map(|r| r.d);
+        let d = all.next().unwrap_or(self.seg_d);
+        (d > 0 && all.all(|x| x == d)).then_some(d)
+    }
+
+    /// Segments d'un modèle qui peuvent précéder le rang 0 dans la Period, puis suivre le dernier ;
+    /// `None` : inconnu (timeline, fin de Period ou durée inconnues).
+    #[must_use]
+    pub fn room(&self) -> (Option<u64>, Option<u64>) {
+        let before = (self.runs.is_empty() && self.open.is_none()).then_some(self.skip);
+        let after = || {
+            let d = u128::from(self.constant_duration()?);
+            let (last, _) = self.time(self.len.checked_sub(1)?)?;
+            let rel = u128::from(last).saturating_sub(u128::from(self.pto));
+            let end = u128::from(self.period_ns?) * u128::from(self.timescale);
+            // Le dernier commence avant la fin de la Period.
+            let starts = end.saturating_sub(rel.saturating_mul(NS)).div_ceil(d * NS);
+            u64::try_from(starts.saturating_sub(1)).ok()
+        };
+        (before, after())
     }
 
     /// Instant du segment `rank` sur la ligne de temps du média, en [`Self::presentation_offset`]`.1`
@@ -1012,7 +1113,7 @@ impl SegmentIter {
             return None;
         }
         if self.runs.is_empty() && self.open.is_none() {
-            let rel = u128::from(rank) * u128::from(self.seg_d);
+            let rel = (u128::from(self.skip) + u128::from(rank)) * u128::from(self.seg_d);
             let time = u64::try_from(u128::from(self.pto) + rel).ok()?;
             return Some((time, self.seg_d));
         }
@@ -1053,7 +1154,10 @@ impl SegmentIter {
                 _ => {}
             }
         }
-        let number = self.start_number.checked_add(rank)?;
+        let number = self
+            .start_number
+            .checked_add(self.skip)?
+            .checked_add(rank)?;
         let mut line = None;
         let mut invalid = false;
         let (uri, range, time) = match &self.source {

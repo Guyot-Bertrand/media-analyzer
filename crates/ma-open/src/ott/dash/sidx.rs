@@ -29,15 +29,16 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use ma_bmff::Sidx;
 use ma_core::{Param, Severity};
-use ma_dash::{ByteRange, Finding, RepRef, SegmentBaseDecl};
+use ma_dash::{ByteRange, DateTime, Finding, RepRef, SegmentBaseDecl};
 use ma_io::{IoError, NetErrorKind};
 use ma_store::{StoreError, Workspace};
 use url::Url;
 
+use super::DashClock;
 use crate::ott::MAX_SEGMENTS;
 use crate::ott::hls::net_kind;
 use crate::ott::whole_files::WholeFiles;
@@ -243,6 +244,8 @@ pub struct DashIndexes {
     kept: Mutex<Kept>,
     limit: usize,
     files: Mutex<Option<Arc<WholeFiles>>>,
+    /// Heure des fenêtres d'un direct ([`DashIndexes::live_time`]).
+    live_time: OnceLock<DateTime>,
 }
 
 impl Default for DashIndexes {
@@ -268,7 +271,15 @@ impl DashIndexes {
             kept: Mutex::default(),
             limit,
             files: Mutex::default(),
+            live_time: OnceLock::new(),
         }
+    }
+
+    /// Heure à laquelle se calculent les fenêtres d'un direct : celle de `clock` au 1er appel, la
+    /// même ensuite. Le contrôle et une Representation ouverte ont ainsi les mêmes segments, et
+    /// ceux reconstitués autour d'eux ne les répètent pas.
+    pub(crate) fn live_time(&self, clock: &dyn DashClock) -> DateTime {
+        *self.live_time.get_or_init(|| clock.now())
     }
 
     /// Borne de la mémoire des index gardés, en octets.

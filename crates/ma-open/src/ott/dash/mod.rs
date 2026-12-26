@@ -17,6 +17,7 @@
 
 mod control;
 mod model;
+mod reconstruct;
 mod sidx;
 mod variant;
 
@@ -33,6 +34,7 @@ use url::Url;
 
 pub use control::DashControl;
 pub use model::{Container, DashModel, DashSegments};
+pub use reconstruct::{DashClock, SystemClock, live_window, template_pattern};
 pub use sidx::{
     DashIndexes, IndexState, MAX_SESSION_INDEX_BYTES, MAX_SIDX_BYTES, MAX_SIDX_DEPTH,
     MAX_SIDX_FETCHES, SIDX_SEARCH_BYTES, SidxError, SidxIndex, SidxSegment, read_sidx_index,

@@ -153,6 +153,7 @@ fn pattern_zero_padded() {
             width: 4,
             suffix: ".ts".into(),
             offset: 0,
+            step: 1,
         })
     );
     // Les numéros de 41 à 46 aussi (acceptation de l'exigence).
@@ -174,6 +175,7 @@ fn pattern_offset_and_query() {
             width: 0,
             suffix: ".ts?x=1".into(),
             offset: 10,
+            step: 1,
         }
     );
     assert_eq!(p.number(0), Some(10));

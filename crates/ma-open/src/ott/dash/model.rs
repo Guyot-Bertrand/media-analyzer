@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ma_dash::{
-    AdaptationSet, AddressingKind, ContentKind, Finding, Mpd, RepRef, Representation, SegmentIter,
-    SegmentRef, Segmenter, resolve_base,
+    AdaptationSet, AddressingKind, ContentKind, DateTime, Finding, LiveWindow, Mpd, MpdType,
+    RepRef, Representation, SegmentIter, SegmentRef, Segmenter, resolve_base,
 };
 use url::Url;
 
@@ -200,7 +200,36 @@ impl DashModel {
         Ok(DashSegments {
             inner: sg.segments(r)?,
             origin: self.location.clone(),
+            windowed: false,
         })
+    }
+
+    /// [`Self::segments_in`] au moment `now` d'un direct (`None` : tous) : ceux d'un modèle à
+    /// `@duration` sont réduits à sa fenêtre, rendue avec eux (`DASH.LIVE.01`).
+    ///
+    /// # Errors
+    /// Ceux de [`ma_dash::segments`].
+    pub(crate) fn segments_at(
+        &self,
+        sg: &mut Segmenter<'_>,
+        r: RepRef,
+        now: Option<DateTime>,
+    ) -> Result<(DashSegments, Option<LiveWindow>), Finding> {
+        let mut s = self.segments_in(sg, r)?;
+        let window = now
+            .filter(|_| s.kind() == AddressingKind::TemplateNumber)
+            .and_then(|now| ma_dash::live_window(&self.mpd, r, now));
+        if let Some(w) = &window {
+            s.inner = s.inner.window(&w.numbers);
+            s.windowed = true;
+        }
+        Ok((s, window))
+    }
+
+    /// MPD `type="dynamic"`.
+    #[must_use]
+    pub(crate) fn is_live(&self) -> bool {
+        self.mpd.kind == MpdType::Dynamic
     }
 
     /// URL de base effective de `r` (chaîne des `BaseURL`), **règle d'origine appliquée**.
@@ -227,9 +256,22 @@ pub struct DashSegments {
     inner: SegmentIter,
     /// Emplacement du MPD (après redirection), contre lequel la règle d'origine se juge.
     origin: Url,
+    /// Fenêtre calculée d'un direct, pas la Period entière ([`DashModel::segments_at`]).
+    windowed: bool,
 }
 
 impl DashSegments {
+    #[must_use]
+    pub(crate) fn windowed(&self) -> bool {
+        self.windowed
+    }
+
+    /// Calcul des segments : les adresses qu'il rend ne sont **pas confinées**.
+    #[must_use]
+    pub(super) fn inner(&self) -> &SegmentIter {
+        &self.inner
+    }
+
     /// `u` confinée ; une URI de `ma_dash::INVALID_SCHEME` ne désigne rien et n'est pas un refus.
     fn confine_valid(&self, u: Url) -> Url {
         if u.scheme() == ma_dash::INVALID_SCHEME {

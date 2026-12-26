@@ -161,6 +161,18 @@ impl Template {
             .any(|p| matches!(p, Part::Id(Ident::Time, _)))
     }
 
+    /// Identifiant qui change d'un segment à l'autre et sa largeur (`true` : `$Time$`), s'il n'y en a
+    /// qu'un, écrit une fois.
+    #[must_use]
+    pub fn variable(&self) -> Option<(bool, usize)> {
+        let mut all = self.parts.iter().filter_map(|p| match p {
+            Part::Id(Ident::Time, w) => Some((true, *w)),
+            Part::Id(Ident::Number, w) => Some((false, *w)),
+            _ => None,
+        });
+        all.next().filter(|_| all.next().is_none())
+    }
+
     /// Développe le modèle ; chaque valeur substituée est encodée en pourcentage comme segment de
     /// chemin, le reste (requête comprise) est gardé tel quel. `None` si l'URL dépasserait
     /// [`MAX_URL_BYTES`] (vérifié avant chaque ajout, rien n'est alloué au-delà).

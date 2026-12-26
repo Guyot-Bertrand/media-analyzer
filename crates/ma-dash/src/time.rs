@@ -182,7 +182,8 @@ pub fn parse_datetime(s: &str) -> Result<DateTime, &'static str> {
 
 /// Instant en `AAAA-MM-JJThh:mm:ssZ` (secondes tronquées ; algorithme de H. Hinnant).
 #[allow(clippy::many_single_char_names)]
-pub(crate) fn format_datetime(t: DateTime) -> String {
+#[must_use]
+pub fn format_datetime(t: DateTime) -> String {
     let secs = i64::try_from(t.unix_ns.div_euclid(1_000_000_000)).unwrap_or(0);
     let days = secs.div_euclid(86_400);
     let sod = secs.rem_euclid(86_400);

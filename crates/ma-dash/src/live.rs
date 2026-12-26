@@ -1,33 +1,39 @@
-//! Fenêtre d'un direct (`DASH.LIVE.01`) : `SegmentTemplate` à `$Number$` sans `SegmentTimeline`
-//! d'un MPD dynamique, calculée à l'heure `now` fournie par l'appelant (horloge de la machine en
-//! production, horloge fixée en test). Le MPD n'est jamais relu.
+//! Fenêtre d'un direct (`DASH.LIVE.01`) : `SegmentTemplate` à durée fixe (`@duration`, sans
+//! `SegmentTimeline`) d'un MPD dynamique, calculée à l'heure `now` fournie par l'appelant (horloge
+//! de la machine en production, horloge fixée en test). Le MPD n'est jamais relu.
+
+use std::ops::Range;
 
 use ma_core::{Param, Severity};
 
-use crate::messages::{DASH_LIVE_WINDOW, sub_family};
+use crate::messages::{DASH_LIVE_WINDOW, DASH_LIVE_WINDOW_EMPTY, sub_family};
 use crate::rules::text;
 use crate::time::format_datetime;
-use crate::{DateTime, Finding, Mpd, MpdType, RepRef};
+use crate::{DateTime, Finding, MAX_SEGMENTS_PER_REPRESENTATION, Mpd, MpdType, RepRef};
 
-/// Fenêtre de numéros (`$Number$`) disponibles à l'heure du calcul, bornes comprises, et son
-/// information `dash-live-window` (`now`, `first`, `last`) au chemin de la Representation.
+const NS: u128 = 1_000_000_000;
+
+/// Numéros (`$Number$`) disponibles à l'heure du calcul, et leur information au chemin de la
+/// Representation : `dash-live-window` (`now`, `first`, `last`), ou `dash-live-window-empty`
+/// (`now`, `reason` : `none`) si aucun ne l'est (Period pas commencée, ou sortie de la fenêtre).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveWindow {
-    pub first: u64,
-    pub last: u64,
+    pub numbers: Range<u64>,
+    /// Vrai si seuls les [`MAX_SEGMENTS_PER_REPRESENTATION`] derniers sont gardés.
+    pub capped: bool,
     pub finding: Finding,
 }
 
 /// Fenêtre de la Representation `rep` à l'heure `now` (ISO/IEC 23009-1 §5.3.9.5.3) :
 /// dernier numéro = `startNumber` + ⌊(`now` − `availabilityStartTime` − début de la Period) /
 /// durée⌋ − 1, premier = dernier + 1 − ⌊`timeShiftBufferDepth` / durée⌋ (au moins
-/// `startNumber` ; `startNumber` sans `timeShiftBufferDepth`).
+/// `startNumber` ; `startNumber` sans `timeShiftBufferDepth`). Une Period de durée connue la borne :
+/// finie, il n'en reste que ce que `timeShiftBufferDepth` garde.
 ///
-/// Hors périmètre (direct complet en M14) : `availabilityTimeOffset` n'est pas lu, et `last`
-/// n'est pas borné à la fin d'une Period à `@duration`.
+/// Hors périmètre (direct complet en M14) : `availabilityTimeOffset` n'est pas lu.
 ///
-/// `None` : MPD statique, `availabilityStartTime` absent, rang inconnu, modèle sans `$Number$`,
-/// avec timeline ou sans `@duration`, ou aucun segment encore disponible.
+/// `None` : MPD statique, `availabilityStartTime` absent, rang inconnu, modèle sans `$Number$` ni
+/// `$Time$`, avec timeline ou sans `@duration`.
 #[must_use]
 pub fn live_window(mpd: &Mpd, rep: RepRef, now: DateTime) -> Option<LiveWindow> {
     if mpd.kind != MpdType::Dynamic {
@@ -42,7 +48,9 @@ pub fn live_window(mpd: &Mpd, rep: RepRef, now: DateTime) -> Option<LiveWindow> 
         .filter_map(|l| l.template.as_ref())
         .collect();
     let media = templates.iter().find_map(|t| t.media.as_deref())?;
-    if !media.contains("$Number") || templates.iter().any(|t| t.common.timeline.is_some()) {
+    if !(media.contains("$Number") || media.contains("$Time"))
+        || templates.iter().any(|t| t.common.timeline.is_some())
+    {
         return None;
     }
     let d = templates.iter().find_map(|t| t.common.duration)?;
@@ -55,45 +63,49 @@ pub fn live_window(mpd: &Mpd, rep: RepRef, now: DateTime) -> Option<LiveWindow> 
         .iter()
         .find_map(|t| t.common.start_number)
         .unwrap_or(1);
-    let seg_ns = u128::from(d).checked_mul(1_000_000_000)? / u128::from(timescale);
-    if seg_ns == 0 {
+    if d == 0 {
         return None;
     }
+    // Segments entiers en `ns` nanosecondes ; calcul exact : la durée d'un segment, en
+    // nanosecondes, peut ne pas être entière.
+    let seg = u128::from(d).saturating_mul(NS);
+    let whole = |ns: u128| ns.saturating_mul(u128::from(timescale)) / seg;
+    // Avant le début, ou horloge en retard : rien n'est disponible.
     let elapsed = now
         .unix_ns
-        .checked_sub(ast.unix_ns)?
-        .checked_sub(i128::from(p.resolved_start.0))?;
-    let available = u128::try_from(elapsed).ok()? / seg_ns;
-    if available == 0 {
-        return None;
-    }
-    let available = u64::try_from(available).unwrap_or(u64::MAX);
-    let last = start_number.saturating_add(available - 1);
-    let first = match mpd.time_shift_buffer_depth {
-        None => start_number,
-        Some(tsbd) => {
-            let depth = u64::try_from(u128::from(tsbd.0) / seg_ns)
-                .unwrap_or(u64::MAX)
-                .max(1);
-            last.saturating_add(1)
-                .saturating_sub(depth)
-                .max(start_number)
-        }
+        .saturating_sub(ast.unix_ns)
+        .saturating_sub(i128::from(p.resolved_start.0));
+    let available = whole(u128::try_from(elapsed).unwrap_or(0));
+    let first = mpd.time_shift_buffer_depth.map_or(0, |depth| {
+        available.saturating_sub(whole(u128::from(depth.0)).max(1))
+    });
+    let end = p.resolved_duration.map_or(available, |whole_period| {
+        let ticks = u128::from(whole_period.0).saturating_mul(u128::from(timescale));
+        available.min(ticks.div_ceil(seg))
+    });
+    let kept = first.max(end.saturating_sub(u128::from(MAX_SEGMENTS_PER_REPRESENTATION)));
+    let number = |rank: u128| start_number.saturating_add(u64::try_from(rank).unwrap_or(u64::MAX));
+    let numbers = number(kept.min(end))..number(end);
+    let (def, mut params) = if numbers.is_empty() {
+        let reason = ("reason", text("none"));
+        (&DASH_LIVE_WINDOW_EMPTY, vec![reason])
+    } else {
+        let bounds = vec![
+            ("first", Param::UInt(numbers.start)),
+            ("last", Param::UInt(numbers.end - 1)),
+        ];
+        (&DASH_LIVE_WINDOW, bounds)
     };
-    let finding = Finding {
-        pos: r.pos.clone(),
-        def: &DASH_LIVE_WINDOW,
-        severity: Severity::Info,
-        sub_family: sub_family(&DASH_LIVE_WINDOW),
-        params: vec![
-            ("now", text(&format_datetime(now))),
-            ("first", Param::UInt(first)),
-            ("last", Param::UInt(last)),
-        ],
-    };
+    params.insert(0, ("now", text(&format_datetime(now))));
     Some(LiveWindow {
-        first,
-        last,
-        finding,
+        capped: kept > first && !numbers.is_empty(),
+        numbers,
+        finding: Finding {
+            pos: r.pos.clone(),
+            def,
+            severity: Severity::Info,
+            sub_family: sub_family(def),
+            params,
+        },
     })
 }

@@ -288,6 +288,13 @@ pub const DASH_LIVE_WINDOW: MsgDef = MsgDef {
     id: "dash-live-window",
     params: &["now", "first", "last"],
 };
+/// Information : aucun segment dans la fenêtre d'un direct sans timeline à l'heure `now`. `reason` :
+/// `none` (Period pas commencée, déjà sortie de la fenêtre, ou horloge décalée), `undated`
+/// (`availabilityStartTime` absent : fenêtre incalculable).
+pub const DASH_LIVE_WINDOW_EMPTY: MsgDef = MsgDef {
+    id: "dash-live-window-empty",
+    params: &["now", "reason"],
+};
 
 /// Avertissement : élément modélisé trouvé à un niveau qui ne le lit pas (ex. `ContentProtection` d'une `Period`), ignoré (Ruling 12).
 pub const DASH_ELEMENT_MISPLACED: MsgDef = MsgDef {
@@ -343,6 +350,7 @@ pub const MESSAGES: &[MsgDef] = &[
     DASH_SEGMENT_COUNT_MISMATCH,
     DASH_BITSTREAM_SWITCHING_INCOMPATIBLE,
     DASH_LIVE_WINDOW,
+    DASH_LIVE_WINDOW_EMPTY,
     DASH_INDEX_RANGE_INVALID,
     DASH_SIDX_EMPTY_CHILD,
     DASH_SIDX_OUTSIDE_PERIOD,
@@ -400,6 +408,7 @@ const SUB_FAMILIES: &[(&str, &str)] = &[
     ("dash-segment-count-mismatch", sub::ADDRESSING),
     ("dash-bitstream-switching-incompatible", sub::DECLARED),
     ("dash-live-window", sub::LIVE),
+    ("dash-live-window-empty", sub::LIVE),
     ("dash-index-range-invalid", sub::ADDRESSING),
     ("dash-sidx-empty-child", sub::ADDRESSING),
     ("dash-sidx-outside-period", sub::ADDRESSING),

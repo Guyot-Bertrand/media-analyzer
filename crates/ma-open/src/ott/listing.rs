@@ -104,6 +104,7 @@ fn list_local(
         width: pattern.width,
         suffix,
         offset: pattern.offset,
+        step: pattern.step,
     };
     let Some(dir) = base
         .to_file_path()

@@ -71,10 +71,11 @@ pub use control::{
     DEFAULT_ALIGN_TOLERANCE_MS, MANIFEST_SUB_FAMILY, ManifestControl,
 };
 pub use dash::{
-    Container, DASH_READER, DashControl, DashIndexes, DashModel, DashReader, DashSegments,
-    IndexState, MAX_SESSION_INDEX_BYTES, MAX_SHOWN_URI_BYTES, MAX_SIDX_BYTES, MAX_SIDX_DEPTH,
-    MAX_SIDX_FETCHES, MatchRule, SHOWN_URI_TRUNCATED_BYTES, SIDX_SEARCH_BYTES, SidxError,
-    SidxIndex, SidxSegment, open_dash_manifest, read_sidx_index, representation_chain,
+    Container, DASH_READER, DashClock, DashControl, DashIndexes, DashModel, DashReader,
+    DashSegments, IndexState, MAX_SESSION_INDEX_BYTES, MAX_SHOWN_URI_BYTES, MAX_SIDX_BYTES,
+    MAX_SIDX_DEPTH, MAX_SIDX_FETCHES, MatchRule, SHOWN_URI_TRUNCATED_BYTES, SIDX_SEARCH_BYTES,
+    SidxError, SidxIndex, SidxSegment, SystemClock, live_window, open_dash_manifest,
+    read_sidx_index, representation_chain, template_pattern,
 };
 pub use events::{EVENTS_SUB_FAMILY, MAX_MANIFEST_EVENTS};
 pub use head_probe::{

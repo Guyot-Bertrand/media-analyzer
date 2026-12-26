@@ -1,0 +1,577 @@
+//! Phase 1 du contrôle d'un MPD dynamique : fenêtre du direct (`DASH.LIVE.01`), puis segments que
+//! le serveur garde avant et après elle (`DASH.RECON.01`).
+//!
+//! - **Heure** ([`DashClock`]) : lue une fois par session ([`DashIndexes::live_time`]) ; phase 1,
+//!   sondage, têtes, débit et ouverture d'une Representation partent de la même fenêtre
+//!   ([`DashModel::segments_at`]).
+//! - **Motif** ([`template_pattern`]) : le modèle lui-même, `$Number$` de 1 en 1 ou `$Time$` d'une
+//!   durée à l'autre si elle est constante. Pas de listage de dossier : sondage seul, avec les règles
+//!   de `HLS.RECON.03` ([`walk`]).
+//! - **Où** : une variante est la suite d'une Representation de Period en Period
+//!   ([`representation_chain`]). On cherche avant elle si elle commence dans la 1re Period qui a des
+//!   segments, après elle si elle finit dans la dernière ; une même fin n'est sondée qu'une fois.
+//!   Jamais sous zéro, ni (modèle à `@duration`) sous `@startNumber`, ni au-delà d'une fin de Period
+//!   connue.
+//! - **Bornes** : [`RECONSTRUCT_MAX`] segments par sens, [`PROBE_BUDGET`] pour le MPD ; les deux sont
+//!   dites (`dash-control-capped`).
+//! - **`seq`** d'un segment trouvé : `(period << 32) | rang` ; le rang suit ceux du MPD après eux ;
+//!   avant eux il est compté à rebours depuis 2^32 (−1 : `0xFFFF_FFFF`), sans rencontrer un rang du
+//!   MPD, dont les clés d'alignement ne bougent pas.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use ma_core::{Message, MsgDef, Param, Severity};
+use ma_dash::messages::{DASH_LIVE_WINDOW_EMPTY, DASH_SEGMENT_COUNT_CAPPED, sub_family};
+use ma_dash::{
+    AddressingKind, DateTime, Finding, MAX_SEGMENTS_PER_REPRESENTATION, RepRef, Segmenter, sub,
+};
+use url::Url;
+
+use super::{Capped, DashModel, DashSegments, representation_chain, situate};
+use crate::messages::{
+    DASH_RECONSTRUCT_NO_PATTERN, DASH_RECONSTRUCT_NOT_TEMPLATE, DASH_RECONSTRUCT_VARIABLE_DURATION,
+    DASH_RECONSTRUCTED,
+};
+use crate::ott::control::fraction;
+use crate::ott::reconstruct::{Prober, walk};
+use crate::ott::{
+    ControlEvent, DashSeg, Discovery, RECONSTRUCT_MAX, RECONSTRUCT_STOP_AFTER, Reconstructed,
+    SegmentOrigin, SegmentPlan, UriPattern,
+};
+use crate::registry::Resolver;
+
+/// Sondages de la reconstitution au plus, pour tout le MPD. Une Period parcourue en compte un ; une
+/// adresse, un de plus par tranche de [`COST_BYTES`] octets, sondée ou gardée une fois de plus : la
+/// mémoire des segments trouvés (environ 100 Mo au pire) est donc bornée aussi.
+pub(super) const PROBE_BUDGET: u64 = 100_000;
+const COST_BYTES: usize = 512;
+
+/// Horloge du contrôle d'un MPD dynamique.
+pub trait DashClock: Send + Sync {
+    fn now(&self) -> DateTime;
+}
+
+/// Horloge de la machine.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemClock;
+
+impl DashClock for SystemClock {
+    fn now(&self) -> DateTime {
+        let ns = |d: std::time::Duration| i128::try_from(d.as_nanos()).unwrap_or(i128::MAX);
+        let unix_ns = match SystemTime::now().duration_since(UNIX_EPOCH) {
+            Ok(d) => ns(d),
+            Err(e) => -ns(e.duration()),
+        };
+        DateTime { unix_ns }
+    }
+}
+
+/// Numéros disponibles à l'heure `now` de la Representation `rep` d'un direct en modèle à
+/// `@duration` (vide : aucun) ; `None` pour tout autre MPD ou adressage, ou sans
+/// `availabilityStartTime`.
+#[must_use]
+pub fn live_window(m: &DashModel, rep: RepRef, now: DateTime) -> Option<std::ops::Range<u64>> {
+    let at = m.segments_at(&mut m.segmenter(), rep, Some(now)).ok()?;
+    at.1.map(|w| w.numbers)
+}
+
+/// Motif des adresses de la Representation `rep`, celui de son `SegmentTemplate` : la séquence 0 est
+/// son 1er segment.
+///
+/// # Errors
+/// `dash-reconstruct-not-template`, `dash-reconstruct-variable-duration`,
+/// `dash-reconstruct-no-pattern`, ou le constat d'un adressage incalculable.
+#[allow(clippy::result_large_err)] // le message, rendu une fois par Representation
+pub fn template_pattern(m: &DashModel, rep: RepRef) -> Result<UriPattern, Message> {
+    let segs = m.segments(rep);
+    let p = segs.and_then(|s| pattern_of(m, rep, &s));
+    p.map_err(|f| situate(m, rep, &f))
+}
+
+/// Constat d'information sur la Representation `r`.
+fn info(
+    m: &DashModel,
+    r: RepRef,
+    def: &'static MsgDef,
+    params: Vec<(&'static str, Param)>,
+) -> Finding {
+    Finding {
+        pos: m.rep(r).pos.clone(),
+        def,
+        severity: Severity::Info,
+        sub_family: sub::LIVE,
+        params,
+    }
+}
+
+fn pattern_of(m: &DashModel, r: RepRef, segs: &DashSegments) -> Result<UriPattern, Finding> {
+    let other = |addressing: &str| {
+        let params = vec![("addressing", Param::Text(addressing.to_owned()))];
+        Err(info(m, r, &DASH_RECONSTRUCT_NOT_TEMPLATE, params))
+    };
+    let timeline = match segs.kind() {
+        AddressingKind::List => return other("SegmentList"),
+        AddressingKind::Base if segs.base().is_some() => return other("SegmentBase"),
+        AddressingKind::Base => return other("BaseURL"),
+        AddressingKind::TemplateTimeline => true,
+        AddressingKind::TemplateNumber => false,
+    };
+    let none = || info(m, r, &DASH_RECONSTRUCT_NO_PATTERN, Vec::new());
+    let shape = segs.inner().uri_shape().ok_or_else(none)?;
+    let step = match segs.inner().constant_duration() {
+        _ if !shape.time => 1,
+        Some(d) => d,
+        None if timeline => {
+            let def = &DASH_RECONSTRUCT_VARIABLE_DURATION;
+            return Err(info(m, r, def, Vec::new()));
+        }
+        None => return Err(none()),
+    };
+    let first = segs.inner().first_value(shape.time).ok_or_else(none)?;
+    let p = UriPattern {
+        prefix: shape.prefix,
+        width: shape.width,
+        suffix: shape.suffix,
+        offset: i64::try_from(first).map_err(|_| none())?,
+        step,
+    };
+    // Le motif doit rendre l'adresse du MPD ; une adresse refusée (fichier local) ne le fait pas.
+    let same = |uri: &Url| uri.as_str() == p.name(first);
+    if segs.get(0).is_some_and(|s| !same(&s.uri)) {
+        return Err(none());
+    }
+    Ok(p)
+}
+
+/// Ce que la phase 1 n'a pas pu finir, en Representations.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Cuts {
+    /// [`PROBE_BUDGET`] épuisé.
+    pub(super) budget: u64,
+    /// [`RECONSTRUCT_MAX`] segments examinés d'un côté sans en voir la fin.
+    pub(super) side: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Before,
+    After,
+}
+
+/// Phase 1 (voir le module).
+pub(super) struct Phase1<'a, 's> {
+    m: &'a DashModel,
+    sg: Segmenter<'a>,
+    now: DateTime,
+    resolver: &'a Arc<dyn Resolver>,
+    cancel: &'a AtomicBool,
+    capped: &'s mut Capped,
+    sink: &'s mut dyn FnMut(ControlEvent),
+    prober: Option<Prober<'a>>,
+    budget: u64,
+    cuts: &'s mut Cuts,
+    /// La variante en cours manque de budget.
+    cut: bool,
+    /// Un de ses côtés a [`RECONSTRUCT_MAX`] segments examinés.
+    wide: bool,
+    /// Representations dont l'absence de motif est dite.
+    told: HashSet<RepRef>,
+    /// Segments trouvés après une Representation, partagés par les variantes qui y finissent.
+    ends: HashMap<RepRef, Option<Vec<SegmentPlan>>>,
+}
+
+impl<'a, 's> Phase1<'a, 's> {
+    pub(super) fn new(
+        (m, now): (&'a DashModel, DateTime),
+        resolver: &'a Arc<dyn Resolver>,
+        cancel: &'a AtomicBool,
+        (capped, cuts): (&'s mut Capped, &'s mut Cuts),
+        sink: &'s mut dyn FnMut(ControlEvent),
+    ) -> Phase1<'a, 's> {
+        Phase1 {
+            m,
+            sg: m.segmenter(),
+            now,
+            resolver,
+            cancel,
+            capped,
+            sink,
+            prober: None,
+            budget: PROBE_BUDGET,
+            cuts,
+            cut: false,
+            wide: false,
+            told: HashSet::new(),
+            ends: HashMap::new(),
+        }
+    }
+
+    fn check(&self) -> Option<()> {
+        (!self.cancel.load(Ordering::SeqCst)).then_some(())
+    }
+
+    fn tell(&mut self, r: RepRef, f: &Finding) {
+        if self.capped.admit(f.def.id) {
+            (self.sink)(ControlEvent::Message(situate(self.m, r, f)));
+        }
+    }
+
+    /// Fenêtres dites, puis segments cherchés si `reconstruct` ; `only` : cette variante seule. La
+    /// progression rendue est celle de la phase. `None` : annulé.
+    pub(super) fn run(&mut self, only: Option<u32>, reconstruct: bool) -> Option<()> {
+        let m = self.m;
+        let kept = only.map(|v| m.variant_reps.get(v as usize).copied());
+        let others = m.rendition_reps.iter().chain(&m.other_reps);
+        // Representations vidéo qui ont des segments.
+        let mut described = HashSet::new();
+        let videos = m.variant_reps.iter().map(|r| (true, r));
+        for (video, &r) in videos.chain(others.map(|r| (false, r))) {
+            self.check()?;
+            // Adressage incalculable : déjà signalé à l'ouverture.
+            let Ok((segs, window)) = m.segments_at(&mut self.sg, r, Some(self.now)) else {
+                continue;
+            };
+            if video && (segs.kind() == AddressingKind::Base || !segs.is_empty()) {
+                described.insert(r);
+            }
+            if kept.is_none_or(|k| k == Some(r)) {
+                self.tell_window(r, &segs, window);
+            }
+        }
+        if !reconstruct {
+            return Some(());
+        }
+        let periods = || described.iter().map(|r| r.period);
+        let (Some(first), Some(last)) = (periods().min(), periods().max()) else {
+            return Some(());
+        };
+        let count = m.variant_reps.len();
+        for (n, &r) in (0u32..).zip(&m.variant_reps) {
+            self.check()?;
+            if only.is_none_or(|o| o == n) {
+                self.variant(n, r, &described, (first, last))?;
+            }
+            (self.sink)(ControlEvent::Progress(fraction(n as usize + 1, count)));
+        }
+        Some(())
+    }
+
+    fn tell_window(&mut self, r: RepRef, segs: &DashSegments, window: Option<ma_dash::LiveWindow>) {
+        if let Some(w) = window {
+            self.tell(r, &w.finding);
+            if w.capped {
+                let limit = Param::UInt(MAX_SEGMENTS_PER_REPRESENTATION);
+                let def = &DASH_SEGMENT_COUNT_CAPPED;
+                let f = Finding {
+                    severity: Severity::Warning,
+                    sub_family: sub_family(def),
+                    ..info(self.m, r, def, vec![("limit", limit)])
+                };
+                self.tell(r, &f);
+            }
+        } else if segs.kind() == AddressingKind::TemplateNumber && segs.is_empty() {
+            let now = ma_dash::format_datetime(self.now);
+            let params = vec![
+                ("now", Param::Text(now)),
+                ("reason", Param::Text("undated".to_owned())),
+            ];
+            self.tell(r, &info(self.m, r, &DASH_LIVE_WINDOW_EMPTY, params));
+        }
+    }
+
+    /// Cherche autour de la variante `n`, qui commence à `r` ; `first`, `last` : Period extrêmes qui
+    /// ont des segments vidéo.
+    fn variant(
+        &mut self,
+        n: u32,
+        r: RepRef,
+        described: &HashSet<RepRef>,
+        (first, last): (u32, u32),
+    ) -> Option<()> {
+        if self.budget == 0 {
+            self.cuts.budget += 1;
+            return Some(());
+        }
+        (self.cut, self.wide) = (false, false);
+        let (chain, _) = representation_chain(self.m, r);
+        self.spend(chain.len() as u64);
+        let mut described = chain.iter().map(|c| c.0).filter(|r| described.contains(r));
+        let start = described.next();
+        let end = described.next_back().or(start);
+        let before = match start.filter(|s| s.period == first) {
+            Some(s) => self.side(s, Side::Before)?,
+            None => None,
+        };
+        let after = match end.filter(|e| e.period == last) {
+            Some(e) => self.end(e)?,
+            None => None,
+        };
+        self.cuts.budget += u64::from(self.cut);
+        self.cuts.side += u64::from(self.wide);
+        if before.is_none() && after.is_none() {
+            return Some(());
+        }
+        let result = Reconstructed {
+            before: before.unwrap_or_default(),
+            after: after.unwrap_or_default(),
+            via: Discovery::Probe,
+        };
+        let params = vec![
+            ("before", Param::UInt(result.before.len() as u64)),
+            ("after", Param::UInt(result.after.len() as u64)),
+        ];
+        (self.sink)(ControlEvent::Reconstructed {
+            variant: n,
+            result: Arc::new(result),
+        });
+        self.tell(r, &info(self.m, r, &DASH_RECONSTRUCTED, params));
+        Some(())
+    }
+
+    fn spend(&mut self, n: u64) {
+        self.budget = self.budget.saturating_sub(n);
+    }
+
+    /// Segments après la Representation `r`, sondés une fois ; chaque copie compte.
+    #[allow(clippy::option_option)] // annulation, puis Representation sans motif
+    fn end(&mut self, r: RepRef) -> Option<Option<Vec<SegmentPlan>>> {
+        if let Some(known) = self.ends.get(&r) {
+            let Some(all) = known else {
+                return Some(None);
+            };
+            let cost = all.first().map_or(1, |p| cost(&p.uri));
+            let room = usize::try_from(self.budget / cost).unwrap_or(usize::MAX);
+            self.cut |= room < all.len();
+            let copy: Vec<_> = all.iter().take(room).cloned().collect();
+            self.spend(cost * copy.len() as u64);
+            return Some(Some(copy));
+        }
+        let found = self.side(r, Side::After)?;
+        self.ends.insert(r, found.clone());
+        Some(found)
+    }
+
+    /// Segments d'un côté de ceux du MPD de `r`, dans l'ordre du temps ; `None` : sans motif.
+    #[allow(clippy::option_option)] // comme `end`
+    fn side(&mut self, r: RepRef, side: Side) -> Option<Option<Vec<SegmentPlan>>> {
+        let m = self.m;
+        let Ok((segs, _)) = m.segments_at(&mut self.sg, r, Some(self.now)) else {
+            return Some(None);
+        };
+        let p = match pattern_of(m, r, &segs) {
+            Ok(p) => p,
+            Err(f) => {
+                if self.told.insert(r) {
+                    self.tell(r, &f);
+                }
+                return Some(None);
+            }
+        };
+        let seq = match side {
+            Side::Before => 0,
+            Side::After => segs.len().saturating_sub(1),
+        };
+        let time = segs.inner().uses_time();
+        let edge = segs.get(seq);
+        let Some((edge, uri)) =
+            edge.and_then(|s| Some((if time { s.time } else { s.number }?, s.uri)))
+        else {
+            return Some(None);
+        };
+        let (before, after) = segs.inner().room();
+        let room = match side {
+            Side::Before => before,
+            Side::After => after,
+        };
+        let most = room.unwrap_or(u64::MAX).min(u64::from(RECONSTRUCT_MAX));
+        let cost = cost(&uri);
+        let steps = most.min(self.budget / cost);
+        let away = |k: u64| {
+            let d = k.checked_mul(p.step)?;
+            match side {
+                Side::Before => edge.checked_sub(d),
+                Side::After => edge.checked_add(d),
+            }
+        };
+        let numbers: Vec<u64> = (1..=steps).map_while(away).collect();
+        let url = |n: u64| Url::parse(&p.name(n)).ok().map(|u| m.confine(u));
+        let (resolver, cancel) = (self.resolver, self.cancel);
+        let prober = self
+            .prober
+            .get_or_insert_with(|| Prober::new(resolver, cancel, &m.location));
+        let (mut asked, mut absent) = (0usize, 0u32);
+        let mut oracle = |batch: &[u64]| {
+            asked += batch.len();
+            let urls: Vec<_> = batch.iter().map(|&n| url(n)).collect();
+            let present = prober.probe(&urls)?;
+            for &here in &present {
+                if absent < RECONSTRUCT_STOP_AFTER {
+                    absent = if here { 0 } else { absent + 1 };
+                }
+            }
+            Ok(present)
+        };
+        // Seule l'annulation est une erreur.
+        let kept = walk(&numbers, u64::MAX, &mut oracle).ok()?;
+        self.spend(cost * asked as u64);
+        // Arrêté par une borne, pas par la fin des segments ni par celle des entiers.
+        if absent < RECONSTRUCT_STOP_AFTER && numbers.len() as u64 == steps {
+            if steps < most {
+                self.cut = true;
+            } else if room.is_none_or(|r| r > most) {
+                self.wide = true;
+            }
+        }
+        let plan = |n: u64| {
+            let k = n.abs_diff(edge) / p.step;
+            let rank = match side {
+                Side::Before => (1u64 << 32) - k,
+                Side::After => seq + k,
+            };
+            Some(SegmentPlan {
+                seq: (u64::from(r.period) << 32) | rank,
+                uri: url(n)?,
+                origin: SegmentOrigin::Reconstructed,
+                declared_start: None,
+                declared_duration: None,
+                byterange: None,
+                discontinuity: false,
+                key: None,
+                init: None,
+                dash: Some(DashSeg {
+                    period: r.period,
+                    number: (!time).then_some(n),
+                    time: time.then_some(n),
+                }),
+            })
+        };
+        let mut found: Vec<_> = kept.into_iter().filter_map(plan).collect();
+        if side == Side::Before {
+            found.reverse();
+        }
+        Some(Some(found))
+    }
+}
+
+/// Part de [`PROBE_BUDGET`] d'une adresse comme `uri`.
+fn cost(uri: &Url) -> u64 {
+    1 + (uri.as_str().len() / COST_BYTES) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use ma_dash::parse_datetime;
+    use ma_io::{IoError, Source};
+    use ma_trace::covers;
+
+    use super::*;
+    use crate::ott::open_dash_manifest;
+    use crate::{FsResolver, Location};
+
+    /// Serveur qui a tous les segments ; adresses sondées.
+    #[derive(Default)]
+    struct Endless(Mutex<Vec<String>>);
+
+    impl Resolver for Endless {
+        fn open(&self, _: &Location) -> Result<Source, IoError> {
+            Err(IoError::InvalidData("test"))
+        }
+
+        fn exists(&self, loc: &Location) -> Result<bool, IoError> {
+            if let Location::Url(u) = loc {
+                self.0.lock().unwrap().push(u.to_string());
+            }
+            Ok(true)
+        }
+    }
+
+    fn endless(reps: &[(&str, u64)], budget: u64) -> (Vec<(u32, usize, usize)>, Cuts, Vec<String>) {
+        endless_in("s", reps, budget)
+    }
+
+    /// Variantes `(id, startNumber)` d'une Period, segments dans `folder`, reconstituées avec `budget` : ce que chacune a
+    /// trouvé avant et après, bornes atteintes, sondages.
+    #[allow(clippy::format_collect)]
+    fn endless_in(
+        folder: &str,
+        reps: &[(&str, u64)],
+        budget: u64,
+    ) -> (Vec<(u32, usize, usize)>, Cuts, Vec<String>) {
+        let reps: String = reps
+            .iter()
+            .map(|(id, n)| {
+                format!(
+                    r#"<Representation id="{id}" bandwidth="1"><SegmentTemplate media="{folder}/$RepresentationID$-$Number$.m4s" startNumber="{n}"><SegmentTimeline><S t="0" d="1"/></SegmentTimeline></SegmentTemplate></Representation>"#
+                )
+            })
+            .collect();
+        let mpd = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="2026-01-01T00:00:00Z" profiles="urn:mpeg:dash:profile:isoff-live:2011" minBufferTime="PT2S"><Period start="PT0S"><AdaptationSet contentType="video" mimeType="video/mp4">{reps}</AdaptationSet></Period></MPD>"#
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("manifest.mpd");
+        std::fs::write(&path, mpd).unwrap();
+        let files: Arc<dyn Resolver> = Arc::new(FsResolver);
+        let no = AtomicBool::new(false);
+        let url = Url::from_file_path(path).unwrap();
+        let manifest = open_dash_manifest(&Location::Url(url), &files, &no).unwrap();
+        let server = Arc::new(Endless::default());
+        let resolver: Arc<dyn Resolver> = server.clone();
+        let (mut capped, mut cuts, mut found) = (Capped::default(), Cuts::default(), Vec::new());
+        let mut sink = |e| {
+            if let ControlEvent::Reconstructed { variant, result } = e {
+                found.push((variant, result.before.len(), result.after.len()));
+            }
+        };
+        let now = parse_datetime("2026-01-01T00:01:00Z").unwrap();
+        let at = (&**manifest.dash().unwrap(), now);
+        let bounds = (&mut capped, &mut cuts);
+        let mut phase = Phase1::new(at, &resolver, &no, bounds, &mut sink);
+        phase.budget = budget;
+        phase.run(None, true).unwrap();
+        drop(phase);
+        let asked = std::mem::take(&mut *server.0.lock().unwrap());
+        (found, cuts, asked)
+    }
+
+    /// Budget de tout le MPD : la 1re variante le partage entre ses deux côtés, les suivantes
+    /// n'en ont plus, et chacune est comptée.
+    #[covers("DASH.RECON.01")]
+    #[test]
+    fn budget_is_shared_by_the_whole_mpd() {
+        let (found, cuts, asked) = endless(&[("a", 6), ("b", 6), ("c", 6)], 20);
+        // Une Period parcourue, 6 numéros avant (0 à 5), le reste après.
+        assert_eq!(found, [(0, 6, 13)]);
+        assert_eq!(asked.len(), 19);
+        assert_eq!(cuts, Cuts { budget: 3, side: 0 });
+    }
+
+    /// Adresses longues : elles pèsent davantage.
+    #[covers("DASH.RECON.01")]
+    #[test]
+    fn long_addresses_cost_more() {
+        let dir = "x".repeat(COST_BYTES * 3);
+        let (found, cuts, asked) = endless_in(&dir, &[("a", 0)], 41);
+        assert_eq!(found, [(0, 0, 10)]);
+        assert_eq!((asked.len(), cuts.budget), (10, 1));
+    }
+
+    #[covers("DASH.RECON.01")]
+    #[test]
+    fn each_side_is_bounded_and_said() {
+        let max = RECONSTRUCT_MAX as usize;
+        let (found, cuts, asked) = endless(&[("a", 100_000)], PROBE_BUDGET);
+        assert_eq!(found, [(0, max, max)]);
+        assert_eq!(asked.len(), 2 * max);
+        // Une Representation, quel que soit le nombre de ses côtés.
+        assert_eq!(cuts, Cuts { budget: 0, side: 1 });
+        // Fin des entiers : rien de plus à chercher, aucune borne à dire.
+        let (found, cuts, _) = endless(&[("a", 5)], PROBE_BUDGET);
+        assert_eq!((found[0].1, cuts.side), (5, 1));
+    }
+}

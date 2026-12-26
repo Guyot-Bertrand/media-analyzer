@@ -55,7 +55,12 @@ fuzz_target!(|data: &[u8]| {
             if let Ok(now) = parse_datetime("2030-01-01T00:00:00Z")
                 && let Some(w) = live_window(&mpd, rep, now)
             {
-                assert!(w.first <= w.last);
+                let count = w.numbers.end - w.numbers.start;
+                assert!(count <= MAX_SEGMENTS_PER_REPRESENTATION);
+                if let Ok(it) = segments(&mpd, rep, &base) {
+                    let it = it.window(&w.numbers);
+                    let _ = (it.get(0), it.uri_shape(), it.constant_duration(), it.room());
+                }
             }
             if let Ok(it) = segments(&mpd, rep, &base) {
                 assert!(it.len() <= MAX_SEGMENTS_PER_REPRESENTATION);

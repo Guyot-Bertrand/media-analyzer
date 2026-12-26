@@ -787,6 +787,10 @@ dash-representation-duration-mismatch = Segments de la Representation d'une dur�
 dash-segment-count-mismatch = Representation vidéo de { $count } segments, contre { $reference } pour la première de l'AdaptationSet, à durée égale.
 dash-bitstream-switching-incompatible = bitstreamSwitching déclaré sur des profils de codec différents : { $codecs }, initialisations incompatibles (DASH-IF IOP)
 dash-live-window = Fenêtre du direct calculée à { $now } : segments { $first } à { $last }.
+dash-live-window-empty = Fenêtre du direct calculée à { $now } : { $reason ->
+    [undated] availabilityStartTime absent, aucun segment ne peut être calculé
+   *[none] aucun segment disponible (Period pas encore commencée, déjà sortie de la fenêtre, ou horloge de la machine décalée)
+}.
 dash-index-range-invalid = Index sidx illisible (indexRange { $range ->
     [none] absent
    *[other] { $range }
@@ -846,7 +850,14 @@ dash-bandwidth-measured = Débit moyen mesuré : { $measured } b/s{ $declared -
    *[other] {" "}(@bandwidth : { $declared } b/s)
 }.
 dash-index-not-kept = Limite de l'analyseur atteinte : l'index sidx a été lu, mais n'est pas gardé (au plus { $limit } octets d'index par session) ; il sera relu à l'ouverture de la Representation.
+dash-reconstructed = Segments hors de la fenêtre du MPD, trouvés par sondage du serveur : { $before } avant et { $after } après.
+dash-reconstruct-not-template = Direct en { $addressing } : seul un SegmentTemplate permet de chercher les segments hors de la fenêtre du MPD.
+dash-reconstruct-variable-duration = La durée des segments (S@d) change dans la SegmentTimeline : les adresses en Time hors de la fenêtre ne se calculent pas, ces segments ne sont pas cherchés.
+dash-reconstruct-no-pattern = Le modèle d'adresse ne varie pas par un seul Number ou Time, ou ses valeurs sont hors bornes : les segments hors de la fenêtre du MPD ne sont pas cherchés.
+dash-live-edge-missing = Segments absents du serveur au bord de la fenêtre du direct : { $before } au début (retirés depuis la lecture du MPD), { $after } à la fin (pas encore publiés, horloge de la machine décalée ou diffusion arrêtée).
 dash-control-capped = Limite de l'analyseur atteinte : { $what ->
+    [reconstruct] segments hors de la fenêtre du direct non cherchés, ou en partie seulement, pour { $skipped } Representation(s) (budget de { $limit } sondages pour tout le MPD, où comptent aussi les Period parcourues et les adresses longues)
+    [reconstruct_side] { $limit } segments cherchés d'un côté de la fenêtre du direct pour { $skipped } Representation(s) ; le serveur peut en garder d'autres
     [references] plus de { $limit } références de sidx à comparer aux Period ; débit et durées non contrôlés pour { $skipped } Representation(s)
     [heads] têtes de segments non lues pour { $skipped } Representation(s) (plus de { $limit } segments à lire, index non gardé, ou serveur sans lecture partielle) ; leur alignement et leurs points d'accès ne sont pas contrôlés
     [head_bytes] 1re image non lue dans les { $limit } premiers octets d'un segment au moins, pour { $skipped } Representation(s) ; le point d'accès de ces segments, et leur alignement si aucun horodatage n'a été lu, ne sont pas contrôlés
