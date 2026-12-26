@@ -7,10 +7,12 @@
 //   abandonnée (sa tâche annulée) et la nouvelle part aussitôt ;
 // - `refreshOn` reconnaît un événement (simple rafraîchissement, jusqu'à 10 par seconde pour la
 //   progression) : la lecture en vol n'est jamais abandonnée ; une fois réglée (prête ou en échec),
-//   la donnée est relue une seule fois si au moins un tel événement est arrivé entre-temps.
+//   la donnée est relue une seule fois si au moins un tel événement est arrivé entre-temps ;
+// - session close pendant la lecture (une analyse la remplace) : la lecture reste en attente, jamais
+//   en échec ; la requête de la session suivante la remplace.
 import type { Event, SessionId } from "@contract";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { asFailure, EngineFailure, isAbort, TransportFailure } from "../api/errors";
+import { asFailure, EngineFailure, isAbort, isSessionClosed, TransportFailure } from "../api/errors";
 import type { Req, ReplyMethod, ReplyValue } from "../api/types";
 import { useClient } from "../store/context";
 
@@ -120,7 +122,7 @@ export function useEngineQuery<M extends ReplyMethod>(
         }
       },
       (e: unknown) => {
-        if (ctrl.signal.aborted || isAbort(e)) return;
+        if (ctrl.signal.aborted || isAbort(e) || isSessionClosed(e)) return;
         setSettled((prev) => ({
           key,
           outcome: { ok: false, error: asFailure(e) },

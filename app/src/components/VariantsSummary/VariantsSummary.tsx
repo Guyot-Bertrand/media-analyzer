@@ -353,6 +353,7 @@ export function VariantsSummary({
     setNotice(null);
     focusWanted.current = { what: "cancel", variant };
     onAnalyze?.();
+    if (dash) store.getState().chooseAnalyzed({ type: "variant", variant });
     store
       .getState()
       .analyzeVariant(variant, previous)

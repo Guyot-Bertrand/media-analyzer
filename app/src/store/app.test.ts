@@ -69,7 +69,10 @@ describe("app store", () => {
     let answers: number[] = [2, 3];
     t.on("analyze_variant", () => answers.shift() ?? 0);
     const store = makeStore(t);
+    // Ordre du moteur : `closed` de la session remplacée, puis `opening` de la nouvelle.
     const opened = async (session: number, as: "opening" | "ready" | "failed"): Promise<void> => {
+      const old = store.getState().sessionId;
+      if (as === "opening" && old !== null) t.emit({ type: "session", session: old, state: "closed", error: null });
       state.session = syntheticReadySession(session);
       t.emit({ type: "session", session, state: as, error: as === "failed" ? { type: "io", message: "" } as never : null });
       await settle();
@@ -79,6 +82,8 @@ describe("app store", () => {
     store.getState().showManifest(master, null, null, { type: "variant", variant: 1 });
     store.getState().showManifest(master, 7, "MPD/Period[0]");
     const shown = store.getState().manifestTarget;
+    store.getState().keepMpdView(1, () => ({ served: 1, folded: new Set([4]) }));
+    const view = store.getState().mpdView;
     // Analyse, échec, retour : la même demande, au même numéro (ni perdue, ni rejouée).
     await store.getState().analyzeVariant(1, { kind: "variant", index: 0 });
     await opened(2, "opening");
@@ -88,9 +93,15 @@ describe("app store", () => {
     await opened(3, "opening");
     await opened(3, "ready");
     expect(store.getState().manifestTarget).toBe(shown);
+    expect(store.getState().mpdView).toBe(view);
     // Session ouverte par l'utilisateur ; la demande suivante reste nouvelle pour la vue.
     await opened(4, "opening");
     expect(store.getState().manifestTarget).toBeNull();
+    expect(store.getState().mpdView).toBeNull();
+    // La vue du manifeste d'avant n'y écrit plus rien.
+    store.getState().keepMpdView(1, () => ({ served: 9 }));
+    expect(store.getState().mpdView).toBeNull();
+    store.getState().keepMpdView(4, () => ({ served: 1 }));
     store.getState().showManifest(master, null, null, { type: "variant", variant: 1 });
     expect(store.getState().manifestTarget?.nonce).toBeGreaterThan(shown?.nonce ?? 0);
     // Ouverte pendant qu'une demande attend sa réponse : la réponse dit que ce n'est pas la sienne.
@@ -101,14 +112,24 @@ describe("app store", () => {
     answer(5);
     await asked;
     expect(store.getState().manifestTarget).toBeNull();
+    expect(store.getState().mpdView).toBeNull();
     // HLS : la vue suit la variante analysée, comme avant.
     answers = [7];
     t.on("analyze_variant", () => answers.shift() ?? 0);
     await opened(6, "ready");
     store.getState().showManifest(master, 7);
     await store.getState().analyzeVariant(1, null);
+    store.getState().keepHlsView(6, () => ({ showRecon: false }));
     await opened(7, "opening");
     expect(store.getState().manifestTarget).toBeNull();
+    expect(store.getState().hlsView).toBeNull();
+    // Fermée par l'utilisateur : plus rien de gardé, ni écrit par la vue qui se retire.
+    await opened(7, "ready");
+    store.getState().keepHlsView(7, () => ({ showRecon: false }));
+    expect(store.getState().hlsView?.showRecon).toBe(false);
+    t.emit({ type: "session", session: 7, state: "closed", error: null });
+    store.getState().keepHlsView(7, () => ({ showRecon: false }));
+    expect(store.getState().hlsView).toBeNull();
   });
 
   test("events from another session are ignored", async () => {

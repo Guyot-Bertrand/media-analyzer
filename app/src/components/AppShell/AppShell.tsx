@@ -221,8 +221,10 @@ export function AppShell(): JSX.Element {
   };
 
   // Arbre de structure : une lecture pour l'arbre, son rail et le genre du flux sélectionné.
-  const ready = session?.state === "ready" && sessionId !== null;
   const structure = useStructure();
+  const sessionReady = session?.state === "ready" && sessionId !== null;
+  // Session prête dont l'arbre n'est pas encore lu, celui d'avant l'analyse restant montré : attente.
+  const ready = sessionReady && !structure.held;
   const tree = structure.state;
   const root =
     tree.status === "ready" ? tree.value.root : tree.status === "idle" ? null : (tree.previous?.root ?? null);
@@ -235,9 +237,10 @@ export function AppShell(): JSX.Element {
   }
   // Manifeste (UI.SEG.TAB.01) : onglet Variantes, et Segments dès qu'une variante ou un rendu est
   // analysé. Pendant l'attente d'une reconstitution, le moteur sert l'arbre du manifeste : la
-  // synthèse des variantes reste affichée (attente et « Annuler » sur la ligne de la variante).
-  const waitingVariant = useApp((s) => analysisPending(s) && s.session?.state === "opening");
-  const manifest = root?.kind.type === "manifest" && (ready || waitingVariant) ? root : null;
+  // synthèse des variantes reste affichée (attente et « Annuler » sur la ligne de la variante). Les
+  // onglets et la vue restent aussi entre `closed` de la session d'avant et l'arbre de la nouvelle.
+  const waitingVariant = useApp(analysisPending);
+  const manifest = root?.kind.type === "manifest" && (sessionReady || waitingVariant) ? root : null;
   const analyzedNode = manifest === null || !ready ? null : analyzedOf(manifest);
   // Source ISO BMFF (M8b) : onglets et onglet par défaut de `Main.dc.html`.
   const source = bmffSource(root);

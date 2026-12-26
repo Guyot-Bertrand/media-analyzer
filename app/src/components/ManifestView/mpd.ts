@@ -117,6 +117,44 @@ export function placeOf(rows: readonly MpdRow[], row: MpdRow): number {
   return rows.findIndex((r) => sameRow(row, r));
 }
 
+/** Dernière ligne de texte de `rows` qui n'est pas après `text` ; -1 : aucune. */
+function lastTextTo(rows: readonly MpdRow[], text: { at: number; from: number }): number {
+  return rows.findLastIndex((r) => r.type === "text" && (r.at < text.at || (r.at === text.at && r.from <= text.from)));
+}
+
+/** Rang de la ligne de texte qui précède celle du rang `i`, ou elle-même ; -1 : aucune. */
+function textAbove(rows: readonly MpdRow[], i: number): number {
+  let at = i;
+  while (at >= 0 && rows[at]?.type !== "text") at--;
+  return at;
+}
+
+/**
+ * Place dans la vue : une ligne, la ligne de texte qui la précède, et la part cachée au-dessus (de 0 à
+ * 1). « Afficher la suite » : la ligne sous celle qui le précède (`below`), la page lue en tenant la place.
+ */
+export interface MpdPlace {
+  row: MpdRow;
+  below: boolean;
+  near: { at: number; from: number };
+  part: number;
+}
+
+/** Place dont la première ligne est celle du rang `i`. */
+export function placeAt(rows: readonly MpdRow[], i: number, part: number): MpdPlace | null {
+  const below = rows[i]?.type === "more";
+  const row = rows[below ? i - 1 : i];
+  const text = rows[textAbove(rows, i)];
+  return row === undefined || text?.type !== "text" ? null : { row, below, near: { at: text.at, from: text.from }, part };
+}
+
+/** Rang de la ligne de `place`, à défaut de la ligne de texte qui la précédait ; -1 : aucune. */
+export function rowAtPlace(rows: readonly MpdRow[], place: MpdPlace | null): number {
+  if (place === null) return -1;
+  const same = placeOf(rows, place.row);
+  return same >= 0 ? Math.min(rows.length - 1, place.below ? same + 1 : same) : lastTextTo(rows, place.near);
+}
+
 /**
  * Ligne qui tient lieu de repère quand `was` devient `rows` : celle du rang `i`, ou, partie (repli,
  * segments retirés), la ligne de texte qui la précède. « Afficher la suite » : la ligne qui en tient
@@ -128,15 +166,11 @@ export function anchorOf(was: readonly MpdRow[], rows: readonly MpdRow[], i: num
   const above = row.type === "more" ? was[i - 1] : row;
   const same = above === undefined ? -1 : placeOf(rows, above);
   if (same >= 0) return { from: i, to: Math.min(rows.length - 1, above === row ? same : same + 1) };
-  let from = i;
-  while (from > 0 && was[from]?.type !== "text") from--;
+  const from = textAbove(was, i);
   const text = was[from];
   if (text?.type !== "text") return null;
-  for (let to = rows.length - 1; to >= 0; to--) {
-    const r = rows[to];
-    if (r?.type === "text" && (r.at < text.at || (r.at === text.at && r.from <= text.from))) return { from, to };
-  }
-  return null;
+  const to = lastTextTo(rows, text);
+  return to < 0 ? null : { from, to };
 }
 
 /** `folded` sans les blocs qui cachent la ligne `line`, ni celui qu'elle ouvre. */

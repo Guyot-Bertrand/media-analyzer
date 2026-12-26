@@ -45,8 +45,18 @@ function engine(previous: boolean) {
     waiting: null,
   };
   const transport = new QuietTransport();
-  /** Évènement de session émis tout de suite (dans l'`act` de l'appel qui le provoque, ou celui du test). */
-  const announce = (session: number, state: "opening" | "ready" | "failed", error: unknown = null): void => {
+  /** Vérification faite une fois `closed` montré. */
+  const onClosed = { run: (): void => undefined };
+  /**
+   * Évènement de session émis tout de suite (dans l'`act` de l'appel qui le provoque, ou celui du test).
+   * `opening` suit `closed` de la session remplacée, montré avant lui (deux événements séparés).
+   */
+  const announce = async (session: number, state: "opening" | "ready" | "failed", error: unknown = null): Promise<void> => {
+    if (state === "opening") {
+      transport.emit({ type: "session", session: holder.current, state: "closed", error: null });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      onClosed.run();
+    }
     states.set(session, state);
     holder.current = session;
     transport.emit({ type: "session", session, state, error: error as never });
@@ -76,12 +86,13 @@ function engine(previous: boolean) {
   return {
     transport,
     calls,
+    onClosed,
     /** `opening` de la session que la requête en cours ouvre : émis AVANT la réponse, comme le moteur. */
     opening: async (): Promise<number> => {
       for (let i = 0; i < 100 && holder.waiting === null; i++) await new Promise((resolve) => setTimeout(resolve, 5));
       const id = holder.waiting?.id ?? 0;
       await act(async () => {
-        announce(id, "opening");
+        await announce(id, "opening");
         await Promise.resolve();
       });
       return id;
@@ -95,12 +106,12 @@ function engine(previous: boolean) {
       }),
     finish: (session: number) =>
       act(async () => {
-        announce(session, "ready");
+        await announce(session, "ready");
         await Promise.resolve();
       }),
     fail: (session: number) =>
       act(async () => {
-        announce(session, "failed", { type: "io" });
+        await announce(session, "failed", { type: "io" });
         await Promise.resolve();
       }),
   };
@@ -267,9 +278,16 @@ test("the manifest tree and the tab bar stay rendered while the variant session'
   const tabs = (): string[] => screen.queryAllByRole("tab").map((t) => t.id);
   const before = tabs();
   expect(before.length).toBeGreaterThan(0);
+  let closed = 0;
+  e.onClosed.run = () => {
+    closed++;
+    expect(screen.getAllByTestId("tree-row")).toHaveLength(4);
+    expect(tabs()).toEqual(before);
+  };
   fireEvent.click(rowOf(1));
   fireEvent.click(screen.getByTestId("tree-analyze-variant"));
   await e.opening();
+  expect(closed).toBe(1);
   expect(screen.getAllByTestId("tree-row")).toHaveLength(4);
   expect(tabs()).toEqual(before);
   await e.answer();
@@ -280,6 +298,10 @@ test("the manifest tree and the tab bar stay rendered while the variant session'
   expect(screen.getAllByTestId("tree-row")).toHaveLength(4);
   expect(tabs()).toEqual(before);
   expect(rowOf(1)).toHaveAttribute("aria-busy", "true");
+  // Session prête avant son arbre : de même.
+  await e.finish(2);
+  expect(screen.getAllByTestId("tree-row")).toHaveLength(4);
+  expect(tabs()).toEqual(before);
   await act(async () => {
     release();
     await Promise.resolve();

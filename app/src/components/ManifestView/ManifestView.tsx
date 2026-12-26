@@ -17,12 +17,14 @@
 //
 // Identifiants d'URL : le moteur rend le texte reçu tel quel, l'affichage et la copie aussi
 // (`user:pass@` et jetons compris : l'outil sert au diagnostic, décision du porteur du 2026-12-22).
-import type { ManifestRef, ManifestText, StructureNode } from "@contract";
+import type { ManifestRef, ManifestText, SessionId, StructureNode } from "@contract";
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type JSX, type KeyboardEvent } from "react";
 import { useEngineQuery } from "../../hooks/useEngineQuery";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
+import { manifestSession } from "../../store/app";
 import { useApp, useAppStore } from "../../store/context";
+import { freshHlsView, type HlsViewState } from "../../store/manifestView";
 import { LoadingState, ViewError } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { filterReportByLine } from "../ReportTable/reveal";
@@ -41,25 +43,35 @@ import {
   playlistKey,
   playlistName,
   playlistsOf,
+  rowName,
   shownRows,
   tokensOf,
   type ShownRow,
 } from "./manifest";
+import { useKeptPlace } from "./useKeptPlace";
 import "./ManifestView.css";
 
 /** Pas du défilement horizontal au clavier (← et → sur une ligne de texte), en pixels. */
 const H_STEP = 64;
+const NO_BLOCKS: ReadonlySet<number> = new Set();
 
 export function ManifestView(props: { manifest: StructureNode; compact?: boolean }): JSX.Element | null {
-  return isDash(props.manifest) ? <MpdView {...props} /> : <HlsView {...props} />;
+  const session = useApp((s) => s.sessionId);
+  const owner = useApp(manifestSession);
+  if (session === null || owner === null) return null;
+  return isDash(props.manifest) ? <MpdView key={owner} owner={owner} {...props} /> : <HlsView key={session} session={session} {...props} />;
 }
 
-function HlsView({ manifest, compact = false }: { manifest: StructureNode; compact?: boolean }): JSX.Element | null {
+/** Une autre session remonte la vue ; onglet quitté puis rouvert, elle est rétablie (`hlsView` du store). */
+function HlsView({ manifest, session, compact = false }: { manifest: StructureNode; session: SessionId; compact?: boolean }): JSX.Element | null {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
   const n = (v: number): string => formatInt(v, l);
   const store = useAppStore();
-  const session = useApp((s) => s.sessionId);
+  const stored = useApp((s) => s.hlsView);
+  const fresh = useMemo(() => freshHlsView(session), [session]);
+  const view = stored?.owner === session ? stored : fresh;
+  const keep = (change: Partial<HlsViewState>): void => store.getState().keepHlsView(session, () => change);
   const target = useApp((s) => s.manifestTarget);
   const version = useOttVersion();
 
@@ -69,16 +81,15 @@ function HlsView({ manifest, compact = false }: { manifest: StructureNode; compa
   const asked = target === null ? null : playlists.find((p) => playlistKey(p.ref) === playlistKey(target.playlist));
   const playlist = asked?.ref ?? defaultPlaylist(manifest);
   const key = playlistKey(playlist);
-  const owner = `${session ?? ""}|${key}`;
+  const owner = `${session}|${key}`;
 
   const [attempt, setAttempt] = useState(0);
   /** « Voir l'original » coché pour cette playlist (copie locale). */
-  const [originalOf, setOriginalOf] = useState<string | null>(null);
-  const original = originalOf === owner;
+  const original = view.original === key;
   const textOwner = original ? `${owner}|orig` : owner;
   const q = useEngineQuery(
     "manifest_text",
-    session === null ? null : { session, playlist, ...(original ? { original: true } : {}) },
+    { session, playlist, ...(original ? { original: true } : {}) },
     { version, attempt },
   );
   // Texte montré : la réponse, ou la dernière de cette playlist pendant une relecture (jamais celle
@@ -88,9 +99,8 @@ function HlsView({ manifest, compact = false }: { manifest: StructureNode; compa
   const text = q.status === "ready" ? q.value : kept !== null && kept.owner === textOwner ? kept.value : null;
   const hasOriginal = text?.has_original === true;
 
-  const [showRecon, setShowRecon] = useState(true);
-  const [collapsed, setCollapsed] = useState<{ owner: string; blocks: ReadonlySet<number> }>({ owner, blocks: new Set() });
-  const collapsedBlocks = useMemo(() => (collapsed.owner === owner ? collapsed.blocks : new Set<number>()), [collapsed, owner]);
+  const { showRecon, collapsed, place } = view;
+  const collapsedBlocks = collapsed?.key === key ? collapsed.blocks : NO_BLOCKS;
   const lines = useMemo(() => text?.lines ?? [], [text]);
   const blocks = useMemo(() => blocksOf(lines), [lines]);
   const rows = useMemo(() => shownRows(lines, blocks, showRecon, collapsedBlocks), [lines, blocks, showRecon, collapsedBlocks]);
@@ -98,8 +108,11 @@ function HlsView({ manifest, compact = false }: { manifest: StructureNode; compa
   const originals = useMemo(() => lines.filter((x) => x.kind.type === "original").length, [lines]);
 
   // Ligne active (focus unique de la liste) ; propre à la playlist affichée.
-  const [activeState, setActiveState] = useState<{ owner: string; row: number } | null>(null);
-  const active = activeState !== null && activeState.owner === owner && activeState.row < rows.length ? activeState.row : null;
+  const active = view.active !== null && view.active.key === key && view.active.row < rows.length ? view.active.row : null;
+  const setActive = (row: number): void => {
+    const r = rows[row];
+    if (r !== undefined) keep({ active: { key, row, name: rowName(r) } });
+  };
   const scroll = useGridScroll(owner);
   const scroller = useRef<HTMLDivElement | null>(null);
   const { rowH, viewport } = scroll;
@@ -111,22 +124,43 @@ function HlsView({ manifest, compact = false }: { manifest: StructureNode; compa
   const focusRow = (i: number, center = false): void => {
     if (rows.length === 0) return;
     const to = Math.min(Math.max(0, i), rows.length - 1);
-    setActiveState({ owner, row: to });
+    setActive(to);
     bringRow(scroller.current, scroll, to, rows.length, center);
   };
 
-  // Ligne demandée (message du rapport) : rendue active et visible une fois le texte de sa playlist lu.
-  const handled = useRef<number | null>(null);
-  useLayoutEffect(() => {
-    if (target === null || target.line === null || handled.current === target.nonce) return;
-    if (playlistKey(target.playlist) !== key || text === null) return;
-    const at = rows.findIndex((r) => r.type === "line" && r.line.kind.type === "original" && r.line.kind.line === target.line);
-    handled.current = target.nonce;
-    // Après la mise en page (hauteur défilable de la liste lue).
-    if (at >= 0) queueMicrotask(() => focusRow(at, true));
-  });
+  // Vue remontée : la même place et la même ligne active, si la playlist est la même (son texte a pu
+  // être relu, avec d'autres lignes reconstituées).
+  useKeptPlace(
+    scroller,
+    scroll,
+    rows.length,
+    () => {
+      const was = view.active;
+      if (was !== null && was.key === key) {
+        const at = rows.findIndex((r) => rowName(r) === was.name);
+        if (at >= 0 && at !== was.row) setActive(at);
+      }
+      const row = place?.key === key ? rows.findIndex((r) => rowName(r) === place.name) : -1;
+      return row < 0 ? null : { row, part: place?.part ?? 0 };
+    },
+    (row, part) => {
+      const r = rows[row];
+      // La ligne active garde son rang quand les lignes changent : son nom est celui de la fin.
+      const a = active === null ? undefined : rows[active];
+      if (r === undefined) return;
+      keep({ place: { key, name: rowName(r), part }, ...(active === null || a === undefined ? {} : { active: { key, row: active, name: rowName(a) } }) });
+    },
+  );
 
-  if (session === null) return null;
+  // Ligne demandée (message du rapport) : rendue active et visible une fois le texte de sa playlist lu
+  // et la hauteur visible connue ; chaque demande est honorée une fois.
+  useLayoutEffect(() => {
+    if (target === null || target.line === null || target.nonce <= view.served) return;
+    if (playlistKey(target.playlist) !== key || text === null || viewport === 0) return;
+    const at = rows.findIndex((r) => r.type === "line" && r.line.kind.type === "original" && r.line.kind.line === target.line);
+    keep({ served: target.nonce });
+    if (at >= 0) focusRow(at, true);
+  });
 
   const pick = (ref: ManifestRef): void => store.getState().showManifest(ref, null);
   const toggleBlock = (b: number, open?: boolean): void => {
@@ -134,7 +168,7 @@ function HlsView({ manifest, compact = false }: { manifest: StructureNode; compa
     const willOpen = open ?? next.has(b);
     if (willOpen) next.delete(b);
     else next.add(b);
-    setCollapsed({ owner, blocks: next });
+    keep({ collapsed: { key, blocks: next } });
   };
   /** Rapport filtré sur la ligne `line` de la playlist affichée (rouvert s'il est replié). */
   const revealLine = (line: number): void => filterReportByLine(store, { playlist, line });
@@ -197,7 +231,7 @@ function HlsView({ manifest, compact = false }: { manifest: StructureNode; compa
           style={style}
           data-testid="mf-block"
           onClick={(e) => {
-            setActiveState({ owner, row: i });
+            setActive(i);
             e.currentTarget.closest<HTMLElement>('[role="grid"]')?.focus({ preventScroll: true });
             toggleBlock(r.block);
           }}
@@ -239,7 +273,7 @@ function HlsView({ manifest, compact = false }: { manifest: StructureNode; compa
         data-origin={recon ? "reconstructed" : "original"}
         data-line={lineNo ?? undefined}
         onClick={(e) => {
-          setActiveState({ owner, row: i });
+          setActive(i);
           e.currentTarget.closest<HTMLElement>('[role="grid"]')?.focus({ preventScroll: true });
         }}
       >
@@ -403,7 +437,7 @@ function HlsView({ manifest, compact = false }: { manifest: StructureNode; compa
                   type="checkbox"
                   checked={showRecon}
                   data-testid="mf-show-recon"
-                  onChange={(e) => setShowRecon(e.currentTarget.checked)}
+                  onChange={(e) => keep({ showRecon: e.currentTarget.checked })}
                 />
                 {t("manifest-show-reconstructed")}
               </label>
@@ -416,7 +450,7 @@ function HlsView({ manifest, compact = false }: { manifest: StructureNode; compa
                   type="checkbox"
                   checked={original}
                   data-testid="mf-show-original"
-                  onChange={(e) => setOriginalOf(e.currentTarget.checked ? owner : null)}
+                  onChange={(e) => keep({ original: e.currentTarget.checked ? key : null })}
                 />
                 {t("manifest-show-original")}
               </label>

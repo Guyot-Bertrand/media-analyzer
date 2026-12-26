@@ -5,15 +5,16 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
-import { computedPage, mpdLine, syntheticDashTree, syntheticMpdSource, syntheticMpdText, type DashOptions } from "../../test/fixtures/syntheticDash";
+import { computedPage, mpdLine, syntheticDashSummary, syntheticDashTree, syntheticMpdSource, syntheticMpdText, type DashOptions } from "../../test/fixtures/syntheticDash";
 import { syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { renderWithApp } from "../../test/render";
-import { AppShell } from "../AppShell/AppShell";
-import { OpenFlowProvider } from "../OpenDialog/openFlow";
-import { SettingsFlowProvider } from "../SettingsDialog/settingsFlow";
+import { App } from "../../App";
 import { ManifestView } from "./ManifestView";
-import { mpdRows, wrapOf } from "./mpd";
+import { mpdRows, placeAt, rowAtPlace, wrapOf, type MpdRow } from "./mpd";
 import { XmlLexer, type XmlKind } from "./xml";
+
+// Écran principal sans WebGL (jsdom) : rendu simulé, ciblé (voir `test/fakeGl.ts`).
+vi.mock("../../video/gl", () => import("../../test/fakeGl"));
 
 // Découpe du texte en lignes affichées : la vraie, chaque appel noté.
 vi.mock("./mpd", async (original) => {
@@ -620,126 +621,269 @@ describe("manifest view of an MPD", () => {
   }, 20_000);
 
   /**
-   * Coque entière, v1080 analysée, bloc v720 choisi dans l'arbre : chaque demande d'analyse ouvre une
-   * session (2, 3…) dont le test émet les événements, comme le moteur ; l'arbre est relu par session.
+   * Application entière, v1080 analysée, bloc v720 choisi dans l'arbre. Chaque demande d'analyse ouvre
+   * une session (2, 3…) dont le test émet les événements dans l'ordre du moteur : `closed` de l'ancienne,
+   * `opening`, puis `ready` ou `failed` ; l'arbre est relu par session, et peut tarder (`trees.hold`).
    */
   async function analysisShell() {
     viewport = 10 * 22;
     const held: (() => void)[] = [];
     const gate = { hold: false };
+    const trees = { hold: false, late: [] as (() => void)[] };
     const analyzed = new Map<number, number | null>([[1, 0]]);
     const ready = new Set([1]);
     let last = 1;
+    let current = 1;
     const transport = engine()
       .on("computed_segments", async (r) => {
         const ok = { type: "ready" as const, session: r.session, value: await pages(r) };
         return gate.hold ? new Promise((resolve) => held.push(() => resolve(ok))) : ok;
       })
       // Session en attente : l'arbre du manifeste, sans rien d'analysé.
-      .on("structure", (r) => ({
-        type: "ready",
-        session: r.session,
-        value: syntheticDashTree({ live: false, analyzed: ready.has(r.session) ? (analyzed.get(r.session) ?? null) : null }),
-      }))
+      .on("structure", async (r) => {
+        if (trees.hold && r.session > 1) await new Promise<void>((resolve) => trees.late.push(resolve));
+        return {
+          type: "ready",
+          session: r.session,
+          value: syntheticDashTree({ live: false, analyzed: ready.has(r.session) ? (analyzed.get(r.session) ?? null) : null }),
+        };
+      })
+      .on("variants", (r) => ({ type: "ready", session: r.session, value: syntheticDashSummary({ analyzed: 99 }) }))
       .on("session", () => syntheticReadySession(last))
       .on("analyze_variant", (r) => {
         analyzed.set(++last, r.variant ?? null);
         return last;
       })
       .on("select_video", (r) => ({ session: r.session, value: null }));
-    const { store } = renderWithApp(
-      <OpenFlowProvider>
-        <SettingsFlowProvider>
-          <AppShell />
-        </SettingsFlowProvider>
-      </OpenFlowProvider>,
-      { transport, prefs: { hidden: { structure: false, data: true, report: true } }, state: READY },
-    );
-    const emit = (session: number, state: "opening" | "ready"): Promise<void> =>
+    const { store } = renderWithApp(<App />, { transport, prefs: { hidden: { structure: false, data: true, report: true } }, state: READY });
+    const settled = (f: () => void): Promise<void> =>
       act(async () => {
-        if (state === "ready") ready.add(session);
-        last = Math.max(last, session);
-        transport.emit({ type: "session", session, state, error: null });
+        f();
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
+    /** `opening` : précédé de `closed` de la session remplacée, chacun montré avant le suivant. */
+    const emit = async (session: number, state: "opening" | "ready" | "failed"): Promise<void> => {
+      if (state === "opening") {
+        const old = current;
+        await settled(() => transport.emit({ type: "session", session: old, state: "closed", error: null }));
+        steps.at("closed");
+        current = session;
+      }
+      if (state === "ready") ready.add(session);
+      last = Math.max(last, session);
+      await settled(() => transport.emit({ type: "session", session, state, error: state === "failed" ? ({ type: "io", message: "" } as never) : null }));
+      steps.at(state);
+    };
+    /** Appelé après chaque événement montré. */
+    const steps: { at: (state: string) => void } = { at: () => undefined };
+    /** Analyse de `session` menée à `ready`, l'arbre rendu avant (`early`) ou après (`late`) lui. */
+    const run = async (session: number, tree: "early" | "late"): Promise<void> => {
+      trees.hold = tree === "late";
+      await emit(session, "opening");
+      await emit(session, "ready");
+      trees.hold = false;
+      await settled(() => trees.late.splice(0).forEach((f) => f()));
+      steps.at("tree");
+    };
     const node = (id: string): HTMLElement => {
       const el = screen.getAllByTestId("tree-row").find((x) => x.dataset["node"] === id);
       if (el === undefined) throw new Error(`nœud ${id} absent`);
       return el;
     };
+    const tab = async (id: string): Promise<void> => {
+      const el = await waitFor(() => {
+        const found = document.getElementById(`tab-${id}`);
+        if (found === null) throw new Error(`onglet ${id} absent`);
+        return found;
+      });
+      fireEvent.click(el);
+      await settle();
+    };
     await waitFor(() => expect(node("variant:1")).toBeInTheDocument());
-    fireEvent.click(await waitFor(() => document.getElementById("tab-manifest") as HTMLElement));
+    await tab("manifest");
     await waitFor(() => expect(requests(transport)).toHaveLength(1));
     fireEvent.click(node("variant:1"));
     await waitFor(() => expect(plain(screen.queryByTestId("mf-block")?.textContent)).toContain("v720"));
     act(() => grid().focus());
     const read = (): (number | undefined)[][] => requests(transport).map((r) => [r.session, r.variant, r.from]);
-    return { store, transport, held, gate, emit, node, read };
+    return { store, transport, held, gate, emit, run, steps, tab, node, read };
   }
-  /** Deuxième page lue, vue sur le segment 150 ; rend la vérification que rien n'a bougé. */
+  /** Ce que l'utilisateur voit : première ligne, défilement, ligne active, replis, case. */
+  const seen = (): unknown => ({
+    first: [firstRow()?.getAttribute("data-rank"), firstRow()?.getAttribute("data-line")],
+    top: scrollTop(),
+    active: grid().getAttribute("aria-activedescendant")?.replace(/^mf-\d+-/, "") ?? null,
+    folded: grid().getAttribute("aria-rowcount"),
+    checked: screen.getByTestId<HTMLInputElement>("mf-show-computed").checked,
+  });
+  /** v1080 repliée plus haut, deuxième page lue, vue sur le segment 150 ; rend la vérification que rien n'a bougé. */
   async function atSegment150(): Promise<() => void> {
+    key("Home");
+    fireEvent.click(within(lineEl(TIMELINE)).getByTestId("mf-fold"));
     moreOnTop();
     key("Enter");
     await waitFor(() => expect(active()).toHaveAttribute("data-rank", "100"));
-    scrollTo(scrollTop() + 50 * 22);
-    const top = scrollTop();
-    const still = (): void => {
-      expect(firstRow()).toHaveAttribute("data-rank", "150");
-      expect(scrollTop()).toBe(top);
-    };
-    still();
-    return still;
+    scrollTo(scrollTop() + 50 * 22 + 7);
+    expect(firstRow()).toHaveAttribute("data-rank", "150");
+    fireEvent.click(computed()[3] as HTMLElement);
+    const before = seen();
+    return () => expect(seen()).toEqual(before);
   }
   const PAGES_READ = [[1, 0, 0], [1, 1, 0], [1, 1, 100]];
 
-  test("analyzing the Representation looked at leaves its segments in place, read once", async () => {
+  test.each(["early", "late"] as const)("analyzing the Representation looked at leaves the view as it is, read once (tree %s)", async (tree) => {
     covers("UI.DASH.MANIFEST.01");
     const e = await analysisShell();
     const still = await atSegment150();
+    const view = screen.getByTestId("mf-scroller");
+    const tabs = document.querySelectorAll('.tabbar [role="tab"]').length;
+    const at: string[] = [];
+    e.steps.at = (state) => {
+      at.push(state);
+      // Ni la vue ni la barre d'onglets ne se vident, à aucune étape.
+      expect(screen.getByTestId("mf-scroller")).toBe(view);
+      expect(document.getElementById("tab-manifest")).toHaveAttribute("aria-selected", "true");
+      expect(screen.queryByRole("alert")).toBeNull();
+      still();
+    };
     fireEvent.click(screen.getByTestId("tree-analyze-variant"));
     still();
-    await e.emit(2, "opening");
-    still();
-    await e.emit(2, "ready");
+    await e.run(2, tree);
+    expect(at).toEqual(["closed", "opening", "ready", "tree"]);
     await waitFor(() => expect(e.node("variant:1")).toHaveAttribute("aria-current", "true"));
+    expect(document.querySelectorAll('.tabbar [role="tab"]')).toHaveLength(tabs);
     still();
     expect(e.read()).toEqual(PAGES_READ);
-    // Un message du rapport mène ensuite à sa ligne, une fois.
-    const period = mpdLine(SOURCE, "<Period");
-    act(() => e.store.getState().showManifest(MASTER, period, "MPD/Period[0]"));
-    await waitFor(() => expect(active()).toHaveAttribute("data-line", String(period)));
-    scrollTo(0);
-    await settle();
-    expect(scrollTop()).toBe(0);
-    // Une autre analyse ne rejoue pas ce saut ; la suite se lit dans la session courante.
-    fireEvent.click(e.node("variant:1"));
-    await waitFor(() => expect(active()).toBe(screen.getByTestId("mf-block")));
+    // La suite se lit dans la session courante ; une Representation déjà lue revient sans être relue.
     moreOnTop();
     key("Enter");
     await waitFor(() => expect(e.read()).toEqual([...PAGES_READ, [2, 1, 200]]));
-    // Une Representation déjà lue revient sans être relue.
     fireEvent.click(e.node("variant:0"));
     await waitFor(() => expect(plain(screen.queryByTestId("mf-block")?.textContent)).toContain("v1080"));
     expect(e.read()).toHaveLength(4);
   }, 20_000);
 
-  test("cancelling the analysis of the Representation looked at leaves its segments in place too", async () => {
+  test.each(["early", "late"] as const)("cancelling the analysis of the Representation looked at leaves the view as it is too (tree %s)", async (tree) => {
     covers("UI.DASH.MANIFEST.01", "DASH.VAR.04");
     const e = await analysisShell();
     const still = await atSegment150();
+    const view = screen.getByTestId("mf-scroller");
+    e.steps.at = () => {
+      expect(screen.getByTestId("mf-scroller")).toBe(view);
+      still();
+    };
     fireEvent.click(screen.getByTestId("tree-analyze-variant"));
     await e.emit(2, "opening");
-    still();
     fireEvent.click(await screen.findByTestId("tree-analyze-cancel"));
-    await e.emit(3, "opening");
-    still();
-    await e.emit(3, "ready");
+    await e.run(3, tree);
     await waitFor(() => expect(e.node("variant:0")).toHaveAttribute("aria-current", "true"));
     still();
     expect(e.read()).toEqual(PAGES_READ);
   }, 20_000);
 
-  test("a page being read when the session changes is asked again to the new one; another MPD starts afresh", async () => {
+  test("a failed analysis, then the way back: the view is as it was left, nothing is read again", async () => {
+    covers("UI.DASH.MANIFEST.01", "DASH.VAR.04");
+    const e = await analysisShell();
+    const still = await atSegment150();
+    fireEvent.click(screen.getByTestId("tree-analyze-variant"));
+    await e.emit(2, "opening");
+    await e.emit(2, "failed");
+    fireEvent.keyDown(await screen.findByRole("alertdialog"), { key: "Escape" });
+    await settle();
+    await e.run(3, "early");
+    await e.tab("manifest");
+    await waitFor(() => expect(computed().length).toBeGreaterThan(0));
+    still();
+    expect(e.read()).toEqual(PAGES_READ);
+  }, 20_000);
+
+  test("a report message already shown is not replayed by an analysis or a return to the tab; a new one is shown", async () => {
+    covers("UI.DASH.MANIFEST.01", "RPT.POS.02");
+    const e = await analysisShell();
+    const period = mpdLine(SOURCE, "<Period");
+    act(() => e.store.getState().showManifest(MASTER, period, "MPD/Period[0]"));
+    await waitFor(() => expect(active()).toHaveAttribute("data-line", String(period)));
+    const still = await atSegment150();
+    e.steps.at = still;
+    fireEvent.click(screen.getByTestId("tree-analyze-variant"));
+    await e.run(2, "early");
+    await e.tab("variants");
+    await e.tab("manifest");
+    await waitFor(() => expect(computed().length).toBeGreaterThan(0));
+    still();
+    act(() => e.store.getState().showManifest(MASTER, period, "MPD/Period[0]"));
+    await waitFor(() => expect(active()).toHaveAttribute("data-line", String(period)));
+    expect(scrollTop()).toBeLessThan(period * 22);
+  }, 20_000);
+
+  test("back to the tab: same place, folds, active row and checkbox; a request made meanwhile wins", async () => {
+    covers("UI.DASH.MANIFEST.01");
+    const e = await analysisShell();
+    const still = await atSegment150();
+    await e.tab("variants");
+    expect(screen.queryByTestId("mf-scroller")).toBeNull();
+    await e.tab("manifest");
+    await waitFor(() => expect(computed().length).toBeGreaterThan(0));
+    still();
+    expect(e.read()).toEqual(PAGES_READ);
+    // Vue plus haute au retour : la même première ligne.
+    await e.tab("variants");
+    viewport = 20 * 22;
+    await e.tab("manifest");
+    await waitFor(() => expect(computed().length).toBeGreaterThan(0));
+    expect(firstRow()).toHaveAttribute("data-rank", "150");
+    viewport = 10 * 22;
+    await e.tab("variants");
+    await e.tab("manifest");
+    // Page demandée puis onglet quitté avant sa réponse : elle est lue au retour, à la même place.
+    moreOnTop();
+    const button = scrollTop();
+    e.gate.hold = true;
+    key("Enter");
+    await e.tab("variants");
+    e.gate.hold = false;
+    await e.tab("manifest");
+    await waitFor(() => expect(firstRow()).toHaveAttribute("data-rank", "200"));
+    expect(active()).toHaveAttribute("data-rank", "200");
+    expect(scrollTop()).toBe(button);
+    // Case décochée : elle le reste, la première ligne de texte aussi.
+    fireEvent.click(screen.getByTestId("mf-show-computed"));
+    scrollTo(5 * 22);
+    const text = firstRow()?.getAttribute("data-line");
+    await e.tab("variants");
+    await e.tab("manifest");
+    await waitFor(() => expect(lines().length).toBeGreaterThan(1));
+    expect(computed()).toEqual([]);
+    expect(screen.getByTestId("mf-show-computed")).not.toBeChecked();
+    expect(firstRow()).toHaveAttribute("data-line", text);
+    fireEvent.click(screen.getByTestId("mf-show-computed"));
+    // Choix fait dans l'arbre pendant l'absence : son bloc.
+    await e.tab("variants");
+    fireEvent.click(e.node("variant:0"));
+    await e.tab("manifest");
+    await waitFor(() => expect(active()).toBe(screen.getByTestId("mf-block")));
+    expect(plain(screen.getByTestId("mf-block").textContent)).toContain("v1080");
+  }, 20_000);
+
+  test("launching an analysis chooses the Representation: from Variantes, its block at the next arrival; from the keyboard, at once", async () => {
+    covers("UI.DASH.MANIFEST.01", "DASH.VAR.04");
+    const e = await analysisShell();
+    await atSegment150();
+    await e.tab("variants");
+    // Celle que la vue montrait déjà : son bloc aussi, l'onglet n'étant pas affiché.
+    fireEvent.click(await waitFor(() => document.querySelector('[data-testid="vs-analyze"][data-variant="1"]') as HTMLElement));
+    await e.run(2, "early");
+    await e.tab("manifest");
+    await waitFor(() => expect(active()).toBe(screen.getByTestId("mf-block")));
+    expect(plain(screen.getByTestId("mf-block").textContent)).toContain("v720");
+    // Une autre, au clavier dans l'arbre, sans clic sur sa ligne.
+    fireEvent.keyDown(screen.getByTestId("tree"), { key: "ArrowUp" });
+    fireEvent.keyDown(screen.getByTestId("tree"), { key: "Enter" });
+    await waitFor(() => expect(plain(screen.queryByTestId("mf-block")?.textContent)).toContain("v1080"));
+    expect(active()).toBe(screen.getByTestId("mf-block"));
+  }, 20_000);
+
+  test("a page being read when the session changes is asked again to the new one, with no error; another MPD starts afresh", async () => {
     covers("UI.DASH.MANIFEST.01");
     const e = await analysisShell();
     moreOnTop();
@@ -747,6 +891,10 @@ describe("manifest view of an MPD", () => {
     e.gate.hold = true;
     key("Enter");
     await waitFor(() => expect(e.held).toHaveLength(1));
+    e.steps.at = () => {
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(firstRow()).toBe(screen.getByTestId("mf-more"));
+    };
     fireEvent.click(screen.getByTestId("tree-analyze-variant"));
     await e.emit(2, "opening");
     await waitFor(() => expect(e.read()).toEqual([...PAGES_READ, [2, 1, 100]]));
@@ -760,11 +908,12 @@ describe("manifest view of an MPD", () => {
     expect(scrollTop()).toBe(button);
     expect(e.read()).toHaveLength(4);
     // Session ouverte par l'utilisateur, sans demande d'analyse : ni choix, ni page, ni place gardés.
+    e.steps.at = () => undefined;
     e.gate.hold = false;
     await e.emit(50, "opening");
+    expect(e.store.getState().mpdView).toBeNull();
     await e.emit(50, "ready");
-    await waitFor(() => expect(document.getElementById("tab-manifest")).not.toBeNull());
-    fireEvent.click(document.getElementById("tab-manifest") as HTMLElement);
+    await e.tab("manifest");
     await waitFor(() => expect(lines().length).toBeGreaterThan(1));
     expect(e.store.getState().manifestTarget).toBeNull();
     expect(scrollTop()).toBe(0);
@@ -772,6 +921,21 @@ describe("manifest view of an MPD", () => {
     fireEvent.click(e.node("variant:1"));
     await waitFor(() => expect(e.read().slice(4)).toEqual([[50, 1, 0]]));
   }, 20_000);
+
+  test("the place kept is a line of the text or a segment, whatever the width", () => {
+    covers("UI.DASH.MANIFEST.01");
+    const text = syntheticMpdText(["<MPD>", `<!--${"x".repeat(500)}-->`, "<Period>", "</Period>", "</MPD>"].join("\n")).lines;
+    const page = { anchor: 3, total: 7, capped: false, next: 100, rows: computedPage({ from: 0, count: 7 }, { anchor_line: 3, total: 7 }).rows };
+    const cut = (cols: number, c: typeof page | null = page): MpdRow[] => mpdRows(text, new Set(), cols, c, true);
+    const [wide, narrow] = [cut(200), cut(50)];
+    const at = wide.findIndex((r) => r.type === "text" && r.at === 1 && r.from === 200);
+    expect(narrow[rowAtPlace(narrow, placeAt(wide, at, 0.5))]).toMatchObject({ at: 1, from: 200 });
+    // Un segment ; à défaut (segments retirés), la ligne de texte qui le précède.
+    const seg = placeAt(wide, wide.findIndex((r) => r.type === "segment" && r.segment.rank === 4), 0);
+    expect(narrow[rowAtPlace(narrow, seg)]).toMatchObject({ type: "segment", segment: { rank: 4 } });
+    const none = cut(50, null);
+    expect(none[rowAtPlace(none, seg)]).toMatchObject({ type: "text", at: 2 });
+  });
 
   test("an index read after the Representation was chosen: its segments appear", async () => {
     covers("UI.DASH.MANIFEST.01", "DASH.SEG.04");

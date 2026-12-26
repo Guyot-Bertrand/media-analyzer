@@ -137,6 +137,22 @@ describe("useEngineQuery", () => {
     expect(screen.getByTestId("q")).toHaveTextContent("error prev=none EngineFailure");
   });
 
+  test("a session closed during the read is not an error: the read waits for the next session", async () => {
+    const { t, finish } = deferredStructure();
+    t.on("session", () => syntheticReadySession(1));
+    const { rerender } = renderWithApp(<Probe request={{ session: 1 }} />, { transport: t });
+    await flush();
+    act(() => t.emit({ type: "session", session: 1, state: "closed", error: null }));
+    await flush();
+    expect(screen.getByTestId("q")).toHaveTextContent("loading prev=none");
+    act(() => t.emit({ type: "session", session: 2, state: "opening", error: null }));
+    rerender(<Probe request={{ session: 2 }} />);
+    await flush();
+    act(() => finish(11, 2));
+    await flush();
+    expect(screen.getByTestId("q")).toHaveTextContent("ready 11");
+  });
+
   test("changing the request aborts the previous query", async () => {
     const { t, finish } = deferredStructure();
     const { rerender } = renderWithApp(<Probe request={{ session: 1 }} />, { transport: t });

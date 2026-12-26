@@ -914,6 +914,8 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
           ? { kind: "rendition", index: was.rendition }
           : null;
     const st = store.getState();
+    const rep = representationOf(row);
+    if (rep !== null && rep !== "other") st.chooseAnalyzed(rep);
     const sent =
       k.type === "rendition"
         ? st.analyzeRendition(k.rendition, previous)

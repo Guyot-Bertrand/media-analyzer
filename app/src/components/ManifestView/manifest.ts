@@ -138,6 +138,13 @@ export function shownRows(
   return out;
 }
 
+/** Nom d'une ligne affichée, le même après un repli ou une relecture du texte. */
+export function rowName(r: ShownRow): string {
+  if (r.type === "block") return `block:${r.block}`;
+  const k = r.line.kind;
+  return k.type === "original" ? `line:${k.line}` : `segment:${k.segment}:${r.line.text}`;
+}
+
 /** Texte d'origine : les lignes du fichier, dans l'ordre, sans aucune ligne reconstituée. */
 export function originalText(lines: readonly ManifestLine[]): string {
   return lines

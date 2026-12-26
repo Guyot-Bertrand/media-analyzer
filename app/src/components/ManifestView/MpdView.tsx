@@ -7,16 +7,19 @@
 // « C », lues par pages ; « Afficher les segments calculés » les retire et laisse le MPD exact.
 // Choisir une Representation, ou le MPD, dans l'arbre amène ce bloc à l'écran ; rien d'autre ne fait
 // défiler : une page lue ou retirée plus haut laisse en place ce que l'on regarde.
+// Choix, pages lues, place, ligne active, replis et case sont dans le store (`mpdView`), par manifeste :
+// ni une analyse, ni une annulation, ni un autre onglet ne les perd ; une demande honorée n'est pas rejouée.
 // Le texte est lu une fois ; les messages par ligne le sont à part, à chaque changement du rapport.
 // Un message du rapport mène à son élément, déplié s'il le faut. La copie d'une sélection rend le
 // texte reçu : lignes repliées comprises, segments calculés exclus.
-import type { DashRepInfo, Event, LineCounts, ManifestRef, ManifestText, StructureNode } from "@contract";
+import type { DashRepInfo, Event, LineCounts, ManifestRef, ManifestText, SessionId, StructureNode } from "@contract";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type JSX, type KeyboardEvent } from "react";
 import { useEngineQuery, valueOf } from "../../hooks/useEngineQuery";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
-import { manifestSession, type ChosenRep } from "../../store/app";
+import type { ChosenRep } from "../../store/app";
 import { useApp, useAppStore } from "../../store/context";
+import { freshMpdView, type MpdViewState } from "../../store/manifestView";
 import { LoadingState, ViewError } from "../EmptyState/EmptyState";
 import { filterReportByLine } from "../ReportTable/reveal";
 import { scrollTopKeeping, windowFor } from "../ReportTable/pages";
@@ -27,9 +30,10 @@ import { analyzedOf, ottNodes } from "../StructureTree/tree";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { ManifestFrame, MarginCount, bringRow, copyText, rowAfter, totalOf } from "./ManifestFrame";
 import { originalText, playlistKey } from "./manifest";
-import { anchorOf, columnOf, mpdRows, placeOf, sameRow, textBetween, unfolded, type MpdRow } from "./mpd";
+import { anchorOf, columnOf, mpdRows, placeAt, placeOf, rowAtPlace, sameRow, textBetween, unfolded, type MpdRow } from "./mpd";
 import { useColumns } from "./useColumns";
 import { useComputed } from "./useComputed";
+import { useKeptPlace } from "./useKeptPlace";
 import { XmlLexer } from "./xml";
 
 const MASTER = { type: "master" as const };
@@ -37,7 +41,6 @@ const MASTER = { type: "master" as const };
 const H_STEP = 64;
 /** Texte montré de la ligne qui ferme un élément replié, au plus. */
 const CLOSING_MAX = 80;
-const NO_FOLD: ReadonlySet<number> = new Set();
 const NO_ROWS: MpdRow[] = [];
 
 /** Ces événements peuvent changer les messages par ligne de la session `session`. */
@@ -83,14 +86,17 @@ function chosenRep(manifest: StructureNode, chosen: ChosenRep | null): { ref: Ma
   return found ?? repOf(analyzedOf(manifest));
 }
 
-export function MpdView({ manifest, compact = false }: { manifest: StructureNode; compact?: boolean }): JSX.Element | null {
+/** `owner` : le manifeste (`manifestSession`), le même d'une analyse à l'autre ; un autre remonte la vue. */
+export function MpdView({ manifest, owner, compact = false }: { manifest: StructureNode; owner: SessionId; compact?: boolean }): JSX.Element | null {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
   const n = (v: number): string => formatInt(v, l);
   const store = useAppStore();
   const session = useApp((s) => s.sessionId);
-  // Le même MPD d'une analyse à l'autre : ses replis et sa position sont gardés.
-  const owner = String(useApp(manifestSession) ?? "");
+  const stored = useApp((s) => s.mpdView);
+  const fresh = useMemo(() => freshMpdView(owner), [owner]);
+  const { folded, blockOpen, showComputed, active: activeState, resume, served, place } = stored?.owner === owner ? stored : fresh;
+  const keep = (change: Partial<MpdViewState>): void => store.getState().keepMpdView(owner, () => change);
   const file = useApp((s) => s.session?.file?.name ?? null);
   const target = useApp((s) => s.manifestTarget);
   const live = manifest.kind.type === "manifest" && manifest.kind.live;
@@ -98,9 +104,9 @@ export function MpdView({ manifest, compact = false }: { manifest: StructureNode
   const [attempt, setAttempt] = useState(0);
   const q = useEngineQuery("manifest_text", session === null ? null : { session, playlist: MASTER }, { attempt });
   // Texte montré : la réponse, ou la dernière de ce MPD pendant une relecture.
-  const [kept, setKept] = useState<{ owner: string; value: ManifestText } | null>(null);
-  if (q.status === "ready" && kept?.value !== q.value) setKept({ owner, value: q.value });
-  const text = q.status === "ready" ? q.value : kept !== null && kept.owner === owner ? kept.value : null;
+  const [kept, setKept] = useState<ManifestText | null>(null);
+  if (q.status === "ready" && kept !== q.value) setKept(q.value);
+  const text = q.status === "ready" ? q.value : kept;
   const lines = useMemo(() => text?.lines ?? [], [text]);
   const lexer = useMemo(() => new XmlLexer(lines.map((x) => x.text)), [lines]);
 
@@ -120,13 +126,8 @@ export function MpdView({ manifest, compact = false }: { manifest: StructureNode
   const rep = chosenRep(manifest, target?.chosen ?? null);
   const templated = rep !== null && rep.dash.origin === "computed" && !rep.dash.index_pending;
   const computed = useComputed(session, owner, templated ? rep.ref : null);
-  const [showComputed, setShowComputed] = useState(true);
-  const [blockOpen, setBlockOpen] = useState(true);
 
-  const [folds, setFolds] = useState<{ owner: string; lines: ReadonlySet<number> }>({ owner, lines: NO_FOLD });
-  const folded = folds.owner === owner ? folds.lines : NO_FOLD;
-
-  const scroll = useGridScroll(owner);
+  const scroll = useGridScroll(null);
   const scroller = useRef<HTMLDivElement | null>(null);
   const [scrollerEl, setScrollerEl] = useState<HTMLDivElement | null>(null);
   const cols = useColumns(scrollerEl, compact);
@@ -136,26 +137,18 @@ export function MpdView({ manifest, compact = false }: { manifest: StructureNode
   const win = windowFor(rows.length, scroll.rowH, scroll.top, scroll.viewport);
 
   // Ligne active (focus unique) : retrouvée après un repli, une page lue ou un changement de largeur.
-  const [activeState, setActiveState] = useState<{ owner: string; row: MpdRow; index: number } | null>(null);
   const active = useMemo(() => {
-    if (activeState === null || activeState.owner !== owner) return null;
+    if (activeState === null) return null;
     const near = rows[activeState.index];
     if (near !== undefined && sameRow(activeState.row, near)) return activeState.index;
     const at = placeOf(rows, activeState.row);
     return at < 0 ? null : at;
-  }, [activeState, owner, rows]);
-  /** « Afficher la suite » actionné : la première ligne de la page lue en prendra la place. */
-  const [resume, setResume] = useState<{ rep: string; index: number; from: number } | null>(null);
+  }, [activeState, rows]);
   const setActive = (index: number): void => {
     const row = rows[index];
-    if (row !== undefined) setActiveState({ owner, row, index });
-    setResume(null);
+    keep({ ...(row === undefined ? {} : { active: { row, index } }), resume: null });
   };
   const repKey = rep === null ? "" : playlistKey(rep.ref);
-  if (resume !== null && resume.rep === repKey && (computed.value?.next ?? 0) > resume.from) {
-    const at = rows.findIndex((r) => r.type === "segment" && r.segment.rank >= resume.from);
-    setActive(at < 0 ? Math.min(resume.index, rows.length - 1) : at);
-  }
   const focusRow = (i: number, center = false): void => {
     if (rows.length === 0) return;
     const to = Math.min(Math.max(0, i), rows.length - 1);
@@ -165,12 +158,12 @@ export function MpdView({ manifest, compact = false }: { manifest: StructureNode
 
   // Lignes ajoutées ou retirées au-dessus (segments d'une autre Representation, largeur changée) : la
   // ligne active si elle est du texte à l'écran, sinon la première visible, garde sa hauteur.
-  const laid = useRef<{ owner: string; rows: readonly MpdRow[]; active: number | null }>({ owner, rows: NO_ROWS, active: null });
+  const laid = useRef<{ rows: readonly MpdRow[]; active: number | null }>({ rows: NO_ROWS, active: null });
   useLayoutEffect(() => {
     const was = laid.current;
-    laid.current = { owner, rows, active };
+    laid.current = { rows, active };
     const el = scroller.current;
-    if (was.rows === rows || was.owner !== owner || was.rows.length === 0 || rows.length === 0 || el === null) return;
+    if (was.rows === rows || was.rows.length === 0 || rows.length === 0 || el === null) return;
     const seen = windowFor(was.rows.length, scroll.rowH, scroll.top, scroll.viewport);
     let from = seen.first;
     if (was.active !== null && was.active >= seen.first && was.active < seen.last && was.rows[was.active]?.type === "text") from = was.active;
@@ -181,25 +174,51 @@ export function MpdView({ manifest, compact = false }: { manifest: StructureNode
     scroll.setTop(top);
   });
 
-  // Élément demandé (message du rapport), ou bloc des segments calculés d'une Representation choisie
-  // dans l'arbre, dès que sa première page est lue : ce qui le cache est déplié, puis sa ligne rendue
-  // active au milieu de la vue, une fois les lignes et la hauteur visible connues. Segments masqués,
-  // ou aucun à calculer : la vue ne bouge pas, même s'il en vient ensuite.
-  const [asked, setAsked] = useState<number | null>(null);
-  if (target !== null && text !== null && asked !== target.nonce) {
-    const line = target.line ?? shown?.anchor ?? null;
-    if (line !== null) setFolds({ owner, lines: unfolded(lines, folded, line) });
-    if (line !== null || !showComputed || !templated) setAsked(target.nonce);
-  }
-  const handled = useRef<number | null>(null);
   useLayoutEffect(() => {
-    if (target === null || asked !== target.nonce || handled.current === asked) return;
-    if (cols === null || scroll.viewport === 0) return;
-    handled.current = asked;
+    const show = (on: boolean): void => store.getState().keepMpdView(owner, () => ({ shown: on }));
+    show(true);
+    return () => show(false);
+  }, [store, owner]);
+  // Vue remontée : la place où elle a été quittée.
+  useKeptPlace(
+    scroller,
+    scroll,
+    rows.length,
+    () => {
+      const row = rowAtPlace(rows, place);
+      return row < 0 ? null : { row, part: place?.part ?? 0 };
+    },
+    (row, part) => keep({ place: placeAt(rows, row, part) }),
+  );
+
+  // Page suivante lue : sa première ligne devient active.
+  useLayoutEffect(() => {
+    if (resume === null || resume.rep !== repKey || rows.length === 0 || (computed.value?.next ?? 0) <= resume.from) return;
+    const at = rows.findIndex((r) => r.type === "segment" && r.segment.rank >= resume.from);
+    setActive(at < 0 ? Math.min(resume.index, rows.length - 1) : at);
+  });
+
+  // Élément demandé (message du rapport), ou bloc des segments calculés d'une Representation choisie,
+  // dès que sa première page est lue : ce qui le cache est déplié, puis sa ligne rendue active au
+  // milieu de la vue, une fois les lignes et la hauteur visible connues. Segments masqués, ou aucun à
+  // calculer : la vue ne bouge pas, même s'il en vient ensuite. Chaque demande est honorée une fois.
+  useLayoutEffect(() => {
+    if (target === null || target.nonce <= served || text === null || cols === null || scroll.viewport === 0) return;
+    const line = target.line ?? shown?.anchor ?? null;
+    if (line === null) {
+      if (!showComputed || !templated) keep({ served: target.nonce });
+      return;
+    }
+    const open = unfolded(lines, folded, line);
+    if (open.size !== folded.size) {
+      keep({ folded: open });
+      return;
+    }
+    keep({ served: target.nonce });
     const at = target.line === null ? null : target.line - 1;
     const column = at === null ? 0 : columnOf(lines[at], target.path);
     const i = rows.findIndex((r) => (at === null ? r.type === "block" : r.type === "text" && r.at === at && (column < r.to || r.last)));
-    if (i >= 0) queueMicrotask(() => focusRow(i, true));
+    if (i >= 0) focusRow(i, true);
   });
 
   const attachScroller = scroll.attach;
@@ -212,24 +231,24 @@ export function MpdView({ manifest, compact = false }: { manifest: StructureNode
     [attachScroller],
   );
 
-  const [copied, setCopied] = useState<{ owner: string; ok: boolean } | null>(null);
+  const [copied, setCopied] = useState<boolean | null>(null);
   if (session === null) return null;
 
   const toggleFold = (line: number, open: boolean): void => {
     const next = new Set(folded);
     if (open) next.delete(line);
     else next.add(line);
-    setFolds({ owner, lines: next });
+    keep({ folded: next });
   };
   const revealLine = (line: number): void => filterReportByLine(store, { playlist: MASTER, line });
   /** Page suivante, demandée depuis la ligne `i`. */
   const more = (i: number): void => {
     computed.more();
-    setResume({ rep: repKey, index: i, from: computed.value?.next ?? 0 });
+    keep({ resume: { rep: repKey, index: i, from: computed.value?.next ?? 0 } });
   };
   const activate = (i: number, key: string): void => {
     const r = rows[i];
-    if (r?.type === "block") setBlockOpen(!blockOpen);
+    if (r?.type === "block") keep({ blockOpen: !blockOpen });
     else if (r?.type === "more") more(i);
     else if (r?.type === "text") {
       if (counts.has(r.at + 1) && (key === "Enter" || r.hides === null)) revealLine(r.at + 1);
@@ -243,7 +262,7 @@ export function MpdView({ manifest, compact = false }: { manifest: StructureNode
     if (to !== null) focusRow(to);
     else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
       const open = e.key === "ArrowRight";
-      if (r?.type === "block") setBlockOpen(open);
+      if (r?.type === "block") keep({ blockOpen: open });
       else if (r?.type === "text" && r.hides !== null) toggleFold(r.at + 1, open);
       else if (scroller.current !== null) scroller.current.scrollLeft = Math.max(0, scroller.current.scrollLeft + (open ? H_STEP : -H_STEP));
     } else if ((e.key === "Enter" || e.key === " ") && active !== null) activate(active, e.key);
@@ -384,7 +403,7 @@ export function MpdView({ manifest, compact = false }: { manifest: StructureNode
         data-testid={block ? "mf-block" : "mf-more"}
         onClick={() => {
           setActive(i);
-          if (block) setBlockOpen(!blockOpen);
+          if (block) keep({ blockOpen: !blockOpen });
           else more(i);
         }}
       >
@@ -472,8 +491,8 @@ export function MpdView({ manifest, compact = false }: { manifest: StructureNode
       totals={totalOf(counts.values())}
       originals={lines.length}
       copyTip={t("manifest-dash-copy-tip")}
-      copied={copied !== null && copied.owner === owner ? copied.ok : null}
-      onCopy={() => copyText(originalText(lines), (ok) => setCopied({ owner, ok }))}
+      copied={copied}
+      onCopy={() => copyText(originalText(lines), setCopied)}
       totalIds={{ err: "manifest-dash-count-errors", warn: "manifest-dash-count-warnings", info: "manifest-dash-count-infos" }}
       legend={
         <span className="mf-legend-item mf-comp-sample">
@@ -495,7 +514,7 @@ export function MpdView({ manifest, compact = false }: { manifest: StructureNode
                   type="checkbox"
                   checked={showComputed}
                   data-testid="mf-show-computed"
-                  onChange={(e) => setShowComputed(e.currentTarget.checked)}
+                  onChange={(e) => keep({ showComputed: e.currentTarget.checked })}
                 />
                 {t("manifest-show-computed")}
               </label>

@@ -516,3 +516,107 @@ test("at 1366×768 a Representation chosen in the tree, video then audio, brings
     await expect(block).toContainText(new RegExp(`· ${rep?.segments ?? 0}\\D`));
   }
 });
+
+/** Ce que l'utilisateur voit de la vue Manifeste : première ligne visible et sa place, ligne active, replis, case. */
+const mpdSeen = (page: Page): Promise<unknown> =>
+  page.getByTestId("mf-scroller").evaluate((el) => {
+    const top = el.getBoundingClientRect().top;
+    const name = (r: Element | null | undefined): string | null =>
+      r == null ? null : ["testid", "line", "from", "rank"].map((k) => r.getAttribute(`data-${k}`) ?? "").join("|");
+    const first = [...el.querySelectorAll('[role="row"]')].find((r) => r.getBoundingClientRect().bottom > top + 1);
+    return {
+      first: name(first),
+      offset: Math.round((first?.getBoundingClientRect().top ?? 0) - top),
+      active: name(el.querySelector(".mf-active")),
+      folded: [...el.querySelectorAll('[data-testid="mf-folded"]')].map((f) => f.getAttribute("data-fold")),
+      block: document.querySelector('[data-testid="mf-computed-note"]')?.textContent ?? null,
+      checked: document.querySelector<HTMLInputElement>('[data-testid="mf-show-computed"]')?.checked ?? null,
+    };
+  });
+
+/** Note chaque instant où la vue Manifeste ou la barre d'onglets n'est plus dans la page ; rend le nombre. */
+async function watchBlinks(page: Page): Promise<() => Promise<number>> {
+  await page.evaluate(() => {
+    const w = window as unknown as { blinks: number };
+    w.blinks = 0;
+    new MutationObserver(() => {
+      if (document.querySelector('[data-testid="mf-scroller"]') === null || document.querySelector("#tab-manifest") === null) w.blinks++;
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  return () => page.evaluate(() => (window as unknown as { blinks: number }).blinks);
+}
+
+/** MPD de 1 800 segments, première Representation choisie, vue au milieu de sa 2e page, une ligne active. */
+async function insideSegments(page: Page, open: (path: string) => Promise<void>): Promise<void> {
+  const mpd = join(copyOf("dash_template_time"), dashLayout("dash_template_time").mpd);
+  writeFileSync(mpd, readFileSync(mpd, "utf8").replace('mediaPresentationDuration="PT12.0S"', 'mediaPresentationDuration="PT3600S"').replace('r="5"', 'r="1799"'));
+  await open(mpd);
+  await ready(page);
+  await page.locator("#tab-manifest").click();
+  await row(page, "variant:0").click();
+  await expect(page.getByTestId("mf-block")).toHaveClass(/mf-active/);
+  await page.getByTestId("mf-text-area").focus();
+  for (let k = 0; k < 101; k++) await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(page.locator('[data-testid="mf-computed"][data-rank="100"]')).toHaveClass(/mf-active/);
+  for (let k = 0; k < 50; k++) await page.keyboard.press("ArrowDown");
+  await page.getByTestId("mf-scroller").evaluate((el) => (el.scrollTop += 37));
+  await expect(page.locator('[data-testid="mf-computed"][data-rank="150"]')).toHaveClass(/mf-active/);
+}
+
+test("cancelling then analyzing the Representation looked at moves nothing in the Manifest view", async ({ app }) => {
+  covers("UI.DASH.MANIFEST.01", "DASH.VAR.04");
+  test.setTimeout(180_000);
+  const { page } = app;
+  await insideSegments(page, (path) => app.openPath(path));
+  const before = await mpdSeen(page);
+  const blinks = await watchBlinks(page);
+  const sessionNo = async (): Promise<number> => Number(await page.getByTestId("session").getAttribute("data-session"));
+  const first = await sessionNo();
+  // « Annuler » actionné dès qu'il paraît : l'ouverture locale est trop courte pour une main.
+  await page.evaluate(() => {
+    const seen = new MutationObserver(() => {
+      const button = document.querySelector<HTMLElement>('[data-testid="tree-analyze-cancel"]');
+      if (button === null) return;
+      seen.disconnect();
+      button.click();
+    });
+    seen.observe(document.body, { childList: true, subtree: true });
+  });
+  await page.getByTestId("tree-analyze-variant").click();
+  await expect.poll(sessionNo, { timeout: DASH_TIMEOUT_MS }).toBe(first + 2);
+  await ready(page);
+  await expect(page.locator("#tab-segments")).toHaveCount(0);
+  await expect(page.locator('[data-testid="tree-row"][aria-current="true"]')).toHaveCount(0);
+  expect(await mpdSeen(page)).toEqual(before);
+  // Analyse menée à son terme.
+  await page.getByTestId("tree-analyze-variant").click();
+  await expect(row(page, "variant:0")).toHaveAttribute("aria-current", "true", { timeout: DASH_TIMEOUT_MS });
+  await ready(page);
+  await expect(page.locator("#tab-segments")).toHaveCount(1);
+  expect(await mpdSeen(page)).toEqual(before);
+  expect(await blinks()).toBe(0);
+});
+
+test("leaving the Manifest tab of an MPD and coming back shows the same place; an analysis launched meanwhile wins", async ({ app }) => {
+  covers("UI.DASH.MANIFEST.01", "DASH.VAR.04");
+  test.setTimeout(180_000);
+  const { page } = app;
+  await insideSegments(page, (path) => app.openPath(path));
+  const before = await mpdSeen(page);
+  await page.locator("#tab-variants").click();
+  await expect(page.getByTestId("variants-summary")).toBeVisible();
+  await page.locator("#tab-manifest").click();
+  await expect(page.locator('[data-testid="mf-computed"][data-rank="150"]')).toHaveClass(/mf-active/);
+  expect(await mpdSeen(page)).toEqual(before);
+  // Analyse lancée depuis Variantes : la vue montre cette Representation, son bloc à l'écran.
+  await page.locator("#tab-variants").click();
+  await page.locator('[data-testid="vs-analyze"][data-variant="1"]').click();
+  await expect(row(page, "variant:1")).toHaveAttribute("aria-current", "true", { timeout: DASH_TIMEOUT_MS });
+  await ready(page);
+  await page.locator("#tab-manifest").click();
+  const block = page.getByTestId("mf-block");
+  await expect(block).toContainText("1 · ");
+  await expect(block).toHaveClass(/mf-active/);
+  await expect(block).toBeInViewport({ ratio: 1 });
+});
