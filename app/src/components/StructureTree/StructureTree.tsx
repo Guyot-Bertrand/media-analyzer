@@ -835,14 +835,21 @@ function useSelect(): (row: TreeRow) => void {
   };
 }
 
-/**
- * Ligne sélectionnée (flux du store) parmi les lignes. Piste d'un même `track_ID` sous plusieurs
- * segments d'initialisation : la première seule (le moteur ne dit pas lequel vaut pour l'image courante).
- */
+/** Ligne d'un flux sélectionné (store). */
 function isSelected(row: TreeRow, selection: { pid: number | null; video: number | null }): boolean {
-  if (row.stream === null || row.repeated) return false;
+  if (row.stream === null) return false;
   if (row.stream.pid !== null) return row.stream.pid === selection.pid;
   return row.stream.video === selection.video && selection.video !== null;
+}
+
+/**
+ * Ligne mise en évidence parmi `rows`, une au plus : plusieurs lignes peuvent désigner le flux
+ * sélectionné (même `track_ID` sous plusieurs segments d'initialisation) ; celle que l'utilisateur a
+ * choisie (`picked`), sinon la première.
+ */
+function selectedOf(rows: readonly TreeRow[], selection: { pid: number | null; video: number | null }, picked: string | null): TreeRow | null {
+  const own = rows.filter((r) => isSelected(r, selection));
+  return own.find((r) => r.id === picked) ?? own[0] ?? null;
 }
 
 /** Pied du panneau d'un MPD : « 2 Period · 4 AdaptationSet · 7 Representation ». */
@@ -931,6 +938,8 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
     open: new Map(),
   });
   const [activeState, setActiveState] = useState<{ owner: number | null; id: string } | null>(null);
+  /** Ligne de flux choisie. */
+  const [picked, setPicked] = useState<{ owner: number | null; id: string } | null>(null);
 
   const state = query.state;
   const value = state.status === "ready" ? state.value : state.status === "idle" ? null : state.previous;
@@ -950,7 +959,7 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
   const live = root?.kind.type === "manifest" && root.kind.live;
   const rows = root === null ? [] : treeRows(root, collapsedIds);
   const counts = root === null ? null : treeCounts(root);
-  const selectedRow = rows.find((r) => isSelected(r, selection)) ?? null;
+  const selectedRow = selectedOf(rows, selection, picked !== null && picked.owner === treeOwner ? picked.id : null);
   const activeId =
     (activeState !== null && activeState.owner === treeOwner && rows.some((r) => r.id === activeState.id)
       ? activeState.id
@@ -978,6 +987,7 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
   const select = (row: TreeRow): void => {
     const ref = playlistOf(row);
     if (ref !== null) store.getState().showManifest(ref, null);
+    if (row.stream !== null) setPicked({ owner: treeOwner, id: row.id });
     selectStream(row);
   };
   const toggle = (row: TreeRow, open?: boolean): void => {
@@ -1085,7 +1095,7 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
                 domId={domId(row.id)}
                 active={row.id === activeId}
                 describedBy={row.id === activeId ? descId : undefined}
-                selected={isSelected(row, selection)}
+                selected={row === selectedRow}
                 action={actionOf(row)}
                 onPick={() => {
                   setActive(row.id);
@@ -1218,13 +1228,15 @@ export function StructureRail({ query, onShow }: { query: StructureQuery; onShow
   const fileName = useApp((s) => s.session?.file?.name ?? null);
   const select = useSelect();
   const [focusState, setFocusState] = useState<{ owner: number | null; id: string } | null>(null);
+  const [picked, setPicked] = useState<{ owner: number | null; id: string } | null>(null);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   const state = query.state;
   const value = state.status === "ready" ? state.value : state.status === "idle" ? null : state.previous;
   const rows = value === null ? [] : streamRows(value.root);
+  const selectedRow = selectedOf(rows, selection, picked !== null && picked.owner === sessionId ? picked.id : null);
   const current =
     (focusState !== null && focusState.owner === sessionId && rows.some((r) => r.id === focusState.id) ? focusState.id : null) ??
-    rows.find((r) => isSelected(r, selection))?.id ??
+    selectedRow?.id ??
     rows[0]?.id ??
     null;
 
@@ -1276,7 +1288,7 @@ export function StructureRail({ query, onShow }: { query: StructureQuery; onShow
                 pid,
                 state: railState(row, t, n),
               });
-              const selected = isSelected(row, selection);
+              const selected = row === selectedRow;
               return (
                 <Tooltip key={row.id} content={tip}>
                   <button
@@ -1292,7 +1304,10 @@ export function StructureRail({ query, onShow }: { query: StructureQuery; onShow
                     data-testid="rail-stream"
                     data-pid={row.pid ?? undefined}
                     onFocus={() => setFocusState({ owner: sessionId, id: row.id })}
-                    onClick={() => select(row)}
+                    onClick={() => {
+                      setPicked({ owner: sessionId, id: row.id });
+                      select(row);
+                    }}
                   >
                     <TreeIconSvg icon={row.icon} size={16} />
                     {led !== null && (

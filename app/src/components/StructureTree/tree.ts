@@ -71,8 +71,6 @@ export interface TreeRow {
   pcr: boolean;
   /** Programme : place de son PCR quand aucun de ses flux ne le porte. */
   pcrPlace: PcrPlace | null;
-  /** Piste dont le `track_ID` est déjà celui d'une ligne précédente (autre segment d'initialisation). */
-  repeated: boolean;
 }
 
 /**
@@ -214,7 +212,6 @@ export function treeRows(root: StructureNode, collapsed: ReadonlySet<string>): T
   const rows: TreeRow[] = [];
   const streams = streamPrograms(root);
   const seen = new Set<string>();
-  const tracks = new Set<number>();
   const visit = (node: StructureNode, depth: number, parent: string | null, shown: boolean): void => {
     const k = node.kind;
     const id = seen.has(node.id) && parent !== null ? `${parent}/${node.id}` : node.id;
@@ -229,8 +226,6 @@ export function treeRows(root: StructureNode, collapsed: ReadonlySet<string>): T
     else if (k.type === "raw_es") stream = { pid: null, video: k.video };
     // Piste MP4 (M8b) : son track_ID tient lieu de PID.
     else if (k.type === "track") stream = { pid: k.track_id, video: k.video };
-    const repeated = k.type === "track" && tracks.has(k.track_id);
-    if (k.type === "track") tracks.add(k.track_id);
     if (!shown) {
       for (const child of node.children) visit(child, depth + 1, id, false);
       return;
@@ -249,7 +244,6 @@ export function treeRows(root: StructureNode, collapsed: ReadonlySet<string>): T
       notAnalysed: isNotAnalysed(node),
       pcr: (k.type === "stream" && k.carries_pcr) || place?.type === "pmt",
       pcrPlace: place,
-      repeated,
     });
     for (const child of node.children) visit(child, depth + 1, id, expanded);
     if (expanded && pcrPid !== null) {
@@ -267,7 +261,6 @@ export function treeRows(root: StructureNode, collapsed: ReadonlySet<string>): T
         notAnalysed: false,
         pcr: true,
         pcrPlace: null,
-        repeated: false,
       });
     }
   };

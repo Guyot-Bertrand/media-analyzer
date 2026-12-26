@@ -399,12 +399,20 @@ describe("DASH tree", () => {
     await loaded();
     const picked = (): (string | undefined)[] => rows().filter((r) => r.getAttribute("aria-selected") === "true").map((r) => r.dataset["node"]);
     expect(picked()).toEqual(["track:1"]);
-    // Seconde piste active, puis le premier segment d'initialisation replié : elle reste la même ligne.
-    const second = ids().filter((i) => i?.includes("track:1"))[1];
+    // Ligne choisie : elle, et elle seule, est mise en évidence.
+    const second = ids().filter((i) => i?.includes("track:1"))[1] as string;
+    fireEvent.click(row(second));
+    expect(picked()).toEqual([second]);
+    fireEvent.click(row("track:1"));
+    expect(picked()).toEqual(["track:1"]);
+    // Premier segment d'initialisation replié : la seconde piste garde sa ligne, et le flux se voit.
     fireEvent.click(row("init:0"));
     fireEvent.keyDown(screen.getByTestId("tree"), { key: "ArrowLeft" });
     expect(ids().filter((i) => i?.includes("track:1"))).toEqual([second]);
-    expect(picked()).toEqual([]);
+    expect(picked()).toEqual([second]);
+    // Déplié : de nouveau la ligne choisie.
+    fireEvent.keyDown(screen.getByTestId("tree"), { key: "ArrowRight" });
+    expect(picked()).toEqual(["track:1"]);
   });
 
   test("live_mark_in_root_and_status: a readable mark in both", async () => {
