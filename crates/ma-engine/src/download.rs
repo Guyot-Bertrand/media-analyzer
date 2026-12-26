@@ -39,7 +39,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
-use std::io::Read;
 use std::ops::ControlFlow;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -53,7 +52,7 @@ use ma_open::ott::NET_CONNECTIONS;
 use ma_open::ott::copy::{
     BudgetCause, CopyBudget, CopyChoice, CopyError, CopyPlan, CopyProgress, DISK_BLOCK,
     DashCopyChoice, FileSizes, LocationCause, ManifestKind, Missing, MissingReason, PlanLimits,
-    check_plan_location, create_part, manifest_kind, plan_dash_sized, plan_hls, run_copy,
+    check_plan_location, create_part, head_of, manifest_kind, plan_dash_sized, plan_hls, run_copy,
     sweep_dead_parts,
 };
 use ma_open::ott::{ContentKind, RepRef};
@@ -78,8 +77,6 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 const DISK_MARGIN: u64 = 64 << 20;
 /// Téléchargements finis gardés pour `download_info`, au plus (les plus anciens oubliés).
 const KEPT_FINISHED: usize = 64;
-/// Octets lus en tête du fichier pour en reconnaître le type (nom par défaut).
-const SNIFF: usize = 512;
 /// Délai d'un plan de copie (`download_plan`, `download_plan_dash`) : lecture des manifestes.
 const PLAN_TIMEOUT: Duration = Duration::from_secs(60);
 /// Pas d'une réservation qui grandit (téléchargement sans longueur, copie HLS).
@@ -294,11 +291,12 @@ impl Downloads {
         Ok(())
     }
 
-    /// Tailles déjà connues du MPD `url` ; celles d'un autre sont oubliées.
-    fn sizes(&self, url: &Url) -> Arc<FileSizes> {
+    /// Tailles déjà connues du MPD `url` ; celles d'un autre sont oubliées, toutes le sont si
+    /// `opening` (ouverture de la fenêtre de choix).
+    fn sizes(&self, url: &Url, opening: bool) -> Arc<FileSizes> {
         let mut last = self.sizes.lock().unwrap_or_else(PoisonError::into_inner);
         match &*last {
-            Some((u, s)) if u == url => Arc::clone(s),
+            Some((u, s)) if u == url && !opening => Arc::clone(s),
             _ => {
                 let s = Arc::default();
                 *last = Some((url.clone(), Arc::clone(&s)));
@@ -494,6 +492,11 @@ impl LocalCopy {
         }
     }
 
+    /// Choix DASH vide : la fenêtre de choix s'ouvre et demande la liste.
+    fn is_empty(&self) -> bool {
+        matches!(self, LocalCopy::Dash(DashCopyChoice { reps: Some(r), audio: false, text: false, images: false }) if r.is_empty())
+    }
+
     /// Sélecteur `kind` des messages.
     fn kind(&self) -> &'static str {
         match self {
@@ -660,15 +663,18 @@ fn disk_limit(mine: u64, free: u64, others: u64) -> u64 {
         .saturating_sub(DISK_MARGIN.saturating_add(others))
 }
 
-/// Extension d'après le contenu (nom par défaut `telechargement.<ext>`).
-fn sniff_ext(path: &Path) -> Option<&'static str> {
-    let mut head = Vec::with_capacity(SNIFF);
-    File::open(path)
-        .ok()?
-        .take(SNIFF as u64)
-        .read_to_end(&mut head)
-        .ok()?;
-    let b = head.as_slice();
+/// Extension du corps reçu dans `file`, lu par ce descripteur ([`head_of`]).
+///
+/// # Errors
+/// Corps illisible : un manifeste ne serait pas reconnu, le téléchargement échoue.
+fn body_ext(file: &File) -> Result<Option<&'static str>, ApiError> {
+    head_of(file)
+        .map(|h| sniff_ext(&h))
+        .map_err(|e| io_error(&e, (0, 0)))
+}
+
+/// Extension d'après la tête `b` du contenu (nom par défaut `telechargement.<ext>`).
+fn sniff_ext(b: &[u8]) -> Option<&'static str> {
     if b.first() == Some(&0x47) && b.get(188).is_none_or(|&x| x == 0x47) {
         return Some("ts");
     }
@@ -967,7 +973,13 @@ fn transfer(job: &Job) -> Outcome {
         }
     };
     let bytes = meta.len.unwrap_or(progress.received);
-    let ext = sniff_ext(&part);
+    let ext = match body_ext(&file) {
+        Ok(x) => x,
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            return Outcome::Failed(e);
+        }
+    };
     if is_playlist(ext) {
         let _ = std::fs::remove_file(&part);
         // Genre tiré du contenu (jamais de l'URL) : l'interface propose l'ouverture directe, et
@@ -1037,7 +1049,8 @@ pub(crate) fn plan(
     let (dir, ws) = dest_dir(target)?;
     let kind = copy.kind();
     let cancel = Arc::new(AtomicBool::new(false));
-    let plan = plan_bounded(client, url, copy, downloads.sizes(url), &cancel)?;
+    let sizes = downloads.sizes(url, copy.is_empty());
+    let plan = plan_bounded(client, url, copy, sizes, &cancel)?;
     check_plan_location(&plan, &dir).map_err(|e| copy_error(&e, 0, kind))?;
     let _room = downloads
         .room
@@ -1578,8 +1591,21 @@ mod tests {
         ] {
             let p = dir.path().join("x");
             std::fs::write(&p, body).unwrap();
-            assert_eq!(sniff_ext(&p), want);
-            assert_eq!(is_playlist(sniff_ext(&p)), want.is_some());
+            let ext = body_ext(&File::open(&p).unwrap()).unwrap();
+            assert_eq!(ext, want);
+            assert_eq!(is_playlist(ext), want.is_some());
         }
+    }
+
+    /// Tâche 17, tour 2 : un corps illisible (descripteur en écriture seule) est un échec, jamais
+    /// un « type inconnu » qui laisserait passer un manifeste.
+    #[ma_trace::covers("NET.DL.01")]
+    #[test]
+    fn unreadable_body_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x");
+        std::fs::write(&p, "#EXTM3U\n").unwrap();
+        let f = File::options().write(true).open(&p).unwrap();
+        assert!(matches!(body_ext(&f), Err(ApiError::Io { .. })));
     }
 }

@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -1972,6 +1973,81 @@ fn file_sizes_are_asked_once() {
     assert_eq!(heads(), 3);
     assert_eq!(plan("/autre.mpd"), first);
     assert_eq!(heads(), 6);
+}
+
+/// Une panne n'est pas retenue (Tâche 17, tour 2) : le plan suivant redemande la taille et la
+/// montre ; rouvrir la fenêtre (choix vide) les oublie toutes.
+#[ma_trace::covers("NET.DL.03")]
+#[test]
+fn failed_file_sizes_are_asked_again() {
+    let (_fx, server) = dash_server("dash_single_file", &[]);
+    let paths: Vec<String> = (0..3).map(|n| format!("/manifest-stream{n}.mp4")).collect();
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let plan = |choice: DashCopyChoiceView| {
+        let url = server.url("/manifest.mpd").to_string();
+        let p = t.download_plan_dash(url, choice, DownloadDest::Workspace);
+        p.unwrap().estimate_bytes
+    };
+    let heads = || {
+        let all = server.requests();
+        all.iter().filter(|(m, _, _)| m == "HEAD").count()
+    };
+    for p in &paths {
+        server.fault(p, Fault::OnHead(Box::new(Fault::Stall)));
+    }
+    let rate = plan(dash_all());
+    for p in &paths {
+        server.clear_faults(p);
+    }
+    let size = plan(dash_all());
+    assert_ne!(size, rate, "taille jamais redemandée");
+    let asked = heads();
+    assert_eq!(plan(dash_all()), size);
+    assert_eq!(heads(), asked);
+    let none = DashCopyChoiceView {
+        reps: Some(Vec::new()),
+        ..DashCopyChoiceView::default()
+    };
+    assert_eq!(plan(none), 0);
+    assert_eq!(plan(dash_all()), size);
+    assert_eq!(heads(), asked + 3);
+}
+
+/// Un partiel qu'un second descripteur ne peut pas lire (sur SMB, le verrou est obligatoire ; ici,
+/// droits retirés) est jugé quand même : une playlist sans extension reste refusée (Tâche 17,
+/// tour 2).
+#[ma_trace::covers("NET.DL.01")]
+#[test]
+fn playlist_is_refused_even_if_its_partial_cannot_be_reopened() {
+    let root = tempfile::tempdir().unwrap();
+    let body = format!("#EXTM3U\n{}", "# remplissage\n".repeat(2_000));
+    std::fs::write(root.path().join("live"), body).unwrap();
+    let server = TestServer::start(root.path().to_path_buf());
+    server.fault("/live", Fault::OnGet(Box::new(Fault::Rate(30_000))));
+    let user = tempfile::tempdir().unwrap();
+    let ws = workspace();
+    let t = engine(&ws, Some(user.path().to_owned()));
+    let r = request(server.url("/live").as_str(), DownloadDest::Downloads);
+    let id = t.download_start(r).unwrap();
+    let deadline = Instant::now() + WAIT;
+    let part = loop {
+        let mut found = names(user.path()).into_iter().filter(|n| is_app_part(n));
+        if let Some(n) = found.next() {
+            break user.path().join(n);
+        }
+        assert!(Instant::now() < deadline, "aucun partiel");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(
+        std::fs::File::open(&part).is_err(),
+        "test sans effet en root"
+    );
+    let (_, info) = wait_download(&t.rx, id);
+    let e = info.error.expect("playlist refusée");
+    assert_eq!(e.message().id, "download-is-playlist");
+    assert_eq!(names(user.path()), Vec::<String>::new());
 }
 
 /// Le partiel d'un téléchargement, simple ou copie, est verrouillé tant qu'il s'écrit (Tâche 17,

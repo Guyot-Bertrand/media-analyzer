@@ -390,7 +390,8 @@ fn add(b: &mut Builder, r: Resource) -> Result<bool, CopyError> {
     Ok(true)
 }
 
-/// Tailles déjà demandées par `HEAD` ([`plan_dash_sized`]) ; `None` : le serveur n'en a pas donné.
+/// Tailles déjà demandées par `HEAD` ([`plan_dash_sized`]) ; `None` : le serveur a répondu sans en
+/// donner. Une panne ou un délai n'y est pas : la taille est redemandée au plan suivant.
 #[derive(Debug, Default)]
 pub struct FileSizes(Mutex<HashMap<Url, Option<u64>>>);
 
@@ -430,16 +431,13 @@ fn lengths(
                     let Some(url) = asked.get(i) else { break };
                     let len = match client.head(url, &halt) {
                         Ok(m) => m.len,
-                        Err(e) => {
-                            if !matches!(e.kind, NetErrorKind::Status(_)) {
-                                stop.store(true, Ordering::SeqCst);
-                            }
-                            None
+                        Err(e) if matches!(e.kind, NetErrorKind::Status(_)) => None,
+                        Err(_) => {
+                            stop.store(true, Ordering::SeqCst);
+                            break;
                         }
                     };
-                    if !cancel.load(Ordering::SeqCst) {
-                        sizes.lock().insert((*url).clone(), len);
-                    }
+                    sizes.lock().insert((*url).clone(), len);
                 }
                 left.fetch_sub(1, Ordering::SeqCst);
             });

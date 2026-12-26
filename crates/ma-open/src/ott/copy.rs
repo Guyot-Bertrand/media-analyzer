@@ -85,7 +85,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::io::{Read, Write};
 use std::ops::Range;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -162,7 +162,7 @@ const GRANT_SLACK: u64 = 1 << 20;
 /// Taille lue au plus d'un fichier d'origine.
 const ORIGIN_MAX_BYTES: u64 = 4 << 10;
 /// Octets lus en tête d'un segment pour reconnaître une playlist ou un MPD.
-const SNIFF_BYTES: u64 = 512;
+const SNIFF_BYTES: usize = 512;
 /// Tranche d'observation de l'annulation par le fil de surveillance d'une copie.
 const WATCH: Duration = Duration::from_millis(10);
 
@@ -1965,12 +1965,36 @@ fn is_manifest(head: &[u8]) -> bool {
     manifest_kind(head).is_some()
 }
 
-fn head_of(path: &Path) -> Vec<u8> {
-    let mut head = Vec::new();
-    if let Ok(f) = File::open(path) {
-        let _ = f.take(SNIFF_BYTES).read_to_end(&mut head);
+/// Tête d'un fichier partiel ([`SNIFF_BYTES`] octets au plus), par le descripteur qui le tient
+/// verrouillé : sur SMB, le verrou interdit toute lecture par un autre.
+///
+/// # Errors
+/// Lecture impossible : le contenu n'est pas jugé, le fichier est à refuser.
+pub fn head_of(file: &File) -> std::io::Result<Vec<u8>> {
+    let mut head = vec![0; SNIFF_BYTES];
+    let mut len = 0;
+    while len < head.len() {
+        match file.read_at(&mut head[len..], len as u64) {
+            Ok(0) => break,
+            Ok(n) => len += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
     }
-    head
+    head.truncate(len);
+    Ok(head)
+}
+
+/// Pourquoi le corps reçu dans `file` n'est pas gardé : un manifeste à la place d'un segment ou
+/// d'un init, ou un corps illisible, donc impossible à juger ; `None` : gardé.
+fn refused_body(kind: CopyKind, file: &File) -> Option<MissingReason> {
+    if !matches!(kind, CopyKind::Segment | CopyKind::Init) {
+        return None;
+    }
+    match head_of(file) {
+        Ok(head) => is_manifest(&head).then_some(MissingReason::NotMedia),
+        Err(_) => Some(MissingReason::Unwritable),
+    }
 }
 
 /// Issue d'un fichier.
@@ -2268,6 +2292,10 @@ fn fetch_item(
         sh.report();
         true
     });
+    let refused = got
+        .as_ref()
+        .ok()
+        .and_then(|_| refused_body(item.kind, &file));
     // Le fichier reste ouvert, donc verrouillé, jusqu'à son nom final ; refermé, sa place est rendue.
     let fail = |r: Fetch| {
         drop(file);
@@ -2279,10 +2307,8 @@ fn fetch_item(
     };
     match got {
         Ok(_) => {
-            if matches!(item.kind, CopyKind::Segment | CopyKind::Init)
-                && is_manifest(&head_of(part))
-            {
-                return fail(Fetch::Missing(MissingReason::NotMedia));
+            if let Some(r) = refused {
+                return fail(Fetch::Missing(r));
             }
             // Budget dépassé (par ce fichier ou un autre fil) : rien de plus n'est validé.
             if sh.over.load(Ordering::SeqCst) {
@@ -3114,6 +3140,20 @@ mod tests {
         // Dossier absent ou illisible : rien, sans erreur.
         sweep_dead_parts(&dest.path().join("absent"));
         sweep_dead_parts(&user);
+    }
+
+    /// Tâche 17, tour 2 : un corps que la copie ne peut pas relire (descripteur en écriture seule)
+    /// est refusé, jamais pris pour un média.
+    #[ma_trace::covers("NET.DL.02", "NET.DL.03")]
+    #[test]
+    fn unreadable_body_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut f = File::create(dir.path().join("x")).unwrap();
+        f.write_all(b"#EXTM3U\n").unwrap();
+        assert!(head_of(&f).is_err());
+        for kind in [CopyKind::Segment, CopyKind::Init] {
+            assert_eq!(refused_body(kind, &f), Some(MissingReason::Unwritable));
+        }
     }
 
     /// Tâche 17, Important 1 : `/proc` ne dit rien d'une instance d'un autre poste ou d'un conteneur.

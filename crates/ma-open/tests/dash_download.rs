@@ -4,6 +4,7 @@
 
 #![allow(clippy::assert_is_empty)]
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -793,6 +794,42 @@ fn cancel_while_counting_space_is_a_cancellation() {
             "{r:?}"
         );
     }
+}
+
+/// Un partiel qu'un second descripteur ne peut pas lire (sur SMB, le verrou est obligatoire ; ici,
+/// droits retirés) est jugé quand même : un manifeste servi comme segment reste refusé (Tâche 17,
+/// tour 2).
+#[covers("NET.DL.03")]
+#[test]
+fn body_is_judged_through_the_locked_descriptor() {
+    struct Unreadable;
+    impl CopyBudget for Unreadable {
+        fn allow(&self, written: u64, want: u64) -> u64 {
+            written + want
+        }
+        fn ceiling(&self) -> u64 {
+            NO_LIMIT
+        }
+        fn opened(&self, part: &Path, _file: &std::fs::File) {
+            let none = std::fs::Permissions::from_mode(0o000);
+            std::fs::set_permissions(part, none).unwrap();
+            assert!(
+                std::fs::File::open(part).is_err(),
+                "test sans effet en root"
+            );
+        }
+    }
+    let e = env("dash_template_number", vec![]);
+    let p = e.plan(&ALL);
+    std::fs::write(e.fx.dir.path().join("seg-0-2.m4s"), "#EXTM3U\n").unwrap();
+    let cancel = AtomicBool::new(false);
+    let out = run_copy(&client(), &p, &e.dest(), 1, &Unreadable, &cancel, &|_| {}).unwrap();
+    let missing: Vec<_> = out
+        .missing
+        .iter()
+        .map(|m| (m.url.path(), &m.reason))
+        .collect();
+    assert_eq!(missing, [("/seg-0-2.m4s", &MissingReason::NotMedia)]);
 }
 
 /// Le verrou d'un fichier partiel tient jusqu'à son nom final, corps reçu compris (Tâche 17,
