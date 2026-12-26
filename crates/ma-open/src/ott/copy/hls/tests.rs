@@ -19,8 +19,8 @@ fn copied(text: &str, at: &str) -> (String, Vec<Url>) {
     let mut b = Builder::new(PlanLimits::default());
     let text = text.to_owned();
     match ma_hls::parse(&text, &at).unwrap().0 {
-        Playlist::Media(m) => b.media(&at, &at, text, &m, &cancel).unwrap(),
-        Playlist::Master(_) => assert!(b.playlist(&at, &at, text).unwrap()),
+        Playlist::Media(m) => b.media(&at, &at, (text, None), &m, &cancel).unwrap(),
+        Playlist::Master(_) => assert!(b.playlist(&at, &at, (text, None)).unwrap()),
     }
     let (rel, text, _) = b.finish(&cancel).unwrap().remove(0);
     let r = confined(&text, &rel, b.items.iter().map(|i| i.rel.as_path()));

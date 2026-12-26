@@ -601,13 +601,10 @@ fn cancel_keeps_complete_files_resume_skips_them() {
     for k in 3..6 {
         server.clear_faults(&fx.segment(0, k));
     }
-    let before = server.requests().len();
+    let before = gets(&server).len();
     let out = copy(&p, dest.path());
     assert!(out.missing.is_empty());
-    let again: Vec<String> = server.requests()[before..]
-        .iter()
-        .map(|(_, p, _)| p.clone())
-        .collect();
+    let again = gets(&server)[before..].to_vec();
     for k in 0..3 {
         let seg = format!("/{}", fx.segment(0, k));
         assert!(!again.contains(&seg), "{seg} redemandé : {again:?}");
@@ -2083,4 +2080,160 @@ fn late_refusal_never_moves_the_cut_onto_an_original() {
         }
     }
     assert_eq!(cut, []);
+}
+
+/// Relecture z1-I2 : copie relancée après un réencodage sous les mêmes noms. Le segment dont la
+/// taille a changé sur le serveur est repris ; les autres sont gardés sans être redemandés.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn relaunched_copy_replaces_a_segment_of_another_size() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 3));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    copy(&p, dest.path());
+    let mut new = std::fs::read(fx.dir().join(fx.segment(0, 1))).unwrap();
+    new.truncate(new.len() - 188);
+    new[4] ^= 0xFF;
+    std::fs::write(fx.dir().join(fx.segment(0, 1)), &new).unwrap();
+    let before = gets(&server).len();
+    let out = copy(&p, dest.path());
+    assert!(out.missing.is_empty(), "{:?}", out.missing);
+    let host = host_dir(dest.path(), &server);
+    assert_eq!(std::fs::read(host.join(fx.segment(0, 1))).unwrap(), new);
+    assert_eq!(gets(&server)[before..], [format!("/{}", fx.segment(0, 1))]);
+    assert_eq!((out.replaced, out.unverified), (1, 0));
+    // Rien n'a changé depuis : rien n'est repris.
+    let out = copy(&p, dest.path());
+    assert_eq!((out.replaced, out.unverified), (0, 0));
+}
+
+/// Relecture z1-I2 : une taille que le serveur ne donne pas (`HEAD` refusé, sans longueur, muet) ne
+/// fait rien retélécharger ; les fichiers gardés sont comptés non vérifiés. Un serveur muet n'est
+/// pas attendu à chaque fichier.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn relaunched_copy_keeps_files_of_unknown_size() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 12));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    copy(&p, dest.path());
+    let heads = || {
+        let r = server.requests();
+        r.iter().filter(|(m, _, _)| m == "HEAD").count()
+    };
+    let quick = HttpClient::new(HttpConfig {
+        read_timeout: Duration::from_millis(200),
+        ..HttpConfig::default()
+    })
+    .unwrap();
+    for (fault, asked) in [
+        (Fault::Status(403), 12),
+        (Fault::NoLength, 12),
+        // Au plus 3 échecs d'affilée, et ceux partis en même temps.
+        (Fault::Stall, 3 + NET_CONNECTIONS - 1),
+    ] {
+        for k in 0..12 {
+            server.clear_faults(&fx.segment(0, k));
+            server.fault(&fx.segment(0, k), Fault::OnHead(Box::new(fault.clone())));
+        }
+        let (g, h) = (gets(&server).len(), heads());
+        let out = run_copy(
+            &quick,
+            &p,
+            dest.path(),
+            NET_CONNECTIONS,
+            &NO_LIMIT,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .unwrap();
+        assert!(out.missing.is_empty(), "{fault:?}");
+        assert_eq!((out.replaced, out.unverified), (0, 12), "{fault:?}");
+        assert_eq!(gets(&server).len(), g, "{fault:?}");
+        assert!(heads() - h <= asked, "{fault:?} : {}", heads() - h);
+    }
+}
+
+/// Relecture z1-I2 : une ressource dont la taille a changé puis dont la lecture échoue est absente :
+/// l'ancien fichier, que le manifeste copié désignerait, est retiré. Une copie arrêtée le garde.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn stale_file_is_removed_when_its_resource_is_missing() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    copy(&p, dest.path());
+    let seg = fx.segment(0, 1);
+    let local = host_dir(dest.path(), &server).join(&seg);
+    let old = std::fs::read(&local).unwrap();
+    std::fs::write(fx.dir().join(&seg), &old[..old.len() / 2]).unwrap();
+    // Place insuffisante : la copie s'arrête, l'ancien fichier reste.
+    try_copy(&p, dest.path(), 8192).unwrap_err();
+    assert_eq!(std::fs::read(&local).unwrap(), old);
+    server.fault(&seg, Fault::OnGet(Box::new(Fault::NotFound)));
+    let out = copy(&p, dest.path());
+    assert_eq!(missing_urls(&out), [server.url(&seg)]);
+    assert_eq!((out.replaced, out.unverified), (0, 0));
+    assert!(!local.exists());
+    assert!(
+        !walk(dest.path())
+            .iter()
+            .any(|p| p.extension().is_some_and(|e| e == "part"))
+    );
+}
+
+/// Relecture z1-I2 : une copie relancée se laisse annuler pendant qu'elle demande une taille.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn cancel_while_asking_a_size() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    copy(&p, dest.path());
+    server.fault("*", Fault::OnHead(Box::new(Fault::Stall)));
+    let cancel = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let h = s.spawn(|| run_copy(&client(), &p, dest.path(), 4, &NO_LIMIT, &cancel, &|_| {}));
+        let deadline = Instant::now() + WAIT;
+        while !server.requests().iter().any(|(m, _, _)| m == "HEAD") {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let at = Instant::now();
+        cancel.store(true, Ordering::SeqCst);
+        let r = h.join().unwrap();
+        assert!(at.elapsed() < Duration::from_millis(500));
+        assert!(matches!(r, Err(CopyError::Net(e)) if e.kind == ma_io::NetErrorKind::Cancelled));
+    });
+}
+
+/// Relecture z1-I3 : une playlist qui n'est pas en UTF-8 (défaut du serveur) garde ses octets reçus
+/// dans `<nom>.orig` ; le texte écrit est celui que le contrôle final a jugé.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn playlists_not_in_utf8_keep_their_received_bytes() {
+    let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let mut sent = Vec::new();
+    for name in [fx.master().to_string(), fx.media(0)] {
+        let mut bytes = std::fs::read(fx.dir().join(&name)).unwrap();
+        bytes.extend_from_slice(b"# M\xE9t\xE9o\n");
+        std::fs::write(fx.dir().join(&name), &bytes).unwrap();
+        sent.push((name, bytes));
+    }
+    let p = plan(&server, fx.master(), &CopyChoice::default());
+    assert!(p.manifest_rewritten());
+    let dest = tempfile::tempdir().unwrap();
+    copy(&p, dest.path());
+    let host = host_dir(dest.path(), &server);
+    for (name, bytes) in &sent {
+        let orig = std::fs::read(host.join(format!("{name}.orig")));
+        assert_eq!(&orig.unwrap(), bytes, "{name}");
+        let written = std::fs::read(host.join(name)).unwrap();
+        assert_eq!(written, String::from_utf8_lossy(bytes).as_bytes());
+    }
 }

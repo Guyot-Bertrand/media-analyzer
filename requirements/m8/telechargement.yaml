@@ -22,7 +22,8 @@
     - Un arrêt du flux plus long que le délai réseau des réglages, une taille reçue différente de Content-Length ou une erreur HTTP donnent un message clair ; le fichier partiel est supprimé.
     - "Arrêt brutal (décision du porteur du 2026-12-26) : au lancement suivant, l'application supprime les fichiers partiels d'un téléchargement ou d'une copie dont l'instance n'existe plus, dans l'espace de travail et dans Téléchargements (premier niveau seulement). Seul un fichier ordinaire au nom propre à l'application est supprimé ; un « .part » d'un autre programme, un lien, un dossier, un fichier fini et le téléchargement en cours d'une autre instance sont gardés, comme un fichier dont le numéro de processus est de nouveau utilisé. Un fichier partiel est verrouillé tant qu'il s'écrit : verrouillé (instance d'un autre poste ou d'un conteneur comprise), ou sur un système de fichiers sans verrou, il est gardé. Limite : un système de fichiers aux verrous seulement locaux (NFS monté avec « nolock » ou « local_lock ») ne protège pas du nettoyage lancé sur un autre poste. Le nettoyage ne retarde pas la fenêtre et n'affiche aucune erreur."
     - Fini, le fichier s'ouvre comme un fichier local ; les récents gardent le fichier local, avec l'URL d'origine dans son infobulle.
-    - Les réglages HTTPS (CA, ignorer les erreurs de certificat), les redirections et les identifiants d'URL s'appliquent comme pour une lecture à distance.
+    - Les réglages HTTPS (CA, ignorer les erreurs de certificat), les redirections et les identifiants d'URL s'appliquent comme pour une lecture à distance. Des identifiants d'URL ne suivent une redirection que vers la même origine (schéma, hôte, port).
+    - Un certificat ignoré pendant un téléchargement ou une copie laisse un avertissement au journal, quelle que soit l'issue ; le fichier ouvert ensuite porte la même trace qu'une ouverture à distance (NET.TLS.02, rapport et barre d'état).
   levels: [unit, ui]
   source: demande du porteur du 2026-12-23 ; plan M8c (tâche ajoutée)
   status: implemented
@@ -40,7 +41,7 @@
   acceptance:
     - "La fenêtre propose : toutes les variantes, ou celles cochées ; rendus audio (EXT-X-MEDIA) en option ; playlists I-frame en option."
     - Une estimation de taille (débit déclaré × durée de chaque variante choisie) est affichée et comparée à la place libre ; au-delà, le lancement est refusé avec un message.
-    - Les fichiers sont rangés sous « <destination>/<hôte>/<chemin du serveur> » ; une playlist aux URI relatives est copiée octet pour octet.
+    - Les fichiers sont rangés sous « <destination>/<hôte>/<chemin du serveur> » ; une playlist aux URI relatives est copiée octet pour octet. Une playlist qui n'est pas en UTF-8 (défaut du serveur, RFC 8216 §4.1) est copiée en UTF-8, et ses octets reçus sont gardés sous « <nom>.orig ».
     - Une URI absolue ou d'un autre hôte est réécrite en chemin relatif vers le sous-dossier de son hôte ; les numéros de ligne de la playlist ne changent pas ; l'original est gardé sous « <nom>.orig ».
     - L'ouverture d'une copie lève un message d'information « copie locale de <URL d'origine> » ; la vue Manifeste peut afficher l'original.
     - "EXT-X-BYTERANGE : la ressource est téléchargée une seule fois, entière ; la playlist n'est pas modifiée."
@@ -48,6 +49,7 @@
     - "Playlist en direct (sans EXT-X-ENDLIST ou PLAYLIST-TYPE:EVENT) : instantané de ce qui est listé au moment du téléchargement, avec un avertissement (le direct relève de M14)."
     - Un segment absent n'arrête pas le téléchargement ; la liste des absents est donnée à la fin ; la copie les garde absents.
     - La progression montre fichiers et octets (faits / total estimé) et le débit ; « Annuler » arrête et garde les fichiers complets ; relancer le même téléchargement saute les fichiers déjà complets (taille connue identique).
+    - "Reprise : la taille d'un fichier déjà présent est comparée à celle qu'annonce le serveur (une requête HEAD par fichier présent). Différente, le fichier est remplacé ; identique, il est gardé. Taille non donnée (HEAD refusé, sans longueur, serveur muet) : le fichier est gardé, jamais redemandé. Le bilan compte les fichiers remplacés et ceux gardés sans vérification. Une ressource changée puis absente du serveur est retirée de la copie. Limite : un contenu remplacé par un autre de même taille n'est pas vu."
     - Les téléchargements de segments sont parallèles dans la limite de connexions des réglages OTT ; chaque requête a un délai borné.
     - Une ressource distante ne désigne jamais un fichier local (Ruling 11 de M8a) ; aucun chemin réécrit ne sort du dossier de destination.
     - "Limite : une copie déplacée ou renommée ensuite vers un dossier dont le nom contient « # » ou « ? » n'est plus lue correctement par FFmpeg, qui peut alors ouvrir un fichier hors de la copie. Les limites propres à un MPD (« & », « $$ ») sont dans NET.DL.03."

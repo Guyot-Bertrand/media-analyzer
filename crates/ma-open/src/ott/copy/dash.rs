@@ -137,7 +137,7 @@ pub fn plan_dash_sized(
     b.live = live;
     // Un budget cumulé peut tenir avec moins de Representations.
     b.master = all_reps(&model).nth(1).is_some();
-    b.playlist(mpd, &base, text)?;
+    b.playlist(mpd, &base, (text, raw))?;
     let served = Segments {
         model: &model,
         base: &base,
@@ -239,7 +239,7 @@ pub fn plan_dash_sized(
         reps,
         online: kept.online,
         xlinks: u32::try_from(model.xlinks.len()).unwrap_or(u32::MAX),
-        raw,
+        raw: b.raw,
         at: live.then_some(now),
     })
 }
