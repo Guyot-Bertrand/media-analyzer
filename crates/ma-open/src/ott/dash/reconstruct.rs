@@ -31,11 +31,12 @@ use ma_dash::{
 };
 use url::Url;
 
-use super::{Capped, DashModel, DashSegments, representation_chain, situate};
+use super::{DashModel, DashSegments, representation_chain, situate};
 use crate::messages::{
     DASH_RECONSTRUCT_NO_PATTERN, DASH_RECONSTRUCT_NOT_TEMPLATE, DASH_RECONSTRUCT_VARIABLE_DURATION,
     DASH_RECONSTRUCTED,
 };
+use crate::ott::capped::Capped;
 use crate::ott::control::fraction;
 use crate::ott::reconstruct::{Prober, walk};
 use crate::ott::{
@@ -71,7 +72,7 @@ impl DashClock for SystemClock {
 }
 
 /// Numéros disponibles à l'heure `now` de la Representation `rep` d'un direct en modèle à
-/// `@duration` (vide : aucun) ; `None` pour tout autre MPD ou adressage, ou sans
+/// `@duration` ou à timeline sans fin (vide : aucun) ; `None` pour tout autre MPD ou adressage, ou sans
 /// `availabilityStartTime`.
 #[must_use]
 pub fn live_window(m: &DashModel, rep: RepRef, now: DateTime) -> Option<std::ops::Range<u64>> {
@@ -139,9 +140,11 @@ fn pattern_of(m: &DashModel, r: RepRef, segs: &DashSegments) -> Result<UriPatter
         offset: i64::try_from(first).map_err(|_| none())?,
         step,
     };
-    // Le motif doit rendre l'adresse du MPD ; une adresse refusée (fichier local) ne le fait pas.
-    let same = |uri: &Url| uri.as_str() == p.name(first);
-    if segs.get(0).is_some_and(|s| !same(&s.uri)) {
+    // Le motif doit rendre l'adresse du MPD ; une adresse refusée (fichier local) ne le fait pas,
+    // même s'il n'y a aucun segment à comparer.
+    let made = Url::parse(&p.name(first)).map_err(|_| none())?;
+    let same = |uri: &Url| *uri == made;
+    if !same(&m.confine(made.clone())) || segs.get(0).is_some_and(|s| !same(&s.uri)) {
         return Err(none());
     }
     Ok(p)
@@ -171,7 +174,7 @@ pub(super) struct Phase1<'a, 's> {
     now: DateTime,
     resolver: &'a Arc<dyn Resolver>,
     cancel: &'a AtomicBool,
-    capped: &'s mut Capped,
+    capped: &'s mut Capped<RepRef>,
     sink: &'s mut dyn FnMut(ControlEvent),
     prober: Option<Prober<'a>>,
     budget: u64,
@@ -194,7 +197,7 @@ impl<'a, 's> Phase1<'a, 's> {
         (m, now): (&'a DashModel, DateTime),
         resolver: &'a Arc<dyn Resolver>,
         cancel: &'a AtomicBool,
-        (capped, cuts): (&'s mut Capped, &'s mut Cuts),
+        (capped, cuts): (&'s mut Capped<RepRef>, &'s mut Cuts),
         sink: &'s mut dyn FnMut(ControlEvent),
     ) -> Phase1<'a, 's> {
         Phase1 {
@@ -222,7 +225,7 @@ impl<'a, 's> Phase1<'a, 's> {
     }
 
     fn tell(&mut self, r: RepRef, f: &Finding) {
-        if self.capped.admit(f.def.id) {
+        if self.capped.admit(r, f.def.id, f.severity) {
             (self.sink)(ControlEvent::Message(situate(self.m, r, f)));
         }
     }
@@ -280,7 +283,9 @@ impl<'a, 's> Phase1<'a, 's> {
                 };
                 self.tell(r, &f);
             }
-        } else if segs.kind() == AddressingKind::TemplateNumber && segs.is_empty() {
+        } else if segs.inner().open_ended()
+            || (segs.kind() == AddressingKind::TemplateNumber && segs.is_empty())
+        {
             let now = ma_dash::format_datetime(self.now);
             let params = vec![
                 ("now", Param::Text(now)),
@@ -573,7 +578,7 @@ mod tests {
         let no = AtomicBool::new(false);
         let server = Arc::new(Endless::default());
         let resolver: Arc<dyn Resolver> = server.clone();
-        let (mut capped, mut cuts, mut found) = (Capped::default(), Cuts::default(), Vec::new());
+        let (mut capped, mut cuts, mut found) = (Capped::new(), Cuts::default(), Vec::new());
         let mut sink = |e| {
             if let ControlEvent::Reconstructed { variant, result } = e {
                 found.push((variant, result));

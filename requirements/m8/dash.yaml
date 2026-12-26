@@ -109,7 +109,7 @@
 
 - id: DASH.PROFILE.01
   title: Profils reconnus et contraintes de profil
-  description: "Les profils déclarés sont reconnus et affichés : isoff-on-demand:2011, isoff-live:2011, isoff-main:2011, isoff-ext-on-demand:2014, isoff-ext-live:2014, full:2011, mp2t-main:2011, mp2t-simple:2011, cmaf:2019 et les identifiants DASH-IF connus. Pour on-demand et live, les contraintes d'adressage du profil sont vérifiées (on-demand : SegmentBase avec indexRange, un fichier par Representation ; live : SegmentTemplate). Une contrainte de profil violée est un avertissement : le contenu reste lisible, c'est la déclaration qui est fausse. Un profil inconnu est cité en information."
+  description: "Les profils déclarés sont reconnus et affichés : isoff-on-demand:2011, isoff-live:2011, isoff-main:2011, isoff-ext-on-demand:2014, isoff-ext-live:2014, full:2011, mp2t-main:2011, mp2t-simple:2011, cmaf:2019 et les identifiants DASH-IF connus. Pour on-demand et live, les contraintes d'adressage du profil sont vérifiées (on-demand : SegmentBase avec indexRange, un fichier par Representation ; live : SegmentTemplate). Ces contraintes ne valent que pour l'audio et la vidéo (des sous-titres en un seul fichier texte sont admis). Une contrainte de profil violée est un avertissement : le contenu reste lisible, c'est la déclaration qui est fausse. Un profil inconnu est cité en information."
   domain: F14
   lot: M8
   acceptance:
@@ -123,7 +123,7 @@
 
 - id: DASH.SEG.01
   title: "SegmentTemplate à $Number$ et @duration"
-  description: "Sans SegmentTimeline, le nombre de segments d'une Representation vaut l'arrondi par excès de la durée de la Period divisée par @duration/@timescale ; les numéros commencent à @startNumber (1 par défaut). Les identifiants $RepresentationID$, $Number$, $Bandwidth$, $Time$ et $$, avec format %0Nd, sont remplacés dans @media et @initialization. Ces segments ont l'origine « calculé »."
+  description: "Sans SegmentTimeline, le nombre de segments d'une Representation vaut l'arrondi par excès de la durée de la Period divisée par @duration/@timescale ; les numéros commencent à @startNumber (1 par défaut). Les identifiants $RepresentationID$, $Number$, $Bandwidth$, $Time$ et $$, avec format %0Nd, sont remplacés dans @media et @initialization ; à défaut de ce dernier, l'élément Initialization (sourceURL, range) donne l'init. Ces segments ont l'origine « calculé »."
   domain: F14
   lot: M8
   acceptance:
@@ -232,11 +232,12 @@
 
 - id: DASH.PERIOD.02
   title: Cohérence des Period
-  description: "Sont signalés : Period qui commence avant la fin de la précédente ou laisse un trou, somme des durées différente de mediaPresentationDuration, Period sans AdaptationSet, @id de Period en double."
+  description: "Sont signalés : Period qui commence avant la fin de la précédente ou laisse un trou, somme des durées différente de mediaPresentationDuration, Period sans AdaptationSet, @id de Period en double. Un écart d'une milliseconde au plus (durées du MPD arrondies à la milliseconde) n'est pas signalé."
   domain: F14
   lot: M8
   acceptance:
     - "Chaque cas a un MPD construit et lève exactement son message, avec le chemin de la Period."
+    - "Un recouvrement, un trou ou une somme fausse de 0,667 ms ne lève aucun message ; de 2 ms, il est signalé."
     - "Le cas dash_multiperiod propre ne lève aucun de ces messages."
   levels: [unit]
   source: "ISO/IEC 23009-1 §5.3.2 ; plan M8d, Tâche 5"
@@ -246,13 +247,14 @@
 
 - id: DASH.LIVE.01
   title: MPD dynamique détecté et signalé
-  description: "Un MPD de type dynamic lève un avertissement (availabilityStartTime, minimumUpdatePeriod, timeShiftBufferDepth cités). Le MPD n'est jamais relu (Location et minimumUpdatePeriod ignorés) ; l'analyse porte sur les segments décrits au moment de la lecture. Pour un SegmentTemplate à $Number$ sans SegmentTimeline, la fenêtre est calculée avec l'horloge de la machine au moment de la lecture (availabilityStartTime, début de la Period, @duration, timeShiftBufferDepth), et l'heure de calcul est citée dans l'information dash-live-window. Le direct complet (relecture du MPD, Location, minimumUpdatePeriod, fenêtre glissante) relève de M14."
+  description: "Un MPD de type dynamic lève un avertissement (availabilityStartTime, minimumUpdatePeriod, timeShiftBufferDepth cités). Le MPD n'est jamais relu (Location et minimumUpdatePeriod ignorés) ; l'analyse porte sur les segments décrits au moment de la lecture. Pour un SegmentTemplate à $Number$ sans SegmentTimeline, ou dont la SegmentTimeline finit par un S r=-1 (nombre de segments fixé par l'heure seule), la fenêtre est calculée avec l'horloge de la machine au moment de la lecture (availabilityStartTime, début de la Period, @duration ou S@d, timeShiftBufferDepth), et l'heure de calcul est citée dans l'information dash-live-window ; sans availabilityStartTime, dash-live-window-empty dit qu'elle ne peut pas l'être. Le direct complet (relecture du MPD, Location, minimumUpdatePeriod, fenêtre glissante) relève de M14."
   domain: F14
   lot: M8
   acceptance:
     - "Le cas dash_dynamic donne l'avertissement dash-live-mpd et is_live vrai ; le cas dash_template_number n'en donne pas."
     - "Le serveur de test reçoit une seule requête du MPD pendant toute la session."
     - "Avec une horloge fixée, un MPD dynamique à $Number$ sans timeline donne la fenêtre de numéros attendue et l'information dash-live-window avec l'heure de calcul."
+    - "Une SegmentTimeline <S t=0 d=2 s r=-1> d'une Period sans durée, timeShiftBufferDepth de 60 s, donne une heure après le début les 30 derniers segments publiés, au contrôle comme dans la copie locale."
     - "La racine de l'arbre et la barre d'état portent la marque « direct »."
   levels: [unit, ui]
   source: "spec M8 §2 (décision 3), §3.3 ; décision du porteur (2026-12-23) ; plan M8d, Tâches 5, 6, 11, 13 et 14"
@@ -273,7 +275,7 @@
 
 - id: DASH.ENC.01
   title: ContentProtection signalé, jamais déchiffré
-  description: "Chaque ContentProtection est signalé en avertissement : schéma (urn:mpeg:dash:mp4protection:2011 et sa valeur cenc, cbcs…), cenc:default_KID, système DRM reconnu par son UUID (Widevine, PlayReady, FairPlay, ClearKey), présence d'un cenc:pssh décodé (identifiant du système). Rien n'est déchiffré ; une Representation protégée garde sa table, son contrôle de manifeste et la lecture de son conteneur (MP4.ENC.01), sans décodage. Le nœud et l'en-tête portent la marque « protégé »."
+  description: "Chaque ContentProtection est signalé en avertissement : schéma (urn:mpeg:dash:mp4protection:2011 et sa valeur cenc, cbcs…), cenc:default_KID, système DRM reconnu par son UUID (Widevine, PlayReady, FairPlay, ClearKey), présence d'un cenc:pssh décodé (identifiant du système). Un chiffrement des segments entiers (urn:mpeg:dash:sea:2012) déclaré seul est signalé sans comparaison à l'init. Rien n'est déchiffré ; une Representation protégée garde sa table, son contrôle de manifeste et la lecture de son conteneur (MP4.ENC.01), sans décodage. Le nœud et l'en-tête portent la marque « protégé »."
   domain: F14
   lot: M8
   acceptance:
@@ -337,7 +339,7 @@
 
 - id: DASH.CHECK.02
   title: "Syntaxe et structure du MPD"
-  description: "Sont signalés, à la ligne et au chemin fautifs : attribut obligatoire absent (MPD@profiles, MPD@minBufferTime, mediaPresentationDuration d'un MPD statique dont la dernière Period n'a pas de durée, Representation@id, Representation@bandwidth, S@d), valeur mal formée, Representation@id égal à « . » ou « .. », ou qui contient « / » ou un blanc (aucun segment n'est alors calculé avec cette valeur pour la Representation), @id de Representation ou d'AdaptationSet en double dans une Period, $Number$ et $Time$ tous deux dans @media, $Time$ sans SegmentTimeline, $Number$ sans @duration ni SegmentTimeline, Representation sans aucune information de segment."
+  description: "Sont signalés, à la ligne et au chemin fautifs : attribut obligatoire absent (MPD@profiles, MPD@minBufferTime, mediaPresentationDuration d'un MPD statique dont la dernière Period n'a pas de durée, Representation@id, Representation@bandwidth, InbandEventStream@schemeIdUri, S@d), valeur mal formée, Representation@id égal à « . » ou « .. », ou qui contient « / » ou un blanc (aucun segment n'est alors calculé avec cette valeur pour la Representation), @id de Representation ou d'AdaptationSet en double dans une Period, $Number$ et $Time$ tous deux dans @media, $Time$ sans SegmentTimeline, $Number$ sans @duration ni SegmentTimeline, Representation sans aucune information de segment. Un attribut non lu qui change les segments désignés (SegmentTemplate@endNumber, SegmentList@endNumber, S@n, S@k) est cité en information (dash-attribute-ignored), une fois par déclaration."
   domain: F14
   lot: M8
   acceptance:
@@ -374,11 +376,12 @@
 
 - id: DASH.CHECK.05
   title: Segments injoignables
-  description: "Chaque segment décrit (initialisation comprise) est sondé comme en HLS (HLS.CHECK.06 : HEAD, ou GET de la plage du début, au plus 4 connexions) : tous les segments de toutes les Representations, sans échantillonnage, en tâche de fond annulable. Un réglage « sonder au plus N segments par Representation » ne serait ajouté que si les mesures montrent un sondage trop long. Pour un SegmentBase, le fichier est sondé une fois et le sidx lu. Un statut en erreur produit un message qui cite le segment, la Representation et l'URI."
+  description: "Chaque segment décrit (initialisation comprise) est sondé comme en HLS (HLS.CHECK.06 : HEAD, ou GET de la plage du début, au plus 4 connexions) : tous les segments de toutes les Representations, sans échantillonnage, en tâche de fond annulable. Un réglage « sonder au plus N segments par Representation » ne serait ajouté que si les mesures montrent un sondage trop long. Pour un SegmentBase, le fichier est sondé une fois et le sidx lu. Un statut en erreur produit un message qui cite le segment, la Representation et l'URI ; un segment servi sans aucun octet (confirmé par une lecture) et un init déclaré qui n'est pas l'en-tête d'un MP4 aussi (dash-segment-empty, dash-init-unreadable). Un init placé hors du fichier SegmentBase est sondé même si ce fichier manque. Au-delà de 1 000 fois un même message pour une Representation (20 000 messages en tout), le reste est compté par dash-findings-capped, sur la Representation et avec la gravité la plus haute des messages tus."
   domain: F14
   lot: M8
   acceptance:
     - "Le cas dash_template_number avec un segment en 404 produit l'erreur dash-segment-unreachable sur le bon segment et la bonne Representation."
+    - "Deux Representations dont plus de 1 000 segments sont en 404 ont chacune leurs erreurs et leur décompte."
     - "Un segment d'initialisation en 404 produit l'erreur dash-init-unreachable ; la Representation garde sa ligne et sa table."
     - "Le sondage ne dépasse pas 4 connexions simultanées."
   levels: [unit]
@@ -412,7 +415,7 @@
 
 - id: DASH.CHECK.08
   title: Déclaré contre tête du premier segment
-  description: "codecs (famille, profil, niveau), width, height, frameRate, sar et mimeType (conteneur mp4 ou mp2t) déclarés sont comparés à ce que révèlent le segment d'initialisation et la tête du 1er segment. Reprend HLS.CHECK.09 et HLS.CHECK.10."
+  description: "codecs (famille, profil, niveau), width, height, frameRate, sar et mimeType (conteneur mp4 ou mp2t) déclarés sont comparés à ce que révèlent le segment d'initialisation et la tête du 1er segment. Sans @sar (ou à 1:1), width et height peuvent être la taille codée ou celle en pixels carrés. Reprend HLS.CHECK.09 et HLS.CHECK.10."
   domain: F14
   lot: M8
   acceptance:

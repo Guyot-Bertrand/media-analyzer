@@ -342,6 +342,10 @@ fn each_message_exactly() {
             _ => Severity::Error,
         };
         assert_eq!(sev, expected, "{id}");
+        if id == "dash-segment-too-long" {
+            // Le 1er segment, numéroté depuis `@startNumber` (1 par défaut).
+            assert_eq!(param(&f[0], "segment"), Param::UInt(1));
+        }
         if id == "dash-segment-duration-deviation" {
             assert_eq!(param(&f[0], "segment"), Param::UInt(2));
         }
@@ -387,6 +391,142 @@ fn clean_corpus_no_findings() {
             .collect();
         assert!(bad.is_empty(), "{name} : {:?}", summary(&f));
     }
+}
+
+/// Attributs qui changent les segments désignés et ne sont pas lus : dits, une fois par
+/// déclaration.
+#[covers("DASH.CHECK.02")]
+#[test]
+fn unread_segment_attributes_are_said() {
+    let of = |text: &str| {
+        let ignored = run(text).0.into_iter();
+        ignored
+            .filter(|f| f.def.id == "dash-attribute-ignored")
+            .map(|f| {
+                assert_eq!(
+                    (f.severity, f.sub_family),
+                    (Severity::Info, sub::ADDRESSING)
+                );
+                (txt(&f, "attribute"), f.pos.path.0.clone())
+            })
+            .collect::<Vec<_>>()
+    };
+    let template = "Period[0]/AdaptationSet[0]/SegmentTemplate[0]";
+    assert_eq!(
+        of(&CLEAN.replace(r#"duration="2000""#, r#"duration="2000" endNumber="3""#)),
+        [(
+            "SegmentTemplate@endNumber".to_owned(),
+            format!("{template}@endNumber")
+        )]
+    );
+    let entries = r#"<S t="0" n="7" d="180000"/><S n="9" k="2" d="180000" r="3"/>"#;
+    let s = |name| {
+        (
+            format!("S@{name}"),
+            format!("{template}/SegmentTimeline[0]/S@{name}"),
+        )
+    };
+    assert_eq!(of(&timeline(entries)), [s("n"), s("k")]);
+    assert_eq!(of(&CLEAN).len(), 0);
+}
+
+/// `InbandEventStream` sans `@schemeIdUri` : attribut requis absent.
+#[covers("DASH.CHECK.02")]
+#[test]
+fn inband_stream_without_scheme() {
+    let f = checked(
+        &CLEAN
+            .replace(
+                "<SegmentTemplate",
+                r#"<InbandEventStream value="1"/><SegmentTemplate"#,
+            )
+            .replace(
+                r#"<Representation id="1" bandwidth="2000"/>"#,
+                r#"<Representation id="1" bandwidth="2000"><InbandEventStream schemeIdUri="urn:x"/><InbandEventStream/></Representation>"#,
+            ),
+    );
+    let set = "Period[0]/AdaptationSet[0]";
+    assert_eq!(
+        summary(&f),
+        [
+            format!("{set}/InbandEventStream[0]@schemeIdUri"),
+            format!("{set}/Representation[1]/InbandEventStream[1]@schemeIdUri"),
+        ]
+        .map(|path| ("dash-missing-attribute", path))
+    );
+    assert_eq!(txt(&f[0], "attribute"), "InbandEventStream@schemeIdUri");
+}
+
+/// Sous-titres en un seul fichier texte sous un profil à segments : aucune règle enfreinte ; la même
+/// Representation en vidéo en enfreint une.
+#[covers("DASH.PROFILE.01")]
+#[test]
+fn profile_rules_are_for_audio_and_video() {
+    let text = |kind: &str| {
+        CLEAN.replace(
+            "</AdaptationSet>",
+            &format!(
+                r#"</AdaptationSet><AdaptationSet contentType="{kind}" mimeType="text/vtt"><Representation id="t" bandwidth="1"><BaseURL>t.vtt</BaseURL></Representation></AdaptationSet>"#
+            ),
+        )
+    };
+    assert_eq!(summary(&checked(&text("text"))), []);
+    let ids: Vec<_> = checked(&text("video")).iter().map(|f| f.def.id).collect();
+    assert_eq!(ids, ["dash-profile-violation"]);
+}
+
+/// Deux Period qui se suivent, la 2e commençant à `start` ; la présentation dure `total`.
+fn two_periods(first: &str, start: &str, total: &str) -> String {
+    CLEAN
+        .replace(
+            r#"<Period id="p0" duration="PT10S">"#,
+            &format!(r#"<Period id="p0" duration="{first}">"#),
+        )
+        .replace(
+            r#"mediaPresentationDuration="PT10S""#,
+            &format!(r#"mediaPresentationDuration="{total}""#),
+        )
+        .replace(
+            "</Period>",
+            &format!(
+                r#"</Period><Period id="p1" start="{start}" duration="PT4S"><AdaptationSet id="0" contentType="video" mimeType="video/mp4" codecs="avc1.64001e"><SegmentTemplate timescale="1000" duration="1000" media="t-$RepresentationID$-$Number$.m4s"/><Representation id="0" bandwidth="1000"/></AdaptationSet></Period>"#
+            ),
+        )
+}
+
+/// Une fin de Period écrite à la milliseconde près (`ffmpeg`, packagers à échelle 90 kHz) n'est ni un
+/// recouvrement, ni un trou, ni une somme fausse : 1 ms d'écart est admise, 2 ms sont dites.
+#[covers("DASH.PERIOD.02")]
+#[test]
+fn period_bounds_admit_their_rounding() {
+    let of = |first, start, total| -> Vec<_> {
+        let f = checked(&two_periods(first, start, total));
+        f.iter().map(|f| f.def.id).collect()
+    };
+    let ids = [
+        // (1re durée, début de la 2e, durée totale, constats)
+        ("PT6.006S", "PT6.005333S", "PT10.005333S", vec![]),
+        ("PT6.005333S", "PT6.006S", "PT10.006S", vec![]),
+        ("PT6S", "PT6S", "PT10.000667S", vec![]),
+        ("PT6S", "PT6S", "PT9.999S", vec![]),
+        ("PT6.002S", "PT6S", "PT10S", vec!["dash-period-overlap"]),
+        ("PT6S", "PT6.002S", "PT10.002S", vec!["dash-period-gap"]),
+        (
+            "PT6S",
+            "PT6S",
+            "PT10.002S",
+            vec!["dash-period-sum-mismatch"],
+        ),
+        ("PT6S", "PT6S", "PT9.998S", vec!["dash-period-sum-mismatch"]),
+    ];
+    let mut wrong = Vec::new();
+    for (first, start, total, expected) in ids {
+        let got = of(first, start, total);
+        if got != expected {
+            wrong.push((first, start, total, got));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 fn timeline(entries: &str) -> String {
@@ -766,6 +906,109 @@ fn window_from_clock() {
     assert!(live_window(&mpd, rep, far).is_some());
     for unix_ns in [i128::MIN, i128::MAX] {
         assert!(live_window(&mpd, rep, ma_dash::DateTime { unix_ns }).is_some());
+    }
+}
+
+/// Numéros d'une fenêtre, et `(numéro, $Time$)` de ses segments extrêmes.
+type Window = (std::ops::Range<u64>, Vec<(u64, u64)>);
+
+/// Timeline qui finit par `S r="-1"`, à l'heure `now` : numéros, `(numéro, $Time$)` du 1er et du
+/// dernier segment, tous calculables ; `None` : pas de fenêtre.
+fn open_timeline(entries: &str, edits: &[(&str, &str)], now: &str) -> Option<Window> {
+    let mut mpd = fixture("live_number.mpd").replace("PT30S", "PT60S").replace(
+        r#"<SegmentTemplate timescale="1000" duration="2000" startNumber="1" media="s-$RepresentationID$-$Number$.m4s" initialization="i-$RepresentationID$.m4s"/>"#,
+        &format!(
+            r#"<SegmentTemplate timescale="1000" startNumber="5" media="s-$Number$-$Time$.m4s"><SegmentTimeline>{entries}</SegmentTimeline></SegmentTemplate>"#
+        ),
+    );
+    for (from, to) in edits {
+        assert!(mpd.contains(from), "{from}");
+        mpd = mpd.replace(from, to);
+    }
+    let (mpd, _) = parse(mpd.as_bytes(), &loc()).unwrap();
+    let rep = RepRef {
+        period: 0,
+        set: 0,
+        rep: 0,
+    };
+    let all = ma_dash::segments(&mpd, rep, &loc()).unwrap();
+    let now = parse_datetime(now).unwrap();
+    let (segs, w) = ma_dash::live_segments(&mpd, rep, all.clone(), now);
+    let Some(w) = w else {
+        assert_eq!(segs.len(), all.len());
+        return None;
+    };
+    assert_eq!(segs.len(), w.numbers.end - w.numbers.start);
+    assert_eq!(segs.iter().count() as u64, segs.len());
+    let ends = segs.get(0).into_iter().chain(segs.iter().last());
+    let ends = ends.map(|s| (s.number.unwrap(), s.time.unwrap()));
+    Some((w.numbers, ends.collect()))
+}
+
+/// Timeline qui finit par une suite sans fin : ses segments disponibles sont comptés à l'heure
+/// donnée, comme ceux d'un modèle à `@duration`.
+#[covers("DASH.LIVE.01")]
+#[covers("DASH.SEG.02")]
+#[test]
+fn window_of_an_open_timeline() {
+    let hour = "2026-01-01T01:00:00Z";
+    let open = r#"<S t="0" d="2000" r="-1"/>"#;
+    // 1 800 segments publiés, les 30 derniers gardés.
+    assert_eq!(
+        open_timeline(open, &[], hour),
+        Some((1775..1805, vec![(1775, 3_540_000), (1804, 3_598_000)]))
+    );
+    // `S` précédents, plus anciens que la fenêtre : écartés ; entiers tant qu'elle les atteint.
+    let mixed = r#"<S t="0" d="4000" r="2"/><S d="2000" r="-1"/>"#;
+    assert_eq!(
+        open_timeline(mixed, &[], hour),
+        Some((1772..1802, vec![(1772, 3_540_000), (1801, 3_598_000)]))
+    );
+    assert_eq!(
+        open_timeline(mixed, &[], "2026-01-01T00:00:21Z"),
+        Some((5..12, vec![(5, 0), (11, 18_000)]))
+    );
+    // Rien de la suite n'est publié : les `S` précédents seuls.
+    assert_eq!(
+        open_timeline(mixed, &[], "2026-01-01T00:00:13Z"),
+        Some((5..8, vec![(5, 0), (7, 8_000)]))
+    );
+    // `presentationTimeOffset` : le début de la Period n'est pas l'instant 0 du média.
+    let offset = [(
+        r#"startNumber="5""#,
+        r#"startNumber="5" presentationTimeOffset="100000""#,
+    )];
+    assert_eq!(
+        open_timeline(r#"<S t="100000" d="2000" r="-1"/>"#, &offset, hour),
+        Some((1775..1805, vec![(1775, 3_640_000), (1804, 3_698_000)]))
+    );
+    // Period finie : jusqu'à sa fin, puis plus rien.
+    let closed = [(r#"start="PT0S""#, r#"start="PT0S" duration="PT3599S""#)];
+    let tail = |now| open_timeline(open, &closed, now).map(|w| w.0);
+    assert_eq!(tail(hour), Some(1775..1805));
+    assert_eq!(tail("2026-01-01T01:00:50Z"), Some(1800..1805));
+    assert_eq!(tail("2026-01-01T02:00:00Z"), Some(1805..1805));
+    // Horloge en retard : aucun segment.
+    let early = open_timeline(open, &[], "2025-12-31T23:00:00Z");
+    assert_eq!(early, Some((5..5, vec![])));
+    // Sans profondeur, longue diffusion : les derniers segments, bornés.
+    let deep = [(r#" timeShiftBufferDepth="PT60S""#, "")];
+    let (numbers, _) = open_timeline(open, &deep, "2027-01-01T00:00:00Z").unwrap();
+    assert_eq!(
+        numbers.end - numbers.start,
+        ma_dash::MAX_SEGMENTS_PER_REPRESENTATION
+    );
+    // Hors du cas : timeline bornée, sans `availabilityStartTime`.
+    assert_eq!(
+        open_timeline(r#"<S t="0" d="2000" r="9"/>"#, &[], hour),
+        None
+    );
+    let undated = [(r#"availabilityStartTime="2026-01-01T00:00:00Z""#, "")];
+    assert_eq!(open_timeline(open, &undated, hour), None);
+    // Valeurs extrêmes : aucune panique.
+    let last = format!(r#"<S t="{m}" d="{m}" r="-1"/>"#, m = u64::MAX);
+    for s in [last.as_str(), r#"<S t="0" d="1" r="-1"/>"#] {
+        let _ = open_timeline(s, &deep, "9999-12-31T23:59:59Z");
     }
 }
 

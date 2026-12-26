@@ -52,10 +52,11 @@ pub(crate) fn signal(pos: &Pos, cps: &[ContentProtection], emit: &mut Emit<'_>) 
         .unwrap_or(&cps[0]);
     let scheme = main.scheme.clone();
     let value = main.value.clone().unwrap_or_else(|| "none".to_owned());
-    let kid = cps
-        .iter()
-        .find_map(|c| c.default_kid)
-        .map_or_else(|| "none".to_owned(), |k| hex_uuid(&k));
+    let kids = cps.iter().map(|c| &c.default_kids).find(|k| !k.is_empty());
+    let kid = kids.map_or_else(
+        || "none".to_owned(),
+        |k| k.iter().map(hex_uuid).collect::<Vec<_>>().join(","),
+    );
     let mut systems: Vec<String> = Vec::new();
     for c in cps {
         for id in c.system_id.iter().chain(&c.pssh_system_ids) {

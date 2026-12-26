@@ -20,9 +20,9 @@ use ma_dash::RepRef;
 use ma_io::{IoError, NetErrorKind};
 use ma_net::{HttpClient, HttpConfig, MAX_UNRANGED_BYTES};
 use ma_open::ott::{
-    DashIndexes, DashModel, DashSeg, Discovery, MatchRule, NetResolver, OttManifest, Reconstructed,
-    SegmentOrigin, SegmentPlan, SegmentRow, SegmentState, VariantRef, open_dash_manifest,
-    open_manifest, representation_chain,
+    Container, DashIndexes, DashModel, DashSeg, Discovery, MatchRule, NetResolver, OttManifest,
+    Reconstructed, SegmentOrigin, SegmentPlan, SegmentRow, SegmentState, VariantRef,
+    open_dash_manifest, open_manifest, representation_chain,
 };
 use ma_open::{
     BmffKind, EMSG_TRACK, FormatKind, FsResolver, Launch, Location, MediaFile, OpenError,
@@ -1543,6 +1543,22 @@ fn webm_never_follows_mp4() {
         .collect();
     assert_eq!(ids, ["v", "x"]);
     assert!(end.is_some());
+}
+
+/// MPEG-2 TS d'après le sous-type de `@mimeType`, paramètres ignorés ; sous-titres d'un MP4 d'après
+/// `@codecs`, écrits sur la Representation.
+#[covers("DASH.PARSE.01")]
+#[test]
+fn container_and_kind_from_the_mime_type() {
+    let m = model(
+        r#"<Period duration="PT10S"><SegmentTemplate media="$Number$" duration="2"/><AdaptationSet><Representation id="v" mimeType="video/mp2t; codecs=avc1" bandwidth="1"/></AdaptationSet><AdaptationSet><Representation id="a" mimeType="audio/MP2T" bandwidth="1"/></AdaptationSet></Period>"#,
+    );
+    let ts = [m.variant_reps[0], m.rendition_reps[0]].map(|r| m.container(r));
+    assert_eq!(ts, [Container::Mp2t; 2]);
+    let m = model(
+        r#"<Period duration="PT10S"><AdaptationSet mimeType="application/mp4"><SegmentTemplate media="$Number$" duration="2"/><Representation id="t" codecs="stpp.ttml.im1t" bandwidth="1"/></AdaptationSet></Period>"#,
+    );
+    assert_eq!(m.kind(m.other_reps[0]), ma_dash::ContentKind::Text);
 }
 
 /// `dash_single_file` en deux Period du même fichier : la 1re de `first` secondes, la 2e

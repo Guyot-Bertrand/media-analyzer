@@ -331,25 +331,30 @@ fn xlink_and_dynamic_messages() {
     assert!(msgs.contains(&"dash-live-mpd"), "{msgs:?}");
 }
 
-/// Direct à `@duration` : la fenêtre est celle de l'heure de la copie, gardée avec son origine ; la
+/// Direct à `@duration`, ou à timeline sans fin : la fenêtre est celle de l'heure de la copie, gardée avec son origine ; la
 /// copie rouverte plus tard désigne les mêmes segments.
 #[covers("NET.DL.03")]
 #[test]
 fn live_window_is_kept_with_the_copy() {
+    let end = "startNumber=\"1\">\n\t\t\t\t</SegmentTemplate>";
+    let open = r#"startNumber="1"><SegmentTimeline><S t="0" d="2000000" r="-1"/></SegmentTimeline></SegmentTemplate>"#;
+    live_window_is_kept(vec![]);
+    live_window_is_kept(vec![replace(end, open)]);
+}
+
+fn live_window_is_kept(mut edits: Vec<MpdEdit>) {
     let start = std::time::SystemTime::now() - Duration::from_secs(9);
     let start = start.duration_since(std::time::UNIX_EPOCH).unwrap();
     let start = ma_dash::format_datetime(ma_dash::DateTime {
         unix_ns: i128::try_from(start.as_nanos()).unwrap(),
     });
-    let e = env(
-        "dash_template_number",
-        vec![replace(
-            "type=\"static\"\n\tmediaPresentationDuration=\"PT12.0S\"",
-            &format!(
-                "type=\"dynamic\"\n\tavailabilityStartTime=\"{start}\" timeShiftBufferDepth=\"PT4S\""
-            ),
-        )],
-    );
+    edits.push(replace(
+        "type=\"static\"\n\tmediaPresentationDuration=\"PT12.0S\"",
+        &format!(
+            "type=\"dynamic\"\n\tavailabilityStartTime=\"{start}\" timeShiftBufferDepth=\"PT4S\""
+        ),
+    ));
+    let e = env("dash_template_number", edits);
     let p = e.plan(&only(vec![rep(0, 0)]));
     let segments = p.items.iter().filter(|i| i.kind == CopyKind::Segment);
     let segments = segments.count();

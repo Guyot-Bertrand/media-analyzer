@@ -37,7 +37,10 @@ pub struct SegmentTemplateDecl {
     pub pos: Pos,
     pub common: MultiCommon,
     pub media: Option<String>,
+    /// `@initialization` : modèle d'URL.
     pub initialization: Option<String>,
+    /// Élément `Initialization` : lu à défaut de `@initialization`, s'il désigne quelque chose.
+    pub init_element: Option<UrlRange>,
     pub index: Option<String>,
     pub bitstream_switching: Option<String>,
 }

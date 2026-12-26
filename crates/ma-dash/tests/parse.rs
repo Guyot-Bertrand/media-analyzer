@@ -9,7 +9,7 @@ use ma_trace::covers;
 
 use ma_dash::{
     ContentKind, DashError, Finding, MAX_MPD_BYTES, MAX_XML_DEPTH, MAX_XML_ELEMENTS, Mpd, MpdType,
-    Nanos, Url, is_mpd, messages, parse, sub,
+    Nanos, Url, check, is_mpd, messages, parse, sub,
 };
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -543,4 +543,57 @@ fn review_minors() {
         .find(|f| f.def.id == "dash-findings-capped")
         .unwrap();
     assert_eq!((capped.pos.line, capped.pos.path.0.as_str()), (1, "MPD"));
+}
+
+/// Sous-titres rangés dans un MP4, sans `@contentType` : reconnus à `@codecs`, où qu'il soit écrit.
+#[covers("DASH.PARSE.01")]
+#[test]
+fn subtitles_in_mp4_are_text() {
+    let kind = |set: &str, rep: &str| {
+        let text = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet {set}><Representation id="t" {rep}/></AdaptationSet></Period></MPD>"#
+        );
+        ok(text.as_bytes()).0.periods[0].adaptation_sets[0].kind
+    };
+    let mp4 = r#"mimeType="application/mp4""#;
+    for codecs in [
+        r#"codecs="stpp""#,
+        r#"codecs="stpp.ttml.im1t""#,
+        r#"codecs="wvtt""#,
+    ] {
+        let both = format!("{mp4} {codecs}");
+        for (set, rep) in [(both.as_str(), ""), (mp4, codecs), ("", both.as_str())] {
+            assert_eq!(kind(set, rep), ContentKind::Text, "{set} | {rep}");
+        }
+    }
+    assert_eq!(kind(mp4, r#"codecs="tx3g""#), ContentKind::Other);
+    assert_eq!(kind(mp4, ""), ContentKind::Other);
+}
+
+/// `cenc:default_KID` à plusieurs UUID : une liste, tous gardés et dits.
+#[covers("DASH.ENC.01")]
+#[test]
+fn several_default_kids() {
+    const A: &str = "01234567-89ab-cdef-0123-456789abcdef";
+    const B: &str = "11111111-89ab-cdef-0123-456789abcdef";
+    let of = |kids: &str| {
+        let text = format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:cenc="urn:mpeg:cenc:2013"><Period><AdaptationSet><ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc" cenc:default_KID="{kids}"/></AdaptationSet></Period></MPD>"#
+        );
+        let (mpd, found) = ok(text.as_bytes());
+        let said = check(&mpd, &base());
+        let said = said.into_iter().find(|f| f.def.id == "dash-protected");
+        let kid = said.unwrap().params.into_iter().find(|(k, _)| *k == "kid");
+        let kids = &mpd.periods[0].adaptation_sets[0].content_protection[0].default_kids;
+        (kids.len(), kid.unwrap().1, ids(&found))
+    };
+    let text = |t: String| ma_core::Param::Text(t);
+    assert_eq!(of(A), (1, text(A.to_owned()), vec![]));
+    assert_eq!(
+        of(&format!("{A} {B}")),
+        (2, text(format!("{A},{B}")), vec![])
+    );
+    let bad = vec!["dash-malformed-attribute"];
+    assert_eq!(of(&format!("{A} x")), (1, text(A.to_owned()), bad.clone()));
+    assert_eq!(of(""), (0, text("none".to_owned()), bad));
 }

@@ -385,7 +385,9 @@ impl InbandCheck {
         for (rep, _) in representation_chain(m, start).0 {
             let mut declared = HashMap::new();
             let of_rep = &m.rep(rep).inband_event_streams;
-            for d in m.set(rep).inband_event_streams.iter().chain(of_rep) {
+            let all = m.set(rep).inband_event_streams.iter().chain(of_rep);
+            // Sans schéma, rien à comparer : `dash-missing-attribute` l'a dit.
+            for d in all.filter(|d| !d.scheme.trim().is_empty()) {
                 if !declared.contains_key(&d.scheme) {
                     declared.insert(d.scheme.clone(), (d.pos.clone(), false));
                 }

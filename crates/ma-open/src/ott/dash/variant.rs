@@ -399,7 +399,7 @@ pub(super) struct Limits {
     start: u128,
     /// `None` : sans limite (durée inconnue, ou fin au-delà de tout instant du `sidx`).
     end: Option<u128>,
-    /// Une milliseconde : arrondi admis d'une limite écrite dans le MPD (Ruling 24).
+    /// Arrondi admis d'une limite écrite dans le MPD ([`ma_dash::ROUNDING_NS`], Ruling 24).
     tolerance: u128,
 }
 
@@ -420,7 +420,7 @@ impl Limits {
             end: duration
                 .and_then(|d| u128::from(d.0).checked_mul(declared)?.checked_mul(sidx))
                 .and_then(|d| d.checked_add(start)),
-            tolerance: declared * sidx * (NS / 1000),
+            tolerance: declared * sidx * u128::from(ma_dash::ROUNDING_NS),
         }
     }
 

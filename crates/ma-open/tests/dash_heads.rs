@@ -600,6 +600,55 @@ fn missing_init_is_the_only_message() {
     );
 }
 
+/// Segment servi sans un octet (vidéo lue par sa tête, son sondé par `HEAD`), init qui n'est pas un
+/// MP4 (page d'erreur en 200) : dits, avec leur adresse.
+#[covers("DASH.CHECK.05")]
+#[test]
+fn empty_segment_and_unreadable_init_are_said() {
+    let env1 = env(TEMPLATE, &[]);
+    env1.patch("seg-0-2.m4s", Vec::clear);
+    let msgs = env1.faults();
+    let m = only(&msgs, "dash-segment-empty", Severity::Error, "Reachability");
+    assert_eq!((uint(m, "segment"), uint(m, "variant")), (Some(2), Some(0)));
+    assert!(text(m, "uri").ends_with("/seg-0-2.m4s"));
+
+    // Timeline : le son n'a que sa présence de sondée.
+    let env2 = env("dash_timeline_number", &[]);
+    env2.patch("seg-2-1.m4s", Vec::clear);
+    let msgs = env2.faults();
+    let m = only(&msgs, "dash-segment-empty", Severity::Error, "Reachability");
+    assert_eq!(
+        (uint(m, "segment"), uint(m, "rendition")),
+        (Some(1), Some(0))
+    );
+
+    let env3 = env(TEMPLATE, &[]);
+    env3.patch("init-0.m4s", |b| {
+        *b = b"<!DOCTYPE html><html><body>Connexion</body></html>".to_vec();
+    });
+    let msgs = env3.faults();
+    let m = only(
+        &msgs,
+        "dash-init-unreadable",
+        Severity::Error,
+        "Reachability",
+    );
+    assert!(text(m, "uri").ends_with("/init-0.m4s"));
+    assert_eq!(uint(m, "variant"), Some(0));
+}
+
+/// Segments chiffrés entiers (`sea`) : l'init en clair n'est pas une contradiction, un init illisible
+/// est attendu.
+#[covers("DASH.ENC.01")]
+#[test]
+fn whole_segment_encryption_is_not_judged() {
+    let sea = r#"<ContentProtection schemeIdUri="urn:mpeg:dash:sea:2012"/><Representation id="0""#;
+    let env = env(TEMPLATE, &[(r#"<Representation id="0""#, sea)]);
+    assert_eq!(ids(&env.faults()), [""; 0]);
+    env.patch("init-0.m4s", |b| b.reverse());
+    assert_eq!(ids(&env.faults()), [""; 0]);
+}
+
 /// Images chiffrées : jugées sur les seuls en-têtes de boîtes. Une image dite non synchrone n'est
 /// pas un point d'accès de type 1 ou 2 ; elle peut en être un de type 3, que ses octets chiffrés
 /// cachent : rien n'est dit.

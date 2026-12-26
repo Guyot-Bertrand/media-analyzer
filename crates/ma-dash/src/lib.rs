@@ -32,19 +32,19 @@ mod uris;
 mod xml;
 
 pub use addressing::{
-    AddressingKind, INVALID_SCHEME, MAX_SEGMENTS_PER_REPRESENTATION, PreparedCounts, SegmentIter,
-    SegmentRef, Segmenter, UriShape, segments,
+    AddressingKind, INVALID_SCHEME, MAX_SEGMENTS_PER_REPRESENTATION, PreparedCounts, ROUNDING_NS,
+    SegmentIter, SegmentRef, Segmenter, UriShape, segments,
 };
 pub use base_url::{
     RepRef, base_url, base_url_findings, base_url_findings_cancellable, resolve_base,
 };
 pub use finding::{ElementPath, Finding, Pos};
-pub use live::{LiveWindow, live_window};
+pub use live::{LiveWindow, live_segments, live_window};
 pub use model::{
     AdaptationSet, BaseUrl, ContentKind, ContentProtection, Descriptor, Event, EventStream, Mpd,
     MpdType, Period, Representation, Xlink,
 };
-pub use parse::{parse, parse_str};
+pub use parse::{content_kind, parse, parse_str};
 pub use profile::KNOWN_PROFILES;
 pub use protection::{drm_system_of_uuid, hex_uuid};
 pub use rules::{

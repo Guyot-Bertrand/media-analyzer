@@ -26,6 +26,10 @@ pub const MAX_SEGMENTS_PER_REPRESENTATION: u64 = 200_000;
 
 const NS: u128 = 1_000_000_000;
 
+/// Écart admis entre deux instants écrits dans un MPD, en nanosecondes : ses durées y sont souvent
+/// arrondies à la milliseconde, quand ses segments se comptent en ticks (Ruling 24).
+pub const ROUNDING_NS: u64 = 1_000_000;
+
 /// Type d'adressage effectif.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddressingKind {
@@ -57,11 +61,11 @@ pub struct SegmentRef {
 
 /// Suite de segments de même durée d'une `SegmentTimeline` (un `S`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Run {
-    first: u64,
-    t: u64,
-    d: u64,
-    count: u64,
+pub(crate) struct Run {
+    pub(crate) first: u64,
+    pub(crate) t: u64,
+    pub(crate) d: u64,
+    pub(crate) count: u64,
 }
 
 /// Source des URI des segments : modèle ou liste, **partagés** entre les Representations qui
@@ -802,9 +806,19 @@ impl<'a> Segmenter<'a> {
             // Textes empruntés au modèle du MPD, jamais copiés (S22-3).
             let mut media: Option<&str> = None;
             let mut init: Option<&str> = None;
+            // Élément `Initialization` à plage : une URL et non un modèle.
+            let mut ranged: Option<(&UrlRange, &Pos)> = None;
             for d in &decls {
                 media = d.media.as_deref().or(media);
-                init = d.initialization.as_deref().or(init);
+                let element = d.init_element.as_ref();
+                match (d.initialization.as_deref(), element) {
+                    (Some(t), _) => (init, ranged) = (Some(t), None),
+                    (None, Some(u)) if u.range.is_some() || u.bad_range => {
+                        (init, ranged) = (None, Some((u, &d.pos)));
+                    }
+                    (None, Some(u)) => (init, ranged) = (u.url.as_deref(), None),
+                    (None, None) => {}
+                }
             }
             anchor = decls.last().map_or_else(Pos::default, |d| d.pos.clone());
             common = merge_common(&decls.iter().map(|d| &d.common).collect::<Vec<_>>());
@@ -837,6 +851,9 @@ impl<'a> Segmenter<'a> {
                     return Err(locate(crate::template::invalid(raw)));
                 }
                 it.init = Init::Template(t);
+            }
+            if let Some((u, pos)) = ranged {
+                it.init = resolve_init(u, pos)?;
             }
             it.source = Source::Template(media);
             it.kind = if common.timeline.is_some() {
@@ -1046,15 +1063,59 @@ impl SegmentIter {
                 || (self.runs.is_empty() && other.runs.is_empty()))
     }
 
-    /// Réduit un modèle à durée fixe aux segments de numéros `numbers` (fenêtre d'un direct,
-    /// [`crate::live_window`]) : le rang 0 est celui du 1er. Sans effet sur un autre adressage.
+    /// Suite du `S` sans fin (`r="-1"`) d'un modèle à timeline, si elle a un segment.
+    pub(crate) fn open_run(&self) -> Option<Run> {
+        self.open
+            .filter(|_| self.kind == AddressingKind::TemplateTimeline)
+    }
+
+    /// `@startNumber`.
+    pub(crate) fn start_number(&self) -> u64 {
+        self.start_number
+    }
+
+    /// Vrai si la timeline finit par un `S` sans fin (`r="-1"`) dans une Period de fin inconnue : son
+    /// nombre de segments dépend de l'heure ([`crate::live_segments`]).
+    #[must_use]
+    pub fn open_ended(&self) -> bool {
+        self.open_run().is_some() && self.period_ns.is_none()
+    }
+
+    /// Réduit un modèle à durée fixe, ou à timeline sans fin, aux segments de numéros `numbers`
+    /// (fenêtre d'un direct, [`crate::live_segments`]) : le rang 0 est celui du 1er. Sans effet sur un
+    /// autre adressage.
     #[must_use]
     pub fn window(mut self, numbers: &std::ops::Range<u64>) -> SegmentIter {
-        if self.kind == AddressingKind::TemplateNumber && self.seg_d > 0 {
-            self.skip = numbers.start.saturating_sub(self.start_number);
-            let len = numbers.end.saturating_sub(numbers.start);
-            self.capped = len > MAX_SEGMENTS_PER_REPRESENTATION;
-            self.len = len.min(MAX_SEGMENTS_PER_REPRESENTATION);
+        let fixed = self.kind == AddressingKind::TemplateNumber && self.seg_d > 0;
+        let open = self.open_run();
+        if !fixed && open.is_none() {
+            return self;
+        }
+        self.skip = numbers.start.saturating_sub(self.start_number);
+        let len = numbers.end.saturating_sub(numbers.start);
+        self.capped = len > MAX_SEGMENTS_PER_REPRESENTATION;
+        self.len = len.min(MAX_SEGMENTS_PER_REPRESENTATION);
+        if let Some(open) = open {
+            // Suite `r` sans ses segments de rang inférieur à `skip`, comptée depuis ce rang.
+            let skip = self.skip;
+            let cut = |r: Run| {
+                let gone = skip.saturating_sub(r.first).min(r.count);
+                let skipped = u128::from(gone) * u128::from(r.d);
+                Run {
+                    first: r.first.saturating_sub(skip),
+                    t: u64::try_from(u128::from(r.t) + skipped).unwrap_or(u64::MAX),
+                    count: r.count - gone,
+                    ..r
+                }
+            };
+            if skip > 0 {
+                let kept = self.runs.iter().map(|r| cut(*r)).filter(|r| r.count > 0);
+                self.runs = kept.collect();
+            }
+            // Gardée même vide : son `@t` et sa durée restent ceux des segments à venir.
+            let end = self.skip.saturating_add(self.len);
+            let count = end.saturating_sub(open.first);
+            self.open = Some(cut(Run { count, ..open }));
         }
         self
     }

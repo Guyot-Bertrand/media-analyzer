@@ -286,6 +286,20 @@ pub const DASH_INIT_UNREACHABLE: MsgDef = MsgDef {
     params: &["error", "status"],
 };
 
+/// Erreur (DASH.CHECK.05) : segment `segment` servi sans aucun octet, confirmé par une lecture.
+/// Contexte : `uri`.
+pub const DASH_SEGMENT_EMPTY: MsgDef = MsgDef {
+    id: "dash-segment-empty",
+    params: &["segment"],
+};
+
+/// Erreur (DASH.CHECK.05) : segment d'initialisation déclaré, joignable, lu, sans `moov` lisible.
+/// Contexte : `uri`.
+pub const DASH_INIT_UNREADABLE: MsgDef = MsgDef {
+    id: "dash-init-unreadable",
+    params: &[],
+};
+
 /// Copie locale d'un MPD (`NET.DL.03`) : aucun segment de la Representation n'a été copié. `online`
 /// (`yes`/`no`) : ses adresses désignent encore le serveur, ou des fichiers absents de la copie.
 /// Information, une par Representation, à la place d'une erreur par segment. Contexte : `variant`
@@ -834,6 +848,8 @@ pub const MESSAGES: &[MsgDef] = &[
     HLS_SCTE35_NOT_DECLARED,
     DASH_SEGMENT_UNREACHABLE,
     DASH_INIT_UNREACHABLE,
+    DASH_SEGMENT_EMPTY,
+    DASH_INIT_UNREADABLE,
     DASH_REP_NOT_COPIED,
     DASH_BANDWIDTH_EXCEEDED,
     DASH_BANDWIDTH_UNCHECKED,

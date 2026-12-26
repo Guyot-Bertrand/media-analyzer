@@ -151,9 +151,9 @@ mod tests {
     #[ma_trace::covers("HLS.CHECK.09")]
     #[test]
     fn unknown_codec_profile_is_not_shown() {
-        let text = |lang, profile, level| {
+        let text = |id, lang, profile, level| {
             Renderer::new(lang).render(&msg(
-                "hls-codecs-mismatch",
+                id,
                 vec![
                     ("declared", ParamValue::Text("hvc1".to_owned())),
                     ("codec", ParamValue::Text("avc1".to_owned())),
@@ -162,11 +162,13 @@ mod tests {
                 ],
             ))
         };
-        for lang in [Locale::Fr, Locale::En] {
-            let unknown = text(lang, 0, 0);
-            assert!(unknown.ends_with("avc1."), "{unknown}");
-            let known = text(lang, 100, 30);
-            assert!(known.contains("100") && known.contains("30"), "{known}");
+        for id in ["hls-codecs-mismatch", "dash-codecs-mismatch"] {
+            for lang in [Locale::Fr, Locale::En] {
+                let unknown = text(id, lang, 0, 0);
+                assert!(unknown.ends_with("avc1."), "{unknown}");
+                let known = text(id, lang, 100, 30);
+                assert!(known.contains("100") && known.contains("30"), "{known}");
+            }
         }
     }
 

@@ -398,6 +398,18 @@ fn inband_coherence() {
     assert_eq!(uint(&found[0], "variant"), Some(1));
 }
 
+/// `InbandEventStream` sans schéma : l'attribut absent est dit, pas un flux sans `emsg`.
+#[covers("DASH.EVENT.02")]
+#[test]
+fn inband_without_scheme_is_not_an_unused_stream() {
+    let both = format!("{INBAND}<InbandEventStream value=\"1\"/>");
+    let env = edited(vec![replace(INBAND, &both)]);
+    let m = env.manifest();
+    let said: Vec<_> = m.finding_messages().iter().map(|m| m.id).collect();
+    assert!(said.contains(&"dash-missing-attribute"), "{said:?}");
+    assert_eq!(coherence(&*env.indexed(&m, 0)), []);
+}
+
 /// Déclaré sur la Representation : vaut pour elle.
 #[covers("DASH.EVENT.02")]
 #[test]

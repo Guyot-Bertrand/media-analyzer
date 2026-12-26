@@ -158,6 +158,13 @@ fn faults(msgs: &[Message]) -> Vec<&Message> {
         .collect()
 }
 
+/// [`faults`] d'un dossier de [`one_file`], dont l'init, sans `moov`, est dit illisible à bon droit.
+fn index_faults(msgs: &[Message]) -> Vec<&Message> {
+    let mut all = faults(msgs);
+    all.retain(|m| m.id != "dash-init-unreadable");
+    all
+}
+
 /// Message de la variante `n` : l'ordre entre Representations dépend du premier index lu.
 fn of_variant<'m>(msgs: &[&'m Message], n: u64) -> &'m Message {
     msgs.iter()
@@ -629,6 +636,28 @@ fn unreadable_index_keeps_the_representation() {
     );
 }
 
+/// Fichier `SegmentBase` absent : l'init que le MPD place ailleurs est lu quand même.
+#[covers("DASH.CHECK.05")]
+#[test]
+fn an_outside_init_is_probed_without_its_file() {
+    let env = env_edited(&[(r#"indexRange="801-912""#, r#"indexRange="801-912" x="""#)]);
+    let path = env.dir.path().join("manifest.mpd");
+    let mpd = std::fs::read_to_string(&path).unwrap();
+    let from = mpd.find("<Initialization").unwrap();
+    let to = from + mpd[from..].find("/>").unwrap();
+    let mpd = format!(
+        r#"{}<Initialization sourceURL="gone.mp4"{}"#,
+        &mpd[..from],
+        &mpd[to..]
+    );
+    std::fs::write(path, mpd).unwrap();
+    std::fs::remove_file(env.dir.path().join("manifest-stream0.mp4")).unwrap();
+    let msgs = messages(&env.run());
+    let mut ids: Vec<_> = faults(&msgs).iter().map(|m| m.id).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["dash-index-unreachable", "dash-init-unreachable"]);
+}
+
 /// Fichier plus court que ce que dit son `sidx` : segment au-delà de la fin.
 #[covers("DASH.CHECK.05")]
 #[test]
@@ -668,7 +697,7 @@ fn shared_index_reported_once_per_representation() {
             .collect();
         empty.sort_unstable();
         assert_eq!(empty, [0, 1, 2], "{msgs:#?}");
-        assert_eq!(faults(&msgs).len(), 3);
+        assert_eq!(index_faults(&msgs).len(), 3);
         assert_eq!(with_id(&msgs, "dash-bandwidth-unchecked").len(), 0);
         assert_eq!(env.count("HEAD", "/media.mp4"), run);
     }
@@ -810,7 +839,7 @@ fn waiting_indexes_resume_after_the_probe() {
         } else {
             assert_eq!(env.count("HEAD", "/media.mp4"), 1);
             assert_eq!(indexed(&events).len(), KEYS + 1);
-            assert!(faults(&msgs).is_empty(), "{msgs:#?}");
+            assert!(index_faults(&msgs).is_empty(), "{msgs:#?}");
             assert_eq!(with_id(&msgs, "dash-bandwidth-measured").len(), KEYS + 1);
         }
     }
@@ -976,7 +1005,40 @@ fn one_variant_only() {
     let events = only(&env, 0);
     assert_eq!(indexed(&events).len(), 1);
     let msgs = messages(&events);
-    assert!(faults(&msgs).is_empty(), "{msgs:#?}");
+    assert!(index_faults(&msgs).is_empty(), "{msgs:#?}");
+}
+
+/// Une Representation dont tous les segments manquent n'use pas les messages d'une autre : chacune
+/// dit ses défauts, puis ce qu'elle tait.
+#[covers("DASH.CHECK.05", "DASH.CHECK.12")]
+#[test]
+fn a_flood_does_not_silence_another_representation() {
+    const EACH: u64 = 1_010;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("manifest.mpd"),
+        format!(
+            r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" profiles="urn:mpeg:dash:profile:isoff-live:2011" minBufferTime="PT2S" mediaPresentationDuration="PT{EACH}S"><Period><AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate media="$RepresentationID$-$Number$.m4s" duration="1"/><Representation id="a" bandwidth="1000"/><Representation id="b" bandwidth="2000"/></AdaptationSet></Period></MPD>"#
+        ),
+    )
+    .unwrap();
+    let env = env_at(dir);
+    let msgs = messages(&env.run());
+    let of = |id, n| {
+        let all = with_id(&msgs, id);
+        all.into_iter()
+            .filter(|m| uint(m, "variant") == Some(n))
+            .collect::<Vec<_>>()
+    };
+    let said = [0, 1].map(|n| of("dash-segment-unreachable", n).len());
+    assert_eq!(said, [1_000; 2]);
+    for n in 0..2 {
+        let capped = of("dash-findings-capped", n);
+        assert_eq!(capped.len(), 1, "{n}");
+        assert_eq!(capped[0].severity, Severity::Error);
+        assert_eq!(text(capped[0], "message"), Some("dash-segment-unreachable"));
+        assert_eq!(uint(capped[0], "omitted"), Some(EACH - 1_000));
+    }
 }
 
 /// Plus de segments que la borne du contrôle : dit avant tout sondage.

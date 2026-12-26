@@ -13,7 +13,7 @@ use quick_xml::name::ResolveResult;
 pub(crate) const XML_1_0: quick_xml::XmlVersion = quick_xml::XmlVersion::Implicit1_0;
 
 use crate::messages::{
-    DASH_ELEMENT_MISPLACED, DASH_ESSENTIAL_PROPERTY, DASH_FINDINGS_CAPPED,
+    DASH_ATTRIBUTE_IGNORED, DASH_ELEMENT_MISPLACED, DASH_ESSENTIAL_PROPERTY, DASH_FINDINGS_CAPPED,
     DASH_MALFORMED_ATTRIBUTE, DASH_MISSING_ATTRIBUTE, DASH_NAMESPACE_LEGACY, DASH_UNKNOWN_ELEMENT,
     sub_family,
 };
@@ -187,6 +187,7 @@ fn build(text: &str) -> Result<Builder<'_>, DashError> {
         xlinks: Vec::new(),
         stack: Vec::new(),
         n_elements: 0,
+        ignored_in: (0, [false; 2]),
         path_bytes: 0,
         root: None,
     };
@@ -310,6 +311,8 @@ struct Builder<'t> {
     xlinks: Vec<Xlink>,
     stack: Vec<Frame>,
     n_elements: u32,
+    /// Dernière timeline (octet de son « < ») dont `S@n`, `S@k` sont signalés ignorés, et lesquels.
+    ignored_in: (u64, [bool; 2]),
     root: Option<Box<Mpd>>,
 }
 
@@ -440,6 +443,39 @@ impl Builder<'_> {
             Severity::Error,
             vec![("attribute", Param::Text("S@d".to_owned()))],
         );
+    }
+
+    /// `dash-attribute-ignored` pour l'attribut `name` de `element`, au chemin `path`.
+    fn ignored(&mut self, line: u32, path: &str, element: &str, name: &str) {
+        let pos = Pos {
+            line,
+            end_line: line,
+            start: 0,
+            path: ElementPath(format!("{path}@{name}")),
+        };
+        self.emit(
+            pos,
+            &DASH_ATTRIBUTE_IGNORED,
+            Severity::Info,
+            vec![("attribute", Param::Text(format!("{element}@{name}")))],
+        );
+    }
+
+    /// `S@n` et `S@k`, non lus : dits une fois par timeline.
+    fn ignored_in_s(&mut self, a: &Attrs) {
+        let Some(timeline) = self.stack.last() else {
+            return;
+        };
+        if self.ignored_in.0 != timeline.start {
+            self.ignored_in = (timeline.start, [false; 2]);
+        }
+        let path = format!("{}/S", timeline.path);
+        for (i, name) in ["n", "k"].into_iter().enumerate() {
+            if a.get(name).is_some() && !self.ignored_in.1[i] {
+                self.ignored_in.1[i] = true;
+                self.ignored(a.line, &path, "S", name);
+            }
+        }
     }
 
     fn num<T: FromStr>(&mut self, a: &Attrs, name: &str) -> Option<T> {
@@ -838,6 +874,9 @@ impl Builder<'_> {
             if a.get("d").is_none() {
                 self.missing_s_d(a);
             }
+            if a.get("n").is_some() || a.get("k").is_some() {
+                self.ignored_in_s(a);
+            }
             let s = S {
                 line: a.line,
                 t: self.num(a, "t"),
@@ -897,14 +936,19 @@ impl Builder<'_> {
         };
         let content_type = a.string("contentType");
         let mime_type = a.string("mimeType");
+        let codecs = a.string("codecs");
         Kind::As(
             Box::new(AdaptationSet {
                 pos: Pos::default(),
                 id: self.num(a, "id"),
-                kind: content_kind(content_type.as_deref(), mime_type.as_deref()),
+                kind: content_kind(
+                    content_type.as_deref(),
+                    mime_type.as_deref(),
+                    codecs.as_deref(),
+                ),
                 content_type,
                 mime_type,
-                codecs: a.string("codecs"),
+                codecs,
                 lang: a.string("lang"),
                 par: self.ratio(a, "par", ':', false),
                 segment_alignment: self.flag(a, "segmentAlignment", true),
@@ -970,21 +1014,49 @@ impl Builder<'_> {
             .get(..9)
             .filter(|p| p.eq_ignore_ascii_case("urn:uuid:"))
             .and_then(|_| uuid(&scheme[9..]));
-        let default_kid = a.get("default_KID").map(str::to_owned).and_then(|v| {
-            let k = uuid(&v);
-            if k.is_none() {
+        // Liste d'UUID séparés par des blancs (ISO/IEC 23001-7) : un seul illisible la fait signaler,
+        // les autres sont gardés.
+        let mut default_kids = Vec::new();
+        if let Some(v) = a.string("default_KID") {
+            let all = v.split_whitespace();
+            default_kids.extend(all.clone().filter_map(uuid));
+            if default_kids.is_empty() || default_kids.len() < all.count() {
                 self.malformed(a, "default_KID", &v, "syntax");
             }
-            k
-        });
+        }
         Kind::Cp(ContentProtection {
             pos: Pos::default(),
             scheme,
             value: a.string("value"),
-            default_kid,
+            default_kids,
             system_id,
             pssh_system_ids: Vec::new(),
         })
+    }
+
+    /// `SegmentTemplate`, ou `SegmentList`.
+    fn segment_kind(&mut self, local: &str, a: &Attrs) -> Kind {
+        if a.get("endNumber").is_some() {
+            self.ignored(a.line, &a.path, local, "endNumber");
+        }
+        let (pos, common) = (Pos::default(), self.common(a));
+        if local == "SegmentList" {
+            return Kind::List(Box::new(SegmentListDecl {
+                pos,
+                common,
+                urls: Vec::new(),
+                initialization: None,
+            }));
+        }
+        Kind::Template(Box::new(SegmentTemplateDecl {
+            pos,
+            common,
+            media: a.string("media"),
+            initialization: a.string("initialization"),
+            init_element: None,
+            index: a.string("index"),
+            bitstream_switching: a.string("bitstreamSwitching"),
+        }))
     }
 
     fn dash_kind(
@@ -1013,20 +1085,7 @@ impl Builder<'_> {
             })),
             ("AdaptationSet", T::Period) => self.adaptation_set(a),
             ("Representation", T::As) => self.representation(a, inherit),
-            ("SegmentTemplate", _) if seg_parent => Kind::Template(Box::new(SegmentTemplateDecl {
-                pos: Pos::default(),
-                common: self.common(a),
-                media: a.string("media"),
-                initialization: a.string("initialization"),
-                index: a.string("index"),
-                bitstream_switching: a.string("bitstreamSwitching"),
-            })),
-            ("SegmentList", _) if seg_parent => Kind::List(Box::new(SegmentListDecl {
-                pos: Pos::default(),
-                common: self.common(a),
-                urls: Vec::new(),
-                initialization: None,
-            })),
+            ("SegmentTemplate" | "SegmentList", _) if seg_parent => self.segment_kind(local, a),
             ("SegmentBase", _) if seg_parent => Kind::Base(Box::new(SegmentBaseDecl {
                 pos: Pos::default(),
                 timescale: self.num(a, "timescale"),
@@ -1143,7 +1202,7 @@ fn attach(parent: &mut Kind, kind: Kind, pos: Pos, content: &str) {
                 a.kind = a
                     .representations
                     .iter()
-                    .map(|r| content_kind(None, r.mime_type.as_deref()))
+                    .map(|r| content_kind(None, r.mime_type.as_deref(), r.codecs.as_deref()))
                     .find(|k| *k != ContentKind::Other)
                     .unwrap_or(ContentKind::Other);
             }
@@ -1182,8 +1241,8 @@ fn attach(parent: &mut Kind, kind: Kind, pos: Pos, content: &str) {
         (Kind::Init(u), Kind::Base(x)) => x.initialization = Some(u),
         (Kind::Init(u), Kind::List(x)) => x.initialization = Some(u),
         (Kind::Init(u), Kind::Template(x)) => {
-            if x.initialization.is_none() {
-                x.initialization = u.url;
+            if u.url.is_some() || u.range.is_some() || u.bad_range {
+                x.init_element = Some(u);
             }
         }
         (Kind::BaseUrl, parent) => {
@@ -1337,16 +1396,30 @@ pub(crate) fn ns_kind(ns: &ResolveResult<'_>) -> Ns {
     }
 }
 
-fn content_kind(content_type: Option<&str>, mime: Option<&str>) -> ContentKind {
+/// Nature d'un contenu : `@contentType`, sinon le type de `@mimeType` ; des sous-titres rangés dans
+/// un MP4 (`application/mp4`) se reconnaissent à `@codecs` (`stpp`, `wvtt`).
+#[must_use]
+pub fn content_kind(
+    content_type: Option<&str>,
+    mime: Option<&str>,
+    codecs: Option<&str>,
+) -> ContentKind {
     let t = content_type
         .or_else(|| mime.and_then(|m| m.split('/').next()))
         .unwrap_or("");
+    let subtitles = || {
+        let mp4 = mime.and_then(|m| m.split(';').next());
+        let codec = codecs.and_then(|c| c.trim().split(['.', ',']).next());
+        mp4.is_some_and(|m| m.trim().eq_ignore_ascii_case("application/mp4"))
+            && matches!(codec, Some("stpp" | "wvtt"))
+    };
     match t {
         "video" => ContentKind::Video,
         "audio" => ContentKind::Audio,
         "text" => ContentKind::Text,
         "image" => ContentKind::Image,
         _ if mime.is_some_and(|m| m.starts_with("application/ttml")) => ContentKind::Text,
+        _ if subtitles() => ContentKind::Text,
         _ => ContentKind::Other,
     }
 }

@@ -795,6 +795,7 @@ dash-template-invalid = Modèle d'URL invalide : { $template } ; aucun segmen
 dash-segment-count-capped = Plus de { $limit } segments : liste bornée.
 dash-baseurl-alternate = BaseURL de remplacement non suivie : { $url }.
 dash-missing-attribute = Attribut obligatoire absent : { $attribute }.
+dash-attribute-ignored = Attribut non pris en charge, ignoré : { $attribute }. Le nombre ou les numéros des segments calculés peuvent être faux.
 dash-duplicate-id = Identifiant répété : { $element }@id = { $id }.
 dash-no-segment-info = Representation sans information de segment ni BaseURL : aucun segment.
 dash-timeline-gap = Trou de { $ticks } unités ({ $ms } ms) dans la SegmentTimeline avant le segment { $segment }.
@@ -857,7 +858,7 @@ dash-segment-count-mismatch = Representation vidéo de { $count } segments, cont
 dash-bitstream-switching-incompatible = bitstreamSwitching déclaré sur des profils de codec différents : { $codecs }, initialisations incompatibles (DASH-IF IOP)
 dash-live-window = Fenêtre du direct calculée à { $now } : segments { $first } à { $last }.
 dash-live-window-empty = Fenêtre du direct calculée à { $now } : { $reason ->
-    [undated] availabilityStartTime absent, aucun segment ne peut être calculé
+    [undated] availabilityStartTime absent, la fenêtre ne peut pas être calculée
    *[none] aucun segment disponible (Period pas encore commencée, déjà sortie de la fenêtre, ou horloge de la machine décalée)
 }.
 dash-index-range-invalid = Index sidx illisible (indexRange { $range ->
@@ -892,6 +893,8 @@ dash-rep-not-copied = Representation { $online ->
         [yes] lue en ligne : ses segments ne sont ni copiés, ni contrôlés dans la copie locale
        *[no] non copiée : aucun de ses segments n'est dans la copie locale
     }.
+dash-segment-empty = Segment { $segment } vide : le serveur répond, mais sans aucun octet.
+dash-init-unreadable = Segment d'initialisation illisible : le serveur répond, mais ces octets ne sont pas l'en-tête d'un MP4 (boîte moov absente ou abîmée).
 dash-segment-unreachable = Segment { $segment } injoignable : { $error ->
         [status] le serveur a répondu par le statut HTTP { $status }
         [timeout] délai dépassé

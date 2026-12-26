@@ -19,8 +19,8 @@ use crate::messages::{
 };
 use crate::{
     AdaptationSet, AddressingKind, ContentKind, ElementPath, Finding, MAX_FINDINGS_PER_MESSAGE,
-    MAX_PARAM_CHARS, Mpd, MpdType, MultiCommon, Nanos, Period, Pos, PreparedCounts, RepRef,
-    Representation, Segmenter, Timeline, Url, profile, protection,
+    MAX_PARAM_CHARS, Mpd, MpdType, MultiCommon, Nanos, Period, Pos, PreparedCounts, ROUNDING_NS,
+    RepRef, Representation, Segmenter, Timeline, Url, profile, protection,
 };
 
 /// Messages des règles DASH-IF IOP (texte terminé par « (DASH-IF IOP) »).
@@ -298,14 +298,14 @@ fn periods(out: &mut Out<'_>, mpd: &Mpd, location: &Url) {
     let mut prev_end: Option<Nanos> = None;
     for (pi, p) in mpd.periods.iter().enumerate() {
         if let (Some(start), Some(end)) = (p.start, prev_end) {
-            if start < end {
+            if apart(start, end) && start < end {
                 out.emit(
                     &p.pos,
                     &DASH_PERIOD_OVERLAP,
                     Severity::Error,
                     vec![("ms", ms_between(start, end))],
                 );
-            } else if start > end && ended(mpd, pi) {
+            } else if apart(start, end) && ended(mpd, pi) {
                 out.emit(
                     &p.pos,
                     &DASH_PERIOD_GAP,
@@ -335,7 +335,7 @@ fn periods(out: &mut Out<'_>, mpd: &Mpd, location: &Url) {
         mpd.periods.last(),
         prev_end,
         mpd.media_presentation_duration,
-    ) && s != total
+    ) && apart(s, total)
     {
         out.emit(
             &last.pos,
@@ -354,6 +354,11 @@ fn ended(mpd: &Mpd, pi: usize) -> bool {
     pi.checked_sub(1)
         .and_then(|i| mpd.periods.get(i))
         .is_some_and(|p| p.resolved_duration.is_some())
+}
+
+/// Vrai si `a` et `b` s'écartent de plus que l'arrondi admis ([`ROUNDING_NS`]).
+fn apart(a: Nanos, b: Nanos) -> bool {
+    a.0.abs_diff(b.0) > ROUNDING_NS
 }
 
 fn ms_between(a: Nanos, b: Nanos) -> Param {
@@ -376,6 +381,7 @@ fn period(out: &mut Out<'_>, mpd: &Mpd, pi: usize, p: &Period, location: &Url) {
             event_stream(out, p, es);
         }
         adaptation_set(out, a);
+        inband_schemes(out, &a.inband_event_streams);
         protection::signal(
             &a.pos,
             &a.content_protection,
@@ -412,6 +418,7 @@ fn period(out: &mut Out<'_>, mpd: &Mpd, pi: usize, p: &Period, location: &Url) {
             if r.bandwidth.is_none() {
                 missing(out, &at(&r.pos, "@bandwidth"), "Representation@bandwidth");
             }
+            inband_schemes(out, &r.inband_event_streams);
             protection::signal(
                 &r.pos,
                 &r.content_protection,
@@ -693,6 +700,7 @@ pub fn mixed_profiles(a: &AdaptationSet) -> Option<Vec<&str>> {
 
 /// Contrôles d'adressage d'une Representation ; faux si ses segments ne sont pas calculables
 /// (aucune information, modèle invalide, timeline arrêtée).
+#[allow(clippy::too_many_lines)]
 fn addressing(
     out: &mut Out<'_>,
     mpd: &Mpd,
@@ -796,7 +804,11 @@ fn addressing(
             &r.pos,
             &DASH_SEGMENT_TOO_LONG,
             Severity::Warning,
-            vec![("segment", Param::UInt(0))],
+            // Tous ont cette durée : le 1er est cité.
+            vec![(
+                "segment",
+                Param::UInt(pick(|c| c.start_number).unwrap_or(1)),
+            )],
         );
     }
     if let Some(tl) = timeline {
@@ -1112,6 +1124,17 @@ fn timeline_checks(
         emits: rep_emits,
         first,
         tail,
+    }
+}
+
+/// `InbandEventStream` sans `@schemeIdUri` : aucun `emsg` ne peut lui correspondre.
+fn inband_schemes(out: &mut Out<'_>, streams: &[crate::Descriptor]) {
+    for d in streams.iter().filter(|d| d.scheme.trim().is_empty()) {
+        missing(
+            out,
+            &at(&d.pos, "@schemeIdUri"),
+            "InbandEventStream@schemeIdUri",
+        );
     }
 }
 

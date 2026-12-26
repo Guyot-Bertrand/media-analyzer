@@ -23,7 +23,8 @@
 //!   du MPD (`ma_dash::check`) : pas de second message ici.
 //! - **Débit** (`DASH.CHECK.09`) : [`check_bandwidth`].
 //! - **Bornes** : [`MAX_PROBES`] segments et têtes, [`MAX_INIT_BYTES`] par init, [`MAX_SIDX_COMPARISONS`] références
-//!   (`dash-control-capped`), messages par identifiant ([`Capped`]), [`INDEX_DEADLINE`] par index.
+//!   (`dash-control-capped`), messages par Representation et par identifiant ([`Capped`] : une Representation toute absente ne tait pas les
+//!   autres ; ce qui est tu est dit, de la gravité des messages tus), [`INDEX_DEADLINE`] par index.
 //! - **Mémoire** : un index lu attend la taille de son fichier pour être jugé. Tant que ce fichier
 //!   est en sondage, aucun autre de ses index n'est lu ([`Run::parked`]) : hors du budget de
 //!   [`DashIndexes`], restent au plus, par fichier, le premier index et ceux alors en vol. D'une
@@ -46,7 +47,8 @@ use std::time::{Duration, Instant};
 
 use ma_core::{MsgDef, Param, Severity};
 use ma_dash::messages::{
-    DASH_INDEX_UNREACHABLE, DASH_REPRESENTATION_DURATION_MISMATCH, DASH_SEGMENT_DURATION_DEVIATION,
+    DASH_FINDINGS_CAPPED, DASH_INDEX_UNREACHABLE, DASH_REPRESENTATION_DURATION_MISMATCH,
+    DASH_SEGMENT_DURATION_DEVIATION, sub_family,
 };
 use ma_dash::{
     AddressingKind, DateTime, Finding, Nanos, RepRef, SegmentBaseDecl, SegmentRef, Segmenter,
@@ -66,15 +68,18 @@ use super::variant::{
     representation_chain, ticks_ns,
 };
 use super::{
-    Capped, Container, DashIndexes, DashModel, DashSegments, IndexState, SidxError, SidxIndex,
-    locate, read_sidx_index, situate,
+    Container, DashIndexes, DashModel, DashSegments, IndexState, SidxError, SidxIndex, locate,
+    read_sidx_index, situate,
 };
 use crate::messages::{
     DASH_BANDWIDTH_EXCEEDED, DASH_BANDWIDTH_MEASURED, DASH_BANDWIDTH_UNCHECKED,
     DASH_CONTROL_CAPPED, DASH_INIT_UNREACHABLE, DASH_LIVE_EDGE_MISSING, DASH_REP_NOT_COPIED,
-    DASH_SEGMENT_UNREACHABLE,
+    DASH_SEGMENT_EMPTY, DASH_SEGMENT_UNREACHABLE,
 };
-use crate::ott::control::{Job, PROBE_PANIC, Pool, QUEUED, SLICE, fraction, probe_job};
+use crate::ott::capped::Capped;
+use crate::ott::control::{
+    Job, PROBE_PANIC, Pool, QUEUED, SLICE, fraction, probe_job, probe_segment,
+};
 use crate::ott::hls::{MAX_MANIFEST_SEGMENTS, error_code, net_kind};
 use crate::ott::{
     ControlEvent, ControlOptions, HEAD_PROBE_BYTES, InitInfo, MAX_SEGMENTS, NET_CONNECTIONS,
@@ -177,7 +182,7 @@ impl<'a> Run<'a> {
             indexes,
             cancel,
             sink,
-            capped: Capped::default(),
+            capped: Capped::new(),
             cuts: Cuts::default(),
             progress: -1.0,
             before: 0.0,
@@ -322,7 +327,7 @@ struct Run<'a> {
     indexes: &'a DashIndexes,
     cancel: &'a AtomicBool,
     sink: &'a mut dyn FnMut(ControlEvent),
-    capped: Capped,
+    capped: Capped<RepRef>,
     /// Bornes atteintes par la phase 1.
     cuts: Cuts,
     progress: f32,
@@ -426,8 +431,9 @@ impl Run<'_> {
         if is_index_finding(f.def.id) && !self.indexes.first_time(self.targets[t].r, f.def.id) {
             return;
         }
-        if self.capped.admit(f.def.id) {
-            let msg = situate(self.m, self.targets[t].r, f);
+        let r = self.targets[t].r;
+        if self.capped.admit(r, f.def.id, f.severity) {
+            let msg = situate(self.m, r, f);
             (self.sink)(ControlEvent::Message(msg));
         }
     }
@@ -519,10 +525,19 @@ impl Run<'_> {
         self.capped_control("heads", self.unread_heads, self.max_probes);
         self.capped_control("head_bytes", self.cut_heads, HEAD_PROBE_BYTES);
         self.capped_control("inits", self.cut_inits, MAX_INIT_BYTES);
-        let mut over = Vec::new();
-        std::mem::take(&mut self.capped).finish(&self.m.mpd.pos, &mut over);
-        for f in &over {
-            (self.sink)(ControlEvent::Message(locate(self.m, f)));
+        for o in self.capped.take_omitted() {
+            let def = &DASH_FINDINGS_CAPPED;
+            let f = Finding {
+                pos: self.m.rep(o.place).pos.clone(),
+                def,
+                severity: o.severity,
+                sub_family: sub_family(def),
+                params: vec![
+                    ("message", Param::Text(o.id.to_owned())),
+                    ("omitted", Param::UInt(o.count)),
+                ],
+            };
+            (self.sink)(ControlEvent::Message(situate(self.m, o.place, &f)));
         }
         if finished {
             self.advance(1.0);
@@ -675,7 +690,7 @@ impl Run<'_> {
                 Param::Text(if online { "yes" } else { "no" }.to_owned()),
             )],
         };
-        if self.capped.admit(f.def.id) {
+        if self.capped.admit(r, f.def.id, f.severity) {
             (self.sink)(ControlEvent::Message(situate(self.m, r, &f)));
         }
     }
@@ -748,8 +763,12 @@ impl Run<'_> {
                         stop,
                     ))
                 }
-                Work::Probe { job, .. } => {
-                    Done::Probe(probe_job(resolver.as_ref(), job, stop).map(|(size, _)| size))
+                Work::Probe { what, job } => {
+                    let read = match what {
+                        What::Segment(..) => probe_segment(resolver.as_ref(), job, stop),
+                        What::Init(_) | What::File => probe_job(resolver.as_ref(), job, stop),
+                    };
+                    Done::Probe(read.map(|(size, _)| size))
                 }
                 Work::Head { job, .. } => Done::Head(reads(stop).head(job)),
                 Work::Init { url, range, .. } => {
@@ -948,6 +967,8 @@ impl Run<'_> {
         }
         self.compared = compared;
         let size = match self.files.get(&file) {
+            // Déjà dit : aucune tête à y lire.
+            Some(FileState::Done(Err(_))) => return self.close(t, Starts::default()),
             Some(FileState::Done(Ok(Some(size)))) => *size,
             _ => u64::MAX,
         };
@@ -1104,10 +1125,22 @@ impl Run<'_> {
         }
         self.step(1);
         if r.is_err() {
-            return self.close(t, Starts::default());
+            return self.without_file(t, file);
         }
         self.plain.push_back(t);
         Some(())
+    }
+
+    /// Fichier de `t` injoignable, dit : il reste à lire son init, si le MPD le place ailleurs.
+    fn without_file(&mut self, t: usize, file: &Url) -> Option<()> {
+        let read = self.targets[t].read_init;
+        let segs = self.segments(self.targets[t].r).ok();
+        let init = segs.and_then(|s| init_of(&s, read));
+        if init.is_some_and(|(url, _)| url != *file) {
+            self.plain.push_back(t);
+            return Some(());
+        }
+        self.close(t, Starts::default())
     }
 
     fn index_unreachable(&mut self, t: usize, kind: &NetErrorKind, file: &Url) {
@@ -1203,7 +1236,7 @@ impl Run<'_> {
                 let out = read_or_stop(out)?;
                 let probed = out.as_ref().map(|_| None).map_err(Clone::clone);
                 if let Ok(i) = out {
-                    self.init_read(t, i);
+                    self.init_read(t, i, &url);
                 }
                 self.probed(What::Init(t), &url, probed)
             }
@@ -1238,7 +1271,7 @@ impl Run<'_> {
         } else {
             self.index_unreachable(t, &e.net_kind(), file);
             self.step(1);
-            self.close(t, Starts::default())
+            self.without_file(t, file)
         }
     }
 
@@ -1401,6 +1434,19 @@ impl Run<'_> {
         Some(n.min(most))
     }
 
+    /// Segment `rank` de `t` servi sans aucun octet, une lecture l'a confirmé.
+    fn empty_segment(&mut self, t: usize, rank: usize) {
+        let s = self.live.get(&t).and_then(|l| l.get(rank));
+        let number = s.as_ref().and_then(|s| s.number).unwrap_or(rank as u64);
+        let mut params = vec![("segment", Param::UInt(number))];
+        if let Some(s) = &s {
+            params.push(("uri", Param::Text(shown_url(&s.uri))));
+        }
+        let kind = (&DASH_SEGMENT_EMPTY, Severity::Error, sub::REACHABILITY);
+        let f = self.finding(t, s.and_then(|s| s.line), kind, params);
+        self.note(t, &f);
+    }
+
     /// Segment `rank` de `t` fini ; le dernier fait juger la Representation.
     fn segment_done(
         &mut self,
@@ -1409,6 +1455,9 @@ impl Run<'_> {
         size: Option<u64>,
         measured: Option<u64>,
     ) -> Option<()> {
+        if size == Some(0) {
+            self.empty_segment(t, rank);
+        }
         if let Some(live) = self.live.get_mut(&t) {
             live.sizes[rank] = size;
             if let Some(m) = live.measured.get_mut(rank) {

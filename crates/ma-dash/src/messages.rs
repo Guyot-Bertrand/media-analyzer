@@ -48,7 +48,8 @@ pub const DASH_MALFORMED_ATTRIBUTE: MsgDef = MsgDef {
     id: "dash-malformed-attribute",
     params: &["attribute", "value", "reason"],
 };
-/// Information : plus de [`crate::MAX_FINDINGS_PER_MESSAGE`] constats d'un même message.
+/// Plus de [`crate::MAX_FINDINGS_PER_MESSAGE`] constats d'un même message : information à la lecture
+/// du MPD ; au contrôle de fond, un par Representation, de la gravité la plus haute des messages tus.
 pub const DASH_FINDINGS_CAPPED: MsgDef = MsgDef {
     id: "dash-findings-capped",
     params: &["message", "omitted"],
@@ -87,9 +88,16 @@ pub const DASH_BASEURL_ALTERNATE: MsgDef = MsgDef {
     params: &["url"],
 };
 
-/// Erreur : attribut requis absent (`MPD@profiles`, `MPD@minBufferTime`, `MPD@mediaPresentationDuration`, `Representation@id`, `Representation@bandwidth`, `EventStream@schemeIdUri`).
+/// Erreur : attribut requis absent (`MPD@profiles`, `MPD@minBufferTime`, `MPD@mediaPresentationDuration`, `Representation@id`, `Representation@bandwidth`, `EventStream@schemeIdUri`, `InbandEventStream@schemeIdUri`, `S@d`).
 pub const DASH_MISSING_ATTRIBUTE: MsgDef = MsgDef {
     id: "dash-missing-attribute",
+    params: &["attribute"],
+};
+/// Information : attribut que l'application ne lit pas et qui change les segments désignés
+/// (`SegmentTemplate@endNumber`, `SegmentList@endNumber`, `S@n`, `S@k` : une fois par timeline) ; leur
+/// nombre ou leurs numéros peuvent être faux.
+pub const DASH_ATTRIBUTE_IGNORED: MsgDef = MsgDef {
+    id: "dash-attribute-ignored",
     params: &["attribute"],
 };
 /// Erreur : `@id` répété (`Period` du MPD, `AdaptationSet` ou `Representation` d'une `Period`).
@@ -122,7 +130,7 @@ pub const DASH_TIMELINE_OUTSIDE_PERIOD: MsgDef = MsgDef {
     id: "dash-timeline-outside-period",
     params: &["segment", "where"],
 };
-/// Avertissement : segment plus long que `MPD@maxSegmentDuration` (`segment` : numéro, 0 pour un modèle à `@duration`).
+/// Avertissement : segment plus long que `MPD@maxSegmentDuration` (`segment` : numéro, `@startNumber` pour un modèle à `@duration`, dont tous les segments ont cette durée).
 pub const DASH_SEGMENT_TOO_LONG: MsgDef = MsgDef {
     id: "dash-segment-too-long",
     params: &["segment"],
@@ -301,12 +309,12 @@ pub const DASH_SEGMENT_URIS_TOO_LARGE: MsgDef = MsgDef {
     id: "dash-segment-uris-too-large",
     params: &["limit"],
 };
-/// Information : fenêtre de numéros d'un direct à `$Number$` sans timeline, calculée à l'heure `now`.
+/// Information : fenêtre de numéros d'un direct (modèle à `@duration`, ou à timeline sans fin), calculée à l'heure `now`.
 pub const DASH_LIVE_WINDOW: MsgDef = MsgDef {
     id: "dash-live-window",
     params: &["now", "first", "last"],
 };
-/// Information : aucun segment dans la fenêtre d'un direct sans timeline à l'heure `now`. `reason` :
+/// Information : aucun segment dans la fenêtre d'un direct (mêmes modèles) à l'heure `now`. `reason` :
 /// `none` (Period pas commencée, déjà sortie de la fenêtre, ou horloge décalée), `undated`
 /// (`availabilityStartTime` absent : fenêtre incalculable).
 pub const DASH_LIVE_WINDOW_EMPTY: MsgDef = MsgDef {
@@ -342,6 +350,7 @@ pub const MESSAGES: &[MsgDef] = &[
     DASH_SEGMENT_COUNT_CAPPED,
     DASH_BASEURL_ALTERNATE,
     DASH_MISSING_ATTRIBUTE,
+    DASH_ATTRIBUTE_IGNORED,
     DASH_DUPLICATE_ID,
     DASH_NO_SEGMENT_INFO,
     DASH_TIMELINE_GAP,
@@ -403,6 +412,7 @@ const SUB_FAMILIES: &[(&str, &str)] = &[
     ("dash-segment-count-capped", sub::ADDRESSING),
     ("dash-baseurl-alternate", sub::ADDRESSING),
     ("dash-missing-attribute", sub::MPD),
+    ("dash-attribute-ignored", sub::ADDRESSING),
     ("dash-duplicate-id", sub::MPD),
     ("dash-no-segment-info", sub::ADDRESSING),
     ("dash-timeline-gap", sub::TIMELINE),

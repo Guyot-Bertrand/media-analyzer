@@ -681,6 +681,18 @@ Points ouverts à la clôture de la Tâche 18 (mesures : `21-mesures-m8d.md`) :
   - Date de programme prolongée vers l'avant seulement (z2-M11) : un `EXT-X-DATERANGE` placé avant le 1er `EXT-X-PROGRAM-DATE-TIME` est rangé à la ligne de sa balise.
   - Alignement : le numéro de discontinuité (RFC 8216 §6.3.2) n'entre pas dans l'appariement ; le décalage est cherché sur les instants seuls, sans effet quand aucun décalage n'est majoritaire (PTS remis à zéro à chaque segment).
   - Alignement, limite : des instants faux d'un nombre entier de segments ne se distinguent pas, par les seuls instants, d'un segment en plus ou d'une numérotation décalée ; ils ne donnent que l'information `hls-media-sequence-shifted` (relecture du lot 2, m4).
+- **Dette DASH (relecture finale, lot 3)**, non corrigée :
+  - Dernier segment calculé infime (z4-m1) : une Period un peu plus longue que la vidéo donne un segment de plus, dit injoignable. Le compte suit la norme ; non reproduit avec FFmpeg. À traiter si un vrai flux le montre.
+  - `scanType`, `audioSamplingRate` et `AudioChannelConfiguration` d'un `AdaptationSet` non hérités par ses Representations (z4-m3) : aucun contrôle ne les lit aujourd'hui ; **à corriger avant M9**.
+  - Period sans `@duration` suivie d'une Period sans `@start` (z4-m6) : durée 0, aucun segment, cause non nommée. Demande un constat de plus, sans faux résultat aujourd'hui.
+  - Attribut XML mal formé ou en double perdu sans constat, et `x:id` pris pour `id` s'il le précède (z4-m7) : touche toute la lecture des attributs, pour un MPD que les autres outils refusent.
+  - Règles de modèle et de profil cherchées à tout niveau, alors que le calcul s'arrête au type d'adressage du plus bas (z4-m9) : faux constat possible si un `SegmentTemplate` de Period surmonte un `SegmentBase`. Cas rare, demande de refaire l'héritage des contrôles.
+  - `Representation@id` en double dans un `AdaptationSet` (z4-m12) : le doublon est dit, mais les autres constats de la 2e sont pris pour des redites, et le chemin désigne la dernière. Demande un autre chemin, donc une autre clé partout.
+  - `sidx` cherché sans `@indexRange` dans les 64 premiers Kio (z4-m13) : introuvable derrière un `moov` plus gros. Change le nombre de lectures de l'ouverture.
+  - `variant_of` et `rendition_of` linéaires (z4-m14), et chemins gardés au-delà du plafond de messages (z4-m15) : lenteur et mémoire sur un MPD hostile seulement, dans les bornes de la lecture.
+  - Dérive : un message `dash-segment-misaligned` par segment dont l'écart change (T10 m3), dans la limite de 1 000 par Representation. Le regroupement d'une dérive relève de l'onglet Timing (M8f).
+  - `SegmentList` dont la timeline finit par `S r="-1"` dans une Period sans fin : un seul segment, sans fenêtre calculée. Combinaison jamais vue ; les adresses y sont listées.
+  - `@endNumber`, `S@n` et `S@k` sont dits ignorés (`dash-attribute-ignored`), pas pris en compte : le nombre ou les numéros des segments peuvent être faux.
 - **Table des variantes non virtualisée** : utilisable à 1 000 Representations (moins d'une seconde), pas à 10 000 (environ une minute par affichage).
 - **Campagne complète de mesures** : reportée à la Tâche 17 du plan M8f (décision du porteur, 2026-12-26) ; PERF.MP4.OPEN.01 (option B, indexation en moins de 200 ms) y est jugée.
 - **Limites acceptées de la copie locale (NET.DL.02, NET.DL.03)** : copie déplacée ensuite vers un dossier dont le nom contient « # » ou « ? » (« &…; » aussi pour un MPD) : plus confinée pour FFmpeg ; pour un MPD, destination dont le nom contient « & » ou « $$ » : FFmpeg peut lire un dossier voisin. Décrites dans `INSTALL.md` ; une réponse de fond est proposée en M15+ (noms fabriqués par l'application).

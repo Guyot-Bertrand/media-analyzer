@@ -795,6 +795,7 @@ dash-template-invalid = Invalid URL template: { $template }; no segment.
 dash-segment-count-capped = More than { $limit } segments: list capped.
 dash-baseurl-alternate = Alternate BaseURL not followed: { $url }.
 dash-missing-attribute = Required attribute missing: { $attribute }.
+dash-attribute-ignored = Unsupported attribute, ignored: { $attribute }. The computed segment count or numbers may be wrong.
 dash-duplicate-id = Repeated identifier: { $element }@id = { $id }.
 dash-no-segment-info = Representation without segment information or BaseURL: no segment.
 dash-timeline-gap = Gap of { $ticks } units ({ $ms } ms) in the SegmentTimeline before segment { $segment }.
@@ -857,7 +858,7 @@ dash-segment-count-mismatch = Video Representation with { $count } segments, aga
 dash-bitstream-switching-incompatible = bitstreamSwitching declared over different codec profiles: { $codecs }, incompatible initialisations (DASH-IF IOP)
 dash-live-window = Live window computed at { $now }: segments { $first } to { $last }.
 dash-live-window-empty = Live window computed at { $now }: { $reason ->
-    [undated] availabilityStartTime missing, no segment can be computed
+    [undated] availabilityStartTime missing, the window cannot be computed
    *[none] no segment available (Period not started yet, already out of the window, or machine clock off)
 }.
 dash-index-range-invalid = Unreadable sidx index (indexRange { $range ->
@@ -892,6 +893,8 @@ dash-rep-not-copied = Representation { $online ->
         [yes] read online: its segments are neither copied nor checked in the local copy
        *[no] not copied: none of its segments is in the local copy
     }.
+dash-segment-empty = Segment { $segment } empty: the server answers, but without a single byte.
+dash-init-unreadable = Initialization segment unreadable: the server answers, but these bytes are not the header of an MP4 (moov box missing or damaged).
 dash-segment-unreachable = Segment { $segment } unreachable: { $error ->
         [status] the server answered with HTTP status { $status }
         [timeout] timed out

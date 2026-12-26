@@ -321,14 +321,11 @@ impl<'a> Segments<'a> {
         Segmenter::new(self.model, self.base)
     }
 
-    /// Segments de `rep` : tous, ou ceux de la fenêtre d'un direct à `@duration`. `Err` :
+    /// Segments de `rep` : tous, ou ceux de la fenêtre d'un direct ([`ma_dash::live_segments`]). `Err` :
     /// adressage incalculable.
     fn of(&self, sg: &mut Segmenter<'_>, rep: RepRef) -> Result<SegmentIter, ()> {
         let segs = sg.segments(rep).map_err(|_| ())?;
-        Ok(match ma_dash::live_window(self.model, rep, self.now) {
-            Some(w) if segs.kind() == AddressingKind::TemplateNumber => segs.window(&w.numbers),
-            _ => segs,
-        })
+        Ok(ma_dash::live_segments(self.model, rep, segs, self.now).0)
     }
 }
 

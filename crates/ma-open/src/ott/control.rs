@@ -752,7 +752,7 @@ fn do_work(resolver: &dyn Resolver, work: &Work, stop: &AtomicBool) -> Outcome {
 
 /// [`probe_job`], où la taille 0 est celle d'un segment vide confirmé par une lecture (un serveur
 /// peut annoncer 0 octet à `HEAD` et servir le segment).
-fn probe_segment(resolver: &dyn Resolver, job: &Job, stop: &AtomicBool) -> Outcome {
+pub(super) fn probe_segment(resolver: &dyn Resolver, job: &Job, stop: &AtomicBool) -> Outcome {
     let (size, head) = probe_job(resolver, job, stop)?;
     if size != Some(0) || job.byterange.is_some() {
         return Ok((size, head));

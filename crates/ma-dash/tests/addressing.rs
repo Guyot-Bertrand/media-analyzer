@@ -1076,6 +1076,36 @@ fn faulty_media_range_is_an_invalid_entry() {
     }
 }
 
+/// `Initialization` sous un `SegmentTemplate` : sa plage est gardée, la ressource entière n'est pas
+/// l'init ; `@initialization` passe devant.
+#[covers("DASH.SEG.01")]
+#[test]
+fn init_element_of_a_template() {
+    let init = |attrs: &str, element: &str| {
+        let body = format!(
+            r#"<SegmentTemplate duration="2" media="s-$Number$.m4s" {attrs}>{element}</SegmentTemplate>"#
+        );
+        seg_iter(&one_rep("PT6S", &body, r#"id="v""#, "")).init()
+    };
+    let range = |start, end_incl| Some(ByteRange { start, end_incl });
+    let at = |uri: &str, r| Some((Url::parse(uri).unwrap(), r));
+    let of = r#"<Initialization sourceURL="i.mp4" range="0-99"/>"#;
+    assert_eq!(init("", of), at("http://h/a/i.mp4", range(0, 99)));
+    assert_eq!(
+        init("", r#"<Initialization range="0-99"/>"#),
+        at("http://h/a/m.mpd", range(0, 99))
+    );
+    assert_eq!(
+        init("", r#"<Initialization sourceURL="i.mp4"/>"#),
+        at("http://h/a/i.mp4", None)
+    );
+    assert_eq!(
+        init(r#"initialization="i-$RepresentationID$.mp4""#, of),
+        at("http://h/a/i-v.mp4", None)
+    );
+    assert_eq!(init("", "<Initialization/>"), None);
+}
+
 /// `Initialization@range` inutilisable : l'init reste déclaré, mais ne désigne rien.
 #[covers("DASH.SEG.03", "DASH.SEG.04")]
 #[test]
@@ -1083,6 +1113,7 @@ fn faulty_init_range_designates_nothing() {
     for body in [
         r#"<SegmentList duration="2"><Initialization sourceURL="i" range="9-1"/><SegmentURL media="a"/></SegmentList>"#,
         r#"<SegmentBase indexRange="5-9"><Initialization range="0-18446744073709551615"/></SegmentBase>"#,
+        r#"<SegmentTemplate duration="2" media="$Number$"><Initialization sourceURL="i" range="9-1"/></SegmentTemplate>"#,
     ] {
         let it = seg_iter(&one_rep("PT6S", body, r#"id="v""#, ""));
         let (uri, range) = it.init().expect("init déclaré");

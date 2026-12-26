@@ -117,14 +117,14 @@ pub struct Descriptor {
     pub id: Option<String>,
 }
 
-/// `ContentProtection` : `system_id` d'après `schemeIdUri` (`urn:uuid:…`), `default_kid` d'après
-/// `cenc:default_KID`, `pssh_system_ids` d'après chaque `cenc:pssh`.
+/// `ContentProtection` : `system_id` d'après `schemeIdUri` (`urn:uuid:…`), `default_kids` d'après
+/// `cenc:default_KID` (une liste d'UUID, d'ordinaire un seul), `pssh_system_ids` d'après chaque `cenc:pssh`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ContentProtection {
     pub pos: Pos,
     pub scheme: String,
     pub value: Option<String>,
-    pub default_kid: Option<[u8; 16]>,
+    pub default_kids: Vec<[u8; 16]>,
     pub system_id: Option<[u8; 16]>,
     pub pssh_system_ids: Vec<[u8; 16]>,
 }

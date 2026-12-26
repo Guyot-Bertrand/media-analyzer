@@ -11,7 +11,7 @@ use crate::messages::{
     DASH_CODECS_MISMATCH, DASH_FRAMERATE_MISMATCH, DASH_KID_MISMATCH, DASH_MIME_MISMATCH,
     DASH_PROTECTION_MISMATCH, DASH_RESOLUTION_MISMATCH, DASH_SAR_MISMATCH,
 };
-use crate::ott::control::{declared_video, fourcc};
+use crate::ott::control::{declared_video, fourcc, size_matches};
 use crate::ott::dash::Container;
 
 /// Constat à situer.
@@ -49,8 +49,16 @@ fn warning(def: &'static MsgDef, declared: String, measured: String) -> Fault {
     pair(def, Severity::Warning, sub::DECLARED, declared, measured)
 }
 
+/// Chiffrement des segments entiers (ISO/IEC 23009-4), init compris : les boîtes n'en disent rien.
+const SEA_SCHEME: &str = "urn:mpeg:dash:sea:2012";
+
+pub(super) fn is_sea(c: &ContentProtection) -> bool {
+    c.scheme.trim().eq_ignore_ascii_case(SEA_SCHEME)
+}
+
 /// `@codecs`, `@width`, `@height` et `@sar` de `r` contre `seen` ; ce qui manque d'un côté n'est pas
-/// jugé.
+/// jugé. `@width` et `@height` se comptent dans la grille de `@sar`, en pixels carrés sans lui (ISO/IEC
+/// 23009-1, table des attributs communs) : une image anamorphosée peut être déclarée étirée.
 pub(super) fn values(r: &Representation, seen: &Seen) -> Vec<Fault> {
     let mut out = Vec::new();
     let declared = r.codecs.as_deref();
@@ -73,7 +81,11 @@ pub(super) fn values(r: &Representation, seen: &Seen) -> Vec<Fault> {
         ));
     }
     if let Some((w, h)) = seen.resolution
-        && (r.width.is_some_and(|x| x != w) || r.height.is_some_and(|x| x != h))
+        && !size_matches(
+            (r.width.unwrap_or(w), r.height.unwrap_or(h)),
+            (w, h),
+            seen.sar.filter(|_| r.sar.is_none_or(|(n, d)| n == d)),
+        )
     {
         let text = |n: Option<u32>| n.map_or_else(|| "?".to_owned(), |n| n.to_string());
         let declared = format!("{}x{}", text(r.width), text(r.height));
@@ -144,7 +156,9 @@ pub(super) fn mime(declared: Option<&str>, seen: Container) -> Option<Fault> {
     })
 }
 
-/// `ContentProtection` effectifs `declared` contre les pistes vidéo et audio de `movie`.
+/// `ContentProtection` effectifs `declared` contre les pistes vidéo et audio de `movie` ; un
+/// chiffrement des segments entiers ([`is_sea`]) n'y laisse aucune trace : déclaré seul, il n'est pas
+/// jugé.
 pub(super) fn protection<'a>(
     declared: impl Iterator<Item = &'a ContentProtection> + Clone,
     movie: &Movie,
@@ -157,7 +171,12 @@ pub(super) fn protection<'a>(
         .peekable();
     entries.peek()?;
     let locked: Vec<_> = entries.filter_map(|e| e.protection.as_ref()).collect();
+    let sealed = declared.clone().any(is_sea);
+    let declared = declared.filter(|c| !is_sea(c));
     let announced = declared.clone().next().is_some();
+    if sealed && !announced {
+        return None;
+    }
     if announced == locked.is_empty() {
         return Some((
             (
@@ -168,7 +187,9 @@ pub(super) fn protection<'a>(
             vec![("declared", Param::Text(announced.to_string()))],
         ));
     }
-    let mpd: BTreeSet<_> = declared.filter_map(|c| c.default_kid).collect();
+    let mpd: BTreeSet<_> = declared
+        .flat_map(|c| c.default_kids.iter().copied())
+        .collect();
     let init: BTreeSet<_> = locked.iter().filter_map(|p| p.default_kid).collect();
     if mpd.is_empty() || init.is_empty() || !mpd.is_disjoint(&init) {
         return None;
@@ -205,6 +226,43 @@ mod tests {
         assert_eq!(p[1].1, Param::Text("25".to_owned()));
         let p = fault((50, 1), (1_001, 30_000)).unwrap();
         assert_eq!(p[1].1, Param::Text("29.97".to_owned()));
+    }
+
+    /// Image anamorphosée : sa taille codée, ou étirée en pixels carrés tant que `@sar` ne dit pas
+    /// autre chose ; un seul des deux attributs se juge seul.
+    #[covers("DASH.CHECK.08")]
+    #[test]
+    fn size_in_square_pixels() {
+        let fault = |declared: &str| {
+            let mpd = format!(
+                r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet><Representation {declared}/></AdaptationSet></Period></MPD>"#
+            );
+            let base = ma_dash::Url::parse("http://h/m.mpd").unwrap();
+            let (mpd, _) = ma_dash::parse_str(&mpd, &base).unwrap();
+            let r = &mpd.periods[0].adaptation_sets[0].representations[0];
+            let seen = Seen {
+                resolution: Some((720, 576)),
+                sar: Some((64, 45)),
+                ..Seen::default()
+            };
+            values(r, &seen)
+                .into_iter()
+                .map(|((def, ..), _)| def.id)
+                .collect::<Vec<_>>()
+        };
+        let size = "dash-resolution-mismatch";
+        for good in [
+            r#"width="720" height="576""#,
+            r#"width="1024" height="576""#,
+            r#"width="1024""#,
+            r#"width="720" height="576" sar="64:45""#,
+        ] {
+            assert_eq!(fault(good), [""; 0], "{good}");
+        }
+        assert_eq!(fault(r#"width="1000" height="576""#), [size]);
+        assert_eq!(fault(r#"height="500""#), [size]);
+        let stretched = r#"width="1024" height="576" sar="64:45""#;
+        assert_eq!(fault(stretched), [size]);
     }
 
     #[covers("DASH.CHECK.08")]

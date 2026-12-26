@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ma_dash::{
     AdaptationSet, AddressingKind, ContentKind, DateTime, Finding, LiveWindow, Mpd, MpdType,
-    RepRef, Representation, SegmentIter, SegmentRef, Segmenter, resolve_base,
+    RepRef, Representation, SegmentIter, SegmentRef, Segmenter, content_kind, resolve_base,
 };
 use url::Url;
 
@@ -21,7 +21,7 @@ pub enum Container {
     /// `WebM` (`mimeType` effectif de sous-type `webm`) : aucun lecteur, distinct pour ne jamais
     /// passer pour la suite d'un MP4.
     WebM,
-    /// MPEG-2 TS : `mimeType` effectif `video/mp2t`, ou MPD d'un profil `mp2t`.
+    /// MPEG-2 TS : `mimeType` effectif de sous-type `mp2t`, ou MPD d'un profil `mp2t`.
     Mp2t,
 }
 
@@ -47,22 +47,16 @@ pub struct DashModel {
 /// Nature d'une Representation : celle de son `AdaptationSet`, sinon son `mimeType` effectif.
 pub(crate) fn rep_kind(a: &AdaptationSet, r: &Representation) -> ContentKind {
     match a.kind {
-        ContentKind::Other => match r.mime_type.as_deref().and_then(|m| m.split('/').next()) {
-            Some("video") => ContentKind::Video,
-            Some("audio") => ContentKind::Audio,
-            Some("text") => ContentKind::Text,
-            Some("image") => ContentKind::Image,
-            _ => ContentKind::Other,
-        },
+        ContentKind::Other => content_kind(None, r.mime_type.as_deref(), r.codecs.as_deref()),
         k => k,
     }
 }
 
-/// `*/webm`, paramètres ignorés (`video/webm; codecs=vp9`).
-fn is_webm(mime: &str) -> bool {
+/// `*/sub`, paramètres ignorés (`video/webm; codecs=vp9`).
+fn has_subtype(mime: &str, sub: &str) -> bool {
     let kind = mime.split(';').next().unwrap_or(mime).trim();
     kind.rsplit_once('/')
-        .is_some_and(|(_, sub)| sub.eq_ignore_ascii_case("webm"))
+        .is_some_and(|(_, s)| s.eq_ignore_ascii_case(sub))
 }
 
 /// MPD d'un profil `mp2t`.
@@ -75,10 +69,10 @@ pub(crate) fn is_mp2t_profile(m: &Mpd) -> bool {
 /// Conteneur de `r` ([`DashModel::container`]), `mp2t` valant [`is_mp2t_profile`] : les profils,
 /// au nombre que le MPD veut, ne sont lus qu'une fois pour beaucoup de Representations.
 pub(crate) fn container_of(mp2t: bool, r: &Representation) -> Container {
-    let mime = r.mime_type.as_deref().map(str::trim);
-    if mp2t || mime.is_some_and(|m| m.eq_ignore_ascii_case("video/mp2t")) {
+    let is = |sub| r.mime_type.as_deref().is_some_and(|m| has_subtype(m, sub));
+    if mp2t || is("mp2t") {
         Container::Mp2t
-    } else if mime.is_some_and(is_webm) {
+    } else if is("webm") {
         Container::WebM
     } else {
         Container::Mp4
@@ -205,8 +199,9 @@ impl DashModel {
         })
     }
 
-    /// `segments_in` au moment `now` d'un direct (`None` : tous) : ceux d'un modèle à
-    /// `@duration` sont réduits à sa fenêtre, rendue avec eux (`DASH.LIVE.01`).
+    /// `segments_in` au moment `now` d'un direct (`None` : tous) : ceux d'un modèle à `@duration`,
+    /// ou à timeline sans fin, sont réduits à sa fenêtre, rendue avec eux (`DASH.LIVE.01`,
+    /// [`ma_dash::live_segments`]).
     ///
     /// # Errors
     /// Ceux de [`ma_dash::segments`].
@@ -217,11 +212,12 @@ impl DashModel {
         now: Option<DateTime>,
     ) -> Result<(DashSegments, Option<LiveWindow>), Finding> {
         let mut s = self.segments_in(sg, r)?;
-        let window = now
-            .filter(|_| s.kind() == AddressingKind::TemplateNumber)
-            .and_then(|now| ma_dash::live_window(&self.mpd, r, now));
+        let Some(now) = now else {
+            return Ok((s, None));
+        };
+        let (inner, window) = ma_dash::live_segments(&self.mpd, r, s.inner, now);
+        s.inner = inner;
         if let Some(w) = &window {
-            s.inner = s.inner.window(&w.numbers);
             s.windowed = true;
             s.growing = !w.ended;
         }
@@ -306,10 +302,10 @@ impl DashSegments {
         self.growing
     }
 
-    /// Vrai si le 1er segment d'un modèle à `@duration` est aussi celui de la Period.
+    /// Vrai si le 1er segment est aussi celui de la Period.
     #[must_use]
     pub(crate) fn starts_period(&self) -> bool {
-        self.inner.room().0 == Some(0)
+        self.declared_start(0).is_some_and(|ns| ns <= 0)
     }
 
     /// Durée déclarée du segment `rank`, en unités du `timescale` de

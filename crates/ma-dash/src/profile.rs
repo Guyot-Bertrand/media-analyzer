@@ -5,7 +5,7 @@ use ma_core::Severity;
 
 use crate::messages::{DASH_PROFILE_UNKNOWN, DASH_PROFILE_VIOLATION};
 use crate::rules::{Emit, text};
-use crate::{ElementPath, Mpd, Pos};
+use crate::{ContentKind, ElementPath, Mpd, Pos};
 
 /// Profils ISO/IEC 23009-1 et DASH-IF reconnus.
 pub const KNOWN_PROFILES: &[&str] = &[
@@ -63,6 +63,11 @@ pub(crate) fn check(mpd: &Mpd, emit: &mut Emit<'_>) {
     for period in &mpd.periods {
         for a in &period.adaptation_sets {
             for r in &a.representations {
+                // Les règles de segment d'un profil visent les médias : des sous-titres en un seul
+                // fichier texte ne les enfreignent pas.
+                if !matches!(a.kind, ContentKind::Video | ContentKind::Audio) {
+                    continue;
+                }
                 let levels = [&r.segment_info, &a.segment_info, &period.segment_info];
                 let template = levels.iter().any(|l| l.template.is_some());
                 let list = levels.iter().any(|l| l.list.is_some());

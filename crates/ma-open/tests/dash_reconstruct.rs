@@ -644,6 +644,24 @@ fn remote_mpd_never_probes_a_file() {
     assert!(found(&events, 0).is_none_or(|r| r.is_empty()));
 }
 
+/// Un motif n'est jamais une adresse refusée, même sans segment à lui comparer (`@duration`, Period
+/// sans fin).
+#[covers("DASH.RECON.01")]
+#[test]
+fn a_refused_address_makes_no_pattern() {
+    let of = |media: &str| {
+        let info = format!(r#"<SegmentTemplate duration="2" media="{media}"/>"#);
+        let env = inline("", &period(r#"start="PT0S""#, &info));
+        let m = env.manifest();
+        template_pattern(m.dash().unwrap(), rep(0)).map_err(|m| m.id)
+    };
+    assert!(of("s-$Number$.m4s").is_ok());
+    assert_eq!(
+        of("file:///home/demo/s-$Number$.m4s"),
+        Err("dash-reconstruct-no-pattern")
+    );
+}
+
 #[covers("DASH.RECON.01", "DASH.CHECK.12")]
 #[test]
 fn at_most_four_probes_at_once() {
@@ -744,6 +762,45 @@ fn window_from_clock() {
     assert_eq!((rows.len(), frames), (6, 300));
     let numbers: Vec<_> = rows.iter().map(|r| r.dash.unwrap().number).collect();
     assert_eq!(numbers, (1..=6).map(Some).collect::<Vec<_>>());
+}
+
+/// `SegmentTimeline` dont le dernier `S` se répète sans fin (`r="-1"`), Period sans durée : les
+/// segments sont ceux de la fenêtre à l'heure du contrôle, pas le seul 1er de la diffusion.
+#[covers("DASH.LIVE.01", "DASH.SEG.02")]
+#[test]
+fn window_of_an_open_timeline() {
+    let info = timeline("s-$Number$.m4s", 1, r#"<S t="0" d="180000" r="-1"/>"#);
+    let env = inline(
+        r#"timeShiftBufferDepth="PT60S""#,
+        &period(r#"start="PT0S""#, &info),
+    );
+    let m = env.manifest();
+    let now = parse_datetime("2026-01-01T01:00:00Z").unwrap();
+    assert_eq!(
+        live_window(m.dash().unwrap(), rep(0), now),
+        Some(1771..1801)
+    );
+    let events = env.run("2026-01-01T01:00:00Z");
+    let msgs = messages(&events);
+    let w = with_id(&msgs, "dash-live-window");
+    assert_eq!(w.len(), 1, "{msgs:#?}");
+    assert_eq!(
+        (uint(w[0], "first"), uint(w[0], "last")),
+        (Some(1771), Some(1800))
+    );
+    // Le 1er segment de la diffusion a quitté le serveur : jamais demandé.
+    let asked = [env.asked("HEAD"), env.asked("GET")].concat();
+    assert!(!asked.contains(&"/s-1.m4s".to_owned()), "{asked:?}");
+    assert!(asked.contains(&"/s-1800.m4s".to_owned()), "{asked:?}");
+
+    // Sans `availabilityStartTime`, la suite ouverte ne se calcule pas : dit.
+    let path = env.dir.path().join("manifest.mpd");
+    let mpd = std::fs::read_to_string(&path).unwrap();
+    let mpd = mpd.replace(r#"availabilityStartTime="2026-01-01T00:00:00Z""#, "");
+    std::fs::write(path, mpd).unwrap();
+    let msgs = messages(&env.run("2026-01-01T01:00:00Z"));
+    let said = with_id(&msgs, "dash-live-window-empty");
+    assert_eq!((said.len(), text(said[0], "reason")), (1, Some("undated")));
 }
 
 /// Horloge en retard sur `availabilityStartTime` : fenêtre vide, dite, et rien n'est demandé hors

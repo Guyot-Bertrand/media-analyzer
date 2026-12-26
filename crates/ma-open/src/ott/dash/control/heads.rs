@@ -19,15 +19,16 @@ use std::sync::Arc;
 use ma_core::{Codec, MsgDef, Param, Severity};
 use ma_dash::messages::DASH_BITSTREAM_SWITCHING_INCOMPATIBLE;
 use ma_dash::{Finding, sub};
+use url::Url;
 
 use super::align::{Shift, Shifts, Start, Starts, declared_offset, measured_offset};
 use super::declared::{self, Seen};
 use super::head::{Head, Init};
 use super::{Container, DashSegments, NS, Run, locate};
-use crate::messages::{DASH_SEGMENT_MISALIGNED, DASH_SEGMENT_NOT_SAP};
+use crate::messages::{DASH_INIT_UNREADABLE, DASH_SEGMENT_MISALIGNED, DASH_SEGMENT_NOT_SAP};
 use crate::ott::control::ticks_ms;
 use crate::ott::head_probe::{InitDecl, ts_diff};
-use crate::ott::{ControlEvent, InitInfo};
+use crate::ott::{ControlEvent, InitInfo, shown_url};
 
 /// Tolérance (ticks à 90 kHz) sans réglage ni durée d'image : 20 ms
 /// ([`crate::ott::DEFAULT_ALIGN_TOLERANCE_MS`]).
@@ -234,8 +235,14 @@ impl Run<'_> {
         }
     }
 
-    /// Init lu de `t` : protection, valeurs déclarées.
-    pub(super) fn init_read(&mut self, t: usize, i: Init) {
+    /// Init lu de `t` à `url` : protection, valeurs déclarées, ou illisible (`dash-init-unreadable`)
+    /// si le MPD le déclare et ne le dit pas chiffré.
+    pub(super) fn init_read(&mut self, t: usize, i: Init, url: &Url) {
+        if i.unreadable && self.init_in_clear(t) {
+            let kind = (&DASH_INIT_UNREADABLE, Severity::Error, sub::REACHABILITY);
+            let uri = ("uri", Param::Text(shown_url(url)));
+            self.faults(t, [(kind, vec![uri])]);
+        }
         self.cut_inits += u64::from(i.cut);
         self.targets[t].no_range = i.unranged;
         let Some(movie) = i.movie else { return };
@@ -246,6 +253,14 @@ impl Run<'_> {
             self.judge_init(t, &info);
             self.targets[t].init = Some(Arc::new(info));
         }
+    }
+
+    /// Vrai si le MPD déclare l'init de `t`, sans dire ses segments chiffrés entiers.
+    fn init_in_clear(&mut self, t: usize) -> bool {
+        let r = self.targets[t].r;
+        let own = &self.m.rep(r).content_protection;
+        let mut all = self.m.set(r).content_protection.iter().chain(own);
+        !all.any(declared::is_sea) && self.segments(r).is_ok_and(|s| s.init().is_some())
     }
 
     fn judge_protection(&mut self, t: usize, movie: &ma_bmff::Movie) {
@@ -389,7 +404,8 @@ impl Run<'_> {
     /// incompatibles ont été dits à l'ouverture.
     fn judge_switching(&mut self, g: usize) {
         let mut profiles = std::mem::take(&mut self.sets[g].profiles);
-        let set = self.m.set(self.targets[self.sets[g].members[0]].r);
+        let first = self.targets[self.sets[g].members[0]].r;
+        let set = self.m.set(first);
         if set.bitstream_switching != Some(true)
             || profiles.len() < 2
             || ma_dash::mixed_profiles(set).is_some()
@@ -406,7 +422,7 @@ impl Run<'_> {
             sub_family: ma_dash::messages::sub_family(def),
             params: vec![("codecs", Param::Text(names.join(",")))],
         };
-        if self.capped.admit(def.id) {
+        if self.capped.admit(first, def.id, f.severity) {
             (self.sink)(ControlEvent::Message(locate(self.m, &f)));
         }
     }

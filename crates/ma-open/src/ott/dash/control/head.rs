@@ -46,7 +46,7 @@ pub(super) struct HeadJob {
 /// Ce que dit la tête d'un segment ; ses octets ne sont pas gardés.
 #[derive(Default)]
 pub(super) struct Head {
-    /// Taille du segment, si le serveur la donne.
+    /// Taille du segment, si le serveur la donne ; 0 : lu, et sans aucun octet.
     pub(super) size: Option<u64>,
     /// Durée en nanosecondes ([`head_duration`]).
     pub(super) duration: Option<u64>,
@@ -68,6 +68,8 @@ pub(super) struct Init {
     pub(super) cut: bool,
     /// Plage d'un serveur qui ignore `Range` ([`Head::unranged`]).
     pub(super) unranged: bool,
+    /// Lu, et ce n'est pas l'en-tête d'un MP4 : sans `moov` lisible avant les données ou la fin.
+    pub(super) unreadable: bool,
 }
 
 fn is_kind(e: &IoError, k: &NetErrorKind) -> bool {
@@ -135,15 +137,20 @@ impl Reads<'_> {
             }
             // Ressource vide : aucune plage n'y est satisfaisable.
             Err(e) if job.range.is_none() && is_kind(&e, &NetErrorKind::Status(416)) => {
-                out.size = self.size(&job.url)?;
+                out.size = self.size(&job.url)?.or(Some(0));
                 return Ok(out);
             }
             Err(e) => return Err(e),
         };
         // Jamais plus que demandé (résolveur hostile).
         buf.truncate(usize::try_from(first).unwrap_or(usize::MAX));
+        if job.range.is_none() && buf.is_empty() {
+            out.size = Some(0);
+            return Ok(out);
+        }
         if out.size.is_none() {
-            out.size = self.size(&job.url)?;
+            // « 0 » contredit les octets lus : inconnue.
+            out.size = self.size(&job.url)?.filter(|&s| s > 0);
         }
         if job.measure {
             out.duration = out.size.and_then(|s| head_duration(&buf, s));
@@ -232,7 +239,7 @@ impl Reads<'_> {
         let (base, len) = range.map_or((0, None), |r| (r.offset, Some(r.len)));
         let most = len.map_or(MAX_INIT_BYTES, |l| l.min(MAX_INIT_BYTES));
         let mut bytes = Vec::new();
-        let mut unranged = false;
+        let (mut unranged, mut refused) = (false, false);
         let mut want = most.min(HEAD_PROBE_FIRST);
         while (bytes.len() as u64) < want {
             let from = bytes.len() as u64;
@@ -244,7 +251,7 @@ impl Reads<'_> {
                     bytes.extend_from_slice(&h.bytes[..h.bytes.len().min(room)]);
                 }
                 Err(e) if range.is_some() && is_kind(&e, &NetErrorKind::TooLarge) => {
-                    unranged = true;
+                    (unranged, refused) = (true, true);
                     break;
                 }
                 // Ressource vide, ou finie juste à la lecture précédente.
@@ -257,6 +264,7 @@ impl Reads<'_> {
             }
             if let Ok(movie) = own_movie(&bytes) {
                 return Ok(Init {
+                    unreadable: movie.is_none(),
                     movie,
                     cut: false,
                     unranged,
@@ -269,10 +277,12 @@ impl Reads<'_> {
                 break;
             }
         }
+        let cut = bytes.len() as u64 == MAX_INIT_BYTES;
         Ok(Init {
             movie: None,
-            cut: bytes.len() as u64 == MAX_INIT_BYTES,
+            cut,
             unranged,
+            unreadable: !cut && !refused,
         })
     }
 }
