@@ -10,11 +10,11 @@
 
 **Spec :** `docs/superpowers/specs/2026-12-25-m8e-conformite-video-design.md` (validée le 2026-12-25). Exigences : `requirements/m8/conformite-video.yaml` (44, dont `PERF.CONF.01` en draft). Maquettes : `docs/design/HANDOFF.md`, section M8e.
 
-**Point de départ :** plan écrit le 2026-12-25 pendant la Tâche 8 de M8d (`feat/m8d` à 34cab80). **Exécution après la fusion de M8d** ; la Tâche 0 recale les noms. Les numéros de ligne ne sont que des repères.
+**Point de départ :** plan écrit le 2026-12-25 pendant la Tâche 8 de M8d (`feat/m8d` à 34cab80). **Recalé le 2026-12-27** sur `main` à f5adc0e8 (M8d fusionné en 4736a04c, version 0.9.1) : voir « Recalage », en fin de plan, qui l'emporte sur le reste du texte. Les numéros de ligne ne sont que des repères.
 
 ## Contraintes globales
 
-- Branche `feat/m8e` depuis `main` après la fusion de M8d. Ni poussée, ni fusion, ni étiquette, ni publication sans l'accord du porteur.
+- Branche `feat/m8e`, créée depuis `main` (f5adc0e8). Ni poussée, ni fusion, ni étiquette, ni publication sans l'accord du porteur.
 - `unsafe_code = "forbid"` hors de `ma-ffmpeg` ; GPL-3.0-or-later. `ma-conform` ne dépend que de `ma-core`, `ma-bits`, `ma-h264`, `ma-h265`, `ma-mpeg2v`, `ma-es`.
 - **Le moteur n'émet aucun texte.** Messages : `MsgDef`, textes dans `locales/{fr,en}/engine.ftl` ; interface dans `ui.ftl`. Français : U+00A0 avant « : », U+202F avant « ; », apostrophe ASCII. `cargo xtask i18n check` vert.
 - **Gravité** : obligation de la norme non tenue = `Error` ; recommandation non suivie = `Warning` ; fait utile sans exigence = `Info`. Seules exceptions : celles écrites au catalogue ci-dessous.
@@ -26,7 +26,7 @@
 - Interface : deux thèmes, règle de focus unique, 1366 × 768 ; tests d'interface sous `xvfb-run -a` seulement.
 - Tests en local, sans Internet, sous `timeout` ; ciblés pendant les tâches ; CI complète à la Tâche 18 seulement. Disque : veille sous 50 Go.
 - `#[covers("ID")]` ou `covers("ID", …)` sur chaque test d'exigence. Seule la Tâche 18 passe une exigence à `implemented`.
-- Aucune identité réelle, aucun chemin `/home/<utilisateur>`. Commits par chemins explicites, terminés par `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`.
+- Aucune identité réelle, aucun chemin `/home/<utilisateur>`. Commits par chemins explicites, terminés par `Co-Authored-By: <nom du modèle> <noreply@anthropic.com>` : **chaque agent met le nom de son propre modèle**, pas celui d'un exemple.
 
 ## Points d'attention pour la revue
 
@@ -42,10 +42,10 @@
 - **P2 · Lancement.** `conformance.auto` (vrai par défaut) lance la passe après l'indexation, même si `analysis.launch` vaut `Auto` sans décodage matériel. `analysis.launch = OnDemand`, choisi explicitement, l'emporte.
 - **P3 · Une séquence** est délimitée par le contenu du SPS et du VPS actifs (en-tête et extensions de séquence en MPEG-2). Le PPS n'en ouvre pas (point 2) ; ses champs sont lus dans le PPS actif de la première image de la séquence.
 - **P4 · Verdict d'une ligne** : chaque règle nomme le fait qu'elle juge. `erreur` ou `avertissement` = pire gravité de ses messages ; sinon `en attente` si une règle active n'a pas fini ; sinon `non déclaré` si la valeur est absente ; sinon `conforme` si au moins une règle active s'est appliquée ; sinon `sans objet`. Les règles `syn-*` existantes comptent pour le fait dont elles jugent le champ.
-- **P5 · Ordre des unités H.264** : un SPS, un PPS ou une SEI placé après une slice ouvre par définition une nouvelle access unit (H.264 §7.4.1.2.3). La faute se voit donc comme une access unit sans image complète ou un PPS indisponible, et le message le dit ainsi.
-- **P6 · Débit mesuré** : octets des access units sur 1 s glissante de temps de décodage (`SlidingMax` de `ma-bmff` déplacé dans `ma-core`), pour tout conteneur ; ES sans temps : cadence déclarée ; cadence inconnue : non mesuré.
+- **P5 · Ordre des unités H.264** : un SPS, un PPS ou une SEI placé après une slice ouvre par définition une nouvelle access unit (H.264 §7.4.1.2.3). La faute se voit donc comme une access unit dont l'image est incomplète ou un PPS indisponible, et le message le dit ainsi. Le découpeur ne rend jamais d'access unit sans slice : `vid-order-incomplete-au` se lève quand la **première slice d'une image a `first_mb_in_slice` ≠ 0** (hors début de flux, après une coupure, access unit endommagée, ou Baseline et Extended, où l'ordre des slices est libre). Une SEI placée après l'unique slice d'une image est, par définition, en tête de l'image suivante : rien à signaler.
+- **P6 · Débit mesuré** : octets des access units sur 1 s glissante de temps de décodage (`SlidingMax` de `ma-bmff` déplacé dans `ma-core`, complété de l'instant du maximum), pour tout conteneur ; ES sans temps : cadence déclarée ; cadence inconnue : non mesuré.
 - **P7 · Dolby Vision, HDR10+** : octets construits seulement (aucun fichier réel).
-- **P8 · `SeqInfo`** garde sa forme et ses valeurs ; il est calculé depuis les faits.
+- **P8 · `SeqInfo`** garde sa forme et ses valeurs ; il est calculé depuis les faits. **Seule exception** : la cadence d'un HEVC à `field_seq_flag` = 1, divisée par deux (`SYN.HEVC.FIELD.01` ; `ma_h265::seq_info` ignore ce drapeau aujourd'hui).
 
 ## Catalogue des règles
 
@@ -54,7 +54,7 @@ Identifiants `vid-*`, `Family::Video`. **P** : jugée sur les paramètres de la 
 | Sous-famille | Règle | Codec | Gravité | Quand | Clause |
 |---|---|---|---|---|---|
 | `order` | `vid-order-aud` (AUD ailleurs qu'en tête, ou en double) | AVC, HEVC | Error | F | H.264 §7.4.1.2.3, H.265 §7.4.2.4.4 |
-| | `vid-order-incomplete-au` (access unit sans image, P5) | AVC | Error | F | H.264 §7.4.1.2.3 |
+| | `vid-order-incomplete-au` (première slice qui ne commence pas l'image, P5) | AVC | Error | F | H.264 §7.4.1.2.3 |
 | | `vid-order-param-unavailable` (slice dont le SPS ou PPS n'est pas encore reçu, hors début de flux) | AVC, HEVC | Error | F | H.264 §7.4.1.2.1, H.265 §7.4.2.4.2 |
 | | `vid-order-buffering-period` (pas en première SEI) | AVC | Error | F | H.264 §7.4.1.2.3 |
 | | `vid-order-prefix-late`, `vid-order-suffix-early` | HEVC | Error | F | H.265 §7.4.2.4.4 |
@@ -81,6 +81,8 @@ Identifiants `vid-*`, `Family::Video`. **P** : jugée sur les paramètres de la 
 | | `vid-dvb-format` (`nearest`, `field`) | tous | Error | P | §5.1 à §5.7, §5.14.2 à §5.14.4 |
 | | `vid-dvb-colour`, `vid-dvb-range`, `vid-dvb-hlg-sei` | HEVC | Error | P | §5.14.1.5, §5.14.4.4.2.1 |
 | | `vid-dvb-chroma-loc` | HEVC absente : Error ; AVC absente ou type déconseillé : Warning | | P | §5.5.3.3, §5.14.1.5.4 |
+
+Hors de `ConfRule` (ni fait, ni verdict), émis par la passe de `ma-open`, `Family::Video`, sous-famille « index » (TS, ES) ou « mp4 » comme les messages existants, Info : `vid-pass-encrypted` (piste chiffrée non contrôlée), `vid-pass-au-skipped` (`count`, `reason` : trop grande, illisible, hors de l'index), `vid-pass-truncated` (`what` : séquences ou unités au-delà de la borne).
 
 ## Limites de niveau (vérifiées dans les textes le 2026-12-25)
 
@@ -155,15 +157,15 @@ Largeur et hauteur ≤ √(8 × MaxLumaPs). CTB de 32 ou 64 dès le niveau 5. DP
 
 **Fichiers :** ce plan ; `docs/05-*.md` (feuille de route).
 
-- [ ] Créer `feat/m8e` depuis `main`. Vérifier par `grep` chaque nom cité dans les blocs « Interfaces » et corriger le plan ; vérifier la version du schéma (`SCHEMA_VERSION`) et les noms de M8d (`open_representation`, codec par init de la Tâche 8b).
-- [ ] Relire les conflits entre tâches ; les écrire dans une section « Recalage ». Espace disque ≥ 50 Go.
-- [ ] Commit `docs(m8e): plan recalé après M8d`.
+- [x] Créer `feat/m8e` depuis `main`. Vérifier par `grep` chaque nom cité dans les blocs « Interfaces » et corriger le plan ; vérifier la version du schéma (`SCHEMA_VERSION`) et les noms de M8d (`open_representation`, codec par init de la Tâche 8b).
+- [x] Relire les conflits entre tâches ; les écrire dans une section « Recalage ». Espace disque ≥ 50 Go (316 Go).
+- [x] Commit `docs(m8e): plan recalé après M8d`.
 
 ### Task 1: corpus M8e
 
-**Fichiers :** `corpus/manifest.toml` ; `xtask/src/corpus.rs` (`x265_params`, `color_args`, `derive_syntax_error` ou une fonction sœur `derive_conformance`) ; `xtask/src/inject.rs` (`Inject::RandomAccessClear`).
+**Fichiers :** `corpus/manifest.toml` ; `xtask/src/corpus.rs` (`x265_params`, `color_args`, `derive_syntax_error` ou une fonction sœur `derive_conformance`) ; `xtask/src/inject.rs` (`Inject::RandomAccessClear`) ; `crates/ma-testkit/src/corpus.rs` (`CorpusEntry`).
 
-**Interfaces :** produit les entrées ci-dessous et le champ `clean = true` de `[[file]]` (`CorpusEntry.clean: bool`), liste des flux sains de `VCONF.CLEAN.01`.
+**Interfaces :** produit les entrées ci-dessous et le champ `clean = true` de `[[file]]` (`CorpusEntry.clean: bool`, et le même champ dans `Entry` de `xtask/src/corpus.rs` : les deux structures lisent le manifeste), liste des flux sains de `VCONF.CLEAN.01`. Produit aussi `[[file.conf_expect]]` (`ConfExpected { id, count, frame: Option<u32>, field: Option<String> }`), sur le modèle de `mp4_expect` et `dash_expect` : `[[file.expect]]` est réservé aux occurrences TR 101 290 et `[[file.syntax]]` à la famille Syntaxe.
 
 | Entrée | Recette |
 |---|---|
@@ -179,20 +181,21 @@ Largeur et hauteur ≤ √(8 × MaxLumaPs). CTB de 32 ou 64 dès le niveau 5. DP
 | `ts_no_aud`, `ts_no_rai`, `ts_rap_6s`, `ts_rap_mean_3s` | AUD retirés ; indicateur effacé ; GOP de 6 s ; GOP de 3 s |
 | `h264_pts_swapped`, `h264_dup_poc` | deux PTS échangés ; `pic_order_cnt_lsb` retouché |
 | `h264_aud_late`, `h264_eos_middle`, `hevc_suffix_early` | unités déplacées |
-| `h264_two_sequences`, `ts_two_videos` | 720p puis 1080p ; deux vidéos dans un programme |
-| `conf_level.mp4`, `conf_level_frag.mp4` | `h264_level_rate` remuxé |
+| `h264_two_sequences` | 720p puis 1080p (`h264_size_change`, 320 × 240 puis 160 × 120, reste tel quel) |
+| `ts_two_videos` | **existe déjà** (deux vidéos H.264, un programme) : réutilisée, non recréée |
+| `conf_level`, `conf_level_frag` (fichiers `.mp4`) | `h264_level_rate` remuxé |
 
 - [ ] **Étape 1 :** tests xtask : `rai_cleared_only_on_video_pid` ; `x265_hdr_params_written` (chaîne exacte `master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=1000,400`) ; `clean_entries_have_no_injection`. ÉCHEC attendu.
 - [ ] **Étape 2 :** implémenter ; générer sous `timeout`, vérifier avec ffprobe ; entrées de moins de 5 Mo sauf besoin écrit.
-- [ ] **Étape 3 :** `cargo nextest run -p xtask`, `corpus_align` ; commit `test(corpus): cas de conformité vidéo, HDR et HEVC entrelacé`.
+- [ ] **Étape 3 :** `cargo nextest run -p xtask -p ma-testkit`, puis `cargo nextest run -p ma-ts --test corpus_align` ; commit `test(corpus): cas de conformité vidéo, HDR et HEVC entrelacé`.
 
 ### Task 2: champs gardés par les analyseurs
 
-**Fichiers :** `crates/ma-h264/src/{lib,vui,pps,sps}.rs`, `crates/ma-h265/src/{lib,vui,sps,pps}.rs`, `crates/ma-mpeg2v/src/{lib,sequence}.rs` et leurs `tests.rs`. Prépare `SHEET.FACT.01`, `VCONF.LEVEL.*` ; couvre `SYN.HEVC.RANGE.01`.
+**Fichiers :** `crates/ma-h264/src/{lib,vui,pps,sps}.rs`, `crates/ma-h265/src/{lib,vps,vui,sps,pps,rules}.rs`, `crates/ma-core/src/{facts,lib}.rs` (créer `facts.rs` avec `HrdRate`, complété en Tâche 5), `locales/{fr,en}/engine.ftl`, `crates/ma-mpeg2v/src/{lib,sequence}.rs` et leurs `tests.rs`. Prépare `SHEET.FACT.01`, `VCONF.LEVEL.*` ; couvre `SYN.HEVC.RANGE.01`.
 
 **Interfaces, produit :**
 ```rust
-// ma-core
+// ma-core::facts
 pub struct HrdRate { pub bit_rate: u64, pub cpb_size: u64, pub cbr: bool }           // par SchedSelIdx, bits/s et bits
 // ma-h264
 Hrd { …, pub rates: Vec<HrdRate>, }                                                   // ≤ 32
@@ -211,20 +214,24 @@ Sequence { …, pub vbv_buffer_size: u32 /* valeur × 16 384 bits */, pub colour
 
 ### Task 3: SEI HDR, T.35, horodatage, Dolby Vision
 
-**Fichiers :** `crates/ma-bits/src/{sei,userdata}.rs` ; `crates/ma-h264/src/{sei,nal}.rs`, `crates/ma-h265/src/{sei,nal}.rs` ; `crates/ma-ts/src/tables.rs` (lecture du descripteur) ; `crates/ma-bmff/src/config.rs`. Couvre `SYN.SEI.01`, `SYN.SEI.02`, `SYN.SEI.03`, `SYN.DOVI.01`, `VCONF.ROBUST.01` (SEI).
+**Fichiers :** `crates/ma-bits/src/{sei,userdata}.rs` ; `crates/ma-h264/src/{sei,nal}.rs`, `crates/ma-h265/src/{sei,nal}.rs` ; `crates/ma-ts/src/tables.rs` (lecture du descripteur) ; `crates/ma-bmff/src/{config,sample_entry,registry}.rs` ; créer `crates/ma-core/src/hdr.rs`. Couvre `SYN.SEI.01`, `SYN.SEI.02`, `SYN.SEI.03`, `SYN.DOVI.01`, `VCONF.ROBUST.01` (SEI).
 
-**Interfaces, produit (`ma-core/src/hdr.rs`) :**
+**Interfaces, produit (`ma-core/src/hdr.rs`, sauf mention) :**
 ```rust
 pub struct Mastering { pub primaries: [(u16, u16); 3] /* V, B, R */, pub white: (u16, u16), pub max_luminance: u32, pub min_luminance: u32 } // unités de 0,0001 cd/m²
 pub struct ContentLight { pub max_cll: u16, pub max_fall: u16 }
 pub struct DoviConfig { pub profile: u8, pub level: u8, pub rpu: bool, pub el: bool, pub bl: bool, pub compatibility: u8 }
 pub struct CcCount { pub total: u8, pub cea608: u8, pub dtvcc: u8 }
-pub enum UserData { Afd { … }, Bars(BarData), Captions(CcCount), Hdr10Plus { application_version: u8, windows: u8 }, Other { country: u8, provider: Option<u16> } }
+pub struct BarData { pub top: Option<u16>, pub bottom: Option<u16>, pub left: Option<u16>, pub right: Option<u16> }   // lignes ou colonnes, ATSC A/53
+// ma_bits::userdata : l'énumération existante est complétée (elle sert aussi à MPEG-2, qui n'a pas de code de pays)
+pub enum UserData { Afd { active_format: Option<u8> }, Bars(BarData), Captions(CcCount), Hdr10Plus { application_version: u8, windows: u8 }, Other { country: Option<u8>, provider: Option<u16> } }
 // SeiInfo (AVC, HEVC) : mastering, content_light, alternative_transfer: Option<u8>, hdr10plus: bool, pic_struct: Option<u8>
 // Unit::DolbyVision { rpu: bool } : HEVC 62 (RPU) et 63 (couche d'amélioration), AVC 28
-pub fn parse_dovi_config(b: &[u8]) -> Option<DoviConfig>;   // dvcC / dvvC
-pub fn dovi_descriptor(d: &Descriptor) -> Option<DoviConfig>; // 0xB0
+pub fn parse_dovi_config(b: &[u8]) -> Option<DoviConfig>;   // ma-bmff, dvcC / dvvC
+pub fn dovi_descriptor(d: &Descriptor) -> Option<DoviConfig>; // ma-ts, 0xB0
+// ma-bmff : SampleEntry.dovi: Option<DoviConfig>
 ```
+L'horodatage de `pic_timing` H.264 est déjà décodé (`SeiInfo.timecode`) : `SYN.SEI.03` ne demande que ses tests et son interprétation. **Dette z3-m5 de M8d** : `sample_entry.rs` lit aussi `dvh1`, `dvhe` (config `hvcC`) et `dva1`, `dvav` (config `avcC`), sinon une vidéo Dolby Vision en MP4 n'est ni indexée ni contrôlée ; test `dolby_vision_entries_read`, sur octets construits.
 
 - [ ] **Étape 1 :** tests : valeurs exactes de `hevc_hdr10` ; `truncated_sei_faults` (une faute, l'unité suivante est lue) ; `cc_data_20` ; `t35_unknown_provider` ; `avc_timestamp` (10:20:30:12, drop frame) ; `dovi_bytes` (HEVC 62, AVC 28, `dvcC`, `dvvC`, descripteur) ; `hdr10plus_header`.
 - [ ] **Étape 2 :** ÉCHEC, puis implémentation par les entrées existantes (`sei_message_header`, `payload`).
@@ -241,7 +248,7 @@ pub fn dovi_descriptor(d: &Descriptor) -> Option<DoviConfig>; // 0xB0
 
 ### Task 5: faits typés, séquences, nature HDR
 
-**Fichiers :** créer `crates/ma-core/src/facts.rs`, `crates/ma-es/src/facts.rs`, `crates/ma-es/tests/facts.rs` ; modifier `info.rs` des codecs, `ma-es/src/syntax.rs`, `ma-open/src/syntax.rs`. Couvre `SHEET.FACT.01`, `SHEET.FACT.02`, `SHEET.SEQ.01`, `SHEET.HDR.01`, `SYN.HEVC.FIELD.01`.
+**Fichiers :** compléter `crates/ma-core/src/facts.rs`, créer `crates/ma-es/src/facts.rs`, `crates/ma-es/tests/facts.rs` ; modifier `info.rs` des codecs, `ma-es/src/{syntax,decl}.rs`, `ma-open/src/syntax.rs`, `ma-store/src/{params,store}.rs`. Couvre `SHEET.FACT.01`, `SHEET.FACT.02`, `SHEET.SEQ.01`, `SHEET.HDR.01`, `SYN.HEVC.FIELD.01`.
 
 **Interfaces, produit :**
 ```rust
@@ -252,27 +259,31 @@ pub struct FactSource { pub unit: FactUnit, pub field: &'static str }
 pub enum HdrNature { Sdr, Pq, Hdr10, Hdr10Plus, Hlg, DolbyVision { profile: Option<u8> } }
 pub struct VideoFacts { pub seq: SeqInfo, /* un champ par FactId, Option quand le flux peut ne pas le déclarer */ }
 impl VideoFacts { pub fn source(&self, f: FactId) -> Option<FactSource>; }
-pub struct Sequence { pub index: u32, pub first: u32, pub last: u32 }        // rangs de décodage
-pub fn video_facts(codec: Codec, params: &[StoredParam<'_>], first_au: &[u8]) -> Option<VideoFacts>;   // ma-es
-impl SyntaxAccess { pub fn sequences(&self) -> Result<Vec<Sequence>, SyntaxError>; pub fn facts(&self, seq: u32, cancel: &dyn Fn() -> bool) -> Result<Option<VideoFacts>, SyntaxError>; }
+pub struct Sequence { pub index: u32, pub first: u32, pub last: u32 }        // rangs de décodage ; `ma_core::facts::Sequence`, non réexporté (homonyme de `ma_mpeg2v::Sequence`)
+pub struct Sequences { pub list: Vec<Sequence>, pub truncated: bool }
+pub fn video_facts(codec: Codec, params: &[StoredParam<'_>], first_au: &[u8], container: Option<&DoviConfig>) -> Option<VideoFacts>;   // ma-es
+impl Store { pub fn param_sets_all(&self, track: u32, after: Option<u64>, limit: u32) -> Result<Vec<ParamSetRow>, StoreError>; }   // tous les jeux d'une piste, par page ; `param_sets_at/on/for` ne suffisent pas
+impl SyntaxAccess { pub fn sequences(&self, cancel: &dyn Fn() -> bool) -> Result<Sequences, SyntaxError>; pub fn facts(&self, seq: u32, cancel: &dyn Fn() -> bool) -> Result<Option<VideoFacts>, SyntaxError>; }
 ```
-`seq_info()` de chaque codec devient une projection de ces faits (P8). Au plus `MAX_SEQUENCES` = 4 096 séquences ; au-delà, la dernière absorbe le reste et le dit (`Sequences { list, truncated }`).
+`seq_info()` de chaque codec devient une projection de ces faits (P8). Au plus `MAX_SEQUENCES` = 4 096 séquences ; au-delà, la dernière absorbe le reste et le dit (`Sequences.truncated`). `sequences()` lit le SPS activé par la première slice aux seules images où un jeu change (d'où `cancel`). `container` vient du descripteur (TS) ou de l'entrée d'échantillon (BMFF), branché en Tâche 6 ; `None` ici. `decl.rs` (`StreamDecl`, M8c) lit déjà profil, niveau, tier et couleurs : le dériver des faits, sans double lecture ni changement des messages `mp4-*`.
 
-- [ ] **Étape 1 :** tests : `facts_match_ffprobe` (tout le corpus `clean`) ; `undeclared_colour_is_none` ; `alternating_pps_single_sequence` ; `repeated_sps_single_sequence` ; `two_sequences_ranges` ; `hdr_natures` (les quatre flux HEVC, plus octets construits) ; `hevc_field_rate` (deux entrées entrelacées : 25 images/s) ; `profile_source_is_sps` ; `seq_info_unchanged` (instantané du corpus pris avant la modification).
+**HEVC en trames** (`field_seq_flag` = 1) : l'index garde **une entrée par trame** (pas de paire en HEVC). `VideoFacts.picture_rate` garde la cadence des images codées (50) à côté de la cadence d'images affichée (25) : la durée d'un ES brut (`SyntaxAccess::stats`, `entrées / cadence`), le débit mesuré d'un ES (P6) et `vid-level-rate` prennent la première, sinon la durée doublerait. Test `hevc_field_es_duration`.
+
+- [ ] **Étape 1 :** tests : `facts_match_ffprobe` (tout le corpus `clean`) ; `undeclared_colour_is_none` ; `alternating_pps_single_sequence` ; `repeated_sps_single_sequence` ; `two_sequences_ranges` ; `hdr_natures` (les quatre flux HEVC, plus octets construits) ; `hevc_field_rate` (deux entrées entrelacées : 25 images/s) ; `profile_source_is_sps` ; `seq_info_unchanged` (instantané du corpus pris avant la modification ; `hevc_interlaced_fields` exclue, P8).
 - [ ] **Étape 2 :** ÉCHEC, implémentation ; `cargo nextest run -p ma-es -p ma-open` ; commit `feat(ma-es): faits vidéo typés, séquences et nature HDR`.
 
 ### Task 6: index — accès aléatoire, fins de séquence, point de reprise HEVC, descripteurs
 
-**Fichiers :** `crates/ma-es/src/` (`AuMeta`), `crates/ma-ts/src/{index,structure}.rs`, `crates/ma-open/src/{es_file,readers}.rs`, `crates/ma-open/src/bmff/index.rs`, `crates/ma-store/src/schema.rs`. Couvre `SYN.HEVC.RECOVERY.01` ; prépare `VCONF.DVB.03`, `VCONF.SYS.02`.
+**Fichiers :** `crates/ma-es/src/` (`AuMeta`), `crates/ma-ts/src/{index,structure,tables}.rs`, `crates/ma-open/src/{es_file,readers}.rs`, `crates/ma-open/src/bmff/index.rs` (`EntryConf.dovi`), `crates/ma-open/src/syntax.rs` (`container` des faits), `crates/ma-store/src/schema.rs`. Couvre `SYN.HEVC.RECOVERY.01` ; prépare `VCONF.DVB.03`, `VCONF.SYS.02`.
 
 **Interfaces, produit :**
 ```rust
 pub struct AuEnds { pub end_of_seq: bool, pub end_of_stream: bool }           // ma-es, AuMeta.ends (ParamSet n'a plus de bit libre)
-AuInfo { …, pub random_access: Option<bool>, pub ends: AuEnds }               // un octet de drapeaux de plus ; RECORD_BYTES 80
+AuInfo { …, pub random_access: Option<bool>, pub ends: AuEnds }               // `ends` et `random_access` dans les 4 bits libres de l'octet `flags` ; RECORD_BYTES reste 79
 pub struct VideoDescriptors { pub avc: Option<AvcDescriptor>, pub hevc: Option<HevcDescriptor>, pub dovi: Option<DoviConfig> }
 EsInfo { …, pub video: VideoDescriptors }
 ```
-`random_access` : indicateur du paquet qui porte l'en-tête PES de l'access unit ; `None` si elle ne commence pas un PES. `SCHEMA_VERSION` augmente d'un.
+`random_access` : indicateur du paquet qui porte l'en-tête PES de l'access unit ; `None` si elle ne commence pas un PES. `SCHEMA_VERSION` (`&str`, « 22 » au départ) passe à **« 23 »** ; trois tests la citent : `ma-open/tests/bmff_tracks.rs`, `ma-store/src/store.rs`, `ma-store/tests/message_track.rs`. ES brut : `ends` dans l'octet de drapeaux d'`EsAuInfo` (`ES_RECORD_BYTES` reste 24). **BMFF : `ends` n'est pas indexé** (l'indexation ne lit que les têtes, `VCONF.RUN.02`) ; la passe tire les fins de séquence des octets. `RapClass` n'a pas de point de reprise HEVC par POC : l'étendre. Descripteurs : ceux de la dernière PMT du programme ; `EsInfo` est aussi construit littéralement dans des tests, à compléter.
 
 - [ ] **Étape 1 :** tests : `rai_per_access_unit` (`ts_ref` contre un relevé des paquets par un lecteur naïf du test) ; `ends_recorded` ; `hevc_recovery_is_rap` (`hevc_recovery` : point d'accès résolu par POC, `Recovery`) ; `descriptors_parsed` (0x28, 0x38, 0xB0 ; tronqués → `None`) ; `old_schema_refused`.
 - [ ] **Étape 2 :** ÉCHEC, implémentation ; `index_guard`, `corpus_align` ; temps d'indexation de `mpts_long` avant et après (écart écrit au rapport, seuil : +2 %) ; fuzz `ts_index` 60 s ; commit `feat(index): indicateur d'accès aléatoire, fins de séquence, point de reprise HEVC`.
@@ -284,32 +295,35 @@ EsInfo { …, pub video: VideoDescriptors }
 **Interfaces, produit :**
 ```rust
 pub enum SubFamily { Order, Profile, Level, Output, Systems, Dvb, Hdr }       // as_str() : "order", …
-pub enum Needs { Params, Stream }
-pub struct ConfRule { pub def: MsgDef, pub sub: SubFamily, pub fact: Option<FactId>, pub needs: Needs, pub clause: &'static str }
+pub enum Needs { Params, Stream, Both }                                       // Both : règles « P, F » du catalogue
+pub struct ConfRule { pub def: MsgDef, pub sub: SubFamily, pub facts: &'static [FactId], pub needs: Needs, pub clause: &'static str }
 pub const RULES: &[&ConfRule];  pub const MESSAGES: &[MsgDef];
 pub fn fact_of_syntax_rule(id: &str) -> Option<FactId>;                       // règles syn-* (P4)
 pub struct Enabled(/* 7 drapeaux */);  impl Default /* tout sauf Dvb */;
 pub enum Wrapping { Ts, Other }
-pub struct TrackContext<'a> { pub codec: Codec, pub wrapping: Wrapping, pub descriptors: Option<&'a VideoDescriptors> }
-pub struct AuInput<'a> { pub decode_idx: u32, pub bytes: &'a [u8], pub dts: Option<i64>, pub pts: Option<i64>, pub rap: RapKind, pub random_access: Option<bool>, pub ends: AuEnds, pub discontinuity: bool }
-pub struct Finding { pub rule: &'static ConfRule, pub severity: Severity, pub decode_idx: u32, pub field: Option<FactSource>, pub params: Vec<(&'static str, Param)> }
+pub struct TrackContext<'a> { pub codec: Codec, pub wrapping: Wrapping, pub descriptors: Option<&'a VideoDescriptors>, pub dovi: Option<DoviConfig> }   // dovi : descripteur 0xB0 ou dvcC/dvvC
+pub struct AuInput<'a> { pub decode_idx: u32, pub bytes: &'a [u8], pub dts: Option<i64>, pub pts: Option<i64>, pub rap: RapKind, pub random_access: Option<bool>, pub discontinuity: bool }   // dts, pts : 90 kHz
+pub struct Finding { pub rule: &'static ConfRule, pub fact: Option<FactId> /* un de rule.facts */, pub severity: Severity, pub decode_idx: u32, pub field: Option<FactSource>, pub params: Vec<(&'static str, Param)> }
 pub struct Checker;  impl Checker {
   pub fn new(ctx: &TrackContext<'_>, enabled: Enabled) -> Checker;
+  pub fn parameters(&mut self, sets: &[StoredParam<'_>]);                    // jeux hors bande ou reçus avant la 1re access unit
   pub fn sequence(&mut self, seq: &Sequence, facts: &VideoFacts, out: &mut Vec<Finding>);
   pub fn access_unit(&mut self, au: &AuInput<'_>, out: &mut Vec<Finding>);
   pub fn finish(&mut self, out: &mut Vec<Finding>);
 }
 ```
-Une règle qui se répète à chaque image donne **un** `Finding` par séquence et par règle, puis un compte (`Checker::counts() -> &[(…, u64)]`). Un AU au plus `MAX_AU_UNITS` = 65 536 unités examinées, dit si dépassé.
+Une règle qui se répète à chaque image donne **un** `Finding` par séquence, par règle et par fait ou outil jugé (CABAC et images B en Baseline : deux messages), puis un compte (`Checker::counts() -> &[(…, u64)]`). Au plus `MAX_AU_UNITS` = 65 536 unités examinées par access unit, dit si dépassé.
 
-- [ ] **Étape 1 :** tests, un fautif et un sain par règle de `order` et `profile` : `aud_not_first`, `param_unavailable`, `stream_start_without_params_is_silent`, `buffering_period_second`, `hevc_suffix_early`, `unit_after_eos`, `mpeg2_missing_picture_extension`, `mpeg1_not_judged`, `cabac_in_baseline`, `b_slice_in_baseline`, `transform8x8_in_main`, `ten_bits_in_hevc_main`, `main_compat_flag_on_main10`, `unknown_profile_unjudged`, `catalog_complete` (`check_catalog`).
+**Entrée d'index et access unit.** Une entrée peut porter **deux champs, donc deux access units** (`fields` = 2) : `access_unit` découpe ses octets par image avant de juger, sinon l'AUD du second champ serait « ailleurs qu'en tête ». Le `Checker` lit les unités avec les `Context` des codecs (`SyntaxContext::read` ne rend pas l'unité typée) et tire lui-même les fins de séquence et de flux des octets. `pts` = `AuInfo.pts_raw` (`AuInfo.pts` est une valeur d'index), `None` s'il est estimé ou synthétique (ES brut).
+
+- [ ] **Étape 1 :** tests, un fautif et un sain par règle de `order` et `profile` : `aud_not_first`, `param_unavailable`, `stream_start_without_params_is_silent`, `buffering_period_second`, `hevc_suffix_early`, `unit_after_eos`, `mpeg2_missing_picture_extension`, `mpeg1_not_judged`, `cabac_in_baseline`, `b_slice_in_baseline`, `transform8x8_in_main`, `ten_bits_in_hevc_main`, `main_compat_flag_on_main10`, `unknown_profile_unjudged`, `aud_between_fields_ok`, `two_tools_two_findings`, `catalog_complete` (`check_catalog`).
 - [ ] **Étape 2 :** ÉCHEC, implémentation ; commit `feat(ma-conform): ordre des unités et profils`.
 
 ### Task 8: niveaux
 
-**Fichiers :** `crates/ma-conform/src/{level,tables}.rs`, tests ; `ma-core` (`SlidingMax` déplacé de `ma-bmff/src/rates.rs`, réexporté). Couvre `VCONF.LEVEL.01` à `.04`.
+**Fichiers :** `crates/ma-conform/src/{level,tables}.rs`, tests ; `ma-core` (`SlidingMax` déplacé de `ma-bmff/src/rates.rs`, réexporté par `ma-bmff` ; `avg_bitrate` y reste ; utilisateurs : `ma-open/src/bmff/declared.rs`, `ma-bmff/tests/declared_fields.rs`) ; `crates/ma-conform/src/{lib,messages}.rs`, `locales/*/engine.ftl` (de même en Tâches 9 et 10). Couvre `VCONF.LEVEL.01` à `.04`.
 
-**Interfaces, produit :** `h264_limits(level_idc: u8, constraint_set3: bool, profile_idc: u8) -> Option<H264Limits>`, `h265_limits(level_idc: u8, high_tier: bool) -> Option<H265Limits>`, `mpeg2_limits(profile_and_level: u8, chroma: u8) -> Option<Mpeg2Limits>` ; valeurs des tableaux de ce plan, à l'unité près.
+**Interfaces, produit :** `h264_limits(level_idc: u8, constraint_set3: bool, profile_idc: u8) -> Option<H264Limits>`, `h265_limits(level_idc: u8, high_tier: bool) -> Option<H265Limits>`, `mpeg2_limits(profile_and_level: u8, chroma: u8) -> Option<Mpeg2Limits>` ; valeurs des tableaux de ce plan, à l'unité près. `SlidingMax::max_at() -> Option<u64>` (instant du maximum) s'ajoute à `new(timescale)`, `push(dts: u64, size: u32)`, `max_bps()`. Ses instants sont non signés : le `Checker` lui donne un temps déroulé depuis la dernière coupure.
 
 - [ ] **Étape 1 :** tests : `tables_match_standard` (toutes les lignes, contre un fichier de test saisi séparément) ; `h264_high_40_nal_limit` (40 Mb/s : erreur, limite 30 000 000 ; 25 Mb/s : rien ; HRD VCL 26 Mb/s : erreur, limite 25 000 000) ; `one_schedsel_is_enough` ; `h264_1080p50_level40` ; `hevc_2160p50_level50` et `_level51` ; `hevc_tiles_over` ; `mp_ml_1080` ; `vbv_112_ok_113_error` ; `no_hrd_no_declared_rate` ; `measured_rate_warning` (instant et débit exacts sur des tailles construites) ; `level_1b` ; `unknown_frame_rate_skips_rate`.
 - [ ] **Étape 2 :** ÉCHEC, implémentation ; commit `feat(ma-conform): limites de niveau H.264, HEVC et MPEG-2`.
@@ -318,7 +332,7 @@ Une règle qui se répète à chaque image donne **un** `Finding` par séquence 
 
 **Fichiers :** `crates/ma-conform/src/{output,hdr}.rs`, tests. Couvre `VCONF.OUTPUT.01`, `VCONF.HDR.01`.
 
-**Interfaces, consomme :** `PocWalker` (`ma-es`), `HdrNature`, `Mastering`, `ContentLight`. Les deux champs d'une image H.264 partagent un POC d'image et ne sont pas un doublon ; une image non affichée (`pic_output_flag` = 0, RASL après CRA de tête) sort du contrôle des PTS. `discontinuity` et le début de flux remettent l'état à zéro.
+**Interfaces, consomme :** `PocWalker::{new(codec, &[StoredParam]), next(&au)}` (`ma-es`), `HdrNature`, `Mastering`, `ContentLight`. Les deux champs d'une image H.264 partagent un POC d'image et ne sont pas un doublon ; une image non affichée (`pic_output_flag` = 0, RASL après CRA de tête) sort du contrôle des PTS. `discontinuity` et le début de flux remettent l'état à zéro. `PocWalker` relit chaque access unit et rend un seul POC par entrée (le plus petit des deux champs) : le coût est mesuré par `PERF.CONF.01`. S'il pèse, calculer le POC sur les unités déjà lues par le `Checker`.
 
 - [ ] **Étape 1 :** tests : `swapped_pts`, `duplicate_poc`, `field_pair_is_not_duplicate`, `idr_poc_not_zero`, `b_frames_and_pts_wrap_clean`, `capture_starting_mid_gop`, `loss_resets_stream_rules`, `rasl_after_cra_ignored`, `reorder_over_declared`, `no_pts_skips_pts_order`, `fall_over_cll`, `zero_cll_is_unknown`, `pq_without_bt2020`, `hlg_without_bt2020`, `pq_bare_is_info`, `cll_over_mastering_is_info`, `dovi_without_signalling` et l'inverse.
 - [ ] **Étape 2 :** ÉCHEC, implémentation (fenêtre de POC bornée à 32 images) ; commit `feat(ma-conform): ordre de sortie et cohérence HDR`.
@@ -334,34 +348,38 @@ Une règle qui se répète à chaque image donne **un** `Finding` par séquence 
 
 ### Task 11: passe de conformité, TS et ES
 
-**Fichiers :** `crates/ma-open/src/{check,readers,registry}.rs`, `crates/ma-store/src/{schema,store}.rs`, créer `crates/ma-store/src/verdicts.rs`, `crates/ma-open/tests/conformance.rs`. Couvre `VCONF.RUN.01` (moteur), `SHEET.VERDICT.01` (moteur), `VCONF.ROBUST.01`.
+**Fichiers :** `crates/ma-open/src/{check,readers,registry}.rs`, `crates/ma-open/Cargo.toml` (`ma-conform`), `crates/ma-store/src/{schema,store,runs}.rs`, créer `crates/ma-store/src/verdicts.rs`, `crates/ma-open/tests/conformance.rs`. Couvre `VCONF.RUN.01` (moteur), `SHEET.VERDICT.01` (moteur), `VCONF.ROBUST.01`.
 
 **Interfaces, produit :**
 ```rust
 pub struct CheckOptions { pub conformance: Option<Enabled>, pub first: Option<u32> }
-impl SyntaxAnalysis { pub fn check_with(&self, o: CheckOptions) -> Result<RunId, StoreError>; pub fn prefer(&self, video: u32); pub fn track_state(&self, video: u32) -> TrackState; }
-pub enum TrackState { Waiting, Running { done_to: u32 }, Done, Stopped { done_to: u32 } }   // rang de décodage
+impl SyntaxAnalysis { pub fn check_with(&self, o: CheckOptions) -> Result<RunId, StoreError>; pub fn prefer(&self, video: u32); pub fn check_state(&self, video: u32) -> CheckState; }
+pub enum CheckState { Waiting, Running { done_to: u32 }, Done, Stopped { done_to: u32 } }   // rang de décodage
 // table verdicts(run, track, seq, fact, rule, severity, count, first_message)
 pub struct VerdictRow { pub seq: u32, pub fact: Option<FactId>, pub rule: String, pub severity: Severity, pub count: u64, pub first_message: Option<u64> }
 impl Store { pub fn verdicts(&self, run: RunId, track: u32) -> Result<Vec<VerdictRow>, StoreError>; }
 ```
-`check()` reste et vaut `check_with` sans conformité. La lecture est partagée : chaque access unit lue pour la syntaxe est donnée au `Checker`. Les fautes `syn-*` alimentent aussi `verdicts` par `fact_of_syntax_rule`.
+`check()` reste et vaut `check_with` sans conformité. La lecture est partagée : chaque access unit lue pour la syntaxe est donnée au `Checker`. Les fautes `syn-*` alimentent aussi `verdicts` par `fact_of_syntax_rule`. `SCHEMA_VERSION` passe à **« 24 »** (table `verdicts`, vidée avec l'analyse remplacée) ; `ma-store` ne dépend pas de `ma-conform` (`FactId` vient de `ma-core`). `first_message` est `None` si le message a été mis en sourdine.
 
-- [ ] **Étape 1 :** tests : `defects_reported_once_per_sequence` (chaque entrée fautive de la Tâche 1 donne ses messages exacts, `[[file.expect]]`) ; `verdict_survives_muting` (`mute_after` = 1, faute dans la 2e séquence : verdict présent) ; `chosen_video_first` et `prefer_moves_next` (ordre des pistes lu dans l'état) ; `cancel_under_500ms` et reprise par une nouvelle passe ; `conformance_off_same_messages_as_before` ; `corrupted_corpus_never_panics`.
+**Lecture.** L'ES brut est relu par blocs de 1 Mio : il faut assembler l'access unit entière, jusqu'à `MAX_AU_BYTES` ; au-delà, elle est sautée. Une access unit illisible ou trop grande est sautée et comptée (`vid-pass-au-skipped`), l'état des règles de flux repart comme après une coupure ; l'échec de la passe entière (`Stop::Failed`) reste pour un fichier perdu. Même PID et autre codec (dette z7-m3) : la suite n'est pas indexée, donc pas contrôlée.
+
+- [ ] **Étape 1 :** tests : `defects_reported_once_per_sequence` (chaque entrée fautive de la Tâche 1 donne ses messages exacts, `[[file.conf_expect]]`) ; `verdict_survives_muting` (`mute_after` = 1, faute dans la 2e séquence : verdict présent) ; `chosen_video_first` et `prefer_moves_next` (ordre des pistes lu dans l'état) ; `cancel_under_500ms` et reprise par une nouvelle passe ; `conformance_off_same_messages_as_before` ; `oversized_au_skipped_and_said` ; `corrupted_corpus_never_panics`.
 - [ ] **Étape 2 :** ÉCHEC, implémentation ; `cargo nextest run -p ma-open -p ma-store` ; commit `feat(ma-open): conformité dans la passe de syntaxe, verdicts en base`.
 
 ### Task 12: passe à la demande pour MP4, MOV et fMP4
 
-**Fichiers :** `crates/ma-open/src/{check.rs,bmff/media.rs,bmff/source.rs}`, `crates/ma-open/tests/conformance_bmff.rs`. Couvre `VCONF.RUN.02`.
+**Fichiers :** `crates/ma-open/src/{check.rs,bmff/media.rs,bmff/source.rs,bmff/index.rs}`, `crates/ma-ts/src/syntax.rs` (`SyntaxEvents` : `on_track`), `crates/ma-open/tests/conformance_bmff.rs`. Couvre `VCONF.RUN.02`.
 
-**Interfaces :** consomme `BmffAuSource::sample`, `read_background`, `BmffIndex::sample_on`, `videos`, `published`. Produit `Target::Bmff { … }` et `BmffMedia::syntax_analysis() -> Option<Arc<SyntaxAnalysis>>`. Les paramètres d'`avcC` et `hvcC` sont donnés au contexte avant le premier échantillon et à chaque changement de configuration ; ils ne comptent pas comme unités de l'access unit. Piste chiffrée : non contrôlée, dite `vid-pass-encrypted` (Info). Variantes OTT en fMP4 (HLS, DASH) : même chemin.
+**Interfaces :** consomme `BmffAuSource::sample`, `read_background`, `BmffIndex::sample_on`, `videos`, `published`, `codec_at`, `codec_start`, `config_offsets`, `Checker::parameters`. Produit `Target::Bmff { … }` et `BmffMedia::syntax_analysis() -> Option<Arc<SyntaxAnalysis>>`. Les paramètres d'`avcC` et `hvcC` sont donnés au contexte avant le premier échantillon et à chaque changement de configuration ; ils ne comptent pas comme unités de l'access unit. `read_background` rend la plage des jeux insérés : la retrancher des octets donnés au `Checker`. Piste chiffrée : non contrôlée, dite `vid-pass-encrypted` (Info). Variantes OTT en fMP4 (HLS, DASH, ouvertes par `open_representation`) : même chemin.
 
-- [ ] **Étape 1 :** tests : `same_defects_ts_mp4_fmp4` (`h264_level_rate` et ses deux remux : mêmes règles hors `systems` et `dvb`) ; `index_reads_same_bytes` (octets lus à l'indexation, lecteur compteur, égaux à la valeur relevée avant la tâche) ; `out_of_band_params_only` ; `encrypted_track_skipped` ; `config_change_opens_sequence` ; `hls_fmp4_variant_checked` ; `cancel_mid_sample`.
+**Codec par init (M8d, Tâche 8b)** : le codec d'une piste peut changer à un nouvel init (`codec_at`, `codec_start`) ; `Target::Bmff` prend le codec au rang, pas à la piste, et ouvre alors un nouveau `Checker` et une nouvelle séquence. `BmffSample.period` qui change, trou de segment ou de `sidx` : `discontinuity`. `dts_raw` et `cts_offset` sont convertis en 90 kHz. Échantillon hors du segment, boîte coupée ou segment en échec : access unit sautée (Tâche 11). Au-delà de `mp4-sample-limit`, rien n'est contrôlé, comme le dit déjà ce message. Les messages de la passe portent `on_track(track_ID)`. L'indexation du moteur lance la syntaxe en `Launch::OnDemand` : pas de message en double.
+
+- [ ] **Étape 1 :** tests : `same_defects_ts_mp4_fmp4` (`h264_level_rate` et ses deux remux : mêmes règles hors `systems` et `dvb`) ; `index_reads_same_bytes` (octets lus à l'indexation, lecteur compteur, égaux à la valeur relevée avant la tâche) ; `out_of_band_params_only` ; `encrypted_track_skipped` ; `config_change_opens_sequence` ; `hls_fmp4_variant_checked` ; `codec_change_opens_checker` ; `missing_segment_skipped` ; `two_videos_mp4_messages_have_track` ; `cancel_mid_sample`.
 - [ ] **Étape 2 :** ÉCHEC, implémentation ; commit `feat(ma-open): contrôle de syntaxe et de conformité à la demande pour le BMFF`.
 
 ### Task 13: moteur — fiche, réglages, lancement, vidéo choisie
 
-**Fichiers :** créer `crates/ma-engine/src/{sheet.rs,api/sheet.rs}` ; modifier `api/{methods,settings,ts,mod,job}.rs`, `engine.rs`, `launch.rs`, `transport.rs`, `report.rs`, `settings.rs`, `contract/engine-api.ts`, enregistrements du simulateur. Couvre `SHEET.VERDICT.01`, `VCONF.RUN.01`, `VCONF.DVB.01`, `RPT.VIDEO.01`.
+**Fichiers :** créer `crates/ma-engine/src/{sheet.rs,api/sheet.rs}` ; modifier `api/{methods,dispatch,settings,ts,mod,job}.rs`, `engine.rs`, `launch.rs`, `transport.rs`, `report.rs`, `export/mod.rs`, `settings.rs`, `contract/engine-api.ts`, `contract/v1-names.txt`, enregistrements du simulateur. Couvre `SHEET.VERDICT.01`, `VCONF.RUN.01`, `VCONF.DVB.01`, `RPT.VIDEO.01`.
 
 **Interfaces, produit :**
 ```rust
@@ -374,9 +392,15 @@ pub enum Verdict { Ok, Warning, Error, Pending, NotApplicable, NotDeclared }
 pub struct FieldTarget { decode_idx: u32, kind: FactUnitName, id: u8, field: String }      // dans les paramètres actifs ou l'access unit
 pub struct ConformanceSettings { auto: bool, order: bool, profile: bool, level: bool, output: bool, systems: bool, dvb: bool, hdr: bool } // dvb: false, le reste true
 ```
-`SheetValue` est une énumération de valeurs structurées (taille, rationnel, débit, nom, luminances…), sans texte. `errors` et `warnings` comptent les messages de la vidéo, comme le rapport. `Locator` reçoit la vidéo choisie : elle sert quand le message n'a pas de piste propre et qu'elle appartient au programme.
+`SheetValue` est une énumération de valeurs structurées (taille, rationnel, débit, nom, luminances…), sans texte. `errors` et `warnings` comptent les messages de conformité de la vidéo, comme le rapport filtré sur elle. `Locator` reçoit la vidéo choisie : elle sert quand le message n'a pas de piste propre et qu'elle appartient au programme.
 
-- [ ] **Étape 1 :** tests : `verdict_table` (les six verdicts, un cas chacun, dont réglage coupé et passe annulée jamais « conforme ») ; `every_fact_has_a_rule_or_is_listed` ; `sheet_before_pass_end` ; `auto_launch_after_index`, `auto_off_no_job`, `on_demand_policy_wins` ; `dvb_setting_applies_next_pass` ; `selected_video_locates_messages` (`ts_two_videos`) ; `message_with_own_pid_unchanged` ; tests de contrat.
+**Réglages** : `Settings.conformance: Option<ConformanceSettings>` (`#[ts(optional = nullable)]`, comme `mp4`), `None` = défauts.
+
+**Lancement** : `transport::syntax_work` appelle `check_with`. `launch.rs` décide une fois par session, quand le mode de décodage est connu ; avec `Auto`, `conformance.auto` lance la Syntaxe sans attendre ce mode, et la décision suivante ne la relance pas (une seconde soumission sous la clé « syntax » remplacerait la première) : test `syntax_launched_once`. `transport::available` rend désormais Syntaxe pour le BMFF : adapter `launch_table` et les tests de `contract.rs`, `bmff_api.rs` et `transport.rs`. BMFF **distant** (HTTP, variante HLS ou DASH) : la passe lit tout le média, alors que l'indexation n'en lit que les têtes ; la condition tient dans une seule fonction de `launch.rs` (question au porteur, voir « Recalage »).
+
+**Localisation** : `Locator::frame` ne lit la piste d'un message que pour `Family::Mp4` ; la lire aussi pour `Video` et `Syntax`, sinon un MP4 à deux vidéos n'a pas d'image. `frame_at_on` suit la vidéo de référence : il faut une recherche par vidéo. `Locator` est construit dans `report.rs`, `transport.rs` et `export/mod.rs`. `errors` et `warnings` ne comptent que les sept sous-familles : « index » et « mp4 » portent déjà des messages `Video` (`RECOVERY_UNRESOLVED`).
+
+- [ ] **Étape 1 :** tests : `verdict_table` (les six verdicts, un cas chacun, dont réglage coupé et passe annulée jamais « conforme ») ; `every_fact_has_a_rule_or_is_listed` ; `sheet_before_pass_end` ; `auto_launch_after_index`, `auto_off_no_job`, `on_demand_policy_wins` ; `dvb_setting_applies_next_pass` ; `selected_video_locates_messages` (`ts_two_videos`) ; `message_with_own_pid_unchanged` ; `syntax_launched_once` ; `two_videos_mp4_located` ; tests de contrat.
 - [ ] **Étape 2 :** ÉCHEC, implémentation, contrat et simulateur régénérés (< 3 Mo) ; commit `feat(ma-engine): fiche vidéo, réglages de conformité, messages sur la vidéo choisie`.
 
 ### Task 14: interface — fiche en clair
@@ -399,27 +423,55 @@ pub struct ConformanceSettings { auto: bool, order: bool, profile: bool, level: 
 
 **Fichiers :** `app/src/components/ReportTable/`, `app/src/components/SettingsDialog/` (`ConformanceSection.tsx`, `model.ts`, `overridden.ts`). Couvre `UI.CONF.REPORT.01`, `UI.CONF.SET.01`, `VCONF.DVB.01` (réglage).
 
-- [ ] **Étape 1 :** tests vitest : menu à cases des sept sous-familles quand la famille Vidéo est affichée ; champ libre gardé pour les autres familles ; comptes et export suivent le filtre ; libellés traduits, nom d'API inchangé ; réglages par défaut (tout sauf DVB) ; « Tout cocher » ; « Relancer le contrôle » applique le réglage.
+`ReportFilter.sub_families` est déjà une liste côté moteur : tâche d'interface seulement. `SubfamilyFilter.tsx` (cité par HANDOFF) est à créer ; une huitième case « Autres » couvre « index » et « mp4 ».
+
+- [ ] **Étape 1 :** tests vitest : menu à cases des sept sous-familles, plus « Autres », quand la famille Vidéo est affichée ; champ libre gardé pour les autres familles ; comptes et export suivent le filtre ; libellés traduits, nom d'API inchangé ; réglages par défaut (tout sauf DVB) ; « Tout cocher » ; « Relancer le contrôle » applique le réglage.
 - [ ] **Étape 2 :** ÉCHEC, implémentation ; commit `feat(app): sous-familles de conformité et réglages`.
 
 ### Task 17: absence de faux positifs, fuzz, mesures, documentation
 
-**Fichiers :** `crates/ma-engine/tests/conformance_clean.rs` ; `fuzz/fuzz_targets/conform.rs`, `xtask/src/fuzz.rs` ; `xtask/src/measure.rs`, `crates/ma-engine/examples/session_bench.rs` ; e2e ; `docs/22-mesures-m8e.md`, `docs/05-*.md`. Couvre `VCONF.CLEAN.01`, `VCONF.ROBUST.01`, `PERF.CONF.01`.
+**Fichiers :** `crates/ma-engine/tests/conformance_clean.rs` ; `fuzz/fuzz_targets/conform.rs`, `fuzz/Cargo.toml`, `xtask/src/fuzz.rs` (`TARGETS`, 16 → 17) ; `xtask/src/measure.rs`, `crates/ma-engine/examples/session_bench.rs` ; `requirements/m8/conformite-video.yaml` ; e2e ; `docs/23-mesures-m8e.md` (le 22 est pris), `docs/05-*.md`. Couvre `VCONF.CLEAN.01`, `VCONF.ROBUST.01`, `PERF.CONF.01`.
 
 - [ ] `clean_corpus_has_no_finding` sur toutes les entrées `clean` (gros fichiers en étape longue) ; toute entrée retirée de `clean` l'est avec sa raison écrite. `every_rule_has_a_faulty_case` : chaque règle du catalogue est levée par une entrée ou un test nommé.
 - [ ] Passe sur les flux de conformité publics ITU-T : chaque message est examiné ; un faux positif est corrigé, un vrai écart est noté.
 - [ ] Cible de fuzz `conform` (faits et `Checker`), 60 s ici, porte complète à la Tâche 18.
-- [ ] Banc `PERF.CONF.01` : passe avec et sans conformité sur `mpts_long` et `mp4_long`, 3 tours. Au-delà de 1,25 : optimiser, sinon présenter le chiffre au porteur sans changer le seuil.
+- [ ] Banc `PERF.CONF.01` (l'exigence passe de `draft` à `validated` avec son banc : `measured_reqs` écarte les `draft`) : passe avec et sans conformité sur `mpts_long` et `mp4_long`, 3 tours. Au-delà de 1,25 : optimiser, sinon présenter le chiffre au porteur sans changer le seuil.
 - [ ] e2e : ouvrir `h264_level_rate`, lire l'erreur dans la fiche, aller au message puis au champ. Commit par sujet.
 
 ### Task 18: relecture globale et vague de correction finale
 
-- [ ] Relecture de la branche entière par le modèle le plus capable ; une vague de correction ; relecture ciblée.
+- [ ] Relecture de la branche entière (`f5adc0e8..feat/m8e`) par le modèle le plus capable ; une vague de correction ; relecture ciblée. Elle ne remplace pas la relecture commune M8e + M8f (plan M8f, Tâche 18, base 4736a04c).
 - [ ] CI complète (`timeout 2700 xvfb-run -a cargo xtask ci`), porte de fuzz complète, `cargo xtask trace` ; exigences couvertes à `implemented`.
 - [ ] Bilan au porteur ; fusion locale. Aucune publication : version complète après M8f (plan M8f, Tâche 19). Brouillon des notes de M8e dans son document de mesures.
 
 ## Auto-revue
 
 - **Couverture :** les 44 exigences ont une tâche. Reports de la conception : point de reprise (T6), `field_seq_flag` (T5), trois `ue` (T2), vidéo choisie (T13).
-- **Dépendances :** 0 → 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 11 → 12 → 13 → 14 → 15 → 16 → 17 → 18. La Tâche 4 est indépendante des Tâches 5 à 12 ; les Tâches 8, 9 et 10 ne dépendent que de la 7.
+- **Dépendances :** 0 → 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 11 → 12 → 13 → 14 → 15 → 16 → 17 → 18. La Tâche 4 est indépendante des Tâches 5 à 12 pour les interfaces ; les Tâches 8, 9 et 10 ne dépendent, pour les règles, que de la 7. Elles restent **en séquence** : 2, 3, 4 et 7 à 12 écrivent `engine.ftl`, 7 à 10 `ma-conform/src/{lib,messages}.rs`, 14 à 16 `ui.ftl`.
 - **Vérifié dans les textes :** H.264 (08/2024), H.265 (07/2024), H.222.0 (08/2023), H.262 (02/2000), TS 101 154 V2.10.1. L'édition H.262 de 2000 ne contient pas les amendements suivants : la Tâche 8 le signale si une édition plus récente change une limite.
+
+## Recalage (Tâche 0, 2026-12-27)
+
+Base : `main` f5adc0e8. Vérifié par lecture et `grep`, sans compilation. Le tableau des paires de tâches et le détail des décisions sont au journal d'exécution.
+
+**Noms exacts, inchangés :** `sei_message_header`, `payload`, `PocWalker`, `StoredParam`, `SyntaxAnalysis`, `BmffAuSource::{sample, read_background}`, `BmffIndex::{sample_on, videos, published}`, `Interp::{Name, Msg}`, `check_catalog`, `RunKind::Syntax`, `Locator`, `x265_params`, `color_args`, `derive_syntax_error`, `index_guard`, `corpus_align`.
+
+**Corrigé dans le texte**
+
+| Tâche | Changement |
+|---|---|
+| 1 | `[[file.conf_expect]]` au lieu de `[[file.expect]]` (TR 101 290) ; `clean` dans les deux structures ; `ts_two_videos` existe déjà |
+| 2 | `vps.rs`, `rules.rs`, catalogues ajoutés ; `HrdRate` crée `ma_core::facts` |
+| 3 | `UserData` reste dans `ma-bits`, pays optionnel ; `BarData` défini ; entrées Dolby Vision (z3-m5) ; horodatage H.264 déjà décodé |
+| 5 | `Sequences` rendu, `cancel` ajouté ; paramètre `container` ; lecture de tous les jeux d'une piste ; `picture_rate` (durée d'un ES en trames) ; `StreamDecl` dérivé ; exception de P8 |
+| 6 | Drapeaux dans les bits libres (79 octets) ; schéma « 23 » ; `ends` non indexé en BMFF |
+| 7 | `Checker::parameters` ; `AuInput.ends` retiré ; paires de champs ; `Needs::Both` ; plusieurs faits par règle ; `vid-order-incomplete-au` redéfinie |
+| 8 | Instant du maximum dans `SlidingMax` |
+| 11 | `TrackState` → `CheckState` (nom pris) ; schéma « 24 » ; access units sautées, et dites |
+| 12 | Codec par init, périodes, segments absents, `on_track` ; messages `vid-pass-*` au catalogue |
+| 13 | Fichiers manquants ; réglages optionnels ; un seul lancement ; piste lue pour `Video` et `Syntax` |
+| 16, 17, 18 | Case « Autres » ; document 23 ; relecture commune maintenue en M8f |
+
+**Ce que M8d apporte et que le plan ignorait** (docs/05, « Reports de M8 ») : codec par init (Tâche 12) ; z3-m5 (faite en Tâche 3) ; z7-m3, même PID et autre codec : reste en dette, la passe suit l'index ; limite de 8 000 000 d'échantillons fMP4 : la passe s'arrête avec l'index ; init coupé, segments supprimés ou en échec : access units sautées ; z3-m7, contrôleurs MP4 hors du fuzzing : reste en dette, la cible `conform` ne les couvre pas ; ponctuation mêlée de `fr/ui.ftl` et « Mb/s » contre « Mbit/s » : les textes nouveaux suivent la règle de ce plan et les maquettes (« Mb/s »), sans retoucher les anciens.
+
+**Avis du porteur demandé (Tâche 13) :** démarrage automatique sur un MP4, un fMP4 ou une variante HLS ou DASH **distants**. La conception dit « démarre d'elle-même après l'indexation », mais la passe téléchargerait alors tout le média. Proposé : là, attendre « Lancer le contrôle », les lignes restant « en attente ». Sans réponse avant la Tâche 13, la conception s'applique telle quelle.
