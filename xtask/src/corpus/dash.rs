@@ -336,7 +336,7 @@ fn segment_times(out: &Path, rep: &str) -> anyhow::Result<Vec<i128>> {
 /// `dash_single_file` : si `FFmpeg` n'écrit pas `SegmentBase` + `indexRange` (6.1.1 écrit une
 /// `SegmentList` à `mediaRange`), chaque Representation reçoit un `SegmentBase` tiré du `sidx`
 /// global de son fichier (`BaseURL`) ; profil passé à `isoff-on-demand:2011`.
-fn on_demand(out: &Path, mpd_name: &str) -> anyhow::Result<()> {
+pub(crate) fn on_demand(out: &Path, mpd_name: &str) -> anyhow::Result<()> {
     let path = out.join(mpd_name);
     let text = std::fs::read_to_string(&path)?;
     let mut res = String::with_capacity(text.len());

@@ -1104,8 +1104,8 @@ fn insecure_event_once() {
         .expect("open_url");
     // `Ready` est émis avant le relevé des connexions non vérifiées, fait par un autre fil : la
     // session prête et l'index complet n'annoncent pas l'événement, il est attendu pour lui-même.
-    // Un doublon éventuel est ensuite guetté pendant `EXTRA`.
-    const EXTRA: Duration = Duration::from_millis(500);
+    // Un doublon éventuel est ensuite guetté pendant `extra`.
+    let extra = Duration::from_millis(500);
     let mut deadline = Instant::now() + WAIT;
     let mut tls = 0;
     let mut ready = false;
@@ -1113,7 +1113,7 @@ fn insecure_event_once() {
     while Instant::now() < deadline {
         if !settled && ready && tls > 0 && t.session().file.is_some_and(|f| f.index.complete) {
             settled = true;
-            deadline = Instant::now() + EXTRA;
+            deadline = Instant::now() + extra;
         }
         if let Some(e) = t.rx.recv_timeout(Duration::from_millis(50)) {
             match e {

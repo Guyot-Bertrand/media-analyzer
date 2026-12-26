@@ -1,6 +1,6 @@
 # Manifestes MPEG-DASH : lecture du MPD, adressage des segments, périodes, contrôles, analyse d'une Representation (lot M8, M8d)
 # Projet du 2026-12-23. Décisions du porteur du 2026-12-23 reportées (docs/superpowers/specs/m8d-questions.md ; plan M8d,
-# « Décisions du porteur ») : validées par le porteur le 2026-12-24 ; PERF.DASH.* restent draft jusqu'à leurs bancs (Tâche 18).
+# « Décisions du porteur ») : validées par le porteur le 2026-12-24 ; PERF.DASH.* passées à validated avec leurs bancs (Tâche 18).
 # Dans les documents de design (docs/16, HANDOFF, maquette M8cDASH), « M8c » désigne cette étape.
 #
 # Exigences existantes que DASH étend sans les dupliquer (elles restent dans leur fichier ; le plan M8d ajoute
@@ -592,7 +592,7 @@
     - "Le sondage et la lecture des sidx ne bloquent pas l'interface."
   levels: [measure]
   source: "spec M8 §10 ; plan M8d, Tâche 18"
-  status: draft
+  status: validated
 
 - id: PERF.DASH.NAV.01
   title: Navigation dans une Representation DASH
@@ -603,7 +603,7 @@
     - "Sur des MPD du banc construits comme dash_template_number et dash_single_file (segments de 6 s à 6 Mb/s), le saut vers un segment pas en cache prend moins de 1 s au p95, et les seuils PERF.STEP et PERF.SEEK tiennent en cache."
   levels: [measure]
   source: "spec M8 §10 ; plan M8d, Tâche 18"
-  status: draft
+  status: validated
 
 - id: DASH.CORPUS.01
   title: Corpus DASH local

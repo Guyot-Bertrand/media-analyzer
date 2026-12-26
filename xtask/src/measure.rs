@@ -15,6 +15,8 @@
 //! Écran réel (`--screen real`) : jamais sans `--real-screen-consent`, posé par le porteur qui a
 //! donné son accord pour cette série (spec M7 §5).
 
+mod dash_bench;
+
 use crate::requirements::{self, Level, Status};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -309,12 +311,14 @@ struct NfsShare {
 /// titre des tests de `measure.e2e.ts`) : `@uhd` (parcours de `uhd_big` : ouverture à froid, sauts,
 /// pas, transferts, mémoire, tâches de fond), `@software` (passe en décodage logiciel, instance
 /// relancée : sauts et tâches de fond), `@scale` (rapport à 5 M de messages), `@nfs` (partage
-/// NFS) ; `@measure` : tous. Une exigence qui a des critères en logiciel lance aussi `@software`.
+/// NFS), `@dash-open` et `@dash-nav` ([`dash_bench`]) ; `@measure` : tous. Une exigence qui a des critères en logiciel lance aussi `@software`.
 fn bench_grep(wanted: &[String]) -> &'static str {
     match wanted {
         [one] if one == "RPT.SCALE.01" => "@scale",
         [one] if one == "PERF.NET.01" => "@nfs",
         [one] if one.starts_with("PERF.OTT.") => "@ott",
+        [one] if one == "PERF.DASH.OPEN.01" => "@dash-open",
+        [one] if one == "PERF.DASH.NAV.01" => "@dash-nav",
         [one] if !software_values(one).is_empty() => "@uhd|@software",
         [_] => "@uhd",
         _ => "@measure",
@@ -377,8 +381,7 @@ fn bench_cmd(
 }
 
 /// Exigences de niveau `measure` du référentiel, dans l'ordre des fichiers, hors `draft` : une
-/// exigence en projet n'a pas encore de banc (M8d : `PERF.DASH.OPEN.01` et `PERF.DASH.NAV.01`,
-/// bancs de la Tâche 18 du plan).
+/// exigence en projet n'a pas encore de banc.
 #[cfg(test)]
 fn measured_reqs(root: &Path) -> anyhow::Result<Vec<String>> {
     Ok(measure_reqs_split(root)?.0)
@@ -678,8 +681,12 @@ fn run_window(
         crate::proc::run_limited("cargo build", &mut build, CARGO_BUILD_LIMIT)?,
         "échec de la construction du binaire de mesure"
     );
-    if wanted.iter().any(|r| r.starts_with("PERF.OTT.")) {
+    let dash = wanted.iter().any(|r| r.starts_with("PERF.DASH."));
+    if dash || wanted.iter().any(|r| r.starts_with("PERF.OTT.")) {
         ott_prepare(root, &corpus)?;
+    }
+    if dash {
+        dash_bench::fixtures(&root.join(OTT_DIR), &corpus)?;
     }
     let raw = root.join(RAW);
     if raw.exists() {
@@ -1808,6 +1815,7 @@ fn probes(req: &str) -> Vec<Probe> {
         _ => task14_values(req)
             .into_iter()
             .chain(ott_values(req))
+            .chain(dash_bench::values(req))
             .chain(mp4_values(req))
             .map(Probe::Value)
             .collect(),
@@ -2819,6 +2827,8 @@ mod tests {
         assert_eq!(one("PERF.NET.01"), "@nfs");
         assert_eq!(one("PERF.OTT.OPEN.01"), "@ott");
         assert_eq!(one("PERF.OTT.SEEK.01"), "@ott");
+        assert_eq!(one("PERF.DASH.OPEN.01"), "@dash-open");
+        assert_eq!(one("PERF.DASH.NAV.01"), "@dash-nav");
         for r in [
             "PERF.OPEN.01",
             "PERF.STEP.01",
@@ -3570,7 +3580,7 @@ mod tests {
     }
 
     #[test]
-    fn measured_requirements_are_the_thirteen() {
+    fn measured_requirements_are_the_fifteen() {
         let reqs = measured_reqs(&crate::repo_root()).unwrap();
         assert_eq!(
             reqs.iter()
@@ -3589,6 +3599,9 @@ mod tests {
                 // M8a, Tâche 20 : banc `@ott`.
                 "PERF.OTT.OPEN.01",
                 "PERF.OTT.SEEK.01",
+                // M8d, Tâche 18 : bancs `@dash-open` et `@dash-nav`.
+                "PERF.DASH.OPEN.01",
+                "PERF.DASH.NAV.01",
                 // M8b, Tâche 21 : banc du moteur (`session_bench`).
                 "PERF.MP4.OPEN.01",
                 "PERF.MP4.NAV.01",

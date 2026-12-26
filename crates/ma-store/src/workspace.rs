@@ -203,6 +203,9 @@ pub struct Workspace {
     seg_clock: AtomicU64,
     /// Sérialise les mises en cache et les libérations (compte de la place cohérent).
     budget: Mutex<()>,
+    /// Durée de chaque parcours de `downloads` ([`Workspace::downloads_walks`]).
+    #[cfg(feature = "bench")]
+    walks: Mutex<Vec<std::time::Duration>>,
 }
 
 fn nonce() -> u64 {
@@ -1235,6 +1238,8 @@ impl Workspace {
             lock_path,
             lock,
             dir_handle: handle,
+            #[cfg(feature = "bench")]
+            walks: Mutex::default(),
             next_db: AtomicU32::new(0),
             startup_messages: messages.clone(),
             owned_dir,
@@ -1476,7 +1481,25 @@ impl Workspace {
         if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
             return Some(0);
         }
-        tree_bytes(&path, &mut HashSet::new(), stat)
+        #[cfg(feature = "bench")]
+        let started = std::time::Instant::now();
+        let bytes = tree_bytes(&path, &mut HashSet::new(), stat);
+        #[cfg(feature = "bench")]
+        self.walks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(started.elapsed());
+        bytes
+    }
+
+    /// Banc seulement (feature `bench`) : durée de chaque parcours de `downloads` depuis
+    /// l'ouverture ([`Workspace::usage`], [`Workspace::instance_bytes_with`]), dans l'ordre (M-13).
+    #[cfg(feature = "bench")]
+    pub fn downloads_walks(&self) -> Vec<std::time::Duration> {
+        self.walks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Comme [`WorkspaceUsage::instance_bytes`], mais chaque entrée de `downloads` (fichier ou

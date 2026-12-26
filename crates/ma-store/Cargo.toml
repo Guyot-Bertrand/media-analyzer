@@ -13,6 +13,9 @@ workspace = true
 # Crochets de test (`Store::hold_writer`) : hors du produit, activée par l'auto-dépendance de
 # développement ci-dessous et par les crates dont les tests retiennent l'écrivain.
 test-hooks = []
+# Mesure des parcours de `downloads` (`Workspace::downloads_walks`) : hors du produit, activée par
+# `ma-engine/bench` seulement.
+bench = []
 
 [dependencies]
 ma-core = { path = "../ma-core" }

@@ -13,7 +13,7 @@
 //! ISO BMFF (M8b) : les entrées de feature `bmff` (MP4, MOV, fMP4, CMAF) ont leurs recettes et
 //! leurs vérifications dans [`mp4`].
 
-mod dash;
+pub(crate) mod dash;
 mod mp4;
 
 use anyhow::{Context, bail};

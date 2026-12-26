@@ -2115,3 +2115,52 @@ fn dash_copy_cancels_quickly() {
     );
     no_part(&ws.dir().join("downloads"));
 }
+
+/// Banc M-13 (M8d, Tâche 18 ; `docs/21-mesures-m8d.md`), hors de la CI : copie du MPD de 3 h du banc
+/// (`number.mpd`, 5 Representations de 1 800 segments) vers l'espace de travail, durée cumulée des
+/// parcours de `downloads`. Une ligne JSON sur la sortie. Lancement, en release :
+/// `MA_BENCH_DASH_DIR=<dash-open> cargo test --release -p ma-engine --features
+/// ma-engine/bench,ma-ffmpeg/<ffmpegN> --test download -- --ignored --nocapture dash_copy_walks_bench`.
+#[cfg(feature = "bench")]
+#[ignore = "banc : 9 000 fichiers et 2,7 Go copiés"]
+#[test]
+fn dash_copy_walks_bench() {
+    let dir = std::env::var_os("MA_BENCH_DASH_DIR").expect("MA_BENCH_DASH_DIR");
+    let server = TestServer::start(PathBuf::from(dir));
+    let ws = workspace();
+    let t = engine(&ws, None);
+    let started = Instant::now();
+    let id = t
+        .download_start(dash_request(
+            server.url("/number.mpd").as_str(),
+            DownloadDest::Workspace,
+        ))
+        .unwrap();
+    let info = loop {
+        assert!(
+            started.elapsed() < Duration::from_mins(15),
+            "copie trop longue"
+        );
+        let info = t.download_info(id).unwrap();
+        if info.state != DownloadState::Running {
+            break info;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let elapsed = started.elapsed();
+    assert_eq!(info.state, DownloadState::Done, "{info:?}");
+    assert!(info.missing.is_empty(), "{:?}", info.missing.first());
+    let during = ws.downloads_walks();
+    ws.usage().unwrap();
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    println!(
+        "{{\"files\":{},\"bytes\":{},\"copy_ms\":{:.0},\"walks\":{},\"walks_ms\":{:.1},\"walk_max_ms\":{:.1},\"usage_after_ms\":{:.1}}}",
+        info.files_done,
+        info.received,
+        ms(elapsed),
+        during.len(),
+        ms(during.iter().sum()),
+        during.iter().max().map_or(0.0, |d| ms(*d)),
+        ws.downloads_walks().last().map_or(0.0, |d| ms(*d)),
+    );
+}
