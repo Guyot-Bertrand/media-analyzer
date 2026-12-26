@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use ma_core::{AlignStatus, Family, Param};
+use ma_core::{AlignStatus, Family, Param, Severity};
 use ma_io::NetErrorKind;
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::{
@@ -630,6 +630,16 @@ fn unreachable_media_playlist_in_master() {
     assert_eq!(m.variants[1].error, Some(NetErrorKind::Status(404)));
     assert_eq!(m.variants[1].segments, 0);
     assert!(m.variants[0].error.is_none());
+    // Dit au rapport (z2-I2).
+    let msgs = m.finding_messages();
+    let found: Vec<_> = msgs
+        .iter()
+        .filter(|m| m.id == "hls-playlist-unreachable")
+        .collect();
+    assert_eq!(found.len(), 1, "{msgs:?}");
+    assert_eq!(found[0].severity, Severity::Error);
+    assert!(found[0].params.contains(&("variant", Param::UInt(1))));
+    assert!(found[0].params.contains(&("status", Param::UInt(404))));
     let err = env
         .registry
         .open_variant(&m, VariantRef::Variant(1), env.input(), env.store())
@@ -640,6 +650,29 @@ fn unreachable_media_playlist_in_master() {
     wait_end(&*media).unwrap();
     assert_eq!(frames(&*media), TS_REF_FRAMES);
     media.close();
+}
+
+/// Playlist du rendu audio injoignable : un lecteur n'aurait pas de son (z2-I2).
+#[ma_trace::covers("HLS.CHECK.06")]
+#[test]
+fn unreachable_rendition_playlist_is_reported() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 3);
+    spec.audio_rendition = Some("fr".into());
+    let env = env(&spec);
+    env.server.fault("a/index.m3u8", Fault::NotFound);
+    let m = env.manifest();
+    assert_eq!(m.renditions[0].error, Some(NetErrorKind::Status(404)));
+    let msgs = m.finding_messages();
+    let found: Vec<_> = msgs
+        .iter()
+        .filter(|m| m.id == "hls-playlist-unreachable")
+        .collect();
+    assert_eq!(found.len(), 1, "{msgs:?}");
+    assert!(
+        found[0]
+            .params
+            .contains(&("playlist", Param::Text("rendition:0".into())))
+    );
 }
 
 #[ma_trace::covers("HLS.ENC.01")]
@@ -974,6 +1007,9 @@ fn manifest_reads_at_most_max_media_playlists() {
         .filter(|v| v.error == Some(NetErrorKind::TooLarge))
         .count();
     assert_eq!((read, refused), (MAX_MEDIA_PLAYLISTS, 44));
+    // Un seul message : les playlists non lues ne sont pas dites injoignables une à une.
+    let all = m.finding_messages();
+    assert!(!all.iter().any(|m| m.id == "hls-playlist-unreachable"));
     let msgs = budget_messages(&m);
     assert_eq!(msgs.len(), 1);
     assert!(

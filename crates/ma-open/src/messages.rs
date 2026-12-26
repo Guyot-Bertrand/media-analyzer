@@ -169,12 +169,54 @@ pub const HLS_SEGMENT_COUNT_MISMATCH: MsgDef = MsgDef {
     params: &["count", "base", "base_count"],
 };
 
+/// Playlist média d'une variante ou d'un rendu injoignable ou illisible à l'ouverture du
+/// maître : `error` et `status` comme `ott-segment-lost` (HLS.CHECK.06). Contexte : `playlist`,
+/// `variant`, `uri`.
+pub const HLS_PLAYLIST_UNREACHABLE: MsgDef = MsgDef {
+    id: "hls-playlist-unreachable",
+    params: &["error", "status"],
+};
+
+/// Information (NET.DL.02) : dans une copie locale, playlist média non copiée ; ni lue sur le
+/// serveur ni contrôlée. Contexte : `playlist`, `variant`, `uri`.
+pub const HLS_PLAYLIST_NOT_COPIED: MsgDef = MsgDef {
+    id: "hls-playlist-not-copied",
+    params: &[],
+};
+
 /// Segment `number` (séquence) injoignable au sondage (`HEAD`, ou `GET` du début) :
 /// `error` et `status` comme `ott-segment-lost` (HLS.CHECK.06). Contexte : `variant`,
 /// `segment`, `uri`.
 pub const HLS_SEGMENT_UNREACHABLE: MsgDef = MsgDef {
     id: "hls-segment-unreachable",
     params: &["number", "error", "status"],
+};
+
+/// Section d'initialisation (`EXT-X-MAP`) injoignable au sondage : `error` et `status` comme
+/// `ott-segment-lost` ; une fois par section et par playlist (HLS.CHECK.06). Contexte :
+/// `playlist`, `variant`, `uri`.
+pub const HLS_INIT_UNREACHABLE: MsgDef = MsgDef {
+    id: "hls-init-unreachable",
+    params: &["error", "status"],
+};
+
+/// Section d'initialisation joignable, lue en entier, sans film lisible (HLS.CHECK.06).
+pub const HLS_INIT_UNREADABLE: MsgDef = MsgDef {
+    id: "hls-init-unreadable",
+    params: &[],
+};
+
+/// Segment `number` (séquence) servi sans aucun octet (HLS.CHECK.06).
+pub const HLS_SEGMENT_EMPTY: MsgDef = MsgDef {
+    id: "hls-segment-empty",
+    params: &["number"],
+};
+
+/// Information : les numéros de séquence de la variante sont ceux de la variante de base `base`
+/// plus `shift` (avec son signe) pour les mêmes instants (HLS.CHECK.07).
+pub const HLS_MEDIA_SEQUENCE_SHIFTED: MsgDef = MsgDef {
+    id: "hls-media-sequence-shifted",
+    params: &["shift", "base"],
 };
 
 /// Alignement des segments : le 1er PTS du segment `number` est à `offset_ms` ms de celui de la
@@ -193,7 +235,7 @@ pub const HLS_SEGMENT_NOT_RAP: MsgDef = MsgDef {
 };
 
 /// `CODECS` déclaré (`declared`) contre la tête du 1er segment : `codec` (`avc1`, `hvc1`,
-/// `mp2v`), `profile` et `level` (`profile_idc`, `level_idc` ; 0 inconnu) (HLS.CHECK.09).
+/// `mp2v`), `profile` et `level` (`profile_idc`, `level_idc` ; 0 inconnu, alors non montrés) (HLS.CHECK.09).
 pub const HLS_CODECS_MISMATCH: MsgDef = MsgDef {
     id: "hls-codecs-mismatch",
     params: &["declared", "codec", "profile", "level"],
@@ -206,7 +248,8 @@ pub const HLS_RESOLUTION_MISMATCH: MsgDef = MsgDef {
     params: &["declared", "measured"],
 };
 
-/// Débit crête mesuré (`measured`, b/s, au segment `number`) au-delà de `BANDWIDTH`
+/// Débit crête mesuré (`measured`, b/s, sur un groupe de segments contigus dont le 1er est
+/// `number` ; RFC 8216 §4.1) au-delà de `BANDWIDTH`
 /// (`declared`) + 10 % (HLS.CHECK.11).
 pub const HLS_BANDWIDTH_EXCEEDED: MsgDef = MsgDef {
     id: "hls-bandwidth-exceeded",
@@ -772,7 +815,13 @@ pub const MESSAGES: &[MsgDef] = &[
     HLS_RECONSTRUCT_KEY_UNKNOWN,
     HLS_DURATION_MISMATCH,
     HLS_SEGMENT_COUNT_MISMATCH,
+    HLS_PLAYLIST_UNREACHABLE,
+    HLS_PLAYLIST_NOT_COPIED,
     HLS_SEGMENT_UNREACHABLE,
+    HLS_INIT_UNREACHABLE,
+    HLS_INIT_UNREADABLE,
+    HLS_SEGMENT_EMPTY,
+    HLS_MEDIA_SEQUENCE_SHIFTED,
     HLS_SEGMENT_MISALIGNED,
     HLS_SEGMENT_NOT_RAP,
     HLS_CODECS_MISMATCH,

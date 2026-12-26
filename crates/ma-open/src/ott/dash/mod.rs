@@ -636,5 +636,6 @@ fn rendition(model: &DashModel, id: u32, r: RepRef, s: &Summary) -> OttRendition
         default: false,
         autoselect: false,
         uri: Some(s.uri.clone()),
+        error: None,
     }
 }

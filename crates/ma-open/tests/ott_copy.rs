@@ -26,7 +26,8 @@ use ma_open::ott::copy::{
     run_copy, safe_rel,
 };
 use ma_open::ott::{
-    MAX_MANIFEST_SEGMENTS, MAX_MEDIA_PLAYLISTS, MAX_SEGMENT_BYTES, NET_CONNECTIONS, open_manifest,
+    ControlEvent, ControlOptions, MAX_MANIFEST_SEGMENTS, MAX_MEDIA_PLAYLISTS, MAX_SEGMENT_BYTES,
+    ManifestControl, NET_CONNECTIONS, NetResolver, open_manifest,
 };
 use ma_open::{FsResolver, Location, Resolver};
 use ma_testkit::hls::{HlsFixture, HlsKeySpec, HlsSpec};
@@ -502,6 +503,71 @@ fn origin_is_per_copy() {
         url_param(&local_copy_messages(&b.manifest)[0]),
         server.url(&fx.media(1)).as_str()
     );
+}
+
+/// Copie d'une variante sur deux, rouverte sans serveur puis avec : la variante et le rendu non
+/// copiés sont une information, ni une erreur ni une lecture en ligne (T-I4).
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn partial_copy_does_not_go_back_to_the_server() {
+    let mut spec = HlsSpec::new("ts_ref", 2, 2);
+    spec.audio_rendition = Some("fr".into());
+    let fx = HlsFixture::build(&spec);
+    let server = TestServer::start(fx.dir().to_path_buf());
+    let choice = CopyChoice {
+        variants: Some(vec![0]),
+        audio: false,
+        iframe: false,
+    };
+    let dest = tempfile::tempdir().unwrap();
+    let out = copy(&plan(&server, fx.master(), &choice), dest.path());
+    let before = server.requests().len();
+    let resolver: Arc<dyn Resolver> = Arc::new(NetResolver::local(
+        Arc::new(client()),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(FsResolver),
+    ));
+    let m = open_manifest(
+        &Location::File(out.manifest.clone()),
+        &resolver,
+        &AtomicBool::new(false),
+    )
+    .expect("copie rouverte");
+    let mut msgs = m.finding_messages();
+    ManifestControl::run(
+        &m,
+        &ControlOptions::default(),
+        &resolver,
+        &AtomicBool::new(false),
+        &mut |e| {
+            if let ControlEvent::Message(m) = e {
+                msgs.push(m);
+            }
+        },
+    );
+    assert!(m.variants.iter().all(|v| v.error.is_none()));
+    assert!(
+        !msgs.iter().any(|m| m.severity == Severity::Error),
+        "{msgs:?}"
+    );
+    let skipped: Vec<_> = msgs
+        .iter()
+        .filter(|m| m.id == "hls-playlist-not-copied")
+        .map(|m| {
+            (
+                m.severity,
+                m.params.iter().find(|p| p.0 == "playlist").cloned(),
+            )
+        })
+        .collect();
+    let at = |s: &str| {
+        (
+            Severity::Info,
+            Some(("playlist", ma_core::Param::Text(s.into()))),
+        )
+    };
+    assert_eq!(skipped, [at("variant:1"), at("rendition:0")]);
+    assert_eq!(server.requests().len(), before, "aucune requête");
 }
 
 #[ma_trace::covers("NET.DL.02")]

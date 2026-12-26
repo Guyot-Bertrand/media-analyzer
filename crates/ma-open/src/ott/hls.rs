@@ -29,7 +29,7 @@ use ma_store::{Store, StoreError, Workspace};
 use ma_ts::detect_format;
 use url::Url;
 
-use super::events::manifest_events;
+use super::events::{manifest_events, playlist_name};
 use super::manifest::{OttFormat, OttManifest, OttMedia, OttRendition, OttVariant};
 use super::reconstruct::Reconstructed;
 use super::table::{InitPlan, SegmentOrigin, SegmentPlan};
@@ -39,7 +39,8 @@ use super::{
 };
 use crate::bmff::{BmffExtras, BmffMedia, BmffReader, detect_bmff};
 use crate::messages::{
-    OTT_AUDIO_RENDITION_M9, OTT_ENCRYPTED_NO_DECODE, OTT_ENCRYPTED_NOT_INDEXED, OTT_SEGMENT_LOST,
+    HLS_PLAYLIST_NOT_COPIED, HLS_PLAYLIST_UNREACHABLE, OTT_AUDIO_RENDITION_M9,
+    OTT_ENCRYPTED_NO_DECODE, OTT_ENCRYPTED_NOT_INDEXED, OTT_SEGMENT_LOST,
 };
 use crate::readers::{TsExtras, TsReader};
 use crate::registry::{
@@ -143,11 +144,12 @@ impl FormatReader for HlsReader {
 }
 
 /// Variante ouverte d'office : celle d'une playlist média ouverte directement, ou la seule
-/// variante vidéo lisible d'un maître.
+/// variante vidéo d'un maître, si sa playlist a été lue (joignable, et copiée dans une copie
+/// locale).
 pub(crate) fn auto_variant(m: &OttManifest) -> Option<VariantRef> {
     let mut video = m.variants.iter().filter(|v| is_video(v));
-    let first = video.next()?;
-    (video.next().is_none() && first.error.is_none()).then_some(VariantRef::Variant(first.id))
+    let first = VariantRef::Variant(video.next()?.id);
+    (video.next().is_none() && m.playlist(first).is_some()).then_some(first)
 }
 
 /// Variante vidéo : une résolution, aucun `CODECS`, ou un codec vidéo dans `CODECS`.
@@ -324,7 +326,9 @@ fn read_manifest(
             m
         }
         Playlist::Master(master) => {
-            let mut m = from_master(loc, &master, findings, resolver, cancel)
+            // Copie locale partielle : ce qui n'a pas été copié garde son URL distante (T-I4).
+            let copied = matches!(loc, Location::File(p) if super::copy::read_origin(p).is_some());
+            let mut m = from_master((loc, copied), &master, findings, resolver, cancel)
                 .ok_or(OpenError::Abandoned)?;
             m.texts.insert("master".to_string(), text);
             m
@@ -502,11 +506,33 @@ fn summarize(v: &mut OttVariant, media: &MediaPlaylist) {
     v.live = media.is_live();
 }
 
+/// Message d'une playlist média de `which` (`uri`) qui n'a pas été lue : `error` donné,
+/// `hls-playlist-unreachable` avec sa raison (`HLS.CHECK.06`) ; sinon elle n'est pas dans la copie
+/// locale (`hls-playlist-not-copied`, `NET.DL.02`).
+fn unread_playlist(which: VariantRef, uri: &str, error: Option<&NetErrorKind>) -> Message {
+    let m = match error {
+        Some(kind) => {
+            let (code, status) = error_code(kind);
+            variant_message(OttFormat::Hls, &HLS_PLAYLIST_UNREACHABLE, Severity::Error)
+                .param("error", Param::Text(code.to_string()))
+                .param("status", Param::UInt(status))
+        }
+        None => variant_message(OttFormat::Hls, &HLS_PLAYLIST_NOT_COPIED, Severity::Info),
+    };
+    let m = match which {
+        VariantRef::Variant(n) => m.param("variant", Param::UInt(u64::from(n))),
+        VariantRef::Rendition(_) => m,
+    };
+    m.param("playlist", Param::Text(playlist_name(which)))
+        .param("uri", Param::Text(uri.to_owned()))
+}
+
 /// Manifeste d'un maître : chaque playlist média (variantes, puis rendus qui en ont une) lue en
-/// parallèle. `None` : annulé.
+/// parallèle ; `copied` : le maître est une copie locale, où une playlist à l'URL distante n'a pas
+/// été copiée (dite, jamais demandée au serveur). `None` : annulé.
 #[allow(clippy::too_many_lines)] // une ligne par champ du manifeste
 fn from_master(
-    loc: &Location,
+    (loc, copied): (&Location, bool),
     master: &MasterPlaylist,
     findings: Vec<Finding>,
     resolver: &Arc<dyn Resolver>,
@@ -522,8 +548,23 @@ fn from_master(
             r.uri.as_ref().and_then(|u| u.url().ok()),
         ));
     }
-    let urls: Vec<Option<Url>> = jobs.iter().map(|(_, u)| u.clone()).collect();
+    let absent = |u: &Option<Url>| {
+        copied
+            && u.as_ref()
+                .is_some_and(|u| matches!(u.scheme(), "http" | "https"))
+    };
+    let urls: Vec<Option<Url>> = jobs
+        .iter()
+        .map(|(_, u)| u.clone().filter(|_| !absent(u)))
+        .collect();
     let (mut fetched, skipped) = fetch_all(&urls, resolver, cancel)?;
+    let mut messages = Vec::new();
+    // Une playlist hors budget est comptée par `ott-manifest-budget`, pas dite injoignable.
+    let mut unread = |slot: usize, which: VariantRef, uri: &str, error: Option<&NetErrorKind>| {
+        if absent(&jobs[slot].1) || (error.is_some() && !skipped[slot]) {
+            messages.push(unread_playlist(which, uri, error));
+        }
+    };
     let mut all_findings = findings;
     let mut playlists = vec!["master".to_string(); all_findings.len()];
     let mut variants = Vec::with_capacity(master.variants.len());
@@ -571,6 +612,7 @@ fn from_master(
             // URI qui ne se résout pas : variante injoignable, jamais choisie d'office.
             ov.error = Some(NetErrorKind::Protocol);
         }
+        unread(i, VariantRef::Variant(id), &ov.uri, ov.error.as_ref());
         if let Some(Some(media)) = variant_playlists.last() {
             summarize(&mut ov, media);
         }
@@ -582,23 +624,32 @@ fn from_master(
     let mut rendition_playlists = Vec::with_capacity(master.renditions.len());
     let n = master.variants.len();
     for (i, r) in master.renditions.iter().enumerate() {
-        let _ = take(n + i, &jobs[n + i].0, &mut rendition_playlists);
+        let id = u32::try_from(i).unwrap_or(u32::MAX);
+        let uri = r.uri.as_ref().map(|u| {
+            u.url()
+                .map_or_else(|_| u.as_written().to_string(), |u| shown_url(&u))
+        });
+        let error = take(n + i, &jobs[n + i].0, &mut rendition_playlists);
+        unread(
+            n + i,
+            VariantRef::Rendition(id),
+            uri.as_deref().unwrap_or_default(),
+            error.as_ref(),
+        );
         if let Some(Some(media)) = rendition_playlists.last() {
             live |= media.is_live();
             encrypted |= first_key(media).is_some();
         }
         renditions.push(OttRendition {
-            id: u32::try_from(i).unwrap_or(u32::MAX),
+            id,
             kind: r.kind,
             group_id: r.group_id.clone(),
             name: r.name.clone(),
             language: r.language.clone(),
             default: r.default,
             autoselect: r.autoselect,
-            uri: r.uri.as_ref().map(|u| {
-                u.url()
-                    .map_or_else(|_| u.as_written().to_string(), |u| shown_url(&u))
-            }),
+            uri,
+            error,
         });
     }
     Some(OttManifest {
@@ -613,14 +664,14 @@ fn from_master(
         variant_playlists,
         rendition_playlists,
         media_only: false,
-        budget_skipped: skipped,
+        budget_skipped: u32::try_from(skipped.iter().filter(|&&k| k).count()).unwrap_or(u32::MAX),
         independent_segments: master.independent_segments,
         variant_audio: master.variants.iter().map(|v| v.audio.clone()).collect(),
         texts,
         local_copy: None,
         originals: HashMap::new(),
         copy_root: None,
-        messages: Vec::new(),
+        messages,
         dash: None,
     })
 }
@@ -700,8 +751,8 @@ fn plan_fetches(urls: &[Option<Url>]) -> Plan {
 }
 
 /// Lit les playlists `urls` (`None` : rien à lire) sur [`NET_CONNECTIONS`] fils ; rend un
-/// résultat par entrée (`None` pour une entrée sans URL) et le nombre de playlists non lues
-/// faute de budget. Une URL répétée n'est lue qu'une fois (ses constats vont à sa première
+/// résultat par entrée (`None` pour une entrée sans URL) et si elle n'a pas été lue faute de
+/// budget. Une URL répétée n'est lue qu'une fois (ses constats vont à sa première
 /// entrée). Au plus [`MAX_MEDIA_PLAYLISTS`] URL lues, [`MAX_MANIFEST_TEXT_BYTES`] octets de
 /// texte et [`MAX_MANIFEST_SEGMENTS`] segments en tout : au-delà, les entrées restantes valent
 /// `TooLarge` et plus aucune requête ne part. Annulé : `None`, sans attendre les fils (ils
@@ -710,7 +761,7 @@ fn fetch_all(
     urls: &[Option<Url>],
     resolver: &Arc<dyn Resolver>,
     cancel: &AtomicBool,
-) -> Option<(Vec<Option<Fetched>>, u32)> {
+) -> Option<(Vec<Option<Fetched>>, Vec<bool>)> {
     let Plan {
         mut out,
         todo,
@@ -801,7 +852,6 @@ fn fetch_all(
         });
         skipped[i] = skipped[j];
     }
-    let skipped = u32::try_from(skipped.iter().filter(|&&k| k).count()).unwrap_or(u32::MAX);
     Some((out, skipped))
 }
 

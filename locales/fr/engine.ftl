@@ -82,6 +82,17 @@ hls-reconstruct-byterange = Variante en EXT-X-BYTERANGE (un seul fichier) : les
 hls-reconstruct-key-unknown = Les segments listés n'ont pas tous la même clé : la clé des segments reconstitués est inconnue.
 hls-duration-mismatch = Durée totale de { $duration } s, différente de celle de la variante de base { $base } ({ $base_duration } s) de plus d'une durée cible ({ $target } s).
 hls-segment-count-mismatch = { $count } segments, contre { $base_count } pour la variante de base { $base }, pour une même durée totale.
+hls-playlist-unreachable = Playlist média injoignable : { $error ->
+        [status] le serveur a répondu par le statut HTTP { $status }
+        [timeout] délai dépassé
+        [certificate] certificat refusé
+        [protocol] réponse invalide, ou qui n'est pas une playlist média HLS
+        [too-large] playlist trop grande
+        [cancelled] lecture annulée
+        [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+       *[unreachable] serveur injoignable
+    }.
+hls-playlist-not-copied = Non copié : cette playlist média n'est pas dans la copie locale. Elle n'est ni lue sur le serveur, ni contrôlée.
 hls-segment-unreachable = Segment { $number } injoignable : { $error ->
         [status] le serveur a répondu par le statut HTTP { $status }
         [timeout] délai dépassé
@@ -92,11 +103,27 @@ hls-segment-unreachable = Segment { $number } injoignable : { $error ->
         [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
        *[unreachable] serveur injoignable
     }.
+hls-init-unreachable = Section d'initialisation (EXT-X-MAP) injoignable : { $error ->
+        [status] le serveur a répondu par le statut HTTP { $status }
+        [timeout] délai dépassé
+        [certificate] certificat refusé
+        [protocol] réponse invalide ou incomplète
+        [too-large] ressource trop grande
+        [cancelled] sondage annulé
+        [refused] adresse refusée (un manifeste distant ne désigne pas de fichier local)
+       *[unreachable] serveur injoignable
+    }.
+hls-init-unreadable = Section d'initialisation (EXT-X-MAP) illisible : le serveur répond, mais ces octets ne sont pas l'en-tête d'un MP4 (boîte moov absente ou abîmée).
+hls-segment-empty = Segment { $number } vide : le serveur répond, mais sans aucun octet.
+hls-media-sequence-shifted = Numéros de séquence décalés de { $shift } par rapport à la variante de base { $base }, pour un même contenu : la RFC 8216 le permet (§6.3.2), les segments sont comparés avec ce décalage.
 hls-segment-misaligned = Défaut d'alignement des segments : le segment { $number } commence à { $offset_ms } ms de celui de la variante de base { $base } (tolérance : { $tolerance_ms } ms).
 hls-segment-not-rap = Le segment { $number } ne commence pas par un point d'accès aléatoire, alors que EXT-X-INDEPENDENT-SEGMENTS l'annonce.
-hls-codecs-mismatch = CODECS déclaré « { $declared } », mais la tête du 1er segment montre { $codec } (profil { $profile }, niveau { $level }).
+hls-codecs-mismatch = CODECS déclaré « { $declared } », mais la tête du 1er segment montre { $codec }{ $profile ->
+    [0] {""}
+   *[other] {" "}(profil { $profile }, niveau { $level })
+}.
 hls-resolution-mismatch = RESOLUTION déclarée { $declared }, mais la tête du 1er segment montre { $measured }.
-hls-bandwidth-exceeded = Débit crête mesuré de { $measured } b/s (segment { $number }), au-delà de BANDWIDTH ({ $declared } b/s) de plus de 10 %.
+hls-bandwidth-exceeded = Débit crête mesuré de { $measured } b/s (groupe de segments à partir du segment { $number }), au-delà de BANDWIDTH ({ $declared } b/s) de plus de 10 %.
 hls-average-bandwidth-off = Débit moyen mesuré de { $measured } b/s, à plus de 10 % de AVERAGE-BANDWIDTH ({ $declared } b/s).
 hls-average-bandwidth-unchecked = Débit du rendu audio { $rendition } inconnu : AVERAGE-BANDWIDTH, qui couvre vidéo et audio, non contrôlé.
 hls-events-capped = Plus de { $max } balises d'événements dans la playlist de la variante : les suivantes ne sont pas relevées.
@@ -583,6 +610,7 @@ hls-cue-unmatched = { $kind ->
    *[cue] EXT-X-CUE-OUT sans EXT-X-CUE-IN
 } : coupure sans retour.
 hls-group-missing = Groupe { $attribute } « { $group } » cité par la variante mais défini par aucun EXT-X-MEDIA de ce type.
+hls-gap-segments = { $count } segment(s) déclaré(s) absent(s) par EXT-X-GAP : ni lus, ni contrôlés.
 hls-invalid-uri = URI impossible à résoudre contre l'emplacement de la playlist : { $value }.
 hls-mixed-playlist = Balises de playlist maître et de playlist média mêlées : lue comme une playlist maître.
 hls-findings-capped = Message { $message } trop fréquent : { $omitted } occurrence(s) suivante(s) non gardée(s).

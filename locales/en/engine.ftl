@@ -82,6 +82,17 @@ hls-reconstruct-byterange = EXT-X-BYTERANGE variant (a single file): unlisted se
 hls-reconstruct-key-unknown = The listed segments do not all share the same key: the key of the reconstructed segments is unknown.
 hls-duration-mismatch = Total duration of { $duration } s, differing from that of base variant { $base } ({ $base_duration } s) by more than one target duration ({ $target } s).
 hls-segment-count-mismatch = { $count } segments, against { $base_count } for base variant { $base }, for the same total duration.
+hls-playlist-unreachable = Media playlist unreachable: { $error ->
+        [status] the server answered with HTTP status { $status }
+        [timeout] timed out
+        [certificate] certificate refused
+        [protocol] invalid response, or not an HLS media playlist
+        [too-large] playlist too large
+        [cancelled] read cancelled
+        [refused] address refused (a remote manifest does not designate local files)
+       *[unreachable] server unreachable
+    }.
+hls-playlist-not-copied = Not copied: this media playlist is not in the local copy. It is neither read from the server nor checked.
 hls-segment-unreachable = Segment { $number } unreachable: { $error ->
         [status] the server answered with HTTP status { $status }
         [timeout] timed out
@@ -92,11 +103,27 @@ hls-segment-unreachable = Segment { $number } unreachable: { $error ->
         [refused] address refused (a remote manifest does not designate local files)
        *[unreachable] server unreachable
     }.
+hls-init-unreachable = Initialization section (EXT-X-MAP) unreachable: { $error ->
+        [status] the server answered with HTTP status { $status }
+        [timeout] timed out
+        [certificate] certificate refused
+        [protocol] invalid or incomplete response
+        [too-large] resource too large
+        [cancelled] probe cancelled
+        [refused] address refused (a remote manifest does not designate local files)
+       *[unreachable] server unreachable
+    }.
+hls-init-unreadable = Initialization section (EXT-X-MAP) unreadable: the server answers, but these bytes are not the header of an MP4 (moov box missing or damaged).
+hls-segment-empty = Segment { $number } empty: the server answers, but without a single byte.
+hls-media-sequence-shifted = Sequence numbers shifted by { $shift } from base variant { $base }, for the same content: RFC 8216 allows it (§6.3.2), and segments are compared with this shift.
 hls-segment-misaligned = Segment alignment fault: segment { $number } starts { $offset_ms } ms away from that of base variant { $base } (tolerance: { $tolerance_ms } ms).
 hls-segment-not-rap = Segment { $number } does not start with a random access point, although EXT-X-INDEPENDENT-SEGMENTS announces it.
-hls-codecs-mismatch = Declared CODECS “{ $declared }”, but the head of the first segment shows { $codec } (profile { $profile }, level { $level }).
+hls-codecs-mismatch = Declared CODECS “{ $declared }”, but the head of the first segment shows { $codec }{ $profile ->
+    [0] {""}
+   *[other] {" "}(profile { $profile }, level { $level })
+}.
 hls-resolution-mismatch = Declared RESOLUTION { $declared }, but the head of the first segment shows { $measured }.
-hls-bandwidth-exceeded = Measured peak bitrate of { $measured } b/s (segment { $number }), above BANDWIDTH ({ $declared } b/s) by more than 10%.
+hls-bandwidth-exceeded = Measured peak bitrate of { $measured } b/s (group of segments starting at segment { $number }), above BANDWIDTH ({ $declared } b/s) by more than 10%.
 hls-average-bandwidth-off = Measured average bitrate of { $measured } b/s, more than 10% away from AVERAGE-BANDWIDTH ({ $declared } b/s).
 hls-average-bandwidth-unchecked = Bitrate of audio rendition { $rendition } unknown: AVERAGE-BANDWIDTH, which covers video and audio, not checked.
 hls-events-capped = More than { $max } event tags in the variant playlist: the following ones are not recorded.
@@ -583,6 +610,7 @@ hls-cue-unmatched = { $kind ->
    *[cue] EXT-X-CUE-OUT without EXT-X-CUE-IN
 }: break never returns.
 hls-group-missing = Group { $attribute } "{ $group }" referenced by the variant but defined by no EXT-X-MEDIA of that type.
+hls-gap-segments = { $count } segment(s) declared absent by EXT-X-GAP: neither read nor checked.
 hls-invalid-uri = URI that cannot be resolved against the playlist location: { $value }.
 hls-mixed-playlist = Master playlist and media playlist tags mixed: read as a master playlist.
 hls-findings-capped = Message { $message } too frequent: { $omitted } further occurrence(s) not kept.

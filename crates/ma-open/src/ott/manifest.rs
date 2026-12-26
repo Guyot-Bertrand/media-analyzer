@@ -51,12 +51,12 @@ pub struct OttManifest {
     /// Rendus (`EXT-X-MEDIA`), dans l'ordre du maître (`id` = rang).
     pub renditions: Vec<OttRendition>,
     /// Constats de lecture du maître et des playlists médias (HLS seulement ; ceux d'un MPD sont
-    /// dans `messages`).
+    /// dans `messages`, avec les playlists HLS non lues).
     pub findings: Vec<Finding>,
     /// Constats d'un MPD (lecture, contrôles, adressage) déjà traduits en messages (R3), famille
     /// `Dash`, situés dans le MPD (`playlist` = `"master"`, `line`, `path`, et `variant` ou
-    /// `rendition` quand le chemin désigne une Representation) ; rendus par
-    /// [`Self::finding_messages`]. Vide pour HLS.
+    /// `rendition` quand le chemin désigne une Representation) ; HLS : playlists médias
+    /// injoignables ou absentes d'une copie locale. Rendus par [`Self::finding_messages`].
     pub(crate) messages: Vec<Message>,
     /// Modèle DASH du MPD lu (`None` pour HLS).
     pub(crate) dash: Option<Arc<DashModel>>,
@@ -271,6 +271,9 @@ pub struct OttRendition {
     /// URI de la playlist média, résolue, entière (`None` : rendu porté par les
     /// variantes).
     pub uri: Option<String>,
+    /// HLS : playlist média injoignable ou illisible (`None` aussi pour un rendu sans `URI`, ou
+    /// absent d'une copie locale) ; DASH : toujours `None`.
+    pub error: Option<NetErrorKind>,
 }
 
 /// Partie OTT d'un média ouvert ([`crate::MediaFile::ott`]) : le manifeste, la variante ouverte

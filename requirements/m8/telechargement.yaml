@@ -44,6 +44,7 @@
     - Les fichiers sont rangés sous « <destination>/<hôte>/<chemin du serveur> » ; une playlist aux URI relatives est copiée octet pour octet. Une playlist qui n'est pas en UTF-8 (défaut du serveur, RFC 8216 §4.1) est copiée en UTF-8, et ses octets reçus sont gardés sous « <nom>.orig ».
     - Une URI absolue ou d'un autre hôte est réécrite en chemin relatif vers le sous-dossier de son hôte ; les numéros de ligne de la playlist ne changent pas ; l'original est gardé sous « <nom>.orig ».
     - L'ouverture d'une copie lève un message d'information « copie locale de <URL d'origine> » ; la vue Manifeste peut afficher l'original.
+    - "Une variante ou un rendu qui n'a pas été copié est dit par une information (hls-playlist-not-copied) à l'ouverture de la copie : aucune requête ne part vers le serveur, et ce n'est pas une erreur."
     - "EXT-X-BYTERANGE : la ressource est téléchargée une seule fois, entière ; la playlist n'est pas modifiée."
     - "Contenu chiffré : segments copiés tels quels, jamais déchiffrés ; les URI de clé (EXT-X-KEY, EXT-X-SESSION-KEY) restent distantes et ne sont pas téléchargées."
     - "Playlist en direct (sans EXT-X-ENDLIST ou PLAYLIST-TYPE:EVENT) : instantané de ce qui est listé au moment du téléchargement, avec un avertissement (le direct relève de M14)."
