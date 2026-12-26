@@ -4500,7 +4500,7 @@ track = 2
 fragment = 4
 
 # `mp4x_samples_beyond_file` : fichier coupé au milieu du dernier `mdat` (316 166 + 57 600).
-# Conséquences : un message par piste (vidéo et audio coupées).
+# Conséquences : la boîte coupée, et un message par piste (vidéo et audio coupées).
 [[file]]
 name = "mp4x_samples_beyond_file"
 file = "mp4x_samples_beyond_file.mp4"
@@ -4531,6 +4531,9 @@ sample = 89
 id = "mp4-samples-beyond-file"
 track = 2
 sample = 139
+
+[[file.mp4_expect]]
+id = "mp4-box-truncated"
 
 # `mp4x_fragments_without_mvex` : `moov/mvex` retiré.
 [[file]]

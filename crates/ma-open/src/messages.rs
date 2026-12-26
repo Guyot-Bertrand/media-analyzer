@@ -463,6 +463,15 @@ pub(crate) const MP4_SAMPLES_BEYOND_FILE: MsgDef = MsgDef {
     params: &["track", "sample", "announced"],
 };
 
+/// Avertissement : dans une variante (HLS fMP4, DASH), les derniers échantillons d'un segment
+/// dépassent sa fin (segment coupé à l'origine) ; ils sont écartés, la piste continue au segment
+/// suivant. Un par piste et par segment. `track`, `count` : échantillons écartés ; contexte
+/// `segment`.
+pub(crate) const MP4_SAMPLES_BEYOND_SEGMENT: MsgDef = MsgDef {
+    id: "mp4-samples-beyond-segment",
+    params: &["track", "count"],
+};
+
 /// Avertissement : tête d'un échantillon vidéo coupée à `limit` unités avant sa 1re tranche
 /// (son type d'image et son point d'accès restent inconnus). `track`, `sample` (1er échantillon
 /// concerné, à partir de 1).
@@ -800,6 +809,7 @@ pub const MESSAGES: &[MsgDef] = &[
     DASH_PROTECTION_MISMATCH,
     MP4_CODEC_UNSUPPORTED,
     MP4_SAMPLES_BEYOND_FILE,
+    MP4_SAMPLES_BEYOND_SEGMENT,
     MP4_HEAD_UNITS_LIMIT,
     MP4_PARAM_SETS_LIMIT,
     MP4_PRESENTATION_ORDER,

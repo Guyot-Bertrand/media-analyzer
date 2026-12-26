@@ -33,6 +33,9 @@
 //!    après vidage) et les entrées en attente de publication sont en mémoire (Rulings 19, 23).
 //! 5. **Fin de fichier** : un échantillon qui dépasse la fin de la ressource (fichier coupé)
 //!    arrête la piste là, constat `mp4-samples-beyond-file` ; les images qui précèdent restent.
+//!    Variante : un échantillon qui dépasse la fin de son **segment** (coupé à l'origine) est
+//!    écarté, constat `mp4-samples-beyond-segment` ; ses octets seraient ceux du segment
+//!    suivant, où la piste continue.
 //! 6. **Publication progressive** : un 1er lot dès 64 images ([`FIRST_BATCH`]), ensuite toutes
 //!    les [`PUBLISH_EVERY`] (cadence de l'index TS) ou dès [`MAX_PENDING`] entrées en attente ;
 //!    jeux de paramètres (table `param_sets`, offset du NAL dans le fichier, ou de la boîte
@@ -96,7 +99,7 @@
 //! Comme les autres lecteurs : `close` annule la passe sans l'attendre et supprime la base ; les
 //! sources d'AU gardent la base vivante tant qu'elles vivent.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -141,8 +144,8 @@ use crate::messages::{
     MP4_EVENT_SAMPLE_TOO_LARGE, MP4_EVENTS_CAPPED, MP4_EVENTS_UNSETTLED, MP4_FRAGMENT_NO_INIT,
     MP4_FRAGMENTS_WITHOUT_MVEX, MP4_HEAD_UNITS_LIMIT, MP4_INIT_CHANGE_TRACK, MP4_NO_VIDEO,
     MP4_PARAM_SETS_LIMIT, MP4_PRESENTATION_ORDER, MP4_SAMPLE_ENTRY_INVALID,
-    MP4_SAMPLES_BEYOND_FILE, MP4_TOO_MANY_FRAGMENTS, MP4_TRACK_ID_DUPLICATE, MP4_TRACK_ORDER,
-    MP4_VIDEO_TRACKS_LIMIT, RECOVERY_UNRESOLVED,
+    MP4_SAMPLES_BEYOND_FILE, MP4_SAMPLES_BEYOND_SEGMENT, MP4_TOO_MANY_FRAGMENTS,
+    MP4_TRACK_ID_DUPLICATE, MP4_TRACK_ORDER, MP4_VIDEO_TRACKS_LIMIT, RECOVERY_UNRESOLVED,
 };
 use crate::ott::{InbandCheck, LostSegments, OttMedia, SegmentTable, write_coherence};
 use crate::readers::{IndexOnly, after_wait, background, first_frame, index_error, syntax_level};
@@ -265,6 +268,35 @@ impl SegCursor {
             };
         }
         Some(t.fixed(i).virt.end.min(len))
+    }
+}
+
+/// Échantillons écartés d'un segment de variante parce qu'ils en dépassent la fin, par piste :
+/// nombre et `moof` du 1er.
+#[derive(Default)]
+struct BeyondSegment {
+    segment: Option<u32>,
+    tracks: BTreeMap<u32, (u64, u64)>,
+}
+
+impl BeyondSegment {
+    /// Retire de `frag` les échantillons qui dépassent `end`, la fin de son segment (`None` : pas
+    /// une variante, rien n'est retiré). Les offsets croissent dans un `trun` : seule sa fin est
+    /// retirée, le 1er échantillon de chacun reste le 1er.
+    fn drop_from(&mut self, frag: &mut Fragment, end: Option<u64>) {
+        let Some(end) = end else {
+            return;
+        };
+        for t in &mut frag.trafs {
+            let before = t.samples.len();
+            t.samples
+                .retain(|s| s.offset.saturating_add(u64::from(s.size)) <= end);
+            let lost = (before - t.samples.len()) as u64;
+            if lost > 0 {
+                let e = self.tracks.entry(t.track_id);
+                e.or_insert((0, frag.moof_offset)).0 += lost;
+            }
+        }
     }
 }
 
@@ -1132,6 +1164,17 @@ impl Pass<'_> {
         self.warn(m);
     }
 
+    /// Verse les constats `found` du segment `segment`.
+    fn report_all<'f>(
+        &mut self,
+        found: impl IntoIterator<Item = &'f Finding>,
+        segment: Option<u32>,
+    ) {
+        for f in found {
+            self.report(f, segment, None);
+        }
+    }
+
     fn warn(&mut self, m: Message) {
         self.sinks.main.push(m);
     }
@@ -1796,12 +1839,14 @@ impl Pass<'_> {
         let mut cur = SegCursor::default();
         let mut seen_styp = false;
         let mut tops = TopRanks::new(table.is_none());
+        let mut beyond = BeyondSegment::default();
         loop {
             self.check()?;
             let Some(end) = cur.enter(table.as_deref(), from, len) else {
                 break;
             };
             let (seg, seg_first) = (cur.seg, cur.first);
+            self.enter_segment(&mut beyond, seg);
             bytes.set_limit(end);
             let at = Boundary {
                 segment: seg,
@@ -1839,9 +1884,7 @@ impl Pass<'_> {
                     continue;
                 }
             };
-            for f in &frag.findings {
-                self.report(f, seg, None);
-            }
+            self.report_all(frag.findings.iter().chain(&frag.faults), seg);
             let frag_end = frag.range.end.min(len);
             // Nouvelle période au 1er fragment dont la plage contient ou suit une discontinuité
             // (une discontinuité avant le 1er fragment n'en ouvre pas : il est en période 0).
@@ -1852,9 +1895,6 @@ impl Pass<'_> {
             }
             self.see_fragment(checker, &frag, at);
             let read_ids = self.route_fragment(&mut frag);
-            let mut row = fragment_row(&frag, period, runs, followers, timelines);
-            row.tracks = read_ids.unwrap_or(row.tracks);
-            tops.rank(&bytes, &frag, frag_end, &mut row, &limits);
             // `emsg` du fragment : v0 rapporté au début de son segment (variante, ou `styp` d'un
             // fichier qui en a : segment CMAF à morceaux), sinon de son fragment.
             let reference = emsg_reference(&frag, runs, followers, timelines);
@@ -1865,6 +1905,11 @@ impl Pass<'_> {
                 cur.start = start;
             }
             self.place_emsg(&frag.emsg, period, cur.start, reference.map(|r| r.1));
+            // Avant la ligne (rang de la 1re image) et le contrôleur (boîtes des échantillons).
+            beyond.drop_from(&mut frag, table.as_ref().map(|_| end));
+            let mut row = fragment_row(&frag, period, runs, followers, timelines);
+            row.tracks = read_ids.unwrap_or(row.tracks);
+            tops.rank(&bytes, &frag, frag_end, &mut row, &limits);
             push_trafs(
                 std::mem::take(&mut frag.trafs),
                 (period, frag.index.saturating_add(1), seg),
@@ -1882,10 +1927,34 @@ impl Pass<'_> {
             };
             self.index_ready(runs, followers, heads)?;
         }
-        for f in &checker.finish() {
-            self.report(f, None, None);
-        }
+        self.enter_segment(&mut beyond, None);
+        self.report_all(&checker.finish(), None);
         Ok(())
+    }
+
+    /// La lecture passe au segment `segment` (`None` : fin) : échantillons écartés de celui qu'elle
+    /// quitte (`mp4-samples-beyond-segment`), par piste déclarée.
+    fn enter_segment(&mut self, beyond: &mut BeyondSegment, segment: Option<u32>) {
+        if beyond.segment == segment {
+            return;
+        }
+        let left = std::mem::replace(&mut beyond.segment, segment);
+        for (track, (count, moof)) in std::mem::take(&mut beyond.tracks) {
+            if !self.declared.contains(&track) {
+                continue;
+            }
+            let m = Message::new(
+                &MP4_SAMPLES_BEYOND_SEGMENT,
+                Severity::Warning,
+                Family::Mp4,
+                SAMPLES_SUB,
+            )
+            .param("track", Param::UInt(u64::from(track)))
+            .on_track(track)
+            .param("count", Param::UInt(count))
+            .at(moof);
+            self.warn(with_segment(m, left));
+        }
     }
 
     /// `track_ID` du fragment `frag` relevés tels que lus (fragment seul, structure), puis, depuis
@@ -2195,6 +2264,8 @@ impl Pass<'_> {
         }
         self.index.structure.add_movie(moov_at, &movie);
         reader.set_movie(&movie);
+        // Boîtes de l'init, `moov` compris : jugées ci-dessus.
+        reader.set_judged(moov_at.saturating_add(1));
         let cmaf = movie.ftyp.as_ref().is_some_and(ma_bmff::Brands::is_cmaf);
         *checker = FragmentChecker::new(Some(&movie), cmaf);
         // Lecteur et contrôleur des fragments suivent les `track_ID` du fichier ; la suite, les
@@ -3153,7 +3224,13 @@ fn fragment_pass(
     for f in &checker.init_samples(tree, &pairs) {
         pass.report(f, None, None);
     }
-    Some((FragmentReader::new(Some(movie)), checker))
+    let mut reader = FragmentReader::new(Some(movie));
+    // Boîtes jusqu'au `moov` : jugées par la lecture de l'arbre.
+    if let Some(&last) = tree.roots.last() {
+        let at = tree.nodes[last as usize].header.offset;
+        reader.set_judged(at.saturating_add(1));
+    }
+    Some((reader, checker))
 }
 
 /// Film, tables des pistes vidéo et des autres pistes (étapes 1 et 2 du module) ; les octets du

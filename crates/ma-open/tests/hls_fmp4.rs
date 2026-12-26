@@ -1026,6 +1026,76 @@ fn tfdt_gap_after_swapped_track_ids_cites_the_video() {
     m.close();
 }
 
+/// `(instant, type, taille)` des images du segment `k` et rang de sa 1re image.
+fn segment_frames(m: &dyn MediaFile, k: usize) -> Vec<(i64, ma_core::PictureType, u32)> {
+    let (v, range) = (video(m), rows(m)[k].virt.clone());
+    (0..frames(m))
+        .map(|i| m.frame_info(v, i).unwrap().unwrap())
+        .filter(|i| range.contains(&i.offset))
+        .map(|i| (i.entry.pts, i.entry.picture, i.size))
+        .collect()
+}
+
+/// Segment du milieu coupé dans son `mdat` (fichier court à l'origine) : ses échantillons
+/// absents sont écartés, jamais lus dans le segment suivant ; un constat par piste sur ce
+/// segment, sa boîte coupée ; les autres segments sont intacts.
+#[ma_trace::covers("MP4.HLS.01", "MP4.CHECK.02", "MP4.PARSE.01")]
+#[test]
+fn segment_cut_in_its_mdat_does_not_borrow_from_the_next() {
+    let whole = ref_variant(usize::MAX, |_| {});
+    let whole = whole.indexed(0);
+    let env = ref_variant(usize::MAX, |_| {});
+    let path = env.tmp.as_ref().unwrap().path().join("seg3.m4s");
+    let mut seg = std::fs::read(&path).unwrap();
+    let top = ma_testkit::bmff::top_level(&seg);
+    let mdat = top.iter().find(|b| &b.1 == b"mdat").unwrap();
+    let mdat_at = mdat.0;
+    seg.truncate(mdat.0 + mdat.2 / 2);
+    std::fs::write(&path, seg).unwrap();
+    let m = env.indexed(0);
+    let rows = rows(&*m);
+    // Aucun échantillon à cheval sur deux segments.
+    let v = video(&*m);
+    for i in 0..frames(&*m) {
+        let f = m.frame_info(v, i).unwrap().unwrap();
+        let r = rows.iter().find(|r| r.virt.contains(&f.offset)).unwrap();
+        assert!(f.offset + u64::from(f.size) <= r.virt.end, "image {i}");
+    }
+    for k in 0..rows.len() {
+        let (cut, all) = (segment_frames(&*m, k), segment_frames(&*whole, k));
+        if k == 3 {
+            assert!(!cut.is_empty() && cut.len() < all.len(), "{}", cut.len());
+            assert_eq!(cut[..], all[..cut.len()]);
+        } else {
+            assert_eq!(cut, all, "segment {k}");
+        }
+    }
+    let msgs = messages(&*m);
+    let of = |id: &str| -> Vec<&StoredMessage> { msgs.iter().filter(|x| x.id == id).collect() };
+    let boxes = of("mp4-box-truncated");
+    assert_eq!(boxes.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(boxes[0].offset, Some(rows[3].virt.start + mdat_at as u64));
+    assert_eq!(param(boxes[0], "segment"), Some(&Param::UInt(3)));
+    let lost = of("mp4-samples-beyond-segment");
+    let tracks: Vec<_> = lost.iter().map(|x| param(x, "track")).collect();
+    assert_eq!(
+        tracks,
+        [Some(&Param::UInt(1)), Some(&Param::UInt(2))],
+        "{:?}",
+        ids(&msgs)
+    );
+    assert!(
+        lost.iter()
+            .all(|x| param(x, "segment") == Some(&Param::UInt(3)))
+    );
+    let missing = segment_frames(&*whole, 3).len() - segment_frames(&*m, 3).len();
+    assert_eq!(param(lost[0], "count"), Some(&Param::UInt(missing as u64)));
+    assert_eq!(of("mp4-samples-beyond-file").len(), 0);
+    assert_eq!(of("mp4-decl-sync-not-rap").len(), 0);
+    m.close();
+    whole.close();
+}
+
 /// Init dont une grosse boîte précède le `moov` : l'init entier dépasse la limite de lecture,
 /// il n'est pas chargé (`mp4-box-read-limit`, segment de l'init), la lecture continue.
 #[test]

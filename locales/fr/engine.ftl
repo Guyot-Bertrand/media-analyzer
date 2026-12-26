@@ -596,10 +596,10 @@ hls-too-many-entries = Playlist trop longue : { $omitted } { $kind ->
 } écarté(s) au-delà de { $limit } ; les premiers restent analysés.
 
 # Lecture ISO BMFF : arbre des boîtes (ma-bmff)
-mp4-box-truncated = Boîte tronquée : { $size } octets annoncés, { $available } présents avant la fin du fichier.
+mp4-box-truncated = Boîte tronquée : { $size } octets annoncés, { $available } présents avant la fin du fichier ou du segment.
 mp4-box-overflow = Boîte débordant de son parent ({ $parent }) ; la lecture reprend au parent.
 mp4-box-size-invalid = Taille de boîte invalide ({ $size } octets, moins que son en-tête) ; la suite du parent n'est pas lue.
-mp4-box-header-truncated = En-tête de boîte coupé par la fin du fichier : { $needed } octets attendus, { $available } présents.
+mp4-box-header-truncated = En-tête de boîte coupé par la fin du fichier ou du segment : { $needed } octets attendus, { $available } présents.
 mp4-box-remnant = { $size } octet(s) en fin de boîte parente, trop peu pour une boîte ; ils ne sont pas lus.
 mp4-box-limit = Limite de lecture atteinte ({ $kind ->
     [depth] profondeur
@@ -607,6 +607,7 @@ mp4-box-limit = Limite de lecture atteinte ({ $kind ->
 } : { $limit }) ; la suite de la branche n'est pas lue.
 mp4-codec-unsupported = Piste vidéo { $track } au format { $format }, que l'analyseur ne lit pas : elle est listée sans images.
 mp4-samples-beyond-file = Piste { $track } coupée : ses échantillons dépassent la fin du fichier à partir de l'échantillon { $sample } ({ $announced } annoncés) ; les échantillons qui précèdent restent lisibles.
+mp4-samples-beyond-segment = Piste { $track } : { $count } échantillon(s) dépassent la fin de leur segment, plus court qu'annoncé ; ils sont écartés, la lecture reprend au segment suivant.
 mp4-head-units-limit = Limite de l'analyseur atteinte sur la piste { $track } : plus de { $limit } unités avant la 1re tranche de l'échantillon { $sample } ; son type d'image reste inconnu.
 mp4-param-sets-limit = Limite de l'analyseur atteinte sur la piste { $track } : { $limit } jeux de paramètres gardés ; les suivants ne sont pas gardés.
 mp4-presentation-order = Piste { $track } : images réordonnées au-delà de la fenêtre de l'analyseur ({ $window } échantillons) ; à partir d'ici, l'ordre de présentation n'est plus celui des instants.

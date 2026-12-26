@@ -110,7 +110,10 @@ const NOT_CONTROLS: &[(&str, &str)] = &[
 ];
 
 /// Contrôles sans cas injecté, avec la raison (aucun).
-const NOT_INJECTED: &[(&str, &str)] = &[];
+const NOT_INJECTED: &[(&str, &str)] = &[(
+    "mp4-samples-beyond-segment",
+    "variante à segment coupé : hls_fmp4.rs, segment_cut_in_its_mdat_does_not_borrow_from_the_next",
+)];
 
 /// Sources propres des recettes : aucun message de famille `Mp4`.
 const CLEAN: &[&str] = &[
@@ -279,8 +282,8 @@ fn mismatch(got: &[StoredMessage], want: &[Mp4Expect]) -> Option<String> {
 #[test]
 fn every_mp4_check_has_injected_case() {
     let cat = catalogue();
-    // 40 messages de `ma-bmff`, 21 `mp4-*` de M8b et 12 de M8c (déclaré/mesuré) dans `ma-open`.
-    assert_eq!(cat.len(), 73, "{cat:?}");
+    // 40 messages de `ma-bmff`, 22 `mp4-*` de M8b et 12 de M8c (déclaré/mesuré) dans `ma-open`.
+    assert_eq!(cat.len(), 74, "{cat:?}");
     let not_controls: BTreeSet<&str> = NOT_CONTROLS.iter().map(|(id, _)| *id).collect();
     let not_injected: BTreeSet<&str> = NOT_INJECTED.iter().map(|(id, _)| *id).collect();
     assert_eq!(not_controls.len(), NOT_CONTROLS.len(), "doublon");

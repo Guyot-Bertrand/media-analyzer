@@ -596,10 +596,10 @@ hls-too-many-entries = Playlist too long: { $omitted } { $kind ->
 } dropped beyond { $limit }; the first ones are still analyzed.
 
 # ISO BMFF reading: box tree (ma-bmff)
-mp4-box-truncated = Truncated box: { $size } bytes declared, { $available } present before the end of the file.
+mp4-box-truncated = Truncated box: { $size } bytes declared, { $available } present before the end of the file or segment.
 mp4-box-overflow = Box overflowing its parent ({ $parent }); reading resumes at the parent.
 mp4-box-size-invalid = Invalid box size ({ $size } bytes, less than its header); the rest of the parent is not read.
-mp4-box-header-truncated = Box header cut by the end of the file: { $needed } bytes expected, { $available } present.
+mp4-box-header-truncated = Box header cut by the end of the file or segment: { $needed } bytes expected, { $available } present.
 mp4-box-remnant = { $size } byte(s) left at the end of the parent box, too few for a box; they are not read.
 mp4-box-limit = Reading limit reached ({ $kind ->
     [depth] depth
@@ -607,6 +607,7 @@ mp4-box-limit = Reading limit reached ({ $kind ->
 }: { $limit }); the rest of the branch is not read.
 mp4-codec-unsupported = Video track { $track } in { $format } format, which the analyzer does not read: it is listed without pictures.
 mp4-samples-beyond-file = Track { $track } cut short: its samples run past the end of the file from sample { $sample } on ({ $announced } announced); the samples before remain readable.
+mp4-samples-beyond-segment = Track { $track }: { $count } sample(s) run past the end of their segment, shorter than declared; they are dropped, reading resumes at the next segment.
 mp4-head-units-limit = Analyzer limit reached on track { $track }: more than { $limit } units before the first slice of sample { $sample }; its picture type stays unknown.
 mp4-param-sets-limit = Analyzer limit reached on track { $track }: { $limit } parameter sets kept; the following ones are not kept.
 mp4-presentation-order = Track { $track }: pictures reordered beyond the analyzer window ({ $window } samples); from here on, presentation order no longer follows the timestamps.

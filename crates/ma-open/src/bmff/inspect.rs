@@ -1308,6 +1308,7 @@ mod tests {
             }],
             mdat: None,
             findings: Vec::new(),
+            faults: Vec::new(),
         }
     }
 
