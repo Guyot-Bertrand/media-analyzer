@@ -105,7 +105,7 @@ Exemptions : `low_delay_hrd_flag` = 1 (H.264, HEVC) ou `low_delay` = 1 (MPEG-2) 
 
 **Fichiers :** ce plan ; `docs/05-*.md` (feuille de route).
 
-- [ ] Créer `feat/m8f` depuis `main`. Vérifier par `grep` chaque nom cité dans les blocs « Interfaces » et corriger le plan ; relever `SCHEMA_VERSION`, `RECORD_BYTES`, `HrdRate`, `Vui.low_delay_hrd`, `Sequence.low_delay`, `h264_limits`, `h265_limits`, `mpeg2_limits`, `VideoFacts`, `CorpusEntry.clean`.
+- [ ] Créer `feat/m8f` depuis `main`. Noter au journal le commit de fusion de M8d dans `main` : base de la relecture globale M8e + M8f (Tâche 18). Vérifier par `grep` chaque nom cité dans les blocs « Interfaces » et corriger le plan ; relever `SCHEMA_VERSION`, `RECORD_BYTES`, `HrdRate`, `Vui.low_delay_hrd`, `Sequence.low_delay`, `h264_limits`, `h265_limits`, `mpeg2_limits`, `VideoFacts`, `CorpusEntry.clean`.
 - [ ] Vérifier que les textes H.222.0, H.264, H.265 et H.262 sont disponibles hors du dépôt ; sinon les télécharger dans un dossier temporaire (liens ITU de type `S`). Espace disque ≥ 50 Go.
 - [ ] Écrire les conflits entre tâches dans une section « Recalage ». Commit `docs(m8f): plan recalé après M8e`.
 
@@ -406,7 +406,8 @@ TS : une passe de `PacketScanner` sur les seuls paquets de la vidéo ; instants 
 
 ### Task 18: relecture globale et vague de correction finale
 
-- [ ] Relecture de la branche entière par le modèle le plus capable ; une vague de correction ; relecture ciblée.
+- [ ] Relecture globale de **M8e et M8f ensemble** (demande du porteur du 2026-12-26), par le modèle le plus capable : `git diff <fusion de M8d dans main>..<branche de M8f>`, la base étant notée au journal à la Tâche 0. La Tâche 18 de M8e, faite avant sa fusion, ne la remplace pas. Une zone par relecteur (analyseurs et faits ; règles de conformité ; timing et buffers ; moteur et contrat ; interface), puis un relecteur pour ce qui passe d'une zone à l'autre : faits de M8e lus par les modèles de M8f, messages en double entre conformité, timing et TR 101 290, gravités cohérentes, coût cumulé des passes à l'ouverture, effets sur HLS, DASH et MP4 livrés par M8a à M8d.
+- [ ] Une vague de correction ; relecture ciblée ; constats non corrigés dans `docs/05`.
 - [ ] CI complète (`timeout 2700 xvfb-run -a cargo xtask ci`), porte de fuzz complète, `cargo xtask trace` ; exigences couvertes à `implemented`.
 - [ ] Bilan au porteur ; fusion locale. Publication : décision du porteur.
 
