@@ -21,9 +21,9 @@ use ma_core::Severity;
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::copy::{
     BudgetCause, CopyBudget, CopyChoice, CopyError, CopyKind, CopyOutcome, CopyPlan, CopyProgress,
-    DISK_BLOCK, MAX_MISSING_LISTED, MAX_REL_DEPTH, MAX_URI_BYTES, MissingReason, ORIGIN_SUFFIX,
-    PlanLimits, REFUSED_URI, plan_hls, plan_hls_with, read_origin, rewrite_playlist, run_copy,
-    safe_rel,
+    DISK_BLOCK, LocationCause, MAX_MISSING_LISTED, MAX_REL_DEPTH, MAX_URI_BYTES, MissingReason,
+    ORIGIN_SUFFIX, PlanLimits, REFUSED_URI, plan_hls, plan_hls_with, read_origin, rewrite_playlist,
+    run_copy, safe_rel,
 };
 use ma_open::ott::{
     MAX_MANIFEST_SEGMENTS, MAX_MEDIA_PLAYLISTS, MAX_SEGMENT_BYTES, NET_CONNECTIONS, open_manifest,
@@ -1838,4 +1838,124 @@ fn plan_size_is_bounded() {
         ..PlanLimits::default()
     };
     assert!(plan_with(&server, &path, &CopyChoice::default(), &exact).is_ok());
+}
+
+/// Cause d'une copie refusée pour l'emplacement d'une playlist, et si elle vient de la destination.
+fn misplaced<T: std::fmt::Debug>(r: Result<T, CopyError>) -> (LocationCause, bool) {
+    match r {
+        Err(CopyError::Location { cause, destination }) => (cause, destination),
+        r => panic!("emplacement refusé attendu : {r:?}"),
+    }
+}
+
+/// Dossier `srv` : maître dont une variante, un rendu ou une playlist I-frame est rangé sous `odd`,
+/// et playlist média `odd/c/d/p.m3u8` qui remonte à `secret.ts`.
+fn serve_odd(srv: &Path, odd: &str) {
+    std::fs::create_dir_all(srv.join(odd).join("c/d")).unwrap();
+    std::fs::create_dir_all(srv.join("v")).unwrap();
+    std::fs::write(srv.join("secret.ts"), b"public").unwrap();
+    let media = |uri: &str| {
+        format!("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n{uri}\n#EXT-X-ENDLIST\n")
+    };
+    std::fs::write(
+        srv.join(odd).join("c/d/p.m3u8"),
+        media("../../../secret.ts"),
+    )
+    .unwrap();
+    std::fs::write(srv.join("v/p.m3u8"), media("../secret.ts")).unwrap();
+    let odd = format!("{odd}/c/d/p.m3u8");
+    let master = |tail: &str| {
+        format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO=\"a\"\nv/p.m3u8\n{tail}\n")
+    };
+    for (name, tail) in [
+        ("variant", format!("#EXT-X-STREAM-INF:BANDWIDTH=2\n{odd}")),
+        (
+            "audio",
+            format!("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"x\",URI=\"{odd}\""),
+        ),
+        (
+            "iframe",
+            format!("#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=1,URI=\"{odd}\""),
+        ),
+    ] {
+        std::fs::write(srv.join(format!("{name}.m3u8")), master(&tail)).unwrap();
+    }
+}
+
+/// Playlist demandée, variante, rendu audio ou playlist I-frame dans un dossier que des lecteurs
+/// coupent ou réduisent : refus dès le plan, avant de la demander. Non choisie, elle ne gêne pas.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn playlists_in_ambiguous_folders_are_refused_at_plan() {
+    for (odd, cause) in [
+        ("x%3Fy", LocationCause::Character('?')),
+        ("x%23y", LocationCause::Character('#')),
+        ("x%5Cy", LocationCause::Character('\\')),
+        ("x%0Ay", LocationCause::Character('\n')),
+        ("%252e%252e", LocationCause::Dots),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        serve_odd(dir.path(), odd);
+        let server = TestServer::start(dir.path().to_path_buf());
+        let try_plan = |path: &str, choice: &CopyChoice| {
+            let cancel = AtomicBool::new(false);
+            plan_hls(&client(), &server.url(path), choice, &cancel)
+        };
+        let all = CopyChoice {
+            variants: None,
+            audio: true,
+            iframe: true,
+        };
+        let r = try_plan(&format!("{odd}/c/d/p.m3u8"), &all);
+        assert_eq!(misplaced(r), (cause, false), "{odd}");
+        assert_eq!(gets(&server), Vec::<String>::new());
+        for name in ["variant", "audio", "iframe"] {
+            let r = try_plan(&format!("{name}.m3u8"), &all);
+            assert_eq!(misplaced(r), (cause, false), "{odd}, {name}");
+            assert_eq!(gets(&server).last(), Some(&format!("/{name}.m3u8")));
+            let first = CopyChoice {
+                variants: Some(vec![0]),
+                ..CopyChoice::default()
+            };
+            let dest = tempfile::tempdir().unwrap();
+            let out = copy(
+                &try_plan(&format!("{name}.m3u8"), &first).unwrap(),
+                dest.path(),
+            );
+            assert_eq!(out.missing, []);
+        }
+    }
+}
+
+/// Destination que des lecteurs coupent, ou plan dont une playlist autre que le manifeste est mal
+/// rangée : refus avant toute requête et toute écriture ; une destination ordinaire convient.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn copy_into_ambiguous_places_is_refused_first() {
+    let srv = tempfile::tempdir().unwrap();
+    serve_odd(srv.path(), "x");
+    let server = TestServer::start(srv.path().to_path_buf());
+    let good = plan(&server, "variant.m3u8", &CopyChoice::default());
+    let mut odd = good.clone();
+    let at = odd.rewrites.last_mut().unwrap();
+    at.0 = PathBuf::from("h.test/x?y/c/d/p.m3u8");
+    let seen = server.requests().len();
+    for (name, plan, want) in [
+        ("copie #1", &good, Some(('#', true))),
+        ("copie ?", &good, Some(('?', true))),
+        ("copie", &odd, Some(('?', false))),
+        ("Tom & Jerry (été) l'a", &good, None),
+    ] {
+        let outer = tempfile::tempdir().unwrap();
+        let dest = outer.path().join(name);
+        std::fs::create_dir(&dest).unwrap();
+        let r = try_copy(plan, &dest, NO_LIMIT);
+        let Some((c, destination)) = want else {
+            assert_eq!(r.unwrap().missing, []);
+            continue;
+        };
+        assert_eq!(misplaced(r), (LocationCause::Character(c), destination));
+        assert_eq!(walk(outer.path()), Vec::<PathBuf>::new());
+        assert_eq!(server.requests().len(), seen);
+    }
 }

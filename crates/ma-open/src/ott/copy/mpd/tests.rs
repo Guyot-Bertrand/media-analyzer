@@ -1516,7 +1516,7 @@ fn stray_representations_and_location() {
     let text = mpd_with("", "", NUMBERED, "", "");
     let refused = |r: Result<Rewritten, CopyError>| {
         let cause = LocationCause::Identifier;
-        matches!(r, Err(CopyError::MpdLocation { cause: c, destination: false }) if c == cause)
+        matches!(r, Err(CopyError::Location { cause: c, destination: false }) if c == cause)
     };
     for dir in ["$RepresentationID$", "%24bandwidth%24", "x$Number$"] {
         let at = format!("http://h.test/{dir}/m.mpd");
@@ -1926,7 +1926,7 @@ fn hostile_locations_refused() {
         }
         let want = want.map(|cause| (cause, destination));
         let cause = |r: Result<(), CopyError>| match r {
-            Err(CopyError::MpdLocation { cause, destination }) => Some((cause, destination)),
+            Err(CopyError::Location { cause, destination }) => Some((cause, destination)),
             Err(e) => panic!("{from} : {e:?}"),
             Ok(()) => None,
         };
@@ -1951,7 +1951,7 @@ fn hostile_locations_refused() {
     let stored = |n: &str| check_mpd_location(Path::new(n), Path::new(ROOT));
     assert!(matches!(
         stored("h.test/a/x\\..\\..\\m.mpd"),
-        Err(CopyError::MpdLocation {
+        Err(CopyError::Location {
             cause: Character('\\'),
             ..
         })
@@ -1964,7 +1964,7 @@ fn hostile_locations_refused() {
     );
     assert!(matches!(
         served,
-        Err(CopyError::MpdLocation {
+        Err(CopyError::Location {
             cause: Character('&'),
             destination: false
         })
@@ -2249,7 +2249,7 @@ fn destination_ampersand_judged_by_what_is_left() {
     ] {
         let got = match check_mpd_location(rel, Path::new(root)) {
             Ok(()) => None,
-            Err(CopyError::MpdLocation { cause, destination }) => {
+            Err(CopyError::Location { cause, destination }) => {
                 assert!(destination, "{root}");
                 Some(cause)
             }
@@ -2327,7 +2327,7 @@ fn destination_resolved_once() {
     check_mpd_location(manifest, &real.join("lien/../copies")).unwrap();
     assert!(matches!(
         check_mpd_location(manifest, &real.join("simple/copies")),
-        Err(CopyError::MpdLocation {
+        Err(CopyError::Location {
             cause: LocationCause::Character('&'),
             destination: true
         })
@@ -2581,14 +2581,8 @@ fn random_copies_stay_inside() {
         // Le contrôle seul, sur le texte du serveur.
         let alone = confine_under(&root, &text, rel, &rels, &[]);
         if placed.is_err() {
-            assert!(
-                matches!(placed, Err(CopyError::MpdLocation { .. })),
-                "{from}"
-            );
-            assert!(
-                matches!(alone, Err(CopyError::MpdLocation { .. })),
-                "{from}"
-            );
+            assert!(matches!(placed, Err(CopyError::Location { .. })), "{from}");
+            assert!(matches!(alone, Err(CopyError::Location { .. })), "{from}");
             refused += 1;
             continue;
         }

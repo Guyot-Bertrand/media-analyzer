@@ -41,6 +41,11 @@
 //!   restent distantes elles aussi. **MPD** ([`CopyPlan::format`]) : mêmes règles, à travers la
 //!   chaîne des `BaseURL` et les modèles développés (module `mpd`) ; au plus
 //!   [`ma_dash::MAX_URIS_PER_ELEMENT`] URI par élément, aucune borne par ligne.
+//!   Une URI ou une ligne que d'autres lecteurs liraient autrement que nous (`FFmpeg` : « // », CR,
+//!   NUL, « \ »…) est réécrite sous une forme sans équivoque, ou refusée (module `hls`).
+//! - **Emplacement** : une playlist (ou un MPD) rangée dans un dossier que d'autres lecteurs
+//!   coupent ou réduisent (« ? », « # », « \ »…), dans l'adresse ou la destination, fait refuser la
+//!   copie ([`CopyError::Location`], module `place`), au plan ou avant la première requête.
 //! - **Refus** (Ruling 11 de M8a, point d'attention 7), par défaut : une URI de ressource
 //!   copiée qui désigne un fichier local (`file:`, tout schéma autre que `http(s)`), une URI
 //!   relative qui remonte au-dessus de la racine du serveur (`../../x.ts`), une URI qui ne se
@@ -85,6 +90,7 @@ use ma_net::download::{Linked, link_new};
 use ma_net::{HttpClient, MAX_TEXT_BYTES, NetError};
 use url::Url;
 
+mod hls;
 mod mpd;
 mod place;
 
@@ -356,24 +362,25 @@ pub enum CopyError {
         cause: BudgetCause,
         master: bool,
     },
-    /// MPD qui serait rangé à un endroit que des lecteurs lisent autrement que le disque : ses URI
-    /// relatives y sortiraient de la destination. `destination` : la cause est dans le dossier
-    /// choisi (un autre convient) ; sinon dans l'adresse du MPD ([`check_mpd_location`]).
-    MpdLocation {
+    /// MPD ou playlist HLS (maître, variante, rendu) qui serait rangé à un endroit que des lecteurs
+    /// lisent autrement que le disque : ses URI relatives y sortiraient de la destination.
+    /// `destination` : la cause est dans le dossier choisi (un autre convient) ; sinon dans
+    /// l'adresse du manifeste.
+    Location {
         cause: LocationCause,
         destination: bool,
     },
 }
 
-/// Ce qui, dans le chemin d'un MPD copié, change de sens d'un lecteur à l'autre
-/// ([`CopyError::MpdLocation`]).
+/// Ce qui, dans le chemin d'un manifeste copié, change de sens d'un lecteur à l'autre
+/// ([`CopyError::Location`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocationCause {
     /// Caractère hors de la liste admise : « ? », « # » (le chemin y est coupé), « & » (relu comme
-    /// du XML) dans l'adresse du MPD ; dans la destination, « & » suivi d'un « ; », ou seul dans
+    /// du XML) dans l'adresse du manifeste ; dans la destination, « & » suivi d'un « ; », ou seul dans
     /// un dossier qui sans lui serait vide, « . » ou « .. »…
     Character(char),
-    /// Identifiant de modèle (`$RepresentationID$`…), substitué dans tout le chemin (`FFmpeg`).
+    /// MPD : identifiant de modèle (`$RepresentationID$`…), substitué dans tout le chemin (`FFmpeg`).
     Identifier,
     /// Dossier qui se lit « . » ou « .. » une fois décodé (`%2e%2e`).
     Dots,
@@ -394,10 +401,24 @@ pub fn resolve_destination(dest: &Path) -> std::io::Result<PathBuf> {
 /// `dest` est jugé résolu ([`resolve_destination`]).
 ///
 /// # Errors
-/// [`CopyError::MpdLocation`] ; [`CopyError::Io`] si `dest` ne peut pas être résolu.
+/// [`CopyError::Location`] ; [`CopyError::Io`] si `dest` ne peut pas être résolu.
 pub fn check_mpd_location(manifest: &Path, dest: &Path) -> Result<(), CopyError> {
     let root = place::resolved(dest).map_err(CopyError::Io)?;
     mpd::check_location(manifest, Some(&root))
+}
+
+/// Vérifie l'emplacement, sous la destination résolue `root`, du MPD ou de chaque playlist de
+/// `plan` (maître, variantes, rendus) : les URI relatives de chacune partent de son dossier.
+fn check_locations(plan: &CopyPlan, root: &Path) -> Result<(), CopyError> {
+    if plan.format == ManifestKind::Dash {
+        return mpd::check_location(&plan.manifest, Some(root));
+    }
+    let listed = plan.items.iter().filter(|i| i.kind == CopyKind::Manifest);
+    listed
+        .map(|i| &i.rel)
+        .chain(plan.rewrites.iter().map(|(rel, _, _)| rel))
+        .chain([&plan.manifest])
+        .try_for_each(|rel| place::check(rel, Some(root)))
 }
 
 /// Borne du budget de lecture d'un manifeste atteinte ([`CopyError::ManifestBudget`]).
@@ -912,7 +933,8 @@ impl<'t, 'r> Output<'t, 'r> {
 }
 
 /// Remplace, ligne à ligne, chaque URI de la playlist HLS `text` par ce que `decide` rend
-/// (`None` : gardée) ; `None` si rien ne change. Sortie bornée par `room` ([`Output`]),
+/// (`None` : gardée), et chaque ligne que d'autres lecteurs liraient autrement ([`hls::line`]) ; rend
+/// ces lignes comme refusées ; texte `None` si rien ne change. Sortie bornée par `room` ([`Output`]),
 /// `ManifestBudget` au-delà de [`MAX_URI_SPANS`] URI sur une ligne ; `cancel` observé toutes les
 /// [`CANCEL_EVERY`] lignes ou URI. Un MPD passe par [`mpd::rewrite`] et [`mpd::confine`].
 fn map_uris(
@@ -921,31 +943,56 @@ fn map_uris(
     cancel: &AtomicBool,
     on_cancel: &Url,
     mut decide: impl FnMut(&str, bool) -> Option<String>,
-) -> Result<Option<String>, CopyError> {
+) -> Result<Rewritten, CopyError> {
     let mut out = Output::new(text, room);
+    let mut refused = Vec::new();
     let mut ticker = Ticker { n: 0, cancel };
-    let mut start = 0;
-    for line in text.split_inclusive('\n') {
+    // Le BOM reste, hors de la 1re ligne.
+    let mut start = if text.starts_with('\u{feff}') { 3 } else { 0 };
+    for line in text[start..].split_inclusive('\n') {
         if ticker.tick() {
             return Err(cancelled(on_cancel));
         }
         let body = line.trim_end_matches(['\n', '\r']);
-        for span in spans(ManifestKind::Hls, body, cancel, on_cancel)? {
+        let found = spans(ManifestKind::Hls, body, cancel, on_cancel)?;
+        match hls::line(body, found.iter().map(|s| s.range.clone())) {
+            hls::Line::Same => {}
+            hls::Line::Blank(n) => out.replace(&(start..start + n), "")?,
+            hls::Line::Refused(by) => {
+                refused.push(refused_url(body.trim()));
+                out.replace(&(start..start + body.len()), &by)?;
+            }
+        }
+        for span in found {
             if ticker.tick() {
                 return Err(cancelled(on_cancel));
             }
-            let range = start + span.range.start..start + span.range.end;
+            let mut range = start + span.range.start..start + span.range.end;
             if range.start < out.at {
                 continue;
             }
-            if let Some(by) = decide(&text[range.clone()], span.remote) {
+            let written = &body[span.range.clone()];
+            let uri_line = !body.trim_start().starts_with('#');
+            let by = decide(written, span.remote).or_else(|| {
+                // Un blanc devant une adresse absolue en cache le schéma.
+                (uri_line && span.range.start > 0 && Url::parse(written).is_ok())
+                    .then(|| written.to_owned())
+            });
+            if let Some(by) = by {
+                // Ligne d'URI : les blancs laissés devant elle partent avec l'ancien texte.
+                if uri_line {
+                    range.start = start;
+                }
                 out.replace(&range, &by)?;
             }
         }
         start += line.len();
         out.keep(start)?;
     }
-    out.finish()
+    Ok(Rewritten {
+        text: out.finish()?,
+        refused,
+    })
 }
 
 /// Playlist réécrite : texte (`None` : inchangé) et URL des URI refusées.
@@ -1003,38 +1050,53 @@ fn rewrite_at(
         return mpd::rewrite(text, base, stored, planned, room, cancel);
     }
     let mut refused = Vec::new();
-    let text = map_uris(text, room, cancel, stored, |written, remote| {
-        let (mut class, resolved) = classify(written, base, stored, remote);
-        if let Some(p) = planned
-            && !remote
-            && class != Class::Refused
-        {
-            let in_plan = safe_rel(&resolved)
+    let mut out = map_uris(text, room, cancel, stored, |written, remote| {
+        let (class, resolved) = classify(written, base, stored, remote);
+        let in_plan = |p: Planned<'_>| {
+            safe_rel(&resolved)
                 .and_then(|r| (p.url_of)(&r).cloned())
-                .is_some_and(|u| same_resource(&u, &resolved));
-            if !in_plan {
-                class = if Url::parse(written).is_ok() {
-                    Class::Keep
-                } else {
-                    Class::Rewrite(resolved.to_string())
-                };
+                .is_some_and(|u| same_resource(&u, &resolved))
+        };
+        let absolute = Url::parse(written).is_ok();
+        let class = if class == Class::Refused {
+            class
+        } else if remote || planned.is_some_and(|p| !in_plan(p)) {
+            match hls::stays_remote(written) {
+                hls::Remote::Refused => Class::Refused,
+                hls::Remote::Keep if absolute => Class::Keep,
+                _ => Class::Rewrite(resolved.to_string()),
             }
-        }
-        match class {
-            Class::Keep => None,
-            Class::Rewrite(s) => Some(s),
-            Class::Refused => {
-                refused.push(resolved);
-                Some(REFUSED_URI.to_string())
+        } else if class == Class::Keep && !hls::plain(written) {
+            // Même ressource, écrite comme tout lecteur la lit.
+            match (rel_segs(stored), rel_segs(&resolved)) {
+                (Some(from), Some(target)) => Class::Rewrite(relative(&from, &target)),
+                _ => Class::Refused,
             }
-        }
+        } else {
+            class
+        };
+        apply(class, resolved, &mut refused)
     })?;
-    Ok(Rewritten { text, refused })
+    out.refused.append(&mut refused);
+    Ok(out)
+}
+
+/// Texte qui remplace une URI de sort `class` (`None` : gardée) ; `url` notée si elle est refusée.
+fn apply(class: Class, url: Url, refused: &mut Vec<Url>) -> Option<String> {
+    match class {
+        Class::Keep => None,
+        Class::Rewrite(s) => Some(s),
+        Class::Refused => {
+            refused.push(url);
+            Some(REFUSED_URI.to_string())
+        }
+    }
 }
 
 /// Contrôle final d'une playlist écrite en `local` (chemin complet) : chaque URI émise, résolue
 /// depuis l'emplacement `file://` de la playlist, se résout et ne désigne un fichier local que
-/// s'il est une ressource du plan sous la destination (`allowed`, chemin complet) ; toute autre
+/// s'il est une ressource du plan sous la destination (`allowed`, chemin complet), de même pour
+/// tout lecteur ([`hls::plain`], [`hls::stays_remote`], [`hls::line`]) ; toute autre
 /// reçoit [`REFUSED_URI`]. Rend le texte corrigé (`None` : inchangé) et les URL refusées. MPD :
 /// [`mpd::confine`] (chaîne des `BaseURL`, modèles développés).
 fn confine(
@@ -1056,24 +1118,21 @@ fn confine(
         return mpd::confine(text, &base, allowed, room, cancel, origin);
     }
     let mut refused = Vec::new();
-    let text = map_uris(text, room, cancel, origin, |written, _| {
-        if written == REFUSED_URI {
-            return None;
-        }
-        match base.join(written) {
-            Ok(r) if r.scheme() != "file" => None,
-            Ok(r) if r.to_file_path().is_ok_and(|p| allowed.file(&p)) => None,
-            Ok(r) => {
-                refused.push(r);
-                Some(REFUSED_URI.to_string())
-            }
-            Err(_) => {
-                refused.push(refused_url(written));
-                Some(REFUSED_URI.to_string())
-            }
-        }
+    let mut out = map_uris(text, room, cancel, origin, |written, _| {
+        let Ok(r) = base.join(written) else {
+            return apply(Class::Refused, refused_url(written), &mut refused);
+        };
+        let ok = written == REFUSED_URI
+            || if r.scheme() == "file" {
+                hls::plain(written) && r.to_file_path().is_ok_and(|p| allowed.file(&p))
+            } else {
+                hls::stays_remote(written) == hls::Remote::Keep
+            };
+        let class = if ok { Class::Keep } else { Class::Refused };
+        apply(class, r, &mut refused)
     })?;
-    Ok(Rewritten { text, refused })
+    out.refused.append(&mut refused);
+    Ok(out)
 }
 
 /// Texte d'une playlist (au plus [`MAX_TEXT_BYTES`]) et son URL finale.
@@ -1447,7 +1506,9 @@ fn parsed(got: Got) -> Result<(Url, String, MediaPlaylist), MissingReason> {
 /// # Errors
 /// `Net` : lecture de `master` (`Cancelled` si `cancel` est levé), `Refused` si `master` n'est
 /// pas une URL `http(s)` sûre, `Protocol` si ce n'est pas une playlist HLS ;
-/// `ManifestBudget` : playlists choisies au-delà du budget de lecture du manifeste.
+/// `ManifestBudget` : playlists choisies au-delà du budget de lecture du manifeste ; `Location`,
+/// avant la requête concernée, si `master` ou une playlist choisie est dans un dossier que des
+/// lecteurs liraient autrement.
 pub fn plan_hls(
     client: &HttpClient,
     master: &Url,
@@ -1472,6 +1533,8 @@ pub fn plan_hls_with(
     let Some(manifest) = safe_rel(master) else {
         return Err(net_error(NetErrorKind::Refused, master, "URL hors http(s)").into());
     };
+    // Dossiers venus de l'adresse seule ; avec la destination : [`run_copy`].
+    place::check(&manifest, None)?;
     let (base, text) = fetch_text(client, master, cancel)?;
     let used = AtomicU64::new(text.len() as u64);
     let (pl, _) = ma_hls::parse(&text, &base)
@@ -1530,6 +1593,9 @@ pub fn plan_hls_with(
                     (Class::Refused, u) if want => b.missing(u, MissingReason::Refused),
                     (Class::Refused, _) => {}
                     (_, u) if want => {
+                        if let Some(rel) = safe_rel(&u) {
+                            place::check(&rel, None)?;
+                        }
                         if let Some(&k) = wanted_at.get(&u) {
                             wanted[k].1.push(purpose);
                         } else {
@@ -2241,8 +2307,8 @@ fn sweep_orphan_parts(dest: &Path) {
 /// # Errors
 /// `CopyError::Net` de genre `Cancelled` si `cancel` est levé (fichiers complets gardés, aucun
 /// `.part`, pas de fichier d'origine) ; `NoSpace` au-delà du budget ou disque plein (fichiers
-/// complets gardés) ; `CopyError::Io` si une playlist ou l'origine ne peut être écrite ; `MpdLocation`,
-/// avant toute requête et toute écriture, si un MPD ne peut pas être rangé là sans risque.
+/// complets gardés) ; `CopyError::Io` si une playlist ou l'origine ne peut être écrite ; `Location`,
+/// avant toute requête et toute écriture, si un MPD ou une playlist ne peut pas être rangé là sans risque.
 #[allow(clippy::too_many_lines)] // fils, surveillance et écritures finales
 pub fn run_copy(
     client: &HttpClient,
@@ -2255,9 +2321,7 @@ pub fn run_copy(
 ) -> Result<CopyOutcome, CopyError> {
     // Résolue une fois : le contrôle, les écritures et le manifeste rendu partent du même chemin.
     let dest = &place::resolved(dest).map_err(CopyError::Io)?;
-    if plan.format == ManifestKind::Dash {
-        mpd::check_location(&plan.manifest, Some(dest))?;
-    }
+    check_locations(plan, dest)?;
     let written: HashSet<&Path> = plan.rewrites.iter().map(|(r, _, _)| r.as_path()).collect();
     let fetch: Vec<(usize, &CopyItem)> = plan
         .items

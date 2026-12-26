@@ -103,11 +103,11 @@ pub(super) fn resolved(dest: &Path) -> std::io::Result<PathBuf> {
 /// dossier qui, sans lui, serait vide, « . » ou « .. ».
 ///
 /// # Errors
-/// [`CopyError::MpdLocation`] ; `destination` dit si un autre dossier de destination convient.
+/// [`CopyError::Location`] ; `destination` dit si un autre dossier de destination convient.
 pub(super) fn check(rel: &Path, root: Option<&Path>) -> Result<(), CopyError> {
     let rel = rel.to_string_lossy();
     let rel = dir(&rel);
-    let refused = |cause, destination| Err(CopyError::MpdLocation { cause, destination });
+    let refused = |cause, destination| Err(CopyError::Location { cause, destination });
     if let Some(c) = ambiguous(rel) {
         return refused(LocationCause::Character(c), false);
     }

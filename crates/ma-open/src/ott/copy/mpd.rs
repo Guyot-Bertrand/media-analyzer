@@ -530,11 +530,11 @@ pub(super) fn check_location(rel: &Path, root: Option<&Path>) -> Result<(), Copy
     let cause = LocationCause::Identifier;
     if named(rel) {
         let destination = false;
-        return Err(CopyError::MpdLocation { cause, destination });
+        return Err(CopyError::Location { cause, destination });
     }
     if root.is_some_and(|r| named(r) || names_identifier(&place::without_ampersands(r))) {
         let destination = true;
-        return Err(CopyError::MpdLocation { cause, destination });
+        return Err(CopyError::Location { cause, destination });
     }
     Ok(())
 }
