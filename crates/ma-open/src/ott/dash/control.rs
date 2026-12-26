@@ -50,7 +50,7 @@ use ma_dash::messages::{
 };
 use ma_dash::{
     AddressingKind, DateTime, Finding, Nanos, RepRef, SegmentBaseDecl, SegmentRef, Segmenter,
-    duration_mismatch, sub,
+    closed_periods, duration_mismatch, sub,
 };
 use ma_io::{IoError, NetErrorKind};
 use url::Url;
@@ -164,6 +164,7 @@ impl<'a> Run<'a> {
     ) -> Run<'a> {
         Run {
             m,
+            closed: closed_periods(&m.mpd),
             sg: m.segmenter(),
             now: None,
             clock: None,
@@ -303,6 +304,8 @@ enum FileState {
 
 struct Run<'a> {
     m: &'a DashModel,
+    /// Period closes d'un direct.
+    closed: Vec<bool>,
     sg: Segmenter<'a>,
     /// Heure de la fenêtre d'un MPD dynamique.
     now: Option<DateTime>,
@@ -1456,7 +1459,7 @@ impl Run<'_> {
     /// Durées mesurées (somme, fin du dernier segment, plus longue ; ns) contre celle de la Period.
     fn judge_duration(&mut self, t: usize, measured: (u128, u128, u128)) {
         let period = self.targets[t].r.period as usize;
-        let Some(params) = duration_mismatch(&self.m.mpd, period, measured) else {
+        let Some(params) = duration_mismatch(&self.m.mpd, &self.closed, period, measured) else {
             return;
         };
         let def = &DASH_REPRESENTATION_DURATION_MISMATCH;

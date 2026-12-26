@@ -1141,51 +1141,136 @@ fn live_window_shorter_than_its_period() {
     assert!(of(&short) > 0);
 }
 
-/// Une fenêtre ne se raccourcit que par le début : une Period close dont la fin manque est un
-/// défaut, encore ouverte à la publication elle n'en est pas un.
-#[covers("DASH.CHECK.04", "DASH.LIVE.01")]
-#[test]
-fn closed_live_period_is_judged_by_its_end() {
-    let of = |text: &str| -> Vec<(String, u64, u64)> {
-        let mut out = Vec::new();
-        for f in checked(text) {
-            if f.def.id == "dash-representation-duration-mismatch" {
-                assert_eq!(txt(&f, "basis"), "end");
-                let (Param::UInt(ms), Param::UInt(p)) = (param(&f, "ms"), param(&f, "period_ms"))
-                else {
-                    panic!("{f:?}")
-                };
-                out.push((f.pos.path.0, ms, p));
-            }
+/// `dash-representation-duration-mismatch` d'un direct jugé par sa fin : chemin, `ms`, `period_ms`.
+fn ends(text: &str) -> Vec<(String, u64, u64)> {
+    let mut out = Vec::new();
+    for f in checked(text) {
+        if f.def.id == "dash-representation-duration-mismatch" {
+            assert_eq!(txt(&f, "basis"), "end");
+            let (Param::UInt(ms), Param::UInt(p)) = (param(&f, "ms"), param(&f, "period_ms"))
+            else {
+                panic!("{f:?}")
+            };
+            out.push((f.pos.path.0, ms, p));
         }
-        out
-    };
-    let live = corpus_mpd("dash_dynamic");
-    let without = |starts: &[&str]| {
-        let mut text = live.clone();
-        for t in starts {
-            let s = format!(r#"<S t="{t}" d="25600" />"#);
-            assert!(text.contains(&s));
-            text = text.replace(&s, "");
-        }
-        text
-    };
-    // Fin manquante : la Period finit à 16 s, le dernier segment à 12 s.
-    let cut = without(&["153600", "179200"]);
-    let want: Vec<_> = (0..3)
+    }
+    out
+}
+
+/// `text` où chaque `from` présent devient `to`.
+fn swap(text: &str, from: &str, to: &str) -> String {
+    assert!(text.contains(from), "{from}");
+    text.replace(from, to)
+}
+
+const PUBLISHED: &str = r#"publishTime="2026-01-01T00:00:20Z""#;
+
+/// `dash_dynamic` (Period 0 de 16 s, publiée à 20 s) sans les segments vidéo de 12 à 16 s.
+fn cut_live() -> String {
+    let text = swap(
+        &corpus_mpd("dash_dynamic"),
+        r#"<S t="153600" d="25600" />"#,
+        "",
+    );
+    swap(&text, r#"<S t="179200" d="25600" />"#, "")
+}
+
+/// Les trois Representations vidéo de [`cut_live`], finies à 12 s.
+fn cut_found() -> Vec<(String, u64, u64)> {
+    (0..3)
         .map(|r| {
             let path = format!("Period[0]/AdaptationSet[0]/Representation[{r}]");
             (path, 12_000, 16_000)
         })
-        .collect();
-    assert_eq!(of(&cut), want);
-    // Début seul raccourci : la fenêtre glisse.
-    assert_eq!(of(&without(&["128000", "153600"])), []);
-    // Publié à 14 s : la Period n'est pas finie.
-    let publish = r#"publishTime="2026-01-01T00:00:20Z""#;
-    assert!(cut.contains(publish));
-    let open = cut.replace(publish, r#"publishTime="2026-01-01T00:00:14Z""#);
-    assert_eq!(of(&open), []);
-    // Sans heure de publication : close si la suivante est déjà décrite.
-    assert_eq!(of(&cut.replace(publish, "")), want);
+        .collect()
+}
+
+/// `text`, sa Period 1 annoncée avec ses `AdaptationSet` mais sans aucun segment.
+fn next_unstarted(text: &str) -> String {
+    let (before, next) = text.split_at(text.find(r#"<Period id="1""#).unwrap());
+    let kept: Vec<_> = next.lines().filter(|l| !l.contains("<S t=")).collect();
+    assert!(kept.len() < next.lines().count());
+    format!("{before}{}", kept.join("\n"))
+}
+
+/// Period close (finie à la publication, la suivante a des segments) dont la fin manque.
+#[covers("DASH.CHECK.04", "DASH.LIVE.01")]
+#[test]
+fn closed_live_period_is_judged_by_its_end() {
+    assert_eq!(ends(&cut_live()), cut_found());
+}
+
+/// Une fenêtre se raccourcit par le début : rien ne manque.
+#[covers("DASH.CHECK.04", "DASH.LIVE.01")]
+#[test]
+fn closed_live_period_may_lose_its_start() {
+    let live = corpus_mpd("dash_dynamic");
+    let text = swap(&live, r#"<S t="128000" d="25600" />"#, "");
+    assert_eq!(ends(&swap(&text, r#"<S t="153600" d="25600" />"#, "")), []);
+}
+
+/// Publiée à 14 s, avant la fin de la Period.
+#[covers("DASH.CHECK.04", "DASH.LIVE.01")]
+#[test]
+fn live_period_published_before_its_end_is_open() {
+    let open = r#"publishTime="2026-01-01T00:00:14Z""#;
+    assert_eq!(ends(&swap(&cut_live(), PUBLISHED, open)), []);
+}
+
+/// Sans `@publishTime`, rien ne dit que la Period est finie, même si la suivante a des segments.
+#[covers("DASH.CHECK.04", "DASH.LIVE.01")]
+#[test]
+fn live_period_without_publish_time_is_not_judged() {
+    assert_eq!(ends(&swap(&cut_live(), PUBLISHED, "")), []);
+}
+
+/// Period suivante annoncée d'avance (coupure programmée), sans `@publishTime`.
+#[covers("DASH.CHECK.04", "DASH.LIVE.01")]
+#[test]
+fn next_period_announced_without_publish_time() {
+    assert_eq!(ends(&swap(&next_unstarted(&cut_live()), PUBLISHED, "")), []);
+}
+
+/// Fin de Period à peine passée, la suivante encore sans segment : packager en retard.
+#[covers("DASH.CHECK.04", "DASH.LIVE.01")]
+#[test]
+fn next_period_without_segments_just_after_the_end() {
+    let just = r#"publishTime="2026-01-01T00:00:16Z""#;
+    assert_eq!(
+        ends(&swap(&next_unstarted(&cut_live()), PUBLISHED, just)),
+        []
+    );
+}
+
+/// Sans `@availabilityStartTime`, la publication ne se compare pas à la fin de la Period.
+#[covers("DASH.CHECK.04", "DASH.LIVE.01")]
+#[test]
+fn live_period_without_availability_start_is_not_judged() {
+    let start = r#"availabilityStartTime="2026-01-01T00:00:00Z""#;
+    assert_eq!(ends(&swap(&cut_live(), start, "")), []);
+}
+
+/// La Period suivante liste ses segments par une `SegmentTimeline` héritée de l'`AdaptationSet`.
+#[covers("DASH.CHECK.04", "DASH.LIVE.01")]
+#[test]
+fn next_period_with_an_inherited_timeline_closes() {
+    let set = r#"<Period id="1" start="PT16.0S">
+		<AdaptationSet id="0" contentType="video" startWithSAP="1" segmentAlignment="true" bitstreamSwitching="true" frameRate="25/1" maxWidth="640" maxHeight="360" par="16:9">"#;
+    let with = format!(
+        r#"{set}<SegmentTemplate timescale="12800"><SegmentTimeline><S t="204800" d="25600"/></SegmentTimeline></SegmentTemplate>"#
+    );
+    // Les Representations n'ont plus de timeline à elles.
+    let empty = "<SegmentTimeline>\n\t\t\t\t\t</SegmentTimeline>";
+    let bare = swap(&next_unstarted(&cut_live()), empty, "");
+    assert_eq!(ends(&swap(&bare, set, &with)), cut_found());
+}
+
+/// La Period suivante liste ses segments par une `SegmentList`.
+#[covers("DASH.CHECK.04", "DASH.LIVE.01")]
+#[test]
+fn next_period_with_a_segment_list_closes() {
+    let text = cut_live();
+    let head = &text[..text.find(r#"<Period id="1""#).unwrap()];
+    let next = r#"<Period id="1" start="PT16.0S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="n" bandwidth="1000"><SegmentList duration="2"><SegmentURL media="n-1.m4s"/></SegmentList></Representation></AdaptationSet></Period></MPD>"#;
+    assert_eq!(ends(&format!("{head}{next}")), cut_found());
 }

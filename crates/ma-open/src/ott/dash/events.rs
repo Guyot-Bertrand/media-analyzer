@@ -173,7 +173,8 @@ struct Placed {
 
 /// Image de `video` affichée à l'instant de l'`Event` `e` d'un MPD : la dernière de sa Period dont
 /// le début est au plus égal à cet instant ; son `decode_idx`. `None` : événement non placé, segment
-/// absent, ou image pas encore indexée (la dernière publiée n'est sûre qu'une fois l'index fini).
+/// absent, image ni dans le segment de l'événement ni dans celui qui le précède, ou image pas encore
+/// indexée (la dernière publiée n'est sûre qu'une fois l'index fini).
 ///
 /// Recherche par dichotomie sur les rangs de présentation : ils suivent l'ordre des Period, puis
 /// des instants.
@@ -195,8 +196,7 @@ pub fn dash_event_frame(
     let (Some(table), Some(src)) = (table, media.index_source(video)) else {
         return Ok(None);
     };
-    let missing = |k: u32| matches!(table.row(k).state, SegmentState::Missing { .. });
-    if segment >= table.len() || missing(segment) {
+    if segment >= table.len() || matches!(table.row(segment).state, SegmentState::Missing { .. }) {
         return Ok(None);
     }
     let bmff = matches!(media.format(), FormatKind::Bmff(_));
@@ -253,8 +253,10 @@ pub fn dash_event_frame(
     };
     Ok(at(p)?
         .filter(|f| {
-            // Un segment absent entre l'image et l'événement : ce n'est pas l'image attendue.
-            f.key.0 == period && !(f.segment.saturating_add(1)..segment).any(missing)
+            // Segment de l'événement, ou le précédent si sa 1re image commence après l'instant. Plus
+            // loin, un segment manque entre les deux ou le média est mal calé sur le MPD.
+            let near = f.segment == segment || f.segment.checked_add(1) == Some(segment);
+            f.key.0 == period && near
         })
         .map(|f| f.decode_idx))
 }

@@ -225,7 +225,7 @@ pub const DASH_SEGMENT_DURATION_DEVIATION: MsgDef = MsgDef {
     id: "dash-segment-duration-deviation",
     params: &["segment", "ms", "declared_ms"],
 };
-/// Avertissement : somme des durées des segments d'une Representation différente de la durée de sa `Period` de plus d'un segment (`basis` = `total`). D'un direct, dont la fenêtre se raccourcit par le début, une durée plus courte n'est signalée que si la Period est close ([`crate::period_closed`]) et que son dernier segment finit plus d'un segment avant elle : `basis` = `end`, `ms` = cette fin, depuis le début de la Period.
+/// Avertissement : somme des durées des segments d'une Representation différente de la durée de sa `Period` de plus d'un segment (`basis` = `total`). D'un direct, dont la fenêtre se raccourcit par le début, une durée plus courte n'est signalée que si la Period est close ([`crate::closed_periods`]) et que son dernier segment finit plus d'un segment avant elle : `basis` = `end`, `ms` = cette fin, depuis le début de la Period.
 pub const DASH_REPRESENTATION_DURATION_MISMATCH: MsgDef = MsgDef {
     id: "dash-representation-duration-mismatch",
     params: &["basis", "ms", "period_ms"],

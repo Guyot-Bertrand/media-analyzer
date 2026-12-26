@@ -406,33 +406,57 @@ fn duration_rules_measured() {
     }
 }
 
-/// Direct décrit par un `sidx` de 12 s dans une Period de 20 s : signalé une fois la Period finie,
-/// pas avant.
+/// (`ms`, `period_ms`) des durées signalées d'un direct publié à `at`, décrit par un `sidx` de
+/// 12 s dans une Period de 20 s, suivie de `next`.
+fn live_index(at: &str, next: &str) -> Vec<(Option<u64>, Option<u64>)> {
+    let live = format!(
+        r#"type="dynamic" availabilityStartTime="2026-01-01T00:00:00Z" publishTime="{at}""#
+    );
+    let duration = if next.is_empty() {
+        "PT20.0S"
+    } else {
+        "PT22.0S"
+    };
+    let msgs = messages(
+        &env_edited(&[
+            (r#"type="static""#, &live),
+            (
+                r#"mediaPresentationDuration="PT12.0S""#,
+                &format!(r#"mediaPresentationDuration="{duration}""#),
+            ),
+            ("</Period>", &format!("</Period>{next}")),
+        ])
+        .run(),
+    );
+    with_id(&msgs, "dash-representation-duration-mismatch")
+        .iter()
+        .map(|m| (uint(m, "ms"), uint(m, "period_ms")))
+        .collect()
+}
+
+/// Period suivante d'un segment.
+const NEXT: &str = r#"<Period id="1" start="PT20S"><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="n" bandwidth="1000"><SegmentList duration="2"><SegmentURL media="n-1.m4s"/></SegmentList></Representation></AdaptationSet></Period>"#;
+
+/// Period finie et suivie d'une Period qui a un segment : le `sidx` trop court est signalé.
 #[covers("DASH.CHECK.04", "DASH.LIVE.01")]
 #[test]
 fn live_index_is_judged_once_its_period_is_closed() {
-    let published = |at: &str| {
-        let live = format!(
-            r#"type="dynamic" availabilityStartTime="2026-01-01T00:00:00Z" publishTime="{at}""#
-        );
-        let msgs = messages(
-            &env_edited(&[
-                (r#"type="static""#, &live),
-                (
-                    r#"mediaPresentationDuration="PT12.0S""#,
-                    r#"mediaPresentationDuration="PT20.0S""#,
-                ),
-            ])
-            .run(),
-        );
-        with_id(&msgs, "dash-representation-duration-mismatch")
-            .iter()
-            .map(|m| (uint(m, "ms"), uint(m, "period_ms")))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(published("2026-01-01T00:00:19Z"), []);
     let one = (Some(12_000), Some(20_000));
-    assert_eq!(published("2026-01-01T00:00:21Z"), [one, one, one]);
+    assert_eq!(live_index("2026-01-01T00:00:21Z", NEXT), [one, one, one]);
+}
+
+/// Publiée avant la fin de la Period : rien.
+#[covers("DASH.CHECK.04", "DASH.LIVE.01")]
+#[test]
+fn live_index_of_an_open_period_is_not_judged() {
+    assert_eq!(live_index("2026-01-01T00:00:19Z", NEXT), []);
+}
+
+/// Aucune Period suivante : rien ne prouve que la dernière est close.
+#[covers("DASH.CHECK.04", "DASH.LIVE.01")]
+#[test]
+fn live_index_of_the_last_period_is_not_judged() {
+    assert_eq!(live_index("2026-01-01T00:00:21Z", ""), []);
 }
 
 fn env_edited(edits: &[(&str, &str)]) -> Env {

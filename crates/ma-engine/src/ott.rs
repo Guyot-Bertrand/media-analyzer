@@ -1506,6 +1506,42 @@ mod tests {
         media.close();
     }
 
+    /// Média calé 20 s trop tôt (`presentationTimeOffset` faux) : aucune image, surtout pas la
+    /// dernière de la Period, loin du segment de l'événement.
+    #[ma_trace::covers("DASH.EVENT.01")]
+    #[test]
+    fn dash_event_far_after_the_media_has_no_frame() {
+        let mut spec = ma_testkit::dash::DashSpec::new("dash_events");
+        let template = r#"initialization="init-$RepresentationID$.m4s""#;
+        spec.edits = vec![ma_testkit::dash::MpdEdit::Replace {
+            from: template.to_owned(),
+            to: format!(r#"{template} presentationTimeOffset="20000000""#),
+        }];
+        let (_fx, media) = dash_indexed(&spec);
+        assert_eq!(
+            dash_views(media.as_ref()),
+            [
+                ("1".to_owned(), Some(3.0), None),
+                ("2".to_owned(), Some(8.0), None),
+            ]
+        );
+        media.close();
+    }
+
+    /// Segment de 8 s dont la 1re image est en retard d'une image : à 8,0 s, l'image affichée est
+    /// encore la dernière du segment précédent.
+    #[ma_trace::covers("DASH.EVENT.01")]
+    #[test]
+    fn dash_event_at_a_segment_start_may_show_the_previous_one() {
+        let mut spec = ma_testkit::dash::DashSpec::new("dash_events");
+        // Une image à 12 800 Hz et 25 i/s.
+        spec.tfdt_shift = vec![(("0".to_owned(), 5), 512)];
+        let (_fx, media) = dash_indexed(&spec);
+        let views = dash_views(media.as_ref());
+        assert_eq!(views[1], ("2".to_owned(), Some(8.0), Some(199)));
+        media.close();
+    }
+
     /// Representation TS : PTS du flux contre `presentationTimeOffset` (1er PTS du corpus).
     #[ma_trace::covers("DASH.EVENT.01")]
     #[test]

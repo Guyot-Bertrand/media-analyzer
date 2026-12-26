@@ -88,6 +88,8 @@ struct Out<'a> {
     timeline_work: u64,
     /// Representations dont la timeline n'est pas examinée (budget épuisé).
     timelines_skipped: u64,
+    /// Period closes d'un direct.
+    closed: Vec<bool>,
     cancel: &'a mut dyn FnMut() -> bool,
     cancelled: bool,
 }
@@ -175,6 +177,7 @@ pub fn check_cancellable(
         timelines_checked: 0,
         timeline_work: 0,
         timelines_skipped: 0,
+        closed: closed_periods(mpd),
         cancel: cancelled,
         cancelled: false,
     };
@@ -431,43 +434,58 @@ fn period(out: &mut Out<'_>, mpd: &Mpd, pi: usize, p: &Period, location: &Url) {
     }
 }
 
-/// Vrai si la Period de rang `period` d'un direct est finie : sa fin est connue et n'est pas après
-/// la publication du MPD ; sans `@publishTime` ou sans `@availabilityStartTime`, si la Period suivante
-/// décrit déjà des `AdaptationSet`.
-#[must_use]
-pub fn period_closed(mpd: &Mpd, period: usize) -> bool {
+/// Vrai si la Period de rang `period` d'un direct est close : sa fin, datée par
+/// `@availabilityStartTime`, n'est pas après `@publishTime`, et la Period suivante liste déjà un
+/// segment (`SegmentTimeline` ou `SegmentList`). Faux si l'un de ces faits manque : une Period
+/// suivante annoncée d'avance, ou un packager en retard à la jonction, ne prouvent rien.
+fn period_closed(mpd: &Mpd, period: usize) -> bool {
+    let (Some(start), Some(published)) = (mpd.availability_start_time, mpd.publish_time) else {
+        return false;
+    };
     let Some(p) = mpd.periods.get(period) else {
         return false;
     };
     let Some(d) = p.resolved_duration else {
         return false;
     };
-    match (mpd.availability_start_time, mpd.publish_time) {
-        (Some(start), Some(published)) => {
-            let end = i128::from(p.resolved_start.0) + i128::from(d.0);
-            start.unix_ns.saturating_add(end) <= published.unix_ns
-        }
-        _ => mpd
-            .periods
-            .get(period + 1)
-            .is_some_and(|n| !n.adaptation_sets.is_empty()),
-    }
+    let end = i128::from(p.resolved_start.0) + i128::from(d.0);
+    start.unix_ns.saturating_add(end) <= published.unix_ns
+        && mpd.periods.get(period + 1).is_some_and(lists_a_segment)
+}
+
+/// [`period_closed`] de chaque Period, établi une fois par MPD : chacune n'est parcourue qu'une
+/// fois, quel que soit le nombre de Representations jugées ensuite.
+#[must_use]
+pub fn closed_periods(mpd: &Mpd) -> Vec<bool> {
+    (0..mpd.periods.len())
+        .map(|p| period_closed(mpd, p))
+        .collect()
+}
+
+/// Vrai si une Representation de `p` liste au moins un segment, déclaré par elle ou hérité.
+fn lists_a_segment(p: &Period) -> bool {
+    p.adaptation_sets.iter().any(|a| {
+        a.representations.iter().any(|r| {
+            crate::addressing::lists_a_segment([&p.segment_info, &a.segment_info, &r.segment_info])
+        })
+    })
 }
 
 /// Écart de plus d'un segment (`longest`) entre les segments d'une Representation et la durée de
 /// la Period de rang `period` : paramètres de `dash-representation-duration-mismatch`. `total` :
 /// somme de leurs durées ; `end` : fin du dernier, depuis le début de la Period (ns). Un direct ne
 /// liste que sa fenêtre, qui se raccourcit par le début : trop court, il se juge sur `end`, et
-/// seulement si la Period est close ([`period_closed`]).
+/// seulement si la Period est close d'après `closed` ([`closed_periods`] de ce MPD).
 #[must_use]
 pub fn duration_mismatch(
     mpd: &Mpd,
+    closed: &[bool],
     period: usize,
     (total, end, longest): (u128, u128, u128),
 ) -> Option<Vec<(&'static str, Param)>> {
     let of = u128::from(mpd.periods.get(period)?.resolved_duration?.0);
     let (basis, ns) = if mpd.kind == MpdType::Dynamic && total < of {
-        if !period_closed(mpd, period) || end.saturating_add(longest) >= of {
+        if !closed.get(period).is_some_and(|c| *c) || end.saturating_add(longest) >= of {
             return None;
         }
         ("end", end)
@@ -533,8 +551,12 @@ fn durations(
             continue;
         };
         if kind != AddressingKind::TemplateNumber
-            && let Some(params) =
-                duration_mismatch(mpd, pi, (total.into(), end.into(), longest.into()))
+            && let Some(params) = duration_mismatch(
+                mpd,
+                &out.closed,
+                pi,
+                (total.into(), end.into(), longest.into()),
+            )
         {
             out.emit(
                 &r.pos,

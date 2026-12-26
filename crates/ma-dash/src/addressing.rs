@@ -154,6 +154,26 @@ pub(crate) fn safe_id(id: &str) -> bool {
         && !id.chars().any(char::is_whitespace)
 }
 
+/// Vrai si l'information de segment des niveaux `levels` (Period, `AdaptationSet`,
+/// Representation) liste au moins un segment : `SegmentTimeline` ou `SegmentURL`. Même héritage que
+/// [`Segmenter::segments`], sans calculer aucune adresse.
+pub(crate) fn lists_a_segment(levels: [&SegmentInfoDecl; 3]) -> bool {
+    let Some(lowest) = levels.iter().rev().find(|d| kinds(d) > 0) else {
+        return false;
+    };
+    if lowest.template.is_some() {
+        let timeline = levels
+            .iter()
+            .rev()
+            .find_map(|d| d.template.as_ref()?.common.timeline.as_ref());
+        return timeline.is_some_and(|t| !t.entries.is_empty());
+    }
+    lowest.list.is_some()
+        && levels
+            .iter()
+            .any(|d| d.list.as_ref().is_some_and(|l| !l.urls.is_empty()))
+}
+
 fn kinds(d: &SegmentInfoDecl) -> usize {
     usize::from(d.base.is_some())
         + usize::from(d.list.is_some())
