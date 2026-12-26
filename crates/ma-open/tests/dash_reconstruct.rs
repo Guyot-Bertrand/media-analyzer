@@ -608,8 +608,10 @@ fn extreme_timelines_are_harmless() {
             format!(r#"<S t="{max}" d="1" r="9"/>"#),
         ),
     ] {
-        let env = inline("", &period(r#"start="PT0S""#, &timeline(media, start, &s)));
-        env.run("9999-12-31T23:59:59Z");
+        let body = period(r#"start="PT0S""#, &timeline(media, start, &s));
+        inline("", &body).run("9999-12-31T23:59:59Z");
+        let env = inline(r#"timeShiftBufferDepth="PT18446744073S""#, &body);
+        judged(&env, "0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z");
         assert!(env.asked("HEAD").len() < 40);
     }
 }
@@ -845,11 +847,17 @@ fn lost_numbers(msgs: &[Message], v: u64) -> Vec<u64> {
 }
 
 /// Direct d'une timeline de `count` segments de 2 s (numéros 1 à `count`), les `gone` premiers
-/// absents du serveur.
+/// absents du serveur ; `timeShiftBufferDepth` de la durée de tous.
 fn listed(count: u64, gone: u64) -> Env {
+    let depth = format!(r#"timeShiftBufferDepth="PT{}S""#, 2 * count);
+    listed_with(&depth, count, gone)
+}
+
+/// [`listed`], attributs `attrs` du MPD.
+fn listed_with(attrs: &str, count: u64, gone: u64) -> Env {
     let s = format!(r#"<S t="0" d="180000" r="{}"/>"#, count - 1);
     let info = timeline("s-$Number$.m4s", 1, &s);
-    let env = inline("", &period(r#"start="PT0S""#, &info));
+    let env = inline(attrs, &period(r#"start="PT0S""#, &info));
     for n in gone + 1..=count {
         std::fs::write(env.dir.path().join(format!("s-{n}.m4s")), b"x").unwrap();
     }
@@ -921,26 +929,27 @@ fn assert_edges(msgs: &[Message], before: u64, after: u64) {
     assert_eq!(with_id(msgs, "dash-segment-unreachable").len(), 0);
 }
 
-/// Fenêtre entière expirée pendant le contrôle (3 segments de 2 s, 4 s écoulées) : un direct sain.
+/// Fenêtre entière expirée pendant le contrôle (3 segments de 2 s, profondeur de 6 s) : à 12 s, le
+/// dernier a pu partir.
 #[covers("DASH.CHECK.05", "DASH.LIVE.01")]
 #[test]
 fn a_window_expired_during_the_control_is_not_a_fault() {
     let msgs = judged(
         &listed(3, 3),
         "2026-01-01T00:00:06Z",
-        "2026-01-01T00:00:10Z",
+        "2026-01-01T00:00:12Z",
     );
     assert_edges(&msgs, 3, 0);
 }
 
-/// Même fenêtre, 3 s écoulées : 2 segments ont pu expirer, pas 3, et la marge ne compte pas.
+/// Même fenêtre, juste avant : le dernier segment est encore dû, donc aucun n'est excusé.
 #[covers("DASH.CHECK.05", "DASH.LIVE.01")]
 #[test]
 fn a_wholly_absent_window_has_no_margin() {
     let msgs = judged(
         &listed(3, 3),
         "2026-01-01T00:00:06Z",
-        "2026-01-01T00:00:09Z",
+        "2026-01-01T00:00:11.999Z",
     );
     assert_eq!(with_id(&msgs, "dash-live-edge-missing").len(), 0);
     assert_eq!(lost_numbers(&msgs, 0), [1, 2, 3]);
@@ -964,7 +973,10 @@ fn a_window_absent_at_once_is_a_fault() {
 fn uneven(gone: u64) -> Vec<Message> {
     let s = r#"<S t="0" d="900000"/><S d="90000" r="18"/>"#;
     let info = timeline("s-$Number$.m4s", 1, s);
-    let env = inline("", &period(r#"start="PT0S""#, &info));
+    let env = inline(
+        r#"timeShiftBufferDepth="PT28S""#,
+        &period(r#"start="PT0S""#, &info),
+    );
     for n in gone + 1..=20 {
         std::fs::write(env.dir.path().join(format!("s-{n}.m4s")), b"x").unwrap();
     }
@@ -1013,13 +1025,82 @@ fn a_started_period_is_published() {
     assert_eq!(lost_numbers(&msgs, 0), [1, 2, 3]);
 }
 
-/// Fenêtre courte par sa profondeur, loin du début de la Period : un défaut.
+/// Fenêtre d'un segment par sa profondeur, loin du début de la Period : un défaut, même un peu de
+/// temps après, comme avec une vraie horloge.
 #[covers("DASH.CHECK.05", "DASH.LIVE.01")]
 #[test]
 fn a_shallow_window_is_not_a_starting_period() {
-    let msgs = messages(&silent("PT2S").run("2026-01-01T00:00:20Z"));
+    let msgs = judged(
+        &silent("PT2S"),
+        "2026-01-01T00:00:20Z",
+        "2026-01-01T00:00:20.005Z",
+    );
     assert_eq!(with_id(&msgs, "dash-live-edge-missing").len(), 0);
     assert_eq!(lost_numbers(&msgs, 0), [10]);
+}
+
+/// Même fenêtre, sa profondeur passée : le segment 10, fini à 20 s, a pu partir à 22 s.
+#[covers("DASH.CHECK.05", "DASH.LIVE.01")]
+#[test]
+fn a_shallow_window_expires_after_its_depth() {
+    let msgs = judged(
+        &silent("PT2S"),
+        "2026-01-01T00:00:20Z",
+        "2026-01-01T00:00:22Z",
+    );
+    assert_edges(&msgs, 1, 0);
+}
+
+/// Sans `timeShiftBufferDepth`, rien ne part : une fenêtre absente reste un défaut longtemps après.
+#[covers("DASH.CHECK.05", "DASH.LIVE.01")]
+#[test]
+fn a_window_without_depth_never_expires() {
+    let msgs = judged(
+        &listed_with("", 3, 3),
+        "2026-01-01T00:00:06Z",
+        "2026-01-01T01:00:00Z",
+    );
+    assert_eq!(with_id(&msgs, "dash-live-edge-missing").len(), 0);
+    assert_eq!(lost_numbers(&msgs, 0), [1, 2, 3]);
+}
+
+/// De même au début d'une fenêtre dont il reste des segments : la marge de 2, pas plus.
+#[covers("DASH.CHECK.05", "DASH.LIVE.01")]
+#[test]
+fn the_start_without_depth_has_only_the_margin() {
+    let msgs = judged(
+        &listed_with("", 20, 3),
+        "2026-01-01T00:00:40Z",
+        "2026-01-01T01:00:00Z",
+    );
+    assert_eq!(with_id(&msgs, "dash-live-edge-missing").len(), 0);
+    assert_eq!(lost_numbers(&msgs, 0), [1, 2, 3]);
+}
+
+/// Period qui commence, contrôlée un peu plus tard : son segment est au bord de fin, pas expiré.
+#[covers("DASH.CHECK.05", "DASH.LIVE.01")]
+#[test]
+fn a_starting_period_is_judged_first() {
+    let msgs = judged(
+        &silent("PT30S"),
+        "2026-01-01T00:00:02Z",
+        "2026-01-01T00:00:05Z",
+    );
+    assert_edges(&msgs, 0, 1);
+}
+
+/// Period finie à 11 s, profondeur de 4 s : ses segments 5 et 6 (celui-ci coupé à la fin de la
+/// Period) ont pu partir à 15 s, pendant le contrôle.
+#[covers("DASH.CHECK.05", "DASH.LIVE.01")]
+#[test]
+fn the_end_of_a_finished_period_expires() {
+    let info = r#"<SegmentTemplate timescale="1" duration="2" media="s-$Number$.m4s"/>"#;
+    let env = inline(
+        r#"timeShiftBufferDepth="PT4S""#,
+        &period(r#"start="PT0S" duration="PT11S""#, info),
+    );
+    let msgs = judged(&env, "2026-01-01T00:00:13.1Z", "2026-01-01T00:00:15Z");
+    assert_edges(&msgs, 2, 0);
 }
 
 /// Period finie : ses derniers segments sont publiés, leur absence est un défaut.

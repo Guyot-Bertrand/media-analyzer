@@ -1207,8 +1207,9 @@ impl Run<'_> {
     ///   ([`Run::expired`]), et [`EDGE_MARGIN`] ;
     /// - à la fin d'une fenêtre calculée, [`EDGE_MARGIN`] pas encore publiés (horloge de la machine
     ///   en avance), sauf si la Period est finie ;
-    /// - toute la fenêtre, si elle a pu expirer entière, sans marge ; ou, comptée à la fin, si la
-    ///   Period commence : pas finie, d'au plus [`EDGE_MARGIN`] segments, dont son premier.
+    /// - toute la fenêtre, comptée à la fin, si la Period commence : pas finie, d'au plus
+    ///   [`EDGE_MARGIN`] segments, dont son premier ; sinon, comptée au début, si son dernier
+    ///   segment a pu partir ([`DashModel::leaves_at`]).
     ///
     /// Une suite plus longue est un défaut entier.
     fn judge_edges(&mut self, t: usize) -> Option<()> {
@@ -1221,11 +1222,14 @@ impl Run<'_> {
         let growing = live.segs.as_ref().is_some_and(DashSegments::growing);
         let (mut before, mut after) = (0, 0);
         if absent.len() == count {
-            let starts = live.segs.as_ref().is_some_and(DashSegments::starts_period);
-            if count <= self.expired(t, count)? {
-                before = count;
-            } else if growing && starts && count <= EDGE_MARGIN {
+            let segs = live.segs.as_ref();
+            let r = self.targets[t].r;
+            if growing && count <= EDGE_MARGIN && segs.is_some_and(DashSegments::starts_period) {
                 after = count;
+            } else if let Some(leaves) = segs.and_then(|s| self.m.leaves_at(r, s))
+                && self.clock.is_some_and(|c| c.now() >= leaves)
+            {
+                before = count;
             }
         } else {
             before = (0..).zip(&absent).take_while(|(k, a)| *k == a.0).count();
@@ -1267,7 +1271,8 @@ impl Run<'_> {
     }
 
     /// Combien des `most` premiers segments de `t` ont pu expirer depuis l'heure de la fenêtre. Aucun
-    /// si aucun temps n'a passé (ou si l'horloge recule) ; sinon le premier, qui pouvait être près
+    /// si aucun temps n'a passé (ou si l'horloge recule), ni sans `timeShiftBufferDepth` : rien n'est
+    /// censé partir. Sinon le premier, qui pouvait être près
     /// d'expirer, puis les suivants tant que leurs durées tiennent dans le temps écoulé. Une durée
     /// nulle ou inconnue arrête le compte. `None` : annulé.
     fn expired(&self, t: usize, most: usize) -> Option<usize> {
@@ -1277,7 +1282,9 @@ impl Run<'_> {
         let elapsed = clock.now().unix_ns.saturating_sub(then.unix_ns);
         let elapsed = u128::try_from(elapsed).unwrap_or(0);
         let segs = self.live.get(&t).and_then(|l| l.segs.as_ref());
-        let Some(segs) = segs.filter(|_| elapsed > 0) else {
+        let Some(segs) =
+            segs.filter(|_| elapsed > 0 && self.m.mpd.time_shift_buffer_depth.is_some())
+        else {
             return Some(0);
         };
         let (_, timescale) = segs.presentation_offset();

@@ -228,6 +228,28 @@ impl DashModel {
         Ok((s, window))
     }
 
+    /// Heure à partir de laquelle le dernier segment de `segs` (ceux de `r`) a pu quitter le serveur :
+    /// sa fin, au plus celle de la Period, et `timeShiftBufferDepth`. `None` si le MPD ne la donne
+    /// pas : sans profondeur, rien n'est censé partir.
+    #[must_use]
+    pub(super) fn leaves_at(&self, r: RepRef, segs: &DashSegments) -> Option<DateTime> {
+        let ast = self.mpd.availability_start_time?;
+        let depth = self.mpd.time_shift_buffer_depth?;
+        let p = self.mpd.periods.get(r.period as usize)?;
+        let (time, d) = segs.inner.time(segs.len().checked_sub(1)?)?;
+        let (offset, timescale) = segs.presentation_offset();
+        // Au plus 2^65 × 2^30.
+        let ticks = i128::from(time) - i128::from(offset) + i128::from(d);
+        let end = ticks * 1_000_000_000 / i128::from(timescale.max(1));
+        let end = p
+            .resolved_duration
+            .map_or(end, |d| end.min(i128::from(d.0)));
+        let after = i128::from(p.resolved_start.0) + end + i128::from(depth.0);
+        Some(DateTime {
+            unix_ns: ast.unix_ns.saturating_add(after),
+        })
+    }
+
     /// MPD `type="dynamic"`.
     #[must_use]
     pub(crate) fn is_live(&self) -> bool {
