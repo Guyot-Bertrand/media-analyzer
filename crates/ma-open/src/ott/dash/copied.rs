@@ -61,22 +61,30 @@ pub(super) fn in_copy(segs: &DashSegments, left: &mut u64, cancel: &AtomicBool) 
 }
 
 /// Vrai si `manifest` est une copie locale où aucune Period de la suite de `start` n'a de fichier,
-/// toutes leurs adresses étant locales. `None` : annulé.
+/// toutes leurs adresses étant locales. Direct : segments de la fenêtre à l'heure de la copie, ceux
+/// qu'elle a cherchés ; heure inconnue, rien n'est jugé (faux). `None` : annulé.
 pub(super) fn not_copied(
     manifest: &OttManifest,
     m: &DashModel,
     start: RepRef,
     cancel: &AtomicBool,
 ) -> Option<bool> {
-    if manifest.local_copy.is_none() {
+    let Some(copy) = &manifest.local_copy else {
+        return Some(false);
+    };
+    let now = copy.at.filter(|_| m.is_live());
+    if m.is_live() && now.is_none() {
         return Some(false);
     }
+    let mut sg = m.segmenter();
     let mut left = MAX_PROBES;
     let mut absent = false;
     for (r, _) in representation_chain(m, start).0 {
         // Adressage incalculable : la suite s'arrête là, comme son plan ; une Period sans segment
         // ne dit rien.
-        let Ok(segs) = m.segments(r) else { break };
+        let Ok((segs, _)) = m.segments_at(&mut sg, r, now) else {
+            break;
+        };
         if segs.file().is_none() && segs.is_empty() {
             continue;
         }

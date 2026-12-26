@@ -16,11 +16,11 @@ use ma_net::{HttpClient, HttpConfig, NetErrorKind};
 use ma_open::ott::copy::{
     BudgetCause, CopyBudget, CopyError, CopyKind, CopyOutcome, CopyPlan, DISK_BLOCK,
     DashCopyChoice, LocationCause, MissingReason, PlanLimits, REFUSED_URI, check_plan_location,
-    plan_dash, plan_dash_with, read_origin, run_copy,
+    plan_dash, plan_dash_with, read_origin, run_copy, write_origin,
 };
 use ma_open::ott::{
-    ControlEvent, ControlOptions, DashControl, DashIndexes, NET_CONNECTIONS, NetResolver,
-    OttManifest, VariantInput, VariantRef, open_dash_manifest,
+    ControlEvent, ControlOptions, DashClock, DashControl, DashIndexes, NET_CONNECTIONS,
+    NetResolver, OttManifest, VariantInput, VariantRef, open_dash_manifest,
 };
 use ma_open::{FsResolver, Location, OpenError, Resolver};
 use ma_store::{MessageFilter, PageFrom};
@@ -49,17 +49,30 @@ fn replace(from: &str, to: &str) -> MpdEdit {
     }
 }
 
+struct At(ma_dash::DateTime);
+
+impl DashClock for At {
+    fn now(&self) -> ma_dash::DateTime {
+        self.0
+    }
+}
+
 /// Segments de la table et messages de `which`, ouvert dans la copie `m`.
 fn open_copied(m: &Arc<OttManifest>, which: VariantRef) -> Result<(u32, Vec<String>), OpenError> {
     let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
     let store = ws.create_store(ma_store::StoreOptions::default()).unwrap();
+    // Fenêtre d'un direct : celle de l'heure de la copie, comme le moteur.
+    let indexes = DashIndexes::default();
+    if let Some(at) = m.local_copy.as_ref().and_then(|c| c.at) {
+        indexes.live_time(&At(at));
+    }
     let input = VariantInput {
         resolver: Arc::new(FsResolver),
         cache: ws.create_seg_cache().unwrap(),
         cancel: Arc::new(AtomicBool::new(false)),
         workspace: ws,
         reconstructed: None,
-        dash_indexes: None,
+        dash_indexes: Some(Arc::new(indexes)),
     };
     ma_open::Registry::mvp()
         .open_variant(m, which, input, store)
@@ -370,18 +383,24 @@ fn live_window_is_kept_with_the_copy() {
     live_window_is_kept(vec![replace(end, open)]);
 }
 
-fn live_window_is_kept(mut edits: Vec<MpdEdit>) {
+/// MPD de `dash_template_number` rendu en direct commencé il y a 9 s, fenêtre de 4 s, Period de durée
+/// inconnue.
+fn made_live() -> MpdEdit {
     let start = std::time::SystemTime::now() - Duration::from_secs(9);
     let start = start.duration_since(std::time::UNIX_EPOCH).unwrap();
     let start = ma_dash::format_datetime(ma_dash::DateTime {
         unix_ns: i128::try_from(start.as_nanos()).unwrap(),
     });
-    edits.push(replace(
+    replace(
         "type=\"static\"\n\tmediaPresentationDuration=\"PT12.0S\"",
         &format!(
             "type=\"dynamic\"\n\tavailabilityStartTime=\"{start}\" timeShiftBufferDepth=\"PT4S\""
         ),
-    ));
+    )
+}
+
+fn live_window_is_kept(mut edits: Vec<MpdEdit>) {
+    edits.push(made_live());
     let e = env("dash_template_number", edits);
     let p = e.plan(&only(vec![rep(0, 0)]));
     let segments = p.items.iter().filter(|i| i.kind == CopyKind::Segment);
@@ -392,6 +411,64 @@ fn live_window_is_kept(mut edits: Vec<MpdEdit>) {
     let m = open(&Location::File(out.manifest));
     let window = ma_open::ott::live_window(m.dash().unwrap(), rep(0, 0), at).unwrap();
     assert_eq!(window.end - window.start, segments as u64);
+}
+
+/// Modèle de chaque Representation de `dash_template_number`, et le même à timeline sans fin.
+const TEMPLATE: &str = "<SegmentTemplate timescale=\"1000000\" duration=\"2000000\" initialization=\"init-$RepresentationID$.m4s\" media=\"seg-$RepresentationID$-$Number$.m4s\" startNumber=\"1\">\n\t\t\t\t</SegmentTemplate>";
+const ENDLESS: &str = "<SegmentTemplate timescale=\"1000000\" initialization=\"init-$RepresentationID$.m4s\" media=\"seg-$RepresentationID$-$Number$.m4s\" startNumber=\"1\"><SegmentTimeline><S t=\"0\" d=\"2000000\" r=\"-1\"/></SegmentTimeline></SegmentTemplate>";
+
+/// Copie d'un direct sans l'init : les segments de sa fenêtre y sont, elle s'ouvre avec sa table,
+/// d'office comme avant.
+#[covers("NET.DL.03", "DASH.VAR.04")]
+#[test]
+fn live_copy_without_its_init_opens() {
+    for template in [TEMPLATE, ENDLESS] {
+        let second = format!(
+            "<Representation id=\"1\" mimeType=\"video/mp4\" codecs=\"avc1.64000c\" bandwidth=\"400000\" width=\"320\" height=\"180\" sar=\"1:1\">\n\t\t\t\t{TEMPLATE}\n\t\t\t</Representation>"
+        );
+        let edits = vec![
+            replace(&second, ""),
+            replace(TEMPLATE, template),
+            made_live(),
+        ];
+        let e = env("dash_template_number", edits);
+        let out = e.copy(&e.plan(&only(vec![rep(0, 0)])));
+        std::fs::remove_file(e.host().join("init-0.m4s")).unwrap();
+        let m = open(&Location::File(out.manifest));
+        assert_eq!(m.auto_variant(), Some(VariantRef::Variant(0)), "{template}");
+        let (rows, msgs) = open_copied(&m, VariantRef::Variant(0)).expect("copiée");
+        assert!((1..=3).contains(&rows), "{rows} : {template}");
+        assert!(msgs.iter().any(|m| m == "ott-segment-lost"), "{msgs:?}");
+    }
+}
+
+/// Copie d'un direct, modèle partagé : la Representation non copiée le dit. Sans l'heure de la
+/// copie, sa fenêtre est inconnue : rien n'est affirmé.
+#[covers("NET.DL.03")]
+#[test]
+fn live_shared_template_not_copied_says_so() {
+    let set = "par=\"16:9\">";
+    for template in [TEMPLATE, ENDLESS] {
+        let edits = vec![
+            replace(TEMPLATE, ""),
+            replace(TEMPLATE, ""),
+            replace(set, &format!("{set}{template}")),
+            made_live(),
+        ];
+        let e = env("dash_template_number", edits);
+        let out = e.copy(&e.plan(&only(vec![rep(0, 1)])));
+        let at = Location::File(out.manifest.clone());
+        let m = open(&at);
+        assert!(open_copied(&m, VariantRef::Variant(1)).is_ok());
+        let err = open_copied(&m, VariantRef::Variant(0)).expect_err("pas copiée");
+        assert!(matches!(err, OpenError::NotCopied), "{err:?} : {template}");
+
+        let mut origin = read_origin(&out.manifest).unwrap();
+        origin.at = None;
+        write_origin(&out.manifest, &origin).unwrap();
+        let r = open_copied(&open(&at), VariantRef::Variant(0));
+        assert!(!matches!(r, Err(OpenError::NotCopied)), "{template}");
+    }
 }
 
 /// Une Representation cochée sur trois : ses seuls fichiers, son seul débit, plus l'audio s'il est
