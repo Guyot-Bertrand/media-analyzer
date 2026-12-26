@@ -409,10 +409,22 @@ TS : une passe de `PacketScanner` sur les seuls paquets de la vidéo ; instants 
 - [ ] Relecture globale de **M8e et M8f ensemble** (demande du porteur du 2026-12-26), par le modèle le plus capable : `git diff <fusion de M8d dans main>..<branche de M8f>`, la base étant notée au journal à la Tâche 0. La Tâche 18 de M8e, faite avant sa fusion, ne la remplace pas. Une zone par relecteur (analyseurs et faits ; règles de conformité ; timing et buffers ; moteur et contrat ; interface), puis un relecteur pour ce qui passe d'une zone à l'autre : faits de M8e lus par les modèles de M8f, messages en double entre conformité, timing et TR 101 290, gravités cohérentes, coût cumulé des passes à l'ouverture, effets sur HLS, DASH et MP4 livrés par M8a à M8d.
 - [ ] Une vague de correction ; relecture ciblée ; constats non corrigés dans `docs/05`.
 - [ ] CI complète (`timeout 2700 xvfb-run -a cargo xtask ci`), porte de fuzz complète, `cargo xtask trace` ; exigences couvertes à `implemented`.
-- [ ] Bilan au porteur ; fusion locale. Publication : décision du porteur.
+- [ ] Bilan au porteur ; fusion locale.
+
+### Task 19: version unique de fin de M8
+
+Déplacée du plan M8d (décision du porteur du 2026-12-26) : une seule version pour M8b, M8c, M8d, M8e et M8f, après la relecture globale.
+
+**Fichiers :** créer `docs/versions/<x>.md` (proposé : 0.10.0) ; modifier les fichiers de version (workspace, `app/package.json`, configuration Tauri, `fuzz/Cargo.lock`), `README.md`, `docs/INSTALL.md`, `docs/05-feuille-de-route-mvp.md` (M8 fait).
+
+- [ ] Proposer le numéro au porteur ; le changer partout (`build: version <x>`) ; `version_files_carry_the_workspace_version` vert.
+- [ ] Notes `docs/versions/<x>.md` à partir des brouillons de `docs/18-mesures-m8b.md` §6, `docs/20-mesures-m8c.md` §6, `docs/21-mesures-m8d.md` et des documents de mesures de M8e et M8f, et des « Reports » de `docs/05` : formats lus, contrôles, téléchargement, conformité vidéo, timing et buffers, mesures, limites connues (direct et xlink en M14, audio en M9), défauts de la 0.9.0 corrigés. README et INSTALL à jour. Aucune donnée personnelle.
+- [ ] `packaging/ci/docker-trial.sh` pour 22.04, 24.04, 26.04 et Fedora 44, sous la garde de charge : les quatre paquets se construisent et `media-analyzer --version` donne `<x>` dans chaque conteneur.
+- [ ] Commit `docs(<x>): notes de version de M8, README, INSTALL`.
+- [ ] Demander au porteur son accord explicite pour : fusion dans `main` (si pas déjà faite), étiquette `v<x>`, poussée de `main` et de l'étiquette (par le porteur), publication. **Rien de cela sans cet accord.**
 
 ## Auto-revue
 
-- **Dépendances :** 0 → 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 (livraison 1) → 9 → 10 → 11 → 12 → 13 → 14 → 15 → 16 → 17 → 18. Les Tâches 9 et 10 sont indépendantes l'une de l'autre.
+- **Dépendances :** 0 → 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 (livraison 1) → 9 → 10 → 11 → 12 → 13 → 14 → 15 → 16 → 17 → 18 → 19. Les Tâches 9 et 10 sont indépendantes l'une de l'autre.
 - **Tâche la plus risquée :** la 12. Le marquage des images de référence H.264 n'existe pas dans le code ; seul `memory_management_control_operation` = 5 est lu aujourd'hui.
 - **Éditions :** H.222.0 (08/2023), H.264 (08/2024), H.265 (07/2024), H.262 (02/2000, sans les amendements suivants).

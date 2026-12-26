@@ -416,7 +416,7 @@ pub struct ConformanceSettings { auto: bool, order: bool, profile: bool, level: 
 
 - [ ] Relecture de la branche entière par le modèle le plus capable ; une vague de correction ; relecture ciblée.
 - [ ] CI complète (`timeout 2700 xvfb-run -a cargo xtask ci`), porte de fuzz complète, `cargo xtask trace` ; exigences couvertes à `implemented`.
-- [ ] Bilan au porteur ; fusion locale. Publication : décision du porteur.
+- [ ] Bilan au porteur ; fusion locale. Aucune publication : version unique après M8f (plan M8f, Tâche 19). Brouillon des notes de M8e dans son document de mesures.
 
 ## Auto-revue
 
