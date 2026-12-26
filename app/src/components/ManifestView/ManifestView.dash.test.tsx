@@ -996,7 +996,7 @@ describe("manifest view of an MPD", () => {
     colored.mockRestore();
   });
 
-  test("the copy tooltip says what the copy is", async () => {
+  test("the copy tooltip of an MPD says what the copy is", async () => {
     covers("UI.DASH.MANIFEST.01");
     renderWithApp(<ManifestView manifest={tree()} />, { transport: engine(), state: READY });
     await waitFor(() => expect(lines().length).toBeGreaterThan(0));
