@@ -2256,7 +2256,8 @@ segment: number | null,
 /**
  * Image (ordre de décodage, piste montrée) : TS, celle qui commence au plus tard à l'octet
  * de l'événement ; MP4 (`emsg`, `emib`), celle de l'alignement qui porte son instant dans
- * sa période (`None` non placé) ; `None` pour un événement de manifeste.
+ * sa période (`None` non placé) ; `Event` d'un MPD : celle affichée à son instant (`None` non
+ * placé, segment absent ou image pas encore indexée) ; `None` pour une balise d'une playlist HLS.
  */
 frame: number | null,
 /**

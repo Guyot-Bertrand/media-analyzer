@@ -1140,3 +1140,52 @@ fn live_window_shorter_than_its_period() {
     assert_ne!(short, live);
     assert!(of(&short) > 0);
 }
+
+/// Une fenêtre ne se raccourcit que par le début : une Period close dont la fin manque est un
+/// défaut, encore ouverte à la publication elle n'en est pas un.
+#[covers("DASH.CHECK.04", "DASH.LIVE.01")]
+#[test]
+fn closed_live_period_is_judged_by_its_end() {
+    let of = |text: &str| -> Vec<(String, u64, u64)> {
+        let mut out = Vec::new();
+        for f in checked(text) {
+            if f.def.id == "dash-representation-duration-mismatch" {
+                assert_eq!(txt(&f, "basis"), "end");
+                let (Param::UInt(ms), Param::UInt(p)) = (param(&f, "ms"), param(&f, "period_ms"))
+                else {
+                    panic!("{f:?}")
+                };
+                out.push((f.pos.path.0, ms, p));
+            }
+        }
+        out
+    };
+    let live = corpus_mpd("dash_dynamic");
+    let without = |starts: &[&str]| {
+        let mut text = live.clone();
+        for t in starts {
+            let s = format!(r#"<S t="{t}" d="25600" />"#);
+            assert!(text.contains(&s));
+            text = text.replace(&s, "");
+        }
+        text
+    };
+    // Fin manquante : la Period finit à 16 s, le dernier segment à 12 s.
+    let cut = without(&["153600", "179200"]);
+    let want: Vec<_> = (0..3)
+        .map(|r| {
+            let path = format!("Period[0]/AdaptationSet[0]/Representation[{r}]");
+            (path, 12_000, 16_000)
+        })
+        .collect();
+    assert_eq!(of(&cut), want);
+    // Début seul raccourci : la fenêtre glisse.
+    assert_eq!(of(&without(&["128000", "153600"])), []);
+    // Publié à 14 s : la Period n'est pas finie.
+    let publish = r#"publishTime="2026-01-01T00:00:20Z""#;
+    assert!(cut.contains(publish));
+    let open = cut.replace(publish, r#"publishTime="2026-01-01T00:00:14Z""#);
+    assert_eq!(of(&open), []);
+    // Sans heure de publication : close si la suivante est déjà décrite.
+    assert_eq!(of(&cut.replace(publish, "")), want);
+}

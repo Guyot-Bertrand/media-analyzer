@@ -31,7 +31,7 @@ use ma_io::{IoError, NetErrorKind, Source};
 use ma_store::Store;
 use url::Url;
 
-use super::events::mpd_events;
+use super::events::{inband_not_checked, mpd_events};
 use super::model::{container_of, is_mp2t_profile, rep_kind};
 use super::reconstruct::SystemClock;
 use super::sidx::IndexKey;
@@ -1128,7 +1128,7 @@ pub(crate) fn open_representation(
         Err(e) => return Err(open_error(e)),
     };
     // Événements déclarés dans le MPD, placés sur la table, avant tout lecteur (comme HLS).
-    let (rows, capped) = mpd_events(m, &table);
+    let (rows, capped) = mpd_events(m, start, &table);
     let _ = store.put_events(rows);
     report(&store, capped.into_iter().collect());
     let lost = || LostSegments::new(Arc::clone(&table)).drain();
@@ -1156,6 +1156,7 @@ pub(crate) fn open_representation(
         return open_fmp4(src, &table, (input.workspace, extras), store, bmff);
     }
     let kind = probe_variant(&src, &table)?;
+    report(&store, inband_not_checked(m, start).into_iter().collect());
     let encrypted = report_ts_protection(manifest, n, &store);
     let extras = TsExtras {
         discontinuities: table.discontinuities(),

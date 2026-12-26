@@ -49,8 +49,8 @@ use ma_dash::messages::{
     DASH_INDEX_UNREACHABLE, DASH_REPRESENTATION_DURATION_MISMATCH, DASH_SEGMENT_DURATION_DEVIATION,
 };
 use ma_dash::{
-    AddressingKind, DateTime, Finding, MpdType, Nanos, RepRef, SegmentBaseDecl, SegmentRef,
-    Segmenter, sub,
+    AddressingKind, DateTime, Finding, Nanos, RepRef, SegmentBaseDecl, SegmentRef, Segmenter,
+    duration_mismatch, sub,
 };
 use ma_io::{IoError, NetErrorKind};
 use url::Url;
@@ -1395,7 +1395,10 @@ impl Run<'_> {
         {
             let total = all.iter().map(|&d| u128::from(d)).sum();
             let longest = all.iter().copied().max().unwrap_or(0);
-            self.judge_duration(t, total, u128::from(longest));
+            let end = timed
+                .last()
+                .map_or(0, |s| u128::from(s.start) + u128::from(s.duration));
+            self.judge_duration(t, (total, end, u128::from(longest)));
         }
         self.judge_bandwidth(t, &timed, NS)
     }
@@ -1423,7 +1426,12 @@ impl Run<'_> {
         {
             to = to.min(offset.saturating_add(u128::from(d.0)));
         }
-        self.judge_duration(t, to.saturating_sub(from), ns(u128::from(longest)));
+        let measured = (
+            to.saturating_sub(from),
+            to.saturating_sub(offset),
+            ns(u128::from(longest)),
+        );
+        self.judge_duration(t, measured);
         let mut timed = Vec::new();
         for (rank, (_, s)) in (0u64..).zip(self.kept(t, i)) {
             self.check()?;
@@ -1445,22 +1453,12 @@ impl Run<'_> {
         self.judge_bandwidth(t, &timed, i.timescale)
     }
 
-    /// Somme `total` des durées mesurées contre celle de la Period (ns), à un segment près.
-    fn judge_duration(&mut self, t: usize, total: u128, longest: u128) {
-        let Some(period) = self.period(self.targets[t].r) else {
+    /// Durées mesurées (somme, fin du dernier segment, plus longue ; ns) contre celle de la Period.
+    fn judge_duration(&mut self, t: usize, measured: (u128, u128, u128)) {
+        let period = self.targets[t].r.period as usize;
+        let Some(params) = duration_mismatch(&self.m.mpd, period, measured) else {
             return;
         };
-        let period_ns = u128::from(period.0);
-        // Un direct ne liste que sa fenêtre : plus courte que la Period, rien ne manque.
-        let window = self.m.mpd.kind == MpdType::Dynamic && total < period_ns;
-        if window || total.abs_diff(period_ns) <= longest {
-            return;
-        }
-        let ms = u64::try_from(total / 1_000_000).unwrap_or(u64::MAX);
-        let params = vec![
-            ("ms", Param::UInt(ms)),
-            ("period_ms", Param::UInt(period.0 / 1_000_000)),
-        ];
         let def = &DASH_REPRESENTATION_DURATION_MISMATCH;
         let f = self.finding(t, None, (def, Severity::Warning, sub::ADDRESSING), params);
         self.note(t, &f);

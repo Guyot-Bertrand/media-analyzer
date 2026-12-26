@@ -406,6 +406,35 @@ fn duration_rules_measured() {
     }
 }
 
+/// Direct décrit par un `sidx` de 12 s dans une Period de 20 s : signalé une fois la Period finie,
+/// pas avant.
+#[covers("DASH.CHECK.04", "DASH.LIVE.01")]
+#[test]
+fn live_index_is_judged_once_its_period_is_closed() {
+    let published = |at: &str| {
+        let live = format!(
+            r#"type="dynamic" availabilityStartTime="2026-01-01T00:00:00Z" publishTime="{at}""#
+        );
+        let msgs = messages(
+            &env_edited(&[
+                (r#"type="static""#, &live),
+                (
+                    r#"mediaPresentationDuration="PT12.0S""#,
+                    r#"mediaPresentationDuration="PT20.0S""#,
+                ),
+            ])
+            .run(),
+        );
+        with_id(&msgs, "dash-representation-duration-mismatch")
+            .iter()
+            .map(|m| (uint(m, "ms"), uint(m, "period_ms")))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(published("2026-01-01T00:00:19Z"), []);
+    let one = (Some(12_000), Some(20_000));
+    assert_eq!(published("2026-01-01T00:00:21Z"), [one, one, one]);
+}
+
 fn env_edited(edits: &[(&str, &str)]) -> Env {
     env(&edited("dash_single_file", edits))
 }

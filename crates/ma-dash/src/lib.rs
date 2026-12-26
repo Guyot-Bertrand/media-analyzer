@@ -47,7 +47,8 @@ pub use parse::{parse, parse_str};
 pub use profile::KNOWN_PROFILES;
 pub use protection::{drm_system_of_uuid, hex_uuid};
 pub use rules::{
-    CheckWork, IOP_RULES, MAX_TIMELINE_WORK, check, check_cancellable, mixed_profiles,
+    CheckWork, IOP_RULES, MAX_TIMELINE_WORK, check, check_cancellable, duration_mismatch,
+    mixed_profiles, period_closed,
 };
 pub use segment_info::{
     ByteRange, MultiCommon, S, SegmentBaseDecl, SegmentInfoDecl, SegmentListDecl,

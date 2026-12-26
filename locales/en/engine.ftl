@@ -784,9 +784,13 @@ dash-event-id-conflict = Two Events with identifier { $id } carry different data
 dash-event-after-period = Event at { $ms } ms, after the end of its Period.
 dash-inband-unused = InbandEventStream { $scheme } declared, but no emsg of this scheme in the analyzed Representation.
 dash-emsg-undeclared = { $count } emsg of scheme { $scheme } without an InbandEventStream of this scheme in the MPD (DASH-IF IOP)
+dash-inband-not-checked = InbandEventStream declared for this MPEG-TS Representation, whose emsg are not read: consistency not checked.
 dash-events-capped = More than { $max } Events in the MPD: the following ones are not recorded.
 dash-segment-duration-deviation = Segment { $segment } of { $ms } ms, more than 50% away from the { $declared_ms } ms of @duration (DASH-IF IOP)
-dash-representation-duration-mismatch = Representation segments total { $ms } ms, for a Period of { $period_ms } ms.
+dash-representation-duration-mismatch = { $basis ->
+    [end] Last described segment of the Representation ends at { $ms } ms, for a closed Period of { $period_ms } ms.
+   *[total] Representation segments total { $ms } ms, for a Period of { $period_ms } ms.
+}
 dash-segment-count-mismatch = Video Representation with { $count } segments, against { $reference } for the first of the AdaptationSet, at equal duration.
 dash-bitstream-switching-incompatible = bitstreamSwitching declared over different codec profiles: { $codecs }, incompatible initialisations (DASH-IF IOP)
 dash-live-window = Live window computed at { $now }: segments { $first } to { $last }.

@@ -18,6 +18,7 @@ use ma_core::{Param, Severity};
 use ma_open::MediaFile;
 use ma_open::ott::{
     OttManifest, RenditionKind, SegmentOrigin, SegmentRow, SegmentState, SegmentTable, VariantRef,
+    dash_event_frame,
 };
 use ma_store::{EventFilter, EventKind, EventRow, EventSource, ReadLane};
 
@@ -428,8 +429,11 @@ impl Shown {
 /// Image d'un événement d'octets (F12) : TS (ID3, SCTE-35), celle qui commence au plus tard à
 /// son octet ; MP4 (`emsg`, `emib`), celle de l'alignement qui porte son instant dans sa période
 /// (l'`emsg` précède son `moof` : son octet tomberait dans le fragment précédent), aucune s'il
-/// n'est pas placé.
+/// n'est pas placé. `Event` d'un MPD : celle affichée à son instant (`dash_event_frame`).
 fn event_frame(media: &dyn MediaFile, shown: Shown, e: &EventRow) -> Option<u32> {
+    if e.kind == EventKind::DashEvent {
+        return dash_event_frame(media, shown.video?, e).ok().flatten();
+    }
     let EventSource::Bytes { offset, seg, .. } = e.source else {
         return None;
     };
@@ -481,7 +485,7 @@ fn event_view(
                 line,
             },
             e.segment,
-            None,
+            frame,
             e.time_s,
         ),
     };
@@ -783,6 +787,7 @@ pub(crate) fn ott_marks(
         }
     }
     let store = media.store();
+    let video = shown_video(media, None);
     let mut cases: BTreeMap<u32, OttEventBucket> = BTreeMap::new();
     let mut from = 1u64;
     loop {
@@ -795,15 +800,25 @@ pub(crate) fn ott_marks(
         let Some(last) = page.last().map(|e| e.seq) else {
             break;
         };
+        let segment_start = |e: &EventRow| {
+            let row = rows.get(e.segment? as usize)?;
+            Some(row.virt.start)
+        };
         for e in &page {
             let (offset, manifest) = match e.source {
                 EventSource::Bytes { offset, .. } => (Some(offset), false),
-                EventSource::ManifestLine { .. } | EventSource::DashEvent { .. } => (
-                    e.segment
-                        .and_then(|s| rows.get(s as usize))
-                        .map(|r| r.virt.start),
-                    true,
-                ),
+                EventSource::ManifestLine { .. } => (segment_start(e), true),
+                // À son image, une fois indexée.
+                EventSource::DashEvent { .. } => {
+                    if cancel() {
+                        return Err(ApiError::Cancelled);
+                    }
+                    let image = video.and_then(|v| {
+                        let d = dash_event_frame(media, v, e).ok().flatten()?;
+                        Some(media.frame_info(v, d).ok().flatten()?.offset)
+                    });
+                    (image.or_else(|| segment_start(e)), true)
+                }
             };
             let Some(offset) = offset else {
                 continue;
@@ -1405,19 +1420,143 @@ mod tests {
             .expect("variante")
     }
 
-    /// `Event` d'un MPD : liste, segment où il tombe, images de ce segment, marque « manifeste ».
-    #[ma_trace::covers("DASH.EVENT.01", "SEG.EVENT.02")]
-    #[test]
-    fn dash_events_reach_the_views() {
-        let path = ma_testkit::corpus_file("dash_events");
-        let media = first_variant(&path, ma_open::ott::open_dash_manifest);
-        let media = media.as_ref();
+    /// `spec` ouvert, sa Representation 0 indexée jusqu'au bout.
+    fn dash_indexed(
+        spec: &ma_testkit::dash::DashSpec,
+    ) -> (ma_testkit::dash::DashFixture, Box<dyn MediaFile>) {
+        let fx = ma_testkit::dash::DashFixture::build(spec);
+        let media = first_variant(&fx.mpd, ma_open::ott::open_dash_manifest);
         let t0 = std::time::Instant::now();
         while media.index_end().is_none() {
             assert!(t0.elapsed().as_secs() < 60, "indexation sans fin");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         media.store().flush().expect("base");
+        (fx, media)
+    }
+
+    /// `Event` du MPD vus de l'interface : identifiant, instant, rang de présentation de l'image.
+    fn dash_views(media: &dyn MediaFile) -> Vec<(String, Option<f64>, Option<u32>)> {
+        let video = media.videos()[0].id;
+        events(media, None, (1, 100), None, (EventOrder::Seq, None))
+            .expect("événements")
+            .rows
+            .into_iter()
+            .filter(|e| e.kind == EventKindName::DashEvent)
+            .map(|e| {
+                let pres = e.frame.map(|d| {
+                    let info = media.frame_info(video, d).expect("base").expect("image");
+                    info.entry.pres_idx
+                });
+                (e.id.unwrap_or_default(), e.time_s, pres)
+            })
+            .collect()
+    }
+
+    /// Period 1 (début 12 s) dont le média commence à 4 s (`presentationTimeOffset` et `tfdt`) :
+    /// l'image se cherche dans le temps du média de sa Period. Entre deux images, celle affichée ;
+    /// à la fin de la Period : aucune.
+    #[ma_trace::covers("DASH.EVENT.01")]
+    #[test]
+    fn dash_event_frame_follows_period_and_offset() {
+        use ma_testkit::dash::{DashSpec, MpdEdit};
+        let mut spec = DashSpec::new("dash_multiperiod");
+        let template = r#"initialization="p1/init-0.m4s""#;
+        spec.edits = vec![
+            MpdEdit::Replace {
+                from: template.to_owned(),
+                to: format!(r#"{template} presentationTimeOffset="4000000""#),
+            },
+            MpdEdit::InsertAfter {
+                anchor: r#"<Period id="1" start="PT12.0S">"#.to_owned(),
+                xml: r#"<EventStream schemeIdUri="urn:demo" timescale="1000"><Event presentationTime="0" id="start"/><Event presentationTime="1500" id="between"/><Event presentationTime="8000" id="on"/><Event presentationTime="10000" id="end"/></EventStream>"#.to_owned(),
+            },
+        ];
+        // 4 s à 12 800 Hz.
+        spec.tfdt_shift = (1..=5).map(|n| (("p1-0".to_owned(), n), 51_200)).collect();
+        let (_fx, media) = dash_indexed(&spec);
+        let row = |id: &str, t: f64, f: Option<u32>| (id.to_owned(), Some(t), f);
+        // 300 images dans la Period 0, puis 25 i/s.
+        assert_eq!(
+            dash_views(media.as_ref()),
+            [
+                row("start", 12.0, Some(300)),
+                row("between", 13.5, Some(337)),
+                row("on", 20.0, Some(500)),
+                row("end", 22.0, None),
+            ]
+        );
+        media.close();
+    }
+
+    /// Segment absent (8 à 10 s) : aucune image, surtout pas la dernière d'avant.
+    #[ma_trace::covers("DASH.EVENT.01")]
+    #[test]
+    fn dash_event_in_a_missing_segment_has_no_frame() {
+        let mut spec = ma_testkit::dash::DashSpec::new("dash_events");
+        spec.removed = vec![("0".to_owned(), 5)];
+        let (_fx, media) = dash_indexed(&spec);
+        assert_eq!(
+            dash_views(media.as_ref()),
+            [
+                ("1".to_owned(), Some(3.0), Some(75)),
+                ("2".to_owned(), Some(8.0), None),
+            ]
+        );
+        media.close();
+    }
+
+    /// Representation TS : PTS du flux contre `presentationTimeOffset` (1er PTS du corpus).
+    #[ma_trace::covers("DASH.EVENT.01")]
+    #[test]
+    fn dash_event_frame_in_ts() {
+        use ma_testkit::dash::{DashSpec, MpdEdit};
+        let plain = dash_indexed(&DashSpec::new("dash_ts")).1;
+        let video = plain.videos()[0].id;
+        let first = plain.index_source(video).expect("vidéo").decode_idx_of(0);
+        let info = plain
+            .frame_info(video, first.expect("image"))
+            .expect("base");
+        let pts = info.expect("image").pts.expect("PTS");
+        plain.close();
+        let mut spec = DashSpec::new("dash_ts");
+        spec.edits = vec![
+            MpdEdit::Replace {
+                from: r#"timescale="1000" duration="2000""#.to_owned(),
+                to: format!(
+                    r#"timescale="90000" duration="180000" presentationTimeOffset="{pts}""#
+                ),
+            },
+            MpdEdit::InsertAfter {
+                anchor: r#"<Period id="0" start="PT0.0S">"#.to_owned(),
+                xml: r#"<EventStream schemeIdUri="urn:demo" timescale="100"><Event presentationTime="300" id="a"/><Event presentationTime="1101" id="b"/></EventStream>"#.to_owned(),
+            },
+        ];
+        let (_fx, media) = dash_indexed(&spec);
+        assert_eq!(
+            dash_views(media.as_ref()),
+            [
+                ("a".to_owned(), Some(3.0), Some(75)),
+                ("b".to_owned(), Some(11.01), Some(275)),
+            ]
+        );
+        media.close();
+    }
+
+    /// `Event` d'un MPD : liste, segment où il tombe, image de son instant (25 i/s), marque
+    /// « manifeste » à cette image.
+    #[ma_trace::covers("DASH.EVENT.01", "SEG.EVENT.02")]
+    #[test]
+    fn dash_events_reach_the_views() {
+        let (_fx, media) = dash_indexed(&ma_testkit::dash::DashSpec::new("dash_events"));
+        let media = media.as_ref();
+        assert_eq!(
+            dash_views(media),
+            [
+                ("1".to_owned(), Some(3.0), Some(75)),
+                ("2".to_owned(), Some(8.0), Some(200)),
+            ]
+        );
         let list = |segment| {
             events(media, None, (1, 100), segment, (EventOrder::Seq, None))
                 .expect("événements")
@@ -1436,14 +1575,39 @@ mod tests {
             "{first:?}"
         );
         assert_eq!((first.time_s, first.segment), (Some(3.0), Some(1)));
-        assert_eq!((first.timescale, first.frame), (Some(1000), None));
+        assert_eq!(first.timescale, Some(1000));
         let has = |rows: &[EventView]| rows.iter().any(|e| e.seq == first.seq);
         assert!(has(&list(Some(1))) && !has(&list(Some(2))));
         let video = media.videos()[0].id;
         let on = |segment| frame_events(media, video, 0, Some(segment)).unwrap_or_default();
         assert!(has(&on(1)) && !has(&on(2)));
         let marks = ott_marks(media, 1000, &|| false).expect("marques");
-        assert_eq!(marks.events.iter().filter(|b| b.manifest).count(), 2);
+        let at: Vec<f64> = marks
+            .events
+            .iter()
+            .filter(|b| b.manifest)
+            .map(|b| b.fraction)
+            .collect();
+        let len = media
+            .ott()
+            .and_then(|o| o.table.clone())
+            .expect("table")
+            .total_len();
+        let mark = |e: &EventView| {
+            let f = media
+                .frame_info(video, e.frame.expect("image"))
+                .expect("base")
+                .expect("image");
+            #[allow(clippy::cast_precision_loss)]
+            let x = f.offset as f64 / len as f64;
+            (x * 1000.0).round() / 1000.0
+        };
+        let dash: Vec<f64> = all
+            .iter()
+            .filter(|e| e.kind == EventKindName::DashEvent)
+            .map(mark)
+            .collect();
+        assert_eq!(at, dash);
         let detail = segment_detail(media, None, 1, &AtomicBool::new(false)).expect("détail");
         assert!(has(&detail.events), "{detail:#?}");
         media.close();

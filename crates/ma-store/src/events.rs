@@ -109,7 +109,8 @@ pub struct EventRow {
     /// (`SegmentTable::locate`).
     pub segment: Option<u32>,
     /// Instant de l'unité dans le repère de sa piste (ticks de 90 kHz), affichage seulement :
-    /// le placement sur les images passe par l'alignement, jamais par cet instant.
+    /// le placement sur les images passe par l'alignement, jamais par cet instant. `Event` d'un MPD :
+    /// son instant dans le temps du média de sa Period, qui sert à trouver son image.
     pub pts: Option<i64>,
     /// Instant dans la variante (secondes) : événement de manifeste placé.
     pub time_s: Option<f64>,

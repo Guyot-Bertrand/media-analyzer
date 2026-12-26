@@ -431,25 +431,77 @@ fn period(out: &mut Out<'_>, mpd: &Mpd, pi: usize, p: &Period, location: &Url) {
     }
 }
 
-/// Étendue déclarée des segments d'une Representation : nombre, durée totale et plus longue
-/// durée de segment (premier ou dernier), en nanosecondes. `None` : adressage `SegmentBase`,
-/// liste bornée ou vide, rang inconnu.
-fn extent(out: &mut Out<'_>, rep: RepRef) -> Option<(AddressingKind, u64, u64, u64)> {
+/// Vrai si la Period de rang `period` d'un direct est finie : sa fin est connue et n'est pas après
+/// la publication du MPD ; sans `@publishTime` ou sans `@availabilityStartTime`, si la Period suivante
+/// décrit déjà des `AdaptationSet`.
+#[must_use]
+pub fn period_closed(mpd: &Mpd, period: usize) -> bool {
+    let Some(p) = mpd.periods.get(period) else {
+        return false;
+    };
+    let Some(d) = p.resolved_duration else {
+        return false;
+    };
+    match (mpd.availability_start_time, mpd.publish_time) {
+        (Some(start), Some(published)) => {
+            let end = i128::from(p.resolved_start.0) + i128::from(d.0);
+            start.unix_ns.saturating_add(end) <= published.unix_ns
+        }
+        _ => mpd
+            .periods
+            .get(period + 1)
+            .is_some_and(|n| !n.adaptation_sets.is_empty()),
+    }
+}
+
+/// Écart de plus d'un segment (`longest`) entre les segments d'une Representation et la durée de
+/// la Period de rang `period` : paramètres de `dash-representation-duration-mismatch`. `total` :
+/// somme de leurs durées ; `end` : fin du dernier, depuis le début de la Period (ns). Un direct ne
+/// liste que sa fenêtre, qui se raccourcit par le début : trop court, il se juge sur `end`, et
+/// seulement si la Period est close ([`period_closed`]).
+#[must_use]
+pub fn duration_mismatch(
+    mpd: &Mpd,
+    period: usize,
+    (total, end, longest): (u128, u128, u128),
+) -> Option<Vec<(&'static str, Param)>> {
+    let of = u128::from(mpd.periods.get(period)?.resolved_duration?.0);
+    let (basis, ns) = if mpd.kind == MpdType::Dynamic && total < of {
+        if !period_closed(mpd, period) || end.saturating_add(longest) >= of {
+            return None;
+        }
+        ("end", end)
+    } else {
+        if total.abs_diff(of) <= longest {
+            return None;
+        }
+        ("total", total)
+    };
+    let ms = |ns: u128| Param::UInt(u64::try_from(ns / 1_000_000).unwrap_or(u64::MAX));
+    Some(vec![
+        ("basis", text(basis)),
+        ("ms", ms(ns)),
+        ("period_ms", ms(of)),
+    ])
+}
+
+/// Étendue déclarée des segments d'une Representation : nombre, durée totale, fin du dernier
+/// (depuis le début de la Period) et plus longue durée de segment (premier ou dernier), en
+/// nanosecondes. `None` : adressage `SegmentBase`, liste bornée ou vide, rang inconnu.
+fn extent(out: &mut Out<'_>, rep: RepRef) -> Option<(AddressingKind, u64, u64, u64, u64)> {
     let it = out.seg.segments(rep).ok()?;
     if it.capped() || it.is_empty() || it.kind() == AddressingKind::Base {
         return None;
     }
     let first = it.get(0)?;
     let last = it.get(it.len() - 1)?;
-    let total = last
-        .start
-        .0
-        .checked_add(last.duration.0)?
-        .checked_sub(first.start.0)?;
+    let end = last.start.0.checked_add(last.duration.0)?;
+    let total = end.checked_sub(first.start.0)?;
     Some((
         it.kind(),
         it.len(),
         total,
+        end,
         first.duration.0.max(last.duration.0),
     ))
 }
@@ -466,8 +518,6 @@ fn durations(
     let (Ok(period), Ok(set)) = (u32::try_from(pi), u32::try_from(si)) else {
         return;
     };
-    // Un direct ne liste que sa fenêtre : plus courte que la Period, rien ne manque.
-    let live = mpd.kind == MpdType::Dynamic;
     let mut reference: Option<(u64, u64)> = None;
     for (ri, r) in a.representations.iter().enumerate() {
         if (out.cancel)() {
@@ -478,22 +528,19 @@ fn durations(
             continue;
         }
         let Ok(rep) = u32::try_from(ri) else { return };
-        let Some((kind, count, total, longest)) = extent(out, RepRef { period, set, rep }) else {
+        let Some((kind, count, total, end, longest)) = extent(out, RepRef { period, set, rep })
+        else {
             continue;
         };
         if kind != AddressingKind::TemplateNumber
-            && let Some(pd) = mpd.periods[pi].resolved_duration
-            && total.abs_diff(pd.0) > longest
-            && !(live && total < pd.0)
+            && let Some(params) =
+                duration_mismatch(mpd, pi, (total.into(), end.into(), longest.into()))
         {
             out.emit(
                 &r.pos,
                 &DASH_REPRESENTATION_DURATION_MISMATCH,
                 Severity::Warning,
-                vec![
-                    ("ms", Param::UInt(total / 1_000_000)),
-                    ("period_ms", Param::UInt(pd.0 / 1_000_000)),
-                ],
+                params,
             );
         }
         if a.kind != ContentKind::Video {

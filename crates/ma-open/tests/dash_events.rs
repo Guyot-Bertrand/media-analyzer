@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use dash::{Env, env_at, stored, wait_end};
 use ma_core::{Family, Param, Severity};
 use ma_open::MediaFile;
-use ma_open::ott::{MAX_MANIFEST_EVENTS, VariantRef};
+use ma_open::ott::{MAX_MANIFEST_EVENTS, VariantRef, dash_event_frame};
 use ma_store::{EventKind, EventRow, EventSource, MAX_EVENT_PAYLOAD, ReadLane, StoredMessage};
 use ma_testkit::bmff::EmsgSpec;
 use ma_testkit::dash::{DashFixture, DashSpec, MpdEdit};
@@ -511,4 +511,92 @@ fn emsg_conflict_across_dash_segments() {
         .collect();
     assert_eq!(found.len(), 1, "{msgs:#?}");
     assert_eq!(coherence(&*v), []);
+}
+
+/// Representation TS : ses `emsg` ne sont pas lus. Un flux déclaré est dit non contrôlé, une fois ;
+/// sans déclaration, rien.
+#[covers("DASH.EVENT.02")]
+#[test]
+fn inband_in_ts_is_said_unchecked() {
+    let unchecked = |edits: Vec<MpdEdit>| {
+        let mut spec = DashSpec::new("dash_ts");
+        spec.edits = edits;
+        let env = env_at(DashFixture::build(&spec).dir);
+        let v = env.indexed(&env.manifest(), 0);
+        assert_eq!(coherence(&*v), []);
+        of_dash(stored(&*v), &["dash-inband-not-checked"])
+    };
+    assert_eq!(unchecked(Vec::new()), []);
+    let declared = |anchor: &str| MpdEdit::InsertAfter {
+        anchor: anchor.to_owned(),
+        xml: format!(r#"{INBAND}<InbandEventStream schemeIdUri="{ID3}"/>"#),
+    };
+    let set = declared(r#"startWithSAP="1">"#);
+    let rep = MpdEdit::Replace {
+        from: r#"width="640" height="360" />"#.to_owned(),
+        to: format!(r#"width="640" height="360">{INBAND}</Representation>"#),
+    };
+    for edit in [set, rep] {
+        let found = unchecked(vec![edit]);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        let m = &found[0];
+        assert_eq!(
+            (m.family, m.severity, m.sub_family.as_str()),
+            (Family::Dash, Severity::Info, "Events")
+        );
+        assert_eq!(uint(m, "variant"), Some(0));
+        assert!(text(m, "path").is_some_and(|p| p.starts_with("Period[0]/AdaptationSet[0]")));
+    }
+    // Déclaré sur l'autre Representation : ne concerne pas celle-ci.
+    let other = MpdEdit::Replace {
+        from: r#"width="320" height="180" />"#.to_owned(),
+        to: format!(r#"width="320" height="180">{INBAND}</Representation>"#),
+    };
+    assert_eq!(unchecked(vec![other]), []);
+}
+
+/// Indexation en cours : l'image d'un événement est la bonne ou aucune, jamais la dernière connue
+/// à sa place.
+#[covers("DASH.EVENT.01")]
+#[test]
+fn event_frame_waits_for_its_picture() {
+    let env = edited(Vec::new());
+    // L'image 200 est dans ce segment.
+    let held = "/seg-0-5.m4s";
+    env.server.fault(held, Fault::OnGet(Box::new(Fault::Hold)));
+    let v = env.open(&env.manifest(), VariantRef::Variant(0));
+    let ev = events(&*v);
+    let pres = |e: &EventRow| {
+        let video = v.videos().first()?.id;
+        let d = dash_event_frame(&*v, video, e).unwrap()?;
+        Some(v.frame_info(video, d).unwrap()?.entry.pres_idx)
+    };
+    let t0 = Instant::now();
+    let asked = || {
+        env.server
+            .requests()
+            .iter()
+            .any(|r| r.0 == "GET" && r.1 == held)
+    };
+    while !asked() {
+        assert!(
+            t0.elapsed() < Duration::from_secs(60),
+            "segment 5 jamais lu"
+        );
+        assert_eq!(pres(&ev[1]), None);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(pres(&ev[1]), None);
+    env.server.clear_faults(held);
+    while !v.progress().complete {
+        assert!(
+            t0.elapsed() < Duration::from_secs(60),
+            "indexation sans fin"
+        );
+        assert!(matches!(pres(&ev[0]), None | Some(75)));
+        assert!(matches!(pres(&ev[1]), None | Some(200)));
+    }
+    wait_end(&*v).unwrap();
+    v.store().flush().unwrap();
+    assert_eq!((pres(&ev[0]), pres(&ev[1])), (Some(75), Some(200)));
 }

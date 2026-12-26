@@ -13,7 +13,10 @@
 //! - **`emsg`** : comptés au fil de la passe, avant la borne des événements gardés ; jugés à la fin
 //!   de la passe ou à son arrêt. Le schéma seul est comparé, Period par Period : un segment
 //!   appartient à la Period de sa ligne, jamais à celle que suggérerait son numéro. Fragments MP4
-//!   seulement : les `emsg` d'une Representation TS (PID 0x0004) ne sont pas lus, rien n'y est jugé.
+//!   seulement : les `emsg` d'une Representation TS (PID 0x0004) ne sont pas lus, ce que dit
+//!   [`inband_not_checked`] quand un flux y est déclaré.
+//! - **Image** ([`dash_event_frame`]) : celle affichée à l'instant de l'`Event`, cherchée dans le
+//!   temps du média de sa Period (`@presentationTimeOffset` de la Representation ajouté).
 //! - **Bornes** (entrée hostile) : [`MAX_MANIFEST_EVENTS`] `Event` (`dash-events-capped`), textes et
 //!   données coupés avant la copie ; [`MAX_FINDINGS_PER_MESSAGE`] schémas non déclarés gardés, les
 //!   suivants comptés (`dash-findings-capped`) par une empreinte de 64 bits, au plus
@@ -25,12 +28,14 @@ use std::sync::Arc;
 
 use ma_bmff::Emsg;
 use ma_core::{Message, Param, Severity};
-use ma_dash::messages::{DASH_EMSG_UNDECLARED, DASH_FINDINGS_CAPPED, DASH_INBAND_UNUSED};
+use ma_dash::messages::{
+    DASH_EMSG_UNDECLARED, DASH_FINDINGS_CAPPED, DASH_INBAND_NOT_CHECKED, DASH_INBAND_UNUSED,
+};
 use ma_dash::{
     Event, EventStream, Finding, MAX_FINDINGS_PER_MESSAGE, MAX_PARAM_CHARS, Period, Pos, RepRef,
     sub,
 };
-use ma_store::{EventKind, EventRow, EventSource, MAX_EVENT_PAYLOAD};
+use ma_store::{EventKind, EventRow, EventSource, MAX_EVENT_PAYLOAD, StoreError};
 
 use super::variant::{representation_chain, ticks_ns};
 use super::{DashModel, situate};
@@ -39,6 +44,7 @@ use crate::messages::DASH_EVENTS_CAPPED;
 use crate::ott::events::MAX_MANIFEST_EVENTS;
 use crate::ott::table::SegmentState;
 use crate::ott::{OttManifest, OttMedia, SegmentTable, VariantRef};
+use crate::registry::{FormatKind, MediaFile};
 
 /// Schémas non déclarés comptés au plus au-delà des messages gardés (8 octets chacun).
 const MAX_OMITTED: usize = 100_000;
@@ -89,9 +95,13 @@ fn rank(i: usize) -> u32 {
     u32::try_from(i).unwrap_or(u32::MAX)
 }
 
-/// Événements du MPD `m` placés sur `table`, et le message de borne s'il y a lieu. La borne est
-/// appliquée avant toute copie.
-pub(super) fn mpd_events(m: &DashModel, table: &SegmentTable) -> (Vec<EventRow>, Option<Message>) {
+/// Événements du MPD `m` placés sur `table`, celle de la chaîne de `start`, et le message de borne
+/// s'il y a lieu. La borne est appliquée avant toute copie.
+pub(super) fn mpd_events(
+    m: &DashModel,
+    start: RepRef,
+    table: &SegmentTable,
+) -> (Vec<EventRow>, Option<Message>) {
     let mut all = m.mpd.periods.iter().enumerate().flat_map(|(pi, p)| {
         streams(p).enumerate().flat_map(move |(si, s)| {
             let events = s.events.iter().enumerate();
@@ -113,11 +123,140 @@ pub(super) fn mpd_events(m: &DashModel, table: &SegmentTable) -> (Vec<EventRow>,
         .to_message()
     });
     let spans = Spans::new(table);
+    // `presentationTimeOffset` et `timescale` de la Representation suivie, des seules Period qui
+    // ont un événement.
+    let with_events: HashSet<u32> = kept.iter().map(|((p, _), _, _)| *p).collect();
+    let mut sg = m.segmenter();
+    let offsets: HashMap<u32, (u64, u64)> = representation_chain(m, start)
+        .0
+        .into_iter()
+        .filter(|(r, _)| with_events.contains(&r.period))
+        .filter_map(|(r, _)| {
+            Some((
+                r.period,
+                m.segments_in(&mut sg, r).ok()?.presentation_offset(),
+            ))
+        })
+        .collect();
     let rows = kept
         .into_iter()
-        .map(|(p, s, e)| row(&spans, p, s, e))
+        .map(|(p, s, e)| {
+            let mut out = row(&spans, p, s, e);
+            let offset = offsets.get(&p.0).copied();
+            out.pts = offset.and_then(|o| media_time(s.1, e.1, o));
+            out
+        })
         .collect();
     (rows, capped)
+}
+
+/// Instant de `e` dans le temps du média de la Representation, dont le `presentationTimeOffset` est
+/// `offset / timescale` : 90 kHz, arrondi au-dessus (celui d'une image au plus égal à l'instant exact
+/// l'est encore après arrondi). `None` sans instant ou hors des bornes.
+fn media_time(s: &EventStream, e: &Event, (offset, timescale): (u64, u64)) -> Option<i64> {
+    let ts = i128::from(s.timescale.unwrap_or(1));
+    let rep = i128::from(timescale);
+    let ticks = i128::from(e.presentation_time) - i128::from(s.presentation_time_offset);
+    let of = |a: i128, b: i128| a.checked_mul(90_000)?.checked_mul(b);
+    let num = of(ticks, rep)?.checked_add(of(i128::from(offset), ts)?)?;
+    let den = ts.checked_mul(rep).filter(|d| *d > 0)?;
+    let up = i128::from(num.rem_euclid(den) != 0);
+    i64::try_from(num.div_euclid(den) + up).ok()
+}
+
+/// Image et sa place : Period et écart à l'instant cherché (90 kHz), segment, `decode_idx`.
+struct Placed {
+    key: (u32, i64),
+    segment: u32,
+    decode_idx: u32,
+}
+
+/// Image de `video` affichée à l'instant de l'`Event` `e` d'un MPD : la dernière de sa Period dont
+/// le début est au plus égal à cet instant ; son `decode_idx`. `None` : événement non placé, segment
+/// absent, ou image pas encore indexée (la dernière publiée n'est sûre qu'une fois l'index fini).
+///
+/// Recherche par dichotomie sur les rangs de présentation : ils suivent l'ordre des Period, puis
+/// des instants.
+///
+/// # Errors
+/// Celles de la lecture du détail en base (`Discarded`, `Sqlite`…).
+pub fn dash_event_frame(
+    media: &dyn MediaFile,
+    video: u32,
+    e: &EventRow,
+) -> Result<Option<u32>, StoreError> {
+    let EventSource::DashEvent { period, .. } = e.source else {
+        return Ok(None);
+    };
+    let (Some(target), Some(segment)) = (e.pts, e.segment.filter(|_| e.placed)) else {
+        return Ok(None);
+    };
+    let table = media.ott().and_then(|o| o.table.as_ref());
+    let (Some(table), Some(src)) = (table, media.index_source(video)) else {
+        return Ok(None);
+    };
+    let missing = |k: u32| matches!(table.row(k).state, SegmentState::Missing { .. });
+    if segment >= table.len() || missing(segment) {
+        return Ok(None);
+    }
+    let bmff = matches!(media.format(), FormatKind::Bmff(_));
+    // Image de rang de présentation `p`.
+    let at = |p: u32| -> Result<Option<Placed>, StoreError> {
+        let Some(d) = src.decode_idx_of(p) else {
+            return Ok(None);
+        };
+        let Some(f) = media.frame_info(video, d)? else {
+            return Ok(None);
+        };
+        // Liste d'édition comprise (MP4) ; PTS du flux, sur 33 bits (TS).
+        let from_target = if bmff {
+            Some(f.entry.pts.saturating_sub(target))
+        } else {
+            f.pts.map(|t| {
+                let d = (i128::from(t) - i128::from(target)).rem_euclid(1 << 33);
+                let d = if d >= 1 << 32 { d - (1 << 33) } else { d };
+                i64::try_from(d).unwrap_or(0)
+            })
+        };
+        let place = table.locate(f.offset);
+        let of = place.and_then(|k| Some((table.fixed(k).dash?.period, k)));
+        Ok(of.zip(from_target).map(|((period, segment), t)| Placed {
+            key: (period, t),
+            segment,
+            decode_idx: d,
+        }))
+    };
+    // Fin lue avant le nombre d'images : complet, le nombre l'est aussi.
+    let complete = media.progress().complete;
+    let len = src.len();
+    let (mut lo, mut hi) = (0u32, len);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if at(mid)?.is_some_and(|f| f.key <= (period, 0)) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    // L'image suivante doit être connue, ou l'index fini : publiée mais pas encore en base, elle
+    // arrête la recherche trop tôt.
+    let settled = if lo == len {
+        complete
+    } else {
+        at(lo)?.is_some()
+    };
+    if !settled {
+        return Ok(None);
+    }
+    let Some(p) = lo.checked_sub(1) else {
+        return Ok(None);
+    };
+    Ok(at(p)?
+        .filter(|f| {
+            // Un segment absent entre l'image et l'événement : ce n'est pas l'image attendue.
+            f.key.0 == period && !(f.segment.saturating_add(1)..segment).any(missing)
+        })
+        .map(|f| f.decode_idx))
 }
 
 fn row(
@@ -162,6 +301,25 @@ fn row(
         timescale: Some(timescale),
         unit: None,
     }
+}
+
+/// `dash-inband-not-checked` pour une Representation TS dont la chaîne déclare un
+/// `InbandEventStream`, situé à la 1re déclaration.
+pub(super) fn inband_not_checked(m: &DashModel, start: RepRef) -> Option<Message> {
+    let chain = representation_chain(m, start).0;
+    let (_, d) = chain.iter().find_map(|(r, _)| {
+        let of_rep = &m.rep(*r).inband_event_streams;
+        let first = m.set(*r).inband_event_streams.iter().chain(of_rep).next()?;
+        Some((r, first))
+    })?;
+    let f = Finding {
+        pos: d.pos.clone(),
+        def: &DASH_INBAND_NOT_CHECKED,
+        severity: Severity::Info,
+        sub_family: sub::EVENTS,
+        params: Vec::new(),
+    };
+    Some(situate(m, start, &f))
 }
 
 /// Flux d'événements d'une Period de la chaîne analysée.

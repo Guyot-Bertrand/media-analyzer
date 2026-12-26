@@ -208,6 +208,12 @@ pub const DASH_INBAND_UNUSED: MsgDef = MsgDef {
     id: "dash-inband-unused",
     params: &["scheme"],
 };
+/// Information : la Representation TS analysée déclare un `InbandEventStream`, mais les `emsg` d'un TS ne
+/// sont pas lus : cohérence non contrôlée.
+pub const DASH_INBAND_NOT_CHECKED: MsgDef = MsgDef {
+    id: "dash-inband-not-checked",
+    params: &[],
+};
 /// Avertissement (DASH-IF IOP) : `count` `emsg` du schéma `scheme` dans la Representation analysée
 /// (le 1er dans le segment `segment`, contexte) sans `InbandEventStream` de ce schéma dans la Period.
 pub const DASH_EMSG_UNDECLARED: MsgDef = MsgDef {
@@ -219,10 +225,10 @@ pub const DASH_SEGMENT_DURATION_DEVIATION: MsgDef = MsgDef {
     id: "dash-segment-duration-deviation",
     params: &["segment", "ms", "declared_ms"],
 };
-/// Avertissement : somme des durées des segments d'une Representation différente de la durée de sa `Period` de plus d'un segment (d'un direct : plus longue seulement, il ne liste que sa fenêtre).
+/// Avertissement : somme des durées des segments d'une Representation différente de la durée de sa `Period` de plus d'un segment (`basis` = `total`). D'un direct, dont la fenêtre se raccourcit par le début, une durée plus courte n'est signalée que si la Period est close ([`crate::period_closed`]) et que son dernier segment finit plus d'un segment avant elle : `basis` = `end`, `ms` = cette fin, depuis le début de la Period.
 pub const DASH_REPRESENTATION_DURATION_MISMATCH: MsgDef = MsgDef {
     id: "dash-representation-duration-mismatch",
-    params: &["ms", "period_ms"],
+    params: &["basis", "ms", "period_ms"],
 };
 /// Avertissement : Representation vidéo d'un `AdaptationSet` de même durée totale que la première mais d'un autre nombre de segments (`reference` : celui de la première).
 pub const DASH_SEGMENT_COUNT_MISMATCH: MsgDef = MsgDef {
@@ -358,6 +364,7 @@ pub const MESSAGES: &[MsgDef] = &[
     DASH_EVENT_ID_CONFLICT,
     DASH_EVENT_AFTER_PERIOD,
     DASH_INBAND_UNUSED,
+    DASH_INBAND_NOT_CHECKED,
     DASH_EMSG_UNDECLARED,
     DASH_SEGMENT_DURATION_DEVIATION,
     DASH_REPRESENTATION_DURATION_MISMATCH,
@@ -418,6 +425,7 @@ const SUB_FAMILIES: &[(&str, &str)] = &[
     ("dash-event-id-conflict", sub::EVENTS),
     ("dash-event-after-period", sub::EVENTS),
     ("dash-inband-unused", sub::EVENTS),
+    ("dash-inband-not-checked", sub::EVENTS),
     ("dash-emsg-undeclared", sub::EVENTS),
     ("dash-segment-duration-deviation", sub::ADDRESSING),
     ("dash-representation-duration-mismatch", sub::ADDRESSING),
