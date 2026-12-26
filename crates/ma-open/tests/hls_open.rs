@@ -725,6 +725,71 @@ fn declared_gap_opens_without_error() {
     media.close();
 }
 
+/// Init employé seulement par des segments `EXT-X-GAP` : pas demandé à l'ouverture (relecture du
+/// lot 2, I2).
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn init_of_declared_gaps_is_not_requested() {
+    let mut spec = HlsSpec::fmp4("hls_cmaf", 1, 5);
+    spec.map_change_at = Some(3);
+    spec.tags = vec![(3, "#EXT-X-GAP".into()), (4, "#EXT-X-GAP".into())];
+    let env = env(&spec);
+    let m = env.manifest();
+    let media = env.variant(&m, 0);
+    wait_end(&*media).unwrap();
+    assert_eq!(env.requests_to(&env.fx.init(0, 1)), 0);
+    let msgs = messages(&*media);
+    assert!(
+        !msgs.iter().any(|m| m.severity == Severity::Error),
+        "{:?}",
+        ids(&msgs)
+    );
+    media.close();
+}
+
+/// Segment reconstitué, hors de la playlist, disparu avant l'ouverture : une information
+/// (relecture du lot 2, m3).
+#[ma_trace::covers("SEG.MISSING.01")]
+#[test]
+fn lost_reconstructed_segment_is_only_information() {
+    let mut spec = HlsSpec::new("ts_ref", 1, 5);
+    spec.live = true;
+    spec.window = Some((2, 4));
+    let env = env(&spec);
+    let m = env.manifest();
+    let mut found = None;
+    ma_open::ott::ManifestControl::run(
+        &m,
+        &ma_open::ott::ControlOptions {
+            reconstruct_live: true,
+            ..Default::default()
+        },
+        &env.resolver,
+        &AtomicBool::new(false),
+        &mut |e| {
+            if let ma_open::ott::ControlEvent::Reconstructed { result, .. } = e {
+                found = Some(result);
+            }
+        },
+    );
+    assert_eq!(found.as_ref().unwrap().before.len(), 2);
+    env.server.fault(&env.fx.segment(0, 1), Fault::NotFound);
+    let input = VariantInput {
+        reconstructed: found,
+        ..env.input()
+    };
+    let media = env
+        .registry
+        .open_variant(&m, VariantRef::Variant(0), input, env.store())
+        .unwrap();
+    wait_end(&*media).unwrap();
+    let msgs = messages(&*media);
+    let lost: Vec<_> = msgs.iter().filter(|m| m.id == "ott-segment-lost").collect();
+    assert_eq!(lost.len(), 1, "{:?}", ids(&msgs));
+    assert_eq!(lost[0].severity, Severity::Info);
+    media.close();
+}
+
 #[ma_trace::covers("HLS.ENC.01")]
 #[test]
 fn aes128_variant_not_indexed() {

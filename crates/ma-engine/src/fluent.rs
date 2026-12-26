@@ -147,6 +147,29 @@ mod tests {
         );
     }
 
+    /// Profil et niveau inconnus (0) : le texte ne les montre pas (z2-I4).
+    #[ma_trace::covers("HLS.CHECK.09")]
+    #[test]
+    fn unknown_codec_profile_is_not_shown() {
+        let text = |lang, profile, level| {
+            Renderer::new(lang).render(&msg(
+                "hls-codecs-mismatch",
+                vec![
+                    ("declared", ParamValue::Text("hvc1".to_owned())),
+                    ("codec", ParamValue::Text("avc1".to_owned())),
+                    ("profile", ParamValue::UInt(profile)),
+                    ("level", ParamValue::UInt(level)),
+                ],
+            ))
+        };
+        for lang in [Locale::Fr, Locale::En] {
+            let unknown = text(lang, 0, 0);
+            assert!(unknown.ends_with("avc1."), "{unknown}");
+            let known = text(lang, 100, 30);
+            assert!(known.contains("100") && known.contains("30"), "{known}");
+        }
+    }
+
     /// Paramètres de contexte (`ma_core::CONTEXT_PARAMS`) : absents de la phrase, ignorés au
     /// rendu.
     #[test]

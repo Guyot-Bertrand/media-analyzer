@@ -41,9 +41,9 @@
 //!   ramène les autres). Variantes et rendus : au plus `ma_hls::MAX_VARIANTS_PER_PLAYLIST`
 //!   chacun (au-delà, écartés à la lecture, `hls-too-many-entries`). Sans fil de sondage, le
 //!   contrôle s'arrête sans conclure (pas de progression 1).
-//!   Mémoire : le 1er PTS de chaque segment de la variante de base, et les écarts en attente de
-//!   la base. Messages : bornés par variante ou rendu et en tout ([`Capped`]), les écartés comptés
-//!   par un `hls-findings-capped` situé, de leur gravité.
+//!   Mémoire : le 1er PTS de chaque segment des variantes vidéo, jusqu'à la comparaison (à la fin
+//!   de la variante et de la base). Messages : bornés par variante ou rendu et en tout
+//!   ([`Capped`]), les écartés comptés par un `hls-findings-capped` situé, de leur gravité.
 //! - **Annulation** (`NET.CANCEL.01`) : `cancel` est observé par tranches de 50 ms ; [`ManifestControl::run`]
 //!   rend la main sans attendre les sondages en cours. Les fils détachés s'arrêtent après leur
 //!   requête en cours (délais du client, ou 50 ms après la levée du jeton du résolveur).
@@ -527,11 +527,17 @@ impl InitSlot {
         let loc = Location::Url(self.url.clone());
         let (from, size) = match self.byterange {
             Some(r) => (r.offset, Some(r.len)),
-            None => (0, resolver.probe_size(&loc)?),
+            // 0 octet annoncé : inconnu, la lecture tranche (comme [`probe_segment`]).
+            None => (0, resolver.probe_size(&loc)?.filter(|&s| s > 0)),
         };
         let room = size.map_or(HEAD_PROBE_BYTES, |s| s.min(HEAD_PROBE_BYTES));
         let bytes = match resolver.read_head(&loc, from..from.saturating_add(room)) {
             Ok(b) => b,
+            // Aucun octet à l'offset 0.
+            Err(IoError::Net {
+                kind: NetErrorKind::Status(416),
+                ..
+            }) if from == 0 && self.byterange.is_none() => Vec::new(),
             // Serveur sans `Range` et plage lointaine : présent, rien de lu.
             Err(IoError::Net {
                 kind: NetErrorKind::TooLarge,
@@ -785,7 +791,6 @@ struct Control<'m, 's> {
     announced: Option<usize>,
     /// 1er PTS (et durée d'image) de chaque segment de la base, par numéro ([`Target::key`]).
     base_pts: HashMap<i64, (i64, Option<i64>)>,
-    pending: HashMap<i64, Vec<Start>>,
     capped: Capped<VariantRef>,
     sink: &'s mut dyn FnMut(ControlEvent),
     progress: f32,
@@ -947,8 +952,9 @@ impl Control<'_, '_> {
         self.emit(which, m);
     }
 
-    /// Range un 1er PTS mesuré : base, comparaison, ou attente ([`Control::judge`] quand les
-    /// numéros ne suffisent pas à l'apparier).
+    /// Range un 1er PTS mesuré : base, ou attente de [`Control::judge`]. Ni le rang ni le numéro
+    /// ne suffisent à l'apparier, même en VOD : une variante peut avoir un segment de plus en tête
+    /// (RFC 8216 §6.2.4).
     fn place_start(&mut self, p: Start) {
         let Some(b) = self.base else { return };
         let key = self.targets[p.target].key(p.seq);
@@ -963,19 +969,8 @@ impl Control<'_, '_> {
                 });
             }
             self.base_pts.insert(key, (p.pts, p.frame));
-            for q in self.pending.remove(&key).unwrap_or_default() {
-                self.compare_start(&q, (p.pts, p.frame));
-            }
-            return;
-        }
-        let (own, base) = (&self.targets[p.target].playlist, &self.targets[b].playlist);
-        let sure = own.endlist && base.endlist && own.media_sequence == base.media_sequence;
-        if !sure {
+        } else {
             self.targets[p.target].deferred.push(p);
-        } else if let Some(&base) = self.base_pts.get(&key) {
-            self.compare_start(&p, base);
-        } else if !self.targets[b].finished {
-            self.pending.entry(key).or_default().push(p);
         }
     }
 
@@ -987,15 +982,12 @@ impl Control<'_, '_> {
             self.judge(t);
             return;
         }
-        if self.targets[t].measured {
-            // Les écarts en attente n'auront plus de base.
-            self.pending.clear();
-        } else {
+        if !self.targets[t].measured {
             self.base = (t + 1..self.targets.len()).find(|&n| {
                 let n = &self.targets[n];
                 n.heads && n.video && (n.measured || !n.finished)
             });
-            let mut starts: Vec<Start> = self.pending.drain().flat_map(|(_, p)| p).collect();
+            let mut starts: Vec<Start> = Vec::new();
             for target in &mut self.targets {
                 starts.append(&mut target.deferred);
             }
@@ -1516,7 +1508,6 @@ impl ManifestControl {
             base: None,
             announced: None,
             base_pts: HashMap::new(),
-            pending: HashMap::new(),
             capped: Capped::new(),
             sink,
             progress: 0.0,
@@ -1764,22 +1755,34 @@ fn targets(m: &OttManifest, opts: &ControlOptions) -> Vec<Target> {
         }
         seen.insert(key, out.len());
         let (seg_inits, plans) = inits_of(playlist);
+        // Sections employées par un segment au moins qui n'est pas déclaré absent (`EXT-X-GAP`) :
+        // les autres ne sont ni lues ni signalées.
+        let mut used = vec![false; plans.len()];
+        for (s, k) in playlist.segments.iter().zip(&seg_inits) {
+            if let Some(u) = k.and_then(|k| used.get_mut(k as usize)) {
+                *u |= !s.gap;
+            }
+        }
         // Une section reprise plus loin est la même : lue et signalée une fois.
         let mut distinct_inits: Vec<Arc<InitSlot>> = Vec::new();
-        let mut slots: HashMap<_, Arc<InitSlot>> = HashMap::new();
+        let mut slots: HashMap<_, (Arc<InitSlot>, bool)> = HashMap::new();
         let inits = plans
             .into_iter()
-            .map(|p| {
+            .zip(used)
+            .map(|(p, used)| {
                 let key = (p.uri.clone(), p.byterange.map(|r| (r.offset, r.len)));
-                let slot = slots.entry(key).or_insert_with(|| {
+                let (slot, listed) = slots.entry(key).or_insert_with(|| {
                     let slot = Arc::new(InitSlot {
                         url: p.uri,
                         byterange: p.byterange,
                         read: OnceLock::new(),
                     });
-                    distinct_inits.push(Arc::clone(&slot));
-                    slot
+                    (slot, false)
                 });
+                if used && !*listed {
+                    *listed = true;
+                    distinct_inits.push(Arc::clone(slot));
+                }
                 Arc::clone(slot)
             })
             .collect();
@@ -2064,26 +2067,34 @@ impl AlignmentTable {
         }
     }
 
+    /// Décalage de la variante de base de la table.
+    fn base_shift(&self) -> i64 {
+        self.column(self.base).map_or(0, |b| self.shifts[b])
+    }
+
+    /// Lignes montrées : une ligne d'avant le numéro 0 de la base n'a pas de numéro à donner.
+    fn shown(&self) -> impl Iterator<Item = (&i64, &Vec<Cell>)> {
+        self.cells.range(self.base_shift()..)
+    }
+
     /// Numéros de séquence connus.
     #[must_use]
     pub fn len(&self) -> u32 {
-        u32::try_from(self.cells.len()).unwrap_or(u32::MAX)
+        u32::try_from(self.shown().count()).unwrap_or(u32::MAX)
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.cells.is_empty()
+        self.shown().next().is_none()
     }
 
     /// Écarts à la variante de base (ms) et hors tolérance, pour `tolerance_ms` (0 = demi-durée
     /// d'image mesurée, à défaut 20 ms) : `count` séquences à partir du rang `from`.
     #[must_use]
     pub fn rows(&self, from: u32, count: u32, tolerance_ms: f64) -> Vec<AlignmentRowData> {
-        let (by, listed) = self
-            .column(self.base)
-            .map_or((0, None), |b| (self.shifts[b], self.listed[b]));
-        self.cells
-            .iter()
+        let by = self.base_shift();
+        let listed = self.column(self.base).and_then(|b| self.listed[b]);
+        self.shown()
             .skip(from as usize)
             .take(count as usize)
             .map(|(&key, measured)| {

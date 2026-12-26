@@ -1386,19 +1386,6 @@ fn fmp4_codecs_mismatch() {
     assert_eq!(uint(found[1], "level"), Some(0x0c));
 }
 
-/// Profil et niveau inconnus : le texte ne montre pas de zéros (z2-I4).
-#[ma_trace::covers("HLS.CHECK.09")]
-#[test]
-fn unknown_profile_is_not_shown_as_zero() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
-    for lang in ["fr", "en"] {
-        let text = std::fs::read_to_string(root.join(lang).join("engine.ftl")).unwrap();
-        let at = text.find("\nhls-codecs-mismatch =").unwrap();
-        let msg = &text[at..at + 400];
-        assert!(msg.contains("[0]"), "{lang} : {msg}");
-    }
-}
-
 /// Playlist média de `n` segments `<name><k>.ts` absents du serveur.
 fn missing_media(n: usize, name: &str) -> String {
     let mut t = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:2\n");
@@ -1539,6 +1526,49 @@ fn declared_gap_is_not_probed() {
     assert!(e.server.requests().iter().all(|(_, p, _)| *p != gap));
 }
 
+/// Section d'initialisation employée seulement par des segments `EXT-X-GAP` : ni demandée ni en
+/// erreur (relecture du lot 2, I2).
+#[ma_trace::covers("HLS.CHECK.06")]
+#[test]
+fn init_of_declared_gaps_is_not_probed() {
+    let mut spec = HlsSpec::fmp4("hls_cmaf", 1, 5);
+    spec.map_change_at = Some(3);
+    spec.tags = vec![(3, "#EXT-X-GAP".into()), (4, "#EXT-X-GAP".into())];
+    let e = env_spec(&spec);
+    e.server.fault(&e.fx.init(0, 1), Fault::NotFound);
+    let msgs = messages(&e.run(&default_opts()));
+    assert!(
+        !msgs.iter().any(|m| m.severity == Severity::Error),
+        "{:?}",
+        ids(&msgs)
+    );
+    let init = format!("/{}", e.fx.init(0, 1));
+    assert!(e.server.requests().iter().all(|(_, p, _)| *p != init));
+}
+
+/// Init à `HEAD` de longueur 0 : jugé sur sa lecture, vide ou non (relecture du lot 2, m1).
+#[ma_trace::covers("HLS.CHECK.06")]
+#[test]
+fn init_head_length_zero_is_checked_by_a_read() {
+    let e = env_spec(&HlsSpec::fmp4("hls_cmaf", 2, 5));
+    e.server.fault(
+        &e.fx.init(1, 0),
+        Fault::OnHead(Box::new(Fault::Status(200))),
+    );
+    let (msgs, table) = run_with_table(&e);
+    assert!(
+        !msgs.iter().any(|m| m.id.starts_with("hls-init-")),
+        "{:?}",
+        ids(&msgs)
+    );
+    assert!(table.rows(0, 1, 0.0)[0].starts_s[1].is_some());
+
+    e.rewrite_bytes(&e.fx.init(1, 0), b"");
+    let (msgs, _) = run_with_table(&e);
+    assert_eq!(with_id(&msgs, "hls-init-unreadable").len(), 1);
+    assert!(with_id(&msgs, "hls-init-unreachable").is_empty());
+}
+
 /// Numéros de séquence décalés d'une variante à l'autre pour les mêmes instants : permis
 /// (RFC 8216 §6.3.2). VOD : appariés par rang, sans message ; direct : décalage trouvé par les
 /// instants, une seule information (z2-I7).
@@ -1575,6 +1605,38 @@ fn shifted_media_sequence_is_not_a_misalignment() {
             assert_eq!(r.offsets_ms, vec![Some(0.0), Some(0.0)], "direct {live}");
             assert!(!r.reconstructed);
         }
+    }
+}
+
+/// VOD de même `EXT-X-MEDIA-SEQUENCE`, un segment de plus en tête d'une variante, permis (RFC 8216
+/// §6.2.4) : pas de désalignement, et la table n'a aucune ligne au numéro négatif (relecture du
+/// lot 2, I1 et m2).
+#[ma_trace::covers("HLS.CHECK.07")]
+#[test]
+fn extra_first_segment_is_not_a_misalignment() {
+    for short in [0usize, 1] {
+        let mut spec = clean_spec(2);
+        spec.segments = 5;
+        let e = env_spec(&spec);
+        e.rewrite(&e.fx.media(short), |t| {
+            let cut = t.replacen("#EXTINF:2.000,\nseg0.ts\n", "", 1);
+            assert_ne!(cut, t);
+            cut
+        });
+        e.independent();
+        let (msgs, table) = run_with_table(&e);
+        assert_eq!(
+            places(&msgs, "hls-segment-misaligned"),
+            vec![],
+            "variante courte {short}"
+        );
+        assert_eq!(with_id(&msgs, "hls-segment-count-mismatch").len(), 1);
+        let rows = table.rows(0, 10, 0.0);
+        // Base courte : le segment en plus de l'autre précède son numéro 0, sans ligne.
+        let seqs: Vec<u64> = (0..if short == 0 { 4 } else { 5 }).collect();
+        assert_eq!(rows.iter().map(|r| r.seq).collect::<Vec<_>>(), seqs);
+        assert_eq!(table.len() as usize, seqs.len());
+        assert_eq!(rows.last().unwrap().offsets_ms, [Some(0.0), Some(0.0)]);
     }
 }
 

@@ -22,7 +22,7 @@
     - L'offset implicite d'un 2e EXT-X-BYTERANGE est résolu à partir de la fin du précédent.
     - Un segment marqué EXT-X-DISCONTINUITY porte l'indicateur sur le bon segment.
     - Une playlist média ouverte directement, sans maître, est acceptée.
-    - "EXT-X-GAP (révision de la RFC 8216, §4.4.4.7) marque le segment suivant seulement : déclaré absent, il n'est ni demandé, ni copié, ni signalé en erreur ; la table le montre « absent (déclaré par EXT-X-GAP) », la suite est marquée discontinue, et une seule information hls-gap-segments par playlist donne leur nombre."
+    - "EXT-X-GAP (révision de la RFC 8216, §4.4.4.7) marque le segment suivant seulement : déclaré absent, il n'est ni demandé, ni copié, ni signalé en erreur, et de même la section d'initialisation que seuls de tels segments emploient ; la table le montre « absent (déclaré par EXT-X-GAP) », la suite est marquée discontinue, et une seule information hls-gap-segments par playlist donne leur nombre."
     - "Un segment écarté à la lecture (URI illisible) garde son numéro de séquence : les suivants ne sont pas renumérotés, et sa discontinuité passe au suivant."
   levels: [unit]
   source: spec M8 §3.3 ; plan M8a, Tâche 6
@@ -126,7 +126,7 @@
     - Un manifeste dont tous les segments répondent ne produit aucun message.
     - Le sondage ne dépasse pas 4 connexions simultanées.
     - "Une playlist média injoignable, de variante ou de rendu, produit l'erreur hls-playlist-unreachable avec sa raison ; celles qui ne sont pas lues faute de budget sont comptées par ott-manifest-budget seulement."
-    - "Chaque section d'initialisation est lue une fois par playlist, même chiffrée : injoignable, erreur hls-init-unreachable ; joignable et lue en entier sans film MP4 (page HTML en 200), erreur hls-init-unreadable. L'en-tête d'un TS n'est pas un défaut, et une playlist AES-128 n'est pas jugée sur le contenu de son init."
+    - "Chaque section d'initialisation est lue une fois par playlist, même chiffrée : injoignable, erreur hls-init-unreachable ; joignable et lue en entier sans film MP4 (page HTML en 200), erreur hls-init-unreadable. L'en-tête d'un TS n'est pas un défaut, et une playlist AES-128 n'est pas jugée sur le contenu de son init. Une longueur 0 annoncée à HEAD ne suffit pas : la lecture tranche."
     - "Un segment servi sans aucun octet, ce qu'une lecture confirme, produit l'erreur hls-segment-empty."
     - "Un segment reconstitué absent ou vide n'est qu'une information : il n'est pas dans la playlist."
     - "Au plus 1 000 messages de chaque sorte par variante ou rendu, et 20 000 par contrôle ; pour chaque variante et chaque sorte bornées, un hls-findings-capped situé, de la gravité des messages écartés, donne leur nombre."
@@ -144,6 +144,9 @@
     - La tolérance se règle (ott.align_tolerance_ms ; 0 = demi-durée d'image mesurée) et n'a aucun effet sur l'alignement des pistes d'une image.
     - Les écarts sont donnés par rapport à la variante de base.
     - "Deux variantes VOD de mêmes instants et d'EXT-X-MEDIA-SEQUENCE différents ne produisent aucun message ; en direct, une seule information hls-media-sequence-shifted donne le décalage. La table d'alignement suit le même appariement."
+    - "Un segment de plus en tête d'une seule variante VOD (RFC 8216 §6.2.4) ne met pas les autres en défaut : même décalage cherché, même information. Une ligne d'avant le numéro 0 de la base n'est pas dans la table."
+    - "Limite : des instants faux d'un nombre entier de segments ne se distinguent pas d'une numérotation décalée ; ils sont dits par hls-media-sequence-shifted (information)."
+    - "Les écarts d'une variante sont signalés quand elle et la base sont entièrement sondées ; la table se remplit au fil de l'eau."
     - "Un vrai défaut derrière un décalage de numéros reste signalé, au numéro de sa playlist."
     - "Si aucune tête de la base n'est lisible, la variante lisible suivante devient la base, dans le contrôle comme dans la table."
     - "Les têtes d'une variante SAMPLE-AES, ou d'une de ses formes (SAMPLE-AES-CTR), sont lues : son conteneur est en clair."

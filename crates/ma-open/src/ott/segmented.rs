@@ -298,11 +298,21 @@ impl SegmentedSource {
     ) -> Result<(SegmentedSource, Arc<SegmentTable>), IoError> {
         check_plan(&plan, &inits)?;
         let locality = plan_locality(&plan, resolver.allows_local_files());
-        // Déclaré absent (`EXT-X-GAP`) : rien à demander.
+        // Déclaré absent (`EXT-X-GAP`) : rien à demander, ni pour lui ni pour l'init qu'il est
+        // seul à employer.
+        let mut used = vec![false; inits.len()];
+        for k in plan.iter().filter(|p| !p.gap).filter_map(|p| p.init) {
+            used[k as usize] = true;
+        }
         let targets: Vec<(Url, Option<ByteRange>, bool)> = plan
             .iter()
             .map(|p| (p.uri.clone(), p.byterange, p.gap))
-            .chain(inits.iter().map(|x| (x.uri.clone(), x.byterange, false)))
+            .chain(
+                inits
+                    .iter()
+                    .zip(&used)
+                    .map(|(x, u)| (x.uri.clone(), x.byterange, !u)),
+            )
             .collect();
         let mut sized = size_all(&targets, &resolver, &cancel)?;
         let init_sized = sized.split_off(plan.len());

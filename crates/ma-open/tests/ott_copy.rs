@@ -585,6 +585,59 @@ fn declared_gap_is_not_copied_nor_missing() {
     assert_eq!(missing_urls(&copy(&p, dest.path())), []);
 }
 
+/// Init employé seulement par des segments `EXT-X-GAP` : ni copié, ni demandé au serveur quand la
+/// copie est rouverte (relecture du lot 2, I2).
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn copy_does_not_fetch_the_init_of_declared_gaps() {
+    let mut spec = HlsSpec::fmp4("hls_cmaf", 1, 5);
+    spec.map_change_at = Some(3);
+    spec.tags = vec![(3, "#EXT-X-GAP".into()), (4, "#EXT-X-GAP".into())];
+    let fx = HlsFixture::build(&spec);
+    let server = TestServer::start(fx.dir().to_path_buf());
+    // Adresse absolue : la copie ne peut pas la rendre locale.
+    let media = fx.dir().join(fx.media(0));
+    let text = std::fs::read_to_string(&media).unwrap();
+    let init = server.url(&fx.init(0, 1));
+    let absolute = text.replace("URI=\"init1.mp4\"", &format!("URI=\"{init}\""));
+    assert_ne!(absolute, text);
+    std::fs::write(&media, absolute).unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let out = copy(
+        &plan(&server, fx.master(), &CopyChoice::default()),
+        dest.path(),
+    );
+    assert_eq!(missing_urls(&out), []);
+    let before = server.requests().len();
+    let resolver: Arc<dyn Resolver> = Arc::new(NetResolver::local(
+        Arc::new(client()),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(FsResolver),
+    ));
+    let m = open_manifest(
+        &Location::File(out.manifest.clone()),
+        &resolver,
+        &AtomicBool::new(false),
+    )
+    .expect("copie rouverte");
+    let mut errors = Vec::new();
+    ManifestControl::run(
+        &m,
+        &ControlOptions::default(),
+        &resolver,
+        &AtomicBool::new(false),
+        &mut |e| {
+            if let ControlEvent::Message(m) = e
+                && m.severity == Severity::Error
+            {
+                errors.push(m);
+            }
+        },
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(server.requests().len(), before, "aucune requête");
+}
+
 #[ma_trace::covers("NET.DL.02")]
 #[test]
 fn missing_segment_listed_copy_continues() {
