@@ -108,7 +108,7 @@ impl WholeFiles {
 
     /// Octets `range` du fichier `url` ; `None` s'il n'est pas (ou plus) gardé, si la plage
     /// en sort (rien n'est alors alloué), si le cache est illisible ou si `cancel` est levé (vu
-    /// tous les [`READ_CHUNK`] octets).
+    /// tous les `READ_CHUNK` octets).
     #[must_use]
     pub fn read(&self, url: &Url, range: Range<u64>, cancel: &AtomicBool) -> Option<Vec<u8>> {
         if cancel.load(Ordering::SeqCst) {

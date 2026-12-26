@@ -178,7 +178,7 @@ impl SegCache {
     }
 
     /// Comme [`Self::put`], l'écriture pouvant s'interrompre : `go_on` est vu avant chaque
-    /// morceau de [`WRITE_CHUNK`] octets ; faux, le fichier temporaire est supprimé et rien n'est
+    /// morceau de `WRITE_CHUNK` octets ; faux, le fichier temporaire est supprimé et rien n'est
     /// mis en cache.
     ///
     /// `Ok` ne garantit pas la présence de `key` : une clé qu'un autre fil écrit déjà rend `Ok`

@@ -454,7 +454,7 @@ fn period_closed(mpd: &Mpd, period: usize) -> bool {
         && mpd.periods.get(period + 1).is_some_and(lists_a_segment)
 }
 
-/// [`period_closed`] de chaque Period, établi une fois par MPD : chacune n'est parcourue qu'une
+/// `period_closed` de chaque Period, établi une fois par MPD : chacune n'est parcourue qu'une
 /// fois, quel que soit le nombre de Representations jugées ensuite.
 #[must_use]
 pub fn closed_periods(mpd: &Mpd) -> Vec<bool> {

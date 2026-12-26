@@ -1102,12 +1102,19 @@ fn insecure_event_once() {
     let id = t
         .open_url(server.url(fx.master()).as_str())
         .expect("open_url");
-    let deadline = Instant::now() + WAIT;
+    // `Ready` est émis avant le relevé des connexions non vérifiées, fait par un autre fil : la
+    // session prête et l'index complet n'annoncent pas l'événement, il est attendu pour lui-même.
+    // Un doublon éventuel est ensuite guetté pendant `EXTRA`.
+    const EXTRA: Duration = Duration::from_millis(500);
+    let mut deadline = Instant::now() + WAIT;
     let mut tls = 0;
     let mut ready = false;
-    while Instant::now() < deadline
-        && !(ready && t.session().file.is_some_and(|f| f.index.complete))
-    {
+    let mut settled = false;
+    while Instant::now() < deadline {
+        if !settled && ready && tls > 0 && t.session().file.is_some_and(|f| f.index.complete) {
+            settled = true;
+            deadline = Instant::now() + EXTRA;
+        }
         if let Some(e) = t.rx.recv_timeout(Duration::from_millis(50)) {
             match e {
                 Event::TlsInsecure { session, .. } if session == id => tls += 1,
@@ -1123,22 +1130,30 @@ fn insecure_event_once() {
             }
         }
     }
-    assert!(ready);
     assert_eq!(tls, 1, "un seul événement par hôte");
-    let page = value(
-        &t,
-        t.report_page(
-            id,
-            ReportFilter {
-                ids: vec!["net-tls-insecure".to_owned()],
-                ..ReportFilter::default()
-            },
-            ReportFrom::Start,
-            10,
-        ),
-        JobResult::into_report_page,
-    );
-    assert_eq!(page.total, 1);
+    assert!(settled, "session prête : {ready}, index non complet");
+    // Le message est validé au rapport par lots, après l'événement.
+    let deadline = Instant::now() + WAIT;
+    let total = loop {
+        let page = value(
+            &t,
+            t.report_page(
+                id,
+                ReportFilter {
+                    ids: vec!["net-tls-insecure".to_owned()],
+                    ..ReportFilter::default()
+                },
+                ReportFrom::Start,
+                10,
+            ),
+            JobResult::into_report_page,
+        );
+        if page.total > 0 || Instant::now() > deadline {
+            break page.total;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(total, 1);
 }
 
 /// Playlist média de la variante 0 de `fx`, URI de segment `k` remplacée par `uri(k, écrite)`.

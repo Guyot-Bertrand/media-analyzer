@@ -66,7 +66,7 @@ pub const SHOWN_URI_TRUNCATED_BYTES: usize = 64;
 pub const DASH_READER: &str = "dash";
 
 /// Lecteur DASH (voir le module) : le manifeste seul. Une Representation s'ouvre par
-/// [`crate::Registry::open_variant`] ([`open_representation`]).
+/// [`crate::Registry::open_variant`] (`open_representation`).
 #[derive(Debug, Clone, Default)]
 pub struct DashReader;
 

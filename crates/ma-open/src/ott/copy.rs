@@ -1965,7 +1965,7 @@ fn is_manifest(head: &[u8]) -> bool {
     manifest_kind(head).is_some()
 }
 
-/// Tête d'un fichier partiel ([`SNIFF_BYTES`] octets au plus), par le descripteur qui le tient
+/// Tête d'un fichier partiel (`SNIFF_BYTES` octets au plus), par le descripteur qui le tient
 /// verrouillé : sur SMB, le verrou interdit toute lecture par un autre.
 ///
 /// # Errors
@@ -2380,7 +2380,7 @@ const CREATE_ATTEMPTS: u32 = 64;
 /// aucun balayage n'y obtient de verrou, donc n'y supprime rien.
 ///
 /// # Errors
-/// Création impossible, ou aucun nom libre après [`CREATE_ATTEMPTS`] essais.
+/// Création impossible, ou aucun nom libre après `CREATE_ATTEMPTS` essais.
 pub fn create_part(dir: &Path) -> std::io::Result<(PathBuf, File)> {
     for _ in 0..CREATE_ATTEMPTS {
         let path = dir.join(part_name());

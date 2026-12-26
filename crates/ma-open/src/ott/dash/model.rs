@@ -205,7 +205,7 @@ impl DashModel {
         })
     }
 
-    /// [`Self::segments_in`] au moment `now` d'un direct (`None` : tous) : ceux d'un modèle à
+    /// `segments_in` au moment `now` d'un direct (`None` : tous) : ceux d'un modèle à
     /// `@duration` sont réduits à sa fenêtre, rendue avec eux (`DASH.LIVE.01`).
     ///
     /// # Errors

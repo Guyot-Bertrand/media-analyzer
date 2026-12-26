@@ -1078,7 +1078,7 @@ fn part_in_period(
     }
 }
 
-/// Segments de `index` dans la Period de `r`, ceux de son ouverture ([`open_representation`]) : leur
+/// Segments de `index` dans la Period de `r`, ceux de son ouverture (`open_representation`) : leur
 /// nombre et la somme de leurs durées déclarées, en nanosecondes.
 /// `None` : `r` n'est pas un `SegmentBase`. Coûte une comparaison par référence.
 ///
