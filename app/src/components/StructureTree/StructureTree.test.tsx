@@ -424,8 +424,8 @@ describe("OTT nodes", () => {
     await waitFor(() => expect(rows().length).toBeGreaterThan(1));
     expect(label("manifest")).toMatch(/^DASH/);
     expect(label("period:0")).toBe("Period[0]");
-    expect(label("aset:0:0")).toBe("AdaptationSet[0]");
-    expect(label("rep:0:1:0")).toBe("Representation[st]");
+    expect(label("aset:0:0")).toBe("AdaptationSet[0] · vidéo");
+    expect(label("rep:0:1:0")).toBe("st");
     expect(label("events:0:0")).toBe("EventStream[0]");
   });
 

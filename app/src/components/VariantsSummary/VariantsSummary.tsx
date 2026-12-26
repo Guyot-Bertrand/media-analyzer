@@ -3,9 +3,10 @@
 // segments, mini-frise de l'alignement des segments, chiffrement, action). « Analyser » passe par
 // le store (`analyzeVariant`), comme l'arbre : même attente de la reconstitution (« Annuler »,
 // `cancelVariant`), même refus dit. Une variante injoignable n'a pas de bouton ; la variante
-// analysée est marquée. Ouvert par défaut tant qu'aucune variante n'est analysée.
-import type { AlignmentPage, RenditionSummaryRow, VariantSummaryRow } from "@contract";
-import { useEffect, useRef, useState, type JSX } from "react";
+// analysée est marquée. MPD (M8d) : lignes rangées par Period puis AdaptationSet, dans l'ordre du
+// MPD, et alignement propre à chaque AdaptationSet. Ouvert par défaut tant qu'aucune variante n'est analysée.
+import type { AlignmentPage, DashRepInfo, RenditionSummaryRow, SetSummary, VariantSummaryRow } from "@contract";
+import { Fragment, useEffect, useRef, useState, type JSX } from "react";
 import { asFailure } from "../../api/errors";
 import { useEngineQuery, valueOf } from "../../hooks/useEngineQuery";
 import { formatInt, formatTrimmed } from "../../i18n/format";
@@ -14,6 +15,7 @@ import { analysisPending, cancellable, pendingVariant, waitingRequest, type Vari
 import { useApp, useAppStore } from "../../store/context";
 import { LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
+import { dashCountsLabel, periodInfo, periodLabel, setInfo, setLabel } from "../StructureTree/dash";
 import { LED_OF_STATE, durationLabel } from "../StructureTree/tree";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { useToleranceText, useVariantName } from "../SegmentsView/AlignmentView";
@@ -21,6 +23,9 @@ import { NBSP, signedMs } from "../SegmentsView/format";
 import { PAGE, useOttVersion } from "../SegmentsView/paged";
 import { useMissingReason } from "../SegmentsView/SegmentTable";
 import "./VariantsSummary.css";
+
+/** Colonnes du tableau (en-têtes de Period et d'AdaptationSet). */
+const COLUMNS = 9;
 
 /** Cases au plus d'une mini-frise. */
 export const STRIP_CELLS = 24;
@@ -55,6 +60,33 @@ export function stripOf(page: AlignmentPage, c: number): StripCell[] {
     if (a !== undefined && b !== undefined) out.push({ first: a.seq, last: b.seq, out: worst });
   }
   return out;
+}
+
+/** Pire écart hors tolérance d'une colonne d'un MPD, avec la place du segment dans sa Representation. */
+export interface DashStrip {
+  /** Cases dans l'ordre des segments ; vrai : un segment hors tolérance. */
+  cells: boolean[];
+  worst: { offset: number; at: string | null } | null;
+}
+
+/**
+ * Mini-frise de la colonne `c` pour un MPD : ses seuls segments mesurés (une ligne d'une autre Period
+ * ou d'un autre AdaptationSet n'est pas la sienne). `seq` n'y est qu'une clé : la place d'un segment
+ * est son `$Number$` ou son `$Time$`.
+ */
+export function dashStripOf(page: AlignmentPage, c: number): DashStrip {
+  const rows = page.rows.filter((r) => (r.starts_s[c] ?? null) !== null);
+  const per = Math.max(1, Math.ceil(rows.length / STRIP_CELLS));
+  const cells: boolean[] = [];
+  for (let i = 0; i < rows.length; i += per) cells.push(rows.slice(i, i + per).some((r) => r.out_of_tolerance[c] === true));
+  let worst: DashStrip["worst"] = null;
+  for (const r of rows) {
+    const offset = r.offsets_ms[c] ?? null;
+    if (r.out_of_tolerance[c] !== true || offset === null) continue;
+    if (worst !== null && Math.abs(offset) <= Math.abs(worst.offset)) continue;
+    worst = { offset, at: r.number !== undefined ? `$Number$ ${r.number}` : r.time !== undefined ? `$Time$ ${r.time}` : null };
+  }
+  return { cells, worst };
 }
 
 /** Séquences de la mini-frise : la fenêtre listée de la page lue, toutes s'il n'y en a pas. */
@@ -146,11 +178,45 @@ function MiniStrip({
   );
 }
 
+/** Mini-frise d'une Representation : état dit par le total du moteur (`misaligned`). */
+function DashMiniStrip({ strip, label, misaligned, partial }: { strip: DashStrip; label: string; misaligned: number; partial: string | null }): JSX.Element {
+  const t = useT();
+  const l = useLocale() === "en" ? "en" : "fr";
+  const { cells, worst } = strip;
+  if (cells.length === 0 && misaligned === 0)
+    return <span className="vs-none">{t(partial === null ? "vs-align-none" : "variants-dash-align-beyond")}</span>;
+  const total = Math.max(misaligned, cells.filter(Boolean).length);
+  const bad = total > 0;
+  const main = !bad
+    ? t("vs-align-ok-tip", { variant: label })
+    : worst === null
+      ? t("vs-align-out-far-tip", { variant: label, n: total })
+      : t("variants-dash-align-out-tip", { variant: label, n: total, offset: signedMs(worst.offset, l), at: worst.at ?? "none" });
+  const tip = partial === null ? main : `${main} — ${partial}`;
+  return (
+    <Tooltip content={tip}>
+      <span className="vs-align" tabIndex={0} data-testid="vs-strip" aria-label={tip}>
+        <span className="vs-strip" aria-hidden="true">
+          {cells.map((out, k) => (
+            <span key={k} className={out ? "vs-strip-cell vs-strip-out" : "vs-strip-cell"} data-testid="vs-strip-cell" data-out={out || undefined} />
+          ))}
+        </span>
+        <span className={bad ? "vs-align-text vs-align-bad" : "vs-align-text"} data-testid="vs-strip-text" data-bad={bad || undefined}>
+          {bad ? t("vs-align-out", { count: formatInt(total, l) }) : t("vs-align-ok")}
+        </span>
+      </span>
+    </Tooltip>
+  );
+}
+
 export function VariantsSummary({
   compact = false,
+  live = false,
   onAnalyze,
 }: {
   compact?: boolean;
+  /** MPD en direct : ses segments sont ceux de la fenêtre, jamais un total. */
+  live?: boolean;
   /** Analyse lancée depuis la synthèse : la coque garde l'onglet Variantes actif (Ruling 29). */
   onAnalyze?: () => void;
 }): JSX.Element {
@@ -241,9 +307,12 @@ export function VariantsSummary({
   }
 
   const previous = analyzedTarget(summary.variants, summary.renditions);
-  const coverage = align === null ? null : stripCoverage(align);
+  const dash = summary.format === "dash";
+  const coverage = align === null || dash ? null : stripCoverage(align);
   const partial =
-    coverage === null
+    dash && align !== null && align.rows.length < align.total
+      ? t("variants-dash-align-window", { count: formatInt(align.rows.length, l), total: formatInt(align.total, l) })
+      : coverage === null
       ? null
       : t("vs-align-window", { first: formatInt(coverage.first, l), last: formatInt(coverage.last, l), total: formatInt(coverage.total, l) });
   const analyze = (variant: number): void => {
@@ -274,13 +343,22 @@ export function VariantsSummary({
   const counts = (errors: number, warnings: number): string =>
     [errors > 0 ? `${n(errors)}${NBSP}●` : "", warnings > 0 ? `${n(warnings)}${NBSP}▲` : ""].filter((x) => x !== "").join(" ");
 
+  /** Segments d'une Representation : à lire, inconnus (« — »), ou comptés (dans la fenêtre d'un direct). */
+  const dashSegments = (d: DashRepInfo, seconds: number | null): string => {
+    if (d.index_pending) return t("tree-dash-segments-pending");
+    if (d.segments == null) return "—";
+    const args = { n: d.segments, count: n(d.segments) };
+    const count = t(live ? "variants-dash-segments-window" : "variants-dash-segments", args);
+    return seconds === null ? count : `${count} · ${durationLabel(seconds).text.replace(/ /g, NBSP)}`;
+  };
+
   const variantRow = (v: VariantSummaryRow): JSX.Element => {
     const unreachable = v.error !== null;
     const isPending = pending === v.variant;
     const led: LedState = isPending ? "run" : unreachable ? "err" : LED_OF_STATE[v.led];
-    const label = name(summary.variants, v.variant);
+    const label = v.dash == null ? name(summary.variants, v.variant) : v.dash.rep_id;
     const c = align === null ? null : columnOf(align, v.variant);
-    const segs = t("vs-segments", { n: v.segments, count: n(v.segments), duration: durationLabel(v.listed_s).text.replace(/ /g, NBSP) });
+    const segs = v.dash != null ? dashSegments(v.dash, v.listed_s) : t("vs-segments", { n: v.segments, count: n(v.segments), duration: durationLabel(v.listed_s).text.replace(/ /g, NBSP) });
     let action: JSX.Element;
     if (v.analyzed && !busy) {
       action = (
@@ -305,7 +383,7 @@ export function VariantsSummary({
       action = <span className="vs-none">—</span>;
     } else {
       action = (
-        <Tooltip content={t("vs-analyze-tip")}>
+        <Tooltip content={t(dash ? "variants-dash-analyze-tip" : "vs-analyze-tip")}>
           <button
             type="button"
             className="vs-button vs-analyze"
@@ -352,7 +430,9 @@ export function VariantsSummary({
         <td className="mono" translate="no">
           {v.codecs ?? "—"}
         </td>
-        <td className="vs-num">{unreachable ? "—" : segs}</td>
+        <td className="vs-num" data-testid="vs-segments">
+          {unreachable ? "—" : segs}
+        </td>
         <td>
           {unreachable ? (
             <span className="vs-error" data-testid="vs-error">
@@ -360,6 +440,8 @@ export function VariantsSummary({
             </span>
           ) : align === null || c === null ? (
             <span className="vs-none">{t("vs-align-none")}</span>
+          ) : dash ? (
+            <DashMiniStrip strip={dashStripOf(align, c)} label={label} misaligned={v.misaligned} partial={partial} />
           ) : (
             <MiniStrip
               cells={stripOf(align, c)}
@@ -370,7 +452,7 @@ export function VariantsSummary({
             />
           )}
         </td>
-        <td>{v.encrypted ? t("vs-encrypted") : <span className="vs-none">{t("vs-clear")}</span>}</td>
+        <td>{v.encrypted ? t(dash ? "variants-dash-protected" : "vs-encrypted") : <span className="vs-none">{t("vs-clear")}</span>}</td>
         <td className="vs-action">{action}</td>
       </tr>
     );
@@ -379,21 +461,29 @@ export function VariantsSummary({
   const renditionRow = (r: RenditionSummaryRow): JSX.Element => {
     const led = LED_OF_STATE[r.led];
     const kind = t(`tree-rendition-${r.kind}`);
-    const label = r.language === null ? `${kind} · ${r.name}` : t("tree-rendition-lang", { kind, language: r.language });
+    const d = r.dash ?? null;
+    const codecs = d === null ? r.group_id : (summary.sets?.find((s) => s.period === d.period && s.aset === d.aset)?.codecs ?? "—");
+    const label = d !== null ? d.rep_id : r.language === null ? `${kind} · ${r.name}` : t("tree-rendition-lang", { kind, language: r.language });
     return (
       <tr key={`r${r.rendition}`} className="vs-row" data-testid="vs-rendition" data-rendition={r.rendition} aria-current={r.analyzed ? "true" : undefined}>
         <td>
           <Led state={led} size={12} label={t(LED_LABEL_IDS[led])} />
         </td>
-        <th scope="row">{label}</th>
-        <td className="vs-num vs-none">—</td>
+        <th scope="row" translate={d === null ? undefined : "no"}>
+          {label}
+        </th>
+        {d?.bandwidth == null ? <td className="vs-num vs-none">—</td> : <td className="vs-num mono">{rateLabel(d.bandwidth, l)}</td>}
         <td className="vs-num vs-none">—</td>
         <td className="mono" translate="no">
-          {r.group_id}
+          {codecs}
         </td>
-        <td className="vs-num vs-none">—</td>
+        {d === null ? <td className="vs-num vs-none">—</td> : <td className="vs-num">{dashSegments(d, null)}</td>}
         <td className="vs-none">—</td>
-        <td className="vs-none">—</td>
+        {d === null ? (
+          <td className="vs-none">—</td>
+        ) : (
+          <td>{d.protected ? t("variants-dash-protected") : <span className="vs-none">{t("vs-clear")}</span>}</td>
+        )}
         <td className="vs-action">
           {r.kind === "audio" ? (
             <Tooltip content={t("vs-m9-tip")}>
@@ -409,12 +499,39 @@ export function VariantsSummary({
     );
   };
 
+  // MPD : lignes sous leur Period et leur AdaptationSet, dans l'ordre du moteur.
+  const at = (d: DashRepInfo | null | undefined, s: SetSummary): boolean => d != null && d.period === s.period && d.aset === s.aset;
+  const dashRows = (): JSX.Element[] =>
+    (summary.periods ?? []).map((p) => (
+      <Fragment key={`p${p.period}`}>
+        <tr className="vs-period" data-testid="vs-period">
+          <th scope="colgroup" colSpan={COLUMNS}>
+            <span translate="no">{periodLabel(p)}</span>{" "}
+            <span className="vs-group-info">{periodInfo(p, t)}</span>
+          </th>
+        </tr>
+        {(summary.sets ?? [])
+          .filter((s) => s.period === p.period)
+          .map((s) => (
+            <Fragment key={`s${s.aset}`}>
+              <tr className="vs-set" data-testid="vs-set">
+                <th scope="colgroup" colSpan={COLUMNS}>
+                  {[setLabel(s, t), setInfo(s)].filter((x) => x !== "").join(" · ")}
+                </th>
+              </tr>
+              {summary.variants.filter((v) => at(v.dash, s)).map(variantRow)}
+              {summary.renditions.filter((r) => at(r.dash, s)).map(renditionRow)}
+            </Fragment>
+          ))}
+      </Fragment>
+    ));
+
   const unreachable = summary.variants.filter((v) => v.error !== null).length;
   const shownNotice = notice !== null && notice.owner === owner ? notice.text : null;
   return (
     <div className={compact ? "vs compact" : "vs"} ref={root} tabIndex={-1} data-testid="variants-summary">
       <div className="vs-head">
-        <span className="vs-title">{t("vs-title")}</span>
+        <span className="vs-title">{t(dash ? "variants-dash-title" : "vs-title")}</span>
         {file !== null && (
           <Tooltip content={file.path}>
             <span className="vs-file mono" tabIndex={0}>
@@ -427,7 +544,17 @@ export function VariantsSummary({
         </span>
         <span className="vs-spacer" />
         <span className="vs-fact" data-testid="vs-counts">
-          {t("vs-counts", { variants: summary.variants.length, renditions: summary.renditions.length, unreachable })}
+          {dash
+            ? dashCountsLabel(
+                { periods: summary.periods?.length ?? 0, sets: summary.sets?.length ?? 0 },
+                t("variants-dash-reps", {
+                  n: summary.variants.length + summary.renditions.length,
+                  count: n(summary.variants.length + summary.renditions.length),
+                }),
+                t,
+                l,
+              )
+            : t("vs-counts", { variants: summary.variants.length, renditions: summary.renditions.length, unreachable })}
         </span>
       </div>
       {shownNotice !== null && (
@@ -436,11 +563,11 @@ export function VariantsSummary({
         </div>
       )}
       <div className="vs-body">
-        <table className="vs-table" aria-label={t("vs-title")} data-testid="vs-table">
+        <table className="vs-table" aria-label={t(dash ? "variants-dash-title" : "vs-title")} data-testid="vs-table">
           <thead>
             <tr>
               <th scope="col">{t("vs-col-state")}</th>
-              <th scope="col">{t("vs-col-name")}</th>
+              <th scope="col">{dash ? "Representation" : t("vs-col-name")}</th>
               <th scope="col" className="vs-num">
                 {t("vs-col-rate")}
               </th>
@@ -452,7 +579,7 @@ export function VariantsSummary({
                 {t("vs-col-segments")}
               </th>
               <th scope="col">
-                <Tooltip content={t("vs-col-align-tip")}>
+                <Tooltip content={t(dash ? "variants-dash-align-tip" : "vs-col-align-tip")}>
                   <span tabIndex={0}>{t("vs-col-align")}</span>
                 </Tooltip>
                 {partial !== null && (
@@ -468,11 +595,17 @@ export function VariantsSummary({
             </tr>
           </thead>
           <tbody>
-            {summary.variants.map(variantRow)}
-            {summary.renditions.map(renditionRow)}
+            {dash ? (
+              dashRows()
+            ) : (
+              <>
+                {summary.variants.map(variantRow)}
+                {summary.renditions.map(renditionRow)}
+              </>
+            )}
           </tbody>
         </table>
-        <p className="vs-foot">{t("vs-foot")}</p>
+        <p className="vs-foot">{t(dash ? "variants-dash-foot" : "vs-foot")}</p>
       </div>
     </div>
   );

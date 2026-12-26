@@ -13,14 +13,15 @@ import { useApp, useAppStore, useClient } from "../../store/context";
 import { EventSource, eventSummary } from "../SegmentsView/SegmentDetail";
 import { EVENT_KIND_NAME, NBSP, seconds, showEvent, timecode, uriParts } from "../SegmentsView/format";
 import { useOttVersion } from "../SegmentsView/paged";
-import { bandwidthLabel, durationLabel, variantLabel } from "../StructureTree/tree";
+import { bandwidthLabel, durationLabel, ottNodes, variantLabel } from "../StructureTree/tree";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { Group, Pending } from "./Group";
 import { KeyValue } from "./KeyValue";
 
-/** Playlist de la variante ou du rendu analysé (cible des liens vers le manifeste). */
+/** Playlist de la variante ou du rendu analysé (cible des liens vers le manifeste) ; DASH : le MPD. */
 export function playlistOf(analyzed: StructureNode | null): ManifestRef | null {
   const k = analyzed?.kind;
+  if ((k?.type === "variant" || k?.type === "rendition") && k.dash != null) return { type: "master" };
   if (k?.type === "variant") return { type: "variant", variant: k.variant };
   if (k?.type === "rendition") return { type: "rendition", rendition: k.rendition };
   return null;
@@ -188,8 +189,8 @@ export function ManifestGroups({ manifest }: { manifest: StructureNode }): JSX.E
   const file = useApp((s) => s.session?.file ?? null);
   const target = useApp((s) => s.manifestTarget);
   const k = manifest.kind;
-  const variants = manifest.children.filter((c) => c.kind.type === "variant");
-  const renditions = manifest.children.filter((c) => c.kind.type === "rendition");
+  const variants = ottNodes(manifest).filter((c) => c.kind.type === "variant");
+  const renditions = ottNodes(manifest).filter((c) => c.kind.type === "rendition");
   const unreachable = variants.filter((c) => c.kind.type === "variant" && c.kind.error !== null).length;
   const live = k.type === "manifest" && k.live;
   const encrypted = k.type === "manifest" && k.encrypted;
@@ -197,7 +198,7 @@ export function ManifestGroups({ manifest }: { manifest: StructureNode }): JSX.E
   const chosen =
     ref === null || ref.type === "master"
       ? null
-      : (manifest.children.find((c) =>
+      : (ottNodes(manifest).find((c) =>
           ref.type === "variant"
             ? c.kind.type === "variant" && c.kind.variant === ref.variant
             : c.kind.type === "rendition" && c.kind.rendition === ref.rendition,

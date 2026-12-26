@@ -114,9 +114,9 @@ pub struct HostInfo {
 /// Extensions proposées par le filtre du dialogue d'ouverture (celles de `OPENABLE_EXTENSIONS`
 /// de l'interface), en minuscules et en majuscules (les motifs de GTK tiennent compte de la
 /// casse).
-const OPENABLE: [&str; 22] = [
+const OPENABLE: [&str; 23] = [
     "ts", "m2ts", "mts", "tts", "trp", "h264", "264", "avc", "h265", "265", "hevc", "m2v", "mpv",
-    "es", "mp4", "mov", "m4a", "m4v", "m4s", "cmfv", "cmfa", "m3u8",
+    "es", "mp4", "mov", "m4a", "m4v", "m4s", "cmfv", "cmfa", "m3u8", "mpd",
 ];
 
 /// Gestionnaire des commandes.
@@ -386,7 +386,9 @@ mod tests {
     fn dialog_filter_ignores_case() {
         let p = dialog_patterns();
         assert_eq!(p.len(), 2 * OPENABLE.len());
-        for e in ["ts", "TS", "m2ts", "M2TS", "hevc", "HEVC", "264"] {
+        for e in [
+            "ts", "TS", "m2ts", "M2TS", "hevc", "HEVC", "264", "mpd", "MPD",
+        ] {
             assert!(p.iter().any(|x| x == e), "{e}");
         }
     }

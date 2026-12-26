@@ -208,6 +208,9 @@ impl DashState {
                 }
             },
             index_pending,
+            bandwidth: self.model.rep(r).bandwidth,
+            protected: !self.model.set(r).content_protection.is_empty()
+                || !self.model.rep(r).content_protection.is_empty(),
         }
     }
 

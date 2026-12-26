@@ -27,6 +27,8 @@ function titleId(error: EngineFailure | TransportFailure): string {
       return "dlg-unreadable-title";
     case "unsupported":
       return "dlg-unsupported-title";
+    case "manifest":
+      return "dlg-manifest-title";
     default:
       return "dlg-failed-title";
   }

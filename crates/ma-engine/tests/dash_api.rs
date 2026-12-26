@@ -449,6 +449,8 @@ fn tree_periods_sets_reps() {
             segments: Some(5),
             origin: SegmentOriginName::Computed,
             index_pending: false,
+            bandwidth: Some(1_067_384),
+            protected: false,
         }
     );
     // Aucun nœud de segment ; la variante analysée porte ses pistes.
@@ -1211,12 +1213,43 @@ fn variants_format_dash() {
     );
     let rows: Vec<_> = sum.variants.iter().map(|v| v.codecs.as_deref()).collect();
     assert_eq!(rows, [Some("avc1.64001e"), Some("hvc1")]);
+    // Un rendu dit sa Period, son ensemble et ses segments, comme une variante.
+    let audio: Vec<_> = sum
+        .renditions
+        .iter()
+        .filter_map(|r| r.dash.as_ref())
+        .map(|d| (d.period, d.aset, d.rep_id.as_str(), d.segments))
+        .collect();
+    assert_eq!(audio, [(0, 1, "2", Some(6)), (1, 1, "p1-1", Some(5))]);
     let fx = HlsFixture::build(&HlsSpec::new("ts_ref", 1, 2));
     let id = e.t.open(&fx.dir().join(fx.master()), None);
     e.ready(id);
     let sum = e.variants(id);
     assert_eq!(sum.format, Some(OttFormatName::Hls));
     assert!(sum.periods.is_none() && sum.variants[0].dash.is_none());
+}
+
+/// Débit et protection de chaque Representation, rendu audio compris (son nœud n'a ni l'un ni
+/// l'autre ailleurs).
+#[covers("DASH.ENC.01")]
+#[test]
+fn rep_tells_its_bandwidth_and_protection() {
+    let e = corpus("dash_multiperiod");
+    let id = e.open();
+    let root = e.structure(id).root;
+    let audio = rep_info(find(&root, "rendition:0"));
+    assert!(audio.bandwidth.is_some_and(|b| b > 0) && !audio.protected);
+    assert_eq!(
+        rep_info(find(&root, "variant:1")).bandwidth,
+        e.variants(id).variants[1].bandwidth
+    );
+    let e = corpus("dash_protected");
+    let id = e.open();
+    let sum = e.variants(id);
+    let video = sum.variants.iter().filter_map(|v| v.dash.as_ref());
+    let audio = sum.renditions.iter().filter_map(|r| r.dash.as_ref());
+    let protected: Vec<_> = video.chain(audio).map(|d| d.protected).collect();
+    assert_eq!(protected, [true, true]);
 }
 
 /// Un contrôle DASH ne rend aucun message HLS ; un message d'un rendu est à son rendu.

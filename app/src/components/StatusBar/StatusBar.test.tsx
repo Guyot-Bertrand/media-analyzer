@@ -23,7 +23,8 @@ import {
   syntheticSettings,
   syntheticStructure,
 } from "../../test/fixtures/syntheticEngine";
-import { syntheticCmafTree, syntheticMp4Tree } from "../../test/fixtures/syntheticTree";
+import { ottVariant, syntheticCmafTree, syntheticMp4Tree, syntheticOttTree } from "../../test/fixtures/syntheticTree";
+import { syntheticDashTree } from "../../test/fixtures/syntheticDash";
 import { renderWithApp } from "../../test/render";
 import { StatusBar } from "./StatusBar";
 
@@ -724,6 +725,34 @@ describe("encrypted mark", () => {
       expect(screen.queryByTestId("status-encrypted")).toBeNull();
       unmount();
     }
+  });
+});
+
+describe("DASH marks", () => {
+  test("live_mark_in_root_and_status: type and Periods of the MPD, live and protected marks named", () => {
+    covers("DASH.LIVE.01", "DASH.ENC.01");
+    for (const [locale, format, live, prot] of [
+      ["fr", "DASH · dynamic · 2 Period", "DIRECT", "Protégé"],
+      ["en", "DASH · dynamic · 2 Periods", "LIVE", "Protected"],
+    ] as const) {
+      const { unmount } = renderBar({ root: syntheticDashTree({ protected: true }).root, locale });
+      expect(plain(screen.getByTestId("status-format").textContent)).toBe(format);
+      expect(screen.getByTestId("status-live-mark")).toHaveTextContent(live);
+      expect(screen.getByTestId("status-live-mark").getAttribute("data-tip")).not.toBeNull();
+      expect(screen.getByTestId("status-encrypted")).toHaveTextContent(prot);
+      unmount();
+    }
+    renderBar({ root: syntheticDashTree({ live: false }).root });
+    expect(plain(screen.getByTestId("status-format").textContent)).toBe("DASH · static · 2 Period");
+    expect(screen.queryByTestId("status-live-mark")).toBeNull();
+    expect(screen.queryByTestId("status-encrypted")).toBeNull();
+  });
+
+  test("an HLS manifest keeps its bar unchanged", () => {
+    covers("HLS.ENC.01");
+    renderBar({ root: syntheticOttTree([ottVariant(1)], { live: true, encrypted: true }).root });
+    expect(screen.queryByTestId("status-live-mark")).toBeNull();
+    expect(screen.getByTestId("status-encrypted")).toHaveTextContent("Chiffré");
   });
 });
 

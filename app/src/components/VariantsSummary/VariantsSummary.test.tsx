@@ -7,6 +7,7 @@ import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticOpeningSession, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { syntheticAlignmentPage, syntheticVariantsSummary } from "../../test/fixtures/syntheticOtt";
+import { dashRep, syntheticDashSummary } from "../../test/fixtures/syntheticDash";
 import { renderWithApp } from "../../test/render";
 import { VariantsSummary } from "./VariantsSummary";
 
@@ -157,4 +158,101 @@ test("a segment out of tolerance beyond the strip's 200 sequences: the row is no
   // La 720p (misaligned 1 dans la synthèse) n'est pas dite alignée non plus ; la base reste « base ».
   expect(within(row(1)).getByTestId("vs-strip-text")).toHaveAttribute("data-bad", "true");
   expect(within(row(0)).getByTestId("vs-strip-text")).toHaveTextContent("base");
+});
+
+/** Synthèse d'un MPD ; l'alignement a deux groupes, dont les clés `seq` portent la Period. */
+function dashEngine(summary = syntheticDashSummary()): FakeTransport {
+  const rows = [0, 1].flatMap((period) =>
+    [0, 1, 2].map((k) => ({
+      seq: period * 2 ** 32 + k,
+      period,
+      number: k + 1,
+      reconstructed: false,
+      starts_s: period === 0 ? [k * 6, k * 6 + 0.04, k * 6, null, null] : [null, null, null, 348 + k * 6, 348 + k * 6],
+      offsets_ms: period === 0 ? [0, 40, 0, null, null] : [null, null, null, 0, 0],
+      out_of_tolerance: [false, period === 0, false, false, false],
+    })),
+  );
+  return new FakeTransport()
+    .on("variants", (r) => ({ type: "ready", session: r.session, value: summary }))
+    .on("segment_alignment", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { variants: [0, 1, 2, 3, 4], shared: [[], [], [], [], []], base: 0, total: 6, rows, tolerance_ms: 0 },
+    }))
+    .on("session", () => syntheticReadySession(1));
+}
+
+const plain = (s: string | null | undefined): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
+
+test("variants_grouped_by_period_and_set", async () => {
+  covers("UI.DASH.TREE.01", "DASH.VAR.04", "DASH.VAR.03");
+  // Ordre du moteur gardé tel quel : les groupes viennent de `periods` et `sets`.
+  for (const locale of ["fr", "en"] as const) {
+    const { unmount } = renderWithApp(<VariantsSummary />, { transport: dashEngine(), state: READY, locale });
+    await waitFor(() => expect(screen.getAllByTestId("vs-variant")).toHaveLength(5));
+    const lines = [...screen.getByTestId("vs-table").querySelectorAll("tbody tr")].map(
+      (tr) => `${(tr as HTMLElement).dataset["testid"]}|${plain(tr.querySelector("th")?.textContent)}`,
+    );
+    const fr = locale === "fr";
+    expect(lines).toEqual([
+      `vs-period|Period[0] · p0 start PT0S · ${fr ? "durée" : "duration"} PT5M48S`,
+      `vs-set|AdaptationSet[0] · ${fr ? "vidéo" : "video"} · avc1 · SegmentTemplate + SegmentTimeline`,
+      "vs-variant|v1080",
+      "vs-variant|v720",
+      "vs-variant|v540",
+      "vs-set|AdaptationSet[1] · audio · mp4a.40.2 · fra · SegmentTemplate",
+      "vs-rendition|a-fra",
+      `vs-set|AdaptationSet[2] · ${fr ? "texte" : "text"} · stpp · fra · SegmentList`,
+      "vs-period|Period[1] · p1 start PT5M48S",
+      `vs-set|AdaptationSet[0] · ${fr ? "vidéo" : "video"} · avc1 · SegmentTemplate + SegmentTimeline`,
+      "vs-variant|v1080-b",
+      "vs-variant|v720-b",
+    ]);
+    expect(plain(screen.getByTestId("vs-counts").textContent)).toBe(
+      fr ? "2 Period · 4 AdaptationSet · 6 Representation analysables" : "2 Periods · 4 AdaptationSets · 6 analyzable Representations",
+    );
+    unmount();
+  }
+});
+
+test("a DASH row: same action as HLS, audio with M9, no engine key shown as a number", async () => {
+  covers("DASH.VAR.04", "DASH.VAR.03");
+  const transport = dashEngine().on("analyze_variant", () => new Promise<number>(() => undefined));
+  const { container } = renderWithApp(<VariantsSummary />, { transport, state: READY });
+  await waitFor(() => expect(screen.getAllByTestId("vs-variant")).toHaveLength(5));
+  await waitFor(() => expect(within(row(1)).getByTestId("vs-strip-text")).toHaveTextContent("hors tolérance"));
+  expect(within(row(0)).getByTestId("vs-strip-text")).toHaveTextContent("aligné");
+  expect(within(row(3)).getByTestId("vs-strip-text")).toHaveTextContent("aligné");
+  // Chaque frise ne montre que les segments de sa Period.
+  expect(within(row(0)).getAllByTestId("vs-strip-cell")).toHaveLength(3);
+  expect(within(row(3)).getAllByTestId("vs-strip-cell")).toHaveLength(3);
+  // `seq` = Period << 32 | rang : une clé, jamais montrée.
+  expect(container.innerHTML.replace(/[\u00a0\u202f,\s]/g, "")).not.toContain("429496729");
+  const audio = screen.getByTestId("vs-rendition");
+  expect(audio).toHaveTextContent("Avec M9");
+  expect(plain(audio.textContent)).toContain("128 kb/s");
+  expect(within(audio).queryByRole("button")).toBeNull();
+  fireEvent.click(within(row(4)).getByTestId("vs-analyze"));
+  expect(transport.calls.filter((c) => c.method === "analyze_variant").map((c) => c.request)).toEqual([{ session: 1, variant: 4 }]);
+});
+
+test("DASH segments: to read, unknown, or counted in the window; never a zero", async () => {
+  covers("DASH.SEG.04", "DASH.LIVE.01");
+  const base = syntheticDashSummary();
+  const segments = [
+    dashRep(0, 0, "v1080", { segments: null, index_pending: true, origin: "listed" }),
+    dashRep(0, 0, "v720", { segments: null }),
+    dashRep(0, 0, "v540", { segments: 6 }),
+  ];
+  const variants = base.variants.map((v, k) => {
+    const dash = segments[k];
+    return dash === undefined ? v : { ...v, dash, segments: dash.segments ?? 0, listed_s: dash.segments == null ? 0 : 12 };
+  });
+  renderWithApp(<VariantsSummary />, { transport: dashEngine({ ...base, variants }), state: READY });
+  await waitFor(() => expect(screen.getAllByTestId("vs-variant")).toHaveLength(5));
+  const cell = (v: number): string => plain(within(row(v)).getByTestId("vs-segments").textContent);
+  expect(cell(0)).toBe("segments à lire");
+  expect(cell(1)).toBe("—");
+  expect(cell(2)).toBe("6 segments · 12 s");
 });

@@ -1236,6 +1236,7 @@ pub(crate) fn variants(
                 group_id: r.group_id.clone(),
                 led: led(errors, warnings, state.control_ended()),
                 analyzed: which == Some(VariantRef::Rendition(r.id)),
+                dash: dash.and_then(|d| Some(d.rep_info(d.rep(VariantRef::Rendition(r.id))?))),
             }
         })
         .collect();

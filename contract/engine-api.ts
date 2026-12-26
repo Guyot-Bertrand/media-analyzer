@@ -2494,7 +2494,12 @@ dash?: DashRepInfo | null, };
 /**
  * Ligne d'un rendu du résumé.
  */
-export type RenditionSummaryRow = { rendition: number, kind: RenditionKindName, name: string, language: string | null, group_id: string, led: NodeState, analyzed: boolean, };
+export type RenditionSummaryRow = { rendition: number, kind: RenditionKindName, name: string, language: string | null, group_id: string, led: NodeState, analyzed: boolean,
+/**
+ * Ajout v1 (M8d) : sa Representation (DASH), pour la ranger sous sa Period et son
+ * `AdaptationSet`.
+ */
+dash?: DashRepInfo | null, };
 
 /**
  * Résumé des variantes et rendus du manifeste (`Engine::variants`).
@@ -2636,7 +2641,15 @@ segments?: number | null, origin: SegmentOriginName,
 /**
  * Les segments sont ceux d'un `sidx` pas encore lu : « à lire » (DASH.SEG.04).
  */
-index_pending: boolean, };
+index_pending: boolean,
+/**
+ * `Representation@bandwidth` (bit/s), d'un rendu comme d'une variante.
+ */
+bandwidth?: number | null,
+/**
+ * Protection déclarée par la Representation ou son `AdaptationSet` (DASH.ENC.01).
+ */
+protected: boolean, };
 
 /**
  * Ajout v1 (M8d) : Period d'un MPD.

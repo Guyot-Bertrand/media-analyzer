@@ -30,6 +30,11 @@ export const TREE_ICONS = {
   audio: "M9 18V6l10-2v12M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM19 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
   sub: "M3 5h18v14H3zM7 13h4M13 13h4M7 16h10",
   data: "M4 6h16M4 12h16M4 18h10",
+  // MPD (M8d) ; les icônes d'un manifeste HLS restent celles d'avant.
+  manifest: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6",
+  period: "M4 6h16v12H4zM8 3v6M16 3v6M4 10h16",
+  representation: "M4 5h16v4H4zM4 11h16v4H4zM4 17h10v3H4z",
+  event: "M12 3l6 9-6 9-6-9z",
 } as const;
 
 /** Cadenas du contenu chiffré (tracé 24 × 24) : anse puis corps. */
@@ -37,6 +42,10 @@ export const LOCK_PATH = "M8 11V8a4 4 0 0 1 8 0v3M6 11h12v9H6z";
 
 /** Écusson barré de la marque « certificat ignoré » (tracé 24 × 24, Systeme.dc.html). */
 export const CERT_IGNORED_PATH = "M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6zM4 4l16 16";
+
+/** Ondes de la marque « direct » d'un MPD (tracé 24 × 24). */
+export const LIVE_PATH =
+  "M12 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM8 8a6 6 0 0 0 0 8M16 8a6 6 0 0 1 0 8M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14";
 
 export type TreeIcon = keyof typeof TREE_ICONS;
 
@@ -76,10 +85,12 @@ export function isNotAnalysed(node: StructureNode): boolean {
 function iconOf(node: StructureNode): TreeIcon {
   const k = node.kind;
   switch (k.type) {
+    case "manifest":
+      return k.format === "dash" ? "manifest" : "ts";
+    case "period":
+      return "period";
     case "transport_stream":
     case "other":
-    case "manifest":
-    case "period":
     case "bmff":
     case "movie":
     case "init_segment":
@@ -107,11 +118,13 @@ function iconOf(node: StructureNode): TreeIcon {
           return "data";
       }
     case "dash_representation":
+      return "representation";
     case "event_stream":
-      return "data";
+      return "event";
     case "variant":
-      return "video";
+      return k.dash == null ? "video" : "representation";
     case "rendition":
+      if (k.dash != null) return "representation";
       return k.kind === "audio" ? "audio" : k.kind === "video" ? "video" : "sub";
     case "pat":
     case "cat":
@@ -191,17 +204,21 @@ export function pcrPlace(program: StructureNode, streams: ReadonlyMap<number, nu
 
 /**
  * Lignes visibles de l'arbre, parent avant enfants, dans l'ordre du moteur ; les enfants d'un nœud
- * replié (`collapsed`) sont omis.
+ * replié (`collapsed`) sont omis. Un identifiant déjà vu (deux segments d'initialisation d'un MPD à
+ * plusieurs Period ont chacun leur piste 1) prend celui de son parent en tête.
  */
 export function treeRows(root: StructureNode, collapsed: ReadonlySet<string>): TreeRow[] {
   const rows: TreeRow[] = [];
   const streams = streamPrograms(root);
+  const seen = new Set<string>();
   const visit = (node: StructureNode, depth: number, parent: string | null): void => {
     const k = node.kind;
+    const id = seen.has(node.id) && parent !== null ? `${parent}/${node.id}` : node.id;
+    seen.add(id);
     const place = pcrPlace(node, streams);
     const pcrPid = place?.type === "dedicated" ? place.pid : null;
     const hasChildren = node.children.length > 0 || pcrPid !== null;
-    const expanded = hasChildren && !collapsed.has(node.id);
+    const expanded = hasChildren && !collapsed.has(id);
     let stream: TreeRow["stream"] = null;
     // Piste vidéo du moteur seulement pour un flux qu'il dit indexé.
     if (k.type === "stream") stream = { pid: k.pid, video: k.analysis === "indexed" ? k.video : null };
@@ -209,7 +226,7 @@ export function treeRows(root: StructureNode, collapsed: ReadonlySet<string>): T
     // Piste MP4 (M8b) : son track_ID tient lieu de PID.
     else if (k.type === "track") stream = { pid: k.track_id, video: k.video };
     rows.push({
-      id: node.id,
+      id,
       depth,
       parent,
       node,
@@ -224,12 +241,12 @@ export function treeRows(root: StructureNode, collapsed: ReadonlySet<string>): T
       pcrPlace: place,
     });
     if (!expanded) return;
-    for (const child of node.children) visit(child, depth + 1, node.id);
+    for (const child of node.children) visit(child, depth + 1, id);
     if (pcrPid !== null) {
       rows.push({
-        id: `${node.id}/pcr`,
+        id: `${id}/pcr`,
         depth: depth + 1,
-        parent: node.id,
+        parent: id,
         node: null,
         pcrOf: node,
         hasChildren: false,
@@ -306,6 +323,25 @@ export function rowLed(row: TreeRow): LedState | null {
   return LED_OF_STATE[row.node.state];
 }
 
+/**
+ * Variantes et rendus d'un manifeste, dans l'ordre du moteur : enfants directs en HLS, sous leur
+ * `AdaptationSet` en DASH.
+ */
+export function ottNodes(manifest: StructureNode): StructureNode[] {
+  return manifest.children.flatMap((c) =>
+    c.kind.type === "variant" || c.kind.type === "rendition"
+      ? [c]
+      : c.kind.type === "period" || c.kind.type === "adaptation_set"
+        ? ottNodes(c)
+        : [],
+  );
+}
+
+/** Variante ou rendu analysé d'un manifeste, ou `null`. */
+export function analyzedOf(manifest: StructureNode): StructureNode | null {
+  return ottNodes(manifest).find((c) => (c.kind.type === "variant" || c.kind.type === "rendition") && c.kind.analyzed) ?? null;
+}
+
 type Variant = Extract<NodeKind, { type: "variant" }>;
 
 /** Débit d'une variante : « 6 Mb/s », « 800 kb/s » (unités normatives, jamais traduites). */
@@ -377,8 +413,8 @@ export function bmffSource(root: StructureNode | null): "mp4" | "fmp4" | "fragme
   const k = root.kind;
   if (k.type === "bmff") return k.kind === "fragment" ? "fragment" : k.kind === "fragmented" ? "fmp4" : "mp4";
   if (k.type !== "manifest") return null;
-  const analyzed = root.children.find((c) => c.kind.type === "variant" && c.kind.analyzed);
-  return analyzed?.children.some((c) => c.kind.type === "init_segment") === true ? "cmaf" : null;
+  const analyzed = analyzedOf(root);
+  return analyzed?.kind.type === "variant" && analyzed.children.some((c) => c.kind.type === "init_segment") ? "cmaf" : null;
 }
 
 /** Durée en secondes sous la forme « 00:30:00.000 » (heures sur deux chiffres au moins). */

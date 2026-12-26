@@ -76,6 +76,8 @@ export interface VariantRequest {
   from: SessionId;
   /** Variante attendue (`null` : retour à un rendu analysé avant la demande). */
   variant: number | null;
+  /** Rendu attendu (Representation audio d'un MPD, DASH.VAR.03) ; `variant` est alors `null`. */
+  rendition?: number;
   /** Session de la variante, une fois rendue par le moteur. */
   session: SessionId | null;
   /** Ce qui était analysé avant la demande (`null` : le manifeste seul) : l'annulation y revient. */
@@ -156,6 +158,12 @@ export function waitingRequest(s: Pick<AppState, "variantRequest" | "sessionId" 
 export function pendingVariant(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): number | null {
   const r = waitingRequest(s);
   return r !== null && r.kind === "analysis" ? r.variant : null;
+}
+
+/** Rendu dont l'analyse attend (DASH.VAR.03), ou `null`. */
+export function pendingRendition(s: Pick<AppState, "variantRequest" | "sessionId" | "session">): number | null {
+  const r = waitingRequest(s);
+  return r !== null && r.kind === "analysis" ? (r.rendition ?? null) : null;
 }
 
 /** Méthode de la demande en attente (`analyze`, `reconstruct`), ou `null` sans attente d'une variante. */
@@ -277,6 +285,8 @@ export interface AppState {
    * rendu la session de la variante (qui attend alors sa reconstitution) ; rejette son refus.
    */
   analyzeVariant(variant: number, previous: VariantTarget | null): Promise<void>;
+  /** Analyse d'un rendu (Representation audio d'un MPD) : même attente que `analyzeVariant`. */
+  analyzeRendition(rendition: number, previous: VariantTarget | null): Promise<void>;
   /**
    * « Reconstituer les segments non listés » d'une variante de VOD (`reconstruct`, HLS.RECON.04) :
    * même attente que `analyzeVariant` (session de la variante en ouverture le temps de la
@@ -528,16 +538,23 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
    * zéro (la demande servie est remise à `null`, la suivante doit rester nouvelle).
    */
   let segmentsNonce = 0;
-  /** Demande d'analyse (`analyze_variant`) ou de reconstitution (`reconstruct`) d'une variante. */
-  const requestVariant = (variant: number, previous: VariantTarget | null, action: VariantRequest["action"]): Promise<void> => {
+  /**
+   * Demande d'analyse (`analyze_variant`, `analyze_rendition`) ou de reconstitution (`reconstruct`)
+   * d'une variante ou d'un rendu.
+   */
+  const requestVariant = (target: VariantTarget, previous: VariantTarget | null, action: VariantRequest["action"]): Promise<void> => {
     const s = get();
     const from = s.sessionId;
     if (from === null || waitingRequest(s) !== null) return Promise.resolve();
-    set({ variantRequest: { from, variant, session: null, previous, kind: "analysis", action } });
+    const { index } = target;
+    const wanted = target.kind === "variant" ? { variant: index } : { variant: null, rendition: index };
+    set({ variantRequest: { from, ...wanted, session: null, previous, kind: "analysis", action } });
     const sent =
-      action === "reconstruct"
-        ? client.call("reconstruct", { session: from, variant })
-        : client.call("analyze_variant", { session: from, variant });
+      target.kind === "rendition"
+        ? client.call("analyze_rendition", { session: from, rendition: index })
+        : action === "reconstruct"
+          ? client.call("reconstruct", { session: from, variant: index })
+          : client.call("analyze_variant", { session: from, variant: index });
     return sent.then(
       (id) => {
         set((cur) =>
@@ -614,11 +631,15 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     },
 
     analyzeVariant(variant, previous) {
-      return requestVariant(variant, previous, "analyze");
+      return requestVariant({ kind: "variant", index: variant }, previous, "analyze");
+    },
+
+    analyzeRendition(rendition, previous) {
+      return requestVariant({ kind: "rendition", index: rendition }, previous, "analyze");
     },
 
     reconstructVariant(variant, previous) {
-      return requestVariant(variant, previous, "reconstruct");
+      return requestVariant({ kind: "variant", index: variant }, previous, "reconstruct");
     },
 
     showManifest(playlist, line) {

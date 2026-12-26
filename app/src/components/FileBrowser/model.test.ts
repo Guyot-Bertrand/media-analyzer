@@ -39,6 +39,14 @@ describe("FileBrowser model", () => {
     }
   });
 
+  test("open_filter_accepts_mpd", () => {
+    covers("DASH.OPEN.01");
+    expect(isOpenable("manifest.mpd", [])).toBe(true);
+    expect(isOpenable("LIVE.MPD", [])).toBe(true);
+    const shown = visibleEntries([file("a.mpd"), file("notes.txt")], { showAll: false, showHidden: false, remembered: [] });
+    expect(names(shown)).toEqual(["a.mpd"]);
+  });
+
   test("filter hides hidden and non openable files unless asked", () => {
     const es = [dir(".cache"), dir("b"), file("a.ts"), file("notes.txt"), file(".h.ts")];
     const base = { showAll: false, showHidden: false, remembered: [] };

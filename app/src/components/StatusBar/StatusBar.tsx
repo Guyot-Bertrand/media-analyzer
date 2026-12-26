@@ -26,9 +26,11 @@ import { Led, type LedState } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
 import {
   CERT_IGNORED_PATH,
+  LIVE_PATH,
   LOCK_PATH,
   isEncrypted,
 } from "../StructureTree/tree";
+import { isDash, mpdType } from "../StructureTree/dash";
 import { useOptionalSettingsFlow } from "../SettingsDialog/settingsFlow";
 import { fileFormat } from "./fileFormat";
 import "./StatusBar.css";
@@ -298,8 +300,35 @@ export function StatusBar({
             </span>
           </Tooltip>
           <FormatItem format={fileFormat(file.root, root)} />
+          {isDash(root) && root?.kind.type === "manifest" && root.kind.live && (
+            <Tooltip content={t("tree-dash-live-tip")}>
+              <span
+                className="sb-item sb-mark-live"
+                tabIndex={0}
+                data-testid="status-live-mark"
+              >
+                <svg
+                  width="11"
+                  height="11"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  <path d={LIVE_PATH} />
+                </svg>
+                {t("tree-live-badge")}
+              </span>
+            </Tooltip>
+          )}
           {isEncrypted(root) && (
-            <Tooltip content={t("status-encrypted-tip")}>
+            <Tooltip
+              content={t(
+                isDash(root) ? "tree-dash-protected-tip" : "status-encrypted-tip",
+              )}
+            >
               <span
                 className="sb-item"
                 tabIndex={0}
@@ -318,7 +347,7 @@ export function StatusBar({
                 >
                   <path d={LOCK_PATH} />
                 </svg>
-                {t("status-encrypted")}
+                {t(isDash(root) ? "tree-dash-protected" : "status-encrypted")}
               </span>
             </Tooltip>
           )}
@@ -629,6 +658,22 @@ function FormatItem({
   const parts: JSX.Element[] =
     format.type === "es"
       ? [<span key="es" translate="no">{`ES ${format.codec}`}</span>]
+      : format.type === "dash"
+        ? [
+            <span key="dash" translate="no">
+              {`DASH · ${mpdType(format.live)}`}
+            </span>,
+            ...(format.periods === null
+              ? []
+              : [
+                  <span key="periods">
+                    {t("tree-dash-periods", {
+                      n: format.periods,
+                      count: formatInt(format.periods, l),
+                    })}
+                  </span>,
+                ]),
+          ]
       : format.type === "mp4"
         ? [
             <span key="mp4" translate="no">
@@ -663,7 +708,9 @@ function FormatItem({
       content={
         format.type === "es"
           ? t("status-format-es-tip")
-          : format.type === "mp4"
+          : format.type === "dash"
+            ? t("status-format-dash-tip")
+            : format.type === "mp4"
             ? t("status-format-mp4-tip")
             : t("status-format-ts-tip", { arrival: format.arrival })
       }

@@ -139,6 +139,10 @@ same_text = [
     "vs-col-codecs",
     "vs-col-segments",
     "vs-segments",
+    # MPD (M8d) : « audio », « image », « segments ».
+    "tree-dash-content-audio",
+    "tree-dash-content-image",
+    "variants-dash-segments",
     # Données et Transport d'une variante (M8a, Tâche 18) : « Segment », « URI », « URL », « Format »,
     # « Type », « Codecs », « Playlist », « Index ».
     "data-group-segment",
@@ -282,6 +286,11 @@ file = "app/src/components/AnalysisBanner/AnalysisBanner.tsx"
 prefix = "tree-rendition-"
 file = "app/src/components/StructureTree/StructureTree.tsx"
 needle = "tree-rendition-${"
+
+[[dynamic_prefixes]]
+prefix = "tree-dash-content-"
+file = "app/src/components/StructureTree/dash.ts"
+needle = "tree-dash-content-${"
 
 [[dynamic_prefixes]]
 prefix = "tree-track-kind-"

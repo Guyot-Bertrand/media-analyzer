@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { describe, expect, test } from "vitest";
 import { I18nProvider } from "../../i18n/I18nProvider";
+import { EngineFailure } from "../../api/errors";
 import type { RenderLocale } from "../../i18n/locale";
 import { covers } from "../../test/covers";
 import {
@@ -26,6 +27,18 @@ const SYSTEM_JARGON = /Error:|\s{2,}at |\bat \S+ \(|errno|os error|EACCES|\bEIO\
 const noop = (): void => undefined;
 
 describe("error states", () => {
+  test("a refused manifest tells its cause, not an unknown format", () => {
+    covers("DASH.OPEN.01", "UI.ERR.01");
+    const error = new EngineFailure({ type: "manifest", message: { id: "dash-xml-malformed", params: [] } });
+    inLocale(<ErrorDialog error={error} path="http://user:pw@demo-host/live.mpd" onClose={noop} onChooseFile={noop} chooseUrl />);
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Manifeste illisible.");
+    expect(dialog).toHaveTextContent("XML mal formé");
+    expect(dialog).toHaveTextContent("http://user:pw@demo-host/live.mpd");
+    expect(dialog).toHaveAccessibleName("Manifeste refusé");
+    expect(dialog).not.toHaveTextContent("Format non pris en charge");
+  });
+
   test("error states show no stack trace or system code", () => {
     covers("UI.ERR.01");
     for (const locale of ["fr", "en"] as const) {

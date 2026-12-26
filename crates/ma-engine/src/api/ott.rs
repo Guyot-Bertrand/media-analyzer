@@ -400,6 +400,13 @@ pub struct DashRepInfo {
     pub origin: SegmentOriginName,
     /// Les segments sont ceux d'un `sidx` pas encore lu : « à lire » (DASH.SEG.04).
     pub index_pending: bool,
+    /// `Representation@bandwidth` (bit/s), d'un rendu comme d'une variante.
+    #[ts(optional = nullable, type = "number | null")]
+    #[serde(default)]
+    pub bandwidth: Option<u64>,
+    /// Protection déclarée par la Representation ou son `AdaptationSet` (DASH.ENC.01).
+    #[serde(default)]
+    pub protected: bool,
 }
 
 /// Ajout v1 (M8d) : Period d'un MPD.
@@ -487,6 +494,11 @@ pub struct RenditionSummaryRow {
     pub group_id: String,
     pub led: NodeState,
     pub analyzed: bool,
+    /// Ajout v1 (M8d) : sa Representation (DASH), pour la ranger sous sa Period et son
+    /// `AdaptationSet`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub dash: Option<DashRepInfo>,
 }
 
 /// Résumé des variantes et rendus du manifeste (`Engine::variants`).

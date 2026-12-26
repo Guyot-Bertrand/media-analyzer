@@ -138,7 +138,7 @@ about-version-unknown = Version inconnue : l’hôte n’a pas répondu
 info-dlg-close-tip = Fermer cette fenêtre
 toolbar-label = Barre d’outils
 tb-open = Ouvrir…
-tb-open-tip = Ouvrir un fichier : TS, ES brut, MP4/MOV/fMP4 ou playlist HLS
+tb-open-tip = Ouvrir un fichier : TS, ES brut, MP4/MOV/fMP4, playlist HLS ou MPD DASH
 tb-recent = Récents
 tb-recent-tip = Rouvrir un fichier ouvert récemment
 tb-export = Exporter la vue
@@ -1324,8 +1324,8 @@ welcome-label = Accueil
 welcome-title = Ouvrir un fichier à analyser
 welcome-intro = Transport Stream, flux élémentaire brut, MP4/MOV/fMP4 ou HLS. Les fichiers de plusieurs Go s’ouvrent immédiatement : l’indexation se poursuit en arrière-plan.
 welcome-open = Ouvrir un fichier…
-welcome-open-tip = Ouvrir un fichier : TS, ES brut, MP4/MOV/fMP4 ou playlist HLS
-welcome-extensions = .ts .m2ts .mts .tts .trp · .h264 .264 .avc · .h265 .265 .hevc · .m2v .mpv · .mp4 .mov .m4v .m4a .m4s .cmfv .cmfa · .m3u8
+welcome-open-tip = Ouvrir un fichier : TS, ES brut, MP4/MOV/fMP4, playlist HLS ou MPD DASH
+welcome-extensions = .ts .m2ts .mts .tts .trp · .h264 .264 .avc · .h265 .265 .hevc · .m2v .mpv · .mp4 .mov .m4v .m4a .m4s .cmfv .cmfa · .m3u8 .mpd
 welcome-extensions-tip = Extensions reconnues ; pour une autre extension, le format est demandé à l’ouverture
 welcome-opening = Ouverture de { $path }…
 welcome-drop-hint = ou déposez un fichier ici
@@ -1393,7 +1393,7 @@ recent-row-tip = { $path } — Entrée pour l’ouvrir
 
 ## Fenêtre d'ouverture (navigation dans le disque local, saisie du chemin, autocomplétion)
 open-dlg-title = Ouvrir un fichier
-open-dlg-hint = Transport Stream, flux élémentaire brut, MP4/MOV/fMP4 ou playlist HLS. Double-clic ou Entrée pour ouvrir un fichier ou entrer dans un dossier ; Retour arrière remonte au dossier parent.
+open-dlg-hint = Transport Stream, flux élémentaire brut, MP4/MOV/fMP4, playlist HLS ou MPD DASH. Double-clic ou Entrée pour ouvrir un fichier ou entrer dans un dossier ; Retour arrière remonte au dossier parent.
 open-dlg-suggestions = Entrées du dossier
 open-dlg-completion-failed = Propositions indisponibles : saisir le chemin complet.
 open-dlg-open = Ouvrir
@@ -2606,3 +2606,88 @@ hls-copy-close-tip = Fermer (Échap)
 recent-origin = Téléchargé depuis { $url }
 manifest-show-original = Voir l’original
 manifest-show-original-tip = Copie locale : afficher la playlist telle que reçue du serveur (« .orig »), avant la réécriture de ses URI ; mêmes numéros de ligne
+
+## Arbre d'un MPD (M8d, UI.DASH.TREE.01) ; Period, AdaptationSet et Representation ne se traduisent pas
+tree-dash-periods = { $n ->
+    [0] aucune Period
+   *[other] { $count } Period
+}
+tree-dash-sets = { $n ->
+    [0] aucun AdaptationSet
+   *[other] { $count } AdaptationSet
+}
+tree-dash-reps = { $n ->
+    [0] aucune Representation
+   *[other] { $count } Representation
+}
+tree-dash-events = { $n ->
+    [0] aucun Event
+   *[other] { $count } Event
+}
+tree-dash-duration = durée { $duration }
+tree-dash-folded = replié
+tree-dash-content-video = vidéo
+tree-dash-content-audio = audio
+tree-dash-content-text = texte
+tree-dash-content-image = image
+tree-dash-content-other = autre
+tree-dash-segments-pending = segments à lire
+tree-dash-segments-computed = { $n ->
+    [one] { $count } segment calculé
+   *[other] { $count } segments calculés
+}
+tree-dash-segments-listed = { $n ->
+    [one] { $count } segment listé
+   *[other] { $count } segments listés
+}
+tree-dash-segments-computed-window = { $n ->
+    [one] { $count } segment calculé dans la fenêtre
+   *[other] { $count } segments calculés dans la fenêtre
+}
+tree-dash-segments-listed-window = { $n ->
+    [one] { $count } segment listé dans la fenêtre
+   *[other] { $count } segments listés dans la fenêtre
+}
+tree-dash-live-tip = Contenu en direct (MPD@type="dynamic") : segments de la fenêtre à l'heure de l'ouverture
+tree-dash-protected = Protégé
+tree-dash-protected-tip = Contenu protégé : signalé, jamais déchiffré
+tree-dash-analyzed = analysée
+tree-dash-analyzed-tip = Representation analysée
+tree-dash-analyze = Analyser cette Representation
+tree-dash-analyze-tip = Indexer cette Representation et l'afficher dans les vues (remplace celle qui est analysée)
+tree-dash-analyze-audio-tip = Ouvrir la table des segments et les événements de cette Representation, sans vue image (analyse audio avec M9)
+tree-dash-pending-tip = Analyse demandée : elle commence quand la Representation est prête
+tree-dash-error = Representation injoignable : { $reason }
+tree-dash-reconstruct-tip = Chercher sur le serveur les segments sortis de la fenêtre du direct, puis analyser la Representation avec eux (Réglages › OTT)
+tree-dash-reconstruct-pending-tip = Reconstitution demandée : la Representation est analysée avec les segments retrouvés une fois la recherche finie
+tree-dash-col-id-tip = Identifiant : PID, track_ID ou @id
+status-format-dash-tip = Manifeste MPEG-DASH : MPD@type et nombre de Period
+
+## Onglet Variantes d'un MPD (M8d)
+variants-dash-title = Synthèse des Representation
+variants-dash-reps = { $n ->
+    [one] { $count } Representation analysable
+   *[other] { $count } Representation analysables
+}
+variants-dash-segments = { $n ->
+    [one] { $count } segment
+   *[other] { $count } segments
+}
+variants-dash-segments-window = { $n ->
+    [one] { $count } segment dans la fenêtre
+   *[other] { $count } segments dans la fenêtre
+}
+variants-dash-protected = protégé
+variants-dash-analyze-tip = Analyser cette Representation : vignettes, vues et rapport (double-clic sur la ligne)
+variants-dash-align-tip = Débuts de segment comparés à la Representation de base du même AdaptationSet
+variants-dash-align-beyond = au-delà de la frise
+variants-dash-align-out-tip = { $variant } : { $n ->
+    [one] 1 segment hors tolérance
+   *[other] { $n } segments hors tolérance
+}, pire écart { $offset }{ $at ->
+    [none] { "" }
+   *[other] { " " }({ $at })
+}
+variants-dash-align-window = Frise : { $count } premiers segments sur { $total }
+variants-dash-foot = Double-clic sur une ligne ou « Analyser » : analyser la Representation. Les segments d'un direct sont ceux de sa fenêtre à l'heure de l'ouverture.
+dlg-manifest-title = Manifeste refusé

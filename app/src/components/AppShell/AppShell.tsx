@@ -46,7 +46,7 @@ import { SyntaxView } from "../SyntaxView/SyntaxView";
 import { TransportView } from "../TransportView/TransportView";
 import { BitrateView } from "../BitrateView/BitrateView";
 import { useStructure } from "../StructureTree/useStructure";
-import { LED_OF_STATE, bmffSource } from "../StructureTree/tree";
+import { LED_OF_STATE, analyzedOf, bmffSource } from "../StructureTree/tree";
 import { SegmentsView } from "../SegmentsView/SegmentsView";
 import { BoxesView } from "../BoxesView/BoxesView";
 import { FragmentInitPrompt, INIT_SHORTCUT } from "../FragmentInitPrompt/FragmentInitPrompt";
@@ -237,12 +237,7 @@ export function AppShell(): JSX.Element {
   // synthèse des variantes reste affichée (attente et « Annuler » sur la ligne de la variante).
   const waitingVariant = useApp((s) => analysisPending(s) && s.session?.state === "opening");
   const manifest = root?.kind.type === "manifest" && (ready || waitingVariant) ? root : null;
-  const analyzedNode =
-    manifest === null || !ready
-      ? null
-      : (manifest.children.find(
-          (c) => (c.kind.type === "variant" || c.kind.type === "rendition") && c.kind.analyzed,
-        ) ?? null);
+  const analyzedNode = manifest === null || !ready ? null : analyzedOf(manifest);
   // Source ISO BMFF (M8b) : onglets et onglet par défaut de `Main.dc.html`.
   const source = bmffSource(root);
   const tabs = tabsFor({ kind }, MVP_TABS, manifest === null ? null : { analyzed: analyzedNode !== null }, source);
@@ -489,7 +484,7 @@ export function AppShell(): JSX.Element {
                         {activeTab === "segments" && <SegmentsView compact={narrow} root={root} />}
                         {activeTab === "boxes" && <BoxesView root={root} compact={narrow} />}
                         {activeTab === "manifest" && manifest !== null && <ManifestView manifest={manifest} compact={narrow} />}
-                        {activeTab === "variants" && <VariantsSummary compact={narrow} onAnalyze={() => setChosenTab("variants")} />}
+                        {activeTab === "variants" && <VariantsSummary compact={narrow} live={manifest?.kind.type === "manifest" && manifest.kind.live} onAnalyze={() => setChosenTab("variants")} />}
                       </div>
                     </Tooltip>
                   </div>

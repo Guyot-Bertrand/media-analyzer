@@ -3,7 +3,7 @@
 // fichier (`FileInfo::root`) et les programmes de son arbre de structure (nœuds `program`), jamais
 // déduits ; tant que l'arbre n'est pas lu, le nombre de programmes n'est pas dit. L'origine de l'heure
 // d'arrivée d'un TS (`arrival`, RPT.ARRIVAL.01) est celle que dit le moteur. Un MP4 : sa forme
-// décidée par le moteur (MP4, MOV, fMP4, fragment fMP4 seul).
+// décidée par le moteur (MP4, MOV, fMP4, fragment fMP4 seul). Un MPD : son type et ses Period.
 import type {
   ArrivalSource,
   BmffKindName,
@@ -21,6 +21,7 @@ export type FileFormat =
     }
   | { type: "es"; codec: string }
   | { type: "mp4"; kind: BmffKindName }
+  | { type: "dash"; live: boolean; periods: number | null }
   | null;
 
 /** Programmes de l'arbre (nœuds `program`, à toute profondeur). */
@@ -35,6 +36,9 @@ export function fileFormat(
   root: RootInfo,
   tree: StructureNode | null,
 ): FileFormat {
+  // MPD (M8d) : `MPD@type` et nombre de Period, dits par la racine de l'arbre.
+  if (tree?.kind.type === "manifest" && tree.kind.format === "dash")
+    return { type: "dash", live: tree.kind.live, periods: tree.kind.periods ?? null };
   switch (root.type) {
     case "transport_stream":
       return {

@@ -138,7 +138,7 @@ about-version-unknown = Unknown version: the host did not answer
 info-dlg-close-tip = Close this window
 toolbar-label = Toolbar
 tb-open = Open…
-tb-open-tip = Open a file: TS, raw ES, MP4/MOV/fMP4 or HLS playlist
+tb-open-tip = Open a file: TS, raw ES, MP4/MOV/fMP4, HLS playlist or DASH MPD
 tb-recent = Recent files
 tb-recent-tip = Reopen a recently opened file
 tb-export = Export current view
@@ -1324,8 +1324,8 @@ welcome-label = Home
 welcome-title = Open a file to analyze
 welcome-intro = Transport Stream, raw elementary stream, MP4/MOV/fMP4 or HLS. Multi-GB files open at once: indexing goes on in the background.
 welcome-open = Open a file…
-welcome-open-tip = Open a file: TS, raw ES, MP4/MOV/fMP4 or HLS playlist
-welcome-extensions = .ts .m2ts .mts .tts .trp · .h264 .264 .avc · .h265 .265 .hevc · .m2v .mpv · .mp4 .mov .m4v .m4a .m4s .cmfv .cmfa · .m3u8
+welcome-open-tip = Open a file: TS, raw ES, MP4/MOV/fMP4, HLS playlist or DASH MPD
+welcome-extensions = .ts .m2ts .mts .tts .trp · .h264 .264 .avc · .h265 .265 .hevc · .m2v .mpv · .mp4 .mov .m4v .m4a .m4s .cmfv .cmfa · .m3u8 .mpd
 welcome-extensions-tip = Recognized extensions; for any other extension, the format is asked when opening
 welcome-opening = Opening { $path }…
 welcome-drop-hint = or drop a file here
@@ -1393,7 +1393,7 @@ recent-row-tip = { $path } — Enter to open it
 
 ## Fenêtre d'ouverture (navigation dans le disque local, saisie du chemin, autocomplétion)
 open-dlg-title = Open a file
-open-dlg-hint = Transport Stream, raw elementary stream, MP4/MOV/fMP4 or HLS playlist. Double-click or Enter to open a file or enter a folder; Backspace goes up to the parent folder.
+open-dlg-hint = Transport Stream, raw elementary stream, MP4/MOV/fMP4, HLS playlist or DASH MPD. Double-click or Enter to open a file or enter a folder; Backspace goes up to the parent folder.
 open-dlg-suggestions = Folder entries
 open-dlg-completion-failed = Suggestions unavailable: type the full path.
 open-dlg-open = Open
@@ -2606,3 +2606,88 @@ hls-copy-close-tip = Close (Esc)
 recent-origin = Downloaded from { $url }
 manifest-show-original = Show original
 manifest-show-original-tip = Local copy: show the playlist as received from the server (“.orig”), before its URIs were rewritten; same line numbers
+
+## Tree of an MPD (M8d, UI.DASH.TREE.01); Period, AdaptationSet and Representation are not translated
+tree-dash-periods = { $n ->
+    [one] { $count } Period
+   *[other] { $count } Periods
+}
+tree-dash-sets = { $n ->
+    [one] { $count } AdaptationSet
+   *[other] { $count } AdaptationSets
+}
+tree-dash-reps = { $n ->
+    [one] { $count } Representation
+   *[other] { $count } Representations
+}
+tree-dash-events = { $n ->
+    [one] { $count } Event
+   *[other] { $count } Events
+}
+tree-dash-duration = duration { $duration }
+tree-dash-folded = folded
+tree-dash-content-video = video
+tree-dash-content-audio = audio
+tree-dash-content-text = text
+tree-dash-content-image = image
+tree-dash-content-other = other
+tree-dash-segments-pending = segments to read
+tree-dash-segments-computed = { $n ->
+    [one] { $count } computed segment
+   *[other] { $count } computed segments
+}
+tree-dash-segments-listed = { $n ->
+    [one] { $count } listed segment
+   *[other] { $count } listed segments
+}
+tree-dash-segments-computed-window = { $n ->
+    [one] { $count } computed segment in the window
+   *[other] { $count } computed segments in the window
+}
+tree-dash-segments-listed-window = { $n ->
+    [one] { $count } listed segment in the window
+   *[other] { $count } listed segments in the window
+}
+tree-dash-live-tip = Live content (MPD@type="dynamic"): segments of the window at opening time
+tree-dash-protected = Protected
+tree-dash-protected-tip = Protected content: reported, never decrypted
+tree-dash-analyzed = analyzed
+tree-dash-analyzed-tip = Analyzed Representation
+tree-dash-analyze = Analyze this Representation
+tree-dash-analyze-tip = Index this Representation and show it in the views (replaces the analyzed one)
+tree-dash-analyze-audio-tip = Open the segment table and events of this Representation, without picture view (audio analysis with M9)
+tree-dash-pending-tip = Analysis requested: it starts when the Representation is ready
+tree-dash-error = Unreachable Representation: { $reason }
+tree-dash-reconstruct-tip = Look on the server for segments that left the live window, then analyze the Representation with them (Settings › OTT)
+tree-dash-reconstruct-pending-tip = Reconstruction requested: the Representation is analyzed with the segments found once the search ends
+tree-dash-col-id-tip = Identifier: PID, track_ID or @id
+status-format-dash-tip = MPEG-DASH manifest: MPD@type and number of Periods
+
+## Variants tab of an MPD (M8d)
+variants-dash-title = Representations summary
+variants-dash-reps = { $n ->
+    [one] { $count } analyzable Representation
+   *[other] { $count } analyzable Representations
+}
+variants-dash-segments = { $n ->
+    [one] { $count } segment
+   *[other] { $count } segments
+}
+variants-dash-segments-window = { $n ->
+    [one] { $count } segment in the window
+   *[other] { $count } segments in the window
+}
+variants-dash-protected = protected
+variants-dash-analyze-tip = Analyze this Representation: thumbnails, views and report (double-click on the row)
+variants-dash-align-tip = Segment starts compared with the base Representation of the same AdaptationSet
+variants-dash-align-beyond = beyond the strip
+variants-dash-align-out-tip = { $variant }: { $n ->
+    [one] 1 segment out of tolerance
+   *[other] { $n } segments out of tolerance
+}, worst offset { $offset }{ $at ->
+    [none] { "" }
+   *[other] { " " }({ $at })
+}
+variants-dash-align-window = Strip: first { $count } segments out of { $total }
+variants-dash-foot = Double-click a row or “Analyze” to analyze the Representation. The segments of a live MPD are those of its window at opening time.
+dlg-manifest-title = Manifest refused
