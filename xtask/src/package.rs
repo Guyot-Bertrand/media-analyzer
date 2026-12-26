@@ -952,16 +952,41 @@ mod tests {
         files
     }
 
-    /// Fichiers de `files` qui citent l'identité du porteur (hors adresse du dépôt).
-    fn identity_leaks(files: &[PathBuf]) -> Vec<String> {
+    /// Mots d'une identité git à ne trouver nulle part : ceux du nom (4 lettres au moins), le compte
+    /// et le domaine de l'adresse.
+    fn identity_needles(name: &str, email: &str) -> Vec<String> {
+        name.split_whitespace()
+            .chain(email.split('@'))
+            .map(str::to_lowercase)
+            .filter(|w| w.chars().count() >= 4)
+            .collect()
+    }
+
+    /// Identité de l'auteur des commits de cette machine (`git config`), jamais écrite dans le
+    /// dépôt ; aucune aiguille si git n'en connaît pas.
+    fn git_identity_needles(root: &Path) -> Vec<String> {
+        let get = |key: &str| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["config", "--get", key])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        identity_needles(&get("user.name"), &get("user.email"))
+    }
+
+    /// Fichiers de `files` qui citent un mot de `needles` (hors adresse du dépôt).
+    fn identity_leaks(files: &[PathBuf], needles: &[String]) -> Vec<String> {
         let mut leaks = Vec::new();
         for f in files {
             let bytes = std::fs::read(f).unwrap();
             let text = String::from_utf8_lossy(&bytes)
                 .to_lowercase()
                 .replace(REPO_URL, "");
-            for needle in ["guyot", "orange.fr"] {
-                if text.contains(needle) {
+            for needle in needles {
+                if text.contains(needle.as_str()) {
                     leaks.push(format!("{needle} dans {}", f.display()));
                 }
             }
@@ -977,7 +1002,10 @@ mod tests {
             &root.join("packaging"),
         );
         assert!(files.len() > 5, "{files:?}");
-        assert_eq!(identity_leaks(&files), Vec::<String>::new());
+        assert_eq!(
+            identity_leaks(&files, &git_identity_needles(&root)),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -989,16 +1017,17 @@ mod tests {
         std::fs::write(&manifest, format!("url = \"{REPO_URL}\"\n")).unwrap();
         std::fs::write(tmp.join("packaging/top"), "rien\n").unwrap();
         let deep = nested.join("deep.txt");
-        std::fs::write(&deep, "Mainteneur : X GUYOT <x@orange.fr>\n").unwrap();
+        std::fs::write(&deep, "Mainteneur : Jo DUPONT <jo@example.test>\n").unwrap();
         let files = identity_files(&manifest, &tmp.join("packaging"));
-        let leaks = identity_leaks(&files);
+        let needles = identity_needles("Jo Dupont", "jo@example.test");
+        let leaks = identity_leaks(&files, &needles);
         std::fs::remove_dir_all(&tmp).unwrap();
         assert!(files.contains(&deep), "{files:?}");
         assert_eq!(
             leaks,
             [
-                format!("guyot dans {}", deep.display()),
-                format!("orange.fr dans {}", deep.display())
+                format!("dupont dans {}", deep.display()),
+                format!("example.test dans {}", deep.display())
             ]
         );
     }

@@ -67,7 +67,7 @@ Le plan est écrit en supposant chaque recommandation acceptée. Ce que la spec 
 - Après la Tâche 18 (gel), le contrat ne reçoit que des **ajouts**. Une rupture nécessaire régénère les enregistrements, incrémente `API_VERSION`, et se note dans le registre d'exécution et dans 05.
 - Tests : locaux seulement ; ressource absente ⇒ message explicite, jamais d'abandon silencieux (`corpus absent : lancer cargo xtask corpus gen`, `uhd_big absent : test non exécuté (cargo xtask corpus gen --big)`). Les tests de minutage rejoignent le groupe `serial-timing` de `.config/nextest.toml`.
 - `#[covers("ID")]` ne marque que les tests qui vérifient un critère d'acceptation de l'exigence citée.
-- Commits en français, sous l'identité du dépôt (Bertrand GUYOT), message terminé par `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Commits en français, sous l'identité du dépôt, message terminé par `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Le PDF `CMA-1820-User-Guide.pdf` reste hors du dépôt : ne jamais l'ajouter à un commit.
 - Les enregistrements du mock viennent du **corpus public généré seulement**, jamais du corpus privé.
 - Machine de référence : NUC i7-10710U, Ubuntu 24.04, FFmpeg 6.1. Mesures au calme : charge sur 1 min < 1,5 au lancement, `uptime` et `top` relevés avant et après chaque série.

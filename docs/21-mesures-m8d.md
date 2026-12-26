@@ -8,7 +8,7 @@ Mesures **ciblées** seulement. La campagne complète (toutes les exigences `mea
 
 ## 1. Méthode
 
-- `timeout … xvfb-run -a cargo xtask measure --only <exigence>` : binaire de mesure release, fenêtre Tauri sous Xvfb, serveur HTTP de test local. Trois exécutions, médiane des trois ; charge à 1 min relevée avant chacune.
+- `timeout … xvfb-run -a cargo xtask measure --only <exigence>` : binaire de mesure release, fenêtre Tauri sous Xvfb, serveur HTTP de test local. Trois exécutions, médiane des trois ; charge à 1 min relevée avant chacune, sauf pour le §5. Les exécutions n'ont pas toutes été entrelacées, et une série d'affichages (§6) a été arrêtée puis refaite après un changement d'ordre.
 - MPD d'ouverture : 3 h, 5 Representations de 1 800 segments de 6 s, un par adressage, plus un à la borne de DASH.SEG.07 (200 000 segments par Representation) ; latence de 1 ms par réponse. Cinq ouvertures par adressage et par exécution, du clic sur « Ouvrir » à l'arbre peint ; la valeur jugée est la plus lente.
 - MPD de navigation : segments de 6 s à 6 Mb/s, en `$Number$` et en `SegmentBase` (un fichier, requêtes `Range`), 500 segments, cache plafonné à 1 Gio (Réglages › Espace de travail) pour garder des segments hors du cache.
 - `results.json` porte `dirty` : deux archives de maquettes non suivies par git, et cette documentation en cours d'écriture, étaient dans la copie de travail. Le code mesuré est celui des commits cités.
@@ -20,12 +20,12 @@ Mesures **ciblées** seulement. La campagne complète (toutes les exigences `mea
 | Adressage | 1 (charge 1,38) | 2 (1,10) | 3 (1,57) | Médiane | Verdict |
 |---|---|---|---|---|---|
 | `SegmentTemplate $Number$` | 802 | 820 | 836 | **820 ms** | tenu |
-| `SegmentTimeline` (1 800 `S`) | 118 | 119 | 141 | **119 ms** | tenu |
-| `SegmentList` (1 800 `SegmentURL`) | 116 | 111 | 125 | **116 ms** | tenu |
-| `SegmentBase` | 112 | 117 | 121 | **117 ms** | tenu |
-| `SegmentTimeline` à la borne (200 000) | 115 | 105 | 116 | **115 ms** | tenu |
+| `SegmentTimeline` (1 800 `S`), à chaud | 118 | 119 | 141 | **119 ms** | tenu |
+| `SegmentList` (1 800 `SegmentURL`), à chaud | 116 | 111 | 125 | **116 ms** | tenu |
+| `SegmentBase`, à chaud | 112 | 117 | 121 | **117 ms** | tenu |
+| `SegmentTimeline` à la borne (200 000), à chaud | 115 | 105 | 116 | **115 ms** | tenu |
 
-- `$Number$` est la première série après le démarrage : sa première ouverture prend 802 à 836 ms, les quatre suivantes 97 à 146 ms. L'écart suit donc l'ordre des ouvertures, pas l'adressage ; sa cause n'a pas été cherchée.
+- `$Number$` est la première série après le démarrage, les quatre autres sont prises à chaud : sa première ouverture prend 802 à 836 ms, les quatre suivantes 97 à 146 ms. L'écart suit donc l'ordre des ouvertures, pas l'adressage ; sa cause n'a pas été cherchée.
 - Interface pendant le contrôle de fond : réponse de l'arbre à un clic, p95 de 27 à 29 ms, aucun échec.
 
 ## 3. PERF.DASH.NAV.01
@@ -59,7 +59,7 @@ Copie de `number.mpd` vers l'espace de travail : 9 006 fichiers, 2,77 Go. Test i
 
 ## 5. Sondage d'un gros MPD (question Q6)
 
-Durée du contrôle de fond complet (tous les segments sondés, 4 connexions), de l'ouverture à la fin. Une exécution ; test ignoré `dash_probe_bench` (`crates/ma-engine/tests/dash_api.rs`).
+Durée du contrôle de fond complet (tous les segments sondés, 4 connexions), de l'ouverture à la fin. Une exécution, charge non relevée ; test ignoré `dash_probe_bench` (`crates/ma-engine/tests/dash_api.rs`).
 
 | MPD | Latence du serveur | Requêtes | Durée |
 |---|---|---|---|
@@ -80,6 +80,6 @@ Fenêtre Tauri, WebKitGTK sous Xvfb, du clic aux lignes peintes ; `MA_MEASURE_GR
 | Fenêtre de copie DASH | 0,10 s | 0,17 s | 2,3 s |
 | Fenêtre de copie, cocher une case | 24 ms | 22 ms | 78 ms |
 
-- **Table des variantes** : fluide à 100, moins d'une seconde à 1 000 ; à 10 000 la fenêtre est figée environ une minute à chaque affichage. Un MPD réel n'a que quelques dizaines de Representations ; à virtualiser si le besoin apparaît (« Reports de M8d »).
+- **Table des variantes** : fluide à 100, moins d'une seconde à 1 000 ; à 10 000 la fenêtre est figée environ une minute à chaque affichage. Un MPD réel n'a que quelques dizaines de Representations ; signalé au porteur le 2026-12-26 ; à virtualiser si le besoin apparaît (« Reports de M8d »).
 - **Fenêtre de copie à 10 000** : le départ y est refusé pour manque de place (35 Go estimés pour 20 Go libres dans l'espace de travail), avec sa cause ; ce n'est pas une lenteur.
 - **Vue Manifeste**, MPD de 13,1 Mo et 310 032 lignes : MPD ouvert en 1,55 s ; vue affichée en 2,0 s, à chaque passage sur l'onglet ; saut à la dernière ligne en 0,16 s.

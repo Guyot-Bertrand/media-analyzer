@@ -157,7 +157,9 @@ Le FFmpeg de Fedora (`ffmpeg-free`) ne décode ni le H.264 ni le HEVC : le `.rpm
   « reconstitué » dans les onglets Segments et Manifeste.
 - **Télécharger puis ouvrir** (case de « Ouvrir une URL ») : pour un contenu HLS ou DASH, une copie
   locale du manifeste et des segments choisis, dans l'espace de travail ou le dossier Téléchargements ;
-  quand le manifeste est réécrit, l'original est gardé à côté (« <nom>.orig »). Limites de cette
+  quand le manifeste est réécrit, l'original est gardé à côté (« <nom>.orig »). Dans Téléchargements,
+  relancer la copie d'un contenu qui a changé garde l'ancienne playlist ou l'ancien MPD à côté, sous
+  « <nom>.old-1 », « .old-2 »…, sans le signaler à l'écran : à supprimer à la main. Limites de cette
   copie, quand FFmpeg la lit :
   - ne pas la déplacer ni la renommer vers un dossier dont le nom contient « # » ou « ? » (pour un
     MPD, « &…; » aussi) : FFmpeg pourrait alors ouvrir un fichier hors de la copie ;

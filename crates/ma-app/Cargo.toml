@@ -64,9 +64,9 @@ maintainer = "Media Analyzer <media-analyzer@example.invalid>"
 copyright = "2026, Media Analyzer contributors"
 license-file = ["../../packaging/copyright", "0"]
 extended-description = """\
-Analyse de flux et de fichiers vidéo (MPEG-TS, H.264, HEVC, MPEG-2 Video) dans une fenêtre de \
-bureau (WebKitGTK). Avec --browser, le moteur est servi sur un port libre de 127.0.0.1 et \
-l'interface s'ouvre dans le navigateur."""
+Analyse de flux et de fichiers vidéo (MPEG-TS, MP4/MOV/fMP4, HLS, MPEG-DASH ; H.264, HEVC, \
+MPEG-2 Video) dans une fenêtre de bureau (WebKitGTK). Avec --browser, le moteur est servi sur un \
+port libre de 127.0.0.1 et l'interface s'ouvre dans le navigateur."""
 section = "video"
 priority = "optional"
 # `ca-certificates` : autorités du système lues par rustls pour les URL HTTPS (M8a), absentes d'une

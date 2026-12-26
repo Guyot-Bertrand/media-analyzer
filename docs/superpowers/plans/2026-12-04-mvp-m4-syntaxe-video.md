@@ -65,7 +65,7 @@ Fixés par ce plan ; chacun est porté par un test nommé dans la tâche qui le 
 - Contraintes de base de M2b et M3 reconduites (SQLite `bundled`, WAL, un seul écrivain, lots de 8 192 lignes, la navigation n'attend jamais l'écrivain, sourdine `DEFAULT_MUTE_AFTER = 1_000`).
 - Tests : locaux seulement ; ressource absente ⇒ message explicite, jamais d'abandon silencieux : `corpus public absent : lancer cargo xtask corpus fetch`, `uhd_big absent : test non exécuté (cargo xtask corpus gen --big)`.
 - `#[covers("ID")]` ne marque que les tests qui vérifient un critère d'acceptation de l'exigence citée.
-- Commits en français, sous l'identité du dépôt (Bertrand GUYOT), message terminé par `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Commits en français, sous l'identité du dépôt, message terminé par `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Le PDF `CMA-1820-User-Guide.pdf` reste hors du dépôt : ne jamais l'ajouter à un commit.
 - Machine de référence : NUC i7-10710U, Ubuntu 24.04, FFmpeg 6.1. Mesures au calme : charge sur 1 min < 1,5 au lancement, `uptime` et `top` relevés avant et après chaque série.
 
