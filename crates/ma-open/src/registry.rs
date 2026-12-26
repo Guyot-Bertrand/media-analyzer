@@ -207,11 +207,7 @@ pub trait Resolver: Send + Sync {
         if len > max || len > crate::ott::MAX_SEGMENT_BYTES {
             return Err(IoError::Net {
                 kind: ma_io::NetErrorKind::TooLarge,
-                url: match loc {
-                    Location::File(p) => p.display().to_string(),
-                    Location::Url(u) => crate::ott::shown_url(u),
-                    Location::Variant { .. } => String::new(),
-                },
+                url: shown(loc),
             });
         }
         read_range(&src, 0..len)
@@ -243,6 +239,46 @@ pub trait Resolver: Send + Sync {
             return Ok(Vec::new());
         }
         read_range(&src, range.start..end)
+    }
+
+    /// Ressource lue entière si son début convient à `want` ([`ma_net::Want`] : `None`, à revoir avec
+    /// plus d'octets ; `Some(false)`, lecture abandonnée). HTTP : **une seule requête**
+    /// ([`crate::ott::NetResolver`]). Défaut : [`Resolver::open`], puis lectures positionnelles.
+    ///
+    /// # Errors
+    /// Celle de la requête, de l'ouverture ou de la lecture ; `TooLarge` pour une ressource voulue,
+    /// ou jamais jugée, de plus de `max` octets.
+    fn read_if(&self, loc: &Location, max: u64, want: ma_net::Want) -> Result<ReadIf, IoError> {
+        let src = self.open(loc)?;
+        let len = src.len();
+        let mut n = 64;
+        loop {
+            let bytes = read_range(&src, 0..len.min(n).min(max))?;
+            let end = bytes.len() as u64 == len.min(max);
+            let whole = match want(&bytes) {
+                Some(false) => false,
+                None if !end => {
+                    n = n.saturating_mul(2);
+                    continue;
+                }
+                _ if len > max => {
+                    return Err(IoError::Net {
+                        kind: ma_io::NetErrorKind::TooLarge,
+                        url: shown(loc),
+                    });
+                }
+                _ => true,
+            };
+            return Ok(ReadIf {
+                bytes: if whole && !end {
+                    read_range(&src, 0..len)?
+                } else {
+                    bytes
+                },
+                whole,
+                location: src.final_location().and_then(|u| url::Url::parse(&u).ok()),
+            });
+        }
     }
 
     /// Octets `range` de `loc` (moins si la ressource finit avant), en une seule requête, en
@@ -285,6 +321,25 @@ pub trait Resolver: Send + Sync {
             ranged: true,
         })
     }
+}
+
+/// `loc` montré dans une erreur.
+fn shown(loc: &Location) -> String {
+    match loc {
+        Location::File(p) => p.display().to_string(),
+        Location::Url(u) => crate::ott::shown_url(u),
+        Location::Variant { .. } => String::new(),
+    }
+}
+
+/// Ce que rend [`Resolver::read_if`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadIf {
+    pub bytes: Vec<u8>,
+    /// `bytes` est la ressource entière ; faux : son début, refusé.
+    pub whole: bool,
+    /// Emplacement après redirection, si la ressource en a un.
+    pub location: Option<url::Url>,
 }
 
 /// Octets rendus par [`Resolver::read_sized`].

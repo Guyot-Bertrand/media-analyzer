@@ -64,7 +64,7 @@ pub use crate::messages::{
 };
 pub use crate::registry::VariantInput;
 pub use crate::registry::{LOCATION_UNSUPPORTED, LOCATION_VARIANT, VariantRef};
-use crate::registry::{Location, RangeBody, Resolver, SizedHead, file_url_path};
+use crate::registry::{Location, RangeBody, ReadIf, Resolver, SizedHead, file_url_path};
 pub use control::{
     AlignmentRowData, AlignmentTable, BANDWIDTH_MARGIN, ControlEvent, ControlOptions,
     DEFAULT_ALIGN_TOLERANCE_MS, MANIFEST_SUB_FAMILY, ManifestControl,
@@ -73,10 +73,11 @@ pub(crate) use control::{coherence, write_coherence};
 pub(crate) use dash::InbandCheck;
 pub use dash::{
     Container, DASH_READER, DashClock, DashControl, DashIndexes, DashModel, DashReader,
-    DashSegments, IndexState, MAX_SESSION_INDEX_BYTES, MAX_SHOWN_URI_BYTES, MAX_SIDX_BYTES,
-    MAX_SIDX_DEPTH, MAX_SIDX_FETCHES, MatchRule, SHOWN_URI_TRUNCATED_BYTES, SIDX_SEARCH_BYTES,
-    SidxError, SidxIndex, SidxSegment, SystemClock, dash_event_frame, live_window,
-    open_dash_manifest, read_sidx_index, representation_chain, template_pattern,
+    DashSegments, IndexFindings, IndexState, MAX_SESSION_INDEX_BYTES, MAX_SHOWN_URI_BYTES,
+    MAX_SIDX_BYTES, MAX_SIDX_DEPTH, MAX_SIDX_FETCHES, MatchRule, SHOWN_URI_TRUNCATED_BYTES,
+    SIDX_SEARCH_BYTES, SidxError, SidxIndex, SidxSegment, SystemClock, dash_event_frame,
+    indexed_segments, live_window, open_dash_manifest, open_dash_manifest_bytes, read_sidx_index,
+    representation_chain, sniff_mpd, template_pattern,
 };
 pub use events::{EVENTS_SUB_FAMILY, MAX_MANIFEST_EVENTS};
 pub use head_probe::{
@@ -280,6 +281,20 @@ impl Resolver for NetResolver {
             return self.files.read_head(&f, range);
         }
         self.read_sized(loc, range).map(|h| h.bytes)
+    }
+
+    /// HTTP : un seul `GET`, abandonné si `want` refuse la ressource ([`HttpClient::get_if`]).
+    fn read_if(&self, loc: &Location, max: u64, want: ma_net::Want) -> Result<ReadIf, IoError> {
+        let url = match self.target(loc)? {
+            Target::File(f) => return self.files.read_if(&f, max, want),
+            Target::Http(url) => url,
+        };
+        let (meta, bytes, whole) = self.client.get_if(url, max, want, &self.cancel)?;
+        Ok(ReadIf {
+            bytes,
+            whole,
+            location: Some(meta.final_url),
+        })
     }
 
     /// HTTP : la requête de [`Resolver::read_head`] ; taille de `Content-Range` (`206`), ou de

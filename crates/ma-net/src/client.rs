@@ -170,7 +170,11 @@ impl Failure {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Décision sur le début d'un corps ([`HttpClient::get_if`]) : `None`, à revoir avec plus
+/// d'octets ; `Some(true)`, la ressource est voulue entière ; `Some(false)`, corps abandonné.
+pub type Want = fn(&[u8]) -> Option<bool>;
+
+#[derive(Debug, Clone, Copy)]
 enum Method {
     Head,
     Get,
@@ -181,6 +185,8 @@ enum Method {
         whole_cap: u64,
         prefix: bool,
     },
+    /// `GET Range` d'une ressource entière dont le début décide si elle est lue jusqu'au bout.
+    GetIf(Want),
     /// Corps écrit dans un fichier par [`HttpClient::get_to`] : les en-têtes puis chaque bloc
     /// sont passés à l'appelant ([`Msg`]) ; `Range: bytes=<from>-` pour une reprise.
     Stream {
@@ -563,6 +569,33 @@ impl HttpClient {
         )
     }
 
+    /// Ressource lue en **une seule requête**, dont le début décide de la suite : `want` juge le
+    /// corps qui grandit (dès 64 octets, puis à chaque doublement, et à la fin) ; un refus abandonne la
+    /// connexion et rend ce qui est lu. Rend le corps et `true` s'il est entier. Le serveur peut
+    /// ignorer `Range`.
+    ///
+    /// # Errors
+    /// Comme [`HttpClient::get`] ; `TooLarge` pour une ressource voulue (ou jamais jugée) de plus
+    /// de `max_bytes` octets.
+    pub fn get_if(
+        &self,
+        url: &Url,
+        max_bytes: u64,
+        want: Want,
+        cancel: &AtomicBool,
+    ) -> Result<(HttpMeta, Vec<u8>, bool), NetError> {
+        // Un octet de plus que le plafond : une ressource trop longue se voit sans sa taille.
+        let range = 0..max_bytes.saturating_add(1);
+        self.call(
+            Method::GetIf(want),
+            url,
+            Some(&range),
+            max_bytes,
+            cancel,
+            None,
+        )
+    }
+
     /// Hôtes dont une connexion n'a pas été vérifiée (option `insecure`) : certificat refusé
     /// puis ignoré, ou hôte atteint en clair par une redirection depuis HTTPS. Triés ; détail
     /// dans [`HttpClient::insecure_events`].
@@ -933,12 +966,38 @@ fn header(resp: &ureq::http::Response<ureq::Body>, name: &str) -> Option<String>
         .map(str::to_string)
 }
 
+/// En-têtes utiles de `resp`, reçue de `url` ; `len` : son `Content-Length`.
+fn meta_of(
+    resp: &ureq::http::Response<ureq::Body>,
+    status: u16,
+    len: Option<u64>,
+    url: &Url,
+) -> HttpMeta {
+    let total = (status == 206)
+        .then(|| header(resp, "content-range"))
+        .flatten()
+        .and_then(|v| v.rsplit_once('/')?.1.trim().parse::<u64>().ok());
+    HttpMeta {
+        len,
+        accept_ranges: header(resp, "accept-ranges")
+            .is_some_and(|v| v.split(',').any(|t| t.trim().eq_ignore_ascii_case("bytes"))),
+        etag: header(resp, "etag"),
+        last_modified: header(resp, "last-modified"),
+        // Posée par `HttpClient::call`, qui suit les redirections.
+        final_url: url.clone(),
+        total,
+        content_disposition: header(resp, "content-disposition"),
+    }
+}
+
 impl Job {
     fn run(self) -> Result<Outcome, Failure> {
         let url = self.url.as_str();
         let builder = match self.method {
             Method::Head => self.agent.head(url),
-            Method::Get | Method::GetOrWhole { .. } | Method::Stream { .. } => self.agent.get(url),
+            Method::Get | Method::GetOrWhole { .. } | Method::GetIf(_) | Method::Stream { .. } => {
+                self.agent.get(url)
+            }
         };
         let builder = match (&self.range, self.method) {
             (Some(r), _) => builder.header(
@@ -976,22 +1035,8 @@ impl Job {
             ));
         }
         let len = header(&resp, "content-length").and_then(|v| v.trim().parse::<u64>().ok());
-        let total = (status == 206)
-            .then(|| header(&resp, "content-range"))
-            .flatten()
-            .and_then(|v| v.rsplit_once('/')?.1.trim().parse::<u64>().ok());
-        let meta = HttpMeta {
-            len,
-            accept_ranges: header(&resp, "accept-ranges")
-                .is_some_and(|v| v.split(',').any(|t| t.trim().eq_ignore_ascii_case("bytes"))),
-            etag: header(&resp, "etag"),
-            last_modified: header(&resp, "last-modified"),
-            // Posée par `HttpClient::call`, qui suit les redirections.
-            final_url: self.url.clone(),
-            total,
-            content_disposition: header(&resp, "content-disposition"),
-        };
-        if self.method == Method::Head {
+        let meta = meta_of(&resp, status, len, &self.url);
+        if matches!(self.method, Method::Head) {
             return Ok(Outcome::Done(meta, Vec::new(), false));
         }
         if let Some(sink) = &self.sink {
@@ -1005,6 +1050,16 @@ impl Job {
             let reader = resp.into_body().into_with_config().limit(u64::MAX).reader();
             self.stream_body(reader, sink, len)?;
             return Ok(Outcome::Done(meta, Vec::new(), false));
+        }
+        if let Method::GetIf(want) = self.method {
+            if let Some(r) = self.range.as_ref().filter(|_| status != 200) {
+                check_partial(&resp, status, r)?;
+            }
+            // Longueur entière annoncée : `Content-Range`, ou `Content-Length` sans plage.
+            let full = if status == 200 { len } else { meta.total };
+            let reader = resp.into_body().into_with_config().limit(u64::MAX).reader();
+            let (out, whole) = self.read_judged(reader, full, want)?;
+            return Ok(Outcome::Done(meta, out, whole));
         }
         let mut max_bytes = self.max_bytes;
         let mut whole = false;
@@ -1068,6 +1123,57 @@ impl Job {
             ));
         }
         Ok(())
+    }
+
+    /// Corps jugé par `want` au fil de l'eau ([`HttpClient::get_if`]) ; vrai s'il est entier.
+    /// `full` : longueur entière annoncée.
+    fn read_judged(
+        &self,
+        mut reader: impl Read,
+        full: Option<u64>,
+        want: Want,
+    ) -> Result<(Vec<u8>, bool), Failure> {
+        let max = self.max_bytes;
+        let mut out = Vec::new();
+        let mut buf = vec![0u8; CHUNK];
+        let mut wanted = None;
+        let mut judge_at = 64;
+        loop {
+            if self.stop.load(Ordering::SeqCst) {
+                return Err(cancelled());
+            }
+            let n = match reader.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(map_io(&e)),
+            };
+            out.extend_from_slice(&buf[..n]);
+            self.progress.fetch_add(1, Ordering::SeqCst);
+            let over = out.len() as u64 > max;
+            if wanted.is_none() && (n == 0 || over || out.len() >= judge_at) {
+                wanted = want(&out);
+                judge_at = out.len().saturating_mul(2);
+            }
+            if wanted == Some(false) {
+                return Ok((out, false));
+            }
+            if over || (wanted == Some(true) && full.is_some_and(|f| f > max)) {
+                return Err(too_large(max));
+            }
+            if n == 0 {
+                break;
+            }
+        }
+        if let Some(f) = full
+            && (out.len() as u64) < f
+        {
+            return Err(Failure::new(
+                NetErrorKind::Protocol,
+                format!("corps tronqué : {} octets sur {f}", out.len()),
+                true,
+            ));
+        }
+        Ok((out, true))
     }
 
     /// Corps de la réponse, au plus `max_bytes` octets : au-delà, `TooLarge`, ou corps coupé à

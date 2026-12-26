@@ -848,3 +848,46 @@ fn prefix_of_unranged_resource() {
     assert!(!whole);
     assert_eq!(body, data[100..116]);
 }
+
+/// Décision des tests de [`HttpClient::get_if`] : dès 8 octets, la ressource commence par `keep`.
+fn keeps(head: &[u8]) -> Option<bool> {
+    (head.len() >= 8).then(|| head.starts_with(b"keep"))
+}
+
+/// Une seule requête décide sur le début du corps, puis le lit en entier ou l'abandonne.
+#[ma_trace::covers("NET.HTTP.01", "DASH.LIVE.01")]
+#[test]
+fn get_if_reads_whole_or_gives_up_in_one_request() {
+    const LEN: usize = 300_000;
+    let mut data = pattern(LEN);
+    data[..4].copy_from_slice(b"keep");
+    let (dir, server) = server_with("a.bin", &data);
+    let mut other = data.clone();
+    other[..4].copy_from_slice(b"drop");
+    std::fs::write(dir.path().join("b.bin"), &other).unwrap();
+    std::fs::write(dir.path().join("c.bin"), b"keep").unwrap();
+    let get = |name: &str, max| client().get_if(&server.url(name), max, keeps, &no_cancel());
+    for no_range in [false, true] {
+        if no_range {
+            for f in ["/a.bin", "/b.bin", "/c.bin"] {
+                server.fault(f, Fault::NoRange);
+            }
+        }
+        let before = gets(&server, "/a.bin");
+        let (_, body, whole) = get("a.bin", 1 << 20).unwrap();
+        assert!(whole && body == data, "{} octets", body.len());
+        assert_eq!(gets(&server, "/a.bin"), before + 1);
+        // Refusée : le début seulement, la suite abandonnée, même au-delà du plafond.
+        for max in [1 << 20, 1000] {
+            let (_, body, whole) = get("b.bin", max).unwrap();
+            assert!(!whole && body.len() >= 8 && other.starts_with(&body));
+        }
+        // Voulue mais trop longue : refus, jamais un corps coupé.
+        let e = get("a.bin", 1000).unwrap_err();
+        assert_eq!(e.kind, NetErrorKind::TooLarge);
+        // Au plafond exact, et plus courte que ce que la décision demande.
+        assert_eq!(get("a.bin", LEN as u64).unwrap().1.len(), LEN);
+        assert_eq!(get("c.bin", 1000).unwrap().1, b"keep");
+    }
+    assert!(server.requests().iter().all(|(m, _, _)| m == "GET"));
+}

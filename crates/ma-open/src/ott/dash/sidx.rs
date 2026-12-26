@@ -27,12 +27,12 @@
 //!   Ce corps sert à toute la lecture, `sidx` fils compris : une seule requête. Il est aussi
 //!   gardé dans [`WholeFiles`], où l'ouverture de la Representation relit ses segments.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use ma_bmff::Sidx;
-use ma_core::{Param, Severity};
+use ma_core::{Message, Param, Severity};
 use ma_dash::{ByteRange, DateTime, Finding, RepRef, SegmentBaseDecl};
 use ma_io::{IoError, NetErrorKind};
 use ma_store::{StoreError, Workspace};
@@ -236,6 +236,22 @@ struct Kept {
     used: usize,
 }
 
+/// Reçoit un constat d'index situé ([`DashIndexes::on_finding`]).
+pub type IndexFindings = Arc<dyn Fn(Message) + Send + Sync>;
+
+/// Constats d'index déjà dits dans la session, par Representation et par message.
+#[derive(Default)]
+struct Said {
+    to: OnceLock<IndexFindings>,
+    all: Mutex<HashSet<(RepRef, &'static str)>>,
+}
+
+impl std::fmt::Debug for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Said").finish_non_exhaustive()
+    }
+}
+
 /// Index lus, par Representation, et fichiers entiers de la session (partagés entre le contrôle
 /// de fond et l'ouverture d'une Representation). Au plus [`MAX_SESSION_INDEX_BYTES`] octets
 /// d'index : au-delà, un index n'est pas gardé ([`IndexState::NotKept`]).
@@ -246,6 +262,7 @@ pub struct DashIndexes {
     files: Mutex<Option<Arc<WholeFiles>>>,
     /// Heure des fenêtres d'un direct ([`DashIndexes::live_time`]).
     live_time: OnceLock<DateTime>,
+    said: Said,
 }
 
 impl Default for DashIndexes {
@@ -272,13 +289,41 @@ impl DashIndexes {
             limit,
             files: Mutex::default(),
             live_time: OnceLock::new(),
+            said: Said::default(),
         }
+    }
+
+    /// Rassemble dans `to` les constats d'index de l'ouverture d'une Representation, et fait dire
+    /// chacun **une fois** par session et par Representation, que l'ouverture ou le contrôle le trouve
+    /// le premier : ce contrôle ne rend plus que ceux qui sont neufs. Sans cet appel, l'ouverture les
+    /// met au rapport de la Representation, et chacun redit les siens. Sans effet au 2e appel.
+    pub fn on_finding(&self, to: IndexFindings) {
+        let _ = self.said.to.set(to);
+    }
+
+    /// Destinataire des constats d'index de la session, s'il y en a un.
+    pub(crate) fn findings(&self) -> Option<&IndexFindings> {
+        self.said.to.get()
+    }
+
+    /// Le constat d'index `id` de `r` est à dire : toujours sans destinataire, sinon au 1er appel.
+    pub(crate) fn first_time(&self, r: RepRef, id: &'static str) -> bool {
+        self.findings().is_none()
+            || self
+                .said
+                .all
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert((r, id))
     }
 
     /// Heure à laquelle se calculent les fenêtres d'un direct : celle de `clock` au 1er appel, la
     /// même ensuite. Le contrôle et une Representation ouverte ont ainsi les mêmes segments, et
     /// ceux reconstitués autour d'eux ne les répètent pas.
-    pub(crate) fn live_time(&self, clock: &dyn DashClock) -> DateTime {
+    ///
+    /// Une session l'appelle dès qu'elle lit le MPD : la fenêtre est celle de cette lecture, pas du
+    /// 1er contrôle.
+    pub fn live_time(&self, clock: &dyn DashClock) -> DateTime {
         *self.live_time.get_or_init(|| clock.now())
     }
 

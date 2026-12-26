@@ -467,6 +467,7 @@ fn fmp4_variants_misaligned_200ms() {
         &ControlOptions {
             reconstruct_live: false,
             only: None,
+            first: None,
             align_tolerance_ms: 0.0,
         },
         &env.resolver,

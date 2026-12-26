@@ -1045,3 +1045,33 @@ fn no_hls_message_in_dash_control() {
         assert!(ma_dash::sub::ALL.contains(&m.sub_family), "{}", m.id);
     }
 }
+
+/// La variante à analyser passe devant : son index est demandé dès les premières requêtes, alors
+/// qu'il est le dernier du MPD.
+#[covers("DASH.SEG.04")]
+#[test]
+fn first_variant_is_read_first() {
+    for first in [None, Some(KEYS as u32)] {
+        let env = many_keys();
+        let m = env.manifest();
+        let before = env.server.requests().len();
+        let opts = ControlOptions {
+            first,
+            ..ControlOptions::default()
+        };
+        DashControl::run(
+            &m,
+            &opts,
+            &env.indexes,
+            &env.resolver,
+            &AtomicBool::new(false),
+            &mut |_| (),
+        );
+        let at = env.server.requests()[before..]
+            .iter()
+            .position(|(_, p, _)| p == "/other.mp4")
+            .expect("index lu");
+        // Tous les index du MPD, chacun une fois, dans les deux cas.
+        assert_eq!(at < NET_CONNECTIONS, first.is_some(), "requête {at}");
+    }
+}

@@ -110,6 +110,7 @@ fn default_opts() -> ControlOptions {
     ControlOptions {
         reconstruct_live: true,
         only: None,
+        first: None,
         align_tolerance_ms: 0.0,
     }
 }

@@ -20,7 +20,7 @@ use ma_io::{IoError, NetErrorKind, Source};
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::{
     Container, DASH_READER, NetResolver, OttFormat, OttManifest, REFUSED_SCHEME, VariantRef,
-    open_dash_manifest, open_manifest,
+    open_dash_manifest, open_dash_manifest_bytes, open_manifest, sniff_mpd,
 };
 use ma_open::{FormatKind, FsResolver, Location, OpenError, Registry, Resolver};
 use ma_store::{StoreOptions, Workspace};
@@ -815,4 +815,70 @@ fn shown_uris_bounded_in_total() {
     };
     assert_eq!(uint("truncated"), Some(Param::UInt(truncated as u64)));
     assert_eq!(uint("limit"), Some(Param::UInt(MAX_SHOWN_URI_BYTES as u64)));
+}
+
+/// MPD reconnu et lu en une seule requête, après redirection comprise ; une autre ressource est
+/// abandonnée sur sa tête.
+#[covers("DASH.OPEN.01", "DASH.LIVE.01")]
+#[test]
+fn mpd_sniffed_and_read_in_one_request() {
+    let fx = DashFixture::build(&spec("dash_dynamic", &[]));
+    // Au-delà d'une tête de 1 Mio, et commentaire avant la racine.
+    let mpd = std::fs::read_to_string(&fx.mpd).unwrap();
+    let mpd = mpd
+        .replacen(
+            "<MPD",
+            "<!-- ni 16 ni 64 octets ne suffisent à reconnaître un MPD -->\n<MPD",
+            1,
+        )
+        .replacen(
+            "</MPD>",
+            &format!("<!--{}--></MPD>", " ".repeat(2 << 20)),
+            1,
+        );
+    std::fs::write(&fx.mpd, &mpd).unwrap();
+    std::fs::write(
+        fx.dir.path().join("a.m3u8"),
+        format!("#EXTM3U\n{}", "#\n".repeat(200)),
+    )
+    .unwrap();
+    std::fs::write(fx.dir.path().join("page.html"), "<html><body/></html>").unwrap();
+    let server = TestServer::start(fx.dir.path().to_path_buf());
+    let to = fx.url(&server).to_string();
+    server.fault("/moved.mpd", Fault::Redirect(to.clone()));
+    let read = |path: &str| {
+        let loc = Location::Url(server.url(path));
+        let s = remote().read_if(&loc, 16 << 20, sniff_mpd).unwrap();
+        (loc, s)
+    };
+    let (loc, s) = read("moved.mpd");
+    assert!(s.whole && s.bytes == mpd.as_bytes());
+    assert_eq!(
+        s.location.as_ref().map(ToString::to_string),
+        Some(to.clone())
+    );
+    let m = open_dash_manifest_bytes(&loc, s, &AtomicBool::new(false)).unwrap();
+    assert_eq!(m.dash().unwrap().location.as_str(), to);
+    assert_eq!(m.location, loc);
+    assert_eq!(requested_paths(&server), ["/moved.mpd", "/manifest.mpd"]);
+    let (_, s) = read("a.m3u8");
+    assert!(!s.whole && s.bytes.starts_with(b"#EXTM3U"));
+    // XML d'une autre racine : lu, puis jugé sur sa racine.
+    let (_, s) = read("page.html");
+    assert!(!ma_dash::is_mpd(&s.bytes));
+    // Fichier local : même réponse.
+    let file = Location::File(fx.mpd.clone());
+    let s = local().read_if(&file, 16 << 20, sniff_mpd).unwrap();
+    assert!(s.whole && s.bytes == mpd.as_bytes() && s.location.is_none());
+    let e = local().read_if(&file, 1 << 20, sniff_mpd).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            IoError::Net {
+                kind: NetErrorKind::TooLarge,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
 }

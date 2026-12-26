@@ -58,7 +58,7 @@ mod source;
 
 pub use client::{
     HttpClient, HttpConfig, HttpMeta, MAX_REDIRECTS, MAX_TEXT_BYTES, MAX_UNRANGED_BYTES, NetError,
-    USER_AGENT,
+    USER_AGENT, Want,
 };
 pub use ma_io::NetErrorKind;
 pub use source::HttpSource;

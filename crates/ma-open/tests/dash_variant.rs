@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use ma_core::{Codec, Family, Param, RapKind, Severity, Unit};
+use ma_core::{Codec, Family, Message, Param, RapKind, Severity, Unit};
 use ma_dash::RepRef;
 use ma_io::{IoError, NetErrorKind};
 use ma_net::{HttpClient, HttpConfig, MAX_UNRANGED_BYTES};
@@ -2251,10 +2251,8 @@ fn sidx_segments_in_reference_order() {
     m.close();
 }
 
-/// `sidx` fils sans référence parmi d'autres (revue T7, N3) : signalé, les autres lus.
-#[covers("DASH.SEG.04")]
-#[test]
-fn empty_child_sidx_is_reported() {
+/// Fichier unique dont l'index de la variante 0 a un `sidx` fils vide.
+fn with_empty_child() -> Env {
     let leaf = SidxLeaf {
         size: 100,
         duration: 90_000,
@@ -2272,6 +2270,14 @@ fn empty_child_sidx_is_reported() {
     let mpd = std::fs::read_to_string(env.path("manifest.mpd")).unwrap();
     let mpd = mpd.replacen("801-912", &format!("801-{}", 800 + top), 1);
     std::fs::write(env.path("manifest.mpd"), mpd).unwrap();
+    env
+}
+
+/// `sidx` fils sans référence parmi d'autres (revue T7, N3) : signalé, les autres lus.
+#[covers("DASH.SEG.04")]
+#[test]
+fn empty_child_sidx_is_reported() {
+    let env = with_empty_child();
     let m = env
         .try_open(&env.manifest(), VariantRef::Variant(0), env.input())
         .unwrap();
@@ -2441,4 +2447,86 @@ fn single_file_rows_start_on_moof() {
     let file: Url = env.server.url("/manifest-stream0.mp4");
     assert!(rows(&*m).iter().all(|r| r.uri == file.as_str()));
     m.close();
+}
+
+/// Constats d'index d'une session qui les rassemble : dits une fois par Representation, que ce
+/// soit l'ouverture ou le contrôle qui lise l'index le premier.
+#[covers("DASH.SEG.04")]
+#[test]
+fn index_findings_said_once_per_session() {
+    const IDS: [&str; 2] = ["dash-sidx-empty-child", "dash-index-not-kept"];
+    for open_first in [true, false] {
+        let mut env = with_empty_child();
+        // Rien n'est gardé : chaque lecture relit, et aurait tout redit.
+        env.indexes = Arc::new(DashIndexes::with_limit(0));
+        let said: Arc<std::sync::Mutex<Vec<Message>>> = Arc::default();
+        let to = Arc::clone(&said);
+        env.indexes
+            .on_finding(Arc::new(move |m| to.lock().unwrap().push(m)));
+        let m = env.manifest();
+        let open = || {
+            let media = env
+                .try_open(&m, VariantRef::Variant(0), env.input())
+                .unwrap();
+            let _ = wait_end(&*media);
+            assert!(
+                messages(&*media)
+                    .iter()
+                    .all(|x| !IDS.contains(&x.id.as_str()))
+            );
+        };
+        let control = || {
+            ma_open::ott::DashControl::run(
+                &m,
+                &ma_open::ott::ControlOptions::default(),
+                &env.indexes,
+                &env.resolver,
+                &AtomicBool::new(false),
+                &mut |e| {
+                    if let ma_open::ott::ControlEvent::Message(m) = e {
+                        said.lock().unwrap().push(m);
+                    }
+                },
+            );
+        };
+        if open_first {
+            open();
+        }
+        control();
+        open();
+        control();
+        let said = said.lock().unwrap();
+        for (id, of) in [(IDS[0], 1), (IDS[1], 1)] {
+            let found: Vec<_> = said
+                .iter()
+                .filter(|x| x.id == id && x.params.contains(&("variant", Param::UInt(0))))
+                .collect();
+            assert_eq!(found.len(), of, "{id}, ouverture d'abord : {open_first}");
+        }
+    }
+}
+
+/// Index illisible : dit une fois, la Representation reste ouvrable (sans table) à chaque fois.
+#[covers("DASH.SEG.04", "DASH.SEG.06")]
+#[test]
+fn unreadable_index_said_once_per_session() {
+    let env = edited("dash_single_file", &[("801-912", "0-100")]);
+    let said: Arc<std::sync::Mutex<Vec<Message>>> = Arc::default();
+    let to = Arc::clone(&said);
+    env.indexes
+        .on_finding(Arc::new(move |m| to.lock().unwrap().push(m)));
+    for _ in 0..2 {
+        let m = env.indexed(0);
+        assert!(m.ott().unwrap().table.is_none());
+        assert_eq!(count(&messages(&*m), "dash-index-range-invalid"), 0);
+    }
+    let said = said.lock().unwrap();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].id, "dash-index-range-invalid");
+    assert!(said[0].params.contains(&("variant", Param::UInt(0))));
+    let r = env.manifest().dash().unwrap().variant_reps[0];
+    assert!(matches!(
+        env.indexes.state(r),
+        ma_open::ott::IndexState::Failed(_)
+    ));
 }

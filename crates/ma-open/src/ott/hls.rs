@@ -200,13 +200,21 @@ pub(super) fn base_url(loc: &Location) -> Result<Url, OpenError> {
 /// une playlist demandée en http(s) garde une base http(s) ; toute autre URL finale est refusée
 /// (`ma-net` ne suit déjà que celles-là).
 pub(super) fn final_base(src: &Source, requested: &Url) -> Result<Url, IoError> {
-    let Some(text) = src.final_location() else {
-        return Ok(requested.clone());
+    let refused = |_| IoError::Net {
+        kind: NetErrorKind::Refused,
+        url: shown_url(requested),
     };
+    let last = src.final_location().map(|t| Url::parse(&t)).transpose();
+    final_url(last.map_err(refused)?, requested)
+}
+
+/// [`final_base`] d'une URL finale déjà connue.
+pub(super) fn final_url(last: Option<Url>, requested: &Url) -> Result<Url, IoError> {
     let web = |u: &Url| matches!(u.scheme(), "http" | "https");
-    match Url::parse(&text) {
-        Ok(u) if !web(requested) || web(&u) => Ok(u),
-        _ => Err(IoError::Net {
+    match last {
+        None => Ok(requested.clone()),
+        Some(u) if !web(requested) || web(&u) => Ok(u),
+        Some(_) => Err(IoError::Net {
             kind: NetErrorKind::Refused,
             url: shown_url(requested),
         }),

@@ -39,16 +39,19 @@ pub use events::dash_event_frame;
 pub use model::{Container, DashModel, DashSegments};
 pub use reconstruct::{DashClock, SystemClock, live_window, template_pattern};
 pub use sidx::{
-    DashIndexes, IndexState, MAX_SESSION_INDEX_BYTES, MAX_SIDX_BYTES, MAX_SIDX_DEPTH,
-    MAX_SIDX_FETCHES, SIDX_SEARCH_BYTES, SidxError, SidxIndex, SidxSegment, read_sidx_index,
+    DashIndexes, IndexFindings, IndexState, MAX_SESSION_INDEX_BYTES, MAX_SIDX_BYTES,
+    MAX_SIDX_DEPTH, MAX_SIDX_FETCHES, SIDX_SEARCH_BYTES, SidxError, SidxIndex, SidxSegment,
+    read_sidx_index,
 };
 pub(crate) use variant::open_representation;
-pub use variant::{MatchRule, representation_chain};
+pub use variant::{MatchRule, indexed_segments, representation_chain};
 
-use super::hls::{OttOnly, attach_local_copy, base_url, open_error, read_bytes, report};
+use super::hls::{OttOnly, attach_local_copy, base_url, final_url, open_error, read_bytes, report};
 use super::manifest::{OttFormat, OttManifest, OttMedia, OttRendition, OttVariant};
 use super::{KeyInfo, REFUSED_SCHEME, VariantRef, shown_url};
-use crate::registry::{FormatKind, FormatReader, Input, Location, MediaFile, OpenError, Resolver};
+use crate::registry::{
+    FormatKind, FormatReader, Input, Location, MediaFile, OpenError, ReadIf, Resolver,
+};
 
 /// URI montrées (1er segment de chaque Representation) gardées entières au plus, en tout
 /// (S24) : au-delà, chacune est tronquée à [`SHOWN_URI_TRUNCATED_BYTES`] octets, et un constat
@@ -146,6 +149,46 @@ fn read_mpd(
     }
     let requested = base_url(loc)?;
     let (bytes, location) = read_bytes(loc, &requested, opened, resolver).map_err(open_error)?;
+    from_bytes(loc, bytes, location, cancel)
+}
+
+/// Reconnaît un MPD au début `head` d'une ressource, pour [`Resolver::read_if`] : `Some(false)` dès
+/// que ce ne peut être du XML (HLS, TS, MP4…) ou que les [`crate::PROBE_BYTES`] premiers octets n'ont pas
+/// de racine `MPD` ; `None` tant que la racine n'est pas lue. Un XML plus court d'une autre racine reste
+/// indécis : `ma_dash::is_mpd` juge ce qui a été lu.
+#[must_use]
+pub fn sniff_mpd(head: &[u8]) -> Option<bool> {
+    if ma_dash::is_mpd(head) {
+        return Some(true);
+    }
+    let wide = head.starts_with(&[0xFF, 0xFE]) || head.starts_with(&[0xFE, 0xFF]);
+    let text = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
+    let first = text.iter().find(|b| !b.is_ascii_whitespace());
+    let xml = wide || first.is_none_or(|&b| b == b'<');
+    (!xml || head.len() >= crate::PROBE_BYTES).then_some(false)
+}
+
+/// Modèle d'un MPD déjà lu en entier depuis `loc` ([`Resolver::read_if`] et [`sniff_mpd`]) : aucune
+/// requête (`DASH.LIVE.01`).
+///
+/// # Errors
+/// Celles de [`open_dash_manifest`] qui ne tiennent pas à la lecture.
+pub fn open_dash_manifest_bytes(
+    loc: &Location,
+    read: ReadIf,
+    cancel: &AtomicBool,
+) -> Result<Arc<OttManifest>, OpenError> {
+    let base = final_url(read.location, &base_url(loc)?).map_err(open_error)?;
+    from_bytes(loc, read.bytes, base, cancel)
+}
+
+/// Octets d'un MPD et son emplacement après redirection, dans le modèle OTT commun.
+fn from_bytes(
+    loc: &Location,
+    bytes: Vec<u8>,
+    location: Url,
+    cancel: &AtomicBool,
+) -> Result<Arc<OttManifest>, OpenError> {
     if cancel.load(Ordering::SeqCst) {
         return Err(OpenError::Abandoned);
     }

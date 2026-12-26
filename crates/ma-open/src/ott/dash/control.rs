@@ -39,7 +39,7 @@ mod head;
 mod heads;
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -61,7 +61,10 @@ use self::head::{Deadline, Head, HeadJob, Init, MAX_INIT_BYTES, Reads};
 use self::heads::{Facts, Group, declared_start, ns_to_90k};
 use super::reconstruct::{Cuts, DashClock, PROBE_BUDGET, Phase1, SystemClock};
 use super::sidx::IndexKey;
-use super::variant::{Limits, MAX_SIDX_COMPARISONS, Place, byte_range, not_kept, ticks_ns};
+use super::variant::{
+    Limits, MAX_SIDX_COMPARISONS, Place, byte_range, is_index_finding, not_kept,
+    representation_chain, ticks_ns,
+};
 use super::{
     Capped, Container, DashIndexes, DashModel, DashSegments, IndexState, SidxError, SidxIndex,
     locate, read_sidx_index, situate,
@@ -149,6 +152,7 @@ impl DashControl {
         let finished = run
             .phase1(opts, resolver)
             .and_then(|()| run.scan(opts.only))
+            .map(|()| run.put_first(opts.first))
             .and_then(|()| run.probe(resolver));
         run.finish(finished.is_some());
     }
@@ -408,8 +412,12 @@ impl Run<'_> {
         at.map(|(segs, _)| segs)
     }
 
-    /// Constat de la cible `t`, dans la borne de son message.
+    /// Constat de la cible `t`, dans la borne de son message ; un constat d'index que la session a déjà
+    /// dit n'est ni redit ni compté.
     fn note(&mut self, t: usize, f: &Finding) {
+        if is_index_finding(f.def.id) && !self.indexes.first_time(self.targets[t].r, f.def.id) {
+            return;
+        }
         if self.capped.admit(f.def.id) {
             let msg = situate(self.m, self.targets[t].r, f);
             (self.sink)(ControlEvent::Message(msg));
@@ -601,6 +609,21 @@ impl Run<'_> {
         }
         self.capped_control("segments", skipped, self.max_probes);
         Some(())
+    }
+
+    /// Demande d'abord les index et les segments de la suite de la variante `first` ; l'ordre du MPD
+    /// est gardé pour le reste, et pour les cibles elles-mêmes (la base des groupes n'en dépend pas).
+    fn put_first(&mut self, first: Option<u32>) {
+        let Some(&r) = first.and_then(|v| self.m.variant_reps.get(v as usize)) else {
+            return;
+        };
+        let (chain, _) = representation_chain(self.m, r);
+        let chain: HashSet<RepRef> = chain.into_iter().map(|(r, _)| r).collect();
+        let wanted = |t: &usize| chain.contains(&self.targets[*t].r);
+        self.groups
+            .make_contiguous()
+            .sort_by_key(|(_, all)| !all.iter().any(wanted));
+        self.plain.make_contiguous().sort_by_key(|t| !wanted(t));
     }
 
     /// Range la cible vidéo `t` dans le groupe de son `AdaptationSet`, et compare ses instants

@@ -205,6 +205,7 @@ impl ManifestState {
         let opts = ControlOptions {
             reconstruct_live: reconstruct,
             only: None,
+            first: None,
             align_tolerance_ms: self.control_tolerance_ms,
         };
         let spawned = thread::Builder::new()

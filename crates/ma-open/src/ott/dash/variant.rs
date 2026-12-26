@@ -37,7 +37,7 @@ use super::reconstruct::SystemClock;
 use super::sidx::IndexKey;
 use super::{
     Capped, Container, DashIndexes, DashModel, DashSegments, SidxError, SidxIndex, SidxSegment,
-    read_sidx_index,
+    read_sidx_index, situate,
 };
 use crate::bmff::{BmffExtras, BmffReader};
 use crate::messages::{
@@ -299,6 +299,8 @@ pub(crate) enum PlanError {
     },
     /// Refus à signaler : borne, index incohérent.
     Refused(Box<Message>),
+    /// Index incohérent, déjà dit par la session ([`DashIndexes::on_finding`]).
+    Said,
 }
 
 /// Ce qu'il faut pour lire l'index d'un `SegmentBase`.
@@ -473,6 +475,17 @@ impl Builder<'_> {
     fn note(&mut self, m: Message) {
         if self.capped.admit(m.id) {
             self.out.messages.push(m);
+        }
+    }
+
+    /// Constat d'index de `r` : au rapport de la session, une fois, si elle les rassemble ; sinon au
+    /// plan.
+    fn say(&mut self, r: RepRef, f: &Finding) {
+        let Some(to) = self.source.indexes.findings() else {
+            return self.note(f.to_message());
+        };
+        if self.source.indexes.first_time(r, f.def.id) && self.capped.admit(f.def.id) {
+            to(situate(self.m, r, f));
         }
     }
 
@@ -747,7 +760,7 @@ impl Builder<'_> {
         let known = self.source.indexes.find(r, &key);
         let i = match &known {
             Some(i) => Arc::clone(i),
-            None => Arc::new(self.read_index(file, decl)?),
+            None => Arc::new(self.read_index(file, decl, r)?),
         };
         let spent = self.budget.read(&i);
         spent.map_err(|over| too_many_references(decl, over))?;
@@ -755,19 +768,21 @@ impl Builder<'_> {
             // La clé garde l'URL.
             self.charge(file)?;
             if !self.source.indexes.share(r, key, &i) {
-                self.note(not_kept(self.source.indexes, decl).to_message());
+                self.say(r, &not_kept(self.source.indexes, decl));
             }
             if let Some(f) = i.finding(decl) {
-                self.note(f.to_message());
+                self.say(r, &f);
             }
         }
         Ok(i)
     }
 
+    /// Lecture de l'index de `r` ; un échec est noté dans la session ([`IndexState::Failed`]).
     fn read_index(
-        &self,
+        &mut self,
         file: &Url,
         decl: &ma_dash::SegmentBaseDecl,
+        r: RepRef,
     ) -> Result<SidxIndex, PlanError> {
         let read = read_sidx_index(
             file,
@@ -776,14 +791,21 @@ impl Builder<'_> {
             Some(self.source.files),
             self.cancel,
         );
-        read.map_err(|e| match e {
-            SidxError::Net(NetErrorKind::Cancelled) => PlanError::Cancelled,
-            e => match e.finding(decl) {
-                Some(f) => PlanError::Refused(Box::new(f.to_message())),
-                None => PlanError::Net {
-                    kind: e.net_kind(),
-                    url: shown_url(file),
-                },
+        let e = match read {
+            Ok(i) => return Ok(i),
+            Err(SidxError::Net(NetErrorKind::Cancelled)) => return Err(PlanError::Cancelled),
+            Err(e) => e,
+        };
+        self.source.indexes.fail(r, e.clone());
+        Err(match e.finding(decl) {
+            Some(f) if self.source.indexes.findings().is_some() => {
+                self.say(r, &f);
+                PlanError::Said
+            }
+            Some(f) => PlanError::Refused(Box::new(f.to_message())),
+            None => PlanError::Net {
+                kind: e.net_kind(),
+                url: shown_url(file),
             },
         })
     }
@@ -960,18 +982,21 @@ pub(super) fn bounded_plan(
             PlanError::Refused(msg) => b.note(*msg),
             PlanError::Net { kind, url } => {
                 let (code, status) = error_code(&kind);
-                b.note(finding(
-                    &ma_dash::messages::DASH_INDEX_UNREACHABLE,
-                    Severity::Error,
+                let def = &ma_dash::messages::DASH_INDEX_UNREACHABLE;
+                let f = Finding {
                     pos,
-                    vec![
+                    def,
+                    severity: Severity::Error,
+                    sub_family: ma_dash::messages::sub_family(def),
+                    params: vec![
                         ("error", Param::Text(code.to_owned())),
                         ("status", Param::UInt(status)),
                         ("uri", Param::Text(url)),
                     ],
-                ));
+                };
+                b.say(*r, &f);
             }
-            PlanError::Reported { .. } => {}
+            PlanError::Reported { .. } | PlanError::Said => {}
         }
         b.note(no_match(m, r.period));
         b.out.stopped = true;
@@ -998,6 +1023,10 @@ fn report_ts_protection(manifest: &OttManifest, n: u32, store: &Arc<Store>) -> b
     true
 }
 
+fn net_error(kind: NetErrorKind, url: String) -> OpenError {
+    open_error(IoError::Net { kind, url })
+}
+
 /// Suite de `start` et son plan, message de fin de suite compris.
 fn planned(
     m: &DashModel,
@@ -1021,6 +1050,33 @@ fn is_bound(m: &Message) -> bool {
         ma_dash::messages::DASH_SIDX_REFERENCES_TOO_MANY.id,
     ]
     .contains(&m.id)
+}
+
+/// Constats d'un index, que la session dit une fois par Representation
+/// ([`DashIndexes::on_finding`]).
+pub(super) fn is_index_finding(id: &str) -> bool {
+    use ma_dash::messages as m;
+    [
+        m::DASH_SIDX_EMPTY_CHILD.id,
+        m::DASH_INDEX_RANGE_INVALID.id,
+        m::DASH_INDEX_UNREACHABLE.id,
+        DASH_INDEX_NOT_KEPT.id,
+    ]
+    .contains(&id)
+}
+
+/// Segments de `index` dans la Period de `r` : ceux de son ouverture ([`open_representation`]).
+/// `None` : `r` n'est pas un `SegmentBase`. Coûte une comparaison par référence.
+///
+/// # Panics
+/// Si `r` ne désigne aucune Representation du MPD.
+#[must_use]
+pub fn indexed_segments(m: &DashModel, r: RepRef, index: &SidxIndex) -> Option<u32> {
+    let segs = m.segments(r).ok()?;
+    let duration = m.mpd.periods[r.period as usize].resolved_duration;
+    let limits = Limits::new(segs.base()?, index.timescale, duration);
+    let inside = |s: &&SidxSegment| limits.place(s) != Place::Outside;
+    u32::try_from(index.segments.iter().filter(inside).count()).ok()
 }
 
 /// Constat `dash-index-not-kept` : l'index de `decl` dépasse ce que la session garde.
@@ -1092,13 +1148,11 @@ pub(crate) fn open_representation(
     let extra = input.reconstructed.as_deref();
     let mut plan = match planned(m, start, source, extra, &input.cancel) {
         Ok(p) => p,
-        Err(PlanError::Cancelled) => return Err(OpenError::Abandoned),
-        Err(PlanError::Reported { url }) => {
-            let kind = NetErrorKind::Protocol;
-            return Err(open_error(IoError::Net { kind, url }));
-        }
-        Err(PlanError::Net { kind, url }) => return Err(open_error(IoError::Net { kind, url })),
         Err(PlanError::Refused(msg)) => return only(None, vec![*msg]),
+        Err(PlanError::Said) => return only(None, Vec::new()),
+        Err(PlanError::Cancelled) => return Err(OpenError::Abandoned),
+        Err(PlanError::Reported { url }) => return Err(net_error(NetErrorKind::Protocol, url)),
+        Err(PlanError::Net { kind, url }) => return Err(net_error(kind, url)),
     };
     report(&store, std::mem::take(&mut plan.messages));
 

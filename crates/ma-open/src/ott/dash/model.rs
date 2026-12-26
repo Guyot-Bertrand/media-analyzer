@@ -210,7 +210,7 @@ impl DashModel {
     ///
     /// # Errors
     /// Ceux de [`ma_dash::segments`].
-    pub(crate) fn segments_at(
+    pub fn segments_at(
         &self,
         sg: &mut Segmenter<'_>,
         r: RepRef,
@@ -250,9 +250,18 @@ impl DashModel {
         })
     }
 
+    /// Nature de `r` : celle de son `AdaptationSet`, sinon son `mimeType` effectif.
+    ///
+    /// # Panics
+    /// Si `r` ne désigne aucune Representation du MPD.
+    #[must_use]
+    pub fn kind(&self, r: RepRef) -> ContentKind {
+        rep_kind(self.set(r), self.rep(r))
+    }
+
     /// MPD `type="dynamic"`.
     #[must_use]
-    pub(crate) fn is_live(&self) -> bool {
+    pub fn is_live(&self) -> bool {
         self.mpd.kind == MpdType::Dynamic
     }
 

@@ -165,6 +165,9 @@ pub struct ControlOptions {
     /// Une seule variante (reconstitution à la demande, même VOD) : ni rendus ni contrôles entre
     /// variantes.
     pub only: Option<u32>,
+    /// DASH : variante à analyser d'abord. Les index et les segments de sa suite de Period sont
+    /// demandés avant les autres (l'ordre des lectures seulement : rien n'est écarté).
+    pub first: Option<u32>,
     /// Tolérance de l'alignement des segments (`ott.align_tolerance_ms`) ; 0 : demi-durée
     /// d'image mesurée, [`DEFAULT_ALIGN_TOLERANCE_MS`] si elle est inconnue.
     pub align_tolerance_ms: f64,
@@ -175,6 +178,7 @@ impl Default for ControlOptions {
         ControlOptions {
             reconstruct_live: true,
             only: None,
+            first: None,
             align_tolerance_ms: 0.0,
         }
     }
