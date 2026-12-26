@@ -2148,6 +2148,10 @@ pub fn run_copy(
     let written = sh.written.load(Ordering::SeqCst);
     let total = written.saturating_add(need);
     let limit = budget.allow(written, need);
+    // Annulée pendant la mesure de la place : la permission rendue ne dit rien de la place.
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled(&plan.origin));
+    }
     if total > limit {
         return Err(CopyError::NoSpace {
             written: total,

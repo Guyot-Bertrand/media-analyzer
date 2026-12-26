@@ -1201,6 +1201,57 @@ fn playlists_count_in_byte_budget() {
     ));
 }
 
+/// Budget dont la mesure faite pour les playlists (la 2e demande) est interrompue par une
+/// annulation : il rend alors sa permission précédente, trop petite pour elles.
+struct CancelledWhileMeasured<'a> {
+    asked: AtomicBool,
+    cancel: &'a AtomicBool,
+}
+
+impl CopyBudget for CancelledWhileMeasured<'_> {
+    fn allow(&self, _: u64, _: u64) -> u64 {
+        if self.asked.swap(true, Ordering::SeqCst) {
+            self.cancel.store(true, Ordering::SeqCst);
+            return 0;
+        }
+        NO_LIMIT
+    }
+
+    fn ceiling(&self) -> u64 {
+        NO_LIMIT
+    }
+}
+
+/// Une annulation pendant la mesure de la place des playlists est une annulation, jamais une
+/// place insuffisante ; segments complets gardés, ni playlist ni origine.
+#[ma_trace::covers("NET.DL.02")]
+#[test]
+fn cancel_while_measuring_playlists_is_a_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("s.ts"), vec![0x47u8; 188]).unwrap();
+    std::fs::write(
+        dir.path().join("media.m3u8"),
+        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\ns.ts\n#EXT-X-ENDLIST\n",
+    )
+    .unwrap();
+    let server = TestServer::start(dir.path().to_path_buf());
+    let p = plan(&server, "media.m3u8", &CopyChoice::default());
+    let dest = tempfile::tempdir().unwrap();
+    let cancel = AtomicBool::new(false);
+    let budget = CancelledWhileMeasured {
+        asked: AtomicBool::new(false),
+        cancel: &cancel,
+    };
+    let r = run_copy(&client(), &p, dest.path(), 1, &budget, &cancel, &|_| {});
+    assert!(cancel.load(Ordering::SeqCst), "playlists mesurées");
+    assert!(
+        matches!(r, Err(CopyError::Net(ref e)) if e.kind == ma_io::NetErrorKind::Cancelled),
+        "{r:?}"
+    );
+    let host = host_dir(dest.path(), &server);
+    assert_eq!(walk(dest.path()), [host.join("s.ts")]);
+}
+
 /// Budget sans borne qui note le sort de chaque fichier créé.
 #[derive(Default)]
 struct FileLog(Mutex<Vec<(&'static str, PathBuf)>>);
