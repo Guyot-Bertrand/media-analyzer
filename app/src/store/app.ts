@@ -179,6 +179,27 @@ export function manifestSession(s: Pick<AppState, "variantRequest" | "sessionId"
 }
 
 /**
+ * Demande de la vue Manifeste gardée quand la session `next` remplace la courante : celle d'un MPD,
+ * tant que les sessions viennent du même (analyse, annulation, retour, échec). Même objet, même
+ * `nonce` : elle n'est ni rejouée ni perdue. HLS : `null`, la vue suit la variante analysée.
+ */
+function keptTarget(s: Pick<AppState, "manifestTarget" | "variantRequest" | "sessionId">, next: SessionId | null): ManifestTarget | null {
+  const last = s.manifestTarget;
+  // `chosen` et `path` ne viennent que d'un MPD.
+  if (last === null || next === null || (last.chosen === null && last.path === null)) return null;
+  return manifestSession({ variantRequest: s.variantRequest, sessionId: next }) === manifestSession(s) ? last : null;
+}
+
+/**
+ * Demande d'analyse réglée (`request`). La session courante peut n'en être pas issue (fichier ouvert
+ * avant la réponse) : la demande gardée pour elle dans la vue Manifeste est alors oubliée.
+ */
+function settledRequest(s: AppState, request: VariantRequest | null): Partial<AppState> {
+  const same = manifestSession({ variantRequest: request, sessionId: s.sessionId }) === manifestSession(s);
+  return same ? { variantRequest: request } : { variantRequest: request, manifestTarget: null };
+}
+
+/**
  * Variante dont l'analyse attend sa reconstitution, ou `null`. Jamais « analysée » avant que la
  * session soit prête.
  */
@@ -271,7 +292,10 @@ export interface AppState {
    * (`gotoWait.ts`) ; propre à la session.
    */
   gotoPending: GotoPending | null;
-  /** Playlist et ligne de la vue Manifeste ; `null` : celle par défaut (variante analysée, sinon maître). */
+  /**
+   * Playlist et ligne de la vue Manifeste ; `null` : celle par défaut (variante analysée, sinon maître).
+   * MPD : gardée par les sessions qui viennent du même (`keptTarget`).
+   */
   manifestTarget: ManifestTarget | null;
   /** Filtre du rapport par ligne de manifeste, ou `null` ; propre à la session (`ReportTable/reveal.ts`). */
   reportLine: ReportLine | null;
@@ -568,6 +592,8 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
    * zéro (la demande servie est remise à `null`, la suivante doit rester nouvelle).
    */
   let segmentsNonce = 0;
+  /** Numéro des demandes de la vue Manifeste : de même, la vue reste montée d'une session à l'autre. */
+  let manifestNonce = 0;
   /**
    * Demande d'analyse (`analyze_variant`, `analyze_rendition`) ou de reconstitution (`reconstruct`)
    * d'une variante ou d'un rendu.
@@ -589,12 +615,12 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     return sent.then(
       (id) => {
         set((cur) =>
-          cur.variantRequest?.from === from ? { variantRequest: { ...cur.variantRequest, session: id } } : {},
+          cur.variantRequest?.from === from ? settledRequest(cur, { ...cur.variantRequest, session: id }) : {},
         );
       },
       (e: unknown) => {
         // Refus : la demande d'avant, qui a mené à la session courante, reprend sa place.
-        set((cur) => (cur.variantRequest?.from === from ? { variantRequest: before } : {}));
+        set((cur) => (cur.variantRequest?.from === from ? settledRequest(cur, before) : {}));
         throw e;
       },
     );
@@ -678,7 +704,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
       set((cur) => {
         const last = cur.manifestTarget;
         const kept = line === null ? chosen : (last?.chosen ?? null);
-        return { manifestTarget: { playlist, line, path, chosen: kept, nonce: (last?.nonce ?? 0) + 1 } };
+        return { manifestTarget: { playlist, line, path, chosen: kept, nonce: ++manifestNonce } };
       });
     },
 
@@ -706,9 +732,9 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
                 session: r.session,
                 variant: r.previous?.kind === "variant" ? r.previous.index : null,
               });
-        set((cur) => (cur.variantRequest === back ? { variantRequest: { ...back, session: id } } : {}));
+        set((cur) => (cur.variantRequest === back ? settledRequest(cur, { ...back, session: id }) : {}));
       } catch (e) {
-        set((cur) => (cur.variantRequest === back ? { variantRequest: r } : {}));
+        set((cur) => (cur.variantRequest === back ? settledRequest(cur, r) : {}));
         throw e;
       }
     },
@@ -736,9 +762,9 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
                 session,
                 variant: r.previous?.kind === "variant" ? r.previous.index : null,
               });
-        set((cur) => (cur.variantRequest === back ? { variantRequest: { ...back, session: id } } : {}));
+        set((cur) => (cur.variantRequest === back ? settledRequest(cur, { ...back, session: id }) : {}));
       } catch (e) {
-        set((cur) => (cur.variantRequest === back ? { variantRequest: r } : {}));
+        set((cur) => (cur.variantRequest === back ? settledRequest(cur, r) : {}));
         throw e;
       }
     },
@@ -756,7 +782,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
           const fresh = e.session !== s.sessionId;
           const prev = fresh ? null : s.session;
           set({
-            ...(fresh ? sessionReset() : {}),
+            ...(fresh ? { ...sessionReset(), manifestTarget: keptTarget(s, e.session) } : {}),
             sessionId: e.session,
             session: {
               session: e.session,
@@ -850,7 +876,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
       }
       const progress = fileProgress(snap.session);
       if (fresh) {
-        set({ ...sessionReset(), sessionId: id, session: snap.session, jobs, lifecycle, ...progress });
+        set({ ...sessionReset(), manifestTarget: keptTarget(s, id), sessionId: id, session: snap.session, jobs, lifecycle, ...progress });
       } else {
         const known = s.session;
         // État de la session : le plus avancé (un `ready` vu par un événement n'est pas écrasé

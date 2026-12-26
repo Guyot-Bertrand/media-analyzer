@@ -145,13 +145,14 @@ export function MpdView({ manifest, compact = false }: { manifest: StructureNode
     return at < 0 ? null : at;
   }, [activeState, owner, rows]);
   /** « Afficher la suite » actionné : la première ligne de la page lue en prendra la place. */
-  const [resume, setResume] = useState<{ index: number; from: number } | null>(null);
+  const [resume, setResume] = useState<{ rep: string; index: number; from: number } | null>(null);
   const setActive = (index: number): void => {
     const row = rows[index];
     if (row !== undefined) setActiveState({ owner, row, index });
     setResume(null);
   };
-  if (resume !== null && (computed.value?.next ?? 0) > resume.from) {
+  const repKey = rep === null ? "" : playlistKey(rep.ref);
+  if (resume !== null && resume.rep === repKey && (computed.value?.next ?? 0) > resume.from) {
     const at = rows.findIndex((r) => r.type === "segment" && r.segment.rank >= resume.from);
     setActive(at < 0 ? Math.min(resume.index, rows.length - 1) : at);
   }
@@ -224,7 +225,7 @@ export function MpdView({ manifest, compact = false }: { manifest: StructureNode
   /** Page suivante, demandée depuis la ligne `i`. */
   const more = (i: number): void => {
     computed.more();
-    setResume({ index: i, from: computed.value?.next ?? 0 });
+    setResume({ rep: repKey, index: i, from: computed.value?.next ?? 0 });
   };
   const activate = (i: number, key: string): void => {
     const r = rows[i];
@@ -410,7 +411,7 @@ export function MpdView({ manifest, compact = false }: { manifest: StructureNode
       q.status === "error"
         ? { error: q.error, retry: () => setAttempt((a) => a + 1) }
         : computed.error !== null
-          ? { error: computed.error, retry: computed.retry }
+          ? { error: computed.error, retry: computed.more }
           : countsQuery.status === "error"
             ? { error: countsQuery.error, retry: () => setCountsAttempt((a) => a + 1) }
             : null;

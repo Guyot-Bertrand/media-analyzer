@@ -8,6 +8,9 @@ import { FakeTransport } from "../../test/fakeTransport";
 import { computedPage, mpdLine, syntheticDashTree, syntheticMpdSource, syntheticMpdText, type DashOptions } from "../../test/fixtures/syntheticDash";
 import { syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { renderWithApp } from "../../test/render";
+import { AppShell } from "../AppShell/AppShell";
+import { OpenFlowProvider } from "../OpenDialog/openFlow";
+import { SettingsFlowProvider } from "../SettingsDialog/settingsFlow";
 import { ManifestView } from "./ManifestView";
 import { mpdRows, wrapOf } from "./mpd";
 import { XmlLexer, type XmlKind } from "./xml";
@@ -520,8 +523,9 @@ describe("manifest view of an MPD", () => {
     key("Home");
     uncheck();
     act(() => store.getState().showManifest(MASTER, null, null, { type: "variant", variant: 0 }));
-    await waitFor(() => expect(requests(transport)).toHaveLength(3));
     await settle();
+    // Déjà lue : rien n'est relu.
+    expect(requests(transport)).toHaveLength(2);
     expect(scrollTop()).toBe(0);
     // Recochée : les segments reviennent, la vue ne bouge pas.
     uncheck();
@@ -615,60 +619,189 @@ describe("manifest view of an MPD", () => {
     expect(firstRow()).toHaveAttribute("data-rank", "200");
   }, 20_000);
 
-  test("another session of the same MPD keeps the segments in view while and after they are read again", async () => {
-    covers("UI.DASH.MANIFEST.01");
-    const { store, transport, gate, held } = await v720();
+  /**
+   * Coque entière, v1080 analysée, bloc v720 choisi dans l'arbre : chaque demande d'analyse ouvre une
+   * session (2, 3…) dont le test émet les événements, comme le moteur ; l'arbre est relu par session.
+   */
+  async function analysisShell() {
+    viewport = 10 * 22;
+    const held: (() => void)[] = [];
+    const gate = { hold: false };
+    const analyzed = new Map<number, number | null>([[1, 0]]);
+    const ready = new Set([1]);
+    let last = 1;
+    const transport = engine()
+      .on("computed_segments", async (r) => {
+        const ok = { type: "ready" as const, session: r.session, value: await pages(r) };
+        return gate.hold ? new Promise((resolve) => held.push(() => resolve(ok))) : ok;
+      })
+      // Session en attente : l'arbre du manifeste, sans rien d'analysé.
+      .on("structure", (r) => ({
+        type: "ready",
+        session: r.session,
+        value: syntheticDashTree({ live: false, analyzed: ready.has(r.session) ? (analyzed.get(r.session) ?? null) : null }),
+      }))
+      .on("session", () => syntheticReadySession(last))
+      .on("analyze_variant", (r) => {
+        analyzed.set(++last, r.variant ?? null);
+        return last;
+      })
+      .on("select_video", (r) => ({ session: r.session, value: null }));
+    const { store } = renderWithApp(
+      <OpenFlowProvider>
+        <SettingsFlowProvider>
+          <AppShell />
+        </SettingsFlowProvider>
+      </OpenFlowProvider>,
+      { transport, prefs: { hidden: { structure: false, data: true, report: true } }, state: READY },
+    );
+    const emit = (session: number, state: "opening" | "ready"): Promise<void> =>
+      act(async () => {
+        if (state === "ready") ready.add(session);
+        last = Math.max(last, session);
+        transport.emit({ type: "session", session, state, error: null });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    const node = (id: string): HTMLElement => {
+      const el = screen.getAllByTestId("tree-row").find((x) => x.dataset["node"] === id);
+      if (el === undefined) throw new Error(`nœud ${id} absent`);
+      return el;
+    };
+    await waitFor(() => expect(node("variant:1")).toBeInTheDocument());
+    fireEvent.click(await waitFor(() => document.getElementById("tab-manifest") as HTMLElement));
+    await waitFor(() => expect(requests(transport)).toHaveLength(1));
+    fireEvent.click(node("variant:1"));
+    await waitFor(() => expect(plain(screen.queryByTestId("mf-block")?.textContent)).toContain("v720"));
+    act(() => grid().focus());
+    const read = (): (number | undefined)[][] => requests(transport).map((r) => [r.session, r.variant, r.from]);
+    return { store, transport, held, gate, emit, node, read };
+  }
+  /** Deuxième page lue, vue sur le segment 150 ; rend la vérification que rien n'a bougé. */
+  async function atSegment150(): Promise<() => void> {
     moreOnTop();
-    scrollTo(scrollTop() - 2 * 22);
     key("Enter");
     await waitFor(() => expect(active()).toHaveAttribute("data-rank", "100"));
-    // Vue au milieu de la deuxième page, ligne active plus haut.
-    scrollTo(scrollTop() + 52 * 22);
+    scrollTo(scrollTop() + 50 * 22);
     const top = scrollTop();
     const still = (): void => {
-      expect(scrollTop()).toBe(top);
       expect(firstRow()).toHaveAttribute("data-rank", "150");
+      expect(scrollTop()).toBe(top);
     };
     still();
-    gate.hold = true;
-    const analyzed = (session: number): void =>
-      act(() => store.setState({
-        sessionId: session,
-        session: syntheticReadySession(session),
-        variantRequest: { from: session - 1, origin: 1, variant: 1, session, previous: null, kind: "analysis", action: "analyze" },
-      }));
-    const read = (session: number): number[] => requests(transport).filter((r) => r.session === session).map((r) => r.from);
-    analyzed(2);
+    return still;
+  }
+  const PAGES_READ = [[1, 0, 0], [1, 1, 0], [1, 1, 100]];
+
+  test("analyzing the Representation looked at leaves its segments in place, read once", async () => {
+    covers("UI.DASH.MANIFEST.01");
+    const e = await analysisShell();
+    const still = await atSegment150();
+    fireEvent.click(screen.getByTestId("tree-analyze-variant"));
     still();
-    await waitFor(() => expect(held).toHaveLength(1));
+    await e.emit(2, "opening");
     still();
-    // Relecture en erreur : les segments déjà lus restent ; relancée, elle reprend tout ce qui était lu.
-    await answer(held[0]?.fail);
+    await e.emit(2, "ready");
+    await waitFor(() => expect(e.node("variant:1")).toHaveAttribute("aria-current", "true"));
     still();
-    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Réessayer" }));
-    await waitFor(() => expect(held).toHaveLength(2));
-    await answer(held[1]?.release);
+    expect(e.read()).toEqual(PAGES_READ);
+    // Un message du rapport mène ensuite à sa ligne, une fois.
+    const period = mpdLine(SOURCE, "<Period");
+    act(() => e.store.getState().showManifest(MASTER, period, "MPD/Period[0]"));
+    await waitFor(() => expect(active()).toHaveAttribute("data-line", String(period)));
+    scrollTo(0);
+    await settle();
+    expect(scrollTop()).toBe(0);
+    // Une autre analyse ne rejoue pas ce saut ; la suite se lit dans la session courante.
+    fireEvent.click(e.node("variant:1"));
+    await waitFor(() => expect(active()).toBe(screen.getByTestId("mf-block")));
+    moreOnTop();
+    key("Enter");
+    await waitFor(() => expect(e.read()).toEqual([...PAGES_READ, [2, 1, 200]]));
+    // Une Representation déjà lue revient sans être relue.
+    fireEvent.click(e.node("variant:0"));
+    await waitFor(() => expect(plain(screen.queryByTestId("mf-block")?.textContent)).toContain("v1080"));
+    expect(e.read()).toHaveLength(4);
+  }, 20_000);
+
+  test("cancelling the analysis of the Representation looked at leaves its segments in place too", async () => {
+    covers("UI.DASH.MANIFEST.01", "DASH.VAR.04");
+    const e = await analysisShell();
+    const still = await atSegment150();
+    fireEvent.click(screen.getByTestId("tree-analyze-variant"));
+    await e.emit(2, "opening");
     still();
-    await waitFor(() => expect(held).toHaveLength(3));
-    await answer(held[2]?.release);
+    fireEvent.click(await screen.findByTestId("tree-analyze-cancel"));
+    await e.emit(3, "opening");
     still();
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(read(2)).toEqual([0, 0, 100]);
-    // Suite demandée pendant une autre relecture : lue avec elle, à la place du bouton.
-    analyzed(3);
-    await waitFor(() => expect(held).toHaveLength(4));
+    await e.emit(3, "ready");
+    await waitFor(() => expect(e.node("variant:0")).toHaveAttribute("aria-current", "true"));
+    still();
+    expect(e.read()).toEqual(PAGES_READ);
+  }, 20_000);
+
+  test("a page being read when the session changes is asked again to the new one; another MPD starts afresh", async () => {
+    covers("UI.DASH.MANIFEST.01");
+    const e = await analysisShell();
     moreOnTop();
     const button = scrollTop();
+    e.gate.hold = true;
     key("Enter");
-    for (let k = 3; k < 6; k++) {
-      await waitFor(() => expect(held).toHaveLength(k + 1));
-      await answer(held[k]?.release);
-    }
-    expect(read(3)).toEqual([0, 100, 200]);
+    await waitFor(() => expect(e.held).toHaveLength(1));
+    fireEvent.click(screen.getByTestId("tree-analyze-variant"));
+    await e.emit(2, "opening");
+    await waitFor(() => expect(e.read()).toEqual([...PAGES_READ, [2, 1, 100]]));
+    // Réponse de la session d'avant : ignorée. Celle de la nouvelle : à la place du bouton.
+    await answer(e.held[0]);
+    expect(firstRow()).toBe(screen.getByTestId("mf-more"));
+    await e.emit(2, "ready");
+    await answer(e.held[1]);
+    expect(firstRow()).toHaveAttribute("data-rank", "100");
+    expect(active()).toHaveAttribute("data-rank", "100");
     expect(scrollTop()).toBe(button);
-    expect(firstRow()).toHaveAttribute("data-rank", "200");
-    expect(active()).toHaveAttribute("data-rank", "200");
+    expect(e.read()).toHaveLength(4);
+    // Session ouverte par l'utilisateur, sans demande d'analyse : ni choix, ni page, ni place gardés.
+    e.gate.hold = false;
+    await e.emit(50, "opening");
+    await e.emit(50, "ready");
+    await waitFor(() => expect(document.getElementById("tab-manifest")).not.toBeNull());
+    fireEvent.click(document.getElementById("tab-manifest") as HTMLElement);
+    await waitFor(() => expect(lines().length).toBeGreaterThan(1));
+    expect(e.store.getState().manifestTarget).toBeNull();
+    expect(scrollTop()).toBe(0);
+    expect(screen.getByTestId("mf-computed-note")).toBeInTheDocument();
+    fireEvent.click(e.node("variant:1"));
+    await waitFor(() => expect(e.read().slice(4)).toEqual([[50, 1, 0]]));
   }, 20_000);
+
+  test("an index read after the Representation was chosen: its segments appear", async () => {
+    covers("UI.DASH.MANIFEST.01", "DASH.SEG.04");
+    const transport = engine();
+    const { store, rerender } = renderWithApp(<ManifestView manifest={tree({ rep: { index_pending: true, segments: null } })} />, { transport, state: READY });
+    act(() => store.getState().showManifest(MASTER, null, null, { type: "variant", variant: 1 }));
+    await waitFor(() => expect(plain(screen.getByTestId("mf-computed-note").textContent)).toContain("v720"));
+    expect(requests(transport)).toHaveLength(0);
+    rerender(<ManifestView manifest={tree()} />);
+    await waitFor(() => expect(plain(screen.queryByTestId("mf-block")?.textContent)).toContain("v720"));
+    expect(requests(transport)).toHaveLength(1);
+  });
+
+  test("nothing to compute when first asked: asked again from the start when the Representation is chosen again", async () => {
+    covers("UI.DASH.MANIFEST.01", "DASH.SEG.04");
+    let known = false;
+    const transport = engine(undefined, (r) => (r.variant === 1 && !known ? computedPage(r, { anchor_line: 0, total: 0 }) : pages(r)));
+    const { store } = renderWithApp(<ManifestView manifest={tree()} />, { transport, state: READY });
+    const choose = (variant: number): void => act(() => store.getState().showManifest(MASTER, null, null, { type: "variant", variant }));
+    choose(1);
+    await waitFor(() => expect(requests(transport).at(-1)?.variant).toBe(1));
+    await settle();
+    expect(screen.queryByTestId("mf-block")).toBeNull();
+    known = true;
+    choose(0);
+    await waitFor(() => expect(plain(screen.queryByTestId("mf-block")?.textContent)).toContain("v1080"));
+    choose(1);
+    await waitFor(() => expect(requests(transport).at(-1)).toMatchObject({ variant: 1, from: 0 }));
+    await waitFor(() => expect(plain(screen.queryByTestId("mf-block")?.textContent)).toContain("v720"));
+  });
 
   test("an audio Representation has its segments too; a text one says why it has none", async () => {
     covers("UI.DASH.MANIFEST.01", "DASH.SEG.02");

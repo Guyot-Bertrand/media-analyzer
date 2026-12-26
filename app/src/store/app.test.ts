@@ -63,6 +63,54 @@ function memoryStorage(): Storage {
 }
 
 describe("app store", () => {
+  test("what the Manifest view of an MPD shows survives the sessions of its analyses, nothing else does", async () => {
+    covers("UI.DASH.MANIFEST.01", "DASH.VAR.04");
+    const { t, state } = engine(syntheticReadySession(1));
+    let answers: number[] = [2, 3];
+    t.on("analyze_variant", () => answers.shift() ?? 0);
+    const store = makeStore(t);
+    const opened = async (session: number, as: "opening" | "ready" | "failed"): Promise<void> => {
+      state.session = syntheticReadySession(session);
+      t.emit({ type: "session", session, state: as, error: as === "failed" ? { type: "io", message: "" } as never : null });
+      await settle();
+    };
+    await opened(1, "ready");
+    const master = { type: "master" } as const;
+    store.getState().showManifest(master, null, null, { type: "variant", variant: 1 });
+    store.getState().showManifest(master, 7, "MPD/Period[0]");
+    const shown = store.getState().manifestTarget;
+    // Analyse, échec, retour : la même demande, au même numéro (ni perdue, ni rejouée).
+    await store.getState().analyzeVariant(1, { kind: "variant", index: 0 });
+    await opened(2, "opening");
+    expect(store.getState().manifestTarget).toBe(shown);
+    await opened(2, "failed");
+    await store.getState().leaveFailedVariant();
+    await opened(3, "opening");
+    await opened(3, "ready");
+    expect(store.getState().manifestTarget).toBe(shown);
+    // Session ouverte par l'utilisateur ; la demande suivante reste nouvelle pour la vue.
+    await opened(4, "opening");
+    expect(store.getState().manifestTarget).toBeNull();
+    store.getState().showManifest(master, null, null, { type: "variant", variant: 1 });
+    expect(store.getState().manifestTarget?.nonce).toBeGreaterThan(shown?.nonce ?? 0);
+    // Ouverte pendant qu'une demande attend sa réponse : la réponse dit que ce n'est pas la sienne.
+    let answer: (id: number) => void = () => undefined;
+    t.on("analyze_variant", () => new Promise<number>((resolve) => (answer = resolve)));
+    const asked = store.getState().analyzeVariant(1, null);
+    await opened(6, "opening");
+    answer(5);
+    await asked;
+    expect(store.getState().manifestTarget).toBeNull();
+    // HLS : la vue suit la variante analysée, comme avant.
+    answers = [7];
+    t.on("analyze_variant", () => answers.shift() ?? 0);
+    await opened(6, "ready");
+    store.getState().showManifest(master, 7);
+    await store.getState().analyzeVariant(1, null);
+    await opened(7, "opening");
+    expect(store.getState().manifestTarget).toBeNull();
+  });
+
   test("events from another session are ignored", async () => {
     const { t } = engine(syntheticOpeningSession(2));
     const store = makeStore(t);
