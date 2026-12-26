@@ -401,6 +401,7 @@ TS : une passe de `PacketScanner` sur les seuls paquets de la vidéo ; instants 
 - [ ] `clean_corpus_no_timing_error_or_warning` sur toutes les entrées `clean`, réparties en groupes parallèles. Pour chaque message sur un flux de FFmpeg : preuve par la simulation naïve, écrite dans le document de mesures ; vrai défaut : l'entrée quitte la liste saine de cette règle ; sinon, corriger.
 - [ ] `every_rule_has_a_faulty_case` : chaque règle du catalogue est levée par une entrée ou un test nommé.
 - [ ] Cibles `timing` (`ArrivalMap`, règles) et `buffers` (tous les modèles, `restore` compris), 60 s chacune ensemble ; porte complète à la Tâche 18.
+- [ ] Campagne complète `timeout 7200 cargo xtask measure` sur toutes les exigences `measure` de M8 et du MVP, reportée de M8d (la 0.9.1 est sortie sans elle) ; PERF.MP4.OPEN.01 jugé au seuil de l'option B.
 - [ ] Banc `PERF.TIMING.01`, 3 tours : indexation, passe des buffers contre TR 101 290, redessin d'une fenêtre. Seuil manqué : optimiser, sinon présenter le chiffre au porteur sans changer le seuil.
 - [ ] e2e : ouvrir `ts_drift_660`, aller au défaut suivant, au graphe, puis à l'image. Commit par sujet.
 
@@ -411,9 +412,9 @@ TS : une passe de `PacketScanner` sur les seuls paquets de la vidéo ; instants 
 - [ ] CI complète (`timeout 2700 xvfb-run -a cargo xtask ci`), porte de fuzz complète, `cargo xtask trace` ; exigences couvertes à `implemented`.
 - [ ] Bilan au porteur ; fusion locale.
 
-### Task 19: version unique de fin de M8
+### Task 19: version complète de fin de M8
 
-Déplacée du plan M8d (décision du porteur du 2026-12-26) : une seule version pour M8b, M8c, M8d, M8e et M8f, après la relecture globale.
+Déplacée du plan M8d (décision du porteur du 2026-12-26) : la version complète de M8, après la relecture globale. Une 0.9.1 légère, sans campagne de mesures, sort avant, à la fin de M8d (Tâche 20 du plan M8d).
 
 **Fichiers :** créer `docs/versions/<x>.md` (proposé : 0.10.0) ; modifier les fichiers de version (workspace, `app/package.json`, configuration Tauri, `fuzz/Cargo.lock`), `README.md`, `docs/INSTALL.md`, `docs/05-feuille-de-route-mvp.md` (M8 fait).
 
