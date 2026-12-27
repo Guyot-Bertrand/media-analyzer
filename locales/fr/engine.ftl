@@ -1061,6 +1061,20 @@ vid-pass-au-cut = Conformité vidéo : { $count ->
    *[other] { $count } images contiennent plus de { $limit } unités (la première : image { $first }). Seules les { $limit } premières de chacune ont été contrôlées
 }.
 vid-pass-sequences-cut = Conformité vidéo : les paramètres de la vidéo changent au moins { $limit } fois. Les images à partir de l'image { $first } n'ont pas été contrôlées.
+vid-pass-encrypted = Contrôle vidéo : la piste { $track } est chiffrée. Ses images ne sont ni lues ni contrôlées.
+vid-pass-segments-unreachable = Contrôle vidéo incomplet : { $count ->
+    [one] { $count } image (image { $first }) n'a pas été contrôlée
+   *[other] { $count } images (la première : image { $first }) n'ont pas été contrôlées
+}, car { $segments ->
+    [one] le segment { $number } ne peut plus être téléchargé
+   *[other] { $segments } segments ne peuvent plus être téléchargés (le premier : segment { $number })
+} : { $error ->
+    [status] le serveur a répondu par le statut HTTP { $status }
+    [timeout] délai dépassé
+    [protocol] réponse invalide ou incomplète
+    [too-large] segment trop grand
+   *[unreachable] serveur injoignable
+}. Relancez le contrôle quand le serveur répond de nouveau.
 vid-order-aud = { $reason ->
     [repeat] Deuxième AUD dans la même access unit (unité n° { $rank })
     [inside] AUD (unité n° { $rank }) suivie d'une slice qui n'est pas la 1re de son image : soit l'AUD coupe cette image en deux, soit le début de l'image manque

@@ -446,7 +446,8 @@ pub(crate) fn decode_params(mut s: &str) -> Option<Vec<(String, Param)>> {
 
 /// Colonnes lues par [`read_message`], dans l'ordre.
 pub(crate) const MESSAGE_COLUMNS: &str = "seq, id, severity, family, sub_family, offset, pid, \
-     decode_idx, params, run, packet, program, arrival, cause_ind, cause_packet, arrival_source";
+     decode_idx, params, run, packet, program, arrival, cause_ind, cause_packet, arrival_source, \
+     track";
 
 fn bad_column(col: usize, what: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
@@ -498,6 +499,7 @@ pub(crate) fn read_message(r: &Row<'_>) -> rusqlite::Result<StoredMessage> {
             .get::<_, Option<i64>>(15)?
             .map(|c| arrival_source_of(c).ok_or_else(|| bad_column(15, "origine de l'arrivée")))
             .transpose()?,
+        track: r.get(16)?,
     })
 }
 
@@ -523,6 +525,7 @@ fn to_stored(seq: u64, run: RunId, m: &Message) -> StoredMessage {
         arrival: m.arrival,
         cause: m.cause,
         arrival_source: m.arrival_source,
+        track: m.track,
     }
 }
 

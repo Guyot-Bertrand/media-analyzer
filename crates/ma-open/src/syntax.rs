@@ -70,6 +70,7 @@ use std::time::Duration;
 
 use crate::bmff::{BmffAuSource, BmffSample};
 use crate::es_file::{AU_TOO_LARGE, EsAuInfo, EsAuSource, read_full};
+use crate::pass_reader::{PassReader, SEGMENT_UNREACHABLE};
 
 /// Échec d'une requête de [`SyntaxAccess`].
 #[derive(Debug, thiserror::Error)]
@@ -132,6 +133,9 @@ pub struct FrameData {
     /// HEVC : tiles de l'image.
     pub tiles: Option<TileGrid>,
 }
+
+/// Octets d'un paquet TS au plus (204 : avec parité).
+const PACKET_MAX: u64 = 204;
 
 /// Intervalle de consultation de l'annulation pendant l'attente du verrou du parcours de POC,
 /// tenu par un autre appel.
@@ -533,6 +537,12 @@ impl SequenceFacts {
     }
 }
 
+/// Octets du fichier que la lecture de l'entrée `au` d'un TS peut toucher : paquet de fin compris.
+pub(crate) fn ts_range(au: &AuInfo) -> (u64, u64) {
+    let last = PACKET_MAX.saturating_add(au.end.packet_offset);
+    (au.start.packet_offset, last)
+}
+
 /// `au` porte un SPS et un PPS (MPEG-2 : un en-tête de séquence).
 pub(crate) fn has_sets(codec: Codec, au: &[u8]) -> bool {
     let (mut sps, mut pps) = (false, codec == Codec::Mpeg2);
@@ -555,6 +565,8 @@ pub struct SyntaxAccess {
     track: u32,
     source: Source,
     bytes: Bytes,
+    /// Passe de contrôle : un segment qu'elle a perdu rend ses images illisibles, sans l'arrêter.
+    pass: Option<Arc<PassReader>>,
     store: Arc<Store>,
     /// AU lues par cet accès.
     reads: AtomicU64,
@@ -575,6 +587,7 @@ impl SyntaxAccess {
             track,
             source,
             bytes: Bytes::Nav,
+            pass: None,
             store,
             reads: AtomicU64::new(0),
             walk: Mutex::new(None),
@@ -618,6 +631,23 @@ impl SyntaxAccess {
     pub(crate) fn background(mut self, reader: Arc<dyn ReadAt>) -> SyntaxAccess {
         self.bytes = Bytes::Background(reader);
         self
+    }
+
+    /// [`Self::background`] pour la passe de contrôle qui lit par `reader`.
+    pub(crate) fn checked(mut self, reader: &Arc<PassReader>) -> SyntaxAccess {
+        self.pass = Some(Arc::clone(reader));
+        self.background(Arc::clone(reader) as Arc<dyn ReadAt>)
+    }
+
+    /// Échec `e` d'une lecture de fond de `[from, to)` : dans un segment perdu par la passe, l'entrée
+    /// est seulement illisible (`InvalidData`).
+    fn unread(&self, e: IoError, range: (u64, u64)) -> AuReadError {
+        io_read_error(match &self.pass {
+            None => e,
+            Some(p) => p
+                .absorb(e, range)
+                .map_or_else(|e| e, |_| IoError::InvalidData(SEGMENT_UNREACHABLE)),
+        })
     }
 
     /// Codec de la piste (celui de sa 1re partie si un nouvel init en change :
@@ -870,7 +900,7 @@ impl SyntaxAccess {
         match (&self.source, placed) {
             (Source::Bmff(s), Placed::Bmff(sample)) => s
                 .read_background(reader, sample, buf)
-                .map_err(io_read_error),
+                .map_err(|e| self.unread(e, (sample.offset, sample.end()))),
             (Source::Ts(s), Placed::Ts(au)) => {
                 s.check_au(au).map_err(io_read_error)?;
                 s.index()
@@ -882,7 +912,7 @@ impl SyntaxAccess {
                         Err(e)
                     })
                     .map(|()| None)
-                    .map_err(io_read_error)
+                    .map_err(|e| self.unread(e, ts_range(au)))
             }
             (Source::Es(s), Placed::Es(au)) => {
                 s.check_au(au).map_err(io_read_error)?;

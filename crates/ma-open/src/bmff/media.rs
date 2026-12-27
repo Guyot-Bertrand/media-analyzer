@@ -137,10 +137,12 @@ use super::fragment_only::{FragmentOnly, MAX_LONE_TRACKS, suggest_for};
 use super::fragments::{FragmentList, FragmentRow};
 use super::head::{EntryConf, MAX_HEAD_UNITS, Span, head_of, run_end, window_end};
 use super::index::{BmffIndex, BmffSample, EntryBuilder, MAX_PENDING, TrackConf};
+use super::pass::BmffFile;
 use super::reader::{BmffKind, BmffReader};
 use super::report::{TrackNames, to_message};
 use super::source::BmffAuSource;
 use super::tracks::{EventTrack, Follower, OtherPlan, classify};
+use crate::check::SyntaxAnalysis;
 use crate::es_file::{Direct, PANICKED, Sinks, Worker, read_full};
 use crate::messages::{
     MP4_CODEC_UNSUPPORTED, MP4_ENCRYPTED, MP4_EVENT_BYTES_CAPPED, MP4_EVENT_SAMPLE_INVALID,
@@ -527,6 +529,7 @@ pub(super) fn video_conf(track: &Track) -> Result<TrackConf, [u8; 4]> {
             let conf = EntryConf {
                 // Sans codec lu : inutilisable, son codec n'est jamais consulté.
                 codec: c.unwrap_or(Codec::H264),
+                timescale: track.timescale,
                 length_size,
                 params,
                 config_offset: e.config_offset.unwrap_or(e.offset),
@@ -706,6 +709,12 @@ pub(super) struct Ahead<'t> {
     pub(super) tables_taken: u64,
     /// Échantillons de la fenêtre au plus.
     pub(super) cap: usize,
+    /// Dernier échantillon de fragment reçu : fin de son temps de décodage, sa durée, sa période, sa
+    /// ligne de temps.
+    prev: Option<(u64, u32, u32, Timeline)>,
+    /// Rangs des échantillons devant lesquels il en manque ([`BmffSample::AFTER_GAP`]), pas encore
+    /// rendus.
+    pub(super) gaps: VecDeque<u64>,
 }
 
 impl<'t> Ahead<'t> {
@@ -726,6 +735,8 @@ impl<'t> Ahead<'t> {
             pushed: 0,
             tables_taken: 0,
             cap: AHEAD,
+            prev: None,
+            gaps: VecDeque::new(),
         }
     }
 
@@ -826,6 +837,9 @@ impl<'t> Ahead<'t> {
                 self.queued = 0;
                 break;
             }
+            if self.iter.is_none() && self.gap_before(&s, period, timeline) {
+                self.gaps.push_back(rank);
+            }
             let pts = timeline.common(s.dts, s.cts_offset);
             while self.mins.back().is_some_and(|&(_, p)| p >= pts) {
                 self.mins.pop_back();
@@ -835,6 +849,18 @@ impl<'t> Ahead<'t> {
             self.pts.push_back(pts);
             self.periods.push_back(period);
         }
+    }
+
+    /// Des échantillons manquent devant `s`, de la même période que le précédent : son temps de
+    /// décodage dépasse la fin de celui-ci de plus d'une demi-durée (un `tfdt` arrondi s'en écarte
+    /// de quelques tics).
+    fn gap_before(&mut self, s: &Sample, period: u32, timeline: Timeline) -> bool {
+        let end = s.dts.saturating_add(u64::from(s.duration));
+        let old = self.prev.replace((end, s.duration, period, timeline));
+        old.is_some_and(|(due, duration, p, t)| {
+            let late = s.dts.saturating_sub(due);
+            p == period && t == timeline && late > 0 && late > u64::from(duration / 2)
+        })
     }
 
     /// Échantillons de la fenêtre traitables maintenant : tous, sauf le dernier connu tant que
@@ -855,6 +881,9 @@ impl<'t> Ahead<'t> {
         if self.mins.front().is_some_and(|&(r, _)| r == self.first) {
             self.mins.pop_front();
         }
+        if self.gaps.front() == Some(&self.first) {
+            self.gaps.pop_front();
+        }
         self.first += 1;
         Some((s, p, period))
     }
@@ -874,6 +903,7 @@ struct HeadAt<'s> {
     period: u32,
     ahead_min: Option<i64>,
     base: u64,
+    after_gap: bool,
 }
 
 /// Piste vidéo en cours d'indexation : état, découpeur, lecture anticipée, repère.
@@ -974,8 +1004,9 @@ impl TrackPass {
         }
     }
 
-    /// Détail de l'échantillon `s`, de rang `k`, de période `period` (drapeaux des tables).
-    fn sample(&self, k: u64, s: &Sample, period: u32) -> BmffSample {
+    /// Détail de l'échantillon `s`, de rang `k`, de période `period` (drapeaux des tables) ;
+    /// `after_gap` : il en manque devant lui.
+    fn sample(&self, k: u64, s: &Sample, period: u32, after_gap: bool) -> BmffSample {
         let encrypted = self.conf.entry(s.entry).is_some_and(|e| e.encrypted);
         // Entrée inutilisable ou au-delà de 16 bits : 0 (aucune entrée, AU refusée).
         let entry = if self.conf.entry(s.entry).is_some() && s.entry <= 0xFFFF {
@@ -993,6 +1024,7 @@ impl TrackPass {
             chunk_or_fragment: s.chunk,
             flags: u32::from(s.sync)
                 | if encrypted { BmffSample::ENCRYPTED } else { 0 }
+                | if after_gap { BmffSample::AFTER_GAP } else { 0 }
                 | (entry << 16),
         }
     }
@@ -1474,6 +1506,15 @@ impl Pass<'_> {
                 break;
             }
             let end = run_end(&vr.ahead.samples.make_contiguous()[..avail], 0, remote);
+            // Rangs, dans la série, des échantillons devant lesquels il en manque.
+            let first = vr.ahead.first;
+            let gaps: Vec<u64> = vr
+                .ahead
+                .gaps
+                .iter()
+                .map(|r| r - first)
+                .take_while(|&j| j < end as u64)
+                .collect();
             let run: Vec<(Sample, i64, u32)> = (0..end).filter_map(|_| vr.ahead.pop()).collect();
             vr.tp.tables_end = vr.ahead.tables_taken;
             vr.tp.max_pts = run.iter().fold(vr.tp.max_pts, |m, r| m.max(r.1));
@@ -1507,13 +1548,14 @@ impl Pass<'_> {
             if !vr.ahead.ended {
                 vr.tp.lookahead = vr.tp.lookahead.min(vr.ahead.backlog());
             }
-            for ((s, pts, period), ahead_min) in run.iter().zip(after) {
+            for (j, ((s, pts, period), ahead_min)) in (0u64..).zip(run.iter().zip(after)) {
                 let at = HeadAt {
                     s,
                     pts: *pts,
                     period: *period,
                     ahead_min,
                     base,
+                    after_gap: gaps.contains(&j),
                 };
                 if let Some(codec) = vr.tp.other_codec(s.entry) {
                     self.change_codec(vr, codec)?;
@@ -2424,7 +2466,7 @@ impl Pass<'_> {
                 let same = |x: &EntryConf| {
                     (x.codec, x.length_size, &x.params, x.encrypted, x.usable)
                         == (e.codec, e.length_size, &e.params, e.encrypted, e.usable)
-                        && x.hdr == e.hdr
+                        && (x.timescale, &x.hdr) == (e.timescale, &e.hdr)
                 };
                 let k = match merged.entries.iter().position(same) {
                     Some(k) => k + 1,
@@ -2503,10 +2545,11 @@ impl Pass<'_> {
             pts,
             period,
             ahead_min,
+            after_gap,
             ..
         } = *at;
         let k = tp.next_rank();
-        let sample = tp.sample(k, s, period);
+        let sample = tp.sample(k, s, period, after_gap);
         let entry = tp.conf.entry(s.entry).filter(|_| s.entry <= 0xFFFF);
         let params = entry.is_some_and(|e| !e.params.is_empty());
         let meta = AuMeta {
@@ -2559,9 +2602,10 @@ impl Pass<'_> {
             period,
             ahead_min,
             base,
+            after_gap,
         } = *at;
         let k = tp.next_rank();
-        let sample = tp.sample(k, s, period);
+        let sample = tp.sample(k, s, period, after_gap);
         let conf = Arc::clone(&tp.conf);
         let entry = conf.entry(s.entry).filter(|_| s.entry <= 0xFFFF);
         let params = entry.is_some_and(|e| !e.params.is_empty());
@@ -3622,6 +3666,8 @@ pub struct BmffMedia {
     closed: AtomicBool,
     /// Lecteur des passes de fond (accès de fond à la syntaxe).
     background: Arc<dyn ReadAt>,
+    /// Contrôle de syntaxe et de conformité à la demande.
+    syntax: Arc<SyntaxAnalysis>,
     /// Segments et décomptes des pistes lus par l'alignement.
     facts: ma_align::FactsCache,
     fragments: Arc<FragmentList>,
@@ -3655,6 +3701,14 @@ pub(crate) struct BmffExtras {
 }
 
 impl BmffMedia {
+    /// Le média vient d'un serveur (HTTP, variante d'un manifeste) : le lire en entier le télécharge. Un
+    /// fichier d'un partage réseau monté n'en est pas.
+    #[must_use]
+    pub fn downloaded(&self) -> bool {
+        let src = self.io.source();
+        !matches!(src, Source::File(_)) && src.locality() == Locality::Remote
+    }
+
     /// Lance l'indexation de `input` (forme `kind`) sur `store`, réglages de `reader`.
     pub(crate) fn start(
         input: Input,
@@ -3769,6 +3823,18 @@ impl BmffMedia {
             }
         };
         let direct: Arc<dyn ReadAt> = Arc::new(Direct(Arc::clone(&io)));
+        let background = background(reader.background_reader.as_ref(), direct);
+        let file = BmffFile {
+            index: Arc::clone(&index),
+            io: Arc::clone(&io),
+            health: Arc::clone(&health),
+        };
+        let syntax = Arc::new(SyntaxAnalysis::bmff(
+            reader.syntax,
+            file,
+            Arc::clone(&background),
+            kept_table.clone(),
+        ));
         BmffMedia {
             kind,
             index,
@@ -3777,7 +3843,8 @@ impl BmffMedia {
             cancel,
             worker: Mutex::new(worker),
             closed: AtomicBool::new(false),
-            background: background(reader.background_reader.as_ref(), direct),
+            background,
+            syntax,
             facts: ma_align::FactsCache::default(),
             fragments,
             session: extras.as_ref().map(|x| Arc::clone(&x.session)),
@@ -3984,6 +4051,8 @@ impl MediaFile for BmffMedia {
         if let Some(session) = &self.session {
             session.store(true, Ordering::SeqCst);
         }
+        // Avant la suppression de la base : le fil du contrôle s'arrête à l'entrée suivante.
+        self.syntax.stop();
         self.index.store().discard();
     }
 
@@ -4007,7 +4076,7 @@ impl MediaFile for BmffMedia {
         let Some(s) = self.index.sample_on(ReadLane::Nav, video, decode_idx)? else {
             return Ok(None);
         };
-        let ts = u64::from(conf.timescale);
+        let ts = u64::from(conf.timescale_of(&s));
         let dts = i128::from(s.dts_raw);
         Ok(Some(FrameInfo {
             entry,
@@ -4049,6 +4118,12 @@ impl MediaFile for BmffMedia {
             source,
             Arc::clone(self.index.store()),
         )))
+    }
+
+    /// Fichier sans vidéo lue (audio seul, fragment seul) : rien à contrôler.
+    fn syntax_analysis(&self) -> Option<Arc<SyntaxAnalysis>> {
+        let empty = self.index.pass_ended() && self.index.videos().is_empty();
+        (!empty).then(|| Arc::clone(&self.syntax))
     }
 
     fn syntax_background(&self, video: u32) -> Option<Arc<SyntaxAccess>> {

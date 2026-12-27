@@ -64,7 +64,8 @@ const PARAM_BITS: [ParamSet; 8] = [
 ///
 /// `flags` : bit 0, synchrone d'après les tables (`stss`) ; bit 1, chiffré (`sinf`) ; bit 2,
 /// jeux de l'entrée insérés devant l'AU (échantillon synchrone dont l'entrée a des jeux : la
-/// lecture de l'AU et l'analyse des têtes à l'indexation voient les mêmes octets) ; bit 3, sous-titres CEA-608/708 ; bits 8 à 15, unités de paramètres portées
+/// lecture de l'AU et l'analyse des têtes à l'indexation voient les mêmes octets) ; bit 3, sous-titres CEA-608/708 ; bit 4, des échantillons manquent
+/// juste avant lui ([`BmffSample::AFTER_GAP`]) ; bits 8 à 15, unités de paramètres portées
 /// ([`BmffSample::params`]) ; bits 16 à 31, `sample_description_index` ([`BmffSample::entry`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BmffSample {
@@ -88,6 +89,9 @@ impl BmffSample {
     pub const ENCRYPTED: u32 = 1 << 1;
     pub const INSERTED: u32 = 1 << 2;
     pub const CAPTIONS: u32 = 1 << 3;
+    /// fMP4 : trou dans les temps de décodage devant l'échantillon (échantillons écartés, coupés
+    /// par une borne, ou fragment absent).
+    pub const AFTER_GAP: u32 = 1 << 4;
 
     /// Synchrone d'après les tables (`stss`).
     #[must_use]
@@ -109,6 +113,12 @@ impl BmffSample {
     #[must_use]
     pub fn captions(&self) -> bool {
         self.flags & Self::CAPTIONS != 0
+    }
+
+    /// Des échantillons de la piste manquent juste avant lui ([`Self::AFTER_GAP`]).
+    #[must_use]
+    pub fn after_gap(&self) -> bool {
+        self.flags & Self::AFTER_GAP != 0
     }
 
     /// Unités de paramètres portées par l'AU convertie (jeux insérés compris).
@@ -203,6 +213,12 @@ impl TrackConf {
     /// Piste chiffrée : une de ses entrées l'est (`sinf`).
     pub(crate) fn encrypted(&self) -> bool {
         self.entries.iter().any(|e| e.encrypted)
+    }
+
+    /// Timescale de l'échantillon `s` : celui de l'init de son entrée.
+    pub(crate) fn timescale_of(&self, s: &BmffSample) -> u32 {
+        self.entry(s.entry())
+            .map_or(self.timescale, |e| e.timescale)
     }
 }
 

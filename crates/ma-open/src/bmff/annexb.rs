@@ -92,7 +92,7 @@ pub(crate) fn to_annex_b_with(
 
 /// Unités à longueur préfixée de `sample`, dans l'ordre (unités vides sautées) : plage de chaque
 /// unité ; `Err` à la 1re longueur hors de l'échantillon.
-fn each_unit(
+pub(crate) fn each_unit(
     sample: &[u8],
     length_size: u8,
     mut f: impl FnMut(Range<usize>),

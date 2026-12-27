@@ -268,6 +268,7 @@ impl TsReader {
             self.syntax,
             file.sources(),
             Arc::clone(&reader),
+            extras.ott.as_ref().and_then(|o| o.table.clone()),
         ));
         Ok(Box::new(TsMedia {
             file,
@@ -1072,6 +1073,7 @@ mod tests {
             Launch::OnDemand,
             ts.sources(),
             ts.reader(),
+            None,
         ));
         let media = TsMedia {
             file: ts,
@@ -1182,6 +1184,7 @@ mod tests {
             Launch::OnDemand,
             ts.sources(),
             Arc::clone(&reader),
+            None,
         ));
         let media = TsMedia {
             file: ts,

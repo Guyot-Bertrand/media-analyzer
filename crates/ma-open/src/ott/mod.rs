@@ -89,7 +89,7 @@ pub use hls::{
     HLS_READER, HlsReader, MAX_MANIFEST_SEGMENTS, MAX_MANIFEST_TEXT_BYTES, MAX_MEDIA_PLAYLISTS,
     SEGMENTS_SUB_FAMILY, VARIANT_SUB_FAMILY, manifest_media, open_manifest,
 };
-pub(crate) use hls::{LostSegments, open_single_fmp4, open_variant, report};
+pub(crate) use hls::{LostSegments, error_code, open_single_fmp4, open_variant, report};
 pub use ma_dash::{
     AdaptationSet, AddressingKind, ContentKind, DashError, DateTime as MpdTime, EventStream,
     MAX_MPD_BYTES, Period as MpdPeriod, Pos as MpdPos, RepRef, SegmentInfoDecl, is_mpd,
@@ -101,6 +101,9 @@ pub use reconstruct::{
     reconstruct, reconstruct_variant,
 };
 pub use segmented::{Identity, SegmentTransform, SegmentedSource};
+#[cfg(test)]
+pub(crate) use table::Fixed;
+pub(crate) use table::Piece;
 pub use table::{
     DashSeg, InitPlan, InitRow, KeyInfo, SegmentMarks, SegmentOrigin, SegmentPlan, SegmentRow,
     SegmentState, SegmentTable,

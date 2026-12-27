@@ -67,6 +67,8 @@ pub struct SyntaxEvents {
     codec: Codec,
     track: u32,
     pid: Option<u16>,
+    /// `track_ID` posé sur les messages (MP4 ; voir [`SyntaxEvents::on_track`]).
+    on_track: Option<u32>,
     serial_base: u32,
     /// Plus grand `serial` (décalé) rendu, plus 1.
     next_serial: u32,
@@ -85,6 +87,7 @@ impl SyntaxEvents {
             codec,
             track,
             pid,
+            on_track: None,
             serial_base: 0,
             next_serial: 0,
             waiting: VecDeque::new(),
@@ -92,6 +95,25 @@ impl SyntaxEvents {
             messages: Vec::new(),
             rows: Vec::new(),
         }
+    }
+
+    /// Pose la piste (`Message::on_track`) sur les messages : contrôle d'un MP4, où plusieurs
+    /// vidéos peuvent être en faute.
+    #[must_use]
+    pub fn on_track(mut self) -> SyntaxEvents {
+        self.on_track = Some(self.track);
+        self
+    }
+
+    /// `m` avec le PID ou la piste de la file.
+    fn owned(&self, mut m: Message) -> Message {
+        if let Some(pid) = self.pid {
+            m = m.pid(pid);
+        }
+        if let Some(track) = self.on_track {
+            m = m.on_track(track);
+        }
+        m
     }
 
     /// Décale les numéros d'ordre des jeux à venir (PID qui revient : nouveau découpeur).
@@ -174,10 +196,7 @@ impl SyntaxEvents {
     fn release(&mut self, w: Waiting, frame: Option<u32>, row_idx: u32, cause: Option<Cause>) {
         match w {
             Waiting::Fault { f, at } => {
-                let mut m = fault_message(self.codec, &f);
-                if let Some(pid) = self.pid {
-                    m = m.pid(pid);
-                }
+                let mut m = self.owned(fault_message(self.codec, &f));
                 if let Some(d) = frame {
                     m = m.frame(d);
                 }
@@ -215,16 +234,14 @@ impl SyntaxEvents {
         if count == 0 {
             return;
         }
-        let mut m = Message::new(
+        let m = Message::new(
             &SYNTAX_EVENTS_LOST,
             Severity::Warning,
             Family::Syntax,
             sub_family(self.codec),
         )
         .param("count", Param::UInt(count));
-        if let Some(pid) = self.pid {
-            m = m.pid(pid);
-        }
+        let m = self.owned(m);
         self.messages.push(m);
     }
 

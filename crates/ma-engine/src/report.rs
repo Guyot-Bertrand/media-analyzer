@@ -344,16 +344,17 @@ impl<'a> Locator<'a> {
 
     fn frame(&mut self, m: &StoredMessage) -> Result<Option<FrameRef>, ApiError> {
         let located = if self.ts.is_none() {
-            // MP4 : la piste du message (paramètre `track`) si c'est une vidéo ; ES brut et MP4 à
-            // une vidéo : sa piste unique.
-            let track = (m.family == Family::Mp4)
-                .then(|| {
-                    m.params.iter().find_map(|(k, v)| match v {
-                        ma_core::Param::UInt(n) if k == "track" => u32::try_from(*n).ok(),
-                        _ => None,
-                    })
+            // MP4 : la piste du message (sinon, son paramètre `track`) si c'est une vidéo ; ES brut
+            // et MP4 à une vidéo : sa piste unique.
+            let named = || {
+                m.params.iter().find_map(|(k, v)| match v {
+                    ma_core::Param::UInt(n) if k == "track" => u32::try_from(*n).ok(),
+                    _ => None,
                 })
-                .flatten()
+            };
+            let track = m
+                .track
+                .or_else(|| (m.family == Family::Mp4).then(named).flatten())
                 .filter(|t| self.videos.contains(t));
             match (track, self.videos.as_slice()) {
                 (Some(t), _) => m.decode_idx.map(|d| (t, d)),

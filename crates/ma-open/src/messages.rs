@@ -824,6 +824,18 @@ pub(crate) const PASS_SEQUENCES_CUT: MsgDef = MsgDef {
     params: &["limit", "first"],
 };
 
+/// Contrôle vidéo : piste chiffrée, dont aucune image n'est lue.
+pub(crate) const PASS_ENCRYPTED: MsgDef = MsgDef {
+    id: "vid-pass-encrypted",
+    params: &["track"],
+};
+/// Contrôle vidéo : images dont le segment n'est plus joignable (absent du cache, et le serveur ne le
+/// donne plus) ; `number`, `error`, `status` : 1er segment perdu, sa cause, comme `ott-segment-lost`.
+pub(crate) const PASS_SEGMENTS_UNREACHABLE: MsgDef = MsgDef {
+    id: "vid-pass-segments-unreachable",
+    params: &["count", "first", "segments", "number", "error", "status"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -932,6 +944,8 @@ pub const MESSAGES: &[MsgDef] = &[
     PASS_AU_SKIPPED,
     PASS_AU_CUT,
     PASS_SEQUENCES_CUT,
+    PASS_ENCRYPTED,
+    PASS_SEGMENTS_UNREACHABLE,
 ];
 
 #[cfg(test)]

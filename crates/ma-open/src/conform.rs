@@ -14,18 +14,29 @@
 //!   `MAX_SEQUENCES`, les images ne se rattachent plus à une séquence connue et ne sont pas jugées.
 //!
 //! Une règle qui n'a pas pu être jugée est gardée avec sa raison (table `unjudged`) : celles du
-//! `Checker` ([`ma_conform::Why`]) et celles de la passe ([`SKIPPED`], [`CUT`], [`TOO_MANY`],
-//! [`NO_FACTS`], [`DAMAGED`]).
+//! `Checker` ([`ma_conform::Why`]) et celles de la passe ([`SKIPPED`], [`UNREACHABLE`], [`CUT`],
+//! [`TOO_MANY`], [`NO_FACTS`], [`DAMAGED`], [`ENCRYPTED`]).
+//!
+//! Un nouvel init (HLS, DASH, fMP4) peut changer le codec de la piste : chaque codec a son `Checker`.
+//!
+//! **Jeux hors bande** (`avcC`, `hvcC`) : donnés au `Checker` par `parameters`, jamais comme des unités
+//! de l'image. Après une image marquée `discontinuity`, ceux en vigueur lui sont redonnés avant la
+//! suivante : le `Checker` ne sait pas sinon qu'ils valent encore.
 
 use ma_conform::{
     AuInput, Checker, ConfRule, Enabled, Finding, MAX_AU_UNITS, Needs, RULES, SubFamily,
     TrackContext, Wrapping, fact_of_syntax_rule, rule,
 };
 use ma_core::facts::{FactId, HdrNature, MAX_SEQUENCES, Sequence};
-use ma_core::{Codec, Family, Message, MessageSink, MsgDef, Param, RapKind, Severity};
+use ma_core::{Codec, Family, Message, MessageSink, MsgDef, Param, ParamKind, RapKind, Severity};
+use ma_es::StoredParam;
 use ma_store::{StoreSink, Verdict};
 
-use crate::messages::{PASS_AU_CUT, PASS_AU_SKIPPED, PASS_SEQUENCES_CUT};
+use crate::messages::{
+    PASS_AU_CUT, PASS_AU_SKIPPED, PASS_ENCRYPTED, PASS_SEGMENTS_UNREACHABLE, PASS_SEQUENCES_CUT,
+};
+use crate::ott::error_code;
+use crate::pass_reader::LostSegment;
 use crate::syntax::{SequenceFacts, SyntaxAccess, SyntaxError};
 
 /// Sous-famille des messages de la passe elle-même.
@@ -42,6 +53,34 @@ const NO_FACTS: &str = "no_facts";
 /// des octets de la séquence ont été perdus : la règle s'est tue sur les images abîmées, ou n'a pas de
 /// faits sûrs à juger.
 const DAMAGED: &str = "damaged";
+/// des images de la séquence sont dans un segment qui n'est plus joignable ;
+const UNREACHABLE: &str = "segment_unreachable";
+/// la piste est chiffrée : aucune de ses images n'est lue.
+const ENCRYPTED: &str = "encrypted";
+
+/// D'où vient la piste, et ce qui la désigne dans un message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Carrier {
+    Ts(u16),
+    /// ES brut : une seule vidéo, rien à désigner.
+    Raw,
+    /// MP4, MOV, fMP4 : `track_ID`.
+    Bmff(u32),
+}
+
+impl Carrier {
+    fn wrapping(self) -> Wrapping {
+        match self {
+            Carrier::Ts(_) => Wrapping::Ts,
+            Carrier::Raw => Wrapping::Raw,
+            Carrier::Bmff(_) => Wrapping::Other,
+        }
+    }
+
+    fn is_ts(self) -> bool {
+        matches!(self, Carrier::Ts(_))
+    }
+}
 
 /// Position d'une entrée dans le fichier.
 #[derive(Debug, Clone, Copy)]
@@ -62,6 +101,15 @@ pub(crate) struct Read {
     pub lost: bool,
     /// Une nouvelle base de temps commence à l'entrée.
     pub new_time_base: bool,
+}
+
+/// Jeux de paramètres reçus hors des octets d'une entrée (NAL sans code de début).
+#[derive(Debug, Default)]
+pub(crate) struct Sets {
+    /// Avant elle.
+    pub before: Vec<Vec<u8>>,
+    /// Ceux en vigueur après elle, si la base ne peut plus les dire : une perte a pu en changer.
+    pub after: Option<Vec<Vec<u8>>>,
 }
 
 /// Constat déjà envoyé, dans l'ordre de [`Checker::counts`].
@@ -85,20 +133,55 @@ impl Skipped {
     }
 
     /// Le message qui les dit ; `None` : aucune.
-    pub fn message(&self, pid: Option<u16>) -> Option<Message> {
+    pub fn message(&self, of: Carrier) -> Option<Message> {
         let (idx, place) = self.first?;
         let params = [
             ("count", Param::UInt(self.count)),
             ("first", Param::UInt(idx.into())),
         ];
-        Some(info(&PASS_AU_SKIPPED, pid, (idx, place), params))
+        Some(info(&PASS_AU_SKIPPED, of, (idx, place), params))
+    }
+}
+
+/// Entrées d'une piste dont le segment n'est plus joignable.
+#[derive(Default)]
+pub(crate) struct Unreachable {
+    images: Skipped,
+    /// Le 1er segment perdu, le dernier vu, et leur nombre.
+    first: Option<LostSegment>,
+    last: Option<u32>,
+    segments: u64,
+}
+
+impl Unreachable {
+    pub fn add(&mut self, idx: u32, place: Place, lost: LostSegment) {
+        self.images.add(idx, place);
+        if self.last.replace(lost.index) != Some(lost.index) {
+            self.segments += 1;
+        }
+        self.first.get_or_insert(lost);
+    }
+
+    /// Le message qui les dit, avec la cause de la 1re perte ; `None` : aucune.
+    pub fn message(&self, of: Carrier) -> Option<Message> {
+        let ((idx, place), lost) = (self.images.first?, self.first.as_ref()?);
+        let (error, status) = error_code(&lost.kind);
+        let params = [
+            ("count", Param::UInt(self.images.count)),
+            ("first", Param::UInt(idx.into())),
+            ("segments", Param::UInt(self.segments)),
+            ("number", Param::UInt(lost.number)),
+            ("error", Param::Text(error.into())),
+            ("status", Param::UInt(status)),
+        ];
+        Some(info(&PASS_SEGMENTS_UNREACHABLE, of, (idx, place), params))
     }
 }
 
 /// Message de la passe elle-même.
 fn info<const N: usize>(
     def: &MsgDef,
-    pid: Option<u16>,
+    of: Carrier,
     at: (u32, Place),
     params: [(&'static str, Param); N],
 ) -> Message {
@@ -106,28 +189,69 @@ fn info<const N: usize>(
     for (name, value) in params {
         m = m.param(name, value);
     }
-    located(m, pid, at)
+    located(m, of, at)
 }
 
-fn located(m: Message, pid: Option<u16>, (idx, place): (u32, Place)) -> Message {
-    let mut m = m.at(place.offset).frame(idx);
-    if let Some(pid) = pid {
-        m = m.pid(pid);
-    }
+fn located(m: Message, of: Carrier, (idx, place): (u32, Place)) -> Message {
+    let mut m = owned(m, of).at(place.offset).frame(idx);
     if let Some(n) = place.packet {
         m = m.packet(n);
     }
     m
 }
 
+fn owned(m: Message, of: Carrier) -> Message {
+    match of {
+        Carrier::Ts(pid) => m.pid(pid),
+        Carrier::Raw => m,
+        Carrier::Bmff(track) => m.on_track(track),
+    }
+}
+
+/// Règles qu'une piste peut enfreindre, hors de celles qui ne lisent que les faits si `stream`.
+fn rules(of: Carrier, enabled: Enabled, stream: bool) -> impl Iterator<Item = &'static ConfRule> {
+    let of_ts = |r: &ConfRule| matches!(r.sub, SubFamily::Systems | SubFamily::Dvb);
+    RULES.iter().copied().filter(move |r| {
+        enabled.has(r.sub) && (of.is_ts() || !of_ts(r)) && !(stream && r.needs == Needs::Params)
+    })
+}
+
+/// Piste chiffrée `track` : aucune image lue, aucune règle jugée ; le dit.
+pub(crate) fn encrypted(
+    (track, of): (u32, Carrier),
+    enabled: Option<Enabled>,
+    sink: &mut StoreSink,
+) {
+    let m = Message::new(&PASS_ENCRYPTED, Severity::Info, Family::Video, SUB_FAMILY)
+        .param("track", Param::UInt(track.into()));
+    sink.push(owned(m, of));
+    for r in enabled.into_iter().flat_map(|e| rules(of, e, false)) {
+        sink.unjudged(track, 0, r.def.id, ENCRYPTED);
+    }
+}
+
+fn checker(codec: Codec, of: Carrier, enabled: Enabled) -> Checker {
+    let ctx = TrackContext {
+        codec,
+        wrapping: of.wrapping(),
+        descriptors: None,
+        dovi: None,
+    };
+    Checker::new(&ctx, enabled)
+}
+
 /// Conformité d'une piste.
+#[allow(clippy::struct_excessive_bools)] // marques indépendantes
 pub(crate) struct Conform {
     track: u32,
-    /// `None` : ES brut.
-    pid: Option<u16>,
+    of: Carrier,
     enabled: Enabled,
     access: SyntaxAccess,
     checker: Checker,
+    /// Codec du `Checker` : celui des images en cours.
+    codec: Codec,
+    /// Le `Checker` n'a encore ouvert aucune séquence.
+    fresh: bool,
     sequences: Vec<Sequence>,
     /// Images à partir d'ici : jamais jugées (trop de séquences).
     end: Option<u32>,
@@ -138,11 +262,13 @@ pub(crate) struct Conform {
     /// L'entrée précédente n'a pas été jugée.
     resume: bool,
     skipped: Skipped,
-    /// Dernière séquence dont une entrée a été dite sautée, coupée, abîmée ([`Self::missed`]).
-    said: [Option<u32>; 3],
-    /// Position de la 1re entrée coupée, et entrées coupées vues.
-    cut: Option<Place>,
+    unreachable: Unreachable,
+    /// Dernière séquence dont une entrée a été dite non jugée, par raison ([`Self::missed`]).
+    said: Vec<(&'static str, u32)>,
+    /// 1re entrée coupée ; entrées coupées vues par le `Checker` en cours, et par les précédents.
+    cut: Option<(u32, Place)>,
     cuts: u64,
+    old_cuts: u64,
     found: Vec<Finding>,
     sent: Vec<Sent>,
     /// 1ers constats de la séquence précédente (leurs comptes peuvent encore croître) et de celle en
@@ -158,7 +284,7 @@ impl Conform {
     /// délimiter ses séquences.
     pub fn new(
         access: SyntaxAccess,
-        (track, pid): (u32, Option<u16>),
+        (track, of): (u32, Carrier),
         enabled: Enabled,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Conform, SyntaxError> {
@@ -169,18 +295,14 @@ impl Conform {
         } else {
             None
         };
-        let ts = pid.is_some();
-        let ctx = TrackContext {
-            codec: access.codec(),
-            wrapping: if ts { Wrapping::Ts } else { Wrapping::Raw },
-            descriptors: None,
-            dovi: None,
-        };
+        let codec = access.codec();
         Ok(Conform {
             track,
-            pid,
+            of,
             enabled,
-            checker: Checker::new(&ctx, enabled),
+            checker: checker(codec, of, enabled),
+            codec,
+            fresh: true,
             access,
             sequences: s.list,
             end,
@@ -188,9 +310,11 @@ impl Conform {
             unread: false,
             resume: false,
             skipped: Skipped::default(),
-            said: [None; 3],
+            unreachable: Unreachable::default(),
+            said: Vec::new(),
             cut: None,
             cuts: 0,
+            old_cuts: 0,
             found: Vec::new(),
             sent: Vec::new(),
             previous: 0,
@@ -205,29 +329,84 @@ impl Conform {
         u32::try_from(self.next.saturating_sub(1)).unwrap_or(u32::MAX)
     }
 
-    /// Règles que la piste peut enfreindre, hors de celles qui ne lisent que les faits si `stream`.
-    fn rules(&self, stream: bool) -> impl Iterator<Item = &'static ConfRule> + use<> {
-        let (enabled, ts) = (self.enabled, self.pid.is_some());
-        let of_ts = |r: &ConfRule| matches!(r.sub, SubFamily::Systems | SubFamily::Dvb);
-        RULES.iter().copied().filter(move |r| {
-            enabled.has(r.sub) && (ts || !of_ts(r)) && !(stream && r.needs == Needs::Params)
-        })
-    }
-
     /// Dit les règles de la séquence `seq` non jugées, pour la raison `why`.
     fn not_judged(&self, seq: u32, stream: bool, why: &'static str, sink: &mut StoreSink) {
-        for r in self.rules(stream) {
+        for r in rules(self.of, self.enabled, stream) {
             sink.unjudged(self.track, seq, r.def.id, why);
         }
     }
 
     /// Une entrée de la séquence en cours n'a pas été lue, ou pas en entier : dit une fois que les
     /// règles du flux y sont incomplètes.
-    fn missed(&mut self, kind: usize, why: &'static str, sink: &mut StoreSink) {
+    fn missed(&mut self, why: &'static str, sink: &mut StoreSink) {
         let seq = self.sequence();
-        if self.said[kind].replace(seq) != Some(seq) {
+        if !self.is_said(why) {
+            self.said.retain(|s| s.0 != why);
+            self.said.push((why, seq));
             self.not_judged(seq, true, why, sink);
         }
+    }
+
+    fn is_said(&self, why: &'static str) -> bool {
+        self.said.contains(&(why, self.sequence()))
+    }
+
+    /// Le codec de l'entrée `idx` n'est plus celui du `Checker` (nouvel init) : le clôt, et en ouvre
+    /// un autre, qui ne juge rien avant sa 1re séquence.
+    fn turn(
+        &mut self,
+        idx: u32,
+        place: &dyn Fn(u32) -> Result<Place, SyntaxError>,
+        sink: &mut StoreSink,
+    ) -> Result<(), SyntaxError> {
+        let codec = self.access.codec_at(idx);
+        if codec == self.codec {
+            return Ok(());
+        }
+        self.close(place, sink)?;
+        self.checker = checker(codec, self.of, self.enabled);
+        self.codec = codec;
+        self.fresh = true;
+        self.unread = true;
+        self.resume = false;
+        self.sent.clear();
+        (self.previous, self.start, self.unjudged) = (0, 0, 0);
+        self.old_cuts += std::mem::take(&mut self.cuts);
+        Ok(())
+    }
+
+    /// Derniers constats du `Checker`.
+    fn close(
+        &mut self,
+        place: &dyn Fn(u32) -> Result<Place, SyntaxError>,
+        sink: &mut StoreSink,
+    ) -> Result<(), SyntaxError> {
+        self.checker.finish(&mut self.found);
+        self.messages(place, sink)?;
+        self.counts(sink);
+        self.reasons(sink);
+        Ok(())
+    }
+
+    /// Jeux de paramètres `sets` reçus hors des images, dans l'ordre.
+    fn parameters(&mut self, sets: &[Vec<u8>]) {
+        if sets.is_empty() {
+            return;
+        }
+        // Le `Checker` ne lit que leurs octets et leur ordre.
+        let sets: Vec<_> = (0u32..)
+            .zip(sets)
+            .map(|(serial, bytes)| StoredParam {
+                kind: ParamKind::Sps,
+                id: 0,
+                serial,
+                dep: None,
+                decode_idx: 0,
+                offset: 0,
+                bytes,
+            })
+            .collect();
+        self.checker.parameters(&sets);
     }
 
     /// Ouvre la séquence de l'entrée `idx`, si elle en commence une.
@@ -243,6 +422,13 @@ impl Conform {
         {
             self.next += 1;
             let read = self.access.facts_of(&s, cancel)?;
+            let read = match read {
+                // Séquence à cheval sur deux codecs : ces faits ne sont pas ceux de ses 1res images.
+                SequenceFacts::Sure(f) | SequenceFacts::Partial(f) if f.codec() != self.codec => {
+                    SequenceFacts::Unread
+                }
+                r => r,
+            };
             self.unread = matches!(read, SequenceFacts::Unread | SequenceFacts::Doubtful(_));
             let (mut f, sure) = match read {
                 SequenceFacts::Sure(f) => (f, true),
@@ -256,7 +442,7 @@ impl Conform {
                     continue;
                 }
             };
-            if self.pid.is_some() {
+            if self.of.is_ts() {
                 let d = descriptors(&s)?;
                 self.checker.descriptors(d.as_ref());
                 if d.is_none() {
@@ -264,7 +450,7 @@ impl Conform {
                     f.deduce_hdr();
                 }
             }
-            if !sure && self.access.codec() != Codec::Mpeg2 {
+            if !sure && self.codec != Codec::Mpeg2 {
                 // Métadonnées HDR et RPU peut-être perdues : ni « PQ sans métadonnées », ni des
                 // primaires jugées sans savoir si la vidéo est en Dolby Vision.
                 if f.hdr == Some(HdrNature::Pq) {
@@ -277,7 +463,7 @@ impl Conform {
                     }
                 }
             }
-            let first = self.next == 1;
+            let first = std::mem::take(&mut self.fresh);
             self.checker.sequence(&s, &f, &mut self.found);
             if first {
                 // Le contrôle oublie alors ce qu'il n'a pas jugé avant elle.
@@ -295,21 +481,27 @@ impl Conform {
         &mut self,
         idx: u32,
         read: &Read,
-        bytes: &[u8],
+        (bytes, sets): (&[u8], &Sets),
         from: &Origin<'_>,
         sink: &mut StoreSink,
     ) -> Result<(), SyntaxError> {
         if self.closed(idx, read.place, from, sink)? {
             return Ok(());
         }
+        self.turn(idx, from.place, sink)?;
         self.advance(idx, from.descriptors, from.cancel, sink)?;
+        self.parameters(&sets.before);
         if self.unread {
+            if self.fresh {
+                // Aucune séquence depuis le changement de codec.
+                self.missed(NO_FACTS, sink);
+            }
             self.resume = true;
             return Ok(());
         }
         let discontinuity = read.lost || std::mem::take(&mut self.resume);
-        if discontinuity && self.said[0] != Some(self.sequence()) {
-            self.missed(2, DAMAGED, sink);
+        if discontinuity && !self.is_said(SKIPPED) && !self.is_said(UNREACHABLE) {
+            self.missed(DAMAGED, sink);
         }
         let au = AuInput {
             decode_idx: idx,
@@ -322,30 +514,45 @@ impl Conform {
             new_time_base: read.new_time_base,
         };
         self.checker.access_unit(&au, &mut self.found);
+        if discontinuity {
+            if let Some(known) = &sets.after {
+                self.parameters(known);
+            } else {
+                let in_force = (from.in_force)(idx)?;
+                self.parameters(&in_force);
+            }
+        }
         let cuts = self.checker.cut().map_or(0, |c| c.entries);
         if cuts > self.cuts {
             self.cuts = cuts;
-            self.cut.get_or_insert(read.place);
-            self.missed(1, CUT, sink);
+            self.cut.get_or_insert((idx, read.place));
+            self.missed(CUT, sink);
         }
         self.messages(from.place, sink)
     }
 
-    /// Entrée `idx` illisible ou trop grande : non jugée.
+    /// Entrée `idx` illisible ou trop grande, ou dont le segment `lost` n'est plus joignable : non
+    /// jugée.
     pub fn skip(
         &mut self,
         idx: u32,
-        place: Place,
+        (place, lost): (Place, Option<LostSegment>),
         from: &Origin<'_>,
         sink: &mut StoreSink,
     ) -> Result<(), SyntaxError> {
         if self.closed(idx, place, from, sink)? {
             return Ok(());
         }
+        self.turn(idx, from.place, sink)?;
         self.advance(idx, from.descriptors, from.cancel, sink)?;
         self.resume = true;
-        self.skipped.add(idx, place);
-        self.missed(0, SKIPPED, sink);
+        if let Some(lost) = lost {
+            self.unreachable.add(idx, place, lost);
+            self.missed(UNREACHABLE, sink);
+        } else {
+            self.skipped.add(idx, place);
+            self.missed(SKIPPED, sink);
+        }
         self.messages(from.place, sink)
     }
 
@@ -366,7 +573,7 @@ impl Conform {
                 ("limit", Param::UInt(MAX_SEQUENCES as u64)),
                 ("first", Param::UInt(end.into())),
             ];
-            sink.push(info(&PASS_SEQUENCES_CUT, self.pid, (end, place), params));
+            sink.push(info(&PASS_SEQUENCES_CUT, self.of, (end, place), params));
             let last = u32::try_from(self.sequences.len()).unwrap_or(u32::MAX);
             self.not_judged(last, false, TOO_MANY, sink);
         }
@@ -382,20 +589,18 @@ impl Conform {
         if std::mem::replace(&mut self.done, true) {
             return Ok(());
         }
-        self.checker.finish(&mut self.found);
-        self.messages(place, sink)?;
-        self.counts(sink);
-        self.reasons(sink);
-        if let Some(m) = self.skipped.message(self.pid) {
+        self.close(place, sink)?;
+        let skipped = self.skipped.message(self.of);
+        for m in skipped.into_iter().chain(self.unreachable.message(self.of)) {
             sink.push(m);
         }
-        if let (Some(c), Some(place)) = (self.checker.cut(), self.cut) {
+        if let Some(at) = self.cut {
             let params = [
-                ("count", Param::UInt(c.entries)),
-                ("first", Param::UInt(c.decode_idx.into())),
+                ("count", Param::UInt(self.old_cuts + self.cuts)),
+                ("first", Param::UInt(at.0.into())),
                 ("limit", Param::UInt(MAX_AU_UNITS as u64)),
             ];
-            sink.push(info(&PASS_AU_CUT, self.pid, (c.decode_idx, place), params));
+            sink.push(info(&PASS_AU_CUT, self.of, at, params));
         }
         Ok(())
     }
@@ -420,7 +625,7 @@ impl Conform {
             for (name, value) in f.params {
                 m = m.param(name, value);
             }
-            let m = located(m, self.pid, (f.decode_idx, place(f.decode_idx)?));
+            let m = located(m, self.of, (f.decode_idx, place(f.decode_idx)?));
             let verdict = Verdict {
                 track: self.track,
                 seq: key.sequence,
@@ -493,6 +698,8 @@ pub(crate) struct Origin<'a> {
     /// Position d'une entrée.
     pub place: &'a dyn Fn(u32) -> Result<Place, SyntaxError>,
     pub descriptors: &'a dyn Fn(&Sequence) -> Result<Descriptors, SyntaxError>,
+    /// Jeux de paramètres en vigueur après une entrée, s'ils peuvent venir d'hors du flux.
+    pub in_force: &'a dyn Fn(u32) -> Result<Vec<Vec<u8>>, SyntaxError>,
     pub cancel: &'a dyn Fn() -> bool,
 }
 

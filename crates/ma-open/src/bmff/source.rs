@@ -83,7 +83,7 @@ impl BmffAuSource {
 
     /// Configuration qui connaît l'entrée `index` : celle de la source, sinon celle de l'index
     /// (entrées ajoutées par un nouvel init d'une variante après la création de la source).
-    fn conf_for(&self, index: u32) -> Arc<TrackConf> {
+    pub(super) fn conf_for(&self, index: u32) -> Arc<TrackConf> {
         if self.conf.entry(index).is_some() {
             return Arc::clone(&self.conf);
         }
@@ -131,7 +131,7 @@ impl BmffAuSource {
     }
 
     /// Échantillon lisible : ni marqué chiffré, ni d'une entrée chiffrée.
-    fn readable(&self, s: &BmffSample) -> Result<(), IoError> {
+    pub(super) fn readable(&self, s: &BmffSample) -> Result<(), IoError> {
         let conf = self.conf_for(s.entry());
         let entry_encrypted = conf.entry(s.entry()).is_some_and(|e| e.encrypted);
         if s.encrypted() || entry_encrypted {
@@ -204,10 +204,7 @@ impl BmffAuSource {
         )
         .map_err(|e| {
             buf.clear();
-            IoError::InvalidData(match e {
-                AnnexBError::TooLarge { .. } => AU_TOO_LARGE,
-                AnnexBError::BadLength { .. } | AnnexBError::BadLengthSize(_) => SAMPLE_INVALID,
-            })
+            convert_error(&e)
         })
     }
 
@@ -223,8 +220,16 @@ impl BmffAuSource {
     }
 }
 
+/// Échantillon que la conversion refuse.
+pub(super) fn convert_error(e: &AnnexBError) -> IoError {
+    IoError::InvalidData(match e {
+        AnnexBError::TooLarge { .. } => AU_TOO_LARGE,
+        AnnexBError::BadLength { .. } | AnnexBError::BadLengthSize(_) => SAMPLE_INVALID,
+    })
+}
+
 /// Taille de l'échantillon en mémoire, bornée à `MAX_AU_BYTES`.
-fn sample_bytes(s: &BmffSample) -> Result<usize, IoError> {
+pub(super) fn sample_bytes(s: &BmffSample) -> Result<usize, IoError> {
     usize::try_from(s.size)
         .ok()
         .filter(|&n| n <= MAX_AU_BYTES)

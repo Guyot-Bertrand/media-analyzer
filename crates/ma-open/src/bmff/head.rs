@@ -44,6 +44,8 @@ pub(crate) const REMOTE_MAX_GAP: u64 = 64 << 10;
 pub(crate) struct EntryConf {
     /// Codec de l'entrée (sans objet si elle n'est pas utilisable).
     pub(crate) codec: Codec,
+    /// Timescale de la piste dans l'init de l'entrée (un nouvel init peut en changer).
+    pub(crate) timescale: u32,
     /// Taille du préfixe de longueur (0 : MPEG-2, échantillon recopié).
     pub(crate) length_size: u8,
     /// Jeux insérés devant un échantillon synchrone, dans l'ordre (VPS, SPS, PPS).
@@ -356,6 +358,7 @@ mod tests {
         let s = sample(1000, u32::try_from(data.len()).unwrap(), 1);
         let entry = EntryConf {
             codec: Codec::H264,
+            timescale: 90_000,
             length_size: 4,
             params: vec![vec![0x67, 7], vec![0x68, 8]],
             config_offset: 50,
@@ -390,6 +393,7 @@ mod tests {
     fn cut_units_lose_trailing_zeros_and_mpeg2_is_copied() {
         let entry = EntryConf {
             codec: Codec::Mpeg2,
+            timescale: 90_000,
             length_size: 0,
             params: Vec::new(),
             config_offset: 0,

@@ -1061,6 +1061,20 @@ vid-pass-au-cut = Video conformance: { $count ->
    *[other] { $count } pictures contain more than { $limit } units (the first one: picture { $first }). Only the first { $limit } of each were checked
 }.
 vid-pass-sequences-cut = Video conformance: the video parameters change at least { $limit } times. Pictures from picture { $first } onwards were not checked.
+vid-pass-encrypted = Video check: track { $track } is encrypted. Its pictures are neither read nor checked.
+vid-pass-segments-unreachable = Video check incomplete: { $count ->
+    [one] { $count } picture (picture { $first }) was not checked
+   *[other] { $count } pictures (the first one: picture { $first }) were not checked
+} because { $segments ->
+    [one] segment { $number } can no longer be downloaded
+   *[other] { $segments } segments can no longer be downloaded (the first one: segment { $number })
+}: { $error ->
+    [status] the server answered with HTTP status { $status }
+    [timeout] timed out
+    [protocol] invalid or incomplete response
+    [too-large] segment too large
+   *[unreachable] server unreachable
+}. Run the check again when the server responds.
 vid-order-aud = { $reason ->
     [repeat] Second AUD in the same access unit (unit no. { $rank })
     [inside] AUD (unit no. { $rank }) followed by a slice that is not the first of its picture: either the AUD splits this picture in two, or the start of the picture is missing

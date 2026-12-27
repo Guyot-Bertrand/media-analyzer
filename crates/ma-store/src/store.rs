@@ -63,6 +63,8 @@ pub struct StoredMessage {
     /// Origine de l'heure d'arrivée dont dépend le contrôle qui a levé le message ; `None` si
     /// le contrôle n'en dépend pas.
     pub arrival_source: Option<ArrivalSource>,
+    /// `track_ID` de la piste déclarée du message (MP4, [`Message::track`]).
+    pub track: Option<u32>,
 }
 
 /// Rend un message en texte (Fluent, côté appelant) ; le moteur n'émet jamais de phrase.

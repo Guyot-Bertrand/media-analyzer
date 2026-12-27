@@ -37,6 +37,7 @@ mod conform;
 mod es_file;
 mod messages;
 pub mod ott;
+mod pass_reader;
 mod readers;
 mod registry;
 mod syntax;
