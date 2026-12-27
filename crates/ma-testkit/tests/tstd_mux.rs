@@ -320,12 +320,23 @@ fn dropped_packets_slow_their_interval_down() {
     assert_eq!(times[..83], all[..83]);
     assert_eq!(times[113..150], all[123..160]);
 
-    // Fin de flux sans PCR : au débit du dernier intervalle, amputé ici.
-    let (cut, times) = mux.drop_packets(490..495).drop_packets(501..502).build();
+    // PCR aux rangs 442, 482 et 501. Sans le dernier, la fin du flux garde le débit de l'intervalle
+    // 442 à 482, amputé (40 places pour 30 paquets) ; les paquets retirés après 482 n'y font rien.
+    let (cut, times) = mux
+        .drop_packets(450..460)
+        .drop_packets(490..495)
+        .drop_packets(501..502)
+        .build();
     let pcrs = pcrs_of(&read(&cut));
-    let last = i64::try_from(times.len()).unwrap() - 1;
-    assert!(pcrs.last().unwrap().0 < last);
-    assert!((from_pcr(&pcrs, last) - times[times.len() - 1]).abs() <= 1);
+    assert_eq!(pcrs.last().unwrap().0, 482 - 10);
+    assert_eq!(times.len(), 501 - 15);
+    for (n, &at) in (0..).zip(&times).skip(473) {
+        assert!((from_pcr(&pcrs, n) - at).abs() <= 1, "paquet {n}");
+        assert!(
+            (at - times[473] - (n - 473) * SLOT * 40 / 30).abs() <= 1,
+            "paquet {n}"
+        );
+    }
 }
 
 /// Entre le dernier PCR d'une base et le premier de la suivante : débit de l'intervalle précédent.
