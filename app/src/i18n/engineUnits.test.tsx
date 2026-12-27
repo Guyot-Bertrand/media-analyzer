@@ -1,6 +1,7 @@
 // Valeurs avec unité de la colonne d'interprétation (SYN.INTERP.01) : la partie décimale, à
 // largeur fixe, est composée par le catalogue `engine.ftl`.
 import { describe, expect, it } from "vitest";
+import { covers } from "../test/covers";
 import { makeBundles } from "./bundles";
 import { translate } from "./I18nProvider";
 
@@ -9,6 +10,7 @@ const text = (locale: "fr" | "en", id: string, args: Record<string, number>): st
 
 describe("unités de l'interprétation", () => {
   it("écrit les décimales avec leurs zéros et le séparateur de la langue", () => {
+    covers("SYN.INTERP.01");
     expect(text("fr", "syn-luminance-frac", { value: 0, frac: 50 })).toBe("0,0050 cd/m²");
     expect(text("en", "syn-luminance-frac", { value: 0, frac: 50 })).toBe("0.0050 cd/m²");
     expect(text("fr", "syn-mbps", { value: 25 })).toBe("25 Mb/s");

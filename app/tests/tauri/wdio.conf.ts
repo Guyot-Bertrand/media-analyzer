@@ -93,6 +93,8 @@ const SETUPS: Record<string, Setup> = {
   "dash.e2e.ts": {},
   // MP4 local (commande), par URL et CMAF servis par `test-http-server` ; fragment seul par la fenêtre d'ouverture.
   "mp4.e2e.ts": { file: "mp4_h264_aac.mp4", dialog: "frag_lone.m4s" },
+  // Conformité lancée d'office ; deux séquences de tailles différentes par la fenêtre d'ouverture.
+  "sheet.e2e.ts": { file: "h264_level_rate.ts", dialog: "h264_two_sequences.h264", settings: ANALYSE_ALL },
   "workspace.e2e.ts": { file: "ts_cbr25.ts" },
 };
 

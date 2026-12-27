@@ -313,7 +313,7 @@ describe("reason given by the engine", () => {
   });
 
   test("software decoding is blamed only when there is a video decoded in software", async () => {
-    covers("PERF.LAUNCH.01");
+    covers("VCONF.RUN.01");
     const auto = { ...syntheticSettings(), analysis: { launch: "auto" as const } };
     const on = { ...auto, video: { ...auto.video, hw_decode: "auto" as const } };
     const ready = syntheticReadySession(1);
