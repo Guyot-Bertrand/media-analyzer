@@ -89,7 +89,7 @@ pub const ES_TRACK: u32 = 0;
 pub const ES_PTS_STEP: i64 = 3600;
 
 /// Octets d'une ligne de détail en base ([`EsAuInfo`] sérialisé, petit-boutiste).
-pub const ES_RECORD_BYTES: usize = 24;
+pub const ES_RECORD_BYTES: usize = 25;
 
 /// Lectures de l'indexeur : blocs de 1 Mio ; publication à chaque bloc.
 const READ_BLOCK: usize = 1 << 20;
@@ -142,6 +142,8 @@ pub struct EsAuInfo {
     pub captions: bool,
     /// Fins de séquence et de flux (`AuMeta::ends`, d'un des champs).
     pub ends: AuEnds,
+    /// Durée affichée en trames (`AuMeta::display_fields`, somme de deux champs) ; 0 : inconnue.
+    pub display_fields: u8,
 }
 
 impl EsAuInfo {
@@ -163,7 +165,13 @@ impl EsAuInfo {
         .into_iter()
         .filter(|&(on, _)| on)
         .fold(0, |acc, (_, bit)| acc | bit);
-        out.extend_from_slice(&[params, self.nal_type, self.fields, flags]);
+        out.extend_from_slice(&[
+            params,
+            self.nal_type,
+            self.fields,
+            flags,
+            self.display_fields,
+        ]);
     }
 
     /// Inverse de [`EsAuInfo::to_bytes`] ; `None` si la ligne n'a pas la bonne taille.
@@ -172,7 +180,7 @@ impl EsAuInfo {
         let (start, rest) = row.split_first_chunk::<8>()?;
         let (end, rest) = rest.split_first_chunk::<8>()?;
         let (size, rest) = rest.split_first_chunk::<4>()?;
-        let &[bits, nal_type, fields, flags] = rest else {
+        let &[bits, nal_type, fields, flags, display_fields] = rest else {
             return None;
         };
         let mut params = ParamSet::EMPTY;
@@ -193,6 +201,7 @@ impl EsAuInfo {
                 end_of_seq: flags & FLAG_END_OF_SEQ != 0,
                 end_of_stream: flags & FLAG_END_OF_STREAM != 0,
             },
+            display_fields,
         })
     }
 }
@@ -375,10 +384,15 @@ impl EsBuilder {
         let mut params = meta.params;
         let mut captions = meta.captions;
         let mut ends = meta.ends;
+        let mut display_fields = meta.display_fields;
         if let Some(s) = second {
             params.insert(s.meta.params);
             captions |= s.meta.captions;
             ends = ends.or(s.meta.ends);
+            display_fields = match (display_fields, s.meta.display_fields) {
+                (0, _) | (_, 0) => 0,
+                (a, b) => a + b,
+            };
         }
         let leading = self.leading(first);
         if recovery.is_some_and(|rc| rc.span.is_none()) {
@@ -397,6 +411,7 @@ impl EsBuilder {
                 fields: 1 + u8::from(second.is_some()),
                 captions,
                 ends,
+                display_fields,
             },
             picture: meta.picture,
             rap: meta.rap,
@@ -1760,6 +1775,7 @@ mod tests {
             let mut a = au(start, end, I, NONE);
             a.meta.field = f;
             a.meta.frame_num = frame_num;
+            a.meta.display_fields = 1;
             a
         };
         let mut first = field(0, 10, Field::Top, Some(1));
@@ -1783,6 +1799,8 @@ mod tests {
             .collect();
         assert_eq!((rows[0].start, rows[0].end, rows[0].size), (0, 25, 25));
         assert_eq!(rows[0].fields, 2);
+        let shown: Vec<u8> = rows.iter().map(|r| r.display_fields).collect();
+        assert_eq!(shown, [2, 1, 1]);
         assert!(rows[0].captions && rows[0].params.contains(ParamSet::SEI));
         assert_eq!((rows[1].start, rows[1].end, rows[1].fields), (25, 30, 1));
         assert_eq!((rows[2].start, rows[2].end, rows[2].fields), (30, 40, 1));
@@ -1816,6 +1834,7 @@ mod tests {
                     end_of_seq,
                     end_of_stream: !end_of_seq,
                 },
+                display_fields: 3,
             };
             let mut row = Vec::new();
             info.to_bytes(&mut row);

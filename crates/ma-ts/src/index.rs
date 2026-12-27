@@ -116,7 +116,7 @@ use std::time::Duration;
 use ma_core::descriptors::VideoDescriptors;
 use ma_core::{
     Cause, Codec, DiscCursor, Discontinuities, Family, FrameEntry, Leading, Message, MessageSink,
-    Param, PictureType, Progress, RapKind, Severity, Signal, TsUnwrapper,
+    Param, PictureType, Progress, RapKind, Severity, Signal, StampFlags, TsUnwrapper,
 };
 use ma_es::{
     AuBoundary, AuEnds, AuFramer, AuMeta, EsEvent, Field, FramerOptions, NalLeading, ParamSet, Poc,
@@ -138,7 +138,7 @@ use crate::messages::{
 };
 use crate::observe::{Checks, FrameLookup, Observers, PacketObserver, PendingObservers, status_of};
 use crate::packet::{AdaptationField, PacketFormat};
-use crate::pes::{EsPos, MAX_AU_BYTES, PesAssembler};
+use crate::pes::{EsPos, MAX_AU_BYTES, PesAssembler, PesStart};
 use crate::scan::{PacketScanner, ScanEvent, ScannedPacket};
 use crate::structure::{StructureBuilder, TsStructure};
 use crate::syntax::{BytePos, SyntaxEvents};
@@ -208,6 +208,14 @@ pub struct AuInfo {
     pub random_access: Option<bool>,
     /// Fins de séquence et de flux portées par l'entrée ([`AuMeta::ends`], d'un des champs).
     pub ends: AuEnds,
+    /// Horodatages que porte le PES de l'entrée, dont elle est la 1re AU. `pts()` équivaut à
+    /// `!pts_estimated` : pour une paire de champs dont seul le 2e est daté, ce sont les siens.
+    pub stamps: StampFlags,
+    /// Durée affichée en trames ([`AuMeta::display_fields`], somme de deux champs) ; 0 : inconnue.
+    pub display_fields: u8,
+    /// Paquets du TS, de `packet_index` à celui qui porte le dernier octet : ce dernier a le numéro
+    /// `packet_index + packet_span`.
+    pub packet_span: u32,
 }
 
 /// Point d'accès aléatoire stocké sur un octet (`Recovery` garde son `pres_span` à part).
@@ -274,7 +282,7 @@ fn unit_flags(captions: bool, random_access: Option<bool>, ends: AuEnds) -> u8 {
 
 /// Octets d'une ligne de détail en base : `Record` (privé) sérialisé, petit-boutiste, dans
 /// l'ordre de ses champs.
-pub const RECORD_BYTES: usize = 79;
+pub const RECORD_BYTES: usize = 85;
 
 /// Unités de paramètres dans l'ordre de leurs bits (sérialisation de [`ParamSet`]).
 const PARAM_BITS: [ParamSet; 8] = [
@@ -288,7 +296,7 @@ const PARAM_BITS: [ParamSet; 8] = [
     ParamSet::GOP_HEADER,
 ];
 
-/// Entrée stockée, compacte (80 octets) ; [`AuInfo`] et [`FrameEntry`] en sont tirés.
+/// Entrée stockée, compacte (88 octets) ; [`AuInfo`] et [`FrameEntry`] en sont tirés.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Record {
     start_packet: u64,
@@ -303,6 +311,7 @@ struct Record {
     size: u32,
     pres_idx: u32,
     pres_span: u32,
+    packet_span: u32,
     start_skip: u16,
     end_skip: u16,
     flags: u8,
@@ -312,6 +321,8 @@ struct Record {
     picture: PictureType,
     rap: RapTag,
     leading: Leading,
+    stamps: StampFlags,
+    display_fields: u8,
 }
 
 /// Lecteur petit-boutiste d'une ligne de détail (aucune panique : `None` en fin de ligne).
@@ -357,7 +368,7 @@ impl Record {
         for v in [self.pes_packet, self.packet_index] {
             out.extend_from_slice(&v.to_le_bytes());
         }
-        for v in [self.size, self.pres_idx, self.pres_span] {
+        for v in [self.size, self.pres_idx, self.pres_span, self.packet_span] {
             out.extend_from_slice(&v.to_le_bytes());
         }
         for v in [self.start_skip, self.end_skip] {
@@ -398,6 +409,8 @@ impl Record {
             picture,
             rap,
             leading,
+            self.stamps.bits(),
+            self.display_fields,
         ]);
     }
 
@@ -411,7 +424,8 @@ impl Record {
         let (start_packet, end_packet) = (r.u64()?, r.u64()?);
         let (pts, pts_raw, dts) = (r.i64()?, r.i64()?, r.i64()?);
         let (pes_packet, packet_index) = (r.u64()?, r.u64()?);
-        let (size, pres_idx, pres_span) = (r.u32()?, r.u32()?, r.u32()?);
+        let (size, pres_idx) = (r.u32()?, r.u32()?);
+        let (pres_span, packet_span) = (r.u32()?, r.u32()?);
         let (start_skip, end_skip) = (r.u16()?, r.u16()?);
         let (flags, bits, nal_type, fields) = (r.u8()?, r.u8()?, r.u8()?, r.u8()?);
         let mut params = ParamSet::EMPTY;
@@ -445,6 +459,7 @@ impl Record {
             2 => Leading::Decodable,
             _ => return None,
         };
+        let (stamps, display_fields) = (StampFlags::from_bits(r.u8()?), r.u8()?);
         Some(Record {
             start_packet,
             end_packet,
@@ -456,6 +471,7 @@ impl Record {
             size,
             pres_idx,
             pres_span,
+            packet_span,
             start_skip,
             end_skip,
             flags,
@@ -465,6 +481,8 @@ impl Record {
             picture,
             rap,
             leading,
+            stamps,
+            display_fields,
         })
     }
 
@@ -496,6 +514,9 @@ impl Record {
                 end_of_seq: self.flags & FLAG_END_OF_SEQ != 0,
                 end_of_stream: self.flags & FLAG_END_OF_STREAM != 0,
             },
+            stamps: self.stamps,
+            display_fields: self.display_fields,
+            packet_span: self.packet_span,
         }
     }
 
@@ -1636,9 +1657,12 @@ struct ResolvedAu {
     start: EsPos,
     end: EsPos,
     packet_index: u64,
+    /// Numéro du paquet qui porte le dernier octet.
+    last_packet: u64,
     pes_packet: u64,
     pts: Option<u64>,
     dts: Option<u64>,
+    stamps: StampFlags,
     /// Voir [`AuInfo::random_access`].
     random_access: Option<bool>,
     /// Octets perdus dans l'AU (`damaged`) : numéro du 1er paquet reçu sur le PID après son
@@ -2368,10 +2392,27 @@ impl EntryBuilder {
         let damaged = loss.is_some();
         let mut captions = meta.captions;
         let mut ends = meta.ends;
+        let mut stamps = first.stamps;
+        let mut display_fields = meta.display_fields;
         if let Some(s) = second {
             params.insert(s.meta.params);
             captions |= s.meta.captions;
             ends = ends.or(s.meta.ends);
+            // Horodatages du 2e champ : ceux de l'entrée si le 1er n'en a pas (`timestamps`).
+            let dated = !stamps.pts();
+            for (on, flag) in [
+                (dated && s.stamps.pts(), StampFlags::PTS),
+                (dated && s.stamps.dts(), StampFlags::DTS),
+                (s.stamps.forbidden(), StampFlags::FORBIDDEN),
+            ] {
+                if on {
+                    stamps = stamps.with(flag);
+                }
+            }
+            display_fields = match (display_fields, s.meta.display_fields) {
+                (0, _) | (_, 0) => 0,
+                (a, b) => a + b,
+            };
         }
         // Les événements de syntaxe situés avant la fin de l'entrée en prennent l'image ; une
         // entrée endommagée leur donne la perte pour cause.
@@ -2394,6 +2435,8 @@ impl EntryBuilder {
             size: u32::try_from(last.es_end - first.es_start).unwrap_or(u32::MAX),
             pres_idx: 0,
             pres_span: 0,
+            packet_span: u32::try_from(last.last_packet.saturating_sub(first.packet_index))
+                .unwrap_or(u32::MAX),
             start_skip: first.start.skip,
             end_skip: last.end.skip,
             flags,
@@ -2403,6 +2446,8 @@ impl EntryBuilder {
             picture: meta.picture,
             rap,
             leading,
+            stamps,
+            display_fields,
         };
         self.pending_bytes += u64::from(rec.size);
         self.pending.push(PendingEntry {
@@ -2850,10 +2895,24 @@ struct PesRec {
     es_start: u64,
     pts: Option<u64>,
     dts: Option<u64>,
+    /// Présence des horodatages, `OWN_PES` compris (vaut pour la 1re AU du PES).
+    stamps: StampFlags,
     packet_offset: u64,
     random_access: bool,
     /// Une AU commence déjà dans ce PES.
     taken: bool,
+}
+
+/// Horodatages du PES `s`, tels que les a sa 1re AU.
+fn stamps_of(s: &PesStart) -> StampFlags {
+    [
+        (s.pts.is_some(), StampFlags::PTS),
+        (s.dts.is_some(), StampFlags::DTS),
+        (s.forbidden_stamps, StampFlags::FORBIDDEN),
+    ]
+    .into_iter()
+    .filter(|&(on, _)| on)
+    .fold(StampFlags::OWN_PES, |acc, (_, flag)| acc.with(flag))
 }
 
 /// Indexation d'un PID vidéo.
@@ -2917,6 +2976,7 @@ impl Track {
                 es_start: self.es_total,
                 pts: s.pts,
                 dts: s.dts,
+                stamps: stamps_of(&s),
                 packet_offset: s.packet_offset,
                 random_access: s.random_access,
                 taken: false,
@@ -3114,11 +3174,13 @@ impl Track {
         let i = usize::try_from(owner.checked_sub(front)?).ok()?;
         let pes = self.pes.get_mut(i)?;
         let mut timing = (None, None, None);
+        let mut stamps = StampFlags::NONE;
         if !pes.taken {
             pes.taken = true;
             let (from, to) = (pes.es_start, mark);
             if !self.gaps.iter().any(|&(g, _)| g > from && g <= to) {
                 timing = (pes.pts, pes.dts, Some(pes.random_access));
+                stamps = pes.stamps;
             }
         }
         Some(ResolvedAu {
@@ -3127,9 +3189,11 @@ impl Track {
             start,
             end,
             packet_index: first.packet_index,
+            last_packet: last.carrier.packet.unwrap_or(last.packet_index),
             pes_packet: pes.packet_offset,
             pts: timing.0,
             dts: timing.1,
+            stamps,
             random_access: timing.2,
             loss,
             meta: b.meta,
@@ -4913,11 +4977,12 @@ mod tests {
 
     #[test]
     fn au_info_is_compact() {
-        assert!(size_of::<AuInfo>() <= 96, "{}", size_of::<AuInfo>());
-        // Entrée stockée (AuInfo + FrameEntry compactés) : sous 96 octets aussi.
+        // Rendu à la demande, jamais gardé par image : seule l'entrée stockée compte.
+        assert!(size_of::<AuInfo>() <= 104, "{}", size_of::<AuInfo>());
+        // Entrée stockée (AuInfo + FrameEntry compactés) : sous 96 octets.
         assert!(size_of::<Record>() <= 96, "{}", size_of::<Record>());
-        // Tailles citées par 07 §6.5 (croissance de l'index avec la durée).
-        assert_eq!(size_of::<Record>(), 80);
+        // Entrée en attente de publication (07 §6.5 : 80 octets avant M8f).
+        assert_eq!(size_of::<Record>(), 88);
     }
 
     #[test]
@@ -4946,6 +5011,8 @@ mod tests {
         let e = all(&idx, PID);
         let fields: Vec<u8> = e.iter().map(|(_, a)| a.fields).collect();
         assert_eq!(fields, [2, 1, 2, 1, 1, 2]);
+        let shown: Vec<u8> = e.iter().map(|(_, a)| a.display_fields).collect();
+        assert_eq!(shown, [2, 2, 2, 1, 2, 2]);
         let pts: Vec<i64> = e.iter().map(|(f, _)| f.pts).collect();
         assert_eq!(pts, [3600, 7200, 10800, 14400, 18000, 21600]);
         let closed = RapKind::Intra { closed_gop: true };
@@ -5110,9 +5177,11 @@ mod tests {
                 skip: 100,
             },
             packet_index: i,
+            last_packet: i,
             pes_packet: i * 188,
             pts,
             dts: None,
+            stamps: StampFlags::NONE,
             random_access: None,
             loss: None,
             meta,
@@ -5778,6 +5847,7 @@ mod tests {
             size: u32::MAX,
             pres_idx: 3,
             pres_span: 9,
+            packet_span: u32::MAX - 1,
             start_skip: 4,
             end_skip: u16::MAX,
             flags: FLAG_DTS | FLAG_DAMAGED | FLAG_STARTS_PES,
@@ -5787,6 +5857,8 @@ mod tests {
             picture: PictureType::B,
             rap: RapTag::None,
             leading: Leading::Decodable,
+            stamps: StampFlags::DTS.with(StampFlags::FORBIDDEN),
+            display_fields: 6,
         };
         let raps = [
             RapTag::None,
@@ -5816,6 +5888,8 @@ mod tests {
         }
         let au = base.au();
         assert!(!au.captions && au.damaged && !au.pts_estimated);
+        assert_eq!((au.stamps, au.display_fields), (base.stamps, 6));
+        assert_eq!(au.packet_span, u32::MAX - 1);
         assert_eq!(
             (au.random_access, au.ends),
             (Some(false), AuEnds::default())
@@ -5843,7 +5917,9 @@ mod tests {
         let mut row = Vec::new();
         base.to_bytes(&mut row);
         assert_eq!(Record::from_bytes(&row[..RECORD_BYTES - 1]), None);
-        for at in [RECORD_BYTES - 3, RECORD_BYTES - 2, RECORD_BYTES - 1] {
+        // Ligne d'un schéma antérieur (79 octets).
+        assert_eq!(Record::from_bytes(&row[..79]), None);
+        for at in [RECORD_BYTES - 5, RECORD_BYTES - 4, RECORD_BYTES - 3] {
             let mut bad = row.clone();
             bad[at] = 0xEE;
             assert_eq!(Record::from_bytes(&bad), None, "octet {at}");

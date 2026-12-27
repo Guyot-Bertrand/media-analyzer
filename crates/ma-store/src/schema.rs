@@ -41,6 +41,8 @@
 //!   `(track, offset)`, `(offset)`, `(segment)` et `(unit)`, index d'expression `events_time`
 //!   (ordre par instant affiché, voir `events.rs`).
 //!
+//! Version 26 (M8f, Tâche 3) : tables inchangées ; les lignes de détail de `frames` portent aussi la
+//! durée affichée et, pour un TS, les horodatages présents et le nombre de paquets de l'image.
 //! Version 25 (M8e, Tâche 13) : table `measured`, colonne `messages` de `verdicts`, index
 //! `messages_span` de tous les messages (il ne prenait que ceux sans image). Version 24 (M8e, Tâche 11) : tables `verdicts` et `unjudged`. Version 23 (M8e, Tâche 6) : tables inchangées ; les lignes de détail de `frames` disent aussi
 //! l'indicateur d'accès aléatoire et les fins de séquence et de flux (bits jusque-là nuls), et les
@@ -60,7 +62,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta` (publique : vérifiée par les tests des lecteurs).
-pub const SCHEMA_VERSION: &str = "25";
+pub const SCHEMA_VERSION: &str = "26";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 /// `synchronous=OFF` est posé avant le passage en WAL : sinon ce passage (journal de retour

@@ -1026,6 +1026,7 @@ impl TrackPass {
                 | if encrypted { BmffSample::ENCRYPTED } else { 0 }
                 | if after_gap { BmffSample::AFTER_GAP } else { 0 }
                 | (entry << 16),
+            display_fields: 0,
         }
     }
 

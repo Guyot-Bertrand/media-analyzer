@@ -34,6 +34,7 @@
 mod audio;
 mod decl;
 mod detect;
+mod display;
 mod events;
 mod facts;
 mod framer;
@@ -286,6 +287,10 @@ pub struct AuMeta {
     /// HEVC seulement, si le SPS et le PPS du 1er segment sont connus. Sert à résoudre les points
     /// de reprise pendant l'indexation ; n'est pas indexé.
     pub poc: Option<Poc>,
+    /// Durée affichée, en trames (une trame : une demi-période d'image) ; 0 : inconnue, sinon 1 à
+    /// 6. H.264, HEVC : `pic_struct` si le SPS l'annonce, sinon 2 pour une image, 1 pour un champ
+    /// seul ; MPEG-2 : H.262 C.9 à C.12.
+    pub display_fields: u8,
 }
 
 impl Default for AuMeta {
@@ -302,6 +307,7 @@ impl Default for AuMeta {
             captions: false,
             ends: AuEnds::default(),
             poc: None,
+            display_fields: 0,
         }
     }
 }

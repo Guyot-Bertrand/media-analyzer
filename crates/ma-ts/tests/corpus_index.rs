@@ -9,9 +9,10 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use ma_core::{Codec, FrameEntry, Leading, PictureType, RapKind, VecSink};
+use ma_core::{Codec, FrameEntry, Leading, PictureType, RapKind, StampFlags, VecSink};
 use ma_io::testing::{LatencySource, MemSource, TruncatingSource};
 use ma_io::{IoError, ReadAt};
+use ma_testkit::tstd_mux::{TestAu, TstdMux, VIDEO_PID};
 use ma_testkit::{
     corpus_file, corpus_file_if_present, ffmpeg_es, ffprobe_frames, ffprobe_packets, manifest,
 };
@@ -1352,4 +1353,189 @@ fn hevc_recovery_is_rap() {
         assert_eq!(f.leading, Leading::None, "image {}", f.decode_idx);
     }
     assert!(matches!(e[0].0.rap, RapKind::Idr | RapKind::Cra));
+}
+
+/// Débuts de PES du PID, relevés paquet par paquet : (offset du paquet, `PTS_DTS_flags`, PTS).
+fn pes_stamps(data: &[u8], pid: u16) -> Vec<(u64, u8, Option<i64>)> {
+    data.as_chunks::<188>()
+        .0
+        .iter()
+        .zip((0u64..).step_by(188))
+        .filter(|(p, _)| p[1] & 0x40 != 0 && u16::from_be_bytes([p[1] & 0x1F, p[2]]) == pid)
+        .map(|(p, at)| {
+            let pes = if p[3] & 0x20 == 0 {
+                &p[4..]
+            } else {
+                &p[5 + usize::from(p[4])..]
+            };
+            assert_eq!(pes[..3], [0, 0, 1]);
+            let v = |i: usize| i64::from(pes[9 + i]);
+            let flags = pes[7] >> 6;
+            let pts = (flags & 2 != 0).then(|| {
+                (v(0) >> 1 & 7) << 30 | v(1) << 22 | (v(2) >> 1) << 15 | v(3) << 7 | v(4) >> 1
+            });
+            (at, flags, pts)
+        })
+        .collect()
+}
+
+/// Présence de PTS et DTS de chaque entrée, d'après un lecteur naïf des en-têtes PES.
+#[test]
+fn stamp_flags_match_naive_reader() {
+    let (mut both, mut alone) = (0, 0);
+    for (name, grouped) in [
+        ("ts_ref", false),
+        ("mpeg2_576i_closed", false),
+        ("h264_720p_pes_split", false),
+        ("h264_720p_pes_grouped", true),
+    ] {
+        let (l, _run, pid, e) = video_entries(name);
+        let pes = pes_stamps(&l.data, pid);
+        let mut taken = None;
+        for (f, a) in &e {
+            let k = pes
+                .iter()
+                .rposition(|p| p.0 <= a.start.packet_offset)
+                .unwrap();
+            let mut want = StampFlags::NONE;
+            if taken != Some(k) {
+                want = want.with(StampFlags::OWN_PES);
+                for (bit, flag) in [(2, StampFlags::PTS), (1, StampFlags::DTS)] {
+                    if pes[k].1 & bit != 0 {
+                        want = want.with(flag);
+                    }
+                }
+                if let Some(pts) = pes[k].2 {
+                    assert_eq!(a.pts_raw.rem_euclid(WRAP), pts, "{name} {}", f.decode_idx);
+                }
+            }
+            taken = Some(k);
+            assert_eq!(a.stamps, want, "{name} {}", f.decode_idx);
+            assert_eq!(a.stamps.pts(), !a.pts_estimated, "{name} {}", f.decode_idx);
+            both += usize::from(a.stamps.dts());
+            alone += usize::from(a.stamps.pts() && !a.stamps.dts());
+        }
+        let inside = e.iter().any(|(_, a)| !a.stamps.own_pes());
+        assert_eq!(inside, grouped, "{name}");
+    }
+    assert!(both > 0 && alone > 0, "{both} {alone}");
+}
+
+/// AU MPEG-2 intra : en-têtes de séquence et de GOP, image I, tranche de `len` octets.
+fn intra_au(len: usize) -> Vec<u8> {
+    let mut v = vec![
+        0, 0, 1, 0xB3, 0x2D, 0x02, 0x40, 0x13, 0xFF, 0xFF, 0xE0, 0x18,
+    ];
+    v.extend([0, 0, 1, 0xB5, 0x14, 0x82, 0x00, 0x01, 0x00, 0x00]);
+    v.extend([0, 0, 1, 0xB8, 0x00, 0x08, 0x00, 0x40]);
+    v.extend([0, 0, 1, 0x00, 0x00, 0x0F, 0xFF, 0xF8]);
+    v.extend([0, 0, 1, 0xB5, 0x8F, 0xFF, 0xF3, 0x80, 0x80]);
+    v.extend([0, 0, 1, 0x01]);
+    v.resize(v.len() + len, 0x5A);
+    v
+}
+
+/// TS d'une vidéo MPEG-2 intra à 25 images/s, d'horodatages donnés image par image.
+fn stamped(stamps: &[StampFlags]) -> Loaded {
+    let aus = (0i64..)
+        .zip(stamps)
+        .map(|(i, &stamps)| TestAu {
+            bytes: intra_au(400),
+            pts: 93_600 + 3600 * i,
+            dts: stamps.dts().then_some(90_000 + 3600 * i),
+            stamps,
+        })
+        .collect();
+    let (data, _) = TstdMux::constant(1_504_000)
+        .video(Codec::Mpeg2, aus)
+        .build();
+    Loaded {
+        data,
+        format: PacketFormat::Ts188,
+        start: 0,
+    }
+}
+
+/// `PTS_DTS_flags` = 01 est gardé tel quel : ni PTS ni DTS, et distinct de 00.
+#[test]
+fn forbidden_flags_kept() {
+    let own = StampFlags::OWN_PES;
+    let both = own.with(StampFlags::PTS).with(StampFlags::DTS);
+    let want = [
+        both,
+        own.with(StampFlags::PTS),
+        own.with(StampFlags::FORBIDDEN),
+        own,
+        both,
+        both,
+    ];
+    let r = run_full(&stamped(&want));
+    let e = entries(&r.index, VIDEO_PID);
+    let got: Vec<StampFlags> = e.iter().map(|(_, a)| a.stamps).collect();
+    assert_eq!(got, want);
+    let estimated: Vec<bool> = e.iter().map(|(_, a)| a.pts_estimated).collect();
+    assert_eq!(estimated, [false, false, true, true, false, false]);
+}
+
+/// Une AU qui suit une autre dans son PES n'a pas d'horodatage à elle.
+#[test]
+fn au_inside_pes_has_no_own_stamp() {
+    let own = StampFlags::OWN_PES.with(StampFlags::PTS);
+    let want = [own, StampFlags::NONE, own, StampFlags::NONE, own, own];
+    let r = run_full(&stamped(&want));
+    let e = entries(&r.index, VIDEO_PID);
+    let got: Vec<StampFlags> = e.iter().map(|(_, a)| a.stamps).collect();
+    assert_eq!(got, want);
+}
+
+/// `packet_span` : du paquet de début à celui du dernier octet, compté en paquets, même quand des
+/// octets étrangers les séparent.
+#[test]
+fn packet_span_counts_packets() {
+    let (l, _run, pid, want) = video_entries("ts_ref");
+    for (f, a) in &want {
+        let bytes = a.end.packet_offset - a.start.packet_offset;
+        assert_eq!(u64::from(a.packet_span) * 188, bytes, "{}", f.decode_idx);
+    }
+    let (k, long) = want
+        .iter()
+        .enumerate()
+        .find(|(i, (_, a))| *i > 10 && a.packet_span > 8)
+        .unwrap();
+    let at = (long.1.start.packet_offset + 4 * 188) as usize;
+    let mut data = l.data.clone();
+    data.splice(at..at, [0u8; 1000]);
+    let r = run_full(&Loaded { data, ..l });
+    let got = entries(&r.index, pid);
+    let spans = |e: &Entries| e.iter().map(|(_, a)| a.packet_span).collect::<Vec<_>>();
+    assert_eq!(spans(&got), spans(&want));
+    let a = &got[k].1;
+    let bytes = a.end.packet_offset - a.start.packet_offset;
+    assert_eq!(bytes, u64::from(a.packet_span) * 188 + 1000);
+}
+
+/// Trames affichées, en ordre de présentation : 3:2, champs et images codés.
+#[test]
+fn pulldown_fields() {
+    let shown = |name: &str| {
+        let (_, _run, _, mut e) = video_entries(name);
+        e.sort_by_key(|(f, _)| f.pres_idx);
+        e.iter().map(|(_, a)| a.display_fields).collect::<Vec<_>>()
+    };
+    let pulldown = shown("mpeg2_pulldown");
+    assert_eq!(pulldown.len(), 130);
+    for (i, &n) in pulldown.iter().enumerate() {
+        assert_eq!(n, if i % 2 == 0 { 3 } else { 2 }, "image {i}");
+    }
+    for (name, want) in [
+        ("ts_ref", 2),
+        ("mpeg2_576i_closed", 2),
+        ("h264_hrd_cbr", 2),
+        ("hevc_hrd_vbr", 2),
+        ("hevc_interlaced_fields", 1),
+        ("hevc_interlaced_frames", 2),
+    ] {
+        let got = shown(name);
+        assert!(got.iter().all(|&n| n == want), "{name} : {got:?}");
+    }
 }

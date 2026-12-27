@@ -50,6 +50,8 @@ pub struct PesHeader {
     pub packet_length: u16,
     pub pts: Option<u64>,
     pub dts: Option<u64>,
+    /// `PTS_DTS_flags` = 01, valeur interdite (H.222.0 §2.4.3.7).
+    pub forbidden_stamps: bool,
     /// Taille de l'en-tête (début de l'ES) en octets.
     pub header_len: usize,
 }
@@ -104,6 +106,7 @@ pub fn parse_pes_header(buf: &[u8]) -> Result<PesHeader, PesError> {
             packet_length,
             pts: None,
             dts: None,
+            forbidden_stamps: false,
             header_len: 6,
         });
     }
@@ -122,6 +125,7 @@ pub fn parse_pes_header(buf: &[u8]) -> Result<PesHeader, PesError> {
         packet_length,
         pts,
         dts,
+        forbidden_stamps: flags >> 6 == 1,
         header_len,
     })
 }
@@ -131,6 +135,8 @@ pub fn parse_pes_header(buf: &[u8]) -> Result<PesHeader, PesError> {
 pub struct PesStart {
     pub pts: Option<u64>,
     pub dts: Option<u64>,
+    /// Voir [`PesHeader::forbidden_stamps`].
+    pub forbidden_stamps: bool,
     /// Offset du paquet TS qui porte le début du PES (`PUSI`).
     pub packet_offset: u64,
     pub packet_index: u64,
@@ -399,6 +405,7 @@ impl PesAssembler {
             pes_start: Some(PesStart {
                 pts: parsed.pts,
                 dts: parsed.dts,
+                forbidden_stamps: parsed.forbidden_stamps,
                 packet_offset: offset,
                 packet_index: index,
                 random_access,
@@ -475,6 +482,7 @@ mod tests {
                 packet_length: 0,
                 pts: Some(pts),
                 dts: None,
+                forbidden_stamps: false,
                 header_len: 14,
             }
         );
@@ -542,6 +550,7 @@ mod tests {
             Some(PesStart {
                 pts: Some(900),
                 dts: Some(800),
+                forbidden_stamps: false,
                 packet_offset: 0,
                 packet_index: 0,
                 random_access: false
@@ -607,6 +616,7 @@ mod tests {
             Some(PesStart {
                 pts: Some(4242),
                 dts: Some(4000),
+                forbidden_stamps: false,
                 packet_offset: 1000,
                 packet_index: 7,
                 random_access: false

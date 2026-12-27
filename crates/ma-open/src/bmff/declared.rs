@@ -2538,6 +2538,7 @@ mod tests {
                 period: 0,
                 chunk_or_fragment: fragment,
                 flags: BmffSample::SYNC,
+                display_fields: 0,
             },
             rap: Some(RapClass::None),
             picture: PictureType::P,

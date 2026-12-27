@@ -1935,8 +1935,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text("25".into()));
-        assert_eq!(schema::SCHEMA_VERSION, "25");
+        assert_eq!(version, Value::Text("26".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "26");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));
@@ -2118,13 +2118,13 @@ mod tests {
     /// Fichier déjà au chemin de la nouvelle base (ici d'un schéma antérieur) : jamais repris ni
     /// touché, quelle que soit sa version.
     #[test]
-    fn existing_base_is_never_reused() {
+    fn old_schema_refused() {
         let w = Arc::new(Workspace::temporary().unwrap());
         let path = w.dir().join("ancienne.sqlite");
         let old = Connection::open(&path).unwrap();
         schema::create(&old).unwrap();
         old.execute(
-            "UPDATE meta SET value = '22' WHERE key = 'schema_version'",
+            "UPDATE meta SET value = '25' WHERE key = 'schema_version'",
             [],
         )
         .unwrap();
