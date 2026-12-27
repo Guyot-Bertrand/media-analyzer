@@ -74,8 +74,10 @@ pub struct AnalysisStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum AnalysisWait {
-    /// Média à télécharger (MP4 ou fMP4 en HTTP, variante HLS ou DASH en fMP4) : l'indexation n'en
-    /// lit que les en-têtes, le contrôle le lirait en entier.
+    /// MP4 ou fMP4 distant : jamais lancé seul. En HTTP, l'indexation n'a lu que les en-têtes et le
+    /// contrôle télécharge le média. D'une variante HLS ou DASH en fMP4, les segments lus à
+    /// l'indexation l'ont été en entier et restent en cache : seuls ceux qui n'y sont plus sont
+    /// redemandés.
     RemoteMedia,
     /// Réglage `analysis.launch` : jamais lancée seule.
     OnDemand,

@@ -3,9 +3,10 @@
 //! changement des réglages `[tr101290]` (D15).
 //!
 //! - **Contrôle vidéo** (syntaxe et conformité) : décidé dès l'index complet, sans attendre le mode de
-//!   décodage : lancé, sauf si le réglage est `OnDemand`, ou si le média est un MP4 ou un fMP4 à
-//!   télécharger (HTTP, variante HLS ou DASH) : l'indexation n'en lit que les en-têtes, la passe le lirait
-//!   en entier (décision du porteur R14 de M8e, `Always` compris). Avec `conformance.auto` coupé, la
+//!   décodage : lancé, sauf si le réglage est `OnDemand`, ou si le média est un MP4 ou un fMP4
+//!   distant (décision du porteur R14 de M8e, `Always` compris). En HTTP, l'indexation n'en lit que les
+//!   en-têtes et la passe le télécharge ; les segments d'une variante HLS ou DASH, lus entiers à
+//!   l'indexation, ne sont redemandés que si le cache les a lâchés. Avec `conformance.auto` coupé, la
 //!   syntaxe part seule, selon la table ci-dessous. [`syntax_start`] tient toute la règle ;
 //!   sa raison sort dans `AnalysisStatus::wait`. Une demande faite avant n'est pas soumise deux fois.
 //! - **Décision du transport**, prise une fois par session, au premier instant où l'indexation est finie (index
@@ -78,8 +79,8 @@ pub(crate) fn launches(policy: LaunchPolicy, mode: DecodeModeName) -> Option<boo
     }
 }
 
-/// Le contrôle vidéo part-il seul ? `Err` : pourquoi il attend une demande. `download` : il lirait tout
-/// un média que l'indexation n'a pas téléchargé.
+/// Le contrôle vidéo part-il seul ? `Err` : pourquoi il attend une demande. `download` : MP4 ou
+/// fMP4 distant (voir [`AnalysisWait::RemoteMedia`]).
 pub(crate) fn syntax_start(policy: LaunchPolicy, download: bool) -> Result<(), AnalysisWait> {
     match policy {
         _ if download => Err(AnalysisWait::RemoteMedia),

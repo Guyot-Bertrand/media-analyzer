@@ -26,6 +26,7 @@ use ma_engine::{Engine, MAX_WINDOW, QUERY_BUDGET, RETIRE_WAIT, TestHooks};
 use ma_io::{IoError, ReadAt};
 use ma_open::{BackgroundReader, OpenOptions, Registry};
 use ma_store::{MessageFilter, ReadLane, RunKind};
+use ma_testkit::hls::{HlsFixture, HlsSpec};
 use ma_testkit::http::TestServer;
 use ma_testkit::{corpus_file, corpus_file_if_present, manifest};
 use ma_tr101290::TrConfig;
@@ -416,6 +417,61 @@ fn syntax_launched_once() {
     }
 }
 
+/// Requêtes reçues par `server` une fois qu'il n'en reçoit plus depuis 300 ms (fin de l'indexation, des
+/// images et des relectures).
+fn settled_requests(server: &TestServer) -> usize {
+    let (mut seen, mut since) = (server.requests().len(), Instant::now());
+    let t0 = Instant::now();
+    while since.elapsed() < Duration::from_millis(300) {
+        assert!(t0.elapsed() < WAIT, "requêtes sans fin");
+        std::thread::sleep(Duration::from_millis(10));
+        let now = server.requests().len();
+        if now != seen {
+            (seen, since) = (now, Instant::now());
+        }
+    }
+    seen
+}
+
+/// Variante HLS en fMP4, même avec `Always`, et après un changement de variante : aucune tâche ni
+/// requête pour le contrôle vidéo avant la demande ; demandé, il lit les segments restés en cache.
+#[ma_trace::covers("VCONF.RUN.02")]
+#[test]
+fn hls_fmp4_variant_waits_for_a_request() {
+    let fx = HlsFixture::build(&HlsSpec::fmp4("hls_cmaf", 2, 3));
+    let server = TestServer::start(fx.dir().to_owned());
+    let t = engine_with_hooks(hooked_mode(DecodeModeName::Hardware));
+    set_launch(&t, LaunchPolicy::Always);
+    let mut s = t
+        .open_url(server.url(fx.master()).as_str())
+        .expect("open_url");
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    for v in [0, 1] {
+        s = t.analyze_variant(s, Some(v)).expect("variante");
+        assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+        assert!(wait_until(WAIT, || {
+            statuses(&t, s).iter().any(|a| a.available)
+                && status(&t, s, AnalysisKind::Syntax).auto.is_some()
+        }));
+        let before = settled_requests(&server);
+        let a = status(&t, s, AnalysisKind::Syntax);
+        assert_eq!(
+            (a.auto, a.wait, a.current),
+            (Some(false), Some(AnalysisWait::RemoteMedia), None),
+            "variante {v}"
+        );
+        let syntax = |j: &JobInfo| j.kind == JobKind::SyntaxCheck;
+        assert!(!analysis_jobs(&t, s).iter().any(syntax), "variante {v}");
+        let job = start(&t, s, &[AnalysisKind::Syntax])[0];
+        assert_eq!(
+            wait_job(&t.rx, job, WAIT).state,
+            JobState::Done,
+            "variante {v}"
+        );
+        assert_eq!(server.requests().len(), before, "variante {v}");
+    }
+}
+
 /// MP4 et fMP4 distants : rien n'est téléchargé pour le contrôle vidéo avant une demande, quel que soit
 /// le réglage, et l'état dit pourquoi ; demandé, il juge comme en local. Un TS distant part seul.
 #[ma_trace::covers("VCONF.RUN.02")]
@@ -438,7 +494,10 @@ fn remote_mp4_waits_for_a_request_and_says_why() {
         s
     };
     for name in ["conf_level", "conf_level_frag"] {
-        for policy in [Auto, OnDemand, Always] {
+        // Requêtes de la seule ouverture, réglage `OnDemand` : le témoin.
+        let mut opening = None;
+        for policy in [OnDemand, Auto, Always] {
+            let asked = server.requests().len();
             let case = format!("{name} {policy:?}");
             let t = engine_with_hooks(hooked_mode(DecodeModeName::Hardware));
             set_launch(&t, policy);
@@ -457,11 +516,15 @@ fn remote_mp4_waits_for_a_request_and_says_why() {
                 value(&t, s, r, JobResult::into_video_sheet)
             };
             let before = sheet();
+            let ready = settled_requests(&server);
+            let opened = *opening.get_or_insert(ready - asked);
+            assert_eq!(ready - asked, opened, "{case}");
             let wait = Some(AnalysisWait::RemoteMedia);
             assert_eq!((before.pass, before.wait), (PassState::Off, wait), "{case}");
             assert!(before.rows.iter().all(|r| r.verdict != Verdict::Ok));
             let job = start(&t, s, &[AnalysisKind::Syntax])[0];
             assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done, "{case}");
+            assert!(server.requests().len() > ready, "{case}");
             assert_eq!(status(&t, s, AnalysisKind::Syntax).wait, None, "{case}");
             let after = sheet();
             assert_eq!((after.pass, after.wait), (PassState::Done, None), "{case}");
