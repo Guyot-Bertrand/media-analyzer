@@ -1543,6 +1543,20 @@ buffer: number, };
 export type Verdict = "ok" | "warning" | "error" | "pending" | "not_applicable" | "not_declared";
 
 /**
+ * Contrôle de conformité d'une vidéo, sans sa fiche (`Analyses::videos`) : ce qu'il faut pour dire
+ * « saine » d'une vidéo qui n'est pas choisie. Lu en mémoire.
+ */
+export type VideoCheck = { video: number, pass: PassState,
+/**
+ * Comme `VideoSheet::wait`.
+ */
+wait?: AnalysisWait | null,
+/**
+ * Comme `VideoSheet::unjudged`.
+ */
+unjudged?: Array<UnjudgedRule> | null, };
+
+/**
  * Suite d'images codées sous les mêmes paramètres de séquence, par rangs de décodage.
  */
 export type VideoSequenceView = {

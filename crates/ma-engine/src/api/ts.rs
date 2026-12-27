@@ -93,7 +93,7 @@ use super::{
     ConformanceSettings, DoviView, EntropyName, FactName, FactUnitName, FieldTarget, HdrNatureName,
     HrdRateView, PassState, PictureCodingName, RawField, RuleFamilyName, RuleFamilyState,
     SheetFacts, SheetRow, SheetTheme, SheetValue, UnjudgedReason, UnjudgedRule, VbvView, Verdict,
-    VideoSequenceView, VideoSequences, VideoSheet,
+    VideoCheck, VideoSequenceView, VideoSequences, VideoSheet,
 };
 use super::{
     DashCopyChoiceView, DashCopyPlanView, DashRepChoice, DashRepKey, DownloadDest, DownloadId,
@@ -267,6 +267,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     UnjudgedRule,
     VbvView,
     Verdict,
+    VideoCheck,
     VideoSequenceView,
     VideoSequences,
     VideoSheet,
