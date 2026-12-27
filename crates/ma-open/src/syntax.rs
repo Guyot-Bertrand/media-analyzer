@@ -513,6 +513,17 @@ impl Place {
     }
 }
 
+/// Ce que valent les faits d'une séquence ([`SyntaxAccess::rated_facts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactsQuality {
+    /// Ce qui en est absent l'est du flux.
+    Sure,
+    /// Des métadonnées absentes ont pu être perdues.
+    Partial,
+    /// Lus dans des jeux de paramètres qu'une perte a pu fausser.
+    Doubtful,
+}
+
 /// Faits d'une séquence, selon ce que les pertes ont laissé d'elle ([`SyntaxAccess::facts_of`]).
 pub(crate) enum SequenceFacts {
     /// Lus dans une image intacte ; ce qui en est absent l'est du flux.
@@ -1425,6 +1436,26 @@ impl SyntaxAccess {
             .copied()
             .ok_or(SyntaxError::UnknownFrame)?;
         Ok(self.facts_of(&s, cancel)?.any())
+    }
+
+    /// Les mêmes faits, et ce qu'ils valent.
+    ///
+    /// # Errors
+    /// Celles de [`SyntaxAccess::facts`].
+    pub fn rated_facts(
+        &self,
+        seq: u32,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<(VideoFacts, FactsQuality)>, SyntaxError> {
+        let sequences = self.sequences(cancel)?;
+        let s = sequences.list.get(seq as usize).copied();
+        let read = self.facts_of(&s.ok_or(SyntaxError::UnknownFrame)?, cancel)?;
+        Ok(match read {
+            SequenceFacts::Sure(f) => Some((f, FactsQuality::Sure)),
+            SequenceFacts::Partial(f) => Some((f, FactsQuality::Partial)),
+            SequenceFacts::Doubtful(f) => Some((f, FactsQuality::Doubtful)),
+            SequenceFacts::Unread => None,
+        })
     }
 
     /// Faits de la séquence `s`, et ce qu'ils valent ([`SequenceFacts`]).

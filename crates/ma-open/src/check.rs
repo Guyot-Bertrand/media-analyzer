@@ -72,6 +72,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Période de validation des résultats de conformité, pour les lire avant la fin.
+const SETTLE_EVERY: Duration = Duration::from_millis(250);
+
 /// Réglages d'un contrôle ([`SyntaxAnalysis::check_with`]).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CheckOptions {
@@ -92,6 +95,18 @@ pub enum CheckState {
     Done,
     /// Annulé ou en échec : images `[0, done_to)` contrôlées, résultats partiels.
     Stopped { done_to: u32 },
+}
+
+/// Le dernier contrôle lancé, vu d'une vidéo ([`SyntaxAnalysis::status`]) : tout d'un même instant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckStatus {
+    pub run: RunId,
+    /// Sous-familles jugées ; `None` : syntaxe seule.
+    pub conformance: Option<Enabled>,
+    pub state: CheckState,
+    /// Les résultats des images `[0, settled_to)` sont lisibles en base ; ceux qui demandent toute une
+    /// séquence ne le sont qu'à [`CheckState::Done`].
+    pub settled_to: u32,
 }
 
 /// Fichier contrôlé : index, lecture directe (jamais le cache de navigation).
@@ -1067,22 +1082,30 @@ struct Job {
 /// Avancement par piste, et ordre demandé.
 struct Board {
     /// Dans l'ordre des pistes ; vide avant la fin de l'indexation.
-    tracks: Vec<(u32, CheckState)>,
+    tracks: Vec<Slot>,
     /// Piste à prendre dès que celle en cours est finie.
     preferred: Option<u32>,
+}
+
+/// Piste à contrôler.
+struct Slot {
+    id: u32,
+    state: CheckState,
+    /// Voir [`CheckStatus::settled_to`].
+    settled_to: u32,
 }
 
 impl Board {
     /// Rang de la prochaine piste à contrôler : la préférée si elle attend, sinon la 1re en attente.
     fn take_next(&mut self) -> Option<usize> {
         let preferred = self.preferred.take();
-        let waiting = |t: &(u32, CheckState)| t.1 == CheckState::Waiting;
+        let waiting = |t: &Slot| t.state == CheckState::Waiting;
         let next = self
             .tracks
             .iter()
-            .position(|t| Some(t.0) == preferred && waiting(t))
+            .position(|t| Some(t.id) == preferred && waiting(t))
             .or_else(|| self.tracks.iter().position(waiting))?;
-        self.tracks[next].1 = CheckState::Running { done_to: 0 };
+        self.tracks[next].state = CheckState::Running { done_to: 0 };
         Some(next)
     }
 }
@@ -1120,17 +1143,30 @@ impl Job {
     }
 
     fn set_state(&self, rank: usize, state: CheckState) {
-        lock(&self.board).tracks[rank].1 = state;
+        lock(&self.board).tracks[rank].state = state;
     }
 
-    /// État de la piste `id` ; `None` : pas encore connue du contrôle.
-    fn state(&self, id: u32) -> Option<CheckState> {
-        let found = lock(&self.board).tracks.iter().find(|t| t.0 == id)?.1;
-        Some(match found {
+    /// Les résultats de la piste, jusqu'à l'image `to` exclue, viennent d'être validés en base. Sauf si une
+    /// annulation est demandée : elle a pu fermer l'analyse avant eux.
+    fn settle(&self, rank: usize, to: u32) {
+        if !self.cancel.load(Ordering::SeqCst) {
+            lock(&self.board).tracks[rank].settled_to = to;
+        }
+    }
+
+    /// État de la piste `id`, et [`CheckStatus::settled_to`] ; `None` : pas encore connue du contrôle.
+    fn state(&self, id: u32) -> Option<(CheckState, u32)> {
+        let (found, settled) = {
+            let board = lock(&self.board);
+            let t = board.tracks.iter().find(|t| t.id == id)?;
+            (t.state, t.settled_to)
+        };
+        let state = match found {
             CheckState::Running { done_to } if self.stopped() => CheckState::Stopped { done_to },
             CheckState::Waiting if self.stopped() => CheckState::Stopped { done_to: 0 },
             _ => found,
-        })
+        };
+        Some((state, settled))
     }
 
     /// Arrêté, ou sur le point de l'être.
@@ -1292,17 +1328,29 @@ impl SyntaxAnalysis {
     /// [`SyntaxAnalysis::check_with`] ; `Waiting` sans contrôle, ou si elle est inconnue.
     #[must_use]
     pub fn check_state(&self, video: u32) -> CheckState {
-        let Some(job) = lock(&self.job).clone() else {
-            return CheckState::Waiting;
-        };
-        if let Some(s) = job.state(video) {
-            return s;
-        }
-        // Arrêté avant de connaître les pistes.
-        if job.stopped() && self.target.tracks().iter().any(|t| t.id == video) {
-            return CheckState::Stopped { done_to: 0 };
-        }
-        CheckState::Waiting
+        self.status(video).map_or(CheckState::Waiting, |s| s.state)
+    }
+
+    /// Le dernier contrôle lancé, vu de la vidéo `video` ; `None` : aucun. À lire avant la base : ce qu'il dit
+    /// validé y est.
+    #[must_use]
+    pub fn status(&self, video: u32) -> Option<CheckStatus> {
+        let job = lock(&self.job).clone()?;
+        let (state, settled_to) = job.state(video).unwrap_or_else(|| {
+            // Arrêté avant de connaître les pistes.
+            let known = || self.target.tracks().iter().any(|t| t.id == video);
+            if job.stopped() && known() {
+                (CheckState::Stopped { done_to: 0 }, 0)
+            } else {
+                (CheckState::Waiting, 0)
+            }
+        });
+        Some(CheckStatus {
+            run: job.run,
+            conformance: job.options.conformance,
+            state,
+            settled_to,
+        })
     }
 
     /// Conformité jugée par le dernier contrôle lancé ; `None` : syntaxe seule, ou aucun contrôle.
@@ -1477,7 +1525,12 @@ fn pass(
     }
     let len = target.len();
     let tracks = target.tracks();
-    lock(&job.board).tracks = tracks.iter().map(|t| (t.id, CheckState::Waiting)).collect();
+    let slot = |t: &Track| Slot {
+        id: t.id,
+        state: CheckState::Waiting,
+        settled_to: 0,
+    };
+    lock(&job.board).tracks = tracks.iter().map(slot).collect();
     let reader = Arc::new(target.pass_reader());
     let mut walk = Walk {
         target,
@@ -1504,6 +1557,9 @@ fn pass(
             })?;
         // « Fini » se lit avec tous ses résultats.
         sink.flush()?;
+        // Annulée entre-temps, l'analyse a pu se fermer sans eux.
+        stopped()?;
+        job.settle(rank, tracks[rank].entries);
         job.set_state(rank, CheckState::Done);
     }
     Ok(())
@@ -1577,6 +1633,8 @@ impl Walk<'_> {
             in_force: &|i| Ok(target.sets_after(t, i, 0)?),
             cancel: &|| stopped().is_err(),
         };
+        // La 1re image validée rend lisible tout ce que disent les paramètres de la 1re séquence.
+        let mut settled: Option<Instant> = None;
         for i in 0..t.entries {
             stopped()?;
             if let Some(codec) = target.turns(p, i) {
@@ -1597,6 +1655,11 @@ impl Walk<'_> {
             p.check.drain(p.conform.as_ref(), sink);
             self.job
                 .set_state(rank, CheckState::Running { done_to: i + 1 });
+            if p.conform.is_some() && settled.is_none_or(|t| t.elapsed() >= SETTLE_EVERY) {
+                sink.flush()?;
+                self.job.settle(rank, i + 1);
+                settled = Some(Instant::now());
+            }
             self.progress(k, fed.end.min(self.len))?;
         }
         if let Some(e) = self.reader.nothing_read() {

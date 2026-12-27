@@ -30,7 +30,7 @@ use ma_conform::{
 use ma_core::facts::{FactId, HdrNature, MAX_SEQUENCES, Sequence};
 use ma_core::{Codec, Family, Message, MessageSink, MsgDef, Param, ParamKind, RapKind, Severity};
 use ma_es::StoredParam;
-use ma_store::{StoreSink, Verdict};
+use ma_store::{MeasuredRow, StoreSink, Verdict};
 
 use crate::messages::{
     PASS_AU_CUT, PASS_AU_SKIPPED, PASS_ENCRYPTED, PASS_SEGMENTS_UNREACHABLE, PASS_SEQUENCES_CUT,
@@ -276,6 +276,8 @@ pub(crate) struct Conform {
     previous: usize,
     start: usize,
     unjudged: usize,
+    /// De même, valeurs mesurées déjà envoyées.
+    measured: usize,
     done: bool,
 }
 
@@ -320,6 +322,7 @@ impl Conform {
             previous: 0,
             start: 0,
             unjudged: 0,
+            measured: 0,
             done: false,
         })
     }
@@ -373,7 +376,8 @@ impl Conform {
         self.unread = true;
         self.resume = false;
         self.sent.clear();
-        (self.previous, self.start, self.unjudged) = (0, 0, 0);
+        (self.previous, self.start) = (0, 0);
+        (self.unjudged, self.measured) = (0, 0);
         self.old_cuts += std::mem::take(&mut self.cuts);
         Ok(())
     }
@@ -470,7 +474,7 @@ impl Conform {
             self.checker.sequence(&s, &f, &mut self.found);
             if first {
                 // Le contrôle oublie alors ce qu'il n'a pas jugé avant elle.
-                self.unjudged = 0;
+                (self.unjudged, self.measured) = (0, 0);
             }
             self.counts(sink);
             (self.previous, self.start) = (self.start, self.sent.len());
@@ -670,12 +674,22 @@ impl Conform {
         }
     }
 
-    /// Envoie les règles que le contrôle n'a pas pu juger.
+    /// Envoie les règles que le contrôle n'a pas pu juger, et les valeurs mesurées.
     fn reasons(&mut self, sink: &mut StoreSink) {
         for u in &self.checker.unjudged()[self.unjudged..] {
             sink.unjudged(self.track, u.sequence, u.rule.def.id, u.why.as_str());
         }
         self.unjudged = self.checker.unjudged().len();
+        for m in &self.checker.measured()[self.measured..] {
+            let row = MeasuredRow {
+                seq: m.sequence,
+                max_bps: m.max_bps,
+                rap_max: m.rap_max,
+                rap_mean: m.rap_mean,
+            };
+            sink.measured(self.track, row);
+        }
+        self.measured = self.checker.measured().len();
     }
 
     /// Verdict d'une faute de syntaxe `m`, si son champ est l'origine d'un fait. Une faute due à une

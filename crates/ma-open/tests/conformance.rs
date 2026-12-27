@@ -10,8 +10,8 @@ use ma_bits::{BitWriter, escape};
 use ma_core::facts::{FactId, MAX_SEQUENCES};
 use ma_core::{Family, Param, Severity};
 use ma_open::{
-    CheckOptions, CheckState, Enabled, FsResolver, Launch, Location, MediaFile, OpenError,
-    OpenOptions, Registry, SubFamily, SyntaxAnalysis,
+    CheckOptions, CheckState, Enabled, FactsQuality, FsResolver, Launch, Location, MediaFile,
+    OpenError, OpenOptions, Registry, SubFamily, SyntaxAnalysis,
 };
 use ma_store::{
     MessageFilter, PageFrom, RunStatus, Store, StoreOptions, StoredMessage, VerdictRow, Workspace,
@@ -696,6 +696,13 @@ fn sps_forged_by_a_loss_is_not_judged() {
             .into_iter()
             .map(|m| m.id)
             .collect();
+        let access = media.syntax(video).unwrap();
+        let worth = (0..seqs.list.len()).map(|n| {
+            let n = u32::try_from(n).unwrap();
+            access.rated_facts(n, &|| false).unwrap().unwrap().1
+        });
+        let doubtful = worth.filter(|q| *q == FactsQuality::Doubtful).count();
+        assert_eq!(doubtful, usize::from(lose));
         let rows = media.store().unjudged(run, video).unwrap();
         let of = |r: &&ma_store::UnjudgedRow| {
             matches!(r.rule.as_str(), "vid-level-size" | "vid-sys-aud") && r.why == "damaged"
@@ -944,6 +951,102 @@ fn cancel_under_500ms() {
         sa.cancel();
         assert_eq!(sa.wait(Duration::from_secs(10)), Some(RunStatus::Cancelled));
     }
+}
+
+/// Ce qui est dit validé est lisible en base pendant la passe : un défaut des paramètres de la séquence 0
+/// l'est dès la 1re image validée, et l'est encore après une annulation.
+#[covers("SHEET.VERDICT.01", "VCONF.RUN.01")]
+#[test]
+fn settled_results_are_readable_before_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    // Un flux fautif, puis assez d'images pour que la passe dure.
+    let faulty = std::fs::read(three_faulty_sequences(&dir)).unwrap();
+    let mut es = faulty;
+    for i in 0..50_000 {
+        es.extend(if i % 50 == 0 {
+            idr(20)
+        } else {
+            slice(false, i % 50)
+        });
+    }
+    let media = open(&write_temp(&dir, "long.h264", &es));
+    let sa = analysis(media.as_ref());
+    let video = first_video(media.as_ref());
+    assert_eq!(sa.status(video), None);
+    let run = sa.check_with(options(Enabled::default())).unwrap();
+    let t0 = Instant::now();
+    let seen = loop {
+        assert!(t0.elapsed() < WAIT);
+        let s = sa.status(video).unwrap();
+        if s.settled_to > 0 {
+            break s;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert!(
+        matches!(seen.state, CheckState::Running { done_to } if done_to >= seen.settled_to),
+        "{seen:?}"
+    );
+    assert_eq!(
+        (seen.run, seen.conformance),
+        (run, Some(Enabled::default()))
+    );
+    let faulty = |run| {
+        let rows = media.store().verdicts(run, video).unwrap();
+        rows.iter()
+            .any(|r| r.seq == 0 && r.rule == "vid-profile-tool")
+    };
+    assert!(faulty(run));
+    sa.cancel();
+    assert_eq!(sa.wait(WAIT), Some(RunStatus::Cancelled));
+    let s = sa.status(video).unwrap();
+    assert!(matches!(s.state, CheckState::Stopped { done_to } if done_to >= s.settled_to));
+    assert!(faulty(run));
+
+    let run = checked(media.as_ref(), options(Enabled::default()));
+    let s = sa.status(video).unwrap();
+    assert_eq!((s.run, s.state), (run, CheckState::Done));
+    assert!(s.settled_to > 50_000, "{s:?}");
+    // Flux brut : aucun temps, donc aucune mesure.
+    assert_eq!(media.store().measured(run, video, 0).unwrap(), None);
+}
+
+/// Le débit et l'intervalle entre points d'accès, mesurés par la passe, sont en base, DVB coupé.
+#[covers("SHEET.VERDICT.01")]
+#[test]
+fn measured_values_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mux = Mux::new();
+    // 25 images par seconde, un point d'accès par seconde.
+    for i in 0..101 {
+        let picture = if i % 25 == 0 {
+            idr(20)
+        } else {
+            slice(false, i % 25)
+        };
+        mux.picture(&[&AUD[..], &picture].concat(), 4);
+    }
+    let media = open(&write_temp(&dir, "a.ts", &mux.bytes()));
+    let run = checked(media.as_ref(), options(Enabled::default()));
+    let m = media.store().measured(run, first_video(media.as_ref()), 0);
+    let m = m.unwrap().expect("mesuré");
+    assert_eq!((m.rap_max, m.rap_mean), (Some(90_000), Some(90_000)));
+    assert!(m.max_bps.is_some_and(|b| b > 0), "{m:?}");
+}
+
+/// Ce que valent les faits : sûrs sur un flux intact, douteux si une perte a pu les fausser.
+#[covers("SHEET.VERDICT.01")]
+#[test]
+fn facts_say_what_they_are_worth() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = open(&three_faulty_sequences(&dir));
+    let access = media.syntax(first_video(media.as_ref())).unwrap();
+    for seq in 0..3 {
+        let (f, quality) = access.rated_facts(seq, &|| false).unwrap().unwrap();
+        assert_eq!(quality, FactsQuality::Sure);
+        assert_eq!(Some(f), access.facts(seq, &|| false).unwrap());
+    }
+    assert!(access.rated_facts(3, &|| false).is_err());
 }
 
 // ------------------------------------------------------------------ entrées illisibles
