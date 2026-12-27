@@ -18,7 +18,7 @@ use ma_store::{MessageFilter, PageFrom, RunStatus, StoreOptions, StoredMessage, 
 use ma_testkit::{all, corpus_file, corpus_file_if_present, public_file, public_streams};
 use ma_trace::covers;
 
-const WAIT: Duration = Duration::from_secs(1_800);
+const WAIT: Duration = Duration::from_mins(30);
 
 fn registry() -> Registry {
     Registry::mvp_opts(OpenOptions {
