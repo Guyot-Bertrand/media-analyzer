@@ -210,8 +210,12 @@ fn crop_units(sps: &Sps) -> ([u64; 2], [u64; 2]) {
     )
 }
 
-/// Taille après rognage (équations 7-19 à 7-22) ; `None` s'il couvre toute l'image.
+/// Taille après rognage (équations 7-19 à 7-22) ; `None` sans rognage, ou si le rognage ne
+/// laisse rien de l'image.
 fn display_size(sps: &Sps) -> Option<(u64, u64)> {
+    if sps.crop == [0; 4] {
+        return None;
+    }
     let ([unit_x, unit_y], [width, height]) = crop_units(sps);
     let [left, right, top, bottom] = sps.crop.map(u64::from);
     let width = width.checked_sub(unit_x * (left + right))?;

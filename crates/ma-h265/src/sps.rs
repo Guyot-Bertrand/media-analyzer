@@ -214,8 +214,12 @@ fn sub_sampling(sps: &Sps) -> (u64, u64) {
     }
 }
 
-/// Taille après la fenêtre de conformité ; `None` si elle couvre toute l'image.
+/// Taille après la fenêtre de conformité ; `None` sans recadrage, ou si la fenêtre ne laisse
+/// rien de l'image.
 fn display_size(sps: &Sps) -> Option<(u64, u64)> {
+    if sps.conf_win == [0; 4] {
+        return None;
+    }
     let (sub_w, sub_h) = sub_sampling(sps);
     let [left, right, top, bottom] = sps.conf_win.map(u64::from);
     let width = u64::from(sps.width).checked_sub(sub_w * (left + right))?;

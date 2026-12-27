@@ -224,7 +224,7 @@ pub const AFD: [(u8, MsgDef); 11] = [
     (13, plain("syn-afd-4-3-sp-14-9")),
     (14, plain("syn-afd-16-9-sp-14-9")),
     (15, plain("syn-afd-16-9-sp-4-3")),
-    (0, plain("syn-afd-undefined")),
+    (0, plain("syn-afd-unknown")),
 ];
 
 /// `chroma_sample_loc_type` (H.273 `Chroma420SampleLocType`).
@@ -237,7 +237,7 @@ pub const CHROMA_LOC: [MsgDef; 6] = [
     plain("syn-chroma-loc-bottom"),
 ];
 
-/// `counting_type` (H.264 table D-2, H.265 table D.3).
+/// `counting_type` (H.264 table D-3, H.265 table D.11).
 pub const COUNTING_TYPE: [MsgDef; 7] = [
     plain("syn-counting-no-drop-no-offset"),
     plain("syn-counting-no-drop"),

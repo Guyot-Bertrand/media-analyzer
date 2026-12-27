@@ -221,6 +221,8 @@ fn sequence_header_and_extensions() {
         Some(Interp::Name("PAL"))
     );
     assert_eq!(leaf(&nodes, "matrix_coefficients").value, Some(Value::U(7)));
+    // Rectangle d'affichage : ce n'est pas un recadrage.
+    assert_eq!(leaf(&nodes, "display_vertical_size").interp, None);
     let q = ctx.sequence().unwrap();
     assert_eq!(q.display_size, Some((704, 576)));
     assert_eq!(q.sar(), Some((12, 11)));

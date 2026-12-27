@@ -3249,3 +3249,28 @@ fn hevc_field_es_duration() {
         assert_eq!(ts.stats().unwrap().duration, Some(want), "{name}");
     }
 }
+
+#[ma_trace::covers("SYN.INTERP.01")]
+#[test]
+fn cropped_size_only_when_cropping() {
+    for (name, expected) in [
+        ("h264_720p_closed", None),
+        ("hevc_hdr10", None),
+        ("h264_1080p_crop_top", Some([1920, 1080, 0, 0])),
+    ] {
+        let (_media, syn) = opened(name);
+        let f = frame(&syn, 0);
+        let found: Vec<[i64; 4]> = f
+            .syntax
+            .active
+            .iter()
+            .flat_map(|a| &a.trees)
+            .flat_map(|t| &t.nodes)
+            .filter_map(|n| match n.interp? {
+                Interp::Msg(l) if l.id == "syn-cropped-size" => Some(l.args),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, Vec::from_iter(expected), "{name}");
+    }
+}

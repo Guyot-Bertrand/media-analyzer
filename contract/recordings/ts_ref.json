@@ -3161,22 +3161,7 @@
                         "children": [60, 60],
                         "fault": null,
                         "idx": [],
-                        "interp": {
-                          "message": {
-                            "id": "syn-cropped-size",
-                            "params": [
-                              [
-                                "width",
-                                {"type": "int", "value": 1280}
-                              ],
-                              [
-                                "height",
-                                {"type": "int", "value": 720}
-                              ]
-                            ]
-                          },
-                          "type": "msg"
-                        },
+                        "interp": null,
                         "more_faults": [],
                         "name": "conformance_window_flag",
                         "severity": null,
@@ -6031,22 +6016,7 @@
                     "children": [60, 60],
                     "fault": null,
                     "idx": [],
-                    "interp": {
-                      "message": {
-                        "id": "syn-cropped-size",
-                        "params": [
-                          [
-                            "width",
-                            {"type": "int", "value": 1280}
-                          ],
-                          [
-                            "height",
-                            {"type": "int", "value": 720}
-                          ]
-                        ]
-                      },
-                      "type": "msg"
-                    },
+                    "interp": null,
                     "more_faults": [],
                     "name": "conformance_window_flag",
                     "severity": null,
@@ -9929,22 +9899,7 @@
                         "children": [60, 60],
                         "fault": null,
                         "idx": [],
-                        "interp": {
-                          "message": {
-                            "id": "syn-cropped-size",
-                            "params": [
-                              [
-                                "width",
-                                {"type": "int", "value": 1280}
-                              ],
-                              [
-                                "height",
-                                {"type": "int", "value": 720}
-                              ]
-                            ]
-                          },
-                          "type": "msg"
-                        },
+                        "interp": null,
                         "more_faults": [],
                         "name": "conformance_window_flag",
                         "severity": null,

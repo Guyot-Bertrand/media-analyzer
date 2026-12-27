@@ -364,6 +364,10 @@ fn sps_with_vui_hrd_scaling_pcm_and_long_term_is_read_whole() {
     );
     let s = ctx.sps(0).unwrap();
     assert_eq!(s.conf_win, [0, 0, 0, 4]);
+    assert!(matches!(
+        leaf(&nodes, "conf_win_bottom_offset").interp,
+        Some(Interp::Msg(l)) if l.id == "syn-cropped-size"
+    ));
     assert_eq!(s.max_sub_layers, 3);
     assert!(s.long_term_ref_pics_present);
     assert_eq!(s.num_long_term_ref_pics_sps, 2);

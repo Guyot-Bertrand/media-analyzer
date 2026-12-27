@@ -4,8 +4,7 @@
 
 use crate::{Baseline, Context, Place, Sequence, Unit, labels, picture, rules, sat8, sat16, tail};
 use ma_bits::labels::{
-    bit_rate, bit_size, colour_primaries, cropped_size, matrix_coefficients,
-    transfer_characteristics,
+    bit_rate, bit_size, colour_primaries, matrix_coefficients, transfer_characteristics,
 };
 use ma_bits::{BitError, Recorder, Rule, Syntax};
 use ma_core::Interp;
@@ -323,7 +322,6 @@ fn display_extension<R: Recorder>(
     let w = sat16(s.u("display_horizontal_size", 14)?);
     marker(s, &rules::MARKER_BIT_DISPLAY)?;
     let h = sat16(s.u("display_vertical_size", 14)?);
-    s.interp(cropped_size(u64::from(w), u64::from(h)));
     update(ctx, |q| q.display_size = Some((w, h)));
     tail(s)
 }

@@ -120,6 +120,9 @@ pub fn matrix_coefficients(v: u8) -> Interp {
         12 => "Chroma-derived NCL",
         13 => "Chroma-derived CL",
         14 => "ICtCp",
+        15 => "IPT-C2",
+        16 => "YCgCo-Re",
+        17 => "YCgCo-Ro",
         _ => return reserved(),
     })
 }
@@ -338,6 +341,9 @@ mod tests {
             (transfer_characteristics(18), "HLG"),
             (matrix_coefficients(9), "BT.2020 NCL"),
             (matrix_coefficients(0), "Identity"),
+            (matrix_coefficients(15), "IPT-C2"),
+            (matrix_coefficients(16), "YCgCo-Re"),
+            (matrix_coefficients(17), "YCgCo-Ro"),
         ] {
             assert_eq!(id(got).0, want);
         }
@@ -346,7 +352,7 @@ mod tests {
             colour_primaries(3),
             colour_primaries(23),
             transfer_characteristics(19),
-            matrix_coefficients(15),
+            matrix_coefficients(18),
             matrix_coefficients(255),
             video_format(6),
             afd(1),
@@ -360,6 +366,7 @@ mod tests {
         }
         assert_eq!(id(pic_struct_h265(9)).0, "syn-pic-struct-top-prev-bottom");
         assert_eq!(id(afd(8)).0, "syn-afd-as-coded");
+        assert_eq!(id(afd(0)).0, "syn-afd-unknown");
         assert_eq!(id(source_scan_type(1)).0, "syn-scan-progressive");
     }
 
