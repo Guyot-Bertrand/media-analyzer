@@ -20,6 +20,7 @@ const plain = (s: string | null | undefined): string => (s ?? "").replace(/[\u00
 
 const HEIGHTS: Record<string, number> = { "syntax-tree-params": 2_000, "syntax-tree-au": 2_000, "report-scroller": 400 };
 beforeEach(() => {
+  window.innerHeight = 1080;
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1300);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
     return HEIGHTS[this.dataset["testid"] ?? ""] ?? 0;
@@ -206,6 +207,52 @@ describe("syntax tab with the sheet", () => {
     expect(await screen.findByTestId("syntax-tree-au")).toBeInTheDocument();
     // Déc. / Hex. dans l'en-tête de la vue brute.
     expect(within(screen.getByTestId("syntax-raw")).getByTestId("syntax-base-hex")).toBeInTheDocument();
+  });
+
+  test("bytes start folded in a low window, never over the user's choice", async () => {
+    covers("UI.SHEET.01");
+    const pressed = (): string | null => screen.getByTestId("syntax-hex-toggle").getAttribute("aria-pressed");
+    const start = async (height: number, prefs: Partial<UiPrefs> = {}) => {
+      window.innerHeight = height;
+      const r = show(engine(), { prefs });
+      await sheetRow("profile");
+      return r;
+    };
+    // Défaut : d'après la hauteur, sans rien enregistrer.
+    const low = await start(899);
+    expect(pressed()).toBe("false");
+    expect(low.store.getState().prefs.syntaxHexPanel).toBeNull();
+    // Un clic les rouvre, et ce choix est gardé.
+    fireEvent.click(screen.getByTestId("syntax-hex-toggle"));
+    expect(pressed()).toBe("true");
+    expect(low.store.getState().prefs.syntaxHexPanel).toBe(true);
+    low.unmount();
+    const high = await start(900);
+    expect(pressed()).toBe("true");
+    high.unmount();
+    const opened = await start(768, { syntaxHexPanel: true });
+    expect(pressed()).toBe("true");
+    opened.unmount();
+    await start(1080, { syntaxHexPanel: false });
+    expect(pressed()).toBe("false");
+  });
+
+  test("a field asked in a low window shows its bytes, without keeping them as a choice", async () => {
+    covers("UI.SHEET.01", "UI.SHEET.02");
+    window.innerHeight = 768;
+    const { store } = show(engine({ sheet: () => sheet(3) }));
+    const field = within(await sheetRow("profile")).getByTestId("sheet-field");
+    expect(screen.getByTestId("syntax-hex-toggle")).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(field);
+    await waitFor(() => expect(screen.getByTestId("syntax-hex-toggle")).toHaveAttribute("aria-pressed", "true"));
+    expect(selected("params")).toContain("profile_idc");
+    expect(store.getState().prefs.syntaxHexPanel).toBeNull();
+    // Refermés à la main : un choix, qu'un champ demandé ensuite respecte.
+    fireEvent.click(screen.getByTestId("syntax-hex-toggle"));
+    expect(store.getState().prefs.syntaxHexPanel).toBe(false);
+    fireEvent.click(field);
+    await waitFor(() => expect(store.getState().syntaxTarget).toBeNull());
+    expect(screen.getByTestId("syntax-hex-toggle")).toHaveAttribute("aria-pressed", "false");
   });
 
   test("a search opens the raw view", async () => {

@@ -480,6 +480,7 @@
     - "Aller à une image d'une autre séquence change la fiche ; les flèches passent d'une séquence à l'autre."
     - "Les états sans vidéo, paramètres illisibles, passe en cours et passe annulée suivent les maquettes."
     - "À 1366 × 768, vue brute ouverte, aucune ligne ne perd sa valeur ni sa marque de verdict."
+    - "Fenêtre de moins de 900 px de haut : dans cet onglet, les octets et le rapport sont repliés au départ ; le choix de l'utilisateur l'emporte et est gardé ; « Champ » montre quand même les octets ; à 900 px et plus, rien ne change (décision du porteur, 2026-12-27)."
   levels: [ui, e2e]
   source: "décision du porteur (maquettes, 2026-12-25) ; HANDOFF M8e"
   status: validated

@@ -13,7 +13,7 @@ import type { StoreApi } from "zustand";
 import type { EngineClient } from "../../api/client";
 import type { AppState } from "../../store/app";
 import { beginNavigation } from "../../store/goto";
-import { NARROW_WIDTH, defaultHidden } from "../AppShell/layout";
+import { hiddenNow } from "../AppShell/layout";
 
 const SEVERITY_RANK = { error: 0, warning: 1, info: 2 } as const;
 
@@ -31,7 +31,7 @@ export function messageToReveal(rows: readonly ReportRow[]): ReportRow | null {
 /** Rouvre le rapport s'il est replié. */
 function showReport(store: StoreApi<AppState>): void {
   const s = store.getState();
-  const hidden = s.prefs.hidden ?? defaultHidden(window.innerWidth < NARROW_WIDTH);
+  const hidden = hiddenNow(s.prefs.hidden, s.activeTab);
   if (hidden.report) s.updatePrefs({ hidden: { ...hidden, report: false } });
 }
 

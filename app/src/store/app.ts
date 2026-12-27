@@ -362,6 +362,8 @@ export interface AppState {
   downloads: Record<DownloadId, DownloadInfo>;
   /** Onglet demandé à la vue centrale (losange de la barre, liens du panneau Données). */
   viewRequest: ViewRequest | null;
+  /** Onglet montré par l'écran principal (écrit par lui), `null` sans onglet. */
+  activeTab: string | null;
   /** Boîte à montrer dans l'onglet Boîtes ou dans le détail d'un segment, ou `null` ; propre à la session. */
   boxTarget: BoxTarget | null;
   /** Champ à montrer dans la vue brute, jusqu'à ce qu'elle l'ait montré ou abandonné ; propre à la session. */
@@ -723,6 +725,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     reportSearch: false,
     bitrateWindowMs: DEFAULT_BITRATE_WINDOW_MS,
     viewRequest: null,
+    activeTab: null,
 
     showSegments(sub, row) {
       set((cur) => ({

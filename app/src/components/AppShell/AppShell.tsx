@@ -21,6 +21,7 @@ import {
   type Layout,
   type LayoutChangedMeta,
 } from "react-resizable-panels";
+import { useLow } from "../../hooks/useLow";
 import { useShortcuts, type Shortcut } from "../../hooks/useShortcuts";
 import { useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient } from "../../store/context";
@@ -60,7 +61,7 @@ import { manifestKept } from "../../store/app";
 import { ThumbnailBar, type NavActions } from "../ThumbnailBar/ThumbnailBar";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { VideoView } from "../VideoView/VideoView";
-import { NARROW_WIDTH, PANEL_IDS, afterUserResize, chosenSizes, defaultHidden, layoutFor, shownLayout, type PanelId } from "./layout";
+import { NARROW_WIDTH, PANEL_IDS, afterUserResize, chosenSizes, layoutFor, shownHidden, shownLayout, type PanelId } from "./layout";
 import { StreamHead } from "./StreamHead";
 import { fedByTransport, transportRunning } from "./exportPartial";
 import "./AppShell.css";
@@ -196,40 +197,6 @@ function Shell(): JSX.Element {
   const prefs = useApp((s) => s.prefs);
   const updatePrefs = (p: Partial<UiPrefs>): void => store.getState().updatePrefs(p);
   const narrow = useNarrow();
-  const hidden: PanelHidden = prefs.hidden ?? defaultHidden(narrow);
-  const layouts = layoutFor(shownLayout(prefs.layout, narrow), hidden);
-  const hGroup = useGroupRef();
-  const vGroup = useGroupRef();
-  const navActions = useRef<NavActions | null>(null);
-
-  // Disposition appliquée aux groupes quand les préférences ou les panneaux masqués changent.
-  const { horizontal, vertical } = layouts;
-  const [structureSize, dataSize, reportSize] = [horizontal.structure, horizontal.data, vertical.report];
-  useEffect(() => {
-    hGroup.current?.setLayout({
-      structure: structureSize,
-      center: 100 - structureSize - dataSize,
-      data: dataSize,
-    });
-  }, [hGroup, structureSize, dataSize]);
-  useEffect(() => {
-    vGroup.current?.setLayout({ main: 100 - reportSize, report: reportSize });
-  }, [vGroup, reportSize]);
-
-  const togglePanel = (id: PanelId): void => {
-    updatePrefs({ hidden: { ...hidden, [id]: !hidden[id] } });
-  };
-  const onUserLayout = (ids: PanelId[]) => (layout: Layout, meta: LayoutChangedMeta) => {
-    if (!meta.isUserInteraction) return;
-    const sizes: Partial<Record<PanelId, number>> = {};
-    for (const id of ids) {
-      const size = layout[id];
-      if (size !== undefined) sizes[id] = size;
-    }
-    const { prefs: p } = store.getState();
-    updatePrefs(afterUserResize(p.layout, p.hidden ?? hidden, chosenSizes(p.layout, sizes, narrow)));
-  };
-
   // Arbre de structure : une lecture pour l'arbre, son rail et le genre du flux sélectionné.
   const structure = useStructure();
   const sessionReady = session?.state === "ready" && sessionId !== null;
@@ -317,6 +284,43 @@ function Shell(): JSX.Element {
     tabs.find((tab) => tab.id === preferred && tab.available)?.id ??
     tabs.find((tab) => tab.available)?.id ??
     null;
+
+  useEffect(() => store.setState({ activeTab }), [store, activeTab]);
+
+  const low = useLow();
+  const hidden: PanelHidden = shownHidden(prefs.hidden, activeTab, { narrow, low });
+  const layouts = layoutFor(shownLayout(prefs.layout, narrow), hidden);
+  const hGroup = useGroupRef();
+  const vGroup = useGroupRef();
+  const navActions = useRef<NavActions | null>(null);
+
+  // Disposition appliquée aux groupes quand les préférences ou les panneaux masqués changent.
+  const { horizontal, vertical } = layouts;
+  const [structureSize, dataSize, reportSize] = [horizontal.structure, horizontal.data, vertical.report];
+  useEffect(() => {
+    hGroup.current?.setLayout({
+      structure: structureSize,
+      center: 100 - structureSize - dataSize,
+      data: dataSize,
+    });
+  }, [hGroup, structureSize, dataSize]);
+  useEffect(() => {
+    vGroup.current?.setLayout({ main: 100 - reportSize, report: reportSize });
+  }, [vGroup, reportSize]);
+
+  const togglePanel = (id: PanelId): void => {
+    updatePrefs({ hidden: { ...hidden, [id]: !hidden[id] } });
+  };
+  const onUserLayout = (ids: PanelId[]) => (layout: Layout, meta: LayoutChangedMeta) => {
+    if (!meta.isUserInteraction) return;
+    const sizes: Partial<Record<PanelId, number>> = {};
+    for (const id of ids) {
+      const size = layout[id];
+      if (size !== undefined) sizes[id] = size;
+    }
+    const { prefs: p } = store.getState();
+    updatePrefs(afterUserResize(p.layout, p.hidden ?? hidden, chosenSizes(p.layout, sizes, narrow)));
+  };
 
   // Export : l'état des vues (image courante, filtre, fenêtre) est lu au choix de l'entrée, jamais
   // suivi au rendu (un pas d'image ne lit rien de plus).

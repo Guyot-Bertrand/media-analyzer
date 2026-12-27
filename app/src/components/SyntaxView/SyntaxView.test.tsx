@@ -14,6 +14,7 @@ const HEIGHTS: Record<string, number> = { "syntax-tree-params": 2_000, "syntax-t
 
 let restore: (() => void) | null = null;
 beforeEach(() => {
+  window.innerHeight = 1080;
   const proto = HTMLElement.prototype;
   const saved = Object.getOwnPropertyDescriptor(proto, "clientHeight");
   Object.defineProperty(proto, "clientHeight", {

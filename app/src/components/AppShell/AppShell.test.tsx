@@ -22,8 +22,10 @@ import { syntheticBox, syntheticDetail } from "../../test/fixtures/syntheticBoxe
 import type { AnalysisKind, AnalysisRef, ExportViewRequest, ReportCountsRequest, RunState } from "@contract";
 import { shortcutGroups } from "../ShortcutsDialog/shortcuts";
 import type { UiPrefs } from "../../store/prefs";
+import { syntheticReportRow } from "../../test/fixtures/syntheticReport";
+import { revealInReport } from "../ReportTable/reveal";
 import { AppShell, viewToExport } from "./AppShell";
-import { chosenSizes, layoutFor, shownLayout } from "./layout";
+import { chosenSizes, layoutFor, shownHidden, shownLayout } from "./layout";
 
 // Touches passées à `useShortcuts` par toutes les vues montées (test des raccourcis de l'aide).
 const bound = vi.hoisted(() => new Set<string>());
@@ -144,6 +146,45 @@ describe("app shell", () => {
       expect(store.getState().prefs.hidden).toEqual({ structure: false, data: true, report: true });
     } finally {
       window.innerWidth = width;
+    }
+  });
+
+  test("the report starts folded in the syntax tab of a low window, until chosen", async () => {
+    covers("UI.LAYOUT.02", "UI.SHEET.01");
+    const none = { structure: false, data: false, report: false };
+    const low = { narrow: false, low: true };
+    expect(shownHidden(null, "syntax", low)).toEqual({ ...none, report: true });
+    expect(shownHidden(null, "video", low)).toEqual(none);
+    expect(shownHidden(null, "syntax", { narrow: false, low: false })).toEqual(none);
+    expect(shownHidden(none, "syntax", low)).toBe(none);
+    const { innerWidth, innerHeight } = window;
+    try {
+      window.innerWidth = 1920;
+      window.innerHeight = 880;
+      const transport = new FakeTransport().on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() }));
+      const { store } = renderWithApp(<Shell />, {
+        transport,
+        state: { sessionId: 1, session: syntheticReadySession(1), selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO } },
+      });
+      const syntax = await viewTabs().findByRole("tab", { name: /Syntaxe/ });
+      expect(screen.getByTestId("panel-report")).toBeInTheDocument();
+      fireEvent.click(syntax);
+      expect(await screen.findByTestId("rail-report")).toBeInTheDocument();
+      expect(store.getState().prefs.hidden).toBeNull();
+      // Un autre onglet le retrouve ; un clic sur le rail le rouvre, et ce choix est gardé.
+      fireEvent.click(viewTabs().getByRole("tab", { name: /Vidéo/ }));
+      expect(await screen.findByTestId("panel-report")).toBeInTheDocument();
+      fireEvent.click(viewTabs().getByRole("tab", { name: /Syntaxe/ }));
+      fireEvent.click((await screen.findByTestId("rail-report")).querySelector("button") as HTMLElement);
+      expect(screen.getByTestId("panel-report")).toBeInTheDocument();
+      expect(store.getState().prefs.hidden).toEqual(none);
+      // Un lien vers un message le rouvre aussi.
+      act(() => store.getState().updatePrefs({ hidden: null }));
+      expect(screen.getByTestId("rail-report")).toBeInTheDocument();
+      act(() => revealInReport(store, syntheticReportRow(0)));
+      expect(screen.getByTestId("panel-report")).toBeInTheDocument();
+    } finally {
+      Object.assign(window, { innerWidth, innerHeight });
     }
   });
 

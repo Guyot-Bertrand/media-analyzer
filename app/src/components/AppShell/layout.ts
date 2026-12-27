@@ -14,6 +14,12 @@ export const PANEL_IDS: readonly PanelId[] = ["structure", "data", "report"];
  */
 export const NARROW_WIDTH = 1600;
 
+/**
+ * Hauteur de fenêtre (px) en deçà de laquelle l'onglet Syntaxe garde sa place pour la fiche : octets et
+ * rapport repliés au départ (décision du porteur, 2026-12-27).
+ */
+export const LOW_HEIGHT = 900;
+
 export interface GroupLayouts {
   horizontal: { structure: number; center: number; data: number };
   vertical: { main: number; report: number };
@@ -22,6 +28,21 @@ export interface GroupLayouts {
 /** Panneaux masqués par défaut : tous sur un écran étroit, aucun sinon. */
 export function defaultHidden(narrow: boolean): PanelHidden {
   return { structure: narrow, data: narrow, report: narrow };
+}
+
+/**
+ * Panneaux masqués montrés : le choix de l'utilisateur s'il en a fait un, sinon ceux par défaut, rapport
+ * compris dans l'onglet Syntaxe d'une fenêtre basse.
+ */
+export function shownHidden(chosen: PanelHidden | null, tab: string | null, at: { narrow: boolean; low: boolean }): PanelHidden {
+  if (chosen !== null) return chosen;
+  const base = defaultHidden(at.narrow);
+  return at.low && tab === "syntax" ? { ...base, report: true } : base;
+}
+
+/** [`shownHidden`] pour la fenêtre telle qu'elle est (hors rendu). */
+export function hiddenNow(chosen: PanelHidden | null, tab: string | null): PanelHidden {
+  return shownHidden(chosen, tab, { narrow: window.innerWidth < NARROW_WIDTH, low: window.innerHeight < LOW_HEIGHT });
 }
 
 /**

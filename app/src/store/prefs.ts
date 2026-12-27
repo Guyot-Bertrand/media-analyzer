@@ -61,8 +61,8 @@ export interface UiPrefs {
   syntaxHex: boolean;
   /** Onglet Syntaxe : vue brute ouverte à droite de la fiche. */
   syntaxRaw: boolean;
-  /** Onglet Syntaxe : octets ouverts sous la fiche. */
-  syntaxHexPanel: boolean;
+  /** Onglet Syntaxe : octets ouverts sous la fiche. `null` : jamais choisi, d'après la hauteur de la fenêtre. */
+  syntaxHexPanel: boolean | null;
   layout: PanelLayout;
   /** Fenêtre d'ouverture : « Tous les fichiers » (au lieu des seuls fichiers ouvrables). */
   openShowAll: boolean;
@@ -122,7 +122,7 @@ export const DEFAULT_PREFS: UiPrefs = Object.freeze({
   themeFollowsSystem: false,
   syntaxHex: false,
   syntaxRaw: true,
-  syntaxHexPanel: true,
+  syntaxHexPanel: null,
   layout: Object.freeze({ structure: 15, data: 16, report: 20 }),
   openShowAll: false,
   openShowHidden: false,

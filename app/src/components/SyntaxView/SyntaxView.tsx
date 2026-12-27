@@ -18,6 +18,7 @@ import { useSessionAction } from "../../hooks/useSessionAction";
 import { MAX_DETAILED_UNITS, type ActiveParamView, type FieldTarget, type ParamValue, type SyntaxFrame } from "@contract";
 import { useEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import { useEngineQuery } from "../../hooks/useEngineQuery";
+import { useLow } from "../../hooks/useLow";
 import { useShortcuts } from "../../hooks/useShortcuts";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
@@ -149,9 +150,13 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
     setHexSetting(syntaxHex);
     setHex(syntaxHex);
   }
-  const showHex = useApp((s) => s.prefs.syntaxHexPanel);
+  // Octets : choix de l'utilisateur, sinon repliés dans une fenêtre basse jusqu'à ce qu'un champ soit demandé.
+  const hexChosen = useApp((s) => s.prefs.syntaxHexPanel);
+  const low = useLow();
+  const [fieldAsked, setFieldAsked] = useState(false);
+  const showHex = hexChosen ?? (!low || fieldAsked);
   const showRaw = useApp((s) => s.prefs.syntaxRaw);
-  const toggleHex = (): void => store.getState().updatePrefs({ syntaxHexPanel: !store.getState().prefs.syntaxHexPanel });
+  const toggleHex = (): void => store.getState().updatePrefs({ syntaxHexPanel: !showHex });
   const rawRef = useRef<HTMLElement>(null);
   const rawToggle = useRef<HTMLButtonElement>(null);
   const toggleRaw = (): void => {
@@ -301,6 +306,7 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
   if (wanted !== null && found !== null) {
     setAsked({ nonce: wanted.nonce, done: true });
     setFocusRow({ nonce: wanted.nonce, pane: found.unit.pane });
+    setFieldAsked(true);
     reveal(found);
   } else if (wanted !== null && here !== null && here.decode_idx === wanted.decodeIdx) {
     setAsked({ nonce: wanted.nonce, done: true });
