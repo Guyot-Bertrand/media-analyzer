@@ -31,6 +31,28 @@ function clipped(page: Page): Promise<string[]> {
   });
 }
 
+test("a declared rate above its level leads from the sheet to its message, then to its field", async ({ app }) => {
+  covers("UI.SHEET.02", "UI.SHEET.03");
+  const { page } = app;
+  await app.openFile("h264_level_rate.ts");
+  await page.getByTestId("status-conformance").click();
+  await page.getByTestId("sheet-banner").getByRole("button").first().click();
+  const level = page.getByTestId("sheet-row-level");
+  await expect(level).toHaveAttribute("data-verdict", "error", { timeout: 60_000 });
+  // La faute se lit dans la fiche ; la règle et les valeurs sont dans le message.
+  await expect(level.getByTestId("sheet-value")).toHaveText("4.0");
+  await level.focus();
+  await expect(page.getByRole("tooltip")).toContainText("Le message du rapport dit la règle et la valeur fautive.");
+
+  await level.getByTestId("sheet-message").click();
+  const message = page.locator('[data-testid="report-row"][aria-selected="true"]');
+  await expect(message).toHaveAttribute("data-msg", "vid-level-hrd-rate");
+  expect(plain(await message.textContent())).toMatch(/40.*30|30.*40/);
+
+  await level.getByTestId("sheet-field").click();
+  await expect(page.getByTestId("syntax-tree-params").locator('[aria-selected="true"]')).toHaveAttribute("data-name", "level_idc");
+});
+
 for (const [width, height] of [
   [1366, 768],
   [1920, 1080],
@@ -84,7 +106,8 @@ for (const [width, height] of [
       const picked = page.getByTestId("syntax-tree-params").locator('[aria-selected="true"]');
       await expect(picked).toHaveAttribute("data-name", "profile_idc");
       await expect(page.getByTestId("syntax-tree-params")).toBeFocused();
-      expect(await clipped(page)).toEqual([]);
+      // La vue brute vient de s'ouvrir : la fiche se remet en page à l'image suivante.
+      await expect.poll(() => clipped(page)).toEqual([]);
       await shot(page, `controle-${width}`);
     });
 
