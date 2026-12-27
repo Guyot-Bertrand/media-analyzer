@@ -825,6 +825,32 @@ fn unreachable_segment_is_said() {
     );
 }
 
+/// De même pour une variante en TS : images nommées par leur PID, aucune faute reprochée aux voisines.
+#[covers("VCONF.RUN.01")]
+#[test]
+fn unreachable_ts_segment_is_said() {
+    let env = fixture(&HlsSpec::new("ts_ref", 1, 4));
+    let m = env.media.as_ref();
+    checked(m);
+    let clean = messages(m.store());
+    let path = env.fx.as_ref().unwrap().segment(0, 1);
+    evict(&env.ws, m);
+    env.server.fault(&path, Fault::NotFound);
+    let run = checked(m);
+    let mut msgs = messages(m.store());
+    let at = msgs
+        .iter()
+        .position(|x| x.id == "vid-pass-segments-unreachable")
+        .unwrap_or_else(|| panic!("{msgs:#?}"));
+    let got = msgs.remove(at);
+    assert_eq!(got.pid.map(u32::from), Some(video(m)));
+    assert_eq!(param(&got, "segments"), &Param::UInt(1));
+    assert_eq!(param(&got, "status"), &Param::UInt(404));
+    assert_eq!(ids(&msgs), ids(&clean), "{msgs:#?}");
+    let why = reasons(m, run);
+    assert!(why.iter().any(|(_, w)| w == "segment_unreachable"));
+}
+
 /// Serveur arrêté : la passe échoue, avec l'erreur du réseau.
 #[covers("VCONF.RUN.02")]
 #[test]
