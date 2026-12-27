@@ -25,13 +25,13 @@ import { asFailure } from "../../api/errors";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { beginNavigation, goToFrame } from "../../store/goto";
 import { firstNodeStartingIn } from "../../syntax/bits";
-import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
+import { EmptyState, LoadingState, ViewError, useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { HexView, type HexUnit } from "../HexView/HexView";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { CheckStatus, syntaxJob } from "./CheckStatus";
 import { revealFault, revealSeq } from "../ReportTable/reveal";
-import { Tooltip } from "../Tooltip/Tooltip";
-import { CheckActions, useCheckText } from "../VideoSheet/SheetBanner";
+import { Tooltip, focusQuietly } from "../Tooltip/Tooltip";
+import { CheckActions, useCheck, useCheckText } from "../VideoSheet/SheetBanner";
 import { useSheetState } from "../VideoSheet/SheetProvider";
 import { VideoSheet } from "../VideoSheet/VideoSheet";
 import {
@@ -68,6 +68,18 @@ export const SYNTAX_SHORTCUTS = {
   hex: "Ctrl+Shift+H",
   raw: "Ctrl+B",
 } as const;
+
+/** Ce qu'un lien n'a pas pu montrer : la cause, dite avec l'état du moment et dans la langue du moment. */
+type LinkNote =
+  | { kind: "message-gone" }
+  | { kind: "message-none" }
+  /** Pas de message, et le contrôle n'est pas fini (ou son état n'est pas connu). */
+  | { kind: "unchecked" }
+  | { kind: "field-missing"; field: string; pres: number }
+  | { kind: "failure"; failure: Failure };
+
+/** Image dont parle une note : elle s'en va avec elle. */
+const noteOwner = (session: number | null, current: { video: number; presIdx: number } | null): string => `${session}:${current?.video}:${current?.presIdx}`;
 
 /** Valeur d'un paramètre de message, en nombre (identifiant d'image, piste). */
 function paramNumber(params: [string, ParamValue][], key: string): number | null {
@@ -140,7 +152,13 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
   const showHex = useApp((s) => s.prefs.syntaxHexPanel);
   const showRaw = useApp((s) => s.prefs.syntaxRaw);
   const toggleHex = (): void => store.getState().updatePrefs({ syntaxHexPanel: !store.getState().prefs.syntaxHexPanel });
-  const toggleRaw = (): void => store.getState().updatePrefs({ syntaxRaw: !store.getState().prefs.syntaxRaw });
+  const rawRef = useRef<HTMLElement>(null);
+  const rawToggle = useRef<HTMLButtonElement>(null);
+  const toggleRaw = (): void => {
+    // Vue brute refermée avec le focus : il passe à sa bascule.
+    if (rawRef.current?.contains(document.activeElement) === true && rawToggle.current !== null) focusQuietly(rawToggle.current);
+    store.getState().updatePrefs({ syntaxRaw: !store.getState().prefs.syntaxRaw });
+  };
   const openRaw = (): void => {
     if (!store.getState().prefs.syntaxRaw) store.getState().updatePrefs({ syntaxRaw: true });
   };
@@ -236,10 +254,30 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
   };
 
   // Ce qu'un lien de la fiche ou de la vue brute n'a pas pu montrer, et pourquoi.
-  const [note, setNote] = useState<{ owner: number; text: string; launch: boolean } | null>(null);
-  const said = note !== null && note.owner === session ? note : null;
-  const say = (text: string, launch = false): void => {
-    if (session !== null) setNote({ owner: session, text, launch });
+  const [note, setNote] = useState<{ owner: string; cause: LinkNote } | null>(null);
+  const now = useCheck();
+  // Le contrôle s'est fini depuis : le lien peut avoir une autre réponse.
+  const over = note?.cause.kind === "unchecked" && now?.check.pass.type === "done";
+  const said = note !== null && !over && note.owner === noteOwner(session, current) ? note.cause : null;
+  if (note !== null && said === null) setNote(null);
+  /** Image courante au moment de l'appel, qui peut suivre une navigation. */
+  const say = (cause: LinkNote): void => {
+    const s = store.getState();
+    if (session !== null && s.sessionId === session) setNote({ owner: noteOwner(session, s.current), cause });
+  };
+  const sayText = (cause: LinkNote): string => {
+    switch (cause.kind) {
+      case "message-gone":
+        return t("syntax-message-gone");
+      case "message-none":
+        return t("syntax-message-none");
+      case "unchecked":
+        return [t("syntax-message-unchecked"), ...(now === null ? [] : [checkText(now.check, now.indexEnded).text])].join(" ");
+      case "field-missing":
+        return t("syntax-field-missing", { field: cause.field, frame: n(cause.pres) });
+      case "failure":
+        return failureText(cause.failure).message;
+    }
   };
 
   // Champ demandé par la fiche. Son jeu est en vigueur pour l'image courante : sélectionné sur place, sans
@@ -261,14 +299,17 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
     reveal(found);
   } else if (wanted !== null && here !== null && here.decode_idx === wanted.decodeIdx) {
     setAsked({ nonce: wanted.nonce, done: true });
-    say(t("syntax-field-missing", { field: wanted.field, frame: n(here.pres_idx) }));
+    setNote({ owner: noteOwner(session, current), cause: { kind: "field-missing", field: wanted.field, pres: here.pres_idx } });
   }
   /** Image où le champ demandé doit être cherché, quand ce n'est pas la courante. */
   const away = wanted !== null && found === null && (here !== null ? here.decode_idx !== wanted.decodeIdx : failed !== null || notIndexed) ? wanted : null;
   const went = useRef(-1);
   useEffect(() => {
     if (away === null || session === null) return;
-    const drop = (): void => setAsked((a) => (a.nonce === away.nonce ? { ...a, done: true } : a));
+    const drop = (): void => {
+      setAsked((a) => (a.nonce === away.nonce ? { ...a, done: true } : a));
+      if (failed !== null) say({ kind: "failure", failure: failed });
+    };
     // Arrivé ailleurs que demandé (autre navigation, image illisible) : la demande est abandonnée.
     if (went.current === away.nonce) {
       drop();
@@ -278,22 +319,31 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
     const holds = beginNavigation(store);
     client.query("frame_data", { session, video: away.video, decode_idx: away.decodeIdx }).then(
       (d) => {
-        if (holds()) goToFrame(store.getState(), d.entry.pres_idx, d.video);
-        else drop();
+        const at = store.getState().current;
+        // Abandonnée aussi si l'image courante est déjà celle-là : c'est elle qui ne se lit pas.
+        if (!holds() || (at?.video === d.video && at.presIdx === d.entry.pres_idx)) drop();
+        else goToFrame(store.getState(), d.entry.pres_idx, d.video);
       },
       (e: unknown) => {
         drop();
-        if (holds()) setNote({ owner: session, text: failureText(asFailure(e)).message, launch: false });
+        if (holds()) say({ kind: "failure", failure: asFailure(e) });
       },
     );
-  }, [away, session, client, store]); // eslint-disable-line react-hooks/exhaustive-deps -- `failureText` : textes du moment
+  }, [away, session, client, store]); // eslint-disable-line react-hooks/exhaustive-deps -- `failed` et `say` : ceux du moment où la demande change
   // Demande réglée : retirée, et le clavier passe à la ligne montrée.
   useEffect(() => {
     if (asked.done && target !== null && target.nonce === asked.nonce && store.getState().syntaxTarget === target) store.setState({ syntaxTarget: null });
   }, [asked, target, store]);
-  const rawRef = useRef<HTMLElement>(null);
+  // Demande faite pour une autre vidéo, ou vue fermée avant la réponse : abandonnée.
   useEffect(() => {
-    if (focusRow !== null) rawRef.current?.querySelector<HTMLElement>(`[data-testid="syntax-tree-${focusRow.pane}"]`)?.focus({ preventScroll: true });
+    if (target !== null && target.video !== video) store.setState({ syntaxTarget: null });
+  }, [target, video, store]);
+  useEffect(() => () => store.setState({ syntaxTarget: null }), [store]);
+  useEffect(() => {
+    if (focusRow === null) return;
+    const tree = rawRef.current?.querySelector<HTMLElement>(`[data-testid="syntax-tree-${focusRow.pane}"]`);
+    // Son infobulle couvrirait l'arbre du dessous.
+    if (tree != null) focusQuietly(tree, { preventScroll: true });
   }, [focusRow]);
 
   /** « Message » d'une ligne de la fiche. */
@@ -302,9 +352,9 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
     setNote(null);
     revealSeq(client, store, session, seq).then(
       (ok) => {
-        if (!ok) say(t("syntax-message-gone"));
+        if (!ok) say({ kind: "message-gone" });
       },
-      (e: unknown) => say(failureText(asFailure(e)).message),
+      (e: unknown) => say({ kind: "failure", failure: asFailure(e) }),
     );
   };
   /** Message d'une ligne en faute de la vue brute ; absent du rapport : la raison. */
@@ -316,11 +366,9 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
     revealFault(client, store, session, { video, decodeIdx: row.unit.decodeIdx, ids }).then(
       (ok) => {
         if (ok) return;
-        const checked = sheet?.latest ?? null;
-        if (checked === null || checked.pass.type === "done") say(t("syntax-message-none"));
-        else say(`${t("syntax-message-unchecked")} ${checkText(checked, sheet?.indexEnded ?? true).text}`, true);
+        say({ kind: now?.check.pass.type === "done" ? "message-none" : "unchecked" });
       },
-      (e: unknown) => say(failureText(asFailure(e)).message),
+      (e: unknown) => say({ kind: "failure", failure: asFailure(e) }),
     );
   };
 
@@ -504,7 +552,7 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
     );
     if (showHex) {
       hexPanel = (
-        <div className="sx-hex" style={selRef === null ? undefined : { height: compact ? 104 : 150 }}>
+        <div className="sx-hex" style={selRef === null ? undefined : { height: compact ? 92 : 150 }}>
           <HexView
             unit={hexUnit}
             bytes={hexBytes}
@@ -613,7 +661,7 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
           </button>
         </Tooltip>
         <Tooltip content={t("syntax-raw-tip")} shortcut={SYNTAX_SHORTCUTS.raw}>
-          <button type="button" className={pressed(showRaw)} aria-pressed={showRaw} data-testid="syntax-raw-toggle" onClick={toggleRaw}>
+          <button ref={rawToggle} type="button" className={pressed(showRaw)} aria-pressed={showRaw} data-testid="syntax-raw-toggle" onClick={toggleRaw}>
             <ToolIcon d="M4 5h16v14H4zM13 5v14M16 9h2M16 12h2M16 15h2" />
             {t("syntax-raw")}
           </button>
@@ -630,8 +678,8 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
       {said !== null && (
         <div className="sx-said" role="alert" data-testid="syntax-link-note">
           <Led state="info" size={11} label={t(LED_LABEL_IDS.info)} />
-          <span className="sx-said-text">{said.text}</span>
-          {said.launch && sheet !== null && sheet.latest !== null && <CheckActions sheet={sheet.latest} testId="syntax-note-launch" />}
+          <span className="sx-said-text">{sayText(said)}</span>
+          {said.kind === "unchecked" && now !== null && <CheckActions sheet={now.check} testId="syntax-note-launch" />}
           <button type="button" className="sx-tool" onClick={() => setNote(null)}>
             {t("action-close")}
           </button>

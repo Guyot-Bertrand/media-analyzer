@@ -33,7 +33,7 @@ import {
 import { urlParts } from "../OpenUrlDialog/url";
 import { isDash, mpdType } from "../StructureTree/dash";
 import { useOptionalSettingsFlow } from "../SettingsDialog/settingsFlow";
-import { ConformanceStatus } from "./ConformanceStatus";
+import { ConformanceStatus, useSaysCheck } from "./ConformanceStatus";
 import { fileFormat } from "./fileFormat";
 import "./StatusBar.css";
 
@@ -183,6 +183,7 @@ export function StatusBar({
 
   // Indexation : ce que disent l'index publié et la tâche `index` de la session.
   const latest = latestByKind(jobs);
+  const saysCheck = useSaysCheck();
   const indexJob = latest.get("index") ?? null;
   type IndexView =
     | { kind: "running"; percent: number }
@@ -214,8 +215,10 @@ export function StatusBar({
 
   // Tâches de fond montrées : en attente, en cours, annulées ou en échec (une tâche finie s'efface).
   const shownJobs = SHOWN_KINDS.map((k) => latest.get(k)).filter(
-    (j): j is JobInfo => j !== undefined && j.state !== "done",
+    // Le contrôle de la vidéo est dit par le résumé de conformité : une seule fois.
+    (j): j is JobInfo => j !== undefined && j.state !== "done" && !(j.kind === "syntax_check" && saysCheck),
   );
+  const checkJob = latest.get("syntax_check") ?? null;
 
   const lastFallback = fallbacks.at(-1) ?? null;
   // Région polie : seulement le dernier changement utile (fin de l'indexation, repli du décodage,
@@ -325,7 +328,7 @@ export function StatusBar({
               content={t("status-size-tip", { bytes: formatInt(file.size, l) })}
             >
               <span
-                className="sb-item mono"
+                className="sb-item sb-size mono"
                 tabIndex={0}
                 data-testid="status-size"
               >
@@ -456,7 +459,12 @@ export function StatusBar({
             </>
           ) : indexView.kind === "running" ? (
             <>
-              <Tooltip content={t("status-index-tip")}>
+              <Tooltip
+                content={`${t("status-index-tip")}\n${t("status-index-detail", {
+                  done: formatBytes(index.bytes_done, l),
+                  total: formatBytes(index.bytes_total, l),
+                })}`}
+              >
                 <span className="sb-item sb-strong" tabIndex={0}>
                   <Led state="run" size={11} label={t("led-run")} />
                   <span data-testid="status-index-text">
@@ -481,7 +489,7 @@ export function StatusBar({
                   style={{ width: `${indexView.percent}%` }}
                 />
               </span>
-              <span className="sb-item mono">
+              <span className="sb-item sb-index-detail mono">
                 {t("status-index-detail", {
                   done: formatBytes(index.bytes_done, l),
                   total: formatBytes(index.bytes_total, l),
@@ -550,7 +558,9 @@ export function StatusBar({
           onCancel={() => cancelJob(j.job)}
         />
       ))}
-      <ConformanceStatus />
+      <ConformanceStatus>
+        {checkJob !== null && saysCheck && <JobCancel job={checkJob} cancelState={cancelOf(checkJob.job)} offline={offline} onCancel={() => cancelJob(checkJob.job)} />}
+      </ConformanceStatus>
       <div className="sb-spacer" />
       {file !== null && mode !== undefined && (
         <Tooltip content={t("status-decode-tip")}>
@@ -750,7 +760,7 @@ function FormatItem({
             : t("status-format-ts-tip", { arrival: format.arrival })
       }
     >
-      <span className="sb-item" tabIndex={0} data-testid="status-format">
+      <span className="sb-item sb-format" tabIndex={0} data-testid="status-format">
         {parts.flatMap((p, i) => (i === 0 ? [p] : [" · ", p]))}
       </span>
     </Tooltip>
@@ -770,6 +780,47 @@ function CancelRefusal({
     <span className="sb-item sb-error" role="alert">
       {t("status-cancel-failed", { reason: failureText(state).message })}
     </span>
+  );
+}
+
+/** « Annuler » d'une tâche en attente ou en cours, et le refus de sa demande. */
+function JobCancel({
+  job,
+  cancelState,
+  offline,
+  onCancel,
+}: {
+  job: JobInfo;
+  cancelState: "sent" | Failure | null;
+  /** Liaison perdue : l'état n'est plus suivi, « Annuler » est inactif. */
+  offline: boolean;
+  onCancel: () => void;
+}): JSX.Element {
+  const t = useT();
+  const active = job.state === "pending" || job.state === "running";
+  const inactive = offline || cancelState === "sent";
+  return (
+    <>
+      {active && (
+        <Tooltip
+          content={t(
+            offline ? "status-cancel-offline-tip" : "status-job-cancel-tip",
+          )}
+        >
+          <button
+            type="button"
+            className="sb-button"
+            aria-disabled={inactive || undefined}
+            onClick={() => {
+              if (!inactive) onCancel();
+            }}
+          >
+            {t("status-index-cancel")}
+          </button>
+        </Tooltip>
+      )}
+      <CancelRefusal state={cancelState} />
+    </>
   );
 }
 
@@ -824,10 +875,9 @@ function JobStatus({
       led = "run";
   }
   if (offline && active) led = "off";
-  const inactive = offline || cancelState === "sent";
   return (
     <span
-      className="sb-group"
+      className="sb-group sb-job"
       data-testid={`status-job-${job.kind}`}
       data-state={job.state}
     >
@@ -837,25 +887,7 @@ function JobStatus({
           {text}
         </span>
       </Tooltip>
-      {active && (
-        <Tooltip
-          content={t(
-            offline ? "status-cancel-offline-tip" : "status-job-cancel-tip",
-          )}
-        >
-          <button
-            type="button"
-            className="sb-button"
-            aria-disabled={inactive || undefined}
-            onClick={() => {
-              if (!inactive) onCancel();
-            }}
-          >
-            {t("status-index-cancel")}
-          </button>
-        </Tooltip>
-      )}
-      <CancelRefusal state={cancelState} />
+      <JobCancel job={job} cancelState={cancelState} offline={offline} onCancel={onCancel} />
     </span>
   );
 }

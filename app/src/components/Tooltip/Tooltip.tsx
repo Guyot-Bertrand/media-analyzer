@@ -46,6 +46,18 @@ const press: { target: EventTarget | null } = { target: null };
 function markPress(target: EventTarget): void {
   press.target = target;
 }
+/** Élément qui reçoit le focus d'un lien, sans que son infobulle couvre ce que le lien montre. */
+const quiet: { target: EventTarget | null } = { target: null };
+/** Donne le focus à `target` sans ouvrir son infobulle. */
+export function focusQuietly(target: HTMLElement, options?: FocusOptions): void {
+  quiet.target = target;
+  target.focus(options);
+  quiet.target = null;
+}
+/** Ferme l'infobulle ouverte (l'action de son élément montre autre chose, qu'elle couvrirait). */
+export function closeTooltips(): void {
+  window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail: "" }));
+}
 /** Vrai si `target` reçoit le focus d'un appui du pointeur (l'appui est consommé). */
 function takePress(target: EventTarget): boolean {
   const pressed = press.target === target;
@@ -143,7 +155,7 @@ export function Tooltip({
       p.onFocusCapture?.(e);
       if (e.target !== e.currentTarget) return;
       setKeyFocus(!takePress(e.currentTarget));
-      open(e);
+      if (quiet.target !== e.currentTarget) open(e);
     },
     onBlurCapture: (e) => {
       p.onBlurCapture?.(e);

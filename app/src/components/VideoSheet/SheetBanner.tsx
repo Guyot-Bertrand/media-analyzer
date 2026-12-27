@@ -12,7 +12,8 @@ import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { useOptionalSettingsFlow } from "../SettingsDialog/settingsFlow";
 import { syntaxJob } from "../SyntaxView/CheckStatus";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { type CheckView, canLaunch, isStale, waitOf } from "./check";
+import { type CheckView, canLaunch, checkOfJob, isStale, waitOf } from "./check";
+import { useSheetState } from "./SheetProvider";
 
 /** Bouton qui lance le contrôle de la vidéo, et l'échec de sa demande. */
 export function LaunchCheck({ again, buttonRef, testId = "sheet-launch" }: { again: boolean; buttonRef?: RefObject<HTMLButtonElement | null>; testId?: string }): JSX.Element {
@@ -79,6 +80,23 @@ export function useCheckText(): (sheet: CheckView, indexEnded: boolean) => { tex
         return isStale(sheet, settings) ? { text: t("sheet-pass-stale"), led: "info" } : { text: "", led: "ok" };
     }
   };
+}
+
+/**
+ * État du contrôle de la vidéo courante, le même pour le rapport, la barre d'état et la vue brute : celui de la
+ * fiche ; sans fiche (aucun paramètre lisible, lecture en échec), celui de sa tâche. `null` : pas de vidéo, ou
+ * pas encore connu.
+ */
+export function useCheck(): { check: CheckView; indexEnded: boolean } | null {
+  const s = useSheetState();
+  const settings = useApp((x) => x.settings);
+  const job = useApp((x) => syntaxJob(x.jobs));
+  if (s === null || s.session === null || s.video === null) return null;
+  if (s.latest !== null) return { check: s.latest, indexEnded: s.indexEnded };
+  if (s.error === null && !(s.sequencesFinal && s.sequences?.length === 0)) return null;
+  // Index arrêté : le moteur refuserait la demande.
+  if (job === null && s.indexEnded && !s.indexComplete) return { check: { pass: { type: "off" }, wait: "index_incomplete" }, indexEnded: true };
+  return { check: checkOfJob(job, settings), indexEnded: s.indexEnded };
 }
 
 /** Ce qui remédie à un contrôle pas fait : le lancer, ou ouvrir les réglages si toutes ses règles sont coupées. */

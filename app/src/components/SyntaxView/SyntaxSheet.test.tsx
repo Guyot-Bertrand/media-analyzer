@@ -1,6 +1,6 @@
 // Onglet Syntaxe : la fiche en vue principale, la vue brute à droite, et leurs liens (« Champ »,
 // « Message ») vers l'arbre et vers le rapport.
-import type { ReportFilter, ReportRow, SyntaxFrame, VideoSequences, VideoSheet as Sheet } from "@contract";
+import type { JobInfo, ReportFilter, ReportRow, SyntaxFrame, VideoSequences, VideoSheet as Sheet } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { AppState } from "../../store/app";
@@ -56,14 +56,14 @@ const REPORT: ReportRow[] = Array.from({ length: 40 }, (_, i) =>
 );
 const kept = (f: ReportFilter | undefined): ReportRow[] => REPORT.filter((r) => f?.severities === undefined || f.severities.length === 0 || f.severities.includes(r.severity));
 
-function engine(o: { sheet?: (sequence: number) => Sheet; frame?: (f: SyntaxFrame) => SyntaxFrame; ofFrame?: (decode: number) => ReportRow[] } = {}): FakeTransport {
+function engine(o: { sequences?: VideoSequences; sheet?: (sequence: number) => Sheet; frame?: (f: SyntaxFrame) => SyntaxFrame; ofFrame?: (decode: number) => ReportRow[] } = {}): FakeTransport {
   const { transport } = syntheticSyntaxEngine();
   const { frame } = o;
   if (frame !== undefined) {
     transport.on("syntax_frame", (r) => ({ type: "ready", session: r.session, value: frame(syntheticSyntaxFrame(r.decode_idx, r.video)) }));
   }
   return transport
-    .on("video_sequences", (r) => ({ type: "ready", session: r.session, value: TWO }))
+    .on("video_sequences", (r) => ({ type: "ready", session: r.session, value: o.sequences ?? TWO }))
     .on("video_sheet", (r) => ({ type: "ready", session: r.session, value: { ...(o.sheet?.(r.sequence) ?? sheet()), sequence: r.sequence } }))
     .on("report_counts", (r) => {
       const rows = kept(r.filter);
@@ -277,5 +277,109 @@ describe("syntax tab with the sheet", () => {
     show(engine(), { report: true, state: { jobs: { 7: { ...syntheticJob(7, "done"), kind: "syntax_check" } } } });
     await sheetRow("profile");
     expect(screen.queryByTestId("report-check")).toBeNull();
+  });
+
+  const NONE: VideoSequences = { ...TWO, sequences: [] };
+  const checkJob = (state: JobInfo["state"], progress: number | null = null): Partial<AppState> => ({ jobs: { 7: { ...syntheticJob(7, state), kind: "syntax_check", progress } } });
+  /** Sélectionne l'élément en faute de l'arbre et demande son message. */
+  const askFault = async (): Promise<void> => {
+    fireEvent.change(await screen.findByTestId("syntax-search"), { target: { value: "reserved_zero_2bits" } });
+    await waitFor(() => expect(selected("params")).toEqual(["reserved_zero_2bits"]));
+    fireEvent.keyDown(screen.getByTestId("syntax-tree-params"), { key: "Enter", ctrlKey: true });
+  };
+
+  test("an unchecked video without parameters is never clean in the report", async () => {
+    covers("UI.SHEET.03");
+    show(engine({ sequences: NONE }), { report: true, state: { settings: syntheticSettingsFor("on_demand") } });
+    const note = await screen.findByTestId("report-check");
+    expect(plain(note.textContent)).toContain("Contrôle pas lancé");
+    expect(within(note).getByRole("button", { name: "Lancer le contrôle" })).toBeInTheDocument();
+  });
+
+  test("a sheet that cannot be read leaves the state of the check in the report", async () => {
+    covers("UI.SHEET.03");
+    const t = engine();
+    t.on("video_sheet", () => ({ type: "internal", message: { id: "err-internal-x", params: [] } }));
+    show(t, { report: true, state: checkJob("cancelled", 0.4) });
+    expect(plain((await screen.findByTestId("report-check")).textContent)).toContain("Contrôle interrompu à 40 %");
+  });
+
+  test("a raw fault without a sheet never blames another picture", async () => {
+    covers("UI.SHEET.02", "UI.SHEET.03");
+    show(engine({ sequences: NONE }), { state: { settings: syntheticSettingsFor("on_demand") } });
+    await askFault();
+    const note = await screen.findByTestId("syntax-link-note");
+    expect(plain(note.textContent)).not.toContain("autre image");
+    expect(plain(note.textContent)).toContain("Contrôle pas lancé");
+  });
+
+  test("the note of a link follows the check then goes", async () => {
+    covers("UI.SHEET.02", "UI.SHEET.03");
+    let now: Sheet = { ...sheet(), pass: { type: "off" }, wait: "on_demand" };
+    const t = engine({ sheet: () => now });
+    show(t, { state: { settings: syntheticSettingsFor("on_demand") } });
+    await askFault();
+    expect(plain((await screen.findByTestId("syntax-link-note")).textContent)).toContain("Contrôle pas lancé");
+    now = { ...now, pass: { type: "running", percent: 3 }, wait: null };
+    act(() => t.emit({ type: "resync" }));
+    await waitFor(() => expect(plain(screen.getByTestId("syntax-link-note").textContent)).toContain("en cours"));
+    expect(plain(screen.getByTestId("syntax-link-note").textContent)).not.toContain("pas lancé");
+    now = { ...now, pass: { type: "done" } };
+    act(() => t.emit({ type: "resync" }));
+    await waitFor(() => expect(screen.queryByTestId("syntax-link-note")).toBeNull());
+  });
+
+  test("the note of a link goes with its picture", async () => {
+    covers("UI.SHEET.02");
+    const { store } = show(engine({ sheet: () => sheet(3), frame: (f) => ({ ...f, active: [] }) }));
+    fireEvent.click(within(await sheetRow("profile")).getByTestId("sheet-field"));
+    await screen.findByTestId("syntax-link-note");
+    act(() => store.getState().setCurrent(4));
+    expect(screen.queryByTestId("syntax-link-note")).toBeNull();
+  });
+
+  test("a field asked is dropped when the view closes or the video changes", async () => {
+    covers("UI.SHEET.02");
+    const never = (): FakeTransport => {
+      const t = engine({ sheet: () => sheet(12), frame: (f) => (f.decode_idx < 12 ? { ...f, active: [] } : f) });
+      t.on("frame_data", () => new Promise(() => undefined) as never);
+      return t;
+    };
+    const one = show(never());
+    fireEvent.click(within(await sheetRow("profile")).getByTestId("sheet-field"));
+    expect(one.store.getState().syntaxTarget).not.toBeNull();
+    one.unmount();
+    expect(one.store.getState().syntaxTarget).toBeNull();
+    const two = show(never());
+    fireEvent.click(within(await sheetRow("profile")).getByTestId("sheet-field"));
+    act(() => two.store.setState({ current: { video: 999, presIdx: 0 } }));
+    await waitFor(() => expect(two.store.getState().syntaxTarget).toBeNull());
+  });
+
+  test("a field whose picture cannot be read is dropped with the reason", async () => {
+    covers("UI.SHEET.02");
+    const t = engine({ sheet: () => sheet(3) });
+    t.on("frame_data", (r) => ({ type: "ready", session: r.session, value: { video: r.video, entry: { pres_idx: r.decode_idx } } as never }));
+    t.on("syntax_frame", () => ({ type: "internal", message: { id: "err-internal-x", params: [] } }));
+    const { store } = show(t);
+    fireEvent.click(within(await sheetRow("profile")).getByTestId("sheet-field"));
+    await waitFor(() => expect(store.getState().syntaxTarget).toBeNull());
+    expect(await screen.findByTestId("syntax-link-note")).toBeInTheDocument();
+  });
+
+  test("closing the raw view gives the focus to its toggle", async () => {
+    covers("UI.SHEET.01");
+    show();
+    (await screen.findByTestId("syntax-tree-au")).focus();
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "b", ctrlKey: true });
+    expect(screen.getByTestId("syntax-raw-toggle")).toHaveFocus();
+  });
+
+  test("the field shown by a link is not covered by a tooltip", async () => {
+    covers("UI.SHEET.02");
+    show();
+    fireEvent.keyDown(await sheetRow("profile"), { key: "Enter" });
+    await waitFor(() => expect(screen.getByTestId("syntax-tree-params")).toHaveFocus());
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 });

@@ -391,7 +391,7 @@ function SequenceGroup({
   const locale = useLocale();
   const l = locale === "en" ? "en" : "fr";
   // HEVC codé en trames : taille et rapport d'image sont ceux d'une trame, le moteur le dit dans la fiche.
-  const oneField = useSheetState()?.latest?.rows.some((r) => r.value.type === "size" && r.value.one_field) === true;
+  const oneField = useSheetState()?.sheet?.rows.some((r) => r.value.type === "size" && r.value.one_field) === true;
   const ofField = (value: string): string => (oneField ? t("sheet-v-one-field", { value }) : value);
   if (frame === null) {
     return <Group id="seq" titleId="data-group-seq" error={error}>{error === null && <Pending />}</Group>;
@@ -423,12 +423,13 @@ function SequenceGroup({
       <KeyValue keyId="data-codec" tipId="data-codec-tip" value={s === null ? dash : CODEC_NAMES[s.codec]} raw />
       <KeyValue keyId="data-profile" tipId="data-profile-tip" value={s === null ? dash : interp(s.profile)} raw={s?.profile?.type === "name"} action={OPEN_PROFILE} />
       <KeyValue keyId="data-level" tipId="data-level-tip" value={level} raw={levelRaw} action={OPEN_LEVEL} />
-      <KeyValue keyId="data-resolution" tipId="data-resolution-tip" value={s === null ? dash : ofField(`${s.width} × ${s.height}`)} />
+      <KeyValue keyId="data-resolution" tipId="data-resolution-tip" value={s === null ? dash : ofField(`${s.width} × ${s.height}`)} {...(s === null ? {} : { copyValue: `${s.width} × ${s.height}` })} />
       <KeyValue keyId="data-fps" tipId="data-fps-tip" value={fps} />
       <KeyValue
         keyId="data-aspect"
         tipId="data-aspect-tip"
         value={s === null ? dash : `${aspectLabel("sar", s.sar)} / ${ofField(aspectLabel("dar", s.dar))}`}
+        {...(s === null ? {} : { copyValue: `${aspectLabel("sar", s.sar)} / ${aspectLabel("dar", s.dar)}` })}
         raw={!oneField}
       />
       <KeyValue keyId="data-chroma" tipId="data-chroma-tip" value={s === null ? dash : (CHROMA[s.chroma] ?? dash)} />

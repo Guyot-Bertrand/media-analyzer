@@ -74,7 +74,22 @@ button.kv-value:hover {
 /* Panneau étroit : le bouton passe sous la valeur, qui garde sa place. */
 .kv-with-action {
   flex-wrap: wrap;
-  row-gap: 0;
+  gap: 0 2px;
+}
+
+.kv-with-action .kv-key {
+  margin-right: 6px;
+}
+
+/* L'icône de copie se pose sur la fin de la valeur : sa place réservée ferait passer « 4.0 · Main tier » à la ligne. */
+.kv-with-action .kv-value {
+  position: relative;
+}
+
+.kv-with-action .kv-copy {
+  position: absolute;
+  right: 0;
+  background: var(--bg-hover);
 }
 
 .kv-with-action .kv-value {

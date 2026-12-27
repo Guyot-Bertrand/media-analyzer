@@ -106,6 +106,9 @@ describe("data panel", () => {
     renderPanel(nav, 12, "fr", (panel) => <SheetProvider>{panel}</SheetProvider>);
     await waitFor(() => expect(value("data-resolution")).toMatch(/^\d+ × \d+ \(une trame\)$/));
     expect(value("data-aspect")).toMatch(/DAR \d+:\d+ \(une trame\)$/);
+    // La mention n'est pas copiée avec la valeur.
+    fireEvent.click(within(screen.getAllByTestId("kv").find((el) => el.dataset["key"] === "data-resolution") as HTMLElement).getByTestId("kv-value"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/^\d+ × \d+$/)));
   });
 
   test("copy icon puts the value in the clipboard and every key has a tooltip in both languages", async () => {

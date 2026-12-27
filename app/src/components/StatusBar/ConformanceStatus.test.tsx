@@ -1,11 +1,11 @@
 // Résumé de conformité de la barre d'état (UI.CONF.STATUS.01).
-import type { AnalysisWait, FramesWindow, ReportCounts, VideoSheet as Sheet } from "@contract";
+import type { AnalysisWait, FramesWindow, JobInfo, ReportCounts, VideoSheet as Sheet } from "@contract";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
-import { SHEET_VIDEO, sheetLevelRate, sheetOnDemand } from "../../test/fixtures/engineSheets";
-import { syntheticReadySession, syntheticSettings, syntheticSettingsFor } from "../../test/fixtures/syntheticEngine";
+import { SHEET_VIDEO, sheetHdr10, sheetLevelRate, sheetOnDemand } from "../../test/fixtures/engineSheets";
+import { syntheticJob, syntheticReadySession, syntheticSettings, syntheticSettingsFor } from "../../test/fixtures/syntheticEngine";
 import { renderWithApp } from "../../test/render";
 import { SheetProvider } from "../VideoSheet/SheetProvider";
 import { WAIT_TEXTS } from "../VideoSheet/check";
@@ -16,7 +16,7 @@ const plain = (s: string | null | undefined): string => (s ?? "").replace(/[\u00
 /** Comptes du rapport filtré sur les règles vidéo de cette vidéo. */
 const REPORT: ReportCounts = { errors: 2, warnings: 1, infos: 0, muted: 0, runs: [0, 1] };
 
-function show(sheet: () => Sheet, empty = false, settings = syntheticSettings()) {
+function show(sheet: () => Sheet, empty = false, settings = syntheticSettings(), jobs: JobInfo[] = []) {
   const transport = new FakeTransport()
     .on("video_sequences", (r) => ({
       type: "ready",
@@ -45,6 +45,7 @@ function show(sheet: () => Sheet, empty = false, settings = syntheticSettings())
         current: { video: SHEET_VIDEO, presIdx: 0 },
         selection: { video: SHEET_VIDEO, pid: SHEET_VIDEO },
         settings,
+        jobs: Object.fromEntries(jobs.map((j) => [j.job, j])),
       },
     },
   );
@@ -67,7 +68,7 @@ describe("conformance summary of the status bar", () => {
 
   test("status_says_running", async () => {
     covers("UI.CONF.STATUS.01");
-    let sheet: Sheet = { ...sheetLevelRate(), pass: { type: "running", percent: 42 }, errors: 0, warnings: 0 };
+    let sheet: Sheet = { ...sheetHdr10(), pass: { type: "running", percent: 42 }, errors: 0, warnings: 0 };
     const { transport } = show(() => sheet);
     const b = await item();
     expect(plain(b.textContent)).toBe("Conformité vidéo : contrôle en cours");
@@ -97,9 +98,9 @@ describe("conformance summary of the status bar", () => {
     view.unmount();
     // Rien de contrôlé, ou rien de jugé : jamais « 0 erreur ».
     for (const [sheet, text] of [
-      [{ ...sheetLevelRate(), errors: 0, warnings: 0, pass: { type: "cancelled", percent: 0 } }, "contrôle interrompu"],
-      [{ ...sheetLevelRate(), errors: 0, warnings: 0, pass: { type: "cancelled", percent: 40 } }, "contrôle interrompu · aucun défaut jusqu'ici"],
-      [{ ...sheetLevelRate(), errors: 0, warnings: 0, facts: "unread", rows: [] }, "séquence non jugée"],
+      [{ ...sheetHdr10(), errors: 0, warnings: 0, pass: { type: "cancelled", percent: 0 } }, "contrôle interrompu"],
+      [{ ...sheetHdr10(), errors: 0, warnings: 0, pass: { type: "cancelled", percent: 40 } }, "contrôle interrompu · aucun défaut jusqu'ici"],
+      [{ ...sheetLevelRate(), errors: 0, warnings: 0, facts: "unread", rows: [] }, "paramètres illisibles"],
     ] as [Sheet, string][]) {
       const one = show(() => sheet);
       expect(plain((await item()).textContent)).toBe(`Conformité vidéo : ${text}`);
@@ -108,5 +109,57 @@ describe("conformance summary of the status bar", () => {
     }
     show(sheetLevelRate, true);
     expect(plain((await item()).textContent)).toBe("Conformité vidéo : paramètres illisibles");
+  });
+
+  test("a check is said once, with its live percentage and its cancel button", async () => {
+    covers("UI.CONF.STATUS.01");
+    const job = (state: JobInfo["state"], progress: number | null = null): JobInfo => ({ ...syntheticJob(7, state), session: 1, kind: "syntax_check", progress });
+    // La fiche date du lancement : la tâche donne l'avancement.
+    const running = show(() => ({ ...sheetHdr10(), pass: { type: "running", percent: 0 }, errors: 0, warnings: 0 }), false, syntheticSettings(), [job("running", 0.42)]);
+    running.transport.on("cancel_job", () => null);
+    const b = await item();
+    expect(plain(b.textContent)).toBe("Conformité vidéo : contrôle en cours, 42 %");
+    expect(plain(b.getAttribute("data-tip"))).not.toContain("0 %");
+    expect(screen.queryByTestId("status-job-syntax_check")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Annuler" }));
+    await waitFor(() => expect(running.transport.calls.filter((c) => c.method === "cancel_job").map((c) => c.request)).toEqual([{ session: 1, job: 7 }]));
+    running.unmount();
+    for (const type of ["cancelled", "failed"] as const) {
+      const one = show(() => ({ ...sheetLevelRate(), pass: { type, percent: 40 }, errors: 1, warnings: 0 }), false, syntheticSettings(), [job(type)]);
+      expect(plain((await item()).textContent)).toContain("· 1 erreur · 0 avertissement");
+      expect(screen.queryByTestId("status-job-syntax_check")).toBeNull();
+      one.unmount();
+    }
+    // Contrôle de la syntaxe seule (règles vidéo coupées) : le résumé n'en parle pas, sa tâche reste montrée.
+    show(() => ({ ...sheetOnDemand(), wait: "no_rule" }), false, syntheticSettingsFor("no_rule"), [job("running", 0.1)]);
+    await item();
+    expect(screen.getByTestId("status-job-syntax_check")).toBeInTheDocument();
+  });
+
+  test("a row at fault by a syntax message is never shown as clean", async () => {
+    covers("UI.CONF.STATUS.01");
+    show(() => ({ ...sheetLevelRate(), errors: 0, warnings: 0 }));
+    const b = await item();
+    expect(b.querySelector(".led")).toHaveAttribute("data-state", "err");
+    expect(plain(b.textContent)).toBe("Conformité vidéo : faute de syntaxe");
+    expect(plain(b.getAttribute("data-tip"))).toContain("famille Syntaxe");
+  });
+
+  test("without any readable parameter the state of the check is still said", async () => {
+    covers("UI.CONF.STATUS.01");
+    show(sheetLevelRate, true, syntheticSettingsFor("on_demand"));
+    const tip = plain((await item()).getAttribute("data-tip"));
+    expect(tip).toContain("Contrôle pas lancé");
+    expect(tip).toContain("« Lancer le contrôle »");
+  });
+
+  test("a click closes its own tooltip", async () => {
+    covers("UI.CONF.STATUS.01");
+    show(sheetLevelRate);
+    const b = await item();
+    fireEvent.mouseEnter(b);
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+    fireEvent.click(b);
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 });

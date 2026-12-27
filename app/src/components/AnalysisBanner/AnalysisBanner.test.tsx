@@ -294,4 +294,32 @@ describe("reason given by the engine", () => {
     act(() => r.store.setState({ index: { bytes_done: 1, bytes_total: 10, complete: false, cancelled: true } }));
     expect(plain(screen.getByTestId("analysis-status").textContent)).toContain("l'indexation s'est arrêtée avant la fin");
   });
+
+  test("software decoding is blamed only when there is a video decoded in software", async () => {
+    covers("PERF.LAUNCH.01");
+    const auto = syntheticSettings();
+    const on = { ...auto, video: { ...auto.video, hw_decode: "auto" as const } };
+    const ready = syntheticReadySession(1);
+    const noVideo: Session = { ...ready, file: ready.file === null ? null : { ...ready.file, videos: [], video: null } };
+    for (const [session, settings, mode, blamed] of [
+      [noVideo, on, undefined, "générique"],
+      [noVideo, auto, undefined, "générique"],
+      [ready, on, "unavailable", "générique"],
+      [ready, on, "software", "Décodage logiciel"],
+      [ready, auto, "software", "Décodage matériel désactivé"],
+    ] as const) {
+      const transport = new FakeTransport().on("analyses", (r) => ({
+        session: r.session,
+        value: { analyses: analyses([]).analyses.map((a) => ({ ...a, wait: "software_decoding" as const })) },
+      }));
+      const view = renderWithApp(<AnalysisBanner />, {
+        transport,
+        state: { sessionId: 1, session, settings, decodeMode: mode === undefined ? {} : { [SYNTHETIC_VIDEO]: mode } },
+      });
+      const text = plain((await screen.findByTestId("analysis-banner")).textContent);
+      if (blamed === "générique") expect(text).toMatch(/^Les analyses de ce fichier/);
+      else expect(text).toContain(blamed);
+      view.unmount();
+    }
+  });
 });

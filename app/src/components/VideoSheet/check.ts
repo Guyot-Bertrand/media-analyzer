@@ -101,6 +101,13 @@ export function checkOfJob(job: JobInfo | null, settings: Settings | null): Chec
   }
 }
 
+/** Faute d'une ligne par un message de la famille Syntaxe, que les comptes (famille Vidéo) ne disent pas. */
+export function uncountedFault(sheet: VideoSheet): "error" | "warning" | null {
+  if (sheet.errors === 0 && sheet.rows.some((r) => r.verdict === "error")) return "error";
+  if (sheet.warnings === 0 && sheet.rows.some((r) => r.verdict === "warning")) return "warning";
+  return null;
+}
+
 /** Texte qui remplace « 0 erreur » quand ce zéro ne dit pas que la vidéo est saine ; `null` : montrer les comptes. */
 export function noCountsId(sheet: VideoSheet): string | null {
   if (sheet.errors > 0 || sheet.warnings > 0) return null;
@@ -114,6 +121,7 @@ export function noCountsId(sheet: VideoSheet): string | null {
     case "failed":
       return pass.percent === 0 ? "sheet-unchecked" : "sheet-nothing-yet";
     case "done":
+      if (sheet.facts === "unread") return "status-conformance-no-params";
       return sheet.rows.some((r) => r.verdict === "ok" || r.verdict === "warning" || r.verdict === "error") ? null : "sheet-not-judged";
   }
 }

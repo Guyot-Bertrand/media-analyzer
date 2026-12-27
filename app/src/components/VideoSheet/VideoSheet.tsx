@@ -15,7 +15,7 @@ import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { goToDecode } from "../SegmentsView/format";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { type SheetFormat, valueText } from "./format";
-import { isExpected, noCountsId } from "./check";
+import { isExpected, noCountsId, uncountedFault } from "./check";
 import { SheetBanner } from "./SheetBanner";
 import { NoParameters, NoVideo } from "./SheetEmpty";
 import { SheetRow, type SheetSize } from "./SheetRow";
@@ -199,9 +199,7 @@ function Body({
   };
 
   // Lignes en faute par un message de la famille Syntaxe, que le résumé ne compte pas.
-  const uncounted =
-    (sheet.errors === 0 && sheet.rows.some((r) => r.verdict === "error")) ||
-    (sheet.warnings === 0 && sheet.rows.some((r) => r.verdict === "warning"));
+  const uncounted = uncountedFault(sheet) !== null;
   const notes: { id: string; text: string }[] = [];
   if (sheet.facts === "partial") notes.push({ id: "partial", text: t("sheet-note-partial") });
   if (sheet.facts === "doubtful") notes.push({ id: "doubtful", text: t("sheet-note-doubtful") });
@@ -211,7 +209,7 @@ function Body({
 
   return (
     <>
-      <SheetHead state={state} sheet={sheet} format={format} />
+      <SheetHead state={state} sheet={sheet} format={format} size={size} />
       <SheetBanner sheet={sheet} indexEnded={state.indexEnded} launchRef={launchRef} />
       {sheet.facts === "unread" && state.session !== null ? (
         <NoParameters
@@ -324,7 +322,7 @@ function Body({
               </span>
             ))}
             <span className="vsh-spacer" />
-            <span>{t("sheet-foot")}</span>
+            <span className="vsh-foot-keys">{t("sheet-foot")}</span>
           </div>
         </>
       )}
@@ -333,7 +331,7 @@ function Body({
 }
 
 /** En-tête : vidéo, séquence et ‹ ›, règles DVB, résumé. */
-function SheetHead({ state, sheet, format }: { state: SheetState; sheet: Sheet; format: SheetFormat }): JSX.Element {
+function SheetHead({ state, sheet, format, size }: { state: SheetState; sheet: Sheet; format: SheetFormat; size: SheetSize }): JSX.Element {
   const t = useT();
   const client = useClient();
   const store = useAppStore();
@@ -367,6 +365,8 @@ function SheetHead({ state, sheet, format }: { state: SheetState; sheet: Sheet; 
   const dvbOff = sheet.rows.some((r) => r.unjudged.some(isDvbOff));
   const pending = sheet.rows.filter((r) => r.verdict === "pending").length;
   const noCounts = noCountsId(sheet);
+  // Vue étroite : dite dans l'infobulle, pour garder l'en-tête sur une ligne.
+  const range = state.sequence === null ? null : t("sheet-sequence-range", { first: n(state.sequence.first), last: n(state.sequence.last) });
   return (
     <div className="vsh-head" role="toolbar" aria-label={t("sheet-head")}>
       {videos.length > 1 ? (
@@ -399,11 +399,11 @@ function SheetHead({ state, sheet, format }: { state: SheetState; sheet: Sheet; 
             <Chevron d="M15 6l-6 6 6 6" />
           </button>
         </Tooltip>
-        <Tooltip content={t(state.truncated ? "sheet-sequence-truncated-tip" : "sheet-sequence-tip")}>
+        <Tooltip content={[...(range === null || size === "wide" ? [] : [range]), t(state.truncated ? "sheet-sequence-truncated-tip" : "sheet-sequence-tip")].join("\n")}>
           <span data-testid="sheet-sequence" className="vsh-seq-text">
             <span className="vsh-dim">{t("sheet-sequence")}</span>{" "}
             <span className="mono vsh-strong">{`${n(at + 1)} / ${n(sequences.length)}${state.truncated ? " +" : ""}`}</span>
-            {state.sequence !== null && <span className="vsh-range mono">{t("sheet-sequence-range", { first: n(state.sequence.first), last: n(state.sequence.last) })}</span>}
+            {range !== null && size === "wide" && <span className="vsh-range mono">{range}</span>}
           </span>
         </Tooltip>
         <Tooltip content={t("sheet-sequence-next")}>

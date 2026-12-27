@@ -28,10 +28,13 @@ import { isOutdated } from "../VideoSheet/check";
 import "./AnalysisBanner.css";
 
 
-/** Ce que les réglages et le moteur disent de la raison (jamais déduite d'une absence de piste). */
-function reasonId(decode: string | undefined, hwDecode: string | undefined, launch: string | undefined): string {
-  if (decode === "software") return "analysis-banner-software";
-  if (hwDecode === "off") return "analysis-banner-hw-off";
+/**
+ * Ce que les réglages et le moteur disent de la raison (jamais déduite d'une absence de piste). Le décodage
+ * logiciel n'est nommé que s'il y a une vidéo et qu'elle est, ou serait, décodée ainsi.
+ */
+function reasonId(video: boolean, decode: string | undefined, hwDecode: string | undefined, launch: string | undefined): string {
+  if (video && hwDecode === "off") return "analysis-banner-hw-off";
+  if (video && decode === "software") return "analysis-banner-software";
   if (launch === "on_demand") return "analysis-banner-on-demand";
   return "analysis-banner-generic";
 }
@@ -40,7 +43,7 @@ function reasonId(decode: string | undefined, hwDecode: string | undefined, laun
  * Raisons des genres proposés, telles que le moteur les donne (`AnalysisStatus.wait`), une fois chacune ; sans
  * elles, celle que disent les réglages.
  */
-function reasonIds(waits: readonly (AnalysisWait | null | undefined)[], settings: Settings | null, decode: string | undefined, hwDecode: string | undefined, launch: string | undefined): string[] {
+function reasonIds(waits: readonly (AnalysisWait | null | undefined)[], settings: Settings | null, video: boolean, decode: string | undefined, hwDecode: string | undefined, launch: string | undefined): string[] {
   const ids = waits.map((wait) => {
     if (isOutdated(wait, settings)) return "analysis-banner-settings-changed";
     switch (wait) {
@@ -49,13 +52,13 @@ function reasonIds(waits: readonly (AnalysisWait | null | undefined)[], settings
       case "on_demand":
         return "analysis-banner-on-demand";
       case "software_decoding":
-        return hwDecode === "off" ? "analysis-banner-hw-off" : "analysis-banner-software";
+        return reasonId(video, decode, hwDecode, undefined);
       case "conformance_off":
         return "analysis-banner-conformance-off";
       case "no_rule":
         return "analysis-banner-no-rule";
       default:
-        return reasonId(decode, hwDecode, launch);
+        return reasonId(video, decode, hwDecode, launch);
     }
   });
   return [...new Set(ids)];
@@ -118,6 +121,7 @@ export function AnalysisBanner(): JSX.Element | null {
     const video = s.session?.file?.video ?? null;
     return video === null ? undefined : s.decodeMode[video];
   });
+  const hasVideo = useApp((s) => (s.session?.file?.video ?? null) !== null);
   const settings = useApp((s) => s.settings);
   const hwDecode = useApp((s) => s.settings?.video.hw_decode);
   const policy = useApp((s) => s.settings?.analysis.launch);
@@ -203,7 +207,7 @@ export function AnalysisBanner(): JSX.Element | null {
       {failed === null ? (
         <span className="ab-text">
           <span>
-            {reasonIds("analyses" in proposal ? proposal.analyses.filter((a) => left.includes(a.kind)).map((a) => a.wait) : [], settings, decode, hwDecode, policy)
+            {reasonIds("analyses" in proposal ? proposal.analyses.filter((a) => left.includes(a.kind)).map((a) => a.wait) : [], settings, hasVideo, decode, hwDecode, policy)
               .map((id) => t(id))
               .join(" ")}
           </span>{" "}

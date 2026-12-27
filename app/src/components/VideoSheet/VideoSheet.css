@@ -89,10 +89,6 @@
   font-size: var(--fs-small);
 }
 
-.vsh[data-size="narrow"] .vsh-range {
-  display: none;
-}
-
 .vsh-step {
   width: 24px;
   height: 24px;
@@ -452,6 +448,19 @@
   align-items: center;
   gap: 5px;
   white-space: nowrap;
+}
+
+/* Écran bas : la légende tient sur une ligne ; les gestes restent dits par les infobulles. */
+@media (max-height: 850px) {
+  .vsh:not([data-size="wide"]) .vsh-foot {
+    flex-wrap: nowrap;
+    padding-block: 3px;
+    overflow: hidden;
+  }
+
+  .vsh:not([data-size="wide"]) .vsh-foot-keys {
+    display: none;
+  }
 }
 
 .vsh-empty {
