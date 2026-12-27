@@ -699,7 +699,7 @@ fn sps_forged_by_a_loss_is_not_judged() {
         let access = media.syntax(video).unwrap();
         let worth = (0..seqs.list.len()).map(|n| {
             let n = u32::try_from(n).unwrap();
-            access.rated_facts(n, &|| false).unwrap().unwrap().1
+            access.rated_facts(n, &|| false).unwrap().unwrap().quality
         });
         let doubtful = worth.filter(|q| *q == FactsQuality::Doubtful).count();
         assert_eq!(doubtful, usize::from(lose));
@@ -1042,9 +1042,11 @@ fn facts_say_what_they_are_worth() {
     let media = open(&three_faulty_sequences(&dir));
     let access = media.syntax(first_video(media.as_ref())).unwrap();
     for seq in 0..3 {
-        let (f, quality) = access.rated_facts(seq, &|| false).unwrap().unwrap();
-        assert_eq!(quality, FactsQuality::Sure);
-        assert_eq!(Some(f), access.facts(seq, &|| false).unwrap());
+        let read = access.rated_facts(seq, &|| false).unwrap().unwrap();
+        assert_eq!(read.quality, FactsQuality::Sure);
+        let first = access.sequences(&|| false).unwrap().list[seq as usize].first;
+        assert_eq!(read.decode_idx, first);
+        assert_eq!(Some(read.facts), access.facts(seq, &|| false).unwrap());
     }
     assert!(access.rated_facts(3, &|| false).is_err());
 }

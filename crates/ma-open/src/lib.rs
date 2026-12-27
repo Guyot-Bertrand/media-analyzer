@@ -58,7 +58,9 @@ pub use bmff::{
 };
 pub use check::{CheckError, CheckOptions, CheckState, CheckStatus, SyntaxAnalysis};
 pub use es_file::{ES_PTS_STEP, ES_RECORD_BYTES, ES_TRACK, EsAuInfo, EsAuSource, EsFile, EsIndex};
-pub use ma_conform::{Enabled, SubFamily};
+pub use ma_conform::{
+    ConfRule, Enabled, Needs, RULES, SubFamily, Why, fact_of_syntax_rule, judges, knows_profile,
+};
 pub use ma_io::{PROBE_BYTES, Source};
 pub use ma_tr101290::Launch;
 pub use ma_ts::IndexError;
@@ -71,6 +73,7 @@ pub use registry::{
     VariantInput, VariantRef, VideoTrack,
 };
 pub use syntax::{
-    FactsQuality, FrameData, FrameSyntax, MAX_POC_WALK, SeqStats, SyntaxAccess, SyntaxError,
+    FactsQuality, FrameData, FrameSyntax, MAX_POC_WALK, RatedFacts, SeqStats, SyntaxAccess,
+    SyntaxError,
 };
 pub use task::{OpenStatus, OpenTask, Opener};

@@ -524,6 +524,14 @@ pub enum FactsQuality {
     Doubtful,
 }
 
+/// Faits d'une séquence, ce qu'ils valent, et l'image d'où ils viennent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RatedFacts {
+    pub facts: VideoFacts,
+    pub quality: FactsQuality,
+    pub decode_idx: u32,
+}
+
 /// Faits d'une séquence, selon ce que les pertes ont laissé d'elle ([`SyntaxAccess::facts_of`]).
 pub(crate) enum SequenceFacts {
     /// Lus dans une image intacte ; ce qui en est absent l'est du flux.
@@ -1438,7 +1446,7 @@ impl SyntaxAccess {
         Ok(self.facts_of(&s, cancel)?.any())
     }
 
-    /// Les mêmes faits, et ce qu'ils valent.
+    /// Les mêmes faits, ce qu'ils valent, et l'image d'où ils viennent.
     ///
     /// # Errors
     /// Celles de [`SyntaxAccess::facts`].
@@ -1446,16 +1454,21 @@ impl SyntaxAccess {
         &self,
         seq: u32,
         cancel: &dyn Fn() -> bool,
-    ) -> Result<Option<(VideoFacts, FactsQuality)>, SyntaxError> {
+    ) -> Result<Option<RatedFacts>, SyntaxError> {
         let sequences = self.sequences(cancel)?;
         let s = sequences.list.get(seq as usize).copied();
-        let read = self.facts_of(&s.ok_or(SyntaxError::UnknownFrame)?, cancel)?;
-        Ok(match read {
-            SequenceFacts::Sure(f) => Some((f, FactsQuality::Sure)),
-            SequenceFacts::Partial(f) => Some((f, FactsQuality::Partial)),
-            SequenceFacts::Doubtful(f) => Some((f, FactsQuality::Doubtful)),
-            SequenceFacts::Unread => None,
-        })
+        let (read, decode_idx) = self.read_facts(&s.ok_or(SyntaxError::UnknownFrame)?, cancel)?;
+        let (facts, quality) = match read {
+            SequenceFacts::Sure(f) => (f, FactsQuality::Sure),
+            SequenceFacts::Partial(f) => (f, FactsQuality::Partial),
+            SequenceFacts::Doubtful(f) => (f, FactsQuality::Doubtful),
+            SequenceFacts::Unread => return Ok(None),
+        };
+        Ok(Some(RatedFacts {
+            facts,
+            quality,
+            decode_idx,
+        }))
     }
 
     /// Faits de la séquence `s`, et ce qu'ils valent ([`SequenceFacts`]).
@@ -1476,6 +1489,15 @@ impl SyntaxAccess {
         s: &Sequence,
         cancel: &dyn Fn() -> bool,
     ) -> Result<SequenceFacts, SyntaxError> {
+        Ok(self.read_facts(s, cancel)?.0)
+    }
+
+    /// [`Self::facts_of`], et l'image d'où ils viennent (la 1re de la séquence si aucune).
+    fn read_facts(
+        &self,
+        s: &Sequence,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<(SequenceFacts, u32), SyntaxError> {
         let (mut bare, mut whole, mut tried) = (None, true, 0);
         // Une image endommagée a été vue depuis le début de la séquence.
         let mut torn = false;
@@ -1495,12 +1517,12 @@ impl SyntaxAccess {
                 self.facts_at(i, cancel)?
             };
             match facts {
-                Some(f) if f.hdr != Some(HdrNature::Pq) => return Ok(SequenceFacts::Sure(f)),
+                Some(f) if f.hdr != Some(HdrNature::Pq) => return Ok((SequenceFacts::Sure(f), i)),
                 Some(f) if whole && matches!(rap, RapKind::Idr | RapKind::Bla) => {
-                    return Ok(SequenceFacts::Sure(f));
+                    return Ok((SequenceFacts::Sure(f), i));
                 }
                 Some(f) => {
-                    bare.get_or_insert(f);
+                    bare.get_or_insert((f, i));
                 }
                 None => whole = false,
             }
@@ -1509,12 +1531,13 @@ impl SyntaxAccess {
                 break;
             }
         }
-        if let Some(f) = bare {
-            return Ok(if whole {
+        if let Some((f, i)) = bare {
+            let read = if whole {
                 SequenceFacts::Sure(f)
             } else {
                 SequenceFacts::Partial(f)
-            });
+            };
+            return Ok((read, i));
         }
         torn = false;
         for i in s.first..=s.last.min(s.first.saturating_add(SEQUENCE_PROBE - 1)) {
@@ -1523,14 +1546,15 @@ impl SyntaxAccess {
             }
             torn |= self.place(&mut Place::new(i))?.damaged();
             if let Some(f) = self.facts_at(i, cancel)? {
-                return Ok(if torn {
+                let read = if torn {
                     SequenceFacts::Doubtful(f)
                 } else {
                     SequenceFacts::Partial(f)
-                });
+                };
+                return Ok((read, i));
             }
         }
-        Ok(SequenceFacts::Unread)
+        Ok((SequenceFacts::Unread, s.first))
     }
 
     /// L'image `decode_idx` porte ses jeux de paramètres ([`has_sets`]).
