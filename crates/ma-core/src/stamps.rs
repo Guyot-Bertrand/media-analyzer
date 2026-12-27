@@ -5,11 +5,12 @@
 pub struct StampFlags(u8);
 
 impl StampFlags {
-    /// Aucun horodatage, access unit à l'intérieur d'un PES.
+    /// Aucun horodatage à elle : access unit à l'intérieur d'un PES, ou séparée du début du sien par
+    /// une perte.
     pub const NONE: StampFlags = StampFlags(0);
-    /// PTS présent (`PTS_DTS_flags` = 10 ou 11).
+    /// PTS présent (`PTS_DTS_flags` = 10 ou 11) et lisible : absent si l'en-tête est trop court.
     pub const PTS: StampFlags = StampFlags(1);
-    /// DTS présent (`PTS_DTS_flags` = 11).
+    /// DTS présent (`PTS_DTS_flags` = 11) et lisible, de même.
     pub const DTS: StampFlags = StampFlags(1 << 1);
     /// `PTS_DTS_flags` = 01, valeur interdite.
     pub const FORBIDDEN: StampFlags = StampFlags(1 << 2);

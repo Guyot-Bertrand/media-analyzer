@@ -210,6 +210,8 @@ pub struct AuInfo {
     pub ends: AuEnds,
     /// Horodatages que porte le PES de l'entrée, dont elle est la 1re AU. `pts()` équivaut à
     /// `!pts_estimated` : pour une paire de champs dont seul le 2e est daté, ce sont les siens.
+    /// `NONE` : l'entrée suit une autre AU dans son PES, ou une perte la sépare du début de ce PES.
+    /// Dans ce 2e cas elle n'est pas `damaged` ; c'est en général l'entrée d'avant qui l'est.
     pub stamps: StampFlags,
     /// Durée affichée en trames ([`AuMeta::display_fields`], somme de deux champs) ; 0 : inconnue.
     pub display_fields: u8,
@@ -4983,6 +4985,28 @@ mod tests {
         assert!(size_of::<Record>() <= 96, "{}", size_of::<Record>());
         // Entrée en attente de publication (07 §6.5 : 80 octets avant M8f).
         assert_eq!(size_of::<Record>(), 88);
+    }
+
+    /// En-tête PES réparti sur deux paquets : l'AU est ancrée au 1er, son dernier octet est dans le
+    /// 2e ou le 3e.
+    #[test]
+    fn packet_span_with_a_split_pes_header() {
+        const PID: u16 = 0x100;
+        let mut ts = Ts::default();
+        ts.tables(0, PID, PID);
+        let short = au(1, 3)[..120].to_vec();
+        ts.pes(PID, 3600, &short, 5);
+        ts.pes(PID, 7200, &au(1, 3)[..300], 5);
+        ts.pes(PID, 10800, &short, 184);
+        let (idx, _, r, _) = run(ts.bytes());
+        r.unwrap();
+        let e = all(&idx, PID);
+        // (paquets jusqu'au dernier octet, écart des positions de début et de fin).
+        let got: Vec<(u32, u64)> = e
+            .iter()
+            .map(|(_, a)| (a.packet_span, a.end.packet_offset - a.start.packet_offset))
+            .collect();
+        assert_eq!(got, [(1, 0), (2, 2 * 188), (0, 0)]);
     }
 
     #[test]

@@ -1437,12 +1437,17 @@ fn intra_au(len: usize) -> Vec<u8> {
 
 /// TS d'une vidéo MPEG-2 intra à 25 images/s, d'horodatages donnés image par image.
 fn stamped(stamps: &[StampFlags]) -> Loaded {
+    stamped_aus(3600, stamps.iter().map(|&s| (intra_au(400), s)))
+}
+
+/// TS des AU données, espacées de `step` (90 kHz) ; PTS de la 1re : 93 600.
+fn stamped_aus(step: i64, aus: impl IntoIterator<Item = (Vec<u8>, StampFlags)>) -> Loaded {
     let aus = (0i64..)
-        .zip(stamps)
-        .map(|(i, &stamps)| TestAu {
-            bytes: intra_au(400),
-            pts: 93_600 + 3600 * i,
-            dts: stamps.dts().then_some(90_000 + 3600 * i),
+        .zip(aus)
+        .map(|(i, (bytes, stamps))| TestAu {
+            bytes,
+            pts: 93_600 + step * i,
+            dts: stamps.dts().then_some(90_000 + step * i),
             stamps,
         })
         .collect();
@@ -1488,6 +1493,103 @@ fn au_inside_pes_has_no_own_stamp() {
     assert_eq!(got, want);
 }
 
+/// Paire de champs MPEG-2 : horodatages du 2e champ seulement si le 1er n'a pas de PTS, valeur
+/// interdite de l'un ou de l'autre, début de PES du 1er seul.
+#[test]
+fn field_pair_stamps() {
+    let field = |bottom: bool| {
+        let mut v = intra_au(400);
+        let at = v.windows(3).position(|w| w == [0x8F, 0xFF, 0xF3]).unwrap();
+        v[at + 2] = if bottom { 0xF2 } else { 0xF1 };
+        // Le 2e champ n'a ni en-tête de séquence ni GOP.
+        if bottom { v.split_off(at - 12) } else { v }
+    };
+    let none = StampFlags::NONE;
+    let own = StampFlags::OWN_PES;
+    let pts = own.with(StampFlags::PTS);
+    let both = pts.with(StampFlags::DTS);
+    let bad = own.with(StampFlags::FORBIDDEN);
+    // (1er champ, 2e champ, entrée, rang du champ dont vient le PTS).
+    let cases = [
+        (both, both, both, Some(0)),
+        (own, both, both, Some(1)),
+        (pts, both, pts, Some(0)),
+        (pts, bad, pts.with(StampFlags::FORBIDDEN), Some(0)),
+        (bad, pts, pts.with(StampFlags::FORBIDDEN), Some(1)),
+        (both, none, both, Some(0)),
+        (none, pts, StampFlags::PTS, Some(1)),
+        (own, own, own, None),
+        (both, both, both, Some(0)),
+    ];
+    let l = stamped_aus(
+        1800,
+        cases
+            .iter()
+            .flat_map(|c| [(field(false), c.0), (field(true), c.1)]),
+    );
+    let r = run_full(&l);
+    let e = entries(&r.index, VIDEO_PID);
+    assert_eq!(e.len(), cases.len());
+    for (i, ((_, a), (_, _, want, dated))) in (0i64..).zip(e.iter().zip(cases)) {
+        assert_eq!((a.fields, a.stamps), (2, want), "paire {i}");
+        assert_eq!(a.pts_estimated, dated.is_none(), "paire {i}");
+        if let Some(k) = dated {
+            assert_eq!(a.pts_raw, 93_600 + 1800 * (2 * i + k), "paire {i}");
+        }
+    }
+}
+
+/// Une perte entre le début d'un PES et la 1re AU retrouvée retire à celle-ci les horodatages du
+/// PES, qui sont peut-être ceux d'une AU perdue ; une perte juste avant le PES ne change rien.
+#[test]
+fn loss_after_the_pes_start_drops_its_stamps() {
+    let none = StampFlags::NONE;
+    let both = StampFlags::OWN_PES
+        .with(StampFlags::PTS)
+        .with(StampFlags::DTS);
+    // 2e PES : 200 octets de la dernière tranche d'avant, une AU, puis une autre. Son 1er paquet
+    // finit dans ces 200 octets, le 2e porte tous les en-têtes de l'AU.
+    let tail = [vec![0x5A; 200], intra_au(400)].concat();
+    let aus = [
+        (intra_au(400), both),
+        (tail, both),
+        (intra_au(400), none),
+        (intra_au(400), both),
+        (intra_au(400), both),
+    ];
+    let l = stamped_aus(3600, aus);
+    let stamps = |e: &Entries| e.iter().map(|(_, a)| a.stamps).collect::<Vec<_>>();
+    let damaged = |e: &Entries| e.iter().map(|(_, a)| a.damaged).collect::<Vec<_>>();
+    let packets = packets_of(&l, VIDEO_PID);
+    let second = |e: &Entries| {
+        let at = packets.iter().position(|&o| o == e[1].1.pes_packet);
+        at.unwrap()
+    };
+
+    let full = entries(&run_full(&l).index, VIDEO_PID);
+    assert_eq!(stamps(&full), [both, both, none, both, both]);
+    let k = second(&full);
+    assert_eq!(full[1].1.start.packet_offset, packets[k + 1]);
+
+    // En-têtes de l'AU perdus : la suivante du même PES n'en prend pas les horodatages.
+    let (_, got) = index_without_packet(&l, packets[k + 1]);
+    assert_eq!(stamps(&got), [both, none, both, both]);
+    assert_eq!(damaged(&got), [true, false, false, false]);
+    for (f, a) in &got {
+        assert_eq!(a.stamps.pts(), !a.pts_estimated, "{}", f.decode_idx);
+    }
+
+    // Dernier paquet du PES d'avant perdu : horodatages gardés.
+    let last = packets[packets
+        .iter()
+        .position(|&o| o == full[4].1.pes_packet)
+        .unwrap()
+        - 1];
+    let (_, got) = index_without_packet(&l, last);
+    assert_eq!(stamps(&got), [both, both, none, both, both]);
+    assert_eq!(damaged(&got), [false, false, false, true, false]);
+}
+
 /// `packet_span` : du paquet de début à celui du dernier octet, compté en paquets, même quand des
 /// octets étrangers les séparent.
 #[test]
@@ -1496,6 +1598,12 @@ fn packet_span_counts_packets() {
     for (f, a) in &want {
         let bytes = a.end.packet_offset - a.start.packet_offset;
         assert_eq!(u64::from(a.packet_span) * 188, bytes, "{}", f.decode_idx);
+    }
+    let (l204, _run, _, other) = video_entries("ts204_h264");
+    assert_eq!(l204.format.size(), 204);
+    for (f, a) in &other {
+        let bytes = a.end.packet_offset - a.start.packet_offset;
+        assert_eq!(u64::from(a.packet_span) * 204, bytes, "{}", f.decode_idx);
     }
     let (k, long) = want
         .iter()
