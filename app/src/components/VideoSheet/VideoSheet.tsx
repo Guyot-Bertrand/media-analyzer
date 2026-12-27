@@ -14,7 +14,7 @@ import { LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyStat
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { goToDecode } from "../SegmentsView/format";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { type SheetFormat, valueText } from "./format";
+import { type SheetFormat, isNameOnly, valueText } from "./format";
 import { conformanceOf, isExpected, noCountsId, uncountedFault } from "./check";
 import { SheetBanner } from "./SheetBanner";
 import { NoParameters, NoVideo } from "./SheetEmpty";
@@ -349,6 +349,8 @@ function SheetHead({ state, sheet, format, size }: { state: SheetState; sheet: S
     return r === undefined ? null : r.value.type === "size" ? `${r.value.width} × ${r.value.height}` : valueText(r, format);
   };
   const profile = of("profile");
+  const profileRow = sheet.rows.find((x) => x.fact === "profile" && x.value.type !== "absent");
+  const aboutIsName = profileRow === undefined || isNameOnly(profileRow, format);
   const about = [[CODEC_SHORT_NAMES[sheet.codec], profile].filter((x) => x !== null).join(" "), of("size")].filter((x) => x !== null).join(" · ");
 
   const sequences = state.sequences ?? [];
@@ -391,7 +393,7 @@ function SheetHead({ state, sheet, format, size }: { state: SheetState; sheet: S
       ) : (
         <span className="vsh-video">
           {nameOf(sheet.video) !== "" && <span className="vsh-pid mono">{nameOf(sheet.video)}</span>}
-          <span className="vsh-about">{about}</span>
+          <span className="vsh-about" {...(aboutIsName ? { translate: "no" as const } : {})}>{about}</span>
         </span>
       )}
       <div className="vsh-seq" role="group" aria-label={t("sheet-sequence")}>

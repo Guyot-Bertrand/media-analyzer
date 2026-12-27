@@ -261,6 +261,23 @@ export function valueText(row: SheetRow, f: SheetFormat): string {
   return parts.filter((p) => p !== null).join(SEP);
 }
 
+/** Valeur faite des seuls noms normatifs et nombres du flux, sans texte du catalogue : à ne pas traduire. */
+export function isNameOnly(row: SheetRow, f: SheetFormat): boolean {
+  let written = false;
+  valueText(row, {
+    ...f,
+    t: (...a) => {
+      written = true;
+      return f.t(...a);
+    },
+    msg: (...a) => {
+      written = true;
+      return f.msg(...a);
+    },
+  });
+  return !written;
+}
+
 /** Champ codé : « level_idc = 40 », « bit_rate_value_minus1[0] = 78124 ». */
 function rawField(r: RawField): string {
   const name = r.name + r.idx.map((i) => `[${i}]`).join("");

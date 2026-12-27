@@ -8,7 +8,7 @@ import { useT } from "../../i18n/I18nProvider";
 import { useApp } from "../../store/context";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { canLaunch, turnedOnSince, waitOf } from "./check";
-import { type SheetFormat, rawText, valueText } from "./format";
+import { type SheetFormat, isNameOnly, rawText, valueText } from "./format";
 import { VERDICT_LABELS } from "./verdict";
 import { VerdictMark } from "./VerdictMark";
 import { isRealGap, longReasons, mainReason, shortReason } from "./why";
@@ -159,7 +159,12 @@ export function SheetRow({
         <span role="rowheader" className="vsh-label">
           {label}
         </span>
-        <span role="gridcell" className={`vsh-value${row.value.type === "absent" ? " vsh-absent" : ""}`} data-testid="sheet-value">
+        <span
+          role="gridcell"
+          className={`vsh-value${row.value.type === "absent" ? " vsh-absent" : ""}`}
+          data-testid="sheet-value"
+          {...(isNameOnly(row, format) ? { translate: "no" as const } : {})}
+        >
           {value}
         </span>
         {size === "wide" && (

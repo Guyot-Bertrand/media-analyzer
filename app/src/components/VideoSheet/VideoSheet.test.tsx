@@ -275,6 +275,16 @@ describe("values", () => {
     });
   });
 
+  test("a value made only of names is marked not to translate, a written one is not", async () => {
+    covers("I18N.PSEUDO.01");
+    await show(engine(sheetHdr10));
+    const value = (fact: string): HTMLElement => within(row(fact)).getByTestId("sheet-value");
+    expect(value("profile")).toHaveAttribute("translate", "no");
+    expect(value("aspect")).toHaveAttribute("translate", "no");
+    expect(value("scan")).not.toHaveAttribute("translate");
+    expect(screen.getByTestId("video-sheet").querySelector(".vsh-about")).toHaveAttribute("translate", "no");
+  });
+
   test("HEVC coded as fields: the size is said to be the one of a field", async () => {
     await show(engine(sheetFields));
     expect(cell("size", "value")).toBe("1920 × 540 px (une trame) · codé 1920 × 544");
