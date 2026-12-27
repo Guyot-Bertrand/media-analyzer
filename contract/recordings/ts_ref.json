@@ -12441,6 +12441,15 @@
               "verdict": "ok"
             }
           ],
+          "rules": [
+            {"family": "order", "on": true},
+            {"family": "profile", "on": true},
+            {"family": "level", "on": true},
+            {"family": "output", "on": true},
+            {"family": "systems", "on": true},
+            {"family": "dvb", "on": false},
+            {"family": "hdr", "on": true}
+          ],
           "sequence": 0,
           "video": 256,
           "warnings": 0

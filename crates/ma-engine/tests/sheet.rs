@@ -12,8 +12,8 @@ use ma_engine::api::{
     AnalysisKind, AnalysisWait, ApiError, ConformanceSettings, DecodeModeName, FactName,
     FactUnitName, FamilyName, JobId, JobKind, JobResult, JobState, LaunchPolicy, MAX_PAGE,
     NodeValue, NotReadyReason, PassState, Reply, ReportFilter, ReportFrom, ReportRow, RequestField,
-    SessionId, SessionState, Severity, SheetFacts, SheetRow, SheetTheme, SheetValue,
-    UnjudgedReason, Verdict, VideoSheet,
+    RuleFamilyName, RuleFamilyState, SessionId, SessionState, Severity, SheetFacts, SheetRow,
+    SheetTheme, SheetValue, UnjudgedReason, Verdict, VideoSheet,
 };
 use ma_engine::{Engine, TestHooks};
 use ma_testkit::{all, corpus_file, ffmpeg_es, ffmpeg_outputs};
@@ -426,6 +426,44 @@ fn on_demand_policy_wins() {
     let sheet = wait_pass(&t, s, video, PassState::Off);
     assert_eq!(sheet.wait, Some(AnalysisWait::OnDemand));
     assert!(no_syntax_job(&t, s));
+}
+
+/// La fiche dit les règles du contrôle qui a tourné, pas celles des réglages du moment ; en TS seulement,
+/// Systèmes et DVB. Sans contrôle, rien.
+#[covers("UI.CONF.SET.01")]
+#[test]
+fn sheet_keeps_the_rules_of_its_check() {
+    use RuleFamilyName::{Dvb, Hdr, Level, Order, Output, Profile, Systems};
+    let t = engine(DecodeModeName::Software, |c| {
+        c.auto = false;
+        c.hdr = false;
+    });
+    for (file, families) in [
+        (
+            "h264_level_rate",
+            &[Order, Profile, Level, Output, Systems, Dvb, Hdr][..],
+        ),
+        ("mp4_h264_aac", &[Order, Profile, Level, Output, Hdr][..]),
+    ] {
+        configure(&t, |c| c.level = true);
+        let (s, video) = open(&t, &corpus_file(file));
+        assert_eq!(sheet_of(&t, s, video, 0).rules, None);
+        check(&t, s);
+        let state = |level: bool| -> Vec<RuleFamilyState> {
+            let on = |f| !matches!(f, Dvb | Hdr) && (level || f != Level);
+            (families.iter())
+                .map(|&family| RuleFamilyState {
+                    family,
+                    on: on(family),
+                })
+                .collect()
+        };
+        assert_eq!(sheet_of(&t, s, video, 0).rules, Some(state(true)));
+        configure(&t, |c| c.level = false);
+        assert_eq!(sheet_of(&t, s, video, 0).rules, Some(state(true)));
+        check(&t, s);
+        assert_eq!(sheet_of(&t, s, video, 0).rules, Some(state(false)));
+    }
 }
 
 /// Toutes les règles coupées : la fiche le dit, et une demande ne juge que la syntaxe.

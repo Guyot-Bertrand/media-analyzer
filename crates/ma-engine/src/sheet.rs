@@ -33,8 +33,9 @@ use ma_store::{MeasuredRow, MessageFilter, PidSel, SequenceResults, UnjudgedRow,
 use crate::api::{
     AnalysisWait, ApiError, DoviView, EntropyName, FactName, FactUnitName, FieldTarget,
     HdrNatureName, HrdRateView, InterpView, NotReadyReason, PassState, PictureCodingName, RawField,
-    RequestField, SeqInfoView, SheetFacts, SheetRow, SheetTheme, SheetValue, UnjudgedReason,
-    UnjudgedRule, VbvView, Verdict, VideoSequenceView, VideoSequences, VideoSheet,
+    RequestField, RuleFamilyName, RuleFamilyState, SeqInfoView, SheetFacts, SheetRow, SheetTheme,
+    SheetValue, UnjudgedReason, UnjudgedRule, VbvView, Verdict, VideoSequenceView, VideoSequences,
+    VideoSheet,
 };
 use crate::{convert, syntax};
 
@@ -175,6 +176,7 @@ pub(crate) fn sheet(
         codec: convert::codec(acc.codec_at(first)),
         pass: pass.state.view(store.committed_frames(video)),
         wait: pass.wait,
+        rules: (pass.run.and(pass.enabled)).map(|e| rules(e, media.ts_structure().is_some())),
         facts: SheetFacts::Unread,
         errors,
         warnings,
@@ -218,6 +220,25 @@ pub(crate) fn sheet(
         .collect();
     out.rows.sort_by_key(|r| r.theme);
     Ok(out)
+}
+
+/// Sous-familles qui valent pour ce contenu, jugées ou coupées selon `enabled`.
+fn rules(enabled: Enabled, ts: bool) -> Vec<RuleFamilyState> {
+    (SubFamily::ALL.into_iter())
+        .filter(|s| ts || !matches!(s, SubFamily::Systems | SubFamily::Dvb))
+        .map(|s| RuleFamilyState {
+            family: match s {
+                SubFamily::Order => RuleFamilyName::Order,
+                SubFamily::Profile => RuleFamilyName::Profile,
+                SubFamily::Level => RuleFamilyName::Level,
+                SubFamily::Output => RuleFamilyName::Output,
+                SubFamily::Systems => RuleFamilyName::Systems,
+                SubFamily::Dvb => RuleFamilyName::Dvb,
+                SubFamily::Hdr => RuleFamilyName::Hdr,
+            },
+            on: enabled.has(s),
+        })
+        .collect()
 }
 
 /// Erreurs et avertissements de conformité de la vidéo : ceux du rapport filtré sur elle.

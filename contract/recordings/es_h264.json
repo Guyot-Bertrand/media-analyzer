@@ -7158,6 +7158,13 @@
               "verdict": "not_declared"
             }
           ],
+          "rules": [
+            {"family": "order", "on": true},
+            {"family": "profile", "on": true},
+            {"family": "level", "on": true},
+            {"family": "output", "on": true},
+            {"family": "hdr", "on": true}
+          ],
           "sequence": 0,
           "video": 0,
           "warnings": 0

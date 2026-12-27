@@ -75,6 +75,11 @@ pub struct VideoSheet {
     #[ts(optional = nullable)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<AnalysisWait>,
+    /// Sous-familles de règles qui valent pour ce contenu, telles que ce contrôle les a prises : des réglages
+    /// changés depuis se voient ici. Absent sans contrôle commencé.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<Vec<RuleFamilyState>>,
     pub facts: SheetFacts,
     /// Messages de conformité de toute la vidéo (sept sous-familles), comme le rapport filtré sur elle.
     #[ts(type = "number")]
@@ -83,6 +88,26 @@ pub struct VideoSheet {
     pub warnings: u64,
     /// Dans l'ordre des thèmes ; seulement les faits qui existent pour ce codec et ce conteneur.
     pub rows: Vec<SheetRow>,
+}
+
+/// Sous-famille de règles, du nom de son réglage (`ConformanceSettings`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleFamilyName {
+    Order,
+    Profile,
+    Level,
+    Output,
+    Systems,
+    Dvb,
+    Hdr,
+}
+
+/// Une sous-famille, jugée (`on`) ou coupée lors d'un contrôle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct RuleFamilyState {
+    pub family: RuleFamilyName,
+    pub on: bool,
 }
 
 /// Thème d'une ligne, dans l'ordre de la fiche.

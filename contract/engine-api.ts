@@ -1402,6 +1402,16 @@ export type RawField = { name: string,
 idx: Array<number>, value: NodeValue, };
 
 /**
+ * Sous-famille de règles, du nom de son réglage (`ConformanceSettings`).
+ */
+export type RuleFamilyName = "order" | "profile" | "level" | "output" | "systems" | "dvb" | "hdr";
+
+/**
+ * Une sous-famille, jugée (`on`) ou coupée lors d'un contrôle.
+ */
+export type RuleFamilyState = { family: RuleFamilyName, on: boolean, };
+
+/**
  * Ce que valent les faits lus.
  */
 export type SheetFacts = "sure" | "partial" | "doubtful" | "unread";
@@ -1559,7 +1569,12 @@ export type VideoSheet = { video: number, sequence: number, codec: CodecName, pa
  * Pourquoi il n'y a pas de contrôle de conformité (`pass` = `off`) ; absent sinon. `on_demand`,
  * `remote_media`, `conformance_off` : `Engine::start_analysis` (`syntax`) le lance.
  */
-wait?: AnalysisWait | null, facts: SheetFacts,
+wait?: AnalysisWait | null,
+/**
+ * Sous-familles de règles qui valent pour ce contenu, telles que ce contrôle les a prises : des réglages
+ * changés depuis se voient ici. Absent sans contrôle commencé.
+ */
+rules?: Array<RuleFamilyState> | null, facts: SheetFacts,
 /**
  * Messages de conformité de toute la vidéo (sept sous-familles), comme le rapport filtré sur elle.
  */
