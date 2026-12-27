@@ -219,7 +219,8 @@ fn sources(f: &mut VideoFacts, sps: &Sps, pps: Option<&Pps>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Timing, Vui};
+    use crate::{Restriction, Timing, Vui};
+    use ma_core::facts::{OutputOrderFact, ReferencesFact};
 
     fn r(num: u32, den: u32) -> Option<Ratio> {
         Ratio::reduced(num.into(), den.into())
@@ -304,6 +305,111 @@ mod tests {
         });
         assert!(matches!(odd.profile, Interp::Msg(l) if l.id == "syn-reserved"));
         assert_eq!((odd.width, odd.height), (0, 0));
+    }
+
+    /// Débit d'une entrée de HRD, reconnaissable à `n`.
+    fn hrd_rate(n: u64) -> HrdRate {
+        HrdRate {
+            bit_rate: n * 1_000,
+            cpb_size: n * 7,
+            cbr: n % 2 == 1,
+        }
+    }
+
+    /// Chaque champ va dans son fait : valeurs toutes différentes, égalité entière.
+    #[ma_trace::covers("SHEET.FACT.01")]
+    #[test]
+    fn each_field_reaches_its_fact() {
+        let hrd = |a, b| {
+            Some(Hrd {
+                cpb_cnt: 2,
+                rates: vec![hrd_rate(a), hrd_rate(b)],
+                ..Hrd::default()
+            })
+        };
+        let sps = Sps {
+            profile_idc: 110,
+            constraint_flags: 0x10,
+            level_idc: 41,
+            poc: PocParams::Type2,
+            max_num_ref_frames: 5,
+            width_mbs: 40,
+            height_map_units: 30,
+            chroma_format_idc: 1,
+            frame_mbs_only: false,
+            mbaff: false,
+            crop: [1, 2, 3, 4],
+            vui: Some(Vui {
+                video_format: Some(3),
+                colour_primaries: Some(9),
+                transfer_characteristics: Some(16),
+                matrix_coefficients: Some(10),
+                full_range: Some(false),
+                chroma_loc: Some((1, 2)),
+                timing: Some(Timing {
+                    num_units_in_tick: 1,
+                    time_scale: 60,
+                    fixed_frame_rate: true,
+                }),
+                nal_hrd: hrd(11, 12),
+                vcl_hrd: hrd(13, 14),
+                restriction: Some(Restriction {
+                    log2_max_mv_length_vertical: 8,
+                    max_num_reorder_frames: 6,
+                    max_dec_frame_buffering: 7,
+                }),
+                ..Vui::default()
+            }),
+            ..Sps::default()
+        };
+        let pps = Pps {
+            cabac: false,
+            transform_8x8_mode: Some(true),
+            ..Pps::default()
+        };
+        let f = facts(&sps, Some(&pps));
+        let want = VideoFacts {
+            crop: [2, 4, 12, 16],
+            picture_rate: r(30, 1),
+            fixed_rate: Some(true),
+            coding: PictureCoding::FramesOrFields,
+            output: OutputOrderFact {
+                poc_type: Some(2),
+                max_reorder: Some(6),
+                ..OutputOrderFact::default()
+            },
+            profile: Some(ProfileFact {
+                idc: 110,
+                compat: 0x10,
+                constraints: 0,
+                space: None,
+            }),
+            level: Some(LevelFact {
+                idc: 41,
+                high_tier: None,
+            }),
+            entropy: Some(Entropy::Cavlc),
+            transform_8x8: Some(true),
+            references: ReferencesFact {
+                max_ref_frames: Some(5),
+                dpb: Some(7),
+            },
+            log2_max_mv_vertical: Some(8),
+            video_format: Some(3),
+            primaries: Some(9),
+            transfer: Some(16),
+            matrix: Some(10),
+            full_range: Some(false),
+            chroma_loc: Some((1, 2)),
+            bit_rate: Some(DeclaredRate::Hrd {
+                nal: vec![hrd_rate(11), hrd_rate(12)],
+                vcl: vec![hrd_rate(13), hrd_rate(14)],
+            }),
+            sources: f.sources,
+            ..VideoFacts::new(seq_info(&sps))
+        };
+        assert_eq!(f, want);
+        assert_eq!(f.seq.frame_rate, r(30, 1));
     }
 
     #[test]

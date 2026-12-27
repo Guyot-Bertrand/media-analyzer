@@ -474,3 +474,24 @@ fn damaged_first_au_never_panics() {
         }
     }
 }
+
+/// Un transfert réservé ou non spécifié ne dit pas la nature du signal ; un transfert nommé qui
+/// n'est ni PQ ni HLG dit SDR.
+#[ma_trace::covers("SHEET.HDR.01")]
+#[test]
+fn reserved_transfer_has_no_nature() {
+    let (mut f, _) = first_facts("hevc_pq_bare");
+    for t in 0..=u8::MAX {
+        f.transfer = Some(t);
+        f.deduce_hdr();
+        let want = match t {
+            0 | 2 | 3 | 19.. => None,
+            16 => Some(HdrNature::Pq),
+            18 => Some(HdrNature::Hlg),
+            _ => Some(HdrNature::Sdr),
+        };
+        assert_eq!(f.hdr, want, "transfert {t}");
+        let source = f.source(FactId::HdrNature);
+        assert_eq!(source.is_some(), want.is_some(), "transfert {t}");
+    }
+}

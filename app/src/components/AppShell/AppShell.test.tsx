@@ -830,6 +830,7 @@ describe("view export", () => {
   test.each([
     ["progressive 50 fps", { codec: "hevc", scan: "progressive", frame_rate: { num: 50, den: 1 }, width: 3840, height: 2160 }, "0x0100 · H.264 Main 10 · 3840 × 2160p50"],
     ["interlaced 25 images/s h264 shows 50 fields", { codec: "h264", scan: "interlaced", frame_rate: { num: 25, den: 1 }, width: 1920, height: 1080 }, "0x0100 · H.264 Main 10 · 1920 × 1080i50"],
+    ["interlaced 25 images/s hevc shows 50 fields", { codec: "hevc", scan: "interlaced", frame_rate: { num: 25, den: 1 }, width: 1920, height: 540 }, "0x0100 · H.264 Main 10 · 1920 × 540i50"],
     ["ntsc rate with a decimal comma", { codec: "h264", scan: "progressive", frame_rate: { num: 30000, den: 1001 }, width: 1280, height: 720 }, "0x0100 · H.264 Main 10 · 1280 × 720p29,97"],
     ["no frame rate", { codec: "hevc", scan: "progressive", frame_rate: null, width: 1280, height: 720 }, "0x0100 · H.264 Main 10 · 1280 × 720p"],
     ["no profile", { codec: "hevc", scan: "progressive", frame_rate: { num: 25, den: 1 }, width: 1280, height: 720, profile: { type: "name", name: "" } }, "0x0100 · H.264 · 1280 × 720p25"],

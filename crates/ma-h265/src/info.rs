@@ -205,15 +205,7 @@ fn sources(f: &mut VideoFacts, units: &Units, pps: Option<&Pps>) {
     let (range, loc) = (f.full_range.is_some(), f.chroma_loc.is_some());
     for (declared, fact, field) in [
         (true, FactId::Size, "pic_width_in_luma_samples"),
-        (
-            true,
-            FactId::Scan,
-            if f.coding == PictureCoding::Fields {
-                "field_seq_flag"
-            } else {
-                "general_progressive_source_flag"
-            },
-        ),
+        (true, FactId::Scan, "general_progressive_source_flag"),
         (sar, FactId::Aspect, "aspect_ratio_idc"),
         (
             true,
@@ -259,7 +251,8 @@ fn sources(f: &mut VideoFacts, units: &Units, pps: Option<&Pps>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Ptl, Timing, Vui};
+    use crate::{Ptl, Tiles, Timing, Vui};
+    use ma_core::facts::{HrdRate, OutputOrderFact, ReferencesFact};
 
     fn r(num: u32, den: u32) -> Option<Ratio> {
         Ratio::reduced(num.into(), den.into())
@@ -285,6 +278,151 @@ mod tests {
             core_ok: true,
             ..Sps::default()
         }
+    }
+
+    /// Débit d'une entrée de HRD, reconnaissable à `n`.
+    fn hrd_rate(n: u64) -> HrdRate {
+        HrdRate {
+            bit_rate: n * 1_000,
+            cpb_size: n * 7,
+            cbr: n % 2 == 1,
+        }
+    }
+
+    /// Chaque champ va dans son fait : valeurs toutes différentes, égalité entière.
+    #[ma_trace::covers("SHEET.FACT.01")]
+    #[test]
+    fn each_field_reaches_its_fact() {
+        let sps = Sps {
+            ptl: Ptl {
+                profile_space: 1,
+                tier: true,
+                profile_idc: 4,
+                compatibility: 0x0800_0000,
+                constraint_flags: 0x1A1,
+                level_idc: 123,
+                ..Ptl::default()
+            },
+            chroma_format_idc: 2,
+            width: 640,
+            height: 480,
+            conf_win: [1, 2, 3, 4],
+            max_dec_pic_buffering: 6,
+            max_num_reorder: 3,
+            max_latency_increase_plus1: 9,
+            vui: Some(Vui {
+                video_format: Some(5),
+                colour_primaries: Some(9),
+                transfer_characteristics: Some(18),
+                matrix_coefficients: Some(10),
+                full_range: Some(true),
+                chroma_loc: Some((2, 4)),
+                timing: Some(Timing {
+                    num_units_in_tick: 1,
+                    time_scale: 30,
+                }),
+                hrd: Some(Hrd {
+                    nal: true,
+                    vcl: true,
+                    cpb_cnt: 2,
+                    nal_rates: vec![hrd_rate(11), hrd_rate(12)],
+                    vcl_rates: vec![hrd_rate(13), hrd_rate(14)],
+                    complete: true,
+                    ..Hrd::default()
+                }),
+                ..Vui::default()
+            }),
+            ..Sps::default()
+        };
+        let pps = Pps {
+            tiles: Some(Tiles {
+                columns: 7,
+                rows: 8,
+                ..Tiles::default()
+            }),
+            entropy_coding_sync: true,
+            ..Pps::default()
+        };
+        let f = facts(&sps, None, Some(&pps));
+        let want = VideoFacts {
+            crop: [2, 4, 3, 4],
+            picture_rate: r(30, 1),
+            coding: PictureCoding::Frames,
+            output: OutputOrderFact {
+                max_reorder: Some(3),
+                max_latency_plus1: Some(9),
+                ..OutputOrderFact::default()
+            },
+            profile: Some(ProfileFact {
+                idc: 4,
+                compat: 0x0800_0000,
+                constraints: 0x1A1,
+                space: Some(1),
+            }),
+            level: Some(LevelFact {
+                idc: 123,
+                high_tier: Some(true),
+            }),
+            entropy: Some(Entropy::Cabac),
+            references: ReferencesFact {
+                max_ref_frames: None,
+                dpb: Some(6),
+            },
+            tiles: Some(TilesFact {
+                columns: 7,
+                rows: 8,
+                wavefront: true,
+            }),
+            video_format: Some(5),
+            primaries: Some(9),
+            transfer: Some(18),
+            matrix: Some(10),
+            full_range: Some(true),
+            chroma_loc: Some((2, 4)),
+            bit_rate: Some(DeclaredRate::Hrd {
+                nal: vec![hrd_rate(11), hrd_rate(12)],
+                vcl: vec![hrd_rate(13), hrd_rate(14)],
+            }),
+            sources: f.sources,
+            ..VideoFacts::new(seq_info(&sps, None))
+        };
+        assert_eq!(f, want);
+    }
+
+    #[test]
+    fn picture_without_tiles_is_one_tile() {
+        let bare = facts(&uhd(), None, Some(&Pps::default()));
+        assert_eq!(
+            bare.tiles,
+            Some(TilesFact {
+                columns: 1,
+                rows: 1,
+                wavefront: false,
+            })
+        );
+    }
+
+    /// Le balayage vient des indicateurs de source, même codé en trames : son origine aussi.
+    #[ma_trace::covers("SHEET.FACT.02")]
+    #[test]
+    fn field_coded_scan_comes_from_the_source_flags() {
+        let sps = Sps {
+            vui: Some(Vui {
+                field_seq: true,
+                ..Vui::default()
+            }),
+            ..uhd()
+        };
+        let f = facts(&sps, None, None);
+        assert_eq!(
+            (f.coding, f.seq.scan),
+            (PictureCoding::Fields, Scan::Progressive)
+        );
+        let s = f.source(FactId::Scan).unwrap();
+        assert_eq!(
+            (s.unit, s.field),
+            (FactUnit::Sps, "general_progressive_source_flag")
+        );
     }
 
     #[test]

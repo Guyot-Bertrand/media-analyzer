@@ -190,6 +190,7 @@ fn sources(f: &mut VideoFacts, seq: &Sequence) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ma_core::facts::OutputOrderFact;
 
     fn r(num: u32, den: u32) -> Option<Ratio> {
         Ratio::reduced(num.into(), den.into())
@@ -206,6 +207,60 @@ mod tests {
             chroma_format: Some(1),
             ..Sequence::default()
         }
+    }
+
+    /// Chaque champ va dans son fait : valeurs toutes différentes, égalité entière.
+    #[ma_trace::covers("SHEET.FACT.01")]
+    #[test]
+    fn each_field_reaches_its_fact() {
+        let seq = Sequence {
+            bit_rate: 15_000,
+            vbv_buffer_size: 1_835_008,
+            low_delay: Some(true),
+            display_size: Some((704, 560)),
+            video_format: Some(1),
+            colour_primaries: Some(5),
+            transfer_characteristics: Some(4),
+            matrix_coefficients: Some(6),
+            ..sd()
+        };
+        let f = facts(&seq);
+        let want = VideoFacts {
+            display_size: Some((704, 560)),
+            picture_rate: r(25, 1),
+            coding: PictureCoding::FramesOrFields,
+            output: OutputOrderFact {
+                low_delay: Some(true),
+                ..OutputOrderFact::default()
+            },
+            profile: Some(ProfileFact {
+                idc: 0x48,
+                ..ProfileFact::default()
+            }),
+            level: Some(LevelFact {
+                idc: 0x48,
+                high_tier: None,
+            }),
+            entropy: Some(Entropy::Vlc),
+            video_format: Some(1),
+            primaries: Some(5),
+            transfer: Some(4),
+            matrix: Some(6),
+            bit_rate: Some(DeclaredRate::Vbv {
+                bit_rate: 6_000_000,
+                buffer: 1_835_008,
+            }),
+            sources: f.sources,
+            ..VideoFacts::new(seq_info(&seq))
+        };
+        assert_eq!(f, want);
+        // Débit variable d'un flux MPEG-1 : non déclaré.
+        let variable = Sequence {
+            mpeg1: true,
+            bit_rate: MPEG1_VARIABLE_RATE,
+            ..seq
+        };
+        assert_eq!(facts(&variable).bit_rate, None);
     }
 
     #[test]

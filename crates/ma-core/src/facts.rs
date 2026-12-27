@@ -307,7 +307,7 @@ pub struct VideoFacts {
     pub full_range: Option<bool>,
     /// `chroma_sample_loc_type` des trames du haut et du bas.
     pub chroma_loc: Option<(u8, u8)>,
-    /// `None` : transfert absent ou non spécifié, sans Dolby Vision.
+    /// `None` : transfert absent, non spécifié ou réservé, sans Dolby Vision.
     pub hdr: Option<HdrNature>,
     pub mastering: Option<Mastering>,
     pub content_light: Option<ContentLight>,
@@ -392,7 +392,8 @@ impl VideoFacts {
             (Some(HdrNature::DolbyVision { profile }), source)
         } else {
             match self.transfer {
-                None | Some(2) => (None, None),
+                // Absent, non spécifié (2) ou réservé (H.273 table 3) : rien de supposé.
+                None | Some(0 | 2 | 3 | 19..) => (None, None),
                 Some(16) if dynamic.hdr10plus => (Some(HdrNature::Hdr10Plus), transfer),
                 Some(16) if self.mastering.is_some() || self.content_light.is_some() => {
                     (Some(HdrNature::Hdr10), transfer)
