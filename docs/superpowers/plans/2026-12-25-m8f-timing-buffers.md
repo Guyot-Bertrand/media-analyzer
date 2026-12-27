@@ -249,6 +249,8 @@ Cadences normalisées : 24000/1001, 24, 25, 30000/1001, 30, 48, 50, 60000/1001, 
 - `NotApplicable` est la vraie cause affichée. Une seule image, ou moins de deux images datées : sans objet, pas une courbe plate à zéro.
 - **`display_fields` = 0 est courant** (MP4 en champs, piste chiffrée, `pic_timing` annoncé mais manquant) : il lui faut une règle explicite et testée, jamais une avance nulle ni un 2 supposé.
 
+**Interface réelle :** écarts et marges en ticks de 27 MHz. `CadenceGap` prend la cadence des images **affichées** (deux trames par image : `SeqInfo.frame_rate`, pas `picture_rate`, double en HEVC codé en trames). `display_fields` = 0 : durée déduite du pas de PTS, au nombre de trames le plus proche ; `deduced()` compte ces pas. Ajouts : `MeanRate` (moyenne à donner à `cadence`), `AudioCurve` (audio interpolé, `Err(NoAudio)` sans trame), `to_ticks`, `NotApplicable::TooFewPictures`, `StatsBuilder::for_cadence` (pas de pente si `Measured`). `AudioGap::new(unit)` : secondes par unité de durée.
+
 - [ ] **Étape 1 :** tests : `film_rate_gap_at_most_one_tick` (24 h à 23,976) ; `repeated_picture_steps_40ms` ; `pulldown_has_no_gap` ; `recognised_at_200ppm_not_201` ; `declared_variable_not_applicable` ; `measured_has_no_slope` ; `slope_minus_660_with_jitter` (gigue ±5 ms, écart ≤ 1 ms/h) ; `slope_ignores_break` ; `av_constant_offset_is_zero` ; `av_drift_100ms_per_hour` ; `av_no_audio`.
 - [ ] **Étape 2 :** ÉCHEC, implémentation ; commit `feat(ma-timing): écart de cadence, écart audio/vidéo, pente`.
 
@@ -309,6 +311,10 @@ Sources : TS, `AuInfo`, table `pcrs`, `units` de la piste audio ; BMFF et varian
 - **Annulation et erreurs dans l'itérateur** : une seule question peut lire tous les PCR restants ; l'itérateur doit donc voir l'annulation, et garder à part l'erreur du store, qu'`ArrivalMap` ne porte pas.
 - Le tronçon 0 part du paquet 0, même avant le premier PCR. Sans PCR (MP4, ES), les ruptures données découpent quand même l'axe.
 - **Instant du dernier octet** : `end.skip` compte des octets d'ES, pas la place dans le paquet TS. Sans relecture, cet instant est connu au paquet près (`packet_index + packet_span`) ; prendre l'octet 187 donne une marge prudente.
+
+- **Durée des trames audio** : `Unit.duration` est en 90 kHz, arrondie depuis la dernière ancre de PTS (`ma-ts/src/tracks.rs`). À 44,1 kHz avec une trame par PES, 2 089 au lieu de 2 089,795 : plus d'une seconde de fausse dérive par heure. Donner à `AudioGap` des échantillons et la fréquence (à ranger dans l'index), sinon une courbe fausse ; essai à 44,1 kHz.
+- **Cadence** : `declared` = `SeqInfo.frame_rate`, `None` si le flux ne la dit pas fixe ; `mean` toujours donnée (`MeanRate`, `restart()` à chaque tronçon). Images en ordre de présentation. `CadenceGap::deduced()` non nul : à cet endroit, une image répétée ou absente ne se voit pas ; le dire (`unjudged`).
+- Cadence variable : l'écart A/V n'a pas non plus de référence vidéo ; il est sans objet, même raison.
 
 - [ ] **Étape 1 :** tests : `ts_drift_660_end_to_end` (pente, un `tim-margin-low`) ; `mp4_has_no_margin` ; `es_has_no_drift` ; `audio_choice` ; `narrow_peak_visible_at_file_scale` (un creux d'une image sur 1 h, 1 000 points) ; `curve_size_bounded` (24 h simulées ≤ 64 Mio, comptés dans l'espace de travail) ; `rerun_replaces_previous` ; `no_file_read` (lecteur compteur : 0 octet) ; `cancel_under_500ms` ; `other_video_run_kept` ; `panic_ends_as_failed` ; `pid_removed_then_back` ; `video_without_own_pcr_pid`.
 - [ ] **Étape 2 :** ÉCHEC, implémentation ; durée sur `mpts_long` au rapport ; commit `feat(ma-open): analyse de timing, courbes min et max en base`.
