@@ -6588,6 +6588,7 @@ frame = 0
 # - nal_hrd : à débit constant avec `hrd_cbr` ; `fixed_rate` : `fixed_frame_rate_flag` = 1 ; `even_sizes` : VBV d'une
 #   image, sans HRD ; `pulldown` : 3:2. En MPEG-2, VBV de 74 x 16 384 bits, 3,5 Mb/s déclarés à débit variable.
 # - muxrate : au plus le débit de sortie du buffer de transport, qui ne peut donc pas déborder.
+# - AUD écrits par x264, donc comptés dans son HRD : ceux que FFmpeg ajouterait fausseraient C-16 à débit constant.
 # - timing_except : règles de timing qu'une entrée `clean` lève quand même (vrai défaut de l'encodeur ou du
 #   multiplexeur) ; elle reste saine pour tout le reste.
 
@@ -6627,7 +6628,7 @@ code_modulo = 65536
 features = ["timing", "bmff", "closed_gop"]
 big = false
 derived_from = "h264_hrd_cbr"
-fingerprint = "fnv1a64:d2db9667cbe061c7"
+fingerprint = "fnv1a64:212fb456e0bcc0f1"
 clean = true
 
 [[file.track]]
@@ -6782,7 +6783,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["timing", "closed_gop"]
 big = false
-muxrate = 6000000
+muxrate = 3700000
 derived_from = "mpeg2_vbv_vbr"
 
 # Horodatages qui avancent de 660 ms par heure sur le PCR : marge de la vidéo de 45,5 à 34,5 ms en 60 s.

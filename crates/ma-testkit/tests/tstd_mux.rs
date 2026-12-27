@@ -93,6 +93,22 @@ fn plan(slot: i64, adaptation: u8, payload: usize) -> PacketPlan {
     }
 }
 
+/// (rang, PCR) des paquets qui en portent un.
+fn pcrs_of(packets: &[Read]) -> Vec<(i64, i64)> {
+    (0..)
+        .zip(packets)
+        .filter_map(|(n, p)| Some((n, p.pcr?)))
+        .collect()
+}
+
+/// Instant du 1er octet du paquet `n`, interpolé entre les deux PCR qui l'encadrent, chacun compté à
+/// l'octet 10 de son paquet ; après le dernier, au débit du dernier intervalle.
+fn from_pcr(pcrs: &[(i64, i64)], n: i64) -> i64 {
+    let next = pcrs.partition_point(|p| p.0 < n).clamp(1, pcrs.len() - 1);
+    let (from, to) = (pcrs[next - 1], pcrs[next]);
+    from.1 + ((n - from.0) * 188 - 10) * (to.1 - from.1) / ((to.0 - from.0) * 188)
+}
+
 /// Chaque paquet est à l'instant du plan, tel que le donnent les PCR du flux.
 #[test]
 fn packets_land_at_planned_ticks() {
@@ -116,20 +132,10 @@ fn packets_land_at_planned_ticks() {
     let packets = read(&ts);
     assert_eq!(packets.len(), arrivals.len());
 
-    // Interpolation entre deux PCR voisins, comptée à l'octet 10 de leur paquet.
-    let pcrs: Vec<(i64, i64)> = (0..)
-        .zip(&packets)
-        .filter_map(|(n, p)| Some((n, p.pcr?)))
-        .collect();
-    let from_pcr = |n: i64| {
-        let next = pcrs.partition_point(|p| p.0 <= n).clamp(1, pcrs.len() - 1);
-        let (from, to) = (pcrs[next - 1], pcrs[next]);
-        // 188 octets entre deux paquets ; l'octet 0 précède l'octet 10 du PCR.
-        from.1 + ((n - from.0) * 188 - 10) * (to.1 - from.1) / ((to.0 - from.0) * 188)
-    };
+    let pcrs = pcrs_of(&packets);
     for (n, &at) in (0..).zip(&arrivals) {
         assert_eq!(at, n * SLOT);
-        assert!((from_pcr(n) - at).abs() <= 1, "paquet {n}");
+        assert!((from_pcr(&pcrs, n) - at).abs() <= 1, "paquet {n}");
     }
     assert!(pcrs.windows(2).all(|w| w[1].1 - w[0].1 <= 40 * 27_000));
     assert_eq!(
@@ -275,16 +281,21 @@ fn discontinuity_opens_a_new_base() {
     assert!(starts.len() == 2 && starts[1] >= 700, "{starts:?}");
 }
 
-/// Paquets nuls retirés : l'intervalle de PCR garde sa durée, son débit baisse.
+/// Paquets nuls retirés : les PCR gardent leur valeur, et les paquets qui restent entre deux PCR s'y
+/// répartissent à un débit plus faible.
 #[test]
-fn dropped_packets_leave_the_clock_alone() {
+fn dropped_packets_slow_their_interval_down() {
     let far = PacketPlan {
         pid: 0x300,
         ..plan(500, 0, 184)
     };
     let mux = TstdMux::constant(RATE).place(vec![far]);
     let (whole, all) = mux.clone().build();
-    let (cut, kept) = mux.drop_packets(100..110).drop_packets(200..201).build();
+    let (cut, times) = mux
+        .clone()
+        .drop_packets(100..110)
+        .drop_packets(200..201)
+        .build();
     let gone = |n: usize| (100..110).contains(&n) || n == 200;
     let want: Vec<u8> = (0..)
         .zip(whole.chunks(188))
@@ -292,6 +303,61 @@ fn dropped_packets_leave_the_clock_alone() {
         .flat_map(|(_, p)| p.to_vec())
         .collect();
     assert_eq!(cut, want);
-    let times: Vec<i64> = (0..).zip(all).filter(|p| !gone(p.0)).map(|p| p.1).collect();
-    assert_eq!(kept, times);
+    let packets = read(&cut);
+    let pcrs = pcrs_of(&packets);
+    assert_eq!(times.len(), packets.len());
+    for (n, &at) in (0..).zip(&times).skip(3) {
+        assert!((from_pcr(&pcrs, n) - at).abs() <= 1, "paquet {n}");
+    }
+    // PCR aux rangs 82 et 122 : 40 ms pour 30 paquets au lieu de 40.
+    assert_eq!((pcrs[2].0, pcrs[3].0), (82, 112));
+    assert!(
+        (times[99] - (99 * SLOT + 152_521)).abs() <= 1,
+        "{}",
+        times[99]
+    );
+    // Les intervalles entiers ne bougent pas.
+    assert_eq!(times[..83], all[..83]);
+    assert_eq!(times[113..150], all[123..160]);
+
+    // Fin de flux sans PCR : au débit du dernier intervalle, amputé ici.
+    let (cut, times) = mux.drop_packets(490..495).drop_packets(501..502).build();
+    let pcrs = pcrs_of(&read(&cut));
+    let last = i64::try_from(times.len()).unwrap() - 1;
+    assert!(pcrs.last().unwrap().0 < last);
+    assert!((from_pcr(&pcrs, last) - times[times.len() - 1]).abs() <= 1);
+}
+
+/// Entre le dernier PCR d'une base et le premier de la suivante : débit de l'intervalle précédent.
+#[test]
+fn dropped_packets_between_bases_keep_the_old_rate() {
+    let far = PacketPlan {
+        pid: 0x300,
+        ..plan(300, 0, 184)
+    };
+    let (cut, times) = TstdMux::constant(RATE)
+        .place(vec![far])
+        .discontinuity_at(130, 5_000_000)
+        .drop_packets(90..110)
+        .drop_packets(125..128)
+        .build();
+    let packets = read(&cut);
+    // PCR aux rangs 82, 122 et 162 avant retrait.
+    let new = packets.iter().position(|p| p.discontinuity).unwrap();
+    assert_eq!(new, 162 - 23);
+    let old: Vec<(i64, i64)> = pcrs_of(&packets[..new]);
+    for (n, &at) in (0..).zip(&times[..new]).skip(3) {
+        assert!((from_pcr(&old, n) - at).abs() <= 1, "paquet {n}");
+    }
+    // La nouvelle base suit sans trou, à son propre débit.
+    let at = i64::try_from(new).unwrap();
+    assert!((from_pcr(&old, at) - times[new]).abs() <= 1);
+    assert!(times.is_sorted());
+    for (k, &t) in (0..).zip(&times[new..]).skip(1) {
+        // Octet 10 du PCR à l'ancien débit (2 places par paquet), puis débit plein.
+        assert!(
+            (t - times[new] - k * SLOT - 10 * SLOT / 188).abs() <= 1,
+            "+{k}"
+        );
+    }
 }

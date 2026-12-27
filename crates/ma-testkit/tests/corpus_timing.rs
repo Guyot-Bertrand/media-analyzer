@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 
 use ma_testkit::{
-    TraceUnit, corpus_file, ffprobe_packets, ffprobe_stream_packets, manifest, trace_headers,
+    TraceUnit, corpus_file, ffmpeg_es, ffprobe_packets, ffprobe_stream_packets, manifest,
+    trace_headers,
 };
 
 fn units(name: &str) -> Vec<TraceUnit> {
@@ -110,6 +111,152 @@ fn corpus_hrd_fields_present() {
     );
 }
 
+/// Fautes d'un CPB NAL, simulé en entier : temps en 1 / (90 000 × `BitRate`) s.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct CpbFaults {
+    overflow: usize,
+    underflow: usize,
+    /// `initial_cpb_removal_delay` au-delà de C-15, ou de C-16 à débit constant.
+    initial_delay: usize,
+}
+
+/// H.264 C.1.1, C.1.2 et C.3 ; H.265 C.2.2, C.2.3 et C.4 (mêmes équations pour ces flux).
+fn cpb_faults(name: &str) -> CpbFaults {
+    let units = units(name);
+    let (rate, size, cbr) = hrd(&units);
+    let (rate, size) = (i128::from(rate), i128::from(size));
+    let hevc = manifest(name).codec == "hevc";
+    // `ClockTick` en 90 kHz : l'image en HEVC, la trame en H.264.
+    let clock = if hevc { 3600 } else { 1800 };
+    // Par image : (délai et décalage initiaux, si un `buffering_period` les donne ; délai de retrait).
+    let (mut initial, mut delays) = (None, Vec::new());
+    for f in units.iter().flat_map(|u| &u.fields) {
+        let value = i128::from(f.value);
+        match f.name.split('[').next().unwrap_or_default() {
+            n if n.ends_with("initial_cpb_removal_delay") => initial = Some((value, 0)),
+            n if n.ends_with("initial_cpb_removal_delay_offset")
+                || n.ends_with("initial_cpb_removal_offset") =>
+            {
+                initial = initial.map(|(delay, _)| (delay, value));
+            }
+            "cpb_removal_delay" => delays.push((initial.take(), value)),
+            "au_cpb_removal_delay_minus1" => delays.push((initial.take(), value + 1)),
+            _ => {}
+        }
+    }
+    let packets = ffprobe_packets(&corpus_file(name));
+    assert_eq!(packets.len(), delays.len(), "{name}");
+
+    let mut faults = CpbFaults::default();
+    // (début et fin d'arrivée, retrait, bits) des images.
+    let mut aus: Vec<(i128, i128, i128, i128)> = Vec::new();
+    let (mut anchor, mut params) = (0, (0, 0));
+    for (n, (p, (period, delay))) in packets.iter().zip(&delays).enumerate() {
+        let bits = i128::from(p.size) * 8;
+        let before = aus.last().map_or(0, |a| a.1);
+        if let Some(new) = period {
+            params = *new;
+        }
+        let removal = match n {
+            0 => params.0 * rate,
+            _ => anchor + clock * delay * rate,
+        };
+        let mut lead = params.0;
+        if period.is_some() {
+            anchor = removal;
+            // t_g,90 = (retrait − fin d'arrivée précédente), ici multiplié par le débit.
+            let gap = removal - before;
+            let late = params.0 * rate >= gap + rate;
+            let early = cbr == 1 && (params.0 + 1) * rate <= gap;
+            faults.initial_delay += usize::from(n > 0 && (late || early));
+        } else {
+            lead += params.1;
+        }
+        let start = if n == 0 || cbr == 1 {
+            before
+        } else {
+            before.max(removal - lead * rate)
+        };
+        let end = start + bits * 90_000;
+        faults.underflow += usize::from(end > removal);
+        aus.push((start, end, removal, bits));
+    }
+    // Contenu juste avant chaque retrait.
+    for &(_, _, t, _) in &aus {
+        let content: i128 = aus
+            .iter()
+            .filter(|a| a.2 >= t)
+            .map(|a| (t.min(a.1) - a.0).max(0))
+            .sum();
+        faults.overflow += usize::from(content > size * 90_000);
+    }
+    faults
+}
+
+/// HRD tenu par les flux sains, image par image ; seul le CPB divisé par quatre déborde.
+#[test]
+fn hrd_holds_but_for_the_quarter_cpb() {
+    for name in [
+        "h264_hrd_cbr",
+        "h264_hrd_vbr",
+        "hevc_hrd_vbr",
+        "h264_dpb_output_wrong",
+    ] {
+        assert_eq!(cpb_faults(name), CpbFaults::default(), "{name}");
+    }
+    let quarter = cpb_faults("h264_cpb_quarter");
+    assert!(quarter.overflow > 0, "{quarter:?}");
+    assert_eq!((quarter.underflow, quarter.initial_delay), (0, 0));
+    // Le MP4 porte le même flux élémentaire. Ses tailles d'échantillon ne se comparent pas au HRD telles
+    // quelles : des longueurs de 4 octets y remplacent des codes de début de 3 ou 4.
+    let es = |name: &str| ffmpeg_es(&corpus_file(name));
+    let same = es("h264_hrd_cbr_mp4") == es("h264_hrd_cbr");
+    assert!(same, "flux élémentaires différents");
+}
+
+/// T-STD (H.222.0 §2.4.2, §2.14.3.1, §2.17.2). TB ne déborde pas : le multiplex ne dépasse pas son
+/// débit de sortie. EB se remplit plus vite que le flux n'arrive : MB déborde quand le contenu des
+/// deux dépasse leurs tailles réunies. Chaque image arrive avant son DTS.
+#[test]
+fn transport_buffers_hold() {
+    // (entrée, sortie de TB en bit/s, EB + MB en bits) : BSmux + BSoh + CPB du niveau 3 (12 Mbit) en
+    // H.264, du niveau 2.1 (3,3 Mbit) en HEVC, VBV du niveau principal en MPEG-2.
+    let mpeg2 = (18_000_000, 60_000 + 20_000 + 1_835_008);
+    let h264 = 48_000 + 16_000 + 12_000_000;
+    let h264_vbr = (2_400_000, h264);
+    let files = [
+        ("h264_hrd_cbr", (1_843_200, h264)),
+        ("h264_hrd_vbr", h264_vbr),
+        ("h264_cpb_quarter", h264_vbr),
+        ("h264_dpb_output_wrong", h264_vbr),
+        ("hevc_hrd_vbr", (2_200_000, 13_200 + 4_400 + 3_300_000)),
+        ("mpeg2_vbv_cbr", mpeg2),
+        ("mpeg2_vbv_vbr", mpeg2),
+        ("mpeg2_vbv_under", mpeg2),
+        ("mpeg2_pulldown", mpeg2),
+    ];
+    for (name, (leak, size)) in files {
+        let entry = manifest(name);
+        let source = entry.derived_from.as_deref().map(manifest);
+        let muxrate = entry.muxrate().or_else(|| source?.muxrate());
+        assert!(muxrate.unwrap() <= leak, "{name}");
+        let pes = arrivals(name);
+        let mut most = 0;
+        for (k, p) in pes.iter().enumerate() {
+            assert!(p.end < p.dts, "{name} : image {k}");
+            // Avant le retrait de l'image `k` : tout ce qui est arrivé, moins les images d'avant.
+            let content: usize = pes[k..]
+                .iter()
+                .flat_map(|q| &q.packets)
+                .filter(|(at, _)| *at <= p.dts)
+                .map(|(_, bytes)| bytes * 8)
+                .sum();
+            most = most.max(content);
+        }
+        assert!(most <= size, "{name} : {most} bits pour {size}");
+    }
+}
+
 /// `vbv_delay` écrit à débit constant seulement ; une seule image grossie, dans son VBV.
 #[test]
 fn mpeg2_vbv_fields() {
@@ -188,16 +335,23 @@ fn pulldown_alternates_three_and_two_fields() {
     }
 }
 
-/// Marge avant décodage de chaque PES vidéo de `name` : DTS moins instant du dernier octet, en
-/// 27 MHz.
-fn margins(name: &str) -> Vec<i64> {
+/// PES vidéo d'un TS, instants en 27 MHz.
+struct Arrival {
+    dts: i64,
+    /// Arrivée du dernier octet.
+    end: i64,
+    /// (arrivée du dernier octet, octets de PES) de chaque paquet.
+    packets: Vec<(i64, usize)>,
+}
+
+fn arrivals(name: &str) -> Vec<Arrival> {
     let ts = std::fs::read(corpus_file(name)).unwrap();
     let stamp = |b: &[u8]| {
         let v = |i: usize| i64::from(b[i]);
         (v(0) >> 1 & 7) << 30 | v(1) << 22 | (v(2) >> 1) << 15 | v(3) << 7 | v(4) >> 1
     };
-    // (octet, PCR) et (DTS, dernier octet).
-    let (mut pcrs, mut pes) = (Vec::<(i64, i64)>::new(), Vec::<(i64, i64)>::new());
+    // (octet, PCR) ; dans `pes`, des octets d'abord, des instants ensuite.
+    let (mut pcrs, mut pes) = (Vec::<(i64, i64)>::new(), Vec::<Arrival>::new());
     for (first, p) in (0..).step_by(188).zip(ts.chunks(188)) {
         let mut at = 4;
         if p[3] & 0x20 != 0 {
@@ -213,26 +367,35 @@ fn margins(name: &str) -> Vec<i64> {
         if p[1] & 0x40 != 0 {
             let h = &p[at..];
             let dts = if h[7] >> 6 == 3 { 14 } else { 9 };
-            pes.push((stamp(&h[dts..dts + 5]) * 300, 0));
+            pes.push(Arrival {
+                dts: stamp(&h[dts..dts + 5]) * 300,
+                end: 0,
+                packets: Vec::new(),
+            });
         }
-        pes.last_mut().unwrap().1 = first + 187;
+        let last = pes.last_mut().unwrap();
+        last.packets.push((first + 187, 188 - at));
     }
-    pes.iter()
-        .map(|&(dts, end)| {
-            let next = pcrs
-                .partition_point(|c| c.0 <= end)
-                .clamp(1, pcrs.len() - 1);
+    for p in &mut pes {
+        for (at, _) in &mut p.packets {
+            let next = pcrs.partition_point(|c| c.0 <= *at);
+            let next = next.clamp(1, pcrs.len() - 1);
             let (from, to) = (pcrs[next - 1], pcrs[next]);
-            dts - from.1 - (end - from.0) * (to.1 - from.1) / (to.0 - from.0)
-        })
-        .collect()
+            *at = from.1 + (*at - from.0) * (to.1 - from.1) / (to.0 - from.0);
+        }
+        p.end = p.packets.last().unwrap().0;
+    }
+    pes
 }
 
 /// Marge avant décodage qui baisse de 660 ms par heure, et passe une seule fois sous 40 ms.
 #[test]
 fn drift_moves_the_margin() {
     const MS: i64 = 27_000;
-    let margins = margins("ts_drift_660");
+    let margins: Vec<i64> = arrivals("ts_drift_660")
+        .iter()
+        .map(|p| p.dts - p.end)
+        .collect();
     assert_eq!(margins.len(), 1500);
     assert!(margins.windows(2).all(|w| w[1] <= w[0]));
     assert!(margins[0] > 45 * MS && margins[1499] < 35 * MS);

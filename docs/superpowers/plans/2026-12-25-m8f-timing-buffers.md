@@ -427,6 +427,8 @@ pub struct Assumptions { pub rate: u64, pub size: u64, pub declared: bool, pub s
 - `Schedule` du plan d'origine doublait `HrdRate` : retiré. Débits déclarés : `VideoFacts.bit_rate` (`DeclaredRate::Hrd { nal, vcl }`, `DeclaredRate::Vbv { bit_rate, buffer }`).
 - Rien à comparer n'est pas un défaut de contrôle : sans HRD ni SEI de timing, `HRD.*` et `TIME.HRD.01` sont **sans objet** ; avec un HRD mais une SEI illisible ou un SPS perdu, ils sont **non jugés**, avec la cause.
 - Un niveau déjà en faute (`vid-level-hrd-rate`, `vid-level-hrd-cpb`) ne se redit pas en `buf-cpb-*` : ces derniers ne parlent que de la simulation.
+- En MP4, un préfixe de longueur (4 octets) remplace un code de début de 3 ou 4 octets : compter 4 partout fausse C-16 (environ 13 ticks de 90 kHz de trop par GOP sur `h264_hrd_cbr_mp4`). Reconstituer la taille Annexe B, ou ne pas juger C-16 (relecture de la Tâche 1).
+- `quarter_cpb_faults` : `initial_cpb_removal_delay` y dépasse aussi la durée du CPB réduit (11 250 ticks), conséquence de la même faute.
 
 - [ ] **Étape 1 :** tests : `clean_x264_cbr_vbr_x265` (NAL et VCL, tous les tests déclarés) ; `quarter_cpb_faults` (`h264_cpb_quarter` : test, image, valeur) ; `equals_naive_cpb` ; `initial_delay_bounds_c15_c16` ; `one_bit_over_cpb` ; `low_delay_underflow_silent` ; `concatenation_h265` ; `dts_agrees_on_clean_ts` ; `dts_shifted_one_picture` ; `wrong_output_delay_faults` ; `irregular_mp4_pts_no_error` ; `estimate_high40_30M_37500k` ; `estimate_never_overflows` (10 000 suites aléatoires) ; `estimate_underflow_is_info` ; `estimate_start_capped_1s` ; `unknown_level_no_curve`.
 - [ ] **Étape 2 :** ÉCHEC, implémentation ; commit `feat(ma-buffer): CPB déclaré et estimé, accord entre horodatages et HRD`.
@@ -450,6 +452,7 @@ DPB : H.264 C.2, marquage 8.2.5 (fenêtre glissante, MMCO 1 à 6, références �
 - `VideoFacts.references.dpb` HEVC n'est **pas** borné à 16 : au-delà, ne pas simuler (`vid-level-dpb` le dit déjà), et le noter non jugé.
 - Dette de M8e : un PPS de couche SVC ou MVC de même numéro remplace celui de la base. Un DPB calculé avec lui serait faux : écarter les unités 20 et le PPS de couche, ou ne pas juger le flux.
 - `vid-level-dpb` juge la taille **déclarée**, `buf-dpb-overflow` l'occupation **simulée** : textes distincts.
+- `buf-vbv-rate` tolère un tick de 90 kHz : dans `mpeg2_vbv_cbr`, R(n) dépasse 3 Mb/s de 0,05 % au plus, par le seul arrondi de `vbv_delay` (relecture de la Tâche 1).
 
 - [ ] **Étape 1 :** tests : `sliding_window_and_mmco` (octets construits, un cas par opération) ; `field_pair_is_one_frame` ; `dpb_clean_corpus` ; `dpb_one_over_faults` ; `dpb_exactly_full_ok` ; `hevc_rps_frees_pictures` ; `loss_not_judged_until_rap` ; `vbv_clean_cbr_vbr` ; `vbv_equals_naive` ; `vbv_under_faults` ; `vbv_ffff_never_overflows` ; `vbv_pulldown_intervals` (C.9 à C.12) ; `vbv_low_delay_silent` ; `vbv_first_and_last_not_judged` ; `all_idr_can_be_green` ; `layer_pps_does_not_replace_base` ; `hevc_dpb_above_16_not_simulated`.
 - [ ] **Étape 2 :** ÉCHEC, implémentation ; les flux de conformité publics ITU-T déjà au corpus passent sans `buf-dpb-overflow` ; commit `feat(ma-buffer): DPB et VBV`.

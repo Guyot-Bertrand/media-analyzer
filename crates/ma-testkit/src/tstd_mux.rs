@@ -2,8 +2,9 @@
 //!
 //! Le débit est constant : le paquet de rang `n` commence au tick [`slot_tick`]`(débit, n)` de
 //! 27 MHz. Les PCR (PID à part, [`PCR_PID`], 40 ms au plus entre deux) donnent l'instant de
-//! l'octet 10 de leur paquet, au tick près ; un intervalle dont on retire des paquets nuls
-//! ([`TstdMux::drop_packets`]) devient un intervalle de débit plus faible.
+//! l'octet 10 de leur paquet, au tick près. Un intervalle entre deux PCR dont on retire des paquets
+//! ([`TstdMux::drop_packets`]) devient un intervalle de débit plus faible : ses paquets restants s'y
+//! répartissent, et [`TstdMux::build`] rend ces instants-là.
 //!
 //! Les horodatages des access units sont écrits tels quels (modulo 2^33) : au testeur de les
 //! accorder à l'horloge, qui part de 0 (ou de la base donnée par [`TstdMux::discontinuity_at`]).
@@ -118,8 +119,10 @@ impl TstdMux {
         self
     }
 
-    /// Place des paquets : ceux des PID cités sont tous dans le plan, rien d'autre n'y est écrit.
-    /// Les PCR, les tables et les PID non cités occupent les places libres, le bourrage le reste.
+    /// Place des paquets, à leur instant d'avant tout retrait. La vidéo ou l'audio dont le PID est
+    /// cité est placé par le plan seul. Les PCR, la PAT et la PMT gardent leur émission périodique
+    /// même si le plan cite leur PID : ses paquets s'y ajoutent. Les PCR, les tables et les PID non
+    /// cités occupent les places libres, le bourrage le reste.
     #[must_use]
     pub fn place(mut self, plan: Vec<PacketPlan>) -> TstdMux {
         self.plan.extend(plan);
@@ -137,6 +140,11 @@ impl TstdMux {
     /// Nouvelle base de temps : le 1er octet du paquet `packet` est à l'instant `new_base` (90 kHz).
     /// Le premier PCR à partir de lui l'annonce (`discontinuity_indicator`) ; au paquet 0, c'est
     /// l'origine de l'horloge, sans annonce.
+    ///
+    /// Un saut non annoncé s'obtient en retirant le PCR annonceur par [`TstdMux::drop_packets`].
+    /// Sans plan, une image d'une base n'est reconnue comme telle que si l'horloge recule de plus de
+    /// 10 s ou saute loin en avant ; pour deux bases proches, placer la vidéo par un plan, sinon
+    /// des images de la 2e base peuvent partir avant la discontinuité.
     #[must_use]
     pub fn discontinuity_at(mut self, packet: u64, new_base: u64) -> TstdMux {
         self.discontinuities.insert(packet, new_base);
@@ -144,7 +152,8 @@ impl TstdMux {
     }
 
     /// Retire des paquets du flux fini ; les rangs, ici et pour les discontinuités, sont ceux
-    /// d'avant tout retrait. L'horloge ne change pas.
+    /// d'avant tout retrait. Les PCR restants gardent leur valeur : les paquets restants entre deux
+    /// d'entre eux arrivent donc à d'autres instants, à un débit plus faible.
     #[must_use]
     pub fn drop_packets(mut self, range: Range<u64>) -> TstdMux {
         self.drops.push(range);
@@ -153,7 +162,12 @@ impl TstdMux {
 
     /// Flux, et instant du 1er octet de chaque paquet, en ticks de 27 MHz depuis le début du
     /// flux : les changements de base ([`TstdMux::discontinuity_at`]) n'y paraissent pas. Le flux
-    /// finit par un PCR.
+    /// finit par un PCR, sauf s'il est retiré.
+    ///
+    /// Ces instants sont ceux du flux rendu (H.222.0 §2.4.2.3) : interpolés entre deux PCR restants
+    /// d'une même base ; au débit de l'intervalle précédent après le dernier PCR d'une base, et la
+    /// base suivante continue de là. Avant le premier PCR, sans instant normatif, les paquets
+    /// gardent leur place d'avant retrait.
     ///
     /// # Panics
     /// Si le plan est irréalisable : instant hors de la grille, place prise deux fois, tailles
@@ -219,7 +233,58 @@ struct Writer<'a> {
     announce: bool,
     last_pcr: Option<i64>,
     out: Vec<u8>,
-    arrivals: Vec<i64>,
+    /// Rang d'avant retrait de chaque paquet écrit.
+    ranks: Vec<u64>,
+    clocks: Vec<Clock>,
+}
+
+/// PCR écrit.
+#[derive(Debug, Clone, Copy)]
+struct Clock {
+    /// Rang dans le flux rendu, et avant retrait.
+    kept: usize,
+    rank: u64,
+    /// Paquet qui ouvre sa base.
+    base: u64,
+}
+
+/// Instants des paquets écrits, dont `ranks` donne la place d'avant retrait.
+fn arrivals(rate: u64, ranks: &[u64], clocks: &[Clock]) -> Vec<i64> {
+    let Some(first) = clocks.first() else {
+        return ranks.iter().map(|&n| slot_tick(rate, n)).collect();
+    };
+    // Tick de l'octet `byte` du paquet `k`, compté depuis le PCR `from` ; `step` : places d'avant
+    // retrait pour un nombre de paquets restants.
+    let tick = |from: &Clock, step: (u64, usize), k: usize, byte: usize| {
+        let whole = |n: usize| i128::try_from(n).expect("rang hors de i128");
+        let kept = whole(step.1);
+        let since = whole((k - from.kept) * PACKET + byte) - i128::from(PCR_BYTE);
+        let start = i128::from(from.rank * PACKET as u64 + PCR_BYTE);
+        let bytes = start * kept + since * i128::from(step.0);
+        let per = i128::from(rate) * kept;
+        let t = (bytes * 8 * i128::from(TICKS_PER_SECOND) * 2 + per).div_euclid(2 * per);
+        i64::try_from(t).expect("instant hors de i64")
+    };
+    let pcr_byte = usize::try_from(PCR_BYTE).expect("petit");
+    let mut out: Vec<i64> = ranks[..=first.kept]
+        .iter()
+        .map(|&n| slot_tick(rate, n))
+        .collect();
+    // `shift` : retard des bases suivantes sur leur place d'avant retrait.
+    let (mut step, mut shift) = ((1, 1), 0);
+    for (i, from) in clocks.iter().enumerate() {
+        let next = clocks.get(i + 1);
+        let same = next.filter(|to| to.base == from.base);
+        if let Some(to) = same {
+            step = (to.rank - from.rank, to.kept - from.kept);
+        }
+        let last = next.map_or(ranks.len() - 1, |to| to.kept);
+        out.extend((from.kept + 1..=last).map(|k| shift + tick(from, step, k, 0)));
+        if let (Some(to), None) = (next, same) {
+            shift += tick(from, step, to.kept, pcr_byte) - byte_tick(rate, to.rank, PCR_BYTE);
+        }
+    }
+    out
 }
 
 impl<'a> Writer<'a> {
@@ -263,7 +328,8 @@ impl<'a> Writer<'a> {
             announce: false,
             last_pcr: None,
             out: Vec::new(),
-            arrivals: Vec::new(),
+            ranks: Vec::new(),
+            clocks: Vec::new(),
         }
     }
 
@@ -295,11 +361,19 @@ impl<'a> Writer<'a> {
                 self.content(n)
             };
             if !self.mux.drops.iter().any(|r| r.contains(&n)) {
+                if pid_of(&packet) == PCR_PID {
+                    self.clocks.push(Clock {
+                        kept: self.ranks.len(),
+                        rank: n,
+                        base: self.base.0,
+                    });
+                }
                 self.out.extend(packet);
-                self.arrivals.push(at);
+                self.ranks.push(n);
             }
             if self.finished() && pid_of(&packet) == PCR_PID {
-                return (self.out, self.arrivals);
+                let arrivals = arrivals(self.mux.rate, &self.ranks, &self.clocks);
+                return (self.out, arrivals);
             }
             n += 1;
         }

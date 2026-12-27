@@ -488,6 +488,11 @@ fn x264_flags(entry: &Entry) -> String {
             flags,
             ":nal-hrd={mode}:vbv-maxrate={rate}:vbv-bufsize={cpb}:threads=1"
         );
+        // AUD écrit par x264, donc compté dans son HRD : `FFmpeg` (mpegts) en ajouterait un de
+        // 6 octets par image, et l'écart s'accumulerait à débit constant (H.264 C-16).
+        if entry.has("timing") {
+            flags.push_str(":aud=1");
+        }
     }
     // Cadence fixe déclarée (`fixed_frame_rate_flag` = 1).
     if entry.has("fixed_rate") {

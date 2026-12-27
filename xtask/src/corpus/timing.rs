@@ -28,6 +28,7 @@ const VBV_BITS: i64 = 74 * 16_384;
 const VBR_BPS: i64 = 3_500_000;
 /// Avance maximale des données MPEG-2 sur leur DTS (s) : EB et MB ne contiennent ensemble que
 /// 1,9 Mbit au niveau principal, moins que les 0,7 s par défaut de `FFmpeg`.
+/// Suffit jusqu'à 4 Mb/s de multiplex : au-delà, l'avance remplit EB puis déborde MB.
 const MPEG2_MUXDELAY: &str = "0.45";
 /// Rang de décodage de l'image retouchée de `h264_dpb_output_wrong`.
 const EDITED_AU: usize = 30;
