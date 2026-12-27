@@ -24,7 +24,7 @@ Mesures **ciblées** seulement : la campagne complète est à la Tâche 17 du pl
 
 - **Le seuil n'est pas tenu sur `mpts_long`, et n'a pas été changé.** Le surcoût y est de 1,1 s pour environ 270 000 images, soit 4 µs par image. Il suit le nombre d'images, pas leur taille : `mpts_long` est fait d'images très petites, que le contrôle de syntaxe lit presque sans travail. C'est le cas le plus défavorable. Sur une vidéo à débit courant (`mp4_long`), le rapport est de 1,15.
 - **Déjà fait** : 1,97 à la première version de la Tâche 11 (deux parcours du flux), 1,44 à la fin de cette tâche. La Tâche 17 calcule les POC sur les en-têtes que la règle d'ordre a déjà lus et garde les règles de profil du SPS actif. Relevé juste avant, un seul tour : 1,50 sur `mpts_long` et 1,18 sur `mp4_long` ; après : le tableau.
-- **Pour descendre plus bas**, il faudrait que le découpeur de syntaxe donne ses en-têtes de slice à la conformité, au lieu que chacun les lise (relevé à `callgrind` : environ un tiers du coût de la conformité). C'est un changement d'architecture entre `ma-es` et `ma-conform`, non fait.
+- **Pour descendre plus bas**, il faudrait que le découpeur de syntaxe donne ses en-têtes de slice à la conformité, au lieu que chacun les lise (relevé à `callgrind` avant l'optimisation, sur un extrait de 48 Mo : 31 à 40 % des instructions de la conformité). C'est un changement d'architecture entre `ma-es` et `ma-conform`, non fait. **Le gain attendu, un tiers du surcoût, donnerait environ 1,26 (calculé, non mesuré)** : le seuil ne serait pas atteint à coup sûr.
 - **À trancher par le porteur** : garder 1,25 et faire ce changement plus tard ; juger le seuil sur `mp4_long` ; ou le porter à 1,5 sur `mpts_long`. Le seuil était « proposé, à confirmer par la mesure ».
 
 ## 3. PERF.CONF.01, navigation pendant la passe
@@ -52,4 +52,4 @@ Mesures du moteur, sans la fenêtre. L'indexation n'est pas touchée : la passe 
 - **Fichiers fautifs par ailleurs** (coupure, pertes, PTS, manifestes) : la conformité ne dit rien de leur vidéo.
 - **Flux de l'UIT-T présents en local** (`corpus/public`, 65 fichiers H.264 et HEVC) : aucune erreur, aucun avertissement. Deux informations `vid-level-mv` (CVSE2_Sony_B et CVSEFDFT3_Sony_E) : l'amplitude déclarée, 512, dépasse la limite du niveau 2.1 (256). Écart réel de la déclaration, simple majorant : d'où une information.
 - **Règles DVB**, activées sur le corpus pour examen : les messages sont des écarts vrais (x264 et x265 sans description de couleur ni position de la chroma, formats hors tableaux, `fixed_frame_rate_flag` à 0). Elles restent coupées par défaut.
-- **Fuzz** : cible `conform`, 60 s, 86 amorces, environ 27 000 exécutions, aucun plantage. La séance complète est à la Tâche 18.
+- **Fuzz** : cible `conform`, 60 s, 26 769 exécutions, aucun plantage. La séance complète est à la Tâche 18.
