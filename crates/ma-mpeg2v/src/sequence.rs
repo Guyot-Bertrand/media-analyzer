@@ -92,7 +92,8 @@ pub(crate) fn sequence_header<R: Recorder>(
         }
         seq.bit_rate = kept(s, &mut base, 4, "bit_rate_value", 18)?;
         marker(s, &rules::MARKER_BIT)?;
-        kept(s, &mut base, 5, "vbv_buffer_size_value", 10)?;
+        // 10 bits, puis 8 bits de poids fort dans l'extension, en unités de 2^14 bits.
+        seq.vbv_buffer_size = kept(s, &mut base, 5, "vbv_buffer_size_value", 10)? << 14;
         kept(s, &mut base, 6, "constrained_parameters_flag", 1)?;
         changed(ctx, s, base);
         matrix(s, "load_intra_quantiser_matrix", "intra_quantiser_matrix")?;
@@ -265,8 +266,12 @@ fn sequence_extension<R: Recorder>(
     let br = u32::try_from(s.u("bit_rate_extension", 12)?).unwrap_or(0);
     update(ctx, |q| q.bit_rate = (br << 18) | (q.bit_rate & 0x3_FFFF));
     marker(s, &rules::MARKER_BIT_SEQ_EXT)?;
-    s.u("vbv_buffer_size_extension", 8)?;
-    s.flag("low_delay")?;
+    let vbv = u32::try_from(s.u("vbv_buffer_size_extension", 8)?).unwrap_or(0);
+    update(ctx, |q| {
+        q.vbv_buffer_size = (vbv << 24) | (q.vbv_buffer_size & 0xFF_FFFF);
+    });
+    let low_delay = s.flag("low_delay")?;
+    update(ctx, |q| q.low_delay = Some(low_delay));
     let rate_n = sat8(s.u("frame_rate_extension_n", 2)?);
     let rate_d = sat8(s.u("frame_rate_extension_d", 5)?);
     update(ctx, |q| q.frame_rate_ext = (rate_n, rate_d));
@@ -280,13 +285,24 @@ fn display_extension<R: Recorder>(
 ) -> Result<(), BitError> {
     let f = sat8(s.u("video_format", 3)?);
     s.interp(labels::video_format(f));
-    let mut matrix = None;
+    let mut colours = [None; 3];
     if s.flag("colour_description")? {
-        s.u("colour_primaries", 8)?;
-        s.u("transfer_characteristics", 8)?;
-        matrix = Some(sat8(s.u("matrix_coefficients", 8)?));
+        for (out, name) in colours.iter_mut().zip([
+            "colour_primaries",
+            "transfer_characteristics",
+            "matrix_coefficients",
+        ]) {
+            *out = Some(sat8(s.u(name, 8)?));
+        }
     }
-    update(ctx, |q| q.matrix_coefficients = matrix);
+    update(ctx, |q| {
+        q.video_format = Some(f);
+        [
+            q.colour_primaries,
+            q.transfer_characteristics,
+            q.matrix_coefficients,
+        ] = colours;
+    });
     let w = sat16(s.u("display_horizontal_size", 14)?);
     marker(s, &rules::MARKER_BIT_DISPLAY)?;
     let h = sat16(s.u("display_vertical_size", 14)?);

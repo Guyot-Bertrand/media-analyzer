@@ -1172,7 +1172,7 @@ mod tests {
     }
 
     /// VPS HEVC hostile de `len` octets environ : `vps_max_layer_id` = 63 et
-    /// `vps_num_layer_sets_minus1` = 10⁶ (non borné par la norme lue) donnent un
+    /// `vps_num_layer_sets_minus1` = 10⁶ (hors plage, relevé sans arrêt) donnent un
     /// `layer_id_included_flag` par bit jusqu'à la fin des données (revue finale de M4).
     fn hostile_vps(len: usize) -> Vec<u8> {
         let mut w = ma_bits::BitWriter::new();

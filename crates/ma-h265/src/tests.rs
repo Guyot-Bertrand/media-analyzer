@@ -8,6 +8,7 @@ use ma_bits::{
     BitError, End, Fast, Recorder, Rule, Syntax, SyntaxNode, TreeRecorder, UnitTree, Value, escape,
     rbsp,
 };
+use ma_core::facts::HrdRate;
 use ma_core::{Interp, Label};
 use proptest::prelude::*;
 
@@ -383,7 +384,8 @@ fn sps_with_vui_hrd_scaling_pcm_and_long_term_is_read_whole() {
             time_scale: 60000
         })
     );
-    let h = v.hrd.unwrap();
+    assert_eq!((v.video_format, v.chroma_loc), (Some(5), Some((1, 2))));
+    let h = v.hrd.as_ref().unwrap();
     assert!(h.nal && h.vcl && h.sub_pic_params && h.sub_pic_cpb_params_in_pic_timing_sei);
     assert_eq!(
         (
@@ -401,6 +403,15 @@ fn sps_with_vui_hrd_scaling_pcm_and_long_term_is_read_whole() {
         (4, 5)
     );
     assert_eq!(h.cpb_cnt, 3);
+    // Débits de la dernière sous-couche seulement ; échelles 1 et 2.
+    let rate = |k: u64| HrdRate {
+        bit_rate: (k + 1) << 7,
+        cpb_size: (k + 2) << 6,
+        cbr: k == 1,
+    };
+    assert_eq!(h.nal_rates, [rate(0), rate(1), rate(2)]);
+    assert_eq!(h.vcl_rates, h.nal_rates);
+    assert_eq!((s.max_num_reorder, s.max_latency_increase_plus1), (2, 5));
     assert!(s.core_ok && s.complete);
 }
 
@@ -427,6 +438,77 @@ fn vui_keeps_colour_description() {
             "{desc:?}"
         );
     }
+}
+
+/// HRD NAL seul d'un SPS à une sous-couche, un CPB.
+fn one_rate(scales: [u8; 3], rate: (u32, u32, bool)) -> Vec<HrdRate> {
+    let mut b = SpsB::uhd();
+    b.vui = Some(VuiB {
+        timing: Some(TimingB {
+            ticks: 1,
+            scale: 50,
+            poc: None,
+            hrd: Some(HrdB {
+                nal: true,
+                scales,
+                layers: vec![LayerB {
+                    rates: vec![rate],
+                    ..LayerB::default()
+                }],
+                ..HrdB::default()
+            }),
+        }),
+        ..VuiB::default()
+    });
+    let (p, _, c) = both(&uhd_ctx(), &sps_bytes(&b), true);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    let v = c.sps(0).unwrap().vui.clone().unwrap();
+    assert_eq!((v.video_format, v.chroma_loc), (None, None));
+    let h = v.hrd.unwrap();
+    assert_eq!(h.vcl_rates, []);
+    h.nal_rates
+}
+
+#[test]
+fn hrd_rates_kept() {
+    assert_eq!(
+        one_rate([0, 0, 0], (390_624, 390_624, true)),
+        [HrdRate {
+            bit_rate: 25_000_000,
+            cpb_size: 6_250_000,
+            cbr: true
+        }]
+    );
+}
+
+#[test]
+fn hrd_rate_no_overflow() {
+    assert_eq!(
+        one_rate([15, 15, 0], (u32::MAX - 1, u32::MAX - 1, false)),
+        [HrdRate {
+            bit_rate: 4_294_967_295 << 21,
+            cpb_size: 4_294_967_295 << 19,
+            cbr: false
+        }]
+    );
+}
+
+#[test]
+fn sps_ordering_is_the_one_of_the_highest_sub_layer() {
+    let mut b = SpsB::uhd();
+    b.max_sub_minus1 = 1;
+    b.ordering = vec![[1, 0, 0], [5, 3, 7]];
+    let (p, _, c) = both(&uhd_ctx(), &sps_bytes(&b), true);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    let s = c.sps(0).unwrap();
+    assert_eq!(
+        (
+            s.max_dec_pic_buffering,
+            s.max_num_reorder,
+            s.max_latency_increase_plus1
+        ),
+        (6, 3, 7)
+    );
 }
 
 #[test]
@@ -1080,6 +1162,63 @@ fn rule_vps_reserved() {
     assert!(c.vps(0).unwrap().complete);
 }
 
+/// Les trois champs hors plage (§7.4.3.1, §7.4.3.3.2) : une faute une unité au-delà de la
+/// borne, aucune à la borne ; la lecture continue.
+#[ma_trace::covers("SYN.HEVC.RANGE.01")]
+#[test]
+fn hevc_range_faults() {
+    let vps = |sets: usize, hrds: usize| {
+        let mut b = VpsB::basic();
+        b.layer_sets = vec![vec![true]; sets];
+        b.timing = Some(VpsTimingB {
+            ticks: 1,
+            scale: 50,
+            poc: None,
+            hrds: vec![(0, true, HrdB::default()); hrds],
+        });
+        vps_bytes(&b)
+    };
+    let pps = |len: usize| {
+        let mut b = PpsB::basic();
+        b.ext = Some(PpsExtB {
+            range: Some(PpsRangeB {
+                chroma_list: Some((0, vec![(1, -1); len])),
+                ..PpsRangeB::default()
+            }),
+            ..PpsExtB::default()
+        });
+        pps_bytes(&b)
+    };
+    for (at_limit, beyond, rule, value, name) in [
+        (
+            vps(1023, 0),
+            vps(1024, 0),
+            &rules::VPS_LAYER_SETS,
+            1024,
+            "vps_num_layer_sets_minus1",
+        ),
+        (
+            vps(1, 2),
+            vps(1, 3),
+            &rules::VPS_HRD_COUNT,
+            3,
+            "vps_num_hrd_parameters",
+        ),
+        (
+            pps(6),
+            pps(7),
+            &rules::PPS_CHROMA_QP_LIST,
+            6,
+            "chroma_qp_offset_list_len_minus1",
+        ),
+    ] {
+        let (p, ..) = both(&uhd_ctx(), &at_limit, true);
+        assert_eq!(p.end, End::Complete, "{name}");
+        assert!(p.faults.is_empty(), "{name} : {:?}", p.faults);
+        check_rule(&uhd_ctx(), &beyond, rule, value, name, true);
+    }
+}
+
 #[test]
 fn rule_max_sub_layers() {
     let mut b = VpsB::basic();
@@ -1665,6 +1804,7 @@ fn hrd_strategy() -> impl Strategy<Value = HrdB> {
                     elemental: e,
                     low_delay: l,
                     cpb_cnt_minus1: n,
+                    ..LayerB::default()
                 }),
             0..3,
         ),
@@ -1938,6 +2078,8 @@ prop_compose! {
             max_layer_id,
             layer_sets: vec![vec![true; usize::from(max_layer_id) + 1]; sets],
             timing: timing.map(|(ticks, scale, poc, mut hrds)| {
+                // vps_num_hrd_parameters ≤ vps_num_layer_sets_minus1 + 1.
+                hrds.truncate(sets + 1);
                 // cprms_present_flag = 0 : les paramètres communs sont ceux du précédent.
                 for i in 1..hrds.len() {
                     if !hrds[i].1 {
@@ -2126,7 +2268,7 @@ fn catalog_is_complete() {
     let issues = ma_testkit::check_catalog(crate::MESSAGES, &locales);
     assert!(issues.is_empty(), "{issues:?}");
     assert_eq!(rules::ALL.len(), crate::MESSAGES.len());
-    assert_eq!(rules::ALL.len(), 36);
+    assert_eq!(rules::ALL.len(), 39);
     for (r, d) in rules::ALL.iter().zip(crate::MESSAGES) {
         assert_eq!(&r.def, d);
         assert_eq!(d.params, ["clause", "value"]);

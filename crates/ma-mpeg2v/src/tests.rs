@@ -188,6 +188,11 @@ fn sequence_header_and_extensions() {
             chroma_format: Some(1),
             display_size: None,
             matrix_coefficients: None,
+            vbv_buffer_size: 1_835_008,
+            colour_primaries: None,
+            transfer_characteristics: None,
+            video_format: None,
+            low_delay: Some(false),
             mpeg1: false,
         }
     );
@@ -200,7 +205,7 @@ fn sequence_header_and_extensions() {
     // Affichage : 704×576, couleurs ; le SAR suit le rectangle d'affichage.
     let disp = display_bytes(&DisplayB {
         format: 1,
-        colour: Some([5, 5, 5]),
+        colour: Some([5, 6, 7]),
         w: 704,
         h: 576,
         marker: true,
@@ -212,12 +217,45 @@ fn sequence_header_and_extensions() {
         leaf(&nodes, "video_format").interp,
         Some(Interp::Name("PAL"))
     );
-    assert_eq!(leaf(&nodes, "matrix_coefficients").value, Some(Value::U(5)));
+    assert_eq!(leaf(&nodes, "matrix_coefficients").value, Some(Value::U(7)));
     let q = ctx.sequence().unwrap();
     assert_eq!(q.display_size, Some((704, 576)));
     assert_eq!(q.sar(), Some((12, 11)));
-    // Couleurs (M7, Tâche 8) : matrice 5 déclarée par l'extension d'affichage.
-    assert_eq!(q.matrix_coefficients, Some(5));
+    // Couleurs (M7, Tâche 8) déclarées par l'extension d'affichage.
+    assert_eq!(
+        (
+            q.colour_primaries,
+            q.transfer_characteristics,
+            q.matrix_coefficients
+        ),
+        (Some(5), Some(6), Some(7))
+    );
+    assert_eq!(q.video_format, Some(1));
+}
+
+#[test]
+fn vbv_112_is_1835008() {
+    // MPEG-1 : sans extension, la valeur de l'en-tête seule ; `low_delay` non déclaré.
+    let ctx = with(&[seq_bytes(&SeqB::sd())]);
+    let q = ctx.sequence().unwrap();
+    assert_eq!((q.vbv_buffer_size, q.low_delay), (1_835_008, None));
+    assert_eq!(sd_ctx().sequence().unwrap().vbv_buffer_size, 1_835_008);
+    // Extension : 8 bits de poids fort ; valeur maximale (2^18 − 1) sans débordement.
+    for (vbv, vbv_ext, want) in [
+        (112, 1, (1024 + 112) * 16_384),
+        (1023, 255, 262_143 * 16_384),
+    ] {
+        let ctx = with(&[
+            seq_bytes(&SeqB { vbv, ..SeqB::sd() }),
+            seq_ext_bytes(&SeqExtB {
+                vbv_ext,
+                low_delay: true,
+                ..SeqExtB::mp_ml()
+            }),
+        ]);
+        let q = ctx.sequence().unwrap();
+        assert_eq!((q.vbv_buffer_size, q.low_delay), (want, Some(true)));
+    }
 }
 
 #[test]

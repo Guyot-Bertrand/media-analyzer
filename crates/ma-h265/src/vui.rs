@@ -8,6 +8,7 @@
 use crate::{Hrd, Timing, Vui, labels, rules, sat8, sat32};
 use ma_bits::rules::RATE;
 use ma_bits::{BitError, Recorder, Rule, Syntax};
+use ma_core::facts::HrdRate;
 use ma_core::{Interp, Label};
 
 /// Lit `vui_parameters` dans `out`, gardé même si la lecture échoue en route.
@@ -67,7 +68,7 @@ fn body<R: Recorder>(
         s.flag("overscan_appropriate_flag")?;
     }
     if s.flag("video_signal_type_present_flag")? {
-        s.u("video_format", 3)?;
+        v.video_format = Some(sat8(s.u("video_format", 3)?));
         v.full_range = Some(s.flag("video_full_range_flag")?);
         if s.flag("colour_description_present_flag")? {
             v.colour_primaries = Some(sat8(s.u("colour_primaries", 8)?));
@@ -76,8 +77,9 @@ fn body<R: Recorder>(
         }
     }
     if s.flag("chroma_loc_info_present_flag")? {
-        s.ue("chroma_sample_loc_type_top_field")?;
-        s.ue("chroma_sample_loc_type_bottom_field")?;
+        let top = sat8(s.ue("chroma_sample_loc_type_top_field")?);
+        let bottom = sat8(s.ue("chroma_sample_loc_type_bottom_field")?);
+        v.chroma_loc = Some((top, bottom));
     }
     s.flag("neutral_chroma_indication_flag")?;
     v.field_seq = s.flag("field_seq_flag")?;
@@ -136,6 +138,9 @@ pub(crate) fn hrd<R: Recorder>(
             common_info(s, h)?;
         }
         for i in 0..=u32::from(max_sub_minus1) {
+            // Seuls les débits de la dernière sous-couche restent.
+            h.nal_rates.clear();
+            h.vcl_rates.clear();
             let general = s.at(&[i]).flag("fixed_pic_rate_general_flag")?;
             // fixed_pic_rate_within_cvs_flag vaut 1 quand fixed_pic_rate_general_flag vaut 1.
             let cvs = general || s.at(&[i]).flag("fixed_pic_rate_within_cvs_flag")?;
@@ -156,10 +161,12 @@ pub(crate) fn hrd<R: Recorder>(
             };
             h.cpb_cnt = sat8(cpb + 1);
             let sub_pic = h.sub_pic_params;
-            for present in [h.nal, h.vcl] {
+            let scales = (h.bit_rate_scale, h.cpb_size_scale);
+            for (present, rates) in [(h.nal, &mut h.nal_rates), (h.vcl, &mut h.vcl_rates)] {
                 if present {
-                    s.at(&[i])
-                        .group("sub_layer_hrd_parameters", |s| sub_layer(s, cpb, sub_pic))?;
+                    s.at(&[i]).group("sub_layer_hrd_parameters", |s| {
+                        sub_layer(s, cpb, sub_pic, scales, rates)
+                    })?;
                 }
             }
         }
@@ -189,8 +196,8 @@ fn common_info<R: Recorder>(s: &mut Syntax<'_, '_, R>, h: &mut Hrd) -> Result<()
             s.flag("sub_pic_cpb_params_in_pic_timing_sei_flag")?;
         h.dpb_output_delay_du_length = sat8(s.u("dpb_output_delay_du_length_minus1", 5)? + 1);
     }
-    s.u("bit_rate_scale", 4)?;
-    s.u("cpb_size_scale", 4)?;
+    h.bit_rate_scale = sat8(s.u("bit_rate_scale", 4)?);
+    h.cpb_size_scale = sat8(s.u("cpb_size_scale", 4)?);
     if h.sub_pic_params {
         s.u("cpb_size_du_scale", 4)?;
     }
@@ -201,20 +208,28 @@ fn common_info<R: Recorder>(s: &mut Syntax<'_, '_, R>, h: &mut Hrd) -> Result<()
     Ok(())
 }
 
-/// `sub_layer_hrd_parameters` : `cpb + 1` entrées.
+/// `sub_layer_hrd_parameters` : `cpb + 1` entrées, rangées dans `rates` ; `scales` :
+/// `bit_rate_scale`, `cpb_size_scale`.
 fn sub_layer<R: Recorder>(
     s: &mut Syntax<'_, '_, R>,
     cpb: u32,
     sub_pic: bool,
+    scales: (u8, u8),
+    rates: &mut Vec<HrdRate>,
 ) -> Result<(), BitError> {
     for k in 0..=cpb {
-        s.at(&[k]).ue("bit_rate_value_minus1")?;
-        s.at(&[k]).ue("cpb_size_value_minus1")?;
+        let rate = s.at(&[k]).ue("bit_rate_value_minus1")?;
+        let size = s.at(&[k]).ue("cpb_size_value_minus1")?;
         if sub_pic {
             s.at(&[k]).ue("cpb_size_du_value_minus1")?;
             s.at(&[k]).ue("bit_rate_du_value_minus1")?;
         }
-        s.at(&[k]).flag("cbr_flag")?;
+        let cbr = s.at(&[k]).flag("cbr_flag")?;
+        rates.push(HrdRate::from_syntax(
+            (rate, scales.0),
+            (size, scales.1),
+            cbr,
+        ));
     }
     Ok(())
 }

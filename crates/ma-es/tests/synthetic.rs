@@ -1644,11 +1644,15 @@ fn param_set_of_exactly_the_cap_is_read_as_cut() {
         let (_, ev) = run_full(Codec::Hevc, &data);
         faults_at(&ev, at[0] + 4)
     };
-    assert_eq!(vps(MAX_PARAM_SET_BYTES), [too_long(MAX_PARAM_SET_BYTES)]);
-    assert_eq!(vps(70_000), [too_long(70_000)]);
+    // Le compte est aussi hors plage (> 1023), à sa place dans l'unité, coupée ou non.
+    let sets = ("syn-hevc-vps-layer-sets", 160, 1_000_000);
+    for len in [MAX_PARAM_SET_BYTES, 70_000] {
+        assert_eq!(vps(len), [too_long(len), sets]);
+    }
     let under = vps(MAX_PARAM_SET_BYTES - 1);
-    assert_eq!(under.len(), 1, "{under:?}");
-    assert_eq!(under[0].0, "syn-unit-truncated", "sous la borne, lu entier");
+    assert_eq!(under.len(), 2, "{under:?}");
+    assert_eq!(under[0], sets);
+    assert_eq!(under[1].0, "syn-unit-truncated", "sous la borne, lu entier");
 }
 
 #[test]

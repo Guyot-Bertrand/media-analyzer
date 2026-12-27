@@ -3,10 +3,11 @@
 
 #![allow(clippy::many_single_char_names)] // fabriques de bits : w, b, s, p…
 
-use crate::{Context, Hrd, Parsed, PocParams, Timing, Unit, rules};
+use crate::{Context, Hrd, Parsed, PocParams, Restriction, Timing, Unit, rules};
 use ma_bits::{
     BitWriter, End, Fast, Recorder, Rule, SyntaxNode, TreeRecorder, UnitTree, Value, escape, rbsp,
 };
+use ma_core::facts::HrdRate;
 use ma_core::{Interp, Label};
 use proptest::prelude::*;
 
@@ -19,6 +20,11 @@ mod slice;
 #[derive(Debug, Clone)]
 struct HrdB {
     cpb_cnt_minus1: u32,
+    /// `bit_rate_scale`, `cpb_size_scale`.
+    scales: [u8; 2],
+    /// `bit_rate_value_minus1`, `cpb_size_value_minus1`, `cbr_flag` ; au-delà : 1000 + i,
+    /// 2000 + i, i impair.
+    rates: Vec<(u32, u32, bool)>,
     lengths_minus1: [u64; 3],
     time_offset_length: u64,
 }
@@ -27,6 +33,8 @@ impl Default for HrdB {
     fn default() -> Self {
         Self {
             cpb_cnt_minus1: 0,
+            scales: [1, 2],
+            rates: vec![],
             lengths_minus1: [23, 23, 23],
             time_offset_length: 24,
         }
@@ -45,6 +53,8 @@ struct VuiB {
     nal_hrd: Option<HrdB>,
     vcl_hrd: Option<HrdB>,
     pic_struct: bool,
+    /// Écrit seulement avec un HRD.
+    low_delay_hrd: bool,
     restriction: Option<[u32; 6]>,
 }
 
@@ -141,12 +151,18 @@ fn write_lists(w: &mut BitWriter, lists: &[Option<ListB>], count: usize) {
 
 fn write_hrd(w: &mut BitWriter, h: &HrdB) {
     w.ue(h.cpb_cnt_minus1);
-    w.u(4, 1);
-    w.u(4, 2);
+    for s in h.scales {
+        w.u(4, u64::from(s));
+    }
     for i in 0..=h.cpb_cnt_minus1.min(32) {
-        w.ue(1000 + i);
-        w.ue(2000 + i);
-        w.u(1, u64::from(i % 2));
+        let (rate, size, cbr) =
+            h.rates
+                .get(i as usize)
+                .copied()
+                .unwrap_or((1000 + i, 2000 + i, i % 2 == 1));
+        w.ue(rate);
+        w.ue(size);
+        w.u(1, u64::from(cbr));
     }
     for l in h.lengths_minus1 {
         w.u(5, l);
@@ -198,7 +214,7 @@ fn write_vui(w: &mut BitWriter, v: &VuiB) {
         }
     }
     if v.nal_hrd.is_some() || v.vcl_hrd.is_some() {
-        w.u(1, 0); // low_delay_hrd_flag
+        w.u(1, u64::from(v.low_delay_hrd));
     }
     w.u(1, u64::from(v.pic_struct));
     w.u(1, u64::from(v.restriction.is_some()));
@@ -508,6 +524,7 @@ fn vui_colors_are_kept_only_when_declared() {
         timing: None,
         nal_hrd: None,
         vcl_hrd: None,
+        low_delay_hrd: false,
         pic_struct: false,
         restriction: None,
     };
@@ -549,6 +566,84 @@ fn vui_keeps_colour_description() {
     }
 }
 
+/// SPS High avec ce VUI, lu sans faute ; rend le VUI gardé.
+fn read_vui(v: VuiB) -> crate::Vui {
+    let mut b = high();
+    b.vui = Some(v);
+    let (p, _, ctx) = both(&Context::new(), &sps_bytes(&b), true);
+    assert_eq!(p.end, End::Complete);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    ctx.sps(0).unwrap().vui.clone().unwrap()
+}
+
+fn one_rate(scales: [u8; 2], rate: (u32, u32, bool)) -> Vec<HrdRate> {
+    let v = read_vui(VuiB {
+        nal_hrd: Some(HrdB {
+            scales,
+            rates: vec![rate],
+            ..HrdB::default()
+        }),
+        ..VuiB::default()
+    });
+    assert_eq!((v.vcl_hrd, v.low_delay_hrd), (None, Some(false)));
+    v.nal_hrd.unwrap().rates
+}
+
+#[test]
+fn hrd_rates_kept() {
+    // Équations E-37 et E-38 : 390625 × 2^6 bits/s, 390625 × 2^4 bits.
+    assert_eq!(
+        one_rate([0, 0], (390_624, 390_624, true)),
+        [HrdRate {
+            bit_rate: 25_000_000,
+            cpb_size: 6_250_000,
+            cbr: true
+        }]
+    );
+}
+
+#[test]
+fn hrd_rate_no_overflow() {
+    // Plus grande valeur ue(v) admise (2^32 − 2), échelles 15.
+    assert_eq!(
+        one_rate([15, 15], (u32::MAX - 1, u32::MAX - 1, false)),
+        [HrdRate {
+            bit_rate: 4_294_967_295 << 21,
+            cpb_size: 4_294_967_295 << 19,
+            cbr: false
+        }]
+    );
+}
+
+#[test]
+fn restriction_absent_is_none() {
+    let v = read_vui(VuiB::default());
+    assert_eq!(v.restriction, None);
+    assert_eq!(
+        (v.video_format, v.chroma_loc, v.low_delay_hrd),
+        (None, None, None)
+    );
+}
+
+#[test]
+fn transform_8x8_mode_absent_is_none() {
+    for (ext, want) in [
+        (None, None),
+        (Some((false, None, 0)), Some(false)),
+        (Some((true, None, 0)), Some(true)),
+    ] {
+        let mut b = pps();
+        b.ext = ext;
+        let (_, _, c) = both(&with(&[sps_bytes(&high())]), &pps_bytes(&b), true);
+        assert_eq!(
+            c.pps(u8::try_from(b.id).unwrap())
+                .unwrap()
+                .transform_8x8_mode,
+            want
+        );
+    }
+}
+
 #[test]
 #[allow(clippy::too_many_lines)]
 fn sps_with_vui_hrd_and_scaling_lists_is_read_whole() {
@@ -573,7 +668,7 @@ fn sps_with_vui_hrd_and_scaling_lists_is_read_whole() {
         aspect: Some((255, (4, 3))),
         overscan: Some(true),
         signal: Some((5, false, Some([1, 1, 1]))),
-        chroma_loc: Some((0, 0)),
+        chroma_loc: Some((0, 1)),
         timing: Some((1, 50, true)),
         nal_hrd: Some(HrdB::default()),
         vcl_hrd: Some(HrdB {
@@ -581,7 +676,8 @@ fn sps_with_vui_hrd_and_scaling_lists_is_read_whole() {
             ..HrdB::default()
         }),
         pic_struct: true,
-        restriction: Some([0, 0, 16, 16, 2, 4]),
+        low_delay_hrd: true,
+        restriction: Some([0, 0, 16, 15, 2, 4]),
     });
     let bytes = sps_bytes(&b);
     let (p, nodes, ctx) = both(&Context::new(), &bytes, true);
@@ -615,19 +711,41 @@ fn sps_with_vui_hrd_and_scaling_lists_is_read_whole() {
     );
     assert_eq!(v.sar, Some((4, 3)));
     assert!(v.pic_struct_present);
-    let h = v.nal_hrd.unwrap();
-    assert_eq!(h.cpb_cnt, 1);
+    assert_eq!((v.video_format, v.chroma_loc), (Some(5), Some((0, 1))));
+    assert_eq!(v.low_delay_hrd, Some(true));
     assert_eq!(
-        h,
+        v.restriction,
+        Some(Restriction {
+            log2_max_mv_length_vertical: 15,
+            max_num_reorder_frames: 2,
+            max_dec_frame_buffering: 4,
+        })
+    );
+    assert_eq!(
+        *v.nal_hrd.as_ref().unwrap(),
         Hrd {
             cpb_cnt: 1,
             initial_cpb_removal_delay_length: 24,
             cpb_removal_delay_length: 24,
             dpb_output_delay_length: 24,
-            time_offset_length: 24
+            time_offset_length: 24,
+            rates: vec![HrdRate {
+                bit_rate: 1001 << 7,
+                cpb_size: 2001 << 6,
+                cbr: false
+            }],
         }
     );
-    assert_eq!(v.vcl_hrd.unwrap().cpb_cnt, 3);
+    let vcl = v.vcl_hrd.as_ref().unwrap();
+    assert_eq!((vcl.cpb_cnt, vcl.rates.len()), (3, 3));
+    assert_eq!(
+        vcl.rates[1],
+        HrdRate {
+            bit_rate: 1002 << 7,
+            cpb_size: 2002 << 6,
+            cbr: true
+        }
+    );
     // Arbre : groupes au nom de la norme, indices des listes et des décalages.
     assert_eq!(names(&nodes, "seq_scaling_list_present_flag"), 8);
     assert_eq!(names(&nodes, "scaling_list"), 3);
@@ -1520,6 +1638,7 @@ fn hrd_strategy() -> impl Strategy<Value = HrdB> {
         cpb_cnt_minus1: c,
         lengths_minus1: l,
         time_offset_length: t,
+        ..HrdB::default()
     })
 }
 
@@ -1552,6 +1671,7 @@ fn vui_strategy() -> impl Strategy<Value = VuiB> {
                 nal_hrd: nal,
                 vcl_hrd: vcl,
                 pic_struct: ps,
+                low_delay_hrd: ps,
                 restriction: r,
             },
         )

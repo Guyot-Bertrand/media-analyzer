@@ -5,9 +5,10 @@
 //! de H.264 (§E.2.1 : un tic est la plus petite durée, celle d'un champ ; une image en dure
 //! deux) ; un flux qui compte un tic par image (rare) est affiché à la moitié de sa fréquence.
 
-use crate::{Hrd, Timing, Vui, labels, rules, sat8};
+use crate::{Hrd, Restriction, Timing, Vui, labels, rules, sat8};
 use ma_bits::rules::RATE;
 use ma_bits::{BitError, Recorder, Syntax, sat32};
+use ma_core::facts::HrdRate;
 use ma_core::{Interp, Label};
 
 /// Lit `vui_parameters` dans `out`, gardé même si la lecture échoue en route.
@@ -38,7 +39,7 @@ fn body<R: Recorder>(s: &mut Syntax<'_, '_, R>, v: &mut Vui) -> Result<(), BitEr
         s.flag("overscan_appropriate_flag")?;
     }
     if s.flag("video_signal_type_present_flag")? {
-        s.u("video_format", 3)?;
+        v.video_format = Some(sat8(s.u("video_format", 3)?));
         v.full_range = Some(s.flag("video_full_range_flag")?);
         if s.flag("colour_description_present_flag")? {
             v.colour_primaries = Some(sat8(s.u("colour_primaries", 8)?));
@@ -47,8 +48,9 @@ fn body<R: Recorder>(s: &mut Syntax<'_, '_, R>, v: &mut Vui) -> Result<(), BitEr
         }
     }
     if s.flag("chroma_loc_info_present_flag")? {
-        s.ue("chroma_sample_loc_type_top_field")?;
-        s.ue("chroma_sample_loc_type_bottom_field")?;
+        let top = sat8(s.ue("chroma_sample_loc_type_top_field")?);
+        let bottom = sat8(s.ue("chroma_sample_loc_type_bottom_field")?);
+        v.chroma_loc = Some((top, bottom));
     }
     if s.flag("timing_info_present_flag")? {
         let ticks = sat32(s.u("num_units_in_tick", 32)?);
@@ -81,7 +83,7 @@ fn body<R: Recorder>(s: &mut Syntax<'_, '_, R>, v: &mut Vui) -> Result<(), BitEr
         hrd(s, v.vcl_hrd.insert(Hrd::default()))?;
     }
     if nal || vcl {
-        s.flag("low_delay_hrd_flag")?;
+        v.low_delay_hrd = Some(s.flag("low_delay_hrd_flag")?);
     }
     v.pic_struct_present = s.flag("pic_struct_present_flag")?;
     if s.flag("bitstream_restriction_flag")? {
@@ -90,12 +92,14 @@ fn body<R: Recorder>(s: &mut Syntax<'_, '_, R>, v: &mut Vui) -> Result<(), BitEr
             "max_bytes_per_pic_denom",
             "max_bits_per_mb_denom",
             "log2_max_mv_length_horizontal",
-            "log2_max_mv_length_vertical",
-            "max_num_reorder_frames",
-            "max_dec_frame_buffering",
         ] {
             s.ue(name)?;
         }
+        v.restriction = Some(Restriction {
+            log2_max_mv_length_vertical: s.ue("log2_max_mv_length_vertical")?,
+            max_num_reorder_frames: s.ue("max_num_reorder_frames")?,
+            max_dec_frame_buffering: s.ue("max_dec_frame_buffering")?,
+        });
     }
     Ok(())
 }
@@ -107,12 +111,17 @@ fn hrd<R: Recorder>(s: &mut Syntax<'_, '_, R>, h: &mut Hrd) -> Result<(), BitErr
             return s.stop(&rules::HRD_CPB_CNT, i64::from(cpb));
         }
         h.cpb_cnt = sat8(cpb + 1);
-        s.u("bit_rate_scale", 4)?;
-        s.u("cpb_size_scale", 4)?;
+        let rate_scale = sat8(s.u("bit_rate_scale", 4)?);
+        let size_scale = sat8(s.u("cpb_size_scale", 4)?);
         for i in 0..=cpb {
-            s.at(&[i]).ue("bit_rate_value_minus1")?;
-            s.at(&[i]).ue("cpb_size_value_minus1")?;
-            s.at(&[i]).flag("cbr_flag")?;
+            let rate = s.at(&[i]).ue("bit_rate_value_minus1")?;
+            let size = s.at(&[i]).ue("cpb_size_value_minus1")?;
+            let cbr = s.at(&[i]).flag("cbr_flag")?;
+            h.rates.push(HrdRate::from_syntax(
+                (rate, rate_scale),
+                (size, size_scale),
+                cbr,
+            ));
         }
         h.initial_cpb_removal_delay_length =
             sat8(s.u("initial_cpb_removal_delay_length_minus1", 5)? + 1);

@@ -29,6 +29,12 @@ rule!(
     /// `vps_reserved_0xffff_16bits` ≠ 0xFFFF (le décodeur l'ignore).
     VPS_RESERVED, "syn-hevc-vps-reserved", "H.265 §7.4.3.1", Warning);
 rule!(
+    /// `vps_num_layer_sets_minus1` > 1023.
+    VPS_LAYER_SETS, "syn-hevc-vps-layer-sets", "H.265 §7.4.3.1", Error);
+rule!(
+    /// `vps_num_hrd_parameters` > `vps_num_layer_sets_minus1` + 1.
+    VPS_HRD_COUNT, "syn-hevc-vps-hrd-count", "H.265 §7.4.3.1", Error);
+rule!(
     /// `vps_max_sub_layers_minus1` ou `sps_max_sub_layers_minus1` > 6 : arrêt.
     MAX_SUB_LAYERS, "syn-hevc-max-sub-layers", "H.265 §7.4.3.1, §7.4.3.2.1", Error);
 rule!(
@@ -100,6 +106,9 @@ rule!(
 rule!(
     /// `log2_parallel_merge_level_minus2` > `CtbLog2SizeY` − 2. Avec le SPS cité seulement.
     PPS_PARALLEL_MERGE, "syn-hevc-pps-parallel-merge", "H.265 §7.4.3.3.1", Error);
+rule!(
+    /// `chroma_qp_offset_list_len_minus1` > 5.
+    PPS_CHROMA_QP_LIST, "syn-hevc-pps-chroma-qp-list", "H.265 §7.4.3.3.2", Error);
 
 rule!(
     /// PPS cité par le segment de tranche absent : `value` = `slice_pic_parameter_set_id`. Le
@@ -157,6 +166,8 @@ pub const ALL: &[&Rule] = &[
     &FORBIDDEN_ZERO_BIT,
     &TEMPORAL_ID,
     &VPS_RESERVED,
+    &VPS_LAYER_SETS,
+    &VPS_HRD_COUNT,
     &MAX_SUB_LAYERS,
     &SPS_ID,
     &SPS_VPS_MISSING,
@@ -177,6 +188,7 @@ pub const ALL: &[&Rule] = &[
     &PPS_QP,
     &PPS_TILES,
     &PPS_PARALLEL_MERGE,
+    &PPS_CHROMA_QP_LIST,
     &SLICE_PPS_MISSING,
     &SLICE_ADDRESS,
     &SLICE_TYPE,

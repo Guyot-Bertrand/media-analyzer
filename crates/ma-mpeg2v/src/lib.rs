@@ -65,11 +65,22 @@ pub struct Sequence {
     pub frame_rate_ext: (u8, u8),
     /// `bit_rate_extension` << 18 | `bit_rate_value` (unités de 400 bit/s).
     pub bit_rate: u32,
+    /// Taille du tampon VBV en bits : (`vbv_buffer_size_extension` << 10 |
+    /// `vbv_buffer_size_value`) × 16 384 (§6.3.3) ; au plus 2^32 − 2^14.
+    pub vbv_buffer_size: u32,
     pub profile_and_level: Option<u8>,
     pub progressive_sequence: Option<bool>,
     pub chroma_format: Option<u8>,
+    /// `low_delay` (`sequence_extension`).
+    pub low_delay: Option<bool>,
     /// `display_horizontal_size`, `display_vertical_size` (`sequence_display_extension`).
     pub display_size: Option<(u16, u16)>,
+    /// `video_format` (`sequence_display_extension`, table 6-6).
+    pub video_format: Option<u8>,
+    /// `colour_primaries` (`sequence_display_extension`, si `colour_description`).
+    pub colour_primaries: Option<u8>,
+    /// `transfer_characteristics` (`sequence_display_extension`, si `colour_description`).
+    pub transfer_characteristics: Option<u8>,
     /// `matrix_coefficients` (`sequence_display_extension`, si `colour_description`). MPEG-2 n'a
     /// pas d'indicateur de plage : toujours limitée.
     pub matrix_coefficients: Option<u8>,

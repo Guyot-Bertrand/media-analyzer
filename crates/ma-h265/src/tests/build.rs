@@ -116,6 +116,9 @@ pub struct LayerB {
     pub elemental: u32,
     pub low_delay: bool,
     pub cpb_cnt_minus1: u32,
+    /// `bit_rate_value_minus1`, `cpb_size_value_minus1`, `cbr_flag` ; au-delà : k, k + 1,
+    /// k impair.
+    pub rates: Vec<(u32, u32, bool)>,
 }
 
 /// `hrd_parameters` ; `sub_pic` : `tick_divisor_minus2`,
@@ -173,13 +176,18 @@ pub fn write_hrd(w: &mut BitWriter, h: &HrdB, common: bool, max_sub_minus1: u8) 
         for present in [h.nal, h.vcl] {
             if present {
                 for k in 0..=cnt {
-                    w.ue(k);
-                    w.ue(k + 1);
+                    let (rate, size, cbr) =
+                        l.rates
+                            .get(k as usize)
+                            .copied()
+                            .unwrap_or((k, k + 1, k % 2 == 1));
+                    w.ue(rate);
+                    w.ue(size);
                     if h.sub_pic.is_some() {
                         w.ue(k + 2);
                         w.ue(k + 3);
                     }
-                    w.u(1, u64::from(k % 2));
+                    w.u(1, b(cbr));
                 }
             }
         }

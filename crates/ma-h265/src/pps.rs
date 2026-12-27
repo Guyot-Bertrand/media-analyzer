@@ -239,6 +239,9 @@ fn range_extension<R: Recorder>(
     if p.chroma_qp_offset_list_enabled {
         s.ue("diff_cu_chroma_qp_offset_depth")?;
         let n = s.ue("chroma_qp_offset_list_len_minus1")?;
+        if n > 5 {
+            s.fault(&rules::PPS_CHROMA_QP_LIST, i64::from(n));
+        }
         // Chaque tour lit au moins deux bits : la boucle est bornée par les données.
         for i in 0..=n {
             s.at(&[i]).se("cb_qp_offset_list")?;
