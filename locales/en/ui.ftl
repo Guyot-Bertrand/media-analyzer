@@ -3255,3 +3255,5 @@ set-conf-dvb-tip = ETSI TS 101 154 rules: format, colour, random access. No effe
 sheet-running-stale-on = Settings changed since it started: { $on }, turned on since, are not judged by it.
 sheet-running-stale-off = Settings changed since it started: { $off }, turned off since, still count in the verdicts and the report.
 sheet-running-stale-both = Settings changed since it started: { $on }, turned on since, are not judged by it; { $off }, turned off since, still count in the verdicts and the report.
+tree-check-reading = check done, result being read
+tree-check-other = check done, result given when the video is selected

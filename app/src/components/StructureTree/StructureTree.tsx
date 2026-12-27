@@ -30,8 +30,9 @@ import { NBSP } from "../SegmentsView/format";
 import type { ManifestRef } from "@contract";
 import { syntaxJob } from "../SyntaxView/CheckStatus";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { checkOfJob } from "../VideoSheet/check";
+import { type CheckView, checkOfJob, isJudged, noCountsId } from "../VideoSheet/check";
 import { useSheetState } from "../VideoSheet/SheetProvider";
+import type { SheetState } from "../VideoSheet/useVideoSheet";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
 import {
   dashCounts,
@@ -214,15 +215,20 @@ export function rawLabel(row: TreeRow): boolean {
   );
 }
 
-/** Vidéos indexées sous un nœud, lui compris. */
-function videosUnder(node: StructureNode): number[] {
+/** Vidéos sous un nœud, lui compris ; `null` : flux vidéo que le moteur n'indexe pas, donc ne contrôle pas. */
+function videosUnder(node: StructureNode): (number | null)[] {
   const k = node.kind;
-  const own = k.type === "stream" ? (k.analysis === "indexed" ? k.video : null) : k.type === "raw_es" || k.type === "track" ? k.video : null;
-  return [...(own === null ? [] : [own]), ...node.children.flatMap(videosUnder)];
+  const below = node.children.flatMap(videosUnder);
+  if (k.type === "raw_es") return [k.video, ...below];
+  if (k.type !== "stream" && k.type !== "track") return below;
+  const video = k.type === "stream" && k.analysis !== "indexed" ? null : k.video;
+  return video === null && k.kind.type !== "video" ? below : [video, ...below];
 }
 
-/** Contrôle pas fini d'une vidéo du nœud : sa LED à la place du vert, et ce qui en est dit. */
+/** Vidéo d'un nœud sans jugement connu : sa LED à la place du vert, et ce qui en est dit. */
 type Unchecked = { led: LedState; text: string } | null;
+
+type Mark = { led: LedState; id: string };
 
 const UNCHECKED = {
   off: { led: "off", id: "status-conformance-off" },
@@ -230,12 +236,31 @@ const UNCHECKED = {
   running: { led: "run", id: "status-conformance-running" },
   cancelled: { led: "off", id: "status-conformance-cancelled" },
   failed: { led: "off", id: "status-conformance-failed" },
-} as const satisfies Record<Exclude<PassState["type"], "done">, { led: LedState; id: string }>;
+} as const satisfies Record<Exclude<PassState["type"], "done">, Mark>;
+
+/** Vidéo courante : sa fiche dit si le contrôle l'a jugée ; `null` : oui. */
+function currentMark(s: SheetState, job: CheckView): Mark | null {
+  if (s.latest !== null) {
+    const { pass } = s.latest;
+    if (pass.type !== "done") return UNCHECKED[pass.type];
+    return isJudged(s.latest) ? null : { led: "off", id: noCountsId(s.latest) ?? "status-conformance-syntax" };
+  }
+  if (job.pass.type !== "done") return UNCHECKED[job.pass.type];
+  if (s.error !== null) return { led: "off", id: "status-conformance-unread" };
+  if (s.sequences?.length === 0 && s.sequencesFinal) return { led: "off", id: "status-conformance-no-params" };
+  return { led: "run", id: "tree-check-reading" };
+}
 
 /**
- * Le vert du moteur dit « aucun message » : pour une vidéo pas contrôlée, il se lirait « conforme ». L'état du
- * contrôle est celui de la fiche pour la vidéo courante, celui de la tâche pour les autres.
+ * Autre vidéo : sans sa fiche, seul l'avancement de la tâche est connu, jamais si elle a jugé quelque chose.
+ * Une passe de syntaxe seule est la même tâche : la fiche courante la dit (`off`).
  */
+function otherMark(s: SheetState, job: CheckView): Mark {
+  const { pass } = s.latest?.pass.type === "off" ? s.latest : job;
+  return pass.type === "done" ? { led: "off", id: "tree-check-other" } : UNCHECKED[pass.type];
+}
+
+/** Le vert du moteur dit « aucun message » : sur une vidéo, il se lirait « conforme ». Jamais de vert sans jugement. */
 function useUnchecked(): (row: TreeRow) => Unchecked {
   const t = useT();
   const s = useSheetState();
@@ -243,11 +268,12 @@ function useUnchecked(): (row: TreeRow) => Unchecked {
   const job = useApp((x) => syntaxJob(x.jobs));
   return (row) => {
     if (s === null || s.session === null || row.node?.state !== "ok") return null;
-    const passes = videosUnder(row.node).map((v) => (v === s.video && s.latest !== null ? s.latest : checkOfJob(job, settings)).pass.type);
-    const worst = passes.find((p) => p !== "done" && UNCHECKED[p].led === "off") ?? passes.find((p) => p !== "done");
-    if (worst === undefined || worst === "done") return null;
-    const { led, id } = UNCHECKED[worst];
-    return { led, text: t("status-conformance", { state: t(id) }) };
+    const check = checkOfJob(job, settings);
+    const marks = videosUnder(row.node)
+      .map((v) => (v === null ? UNCHECKED.off : v === s.video ? currentMark(s, check) : otherMark(s, check)))
+      .filter((m) => m !== null);
+    const worst = marks.find((m) => m.led === "off") ?? marks[0];
+    return worst === undefined ? null : { led: worst.led, text: t("status-conformance", { state: t(worst.id) }) };
   };
 }
 

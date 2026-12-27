@@ -3258,3 +3258,5 @@ set-conf-dvb-tip = Règles ETSI TS 101 154 : format, couleur, accès aléatoire
 sheet-running-stale-on = Réglages changés depuis son départ : { $on }, activées depuis, n'y sont pas jugées.
 sheet-running-stale-off = Réglages changés depuis son départ : { $off }, coupées depuis, comptent encore dans les verdicts et le rapport.
 sheet-running-stale-both = Réglages changés depuis son départ : { $on }, activées depuis, n'y sont pas jugées ; { $off }, coupées depuis, comptent encore dans les verdicts et le rapport.
+tree-check-reading = contrôle fini, résultat en cours de lecture
+tree-check-other = contrôle fini, résultat donné quand la vidéo est sélectionnée

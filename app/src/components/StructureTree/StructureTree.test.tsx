@@ -1,10 +1,10 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { JSX } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { Structure, StructureNode } from "@contract";
+import type { JobInfo, Structure, StructureNode, VideoSheet } from "@contract";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
-import { syntheticOpeningSession, syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
+import { syntheticJob, syntheticOpeningSession, syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
 import { ottVariant, syntheticCmafTree, syntheticMp4Tree, syntheticOttTree, syntheticTree } from "../../test/fixtures/syntheticTree";
 import { sheetHdr10 } from "../../test/fixtures/engineSheets";
 import { installPanelGeometry } from "../../test/panelGeometry";
@@ -408,6 +408,111 @@ describe("state of a video not checked", () => {
       if (said !== null) expect(plain(icon.getAttribute("data-tip"))).toContain(said);
       view.unmount();
     }
+  });
+
+  /** Deux programmes, chacun sa vidéo (256 : la courante), et une vidéo que le moteur n'indexe pas (500). */
+  const twoVideos = (): Structure => {
+    const s = syntheticTree();
+    const change = (x: StructureNode): StructureNode => {
+      const kind =
+        x.kind.type === "stream" && x.id === "pid:513"
+          ? { ...x.kind, kind: { type: "video" as const }, codec: "h264" as const, video: 0x0201, analysis: "indexed" as const }
+          : x.kind.type === "stream" && x.id === "pid:500"
+            ? { ...x.kind, kind: { type: "video" as const } }
+            : x.kind;
+      return { ...x, kind, state: "ok", errors: 0, warnings: 0, children: x.children.map(change) };
+    };
+    return { ...s, root: change(s.root) };
+  };
+
+  async function twoPrograms(sheet: Partial<VideoSheet>, job: JobInfo["state"] | null) {
+    const transport = treeTransport(twoVideos)
+      .on("video_sequences", (r) => ({ type: "ready", session: r.session, value: { video: r.video, sequences: [{ index: 0, first: 0, last: 24 }], truncated: false } }))
+      .on("video_sheet", (r) => ({ type: "ready", session: r.session, value: { ...sheetHdr10(), ...sheet, video: r.video } }));
+    const view = renderWithApp(<OpenFlowProvider><SettingsFlowProvider><AppShell /></SettingsFlowProvider></OpenFlowProvider>, {
+      transport,
+      prefs: { hidden: { structure: false, data: true, report: true } },
+      state: { ...READY, jobs: job === null ? {} : { 7: { ...syntheticJob(7, job), kind: "syntax_check" } } },
+    });
+    await waitFor(() => expect(transport.calls.some((c) => c.method === "video_sheet")).toBe(true));
+    // Fiche lue : la barre d'état la résume.
+    await screen.findByTestId("status-conformance");
+    return view;
+  }
+  const state = (node: string): [string | undefined, string] => [row(node).dataset["led"], plain(row(node).getAttribute("data-tip"))];
+
+  test("a video that is not the current one is never green, its check judged or not", async () => {
+    covers("STRUCT.TREE.08", "UI.CONF.STATUS.01");
+    for (const [sheet, job, led, said] of [
+      // Passe de syntaxe seule : la fiche courante dit qu'aucune conformité n'est contrôlée.
+      [{ pass: { type: "off" }, wait: "conformance_off" }, "done", "off", "pas contrôlée"],
+      [{ pass: { type: "off" }, wait: "conformance_off" }, "running", "off", "pas contrôlée"],
+      [{ pass: { type: "waiting" } }, "pending", "run", "contrôle en attente"],
+      [{ pass: { type: "running", percent: 3 } }, "running", "run", "contrôle en cours"],
+      [{ pass: { type: "cancelled", percent: 3 } }, "cancelled", "off", "contrôle interrompu"],
+      [{ pass: { type: "failed", percent: 3 } }, "failed", "off", "contrôle en échec"],
+      [{ pass: { type: "done" } }, "done", "off", "contrôle fini, résultat donné quand la vidéo est sélectionnée"],
+    ] as [Partial<VideoSheet>, JobInfo["state"], string, string][]) {
+      const view = await twoPrograms(sheet, job);
+      for (const node of ["pid:513", "prog:2"]) {
+        await waitFor(() => expect(state(node), `${node} ${said}`).toEqual([led, expect.stringContaining(`Conformité vidéo : ${said}`)]));
+      }
+      expect(state("ts")[0]).not.toBe("ok");
+      // La courante, elle, est verte une fois jugée, et seulement là.
+      expect(state("pid:256")[0]).toBe(sheet.pass?.type === "done" ? "ok" : led);
+      fireEvent.click(screen.getByRole("button", { name: "Masquer" }));
+      const icons = within(screen.getByTestId("rail-structure")).getAllByTestId("rail-stream");
+      const other = icons.find((x) => x.dataset["pid"] === "513") as HTMLElement;
+      expect(other.querySelector(".led")).toHaveAttribute("data-state", led);
+      expect(plain(other.getAttribute("data-tip"))).toContain(said);
+      view.unmount();
+    }
+  });
+
+  test("a check that is done but judged nothing is not green, and says why", async () => {
+    covers("STRUCT.TREE.08", "UI.CONF.STATUS.01");
+    const rowsAs = (verdict: VideoSheet["rows"][number]["verdict"]): VideoSheet["rows"] => sheetHdr10().rows.map((r) => ({ ...r, verdict }));
+    for (const [sheet, said] of [
+      [{ rows: rowsAs("not_applicable") }, "séquence non jugée"],
+      [{ rows: [], facts: "unread" }, "paramètres illisibles"],
+      [{ rows: rowsAs("error") }, "faute de syntaxe"],
+    ] as [Partial<VideoSheet>, string][]) {
+      const view = await twoPrograms({ pass: { type: "done" }, errors: 0, warnings: 0, ...sheet }, "done");
+      for (const node of ["pid:256", "prog:1", "ts"]) {
+        await waitFor(() => expect(state(node), `${node} ${said}`).toEqual(["off", expect.stringContaining(`Conformité vidéo : ${said}`)]));
+      }
+      view.unmount();
+    }
+  });
+
+  test("the current video is not green before its sheet is read, nor when it cannot be", async () => {
+    covers("STRUCT.TREE.08", "UI.CONF.STATUS.01");
+    for (const [sequences, led, said] of [
+      [null, "run", "contrôle fini, résultat en cours de lecture"],
+      [[], "off", "paramètres illisibles"],
+    ] as const) {
+      const transport = treeTransport(twoVideos).on("video_sequences", (r) =>
+        sequences === null
+          ? (new Promise(() => undefined) as never)
+          : { type: "ready", session: r.session, value: { video: r.video, sequences: [], truncated: false } },
+      );
+      const view = renderWithApp(<OpenFlowProvider><SettingsFlowProvider><AppShell /></SettingsFlowProvider></OpenFlowProvider>, {
+        transport,
+        prefs: { hidden: { structure: false, data: true, report: true } },
+        state: { ...READY, index: syntheticReadySession(1).file?.index ?? null, jobs: { 7: { ...syntheticJob(7, "done"), kind: "syntax_check" } } },
+      });
+      await waitFor(() => expect(rows()).toHaveLength(9));
+      await waitFor(() => expect(state("pid:256")).toEqual([led, expect.stringContaining(said)]));
+      view.unmount();
+    }
+  });
+
+  test("a video stream that the engine does not read is not green", async () => {
+    covers("STRUCT.TREE.08");
+    await twoPrograms({ pass: { type: "done" } }, "done");
+    await waitFor(() => expect(state("pid:256")[0]).toBe("ok"));
+    expect(state("pid:500")).toEqual(["off", expect.stringContaining("Conformité vidéo : pas contrôlée")]);
+    expect(state("prog:1")[0]).toBe("off");
   });
 });
 
