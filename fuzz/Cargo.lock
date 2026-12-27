@@ -281,6 +281,7 @@ name = "ma-bits"
 version = "0.9.1"
 dependencies = [
  "ma-core",
+ "memchr",
  "thiserror",
 ]
 

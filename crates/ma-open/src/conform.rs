@@ -6,8 +6,8 @@
 //! n'est la faute de personne :
 //! - une entrée endommagée, ou qui suit une perte, est marquée `discontinuity` ; une jonction
 //!   de base de temps, `new_time_base` ;
-//! - les faits d'une séquence viennent d'un point d'accès intact. S'il n'y en a pas, l'absence de
-//!   métadonnées HDR n'est pas jugée ;
+//! - les faits d'une séquence viennent d'une image intacte. Sans point d'accès intact, l'absence de
+//!   métadonnées HDR n'est pas jugée ; si une perte a pu fausser les jeux de paramètres, rien ne l'est ;
 //! - les descripteurs de la PMT ne se comparent qu'aux séquences pendant lesquelles ils ne changent
 //!   pas ;
 //! - une entrée illisible ou de plus de `MAX_AU_BYTES` est sautée et comptée ; au-delà de
@@ -26,7 +26,7 @@ use ma_core::{Codec, Family, Message, MessageSink, MsgDef, Param, RapKind, Sever
 use ma_store::{StoreSink, Verdict};
 
 use crate::messages::{PASS_AU_CUT, PASS_AU_SKIPPED, PASS_SEQUENCES_CUT};
-use crate::syntax::{SyntaxAccess, SyntaxError};
+use crate::syntax::{SequenceFacts, SyntaxAccess, SyntaxError};
 
 /// Sous-famille des messages de la passe elle-même.
 const SUB_FAMILY: &str = "pass";
@@ -39,7 +39,8 @@ const CUT: &str = "au_cut";
 const TOO_MANY: &str = "sequences_cut";
 /// aucune image de la séquence n'est interprétable ;
 const NO_FACTS: &str = "no_facts";
-/// aucun point d'accès intact : les métadonnées absentes ont pu être perdues.
+/// des octets de la séquence ont été perdus : la règle s'est tue sur les images abîmées, ou n'a pas de
+/// faits sûrs à juger.
 const DAMAGED: &str = "damaged";
 
 /// Position d'une entrée dans le fichier.
@@ -137,8 +138,8 @@ pub(crate) struct Conform {
     /// L'entrée précédente n'a pas été jugée.
     resume: bool,
     skipped: Skipped,
-    /// Dernière séquence dont une entrée a été dite sautée, puis coupée.
-    said: [Option<u32>; 2],
+    /// Dernière séquence dont une entrée a été dite sautée, coupée, abîmée ([`Self::missed`]).
+    said: [Option<u32>; 3],
     /// Position de la 1re entrée coupée, et entrées coupées vues.
     cut: Option<Place>,
     cuts: u64,
@@ -187,7 +188,7 @@ impl Conform {
             unread: false,
             resume: false,
             skipped: Skipped::default(),
-            said: [None; 2],
+            said: [None; 3],
             cut: None,
             cuts: 0,
             found: Vec::new(),
@@ -242,10 +243,18 @@ impl Conform {
         {
             self.next += 1;
             let read = self.access.facts_of(&s, cancel)?;
-            self.unread = read.is_none();
-            let Some((mut f, sure)) = read else {
-                self.not_judged(s.index, false, NO_FACTS, sink);
-                continue;
+            self.unread = matches!(read, SequenceFacts::Unread | SequenceFacts::Doubtful(_));
+            let (mut f, sure) = match read {
+                SequenceFacts::Sure(f) => (f, true),
+                SequenceFacts::Partial(f) => (f, false),
+                SequenceFacts::Doubtful(_) => {
+                    self.not_judged(s.index, false, DAMAGED, sink);
+                    continue;
+                }
+                SequenceFacts::Unread => {
+                    self.not_judged(s.index, false, NO_FACTS, sink);
+                    continue;
+                }
             };
             if self.pid.is_some() {
                 let d = descriptors(&s)?;
@@ -298,6 +307,10 @@ impl Conform {
             self.resume = true;
             return Ok(());
         }
+        let discontinuity = read.lost || std::mem::take(&mut self.resume);
+        if discontinuity && self.said[0] != Some(self.sequence()) {
+            self.missed(2, DAMAGED, sink);
+        }
         let au = AuInput {
             decode_idx: idx,
             bytes,
@@ -305,7 +318,7 @@ impl Conform {
             pts: read.pts,
             rap: self.access.entry(idx).map_or(RapKind::None, |e| e.rap),
             random_access: read.random_access,
-            discontinuity: read.lost || std::mem::take(&mut self.resume),
+            discontinuity,
             new_time_base: read.new_time_base,
         };
         self.checker.access_unit(&au, &mut self.found);
@@ -454,7 +467,8 @@ impl Conform {
     }
 
     /// Verdict d'une faute de syntaxe `m`, si son champ est l'origine d'un fait. Une faute due à une
-    /// perte de transport (`Message::cause`) n'est pas celle du flux.
+    /// perte de transport (`Message::cause`) n'est pas celle du flux ; l'appelant écarte aussi celles
+    /// des entrées suspectes (`Entry::suspect`).
     pub fn of_syntax(&self, m: &Message) -> Option<Verdict> {
         let fact = fact_of_syntax_rule(m.id).filter(|_| m.cause.is_none())?;
         let idx = m.decode_idx?;

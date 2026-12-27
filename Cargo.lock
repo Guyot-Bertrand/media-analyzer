@@ -2431,6 +2431,7 @@ dependencies = [
  "ma-core",
  "ma-testkit",
  "ma-trace",
+ "memchr",
  "proptest",
  "thiserror 2.0.21",
 ]

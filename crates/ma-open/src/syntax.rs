@@ -509,6 +509,45 @@ impl Place {
     }
 }
 
+/// Faits d'une séquence, selon ce que les pertes ont laissé d'elle ([`SyntaxAccess::facts_of`]).
+pub(crate) enum SequenceFacts {
+    /// Lus dans une image intacte ; ce qui en est absent l'est du flux.
+    Sure(VideoFacts),
+    /// Lus dans une image intacte ; des métadonnées absentes ont pu être perdues.
+    Partial(VideoFacts),
+    /// Lus dans des jeux de paramètres qu'une perte a pu fausser.
+    Doubtful(VideoFacts),
+    /// Aucune image interprétable.
+    Unread,
+}
+
+impl SequenceFacts {
+    /// Les faits lus, quoi qu'ils vaillent.
+    fn any(self) -> Option<VideoFacts> {
+        match self {
+            SequenceFacts::Sure(f) | SequenceFacts::Partial(f) | SequenceFacts::Doubtful(f) => {
+                Some(f)
+            }
+            SequenceFacts::Unread => None,
+        }
+    }
+}
+
+/// `au` porte un SPS et un PPS (MPEG-2 : un en-tête de séquence).
+pub(crate) fn has_sets(codec: Codec, au: &[u8]) -> bool {
+    let (mut sps, mut pps) = (false, codec == Codec::Mpeg2);
+    for (_, u) in ma_es::units(codec, au) {
+        match (codec, u[0]) {
+            (Codec::H264, b) => (sps, pps) = (sps || b & 0x1F == 7, pps || b & 0x1F == 8),
+            (Codec::Hevc, b) => {
+                (sps, pps) = (sps || b >> 1 & 0x3F == 33, pps || b >> 1 & 0x3F == 34);
+            }
+            (Codec::Mpeg2, b) => sps |= b == 0xB3,
+        }
+    }
+    sps && pps
+}
+
 /// Accès à la syntaxe d'une piste vidéo : codec, piste de la base, source d'AU, base.
 pub struct SyntaxAccess {
     codec: Codec,
@@ -1355,10 +1394,14 @@ impl SyntaxAccess {
             .get(seq as usize)
             .copied()
             .ok_or(SyntaxError::UnknownFrame)?;
-        Ok(self.facts_of(&s, cancel)?.map(|(f, _)| f))
+        Ok(self.facts_of(&s, cancel)?.any())
     }
 
-    /// Faits de la séquence `s`, et vrai si ce qui en est absent l'est sûrement.
+    /// Faits de la séquence `s`, et ce qu'ils valent ([`SequenceFacts`]).
+    ///
+    /// Une perte peut couper un jeu de paramètres et recoller ses octets à d'autres : ce jeu, lisible
+    /// et faux, ouvre alors une séquence. Dès qu'une image de la séquence est endommagée, un point
+    /// d'accès ne compte donc que s'il porte lui-même ses jeux.
     ///
     /// Les SEI qui valent pour toute la séquence (HDR) sont dues à son image de tête (IDR, BLA) ;
     /// les points d'accès suivants n'ont pas à les redire. Une vidéo PQ n'est donc dite sans
@@ -1371,25 +1414,29 @@ impl SyntaxAccess {
         &self,
         s: &Sequence,
         cancel: &dyn Fn() -> bool,
-    ) -> Result<Option<(VideoFacts, bool)>, SyntaxError> {
+    ) -> Result<SequenceFacts, SyntaxError> {
         let (mut bare, mut whole, mut tried) = (None, true, 0);
+        // Une image endommagée a été vue depuis le début de la séquence.
+        let mut torn = false;
         for i in s.first..=s.last {
             if cancel() {
                 return Err(SyntaxError::Cancelled);
             }
+            let damaged = self.place(&mut Place::new(i))?.damaged();
+            torn |= damaged;
             let rap = self.entry(i).map_or(RapKind::None, |e| e.rap);
             if rap == RapKind::None {
                 continue;
             }
-            let facts = if self.place(&mut Place::new(i))?.damaged() {
+            let facts = if damaged || (torn && !self.carries_sets(i, cancel)?) {
                 None
             } else {
                 self.facts_at(i, cancel)?
             };
             match facts {
-                Some(f) if f.hdr != Some(HdrNature::Pq) => return Ok(Some((f, true))),
+                Some(f) if f.hdr != Some(HdrNature::Pq) => return Ok(SequenceFacts::Sure(f)),
                 Some(f) if whole && matches!(rap, RapKind::Idr | RapKind::Bla) => {
-                    return Ok(Some((f, true)));
+                    return Ok(SequenceFacts::Sure(f));
                 }
                 Some(f) => {
                     bare.get_or_insert(f);
@@ -1402,17 +1449,37 @@ impl SyntaxAccess {
             }
         }
         if let Some(f) = bare {
-            return Ok(Some((f, whole)));
+            return Ok(if whole {
+                SequenceFacts::Sure(f)
+            } else {
+                SequenceFacts::Partial(f)
+            });
         }
+        torn = false;
         for i in s.first..=s.last.min(s.first.saturating_add(SEQUENCE_PROBE - 1)) {
             if cancel() {
                 return Err(SyntaxError::Cancelled);
             }
+            torn |= self.place(&mut Place::new(i))?.damaged();
             if let Some(f) = self.facts_at(i, cancel)? {
-                return Ok(Some((f, false)));
+                return Ok(if torn {
+                    SequenceFacts::Doubtful(f)
+                } else {
+                    SequenceFacts::Partial(f)
+                });
             }
         }
-        Ok(None)
+        Ok(SequenceFacts::Unread)
+    }
+
+    /// L'image `decode_idx` porte ses jeux de paramètres ([`has_sets`]).
+    fn carries_sets(
+        &self,
+        decode_idx: u32,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<bool, SyntaxError> {
+        let read = |codec, au: &[u8], _: &[StoredParam<'_>]| has_sets(codec, au).then_some(());
+        Ok(self.probe(decode_idx, cancel, read)?.is_some())
     }
 
     /// Faits lus à l'image `decode_idx` ; `None` si elle n'est pas interprétable.

@@ -25,16 +25,14 @@ pub fn rbsp_into(nal: &[u8], out: &mut Rbsp) {
     out.data.clear();
     out.removed.clear();
     out.data.reserve(nal.len());
-    let mut zeros = 0u32;
-    for (i, &b) in nal.iter().enumerate() {
-        if zeros >= 2 && b == 3 {
-            out.removed.push(u32::try_from(i).unwrap_or(u32::MAX));
-            zeros = 0;
-            continue;
-        }
-        zeros = if b == 0 { zeros + 1 } else { 0 };
-        out.data.push(b);
+    let mut from = 0;
+    // Recherche sans recouvrement : après un retrait, le compte des zéros repart, comme ici.
+    for i in memchr::memmem::find_iter(nal, &[0, 0, 3]) {
+        out.data.extend_from_slice(&nal[from..i + 2]);
+        out.removed.push(u32::try_from(i + 2).unwrap_or(u32::MAX));
+        from = i + 3;
     }
+    out.data.extend_from_slice(&nal[from..]);
 }
 
 /// Bit de la NAL qui porte le bit `rbsp_bit` de la RBSP, d'après les positions retirées.
@@ -124,6 +122,33 @@ mod tests {
                     prop_assert_eq!(r.rbsp_bit(n), b);
                 }
             }
+        }
+    }
+
+    /// Version octet par octet d'origine, gardée comme référence.
+    fn rbsp_bytewise(nal: &[u8]) -> Rbsp {
+        let (mut out, mut zeros) = (Rbsp::default(), 0u32);
+        for (i, &b) in nal.iter().enumerate() {
+            if zeros >= 2 && b == 3 {
+                out.removed.push(u32::try_from(i).unwrap());
+                zeros = 0;
+                continue;
+            }
+            zeros = if b == 0 { zeros + 1 } else { 0 };
+            out.data.push(b);
+        }
+        out
+    }
+
+    proptest! {
+        #[test]
+        fn rbsp_matches_the_bytewise_scan(
+            nal in proptest::collection::vec(
+                prop_oneof![5 => Just(0u8), 3 => Just(3u8), 1 => any::<u8>()],
+                0..=200,
+            ),
+        ) {
+            prop_assert_eq!(rbsp(&nal), rbsp_bytewise(&nal));
         }
     }
 

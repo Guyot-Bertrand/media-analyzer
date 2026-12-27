@@ -615,6 +615,32 @@ pub(crate) fn param_kind(codec: Codec, unit_type: u8) -> Option<ParamKind> {
     })
 }
 
+/// La tranche `u` n'est sûrement pas la 1re de son image, d'après ses premiers bits : inutile de
+/// la lire pour savoir que [`picture_start`] est faux.
+fn continues(codec: Codec, u: &[u8]) -> bool {
+    match (codec, u) {
+        // `first_mb_in_slice` = 0 s'écrit `1` ; 7 zéros au plus : le code tient dans l'unité.
+        (Codec::H264, [_, b, _, _, ..]) => (1..0x80).contains(b),
+        (Codec::Hevc, [_, _, b, ..]) => b & 0x80 == 0,
+        _ => false,
+    }
+}
+
+/// L'en-tête de la tranche `p` est lu en entier.
+fn header_done(p: &Parsed) -> bool {
+    match p {
+        Parsed::H264(ma_h264::Parsed {
+            unit: ma_h264::Unit::Slice(h),
+            ..
+        }) => h.stage == ma_h264::Stage::Full,
+        Parsed::Hevc(ma_h265::Parsed {
+            unit: ma_h265::Unit::Slice(h),
+            ..
+        }) => h.stage == ma_h265::Stage::Full,
+        _ => false,
+    }
+}
+
 /// 1re tranche d'une image (une AU de l'entrée), règle du découpeur : H.264
 /// `first_mb_in_slice` = 0 du plan de couleur 0 ; HEVC `first_slice_segment_in_pic_flag`.
 fn picture_start(p: &Parsed) -> bool {
@@ -983,17 +1009,33 @@ impl PocWalker {
     /// n'est pas lue jusqu'au POC (H.264, image de référence : jusqu'au bout de l'en-tête), si
     /// le parcours est perdu (voir le type), et toujours en MPEG-2.
     pub fn next(&mut self, au: &[u8]) -> Option<i32> {
+        self.next_units(units(self.cx.codec(), au).map(|(_, u)| u))
+    }
+
+    /// [`Self::next`] d'une entrée déjà découpée : ses unités, toutes, comme [`units`] les rend.
+    pub fn next_units<'a>(&mut self, units: impl Iterator<Item = &'a [u8]>) -> Option<i32> {
         if matches!(self.state, PocKind::None) {
             return None;
         }
         let codec = self.cx.codec();
         let (mut pictures, mut ok, mut poc) = (0u32, true, None::<i32>);
-        for (_, u) in units(codec, au) {
+        for u in units {
             let t = unit_type(codec, u[0]);
-            if !(startcode::is_slice(codec, t) || param_kind(codec, t).is_some()) {
+            let slice = startcode::is_slice(codec, t);
+            if !(slice || param_kind(codec, t).is_some()) || (slice && continues(codec, u)) {
                 continue;
             }
-            let p = self.cx.parse(u, true, &mut Fast);
+            // L'en-tête d'une tranche tient presque toujours dans sa borne : ses données ne sont
+            // désemballées que s'il n'a pas suffi.
+            let head = if slice {
+                &u[..u.len().min(crate::MAX_SLICE_HEADER_BYTES)]
+            } else {
+                u
+            };
+            let mut p = self.cx.parse(head, head.len() == u.len(), &mut Fast);
+            if head.len() < u.len() && !header_done(&p) {
+                p = self.cx.parse(u, true, &mut Fast);
+            }
             if !picture_start(&p) {
                 continue;
             }

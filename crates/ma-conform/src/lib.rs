@@ -289,7 +289,8 @@ impl Checker {
         };
         self.level.picture(au);
         let mut all = ma_es::units(self.codec, au.bytes).map(|(_, u)| u);
-        let units = all.by_ref().take(MAX_AU_UNITS);
+        let cut: Vec<&[u8]> = all.by_ref().take(MAX_AU_UNITS).collect();
+        let units = cut.iter().copied();
         let mut read = match &mut self.stream {
             Stream::Avc(s) => {
                 // Une image à répéter ne compte que si aucun temps ne la date.
@@ -313,7 +314,13 @@ impl Checker {
             self.level.repeated();
         }
         if let Some(o) = &mut self.output {
-            o.entry(au, &read, &mut sink);
+            // Au-delà de la borne, les jeux de paramètres comptent encore pour les POC suivants.
+            let rest = if whole { None } else { Some(au.bytes) };
+            let rest = rest
+                .into_iter()
+                .flat_map(|b| ma_es::units(self.codec, b).skip(MAX_AU_UNITS));
+            let all = cut.iter().copied().chain(rest.map(|(_, u)| u));
+            o.entry(au, all, &read, &mut sink);
         }
         self.hdr.entry(self.codec, &read, &mut sink);
         if let Some(s) = &mut self.systems {

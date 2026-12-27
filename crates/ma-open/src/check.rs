@@ -34,7 +34,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use ma_conform::Enabled;
-use ma_core::{AuReadError, Cause, Codec, MessageSink};
+use ma_core::{AuReadError, Cause, Codec, Message, MessageSink};
 use ma_es::{AuFramer, EsEvent, FramerOptions, SyntaxLevel};
 use ma_io::{IoError, ReadAt};
 use ma_store::{
@@ -45,7 +45,7 @@ use ma_ts::{BytePos, EsMap, MAX_AU_BYTES, SyntaxEvents, TsSources, VideoIndex};
 
 use crate::conform::{self, Conform, Origin, Place, Read, Skipped};
 use crate::es_file::{ES_TRACK, EsAuSource, read_full};
-use crate::syntax::{SyntaxAccess, SyntaxError};
+use crate::syntax::{SyntaxAccess, SyntaxError, has_sets};
 
 /// Octets poussés au plus par appel au découpeur (comme l'indexation d'un ES brut) : sa file
 /// d'événements est vidée après chaque `push`.
@@ -119,6 +119,9 @@ enum Located {
 struct Entry {
     located: Located,
     cause: Option<Cause>,
+    /// Une perte a touché l'entrée, ou emporté des jeux de paramètres pas encore revenus : une faute
+    /// lue ici peut venir d'elle.
+    suspect: bool,
 }
 
 /// Entrée précédente d'une piste.
@@ -148,6 +151,11 @@ struct TrackPass<'a> {
     bases: Vec<u32>,
     /// Entrées illisibles, sans conformité pour les dire.
     skipped: Skipped,
+    /// Des jeux de paramètres ont pu être perdus ; vrai jusqu'à une entrée intacte qui les porte.
+    stale: bool,
+    /// Une entrée illisible est la cause de `stale` ; numéro du 1er paquet lu après elle.
+    unread: bool,
+    resumed_at: Option<u64>,
 }
 
 /// Cause de l'échec d'un contrôle (`RunStatus::Failed`, [`SyntaxAnalysis::failure`]).
@@ -408,8 +416,8 @@ impl Target {
     /// octets, quelle que soit sa taille, comme l'indexation qui n'a jamais l'AU entière ; elle
     /// n'est gardée entière dans `buf` que pour la conformité, et jusqu'à [`MAX_AU_BYTES`].
     ///
-    /// Une entrée que ses octets rendent illisible (`InvalidData`) est sautée ; seul un fichier
-    /// perdu arrête le contrôle.
+    /// Une entrée que ses octets rendent illisible (`InvalidData`) est sautée, si le fichier est
+    /// toujours celui de l'index ; seul un fichier perdu ou modifié arrête le contrôle.
     fn feed(
         &self,
         p: &mut TrackPass<'_>,
@@ -452,29 +460,45 @@ fn feed_ts(
     let mut map = EsMap::default();
     match index.read_entry(reader, pid, &au, buf, &mut map) {
         Ok(()) => {}
-        Err(IoError::InvalidData(_)) => return Ok(fed),
+        Err(IoError::InvalidData(_)) => {
+            // Le contenu n'est plus celui de l'index : fichier réécrit ?
+            if let Some(s) = sources.source(pid) {
+                s.check_file()?;
+            }
+            p.stale = true;
+            (p.unread, p.resumed_at) = (true, None);
+            return Ok(fed);
+        }
         Err(e) => return Err(e.into()),
     }
+    // Une perte entre deux entrées n'endommage que la 1re, alors qu'elle a pu emporter
+    // les premières unités de la 2e. Une entrée que l'indexation a écartée, ou d'un PID que la PMT ne
+    // déclarait plus, n'est pas dans l'index.
+    let lost = au.damaged
+        || p.before
+            .as_ref()
+            .is_some_and(|b| b.damaged || index.video_dropped_between(pid, b.start, start));
+    if lost {
+        p.stale = true;
+    } else if p.stale && has_sets(p.track.codec, buf) {
+        (p.stale, p.unread) = (false, false);
+    }
+    let after_skip = p
+        .unread
+        .then(|| *p.resumed_at.get_or_insert(au.packet_index));
     let cause = au
         .damaged
         .then(|| map.loss_packet())
         .flatten()
+        .or(after_skip)
         .map(Cause::loss);
     let entry = Entry {
         located: Located::Ts(map),
         cause,
+        suspect: lost || p.stale,
     };
     p.check.begin(i, entry, buf.len() as u64);
     p.check.feed(buf);
-    // Une perte entre deux entrées n'endommage que la 1re, alors qu'elle a pu emporter
-    // les premières unités de la 2e. Une entrée trop grande pour l'index n'y laisse
-    // qu'un vide ; un PID que la PMT ne déclare plus n'est pas indexé.
-    let lost = au.damaged
-        || p.before.as_ref().is_some_and(|b| {
-            b.damaged
-                || start.saturating_sub(b.end) > MAX_AU_BYTES as u64
-                || index.video_dropped_between(pid, b.start, start)
-        });
     fed.read = Some(Read {
         place: fed.place,
         dts: au.dts,
@@ -507,9 +531,13 @@ fn feed_es(
         .ok_or(missing(track, i))?;
     let size = au.end.saturating_sub(au.start);
     let keep = p.conform.is_some() && size <= MAX_AU_BYTES as u64;
+    // Octets que l'index n'a rattachés à aucune entrée.
+    let lost = p.before.as_ref().is_some_and(|b| au.start > b.end);
+    p.stale |= lost;
     let entry = Entry {
         located: Located::Es { start: au.start },
         cause: None,
+        suspect: p.stale,
     };
     p.check.begin(i, entry, size);
     let mut at = au.start;
@@ -530,6 +558,7 @@ fn feed_es(
         p.check.feed(&buf[from..]);
         at += n as u64;
     }
+    p.stale &= lost || !(keep && has_sets(p.track.codec, buf));
     let place = Place {
         offset: au.start,
         packet: None,
@@ -539,8 +568,7 @@ fn feed_es(
         dts: None,
         pts: None,
         random_access: None,
-        // Octets que l'index n'a rattachés à aucune entrée.
-        lost: p.before.as_ref().is_some_and(|b| au.start > b.end),
+        lost,
         new_time_base: false,
     };
     p.before = Some(Before {
@@ -581,6 +609,8 @@ struct TrackCheck {
     emitted: u64,
     out: Vec<ma_es::AuBoundary>,
     ev: Vec<EsEvent>,
+    /// Messages des entrées rattachées, et si l'entrée est suspecte ([`Entry::suspect`]).
+    ready: Vec<(Message, bool)>,
 }
 
 impl TrackCheck {
@@ -600,6 +630,7 @@ impl TrackCheck {
             emitted: 0,
             out: Vec::new(),
             ev: Vec::new(),
+            ready: Vec::new(),
         }
     }
 
@@ -665,6 +696,9 @@ impl TrackCheck {
             .filter(|p| p.end <= self.emitted)
         {
             self.events.attach(p.end, p.decode_idx, p.entry.cause);
+            let suspect = p.entry.suspect;
+            let new = self.events.take_messages().into_iter();
+            self.ready.extend(new.map(|m| (m, suspect)));
             self.attached = p.decode_idx + 1;
             self.next_attach += 1;
         }
@@ -687,8 +721,11 @@ impl TrackCheck {
 
     /// Envoie les messages prêts, avec leur verdict si la conformité en tire un.
     fn drain(&mut self, conform: Option<&Conform>, sink: &mut StoreSink) {
-        for m in self.events.take_messages() {
-            match conform.and_then(|c| c.of_syntax(&m)) {
+        // Ce qui reste dans la file n'est d'aucune entrée.
+        let others = self.events.take_messages().into_iter().map(|m| (m, true));
+        for (m, suspect) in self.ready.drain(..).chain(others) {
+            let judge = conform.filter(|_| !suspect);
+            match judge.and_then(|c| c.of_syntax(&m)) {
                 Some(v) => sink.push_with(m, v),
                 None => sink.push(m),
             }
@@ -956,8 +993,8 @@ impl SyntaxAnalysis {
     /// lisible au retour), ses messages partiels restent. Le fil s'arrête à l'entrée suivante,
     /// sans être attendu ([`SyntaxAnalysis::wait`]). Sans effet sur l'analyse de l'indexation.
     pub fn cancel(&self) {
-        let slot = lock(&self.job);
-        let Some(job) = slot.as_ref() else {
+        // Copie : `check_state`, `prefer` et `conformance` n'attendent pas l'écrivain avec nous.
+        let Some(job) = lock(&self.job).clone() else {
             return;
         };
         job.cancel.store(true, Ordering::SeqCst);
@@ -1167,6 +1204,9 @@ impl Walk<'_> {
             before: None,
             bases: self.target.bases(t),
             skipped: Skipped::default(),
+            stale: false,
+            unread: false,
+            resumed_at: None,
         };
         let r = self.entries(k, rank, &mut p, sink);
         if r.is_err()
@@ -1413,6 +1453,151 @@ mod tests {
         fn read_at(&self, _: u64, _: &mut [u8]) -> Result<usize, IoError> {
             Err(IoError::Modified)
         }
+    }
+
+    /// Lecteur d'un TS dont les lectures commencées dans `bad` rendent `InvalidData`.
+    struct Unreadable {
+        file: FileSource,
+        bad: std::ops::Range<u64>,
+    }
+
+    impl ReadAt for Unreadable {
+        fn len(&self) -> u64 {
+            self.file.len()
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+            if self.bad.contains(&offset) {
+                return Err(IoError::InvalidData("test"));
+            }
+            self.file.read_at(offset, buf)
+        }
+    }
+
+    /// Contrôle d'une copie de `h264_720p_closed` dont l'entrée `bad` est illisible ; `before` est
+    /// appelé entre l'indexation et le contrôle, avec le chemin de la copie.
+    fn check_unreadable(
+        bad: u32,
+        conformance: Option<Enabled>,
+        before: impl FnOnce(&std::path::Path),
+    ) -> (Arc<Store>, SyntaxAnalysis, Option<RunStatus>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.ts");
+        std::fs::copy(ma_testkit::corpus_file("h264_720p_closed"), &path).unwrap();
+        let (source, format, start) = ma_ts::probe(&path).unwrap();
+        let mut ts = ma_ts::TsFile::start(source, format, start, store());
+        ts.join().unwrap();
+        let au = ts.index().au(0x100, bad).unwrap().unwrap();
+        let reader = Unreadable {
+            file: FileSource::open(&path).unwrap(),
+            bad: au.start.packet_offset..au.end.packet_offset,
+        };
+        before(&path);
+        let sa = SyntaxAnalysis::ts(Launch::OnDemand, ts.sources(), Arc::new(reader));
+        sa.check_with(CheckOptions {
+            conformance,
+            first: None,
+        })
+        .unwrap();
+        let end = sa.wait(Duration::from_secs(60));
+        (Arc::clone(ts.index().store()), sa, end)
+    }
+
+    fn all_messages(store: &Store) -> Vec<ma_store::StoredMessage> {
+        let f = ma_store::MessageFilter::default();
+        store
+            .messages(&f, ma_store::PageFrom::Start, 10_000)
+            .unwrap()
+    }
+
+    /// Entrée d'un TS que ses octets rendent illisible : sautée et dite, avec ou sans conformité ;
+    /// le reste est contrôlé, et ce qui manque n'est pas reproché au flux.
+    #[ma_trace::covers("VCONF.ROBUST.01")]
+    #[test]
+    fn unreadable_ts_entry_is_skipped_and_said() {
+        for conformance in [None, Some(Enabled::default())] {
+            // L'entrée 0 porte les jeux de paramètres des suivantes.
+            for bad in [0, 10] {
+                let (store, sa, end) = check_unreadable(bad, conformance, |_| ());
+                assert_eq!(end, Some(RunStatus::Complete), "{:?}", sa.failure());
+                assert_eq!(sa.check_state(0x100), CheckState::Done);
+                let all = all_messages(&store);
+                let said: Vec<_> = all
+                    .iter()
+                    .filter(|m| m.id == "vid-pass-au-skipped")
+                    .collect();
+                assert_eq!(said.len(), 1, "{all:#?}");
+                assert_eq!(said[0].decode_idx, Some(bad));
+                assert!(
+                    said[0]
+                        .params
+                        .contains(&("count".into(), ma_core::Param::UInt(1)))
+                );
+                let accused: Vec<_> = all
+                    .iter()
+                    .filter(|m| m.id.starts_with("vid-") || m.id.starts_with("syn-"))
+                    .filter(|m| m.severity != ma_core::Severity::Info && m.cause.is_none())
+                    .collect();
+                assert!(accused.is_empty(), "entrée {bad} : {accused:#?}");
+            }
+        }
+    }
+
+    /// Fichier réécrit sur place depuis l'indexation : ses entrées ne sont pas « illisibles », le
+    /// contrôle échoue et le dit.
+    #[ma_trace::covers("VCONF.ROBUST.01")]
+    #[test]
+    fn rewritten_file_fails_the_check() {
+        for conformance in [None, Some(Enabled::default())] {
+            let (_, sa, end) = check_unreadable(10, conformance, |path| {
+                let data = std::fs::read(path).unwrap();
+                std::thread::sleep(Duration::from_millis(20));
+                std::fs::write(path, data).unwrap();
+            });
+            assert_eq!(end, Some(RunStatus::Failed));
+            assert!(
+                matches!(sa.failure(), Some(CheckError::Io(IoError::Modified))),
+                "{:?}",
+                sa.failure()
+            );
+        }
+    }
+
+    /// L'annulation attend l'écrivain ; lire l'état ou l'ordre pendant ce temps ne l'attend pas.
+    #[test]
+    fn state_is_readable_while_cancel_waits_for_the_writer() {
+        let (mut file, sa) = es_check();
+        file.join().unwrap();
+        sa.check().unwrap();
+        let hold = file.store().hold_writer().unwrap();
+        assert!(hold.wait_taken(Duration::from_secs(10)));
+        // Contrôle encore ouvert : rien ne peut être clos pendant la retenue.
+        let job = Arc::clone(lock(&sa.job).as_ref().unwrap());
+        *lock(&job.phase) = Phase::Running;
+        let sa = Arc::new(sa);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let canceller = {
+            let sa = Arc::clone(&sa);
+            std::thread::spawn(move || sa.cancel())
+        };
+        let t0 = Instant::now();
+        while !job.cancel.load(Ordering::SeqCst) {
+            assert!(t0.elapsed() < Duration::from_secs(10));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!canceller.is_finished());
+        let reader = {
+            let sa = Arc::clone(&sa);
+            std::thread::spawn(move || {
+                sa.prefer(ES_TRACK);
+                let _ = tx.send((sa.check_state(ES_TRACK), sa.conformance()));
+            })
+        };
+        let got = rx.recv_timeout(Duration::from_secs(5));
+        let _ = hold.release();
+        canceller.join().unwrap();
+        reader.join().unwrap();
+        assert!(got.is_ok(), "l'état a attendu l'écrivain");
     }
 
     #[test]

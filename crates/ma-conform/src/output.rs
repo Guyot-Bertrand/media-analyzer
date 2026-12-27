@@ -228,11 +228,18 @@ impl Output {
         self.field = None;
     }
 
-    pub fn entry(&mut self, au: &AuInput<'_>, e: &Entry, sink: &mut Sink<'_>) {
+    /// `units` : toutes les unités de l'entrée.
+    pub fn entry<'a>(
+        &mut self,
+        au: &AuInput<'_>,
+        units: impl Iterator<Item = &'a [u8]>,
+        e: &Entry,
+        sink: &mut Sink<'_>,
+    ) {
         if !sink.log.has(SubFamily::Output) {
             return;
         }
-        let poc = self.walker.next(au.bytes);
+        let poc = self.walker.next_units(units);
         if self.time.jumps(au) {
             self.forget();
         }

@@ -565,6 +565,9 @@ pub struct VideoIndex {
     segments: Vec<Segment>,
     /// Octets d'ES des entrées publiées.
     es_bytes: u64,
+    /// Positions, croissantes, des access units écartées de l'index (trop grandes, non situées) ; au
+    /// plus [`MAX_SKIPPED`] : tout ce qui suit la dernière est alors tenu pour incomplet.
+    skipped: Vec<u64>,
 }
 
 impl VideoIndex {
@@ -575,6 +578,7 @@ impl VideoIndex {
             frames: FrameIndex::new(u32::from(pid), RECORD_BYTES),
             segments: Vec::new(),
             es_bytes: 0,
+            skipped: Vec::new(),
         }
     }
 
@@ -637,6 +641,13 @@ impl VideoIndex {
     #[must_use]
     pub fn pending_bytes(&self) -> usize {
         self.frames.pending_bytes()
+    }
+
+    /// Des access units ont été écartées entre les offsets `from` et `to` compris.
+    fn skipped_between(&self, from: u64, to: u64) -> bool {
+        let i = self.skipped.partition_point(|&s| s < from);
+        self.skipped.get(i).is_some_and(|&s| s <= to)
+            || (self.skipped.len() == MAX_SKIPPED && i == MAX_SKIPPED)
     }
 
     /// Fusionne les segments touchés par un lot (le dernier connu peut continuer).
@@ -812,6 +823,9 @@ impl Declarations {
         }
     }
 }
+
+/// Positions d'access units écartées gardées par vidéo (512 Kio).
+const MAX_SKIPPED: usize = 1 << 16;
 
 /// Changements de descripteurs vidéo gardés au plus, tous PID confondus (quelques Mio).
 const MAX_DESCRIPTOR_CHANGES: usize = 1 << 16;
@@ -1096,11 +1110,17 @@ impl TsIndex {
         self.read().descriptors.only(pid, from, to)
     }
 
-    /// La PMT a cessé de déclarer le PID vidéo `pid` entre les offsets `from` et `to` compris (ou
-    /// rien ne dit le contraire) : des images de cette plage ont pu ne pas être indexées.
+    /// Des images de la vidéo `pid` manquent peut-être à l'index entre les offsets `from` et `to`
+    /// compris : la PMT a cessé de la déclarer, ou des access units ont été écartées (trop grandes,
+    /// non situées). Vrai aussi si rien ne dit le contraire.
     #[must_use]
     pub fn video_dropped_between(&self, pid: u16, from: u64, to: u64) -> bool {
-        self.read().descriptors.dropped(pid, from, to)
+        let sh = self.read();
+        sh.descriptors.dropped(pid, from, to)
+            || sh
+                .videos
+                .iter()
+                .any(|v| v.pid == pid && v.skipped_between(from, to))
     }
 
     /// PID vidéo indexés, dans l'ordre de leur apparition (y compris ceux retirés depuis).
@@ -1668,6 +1688,8 @@ struct Batch {
     by_pres: Vec<u32>,
     /// Segments touchés par le lot, dans l'ordre (le 1er peut continuer le dernier publié).
     segments: Vec<Segment>,
+    /// Positions des access units écartées depuis le lot précédent.
+    skipped: Vec<u64>,
 }
 
 impl Batch {
@@ -1874,6 +1896,10 @@ struct EntryBuilder {
     offset: Option<(u32, i64)>,
     /// Événements de syntaxe en attente de leur entrée (voir [`SyntaxEvents`]).
     events: SyntaxEvents,
+    /// Positions des access units écartées depuis le dernier lot ([`VideoIndex`]).
+    skipped: Vec<u64>,
+    /// Offset du dernier paquet de la dernière access unit reçue ou écartée.
+    last_end_offset: u64,
 }
 
 impl EntryBuilder {
@@ -1917,6 +1943,8 @@ impl EntryBuilder {
             last_pts,
             offset: None,
             events: SyntaxEvents::new(codec, u32::from(pid), Some(pid)),
+            skipped: Vec::new(),
+            last_end_offset: 0,
         }
     }
 
@@ -1926,7 +1954,16 @@ impl EntryBuilder {
             .saturating_add(u32::try_from(self.pending.len()).unwrap_or(u32::MAX))
     }
 
+    /// Access unit écartée, commencée à l'offset `at` s'il est connu.
+    fn skip(&mut self, at: Option<u64>) {
+        self.last_end_offset = at.unwrap_or(0).max(self.last_end_offset);
+        if self.skipped.len() < MAX_SKIPPED {
+            self.skipped.push(self.last_end_offset);
+        }
+    }
+
     fn push(&mut self, au: ResolvedAu, sink: &mut dyn MessageSink) {
+        self.last_end_offset = au.end.packet_offset;
         if let Some(first) = self.held.take() {
             if self.pairs(&first, &au) {
                 self.add(first, Some(au), sink);
@@ -2772,6 +2809,7 @@ impl EntryBuilder {
             records: batch.into_iter().map(|e| e.rec).collect(),
             by_pres,
             segments,
+            skipped: std::mem::take(&mut self.skipped),
         })
     }
 }
@@ -3038,10 +3076,13 @@ impl Track {
         if def.id == AU_TOO_LARGE.id {
             m = m.param("size", Param::UInt(size));
         }
-        if let Some(c) = self.chunk_at(b.start) {
-            m = m.at(c.pos.packet_offset);
+        let at = self.chunk_at(b.start).map(|c| c.pos.packet_offset);
+        if let Some(at) = at {
+            m = m.at(at);
         }
         sink.push(m);
+        // Position oubliée : la fin de l'entrée d'avant, entre elle et la suivante.
+        self.builder.skip(at);
         None
     }
 
@@ -3787,6 +3828,8 @@ impl<'o> Indexer<'o> {
             v.frames.push(&b.entries(first), &b.by_pres, &rows, done)?;
             v.es_bytes += b.records.iter().map(|r| u64::from(r.size)).sum::<u64>();
             v.extend_segments(&b.segments);
+            let room = MAX_SKIPPED - v.skipped.len();
+            v.skipped.extend(b.skipped.iter().take(room));
             outgoing.push((v.pid, first, rows));
             sh.generations.frames += 1;
         }
@@ -5021,6 +5064,11 @@ mod tests {
         r.unwrap();
         let pts: Vec<i64> = all(&idx, PID).iter().map(|(f, _)| f.pts).collect();
         assert_eq!(pts, [3600, 10800]);
+        // L'image écartée se voit entre ses voisines, et pas ailleurs.
+        let at = |i| idx.au(PID, i).unwrap().unwrap().start.packet_offset;
+        assert!(idx.video_dropped_between(PID, at(0), at(1)));
+        assert!(!idx.video_dropped_between(PID, at(0), at(0)));
+        assert!(!idx.video_dropped_between(PID, at(1), u64::MAX));
         let m: Vec<_> = sink
             .messages
             .iter()

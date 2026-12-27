@@ -82,6 +82,64 @@ fn idr(width_mbs: u32) -> Vec<u8> {
     [sets(width_mbs), slice(true, 0)].concat()
 }
 
+/// Délimiteur d'access unit.
+const AUD: [u8; 6] = [0, 0, 0, 1, 0x09, 0xF0];
+
+/// TS d'une vidéo H.264, monté PES par PES à 25 images par seconde.
+struct Mux {
+    packets: Vec<[u8; 188]>,
+    cc: u8,
+    psi: u8,
+    pictures: u64,
+}
+
+impl Mux {
+    const PID: u16 = 0x100;
+
+    fn new() -> Mux {
+        let mut m = Mux {
+            packets: Vec::new(),
+            cc: 0,
+            psi: 0,
+            pictures: 0,
+        };
+        m.tables(true);
+        m
+    }
+
+    /// PAT et PMT ; `video` : la PMT déclare la vidéo (sinon, une piste privée).
+    fn tables(&mut self, video: bool) {
+        use ma_ts::testutil::{pat, pmt, psi_packets};
+        let stream: (u8, u16, &[u8]) = if video {
+            (0x1B, Mux::PID, &[])
+        } else {
+            (0x06, 0x200, &[])
+        };
+        let table = pmt(1, self.psi, 0x1FFF, &[], &[stream]);
+        self.packets
+            .extend(psi_packets(0, &pat(1, 0, &[(1, 0x1000)]), self.psi));
+        self.packets.extend(psi_packets(0x1000, &table, self.psi));
+        self.psi += 1;
+    }
+
+    /// Image `au` ; `first` : octets d'ES du 1er paquet. Rend le rang de ce paquet.
+    fn picture(&mut self, au: &[u8], first: usize) -> usize {
+        use ma_ts::testutil::{pes_bytes, pes_packets};
+        let t = 90_000 + self.pictures * 3_600;
+        self.pictures += 1;
+        let pes = pes_bytes(Some(t + 3_600), Some(t), au);
+        let at = self.packets.len();
+        let new = pes_packets(Mux::PID, self.cc, &pes, pes.len() - au.len() + first);
+        self.cc = self.cc.wrapping_add(u8::try_from(new.len() % 16).unwrap());
+        self.packets.extend(new);
+        at
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        self.packets.concat()
+    }
+}
+
 // ------------------------------------------------------------------ ouverture
 
 fn write_temp(dir: &tempfile::TempDir, name: &str, data: &[u8]) -> PathBuf {
@@ -404,7 +462,14 @@ fn pmt_change_is_not_compared() {
 #[test]
 fn losses_are_not_faults() {
     let dir = tempfile::tempdir().unwrap();
+    let damaged = |media: &dyn MediaFile, run| {
+        let rows = media.store().unjudged(run, first_video(media)).unwrap();
+        rows.iter().filter(|r| r.why == "damaged").count()
+    };
     for name in ["h264_720p_closed", "hevc_hdr10", "mpeg2_576i_closed"] {
+        let media = open(&corpus_file(name));
+        let run = checked(media.as_ref(), options(Enabled::default()));
+        assert_eq!(damaged(media.as_ref(), run), 0, "{name}");
         let mut ts = std::fs::read(corpus_file(name)).unwrap();
         for step in [97, 389, 1_201] {
             let mut n = 0;
@@ -428,6 +493,8 @@ fn losses_are_not_faults() {
                 .filter(|m| m.severity != Severity::Info)
                 .collect();
             assert!(bad.is_empty(), "{name}, un paquet sur {step} : {bad:#?}");
+            // Les règles que la perte fait taire ne passent pas pour tenues.
+            assert!(damaged(media.as_ref(), run) > 0, "{name}, {step}");
             // Une faute de syntaxe due à la perte reste un message, jamais un verdict sur un fait.
             let rows = media.store().verdicts(run, first_video(media.as_ref()));
             let rows = rows.unwrap();
@@ -566,6 +633,147 @@ fn lost_hdr_metadata_is_not_missing_metadata() {
     let rows = rows.unwrap();
     let why = rows.iter().find(|r| r.rule == rule).map(|r| r.why.as_str());
     assert_eq!(why, Some("damaged"), "{rows:#?}");
+}
+
+/// SPS à cheval sur deux paquets, le second perdu : les octets recollés font un autre SPS, lisible
+/// et faux (niveau 1.0). La séquence qu'il ouvre n'est pas jugée sur lui, et c'est dit.
+#[covers("VCONF.CLEAN.01")]
+#[test]
+fn sps_forged_by_a_loss_is_not_judged() {
+    let dir = tempfile::tempdir().unwrap();
+    let all = sets(40);
+    let pps = all
+        .windows(5)
+        .position(|w| w == [0, 0, 0, 1, 0x68])
+        .unwrap();
+    let (sps, pps) = all.split_at(pps);
+    let sei = |size: usize| {
+        let mut v = vec![0, 0, 0, 1, 0x06, 0x05, u8::try_from(size).unwrap()];
+        v.resize(7 + size, 0xAA);
+        v
+    };
+    // 1er paquet : 165 octets d'ES, jusqu'à `profile_idc` et les contraintes (7 octets de SPS).
+    let mut au = AUD.to_vec();
+    au.extend(sei(165 - 6 - 7 - 7 - 1));
+    au.push(0x80);
+    au.extend(sps);
+    assert_eq!(au.len(), 165 - 7 + sps.len());
+    au.extend(pps);
+    // 2e paquet, perdu : fin du SPS, PPS, début d'une SEI. Le 3e commence dans cette SEI par ce
+    // qui se lit, recollé, comme la fin d'un SPS de niveau 1.0.
+    let left = 165 + 184 - au.len();
+    let mut long = sei(left - 7 + sps.len() - 7);
+    long.truncate(left);
+    au.extend(long);
+    au.push(10);
+    au.extend(&sps[8..]);
+    au.extend(slice(true, 0));
+    let build = |lose: bool| {
+        let mut m = Mux::new();
+        m.picture(&[&AUD[..], &idr(40)].concat(), 165);
+        for i in 1..10 {
+            m.picture(&[&AUD[..], &slice(false, i)].concat(), 165);
+        }
+        let at = m.picture(&au, 165);
+        for i in 1..10 {
+            m.picture(&[&AUD[..], &slice(false, i)].concat(), 165);
+        }
+        if lose {
+            m.packets.remove(at + 1);
+        }
+        m.bytes()
+    };
+    let run = |name: &str, lose| {
+        let media = open(&write_temp(&dir, name, &build(lose)));
+        let run = checked(media.as_ref(), options(Enabled::default()));
+        let video = first_video(media.as_ref());
+        let seqs = media.syntax(video).unwrap().sequences(&|| false).unwrap();
+        let ids: Vec<_> = messages(media.store(), Family::Video)
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        let rows = media.store().unjudged(run, video).unwrap();
+        let of = |r: &&ma_store::UnjudgedRow| r.rule == "vid-level-size" && r.why == "damaged";
+        (
+            seqs.list.len(),
+            ids,
+            rows.iter().filter(of).map(|r| r.seq).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(run("whole.ts", false), (1, vec![], vec![]));
+    assert_eq!(run("lost.ts", true), (2, vec![], vec![1]));
+}
+
+/// Le paquet de l'AUD est perdu : la perte abîme l'image d'avant dans l'index, mais c'est la
+/// suivante qui n'a plus d'AUD. Elle n'en est pas accusée, et une faute de syntaxe lue dans cette
+/// image n'a pas de verdict.
+#[covers("VCONF.CLEAN.01", "SHEET.VERDICT.01")]
+#[test]
+fn loss_between_two_pictures_is_not_a_fault() {
+    let dir = tempfile::tempdir().unwrap();
+    // `reserved_zero_2bits` à 1 dans le SPS de la 2e IDR.
+    let mut sick = idr(20);
+    sick[6] |= 1;
+    let build = |lose: bool| {
+        let mut m = Mux::new();
+        let mut lost = 0;
+        for i in 0..30 {
+            let au = match i {
+                0 => idr(20),
+                15 => sick.clone(),
+                _ => slice(false, i % 15),
+            };
+            let at = m.picture(&[&AUD[..], &au].concat(), AUD.len());
+            if i == 15 {
+                lost = at;
+            }
+        }
+        if lose {
+            m.packets.remove(lost);
+        }
+        m.bytes()
+    };
+    let run = |name: &str, lose| {
+        let media = open(&write_temp(&dir, name, &build(lose)));
+        let run = checked(media.as_ref(), options(Enabled::default()));
+        let said = messages(media.store(), Family::Syntax);
+        let faults = said.iter().filter(|m| m.id == "syn-h264-sps-reserved-zero");
+        let ids: Vec<_> = messages(media.store(), Family::Video)
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        let rows = media.store().verdicts(run, first_video(media.as_ref()));
+        (faults.count(), ids, rows.unwrap().len())
+    };
+    assert_eq!(run("whole.ts", false), (1, vec![], 1));
+    assert_eq!(run("lost.ts", true), (1, vec![], 0));
+}
+
+/// Image ni indexée ni lue, car la PMT ne déclarait plus la vidéo : ce qui la suit n'est pas jugé
+/// sur ce qui la précédait.
+#[covers("VCONF.CLEAN.01")]
+#[test]
+fn pictures_of_an_undeclared_pid_are_a_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mux::new();
+    let p = |i| [&AUD[..], &slice(false, i)].concat();
+    let key = [&AUD[..], &idr(20)].concat();
+    m.picture(&key, 165);
+    (1..4).for_each(|i| {
+        m.picture(&p(i), 165);
+    });
+    m.tables(false);
+    m.picture(&key, 165);
+    m.tables(true);
+    (1..10).for_each(|i| {
+        m.picture(&p(i), 165);
+    });
+    let media = open(&write_temp(&dir, "back.ts", &m.bytes()));
+    let run = checked(media.as_ref(), options(Enabled::default()));
+    let found = messages(media.store(), Family::Video);
+    assert!(found.is_empty(), "{found:#?}");
+    let rows = media.store().unjudged(run, first_video(media.as_ref()));
+    assert!(rows.unwrap().iter().any(|r| r.why == "damaged"));
 }
 
 // ------------------------------------------------------------------ ordre et état
@@ -741,6 +949,24 @@ fn oversized_au_skipped_and_said() {
     assert!(skipped.contains(&(0, "vid-order-aud".to_owned())));
     assert!(skipped.iter().all(|r| r.0 == 0), "{skipped:?}");
     assert!(!skipped.iter().any(|r| r.1.starts_with("vid-sys-")));
+}
+
+/// IDR trop grande, sautée : les images qui la suivent ne sont pas comparées à celles qui la
+/// précèdent, dont elles reprennent les POC.
+#[covers("VCONF.ROBUST.01")]
+#[test]
+fn pictures_after_a_skipped_idr_are_not_compared() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut es = [idr(20), slice(false, 1), slice(false, 2), idr(20)].concat();
+    es.extend(std::iter::repeat_n(0xFF_u8, 33 << 20));
+    es.extend((1..5).flat_map(|i| slice(false, i)));
+    let media = open(&write_temp(&dir, "big.h264", &es));
+    checked(media.as_ref(), options(Enabled::default()));
+    let ids: Vec<_> = messages(media.store(), Family::Video)
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(ids, ["vid-pass-au-skipped"]);
 }
 
 /// Au-delà de `MAX_SEQUENCES`, les images ne se rattachent plus à une séquence connue : elles ne
