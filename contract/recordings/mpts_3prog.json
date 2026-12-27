@@ -1720,7 +1720,22 @@
                         "children": [34, 34],
                         "fault": null,
                         "idx": [],
-                        "interp": null,
+                        "interp": {
+                          "message": {
+                            "id": "syn-cropped-size",
+                            "params": [
+                              [
+                                "width",
+                                {"type": "int", "value": 640}
+                              ],
+                              [
+                                "height",
+                                {"type": "int", "value": 360}
+                              ]
+                            ]
+                          },
+                          "type": "msg"
+                        },
                         "more_faults": [],
                         "name": "frame_crop_bottom_offset",
                         "severity": null,
@@ -3018,7 +3033,22 @@
                     "children": [34, 34],
                     "fault": null,
                     "idx": [],
-                    "interp": null,
+                    "interp": {
+                      "message": {
+                        "id": "syn-cropped-size",
+                        "params": [
+                          [
+                            "width",
+                            {"type": "int", "value": 640}
+                          ],
+                          [
+                            "height",
+                            {"type": "int", "value": 360}
+                          ]
+                        ]
+                      },
+                      "type": "msg"
+                    },
                     "more_faults": [],
                     "name": "frame_crop_bottom_offset",
                     "severity": null,
@@ -4994,7 +5024,22 @@
                         "children": [34, 34],
                         "fault": null,
                         "idx": [],
-                        "interp": null,
+                        "interp": {
+                          "message": {
+                            "id": "syn-cropped-size",
+                            "params": [
+                              [
+                                "width",
+                                {"type": "int", "value": 640}
+                              ],
+                              [
+                                "height",
+                                {"type": "int", "value": 360}
+                              ]
+                            ]
+                          },
+                          "type": "msg"
+                        },
                         "more_faults": [],
                         "name": "frame_crop_bottom_offset",
                         "severity": null,
@@ -7803,7 +7848,22 @@
                         "children": [34, 34],
                         "fault": null,
                         "idx": [],
-                        "interp": null,
+                        "interp": {
+                          "message": {
+                            "id": "syn-cropped-size",
+                            "params": [
+                              [
+                                "width",
+                                {"type": "int", "value": 640}
+                              ],
+                              [
+                                "height",
+                                {"type": "int", "value": 360}
+                              ]
+                            ]
+                          },
+                          "type": "msg"
+                        },
                         "more_faults": [],
                         "name": "frame_crop_bottom_offset",
                         "severity": null,
@@ -9101,7 +9161,22 @@
                     "children": [34, 34],
                     "fault": null,
                     "idx": [],
-                    "interp": null,
+                    "interp": {
+                      "message": {
+                        "id": "syn-cropped-size",
+                        "params": [
+                          [
+                            "width",
+                            {"type": "int", "value": 640}
+                          ],
+                          [
+                            "height",
+                            {"type": "int", "value": 360}
+                          ]
+                        ]
+                      },
+                      "type": "msg"
+                    },
                     "more_faults": [],
                     "name": "frame_crop_bottom_offset",
                     "severity": null,
@@ -11077,7 +11152,22 @@
                         "children": [34, 34],
                         "fault": null,
                         "idx": [],
-                        "interp": null,
+                        "interp": {
+                          "message": {
+                            "id": "syn-cropped-size",
+                            "params": [
+                              [
+                                "width",
+                                {"type": "int", "value": 640}
+                              ],
+                              [
+                                "height",
+                                {"type": "int", "value": 360}
+                              ]
+                            ]
+                          },
+                          "type": "msg"
+                        },
                         "more_faults": [],
                         "name": "frame_crop_bottom_offset",
                         "severity": null,
@@ -13886,7 +13976,22 @@
                         "children": [34, 34],
                         "fault": null,
                         "idx": [],
-                        "interp": null,
+                        "interp": {
+                          "message": {
+                            "id": "syn-cropped-size",
+                            "params": [
+                              [
+                                "width",
+                                {"type": "int", "value": 640}
+                              ],
+                              [
+                                "height",
+                                {"type": "int", "value": 360}
+                              ]
+                            ]
+                          },
+                          "type": "msg"
+                        },
                         "more_faults": [],
                         "name": "frame_crop_bottom_offset",
                         "severity": null,
@@ -15184,7 +15289,22 @@
                     "children": [34, 34],
                     "fault": null,
                     "idx": [],
-                    "interp": null,
+                    "interp": {
+                      "message": {
+                        "id": "syn-cropped-size",
+                        "params": [
+                          [
+                            "width",
+                            {"type": "int", "value": 640}
+                          ],
+                          [
+                            "height",
+                            {"type": "int", "value": 360}
+                          ]
+                        ]
+                      },
+                      "type": "msg"
+                    },
                     "more_faults": [],
                     "name": "frame_crop_bottom_offset",
                     "severity": null,
@@ -17160,7 +17280,22 @@
                         "children": [34, 34],
                         "fault": null,
                         "idx": [],
-                        "interp": null,
+                        "interp": {
+                          "message": {
+                            "id": "syn-cropped-size",
+                            "params": [
+                              [
+                                "width",
+                                {"type": "int", "value": 640}
+                              ],
+                              [
+                                "height",
+                                {"type": "int", "value": 360}
+                              ]
+                            ]
+                          },
+                          "type": "msg"
+                        },
                         "more_faults": [],
                         "name": "frame_crop_bottom_offset",
                         "severity": null,

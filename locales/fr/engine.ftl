@@ -170,12 +170,68 @@ syn-not-interpretable = Slice non interprétable : jeu de paramètres { $value
 # Syntaxe vidéo : interprétations communes (ma-bits)
 syn-level = { $major }.{ $minor }
 syn-ratio = { $num }:{ $den }
-syn-rate = { $num }/{ $den }
+syn-rate = { $num }/{ $den } Hz
 syn-reserved = réservé
 syn-unspecified = non spécifié
 syn-dovi-rpu = non spécifié par la norme, Dolby Vision probable (métadonnées RPU)
 syn-dovi-el = non spécifié par la norme, Dolby Vision probable (couche d'amélioration)
 syn-t35-unknown-provider = fournisseur inconnu
+
+# Syntaxe vidéo : valeurs dérivées, avec leur unité (ma-bits)
+syn-mbps = { $value } Mb/s
+syn-mbps-frac = { $value },{ NUMBER($frac, minimumIntegerDigits: 3, useGrouping: 0) } Mb/s
+syn-mbit = { $value } Mbit
+syn-mbit-frac = { $value },{ NUMBER($frac, minimumIntegerDigits: 3, useGrouping: 0) } Mbit
+syn-cpb = { $value } Mbit ({ $seconds },{ NUMBER($millis, minimumIntegerDigits: 3, useGrouping: 0) } s)
+syn-cpb-frac = { $value },{ NUMBER($frac, minimumIntegerDigits: 3, useGrouping: 0) } Mbit ({ $seconds },{ NUMBER($millis, minimumIntegerDigits: 3, useGrouping: 0) } s)
+syn-ms = { $value } ms
+syn-ms-frac = { $value },{ NUMBER($frac, minimumIntegerDigits: 3, useGrouping: 0) } ms
+syn-luminance = { $value } cd/m²
+syn-luminance-frac = { $value },{ NUMBER($frac, minimumIntegerDigits: 4, useGrouping: 0) } cd/m²
+syn-chromaticity = { $value },{ NUMBER($frac, minimumIntegerDigits: 5, useGrouping: 0) }
+syn-cropped-size = image recadrée : { NUMBER($width, useGrouping: 0) } × { NUMBER($height, useGrouping: 0) }
+
+# Syntaxe vidéo : champs énumérés (ma-bits)
+syn-pic-struct-frame = image progressive
+syn-pic-struct-top = champ supérieur
+syn-pic-struct-bottom = champ inférieur
+syn-pic-struct-top-bottom = champ supérieur puis inférieur
+syn-pic-struct-bottom-top = champ inférieur puis supérieur
+syn-pic-struct-top-bottom-top = supérieur, inférieur, supérieur répété
+syn-pic-struct-bottom-top-bottom = inférieur, supérieur, inférieur répété
+syn-pic-struct-doubling = image doublée
+syn-pic-struct-tripling = image triplée
+syn-pic-struct-top-prev-bottom = champ supérieur apparié au champ inférieur précédent
+syn-pic-struct-bottom-prev-top = champ inférieur apparié au champ supérieur précédent
+syn-pic-struct-top-next-bottom = champ supérieur apparié au champ inférieur suivant
+syn-pic-struct-bottom-next-top = champ inférieur apparié au champ supérieur suivant
+syn-afd-box-16-9-top = bandes, image 16:9 en haut
+syn-afd-box-14-9-top = bandes, image 14:9 en haut
+syn-afd-box-wider-16-9 = bandes, image plus large que 16:9, centrée
+syn-afd-as-coded = format actif identique à l'image codée
+syn-afd-4-3 = 4:3 centré
+syn-afd-16-9 = 16:9 centré
+syn-afd-14-9 = 14:9 centré
+syn-afd-4-3-sp-14-9 = 4:3, zone protégée 14:9
+syn-afd-16-9-sp-14-9 = 16:9, zone protégée 14:9
+syn-afd-16-9-sp-4-3 = 16:9, zone protégée 4:3
+syn-afd-undefined = non défini
+syn-chroma-loc-left = à gauche
+syn-chroma-loc-center = au centre
+syn-chroma-loc-top-left = en haut à gauche
+syn-chroma-loc-top = en haut
+syn-chroma-loc-bottom-left = en bas à gauche
+syn-chroma-loc-bottom = en bas
+syn-counting-no-drop-no-offset = sans saut d'images ni time_offset
+syn-counting-no-drop = sans saut d'images
+syn-counting-drop-zero = saut du compte 0
+syn-counting-drop-max = saut du dernier compte
+syn-counting-drop-two = saut des comptes 0 et 1 (drop frame)
+syn-counting-drop-individual = saut non spécifié de comptes isolés
+syn-counting-drop-unspecified = saut non spécifié d'un nombre quelconque de comptes
+syn-scan-progressive = progressif
+syn-scan-interlaced = entrelacé
+syn-scan-unknown = inconnu
 
 # Syntaxe vidéo : règles H.264 (ma-h264)
 syn-h264-forbidden-zero-bit = forbidden_zero_bit vaut { $value } au lieu de 0 ({ $clause }).

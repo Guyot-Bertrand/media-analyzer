@@ -65,7 +65,7 @@ pub fn seq_info(sps: &Sps, vps: Option<&Vps>) -> SeqInfo {
     )
     .unwrap_or(Interp::Msg(Label {
         id: RESERVED.id,
-        args: [0, 0],
+        args: [0, 0, 0, 0],
     }));
     let ctb = (4..=6)
         .contains(&sps.log2_ctb)
@@ -137,7 +137,7 @@ mod tests {
             s.level,
             Some(Interp::Msg(Label {
                 id: "syn-level",
-                args: [5, 1]
+                args: [5, 1, 0, 0]
             }))
         );
         assert_eq!(s.tier, Some(Interp::Name("Main")));

@@ -3,7 +3,12 @@
 //! dans `picture`), extensions listées sans détail, fin de séquence.
 
 use crate::{Baseline, Context, Place, Sequence, Unit, labels, picture, rules, sat8, sat16, tail};
+use ma_bits::labels::{
+    bit_rate, bit_size, colour_primaries, cropped_size, matrix_coefficients,
+    transfer_characteristics,
+};
 use ma_bits::{BitError, Recorder, Rule, Syntax};
+use ma_core::Interp;
 
 /// `marker_bit` : faute `rule` (variante de clause de l'emplacement) s'il vaut 0.
 pub(crate) fn marker<R: Recorder>(
@@ -265,11 +270,19 @@ fn sequence_extension<R: Recorder>(
     });
     let br = u32::try_from(s.u("bit_rate_extension", 12)?).unwrap_or(0);
     update(ctx, |q| q.bit_rate = (br << 18) | (q.bit_rate & 0x3_FFFF));
+    // Débit complet, en unités de 400 bits/s.
+    if let Some(q) = ctx.seq.as_ref() {
+        s.interp(bit_rate(u64::from(q.bit_rate) * 400));
+    }
     marker(s, &rules::MARKER_BIT_SEQ_EXT)?;
     let vbv = u32::try_from(s.u("vbv_buffer_size_extension", 8)?).unwrap_or(0);
     update(ctx, |q| {
         q.vbv_buffer_size = (vbv << 24) | (q.vbv_buffer_size & 0xFF_FFFF);
     });
+    // Taille complète du tampon, déjà en bits.
+    if let Some(q) = ctx.seq.as_ref() {
+        s.interp(bit_size(u64::from(q.vbv_buffer_size)));
+    }
     let low_delay = s.flag("low_delay")?;
     update(ctx, |q| q.low_delay = Some(low_delay));
     let rate_n = sat8(s.u("frame_rate_extension_n", 2)?);
@@ -287,12 +300,16 @@ fn display_extension<R: Recorder>(
     s.interp(labels::video_format(f));
     let mut colours = [None; 3];
     if s.flag("colour_description")? {
-        for (out, name) in colours.iter_mut().zip([
-            "colour_primaries",
-            "transfer_characteristics",
-            "matrix_coefficients",
-        ]) {
-            *out = Some(sat8(s.u(name, 8)?));
+        type Table = fn(u8) -> Interp;
+        let fields: [(&'static str, Table); 3] = [
+            ("colour_primaries", colour_primaries),
+            ("transfer_characteristics", transfer_characteristics),
+            ("matrix_coefficients", matrix_coefficients),
+        ];
+        for (out, (name, table)) in colours.iter_mut().zip(fields) {
+            let code = sat8(s.u(name, 8)?);
+            s.interp(table(code));
+            *out = Some(code);
         }
     }
     update(ctx, |q| {
@@ -306,6 +323,7 @@ fn display_extension<R: Recorder>(
     let w = sat16(s.u("display_horizontal_size", 14)?);
     marker(s, &rules::MARKER_BIT_DISPLAY)?;
     let h = sat16(s.u("display_vertical_size", 14)?);
+    s.interp(cropped_size(u64::from(w), u64::from(h)));
     update(ctx, |q| q.display_size = Some((w, h)));
     tail(s)
 }

@@ -481,7 +481,7 @@ fn sps_reference_fields() {
         lvl.interp,
         Some(Interp::Msg(Label {
             id: "syn-level",
-            args: [4, 0]
+            args: [4, 0, 0, 0]
         }))
     );
     assert_eq!(
@@ -785,7 +785,7 @@ fn sps_with_vui_hrd_and_scaling_lists_is_read_whole() {
         leaf(&nodes, "time_scale").interp,
         Some(Interp::Msg(Label {
             id: "syn-rate",
-            args: [50, 2]
+            args: [50, 2, 0, 0]
         }))
     );
     assert_eq!(nodes[0].bit_len, 8 * bytes.len() as u64);
@@ -1363,7 +1363,7 @@ fn rule_vui_aspect_ratio() {
         leaf(&nodes, "aspect_ratio_idc").interp,
         Some(Interp::Msg(Label {
             id: "syn-reserved",
-            args: [0, 0]
+            args: [0, 0, 0, 0]
         }))
     );
     assert_eq!(c.sps(0).unwrap().vui.as_ref().unwrap().sar, None);

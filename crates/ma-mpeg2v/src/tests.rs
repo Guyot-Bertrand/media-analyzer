@@ -72,7 +72,10 @@ fn leaf_bits(nodes: &[SyntaxNode]) -> u64 {
 
 #[allow(clippy::unnecessary_wraps)] // comparé à `SyntaxNode::interp`
 fn ratio(id: &'static str, n: i64, d: i64) -> Option<Interp> {
-    Some(Interp::Msg(Label { id, args: [n, d] }))
+    Some(Interp::Msg(Label {
+        id,
+        args: [n, d, 0, 0],
+    }))
 }
 
 /// Unité propre : lue en entier, sans faute, feuilles couvrant l'unité.

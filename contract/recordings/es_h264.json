@@ -1922,7 +1922,22 @@
                         "children": [30, 30],
                         "fault": null,
                         "idx": [],
-                        "interp": null,
+                        "interp": {
+                          "message": {
+                            "id": "syn-cropped-size",
+                            "params": [
+                              [
+                                "width",
+                                {"type": "int", "value": 1280}
+                              ],
+                              [
+                                "height",
+                                {"type": "int", "value": 720}
+                              ]
+                            ]
+                          },
+                          "type": "msg"
+                        },
                         "more_faults": [],
                         "name": "frame_cropping_flag",
                         "severity": null,
@@ -3220,7 +3235,22 @@
                     "children": [30, 30],
                     "fault": null,
                     "idx": [],
-                    "interp": null,
+                    "interp": {
+                      "message": {
+                        "id": "syn-cropped-size",
+                        "params": [
+                          [
+                            "width",
+                            {"type": "int", "value": 1280}
+                          ],
+                          [
+                            "height",
+                            {"type": "int", "value": 720}
+                          ]
+                        ]
+                      },
+                      "type": "msg"
+                    },
                     "more_faults": [],
                     "name": "frame_cropping_flag",
                     "severity": null,
@@ -5266,7 +5296,22 @@
                         "children": [30, 30],
                         "fault": null,
                         "idx": [],
-                        "interp": null,
+                        "interp": {
+                          "message": {
+                            "id": "syn-cropped-size",
+                            "params": [
+                              [
+                                "width",
+                                {"type": "int", "value": 1280}
+                              ],
+                              [
+                                "height",
+                                {"type": "int", "value": 720}
+                              ]
+                            ]
+                          },
+                          "type": "msg"
+                        },
                         "more_faults": [],
                         "name": "frame_cropping_flag",
                         "severity": null,

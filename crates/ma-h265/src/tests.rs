@@ -164,7 +164,7 @@ fn vps_sps_pps_main10_fields() {
         lvl.interp,
         Some(Interp::Msg(Label {
             id: "syn-level",
-            args: [5, 1]
+            args: [5, 1, 0, 0]
         }))
     );
     assert_eq!(
@@ -328,7 +328,7 @@ fn sps_with_vui_hrd_scaling_pcm_and_long_term_is_read_whole() {
         leaf(&nodes, "sub_layer_level_idc").interp,
         Some(Interp::Msg(Label {
             id: "syn-level",
-            args: [4, 0]
+            args: [4, 0, 0, 0]
         }))
     );
     assert_eq!(names(&nodes, "sps_max_dec_pic_buffering_minus1"), 1);
@@ -354,7 +354,7 @@ fn sps_with_vui_hrd_scaling_pcm_and_long_term_is_read_whole() {
         leaf(&nodes, "vui_time_scale").interp,
         Some(Interp::Msg(Label {
             id: "syn-rate",
-            args: [60000, 1001]
+            args: [60000, 1001, 0, 0]
         }))
     );
     assert_eq!(
@@ -585,7 +585,7 @@ fn vps_with_layer_sets_timing_hrd_and_extension() {
         leaf(&nodes, "vps_time_scale").interp,
         Some(Interp::Msg(Label {
             id: "syn-rate",
-            args: [50, 1]
+            args: [50, 1, 0, 0]
         }))
     );
     assert_eq!(nodes[0].bit_len, 8 * bytes.len() as u64);

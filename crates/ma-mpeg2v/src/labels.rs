@@ -2,7 +2,8 @@
 //! `ma-bits` (rapport, fréquence, réservé) et messages propres (`picture_structure`).
 
 use ma_bits::labels::msg;
-use ma_bits::rules::{RATE, RATIO, RESERVED, UNSPECIFIED};
+pub use ma_bits::labels::video_format;
+use ma_bits::rules::{RATE, RATIO, RESERVED};
 use ma_core::{Interp, MsgDef};
 
 fn reserved() -> Interp {
@@ -147,19 +148,6 @@ pub fn picture_structure(v: u8) -> Interp {
         1 => msg(TOP_FIELD, [0, 0]),
         2 => msg(BOTTOM_FIELD, [0, 0]),
         3 => msg(FRAME_PICTURE, [0, 0]),
-        _ => reserved(),
-    }
-}
-
-/// `video_format` (table 6-6).
-pub fn video_format(v: u8) -> Interp {
-    match v {
-        0 => Interp::Name("Component"),
-        1 => Interp::Name("PAL"),
-        2 => Interp::Name("NTSC"),
-        3 => Interp::Name("SECAM"),
-        4 => Interp::Name("MAC"),
-        5 => msg(UNSPECIFIED, [0, 0]),
         _ => reserved(),
     }
 }

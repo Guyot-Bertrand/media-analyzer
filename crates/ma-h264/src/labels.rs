@@ -119,9 +119,13 @@ pub fn sei_payload_type(t: u32) -> Option<&'static str> {
         23 => "tone_mapping_info",
         45 => "frame_packing_arrangement",
         47 => "display_orientation",
+        56 => "green_metadata",
         137 => "mastering_display_colour_volume",
+        142 => "colour_remapping_info",
         144 => "content_light_level_info",
         147 => "alternative_transfer_characteristics",
+        148 => "ambient_viewing_environment",
+        149 => "content_colour_volume",
         _ => return None,
     })
 }
@@ -130,10 +134,10 @@ pub fn sei_payload_type(t: u32) -> Option<&'static str> {
 mod tests {
     use super::*;
 
-    fn label(i: Interp) -> (&'static str, [i64; 2]) {
+    fn label(i: Interp) -> (&'static str, [i64; 4]) {
         match i {
             Interp::Msg(l) => (l.id, l.args),
-            Interp::Name(n) => (n, [0, 0]),
+            Interp::Name(n) => (n, [0; 4]),
         }
     }
 
@@ -159,12 +163,12 @@ mod tests {
 
     #[test]
     fn levels_and_1b() {
-        assert_eq!(label(level(40, 100, 0)), ("syn-level", [4, 0]));
-        assert_eq!(label(level(31, 100, 0)), ("syn-level", [3, 1]));
+        assert_eq!(label(level(40, 100, 0)), ("syn-level", [4, 0, 0, 0]));
+        assert_eq!(label(level(31, 100, 0)), ("syn-level", [3, 1, 0, 0]));
         assert_eq!(level(9, 100, 0), Interp::Name("1b"));
         assert_eq!(level(11, 66, 0x10), Interp::Name("1b"));
-        assert_eq!(label(level(11, 100, 0x10)), ("syn-level", [1, 1]));
-        assert_eq!(label(level(11, 66, 0)), ("syn-level", [1, 1]));
+        assert_eq!(label(level(11, 100, 0x10)), ("syn-level", [1, 1, 0, 0]));
+        assert_eq!(label(level(11, 66, 0)), ("syn-level", [1, 1, 0, 0]));
     }
 
     #[test]
@@ -185,9 +189,9 @@ mod tests {
         assert_eq!(chroma_format(3), Some(Interp::Name("4:4:4")));
         assert_eq!(chroma_format(4), None);
         assert_eq!(label(aspect_ratio(0)).0, "syn-unspecified");
-        assert_eq!(label(aspect_ratio(1)), ("syn-ratio", [1, 1]));
-        assert_eq!(label(aspect_ratio(13)), ("syn-ratio", [160, 99]));
-        assert_eq!(label(aspect_ratio(16)), ("syn-ratio", [2, 1]));
+        assert_eq!(label(aspect_ratio(1)), ("syn-ratio", [1, 1, 0, 0]));
+        assert_eq!(label(aspect_ratio(13)), ("syn-ratio", [160, 99, 0, 0]));
+        assert_eq!(label(aspect_ratio(16)), ("syn-ratio", [2, 1, 0, 0]));
         assert_eq!(label(aspect_ratio(17)).0, "syn-reserved");
         assert_eq!(label(aspect_ratio(254)).0, "syn-reserved");
         assert_eq!(aspect_ratio(255), Interp::Name("Extended_SAR"));
@@ -204,6 +208,6 @@ mod tests {
         assert_eq!(sei_payload_type(144), Some("content_light_level_info"));
         assert_eq!(sei_payload_type(24), None);
         let named = (0..=255).filter(|&t| sei_payload_type(t).is_some()).count();
-        assert_eq!(named, 29);
+        assert_eq!(named, 33);
     }
 }

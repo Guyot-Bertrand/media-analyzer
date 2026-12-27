@@ -3161,7 +3161,22 @@
                         "children": [60, 60],
                         "fault": null,
                         "idx": [],
-                        "interp": null,
+                        "interp": {
+                          "message": {
+                            "id": "syn-cropped-size",
+                            "params": [
+                              [
+                                "width",
+                                {"type": "int", "value": 1280}
+                              ],
+                              [
+                                "height",
+                                {"type": "int", "value": 720}
+                              ]
+                            ]
+                          },
+                          "type": "msg"
+                        },
                         "more_faults": [],
                         "name": "conformance_window_flag",
                         "severity": null,
@@ -3524,7 +3539,13 @@
                         "children": [89, 89],
                         "fault": null,
                         "idx": [],
-                        "interp": null,
+                        "interp": {
+                          "message": {
+                            "id": "syn-unspecified",
+                            "params": []
+                          },
+                          "type": "msg"
+                        },
                         "more_faults": [],
                         "name": "video_format",
                         "severity": null,
@@ -6010,7 +6031,22 @@
                     "children": [60, 60],
                     "fault": null,
                     "idx": [],
-                    "interp": null,
+                    "interp": {
+                      "message": {
+                        "id": "syn-cropped-size",
+                        "params": [
+                          [
+                            "width",
+                            {"type": "int", "value": 1280}
+                          ],
+                          [
+                            "height",
+                            {"type": "int", "value": 720}
+                          ]
+                        ]
+                      },
+                      "type": "msg"
+                    },
                     "more_faults": [],
                     "name": "conformance_window_flag",
                     "severity": null,
@@ -6373,7 +6409,13 @@
                     "children": [89, 89],
                     "fault": null,
                     "idx": [],
-                    "interp": null,
+                    "interp": {
+                      "message": {
+                        "id": "syn-unspecified",
+                        "params": []
+                      },
+                      "type": "msg"
+                    },
                     "more_faults": [],
                     "name": "video_format",
                     "severity": null,
@@ -9887,7 +9929,22 @@
                         "children": [60, 60],
                         "fault": null,
                         "idx": [],
-                        "interp": null,
+                        "interp": {
+                          "message": {
+                            "id": "syn-cropped-size",
+                            "params": [
+                              [
+                                "width",
+                                {"type": "int", "value": 1280}
+                              ],
+                              [
+                                "height",
+                                {"type": "int", "value": 720}
+                              ]
+                            ]
+                          },
+                          "type": "msg"
+                        },
                         "more_faults": [],
                         "name": "conformance_window_flag",
                         "severity": null,
@@ -10250,7 +10307,13 @@
                         "children": [89, 89],
                         "fault": null,
                         "idx": [],
-                        "interp": null,
+                        "interp": {
+                          "message": {
+                            "id": "syn-unspecified",
+                            "params": []
+                          },
+                          "type": "msg"
+                        },
                         "more_faults": [],
                         "name": "video_format",
                         "severity": null,

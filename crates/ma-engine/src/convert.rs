@@ -1393,7 +1393,7 @@ mod tests {
     fn labels_name_their_params_from_the_common_catalog() {
         let level = interp(Interp::Msg(Label {
             id: "syn-level",
-            args: [4, 1],
+            args: [4, 1, 0, 0],
         }));
         let InterpView::Msg { message } = level else {
             panic!("message attendu");
@@ -1409,7 +1409,7 @@ mod tests {
         // Interprétation propre à une norme, sans paramètre.
         let own = interp(Interp::Msg(Label {
             id: "syn-mpeg2-top-field",
-            args: [0, 0],
+            args: [0, 0, 0, 0],
         }));
         assert!(matches!(own, InterpView::Msg { message } if message.params.is_empty()));
         assert_eq!(

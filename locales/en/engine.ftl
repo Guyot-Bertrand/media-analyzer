@@ -170,12 +170,68 @@ syn-not-interpretable = Slice cannot be interpreted: parameter set { $value } mi
 # Video syntax: common interpretations (ma-bits)
 syn-level = { $major }.{ $minor }
 syn-ratio = { $num }:{ $den }
-syn-rate = { $num }/{ $den }
+syn-rate = { $num }/{ $den } Hz
 syn-reserved = reserved
 syn-unspecified = unspecified
 syn-dovi-rpu = unspecified by the standard, probably Dolby Vision (RPU metadata)
 syn-dovi-el = unspecified by the standard, probably Dolby Vision (enhancement layer)
 syn-t35-unknown-provider = unknown provider
+
+# Syntaxe vidéo : valeurs dérivées, avec leur unité (ma-bits)
+syn-mbps = { $value } Mb/s
+syn-mbps-frac = { $value }.{ NUMBER($frac, minimumIntegerDigits: 3, useGrouping: 0) } Mb/s
+syn-mbit = { $value } Mbit
+syn-mbit-frac = { $value }.{ NUMBER($frac, minimumIntegerDigits: 3, useGrouping: 0) } Mbit
+syn-cpb = { $value } Mbit ({ $seconds }.{ NUMBER($millis, minimumIntegerDigits: 3, useGrouping: 0) } s)
+syn-cpb-frac = { $value }.{ NUMBER($frac, minimumIntegerDigits: 3, useGrouping: 0) } Mbit ({ $seconds }.{ NUMBER($millis, minimumIntegerDigits: 3, useGrouping: 0) } s)
+syn-ms = { $value } ms
+syn-ms-frac = { $value }.{ NUMBER($frac, minimumIntegerDigits: 3, useGrouping: 0) } ms
+syn-luminance = { $value } cd/m²
+syn-luminance-frac = { $value }.{ NUMBER($frac, minimumIntegerDigits: 4, useGrouping: 0) } cd/m²
+syn-chromaticity = { $value }.{ NUMBER($frac, minimumIntegerDigits: 5, useGrouping: 0) }
+syn-cropped-size = cropped picture: { NUMBER($width, useGrouping: 0) } × { NUMBER($height, useGrouping: 0) }
+
+# Syntaxe vidéo : champs énumérés (ma-bits)
+syn-pic-struct-frame = progressive frame
+syn-pic-struct-top = top field
+syn-pic-struct-bottom = bottom field
+syn-pic-struct-top-bottom = top field then bottom field
+syn-pic-struct-bottom-top = bottom field then top field
+syn-pic-struct-top-bottom-top = top, bottom, top repeated
+syn-pic-struct-bottom-top-bottom = bottom, top, bottom repeated
+syn-pic-struct-doubling = frame doubling
+syn-pic-struct-tripling = frame tripling
+syn-pic-struct-top-prev-bottom = top field paired with previous bottom field
+syn-pic-struct-bottom-prev-top = bottom field paired with previous top field
+syn-pic-struct-top-next-bottom = top field paired with next bottom field
+syn-pic-struct-bottom-next-top = bottom field paired with next top field
+syn-afd-box-16-9-top = letterbox 16:9 at top
+syn-afd-box-14-9-top = letterbox 14:9 at top
+syn-afd-box-wider-16-9 = letterbox wider than 16:9, centred
+syn-afd-as-coded = active format same as coded frame
+syn-afd-4-3 = 4:3 centred
+syn-afd-16-9 = 16:9 centred
+syn-afd-14-9 = 14:9 centred
+syn-afd-4-3-sp-14-9 = 4:3 with shoot and protect 14:9 centre
+syn-afd-16-9-sp-14-9 = 16:9 with shoot and protect 14:9 centre
+syn-afd-16-9-sp-4-3 = 16:9 with shoot and protect 4:3 centre
+syn-afd-undefined = undefined
+syn-chroma-loc-left = left
+syn-chroma-loc-center = centre
+syn-chroma-loc-top-left = top left
+syn-chroma-loc-top = top
+syn-chroma-loc-bottom-left = bottom left
+syn-chroma-loc-bottom = bottom
+syn-counting-no-drop-no-offset = no dropping, no time_offset
+syn-counting-no-drop = no dropping
+syn-counting-drop-zero = dropping of count 0
+syn-counting-drop-max = dropping of the last count
+syn-counting-drop-two = dropping of counts 0 and 1 (drop frame)
+syn-counting-drop-individual = unspecified dropping of individual counts
+syn-counting-drop-unspecified = unspecified dropping of any number of counts
+syn-scan-progressive = progressive
+syn-scan-interlaced = interlaced
+syn-scan-unknown = unknown
 
 # Video syntax: H.264 rules (ma-h264)
 syn-h264-forbidden-zero-bit = forbidden_zero_bit is { $value } instead of 0 ({ $clause }).

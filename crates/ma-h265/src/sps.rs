@@ -3,6 +3,7 @@
 
 use crate::vps::{OrderingNames, sub_layer_ordering};
 use crate::{Context, MAX_SPS, Sps, StRps, Unit, labels, nal, ptl, rules, sat8, vui};
+use ma_bits::labels::cropped_size;
 use ma_bits::{BitError, Recorder, Syntax};
 
 const SPS_ORDERING: OrderingNames = [
@@ -85,6 +86,9 @@ fn body<R: Recorder>(
         if sps.width != 0 && sps.height != 0 {
             check_conf_win(s, sps);
         }
+    }
+    if let Some((width, height)) = display_size(sps) {
+        s.interp(cropped_size(width, height));
     }
     for (name, out) in [
         ("bit_depth_luma_minus8", &mut sps.bit_depth_luma),
@@ -201,15 +205,28 @@ fn coding_blocks<R: Recorder>(
     Ok(())
 }
 
-/// Fenêtre de conformité plus grande que l'image (§7.4.3.2.1) : une faute au plus, sur
-/// `conf_win_bottom_offset`, `value` = somme des deux décalages fautifs.
-fn check_conf_win<R: Recorder>(s: &mut Syntax<'_, '_, R>, sps: &Sps) {
-    // SubWidthC et SubHeightC (table 6-1) ; 4:0:0 et plans séparés : 1 et 1.
-    let (sub_w, sub_h) = match (sps.chroma_format_idc, sps.separate_colour_plane) {
+/// `SubWidthC` et `SubHeightC` (table 6-1) ; 4:0:0 et plans séparés : 1 et 1.
+fn sub_sampling(sps: &Sps) -> (u64, u64) {
+    match (sps.chroma_format_idc, sps.separate_colour_plane) {
         (1, _) => (2, 2),
         (2, _) => (2, 1),
         _ => (1, 1),
-    };
+    }
+}
+
+/// Taille après la fenêtre de conformité ; `None` si elle couvre toute l'image.
+fn display_size(sps: &Sps) -> Option<(u64, u64)> {
+    let (sub_w, sub_h) = sub_sampling(sps);
+    let [left, right, top, bottom] = sps.conf_win.map(u64::from);
+    let width = u64::from(sps.width).checked_sub(sub_w * (left + right))?;
+    let height = u64::from(sps.height).checked_sub(sub_h * (top + bottom))?;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+/// Fenêtre de conformité plus grande que l'image (§7.4.3.2.1) : une faute au plus, sur
+/// `conf_win_bottom_offset`, `value` = somme des deux décalages fautifs.
+fn check_conf_win<R: Recorder>(s: &mut Syntax<'_, '_, R>, sps: &Sps) {
+    let (sub_w, sub_h) = sub_sampling(sps);
     let [left, right, top, bottom] = sps.conf_win.map(u64::from);
     let sum = if sub_w * (left + right) >= u64::from(sps.width) {
         left + right

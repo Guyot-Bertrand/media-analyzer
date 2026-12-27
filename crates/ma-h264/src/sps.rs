@@ -1,6 +1,7 @@
 //! SPS (§7.3.2.1.1) et listes de mise à l'échelle (§7.3.2.1.1.1).
 
 use crate::{Context, PocParams, Sps, Unit, labels, nal, rules, sat8, vui};
+use ma_bits::labels::cropped_size;
 use ma_bits::{BitError, Recorder, Syntax};
 
 /// Profils dont le SPS porte `chroma_format_idc` et la suite (§7.3.2.1.1).
@@ -122,6 +123,9 @@ fn data<R: Recorder>(
         }
         check_crop(s, sps);
     }
+    if let Some((width, height)) = display_size(sps) {
+        s.interp(cropped_size(width, height));
+    }
     sps.core_ok = true;
     if s.flag("vui_parameters_present_flag")? {
         vui::read(s, &mut sps.vui)?;
@@ -182,24 +186,42 @@ fn poc_type1<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<PocParams, BitErr
     })
 }
 
-/// Rognage plus grand que l'image (§7.4.2.1.1, équations 7-19 à 7-22) : une faute au plus,
-/// sur `frame_crop_bottom_offset`.
-fn check_crop<R: Recorder>(s: &mut Syntax<'_, '_, R>, sps: &Sps) {
+/// `CropUnitX` et `CropUnitY` (§7.4.2.1.1, table 6-1 ; 4:0:0 et plans séparés : 1 et 1), puis la
+/// taille codée.
+fn crop_units(sps: &Sps) -> ([u64; 2], [u64; 2]) {
     let chroma_array_type = if sps.separate_colour_plane {
         0
     } else {
         sps.chroma_format_idc
     };
-    // CropUnitX et SubHeightC (table 6-1) ; 4:0:0 et plans séparés : 1 et 1.
     let (unit_x, sub_h) = match chroma_array_type {
         1 => (2, 2),
         2 => (2, 1),
         _ => (1, 1),
     };
     let fields = 2 - u64::from(sps.frame_mbs_only);
-    let unit_y = sub_h * fields;
-    let width = 16 * u64::from(sps.width_mbs);
-    let height = 16 * u64::from(sps.height_map_units) * fields;
+    (
+        [unit_x, sub_h * fields],
+        [
+            16 * u64::from(sps.width_mbs),
+            16 * u64::from(sps.height_map_units) * fields,
+        ],
+    )
+}
+
+/// Taille après rognage (équations 7-19 à 7-22) ; `None` s'il couvre toute l'image.
+fn display_size(sps: &Sps) -> Option<(u64, u64)> {
+    let ([unit_x, unit_y], [width, height]) = crop_units(sps);
+    let [left, right, top, bottom] = sps.crop.map(u64::from);
+    let width = width.checked_sub(unit_x * (left + right))?;
+    let height = height.checked_sub(unit_y * (top + bottom))?;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+/// Rognage plus grand que l'image (§7.4.2.1.1, équations 7-19 à 7-22) : une faute au plus,
+/// sur `frame_crop_bottom_offset`.
+fn check_crop<R: Recorder>(s: &mut Syntax<'_, '_, R>, sps: &Sps) {
+    let ([unit_x, unit_y], [width, height]) = crop_units(sps);
     let [left, right, top, bottom] = sps.crop.map(u64::from);
     let sum = if unit_x * (left + right) >= width {
         left + right

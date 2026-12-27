@@ -51,7 +51,7 @@ pub fn seq_info(sps: &Sps) -> SeqInfo {
     let profile =
         labels::profile(sps.profile_idc, sps.constraint_flags).unwrap_or(Interp::Msg(Label {
             id: RESERVED.id,
-            args: [0, 0],
+            args: [0, 0, 0, 0],
         }));
     SeqInfo {
         codec: Codec::H264,
@@ -121,7 +121,7 @@ mod tests {
             s.level,
             Some(Interp::Msg(Label {
                 id: "syn-level",
-                args: [4, 0]
+                args: [4, 0, 0, 0]
             }))
         );
         assert_eq!(s.tier, None);

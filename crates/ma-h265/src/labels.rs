@@ -239,10 +239,10 @@ mod tests {
             Interp::Msg(m) => (m.id, m.args),
             Interp::Name(_) => unreachable!(),
         };
-        assert_eq!(lvl(153), ("syn-level", [5, 1]));
-        assert_eq!(lvl(120), ("syn-level", [4, 0]));
-        assert_eq!(lvl(93), ("syn-level", [3, 1]));
-        assert_eq!(lvl(30), ("syn-level", [1, 0]));
+        assert_eq!(lvl(153), ("syn-level", [5, 1, 0, 0]));
+        assert_eq!(lvl(120), ("syn-level", [4, 0, 0, 0]));
+        assert_eq!(lvl(93), ("syn-level", [3, 1, 0, 0]));
+        assert_eq!(lvl(30), ("syn-level", [1, 0, 0, 0]));
         assert_eq!(chroma_format(2), Some(Interp::Name("4:2:2")));
         assert_eq!(chroma_format(4), None);
         assert_eq!(name(Some(aspect_ratio(0))), Some("syn-unspecified"));

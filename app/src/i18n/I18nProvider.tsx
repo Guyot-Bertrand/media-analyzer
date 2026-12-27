@@ -16,7 +16,7 @@ interface I18n {
 const I18nContext = createContext<I18n | null>(null);
 
 /** Texte du message `id` dans le premier catalogue qui le porte ; l'identifiant s'il manque. */
-function translate(
+export function translate(
   bundles: readonly FluentBundle[],
   id: string,
   args?: Record<string, FluentVariable>,

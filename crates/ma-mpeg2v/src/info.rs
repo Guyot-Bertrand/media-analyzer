@@ -15,7 +15,7 @@ use crate::{Sequence, labels};
 pub fn seq_info(seq: &Sequence) -> SeqInfo {
     let reserved = Interp::Msg(Label {
         id: RESERVED.id,
-        args: [0, 0],
+        args: [0, 0, 0, 0],
     });
     let (profile, level) = if seq.mpeg1 {
         (Interp::Name("MPEG-1"), None)

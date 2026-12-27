@@ -15,7 +15,7 @@
 //! Le reste de la charge est une feuille opaque. Une charge trop courte pour la partie détaillée
 //! est rendue opaque sans faute : ce ne sont pas des éléments de la norme vidéo.
 
-use crate::labels::{msg, sat8, sat16};
+use crate::labels::{self, msg, sat8, sat16};
 use crate::reader::BitError;
 use crate::rules::T35_UNKNOWN_PROVIDER;
 use crate::syntax::{Recorder, Syntax};
@@ -163,12 +163,22 @@ fn identified<R: Recorder>(
         return Ok(None);
     }
     match s.u("user_identifier", 32)? {
-        GA94 if left(s, start, size) >= 1 => match s.u("user_data_type_code", 8)? {
-            3 => cc_data(s, start, size),
-            6 => bar_data(s, start, size),
-            _ => Ok(None),
-        },
+        GA94 if left(s, start, size) >= 1 => {
+            s.interp(Interp::Name("GA94"));
+            match s.u("user_data_type_code", 8)? {
+                3 => {
+                    s.interp(Interp::Name("cc_data"));
+                    cc_data(s, start, size)
+                }
+                6 => {
+                    s.interp(Interp::Name("bar_data"));
+                    bar_data(s, start, size)
+                }
+                _ => Ok(None),
+            }
+        }
         DTG1 if left(s, start, size) >= 1 => {
+            s.interp(Interp::Name("DTG1"));
             s.u("zero_bit", 1)?;
             let flag = s.flag("active_format_flag")?;
             s.u("reserved", 6)?;
@@ -182,6 +192,7 @@ fn identified<R: Recorder>(
             }
             s.u("reserved", 4)?;
             let af = s.u("active_format", 4)?;
+            s.interp(labels::afd(sat8(af)));
             Ok(Some(UserData::Afd {
                 active_format: Some(sat8(af)),
             }))

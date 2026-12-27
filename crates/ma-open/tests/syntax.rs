@@ -972,7 +972,7 @@ fn data(syn: &SyntaxAccess, n: u32) -> FrameData {
 fn level(major: i64, minor: i64) -> Interp {
     Interp::Msg(Label {
         id: "syn-level",
-        args: [major, minor],
+        args: [major, minor, 0, 0],
     })
 }
 
@@ -2929,4 +2929,96 @@ fn store_error_on_the_entry_detail_stays_a_store_error() {
         matches!(read, Err(ma_core::AuReadError::Discarded)),
         "{read:?}"
     );
+}
+
+// ------------------------------------------------------------ Colonne d'interprétation
+
+/// Champs à valeur énumérée des trois normes (VUI, SEI, en-têtes), et champs dérivés écrits
+/// avec leur unité : tous doivent avoir une interprétation là où ils sont lus.
+const NAMED_FIELDS: [&str; 33] = [
+    "nal_unit_type",
+    "last_payload_type_byte",
+    "aspect_ratio_idc",
+    "video_format",
+    "colour_primaries",
+    "transfer_characteristics",
+    "matrix_coefficients",
+    "matrix_coeffs",
+    "chroma_sample_loc_type_top_field",
+    "chroma_sample_loc_type_bottom_field",
+    "chroma_format_idc",
+    "pic_struct",
+    "source_scan_type",
+    "ct_type",
+    "counting_type",
+    "hash_type",
+    "preferred_transfer_characteristics",
+    "active_format",
+    "cc_type",
+    "display_primaries_x",
+    "display_primaries_y",
+    "white_point_x",
+    "white_point_y",
+    "max_display_mastering_luminance",
+    "min_display_mastering_luminance",
+    "max_content_light_level",
+    "max_pic_average_light_level",
+    "aspect_ratio_information",
+    "frame_rate_code",
+    "profile_and_level_indication",
+    "chroma_format",
+    "picture_structure",
+    "picture_coding_type",
+];
+
+#[ma_trace::covers("SYN.INTERP.01")]
+#[test]
+fn every_enumerated_field_named() {
+    for (name, expected) in [
+        (
+            "hevc_hdr10",
+            &[
+                "colour_primaries",
+                "transfer_characteristics",
+                "matrix_coeffs",
+                "max_display_mastering_luminance",
+                "max_content_light_level",
+            ][..],
+        ),
+        ("h264_1080i_mbaff", &["pic_struct"][..]),
+        (
+            "mpeg2_576i_closed",
+            &[
+                "aspect_ratio_information",
+                "profile_and_level_indication",
+                "picture_structure",
+            ][..],
+        ),
+    ] {
+        let (_media, syn) = opened(name);
+        let mut seen = std::collections::BTreeSet::new();
+        for n in 0..30 {
+            let f = frame(&syn, n);
+            let trees = f
+                .syntax
+                .active
+                .iter()
+                .flat_map(|a| &a.trees)
+                .chain(f.syntax.units.iter().map(|u| &u.tree));
+            for node in trees.flat_map(|t| &t.nodes) {
+                if node.value.is_none() || !NAMED_FIELDS.contains(&node.name) {
+                    continue;
+                }
+                assert!(
+                    node.interp.is_some(),
+                    "{name}, image {n} : {} sans interprétation",
+                    node.name
+                );
+                seen.insert(node.name);
+            }
+        }
+        for field in expected {
+            assert!(seen.contains(field), "{name} : {field} non lu ({seen:?})");
+        }
+    }
 }

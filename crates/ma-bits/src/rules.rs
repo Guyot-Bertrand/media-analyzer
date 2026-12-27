@@ -146,8 +146,136 @@ pub const T35_UNKNOWN_PROVIDER: MsgDef = MsgDef {
     params: &[],
 };
 
+/// Définition d'une interprétation sans paramètre.
+const fn plain(id: &'static str) -> MsgDef {
+    MsgDef { id, params: &[] }
+}
+
+/// Valeur entière d'une unité (`Interp::Msg`), et la même avec décimales : `value` est la partie
+/// entière, `frac` la partie décimale, à largeur fixe dans le catalogue.
+const fn whole(id: &'static str) -> MsgDef {
+    MsgDef {
+        id,
+        params: &["value"],
+    }
+}
+const fn fraction(id: &'static str) -> MsgDef {
+    MsgDef {
+        id,
+        params: &["value", "frac"],
+    }
+}
+
+/// Débit en Mb/s (3 décimales).
+pub const MBPS: MsgDef = whole("syn-mbps");
+pub const MBPS_FRAC: MsgDef = fraction("syn-mbps-frac");
+/// Taille en Mbit (3 décimales).
+pub const MBIT: MsgDef = whole("syn-mbit");
+pub const MBIT_FRAC: MsgDef = fraction("syn-mbit-frac");
+/// Taille de CPB en Mbit, et sa durée au débit déclaré en secondes (3 décimales).
+pub const CPB: MsgDef = MsgDef {
+    id: "syn-cpb",
+    params: &["value", "seconds", "millis"],
+};
+pub const CPB_FRAC: MsgDef = MsgDef {
+    id: "syn-cpb-frac",
+    params: &["value", "frac", "seconds", "millis"],
+};
+/// Délai en ms (3 décimales).
+pub const MS: MsgDef = whole("syn-ms");
+pub const MS_FRAC: MsgDef = fraction("syn-ms-frac");
+/// Luminance en cd/m² (4 décimales).
+pub const LUMINANCE: MsgDef = whole("syn-luminance");
+pub const LUMINANCE_FRAC: MsgDef = fraction("syn-luminance-frac");
+/// Coordonnée chromatique CIE 1931 (5 décimales, toujours écrites).
+pub const CHROMATICITY: MsgDef = fraction("syn-chromaticity");
+/// Taille de l'image après recadrage, en échantillons de luminance.
+pub const CROPPED_SIZE: MsgDef = MsgDef {
+    id: "syn-cropped-size",
+    params: &["width", "height"],
+};
+
+/// `pic_struct` (H.264 table D-1, valeurs 0 à 8 ; H.265 table D.2, 0 à 12).
+pub const PIC_STRUCT: [MsgDef; 13] = [
+    plain("syn-pic-struct-frame"),
+    plain("syn-pic-struct-top"),
+    plain("syn-pic-struct-bottom"),
+    plain("syn-pic-struct-top-bottom"),
+    plain("syn-pic-struct-bottom-top"),
+    plain("syn-pic-struct-top-bottom-top"),
+    plain("syn-pic-struct-bottom-top-bottom"),
+    plain("syn-pic-struct-doubling"),
+    plain("syn-pic-struct-tripling"),
+    plain("syn-pic-struct-top-prev-bottom"),
+    plain("syn-pic-struct-bottom-prev-top"),
+    plain("syn-pic-struct-top-next-bottom"),
+    plain("syn-pic-struct-bottom-next-top"),
+];
+
+/// `active_format` (ETSI TS 101 154 annexe B) : valeurs définies.
+pub const AFD: [(u8, MsgDef); 11] = [
+    (2, plain("syn-afd-box-16-9-top")),
+    (3, plain("syn-afd-box-14-9-top")),
+    (4, plain("syn-afd-box-wider-16-9")),
+    (8, plain("syn-afd-as-coded")),
+    (9, plain("syn-afd-4-3")),
+    (10, plain("syn-afd-16-9")),
+    (11, plain("syn-afd-14-9")),
+    (13, plain("syn-afd-4-3-sp-14-9")),
+    (14, plain("syn-afd-16-9-sp-14-9")),
+    (15, plain("syn-afd-16-9-sp-4-3")),
+    (0, plain("syn-afd-undefined")),
+];
+
+/// `chroma_sample_loc_type` (H.273 `Chroma420SampleLocType`).
+pub const CHROMA_LOC: [MsgDef; 6] = [
+    plain("syn-chroma-loc-left"),
+    plain("syn-chroma-loc-center"),
+    plain("syn-chroma-loc-top-left"),
+    plain("syn-chroma-loc-top"),
+    plain("syn-chroma-loc-bottom-left"),
+    plain("syn-chroma-loc-bottom"),
+];
+
+/// `counting_type` (H.264 table D-2, H.265 table D.3).
+pub const COUNTING_TYPE: [MsgDef; 7] = [
+    plain("syn-counting-no-drop-no-offset"),
+    plain("syn-counting-no-drop"),
+    plain("syn-counting-drop-zero"),
+    plain("syn-counting-drop-max"),
+    plain("syn-counting-drop-two"),
+    plain("syn-counting-drop-individual"),
+    plain("syn-counting-drop-unspecified"),
+];
+
+/// `ct_type` (0, 1) et `source_scan_type` (0, 1) : balayage de la source.
+pub const PROGRESSIVE: MsgDef = plain("syn-scan-progressive");
+pub const INTERLACED: MsgDef = plain("syn-scan-interlaced");
+/// `ct_type` 2.
+pub const SCAN_UNKNOWN: MsgDef = plain("syn-scan-unknown");
+
+/// Interprétations des champs énumérés, sans paramètre (vérifiées contre les catalogues).
+pub const ENUM_LABELS: [&[MsgDef]; 4] = [
+    &PIC_STRUCT,
+    &CHROMA_LOC,
+    &COUNTING_TYPE,
+    &[PROGRESSIVE, INTERLACED, SCAN_UNKNOWN],
+];
+
 /// Interprétations communes (vérifiées contre `locales/{fr,en}/engine.ftl`).
 pub const LABELS: &[MsgDef] = &[
+    MBPS,
+    MBPS_FRAC,
+    MBIT,
+    MBIT_FRAC,
+    CPB,
+    CPB_FRAC,
+    MS,
+    MS_FRAC,
+    LUMINANCE,
+    LUMINANCE_FRAC,
+    CHROMATICITY,
+    CROPPED_SIZE,
     LEVEL,
     RATIO,
     RATE,
@@ -168,13 +296,15 @@ mod tests {
         let locales = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
         let mut defs = MESSAGES.to_vec();
         defs.extend_from_slice(LABELS);
+        defs.extend(ENUM_LABELS.concat());
+        defs.extend(AFD.map(|a| a.1));
         let issues = ma_testkit::check_catalog(&defs, &locales);
         assert!(issues.is_empty(), "{issues:?}");
         for d in MESSAGES {
             assert_eq!(d.params, ["clause", "value"], "{}", d.id);
         }
         assert_eq!(MESSAGES.len(), 6);
-        assert_eq!(LABELS.len(), 8);
+        assert_eq!(LABELS.len(), 20);
         assert!(LABELS.contains(&RATE));
     }
 }

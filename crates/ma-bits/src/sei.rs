@@ -6,8 +6,9 @@
 //! une charge plus courte que sa syntaxe est une unité tronquée, même en lecture partielle, et
 //! la lecture du message suivant reste possible.
 
-use crate::labels::{sat8, sat16, sat32};
+use crate::labels::{chromaticity, luminance, msg, sat8, sat16, sat32, transfer_characteristics};
 use crate::reader::BitError;
+use crate::rules::UNSPECIFIED;
 use crate::syntax::{Recorder, Rule, Syntax};
 use ma_core::Interp;
 use ma_core::hdr::{ContentLight, Mastering};
@@ -98,32 +99,65 @@ pub fn user_data_unregistered<R: Recorder>(
 pub fn mastering_display<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<Mastering, BitError> {
     let mut primaries = [(0, 0); 3];
     for (c, p) in (0u32..).zip(primaries.iter_mut()) {
-        p.0 = sat16(s.at(&[c]).u("display_primaries_x", 16)?);
-        p.1 = sat16(s.at(&[c]).u("display_primaries_y", 16)?);
+        p.0 = coordinate(s.at(&[c]), "display_primaries_x")?;
+        p.1 = coordinate(s.at(&[c]), "display_primaries_y")?;
     }
     Ok(Mastering {
         primaries,
         white: (
-            sat16(s.u("white_point_x", 16)?),
-            sat16(s.u("white_point_y", 16)?),
+            coordinate(s, "white_point_x")?,
+            coordinate(s, "white_point_y")?,
         ),
-        max_luminance: sat32(s.u("max_display_mastering_luminance", 32)?),
-        min_luminance: sat32(s.u("min_display_mastering_luminance", 32)?),
+        max_luminance: mastering_luminance(s, "max_display_mastering_luminance")?,
+        min_luminance: mastering_luminance(s, "min_display_mastering_luminance")?,
     })
+}
+
+/// Coordonnée chromatique, par pas de 0,00002.
+fn coordinate<R: Recorder>(s: &mut Syntax<'_, '_, R>, name: &'static str) -> Result<u16, BitError> {
+    let v = sat16(s.u(name, 16)?);
+    s.interp(chromaticity(v));
+    Ok(v)
+}
+
+/// Luminance du mastering display, par pas de 0,0001 cd/m².
+fn mastering_luminance<R: Recorder>(
+    s: &mut Syntax<'_, '_, R>,
+    name: &'static str,
+) -> Result<u32, BitError> {
+    let v = sat32(s.u(name, 32)?);
+    s.interp(luminance(v));
+    Ok(v)
+}
+
+/// Niveau de lumière en cd/m² ; 0 : non indiqué.
+fn light_level<R: Recorder>(
+    s: &mut Syntax<'_, '_, R>,
+    name: &'static str,
+) -> Result<u16, BitError> {
+    let v = sat16(s.u(name, 16)?);
+    s.interp(if v == 0 {
+        msg(UNSPECIFIED, [])
+    } else {
+        luminance(u32::from(v) * 10_000)
+    });
+    Ok(v)
 }
 
 /// `content_light_level_info` (type 144, même syntaxe en H.264 et HEVC).
 pub fn content_light<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<ContentLight, BitError> {
     Ok(ContentLight {
-        max_cll: sat16(s.u("max_content_light_level", 16)?),
-        max_fall: sat16(s.u("max_pic_average_light_level", 16)?),
+        max_cll: light_level(s, "max_content_light_level")?,
+        max_fall: light_level(s, "max_pic_average_light_level")?,
     })
 }
 
 /// `alternative_transfer_characteristics` (type 147, même syntaxe en H.264 et HEVC) :
 /// `preferred_transfer_characteristics`.
 pub fn alternative_transfer<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<u8, BitError> {
-    Ok(sat8(s.u("preferred_transfer_characteristics", 8)?))
+    let v = sat8(s.u("preferred_transfer_characteristics", 8)?);
+    s.interp(transfer_characteristics(v));
+    Ok(v)
 }
 
 #[cfg(test)]

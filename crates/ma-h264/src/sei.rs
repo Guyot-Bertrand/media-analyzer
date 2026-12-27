@@ -14,6 +14,7 @@
 //! lecture reprend au message suivant, que `payloadSize` situe.
 
 use crate::{Context, Hrd, SeiInfo, Unit, Vui, labels, nal, rules, sat8};
+use ma_bits::labels::{counting_type, ct_type, delay, pic_struct_h264};
 use ma_bits::sei::{
     alternative_transfer, content_light, mastering_display, payload, sei_message_header,
     user_data_unregistered,
@@ -167,11 +168,23 @@ fn buffering_period<R: Recorder>(s: &mut Syntax<'_, '_, R>, vui: &Vui) -> Result
     for h in [&vui.nal_hrd, &vui.vcl_hrd].into_iter().flatten() {
         let len = u32::from(h.initial_cpb_removal_delay_length);
         for i in 0..u32::from(h.cpb_cnt) {
-            s.at(&[i]).u("initial_cpb_removal_delay", len)?;
-            s.at(&[i]).u("initial_cpb_removal_delay_offset", len)?;
+            for name in [
+                "initial_cpb_removal_delay",
+                "initial_cpb_removal_delay_offset",
+            ] {
+                let v = s.at(&[i]).u(name, len)?;
+                clock_90k(s, v);
+            }
         }
     }
     Ok(())
+}
+
+/// Délai en périodes de l'horloge à 90 kHz.
+fn clock_90k<R: Recorder>(s: &mut Syntax<'_, '_, R>, v: u64) {
+    if let Some(i) = delay(v, 1, 90_000) {
+        s.interp(i);
+    }
 }
 
 /// `NumClockTS` d'après `pic_struct` (table D-1) ; 0 pour une valeur réservée.
@@ -191,13 +204,22 @@ fn pic_timing<R: Recorder>(
 ) -> Result<(Option<u8>, Option<Timecode>), BitError> {
     let hrd = hrd(vui);
     if let Some(h) = hrd {
-        s.u("cpb_removal_delay", u32::from(h.cpb_removal_delay_length))?;
-        s.u("dpb_output_delay", u32::from(h.dpb_output_delay_length))?;
+        for (name, len) in [
+            ("cpb_removal_delay", h.cpb_removal_delay_length),
+            ("dpb_output_delay", h.dpb_output_delay_length),
+        ] {
+            let v = s.u(name, u32::from(len))?;
+            let tick = vui.timing.as_ref();
+            if let Some(i) = tick.and_then(|t| delay(v, t.num_units_in_tick, t.time_scale)) {
+                s.interp(i);
+            }
+        }
     }
     let mut pic_struct = None;
     let mut first = None;
     if vui.pic_struct_present {
         let ps = s.u("pic_struct", 4)?;
+        s.interp(pic_struct_h264(sat8(ps)));
         pic_struct = Some(sat8(ps));
         // Sans HRD, time_offset_length est déduit égal à 24 (§E.2.2, comme FFmpeg).
         let offset_len = hrd.map_or(24, |h| u32::from(h.time_offset_length));
@@ -216,9 +238,11 @@ fn clock_timestamp<R: Recorder>(
     s: &mut Syntax<'_, '_, R>,
     offset_len: u32,
 ) -> Result<Timecode, BitError> {
-    s.u("ct_type", 2)?;
+    let ct = s.u("ct_type", 2)?;
+    s.interp(ct_type(ct));
     s.flag("nuit_field_based_flag")?;
-    s.u("counting_type", 5)?;
+    let counting = s.u("counting_type", 5)?;
+    s.interp(counting_type(counting));
     let full = s.flag("full_timestamp_flag")?;
     s.flag("discontinuity_flag")?;
     let drop_frame = s.flag("cnt_dropped_flag")?;
