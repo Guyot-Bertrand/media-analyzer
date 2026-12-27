@@ -556,7 +556,7 @@ fn derive_conformance(e: &Entry, aus: &mut [Au]) -> anyhow::Result<()> {
             }
         }
         // `general_level_idc` : 5.0 (150).
-        "hevc_level_rate" => edit_ptl(aus, |p| p[11] = 150)?,
+        "hevc_level_fast" => edit_ptl(aus, |p| p[11] = 150)?,
         // `general_profile_idc` = 1 et compatibilité Main ajoutée à Main 10.
         "hevc_main_10bits" => edit_ptl(aus, |p| {
             p[0] = p[0] & 0xE0 | 1;
@@ -650,8 +650,8 @@ fn declared(e: &Entry) -> Option<(&'static str, &'static str)> {
             "stream=color_transfer,color_primaries",
             "arib-std-b67,bt2020",
         ),
-        "h264_level_rate" | "h264_level_size" => ("stream=level", "40"),
-        "hevc_level_rate" => ("stream=level", "150"),
+        "h264_level_rate" | "h264_level_fast" => ("stream=level", "40"),
+        "hevc_level_fast" => ("stream=level", "150"),
         "hevc_main_10bits" => ("stream=pix_fmt", "yuv420p10le"),
         "mpeg2_ml_oversize" => ("stream=level", "8"),
         _ => return None,

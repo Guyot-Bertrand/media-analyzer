@@ -211,6 +211,20 @@ fn with_hrd(mut f: VideoFacts, nal: &[HrdRate], vcl: &[HrdRate]) -> VideoFacts {
 type Pic = (Option<i64>, usize, bool);
 
 fn judge(f: &VideoFacts, pics: &[Pic]) -> Vec<Finding> {
+    judge_all(f, pics).0
+}
+
+/// Règles de débit et de cadence non jugées, et pourquoi.
+fn unsaid(f: &VideoFacts, pics: &[Pic]) -> Vec<(&'static str, Why)> {
+    let (out, unjudged) = judge_all(f, pics);
+    // Une règle qui a levé un constat est jugée.
+    for u in &unjudged {
+        assert!(out.iter().all(|o| o.rule != u.rule), "{u:?}");
+    }
+    unjudged.iter().map(|u| (u.rule.def.id, u.why)).collect()
+}
+
+fn judge_all(f: &VideoFacts, pics: &[Pic]) -> (Vec<Finding>, Vec<Unjudged>) {
     let mut c = checker(f.codec());
     let mut out = Vec::new();
     let seq = Sequence {
@@ -233,7 +247,7 @@ fn judge(f: &VideoFacts, pics: &[Pic]) -> Vec<Finding> {
     }
     c.finish(&mut out);
     check_findings(&out);
-    out
+    (out, c.unjudged().to_vec())
 }
 
 /// `n` images de `size` octets à `rate` images par seconde.
@@ -305,7 +319,7 @@ fn one_schedsel_is_enough() {
 #[test]
 fn h264_1080p50_level40() {
     let f = avc(100, 40, HD, Some(50));
-    let out = judge(&f, &steady(50, 50, 100));
+    let out = judge(&f, &steady(300, 50, 100));
     let o = only(&out, "vid-level-rate");
     params_error(o);
     assert_eq!((o.decode_idx, o.fact), (0, Some(FactId::FrameRate)));
@@ -313,11 +327,17 @@ fn h264_1080p50_level40() {
     assert_eq!((text(o, "what"), text(o, "rate")), ("macroblocks", "50"));
     assert_eq!(text(o, "source"), "declared");
     // Niveau 4.2 ; 30 images/s en 4.0.
-    assert_eq!(judge(&avc(100, 42, HD, Some(50)), &steady(50, 50, 100)), []);
-    assert_eq!(judge(&avc(100, 40, HD, Some(30)), &steady(50, 30, 100)), []);
+    assert_eq!(
+        judge(&avc(100, 42, HD, Some(50)), &steady(300, 50, 100)),
+        []
+    );
+    assert_eq!(
+        judge(&avc(100, 40, HD, Some(30)), &steady(300, 30, 100)),
+        []
+    );
     // Petite image à plus de 172 images/s (fR).
     let small = avc(100, 40, (320, 192), Some(200));
-    let out = judge(&small, &steady(50, 200, 100));
+    let out = judge(&small, &steady(1_100, 200, 100));
     let o = only(&out, "vid-level-rate");
     assert_eq!((text(o, "what"), uint(o, "limit")), ("frame_rate", 172));
 }
@@ -327,30 +347,32 @@ fn h264_1080p50_level40() {
 #[test]
 fn a_clock_tick_is_not_a_frame_rate() {
     // Film à 24 images/s dans un signal à 60 Hz, horloge à 90 kHz : conformes.
-    let film = steady(100, 24, 100);
+    let film = steady(200, 24, 100);
     assert_eq!(judge(&avc(100, 40, HD, Some(60)), &film), []);
     assert_eq!(judge(&hevc(120, false, HD, Some(60)), &film), []);
     assert_eq!(judge(&hevc(120, false, HD, Some(90_000)), &film), []);
     // Même horloge, vraie cadence trop haute : le message donne celle du flux.
-    let out = judge(&hevc(120, false, HD, Some(90_000)), &steady(100, 50, 100));
+    let out = judge(&hevc(120, false, HD, Some(90_000)), &steady(300, 50, 100));
     let o = only(&out, "vid-level-rate");
     assert_eq!((text(o, "source"), text(o, "rate")), ("measured", "50"));
+    assert_eq!(uint(o, "frac"), 0);
     assert_eq!(uint(o, "value"), 1920 * 1088 * 50);
-    // Une rafale trop courte, ou coupée, ne prouve rien ; un temps qui recule non plus.
+    // Moins de 5 s d'affilée ne prouvent rien.
     let f = hevc(120, false, HD, Some(50));
-    assert_eq!(judge(&f, &steady(16, 50, 100)), []);
-    let mut cut = steady(30, 50, 100);
-    cut[15].2 = true;
+    assert_eq!(judge(&f, &steady(250, 50, 100)), []);
+    assert_eq!(judge(&f, &steady(251, 50, 100)).len(), 1);
+    let mut cut = steady(500, 50, 100);
+    cut[250].2 = true;
     assert_eq!(judge(&f, &cut), []);
-    let mut back = steady(30, 50, 100);
-    back[15].0 = Some(0);
+    let mut back = steady(500, 50, 100);
+    back[250].0 = Some(0);
     assert_eq!(judge(&f, &back), []);
 
     // ES brut : H.264 à cadence fixe seulement.
-    let raw = vec![(None, 100, false); 30];
+    let raw = vec![(None, 100, false); 300];
     let mut f = avc(100, 40, HD, Some(50));
     assert_eq!(ids(&judge(&f, &raw)), [("vid-level-rate", 0)]);
-    assert_eq!(judge(&f, &[]), []);
+    assert_eq!(judge(&f, &raw[..200]), []);
     f.pic_struct = Some(7);
     assert_eq!(judge(&f, &raw), []);
     f.pic_struct = None;
@@ -359,10 +381,69 @@ fn a_clock_tick_is_not_a_frame_rate() {
     assert_eq!(judge(&hevc(120, false, HD, Some(50)), &raw), []);
 }
 
+/// Une cadence au ras de la limite, des temps pris à la capture : la gigue n'est pas une faute.
+#[covers("VCONF.LEVEL.01", "VCONF.LEVEL.02")]
+#[test]
+fn jitter_is_not_a_rate() {
+    let jitter = |n: i64, step: i64| -> Vec<Pic> {
+        let late = |i: i64| if i % 32 < 16 { 450 } else { -450 };
+        (0..n)
+            .map(|i| (Some(i * step + late(i)), 100, false))
+            .collect()
+    };
+    let hd720 = |clock| avc(100, 31, (1280, 720), Some(clock));
+    assert_eq!(judge(&hd720(90_000), &jitter(300, 3_000)), []);
+    assert_eq!(unsaid(&hd720(90_000), &jitter(300, 3_000)), []);
+    assert_eq!(
+        judge(&avc(100, 40, HD, Some(90_000)), &jitter(300, 3_000)),
+        []
+    );
+    let out = judge(&hd720(90_000), &jitter(400, 1_800));
+    assert_eq!(text(only(&out, "vid-level-rate"), "rate"), "50");
+    // Rafale de rattrapage après un trou : la moyenne reste celle du flux.
+    let mut late = steady(600, 30, 100);
+    for (i, p) in late.iter_mut().enumerate().skip(100).take(100) {
+        p.0 = Some(590_000 + i64::try_from(i).unwrap());
+    }
+    assert_eq!(judge(&hd720(90_000), &late), []);
+    // 30,4 puis 31 images/s en 4.0 (30,1 au plus) : 1 %, ni accusé ni dit conforme ; 3 %, accusé.
+    let at = |tenths: i64| -> Vec<Pic> {
+        (0..400)
+            .map(|i| (Some(i * 900_000 / tenths), 100, false))
+            .collect()
+    };
+    let f = avc(100, 40, HD, Some(60));
+    assert_eq!(judge(&f, &at(304)), []);
+    assert_eq!(unsaid(&f, &at(304)), [("vid-level-rate", Why::Margin)]);
+    assert_eq!(ids(&judge(&f, &at(310))), [("vid-level-rate", 0)]);
+}
+
+/// Les nombres du message sont ceux de la cadence mesurée, pas d'un arrondi.
+#[covers("VCONF.LEVEL.02")]
+#[test]
+fn measured_rate_is_not_rounded() {
+    let f = hevc(120, false, HD, Some(90_000));
+    let pics: Vec<Pic> = (0..300).map(|i| (Some(i * 2_700), 100, false)).collect();
+    let out = judge(&f, &pics);
+    let o = only(&out, "vid-level-rate");
+    assert_eq!((text(o, "rate"), uint(o, "frac")), ("33", 3));
+    assert_eq!(uint(o, "value"), 1920 * 1088 * 100 / 3);
+}
+
+/// Petite image : à la cadence du flux, seul le nombre d'images par seconde est trop haut.
+#[covers("VCONF.LEVEL.01")]
+#[test]
+fn the_limit_exceeded_is_that_of_the_measured_rate() {
+    let f = avc(100, 40, (320, 192), Some(90_000));
+    let out = judge(&f, &steady(1_100, 200, 100));
+    let o = only(&out, "vid-level-rate");
+    assert_eq!((text(o, "what"), uint(o, "limit")), ("frame_rate", 172));
+}
+
 #[covers("VCONF.LEVEL.01", "VCONF.LEVEL.02")]
 #[test]
 fn unknown_frame_rate_skips_rate() {
-    let fast = steady(50, 50, 100);
+    let fast = steady(300, 50, 100);
     assert_eq!(judge(&avc(100, 40, HD, None), &fast), []);
     assert_eq!(judge(&hevc(150, false, UHD, None), &fast), []);
 }
@@ -370,7 +451,7 @@ fn unknown_frame_rate_skips_rate() {
 #[covers("VCONF.LEVEL.02")]
 #[test]
 fn hevc_2160p50_level50() {
-    let out = judge(&hevc(150, false, UHD, Some(50)), &steady(20, 50, 100));
+    let out = judge(&hevc(150, false, UHD, Some(50)), &steady(300, 50, 100));
     let o = only(&out, "vid-level-rate");
     params_error(o);
     assert_eq!(uint(o, "value"), 414_720_000);
@@ -382,7 +463,7 @@ fn hevc_2160p50_level50() {
 #[test]
 fn hevc_2160p50_level51() {
     let f = hevc(153, false, UHD, Some(50));
-    assert_eq!(judge(&f, &steady(100, 50, 100)), []);
+    assert_eq!(judge(&f, &steady(300, 50, 100)), []);
 }
 
 #[covers("VCONF.LEVEL.01", "VCONF.LEVEL.02")]
@@ -394,6 +475,7 @@ fn picture_size() {
     let o = only(&out, "vid-level-size");
     assert_eq!(o.fact, Some(FactId::Size));
     assert_eq!((uint(o, "value"), uint(o, "limit")), (8_160, 3_600));
+    assert_eq!(text(o, "size"), "coded");
     let out = judge(&avc(100, 31, (2720, 16), None), &[]);
     let o = only(&out, "vid-level-size");
     assert_eq!((text(o, "what"), uint(o, "limit")), ("width", 169 * 16));
@@ -631,6 +713,7 @@ fn mp_ml_1080() {
     params_error(&out[0]);
     let size = (uint(&out[0], "width"), uint(&out[0], "height"));
     assert_eq!((size, uint(&out[0], "limit")), ((1920, 1080), 720));
+    assert_eq!(text(&out[0], "size"), "declared");
     assert_eq!(text(&out[0], "level"), "MP@ML");
     assert_eq!(uint(&out[1], "limit"), 10_368_000);
 
@@ -702,6 +785,9 @@ fn measured_rate_warning() {
     for p in &mut pics {
         p.0 = p.0.map(|t| t + 900_000);
     }
+    // Un millième au-delà : la fenêtre compte des images entières.
+    pics[60].1 += 3_750;
+    assert_eq!(judge(&f, &pics), []);
     pics[60].1 += 125;
     let out = judge(&f, &pics);
     let o = only(&out, "vid-level-measured-rate");
@@ -711,7 +797,7 @@ fn measured_rate_warning() {
     );
     assert_eq!(
         (uint(o, "value"), uint(o, "limit")),
-        (30_001_000, 30_000_000)
+        (30_031_000, 30_000_000)
     );
     assert_eq!((o.decode_idx, text(o, "hrd")), (60, "NAL"));
     // L'instant : le DTS de l'image 60, soit 10 s + 60 × 40 ms.
@@ -826,4 +912,191 @@ fn undefined_level_is_said() {
         ids(&judge(&f, &steady(30, 50, 1_000_000))),
         [("vid-profile-unjudged", 0)]
     );
+}
+
+/// ES brut : un pas d'horloge n'est pas une durée d'image, rien n'est mesuré.
+#[covers("VCONF.LEVEL.04")]
+#[test]
+fn a_clock_tick_measures_nothing() {
+    let raw = vec![(None, 60_000, false); 300];
+    let rate = "vid-level-measured-rate";
+    for clock in [25, 60, 90_000] {
+        let f = hevc(120, false, HD, Some(clock));
+        assert_eq!(judge(&f, &raw), [], "{clock}");
+        assert!(unsaid(&f, &raw).contains(&(rate, Why::NoClock)));
+    }
+    // H.264 : image à répéter, dès la 1re ou plus loin.
+    let raw = vec![(None, 160_000, false); 300];
+    let mut f = avc(100, 40, HD, Some(25));
+    assert_eq!(judge(&f, &raw).len(), 1);
+    f.pic_struct = Some(7);
+    assert_eq!(judge(&f, &raw), []);
+    assert_eq!(unsaid(&f, &raw), [(rate, Why::NoClock)]);
+}
+
+/// Flux brut lu en entier : (séquence, 1re image jugée), puis `n` fois `au`, bourré à `size`.
+fn raw_stream(f: &VideoFacts, head: &Au, au: &Au, n: u32, size: usize) -> Vec<&'static str> {
+    let mut c = checker(f.codec());
+    let mut out = Vec::new();
+    let seq = Sequence {
+        index: 0,
+        first: 0,
+        last: n,
+    };
+    c.sequence(&seq, f, &mut out);
+    for i in 0..=n {
+        let mut bytes = annex_b(if i == 0 { head } else { au });
+        bytes.resize(size, 0);
+        feed(&mut c, i, &bytes, false, &mut out);
+    }
+    c.finish(&mut out);
+    out.iter()
+        .map(|o| o.rule.def.id)
+        .filter(|id| id.starts_with("vid-level-"))
+        .collect()
+}
+
+/// Film dans un signal à 60 Hz : des images durent plus que la cadence déclarée ne le dit.
+#[covers("VCONF.LEVEL.01", "VCONF.LEVEL.04")]
+#[test]
+fn repeated_pictures_later_in_a_raw_stream() {
+    let sps = build::SpsB {
+        pic_struct: true,
+        ..build::SpsB::default()
+    };
+    // `clock_timestamp_flag` à 0 (2 ou 3 fois), puis l'alignement.
+    let timing = |pic_struct: u8| {
+        let tail = if pic_struct == 5 { 1 } else { 2 };
+        vec![0x06, 1, 1, pic_struct << 4 | tail, 0x80]
+    };
+    let head = vec![
+        sps.bytes(),
+        build::pps(false, false),
+        timing(3),
+        build::slice(5, 0, 7),
+    ];
+    // Trop de macroblocs par seconde et trop de débit, à la cadence déclarée.
+    let mut f = avc(100, 40, HD, Some(50));
+    f.pic_struct = Some(3);
+    let next = |s| vec![timing(s), build::slice(1, 0, 5)];
+    assert_eq!(
+        raw_stream(&f, &head, &next(3), 300, 80_000),
+        ["vid-level-rate", "vid-level-measured-rate"]
+    );
+    assert_eq!(
+        raw_stream(&f, &head, &next(5), 300, 80_000),
+        Vec::<&str>::new()
+    );
+
+    let f = mpeg2(0x48, (720, 576), 25);
+    let next = |repeat| super::mpeg2::predicted(repeat);
+    let head = super::mpeg2::intra();
+    assert_eq!(
+        raw_stream(&f, &head, &next(false), 50, 80_000),
+        ["vid-level-measured-rate"]
+    );
+    assert_eq!(
+        raw_stream(&f, &head, &next(true), 50, 80_000),
+        Vec::<&str>::new()
+    );
+}
+
+/// Un PES par GOP : les images sans temps ne sont pas mises à l'instant de la première.
+#[covers("VCONF.LEVEL.04")]
+#[test]
+fn several_pictures_per_pes() {
+    let rate = "vid-level-measured-rate";
+    let f = mpeg2(0x48, (720, 576), 25);
+    // 25 images/s, 11 Mb/s.
+    let mut pics = steady(300, 25, 55_000);
+    for (i, p) in pics.iter_mut().enumerate() {
+        if i % 12 != 0 {
+            p.0 = None;
+        }
+    }
+    assert_eq!(judge(&f, &pics), []);
+    assert_eq!(unsaid(&f, &pics), [(rate, Why::Unplaced)]);
+    // La cadence moyenne reste sûre : le compte des images ne dépend pas de leur placement.
+    let fast = avc(100, 40, HD, Some(90_000));
+    assert_eq!(judge(&fast, &pics), []);
+    assert_eq!(unsaid(&fast, &pics), [(rate, Why::Unplaced)]);
+    for p in &mut pics {
+        p.0 = p.0.map(|t| t / 2);
+    }
+    assert_eq!(ids(&judge(&fast, &pics)), [("vid-level-rate", 0)]);
+    // Une seule image sans temps : la mesure reprend après elle.
+    let mut pics = steady(100, 25, 76_000);
+    pics[50].0 = None;
+    assert_eq!(judge(&f, &pics).len(), 1);
+    let mut pics = steady(100, 25, 55_000);
+    pics[50].0 = None;
+    assert_eq!(unsaid(&f, &pics), []);
+    // Début sans temps, puis des temps : la cadence déclarée ne date rien.
+    let mut pics = steady(100, 25, 1_000);
+    for p in &mut pics[..40] {
+        *p = (None, 80_000, false);
+    }
+    assert_eq!(judge(&f, &pics), []);
+}
+
+/// Débit constant réglé à la limite : une fenêtre de 30 images à 29,97 dure 1,001 s.
+#[covers("VCONF.LEVEL.04")]
+#[test]
+fn constant_rate_at_the_limit() {
+    let f = avc(100, 40, HD, None);
+    // Images par 1 001 s, octets par image à 30 Mb/s.
+    for (rate, size) in [(24_000, 156_406), (30_000, 125_125), (60_000, 62_562)] {
+        let pics: Vec<Pic> = (0..300)
+            .map(|i| (Some(i * 90_000 * 1_001 / rate), size, false))
+            .collect();
+        assert_eq!(judge(&f, &pics), [], "{rate}");
+    }
+}
+
+/// Une règle sans constat n'est pas toujours une règle tenue.
+#[covers("VCONF.LEVEL.01", "VCONF.LEVEL.02", "VCONF.LEVEL.04")]
+#[test]
+fn what_is_not_judged_is_said() {
+    let (rate, measured) = ("vid-level-rate", "vid-level-measured-rate");
+    let f = avc(100, 40, HD, Some(50));
+    assert_eq!(unsaid(&f, &steady(300, 25, 100)), []);
+    assert_eq!(unsaid(&f, &steady(100, 50, 100)), [(rate, Why::TooShort)]);
+    assert_eq!(
+        unsaid(&f, &steady(20, 50, 100)),
+        [(rate, Why::TooShort), (measured, Why::TooShort)]
+    );
+    assert_eq!(
+        unsaid(&avc(100, 40, HD, None), &steady(100, 25, 100)),
+        [(rate, Why::NoRate)]
+    );
+    let raw = vec![(None, 100, false); 300];
+    assert_eq!(
+        unsaid(&hevc(120, false, HD, Some(50)), &raw),
+        [(rate, Why::NoClock), (measured, Why::NoClock)]
+    );
+    assert_eq!(unsaid(&mpeg2(0x48, (720, 576), 25), &raw), []);
+    // Niveau inconnu, profil hors du contrôle : aucune des règles de la norme du flux.
+    let all = |f: &VideoFacts| {
+        let u = unsaid(f, &steady(300, 25, 100));
+        assert!(u.iter().all(|u| u.1 == Why::NoLimits), "{u:?}");
+        u.len()
+    };
+    assert_eq!(all(&avc(77, 9, HD, None)), 7);
+    assert_eq!(all(&hevc(100, false, UHD, None)), 9);
+    assert_eq!(all(&mpeg2(0x54, HD, 60)), 5);
+    assert_eq!(all(&avc(118, 10, HD, None)), 7);
+    assert_eq!(all(&plain_facts(Codec::H264)), 7);
+    // Tier High sous le niveau 4 : pas de débit ni de CPB maximal.
+    assert_eq!(all(&hevc(93, true, (1280, 720), Some(25))), 3);
+
+    // Sous-famille coupée : rien n'est dit.
+    let mut c = checker_of(Codec::Hevc, Enabled::none());
+    let seq = Sequence {
+        index: 0,
+        first: 0,
+        last: 0,
+    };
+    c.sequence(&seq, &hevc(100, false, UHD, None), &mut Vec::new());
+    c.finish(&mut Vec::new());
+    assert_eq!(c.unjudged(), []);
 }

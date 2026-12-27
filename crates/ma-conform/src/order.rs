@@ -153,6 +153,8 @@ pub(crate) struct Avc {
     sets: Availability,
     /// PPS de la dernière slice, et ce que ses jeux déclarent.
     active: Option<(u32, profile::Avc)>,
+    /// Lire `pic_struct` dans les SEI `pic_timing`.
+    pub timing: bool,
     /// Entrée en cours, pour l'ordre de sortie et le HDR.
     read: Entry,
 }
@@ -269,12 +271,27 @@ impl Avc {
         self.au.sei += 1;
         let sei = self.au.sei;
         unwrap_nal(nal, MAX_PARAM_SET_BYTES, &mut self.rbsp);
+        if self.timing && sei_types(&self.rbsp.data).any(|t| t == 1) {
+            self.pic_timing();
+        }
         for (message, kind) in (1u64..).zip(sei_types(&self.rbsp.data)) {
             if kind == 0 && (sei, message) != (1, 1) && !self.layered {
                 sink.picture(&rule::ORDER_BUFFERING_PERIOD, "", || {
                     Detail::new(vec![uint(sei), uint(message), text(AVC_ORDER)])
                 });
             }
+        }
+    }
+
+    /// `pic_struct` de la SEI lue, avec le SPS de l'image précédente (la 1re image est jugée par
+    /// ses faits) : 5 à 8, une trame ou une image à répéter (table D-1).
+    fn pic_timing(&mut self) {
+        let pps = self.active.as_ref().map(|(id, _)| *id);
+        let pps = pps.and_then(|id| self.cx.pps(u8::try_from(id).ok()?));
+        let sps = pps.map(|p| p.sps_id);
+        self.cx.set_sei_sps(sps);
+        if let ma_h264::Unit::Sei(i) = self.cx.parse(&self.rbsp.data, false, &mut Fast).unit {
+            self.read.repeats |= matches!(i.pic_struct, Some(5..=8));
         }
     }
 
@@ -770,6 +787,8 @@ pub(crate) struct Mpeg2 {
     picture: (u16, u8),
     field: Option<FirstField>,
     pub display: output::Display,
+    /// `repeat_first_field` = 1 dans l'entrée.
+    pub repeats: bool,
 }
 
 impl Mpeg2 {
@@ -799,6 +818,7 @@ impl Mpeg2 {
     pub fn entry<'a>(&mut self, units: impl Iterator<Item = &'a [u8]>, sink: &mut Sink<'_>) {
         self.open();
         self.expect = None;
+        self.repeats = false;
         if sink.quiet {
             self.field = None;
             self.ended = false;
@@ -895,6 +915,7 @@ impl Mpeg2 {
                     ..
                 },
             ) => {
+                self.repeats |= repeat_first_field;
                 self.pair_fields(picture_structure, sink);
                 if let Some(seq) = self.cx.sequence() {
                     let set = profile::Mpeg2::new(seq);

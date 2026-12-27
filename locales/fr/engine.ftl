@@ -1163,7 +1163,10 @@ vid-profile-unjudged = { $reason ->
     [level_unknown] { $profile } : la norme ne définit pas ce niveau pour ce profil. Taille, cadence, débit et buffer ne sont pas vérifiés
    *[unknown] { $profile } : valeur réservée ou inconnue. Aucun outil ni aucune limite n'est vérifié
 }.
-vid-level-size = Niveau { $level } : image codée de { $width } × { $height }, { $what ->
+vid-level-size = Niveau { $level } : { $size ->
+    [declared] taille déclarée
+   *[coded] taille codée
+} de { $width } × { $height }, { $what ->
     [width] largeur au-delà de { $limit }
     [height] hauteur au-delà de { $limit }
     [height_not_25] hauteur au-delà de { $limit } lignes, admise à 25 images/s seulement
@@ -1171,7 +1174,7 @@ vid-level-size = Niveau { $level } : image codée de { $width } × { $height },
    *[samples] soit { $value } échantillons de luminance, au-delà de { $limit }
 } ({ $clause }).
 vid-level-rate = Niveau { $level } : { $source ->
-    [measured] cadence de { $rate } images/s, mesurée sur les temps de décodage
+    [measured] cadence de { $rate },{ $frac } images/s, mesurée sur les temps de décodage
    *[declared] cadence déclarée de { $rate } images/s
 }, { $what ->
     [frame_rate] au-delà de { $limit } images/s
@@ -1192,7 +1195,10 @@ vid-level-hrd-rate = Débit déclaré ({ $hrd ->
 } { $level }{ $tier ->
     [none] { "" }
    *[other] , tier { $tier },
-} en profil { $profile } ({ $clause }).
+}{ $hrd ->
+    [VBV] { "" }
+   *[other] { " " }en profil { $profile }
+} ({ $clause }).
 vid-level-hrd-cpb = Taille de buffer déclarée ({ $hrd ->
     [VBV] VBV
    *[other] CPB, HRD { $hrd }
@@ -1202,7 +1208,10 @@ vid-level-hrd-cpb = Taille de buffer déclarée ({ $hrd ->
 } { $level }{ $tier ->
     [none] { "" }
    *[other] , tier { $tier },
-} en profil { $profile } ({ $clause }).
+}{ $hrd ->
+    [VBV] { "" }
+   *[other] { " " }en profil { $profile }
+} ({ $clause }).
 vid-level-mv = Le SPS annonce des vecteurs de mouvement verticaux jusqu'à { $value } échantillons (log2_max_mv_length_vertical), alors que le niveau { $level } les limite à { $limit }. Ce n'est qu'un majorant : le flux reste conforme si ses vecteurs réels, non mesurés ici, tiennent dans le niveau ({ $clause }).
 vid-level-tiles = Niveau { $level } : { $value } { $what ->
     [rows] rangées
@@ -1216,7 +1225,10 @@ vid-level-measured-rate = Débit mesuré de { $value } bit/s sur une seconde, to
 } { $level }{ $tier ->
     [none] { "" }
    *[other] , tier { $tier },
-} en profil { $profile }. Cette seconde finit { $clock ->
+}{ $hrd ->
+    [VBV] { "" }
+   *[other] { " " }en profil { $profile }
+}. Cette seconde finit { $clock ->
     [rate] à { $ms } ms du début de la séquence, d'après la cadence déclarée (flux sans horodatage)
    *[dts] au DTS { $ms } ms
 }. C'est une mesure, pas le débit déclaré : le buffer du décodeur peut absorber une pointe, elle ne prouve pas à elle seule un écart à la norme ({ $clause }).

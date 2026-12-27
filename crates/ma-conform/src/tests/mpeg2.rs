@@ -71,6 +71,11 @@ pub fn pic_ext(structure: u8) -> Vec<u8> {
     pic_ext_of(structure, 0, false)
 }
 
+/// Image P entière.
+pub fn predicted(repeat: bool) -> Au {
+    vec![pic(1, 2), pic_ext_of(3, 0, repeat), slice()]
+}
+
 pub fn slice() -> Vec<u8> {
     vec![0x01, 0x13, 0xF8, 0x7D, 0x29]
 }

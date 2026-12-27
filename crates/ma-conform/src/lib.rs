@@ -96,7 +96,7 @@ pub struct Finding {
 /// séquence [`Checker::sequence`] et ses [`Checker::access_unit`], enfin [`Checker::finish`]. Les
 /// séquences seules suffisent aux règles des paramètres ([`Needs::Params`], et [`Needs::Both`]
 /// avant que le flux ne les complète) ; sans elles, tout le flux compte pour une séquence, dont le
-/// niveau n'est pas jugé. Les constats qui demandent toute la séquence (débit mesuré) sont rendus
+/// niveau n'est pas jugé. Les constats qui demandent toute la séquence (cadence, débit mesuré) sont rendus
 /// à l'ouverture de la suivante, ou par [`Checker::finish`].
 pub struct Checker {
     codec: Codec,
@@ -166,7 +166,7 @@ impl Checker {
             idx: seq.first,
             quiet: false,
         };
-        self.level.close(&mut sink);
+        self.level.close(self.codec, &mut sink);
         self.hdr.close(self.codec, &mut sink);
         if let Stream::Hevc(s) = &mut self.stream {
             s.close_picture(&mut sink);
@@ -190,20 +190,30 @@ impl Checker {
             idx: au.decode_idx,
             quiet: au.discontinuity,
         };
-        self.level.picture(au, &mut sink);
+        self.level.picture(au);
         let mut all = ma_es::units(self.codec, au.bytes).map(|(_, u)| u);
         let units = all.by_ref().take(MAX_AU_UNITS);
         let mut read = match &mut self.stream {
-            Stream::Avc(s) => s.entry(units, &mut sink),
+            Stream::Avc(s) => {
+                // Une image à répéter ne compte que si aucun temps ne la date.
+                s.timing = au.dts.is_none();
+                s.entry(units, &mut sink)
+            }
             Stream::Hevc(s) => s.entry(units, &mut sink),
             Stream::Mpeg2(s) => {
                 s.display.time(au);
                 s.entry(units, &mut sink);
-                output::Entry::default()
+                output::Entry {
+                    repeats: s.repeats,
+                    ..output::Entry::default()
+                }
             }
         };
         let whole = all.next().is_none();
         read.broken |= !whole;
+        if read.repeats {
+            self.level.repeated();
+        }
         if let Some(o) = &mut self.output {
             o.entry(au, &read, &mut sink);
         }
@@ -230,7 +240,7 @@ impl Checker {
             idx: 0,
             quiet: false,
         };
-        self.level.close(&mut sink);
+        self.level.close(self.codec, &mut sink);
         self.hdr.close(self.codec, &mut sink);
         if let Stream::Hevc(s) = &mut self.stream {
             s.close_picture(&mut sink);
@@ -242,6 +252,13 @@ impl Checker {
     #[must_use]
     pub fn counts(&self) -> &[(CountKey, u64)] {
         self.log.counts()
+    }
+
+    /// Règles `vid-level-*` qui n'ont pas pu être jugées : sans constat, elles ne sont pas pour
+    /// autant tenues. Complet après [`Checker::finish`] ; une séquence y entre quand elle finit.
+    #[must_use]
+    pub fn unjudged(&self) -> &[Unjudged] {
+        self.log.unjudged()
     }
 
     /// Entrées de plus de [`MAX_AU_UNITS`] unités : l'appelant le dit, le contrôle est incomplet.
@@ -261,6 +278,33 @@ pub struct CountKey {
     pub cause: &'static str,
     /// Image du constat.
     pub decode_idx: u32,
+}
+
+/// Règle non jugée dans une séquence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unjudged {
+    pub rule: &'static ConfRule,
+    /// Rang de la séquence ([`Sequence::index`]).
+    pub sequence: u32,
+    pub why: Why,
+}
+
+/// Pourquoi une règle n'est pas jugée.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Why {
+    /// Profil ou niveau sans limites connues ici, ou faits de la séquence non lus.
+    NoLimits,
+    /// Aucune cadence déclarée.
+    NoRate,
+    /// Aucun temps de décodage, et une cadence déclarée qui n'est pas sûre.
+    NoClock,
+    /// Images sans temps de décodage parmi d'autres datées : leur instant est inconnu.
+    Unplaced,
+    /// Moins de 5 s d'affilée pour la cadence, d'une seconde pour le
+    /// débit.
+    TooShort,
+    /// Cadence au-delà de la limite, de trop peu pour l'affirmer.
+    Margin,
 }
 
 /// Entrées dont des unités n'ont pas été examinées ([`MAX_AU_UNITS`]).

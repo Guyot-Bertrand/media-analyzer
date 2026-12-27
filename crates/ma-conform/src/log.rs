@@ -4,7 +4,7 @@ use ma_core::Param;
 use ma_core::facts::{FactId, FactSource};
 
 use crate::rule::severity;
-use crate::{ConfRule, CountKey, Enabled, Finding, SubFamily};
+use crate::{ConfRule, CountKey, Enabled, Finding, SubFamily, Unjudged, Why};
 
 /// Contenu d'un constat, hors de ce qui l'identifie.
 pub(crate) struct Detail {
@@ -35,6 +35,7 @@ pub(crate) struct Log {
     /// Dernière image comptée, par entrée de `counts` ; `None` : faute des paramètres, comptée une
     /// fois.
     last: Vec<Option<u32>>,
+    unjudged: Vec<Unjudged>,
 }
 
 impl Log {
@@ -46,11 +47,27 @@ impl Log {
             start: 0,
             counts: Vec::new(),
             last: Vec::new(),
+            unjudged: Vec::new(),
         }
     }
 
     pub fn counts(&self) -> &[(CountKey, u64)] {
         &self.counts
+    }
+
+    pub fn unjudged(&self) -> &[Unjudged] {
+        &self.unjudged
+    }
+
+    /// La règle n'a pas pu être jugée dans la séquence `sequence`.
+    pub fn not_judged(&mut self, sequence: u32, rule: &'static ConfRule, why: Why) {
+        if self.enabled.has(rule.sub) {
+            self.unjudged.push(Unjudged {
+                rule,
+                sequence,
+                why,
+            });
+        }
     }
 
     pub fn has(&self, sub: SubFamily) -> bool {

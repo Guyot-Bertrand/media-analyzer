@@ -25,6 +25,8 @@ pub struct SpsB {
     pub poc_type: u32,
     /// `max_num_reorder_frames`.
     pub reorder: Option<u32>,
+    /// `pic_struct_present_flag`.
+    pub pic_struct: bool,
 }
 
 impl Default for SpsB {
@@ -40,6 +42,7 @@ impl Default for SpsB {
             frame_mbs_only: true,
             poc_type: 2,
             reorder: None,
+            pic_struct: false,
         }
     }
 }
@@ -88,10 +91,14 @@ impl SpsB {
         }
         w.u(1, 1);
         w.u(1, 0); // rognage
-        w.u(1, u64::from(self.reorder.is_some())); // VUI
+        let vui = self.reorder.is_some() || self.pic_struct;
+        w.u(1, u64::from(vui));
+        if vui {
+            w.u(8, u64::from(self.pic_struct));
+            w.u(1, u64::from(self.reorder.is_some()));
+        }
         if let Some(n) = self.reorder {
-            w.u(8, 0);
-            w.u(2, 0b11); // bitstream_restriction, vecteurs hors de l'image
+            w.u(1, 1); // bitstream_restriction, vecteurs hors de l'image
             w.ue(0);
             w.ue(0);
             w.ue(9);

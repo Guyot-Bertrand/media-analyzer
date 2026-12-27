@@ -1157,7 +1157,10 @@ vid-profile-unjudged = { $reason ->
     [level_unknown] { $profile }: the standard does not define this level for this profile. Size, rate, bit rate and buffer are not verified
    *[unknown] { $profile }: reserved or unknown value. No tool or limit is verified
 }.
-vid-level-size = Level { $level }: coded picture of { $width } × { $height }, { $what ->
+vid-level-size = Level { $level }: { $size ->
+    [declared] declared
+   *[coded] coded
+} picture size of { $width } × { $height }, { $what ->
     [width] width beyond { $limit }
     [height] height beyond { $limit }
     [height_not_25] height beyond { $limit } lines, allowed at 25 frames/s only
@@ -1165,7 +1168,7 @@ vid-level-size = Level { $level }: coded picture of { $width } × { $height }, {
    *[samples] that is { $value } luma samples, beyond { $limit }
 } ({ $clause }).
 vid-level-rate = Level { $level }: { $source ->
-    [measured] rate of { $rate } pictures/s, measured on decoding times
+    [measured] rate of { $rate }.{ $frac } pictures/s, measured on decoding times
    *[declared] declared rate of { $rate } pictures/s
 }, { $what ->
     [frame_rate] beyond { $limit } pictures/s
@@ -1186,7 +1189,10 @@ vid-level-hrd-rate = Declared bit rate ({ $hrd ->
 } of level { $level }{ $tier ->
     [none] { "" }
    *[other] , { $tier } tier,
-} in { $profile } profile ({ $clause }).
+}{ $hrd ->
+    [VBV] { "" }
+   *[other] { " " }in { $profile } profile
+} ({ $clause }).
 vid-level-hrd-cpb = Declared buffer size ({ $hrd ->
     [VBV] VBV
    *[other] CPB, { $hrd } HRD
@@ -1196,7 +1202,10 @@ vid-level-hrd-cpb = Declared buffer size ({ $hrd ->
 } of level { $level }{ $tier ->
     [none] { "" }
    *[other] , { $tier } tier,
-} in { $profile } profile ({ $clause }).
+}{ $hrd ->
+    [VBV] { "" }
+   *[other] { " " }in { $profile } profile
+} ({ $clause }).
 vid-level-mv = The SPS announces vertical motion vectors up to { $value } samples (log2_max_mv_length_vertical), while level { $level } limits them to { $limit }. This is only an upper bound: the stream still conforms if its actual vectors, not measured here, fit the level ({ $clause }).
 vid-level-tiles = Level { $level }: { $value } tile { $what ->
     [rows] rows
@@ -1210,7 +1219,10 @@ vid-level-measured-rate = Measured bit rate of { $value } bit/s over one second,
 } of level { $level }{ $tier ->
     [none] { "" }
    *[other] , { $tier } tier,
-} in { $profile } profile. That second ends { $clock ->
+}{ $hrd ->
+    [VBV] { "" }
+   *[other] { " " }in { $profile } profile
+}. That second ends { $clock ->
     [rate] { $ms } ms after the start of the sequence, from the declared rate (stream without timestamps)
    *[dts] at DTS { $ms } ms
 }. This is a measurement, not the declared bit rate: the decoder buffer can absorb a peak, which alone does not prove a deviation from the standard ({ $clause }).

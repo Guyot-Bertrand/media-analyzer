@@ -84,13 +84,13 @@ msg!(
     /// `what` : `macroblocks` ou `samples` (surface), `width`, `height`, `height_not_25` (lignes
     /// admises à 25 images par seconde seulement) ; `width`, `height` : taille codée (MPEG-2 :
     /// déclarée) ; `value`, `limit` : dans l'unité de `what`. `level` : « 4.0 », « MP@ML ».
-    LEVEL_SIZE, "vid-level-size", ["what", "width", "height", "value", "limit", "level", "clause"]
+    LEVEL_SIZE, "vid-level-size", ["what", "size", "width", "height", "value", "limit", "level", "clause"]
 );
 msg!(
     /// `what` : `macroblocks` ou `samples` par seconde, ou `frame_rate` ; `source` : `declared`, ou
     /// `measured` (temps de décodage) si la cadence déclarée n'est qu'un pas d'horloge plus court ;
     /// `rate` : images par seconde, « 50 » ou « 60000/1001 ».
-    LEVEL_RATE, "vid-level-rate", ["what", "source", "rate", "value", "limit", "level", "clause"]
+    LEVEL_RATE, "vid-level-rate", ["what", "source", "rate", "frac", "value", "limit", "level", "clause"]
 );
 msg!(
     /// `field` : champ fautif ; `value`, `limit` : images.

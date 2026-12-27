@@ -53,6 +53,7 @@ pub(crate) struct Picture {
 
 /// Ce que l'ordre de sortie et le HDR retiennent d'une entrée.
 #[derive(Debug, Default)]
+#[allow(clippy::struct_excessive_bools)] // faits indépendants
 pub(crate) struct Entry {
     pub pictures: Vec<Picture>,
     /// SPS et PPS reçus.
@@ -65,6 +66,8 @@ pub(crate) struct Entry {
     pub dolby: Option<u8>,
     /// Métadonnées dynamiques Dolby Vision (RPU).
     pub rpu: bool,
+    /// Image ou trame à répéter ; H.264 : lu seulement si `order::Avc::timing`.
+    pub repeats: bool,
 }
 
 /// Image affichée ou décodée, gardée pour la comparaison.

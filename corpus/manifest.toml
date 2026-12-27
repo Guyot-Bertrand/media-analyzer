@@ -6094,15 +6094,15 @@ frame = 0
 ind = "2.3a"
 reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
 
-# 1080p50 en High@4.0 : 408 000 macroblocs/s pour 245 760.
+# 1080p50 en High@4.0 : 408 000 macroblocs/s pour 245 760, sur plus de 5 s (durée qui prouve une cadence).
 [[file]]
-name = "h264_level_size"
-file = "h264_level_size.ts"
+name = "h264_level_fast"
+file = "h264_level_fast.ts"
 codec = "h264"
 profile = "High"
 size = "1920x1080"
 fps = 50
-frames = 50
+frames = 260
 gop = 25
 bframes = 2
 code_bits = 16
@@ -6120,15 +6120,16 @@ frame = 0
 ind = "2.3a"
 reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
 
-# 2160p50 déclaré 5.0 (`general_level_idc` 153 porté à 150) : 414 720 000 échantillons/s pour 267 386 880.
+# 2160p50 déclaré 5.0 (`general_level_idc` 153 porté à 150) : 414 720 000 échantillons/s pour 267 386 880, sur
+# plus de 5 s.
 [[file]]
-name = "hevc_level_rate"
-file = "hevc_level_rate.ts"
+name = "hevc_level_fast"
+file = "hevc_level_fast.ts"
 codec = "hevc"
 profile = "Main"
 size = "3840x2160"
 fps = 50
-frames = 20
+frames = 260
 gop = 10
 bframes = 2
 code_bits = 16

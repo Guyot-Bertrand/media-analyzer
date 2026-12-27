@@ -6,19 +6,22 @@
 //! cadence d'échantillons : elle se juge sur les paramètres seuls. En H.264 et en HEVC, la VUI ne
 //! donne qu'un pas d'horloge, dont l'écart entre deux images peut valoir plusieurs (film dans un
 //! signal à 60 Hz, cadence variable, image à répéter) : une cadence déclarée trop haute n'est une
-//! faute que si les temps de décodage la confirment ([`RUN`] intervalles de suite). Sans aucun
-//! temps (ES brut), H.264 est jugé si `fixed_frame_rate_flag` = 1 et si l'image n'est pas à
-//! répéter ; HEVC, qui n'a pas ici d'indication de cadence fixe, ne l'est pas.
+//! faute que si le flux la confirme, en moyenne sur toute une suite sans coupure d'au moins
+//! [`SUSTAINED`], et de plus de 2 % : une gigue ou une rafale d'horodatages n'accuse pas un flux au
+//! ras de la limite. Sans aucun temps (ES brut), H.264 est jugé si `fixed_frame_rate_flag` = 1 et si
+//! aucune image n'est à répéter ; HEVC, qui n'a pas ici d'indication de cadence fixe, ne l'est pas.
 //!
 //! **Débit mesuré.** Toutes les unités comptent, en-têtes, SEI et bourrage compris : c'est le
 //! débit que borne un HRD **NAL**, comparé donc à la limite NAL, jamais à la limite VCL, plus
-//! basse. Le CPB laisse un flux conforme la dépasser un instant : c'est un avertissement.
+//! basse. Le CPB laisse un flux conforme la dépasser un instant : c'est un avertissement. Sans aucun
+//! temps, la cadence déclarée date les images aux mêmes conditions que ci-dessus. Une image sans
+//! temps parmi d'autres datées (plusieurs par PES) n'a pas d'instant connu : elle coupe la mesure.
+//!
+//! Ce qui n'a pas pu être jugé est dit par [`crate::Checker::unjudged`].
 //!
 //! Non vérifié : `MinCR`, nombre de vecteurs par paire de macroblocs, slices par image H.264 (table
 //! A-4), niveaux H.264 où l'entrelacé est interdit, `f_code` de H.262, limites HEVC de segments et
 //! de tuiles plus basses que celles de la table A.8, qui dépendent du temps de retrait du CPB.
-
-use std::collections::VecDeque;
 
 use ma_core::facts::{DeclaredRate, FactId, FactSource, FactUnit, HrdRate, VideoFacts};
 use ma_core::{Codec, Param, Ratio, SlidingMax};
@@ -26,21 +29,54 @@ use ma_core::{Codec, Param, Ratio, SlidingMax};
 use crate::log::{Detail, Sink, text, uint};
 use crate::profile::{self, unjudged};
 use crate::tables::{h264_limits, h265_cpb_factors, h265_limits, mpeg2_limits};
-use crate::{AuInput, ConfRule, rule};
+use crate::{AuInput, ConfRule, RULES, SubFamily, Why, rule};
 
-/// Intervalles de suite qui confirment une cadence.
-const RUN: usize = 16;
-/// Écart admis sur leur durée totale, en 90 kHz (2 ms) : arrondis des horodatages.
-const SLACK: u64 = 180;
+/// Durée d'une suite d'images sans coupure qui prouve sa cadence moyenne, en 90 kHz (5 s).
+const SUSTAINED: u64 = 450_000;
+/// Dépassement prouvé : plus de 2 %.
+const PROOF: (u128, u128) = (51, 50);
+/// Écart ignoré : un millième. Une fenêtre d'une seconde compte des images entières (30 images à
+/// 29,97 par seconde durent 1,001 s), et les horodatages sont arrondis.
+const ROUNDING: (u128, u128) = (1_001, 1_000);
 
-/// Cadence déclarée au-delà de la limite.
-struct Fast {
+/// Images par seconde, en fraction non réduite.
+#[derive(Clone, Copy)]
+struct Rate {
+    num: u128,
+    den: u128,
+}
+
+impl From<Ratio> for Rate {
+    fn from(r: Ratio) -> Rate {
+        Rate {
+            num: r.num.into(),
+            den: r.den.into(),
+        }
+    }
+}
+
+/// Limite par seconde.
+#[derive(Clone, Copy)]
+struct Check {
     /// `macroblocks`, `samples` ou `frame_rate`.
     what: &'static str,
     /// Macroblocs ou échantillons par image ; 1 pour `frame_rate`.
     per_picture: u64,
     /// Par seconde, dans l'unité de `per_picture`.
     limit: u64,
+}
+
+impl Check {
+    /// `rate` dépasse-t-elle la limite multipliée par `margin` ?
+    fn over(&self, rate: Rate, margin: (u128, u128)) -> bool {
+        u128::from(self.per_picture) * rate.num * margin.1
+            > u128::from(self.limit) * rate.den * margin.0
+    }
+}
+
+/// Cadence déclarée au-delà d'une limite.
+struct Fast {
+    checks: [Check; 2],
     declared: Ratio,
     level: &'static str,
     clause: &'static str,
@@ -48,41 +84,40 @@ struct Fast {
 }
 
 impl Fast {
-    /// `what` dépasse-t-il `limit` à `rate` images par seconde ?
-    fn over(per_picture: u64, limit: u64, rate: Ratio) -> bool {
-        u128::from(per_picture) * u128::from(rate.num) > u128::from(limit) * u128::from(rate.den)
+    fn over(&self, rate: Rate, margin: (u128, u128)) -> Option<Check> {
+        self.checks.into_iter().find(|c| c.over(rate, margin))
     }
 
-    /// `measured` : cadence lue dans les temps de décodage.
-    fn detail(&self, measured: Option<Ratio>) -> Detail {
+    /// `check` : la limite dépassée ; `measured` : cadence lue dans les temps de décodage.
+    fn detail(&self, check: Check, measured: Option<Rate>) -> Detail {
         // Un pas d'horloge bien plus court que les images n'est pas leur cadence.
-        let off = |m: &Ratio| {
-            u128::from(self.declared.num) * u128::from(m.den) * 20
-                > u128::from(m.num) * u128::from(self.declared.den) * 21
+        let off = |m: &Rate| {
+            u128::from(self.declared.num) * m.den * 20 > m.num * u128::from(self.declared.den) * 21
         };
-        let (source, rate) = match measured.filter(off) {
-            Some(m) => {
-                let whole = (u64::from(m.num) + u64::from(m.den) / 2) / u64::from(m.den);
-                let num = u32::try_from(whole).unwrap_or(u32::MAX);
-                ("measured", Ratio { num, den: 1 })
-            }
-            None => ("declared", self.declared),
-        };
-        let value = u128::from(self.per_picture) * u128::from(rate.num) / u128::from(rate.den);
-        let shown = if rate.den == 1 {
-            rate.num.to_string()
+        let whole = |n: u128| u64::try_from(n).unwrap_or(u64::MAX);
+        let (source, shown, frac, rate) = if let Some(m) = measured.filter(off) {
+            let tenths = whole((m.num * 10 + m.den / 2) / m.den);
+            ("measured", (tenths / 10).to_string(), tenths % 10, m)
         } else {
-            format!("{}/{}", rate.num, rate.den)
+            let Ratio { num, den } = self.declared;
+            let shown = if den == 1 {
+                num.to_string()
+            } else {
+                format!("{num}/{den}")
+            };
+            ("declared", shown, 0, self.declared.into())
         };
+        let value = u128::from(check.per_picture) * rate.num / rate.den;
         Detail {
             fact: Some(FactId::FrameRate),
             field: self.field,
             values: vec![
-                text(self.what),
+                text(check.what),
                 text(source),
                 text(shown),
-                uint(u64::try_from(value).unwrap_or(u64::MAX)),
-                uint(self.limit),
+                uint(frac),
+                uint(whole(value)),
+                uint(check.limit),
                 text(self.level),
                 text(self.clause),
             ],
@@ -90,50 +125,125 @@ impl Fast {
     }
 }
 
+/// Suite d'images sans coupure, d'un temps de décodage à un autre.
+struct Run {
+    first: i64,
+    last: i64,
+    /// Images de `first` (exclue) à `last` : leur nombre est sûr, même si certaines n'ont pas de
+    /// temps.
+    pictures: u64,
+    /// Images lues depuis `last`.
+    pending: u64,
+}
+
 /// Cadence à confirmer par le flux.
+#[allow(clippy::struct_excessive_bools)] // faits indépendants
 struct Claim {
     fast: Fast,
-    /// Jugée sans aucun temps de décodage.
+    /// Sans aucun temps, la cadence déclarée est celle des images.
     fixed: bool,
-    /// Derniers temps de décodage, sans coupure : au plus `RUN` + 1.
-    run: VecDeque<i64>,
-    /// Access units lues, et une au moins datée.
-    read: bool,
+    run: Option<Run>,
+    /// Images lues, et une au moins datée.
+    read: u64,
     dated: bool,
+    /// Une suite assez longue a été jugée ; une a dépassé la limite de trop peu ; cadence trop haute.
+    judged: bool,
+    margin: bool,
+    found: Option<(Check, Rate)>,
 }
 
 impl Claim {
-    /// Cadence mesurée si elle dépasse sûrement la limite.
-    fn confirmed(&mut self, au: &AuInput<'_>) -> Option<Ratio> {
-        self.read = true;
-        if au.discontinuity {
-            self.run.clear();
+    fn new(fast: Fast, fixed: bool) -> Claim {
+        Claim {
+            fast,
+            fixed,
+            run: None,
+            read: 0,
+            dated: false,
+            judged: false,
+            margin: false,
+            found: None,
         }
-        let dts = au.dts?;
-        self.dated = true;
-        if self.run.back().is_some_and(|last| dts <= *last) {
-            self.run.clear();
-        }
-        self.run.push_back(dts);
-        if self.run.len() <= RUN {
-            return None;
-        }
-        let first = self.run.pop_front()?;
-        let ticks = dts.checked_sub(first).and_then(|t| u64::try_from(t).ok())?;
-        let pictures = 90_000 * RUN as u64;
-        let slowest = Ratio::reduced(pictures, ticks.checked_add(SLACK)?)?;
-        Fast::over(self.fast.per_picture, self.fast.limit, slowest)
-            .then(|| Ratio::reduced(pictures, ticks))
-            .flatten()
     }
-}
 
-/// D'où viennent les instants du débit mesuré.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Clock {
-    Dts,
-    /// Aucun temps : la cadence déclarée.
-    Rate,
+    fn picture(&mut self, au: &AuInput<'_>) {
+        self.read += 1;
+        if au.discontinuity {
+            self.end_run();
+        }
+        let Some(dts) = au.dts else {
+            if let Some(r) = &mut self.run {
+                r.pending += 1;
+            }
+            return;
+        };
+        self.dated = true;
+        match &mut self.run {
+            Some(r) if dts == r.last => r.pending += 1,
+            Some(r) if dts > r.last => {
+                r.pictures += r.pending + 1;
+                (r.last, r.pending) = (dts, 0);
+            }
+            _ => {
+                self.end_run();
+                self.run = Some(Run {
+                    first: dts,
+                    last: dts,
+                    pictures: 0,
+                    pending: 0,
+                });
+            }
+        }
+    }
+
+    fn end_run(&mut self) {
+        let Some(r) = self.run.take() else {
+            return;
+        };
+        let ticks = r.last.abs_diff(r.first);
+        if ticks >= SUSTAINED {
+            self.judge(Rate {
+                num: 90_000 * u128::from(r.pictures),
+                den: ticks.into(),
+            });
+        }
+    }
+
+    fn judge(&mut self, rate: Rate) {
+        self.judged = true;
+        if let Some(check) = self.fast.over(rate, PROOF) {
+            self.found.get_or_insert((check, rate));
+        } else {
+            self.margin |= self.fast.over(rate, ROUNDING).is_some();
+        }
+    }
+
+    /// Fin de la séquence ; `repeats` : une image à répéter y a été vue.
+    fn close(mut self, sequence: u32, first: u32, repeats: bool, sink: &mut Sink<'_>) {
+        self.end_run();
+        let sure = self.fixed && !repeats;
+        if !self.dated && sure {
+            let r = Rate::from(self.fast.declared);
+            if u128::from(self.read) * r.den * 90_000 >= u128::from(SUSTAINED) * r.num {
+                self.judge(r);
+            }
+        }
+        let why = if let Some((check, rate)) = self.found {
+            sink.raise((sequence, first), &rule::LEVEL_RATE, "", false, || {
+                self.fast.detail(check, self.dated.then_some(rate))
+            });
+            return;
+        } else if self.margin {
+            Why::Margin
+        } else if self.judged {
+            return;
+        } else if self.read > 0 && !self.dated && !sure {
+            Why::NoClock
+        } else {
+            Why::TooShort
+        };
+        sink.log.not_judged(sequence, &rule::LEVEL_RATE, why);
+    }
 }
 
 /// Plus grand débit mesuré de la séquence.
@@ -142,7 +252,6 @@ struct Best {
     idx: u32,
     /// DTS, ou temps écoulé depuis la 1re image de la séquence, en 90 kHz.
     at: i64,
-    clock: Clock,
 }
 
 /// Débit mesuré d'une séquence, repris après chaque coupure.
@@ -152,68 +261,108 @@ struct Measure {
     kind: &'static str,
     who: Who,
     clause: &'static str,
+    /// Cadence qui date les images d'un flux sans aucun temps ; `None` : la déclaration n'est pas
+    /// sûre.
     rate: Option<Ratio>,
     window: SlidingMax,
     /// Temps de la 1re image depuis la coupure, dernier temps écoulé.
-    base: Option<(Clock, i64)>,
+    base: Option<i64>,
     last: u64,
-    /// Images de la séquence.
+    /// Images de la séquence, et une au moins datée.
     pictures: u64,
+    dated: bool,
+    /// Des images sans temps parmi d'autres datées.
+    unplaced: bool,
+    /// Une seconde entière a été mesurée.
+    full: bool,
     best: Option<Best>,
 }
 
 impl Measure {
-    fn restart(&mut self, clock: Clock, base: i64) {
-        self.window = SlidingMax::new(90_000);
-        self.base = Some((clock, base));
-        self.last = 0;
-    }
-
     fn picture(&mut self, au: &AuInput<'_>) {
         let rank = self.pictures;
         self.pictures += 1;
         if au.discontinuity {
             self.base = None;
         }
-        let (clock, now) = match (au.dts, self.base) {
-            (Some(dts), _) => (Clock::Dts, dts),
-            // Seconde trame, ou image sans temps parmi d'autres : avec la précédente.
-            (None, Some((Clock::Dts, base))) => {
-                (Clock::Dts, base.saturating_add_unsigned(self.last))
+        let now = if let Some(dts) = au.dts {
+            if !self.dated {
+                // Ce que la cadence déclarée a daté jusqu'ici ne compte plus.
+                self.dated = true;
+                self.unplaced = rank > 0;
+                (self.base, self.best, self.full) = (None, None, false);
             }
-            (None, _) => {
-                let Some(r) = self.rate.filter(|r| r.num != 0) else {
-                    return;
-                };
-                let ticks = u128::from(rank) * 90_000 * u128::from(r.den) / u128::from(r.num);
-                (Clock::Rate, i64::try_from(ticks).unwrap_or(i64::MAX))
-            }
-        };
-        let elapsed = match self.base {
-            Some((c, base)) if c == clock => now
-                .checked_sub(base)
-                .and_then(|t| u64::try_from(t).ok())
-                .filter(|t| *t >= self.last),
-            _ => None,
-        };
-        if let Some(t) = elapsed {
-            self.last = t;
+            dts
+        } else if self.dated {
+            self.unplaced = true;
+            self.base = None;
+            return;
         } else {
-            self.restart(clock, now);
+            let Some(r) = self.rate.filter(|r| r.num != 0) else {
+                return;
+            };
+            let ticks = u128::from(rank) * 90_000 * u128::from(r.den) / u128::from(r.num);
+            i64::try_from(ticks).unwrap_or(i64::MAX)
+        };
+        let elapsed = self
+            .base
+            .and_then(|base| now.checked_sub(base))
+            .and_then(|t| u64::try_from(t).ok())
+            .filter(|t| *t >= self.last);
+        if elapsed.is_none() {
+            self.window = SlidingMax::new(90_000);
+            self.base = Some(now);
         }
+        self.last = elapsed.unwrap_or(0);
+        self.full |= self.last >= 90_000;
         let size = u32::try_from(au.bytes.len()).unwrap_or(u32::MAX);
         self.window.push(self.last, size);
         let bps = self.window.max_bps();
         if self.best.as_ref().is_none_or(|b| bps > b.bps) {
-            let start = self.base.map_or(0, |(_, b)| b);
+            let start = self.base.unwrap_or(0);
             let at = start.saturating_add_unsigned(self.window.max_at().unwrap_or(0));
             self.best = Some(Best {
                 bps,
                 idx: au.decode_idx,
                 at,
-                clock,
             });
         }
+    }
+
+    /// Fin de la séquence ; `repeats` : une image à répéter y a été vue.
+    fn close(self, sequence: u32, repeats: bool, sink: &mut Sink<'_>) {
+        let sure = self.dated || (self.rate.is_some() && !repeats);
+        let limit = u128::from(self.limit) * ROUNDING.0;
+        let over = |b: &Best| u128::from(b.bps) * ROUNDING.1 > limit;
+        let why = if let Some(best) = self.best.filter(|b| sure && over(b)) {
+            let at = (sequence, best.idx);
+            sink.raise(at, &rule::LEVEL_MEASURED_RATE, "", false, || {
+                let mut values = vec![
+                    uint(best.bps),
+                    uint(self.limit),
+                    text(self.kind),
+                    Param::Int(best.at.div_euclid(90)),
+                    text(if self.dated { "dts" } else { "rate" }),
+                ];
+                values.extend(self.who.params(self.clause));
+                Detail {
+                    fact: Some(FactId::Bitrate),
+                    field: None,
+                    values,
+                }
+            });
+            return;
+        } else if self.pictures > 0 && !sure {
+            Why::NoClock
+        } else if self.full {
+            return;
+        } else if self.unplaced {
+            Why::Unplaced
+        } else {
+            Why::TooShort
+        };
+        let rule = &rule::LEVEL_MEASURED_RATE;
+        sink.log.not_judged(sequence, rule, why);
     }
 }
 
@@ -241,6 +390,12 @@ impl Who {
 pub(crate) struct Level {
     sequence: u32,
     first: u32,
+    /// Les faits de la séquence ont été donnés.
+    opened: bool,
+    /// Des images ont été lues sans eux.
+    alone: bool,
+    /// Une image dure plus que la cadence déclarée ne le dit (trame ou image à répéter).
+    repeats: bool,
     claim: Option<Claim>,
     measure: Option<Measure>,
     /// HEVC : `MaxSliceSegmentsPerPicture`, niveau.
@@ -253,67 +408,62 @@ impl Level {
         *self = Level {
             sequence: sink.log.sequence(),
             first: sink.idx,
+            opened: true,
             ..Level::default()
         };
-        if !profile::is_judged(f) {
-            return;
-        }
-        match f.codec() {
-            Codec::H264 => self.avc(f, sink),
-            Codec::Hevc => self.hevc(f, sink),
-            Codec::Mpeg2 => self.mpeg2(f, sink),
+        let limits = profile::is_judged(f)
+            && match f.codec() {
+                Codec::H264 => self.avc(f, sink),
+                Codec::Hevc => self.hevc(f, sink),
+                Codec::Mpeg2 => self.mpeg2(f, sink),
+            };
+        if !limits {
+            no_limits(f.codec(), self.sequence, sink);
         }
     }
 
-    pub fn picture(&mut self, au: &AuInput<'_>, sink: &mut Sink<'_>) {
+    pub fn picture(&mut self, au: &AuInput<'_>) {
+        self.alone |= !self.opened;
         if let Some(m) = &mut self.measure {
             m.picture(au);
         }
-        if let Some(c) = &mut self.claim
-            && let Some(rate) = c.confirmed(au)
-        {
-            let at = (self.sequence, self.first);
-            sink.raise(at, &rule::LEVEL_RATE, "", false, || {
-                c.fast.detail(Some(rate))
-            });
-            self.claim = None;
+        if let Some(c) = &mut self.claim {
+            c.picture(au);
         }
     }
 
-    /// Fin de la séquence : son plus grand débit, et la cadence d'un flux sans temps.
-    pub fn close(&mut self, sink: &mut Sink<'_>) {
-        if let Some(c) = self.claim.take()
-            && c.fixed
-            && c.read
-            && !c.dated
-        {
-            let at = (self.sequence, self.first);
-            sink.raise(at, &rule::LEVEL_RATE, "", false, || c.fast.detail(None));
+    /// L'image lue est à répéter (`repeat_first_field`, ou `pic_struct` de 5 à 8).
+    pub fn repeated(&mut self) {
+        self.repeats = true;
+    }
+
+    /// Fin de la séquence : sa cadence, son plus grand débit, et ce qui n'a pas pu être jugé.
+    pub fn close(&mut self, codec: Codec, sink: &mut Sink<'_>) {
+        if std::mem::take(&mut self.alone) {
+            no_limits(codec, self.sequence, sink);
         }
-        if let Some(m) = self.measure.take()
-            && let Some(best) = m.best.as_ref().filter(|b| b.bps > m.limit)
-        {
-            let at = (self.sequence, best.idx);
-            sink.raise(at, &rule::LEVEL_MEASURED_RATE, "", false, || {
-                let clock = match best.clock {
-                    Clock::Dts => "dts",
-                    Clock::Rate => "rate",
-                };
-                let mut values = vec![
-                    uint(best.bps),
-                    uint(m.limit),
-                    text(m.kind),
-                    Param::Int(best.at.div_euclid(90)),
-                    text(clock),
-                ];
-                values.extend(m.who.params(m.clause));
-                Detail {
-                    fact: Some(FactId::Bitrate),
-                    field: None,
-                    values,
-                }
-            });
+        if let Some(c) = self.claim.take() {
+            c.close(self.sequence, self.first, self.repeats, sink);
         }
+        if let Some(m) = self.measure.take() {
+            m.close(self.sequence, self.repeats, sink);
+        }
+    }
+
+    /// Cadence déclarée, à confirmer si elle dépasse une limite de `checks`.
+    fn claim(
+        &mut self,
+        f: &VideoFacts,
+        checks: [Check; 2],
+        (level, clause): (&'static str, &'static str),
+        sink: &mut Sink<'_>,
+    ) {
+        if f.picture_rate.is_none() {
+            let rule = &rule::LEVEL_RATE;
+            sink.log.not_judged(self.sequence, rule, Why::NoRate);
+        }
+        self.claim = fast(f, checks, level, clause)
+            .map(|(_, fast)| Claim::new(fast, f.fixed_rate == Some(true)));
     }
 
     fn measure(
@@ -329,14 +479,17 @@ impl Level {
             kind,
             who: who.clone(),
             clause,
-            // H.264 sans cadence fixe : un pas d'horloge, pas la cadence.
+            // Seule celle de H.262 est toujours la cadence, pas un pas d'horloge.
             rate: f
                 .picture_rate
-                .filter(|_| f.codec() != Codec::H264 || f.fixed_rate == Some(true)),
+                .filter(|_| f.codec() == Codec::Mpeg2 || f.fixed_rate == Some(true)),
             window: SlidingMax::new(90_000),
             base: None,
             last: 0,
             pictures: 0,
+            dated: false,
+            unplaced: false,
+            full: false,
             best: None,
         });
     }
@@ -344,15 +497,16 @@ impl Level {
     // --- H.264 (§A.3) --------------------------------------------------------------------------
 
     #[allow(clippy::many_single_char_names, clippy::too_many_lines)] // une clause, une fonction
-    fn avc(&mut self, f: &VideoFacts, sink: &mut Sink<'_>) {
+    /// Rend faux si le profil ou le niveau n'a pas de limites connues.
+    fn avc(&mut self, f: &VideoFacts, sink: &mut Sink<'_>) -> bool {
         let (Some(p), Some(level)) = (f.profile, f.level) else {
-            return;
+            return false;
         };
         let set3 = p.compat & 0x10 != 0;
         let Some(l) = h264_limits(level.idc, set3, p.idc) else {
             let value = format!("level_idc {}", level.idc);
             unjudged(sink, "level_unknown", value, (FactUnit::Sps, "level_idc"));
-            return;
+            return false;
         };
         let low = matches!(p.idc, 66 | 77 | 88);
         let clause = if low {
@@ -376,26 +530,10 @@ impl Level {
         );
         // fR : 1/172 s par image, 1/300 s dès le niveau 6.
         let per_second = if level.idc >= 60 { 300 } else { 172 };
-        self.claim = f
-            .picture_rate
-            .and_then(|r| {
-                fast(
-                    f,
-                    ("macroblocks", mbs, u64::from(l.max_mbps)),
-                    per_second,
-                    r,
-                )
-            })
-            .map(|fast| {
-                // pic_struct 5 à 8 (table D-1) : trame ou image à répéter.
-                let repeated = matches!(f.pic_struct, Some(5..=8));
-                claim(
-                    fast,
-                    l.level,
-                    clause,
-                    f.fixed_rate == Some(true) && !repeated,
-                )
-            });
+        let checks = checks(("macroblocks", mbs, u64::from(l.max_mbps)), per_second);
+        self.claim(f, checks, (l.level, clause), sink);
+        // Table D-1.
+        self.repeats = matches!(f.pic_struct, Some(5..=8));
 
         let frames = (u64::from(l.max_dpb_mbs).checked_div(mbs)).map_or(16, |n| n.min(16));
         let refs = f.references.max_ref_frames.map(u64::from);
@@ -443,16 +581,18 @@ impl Level {
             }
         }
         self.measure(f, "NAL", scaled(l.max_br, l.nal_factor), &who, clause);
+        true
     }
 
     // --- HEVC (§A.4) ---------------------------------------------------------------------------
 
     #[allow(clippy::many_single_char_names, clippy::too_many_lines)] // une clause, une fonction
-    fn hevc(&mut self, f: &VideoFacts, sink: &mut Sink<'_>) {
+    /// Rend faux si le profil ou le niveau n'a pas de limites connues.
+    fn hevc(&mut self, f: &VideoFacts, sink: &mut Sink<'_>) -> bool {
         const GENERAL: &str = "H.265 §A.4.1, table A.8";
         const VIDEO: &str = "H.265 §A.4.2, table A.9";
         let (Some(p), Some(level)) = (f.profile, f.level) else {
-            return;
+            return false;
         };
         let high = level.high_tier == Some(true);
         let Some(l) = h265_limits(level.idc, high) else {
@@ -462,7 +602,7 @@ impl Level {
                 let field = (FactUnit::Sps, "general_level_idc");
                 unjudged(sink, "level_unknown", value, field);
             }
-            return;
+            return false;
         };
         if l.max_br.is_none() {
             profile::forbidden_tier(sink, l.level);
@@ -544,14 +684,23 @@ impl Level {
         if !still {
             // fR : 1/300 s, 1/960 s dans le tier High dès le niveau 7.
             let per_second = if high && level.idc >= 210 { 960 } else { 300 };
-            self.claim = f
-                .picture_rate
-                .and_then(|r| fast(f, ("samples", w * h, l.max_luma_sr), per_second, r))
-                .map(|fast| claim(fast, l.level, VIDEO, false));
+            let checks = checks(("samples", w * h, l.max_luma_sr), per_second);
+            self.claim(f, checks, (l.level, VIDEO), sink);
             self.segments = Some((l.max_slice_segments, l.level));
         }
-        let Some((vcl_factor, nal_factor)) = h265_cpb_factors(&name) else {
-            return;
+        let known = h265_cpb_factors(&name).zip(l.max_br).zip(l.max_cpb);
+        let Some((((vcl_factor, nal_factor), max_br), max_cpb)) = known else {
+            // Le tier High n'a pas de débit sous le niveau 4.
+            for rule in [
+                &rule::LEVEL_HRD_RATE,
+                &rule::LEVEL_HRD_CPB,
+                &rule::LEVEL_MEASURED_RATE,
+            ] {
+                if !still || *rule == rule::LEVEL_HRD_CPB {
+                    sink.log.not_judged(self.sequence, rule, Why::NoLimits);
+                }
+            }
+            return true;
         };
         // HbrFactor : 1 en Main et Main 10, sinon 2 − general_lower_bit_rate_constraint_flag.
         let hbr = if p.idc == 4 && p.constraints & 1 == 0 {
@@ -563,9 +712,6 @@ impl Level {
             profile: name,
             tier: if high { "High" } else { "Main" },
             level: l.level,
-        };
-        let (Some(max_br), Some(max_cpb)) = (l.max_br, l.max_cpb) else {
-            return;
         };
         let rate = |factor: u32| u64::from(max_br) * u64::from(factor) * hbr;
         if let Some(DeclaredRate::Hrd { nal, vcl }) = &f.bit_rate {
@@ -587,14 +733,16 @@ impl Level {
         if !still {
             self.measure(f, "NAL", rate(nal_factor), &who, VIDEO);
         }
+        true
     }
 
     // --- MPEG-2 (§8.5) -------------------------------------------------------------------------
 
     #[allow(clippy::many_single_char_names, clippy::too_many_lines)] // une clause, une fonction
-    fn mpeg2(&mut self, f: &VideoFacts, sink: &mut Sink<'_>) {
+    /// Rend faux si le profil ou le niveau n'a pas de limites connues.
+    fn mpeg2(&mut self, f: &VideoFacts, sink: &mut Sink<'_>) -> bool {
         let Some(level) = f.level else {
-            return;
+            return false;
         };
         let chroma = if f.seq.chroma == ma_core::Chroma::C420 {
             1
@@ -605,7 +753,7 @@ impl Level {
             let value = format!("profile_and_level_indication 0x{:02X}", level.idc);
             let field = (FactUnit::SequenceExtension, "profile_and_level_indication");
             unjudged(sink, "level_unknown", value, field);
-            return;
+            return false;
         };
         let (w, h) = (u64::from(f.seq.width), u64::from(f.seq.height));
         let at_25 = f.picture_rate.is_none_or(|r| r.num == 25 * r.den);
@@ -626,18 +774,15 @@ impl Level {
         };
         size(f, sink, [width, height, height], l.name, clause);
         let samples = u64::from(f.seq.coded_width) * u64::from(f.seq.coded_height);
-        let what = ("samples", samples, u64::from(l.max_sample_rate));
-        if let Some(mut over) = f
-            .picture_rate
-            .and_then(|r| fast(f, what, l.max_frame_rate, r))
-        {
-            over.level = l.name;
-            over.clause = if over.what == "samples" {
-                "H.262 §8.5, table 8-12"
-            } else {
-                "H.262 §8.5, table 8-11"
-            };
-            sink.put(&rule::LEVEL_RATE, "", false, || over.detail(None));
+        let checks = checks(
+            ("samples", samples, u64::from(l.max_sample_rate)),
+            l.max_frame_rate,
+        );
+        if let Some((check, mut over)) = fast(f, checks, l.name, "H.262 §8.5, table 8-11") {
+            if check.what == "samples" {
+                over.clause = "H.262 §8.5, table 8-12";
+            }
+            sink.put(&rule::LEVEL_RATE, "", false, || over.detail(check, None));
         }
         let who = Who {
             profile: name(f),
@@ -655,6 +800,7 @@ impl Level {
             hrd(f, sink, ("VBV", &declared), limits, false, &who, clauses);
         }
         self.measure(f, "VBV", u64::from(l.max_bit_rate), &who, clauses[0]);
+        true
     }
 }
 
@@ -682,16 +828,17 @@ fn size(
         return;
     };
     // MPEG-2 : la limite porte sur la taille déclarée ; ailleurs, sur la taille codée.
-    let (w, h) = if f.codec() == Codec::Mpeg2 {
-        (f.seq.width, f.seq.height)
+    let (which, w, h) = if f.codec() == Codec::Mpeg2 {
+        ("declared", f.seq.width, f.seq.height)
     } else {
-        (f.seq.coded_width, f.seq.coded_height)
+        ("coded", f.seq.coded_width, f.seq.coded_height)
     };
     sink.put(&rule::LEVEL_SIZE, "", false, || Detail {
         fact: Some(FactId::Size),
         field: f.source(FactId::Size),
         values: vec![
             text(what),
+            text(which),
             uint(w),
             uint(h),
             uint(value),
@@ -702,42 +849,53 @@ fn size(
     });
 }
 
-/// Cadence déclarée `rate` au-delà de `limit` unités, ou de `pictures` images, par seconde.
-fn fast(
-    f: &VideoFacts,
-    (what, per_picture, limit): (&'static str, u64, u64),
-    pictures: u32,
-    rate: Ratio,
-) -> Option<Fast> {
-    let (what, per_picture, limit) = [
-        (what, per_picture, limit),
-        ("frame_rate", 1, u64::from(pictures)),
+/// Limite d'unités par seconde, puis d'images par seconde.
+fn checks((what, per_picture, limit): (&'static str, u64, u64), pictures: u32) -> [Check; 2] {
+    [
+        Check {
+            what,
+            per_picture,
+            limit,
+        },
+        Check {
+            what: "frame_rate",
+            per_picture: 1,
+            limit: pictures.into(),
+        },
     ]
-    .into_iter()
-    .find(|c| Fast::over(c.1, c.2, rate))?;
-    Some(Fast {
-        what,
-        per_picture,
-        limit,
-        declared: rate,
-        level: "",
-        clause: "",
-        field: f.source(FactId::FrameRate),
-    })
 }
 
-#[allow(clippy::needless_pass_by_value)] // fausse alerte de `..over`
-fn claim(over: Fast, level: &'static str, clause: &'static str, fixed: bool) -> Claim {
-    Claim {
-        fast: Fast {
-            level,
-            clause,
-            ..over
-        },
-        fixed,
-        run: VecDeque::with_capacity(RUN + 1),
-        read: false,
-        dated: false,
+/// Cadence déclarée au-delà d'une limite, et la première dépassée.
+fn fast(
+    f: &VideoFacts,
+    checks: [Check; 2],
+    level: &'static str,
+    clause: &'static str,
+) -> Option<(Check, Fast)> {
+    let declared = f.picture_rate?;
+    let fast = Fast {
+        checks,
+        declared,
+        level,
+        clause,
+        field: f.source(FactId::FrameRate),
+    };
+    let check = fast.over(declared.into(), (1, 1))?;
+    Some((check, fast))
+}
+
+/// Aucune limite connue : aucune des règles de niveau de `codec` n'est jugée.
+fn no_limits(codec: Codec, sequence: u32, sink: &mut Sink<'_>) {
+    use rule::{LEVEL_CTB, LEVEL_DPB, LEVEL_MV, LEVEL_SLICES, LEVEL_TILES};
+    let other: &[ConfRule] = match codec {
+        Codec::H264 => &[LEVEL_TILES, LEVEL_SLICES, LEVEL_CTB],
+        Codec::Hevc => &[LEVEL_MV],
+        Codec::Mpeg2 => &[LEVEL_DPB, LEVEL_MV, LEVEL_TILES, LEVEL_SLICES, LEVEL_CTB],
+    };
+    for rule in RULES.iter().filter(|r| r.sub == SubFamily::Level) {
+        if !other.contains(rule) {
+            sink.log.not_judged(sequence, rule, Why::NoLimits);
+        }
     }
 }
 

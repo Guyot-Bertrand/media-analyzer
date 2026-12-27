@@ -9,7 +9,7 @@ use proptest::prelude::*;
 
 use crate::{
     AuInput, Checker, Enabled, Finding, MAX_AU_UNITS, MESSAGES, RULES, SubFamily, TrackContext,
-    Wrapping, fact_of_syntax_rule,
+    Unjudged, Why, Wrapping, fact_of_syntax_rule,
 };
 
 mod avc;
