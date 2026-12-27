@@ -1,7 +1,7 @@
 //! Constats : un par séquence, règle et cause, puis un compte d'images.
 
-use ma_core::Param;
 use ma_core::facts::{FactId, FactSource};
+use ma_core::{Codec, Param};
 
 use crate::rule::severity;
 use crate::{ConfRule, CountKey, Enabled, Finding, SubFamily, Unjudged, Why};
@@ -26,6 +26,7 @@ impl Detail {
 
 pub(crate) struct Log {
     enabled: Enabled,
+    codec: Codec,
     sequence: u32,
     /// 1ers comptes de la séquence précédente (elle peut encore recevoir un constat) et de celle
     /// en cours.
@@ -39,9 +40,10 @@ pub(crate) struct Log {
 }
 
 impl Log {
-    pub fn new(enabled: Enabled) -> Log {
+    pub fn new(enabled: Enabled, codec: Codec) -> Log {
         Log {
             enabled,
+            codec,
             sequence: 0,
             previous: 0,
             start: 0,
@@ -161,7 +163,7 @@ impl Sink<'_> {
         self.out.push(Finding {
             rule,
             fact: d.fact,
-            severity: severity(rule),
+            severity: severity(rule, log.codec, cause),
             decode_idx: idx,
             field: d.field,
             params: rule.def.params.iter().copied().zip(d.values).collect(),

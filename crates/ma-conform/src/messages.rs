@@ -77,7 +77,8 @@ msg!(
     /// de la norme), `combination` (extensions de plage HEVC : drapeaux de contrainte qui ne
     /// désignent aucun profil), `space` (`general_profile_space` ≠ 0), `level` (niveau 8.5),
     /// `level_unknown` (niveau que la norme ne définit pas pour ce profil),
-    /// `mpeg1`. `profile` : nom, ou élément de syntaxe et valeur.
+    /// `mpeg1`, `dvb` (`profile` : `HFR`, `SVC` ou `MVC`, format DVB non décrit ici).
+    /// `profile` : nom, ou élément de syntaxe et valeur.
     PROFILE_UNJUDGED, "vid-profile-unjudged", ["reason", "profile"]
 );
 msg!(
@@ -177,4 +178,57 @@ msg!(
 msg!(
     /// `reason` : `absent` (aucune SEI), ou `zero` (valeurs toutes « non indiquées »).
     HDR_PQ_WITHOUT_METADATA, "vid-hdr-pq-without-metadata", ["reason", "clause"]
+);
+msg!(SYS_AUD, "vid-sys-aud", ["clause"]);
+msg!(
+    /// `field` : élément du descripteur, ou `source_scan` (les deux drapeaux de balayage) ;
+    /// `declared` : descripteur ; `found` : SPS.
+    SYS_DESCRIPTOR, "vid-sys-descriptor", ["field", "declared", "found", "clause"]
+);
+msg!(
+    /// `reason` : `between` deux points d'accès, `start` (du début de la mesure au 1er point),
+    /// `end` (du dernier point à la fin de la mesure) ou `none` (aucun point) ; `other` : image du
+    /// début de l'intervalle, en rang de décodage. La mesure commence et finit avec le flux, une
+    /// perte ou un saut des horodatages.
+    DVB_RAP_INTERVAL, "vid-dvb-rap-interval",
+    ["reason", "ms", "limit", "other", "edition", "clause"]
+);
+msg!(
+    DVB_RAP_MEAN,
+    "vid-dvb-rap-mean",
+    ["ms", "limit", "intervals", "edition", "clause"]
+);
+msg!(
+    /// Comme `vid-dvb-rap-interval`.
+    DVB_MPEG2_RAP, "vid-dvb-mpeg2-rap", ["reason", "ms", "limit", "other", "edition", "clause"]
+);
+msg!(
+    /// `codec` : `mpeg2` ou `other`.
+    DVB_RAP_INDICATOR, "vid-dvb-rap-indicator", ["codec", "edition", "clause"]
+);
+msg!(
+    /// `missing` : `VPS`, `SPS` ou `PPS`, le premier absent.
+    DVB_RAP_PARAMS, "vid-dvb-rap-params", ["missing", "edition", "clause"]
+);
+msg!(
+    /// `field` : `profile`, `constraints`, `level`, `tier`, `bit_depth`, `size`, `size_max`,
+    /// `frame_rate`,
+    /// `fixed_frame_rate_flag`, `aspect`, `scan` ; `found` : `none` si non déclaré ; `nearest` : nom
+    /// normatif de l'ensemble le plus proche.
+    DVB_FORMAT, "vid-dvb-format",
+    ["field", "found", "expected", "nearest", "edition", "clause"]
+);
+msg!(
+    /// `reason` : `absent` (aucune description de couleur ; `field`, `found`, `expected` valent
+    /// `none`) ou `value`.
+    DVB_COLOUR, "vid-dvb-colour",
+    ["reason", "field", "found", "expected", "nearest", "edition", "clause"]
+);
+msg!(DVB_RANGE, "vid-dvb-range", ["edition", "clause"]);
+msg!(DVB_HLG_SEI, "vid-dvb-hlg-sei", ["edition", "clause"]);
+msg!(
+    /// `reason` : `absent` ou `type` ; `codec` : `hevc` ou `h264` ; `top`, `bottom` : types des
+    /// trames du haut et du bas, 0 si absents ; `advised` : type conseillé.
+    DVB_CHROMA_LOC, "vid-dvb-chroma-loc",
+    ["reason", "codec", "top", "bottom", "advised", "edition", "clause"]
 );

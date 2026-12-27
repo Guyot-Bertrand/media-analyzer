@@ -14,11 +14,13 @@ use crate::{
 
 mod avc;
 mod build;
+mod dvb;
 mod hdr;
 mod hevc;
 mod level;
 mod mpeg2;
 mod output;
+mod systems;
 
 /// Entrée d'index : ses unités, sans code de début.
 type Au = Vec<Vec<u8>>;
@@ -32,14 +34,18 @@ fn annex_b(units: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-/// Toutes les règles.
+/// Les règles activées par défaut, sauf celles du TS (la plupart des images fabriquées n'ont pas d'AUD).
 fn full_checker(codec: Codec) -> Checker {
-    checker_of(codec, Enabled::default())
+    checker_of(codec, Enabled::default().with(SubFamily::Systems, false))
 }
 
-/// Sans l'ordre de sortie : les images fabriquées pour les autres règles ont toutes le même POC.
+/// Sans l'ordre de sortie ni les règles du TS : les images fabriquées pour les autres règles ont
+/// toutes le même POC, et la plupart n'ont pas d'AUD.
 fn checker(codec: Codec) -> Checker {
-    checker_of(codec, Enabled::default().with(SubFamily::Output, false))
+    let enabled = Enabled::default()
+        .with(SubFamily::Output, false)
+        .with(SubFamily::Systems, false);
+    checker_of(codec, enabled)
 }
 
 fn checker_of(codec: Codec, enabled: Enabled) -> Checker {
@@ -124,7 +130,9 @@ fn catalog_complete() {
     let of_rules: Vec<_> = RULES.iter().map(|r| r.def).collect();
     assert_eq!(of_rules, MESSAGES);
     for (i, r) in RULES.iter().enumerate() {
-        assert!(r.def.id.starts_with(&format!("vid-{}-", r.sub.as_str())));
+        // Le plan abrège « systems » dans les identifiants.
+        let sub = r.sub.as_str().replace("systems", "sys");
+        assert!(r.def.id.starts_with(&format!("vid-{sub}-")));
         assert!(RULES[..i].iter().all(|o| o.def.id != r.def.id));
     }
 }

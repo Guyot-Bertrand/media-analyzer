@@ -1153,6 +1153,7 @@ vid-profile-unjudged = { $reason ->
     [combination] { $profile } profile: the constraint flags of the SPS designate no profile of H.265 table A.2. No tool or limit can be verified
     [space] { $profile }: reserved value, which makes the declared profile impossible to interpret. No tool or limit is verified
     [level] Level 8.5 declared ({ $profile } profile): the standard sets no limit there. Size, bit rate and buffer are not verified
+    [dvb] { $profile }: broadcast format that the DVB check does not cover yet. Size, rate, level and colour are not verified for DVB
     [mpeg1] MPEG-1 stream (no sequence_extension): without an MPEG-2 profile or level, its conformance is not verified
     [level_unknown] { $profile }: the standard does not define this level for this profile. Size, rate, bit rate and buffer are not verified
    *[unknown] { $profile }: reserved or unknown value. No tool or limit is verified
@@ -1260,3 +1261,63 @@ vid-hdr-pq-without-metadata = PQ video without static HDR metadata: { $reason ->
     [zero] neither mastering display nor light level (the values present all mean "not indicated")
    *[absent] neither mastering display nor content light levels
 }. This is allowed: the display adapts the picture without knowing how bright the content is ({ $clause }).
+vid-sys-aud = Picture without an access unit delimiter (AUD): in a TS, each access unit must begin with its own. Without it, a decoder or a multiplexer may split the pictures wrongly ({ $clause }).
+vid-sys-descriptor = Video descriptor of the PMT, { $field ->
+    [profile_idc] profile { $declared } announced, but the video uses profile { $found }, which it does not include
+    [level_idc] level { $declared } announced, but the video requires level { $found }
+    [tier_flag] { $declared } tier announced, but the video uses the { $found } tier
+    [source_scan] { $declared } scan announced, but the SPS declares { $found } scan
+    [frame_only_constraint_flag] frame_only_constraint_flag = 1 (whole frames only), but each coded picture is a field
+    [HDR_WCG_idc] HDR_WCG_idc = { $declared } (no HDR), but the video is { $found }
+   *[other] { $field } = { $declared }, but the video declares { $found }
+}. A receiver that relies on the PMT may accept a video it cannot decode, or display it wrongly ({ $clause }).
+vid-dvb-rap-interval = { $reason ->
+    [between] { $ms } ms between two access points (since picture { $other })
+    [start] { $ms } ms before the first access point (since picture { $other })
+    [end] { $ms } ms without a new access point (since picture { $other })
+   *[none] No access point in { $ms } ms (since picture { $other })
+}: DVB requires one at least every { $limit } ms. A receiver that changes channel waits that long for its first picture ({ $clause }, { $edition }).
+vid-dvb-rap-mean = Access points { $ms } ms apart on average (over { $intervals } intervals): DVB recommends { $limit } ms at most, for fast channel changes ({ $clause }, { $edition }).
+vid-dvb-mpeg2-rap = { $reason ->
+    [between] { $ms } ms between two sequence headers followed by an I picture (since picture { $other })
+    [start] { $ms } ms before the first sequence header followed by an I picture (since picture { $other })
+    [end] { $ms } ms without a new sequence header followed by an I picture (since picture { $other })
+   *[none] No sequence header followed by an I picture in { $ms } ms (since picture { $other })
+}: DVB recommends one at least every { $limit } ms, for fast channel changes ({ $clause }, { $edition }).
+vid-dvb-rap-indicator = Access point whose TS packet has random_access_indicator = 0: DVB { $codec ->
+    [mpeg2] recommends
+   *[other] requires
+} the value 1. A receiver or a multiplexer that relies on it does not see this point ({ $clause }, { $edition }).
+vid-dvb-rap-params = The TS announces an access point (random_access_indicator = 1), but the { $missing } is missing before the picture: a receiver that starts here cannot decode it ({ $clause }, { $edition }).
+vid-dvb-format = Format outside the DVB broadcast profiles, the closest being { $nearest }: { $field ->
+    [profile] profile { $found }, allowed: { $expected }
+    [constraints] { $found }, expected: { $expected }
+    [level] level { $found }, allowed: { $expected }
+    [tier] { $found } tier, expected: { $expected }
+    [bit_depth] { $found } bits per sample, allowed: { $expected }
+    [size] size { $found }, allowed full-screen: { $expected }. Another size is only allowed for a picture displayed smaller than the screen, which the stream does not say
+    [size_max] size { $found }, beyond the allowed maximum: { $expected }
+    [frame_rate] { $found ->
+        [none] frame rate not declared, allowed: { $expected }
+       *[other] { $found } frames per second, allowed: { $expected }
+    }
+    [fixed_frame_rate_flag] fixed_frame_rate_flag = { $found }, expected: { $expected } (fixed frame rate)
+    [aspect] { $found ->
+        [none] picture or sample aspect ratio not declared, allowed: { $expected }
+       *[other] picture or sample aspect ratio { $found }, allowed: { $expected }
+    }
+   *[scan] interlaced scan, only allowed in HEVC HDTV with 1080 lines
+} ({ $clause }, { $edition }).
+vid-dvb-colour = { $reason ->
+    [absent] Colour not described in the stream: DVB requires it to be signalled for this format ({ $nearest }). The receiver has to guess, and may show wrong colours
+   *[value] { $field } = { $found }, expected: { $expected } for { $nearest }. A DVB receiver may show wrong colours
+} ({ $clause }, { $edition }).
+vid-dvb-range = Full-range HEVC video (video_full_range_flag = 1): DVB requires limited range. A receiver that expects it crushes blacks and whites ({ $clause }, { $edition }).
+vid-dvb-hlg-sei = HLG access point (transfer_characteristics = 14) without the alternative_transfer_characteristics SEI: DVB requires it at every access point. A receiver that starts here displays the video as SDR ({ $clause }, { $edition }).
+vid-dvb-chroma-loc = { $reason ->
+    [absent] Chroma location not declared: DVB { $codec ->
+        [hevc] requires
+       *[h264] recommends
+    } signalling it (type { $advised } advised)
+   *[type] Chroma location of type { $top } (top field) and { $bottom } (bottom field): DVB recommends type { $advised }
+}. The receiver may shift colours slightly ({ $clause }, { $edition }).

@@ -131,6 +131,8 @@ pub(crate) fn unjudged(
 ) {
     let (fact, cause) = if reason.starts_with("level") {
         (FactId::Level, "level")
+    } else if reason == "dvb" {
+        (FactId::Profile, "dvb")
     } else {
         (FactId::Profile, "")
     };

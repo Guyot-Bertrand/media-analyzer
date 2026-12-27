@@ -15,6 +15,8 @@
 //! unités et de sortie H.264 d'un flux SVC ou MVC ; les POC lus après une perte, jusqu'à ce que les
 //! jeux de paramètres reviennent.
 
+mod dvb;
+mod dvb_formats;
 mod hdr;
 mod level;
 mod log;
@@ -23,6 +25,7 @@ mod order;
 mod output;
 mod profile;
 pub mod rule;
+mod systems;
 pub mod tables;
 
 #[cfg(test)]
@@ -55,7 +58,9 @@ pub enum Wrapping {
 pub struct TrackContext<'a> {
     pub codec: Codec,
     pub wrapping: Wrapping,
-    /// TS : ceux de la PMT, même tous absents ; `None` : aucune PMT lue, ou hors d'un TS.
+    /// TS : ceux de la PMT, même tous absents ; `None` : aucune PMT lue, ou hors d'un TS. Ils sont
+    /// comparés à toutes les séquences : si la PMT change en cours de flux, ceux d'une autre
+    /// version accuseraient une vidéo conforme.
     pub descriptors: Option<&'a VideoDescriptors>,
     pub dovi: Option<DoviConfig>,
 }
@@ -104,6 +109,9 @@ pub struct Checker {
     level: level::Level,
     output: Option<output::Output>,
     hdr: hdr::Hdr,
+    /// Dans un TS seulement.
+    systems: Option<systems::Systems>,
+    dvb: Option<dvb::Dvb>,
     log: Log,
     cut: Option<Cut>,
 }
@@ -118,17 +126,25 @@ enum Stream {
 impl Checker {
     #[must_use]
     pub fn new(ctx: &TrackContext<'_>, enabled: Enabled) -> Checker {
+        let ts = ctx.wrapping == Wrapping::Ts;
+        let dvb = (ts && enabled.has(SubFamily::Dvb)).then(|| dvb::Dvb::new(ctx));
         Checker {
             codec: ctx.codec,
             stream: match ctx.codec {
                 Codec::H264 => Stream::Avc(Box::default()),
-                Codec::Hevc => Stream::Hevc(Box::default()),
+                Codec::Hevc => {
+                    let mut s = Box::<order::Hevc>::default();
+                    s.transfers = dvb.is_some();
+                    Stream::Hevc(s)
+                }
                 Codec::Mpeg2 => Stream::Mpeg2(Box::default()),
             },
             level: level::Level::default(),
             output: output::Output::new(ctx.codec),
             hdr: hdr::Hdr::new(ctx),
-            log: Log::new(enabled),
+            systems: (ts && enabled.has(SubFamily::Systems)).then(|| systems::Systems::new(ctx)),
+            dvb,
+            log: Log::new(enabled, ctx.codec),
             cut: None,
         }
     }
@@ -178,10 +194,22 @@ impl Checker {
         if let Stream::Hevc(s) = &mut self.stream {
             s.close_picture(&mut sink);
         }
+        if let Some(s) = &mut self.systems {
+            s.close(&mut sink);
+        }
+        if let Some(d) = &mut self.dvb {
+            d.close(&mut sink);
+        }
         sink.log.open_sequence(seq.index);
         profile::judge_facts(facts, &mut sink);
         self.level.open(facts, &mut sink);
         self.hdr.open(facts, &mut sink);
+        if let Some(s) = &mut self.systems {
+            s.open(facts, &mut sink);
+        }
+        if let Some(d) = &mut self.dvb {
+            d.open(facts, &mut sink);
+        }
         if let Some(o) = &mut self.output {
             o.open(facts);
         }
@@ -216,6 +244,7 @@ impl Checker {
                 }
             }
         };
+        let access = matches!(&self.stream, Stream::Mpeg2(s) if s.access);
         let whole = all.next().is_none();
         read.broken |= !whole;
         if read.repeats {
@@ -225,6 +254,12 @@ impl Checker {
             o.entry(au, &read, &mut sink);
         }
         self.hdr.entry(self.codec, &read, &mut sink);
+        if let Some(s) = &mut self.systems {
+            s.entry(&read, &mut sink);
+        }
+        if let Some(d) = &mut self.dvb {
+            d.entry(au, &read, access, &mut sink);
+        }
         if !whole {
             self.hdr.entry_cut();
             if let Stream::Hevc(s) = &mut self.stream {
@@ -255,6 +290,14 @@ impl Checker {
         if let Stream::Hevc(s) = &mut self.stream {
             s.close_picture(&mut sink);
         }
+        if let Some(s) = &mut self.systems {
+            s.close(&mut sink);
+            s.finish(&mut sink);
+        }
+        if let Some(d) = &mut self.dvb {
+            d.close(&mut sink);
+            d.finish(&mut sink);
+        }
     }
 
     /// Occurrences de chaque constat, dans l'ordre où ils ont été levés : des images, ou 1 pour
@@ -264,8 +307,9 @@ impl Checker {
         self.log.counts()
     }
 
-    /// Règles `vid-level-*` et `vid-output-*` qui n'ont pas pu être jugées : sans constat, elles ne sont pas pour
-    /// autant tenues. Complet après [`Checker::finish`] ; une séquence y entre quand elle finit.
+    /// Règles `vid-level-*`, `vid-output-*`, `vid-sys-*` et `vid-dvb-*` qui n'ont pas pu être
+    /// jugées : sans constat, elles ne sont pas pour autant tenues. Celles d'un TS n'y entrent
+    /// jamais hors d'un TS, où elles sont sans objet. Complet après [`Checker::finish`] ; une séquence y entre quand elle finit.
     ///
     /// Une règle qui n'y est pas a été jugée sur ce que le flux permettait, pas forcément sur toute
     /// la séquence : la cadence l'est en moyenne sur chaque suite sans coupure (un excès noyé dans
@@ -323,6 +367,21 @@ pub enum Why {
     /// `vid-output-*` : après une perte, le SPS et le PPS ne sont revenus ni dans le flux, ni par
     /// [`Checker::parameters`], jusqu'à la fin de la séquence.
     SetsLost,
+    /// `vid-sys-aud` : limites des access units incertaines (SVC, MVC, ordre des slices libre).
+    Boundaries,
+    /// Le descripteur de la PMT décrit une partie des sous-couches temporelles, pas le flux entier.
+    SubLayers,
+    /// `vid-sys-descriptor` : rien ne dit si le profil du flux entre dans celui du descripteur.
+    Undecided,
+    /// `vid-dvb-format` : taille hors du tableau des images plein écran, permise si l'image est
+    /// affichée plus petite que l'écran, ce que le flux ne dit pas.
+    SmallerPicture,
+    /// Format que ces règles DVB ne décrivent pas : plus de 60 images par seconde, SVC, MVC, MPEG-1.
+    OutOfScope,
+    /// `vid-dvb-rap-*` : aucun point d'accès lu.
+    NoAccessPoint,
+    /// `vid-dvb-rap-indicator` : indicateur inconnu à tous les points d'accès lus.
+    NoIndicator,
 }
 
 /// Entrées dont des unités n'ont pas été examinées ([`MAX_AU_UNITS`]).

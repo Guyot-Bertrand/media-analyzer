@@ -1,11 +1,11 @@
-//! Règles des paramètres et du flux (hors `systems` et `dvb`) sur le corpus : rien sur un flux sain, exactement les messages
+//! Règles des paramètres et du flux (hors descripteurs de la PMT) sur le corpus : rien sur un flux sain, exactement les messages
 //! attendus sur les autres. Les fichiers TS sont démultiplexés ici, sans index : une trame y est
 //! une entrée à elle seule.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use ma_conform::{AuInput, Checker, Enabled, TrackContext, Wrapping};
+use ma_conform::{AuInput, Checker, Enabled, SubFamily, TrackContext, Wrapping};
 use ma_core::facts::Sequence;
 use ma_core::{Codec, RapKind};
 use ma_es::ContainerHdr;
@@ -18,8 +18,17 @@ fn timestamp(b: &[u8]) -> i64 {
     (v(0) >> 1 & 7) << 30 | v(1) << 22 | (v(2) >> 1) << 15 | v(3) << 7 | v(4) >> 1
 }
 
-/// Début d'un PES dans le flux élémentaire, son temps de décodage et son PTS, en 90 kHz.
-type Stamps = Vec<(u64, i64, i64)>;
+/// Début d'un PES daté.
+struct Pes {
+    /// Dans le flux élémentaire.
+    at: u64,
+    /// En 90 kHz.
+    dts: i64,
+    pts: i64,
+    random_access: bool,
+}
+
+type Stamps = Vec<Pes>;
 
 /// Flux élémentaire du premier PID vidéo d'un TS de paquets de 188 octets.
 fn video_es(ts: &[u8]) -> (Vec<u8>, Stamps) {
@@ -49,7 +58,13 @@ fn video_es(ts: &[u8]) -> (Vec<u8>, Stamps) {
                     _ => None,
                 };
                 if let Some(b) = at.and_then(|at| data.get(at..at + 5)) {
-                    stamps.push((es.len() as u64, timestamp(b), timestamp(&data[9..14])));
+                    let random_access = p[3] & 0x20 != 0 && p[4] > 0 && p[5] & 0x40 != 0;
+                    stamps.push(Pes {
+                        at: es.len() as u64,
+                        dts: timestamp(b),
+                        pts: timestamp(&data[9..14]),
+                        random_access,
+                    });
                 }
                 data = &data[9 + usize::from(data[8])..];
             }
@@ -64,6 +79,8 @@ fn video_es(ts: &[u8]) -> (Vec<u8>, Stamps) {
 /// Messages levés : identifiant, 1re image, nombre d'images et champ.
 fn check(
     codec: Codec,
+    wrapping: Wrapping,
+    enabled: Enabled,
     es: &[u8],
     stamps: &Stamps,
 ) -> Vec<(String, u32, u64, Option<&'static str>)> {
@@ -74,11 +91,11 @@ fn check(
     assert!(!aus.is_empty(), "aucune access unit");
     let ctx = TrackContext {
         codec,
-        wrapping: Wrapping::Ts,
+        wrapping,
         descriptors: None,
         dovi: None,
     };
-    let mut c = Checker::new(&ctx, Enabled::default());
+    let mut c = Checker::new(&ctx, enabled);
     let mut out = Vec::new();
     // Les faits de la 1re image jugent la séquence, comme dans la passe.
     let end = usize::try_from(aus[0].end).unwrap();
@@ -95,13 +112,14 @@ fn check(
     let mut stamps = stamps.iter().peekable();
     for (i, a) in aus.iter().enumerate() {
         // Le temps d'un PES est celui de la 1re access unit qui y commence.
-        let (mut dts, mut pts) = (None, None);
+        let (mut dts, mut pts, mut random_access) = (None, None, None);
         // Un octet nul qui finit le PES précédent ouvre son code de début : elle commence au préfixe.
         let bytes = &es[usize::try_from(a.start).unwrap()..usize::try_from(a.end).unwrap()];
         let zeros = bytes.iter().take_while(|b| **b == 0).count() as u64;
         let begins = a.start + zeros.saturating_sub(2);
-        while let Some((_, d, p)) = stamps.next_if(|s| s.0 <= begins) {
-            (dts, pts) = (Some(*d), Some(*p));
+        while let Some(s) = stamps.next_if(|s| s.at <= begins) {
+            (dts, pts) = (Some(s.dts), Some(s.pts));
+            random_access = Some(s.random_access);
         }
         let au = AuInput {
             decode_idx: u32::try_from(i).unwrap(),
@@ -109,7 +127,7 @@ fn check(
             dts,
             pts,
             rap: RapKind::None,
-            random_access: None,
+            random_access,
             discontinuity: false,
         };
         c.access_unit(&au, &mut out);
@@ -127,7 +145,7 @@ fn check(
 }
 
 /// `VCONF.CLEAN.01` est couvert par la passe entière ; ici, les sous-familles `order`, `profile`,
-/// `level`, `output` et `hdr`.
+/// `level`, `output`, `hdr` et `systems` (AUD).
 #[covers(
     "VCONF.ORDER.01",
     "VCONF.ORDER.02",
@@ -137,7 +155,8 @@ fn check(
     "VCONF.LEVEL.02",
     "VCONF.LEVEL.03",
     "VCONF.OUTPUT.01",
-    "VCONF.HDR.01"
+    "VCONF.HDR.01",
+    "VCONF.SYS.01"
 )]
 #[test]
 fn corpus_gives_exactly_the_expected_messages() {
@@ -166,7 +185,7 @@ fn corpus_gives_exactly_the_expected_messages() {
         let mut want: Vec<_> = e
             .conf_expects()
             .iter()
-            .filter(|x| !x.id.starts_with("vid-sys-") && !x.id.starts_with("vid-dvb-"))
+            .filter(|x| !x.id.starts_with("vid-dvb-"))
             .map(|x| {
                 (
                     x.id.clone(),
@@ -176,7 +195,8 @@ fn corpus_gives_exactly_the_expected_messages() {
                 )
             })
             .collect();
-        let mut got = check(codec, &es, &stamps);
+        let wrapping = if ts { Wrapping::Ts } else { Wrapping::Raw };
+        let mut got = check(codec, wrapping, Enabled::default(), &es, &stamps);
         // Une image ou un champ que le manifeste ne donne pas n'est pas comparé.
         let unplaced = |id: &str| {
             let mut expected = e.conf_expects().iter();
@@ -204,6 +224,46 @@ fn corpus_gives_exactly_the_expected_messages() {
     assert!(seen["sain"] >= 20 && seen["fautif"] >= 8, "{seen:?}");
 }
 
+/// Points d'accès, règles DVB actives : ce que le manifeste attend sur les fichiers qui les citent. Il
+/// ne dit rien des autres règles DVB (couleur, format), qui n'y sont pas comparées.
+#[covers("VCONF.DVB.02", "VCONF.DVB.03")]
+#[test]
+fn corpus_gives_the_expected_dvb_access_points() {
+    let enabled = Enabled::none().with(SubFamily::Dvb, true);
+    let mut seen = 0;
+    for e in all() {
+        let expects = e.conf_expects();
+        let mut want: Vec<_> = expects
+            .iter()
+            .filter(|x| x.id.starts_with("vid-dvb-"))
+            .map(|x| (x.id.clone(), x.count))
+            .collect();
+        if want.is_empty() {
+            continue;
+        }
+        let codec = match e.codec.as_str() {
+            "h264" => Codec::H264,
+            "hevc" => Codec::Hevc,
+            _ => Codec::Mpeg2,
+        };
+        let (es, stamps) = video_es(&std::fs::read(corpus_file(&e.name)).unwrap());
+        let mut got: Vec<_> = check(codec, Wrapping::Ts, enabled, &es, &stamps)
+            .into_iter()
+            .filter(|g| g.0.contains("-rap"))
+            .map(|g| {
+                let first = expects.iter().find(|x| x.id == g.0).and_then(|x| x.frame);
+                assert!(first.is_none_or(|f| f == g.1), "{} : {g:?}", e.name);
+                (g.0, g.2)
+            })
+            .collect();
+        want.sort();
+        got.sort();
+        assert_eq!(got, want, "{}", e.name);
+        seen += 1;
+    }
+    assert!(seen >= 3, "{seen}");
+}
+
 /// Flux de conformité de l'UIT-T : conformes par construction, avec leurs cas rares (ordre des
 /// slices libre, slices redondantes, paires de trames, SEI entre deux slices, couches
 /// temporelles, profils d'extension de plage). Deux flux H.264 annoncent des vecteurs plus longs que
@@ -214,7 +274,7 @@ fn itu_conformance_streams_are_silent() {
     for codec in [Codec::H264, Codec::Hevc] {
         for s in public_streams(codec) {
             let es = std::fs::read(public_file(&s.name)).unwrap();
-            let mut got = check(codec, &es, &Vec::new());
+            let mut got = check(codec, Wrapping::Raw, Enabled::default(), &es, &Vec::new());
             let all = got.len();
             got.retain(|g| g.0 != "vid-level-mv");
             if got.len() != all {

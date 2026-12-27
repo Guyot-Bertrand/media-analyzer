@@ -56,7 +56,23 @@ pub(crate) struct Picture {
     pub idr_poc: Option<i32>,
 }
 
-/// Ce que l'ordre de sortie et le HDR retiennent d'une entrée.
+/// Début de l'image d'une entrée (1re trame d'une paire) : ce qui en fait un point d'accès.
+#[derive(Debug, Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)] // faits indépendants
+pub(crate) struct Start {
+    /// Type de sa 1re slice.
+    pub nal: u8,
+    /// Toutes ses slices lues sont de type I.
+    pub intra: bool,
+    /// Jeux de paramètres reçus dans la même access unit, avant l'image ; H.264 : `vps` est vrai.
+    pub vps: bool,
+    pub sps: bool,
+    pub pps: bool,
+    /// HEVC : `preferred_transfer_characteristics`, lu si `order::Hevc::transfers`.
+    pub alternative: Option<u8>,
+}
+
+/// Ce que les règles du flux retiennent d'une entrée.
 #[derive(Debug, Default)]
 #[allow(clippy::struct_excessive_bools)] // faits indépendants
 pub(crate) struct Entry {
@@ -74,6 +90,14 @@ pub(crate) struct Entry {
     pub dolby: bool,
     /// Image ou trame à répéter ; H.264 : lu seulement si `order::Avc::timing`.
     pub repeats: bool,
+    /// Access units commencées dans l'entrée.
+    pub units: u32,
+    /// H.264 et HEVC : la 1re d'entre elles, si son début est lu.
+    pub start: Option<Start>,
+    /// Une access unit dont le début est sûr n'a pas d'AUD.
+    pub no_aud: bool,
+    /// Le début des access units n'est pas sûr (SVC, MVC, ordre des slices libre).
+    pub unsure: bool,
 }
 
 /// Image affichée ou décodée, gardée pour la comparaison.
@@ -86,20 +110,20 @@ struct Seen {
 }
 
 /// Différence de deux temps modulo 2^33 (un PTS de TS boucle toutes les 26,5 h).
-fn elapsed(from: i64, to: i64) -> i64 {
+pub(crate) fn elapsed(from: i64, to: i64) -> i64 {
     let d = to.wrapping_sub(from) & ((1 << 33) - 1);
     if d >= 1 << 32 { d - (1 << 33) } else { d }
 }
 
 /// Saut de la base de temps : le temps de décodage recule, ou avance de plus de [`JUMP`].
 #[derive(Debug, Default)]
-struct TimeBase {
+pub(crate) struct TimeBase {
     /// Temps de la dernière image datée ; vrai : un DTS.
     last: Option<(bool, i64)>,
 }
 
 impl TimeBase {
-    fn jumps(&mut self, au: &AuInput<'_>) -> bool {
+    pub fn jumps(&mut self, au: &AuInput<'_>) -> bool {
         let now = match (au.dts, au.pts) {
             (Some(t), _) => (true, t),
             (None, Some(t)) => (false, t),

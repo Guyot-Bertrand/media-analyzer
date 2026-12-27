@@ -11,7 +11,7 @@ use ma_bits::{Fast, Rbsp, rbsp_into};
 use ma_es::MAX_PARAM_SET_BYTES;
 
 use crate::log::{Detail, Sink, text, uint};
-use crate::output::{self, Entry, Picture, RPU_PREFIX};
+use crate::output::{self, Entry, Picture, RPU_PREFIX, Start};
 use crate::{profile, rule};
 
 /// Octets d'une slice lus au plus : son en-tête (borne du découpeur de `ma-es`).
@@ -30,10 +30,11 @@ fn nal_name(name: Option<&'static str>, t: u8) -> String {
     name.map_or_else(|| format!("NAL {t}"), str::to_owned)
 }
 
-/// Types des messages d'une SEI (RBSP, en-tête de NAL compris), dans l'ordre (§7.3.2.3.1) ;
-/// s'arrête au premier message illisible ou aux bits de fin.
-fn sei_types(rbsp: &[u8]) -> impl Iterator<Item = u32> + '_ {
-    let mut pos = 1;
+/// Messages d'une SEI (RBSP, en-tête de NAL de `header` octets compris), type et contenu, dans
+/// l'ordre (§7.3.2.3.1) ; s'arrête au premier message illisible ou aux bits de fin. Un contenu
+/// coupé est rendu vide.
+fn sei_messages(rbsp: &[u8], header: usize) -> impl Iterator<Item = (u32, &[u8])> + '_ {
+    let mut pos = header;
     std::iter::from_fn(move || {
         if rbsp.get(pos..).is_none_or(|r| r.is_empty() || r == [0x80]) {
             return None;
@@ -50,9 +51,16 @@ fn sei_types(rbsp: &[u8]) -> impl Iterator<Item = u32> + '_ {
             }
         };
         let (kind, size) = (coded()?, coded()?);
-        pos = pos.saturating_add(usize::try_from(size).ok()?);
-        Some(kind)
+        let end = pos.saturating_add(usize::try_from(size).ok()?);
+        let payload = rbsp.get(pos..end).unwrap_or_default();
+        pos = end;
+        Some((kind, payload))
     })
+}
+
+/// Types des messages d'une SEI H.264.
+fn sei_types(rbsp: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    sei_messages(rbsp, 1).map(|m| m.0)
 }
 
 /// Jeu de paramètres absent : son nom et son identifiant.
@@ -134,6 +142,8 @@ struct AvcAu {
     /// Une slice a été lue.
     vcl: bool,
     sei: u64,
+    /// SPS et PPS lus avant l'image.
+    sets: [bool; 2],
     /// `sequence` ou `stream`, une fois la fin lue après l'image.
     end: Option<&'static str>,
 }
@@ -241,6 +251,7 @@ impl Avc {
             6 => self.sei(nal, sink),
             7 | 8 => {
                 self.read.sets[usize::from(t - 7)] = true;
+                self.au.sets[usize::from(t - 7)] = true;
                 self.parameter(nal);
             }
             1 | 5 => self.slice(nal[0], header, rank, sink),
@@ -333,6 +344,28 @@ impl Avc {
             return;
         };
         self.sets.found(t == 5);
+        let intra = matches!(h.slice_type, 2 | 7);
+        if first {
+            self.read.units += 1;
+            if self.layered || free_slice_order(sps) {
+                self.read.unsure = true;
+            } else if starts {
+                self.read.no_aud |= !self.au.aud;
+            }
+            if starts && self.read.units == 1 {
+                let [sps, pps] = self.au.sets;
+                self.read.start = Some(Start {
+                    nal: t,
+                    intra,
+                    vps: true,
+                    sps,
+                    pps,
+                    alternative: None,
+                });
+            }
+        } else if let Some(s) = self.read.start.as_mut().filter(|_| self.read.units == 1) {
+            s.intra &= intra;
+        }
         if starts {
             let reference = nal & 0x60 != 0;
             match avc_picture(sps, t == 5, reference, &h) {
@@ -414,6 +447,10 @@ struct HevcAu {
     vcl: bool,
     /// Unité de queue lue avant toute slice : type et rang.
     early: Option<(u8, u64)>,
+    /// VPS, SPS et PPS lus avant l'image.
+    sets: [bool; 3],
+    /// `preferred_transfer_characteristics`, si [`Hevc::transfers`].
+    alternative: Option<u8>,
     end: Option<&'static str>,
 }
 
@@ -427,6 +464,7 @@ struct Tail {
 }
 
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // états indépendants
 pub(crate) struct Hevc {
     cx: ma_h265::Context,
     rbsp: Rbsp,
@@ -450,6 +488,8 @@ pub(crate) struct Hevc {
     running: bool,
     /// Les RASL de la dernière IRAP ne sont pas décodées (`NoRaslOutputFlag` = 1, §8.1.3).
     skip_rasl: bool,
+    /// Lire le transfert préféré dans les SEI.
+    pub transfers: bool,
 }
 
 /// Segments de slice de l'image en cours.
@@ -605,6 +645,14 @@ impl Hevc {
         if hevc_opens(t) {
             au.first.get_or_insert(t);
         }
+        if let 32..=34 = t {
+            au.sets[usize::from(t - 32)] = true;
+        }
+        if t == 39 && self.transfers {
+            unwrap_nal(nal, MAX_PARAM_SET_BYTES, &mut self.rbsp);
+            let found = sei_messages(&self.rbsp.data, 2).find(|m| m.0 == 147);
+            au.alternative = au.alternative.or(found.and_then(|m| m.1.first().copied()));
+        }
         match t {
             32..=34 => {
                 if t != 32 {
@@ -646,6 +694,23 @@ impl Hevc {
         });
     }
 
+    /// 1re slice d'une image, de type `t`.
+    fn begin(&mut self, t: u8) {
+        self.read.units += 1;
+        self.read.no_aud |= self.au.aud.is_none();
+        if self.read.units == 1 {
+            let [vps, sps, pps] = self.au.sets;
+            self.read.start = Some(Start {
+                nal: t,
+                intra: true,
+                vps,
+                sps,
+                pps,
+                alternative: self.au.alternative,
+            });
+        }
+    }
+
     fn slice(&mut self, t: u8, nal: &[u8], sink: &mut Sink<'_>) {
         let starts = nal.get(2).is_some_and(|b| b & 0x80 != 0);
         if starts {
@@ -673,6 +738,9 @@ impl Hevc {
             if let Some(rank) = aud {
                 bad_aud(sink, "inside", Self::name(t), before + rank, HEVC_ORDER);
             }
+        }
+        if starts {
+            self.begin(t);
         }
         self.au.units += 1;
         let rank = self.au.units;
@@ -706,6 +774,10 @@ impl Hevc {
             self.read.broken = true;
             return;
         };
+        // Un segment dépendant n'a pas de type : celui de la slice qu'il prolonge.
+        if let Some(s) = self.read.start.as_mut().filter(|_| self.read.units == 1) {
+            s.intra &= h.slice_type.is_none_or(|t| t == 2);
+        }
         let clause = "H.265 §7.4.2.4.2";
         // Image RASL : celle d'une CRA de tête n'est pas décodée (§8.1.3), donc ne réclame rien.
         let decoded = !matches!(t, 8 | 9);
@@ -789,6 +861,8 @@ pub(crate) struct Mpeg2 {
     pub display: output::Display,
     /// `repeat_first_field` = 1 dans l'entrée.
     pub repeats: bool,
+    /// L'entrée porte un en-tête de séquence, puis une image I.
+    pub access: bool,
 }
 
 impl Mpeg2 {
@@ -819,6 +893,7 @@ impl Mpeg2 {
         self.open();
         self.expect = None;
         self.repeats = false;
+        self.access = false;
         if sink.quiet {
             self.field = None;
             self.ended = false;
@@ -897,6 +972,7 @@ impl Mpeg2 {
                 {
                     self.picture = (temporal_reference, picture_coding_type);
                     let after_header = std::mem::take(&mut self.header);
+                    self.access |= after_header && picture_coding_type == 1;
                     if after_header && picture_coding_type == 3 && self.extended == Some(true) {
                         bad_sequence(sink, "b_picture", "H.262 §6.1.1.6");
                     }

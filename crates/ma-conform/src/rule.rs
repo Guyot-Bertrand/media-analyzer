@@ -1,7 +1,7 @@
 //! Règles : déclaration, sous-familles, activation, et lien des règles de syntaxe aux faits.
 
 use ma_core::facts::FactId;
-use ma_core::{MsgDef, Severity};
+use ma_core::{Codec, MsgDef, Severity};
 
 use crate::messages as m;
 
@@ -251,6 +251,76 @@ rule!(
     "H.264 §7.4.2.3, ETSI TS 101 154 §5.14.4.4.3"
 );
 
+// Transport en TS.
+rule!(
+    /// Access unit H.264 ou HEVC sans AUD.
+    SYS_AUD, SYS_AUD, Systems, [FactId::Delimiters], Stream, "H.222.0 §2.14.1, §2.17.1"
+);
+rule!(
+    /// Descripteur vidéo de la PMT que le SPS contredit.
+    SYS_DESCRIPTOR, SYS_DESCRIPTOR, Systems,
+    [FactId::Profile, FactId::Level, FactId::Scan, FactId::Transfer], Params,
+    "H.222.0 §2.6.64, §2.6.95"
+);
+
+// DVB, ETSI TS 101 154 (édition : `dvb::EDITION`).
+rule!(
+    /// H.264 et HEVC : plus de 5 s sans point d'accès.
+    DVB_RAP_INTERVAL, DVB_RAP_INTERVAL, Dvb, [FactId::RapInterval], Stream,
+    "ETSI TS 101 154 §5.5.5.1, §5.14.1.8.1"
+);
+rule!(
+    /// H.264 et HEVC : intervalle moyen de plus de 2 s.
+    DVB_RAP_MEAN, DVB_RAP_MEAN, Dvb, [FactId::RapInterval], Stream,
+    "ETSI TS 101 154 §5.5.5.1, §5.14.1.8.1"
+);
+rule!(
+    /// MPEG-2 : plus de 500 ms sans en-tête de séquence suivi d'une image I.
+    DVB_MPEG2_RAP, DVB_MPEG2_RAP, Dvb, [FactId::RapInterval], Stream, "ETSI TS 101 154 §5.1.7"
+);
+rule!(
+    /// `random_access_indicator` à 0 sur un point d'accès.
+    DVB_RAP_INDICATOR, DVB_RAP_INDICATOR, Dvb, [FactId::RandomAccess], Stream,
+    "ETSI TS 101 154 §4.1.5.1"
+);
+rule!(
+    /// Image annoncée comme point d'accès, sans tous ses jeux de paramètres.
+    DVB_RAP_PARAMS, DVB_RAP_PARAMS, Dvb, [FactId::RandomAccess], Stream,
+    "ETSI TS 101 154 §3.1, §5.14.1.8.0"
+);
+rule!(
+    /// Paramètres hors de tous les ensembles admis.
+    DVB_FORMAT, DVB_FORMAT, Dvb,
+    [
+        FactId::Profile,
+        FactId::Level,
+        FactId::Size,
+        FactId::FrameRate,
+        FactId::Aspect,
+        FactId::Scan,
+        FactId::BitDepth,
+    ],
+    Params, "ETSI TS 101 154 §5.1 à §5.7, §5.14.1 à §5.14.4, §5.14.6"
+);
+rule!(
+    /// Description de couleur absente, ou valeurs non admises.
+    DVB_COLOUR, DVB_COLOUR, Dvb, [FactId::Primaries, FactId::Transfer, FactId::Matrix], Params,
+    "ETSI TS 101 154 §5.2.5, §5.4.5, §5.6.2.1, §5.6.3.1, §5.7.1.3, §5.14.1.5.3 à §5.14.4.4"
+);
+rule!(
+    /// HEVC en plage complète.
+    DVB_RANGE, DVB_RANGE, Dvb, [FactId::Range], Params, "ETSI TS 101 154 §5.14.1.5.2"
+);
+rule!(
+    /// HLG10 sans sa SEI `alternative_transfer_characteristics` à un point d'accès.
+    DVB_HLG_SEI, DVB_HLG_SEI, Dvb, [FactId::Transfer], Stream, "ETSI TS 101 154 §5.14.4.4.2.1"
+);
+rule!(
+    /// Position de la chroma absente ou déconseillée.
+    DVB_CHROMA_LOC, DVB_CHROMA_LOC, Dvb, [FactId::ChromaLoc], Params,
+    "ETSI TS 101 154 §5.5.3.3, §5.14.1.5.4"
+);
+
 /// Toutes les règles.
 pub const RULES: &[&ConfRule] = &[
     &ORDER_AUD,
@@ -286,6 +356,18 @@ pub const RULES: &[&ConfRule] = &[
     &HDR_DOVI_SIGNALLING,
     &HDR_CLL_OVER_MASTERING,
     &HDR_PQ_WITHOUT_METADATA,
+    &SYS_AUD,
+    &SYS_DESCRIPTOR,
+    &DVB_RAP_INTERVAL,
+    &DVB_RAP_MEAN,
+    &DVB_MPEG2_RAP,
+    &DVB_RAP_INDICATOR,
+    &DVB_RAP_PARAMS,
+    &DVB_FORMAT,
+    &DVB_COLOUR,
+    &DVB_RANGE,
+    &DVB_HLG_SEI,
+    &DVB_CHROMA_LOC,
 ];
 
 /// Messages de la crate, vérifiés contre `locales/{fr,en}/engine.ftl`.
@@ -323,20 +405,38 @@ pub const MESSAGES: &[MsgDef] = &[
     m::HDR_DOVI_SIGNALLING,
     m::HDR_CLL_OVER_MASTERING,
     m::HDR_PQ_WITHOUT_METADATA,
+    m::SYS_AUD,
+    m::SYS_DESCRIPTOR,
+    m::DVB_RAP_INTERVAL,
+    m::DVB_RAP_MEAN,
+    m::DVB_MPEG2_RAP,
+    m::DVB_RAP_INDICATOR,
+    m::DVB_RAP_PARAMS,
+    m::DVB_FORMAT,
+    m::DVB_COLOUR,
+    m::DVB_RANGE,
+    m::DVB_HLG_SEI,
+    m::DVB_CHROMA_LOC,
 ];
 
 /// Gravité d'une règle : une obligation non tenue est une erreur ; un débit mesuré n'en prouve pas
 /// une, le CPB lissant les pointes ; les métadonnées HDR se contredisent sans enfreindre la norme.
-pub(crate) fn severity(rule: &ConfRule) -> Severity {
+/// DVB : une recommandation non suivie est un avertissement, selon le codec et la cause.
+pub(crate) fn severity(rule: &ConfRule, codec: Codec, cause: &str) -> Severity {
     const INFO: [&str; 4] = [
         m::PROFILE_UNJUDGED.id,
         m::LEVEL_MV.id,
         m::HDR_CLL_OVER_MASTERING.id,
         m::HDR_PQ_WITHOUT_METADATA.id,
     ];
-    if INFO.contains(&rule.def.id) {
+    let id = rule.def.id;
+    // TS 101 154 §4.1.5.1, §5.5.3.3 et §5.14.1.5.4.
+    let advice = [m::DVB_RAP_MEAN.id, m::DVB_MPEG2_RAP.id].contains(&id)
+        || (id == m::DVB_RAP_INDICATOR.id && codec == Codec::Mpeg2)
+        || (id == m::DVB_CHROMA_LOC.id && (codec == Codec::H264 || cause == "type"));
+    if INFO.contains(&id) {
         Severity::Info
-    } else if rule.def.id == m::LEVEL_MEASURED_RATE.id || rule.sub == SubFamily::Hdr {
+    } else if advice || id == m::LEVEL_MEASURED_RATE.id || rule.sub == SubFamily::Hdr {
         Severity::Warning
     } else {
         Severity::Error
