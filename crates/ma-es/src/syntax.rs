@@ -965,6 +965,19 @@ impl PocWalker {
         }
     }
 
+    /// Reprend le calcul à l'entrée suivante, comme au début d'un parcours, en gardant les jeux
+    /// reçus : après une perte, ou une fin de séquence (HEVC : la CRA qui suit repart de
+    /// `PicOrderCntMsb` = 0, §8.1.3).
+    pub fn restart(&mut self) {
+        self.state = match self.state {
+            PocKind::H264(_) => PocKind::H264(ma_h264::PocState::default()),
+            PocKind::Hevc(_) => PocKind::Hevc(ma_h265::PocState::default()),
+            PocKind::None => PocKind::None,
+        };
+        self.started = false;
+        self.lost = false;
+    }
+
     /// POC de l'entrée suivante `au` (le plus petit des deux champs d'une paire) ; `None` si
     /// une de ses images n'est pas interprétable (même règle que [`AuSyntax::interpretable`]),
     /// n'est pas lue jusqu'au POC (H.264, image de référence : jusqu'au bout de l'en-tête), si

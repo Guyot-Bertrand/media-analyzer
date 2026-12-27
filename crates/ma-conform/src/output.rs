@@ -1,0 +1,474 @@
+//! Ordre de sortie (sous-famille `output`) : POC des images H.264 et HEVC, `temporal_reference` en
+//! MPEG-2.
+//!
+//! **H.264 et HEVC.** Chaque image est comparée aux [`WINDOW`] précédentes du même **ordre de POC** :
+//! une IDR, une BLA, une CRA qui suit une fin de séquence, une image à MMCO 5 en ouvre un autre. Les
+//! PTS ne sont pas comparés d'un ordre à l'autre : un raccord de flux, conforme, s'y place.
+//!
+//! **Quand un POC est sûr.** Ses bits de poids fort se déduisent de l'image de référence précédente.
+//! Au début d'une capture, après une perte, une image illisible ou un saut des horodatages, rien n'est
+//! jugé avant l'image suivante qui sert de repère à ce calcul ; à partir d'elle, les POC sont exacts
+//! à une constante près. Après une perte, les jeux de paramètres doivent aussi être revenus : une
+//! image lue avec un SPS périmé aurait un faux POC.
+//!
+//! Un flux SVC ou MVC n'est pas jugé, comme pour l'ordre des unités.
+
+use std::collections::VecDeque;
+
+use ma_core::Codec;
+use ma_core::Param;
+use ma_core::facts::{FactId, FactSource, FactUnit, VideoFacts};
+use ma_es::PocWalker;
+
+use crate::log::{Detail, Sink, text, uint};
+use crate::{AuInput, SubFamily, rule};
+
+/// Images gardées. Le DPB en a 16 au plus : un réordonnancement ne porte pas plus loin.
+const WINDOW: usize = 32;
+
+/// Écart de temps entre deux images qui se suivent en décodage, en 90 kHz (10 s) : au-delà, la base
+/// de temps a changé.
+const JUMP: i64 = 900_000;
+
+/// Image codée (ou trame) lue dans une entrée.
+#[allow(clippy::struct_excessive_bools)] // propriétés indépendantes de l'image
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Picture {
+    /// Ouvre un ordre de POC.
+    pub opens: bool,
+    /// MMCO 5 : l'image compte ensuite pour un POC de 0 (H.264 §8.2.1).
+    pub zeroed: bool,
+    /// Sert de repère au POC des suivantes.
+    pub anchor: bool,
+    /// RASL d'une IRAP sans image avant elle : ni décodée, ni affichée (H.265 §8.1.3).
+    pub skipped: bool,
+    /// `PicOutputFlag`.
+    pub output: bool,
+    /// Trame : est-ce celle du bas, et `frame_num`.
+    pub field: Option<(bool, u32)>,
+    pub idr: bool,
+    /// H.264 : POC d'une IDR.
+    pub idr_poc: Option<i32>,
+}
+
+/// Ce que l'ordre de sortie et le HDR retiennent d'une entrée.
+#[derive(Debug, Default)]
+pub(crate) struct Entry {
+    pub pictures: Vec<Picture>,
+    /// SPS et PPS reçus.
+    pub sets: [bool; 2],
+    /// Une image n'a pu être comprise, ou le flux n'est pas jugé.
+    pub broken: bool,
+    /// Fin de séquence ou de flux après la dernière image.
+    pub ended: bool,
+    /// 1re unité Dolby Vision (type de NAL).
+    pub dolby: Option<u8>,
+    /// Métadonnées dynamiques Dolby Vision (RPU).
+    pub rpu: bool,
+}
+
+/// Image affichée ou décodée, gardée pour la comparaison.
+#[derive(Debug, Clone, Copy)]
+struct Seen {
+    idx: u32,
+    poc: i32,
+    pts: Option<i64>,
+    output: bool,
+}
+
+/// Différence de deux temps modulo 2^33 (un PTS de TS boucle toutes les 26,5 h).
+fn elapsed(from: i64, to: i64) -> i64 {
+    let d = to.wrapping_sub(from) & ((1 << 33) - 1);
+    if d >= 1 << 32 { d - (1 << 33) } else { d }
+}
+
+/// Saut de la base de temps : le temps de décodage recule, ou avance de plus de [`JUMP`].
+#[derive(Debug, Default)]
+struct TimeBase {
+    /// Temps de la dernière image datée ; vrai : un DTS.
+    last: Option<(bool, i64)>,
+}
+
+impl TimeBase {
+    fn jumps(&mut self, au: &AuInput<'_>) -> bool {
+        let now = match (au.dts, au.pts) {
+            (Some(t), _) => (true, t),
+            (None, Some(t)) => (false, t),
+            (None, None) => return false,
+        };
+        match self.last.replace(now) {
+            Some((true, last)) if now.0 => !(0..=JUMP).contains(&elapsed(last, now.1)),
+            Some((_, last)) => elapsed(last, now.1).abs() > JUMP,
+            None => false,
+        }
+    }
+}
+
+/// Ordre de sortie H.264 et HEVC.
+pub(crate) struct Output {
+    codec: Codec,
+    walker: PocWalker,
+    time: TimeBase,
+    /// SPS et PPS à recevoir de nouveau avant de juger.
+    missing: [bool; 2],
+    /// Un repère a été lu : les POC sont comparables.
+    anchored: bool,
+    /// Dernières images du même ordre, dans l'ordre de décodage.
+    seen: VecDeque<Seen>,
+    /// Trame seule qui attend sa seconde.
+    field: Option<(bool, u32)>,
+    /// `max_num_reorder_frames` ou `sps_max_num_reorder_pics`.
+    max_reorder: Option<u32>,
+}
+
+impl Output {
+    /// `None` : MPEG-2, sans POC (voir [`Display`]).
+    pub fn new(codec: Codec) -> Option<Output> {
+        (codec != Codec::Mpeg2).then(|| Output {
+            codec,
+            walker: PocWalker::new(codec, &[]),
+            time: TimeBase::default(),
+            missing: [false; 2],
+            anchored: false,
+            seen: VecDeque::new(),
+            field: None,
+            max_reorder: None,
+        })
+    }
+
+    /// Jeu de paramètres hors du flux (NAL sans code de début).
+    pub fn parameter(&mut self, nal: &[u8]) {
+        let mut unit = vec![0, 0, 1];
+        unit.extend_from_slice(nal);
+        self.walker.next(&unit);
+    }
+
+    pub fn open(&mut self, facts: &VideoFacts) {
+        self.max_reorder = facts.output.max_reorder;
+    }
+
+    /// Oublie les images lues ; reprend au prochain repère.
+    fn forget(&mut self) {
+        self.anchored = false;
+        self.seen.clear();
+        self.field = None;
+    }
+
+    pub fn entry(&mut self, au: &AuInput<'_>, e: &Entry, sink: &mut Sink<'_>) {
+        if !sink.log.has(SubFamily::Output) {
+            return;
+        }
+        let poc = self.walker.next(au.bytes);
+        if self.time.jumps(au) {
+            self.forget();
+        }
+        if sink.quiet {
+            self.missing = [true; 2];
+            self.forget();
+            self.walker.restart();
+            return;
+        }
+        for (missing, got) in self.missing.iter_mut().zip(e.sets) {
+            *missing &= !got;
+        }
+        if e.pictures.is_empty() && !e.broken {
+            return;
+        }
+        let one = match e.pictures[..] {
+            _ if e.broken || self.missing != [false; 2] => None,
+            [p] => Some(p),
+            [a, b] if is_pair(a, b) => Some(Picture {
+                opens: a.opens || b.opens,
+                zeroed: a.zeroed || b.zeroed,
+                field: None,
+                ..a
+            }),
+            _ => None,
+        };
+        let Some(p) = one else {
+            self.forget();
+            self.walker.restart();
+            return;
+        };
+        Self::judge_idr(&e.pictures, sink);
+        match poc {
+            Some(poc) if !p.skipped => self.picture(au, p, poc, sink),
+            Some(_) => {}
+            None => {
+                self.forget();
+                self.walker.restart();
+            }
+        }
+        if e.ended {
+            // Une CRA qui suit repart de `PicOrderCntMsb` = 0, et ouvre un ordre comme une IDR.
+            self.forget();
+            self.walker.restart();
+        }
+    }
+
+    fn judge_idr(pictures: &[Picture], sink: &mut Sink<'_>) {
+        let found = pictures.iter().find_map(|p| p.idr_poc.filter(|v| *v != 0));
+        if let Some(poc) = found {
+            sink.picture(&rule::OUTPUT_IDR_POC, "", || {
+                detail(None, vec![int(poc), text("H.264 §8.2.1")])
+            });
+        }
+    }
+
+    fn picture(&mut self, au: &AuInput<'_>, p: Picture, poc: i32, sink: &mut Sink<'_>) {
+        if p.opens {
+            self.forget();
+        }
+        // Seconde trame dans sa propre entrée : la même image que la précédente.
+        if let (Some(first), Some(second)) = (self.field.take(), p.field)
+            && !p.opens
+            && first.0 != second.0
+            && first.1 == second.1
+            && let Some(last) = self.seen.back_mut()
+        {
+            last.poc = last.poc.min(poc);
+            return;
+        }
+        if !(self.anchored || p.anchor || p.opens) {
+            return;
+        }
+        self.anchored = true;
+        // Après un MMCO 5, `frame_num` compte pour 0 (§7.4.3).
+        self.field = p.field.map(|(b, n)| (b, if p.zeroed { 0 } else { n }));
+        let mut new = Seen {
+            idx: au.decode_idx,
+            poc: if p.zeroed { 0 } else { poc },
+            pts: au.pts,
+            output: p.output,
+        };
+        if self.duplicate(new, sink) {
+            // Son POC est faux : il ne dit plus son rang d'affichage.
+            new.output = false;
+        }
+        self.compare(new, sink);
+        if self.seen.len() == WINDOW {
+            self.seen.pop_front();
+        }
+        self.seen.push_back(new);
+    }
+
+    fn duplicate(&self, new: Seen, sink: &mut Sink<'_>) -> bool {
+        let Some(old) = self.seen.iter().find(|s| s.poc == new.poc) else {
+            return false;
+        };
+        sink.picture(&rule::OUTPUT_DUPLICATE_POC, "", || {
+            let clause = if self.codec == Codec::H264 {
+                "H.264 §8.2.1"
+            } else {
+                "H.265 §8.3.1"
+            };
+            detail(None, vec![int(new.poc), uint(old.idx), text(clause)])
+        });
+        true
+    }
+
+    /// Réordonnancement et PTS de `new`, contre les images décodées avant elle.
+    fn compare(&self, new: Seen, sink: &mut Sink<'_>) {
+        let avc = self.codec == Codec::H264;
+        if !new.output {
+            return;
+        }
+        let shown = || self.seen.iter().filter(|s| s.output);
+        let after = shown().filter(|s| s.poc > new.poc).count();
+        if let Some(max) = self.max_reorder
+            && u32::try_from(after).is_ok_and(|n| n > max)
+        {
+            sink.picture(&rule::OUTPUT_REORDER, "", || {
+                let (name, clause) = if avc {
+                    ("max_num_reorder_frames", "H.264 §E.2.1")
+                } else {
+                    ("sps_max_num_reorder_pics", "H.265 §7.4.3.2.1")
+                };
+                let field = FactSource {
+                    unit: FactUnit::Sps,
+                    field: name,
+                };
+                let values = vec![uint(after as u64), uint(max), text(name), text(clause)];
+                detail(Some(field), values)
+            });
+        }
+        let Some(pts) = new.pts else {
+            return;
+        };
+        let swapped = shown()
+            .filter_map(|s| Some((s, s.pts?)))
+            .filter(|(s, t)| {
+                let d = elapsed(*t, pts);
+                (new.poc > s.poc && d < 0) || (new.poc < s.poc && d > 0)
+            })
+            .min_by_key(|(s, _)| s.poc.abs_diff(new.poc));
+        if let Some((old, old_pts)) = swapped {
+            sink.picture(&rule::OUTPUT_PTS_ORDER, "", || {
+                let clause = if avc {
+                    "H.264 §C.4.5.3"
+                } else {
+                    "H.265 §C.5.2.4"
+                };
+                detail(
+                    None,
+                    vec![
+                        int(new.poc),
+                        Param::Int(pts),
+                        uint(old.idx),
+                        int(old.poc),
+                        Param::Int(old_pts),
+                        text(clause),
+                    ],
+                )
+            });
+        }
+    }
+}
+
+fn detail(field: Option<FactSource>, values: Vec<Param>) -> Detail {
+    Detail {
+        fact: Some(FactId::OutputOrder),
+        field,
+        values,
+    }
+}
+
+fn int(n: i32) -> Param {
+    Param::Int(n.into())
+}
+
+/// Les deux trames d'une image (H.264 §3.36, §3.37), que l'une ou les deux servent de référence.
+fn is_pair(a: Picture, b: Picture) -> bool {
+    match (a.field, b.field) {
+        (Some((first, before)), Some((second, after))) => {
+            first != second && !b.idr && (before == after || (a.zeroed && after == 0))
+        }
+        _ => false,
+    }
+}
+
+/// POC d'une IDR H.264, dont le calcul repart de zéro (§8.2.1) ; `None` si l'en-tête n'est pas lu
+/// jusque-là.
+pub(crate) fn idr_poc(sps: &ma_h264::Sps, h: &ma_h264::SliceHeader) -> Option<i32> {
+    if h.stage < ma_h264::Stage::Picture {
+        return None;
+    }
+    // Une 1re image vue n'a pas de poids fort : une IDR vierge avant elle le rend applicable.
+    let mut state = ma_h264::PocState::default();
+    state.next(sps, 5, 1, &ma_h264::SliceHeader::default());
+    Some(state.next(sps, 5, 1, h).value())
+}
+
+// --- MPEG-2 ------------------------------------------------------------------------------------
+
+/// Image MPEG-2 dont le rang d'affichage est connu.
+#[derive(Debug, Clone, Copy)]
+struct Shown {
+    sequence: u32,
+    idx: u32,
+    temporal_reference: u16,
+    /// Rang de son GOP.
+    gop: u64,
+}
+
+/// Ordre d'affichage MPEG-2 : une image B s'affiche dès son décodage, une image I ou P quand la
+/// suivante de ces types arrive (H.262 §6.1.1.11). `temporal_reference` y avance de 1 à chaque image,
+/// et repart de 0 après un en-tête de GOP (§6.3.9).
+///
+/// `low_delay` = 1 : non jugé, une image trop grosse y fait sauter des valeurs. Les images B lues avant
+/// toute image I ou P ne le sont pas non plus : l'image qui les suit à l'affichage a pu manquer. La
+/// dernière image I ou P du flux ne l'est jamais : ses images B ont pu être coupées.
+#[derive(Debug, Default)]
+pub(crate) struct Display {
+    time: TimeBase,
+    gop: u64,
+    /// Dernière image I ou P, pas encore affichée.
+    held: Option<Shown>,
+    last: Option<Shown>,
+    /// 1re trame qui attend la seconde : `picture_structure`, `temporal_reference`.
+    field: Option<(u8, u16)>,
+}
+
+impl Display {
+    /// Rien de ce qui précède ne se compare à ce qui suit.
+    pub fn forget(&mut self) {
+        self.held = None;
+        self.last = None;
+        self.field = None;
+    }
+
+    pub fn time(&mut self, au: &AuInput<'_>) {
+        if self.time.jumps(au) {
+            self.forget();
+        }
+    }
+
+    pub fn gop(&mut self) {
+        self.gop += 1;
+        self.field = None;
+    }
+
+    pub fn picture(
+        &mut self,
+        (temporal_reference, coding_type): (u16, u8),
+        structure: u8,
+        sink: &mut Sink<'_>,
+    ) {
+        if sink.quiet {
+            self.forget();
+            return;
+        }
+        let first = self.field.take();
+        if matches!(structure, 1 | 2) {
+            if first.is_some_and(|(s, t)| s != structure && t == temporal_reference) {
+                return;
+            }
+            self.field = Some((structure, temporal_reference));
+        }
+        let new = Shown {
+            sequence: sink.log.sequence(),
+            idx: sink.idx,
+            temporal_reference,
+            gop: self.gop,
+        };
+        match coding_type {
+            1 | 2 => {
+                if let Some(shown) = self.held.replace(new) {
+                    self.show(shown, sink);
+                }
+            }
+            3 if self.held.is_some() => self.show(new, sink),
+            3 => {}
+            _ => self.forget(),
+        }
+    }
+
+    fn show(&mut self, new: Shown, sink: &mut Sink<'_>) {
+        let Some(old) = self.last.replace(new) else {
+            return;
+        };
+        let (after, expected) = if old.gop == new.gop {
+            ("picture", (old.temporal_reference + 1) % 1024)
+        } else {
+            ("gop", 0)
+        };
+        if new.temporal_reference == expected {
+            return;
+        }
+        // L'image suivante n'est pas en faute pour s'écarter d'une valeur fausse.
+        self.last = None;
+        let at = (new.sequence, new.idx);
+        sink.raise(at, &rule::OUTPUT_MPEG2_TEMPORAL_REFERENCE, "", true, || {
+            detail(
+                None,
+                vec![
+                    uint(new.temporal_reference),
+                    uint(expected),
+                    text(after),
+                    uint(old.idx),
+                    text("H.262 §6.3.9"),
+                ],
+            )
+        });
+    }
+}

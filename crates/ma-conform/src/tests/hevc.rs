@@ -23,6 +23,10 @@ pub struct SetsB {
     pub field_seq: bool,
     /// `separate_colour_plane_flag` (4:4:4).
     pub separate: bool,
+    /// `sps_max_num_reorder_pics`.
+    pub reorder: u32,
+    /// `output_flag_present_flag`.
+    pub output_flag: bool,
 }
 
 impl Default for SetsB {
@@ -40,6 +44,8 @@ impl Default for SetsB {
             wavefront: false,
             field_seq: false,
             separate: false,
+            reorder: 0,
+            output_flag: false,
         }
     }
 }
@@ -80,7 +86,7 @@ pub fn sets(b: &SetsB) -> Vec<Vec<u8>> {
     ptl(&mut v, b);
     v.u(1, 1);
     v.ue(b.dpb - 1);
-    v.ue(0);
+    v.ue(b.reorder);
     v.ue(0);
     v.u(6, 0);
     v.ue(0);
@@ -105,7 +111,7 @@ pub fn sets(b: &SetsB) -> Vec<Vec<u8>> {
     s.ue(4);
     s.u(1, 1);
     s.ue(b.dpb - 1);
-    s.ue(0);
+    s.ue(b.reorder);
     s.ue(0);
     s.ue(0); // CB min 8
     s.ue(1); // CTB 16
@@ -129,7 +135,7 @@ pub fn sets(b: &SetsB) -> Vec<Vec<u8>> {
     p.ue(0);
     p.ue(0);
     p.u(1, 0);
-    p.u(1, 0);
+    p.u(1, u64::from(b.output_flag));
     p.u(3, 0);
     p.u(2, 0);
     p.ue(0);
@@ -173,6 +179,29 @@ fn slice_of(t: u8, first: bool, pps_id: u32) -> Vec<u8> {
         w.u(7, 64); // slice_segment_address : 128 CTB
     }
     w.ue(if t >= 16 { 2 } else { 1 });
+    w.u(32, 0xA5A5_A5A5);
+    escape(&w.finish())
+}
+
+/// 1er segment d'une image P (I si IRAP), POC sur 8 bits ; `output` : `pic_output_flag`, si le PPS
+/// l'annonce.
+pub fn pic(t: u8, poc: i32, output: Option<bool>) -> Vec<u8> {
+    let mut w = nal(t);
+    w.u(1, 1);
+    if t >= 16 {
+        w.u(1, 0);
+    }
+    w.ue(0);
+    w.ue(if t >= 16 { 2 } else { 1 });
+    if let Some(o) = output {
+        w.u(1, u64::from(o));
+    }
+    if !matches!(t, 19 | 20) {
+        w.u(8, u64::from(poc.rem_euclid(256).unsigned_abs()));
+        w.u(1, 0); // ensemble de références du SPS
+        w.ue(0);
+        w.ue(0);
+    }
     w.u(32, 0xA5A5_A5A5);
     escape(&w.finish())
 }

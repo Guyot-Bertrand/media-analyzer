@@ -1220,3 +1220,37 @@ vid-level-measured-rate = Débit mesuré de { $value } bit/s sur une seconde, to
     [rate] à { $ms } ms du début de la séquence, d'après la cadence déclarée (flux sans horodatage)
    *[dts] au DTS { $ms } ms
 }. C'est une mesure, pas le débit déclaré : le buffer du décodeur peut absorber une pointe, elle ne prouve pas à elle seule un écart à la norme ({ $clause }).
+vid-output-idr-poc = Image IDR de POC { $poc } : le POC d'une IDR doit être 0, l'ordre d'affichage repart d'elle ({ $clause }).
+vid-output-duplicate-poc = POC { $poc } déjà porté par l'image { $other } (ordre de décodage, à partir de 0) de la même séquence : l'ordre d'affichage des deux images est indéterminé ({ $clause }).
+vid-output-reorder = { $value ->
+    [1] 1 image décodée avant celle-ci s'affiche
+   *[other] { $value } images décodées avant celle-ci s'affichent
+} après elle, alors que { $field } en annonce { $limit } au plus : un décodeur qui s'y fie peut afficher les images dans le désordre ({ $clause }).
+vid-output-pts-order = L'ordre des PTS contredit l'ordre d'affichage du flux vidéo : cette image a le POC { $poc } et le PTS { $pts }, l'image { $other } (ordre de décodage, à partir de 0) a le POC { $other_poc } et le PTS { $other_pts } (PTS en 90 kHz). Le POC le plus petit doit s'afficher en premier ({ $clause }).
+vid-output-mpeg2-temporal-reference = temporal_reference = { $value } au lieu de { $expected } : { $after ->
+    [gop] la 1re image affichée après un en-tête de GOP doit porter 0
+   *[picture] il doit avancer de 1 depuis l'image affichée juste avant, l'image { $other } (ordre de décodage, à partir de 0). Une image manque, est en trop, ou est mal numérotée
+} ({ $clause }).
+vid-hdr-fall-over-cll = MaxFALL ({ $fall } cd/m²) dépasse MaxCLL ({ $cll } cd/m²) : la luminosité moyenne d'une image ne peut pas dépasser celle de son pixel le plus lumineux. L'une des deux valeurs est fausse, ou elles sont inversées ({ $clause }).
+vid-hdr-primaries = Transfert { $transfer } { $primaries ->
+    [none] sans primaires déclarées
+    [2] avec des primaires non spécifiées (colour_primaries = 2)
+   *[other] avec des primaires autres que BT.2020 (colour_primaries = { $primaries })
+} : { $clause } ne définit { $transfer } qu'avec les primaires BT.2020 (colour_primaries = 9). Un écran peut afficher des couleurs fausses.
+vid-hdr-10plus-without-pq = Métadonnées HDR10+ ({ $clause }) dans un flux { $transfer ->
+    [none] dont le transfert n'est pas déclaré
+    [2] dont le transfert n'est pas spécifié (transfer_characteristics = 2)
+   *[other] qui n'est pas déclaré en PQ (transfer_characteristics = { $transfer })
+} : HDR10+ s'emploie avec le transfert PQ (transfer_characteristics = 16). Un lecteur peut ignorer ces métadonnées.
+vid-hdr-dovi-signalling = { $reason ->
+    [no_rpu] Dolby Vision déclaré par le conteneur (profil { $profile }, avec métadonnées dynamiques), mais aucune image lue de la séquence ne porte ces métadonnées (RPU, unité NAL { $nal })
+   *[unsignalled] Unité NAL { $nal } dans le flux, d'ordinaire réservée à Dolby Vision, mais { $container ->
+        [ts] aucun descripteur Dolby Vision n'a été reconnu dans la PMT
+       *[mp4] la piste n'a pas de configuration Dolby Vision (boîte dvcC ou dvvC)
+    } : un lecteur ne saura pas que la vidéo est en Dolby Vision
+}.
+vid-hdr-cll-over-mastering = MaxCLL ({ $cll } cd/m²) dépasse la luminance maximale de l'écran de mastering ({ $luminance } cd/m²) : c'est permis, mais des pixels sont plus lumineux que ce que cet écran a pu montrer lors de l'étalonnage ({ $clause }).
+vid-hdr-pq-without-metadata = Vidéo PQ sans métadonnées HDR statiques : { $reason ->
+    [zero] ni écran de mastering, ni niveau de lumière (MaxCLL et MaxFALL valent 0, soit « non indiqué »)
+   *[absent] ni écran de mastering, ni niveaux de lumière du contenu
+}. C'est permis : l'écran adapte l'image sans connaître la luminosité du contenu ({ $clause }).

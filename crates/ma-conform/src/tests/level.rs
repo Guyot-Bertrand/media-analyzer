@@ -143,6 +143,11 @@ fn info(codec: Codec, profile: &'static str, (w, h): (u32, u32), rate: Option<u3
     }
 }
 
+/// Faits sans profil : aucune limite de niveau ne s'applique.
+pub fn plain_facts(codec: Codec) -> VideoFacts {
+    VideoFacts::new(info(codec, "Main", (320, 192), None))
+}
+
 fn avc(idc: u8, level: u8, size: (u32, u32), rate: Option<u32>) -> VideoFacts {
     let name = if idc == 100 { "High" } else { "Main" };
     let mut f = VideoFacts::new(info(Codec::H264, name, size, rate));

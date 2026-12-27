@@ -21,6 +21,10 @@ pub struct SpsB {
     pub depth: u32,
     pub ref_frames: u32,
     pub frame_mbs_only: bool,
+    /// `pic_order_cnt_type` : 0 (`pic_order_cnt_lsb` sur 8 bits), 1 (cycle de 2 et 6) ou 2.
+    pub poc_type: u32,
+    /// `max_num_reorder_frames`.
+    pub reorder: Option<u32>,
 }
 
 impl Default for SpsB {
@@ -34,6 +38,8 @@ impl Default for SpsB {
             depth: 8,
             ref_frames: 1,
             frame_mbs_only: true,
+            poc_type: 2,
+            reorder: None,
         }
     }
 }
@@ -59,7 +65,19 @@ impl SpsB {
             w.u(2, 0);
         }
         w.ue(0); // log2_max_frame_num_minus4
-        w.ue(2); // pic_order_cnt_type
+        w.ue(self.poc_type);
+        match self.poc_type {
+            0 => w.ue(4),
+            1 => {
+                w.u(1, 0); // delta_pic_order_always_zero_flag
+                w.se(-1);
+                w.se(0);
+                w.ue(2);
+                w.se(2);
+                w.se(6);
+            }
+            _ => {}
+        }
         w.ue(self.ref_frames);
         w.u(1, 0);
         w.ue(19);
@@ -70,7 +88,17 @@ impl SpsB {
         }
         w.u(1, 1);
         w.u(1, 0); // rognage
-        w.u(1, 0); // VUI
+        w.u(1, u64::from(self.reorder.is_some())); // VUI
+        if let Some(n) = self.reorder {
+            w.u(8, 0);
+            w.u(2, 0b11); // bitstream_restriction, vecteurs hors de l'image
+            w.ue(0);
+            w.ue(0);
+            w.ue(9);
+            w.ue(9);
+            w.ue(n);
+            w.ue(4);
+        }
         escape(&w.finish())
     }
 }
@@ -158,6 +186,60 @@ pub fn slice_of(
     }
     w.u(32, 0xA5A5_A5A5);
     escape(&w.finish())
+}
+
+/// Image (une slice) d'une séquence à `pic_order_cnt_type` 0 ou 1, PPS 0 sans CABAC.
+#[derive(Clone, Copy)]
+pub struct Pic {
+    pub idr: bool,
+    pub reference: bool,
+    pub frame_num: u32,
+    /// `pic_order_cnt_lsb`, ou `delta_pic_order_cnt[0]`.
+    pub poc: i32,
+    /// Trame : est-ce celle du bas (SPS à `frame_mbs_only_flag` = 0).
+    pub field: Option<bool>,
+    pub mmco5: bool,
+}
+
+impl Pic {
+    pub fn bytes(self, sps: &SpsB) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        let nal = if self.idr { 5 } else { 1 };
+        w.u(8, u64::from(self.reference) << 5 | nal);
+        w.ue(0);
+        w.ue(if self.idr { 7 } else { 5 });
+        w.ue(0);
+        w.u(4, u64::from(self.frame_num));
+        if !sps.frame_mbs_only {
+            w.u(1, u64::from(self.field.is_some()));
+            if let Some(bottom) = self.field {
+                w.u(1, u64::from(bottom));
+            }
+        }
+        if self.idr {
+            w.ue(0);
+        }
+        match sps.poc_type {
+            0 => w.u(8, u64::from(self.poc.rem_euclid(256).unsigned_abs())),
+            1 => w.se(self.poc),
+            _ => {}
+        }
+        if !self.idr {
+            w.u(2, 0); // num_ref_idx_active_override, ref_pic_list_modification
+        }
+        if self.idr {
+            w.u(2, 0);
+        } else if self.reference {
+            w.u(1, u64::from(self.mmco5));
+            if self.mmco5 {
+                w.ue(5);
+                w.ue(0);
+            }
+        }
+        w.se(0);
+        w.u(32, 0xA5A5_A5A5);
+        escape(&w.finish())
+    }
 }
 
 pub fn aud() -> Vec<u8> {

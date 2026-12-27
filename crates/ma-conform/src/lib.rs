@@ -12,12 +12,15 @@
 //! **Ce qui n'est pas jugé** : l'ordre des unités d'une entrée où des octets ont été perdus
 //! ([`AuInput::discontinuity`]) : la faute serait celle de la transmission ; un jeu de paramètres
 //! absent, dès qu'il a pu passer avant le début de la capture ou dans une perte ; l'ordre des
-//! unités H.264 d'un flux SVC ou MVC.
+//! unités et de sortie H.264 d'un flux SVC ou MVC ; les POC lus après une perte, jusqu'à ce que les
+//! jeux de paramètres reviennent.
 
+mod hdr;
 mod level;
 mod log;
 mod messages;
 mod order;
+mod output;
 mod profile;
 pub mod rule;
 pub mod tables;
@@ -41,7 +44,10 @@ pub const MAX_AU_UNITS: usize = 65_536;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Wrapping {
     Ts,
+    /// MP4, MOV, fMP4.
     Other,
+    /// Flux élémentaire brut : rien n'y est déclaré hors du flux.
+    Raw,
 }
 
 /// Ce que l'on sait de la piste avant de lire le flux.
@@ -49,6 +55,7 @@ pub enum Wrapping {
 pub struct TrackContext<'a> {
     pub codec: Codec,
     pub wrapping: Wrapping,
+    /// TS : ceux de la PMT, même tous absents ; `None` : aucune PMT lue, ou hors d'un TS.
     pub descriptors: Option<&'a VideoDescriptors>,
     pub dovi: Option<DoviConfig>,
 }
@@ -95,6 +102,8 @@ pub struct Checker {
     codec: Codec,
     stream: Stream,
     level: level::Level,
+    output: Option<output::Output>,
+    hdr: hdr::Hdr,
     log: Log,
     cut: Option<Cut>,
 }
@@ -117,6 +126,8 @@ impl Checker {
                 Codec::Mpeg2 => Stream::Mpeg2(Box::default()),
             },
             level: level::Level::default(),
+            output: output::Output::new(ctx.codec),
+            hdr: hdr::Hdr::new(ctx),
             log: Log::new(enabled),
             cut: None,
         }
@@ -127,6 +138,9 @@ impl Checker {
         let mut sets: Vec<_> = sets.iter().collect();
         sets.sort_by_key(|p| p.serial);
         for p in sets {
+            if let Some(o) = &mut self.output {
+                o.parameter(p.bytes);
+            }
             match &mut self.stream {
                 Stream::Avc(s) => s.parameter(p.bytes),
                 Stream::Hevc(s) => s.parameter(p.bytes),
@@ -153,12 +167,17 @@ impl Checker {
             quiet: false,
         };
         self.level.close(&mut sink);
+        self.hdr.close(self.codec, &mut sink);
         if let Stream::Hevc(s) = &mut self.stream {
             s.close_picture(&mut sink);
         }
         sink.log.open_sequence(seq.index);
         profile::judge_facts(facts, &mut sink);
         self.level.open(facts, &mut sink);
+        self.hdr.open(facts, &mut sink);
+        if let Some(o) = &mut self.output {
+            o.open(facts);
+        }
         if let Stream::Hevc(s) = &mut self.stream {
             s.open_sequence(self.level.segments);
         }
@@ -174,12 +193,23 @@ impl Checker {
         self.level.picture(au, &mut sink);
         let mut all = ma_es::units(self.codec, au.bytes).map(|(_, u)| u);
         let units = all.by_ref().take(MAX_AU_UNITS);
-        match &mut self.stream {
+        let mut read = match &mut self.stream {
             Stream::Avc(s) => s.entry(units, &mut sink),
             Stream::Hevc(s) => s.entry(units, &mut sink),
-            Stream::Mpeg2(s) => s.entry(units, &mut sink),
+            Stream::Mpeg2(s) => {
+                s.display.time(au);
+                s.entry(units, &mut sink);
+                output::Entry::default()
+            }
+        };
+        let whole = all.next().is_none();
+        read.broken |= !whole;
+        if let Some(o) = &mut self.output {
+            o.entry(au, &read, &mut sink);
         }
-        if all.next().is_some() {
+        self.hdr.entry(self.codec, &read, &mut sink);
+        if !whole {
+            self.hdr.entry_cut();
             if let Stream::Hevc(s) = &mut self.stream {
                 s.entry_cut();
             }
@@ -201,6 +231,7 @@ impl Checker {
             quiet: false,
         };
         self.level.close(&mut sink);
+        self.hdr.close(self.codec, &mut sink);
         if let Stream::Hevc(s) = &mut self.stream {
             s.close_picture(&mut sink);
         }

@@ -11,6 +11,7 @@ use ma_bits::{Fast, Rbsp, rbsp_into};
 use ma_es::MAX_PARAM_SET_BYTES;
 
 use crate::log::{Detail, Sink, text, uint};
+use crate::output::{self, Entry, Picture};
 use crate::{profile, rule};
 
 /// Octets d'une slice lus au plus : son en-tête (borne du découpeur de `ma-es`).
@@ -152,6 +153,8 @@ pub(crate) struct Avc {
     sets: Availability,
     /// PPS de la dernière slice, et ce que ses jeux déclarent.
     active: Option<(u32, profile::Avc)>,
+    /// Entrée en cours, pour l'ordre de sortie et le HDR.
+    read: Entry,
 }
 
 impl Avc {
@@ -164,7 +167,11 @@ impl Avc {
         self.cx.parse(&self.rbsp.data, whole, &mut Fast);
     }
 
-    pub fn entry<'a>(&mut self, units: impl Iterator<Item = &'a [u8]>, sink: &mut Sink<'_>) {
+    pub fn entry<'a>(
+        &mut self,
+        units: impl Iterator<Item = &'a [u8]>,
+        sink: &mut Sink<'_>,
+    ) -> Entry {
         self.au = AvcAu::default();
         if sink.quiet {
             self.sets.lose();
@@ -172,6 +179,9 @@ impl Avc {
         for u in units {
             self.unit(u, sink);
         }
+        let mut read = std::mem::take(&mut self.read);
+        read.broken |= self.layered || (self.au.vcl && read.pictures.is_empty());
+        read
     }
 
     fn unit(&mut self, nal: &[u8], sink: &mut Sink<'_>) {
@@ -227,19 +237,28 @@ impl Avc {
                 self.au.aud = true;
             }
             6 => self.sei(nal, sink),
-            7 | 8 => self.parameter(nal),
-            1 | 5 => self.slice(t, header, rank, sink),
+            7 | 8 => {
+                self.read.sets[usize::from(t - 7)] = true;
+                self.parameter(nal);
+            }
+            1 | 5 => self.slice(nal[0], header, rank, sink),
             2..=4 => {
                 self.au.vcl = true;
                 self.seen = true;
+                self.read.broken = true;
                 if let Some((_, set)) = &self.active {
                     set.judge_partition(sink);
                 }
             }
             10 if self.au.vcl => self.au.end = self.au.end.or(Some("sequence")),
             11 if self.au.vcl => self.au.end = Some("stream"),
+            28 => {
+                self.read.dolby.get_or_insert(t);
+                self.read.rpu = true;
+            }
             _ => {}
         }
+        self.read.ended |= matches!(t, 10 | 11) && !self.read.pictures.is_empty();
         if opens || matches!(t, 1..=5) {
             self.au.first.get_or_insert(t);
         }
@@ -261,19 +280,23 @@ impl Avc {
 
     fn slice(
         &mut self,
-        t: u8,
+        nal: u8,
         header: Option<ma_h264::SliceHeader>,
         rank: u64,
         sink: &mut Sink<'_>,
     ) {
+        let t = nal & 0x1F;
         let first = !std::mem::replace(&mut self.au.vcl, true);
         let seen = std::mem::replace(&mut self.seen, true);
+        self.read.broken |= header.is_none();
         let Some(h) = header.filter(|h| h.redundant_pic_cnt == 0) else {
             return;
         };
+        let starts = h.first_mb == 0 && h.colour_plane_id == 0;
         let pps = u8::try_from(h.pps_id).ok().and_then(|i| self.cx.pps(i));
         let Some(pps) = pps else {
             self.active = None;
+            self.read.broken = true;
             let what = ("PPS", h.pps_id);
             let clause = "H.264 §7.4.1.2.1";
             self.sets
@@ -282,6 +305,7 @@ impl Avc {
         };
         let Some(sps) = self.cx.sps(pps.sps_id) else {
             self.active = None;
+            self.read.broken = true;
             // Au-delà de 31, l'identifiant ne désigne aucun SPS : faute de syntaxe du PPS.
             if usize::from(pps.sps_id) < ma_h264::MAX_SPS {
                 let what = ("SPS", u32::from(pps.sps_id));
@@ -292,6 +316,13 @@ impl Avc {
             return;
         };
         self.sets.found(t == 5);
+        if starts {
+            let reference = nal & 0x60 != 0;
+            match avc_picture(sps, t == 5, reference, &h) {
+                Some(p) => self.read.pictures.push(p),
+                None => self.read.broken = true,
+            }
+        }
         if first && seen && h.first_mb != 0 && !self.layered && !free_slice_order(sps) {
             let opener = self.au.first;
             sink.picture(&rule::ORDER_INCOMPLETE_AU, "", || {
@@ -308,6 +339,40 @@ impl Avc {
             set.judge_slice(t == 5, h.slice_type, sink);
         }
     }
+}
+
+/// Image dont `h` est l'en-tête de la 1re slice ; `None` s'il n'est pas lu assez loin (celui d'une
+/// image de référence peut finir sur un MMCO 5).
+fn avc_picture(
+    sps: &ma_h264::Sps,
+    idr: bool,
+    reference: bool,
+    h: &ma_h264::SliceHeader,
+) -> Option<Picture> {
+    use ma_h264::{PocParams, Stage};
+    let needed = if reference && !idr {
+        Stage::Full
+    } else {
+        Stage::Picture
+    };
+    if h.stage < needed {
+        return None;
+    }
+    Some(Picture {
+        opens: idr || h.has_mmco5,
+        zeroed: h.has_mmco5,
+        anchor: match sps.poc {
+            PocParams::Type0 { .. } => reference,
+            // Le cycle des écarts part de l'IDR : son rang est inconnu en cours de séquence.
+            PocParams::Type1 { .. } => false,
+            PocParams::Type2 => true,
+        },
+        skipped: false,
+        output: true,
+        field: h.field_pic.then_some((h.bottom_field, h.frame_num)),
+        idr,
+        idr_poc: idr.then(|| output::idr_poc(sps, h)).flatten(),
+    })
 }
 
 /// Ordre des slices libre : Baseline et Extended (§A.2.1, §A.2.3), sauf `constraint_set1_flag`
@@ -360,6 +425,14 @@ pub(crate) struct Hevc {
     /// `MaxSliceSegmentsPerPicture` et niveau de la séquence, s'ils s'appliquent.
     max_segments: Option<(u32, &'static str)>,
     segments: Option<Segments>,
+    /// Entrée en cours, pour l'ordre de sortie et le HDR.
+    read: Entry,
+    /// Type de la dernière image commencée.
+    picture_type: u8,
+    /// Une image a été lue depuis le début du flux ou la dernière fin de séquence.
+    running: bool,
+    /// Les RASL de la dernière IRAP ne sont pas décodées (`NoRaslOutputFlag` = 1, §8.1.3).
+    skip_rasl: bool,
 }
 
 /// Segments de slice de l'image en cours.
@@ -428,7 +501,11 @@ impl Hevc {
         });
     }
 
-    pub fn entry<'a>(&mut self, units: impl Iterator<Item = &'a [u8]>, sink: &mut Sink<'_>) {
+    pub fn entry<'a>(
+        &mut self,
+        units: impl Iterator<Item = &'a [u8]>,
+        sink: &mut Sink<'_>,
+    ) -> Entry {
         if sink.quiet {
             self.tail = None;
             self.sets.lose();
@@ -451,6 +528,7 @@ impl Hevc {
                 rank: self.au.units + 1,
             });
         }
+        std::mem::take(&mut self.read)
     }
 
     fn unit(&mut self, nal: &[u8], sink: &mut Sink<'_>) {
@@ -510,9 +588,45 @@ impl Hevc {
         if hevc_opens(t) {
             au.first.get_or_insert(t);
         }
-        if matches!(t, 32..=34) {
-            self.parameter(nal);
+        match t {
+            32..=34 => {
+                if t != 32 {
+                    self.read.sets[usize::from(t - 33)] = true;
+                }
+                self.parameter(nal);
+            }
+            36 | 37 => {
+                self.running = false;
+                self.read.ended |= !self.read.pictures.is_empty();
+            }
+            62 | 63 => {
+                self.read.dolby.get_or_insert(t);
+                self.read.rpu |= t == 62;
+            }
+            _ => {}
         }
+    }
+
+    /// Image dont `h` est l'en-tête du 1er segment.
+    fn picture(&mut self, t: u8, temporal_id: u8, h: &ma_h265::SliceHeader) {
+        let first = !std::mem::replace(&mut self.running, true);
+        let bla = matches!(t, 16..=18);
+        if ma_h265::is_irap(t) {
+            self.skip_rasl = first || bla;
+        }
+        if h.stage < ma_h265::Stage::Picture {
+            self.read.broken = true;
+            return;
+        }
+        let rasl = matches!(t, 8 | 9);
+        self.read.pictures.push(Picture {
+            opens: matches!(t, 19 | 20) || bla || (first && ma_h265::is_irap(t)),
+            // `prevTid0Pic` (§8.3.1).
+            anchor: temporal_id == 0 && !matches!(t, 6..=9) && !(t <= 14 && t.is_multiple_of(2)),
+            skipped: rasl && self.skip_rasl,
+            output: h.pic_output,
+            ..Picture::default()
+        });
     }
 
     fn slice(&mut self, t: u8, nal: &[u8], sink: &mut Sink<'_>) {
@@ -552,6 +666,12 @@ impl Hevc {
         self.au.first.get_or_insert(t);
         self.seen = true;
         if starts {
+            self.picture_type = t;
+        } else if self.read.pictures.is_empty() && t != self.picture_type {
+            // Le début de cette image manque.
+            self.read.broken = true;
+        }
+        if starts {
             self.pictures += 1;
             self.close_picture(sink);
             self.segments = (!sink.quiet).then(|| Segments {
@@ -566,6 +686,7 @@ impl Hevc {
 
         unwrap_nal(nal, MAX_SLICE_BYTES, &mut self.rbsp);
         let ma_h265::Unit::Slice(h) = self.cx.parse(&self.rbsp.data, false, &mut Fast).unit else {
+            self.read.broken = true;
             return;
         };
         let clause = "H.265 §7.4.2.4.2";
@@ -574,6 +695,7 @@ impl Hevc {
         let pps = u8::try_from(h.pps_id).ok().and_then(|i| self.cx.pps(i));
         let Some(pps) = pps else {
             self.active = None;
+            self.read.broken = true;
             if decoded {
                 let what = ("PPS", h.pps_id);
                 self.sets
@@ -583,6 +705,7 @@ impl Hevc {
         };
         let Some(sps) = self.cx.sps(pps.sps_id) else {
             self.active = None;
+            self.read.broken = true;
             // Au-delà de 15, l'identifiant ne désigne aucun SPS : faute de syntaxe du PPS.
             if decoded && usize::from(pps.sps_id) < ma_h265::MAX_SPS {
                 let what = ("SPS", u32::from(pps.sps_id));
@@ -600,6 +723,9 @@ impl Hevc {
         }
         if starts && let Some((_, set)) = &self.active {
             set.judge_picture(irap, self.pictures, sink);
+        }
+        if starts {
+            self.picture(t, (nal[1] & 7).saturating_sub(1), &h);
         }
     }
 }
@@ -643,6 +769,7 @@ pub(crate) struct Mpeg2 {
     /// `temporal_reference` et `picture_coding_type` de l'image en cours.
     picture: (u16, u8),
     field: Option<FirstField>,
+    pub display: output::Display,
 }
 
 impl Mpeg2 {
@@ -677,6 +804,7 @@ impl Mpeg2 {
             self.ended = false;
             self.header = false;
             self.framed = false;
+            self.display.forget();
         }
         for u in units {
             self.unit(u, sink);
@@ -733,6 +861,7 @@ impl Mpeg2 {
             }
             (0xB8, _) => {
                 self.gop = true;
+                self.display.gop();
                 self.field = None;
                 self.frame_from_header(sink);
             }
@@ -755,6 +884,7 @@ impl Mpeg2 {
             }
             (0xB7, _) => {
                 self.ended = self.extended == Some(true);
+                self.display.forget();
                 self.field = None;
             }
             (
@@ -772,6 +902,13 @@ impl Mpeg2 {
                     // Après `extension_start_code_identifier` (4 bits) et `f_code` (16 bits).
                     let dc = unit.get(3).map_or(0, |b| b >> 2 & 3);
                     set.judge_picture(self.picture.1, dc, repeat_first_field, sink);
+                    // MPEG-1 n'a pas cette extension ; `low_delay` : une image trop grosse fait sauter
+                    // des valeurs.
+                    if seq.low_delay == Some(false) {
+                        self.display.picture(self.picture, picture_structure, sink);
+                    } else {
+                        self.display.forget();
+                    }
                 }
             }
             (_, U::OtherExtension { id }) => {
@@ -802,6 +939,10 @@ impl Mpeg2 {
             }
             _ => return,
         };
+        if missing == "picture_coding_extension" {
+            // Une image dont ni la trame ni l'ordre ne sont connus.
+            self.display.forget();
+        }
         if self.extended == Some(true) {
             let rank = self.units;
             sink.picture(&rule::ORDER_MPEG2_EXTENSION, missing, || {

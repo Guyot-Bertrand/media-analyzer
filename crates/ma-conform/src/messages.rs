@@ -127,3 +127,54 @@ msg!(
     LEVEL_MEASURED_RATE, "vid-level-measured-rate",
     ["value", "limit", "hrd", "ms", "clock", "profile", "tier", "level", "clause"]
 );
+msg!(
+    /// `poc` : celui de l'IDR.
+    OUTPUT_IDR_POC, "vid-output-idr-poc", ["poc", "clause"]
+);
+msg!(
+    /// `other` : l'autre image, en rang de décodage (à partir de 0, comme `Finding::decode_idx`).
+    OUTPUT_DUPLICATE_POC, "vid-output-duplicate-poc", ["poc", "other", "clause"]
+);
+msg!(
+    /// `value` : images décodées avant celle-ci et affichées après elle ; `field` : champ qui les
+    /// limite.
+    OUTPUT_REORDER, "vid-output-reorder", ["value", "limit", "field", "clause"]
+);
+msg!(
+    /// `poc`, `pts` : l'image du constat ; `other`, `other_poc`, `other_pts` : celle avec laquelle son
+    /// ordre est inversé. PTS en 90 kHz.
+    OUTPUT_PTS_ORDER, "vid-output-pts-order",
+    ["poc", "pts", "other", "other_poc", "other_pts", "clause"]
+);
+msg!(
+    /// `after` : `picture` (l'image affichée avant est dans le même GOP), ou `gop` (un en-tête de
+    /// GOP les sépare) ; `other` : cette image, en rang de décodage.
+    OUTPUT_MPEG2_TEMPORAL_REFERENCE, "vid-output-mpeg2-temporal-reference",
+    ["value", "expected", "after", "other", "clause"]
+);
+msg!(
+    /// En cd/m².
+    HDR_FALL_OVER_CLL, "vid-hdr-fall-over-cll", ["fall", "cll", "clause"]
+);
+msg!(
+    /// `transfer` : `PQ` ou `HLG` ; `primaries` : `colour_primaries`, `none` si non déclaré.
+    HDR_PRIMARIES, "vid-hdr-primaries", ["transfer", "primaries", "clause"]
+);
+msg!(
+    /// `transfer` : `transfer_characteristics`, `none` si non déclaré.
+    HDR_10PLUS_WITHOUT_PQ, "vid-hdr-10plus-without-pq", ["transfer", "clause"]
+);
+msg!(
+    /// `reason` : `unsignalled` (unité présente, rien dans le conteneur) ou `no_rpu` (métadonnées
+    /// déclarées, aucune dans la séquence) ; `nal` : type de l'unité trouvée ou attendue ;
+    /// `container` : `ts`, `mp4` ou `none` ; `profile` : `dv_profile` déclaré, ou `none`.
+    HDR_DOVI_SIGNALLING, "vid-hdr-dovi-signalling", ["reason", "nal", "container", "profile"]
+);
+msg!(
+    /// `cll`, `luminance` : en cd/m².
+    HDR_CLL_OVER_MASTERING, "vid-hdr-cll-over-mastering", ["cll", "luminance", "clause"]
+);
+msg!(
+    /// `reason` : `absent` (aucune SEI), ou `zero` (niveaux de lumière à 0/0, non indiqués).
+    HDR_PQ_WITHOUT_METADATA, "vid-hdr-pq-without-metadata", ["reason", "clause"]
+);

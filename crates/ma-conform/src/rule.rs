@@ -195,6 +195,62 @@ rule!(
     "H.264 §A.3, H.265 §A.4.2, H.262 §8.5"
 );
 
+// Ordre de sortie.
+rule!(
+    /// POC d'une IDR différent de 0.
+    OUTPUT_IDR_POC, OUTPUT_IDR_POC, Output, [FactId::OutputOrder], Stream, "H.264 §8.2.1"
+);
+rule!(
+    /// Deux images du même ordre ont le même POC.
+    OUTPUT_DUPLICATE_POC, OUTPUT_DUPLICATE_POC, Output, [FactId::OutputOrder], Stream,
+    "H.264 §8.2.1, H.265 §8.3.1"
+);
+rule!(
+    /// Plus d'images réordonnées que le SPS n'en déclare.
+    OUTPUT_REORDER, OUTPUT_REORDER, Output, [FactId::OutputOrder], Stream,
+    "H.264 §E.2.1, H.265 §7.4.3.2.1"
+);
+rule!(
+    /// L'ordre des PTS n'est pas celui des POC.
+    OUTPUT_PTS_ORDER, OUTPUT_PTS_ORDER, Output, [FactId::OutputOrder], Stream,
+    "H.264 §C.4.5.3, H.265 §C.5.2.4"
+);
+rule!(
+    /// MPEG-2 : `temporal_reference` ne suit pas l'ordre d'affichage.
+    OUTPUT_MPEG2_TEMPORAL_REFERENCE, OUTPUT_MPEG2_TEMPORAL_REFERENCE, Output,
+    [FactId::OutputOrder], Stream, "H.262 §6.3.9"
+);
+
+// Cohérence HDR.
+rule!(
+    /// `MaxFALL` au-delà de `MaxCLL`.
+    HDR_FALL_OVER_CLL, HDR_FALL_OVER_CLL, Hdr, [FactId::ContentLight], Params,
+    "H.264 §D.2.31, H.265 §D.3.35"
+);
+rule!(
+    /// PQ ou HLG sans primaires BT.2020.
+    HDR_PRIMARIES, HDR_PRIMARIES, Hdr, [FactId::Primaries], Params, "BT.2100"
+);
+rule!(
+    /// HDR10+ sans transfert PQ.
+    HDR_10PLUS_WITHOUT_PQ, HDR_10PLUS_WITHOUT_PQ, Hdr, [FactId::DynamicHdr], Params,
+    "SMPTE ST 2094-40"
+);
+rule!(
+    /// Unité Dolby Vision que le conteneur ne déclare pas, ou l'inverse.
+    HDR_DOVI_SIGNALLING, HDR_DOVI_SIGNALLING, Hdr, [FactId::DynamicHdr], Stream, "Dolby Vision"
+);
+rule!(
+    /// `MaxCLL` au-delà de la luminance de l'écran de mastering : permis.
+    HDR_CLL_OVER_MASTERING, HDR_CLL_OVER_MASTERING, Hdr, [FactId::ContentLight], Params,
+    "H.264 §D.2.31, H.265 §D.3.35"
+);
+rule!(
+    /// PQ sans métadonnée statique : permis.
+    HDR_PQ_WITHOUT_METADATA, HDR_PQ_WITHOUT_METADATA, Hdr, [FactId::HdrNature], Params,
+    "ETSI TS 101 154 §5.14.4.4.3"
+);
+
 /// Toutes les règles.
 pub const RULES: &[&ConfRule] = &[
     &ORDER_AUD,
@@ -219,6 +275,17 @@ pub const RULES: &[&ConfRule] = &[
     &LEVEL_SLICES,
     &LEVEL_CTB,
     &LEVEL_MEASURED_RATE,
+    &OUTPUT_IDR_POC,
+    &OUTPUT_DUPLICATE_POC,
+    &OUTPUT_REORDER,
+    &OUTPUT_PTS_ORDER,
+    &OUTPUT_MPEG2_TEMPORAL_REFERENCE,
+    &HDR_FALL_OVER_CLL,
+    &HDR_PRIMARIES,
+    &HDR_10PLUS_WITHOUT_PQ,
+    &HDR_DOVI_SIGNALLING,
+    &HDR_CLL_OVER_MASTERING,
+    &HDR_PQ_WITHOUT_METADATA,
 ];
 
 /// Messages de la crate, vérifiés contre `locales/{fr,en}/engine.ftl`.
@@ -245,15 +312,31 @@ pub const MESSAGES: &[MsgDef] = &[
     m::LEVEL_SLICES,
     m::LEVEL_CTB,
     m::LEVEL_MEASURED_RATE,
+    m::OUTPUT_IDR_POC,
+    m::OUTPUT_DUPLICATE_POC,
+    m::OUTPUT_REORDER,
+    m::OUTPUT_PTS_ORDER,
+    m::OUTPUT_MPEG2_TEMPORAL_REFERENCE,
+    m::HDR_FALL_OVER_CLL,
+    m::HDR_PRIMARIES,
+    m::HDR_10PLUS_WITHOUT_PQ,
+    m::HDR_DOVI_SIGNALLING,
+    m::HDR_CLL_OVER_MASTERING,
+    m::HDR_PQ_WITHOUT_METADATA,
 ];
 
 /// Gravité d'une règle : une obligation non tenue est une erreur ; un débit mesuré n'en prouve pas
-/// une, le CPB lissant les pointes.
+/// une, le CPB lissant les pointes ; les métadonnées HDR se contredisent sans enfreindre la norme.
 pub(crate) fn severity(rule: &ConfRule) -> Severity {
-    let id = rule.def.id;
-    if id == m::PROFILE_UNJUDGED.id || id == m::LEVEL_MV.id {
+    const INFO: [&str; 4] = [
+        m::PROFILE_UNJUDGED.id,
+        m::LEVEL_MV.id,
+        m::HDR_CLL_OVER_MASTERING.id,
+        m::HDR_PQ_WITHOUT_METADATA.id,
+    ];
+    if INFO.contains(&rule.def.id) {
         Severity::Info
-    } else if id == m::LEVEL_MEASURED_RATE.id {
+    } else if rule.def.id == m::LEVEL_MEASURED_RATE.id || rule.sub == SubFamily::Hdr {
         Severity::Warning
     } else {
         Severity::Error

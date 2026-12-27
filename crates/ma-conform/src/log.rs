@@ -4,7 +4,7 @@ use ma_core::Param;
 use ma_core::facts::{FactId, FactSource};
 
 use crate::rule::severity;
-use crate::{ConfRule, CountKey, Enabled, Finding};
+use crate::{ConfRule, CountKey, Enabled, Finding, SubFamily};
 
 /// Contenu d'un constat, hors de ce qui l'identifie.
 pub(crate) struct Detail {
@@ -51,6 +51,10 @@ impl Log {
 
     pub fn counts(&self) -> &[(CountKey, u64)] {
         &self.counts
+    }
+
+    pub fn has(&self, sub: SubFamily) -> bool {
+        self.enabled.has(sub)
     }
 
     pub fn sequence(&self) -> u32 {

@@ -14,9 +14,11 @@ use crate::{
 
 mod avc;
 mod build;
+mod hdr;
 mod hevc;
 mod level;
 mod mpeg2;
+mod output;
 
 /// Entrée d'index : ses unités, sans code de début.
 type Au = Vec<Vec<u8>>;
@@ -30,14 +32,24 @@ fn annex_b(units: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
+/// Toutes les règles.
+fn full_checker(codec: Codec) -> Checker {
+    checker_of(codec, Enabled::default())
+}
+
+/// Sans l'ordre de sortie : les images fabriquées pour les autres règles ont toutes le même POC.
 fn checker(codec: Codec) -> Checker {
+    checker_of(codec, Enabled::default().with(SubFamily::Output, false))
+}
+
+fn checker_of(codec: Codec, enabled: Enabled) -> Checker {
     let ctx = TrackContext {
         codec,
         wrapping: Wrapping::Ts,
         descriptors: None,
         dovi: None,
     };
-    Checker::new(&ctx, Enabled::default())
+    Checker::new(&ctx, enabled)
 }
 
 fn feed(c: &mut Checker, idx: u32, bytes: &[u8], discontinuity: bool, out: &mut Vec<Finding>) {
@@ -167,11 +179,12 @@ fn a_disabled_family_is_silent() {
         descriptors: None,
         dovi: None,
     };
+    let enabled = Enabled::default().with(SubFamily::Output, false);
     for (sub, id) in [
         (SubFamily::Order, "vid-profile-tool"),
         (SubFamily::Profile, "vid-order-aud"),
     ] {
-        let mut c = Checker::new(&ctx, Enabled::default().with(sub, false));
+        let mut c = Checker::new(&ctx, enabled.with(sub, false));
         let mut out = Vec::new();
         for (i, e) in sick.iter().enumerate() {
             feed(
@@ -281,7 +294,7 @@ proptest! {
         cut in any::<bool>(),
     ) {
         for codec in [Codec::H264, Codec::Hevc, Codec::Mpeg2] {
-            let mut c = checker(codec);
+            let mut c = full_checker(codec);
             let mut out = Vec::new();
             let prologue = match codec {
                 Codec::H264 => vec![build::sps(66, 0x40), build::pps(true, true)],

@@ -1,4 +1,4 @@
-//! Règles `order`, `profile` et `level` sur le corpus : rien sur un flux sain, exactement les messages
+//! Règles des paramètres et du flux (hors `systems` et `dvb`) sur le corpus : rien sur un flux sain, exactement les messages
 //! attendus sur les autres. Les fichiers TS sont démultiplexés ici, sans index : une trame y est
 //! une entrée à elle seule.
 
@@ -18,8 +18,8 @@ fn timestamp(b: &[u8]) -> i64 {
     (v(0) >> 1 & 7) << 30 | v(1) << 22 | (v(2) >> 1) << 15 | v(3) << 7 | v(4) >> 1
 }
 
-/// Début d'un PES dans le flux élémentaire et son temps de décodage, en 90 kHz.
-type Stamps = Vec<(u64, i64)>;
+/// Début d'un PES dans le flux élémentaire, son temps de décodage et son PTS, en 90 kHz.
+type Stamps = Vec<(u64, i64, i64)>;
 
 /// Flux élémentaire du premier PID vidéo d'un TS de paquets de 188 octets.
 fn video_es(ts: &[u8]) -> (Vec<u8>, Stamps) {
@@ -49,7 +49,7 @@ fn video_es(ts: &[u8]) -> (Vec<u8>, Stamps) {
                     _ => None,
                 };
                 if let Some(b) = at.and_then(|at| data.get(at..at + 5)) {
-                    stamps.push((es.len() as u64, timestamp(b)));
+                    stamps.push((es.len() as u64, timestamp(b), timestamp(&data[9..14])));
                 }
                 data = &data[9 + usize::from(data[8])..];
             }
@@ -95,16 +95,19 @@ fn check(
     let mut stamps = stamps.iter().peekable();
     for (i, a) in aus.iter().enumerate() {
         // Le temps d'un PES est celui de la 1re access unit qui y commence.
-        let mut dts = None;
-        while let Some((_, t)) = stamps.next_if(|(at, _)| *at <= a.start) {
-            dts = Some(*t);
+        let (mut dts, mut pts) = (None, None);
+        // Un octet nul qui finit le PES précédent ouvre son code de début : elle commence au préfixe.
+        let bytes = &es[usize::try_from(a.start).unwrap()..usize::try_from(a.end).unwrap()];
+        let zeros = bytes.iter().take_while(|b| **b == 0).count() as u64;
+        let begins = a.start + zeros.saturating_sub(2);
+        while let Some((_, d, p)) = stamps.next_if(|s| s.0 <= begins) {
+            (dts, pts) = (Some(*d), Some(*p));
         }
-        let range = usize::try_from(a.start).unwrap()..usize::try_from(a.end).unwrap();
         let au = AuInput {
             decode_idx: u32::try_from(i).unwrap(),
-            bytes: &es[range],
+            bytes,
             dts,
-            pts: None,
+            pts,
             rap: RapKind::None,
             random_access: None,
             discontinuity: false,
@@ -123,8 +126,8 @@ fn check(
         .collect()
 }
 
-/// `VCONF.CLEAN.01` est couvert par la passe entière ; ici, les sous-familles `order`, `profile` et
-/// `level`.
+/// `VCONF.CLEAN.01` est couvert par la passe entière ; ici, les sous-familles `order`, `profile`,
+/// `level`, `output` et `hdr`.
 #[covers(
     "VCONF.ORDER.01",
     "VCONF.ORDER.02",
@@ -132,7 +135,9 @@ fn check(
     "VCONF.PROFILE.01",
     "VCONF.LEVEL.01",
     "VCONF.LEVEL.02",
-    "VCONF.LEVEL.03"
+    "VCONF.LEVEL.03",
+    "VCONF.OUTPUT.01",
+    "VCONF.HDR.01"
 )]
 #[test]
 fn corpus_gives_exactly_the_expected_messages() {
@@ -161,11 +166,7 @@ fn corpus_gives_exactly_the_expected_messages() {
         let mut want: Vec<_> = e
             .conf_expects()
             .iter()
-            .filter(|x| {
-                ["vid-order-", "vid-profile-", "vid-level-"]
-                    .iter()
-                    .any(|p| x.id.starts_with(p))
-            })
+            .filter(|x| !x.id.starts_with("vid-sys-") && !x.id.starts_with("vid-dvb-"))
             .map(|x| {
                 (
                     x.id.clone(),
@@ -176,10 +177,17 @@ fn corpus_gives_exactly_the_expected_messages() {
             })
             .collect();
         let mut got = check(codec, &es, &stamps);
-        // Un champ que le manifeste ne donne pas n'est pas comparé.
+        // Une image ou un champ que le manifeste ne donne pas n'est pas comparé.
+        let unplaced = |id: &str| {
+            let mut expected = e.conf_expects().iter();
+            expected.any(|x| x.id == id && x.frame.is_none())
+        };
         for g in &mut got {
             if want.iter().any(|w| w.0 == g.0 && w.3.is_none()) {
                 g.3 = None;
+            }
+            if unplaced(&g.0) {
+                g.1 = 0;
             }
         }
         want.sort();

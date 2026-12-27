@@ -23,6 +23,14 @@ pub struct ContentLight {
     pub max_fall: u16,
 }
 
+impl ContentLight {
+    /// Une borne au moins est indiquée : 0/0 ne dit rien du contenu (H.265 §D.3.35).
+    #[must_use]
+    pub fn is_indicated(self) -> bool {
+        self.max_cll != 0 || self.max_fall != 0
+    }
+}
+
 /// Configuration Dolby Vision déclarée par le conteneur : boîte `dvcC` ou `dvvC`, descripteur
 /// 0xB0 d'un PMT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

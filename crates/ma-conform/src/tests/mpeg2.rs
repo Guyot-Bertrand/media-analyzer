@@ -4,7 +4,7 @@ use ma_bits::BitWriter;
 
 use super::*;
 
-fn seq_header() -> Vec<u8> {
+pub fn seq_header() -> Vec<u8> {
     let mut w = BitWriter::new();
     w.u(8, 0xB3);
     w.u(12, 720);
@@ -18,8 +18,8 @@ fn seq_header() -> Vec<u8> {
     w.finish()
 }
 
-/// Profil et niveau, `chroma_format`, `frame_rate_extension_n`.
-fn seq_ext(pl: u8, chroma: u8, fr_n: u8) -> Vec<u8> {
+/// `low_delay` = 0. Profil et niveau, `chroma_format`, `frame_rate_extension_n`.
+pub fn seq_ext(pl: u8, chroma: u8, fr_n: u8) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.u(8, 0xB5);
     w.u(4, 1);
@@ -36,12 +36,12 @@ fn seq_ext(pl: u8, chroma: u8, fr_n: u8) -> Vec<u8> {
     w.finish()
 }
 
-fn gop() -> Vec<u8> {
+pub fn gop() -> Vec<u8> {
     vec![0xB8, 0x00, 0x08, 0x00, 0x40]
 }
 
 /// `picture_coding_type` : 1 I, 2 P, 3 B.
-fn pic(tref: u16, kind: u8) -> Vec<u8> {
+pub fn pic(tref: u16, kind: u8) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.u(8, 0);
     w.u(10, u64::from(tref));
@@ -67,11 +67,11 @@ fn pic_ext_of(structure: u8, dc: u8, repeat: bool) -> Vec<u8> {
     w.finish()
 }
 
-fn pic_ext(structure: u8) -> Vec<u8> {
+pub fn pic_ext(structure: u8) -> Vec<u8> {
     pic_ext_of(structure, 0, false)
 }
 
-fn slice() -> Vec<u8> {
+pub fn slice() -> Vec<u8> {
     vec![0x01, 0x13, 0xF8, 0x7D, 0x29]
 }
 
