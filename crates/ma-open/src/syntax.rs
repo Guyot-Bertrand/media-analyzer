@@ -1503,16 +1503,27 @@ impl SyntaxAccess {
         let (mut bare, mut whole, mut tried) = (None, true, 0);
         // Une image endommagée a été vue depuis le début de la séquence.
         let mut torn = false;
+        // Première image dont l'état n'est pas lu. Il l'est au point d'accès suivant : chaque état
+        // est une requête en base, qu'une séquence sans point d'accès n'a pas à payer.
+        let mut unseen = s.first;
         for i in s.first..=s.last {
             if cancel() {
                 return Err(SyntaxError::Cancelled);
             }
-            let damaged = self.place(&mut Place::new(i))?.damaged();
-            torn |= damaged;
             let rap = self.entry(i).map_or(RapKind::None, |e| e.rap);
             if rap == RapKind::None {
                 continue;
             }
+            while !torn && unseen < i {
+                if cancel() {
+                    return Err(SyntaxError::Cancelled);
+                }
+                torn = self.place(&mut Place::new(unseen))?.damaged();
+                unseen += 1;
+            }
+            unseen = i + 1;
+            let damaged = self.place(&mut Place::new(i))?.damaged();
+            torn |= damaged;
             let facts = if damaged || (torn && !self.carries_sets(i, cancel)?) {
                 None
             } else {

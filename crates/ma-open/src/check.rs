@@ -407,6 +407,26 @@ impl Target {
         PassReader::new(Arc::clone(reader), table, Arc::clone(stop))
     }
 
+    /// Le fichier est toujours celui de l'index : réécrit pendant les dernières lectures, ou depuis
+    /// l'index avec un contenu qui se lit encore, il ferait passer des résultats faux pour complets.
+    /// Une identité illisible (serveur injoignable) n'y change rien : tout a été lu.
+    fn unchanged(&self, stop: &AtomicBool, tracks: &[Track]) -> Result<(), Stop> {
+        // Un seul fichier, un seul état partagé par ses sources.
+        let checked = tracks.iter().find_map(|t| match self {
+            Target::Ts { sources, .. } => {
+                let pid = u16::try_from(t.id).ok()?;
+                Some(sources.source(pid)?.check_file_until(stop))
+            }
+            Target::Es { source, .. } => Some(source.check_file_until(stop)),
+            Target::Bmff { file, .. } => Some(file.source(t.id)?.check_file_until(stop)),
+        });
+        match checked {
+            Some(Err(e @ IoError::Modified)) => Err(e.into()),
+            // Annulée pendant ce contrôle : `begin_finishing` le voit.
+            _ => Ok(()),
+        }
+    }
+
     /// Fin de la passe d'indexation, attendue au plus `timeout` (notifiée par l'indexeur).
     fn wait_pass_end(&self, timeout: Duration) -> bool {
         match self {
@@ -873,7 +893,9 @@ fn feed_es(
         p.check.feed(&buf[from..]);
         at += n as u64;
     }
-    p.stale &= lost || !(keep && has_sets(p.track.codec, buf));
+    if p.stale && !lost && keep && has_sets(p.track.codec, buf) {
+        p.stale = false;
+    }
     let place = Place {
         offset: au.start,
         packet: None,
@@ -1565,7 +1587,7 @@ fn pass(
         job.settle(rank, tracks[rank].entries);
         job.set_state(rank, CheckState::Done);
     }
-    Ok(())
+    target.unchanged(reader.stop(), &tracks)
 }
 
 /// Parcours des pistes.

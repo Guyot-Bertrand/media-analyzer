@@ -663,24 +663,31 @@ fn cancel_interrupts_a_segment() {
 }
 
 /// Fichier réécrit, à la même taille, entre l'index et la passe : elle échoue et le dit, que son
-/// nouveau contenu se lise encore ou non.
+/// nouveau contenu se lise encore ou non, et même trop court pour un contrôle en cours de lecture.
 #[covers("VCONF.RUN.02")]
 #[test]
 fn rewritten_file_fails_the_pass() {
-    let clean = mp4(vec![{
-        let (entry, samples) = avc(es_samples(&clean_es(8, 10), Codec::H264, 4, TICKS));
-        track(1, vec![entry], samples)
-    }]);
-    let mdat = clean.windows(4).position(|w| w == b"mdat").unwrap() + 4;
-    let mut unreadable = clean.clone();
+    let of = |gops| {
+        mp4(vec![{
+            let (entry, samples) = avc(es_samples(&clean_es(gops, 10), Codec::H264, 4, TICKS));
+            track(1, vec![entry], samples)
+        }])
+    };
+    let (long, short) = (of(8), of(2));
+    let mdat = long.windows(4).position(|w| w == b"mdat").unwrap() + 4;
+    let mut unreadable = long.clone();
     unreadable[mdat..].fill(0xFF);
-    for (case, bytes) in [("illisible", unreadable), ("lisible", clean.clone())] {
+    for (case, clean, bytes) in [
+        ("illisible", &long, &unreadable),
+        ("lisible", &long, &long),
+        ("lisible, 20 images", &short, &short),
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("f.mp4");
-        std::fs::write(&path, &clean).unwrap();
+        std::fs::write(&path, clean).unwrap();
         let m = open_path(&path);
         std::thread::sleep(Duration::from_millis(20));
-        std::fs::write(&path, &bytes).unwrap();
+        std::fs::write(&path, bytes).unwrap();
         let sa = analysis(m.as_ref());
         sa.check_with(all_families()).unwrap();
         assert_eq!(sa.wait(WAIT), Some(RunStatus::Failed), "{case}");
