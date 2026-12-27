@@ -13,17 +13,21 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
 use ma_core::{
-    ArrivalSource, Cause, Family, Indicator, Message, Param, Severity, TrackHorizon, TrackSegment,
-    Unit,
+    ArrivalSource, AxisTime, Cause, Family, Indicator, Message, Param, Severity, TrackHorizon,
+    TrackSegment, Unit,
 };
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, InterruptHandle};
 
 use crate::bitrate::{self, BitrateStats, BrBatch, SeriesPoint};
+use crate::curves::{
+    self, CurveBatch, CurveId, CurveInfoRow, CurveSegmentRow, CurveSlice, EpisodeRow,
+    RuleResultRow, RuleUnjudgedRow, TimingInfoRow,
+};
 use crate::error::StoreError;
 use crate::events::{self, EventFilter, EventRow};
 use crate::params::{self, ParamSetRow, ParamSetsFor};
@@ -31,7 +35,7 @@ use crate::report::{
     self, MessageCounts, MessageFilter, MessageGroup, NodeCounts, PageAt, PageFrom, ReportWriter,
     StoreSink, TrackCounts,
 };
-use crate::runs::{self, RunId, RunInfo, RunKind, RunStatus};
+use crate::runs::{self, LiveRuns, RunId, RunInfo, RunKey, RunKind, RunStatus};
 use crate::schema;
 use crate::search;
 use crate::tr::{self, PcrInfoRow, TrBatch, TrStateRow, TrSummaryRow};
@@ -238,8 +242,8 @@ pub struct Store {
     mute_after: Arc<AtomicU32>,
     /// Prochain identifiant d'analyse (à partir de 1).
     next_run: AtomicU32,
-    /// Analyse courante de chaque genre (0 : aucune), par `RunKind::slot`.
-    current_runs: [AtomicU32; 4],
+    /// Analyses courantes, avant même leur validation.
+    current_runs: Mutex<LiveRuns>,
 }
 
 impl std::fmt::Debug for Store {
@@ -456,7 +460,7 @@ impl Store {
             searchable,
             mute_after,
             next_run: AtomicU32::new(1),
-            current_runs: [const { AtomicU32::new(0) }; 4],
+            current_runs: Mutex::default(),
         })
     }
 
@@ -1366,14 +1370,33 @@ impl Store {
         config: String,
         bytes_total: u64,
     ) -> Result<RunId, StoreError> {
+        self.begin((kind, None), config, bytes_total)
+    }
+
+    /// [`Store::begin_run`] pour une analyse par piste ([`RunKind::Timing`], [`RunKind::Buffers`]) :
+    /// elle ne remplace que l'analyse du même genre de la même piste.
+    ///
+    /// # Errors
+    /// Celles de [`Store::begin_run`].
+    pub fn begin_track_run(
+        &self,
+        kind: RunKind,
+        track: u32,
+        config: String,
+        bytes_total: u64,
+    ) -> Result<RunId, StoreError> {
+        self.begin((kind, Some(track)), config, bytes_total)
+    }
+
+    fn begin(&self, key: RunKey, config: String, bytes_total: u64) -> Result<RunId, StoreError> {
         if self.is_discarded() {
             return Err(StoreError::Discarded);
         }
         let run = self.next_run.fetch_add(1, Ordering::SeqCst);
-        self.current_runs[kind.slot()].fetch_max(run, Ordering::SeqCst);
+        self.live().begin(key, run);
         self.send(Cmd::BeginRun {
             run,
-            kind,
+            key,
             config,
             bytes_total,
         })?;
@@ -1383,10 +1406,25 @@ impl Store {
     /// Analyse courante du genre `kind` (la dernière commencée), avant même sa validation.
     #[must_use]
     pub fn current_run(&self, kind: RunKind) -> Option<RunId> {
-        match self.current_runs[kind.slot()].load(Ordering::SeqCst) {
-            0 => None,
-            run => Some(run),
-        }
+        self.live().current((kind, None))
+    }
+
+    /// Analyse courante du genre `kind` pour la piste `track` ([`Store::begin_track_run`]).
+    #[must_use]
+    pub fn current_track_run(&self, kind: RunKind, track: u32) -> Option<RunId> {
+        self.live().current((kind, Some(track)))
+    }
+
+    /// Analyses courantes de toutes les pistes, tous genres par piste confondus.
+    #[must_use]
+    pub fn current_track_runs(&self) -> Vec<RunId> {
+        self.live().of_tracks()
+    }
+
+    fn live(&self) -> MutexGuard<'_, LiveRuns> {
+        self.current_runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Octets parcourus par l'analyse `run` (sans effet si elle a été remplacée).
@@ -1424,7 +1462,103 @@ impl Store {
         lane: ReadLane,
         kind: RunKind,
     ) -> Result<Option<RunInfo>, StoreError> {
-        self.read(lane, |c| runs::info(c, kind))
+        self.read(lane, |c| runs::info(c, (kind, None)))
+    }
+
+    /// Dernière analyse validée du genre `kind` pour la piste `track`, sur la voie `lane`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn track_run_info_on(
+        &self,
+        lane: ReadLane,
+        kind: RunKind,
+        track: u32,
+    ) -> Result<Option<RunInfo>, StoreError> {
+        self.read(lane, |c| runs::info(c, (kind, Some(track))))
+    }
+
+    /// Résultats d'une piste de l'analyse `run` (voir [`CurveBatch`]) ; une ligne de même clé est
+    /// remplacée. Jetés par l'écrivain si `run` n'est plus l'analyse courante de cette piste.
+    ///
+    /// # Errors
+    /// `Discarded`, `WriterStopped`, `WriterFailed`.
+    pub fn put_curves(&self, run: RunId, b: CurveBatch) -> Result<(), StoreError> {
+        for batch in b.split() {
+            self.send(Cmd::Curves { run, batch })?;
+        }
+        Ok(())
+    }
+
+    /// Courbe `id` de la piste sur la fenêtre `[from, to)` de l'axe, en `points` points au plus
+    /// ([`crate::MAX_CURVE_POINTS`]) qui la couvrent sans trou : un pic d'une seule image n'est jamais perdu.
+    /// Un point sans image est marqué ([`CurveSlice::is_empty`]) ; aucun point s'il n'y a rien près de
+    /// la fenêtre. Les points sont alignés sur des tranches de 100 ms au moins : ceux des bords peuvent
+    /// en déborder.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn curve(
+        &self,
+        run: RunId,
+        track: u32,
+        id: CurveId,
+        from: AxisTime,
+        to: AxisTime,
+        points: u32,
+    ) -> Result<Vec<CurveSlice>, StoreError> {
+        self.read(ReadLane::Query, |c| {
+            curves::curve(c, run, track, id, (from.0, to.0), points)
+        })
+    }
+
+    /// Chiffres clés de chaque courbe de la piste, ou la raison de son absence.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn curve_infos(&self, run: RunId, track: u32) -> Result<Vec<CurveInfoRow>, StoreError> {
+        self.read(ReadLane::Query, |c| curves::infos(c, run, track))
+    }
+
+    /// Tronçons de l'axe de la piste, dans l'ordre (65 536 au plus pour une analyse de timing).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn curve_segments(
+        &self,
+        run: RunId,
+        track: u32,
+    ) -> Result<Vec<CurveSegmentRow>, StoreError> {
+        self.read(ReadLane::Query, |c| curves::segments(c, run, track))
+    }
+
+    /// Références de l'analyse de timing `run` de la piste ; `None` : pas encore connues.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn timing_info(&self, run: RunId, track: u32) -> Result<Option<TimingInfoRow>, StoreError> {
+        self.read(ReadLane::Query, |c| curves::timing(c, run, track))
+    }
+
+    /// Épisodes de la piste, par ordre d'ouverture.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn episodes(&self, run: RunId, track: u32) -> Result<Vec<EpisodeRow>, StoreError> {
+        self.read(ReadLane::Query, |c| curves::episodes(c, run, track))
+    }
+
+    /// Bilan des règles de la piste, et images qu'elles n'ont pas jugées. Une règle absente des deux
+    /// était sans objet.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn rule_results(
+        &self,
+        run: RunId,
+        track: u32,
+    ) -> Result<(Vec<RuleResultRow>, Vec<RuleUnjudgedRow>), StoreError> {
+        self.read(ReadLane::Query, |c| curves::rules(c, run, track))
     }
 
     /// Résultats TR 101 290 de l'analyse `run` (voir [`TrBatch`] : états et résumés remplacent,
@@ -1965,8 +2099,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text("26".into()));
-        assert_eq!(schema::SCHEMA_VERSION, "26");
+        assert_eq!(version, Value::Text("27".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "27");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));
@@ -1997,6 +2131,10 @@ mod tests {
                 "br_slices",
                 "br_timing",
                 "br_totals",
+                "curve_info",
+                "curve_segments",
+                "curves",
+                "episodes",
                 "events",
                 "frames",
                 "measured",
@@ -2007,7 +2145,10 @@ mod tests {
                 "meta",
                 "param_sets",
                 "pcrs",
+                "rule_results",
+                "rule_unjudged",
                 "runs",
+                "timing_info",
                 "tr_hist",
                 "tr_pcr_info",
                 "tr_states",

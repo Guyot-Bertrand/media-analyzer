@@ -54,11 +54,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use ma_core::{
-    ArrivalSource, Cause, CauseKind, Family, Indicator, Message, MessageSink, Param, Severity,
+    ArrivalSource, Cause, CauseKind, Episode, Family, Indicator, Message, MessageSink, Param,
+    Severity,
 };
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 
+use crate::curves::NewEpisode;
 use crate::error::StoreError;
 use crate::runs::RunId;
 use crate::search;
@@ -251,6 +253,18 @@ impl StoreSink {
     /// Message `m` et le verdict qui le cite.
     pub fn push_with(&mut self, m: Message, v: Verdict) {
         self.verdicts.verdicts.push((Some(self.batch.len()), v));
+        self.batch.push(m);
+        self.send_if_full();
+    }
+
+    /// Message `m` et l'épisode de la piste `track` qu'il annonce ; `seq` : rang de l'épisode.
+    pub fn push_episode(&mut self, m: Message, track: u32, seq: u32, episode: Episode) {
+        let new = NewEpisode {
+            track,
+            seq,
+            episode,
+        };
+        self.verdicts.episodes.push((self.batch.len(), new));
         self.batch.push(m);
         self.send_if_full();
     }
@@ -909,7 +923,7 @@ fn scoped_runs(c: &Connection, scope: &RunScope) -> rusqlite::Result<Option<Vec<
         RunScope::Only(v) => v.clone(),
         RunScope::Current => {
             let mut v = vec![0];
-            let mut st = c.prepare_cached("SELECT max(run) FROM runs GROUP BY kind")?;
+            let mut st = c.prepare_cached("SELECT max(run) FROM runs GROUP BY kind, track")?;
             for r in st.query_map([], |r| r.get::<_, RunId>(0))? {
                 v.push(r?);
             }

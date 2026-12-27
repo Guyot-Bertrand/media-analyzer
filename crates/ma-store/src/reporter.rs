@@ -26,6 +26,7 @@ enum Phase {
 pub struct RunReporter {
     store: Arc<Store>,
     kind: RunKind,
+    track: Option<u32>,
     run: RunId,
     phase: Phase,
 }
@@ -34,6 +35,7 @@ impl std::fmt::Debug for RunReporter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RunReporter")
             .field("kind", &self.kind)
+            .field("track", &self.track)
             .field("run", &self.run)
             .field("phase", &self.phase)
             .finish_non_exhaustive()
@@ -46,8 +48,18 @@ impl RunReporter {
         RunReporter {
             store,
             kind,
+            track: None,
             run,
             phase: Phase::Live,
+        }
+    }
+
+    /// Pour une analyse par piste ([`Store::begin_track_run`]).
+    #[must_use]
+    pub fn for_track(store: Arc<Store>, kind: RunKind, track: u32, run: RunId) -> RunReporter {
+        RunReporter {
+            track: Some(track),
+            ..RunReporter::new(store, kind, run)
         }
     }
 
@@ -64,7 +76,11 @@ impl RunReporter {
     /// Vrai si l'analyse est toujours la courante de son genre et pas encore close. Le premier
     /// constat contraire détache le rapporteur pour de bon.
     pub fn check(&mut self) -> bool {
-        if self.phase == Phase::Live && self.store.current_run(self.kind) != Some(self.run) {
+        let current = match self.track {
+            Some(track) => self.store.current_track_run(self.kind, track),
+            None => self.store.current_run(self.kind),
+        };
+        if self.phase == Phase::Live && current != Some(self.run) {
             self.phase = Phase::Detached;
         }
         self.phase == Phase::Live

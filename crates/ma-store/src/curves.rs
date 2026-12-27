@@ -1,0 +1,791 @@
+//! Résultats d'une analyse par piste ([`crate::RunKind::Timing`], [`crate::RunKind::Buffers`]) :
+//! courbes, tronçons, épisodes et règles.
+//!
+//! Tables (`WITHOUT ROWID`, `run, track` en tête de clé) :
+//! - `curves(curve, level, block, data)` : blocs de [`BLOCK_SLICES`] tranches de l'axe, à trois
+//!   finesses ([`WIDTHS`]) : 100 ms, 1,6 s et 25,6 s. Une tranche garde le minimum, le maximum et la
+//!   première image ; un pic d'une seule image reste donc visible à toute échelle. Un bloc sans valeur
+//!   n'est pas écrit : la taille suit le nombre d'images, pas la longueur de l'axe ;
+//! - `curve_info` : chiffres clés de chaque courbe, ou la raison de son absence ;
+//! - `curve_segments` : tronçons de l'axe ;
+//! - `timing_info` : cadence de référence et piste audio ;
+//! - `episodes` : défauts groupés, avec le message de chacun ;
+//! - `rule_results` : règles qui ont jugé ou relevé quelque chose ; `rule_unjudged` : images qu'une
+//!   règle n'a pas jugées, par cause. Une règle absente des deux était sans objet.
+//!
+//! Règles, causes et raisons sont des codes, jamais du texte à montrer.
+//!
+//! Un bloc (`data`) est la suite de ses tranches non vides, en entiers de longueur variable :
+//! tranches vides sautées, minimum et première image en écart avec la tranche d'avant, étendue.
+
+use ma_core::{AxisTime, Episode, Severity};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+use crate::report::{severity_code, severity_of};
+use crate::runs::RunId;
+use crate::tr::{group_of, group_start};
+
+/// Tranches d'un bloc.
+const BLOCK_SLICES: i64 = 256;
+/// Largeurs d'une tranche, en ticks de 27 MHz : 100 ms, puis 16 fois plus à chaque niveau.
+const WIDTHS: [i64; 3] = [2_700_000, 2_700_000 * 16, 2_700_000 * 256];
+/// Points de [`crate::Store::curve`] au plus : un par pixel d'un écran 4K.
+pub const MAX_CURVE_POINTS: u32 = 4_096;
+/// Lignes par lot : un bloc fait 7 Kio au pire.
+pub(crate) const CURVE_BATCH_ROWS: usize = 1_024;
+
+/// Courbe d'une vidéo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CurveId {
+    /// Marge avant décodage.
+    Margin,
+    /// Écart à la cadence.
+    Cadence,
+    /// Écart audio/vidéo.
+    Av,
+    Tb,
+    Mb,
+    Eb,
+    Cpb {
+        vcl: bool,
+        index: u8,
+    },
+    Dpb,
+    Vbv,
+    CpbEstimated,
+}
+
+impl CurveId {
+    fn code(self) -> i64 {
+        match self {
+            CurveId::Margin => 0,
+            CurveId::Cadence => 1,
+            CurveId::Av => 2,
+            CurveId::Tb => 3,
+            CurveId::Mb => 4,
+            CurveId::Eb => 5,
+            CurveId::Dpb => 6,
+            CurveId::Vbv => 7,
+            CurveId::CpbEstimated => 8,
+            CurveId::Cpb { vcl, index } => 256 * (1 + i64::from(vcl)) + i64::from(index),
+        }
+    }
+
+    fn of(code: i64) -> Option<CurveId> {
+        Some(match code {
+            0 => CurveId::Margin,
+            1 => CurveId::Cadence,
+            2 => CurveId::Av,
+            3 => CurveId::Tb,
+            4 => CurveId::Mb,
+            5 => CurveId::Eb,
+            6 => CurveId::Dpb,
+            7 => CurveId::Vbv,
+            8 => CurveId::CpbEstimated,
+            256..768 => CurveId::Cpb {
+                vcl: code >= 512,
+                index: u8::try_from(code % 256).ok()?,
+            },
+            _ => return None,
+        })
+    }
+}
+
+/// Valeurs d'une courbe entre `t` et le point suivant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CurveSlice {
+    /// Début, sur l'axe ([`AxisTime`]).
+    pub t: i64,
+    pub min: i64,
+    pub max: i64,
+    /// Première image de la tranche, dans l'ordre où la courbe a été construite.
+    pub first_idx: u32,
+}
+
+impl CurveSlice {
+    fn empty(t: i64) -> CurveSlice {
+        CurveSlice {
+            t,
+            min: i64::MAX,
+            max: i64::MIN,
+            first_idx: 0,
+        }
+    }
+
+    /// Aucune image ici : `min`, `max` et `first_idx` ne disent rien.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.min > self.max
+    }
+
+    fn add(&mut self, min: i64, max: i64, first_idx: u32) {
+        if self.is_empty() {
+            self.first_idx = first_idx;
+        }
+        self.min = self.min.min(min);
+        self.max = self.max.max(max);
+    }
+}
+
+/// Bloc d'une courbe, prêt à écrire ([`CurveBuilder`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurveBlock {
+    curve: CurveId,
+    level: usize,
+    block: i64,
+    data: Vec<u8>,
+}
+
+/// Met une courbe en blocs au fil de ses points ; la mémoire ne dépend pas de leur nombre si
+/// [`CurveBuilder::take`] est appelé régulièrement.
+#[derive(Debug, Clone)]
+pub struct CurveBuilder {
+    curve: CurveId,
+    last: i64,
+    open: [Open; WIDTHS.len()],
+    ready: Vec<CurveBlock>,
+}
+
+/// Bloc en cours d'un niveau : tranches non vides, avec leur rang sur l'axe.
+#[derive(Debug, Clone, Default)]
+struct Open {
+    block: i64,
+    slices: Vec<(i64, CurveSlice)>,
+}
+
+impl CurveBuilder {
+    #[must_use]
+    pub fn new(curve: CurveId) -> CurveBuilder {
+        CurveBuilder {
+            curve,
+            last: i64::MIN,
+            open: Default::default(),
+            ready: Vec::new(),
+        }
+    }
+
+    /// Point suivant : instants croissants (un recul est ramené à l'instant d'avant).
+    pub fn push(&mut self, t: AxisTime, value: i64, idx: u32) {
+        self.last = self.last.max(t.0);
+        for (level, (width, open)) in WIDTHS.iter().zip(&mut self.open).enumerate() {
+            let slice = self.last.div_euclid(*width);
+            let block = slice.div_euclid(BLOCK_SLICES);
+            if open.block != block {
+                self.ready.extend(open.close(self.curve, level));
+                open.block = block;
+            }
+            if open.slices.last().is_none_or(|s| s.0 != slice) {
+                open.slices.push((slice, CurveSlice::empty(0)));
+            }
+            if let Some((_, s)) = open.slices.last_mut() {
+                s.add(value, value, idx);
+            }
+        }
+    }
+
+    /// Blocs finis depuis le dernier appel.
+    pub fn take(&mut self) -> Vec<CurveBlock> {
+        std::mem::take(&mut self.ready)
+    }
+
+    /// Derniers blocs, les inachevés compris.
+    #[must_use]
+    pub fn finish(mut self) -> Vec<CurveBlock> {
+        for (level, open) in self.open.iter_mut().enumerate() {
+            self.ready.extend(open.close(self.curve, level));
+        }
+        self.ready
+    }
+}
+
+impl Open {
+    fn close(&mut self, curve: CurveId, level: usize) -> Option<CurveBlock> {
+        let slices = std::mem::take(&mut self.slices);
+        (!slices.is_empty()).then(|| CurveBlock {
+            curve,
+            level,
+            block: self.block,
+            data: encode(self.block, &slices),
+        })
+    }
+}
+
+fn put(out: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        out.push(v.to_le_bytes()[0] | 0x80);
+        v >>= 7;
+    }
+    out.push(v.to_le_bytes()[0]);
+}
+
+fn get(data: &mut &[u8]) -> Option<u64> {
+    let mut v = 0;
+    for shift in (0..64).step_by(7) {
+        let (&b, rest) = data.split_first()?;
+        *data = rest;
+        v |= u64::from(b & 0x7F) << shift;
+        if b < 0x80 {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// Écart signé, petit s'il est petit dans un sens ou dans l'autre ; modulo 2^64, donc sans perte.
+fn put_gap(out: &mut Vec<u8>, now: i64, before: i64) {
+    let gap = now.wrapping_sub(before);
+    put(
+        out,
+        (gap.cast_unsigned() << 1) ^ (gap >> 63).cast_unsigned(),
+    );
+}
+
+fn get_gap(data: &mut &[u8], before: i64) -> Option<i64> {
+    let v = get(data)?;
+    Some(before.wrapping_add((v >> 1).cast_signed() ^ -(v & 1).cast_signed()))
+}
+
+fn encode(block: i64, slices: &[(i64, CurveSlice)]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(slices.len() * 9);
+    let (mut next, mut min, mut idx) = (block * BLOCK_SLICES, 0, 0);
+    for (slice, s) in slices {
+        put(&mut out, slice.abs_diff(next));
+        put_gap(&mut out, s.min, min);
+        put(&mut out, s.max.wrapping_sub(s.min).cast_unsigned());
+        put_gap(&mut out, s.first_idx.into(), idx);
+        (next, min, idx) = (slice + 1, s.min, s.first_idx.into());
+    }
+    out
+}
+
+/// Tranches non vides d'un bloc, avec leur rang sur l'axe ; `None` : bloc illisible.
+fn decode(block: i64, mut data: &[u8]) -> Option<Vec<(i64, CurveSlice)>> {
+    let first = block.checked_mul(BLOCK_SLICES)?;
+    let end = first.checked_add(BLOCK_SLICES)?;
+    let mut out = Vec::new();
+    let (mut next, mut min, mut idx) = (first, 0, 0);
+    while !data.is_empty() {
+        let slice = next.checked_add_unsigned(get(&mut data)?)?;
+        if slice >= end {
+            return None;
+        }
+        min = get_gap(&mut data, min)?;
+        let max = min.wrapping_add(get(&mut data)?.cast_signed());
+        idx = get_gap(&mut data, idx)?;
+        let mut s = CurveSlice::empty(0);
+        s.add(min, max, u32::try_from(idx).ok()?);
+        out.push((slice, s));
+        next = slice + 1;
+    }
+    Some(out)
+}
+
+/// Tronçon de l'axe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurveSegmentRow {
+    pub segment: u32,
+    pub start: AxisTime,
+    pub end: AxisTime,
+    /// Code de ce qui l'ouvre.
+    pub cause: String,
+    /// Première image, en ordre de décodage.
+    pub first_idx: u32,
+}
+
+/// Chiffres clés d'une courbe, dans l'unité de ses valeurs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CurveStats {
+    pub min: i64,
+    pub max: i64,
+    /// `None` : pas de pente à donner.
+    pub slope_ms_per_hour: Option<f64>,
+    pub max_step: i64,
+    /// La pente et la marche laissent de côté des points qui ne se jugent pas.
+    pub partial: bool,
+}
+
+/// Ce qu'une analyse dit d'une courbe.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurveInfoRow {
+    pub curve: CurveId,
+    /// `Err` : code de la raison de son absence.
+    pub stats: Result<CurveStats, String>,
+}
+
+/// Références d'une analyse de timing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimingInfoRow {
+    /// Piste audio comparée ; `None` : aucune.
+    pub audio: Option<u32>,
+    /// Cadence de référence, en images par seconde (numérateur, dénominateur), et code de son
+    /// origine ; `None` : sans objet.
+    pub cadence: Option<(u64, u64, String)>,
+    /// Écart de la moyenne à la cadence reconnue.
+    pub ppm: Option<i32>,
+}
+
+/// Bilan d'une règle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleResultRow {
+    pub rule: String,
+    /// Elle a jugé au moins une image.
+    pub judged: bool,
+    /// Tous ses épisodes, ceux qui ne sont pas gardés compris.
+    pub episodes: u64,
+}
+
+/// Images qu'une règle n'a pas jugées, pour une cause.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleUnjudgedRow {
+    pub rule: String,
+    /// Code de la cause.
+    pub why: String,
+    /// Bord normal d'une capture : n'empêche pas « conforme » à lui seul.
+    pub edge: bool,
+    /// Elle a jugé d'autres images.
+    pub partial: bool,
+    pub count: u64,
+}
+
+/// Résultats d'une piste, à écrire ([`crate::Store::put_curves`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CurveBatch {
+    pub track: u32,
+    pub blocks: Vec<CurveBlock>,
+    pub segments: Vec<CurveSegmentRow>,
+    pub infos: Vec<CurveInfoRow>,
+    pub timing: Option<TimingInfoRow>,
+    pub rules: Vec<RuleResultRow>,
+    pub unjudged: Vec<RuleUnjudgedRow>,
+}
+
+impl CurveBatch {
+    /// Découpe en lots de [`CURVE_BATCH_ROWS`] blocs et tronçons au plus ; le reste, petit, part avec
+    /// le dernier.
+    pub(crate) fn split(mut self) -> Vec<CurveBatch> {
+        let mut out = Vec::new();
+        while self.blocks.len() + self.segments.len() > CURVE_BATCH_ROWS {
+            let n = self.blocks.len().min(CURVE_BATCH_ROWS);
+            let m = self.segments.len().min(CURVE_BATCH_ROWS - n);
+            out.push(CurveBatch {
+                track: self.track,
+                blocks: self.blocks.drain(..n).collect(),
+                segments: self.segments.drain(..m).collect(),
+                ..CurveBatch::default()
+            });
+        }
+        out.push(self);
+        out
+    }
+}
+
+/// Épisode d'une piste.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpisodeRow {
+    /// Rang, par ordre d'ouverture.
+    pub seq: u32,
+    /// Identifiant du message ; la piste de solution est `<rule>-hint`.
+    pub rule: String,
+    pub severity: Severity,
+    pub segment: u32,
+    pub first_idx: u32,
+    pub last_idx: u32,
+    pub start: AxisTime,
+    pub end: AxisTime,
+    pub worst: i64,
+    pub worst_idx: u32,
+    pub count: u64,
+    /// `seq` de son message ; `None` : en sourdine.
+    pub message: Option<u64>,
+}
+
+/// Épisode à écrire ; part dans le lot du message qu'il cite ([`crate::StoreSink::push_episode`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NewEpisode {
+    pub track: u32,
+    pub seq: u32,
+    pub episode: Episode,
+}
+
+pub(crate) fn insert_episodes(
+    tx: &Transaction<'_>,
+    run: RunId,
+    rows: &[(usize, NewEpisode)],
+    seqs: &[Option<u64>],
+) -> rusqlite::Result<u64> {
+    let mut st = tx.prepare_cached(
+        "INSERT OR REPLACE INTO episodes(run, track, seq, rule, severity, segment, first_idx,
+             last_idx, start, end, worst, worst_idx, count, message)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+    )?;
+    for (message, r) in rows {
+        let e = &r.episode;
+        st.execute(params![
+            run,
+            r.track,
+            r.seq,
+            e.rule.def.id,
+            severity_code(e.rule.severity),
+            e.segment,
+            e.first_idx,
+            e.last_idx,
+            e.start.0,
+            e.end.0,
+            e.worst,
+            e.worst_idx,
+            e.count,
+            seqs.get(*message).copied().flatten(),
+        ])?;
+    }
+    Ok(rows.len() as u64)
+}
+
+/// Écrit un lot (fil écrivain) ; rend le nombre de lignes. Une ligne de même clé est remplacée.
+pub(crate) fn insert(tx: &Transaction<'_>, run: RunId, b: &CurveBatch) -> rusqlite::Result<u64> {
+    let track = b.track;
+    let mut st = tx.prepare_cached(
+        "INSERT OR REPLACE INTO curves(run, track, curve, level, block, data)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for r in &b.blocks {
+        st.execute(params![
+            run,
+            track,
+            r.curve.code(),
+            r.level,
+            r.block,
+            r.data
+        ])?;
+    }
+    let mut st = tx.prepare_cached(
+        "INSERT OR REPLACE INTO curve_segments(run, track, seg, start, end, cause, first_idx)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?;
+    for r in &b.segments {
+        st.execute(params![
+            run,
+            track,
+            r.segment,
+            r.start.0,
+            r.end.0,
+            r.cause,
+            r.first_idx
+        ])?;
+    }
+    let mut st = tx.prepare_cached(
+        "INSERT OR REPLACE INTO curve_info(run, track, curve, reason, min, max, slope, max_step,
+             partial)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    )?;
+    for r in &b.infos {
+        let s = r.stats.as_ref().ok();
+        st.execute(params![
+            run,
+            track,
+            r.curve.code(),
+            r.stats.as_ref().err(),
+            s.map(|s| s.min),
+            s.map(|s| s.max),
+            s.and_then(|s| s.slope_ms_per_hour),
+            s.map(|s| s.max_step),
+            s.is_some_and(|s| s.partial),
+        ])?;
+    }
+    if let Some(t) = &b.timing {
+        let (num, den, source) = t.cadence.as_ref().map_or((None, None, None), |c| {
+            // Le moteur ne donne que des cadences réduites, bien en deçà de la borne.
+            let int = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+            (Some(int(c.0)), Some(int(c.1)), Some(&c.2))
+        });
+        tx.prepare_cached(
+            "INSERT OR REPLACE INTO timing_info(run, track, audio, rate_num, rate_den, source, ppm)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?
+        .execute(params![run, track, t.audio, num, den, source, t.ppm])?;
+    }
+    let mut st = tx.prepare_cached(
+        "INSERT OR REPLACE INTO rule_results(run, track, rule, judged, episodes)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    for r in &b.rules {
+        st.execute(params![run, track, r.rule, r.judged, r.episodes])?;
+    }
+    let mut st = tx.prepare_cached(
+        "INSERT OR REPLACE INTO rule_unjudged(run, track, rule, why, edge, partial, count)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?;
+    for r in &b.unjudged {
+        st.execute(params![
+            run, track, r.rule, r.why, r.edge, r.partial, r.count
+        ])?;
+    }
+    let small = b.infos.len() + b.rules.len() + b.unjudged.len() + usize::from(b.timing.is_some());
+    Ok((b.blocks.len() + b.segments.len() + small) as u64)
+}
+
+/// Voir [`crate::Store::curve`].
+pub(crate) fn curve(
+    c: &Connection,
+    run: RunId,
+    track: u32,
+    id: CurveId,
+    window: (i64, i64),
+    points: u32,
+) -> rusqlite::Result<Vec<CurveSlice>> {
+    let (from, to) = window;
+    if from >= to {
+        return Ok(Vec::new());
+    }
+    let points = u64::from(points.clamp(1, MAX_CURVE_POINTS));
+    // La plus grande finesse qui donne encore une tranche au moins par point.
+    let level = WIDTHS
+        .iter()
+        .rposition(|w| {
+            u128::from(w.unsigned_abs()) * u128::from(points) <= to.abs_diff(from).into()
+        })
+        .unwrap_or(0);
+    let width = WIDTHS[level];
+    let (first, last) = (from.div_euclid(width), (to - 1).div_euclid(width));
+    let count = last.abs_diff(first) + 1;
+    let points = points.min(count);
+    let mut st = c.prepare_cached(
+        "SELECT block, data FROM curves
+         WHERE run = ?1 AND track = ?2 AND curve = ?3 AND level = ?4 AND block BETWEEN ?5 AND ?6
+         ORDER BY block",
+    )?;
+    let mut rows = st.query(params![
+        run,
+        track,
+        id.code(),
+        level,
+        first.div_euclid(BLOCK_SLICES),
+        last.div_euclid(BLOCK_SLICES)
+    ])?;
+    let mut out: Vec<CurveSlice> = Vec::new();
+    while let Some(r) = rows.next()? {
+        if out.is_empty() {
+            let at = |i| {
+                let slice = first.saturating_add_unsigned(group_start(i, count, points));
+                CurveSlice::empty(slice.saturating_mul(width))
+            };
+            out = (0..points).map(at).collect();
+        }
+        let slices = decode(r.get(0)?, r.get_ref(1)?.as_blob()?).ok_or_else(|| {
+            rusqlite::Error::FromSqlConversionFailure(
+                1,
+                rusqlite::types::Type::Blob,
+                "bloc de courbe illisible".into(),
+            )
+        })?;
+        for (slice, s) in slices {
+            if (first..=last).contains(&slice)
+                && let Some(p) = out.get_mut(group_of(slice.abs_diff(first), count, points))
+            {
+                p.add(s.min, s.max, s.first_idx);
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn infos(c: &Connection, run: RunId, track: u32) -> rusqlite::Result<Vec<CurveInfoRow>> {
+    c.prepare_cached(
+        "SELECT curve, reason, min, max, slope, max_step, partial FROM curve_info
+         WHERE run = ?1 AND track = ?2 ORDER BY curve",
+    )?
+    .query_map([run, track], |r| {
+        let code = r.get(0)?;
+        let reason: Option<String> = r.get(1)?;
+        Ok(CurveInfoRow {
+            curve: CurveId::of(code).ok_or(rusqlite::Error::IntegralValueOutOfRange(0, code))?,
+            stats: match reason {
+                Some(reason) => Err(reason),
+                None => Ok(CurveStats {
+                    min: r.get(2)?,
+                    max: r.get(3)?,
+                    slope_ms_per_hour: r.get(4)?,
+                    max_step: r.get(5)?,
+                    partial: r.get(6)?,
+                }),
+            },
+        })
+    })?
+    .collect()
+}
+
+pub(crate) fn segments(
+    c: &Connection,
+    run: RunId,
+    track: u32,
+) -> rusqlite::Result<Vec<CurveSegmentRow>> {
+    c.prepare_cached(
+        "SELECT seg, start, end, cause, first_idx FROM curve_segments
+         WHERE run = ?1 AND track = ?2 ORDER BY seg",
+    )?
+    .query_map([run, track], |r| {
+        Ok(CurveSegmentRow {
+            segment: r.get(0)?,
+            start: AxisTime(r.get(1)?),
+            end: AxisTime(r.get(2)?),
+            cause: r.get(3)?,
+            first_idx: r.get(4)?,
+        })
+    })?
+    .collect()
+}
+
+pub(crate) fn timing(
+    c: &Connection,
+    run: RunId,
+    track: u32,
+) -> rusqlite::Result<Option<TimingInfoRow>> {
+    c.prepare_cached(
+        "SELECT audio, rate_num, rate_den, source, ppm FROM timing_info
+         WHERE run = ?1 AND track = ?2",
+    )?
+    .query_row([run, track], |r| {
+        let source: Option<String> = r.get(3)?;
+        Ok(TimingInfoRow {
+            audio: r.get(0)?,
+            cadence: match source {
+                Some(source) => Some((r.get(1)?, r.get(2)?, source)),
+                None => None,
+            },
+            ppm: r.get(4)?,
+        })
+    })
+    .optional()
+}
+
+pub(crate) fn episodes(
+    c: &Connection,
+    run: RunId,
+    track: u32,
+) -> rusqlite::Result<Vec<EpisodeRow>> {
+    c.prepare_cached(
+        "SELECT seq, rule, severity, segment, first_idx, last_idx, start, end, worst, worst_idx,
+             count, message
+         FROM episodes WHERE run = ?1 AND track = ?2 ORDER BY seq",
+    )?
+    .query_map([run, track], |r| {
+        let severity = r.get(2)?;
+        Ok(EpisodeRow {
+            seq: r.get(0)?,
+            rule: r.get(1)?,
+            severity: severity_of(severity)
+                .ok_or(rusqlite::Error::IntegralValueOutOfRange(2, severity))?,
+            segment: r.get(3)?,
+            first_idx: r.get(4)?,
+            last_idx: r.get(5)?,
+            start: AxisTime(r.get(6)?),
+            end: AxisTime(r.get(7)?),
+            worst: r.get(8)?,
+            worst_idx: r.get(9)?,
+            count: r.get(10)?,
+            message: r.get(11)?,
+        })
+    })?
+    .collect()
+}
+
+pub(crate) fn rules(
+    c: &Connection,
+    run: RunId,
+    track: u32,
+) -> rusqlite::Result<(Vec<RuleResultRow>, Vec<RuleUnjudgedRow>)> {
+    let results = c
+        .prepare_cached(
+            "SELECT rule, judged, episodes FROM rule_results
+             WHERE run = ?1 AND track = ?2 ORDER BY rule",
+        )?
+        .query_map([run, track], |r| {
+            Ok(RuleResultRow {
+                rule: r.get(0)?,
+                judged: r.get(1)?,
+                episodes: r.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let unjudged = c
+        .prepare_cached(
+            "SELECT rule, why, edge, partial, count FROM rule_unjudged
+             WHERE run = ?1 AND track = ?2 ORDER BY rule, why",
+        )?
+        .query_map([run, track], |r| {
+            Ok(RuleUnjudgedRow {
+                rule: r.get(0)?,
+                why: r.get(1)?,
+                edge: r.get(2)?,
+                partial: r.get(3)?,
+                count: r.get(4)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok((results, unjudged))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curve_codes_roundtrip() {
+        let mut seen = std::collections::BTreeSet::new();
+        for id in [
+            CurveId::Margin,
+            CurveId::Cadence,
+            CurveId::Av,
+            CurveId::Tb,
+            CurveId::Mb,
+            CurveId::Eb,
+            CurveId::Dpb,
+            CurveId::Vbv,
+            CurveId::CpbEstimated,
+            CurveId::Cpb {
+                vcl: false,
+                index: 0,
+            },
+            CurveId::Cpb {
+                vcl: false,
+                index: 255,
+            },
+            CurveId::Cpb {
+                vcl: true,
+                index: 0,
+            },
+            CurveId::Cpb {
+                vcl: true,
+                index: 255,
+            },
+        ] {
+            assert_eq!(CurveId::of(id.code()), Some(id));
+            assert!(seen.insert(id.code()));
+        }
+        assert_eq!(CurveId::of(768), None);
+    }
+
+    /// Valeurs extrêmes et tranches vides : rendues sans perte.
+    #[test]
+    fn blocks_roundtrip() {
+        for block in [0, -3, 1 << 40] {
+            let first = block * BLOCK_SLICES;
+            let slice = |k: i64, min, max, first_idx| {
+                let mut s = CurveSlice::empty(0);
+                s.add(min, max, first_idx);
+                (first + k, s)
+            };
+            let slices = [
+                slice(0, i64::MIN, i64::MAX, 7),
+                slice(1, i64::MAX, i64::MAX, 0),
+                slice(200, -1, 1, u32::MAX),
+                slice(255, 0, 0, 3),
+            ];
+            let data = encode(block, &slices);
+            assert_eq!(decode(block, &data).unwrap(), slices);
+            // Tronqué ou décalé : refusé, sans panique.
+            assert_eq!(decode(block, &data[..data.len() - 1]), None);
+            assert_eq!(decode(block, &[0xFF; 40]), None);
+        }
+        assert_eq!(decode(i64::MAX, &[0]), None);
+    }
+}

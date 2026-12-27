@@ -326,6 +326,7 @@ pub(crate) fn read_on(media: &dyn MediaFile, lane: ReadLane) -> Result<Structure
                 .into_iter()
                 .filter_map(|k| store.current_run(k)),
         );
+        runs.extend(store.current_track_runs());
         MessageFilter {
             runs: ma_store::RunScope::Only(runs),
             ..MessageFilter::default()

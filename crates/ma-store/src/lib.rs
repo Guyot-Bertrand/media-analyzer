@@ -22,6 +22,9 @@
 //! - résultats TR 101 290 ([`Store::put_tr`], [`Store::tr_states`], [`Store::tr_summary`],
 //!   [`Store::tr_histogram`], [`Store::pcr_info`]) et débits ([`Store::put_bitrate`],
 //!   [`Store::bitrate_stats`], [`Store::bitrate_series`]) d'une analyse, ramenés à N points ;
+//! - analyses par piste ([`Store::begin_track_run`]) : courbes ([`CurveBuilder`],
+//!   [`Store::put_curves`], [`Store::curve`]), tronçons, épisodes ([`StoreSink::push_episode`],
+//!   [`Store::episodes`]) et bilan des règles ([`Store::rule_results`]) ;
 //! - jeux de paramètres vidéo ([`Store::put_param_sets`], [`Store::param_sets_at`],
 //!   [`Store::param_sets_for`], [`ParamSetRow`]) : une ligne par changement, jeux en vigueur à
 //!   une image ;
@@ -36,6 +39,7 @@
 //! `ma-<pid>-<nonce hex>-<n>.segs/`. Aucun autre fichier n'est supprimé.
 
 mod bitrate;
+mod curves;
 mod error;
 mod events;
 mod frames;
@@ -57,6 +61,10 @@ mod writer;
 pub use bitrate::{
     BitrateStats, BrBatch, BrSlicePos, BrSliceRow, BrTiming, MAX_SERIES_POINTS, PidRate,
     SLICE_TICKS, SeriesPoint,
+};
+pub use curves::{
+    CurveBatch, CurveBlock, CurveBuilder, CurveId, CurveInfoRow, CurveSegmentRow, CurveSlice,
+    CurveStats, EpisodeRow, MAX_CURVE_POINTS, RuleResultRow, RuleUnjudgedRow, TimingInfoRow,
 };
 pub use error::StoreError;
 pub use events::{

@@ -485,7 +485,7 @@ impl Current {
 
 struct Control {
     config: TrConfig,
-    current: [Option<Current>; 4],
+    current: [Option<Current>; 6],
 }
 
 /// Couloirs et observateurs enveloppés d'un lancement.
@@ -536,6 +536,8 @@ fn slot(kind: RunKind) -> usize {
         RunKind::Bitrate => 1,
         RunKind::Syntax => 2,
         RunKind::Manifest => 3,
+        RunKind::Timing => 4,
+        RunKind::Buffers => 5,
     }
 }
 
@@ -582,7 +584,7 @@ impl TransportAnalysis {
             bytes_total,
             ctl: Mutex::new(Control {
                 config: TrConfig::default(),
-                current: [None, None, None, None],
+                current: [const { None }; 6],
             }),
         };
         let kinds: Vec<RunKind> = [(RunKind::Tr, tr), (RunKind::Bitrate, bitrate)]
@@ -630,7 +632,9 @@ impl TransportAnalysis {
                 }
                 // La syntaxe vidéo n'est pas un greffon de transport (lancée par l'indexeur), ni
                 // le contrôle du manifeste (tenu par le moteur).
-                RunKind::Syntax | RunKind::Manifest => continue,
+                RunKind::Syntax | RunKind::Manifest | RunKind::Timing | RunKind::Buffers => {
+                    continue;
+                }
                 RunKind::Bitrate => {
                     let run = store.begin_run(kind, String::new(), self.bytes_total)?;
                     (

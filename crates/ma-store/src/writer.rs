@@ -26,10 +26,11 @@ use ma_core::{Message, TrackHorizon, TrackSegment, Unit};
 use rusqlite::{Connection, Transaction, params};
 
 use crate::bitrate::{self, BrBatch};
+use crate::curves::{self, CurveBatch};
 use crate::events::{self, EventRow};
 use crate::params::{self, ParamSetRow};
 use crate::report::ReportWriter;
-use crate::runs::{self, LiveRuns, RunId, RunKind, RunStatus};
+use crate::runs::{self, LiveRuns, RunId, RunKey, RunKind, RunStatus};
 use crate::store::TextRenderer;
 use crate::tr::{self, TrBatch};
 use crate::units::{
@@ -190,10 +191,16 @@ pub(crate) enum Cmd {
         run: RunId,
         batch: BrBatch,
     },
+    /// Résultats d'une piste de l'analyse `run` ([`crate::CurveBatch`], `CURVE_BATCH_ROWS` blocs au
+    /// plus).
+    Curves {
+        run: RunId,
+        batch: CurveBatch,
+    },
     /// Commencer l'analyse `run` et supprimer l'analyse remplacée du même genre.
     BeginRun {
         run: RunId,
-        kind: RunKind,
+        key: RunKey,
         config: String,
         bytes_total: u64,
     },
@@ -564,6 +571,21 @@ fn insert_frames<'a>(
     Ok(n)
 }
 
+/// Jetés si `run` n'est pas l'analyse courante de leur piste.
+fn insert_curves(
+    tx: &Transaction<'_>,
+    live: &LiveRuns,
+    run: RunId,
+    batch: &CurveBatch,
+) -> rusqlite::Result<u64> {
+    let of_track = |k: RunKey| k.1 == Some(batch.track);
+    if live.key(run).is_some_and(of_track) {
+        curves::insert(tx, run, batch)
+    } else {
+        Ok(0)
+    }
+}
+
 fn apply(
     tx: &Transaction<'_>,
     cmd: Cmd,
@@ -641,15 +663,16 @@ fn apply(
                 p.rows += bitrate::insert(tx, run, &batch)?;
             }
         }
+        Cmd::Curves { run, batch } => p.rows += insert_curves(tx, live, run, &batch)?,
         Cmd::BeginRun {
             run,
-            kind,
+            key,
             config,
             bytes_total,
         } => {
             // `None` : un commencement plus récent du même genre est déjà passé.
-            if let Some(prev) = live.begin(kind, run) {
-                runs::begin(tx, kind, run, prev, &config, bytes_total)?;
+            if let Some(prev) = live.begin(key, run) {
+                runs::begin(tx, key, run, prev, &config, bytes_total)?;
                 report.forget_run(prev);
             }
         }

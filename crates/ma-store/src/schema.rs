@@ -30,17 +30,21 @@
 //!   `('', -1)` ; index `(manifest_playlist, manifest_line)` (compteurs et sourdine d'une
 //!   ligne) ; compteurs des nœuds `track:<id>` par la colonne `track` ;
 //! - `messages_fts` : recherche plein texte (FTS5, sans contenu, `rowid = seq`) ;
-//! - `runs` : analyse courante de chaque genre (voir `runs.rs`) ;
+//! - `runs` : analyse courante de chaque genre, ou de chaque genre et piste (voir `runs.rs`) ;
 //! - `tr_states`, `tr_summary`, `tr_hist`, `tr_pcr_info` : résultats TR 101 290 (voir `tr.rs`) ;
 //! - `param_sets` : jeux de paramètres vidéo, une ligne par changement de contenu, clé
 //!   `(track, serial)`, index `(track, kind, id, decode_idx)` (voir `params.rs`) ;
 //! - `br_slices`, `br_slice_pos`, `br_totals`, `br_timing` : débits (voir `bitrate.rs`) ;
 //! - `verdicts`, `unjudged`, `measured` : conformité vidéo par séquence : verdicts par fait et règle,
 //!   règles non jugées, valeurs mesurées (voir `verdicts.rs`) ;
+//! - `curves`, `curve_info`, `curve_segments`, `timing_info`, `episodes`, `rule_results`,
+//!   `rule_unjudged` : analyses par piste, timing et buffers (voir `curves.rs`) ;
 //! - `events` : événements des segments et du manifeste, `seq` = rowid, index partiels
 //!   `(track, offset)`, `(offset)`, `(segment)` et `(unit)`, index d'expression `events_time`
 //!   (ordre par instant affiché, voir `events.rs`).
 //!
+//! Version 27 (M8f, Tâche 6) : tables de `curves.rs`, colonne `track` de `runs`, colonnes `samples` et
+//! `rate` de `units` (durée exacte d'une trame audio).
 //! Version 26 (M8f, Tâche 3) : tables inchangées ; les lignes de détail de `frames` portent aussi la
 //! durée affichée et, pour un TS, les horodatages présents et le nombre de paquets de l'image.
 //! Version 25 (M8e, Tâche 13) : table `measured`, colonne `messages` de `verdicts`, index
@@ -62,7 +66,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta` (publique : vérifiée par les tests des lecteurs).
-pub const SCHEMA_VERSION: &str = "26";
+pub const SCHEMA_VERSION: &str = "27";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 /// `synchronous=OFF` est posé avant le passage en WAL : sinon ce passage (journal de retour
@@ -141,9 +145,46 @@ const VERDICTS_SCHEMA: &str = "
              rule TEXT NOT NULL, why TEXT NOT NULL,
              PRIMARY KEY(run, track, seq, rule, why)) WITHOUT ROWID;";
 
+/// Analyses par piste (voir `curves.rs`).
+const CURVES_SCHEMA: &str = "
+         CREATE TABLE curves(
+             run INTEGER NOT NULL, track INTEGER NOT NULL, curve INTEGER NOT NULL,
+             level INTEGER NOT NULL, block INTEGER NOT NULL, data BLOB NOT NULL,
+             PRIMARY KEY(run, track, curve, level, block)) WITHOUT ROWID;
+         CREATE TABLE curve_info(
+             run INTEGER NOT NULL, track INTEGER NOT NULL, curve INTEGER NOT NULL,
+             reason TEXT, min INTEGER, max INTEGER, slope REAL, max_step INTEGER,
+             partial INTEGER NOT NULL,
+             PRIMARY KEY(run, track, curve)) WITHOUT ROWID;
+         CREATE TABLE curve_segments(
+             run INTEGER NOT NULL, track INTEGER NOT NULL, seg INTEGER NOT NULL,
+             start INTEGER NOT NULL, end INTEGER NOT NULL, cause TEXT NOT NULL,
+             first_idx INTEGER NOT NULL,
+             PRIMARY KEY(run, track, seg)) WITHOUT ROWID;
+         CREATE TABLE timing_info(
+             run INTEGER NOT NULL, track INTEGER NOT NULL, audio INTEGER, rate_num INTEGER,
+             rate_den INTEGER, source TEXT, ppm INTEGER,
+             PRIMARY KEY(run, track)) WITHOUT ROWID;
+         CREATE TABLE episodes(
+             run INTEGER NOT NULL, track INTEGER NOT NULL, seq INTEGER NOT NULL,
+             rule TEXT NOT NULL, severity INTEGER NOT NULL, segment INTEGER NOT NULL,
+             first_idx INTEGER NOT NULL, last_idx INTEGER NOT NULL, start INTEGER NOT NULL,
+             end INTEGER NOT NULL, worst INTEGER NOT NULL, worst_idx INTEGER NOT NULL,
+             count INTEGER NOT NULL, message INTEGER,
+             PRIMARY KEY(run, track, seq)) WITHOUT ROWID;
+         CREATE TABLE rule_results(
+             run INTEGER NOT NULL, track INTEGER NOT NULL, rule TEXT NOT NULL,
+             judged INTEGER NOT NULL, episodes INTEGER NOT NULL,
+             PRIMARY KEY(run, track, rule)) WITHOUT ROWID;
+         CREATE TABLE rule_unjudged(
+             run INTEGER NOT NULL, track INTEGER NOT NULL, rule TEXT NOT NULL, why TEXT NOT NULL,
+             edge INTEGER NOT NULL, partial INTEGER NOT NULL, count INTEGER NOT NULL,
+             PRIMARY KEY(run, track, rule, why)) WITHOUT ROWID;";
+
 /// Crée le schéma d'une base neuve.
 pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(VERDICTS_SCHEMA)?;
+    conn.execute_batch(CURVES_SCHEMA)?;
     conn.execute_batch(TRACKS_SCHEMA)?;
     conn.execute_batch(EVENTS_SCHEMA)?;
     conn.execute_batch(
@@ -186,7 +227,8 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
              text, content = '', tokenize = 'unicode61 remove_diacritics 2');
          CREATE TABLE runs(
              run INTEGER PRIMARY KEY, kind INTEGER NOT NULL, config TEXT NOT NULL,
-             status INTEGER NOT NULL, bytes_done INTEGER NOT NULL, bytes_total INTEGER NOT NULL);
+             status INTEGER NOT NULL, bytes_done INTEGER NOT NULL, bytes_total INTEGER NOT NULL,
+             track INTEGER NOT NULL DEFAULT -1);
          CREATE TABLE tr_states(
              run INTEGER NOT NULL, indicator TEXT NOT NULL, pid INTEGER NOT NULL,
              program INTEGER NOT NULL, state INTEGER NOT NULL, checks INTEGER NOT NULL,

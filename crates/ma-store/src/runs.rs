@@ -4,8 +4,8 @@
 //!
 //! - identifiants croissants à partir de 1, uniques tous genres confondus, attribués par
 //!   [`crate::Store::begin_run`] ;
-//! - table `runs(run, kind, config, status, bytes_done, bytes_total)` : une ligne par analyse
-//!   courante de chaque genre ;
+//! - table `runs(run, kind, config, status, bytes_done, bytes_total, track)` : une ligne par
+//!   analyse courante ; `track` vaut -1 pour un genre qui n'est pas par piste ;
 //! - **remplacement au lancement** : `begin_run` est une commande ordonnée de l'écrivain ; dans
 //!   la même transaction, elle enregistre l'analyse et supprime les lignes de l'analyse
 //!   précédente du même genre dans chaque table de [`RUN_TABLES`] (et sa ligne de `runs`) ;
@@ -15,15 +15,19 @@
 //!   soit l'ordre d'arrivée à l'écrivain (un `begin_run` plus ancien que l'analyse courante est
 //!   lui-même périmé : il n'écrit rien) ;
 //! - une analyse interrompue garde ses résultats partiels et son état `Cancelled` ou `Failed`
-//!   ([`crate::Store::end_run`]) jusqu'au lancement suivant de son genre.
+//!   ([`crate::Store::end_run`]) jusqu'au lancement suivant de son genre ;
+//! - genres par piste (`Timing`, `Buffers`, [`crate::Store::begin_track_run`]) : tout ce qui est
+//!   dit ici d'un genre vaut pour chaque couple (genre, piste).
+
+use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 /// Identifiant d'une analyse ; 0 : messages de l'indexation.
 pub type RunId = u32;
 
-/// Genre d'une analyse : une seule analyse courante par genre.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Genre d'une analyse : une seule analyse courante par genre, ou par genre et par piste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RunKind {
     /// Contrôles TR 101 290.
     Tr,
@@ -36,6 +40,10 @@ pub enum RunKind {
     /// manifeste du moteur (le contrôle tourne hors de la base, rattaché au manifeste) ; « en
     /// cours » tant que le contrôle tourne.
     Manifest,
+    /// Timing d'une vidéo ; une analyse courante par piste ([`crate::Store::begin_track_run`]).
+    Timing,
+    /// Buffers d'une vidéo ; une analyse courante par piste.
+    Buffers,
 }
 
 /// État d'une analyse.
@@ -78,25 +86,24 @@ pub(crate) const RUN_TABLES: &[&str] = &[
     "verdicts",
     "unjudged",
     "measured",
+    "curves",
+    "curve_info",
+    "curve_segments",
+    "timing_info",
+    "episodes",
+    "rule_results",
+    "rule_unjudged",
 ];
 
 impl RunKind {
-    /// Rang du genre (tableaux d'analyses courantes).
-    pub(crate) fn slot(self) -> usize {
-        match self {
-            RunKind::Tr => 0,
-            RunKind::Bitrate => 1,
-            RunKind::Syntax => 2,
-            RunKind::Manifest => 3,
-        }
-    }
-
     fn code(self) -> i64 {
         match self {
             RunKind::Tr => 0,
             RunKind::Bitrate => 1,
             RunKind::Syntax => 2,
             RunKind::Manifest => 3,
+            RunKind::Timing => 4,
+            RunKind::Buffers => 5,
         }
     }
 }
@@ -122,28 +129,46 @@ impl RunStatus {
     }
 }
 
-/// Analyses courantes, tenues par l'écrivain (0 : aucune pour ce genre).
+/// Ce dont une analyse est la courante : un genre, et la piste d'une analyse par piste.
+pub(crate) type RunKey = (RunKind, Option<u32>);
+
+/// Analyses courantes.
 #[derive(Debug, Default)]
 pub(crate) struct LiveRuns {
-    current: [RunId; 4],
+    current: HashMap<RunKey, RunId>,
 }
 
 impl LiveRuns {
     /// Vrai si les lots de `run` sont à écrire : indexation, ou analyse courante d'un genre.
     pub(crate) fn is_live(&self, run: RunId) -> bool {
-        run == 0 || self.current.contains(&run)
+        run == 0 || self.current.values().any(|&r| r == run)
     }
 
-    /// Vrai si `run` est l'analyse courante du genre `kind` : seuls lots TR et de débits écrits
-    /// (jamais sous l'indexation, 0, ni sous l'analyse de l'autre genre).
+    /// Vrai si `run` est une analyse courante du genre `kind` : ses lots seuls sont écrits
+    /// (jamais sous l'indexation, 0, ni sous l'analyse d'un autre genre).
     pub(crate) fn is_live_as(&self, run: RunId, kind: RunKind) -> bool {
-        run != 0 && self.current[kind.slot()] == run
+        self.key(run).is_some_and(|k| k.0 == kind)
     }
 
-    /// Commence `run` du genre `kind` ; rend l'analyse remplacée (0 : aucune), ou `None` si
-    /// `run` est plus ancienne que l'analyse courante (commencement périmé, sans effet).
-    pub(crate) fn begin(&mut self, kind: RunKind, run: RunId) -> Option<RunId> {
-        let cur = &mut self.current[kind.slot()];
+    /// Ce dont `run` est l'analyse courante.
+    pub(crate) fn key(&self, run: RunId) -> Option<RunKey> {
+        self.current.iter().find(|c| *c.1 == run).map(|c| *c.0)
+    }
+
+    pub(crate) fn current(&self, key: RunKey) -> Option<RunId> {
+        self.current.get(&key).copied()
+    }
+
+    /// Analyses courantes par piste.
+    pub(crate) fn of_tracks(&self) -> Vec<RunId> {
+        let tracked = self.current.iter().filter(|c| c.0.1.is_some());
+        tracked.map(|c| *c.1).collect()
+    }
+
+    /// Commence `run` ; rend l'analyse remplacée (0 : aucune), ou `None` si `run` est plus ancienne
+    /// que l'analyse courante (commencement périmé, sans effet).
+    pub(crate) fn begin(&mut self, key: RunKey, run: RunId) -> Option<RunId> {
+        let cur = self.current.entry(key).or_default();
         if run <= *cur {
             return None;
         }
@@ -154,7 +179,7 @@ impl LiveRuns {
 /// Enregistre l'analyse `run` et supprime les lignes de l'analyse remplacée `prev` (0 : aucune).
 pub(crate) fn begin(
     tx: &Transaction<'_>,
-    kind: RunKind,
+    (kind, track): RunKey,
     run: RunId,
     prev: RunId,
     config: &str,
@@ -167,17 +192,23 @@ pub(crate) fn begin(
         }
     }
     tx.prepare_cached(
-        "INSERT INTO runs(run, kind, config, status, bytes_done, bytes_total)
-         VALUES (?1, ?2, ?3, ?4, 0, ?5)",
+        "INSERT INTO runs(run, kind, config, status, bytes_done, bytes_total, track)
+         VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
     )?
     .execute(params![
         run,
         kind.code(),
         config,
         RunStatus::Running.code(),
-        bytes_total
+        bytes_total,
+        track_code(track)
     ])?;
     Ok(())
+}
+
+/// Colonne `track` de `runs` : « aucune piste » vaut -1.
+fn track_code(track: Option<u32>) -> i64 {
+    track.map_or(-1, i64::from)
 }
 
 /// Avancement de `run` (sans effet si la ligne n'existe plus).
@@ -198,13 +229,13 @@ pub(crate) fn end(tx: &Transaction<'_>, run: RunId, status: RunStatus) -> rusqli
     Ok(())
 }
 
-/// Analyse courante validée du genre `kind`.
-pub(crate) fn info(c: &Connection, kind: RunKind) -> rusqlite::Result<Option<RunInfo>> {
+/// Analyse courante validée de `key`.
+pub(crate) fn info(c: &Connection, (kind, track): RunKey) -> rusqlite::Result<Option<RunInfo>> {
     c.prepare_cached(
-        "SELECT run, config, status, bytes_done, bytes_total FROM runs WHERE kind = ?1
-         ORDER BY run DESC LIMIT 1",
+        "SELECT run, config, status, bytes_done, bytes_total FROM runs
+         WHERE kind = ?1 AND track = ?2 ORDER BY run DESC LIMIT 1",
     )?
-    .query_row([kind.code()], |r| {
+    .query_row([kind.code(), track_code(track)], |r| {
         Ok(RunInfo {
             run: r.get(0)?,
             kind,
@@ -232,23 +263,40 @@ mod tests {
         let mut l = LiveRuns::default();
         assert!(l.is_live(0));
         assert!(!l.is_live(1));
-        assert_eq!(l.begin(RunKind::Tr, 1), Some(0));
-        assert_eq!(l.begin(RunKind::Bitrate, 2), Some(0));
+        assert_eq!(l.begin((RunKind::Tr, None), 1), Some(0));
+        assert_eq!(l.begin((RunKind::Bitrate, None), 2), Some(0));
         assert!(l.is_live(1) && l.is_live(2));
         // Deux commencements concurrents arrivés à l'envers : le plus récent l'emporte.
-        assert_eq!(l.begin(RunKind::Tr, 4), Some(1));
-        assert_eq!(l.begin(RunKind::Tr, 3), None);
+        assert_eq!(l.begin((RunKind::Tr, None), 4), Some(1));
+        assert_eq!(l.begin((RunKind::Tr, None), 3), None);
         assert!(l.is_live(4) && !l.is_live(3) && !l.is_live(1));
         // Lots TR et de débits : analyse courante de leur genre seulement.
         assert!(l.is_live_as(4, RunKind::Tr) && l.is_live_as(2, RunKind::Bitrate));
         assert!(!l.is_live_as(0, RunKind::Tr) && !l.is_live_as(0, RunKind::Bitrate));
         assert!(!l.is_live_as(2, RunKind::Tr) && !l.is_live_as(4, RunKind::Bitrate));
         assert!(!l.is_live_as(1, RunKind::Tr));
-        // Contrôle du manifeste : 4e emplacement, indépendant des autres.
-        assert_eq!(l.begin(RunKind::Manifest, 5), Some(0));
+        // Contrôle du manifeste : indépendant des autres.
+        assert_eq!(l.begin((RunKind::Manifest, None), 5), Some(0));
         assert!(l.is_live(5) && l.is_live_as(5, RunKind::Manifest));
         assert!(l.is_live(4) && l.is_live(2));
         assert_eq!(RunKind::Manifest.code(), 3);
+    }
+
+    #[test]
+    fn track_runs_do_not_replace_each_other() {
+        let mut l = LiveRuns::default();
+        let timing = |track| (RunKind::Timing, Some(track));
+        assert_eq!(l.begin(timing(1), 1), Some(0));
+        assert_eq!(l.begin(timing(2), 2), Some(0));
+        assert_eq!(l.begin((RunKind::Buffers, Some(1)), 3), Some(0));
+        assert_eq!(l.begin(timing(1), 4), Some(1));
+        assert!(!l.is_live(1));
+        assert!(l.is_live_as(2, RunKind::Timing) && l.is_live_as(3, RunKind::Buffers));
+        assert_eq!(l.current(timing(1)), Some(4));
+        assert_eq!(l.current((RunKind::Timing, None)), None);
+        let mut runs = l.of_tracks();
+        runs.sort_unstable();
+        assert_eq!(runs, [2, 3, 4]);
     }
 
     #[test]
@@ -274,7 +322,7 @@ mod tests {
             [],
         )
         .unwrap();
-        assert!(info(&c, RunKind::Tr).is_err());
-        assert_eq!(info(&c, RunKind::Bitrate).unwrap(), None);
+        assert!(info(&c, (RunKind::Tr, None)).is_err());
+        assert_eq!(info(&c, (RunKind::Bitrate, None)).unwrap(), None);
     }
 }

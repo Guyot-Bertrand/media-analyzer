@@ -638,9 +638,9 @@ fn fraction(done: u64, total: u64) -> f32 {
 /// Analyses de la base vues par le contrat.
 fn run_refs(runs: &[(ma_store::RunKind, u32)]) -> Vec<RunRef> {
     runs.iter()
-        .map(|&(kind, run)| RunRef {
-            kind: convert::analysis_kind(kind),
-            run,
+        .filter_map(|&(kind, run)| {
+            let kind = convert::analysis_kind(kind)?;
+            Some(RunRef { kind, run })
         })
         .collect()
 }

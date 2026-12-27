@@ -121,7 +121,7 @@ pub(crate) fn counts_view(c: MessageCounts, runs: Vec<u32>) -> ReportCounts {
     }
 }
 
-/// Analyses courantes : l'indexation (0) et l'analyse courante de chaque genre.
+/// Analyses courantes : l'indexation (0), l'analyse courante de chaque genre, et celles des pistes.
 pub(crate) fn current_runs(store: &Store) -> Vec<u32> {
     let mut runs: Vec<u32> = std::iter::once(0)
         .chain(
@@ -134,6 +134,7 @@ pub(crate) fn current_runs(store: &Store) -> Vec<u32> {
             .into_iter()
             .filter_map(|k| store.current_run(k)),
         )
+        .chain(store.current_track_runs())
         .collect();
     runs.sort_unstable();
     runs.dedup();
