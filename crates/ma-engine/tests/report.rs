@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -21,6 +21,7 @@ use ma_engine::api::{
 use ma_engine::{Engine, TestHooks};
 use ma_store::ReadLane;
 use ma_testkit::{corpus_file, manifest};
+use ma_trace::covers;
 
 fn open_indexed(t: &TestEngine, name: &str) -> SessionId {
     let s = t.open(&corpus_file(name), None);
@@ -1068,6 +1069,107 @@ fn report_message_after_the_last_frame_start_is_in_the_last_frame() {
         assert_eq!((frame.video, frame.decode_idx), (video, last), "{row:?}");
         assert_eq!(target(&t, s, row.seq), Some(frame), "{row:?}");
     }
+}
+
+/// `ts_two_videos` sans un paquet de la piste audio, un de la 1re vidéo et un de la 2e.
+fn two_videos_with_gaps(dir: &Path) -> std::path::PathBuf {
+    let data = std::fs::read(corpus_file("ts_two_videos")).expect("ts_two_videos");
+    let packets = data.as_chunks::<188>().0;
+    let pid = |p: &[u8; 188]| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
+    let middle = |of: u16| {
+        let at = packets.iter().enumerate().filter(|(_, p)| pid(p) == of);
+        // Milieu d'un PES : ni début d'image, ni point d'accès.
+        let at: Vec<_> = at
+            .filter(|(_, p)| p[1] & 0x40 == 0)
+            .map(|(i, _)| i)
+            .collect();
+        at[at.len() / 2]
+    };
+    let gone = [0x100, 0x101, 0x110].map(middle);
+    let kept = packets.iter().enumerate();
+    let out: Vec<u8> = kept
+        .filter(|(i, _)| !gone.contains(i))
+        .flat_map(|(_, p)| *p)
+        .collect();
+    let path = dir.join("two_videos_gaps.ts");
+    std::fs::write(&path, out).expect("écriture");
+    path
+}
+
+/// Images des lignes, par `seq`.
+fn frames_of(rows: &[ReportRow]) -> BTreeMap<u64, Option<(u32, u32)>> {
+    rows.iter()
+        .map(|r| (r.seq, r.frame.map(|f| (f.video, f.decode_idx))))
+        .collect()
+}
+
+/// La vidéo choisie situe les messages de son programme qui ne sont à aucune vidéo ; ceux d'une
+/// vidéo restent sur elle (ceux de la vidéo choisie y viennent, s'ils n'ont qu'une position), et
+/// `report_of_frame` suit la même règle.
+#[covers("RPT.VIDEO.01")]
+#[test]
+fn selected_video_locates_messages() {
+    let dir = tempfile::tempdir().expect("dossier");
+    let path = two_videos_with_gaps(dir.path());
+    let t = engine_with_ffmpeg();
+    let s = t.open(&path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    wait_index(&t, &t.rx);
+    analyse(&t, s, &[AnalysisKind::Tr101290, AnalysisKind::Syntax]);
+    let before = all_rows(&t, s, &ReportFilter::default());
+    let media = t.test_media(s).expect("média");
+    t.select_video(s, 0x110).expect("vidéo choisie");
+    let after = all_rows(&t, s, &ReportFilter::default());
+    let (old, new) = (frames_of(&before), frames_of(&after));
+    let start = |i: u32| {
+        let info = media.frame_info(0x110, i).expect("détail");
+        info.map(|f| f.offset)
+    };
+    let (mut moved, mut own) = (0, 0);
+    for r in &after {
+        let own_pid = r.pid.filter(|_| r.family != FamilyName::Tr101290);
+        let at_home = old[&r.seq].is_some_and(|f| own_pid.map(u32::from) == Some(f.0));
+        if at_home {
+            assert_eq!(new[&r.seq], old[&r.seq], "{r:?}");
+            own += 1;
+            continue;
+        }
+        let Some((video, _)) = old[&r.seq] else {
+            continue;
+        };
+        assert_eq!(video, 0x100, "vidéo par défaut du programme");
+        let (Some(offset), Some((video, i))) = (r.offset, new[&r.seq]) else {
+            continue;
+        };
+        assert_eq!(video, 0x110, "{r:?}");
+        assert!(start(i).is_some_and(|o| o <= offset), "{r:?}");
+        assert!(start(i + 1).is_none_or(|o| offset < o), "{r:?}");
+        assert_eq!(
+            target(&t, s, r.seq).map(|f| (f.video, f.decode_idx)),
+            Some((0x110, i))
+        );
+        moved += 1;
+    }
+    assert!(moved > 0 && own > 0, "{after:#?}");
+    let frames: BTreeSet<_> = new.values().flatten().copied().collect();
+    for (video, decode_idx) in frames.into_iter().filter(|f| f.0 == 0x110) {
+        let of = value(
+            &t,
+            s,
+            t.report_of_frame(s, video, decode_idx, MAX_PAGE),
+            JobResult::into_report_of_frame,
+        );
+        let got: Vec<u64> = of.rows.iter().map(|r| r.seq).collect();
+        let want: Vec<u64> = new
+            .iter()
+            .filter(|(_, f)| **f == Some((video, decode_idx)))
+            .map(|(seq, _)| *seq)
+            .collect();
+        assert_eq!(got, want, "image {decode_idx} de {video}");
+    }
+    t.select_video(s, 0x100).expect("vidéo choisie");
+    let back = all_rows(&t, s, &ReportFilter::default());
+    assert_eq!(frames_of(&back), old);
 }
 
 /// Borne de l'espace de travail atteinte pendant l'indexation d'un TS (WORK.MAX.01, M8a

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use ma_core::facts::FactId;
 use ma_core::{Family, Message, MessageSink, MsgDef, Severity};
 use ma_store::{
-    MessageFilter, PageFrom, RunKind, Store, StoreOptions, UnjudgedRow, Verdict, VerdictRow,
-    Workspace,
+    MeasuredRow, MessageFilter, PageFrom, RunKind, Store, StoreOptions, UnjudgedRow, Verdict,
+    VerdictRow, Workspace,
 };
 
 const LEVEL: MsgDef = MsgDef {
@@ -45,14 +45,20 @@ fn verdict(seq: u32, severity: Severity, count: u64) -> Verdict {
     }
 }
 
-fn row(seq: u32, severity: Severity, count: u64, first_message: Option<u64>) -> VerdictRow {
+fn row(
+    seq: u32,
+    severity: Severity,
+    (count, messages): (u64, u64),
+    first: Option<u64>,
+) -> VerdictRow {
     VerdictRow {
         seq,
         fact: Some(FactId::Level),
         rule: LEVEL.id.to_owned(),
         severity,
         count,
-        first_message,
+        messages,
+        first_message: first,
     }
 }
 
@@ -82,9 +88,9 @@ fn verdicts_add_up_and_cite_their_message() {
     sink.flush().unwrap();
     let lone = VerdictRow {
         fact: None,
-        ..row(0, Severity::Info, 2, None)
+        ..row(0, Severity::Info, (2, 0), None)
     };
-    let all = [lone, row(1, Severity::Error, 42, Some(1))];
+    let all = [lone, row(1, Severity::Error, (42, 2), Some(1))];
     assert_eq!(s.verdicts(run, 0x100).unwrap(), all);
     assert_eq!(s.verdicts(run, 7).unwrap().len(), 1);
     assert_eq!(s.verdicts(run, 8).unwrap(), []);
@@ -103,8 +109,8 @@ fn muted_message_keeps_its_verdict() {
     sink.push_with(message(), verdict(1, Severity::Error, 1));
     sink.flush().unwrap();
     let all = [
-        row(0, Severity::Error, 1, Some(0)),
-        row(1, Severity::Error, 1, None),
+        row(0, Severity::Error, (1, 1), Some(0)),
+        row(1, Severity::Error, (1, 1), None),
     ];
     assert_eq!(s.verdicts(run, 0x100).unwrap(), all);
 }
@@ -137,6 +143,7 @@ fn a_new_run_replaces_the_verdicts() {
     let mut late = s.message_sink_in(old);
     late.push_with(message(), verdict(0, Severity::Error, 1));
     late.unjudged(0x100, 0, LEVEL.id, "margin");
+    late.measured(0x100, MeasuredRow::default());
     late.flush().unwrap();
     let new = begin(&s);
     late.push_with(message(), verdict(1, Severity::Error, 1));
@@ -145,7 +152,29 @@ fn a_new_run_replaces_the_verdicts() {
     for run in [old, new] {
         assert_eq!(s.verdicts(run, 0x100).unwrap(), []);
         assert_eq!(s.unjudged(run, 0x100).unwrap(), []);
+        assert_eq!(s.measured(run, 0x100, 0).unwrap(), None);
     }
+}
+
+/// Les valeurs mesurées d'une séquence se complètent.
+#[test]
+fn measured_values_add_up() {
+    let (_w, s) = store(None);
+    let run = begin(&s);
+    let mut sink = s.message_sink_in(run);
+    let row = |max_bps, rap_max| MeasuredRow {
+        seq: 3,
+        max_bps,
+        rap_max,
+        rap_mean: rap_max,
+    };
+    sink.measured(7, row(Some(8_000_000), None));
+    sink.measured(7, row(None, Some(90_000)));
+    sink.flush().unwrap();
+    let both = row(Some(8_000_000), Some(90_000));
+    assert_eq!(s.measured(run, 7, 3).unwrap(), Some(both));
+    assert_eq!(s.measured(run, 7, 2).unwrap(), None);
+    assert_eq!(s.measured(run, 8, 3).unwrap(), None);
 }
 
 /// Un lot de verdicts sans message part aussi quand il est plein.

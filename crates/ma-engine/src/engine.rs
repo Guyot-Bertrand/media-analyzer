@@ -2997,6 +2997,8 @@ impl Engine {
     }
 
     /// Rend `video` piste montrée de la session (`FileInfo::video`) ; la réponse cite la session.
+    /// Elle situe désormais les messages de son programme qui ne sont à aucune vidéo (RPT.VIDEO.01) :
+    /// les images du rapport et des occurrences TR 101 290 sont à relire.
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`.
@@ -3574,6 +3576,7 @@ impl Engine {
                     .unwrap_or_else(|| self.core.settings.get().ui.language.locale());
                 let job = export::ExportJob {
                     media,
+                    video: s.lock().video,
                     file: s.path.to_string_lossy().into_owned(),
                     export: req,
                     locale,
@@ -3761,14 +3764,15 @@ impl Engine {
         limit: u32,
     ) -> Result<Reply<ReportPage>, ApiError> {
         let reply = report::check_limit(limit)
-            .and_then(|()| self.session_media(session))
-            .and_then(|media| {
+            .and_then(|()| self.session_and_media(session))
+            .and_then(|(s, media)| {
+                let chosen = s.lock().video;
                 self.core.sched.query_api(
                     session,
                     "report_page",
                     |value| JobResult::ReportPage { value },
                     JobResult::into_report_page,
-                    move |_ctx| report::page(media.as_ref(), &filter, from, limit),
+                    move |_ctx| report::page(media.as_ref(), &filter, from, limit, chosen),
                 )
             });
         self.still_open(session)?;
@@ -3868,13 +3872,14 @@ impl Engine {
         session: SessionId,
         seq: u64,
     ) -> Result<Reply<Option<FrameRef>>, ApiError> {
-        let reply = self.session_media(session).and_then(|media| {
+        let reply = self.session_and_media(session).and_then(|(s, media)| {
+            let chosen = s.lock().video;
             self.core.sched.query_api(
                 session,
                 "report_target",
                 |value| JobResult::ReportTarget { value },
                 JobResult::into_report_target,
-                move |_ctx| report::target(media.as_ref(), seq),
+                move |_ctx| report::target(media.as_ref(), seq, chosen),
             )
         });
         self.still_open(session)?;

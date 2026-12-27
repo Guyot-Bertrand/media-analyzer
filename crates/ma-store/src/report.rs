@@ -63,7 +63,7 @@ use crate::error::StoreError;
 use crate::runs::RunId;
 use crate::search;
 use crate::store::{Store, StoredMessage, TextRenderer};
-use crate::verdicts::{Unjudged, Verdict, VerdictBatch};
+use crate::verdicts::{MeasuredRow, Unjudged, Verdict, VerdictBatch};
 
 /// Messages par lot envoyé à l'écrivain par [`StoreSink`].
 pub const MESSAGE_BATCH: usize = 1_024;
@@ -242,9 +242,7 @@ impl StoreSink {
     }
 
     fn send_if_full(&mut self) {
-        let v = &self.verdicts;
-        let longest = self.batch.len().max(v.verdicts.len()).max(v.unjudged.len());
-        if longest >= MESSAGE_BATCH {
+        if self.batch.len().max(self.verdicts.longest()) >= MESSAGE_BATCH {
             // Erreur gardée par le magasin (écrivain arrêté, base supprimée).
             let _ = self.send();
         }
@@ -271,6 +269,12 @@ impl StoreSink {
             rule,
             why,
         });
+        self.send_if_full();
+    }
+
+    /// Valeurs mesurées dans la séquence `m.seq` de la piste `track`.
+    pub fn measured(&mut self, track: u32, m: MeasuredRow) {
+        self.verdicts.measured.push((track, m));
         self.send_if_full();
     }
 
@@ -1129,7 +1133,7 @@ pub(crate) fn messages_at(
 /// - sans `decode_idx`, situés par leur position dans `span` (`[début, fin)`, fin `None` : sans
 ///   borne), dans un programme de `programs` (même règle).
 ///
-/// `programs` vide : la première voie seule.
+/// `programs` et `placed` vides : la première voie seule.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FrameScope {
     pub decode_idx: u32,
@@ -1142,6 +1146,11 @@ pub struct FrameScope {
     pub video_pids: Vec<u16>,
     /// Positions situées dans l'image.
     pub span: Option<(u64, Option<u64>)>,
+    /// Programmes de la piste dont une autre vidéo est celle par défaut, et les PID rangés dans ces
+    /// programmes : leurs messages qui ne sont à aucune autre vidéo sont situés par leur position dans
+    /// `span`, le `decode_idx` de ceux d'un autre PID étant celui d'une image de l'autre vidéo.
+    pub placed: Vec<u16>,
+    pub placed_pids: Vec<u16>,
 }
 
 /// `n` marques de paramètre (`?, ?, …`).
@@ -1174,41 +1183,57 @@ pub(crate) fn frame_query(
         "(decode_idx = ? AND messages.pid IS NULL)"
     };
     let mut ways = vec![own.to_owned()];
-    if !scope.programs.is_empty() {
-        let programs = || scope.programs.iter().map(|&p| Value::from(i64::from(p)));
-        let program_pids = || {
-            scope
-                .program_pids
-                .iter()
-                .map(|&p| Value::from(i64::from(p)))
-        };
-        let mut in_program = format!("messages.program IN ({})", marks(scope.programs.len()));
-        if !scope.program_pids.is_empty() {
-            in_program = format!(
-                "({in_program} OR (messages.program IS NULL AND messages.pid IN ({})))",
-                marks(scope.program_pids.len())
+    let int = |&v: &u16| Value::from(i64::from(v));
+    // Message d'un des programmes : le sien, sinon celui de son PID.
+    let within = |programs: &[u16], pids: &[u16]| {
+        let mut sql = format!("messages.program IN ({})", marks(programs.len()));
+        if !pids.is_empty() {
+            sql = format!(
+                "({sql} OR (messages.program IS NULL AND messages.pid IN ({})))",
+                marks(pids.len())
             );
         }
-        let in_program_args = || programs().chain(program_pids());
+        let args: Vec<Value> = programs.iter().chain(pids).map(int).collect();
+        (sql, args)
+    };
+    let span = scope.span.map(|(from, to)| {
+        let mut args = vec![clamp_i64(from)];
+        let to = to.map_or("", |t| {
+            args.push(clamp_i64(t));
+            " AND messages.offset < ?"
+        });
+        (format!("messages.offset >= ?{to}"), args)
+    });
+    let videos = marks(scope.video_pids.len());
+    if !scope.programs.is_empty() {
+        let (in_program, in_args) = within(&scope.programs, &scope.program_pids);
         args.extend([idx.into(), tr.into()]);
-        args.extend(scope.video_pids.iter().map(|&p| Value::from(i64::from(p))));
-        args.extend(in_program_args());
+        args.extend(scope.video_pids.iter().map(int));
+        args.extend(in_args.iter().cloned());
         ways.push(format!(
             "(decode_idx = ? AND (messages.family = ? OR messages.pid IS NULL \
-             OR messages.pid NOT IN ({})) AND {in_program})",
-            marks(scope.video_pids.len())
+             OR messages.pid NOT IN ({videos})) AND {in_program})"
         ));
-        if let Some((from, to)) = scope.span {
-            args.push(clamp_i64(from));
-            let to = to.map_or_else(String::new, |t| {
-                args.push(clamp_i64(t));
-                " AND messages.offset < ?".to_owned()
-            });
-            args.extend(in_program_args());
+        if let Some((within_span, span_args)) = &span {
+            args.extend(span_args.iter().cloned());
+            args.extend(in_args);
             ways.push(format!(
-                "(decode_idx IS NULL AND messages.offset >= ?{to} AND {in_program})"
+                "(decode_idx IS NULL AND {within_span} AND {in_program})"
             ));
         }
+    }
+    if let (false, Some((within_span, span_args))) = (scope.placed.is_empty(), span) {
+        let (in_program, in_args) = within(&scope.placed, &scope.placed_pids);
+        args.extend(span_args);
+        args.push(tr.into());
+        args.extend(scope.video_pids.iter().map(int));
+        args.push(scope.pid.map_or(Value::Null, |p| i64::from(p).into()));
+        args.extend(in_args);
+        ways.push(format!(
+            "({within_span} AND (messages.family = ? OR messages.pid IS NULL \
+             OR messages.pid NOT IN ({videos}) OR (decode_idx IS NULL AND messages.pid = ?)) \
+             AND {in_program})"
+        ));
     }
     w.clauses.push(format!("({})", ways.join(" OR ")));
     w.args.extend(args);

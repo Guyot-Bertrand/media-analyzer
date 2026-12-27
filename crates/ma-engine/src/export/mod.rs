@@ -44,6 +44,8 @@ pub(crate) const CANCEL_EVERY_ROWS: usize = 256;
 /// du texte (résolue à la demande : réglages si absente).
 pub(crate) struct ExportJob {
     pub media: Arc<dyn MediaFile>,
+    /// Vidéo choisie de la session à la demande.
+    pub video: Option<u32>,
     pub file: String,
     pub export: ReportExport,
     pub locale: Locale,
@@ -245,7 +247,7 @@ pub(crate) fn run(
             Format::Text(t)
         }
     };
-    let mut locator = Locator::on(job.media.as_ref(), ReadLane::Analysis);
+    let mut locator = Locator::on(job.media.as_ref(), ReadLane::Analysis, job.video);
     pages(
         &sink,
         total,

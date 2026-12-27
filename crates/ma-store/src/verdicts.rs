@@ -5,6 +5,8 @@
 //!   `severity` est la pire gravité constatée, `count` toutes les occurrences, `first_message` le
 //!   `seq` du premier message **enregistré** de la ligne (`NULL` s'il est en sourdine, ou si la
 //!   ligne n'en a pas). Un verdict ne dépend donc jamais de la sourdine du rapport ;
+//!   `messages` compte ceux de la ligne, enregistrés ou en sourdine ;
+//! - `measured` : une ligne par `(run, track, seq)` dont une valeur a été mesurée ;
 //! - `unjudged` : une ligne par `(run, track, seq, rule, why)`. Une règle qui y est et qui n'a pas
 //!   de verdict n'est **pas** tenue pour autant.
 //!
@@ -13,7 +15,7 @@
 
 use ma_core::Severity;
 use ma_core::facts::FactId;
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::report::{severity_code, severity_of};
 use crate::runs::RunId;
@@ -42,8 +44,22 @@ pub struct VerdictRow {
     /// La pire de ses constats.
     pub severity: Severity,
     pub count: u64,
+    /// Messages, enregistrés ou en sourdine.
+    pub messages: u64,
     /// `seq` de son 1er message enregistré ; `None` : tous en sourdine.
     pub first_message: Option<u64>,
+}
+
+/// Valeurs mesurées dans une séquence ; `None` : pas mesurable.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MeasuredRow {
+    /// Rang de la séquence.
+    pub seq: u32,
+    /// Débit le plus haut sur une seconde, en bits par seconde.
+    pub max_bps: Option<u64>,
+    /// Intervalles entre points d'accès, en 90 kHz : le plus long, la moyenne.
+    pub rap_max: Option<u64>,
+    pub rap_mean: Option<u64>,
 }
 
 /// Règle non jugée dans une séquence.
@@ -70,11 +86,19 @@ pub(crate) struct Unjudged {
 pub(crate) struct VerdictBatch {
     pub verdicts: Vec<(Option<usize>, Verdict)>,
     pub unjudged: Vec<Unjudged>,
+    /// Avec leur piste.
+    pub measured: Vec<(u32, MeasuredRow)>,
 }
 
 impl VerdictBatch {
     pub fn is_empty(&self) -> bool {
-        self.verdicts.is_empty() && self.unjudged.is_empty()
+        self.verdicts.is_empty() && self.unjudged.is_empty() && self.measured.is_empty()
+    }
+
+    /// Longueur de sa plus longue liste.
+    pub fn longest(&self) -> usize {
+        let verdicts = self.verdicts.len().max(self.unjudged.len());
+        verdicts.max(self.measured.len())
     }
 }
 
@@ -86,11 +110,12 @@ pub(crate) fn insert(
     seqs: &[Option<u64>],
 ) -> rusqlite::Result<u64> {
     let mut st = tx.prepare_cached(
-        "INSERT INTO verdicts(run, track, seq, fact, rule, severity, count, first_message)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        "INSERT INTO verdicts(run, track, seq, fact, rule, severity, count, messages, first_message)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(run, track, seq, fact, rule) DO UPDATE SET
              severity = min(severity, excluded.severity),
              count = count + excluded.count,
+             messages = messages + excluded.messages,
              first_message = coalesce(first_message, excluded.first_message)",
     )?;
     for (message, v) in &batch.verdicts {
@@ -102,6 +127,7 @@ pub(crate) fn insert(
             v.rule,
             severity_code(v.severity),
             v.count,
+            i64::from(message.is_some()),
             message.and_then(|i| seqs.get(i).copied().flatten()),
         ])?;
     }
@@ -111,7 +137,18 @@ pub(crate) fn insert(
     for u in &batch.unjudged {
         st.execute(params![run, u.track, u.seq, u.rule, u.why])?;
     }
-    Ok((batch.verdicts.len() + batch.unjudged.len()) as u64)
+    let mut st = tx.prepare_cached(
+        "INSERT INTO measured(run, track, seq, max_bps, rap_max, rap_mean)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(run, track, seq) DO UPDATE SET
+             max_bps = coalesce(excluded.max_bps, max_bps),
+             rap_max = coalesce(excluded.rap_max, rap_max),
+             rap_mean = coalesce(excluded.rap_mean, rap_mean)",
+    )?;
+    for (track, m) in &batch.measured {
+        st.execute(params![run, track, m.seq, m.max_bps, m.rap_max, m.rap_mean])?;
+    }
+    Ok((batch.verdicts.len() + batch.unjudged.len() + batch.measured.len()) as u64)
 }
 
 /// Verdicts de la piste, par séquence, fait (« aucun » d'abord) et règle.
@@ -121,7 +158,7 @@ pub(crate) fn verdicts(
     track: u32,
 ) -> rusqlite::Result<Vec<VerdictRow>> {
     c.prepare_cached(
-        "SELECT seq, fact, rule, severity, count, first_message FROM verdicts
+        "SELECT seq, fact, rule, severity, count, messages, first_message FROM verdicts
          WHERE run = ?1 AND track = ?2 ORDER BY seq, fact, rule",
     )?
     .query_map([run, track], |r| {
@@ -134,7 +171,8 @@ pub(crate) fn verdicts(
             severity: severity_of(severity)
                 .ok_or(rusqlite::Error::IntegralValueOutOfRange(3, severity))?,
             count: r.get(4)?,
-            first_message: r.get(5)?,
+            messages: r.get(5)?,
+            first_message: r.get(6)?,
         })
     })?
     .collect()
@@ -158,4 +196,25 @@ pub(crate) fn unjudged(
         })
     })?
     .collect()
+}
+
+/// Valeurs mesurées de la séquence `seq` de la piste.
+pub(crate) fn measured(
+    c: &Connection,
+    run: RunId,
+    (track, seq): (u32, u32),
+) -> rusqlite::Result<Option<MeasuredRow>> {
+    c.prepare_cached(
+        "SELECT max_bps, rap_max, rap_mean FROM measured
+         WHERE run = ?1 AND track = ?2 AND seq = ?3",
+    )?
+    .query_row([run, track, seq], |r| {
+        Ok(MeasuredRow {
+            seq,
+            max_bps: r.get(0)?,
+            rap_max: r.get(1)?,
+            rap_mean: r.get(2)?,
+        })
+    })
+    .optional()
 }

@@ -82,7 +82,7 @@ pub use tr::{
     TrSummaryRow,
 };
 pub use units::{MAX_UNIT_TICKS, PcrRow, TrackRow, Untimed};
-pub use verdicts::{UnjudgedRow, Verdict, VerdictRow};
+pub use verdicts::{MeasuredRow, UnjudgedRow, Verdict, VerdictRow};
 pub use workspace::{
     CleanupReport, DEFAULT_MAX_BYTES, Disk, TempWorkspace, WORK_DIR_ENV, Workspace, WorkspaceUsage,
     default_work_dir, free_disk_bytes, is_remote_fs_type, path_is_on_remote_fs,

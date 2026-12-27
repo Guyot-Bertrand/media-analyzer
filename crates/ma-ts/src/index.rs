@@ -1376,7 +1376,7 @@ impl TsIndex {
         offset: u64,
         all_published: bool,
     ) -> Result<FrameLookup, StoreError> {
-        let (pid, published) = {
+        let pid = {
             let sh = self.read();
             let Some(pid) = sh.references.iter().find(|r| r.0 == program).map(|r| r.1) else {
                 // PMT vue (flux déclarés ou PCR_PID : une PMT non vue n'a ni l'un ni l'autre) et
@@ -1393,12 +1393,25 @@ impl TsIndex {
                     FrameLookup::Pending
                 });
             };
-            let published = sh
-                .videos
-                .iter()
-                .find(|v| v.pid == pid)
-                .map_or(0, VideoIndex::published);
-            (pid, published)
+            pid
+        };
+        self.frame_of(lane, pid, offset, all_published)
+    }
+
+    /// [`TsIndex::frame_at`] dans les images de la vidéo `pid`, quel que soit son programme.
+    /// `NoVideo` : pas une vidéo indexée.
+    ///
+    /// # Errors
+    /// Celles de [`TsIndex::frame_at`].
+    pub fn frame_of(
+        &self,
+        lane: ReadLane,
+        pid: u16,
+        offset: u64,
+        all_published: bool,
+    ) -> Result<FrameLookup, StoreError> {
+        let Some(published) = self.with_video(pid, VideoIndex::published) else {
+            return Ok(FrameLookup::NoVideo);
         };
         if published == 0 {
             return Ok(if all_published {
@@ -1475,13 +1488,13 @@ impl TsIndex {
         Ok(FrameLookup::Frame(frame))
     }
 
-    /// Positions que [`TsIndex::frame_at`] situe dans l'image `decode_idx` de la vidéo par
-    /// défaut du programme `program` : `[début, fin)`, `fin` étant le début de l'image
-    /// suivante, `None` (sans borne) pour la dernière image quand `all_published` (elle contient
-    /// tout ce qui la suit). Intervalle vide (`début == fin`) pour une image qui commence dans le
-    /// même paquet que la suivante (la position va à la dernière des deux). `None` : programme
-    /// sans vidéo par défaut, image pas publiée, ou dernière image publiée tant que
-    /// `all_published` est faux (sa fin n'est pas décidée : `frame_at` y répond `Pending`).
+    /// Positions que [`TsIndex::frame_of`] situe dans l'image `decode_idx` de la vidéo `pid` :
+    /// `[début, fin)`, `fin` étant le début de l'image suivante, `None` (sans borne) pour la
+    /// dernière image quand `all_published` (elle contient tout ce qui la suit). Intervalle vide
+    /// (`début == fin`) pour une image qui commence dans le même paquet que la suivante (la
+    /// position va à la dernière des deux). `None` : pas une vidéo indexée, image pas publiée, ou
+    /// dernière image publiée tant que `all_published` est faux (sa fin n'est pas décidée :
+    /// `frame_of` y répond `Pending`).
     ///
     /// # Errors
     /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`, `BadRowLength`,
@@ -1489,22 +1502,11 @@ impl TsIndex {
     pub fn frame_span(
         &self,
         lane: ReadLane,
-        program: u16,
+        pid: u16,
         decode_idx: u32,
         all_published: bool,
     ) -> Result<Option<(u64, Option<u64>)>, StoreError> {
-        let (pid, published) = {
-            let sh = self.read();
-            let Some(pid) = sh.references.iter().find(|r| r.0 == program).map(|r| r.1) else {
-                return Ok(None);
-            };
-            let published = sh
-                .videos
-                .iter()
-                .find(|v| v.pid == pid)
-                .map_or(0, VideoIndex::published);
-            (pid, published)
-        };
+        let published = self.with_video(pid, VideoIndex::published).unwrap_or(0);
         if decode_idx >= published {
             return Ok(None);
         }

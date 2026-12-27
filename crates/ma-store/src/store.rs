@@ -36,7 +36,7 @@ use crate::schema;
 use crate::search;
 use crate::tr::{self, PcrInfoRow, TrBatch, TrStateRow, TrSummaryRow};
 use crate::units::{self, PcrRow, TrackRow, Untimed};
-use crate::verdicts::{self, UnjudgedRow, VerdictBatch, VerdictRow};
+use crate::verdicts::{self, MeasuredRow, UnjudgedRow, VerdictBatch, VerdictRow};
 use crate::workspace::Workspace;
 use crate::writer::{self, Cmd, MAX_BATCH_ROWS, Shared, WRITE_QUEUE, WriterStats};
 
@@ -729,6 +729,22 @@ impl Store {
     /// `Discarded`, `Sqlite`.
     pub fn unjudged(&self, run: RunId, track: u32) -> Result<Vec<UnjudgedRow>, StoreError> {
         self.read(ReadLane::Query, |c| verdicts::unjudged(c, run, track))
+    }
+
+    /// Valeurs que l'analyse `run` a mesurées dans la séquence `seq` de la piste `track`. Voie des
+    /// requêtes.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn measured(
+        &self,
+        run: RunId,
+        track: u32,
+        seq: u32,
+    ) -> Result<Option<MeasuredRow>, StoreError> {
+        self.read(ReadLane::Query, |c| {
+            verdicts::measured(c, run, (track, seq))
+        })
     }
 
     /// Jeux de l'entrée `decode_idx` de la piste `track`, sur la voie `lane` (une lecture) :
@@ -1899,8 +1915,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text("24".into()));
-        assert_eq!(schema::SCHEMA_VERSION, "24");
+        assert_eq!(version, Value::Text("25".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "25");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));
@@ -1933,6 +1949,7 @@ mod tests {
                 "br_totals",
                 "events",
                 "frames",
+                "measured",
                 "message_counts",
                 "message_marks",
                 "messages",
@@ -2131,12 +2148,22 @@ mod tests {
             program_pids: vec![0x100, 0x101, 0x1000],
             video_pids: vec![0x100],
             span: Some((1_000, Some(2_000))),
+            ..own.clone()
+        };
+        // Vidéo choisie qui n'est pas celle par défaut.
+        let placed = report::FrameScope {
+            placed: vec![1],
+            placed_pids: vec![0x100, 0x101, 0x1000],
+            video_pids: vec![0x100, 0x200],
+            span: Some((1_000, Some(2_000))),
             ..own
         };
-        let p = plan(&all);
-        assert!(p.contains("messages_frame"), "{p}");
-        assert!(p.contains("messages_span"), "{p}");
-        assert!(!p.contains("SCAN messages"), "{p}");
+        for scope in [&all, &placed] {
+            let p = plan(scope);
+            assert!(p.contains("messages_frame"), "{p}");
+            assert!(p.contains("messages_span"), "{p}");
+            assert!(!p.contains("SCAN messages"), "{p}");
+        }
         // Arguments liés (revue finale M6a R-m3) : une autre image, une autre position, d'autres
         // PID en même nombre donnent le même texte de requête (une seule entrée du cache).
         let sql = |scope: &report::FrameScope| {
@@ -2151,6 +2178,7 @@ mod tests {
             program_pids: vec![0x300, 0x301, 0x1001],
             video_pids: vec![0x300],
             span: Some((80_000, Some(90_000))),
+            ..report::FrameScope::default()
         };
         assert_eq!(sql(&all), sql(&moved));
     }

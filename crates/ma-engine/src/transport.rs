@@ -127,6 +127,8 @@ pub(crate) struct Snapshot {
     r: Reflected,
     /// `None` : tâche retirée (session fermée, ou fin lue et retirée au-delà de la borne).
     job_state: Option<JobState>,
+    /// Vidéo choisie de la session.
+    video: Option<u32>,
 }
 
 /// Analyse reflétée du genre `kind` de la session (verrou de la session tenu ; l'ordonnanceur
@@ -136,6 +138,7 @@ pub(crate) fn snapshot(sched: &Scheduler, d: &Data, kind: AnalysisKind) -> Optio
         kind,
         r,
         job_state: sched.job_state(r.job),
+        video: d.video,
     })
 }
 
@@ -236,13 +239,13 @@ pub(crate) fn dashboard(
                 .tr_states_on(lane, run)
                 .map_err(|e| convert::store_error(&e))?;
             let ts = media.ts_structure().map(|(s, _)| s);
-            let mut locator = report::Locator::on(media, lane);
+            let mut locator = report::Locator::on(media, lane, snap.video);
             let summary = store
                 .tr_summary_on(lane, run, pids)
                 .map_err(|e| convert::store_error(&e))?
                 .iter()
-                .map(|r| convert::summary_row(r, &mut |program, d| locator.occurrence(program, d)))
-                .collect();
+                .map(|r| convert::summary_row(r, &mut |o| locator.occurrence(o)))
+                .collect::<Result<_, _>>()?;
             (structure::current_states(rows, ts.as_ref()), summary)
         }
         None => (Vec::new(), Vec::new()),
@@ -432,7 +435,7 @@ pub(crate) fn bitrate_series(
             let rows = store
                 .bitrate_series(run, pids, points)
                 .map_err(|e| convert::store_error(&e))?;
-            let mut locator = report::Locator::new(media);
+            let mut locator = report::Locator::new(media, None);
             rows.iter()
                 .map(|p| {
                     let (frame, pending) = match video {
@@ -884,6 +887,7 @@ mod tests {
 
     fn snap(run: Option<u32>, job_state: Option<JobState>) -> Snapshot {
         Snapshot {
+            video: None,
             kind: AnalysisKind::Tr101290,
             r: Reflected {
                 run,
