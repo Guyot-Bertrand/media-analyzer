@@ -3,7 +3,8 @@
 //! sont levés.
 //!
 //! Tolérances : 704 × 576 et 704 × 480 (image active de 720) ; rapport d'image exact même par un autre
-//! SAR que celui du tableau ; 8 échantillons sur le 16:9 du HEVC ; 10 millionièmes sur la cadence.
+//! SAR que celui du tableau ; MPEG-2 à pixels carrés (`aspect_ratio_information` = 1, hors des codes
+//! de §5.1.3 et §5.2.3) si l'image a le bon rapport ; 8 échantillons sur le 16:9 du HEVC ; 10 millionièmes sur la cadence.
 
 use ma_core::facts::{FactId, FactUnit, PictureCoding, VideoFacts};
 use ma_core::{Chroma, Codec, Ratio, Scan};
@@ -409,6 +410,8 @@ struct Candidate {
     gaps: Vec<Gap>,
     /// Taille plus petite que le plein écran, seule condition qui reste à vérifier.
     smaller: bool,
+    /// Cadence non admise, ou non déclarée, tolérée car le flux peut contenir des images fixes.
+    still: bool,
 }
 
 fn list<T: Copy>(items: &[T], show: impl Fn(T) -> String) -> String {
@@ -523,21 +526,24 @@ fn avc(set: &Avc, f: &VideoFacts, still: bool) -> Candidate {
         let sizes = list(set.rows, |r| show_size(r.0));
         gaps.push(Gap::new("size", show_size(size), sizes, c.size));
     }
-    if !still {
-        match f.seq.frame_rate {
-            Some(r) => {
-                gaps.extend(rate_gap(pair(r), set.rates, c.rate));
-                if f.fixed_rate == Some(false) {
-                    gaps.push(Gap::new("fixed_frame_rate_flag", "0", "1", "§5.5.3.4"));
-                }
+    let mut pace = Vec::new();
+    match f.seq.frame_rate {
+        Some(r) => {
+            pace.extend(rate_gap(pair(r), set.rates, c.rate));
+            if f.fixed_rate == Some(false) {
+                pace.push(Gap::new("fixed_frame_rate_flag", "0", "1", "§5.5.3.4"));
             }
-            None => gaps.push(Gap::new(
-                "frame_rate",
-                "none",
-                list(set.rates, show_rate),
-                c.rate,
-            )),
         }
+        None => pace.push(Gap::new(
+            "frame_rate",
+            "none",
+            list(set.rates, show_rate),
+            c.rate,
+        )),
+    }
+    let still = still && !pace.is_empty();
+    if !still {
+        gaps.append(&mut pace);
     }
     if !declares_colour(f) {
         gaps.push(no_colour(c.colour));
@@ -546,6 +552,7 @@ fn avc(set: &Avc, f: &VideoFacts, still: bool) -> Candidate {
         name: set.name,
         gaps,
         smaller: false,
+        still,
     }
 }
 
@@ -591,6 +598,7 @@ fn mpeg2(set: &Mpeg2, f: &VideoFacts) -> Candidate {
         name: set.name,
         gaps,
         smaller: !hd && fits && !set.sizes.contains(&size),
+        still: false,
     }
 }
 
@@ -662,15 +670,16 @@ fn hevc(set: &Hevc, f: &VideoFacts, still: bool, whole: bool) -> Candidate {
     if interlaced && !(set.interlaced && size.1 == 1_080) {
         gaps.push(Gap::new("scan", "interlaced", "progressive", set.scan));
     }
-    if let Some(r) = f.seq.frame_rate
-        && !still
-    {
-        let rates = if interlaced {
-            RATE_HEVC_INTERLACED
-        } else {
-            RATE_HEVC
-        };
-        gaps.extend(rate_gap(pair(r), rates, c.rate));
+    let rates = if interlaced {
+        RATE_HEVC_INTERLACED
+    } else {
+        RATE_HEVC
+    };
+    let rate = f.seq.frame_rate;
+    let pace = rate.and_then(|r| rate_gap(pair(r), rates, c.rate));
+    let still = still && (rate.is_none() || pace.is_some());
+    if !still {
+        gaps.extend(pace);
     }
     if !declares_colour(f) {
         gaps.push(no_colour("§5.14.1.5.3"));
@@ -681,6 +690,7 @@ fn hevc(set: &Hevc, f: &VideoFacts, still: bool, whole: bool) -> Candidate {
         name: set.name,
         gaps,
         smaller: false,
+        still,
     }
 }
 
@@ -766,7 +776,13 @@ pub(crate) fn judge(f: &VideoFacts, declared: &Declared, sink: &mut Sink<'_>) {
             let still = d.avc.is_some_and(|d| d.still_present);
             AVC.iter().map(|s| avc(s, f, still)).collect()
         }
-        Codec::Mpeg2 => MPEG2.iter().map(|s| mpeg2(s, f)).collect(),
+        Codec::Mpeg2 => {
+            if f.seq.frame_rate.is_none() {
+                sink.log
+                    .not_judged(sequence, &rule::DVB_FORMAT, Why::NoRate);
+            }
+            MPEG2.iter().map(|s| mpeg2(s, f)).collect()
+        }
         Codec::Hevc => {
             let still = d.hevc.is_some_and(|d| d.still_present);
             let whole = d.hevc.is_none_or(|d| d.temporal_ids.is_none());
@@ -787,6 +803,16 @@ pub(crate) fn judge(f: &VideoFacts, declared: &Declared, sink: &mut Sink<'_>) {
                 .collect()
         }
     };
+    if sets
+        .iter()
+        .any(|s| s.gaps.is_empty() && !s.smaller && !s.still)
+    {
+        return;
+    }
+    if sets.iter().any(|s| s.still) {
+        sink.log
+            .not_judged(sequence, &rule::DVB_FORMAT, Why::StillPictures);
+    }
     if sets.iter().any(|s| s.gaps.is_empty() && !s.smaller) {
         return;
     }
@@ -881,16 +907,15 @@ fn signal(codec: Codec, f: &VideoFacts, sink: &mut Sink<'_>) {
         Codec::Hevc => ("hevc", "§5.14.1.5.4"),
         _ => ("h264", "§5.5.3.3"),
     };
-    let advised: u8 = if codec == Codec::Hevc && f.primaries == Some(9) {
-        2
-    } else {
-        0
+    // HEVC : un type n'est conseillé qu'en balayage progressif, pour BT.709 et BT.2020.
+    let advised: Option<u8> = match (codec, f.primaries, f.seq.scan) {
+        (Codec::H264, ..) | (_, Some(1), Scan::Progressive) => Some(0),
+        (_, Some(9), Scan::Progressive) => Some(2),
+        _ => None,
     };
     let reason = match f.chroma_loc {
         None => "absent",
-        // HEVC : type conseillé pour le balayage progressif seulement.
-        Some(_) if codec == Codec::Hevc && f.seq.scan == Scan::Interlaced => return,
-        Some(l) if l == (advised, advised) => return,
+        Some(l) if advised.is_none_or(|a| l == (a, a)) => return,
         Some(_) => "type",
     };
     let (top, bottom) = f.chroma_loc.unwrap_or_default();
@@ -902,7 +927,7 @@ fn signal(codec: Codec, f: &VideoFacts, sink: &mut Sink<'_>) {
             text(name),
             uint(top),
             uint(bottom),
-            uint(advised),
+            text(advised.map_or("none".to_owned(), |a| a.to_string())),
             text(EDITION),
             text(clause(section)),
         ],

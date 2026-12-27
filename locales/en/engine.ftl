@@ -1315,7 +1315,7 @@ vid-dvb-format = Format outside the DVB broadcast profiles, the closest being { 
         [none] picture or sample aspect ratio not declared, allowed: { $expected }
        *[other] picture or sample aspect ratio { $found }, allowed: { $expected }
     }
-   *[scan] interlaced scan, only allowed in HEVC HDTV with 1080 lines
+   *[scan] interlaced scan, only allowed in HEVC with 1080 lines, without HDR
 } ({ $clause }, { $edition }).
 vid-dvb-colour = { $reason ->
     [absent] Colour not described in the stream: DVB requires it to be signalled for this format ({ $nearest }). The receiver has to guess, and may show wrong colours
@@ -1327,6 +1327,9 @@ vid-dvb-chroma-loc = { $reason ->
     [absent] Chroma location not declared: DVB { $codec ->
         [hevc] requires
        *[h264] recommends
-    } signalling it (type { $advised } advised)
+    } signalling it{ $advised ->
+        [none] {""}
+       *[other] {" "}(type { $advised } advised)
+    }
    *[type] Chroma location of type { $top } (top field) and { $bottom } (bottom field): DVB recommends type { $advised }
 }. The receiver may shift colours slightly ({ $clause }, { $edition }).

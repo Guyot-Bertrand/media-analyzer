@@ -7,7 +7,9 @@
 //! elle clôt l'intervalle en cours, sans qu'aucune faute ne lui soit reprochée.
 //!
 //! **Intervalles** : en temps de décodage. La mesure s'arrête et repart à une perte, à une entrée
-//! illisible et à un saut des horodatages, où un point d'accès a pu disparaître.
+//! illisible et à un saut des horodatages, où un point d'accès a pu disparaître. Un saut annoncé,
+//! ou un pas bien plus long que le précédent ([`Pace`]) : la limite de 10 s de l'ordre de sortie est
+//! plus haute que les intervalles jugés ici.
 
 use ma_core::facts::{FactId, FactSource, VideoFacts};
 use ma_core::{Codec, RapKind};
@@ -45,6 +47,40 @@ struct Anchor {
     point: bool,
 }
 
+/// Pas des temps de décodage d'une entrée à la suivante, en 90 kHz.
+#[derive(Default)]
+struct Pace {
+    last: Option<i64>,
+    /// Entrées lues depuis `last`, celle-ci comprise.
+    entries: i64,
+    step: Option<i64>,
+}
+
+impl Pace {
+    /// Pas d'une image le plus long : DVB admet 23,976 images par seconde ou plus.
+    const LONGEST: i64 = 90_000;
+    /// Un pas plus long que tant de fois le précédent est un saut.
+    const FACTOR: i64 = 4;
+
+    /// L'entrée est-elle séparée de la précédente par plus qu'une durée d'image ? Une image sans
+    /// temps (PES de plusieurs images) compte dans le pas suivant.
+    fn breaks(&mut self, time: Option<i64>) -> bool {
+        self.entries += 1;
+        let Some(time) = time else { return false };
+        let entries = std::mem::take(&mut self.entries);
+        let Some(last) = self.last.replace(time) else {
+            return false;
+        };
+        let step = elapsed(last, time) / entries;
+        let limit = self.step.map_or(Pace::LONGEST, |s| {
+            s.saturating_mul(Pace::FACTOR).clamp(1, Pace::LONGEST)
+        });
+        let breaks = step > limit;
+        self.step = (!breaks && step > 0).then_some(step);
+        breaks
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Point {
     No,
@@ -58,6 +94,7 @@ pub(crate) struct Dvb {
     /// Ceux de la séquence en cours.
     pub descriptors: Declared,
     time: TimeBase,
+    pace: Pace,
     anchor: Option<Anchor>,
     last: Option<At>,
     /// Intervalles entre deux points d'accès : 1er début, somme et nombre.
@@ -79,6 +116,11 @@ pub(crate) struct Dvb {
     transfer: Option<FactTransfer>,
     /// Dernière valeur de la SEI `alternative_transfer_characteristics` à un point d'accès.
     alternative: Option<u8>,
+    /// Une coupure a pu emporter la dernière de ces SEI, exigée une seule fois à un passage au SDR
+    /// (§5.14.4.4.2.2.2) : la PMT ne suffit plus à dire que le flux est en HLG.
+    sei_lost: bool,
+    /// Dans la séquence : un point d'accès en transfert 14 que rien ne dit HLG ou SDR.
+    ambiguous: bool,
     /// Clause de l'intervalle MPEG-2.
     mpeg2_clause: &'static str,
 }
@@ -91,6 +133,7 @@ impl Dvb {
             codec: ctx.codec,
             descriptors: Declared::of(ctx),
             time: TimeBase::default(),
+            pace: Pace::default(),
             anchor: None,
             last: None,
             first: None,
@@ -105,12 +148,19 @@ impl Dvb {
             announced: false,
             transfer: None,
             alternative: None,
+            sei_lost: false,
+            ambiguous: false,
             mpeg2_clause: "ETSI TS 101 154 §5.1.7",
         }
     }
 
     pub fn open(&mut self, f: &VideoFacts, sink: &mut Sink<'_>) {
         self.transfer = f.transfer.map(|t| (t, f.source(FactId::Transfer)));
+        if self.transfer.is_none_or(|(t, _)| t != 14) {
+            // Un autre signal : ce que la SEI disait ne vaut plus pour la suite.
+            self.alternative = None;
+            self.sei_lost = false;
+        }
         if self.codec == Codec::Mpeg2 {
             self.mpeg2_clause = dvb_formats::mpeg2_rap_clause(f);
         }
@@ -124,12 +174,15 @@ impl Dvb {
         if self.sequences.last() != Some(&sequence) {
             self.sequences.push(sequence);
         }
-        let jump = self.time.jumps(au);
+        let time = au.dts.or(au.pts);
+        let jump = self.pace.breaks(time) | self.time.jumps(au);
         // Début d'image non lu, mais des jeux de paramètres reçus : peut-être un point d'accès. Sans
         // jeux dans l'entrée, ce n'en est pas un.
         let hidden = (e.broken || (e.units > 0 && e.start.is_none())) && e.sets != [false; 2];
         if sink.quiet || jump || hidden {
             self.stop(sink);
+            self.alternative = None;
+            self.sei_lost = true;
         }
         if sink.quiet || hidden {
             return;
@@ -143,7 +196,7 @@ impl Dvb {
             self.sure(au, e.start, sink);
         }
         // Sans DTS dans le PES, le temps de décodage est le PTS (H.222.0 §2.4.3.7).
-        let Some(time) = au.dts.or(au.pts) else {
+        let Some(time) = time else {
             if point != Point::No {
                 self.undated = true;
                 self.anchor = None;
@@ -235,9 +288,18 @@ impl Dvb {
             .is_some_and(|d| d.hdr_wcg_idc == 2);
         if let Some(v) = start.and_then(|s| s.alternative) {
             self.alternative = Some(v);
-        } else if let Some((14, field)) = self.transfer
-            && (self.alternative == Some(18) || (self.alternative.is_none() && hdr))
-        {
+            self.sei_lost = false;
+        } else if let Some((14, field)) = self.transfer {
+            match self.alternative {
+                Some(18) => {}
+                None if hdr && !self.sei_lost => {}
+                // Annoncé SDR par la dernière SEI.
+                Some(_) => return,
+                None => {
+                    self.ambiguous = true;
+                    return;
+                }
+            }
             sink.picture(&rule::DVB_HLG_SEI, "", || Detail {
                 fact: Some(FactId::Transfer),
                 field,
@@ -331,8 +393,19 @@ impl Dvb {
                 let rule = &rule::DVB_RAP_PARAMS;
                 sink.log.not_judged(sequence, rule, Why::NoAccessPoint);
             }
+            if self.codec == Codec::Hevc && self.transfer.is_some_and(|(t, _)| t == 14) {
+                let why = match (self.points, self.ambiguous) {
+                    (false, _) => Some(Why::NoAccessPoint),
+                    (true, true) => Some(Why::HlgOrSdr),
+                    _ => None,
+                };
+                if let Some(why) = why {
+                    sink.log.not_judged(sequence, &rule::DVB_HLG_SEI, why);
+                }
+            }
         }
         self.points = false;
+        self.ambiguous = false;
         self.indicated = false;
         self.announced = false;
     }

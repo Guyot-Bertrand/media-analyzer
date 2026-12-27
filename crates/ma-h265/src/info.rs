@@ -32,7 +32,8 @@ pub fn scan(sps: &Sps) -> Scan {
 
 /// Données de séquence du SPS (§7.4.3.2.1, §E.3.1) : taille rognée par la fenêtre de
 /// conformité, fréquence d'images `time_scale / num_units_in_tick` du VUI, sinon du VPS, divisée
-/// par deux si `field_seq_flag` = 1 (le tic est alors la durée d'une trame) ;
+/// par la durée d'une image en tics (`elemental_duration_in_tc_minus1` + 1 du HRD qui suit cette
+/// horloge), et encore par deux si `field_seq_flag` = 1 (le tic est alors la durée d'une trame) ;
 /// balayage d'après `general_progressive_source_flag` et `general_interlaced_source_flag`
 /// (`Unknown` si les deux ou aucun) ; SAR du VUI, DAR déduit. Projection de [`facts`].
 #[must_use]
@@ -89,6 +90,27 @@ fn vui_facts(f: &mut VideoFacts, v: &Vui) {
     f.chroma_loc = v.chroma_loc;
 }
 
+/// Cadence des images codées, puis des images affichées (deux trames codées si `field_seq_flag` = 1).
+fn rates(vui: Option<&Vui>, vps: Option<&Vps>) -> (Option<Ratio>, Option<Ratio>) {
+    // Une horloge et le HRD qui la suit.
+    let (timing, hrd) = match vui {
+        Some(v) if v.timing.is_some() => (v.timing, v.hrd.as_ref()),
+        _ => (vps.and_then(|v| v.timing), vps.and_then(|v| v.hrd.as_ref())),
+    };
+    // Sans cadence fixe déclarée, un tic par image.
+    let ticks = hrd
+        .filter(|h| h.complete)
+        .and_then(|h| h.picture_ticks)
+        .unwrap_or(1);
+    let rate = |pictures: u64| {
+        let t = timing?;
+        let ticks = pictures * u64::from(ticks) * u64::from(t.num_units_in_tick);
+        Ratio::reduced(u64::from(t.time_scale), ticks)
+    };
+    let fields = vui.is_some_and(|v| v.field_seq);
+    (rate(1), rate(if fields { 2 } else { 1 }))
+}
+
 /// Faits déclarés par le SPS, le VPS et le PPS actifs, avec leur origine ; ceux des SEI et de
 /// l'image restent absents (`ma_es::video_facts` les ajoute). Débit : HRD du SPS, sinon du VPS.
 #[must_use]
@@ -97,18 +119,7 @@ pub fn facts(sps: &Sps, vps: Option<&Vps>, pps: Option<&Pps>) -> VideoFacts {
     let vui = sps.vui.as_ref();
     let field_seq = vui.is_some_and(|v| v.field_seq);
     let sps_timing = vui.and_then(|v| v.timing);
-    let timing = sps_timing.or_else(|| vps.and_then(|v| v.timing));
-    // Cadence de `pictures` images codées.
-    let rate = |pictures: u64| {
-        timing.and_then(|t| {
-            Ratio::reduced(
-                u64::from(t.time_scale),
-                pictures * u64::from(t.num_units_in_tick),
-            )
-        })
-    };
-    let picture_rate = rate(1);
-    let frame_rate = if field_seq { rate(2) } else { picture_rate };
+    let (picture_rate, frame_rate) = rates(vui, vps);
     let sar = vui
         .and_then(|v| v.sar)
         .and_then(|(n, d)| Ratio::reduced(u64::from(n), u64::from(d)));
@@ -400,6 +411,53 @@ mod tests {
                 wavefront: false,
             })
         );
+    }
+
+    /// La cadence compte `elemental_duration_in_tc_minus1` (§E.3.2) du HRD qui va avec l'horloge.
+    #[test]
+    fn rate_counts_the_elemental_duration() {
+        let timing = |time_scale| {
+            Some(Timing {
+                num_units_in_tick: 1,
+                time_scale,
+            })
+        };
+        let hrd = |ticks, complete| {
+            Some(Hrd {
+                picture_ticks: ticks,
+                complete,
+                ..Hrd::default()
+            })
+        };
+        let sps = |time_scale, hrd, field_seq| Sps {
+            vui: Some(Vui {
+                timing: timing(time_scale),
+                hrd,
+                field_seq,
+                ..Vui::default()
+            }),
+            ..uhd()
+        };
+        let rates = |s: &Sps, v: Option<&Vps>| {
+            let f = facts(s, v, None);
+            (f.seq.frame_rate, f.picture_rate)
+        };
+        let film = sps(48, hrd(Some(2), true), false);
+        assert_eq!(rates(&film, None), (r(24, 1), r(24, 1)));
+        let fields = sps(100, hrd(Some(2), true), true);
+        assert_eq!(rates(&fields, None), (r(25, 1), r(50, 1)));
+        // Cadence non fixe, ou HRD coupé (sous-couche inférieure) : un tic par image.
+        for h in [hrd(None, true), hrd(Some(2), false), None] {
+            assert_eq!(rates(&sps(50, h, false), None), (r(50, 1), r(50, 1)));
+        }
+        // L'horloge du VPS va avec le HRD du VPS.
+        let vps = Vps {
+            timing: timing(100),
+            hrd: hrd(Some(2), true),
+            ..Vps::default()
+        };
+        assert_eq!(rates(&uhd(), Some(&vps)), (r(50, 1), r(50, 1)));
+        assert_eq!(rates(&sps(50, None, false), Some(&vps)).0, r(50, 1));
     }
 
     /// Le balayage vient des indicateurs de source, même codé en trames : son origine aussi.

@@ -189,6 +189,52 @@ fn rap_interval_stops_at_a_cut() {
     assert_eq!(read(codec, &pics), []);
 }
 
+/// Images de 1/25 s, points d'accès toutes les `every` images, temps décalés de `jump` à partir de
+/// la 30e, sans perte ni annonce.
+fn jumping(codec: Codec, every: i64, jump: i64) -> Vec<Pic> {
+    let time = |i: i64| i * S / 25 + if i >= 30 { jump } else { 0 };
+    (0..100)
+        .map(|i| {
+            if i % every == 0 {
+                point(codec, time(i))
+            } else {
+                other(codec, time(i))
+            }
+        })
+        .collect()
+}
+
+/// Un saut plus court que les 10 s de l'ordre de sortie n'est pas non plus un intervalle.
+#[covers("VCONF.DVB.02")]
+#[test]
+fn rap_interval_ignores_a_short_time_jump() {
+    for (codec, every) in [(Codec::H264, 25), (Codec::Hevc, 25), (Codec::Mpeg2, 12)] {
+        for jump in [S * 3 / 5, S, 7 * S] {
+            assert_eq!(read(codec, &jumping(codec, every, jump)), [], "{jump}");
+        }
+    }
+    // Huit images par PES, une seule datée : le pas reste d'une image.
+    let mut pics = jumping(Codec::H264, 100, 0);
+    pics.extend((100..150).map(|i| other(Codec::H264, i * S / 25)));
+    for (i, p) in pics.iter_mut().enumerate() {
+        p.dts = p.dts.filter(|_| i == 1 || i % 8 == 0);
+    }
+    let out = read(Codec::H264, &pics);
+    assert_eq!(uint(only(&out, "vid-dvb-rap-interval"), "other"), 0);
+    // Images fixes très espacées : rien n'est mesuré, et c'est dit.
+    let codec = Codec::H264;
+    let at: Vec<_> = (0..4).map(|n| n * 6 * S).collect();
+    let stills: Vec<_> = at.iter().map(|t| point(codec, *t)).collect();
+    assert_eq!(read(codec, &stills), []);
+    assert_eq!(
+        unsaid(codec, &stills),
+        [
+            ("vid-dvb-rap-interval", Why::TooShort),
+            ("vid-dvb-rap-mean", Why::TooShort),
+        ]
+    );
+}
+
 #[covers("VCONF.DVB.02")]
 #[test]
 fn rap_mean_3s_warning() {
@@ -497,7 +543,13 @@ fn h264_rate_and_profile() {
         }),
         ..VideoDescriptors::default()
     };
-    assert_eq!(judge_with(&f, Some(&still)).0, []);
+    let (out, unsaid) = judge_with(&f, Some(&still));
+    assert_eq!(out, []);
+    assert_eq!(unsaid.len(), 1);
+    assert_eq!(unsaid[0].why, Why::StillPictures);
+    // Cadence admise : rien à taire.
+    let good = avc(40, (1_280, 720), 50, (1, 1));
+    assert_eq!(judge_with(&good, Some(&still)), (vec![], vec![]));
     f.seq.frame_rate = None;
     assert_eq!(gap(&f)[..2], ["frame_rate", "none"]);
     f.seq.frame_rate = r(2_997, 100);
@@ -536,6 +588,15 @@ fn mpeg2_formats() {
     assert_eq!(out, []);
     assert_eq!(unsaid.len(), 1);
     assert_eq!(unsaid[0].why, Why::SmallerPicture);
+
+    let mut f = mpeg2(0x48, (720, 576), 25, (16, 9));
+    f.seq.frame_rate = None;
+    let (out, unsaid) = judge_with(&f, None);
+    assert_eq!(out, []);
+    assert_eq!(
+        unsaid.iter().map(|u| u.why).collect::<Vec<_>>(),
+        [Why::NoRate]
+    );
 
     // HD : couleur obligatoire (§5.2.5).
     let mut hd = mpeg2(0x44, (1_920, 1_080), 25, (16, 9));
@@ -649,6 +710,18 @@ fn chroma_loc_by_codec() {
     assert_eq!(of(a, Some((1, 1))), (Severity::Warning, "type".to_owned()));
     assert_eq!(of(h, Some((2, 2))), (Severity::Warning, "type".to_owned()));
     assert_eq!(of(hdr(16, None), Some((0, 0))).0, Severity::Warning);
+    // Aucun type n'est conseillé pour d'autres primaires, ni sans balayage progressif sûr.
+    let mut other = hevc(123, (1_024, 576), 50);
+    (other.primaries, other.transfer, other.matrix) = (Some(5), Some(6), Some(5));
+    other.chroma_loc = Some((2, 2));
+    assert_eq!(judge(&other), []);
+    other.chroma_loc = None;
+    let out = judge(&other);
+    assert_eq!(text(only(&out, "vid-dvb-chroma-loc"), "advised"), "none");
+    let mut unknown = hevc(123, (1_920, 1_080), 50);
+    unknown.seq.scan = Scan::Unknown;
+    unknown.chroma_loc = Some((2, 2));
+    assert_eq!(judge(&unknown), []);
 }
 
 #[covers("VCONF.DVB.05")]
@@ -750,6 +823,84 @@ fn hlg14_without_sei() {
     assert_eq!(run(&[None, None], 14, None), []);
     assert_eq!(run(&[Some(18), Some(14), None], 14, None), []);
     assert_eq!(run(&[None, None], 16, Some(2)), []);
+}
+
+/// Point d'accès : valeur de sa SEI, et perte.
+type HlgPoint = (Option<u8>, bool);
+
+/// Suite de séquences HEVC : transfert, puis ses points d'accès.
+fn transfers(parts: &[(u8, &[HlgPoint])], wcg: Option<u8>) -> (Vec<Finding>, Vec<(u32, Why)>) {
+    let d = VideoDescriptors {
+        hevc: wcg.map(|hdr_wcg_idc| ma_core::descriptors::HevcDescriptor {
+            hdr_wcg_idc,
+            ..systems::hevc_desc(2, 153)
+        }),
+        ..VideoDescriptors::default()
+    };
+    let mut c = dvb(Codec::Hevc, Wrapping::Ts, Some(&d));
+    let (mut out, mut i) = (Vec::new(), 0);
+    for (index, (transfer, points)) in (0..).zip(parts) {
+        let seq = Sequence { index, ..SEQ };
+        c.sequence(&seq, &hdr(*transfer, None), &mut out);
+        for (sei, lost) in *points {
+            let mut p = point(Codec::Hevc, i64::from(i) * S);
+            if let Some(v) = sei {
+                p.units.insert(3, alternative(*v));
+            }
+            let au = AuInput {
+                decode_idx: i,
+                bytes: &annex_b(&p.units),
+                dts: p.dts,
+                pts: p.dts,
+                rap: p.rap,
+                random_access: p.rai,
+                discontinuity: *lost,
+                new_time_base: false,
+            };
+            c.access_unit(&au, &mut out);
+            i += 1;
+        }
+    }
+    c.finish(&mut out);
+    out.retain(|f| f.rule.def.id == "vid-dvb-hlg-sei");
+    let of_sei = c.unjudged().iter();
+    let of_sei = of_sei.filter(|u| u.rule.def.id == "vid-dvb-hlg-sei");
+    (out, of_sei.map(|u| (u.sequence, u.why)).collect())
+}
+
+/// La SEI d'un passage en HLG ne vaut ni pour un autre passage, ni au-delà d'une perte.
+#[covers("VCONF.DVB.05")]
+#[test]
+fn hlg_sei_is_forgotten() {
+    let (hlg, none) = ((Some(18), false), (None, false));
+    // HLG, SDR BT.709, puis SDR BT.2020, où aucune SEI n'est exigée.
+    let parts: [(u8, &[_]); 3] = [(14, &[hlg, hlg]), (1, &[none]), (14, &[none, none])];
+    assert_eq!(transfers(&parts, None), (vec![], vec![(2, Why::HlgOrSdr)]));
+    // HLG puis SDR BT.2020, dont le seul point d'accès à porter la SEI 14 est perdu.
+    let lost = (Some(14), true);
+    for wcg in [None, Some(2)] {
+        let got = transfers(&[(14, &[hlg, lost, none, none])], wcg);
+        assert_eq!(got, (vec![], vec![(0, Why::HlgOrSdr)]));
+    }
+}
+
+/// HLG à qui la SEI manque, ou SDR BT.2020 : muet, mais dit.
+#[covers("VCONF.DVB.05")]
+#[test]
+fn hlg_or_sdr_is_unjudged() {
+    let none = (None, false);
+    let said = |why| (vec![], vec![(0, why)]);
+    for wcg in [None, Some(3)] {
+        assert_eq!(transfers(&[(14, &[none, none])], wcg), said(Why::HlgOrSdr));
+    }
+    // Aucun point d'accès lu.
+    let lost = (None, true);
+    assert_eq!(transfers(&[(14, &[lost])], None), said(Why::NoAccessPoint));
+    // Jugé : SEI présente, ou autre transfert.
+    for (transfer, sei) in [(14, Some(18)), (14, Some(14)), (16, None), (1, None)] {
+        let got = transfers(&[(transfer, &[(sei, false)])], None);
+        assert_eq!(got, (vec![], vec![]));
+    }
 }
 
 // --- Activation --------------------------------------------------------------------------------

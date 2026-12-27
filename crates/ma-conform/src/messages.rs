@@ -228,7 +228,8 @@ msg!(DVB_RANGE, "vid-dvb-range", ["edition", "clause"]);
 msg!(DVB_HLG_SEI, "vid-dvb-hlg-sei", ["edition", "clause"]);
 msg!(
     /// `reason` : `absent` ou `type` ; `codec` : `hevc` ou `h264` ; `top`, `bottom` : types des
-    /// trames du haut et du bas, 0 si absents ; `advised` : type conseillé.
+    /// trames du haut et du bas, 0 si absents ; `advised` : type conseillé, ou
+    /// `none`.
     DVB_CHROMA_LOC, "vid-dvb-chroma-loc",
     ["reason", "codec", "top", "bottom", "advised", "edition", "clause"]
 );

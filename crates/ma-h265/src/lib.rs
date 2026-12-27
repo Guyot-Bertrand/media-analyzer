@@ -150,6 +150,10 @@ pub struct Hrd {
     pub nal_rates: Vec<HrdRate>,
     /// De même pour le HRD VCL.
     pub vcl_rates: Vec<HrdRate>,
+    /// Durée d'une image (d'une trame si `field_seq_flag` = 1) en tics d'horloge :
+    /// `elemental_duration_in_tc_minus1` + 1 de la dernière sous-couche lue. `None` : cadence non
+    /// fixe (`fixed_pic_rate_within_cvs_flag` = 0), ou valeur hors de la norme (plus de 2 048).
+    pub picture_ticks: Option<u16>,
     /// Lu en entier : les débits sont ceux de la dernière sous-couche.
     pub complete: bool,
 }

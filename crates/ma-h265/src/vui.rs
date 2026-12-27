@@ -2,8 +2,10 @@
 //!
 //! Interprétation de `vui_time_scale` (et `vps_time_scale`) : fréquence d'images
 //! `time_scale / num_units_in_tick` (`syn-rate`, fraction non réduite : « 50/1 »). En HEVC, un
-//! tic d'horloge est la durée d'une image (§E.3.1 et `elemental_duration_in_tc_minus1`), d'un
-//! champ quand `field_seq_flag` vaut 1 ; il n'y a pas le facteur 2 de H.264.
+//! tic d'horloge est la durée d'une image (§E.3.1), d'un champ quand `field_seq_flag` vaut 1 ; il
+//! n'y a pas le facteur 2 de H.264. Une image peut durer plusieurs tics
+//! (`elemental_duration_in_tc_minus1`, lu plus loin) : [`crate::facts`] en tient compte, pas cette
+//! interprétation.
 
 use crate::{Hrd, Timing, Vui, labels, rules, sat8, sat32};
 use ma_bits::labels::{
@@ -153,14 +155,18 @@ pub(crate) fn hrd<R: Recorder>(
             common_info(s, h)?;
         }
         for i in 0..=u32::from(max_sub_minus1) {
-            // Seuls les débits de la dernière sous-couche restent.
+            // Seuls la durée et les débits de la dernière sous-couche restent.
+            h.picture_ticks = None;
             h.nal_rates.clear();
             h.vcl_rates.clear();
             let general = s.at(&[i]).flag("fixed_pic_rate_general_flag")?;
             // fixed_pic_rate_within_cvs_flag vaut 1 quand fixed_pic_rate_general_flag vaut 1.
             let cvs = general || s.at(&[i]).flag("fixed_pic_rate_within_cvs_flag")?;
             let low_delay = if cvs {
-                s.at(&[i]).ue("elemental_duration_in_tc_minus1")?;
+                let ticks = s.at(&[i]).ue("elemental_duration_in_tc_minus1")?;
+                // 0 à 2 047 (§E.3.2).
+                h.picture_ticks = u16::try_from(ticks).ok().filter(|t| *t < 2_048);
+                h.picture_ticks = h.picture_ticks.map(|t| t + 1);
                 false
             } else {
                 s.at(&[i]).flag("low_delay_hrd_flag")?

@@ -320,6 +320,24 @@ fn sps_with_vui_hrd_scaling_pcm_and_long_term_is_read_whole() {
     ] {
         assert!(names(&nodes, g) > 0, "{g}");
     }
+    let sps = ctx.sps(0).unwrap();
+    let hrd = sps.vui.as_ref().and_then(|v| v.hrd.as_ref()).unwrap();
+    assert_eq!(hrd.picture_ticks, Some(3));
+    // Dernière sous-couche à cadence non fixe : la durée d'une sous-couche inférieure ne vaut pas.
+    let mut varying = b.clone();
+    let timing = varying
+        .vui
+        .as_mut()
+        .and_then(|v| v.timing.as_mut())
+        .unwrap();
+    timing.hrd.as_mut().unwrap().layers.swap(1, 2);
+    let (_, _, other) = both(
+        &with(&[vps_bytes(&VpsB::basic())]),
+        &sps_bytes(&varying),
+        true,
+    );
+    let vui = other.sps(0).unwrap().vui.as_ref().unwrap();
+    assert_eq!(vui.hrd.as_ref().unwrap().picture_ticks, None);
     // Sous-couches 0 et 2 : NAL et VCL ; sous-couche 1 : à faible délai, 1 CPB.
     assert_eq!(names(&nodes, "sub_layer_hrd_parameters"), 6);
     assert_eq!(names(&nodes, "st_ref_pic_set"), 2);

@@ -1331,7 +1331,7 @@ vid-dvb-format = Format hors des profils de diffusion DVB, le plus proche étant
         [none] rapport d'image ou d'échantillon non déclaré, admis : { $expected }
        *[other] rapport d'image ou d'échantillon { $found }, admis : { $expected }
     }
-   *[scan] balayage entrelacé, admis seulement en HEVC HDTV de 1 080 lignes
+   *[scan] balayage entrelacé, admis en HEVC seulement en 1 080 lignes, hors HDR
 } ({ $clause }, { $edition }).
 vid-dvb-colour = { $reason ->
     [absent] Couleur non décrite dans le flux : DVB exige de la signaler pour ce format ({ $nearest }). Le récepteur doit la deviner, au risque de couleurs fausses
@@ -1343,6 +1343,9 @@ vid-dvb-chroma-loc = { $reason ->
     [absent] Position de la chroma non déclarée : DVB { $codec ->
         [hevc] exige
        *[h264] recommande
-    } de la signaler (type { $advised } conseillé)
+    } de la signaler{ $advised ->
+        [none] {""}
+       *[other] {" "}(type { $advised } conseillé)
+    }
    *[type] Position de la chroma de type { $top } (trame du haut) et { $bottom } (trame du bas) : DVB recommande le type { $advised }
 }. Le récepteur peut décaler légèrement les couleurs ({ $clause }, { $edition }).

@@ -448,11 +448,17 @@ pub enum Why {
     NoAccessPoint,
     /// `vid-dvb-rap-indicator` : indicateur inconnu à tous les points d'accès lus.
     NoIndicator,
+    /// `vid-dvb-hlg-sei` : transfert 14 sans SEI, du HLG à qui elle manque ou du SDR BT.2020 : ni le
+    /// flux ni la PMT ne le disent.
+    HlgOrSdr,
+    /// `vid-dvb-format` : la PMT annonce que le flux peut contenir des images fixes, dont la cadence
+    /// n'est pas imposée.
+    StillPictures,
 }
 
 impl Why {
     /// Toutes les raisons, dans l'ordre de leur déclaration.
-    pub const ALL: [Why; 16] = [
+    pub const ALL: [Why; 18] = [
         Why::NoLimits,
         Why::NoRate,
         Why::NoClock,
@@ -469,6 +475,8 @@ impl Why {
         Why::OutOfScope,
         Why::NoAccessPoint,
         Why::NoIndicator,
+        Why::HlgOrSdr,
+        Why::StillPictures,
     ];
 
     /// Code stable, écrit dans la base de travail.
@@ -491,6 +499,8 @@ impl Why {
             Why::OutOfScope => "out_of_scope",
             Why::NoAccessPoint => "no_access_point",
             Why::NoIndicator => "no_indicator",
+            Why::HlgOrSdr => "hlg_or_sdr",
+            Why::StillPictures => "still_pictures",
         }
     }
 }

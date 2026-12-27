@@ -140,29 +140,37 @@ fn announced_time_base_is_not_measured_across() {
         build::pps(false, false),
         build::slice(5, 0, 7),
     ]);
-    // Points d'accès chaque seconde ; la nouvelle base avance de 7 s.
+    let inter = annex_b(&[build::aud(), build::slice(1, 0, 5)]);
+    // 25 images par seconde, points d'accès toutes les 4,96 s ; la nouvelle base avance de 0,12 s,
+    // trop peu pour se voir sans annonce.
     let run = |told: bool| {
         let mut c = ts(None);
         let mut out = Vec::new();
-        for n in 0..6u32 {
-            let t = i64::from(n) * 90_000 + if n >= 3 { 7 * 90_000 } else { 0 };
+        for n in 0..=124u32 {
+            let t = i64::from(n) * 3_600 + if n >= 60 { 10_800 } else { 0 };
+            let point = n % 124 == 0;
             let au = AuInput {
                 decode_idx: n,
-                bytes: &idr,
+                bytes: if point { &idr } else { &inter },
                 dts: Some(t),
                 pts: Some(t),
-                rap: RapKind::Idr,
-                random_access: Some(true),
+                rap: if point { RapKind::Idr } else { RapKind::None },
+                random_access: Some(point),
                 discontinuity: false,
-                new_time_base: told && n == 3,
+                new_time_base: told && n == 60,
             };
             c.access_unit(&au, &mut out);
         }
         c.finish(&mut out);
         ids(&out)
     };
-    assert_ne!(run(false), []);
-    assert_eq!(run(true), []);
+    let found = run(false);
+    assert!(found.contains(&("vid-dvb-rap-interval", 124)), "{found:?}");
+    let found = run(true);
+    assert!(
+        found.iter().all(|f| f.0 != "vid-dvb-rap-interval"),
+        "{found:?}"
+    );
     // Les unités de l'entrée restent jugées : l'AUD manquant est compté.
     let mut c = ts(None);
     let mut out = Vec::new();
