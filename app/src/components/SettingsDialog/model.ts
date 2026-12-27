@@ -2,8 +2,8 @@
 // (`Draft`) tiré des réglages relus, réglages rebâtis depuis le brouillon, cases de « Tout cocher »
 // par section. Bornes des champs : celles du contrat (`JUMP_GOPS_MIN/MAX`,
 // `MEAN_RATE_WINDOW_S_MIN/MAX`, `CONNECT_TIMEOUT_MS_MIN/MAX`…, dites dans les infobulles) ; au-delà
-// du type, refusé à la saisie. Sections facultatives `network`, `workspace`, `ott` (ajouts M8a) et
-// `mp4` (ajout M8c) : absentes, elles valent les défauts du moteur (`…_DEFAULT` du contrat) ; laissées absentes à
+// du type, refusé à la saisie. Sections facultatives `network`, `workspace`, `ott` (ajouts M8a),
+// `mp4` (ajout M8c) et `conformance` (ajout M8e) : absentes, elles valent les défauts du moteur (`…_DEFAULT` du contrat) ; laissées absentes à
 // l'écriture tant que le dialogue n'y change rien.
 import {
   BITRATE_TOLERANCE_PCT_DEFAULT,
@@ -11,6 +11,7 @@ import {
   MAX_SIZE_MIB_DEFAULT,
   READ_TIMEOUT_MS_DEFAULT,
   RETRIES_DEFAULT,
+  type ConformanceSettings,
   type ExportFormat,
   type FormatChoice,
   type Mp4Settings,
@@ -25,12 +26,13 @@ import { normalizeExtension, normalizeExtensions } from "../../settings/extensio
 import type { UiPrefs } from "../../store/prefs";
 import type { Failure } from "../EmptyState/EmptyState";
 import { INDICATOR_NAMES } from "../TransportView/indicators";
+import { CONFORMANCE_DEFAULTS, RULES, conformanceOf } from "../VideoSheet/check";
 
 /** Section des réglages. */
-export type SettingsSection = "display" | "logs" | "tr101290" | "video" | "network" | "workspace" | "ott" | "mp4";
+export type SettingsSection = "display" | "logs" | "tr101290" | "video" | "conformance" | "network" | "workspace" | "ott" | "mp4";
 
 /** Ordre des sections (Reglages.dc.html ; MP4, ajout M8c sans maquette, en dernier). */
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = ["display", "logs", "tr101290", "video", "network", "workspace", "ott", "mp4"];
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = ["display", "logs", "tr101290", "video", "conformance", "network", "workspace", "ott", "mp4"];
 
 /**
  * Réseau quand la section est absente : `NetworkSettings::default()` du moteur (nombres tirés du
@@ -248,8 +250,8 @@ export function buildSettings(d: Draft, base: Settings): Settings | null {
 }
 
 /** Sections facultatives des réglages, valant leurs défauts quand elles sont absentes. */
-const OPTIONAL_SECTIONS = ["network", "workspace", "ott", "mp4"] as const;
-const SECTION_DEFAULTS = { network: NETWORK_DEFAULTS, workspace: WORKSPACE_DEFAULTS, ott: OTT_DEFAULTS, mp4: MP4_DEFAULTS } as const;
+const OPTIONAL_SECTIONS = ["network", "workspace", "ott", "mp4", "conformance"] as const;
+const SECTION_DEFAULTS = { network: NETWORK_DEFAULTS, workspace: WORKSPACE_DEFAULTS, ott: OTT_DEFAULTS, mp4: MP4_DEFAULTS, conformance: CONFORMANCE_DEFAULTS } as const;
 
 /**
  * Section `k` absente des réglages relus et laissée à ses défauts dans le dialogue : rendue telle
@@ -310,6 +312,13 @@ export function checksOf(section: SettingsSection, d: Draft): { on: boolean[]; s
         on: [d.settings.video.hw_decode === "auto"],
         set: (v) => (x) => ({ ...x, settings: { ...x.settings, video: { ...x.settings.video, hw_decode: v ? "auto" : "off" } } }),
       };
+    case "conformance": {
+      const c = conformanceOf(d.settings);
+      return {
+        on: [c.auto, ...RULES.map((f) => c[f])],
+        set: (v) => (x) => ({ ...x, settings: { ...x.settings, conformance: { auto: v, order: v, profile: v, level: v, output: v, systems: v, dvb: v, hdr: v } } }),
+      };
+    }
     // Réseau : « Ignorer les erreurs de certificat » ne se coche jamais en bloc (NET.TLS.02), ni
     // « Ne pas mémoriser les identifiants dans les récents » (choix de confidentialité).
     case "network":
@@ -344,6 +353,11 @@ export function editNetwork(edit: SectionProps["edit"], f: (n: NetworkSettings) 
 /** Modification de la section OTT du brouillon (défauts si elle est absente). */
 export function editOtt(edit: SectionProps["edit"], f: (o: OttSettings) => OttSettings): void {
   editSettings(edit, (s) => ({ ...s, ott: f(ottOf(s)) }));
+}
+
+/** Modification de la section Conformité vidéo du brouillon (défauts si elle est absente). */
+export function editConformance(edit: SectionProps["edit"], change: Partial<ConformanceSettings>): void {
+  editSettings(edit, (s) => ({ ...s, conformance: { ...conformanceOf(s), ...change } }));
 }
 
 /** Modification d'un champ numérique saisi. */

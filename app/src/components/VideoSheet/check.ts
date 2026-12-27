@@ -1,10 +1,10 @@
 // Ce que l'interface conclut de l'état du contrôle (`pass`, `wait`) et des réglages du moment : la raison
 // d'un contrôle pas fait, s'il peut se lancer, s'il date d'avant les réglages, et ce que valent ses comptes.
-import type { AnalysisWait, ConformanceSettings, JobInfo, Settings, SheetRow, VideoSheet } from "@contract";
+import type { AnalysisWait, ConformanceSettings, JobInfo, Settings, VideoSheet } from "@contract";
 import { type RuleFamily, familyOf } from "./why";
 
-/** État d'un contrôle ; sans `rows` : celui d'une vidéo sans fiche. */
-export type CheckView = Pick<VideoSheet, "pass" | "wait"> & { rows?: readonly SheetRow[] };
+/** État d'un contrôle ; sans `rules` : celui d'une vidéo sans fiche, ou qui n'a rien contrôlé. */
+export type CheckView = Pick<VideoSheet, "pass" | "wait" | "rules">;
 
 /** Raison d'un contrôle qui n'est pas parti seul, et si une demande le lance. */
 export const WAIT_TEXTS = {
@@ -16,12 +16,14 @@ export const WAIT_TEXTS = {
   index_incomplete: { id: "sheet-wait-index-incomplete", launch: false },
 } as const satisfies Record<AnalysisWait, { id: string; launch: boolean }>;
 
-/** Réglages de conformité par défaut du moteur, tant qu'aucun n'est écrit. */
-const DEFAULTS: ConformanceSettings = { auto: true, order: true, profile: true, level: true, output: true, systems: true, dvb: false, hdr: true };
+/** Réglages de conformité quand leur section est absente (`ConformanceSettings::default()` du moteur). */
+export const CONFORMANCE_DEFAULTS: ConformanceSettings = { auto: true, order: true, profile: true, level: true, output: true, systems: true, dvb: false, hdr: true };
 
-const RULES: readonly RuleFamily[] = ["order", "profile", "level", "output", "systems", "dvb", "hdr"];
+/** Sous-familles, dans l'ordre du rapport et des réglages. */
+export const RULES: readonly RuleFamily[] = ["order", "profile", "level", "output", "systems", "dvb", "hdr"];
 
-const conformanceOf = (settings: Settings | null): ConformanceSettings => settings?.conformance ?? DEFAULTS;
+/** Réglages de conformité en vigueur. */
+export const conformanceOf = (settings: Settings | null): ConformanceSettings => settings?.conformance ?? CONFORMANCE_DEFAULTS;
 
 /**
  * Raison donnée à l'ouverture du contenu que les réglages du moment démentent : le contrôle n'est pas parti,
@@ -33,6 +35,8 @@ export function isOutdated(wait: AnalysisWait | null | undefined, settings: Sett
   switch (wait) {
     case "on_demand":
       return settings.analysis.launch !== "on_demand";
+    case "software_decoding":
+      return settings.analysis.launch === "always";
     case "conformance_off":
       return c.auto;
     case "no_rule":
@@ -54,9 +58,20 @@ export function turnedOnSince(rule: string | null, settings: Settings | null): b
   return settings !== null && family !== null && conformanceOf(settings)[family];
 }
 
-/** Contrôle fini, mais d'avant l'activation de règles : le refaire les jugerait. */
+/**
+ * Sous-familles activées (`on`) ou coupées (`off`) depuis un contrôle fini, parmi celles qui valent pour ce
+ * contenu : les premières n'ont pas été jugées, les secondes comptent encore dans ses verdicts.
+ */
+export function changedRules(check: CheckView, settings: Settings | null): { on: RuleFamily[]; off: RuleFamily[] } {
+  const now = conformanceOf(settings);
+  const changed = settings === null || check.pass.type !== "done" ? [] : (check.rules ?? []).filter((r) => now[r.family] !== r.on);
+  return { on: changed.filter((r) => !r.on).map((r) => r.family), off: changed.filter((r) => r.on).map((r) => r.family) };
+}
+
+/** Contrôle fini, mais avec d'autres règles que celles des réglages : le refaire les appliquerait. */
 export function isStale(check: CheckView, settings: Settings | null): boolean {
-  return check.pass.type === "done" && (check.rows ?? []).some((r) => r.unjudged.some((u) => u.why === "disabled" && turnedOnSince(u.rule, settings)));
+  const { on, off } = changedRules(check, settings);
+  return on.length + off.length > 0;
 }
 
 /** Une demande lance (ou relance) le contrôle, et le ferait avancer. */

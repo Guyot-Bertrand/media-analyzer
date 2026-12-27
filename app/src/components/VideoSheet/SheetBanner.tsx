@@ -1,7 +1,7 @@
 // Où en est le contrôle de conformité de la vidéo, en tête de la fiche : pourquoi il manque des verdicts,
 // et de quoi y remédier (UI.SHEET.01, décision R14 du porteur). Un contrôle qui attend une demande dit sa
 // raison et porte « Lancer le contrôle » ; en cours, sa progression et « Interrompre » ; interrompu ou en
-// échec, « Relancer le contrôle ». Fini : rien, sauf si des règles ont été activées depuis.
+// échec, « Relancer le contrôle ». Fini : rien, sauf si des règles ont été activées ou coupées depuis.
 import type { JSX, RefObject } from "react";
 import { useSessionAction } from "../../hooks/useSessionAction";
 import { useT } from "../../i18n/I18nProvider";
@@ -12,8 +12,9 @@ import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { useOptionalSettingsFlow } from "../SettingsDialog/settingsFlow";
 import { syntaxJob } from "../SyntaxView/CheckStatus";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { type CheckView, canLaunch, checkOfJob, isStale, waitOf } from "./check";
+import { type CheckView, canLaunch, changedRules, checkOfJob, isStale, waitOf } from "./check";
 import { useSheetState } from "./SheetProvider";
+import { FAMILY_TEXTS, type RuleFamily } from "./why";
 
 /** Bouton qui lance le contrôle de la vidéo, et l'échec de sa demande. */
 export function LaunchCheck({ again, buttonRef, testId = "sheet-launch" }: { again: boolean; buttonRef?: RefObject<HTMLButtonElement | null>; testId?: string }): JSX.Element {
@@ -76,8 +77,13 @@ export function useCheckText(): (sheet: CheckView, indexEnded: boolean) => { tex
             : t("sheet-pass-failed-why", { percent: pass.percent, reason: failureText(new EngineFailure(error)).message });
         return { text, led: "err" };
       }
-      case "done":
-        return isStale(sheet, settings) ? { text: t("sheet-pass-stale"), led: "info" } : { text: "", led: "ok" };
+      case "done": {
+        const changed = changedRules(sheet, settings);
+        const list = (families: readonly RuleFamily[]): string => families.map((f) => t(FAMILY_TEXTS[f])).join(", ");
+        const [on, off] = [list(changed.on), list(changed.off)];
+        if (on === "" && off === "") return { text: "", led: "ok" };
+        return { text: t(off === "" ? "sheet-pass-stale-on" : on === "" ? "sheet-pass-stale-off" : "sheet-pass-stale-both", { on, off }), led: "info" };
+      }
     }
   };
 }
@@ -119,7 +125,7 @@ export function CheckActions({
       )}
       {sheet.pass.type === "off" && sheet.wait === "no_rule" && !canLaunch(sheet, settings) && flow !== null && (
         <Tooltip content={t("sheet-open-settings-tip")}>
-          <button type="button" className="vsh-button" onClick={() => flow.openSettings("video")}>
+          <button type="button" className="vsh-button" onClick={() => flow.openSettings("conformance")}>
             {t("sheet-open-settings")}
           </button>
         </Tooltip>

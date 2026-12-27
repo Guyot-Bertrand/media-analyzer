@@ -287,6 +287,23 @@ describe("reason given by the engine", () => {
     expect(plain((await screen.findByTestId("analysis-banner")).textContent)).toContain("Contenu distant");
   });
 
+  test("a reason the settings no longer give: the video check is named only when it alone is concerned", async () => {
+    const waiting = (kind: AnalysisKind, wait: AnalysisWait): AnalysisStatus => ({ ...status(kind, null, false), wait });
+    for (const [kinds, wait, named] of [
+      [["tr101290", "bitrate", "syntax"], "on_demand", false],
+      [["tr101290", "bitrate"], "software_decoding", false],
+      [["syntax"], "on_demand", true],
+    ] as const) {
+      const r = setupWith(kinds.map((k) => waiting(k, wait)));
+      // `syntheticSettings` : analyses toujours lancées.
+      act(() => r.store.setState({ settings: syntheticSettings() }));
+      const text = plain((await screen.findByTestId("analysis-banner")).textContent);
+      expect(text.match(/réglages ont changé/gi), wait).toHaveLength(1);
+      expect(text.includes("Contrôle de la vidéo :")).toBe(named);
+      r.unmount();
+    }
+  });
+
   test("an indexing that stopped is said instead of analyses still to come", async () => {
     covers("UI.SHEET.01");
     const r = setupWith([status("syntax", null, null)]);
@@ -297,7 +314,7 @@ describe("reason given by the engine", () => {
 
   test("software decoding is blamed only when there is a video decoded in software", async () => {
     covers("PERF.LAUNCH.01");
-    const auto = syntheticSettings();
+    const auto = { ...syntheticSettings(), analysis: { launch: "auto" as const } };
     const on = { ...auto, video: { ...auto.video, hw_decode: "auto" as const } };
     const ready = syntheticReadySession(1);
     const noVideo: Session = { ...ready, file: ready.file === null ? null : { ...ready.file, videos: [], video: null } };

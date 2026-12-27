@@ -43,7 +43,7 @@ test("hardware decoding off shows software mode with correct frames", async ({ a
   await expect(page.getByTestId("status-index")).toHaveAttribute("data-state", "complete", { timeout: 60_000 });
   // Onglet Vidéo ⇒ section Vidéo ; décodage matériel décoché.
   const dialog = await openSettings(page);
-  await expect(dialog.getByRole("tab", { name: "Vidéo" })).toHaveAttribute("aria-selected", "true");
+  await expect(dialog.getByRole("tab", { name: "Vidéo", exact: true })).toHaveAttribute("aria-selected", "true");
   const hw = dialog.getByRole("checkbox", { name: /Décodage matériel/ });
   await expect(hw).toBeChecked();
   await hw.uncheck();

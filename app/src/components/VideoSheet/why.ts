@@ -1,7 +1,7 @@
 // Pourquoi une règle n'a pas jugé une ligne de la fiche : texte court (cellule du verdict) et phrase
 // entière (infobulle), par raison du contrat. Table exhaustive : une raison ajoutée ne compile pas sans
 // ses textes.
-import type { SheetRow, UnjudgedReason, UnjudgedRule } from "@contract";
+import type { RuleFamilyName, SheetRow, UnjudgedReason, UnjudgedRule } from "@contract";
 
 /** Clés Fluent d'une raison. */
 interface WhyText {
@@ -42,9 +42,10 @@ export const WHY_TEXTS = {
 } as const satisfies Record<UnjudgedReason, WhyText>;
 
 /** Sous-familles de conformité, par leur nom dans les réglages. */
-export type RuleFamily = "order" | "profile" | "level" | "output" | "systems" | "dvb" | "hdr";
+export type RuleFamily = RuleFamilyName;
 
-const FAMILY_TEXTS = {
+/** Règles d'une sous-famille, dans une phrase. */
+export const FAMILY_TEXTS = {
   order: "sheet-rules-order",
   profile: "sheet-rules-profile",
   level: "sheet-rules-level",

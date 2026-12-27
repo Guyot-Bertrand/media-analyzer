@@ -16,7 +16,7 @@
 // seul : `analyses` n'en annonce aucune) n'a pas de place réservée ; tant que l'état n'est pas lu,
 // la place est gardée pour un TS (racine autre que `bmff`), pas pour un MP4.
 import { useSessionAction } from "../../hooks/useSessionAction";
-import type { AnalysisKind, AnalysisStatus, AnalysisWait, Settings } from "@contract";
+import type { AnalysisKind, AnalysisStatus, Settings } from "@contract";
 import { useEffect, useState, type JSX } from "react";
 import { asFailure } from "../../api/errors";
 import { useT } from "../../i18n/I18nProvider";
@@ -43,9 +43,12 @@ function reasonId(video: boolean, decode: string | undefined, hwDecode: string |
  * Raisons des genres proposés, telles que le moteur les donne (`AnalysisStatus.wait`), une fois chacune ; sans
  * elles, celle que disent les réglages.
  */
-function reasonIds(waits: readonly (AnalysisWait | null | undefined)[], settings: Settings | null, video: boolean, decode: string | undefined, hwDecode: string | undefined, launch: string | undefined): string[] {
-  const ids = waits.map((wait) => {
-    if (isOutdated(wait, settings)) return "analysis-banner-settings-changed";
+function reasonIds(proposed: readonly Pick<AnalysisStatus, "kind" | "wait">[], settings: Settings | null, video: boolean, decode: string | undefined, hwDecode: string | undefined, launch: string | undefined): string[] {
+  const outdated = proposed.filter((a) => isOutdated(a.wait, settings));
+  // Le contrôle de la vidéo n'est nommé que s'il est seul dans ce cas.
+  const changed = outdated.every((a) => a.kind === "syntax") ? "analysis-banner-settings-changed" : "analysis-banner-settings-changed-all";
+  const ids = proposed.map(({ wait }) => {
+    if (isOutdated(wait, settings)) return changed;
     switch (wait) {
       case "remote_media":
         return "analysis-banner-remote";
@@ -207,7 +210,7 @@ export function AnalysisBanner(): JSX.Element | null {
       {failed === null ? (
         <span className="ab-text">
           <span>
-            {reasonIds("analyses" in proposal ? proposal.analyses.filter((a) => left.includes(a.kind)).map((a) => a.wait) : [], settings, hasVideo, decode, hwDecode, policy)
+            {reasonIds("analyses" in proposal ? proposal.analyses.filter((a) => left.includes(a.kind)) : [], settings, hasVideo, decode, hwDecode, policy)
               .map((id) => t(id))
               .join(" ")}
           </span>{" "}

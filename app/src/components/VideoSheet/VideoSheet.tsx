@@ -15,7 +15,7 @@ import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { goToDecode } from "../SegmentsView/format";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { type SheetFormat, valueText } from "./format";
-import { isExpected, noCountsId, uncountedFault } from "./check";
+import { conformanceOf, isExpected, noCountsId, uncountedFault } from "./check";
 import { SheetBanner } from "./SheetBanner";
 import { NoParameters, NoVideo } from "./SheetEmpty";
 import { SheetRow, type SheetSize } from "./SheetRow";
@@ -23,7 +23,7 @@ import { useSheetShown, useSheetState } from "./SheetProvider";
 import { type SheetState, useVideoSheet } from "./useVideoSheet";
 import { VERDICTS, VERDICT_LABELS } from "./verdict";
 import { VerdictMark } from "./VerdictMark";
-import { isDvbOff, isRealGap } from "./why";
+import { isRealGap } from "./why";
 import "./VideoSheet.css";
 
 const THEMES = {
@@ -362,7 +362,8 @@ function SheetHead({ state, sheet, format, size }: { state: SheetState; sheet: S
   const canStep = (i: number): boolean => at >= 0 && i >= 0 && i < sequences.length && jump.state !== "sent";
   const jumpError = jump.state !== null && jump.state !== "sent" ? failureText(jump.state).message : null;
 
-  const dvbOff = sheet.rows.some((r) => r.unjudged.some(isDvbOff));
+  // Le réglage, pas ce qu'en disent les lignes : une règle jugée ne dit plus si DVB l'était.
+  const dvb = useApp((s) => conformanceOf(s.settings).dvb);
   const pending = sheet.rows.filter((r) => r.verdict === "pending").length;
   const noCounts = noCountsId(sheet);
   // Vue étroite : dite dans l'infobulle, pour garder l'en-tête sur une ligne.
@@ -420,7 +421,9 @@ function SheetHead({ state, sheet, format, size }: { state: SheetState; sheet: S
       <span className="vsh-spacer" />
       {ts && sheet.rows.length > 0 && (
         <Tooltip content={t("sheet-dvb-tip")}>
-          <span className="vsh-chip">{t(dvbOff ? "sheet-dvb-off" : "sheet-dvb-on")}</span>
+          <span className="vsh-chip" data-testid="sheet-dvb">
+            {t(dvb ? "sheet-dvb-on" : "sheet-dvb-off")}
+          </span>
         </Tooltip>
       )}
       <Tooltip content={t("sheet-summary-tip")}>

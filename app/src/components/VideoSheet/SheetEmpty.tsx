@@ -1,7 +1,7 @@
 // États sans fiche (Etats.dc.html, « États M8e ») : pas de vidéo, paramètres actifs illisibles. La cause
 // montrée est un message du rapport sur les paramètres de cette séquence, jamais un autre ; l'état du contrôle
 // et « Lancer le contrôle » restent dits au-dessus.
-import type { CodecName, ReportRow, SessionId, VideoSequenceView, VideoSheet } from "@contract";
+import type { CodecName, Event, ReportFilter, ReportRow, SessionId, VideoSequenceView, VideoSheet } from "@contract";
 import type { JSX } from "react";
 import { useEngineQuery, valueOf } from "../../hooks/useEngineQuery";
 import { useMsg, useT } from "../../i18n/I18nProvider";
@@ -54,7 +54,9 @@ const CAUSES = [
   "syn-hevc-sps-bit-depth",
   "syn-hevc-sps-poc-lsb-bits",
   "syn-hevc-sps-ctb-size",
+  "syn-hevc-max-sub-layers",
   "syn-hevc-sps-st-rps-count",
+  "syn-hevc-st-rps",
   "syn-hevc-sps-lt-count",
   "syn-mpeg2-seq-size",
   "vid-order-param-unavailable",
@@ -87,16 +89,9 @@ export function NoParameters({
   const settings = useApp((s) => s.settings);
   const job = useApp((s) => syntaxJob(s.jobs));
   const ts = file?.root.type === "transport_stream";
-  const query = useEngineQuery(
-    "report_page",
-    {
-      session,
-      filter: { ids: [...CAUSES], ...(ts ? { pids: [{ type: "pid", pid: video }] } : {}) },
-      from: { type: "start" },
-      limit: CAUSES_READ,
-    },
-    { refreshOn: (e) => e.type === "report_counts" || e.type === "resync" },
-  );
+  const filter: ReportFilter = { ids: [...CAUSES], ...(ts ? { pids: [{ type: "pid", pid: video }] } : {}) };
+  const refreshOn = (e: Event): boolean => e.type === "report_counts" || e.type === "resync";
+  const query = useEngineQuery("report_page", { session, filter, from: { type: "start" }, limit: CAUSES_READ }, { refreshOn });
   // Un message d'une autre séquence, ou d'une autre vidéo, n'est pas la cause.
   const alone = ts || file?.videos.length === 1;
   const isCause = (r: ReportRow): boolean => {
@@ -104,7 +99,11 @@ export function NoParameters({
     if (r.frame.video !== video) return false;
     return sequence === null || r.description.id === "vid-pass-encrypted" || (r.frame.decode_idx >= sequence.first && r.frame.decode_idx <= sequence.last);
   };
-  const cause = valueOf(query)?.rows.find(isCause) ?? null;
+  const page = valueOf(query);
+  const cause = page?.rows.find(isCause) ?? null;
+  // Sans cause parmi les messages lus : y en a-t-il d'autres, au-delà ou en sourdine ?
+  const countsQ = useEngineQuery("report_counts", page !== null && cause === null ? { session, filter } : null, { refreshOn });
+  const muted = valueOf(countsQ)?.muted ?? 0;
   // Sans fiche, l'état du contrôle est celui de sa tâche.
   const check = sheet ?? checkOfJob(job, settings);
   const { type } = check.pass;
@@ -123,7 +122,13 @@ export function NoParameters({
         : type === "running" || type === "waiting"
           ? "sheet-empty-running"
           : type === "done" && query.status === "ready"
-            ? "sheet-empty-no-cause"
+            ? page !== null && page.total > CAUSES_READ
+              ? "sheet-empty-cause-beyond"
+              : countsQ.status !== "ready"
+                ? null
+                : muted > 0
+                  ? "sheet-empty-cause-muted"
+                  : "sheet-empty-no-cause"
             : null;
   return (
     <>
@@ -143,7 +148,7 @@ export function NoParameters({
               </Tooltip>
             </>
           )}
-          {hint !== null && <span className="vsh-empty-cause">{t(hint)}</span>}
+          {hint !== null && <span className="vsh-empty-cause">{t(hint, { count: CAUSES_READ })}</span>}
         </EmptyState>
       </div>
     </>

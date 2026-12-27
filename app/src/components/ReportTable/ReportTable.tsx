@@ -1,7 +1,7 @@
 // Rapport (Report.dc.html) : messages de la session en six colonnes — Type (LED et libellé), Famille,
 // Sous-famille, Image (index de présentation), Position (octet), Description rendue à l'affichage
 // dans la langue courante (RPT.TABLE.01). Compteurs cliquables qui filtrent par gravité, filtres par
-// famille et sous-famille, recherche dans les descriptions (RPT.FILTER.01). Messages identiques
+// famille et sous-famille (menu à cases pour la famille Vidéo, UI.CONF.REPORT.01 ; champ libre sinon), recherche dans les descriptions (RPT.FILTER.01). Messages identiques
 // (même message, même PID) regroupés en lignes dépliables, regroupement désactivable (RPT.GROUP.01).
 // Double-clic ou Entrée : l'image du message devient l'image courante de toutes les vues (RPT.NAV.01).
 // Liste virtualisée et lue par pages (RPT.SCALE.01, voir `pages.ts` et `useReportRows.ts`). Export
@@ -54,6 +54,7 @@ import { Tooltip } from "../Tooltip/Tooltip";
 import { CheckNotice, NoMessage } from "./CheckNotice";
 import { expandable, groupKey, layoutOf, scrollTopFor, windowFor } from "./pages";
 import { useReportRows, type Segment, type WantedRows } from "./useReportRows";
+import { SubfamilyFilter, type VideoSub, videoSubFamilies } from "./SubfamilyFilter";
 import { useReveal } from "./useReveal";
 import "./ReportTable.css";
 
@@ -67,6 +68,7 @@ const COUNT_OF: Record<Severity, keyof Pick<ReportCounts, "errors" | "warnings" 
 };
 /** Sous-familles à libellé (`report-sub-<famille>-<nom en minuscules>`) ; les autres ont leur nom. */
 const NAMED_SUBS: Partial<Record<FamilyName, readonly string[]>> = {
+  video: ["order", "profile", "level", "output", "systems", "dvb", "hdr", "pass"],
   mp4: ["Structure", "Samples", "Fragments", "Cmaf", "Declared"],
   dash: [
     "Mpd",
@@ -137,6 +139,8 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
   const [severities, setSeverities] = useState<readonly Severity[]>([]);
   const [family, setFamily] = useState<FamilyName | "">("");
   const [subFamily, setSubFamily] = useState("");
+  /** Sous-familles décochées de la famille Vidéo. */
+  const [videoOff, setVideoOff] = useState<ReadonlySet<VideoSub>>(new Set());
   const [text, setText] = useState("");
   const [grouped, setGrouped] = useState(true);
   const [attempt, setAttempt] = useState(0);
@@ -162,6 +166,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
     setSeverities([]);
     setFamily("");
     setSubFamily("");
+    setVideoOff(new Set());
     setText("");
   }
   const chipsRef = useRef<HTMLDivElement | null>(null);
@@ -187,21 +192,23 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
     const f: ReportFilter = {};
     if (line !== null) f.manifest = line;
     if (family !== "") f.families = [family];
-    const sub = subFamily.trim();
+    const video = family === "video" ? videoSubFamilies(videoOff) : null;
+    if (video !== null) f.sub_families = video;
+    const sub = family === "video" ? "" : subFamily.trim();
     if (sub !== "") {
-      // Libellé d'une sous-famille, dans sa famille ; nom du moteur tel quel, sauf dans un MPD s'il est
-      // le libellé d'une famille et le nom brut d'une autre (« Declared »).
+      // Libellé d'une sous-famille, dans sa famille ; nom du moteur tel quel, sauf s'il est aussi le libellé
+      // d'une autre (« Profile ») ou, dans un MPD, le nom brut d'une autre famille (« Declared »).
       const named = Object.entries(NAMED_SUBS).flatMap(([fam, raws]) => raws.map((raw) => ({ fam: fam as FamilyName, raw })));
       const labelled = named.filter((x) => (family === "" || x.fam === family) && subLabel(x.fam, x.raw).toLowerCase() === sub.toLowerCase());
       const raws = named.filter((x) => x.raw === sub);
-      const of = raws.length === 0 || (mpd && raws.some((x) => !labelled.includes(x))) ? labelled : [];
+      const of = raws.length === 0 || labelled.some((x) => x.raw !== sub) || (mpd && raws.some((x) => !labelled.includes(x))) ? labelled : [];
       if (of.length > 0) f.families = [...new Set(of.map((x) => x.fam))];
       f.sub_families = of.length > 0 ? [...new Set(of.map((x) => x.raw))] : [sub];
     }
     const q = text.trim();
     if (q !== "") f.text = q;
     return f;
-  }, [line, family, subFamily, text, subLabel, mpd]);
+  }, [line, family, subFamily, videoOff, text, subLabel, mpd]);
   const filter = useMemo<ReportFilter>(
     () => (severities.length === 0 ? base : { severities: [...severities], ...base }),
     [severities, base],
@@ -383,6 +390,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
       setSeverities([]);
       setFamily("");
       setSubFamily("");
+      setVideoOff(new Set());
       setText("");
     },
     expand: (key) => setExpanded({ owner: listOwner, keys: new Set(expandedKeys).add(key) }),
@@ -662,7 +670,9 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
     const mutedOnly = counts.muted;
     const none = mutedOnly === 0 && !filtered && !running;
     const [title, text2, led]: [string, string, LedState] =
-      mutedOnly > 0 && severities.length > 0
+      base.sub_families?.[0] === ""
+        ? [t("report-empty-no-subfamily"), t("report-empty-no-subfamily-body"), "info"]
+        : mutedOnly > 0 && severities.length > 0
         ? [t("report-empty-filtered"), t("report-empty-filtered-muted-body", { n: mutedOnly, count: n(mutedOnly) }), "info"]
         : mutedOnly > 0
         ? [t("report-empty-muted", { n: mutedOnly, count: n(mutedOnly) }), t("report-empty-muted-body"), "warn"]
@@ -787,20 +797,24 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
             </select>
           </Tooltip>
         </label>
-        <label className="rp-field">
-          <span>{t("report-subfamily")}</span>
-          <Tooltip content={t("report-subfamily-tip")}>
-            <input
-              className="rp-sub-input mono"
-              data-testid="report-subfamily"
-              list={`${baseId}-subs`}
-              placeholder={t("report-all")}
-              value={subFamily}
-              spellCheck={false}
-              onChange={(e) => setSubFamily(e.currentTarget.value)}
-            />
-          </Tooltip>
-        </label>
+        {family === "video" ? (
+          <SubfamilyFilter session={session} filter={filter} version={runs} off={videoOff} onChange={setVideoOff} />
+        ) : (
+          <label className="rp-field">
+            <span>{t("report-subfamily")}</span>
+            <Tooltip content={t("report-subfamily-tip")}>
+              <input
+                className="rp-sub-input mono"
+                data-testid="report-subfamily"
+                list={`${baseId}-subs`}
+                placeholder={t("report-all")}
+                value={subFamily}
+                spellCheck={false}
+                onChange={(e) => setSubFamily(e.currentTarget.value)}
+              />
+            </Tooltip>
+          </label>
+        )}
         <label className="rp-search">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
             <path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4" />

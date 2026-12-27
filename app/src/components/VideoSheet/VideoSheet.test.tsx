@@ -492,6 +492,58 @@ describe("the true state of the check, everywhere", () => {
     await waitFor(() => expect(t.calls.some((c) => c.method === "start_analysis")).toBe(true));
   });
 
+  test("the banner names the rules turned on since", async () => {
+    await show(engine(sheetHdr10), { state: withRules({ dvb: true }) });
+    expect(plain(screen.getByTestId("sheet-banner").textContent)).toContain("règles DVB, activées depuis, n'ont pas été jugées");
+  });
+
+  test("rules turned off after the check: its verdicts still count them, which is said", async () => {
+    covers("UI.CONF.SET.01");
+    const t = engine(sheetLevelRate).on("start_analysis", (r) => ({ session: r.session, value: { jobs: [8] } }));
+    const { store } = await show(t, { state: withRules({}) });
+    expect(screen.queryByTestId("sheet-banner")).toBeNull();
+    act(() => store.setState(withRules({ level: false })));
+    const text = (): string => plain(screen.getByTestId("sheet-banner").textContent);
+    expect(text()).toContain("règles de niveau, coupées depuis, comptent encore dans les verdicts et le rapport");
+    expect(within(row("level")).getByRole("img", { name: "erreur" })).toBeInTheDocument();
+    act(() => store.setState(withRules({ level: false, dvb: true })));
+    expect(text()).toContain("règles DVB, activées depuis, n'ont pas été jugées");
+    expect(text()).toContain("règles de niveau, coupées depuis");
+    fireEvent.click(screen.getByRole("button", { name: "Relancer le contrôle" }));
+    await waitFor(() => expect(t.calls.some((c) => c.method === "start_analysis")).toBe(true));
+  });
+
+  test("a rule that never applies to the content is no change", async () => {
+    const mp4 = (): Sheet => {
+      const s = sheetHdr10();
+      return { ...s, rules: (s.rules ?? []).filter((r) => r.family !== "dvb" && r.family !== "systems") };
+    };
+    await show(engine(mp4), { state: withRules({ dvb: true, systems: false }) });
+    expect(screen.queryByTestId("sheet-banner")).toBeNull();
+  });
+
+  test("an unreadable sequence says it too, though it has no row", async () => {
+    renderWithApp(bare, { transport: engine(() => ({ ...sheetHdr10(), facts: "unread", rows: [] })), state: state(withRules({ dvb: true })) });
+    await screen.findByText("Paramètres actifs illisibles");
+    expect(plain(screen.getByTestId("sheet-banner").textContent)).toContain("activées depuis");
+  });
+
+  test("the DVB pill is the setting, whatever the rows say", async () => {
+    covers("VCONF.DVB.01");
+    const { store } = await show(engine(sheetHdr10), { state: withRules({ dvb: true }) });
+    expect(screen.getByTestId("sheet-dvb")).toHaveTextContent(/DVB\s:\soui/);
+    act(() => store.setState(withRules({ dvb: false })));
+    expect(screen.getByTestId("sheet-dvb")).toHaveTextContent(/DVB\s:\snon/);
+  });
+
+  test("software decoding is no longer the reason once analyses always start", async () => {
+    const launch = (l: "auto" | "always"): Partial<AppState> => ({ settings: { ...syntheticSettings(), analysis: { launch: l } } });
+    const { store } = await show(engine(() => ({ ...sheetOnDemand(), wait: "software_decoding" })), { state: launch("auto") });
+    expect(plain(screen.getByTestId("sheet-banner").textContent)).toContain("sans décodage matériel");
+    act(() => store.setState(launch("always")));
+    expect(plain(screen.getByTestId("sheet-banner").textContent)).toContain("les réglages ont changé depuis l'ouverture");
+  });
+
   test("a finished check that matches the settings has no banner", async () => {
     await show(engine(sheetHdr10), { state: withRules({}) });
     expect(screen.queryByTestId("sheet-banner")).toBeNull();
@@ -557,6 +609,21 @@ describe("the true state of the check, everywhere", () => {
     await show(engine(() => ({ ...sheetOnDemand(), wait: null, pass })));
     expect(summary()).toContain(text);
     expect(summary()).not.toContain("0erreur");
+  });
+
+  test.each([
+    ["none", 0, 0, "le rapport n'a pas de message sur ces paramètres"],
+    ["muted", 0, 3, "en sourdine"],
+    ["beyond the first ones", 900, 0, "pas été trouvée parmi les 200 premiers messages"],
+  ] as const)("no cause found: what was searched is said (%s)", async (_name, total, muted, text) => {
+    const t = engine(() => ({ ...sheetHdr10(), facts: "unread", rows: [] }))
+      .on("report_page", (r) => ({ type: "ready", session: r.session, value: { total, first_row: 0, rows: [], runs: [] } }))
+      .on("report_counts", (r) => ({ type: "ready", session: r.session, value: { errors: total, warnings: 0, infos: 0, muted, runs: [] } }));
+    renderWithApp(bare, { transport: t, state: state() });
+    const empty = await screen.findByTestId("sheet-empty");
+    await waitFor(() => expect(plain(empty.textContent)).toContain(text));
+    const asked = t.calls.find((c) => c.method === "report_page")?.request as { filter: { ids: string[] } };
+    expect(asked.filter.ids).toEqual(expect.arrayContaining(["syn-hevc-max-sub-layers", "syn-hevc-st-rps"]));
   });
 
   test("a finished check that judged nothing here is not a clean video", async () => {

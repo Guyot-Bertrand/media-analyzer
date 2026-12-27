@@ -25,4 +25,4 @@
 {"fact":"random_access","first_message":null,"messages":0,"raw":[],"target":null,"theme":"access","unjudged":[{"partial":false,"rule":"vid-dvb-rap-indicator","why":"disabled"},{"partial":false,"rule":"vid-dvb-rap-params","why":"disabled"}],"value":{"flag":true,"type":"random_access"},"verdict":"not_applicable"},
 {"fact":"delimiters","first_message":null,"messages":0,"raw":[],"target":null,"theme":"access","unjudged":[],"value":{"present":true,"type":"delimiters"},"verdict":"ok"},
 {"fact":"bitrate","first_message":null,"messages":0,"raw":[],"target":null,"theme":"bitrate","unjudged":[],"value":{"measured_max":4346192,"nal":[],"type":"bitrate","vbv":null,"vcl":[]},"verdict":"ok"}
-],"sequence":0,"video":256,"warnings":0}
+],"rules":[{"family":"order","on":true},{"family":"profile","on":true},{"family":"level","on":true},{"family":"output","on":true},{"family":"systems","on":true},{"family":"dvb","on":false},{"family":"hdr","on":true}],"sequence":0,"video":256,"warnings":0}
