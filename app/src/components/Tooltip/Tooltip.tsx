@@ -5,6 +5,8 @@ import {
   cloneElement,
   useEffect,
   useId,
+  useLayoutEffect,
+  useRef,
   useState,
   type CSSProperties,
   type FocusEvent,
@@ -25,7 +27,7 @@ const OPEN_EVENT = "ma-tooltip-open";
 const GAP = 6;
 /** Largeur maximale de l'infobulle (Systeme.dc.html), pour la garder dans la fenêtre. */
 const MAX_WIDTH = 300;
-/** Hauteur réservée sous l'élément ; en deçà, l'infobulle s'ouvre au-dessus. */
+/** Hauteur réservée au moins sous l'élément ; en deçà, l'infobulle s'ouvre au-dessus. */
 const ROOM_BELOW = 72;
 
 interface ChildProps {
@@ -55,21 +57,22 @@ function takePress(target: EventTarget): boolean {
 export type TooltipSide = "below" | "end";
 
 /**
- * Position fixe de l'infobulle d'après la boîte de l'élément. `end` (élément d'une liste
- * verticale) : à droite de l'élément, à sa hauteur (son bas près du bas de la fenêtre), pour ne
- * pas couvrir l'élément suivant ; sous l'élément faute de place à droite.
+ * Position fixe de l'infobulle, haute de `height`, d'après la boîte de l'élément. `end` (élément d'une
+ * liste verticale) : à droite de l'élément, à sa hauteur (son bas près du bas de la fenêtre), pour ne
+ * pas couvrir l'élément suivant ; sous l'élément faute de place à droite. Jamais coupée : trop haute
+ * pour un côté, elle s'ouvre de l'autre ; trop haute pour les deux, elle remonte sur l'élément.
  */
-function place(r: DOMRect, side: TooltipSide): CSSProperties {
+function place(r: DOMRect, side: TooltipSide, height: number): CSSProperties {
+  const inside = window.innerHeight - height - GAP;
   if (side === "end" && r.right + GAP + MAX_WIDTH + GAP <= window.innerWidth) {
+    const left = r.right + GAP;
+    if (r.top + ROOM_BELOW <= window.innerHeight && r.top <= inside) return { left, top: r.top };
     // Près du bas de la fenêtre : alignée sur le bas de l'élément, vers le haut.
-    return r.top + ROOM_BELOW > window.innerHeight
-      ? { left: r.right + GAP, bottom: window.innerHeight - r.bottom }
-      : { left: r.right + GAP, top: r.top };
+    return r.bottom - height >= GAP ? { left, bottom: window.innerHeight - r.bottom } : { left, top: Math.max(GAP, inside) };
   }
   const left = Math.max(GAP, Math.min(r.left, window.innerWidth - MAX_WIDTH - GAP));
-  return r.bottom + ROOM_BELOW > window.innerHeight
-    ? { left, bottom: window.innerHeight - r.top + GAP }
-    : { left, top: r.bottom + GAP };
+  if (r.bottom + ROOM_BELOW <= window.innerHeight && r.bottom + GAP <= inside) return { left, top: r.bottom + GAP };
+  return r.top - GAP - height >= GAP ? { left, bottom: window.innerHeight - r.top + GAP } : { left, top: Math.max(GAP, inside) };
 }
 
 export function Tooltip({
@@ -96,6 +99,12 @@ export function Tooltip({
     setAnchor(e.currentTarget.getBoundingClientRect());
     window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail: id }));
   };
+  // Sa hauteur dépend du texte et des polices : mesurée une fois rendue, avant l'affichage.
+  const box = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState(0);
+  useLayoutEffect(() => {
+    if (anchor !== null && box.current !== null) setHeight(box.current.offsetHeight);
+  }, [anchor, content, shortcut]);
   // Une seule infobulle à la fois : celle qui s'ouvre ferme les autres (survol et focus mêlés).
   const isOpen = anchor !== null;
   useEffect(() => {
@@ -152,7 +161,7 @@ export function Tooltip({
       {trigger}
       {anchor !== null &&
         createPortal(
-          <div role="tooltip" id={id} className="tooltip" style={place(anchor, side)}>
+          <div role="tooltip" id={id} ref={box} className="tooltip" style={place(anchor, side, height)}>
             <span className="tooltip-text">{content}</span>
             {shortcut !== undefined && (
               <span className="tooltip-keys mono">{shortcutLabel(shortcut, t("key-shift"))}</span>

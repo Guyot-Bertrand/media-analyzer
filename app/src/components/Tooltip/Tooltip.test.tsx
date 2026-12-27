@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { Tooltip } from "./Tooltip";
 
@@ -143,4 +143,42 @@ test("an end side tooltip without room on the right falls back below its element
   expect(tip.style.top).toBe("138px");
   // Bord gauche borné comme une infobulle `below` (1024 − 300 − 6 = 718) : 700 reste.
   expect(tip.style.left).toBe("700px");
+});
+
+describe("a tall tooltip is never cut", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  function tall(rect: DOMRect, height: number, side: "below" | "end" = "below"): { top: number; bottom: number } {
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(height);
+    render(
+      <I18nProvider locale="fr">
+        <Tooltip content="Ligne" side={side}>
+          <button type="button">Taille</button>
+        </Tooltip>
+      </I18nProvider>,
+    );
+    const button = screen.getByRole("button", { name: "Taille" });
+    button.getBoundingClientRect = () => rect;
+    act(() => button.focus());
+    const { style } = screen.getByRole("tooltip");
+    // Fenêtre de jsdom : 768 px de haut.
+    const top = style.top === "" ? 768 - parseFloat(style.bottom) - height : parseFloat(style.top);
+    return { top, bottom: top + height };
+  }
+
+  test("it opens above when it does not fit below", () => {
+    // Bas de ligne à 640 px : 72 px y tiennent, pas 145.
+    expect(tall(new DOMRect(20, 616, 600, 24), 145)).toEqual({ top: 465, bottom: 610 });
+  });
+
+  test("it stays in the window when it fits on neither side", () => {
+    const box = tall(new DOMRect(20, 300, 600, 24), 500);
+    expect(box.top).toBeGreaterThanOrEqual(0);
+    expect(box.bottom).toBeLessThanOrEqual(768);
+  });
+
+  test("beside its element too", () => {
+    const box = tall(new DOMRect(20, 640, 180, 32), 200, "end");
+    expect(box).toEqual({ top: 472, bottom: 672 });
+  });
 });
