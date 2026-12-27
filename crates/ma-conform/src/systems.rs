@@ -251,12 +251,20 @@ fn hevc(d: &HevcDescriptor, f: &VideoFacts, sink: &mut Sink<'_>) {
         let names = (declared.to_owned(), found.to_owned());
         differs("source_scan", names, (FactId::Scan, CLAUSE), f, sink);
     }
+    // Ni l'un ni l'autre, ou les deux : le descripteur ne dit pas le balayage.
+    let says_scan = d.progressive_source != d.interlaced_source && f.seq.scan != Scan::Unknown;
+    if !says_scan && !d.frame_only {
+        unknown(Why::ScanUnsaid, sink);
+    }
     if d.frame_only && f.coding == PictureCoding::Fields {
         let names = ("1".to_owned(), "0".to_owned());
         let field = "frame_only_constraint_flag";
         differs(field, names, (FactId::Scan, CLAUSE), f, sink);
     }
-    // 0 : SDR ; 1 : gamut large seul (table 2-114).
+    // 0 : SDR ; 1 : gamut large seul ; 3 : rien n'est dit (table 2-114).
+    if d.hdr_wcg_idc == 3 && matches!(f.transfer, Some(16 | 18)) {
+        unknown(Why::TransferUnsaid, sink);
+    }
     if let (0 | 1, Some(t @ (16 | 18))) = (d.hdr_wcg_idc, f.transfer) {
         let found = if t == 16 { "PQ" } else { "HLG" };
         let names = (d.hdr_wcg_idc.to_string(), found.to_owned());

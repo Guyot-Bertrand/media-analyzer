@@ -12,10 +12,10 @@ fn rule(id: &str) -> &'static ConfRule {
 }
 
 /// Faits que la règle compare, dans l'ordre de sa déclaration.
-fn compared(id: &str, f: &VideoFacts, ts: bool) -> Vec<FactId> {
+fn compared(id: &str, f: &VideoFacts, wrapping: Wrapping) -> Vec<FactId> {
     let r = rule(id);
     let all = r.facts.iter().copied();
-    all.filter(|&x| judges(r, x, f, ts)).collect()
+    all.filter(|&x| judges(r, x, f, wrapping)).collect()
 }
 
 fn facts(codec: Codec, profile: u8, level: u8) -> VideoFacts {
@@ -43,20 +43,20 @@ fn a_rule_only_vouches_for_what_it_compares() {
     // Entropie, références, tuiles : rien ne les limite ici.
     let tool = "vid-profile-tool";
     assert_eq!(
-        compared(tool, &avc, true),
+        compared(tool, &avc, Wrapping::Ts),
         [Profile, Scan, ChromaFact, BitDepth]
     );
-    assert_eq!(compared(tool, &hevc, true), [Profile, ChromaFact, BitDepth]);
+    assert_eq!(compared(tool, &hevc, Wrapping::Ts), [Profile, ChromaFact, BitDepth]);
     assert_eq!(
-        compared(tool, &mpeg2, true),
+        compared(tool, &mpeg2, Wrapping::Ts),
         [Profile, Aspect, FrameRate, ChromaFact]
     );
 
     // Le descripteur H.264 ne dit ni balayage ni transfert ; aucun n'existe en MPEG-2.
     let descriptor = "vid-sys-descriptor";
-    assert_eq!(compared(descriptor, &avc, true), [Profile, Level]);
-    assert_eq!(compared(descriptor, &hevc, true), [Profile, Level, Scan]);
-    assert_eq!(compared(descriptor, &mpeg2, true), []);
+    assert_eq!(compared(descriptor, &avc, Wrapping::Ts), [Profile, Level]);
+    assert_eq!(compared(descriptor, &hevc, Wrapping::Ts), [Profile, Level, Scan]);
+    assert_eq!(compared(descriptor, &mpeg2, Wrapping::Ts), []);
 
     // Hors d'un TS, ni DVB ni H.222.0.
     for r in RULES
@@ -64,12 +64,12 @@ fn a_rule_only_vouches_for_what_it_compares() {
         .filter(|r| matches!(r.sub, SubFamily::Dvb | SubFamily::Systems))
     {
         for f in [&avc, &hevc, &mpeg2] {
-            assert_eq!(compared(r.def.id, f, false), [], "{}", r.def.id);
+            assert_eq!(compared(r.def.id, f, Wrapping::Other), [], "{}", r.def.id);
         }
     }
 
     // Une information ne juge rien.
-    assert_eq!(compared("vid-profile-unjudged", &avc, true), []);
+    assert_eq!(compared("vid-profile-unjudged", &avc, Wrapping::Ts), []);
 }
 
 /// Une valeur que le flux ne porte pas n'est comparée à rien.
@@ -77,8 +77,8 @@ fn a_rule_only_vouches_for_what_it_compares() {
 #[test]
 fn an_absent_value_is_not_compared() {
     let mut f = facts(Codec::H264, 100, 40);
-    let none = |id: &str, f: &VideoFacts| assert_eq!(compared(id, f, true), [], "{id}");
-    let some = |id: &str, f: &VideoFacts| assert_ne!(compared(id, f, true), [], "{id}");
+    let none = |id: &str, f: &VideoFacts| assert_eq!(compared(id, f, Wrapping::Ts), [], "{id}");
+    let some = |id: &str, f: &VideoFacts| assert_ne!(compared(id, f, Wrapping::Ts), [], "{id}");
 
     none("vid-level-rate", &f);
     f.picture_rate = Some(ma_core::Ratio { num: 25, den: 1 });
@@ -119,6 +119,28 @@ fn an_absent_value_is_not_compared() {
     none("vid-dvb-chroma-loc", &f);
 }
 
+/// Dolby Vision ne se déclare pas dans un ES brut ; ses proportions, à une taille hors des tableaux DVB,
+/// ne se comparent à rien.
+#[covers("SHEET.VERDICT.01")]
+#[test]
+fn nothing_to_compare_is_not_vouched_for() {
+    let mut f = facts(Codec::Hevc, 2, 120);
+    f.dynamic_hdr.dolby_vision = true;
+    let of = |wrapping| compared("vid-hdr-dovi-signalling", &f, wrapping);
+    assert_eq!(of(Wrapping::Raw), []);
+    for wrapping in [Wrapping::Ts, Wrapping::Other] {
+        assert_eq!(of(wrapping), [FactId::DynamicHdr]);
+    }
+
+    let mut f = facts(Codec::H264, 100, 40);
+    for (size, known) in [((640, 360), false), ((1_920, 1_080), true)] {
+        (f.seq.width, f.seq.height) = size;
+        let all = compared("vid-dvb-format", &f, Wrapping::Ts);
+        assert_eq!(all.contains(&FactId::Aspect), known, "{size:?}");
+        assert!(all.contains(&FactId::Size));
+    }
+}
+
 /// Un profil inconnu : aucune règle d'outils ne vaut, même celles qui n'ont rien trouvé.
 #[covers("SHEET.VERDICT.01")]
 #[test]
@@ -128,8 +150,8 @@ fn an_unknown_profile_vouches_for_nothing() {
     }
     let f = facts(Codec::H264, 99, 40);
     assert!(!knows_profile(&f));
-    assert_eq!(compared("vid-profile-tool", &f, true), []);
-    assert_eq!(compared("vid-profile-constraint", &f, true), []);
+    assert_eq!(compared("vid-profile-tool", &f, Wrapping::Ts), []);
+    assert_eq!(compared("vid-profile-constraint", &f, Wrapping::Ts), []);
 }
 
 /// Le débit et l'intervalle entre points d'accès s'affichent même si aucune règle ne les juge.

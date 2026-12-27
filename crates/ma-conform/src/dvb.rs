@@ -129,6 +129,8 @@ pub(crate) struct Dvb {
     sei_lost: bool,
     /// Dans la séquence : un point d'accès en transfert 14 que rien ne dit HLG ou SDR.
     ambiguous: bool,
+    /// Des images sont d'un flux SVC ou MVC : aucun point d'accès n'y est cherché.
+    layered: bool,
     /// Clause de l'intervalle MPEG-2.
     mpeg2_clause: &'static str,
 }
@@ -186,6 +188,7 @@ impl Dvb {
             alternative: None,
             sei_lost: false,
             ambiguous: false,
+            layered: false,
             mpeg2_clause: "ETSI TS 101 154 §5.1.7",
         }
     }
@@ -209,6 +212,7 @@ impl Dvb {
     pub fn entry(&mut self, au: &AuInput<'_>, e: &Entry, access: bool, sink: &mut Sink<'_>) {
         let sequence = sink.log.sequence();
         self.read = true;
+        self.layered |= e.layered;
         if self.sequences.last() != Some(&sequence) {
             self.sequences.push(sequence);
         }
@@ -448,6 +452,7 @@ impl Dvb {
         if std::mem::take(&mut self.read) {
             let sequence = sink.log.sequence();
             let why = match (self.points, self.indicated) {
+                (false, _) if self.layered => Some(Why::Boundaries),
                 (false, _) => Some(Why::NoAccessPoint),
                 (true, false) => Some(Why::NoIndicator),
                 _ => None,
@@ -457,7 +462,12 @@ impl Dvb {
             }
             if !self.announced && self.codec != Codec::Mpeg2 {
                 let rule = &rule::DVB_RAP_PARAMS;
-                sink.log.not_judged(sequence, rule, Why::NoAccessPoint);
+                let why = if self.layered {
+                    Why::Boundaries
+                } else {
+                    Why::NoAccessPoint
+                };
+                sink.log.not_judged(sequence, rule, why);
             }
             if self.codec == Codec::Hevc && self.transfer.is_some_and(|(t, _)| t == 14) {
                 let why = match (self.points, self.ambiguous) {
@@ -486,7 +496,9 @@ impl Dvb {
             }
         }
         let mean = self.codec != Codec::Mpeg2;
-        let why = if self.undated {
+        let why = if self.layered {
+            Why::Boundaries
+        } else if self.undated {
             Why::NoClock
         } else {
             Why::TooShort

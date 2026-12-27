@@ -769,8 +769,9 @@ pub(crate) fn judge(f: &VideoFacts, declared: &Declared, sink: &mut Sink<'_>) {
     }
     // Images fixes, sous-couches et HDR y sont annoncés : le tableau à suivre en dépend.
     if declared.changed() && codec != Codec::Mpeg2 {
-        sink.log
-            .not_judged(sequence, &rule::DVB_FORMAT, Why::PmtChanged);
+        for rule in [&rule::DVB_FORMAT, &rule::DVB_COLOUR] {
+            sink.log.not_judged(sequence, rule, Why::PmtChanged);
+        }
         return;
     }
     let d = declared.get();
@@ -838,6 +839,10 @@ pub(crate) fn compares(fact: FactId, f: &VideoFacts) -> bool {
     match f.codec() {
         Codec::Hevc => true,
         // Sans ensemble qui ait sa taille, ses proportions ne se comparent pas : la taille est en faute.
+        Codec::H264 if fact == FactId::Aspect => {
+            let size = (f.seq.width, f.seq.height);
+            AVC.iter().any(|s| s.rows.iter().any(|r| r.0 == size))
+        }
         Codec::H264 => !matches!(fact, FactId::Scan | FactId::BitDepth),
         Codec::Mpeg2 => !matches!(fact, FactId::Scan | FactId::BitDepth | FactId::Level),
     }

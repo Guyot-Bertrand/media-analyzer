@@ -83,6 +83,8 @@ pub(crate) struct Entry {
     pub sets: [bool; 2],
     /// Une image n'a pu être comprise, ou le flux n'est pas jugé.
     pub broken: bool,
+    /// Le flux porte des couches SVC ou des vues MVC : ses images ne sont plus jugées ; `broken` aussi.
+    pub layered: bool,
     /// Fin de séquence ou de flux après la dernière image.
     pub ended: bool,
     /// Unité du type des métadonnées Dolby Vision (RPU) : 28 en H.264, 62 en HEVC. La norme laisse
@@ -156,6 +158,8 @@ pub(crate) struct Output {
     in_band: bool,
     /// Des images de la séquence n'ont pas été jugées, faute de ces jeux.
     waited: bool,
+    /// Des images de la séquence sont d'un flux à couches ou à vues.
+    layered: bool,
     /// Un repère a été lu : les POC sont comparables.
     anchored: bool,
     /// Dernières images du même ordre, dans l'ordre de décodage.
@@ -191,6 +195,7 @@ impl Output {
             given: [false; 2],
             in_band: false,
             waited: false,
+            layered: false,
             anchored: false,
             seen: VecDeque::new(),
             field: None,
@@ -227,6 +232,12 @@ impl Output {
         ];
         let waited = std::mem::take(&mut self.waited);
         let pairs = std::mem::take(&mut self.pairs);
+        if std::mem::take(&mut self.layered) {
+            for rule in RULES {
+                sink.log.not_judged(sequence, rule, Why::Boundaries);
+            }
+            return;
+        }
         if !waited || self.missing == [false; 2] {
             for (rule, idle) in [
                 (&rule::OUTPUT_DUPLICATE_POC, pairs.read && !pairs.poc),
@@ -267,6 +278,7 @@ impl Output {
         }
         let given = std::mem::take(&mut self.given);
         self.in_band |= e.sets != [false; 2];
+        self.layered |= e.layered;
         if sink.quiet {
             // Des jeux donnés juste avant valent, sauf si l'entrée abîmée a pu en porter d'autres.
             self.missing = given.map(|g| self.in_band || !g);

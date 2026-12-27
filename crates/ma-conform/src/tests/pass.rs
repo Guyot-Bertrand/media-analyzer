@@ -68,6 +68,7 @@ fn descriptors_follow_the_pmt() {
         "vid-sys-descriptor",
         "vid-hdr-dovi-signalling",
         "vid-dvb-format",
+        "vid-dvb-colour",
     ] {
         assert_eq!(why(&c, id, 1), [Why::PmtChanged], "{id}");
     }

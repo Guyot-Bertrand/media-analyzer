@@ -227,6 +227,30 @@ fn b_picture_after_sequence_header() {
     assert_eq!(of(2), []);
 }
 
+/// Une perte a emporté l'en-tête de l'image I, pas celui de la séquence : l'image B qui suit (GOP ouvert)
+/// n'est pas celle qui devait suivre cet en-tête, et celle d'après n'est pas « après une fin de séquence ».
+#[covers("VCONF.ORDER.03")]
+#[test]
+fn lost_picture_header_is_not_a_fault() {
+    let b = vec![pic(1, 3), pic_ext(3), slice()];
+    for lost in [
+        vec![seq_header(), seq_ext(MP_ML, 1, 0), slice()],
+        vec![slice(), vec![0xB7]],
+    ] {
+        let mut c = checker(Codec::Mpeg2);
+        let mut out = Vec::new();
+        for (i, (e, hurt)) in (0..).zip([
+            (intra(), false),
+            (b.clone(), false),
+            (lost, true),
+            (b.clone(), false),
+        ]) {
+            feed(&mut c, i, &annex_b(&e), hurt, &mut out);
+        }
+        assert_eq!(out, []);
+    }
+}
+
 #[covers("VCONF.PROFILE.01")]
 #[test]
 fn mpeg2_tools() {

@@ -8,16 +8,17 @@
 use ma_core::Codec;
 use ma_core::facts::{FactId, VideoFacts};
 
-use crate::{ConfRule, SubFamily, dvb_formats, level, profile, rule};
+use crate::{ConfRule, SubFamily, Wrapping, dvb_formats, level, profile, rule};
 
 /// PQ et HLG en H.273.
 const PQ: u8 = 16;
 const HLG: u8 = 18;
 
-/// La règle `rule` compare-t-elle le fait `fact` d'une séquence décrite par `f` ? `ts` : la vidéo
-/// vient d'un TS. Faux si le fait n'est pas de ceux de la règle. Ne dit pas si elle a pu être jugée.
+/// La règle `rule` compare-t-elle le fait `fact` d'une séquence décrite par `f`, transportée par
+/// `wrapping` ? Faux si le fait n'est pas de ceux de la règle. Ne dit pas si elle a pu être jugée.
 #[must_use]
-pub fn judges(rule: &ConfRule, fact: FactId, f: &VideoFacts, ts: bool) -> bool {
+pub fn judges(rule: &ConfRule, fact: FactId, f: &VideoFacts, wrapping: Wrapping) -> bool {
+    let ts = wrapping == Wrapping::Ts;
     if !rule.facts.contains(&fact) || rule.def.id == rule::PROFILE_UNJUDGED.def.id {
         return false;
     }
@@ -28,7 +29,7 @@ pub fn judges(rule: &ConfRule, fact: FactId, f: &VideoFacts, ts: bool) -> bool {
         SubFamily::Output => order(rule, f),
         SubFamily::Systems => ts && systems(rule, fact, f),
         SubFamily::Dvb => ts && broadcast(rule, fact, f),
-        SubFamily::Hdr => hdr(rule, f),
+        SubFamily::Hdr => hdr(rule, f, wrapping),
     }
 }
 
@@ -141,7 +142,7 @@ fn broadcast(rule: &ConfRule, fact: FactId, f: &VideoFacts) -> bool {
     }
 }
 
-fn hdr(rule: &ConfRule, f: &VideoFacts) -> bool {
+fn hdr(rule: &ConfRule, f: &VideoFacts, wrapping: Wrapping) -> bool {
     if f.codec() == Codec::Mpeg2 {
         return false;
     }
@@ -157,7 +158,8 @@ fn hdr(rule: &ConfRule, f: &VideoFacts) -> bool {
     } else if is(&rule::HDR_10PLUS_WITHOUT_PQ) {
         dynamic.hdr10plus
     } else if is(&rule::HDR_DOVI_SIGNALLING) {
-        dynamic.dovi.is_some() || dynamic.dolby_vision
+        // Un ES brut ne peut pas déclarer Dolby Vision : rien à lui reprocher, rien à en dire.
+        wrapping != Wrapping::Raw && (dynamic.dovi.is_some() || dynamic.dolby_vision)
     } else if is(&rule::HDR_PQ_WITHOUT_METADATA) {
         f.transfer == Some(PQ)
     } else if is(&rule::HDR_FALL_OVER_CLL) {

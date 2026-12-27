@@ -12,7 +12,7 @@ use ma_es::MAX_PARAM_SET_BYTES;
 
 use crate::log::{Detail, Sink, text, uint};
 use crate::output::{self, Entry, Picture, RPU_PREFIX, Start};
-use crate::{profile, rule};
+use crate::{Why, profile, rule};
 
 /// Octets d'une slice lus au plus : son en-tête (borne du découpeur de `ma-es`).
 const MAX_SLICE_BYTES: usize = 1_024;
@@ -225,15 +225,26 @@ impl Avc {
             self.unit(u, sink);
         }
         let mut read = std::mem::take(&mut self.read);
+        read.layered = self.layered;
         read.broken |= self.layered || (self.au.vcl && read.pictures.is_empty());
         read
+    }
+
+    /// Fin de la séquence.
+    pub fn close(&self, sink: &mut Sink<'_>) {
+        if self.layered {
+            let sequence = sink.log.sequence();
+            sink.log
+                .not_judged(sequence, &rule::ORDER_AUD, Why::Boundaries);
+        }
     }
 
     fn unit(&mut self, nal: &[u8], sink: &mut Sink<'_>) {
         let Some(t) = nal.first().map(|b| b & 0x1F) else {
             return;
         };
-        self.layered |= matches!(t, 14 | 15 | 20 | 21);
+        // Dans une entrée abîmée, ce type peut être celui d'octets quelconques.
+        self.layered |= !sink.quiet && matches!(t, 14 | 15 | 20 | 21);
         let mut header = None;
         let mut opens = match t {
             6..=9 | 14..=18 => true,
@@ -958,6 +969,11 @@ impl Mpeg2 {
         }
         for u in units {
             self.unit(u, sink);
+        }
+        if sink.quiet {
+            // L'en-tête de l'image qui les suivait a pu être perdu : ils ne disent rien de la prochaine.
+            self.header = false;
+            self.ended = false;
         }
         self.started = true;
     }

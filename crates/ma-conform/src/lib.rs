@@ -139,7 +139,7 @@ pub struct Finding {
 /// à l'ouverture de la suivante, ou par [`Checker::finish`].
 pub struct Checker {
     codec: Codec,
-    ts: bool,
+    wrapping: Wrapping,
     stream: Stream,
     level: level::Level,
     output: Option<output::Output>,
@@ -172,7 +172,7 @@ impl Checker {
         let enabled = enabled.with(SubFamily::Dvb, judged);
         Checker {
             codec: ctx.codec,
-            ts,
+            wrapping: ctx.wrapping,
             stream: match ctx.codec {
                 Codec::H264 => Stream::Avc(Box::default()),
                 Codec::Hevc => {
@@ -197,7 +197,8 @@ impl Checker {
     /// Jeux de paramètres hors bande (`avcC`, `hvcC`), ou reçus avant la 1re access unit.
     ///
     /// À rappeler avec les jeux en vigueur à chaque [`AuInput::discontinuity`] d'un flux dont les
-    /// jeux sont hors bande, avant cette entrée ou la suivante : le contrôle ne sait pas sinon qu'ils
+    /// jeux sont hors bande, après cette entrée et avant la suivante (avant elle, ils ne valent pas si le flux
+    /// porte aussi des jeux : l'entrée abîmée a pu en changer) : le contrôle ne sait pas sinon qu'ils
     /// valent encore, et l'ordre de sortie n'est plus jugé ([`Why::SetsLost`]).
     pub fn parameters(&mut self, sets: &[StoredParam<'_>]) {
         let mut sets: Vec<_> = sets.iter().collect();
@@ -246,8 +247,10 @@ impl Checker {
         if let Some(o) = &mut self.output {
             o.close(sink.log.sequence(), &mut sink);
         }
-        if let Stream::Hevc(s) = &mut self.stream {
-            s.close_picture(&mut sink);
+        match &mut self.stream {
+            Stream::Avc(s) => s.close(&mut sink),
+            Stream::Hevc(s) => s.close_picture(&mut sink),
+            Stream::Mpeg2(_) => {}
         }
         if let Some(s) = &mut self.systems {
             s.close(&mut sink);
@@ -261,7 +264,7 @@ impl Checker {
             sink.log.forget();
         }
         sink.log.open_sequence(seq.index);
-        if let Some(d) = self.declared.take().filter(|_| self.ts) {
+        if let Some(d) = self.declared.take().filter(|_| self.wrapping == Wrapping::Ts) {
             self.hdr.declare(d);
             if let Some(s) = &mut self.systems {
                 s.descriptors = d;
@@ -278,7 +281,7 @@ impl Checker {
         }
         self.dvb.open(facts, &mut sink);
         #[cfg(test)]
-        tests::in_scope(&sink.out[before..], facts, self.ts);
+        tests::in_scope(&sink.out[before..], facts, self.wrapping);
         if let Some(o) = &mut self.output {
             o.open(facts);
         }
@@ -370,8 +373,10 @@ impl Checker {
         if let Some(o) = &mut self.output {
             o.close(sink.log.sequence(), &mut sink);
         }
-        if let Stream::Hevc(s) = &mut self.stream {
-            s.close_picture(&mut sink);
+        match &mut self.stream {
+            Stream::Avc(s) => s.close(&mut sink),
+            Stream::Hevc(s) => s.close_picture(&mut sink),
+            Stream::Mpeg2(_) => {}
         }
         if let Some(s) = &mut self.systems {
             s.close(&mut sink);
@@ -458,7 +463,7 @@ pub enum Why {
     /// `vid-output-*` : après une perte, le SPS et le PPS ne sont revenus ni dans le flux, ni par
     /// [`Checker::parameters`], jusqu'à la fin de la séquence.
     SetsLost,
-    /// `vid-sys-aud` : limites des access units incertaines (SVC, MVC, ordre des slices libre).
+    /// Limites des access units incertaines (SVC, MVC ; pour `vid-sys-aud`, ordre des slices libre aussi).
     Boundaries,
     /// La PMT a changé pendant la séquence : ses descripteurs ne valent pas pour toutes les images.
     PmtChanged,
@@ -486,11 +491,15 @@ pub enum Why {
     /// `vid-output-*` : aucune paire d'images à comparer (flux tout IDR, séquence d'une image, PTS
     /// tous égaux).
     NotCompared,
+    /// `vid-sys-descriptor` : le descripteur HEVC ne dit rien du balayage ; ses autres champs sont comparés.
+    ScanUnsaid,
+    /// De même du transfert.
+    TransferUnsaid,
 }
 
 impl Why {
     /// Toutes les raisons, dans l'ordre de leur déclaration.
-    pub const ALL: [Why; 19] = [
+    pub const ALL: [Why; 21] = [
         Why::NoLimits,
         Why::NoRate,
         Why::NoClock,
@@ -510,6 +519,8 @@ impl Why {
         Why::HlgOrSdr,
         Why::StillPictures,
         Why::NotCompared,
+        Why::ScanUnsaid,
+        Why::TransferUnsaid,
     ];
 
     /// Code stable, écrit dans la base de travail.
@@ -535,6 +546,25 @@ impl Why {
             Why::HlgOrSdr => "hlg_or_sdr",
             Why::StillPictures => "still_pictures",
             Why::NotCompared => "not_compared",
+            Why::ScanUnsaid => "scan_unsaid",
+            Why::TransferUnsaid => "transfer_unsaid",
+        }
+    }
+
+    /// Raison de ce code.
+    #[must_use]
+    pub fn of_code(code: &str) -> Option<Why> {
+        Why::ALL.into_iter().find(|w| w.as_str() == code)
+    }
+
+    /// Le seul fait sur lequel la règle se tait, faute d'une déclaration à lui comparer : elle y est sans
+    /// objet, et juge les autres. `None` : la raison vaut pour toute la règle.
+    #[must_use]
+    pub fn only_fact(self) -> Option<FactId> {
+        match self {
+            Why::ScanUnsaid => Some(FactId::Scan),
+            Why::TransferUnsaid => Some(FactId::Transfer),
+            _ => None,
         }
     }
 }

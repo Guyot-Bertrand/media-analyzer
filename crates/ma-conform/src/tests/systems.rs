@@ -350,7 +350,23 @@ fn descriptor_flags_of_hevc() {
         ..d
     };
     assert_eq!(compare(&of_hevc(sdr), &f), one("HDR_WCG_idc", "0", "PQ"));
-    assert_eq!(compare(&of_hevc(d), &f), agree());
+    // 3 : le descripteur ne dit rien du transfert.
+    let unsaid = |why| (vec![], vec![why]);
+    assert_eq!(compare(&of_hevc(d), &f), unsaid(Why::TransferUnsaid));
+
+    // Ni progressif ni entrelacé, ou les deux : rien n'est dit du balayage.
+    let f = hevc_facts(2, 153, false);
+    for both in [false, true] {
+        let mut mute = HevcDescriptor {
+            progressive_source: both,
+            interlaced_source: both,
+            frame_only: false,
+            ..d
+        };
+        assert_eq!(compare(&of_hevc(mute), &f), unsaid(Why::ScanUnsaid));
+        mute.frame_only = true;
+        assert_eq!(compare(&of_hevc(mute), &f), agree());
+    }
 
     // Un descripteur de sous-couches décrit une partie du flux.
     let part = HevcDescriptor {

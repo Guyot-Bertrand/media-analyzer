@@ -704,6 +704,55 @@ fn layered_stream_is_not_judged() {
     assert_eq!(run_at(Codec::H264, &e, None), []);
 }
 
+/// La raison dite est la vraie, pour toutes les règles que ces couches font taire ; une unité lue dans une
+/// entrée abîmée ne fait pas taire la suite du flux.
+#[covers("SHEET.VERDICT.01")]
+#[test]
+fn layered_stream_says_why() {
+    let of = |hurt| {
+        let ctx = TrackContext {
+            codec: Codec::H264,
+            wrapping: Wrapping::Ts,
+            descriptors: None,
+            dovi: None,
+        };
+        let mut c = Checker::new(&ctx, Enabled::default().with(SubFamily::Dvb, true));
+        let mut out = Vec::new();
+        let seq = Sequence {
+            index: 0,
+            first: 0,
+            last: 99,
+        };
+        c.sequence(&seq, &level::plain_facts(Codec::H264), &mut out);
+        let mut e = avc(&type0(), &[i(0), p(8), p(4), i(0), p(8), p(4)]);
+        e[0].units.insert(2, vec![0x6E, 0x40, 0, 7, 0x80]);
+        for (n, e) in (0..).zip(&e) {
+            feed(&mut c, n, &annex_b(&e.units), hurt && n == 0, &mut out);
+        }
+        c.finish(&mut out);
+        let layers = c.unjudged().iter().filter(|u| u.why == Why::Boundaries);
+        layers.map(|u| u.rule.def.id).collect::<Vec<_>>()
+    };
+    let mut got = of(false);
+    got.sort_unstable();
+    assert_eq!(
+        got,
+        [
+            "vid-dvb-rap-indicator",
+            "vid-dvb-rap-interval",
+            "vid-dvb-rap-mean",
+            "vid-dvb-rap-params",
+            "vid-order-aud",
+            "vid-output-duplicate-poc",
+            "vid-output-idr-poc",
+            "vid-output-pts-order",
+            "vid-output-reorder",
+            "vid-sys-aud",
+        ]
+    );
+    assert_eq!(of(true), Vec::<&str>::new());
+}
+
 /// Famille coupée : ni constat, ni lecture.
 #[test]
 fn disabled_output_is_silent() {

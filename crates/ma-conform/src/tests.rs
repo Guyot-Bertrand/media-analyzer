@@ -101,13 +101,13 @@ fn check_findings(out: &[Finding]) {
 }
 
 /// Une règle qui met un fait en faute le compare. Appelé par [`Checker::sequence`] dans tous les tests.
-pub(crate) fn in_scope(out: &[Finding], f: &VideoFacts, ts: bool) {
+pub(crate) fn in_scope(out: &[Finding], f: &VideoFacts, wrapping: Wrapping) {
     for x in out
         .iter()
         .filter(|x| x.rule.def.id != "vid-profile-unjudged")
     {
         assert!(
-            x.fact.is_none_or(|fact| judges(x.rule, fact, f, ts)),
+            x.fact.is_none_or(|fact| judges(x.rule, fact, f, wrapping)),
             "{x:?}"
         );
     }
