@@ -884,6 +884,20 @@ fn hlg_sei_is_forgotten() {
     }
 }
 
+/// Une perte n'emporte pas une SEI qu'aucune image n'a portée : un flux que la PMT annonce en HLG reste
+/// jugé après elle.
+#[covers("VCONF.DVB.05")]
+#[test]
+fn hlg_without_sei_is_judged_after_a_loss() {
+    let none = (None, false);
+    let lost = (None, true);
+    for points in [&[lost, none, none][..], &[none, lost, none]] {
+        let (found, unjudged) = transfers(&[(14, points)], Some(2));
+        assert!(!found.is_empty(), "{points:?}");
+        assert_eq!(unjudged, [], "{points:?}");
+    }
+}
+
 /// HLG à qui la SEI manque, ou SDR BT.2020 : muet, mais dit.
 #[covers("VCONF.DVB.05")]
 #[test]

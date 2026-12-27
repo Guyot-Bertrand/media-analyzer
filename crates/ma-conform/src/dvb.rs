@@ -181,8 +181,9 @@ impl Dvb {
         let hidden = (e.broken || (e.units > 0 && e.start.is_none())) && e.sets != [false; 2];
         if sink.quiet || jump || hidden {
             self.stop(sink);
+            // Sans SEI lue avant elle, la coupure n'en a emporté aucune que le flux aurait montrée.
+            self.sei_lost |= self.alternative.is_some();
             self.alternative = None;
-            self.sei_lost = true;
         }
         if sink.quiet || hidden {
             return;
