@@ -5,11 +5,12 @@ import type { PassState } from "@contract";
 import type { JSX } from "react";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
-import { useAppStore } from "../../store/context";
+import { useApp, useAppStore } from "../../store/context";
 import { useFailureText } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { canLaunch, useCheckText } from "../VideoSheet/SheetBanner";
+import { canLaunch, noCountsId } from "../VideoSheet/check";
+import { useCheckText } from "../VideoSheet/SheetBanner";
 import { useSheetState } from "../VideoSheet/SheetProvider";
 
 const STATES = {
@@ -26,6 +27,7 @@ export function ConformanceStatus(): JSX.Element | null {
   const store = useAppStore();
   const failureText = useFailureText();
   const checkText = useCheckText();
+  const settings = useApp((x) => x.settings);
   const s = useSheetState();
   if (s === null || s.session === null || s.video === null) return null;
 
@@ -34,24 +36,29 @@ export function ConformanceStatus(): JSX.Element | null {
   let led: LedState;
   if (s.latest !== null) {
     const { pass, errors, warnings } = s.latest;
+    const check = checkText(s.latest, s.indexEnded);
+    const launch = canLaunch(s.latest, settings);
+    const noCounts = noCountsId(s.latest);
     if (pass.type === "done") {
-      led = errors > 0 ? "err" : warnings > 0 ? "warn" : "ok";
+      led = errors > 0 ? "err" : warnings > 0 ? "warn" : noCounts !== null ? "info" : "ok";
+      if (launch) tip.push(check.text);
       tip.push(t("status-conformance-tip"));
     } else {
-      const check = checkText(s.latest, s.indexEnded);
       led = errors > 0 ? "err" : pass.type === "off" ? "off" : check.led;
       parts.push(t(STATES[pass.type]));
       tip.push(check.text);
-      if (canLaunch(s.latest)) tip.push(t(pass.type === "off" ? "status-conformance-launch" : "status-conformance-relaunch"));
     }
-    if (pass.type === "done" || pass.type === "cancelled" || pass.type === "failed" || errors > 0 || warnings > 0) {
+    if (launch) tip.push(t(pass.type === "off" ? "status-conformance-launch" : "status-conformance-relaunch"));
+    if (noCounts === null) {
       parts.push(`${formatInt(errors, l)} ${t("sheet-errors", { n: errors })}`, `${formatInt(warnings, l)} ${t("sheet-warnings", { n: warnings })}`);
+    } else if (noCounts !== "sheet-unchecked" && pass.type !== "running") {
+      parts.push(t(noCounts));
     }
   } else if (s.error !== null && (s.sequences === null || s.sequences.length > 0)) {
     led = "warn";
     parts.push(t("status-conformance-unread"));
     tip.push(failureText(s.error).message);
-  } else if (s.sequences?.length === 0 && s.indexEnded) {
+  } else if (s.sequences?.length === 0 && s.sequencesFinal) {
     led = "warn";
     parts.push(t("status-conformance-no-params"));
     tip.push(t("status-conformance-no-params-tip"));

@@ -41,27 +41,45 @@ export const WHY_TEXTS = {
   other: { short: "sheet-why-other", long: "sheet-why-other-long" },
 } as const satisfies Record<UnjudgedReason, WhyText>;
 
-/** Sous-familles de conformité, dites par le début de l'identifiant d'une règle. */
-const FAMILY_OF = {
-  "vid-order-": "sheet-rules-order",
-  "vid-profile-": "sheet-rules-profile",
-  "vid-level-": "sheet-rules-level",
-  "vid-output-": "sheet-rules-output",
-  "vid-sys-": "sheet-rules-systems",
-  "vid-dvb-": "sheet-rules-dvb",
-  "vid-hdr-": "sheet-rules-hdr",
-} as const;
+/** Sous-familles de conformité, par leur nom dans les réglages. */
+export type RuleFamily = "order" | "profile" | "level" | "output" | "systems" | "dvb" | "hdr";
+
+const FAMILY_TEXTS = {
+  order: "sheet-rules-order",
+  profile: "sheet-rules-profile",
+  level: "sheet-rules-level",
+  output: "sheet-rules-output",
+  systems: "sheet-rules-systems",
+  dvb: "sheet-rules-dvb",
+  hdr: "sheet-rules-hdr",
+} as const satisfies Record<RuleFamily, string>;
+
+/** Début de l'identifiant des règles d'une sous-famille. */
+const PREFIXES = {
+  "vid-order-": "order",
+  "vid-profile-": "profile",
+  "vid-level-": "level",
+  "vid-output-": "output",
+  "vid-sys-": "systems",
+  "vid-dvb-": "dvb",
+  "vid-hdr-": "hdr",
+} as const satisfies Record<string, RuleFamily>;
 
 export type Translate = (id: string, args?: Record<string, string | number>) => string;
 
+/** Sous-famille d'une règle ; `null` : règle de syntaxe, jugée si une sous-famille au moins l'est. */
+export function familyOf(rule: string | null): RuleFamily | null {
+  return Object.entries(PREFIXES).find(([prefix]) => rule?.startsWith(prefix) === true)?.[1] ?? null;
+}
+
 function familyId(rule: string | null): string {
-  const found = Object.entries(FAMILY_OF).find(([prefix]) => rule?.startsWith(prefix) === true);
-  return found === undefined ? "sheet-rules-some" : found[1];
+  const family = familyOf(rule);
+  return family === null ? "sheet-rules-all" : FAMILY_TEXTS[family];
 }
 
 /** Règle DVB coupée dans les réglages, ce qu'elles sont par défaut. */
 export function isDvbOff(u: UnjudgedRule): boolean {
-  return u.why === "disabled" && u.rule?.startsWith("vid-dvb-") === true;
+  return u.why === "disabled" && familyOf(u.rule) === "dvb";
 }
 
 /** Texte d'une raison ; une raison que cette version ne connaît pas a celui d'`other`. */
@@ -92,11 +110,16 @@ export function shortReason(u: UnjudgedRule, t: Translate): string {
   return u.partial ? t("sheet-why-partial", { why }) : why;
 }
 
-/** Raisons d'une ligne en phrases, sans redite. */
-export function longReasons(row: SheetRow, t: Translate): string[] {
+/**
+ * Raisons d'une ligne en phrases, sans redite. `since` : règle activée depuis ce contrôle. Une ligne en faute
+ * ne dit pas que le reste est sans défaut.
+ */
+export function longReasons(row: SheetRow, t: Translate, since: (rule: string | null) => boolean): string[] {
+  const faulty = row.verdict === "error" || row.verdict === "warning";
   const out = row.unjudged.map((u) => {
-    const why = t(textsOf(u.why).long, { rules: t(familyId(u.rule)) });
-    return u.partial ? `${why} ${t("sheet-why-partial-long")}` : why;
+    const id = u.why === "disabled" && since(u.rule) ? "sheet-why-disabled-then" : textsOf(u.why).long;
+    const why = t(id, { rules: t(familyId(u.rule)) });
+    return u.partial && !faulty ? `${why} ${t("sheet-why-partial-long")}` : why;
   });
   return [...new Set(out)];
 }

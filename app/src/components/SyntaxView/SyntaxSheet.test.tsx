@@ -8,7 +8,7 @@ import type { UiPrefs } from "../../store/prefs";
 import { covers } from "../../test/covers";
 import type { FakeTransport } from "../../test/fakeTransport";
 import { sheetLevelRate, sheetOnDemand } from "../../test/fixtures/engineSheets";
-import { SYNTHETIC_VIDEO, syntheticJob, syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
+import { SYNTHETIC_VIDEO, syntheticJob, syntheticReadySession, syntheticSettings, syntheticSettingsFor } from "../../test/fixtures/syntheticEngine";
 import { syntheticReportRow } from "../../test/fixtures/syntheticReport";
 import { syntheticSyntaxEngine, syntheticSyntaxFrame } from "../../test/fixtures/syntheticSyntax";
 import { renderWithApp } from "../../test/render";
@@ -247,7 +247,7 @@ describe("syntax tab with the sheet", () => {
       asked.push(r.kinds);
       return { session: r.session, value: { jobs: [7] } };
     });
-    show(t);
+    show(t, { state: { settings: syntheticSettingsFor("on_demand") } });
     fireEvent.change(await screen.findByTestId("syntax-search"), { target: { value: "reserved_zero_2bits" } });
     await waitFor(() => expect(selected("params")).toEqual(["reserved_zero_2bits"]));
     fireEvent.keyDown(screen.getByTestId("syntax-tree-params"), { key: "Enter", ctrlKey: true });
@@ -265,7 +265,7 @@ describe("syntax tab with the sheet", () => {
       asked.push(r.kinds);
       return { session: r.session, value: { jobs: [7] } };
     });
-    show(t, { report: true });
+    show(t, { report: true, state: { settings: syntheticSettingsFor("on_demand") } });
     const note = await screen.findByTestId("report-check");
     expect(plain(note.textContent)).toContain("Contrôle pas lancé : les analyses sont réglées sur « À la demande ».");
     fireEvent.click(within(note).getByRole("button", { name: "Lancer le contrôle" }));

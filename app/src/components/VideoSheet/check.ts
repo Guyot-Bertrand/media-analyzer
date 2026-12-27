@@ -1,0 +1,119 @@
+// Ce que l'interface conclut de l'état du contrôle (`pass`, `wait`) et des réglages du moment : la raison
+// d'un contrôle pas fait, s'il peut se lancer, s'il date d'avant les réglages, et ce que valent ses comptes.
+import type { AnalysisWait, ConformanceSettings, JobInfo, Settings, SheetRow, VideoSheet } from "@contract";
+import { type RuleFamily, familyOf } from "./why";
+
+/** État d'un contrôle ; sans `rows` : celui d'une vidéo sans fiche. */
+export type CheckView = Pick<VideoSheet, "pass" | "wait"> & { rows?: readonly SheetRow[] };
+
+/** Raison d'un contrôle qui n'est pas parti seul, et si une demande le lance. */
+export const WAIT_TEXTS = {
+  remote_media: { id: "sheet-wait-remote-media", launch: true },
+  on_demand: { id: "sheet-wait-on-demand", launch: true },
+  software_decoding: { id: "sheet-wait-software-decoding", launch: true },
+  conformance_off: { id: "sheet-wait-conformance-off", launch: true },
+  no_rule: { id: "sheet-wait-no-rule", launch: false },
+  index_incomplete: { id: "sheet-wait-index-incomplete", launch: false },
+} as const satisfies Record<AnalysisWait, { id: string; launch: boolean }>;
+
+/** Réglages de conformité par défaut du moteur, tant qu'aucun n'est écrit. */
+const DEFAULTS: ConformanceSettings = { auto: true, order: true, profile: true, level: true, output: true, systems: true, dvb: false, hdr: true };
+
+const RULES: readonly RuleFamily[] = ["order", "profile", "level", "output", "systems", "dvb", "hdr"];
+
+const conformanceOf = (settings: Settings | null): ConformanceSettings => settings?.conformance ?? DEFAULTS;
+
+/**
+ * Raison donnée à l'ouverture du contenu que les réglages du moment démentent : le contrôle n'est pas parti,
+ * mais plus pour elle.
+ */
+export function isOutdated(wait: AnalysisWait | null | undefined, settings: Settings | null): boolean {
+  if (settings === null) return false;
+  const c = conformanceOf(settings);
+  switch (wait) {
+    case "on_demand":
+      return settings.analysis.launch !== "on_demand";
+    case "conformance_off":
+      return c.auto;
+    case "no_rule":
+      return RULES.some((f) => c[f]);
+    default:
+      return false;
+  }
+}
+
+/** Texte de la raison ; sans raison connue : pas lancé, sans plus. */
+export function waitOf(wait: AnalysisWait | null | undefined, settings: Settings | null): { id: string; launch: boolean } {
+  if (isOutdated(wait, settings)) return { id: "sheet-wait-settings-changed", launch: true };
+  return wait != null && Object.hasOwn(WAIT_TEXTS, wait) ? WAIT_TEXTS[wait] : { id: "sheet-wait-unknown", launch: true };
+}
+
+/** Règle coupée lors du contrôle montré, et activée depuis dans les réglages. */
+export function turnedOnSince(rule: string | null, settings: Settings | null): boolean {
+  const family = familyOf(rule);
+  return settings !== null && family !== null && conformanceOf(settings)[family];
+}
+
+/** Contrôle fini, mais d'avant l'activation de règles : le refaire les jugerait. */
+export function isStale(check: CheckView, settings: Settings | null): boolean {
+  return check.pass.type === "done" && (check.rows ?? []).some((r) => r.unjudged.some((u) => u.why === "disabled" && turnedOnSince(u.rule, settings)));
+}
+
+/** Une demande lance (ou relance) le contrôle, et le ferait avancer. */
+export function canLaunch(check: CheckView, settings: Settings | null): boolean {
+  switch (check.pass.type) {
+    case "off":
+      return waitOf(check.wait, settings).launch;
+    case "cancelled":
+    case "failed":
+      return true;
+    case "done":
+      return isStale(check, settings);
+    default:
+      return false;
+  }
+}
+
+/** Le contrôle est à venir, en cours ou à demander : ce qu'il mesure est attendu. */
+export function isExpected(check: CheckView, settings: Settings | null): boolean {
+  return check.pass.type !== "done" && (check.pass.type !== "off" || waitOf(check.wait, settings).launch);
+}
+
+/** Contrôle d'une vidéo sans fiche : ce qu'en disent sa tâche et les réglages. */
+export function checkOfJob(job: JobInfo | null, settings: Settings | null): CheckView {
+  const percent = Math.min(99, Math.floor((job?.progress ?? 0) * 100));
+  switch (job?.state) {
+    case "pending":
+      return { pass: { type: "waiting" } };
+    case "running":
+      return { pass: { type: "running", percent } };
+    case "cancelled":
+      return { pass: { type: "cancelled", percent } };
+    case "failed":
+      return { pass: { type: "failed", percent } };
+    case "done":
+      return { pass: { type: "done" } };
+    default: {
+      const c = conformanceOf(settings);
+      const wait = !RULES.some((f) => c[f]) ? "no_rule" : settings?.analysis.launch === "on_demand" ? "on_demand" : c.auto ? null : "conformance_off";
+      return { pass: { type: "off" }, wait };
+    }
+  }
+}
+
+/** Texte qui remplace « 0 erreur » quand ce zéro ne dit pas que la vidéo est saine ; `null` : montrer les comptes. */
+export function noCountsId(sheet: VideoSheet): string | null {
+  if (sheet.errors > 0 || sheet.warnings > 0) return null;
+  const { pass } = sheet;
+  switch (pass.type) {
+    case "off":
+    case "waiting":
+      return "sheet-unchecked";
+    case "running":
+    case "cancelled":
+    case "failed":
+      return pass.percent === 0 ? "sheet-unchecked" : "sheet-nothing-yet";
+    case "done":
+      return sheet.rows.some((r) => r.verdict === "ok" || r.verdict === "warning" || r.verdict === "error") ? null : "sheet-not-judged";
+  }
+}

@@ -13,6 +13,8 @@ import { useApp } from "../../store/context";
 const RETRY_MS = 500;
 /** Relectures au plus pendant l'indexation. */
 const INDEX_STEPS = 20;
+/** Au plus une relecture de la fiche par ce délai pendant le contrôle (ms) ; ses changements d'état, toujours. */
+const RUNNING_MS = 1000;
 
 export interface SheetState {
   session: SessionId | null;
@@ -23,7 +25,11 @@ export interface SheetState {
   indexComplete: boolean;
   /** `null` : pas encore lues. */
   sequences: readonly VideoSequenceView[] | null;
+  /** Liste lue indexation finie : vide, elle le restera. */
+  sequencesFinal: boolean;
   truncated: boolean;
+  /** Image courante au-delà de la liste tronquée : `sequence` n'est pas la sienne. */
+  beyond: boolean;
   /** Séquence montrée : celle de l'image courante. */
   sequence: VideoSequenceView | null;
   /** Fiche de `sequence` ; `null` : pas encore lue. */
@@ -74,7 +80,8 @@ export function useVideoSheet(live = true): SheetState {
   const [last, setLast] = useState<{ owner: string; index: number }>({ owner: "", index: 0 });
   const owner = `${session ?? ""}:${video ?? ""}`;
   const sequences = list?.sequences ?? null;
-  const found = at === null ? undefined : (sequences?.find((s) => at >= s.first && at <= s.last) ?? sequences?.at(-1));
+  const own = at === null ? undefined : sequences?.find((s) => at >= s.first && at <= s.last);
+  const found = at === null ? undefined : (own ?? sequences?.at(-1));
   if (found !== undefined && (last.owner !== owner || last.index !== found.index)) setLast({ owner, index: found.index });
   const kept = last.owner === owner ? last.index : 0;
   const sequence = found ?? sequences?.find((s) => s.index === kept) ?? sequences?.[0] ?? null;
@@ -82,18 +89,27 @@ export function useVideoSheet(live = true): SheetState {
   const checking = Object.values(jobs).some((j) => j.session === session && j.kind === "syntax_check" && j.state === "running");
   // Dernier état du contrôle annoncé par le moteur.
   const seenJob = useRef("");
+  const readAt = useRef(-RUNNING_MS);
+  /** Une relecture au plus par `RUNNING_MS`. */
+  const due = (): boolean => {
+    const now = performance.now();
+    if (now - readAt.current < RUNNING_MS) return false;
+    readAt.current = now;
+    return true;
+  };
   const refreshOn = (e: Event): boolean => {
     switch (e.type) {
       case "job": {
         if (e.job.session !== session || e.job.kind !== "syntax_check") return false;
         const state = `${session}:${e.job.job}:${e.job.state}`;
-        if (!live && seenJob.current === state) return false;
+        if (seenJob.current === state) return live && due();
         seenJob.current = state;
+        readAt.current = performance.now();
         return true;
       }
       // Pendant l'indexation, ces comptes ne sont pas ceux du contrôle.
       case "report_counts":
-        return e.session === session && indexEnded && (live || !checking);
+        return e.session === session && indexEnded && (!checking || (live && due()));
       case "analysis_available":
         return e.session === session;
       case "resync":
@@ -126,7 +142,9 @@ export function useVideoSheet(live = true): SheetState {
     indexEnded,
     indexComplete,
     sequences,
+    sequencesFinal: indexEnded && sequencesQ.status === "ready",
     truncated: list?.truncated ?? false,
+    beyond: list?.truncated === true && at !== null && own === undefined && at > (sequences?.at(-1)?.last ?? at),
     sequence,
     sheet,
     latest: value !== null && value.video === video ? value : null,

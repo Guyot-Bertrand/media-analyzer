@@ -3,18 +3,21 @@
 import type { VideoSheet } from "@contract";
 import type { JSX } from "react";
 import { useT } from "../../i18n/I18nProvider";
+import { useApp } from "../../store/context";
 import { EmptyState } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
+import { isStale } from "../VideoSheet/check";
 import { CheckActions, useCheckText } from "../VideoSheet/SheetBanner";
 import { useSheetState } from "../VideoSheet/SheetProvider";
 
-/** Contrôle arrêté sans être allé au bout, ou jamais lancé ; `null` sinon. */
+/** Contrôle arrêté sans être allé au bout, jamais lancé, ou d'avant l'activation de règles ; `null` sinon. */
 function useStopped(): { sheet: VideoSheet; indexEnded: boolean } | null {
   const s = useSheetState();
+  const settings = useApp((x) => x.settings);
   const sheet = s?.latest ?? null;
   if (s === null || sheet === null) return null;
   const { type } = sheet.pass;
-  return type === "off" || type === "cancelled" || type === "failed" ? { sheet, indexEnded: s.indexEnded } : null;
+  return type === "off" || type === "cancelled" || type === "failed" || isStale(sheet, settings) ? { sheet, indexEnded: s.indexEnded } : null;
 }
 
 export function CheckNotice(): JSX.Element | null {

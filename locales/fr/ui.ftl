@@ -3099,8 +3099,8 @@ sheet-why-no-clock = aucune horloge sûre
 sheet-why-no-clock-long = Les images n'ont pas de temps de décodage et la cadence déclarée n'est pas sûre.
 sheet-why-unplaced = images sans date
 sheet-why-unplaced-long = Des images ne sont pas situées dans le temps : la mesure serait fausse.
-sheet-why-too-short = séquence trop courte
-sheet-why-too-short-long = La séquence est trop courte pour cette mesure.
+sheet-why-too-short = trop peu d'images d'affilée
+sheet-why-too-short-long = La séquence n'a pas assez d'images qui se suivent sans coupure pour cette mesure.
 sheet-why-margin = trop près de la limite
 sheet-why-margin-long = La mesure est trop près de la limite pour affirmer un dépassement.
 sheet-why-sets-lost = paramètres perdus
@@ -3129,8 +3129,8 @@ sheet-why-still-pictures = images fixes annoncées
 sheet-why-still-pictures-long = La PMT annonce des images fixes : la cadence n'est pas imposée.
 sheet-why-not-compared = rien à comparer
 sheet-why-not-compared-long = Aucune paire d'images de la séquence ne permet la comparaison.
-sheet-why-au-skipped = images illisibles
-sheet-why-au-skipped-long = Des images illisibles ont été sautées par le contrôle.
+sheet-why-au-skipped = images illisibles ou trop grandes
+sheet-why-au-skipped-long = Le contrôle a sauté des images, illisibles ou trop grandes.
 sheet-why-au-cut = images lues en partie
 sheet-why-au-cut-long = Des images ont trop d'unités : le contrôle ne les a lues qu'en partie.
 sheet-why-sequences-cut = trop de séquences
@@ -3153,10 +3153,9 @@ sheet-rules-order = règles d'ordre des unités
 sheet-rules-profile = règles de profil
 sheet-rules-level = règles de niveau
 sheet-rules-output = règles de sortie des images
-sheet-rules-systems = règles de descripteur et de cadence
+sheet-rules-systems = règles Systèmes (AUD et descripteur)
 sheet-rules-dvb = règles DVB
 sheet-rules-hdr = règles HDR
-sheet-rules-some = règles concernées
 
 ## Onglet Syntaxe : fiche, vue brute et liens (M8e, UI.SHEET.01, UI.SHEET.02, UI.CONF.STATUS.01)
 syntax-raw = Vue brute
@@ -3195,3 +3194,17 @@ sheet-col-value-tip = Valeur lue dans le flux, dite en clair
 sheet-col-raw-tip = Champs du flux et leur valeur codée
 sheet-col-verdict-tip = Verdict du contrôle de conformité pour cette ligne
 sheet-col-actions-tip = Message du rapport, champ de la vue brute
+sheet-rules-all = règles de conformité
+sheet-why-disabled-then = Les { $rules } étaient coupées lors de ce contrôle ; les réglages ont changé depuis.
+sheet-wait-settings-changed = Contrôle pas lancé : les réglages ont changé depuis l'ouverture du contenu, où ils ne le lançaient pas.
+sheet-pass-stale = Réglages changés depuis ce contrôle : des règles activées depuis n'ont pas été jugées.
+sheet-nothing-yet = aucun défaut jusqu'ici
+sheet-not-judged = séquence non jugée
+sheet-rows-unjudged = { $n ->
+    [one] { $n } non jugée
+   *[other] { $n } non jugées
+}
+sheet-empty-running = Le contrôle de la vidéo pourra en dire la cause dans le rapport.
+sheet-empty-no-cause = Le contrôle est fini, et le rapport n'a pas de message sur ces paramètres.
+sheet-note-beyond = L'image courante est au-delà des séquences listées, trop nombreuses : la fiche montre la dernière séquence listée, pas celle de l'image.
+analysis-banner-settings-changed = Contrôle de la vidéo : les réglages ont changé depuis l'ouverture du contenu, où ils ne le lançaient pas.

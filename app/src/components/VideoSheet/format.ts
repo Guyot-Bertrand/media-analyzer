@@ -1,6 +1,6 @@
 // Valeurs de la fiche en clair (`SheetValue`), dans la langue de l'interface : le moteur ne donne que
 // des nombres, des codes et des noms normatifs. Une valeur absente n'est jamais supposée.
-import type { ChromaName, CodecName, FactName, HdrNatureName, HrdRateView, InterpView, MsgRef, PassState, PictureCodingName, RatioView, RawField, SheetRow, SheetValue } from "@contract";
+import type { ChromaName, CodecName, FactName, HdrNatureName, HrdRateView, InterpView, MsgRef, PictureCodingName, RatioView, RawField, SheetRow, SheetValue } from "@contract";
 import { formatDecimal, formatInt, formatTrimmed } from "../../i18n/format";
 import type { UiLocale } from "../../i18n/locale";
 import type { Translate } from "./why";
@@ -10,8 +10,8 @@ export interface SheetFormat {
   msg: (m: MsgRef) => string;
   l: UiLocale;
   codec: CodecName;
-  /** Contrôle de la vidéo : une mesure pas encore faite est « en attente », pas absente. */
-  pass: PassState["type"];
+  /** Contrôle fait, à venir ou à demander : une mesure pas encore faite est « en attente », pas absente. */
+  measuring: boolean;
   /** Vidéo HEVC codée en trames : tailles et rapport d'image sont ceux d'une trame. */
   oneField: boolean;
 }
@@ -116,10 +116,8 @@ function hrd(name: string, rates: readonly HrdRateView[], f: SheetFormat): strin
 /** Faits que seule la lecture du flux donne. */
 const MEASURED: ReadonlySet<FactName> = new Set(["rap_interval", "bitrate"]);
 
-const unfinished = (pass: SheetFormat["pass"]): boolean => pass !== "done";
-
 function absentText(row: SheetRow, f: SheetFormat): string {
-  if (MEASURED.has(row.fact)) return f.t(unfinished(f.pass) ? "sheet-v-measure-pending" : "sheet-v-not-measured");
+  if (MEASURED.has(row.fact)) return f.t(f.measuring ? "sheet-v-measure-pending" : "sheet-v-not-measured");
   return f.t(row.verdict === "not_applicable" ? "sheet-v-unknown" : "sheet-v-absent");
 }
 
@@ -257,7 +255,7 @@ export function valueText(row: SheetRow, f: SheetFormat): string {
         parts.push(`VBV ${formatTrimmed(v.vbv.buffer / 8 / 1024, l)}${NBSP}${l === "fr" ? "Kio" : "KiB"}`);
       }
       if (v.measured_max !== null) parts.push(t("sheet-v-measured-max", { rate: rateText(v.measured_max, l) }));
-      else parts.push(t(unfinished(f.pass) ? "sheet-v-measured-pending" : "sheet-v-measured-none"));
+      else parts.push(t(f.measuring ? "sheet-v-measured-pending" : "sheet-v-measured-none"));
       break;
   }
   return parts.filter((p) => p !== null).join(SEP);

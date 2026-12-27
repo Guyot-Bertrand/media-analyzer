@@ -107,7 +107,7 @@
   cursor: pointer;
 }
 
-.vsh-step:disabled {
+.vsh-step[aria-disabled="true"] {
   color: var(--text-disabled);
   cursor: default;
 }

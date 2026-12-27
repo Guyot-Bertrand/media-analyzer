@@ -5,10 +5,10 @@ import { describe, expect, test } from "vitest";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { SHEET_VIDEO, sheetLevelRate, sheetOnDemand } from "../../test/fixtures/engineSheets";
-import { syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
+import { syntheticReadySession, syntheticSettings, syntheticSettingsFor } from "../../test/fixtures/syntheticEngine";
 import { renderWithApp } from "../../test/render";
 import { SheetProvider } from "../VideoSheet/SheetProvider";
-import { WAIT_TEXTS } from "../VideoSheet/SheetBanner";
+import { WAIT_TEXTS } from "../VideoSheet/check";
 import { StatusBar } from "./StatusBar";
 
 const plain = (s: string | null | undefined): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
@@ -16,7 +16,7 @@ const plain = (s: string | null | undefined): string => (s ?? "").replace(/[\u00
 /** Comptes du rapport filtré sur les règles vidéo de cette vidéo. */
 const REPORT: ReportCounts = { errors: 2, warnings: 1, infos: 0, muted: 0, runs: [0, 1] };
 
-function show(sheet: () => Sheet, empty = false) {
+function show(sheet: () => Sheet, empty = false, settings = syntheticSettings()) {
   const transport = new FakeTransport()
     .on("video_sequences", (r) => ({
       type: "ready",
@@ -44,7 +44,7 @@ function show(sheet: () => Sheet, empty = false) {
         published: [{ video: SHEET_VIDEO, published: 100 }],
         current: { video: SHEET_VIDEO, presIdx: 0 },
         selection: { video: SHEET_VIDEO, pid: SHEET_VIDEO },
-        settings: syntheticSettings(),
+        settings,
       },
     },
   );
@@ -80,7 +80,7 @@ describe("conformance summary of the status bar", () => {
   test("a check that waits is never shown as clean and says why", async () => {
     covers("UI.CONF.STATUS.01");
     for (const wait of Object.keys(WAIT_TEXTS) as AnalysisWait[]) {
-      const view = show(() => ({ ...sheetOnDemand(), wait }));
+      const view = show(() => ({ ...sheetOnDemand(), wait }), false, syntheticSettingsFor(wait));
       const b = await item();
       expect(plain(b.textContent), wait).toBe("Conformité vidéo : pas contrôlée");
       const tip = plain(b.getAttribute("data-tip"));
@@ -95,6 +95,17 @@ describe("conformance summary of the status bar", () => {
     const view = show(() => ({ ...sheetLevelRate(), pass: { type: "cancelled", percent: 40 }, errors: 1, warnings: 0 }));
     expect(plain((await item()).textContent)).toBe("Conformité vidéo : contrôle interrompu · 1 erreur · 0 avertissement");
     view.unmount();
+    // Rien de contrôlé, ou rien de jugé : jamais « 0 erreur ».
+    for (const [sheet, text] of [
+      [{ ...sheetLevelRate(), errors: 0, warnings: 0, pass: { type: "cancelled", percent: 0 } }, "contrôle interrompu"],
+      [{ ...sheetLevelRate(), errors: 0, warnings: 0, pass: { type: "cancelled", percent: 40 } }, "contrôle interrompu · aucun défaut jusqu'ici"],
+      [{ ...sheetLevelRate(), errors: 0, warnings: 0, facts: "unread", rows: [] }, "séquence non jugée"],
+    ] as [Sheet, string][]) {
+      const one = show(() => sheet);
+      expect(plain((await item()).textContent)).toBe(`Conformité vidéo : ${text}`);
+      expect((await item()).querySelector(".led")).not.toHaveAttribute("data-state", "ok");
+      one.unmount();
+    }
     show(sheetLevelRate, true);
     expect(plain((await item()).textContent)).toBe("Conformité vidéo : paramètres illisibles");
   });

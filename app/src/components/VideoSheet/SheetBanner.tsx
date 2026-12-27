@@ -1,8 +1,7 @@
 // Où en est le contrôle de conformité de la vidéo, en tête de la fiche : pourquoi il manque des verdicts,
 // et de quoi y remédier (UI.SHEET.01, décision R14 du porteur). Un contrôle qui attend une demande dit sa
 // raison et porte « Lancer le contrôle » ; en cours, sa progression et « Interrompre » ; interrompu ou en
-// échec, « Relancer le contrôle ». Fini : rien.
-import type { AnalysisWait, VideoSheet } from "@contract";
+// échec, « Relancer le contrôle ». Fini : rien, sauf si des règles ont été activées depuis.
 import type { JSX, RefObject } from "react";
 import { useSessionAction } from "../../hooks/useSessionAction";
 import { useT } from "../../i18n/I18nProvider";
@@ -13,34 +12,7 @@ import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { useOptionalSettingsFlow } from "../SettingsDialog/settingsFlow";
 import { syntaxJob } from "../SyntaxView/CheckStatus";
 import { Tooltip } from "../Tooltip/Tooltip";
-
-/** Raison d'un contrôle qui n'est pas parti seul, et si une demande le lance. */
-export const WAIT_TEXTS = {
-  remote_media: { id: "sheet-wait-remote-media", launch: true },
-  on_demand: { id: "sheet-wait-on-demand", launch: true },
-  software_decoding: { id: "sheet-wait-software-decoding", launch: true },
-  conformance_off: { id: "sheet-wait-conformance-off", launch: true },
-  no_rule: { id: "sheet-wait-no-rule", launch: false },
-  index_incomplete: { id: "sheet-wait-index-incomplete", launch: false },
-} as const satisfies Record<AnalysisWait, { id: string; launch: boolean }>;
-
-/** Texte de la raison ; sans raison connue : pas lancé, sans plus. */
-export function waitOf(wait: AnalysisWait | null | undefined): { id: string; launch: boolean } {
-  return wait != null && Object.hasOwn(WAIT_TEXTS, wait) ? WAIT_TEXTS[wait] : { id: "sheet-wait-unknown", launch: true };
-}
-
-/** Une demande lance (ou relance) le contrôle. */
-export function canLaunch(sheet: Pick<VideoSheet, "pass" | "wait">): boolean {
-  switch (sheet.pass.type) {
-    case "off":
-      return waitOf(sheet.wait).launch;
-    case "cancelled":
-    case "failed":
-      return true;
-    default:
-      return false;
-  }
-}
+import { type CheckView, canLaunch, isStale, waitOf } from "./check";
 
 /** Bouton qui lance le contrôle de la vidéo, et l'échec de sa demande. */
 export function LaunchCheck({ again, buttonRef, testId = "sheet-launch" }: { again: boolean; buttonRef?: RefObject<HTMLButtonElement | null>; testId?: string }): JSX.Element {
@@ -64,7 +36,11 @@ export function LaunchCheck({ again, buttonRef, testId = "sheet-launch" }: { aga
           className="vsh-button vsh-primary"
           data-testid={testId}
           disabled={action.state === "sent"}
-          onClick={() => action.run((s) => client.answer("start_analysis", { session: s, kinds: ["syntax"] }))}
+          onClick={(e) => {
+            // Ce bouton va disparaître : le focus passe à l'état du contrôle, qui reste.
+            if (document.activeElement === e.currentTarget) e.currentTarget.closest<HTMLElement>(".vsh-banner")?.focus();
+            action.run((s) => client.answer("start_analysis", { session: s, kinds: ["syntax"] }));
+          }}
         >
           {t(again ? "sheet-relaunch" : "sheet-launch")}
         </button>
@@ -74,14 +50,16 @@ export function LaunchCheck({ again, buttonRef, testId = "sheet-launch" }: { aga
 }
 
 /** Où en est un contrôle pas fini, et pourquoi. */
-export function useCheckText(): (sheet: Pick<VideoSheet, "pass" | "wait">, indexEnded: boolean) => { text: string; led: LedState } {
+export function useCheckText(): (sheet: CheckView, indexEnded: boolean) => { text: string; led: LedState } {
   const t = useT();
   const failureText = useFailureText();
   const jobs = useApp((s) => s.jobs);
-  return ({ pass, wait }, indexEnded) => {
+  const settings = useApp((s) => s.settings);
+  return (sheet, indexEnded) => {
+    const { pass, wait } = sheet;
     switch (pass.type) {
       case "off":
-        return { text: t(waitOf(wait).id), led: "info" };
+        return { text: t(waitOf(wait, settings).id), led: "info" };
       case "waiting":
         return { text: t(indexEnded ? "sheet-pass-waiting" : "sheet-pass-waiting-index"), led: "run" };
       case "running":
@@ -98,7 +76,7 @@ export function useCheckText(): (sheet: Pick<VideoSheet, "pass" | "wait">, index
         return { text, led: "err" };
       }
       case "done":
-        return { text: "", led: "ok" };
+        return isStale(sheet, settings) ? { text: t("sheet-pass-stale"), led: "info" } : { text: "", led: "ok" };
     }
   };
 }
@@ -109,20 +87,21 @@ export function CheckActions({
   launchRef,
   testId,
 }: {
-  sheet: Pick<VideoSheet, "pass" | "wait">;
+  sheet: CheckView;
   launchRef?: RefObject<HTMLButtonElement | null>;
   testId?: string;
 }): JSX.Element {
   const t = useT();
-  const settings = useOptionalSettingsFlow();
+  const settings = useApp((s) => s.settings);
+  const flow = useOptionalSettingsFlow();
   return (
     <>
-      {canLaunch(sheet) && (
+      {canLaunch(sheet, settings) && (
         <LaunchCheck again={sheet.pass.type !== "off"} {...(launchRef === undefined ? {} : { buttonRef: launchRef })} {...(testId === undefined ? {} : { testId })} />
       )}
-      {sheet.pass.type === "off" && sheet.wait === "no_rule" && settings !== null && (
+      {sheet.pass.type === "off" && sheet.wait === "no_rule" && !canLaunch(sheet, settings) && flow !== null && (
         <Tooltip content={t("sheet-open-settings-tip")}>
-          <button type="button" className="vsh-button" onClick={() => settings.openSettings("video")}>
+          <button type="button" className="vsh-button" onClick={() => flow.openSettings("video")}>
             {t("sheet-open-settings")}
           </button>
         </Tooltip>
@@ -136,9 +115,9 @@ export function SheetBanner({
   indexEnded,
   launchRef,
 }: {
-  sheet: VideoSheet;
+  sheet: CheckView;
   indexEnded: boolean;
-  launchRef: RefObject<HTMLButtonElement | null>;
+  launchRef?: RefObject<HTMLButtonElement | null>;
 }): JSX.Element | null {
   const t = useT();
   const client = useClient();
@@ -147,17 +126,21 @@ export function SheetBanner({
   const session = useApp((s) => s.sessionId);
   const checkText = useCheckText();
   const stop = useSessionAction(session);
+  const settings = useApp((s) => s.settings);
   const { pass } = sheet;
-  if (pass.type === "done") return null;
+  if (pass.type === "done" && !isStale(sheet, settings)) return null;
 
   const job = syntaxJob(jobs);
   const { text, led } = checkText(sheet, indexEnded);
   const stopError = stop.state !== null && stop.state !== "sent" ? failureText(stop.state).message : null;
   const running = pass.type === "running" && job !== null && job.state === "running" ? job.job : null;
   return (
-    <div className="vsh-banner" role="region" aria-label={t("sheet-banner")} data-testid="sheet-banner" data-pass={pass.type}>
+    <div className="vsh-banner" role="region" tabIndex={-1} aria-label={t("sheet-banner")} data-testid="sheet-banner" data-pass={pass.type}>
       <Led state={led} size={12} label={t(LED_LABEL_IDS[led])} />
-      <span className="vsh-banner-text">{text}</span>
+      {/* Annoncé quand le contrôle change d'état, pas à chaque pour cent. */}
+      <span className="vsh-banner-text" {...(pass.type === "running" ? {} : { role: "status" })}>
+        {text}
+      </span>
       {pass.type === "running" && (
         <span className="vsh-progress" role="progressbar" aria-label={t("sheet-banner")} aria-valuenow={pass.percent} aria-valuemin={0} aria-valuemax={100}>
           <span className="vsh-progress-fill" style={{ width: `${pass.percent}%` }} />
@@ -175,7 +158,7 @@ export function SheetBanner({
           </button>
         </Tooltip>
       )}
-      <CheckActions sheet={sheet} launchRef={launchRef} />
+      <CheckActions sheet={sheet} {...(launchRef === undefined ? {} : { launchRef })} />
     </div>
   );
 }

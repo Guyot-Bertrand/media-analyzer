@@ -2,7 +2,7 @@
 // l'image courante et ‹ ›, règles DVB, résumé du rapport), où en est le contrôle (`SheetBanner`), puis
 // sept thèmes repliables, une ligne par paramètre. La fiche ne juge rien : verdicts, raisons et comptes
 // viennent du moteur (`video_sheet`). « Champ » et « Message » sont rendus à l'appelant.
-import type { FieldTarget, SheetTheme, VideoSheet as Sheet, Verdict } from "@contract";
+import type { FieldTarget, SheetRow as Row, SheetTheme, VideoSheet as Sheet, Verdict } from "@contract";
 import { useEffect, useLayoutEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { asFailure } from "../../api/errors";
 import { useSessionAction } from "../../hooks/useSessionAction";
@@ -15,6 +15,7 @@ import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { goToDecode } from "../SegmentsView/format";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { type SheetFormat, valueText } from "./format";
+import { isExpected, noCountsId } from "./check";
 import { SheetBanner } from "./SheetBanner";
 import { NoParameters, NoVideo } from "./SheetEmpty";
 import { SheetRow, type SheetSize } from "./SheetRow";
@@ -22,7 +23,7 @@ import { useSheetShown, useSheetState } from "./SheetProvider";
 import { type SheetState, useVideoSheet } from "./useVideoSheet";
 import { VERDICTS, VERDICT_LABELS } from "./verdict";
 import { VerdictMark } from "./VerdictMark";
-import { isDvbOff } from "./why";
+import { isDvbOff, isRealGap } from "./why";
 import "./VideoSheet.css";
 
 const THEMES = {
@@ -52,9 +53,15 @@ function useSheetSize(root: HTMLElement | null): SheetSize {
   return width >= WIDE ? "wide" : width >= COMPACT ? "compact" : "narrow";
 }
 
-/** Verdict montré par l'en-tête d'un thème : une faute, sinon une attente, sinon conforme. */
-function themeVerdict(verdicts: readonly Verdict[]): Verdict | null {
-  return (["error", "warning", "pending", "ok"] as const).find((v) => verdicts.includes(v)) ?? null;
+/** Ligne que le contrôle aurait dû juger et n'a pas pu. */
+const isLeftUnjudged = (r: Row): boolean => r.verdict === "not_applicable" && r.unjudged.some(isRealGap);
+
+/** Verdict montré par l'en-tête d'un thème : une faute, une attente, une lacune, sinon conforme. */
+function themeVerdict(rows: readonly Row[]): Verdict | null {
+  const has = (v: Verdict): boolean => rows.some((r) => r.verdict === v);
+  const first = (["error", "warning", "pending"] as const).find(has);
+  if (first !== undefined) return first;
+  return rows.some(isLeftUnjudged) ? "not_applicable" : has("ok") ? "ok" : null;
 }
 
 function Chevron({ d }: { d: string }): JSX.Element {
@@ -97,8 +104,17 @@ function SheetView({ state: s, onField, onMessage }: SheetLinks & { state: Sheet
   } else if (s.error !== null && s.sheet === null) {
     body = <ViewError error={s.error} onRetry={s.retry} />;
   } else if (s.sequences !== null && s.sequences.length === 0) {
-    body = s.indexEnded ? (
-      <NoParameters session={s.session} video={s.video} codec={s.codec} sheet={null} indexComplete={s.indexComplete} onMessage={onMessage} />
+    body = s.sequencesFinal ? (
+      <NoParameters
+        key={`${s.session}:${s.video}`}
+        session={s.session}
+        video={s.video}
+        codec={s.codec}
+        sheet={null}
+        sequence={null}
+        indexComplete={s.indexComplete}
+        onMessage={onMessage}
+      />
     ) : (
       <LoadingState label={t("sheet-no-params-yet")} />
     );
@@ -137,13 +153,14 @@ function Body({
   const grid = useRef<HTMLDivElement>(null);
   const launchRef = useRef<HTMLButtonElement>(null);
 
+  const settings = useApp((x) => x.settings);
   const sizeRow = sheet.rows.find((r) => r.value.type === "size");
   const format: SheetFormat = {
     t,
     msg,
     l,
     codec: sheet.codec,
-    pass: sheet.pass.type,
+    measuring: isExpected(sheet, settings),
     oneField: sizeRow?.value.type === "size" && sizeRow.value.one_field,
   };
   const themes = (Object.keys(THEMES) as SheetTheme[])
@@ -188,17 +205,27 @@ function Body({
   const notes: { id: string; text: string }[] = [];
   if (sheet.facts === "partial") notes.push({ id: "partial", text: t("sheet-note-partial") });
   if (sheet.facts === "doubtful") notes.push({ id: "doubtful", text: t("sheet-note-doubtful") });
+  if (state.beyond) notes.push({ id: "beyond", text: t("sheet-note-beyond") });
   if (uncounted) notes.push({ id: "syntax", text: t("sheet-note-syntax") });
   if (state.error !== null) notes.push({ id: "reread", text: t("sheet-note-reread", { reason: failureText(state.error).message }) });
 
   return (
     <>
       <SheetHead state={state} sheet={sheet} format={format} />
+      <SheetBanner sheet={sheet} indexEnded={state.indexEnded} launchRef={launchRef} />
       {sheet.facts === "unread" && state.session !== null ? (
-        <NoParameters session={state.session} video={sheet.video} codec={sheet.codec} sheet={sheet} indexComplete={state.indexComplete} onMessage={onMessage} />
+        <NoParameters
+          key={sheet.sequence}
+          session={state.session}
+          video={sheet.video}
+          codec={sheet.codec}
+          sheet={sheet}
+          sequence={state.sequence}
+          indexComplete={state.indexComplete}
+          onMessage={onMessage}
+        />
       ) : (
         <>
-          <SheetBanner sheet={sheet} indexEnded={state.indexEnded} launchRef={launchRef} />
           {notes.map((x) => (
             <p key={x.id} className="vsh-note" role="note" data-testid={`sheet-note-${x.id}`}>
               <Led state={x.id === "syntax" ? "info" : "warn"} size={11} label={t(LED_LABEL_IDS[x.id === "syntax" ? "info" : "warn"])} />
@@ -238,7 +265,8 @@ function Body({
             <div className="vsh-scroll" role="presentation">
               {themes.map(({ theme, rows }) => {
                 const open = !closed.has(theme);
-                const worst = themeVerdict(rows.map((r) => r.verdict));
+                const worst = themeVerdict(rows);
+                const left = rows.filter(isLeftUnjudged).length;
                 const count = (v: Verdict): number => rows.filter((r) => r.verdict === v).length;
                 const toggle = (): void =>
                   setClosed((c) => {
@@ -261,6 +289,7 @@ function Body({
                                 ...(count("error") > 0 ? [t("sheet-rows-error", { n: count("error") })] : []),
                                 ...(count("warning") > 0 ? [t("sheet-rows-warning", { n: count("warning") })] : []),
                                 ...(count("pending") > 0 ? [t("sheet-rows-pending", { n: count("pending") })] : []),
+                                ...(left > 0 ? [t("sheet-rows-unjudged", { n: left })] : []),
                               ].join(" · ")}
                             </span>
                           </button>
@@ -331,12 +360,13 @@ function SheetHead({ state, sheet, format }: { state: SheetState; sheet: Sheet; 
     if (target === undefined) return;
     jump.run((session) => goToDecode(client, store, session, target.first).catch((e: unknown) => Promise.reject(asFailure(e))));
   };
+  // `aria-disabled` : un bouton désactivé pendant le saut perdrait le focus du clavier.
+  const canStep = (i: number): boolean => at >= 0 && i >= 0 && i < sequences.length && jump.state !== "sent";
   const jumpError = jump.state !== null && jump.state !== "sent" ? failureText(jump.state).message : null;
 
   const dvbOff = sheet.rows.some((r) => r.unjudged.some(isDvbOff));
   const pending = sheet.rows.filter((r) => r.verdict === "pending").length;
-  // Sans contrôle, « 0 erreur » ferait croire à une vidéo saine.
-  const unchecked = (sheet.pass.type === "off" || sheet.pass.type === "waiting") && sheet.errors === 0 && sheet.warnings === 0;
+  const noCounts = noCountsId(sheet);
   return (
     <div className="vsh-head" role="toolbar" aria-label={t("sheet-head")}>
       {videos.length > 1 ? (
@@ -365,7 +395,7 @@ function SheetHead({ state, sheet, format }: { state: SheetState; sheet: Sheet; 
       )}
       <div className="vsh-seq" role="group" aria-label={t("sheet-sequence")}>
         <Tooltip content={t("sheet-sequence-previous")}>
-          <button type="button" className="vsh-step" aria-label={t("sheet-sequence-previous")} disabled={at <= 0 || jump.state === "sent"} onClick={() => go(at - 1)}>
+          <button type="button" className="vsh-step" aria-label={t("sheet-sequence-previous")} aria-disabled={!canStep(at - 1)} onClick={() => canStep(at - 1) && go(at - 1)}>
             <Chevron d="M15 6l-6 6 6 6" />
           </button>
         </Tooltip>
@@ -377,7 +407,7 @@ function SheetHead({ state, sheet, format }: { state: SheetState; sheet: Sheet; 
           </span>
         </Tooltip>
         <Tooltip content={t("sheet-sequence-next")}>
-          <button type="button" className="vsh-step" aria-label={t("sheet-sequence-next")} disabled={at < 0 || at >= sequences.length - 1 || jump.state === "sent"} onClick={() => go(at + 1)}>
+          <button type="button" className="vsh-step" aria-label={t("sheet-sequence-next")} aria-disabled={!canStep(at + 1)} onClick={() => canStep(at + 1) && go(at + 1)}>
             <Chevron d="M9 6l6 6-6 6" />
           </button>
         </Tooltip>
@@ -395,8 +425,8 @@ function SheetHead({ state, sheet, format }: { state: SheetState; sheet: Sheet; 
       )}
       <Tooltip content={t("sheet-summary-tip")}>
         <div className="vsh-summary" role="group" aria-label={t("sheet-summary")} data-testid="sheet-summary">
-          {unchecked ? (
-            <span className="vsh-count">{t("sheet-unchecked")}</span>
+          {noCounts !== null ? (
+            <span className="vsh-count">{t(noCounts)}</span>
           ) : (
             <>
               <span className="vsh-count" data-on={sheet.errors > 0 ? "error" : undefined}>

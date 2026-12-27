@@ -16,7 +16,7 @@
 // seul : `analyses` n'en annonce aucune) n'a pas de place réservée ; tant que l'état n'est pas lu,
 // la place est gardée pour un TS (racine autre que `bmff`), pas pour un MP4.
 import { useSessionAction } from "../../hooks/useSessionAction";
-import type { AnalysisKind, AnalysisStatus, AnalysisWait } from "@contract";
+import type { AnalysisKind, AnalysisStatus, AnalysisWait, Settings } from "@contract";
 import { useEffect, useState, type JSX } from "react";
 import { asFailure } from "../../api/errors";
 import { useT } from "../../i18n/I18nProvider";
@@ -24,6 +24,7 @@ import { useApp, useClient } from "../../store/context";
 import { useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { Led } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { isOutdated } from "../VideoSheet/check";
 import "./AnalysisBanner.css";
 
 
@@ -39,8 +40,9 @@ function reasonId(decode: string | undefined, hwDecode: string | undefined, laun
  * Raisons des genres proposés, telles que le moteur les donne (`AnalysisStatus.wait`), une fois chacune ; sans
  * elles, celle que disent les réglages.
  */
-function reasonIds(waits: readonly (AnalysisWait | null | undefined)[], decode: string | undefined, hwDecode: string | undefined, launch: string | undefined): string[] {
+function reasonIds(waits: readonly (AnalysisWait | null | undefined)[], settings: Settings | null, decode: string | undefined, hwDecode: string | undefined, launch: string | undefined): string[] {
   const ids = waits.map((wait) => {
+    if (isOutdated(wait, settings)) return "analysis-banner-settings-changed";
     switch (wait) {
       case "remote_media":
         return "analysis-banner-remote";
@@ -116,6 +118,7 @@ export function AnalysisBanner(): JSX.Element | null {
     const video = s.session?.file?.video ?? null;
     return video === null ? undefined : s.decodeMode[video];
   });
+  const settings = useApp((s) => s.settings);
   const hwDecode = useApp((s) => s.settings?.video.hw_decode);
   const policy = useApp((s) => s.settings?.analysis.launch);
   const indexStopped = useApp(
@@ -200,7 +203,7 @@ export function AnalysisBanner(): JSX.Element | null {
       {failed === null ? (
         <span className="ab-text">
           <span>
-            {reasonIds("analyses" in proposal ? proposal.analyses.filter((a) => left.includes(a.kind)).map((a) => a.wait) : [], decode, hwDecode, policy)
+            {reasonIds("analyses" in proposal ? proposal.analyses.filter((a) => left.includes(a.kind)).map((a) => a.wait) : [], settings, decode, hwDecode, policy)
               .map((id) => t(id))
               .join(" ")}
           </span>{" "}

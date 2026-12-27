@@ -7,7 +7,7 @@ import { contrast, themeTokens } from "../../test/contrast";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { SHEET_VIDEO, sheetFields, sheetHdr10, sheetLevelRate, sheetLostPackets, sheetOnDemand, sheetSyntaxWarning } from "../../test/fixtures/engineSheets";
-import { syntheticJob, syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
+import { syntheticJob, syntheticReadySession, syntheticSettings, syntheticSettingsFor } from "../../test/fixtures/syntheticEngine";
 import { renderWithApp } from "../../test/render";
 import { VerdictMark } from "./VerdictMark";
 import { VideoSheet } from "./VideoSheet";
@@ -203,7 +203,7 @@ describe("sheet of a video", () => {
     const t = engine(sheetHdr10, THREE).on("frame_data", (r) => ({ type: "ready", session: r.session, value: { video: r.video, entry: { pres_idx: r.decode_idx, decode_idx: r.decode_idx } } }) as never);
     const { store } = await show(t);
     expect(plain(screen.getByTestId("sheet-sequence").textContent)).toBe("Séquence 1 / 3images 0 – 24");
-    expect(screen.getByRole("button", { name: "Séquence précédente" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Séquence précédente" })).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(screen.getByRole("button", { name: "Séquence suivante" }));
     await waitFor(() => expect(store.getState().current?.presIdx).toBe(25));
     await waitFor(() => expect(plain(screen.getByTestId("sheet-sequence").textContent)).toBe("Séquence 2 / 3images 25 – 49"));
@@ -211,7 +211,7 @@ describe("sheet of a video", () => {
     act(() => store.getState().setCurrent(70));
     await waitFor(() => expect(plain(screen.getByTestId("sheet-sequence").textContent)).toBe("Séquence 3 / 3images 50 – 99"));
     expect(t.calls.filter((c) => c.method === "video_sheet").at(-1)?.request).toEqual({ session: 1, video: SHEET_VIDEO, sequence: 2 });
-    expect(screen.getByRole("button", { name: "Séquence suivante" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Séquence suivante" })).toHaveAttribute("aria-disabled", "true");
   });
 
   test("the summary counts the messages of the report, not the rows", async () => {
@@ -334,7 +334,7 @@ describe("the check of the whole stream", () => {
     ["index_incomplete", "l'indexation s'est arrêtée", false],
   ] as const)("not launched (%s): the reason and where to launch it", async (wait, text, launchable) => {
     const t = engine(off(wait)).on("start_analysis", (r) => ({ session: r.session, value: { jobs: [7] } }));
-    await show(t);
+    await show(t, { state: { settings: syntheticSettingsFor(wait) } });
     const banner = screen.getByTestId("sheet-banner");
     expect(plain(banner.textContent)).toContain(text);
     expect(cell("size", "verdict")).toMatch(/^en attente · /);
@@ -462,5 +462,206 @@ describe("no sheet", () => {
     expect(await screen.findByText("Paramètres actifs illisibles")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Lancer le contrôle" }));
     await waitFor(() => expect(t.calls.some((c) => c.method === "start_analysis")).toBe(true));
+  });
+});
+
+describe("the true state of the check, everywhere", () => {
+  const bare = <VideoSheet onField={() => undefined} onMessage={() => undefined} />;
+  const conformance = { auto: true, order: true, profile: true, level: true, output: true, systems: true, dvb: false, hdr: true };
+  const withRules = (over: Partial<typeof conformance>): Partial<AppState> => ({ settings: { ...syntheticSettings(), conformance: { ...conformance, ...over } } });
+  const summary = (): string => plain(screen.getByTestId("sheet-summary").textContent);
+
+  test("a reason the settings no longer give is not repeated", async () => {
+    await show(engine(() => ({ ...sheetOnDemand(), wait: "conformance_off" })), { state: withRules({ auto: true }) });
+    const text = plain(screen.getByTestId("sheet-banner").textContent);
+    expect(text).toContain("les réglages ont changé depuis l'ouverture");
+    expect(text).not.toContain("est coupé");
+    expect(within(screen.getByTestId("sheet-banner")).getByRole("button", { name: "Lancer le contrôle" })).toBeEnabled();
+  });
+
+  test("rules turned on after the check: said, and launched again from there", async () => {
+    const t = engine(sheetHdr10).on("start_analysis", (r) => ({ session: r.session, value: { jobs: [8] } }));
+    await show(t, { state: withRules({ dvb: true }) });
+    expect(plain(screen.getByTestId("sheet-banner").textContent)).toContain("Réglages changés depuis ce contrôle");
+    fireEvent.mouseEnter(row("range"));
+    const tip = plain(screen.getByRole("tooltip").textContent);
+    expect(tip).toContain("Les règles DVB étaient coupées lors de ce contrôle");
+    expect(tip).not.toContain("sont coupées");
+    expect(tip).toContain("« Relancer le contrôle », en haut de la fiche");
+    fireEvent.click(screen.getByRole("button", { name: "Relancer le contrôle" }));
+    await waitFor(() => expect(t.calls.some((c) => c.method === "start_analysis")).toBe(true));
+  });
+
+  test("a finished check that matches the settings has no banner", async () => {
+    await show(engine(sheetHdr10), { state: withRules({}) });
+    expect(screen.queryByTestId("sheet-banner")).toBeNull();
+  });
+
+  test.each([
+    ["running", { type: "running", percent: 12 }, null, "Contrôle de conformité en cours : 12 %"],
+    ["waiting", { type: "waiting" }, null, "démarre"],
+    ["failed", { type: "failed", percent: 10 }, null, "Contrôle en échec"],
+    ["no_rule", { type: "off" }, "no_rule", "toutes les règles de conformité sont coupées"],
+    ["index_incomplete", { type: "off" }, "index_incomplete", "l'indexation s'est arrêtée"],
+  ] as const)("unreadable sequence: the check is still said (%s)", async (_name, pass, wait, text) => {
+    renderWithApp(bare, {
+      transport: engine(() => ({ ...sheetOnDemand(), facts: "unread", rows: [], pass, wait })),
+      state: state({ settings: syntheticSettingsFor(wait ?? "software_decoding") }),
+    });
+    await screen.findByText("Paramètres actifs illisibles");
+    expect(plain(screen.getByTestId("sheet-banner").textContent)).toContain(text);
+  });
+
+  test("no sequence at all: a running check is said and can be stopped", async () => {
+    const t = engine(sheetHdr10, { ...ONE, sequences: [] }).on("cancel_job", () => null);
+    renderWithApp(bare, { transport: t, state: state({ jobs: { 7: syntaxJob({ progress: 0.3 }) } }) });
+    await screen.findByText("Paramètres actifs illisibles");
+    expect(plain(screen.getByTestId("sheet-banner").textContent)).toContain("en cours : 30 %");
+    expect(screen.getByRole("button", { name: "Interrompre" })).toBeEnabled();
+  });
+
+  test("unreadable sequence: a message about something else is no cause, and the launch stays", async () => {
+    const message = (seq: number, decode_idx: number) => ({
+      seq,
+      frame: { video: SHEET_VIDEO, decode_idx, pres_idx: null },
+      description: { id: "syn-h264-pps-sps-missing", params: [["clause", { type: "text", value: "H.264 §7.4.1.2.1" }], ["value", { type: "int", value: 0 }]] },
+    });
+    const rows = [message(4, 3)];
+    const t = engine(() => ({ ...sheetOnDemand(), facts: "unread", rows: [], wait: null, pass: { type: "cancelled", percent: 40 } }), THREE).on(
+      "report_page",
+      (r) => ({ type: "ready", session: r.session, value: { total: rows.length, first_row: 0, runs: [], rows } as never }),
+    );
+    const view = renderWithApp(bare, { transport: t, state: state({ current: { video: SHEET_VIDEO, presIdx: 30 } }) });
+    await screen.findByText("Paramètres actifs illisibles");
+    await waitFor(() => expect(t.calls.some((c) => c.method === "report_page")).toBe(true));
+    // Que des messages sur des paramètres, et celui de l'image 3 est d'une autre séquence.
+    const asked = t.calls.find((c) => c.method === "report_page")?.request as { filter: { ids: string[] } };
+    expect(asked.filter.ids).toContain("vid-order-param-unavailable");
+    expect(asked.filter.ids.some((id) => id.startsWith("vid-level"))).toBe(false);
+    expect(screen.queryByTestId("sheet-empty-cause")).toBeNull();
+    expect(screen.getByRole("button", { name: "Relancer le contrôle" })).toBeEnabled();
+    view.unmount();
+    rows.push(message(9, 31));
+    renderWithApp(bare, { transport: t, state: state({ current: { video: SHEET_VIDEO, presIdx: 30 } }) });
+    expect(await screen.findByTestId("sheet-empty-cause")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Relancer le contrôle" })).toBeEnabled();
+  });
+
+  test.each([
+    [{ type: "cancelled", percent: 0 }, "pas encore contrôlé"],
+    [{ type: "failed", percent: 0 }, "pas encore contrôlé"],
+    [{ type: "running", percent: 0 }, "pas encore contrôlé"],
+    [{ type: "running", percent: 3 }, "aucun défaut jusqu'ici"],
+    [{ type: "cancelled", percent: 60 }, "aucun défaut jusqu'ici"],
+  ] as const)("no count of zero before the end (%o)", async (pass, text) => {
+    await show(engine(() => ({ ...sheetOnDemand(), wait: null, pass })));
+    expect(summary()).toContain(text);
+    expect(summary()).not.toContain("0erreur");
+  });
+
+  test("a finished check that judged nothing here is not a clean video", async () => {
+    await show(engine(() => {
+      const s = sheetHdr10();
+      return { ...s, rows: s.rows.map((r): SheetRow => (r.verdict === "ok" ? { ...r, verdict: "not_applicable", unjudged: [{ rule: "vid-level-size", why: "encrypted", partial: false }] } : r)) };
+    }));
+    expect(summary()).toContain("séquence non jugée");
+    expect(summary()).not.toContain("0erreur");
+  });
+
+  test("a theme with rows left unjudged is not marked compliant", async () => {
+    covers("UI.SHEET.04");
+    await show(engine(sheetLostPackets));
+    const coding = screen.getAllByTestId("sheet-theme").find((b) => b.textContent?.includes("Codage")) as HTMLElement;
+    expect(within(coding).queryByRole("img", { name: "conforme" })).toBeNull();
+    expect(within(coding).getByRole("img", { name: "sans objet" })).toBeInTheDocument();
+    expect(plain(coding.textContent)).toContain("5 non jugées");
+  });
+
+  test("a faulty row is never said to be without fault", async () => {
+    await show(engine(() => {
+      const s = sheetLostPackets();
+      return { ...s, errors: 1, rows: s.rows.map((r): SheetRow => (r.fact === "profile" ? { ...r, verdict: "error", messages: 1, first_message: 3 } : r)) };
+    }));
+    fireEvent.mouseEnter(row("profile"));
+    const tip = plain(screen.getByRole("tooltip").textContent);
+    expect(tip).toContain("les images touchées ne sont pas jugées");
+    expect(tip).not.toContain("sans rien trouver");
+  });
+
+  test("no measurement is promised when no check will come", async () => {
+    await show(engine(() => ({ ...sheetOnDemand(), wait: "no_rule" })), { state: { settings: syntheticSettingsFor("no_rule") } });
+    expect(cell("bitrate", "value")).not.toContain("en attente");
+    expect(cell("rap_interval", "value")).toBe("pas mesuré");
+  });
+
+  test("end of the indexing: nothing is concluded from the list read before it", async () => {
+    let finish: () => void = () => undefined;
+    let ended = false;
+    const t = engine(sheetHdr10).on("video_sequences", (r) => {
+      const empty = { type: "ready" as const, session: r.session, value: { ...ONE, sequences: [] } };
+      return ended ? new Promise((done) => (finish = () => done({ type: "ready", session: r.session, value: ONE }))) : empty;
+    });
+    const { store } = renderWithApp(bare, { transport: t, state: state({ index: { bytes_done: 1, bytes_total: 10, complete: false, cancelled: false } }) });
+    await screen.findByText(/n'a pas encore trouvé/);
+    ended = true;
+    act(() => store.setState({ index: { bytes_done: 10, bytes_total: 10, complete: true, cancelled: false } }));
+    expect(screen.queryByText("Paramètres actifs illisibles")).toBeNull();
+    await act(async () => {
+      finish();
+      await Promise.resolve();
+    });
+    expect(await screen.findByTestId("sheet-body")).toBeInTheDocument();
+  });
+
+  test("beyond the listed sequences: the sheet says it is the one of another sequence", async () => {
+    await show(engine(sheetHdr10, { ...ONE, truncated: true }), { state: { current: { video: SHEET_VIDEO, presIdx: 80 } } });
+    expect(plain(screen.getByTestId("sheet-note-beyond").textContent)).toContain("dernière séquence listée");
+  });
+
+  test("a running check does not reread the sheet at every step", async () => {
+    const t = engine(() => ({ ...sheetOnDemand(), wait: null, pass: { type: "running", percent: 42 } }));
+    await show(t, { state: { jobs: { 7: syntaxJob() } } });
+    const reads = (): number => t.calls.filter((c) => c.method === "video_sheet").length;
+    const before = reads();
+    for (let i = 0; i < 10; i++) {
+      await act(async () => {
+        t.emit({ type: "job", job: syntaxJob({ progress: 0.4 + i / 100 }) });
+        await Promise.resolve();
+      });
+    }
+    expect(reads() - before).toBeLessThanOrEqual(1);
+  });
+
+  test("launching keeps the keyboard focus on the state of the check", async () => {
+    const t = engine(sheetOnDemand).on("start_analysis", (r) => ({ session: r.session, value: { jobs: [7] } }));
+    await show(t);
+    const button = screen.getByRole("button", { name: "Lancer le contrôle" });
+    act(() => button.focus());
+    fireEvent.click(button);
+    expect(screen.getByTestId("sheet-banner")).toHaveFocus();
+    expect(within(screen.getByTestId("sheet-banner")).getByRole("status")).toBeInTheDocument();
+    await waitFor(() => expect(t.calls.some((c) => c.method === "start_analysis")).toBe(true));
+  });
+});
+
+describe("answers of another content", () => {
+  test("the sheet of the previous video is never shown for the next one", async () => {
+    const other = 0x0200;
+    let answer: () => void = () => undefined;
+    const t = engine(sheetHdr10)
+      .on("video_sequences", (r) => ({ type: "ready", session: r.session, value: { ...ONE, video: r.video } }))
+      .on("video_sheet", (r) => {
+        const ready = { type: "ready" as const, session: r.session, value: { ...sheetHdr10(), video: r.video } };
+        return r.video === other ? new Promise((done) => (answer = () => done(ready))) : ready;
+      });
+    const { store } = await show(t);
+    act(() => store.setState({ current: { video: other, presIdx: 0 }, selection: { video: other, pid: other } }));
+    await waitFor(() => expect(t.calls.some((c) => c.method === "video_sheet" && (c.request as { video: number }).video === other)).toBe(true));
+    expect(screen.queryByTestId("sheet-body")).toBeNull();
+    await act(async () => {
+      answer();
+      await Promise.resolve();
+    });
+    expect(await screen.findByTestId("sheet-body")).toBeInTheDocument();
   });
 });

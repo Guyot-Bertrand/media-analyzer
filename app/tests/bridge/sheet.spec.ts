@@ -88,6 +88,34 @@ for (const [width, height] of [
       await shot(page, `controle-${width}`);
     });
 
+    test("the tooltip of a waiting row is whole, with the way to launch the check", async ({ app }) => {
+      covers("UI.SHEET.03");
+      const { page } = app;
+      await app.openFile("h264_level_rate.ts");
+      await page.getByTestId("status-conformance").click();
+      await expect(page.getByTestId("sheet-row-level")).toBeVisible();
+      const cut: string[] = [];
+      let seen = 0;
+      for (const closed of [null, "syntax-raw-toggle", "syntax-hex-toggle"]) {
+        if (closed !== null) await page.getByTestId(closed).click();
+        for (const row of await page.locator(".vsh-row").all()) {
+          await row.focus();
+          const tip = page.getByRole("tooltip");
+          await expect(tip).toBeVisible();
+          const box = await tip.boundingBox();
+          const name = (await row.getAttribute("data-testid")) ?? "";
+          if (box === null || box.y < 0 || box.y + box.height > height || box.x < 0 || box.x + box.width > width) cut.push(`${name} : ${JSON.stringify(box)}`);
+          if ((await row.getAttribute("data-verdict")) !== "pending") continue;
+          seen += 1;
+          if (!plain(await tip.textContent()).includes("« Lancer le contrôle », en haut de la fiche")) cut.push(`${name} : sans renvoi`);
+        }
+      }
+      expect(seen).toBeGreaterThan(5);
+      expect(cut).toEqual([]);
+      await page.getByTestId("sheet-row-bitrate").focus();
+      await shot(page, `infobulle-${width}`);
+    });
+
     test("both themes keep every value and mark with the raw view open", async ({ app }) => {
       covers("UI.SHEET.01");
       const { page } = app;

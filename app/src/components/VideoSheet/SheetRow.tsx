@@ -1,12 +1,13 @@
 // Ligne de la fiche (FicheView.dc.html) : paramètre, valeur en clair, valeur brute (colonne, sinon
 // infobulle), verdict et sa raison, liens vers le message du rapport et vers le champ. L'infobulle de la
 // ligne, au survol et au focus, dit tout ce que la place coupe (UI.SHEET.03).
-import type { FactName, SheetRow as Row, VideoSheet } from "@contract";
+import type { FactName, SheetRow as Row, Settings, VideoSheet } from "@contract";
 import type { JSX, KeyboardEvent } from "react";
 import { formatInt } from "../../i18n/format";
 import { useT } from "../../i18n/I18nProvider";
+import { useApp } from "../../store/context";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { canLaunch, waitOf } from "./SheetBanner";
+import { canLaunch, turnedOnSince, waitOf } from "./check";
 import { type SheetFormat, rawText, valueText } from "./format";
 import { VERDICT_LABELS } from "./verdict";
 import { VerdictMark } from "./VerdictMark";
@@ -46,12 +47,12 @@ const FACT_LABELS = {
 export type SheetSize = "wide" | "compact" | "narrow";
 
 /** Pourquoi une ligne attend, d'après l'état du contrôle : quelques mots, puis une phrase. */
-function pendingTexts(sheet: VideoSheet): { short: string; long: string } {
+function pendingTexts(sheet: VideoSheet, settings: Settings | null): { short: string; long: string } {
   switch (sheet.pass.type) {
     case "off": {
-      if (sheet.wait === "no_rule") return { short: "sheet-pending-no-rule", long: waitOf(sheet.wait).id };
-      if (sheet.wait === "index_incomplete") return { short: "sheet-pending-index", long: waitOf(sheet.wait).id };
-      return { short: "sheet-pending-off", long: waitOf(sheet.wait).id };
+      const { id, launch } = waitOf(sheet.wait, settings);
+      if (launch) return { short: "sheet-pending-off", long: id };
+      return { short: sheet.wait === "no_rule" ? "sheet-pending-no-rule" : "sheet-pending-index", long: id };
     }
     case "waiting":
       return { short: "sheet-pending-waiting", long: "sheet-pending-waiting-long" };
@@ -95,8 +96,10 @@ export function SheetRow({
   const value = valueText(row, format);
   const raw = rawText(row, format);
   const verdict = t(VERDICT_LABELS[row.verdict]);
-  const launch = canLaunch(sheet);
-  const pending = row.verdict === "pending" ? pendingTexts(sheet) : null;
+  const settings = useApp((s) => s.settings);
+  const launch = canLaunch(sheet, settings);
+  const since = (rule: string | null): boolean => turnedOnSince(rule, settings);
+  const pending = row.verdict === "pending" ? pendingTexts(sheet, settings) : null;
 
   let cause: string | null = null;
   const sentences: string[] = [];
@@ -108,16 +111,17 @@ export function SheetRow({
     const main = mainReason(row);
     if (row.verdict === "not_applicable") {
       cause = main === null ? t("sheet-why-none") : shortReason(main, t);
-      sentences.push(...(main === null ? [t("sheet-why-none-long")] : longReasons(row, t)));
+      sentences.push(...(main === null ? [t("sheet-why-none-long")] : longReasons(row, t, since)));
     } else {
       // Valeur non déclarée que le contrôle n'a pas pu mesurer non plus : sa raison aussi.
       if (row.verdict === "not_declared") {
         sentences.push(t("sheet-undeclared-long"));
         if (main !== null && isRealGap(main)) cause = shortReason(main, t);
       }
-      sentences.push(...longReasons(row, t));
+      sentences.push(...longReasons(row, t, since));
     }
   }
+  if (sheet.pass.type === "done" && row.unjudged.some((u) => u.why === "disabled" && since(u.rule))) sentences.push(t("sheet-pending-where-again"));
   const faulty = row.verdict === "error" || row.verdict === "warning";
   if (faulty) sentences.push(t("sheet-fault-long"));
   const muted = row.messages > 0 && row.first_message === null;

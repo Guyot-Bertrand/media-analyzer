@@ -3,7 +3,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
-import { SYNTHETIC_VIDEO, syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
+import { SYNTHETIC_VIDEO, syntheticReadySession, syntheticSettings, syntheticSettingsFor } from "../../test/fixtures/syntheticEngine";
 import { syntheticTrJob } from "../../test/fixtures/syntheticTransport";
 import { renderWithApp } from "../../test/render";
 import { AnalysisBanner } from "./AnalysisBanner";
@@ -275,9 +275,13 @@ describe("reason given by the engine", () => {
     covers("UI.SHEET.01");
     const waiting = (kind: AnalysisKind, wait: AnalysisWait): AnalysisStatus => ({ ...status(kind, null, false), wait });
     const r = setupWith([waiting("tr101290", "software_decoding"), waiting("bitrate", "software_decoding"), waiting("syntax", "conformance_off")], { decode: "software" });
+    act(() => r.store.setState({ settings: syntheticSettingsFor("conformance_off") }));
     const text = plain((await screen.findByTestId("analysis-banner")).textContent);
     expect(text.match(/Décodage logiciel/g)).toHaveLength(1);
     expect(text).toContain("Contrôle de la vidéo : son lancement automatique est coupé (réglages).");
+    // Le lancement automatique remis depuis : la raison d'alors n'est plus vraie.
+    act(() => r.store.setState({ settings: syntheticSettingsFor("software_decoding") }));
+    expect(plain(screen.getByTestId("analysis-banner").textContent)).toContain("les réglages ont changé depuis l'ouverture");
     r.unmount();
     setupWith([waiting("syntax", "remote_media")]);
     expect(plain((await screen.findByTestId("analysis-banner")).textContent)).toContain("Contenu distant");
