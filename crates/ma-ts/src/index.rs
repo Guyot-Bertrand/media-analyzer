@@ -113,13 +113,14 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use ma_core::descriptors::VideoDescriptors;
 use ma_core::{
     Cause, Codec, DiscCursor, Discontinuities, Family, FrameEntry, Leading, Message, MessageSink,
     Param, PictureType, Progress, RapKind, Severity, Signal, TsUnwrapper,
 };
 use ma_es::{
-    AuBoundary, AuFramer, AuMeta, EsEvent, Field, FramerOptions, NalLeading, ParamSet, RapClass,
-    SyntaxLevel,
+    AuBoundary, AuEnds, AuFramer, AuMeta, EsEvent, Field, FramerOptions, NalLeading, ParamSet, Poc,
+    RapClass, RecoverySearch, SyntaxLevel,
 };
 use ma_io::{IoError, ReadAt};
 use ma_store::{
@@ -164,8 +165,6 @@ const MAX_PENDING_BYTES: u64 = 64 << 20;
 const MAX_PCR_PENDING: usize = 4096;
 /// Époques PCR gardées au plus par programme (au-delà : aucune nouvelle, la dernière s'étend).
 pub(crate) const MAX_EPOCHS_PER_PROGRAM: usize = 4096;
-/// `recovery_frame_cnt` pris en compte au plus.
-const MAX_RECOVERY_FRAMES: u32 = 256;
 /// Recul du PTS d'un RAP sous le maximum du segment qui ouvre un nouveau segment (1 s).
 pub(crate) const SEGMENT_BACKSTEP: i64 = 90_000;
 const PID_COUNT: usize = 8192;
@@ -203,6 +202,12 @@ pub struct AuInfo {
     pub fields: u8,
     /// Sous-titres CEA-608/708 présents dans l'entrée ([`AuMeta::captions`], d'un des champs).
     pub captions: bool,
+    /// `random_access_indicator` du paquet qui porte l'en-tête du PES dont l'entrée est la 1re AU,
+    /// comme le PTS ; `None` sinon (autre AU commencée avant elle dans le PES, ou octets perdus
+    /// depuis le début du PES).
+    pub random_access: Option<bool>,
+    /// Fins de séquence et de flux portées par l'entrée ([`AuMeta::ends`], d'un des champs).
+    pub ends: AuEnds,
 }
 
 /// Point d'accès aléatoire stocké sur un octet (`Recovery` garde son `pres_span` à part).
@@ -215,6 +220,9 @@ enum RapTag {
     Recovery,
     /// Reprise dont le `broken_link_flag` vaut 1 (même octet que les autres, valeur 7).
     RecoveryBroken,
+    /// Point de reprise approché (`exact` faux), sans et avec `broken_link_flag` : valeurs 8 et 9.
+    RecoveryApprox,
+    RecoveryApproxBroken,
     Intra,
     IntraClosed,
 }
@@ -227,11 +235,13 @@ impl RapTag {
             RapKind::Cra => RapTag::Cra,
             RapKind::Bla => RapTag::Bla,
             RapKind::Recovery {
-                broken_link: false, ..
-            } => RapTag::Recovery,
-            RapKind::Recovery {
-                broken_link: true, ..
-            } => RapTag::RecoveryBroken,
+                broken_link, exact, ..
+            } => match (exact, broken_link) {
+                (true, false) => RapTag::Recovery,
+                (true, true) => RapTag::RecoveryBroken,
+                (false, false) => RapTag::RecoveryApprox,
+                (false, true) => RapTag::RecoveryApproxBroken,
+            },
             RapKind::Intra { closed_gop: false } => RapTag::Intra,
             RapKind::Intra { closed_gop: true } => RapTag::IntraClosed,
         }
@@ -242,6 +252,25 @@ const FLAG_ESTIMATED: u8 = 1;
 const FLAG_DAMAGED: u8 = 2;
 const FLAG_DTS: u8 = 4;
 const FLAG_CAPTIONS: u8 = 8;
+/// L'entrée est la 1re de son PES : `FLAG_RANDOM_ACCESS` a un sens.
+const FLAG_STARTS_PES: u8 = 16;
+const FLAG_RANDOM_ACCESS: u8 = 32;
+const FLAG_END_OF_SEQ: u8 = 64;
+const FLAG_END_OF_STREAM: u8 = 128;
+
+/// Drapeaux d'une entrée hors horodatage et dégâts.
+fn unit_flags(captions: bool, random_access: Option<bool>, ends: AuEnds) -> u8 {
+    [
+        (captions, FLAG_CAPTIONS),
+        (random_access.is_some(), FLAG_STARTS_PES),
+        (random_access == Some(true), FLAG_RANDOM_ACCESS),
+        (ends.end_of_seq, FLAG_END_OF_SEQ),
+        (ends.end_of_stream, FLAG_END_OF_STREAM),
+    ]
+    .into_iter()
+    .filter(|&(on, _)| on)
+    .fold(0, |acc, (_, bit)| acc | bit)
+}
 
 /// Octets d'une ligne de détail en base : `Record` (privé) sérialisé, petit-boutiste, dans
 /// l'ordre de ses champs.
@@ -353,6 +382,8 @@ impl Record {
             RapTag::Intra => 5,
             RapTag::IntraClosed => 6,
             RapTag::RecoveryBroken => 7,
+            RapTag::RecoveryApprox => 8,
+            RapTag::RecoveryApproxBroken => 9,
         };
         let leading = match self.leading {
             Leading::None => 0,
@@ -404,6 +435,8 @@ impl Record {
             5 => RapTag::Intra,
             6 => RapTag::IntraClosed,
             7 => RapTag::RecoveryBroken,
+            8 => RapTag::RecoveryApprox,
+            9 => RapTag::RecoveryApproxBroken,
             _ => return None,
         };
         let leading = match r.u8()? {
@@ -457,6 +490,12 @@ impl Record {
             nal_type: self.nal_type,
             fields: self.fields,
             captions: self.flags & FLAG_CAPTIONS != 0,
+            random_access: (self.flags & FLAG_STARTS_PES != 0)
+                .then_some(self.flags & FLAG_RANDOM_ACCESS != 0),
+            ends: AuEnds {
+                end_of_seq: self.flags & FLAG_END_OF_SEQ != 0,
+                end_of_stream: self.flags & FLAG_END_OF_STREAM != 0,
+            },
         }
     }
 
@@ -466,13 +505,16 @@ impl Record {
             RapTag::Idr => RapKind::Idr,
             RapTag::Cra => RapKind::Cra,
             RapTag::Bla => RapKind::Bla,
-            RapTag::Recovery => RapKind::Recovery {
+            RapTag::Recovery
+            | RapTag::RecoveryBroken
+            | RapTag::RecoveryApprox
+            | RapTag::RecoveryApproxBroken => RapKind::Recovery {
                 pres_span: self.pres_span,
-                broken_link: false,
-            },
-            RapTag::RecoveryBroken => RapKind::Recovery {
-                pres_span: self.pres_span,
-                broken_link: true,
+                broken_link: matches!(
+                    self.rap,
+                    RapTag::RecoveryBroken | RapTag::RecoveryApproxBroken
+                ),
+                exact: matches!(self.rap, RapTag::Recovery | RapTag::RecoveryBroken),
             },
             RapTag::Intra => RapKind::Intra { closed_gop: false },
             RapTag::IntraClosed => RapKind::Intra { closed_gop: true },
@@ -523,6 +565,9 @@ pub struct VideoIndex {
     segments: Vec<Segment>,
     /// Octets d'ES des entrées publiées.
     es_bytes: u64,
+    /// Positions, croissantes, des access units écartées de l'index (trop grandes, non situées) ; au
+    /// plus [`MAX_SKIPPED`] : tout ce qui suit la dernière est alors tenu pour incomplet.
+    skipped: Vec<u64>,
 }
 
 impl VideoIndex {
@@ -533,6 +578,7 @@ impl VideoIndex {
             frames: FrameIndex::new(u32::from(pid), RECORD_BYTES),
             segments: Vec::new(),
             es_bytes: 0,
+            skipped: Vec::new(),
         }
     }
 
@@ -597,6 +643,13 @@ impl VideoIndex {
         self.frames.pending_bytes()
     }
 
+    /// Des access units ont été écartées entre les offsets `from` et `to` compris.
+    fn skipped_between(&self, from: u64, to: u64) -> bool {
+        let i = self.skipped.partition_point(|&s| s < from);
+        self.skipped.get(i).is_some_and(|&s| s <= to)
+            || (self.skipped.len() == MAX_SKIPPED && i == MAX_SKIPPED)
+    }
+
     /// Fusionne les segments touchés par un lot (le dernier connu peut continuer).
     fn extend_segments(&mut self, touched: &[Segment]) {
         for s in touched {
@@ -632,6 +685,8 @@ struct Shared {
     /// Historique des déclarations des programmes (PMT, PAT) : programme et pistes selon la
     /// position (`TsIndex::program_of_video_at`, alignement).
     declarations: Declarations,
+    /// Descripteurs vidéo de chaque PID selon la position.
+    descriptors: DescriptorHistory,
 }
 
 /// Flux déclarés par une version de PMT (ou de PAT) appliquée, à partir du paquet qui la
@@ -769,6 +824,92 @@ impl Declarations {
     }
 }
 
+/// Positions d'access units écartées gardées par vidéo (512 Kio).
+const MAX_SKIPPED: usize = 1 << 16;
+
+/// Changements de descripteurs vidéo gardés au plus, tous PID confondus (quelques Mio).
+const MAX_DESCRIPTOR_CHANGES: usize = 1 << 16;
+
+/// Descripteurs vidéo de chaque PID analysé, selon la position : une entrée par changement, à
+/// partir du paquet qui complète la PMT ; `None` : le PID n'est plus déclaré.
+///
+/// Au-delà de [`MAX_DESCRIPTOR_CHANGES`] (PMT qui change sans cesse), plus rien n'est noté : les
+/// descripteurs sont alors inconnus à partir du 1er changement non noté.
+#[derive(Debug, Default)]
+struct DescriptorHistory {
+    by_pid: BTreeMap<u16, Vec<(u64, Option<VideoDescriptors>)>>,
+    stored: usize,
+    /// Position du 1er changement non noté.
+    unknown_from: Option<u64>,
+}
+
+impl DescriptorHistory {
+    /// Structure appliquée au paquet d'offset `offset`.
+    fn follow(&mut self, structure: &TsStructure, offset: u64) {
+        let mut now = BTreeMap::new();
+        for s in structure.programs.iter().flat_map(|p| &p.streams) {
+            if s.analysed {
+                now.entry(s.pid).or_insert(s.video);
+            }
+        }
+        self.apply(&now, offset);
+    }
+
+    fn apply(&mut self, now: &BTreeMap<u16, VideoDescriptors>, offset: u64) {
+        let known: Vec<u16> = self.by_pid.keys().copied().collect();
+        for pid in known {
+            if !now.contains_key(&pid) {
+                self.push(pid, offset, None);
+            }
+        }
+        for (pid, d) in now {
+            self.push(*pid, offset, Some(*d));
+        }
+    }
+
+    fn push(&mut self, pid: u16, offset: u64, d: Option<VideoDescriptors>) {
+        let list = self.by_pid.entry(pid).or_default();
+        if list.last().is_some_and(|l| l.1 == d) {
+            return;
+        }
+        if self.stored >= MAX_DESCRIPTOR_CHANGES {
+            self.unknown_from.get_or_insert(offset);
+            return;
+        }
+        self.stored += 1;
+        list.push((offset, d));
+    }
+
+    /// États en vigueur de `from` à `to` compris (celui de la 1re déclaration avant elle).
+    fn between(
+        &self,
+        pid: u16,
+        from: u64,
+        to: u64,
+    ) -> impl Iterator<Item = Option<VideoDescriptors>> + '_ {
+        let list = self.by_pid.get(&pid).map_or(&[][..], Vec::as_slice);
+        let end = list.partition_point(|d| d.0 <= to).max(1).min(list.len());
+        let start = list[..end].partition_point(|d| d.0 <= from);
+        list[start.saturating_sub(1)..end].iter().map(|d| d.1)
+    }
+
+    /// Voir [`TsIndex::video_descriptors_between`].
+    fn only(&self, pid: u16, from: u64, to: u64) -> Option<VideoDescriptors> {
+        if self.unknown_from.is_some_and(|u| u <= to) {
+            return None;
+        }
+        let mut states = self.between(pid, from, to).flatten();
+        let first = states.next()?;
+        states.all(|d| d == first).then_some(first)
+    }
+
+    /// Voir [`TsIndex::video_dropped_between`].
+    fn dropped(&self, pid: u16, from: u64, to: u64) -> bool {
+        self.unknown_from.is_some_and(|u| u <= to)
+            || self.between(pid, from, to).any(|d| d.is_none())
+    }
+}
+
 /// Générations de l'index : chacune avance quand la partie qu'elle désigne est republiée.
 /// Deux relevés égaux garantissent que ni la structure, ni les vidéos par défaut, ni le nombre
 /// d'images publiées d'aucune vidéo n'ont changé entre eux.
@@ -872,6 +1013,7 @@ impl TsIndex {
                 epochs: Epochs::default(),
                 ts_rate_bps: None,
                 declarations: Declarations::default(),
+                descriptors: DescriptorHistory::default(),
             }),
         }
     }
@@ -940,6 +1082,45 @@ impl TsIndex {
     #[must_use]
     pub fn structure(&self) -> TsStructure {
         self.read().structure.clone()
+    }
+
+    /// Descripteurs vidéo du PID `pid` dans la dernière PMT ; vides s'il n'y est pas.
+    #[must_use]
+    pub fn video_descriptors(&self, pid: u16) -> VideoDescriptors {
+        self.read()
+            .structure
+            .programs
+            .iter()
+            .flat_map(|p| &p.streams)
+            .find(|s| s.pid == pid)
+            .map(|s| s.video)
+            .unwrap_or_default()
+    }
+
+    /// Descripteurs vidéo que la PMT donne au PID `pid` de l'offset `from` à l'offset `to` compris ;
+    /// vides si elle n'en porte aucun. `None` : ils y changent, ou sont inconnus ; aucun ne vaut
+    /// alors pour toute la plage.
+    #[must_use]
+    pub fn video_descriptors_between(
+        &self,
+        pid: u16,
+        from: u64,
+        to: u64,
+    ) -> Option<VideoDescriptors> {
+        self.read().descriptors.only(pid, from, to)
+    }
+
+    /// Des images de la vidéo `pid` manquent peut-être à l'index entre les offsets `from` et `to`
+    /// compris : la PMT a cessé de la déclarer, ou des access units ont été écartées (trop grandes,
+    /// non situées). Vrai aussi si rien ne dit le contraire.
+    #[must_use]
+    pub fn video_dropped_between(&self, pid: u16, from: u64, to: u64) -> bool {
+        let sh = self.read();
+        sh.descriptors.dropped(pid, from, to)
+            || sh
+                .videos
+                .iter()
+                .any(|v| v.pid == pid && v.skipped_between(from, to))
     }
 
     /// PID vidéo indexés, dans l'ordre de leur apparition (y compris ceux retirés depuis).
@@ -1195,7 +1376,7 @@ impl TsIndex {
         offset: u64,
         all_published: bool,
     ) -> Result<FrameLookup, StoreError> {
-        let (pid, published) = {
+        let pid = {
             let sh = self.read();
             let Some(pid) = sh.references.iter().find(|r| r.0 == program).map(|r| r.1) else {
                 // PMT vue (flux déclarés ou PCR_PID : une PMT non vue n'a ni l'un ni l'autre) et
@@ -1212,12 +1393,25 @@ impl TsIndex {
                     FrameLookup::Pending
                 });
             };
-            let published = sh
-                .videos
-                .iter()
-                .find(|v| v.pid == pid)
-                .map_or(0, VideoIndex::published);
-            (pid, published)
+            pid
+        };
+        self.frame_of(lane, pid, offset, all_published)
+    }
+
+    /// [`TsIndex::frame_at`] dans les images de la vidéo `pid`, quel que soit son programme.
+    /// `NoVideo` : pas une vidéo indexée.
+    ///
+    /// # Errors
+    /// Celles de [`TsIndex::frame_at`].
+    pub fn frame_of(
+        &self,
+        lane: ReadLane,
+        pid: u16,
+        offset: u64,
+        all_published: bool,
+    ) -> Result<FrameLookup, StoreError> {
+        let Some(published) = self.with_video(pid, VideoIndex::published) else {
+            return Ok(FrameLookup::NoVideo);
         };
         if published == 0 {
             return Ok(if all_published {
@@ -1294,13 +1488,13 @@ impl TsIndex {
         Ok(FrameLookup::Frame(frame))
     }
 
-    /// Positions que [`TsIndex::frame_at`] situe dans l'image `decode_idx` de la vidéo par
-    /// défaut du programme `program` : `[début, fin)`, `fin` étant le début de l'image
-    /// suivante, `None` (sans borne) pour la dernière image quand `all_published` (elle contient
-    /// tout ce qui la suit). Intervalle vide (`début == fin`) pour une image qui commence dans le
-    /// même paquet que la suivante (la position va à la dernière des deux). `None` : programme
-    /// sans vidéo par défaut, image pas publiée, ou dernière image publiée tant que
-    /// `all_published` est faux (sa fin n'est pas décidée : `frame_at` y répond `Pending`).
+    /// Positions que [`TsIndex::frame_of`] situe dans l'image `decode_idx` de la vidéo `pid` :
+    /// `[début, fin)`, `fin` étant le début de l'image suivante, `None` (sans borne) pour la
+    /// dernière image quand `all_published` (elle contient tout ce qui la suit). Intervalle vide
+    /// (`début == fin`) pour une image qui commence dans le même paquet que la suivante (la
+    /// position va à la dernière des deux). `None` : pas une vidéo indexée, image pas publiée, ou
+    /// dernière image publiée tant que `all_published` est faux (sa fin n'est pas décidée :
+    /// `frame_of` y répond `Pending`).
     ///
     /// # Errors
     /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`, `BadRowLength`,
@@ -1308,22 +1502,11 @@ impl TsIndex {
     pub fn frame_span(
         &self,
         lane: ReadLane,
-        program: u16,
+        pid: u16,
         decode_idx: u32,
         all_published: bool,
     ) -> Result<Option<(u64, Option<u64>)>, StoreError> {
-        let (pid, published) = {
-            let sh = self.read();
-            let Some(pid) = sh.references.iter().find(|r| r.0 == program).map(|r| r.1) else {
-                return Ok(None);
-            };
-            let published = sh
-                .videos
-                .iter()
-                .find(|v| v.pid == pid)
-                .map_or(0, VideoIndex::published);
-            (pid, published)
-        };
+        let published = self.with_video(pid, VideoIndex::published).unwrap_or(0);
         if decode_idx >= published {
             return Ok(None);
         }
@@ -1456,6 +1639,8 @@ struct ResolvedAu {
     pes_packet: u64,
     pts: Option<u64>,
     dts: Option<u64>,
+    /// Voir [`AuInfo::random_access`].
+    random_access: Option<bool>,
     /// Octets perdus dans l'AU (`damaged`) : numéro du 1er paquet reçu sur le PID après son
     /// 1er trou.
     loss: Option<u64>,
@@ -1465,12 +1650,8 @@ struct ResolvedAu {
 /// Point de reprise en attente de son image R.
 #[derive(Debug, Clone, Copy)]
 struct Recovery {
-    /// Borné à `MAX_RECOVERY_FRAMES`.
-    frame_cnt: u32,
-    /// `recovery_frame_cnt` au-delà du plafond : fenêtre non résolue (`pres_span = u32::MAX`).
-    capped: bool,
-    /// AU de référence vues dans [RAP, AU courante).
-    refs: u32,
+    /// Recherche de R ; `capped` : fenêtre non résolue (`pres_span = u32::MAX`).
+    search: RecoverySearch,
     /// Index de décodage de R.
     r: Option<u32>,
     /// Fermé par un nouveau segment : `r` est le 1er index du segment suivant, et
@@ -1480,14 +1661,9 @@ struct Recovery {
 
 impl Recovery {
     /// Prend en compte l'AU `decode_idx` (de référence ou non).
-    fn see(&mut self, decode_idx: u32, reference: bool) {
-        if self.r.is_some() {
-            return;
-        }
-        if self.refs == self.frame_cnt {
-            self.r = Some(decode_idx);
-        } else {
-            self.refs += u32::from(reference);
+    fn see(&mut self, decode_idx: u32, reference: bool, poc: Option<Poc>) {
+        if self.r.is_none() {
+            self.r = self.search.see(decode_idx, reference, poc);
         }
     }
 }
@@ -1514,6 +1690,8 @@ struct Batch {
     by_pres: Vec<u32>,
     /// Segments touchés par le lot, dans l'ordre (le 1er peut continuer le dernier publié).
     segments: Vec<Segment>,
+    /// Positions des access units écartées depuis le lot précédent.
+    skipped: Vec<u64>,
 }
 
 impl Batch {
@@ -1642,8 +1820,9 @@ enum Kind {
 ///   [RAP, R) compte `frame_cnt` AU de référence ; `pres_span = pres(R) − pres(RAP)`, borné à 0.
 ///   Sans R en fin de flux (ou de lot forcé), `pres_span` couvre toutes les images présentées à
 ///   partir du RAP ; sans R à la fin de son segment, jusqu'à la fin du segment.
-/// - Images de tête : HEVC d'après le type de NAL ; H.264 et MPEG-2, une AU non RAP présentée
-///   avant le dernier RAP (ordre de décodage) est `Skippable`, `Decodable` si ce RAP est une
+/// - Point de reprise HEVC : R est cherchée par POC ([`RecoverySearch`]).
+/// - Images de tête : HEVC d'après le découpeur (type de NAL, POC après un point de reprise) ;
+///   H.264 et MPEG-2, une AU non RAP présentée avant le dernier RAP (ordre de décodage) est `Skippable`, `Decodable` si ce RAP est une
 ///   `Idr` ou une `Intra` de GOP fermé. Avant le 1er RAP du flux : `None` (le Navigator rend
 ///   alors `BeforeFirstRap` ; les RASL d'une 1re CRA rendent `LeadingOfFirstRap`).
 struct EntryBuilder {
@@ -1719,6 +1898,10 @@ struct EntryBuilder {
     offset: Option<(u32, i64)>,
     /// Événements de syntaxe en attente de leur entrée (voir [`SyntaxEvents`]).
     events: SyntaxEvents,
+    /// Positions des access units écartées depuis le dernier lot ([`VideoIndex`]).
+    skipped: Vec<u64>,
+    /// Offset du dernier paquet de la dernière access unit reçue ou écartée.
+    last_end_offset: u64,
 }
 
 impl EntryBuilder {
@@ -1762,6 +1945,8 @@ impl EntryBuilder {
             last_pts,
             offset: None,
             events: SyntaxEvents::new(codec, u32::from(pid), Some(pid)),
+            skipped: Vec::new(),
+            last_end_offset: 0,
         }
     }
 
@@ -1771,7 +1956,16 @@ impl EntryBuilder {
             .saturating_add(u32::try_from(self.pending.len()).unwrap_or(u32::MAX))
     }
 
+    /// Access unit écartée, commencée à l'offset `at` s'il est connu.
+    fn skip(&mut self, at: Option<u64>) {
+        self.last_end_offset = at.unwrap_or(0).max(self.last_end_offset);
+        if self.skipped.len() < MAX_SKIPPED {
+            self.skipped.push(self.last_end_offset);
+        }
+    }
+
     fn push(&mut self, au: ResolvedAu, sink: &mut dyn MessageSink) {
+        self.last_end_offset = au.end.packet_offset;
         if let Some(first) = self.held.take() {
             if self.pairs(&first, &au) {
                 self.add(first, Some(au), sink);
@@ -2146,20 +2340,15 @@ impl EntryBuilder {
                 .get_mut((d - self.base) as usize)
                 .and_then(|e| e.recovery.as_mut())
             {
-                rc.see(decode_idx, reference);
+                rc.see(decode_idx, reference, meta.poc);
             }
         }
-        let RapClass::Recovery { frame_cnt, .. } = meta.rap else {
-            return None;
-        };
         let mut rc = Recovery {
-            frame_cnt: frame_cnt.min(MAX_RECOVERY_FRAMES),
-            capped: frame_cnt > MAX_RECOVERY_FRAMES,
-            refs: 0,
+            search: RecoverySearch::of(meta)?,
             r: None,
             closed: false,
         };
-        rc.see(decode_idx, reference);
+        rc.see(decode_idx, reference, meta.poc);
         self.unresolved.push(decode_idx);
         Some(rc)
     }
@@ -2178,9 +2367,11 @@ impl EntryBuilder {
         let loss = first.loss.or(second.and_then(|s| s.loss));
         let damaged = loss.is_some();
         let mut captions = meta.captions;
+        let mut ends = meta.ends;
         if let Some(s) = second {
             params.insert(s.meta.params);
             captions |= s.meta.captions;
+            ends = ends.or(s.meta.ends);
         }
         // Les événements de syntaxe situés avant la fin de l'entrée en prennent l'image ; une
         // entrée endommagée leur donne la perte pour cause.
@@ -2191,7 +2382,7 @@ impl EntryBuilder {
         } else {
             FLAG_DTS
         } | if damaged { FLAG_DAMAGED } else { 0 }
-            | if captions { FLAG_CAPTIONS } else { 0 };
+            | unit_flags(captions, first.random_access, ends);
         let rec = Record {
             start_packet: first.start.packet_offset,
             end_packet: last.end.packet_offset,
@@ -2587,7 +2778,7 @@ impl EntryBuilder {
                 let pres = batch[i].rec.pres_idx;
                 let until = match rc.r {
                     // Plafond atteint : fenêtre non résolue, jamais un départ suffisant.
-                    _ if rc.capped => u32::MAX,
+                    _ if rc.search.capped() => u32::MAX,
                     // Segments concaténés : les images des segments antérieurs occupent
                     // exactement les rangs [0, 1er index du segment suivant).
                     Some(r) if rc.closed => r,
@@ -2620,6 +2811,7 @@ impl EntryBuilder {
             records: batch.into_iter().map(|e| e.rec).collect(),
             by_pres,
             segments,
+            skipped: std::mem::take(&mut self.skipped),
         })
     }
 }
@@ -2659,6 +2851,7 @@ struct PesRec {
     pts: Option<u64>,
     dts: Option<u64>,
     packet_offset: u64,
+    random_access: bool,
     /// Une AU commence déjà dans ce PES.
     taken: bool,
 }
@@ -2725,6 +2918,7 @@ impl Track {
                 pts: s.pts,
                 dts: s.dts,
                 packet_offset: s.packet_offset,
+                random_access: s.random_access,
                 taken: false,
             };
             match self.pes.back_mut() {
@@ -2884,10 +3078,13 @@ impl Track {
         if def.id == AU_TOO_LARGE.id {
             m = m.param("size", Param::UInt(size));
         }
-        if let Some(c) = self.chunk_at(b.start) {
-            m = m.at(c.pos.packet_offset);
+        let at = self.chunk_at(b.start).map(|c| c.pos.packet_offset);
+        if let Some(at) = at {
+            m = m.at(at);
         }
         sink.push(m);
+        // Position oubliée : la fin de l'entrée d'avant, entre elle et la suivante.
+        self.builder.skip(at);
         None
     }
 
@@ -2916,12 +3113,12 @@ impl Track {
         let front = self.pes.front().map_or(0, |p| p.id);
         let i = usize::try_from(owner.checked_sub(front)?).ok()?;
         let pes = self.pes.get_mut(i)?;
-        let mut timing = (None, None);
+        let mut timing = (None, None, None);
         if !pes.taken {
             pes.taken = true;
             let (from, to) = (pes.es_start, mark);
             if !self.gaps.iter().any(|&(g, _)| g > from && g <= to) {
-                timing = (pes.pts, pes.dts);
+                timing = (pes.pts, pes.dts, Some(pes.random_access));
             }
         }
         Some(ResolvedAu {
@@ -2933,6 +3130,7 @@ impl Track {
             pes_packet: pes.packet_offset,
             pts: timing.0,
             dts: timing.1,
+            random_access: timing.2,
             loss,
             meta: b.meta,
         })
@@ -3511,6 +3709,7 @@ impl<'o> Indexer<'o> {
                 .filter_map(|&(p, v)| Some((p, v?)))
                 .collect();
             sh.declarations.follow(&structure, offset);
+            sh.descriptors.follow(&structure, offset);
             sh.structure = structure.clone();
             sh.generations.structure += 1;
         }
@@ -3630,7 +3829,14 @@ impl<'o> Indexer<'o> {
             let first = v.published();
             v.frames.push(&b.entries(first), &b.by_pres, &rows, done)?;
             v.es_bytes += b.records.iter().map(|r| u64::from(r.size)).sum::<u64>();
+            // PID revenu : sa première access unit peut être écartée sans position connue ; elle suit
+            // tout ce qui est publié.
+            let ends = v.segments.last().map(|s| s.last_offset);
+            let known = v.skipped.last().copied().max(ends).unwrap_or(0);
             v.extend_segments(&b.segments);
+            let room = MAX_SKIPPED - v.skipped.len();
+            let skipped = b.skipped.iter().take(room);
+            v.skipped.extend(skipped.map(|&s| s.max(known)));
             outgoing.push((v.pid, first, rows));
             sh.generations.frames += 1;
         }
@@ -4527,6 +4733,54 @@ mod tests {
         assert_eq!(d.program_of_video_at(0x101, 188), Some(P));
     }
 
+    /// Descripteurs par position : une plage qui en voit deux versions n'en a aucune, un PID retiré
+    /// puis revenu se voit, l'historique plein ne rend plus rien.
+    #[ma_trace::covers("VCONF.SYS.02")]
+    #[test]
+    fn descriptors_follow_the_position() {
+        const PID: u16 = 0x100;
+        let level = |level_idc| VideoDescriptors {
+            avc: Some(ma_core::descriptors::AvcDescriptor {
+                profile_idc: 100,
+                constraints: 0,
+                level_idc,
+                still_present: false,
+                picture_24_hour: false,
+                frame_packing_sei_not_present: false,
+            }),
+            ..VideoDescriptors::default()
+        };
+        let mut h = DescriptorHistory::default();
+        let on = |d| BTreeMap::from([(PID, d)]);
+        h.apply(&on(level(40)), 100);
+        h.apply(&on(level(40)), 200);
+        h.apply(&on(level(41)), 300);
+        h.apply(&BTreeMap::new(), 400);
+        h.apply(&on(level(41)), 500);
+        for (from, to, want) in [
+            (0, 50, Some(level(40))),
+            (100, 299, Some(level(40))),
+            (299, 300, None),
+            (300, 399, Some(level(41))),
+            (350, 600, Some(level(41))),
+            (400, 450, None),
+        ] {
+            assert_eq!(h.only(PID, from, to), want, "{from}..={to}");
+        }
+        for (from, to, want) in [(100, 399, false), (350, 600, true), (500, 600, false)] {
+            assert_eq!(h.dropped(PID, from, to), want, "{from}..={to}");
+        }
+        assert_eq!(h.only(PID + 1, 0, 600), None);
+        for i in 0..=MAX_DESCRIPTOR_CHANGES as u64 {
+            h.apply(&on(level(40 + (i % 2) as u8)), 1_000 + i);
+        }
+        assert_eq!(h.stored, MAX_DESCRIPTOR_CHANGES);
+        let end = h.unknown_from.unwrap();
+        assert!(h.only(PID, end - 1, end - 1).is_some());
+        assert_eq!(h.only(PID, end, end), None);
+        assert!(h.dropped(PID, end, end));
+    }
+
     fn unit(bytes: &[u8]) -> Vec<u8> {
         let mut v = vec![0, 0, 1];
         v.extend_from_slice(bytes);
@@ -4817,6 +5071,11 @@ mod tests {
         r.unwrap();
         let pts: Vec<i64> = all(&idx, PID).iter().map(|(f, _)| f.pts).collect();
         assert_eq!(pts, [3600, 10800]);
+        // L'image écartée se voit entre ses voisines, et pas ailleurs.
+        let at = |i| idx.au(PID, i).unwrap().unwrap().start.packet_offset;
+        assert!(idx.video_dropped_between(PID, at(0), at(1)));
+        assert!(!idx.video_dropped_between(PID, at(0), at(0)));
+        assert!(!idx.video_dropped_between(PID, at(1), u64::MAX));
         let m: Vec<_> = sink
             .messages
             .iter()
@@ -4854,6 +5113,7 @@ mod tests {
             pes_packet: i * 188,
             pts,
             dts: None,
+            random_access: None,
             loss: None,
             meta,
         }
@@ -4913,7 +5173,8 @@ mod tests {
                     3,
                     RapKind::Recovery {
                         pres_span: 1,
-                        broken_link: false
+                        broken_link: false,
+                        exact: true
                     },
                     Leading::None
                 ),
@@ -4959,7 +5220,8 @@ mod tests {
             all.records[0].rap_kind(),
             RapKind::Recovery {
                 pres_span: u32::MAX,
-                broken_link: false
+                broken_link: false,
+                exact: true
             }
         );
     }
@@ -5218,6 +5480,28 @@ mod tests {
         assert!(idx.with_video(0x200, |_| ()).is_none());
     }
 
+    #[test]
+    fn oversized_au_of_a_returning_pid_keeps_the_skipped_in_order() {
+        let mut big = au(2, 3);
+        big.resize(2 * MAX_AU_BYTES + 100_000, 0x55);
+        let mut ts = Ts::default();
+        ts.tables(0, 0x100, 0x100);
+        ts.pes(0x100, 3600, &au(1, 3), 184);
+        ts.pes(0x100, 7200, &au(2, 3), 184);
+        ts.tables(1, 0x101, 0x101);
+        ts.pes(0x101, 90_000, &au(1, 3), 184);
+        ts.tables(2, 0x100, 0x100);
+        // Écartée sans position connue : son début a quitté la mémoire.
+        ts.pes(0x100, 10_800, &big, 184);
+        ts.pes(0x100, 14_400, &au(1, 3), 184);
+        let (idx, _, r, _) = run(ts.bytes());
+        r.unwrap();
+        assert_eq!(all(&idx, 0x100).len(), 3);
+        let at = |i| idx.au(0x100, i).unwrap().unwrap().start.packet_offset;
+        assert!(!idx.video_dropped_between(0x100, 0, at(1)));
+        assert!(idx.video_dropped_between(0x100, at(1), at(2)));
+    }
+
     /// Source qui annonce plus d'octets qu'elle n'en a (lecture courte sans erreur).
     struct Longer(MemSource);
 
@@ -5402,7 +5686,8 @@ mod tests {
                 0,
                 RapKind::Recovery {
                     pres_span: 3,
-                    broken_link: false
+                    broken_link: false,
+                    exact: true
                 },
                 Leading::None
             )
@@ -5495,7 +5780,7 @@ mod tests {
             pres_span: 9,
             start_skip: 4,
             end_skip: u16::MAX,
-            flags: FLAG_DTS | FLAG_CAPTIONS | FLAG_DAMAGED,
+            flags: FLAG_DTS | FLAG_DAMAGED | FLAG_STARTS_PES,
             params,
             nal_type: 19,
             fields: 2,
@@ -5510,6 +5795,8 @@ mod tests {
             RapTag::Bla,
             RapTag::Recovery,
             RapTag::RecoveryBroken,
+            RapTag::RecoveryApprox,
+            RapTag::RecoveryApproxBroken,
             RapTag::Intra,
             RapTag::IntraClosed,
         ];
@@ -5528,7 +5815,30 @@ mod tests {
             assert_eq!(Record::from_bytes(&row), Some(r));
         }
         let au = base.au();
-        assert!(au.captions && au.damaged && !au.pts_estimated);
+        assert!(!au.captions && au.damaged && !au.pts_estimated);
+        assert_eq!(
+            (au.random_access, au.ends),
+            (Some(false), AuEnds::default())
+        );
+        // Drapeaux d'unité : toutes les combinaisons, sans toucher aux autres.
+        for bits in 0..16u8 {
+            let on = |k: u8| bits >> k & 1 != 0;
+            let ends = AuEnds {
+                end_of_seq: on(0),
+                end_of_stream: on(1),
+            };
+            for rai in [None, Some(on(2))] {
+                let r = Record {
+                    flags: FLAG_DTS | unit_flags(on(3), rai, ends),
+                    ..base
+                };
+                let mut row = Vec::new();
+                r.to_bytes(&mut row);
+                let au = Record::from_bytes(&row).unwrap().au();
+                assert_eq!((au.captions, au.random_access, au.ends), (on(3), rai, ends));
+                assert!(!au.damaged && !au.pts_estimated && au.dts.is_some());
+            }
+        }
         assert_eq!(au.dts, Some(i64::MAX));
         let mut row = Vec::new();
         base.to_bytes(&mut row);
@@ -6665,7 +6975,7 @@ mod tests {
             broken_link: true,
         };
         b.push(rau(0, Some(0), meta(rec, true, PictureType::I)), &mut sink);
-        let n = u64::from(MAX_RECOVERY_FRAMES) + 1;
+        let n = u64::from(ma_es::MAX_RECOVERY_FRAMES) + 1;
         for i in 1..=n {
             b.push(
                 rau(i, Some(i * 10), meta(RapClass::None, true, PictureType::P)),
@@ -6679,7 +6989,8 @@ mod tests {
             out.records[0].rap_kind(),
             RapKind::Recovery {
                 pres_span: u32::MAX,
-                broken_link: true
+                broken_link: true,
+                exact: true
             }
         );
     }
@@ -6693,7 +7004,7 @@ mod tests {
             broken_link: false,
         };
         b.push(rau(0, Some(0), meta(rec, true, PictureType::I)), &mut sink);
-        let n = u64::from(MAX_RECOVERY_FRAMES) + 1;
+        let n = u64::from(ma_es::MAX_RECOVERY_FRAMES) + 1;
         for i in 1..=n {
             b.push(
                 rau(i, Some(i * 10), meta(RapClass::None, true, PictureType::P)),
@@ -6711,7 +7022,8 @@ mod tests {
             out.records[0].rap_kind(),
             RapKind::Recovery {
                 pres_span: u32::MAX,
-                broken_link: false
+                broken_link: false,
+                exact: true
             }
         );
     }

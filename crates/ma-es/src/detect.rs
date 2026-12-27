@@ -178,6 +178,14 @@ pub fn rap_kind(rap: RapClass, pres_span: u32) -> RapKind {
         RapClass::Recovery { broken_link, .. } => RapKind::Recovery {
             pres_span,
             broken_link,
+            exact: true,
+        },
+        RapClass::PocRecovery {
+            broken_link, exact, ..
+        } => RapKind::Recovery {
+            pres_span,
+            broken_link,
+            exact,
         },
         RapClass::Intra { closed_gop, .. } => RapKind::Intra { closed_gop },
     }
@@ -203,7 +211,21 @@ mod tests {
             ),
             RapKind::Recovery {
                 pres_span: 7,
-                broken_link: true
+                broken_link: true,
+                exact: true
+            }
+        );
+        let poc = RapClass::PocRecovery {
+            poc_cnt: 3,
+            broken_link: true,
+            exact: false,
+        };
+        assert_eq!(
+            rap_kind(poc, 7),
+            RapKind::Recovery {
+                pres_span: 7,
+                broken_link: true,
+                exact: false
             }
         );
         for closed_gop in [false, true] {

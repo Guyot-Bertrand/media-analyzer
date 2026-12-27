@@ -99,7 +99,9 @@ function TsTransportView({ root, compact }: { root: StructureNode | null; compac
       if (hit) setEvents((x) => ({ session, n: x.session === session ? x.n + 1 : 1 }));
     });
   }, [client, session]);
-  const wanted = String(events.session === session ? events.n : 0);
+  // Le moteur situe sur la vidéo choisie les occurrences qui ne sont à aucune (RPT.VIDEO.01).
+  const taken = useApp((s) => s.videoTaken);
+  const wanted = `${events.session === session ? events.n : 0}:${taken}`;
 
   // Filtre par PID ou par programme (l'un ou l'autre), propre à la session (remis à zéro par une
   // nouvelle session) ; gardé dans le store, que l'export de la vue relit. Les PID d'un programme

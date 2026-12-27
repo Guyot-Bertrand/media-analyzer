@@ -130,12 +130,14 @@ pub enum LaunchPolicy {
     /// Selon le mode de décodage seul (option C) : lancées en décodage matériel ; laissées à la
     /// demande en décodage logiciel, sans décodeur, sans piste vidéo ou avec `hw_decode = off`
     /// (les analyses ralentiraient la navigation). La décision attend le mode de décodage s'il
-    /// n'est pas encore connu.
+    /// n'est pas encore connu. Le contrôle vidéo ne l'attend pas et se lance dans tous les cas, sauf
+    /// sur un MP4 ou un fMP4 distant (voir `AnalysisWait::RemoteMedia`).
     #[default]
     Auto,
     /// Jamais lancées seules : `Event::AnalysisAvailable`, puis `Engine::start_analysis`.
     OnDemand,
-    /// Toujours lancées, sans attendre le mode de décodage.
+    /// Toujours lancées, sans attendre le mode de décodage ; sauf le contrôle vidéo d'un MP4 ou d'un
+    /// fMP4 distant, qui attend une demande.
     Always,
 }
 
@@ -397,6 +399,47 @@ impl Default for Mp4Settings {
     }
 }
 
+/// Contrôles de conformité vidéo (M8e) : quand ils tournent, et lesquels. Un changement vaut pour le
+/// contrôle suivant ; la fiche d'une vidéo dit celui qui a tourné.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[allow(clippy::struct_excessive_bools)] // réglages indépendants
+pub struct ConformanceSettings {
+    /// Contrôler dès l'ouverture, sans attendre le mode de décodage (sauf `analysis.launch` =
+    /// `on_demand`, ou un média à télécharger). Faux : à la demande ; la syntaxe seule suit alors
+    /// `analysis.launch`.
+    pub auto: bool,
+    /// Ordre et présence des unités.
+    pub order: bool,
+    /// Outils et drapeaux du profil déclaré.
+    pub profile: bool,
+    /// Limites du niveau déclaré.
+    pub level: bool,
+    /// Ordre de sortie des images.
+    pub output: bool,
+    /// Transport en TS (H.222.0) ; sans effet ailleurs.
+    pub systems: bool,
+    /// Règles de diffusion DVB (ETSI TS 101 154) ; en TS seulement, désactivées par défaut.
+    pub dvb: bool,
+    /// Cohérence HDR.
+    pub hdr: bool,
+}
+
+impl Default for ConformanceSettings {
+    fn default() -> Self {
+        Self {
+            auto: true,
+            order: true,
+            profile: true,
+            level: true,
+            output: true,
+            systems: true,
+            dvb: false,
+            hdr: true,
+        }
+    }
+}
+
 /// Tous les réglages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
@@ -428,6 +471,10 @@ pub struct Settings {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub mp4: Option<Mp4Settings>,
+    /// Ajout v1 (M8e) : contrôles de conformité vidéo ; `None` : valeurs par défaut.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub conformance: Option<ConformanceSettings>,
 }
 
 impl Default for Settings {
@@ -445,6 +492,7 @@ impl Default for Settings {
             workspace: None,
             ott: None,
             mp4: None,
+            conformance: None,
         }
     }
 }

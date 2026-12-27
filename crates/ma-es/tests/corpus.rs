@@ -11,8 +11,8 @@ use std::sync::{Mutex, OnceLock};
 
 use ma_core::{Codec, ParamKind, PictureType};
 use ma_es::{
-    AuBoundary, AuFramer, EsEvent, Field, FramerOptions, NalLeading, ParamSet, ParamSetEvent,
-    RapClass, SyntaxLevel, framer_with,
+    AuBoundary, AuFramer, EsEvent, Field, FramerOptions, NalLeading, ParamSet, ParamSetEvent, Poc,
+    PocWalker, RapClass, SyntaxLevel, framer, framer_with, units,
 };
 use ma_testkit::{corpus_file, ffmpeg_es, ffprobe_packets, manifest};
 use proptest::prelude::*;
@@ -465,5 +465,154 @@ fn color_tracker_reads_the_active_sequence_colors() {
         declared("hevc_720p_main10", &[0, 1])
             .iter()
             .all(|&c| c == colors(None, Some(false)))
+    );
+}
+
+/// POC suivi par le découpeur (`IndexOnly` : 1re tranche sur 64 octets) : celui du parcours à la
+/// demande ; une séquence vidéo codée par IDR.
+#[ma_trace::covers("SYN.HEVC.RECOVERY.01")]
+#[test]
+fn framer_poc_matches_the_walk() {
+    for name in [
+        "hevc_720p_open_gop",
+        "hevc_720p_open_gop_from_cra",
+        "hevc_720p_main10",
+        "hevc_recovery",
+        "hevc_interlaced_fields",
+    ] {
+        let es = es_of(name);
+        let mut f = framer(Codec::Hevc);
+        let mut aus = Vec::new();
+        f.push(es, &mut aus);
+        f.finish(&mut aus);
+        let mut walk = PocWalker::new(Codec::Hevc, &[]);
+        for (i, a) in aus.iter().enumerate() {
+            let want = walk.next(&es[a.start as usize..a.end as usize]);
+            assert!(want.is_some(), "{name} {i}");
+            assert_eq!(a.meta.poc.map(|p| p.value), want, "{name} {i}");
+        }
+        // Une séquence par IDR, et une par CRA de tête.
+        let starts = (0..aus.len())
+            .filter(|&i| i == 0 || aus[i].meta.rap == RapClass::Idr)
+            .count();
+        let last = aus.last().and_then(|a| a.meta.poc).map(|p| p.cvs);
+        assert_eq!(last, Some(starts as u32), "{name}");
+    }
+}
+
+/// L'image qui suit une fin de séquence HEVC ouvre une séquence vidéo codée, même CRA (qui, au
+/// milieu d'un flux, n'en ouvre pas) ; une seule fois.
+#[test]
+fn hevc_end_of_sequence_opens_a_coded_video_sequence() {
+    let es = es_of("hevc_720p_open_gop");
+    let plain = frame_file("hevc_720p_open_gop");
+    let cra = (1..plain.len())
+        .find(|&i| plain[i].meta.rap == RapClass::Cra)
+        .unwrap();
+    let cvs =
+        |aus: &[AuBoundary]| -> Vec<u32> { aus.iter().map(|a| a.meta.poc.unwrap().cvs).collect() };
+    let before = cvs(&plain);
+    assert_eq!(before[cra - 1], before[cra]);
+    let cut = plain[cra].start as usize;
+    let data = [&es[..cut], &[0, 0, 1, 36 << 1, 1], &es[cut..]].concat();
+    let aus = frame(Codec::Hevc, &data, 1 << 16);
+    assert!(aus[cra - 1].meta.ends.end_of_seq);
+    let want: Vec<u32> = (0..)
+        .zip(&before)
+        .map(|(i, c)| c + u32::from(i >= cra))
+        .collect();
+    assert_eq!(cvs(&aus), want);
+}
+
+/// SEI « recovery point » HEVC : `recovery_poc_cnt`, `broken_link_flag`, `exact_match_flag`.
+fn hevc_recovery_sei(cnt: i32, broken_link: bool, exact: bool) -> Vec<u8> {
+    let mut w = ma_bits::BitWriter::new();
+    w.se(cnt);
+    w.u(1, u64::from(exact));
+    w.u(1, u64::from(broken_link));
+    let payload = w.finish();
+    let mut v = vec![0, 0, 0, 1, 39 << 1, 1, 6, payload.len() as u8];
+    v.extend(payload);
+    v.push(0x80);
+    v
+}
+
+/// SEI « recovery point » posé devant l'image `at` de `hevc_720p_open_gop` : point d'accès, sauf
+/// sur une IRAP ou une image de tête ; les images décodées après lui mais sorties avant sont ses
+/// images de tête, décodables à partir du POC que couvre un compte négatif, jusqu'à l'IRAP
+/// suivante. Un point approché (`exact_match_flag` = 0) n'a pas d'image de tête.
+#[ma_trace::covers("SYN.HEVC.RECOVERY.01")]
+#[test]
+fn hevc_recovery_point_and_its_leading_pictures() {
+    let es = es_of("hevc_720p_open_gop");
+    let plain = frame_file("hevc_720p_open_gop");
+    let poc = |i: usize| plain[i].meta.poc.map(|p: Poc| p.value).unwrap();
+    let with = |at: usize, cnt: i32, broken: bool, exact: bool| {
+        // Devant la 1re tranche de l'image, après ses éventuels jeux.
+        let au = &es[plain[at].start as usize..plain[at].end as usize];
+        let (off, _) = units(Codec::Hevc, au)
+            .find(|(_, u)| ma_es::is_slice(Codec::Hevc, (u[0] >> 1) & 0x3F))
+            .unwrap();
+        let cut = plain[at].start as usize + off - 3;
+        let data = [
+            &es[..cut],
+            &hevc_recovery_sei(cnt, broken, exact),
+            &es[cut..],
+        ]
+        .concat();
+        let aus = frame(Codec::Hevc, &data, 1 << 16);
+        assert_eq!(aus.len(), plain.len());
+        aus
+    };
+    // 1re image, loin de l'IDR, suivie d'au moins deux images de POC inférieur.
+    let at = (10..200)
+        .find(|&i| {
+            plain[i].meta.rap == RapClass::None
+                && plain[i].meta.leading.is_none()
+                && (1..=2).all(|k| plain[i + k].meta.leading.is_none() && poc(i + k) < poc(i))
+        })
+        .expect("image de référence suivie de B");
+    let irap = (at..plain.len())
+        .find(|&i| plain[i].meta.rap != RapClass::None)
+        .unwrap();
+    for (cnt, broken) in [(0, false), (3, true), (-1, false)] {
+        let aus = with(at, cnt, broken, true);
+        assert_eq!(
+            aus[at].meta.rap,
+            RapClass::PocRecovery {
+                poc_cnt: cnt,
+                broken_link: broken,
+                exact: true
+            }
+        );
+        let mut leading = 0;
+        for i in 0..aus.len() {
+            let want = if (at + 1..irap).contains(&i) && poc(i) < poc(at) {
+                leading += 1;
+                Some(if poc(i) >= poc(at) + cnt {
+                    NalLeading::Decodable
+                } else {
+                    NalLeading::Skippable
+                })
+            } else {
+                plain[i].meta.leading
+            };
+            assert_eq!(aus[i].meta.leading, want, "{cnt} image {i}");
+        }
+        assert!(leading >= 2, "{leading}");
+    }
+    let aus = with(at, 0, false, false);
+    assert!(matches!(
+        aus[at].meta.rap,
+        RapClass::PocRecovery { exact: false, .. }
+    ));
+    assert!((0..aus.len()).all(|i| aus[i].meta.leading == plain[i].meta.leading));
+    let cra = (0..plain.len())
+        .find(|&i| plain[i].meta.rap == RapClass::Cra)
+        .unwrap();
+    assert_eq!(with(cra, 0, false, true)[cra].meta.rap, RapClass::Cra);
+    assert_eq!(
+        with(cra + 1, 0, false, true)[cra + 1].meta.rap,
+        RapClass::None
     );
 }

@@ -22,7 +22,10 @@
 //!   recule). Au plafond de l'attente, le message `es-recovery-unresolved` (image du point de
 //!   reprise, `frames` = nombre d'entrées retenues jusqu'à la dernière vue) le signale.
 //!
-//!   **Limite (spec §10.2, sans POC)** : H.264 définit le point de reprise en ordre de
+//!   HEVC : R se cherche par POC, et la fenêtre va jusqu'à la dernière image sortie avant R,
+//!   même décodée après elle (`ma_es::DecodeOrderSearch`).
+//!
+//!   **Limite (spec §10.2, H.264, sans POC)** : H.264 définit le point de reprise en ordre de
 //!   **sortie** (les images qui suivent R en sortie sont correctes) ; ici, faute d'ordre de
 //!   présentation, l'intervalle est compté en ordre de **décodage**. Une image décodée après R
 //!   mais sortie avant elle peut donc être tenue pour correcte alors qu'elle ne l'est pas
@@ -65,8 +68,8 @@ use ma_core::{
     PictureType, Progress, PtsOrder, Severity, Signal,
 };
 use ma_es::{
-    AuBoundary, AuFramer, EsEvent, Field, FramerOptions, NalLeading, ParamSet, RapClass,
-    SyntaxLevel, rap_kind,
+    AuBoundary, AuEnds, AuFramer, DecodeOrderSearch, EsEvent, Field, FramerOptions, NalLeading,
+    ParamSet, Poc, RapClass, SyntaxLevel, rap_kind,
 };
 use ma_io::{BlockCache, CacheConfig, IoError, ReadAt, Source, SourceHealth};
 use ma_store::{
@@ -99,8 +102,6 @@ const READ_BLOCK: usize = 1 << 20;
 const PUSH_BLOCK: usize = 512;
 /// Entrées en attente au plus (un `Recovery` non résolu retient les suivantes).
 const MAX_PENDING: usize = 4096;
-/// `recovery_frame_cnt` pris en compte au plus.
-const MAX_RECOVERY_FRAMES: u32 = 256;
 pub(crate) const PANICKED: IoError = IoError::InvalidData(IoError::INDEX_PANIC);
 const OUT_OF_INDEX: &str = "au-out-of-index";
 pub(crate) const AU_TOO_LARGE: &str = "es-au-too-large";
@@ -119,6 +120,8 @@ const PARAM_BITS: [ParamSet; 8] = [
     ParamSet::GOP_HEADER,
 ];
 const FLAG_CAPTIONS: u8 = 1;
+const FLAG_END_OF_SEQ: u8 = 2;
+const FLAG_END_OF_STREAM: u8 = 4;
 
 /// Détail d'une entrée d'ES brut (une AU, ou une paire de champs). Ni PTS ni DTS : voir la
 /// documentation du module.
@@ -137,6 +140,8 @@ pub struct EsAuInfo {
     pub fields: u8,
     /// Sous-titres CEA-608/708 présents (`AuMeta::captions`, d'un des champs).
     pub captions: bool,
+    /// Fins de séquence et de flux (`AuMeta::ends`, d'un des champs).
+    pub ends: AuEnds,
 }
 
 impl EsAuInfo {
@@ -150,7 +155,14 @@ impl EsAuInfo {
             .enumerate()
             .filter(|(_, p)| self.params.contains(**p))
             .fold(0u8, |acc, (i, _)| acc | (1 << i));
-        let flags = if self.captions { FLAG_CAPTIONS } else { 0 };
+        let flags = [
+            (self.captions, FLAG_CAPTIONS),
+            (self.ends.end_of_seq, FLAG_END_OF_SEQ),
+            (self.ends.end_of_stream, FLAG_END_OF_STREAM),
+        ]
+        .into_iter()
+        .filter(|&(on, _)| on)
+        .fold(0, |acc, (_, bit)| acc | bit);
         out.extend_from_slice(&[params, self.nal_type, self.fields, flags]);
     }
 
@@ -177,6 +189,10 @@ impl EsAuInfo {
             nal_type,
             fields,
             captions: flags & FLAG_CAPTIONS != 0,
+            ends: AuEnds {
+                end_of_seq: flags & FLAG_END_OF_SEQ != 0,
+                end_of_stream: flags & FLAG_END_OF_STREAM != 0,
+            },
         })
     }
 }
@@ -186,27 +202,20 @@ impl EsAuInfo {
 /// Point de reprise en attente de son image R.
 #[derive(Debug, Clone, Copy)]
 struct Recovery {
-    frame_cnt: u32,
-    /// `recovery_frame_cnt` au-delà du plafond : fenêtre non résolue (`pres_span = u32::MAX`).
-    capped: bool,
+    /// Recherche de la fin de la fenêtre ; `capped` : fenêtre non résolue (`pres_span = u32::MAX`).
+    search: DecodeOrderSearch,
     /// Coupé sans R (fin de flux ou plafond de l'attente) : fenêtre non résolue aussi.
     forced: bool,
-    /// AU de référence vues dans [RAP, AU courante).
-    refs: u32,
-    /// `R − RAP` (ordre de décodage), une fois R vue.
+    /// Images de la fenêtre (ordre de décodage), une fois sa fin certaine : `R − RAP`, ou plus si
+    /// des images sorties avant R la suivent.
     span: Option<u32>,
 }
 
 impl Recovery {
     /// Prend en compte l'AU à `offset` AU du RAP.
-    fn see(&mut self, offset: u32, reference: bool) {
-        if self.span.is_some() {
-            return;
-        }
-        if self.refs == self.frame_cnt {
-            self.span = Some(offset);
-        } else {
-            self.refs += u32::from(reference);
+    fn see(&mut self, offset: u32, reference: bool, poc: Option<Poc>) {
+        if self.span.is_none() {
+            self.span = self.search.see(offset, reference, poc);
         }
     }
 }
@@ -343,7 +352,8 @@ impl EsBuilder {
         // Seuls les points de reprise non résolus avancent (au plus un par entrée en attente).
         for &pos in &self.unresolved {
             if let Some(rc) = self.pending.get_mut(pos).and_then(|p| p.recovery.as_mut()) {
-                rc.see(u32::try_from(index - pos).unwrap_or(u32::MAX), reference);
+                let offset = u32::try_from(index - pos).unwrap_or(u32::MAX);
+                rc.see(offset, reference, meta.poc);
             }
         }
         let pending = &self.pending;
@@ -353,25 +363,22 @@ impl EsBuilder {
                 .and_then(|p| p.recovery)
                 .is_some_and(|rc| rc.span.is_none())
         });
-        let recovery = match meta.rap {
-            RapClass::Recovery { frame_cnt, .. } => {
-                let mut rc = Recovery {
-                    frame_cnt: frame_cnt.min(MAX_RECOVERY_FRAMES),
-                    capped: frame_cnt > MAX_RECOVERY_FRAMES,
-                    forced: false,
-                    refs: 0,
-                    span: None,
-                };
-                rc.see(0, reference);
-                Some(rc)
-            }
-            _ => None,
-        };
+        let recovery = DecodeOrderSearch::of(&meta).map(|search| {
+            let mut rc = Recovery {
+                search,
+                forced: false,
+                span: None,
+            };
+            rc.see(0, reference, meta.poc);
+            rc
+        });
         let mut params = meta.params;
         let mut captions = meta.captions;
+        let mut ends = meta.ends;
         if let Some(s) = second {
             params.insert(s.meta.params);
             captions |= s.meta.captions;
+            ends = ends.or(s.meta.ends);
         }
         let leading = self.leading(first);
         if recovery.is_some_and(|rc| rc.span.is_none()) {
@@ -389,6 +396,7 @@ impl EsBuilder {
                 nal_type: meta.first_vcl_type,
                 fields: 1 + u8::from(second.is_some()),
                 captions,
+                ends,
             },
             picture: meta.picture,
             rap: meta.rap,
@@ -408,6 +416,10 @@ impl EsBuilder {
                 let len = self.pending.len();
                 for pos in std::mem::take(&mut self.unresolved) {
                     if let Some(rc) = self.pending.get_mut(pos).and_then(|p| p.recovery.as_mut()) {
+                        rc.span = rc.search.end().filter(|_| all);
+                        if rc.span.is_some() {
+                            continue;
+                        }
                         let span = u32::try_from(len - pos).unwrap_or(u32::MAX);
                         rc.span = Some(span);
                         rc.forced = true;
@@ -430,7 +442,7 @@ impl EsBuilder {
         };
         for (d, p) in (self.base..).zip(self.pending.drain(..k)) {
             let span = p.recovery.map_or(0, |rc| {
-                if rc.capped || rc.forced {
+                if rc.search.capped() || rc.forced {
                     u32::MAX
                 } else {
                     rc.span.unwrap_or(0)
@@ -1206,6 +1218,15 @@ impl ReadAt for Direct {
         self.0.source().read_at(offset, buf)
     }
 
+    fn read_until(
+        &self,
+        offset: u64,
+        buf: &mut [u8],
+        stop: &Arc<AtomicBool>,
+    ) -> Result<usize, IoError> {
+        self.0.source().read_until(offset, buf, stop)
+    }
+
     fn resume_point(&self, failed_offset: u64) -> Option<u64> {
         self.0.source().resume_point(failed_offset)
     }
@@ -1222,6 +1243,7 @@ impl ReadAt for Direct {
 /// `REVALIDATE_EVERY` lectures et après une lecture en échec, comme pour un TS : `Modified` est
 /// définitif, une troncature borne les AU servies ; ce constat ([`SourceHealth`]) est partagé
 /// par le fichier et ses sources. Elle garde la base vivante (voir la documentation du module).
+#[derive(Clone)]
 pub struct EsAuSource {
     /// Index, et par lui la base (`EsIndex::store`) : gardée tant que la source vit.
     index: Arc<EsIndex>,
@@ -1269,6 +1291,15 @@ impl EsAuSource {
     /// `Modified`, ou l'erreur du système.
     pub fn check_file(&self) -> Result<(), IoError> {
         self.revalidate()
+    }
+
+    /// [`Self::check_file`] qu'on peut arrêter : `stop` levé, une source distante n'attend plus la
+    /// réponse.
+    ///
+    /// # Errors
+    /// Celles de [`Self::check_file`] ; `Cancelled`.
+    pub fn check_file_until(&self, stop: &AtomicBool) -> Result<(), IoError> {
+        self.health.revalidate_until(self.io.source(), stop)
     }
 
     fn revalidate(&self) -> Result<(), IoError> {
@@ -1541,7 +1572,8 @@ mod tests {
             e[0].rap,
             RapKind::Recovery {
                 pres_span: 3,
-                broken_link: false
+                broken_link: false,
+                exact: true
             }
         );
         assert_eq!(e.len(), 4);
@@ -1560,7 +1592,8 @@ mod tests {
             e[0].rap,
             RapKind::Recovery {
                 pres_span: 0,
-                broken_link: false
+                broken_link: false,
+                exact: true
             }
         );
         // Sans R à la fin du flux : fenêtre non résolue.
@@ -1582,9 +1615,61 @@ mod tests {
             e[0].rap,
             RapKind::Recovery {
                 pres_span: u32::MAX,
-                broken_link: false
+                broken_link: false,
+                exact: true
             }
         );
+    }
+
+    /// HEVC : une image sortie avant R mais décodée après elle n'est pas garantie (H.265 §D.3.8) ;
+    /// la fenêtre, comptée ici en ordre de décodage, va jusqu'à la dernière d'entre elles.
+    #[ma_trace::covers("SYN.HEVC.RECOVERY.01")]
+    #[test]
+    fn hevc_recovery_window_covers_pictures_output_before_the_target() {
+        let aus = |poc_cnt, pocs: &[i32]| {
+            let rap = RapClass::PocRecovery {
+                poc_cnt,
+                broken_link: false,
+                exact: true,
+            };
+            let mut kinds = vec![(P, NONE); pocs.len()];
+            kinds[0].1 = rap;
+            let mut aus = stream(&kinds);
+            for (a, &value) in aus.iter_mut().zip(pocs) {
+                a.meta.poc = Some(Poc { cvs: 1, value });
+            }
+            aus
+        };
+        let span = |poc_cnt, pocs: &[i32]| {
+            let e = build(Codec::Hevc, aus(poc_cnt, pocs));
+            let RapKind::Recovery { pres_span, .. } = e[0].rap else {
+                panic!("{:?}", e[0].rap);
+            };
+            pres_span
+        };
+        assert_eq!(span(4, &[10, 14, 12, 11, 13, 18]), 5);
+        // R absente : même règle, une fois la séquence finie.
+        let mut next = aus(4, &[10, 15, 12, 11, 13, 19, 0]);
+        next[6].meta.poc = Some(Poc { cvs: 2, value: 0 });
+        let e = build(Codec::Hevc, next);
+        assert!(matches!(e[0].rap, RapKind::Recovery { pres_span: 5, .. }));
+        // Sans image réordonnée, jusqu'à R ; ses images de tête, à sauter, ne comptent pas.
+        assert_eq!(span(2, &[10, 11, 12, 13]), 2);
+        assert_eq!(span(0, &[10, 8, 9, 11]), 0);
+        assert_eq!(span(-1, &[10, 8, 9, 11]), 2);
+
+        // Publiée dès qu'aucune image attendue ne peut plus sortir avant R : 16 images après.
+        let pocs: Vec<i32> = [10, 14, 12].into_iter().chain(15..40).collect();
+        let mut b = EsBuilder::new(Codec::Hevc);
+        let mut at = None;
+        for (i, a) in aus(4, &pocs).into_iter().enumerate() {
+            b.push(a);
+            if at.is_none() && b.publish(false).is_some() {
+                at = Some(i);
+            }
+        }
+        assert_eq!(at, Some(17));
+        assert_eq!(b.cut, []);
     }
 
     #[test]
@@ -1602,7 +1687,8 @@ mod tests {
             e[0].rap,
             RapKind::Recovery {
                 pres_span: u32::MAX,
-                broken_link: true
+                broken_link: true,
+                exact: true
             }
         );
     }
@@ -1628,7 +1714,8 @@ mod tests {
                         batch.entries[0].rap,
                         RapKind::Recovery {
                             pres_span: u32::MAX,
-                            broken_link: false
+                            broken_link: false,
+                            exact: true
                         }
                     );
                 }
@@ -1660,7 +1747,8 @@ mod tests {
             batch.entries[0].rap,
             RapKind::Recovery {
                 pres_span: u32::MAX,
-                broken_link: false
+                broken_link: false,
+                exact: true
             }
         );
         assert_eq!(b.cut, []);
@@ -1715,6 +1803,7 @@ mod tests {
         let mut params = ParamSet::EMPTY;
         for p in PARAM_BITS {
             params.insert(p);
+            let end_of_seq = p == ParamSet::SPS;
             let info = EsAuInfo {
                 start: 1 << 40,
                 end: (1 << 40) + 77,
@@ -1723,6 +1812,10 @@ mod tests {
                 nal_type: 5,
                 fields: 2,
                 captions: true,
+                ends: AuEnds {
+                    end_of_seq,
+                    end_of_stream: !end_of_seq,
+                },
             };
             let mut row = Vec::new();
             info.to_bytes(&mut row);

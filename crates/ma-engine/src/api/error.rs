@@ -154,6 +154,8 @@ pub enum RequestField {
     Download,
     /// Ajout v1 (M8d) : copie DASH demandée en même temps qu'une copie HLS (`download_start`).
     Dash,
+    /// Ajout v1 (M8e) : séquence inconnue de la vidéo (`video_sheet`).
+    Sequence,
 }
 
 impl RequestField {
@@ -180,6 +182,7 @@ impl RequestField {
             Self::Len => "len",
             Self::Download => "download",
             Self::Dash => "dash",
+            Self::Sequence => "sequence",
         }
     }
 }

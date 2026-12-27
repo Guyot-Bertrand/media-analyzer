@@ -37,6 +37,7 @@ mod ott;
 mod report;
 mod session;
 pub(crate) mod settings;
+mod sheet;
 mod structure;
 mod syntax;
 mod transport;
@@ -88,7 +89,7 @@ pub use methods::{
     ReportTargetRequest, RequestFrameRequest, RequestThumbnailsRequest, SelectVideoRequest,
     SeqStatsRequest, SessionRequest, SetSettingsRequest, SettingsRequest, StartAnalysisRequest,
     StructureRequest, SyntaxBytesRequest, SyntaxFrameRequest, TrDashboardRequest,
-    TrHistogramRequest, WaitFrameRequest,
+    TrHistogramRequest, VideoSequencesRequest, VideoSheetRequest, WaitFrameRequest,
 };
 pub use methods::{
     AnalyzeRenditionRequest, AnalyzeVariantRequest, ComputedSegmentsRequest, EmptyWorkspaceRequest,
@@ -127,9 +128,15 @@ pub use session::{
     VideoInfo,
 };
 pub use settings::{
-    AnalysisSettings, FormatChoice, FormatSettings, HwDecode, Language, LaunchPolicy, LogSettings,
-    Mp4Settings, NetworkSettings, OttSettings, ReportSettings, SETTINGS_VERSION, Settings, Theme,
-    TrSettings, UiSettings, VideoSettings, WorkspaceSettings,
+    AnalysisSettings, ConformanceSettings, FormatChoice, FormatSettings, HwDecode, Language,
+    LaunchPolicy, LogSettings, Mp4Settings, NetworkSettings, OttSettings, ReportSettings,
+    SETTINGS_VERSION, Settings, Theme, TrSettings, UiSettings, VideoSettings, WorkspaceSettings,
+};
+pub use sheet::{
+    DoviView, EntropyName, FactName, FactUnitName, FieldTarget, HdrNatureName, HrdRateView,
+    PassState, PictureCodingName, RawField, RuleFamilyName, RuleFamilyState, SheetFacts, SheetRow,
+    SheetTheme, SheetValue, UnjudgedReason, UnjudgedRule, VbvView, Verdict, VideoCheck,
+    VideoSequenceView, VideoSequences, VideoSheet,
 };
 pub use structure::{
     NodeKind, NodeState, StreamAnalysisName, StreamKindName, Structure, StructureNode,
@@ -143,7 +150,7 @@ pub use syntax::{
     UnitView,
 };
 pub use transport::{
-    Analyses, AnalysisRef, AnalysisStatus, BitrateSeries, BitrateStats, IndicatorRow,
+    Analyses, AnalysisRef, AnalysisStatus, AnalysisWait, BitrateSeries, BitrateStats, IndicatorRow,
     IndicatorStateName, IndicatorView, OccurrenceRef, PcrInfo, PcrInfoRowView, PidBpsView,
     PidRateView, ReportCounts, RunState, SeriesPointView, StartedAnalyses, SummaryRow, TrDashboard,
     TrHistogram, TrIndicatorCode, TrPriority,

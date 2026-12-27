@@ -22,8 +22,10 @@ import { syntheticBox, syntheticDetail } from "../../test/fixtures/syntheticBoxe
 import type { AnalysisKind, AnalysisRef, ExportViewRequest, ReportCountsRequest, RunState } from "@contract";
 import { shortcutGroups } from "../ShortcutsDialog/shortcuts";
 import type { UiPrefs } from "../../store/prefs";
+import { syntheticReportRow } from "../../test/fixtures/syntheticReport";
+import { revealInReport } from "../ReportTable/reveal";
 import { AppShell, viewToExport } from "./AppShell";
-import { chosenSizes, layoutFor, shownLayout } from "./layout";
+import { afterUserResize, chosenSizes, layoutFor, shownHidden, shownLayout } from "./layout";
 
 // Touches passées à `useShortcuts` par toutes les vues montées (test des raccourcis de l'aide).
 const bound = vi.hoisted(() => new Set<string>());
@@ -139,12 +141,142 @@ describe("app shell", () => {
       expect(screen.getByTestId("rail-structure")).toBeInTheDocument();
       expect(screen.getByTestId("rail-data")).toBeInTheDocument();
       expect(screen.getByTestId("rail-report")).toBeInTheDocument();
-      // Un premier choix fixe les trois panneaux à partir de l'état affiché.
+      // Un choix ne vaut que pour son panneau.
       fireEvent.keyDown(document.body, ctrl(1));
-      expect(store.getState().prefs.hidden).toEqual({ structure: false, data: true, report: true });
+      expect(store.getState().prefs.hidden).toEqual({ structure: false });
+      expect(screen.getByTestId("rail-report")).toBeInTheDocument();
     } finally {
       window.innerWidth = width;
     }
+  });
+
+  test("the report starts folded in the syntax tab of a low window, until chosen", async () => {
+    covers("UI.LAYOUT.02", "UI.SHEET.01");
+    const none = { structure: false, data: false, report: false };
+    const low = { narrow: false, low: true };
+    expect(shownHidden(null, "syntax", low)).toEqual({ ...none, report: true });
+    expect(shownHidden(null, "video", low)).toEqual(none);
+    expect(shownHidden(null, "syntax", { narrow: false, low: false })).toEqual(none);
+    expect(shownHidden(none, "syntax", low)).toEqual(none);
+    // Un choix par panneau : celui de Structure ne dit rien du rapport.
+    expect(shownHidden({ structure: true }, "syntax", low)).toEqual({ ...none, structure: true, report: true });
+    expect(shownHidden({ structure: true }, "video", low)).toEqual({ ...none, structure: true });
+    const { innerWidth, innerHeight } = window;
+    try {
+      window.innerWidth = 1920;
+      window.innerHeight = 880;
+      const transport = new FakeTransport().on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() }));
+      const { store } = renderWithApp(<Shell />, {
+        transport,
+        state: { sessionId: 1, session: syntheticReadySession(1), selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO } },
+      });
+      const syntax = await viewTabs().findByRole("tab", { name: /Syntaxe/ });
+      expect(screen.getByTestId("panel-report")).toBeInTheDocument();
+      fireEvent.click(syntax);
+      expect(await screen.findByTestId("rail-report")).toBeInTheDocument();
+      expect(store.getState().prefs.hidden).toBeNull();
+      // Un autre onglet le retrouve ; un clic sur le rail le rouvre, et ce choix est gardé.
+      fireEvent.click(viewTabs().getByRole("tab", { name: /Vidéo/ }));
+      expect(await screen.findByTestId("panel-report")).toBeInTheDocument();
+      fireEvent.click(viewTabs().getByRole("tab", { name: /Syntaxe/ }));
+      fireEvent.click((await screen.findByTestId("rail-report")).querySelector("button") as HTMLElement);
+      expect(screen.getByTestId("panel-report")).toBeVisible();
+      expect(store.getState().prefs.hidden).toEqual({ report: false });
+      // Un lien vers un message le rouvre aussi.
+      act(() => store.getState().updatePrefs({ hidden: null }));
+      expect(screen.getByTestId("rail-report")).toBeInTheDocument();
+      act(() => revealInReport(store, syntheticReportRow(0)));
+      expect(screen.getByTestId("panel-report")).toBeVisible();
+    } finally {
+      Object.assign(window, { innerWidth, innerHeight });
+    }
+  });
+
+  /** Coque d'une vidéo prête, dans une fenêtre de cette taille ; `run` puis taille d'origine. */
+  const inWindow = async (width: number, height: number, run: (store: ReturnType<typeof renderWithApp>["store"]) => Promise<void>): Promise<void> => {
+    const { innerWidth, innerHeight } = window;
+    try {
+      Object.assign(window, { innerWidth: width, innerHeight: height });
+      const transport = new FakeTransport().on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() }));
+      const { store } = renderWithApp(<Shell />, {
+        transport,
+        state: { sessionId: 1, session: syntheticReadySession(1), selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO } },
+      });
+      await viewTabs().findByRole("tab", { name: /Syntaxe/ });
+      await run(store);
+    } finally {
+      Object.assign(window, { innerWidth, innerHeight });
+    }
+  };
+  const goTab = (name: RegExp): void => void fireEvent.click(viewTabs().getByRole("tab", { name }));
+
+  test("another panel's choice never keeps the report's default", async () => {
+    covers("UI.LAYOUT.02", "UI.SHEET.01");
+    await inWindow(1920, 880, async (store) => {
+      goTab(/Syntaxe/);
+      await screen.findByTestId("rail-report");
+      fireEvent.keyDown(document.body, ctrl(1));
+      expect(store.getState().prefs.hidden).toEqual({ structure: true });
+      // Toujours replié ici, montré ailleurs, replié au retour.
+      expect(screen.getByTestId("rail-report")).toBeInTheDocument();
+      goTab(/Vidéo/);
+      expect(screen.queryByTestId("rail-report")).toBeNull();
+      expect(screen.getByTestId("panel-report")).toBeVisible();
+      fireEvent.keyDown(document.body, ctrl(1));
+      goTab(/Syntaxe/);
+      expect(screen.getByTestId("rail-report")).toBeInTheDocument();
+      expect(store.getState().prefs.hidden).toEqual({ structure: false });
+    });
+    // Séparateurs : seul un panneau replié ou rouvert par le geste est un choix.
+    const shown = { structure: false, data: false, report: true };
+    expect(afterUserResize(LAYOUT, null, shown, { structure: 30, data: 25 })).toEqual({ layout: { ...LAYOUT, structure: 30 }, hidden: null });
+    expect(afterUserResize(LAYOUT, null, shown, { structure: 0, data: 25 }).hidden).toEqual({ structure: true });
+    expect(afterUserResize(LAYOUT, { structure: true }, shown, { report: 12 })).toEqual({ layout: { ...LAYOUT, report: 12 }, hidden: { structure: true, report: false } });
+  });
+
+  test("the report folded by default keeps its filters, and gives its focus to the view", async () => {
+    covers("UI.LAYOUT.02", "UI.SHEET.01");
+    await inWindow(1920, 880, async () => {
+      fireEvent.change(await screen.findByTestId("report-family"), { target: { value: "tr101290" } });
+      const panel = screen.getByTestId("panel-report");
+      const chip = within(panel).getAllByRole("button", { pressed: false })[0] as HTMLElement;
+      fireEvent.click(chip);
+      chip.focus();
+      fireEvent.keyDown(chip, { key: "2", code: "Digit2", altKey: true });
+      expect(await screen.findByTestId("rail-report")).toBeInTheDocument();
+      expect(panel).not.toBeVisible();
+      expect(panel).toHaveAttribute("inert");
+      expect(screen.getByTestId("view")).toHaveFocus();
+      goTab(/Vidéo/);
+      expect(screen.getByTestId("panel-report")).toBe(panel);
+      expect(panel).toBeVisible();
+      expect(panel).not.toHaveAttribute("inert");
+      expect(screen.getByTestId("report-family")).toHaveValue("tr101290");
+      expect(chip).toHaveAttribute("aria-pressed", "true");
+    });
+  });
+
+  test("the default follows the height of the window", async () => {
+    covers("UI.SHEET.01");
+    await inWindow(1920, 1000, async (store) => {
+      goTab(/Syntaxe/);
+      await screen.findByTestId("syntax-hex-toggle");
+      const state = (): [boolean, string | null] => [
+        screen.queryByTestId("rail-report") !== null,
+        screen.getByTestId("syntax-hex-toggle").getAttribute("aria-pressed"),
+      ];
+      const resize = (h: number): void =>
+        act(() => {
+          window.innerHeight = h;
+          window.dispatchEvent(new Event("resize"));
+        });
+      expect(state()).toEqual([false, "true"]);
+      resize(899);
+      expect(state()).toEqual([true, "false"]);
+      resize(900);
+      expect(state()).toEqual([false, "true"]);
+      expect(store.getState().prefs.hidden).toBeNull();
+    });
   });
 
   test("the structure panel is wider by default on a narrow window, never over the user's choice", () => {
@@ -269,7 +401,7 @@ describe("app shell", () => {
     fireEvent.keyDown(screen.getByRole("dialog", { name: "Réglages" }), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByTestId("shell")).not.toHaveAttribute("inert");
-    // Débits ⇒ TR 101 290 (Ctrl+,), Syntaxe ⇒ Affichage.
+    // Débits ⇒ TR 101 290 (Ctrl+,), Syntaxe (la fiche) ⇒ Conformité vidéo.
     fireEvent.click(viewTabs().getByRole("tab", { name: "Débits" }));
     fireEvent.keyDown(document.body, { key: ",", ctrlKey: true });
     expect(await section()).toBe("TS / TR 101 290");
@@ -277,7 +409,7 @@ describe("app shell", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     fireEvent.click(viewTabs().getByRole("tab", { name: "Syntaxe" }));
     fireEvent.keyDown(document.body, { key: ",", ctrlKey: true });
-    expect(await section()).toBe("Affichage");
+    expect(await section()).toBe("Conformité vidéo");
   });
 
   test("a tab added by its spec shows in the tab bar", () => {
@@ -675,7 +807,10 @@ describe("view export", () => {
     expect(screen.getByTestId("boxes-view")).toBeInTheDocument();
     const listed = new Set(shortcutGroups().flatMap((g) => g.rows.flatMap((r) => r.keys)));
     expect([...bound].filter((k) => !listed.has(k))).toEqual([]);
-    expect([...listed].filter((k) => !bound.has(k))).toEqual([]);
+    // Touches de la ligne qui a le focus : liées par elle, pas par `useShortcuts`.
+    const ofRow = shortcutGroups().flatMap((g) => g.rows.filter((r) => r.ofRow === true).flatMap((r) => r.keys));
+    expect(ofRow).toEqual(["Enter", "Ctrl+Enter"]);
+    expect([...listed].filter((k) => !bound.has(k) && !ofRow.includes(k))).toEqual([]);
   });
 
   test("a lone fragment's report position opens the Boxes tab on the box (file scope, no Segments tab)", async () => {
@@ -717,6 +852,7 @@ describe("view export", () => {
             { kind: "bitrate", available: true, current: null, auto: true },
             { kind: "syntax", available: true, current: analysisRef("syntax", "complete"), auto: true },
           ],
+          videos: [{ video: SYNTHETIC_VIDEO, pass: { type: "done" }, unjudged: [] }],
         },
       }))
       .on("report_counts", (r) => {
@@ -739,11 +875,11 @@ describe("view export", () => {
     expect(led("Transport")).toHaveAttribute("data-state", "run");
     expect(led("Vidéo")).toBeNull();
     expect(led("Débits")).toBeNull();
-    // Compteurs lus par famille : syntaxe seule, puis TR 101 290 et transport.
+    // Compteurs lus par famille : syntaxe et vidéo, puis TR 101 290 et transport.
     const filters = transport.calls
       .filter((c) => c.method === "report_counts")
       .map((c) => (c.request as ReportCountsRequest).filter?.families);
-    expect(filters).toContainEqual(["syntax"]);
+    expect(filters).toContainEqual(["syntax", "video"]);
     expect(filters).toContainEqual(["tr101290", "transport"]);
     // Un pas d'image ne relit rien.
     const reads = (): number => transport.calls.filter((c) => c.method === "report_counts" || c.method === "analyses").length;
@@ -830,6 +966,7 @@ describe("view export", () => {
   test.each([
     ["progressive 50 fps", { codec: "hevc", scan: "progressive", frame_rate: { num: 50, den: 1 }, width: 3840, height: 2160 }, "0x0100 · H.264 Main 10 · 3840 × 2160p50"],
     ["interlaced 25 images/s h264 shows 50 fields", { codec: "h264", scan: "interlaced", frame_rate: { num: 25, den: 1 }, width: 1920, height: 1080 }, "0x0100 · H.264 Main 10 · 1920 × 1080i50"],
+    ["interlaced 25 images/s hevc shows 50 fields", { codec: "hevc", scan: "interlaced", frame_rate: { num: 25, den: 1 }, width: 1920, height: 540 }, "0x0100 · H.264 Main 10 · 1920 × 540i50"],
     ["ntsc rate with a decimal comma", { codec: "h264", scan: "progressive", frame_rate: { num: 30000, den: 1001 }, width: 1280, height: 720 }, "0x0100 · H.264 Main 10 · 1280 × 720p29,97"],
     ["no frame rate", { codec: "hevc", scan: "progressive", frame_rate: null, width: 1280, height: 720 }, "0x0100 · H.264 Main 10 · 1280 × 720p"],
     ["no profile", { codec: "hevc", scan: "progressive", frame_rate: { num: 25, den: 1 }, width: 1280, height: 720, profile: { type: "name", name: "" } }, "0x0100 · H.264 · 1280 × 720p25"],

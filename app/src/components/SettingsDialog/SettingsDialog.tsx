@@ -1,5 +1,5 @@
 // Fenêtre des réglages (Reglages.dc.html, SET.PANEL.01) : sections Affichage, Journaux,
-// TS / TR 101 290, Vidéo, Réseau, Espace de travail, OTT et MP4 (un fichier chacune), ouverte sur la
+// TS / TR 101 290, Vidéo, Conformité vidéo, Réseau, Espace de travail, OTT et MP4 (un fichier chacune), ouverte sur la
 // section de la vue courante ; « Tout cocher » par section qui a des cases à cocher en bloc
 // (ni Réseau, où « Ignorer les erreurs de certificat » se coche seul, ni Espace de travail, ni MP4) ; Annuler (Échap), Appliquer, OK (Entrée). Dialogue modal : focus
 // piégé, rendu à l'élément d'origine à la fermeture. Les réglages sont relus à l'ouverture (le
@@ -21,6 +21,7 @@ import { useApp, useAppStore } from "../../store/context";
 import { ViewError, LoadingState, useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { ConformanceSection } from "./ConformanceSection";
 import { DisplaySection } from "./DisplaySection";
 import { LogsSection } from "./LogsSection";
 import { Mp4Section } from "./Mp4Section";
@@ -53,6 +54,7 @@ const SECTIONS: Record<SettingsSection, (p: SectionProps) => JSX.Element> = {
   logs: LogsSection,
   tr101290: TrSection,
   video: VideoSection,
+  conformance: ConformanceSection,
   network: NetworkSection,
   workspace: WorkspaceSection,
   ott: OttSection,
@@ -60,7 +62,7 @@ const SECTIONS: Record<SettingsSection, (p: SectionProps) => JSX.Element> = {
 };
 
 /** Note du pied de la fenêtre, selon la section. */
-const FOOT_NOTES: Partial<Record<SettingsSection, string>> = { tr101290: "set-tr-note", network: "set-net-note" };
+const FOOT_NOTES: Partial<Record<SettingsSection, string>> = { tr101290: "set-tr-note", conformance: "set-conf-note", network: "set-net-note" };
 
 type Status =
   | { kind: "idle" }

@@ -4,9 +4,8 @@
 // lus dans la séquence de la première image de la piste (`frame_data`, image 0), une lecture par
 // piste, jamais à chaque image : tant qu'elle n'est pas lue (ou sans séquence connue), PID et codec
 // seuls. Rien n'est déduit d'une absence : une partie inconnue est omise. Cadence d'un balayage
-// entrelacé selon la convention EBU (« 1080i50 » : 50 trames/s) : `frame_rate` est en images/s
-// (H.264 : time_scale / (2 × num_units_in_tick) ; MPEG-2 : frame_rate_code), donc doublée ; en HEVC
-// elle est celle des images du VUI, qui sont des trames quand `field_seq_flag` vaut 1 : non doublée.
+// entrelacé selon la convention EBU (« 1080i50 » : 50 trames/s) : `frame_rate` est la cadence
+// affichée, en images/s dans les trois codecs (HEVC codé en trames compris), donc doublée.
 // Piste MP4 (M8b, `Main.dc.html`) : « track 1 » à la place du PID, codec de la séquence lue, sinon
 // le type de l'entrée d'échantillon (`avc1`).
 import type { InterpView, SeqInfoView, StructureNode } from "@contract";
@@ -50,7 +49,7 @@ function sizeText(seq: SeqInfoView, t: ReturnType<typeof useT>, locale: "fr" | "
   const r = seq.frame_rate;
   if (r === null || r.den === 0) return `${size}${letter}`;
   const fps = r.num / r.den;
-  const rate = letter === "i" && seq.codec !== "hevc" ? 2 * fps : fps;
+  const rate = letter === "i" ? 2 * fps : fps;
   return `${size}${letter}${formatTrimmed(rate, locale)}`;
 }
 

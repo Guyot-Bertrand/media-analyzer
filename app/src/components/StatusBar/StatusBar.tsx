@@ -33,6 +33,7 @@ import {
 import { urlParts } from "../OpenUrlDialog/url";
 import { isDash, mpdType } from "../StructureTree/dash";
 import { useOptionalSettingsFlow } from "../SettingsDialog/settingsFlow";
+import { ConformanceStatus, useSaysCheck } from "./ConformanceStatus";
 import { fileFormat } from "./fileFormat";
 import "./StatusBar.css";
 
@@ -170,6 +171,7 @@ export function StatusBar({
       ? langRefusal.failure
       : null;
 
+  const format = file === null ? null : fileFormat(file.root, root);
   const [journalOpen, setJournalOpen] = useState(false);
   const journalButton = useRef<HTMLButtonElement>(null);
   const journalId = useId();
@@ -182,6 +184,7 @@ export function StatusBar({
 
   // Indexation : ce que disent l'index publié et la tâche `index` de la session.
   const latest = latestByKind(jobs);
+  const saysCheck = useSaysCheck();
   const indexJob = latest.get("index") ?? null;
   type IndexView =
     | { kind: "running"; percent: number }
@@ -213,8 +216,10 @@ export function StatusBar({
 
   // Tâches de fond montrées : en attente, en cours, annulées ou en échec (une tâche finie s'efface).
   const shownJobs = SHOWN_KINDS.map((k) => latest.get(k)).filter(
-    (j): j is JobInfo => j !== undefined && j.state !== "done",
+    // Le contrôle de la vidéo est dit par le résumé de conformité : une seule fois.
+    (j): j is JobInfo => j !== undefined && j.state !== "done" && !(j.kind === "syntax_check" && saysCheck),
   );
+  const checkJob = latest.get("syntax_check") ?? null;
 
   const lastFallback = fallbacks.at(-1) ?? null;
   // Région polie : seulement le dernier changement utile (fin de l'indexation, repli du décodage,
@@ -281,7 +286,14 @@ export function StatusBar({
         <span className="sb-item">{t("status-no-file")}</span>
       ) : (
         <>
-          <Tooltip content={t("status-file-tip", { path: file.path })}>
+          <Tooltip
+            content={[
+              t("status-file-tip", { path: file.path }),
+              // Aussi ici : une fenêtre étroite les retire de la barre pendant une tâche.
+              ...(file.size > 0 ? [`${formatBytes(file.size, l)} · ${t("status-size-tip", { bytes: formatInt(file.size, l) })}`] : []),
+              ...(format === null ? [] : [formatParts(format, t, l).map((p) => p.text).join(" · "), formatTip(format, t)]),
+            ].join("\n")}
+          >
             <span
               className="sb-item sb-file mono"
               tabIndex={0}
@@ -324,7 +336,7 @@ export function StatusBar({
               content={t("status-size-tip", { bytes: formatInt(file.size, l) })}
             >
               <span
-                className="sb-item mono"
+                className="sb-item sb-size mono"
                 tabIndex={0}
                 data-testid="status-size"
               >
@@ -332,7 +344,7 @@ export function StatusBar({
               </span>
             </Tooltip>
           )}
-          <FormatItem format={fileFormat(file.root, root)} />
+          <FormatItem format={format} />
           {isDash(root) && root?.kind.type === "manifest" && root.kind.live && (
             <Tooltip content={t("tree-dash-live-tip")}>
               <span
@@ -455,7 +467,12 @@ export function StatusBar({
             </>
           ) : indexView.kind === "running" ? (
             <>
-              <Tooltip content={t("status-index-tip")}>
+              <Tooltip
+                content={`${t("status-index-tip")}\n${t("status-index-detail", {
+                  done: formatBytes(index.bytes_done, l),
+                  total: formatBytes(index.bytes_total, l),
+                })}`}
+              >
                 <span className="sb-item sb-strong" tabIndex={0}>
                   <Led state="run" size={11} label={t("led-run")} />
                   <span data-testid="status-index-text">
@@ -480,7 +497,7 @@ export function StatusBar({
                   style={{ width: `${indexView.percent}%` }}
                 />
               </span>
-              <span className="sb-item mono">
+              <span className="sb-item sb-index-detail mono">
                 {t("status-index-detail", {
                   done: formatBytes(index.bytes_done, l),
                   total: formatBytes(index.bytes_total, l),
@@ -549,6 +566,9 @@ export function StatusBar({
           onCancel={() => cancelJob(j.job)}
         />
       ))}
+      <ConformanceStatus>
+        {checkJob !== null && saysCheck && <JobCancel job={checkJob} cancelState={cancelOf(checkJob.job)} offline={offline} onCancel={() => cancelJob(checkJob.job)} />}
+      </ConformanceStatus>
       <div className="sb-spacer" />
       {file !== null && mode !== undefined && (
         <Tooltip content={t("status-decode-tip")}>
@@ -677,79 +697,61 @@ const BMFF_FORMAT_NAMES = {
   fragment: "fMP4",
 } as const satisfies Record<BmffKindName, string>;
 
+/** Morceaux du format ; `raw` : nom normatif (conteneur, codec), jamais traduit. */
+function formatParts(
+  format: NonNullable<ReturnType<typeof fileFormat>>,
+  t: ReturnType<typeof useT>,
+  l: "fr" | "en",
+): { text: string; raw?: true }[] {
+  switch (format.type) {
+    case "es":
+      return [{ text: `ES ${format.codec}`, raw: true }];
+    case "dash":
+      return [
+        { text: `DASH · ${mpdType(format.live)}`, raw: true },
+        ...(format.periods === null ? [] : [{ text: t("tree-dash-periods", { n: format.periods, count: formatInt(format.periods, l) }) }]),
+      ];
+    case "mp4":
+      return [
+        { text: BMFF_FORMAT_NAMES[format.kind], raw: true },
+        ...(format.kind === "fragment" ? [{ text: t("status-format-fragment") }] : []),
+      ];
+    case "ts":
+      return [
+        { text: "MPEG-2 TS", raw: true },
+        { text: t("status-format-packet", { size: formatInt(format.packetSize, l) }) },
+        ...(format.programs === null ? [] : [{ text: t("status-format-programs", { n: format.programs, count: formatInt(format.programs, l) }) }]),
+      ];
+  }
+}
+
+function formatTip(format: NonNullable<ReturnType<typeof fileFormat>>, t: ReturnType<typeof useT>): string {
+  switch (format.type) {
+    case "es":
+      return t("status-format-es-tip");
+    case "dash":
+      return t("status-format-dash-tip");
+    case "mp4":
+      return t("status-format-mp4-tip");
+    case "ts":
+      return t("status-format-ts-tip", { arrival: format.arrival });
+  }
+}
+
 /** Format du fichier : conteneur, taille des paquets et programmes, format d'un ES, ou forme d'un MP4. */
-function FormatItem({
-  format,
-}: {
-  format: ReturnType<typeof fileFormat>;
-}): JSX.Element | null {
+function FormatItem({ format }: { format: ReturnType<typeof fileFormat> }): JSX.Element | null {
   const t = useT();
-  const locale = useLocale();
-  const l = locale === "en" ? "en" : "fr";
+  const l = useLocale() === "en" ? "en" : "fr";
   if (format === null) return null;
-  // Noms normatifs (conteneur, codec) jamais traduits ; taille des paquets et programmes traduits.
-  const parts: JSX.Element[] =
-    format.type === "es"
-      ? [<span key="es" translate="no">{`ES ${format.codec}`}</span>]
-      : format.type === "dash"
-        ? [
-            <span key="dash" translate="no">
-              {`DASH · ${mpdType(format.live)}`}
-            </span>,
-            ...(format.periods === null
-              ? []
-              : [
-                  <span key="periods">
-                    {t("tree-dash-periods", {
-                      n: format.periods,
-                      count: formatInt(format.periods, l),
-                    })}
-                  </span>,
-                ]),
-          ]
-      : format.type === "mp4"
-        ? [
-            <span key="mp4" translate="no">
-              {BMFF_FORMAT_NAMES[format.kind]}
-            </span>,
-            ...(format.kind === "fragment"
-              ? [<span key="lone">{t("status-format-fragment")}</span>]
-              : []),
-          ]
-        : [
-            <span key="ts" translate="no">
-              MPEG-2 TS
-            </span>,
-            <span key="size">
-              {t("status-format-packet", {
-                size: formatInt(format.packetSize, l),
-              })}
-            </span>,
-            ...(format.programs === null
-              ? []
-              : [
-                  <span key="programs">
-                    {t("status-format-programs", {
-                      n: format.programs,
-                      count: formatInt(format.programs, l),
-                    })}
-                  </span>,
-                ]),
-          ];
   return (
-    <Tooltip
-      content={
-        format.type === "es"
-          ? t("status-format-es-tip")
-          : format.type === "dash"
-            ? t("status-format-dash-tip")
-            : format.type === "mp4"
-            ? t("status-format-mp4-tip")
-            : t("status-format-ts-tip", { arrival: format.arrival })
-      }
-    >
-      <span className="sb-item" tabIndex={0} data-testid="status-format">
-        {parts.flatMap((p, i) => (i === 0 ? [p] : [" · ", p]))}
+    <Tooltip content={formatTip(format, t)}>
+      <span className="sb-item sb-format" tabIndex={0} data-testid="status-format">
+        {formatParts(format, t, l).flatMap((p, i) => [
+          ...(i === 0 ? [] : [" · "]),
+          <span key={p.text} {...(p.raw === true ? { translate: "no" as const } : {})}>
+            {p.text}
+          </span>,
+        ])}
       </span>
     </Tooltip>
   );
@@ -768,6 +770,47 @@ function CancelRefusal({
     <span className="sb-item sb-error" role="alert">
       {t("status-cancel-failed", { reason: failureText(state).message })}
     </span>
+  );
+}
+
+/** « Annuler » d'une tâche en attente ou en cours, et le refus de sa demande. */
+function JobCancel({
+  job,
+  cancelState,
+  offline,
+  onCancel,
+}: {
+  job: JobInfo;
+  cancelState: "sent" | Failure | null;
+  /** Liaison perdue : l'état n'est plus suivi, « Annuler » est inactif. */
+  offline: boolean;
+  onCancel: () => void;
+}): JSX.Element {
+  const t = useT();
+  const active = job.state === "pending" || job.state === "running";
+  const inactive = offline || cancelState === "sent";
+  return (
+    <>
+      {active && (
+        <Tooltip
+          content={t(
+            offline ? "status-cancel-offline-tip" : "status-job-cancel-tip",
+          )}
+        >
+          <button
+            type="button"
+            className="sb-button"
+            aria-disabled={inactive || undefined}
+            onClick={() => {
+              if (!inactive) onCancel();
+            }}
+          >
+            {t("status-index-cancel")}
+          </button>
+        </Tooltip>
+      )}
+      <CancelRefusal state={cancelState} />
+    </>
   );
 }
 
@@ -822,38 +865,19 @@ function JobStatus({
       led = "run";
   }
   if (offline && active) led = "off";
-  const inactive = offline || cancelState === "sent";
   return (
     <span
-      className="sb-group"
+      className={active ? "sb-group sb-job" : "sb-group sb-job-ended"}
       data-testid={`status-job-${job.kind}`}
       data-state={job.state}
     >
-      <Tooltip content={t("status-job-tip")}>
+      <Tooltip content={`${text}\n${t("status-job-tip")}`}>
         <span className="sb-item" tabIndex={0}>
           <Led state={led} size={11} label={t(`led-${led}`)} />
-          {text}
+          <span className="sb-job-text">{text}</span>
         </span>
       </Tooltip>
-      {active && (
-        <Tooltip
-          content={t(
-            offline ? "status-cancel-offline-tip" : "status-job-cancel-tip",
-          )}
-        >
-          <button
-            type="button"
-            className="sb-button"
-            aria-disabled={inactive || undefined}
-            onClick={() => {
-              if (!inactive) onCancel();
-            }}
-          >
-            {t("status-index-cancel")}
-          </button>
-        </Tooltip>
-      )}
-      <CancelRefusal state={cancelState} />
+      <JobCancel job={job} cancelState={cancelState} offline={offline} onCancel={onCancel} />
     </span>
   );
 }

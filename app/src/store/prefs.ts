@@ -1,7 +1,7 @@
 // Préférences propres à l'interface (spec §3.5), hors du contrat : fichiers récents (et « Ne pas
 // mémoriser les identifiants dans les récents », Réglages › Réseau), segment d'initialisation
 // désigné pour les fragments d'un dossier (M8b, sous le même réglage), densité des tableaux, thème
-// « système », base des valeurs de la vue Syntaxe, disposition des panneaux. Stockage local du navigateur en M6a
+// « système », base des valeurs et panneaux ouverts de la vue Syntaxe, disposition des panneaux. Stockage local du navigateur en M6a
 // (`localPrefs`), stockage de la coque Tauri en M6b.
 import type { DownloadDest } from "@contract";
 import { stripUserinfo } from "../components/OpenUrlDialog/url";
@@ -59,6 +59,10 @@ export interface UiPrefs {
   themeFollowsSystem: boolean;
   /** Valeurs de la vue Syntaxe en hexadécimal à l'ouverture de la vue (SET.DISPLAY.01). */
   syntaxHex: boolean;
+  /** Onglet Syntaxe : vue brute ouverte à droite de la fiche. */
+  syntaxRaw: boolean;
+  /** Onglet Syntaxe : octets ouverts sous la fiche. `null` : jamais choisi, d'après la hauteur de la fenêtre. */
+  syntaxHexPanel: boolean | null;
   layout: PanelLayout;
   /** Fenêtre d'ouverture : « Tous les fichiers » (au lieu des seuls fichiers ouvrables). */
   openShowAll: boolean;
@@ -71,10 +75,10 @@ export interface UiPrefs {
    */
   forgetUrlCredentials: boolean;
   /**
-   * Panneaux masqués (Ctrl+1/2/3). `null` : jamais choisi, d'après la largeur de la fenêtre
-   * (repliés sur un écran de portable, maquette Portable).
+   * Panneaux masqués ou montrés par l'utilisateur (Ctrl+1/2/3), un choix par panneau. Panneau absent, ou
+   * `null` : jamais choisi, d'après la fenêtre et l'onglet (`shownHidden`).
    */
-  hidden: PanelHidden | null;
+  hidden: PanelChoices | null;
   /** Carte des octets de l'onglet Boîtes repliée (Alt+M, M8b). */
   boxMapFolded: boolean;
   /** Frise des fragments de l'onglet Segments repliée (M8b). */
@@ -94,6 +98,9 @@ export interface PanelHidden {
   data: boolean;
   report: boolean;
 }
+
+/** Panneaux que l'utilisateur a lui-même masqués ou rouverts ; jamais un état par défaut. */
+export type PanelChoices = Partial<PanelHidden>;
 
 export interface PrefsStorage {
   load(): UiPrefs;
@@ -117,6 +124,8 @@ export const DEFAULT_PREFS: UiPrefs = Object.freeze({
   density: "compact",
   themeFollowsSystem: false,
   syntaxHex: false,
+  syntaxRaw: true,
+  syntaxHexPanel: null,
   layout: Object.freeze({ structure: 15, data: 16, report: 20 }),
   openShowAll: false,
   openShowHidden: false,
@@ -241,13 +250,14 @@ function readLayout(v: unknown): PanelLayout {
   return DEFAULT_PREFS.layout;
 }
 
-function readHidden(v: unknown): PanelHidden | null {
+function readHidden(v: unknown): PanelChoices | null {
   if (!isObject(v)) return DEFAULT_PREFS.hidden;
-  const { structure, data, report } = v;
-  if (typeof structure === "boolean" && typeof data === "boolean" && typeof report === "boolean") {
-    return { structure, data, report };
+  const out: PanelChoices = {};
+  for (const id of ["structure", "data", "report"] as const) {
+    const chosen = v[id];
+    if (typeof chosen === "boolean") out[id] = chosen;
   }
-  return DEFAULT_PREFS.hidden;
+  return Object.keys(out).length === 0 ? DEFAULT_PREFS.hidden : out;
 }
 
 /** Préférences lues d'une valeur quelconque : chaque champ illisible prend sa valeur par défaut. */
@@ -256,6 +266,8 @@ export function readPrefs(v: unknown): UiPrefs {
   const density = v["density"];
   const follows = v["themeFollowsSystem"];
   const syntaxHex = v["syntaxHex"];
+  const raw = v["syntaxRaw"];
+  const hexPanel = v["syntaxHexPanel"];
   const showAll = v["openShowAll"];
   const showHidden = v["openShowHidden"];
   const forget = v["forgetUrlCredentials"];
@@ -268,6 +280,8 @@ export function readPrefs(v: unknown): UiPrefs {
     density: density === "compact" || density === "comfortable" ? density : DEFAULT_PREFS.density,
     themeFollowsSystem: typeof follows === "boolean" ? follows : DEFAULT_PREFS.themeFollowsSystem,
     syntaxHex: typeof syntaxHex === "boolean" ? syntaxHex : DEFAULT_PREFS.syntaxHex,
+    syntaxRaw: typeof raw === "boolean" ? raw : DEFAULT_PREFS.syntaxRaw,
+    syntaxHexPanel: typeof hexPanel === "boolean" ? hexPanel : DEFAULT_PREFS.syntaxHexPanel,
     layout: readLayout(v["layout"]),
     openShowAll: typeof showAll === "boolean" ? showAll : DEFAULT_PREFS.openShowAll,
     openShowHidden: typeof showHidden === "boolean" ? showHidden : DEFAULT_PREFS.openShowHidden,

@@ -167,6 +167,31 @@ fn non_rap(aus: &[AuBoundary]) -> Vec<usize> {
         .collect()
 }
 
+/// Image synchrone qui n'est qu'un point de reprise HEVC approché : aucun décodage n'en part.
+#[ma_trace::covers("MP4.DECL.01")]
+#[test]
+fn stss_cites_approximate_recovery_point_error() {
+    let es = ma_testkit::ffmpeg_es(&corpus_file("hevc_recovery"));
+    let (config, mut samples) = es_samples(&es, Codec::Hevc, 4, 3600);
+    assert!(!samples[25].sync);
+    samples[25].sync = true;
+    let mut spec = h264_spec(Vec::new(), samples, Layout::MoovFirst);
+    spec.tracks[0].entries = vec![SampleEntrySpec::Hvc {
+        config,
+        width: 640,
+        height: 360,
+    }];
+    let dir = tempfile::tempdir().unwrap();
+    let m = indexed_bytes(&build(&spec), dir.path(), "approx.mp4");
+    let d: Vec<_> = declared(&*m)
+        .into_iter()
+        .filter(|x| x.id == SYNC_NOT_RAP)
+        .collect();
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!((uint(&d[0], "sample"), uint(&d[0], "count")), (26, 1));
+    assert_eq!(text(&d[0], "measured"), "P");
+}
+
 #[ma_trace::covers("MP4.DECL.01")]
 #[test]
 fn stss_cites_p_frame_error() {

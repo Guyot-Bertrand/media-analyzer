@@ -154,8 +154,8 @@ pub(crate) fn auto_variant(m: &OttManifest) -> Option<VariantRef> {
 
 /// Variante vidéo : une résolution, aucun `CODECS`, ou un codec vidéo dans `CODECS`.
 pub(crate) fn is_video(v: &OttVariant) -> bool {
-    const VIDEO: [&str; 9] = [
-        "avc1", "avc3", "hvc1", "hev1", "mp4v", "vp09", "av01", "dvh1", "dvhe",
+    const VIDEO: [&str; 11] = [
+        "avc1", "avc3", "hvc1", "hev1", "mp4v", "vp09", "av01", "dvh1", "dvhe", "dva1", "dvav",
     ];
     v.resolution.is_some()
         || v.codecs.as_deref().is_none_or(|c| {
@@ -1589,8 +1589,15 @@ mod tests {
         assert!(is_video(&v));
         v.codecs = Some("mp4a.40.2".into());
         assert!(!is_video(&v));
-        v.codecs = Some("avc1.64001f,mp4a.40.2".into());
-        assert!(is_video(&v));
+        for c in [
+            "avc1.64001f,mp4a.40.2",
+            "dvh1.05.06",
+            "dva1.09.05",
+            "dvav.09.05",
+        ] {
+            v.codecs = Some(c.into());
+            assert!(is_video(&v), "{c}");
+        }
         v.codecs = Some("mp4a.40.2".into());
         v.resolution = Some((640, 360));
         assert!(is_video(&v));

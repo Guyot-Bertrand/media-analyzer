@@ -425,6 +425,23 @@ fn video_pes_start(p: &[u8]) -> bool {
         && (0xE0..=0xEF).contains(&p[at + 3])
 }
 
+/// Segment qui commence au PES vidéo `n` (compté de 0) du TS `source` du corpus : les paquets
+/// d'avant le 1er PES vidéo (PAT, PMT), puis tous ceux à partir de lui.
+///
+/// # Panics
+/// Source illisible, ou sans PES vidéo `n`.
+#[must_use]
+pub fn segment_from_picture(source: &str, n: usize) -> Vec<u8> {
+    let data = std::fs::read(crate::corpus_file(source)).expect("source du corpus");
+    let packets = data.as_chunks::<PACKET>().0;
+    let starts: Vec<usize> = (0..packets.len())
+        .filter(|&i| video_pes_start(&packets[i]))
+        .collect();
+    [&packets[..starts[0]], &packets[starts[n]..]]
+        .concat()
+        .concat()
+}
+
 /// Débuts de segments (en octets), plus la fin du fichier : voir le module.
 fn cut_points(data: &[u8], segments: usize) -> Vec<usize> {
     let packets: Vec<&[u8]> = data

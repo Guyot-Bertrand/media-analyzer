@@ -69,6 +69,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop"]
 big = false
+clean = true
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -88,6 +89,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop"]
 big = false
+clean = true
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -107,6 +109,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["open_gop", "cra", "rasl"]
 big = false
+clean = true
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -129,6 +132,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["open_gop", "recovery_point", "single_idr"]
 big = false
+clean = true
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -148,6 +152,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "interlaced"]
 big = false
+clean = true
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -168,6 +173,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "unsupported_vaapi"]
 big = false
+clean = true
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -233,6 +239,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["open_gop", "cra", "rasl", "starts_at_cra"]
 big = false
+clean = true
 derived_from = "hevc_720p_open_gop"
 
 [[file.tr_gap]]
@@ -275,6 +282,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["crop_top"]
 big = false
+clean = true
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -295,6 +303,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["interlaced", "mbaff"]
 big = false
+clean = true
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -316,6 +325,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "pts_wrap"]
 big = false
+clean = true
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -336,6 +346,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop"]
 big = false
+clean = true
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -357,6 +368,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "packet_204"]
 big = false
+clean = true
 derived_from = "h264_720p_closed"
 
 [[file.tr_gap]]
@@ -379,6 +391,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "packet_208"]
 big = false
+clean = true
 derived_from = "h264_720p_closed"
 
 [[file.tr_gap]]
@@ -401,6 +414,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "packet_tts"]
 big = false
+clean = true
 derived_from = "h264_720p_closed"
 
 # Flux de référence de la structure (STRUCT.TREE.*) : HEVC Main 10 (PID 0x100), AAC (0x101), E-AC-3 (0x102),
@@ -422,6 +436,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "ref_mux"]
 big = false
+clean = true
 bitrate = "800k"
 
 # Dérivé de ts_ref : PCR_PID = 0x1FF et paquets PCR seuls (champ d'adaptation seul) sur 0x1FF. Ils remplacent
@@ -442,6 +457,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "lone_pcr"]
 big = false
+clean = true
 derived_from = "ts_ref"
 
 # Dérivé de ts_ref : la PMT ajoute 0x104 (0xEA, VC-1) et 0x105 (0x06 + descripteur d'extension AC-4), flux non analysés.
@@ -459,6 +475,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "extra_streams"]
 big = false
+clean = true
 derived_from = "ts_ref"
 
 [[file.tr_gap]]
@@ -497,6 +514,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "mpts"]
 big = false
+clean = true
 code_offsets = [0, 1000, 2000]
 
 [[file.tr_gap]]
@@ -518,6 +536,7 @@ code_bits = 16
 code_modulo = 1000
 features = ["closed_gop", "looped"]
 big = true
+clean = true
 bitrate = "25M"
 
 # Dérivé de h264_720p_closed par `ma_ts::testutil::rewrite_video_pes` : le PES n contient la 2e moitié de
@@ -536,6 +555,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "pes_split"]
 big = false
+clean = true
 derived_from = "h264_720p_closed"
 
 [[file.tr_gap]]
@@ -557,6 +577,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "pes_grouped"]
 big = false
+clean = true
 derived_from = "h264_720p_nob"
 
 [[file.tr_gap]]
@@ -586,6 +607,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "tracks"]
 big = false
+clean = true
 
 [[file.tsduck_gap]]
 ind = "2.5"
@@ -644,6 +666,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "tracks", "pts_wrap"]
 big = false
+clean = true
 
 [[file.tsduck_gap]]
 ind = "2.5"
@@ -671,6 +694,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "mpts", "tracks"]
 big = false
+clean = true
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -692,6 +716,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "raw_es"]
 big = false
+clean = true
 derived_from = "h264_720p_closed"
 
 [[file]]
@@ -708,6 +733,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "raw_es"]
 big = false
+clean = true
 derived_from = "hevc_720p_main10"
 
 [[file]]
@@ -724,6 +750,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "interlaced", "raw_es"]
 big = false
+clean = true
 derived_from = "mpeg2_576i_closed"
 
 [[file]]
@@ -740,6 +767,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "raw_es"]
 big = false
+clean = true
 derived_from = "h264_720p_closed"
 
 # Changement de taille (M5, Tâche 14) : ES H.264 brut de deux séquences encodées à part et mises bout à bout,
@@ -763,6 +791,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "raw_es", "size_change", "second_bt709_full"]
 big = false
+clean = true
 
 # Longue durée (1 h, `--big` ; la durée de 2 h visée aurait demandé ~66 min de génération : voir 08) : 6 programmes « L1 » à « L6 », chacun H.264 320x180 25 i/s 90 000 images (1 h), GOP 25, 2 B,
 # + MPEG-1 Layer II 128k + AC-3 192k. Vérification : 6 programmes, 18 flux, durée ≥ 3 599 s.
@@ -781,6 +810,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "mpts", "tracks", "long"]
 big = true
+clean = true
 bitrate = "200k"
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -810,6 +840,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "mpts", "tr_base"]
 big = false
+clean = true
 bitrate = "1500k"
 muxrate = 4000000
 fingerprint = "fnv1a64:1bf2584832efc243"
@@ -832,6 +863,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "cbr"]
 big = false
+clean = true
 bitrate = "24550k"
 muxrate = 27000000
 fingerprint = "fnv1a64:05fc18156d8b1e74"
@@ -1739,6 +1771,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "cbr", "loop"]
 big = true
+clean = true
 derived_from = "ts_cbr25"
 muxrate = 27000000
 fingerprint = "fnv1a64:bb0e5129221f4721"
@@ -1787,6 +1820,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["open_gop", "interlaced"]
 big = false
+clean = true
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -1812,6 +1846,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "color_bt601"]
 big = false
+clean = true
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -1832,6 +1867,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "color_bt601", "full_range"]
 big = false
+clean = true
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -1851,6 +1887,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "color_unspecified"]
 big = false
+clean = true
 
 [[file.tr_gap]]
 ind = "2.3a"
@@ -1881,6 +1918,10 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "bars", "lossless", "color_bt709"]
 big = false
+
+[[file.conf_expect]]
+id = "vid-profile-unjudged"
+frame = 0
 
 [[file.zone]]
 name = "code"
@@ -1955,6 +1996,10 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "bars", "lossless", "color_bt709"]
 big = false
+
+[[file.conf_expect]]
+id = "vid-profile-unjudged"
+frame = 0
 
 [[file.zone]]
 name = "code"
@@ -2033,6 +2078,10 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "bars", "lossless", "color_bt709", "vbr"]
 big = false
+
+[[file.conf_expect]]
+id = "vid-profile-unjudged"
+frame = 0
 
 [[file.zone]]
 name = "code"
@@ -2116,6 +2165,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["intra_refresh", "recovery_point", "single_idr"]
 big = false
+clean = true
 bitrate = "1M"
 
 [[file.tr_gap]]
@@ -2140,6 +2190,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "afd"]
 big = false
+clean = true
 bitrate = "1M"
 afd = 10
 
@@ -2345,6 +2396,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["bmff", "closed_gop", "audio"]
 big = false
+clean = true
 bitrate = "1M"
 fingerprint = "fnv1a64:94742e9e73fc52b2"
 
@@ -2375,6 +2427,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["bmff", "closed_gop", "audio"]
 big = false
+clean = true
 bitrate = "1M"
 fingerprint = "fnv1a64:5be310833cf105ea"
 
@@ -2405,6 +2458,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["bmff", "closed_gop", "audio"]
 big = false
+clean = true
 bitrate = "1M"
 fingerprint = "fnv1a64:9da5e1b394ee1b5b"
 
@@ -2441,6 +2495,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["bmff", "mov", "closed_gop", "audio"]
 big = false
+clean = true
 bitrate = "1M"
 fingerprint = "fnv1a64:f77426ec8cbdc27b"
 
@@ -2471,6 +2526,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["bmff", "mov", "no_ftyp", "closed_gop", "audio"]
 big = false
+clean = true
 derived_from = "mov_h264"
 fingerprint = "fnv1a64:20c35659a5af343a"
 
@@ -2504,6 +2560,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["bmff", "fragmented", "closed_gop", "audio"]
 big = false
+clean = true
 derived_from = "mp4_h264_aac"
 fingerprint = "fnv1a64:0e459090787eac49"
 
@@ -2537,6 +2594,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["bmff", "fragmented", "emsg", "closed_gop", "audio"]
 big = false
+clean = true
 derived_from = "mp4_h264_aac"
 fingerprint = "fnv1a64:f92130696316ddb2"
 
@@ -2604,6 +2662,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["bmff", "fragmented", "evte", "closed_gop"]
 big = false
+clean = true
 derived_from = "es_h264"
 fingerprint = "fnv1a64:0ffcd1d31c3245d5"
 
@@ -2671,6 +2730,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["bmff", "closed_gop", "audio"]
 big = false
+clean = true
 derived_from = "mp4_h264_aac"
 fingerprint = "fnv1a64:e5f814afd2cf8222"
 
@@ -2818,6 +2878,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["bmff", "closed_gop", "long_mp4"]
 big = true
+clean = true
 derived_from = "ts_cbr25_loop"
 
 [[file.track]]
@@ -2848,6 +2909,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["bmff", "closed_gop", "audio"]
 big = false
+clean = true
 fingerprint = "fnv1a64:dbcb7fc16bc53c2a"
 
 [[file.track]]
@@ -2878,6 +2940,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["bmff", "fragmented", "closed_gop", "audio"]
 big = false
+clean = true
 derived_from = "mp4_decl"
 fingerprint = "fnv1a64:f80087f53ce2971c"
 
@@ -2909,6 +2972,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["bmff", "intra_refresh", "recovery_point", "single_idr"]
 big = false
+clean = true
 derived_from = "h264_360p_intra_refresh"
 fingerprint = "fnv1a64:b2281a79fd63da4e"
 
@@ -2934,6 +2998,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["bmff", "open_gop", "recovery_point", "single_idr"]
 big = false
+clean = true
 derived_from = "h264_720p_recovery"
 fingerprint = "fnv1a64:d11d8f804fc958e7"
 
@@ -5797,3 +5862,723 @@ path = "Period[1]/AdaptationSet[0]/Representation[2]"
 [[file.dash_expect]]
 id = "dash-bandwidth-measured"
 path = "Period[1]/AdaptationSet[1]/Representation[3]"
+
+# Conformité vidéo (M8e, Tâche 1) : feature `conf`, recettes dans `xtask/src/corpus/conf.rs` ; `conf_edit` : TS retouché
+# après l'encodage (recette choisie par le nom), un seul défaut par fichier, vérifié à la génération.
+# - clean : flux sain, aucun message de conformité vidéo, information comprise, règles DVB coupées (`VCONF.CLEAN.01`). La
+#   clé est posée aussi sur les entrées plus anciennes, plus haut. Ne la portent pas, outre les fichiers à défauts :
+#   `hevc_720p_cut` (dernière image tronquée), `ts_two_videos` (PTS qui reculent sans discontinuité signalée),
+#   `mp4_cenc` (chiffré, non contrôlé), les mires (niveau 8.5 de x265 sans perte, non jugé), `frag_lone`
+#   et les dossiers HLS et DASH (pas de fichier à ouvrir seul).
+# - [[file.conf_expect]] : un message attendu par ligne (id, count = occurrences que le message regroupe, 1 par défaut,
+#   frame = image en ordre de décodage, field = champ normatif ; frame et field absents : non comparés). Liste EXHAUSTIVE
+#   avec les réglages par défaut ; une ligne `vid-dvb-*` n'est attendue qu'avec les règles DVB actives, sans rien dire
+#   des autres règles DVB. Les messages de la famille `Syntax` n'en sont pas.
+# - max_cll : `MaxCLL,MaxFALL` (SEI 144), avec le mastering P3-D65 1000 / 0,0050 cd/m² (SEI 137) ; level : niveau H.264
+#   déclaré ; nal_hrd : HRD NAL à débit variable, [kb/s, kbit].
+# - features : `color_pq`, `color_hlg`, `color_bt2020` (BT.2020, transfert 16, 18, 14), `alt_transfer_hlg` (SEI 147 = 18),
+#   `interlaced` en HEVC (codage en trames : `size` = une trame, `fps` = trames par seconde), `two_slices`,
+#   `picture_hash` (SEI suffixe MD5), `coded_10bit` (10 bits sous un profil déclaré à 8 bits), `pts_disorder` et
+#   `poc_disorder` (ordre des PTS et des POC différents par construction).
+
+# HDR10 : PQ, BT.2020, mastering et lumière cohérents.
+[[file]]
+name = "hevc_hdr10"
+file = "hevc_hdr10.ts"
+codec = "hevc"
+profile = "Main 10"
+size = "1280x720"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "color_pq"]
+big = false
+bitrate = "2M"
+max_cll = "1000,400"
+clean = true
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# PQ et BT.2020 sans aucune SEI HDR.
+[[file]]
+name = "hevc_pq_bare"
+file = "hevc_pq_bare.ts"
+codec = "hevc"
+profile = "Main 10"
+size = "1280x720"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "color_pq"]
+big = false
+bitrate = "2M"
+
+[[file.conf_expect]]
+id = "vid-hdr-pq-without-metadata"
+frame = 0
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# HLG déclaré par la VUI (transfert 18).
+[[file]]
+name = "hevc_hlg18"
+file = "hevc_hlg18.ts"
+codec = "hevc"
+profile = "Main 10"
+size = "1280x720"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "color_hlg"]
+big = false
+bitrate = "2M"
+clean = true
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# HLG rétrocompatible : transfert 14 dans la VUI, SEI 147 (`alternative_transfer_characteristics`) = 18.
+[[file]]
+name = "hevc_hlg14_sei"
+file = "hevc_hlg14_sei.ts"
+codec = "hevc"
+profile = "Main 10"
+size = "1280x720"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "color_bt2020", "alt_transfer_hlg"]
+big = false
+bitrate = "2M"
+clean = true
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# MaxFALL (1000) supérieur à MaxCLL (400).
+[[file]]
+name = "hevc_cll_incoherent"
+file = "hevc_cll_incoherent.ts"
+codec = "hevc"
+profile = "Main 10"
+size = "1280x720"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "color_pq"]
+big = false
+bitrate = "2M"
+max_cll = "400,1000"
+
+[[file.conf_expect]]
+id = "vid-hdr-fall-over-cll"
+frame = 0
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# 1080i25 codé en trames (`field_seq_flag` = 1, `pic_struct` 1 et 2) : une access unit et un numéro incrusté par trame.
+[[file]]
+name = "hevc_interlaced_fields"
+file = "hevc_interlaced_fields.ts"
+codec = "hevc"
+profile = "Main"
+size = "1920x540"
+fps = 50
+frames = 100
+gop = 50
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "interlaced"]
+big = false
+bitrate = "2M"
+clean = true
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# 1080i25 codé en images : flux d'`interlace` de x265 retouché (`field_seq_flag` = 0, `pic_struct` = 3).
+[[file]]
+name = "hevc_interlaced_frames"
+file = "hevc_interlaced_frames.ts"
+codec = "hevc"
+profile = "Main"
+size = "1920x1080"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "interlaced", "conf_edit"]
+big = false
+bitrate = "2M"
+clean = true
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# Rafraîchissement intra : une seule IRAP (la 1re), un balayage de 25 images et une SEI « recovery point » ajoutée à son
+# début (`recovery_poc_cnt` = 24, libx265 n'en écrit pas). Outils de x265 coupés pour que la reprise soit vraie : décodé
+# à partir de l'image 25, le flux est à 36 dB ou plus du décodage complet dès l'image 49, et lui est égal dès la 81.
+[[file]]
+name = "hevc_recovery"
+file = "hevc_recovery.ts"
+codec = "hevc"
+profile = "Main"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 0
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "intra_refresh", "recovery_point", "single_idr", "conf_edit"]
+big = false
+bitrate = "1M"
+clean = true
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# HRD NAL de 40 Mb/s en High@4.0 (limite : 30 Mb/s ; CPB de 30 Mbit sous sa limite de 37,5).
+[[file]]
+name = "h264_level_rate"
+file = "h264_level_rate.ts"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop"]
+big = false
+bitrate = "1M"
+level = "4.0"
+nal_hrd = [40000, 30000]
+
+[[file.conf_expect]]
+id = "vid-level-hrd-rate"
+frame = 0
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# 1080p50 en High@4.0 : 408 000 macroblocs/s pour 245 760, sur plus de 5 s (durée qui prouve une cadence).
+[[file]]
+name = "h264_level_fast"
+file = "h264_level_fast.ts"
+codec = "h264"
+profile = "High"
+size = "1920x1080"
+fps = 50
+frames = 260
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop"]
+big = false
+bitrate = "2M"
+level = "4.0"
+
+[[file.conf_expect]]
+id = "vid-level-rate"
+frame = 0
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# 2160p50 déclaré 5.0 (`general_level_idc` 153 porté à 150) : 414 720 000 échantillons/s pour 267 386 880, sur
+# plus de 5 s.
+[[file]]
+name = "hevc_level_fast"
+file = "hevc_level_fast.ts"
+codec = "hevc"
+profile = "Main"
+size = "3840x2160"
+fps = 50
+frames = 260
+gop = 10
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "conf_edit"]
+big = false
+bitrate = "4M"
+
+[[file.conf_expect]]
+id = "vid-level-rate"
+frame = 0
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# CABAC en Baseline : flux Main (sans B ni prédiction pondérée) à `profile_idc` 66, drapeaux de contrainte à 0.
+[[file]]
+name = "h264_baseline_cabac"
+file = "h264_baseline_cabac.ts"
+codec = "h264"
+profile = "Baseline"
+size = "640x360"
+fps = 25
+frames = 50
+gop = 25
+bframes = 0
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "conf_edit"]
+big = false
+bitrate = "1M"
+
+[[file.conf_expect]]
+id = "vid-profile-tool"
+frame = 0
+field = "entropy_coding_mode_flag"
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# Transformée 8 x 8 en Main : SPS High réécrit en Main (77), PPS intact.
+[[file]]
+name = "h264_main_8x8"
+file = "h264_main_8x8.ts"
+codec = "h264"
+profile = "Main"
+size = "640x360"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "conf_edit"]
+big = false
+bitrate = "1M"
+
+[[file.conf_expect]]
+id = "vid-profile-tool"
+frame = 0
+field = "transform_8x8_mode_flag"
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# 10 bits en Main : `general_profile_idc` 1 et compatibilité Main posés sur un flux Main 10.
+[[file]]
+name = "hevc_main_10bits"
+file = "hevc_main_10bits.ts"
+codec = "hevc"
+profile = "Main"
+size = "640x360"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "coded_10bit", "conf_edit"]
+big = false
+bitrate = "1M"
+
+[[file.conf_expect]]
+id = "vid-profile-tool"
+frame = 0
+field = "bit_depth_luma_minus8"
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# 1080 déclaré MP@ML : taille et échantillons par seconde au-delà du niveau (débit et VBV dans ses limites).
+[[file]]
+name = "mpeg2_ml_oversize"
+file = "mpeg2_ml_oversize.ts"
+codec = "mpeg2video"
+profile = "Main"
+size = "1920x1080"
+fps = 25
+frames = 26
+gop = 13
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "interlaced"]
+big = false
+
+[[file.conf_expect]]
+id = "vid-level-size"
+frame = 0
+
+[[file.conf_expect]]
+id = "vid-level-rate"
+frame = 0
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# `picture_coding_extension` retirée de l'image 5.
+[[file]]
+name = "mpeg2_no_picture_ext"
+file = "mpeg2_no_picture_ext.ts"
+codec = "mpeg2video"
+profile = "Main"
+size = "720x576"
+fps = 25
+frames = 26
+gop = 13
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "interlaced", "conf_edit"]
+big = false
+
+[[file.conf_expect]]
+id = "vid-order-mpeg2-extension"
+frame = 5
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# Aucun AUD.
+[[file]]
+name = "ts_no_aud"
+file = "ts_no_aud.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "conf_edit"]
+big = false
+bitrate = "1M"
+
+[[file.conf_expect]]
+id = "vid-sys-aud"
+count = 50
+frame = 0
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# `random_access_indicator` effacé (deux IDR).
+[[file]]
+name = "ts_no_rai"
+file = "ts_no_rai.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop"]
+big = false
+bitrate = "1M"
+
+[[file.inject]]
+op = "random_access_clear"
+pid = 0x0100
+
+[[file.conf_expect]]
+id = "vid-dvb-rap-indicator"
+count = 2
+frame = 0
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# Points d'accès toutes les 6 s (images 0, 150 et 300) : intervalle (5 s) et moyenne (2 s) dépassés.
+[[file]]
+name = "ts_rap_6s"
+file = "ts_rap_6s.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 325
+gop = 150
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop"]
+big = false
+bitrate = "300k"
+
+[[file.conf_expect]]
+id = "vid-dvb-rap-interval"
+count = 2
+
+[[file.conf_expect]]
+id = "vid-dvb-rap-mean"
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# Points d'accès toutes les 3 s : seule la moyenne (2 s) est dépassée.
+[[file]]
+name = "ts_rap_mean_3s"
+file = "ts_rap_mean_3s.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 250
+gop = 75
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop"]
+big = false
+bitrate = "300k"
+
+[[file.conf_expect]]
+id = "vid-dvb-rap-mean"
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# PTS de deux images voisines en présentation échangés, chacun restant au DTS ou après.
+[[file]]
+name = "h264_pts_swapped"
+file = "h264_pts_swapped.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "conf_edit", "pts_disorder"]
+big = false
+bitrate = "1M"
+
+[[file.conf_expect]]
+id = "vid-output-pts-order"
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# `pic_order_cnt_lsb` d'une image sans référence du 2e GOP égal à celui de l'image qui la précède en présentation.
+[[file]]
+name = "h264_dup_poc"
+file = "h264_dup_poc.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "conf_edit", "poc_disorder"]
+big = false
+bitrate = "1M"
+
+[[file.conf_expect]]
+id = "vid-output-duplicate-poc"
+frame = 28
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# IDR 25 : AUD après le SPS et le PPS. L'access unit a son AUD : `vid-sys-aud` n'est pas en cause.
+[[file]]
+name = "h264_aud_late"
+file = "h264_aud_late.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "conf_edit"]
+big = false
+bitrate = "1M"
+
+[[file.conf_expect]]
+id = "vid-order-aud"
+frame = 25
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# `end_of_seq` entre les deux slices de l'image 24, la dernière avant une IDR.
+[[file]]
+name = "h264_eos_middle"
+file = "h264_eos_middle.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "two_slices", "conf_edit"]
+big = false
+bitrate = "1M"
+
+[[file.conf_expect]]
+id = "vid-order-end"
+frame = 24
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# SEI suffixe (MD5) de l'image 5 placée avant sa slice ; celles des autres images sont à leur place.
+[[file]]
+name = "hevc_suffix_early"
+file = "hevc_suffix_early.ts"
+codec = "hevc"
+profile = "Main"
+size = "640x360"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "picture_hash", "conf_edit"]
+big = false
+bitrate = "1M"
+
+[[file.conf_expect]]
+id = "vid-order-suffix-early"
+frame = 5
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# Deux séquences saines, 720p puis 1080p (recette `size_change` : ES brut, numéro incrusté continu).
+[[file]]
+name = "h264_two_sequences"
+file = "h264_two_sequences.h264"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "closed_gop", "raw_es", "size_change"]
+big = false
+bitrate = "2M"
+second_size = "1920x1080"
+clean = true
+
+# `h264_level_rate` remultiplexé en MP4 sans réencodage.
+[[file]]
+name = "conf_level"
+file = "conf_level.mp4"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "bmff", "closed_gop"]
+big = false
+derived_from = "h264_level_rate"
+fingerprint = "fnv1a64:4378a7d6a084b687"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 50
+
+[[file.conf_expect]]
+id = "vid-level-hrd-rate"
+frame = 0
+
+# `conf_level` refragmenté sans réencodage (un fragment par GOP).
+[[file]]
+name = "conf_level_frag"
+file = "conf_level_frag.mp4"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["conf", "bmff", "fragmented", "closed_gop"]
+big = false
+derived_from = "conf_level"
+fingerprint = "fnv1a64:5ef2e2e5c039b016"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 50
+
+[[file.conf_expect]]
+id = "vid-level-hrd-rate"
+frame = 0

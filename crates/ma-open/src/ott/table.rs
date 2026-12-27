@@ -11,7 +11,7 @@
 //! illisibles). Les inits ont leurs propres clés dans le cache ([`Piece::key`]).
 
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ma_core::{Discontinuities, Family, Message, Param, Severity};
@@ -251,6 +251,8 @@ pub struct SegmentTable {
     cache: Arc<SegCache>,
     messages: Mutex<Vec<Message>>,
     cache_full_reported: AtomicBool,
+    /// Morceaux obtenus de leur source, donc pas du cache.
+    fetched: AtomicU64,
 }
 
 impl std::fmt::Debug for SegmentTable {
@@ -323,6 +325,7 @@ impl SegmentTable {
             cache,
             messages: Mutex::new(Vec::new()),
             cache_full_reported: AtomicBool::new(false),
+            fetched: AtomicU64::new(0),
         }
     }
 
@@ -521,6 +524,16 @@ impl SegmentTable {
             Piece::Seg(i) => self.state(i),
             Piece::Init(k) => self.init_states()[k as usize].clone(),
         }
+    }
+
+    /// Morceaux obtenus de leur source jusqu'ici (serveur, partage) : le nombre n'avance que si elle a
+    /// répondu, pas quand le cache suffit.
+    pub(crate) fn fetched(&self) -> u64 {
+        self.fetched.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn count_fetched(&self) {
+        self.fetched.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Morceau `p` lu (sauf s'il est déjà marqué absent).

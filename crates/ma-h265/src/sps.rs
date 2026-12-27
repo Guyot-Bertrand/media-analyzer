@@ -3,6 +3,7 @@
 
 use crate::vps::{OrderingNames, sub_layer_ordering};
 use crate::{Context, MAX_SPS, Sps, StRps, Unit, labels, nal, ptl, rules, sat8, vui};
+use ma_bits::labels::cropped_size;
 use ma_bits::{BitError, Recorder, Syntax};
 
 const SPS_ORDERING: OrderingNames = [
@@ -86,6 +87,9 @@ fn body<R: Recorder>(
             check_conf_win(s, sps);
         }
     }
+    if let Some((width, height)) = display_size(sps) {
+        s.interp(cropped_size(width, height));
+    }
     for (name, out) in [
         ("bit_depth_luma_minus8", &mut sps.bit_depth_luma),
         ("bit_depth_chroma_minus8", &mut sps.bit_depth_chroma),
@@ -101,11 +105,12 @@ fn body<R: Recorder>(
         return s.stop(&rules::SPS_POC_LSB_BITS, i64::from(lsb));
     }
     sps.log2_max_poc_lsb = sat8(lsb + 4);
-    let dpb = sub_layer_ordering(s, &SPS_ORDERING, msl)?;
-    // sps_max_dec_pic_buffering_minus1 ≤ MaxDpbSize − 1 ≤ 15 (§7.4.3.2.1, §A.4.2) : aucune
-    // règle ne le contrôle (il ne commande pas la syntaxe du SPS) ; la valeur gardée est
-    // ramenée à 16 pour la borne de num_long_term_pics.
-    sps.max_dec_pic_buffering = sat8(dpb.min(15) + 1);
+    let [dpb, reorder, latency] = sub_layer_ordering(s, &SPS_ORDERING, msl)?;
+    // sps_max_dec_pic_buffering_minus1 ≤ MaxDpbSize − 1 ≤ 15 (§7.4.3.2.1, §A.4.2) : une limite du
+    // niveau, jugée par `ma-conform` ; la valeur est gardée telle quelle.
+    sps.max_dec_pic_buffering = dpb.saturating_add(1);
+    sps.max_num_reorder = sat8(reorder);
+    sps.max_latency_increase_plus1 = latency;
     coding_blocks(s, sps, [width_at, height_at])?;
     if s.flag("scaling_list_enabled_flag")? && s.flag("sps_scaling_list_data_present_flag")? {
         scaling_list_data(s)?;
@@ -199,15 +204,32 @@ fn coding_blocks<R: Recorder>(
     Ok(())
 }
 
-/// Fenêtre de conformité plus grande que l'image (§7.4.3.2.1) : une faute au plus, sur
-/// `conf_win_bottom_offset`, `value` = somme des deux décalages fautifs.
-fn check_conf_win<R: Recorder>(s: &mut Syntax<'_, '_, R>, sps: &Sps) {
-    // SubWidthC et SubHeightC (table 6-1) ; 4:0:0 et plans séparés : 1 et 1.
-    let (sub_w, sub_h) = match (sps.chroma_format_idc, sps.separate_colour_plane) {
+/// `SubWidthC` et `SubHeightC` (table 6-1) ; 4:0:0 et plans séparés : 1 et 1.
+fn sub_sampling(sps: &Sps) -> (u64, u64) {
+    match (sps.chroma_format_idc, sps.separate_colour_plane) {
         (1, _) => (2, 2),
         (2, _) => (2, 1),
         _ => (1, 1),
-    };
+    }
+}
+
+/// Taille après la fenêtre de conformité ; `None` sans recadrage, ou si la fenêtre ne laisse
+/// rien de l'image.
+fn display_size(sps: &Sps) -> Option<(u64, u64)> {
+    if sps.conf_win == [0; 4] {
+        return None;
+    }
+    let (sub_w, sub_h) = sub_sampling(sps);
+    let [left, right, top, bottom] = sps.conf_win.map(u64::from);
+    let width = u64::from(sps.width).checked_sub(sub_w * (left + right))?;
+    let height = u64::from(sps.height).checked_sub(sub_h * (top + bottom))?;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+/// Fenêtre de conformité plus grande que l'image (§7.4.3.2.1) : une faute au plus, sur
+/// `conf_win_bottom_offset`, `value` = somme des deux décalages fautifs.
+fn check_conf_win<R: Recorder>(s: &mut Syntax<'_, '_, R>, sps: &Sps) {
+    let (sub_w, sub_h) = sub_sampling(sps);
     let [left, right, top, bottom] = sps.conf_win.map(u64::from);
     let sum = if sub_w * (left + right) >= u64::from(sps.width) {
         left + right

@@ -9,8 +9,10 @@
 use std::io;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use ma_core::{AuReadError, AuSource, Codec, FrameEntry, PtsOrder};
+use ma_es::ContainerHdr;
 use ma_io::{BlockCache, IoError, ReadAt, Source, SourceHealth};
 use ma_store::{ReadLane, StoreError};
 use ma_ts::{MAX_AU_BYTES, io_read_error, store_read_error};
@@ -72,9 +74,17 @@ impl BmffAuSource {
         offsets.into_iter()
     }
 
+    /// Métadonnées HDR et Dolby Vision que déclare l'entrée d'échantillon de `s`.
+    pub(crate) fn container_hdr(&self, s: &BmffSample) -> ContainerHdr {
+        self.conf_for(s.entry())
+            .entry(s.entry())
+            .map(|e| e.hdr.clone())
+            .unwrap_or_default()
+    }
+
     /// Configuration qui connaît l'entrée `index` : celle de la source, sinon celle de l'index
     /// (entrées ajoutées par un nouvel init d'une variante après la création de la source).
-    fn conf_for(&self, index: u32) -> Arc<TrackConf> {
+    pub(super) fn conf_for(&self, index: u32) -> Arc<TrackConf> {
         if self.conf.entry(index).is_some() {
             return Arc::clone(&self.conf);
         }
@@ -105,6 +115,15 @@ impl BmffAuSource {
         self.health.revalidate(self.io.source())
     }
 
+    /// [`Self::check_file`] qu'on peut arrêter : `stop` levé, une source distante n'attend plus la
+    /// réponse.
+    ///
+    /// # Errors
+    /// Celles de [`Self::check_file`] ; `Cancelled`.
+    pub fn check_file_until(&self, stop: &AtomicBool) -> Result<(), IoError> {
+        self.health.revalidate_until(self.io.source(), stop)
+    }
+
     /// AU de l'échantillon `s` (détail déjà lu), comme `read_au` ; rend la plage de `buf`
     /// occupée par les jeux insérés.
     ///
@@ -122,7 +141,7 @@ impl BmffAuSource {
     }
 
     /// Échantillon lisible : ni marqué chiffré, ni d'une entrée chiffrée.
-    fn readable(&self, s: &BmffSample) -> Result<(), IoError> {
+    pub(super) fn readable(&self, s: &BmffSample) -> Result<(), IoError> {
         let conf = self.conf_for(s.entry());
         let entry_encrypted = conf.entry(s.entry()).is_some_and(|e| e.encrypted);
         if s.encrypted() || entry_encrypted {
@@ -151,10 +170,10 @@ impl BmffAuSource {
     }
 
     /// Octets bruts de l'échantillon par `reader` (lecteur des passes de fond), même contrôle de
-    /// l'état du fichier ; puis conversion.
+    /// l'état du fichier (`stop` l'arrête) ; puis conversion.
     pub(crate) fn read_background(
         &self,
-        reader: &dyn ReadAt,
+        (reader, stop): (&dyn ReadAt, &AtomicBool),
         s: &BmffSample,
         buf: &mut Vec<u8>,
     ) -> Result<Option<Range<usize>>, IoError> {
@@ -163,7 +182,7 @@ impl BmffAuSource {
         self.check_sample(s)?;
         let mut raw = vec![0u8; sample_bytes(s)?];
         read_full(reader, s.offset, &mut raw).or_else(|e| {
-            self.check_file()?;
+            self.check_file_until(stop)?;
             self.check_sample(s)?;
             Err(e)
         })?;
@@ -195,10 +214,7 @@ impl BmffAuSource {
         )
         .map_err(|e| {
             buf.clear();
-            IoError::InvalidData(match e {
-                AnnexBError::TooLarge { .. } => AU_TOO_LARGE,
-                AnnexBError::BadLength { .. } | AnnexBError::BadLengthSize(_) => SAMPLE_INVALID,
-            })
+            convert_error(&e)
         })
     }
 
@@ -214,8 +230,16 @@ impl BmffAuSource {
     }
 }
 
+/// Échantillon que la conversion refuse.
+pub(super) fn convert_error(e: &AnnexBError) -> IoError {
+    IoError::InvalidData(match e {
+        AnnexBError::TooLarge { .. } => AU_TOO_LARGE,
+        AnnexBError::BadLength { .. } | AnnexBError::BadLengthSize(_) => SAMPLE_INVALID,
+    })
+}
+
 /// Taille de l'échantillon en mémoire, bornée à `MAX_AU_BYTES`.
-fn sample_bytes(s: &BmffSample) -> Result<usize, IoError> {
+pub(super) fn sample_bytes(s: &BmffSample) -> Result<usize, IoError> {
     usize::try_from(s.size)
         .ok()
         .filter(|&n| n <= MAX_AU_BYTES)

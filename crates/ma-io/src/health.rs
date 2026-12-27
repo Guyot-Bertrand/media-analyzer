@@ -60,7 +60,19 @@ impl SourceHealth {
     /// # Errors
     /// `Modified`, ou l'erreur du contrôle autre qu'une troncature.
     pub fn revalidate(&self, src: &Source) -> Result<(), IoError> {
-        match src.check_unchanged() {
+        self.record(src.check_unchanged())
+    }
+
+    /// [`SourceHealth::revalidate`] qu'on peut arrêter.
+    ///
+    /// # Errors
+    /// Celles de [`SourceHealth::revalidate`] ; `Cancelled` si `stop` est levé.
+    pub fn revalidate_until(&self, src: &Source, stop: &AtomicBool) -> Result<(), IoError> {
+        self.record(src.check_unchanged_until(stop))
+    }
+
+    fn record(&self, checked: Result<(), IoError>) -> Result<(), IoError> {
+        match checked {
             Err(IoError::Modified) => {
                 self.modified.store(true, Ordering::Relaxed);
                 Err(IoError::Modified)

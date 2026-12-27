@@ -605,9 +605,12 @@ fn report_filters_by_manifest_line() {
         // Nom de la playlist : celui de l'interface (hauteur de la variante).
         format!("Filter: line {} of 1080p", pos.line)
     );
-    // Cinq lignes d'en-tête (variante en TS : heure d'arrivée), une vide, les titres, puis les
-    // messages.
-    assert_eq!(lines.len(), 7 + want.len(), "{out}");
+    // Cinq lignes d'en-tête (variante en TS : heure d'arrivée), l'état du contrôle s'il n'est pas fini, une
+    // vide, les titres, puis les messages.
+    let check = lines
+        .iter()
+        .any(|l| l.starts_with("Video conformance check"));
+    assert_eq!(lines.len(), 7 + usize::from(check) + want.len(), "{out}");
 }
 
 /// Sourdine sous le filtre par ligne (Tâche 17c, correction 1) : le 2e `EXTINF` trop long dépasse

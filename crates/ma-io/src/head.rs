@@ -4,6 +4,7 @@
 
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use crate::{FileSource, IoError, Locality, ReadAt};
 
@@ -14,6 +15,12 @@ pub trait SourceImpl: ReadAt + std::fmt::Debug {
     /// Contrôle que la ressource n'a pas changé depuis l'ouverture (mêmes règles que
     /// [`FileSource::check_unchanged`] : `Truncated`, `Modified`, ou l'erreur du transport).
     fn check_unchanged(&self) -> Result<(), IoError>;
+
+    /// [`SourceImpl::check_unchanged`] qu'on peut arrêter (voir [`ReadAt::read_until`]).
+    fn check_unchanged_until(&self, stop: &AtomicBool) -> Result<(), IoError> {
+        let _ = stop;
+        self.check_unchanged()
+    }
 
     /// Localité de la ressource (lecture anticipée, cache).
     fn locality(&self) -> Locality;
@@ -75,6 +82,17 @@ impl Source {
         }
     }
 
+    /// Voir [`SourceImpl::check_unchanged_until`].
+    ///
+    /// # Errors
+    /// Celles de [`Source::check_unchanged`] ; `Cancelled` si `stop` est levé.
+    pub fn check_unchanged_until(&self, stop: &AtomicBool) -> Result<(), IoError> {
+        match self {
+            Source::File(f) => f.check_unchanged(),
+            Source::Http(s) | Source::Segmented(s) => s.check_unchanged_until(stop),
+        }
+    }
+
     #[must_use]
     pub fn locality(&self) -> Locality {
         match self {
@@ -133,6 +151,18 @@ impl ReadAt for Source {
         match self {
             Source::File(f) => f.read_at(offset, buf),
             Source::Http(s) | Source::Segmented(s) => s.read_at(offset, buf),
+        }
+    }
+
+    fn read_until(
+        &self,
+        offset: u64,
+        buf: &mut [u8],
+        stop: &Arc<AtomicBool>,
+    ) -> Result<usize, IoError> {
+        match self {
+            Source::File(f) => f.read_at(offset, buf),
+            Source::Http(s) | Source::Segmented(s) => s.read_until(offset, buf, stop),
         }
     }
 

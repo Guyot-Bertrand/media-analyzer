@@ -39,7 +39,7 @@ pub use clock::ArrivalClock;
 pub use epochs::{Epoch, Epochs};
 pub use es_read::{EsMap, read_es};
 pub use events::{ID3_SCHEME, LONG_SECTION, MAX_TS_EVENTS, SCTE35_SCHEME, id3_frames};
-pub use file::TsFile;
+pub use file::{TsFile, TsSources};
 pub use index::{
     AuInfo, IndexError, IndexGenerations, IndexHandle, IndexMarks, IndexOptions, RECORD_BYTES,
     Segment, TsIndex, VideoIndex, index, spawn_index, spawn_index_observed,
@@ -64,7 +64,8 @@ pub use source::{TsAuSource, io_read_error, store_read_error};
 pub use structure::{EsInfo, Program, StructureBuilder, TsStructure};
 pub use syntax::{BytePos, MAX_PENDING_EVENTS, SyntaxEvents};
 pub use tables::{
-    AudioKind, Descriptor, Pat, Pmt, PmtStream, Sdt, SdtService, StreamKind, dvb_string, is_id3,
-    parse_pat, parse_pmt, parse_sdt, stream_kind,
+    AudioKind, Descriptor, Pat, Pmt, PmtStream, Sdt, SdtService, StreamKind, avc_descriptor,
+    dovi_descriptor, dvb_string, hevc_descriptor, is_id3, parse_pat, parse_pmt, parse_sdt,
+    stream_kind, video_descriptors,
 };
 pub use tracks::{MARGIN_TICKS, MAX_SEGMENTS_PER_TRACK, stream_unit};

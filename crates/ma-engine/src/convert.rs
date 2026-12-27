@@ -353,7 +353,7 @@ pub(crate) fn frame_entry(e: FrameEntry) -> FrameEntryView {
     }
 }
 
-fn ratio(r: Ratio) -> RatioView {
+pub(crate) fn ratio(r: Ratio) -> RatioView {
     RatioView {
         num: r.num,
         den: r.den,
@@ -854,19 +854,19 @@ fn occurrence(o: OccurrencePos, frame: Option<FrameRef>) -> OccurrenceRef {
     }
 }
 
-/// Résumé d'un (indicateur, PID) ; `frame` situe l'image d'une occurrence, `decode_idx` de la
-/// vidéo de référence du programme où l'analyse l'a cherchée (`report::Locator::occurrence`).
+/// Résumé d'un (indicateur, PID) ; `frame` situe l'image d'une occurrence
+/// (`report::Locator::occurrence`).
 pub(crate) fn summary_row(
     r: &TrSummaryRow,
-    frame: &mut dyn FnMut(Option<u16>, Option<u32>) -> Option<FrameRef>,
-) -> SummaryRow {
-    SummaryRow {
+    frame: &mut dyn FnMut(&OccurrencePos) -> Result<Option<FrameRef>, ApiError>,
+) -> Result<SummaryRow, ApiError> {
+    Ok(SummaryRow {
         indicator: TrIndicatorCode::of(r.indicator),
         pid: r.pid,
         total: r.total,
-        first: occurrence(r.first, frame(r.first.program, r.first.decode_idx)),
-        last: occurrence(r.last, frame(r.last.program, r.last.decode_idx)),
-    }
+        first: occurrence(r.first, frame(&r.first)?),
+        last: occurrence(r.last, frame(&r.last)?),
+    })
 }
 
 pub(crate) fn pcr_row(r: &PcrInfoRow) -> PcrInfoRowView {
@@ -1393,7 +1393,7 @@ mod tests {
     fn labels_name_their_params_from_the_common_catalog() {
         let level = interp(Interp::Msg(Label {
             id: "syn-level",
-            args: [4, 1],
+            args: [4, 1, 0, 0],
         }));
         let InterpView::Msg { message } = level else {
             panic!("message attendu");
@@ -1409,7 +1409,7 @@ mod tests {
         // Interprétation propre à une norme, sans paramètre.
         let own = interp(Interp::Msg(Label {
             id: "syn-mpeg2-top-field",
-            args: [0, 0],
+            args: [0, 0, 0, 0],
         }));
         assert!(matches!(own, InterpView::Msg { message } if message.params.is_empty()));
         assert_eq!(

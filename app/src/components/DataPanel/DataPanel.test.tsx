@@ -6,9 +6,12 @@ import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/synt
 import { syntheticFrameItem, type SyntheticNav } from "../../test/fixtures/syntheticNav";
 import { renderWithApp } from "../../test/render";
 import type { RenderLocale } from "../../i18n/locale";
+import type { JSX } from "react";
+import { sheetFields } from "../../test/fixtures/engineSheets";
 import { formatInt } from "../../i18n/format";
 import type { AlignRuleName, TrackKindName, TrackUnitsView, UnitKindName } from "@contract";
 import { makeBundles } from "../../i18n/bundles";
+import { SheetProvider } from "../VideoSheet/SheetProvider";
 import { DataPanel } from "./DataPanel";
 
 // Rendus des lignes : l'infobulle de la clé est rendue avec sa ligne.
@@ -33,8 +36,8 @@ const UNIT_KINDS: Record<UnitKindName, true> = { audio_frame: true, pes: true, s
 /** Texte rendu, espaces insécables ramenées à l'espace simple. */
 const plain = (s: string | null | undefined): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
 
-function renderPanel(nav: SyntheticNav, presIdx = 12, locale: RenderLocale = "fr") {
-  return renderWithApp(<DataPanel />, {
+function renderPanel(nav: SyntheticNav, presIdx = 12, locale: RenderLocale = "fr", wrap: (panel: JSX.Element) => JSX.Element = (panel) => panel) {
+  return renderWithApp(wrap(<DataPanel />), {
     transport: nav.transport,
     locale,
     state: {
@@ -72,12 +75,41 @@ function keyTips(): string[] {
 }
 
 describe("data panel", () => {
+  test("profile_row_of_data_panel_opens_sheet", async () => {
+    covers("UI.SHEET.02");
+    const { store } = renderPanel(syntheticDataEngine());
+    await waitFor(() => expect(value("data-poc")).toBe("12"));
+    for (const [key, fact] of [
+      ["data-profile", "profile"],
+      ["data-level", "level"],
+    ] as const) {
+      fireEvent.click(within(row(key)).getByTestId("data-open-sheet"));
+      expect(store.getState().viewRequest?.tab).toBe("syntax");
+      expect(store.getState().sheetTarget?.fact).toBe(fact);
+    }
+    expect(within(row("data-codec")).queryByTestId("data-open-sheet")).toBeNull();
+  });
+
   let writeText: ReturnType<typeof vi.fn>;
   beforeEach(() => {
     writeText = vi.fn(() => Promise.resolve());
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
   });
   afterEach(() => vi.restoreAllMocks());
+
+  test("size and aspect of a stream coded in fields are said to be those of one field", async () => {
+    covers("DATA.SEQ.01");
+    const nav = syntheticDataEngine();
+    nav.transport
+      .on("video_sequences", (r) => ({ type: "ready", session: r.session, value: { video: r.video, sequences: [{ index: 0, first: 0, last: 24 }], truncated: false } }))
+      .on("video_sheet", (r) => ({ type: "ready", session: r.session, value: { ...sheetFields(), video: r.video } }));
+    renderPanel(nav, 12, "fr", (panel) => <SheetProvider>{panel}</SheetProvider>);
+    await waitFor(() => expect(value("data-resolution")).toMatch(/^\d+ × \d+ \(une trame\)$/));
+    expect(value("data-aspect")).toMatch(/DAR \d+:\d+ \(une trame\)$/);
+    // La mention n'est pas copiée avec la valeur.
+    fireEvent.click(within(screen.getAllByTestId("kv").find((el) => el.dataset["key"] === "data-resolution") as HTMLElement).getByTestId("kv-value"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/^\d+ × \d+$/)));
+  });
 
   test("copy icon puts the value in the clipboard and every key has a tooltip in both languages", async () => {
     covers("DATA.UI.01");

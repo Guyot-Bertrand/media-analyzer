@@ -4,8 +4,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
 /**
- * Hauteur visible de `scroller` (0 tant qu'il n'est pas monté). `onMeasure`, s'il est donné, est
- * appelé à chaque mesure avec la nouvelle hauteur (par exemple pour garder une ligne en vue).
+ * Hauteur visible de `scroller` (0 tant qu'il n'est pas monté, la dernière connue une fois replié). `onMeasure`, s'il est donné, est
+ * appelé à chaque nouvelle hauteur (par exemple pour garder une ligne en vue).
  */
 export function useViewport(scroller: HTMLElement | null, onMeasure?: (height: number) => void): number {
   const [viewport, setViewport] = useState(0);
@@ -15,8 +15,12 @@ export function useViewport(scroller: HTMLElement | null, onMeasure?: (height: n
   });
   useLayoutEffect(() => {
     if (scroller === null) return;
+    let last = 0;
     const measure = (): void => {
       const h = scroller.clientHeight;
+      // Vue repliée, puis rouverte à la même hauteur : rien n'a changé, le défilement reste.
+      if (h === 0 || h === last) return;
+      last = h;
       setViewport(h);
       listener.current?.(h);
     };

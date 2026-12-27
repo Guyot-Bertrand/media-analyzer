@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ma_bits::{End, UnitTree, Value, rbsp};
+use ma_core::facts::{FactId, FactUnit, HdrNature};
 use ma_core::{
     AuSource, BlockRun, Chroma, Codec, Family, Interp, Label, ParamKind, PicStructure, PictureType,
     PixelRect, PtsOrder, RapKind, Ratio, Scan, SeqInfo, SliceArea, SliceShape,
@@ -21,6 +22,9 @@ use ma_open::{
 use ma_store::{
     MessageFilter, PageFrom, ReadLane, RunKind, RunStatus, Store, StoreError, StoreOptions,
     Workspace, WriterHold,
+};
+use ma_testkit::bmff::{
+    BoxBuf, Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, build, es_samples,
 };
 use ma_testkit::{
     annexb_units, corpus_file, corpus_file_if_present, ffprobe_video_stream, parse_trace,
@@ -479,6 +483,40 @@ mod avc {
         w.ue(1);
         w.u(16, 0xA5A5);
         nal(if idr { 0x65 } else { 0x41 }, w)
+    }
+
+    /// SPS `id` Main minimal de `width_mbs` × 8 macroblocs, lu par [`slice_pps`].
+    pub fn sps_id(id: u32, width_mbs: u32) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.u(24, 0x4D_00_28); // Main, niveau 4
+        w.ue(id);
+        w.ue(0); // log2_max_frame_num_minus4
+        w.ue(0); // pic_order_cnt_type
+        w.ue(2); // log2_max_pic_order_cnt_lsb_minus4
+        w.ue(1);
+        w.u(1, 0);
+        w.ue(width_mbs - 1);
+        w.ue(7);
+        w.u(2, 0b11); // frame_mbs_only_flag, direct_8x8_inference_flag
+        w.u(2, 0); // rognage, VUI
+        nal(0x67, w)
+    }
+
+    /// PPS `id` du SPS `sps`, de QP initial 26 + `qp`.
+    pub fn pps_id(id: u32, sps: u32, qp: i32) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.ue(id);
+        w.ue(sps);
+        w.u(2, 0);
+        w.ue(0);
+        w.ue(0);
+        w.ue(0);
+        w.u(3, 0);
+        w.se(qp);
+        w.se(0);
+        w.se(0);
+        w.u(3, 0b100); // deblocking_filter_control_present_flag
+        nal(0x68, w)
     }
 
     /// SPS 0 entrelacé (PAFF : `frame_mbs_only_flag` = 0, sans MBAFF), Main, 20 × 8 unités
@@ -972,7 +1010,7 @@ fn data(syn: &SyntaxAccess, n: u32) -> FrameData {
 fn level(major: i64, minor: i64) -> Interp {
     Interp::Msg(Label {
         id: "syn-level",
-        args: [major, minor],
+        args: [major, minor, 0, 0],
     })
 }
 
@@ -987,6 +1025,8 @@ fn poc_order_equals_presentation_order_on_corpus() {
         .iter()
         .filter(|e| !e.big && Path::new(&e.file).extension().is_some_and(|x| x == "ts"))
         .filter(|e| matches!(e.codec.as_str(), "h264" | "hevc"))
+        // Fautifs par construction (M8e) : PTS échangés, POC en double.
+        .filter(|e| !e.has("pts_disorder") && !e.has("poc_disorder"))
         .map(|e| e.name.clone())
         .collect();
     assert!(names.contains(&"hevc_720p_open_gop".to_owned()));
@@ -2927,4 +2967,539 @@ fn store_error_on_the_entry_detail_stays_a_store_error() {
         matches!(read, Err(ma_core::AuReadError::Discarded)),
         "{read:?}"
     );
+}
+
+// ------------------------------------------------------------ Colonne d'interprétation
+
+/// Champs à valeur énumérée des trois normes (VUI, SEI, en-têtes), et champs dérivés écrits
+/// avec leur unité : tous doivent avoir une interprétation là où ils sont lus.
+const NAMED_FIELDS: [&str; 33] = [
+    "nal_unit_type",
+    "last_payload_type_byte",
+    "aspect_ratio_idc",
+    "video_format",
+    "colour_primaries",
+    "transfer_characteristics",
+    "matrix_coefficients",
+    "matrix_coeffs",
+    "chroma_sample_loc_type_top_field",
+    "chroma_sample_loc_type_bottom_field",
+    "chroma_format_idc",
+    "pic_struct",
+    "source_scan_type",
+    "ct_type",
+    "counting_type",
+    "hash_type",
+    "preferred_transfer_characteristics",
+    "active_format",
+    "cc_type",
+    "display_primaries_x",
+    "display_primaries_y",
+    "white_point_x",
+    "white_point_y",
+    "max_display_mastering_luminance",
+    "min_display_mastering_luminance",
+    "max_content_light_level",
+    "max_pic_average_light_level",
+    "aspect_ratio_information",
+    "frame_rate_code",
+    "profile_and_level_indication",
+    "chroma_format",
+    "picture_structure",
+    "picture_coding_type",
+];
+
+#[ma_trace::covers("SYN.INTERP.01")]
+#[test]
+fn every_enumerated_field_named() {
+    for (name, expected) in [
+        (
+            "hevc_hdr10",
+            &[
+                "colour_primaries",
+                "transfer_characteristics",
+                "matrix_coeffs",
+                "max_display_mastering_luminance",
+                "max_content_light_level",
+            ][..],
+        ),
+        ("h264_1080i_mbaff", &["pic_struct"][..]),
+        (
+            "mpeg2_576i_closed",
+            &[
+                "aspect_ratio_information",
+                "profile_and_level_indication",
+                "picture_structure",
+            ][..],
+        ),
+    ] {
+        let (_media, syn) = opened(name);
+        let mut seen = std::collections::BTreeSet::new();
+        for n in 0..30 {
+            let f = frame(&syn, n);
+            let trees = f
+                .syntax
+                .active
+                .iter()
+                .flat_map(|a| &a.trees)
+                .chain(f.syntax.units.iter().map(|u| &u.tree));
+            for node in trees.flat_map(|t| &t.nodes) {
+                if node.value.is_none() || !NAMED_FIELDS.contains(&node.name) {
+                    continue;
+                }
+                assert!(
+                    node.interp.is_some(),
+                    "{name}, image {n} : {} sans interprétation",
+                    node.name
+                );
+                seen.insert(node.name);
+            }
+        }
+        for field in expected {
+            assert!(seen.contains(field), "{name} : {field} non lu ({seen:?})");
+        }
+    }
+}
+
+// --- Séquences et faits (M8e, T5) --------------------------------------------------------
+
+/// Bornes (1re et dernière image) des séquences, rangs vérifiés.
+fn ranges(syn: &SyntaxAccess) -> Vec<(u32, u32)> {
+    let s = syn.sequences(&|| false).unwrap();
+    assert!(!s.truncated);
+    s.list
+        .iter()
+        .enumerate()
+        .map(|(i, q)| {
+            assert_eq!(q.index as usize, i);
+            (q.first, q.last)
+        })
+        .collect()
+}
+
+/// Ouvre un ES H.264 fait des images `images`, chacune ses unités.
+fn avc_images(dir: &tempfile::TempDir, images: &[Vec<Vec<u8>>]) -> (EsFile, SyntaxAccess) {
+    let data = avc::es(&images.concat());
+    let (f, syn) = es_file(&write_temp(dir, "seq.h264", &data), Codec::H264);
+    assert_eq!(syn.stats().unwrap().frames as usize, images.len());
+    (f, syn)
+}
+
+/// PPS 0 et 1 cités tour à tour, puis PPS 0 redéfini à chaque IDR : une seule séquence.
+#[ma_trace::covers("SHEET.SEQ.01")]
+#[test]
+fn alternating_pps_single_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut images = vec![vec![
+        avc::sps_id(0, 20),
+        avc::pps_id(0, 0, 0),
+        avc::pps_id(1, 0, 3),
+        avc::slice_pps(true, 0, 0, 0),
+    ]];
+    images.extend((1..10).map(|i| vec![avc::slice_pps(false, i, 0, u32::from(i % 2 == 1))]));
+    images.extend((1..5).map(|q| vec![avc::pps_id(0, 0, q), avc::slice_pps(true, 0, 0, 0)]));
+    let (_f, syn) = avc_images(&dir, &images);
+    let reads = syn.au_reads();
+    assert_eq!(ranges(&syn), [(0, 13)]);
+    assert_eq!(syn.au_reads(), reads, "les jeux en base suffisent");
+}
+
+/// SPS répété à l'identique à chaque IDR : une séquence. Le corpus à une séquence en rend une.
+#[ma_trace::covers("SHEET.SEQ.01")]
+#[test]
+fn repeated_sps_single_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = avc::stream(30, |i| match i % 10 {
+        0 => vec![avc::sps(77, 1, 20, 15, 0), avc::pps(None)],
+        _ => vec![],
+    });
+    let (_f, syn) = es_file(&write_temp(&dir, "rep.h264", &data), Codec::H264);
+    assert_eq!(ranges(&syn), [(0, 29)]);
+    for name in ["es_hevc", "es_mpeg2", "h264_720p_closed", "mp4_hevc"] {
+        let (_m, syn) = opened(name);
+        let frames = syn.stats().unwrap().frames;
+        assert_eq!(ranges(&syn), [(0, frames - 1)], "{name}");
+    }
+}
+
+/// Deux séquences : bornes là où la taille des images change, faits de chacune.
+#[ma_trace::covers("SHEET.SEQ.01", "SHEET.FACT.01")]
+#[test]
+fn two_sequences_ranges() {
+    for name in ["h264_two_sequences", "h264_size_change"] {
+        let (_m, syn) = opened(name);
+        let frames = syn.stats().unwrap().frames;
+        let size = |n| {
+            let s = data(&syn, n).seq.unwrap();
+            (s.width, s.height)
+        };
+        let sizes: Vec<_> = (0..frames).map(size).collect();
+        let cut = (1..frames)
+            .find(|&n| sizes[n as usize] != sizes[n as usize - 1])
+            .unwrap();
+        assert_eq!(ranges(&syn), [(0, cut - 1), (cut, frames - 1)], "{name}");
+        for (seq, at) in [(0, 0), (1, cut)] {
+            let f = syn.facts(seq, &|| false).unwrap().expect("faits");
+            assert_eq!(Some(f.seq), data(&syn, at).seq, "{name}, séquence {seq}");
+        }
+        assert!(matches!(
+            syn.facts(2, &|| false),
+            Err(SyntaxError::UnknownFrame)
+        ));
+    }
+}
+
+/// Deux SPS d'identifiants différents : le SPS actif est celui que cite la 1re tranche, même
+/// quand aucun jeu n'est renvoyé.
+#[ma_trace::covers("SHEET.SEQ.01")]
+#[test]
+fn active_sps_follows_the_slice() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut images = vec![vec![
+        avc::sps_id(0, 20),
+        avc::sps_id(1, 40),
+        avc::pps_id(0, 0, 0),
+        avc::pps_id(1, 1, 0),
+        avc::slice_pps(true, 0, 0, 0),
+    ]];
+    // IDR à 5 (SPS 1), 10 (SPS 1), 15 (SPS 0) ; le SPS 1 est redéfini à 17, sans être actif avant 20.
+    for i in 1..25u64 {
+        let pps = u32::from((5..15).contains(&i) || i >= 20);
+        let slice = avc::slice_pps(i % 5 == 0, i % 5, 0, pps);
+        images.push(if i == 17 {
+            vec![avc::sps_id(1, 60), slice]
+        } else {
+            vec![slice]
+        });
+    }
+    let (_f, syn) = avc_images(&dir, &images);
+    assert_eq!(ranges(&syn), [(0, 4), (5, 14), (15, 19), (20, 24)]);
+    let width = |s| syn.facts(s, &|| false).unwrap().unwrap().seq.width;
+    assert_eq!([0, 1, 2, 3].map(width), [320, 640, 320, 960]);
+    // Résultat gardé : aucune entrée relue.
+    let reads = syn.au_reads();
+    assert_eq!(ranges(&syn).len(), 4);
+    assert_eq!(syn.au_reads(), reads);
+}
+
+/// Au-delà de `MAX_SEQUENCES`, la dernière séquence absorbe le reste et la coupe est dite ;
+/// l'annulation rend la main.
+#[ma_trace::covers("SHEET.SEQ.01")]
+#[test]
+fn sequences_are_bounded_and_cancellable() {
+    let max = u32::try_from(ma_core::facts::MAX_SEQUENCES).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for (n, truncated) in [(max, false), (max + 50, true)] {
+        let images: Vec<_> = (0..n)
+            .map(|i| {
+                vec![
+                    avc::sps_id(0, 20 + i % 2),
+                    avc::pps_id(0, 0, 0),
+                    avc::slice(true, 0, 0),
+                ]
+            })
+            .collect();
+        let (_f, syn) = avc_images(&dir, &images);
+        let calls = std::cell::Cell::new(0);
+        let late = || {
+            calls.set(calls.get() + 1);
+            calls.get() > 3
+        };
+        assert!(matches!(syn.sequences(&late), Err(SyntaxError::Cancelled)));
+        let s = syn.sequences(&|| false).unwrap();
+        assert_eq!((s.list.len(), s.truncated), (max as usize, truncated));
+        let last = s.list.last().unwrap();
+        assert_eq!((last.first, last.last), (max - 1, n - 1));
+    }
+}
+
+/// Images d'avant le 1er SPS : d'aucune séquence.
+#[ma_trace::covers("SHEET.SEQ.01")]
+#[test]
+fn images_before_the_first_sps_have_no_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut images: Vec<_> = (1..4).map(|i| vec![avc::slice(false, i, 0)]).collect();
+    images.push(vec![
+        avc::sps_id(0, 20),
+        avc::pps_id(0, 0, 0),
+        avc::slice(true, 0, 0),
+    ]);
+    images.push(vec![avc::slice(false, 1, 0)]);
+    let (_f, syn) = avc_images(&dir, &images);
+    assert_eq!(ranges(&syn), [(3, 4)]);
+    let (_f, syn) = avc_images(&dir, &images[..3]);
+    assert_eq!(ranges(&syn), []);
+}
+
+/// ES brut HEVC codé en trames : une entrée par trame, 50 par seconde ; la durée n'est pas
+/// doublée par la cadence affichée (25).
+#[ma_trace::covers("SYN.HEVC.FIELD.01")]
+#[test]
+fn hevc_field_es_duration() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, per_second) in [
+        ("hevc_interlaced_fields", 50),
+        ("hevc_interlaced_frames", 25),
+    ] {
+        let es = ma_testkit::ffmpeg_es(&corpus_file(name));
+        let (_f, syn) = es_file(&write_temp(&dir, "i.hevc", &es), Codec::Hevc);
+        let stats = syn.stats().unwrap();
+        let want = i64::from(stats.frames) * 90_000 / per_second;
+        assert_eq!(stats.duration, Some(want), "{name}");
+        let f = syn.facts(0, &|| false).unwrap().unwrap();
+        assert_eq!(ratio(f.seq.frame_rate), Some((25, 1)), "{name}");
+        // Même durée que le TS, dont les PTS sont ceux du flux.
+        let (_m, ts) = opened(name);
+        assert_eq!(ts.stats().unwrap().duration, Some(want), "{name}");
+    }
+}
+
+#[ma_trace::covers("SYN.INTERP.01")]
+#[test]
+fn cropped_size_only_when_cropping() {
+    for (name, expected) in [
+        ("h264_720p_closed", None),
+        ("hevc_hdr10", None),
+        ("h264_1080p_crop_top", Some([1920, 1080, 0, 0])),
+    ] {
+        let (_media, syn) = opened(name);
+        let f = frame(&syn, 0);
+        let found: Vec<[i64; 4]> = f
+            .syntax
+            .active
+            .iter()
+            .flat_map(|a| &a.trees)
+            .flat_map(|t| &t.nodes)
+            .filter_map(|n| match n.interp? {
+                Interp::Msg(l) if l.id == "syn-cropped-size" => Some(l.args),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, Vec::from_iter(expected), "{name}");
+    }
+}
+
+/// MP4 d'une piste HEVC de 25 images par seconde, dans l'entrée `entry`.
+fn hevc_mp4(entry: SampleEntrySpec, samples: Vec<SampleSpec>) -> Vec<u8> {
+    build(&Mp4Spec {
+        ftyp: Some((*b"isom", vec![*b"isom", *b"hvc1"])),
+        movie_timescale: 1000,
+        tracks: vec![TrackSpec {
+            track_id: 1,
+            handler: *b"vide",
+            timescale: 90_000,
+            language: *b"und",
+            entries: vec![entry],
+            samples,
+            edits: Vec::new(),
+            length_size: 4,
+        }],
+        layout: Layout::MoovFirst,
+        co64: false,
+        stz2: false,
+        emsg: Vec::new(),
+        pssh: Vec::new(),
+    })
+}
+
+/// Métadonnées HDR d'un MP4 : une vidéo PQ dont les images ne portent aucun SEI est HDR10 si son
+/// `hvcC` ou ses boîtes `mdcv` et `clli` le disent, Dolby Vision si sa boîte `dvcC` le dit.
+#[ma_trace::covers("SHEET.HDR.01", "SHEET.FACT.01")]
+#[test]
+fn mp4_container_hdr_reaches_the_facts() {
+    let dir = tempfile::tempdir().unwrap();
+    let es = ma_testkit::ffmpeg_es(&corpus_file("hevc_pq_bare"));
+    let (config, samples) = es_samples(&es, Codec::Hevc, 4, 3600);
+    let facts = |config: Vec<u8>, extra: Vec<(&[u8; 4], Vec<u8>)>| {
+        let entry = SampleEntrySpec::With {
+            inner: Box::new(SampleEntrySpec::Hvc {
+                config,
+                width: 1280,
+                height: 720,
+            }),
+            extra: extra
+                .into_iter()
+                .map(|(kind, body)| {
+                    let mut b = BoxBuf::new(*kind);
+                    b.bytes(&body);
+                    b.finish()
+                })
+                .collect(),
+        };
+        let path = write_temp(&dir, "hdr.mp4", &hevc_mp4(entry, samples.clone()));
+        let (m, syn) = opened_path(&path, Duration::from_secs(60));
+        let f = syn.facts(0, &|| false).unwrap().unwrap();
+        m.close();
+        let light = f.content_light.map(|c| (c.max_cll, c.max_fall));
+        let source = f.source(FactId::ContentLight).map(|s| s.unit);
+        assert_eq!(f.random_access, None);
+        (f.hdr.unwrap(), f.mastering.is_some(), light, source)
+    };
+    assert_eq!(
+        facts(config.clone(), vec![]),
+        (HdrNature::Pq, false, None, None)
+    );
+    // Boîtes : volume de mastering (24 octets), niveaux de lumière.
+    let boxes = vec![(b"mdcv", vec![1; 24]), (b"clli", vec![1, 0xF4, 0, 200])];
+    let light = Some((500, 200));
+    assert_eq!(
+        facts(config.clone(), boxes.clone()),
+        (HdrNature::Hdr10, true, light, Some(FactUnit::Container))
+    );
+    // `hvcC` avec un tableau de SEI préfixes (niveaux de lumière) : avant les boîtes.
+    let sei = [39 << 1, 1, 144, 4, 3, 0xE8, 1, 0x90, 0x80];
+    let mut with_sei = config.clone();
+    with_sei[22] += 1;
+    with_sei.extend([0xA7, 0, 1, 0, u8::try_from(sei.len()).unwrap()]);
+    with_sei.extend(sei);
+    let light = Some((1000, 400));
+    assert_eq!(
+        facts(with_sei, boxes),
+        (HdrNature::Hdr10, true, light, Some(FactUnit::Sei(144)))
+    );
+    let dvcc = vec![1, 0, 8 << 1, 0x35, 0x10];
+    let dovi = HdrNature::DolbyVision { profile: Some(8) };
+    assert_eq!(facts(config, vec![(b"dvcC", dvcc)]).0, dovi);
+}
+
+/// TS : l'indicateur d'accès aléatoire de la 1re image et la configuration Dolby Vision de la PMT
+/// passent dans les faits ; une vidéo Dolby Vision déclarée en données privées (`stream_type`
+/// 0x06, sans couche de base compatible) est analysée en HEVC.
+#[ma_trace::covers("SHEET.FACT.01", "SYN.DOVI.01")]
+#[test]
+fn ts_declarations_reach_the_facts() {
+    use ma_ts::testutil::{descriptor, pmt, replace_psi};
+    let dir = tempfile::tempdir().unwrap();
+    let path = corpus_file("hevc_pq_bare");
+    let read = |path: &Path| {
+        let (m, syn) = opened_path(path, Duration::from_secs(60));
+        let f = syn.facts(0, &|| false).unwrap().unwrap();
+        let n = m.source(m.videos()[0].id).unwrap().len();
+        m.close();
+        (f.codec(), f.hdr.unwrap(), f.random_access, n)
+    };
+    let (codec, hdr, rai, n) = read(&path);
+    assert_eq!((codec, hdr, rai), (Codec::Hevc, HdrNature::Pq, Some(true)));
+    let st = TsAuSource::open(&path).unwrap().index().structure();
+    let p = &st.programs[0];
+    let pid = p.streams[0].pid;
+    let ts = std::fs::read(&path).unwrap();
+    let with = |stream_type, desc: &[u8]| {
+        let section = pmt(p.number, 1, pid, &[], &[(stream_type, pid, desc)]);
+        let data = replace_psi(&ts, p.pmt_pid, &[section]).unwrap();
+        read(&write_temp(&dir, "dovi.ts", &data))
+    };
+    let dovi = |profile| HdrNature::DolbyVision {
+        profile: Some(profile),
+    };
+    let config = |profile: u8, compat| descriptor(0xB0, &[1, 0, profile << 1, 0x35, compat]);
+    let want = |profile| (Codec::Hevc, dovi(profile), Some(true), n);
+    assert_eq!(with(0x24, &config(8, 0x1F)), want(8));
+    let private = [descriptor(0x05, b"DOVI"), config(5, 0x0F)].concat();
+    assert_eq!(with(0x06, &private), want(5));
+}
+
+/// Points de reprise HEVC d'un ES brut et d'un MP4 : même fenêtre (24 images) que celle du TS.
+#[ma_trace::covers("SYN.HEVC.RECOVERY.01")]
+#[test]
+fn hevc_recovery_in_es_and_mp4() {
+    let dir = tempfile::tempdir().unwrap();
+    let es = ma_testkit::ffmpeg_es(&corpus_file("hevc_recovery"));
+    let (config, samples) = es_samples(&es, Codec::Hevc, 4, 3600);
+    let entry = SampleEntrySpec::Hvc {
+        config,
+        width: 640,
+        height: 360,
+    };
+    let es_path = write_temp(&dir, "r.hevc", &es);
+    let mp4_path = write_temp(&dir, "r.mp4", &hevc_mp4(entry, samples));
+    for path in [es_path, mp4_path] {
+        let (m, _syn) = opened_path(&path, Duration::from_secs(60));
+        let au = m.source(m.videos()[0].id).unwrap();
+        assert_eq!(au.len(), 100);
+        let raps: Vec<(u32, RapKind)> = (0..100)
+            .map(|d| (d, au.entry(d).unwrap().rap))
+            .filter(|(_, r)| *r != RapKind::None)
+            .collect();
+        let recovery = RapKind::Recovery {
+            pres_span: 24,
+            broken_link: false,
+            exact: false,
+        };
+        assert_eq!(raps.len(), 4, "{}", path.display());
+        for (i, d) in [(1, 25), (2, 50), (3, 75)] {
+            assert_eq!(raps[i], (d, recovery), "{}", path.display());
+        }
+        m.close();
+    }
+}
+
+/// MP4 `hev1`, jeux du flux dans l'image 0 : ceux du `hvcC`, peut-être périmés, ne sont jamais
+/// écrits devant un point de reprise HEVC approché, qui se lit au milieu d'un décodage commencé
+/// plus tôt ; ils le sont devant un point exact, où le décodage peut démarrer.
+#[ma_trace::covers("SYN.HEVC.RECOVERY.01")]
+#[test]
+fn mp4_sets_are_inserted_only_at_an_exact_hevc_recovery_point() {
+    const SETS: [u8; 3] = [32, 33, 34];
+    let dir = tempfile::tempdir().unwrap();
+    let es = ma_testkit::ffmpeg_es(&corpus_file("hevc_recovery"));
+    let (config, mut samples) = es_samples(&es, Codec::Hevc, 4, 3600);
+    let mut head = Vec::new();
+    for (_, nal) in annexb_units(&es, true) {
+        if SETS.contains(&(nal[0] >> 1 & 0x3F)) && head.len() < 4096 {
+            head.extend(u32::try_from(nal.len()).unwrap().to_be_bytes());
+            head.extend_from_slice(nal);
+        }
+    }
+    assert!(head.len() > 3 * 4, "jeux absents du flux");
+    samples[0].data.splice(..0, head);
+    assert!(!samples[25].sync);
+    let sei = [39 << 1, 1, 6, 2, 0x06];
+    let read = |samples: Vec<SampleSpec>| {
+        let entry = SampleEntrySpec::Hvc {
+            config: config.clone(),
+            width: 640,
+            height: 360,
+        };
+        let mut mp4 = hevc_mp4(entry, samples);
+        for at in 0..mp4.len() - 4 {
+            if &mp4[at..at + 4] == b"hvc1" {
+                mp4[at..at + 4].copy_from_slice(b"hev1");
+            }
+        }
+        let (m, _syn) = opened_path(&write_temp(&dir, "hev1.mp4", &mp4), Duration::from_secs(60));
+        let au = m.source(m.videos()[0].id).unwrap();
+        let mut buf = Vec::new();
+        au.read_au(25, &mut buf).unwrap();
+        let sets: Vec<u8> = annexb_units(&buf, true)
+            .iter()
+            .map(|(_, nal)| nal[0] >> 1 & 0x3F)
+            .filter(|t| SETS.contains(t))
+            .collect();
+        let rap = au.entry(25).unwrap().rap;
+        m.close();
+        (rap, sets)
+    };
+    let recovery = |exact| RapKind::Recovery {
+        pres_span: 24,
+        broken_link: false,
+        exact,
+    };
+    assert_eq!(read(samples.clone()), (recovery(false), vec![]));
+    let data = &mut samples[25].data;
+    let at = data.windows(5).position(|w| w == sei).expect("SEI") + 5;
+    data[at] |= 0x10;
+    assert_eq!(read(samples), (recovery(true), SETS.to_vec()));
+}
+
+/// Fin de séquence d'un ES brut : celle de l'image qui la porte.
+#[test]
+fn es_ends_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let es = ma_testkit::ffmpeg_es(&corpus_file("h264_eos_middle"));
+    let (f, _syn) = es_file(&write_temp(&dir, "eos.h264", &es), Codec::H264);
+    let ends: Vec<u32> = (0..50)
+        .filter(|&d| f.index().au(d).unwrap().unwrap().ends.end_of_seq)
+        .collect();
+    assert_eq!(ends, [24]);
 }

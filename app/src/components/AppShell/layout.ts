@@ -1,7 +1,7 @@
 // Disposition des panneaux de l'écran principal (UI.LAYOUT.02, UI.LAYOUT.03) : tailles des
 // préférences (en % de leur groupe) et panneaux masqués, traduites en dispositions des deux groupes
 // redimensionnables (horizontal : structure, centre, données ; vertical : principal, rapport).
-import { DEFAULT_PREFS, type PanelHidden, type PanelLayout } from "../../store/prefs";
+import { DEFAULT_PREFS, type PanelChoices, type PanelHidden, type PanelLayout } from "../../store/prefs";
 
 export type PanelId = keyof PanelHidden;
 
@@ -14,6 +14,12 @@ export const PANEL_IDS: readonly PanelId[] = ["structure", "data", "report"];
  */
 export const NARROW_WIDTH = 1600;
 
+/**
+ * Hauteur de fenêtre (px) en deçà de laquelle l'onglet Syntaxe garde sa place pour la fiche : octets et
+ * rapport repliés au départ (décision du porteur, 2026-12-27).
+ */
+export const LOW_HEIGHT = 900;
+
 export interface GroupLayouts {
   horizontal: { structure: number; center: number; data: number };
   vertical: { main: number; report: number };
@@ -22,6 +28,20 @@ export interface GroupLayouts {
 /** Panneaux masqués par défaut : tous sur un écran étroit, aucun sinon. */
 export function defaultHidden(narrow: boolean): PanelHidden {
   return { structure: narrow, data: narrow, report: narrow };
+}
+
+/**
+ * Panneaux masqués montrés : pour chacun, le choix de l'utilisateur s'il en a fait un, sinon le défaut,
+ * qui replie aussi le rapport dans l'onglet Syntaxe d'une fenêtre basse.
+ */
+export function shownHidden(chosen: PanelChoices | null, tab: string | null, at: { narrow: boolean; low: boolean }): PanelHidden {
+  const base = defaultHidden(at.narrow);
+  return { ...base, ...(at.low && tab === "syntax" ? { report: true } : {}), ...chosen };
+}
+
+/** [`shownHidden`] pour la fenêtre telle qu'elle est (hors rendu). */
+export function hiddenNow(chosen: PanelChoices | null, tab: string | null): PanelHidden {
+  return shownHidden(chosen, tab, { narrow: window.innerWidth < NARROW_WIDTH, low: window.innerHeight < LOW_HEIGHT });
 }
 
 /**
@@ -72,23 +92,22 @@ const COLLAPSED = 0.5;
 /**
  * Préférences après un redimensionnement fait par l'utilisateur : un panneau ramené à rien est
  * masqué (sa taille précédente gardée), un panneau masqué rouvert par son séparateur est réaffiché.
+ * `shown` : panneaux masqués à l'écran ; seul un état changé par le geste devient un choix.
  */
 export function afterUserResize(
   layout: PanelLayout,
-  hidden: PanelHidden,
+  chosen: PanelChoices | null,
+  shown: PanelHidden,
   sizes: Partial<Record<PanelId, number>>,
-): { layout: PanelLayout; hidden: PanelHidden } {
+): { layout: PanelLayout; hidden: PanelChoices | null } {
   const nextLayout = { ...layout };
-  const nextHidden = { ...hidden };
+  let hidden = chosen;
   for (const id of PANEL_IDS) {
     const size = sizes[id];
     if (size === undefined) continue;
-    if (size < COLLAPSED) {
-      nextHidden[id] = true;
-    } else {
-      nextHidden[id] = false;
-      nextLayout[id] = round(size);
-    }
+    const folded = size < COLLAPSED;
+    if (!folded) nextLayout[id] = round(size);
+    if (folded !== shown[id]) hidden = { ...hidden, [id]: folded };
   }
-  return { layout: nextLayout, hidden: nextHidden };
+  return { layout: nextLayout, hidden };
 }

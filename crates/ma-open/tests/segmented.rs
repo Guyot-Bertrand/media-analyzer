@@ -813,6 +813,87 @@ fn stale_failure_cleared_when_segment_served() {
     assert_eq!(table.discontinuities().len(), 0);
 }
 
+/// Lecture arrêtable de 10 octets du segment 1, sur un fil ; rend l'arrêt et le résultat à venir.
+fn stoppable_read(
+    src: &Arc<SegmentedSource>,
+) -> (
+    Arc<AtomicBool>,
+    std::thread::JoinHandle<Result<Vec<u8>, IoError>>,
+) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (src, s) = (Arc::clone(src), Arc::clone(&stop));
+    let read = std::thread::spawn(move || {
+        let mut buf = vec![0u8; 10];
+        src.read_until(1200, &mut buf, &s).map(|_| buf)
+    });
+    (stop, read)
+}
+
+fn wait_gets(fx: &Fixture, path: &str, n: usize) {
+    let t0 = Instant::now();
+    while fx.gets(path) < n {
+        assert!(t0.elapsed() < Duration::from_secs(30), "requête attendue");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn assert_cancelled(r: &Result<Vec<u8>, IoError>) {
+    let kind = NetErrorKind::Cancelled;
+    assert!(
+        matches!(r, Err(IoError::Net { kind: k, .. }) if *k == kind),
+        "{r:?}"
+    );
+}
+
+/// Un segment que plus personne n'attend n'est plus téléchargé : la lecture suivante le redemande.
+/// Rien n'est retenu contre lui.
+#[ma_trace::covers("VCONF.RUN.02")]
+#[test]
+fn a_stopped_read_abandons_its_segment() {
+    let fx = Fixture::new();
+    let (src, _table) = fx.build(fx.plan()).unwrap();
+    let src = Arc::new(src);
+    fx.server.fault("/s1.ts", Fault::Hold);
+    let (stop, read) = stoppable_read(&src);
+    wait_gets(&fx, "/s1.ts", 1);
+    let t0 = Instant::now();
+    stop.store(true, Ordering::SeqCst);
+    assert_cancelled(&read.join().unwrap());
+    assert!(t0.elapsed() < Duration::from_millis(500));
+    assert_eq!(src.failed_segment_start(1200), None);
+    std::thread::sleep(Duration::from_millis(200));
+    let (_stop, read) = stoppable_read(&src);
+    wait_gets(&fx, "/s1.ts", 2);
+    fx.server.clear_faults("/s1.ts");
+    assert_eq!(read.join().unwrap().unwrap(), fx.data[1][200..210]);
+}
+
+/// La navigation attend le même segment : l'arrêt de la passe ne l'en prive pas.
+#[ma_trace::covers("VCONF.RUN.02")]
+#[test]
+fn a_stopped_read_leaves_the_others_theirs() {
+    let fx = Fixture::new();
+    let (src, _table) = fx.build(fx.plan()).unwrap();
+    let src = Arc::new(src);
+    fx.server.fault("/s1.ts", Fault::Hold);
+    let (stop, read) = stoppable_read(&src);
+    wait_gets(&fx, "/s1.ts", 1);
+    let nav = {
+        let src = Arc::clone(&src);
+        std::thread::spawn(move || {
+            let mut buf = vec![0u8; 10];
+            src.read_at(1300, &mut buf).map(|_| buf)
+        })
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    stop.store(true, Ordering::SeqCst);
+    assert_cancelled(&read.join().unwrap());
+    std::thread::sleep(Duration::from_millis(200));
+    fx.server.clear_faults("/s1.ts");
+    assert_eq!(nav.join().unwrap().unwrap(), fx.data[1][300..310]);
+    assert_eq!(fx.gets("/s1.ts"), 1);
+}
+
 // ------------------------------------------------------------------ sections d'initialisation
 
 /// Inits `/i0.mp4` (300 o) et `/i1.mp4` (200 o) : segments 0 et 1 sous l'init 0, 2 sous l'init 1.

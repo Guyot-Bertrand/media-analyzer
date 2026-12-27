@@ -25,7 +25,7 @@ use ma_open::ott::{
     NetResolver, OttManifest, open_manifest, probe_head,
 };
 use ma_open::{FsResolver, Location, Resolver};
-use ma_testkit::hls::{HlsFixture, HlsKeySpec, HlsSpec};
+use ma_testkit::hls::{HlsFixture, HlsKeySpec, HlsSpec, segment_from_picture};
 use ma_testkit::http::{Fault, TestServer};
 
 /// `CODECS` exact de `ts_ref` (HEVC Main 10, niveau 4).
@@ -455,6 +455,24 @@ fn segment_not_rap() {
     assert_eq!(
         with_id(&msgs, "hls-segment-not-rap")[0].severity,
         Severity::Error
+    );
+}
+
+/// Un point de reprise HEVC approché n'est pas un point d'accès : aucun décodage n'en part.
+#[ma_trace::covers("HLS.CHECK.08")]
+#[test]
+fn segment_starting_at_an_approximate_recovery_point() {
+    let e = env_spec(&clean_spec(1));
+    e.independent();
+    let approx = segment_from_picture("hevc_recovery", 25);
+    e.rewrite_bytes(&e.fx.segment(0, 2), &approx);
+    // Le segment 1 de `ts_ref` commence au milieu d'un GOP.
+    let msgs = messages(&e.run(&default_opts()));
+    assert_eq!(
+        places(&msgs, "hls-segment-not-rap"),
+        vec![(0, 1), (0, 2)],
+        "{:?}",
+        ids(&msgs)
     );
 }
 

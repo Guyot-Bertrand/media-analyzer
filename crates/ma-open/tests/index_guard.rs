@@ -175,15 +175,17 @@ impl Fnv {
 }
 
 /// Empreinte de `rap` : texte `Debug` d'avant M8-0 pour `broken_link == false` (la fixture reste
-/// valable), texte distinct sinon.
+/// valable), texte distinct sinon ; de même pour `exact == false` (M8e).
 fn rap(h: &mut Fnv, r: RapKind) {
     match r {
         RapKind::Recovery {
             pres_span,
             broken_link,
+            exact,
         } => h.debug(&format_args!(
-            "Recovery {{ pres_span: {pres_span} }}{}",
-            if broken_link { " broken_link" } else { "" }
+            "Recovery {{ pres_span: {pres_span} }}{}{}",
+            if broken_link { " broken_link" } else { "" },
+            if exact { "" } else { " approx" }
         )),
         other => h.debug(&other),
     }
@@ -436,8 +438,12 @@ fn guarded(e: &CorpusEntry) -> bool {
 #[test]
 fn bmff_entries_are_not_guarded() {
     let bmff: Vec<&CorpusEntry> = ma_testkit::all().iter().filter(|e| e.has("bmff")).collect();
-    // 17 entrées de M8b et sources propres de M8c, plus les fichiers de l'injecteur MP4 (M8c).
-    assert_eq!(bmff.iter().filter(|e| !e.has("mp4_injected")).count(), 17);
+    // 17 entrées de M8b et sources propres de M8c, 2 de M8e, plus les fichiers de l'injecteur MP4
+    // (M8c).
+    assert_eq!(
+        bmff.iter().filter(|e| !e.has("mp4_injected")).count(),
+        17 + 2
+    );
     assert_eq!(bmff.iter().filter(|e| e.has("mp4_injected")).count(), 67);
     assert!(bmff.iter().all(|e| !guarded(e)));
     assert!(
@@ -472,13 +478,18 @@ fn index_is_identical_to_c988648() {
     let text = std::fs::read_to_string(fixture_path()).expect("fixture de la garde absente");
     let old = parse(&text);
     // Un fichier du manifeste absent de la fixture n'est admis que s'il est fautif par
-    // construction (`syntax_error`, ajoutés après c988648), `big` non généré à l'époque, ou
+    // construction (`syntax_error`, ajoutés après c988648), du corpus de conformité (`conf`, M8e),
+    // `big` non généré à l'époque, ou
     // inscrit dans `ADDED_AFTER` (qui ne nomme que des fichiers absents de la fixture). Les
     // entrées ISO BMFF ne sont pas gardées ([`guarded`]).
     let added = |name: &str| ADDED_AFTER.iter().any(|(f, _)| *f == name);
     for e in ma_testkit::all().iter().filter(|e| guarded(e)) {
         assert!(
-            old.contains_key(&e.name) || e.has("syntax_error") || e.big || added(&e.name),
+            old.contains_key(&e.name)
+                || e.has("syntax_error")
+                || e.has("conf")
+                || e.big
+                || added(&e.name),
             "{} absent de la fixture : la régénérer sur c988648",
             e.name
         );

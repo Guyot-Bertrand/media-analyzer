@@ -100,7 +100,8 @@ pub(super) enum Kind {
     TrackIdBig,
     HlsCmaf,
     FragLone,
-    Long,
+    /// Source remultiplexée en MP4 sans réencodage (`mp4_long`, `conf_level`).
+    Remux,
     /// Sources propres de M8c (`mp4_decl`, `fmp4_decl`, `mp4_intra_refresh`, `mp4_open_gop`) :
     /// débits déclarés (`btrt`, `esds`) égaux aux débits mesurés ([`declare_rates`]).
     Decl,
@@ -117,14 +118,14 @@ pub(super) fn kind(e: &Entry) -> anyhow::Result<Kind> {
     Ok(match e.name.as_str() {
         "mp4_h264_aac" | "mp4_hevc" | "mp4_aac_ac3" | "mov_h264" => Kind::Encode,
         "mov_noftyp" => Kind::MovNoFtyp,
-        "fmp4_ref" => Kind::Fmp4Ref,
+        "fmp4_ref" | "conf_level_frag" => Kind::Fmp4Ref,
         "fmp4_emsg" => Kind::Fmp4Emsg,
         "fmp4_evte" => Kind::Fmp4Evte,
         "mp4_cenc" => Kind::Cenc,
         "mp4_trackid_big" => Kind::TrackIdBig,
         "hls_cmaf" => Kind::HlsCmaf,
         "frag_lone" => Kind::FragLone,
-        "mp4_long" => Kind::Long,
+        "mp4_long" | "conf_level" => Kind::Remux,
         "mp4_decl" | "fmp4_decl" | "mp4_intra_refresh" | "mp4_open_gop" => Kind::Decl,
         other => bail!("{other} : pas de recette ISO BMFF"),
     })
@@ -266,7 +267,7 @@ fn make(e: &Entry, part: &Path, entries: &[Entry], dir: &Path) -> anyhow::Result
             Ok(std::fs::write(part, b)?)
         }
         Kind::FragLone => make_frag_lone(e, part, entries, dir),
-        Kind::Long => run_tool(
+        Kind::Remux => run_tool(
             ffmpeg()
                 .arg("-i")
                 .arg(source_path(e, entries, dir)?)
@@ -838,7 +839,7 @@ pub(super) fn check(e: &Entry, path: &Path, dir: &Path) -> anyhow::Result<()> {
                 bail!("ftyp `qt  ` attendu");
             }
         }
-        Kind::Encode | Kind::TrackIdBig | Kind::Long => {
+        Kind::Encode | Kind::TrackIdBig | Kind::Remux => {
             if top.last() != Some(b"moov") {
                 bail!("moov attendu en fin (FFmpeg sans +faststart)");
             }

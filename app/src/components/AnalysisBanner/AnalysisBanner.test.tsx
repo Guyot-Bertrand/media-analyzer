@@ -1,8 +1,9 @@
-import type { Analyses, AnalysisKind, AnalysisStatus, ApiError, RunState, Session, StartAnalysisRequest } from "@contract";
+import type { Analyses, AnalysisKind, AnalysisStatus, AnalysisWait, ApiError, RunState, Session, StartAnalysisRequest } from "@contract";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
+import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
-import { SYNTHETIC_VIDEO, syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
+import { SYNTHETIC_VIDEO, syntheticReadySession, syntheticSettings, syntheticSettingsFor } from "../../test/fixtures/syntheticEngine";
 import { syntheticTrJob } from "../../test/fixtures/syntheticTransport";
 import { renderWithApp } from "../../test/render";
 import { AnalysisBanner } from "./AnalysisBanner";
@@ -55,7 +56,7 @@ describe("analysis banner", () => {
     const banner = await screen.findByTestId("analysis-banner");
     // Raison dite d'après les réglages (décodage matériel désactivé), jamais déduite.
     expect(plain(banner.textContent)).toContain("Décodage matériel désactivé");
-    expect(plain(banner.textContent)).toContain("À lancer : TR 101 290, débits, syntaxe");
+    expect(plain(banner.textContent)).toContain("À lancer : TR 101 290, débits, syntaxe et conformité vidéo");
     // Jamais de lancement implicite.
     await waitFor(() => expect(transport.calls.some((c) => c.method === "analyses")).toBe(true));
     expect(startCalls(transport)).toEqual([]);
@@ -87,7 +88,7 @@ describe("analysis banner", () => {
     // Page rechargée : l'événement est passé, `analyses` suffit à retrouver la proposition.
     setup(["tr101290"]);
     const banner = await screen.findByTestId("analysis-banner");
-    expect(plain(banner.textContent)).toContain("À lancer : débits, syntaxe");
+    expect(plain(banner.textContent)).toContain("À lancer : débits, syntaxe et conformité vidéo");
   });
 
   test("an unreadable analysis state proposes nothing and says so", async () => {
@@ -117,7 +118,7 @@ describe("analysis banner", () => {
   test("a pass just launched from a view disables launch until the analyses are read again", async () => {
     const { transport } = setup();
     const banner = await screen.findByTestId("analysis-banner");
-    expect(plain(banner.textContent)).toContain("À lancer : TR 101 290, débits, syntaxe");
+    expect(plain(banner.textContent)).toContain("À lancer : TR 101 290, débits, syntaxe et conformité vidéo");
     expect(screen.getByTestId("analysis-launch")).toBeEnabled();
     // Passe transport lancée depuis la vue : relecture en attente, « Lancer » inactif.
     let answer: (() => void) | null = null;
@@ -227,7 +228,7 @@ describe("analysis status line (Ruling 41)", () => {
       decode: "software",
     });
     const line = await screen.findByTestId("analysis-status");
-    expect(plain(line.textContent)).toBe("Analyses terminées : TR 101 290, débits, syntaxe · lancées d’office (réglages)");
+    expect(plain(line.textContent)).toBe("Analyses terminées : TR 101 290, débits, syntaxe et conformité vidéo · lancées d’office (réglages)");
   });
 
   test("interrupted analyses are said as such", async () => {
@@ -269,3 +270,73 @@ describe("analysis status line (Ruling 41)", () => {
   });
 });
 
+describe("reason given by the engine", () => {
+  test("each reason of the engine is said once and remote content is never blamed on the settings", async () => {
+    covers("UI.SHEET.01");
+    const waiting = (kind: AnalysisKind, wait: AnalysisWait): AnalysisStatus => ({ ...status(kind, null, false), wait });
+    const r = setupWith([waiting("tr101290", "software_decoding"), waiting("bitrate", "software_decoding"), waiting("syntax", "conformance_off")], { decode: "software" });
+    act(() => r.store.setState({ settings: syntheticSettingsFor("conformance_off") }));
+    const text = plain((await screen.findByTestId("analysis-banner")).textContent);
+    expect(text.match(/Décodage logiciel/g)).toHaveLength(1);
+    expect(text).toContain("Contrôle de la vidéo : son lancement automatique est coupé (réglages).");
+    // Le lancement automatique remis depuis : la raison d'alors n'est plus vraie.
+    act(() => r.store.setState({ settings: syntheticSettingsFor("software_decoding") }));
+    expect(plain(screen.getByTestId("analysis-banner").textContent)).toContain("les réglages ont changé depuis l'ouverture");
+    r.unmount();
+    setupWith([waiting("syntax", "remote_media")]);
+    expect(plain((await screen.findByTestId("analysis-banner")).textContent)).toContain("Contenu distant");
+  });
+
+  test("a reason the settings no longer give: the video check is named only when it alone is concerned", async () => {
+    const waiting = (kind: AnalysisKind, wait: AnalysisWait): AnalysisStatus => ({ ...status(kind, null, false), wait });
+    for (const [kinds, wait, named] of [
+      [["tr101290", "bitrate", "syntax"], "on_demand", false],
+      [["tr101290", "bitrate"], "software_decoding", false],
+      [["syntax"], "on_demand", true],
+    ] as const) {
+      const r = setupWith(kinds.map((k) => waiting(k, wait)));
+      // `syntheticSettings` : analyses toujours lancées.
+      act(() => r.store.setState({ settings: syntheticSettings() }));
+      const text = plain((await screen.findByTestId("analysis-banner")).textContent);
+      expect(text.match(/réglages ont changé/gi), wait).toHaveLength(1);
+      expect(text.includes("Contrôle de la vidéo :")).toBe(named);
+      r.unmount();
+    }
+  });
+
+  test("an indexing that stopped is said instead of analyses still to come", async () => {
+    covers("UI.SHEET.01");
+    const r = setupWith([status("syntax", null, null)]);
+    await screen.findByTestId("analysis-status");
+    act(() => r.store.setState({ index: { bytes_done: 1, bytes_total: 10, complete: false, cancelled: true } }));
+    expect(plain(screen.getByTestId("analysis-status").textContent)).toContain("l'indexation s'est arrêtée avant la fin");
+  });
+
+  test("software decoding is blamed only when there is a video decoded in software", async () => {
+    covers("VCONF.RUN.01");
+    const auto = { ...syntheticSettings(), analysis: { launch: "auto" as const } };
+    const on = { ...auto, video: { ...auto.video, hw_decode: "auto" as const } };
+    const ready = syntheticReadySession(1);
+    const noVideo: Session = { ...ready, file: ready.file === null ? null : { ...ready.file, videos: [], video: null } };
+    for (const [session, settings, mode, blamed] of [
+      [noVideo, on, undefined, "générique"],
+      [noVideo, auto, undefined, "générique"],
+      [ready, on, "unavailable", "générique"],
+      [ready, on, "software", "Décodage logiciel"],
+      [ready, auto, "software", "Décodage matériel désactivé"],
+    ] as const) {
+      const transport = new FakeTransport().on("analyses", (r) => ({
+        session: r.session,
+        value: { analyses: analyses([]).analyses.map((a) => ({ ...a, wait: "software_decoding" as const })) },
+      }));
+      const view = renderWithApp(<AnalysisBanner />, {
+        transport,
+        state: { sessionId: 1, session, settings, decodeMode: mode === undefined ? {} : { [SYNTHETIC_VIDEO]: mode } },
+      });
+      const text = plain((await screen.findByTestId("analysis-banner")).textContent);
+      if (blamed === "générique") expect(text).toMatch(/^Les analyses de ce fichier/);
+      else expect(text).toContain(blamed);
+      view.unmount();
+    }
+  });
+});

@@ -193,6 +193,45 @@ fn mp4_mov_open_with_frame_counts() {
     }
 }
 
+/// Le format d'une entrée Dolby Vision ne change rien à la lecture : mêmes images, mêmes unités,
+/// mêmes messages.
+#[ma_trace::covers("SYN.DOVI.01")]
+#[test]
+fn dolby_vision_formats_are_indexed() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, from, formats) in [
+        ("mp4_hevc", b"hvc1", [b"dvh1", b"dvhe"]),
+        ("mp4_h264_aac", b"avc1", [b"dva1", b"dvav"]),
+    ] {
+        let mut data = std::fs::read(corpus_file(name)).unwrap();
+        let find = |from: usize, kind: &[u8; 4]| {
+            from + data[from..].windows(4).position(|w| w == kind).unwrap()
+        };
+        let mut at = find(0, b"stsd");
+        at = find(at, from);
+        let plain = open_file(&corpus_file(name));
+        wait_end(&*plain).unwrap();
+        for format in formats {
+            data[at..at + 4].copy_from_slice(format);
+            let path = dir.path().join("dovi.mp4");
+            std::fs::write(&path, &data).unwrap();
+            let m = open_file(&path);
+            wait_end(&*m).unwrap();
+            let (got, want) = (source(&*m), source(&*plain));
+            assert_eq!(got.codec(), want.codec());
+            assert_eq!(got.len(), want.len());
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            for d in 0..got.len() {
+                assert_eq!(got.entry(d), want.entry(d), "{name}, image {d}");
+                got.read_au(d, &mut a).unwrap();
+                want.read_au(d, &mut b).unwrap();
+                assert_eq!(a, b, "{name}, image {d}");
+            }
+            assert_eq!(messages(&*m).len(), messages(&*plain).len(), "{name}");
+        }
+    }
+}
+
 #[ma_trace::covers("MP4.OPEN.01")]
 #[test]
 fn mp4_opens_by_url_same_frames() {

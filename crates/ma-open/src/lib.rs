@@ -33,9 +33,11 @@
 
 pub mod bmff;
 mod check;
+mod conform;
 mod es_file;
 mod messages;
 pub mod ott;
+mod pass_reader;
 mod readers;
 mod registry;
 mod syntax;
@@ -54,8 +56,13 @@ pub use bmff::{
     MAX_SEARCH_HITS, MAX_TIMELINE_BLOCKS, MapBlock, ROWS_BATCH, SEARCH_PAGE, SearchPage,
     TimelineAggregate, TimelineBlock, TimelineData,
 };
-pub use check::{CheckError, SyntaxAnalysis};
+pub use check::{CheckError, CheckOptions, CheckState, CheckStatus, SyntaxAnalysis};
+pub use conform::Gap;
 pub use es_file::{ES_PTS_STEP, ES_RECORD_BYTES, ES_TRACK, EsAuInfo, EsAuSource, EsFile, EsIndex};
+pub use ma_conform::{
+    ConfRule, Enabled, Needs, RULES, SubFamily, Why, Wrapping, fact_of_syntax_rule, judges,
+    knows_profile,
+};
 pub use ma_io::{PROBE_BYTES, Source};
 pub use ma_tr101290::Launch;
 pub use ma_ts::IndexError;
@@ -67,5 +74,8 @@ pub use registry::{
     MediaFile, OpenError, OpenOptions, RangeBody, ReadIf, Registry, Resolver, RootKind, SizedHead,
     VariantInput, VariantRef, VideoTrack,
 };
-pub use syntax::{FrameData, FrameSyntax, MAX_POC_WALK, SeqStats, SyntaxAccess, SyntaxError};
+pub use syntax::{
+    FactsQuality, FrameData, FrameSyntax, MAX_POC_WALK, RatedFacts, SeqStats, SyntaxAccess,
+    SyntaxError,
+};
 pub use task::{OpenStatus, OpenTask, Opener};

@@ -3,14 +3,15 @@
 // dernière image est refusée avec un message, l'image courante ne change pas. Une image pas encore
 // indexée n'est pas refusée (PERF.OPEN.01) : le saut attend l'indexation (`gotoWait.ts`), avec un
 // indicateur (`goto-pending`) jusqu'à l'image peinte. Hors saisie, le champ montre l'image
-// courante ; Échap rend cette valeur et annule l'attente d'un saut en cours. Après un saut réussi le focus quitte le champ (vue vidéo) ;
-// après un refus il y reste, avec son message. Un saut n'est jamais perdu sans message (Tâche 0b de
+// courante ; Échap rend cette valeur et annule l'attente d'un saut en cours. Après un saut réussi le focus quitte le champ (vue vidéo),
+// sauf si une autre valeur y est déjà saisie (elle est gardée) ; après un refus il y reste, avec son
+// message. Un saut n'est jamais perdu sans message (Tâche 0b de
 // M8c) : Entrée avant que le fichier soit prêt dit « pas encore prêt » (`goto-not-ready`) ; seul un
 // autre geste de l'utilisateur retire une attente sans rien dire (le dernier geste gagne). La
 // première réponse de `goto_frame` montre l'indicateur si elle tarde et finit par un message si elle
 // ne vient pas (`watchGotoAnswer`, Ruling 10).
 import type { SessionId } from "@contract";
-import { useState, type JSX, type KeyboardEvent, type RefObject } from "react";
+import { useRef, useState, type JSX, type KeyboardEvent, type RefObject } from "react";
 import type { StoreApi } from "zustand";
 import { asFailure } from "../../api/errors";
 import { useLocale, useT } from "../../i18n/I18nProvider";
@@ -58,6 +59,8 @@ export function GotoField({
   const store = useAppStore();
   const failureText = useFailureText();
   const [draft, setDraft] = useState<string | null>(null);
+  /** Nombre de modifications de la saisie : dit si elle a changé depuis une demande. */
+  const edits = useRef(0);
   const pending = useApp((s) => s.gotoPending);
   const shown = draft ?? (presIdx === null ? "" : String(presIdx));
 
@@ -101,6 +104,18 @@ export function GotoField({
       yieldDraft();
       return true;
     };
+    const askedEdits = edits.current;
+    /**
+     * Image trouvée : elle devient courante et le champ est quitté. Une valeur saisie depuis la
+     * demande est la prochaine : elle reste, avec le focus (sinon l'Entrée suivante renverrait à
+     * l'image courante, et les frappes suivantes iraient à la vue vidéo).
+     */
+    const land = (p: number): void => {
+      const typing = edits.current !== askedEdits;
+      if (!typing) setDraft(null);
+      onGo(p);
+      if (!typing) releaseFocus(store, inputRef.current);
+    };
     const n = formatInt(parsed.presIdx, locale === "en" ? "en" : "fr");
     gotoTrace("asked", { presIdx: parsed.presIdx, session, video, current: asked.current });
     // Première réponse : indicateur si elle tarde, message si elle ne vient pas (Ruling 10 de M8c).
@@ -113,21 +128,15 @@ export function GotoField({
         gotoTrace("answer", { target: g.target.type });
         if (!answered() || dropped()) return;
         if (g.target.type === "frame") {
-          setDraft(null);
           onNotice(null);
-          onGo(g.target.pres_idx);
-          releaseFocus(store, inputRef.current);
+          land(g.target.pres_idx);
         } else if (g.target.type === "none") {
           onNotice(t("goto-beyond-end", { n }));
         } else {
           // Pas encore indexée : le saut attend l'indexation au lieu d'être refusé.
           onNotice(null);
           waitForIndexedFrame(store, client, { session, video, presIdx: parsed.presIdx }, holds, {
-            go: (p) => {
-              setDraft(null);
-              onGo(p);
-              releaseFocus(store, inputRef.current);
-            },
+            go: land,
             end: (e) => {
               gotoTrace("wait-end", { end: e.type });
               // Attente remplacée (Entrée répétée, autre geste) : même règle qu'une réponse dépassée.
@@ -182,7 +191,10 @@ export function GotoField({
             value={shown}
             aria-disabled={session === null || video === null || undefined}
             readOnly={session === null || video === null}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => {
+              edits.current += 1;
+              setDraft(e.target.value);
+            }}
             onKeyDown={onKeyDown}
             onBlur={() => setDraft(null)}
           />

@@ -176,7 +176,7 @@ pub(crate) fn user_data<R: Recorder>(
                 UserData::Afd { active_format } => active_format,
                 _ => None,
             },
-            captions: found == UserData::Captions,
+            captions: matches!(found, UserData::Captions(_)),
         };
         Ok(())
     })

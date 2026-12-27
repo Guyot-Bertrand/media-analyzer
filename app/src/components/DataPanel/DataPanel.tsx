@@ -10,17 +10,18 @@
 // décalage CTS, position, morceau ou fragment) à la place du PID, du PTS et de la position du TS.
 import { useFrameItem } from "../../hooks/useFrameItem";
 import { NotIndexedState } from "../EmptyState/NotIndexedState";
-import type { AlignRuleName, Alignment, FrameData, FrameItem, InterpView, Mp4SampleView, SeqStats, StructureNode, TrackUnitsView, UnitView } from "@contract";
+import type { AlignRuleName, Alignment, FactName, FrameData, FrameItem, InterpView, Mp4SampleView, SeqStats, StructureNode, TrackUnitsView, UnitView } from "@contract";
 import { useLayoutEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import { useEngineQuery, valueOf, errorOf } from "../../hooks/useEngineQuery";
 import { formatDecimal, formatInt, formatRate } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
-import { useApp } from "../../store/context";
+import { useApp, useAppStore } from "../../store/context";
 import { EngineFailure } from "../../api/errors";
 import { EmptyState, LoadingState, useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { isDash } from "../StructureTree/dash";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { useSheetState } from "../VideoSheet/SheetProvider";
 import { CopyContext, KeyValue, useCopyState } from "./KeyValue";
 import { Group, Pending } from "./Group";
 import { EventsGroup, ManifestGroups, SegmentGroup, playlistOf } from "./OttGroups";
@@ -355,6 +356,24 @@ export function DataPanel({
   );
 }
 
+/** « Fiche › » : la fiche en clair (onglet Syntaxe) à la ligne `fact`, avec son verdict. */
+function OpenSheet({ fact }: { fact: FactName }): JSX.Element {
+  const t = useT();
+  const store = useAppStore();
+  const tip = t("data-open-sheet-tip", { row: t(fact === "profile" ? "data-profile" : "data-level") });
+  return (
+    <Tooltip content={tip}>
+      <button type="button" className="kv-action" data-testid="data-open-sheet" aria-label={tip} onClick={() => store.getState().openSheet(fact)}>
+        {t("data-open-sheet")}
+      </button>
+    </Tooltip>
+  );
+}
+
+// Mêmes éléments à chaque rendu : `KeyValue` est sous `memo`.
+const OPEN_PROFILE = <OpenSheet fact="profile" />;
+const OPEN_LEVEL = <OpenSheet fact="level" />;
+
 function SequenceGroup({
   frame,
   stats,
@@ -371,6 +390,9 @@ function SequenceGroup({
   const t = useT();
   const locale = useLocale();
   const l = locale === "en" ? "en" : "fr";
+  // HEVC codé en trames : taille et rapport d'image sont ceux d'une trame, le moteur le dit dans la fiche.
+  const oneField = useSheetState()?.sheet?.rows.some((r) => r.value.type === "size" && r.value.one_field) === true;
+  const ofField = (value: string): string => (oneField ? t("sheet-v-one-field", { value }) : value);
   if (frame === null) {
     return <Group id="seq" titleId="data-group-seq" error={error}>{error === null && <Pending />}</Group>;
   }
@@ -399,15 +421,16 @@ function SequenceGroup({
   return (
     <Group id="seq" titleId="data-group-seq" error={error}>
       <KeyValue keyId="data-codec" tipId="data-codec-tip" value={s === null ? dash : CODEC_NAMES[s.codec]} raw />
-      <KeyValue keyId="data-profile" tipId="data-profile-tip" value={s === null ? dash : interp(s.profile)} raw={s?.profile?.type === "name"} />
-      <KeyValue keyId="data-level" tipId="data-level-tip" value={level} raw={levelRaw} />
-      <KeyValue keyId="data-resolution" tipId="data-resolution-tip" value={s === null ? dash : `${s.width} × ${s.height}`} />
+      <KeyValue keyId="data-profile" tipId="data-profile-tip" value={s === null ? dash : interp(s.profile)} raw={s?.profile?.type === "name"} action={OPEN_PROFILE} />
+      <KeyValue keyId="data-level" tipId="data-level-tip" value={level} raw={levelRaw} action={OPEN_LEVEL} />
+      <KeyValue keyId="data-resolution" tipId="data-resolution-tip" value={s === null ? dash : ofField(`${s.width} × ${s.height}`)} {...(s === null ? {} : { copyValue: `${s.width} × ${s.height}` })} />
       <KeyValue keyId="data-fps" tipId="data-fps-tip" value={fps} />
       <KeyValue
         keyId="data-aspect"
         tipId="data-aspect-tip"
-        value={s === null ? dash : `${aspectLabel("sar", s.sar)} / ${aspectLabel("dar", s.dar)}`}
-        raw
+        value={s === null ? dash : `${aspectLabel("sar", s.sar)} / ${ofField(aspectLabel("dar", s.dar))}`}
+        {...(s === null ? {} : { copyValue: `${aspectLabel("sar", s.sar)} / ${aspectLabel("dar", s.dar)}` })}
+        raw={!oneField}
       />
       <KeyValue keyId="data-chroma" tipId="data-chroma-tip" value={s === null ? dash : (CHROMA[s.chroma] ?? dash)} />
       <KeyValue keyId="data-depth" tipId="data-depth-tip" value={depth} />

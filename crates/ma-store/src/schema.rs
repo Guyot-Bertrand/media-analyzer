@@ -16,8 +16,8 @@
 //!   l'heure d'arrivée dont dépend le contrôle (`arrival_source`, 1 : estimée, `NULL` : aucune), index
 //!   `(id, pid)` (dépliage d'un groupe), `(severity)` (filtre de gravité, position dans la barre de
 //!   défilement), `(pid)`, `(run, seq)` (suppression d'une analyse remplacée, rang par marques) et
-//!   `(decode_idx, pid)` partiel (messages d'une image), `(offset)` partiel sur les messages sans
-//!   `decode_idx` (messages situés par leur position dans une image) ; position d'un message de
+//!   `(decode_idx, pid)` partiel (messages d'une image), `(offset)` (messages situés
+//!   par leur position dans une image, avec ou sans `decode_idx`) ; position d'un message de
 //!   manifeste (`manifest_playlist`, `manifest_line` : paramètres `playlist` et `line`, `NULL`
 //!   ailleurs), index partiel `(manifest_playlist, manifest_line)` (filtre par ligne) ; piste
 //!   d'un message MP4 (`track` : paramètre `track` d'un message de la famille `Mp4`, `NULL`
@@ -35,11 +35,16 @@
 //! - `param_sets` : jeux de paramètres vidéo, une ligne par changement de contenu, clé
 //!   `(track, serial)`, index `(track, kind, id, decode_idx)` (voir `params.rs`) ;
 //! - `br_slices`, `br_slice_pos`, `br_totals`, `br_timing` : débits (voir `bitrate.rs`) ;
+//! - `verdicts`, `unjudged`, `measured` : conformité vidéo par séquence : verdicts par fait et règle,
+//!   règles non jugées, valeurs mesurées (voir `verdicts.rs`) ;
 //! - `events` : événements des segments et du manifeste, `seq` = rowid, index partiels
 //!   `(track, offset)`, `(offset)`, `(segment)` et `(unit)`, index d'expression `events_time`
 //!   (ordre par instant affiché, voir `events.rs`).
 //!
-//! Version 22 (M8d, Tâche 12) : colonnes `mpd_period`, `mpd_stream` et `mpd_event` de `events`
+//! Version 25 (M8e, Tâche 13) : table `measured`, colonne `messages` de `verdicts`, index
+//! `messages_span` de tous les messages (il ne prenait que ceux sans image). Version 24 (M8e, Tâche 11) : tables `verdicts` et `unjudged`. Version 23 (M8e, Tâche 6) : tables inchangées ; les lignes de détail de `frames` disent aussi
+//! l'indicateur d'accès aléatoire et les fins de séquence et de flux (bits jusque-là nuls), et les
+//! points de reprise HEVC sont des points d'accès. Version 22 (M8d, Tâche 12) : colonnes `mpd_period`, `mpd_stream` et `mpd_event` de `events`
 //! (`Event` d'un MPD). Version 21 (M8b, Tâche 19) : index `events_time` (liste des événements par temps, rang d'un
 //! événement dans cet ordre). Version 20 (M8b, Tâche 17) : index partiel `messages_mp4` des messages MP4 par position
 //! (LED des boîtes, une requête par boîte). Version 19 (M8b, Tâche 13) : colonnes `timescale` et `unit` de `events` (événements MP4,
@@ -55,7 +60,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta` (publique : vérifiée par les tests des lecteurs).
-pub const SCHEMA_VERSION: &str = "22";
+pub const SCHEMA_VERSION: &str = "25";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 /// `synchronous=OFF` est posé avant le passage en WAL : sinon ce passage (journal de retour
@@ -117,8 +122,25 @@ const EVENTS_SCHEMA: &str = "CREATE TABLE events(
      CREATE INDEX events_time ON events((CASE WHEN offset IS NULL THEN time_s ELSE pts / 90000.0 END) IS NULL,
          (CASE WHEN offset IS NULL THEN time_s ELSE pts / 90000.0 END), seq);";
 
+/// Conformité vidéo.
+const VERDICTS_SCHEMA: &str = "
+         CREATE TABLE verdicts(
+             run INTEGER NOT NULL, track INTEGER NOT NULL, seq INTEGER NOT NULL,
+             fact INTEGER NOT NULL, rule TEXT NOT NULL, severity INTEGER NOT NULL,
+             count INTEGER NOT NULL, messages INTEGER NOT NULL, first_message INTEGER,
+             PRIMARY KEY(run, track, seq, fact, rule)) WITHOUT ROWID;
+         CREATE TABLE measured(
+             run INTEGER NOT NULL, track INTEGER NOT NULL, seq INTEGER NOT NULL,
+             max_bps INTEGER, rap_max INTEGER, rap_mean INTEGER,
+             PRIMARY KEY(run, track, seq)) WITHOUT ROWID;
+         CREATE TABLE unjudged(
+             run INTEGER NOT NULL, track INTEGER NOT NULL, seq INTEGER NOT NULL,
+             rule TEXT NOT NULL, why TEXT NOT NULL,
+             PRIMARY KEY(run, track, seq, rule, why)) WITHOUT ROWID;";
+
 /// Crée le schéma d'une base neuve.
 pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(VERDICTS_SCHEMA)?;
     conn.execute_batch(TRACKS_SCHEMA)?;
     conn.execute_batch(EVENTS_SCHEMA)?;
     conn.execute_batch(
@@ -138,7 +160,7 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
          CREATE INDEX messages_pid ON messages(pid);
          CREATE INDEX messages_run ON messages(run, seq);
          CREATE INDEX messages_frame ON messages(decode_idx, pid) WHERE decode_idx IS NOT NULL;
-         CREATE INDEX messages_span ON messages(offset) WHERE decode_idx IS NULL;
+         CREATE INDEX messages_span ON messages(offset);
          CREATE INDEX messages_mp4 ON messages(offset, run, severity) WHERE family = 7;
          CREATE INDEX messages_manifest ON messages(manifest_playlist, manifest_line)
              WHERE manifest_line IS NOT NULL;

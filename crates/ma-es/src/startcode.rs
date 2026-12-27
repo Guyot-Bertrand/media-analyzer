@@ -51,17 +51,9 @@ pub(crate) fn units(codec: Codec, data: &[u8]) -> impl Iterator<Item = (usize, &
 
 /// Position du début de chaque NAL d'une AU complète (premier octet après `00 00 01`).
 fn nal_starts(data: &[u8]) -> impl Iterator<Item = usize> + '_ {
-    let mut i = 0;
-    std::iter::from_fn(move || {
-        while i + 3 < data.len() {
-            if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
-                i += 3;
-                return Some(i);
-            }
-            i += 1;
-        }
-        None
-    })
+    memchr::memmem::find_iter(data, &[0, 0, 1])
+        .map(|i| i + 3)
+        .filter(|&s| s < data.len())
 }
 
 /// Type d'une unité d'après son 1er octet : type de NAL (H.264, HEVC), octet de code de début
@@ -96,6 +88,27 @@ pub(crate) fn first_slice_payload_offset(codec: Codec, au: &[u8]) -> Option<usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La recherche vectorisée rend ce que rend la définition, octet par octet : codes collés, à la
+    /// fin du bloc, zéros en tête, à cheval sur les blocs de la recherche.
+    #[test]
+    fn starts_follow_the_definition() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        for n in 0..4_000usize {
+            let data: Vec<u8> = (0..n % 150)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    [0, 0, 0, 1, 0, 1, 2, 0xFF][usize::try_from(seed % 8).unwrap()]
+                })
+                .collect();
+            let want: Vec<usize> = (3..data.len())
+                .filter(|&s| data[s - 3..s] == [0, 0, 1])
+                .collect();
+            assert_eq!(nal_starts(&data).collect::<Vec<_>>(), want, "{data:?}");
+        }
+    }
 
     #[test]
     fn zero_run_tracking() {

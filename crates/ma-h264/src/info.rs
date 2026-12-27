@@ -1,9 +1,15 @@
-//! Données de séquence tirées d'un SPS (DATA.SEQ.01) et nom d'un type de NAL.
+//! Faits et données de séquence tirés d'un SPS et de son PPS (SHEET.FACT.01, DATA.SEQ.01), et nom
+//! d'un type de NAL.
 
 use ma_bits::rules::RESERVED;
+use ma_core::facts::{
+    DeclaredRate, Entropy, FactId, FactUnit, HrdRate, LevelFact, PictureCoding, ProfileFact,
+    VideoFacts,
+};
 use ma_core::{Chroma, Codec, Interp, Label, Ratio, Scan, SeqInfo};
 
-use crate::{Sps, labels};
+use crate::sps::CHROMA_PROFILES;
+use crate::{Hrd, PocParams, Pps, Sps, Vui, labels};
 
 /// Nom normatif du type de NAL (table 7-1) ; `None` pour un type réservé ou non spécifié.
 #[must_use]
@@ -16,9 +22,23 @@ pub fn nal_unit_name(nal_unit_type: u8) -> Option<&'static str> {
 
 /// Données de séquence du SPS (§7.4.2.1.1, §E.2.1) : taille rognée (équations 7-19 à 7-22 pour
 /// les unités de rognage), fréquence d'images `time_scale / (2 × num_units_in_tick)`, SAR du
-/// VUI, DAR déduit.
+/// VUI, DAR déduit. Projection de [`facts`].
 #[must_use]
 pub fn seq_info(sps: &Sps) -> SeqInfo {
+    facts(sps, None).seq
+}
+
+/// Débits d'un HRD lu en entier (une entrée par `SchedSelIdx`) ; vides sinon.
+fn rates(h: Option<&Hrd>) -> Vec<HrdRate> {
+    h.filter(|h| h.rates.len() == usize::from(h.cpb_cnt))
+        .map(|h| h.rates.clone())
+        .unwrap_or_default()
+}
+
+/// Faits déclarés par le SPS et le PPS actifs, avec leur origine ; ceux des SEI et de l'image
+/// restent absents (`ma_es::video_facts` les ajoute).
+#[must_use]
+pub fn facts(sps: &Sps, pps: Option<&Pps>) -> VideoFacts {
     let frame_mbs = 2 - u32::from(sps.frame_mbs_only);
     let coded_width = sps.width_mbs.saturating_mul(16);
     let coded_height = sps
@@ -51,9 +71,9 @@ pub fn seq_info(sps: &Sps) -> SeqInfo {
     let profile =
         labels::profile(sps.profile_idc, sps.constraint_flags).unwrap_or(Interp::Msg(Label {
             id: RESERVED.id,
-            args: [0, 0],
+            args: [0, 0, 0, 0],
         }));
-    SeqInfo {
+    let mut f = VideoFacts::new(SeqInfo {
         codec: Codec::H264,
         profile,
         level: Some(labels::level(
@@ -78,13 +98,129 @@ pub fn seq_info(sps: &Sps) -> SeqInfo {
         bit_depth_luma: sps.bit_depth_luma,
         bit_depth_chroma: sps.bit_depth_chroma,
         ctb_size: None,
+    });
+    f.crop = [
+        left.saturating_mul(sub_w),
+        right.saturating_mul(sub_w),
+        top.saturating_mul(sub_h * frame_mbs),
+        bottom.saturating_mul(sub_h * frame_mbs),
+    ];
+    f.coding = match (sps.frame_mbs_only, sps.mbaff) {
+        (true, _) => PictureCoding::Frames,
+        (false, false) => PictureCoding::FramesOrFields,
+        (false, true) => PictureCoding::Mbaff,
+    };
+    f.profile = Some(ProfileFact {
+        idc: sps.profile_idc,
+        compat: u32::from(sps.constraint_flags),
+        constraints: 0,
+        space: None,
+    });
+    f.level = Some(LevelFact {
+        idc: sps.level_idc,
+        high_tier: None,
+    });
+    f.output.poc_type = Some(match sps.poc {
+        PocParams::Type0 { .. } => 0,
+        PocParams::Type1 { .. } => 1,
+        PocParams::Type2 => 2,
+    });
+    f.references.max_ref_frames = Some(sps.max_num_ref_frames);
+    if let Some(p) = pps {
+        f.entropy = Some(if p.cabac {
+            Entropy::Cabac
+        } else {
+            Entropy::Cavlc
+        });
+        f.transform_8x8 = p.transform_8x8_mode;
     }
+    if let Some(v) = vui {
+        vui_facts(&mut f, v);
+    }
+    sources(&mut f, sps, pps);
+    f
+}
+
+/// Faits de la VUI.
+fn vui_facts(f: &mut VideoFacts, v: &Vui) {
+    f.fixed_rate = v.timing.map(|t| t.fixed_frame_rate);
+    f.video_format = v.video_format;
+    f.primaries = v.colour_primaries;
+    f.transfer = v.transfer_characteristics;
+    f.matrix = v.matrix_coefficients;
+    f.full_range = v.full_range;
+    f.chroma_loc = v.chroma_loc;
+    if let Some(r) = v.restriction {
+        f.output.max_reorder = Some(r.max_num_reorder_frames);
+        f.references.dpb = Some(r.max_dec_frame_buffering);
+        f.log2_max_mv_vertical = Some(r.log2_max_mv_length_vertical);
+    }
+    let (nal, vcl) = (rates(v.nal_hrd.as_ref()), rates(v.vcl_hrd.as_ref()));
+    if !(nal.is_empty() && vcl.is_empty()) {
+        f.bit_rate = Some(DeclaredRate::Hrd { nal, vcl });
+    }
+}
+
+/// Origine de chaque fait déclaré.
+fn sources(f: &mut VideoFacts, sps: &Sps, pps: Option<&Pps>) {
+    // Hors des profils qui les portent, la chrominance et les profondeurs découlent du profil.
+    let coded = CHROMA_PROFILES.contains(&sps.profile_idc);
+    let or_profile = |name| if coded { name } else { "profile_idc" };
+    let cropped = f.crop.iter().any(|&c| c != 0);
+    let restricted = f.output.max_reorder.is_some();
+    let (has_sar, has_rate) = (f.seq.sar.is_some(), f.seq.frame_rate.is_some());
+    let (colour, range) = (f.transfer.is_some(), f.full_range.is_some());
+    let (loc, hrd) = (f.chroma_loc.is_some(), f.bit_rate.is_some());
+    for (declared, fact, field) in [
+        (true, FactId::Size, "pic_width_in_mbs_minus1"),
+        (true, FactId::Scan, "frame_mbs_only_flag"),
+        (has_sar, FactId::Aspect, "aspect_ratio_idc"),
+        (
+            true,
+            FactId::Crop,
+            if cropped {
+                "frame_crop_left_offset"
+            } else {
+                "frame_cropping_flag"
+            },
+        ),
+        (has_rate, FactId::FrameRate, "time_scale"),
+        (
+            true,
+            FactId::OutputOrder,
+            if restricted {
+                "max_num_reorder_frames"
+            } else {
+                "pic_order_cnt_type"
+            },
+        ),
+        (true, FactId::Profile, "profile_idc"),
+        (true, FactId::Level, "level_idc"),
+        (true, FactId::Chroma, or_profile("chroma_format_idc")),
+        (true, FactId::BitDepth, or_profile("bit_depth_luma_minus8")),
+        (true, FactId::References, "max_num_ref_frames"),
+        (f.primaries.is_some(), FactId::Primaries, "colour_primaries"),
+        (colour, FactId::Transfer, "transfer_characteristics"),
+        (f.matrix.is_some(), FactId::Matrix, "matrix_coefficients"),
+        (range, FactId::Range, "video_full_range_flag"),
+        (loc, FactId::ChromaLoc, "chroma_sample_loc_type_top_field"),
+        (hrd, FactId::Bitrate, "bit_rate_value_minus1"),
+    ] {
+        f.sources.set_if(declared, fact, FactUnit::Sps, field);
+    }
+    f.sources.set_if(
+        pps.is_some(),
+        FactId::Entropy,
+        FactUnit::Pps,
+        "entropy_coding_mode_flag",
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Timing, Vui};
+    use crate::{Restriction, Timing, Vui};
+    use ma_core::facts::{OutputOrderFact, ReferencesFact};
 
     fn r(num: u32, den: u32) -> Option<Ratio> {
         Ratio::reduced(num.into(), den.into())
@@ -121,7 +257,7 @@ mod tests {
             s.level,
             Some(Interp::Msg(Label {
                 id: "syn-level",
-                args: [4, 0]
+                args: [4, 0, 0, 0]
             }))
         );
         assert_eq!(s.tier, None);
@@ -169,6 +305,111 @@ mod tests {
         });
         assert!(matches!(odd.profile, Interp::Msg(l) if l.id == "syn-reserved"));
         assert_eq!((odd.width, odd.height), (0, 0));
+    }
+
+    /// Débit d'une entrée de HRD, reconnaissable à `n`.
+    fn hrd_rate(n: u64) -> HrdRate {
+        HrdRate {
+            bit_rate: n * 1_000,
+            cpb_size: n * 7,
+            cbr: n % 2 == 1,
+        }
+    }
+
+    /// Chaque champ va dans son fait : valeurs toutes différentes, égalité entière.
+    #[ma_trace::covers("SHEET.FACT.01")]
+    #[test]
+    fn each_field_reaches_its_fact() {
+        let hrd = |a, b| {
+            Some(Hrd {
+                cpb_cnt: 2,
+                rates: vec![hrd_rate(a), hrd_rate(b)],
+                ..Hrd::default()
+            })
+        };
+        let sps = Sps {
+            profile_idc: 110,
+            constraint_flags: 0x10,
+            level_idc: 41,
+            poc: PocParams::Type2,
+            max_num_ref_frames: 5,
+            width_mbs: 40,
+            height_map_units: 30,
+            chroma_format_idc: 1,
+            frame_mbs_only: false,
+            mbaff: false,
+            crop: [1, 2, 3, 4],
+            vui: Some(Vui {
+                video_format: Some(3),
+                colour_primaries: Some(9),
+                transfer_characteristics: Some(16),
+                matrix_coefficients: Some(10),
+                full_range: Some(false),
+                chroma_loc: Some((1, 2)),
+                timing: Some(Timing {
+                    num_units_in_tick: 1,
+                    time_scale: 60,
+                    fixed_frame_rate: true,
+                }),
+                nal_hrd: hrd(11, 12),
+                vcl_hrd: hrd(13, 14),
+                restriction: Some(Restriction {
+                    log2_max_mv_length_vertical: 8,
+                    max_num_reorder_frames: 6,
+                    max_dec_frame_buffering: 7,
+                }),
+                ..Vui::default()
+            }),
+            ..Sps::default()
+        };
+        let pps = Pps {
+            cabac: false,
+            transform_8x8_mode: Some(true),
+            ..Pps::default()
+        };
+        let f = facts(&sps, Some(&pps));
+        let want = VideoFacts {
+            crop: [2, 4, 12, 16],
+            picture_rate: r(30, 1),
+            fixed_rate: Some(true),
+            coding: PictureCoding::FramesOrFields,
+            output: OutputOrderFact {
+                poc_type: Some(2),
+                max_reorder: Some(6),
+                ..OutputOrderFact::default()
+            },
+            profile: Some(ProfileFact {
+                idc: 110,
+                compat: 0x10,
+                constraints: 0,
+                space: None,
+            }),
+            level: Some(LevelFact {
+                idc: 41,
+                high_tier: None,
+            }),
+            entropy: Some(Entropy::Cavlc),
+            transform_8x8: Some(true),
+            references: ReferencesFact {
+                max_ref_frames: Some(5),
+                dpb: Some(7),
+            },
+            log2_max_mv_vertical: Some(8),
+            video_format: Some(3),
+            primaries: Some(9),
+            transfer: Some(16),
+            matrix: Some(10),
+            full_range: Some(false),
+            chroma_loc: Some((1, 2)),
+            bit_rate: Some(DeclaredRate::Hrd {
+                nal: vec![hrd_rate(11), hrd_rate(12)],
+                vcl: vec![hrd_rate(13), hrd_rate(14)],
+            }),
+            sources: f.sources,
+            ..VideoFacts::new(seq_info(&sps))
+        };
+        assert_eq!(f, want);
+        assert_eq!(f.seq.frame_rate, r(30, 1));
     }
 
     #[test]

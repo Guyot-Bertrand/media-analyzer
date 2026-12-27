@@ -170,9 +170,68 @@ syn-not-interpretable = Slice cannot be interpreted: parameter set { $value } mi
 # Video syntax: common interpretations (ma-bits)
 syn-level = { $major }.{ $minor }
 syn-ratio = { $num }:{ $den }
-syn-rate = { $num }/{ $den }
+syn-rate = { $num }/{ $den } Hz
 syn-reserved = reserved
 syn-unspecified = unspecified
+syn-dovi-rpu = unspecified by the standard, probably Dolby Vision (RPU metadata)
+syn-dovi-el = unspecified by the standard, probably Dolby Vision (enhancement layer)
+syn-t35-unknown-provider = unknown provider
+
+# Syntaxe vidéo : valeurs dérivées, avec leur unité (ma-bits)
+syn-mbps = { $value } Mb/s
+syn-mbps-frac = { $value }.{ NUMBER($frac, minimumIntegerDigits: 3, useGrouping: 0) } Mb/s
+syn-mbit = { $value } Mbit
+syn-mbit-frac = { $value }.{ NUMBER($frac, minimumIntegerDigits: 3, useGrouping: 0) } Mbit
+syn-cpb = { $value } Mbit ({ $seconds }.{ NUMBER($millis, minimumIntegerDigits: 3, useGrouping: 0) } s)
+syn-cpb-frac = { $value }.{ NUMBER($frac, minimumIntegerDigits: 3, useGrouping: 0) } Mbit ({ $seconds }.{ NUMBER($millis, minimumIntegerDigits: 3, useGrouping: 0) } s)
+syn-ms = { $value } ms
+syn-ms-frac = { $value }.{ NUMBER($frac, minimumIntegerDigits: 3, useGrouping: 0) } ms
+syn-luminance = { $value } cd/m²
+syn-luminance-frac = { $value }.{ NUMBER($frac, minimumIntegerDigits: 4, useGrouping: 0) } cd/m²
+syn-chromaticity = { $value }.{ NUMBER($frac, minimumIntegerDigits: 5, useGrouping: 0) }
+syn-cropped-size = cropped picture: { NUMBER($width, useGrouping: 0) } × { NUMBER($height, useGrouping: 0) }
+
+# Syntaxe vidéo : champs énumérés (ma-bits)
+syn-pic-struct-frame = progressive frame
+syn-pic-struct-top = top field
+syn-pic-struct-bottom = bottom field
+syn-pic-struct-top-bottom = top field then bottom field
+syn-pic-struct-bottom-top = bottom field then top field
+syn-pic-struct-top-bottom-top = top, bottom, top repeated
+syn-pic-struct-bottom-top-bottom = bottom, top, bottom repeated
+syn-pic-struct-doubling = frame doubling
+syn-pic-struct-tripling = frame tripling
+syn-pic-struct-top-prev-bottom = top field paired with previous bottom field
+syn-pic-struct-bottom-prev-top = bottom field paired with previous top field
+syn-pic-struct-top-next-bottom = top field paired with next bottom field
+syn-pic-struct-bottom-next-top = bottom field paired with next top field
+syn-afd-box-16-9-top = letterbox 16:9 at top
+syn-afd-box-14-9-top = letterbox 14:9 at top
+syn-afd-box-wider-16-9 = letterbox wider than 16:9, centred
+syn-afd-as-coded = active format same as coded frame
+syn-afd-4-3 = 4:3 centred
+syn-afd-16-9 = 16:9 centred
+syn-afd-14-9 = 14:9 centred
+syn-afd-4-3-sp-14-9 = 4:3 with shoot and protect 14:9 centre
+syn-afd-16-9-sp-14-9 = 16:9 with shoot and protect 14:9 centre
+syn-afd-16-9-sp-4-3 = 16:9 with shoot and protect 4:3 centre
+syn-afd-unknown = unknown
+syn-chroma-loc-left = left
+syn-chroma-loc-center = centre
+syn-chroma-loc-top-left = top left
+syn-chroma-loc-top = top
+syn-chroma-loc-bottom-left = bottom left
+syn-chroma-loc-bottom = bottom
+syn-counting-no-drop-no-offset = no dropping, no time_offset
+syn-counting-no-drop = no dropping
+syn-counting-drop-zero = dropping of count 0
+syn-counting-drop-max = dropping of the last count
+syn-counting-drop-two = dropping of counts 0 and 1 (drop frame)
+syn-counting-drop-individual = unspecified dropping of individual counts
+syn-counting-drop-unspecified = unspecified dropping of any number of counts
+syn-scan-progressive = progressive
+syn-scan-interlaced = interlaced
+syn-scan-unknown = unknown
 
 # Video syntax: H.264 rules (ma-h264)
 syn-h264-forbidden-zero-bit = forbidden_zero_bit is { $value } instead of 0 ({ $clause }).
@@ -212,6 +271,8 @@ syn-h264-sps-redefined = SPS { $value } redefined (different content) in a pictu
 syn-hevc-forbidden-zero-bit = forbidden_zero_bit is { $value } instead of 0 ({ $clause }).
 syn-hevc-temporal-id = NAL unit header: nuh_temporal_id_plus1 { $value } not allowed for this unit type ({ $clause }).
 syn-hevc-vps-reserved = VPS: vps_reserved_0xffff_16bits is { $value } instead of 65535 ({ $clause }).
+syn-hevc-vps-layer-sets = VPS: vps_num_layer_sets_minus1 { $value } above 1023 ({ $clause }).
+syn-hevc-vps-hrd-count = VPS: vps_num_hrd_parameters { $value } above the number of layer sets, vps_num_layer_sets_minus1 + 1 ({ $clause }).
 syn-hevc-max-sub-layers = Number of sub-layers (minus 1) { $value } above 6 ({ $clause }).
 syn-hevc-sps-id = SPS: sps_seq_parameter_set_id { $value } outside the range 0 to 15 ({ $clause }).
 syn-hevc-sps-vps-missing = Slice segment: the SPS it activates refers to VPS { $value }, which is missing ({ $clause }).
@@ -232,6 +293,7 @@ syn-hevc-pps-ref-idx = PPS: default number of reference pictures (minus 1) { $va
 syn-hevc-pps-qp = PPS: initial QP or chroma QP offset { $value } out of range ({ $clause }).
 syn-hevc-pps-tiles = PPS: tile layout larger than the picture (value { $value }, { $clause }).
 syn-hevc-pps-parallel-merge = PPS: log2_parallel_merge_level_minus2 { $value } beyond the CTB size ({ $clause }).
+syn-hevc-pps-chroma-qp-list = PPS: chroma_qp_offset_list_len_minus1 { $value } above 5 ({ $clause }).
 syn-hevc-slice-pps-missing = Slice segment: the PPS { $value } it refers to is missing ({ $clause }).
 syn-hevc-slice-address = Slice segment: slice_segment_address { $value } outside the picture ({ $clause }).
 syn-hevc-slice-type = Slice segment: slice_type { $value } outside the range 0 to 2 ({ $clause }).
@@ -282,7 +344,7 @@ api-unknown-job = Unknown or already forgotten job.
 api-invalid-request = Invalid request: field “{ $field }” is incorrect.
 api-cancelled = Job cancelled.
 api-io-truncated = The file was truncated while being read.
-api-io-modified = The file was modified while being read.
+api-io-modified = The file has changed since it was opened (still being recorded, or written again). Open it again to analyse it.
 api-io-discarded = The file's working data has been deleted (file closed).
 api-io-not-found = File or folder not found.
 api-io-access-denied = Access denied: insufficient permissions on the file or its folder.
@@ -353,6 +415,24 @@ export-report-filter-none = Filter: none (all messages)
 export-report-arrival = Arrival time: { $arrival ->
    *[estimated] estimated from the PCRs
 }
+export-report-check = Video conformance check{ $scope ->
+    [pid] {" "}(PID { $video })
+    [track] {" "}(track { $video })
+   *[only] {""}
+}: { $state ->
+    [remote_media] not run (remote file: started on demand)
+    [on_demand] not run (started on demand)
+    [software_decoding] not run (no hardware decoding: started on demand)
+    [conformance_off] not run (started on demand)
+    [no_rule] not run (every rule is turned off in the settings)
+    [index_incomplete] not run (indexing stopped before the end)
+    [waiting] not run yet
+    [running] running at export time ({ $percent }%)
+    [cancelled] cancelled at { $percent }%
+    [failed] failed at { $percent }%
+   *[off] not run
+}
+export-frame-track = { $frame } (track { $track })
 export-report-counts = Messages: { $errors ->
         [one] { $errors } error
        *[other] { $errors } errors
@@ -988,3 +1068,300 @@ dash-essential-property = EssentialProperty declared: { $scheme }{ $value ->
         [none] {""}
        *[other] {" "}({ $value })
     }; a player that does not understand this scheme ignores the element carrying it.
+
+# Video conformance (ma-conform)
+vid-pass-au-skipped = Video check: { $count ->
+    [one] { $count } picture was not fully checked because it is unreadable or too large (picture { $first }, decoding order, from 0)
+   *[other] { $count } pictures were not fully checked because they are unreadable or too large (the first one: picture { $first }, decoding order, from 0)
+}.
+vid-pass-au-cut = Video check: { $count ->
+    [one] { $count } picture contains more than { $limit } units (picture { $first }, decoding order, from 0). Only the first { $limit } were checked
+   *[other] { $count } pictures contain more than { $limit } units (the first one: picture { $first }, decoding order, from 0). Only the first { $limit } of each were checked
+}.
+vid-pass-sequences-cut = Video check: the video parameters change at least { $limit } times. Pictures from picture { $first } (decoding order, from 0) onwards were not checked.
+vid-pass-encrypted = Video check: track { $track } is encrypted. Its pictures are neither read nor checked.
+vid-pass-segments-unreachable = Video check incomplete: { $count ->
+    [one] { $count } picture (picture { $first }, decoding order, from 0) was not checked
+   *[other] { $count } pictures (the first one: picture { $first }, decoding order, from 0) were not checked
+} because { $segments ->
+    [one] segment { $number } can no longer be downloaded
+   *[other] { $segments } segments can no longer be downloaded (the first one: segment { $number })
+}: { $error ->
+    [status] the server answered with HTTP status { $status }
+    [timeout] timed out
+    [protocol] invalid or incomplete response
+    [too-large] segment too large
+   *[unreachable] server unreachable
+}. Run the check again when the server responds.
+vid-order-aud = { $reason ->
+    [repeat] Second AUD in the same access unit (unit no. { $rank })
+    [inside] AUD (unit no. { $rank }) followed by a slice that is not the first of its picture: either the AUD splits this picture in two, or the start of the picture is missing
+   *[late] AUD in position { $rank } of the access unit: { $unit } comes before it
+}. An access unit has only one AUD, in first position ({ $clause }).
+vid-order-incomplete-au = The first slice of the picture has first_mb_in_slice = { $first_mb } instead of 0: { $unit ->
+    [none] the start of the picture is missing from the stream
+   *[other] either the { $unit } unit placed before it splits a picture in two, or the start of the picture is missing
+} ({ $clause }).
+vid-order-param-unavailable = The slice (unit no. { $rank }, { $unit }) depends on { $set } { $id }, which no readable unit carried before it: the picture cannot be decoded ({ $clause }).
+vid-order-buffering-period = buffering_period SEI found as message no. { $message } of SEI unit no. { $sei } in the access unit: it must be the first message of the first SEI unit ({ $clause }).
+vid-order-prefix-late = Unit { $unit } (no. { $rank }) after the last slice of the picture: it must come before it, or open the next access unit ({ $clause }).
+vid-order-suffix-early = Unit { $unit } (no. { $rank }) before the first slice of the picture: it must follow it ({ $clause }).
+vid-order-end = Unit { $unit } (no. { $rank }) after { $end ->
+    [stream] the end of stream unit, which must be the last one of the access unit
+   *[sequence] the end of sequence unit, which must follow the whole picture
+} ({ $clause }).
+vid-order-mpeg2-extension = { $missing ->
+    [sequence_extension] The sequence header
+   *[picture_coding_extension] The picture header
+} is not followed by { $missing }, mandatory right after it in MPEG-2: unit no. { $rank } is { $unit } ({ $clause }).
+vid-order-mpeg2-sequence = { $reason ->
+    [gop_first] GOP header placed before the sequence header of the same picture: it must follow it
+    [after_end] Picture after sequence_end_code, without a new sequence header: the stream has ended at that point
+    [b_picture] The first picture after a sequence header is a B picture: it must be an I or P picture
+   *[second_field] Sequence header repeated between the two fields of the same picture
+} ({ $clause }).
+vid-profile-tool = { $profile } profile: { $tool ->
+    [cabac] CABAC entropy coding is forbidden: only CAVLC is allowed
+    [transform_8x8] 8 × 8 transform enabled, forbidden
+    [b_slices] B slices, forbidden
+    [sp_si_slices] SP or SI slices, forbidden
+    [data_partitioning] data-partitioned slices (NAL 2 to 4), forbidden
+    [interlace] interlaced coding allowed by the SPS (frame_mbs_only_flag = 0), forbidden
+    [chroma] { $value } chroma, beyond { $limit }
+    [monochrome] monochrome picture (4:0:0), whereas only 4:2:0 is allowed
+    [bit_depth] { $value } bits per sample, beyond { $limit }
+    [slice_groups] { $value } slice groups, beyond { $limit }
+    [redundant_pictures] redundant pictures announced by the PPS (redundant_pic_cnt_present_flag = 1), forbidden
+    [weighted_prediction] weighted prediction, forbidden
+    [reference_frames] { $value } reference frames declared, whereas every picture must be an IDR without reference
+    [reordering] reordering of { $value } frames declared, whereas every picture must be an IDR
+    [dpb_size] decoded picture buffer size of { $value }, beyond { $limit }
+    [non_idr_pictures] non-IDR picture, whereas all of them must be IDR (Intra profile)
+    [non_irap_pictures] non-IRAP picture, whereas all of them must be IRAP (Intra profile)
+    [separate_planes] separately coded colour planes (separate_colour_plane_flag = 1), forbidden
+    [several_pictures] more than one picture, whereas the stream must contain only one
+    [tiles_and_wavefronts] tiles and wavefront processing (WPP) enabled together, a forbidden combination
+    [tile_width] tile column { $value } samples wide, below the minimum of { $limit }
+    [tile_height] tile row { $value } samples high, below the minimum of { $limit }
+    [chroma_qp_offset_list] chroma QP offset list (chroma_qp_offset_list_enabled_flag = 1), forbidden
+    [field_pictures] separately coded fields (field_seq_flag = 1)
+    [b_pictures] B pictures, forbidden
+    [intra_dc_precision] intra DC coefficient precision of { $value } bits, beyond { $limit }
+    [frame_rate_extension] frame_rate_extension_n/d = { $value }, whereas both fields must be 0
+    [aspect_ratio] 2.21:1 display aspect ratio (aspect_ratio_information = 4), which no profile allows
+    [repeat_first_field] repeat_first_field = 1, forbidden at this frame rate
+    [scalable_extension] scalable extension, forbidden
+   *[other] forbidden tool { $tool }
+} ({ $clause }).
+vid-profile-constraint = { $tool ->
+    [flag_one] { $flag } is 1, while level { $claim } requires 0: the High tier only exists from level 4
+    [flag_zero] { $flag } is 0, whereas the { $claim } profile requires it to be 1
+   *[other] { $flag } = 1 announces { $claim ->
+        [frames] a stream without separately coded fields
+        [no_b] a stream without B slices
+       *[other] conformance to the { $claim } profile
+    }, which the stream contradicts: { $tool ->
+        [high_syntax] chroma_format_idc is in the SPS, as in every High profile, which the { $claim } profile forbids
+        [cabac] CABAC entropy coding is forbidden: only CAVLC is allowed
+        [transform_8x8] 8 × 8 transform enabled, forbidden
+        [b_slices] B slices, forbidden
+        [sp_si_slices] SP or SI slices, forbidden
+        [data_partitioning] data-partitioned slices (NAL 2 to 4), forbidden
+        [interlace] interlaced coding allowed by the SPS (frame_mbs_only_flag = 0), forbidden
+        [chroma] { $value } chroma, beyond { $limit }
+        [monochrome] monochrome picture (4:0:0), whereas only 4:2:0 is allowed
+        [bit_depth] { $value } bits per sample, beyond { $limit }
+        [slice_groups] { $value } slice groups, beyond { $limit }
+        [redundant_pictures] redundant pictures announced by the PPS (redundant_pic_cnt_present_flag = 1), forbidden
+        [weighted_prediction] weighted prediction, forbidden
+        [reference_frames] { $value } reference frames declared, whereas every picture must be an IDR without reference
+        [reordering] reordering of { $value } frames declared, whereas every picture must be an IDR
+        [dpb_size] decoded picture buffer size of { $value }, beyond { $limit }
+        [non_idr_pictures] non-IDR picture, whereas all of them must be IDR (Intra profile)
+        [non_irap_pictures] non-IRAP picture, whereas all of them must be IRAP (Intra profile)
+        [separate_planes] separately coded colour planes (separate_colour_plane_flag = 1), forbidden
+        [several_pictures] more than one picture, whereas the stream must contain only one
+        [tiles_and_wavefronts] tiles and wavefront processing (WPP) enabled together, a forbidden combination
+        [tile_width] tile column { $value } samples wide, below the minimum of { $limit }
+        [tile_height] tile row { $value } samples high, below the minimum of { $limit }
+        [chroma_qp_offset_list] chroma QP offset list (chroma_qp_offset_list_enabled_flag = 1), forbidden
+        [field_pictures] separately coded fields (field_seq_flag = 1)
+       *[other] forbidden tool { $tool }
+    }
+} ({ $clause }).
+vid-profile-unjudged = { $reason ->
+    [scope] { $profile } profile: not supported by the conformance check. The tools and limits of this profile are not verified
+    [combination] { $profile } profile: the constraint flags of the SPS designate no profile of H.265 table A.2. No tool or limit can be verified
+    [space] { $profile }: reserved value, which makes the declared profile impossible to interpret. No tool or limit is verified
+    [level] Level 8.5 declared ({ $profile } profile): the standard sets no limit there. Size, bit rate and buffer are not verified
+    [dvb] { $profile }: broadcast format that the DVB check does not cover yet. Size, rate, level and colour are not verified for DVB
+    [mpeg1] MPEG-1 stream (no sequence_extension): without an MPEG-2 profile or level, its conformance is not verified
+    [level_unknown] { $profile }: the standard does not define this level for this profile. Size, rate, bit rate and buffer are not verified
+   *[unknown] { $profile }: reserved or unknown value. No tool or limit is verified
+}.
+vid-level-size = Level { $level }: { $size ->
+    [declared] declared
+   *[coded] coded
+} picture size of { $width } × { $height }, { $what ->
+    [width] width beyond { $limit }
+    [height] height beyond { $limit }
+    [height_not_25] height beyond { $limit } lines, allowed at 25 frames/s only
+    [macroblocks] that is { $value } macroblocks, beyond { $limit }
+   *[samples] that is { $value } luma samples, beyond { $limit }
+} ({ $clause }).
+vid-level-rate = Level { $level }: { $source ->
+    [measured] rate of { $rate }.{ $frac } pictures/s, measured on decoding times
+   *[declared] declared rate of { $rate } pictures/s
+}, { $what ->
+    [frame_rate] beyond { $limit } pictures/s
+    [macroblocks] that is { $value } macroblocks/s at this picture size, beyond { $limit }
+   *[samples] that is { $value } luma samples/s at this picture size, beyond { $limit }
+} ({ $clause }).
+vid-level-dpb = Level { $level }: { $field ->
+    [max_num_ref_frames] { $value } declared reference frames ({ $field })
+    [sps_max_dec_pic_buffering_minus1] decoded picture buffer (DPB) of { $value } pictures, declared by { $field } + 1
+   *[max_dec_frame_buffering] decoded picture buffer (DPB) of { $value } frames, declared by { $field }
+}, beyond { $limit } at this picture size ({ $clause }).
+vid-level-hrd-rate = Declared bit rate ({ $hrd ->
+    [VBV] bit_rate
+   *[other] { $hrd } HRD
+}) of { $value } bit/s, beyond { $limit } bit/s, the { $hrd ->
+    [VBV] maximum
+   *[other] { $hrd } maximum
+} of level { $level }{ $tier ->
+    [none] { "" }
+   *[other] , { $tier } tier,
+}{ $hrd ->
+    [VBV] { "" }
+   *[other] { " " }in { $profile } profile
+} ({ $clause }).
+vid-level-hrd-cpb = Declared buffer size ({ $hrd ->
+    [VBV] VBV
+   *[other] CPB, { $hrd } HRD
+}) of { $value } bits, beyond { $limit } bits, the { $hrd ->
+    [VBV] maximum
+   *[other] { $hrd } maximum
+} of level { $level }{ $tier ->
+    [none] { "" }
+   *[other] , { $tier } tier,
+}{ $hrd ->
+    [VBV] { "" }
+   *[other] { " " }in { $profile } profile
+} ({ $clause }).
+vid-level-mv = The SPS announces vertical motion vectors up to { $value } samples (log2_max_mv_length_vertical), while level { $level } limits them to { $limit }. This is only an upper bound: the stream still conforms if its actual vectors, not measured here, fit the level ({ $clause }).
+vid-level-tiles = Level { $level }: { $value } tile { $what ->
+    [rows] rows
+   *[columns] columns
+}, beyond { $limit } ({ $clause }).
+vid-level-slices = Level { $level }: { $value } slice segments in the picture, beyond { $limit } ({ $clause }).
+vid-level-ctb = Level { $level }: CTBs of { $value } × { $value }, while only 32 × 32 and 64 × 64 are allowed from level 5 ({ $clause }).
+vid-level-measured-rate = Measured bit rate of { $value } bit/s over one second, all units included, beyond { $limit } bit/s, the { $hrd ->
+    [VBV] maximum
+   *[other] { $hrd } maximum
+} of level { $level }{ $tier ->
+    [none] { "" }
+   *[other] , { $tier } tier,
+}{ $hrd ->
+    [VBV] { "" }
+   *[other] { " " }in { $profile } profile
+}. That second ends { $clock ->
+    [rate] { $ms } ms after the start of the sequence, from the declared rate (stream without timestamps)
+   *[dts] at DTS { $ms } ms
+}. This is a measurement, not the declared bit rate: the decoder buffer can absorb a peak, which alone does not prove a deviation from the standard ({ $clause }).
+vid-output-idr-poc = IDR picture with POC { $poc }: the POC of an IDR picture must be 0, as the display order starts again from it ({ $clause }).
+vid-output-duplicate-poc = POC { $poc } is already used by picture { $other } (decoding order, starting from 0) of the same sequence: the display order of the two pictures is undetermined ({ $clause }).
+vid-output-reorder = { $value ->
+    [1] 1 picture decoded before this one is
+   *[other] { $value } pictures decoded before this one are
+} displayed after it, whereas { $field } announces at most { $limit }: a decoder that relies on it may display pictures out of order ({ $clause }).
+vid-output-pts-order = The PTS order contradicts the display order of the video stream: this picture has POC { $poc } and PTS { $pts }, picture { $other } (decoding order, starting from 0) has POC { $other_poc } and PTS { $other_pts } (PTS in 90 kHz units). The lowest POC must be displayed first ({ $clause }).
+vid-output-mpeg2-temporal-reference = temporal_reference = { $value } instead of { $expected }: { $after ->
+    [gop] the first picture displayed after a GOP header must carry 0
+   *[picture] it must increase by 1 from the picture displayed just before, picture { $other } (decoding order, starting from 0). A picture is missing, extra or misnumbered
+} ({ $clause }).
+vid-hdr-fall-over-cll = MaxFALL ({ $fall } cd/m²) exceeds MaxCLL ({ $cll } cd/m²): the average light level of a picture cannot exceed that of its brightest pixel. These two announced maximums contradict each other, or are swapped ({ $clause }).
+vid-hdr-primaries = { $transfer } transfer { $primaries ->
+    [none] without declared primaries
+    [2] with unspecified primaries (colour_primaries = 2)
+   *[other] with primaries other than BT.2020 (colour_primaries = { $primaries })
+}: { $clause } defines { $transfer } only with BT.2020 primaries (colour_primaries = 9). A display may show wrong colours.
+vid-hdr-10plus-without-pq = HDR10+ metadata ({ $clause }) in a stream { $transfer ->
+    [none] whose transfer is not declared
+    [2] whose transfer is unspecified (transfer_characteristics = 2)
+   *[other] not declared as PQ (transfer_characteristics = { $transfer })
+}: HDR10+ is used with the PQ transfer (transfer_characteristics = 16). A player may ignore this metadata.
+vid-hdr-dovi-signalling = { $reason ->
+    [no_rpu] Dolby Vision declared by the container (profile { $profile }, with dynamic metadata), but no picture read in the sequence carries that metadata (RPU, NAL unit { $nal })
+   *[unsignalled] NAL unit { $nal } in the stream, usually reserved for Dolby Vision, but { $container ->
+        [ts] no Dolby Vision descriptor was recognised in the PMT
+       *[mp4] the track has no Dolby Vision configuration (dvcC or dvvC box)
+    }: if it really is Dolby Vision, a player will not know
+}.
+vid-hdr-cll-over-mastering = MaxCLL ({ $cll } cd/m²) exceeds the maximum luminance of the mastering display ({ $luminance } cd/m²): this is allowed, but some pixels are brighter than what that display could show during grading ({ $clause }).
+vid-hdr-pq-without-metadata = PQ video without static HDR metadata: { $reason ->
+    [zero] neither mastering display nor light level (the values present all mean "not indicated")
+   *[absent] neither mastering display nor content light levels
+}. This is allowed: the display adapts the picture without knowing how bright the content is ({ $clause }).
+vid-sys-aud = Picture without an access unit delimiter (AUD): in a TS, each access unit must begin with its own. Without it, a decoder or a multiplexer may split the pictures wrongly ({ $clause }).
+vid-sys-descriptor = Video descriptor of the PMT, { $field ->
+    [profile_idc] profile { $declared } announced, but the video uses profile { $found }, which it does not include
+    [level_idc] level { $declared } announced, but the video requires level { $found }
+    [tier_flag] { $declared } tier announced, but the video uses the { $found } tier
+    [source_scan] { $declared } scan announced, but the SPS declares { $found } scan
+    [frame_only_constraint_flag] frame_only_constraint_flag = 1 (whole frames only), but each coded picture is a field
+    [HDR_WCG_idc] HDR_WCG_idc = { $declared } (no HDR), but the video is { $found }
+   *[other] { $field } = { $declared }, but the video declares { $found }
+}. A receiver that relies on the PMT may accept a video it cannot decode, or display it wrongly ({ $clause }).
+vid-dvb-rap-interval = { $reason ->
+    [between] { $ms } ms between two access points (since picture { $other }, decoding order, from 0)
+    [start] { $ms } ms before the first access point (since picture { $other }, decoding order, from 0)
+    [end] { $ms } ms without a new access point (since picture { $other }, decoding order, from 0)
+   *[none] No access point in { $ms } ms (since picture { $other }, decoding order, from 0)
+}: DVB requires one at least every { $limit } ms. A receiver that changes channel waits that long for its first picture ({ $clause }, { $edition }).
+vid-dvb-rap-mean = Access points { $ms } ms apart on average (over { $intervals } intervals): DVB recommends { $limit } ms at most, for fast channel changes ({ $clause }, { $edition }).
+vid-dvb-mpeg2-rap = { $reason ->
+    [between] { $ms } ms between two sequence headers followed by an I picture (since picture { $other }, decoding order, from 0)
+    [start] { $ms } ms before the first sequence header followed by an I picture (since picture { $other }, decoding order, from 0)
+    [end] { $ms } ms without a new sequence header followed by an I picture (since picture { $other }, decoding order, from 0)
+   *[none] No sequence header followed by an I picture in { $ms } ms (since picture { $other }, decoding order, from 0)
+}: DVB recommends one at least every { $limit } ms, for fast channel changes ({ $clause }, { $edition }).
+vid-dvb-rap-indicator = Access point whose TS packet has random_access_indicator = 0: DVB { $codec ->
+    [mpeg2] recommends
+   *[other] requires
+} the value 1. A receiver or a multiplexer that relies on it does not see this point ({ $clause }, { $edition }).
+vid-dvb-rap-params = The TS announces an access point (random_access_indicator = 1), but the { $missing } is missing before the picture: a receiver that starts here cannot decode it ({ $clause }, { $edition }).
+vid-dvb-format = Format outside the DVB broadcast profiles, the closest being { $nearest }: { $field ->
+    [profile] profile { $found }, allowed: { $expected }
+    [constraints] { $found }, expected: { $expected }
+    [level] level { $found }, allowed: { $expected }
+    [tier] { $found } tier, expected: { $expected }
+    [bit_depth] { $found } bits per sample, allowed: { $expected }
+    [size] size { $found }, allowed full-screen: { $expected }. Another size is only allowed for a picture displayed smaller than the screen, which the stream does not say
+    [size_max] size { $found }, beyond the allowed maximum: { $expected }
+    [frame_rate] { $found ->
+        [none] frame rate not declared, allowed: { $expected }
+       *[other] { $found } frames per second, allowed: { $expected }
+    }
+    [fixed_frame_rate_flag] fixed_frame_rate_flag = { $found }, expected: { $expected } (fixed frame rate)
+    [aspect] { $found ->
+        [none] picture or sample aspect ratio not declared, allowed: { $expected }
+       *[other] picture or sample aspect ratio { $found }, allowed: { $expected }
+    }
+   *[scan] interlaced scan, only allowed in HEVC with 1080 lines, without HDR
+} ({ $clause }, { $edition }).
+vid-dvb-colour = { $reason ->
+    [absent] Colour not described in the stream: DVB requires it to be signalled for this format ({ $nearest }). The receiver has to guess, and may show wrong colours
+   *[value] { $field } = { $found }, expected: { $expected } for { $nearest }. A DVB receiver may show wrong colours
+} ({ $clause }, { $edition }).
+vid-dvb-range = Full-range HEVC video (video_full_range_flag = 1): DVB requires limited range. A receiver that expects it crushes blacks and whites ({ $clause }, { $edition }).
+vid-dvb-hlg-sei = HLG access point (transfer_characteristics = 14) without the alternative_transfer_characteristics SEI: DVB requires it at every access point. A receiver that starts here displays the video as SDR ({ $clause }, { $edition }).
+vid-dvb-chroma-loc = { $reason ->
+    [absent] Chroma location not declared: DVB { $codec ->
+        [hevc] requires
+       *[h264] recommends
+    } signalling it{ $advised ->
+        [none] {""}
+       *[other] {" "}(type { $advised } advised)
+    }
+   *[type] Chroma location of type { $top } (top field) and { $bottom } (bottom field): DVB recommends type { $advised }
+}. The receiver may shift colours slightly ({ $clause }, { $edition }).

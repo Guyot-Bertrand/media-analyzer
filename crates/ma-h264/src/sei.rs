@@ -2,7 +2,9 @@
 //! de `ma_bits::sei`), sa charge est lue bornée à `payloadSize`.
 //!
 //! Charges détaillées : `recovery_point` (§D.1.8), `user_data_unregistered` (§D.1.7),
-//! `user_data_registered_itu_t_t35` (§D.1.6, `ma_bits::userdata`) et, si
+//! `user_data_registered_itu_t_t35` (§D.1.6, `ma_bits::userdata`), les SEI HDR communes à HEVC
+//! (`mastering_display_colour_volume`, `content_light_level_info`,
+//! `alternative_transfer_characteristics`) et, si
 //! `Context::set_sei_sps` désigne un SPS avec VUI (D10), `buffering_period` (§D.1.2) et
 //! `pic_timing` (§D.1.3). Les autres charges sont un champ opaque `sei_payload`. Après une
 //! charge détaillée non alignée viennent `bit_equal_to_one` et `bit_equal_to_zero` (§D.1.1) ;
@@ -12,7 +14,11 @@
 //! lecture reprend au message suivant, que `payloadSize` situe.
 
 use crate::{Context, Hrd, SeiInfo, Unit, Vui, labels, nal, rules, sat8};
-use ma_bits::sei::{payload, sei_message_header, user_data_unregistered};
+use ma_bits::labels::{counting_type, ct_type, delay, pic_struct_h264};
+use ma_bits::sei::{
+    alternative_transfer, content_light, mastering_display, payload, sei_message_header,
+    user_data_unregistered,
+};
 use ma_bits::userdata::{UserData, t35};
 use ma_bits::{BitError, Recorder, Syntax};
 use ma_core::Timecode;
@@ -94,15 +100,15 @@ fn body<R: Recorder>(
     match (ty, vui) {
         (0, Some(vui)) => s.group("buffering_period", |s| buffering_period(s, vui)),
         (1, Some(vui)) => {
-            let tc = s.group("pic_timing", |s| pic_timing(s, vui))?;
-            if info.timecode.is_none() {
-                info.timecode = tc;
-            }
+            let (pic_struct, tc) = s.group("pic_timing", |s| pic_timing(s, vui))?;
+            info.pic_struct = info.pic_struct.or(pic_struct);
+            info.timecode = info.timecode.or(tc);
             Ok(())
         }
         (4, _) => {
             match s.group("user_data_registered_itu_t_t35", |s| t35(s, size))? {
-                UserData::Captions => info.captions = true,
+                UserData::Captions(_) => info.captions = true,
+                UserData::Hdr10Plus { .. } => info.hdr10plus = true,
                 UserData::Afd {
                     active_format: Some(af),
                 } if info.afd.is_none() => info.afd = Some(af),
@@ -122,6 +128,21 @@ fn body<R: Recorder>(
                 info.recovery_broken_link = cnt.as_ref().is_ok_and(|r| r.1);
             }
             cnt.map(drop)
+        }
+        (137, _) => {
+            let m = s.group("mastering_display_colour_volume", mastering_display)?;
+            info.mastering = info.mastering.or(Some(m));
+            Ok(())
+        }
+        (144, _) => {
+            let l = s.group("content_light_level_info", content_light)?;
+            info.content_light = info.content_light.or(Some(l));
+            Ok(())
+        }
+        (147, _) => {
+            let t = s.group("alternative_transfer_characteristics", alternative_transfer)?;
+            info.alternative_transfer = info.alternative_transfer.or(Some(t));
+            Ok(())
         }
         _ => Ok(()),
     }
@@ -147,11 +168,23 @@ fn buffering_period<R: Recorder>(s: &mut Syntax<'_, '_, R>, vui: &Vui) -> Result
     for h in [&vui.nal_hrd, &vui.vcl_hrd].into_iter().flatten() {
         let len = u32::from(h.initial_cpb_removal_delay_length);
         for i in 0..u32::from(h.cpb_cnt) {
-            s.at(&[i]).u("initial_cpb_removal_delay", len)?;
-            s.at(&[i]).u("initial_cpb_removal_delay_offset", len)?;
+            for name in [
+                "initial_cpb_removal_delay",
+                "initial_cpb_removal_delay_offset",
+            ] {
+                let v = s.at(&[i]).u(name, len)?;
+                clock_90k(s, v);
+            }
         }
     }
     Ok(())
+}
+
+/// Délai en périodes de l'horloge à 90 kHz.
+fn clock_90k<R: Recorder>(s: &mut Syntax<'_, '_, R>, v: u64) {
+    if let Some(i) = delay(v, 1, 90_000) {
+        s.interp(i);
+    }
 }
 
 /// `NumClockTS` d'après `pic_struct` (table D-1) ; 0 pour une valeur réservée.
@@ -164,19 +197,30 @@ fn clock_count(pic_struct: u64) -> u32 {
     }
 }
 
-/// `pic_timing` ; rend le premier horodatage présent.
+/// `pic_timing` ; rend `pic_struct` et le premier horodatage présents.
 fn pic_timing<R: Recorder>(
     s: &mut Syntax<'_, '_, R>,
     vui: &Vui,
-) -> Result<Option<Timecode>, BitError> {
+) -> Result<(Option<u8>, Option<Timecode>), BitError> {
     let hrd = hrd(vui);
     if let Some(h) = hrd {
-        s.u("cpb_removal_delay", u32::from(h.cpb_removal_delay_length))?;
-        s.u("dpb_output_delay", u32::from(h.dpb_output_delay_length))?;
+        for (name, len) in [
+            ("cpb_removal_delay", h.cpb_removal_delay_length),
+            ("dpb_output_delay", h.dpb_output_delay_length),
+        ] {
+            let v = s.u(name, u32::from(len))?;
+            let tick = vui.timing.as_ref();
+            if let Some(i) = tick.and_then(|t| delay(v, t.num_units_in_tick, t.time_scale)) {
+                s.interp(i);
+            }
+        }
     }
+    let mut pic_struct = None;
     let mut first = None;
     if vui.pic_struct_present {
         let ps = s.u("pic_struct", 4)?;
+        s.interp(pic_struct_h264(sat8(ps)));
+        pic_struct = Some(sat8(ps));
         // Sans HRD, time_offset_length est déduit égal à 24 (§E.2.2, comme FFmpeg).
         let offset_len = hrd.map_or(24, |h| u32::from(h.time_offset_length));
         for i in 0..clock_count(ps) {
@@ -186,7 +230,7 @@ fn pic_timing<R: Recorder>(
             }
         }
     }
-    Ok(first)
+    Ok((pic_struct, first))
 }
 
 /// Horodatage d'horloge ; `drop_frame` = `cnt_dropped_flag` (comme `FFmpeg`).
@@ -194,9 +238,11 @@ fn clock_timestamp<R: Recorder>(
     s: &mut Syntax<'_, '_, R>,
     offset_len: u32,
 ) -> Result<Timecode, BitError> {
-    s.u("ct_type", 2)?;
+    let ct = s.u("ct_type", 2)?;
+    s.interp(ct_type(ct));
     s.flag("nuit_field_based_flag")?;
-    s.u("counting_type", 5)?;
+    let counting = s.u("counting_type", 5)?;
+    s.interp(counting_type(counting));
     let full = s.flag("full_timestamp_flag")?;
     s.flag("discontinuity_flag")?;
     let drop_frame = s.flag("cnt_dropped_flag")?;

@@ -15,6 +15,7 @@ writer = []
 
 [dependencies]
 ma-core = { path = "../ma-core" }
+memchr = "2"
 thiserror = "2"
 
 [dev-dependencies]

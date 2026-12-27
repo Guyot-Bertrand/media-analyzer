@@ -15,7 +15,7 @@ use ts_rs::TS;
 
 use ma_core::Indicator;
 
-use super::{AnalysisKind, FrameRef, JobId};
+use super::{AnalysisKind, FrameRef, JobId, VideoCheck};
 
 /// État d'une analyse enregistrée.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -58,7 +58,41 @@ pub struct AnalysisStatus {
     pub current: Option<AnalysisRef>,
     /// Lancement automatique retenu pour cette session ; `None` tant que la décision n'est pas
     /// prise (index pas fini, ou mode de décodage pas encore connu).
+    ///
+    /// Depuis M8e, propre à chaque genre : le contrôle vidéo (`Syntax`) n'attend pas le mode de
+    /// décodage.
     pub auto: Option<bool>,
+    /// Ajout v1 (M8e, Tâche 12) : pourquoi l'analyse attend une demande (`Engine::start_analysis`) ;
+    /// absent tant que la décision n'est pas prise, si elle a été lancée ou si elle n'est pas
+    /// disponible.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<AnalysisWait>,
+}
+
+/// Pourquoi une analyse disponible n'a pas été lancée seule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AnalysisWait {
+    /// MP4 ou fMP4 distant : jamais lancé seul. En HTTP, l'indexation n'a lu que les en-têtes et le
+    /// contrôle télécharge le média. D'une variante HLS ou DASH en fMP4, les segments lus à
+    /// l'indexation l'ont été en entier et restent en cache : seuls ceux qui n'y sont plus sont
+    /// redemandés.
+    RemoteMedia,
+    /// Réglage `analysis.launch` : jamais lancée seule.
+    OnDemand,
+    /// Pas de décodage matériel : elle ralentirait la navigation.
+    SoftwareDecoding,
+    /// Ajout v1 (M8e) : réglage `conformance.auto` coupé quand le lancement a été décidé, ou toutes les règles
+    /// l'étaient et ne le sont plus ; la conformité se demande.
+    ConformanceOff,
+    /// Ajout v1 (M8e) : toutes les règles de conformité sont coupées dans les réglages : aucun
+    /// contrôle n'en jugerait. Rendu par la fiche (`VideoSheet::wait`), et ici si le contrôle n'est pas
+    /// parti seul pour cette raison.
+    NoRule,
+    /// Ajout v1 (M8e) : l'indexation s'est arrêtée avant la fin ; aucun contrôle ne peut partir. Rendu par
+    /// la fiche seulement.
+    IndexIncomplete,
 }
 
 /// État de chaque genre d'analyse (`Engine::analyses`), dans l'ordre `Tr101290`, `Bitrate`,
@@ -66,6 +100,10 @@ pub struct AnalysisStatus {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Analyses {
     pub analyses: Vec<AnalysisStatus>,
+    /// Ajout v1 (M8e) : contrôle de conformité de chaque vidéo, dans l'ordre du fichier ; absent sans vidéo.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub videos: Option<Vec<VideoCheck>>,
 }
 
 /// Tâches créées par `Engine::start_analysis`, une par genre demandé, dans l'ordre de la demande.

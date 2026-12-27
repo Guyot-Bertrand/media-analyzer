@@ -11,7 +11,7 @@ import { useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useHost } from "../../store/context";
 import type { PanelHidden } from "../../store/prefs";
 import { useNarrow } from "../AppShell/AppShell";
-import { defaultHidden } from "../AppShell/layout";
+import { shownHidden } from "../AppShell/layout";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { useOpenFlow } from "../OpenDialog/openFlow";
 import { SETTINGS_SHORTCUT, useSettingsFlow } from "../SettingsDialog/settingsFlow";
@@ -47,9 +47,9 @@ export function WelcomeScreen(): JSX.Element {
   const prefsHidden = useApp((s) => s.prefs.hidden);
   const narrow = useNarrow();
   // Bascules des panneaux de la barre d'outils : préférences de l'écran principal.
-  const hidden: PanelHidden = prefsHidden ?? defaultHidden(narrow);
+  const hidden: PanelHidden = shownHidden(prefsHidden, null, { narrow, low: false });
   const togglePanel = (id: keyof PanelHidden): void =>
-    store.getState().updatePrefs({ hidden: { ...hidden, [id]: !hidden[id] } });
+    store.getState().updatePrefs({ hidden: { ...prefsHidden, [id]: !hidden[id] } });
 
   // Écran inerte sous tout dialogue modal (ouverture, réglages, export : convention `Dialog/modal`).
   const modal = useAnyModal();

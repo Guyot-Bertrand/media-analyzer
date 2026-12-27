@@ -43,7 +43,7 @@ interface PageReq {
   expect: number;
 }
 
-/** Pages lues et pages en échec d'une session et de ses analyses (`owner`). */
+/** Pages lues et pages en échec d'une session, de ses analyses et de sa vidéo choisie (`owner`). */
 interface Pages {
   owner: string | null;
   read: ReadonlyMap<string, Page>;
@@ -67,6 +67,7 @@ export interface ReportRows {
   retry(): void;
 }
 
+/** `runs` : analyses courantes et vidéo prise par le moteur ; un autre `runs` relit tout. */
 export function useReportRows(session: SessionId | null, runs: string, wanted: readonly WantedRows[]): ReportRows {
   const client = useClient();
   const owner = session === null ? null : JSON.stringify([session, runs]);

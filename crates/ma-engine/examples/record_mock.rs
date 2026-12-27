@@ -8,7 +8,8 @@
 //! lancées toujours, langue `fr`), ouverture jusqu'à `Ready`, fin de l'indexation et des analyses ;
 //! puis `session`, `settings`, `jobs`, `analyses`, `structure` ; pour chaque vidéo `frames_window`
 //! (toutes, RAP), `nav_targets` (images 0 et 10), `request_frame` (image 0, 640 × 360) et son
-//! `Event::Frame`, `syntax_frame` et `frame_data` des images 0 et 1, `seq_stats`, `alignment` ;
+//! `Event::Frame`, `syntax_frame` et `frame_data` des images 0 et 1, `seq_stats`, `video_sequences` et
+//! `video_sheet` (1re séquence), `alignment` ;
 //! puis `tr_dashboard`, `tr_histogram` (« 1.4 »), `bitrate_stats`, `bitrate_series`,
 //! `report_page`, `report_counts`, `report_groups`, `export_report` (CSV du rapport entier, dans
 //! un dossier temporaire ; le fichier produit n'est pas enregistré) et sa fin, `export_view` (CSV
@@ -51,7 +52,9 @@
 //!
 //! Scénario DASH [`DASH`] (M8d) : le scénario OTT sur `dash_multiperiod` (deux Period, vidéo et
 //! audio, adressage par `SegmentTemplate`), servi de même ; en plus, `computed_segments` des
-//! variantes 0 et 1 (10 lignes), `manifest_text` et `manifest_counts` du seul MPD.
+//! variantes 0 et 1 (10 lignes), `manifest_text` et `manifest_counts` du seul MPD. Son contrôle
+//! vidéo n'est pas lancé, bien que les analyses le soient toujours : fMP4 distant, `analyses` en dit la
+//! raison (`wait`).
 //!
 //! Scénario MP4 (M8b, [`MP4_RECORDED`]) : `mp4_h264_aac` (MP4) et `fmp4_ref` (fMP4), court comme
 //! le scénario OTT : ouverture jusqu'à `Ready`, fin de l'indexation et des analyses ; `session`,
@@ -82,8 +85,8 @@ use ma_engine::api::{
     ReportPageRequest, ReportTargetRequest, RequestFrameRequest, RequestThumbnailsRequest,
     RunState, SelectVideoRequest, SeqStatsRequest, SessionId, SessionRequest, SetSettingsRequest,
     Settings, SettingsRequest, StartAnalysisRequest, Structure, StructureRequest,
-    SyntaxFrameRequest, TrDashboardRequest, TrHistogramRequest, TrIndicatorCode, ViewExport,
-    WaitFrameRequest,
+    SyntaxFrameRequest, TrDashboardRequest, TrHistogramRequest, TrIndicatorCode,
+    VideoSequencesRequest, VideoSheetRequest, ViewExport, WaitFrameRequest,
 };
 use ma_engine::api::{
     BoxBytesRequest, BoxDetailRequest, BoxPage, BoxScopeRef, BoxesRequest, Mp4SummaryRequest,
@@ -466,7 +469,8 @@ impl Recorder {
             .is_ok_and(|j| j.value.jobs.iter().all(|j| is_final(j.state)))
     }
 
-    /// Indexation finie, analyses lancées et finies, leurs fins reçues.
+    /// Indexation finie, analyses lancées et finies, leurs fins reçues ; ou laissées à la demande
+    /// (contrôle vidéo d'un fMP4 distant), et annoncées.
     fn settled(&mut self) -> bool {
         let s = self.session;
         if !self.engine.session().file.is_some_and(|f| f.index.complete) || !self.indexed() {
@@ -483,6 +487,7 @@ impl Recorder {
         };
         analyses.value.analyses.iter().all(|a| {
             !a.available
+                || (a.wait.is_some() && !self.available.is_empty())
                 || a.current.is_some_and(|c| {
                     c.state != RunState::Running
                         && c.job.is_some_and(|j| self.finals.contains_key(&j))
@@ -897,6 +902,12 @@ impl Recorder {
             });
         }
         let _ = self.reply(SeqStatsRequest { session, video });
+        let _ = self.reply(VideoSequencesRequest { session, video });
+        let _ = self.reply(VideoSheetRequest {
+            session,
+            video,
+            sequence: 0,
+        });
         let _ = self.reply(AlignmentRequest {
             session,
             video,

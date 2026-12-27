@@ -259,10 +259,15 @@ fn profile_level(codec: Codec, es: &[u8]) -> Option<(u8, u8)> {
 /// Type de point d'accès ([`HeadProbe::first_sap`]) d'une unité `first` ; `leading` : des images qui
 /// la suivent au décodage la précèdent à la présentation (`None` : non établi).
 fn sap_type(codec: Codec, first: &AuMeta, leading: Option<bool>) -> Option<u8> {
+    // Un point de reprise approché n'est pas un départ.
+    let class = match first.rap {
+        rap if rap.is_start() => rap,
+        _ => RapClass::None,
+    };
     // Images de tête décodables (RADL, GOP fermé) si elles sont permises, ou aucune (`_N_LP`).
-    let (decodable, never) = match first.rap {
+    let (decodable, never) = match class {
         RapClass::None => return Some(0),
-        RapClass::Recovery { .. } => return Some(3),
+        RapClass::Recovery { .. } | RapClass::PocRecovery { .. } => return Some(3),
         RapClass::Idr if codec == Codec::H264 => return Some(1),
         RapClass::Idr => (true, first.first_vcl_type == 20),
         RapClass::Bla => (first.first_vcl_type == 17, first.first_vcl_type == 18),
@@ -318,7 +323,7 @@ fn probe(bytes: &[u8], last: bool) -> Result<HeadProbe, NeedMore> {
     framer.push(&pes.es, &mut aus);
     framer.finish(&mut aus);
     if let Some(first) = aus.first() {
-        probe.first_is_rap = Some(first.meta.rap != RapClass::None);
+        probe.first_is_rap = Some(first.meta.rap.is_start());
         // Unité suivante : dans le même PES, sinon au début du suivant.
         let leading = match aus.get(1) {
             Some(next) if codec == Codec::Hevc => Some(matches!(
@@ -408,10 +413,7 @@ impl InitInfo {
             .iter()
             .find(|e| e.media_time != -1)
             .map_or(0, |e| e.media_time);
-        let codec = track
-            .entries
-            .iter()
-            .find_map(|e| codec_of(&e.config).map(|c| c.0));
+        let codec = track.entries.iter().find_map(|e| codec_of(e).map(|c| c.0));
         let mut info = InitInfo {
             timescale: track.timescale,
             video_track: track.track_id,
@@ -458,7 +460,7 @@ impl InitInfo {
         let (entry, (codec, profile, level, name)) = track
             .entries
             .iter()
-            .find_map(|e| codec_of(&e.config).map(|c| (e, c)))?;
+            .find_map(|e| codec_of(e).map(|c| (e, c)))?;
         let sps: Vec<&[u8]> = match &entry.config {
             CodecConfig::Avc(c) => c.sps.iter().map(Vec::as_slice).collect(),
             CodecConfig::Hevc(c) => c
@@ -500,14 +502,21 @@ pub(crate) struct InitDecl {
     pub(crate) sar: Option<(u32, u32)>,
 }
 
-/// Codec, profil, niveau et forme RFC 6381 d'une configuration vidéo.
-fn codec_of(c: &CodecConfig) -> Option<(Codec, u8, u8, String)> {
-    Some(match c {
+/// Codec, profil, niveau et forme `CODECS` (RFC 6381) de la configuration vidéo de l'entrée `e` : son
+/// format, puis profil et niveau de la norme, ou Dolby Vision (`dvh1.05.06`) si le format en est un
+/// et que l'entrée a sa configuration.
+fn codec_of(e: &SampleEntry) -> Option<(Codec, u8, u8, String)> {
+    let name = String::from_utf8_lossy(&e.original);
+    let dolby = e
+        .dovi
+        .filter(|_| matches!(&e.original, b"dva1" | b"dvav" | b"dvh1" | b"dvhe"))
+        .map(|d| format!("{name}.{:02}.{:02}", d.profile, d.level));
+    let (codec, profile, level, form) = match &e.config {
         CodecConfig::Avc(c) => (
             Codec::H264,
             c.profile,
             c.level,
-            format!("avc1.{:02x}{:02x}{:02x}", c.profile, c.compat, c.level),
+            format!("{name}.{:02x}{:02x}{:02x}", c.profile, c.compat, c.level),
         ),
         CodecConfig::Hevc(c) => {
             let space = ["", "A", "B", "C"][usize::from(c.profile_space & 3)];
@@ -517,7 +526,7 @@ fn codec_of(c: &CodecConfig) -> Option<(Codec, u8, u8, String)> {
                 c.profile,
                 c.level,
                 format!(
-                    "hvc1.{space}{}.{:X}.{tier}{}",
+                    "{name}.{space}{}.{:X}.{tier}{}",
                     c.profile,
                     c.compat.reverse_bits(),
                     c.level
@@ -526,7 +535,8 @@ fn codec_of(c: &CodecConfig) -> Option<(Codec, u8, u8, String)> {
         }
         CodecConfig::Mpeg2Video => (Codec::Mpeg2, 0, 0, "mp4v.61".to_owned()),
         _ => return None,
-    })
+    };
+    Some((codec, profile, level, dolby.unwrap_or(form)))
 }
 
 /// Octets gardés d'une tranche : son en-tête suffit au découpeur.
@@ -734,6 +744,47 @@ mod tests {
         assert_eq!(profile_level(Codec::Mpeg2, &es), None);
     }
 
+    /// Nom d'une configuration : format de l'entrée, profil et niveau Dolby Vision s'il en est un.
+    #[covers("SYN.DOVI.01")]
+    #[test]
+    fn codec_name_follows_the_entry_format() {
+        use ma_core::hdr::DoviConfig;
+        let config = ma_bmff::HevcConfig {
+            profile: 2,
+            level: 153,
+            compat: 0x2000_0000,
+            ..ma_bmff::HevcConfig::default()
+        };
+        let mut e = SampleEntry {
+            format: *b"encv",
+            original: *b"hvc1",
+            config: CodecConfig::Hevc(config),
+            protection: None,
+            offset: 0,
+            config_offset: None,
+            pcm_frame_bytes: None,
+            visual: None,
+            dovi: Some(DoviConfig::from_syntax(5 << 9 | 6 << 3 | 0b101, None)),
+            mastering: None,
+            content_light: None,
+            btrt: None,
+            esds_rates: None,
+            decl: ma_bmff::DeclOffsets::default(),
+        };
+        let name = |e: &SampleEntry| codec_of(e).unwrap().3;
+        assert_eq!(name(&e), "hvc1.2.4.L153");
+        e.original = *b"hev1";
+        assert_eq!(name(&e), "hev1.2.4.L153");
+        e.original = *b"dvh1";
+        assert_eq!(name(&e), "dvh1.05.06");
+        e.dovi = None;
+        assert_eq!(name(&e), "dvh1.2.4.L153");
+        assert_eq!(
+            codec_of(&e).map(|c| (c.0, c.1, c.2)),
+            Some((Codec::Hevc, 2, 153))
+        );
+    }
+
     #[test]
     fn short_or_foreign_heads() {
         assert_eq!(probe(&[], false), Err(NeedMore));
@@ -763,6 +814,19 @@ mod tests {
         assert_eq!(sap(h264, RapClass::None, 1, None), Some(0));
         assert_eq!(sap(h264, RapClass::Idr, 5, None), Some(1));
         // HEVC : IDR_N_LP, IDR_W_RADL selon ses images de tête, CRA.
+        let recovery = RapClass::PocRecovery {
+            poc_cnt: 0,
+            broken_link: false,
+            exact: true,
+        };
+        assert_eq!(sap(hevc, recovery, 1, None), Some(3));
+        // Approché : aucun décodage n'en part, ce n'est pas un point d'accès.
+        let approx = RapClass::PocRecovery {
+            poc_cnt: 0,
+            broken_link: false,
+            exact: false,
+        };
+        assert_eq!(sap(hevc, approx, 1, None), Some(0));
         assert_eq!(sap(hevc, RapClass::Idr, 20, None), Some(1));
         assert_eq!(sap(hevc, RapClass::Idr, 19, None), None);
         assert_eq!(sap(hevc, RapClass::Idr, 19, Some(false)), Some(1));

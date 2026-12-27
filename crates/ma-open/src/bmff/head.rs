@@ -20,7 +20,7 @@
 
 use ma_bmff::Sample;
 use ma_core::Codec;
-use ma_es::{MAX_HEADER_BYTES, MAX_PARAM_SET_BYTES, is_slice};
+use ma_es::{ContainerHdr, MAX_HEADER_BYTES, MAX_PARAM_SET_BYTES, is_slice};
 
 use super::annexb::{START_CODE, is_aud, read_len};
 
@@ -44,6 +44,8 @@ pub(crate) const REMOTE_MAX_GAP: u64 = 64 << 10;
 pub(crate) struct EntryConf {
     /// Codec de l'entrée (sans objet si elle n'est pas utilisable).
     pub(crate) codec: Codec,
+    /// Timescale de la piste dans l'init de l'entrée (un nouvel init peut en changer).
+    pub(crate) timescale: u32,
     /// Taille du préfixe de longueur (0 : MPEG-2, échantillon recopié).
     pub(crate) length_size: u8,
     /// Jeux insérés devant un échantillon synchrone, dans l'ordre (VPS, SPS, PPS).
@@ -55,6 +57,8 @@ pub(crate) struct EntryConf {
     /// Entrée du codec de son init (celui de la 1re entrée prise en charge) : sinon (autre codec
     /// du même init, entrée non vidéo), ses échantillons ne sont ni analysés ni rendus.
     pub(crate) usable: bool,
+    /// Métadonnées HDR et Dolby Vision de l'entrée (boîtes, SEI du `hvcC`).
+    pub(crate) hdr: ContainerHdr,
 }
 
 /// Morceau de la tête convertie rapporté au fichier.
@@ -354,11 +358,13 @@ mod tests {
         let s = sample(1000, u32::try_from(data.len()).unwrap(), 1);
         let entry = EntryConf {
             codec: Codec::H264,
+            timescale: 90_000,
             length_size: 4,
             params: vec![vec![0x67, 7], vec![0x68, 8]],
             config_offset: 50,
             encrypted: false,
             usable: true,
+            hdr: ContainerHdr::default(),
         };
         let h = head_of(Codec::H264, &s, &entry, &data, true, &mut no_fetch()).unwrap();
         assert!(h.inserted);
@@ -387,11 +393,13 @@ mod tests {
     fn cut_units_lose_trailing_zeros_and_mpeg2_is_copied() {
         let entry = EntryConf {
             codec: Codec::Mpeg2,
+            timescale: 90_000,
             length_size: 0,
             params: Vec::new(),
             config_offset: 0,
             encrypted: false,
             usable: true,
+            hdr: ContainerHdr::default(),
         };
         let data = [0, 0, 1, 0xB3, 7, 0, 0];
         let s = sample(0, 10, 1);

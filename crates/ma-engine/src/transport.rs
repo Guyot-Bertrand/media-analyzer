@@ -5,7 +5,7 @@
 //!   seule passe ; `JobKind::SyntaxCheck`) : passe de fichier (`file_pass`), à clé
 //!   (`"transport"`, `"syntax"`), retenue jusqu'à la fin de l'indexation si elle est demandée
 //!   avant (`JobStep::WaitingForIndex`). Elle lance l'analyse (`TransportAnalysis::analyze` avec
-//!   les réglages `[tr101290]` du moment, ou `SyntaxAnalysis::check`), publie ses `runs`, puis la
+//!   les réglages `[tr101290]` du moment, ou `SyntaxAnalysis::check_with`, conformité comprise), publie ses `runs`, puis la
 //!   suit par tranches de [`TRACK_SLICE`] : progression (`bytes_done / bytes_total` de sa ligne
 //!   `runs`), état gardé dans la session, compteurs du rapport gardés (`Engine::report_counts`)
 //!   et `Event::ReportCounts`. Les lectures du suivi passent par la voie « analyses » de la base
@@ -37,7 +37,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ma_core::{Indicator, IndicatorState};
-use ma_open::{MediaFile, SyntaxAnalysis};
+use ma_open::{CheckOptions, Enabled, MediaFile, SyntaxAnalysis};
 use ma_store::{MessageFilter, ReadLane, RunInfo, RunStatus, Store, TrStateRow};
 use ma_tr101290::{TrConfig, TransportAnalysis};
 
@@ -106,7 +106,8 @@ impl Reflected {
     }
 }
 
-/// Genres disponibles pour ce média : TS ⇒ `Tr101290`, `Bitrate`, `Syntax` ; ES brut ⇒ `Syntax`.
+/// Genres disponibles pour ce média : TS ⇒ `Tr101290`, `Bitrate`, `Syntax` ; ES brut, MP4 et fMP4 avec
+/// vidéo ⇒ `Syntax`.
 pub(crate) fn available(media: &dyn MediaFile) -> Vec<AnalysisKind> {
     let mut kinds = Vec::with_capacity(3);
     if media.transport().is_some() {
@@ -126,6 +127,8 @@ pub(crate) struct Snapshot {
     r: Reflected,
     /// `None` : tâche retirée (session fermée, ou fin lue et retirée au-delà de la borne).
     job_state: Option<JobState>,
+    /// Vidéo choisie de la session.
+    video: Option<u32>,
 }
 
 /// Analyse reflétée du genre `kind` de la session (verrou de la session tenu ; l'ordonnanceur
@@ -135,6 +138,7 @@ pub(crate) fn snapshot(sched: &Scheduler, d: &Data, kind: AnalysisKind) -> Optio
         kind,
         r,
         job_state: sched.job_state(r.job),
+        video: d.video,
     })
 }
 
@@ -235,13 +239,13 @@ pub(crate) fn dashboard(
                 .tr_states_on(lane, run)
                 .map_err(|e| convert::store_error(&e))?;
             let ts = media.ts_structure().map(|(s, _)| s);
-            let mut locator = report::Locator::on(media, lane);
+            let mut locator = report::Locator::on(media, lane, snap.video);
             let summary = store
                 .tr_summary_on(lane, run, pids)
                 .map_err(|e| convert::store_error(&e))?
                 .iter()
-                .map(|r| convert::summary_row(r, &mut |program, d| locator.occurrence(program, d)))
-                .collect();
+                .map(|r| convert::summary_row(r, &mut |o| locator.occurrence(o)))
+                .collect::<Result<_, _>>()?;
             (structure::current_states(rows, ts.as_ref()), summary)
         }
         None => (Vec::new(), Vec::new()),
@@ -431,7 +435,7 @@ pub(crate) fn bitrate_series(
             let rows = store
                 .bitrate_series(run, pids, points)
                 .map_err(|e| convert::store_error(&e))?;
-            let mut locator = report::Locator::new(media);
+            let mut locator = report::Locator::new(media, None);
             rows.iter()
                 .map(|p| {
                     let (frame, pending) = match video {
@@ -681,16 +685,24 @@ pub(crate) fn transport_work(
     }
 }
 
-/// Travail d'une tâche `SyntaxCheck` (voir la documentation du module).
+/// Travail d'une tâche `SyntaxCheck` (voir la documentation du module) ; `conformance` : sous-familles
+/// jugées, `None` : syntaxe seule. La vidéo choisie à son départ passe la première.
 pub(crate) fn syntax_work(
     tracker: Tracker,
     sa: Arc<SyntaxAnalysis>,
+    conformance: Option<Enabled>,
 ) -> impl FnOnce(&JobCtx) -> Result<JobResult, ApiError> + Send + 'static {
     move |ctx| {
         if ctx.cancel.is_cancelled() {
             return Err(ApiError::Cancelled);
         }
-        let run = sa.check().map_err(|e| convert::store_error(&e))?;
+        let options = CheckOptions {
+            conformance,
+            first: tracker.session.lock().video,
+        };
+        let run = sa
+            .check_with(options)
+            .map_err(|e| convert::store_error(&e))?;
         let runs = vec![RunRef {
             kind: AnalysisKind::Syntax,
             run,
@@ -876,6 +888,7 @@ mod tests {
 
     fn snap(run: Option<u32>, job_state: Option<JobState>) -> Snapshot {
         Snapshot {
+            video: None,
             kind: AnalysisKind::Tr101290,
             r: Reflected {
                 run,

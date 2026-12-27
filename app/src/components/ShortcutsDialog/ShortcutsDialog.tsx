@@ -17,14 +17,14 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }): JSX.Eleme
             {group.rows.map((row) => (
               <li key={row.labelId}>
                 <span>{t(row.labelId)}</span>
-                {/* Noms de touches : traduits seulement la touche Maj et les libellés de `key-*`. */}
+                {/* Noms de touches : traduits seulement les touches Maj et Entrée et les libellés de `key-*`. */}
                 <kbd
                   className="mono"
-                  {...(row.keysLabelId !== undefined || (row.shown === undefined && row.keys[0]?.includes("Shift") === true) ? {} : { translate: "no" as const })}
+                  {...(row.keysLabelId !== undefined || (row.shown === undefined && /Shift|Enter/.test(row.keys[0] ?? "")) ? {} : { translate: "no" as const })}
                 >
                   {row.keysLabelId !== undefined
                     ? t(row.keysLabelId)
-                    : (row.shown ?? shortcutLabel(row.keys[0] ?? "", t("key-shift")))}
+                    : (row.shown ?? shortcutLabel(row.keys[0] ?? "", t("key-shift"), t("key-enter")))}
                 </kbd>
               </li>
             ))}

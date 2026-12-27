@@ -10,14 +10,23 @@ mod oracle;
 
 use std::io::Read;
 
-use ma_bits::{BitWriter, escape};
-use ma_testkit::{TraceGap, corpus_file, corpus_file_if_present, ffmpeg_es};
+use ma_bits::{BitWriter, Fast, escape, rbsp};
+use ma_core::hdr::Mastering;
+use ma_h265::{Context, SeiInfo, Unit};
+use ma_testkit::{TraceGap, annexb_units, corpus_file, corpus_file_if_present, ffmpeg_es};
 use oracle::{GAPS, check_stream};
 
 #[allow(clippy::wildcard_imports)]
 #[path = "../src/tests/build.rs"]
 mod build;
 use build::*;
+
+const MATRIX_GAP: TraceGap<'static> = TraceGap {
+    unit: "Sequence Parameter Set",
+    name: "matrix_coe*",
+    reason: "FFmpeg nomme le champ matrix_coefficients ; la norme (§E.2.1) dit matrix_coeffs, nom \
+             gardé chez nous",
+};
 
 /// Écarts admis sur le flux synthétique (en plus de `GAPS`).
 const SYNTHETIC_GAPS: &[TraceGap<'static>] = &[
@@ -32,12 +41,7 @@ const SYNTHETIC_GAPS: &[TraceGap<'static>] = &[
         reason: "FFmpeg nomme le champ scaling_list_delta_coeff ; la norme (§7.3.4) dit \
                  scaling_list_delta_coef, nom gardé chez nous",
     },
-    TraceGap {
-        unit: "Sequence Parameter Set",
-        name: "matrix_coe*",
-        reason: "FFmpeg nomme le champ matrix_coefficients ; la norme (§E.2.1) dit \
-                 matrix_coeffs, nom gardé chez nous",
-    },
+    MATRIX_GAP,
 ];
 
 /// Fichier temporaire propre au test, effacé à la fin.
@@ -84,6 +88,58 @@ fn slices_match_trace_headers_on_corpus() {
         None => eprintln!("uhd_big absent : test non exécuté (cargo xtask corpus gen --big)"),
     }
     assert!(used.iter().all(|u| *u), "écart admis inutile : {used:?}");
+}
+
+/// SEI HDR (types 137, 144 et 147) écrites par x265.
+#[test]
+fn hdr_sei_match_trace_headers() {
+    let gaps: Vec<_> = GAPS.iter().chain([&MATRIX_GAP]).copied().collect();
+    for name in ["hevc_hdr10", "hevc_hlg14_sei"] {
+        let path = corpus_file(name);
+        let unused = check_stream(name, &path, &ffmpeg_es(&path), &gaps);
+        assert!(unused.is_empty(), "{name} : écart inutile {unused:?}");
+    }
+}
+
+/// Valeurs demandées à x265 à la génération (`corpus/manifest.toml`).
+#[ma_trace::covers("SYN.SEI.01")]
+#[test]
+fn hdr_sei_values_on_corpus() {
+    let seis = |name: &str| -> Vec<SeiInfo> {
+        let mut ctx = Context::new();
+        annexb_units(&ffmpeg_es(&corpus_file(name)), true)
+            .into_iter()
+            .filter_map(
+                |(_, u)| match ctx.parse(&rbsp(u).data, true, &mut Fast).unit {
+                    Unit::Sei(i) => Some(i),
+                    _ => None,
+                },
+            )
+            .collect()
+    };
+    let hdr10 = seis("hevc_hdr10");
+    let mastering: Vec<_> = hdr10.iter().filter_map(|i| i.mastering).collect();
+    assert!(mastering.len() > 1);
+    for m in mastering {
+        assert_eq!(
+            m,
+            Mastering {
+                primaries: [(13250, 34500), (7500, 3000), (34000, 16000)],
+                white: (15635, 16450),
+                max_luminance: 10_000_000,
+                min_luminance: 50,
+            }
+        );
+    }
+    let light: Vec<_> = hdr10.iter().filter_map(|i| i.content_light).collect();
+    assert!(light.len() > 1);
+    for l in light {
+        assert_eq!((l.max_cll, l.max_fall), (1000, 400));
+    }
+    assert!(hdr10.iter().all(|i| i.alternative_transfer.is_none()));
+    let hlg = seis("hevc_hlg14_sei");
+    assert!(hlg.iter().any(|i| i.alternative_transfer == Some(18)));
+    assert!(hlg.iter().all(|i| i.mastering.is_none()));
 }
 
 /// NAL non échappée `bytes` derrière `00 00 00 01`.

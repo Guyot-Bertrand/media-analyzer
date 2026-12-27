@@ -6,11 +6,11 @@ import type { Locator, Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
 import { analysisProposed, bridgePerFile, corpusFile, expect, test } from "./fixtures";
 
-// Contrôle de syntaxe lancé depuis la vue (jamais automatiquement) : le bouton est toujours là.
+// Contrôle de syntaxe lancé depuis la vue (jamais automatiquement) : le bandeau de la fiche le propose toujours.
 bridgePerFile({ settings: '[analysis]\nlaunch = "on_demand"\n' });
 
 // Fenêtre haute : arbres entiers sans défilement (liste virtualisée).
-test.use({ viewport: { width: 1920, height: 3200 } });
+test.use({ viewport: { width: 1920, height: 5200 } });
 
 /** Espaces insécables ramenées à l'espace simple. */
 const plain = (s: string | null): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
@@ -192,8 +192,8 @@ test("forbidden sps value is shown in red with its rule", async ({ app }) => {
   expect(color).toBe(probe);
 
   // Contrôle de syntaxe lancé depuis la vue : le rapport reçoit un message de famille « Syntaxe ».
-  await page.getByTestId("syntax-check-run").click();
-  await expect(page.getByTestId("syntax-check")).toHaveAttribute("data-state", "done", { timeout: 60_000 });
+  await page.getByTestId("sheet-launch").click();
+  await expect(page.getByTestId("sheet-banner")).toHaveCount(0, { timeout: 60_000 });
   await page.getByTestId("report-family").selectOption("syntax");
   await expect
     .poll(async () => (await page.getByTestId("report-description").allTextContents()).map(plain), { timeout: 30_000 })
@@ -226,8 +226,8 @@ test("reserved sps value is highlighted in the color of its rule with the rule a
   expect(color).toBe(probe);
 
   // Contrôle de syntaxe lancé depuis la vue : le rapport reçoit un message de famille « Syntaxe ».
-  await page.getByTestId("syntax-check-run").click();
-  await expect(page.getByTestId("syntax-check")).toHaveAttribute("data-state", "done", { timeout: 60_000 });
+  await page.getByTestId("sheet-launch").click();
+  await expect(page.getByTestId("sheet-banner")).toHaveCount(0, { timeout: 60_000 });
   await page.getByTestId("report-family").selectOption("syntax");
   await expect
     .poll(async () => (await page.getByTestId("report-description").allTextContents()).map(plain), { timeout: 30_000 })

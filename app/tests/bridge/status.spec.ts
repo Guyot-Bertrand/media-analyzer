@@ -17,7 +17,7 @@ bridgePerFile({
 });
 
 test("software decode is shown when hardware decoding is off", async ({ app }) => {
-  covers("PERF.HW.01");
+  covers("PERF.HW.01", "VCONF.RUN.01");
   await app.openFile("ts_ref.ts");
   const { page } = app;
   const bar = page.getByTestId("statusbar");
@@ -32,6 +32,8 @@ test("software decode is shown when hardware decoding is off", async ({ app }) =
   await expect(bar.getByTestId("status-index")).toHaveAttribute("data-state", "complete");
   await expect(bar.getByRole("progressbar")).toHaveCount(0);
   await expect(bar.getByTestId("status-index-text")).toHaveText("Indexation terminée");
+  // Lancement automatique retenu par le décodage logiciel : la raison est dite, avec le réglage en cause.
+  await expect(page.getByTestId("analysis-banner")).toContainText("Décodage matériel désactivé (réglages)");
 });
 
 test("indexing progress and cancel on h264_720p_closed", async ({ app }) => {

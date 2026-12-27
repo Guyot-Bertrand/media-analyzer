@@ -53,6 +53,7 @@ mod sched;
 mod search;
 mod session;
 pub mod settings;
+mod sheet;
 mod structure;
 mod syntax;
 mod transport;

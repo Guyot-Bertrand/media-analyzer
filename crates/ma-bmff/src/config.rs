@@ -1,6 +1,9 @@
 //! Enregistrements de configuration des entrées d'échantillon : `avcC` (ISO/IEC 14496-15 §5.3.3),
 //! `hvcC` (§8.3.3), `esds` (14496-1 §7.2.6 et 14496-3 §1.6.2.1), `dac3` et `dec3` (ETSI TS 102 366
-//! annexe F). Lecture tolérante : un enregistrement coupé rend ce qui en a été lu.
+//! annexe F), `dvcC` et `dvvC` (Dolby Vision). Lecture tolérante : un enregistrement coupé rend ce
+//! qui en a été lu.
+
+use ma_core::hdr::{ContentLight, DoviConfig, Mastering};
 
 use crate::cursor::Cur;
 
@@ -158,6 +161,42 @@ pub fn parse_hvcc(b: &[u8], max_sets: u32) -> Option<(HevcConfig, bool)> {
         Some(())
     })();
     Some((cfg, cap.hit))
+}
+
+/// `DOVIDecoderConfigurationRecord` (charge d'une boîte `dvcC` ou `dvvC`) ; `None` si les drapeaux
+/// manquent. Octet de compatibilité absent : 0, comme `FFmpeg`.
+#[must_use]
+pub fn parse_dovi_config(b: &[u8]) -> Option<DoviConfig> {
+    let mut c = Cur::new(b);
+    // dv_version_major, dv_version_minor.
+    c.skip(2)?;
+    Some(DoviConfig::from_syntax(c.u16()?, c.u8()))
+}
+
+/// `MasteringDisplayColourVolumeBox` (`mdcv`), même syntaxe que le SEI 137 ; `None` si elle est
+/// coupée.
+#[must_use]
+pub fn parse_mdcv(b: &[u8]) -> Option<Mastering> {
+    let mut c = Cur::new(b);
+    let mut point = || Some((c.u16()?, c.u16()?));
+    let primaries = [point()?, point()?, point()?];
+    let white = point()?;
+    Some(Mastering {
+        primaries,
+        white,
+        max_luminance: c.u32()?,
+        min_luminance: c.u32()?,
+    })
+}
+
+/// `ContentLightLevelBox` (`clli`), même syntaxe que le SEI 144 ; `None` si elle est coupée.
+#[must_use]
+pub fn parse_clli(b: &[u8]) -> Option<ContentLight> {
+    let mut c = Cur::new(b);
+    Some(ContentLight {
+        max_cll: c.u16()?,
+        max_fall: c.u16()?,
+    })
 }
 
 /// Contenu d'un `esds` utile au choix du codec.

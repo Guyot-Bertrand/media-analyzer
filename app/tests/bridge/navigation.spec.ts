@@ -459,7 +459,7 @@ test("file modified during navigation keeps the previous image and offers a retr
       if (await message.isVisible()) break;
       shown = target;
     }
-    await expect(message).toContainText("Le fichier a été modifié pendant la lecture.");
+    await expect(message).toContainText("Le fichier a changé depuis son ouverture");
     await expect(message.getByRole("button", { name: "Réessayer" })).toBeVisible();
     // Image précédente gardée.
     await expect(page.getByTestId("video-canvas")).toBeVisible();

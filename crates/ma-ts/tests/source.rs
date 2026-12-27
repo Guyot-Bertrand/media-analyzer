@@ -574,7 +574,9 @@ fn read_au_returns_start_coded_units() {
                 RapClass::Cra => RapKind::Cra,
                 RapClass::Bla => RapKind::Bla,
                 RapClass::Intra { closed_gop, .. } => RapKind::Intra { closed_gop },
-                RapClass::Recovery { .. } => panic!("{name} AU {d} : point de reprise inattendu"),
+                RapClass::Recovery { .. } | RapClass::PocRecovery { .. } => {
+                    panic!("{name} AU {d} : point de reprise inattendu")
+                }
             };
             assert_eq!(e.rap, want, "{name} AU {d}");
         }

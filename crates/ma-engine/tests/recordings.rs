@@ -21,7 +21,7 @@ use ma_engine::api::{
     ReportPageRequest, ReportTargetRequest, RequestFrameRequest, RequestThumbnailsRequest,
     SelectVideoRequest, SeqStatsRequest, SessionRequest, SetSettingsRequest, SettingsRequest,
     StartAnalysisRequest, StructureRequest, SyntaxFrameRequest, TrDashboardRequest,
-    TrHistogramRequest, WaitFrameRequest, ts,
+    TrHistogramRequest, VideoSequencesRequest, VideoSheetRequest, WaitFrameRequest, ts,
 };
 use ma_engine::api::{
     BoxBytesRequest, BoxDetailRequest, BoxesRequest, ComputedSegmentsRequest, EventsRequest,
@@ -120,7 +120,7 @@ macro_rules! dispatch {
 }
 
 /// Méthodes appelées par le scénario de `record_mock`.
-const SCENARIO_METHODS: [&str; 56] = [
+const SCENARIO_METHODS: [&str; 58] = [
     "set_settings",
     "open",
     "close",
@@ -136,6 +136,8 @@ const SCENARIO_METHODS: [&str; 56] = [
     "syntax_frame",
     "frame_data",
     "seq_stats",
+    "video_sequences",
+    "video_sheet",
     "alignment",
     "tr_dashboard",
     "tr_histogram",
@@ -233,6 +235,8 @@ fn recordings_deserialize_into_contract_types() {
                 SyntaxFrameRequest,
                 FrameDataRequest,
                 SeqStatsRequest,
+                VideoSequencesRequest,
+                VideoSheetRequest,
                 AlignmentRequest,
                 StartAnalysisRequest,
                 AnalysesRequest,
@@ -283,7 +287,8 @@ fn recordings_deserialize_into_contract_types() {
 }
 
 /// Le lancement à la demande a son exemple : `AnalysisAvailable` dans l'enregistrement de
-/// `ON_DEMAND`, dans lui seul (`Always` ne l'émet pas).
+/// `ON_DEMAND`, et dans celui de `DASH`, dont le contrôle vidéo attend parce que le média est distant,
+/// ce que dit son `wait` ; dans eux seuls (`Always` ne l'émet pas sur les autres).
 #[test]
 fn analysis_available_is_recorded_on_demand_only() {
     for (name, text) in recordings() {
@@ -294,8 +299,10 @@ fn analysis_available_is_recorded_on_demand_only() {
             .iter()
             .filter(|e| e["type"] == "analysis_available")
             .count();
-        let expected = usize::from(name == record_mock::ON_DEMAND);
+        let remote = name == record_mock::DASH;
+        let expected = usize::from(name == record_mock::ON_DEMAND || remote);
         assert_eq!(available, expected, "{name}");
+        assert_eq!(text.contains("\"remote_media\""), remote, "{name}");
     }
 }
 

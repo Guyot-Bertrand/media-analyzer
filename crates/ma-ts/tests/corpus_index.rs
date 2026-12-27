@@ -429,7 +429,8 @@ fn recovery_span_from_reference_count() {
             e[j].0.rap,
             RapKind::Recovery {
                 pres_span: span,
-                broken_link: false
+                broken_link: false,
+                exact: true
             },
             "AU {j}"
         );
@@ -457,7 +458,8 @@ fn intra_refresh_recovery_spans() {
             e[d].0.rap,
             RapKind::Recovery {
                 pres_span: 24,
-                broken_link: false
+                broken_link: false,
+                exact: true
             },
             "AU {d}"
         );
@@ -1253,4 +1255,101 @@ fn vbr_and_wrap_files_have_one_epoch_per_program() {
             assert_eq!(eps.len(), 1, "{name} programme {} : {eps:?}", p.number);
         }
     }
+}
+
+/// Entrées de la 1re vidéo de `name`, et le fichier.
+fn video_entries(name: &str) -> (Loaded, Run, u16, Entries) {
+    let l = load(name);
+    let run = run_full(&l);
+    let pid = main_video(&run.index);
+    let e = entries(&run.index, pid);
+    (l, run, pid, e)
+}
+
+/// `random_access` de chaque entrée : indicateur du paquet de début du PES, relevé ici paquet par
+/// paquet, pour la 1re AU qui commence dans ce PES ; rien pour les suivantes.
+#[test]
+fn rai_per_access_unit() {
+    for (name, grouped) in [
+        ("ts_ref", false),
+        ("ts_no_rai", false),
+        ("h264_720p_pes_split", false),
+        ("h264_720p_pes_grouped", true),
+    ] {
+        let (l, _run, pid, e) = video_entries(name);
+        assert_eq!((l.format, l.start), (PacketFormat::Ts188, 0), "{name}");
+        // Débuts de PES : offset du paquet, bit 6 des drapeaux du champ d'adaptation.
+        let starts: Vec<(u64, bool)> = l
+            .data
+            .as_chunks::<188>()
+            .0
+            .iter()
+            .zip((0u64..).step_by(188))
+            .filter(|(p, _)| p[1] & 0x40 != 0 && u16::from_be_bytes([p[1] & 0x1F, p[2]]) == pid)
+            .map(|(p, at)| (at, p[3] & 0x20 != 0 && p[4] > 0 && p[5] & 0x40 != 0))
+            .collect();
+        let mut taken = None;
+        let mut want = Vec::new();
+        for (_, a) in &e {
+            let k = starts
+                .iter()
+                .rposition(|&(at, _)| at <= a.start.packet_offset)
+                .unwrap();
+            want.push((taken != Some(k)).then_some(starts[k].1));
+            taken = Some(k);
+        }
+        let got: Vec<Option<bool>> = e.iter().map(|(_, a)| a.random_access).collect();
+        assert_eq!(got, want, "{name}");
+        assert_eq!(got.contains(&None), grouped, "{name}");
+        assert_eq!(got.contains(&Some(true)), name != "ts_no_rai", "{name}");
+        assert!(grouped || got.contains(&Some(false)), "{name}");
+    }
+}
+
+/// Fins de séquence : celles des entrées dont les octets portent un NAL 10.
+#[test]
+fn ends_recorded() {
+    let (l, _run, pid, e) = video_entries("h264_eos_middle");
+    let src = MemSource::new(l.data.clone());
+    let mut buf = Vec::new();
+    let mut seen = Vec::new();
+    for (f, a) in &e {
+        read_es(&src, l.format, pid, a.start, a.end, &mut buf).unwrap();
+        let has = |t| annex_b_units(&buf).iter().any(|u| u[0] & 0x1F == t);
+        let (end_of_seq, end_of_stream) = (has(10), has(11));
+        let want = ma_es::AuEnds {
+            end_of_seq,
+            end_of_stream,
+        };
+        assert_eq!(a.ends, want, "image {}", f.decode_idx);
+        if end_of_seq {
+            seen.push(f.decode_idx);
+        }
+    }
+    assert_eq!(seen, [24]);
+}
+
+/// Points de reprise HEVC : points d'accès dont la fenêtre finit à l'image de POC
+/// `recovery_poc_cnt` plus loin (24 : la dernière du rafraîchissement) ; approchés
+/// (`exact_match_flag` = 0), ce ne sont pas des départs de décodage.
+#[ma_trace::covers("SYN.HEVC.RECOVERY.01")]
+#[test]
+fn hevc_recovery_is_rap() {
+    let (_, _run, _, e) = video_entries("hevc_recovery");
+    assert_eq!(e.len(), 100);
+    let recovery = RapKind::Recovery {
+        pres_span: 24,
+        broken_link: false,
+        exact: false,
+    };
+    for (f, _) in &e {
+        let want = match f.decode_idx {
+            0 => e[0].0.rap,
+            25 | 50 | 75 => recovery,
+            _ => RapKind::None,
+        };
+        assert_eq!(f.rap, want, "image {}", f.decode_idx);
+        assert_eq!(f.leading, Leading::None, "image {}", f.decode_idx);
+    }
+    assert!(matches!(e[0].0.rap, RapKind::Idr | RapKind::Cra));
 }

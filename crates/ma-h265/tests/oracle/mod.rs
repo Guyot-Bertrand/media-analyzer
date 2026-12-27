@@ -29,18 +29,33 @@ pub const TITLES: &[(&str, &str)] = &[
     ("Registered User Data", "user_data_registered_itu_t_t35"),
     ("User Data Unregistered", "user_data_unregistered"),
     ("Recovery Point", "recovery_point"),
+    (
+        "Mastering Display Colour Volume",
+        "mastering_display_colour_volume",
+    ),
+    (
+        "Content Light Level Information",
+        "content_light_level_info",
+    ),
+    (
+        "Alternative Transfer Characteristics",
+        "alternative_transfer_characteristics",
+    ),
     ("Time Code", "time_code"),
     ("Active Parameter Sets", "active_parameter_sets"),
     ("Decoded Picture Hash", "decoded_picture_hash"),
 ];
 
 /// Groupes de charge SEI où commence une sous-unité de `trace_headers`.
-pub const PAYLOADS: [&str; 8] = [
+pub const PAYLOADS: [&str; 11] = [
     "buffering_period",
     "pic_timing",
     "user_data_registered_itu_t_t35",
     "user_data_unregistered",
     "recovery_point",
+    "mastering_display_colour_volume",
+    "content_light_level_info",
+    "alternative_transfer_characteristics",
     "time_code",
     "active_parameter_sets",
     "decoded_picture_hash",

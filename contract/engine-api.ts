@@ -274,7 +274,7 @@ export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "
  * Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en
  * TypeScript).
  */
-export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path" | "url" | "variant" | "rendition" | "segment" | "buckets" | "playlist" | "len" | "download" | "dash";
+export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path" | "url" | "variant" | "rendition" | "segment" | "buckets" | "playlist" | "len" | "download" | "dash" | "sequence";
 
 /**
  * Numéro d'une image dans sa piste, dans l'ordre de présentation ou de décodage.
@@ -356,7 +356,7 @@ export type Jobs = { jobs: Array<JobInfo>, };
  * Résultat d'une tâche finie, pris par `Engine::job_result`. Chaque requête différable y ajoute
  * sa variante (portant `value`), nommée comme sa méthode (`frames_window` ⇒ `FramesWindow`).
  */
-export type JobResult = { "type": "unit" } | { "type": "structure", value: Structure, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, } | { "type": "segments", value: SegmentPage, } | { "type": "segment_detail", value: SegmentDetail, } | { "type": "events", value: EventPage, } | { "type": "ott_marks", value: OttMarks, } | { "type": "manifest_text", value: ManifestText, } | { "type": "variants", value: VariantsSummary, } | { "type": "segment_alignment", value: AlignmentPage, } | { "type": "computed_segments", value: ComputedPage, } | { "type": "manifest_counts", value: ManifestCounts, } | { "type": "boxes", value: BoxPage, } | { "type": "box_detail", value: BoxDetail, } | { "type": "box_bytes", value: BoxBytes, } | { "type": "mp4_summary", value: Mp4Summary, } | { "type": "box_map", value: BoxMap, } | { "type": "interleave", value: Interleave, } | { "type": "fragment_timeline", value: FragmentTimeline, } | { "type": "box_groups", value: BoxGroups, } | { "type": "box_goto", value: BoxLocation | null, } | { "type": "box_search", value: BoxSearchPage, };
+export type JobResult = { "type": "unit" } | { "type": "structure", value: Structure, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "video_sequences", value: VideoSequences, } | { "type": "video_sheet", value: VideoSheet, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, } | { "type": "segments", value: SegmentPage, } | { "type": "segment_detail", value: SegmentDetail, } | { "type": "events", value: EventPage, } | { "type": "ott_marks", value: OttMarks, } | { "type": "manifest_text", value: ManifestText, } | { "type": "variants", value: VariantsSummary, } | { "type": "segment_alignment", value: AlignmentPage, } | { "type": "computed_segments", value: ComputedPage, } | { "type": "manifest_counts", value: ManifestCounts, } | { "type": "boxes", value: BoxPage, } | { "type": "box_detail", value: BoxDetail, } | { "type": "box_bytes", value: BoxBytes, } | { "type": "mp4_summary", value: Mp4Summary, } | { "type": "box_map", value: BoxMap, } | { "type": "interleave", value: Interleave, } | { "type": "fragment_timeline", value: FragmentTimeline, } | { "type": "box_groups", value: BoxGroups, } | { "type": "box_goto", value: BoxLocation | null, } | { "type": "box_search", value: BoxSearchPage, };
 
 /**
  * Message du cycle de vie (ouverture, réglages…), numéroté.
@@ -610,7 +610,11 @@ ott?: OttSettings | null,
 /**
  * Ajout v1 (M8c) : contrôles MP4 ; `None` : valeurs par défaut.
  */
-mp4?: Mp4Settings | null, };
+mp4?: Mp4Settings | null,
+/**
+ * Ajout v1 (M8e) : contrôles de conformité vidéo ; `None` : valeurs par défaut.
+ */
+conformance?: ConformanceSettings | null, };
 
 /**
  * Codec d'une piste vidéo.
@@ -1331,6 +1335,281 @@ duration: number | null,
 mean_bps: number | null, };
 
 /**
+ * Configuration Dolby Vision déclarée par le conteneur.
+ */
+export type DoviView = { profile: number, level: number,
+/**
+ * `dv_bl_signal_compatibility_id`.
+ */
+compatibility: number, };
+
+/**
+ * Codage entropique (`vlc` : MPEG-2).
+ */
+export type EntropyName = "cavlc" | "cabac" | "vlc";
+
+/**
+ * Fait d'une ligne.
+ */
+export type FactName = "size" | "scan" | "aspect" | "crop" | "frame_rate" | "pic_struct" | "output_order" | "profile" | "level" | "chroma" | "bit_depth" | "entropy" | "references" | "tiles" | "primaries" | "transfer" | "matrix" | "range" | "chroma_loc" | "hdr_nature" | "mastering" | "content_light" | "dynamic_hdr" | "rap_interval" | "random_access" | "delimiters" | "bitrate";
+
+/**
+ * Unité d'où vient un champ.
+ */
+export type FactUnitName = "vps" | "sps" | "pps" | "sequence_header" | "sequence_extension" | "sequence_display_extension" | "picture_extension" | "sei";
+
+/**
+ * Champ à montrer dans la vue brute (`Engine::syntax_frame` de `decode_idx`) : dans les paramètres en
+ * vigueur, ou dans l'image pour `sei` et `picture_extension`. Il y existe.
+ */
+export type FieldTarget = { decode_idx: number, kind: FactUnitName,
+/**
+ * Identifiant du jeu ; `sei` : `payloadType` ; 0 ailleurs.
+ */
+id: number, field: string, };
+
+/**
+ * Nature du signal.
+ */
+export type HdrNatureName = "sdr" | "pq" | "hdr10" | "hdr10_plus" | "hlg" | "dolby_vision";
+
+/**
+ * Débit et tampon d'une entrée de HRD.
+ */
+export type HrdRateView = { bit_rate: number,
+/**
+ * En bits.
+ */
+cpb_size: number, cbr: boolean, };
+
+/**
+ * Où en est le contrôle de conformité de la vidéo.
+ */
+export type PassState = { "type": "off" } | { "type": "waiting" } | { "type": "running", percent: number, } | { "type": "cancelled", percent: number, } | { "type": "failed", percent: number, } | { "type": "done" };
+
+/**
+ * Façon dont la séquence code ses images.
+ */
+export type PictureCodingName = "frames" | "frames_or_fields" | "mbaff" | "fields";
+
+/**
+ * Champ codé : nom et valeur des arbres de syntaxe.
+ */
+export type RawField = { name: string,
+/**
+ * Indices du champ, au plus 3.
+ */
+idx: Array<number>, value: NodeValue, };
+
+/**
+ * Sous-famille de règles, du nom de son réglage (`ConformanceSettings`).
+ */
+export type RuleFamilyName = "order" | "profile" | "level" | "output" | "systems" | "dvb" | "hdr";
+
+/**
+ * Une sous-famille, jugée (`on`) ou coupée lors d'un contrôle.
+ */
+export type RuleFamilyState = { family: RuleFamilyName, on: boolean, };
+
+/**
+ * Ce que valent les faits lus.
+ */
+export type SheetFacts = "sure" | "partial" | "doubtful" | "unread";
+
+/**
+ * Ligne de la fiche.
+ */
+export type SheetRow = { theme: SheetTheme, fact: FactName, value: SheetValue,
+/**
+ * Ajout v1 (M8e) : la valeur est déclarée par le conteneur (PMT, boîtes du MP4), pas par le flux ; `raw`
+ * est alors vide.
+ */
+container?: boolean,
+/**
+ * Champs dont vient la valeur, tels que codés ; le premier est celui de `target`. Vide : valeur
+ * mesurée, déduite, ou absente.
+ */
+raw: Array<RawField>, verdict: Verdict,
+/**
+ * Messages des règles qui jugent cette ligne dans cette séquence, informations comprises.
+ */
+messages: number,
+/**
+ * `seq` du 1er au rapport ; absent sans message, ou s'ils sont tous en sourdine.
+ */
+first_message: number | null, target: FieldTarget | null,
+/**
+ * Règles qui jugeraient cette ligne et ne l'ont pas pu : jamais « tenues ».
+ */
+unjudged: Array<UnjudgedRule>, };
+
+/**
+ * Thème d'une ligne, dans l'ordre de la fiche.
+ */
+export type SheetTheme = "image" | "rate" | "coding" | "colour" | "hdr" | "access" | "bitrate";
+
+/**
+ * Valeur d'un fait, sans texte.
+ */
+export type SheetValue = { "type": "absent" } | { "type": "size", width: number, height: number, coded_width: number, coded_height: number,
+/**
+ * HEVC codé en champs : ces hauteurs sont celles d'un champ, moitié de l'image vue.
+ */
+one_field: boolean, } | { "type": "scan", scan: ScanName, coding: PictureCodingName, } | { "type": "aspect", sar: RatioView | null, dar: RatioView | null, } | { "type": "crop", left: number, right: number, top: number, bottom: number, display_width: number | null, display_height: number | null, } | { "type": "frame_rate", rate: RatioView,
+/**
+ * Cadence des images codées, si elle diffère : champs par seconde en HEVC codé en champs.
+ */
+picture_rate: RatioView | null,
+/**
+ * H.264 : `fixed_frame_rate_flag`.
+ */
+fixed: boolean | null, } | { "type": "pic_struct", value: number, } | { "type": "output_order",
+/**
+ * H.264 : `pic_order_cnt_type`.
+ */
+poc_type: number | null,
+/**
+ * Images réordonnées au plus.
+ */
+max_reorder: number | null,
+/**
+ * HEVC : `sps_max_latency_increase_plus1` ; 0 : aucune limite.
+ */
+max_latency_plus1: number | null,
+/**
+ * MPEG-2.
+ */
+low_delay: boolean | null, } | { "type": "profile", name: InterpView, idc: number, } | { "type": "level",
+/**
+ * Absent : non défini par la norme.
+ */
+name: InterpView | null,
+/**
+ * HEVC.
+ */
+tier: InterpView | null, idc: number, } | { "type": "chroma", chroma: ChromaName, } | { "type": "bit_depth", luma: number, chroma: number, } | { "type": "entropy", mode: EntropyName, transform_8x8: boolean | null, } | { "type": "references", max_ref_frames: number | null, dpb: number | null, } | { "type": "tiles", columns: number, rows: number,
+/**
+ * Parallélisme par rangées (WPP).
+ */
+wavefront: boolean, ctb_size: number | null, } | { "type": "colour", code: number, name: InterpView | null, preferred: number | null, } | { "type": "range", full: boolean, } | { "type": "chroma_loc", top: number, bottom: number, } | { "type": "hdr", nature: HdrNatureName,
+/**
+ * Dolby Vision, s'il est déclaré.
+ */
+dovi_profile: number | null, } | { "type": "mastering",
+/**
+ * `[x, y]` du vert, du bleu, du rouge puis du blanc, par pas de 0,00002.
+ */
+primaries: Array<[number, number]>,
+/**
+ * Par pas de 0,0001 cd/m² ; absente : hors de la plage de la norme, inconnue.
+ */
+max_luminance: number | null, min_luminance: number | null, } | { "type": "content_light", max_cll: number | null, max_fall: number | null, } | { "type": "dynamic_hdr", hdr10plus: boolean, dolby_vision: boolean, dovi: DoviView | null, } | { "type": "rap_interval", max: number, mean: number | null, } | { "type": "random_access", flag: boolean, } | { "type": "delimiters", present: boolean, } | { "type": "bitrate", nal: Array<HrdRateView>, vcl: Array<HrdRateView>, vbv: VbvView | null,
+/**
+ * Plus grand débit sur une seconde glissante, en bits par seconde.
+ */
+measured_max: number | null, };
+
+/**
+ * Pourquoi une règle n'a pas été jugée dans la séquence.
+ */
+export type UnjudgedReason = "no_limits" | "no_rate" | "no_clock" | "unplaced" | "too_short" | "margin" | "sets_lost" | "boundaries" | "pmt_changed" | "no_descriptor" | "sub_layers" | "undecided" | "smaller_picture" | "out_of_scope" | "no_access_point" | "no_indicator" | "hlg_or_sdr" | "still_pictures" | "not_compared" | "uncomparable" | "au_skipped" | "au_cut" | "sequences_cut" | "no_facts" | "damaged" | "segment_unreachable" | "encrypted" | "profile_unjudged" | "disabled" | "other";
+
+/**
+ * Règle qui n'a pas pu juger une ligne.
+ */
+export type UnjudgedRule = {
+/**
+ * Identifiant de son message (`vid-level-rate`) ; absent : la valeur elle-même a pu être perdue.
+ */
+rule: string | null, why: UnjudgedReason,
+/**
+ * Elle a jugé les images intactes de la séquence, sans rien trouver ; les autres ont été perdues ou
+ * sautées.
+ */
+partial: boolean, };
+
+/**
+ * Débit et tampon MPEG-2.
+ */
+export type VbvView = { bit_rate: number,
+/**
+ * En bits.
+ */
+buffer: number, };
+
+/**
+ * Verdict d'une ligne. Il vient toujours des règles : la fiche ne juge rien.
+ */
+export type Verdict = "ok" | "warning" | "error" | "pending" | "not_applicable" | "not_declared";
+
+/**
+ * Contrôle de conformité d'une vidéo, sans sa fiche (`Analyses::videos`) : ce qu'il faut pour dire
+ * « saine » d'une vidéo qui n'est pas choisie. Lu en mémoire.
+ */
+export type VideoCheck = { video: number, pass: PassState,
+/**
+ * Comme `VideoSheet::wait`.
+ */
+wait?: AnalysisWait | null,
+/**
+ * Comme `VideoSheet::unjudged`.
+ */
+unjudged?: Array<UnjudgedRule> | null, };
+
+/**
+ * Suite d'images codées sous les mêmes paramètres de séquence, par rangs de décodage.
+ */
+export type VideoSequenceView = {
+/**
+ * Rang, donné à `Engine::video_sheet`.
+ */
+index: number, first: number,
+/**
+ * Comprise.
+ */
+last: number, };
+
+/**
+ * Séquences d'une vidéo (`Engine::video_sequences`), dans l'ordre de décodage : celles des images
+ * indexées jusqu'ici.
+ */
+export type VideoSequences = { video: number, sequences: Array<VideoSequenceView>,
+/**
+ * La vidéo en compte davantage : la dernière absorbe les suivantes, et n'est pas jugée
+ * (`sequences_cut`).
+ */
+truncated: boolean, };
+
+/**
+ * Fiche d'une séquence (`Engine::video_sheet`).
+ */
+export type VideoSheet = { video: number, sequence: number, codec: CodecName, pass: PassState,
+/**
+ * Pourquoi il n'y a pas de contrôle de conformité (`pass` = `off`) ; absent sinon. `on_demand`,
+ * `remote_media`, `conformance_off` : `Engine::start_analysis` (`syntax`) le lance.
+ */
+wait?: AnalysisWait | null,
+/**
+ * Sous-familles de règles qui valent pour ce contenu, telles que ce contrôle les a prises : des réglages
+ * changés depuis se voient ici. Absent sans contrôle commencé.
+ */
+rules?: Array<RuleFamilyState> | null, facts: SheetFacts,
+/**
+ * Messages de conformité de toute la vidéo (sept sous-familles), comme le rapport filtré sur elle.
+ */
+errors: number, warnings: number,
+/**
+ * Ajout v1 (M8e) : règles activées et valant pour ce contenu que le contrôle n'a pas pu juger, dans
+ * toute la vidéo : vide, tout l'a été, et l'absence de message dit la vidéo saine. Une règle peut y
+ * être pour plusieurs raisons. Absent tant que le contrôle de cette vidéo n'est pas fini.
+ */
+unjudged?: Array<UnjudgedRule> | null,
+/**
+ * Dans l'ordre des thèmes ; seulement les faits qui existent pour ce codec et ce conteneur.
+ */
+rows: Array<SheetRow>, };
+
+/**
  * Ordre des instants des images.
  */
 export type PtsOrderName = "presentation" | "decode";
@@ -1482,14 +1761,32 @@ current: AnalysisRef | null,
 /**
  * Lancement automatique retenu pour cette session ; `None` tant que la décision n'est pas
  * prise (index pas fini, ou mode de décodage pas encore connu).
+ *
+ * Depuis M8e, propre à chaque genre : le contrôle vidéo (`Syntax`) n'attend pas le mode de
+ * décodage.
  */
-auto: boolean | null, };
+auto: boolean | null,
+/**
+ * Ajout v1 (M8e, Tâche 12) : pourquoi l'analyse attend une demande (`Engine::start_analysis`) ;
+ * absent tant que la décision n'est pas prise, si elle a été lancée ou si elle n'est pas
+ * disponible.
+ */
+wait?: AnalysisWait | null, };
+
+/**
+ * Pourquoi une analyse disponible n'a pas été lancée seule.
+ */
+export type AnalysisWait = "remote_media" | "on_demand" | "software_decoding" | "conformance_off" | "no_rule" | "index_incomplete";
 
 /**
  * État de chaque genre d'analyse (`Engine::analyses`), dans l'ordre `Tr101290`, `Bitrate`,
  * `Syntax`.
  */
-export type Analyses = { analyses: Array<AnalysisStatus>, };
+export type Analyses = { analyses: Array<AnalysisStatus>,
+/**
+ * Ajout v1 (M8e) : contrôle de conformité de chaque vidéo, dans l'ordre du fichier ; absent sans vidéo.
+ */
+videos?: Array<VideoCheck> | null, };
 
 /**
  * Tâches créées par `Engine::start_analysis`, une par genre demandé, dans l'ordre de la demande.
@@ -2147,6 +2444,46 @@ export type Mp4Settings = {
  * lue à l'ouverture d'un fichier (un fichier déjà ouvert garde celle de son ouverture).
  */
 bitrate_tolerance_pct: number, };
+
+/**
+ * Contrôles de conformité vidéo (M8e) : quand ils tournent, et lesquels. Un changement vaut pour le
+ * contrôle suivant ; la fiche d'une vidéo dit celui qui a tourné.
+ */
+export type ConformanceSettings = {
+/**
+ * Contrôler dès l'ouverture, sans attendre le mode de décodage (sauf `analysis.launch` =
+ * `on_demand`, ou un média à télécharger). Faux : à la demande ; la syntaxe seule suit alors
+ * `analysis.launch`.
+ */
+auto: boolean,
+/**
+ * Ordre et présence des unités.
+ */
+order: boolean,
+/**
+ * Outils et drapeaux du profil déclaré.
+ */
+profile: boolean,
+/**
+ * Limites du niveau déclaré.
+ */
+level: boolean,
+/**
+ * Ordre de sortie des images.
+ */
+output: boolean,
+/**
+ * Transport en TS (H.222.0) ; sans effet ailleurs.
+ */
+systems: boolean,
+/**
+ * Règles de diffusion DVB (ETSI TS 101 154) ; en TS seulement, désactivées par défaut.
+ */
+dvb: boolean,
+/**
+ * Cohérence HDR.
+ */
+hdr: boolean, };
 
 /**
  * Format d'un manifeste.
@@ -3565,6 +3902,16 @@ export type FrameDataRequest = { session: SessionId, video: number, decode_idx: 
 export type SeqStatsRequest = { session: SessionId, video: number, };
 
 /**
+ * `video_sequences` : séquences de la piste, choix de la fiche.
+ */
+export type VideoSequencesRequest = { session: SessionId, video: number, };
+
+/**
+ * `video_sheet` : fiche de la séquence `sequence` (`VideoSequenceView::index`) de la piste.
+ */
+export type VideoSheetRequest = { session: SessionId, video: number, sequence: number, };
+
+/**
  * `alignment` : unités des autres pistes rattachées à l'image `pres_idx`.
  */
 export type AlignmentRequest = { session: SessionId, video: number, pres_idx: number, };
@@ -3893,6 +4240,8 @@ export type EngineMethods = {
   syntax_frame: { request: SyntaxFrameRequest, response: Reply<SyntaxFrame> },
   frame_data: { request: FrameDataRequest, response: Reply<FrameData> },
   seq_stats: { request: SeqStatsRequest, response: Reply<SeqStats> },
+  video_sequences: { request: VideoSequencesRequest, response: Reply<VideoSequences> },
+  video_sheet: { request: VideoSheetRequest, response: Reply<VideoSheet> },
   alignment: { request: AlignmentRequest, response: Reply<Alignment> },
   start_analysis: { request: StartAnalysisRequest, response: Answer<StartedAnalyses> },
   analyses: { request: AnalysesRequest, response: Answer<Analyses> },

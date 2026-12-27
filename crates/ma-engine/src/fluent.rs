@@ -459,6 +459,7 @@ mod tests {
             arrival: None,
             cause: None,
             arrival_source: None,
+            track: None,
         };
         let reference = msg(
             "ts-cc-gap",

@@ -32,10 +32,12 @@ mod vui;
 mod tests;
 
 use ma_bits::{End, Faults, Recorder};
+use ma_core::facts::HrdRate;
+use ma_core::hdr::{ContentLight, Mastering};
 use ma_core::{MsgDef, PictureType, Timecode};
 
 pub use grid::slice_grid;
-pub use info::{nal_unit_name, seq_info};
+pub use info::{facts, nal_unit_name, seq_info};
 pub use labels::sar_of;
 pub use poc::{Poc, PocState};
 pub use slice::{SliceStart, slice_start};
@@ -73,14 +75,25 @@ pub struct Timing {
     pub fixed_frame_rate: bool,
 }
 
-/// Paramètres HRD utiles aux SEI (§E.2.2) ; longueurs en bits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Paramètres HRD utiles aux SEI et aux faits (§E.2.2) ; longueurs en bits.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Hrd {
     pub cpb_cnt: u8,
     pub initial_cpb_removal_delay_length: u8,
     pub cpb_removal_delay_length: u8,
     pub dpb_output_delay_length: u8,
     pub time_offset_length: u8,
+    /// Une entrée par `SchedSelIdx` (32 au plus), dans l'ordre ; moins que `cpb_cnt` si la
+    /// lecture a été coupée.
+    pub rates: Vec<HrdRate>,
+}
+
+/// Restrictions du flux (`bitstream_restriction_flag` = 1, §E.2.1), lues en entier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Restriction {
+    pub log2_max_mv_length_vertical: u32,
+    pub max_num_reorder_frames: u32,
+    pub max_dec_frame_buffering: u32,
 }
 
 /// VUI (§E.1.1), pour ce qui sert ailleurs.
@@ -88,6 +101,8 @@ pub struct Hrd {
 pub struct Vui {
     /// Rapport d'aspect d'échantillon (table E-1, ou `sar_width:sar_height`).
     pub sar: Option<(u32, u32)>,
+    /// `video_format` (table E-2), si `video_signal_type_present_flag`.
+    pub video_format: Option<u8>,
     /// `video_full_range_flag`, si `video_signal_type_present_flag`.
     pub full_range: Option<bool>,
     /// `colour_primaries` (table E-3), si `colour_description_present_flag`.
@@ -96,10 +111,16 @@ pub struct Vui {
     pub transfer_characteristics: Option<u8>,
     /// `matrix_coefficients` (table E-5), si `colour_description_present_flag`.
     pub matrix_coefficients: Option<u8>,
+    /// `chroma_sample_loc_type_top_field`, `chroma_sample_loc_type_bottom_field`, si
+    /// `chroma_loc_info_present_flag`.
+    pub chroma_loc: Option<(u8, u8)>,
     pub timing: Option<Timing>,
     pub nal_hrd: Option<Hrd>,
     pub vcl_hrd: Option<Hrd>,
+    /// `low_delay_hrd_flag`, si un HRD est présent.
+    pub low_delay_hrd: Option<bool>,
     pub pic_struct_present: bool,
+    pub restriction: Option<Restriction>,
 }
 
 /// SPS (§7.3.2.1.1). Les valeurs « moins N » de la syntaxe sont rendues sans le décalage.
@@ -181,6 +202,8 @@ pub struct Pps {
     pub pic_init_qp: i32,
     pub deblocking_filter_control_present: bool,
     pub redundant_pic_cnt_present: bool,
+    /// `transform_8x8_mode_flag` ; `None` si le PPS s'arrête avant (0 implicite, §7.4.2.2).
+    pub transform_8x8_mode: Option<bool>,
     /// Lu jusqu'à `bottom_field_pic_order_in_frame_present_flag` compris : de quoi lire une
     /// tranche jusqu'à l'étape `Picture` (F3).
     pub picture_ok: bool,
@@ -257,6 +280,18 @@ pub struct SeiInfo {
     /// Premier horodatage d'horloge d'une `pic_timing` détaillée (D10 : avec le SPS désigné par
     /// `Context::set_sei_sps`).
     pub timecode: Option<Timecode>,
+    /// `mastering_display_colour_volume` (type 137), 1er message lisible.
+    pub mastering: Option<Mastering>,
+    /// `content_light_level_info` (type 144), 1er message lisible.
+    pub content_light: Option<ContentLight>,
+    /// `preferred_transfer_characteristics` du 1er `alternative_transfer_characteristics`
+    /// (type 147) lisible.
+    pub alternative_transfer: Option<u8>,
+    /// En-tête HDR10+ (SMPTE ST 2094-40) dans un `user_data_registered_itu_t_t35`.
+    pub hdr10plus: bool,
+    /// `pic_struct` de la 1re `pic_timing` lisible qui en porte un (D10 : avec le SPS désigné par
+    /// `Context::set_sei_sps`).
+    pub pic_struct: Option<u8>,
 }
 
 /// Contenu reconnu d'une unité.
@@ -279,6 +314,11 @@ pub enum Unit {
     Slice(SliceHeader),
     /// SEI (NAL 6), même lue en partie.
     Sei(SeiInfo),
+    /// NAL 28, non spécifiée par la norme : métadonnées dynamiques Dolby Vision (RPU) probables,
+    /// listées sans être lues ; `rpu` toujours vrai.
+    DolbyVision {
+        rpu: bool,
+    },
     /// Unité listée sans être lue (partitions de tranche, extensions SVC, MVC et 3D…).
     Other,
     /// En-tête illisible, ou jeu de paramètres sans identifiant lisible.

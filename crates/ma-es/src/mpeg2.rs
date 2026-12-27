@@ -44,6 +44,7 @@ const PICTURE: u8 = 0x00;
 const USER_DATA: u8 = 0xB2;
 const SEQUENCE_HEADER: u8 = 0xB3;
 const EXTENSION: u8 = 0xB5;
+const SEQUENCE_END: u8 = 0xB7;
 const GROUP: u8 = 0xB8;
 
 fn is_slice(code: u8) -> bool {
@@ -314,6 +315,7 @@ impl NalParser for Mpeg2 {
                 au.meta.params.insert(ParamSet::SEQ_HEADER);
                 au.entry |= !au.picture_seen;
             }
+            SEQUENCE_END => au.meta.ends.end_of_seq = true,
             GROUP => {
                 au.meta.params.insert(ParamSet::GOP_HEADER);
                 if !au.picture_seen {

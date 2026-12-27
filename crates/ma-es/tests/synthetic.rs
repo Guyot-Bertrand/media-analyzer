@@ -7,8 +7,8 @@
 use ma_bits::{BitWriter, escape};
 use ma_core::{Codec, Family, Param, ParamKind, PictureType, Severity};
 use ma_es::{
-    AuBoundary, AuFramer, AuMeta, EsEvent, FaultEvent, Field, FramerOptions, MAX_PARAM_SET_BYTES,
-    NalLeading, ParamSet, ParamSetEvent, RapClass, SyntaxLevel, fault_message,
+    AuBoundary, AuEnds, AuFramer, AuMeta, EsEvent, FaultEvent, Field, FramerOptions,
+    MAX_PARAM_SET_BYTES, NalLeading, ParamSet, ParamSetEvent, RapClass, SyntaxLevel, fault_message,
     first_slice_payload_offset, framer_with, sub_family,
 };
 use proptest::prelude::*;
@@ -1644,11 +1644,15 @@ fn param_set_of_exactly_the_cap_is_read_as_cut() {
         let (_, ev) = run_full(Codec::Hevc, &data);
         faults_at(&ev, at[0] + 4)
     };
-    assert_eq!(vps(MAX_PARAM_SET_BYTES), [too_long(MAX_PARAM_SET_BYTES)]);
-    assert_eq!(vps(70_000), [too_long(70_000)]);
+    // Le compte est aussi hors plage (> 1023), à sa place dans l'unité, coupée ou non.
+    let sets = ("syn-hevc-vps-layer-sets", 160, 1_000_000);
+    for len in [MAX_PARAM_SET_BYTES, 70_000] {
+        assert_eq!(vps(len), [too_long(len), sets]);
+    }
     let under = vps(MAX_PARAM_SET_BYTES - 1);
-    assert_eq!(under.len(), 1, "{under:?}");
-    assert_eq!(under[0].0, "syn-unit-truncated", "sous la borne, lu entier");
+    assert_eq!(under.len(), 2, "{under:?}");
+    assert_eq!(under[0], sets);
+    assert_eq!(under[1].0, "syn-unit-truncated", "sous la borne, lu entier");
 }
 
 #[test]
@@ -1800,6 +1804,54 @@ fn hevc_poc_walk_is_lost_until_an_idr() {
         ..SliceB::idr()
     };
     assert_eq!(w.next(&pic(bla)), Some(20));
+}
+
+/// En-tête de tranche plus long que la part lue d'abord (1 024 octets) : le parcours relit la tranche
+/// entière. Une image de référence H.264 dont l'en-tête n'est pas lu en entier n'a pas de POC (une
+/// MMCO 5 peut le remettre à zéro), et le parcours serait perdu.
+#[test]
+fn poc_walk_reads_a_long_slice_header() {
+    // POC de type 2 : deux fois `frame_num`, sauf remise à zéro.
+    let sets = [
+        h264_sps(Sps {
+            poc_type: 2,
+            ..MAIN
+        }),
+        h264_pps_full(0, 0),
+    ];
+    let pic = |frame_num: u64, marking: &[u32]| {
+        let mut w = BitWriter::new();
+        w.ue(0); // first_mb_in_slice
+        w.ue(5); // slice_type : P
+        w.ue(0);
+        w.u(4, frame_num);
+        w.u(1, 0); // num_ref_idx_active_override_flag
+        w.u(1, 0); // ref_pic_list_modification_flag_l0
+        w.u(1, u64::from(!marking.is_empty()));
+        for op in marking {
+            w.ue(*op);
+            if *op == 3 {
+                w.ue(u32::MAX - 1);
+                w.ue(u32::MAX - 1);
+            }
+        }
+        w.se(0); // slice_qp_delta
+        w.ue(1); // disable_deblocking_filter_idc
+        w.u(16, 0xA5A5);
+        es(&[nal(&[0x61], w)]).0
+    };
+    let mut ops = vec![3; 64];
+    ops.extend([5, 0]);
+    let long = pic(2, &ops);
+    assert!(long.len() > 1_040, "{}", long.len());
+
+    let idr = es(&[sets[0].clone(), sets[1].clone(), h264_slice(IDR)]).0;
+    let mut w = ma_es::PocWalker::new(Codec::H264, &[]);
+    assert_eq!(w.next(&idr), Some(0));
+    assert_eq!(w.next(&pic(1, &[])), Some(2));
+    // MMCO 5, en dernière opération : le compte repart après l'image.
+    assert_eq!(w.next(&long), Some(4));
+    assert_eq!(w.next(&pic(1, &[])), Some(2));
 }
 
 #[test]
@@ -2019,5 +2071,68 @@ proptest! {
         let (codec, data) = faulty_streams().swap_remove(k);
         let whole = run_level(codec, &data, level);
         prop_assert_eq!(chunked_events(codec, &data, &sizes, level), whole);
+    }
+}
+
+/// Fins de séquence et de flux : dans l'AU qu'elles suivent, dans les deux niveaux de lecture ;
+/// jamais dans la suivante.
+#[test]
+fn ends_are_kept_per_access_unit() {
+    let ends = |end_of_seq, end_of_stream| AuEnds {
+        end_of_seq,
+        end_of_stream,
+    };
+    let h264 = |end: &[Vec<u8>]| {
+        let mut v = vec![h264_sps(MAIN), h264_pps(0, 0), h264_slice(IDR)];
+        v.extend_from_slice(end);
+        v.extend([aud(), h264_slice(IDR)]);
+        es(&v).0
+    };
+    let hevc = |end: &[Vec<u8>]| {
+        let mut v = hevc_params();
+        v.push(hevc_slice(19, true, 0, 0, 2));
+        v.extend_from_slice(end);
+        v.push(hevc_slice(1, true, 0, 0, 1));
+        es(&v).0
+    };
+    let m2v = |end: &[Vec<u8>]| {
+        let mut v = vec![SH.to_vec(), SEQ_EXT.to_vec(), picture(1), SLICE.to_vec()];
+        v.extend_from_slice(end);
+        v.extend([picture(2), SLICE.to_vec()]);
+        mpeg2(&v).0
+    };
+    let (seq, stream) = (vec![0x0A], vec![0x0B]);
+    let (hseq, hstream) = (vec![36 << 1, 1], vec![37 << 1, 1]);
+    for (codec, data, want) in [
+        (Codec::H264, h264(&[]), ends(false, false)),
+        (
+            Codec::H264,
+            h264(std::slice::from_ref(&seq)),
+            ends(true, false),
+        ),
+        (Codec::H264, h264(&[seq, stream]), ends(true, true)),
+        (Codec::Hevc, hevc(&[]), ends(false, false)),
+        (
+            Codec::Hevc,
+            hevc(std::slice::from_ref(&hseq)),
+            ends(true, false),
+        ),
+        (
+            Codec::Hevc,
+            hevc(&[hseq, hstream.clone()]),
+            ends(true, true),
+        ),
+        (Codec::Hevc, hevc(&[hstream]), ends(false, true)),
+        (Codec::Mpeg2, m2v(&[]), ends(false, false)),
+        (Codec::Mpeg2, m2v(&[vec![0xB7]]), ends(true, false)),
+    ] {
+        for syntax in [SyntaxLevel::Full, SyntaxLevel::IndexOnly] {
+            let mut f = ma_es::framer_with(codec, FramerOptions { syntax });
+            let mut aus = Vec::new();
+            f.push(&data, &mut aus);
+            f.finish(&mut aus);
+            let got: Vec<AuEnds> = aus.iter().map(|a| a.meta.ends).collect();
+            assert_eq!(got, [want, AuEnds::default()], "{codec:?}");
+        }
     }
 }

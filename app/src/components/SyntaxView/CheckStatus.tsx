@@ -6,6 +6,7 @@ import type { useT } from "../../i18n/I18nProvider";
 import type { Failure } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { isRewritten } from "../VideoSheet/check";
 
 /** Dernière tâche de contrôle de syntaxe de la session. */
 export function syntaxJob(jobs: Record<number, JobInfo>): JobInfo | null {
@@ -66,7 +67,8 @@ export function CheckStatus({
         break;
       case "failed":
         state = { led: "err", text: t("syntax-check-failed") };
-        action = button("syntax-check-rerun");
+        // Fichier réécrit : la barre d'état dit de le rouvrir, relancer échouerait encore.
+        if (!isRewritten(job)) action = button("syntax-check-rerun");
         break;
     }
   }

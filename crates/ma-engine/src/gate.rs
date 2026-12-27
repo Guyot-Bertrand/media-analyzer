@@ -24,6 +24,7 @@
 //! La barrière enveloppe le lecteur ([`NavGate::wrap`]) donné aux analyses : aucun code d'analyse
 //! ne change.
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -177,6 +178,25 @@ struct GatedReader {
 }
 
 impl GatedReader {
+    /// Attend si la navigation est active et que la fenêtre de progression est fermée.
+    fn wait(&self) {
+        if !self.window().open(Instant::now()) && self.gate.yield_point() {
+            // Plancher de progression : après une attente, `free_bytes` lus ou `free_time`
+            // écoulé sans attendre de nouveau, quelle que soit la taille des lectures.
+            *self.window() = Window {
+                until: Some(Instant::now() + self.gate.free_time),
+                bytes_left: self.gate.free_bytes,
+            };
+        }
+    }
+
+    fn counted(&self, read: Result<usize, IoError>) -> Result<usize, IoError> {
+        let n = read?;
+        let mut w = self.window();
+        w.bytes_left = w.bytes_left.saturating_sub(n as u64);
+        Ok(n)
+    }
+
     fn window(&self) -> MutexGuard<'_, Window> {
         self.window.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -188,18 +208,18 @@ impl ReadAt for GatedReader {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
-        if !self.window().open(Instant::now()) && self.gate.yield_point() {
-            // Plancher de progression : après une attente, `free_bytes` lus ou `free_time`
-            // écoulé sans attendre de nouveau, quelle que soit la taille des lectures.
-            *self.window() = Window {
-                until: Some(Instant::now() + self.gate.free_time),
-                bytes_left: self.gate.free_bytes,
-            };
-        }
-        let n = self.inner.read_at(offset, buf)?;
-        let mut w = self.window();
-        w.bytes_left = w.bytes_left.saturating_sub(n as u64);
-        Ok(n)
+        self.wait();
+        self.counted(self.inner.read_at(offset, buf))
+    }
+
+    fn read_until(
+        &self,
+        offset: u64,
+        buf: &mut [u8],
+        stop: &Arc<AtomicBool>,
+    ) -> Result<usize, IoError> {
+        self.wait();
+        self.counted(self.inner.read_until(offset, buf, stop))
     }
 
     fn resume_point(&self, failed_offset: u64) -> Option<u64> {
@@ -294,6 +314,16 @@ mod sched_gate {
             Ok(0)
         }
 
+        /// Dit par son nombre d'octets si l'arrêt lui est parvenu.
+        fn read_until(
+            &self,
+            _: u64,
+            _: &mut [u8],
+            stop: &Arc<AtomicBool>,
+        ) -> Result<usize, IoError> {
+            Ok(usize::from(stop.load(std::sync::atomic::Ordering::SeqCst)))
+        }
+
         fn resume_point(&self, failed_offset: u64) -> Option<u64> {
             (failed_offset < 6).then_some(6)
         }
@@ -314,6 +344,18 @@ mod sched_gate {
         assert_eq!(reader.resume_point(7), None);
         assert_eq!(reader.failure_start(2), Some(4));
         assert_eq!(reader.failure_start(8), None);
+    }
+
+    /// Et l'arrêt d'une lecture : l'annulation du contrôle vidéo n'attend pas le serveur.
+    #[ma_trace::covers("VCONF.RUN.02")]
+    #[test]
+    fn wrapped_reader_forwards_the_stop() {
+        let reader = Arc::new(NavGate::default()).wrap(Arc::new(Lossy));
+        for raised in [false, true] {
+            let stop = Arc::new(AtomicBool::new(raised));
+            let got = reader.read_until(0, &mut [0; 4], &stop).expect("lecture");
+            assert_eq!(got, usize::from(raised));
+        }
     }
 
     #[test]

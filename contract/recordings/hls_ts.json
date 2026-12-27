@@ -12,6 +12,7 @@
         "expected": null,
         "settings": {
           "analysis": {"launch": "always"},
+          "conformance": null,
           "formats": {
             "extensions": {}
           },
@@ -41,6 +42,7 @@
       },
       "response": {
         "analysis": {"launch": "always"},
+        "conformance": null,
         "formats": {
           "extensions": {}
         },
@@ -99,6 +101,7 @@
       "request": {},
       "response": {
         "analysis": {"launch": "always"},
+        "conformance": null,
         "formats": {
           "extensions": {}
         },
@@ -205,6 +208,13 @@
               "available": false,
               "current": {"bytes_done": 1000, "bytes_total": 1000, "job": null, "kind": "manifest", "run": 1, "state": "complete"},
               "kind": "manifest"
+            }
+          ],
+          "videos": [
+            {
+              "pass": {"type": "done"},
+              "unjudged": [],
+              "video": 256
             }
           ]
         }
@@ -2155,6 +2165,7 @@
       "request": {
         "expected": {
           "analysis": {"launch": "always"},
+          "conformance": null,
           "formats": {
             "extensions": {}
           },
@@ -2183,6 +2194,7 @@
         },
         "settings": {
           "analysis": {"launch": "always"},
+          "conformance": null,
           "formats": {
             "extensions": {}
           },
@@ -2212,6 +2224,7 @@
       },
       "response": {
         "analysis": {"launch": "always"},
+        "conformance": null,
         "formats": {
           "extensions": {}
         },

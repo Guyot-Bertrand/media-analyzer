@@ -107,6 +107,7 @@ fn body<R: Recorder>(
     p.core_ok = true;
     if s.bits.more_rbsp_data() {
         let t8 = s.flag("transform_8x8_mode_flag")?;
+        p.transform_8x8_mode = Some(t8);
         if s.flag("pic_scaling_matrix_present_flag")? {
             // F21 : avec transform_8x8_mode_flag, le nombre de listes suit chroma_format_idc ;
             // sans SPS, il est inconnu : la fin de l'unité reste opaque (voir l'en-tête).

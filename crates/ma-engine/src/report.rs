@@ -10,9 +10,13 @@
 //! - **Image d'un message** (colonne « Image », RPT.NAV.01) : avec un `decode_idx`, l'image de
 //!   la vidéo du PID du message, ou de la vidéo par défaut de son programme (son `program`,
 //!   à défaut le programme de son PID ; toujours elle pour un message TR 101 290, dont l'image
-//!   est celle de la vidéo par défaut) ; sans `decode_idx`, l'image de la vidéo par défaut
-//!   qui contient sa position (`MediaFile::frame_at`) ; ES brut : sa piste unique. `None` pour
-//!   un message global (ni image ni position situable).
+//!   est celle de la vidéo par défaut) ; sans `decode_idx`, l'image qui contient sa position : dans
+//!   la vidéo du PID du message s'il en a une (hors TR 101 290), sinon dans la vidéo par défaut
+//!   (`MediaFile::frame_at`) ; ES brut : sa piste unique. `None` pour un message global (ni image
+//!   ni position situable). La vidéo choisie (`Engine::select_video`, RPT.VIDEO.01) remplace la
+//!   vidéo par défaut dans les programmes qui la déclarent, sauf pour un message propre à une
+//!   vidéo, qui ne va qu'à elle : l'image est alors celle qui contient la position du message (à
+//!   défaut de position, celle de la vidéo par défaut).
 //! - **Recherche** : la base est créée avec un rendu Fluent dans la langue des réglages ; un
 //!   changement de langue la reconstruit (`search.rs`).
 //! - **Groupes** : au plus [`MAX_GROUPS`], les premiers par première occurrence.
@@ -23,8 +27,8 @@ use std::sync::Arc;
 use ma_core::{AuSource, CauseKind, Family};
 use ma_open::{FrameAt, MediaFile};
 use ma_store::{
-    FrameScope, ManifestSel, MessageCounts, MessageFilter, MessageGroup, PageAt, PageFrom, PidSel,
-    ReadLane, RunKind, RunScope, Store, StoredMessage,
+    FrameScope, ManifestSel, MessageCounts, MessageFilter, MessageGroup, OccurrencePos, PageAt,
+    PageFrom, PidSel, ReadLane, RunKind, RunScope, Store, StoredMessage,
 };
 use ma_tr101290::indicator_of;
 use ma_ts::TsStructure;
@@ -142,6 +146,7 @@ pub(crate) fn page(
     filter: &ReportFilter,
     from: ReportFrom,
     limit: u32,
+    chosen: Option<u32>,
 ) -> Result<ReportPage, ApiError> {
     let store = media.store();
     let f = message_filter(filter);
@@ -157,7 +162,7 @@ pub(crate) fn page(
     let (messages, c) = store
         .page_with_counts(&f, at, limit)
         .map_err(|e| convert::store_error(&e))?;
-    let mut locator = Locator::new(media);
+    let mut locator = Locator::new(media, chosen);
     let rows = messages
         .into_iter()
         .map(|m| locator.row(m))
@@ -213,7 +218,8 @@ pub(crate) fn groups(store: &Store, filter: &ReportFilter) -> Result<ReportGroup
 /// brut) ; dans un TS, aussi ceux rattachés à l'image dans un programme dont `video` est la
 /// vidéo par défaut (TR 101 290, PID d'une piste non vidéo, sans PID), et ceux qui n'ont que
 /// leur position, quand elle tombe dans l'image (`MediaFile::frame_span_on`, même règle que
-/// `MediaFile::locate_frame_on`).
+/// `MediaFile::locate_frame_on`). `video` est tenue pour la vidéo choisie, qu'elle le soit ou non
+/// dans la session.
 pub(crate) fn of_frame(
     media: &dyn MediaFile,
     video: u32,
@@ -230,18 +236,17 @@ pub(crate) fn of_frame(
     };
     if let Some((ts, _)) = media.ts_structure() {
         scope.pid = Some(u16::try_from(video).map_err(|_| ApiError::UnknownVideo { video })?);
-        scope.programs = ts
-            .programs
-            .iter()
-            .map(|p| p.number)
-            .filter(|&p| media.reference_video(p) == Some(video))
-            .collect();
-        if let Some(&first) = scope.programs.first() {
-            scope.span = media
-                .frame_span_on(ReadLane::Query, first, decode_idx)
-                .map_err(|e| convert::store_error(&e))?;
+        scope.span = media
+            .frame_span_on(ReadLane::Query, video, decode_idx)
+            .map_err(|e| convert::store_error(&e))?;
+        let locator = Locator::new(media, Some(video));
+        for p in &ts.programs {
+            if media.reference_video(p.number) == Some(video) {
+                scope.programs.push(p.number);
+            } else if locator.chosen_in(p.number).is_some() {
+                scope.placed.push(p.number);
+            }
         }
-        let locator = Locator::new(media);
         let mut pids: Vec<u16> = ts
             .programs
             .iter()
@@ -251,15 +256,16 @@ pub(crate) fn of_frame(
                     .chain(p.pcr_pid)
                     .chain(p.streams.iter().map(|s| s.pid))
             })
-            .filter(|&pid| {
-                locator
-                    .program_of(pid)
-                    .is_some_and(|p| scope.programs.contains(&p))
-            })
             .collect();
         pids.sort_unstable();
         pids.dedup();
-        scope.program_pids = pids;
+        for pid in pids {
+            match locator.program_of(pid) {
+                Some(p) if scope.programs.contains(&p) => scope.program_pids.push(pid),
+                Some(p) if scope.placed.contains(&p) => scope.placed_pids.push(pid),
+                _ => {}
+            }
+        }
         scope.video_pids = videos
             .iter()
             .filter_map(|t| u16::try_from(t.id).ok())
@@ -272,7 +278,7 @@ pub(crate) fn of_frame(
         .map_err(|e| convert::store_error(&e))?;
     let more = messages.len() > limit as usize;
     messages.truncate(limit as usize);
-    let mut locator = Locator::new(media);
+    let mut locator = Locator::new(media, Some(video));
     let rows = messages
         .into_iter()
         .map(|m| locator.row(m))
@@ -286,7 +292,11 @@ pub(crate) fn of_frame(
 }
 
 /// Image du message `seq` ; `None` pour un message global ou inconnu (analyse remplacée).
-pub(crate) fn target(media: &dyn MediaFile, seq: u64) -> Result<Option<FrameRef>, ApiError> {
+pub(crate) fn target(
+    media: &dyn MediaFile,
+    seq: u64,
+    chosen: Option<u32>,
+) -> Result<Option<FrameRef>, ApiError> {
     let Some(m) = media
         .store()
         .message(seq)
@@ -294,7 +304,7 @@ pub(crate) fn target(media: &dyn MediaFile, seq: u64) -> Result<Option<FrameRef>
     else {
         return Ok(None);
     };
-    Locator::new(media).frame(&m)
+    Locator::new(media, chosen).frame(&m)
 }
 
 /// Images des messages d'une réponse (voir la documentation du module) : structure, pistes et
@@ -306,6 +316,8 @@ pub(crate) struct Locator<'a> {
     lane: ReadLane,
     ts: Option<TsStructure>,
     videos: Vec<u32>,
+    /// Vidéo choisie de la session.
+    chosen: Option<u32>,
     sources: HashMap<u32, Option<Arc<dyn AuSource>>>,
     /// DASH : suite ouverte, qui place les messages dans la table des segments.
     dash: crate::ott_dash::LazyReps,
@@ -313,18 +325,19 @@ pub(crate) struct Locator<'a> {
 
 impl<'a> Locator<'a> {
     /// Locateur des réponses aux requêtes de l'écran (voie [`ReadLane::Query`]).
-    pub(crate) fn new(media: &'a dyn MediaFile) -> Self {
-        Self::on(media, ReadLane::Query)
+    pub(crate) fn new(media: &'a dyn MediaFile, chosen: Option<u32>) -> Self {
+        Self::on(media, ReadLane::Query, chosen)
     }
 
     /// Locateur qui lit la base sur la voie `lane` (export du rapport :
     /// [`ReadLane::Analysis`]).
-    pub(crate) fn on(media: &'a dyn MediaFile, lane: ReadLane) -> Self {
+    pub(crate) fn on(media: &'a dyn MediaFile, lane: ReadLane, chosen: Option<u32>) -> Self {
         Locator {
             media,
             lane,
             ts: media.ts_structure().map(|(s, _)| s),
             videos: media.videos().into_iter().map(|t| t.id).collect(),
+            chosen,
             sources: HashMap::new(),
             dash: crate::ott_dash::LazyReps::default(),
         }
@@ -342,18 +355,47 @@ impl<'a> Locator<'a> {
             .map(|p| p.number)
     }
 
+    /// Vidéo choisie, si le programme `program` la déclare et qu'elle n'y est pas celle par défaut.
+    fn chosen_in(&self, program: u16) -> Option<u32> {
+        let v = self.chosen.filter(|v| self.videos.contains(v))?;
+        let p = self
+            .ts
+            .as_ref()?
+            .programs
+            .iter()
+            .find(|p| p.number == program)?;
+        let here = p
+            .streams
+            .iter()
+            .any(|s| s.analysed && u32::from(s.pid) == v);
+        (here && self.media.reference_video(program) != Some(v)).then_some(v)
+    }
+
+    /// Image de la vidéo `video` d'un TS qui contient la position `offset`.
+    fn placed(&self, video: u32, offset: u64) -> Result<Option<(u32, u32)>, ApiError> {
+        let at = self
+            .media
+            .locate_in_video_on(self.lane, video, offset)
+            .map_err(|e| convert::store_error(&e))?;
+        Ok(match at {
+            FrameAt::Frame(d) => Some((video, d)),
+            FrameAt::None | FrameAt::Pending => None,
+        })
+    }
+
     fn frame(&mut self, m: &StoredMessage) -> Result<Option<FrameRef>, ApiError> {
         let located = if self.ts.is_none() {
-            // MP4 : la piste du message (paramètre `track`) si c'est une vidéo ; ES brut et MP4 à
-            // une vidéo : sa piste unique.
-            let track = (m.family == Family::Mp4)
-                .then(|| {
-                    m.params.iter().find_map(|(k, v)| match v {
-                        ma_core::Param::UInt(n) if k == "track" => u32::try_from(*n).ok(),
-                        _ => None,
-                    })
+            // MP4 : la piste du message (sinon, son paramètre `track`) si c'est une vidéo ; ES brut
+            // et MP4 à une vidéo : sa piste unique.
+            let named = || {
+                m.params.iter().find_map(|(k, v)| match v {
+                    ma_core::Param::UInt(n) if k == "track" => u32::try_from(*n).ok(),
+                    _ => None,
                 })
-                .flatten()
+            };
+            let track = m
+                .track
+                .or_else(|| (m.family == Family::Mp4).then(named).flatten())
                 .filter(|t| self.videos.contains(t));
             match (track, self.videos.as_slice()) {
                 (Some(t), _) => m.decode_idx.map(|d| (t, d)),
@@ -363,14 +405,19 @@ impl<'a> Locator<'a> {
         } else {
             let program = m.program.or_else(|| m.pid.and_then(|p| self.program_of(p)));
             let reference = program.and_then(|p| self.media.reference_video(p));
+            let own = m
+                .pid
+                .map(u32::from)
+                .filter(|v| m.family != Family::Tr101290 && self.videos.contains(v));
+            // Un message propre à une vidéo ne va qu'à elle, choisie ou non.
+            let chosen = program
+                .and_then(|p| self.chosen_in(p))
+                .filter(|_| own.is_none());
             match (m.decode_idx, m.offset, program, reference) {
-                (Some(d), ..) => {
-                    let own = m
-                        .pid
-                        .map(u32::from)
-                        .filter(|v| m.family != Family::Tr101290 && self.videos.contains(v));
-                    own.or(reference).map(|v| (v, d))
-                }
+                (Some(d), ..) if own.is_some() => own.map(|v| (v, d)),
+                (None, Some(offset), ..) if let Some(v) = own => self.placed(v, offset)?,
+                (_, Some(offset), ..) if let Some(v) = chosen => self.placed(v, offset)?,
+                (Some(d), ..) => reference.map(|v| (v, d)),
                 (None, Some(offset), Some(p), Some(v)) => self
                     .media
                     .frame_at_on(self.lane, p, offset)
@@ -386,23 +433,24 @@ impl<'a> Locator<'a> {
         }))
     }
 
-    /// Image `decode_idx` d'une occurrence TR 101 290, cherchée par l'analyse dans le programme
-    /// `program` (`OccurrencePos::program`) : celle de la vidéo par défaut de ce programme.
-    /// Le programme n'est pas redéduit ici : celui du PID dans la structure finale, ou le
-    /// premier de sa PAT, peut ne pas être celui de l'analyse à l'instant de l'occurrence (PAT
+    /// Image d'une occurrence TR 101 290, cherchée par l'analyse dans le programme
+    /// `OccurrencePos::program` : celle de la vidéo par défaut de ce programme, ou de la vidéo choisie
+    /// s'il la déclare. Le programme n'est pas redéduit ici : celui du PID dans la structure finale,
+    /// ou le premier de sa PAT, peut ne pas être celui de l'analyse à l'instant de l'occurrence (PAT
     /// ou PMT changée en cours de fichier).
-    pub(crate) fn occurrence(
-        &mut self,
-        program: Option<u16>,
-        decode_idx: Option<u32>,
-    ) -> Option<FrameRef> {
-        let decode_idx = decode_idx?;
-        let video = self.media.reference_video(program?)?;
-        Some(FrameRef {
+    pub(crate) fn occurrence(&mut self, o: &OccurrencePos) -> Result<Option<FrameRef>, ApiError> {
+        let (Some(program), Some(decode_idx)) = (o.program, o.decode_idx) else {
+            return Ok(None);
+        };
+        let located = match self.chosen_in(program) {
+            Some(v) => self.placed(v, o.offset)?,
+            None => self.media.reference_video(program).map(|v| (v, decode_idx)),
+        };
+        Ok(located.map(|(video, decode_idx)| FrameRef {
             video,
             decode_idx,
             pres_idx: self.pres_idx(video, decode_idx),
-        })
+        }))
     }
 
     /// Image de la piste `video` qui contient la position `offset` (point de la série des

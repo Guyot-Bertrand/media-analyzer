@@ -2,12 +2,19 @@
 //!
 //! Interprétation de `vui_time_scale` (et `vps_time_scale`) : fréquence d'images
 //! `time_scale / num_units_in_tick` (`syn-rate`, fraction non réduite : « 50/1 »). En HEVC, un
-//! tic d'horloge est la durée d'une image (§E.3.1 et `elemental_duration_in_tc_minus1`), d'un
-//! champ quand `field_seq_flag` vaut 1 ; il n'y a pas le facteur 2 de H.264.
+//! tic d'horloge est la durée d'une image (§E.3.1), d'un champ quand `field_seq_flag` vaut 1 ; il
+//! n'y a pas le facteur 2 de H.264. Une image peut durer plusieurs tics
+//! (`elemental_duration_in_tc_minus1`, lu plus loin) : [`crate::facts`] en tient compte, pas cette
+//! interprétation.
 
 use crate::{Hrd, Timing, Vui, labels, rules, sat8, sat32};
+use ma_bits::labels::{
+    bit_rate, chroma_sample_loc, colour_primaries, cpb_size, matrix_coefficients,
+    transfer_characteristics, video_format,
+};
 use ma_bits::rules::RATE;
 use ma_bits::{BitError, Recorder, Rule, Syntax};
+use ma_core::facts::HrdRate;
 use ma_core::{Interp, Label};
 
 /// Lit `vui_parameters` dans `out`, gardé même si la lecture échoue en route.
@@ -38,7 +45,7 @@ pub(crate) fn timing<R: Recorder>(
     if ticks != 0 && scale != 0 {
         s.interp(Interp::Msg(Label {
             id: RATE.id,
-            args: [i64::from(scale), i64::from(ticks)],
+            args: [i64::from(scale), i64::from(ticks), 0, 0],
         }));
     }
     Ok(Timing {
@@ -67,17 +74,28 @@ fn body<R: Recorder>(
         s.flag("overscan_appropriate_flag")?;
     }
     if s.flag("video_signal_type_present_flag")? {
-        s.u("video_format", 3)?;
+        let format = sat8(s.u("video_format", 3)?);
+        s.interp(video_format(format));
+        v.video_format = Some(format);
         v.full_range = Some(s.flag("video_full_range_flag")?);
         if s.flag("colour_description_present_flag")? {
-            v.colour_primaries = Some(sat8(s.u("colour_primaries", 8)?));
-            v.transfer_characteristics = Some(sat8(s.u("transfer_characteristics", 8)?));
-            v.matrix_coefficients = Some(sat8(s.u("matrix_coeffs", 8)?));
+            let code = sat8(s.u("colour_primaries", 8)?);
+            s.interp(colour_primaries(code));
+            v.colour_primaries = Some(code);
+            let code = sat8(s.u("transfer_characteristics", 8)?);
+            s.interp(transfer_characteristics(code));
+            v.transfer_characteristics = Some(code);
+            let code = sat8(s.u("matrix_coeffs", 8)?);
+            s.interp(matrix_coefficients(code));
+            v.matrix_coefficients = Some(code);
         }
     }
     if s.flag("chroma_loc_info_present_flag")? {
-        s.ue("chroma_sample_loc_type_top_field")?;
-        s.ue("chroma_sample_loc_type_bottom_field")?;
+        let top = s.ue("chroma_sample_loc_type_top_field")?;
+        s.interp(chroma_sample_loc(top));
+        let bottom = s.ue("chroma_sample_loc_type_bottom_field")?;
+        s.interp(chroma_sample_loc(bottom));
+        v.chroma_loc = Some((sat8(top), sat8(bottom)));
     }
     s.flag("neutral_chroma_indication_flag")?;
     v.field_seq = s.flag("field_seq_flag")?;
@@ -131,16 +149,24 @@ pub(crate) fn hrd<R: Recorder>(
     max_sub_minus1: u8,
     h: &mut Hrd,
 ) -> Result<(), BitError> {
+    h.complete = false;
     s.group("hrd_parameters", |s| {
         if common {
             common_info(s, h)?;
         }
         for i in 0..=u32::from(max_sub_minus1) {
+            // Seuls la durée et les débits de la dernière sous-couche restent.
+            h.picture_ticks = None;
+            h.nal_rates.clear();
+            h.vcl_rates.clear();
             let general = s.at(&[i]).flag("fixed_pic_rate_general_flag")?;
             // fixed_pic_rate_within_cvs_flag vaut 1 quand fixed_pic_rate_general_flag vaut 1.
             let cvs = general || s.at(&[i]).flag("fixed_pic_rate_within_cvs_flag")?;
             let low_delay = if cvs {
-                s.at(&[i]).ue("elemental_duration_in_tc_minus1")?;
+                let ticks = s.at(&[i]).ue("elemental_duration_in_tc_minus1")?;
+                // 0 à 2 047 (§E.3.2).
+                h.picture_ticks = u16::try_from(ticks).ok().filter(|t| *t < 2_048);
+                h.picture_ticks = h.picture_ticks.map(|t| t + 1);
                 false
             } else {
                 s.at(&[i]).flag("low_delay_hrd_flag")?
@@ -156,13 +182,16 @@ pub(crate) fn hrd<R: Recorder>(
             };
             h.cpb_cnt = sat8(cpb + 1);
             let sub_pic = h.sub_pic_params;
-            for present in [h.nal, h.vcl] {
+            let scales = (h.bit_rate_scale, h.cpb_size_scale);
+            for (present, rates) in [(h.nal, &mut h.nal_rates), (h.vcl, &mut h.vcl_rates)] {
                 if present {
-                    s.at(&[i])
-                        .group("sub_layer_hrd_parameters", |s| sub_layer(s, cpb, sub_pic))?;
+                    s.at(&[i]).group("sub_layer_hrd_parameters", |s| {
+                        sub_layer(s, cpb, sub_pic, scales, rates)
+                    })?;
                 }
             }
         }
+        h.complete = true;
         Ok(())
     })
 }
@@ -189,8 +218,8 @@ fn common_info<R: Recorder>(s: &mut Syntax<'_, '_, R>, h: &mut Hrd) -> Result<()
             s.flag("sub_pic_cpb_params_in_pic_timing_sei_flag")?;
         h.dpb_output_delay_du_length = sat8(s.u("dpb_output_delay_du_length_minus1", 5)? + 1);
     }
-    s.u("bit_rate_scale", 4)?;
-    s.u("cpb_size_scale", 4)?;
+    h.bit_rate_scale = sat8(s.u("bit_rate_scale", 4)?);
+    h.cpb_size_scale = sat8(s.u("cpb_size_scale", 4)?);
     if h.sub_pic_params {
         s.u("cpb_size_du_scale", 4)?;
     }
@@ -201,20 +230,32 @@ fn common_info<R: Recorder>(s: &mut Syntax<'_, '_, R>, h: &mut Hrd) -> Result<()
     Ok(())
 }
 
-/// `sub_layer_hrd_parameters` : `cpb + 1` entrées.
+/// `sub_layer_hrd_parameters` : `cpb + 1` entrées, rangées dans `rates` ; `scales` :
+/// `bit_rate_scale`, `cpb_size_scale`.
 fn sub_layer<R: Recorder>(
     s: &mut Syntax<'_, '_, R>,
     cpb: u32,
     sub_pic: bool,
+    scales: (u8, u8),
+    rates: &mut Vec<HrdRate>,
 ) -> Result<(), BitError> {
     for k in 0..=cpb {
-        s.at(&[k]).ue("bit_rate_value_minus1")?;
-        s.at(&[k]).ue("cpb_size_value_minus1")?;
+        let rate = s.at(&[k]).ue("bit_rate_value_minus1")?;
+        let declared = HrdRate::from_syntax((rate, scales.0), (0, 0), false).bit_rate;
+        s.interp(bit_rate(declared));
+        let size = s.at(&[k]).ue("cpb_size_value_minus1")?;
+        let bits = HrdRate::from_syntax((0, 0), (size, scales.1), false).cpb_size;
+        s.interp(cpb_size(bits, declared));
         if sub_pic {
             s.at(&[k]).ue("cpb_size_du_value_minus1")?;
             s.at(&[k]).ue("bit_rate_du_value_minus1")?;
         }
-        s.at(&[k]).flag("cbr_flag")?;
+        let cbr = s.at(&[k]).flag("cbr_flag")?;
+        rates.push(HrdRate::from_syntax(
+            (rate, scales.0),
+            (size, scales.1),
+            cbr,
+        ));
     }
     Ok(())
 }

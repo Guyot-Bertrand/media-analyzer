@@ -4,10 +4,12 @@
 //! `hvcC`, `tkhd`, `pasp`, `colr`) et à la durée des échantillons.
 //!
 //! Lecture en mode rapide ([`Fast`]) par la crate de la norme, comme [`crate::ColorTracker`] :
-//! aucune faute n'est rendue, rien n'est gardé.
+//! aucune faute n'est rendue, rien n'est gardé. Les déclarations sont tirées des faits
+//! ([`VideoFacts`]).
 
 use ma_bits::{Fast, rbsp};
-use ma_core::{Codec, ParamKind, Scan, SeqInfo};
+use ma_core::facts::{PictureCoding, VideoFacts};
+use ma_core::{Codec, ParamKind, Ratio, Scan, SeqInfo};
 
 use crate::startcode::unit_type;
 
@@ -35,6 +37,9 @@ pub struct StreamDecl {
     pub tier: Option<bool>,
     /// Taille rognée, SAR, fréquence (VUI, sinon VPS).
     pub seq: SeqInfo,
+    /// Cadence des images codées : celle de `seq`, sauf en HEVC codé en trames (le double). C'est
+    /// elle que compare [`param_diff`].
+    pub picture_rate: Option<Ratio>,
     /// H.264 et HEVC : description de couleur du VUI ; MPEG-2 : jamais (seule la matrice est
     /// lue de `sequence_display_extension`).
     pub colour: Option<ColourDesc>,
@@ -80,12 +85,32 @@ fn kind_of(codec: Codec, u: &[u8]) -> Option<u8> {
     u.first().map(|&b| unit_type(codec, b))
 }
 
-fn colour(p: Option<u8>, t: Option<u8>, m: Option<u8>) -> Option<ColourDesc> {
-    Some(ColourDesc {
-        primaries: p?,
-        transfer: t?,
-        matrix: m?,
-    })
+/// Déclarations tirées des faits d'une séquence H.264 ou HEVC ; `frame_timing` : sa cadence, si
+/// elle est déclarée, se compare à une durée d'échantillon.
+fn declared(f: VideoFacts, frame_timing: bool) -> StreamDecl {
+    let profile = f.profile.unwrap_or_default();
+    let level = f.level.unwrap_or_default();
+    let colour = match (f.primaries, f.transfer, f.matrix) {
+        (Some(primaries), Some(transfer), Some(matrix)) => Some(ColourDesc {
+            primaries,
+            transfer,
+            matrix,
+        }),
+        _ => None,
+    };
+    StreamDecl {
+        codec: f.seq.codec,
+        profile: profile.idc,
+        compat: profile.compat,
+        level: level.idc,
+        profile_space: profile.space,
+        tier: level.high_tier,
+        colour,
+        full_range: f.full_range,
+        frame_timing: frame_timing && f.seq.frame_rate.is_some(),
+        picture_rate: f.picture_rate,
+        seq: f.seq,
+    }
 }
 
 fn h264(units: &[&[u8]]) -> Option<StreamDecl> {
@@ -95,30 +120,9 @@ fn h264(units: &[&[u8]]) -> Option<StreamDecl> {
     let ma_h264::Unit::Sps { id } = p.unit else {
         return None;
     };
-    let sps = cx.sps(id).filter(|s| s.core_ok)?;
-    let vui = sps.vui.as_ref();
-    let seq = ma_h264::seq_info(sps);
-    let fixed = vui
-        .and_then(|v| v.timing)
-        .is_some_and(|t| t.fixed_frame_rate);
-    Some(StreamDecl {
-        codec: Codec::H264,
-        profile: sps.profile_idc,
-        compat: u32::from(sps.constraint_flags),
-        level: sps.level_idc,
-        profile_space: None,
-        tier: None,
-        colour: vui.and_then(|v| {
-            colour(
-                v.colour_primaries,
-                v.transfer_characteristics,
-                v.matrix_coefficients,
-            )
-        }),
-        full_range: vui.and_then(|v| v.full_range),
-        frame_timing: fixed && sps.frame_mbs_only && seq.frame_rate.is_some(),
-        seq,
-    })
+    let f = ma_h264::facts(cx.sps(id).filter(|s| s.core_ok)?, None);
+    let timing = f.fixed_rate == Some(true) && f.coding == PictureCoding::Frames;
+    Some(declared(f, timing))
 }
 
 fn hevc(units: &[&[u8]]) -> Option<StreamDecl> {
@@ -133,29 +137,12 @@ fn hevc(units: &[&[u8]]) -> Option<StreamDecl> {
         return None;
     };
     let sps = cx.sps(id).filter(|s| s.core_ok)?;
-    let vui = sps.vui.as_ref();
-    let seq = ma_h265::seq_info(sps, cx.vps(sps.vps_id));
-    let field_seq = vui.is_some_and(|v| v.field_seq);
-    Some(StreamDecl {
-        codec: Codec::Hevc,
-        profile: sps.ptl.profile_idc,
-        compat: sps.ptl.compatibility,
-        level: sps.ptl.level_idc,
-        profile_space: Some(sps.ptl.profile_space),
-        tier: Some(sps.ptl.tier),
-        colour: vui.and_then(|v| {
-            colour(
-                v.colour_primaries,
-                v.transfer_characteristics,
-                v.matrix_coefficients,
-            )
-        }),
-        full_range: vui.and_then(|v| v.full_range),
-        frame_timing: !field_seq && seq.frame_rate.is_some(),
-        seq,
-    })
+    let f = ma_h265::facts(sps, cx.vps(sps.vps_id), None);
+    let timing = f.coding != PictureCoding::Fields;
+    Some(declared(f, timing))
 }
 
+/// MPEG-2 : ni profil, ni niveau, ni couleurs, qu'aucun conteneur ne déclare sous cette forme.
 fn mpeg2(units: &[&[u8]]) -> Option<StreamDecl> {
     let start = units.iter().position(|u| u.first() == Some(&0xB3))?;
     let mut cx = ma_mpeg2v::Context::new();
@@ -166,18 +153,13 @@ fn mpeg2(units: &[&[u8]]) -> Option<StreamDecl> {
     {
         cx.parse(u, true, &mut Fast);
     }
-    let seq = ma_mpeg2v::seq_info(cx.sequence()?);
+    let f = ma_mpeg2v::facts(cx.sequence()?);
+    let timing = f.seq.scan == Scan::Progressive;
     Some(StreamDecl {
-        codec: Codec::Mpeg2,
         profile: 0,
-        compat: 0,
         level: 0,
-        profile_space: None,
-        tier: None,
         colour: None,
-        full_range: None,
-        frame_timing: seq.scan == Scan::Progressive && seq.frame_rate.is_some(),
-        seq,
+        ..declared(f, timing)
     })
 }
 
@@ -232,7 +214,7 @@ fn differs(a: &StreamDecl, b: &StreamDecl) -> [bool; 14] {
         sa.bit_depth_luma != sb.bit_depth_luma,
         sa.bit_depth_chroma != sb.bit_depth_chroma,
         sa.sar != sb.sar,
-        sa.frame_rate != sb.frame_rate,
+        a.picture_rate != b.picture_rate,
         ca.map(|c| c.primaries) != cb.map(|c| c.primaries),
         ca.map(|c| c.transfer) != cb.map(|c| c.transfer),
         ca.map(|c| c.matrix) != cb.map(|c| c.matrix),

@@ -43,7 +43,7 @@ test("hardware decoding off shows software mode with correct frames", async ({ a
   await expect(page.getByTestId("status-index")).toHaveAttribute("data-state", "complete", { timeout: 60_000 });
   // Onglet Vidéo ⇒ section Vidéo ; décodage matériel décoché.
   const dialog = await openSettings(page);
-  await expect(dialog.getByRole("tab", { name: "Vidéo" })).toHaveAttribute("aria-selected", "true");
+  await expect(dialog.getByRole("tab", { name: "Vidéo", exact: true })).toHaveAttribute("aria-selected", "true");
   const hw = dialog.getByRole("checkbox", { name: /Décodage matériel/ });
   await expect(hw).toBeChecked();
   await hw.uncheck();
@@ -54,12 +54,13 @@ test("hardware decoding off shows software mode with correct frames", async ({ a
   await expect(page.getByTestId("video-mode")).toHaveAttribute("data-mode", "software");
   await expect(page.getByTestId("status-decode")).toHaveAttribute("data-mode", "software");
   // Images correctes : le numéro incrusté de l'image dessinée est celui de l'image demandée.
+  // L'image 0 est déjà courante : la saisie de 137 peut précéder la réponse du saut à 0 (elle doit
+  // alors être gardée : `a goto reply keeps the next value being typed and its focus`).
   for (const pres of [0, 137, 1, 249, 76]) {
     await page.getByTestId("goto-input").fill(String(pres));
     await page.getByTestId("goto-input").press("Enter");
     await expect(page.getByTestId("video-info")).toContainText(`Prés. ${pres}`);
-    // Diagnostic (Tâche 17c : une fois, image restée à 0 pendant 5 s après « Aller à » 137, non
-    // reproduit) : à l'échec, l'image que la vue dit montrer, les numéros lus et une capture.
+    // À l'échec : l'image que la vue dit montrer, les numéros lus et une capture.
     const seen: (number | null)[] = [];
     try {
       await expect
@@ -148,8 +149,8 @@ test("hex option applies to the syntax view", async ({ app }) => {
   await page.getByRole("tab", { name: "Syntaxe" }).click();
   const view = page.getByTestId("syntax-view");
   await expect(view).toBeVisible();
-  // Arbres dépliés : éléments du SPS visibles.
-  await page.getByTestId("syntax-expand").click();
+  // Élément du SPS amené en vue par la recherche.
+  await page.getByTestId("syntax-search").fill("pic_width_in_mbs_minus1");
   const width = view
     .getByTestId("syntax-tree-params")
     .getByTestId("syntax-row")
@@ -157,9 +158,10 @@ test("hex option applies to the syntax view", async ({ app }) => {
     .first()
     .getByTestId("syntax-val");
   await expect(width).toHaveText("79");
-  // Onglet Syntaxe ⇒ section Affichage : hexadécimal par défaut, chiffres en minuscules.
+  // Onglet Syntaxe ⇒ section Conformité vidéo ; Affichage : hexadécimal par défaut, chiffres en minuscules.
   const dialog = await openSettings(page);
-  await expect(dialog.getByRole("tab", { name: "Affichage" })).toHaveAttribute("aria-selected", "true");
+  await expect(dialog.getByRole("tab", { name: "Conformité vidéo" })).toHaveAttribute("aria-selected", "true");
+  await dialog.getByRole("tab", { name: "Affichage" }).click();
   await dialog.getByRole("checkbox", { name: /valeurs de syntaxe en hexadécimal/ }).check();
   await dialog.getByRole("checkbox", { name: /majuscules/ }).uncheck();
   await ok(dialog);

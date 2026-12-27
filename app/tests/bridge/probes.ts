@@ -97,7 +97,7 @@ export async function closeFile(d: SweepDriver): Promise<void> {
 
 /** Fenêtre des réglages et ses sections (`SETTINGS_SECTIONS`). */
 export const SETTINGS = '[data-testid="settings-dialog"]';
-const SETTINGS_SECTIONS = ["display", "logs", "tr101290", "video"] as const;
+const SETTINGS_SECTIONS = ["display", "logs", "tr101290", "video", "conformance"] as const;
 
 /**
  * Ouvre les réglages (bouton de la barre d'outils) et appelle `sweep` sur chaque section chargée

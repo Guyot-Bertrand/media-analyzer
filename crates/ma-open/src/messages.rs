@@ -807,6 +807,35 @@ pub(crate) const MP4_DECL_LIMIT: MsgDef = MsgDef {
     params: &["track", "limit", "kind"],
 };
 
+/// Contrôle vidéo : entrées illisibles (jamais lues), ou trop grandes (conformité non jugée) ; `first` : rang de décodage de la 1re.
+pub(crate) const PASS_AU_SKIPPED: MsgDef = MsgDef {
+    id: "vid-pass-au-skipped",
+    params: &["count", "first"],
+};
+/// Conformité : entrées de trop d'unités, dont la fin n'est pas examinée ; `limit` : unités
+/// examinées par entrée.
+pub(crate) const PASS_AU_CUT: MsgDef = MsgDef {
+    id: "vid-pass-au-cut",
+    params: &["count", "first", "limit"],
+};
+/// Conformité : trop de séquences ; les images à partir de `first` ne sont pas jugées.
+pub(crate) const PASS_SEQUENCES_CUT: MsgDef = MsgDef {
+    id: "vid-pass-sequences-cut",
+    params: &["limit", "first"],
+};
+
+/// Contrôle vidéo : piste chiffrée, dont aucune image n'est lue.
+pub(crate) const PASS_ENCRYPTED: MsgDef = MsgDef {
+    id: "vid-pass-encrypted",
+    params: &["track"],
+};
+/// Contrôle vidéo : images dont le segment n'est plus joignable (absent du cache, et le serveur ne le
+/// donne plus) ; `number`, `error`, `status` : 1er segment perdu, sa cause, comme `ott-segment-lost`.
+pub(crate) const PASS_SEGMENTS_UNREACHABLE: MsgDef = MsgDef {
+    id: "vid-pass-segments-unreachable",
+    params: &["count", "first", "segments", "number", "error", "status"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
@@ -912,6 +941,11 @@ pub const MESSAGES: &[MsgDef] = &[
     MP4_DECL_BITRATE,
     MP4_DECL_FRAME_RATE,
     MP4_DECL_LIMIT,
+    PASS_AU_SKIPPED,
+    PASS_AU_CUT,
+    PASS_SEQUENCES_CUT,
+    PASS_ENCRYPTED,
+    PASS_SEGMENTS_UNREACHABLE,
 ];
 
 #[cfg(test)]

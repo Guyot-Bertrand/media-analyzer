@@ -36,6 +36,7 @@ use crate::schema;
 use crate::search;
 use crate::tr::{self, PcrInfoRow, TrBatch, TrStateRow, TrSummaryRow};
 use crate::units::{self, PcrRow, TrackRow, Untimed};
+use crate::verdicts::{self, MeasuredRow, SequenceResults, UnjudgedRow, VerdictBatch, VerdictRow};
 use crate::workspace::Workspace;
 use crate::writer::{self, Cmd, MAX_BATCH_ROWS, Shared, WRITE_QUEUE, WriterStats};
 
@@ -62,6 +63,8 @@ pub struct StoredMessage {
     /// Origine de l'heure d'arrivée dont dépend le contrôle qui a levé le message ; `None` si
     /// le contrôle n'en dépend pas.
     pub arrival_source: Option<ArrivalSource>,
+    /// `track_ID` de la piste déclarée du message (MP4, [`Message::track`]).
+    pub track: Option<u32>,
 }
 
 /// Rend un message en texte (Fluent, côté appelant) ; le moteur n'émet jamais de phrase.
@@ -681,6 +684,89 @@ impl Store {
         self.read(lane, |c| params::at(c, track, decode_idx))
     }
 
+    /// Tous les jeux de la piste `track`, une ligne par changement de contenu, dans l'ordre du flux
+    /// (`serial`), par page d'au plus `limit` lignes : `after` est le `serial` de la dernière ligne
+    /// de la page précédente. Une page plus courte que `limit` est la dernière. Voie des requêtes.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn param_sets_all(
+        &self,
+        track: u32,
+        after: Option<u64>,
+        limit: u32,
+    ) -> Result<Vec<ParamSetRow>, StoreError> {
+        self.param_sets_all_on(ReadLane::Query, track, after, limit)
+    }
+
+    /// [`Store::param_sets_all`] sur la voie `lane`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn param_sets_all_on(
+        &self,
+        lane: ReadLane,
+        track: u32,
+        after: Option<u64>,
+        limit: u32,
+    ) -> Result<Vec<ParamSetRow>, StoreError> {
+        self.read(lane, |c| params::all(c, track, after, limit))
+    }
+
+    /// Verdicts de la conformité de la piste `track` dans l'analyse `run`, par séquence, fait et
+    /// règle ; ceux d'une analyse remplacée sont supprimés. Voie des requêtes.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn verdicts(&self, run: RunId, track: u32) -> Result<Vec<VerdictRow>, StoreError> {
+        self.read(ReadLane::Query, |c| verdicts::verdicts(c, run, track))
+    }
+
+    /// Règles que l'analyse `run` n'a pas pu juger sur la piste `track`, et pourquoi : sans verdict,
+    /// elles ne sont pas pour autant tenues. Voie des requêtes.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn unjudged(&self, run: RunId, track: u32) -> Result<Vec<UnjudgedRow>, StoreError> {
+        self.read(ReadLane::Query, |c| verdicts::unjudged(c, run, track))
+    }
+
+    /// Verdicts, règles non jugées et mesures de l'analyse `run` dans la séquence `seq` de la piste
+    /// `track`, lus d'un même instant. `None` : analyse remplacée, dont les résultats sont supprimés ;
+    /// leur absence ne dit rien du flux. Voie des requêtes.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn sequence_results(
+        &self,
+        run: RunId,
+        track: u32,
+        seq: u32,
+    ) -> Result<Option<SequenceResults>, StoreError> {
+        self.read(ReadLane::Query, |c| {
+            let tx = c.unchecked_transaction()?;
+            let found = verdicts::of_sequence(&tx, run, (track, seq))?;
+            tx.commit()?;
+            Ok(found)
+        })
+    }
+
+    /// Valeurs que l'analyse `run` a mesurées dans la séquence `seq` de la piste `track`. Voie des
+    /// requêtes.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn measured(
+        &self,
+        run: RunId,
+        track: u32,
+        seq: u32,
+    ) -> Result<Option<MeasuredRow>, StoreError> {
+        self.read(ReadLane::Query, |c| {
+            verdicts::measured(c, run, (track, seq))
+        })
+    }
+
     /// Jeux de l'entrée `decode_idx` de la piste `track`, sur la voie `lane` (une lecture) :
     /// ceux en vigueur à l'entrée précédente ([`ParamSetsFor::before`], comme
     /// [`Store::param_sets_at`] pour `decode_idx − 1`) et ceux que porte l'entrée
@@ -1221,9 +1307,18 @@ impl Store {
         StoreSink::new(Arc::clone(self), run)
     }
 
-    /// Envoie un lot de messages de l'analyse `run` à l'écrivain.
-    pub(crate) fn put_messages(&self, run: RunId, msgs: Vec<Message>) -> Result<(), StoreError> {
-        self.send(Cmd::Messages { run, msgs })
+    /// Envoie un lot de messages de l'analyse `run`, et ses verdicts, à l'écrivain.
+    pub(crate) fn put_messages(
+        &self,
+        run: RunId,
+        msgs: Vec<Message>,
+        verdicts: VerdictBatch,
+    ) -> Result<(), StoreError> {
+        self.send(Cmd::Messages {
+            run,
+            msgs,
+            verdicts,
+        })
     }
 
     /// Commence une analyse du genre `kind` (réglages `config`, sérialisés par l'appelant ;
@@ -1840,8 +1935,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text("22".into()));
-        assert_eq!(schema::SCHEMA_VERSION, "22");
+        assert_eq!(version, Value::Text("25".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "25");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));
@@ -1874,6 +1969,7 @@ mod tests {
                 "br_totals",
                 "events",
                 "frames",
+                "measured",
                 "message_counts",
                 "message_marks",
                 "messages",
@@ -1888,7 +1984,9 @@ mod tests {
                 "tr_summary",
                 "track_segments",
                 "tracks",
-                "units"
+                "units",
+                "unjudged",
+                "verdicts"
             ]
         );
     }
@@ -2017,6 +2115,29 @@ mod tests {
         assert_eq!(s.message_groups(&all).unwrap().len(), 2);
     }
 
+    /// Fichier déjà au chemin de la nouvelle base (ici d'un schéma antérieur) : jamais repris ni
+    /// touché, quelle que soit sa version.
+    #[test]
+    fn existing_base_is_never_reused() {
+        let w = Arc::new(Workspace::temporary().unwrap());
+        let path = w.dir().join("ancienne.sqlite");
+        let old = Connection::open(&path).unwrap();
+        schema::create(&old).unwrap();
+        old.execute(
+            "UPDATE meta SET value = '22' WHERE key = 'schema_version'",
+            [],
+        )
+        .unwrap();
+        old.close().unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let err = Store::create(Arc::clone(&w), path.clone(), StoreOptions::default()).unwrap_err();
+        assert!(
+            matches!(&err, StoreError::Io(e) if e.kind() == std::io::ErrorKind::AlreadyExists),
+            "{err:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
     /// La requête des messages d'une image passe par `messages_frame`.
     #[test]
     fn messages_of_frame_uses_its_index() {
@@ -2047,12 +2168,22 @@ mod tests {
             program_pids: vec![0x100, 0x101, 0x1000],
             video_pids: vec![0x100],
             span: Some((1_000, Some(2_000))),
+            ..own.clone()
+        };
+        // Vidéo choisie qui n'est pas celle par défaut.
+        let placed = report::FrameScope {
+            placed: vec![1],
+            placed_pids: vec![0x100, 0x101, 0x1000],
+            video_pids: vec![0x100, 0x200],
+            span: Some((1_000, Some(2_000))),
             ..own
         };
-        let p = plan(&all);
-        assert!(p.contains("messages_frame"), "{p}");
-        assert!(p.contains("messages_span"), "{p}");
-        assert!(!p.contains("SCAN messages"), "{p}");
+        for scope in [&all, &placed] {
+            let p = plan(scope);
+            assert!(p.contains("messages_frame"), "{p}");
+            assert!(p.contains("messages_span"), "{p}");
+            assert!(!p.contains("SCAN messages"), "{p}");
+        }
         // Arguments liés (revue finale M6a R-m3) : une autre image, une autre position, d'autres
         // PID en même nombre donnent le même texte de requête (une seule entrée du cache).
         let sql = |scope: &report::FrameScope| {
@@ -2067,6 +2198,7 @@ mod tests {
             program_pids: vec![0x300, 0x301, 0x1001],
             video_pids: vec![0x300],
             span: Some((80_000, Some(90_000))),
+            ..report::FrameScope::default()
         };
         assert_eq!(sql(&all), sql(&moved));
     }

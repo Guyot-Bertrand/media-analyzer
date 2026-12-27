@@ -84,6 +84,23 @@ pub(crate) fn at(
         .collect()
 }
 
+/// Lignes de la piste `track` de `serial` supérieur à `after` (toutes sans lui), par `serial`, au
+/// plus `limit`.
+pub(crate) fn all(
+    c: &Connection,
+    track: u32,
+    after: Option<u64>,
+    limit: u32,
+) -> rusqlite::Result<Vec<ParamSetRow>> {
+    let after = after.map_or(-1, |a| i64::try_from(a).unwrap_or(i64::MAX));
+    let mut st = c.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM param_sets WHERE track = ?1 AND serial > ?2
+          ORDER BY serial LIMIT ?3"
+    ))?;
+    st.query_map(params![track, after, limit], read_row)?
+        .collect()
+}
+
 /// Lignes d'une entrée rendues au plus par [`crate::Store::param_sets_for`] (les premières, par
 /// `serial` ; au-delà, [`ParamSetsFor::truncated`]). Une entrée réelle en porte quelques-unes ; une
 /// AU H.264 peut en principe redéfinir ses 32 SPS et 256 PPS. La borne garde un flux hostile (des

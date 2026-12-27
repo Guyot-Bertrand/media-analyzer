@@ -47,6 +47,9 @@ fn body<R: Recorder>(
     sub_layer_ordering(s, &VPS_ORDERING, msl)?;
     let max_layer_id = sat8(s.u("vps_max_layer_id", 6)?);
     let sets = s.ue("vps_num_layer_sets_minus1")?;
+    if sets > 1023 {
+        s.fault(&rules::VPS_LAYER_SETS, i64::from(sets));
+    }
     // Chaque tour lit au moins un bit : la boucle est bornée par les données.
     for i in 1..=sets {
         for j in 0..=u32::from(max_layer_id) {
@@ -64,12 +67,18 @@ fn body<R: Recorder>(
             s.ue("vps_num_ticks_poc_diff_one_minus1")?;
         }
         let n = s.ue("vps_num_hrd_parameters")?;
+        if u64::from(n) > u64::from(sets) + 1 {
+            s.fault(&rules::VPS_HRD_COUNT, i64::from(n));
+        }
         // Avec cprms_present_flag = 0, les paramètres communs sont ceux du précédent.
         let mut common = Hrd::default();
         for i in 0..n {
-            s.at(&[i]).ue("hrd_layer_set_idx")?;
+            let layer_set = s.at(&[i]).ue("hrd_layer_set_idx")?;
             let cprms = i == 0 || s.at(&[i]).flag("cprms_present_flag")?;
             vui::hrd(s, cprms, msl, &mut common)?;
+            if layer_set == 0 && v.hrd.is_none() {
+                v.hrd = Some(common.clone());
+            }
         }
     }
     if s.flag("vps_extension_flag")? {
@@ -89,23 +98,20 @@ const VPS_ORDERING: OrderingNames = [
 ];
 
 /// `*_sub_layer_ordering_info_present_flag`, puis le groupe `sub_layer_ordering_info` des
-/// sous-couches décrites (toutes, ou la dernière seule). Rend `*_max_dec_pic_buffering_minus1`
-/// de la dernière sous-couche (`HighestTid`), toujours lue.
+/// sous-couches décrites (toutes, ou la dernière seule). Rend les trois
+/// champs de la dernière sous-couche (`HighestTid`), toujours lue.
 pub(crate) fn sub_layer_ordering<R: Recorder>(
     s: &mut Syntax<'_, '_, R>,
     names: &OrderingNames,
     max_sub_minus1: u8,
-) -> Result<u32, BitError> {
+) -> Result<[u32; 3], BitError> {
     let all = s.flag(names[0])?;
     s.group("sub_layer_ordering_info", |s| {
         let first = if all { 0 } else { max_sub_minus1 };
-        let mut last = 0;
+        let mut last = [0; 3];
         for i in first..=max_sub_minus1 {
-            for (k, name) in names[1..].iter().enumerate() {
-                let v = s.at(&[u32::from(i)]).ue(name)?;
-                if k == 0 {
-                    last = v;
-                }
+            for (out, name) in last.iter_mut().zip(&names[1..]) {
+                *out = s.at(&[u32::from(i)]).ue(name)?;
             }
         }
         Ok(last)

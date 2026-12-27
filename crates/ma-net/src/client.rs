@@ -11,7 +11,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ma_io::{IoError, NetErrorKind};
+use ma_io::{Cancel, IoError, NetErrorKind};
 use ureq::Agent;
 use ureq::tls::{Certificate, PemItem, RootCerts, TlsConfig, TlsProvider};
 use url::Url;
@@ -386,7 +386,7 @@ impl HttpClient {
     ///
     /// # Errors
     /// Voir [`NetErrorKind`] ; `Cancelled` moins de 50 ms après la levée de `cancel`.
-    pub fn head(&self, url: &Url, cancel: &AtomicBool) -> Result<HttpMeta, NetError> {
+    pub fn head(&self, url: &Url, cancel: &dyn Cancel) -> Result<HttpMeta, NetError> {
         self.call(Method::Head, url, None, 0, cancel, None)
             .map(|(meta, _, _)| meta)
     }
@@ -416,7 +416,7 @@ impl HttpClient {
         url: &Url,
         out: &mut File,
         max_bytes: u64,
-        cancel: &AtomicBool,
+        cancel: &dyn Cancel,
         on_block: &mut dyn FnMut(u64, Option<u64>) -> bool,
     ) -> Result<HttpMeta, NetError> {
         let mut st = Stream {
@@ -464,7 +464,7 @@ impl HttpClient {
         url: &Url,
         range: Option<Range<u64>>,
         max_bytes: u64,
-        cancel: &AtomicBool,
+        cancel: &dyn Cancel,
     ) -> Result<Vec<u8>, NetError> {
         self.call(Method::Get, url, range.as_ref(), max_bytes, cancel, None)
             .map(|(_, body, _)| body)
@@ -480,7 +480,7 @@ impl HttpClient {
         url: &Url,
         range: Option<Range<u64>>,
         max_bytes: u64,
-        cancel: &AtomicBool,
+        cancel: &dyn Cancel,
     ) -> Result<(Url, Vec<u8>), NetError> {
         self.call(Method::Get, url, range.as_ref(), max_bytes, cancel, None)
             .map(|(meta, body, _)| (meta.final_url, body))
@@ -499,7 +499,7 @@ impl HttpClient {
         url: &Url,
         range: Range<u64>,
         whole_cap: u64,
-        cancel: &AtomicBool,
+        cancel: &dyn Cancel,
     ) -> Result<(Vec<u8>, bool), NetError> {
         self.get_range_or_whole_meta(url, range, whole_cap, cancel)
             .map(|(_, body, whole)| (body, whole))
@@ -515,7 +515,7 @@ impl HttpClient {
         url: &Url,
         range: Range<u64>,
         whole_cap: u64,
-        cancel: &AtomicBool,
+        cancel: &dyn Cancel,
     ) -> Result<(HttpMeta, Vec<u8>, bool), NetError> {
         let len = range.end.saturating_sub(range.start);
         self.call(
@@ -542,7 +542,7 @@ impl HttpClient {
         &self,
         url: &Url,
         range: Range<u64>,
-        cancel: &AtomicBool,
+        cancel: &dyn Cancel,
     ) -> Result<(Vec<u8>, bool), NetError> {
         self.get_range_or_prefix_meta(url, range, cancel)
             .map(|(_, body, whole)| (body, whole))
@@ -558,7 +558,7 @@ impl HttpClient {
         &self,
         url: &Url,
         range: Range<u64>,
-        cancel: &AtomicBool,
+        cancel: &dyn Cancel,
     ) -> Result<(HttpMeta, Vec<u8>, bool), NetError> {
         let len = range.end.saturating_sub(range.start);
         self.call(
@@ -587,7 +587,7 @@ impl HttpClient {
         url: &Url,
         max_bytes: u64,
         want: Want,
-        cancel: &AtomicBool,
+        cancel: &dyn Cancel,
     ) -> Result<(HttpMeta, Vec<u8>, bool), NetError> {
         // Un octet de plus que le plafond : une ressource trop longue se voit sans sa taille.
         let range = 0..max_bytes.saturating_add(1);
@@ -654,14 +654,14 @@ impl HttpClient {
         url: &Url,
         range: Option<&Range<u64>>,
         max_bytes: u64,
-        cancel: &AtomicBool,
+        cancel: &dyn Cancel,
         mut stream: Option<&mut Stream<'_>>,
     ) -> Result<(HttpMeta, Vec<u8>, bool), NetError> {
         let mut cur = url.clone();
         let mut hops = 0u32;
         let mut retried = 0u8;
         loop {
-            if cancel.load(Ordering::SeqCst) {
+            if cancel.is_cancelled() {
                 return Err(Self::error(&cur, cancelled()));
             }
             let host = cur.host_str().unwrap_or_default().to_string();
@@ -772,7 +772,7 @@ impl HttpClient {
         url: &Url,
         range: Option<Range<u64>>,
         max_bytes: u64,
-        cancel: &AtomicBool,
+        cancel: &dyn Cancel,
         mut stream: Option<&mut Stream<'_>>,
     ) -> Result<Outcome, Failure> {
         let (tx, rx) = mpsc::sync_channel(4);
@@ -833,7 +833,7 @@ impl HttpClient {
                 stop.store(true, Ordering::SeqCst);
                 return Err(f);
             }
-            if cancel.load(Ordering::SeqCst) {
+            if cancel.is_cancelled() {
                 stop.store(true, Ordering::SeqCst);
                 return Err(cancelled());
             }
@@ -886,10 +886,10 @@ fn cancelled() -> Failure {
 }
 
 /// Attend `d` par tranches ; `false` si `cancel` est levé entre-temps.
-fn pause_unless_cancelled(d: Duration, cancel: &AtomicBool) -> bool {
+fn pause_unless_cancelled(d: Duration, cancel: &dyn Cancel) -> bool {
     let end = Instant::now() + d;
     loop {
-        if cancel.load(Ordering::SeqCst) {
+        if cancel.is_cancelled() {
             return false;
         }
         let now = Instant::now();

@@ -28,6 +28,7 @@ mod head;
 mod index;
 mod inspect;
 mod media;
+mod pass;
 mod reader;
 mod report;
 mod source;
@@ -39,6 +40,7 @@ pub use aggregate::{
     MAX_SEARCH_HITS, MAX_TIMELINE_BLOCKS, MapBlock, ROWS_BATCH, SEARCH_PAGE, SearchPage,
     TimelineAggregate, TimelineBlock, TimelineData,
 };
+pub(crate) use annexb::START_CODE;
 pub use annexb::{AnnexBError, to_annex_b};
 pub use declared::DeclaredOptions;
 pub(crate) use events::bounded_text;
@@ -56,5 +58,6 @@ pub use inspect::{
 };
 pub(crate) use media::BmffExtras;
 pub use media::BmffMedia;
+pub(crate) use pass::{BmffFile, SampleMap};
 pub use reader::{BmffKind, BmffReader, detect_bmff};
 pub use source::BmffAuSource;

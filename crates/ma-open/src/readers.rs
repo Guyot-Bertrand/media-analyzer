@@ -266,9 +266,9 @@ impl TsReader {
         transport.attach(Arc::clone(file.index()), Arc::clone(&reader));
         let syntax = Arc::new(SyntaxAnalysis::ts(
             self.syntax,
-            Arc::clone(file.index()),
+            file.sources(),
             Arc::clone(&reader),
-            Arc::clone(file.index().store()),
+            extras.ott.as_ref().and_then(|o| o.table.clone()),
         ));
         Ok(Box::new(TsMedia {
             file,
@@ -447,6 +447,27 @@ struct TsMedia {
     full: Arc<AtomicBool>,
 }
 
+impl TsMedia {
+    /// Index complet (`Progress::complete`, posé avant la fin du fil et définitif) : toutes les
+    /// images sont publiées, la dernière contient ce qui la suit. Passe d'indexation finie sans
+    /// index complet (annulée ou en échec) : ce qui n'est pas situé ne le sera jamais (`None`,
+    /// jamais `Pending`). La fin de la passe est lue avant `complete`, pour qu'un index fini
+    /// entre les deux lectures soit vu complet.
+    fn locate(
+        &self,
+        find: impl FnOnce(&TsIndex, bool) -> Result<FrameLookup, StoreError>,
+    ) -> Result<FrameAt, StoreError> {
+        let ended = self.file.index_end().is_some();
+        let index = self.file.index();
+        Ok(match find(index, index.progress().complete)? {
+            FrameLookup::Frame(k) => FrameAt::Frame(k),
+            FrameLookup::BeforeFirst | FrameLookup::NoVideo => FrameAt::None,
+            FrameLookup::Pending if ended => FrameAt::None,
+            FrameLookup::Pending => FrameAt::Pending,
+        })
+    }
+}
+
 impl MediaFile for TsMedia {
     fn format(&self) -> FormatKind {
         self.kind
@@ -593,45 +614,40 @@ impl MediaFile for TsMedia {
         })
     }
 
-    /// Index complet (`Progress::complete`, posé avant la fin du fil et définitif) : toutes les
-    /// images sont publiées, la dernière contient ce qui la suit. Passe d'indexation finie sans
-    /// index complet (annulée ou en échec) : ce qui n'est pas situé ne le sera jamais (`None`,
-    /// jamais `Pending`). La fin de la passe est lue avant `complete`, pour qu'un index fini
-    /// entre les deux lectures soit vu complet.
     fn locate_frame_on(
         &self,
         lane: ReadLane,
         program: u16,
         offset: u64,
     ) -> Result<FrameAt, StoreError> {
-        let ended = self.file.index_end().is_some();
-        let complete = self.file.index().progress().complete;
-        Ok(
-            match self
-                .file
-                .index()
-                .frame_at(lane, program, offset, complete)?
-            {
-                FrameLookup::Frame(k) => FrameAt::Frame(k),
-                FrameLookup::BeforeFirst | FrameLookup::NoVideo => FrameAt::None,
-                FrameLookup::Pending if ended => FrameAt::None,
-                FrameLookup::Pending => FrameAt::Pending,
-            },
-        )
+        self.locate(|index, complete| index.frame_at(lane, program, offset, complete))
     }
 
-    /// Même règle que [`MediaFile::locate_frame_on`] : la dernière image n'a pas de fin que si
+    fn locate_in_video_on(
+        &self,
+        lane: ReadLane,
+        video: u32,
+        offset: u64,
+    ) -> Result<FrameAt, StoreError> {
+        let Ok(pid) = u16::try_from(video) else {
+            return Ok(FrameAt::None);
+        };
+        self.locate(|index, complete| index.frame_of(lane, pid, offset, complete))
+    }
+
+    /// Même règle que [`MediaFile::locate_in_video_on`] : la dernière image n'a pas de fin que si
     /// l'index est complet.
     fn frame_span_on(
         &self,
         lane: ReadLane,
-        program: u16,
+        video: u32,
         decode_idx: u32,
     ) -> Result<Option<(u64, Option<u64>)>, StoreError> {
-        let complete = self.file.index().progress().complete;
-        self.file
-            .index()
-            .frame_span(lane, program, decode_idx, complete)
+        let Ok(pid) = u16::try_from(video) else {
+            return Ok(None);
+        };
+        let index = self.file.index();
+        index.frame_span(lane, pid, decode_idx, index.progress().complete)
     }
 
     fn transport(&self) -> Option<Arc<TransportAnalysis>> {
@@ -752,9 +768,8 @@ impl EsMedia {
         let reader = background(wrap, file.reader());
         let syntax = Arc::new(SyntaxAnalysis::es(
             launch,
-            Arc::clone(file.index()),
+            file.source(),
             Arc::clone(&reader),
-            Arc::clone(file.store()),
         ));
         EsMedia {
             file,
@@ -1072,9 +1087,9 @@ mod tests {
         transport.attach(Arc::clone(ts.index()), Arc::clone(&slow) as Arc<dyn ReadAt>);
         let syntax = Arc::new(SyntaxAnalysis::ts(
             Launch::OnDemand,
-            Arc::clone(ts.index()),
+            ts.sources(),
             ts.reader(),
-            Arc::clone(ts.index().store()),
+            None,
         ));
         let media = TsMedia {
             file: ts,
@@ -1183,9 +1198,9 @@ mod tests {
         transport.attach(Arc::clone(ts.index()), Arc::clone(&reader));
         let syntax = Arc::new(SyntaxAnalysis::ts(
             Launch::OnDemand,
-            Arc::clone(ts.index()),
+            ts.sources(),
             Arc::clone(&reader),
-            Arc::clone(ts.index().store()),
+            None,
         ));
         let media = TsMedia {
             file: ts,

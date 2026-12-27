@@ -1,6 +1,8 @@
 //! Tables PAT, PMT, SDT, descripteurs et classification des flux élémentaires.
 
 use ma_core::Codec;
+use ma_core::descriptors::{AvcDescriptor, HevcDescriptor, VideoDescriptors};
+use ma_core::hdr::DoviConfig;
 
 use crate::psi::Section;
 
@@ -338,7 +340,141 @@ pub fn is_id3(stream_type: u8, descriptors: &[Descriptor]) -> bool {
         })
 }
 
-/// Classe un flux élémentaire. Seuls H.264, HEVC et MPEG-2 sont des vidéos analysées.
+/// `DOVI_video_stream_descriptor` (« Dolby Vision Streams Within the MPEG-2 Transport Stream
+/// Format » v1.2, table 3-2).
+const TAG_DOVI: u8 = 0xB0;
+
+/// Configuration Dolby Vision d'un descripteur 0xB0 ; `None` pour une autre étiquette ou des
+/// drapeaux coupés. L'étiquette est privée : à l'appelant de voir si le contexte (descripteur
+/// d'enregistrement `DOVI`, unités du flux) la confirme.
+#[must_use]
+pub fn dovi_descriptor(d: &Descriptor) -> Option<DoviConfig> {
+    if d.tag != TAG_DOVI {
+        return None;
+    }
+    // dv_version_major et dv_version_minor, puis les drapeaux.
+    let flags = be16(&d.data, 2)?;
+    // Sans couche de base : dependency_pid (13) et 3 bits réservés avant la compatibilité.
+    let last = if flags & 1 == 0 { 6 } else { 4 };
+    Some(DoviConfig::from_syntax(flags, d.data.get(last).copied()))
+}
+
+/// `AVC_video_descriptor` (ISO/IEC 13818-1 §2.6.64).
+const TAG_AVC: u8 = 0x28;
+/// `HEVC_video_descriptor` (ISO/IEC 13818-1 §2.6.95).
+const TAG_HEVC: u8 = 0x38;
+/// `private_data_specifier_descriptor` (EN 300 468 §6.2.31).
+const TAG_PRIVATE_DATA_SPECIFIER: u8 = 0x5F;
+
+/// Descripteur 0x28 ; `None` pour une autre étiquette ou un descripteur coupé.
+#[must_use]
+pub fn avc_descriptor(d: &Descriptor) -> Option<AvcDescriptor> {
+    let (TAG_AVC, &[profile_idc, constraints, level_idc, flags, ..]) = (d.tag, &d.data[..]) else {
+        return None;
+    };
+    Some(AvcDescriptor {
+        profile_idc,
+        constraints,
+        level_idc,
+        still_present: flags & 0x80 != 0,
+        picture_24_hour: flags & 0x40 != 0,
+        frame_packing_sei_not_present: flags & 0x20 != 0,
+    })
+}
+
+/// Descripteur 0x38 ; `None` pour une autre étiquette ou un descripteur coupé (couches
+/// temporelles annoncées comprises). Avant l'ajout de `HDR_WCG_idc`, ses deux bits étaient
+/// réservés à 1 : non indiqué.
+#[must_use]
+pub fn hevc_descriptor(d: &Descriptor) -> Option<HevcDescriptor> {
+    let (head, rest) = d.data.split_first_chunk::<13>()?;
+    if d.tag != TAG_HEVC {
+        return None;
+    }
+    let [ptl, c0, c1, c2, c3, source @ .., level_idc, flags] = *head;
+    let source = source.iter().fold(0u64, |v, &b| v << 8 | u64::from(b));
+    let temporal_ids = if flags & 0x80 != 0 {
+        let &[min, max, ..] = rest else {
+            return None;
+        };
+        Some((min >> 5, max >> 5))
+    } else {
+        None
+    };
+    Some(HevcDescriptor {
+        profile_space: ptl >> 6,
+        tier: ptl & 0x20 != 0,
+        profile_idc: ptl & 0x1F,
+        compatibility: u32::from_be_bytes([c0, c1, c2, c3]),
+        progressive_source: source >> 47 & 1 != 0,
+        interlaced_source: source >> 46 & 1 != 0,
+        non_packed: source >> 45 & 1 != 0,
+        frame_only: source >> 44 & 1 != 0,
+        copied_44_bits: source & ((1 << 44) - 1),
+        level_idc,
+        still_present: flags & 0x40 != 0,
+        picture_24_hour: flags & 0x20 != 0,
+        sub_pic_hrd_params_not_present: flags & 0x10 != 0,
+        hdr_wcg_idc: flags & 3,
+        temporal_ids,
+    })
+}
+
+/// Enregistrement Dolby Vision : `registration_descriptor` dont le `format_identifier` est `DOVI`.
+fn dovi_registered(descriptors: &[Descriptor]) -> bool {
+    descriptors
+        .iter()
+        .any(|d| d.tag == TAG_REGISTRATION && d.data.get(..4) == Some(b"DOVI"))
+}
+
+/// Configuration Dolby Vision d'un flux élémentaire. L'étiquette 0xB0 est privée : prise avec
+/// l'enregistrement `DOVI`, ou sur un flux H.264 ou HEVC (couche de base compatible, où
+/// l'enregistrement n'est pas toujours écrit) sans `private_data_specifier_descriptor`, qui
+/// donnerait l'étiquette à un autre organisme.
+fn dovi_config(stream_type: u8, descriptors: &[Descriptor]) -> Option<DoviConfig> {
+    let owned = descriptors
+        .iter()
+        .any(|d| d.tag == TAG_PRIVATE_DATA_SPECIFIER);
+    if dovi_registered(descriptors) {
+        return descriptors.iter().find_map(dovi_descriptor);
+    }
+    let codec = match stream_type {
+        0x1B => Codec::H264,
+        0x24 => Codec::Hevc,
+        _ => return None,
+    };
+    // Rien d'autre ne le dit Dolby Vision : version connue (1 à 3) et profil du codec du flux.
+    let plausible = |d: &Descriptor| {
+        let c = dovi_descriptor(d).filter(|&c| dovi_codec(c) == Some(codec))?;
+        matches!(d.data.first(), Some(1..=3)).then_some(c)
+    };
+    descriptors.iter().filter(|_| !owned).find_map(plausible)
+}
+
+/// Descripteurs vidéo d'un flux élémentaire : le 1er lisible de chaque sorte.
+#[must_use]
+pub fn video_descriptors(stream_type: u8, descriptors: &[Descriptor]) -> VideoDescriptors {
+    VideoDescriptors {
+        avc: descriptors.iter().find_map(avc_descriptor),
+        hevc: descriptors.iter().find_map(hevc_descriptor),
+        dovi: dovi_config(stream_type, descriptors),
+    }
+}
+
+/// Codec d'une vidéo Dolby Vision sans couche de base compatible, d'après son profil : 0, 1 et 9,
+/// H.264 ; 2 à 8 et 20, HEVC ; un autre (AV1…) n'est pas analysé.
+fn dovi_codec(c: DoviConfig) -> Option<Codec> {
+    match c.profile {
+        0 | 1 | 9 => Some(Codec::H264),
+        2..=8 | 20 => Some(Codec::Hevc),
+        _ => None,
+    }
+}
+
+/// Classe un flux élémentaire. Seuls H.264, HEVC et MPEG-2 sont des vidéos analysées ; une vidéo
+/// Dolby Vision sans couche de base compatible (`stream_type` 0x06, enregistrement `DOVI` et
+/// descripteur 0xB0) est celle de son profil. Sans couche de base du tout (`bl_present_flag` = 0 :
+/// amélioration ou RPU seule d'un autre PID), des données.
 #[must_use]
 pub fn stream_kind(stream_type: u8, descriptors: &[Descriptor]) -> StreamKind {
     use AudioKind::{Aac, AacLatm, Ac3, Ac4, Eac3, Mpeg};
@@ -364,6 +500,11 @@ pub fn stream_kind(stream_type: u8, descriptors: &[Descriptor]) -> StreamKind {
                     Some(StreamKind::Audio(Some(Ac4)))
                 }
                 _ => None,
+            })
+            .or_else(|| {
+                dovi_config(stream_type, descriptors)
+                    .filter(|c| c.bl)
+                    .map(|c| StreamKind::Video(dovi_codec(c)))
             })
             .unwrap_or(StreamKind::Data),
         _ => StreamKind::Data,
@@ -561,6 +702,182 @@ mod tests {
             tag,
             data: data.to_vec(),
         }]
+    }
+
+    #[ma_trace::covers("SYN.DOVI.01")]
+    #[test]
+    fn dovi_bytes() {
+        let read = |tag, data: &[u8]| dovi_descriptor(&d(tag, data)[0]);
+        // Version 1.0, profil 8, niveau 6, RPU et couche de base, compatibilité 1.
+        let one = DoviConfig {
+            profile: 8,
+            level: 6,
+            rpu: true,
+            el: false,
+            bl: true,
+            compatibility: 1,
+        };
+        assert_eq!(read(0xB0, &[1, 0, 0x10, 0x35, 0x1F]), Some(one));
+        // PID secondaire du profil 7 : RPU et couche d'amélioration, dependency_pid 0x1011.
+        let second = DoviConfig {
+            profile: 7,
+            el: true,
+            bl: false,
+            compatibility: 6,
+            ..one
+        };
+        assert_eq!(
+            read(0xB0, &[1, 0, 0x0E, 0x36, 0x80, 0x8F, 0x6F]),
+            Some(second)
+        );
+        // Compatibilité absente, puis drapeaux coupés, puis autre étiquette.
+        assert_eq!(
+            read(0xB0, &[1, 0, 0x10, 0x35]),
+            Some(DoviConfig {
+                compatibility: 0,
+                ..one
+            })
+        );
+        assert_eq!(read(0xB0, &[1, 0, 0x10]), None);
+        assert_eq!(read(0xB0, &[]), None);
+        assert_eq!(read(0xB1, &[1, 0, 0x10, 0x35, 0x1F]), None);
+    }
+
+    /// 0x28, 0x38 et 0xB0 lus champ par champ ; coupés à chaque octet : `None`.
+    #[ma_trace::covers("SYN.DOVI.01")]
+    #[test]
+    fn descriptors_parsed() {
+        let one = |tag, data: &[u8]| video_descriptors(0x24, &d(tag, data));
+        let avc = [100, 0b1010_1001, 40, 0b1010_0000];
+        assert_eq!(
+            one(0x28, &avc),
+            VideoDescriptors {
+                avc: Some(AvcDescriptor {
+                    profile_idc: 100,
+                    constraints: 0b1010_1001,
+                    level_idc: 40,
+                    still_present: true,
+                    picture_24_hour: false,
+                    frame_packing_sei_not_present: true,
+                }),
+                ..VideoDescriptors::default()
+            }
+        );
+        // Main 10 High 5.1 ; source progressive, `frame_only` ; HDR et WCG ; sous-couches 1 à 3.
+        let hevc = [
+            0x62,
+            0x20,
+            0,
+            0,
+            1,
+            0x9A,
+            0xBC,
+            0xDE,
+            0xF0,
+            0x12,
+            0x34,
+            153,
+            0b1011_1110,
+            0x3F,
+            0x7F,
+        ];
+        let want = HevcDescriptor {
+            profile_space: 1,
+            tier: true,
+            profile_idc: 2,
+            compatibility: 0x2000_0001,
+            progressive_source: true,
+            interlaced_source: false,
+            non_packed: false,
+            frame_only: true,
+            copied_44_bits: 0xABC_DEF0_1234,
+            level_idc: 153,
+            still_present: false,
+            picture_24_hour: true,
+            sub_pic_hrd_params_not_present: true,
+            hdr_wcg_idc: 2,
+            temporal_ids: Some((1, 3)),
+        };
+        assert_eq!(one(0x38, &hevc).hevc, Some(want));
+        for n in 0..avc.len() {
+            assert_eq!(one(0x28, &avc[..n]).avc, None, "{n}");
+        }
+        for n in 0..hevc.len() {
+            assert_eq!(one(0x38, &hevc[..n]).hevc, None, "{n}");
+        }
+        // Sans sous-couches : 13 octets suffisent.
+        let mut short = hevc;
+        short[12] = 0b0100_1111;
+        let want = HevcDescriptor {
+            still_present: true,
+            picture_24_hour: false,
+            sub_pic_hrd_params_not_present: false,
+            hdr_wcg_idc: 3,
+            temporal_ids: None,
+            ..want
+        };
+        assert_eq!(one(0x38, &short[..13]).hevc, Some(want));
+        assert_eq!(one(0x39, &hevc), VideoDescriptors::default());
+        // Le 1er lisible gagne.
+        let two = [d(0x28, &avc[..2]), d(0x28, &avc)].concat();
+        assert!(video_descriptors(0x1B, &two).avc.is_some());
+        assert_eq!(one(0xB0, &[1, 0, 0x10]).dovi, None);
+    }
+
+    /// Le descripteur Dolby Vision, privé, demande un contexte ; sans couche de base compatible,
+    /// il classe la vidéo.
+    #[ma_trace::covers("SYN.DOVI.01")]
+    #[test]
+    fn dovi_needs_its_context() {
+        let config = |profile: u8| d(0xB0, &[1, 0, profile << 1, 0x35, 0x0F]);
+        let reg = d(0x05, b"DOVI");
+        let owned = d(0x5F, &[0, 0, 0, 0x28]);
+        let dovi = |st, l: &[Descriptor]| video_descriptors(st, l).dovi.map(|c| c.profile);
+        let p5 = [reg.clone(), config(5)].concat();
+        assert_eq!(dovi(0x06, &p5), Some(5));
+        assert_eq!(dovi(0x06, &config(5)), None);
+        assert_eq!(dovi(0x24, &config(8)), Some(8));
+        assert_eq!(dovi(0x24, &[owned.clone(), config(8)].concat()), None);
+        assert_eq!(
+            dovi(0x24, &[owned, reg.clone(), config(8)].concat()),
+            Some(8)
+        );
+        assert_eq!(dovi(0x0F, &config(8)), None);
+        let kind = |l: &[Descriptor]| stream_kind(0x06, l);
+        assert_eq!(kind(&p5), StreamKind::Video(Some(Codec::Hevc)));
+        for (profile, codec) in [
+            (7, Some(Codec::Hevc)),
+            (20, Some(Codec::Hevc)),
+            (9, Some(Codec::H264)),
+            (10, None),
+        ] {
+            let l = [reg.clone(), config(profile)].concat();
+            assert_eq!(kind(&l), StreamKind::Video(codec), "{profile}");
+        }
+        // PID secondaire (sans couche de base) : couche d'amélioration ou RPU seule, pas une vidéo ;
+        // son descripteur reste lu.
+        let second = [reg.clone(), d(0xB0, &[1, 0, 0x0E, 0x36, 0x80, 0x8F, 0x6F])].concat();
+        assert_eq!(kind(&second), StreamKind::Data);
+        assert_eq!(dovi(0x06, &second), Some(7));
+        // Sans enregistrement : version et profil plausibles pour le codec du flux.
+        assert_eq!(dovi(0x1B, &d(0xB0, &[1, 0, 9 << 1, 0x35, 0x2F])), Some(9));
+        assert_eq!(dovi(0x1B, &config(8)), None);
+        assert_eq!(dovi(0x24, &config(9)), None);
+        assert_eq!(dovi(0x24, &config(33)), None);
+        for version in [0, 0x41] {
+            assert_eq!(dovi(0x24, &d(0xB0, &[version, 0, 0x10, 0x35, 0x1F])), None);
+        }
+        // Enregistrement seul, configuration seule ou coupée, autre enregistrement : données.
+        assert_eq!(kind(&reg), StreamKind::Data);
+        assert_eq!(kind(&config(5)), StreamKind::Data);
+        assert_eq!(
+            kind(&[reg, d(0xB0, &[1, 0, 10])].concat()),
+            StreamKind::Data
+        );
+        assert_eq!(
+            kind(&[d(0x05, b"AC-3"), config(5)].concat()),
+            StreamKind::Data
+        );
     }
 
     #[test]

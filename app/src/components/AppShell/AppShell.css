@@ -74,6 +74,10 @@
   outline-offset: -2px;
 }
 
+.report-slot {
+  height: 100%;
+}
+
 .thumbnails {
   height: 132px;
   flex: none;

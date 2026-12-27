@@ -3,6 +3,7 @@
 //! d'une ressource pour la détection de son format ([`read_head`], seule règle du moteur).
 
 mod cache;
+mod cancel;
 mod head;
 mod health;
 mod locality;
@@ -11,8 +12,11 @@ mod source;
 pub mod testing;
 
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 pub use cache::{BlockCache, CacheConfig, IoStats};
+pub use cancel::{Cancel, EitherCancel};
 pub use head::{HeadError, PROBE_BYTES, Source, SourceImpl, read_head};
 pub use health::{REVALIDATE_EVERY, SourceHealth};
 pub use locality::{Locality, fs_locality, path_locality};
@@ -134,6 +138,20 @@ pub trait ReadAt: Send + Sync {
     /// [`ReadAt::resume_point`] et [`ReadAt::failure_start`] à la source qu'il enveloppe : sans
     /// eux, une passe s'arrête au premier segment perdu au lieu de le sauter.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError>;
+
+    /// [`ReadAt::read_at`] qu'on peut arrêter : `stop` levé, une source distante n'attend plus la
+    /// réponse et rend `IoError::Net { kind: Cancelled }`. Défaut : `read_at`, menée au bout.
+    ///
+    /// Un enveloppant la transmet aussi à la source qu'il enveloppe.
+    fn read_until(
+        &self,
+        offset: u64,
+        buf: &mut [u8],
+        stop: &Arc<AtomicBool>,
+    ) -> Result<usize, IoError> {
+        let _ = stop;
+        self.read_at(offset, buf)
+    }
 
     /// Après une lecture en échec qui commençait à `failed_offset` : octet où reprendre la
     /// lecture séquentielle, ou `None` (arrêt). Défaut `None` ; [`Source`] y rend

@@ -1,7 +1,7 @@
 // Données synthétiques des tests du store et des vues : session prête sur un TS à un programme
 // (audio 0x0101 listé avant la vidéo 0x0100), arbre de structure et réglages. Pas des données du
 // corpus ni des maquettes.
-import type { JobInfo, JobState, Session, Settings, Structure } from "@contract";
+import type { AnalysisWait, JobInfo, JobState, Session, Settings, Structure } from "@contract";
 
 export const SYNTHETIC_VIDEO = 0x0100;
 
@@ -119,6 +119,18 @@ export function syntheticSettings(): Settings {
       mean_rate_window_s: 60,
     },
     formats: { extensions: {} },
+  };
+}
+
+/** Réglages sous lesquels le moteur donne la raison `wait`. */
+export function syntheticSettingsFor(wait: AnalysisWait): Settings {
+  const s = syntheticSettings();
+  const on = wait !== "no_rule";
+  return {
+    ...s,
+    analysis: { launch: wait === "on_demand" ? "on_demand" : "auto" },
+    video: { ...s.video, hw_decode: "auto" },
+    conformance: { auto: wait !== "conformance_off", order: on, profile: on, level: on, output: on, systems: on, dvb: false, hdr: on },
   };
 }
 

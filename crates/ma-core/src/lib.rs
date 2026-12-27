@@ -2,12 +2,17 @@
 //! et déroulement des compteurs 33 bits (`time`), messages identifiés par une clé Fluent
 //! (`message`), indicateurs TR 101 290 (`tr`), pistes et unités horodatées (`track`),
 //! interprétations des champs de syntaxe et code temporel (`syntax`), discontinuités déclarées
-//! d'une ressource segmentée (`discontinuities`). Aucune dépendance, aucun
-//! `unsafe`, aucun texte en langue naturelle.
+//! d'une ressource segmentée (`discontinuities`), faits typés d'une vidéo ([`facts`]), métadonnées
+//! HDR et Dolby Vision ([`hdr`]), débit max sur une seconde ([`SlidingMax`]). Aucune dépendance,
+//! aucun `unsafe`, aucun texte en langue naturelle.
 
+pub mod descriptors;
 mod discontinuities;
+pub mod facts;
+pub mod hdr;
 mod media;
 mod message;
+mod rates;
 mod signal;
 mod syntax;
 mod time;
@@ -22,6 +27,7 @@ pub use media::{
 pub use message::{
     ArrivalSource, CONTEXT_PARAMS, Family, Message, MessageSink, MsgDef, Param, Severity, VecSink,
 };
+pub use rates::SlidingMax;
 pub use signal::Signal;
 pub use syntax::{
     BlockRun, Chroma, Interp, Label, MAX_GRID_BLOCKS, ParamKind, PicInfo, PicStructure, PixelRect,

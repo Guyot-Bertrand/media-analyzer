@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use ma_hls::ByteRange;
-use ma_io::{IoError, Locality, NetErrorKind, ReadAt, Source, SourceImpl, path_locality};
+use ma_io::{Cancel, IoError, Locality, NetErrorKind, ReadAt, Source, SourceImpl, path_locality};
 use ma_store::{SegCache, StoreError};
 use url::Url;
 
@@ -103,6 +103,40 @@ type FetchResult = Result<Arc<Vec<u8>>, FetchError>;
 struct Slot {
     done: Mutex<Option<FetchResult>>,
     cv: Condvar,
+    askers: Mutex<Askers>,
+}
+
+/// Qui attend la lecture : elle s'arrête quand plus personne ne la veut.
+#[derive(Default)]
+struct Askers {
+    /// Demandée sans jeton (navigation) : elle va au bout.
+    kept: bool,
+    /// Jetons des autres (passe de contrôle).
+    stops: Vec<Arc<AtomicBool>>,
+    /// Abandonnée, sans retour.
+    dropped: bool,
+}
+
+impl Slot {
+    /// Se joint à la lecture ; faux si elle est abandonnée.
+    fn join(&self, stop: Option<&Arc<AtomicBool>>) -> bool {
+        let mut a = lock(&self.askers);
+        match stop {
+            _ if a.dropped => {}
+            None => a.kept = true,
+            Some(s) if a.stops.iter().any(|t| Arc::ptr_eq(s, t)) => {}
+            Some(s) => a.stops.push(Arc::clone(s)),
+        }
+        !a.dropped
+    }
+}
+
+impl Cancel for Slot {
+    fn is_cancelled(&self) -> bool {
+        let mut a = lock(&self.askers);
+        a.dropped |= !a.kept && a.stops.iter().all(Cancel::is_cancelled);
+        a.dropped
+    }
 }
 
 /// État partagé de la source (fils de lecture et d'anticipation compris).
@@ -589,7 +623,7 @@ impl Inner {
 
     /// Lit le morceau `p` entier (ou sa plage d'origine) par le résolveur, puis
     /// [`Inner::finish`].
-    fn load(&self, p: Piece) -> Result<Vec<u8>, IoError> {
+    fn load(&self, p: Piece, slot: &Arc<Slot>) -> Result<Vec<u8>, IoError> {
         let virt = self.table.piece_virt(p);
         let (url, source_range, whole) = self.table.piece_origin(p);
         let range = source_range.unwrap_or(0..virt.end - virt.start);
@@ -597,52 +631,76 @@ impl Inner {
             return Err(cancelled(url));
         }
         // Taille connue, manifeste figé : une seule requête, sans `HEAD`.
-        let bytes = self
-            .resolver
-            .read_known(&Location::Url(url.clone()), range, whole)?;
+        let stoppable = self.resolver.stoppable(Arc::clone(slot) as _);
+        let bytes = stoppable.as_ref().unwrap_or(&self.resolver).read_known(
+            &Location::Url(url.clone()),
+            range,
+            whole,
+        )?;
         self.finish(p, bytes)
     }
 
-    /// Lecture du morceau `p` sur un fil, partagée par ceux qui l'attendent ; rend le créneau.
-    fn start_fetch(self: &Arc<Self>, p: Piece) -> Result<Arc<Slot>, IoError> {
+    /// Lecture du morceau `p` sur un fil, partagée par ceux qui l'attendent ; rend le créneau. Elle
+    /// s'arrête quand tous ceux qui l'ont demandée avec un jeton `stop` l'ont levé.
+    fn start_fetch(
+        self: &Arc<Self>,
+        p: Piece,
+        stop: Option<&Arc<AtomicBool>>,
+    ) -> Result<Arc<Slot>, IoError> {
         let mut map = lock(&self.fetching);
-        if let Some(s) = map.get(&p) {
+        if let Some(s) = map.get(&p)
+            && s.join(stop)
+        {
             return Ok(Arc::clone(s));
         }
         let slot = Arc::new(Slot::default());
+        slot.join(stop);
         map.insert(p, Arc::clone(&slot));
         drop(map);
         let (me, s) = (Arc::clone(self), Arc::clone(&slot));
         let spawned = std::thread::Builder::new()
             .name("ma-ott-fetch".into())
             .spawn(move || {
-                let r = me.load(p).map(Arc::new).map_err(FetchError::of);
+                let r = me.load(p, &s).map(Arc::new).map_err(FetchError::of);
                 if r.is_ok() {
+                    me.table.count_fetched();
                     me.table.mark_piece_read(p);
                 }
                 // Créneau retiré avant d'y déposer le résultat : une lecture qui arrive ensuite
                 // (nouvel essai après un échec) en ouvre un neuf au lieu de reprendre ce
                 // résultat déjà rendu (course vue sous charge : `stale_failure_cleared_…`).
-                lock(&me.fetching).remove(&p);
+                me.forget(p, &s);
                 *lock(&s.done) = Some(r);
                 s.cv.notify_all();
             });
         if let Err(e) = spawned {
-            lock(&self.fetching).remove(&p);
+            self.forget(p, &slot);
             return Err(e.into());
         }
         Ok(slot)
     }
 
-    /// Octets du morceau `p` : lecture partagée, attendue par tranches de 50 ms (jeton observé).
-    fn fetch(self: &Arc<Self>, p: Piece) -> Result<Arc<Vec<u8>>, IoError> {
-        let slot = self.start_fetch(p)?;
+    /// Retire le créneau de `p`, sauf si un autre a remplacé `slot`, abandonné.
+    fn forget(&self, p: Piece, slot: &Arc<Slot>) {
+        let mut map = lock(&self.fetching);
+        if map.get(&p).is_some_and(|s| Arc::ptr_eq(s, slot)) {
+            map.remove(&p);
+        }
+    }
+
+    /// Octets du morceau `p` : lecture partagée, attendue par tranches de 50 ms (jetons observés).
+    fn fetch(
+        self: &Arc<Self>,
+        p: Piece,
+        stop: Option<&Arc<AtomicBool>>,
+    ) -> Result<Arc<Vec<u8>>, IoError> {
+        let slot = self.start_fetch(p, stop)?;
         let mut done = lock(&slot.done);
         loop {
             if let Some(r) = done.as_ref() {
                 return r.clone().map_err(|e| e.to_io());
             }
-            if self.cancel.load(Ordering::SeqCst) {
+            if self.cancel.is_cancelled() || stop.is_some_and(Cancel::is_cancelled) {
                 return Err(cancelled(self.table.piece_origin(p).0));
             }
             done = slot
@@ -654,7 +712,7 @@ impl Inner {
     }
 
     /// Lit par anticipation le segment `i` s'il n'est ni en cache, ni en cours, ni absent.
-    fn prefetch(self: &Arc<Self>, i: u32) {
+    fn prefetch(self: &Arc<Self>, i: u32, stop: Option<&Arc<AtomicBool>>) {
         if i >= self.table.len()
             || self.cancel.load(Ordering::SeqCst)
             || self.cache.contains(i)
@@ -669,7 +727,7 @@ impl Inner {
         if f.virt.is_empty() {
             return;
         }
-        let _ = self.start_fetch(Piece::Seg(i));
+        let _ = self.start_fetch(Piece::Seg(i), stop);
     }
 
     /// Morceau `p` servi : un échec ancien ne doit plus le faire marquer absent par
@@ -682,7 +740,13 @@ impl Inner {
     }
 
     /// Remplit `out` depuis l'offset `within` du morceau `p`.
-    fn read_piece(self: &Arc<Self>, p: Piece, within: u64, out: &mut [u8]) -> Result<(), IoError> {
+    fn read_piece(
+        self: &Arc<Self>,
+        p: Piece,
+        within: u64,
+        out: &mut [u8],
+        stop: Option<&Arc<AtomicBool>>,
+    ) -> Result<(), IoError> {
         if let SegmentState::Missing { kind } = self.table.piece_state(p) {
             return Err(IoError::Net {
                 kind,
@@ -713,7 +777,7 @@ impl Inner {
             self.served(p);
             return Ok(());
         }
-        match self.fetch(p) {
+        match self.fetch(p, stop) {
             Ok(bytes) => {
                 lock(&self.failures).remove(&p);
                 *lock(&self.last) = Some((p, Arc::clone(&bytes)));
@@ -723,6 +787,8 @@ impl Inner {
                 // Échec réseau ou réponse plus courte que la taille dimensionnée : segment à
                 // sauter par `resume_after`.
                 let kind = match &e {
+                    // Le lecteur a renoncé : le segment n'y est pour rien.
+                    _ if stop.is_some_and(Cancel::is_cancelled) => None,
                     IoError::Net { kind, .. } => Some(kind.clone()),
                     IoError::Truncated { .. } => Some(NetErrorKind::Protocol),
                     _ => None,
@@ -742,6 +808,34 @@ impl ReadAt for SegmentedSource {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+        self.read(offset, buf, None)
+    }
+
+    fn read_until(
+        &self,
+        offset: u64,
+        buf: &mut [u8],
+        stop: &Arc<AtomicBool>,
+    ) -> Result<usize, IoError> {
+        self.read(offset, buf, Some(stop))
+    }
+
+    fn resume_point(&self, failed_offset: u64) -> Option<u64> {
+        SourceImpl::resume_after(self, failed_offset)
+    }
+
+    fn failure_start(&self, offset: u64) -> Option<u64> {
+        SourceImpl::failed_segment_start(self, offset)
+    }
+}
+
+impl SegmentedSource {
+    fn read(
+        &self,
+        offset: u64,
+        buf: &mut [u8],
+        stop: Option<&Arc<AtomicBool>>,
+    ) -> Result<usize, IoError> {
         let inner = &self.inner;
         let total = inner.table.total_len();
         if offset >= total || buf.is_empty() {
@@ -758,7 +852,7 @@ impl ReadAt for SegmentedSource {
             };
             let virt = inner.table.piece_virt(p);
             let n = usize::try_from(virt.end - at).map_or(want - done, |a| a.min(want - done));
-            inner.read_piece(p, at - virt.start, &mut buf[done..done + n])?;
+            inner.read_piece(p, at - virt.start, &mut buf[done..done + n], stop)?;
             // Anticipation suivie sur les segments seulement.
             if let Piece::Seg(i) = p {
                 first.get_or_insert(i);
@@ -777,18 +871,10 @@ impl ReadAt for SegmentedSource {
             && ((prev != NONE && first == prev.wrapping_add(1)) || first != last)
         {
             for k in 1..=READ_AHEAD {
-                inner.prefetch(last.saturating_add(k));
+                inner.prefetch(last.saturating_add(k), stop);
             }
         }
         Ok(done)
-    }
-
-    fn resume_point(&self, failed_offset: u64) -> Option<u64> {
-        SourceImpl::resume_after(self, failed_offset)
-    }
-
-    fn failure_start(&self, offset: u64) -> Option<u64> {
-        SourceImpl::failed_segment_start(self, offset)
     }
 }
 

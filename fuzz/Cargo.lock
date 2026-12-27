@@ -281,6 +281,7 @@ name = "ma-bits"
 version = "0.9.1"
 dependencies = [
  "ma-core",
+ "memchr",
  "thiserror",
 ]
 
@@ -289,6 +290,18 @@ name = "ma-bmff"
 version = "0.9.1"
 dependencies = [
  "ma-core",
+]
+
+[[package]]
+name = "ma-conform"
+version = "0.9.1"
+dependencies = [
+ "ma-bits",
+ "ma-core",
+ "ma-es",
+ "ma-h264",
+ "ma-h265",
+ "ma-mpeg2v",
 ]
 
 [[package]]
@@ -324,6 +337,7 @@ dependencies = [
  "libfuzzer-sys",
  "ma-bits",
  "ma-bmff",
+ "ma-conform",
  "ma-core",
  "ma-dash",
  "ma-es",

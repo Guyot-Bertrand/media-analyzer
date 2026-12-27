@@ -4,6 +4,10 @@
 # ou propre (jamais traduit), pas par oubli.
 same_text = [
     # Noms normatifs, acronymes, formats et termes de syntaxe : jamais traduits (I18N.TERMS.01).
+    "syn-luminance",
+    "syn-mbit",
+    "syn-mbps",
+    "syn-ms",
     "br-col-pid",
     "dash-copy-audio",
     "dash-copy-reps",
@@ -15,7 +19,6 @@ same_text = [
     "data-poc",
     "data-pts",
     "data-pts-delta",
-    "data-slices",
     "data-stat-inter",
     "data-stat-intra",
     "data-track-scte35",
@@ -40,7 +43,6 @@ same_text = [
     "tree-rendition-lang",
     "video-mode-hardware",
     "video-slices",
-    "video-tiles",
     "video-where-ctb",
     "video-where-slice",
     "video-where-tile",
@@ -57,7 +59,6 @@ same_text = [
     "export-view-col-stream-type",
     "export-view-key-slices",
     "export-view-key-tier",
-    "export-view-key-tiles",
 
     # Noms de langue : chacun s'écrit dans sa propre langue, dans les deux catalogues.
     "lang-en",
@@ -185,6 +186,9 @@ same_text = [
     "report-sub-mp4-structure",
     "report-sub-mp4-fragments",
     "report-sub-mp4-cmaf",
+    "report-sub-video-dvb",
+    "report-sub-video-hdr",
+    "set-conf-dvb",
     "report-group-count",
     "report-row-hover-tip",
     "report-total",
@@ -277,6 +281,16 @@ same_text = [
     "frag-timeline-leg-emsg",
     "frag-timeline-leg-frag",
     "frag-timeline-seg-tip",
+
+    # Fiche en clair de la vidéo (M8e) : termes identiques dans les deux langues.
+    "sheet-col-verdict",
+    "sheet-theme-hdr",
+    "sheet-message",
+    "sheet-v-size",
+    "sheet-coding-mbaff",
+    "sheet-v-monochrome",
+    "sheet-v-bits",
+    "sheet-v-max",
 ]
 
 # Clés composées dans le code (`t(`panel-${id}`)`) : tout identifiant qui commence par le préfixe
@@ -629,6 +643,13 @@ file = "crates/ma-bmff/src/finding.rs"
 [[dynamic_prefixes]]
 prefix = "report-sub-dash-"
 file = "crates/ma-dash/src/finding.rs"
+
+# Libellés des sous-familles Vidéo (M8e) : `report-sub-video-` suivi du nom du moteur, composé dans la
+# colonne du rapport.
+[[dynamic_prefixes]]
+prefix = "report-sub-video-"
+file = "app/src/components/ReportTable/ReportTable.tsx"
+needle = "report-sub-${"
 
 # Carte des octets (Tâche 19b) : familles de boîtes (`boxmap-fam-` suivi de `BoxFamily`) et notes des
 # états de la carte entière (`boxmap-note-` suivi de l'état), composées par la carte.

@@ -3,11 +3,11 @@
 
 use crate::{Codec, PictureType};
 
-/// Identifiant Fluent et au plus deux paramètres entiers, dans l'ordre de `MsgDef::params`.
+/// Identifiant Fluent et au plus quatre paramètres entiers, dans l'ordre de `MsgDef::params`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Label {
     pub id: &'static str,
-    pub args: [i64; 2],
+    pub args: [i64; 4],
 }
 
 /// Interprétation d'une valeur lue (« High », « 4.0 », « réservé »…).

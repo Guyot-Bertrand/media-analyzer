@@ -241,6 +241,16 @@ fn racing_requests() -> Vec<(&'static str, Racing)> {
                 Reply::Ready { session, .. } | Reply::Deferred { session, .. } => session,
             })
         }),
+        ("video_sequences", |e, s| {
+            e.video_sequences(s, shown_video(e)).map(|r| match r {
+                Reply::Ready { session, .. } | Reply::Deferred { session, .. } => session,
+            })
+        }),
+        ("video_sheet", |e, s| {
+            e.video_sheet(s, shown_video(e), 0).map(|r| match r {
+                Reply::Ready { session, .. } | Reply::Deferred { session, .. } => session,
+            })
+        }),
         ("syntax_bytes", |e, s| {
             let video = shown_video(e);
             // Octets gardés par une réponse de `syntax_frame` dans le budget, sinon absents.
@@ -300,6 +310,8 @@ const STRICT: &[&str] = &[
     "syntax_frame",
     "frame_data",
     "seq_stats",
+    "video_sequences",
+    "video_sheet",
     "alignment",
     "syntax_bytes",
     "analyses",

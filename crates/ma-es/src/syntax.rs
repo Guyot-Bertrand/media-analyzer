@@ -26,9 +26,10 @@
 //! l'AU : en ES brut, octet du fichier = début de l'entrée + `offset` + octet dans l'unité.
 
 use ma_bits::{End, Fast, Faults, Rbsp, Recorder, TreeRecorder, UnitTree, rbsp_into};
+use ma_core::facts::VideoFacts;
 use ma_core::{
-    Codec, ParamKind, PicInfo, PicStructure, PictureType, Scan, SeqInfo, SliceGrid, TileGrid,
-    Timecode,
+    Codec, ParamKind, PicInfo, PicStructure, PictureType, Ratio, Scan, SeqInfo, SliceGrid,
+    TileGrid, Timecode,
 };
 
 use crate::startcode::unit_type;
@@ -38,14 +39,14 @@ mod grid;
 
 /// Contexte de lecture d'une norme.
 #[derive(Clone)]
-enum Ctx {
+pub(crate) enum Ctx {
     H264(ma_h264::Context),
     Hevc(ma_h265::Context),
     Mpeg2(ma_mpeg2v::Context),
 }
 
 /// Lecture d'une unité, propre à la norme.
-enum Parsed {
+pub(crate) enum Parsed {
     H264(ma_h264::Parsed),
     Hevc(ma_h265::Parsed),
     Mpeg2(ma_mpeg2v::Parsed),
@@ -77,7 +78,7 @@ impl Parsed {
     }
 
     /// Identifiant de PPS d'une tranche H.264 ou HEVC lue au moins jusque-là.
-    fn slice_pps(&self) -> Option<u32> {
+    pub(crate) fn slice_pps(&self) -> Option<u32> {
         match self {
             Parsed::H264(ma_h264::Parsed {
                 unit: ma_h264::Unit::Slice(h),
@@ -104,7 +105,7 @@ pub struct UnitRead {
 /// Contexte de lecture d'un flux : un `Context` de la norme, tampon de désemballage réutilisé.
 #[derive(Clone)]
 pub struct SyntaxContext {
-    ctx: Ctx,
+    pub(crate) ctx: Ctx,
     rbsp: Rbsp,
 }
 
@@ -131,7 +132,7 @@ impl SyntaxContext {
         }
     }
 
-    fn parse<R: Recorder>(&mut self, unit: &[u8], whole: bool, rec: &mut R) -> Parsed {
+    pub(crate) fn parse<R: Recorder>(&mut self, unit: &[u8], whole: bool, rec: &mut R) -> Parsed {
         match &mut self.ctx {
             Ctx::H264(c) => {
                 rbsp_into(unit, &mut self.rbsp);
@@ -220,7 +221,7 @@ impl SyntaxContext {
     }
 
     /// [`Self::activated`] d'un PPS peut-être inconnu (aucune tranche lue).
-    fn activated_by(&self, pps_id: Option<u32>) -> Activated {
+    pub(crate) fn activated_by(&self, pps_id: Option<u32>) -> Activated {
         pps_id.map(|id| self.activated(id)).unwrap_or_default()
     }
 
@@ -332,12 +333,12 @@ impl ColorTracker {
 
 /// Jeux qu'active la 1re tranche d'une image.
 #[derive(Default)]
-struct Activated {
-    vps: Option<u8>,
-    sps: Option<u8>,
-    pps: Option<u8>,
+pub(crate) struct Activated {
+    pub(crate) vps: Option<u8>,
+    pub(crate) sps: Option<u8>,
+    pub(crate) pps: Option<u8>,
     /// Le PPS et son SPS sont reçus.
-    found: bool,
+    pub(crate) found: bool,
     /// Reçus et `core_ok` (HEVC : taille d'image en CTB connue) : l'en-tête de tranche se lit
     /// en entier.
     usable: bool,
@@ -466,6 +467,7 @@ pub fn au_syntax(
         mut cx,
         first_pps,
         interpretable,
+        ..
     } = prepare(codec, au, before);
     // 3. Unités de l'image, en détail (bornées), dans l'ordre du flux.
     let all = units(codec, au).count();
@@ -540,15 +542,17 @@ fn context(codec: Codec, params: &[StoredParam<'_>]) -> SyntaxContext {
 
 /// Contexte prêt à lire l'image : jeux en vigueur avant sa 1re unité, PPS de sa 1re tranche,
 /// SPS des SEI.
-struct Prepared {
-    cx: SyntaxContext,
+pub(crate) struct Prepared {
+    pub(crate) cx: SyntaxContext,
     /// PPS cité par la 1re tranche (H.264, HEVC).
     first_pps: Option<u32>,
-    interpretable: bool,
+    /// Jeux qu'active la 1re tranche.
+    pub(crate) activated: Activated,
+    pub(crate) interpretable: bool,
 }
 
 /// Étapes communes à [`au_syntax`] et [`au_data`].
-fn prepare(codec: Codec, au: &[u8], before: &[StoredParam<'_>]) -> Prepared {
+pub(crate) fn prepare(codec: Codec, au: &[u8], before: &[StoredParam<'_>]) -> Prepared {
     // 1. Jeux en vigueur avant la 1re unité, dans l'ordre de leur réception (ceux que portent
     // les octets de l'entrée sont lus avec ses unités).
     let mut cx = context(codec, before);
@@ -575,6 +579,7 @@ fn prepare(codec: Codec, au: &[u8], before: &[StoredParam<'_>]) -> Prepared {
     Prepared {
         cx,
         first_pps,
+        activated,
         interpretable,
     }
 }
@@ -585,6 +590,9 @@ pub struct AuData {
     /// Jeux actifs de l'image (H.264 : SPS ; HEVC : SPS et son VPS ; MPEG-2 : bloc de séquence) ;
     /// `None` si l'image n'est pas interprétable ([`AuSyntax::interpretable`]).
     pub seq: Option<SeqInfo>,
+    /// Cadence des images codées (une entrée de l'index chacune) : `seq.frame_rate`, sauf en HEVC
+    /// codé en trames, où elle en est le double ([`VideoFacts::picture_rate`]).
+    pub picture_rate: Option<Ratio>,
     pub pic: PicInfo,
     /// Grilles des tranches, une par image codée de l'entrée (1, ou 2 pour une paire de
     /// champs ; au plus `MAX_GRIDS`), dans l'ordre du flux ; une image non interprétable n'en a
@@ -596,7 +604,7 @@ pub struct AuData {
 }
 
 /// Genre de jeu d'une unité de paramètres.
-fn param_kind(codec: Codec, unit_type: u8) -> Option<ParamKind> {
+pub(crate) fn param_kind(codec: Codec, unit_type: u8) -> Option<ParamKind> {
     Some(match (codec, unit_type) {
         (Codec::Hevc, 32) => ParamKind::Vps,
         (Codec::H264, 7) | (Codec::Hevc, 33) => ParamKind::Sps,
@@ -605,6 +613,32 @@ fn param_kind(codec: Codec, unit_type: u8) -> Option<ParamKind> {
         (Codec::Mpeg2, 0xB8) => ParamKind::Mpeg2Gop,
         _ => return None,
     })
+}
+
+/// La tranche `u` n'est sûrement pas la 1re de son image, d'après ses premiers bits : inutile de
+/// la lire pour savoir que [`picture_start`] est faux.
+fn continues(codec: Codec, u: &[u8]) -> bool {
+    match (codec, u) {
+        // `first_mb_in_slice` = 0 s'écrit `1` ; 7 zéros au plus : le code tient dans l'unité.
+        (Codec::H264, [_, b, _, _, ..]) => (1..0x80).contains(b),
+        (Codec::Hevc, [_, _, b, ..]) => b & 0x80 == 0,
+        _ => false,
+    }
+}
+
+/// L'en-tête de la tranche `p` est lu en entier.
+fn header_done(p: &Parsed) -> bool {
+    match p {
+        Parsed::H264(ma_h264::Parsed {
+            unit: ma_h264::Unit::Slice(h),
+            ..
+        }) => h.stage == ma_h264::Stage::Full,
+        Parsed::Hevc(ma_h265::Parsed {
+            unit: ma_h265::Unit::Slice(h),
+            ..
+        }) => h.stage == ma_h265::Stage::Full,
+        _ => false,
+    }
 }
 
 /// 1re tranche d'une image (une AU de l'entrée), règle du découpeur : H.264
@@ -715,6 +749,7 @@ pub fn au_data(
         mut cx,
         first_pps,
         interpretable,
+        ..
     } = prepare(codec, au, before);
     let mut c = Collected {
         pictures: 0,
@@ -754,27 +789,28 @@ pub fn au_data(
         timecode: c.timecode,
         afd: c.afd,
     };
-    let seq = match &cx.ctx {
+    let facts = match &cx.ctx {
         Ctx::H264(ctx) => h264_data(ctx, &activated, interpretable, &c, &mut pic),
         Ctx::Hevc(ctx) => hevc_data(ctx, &activated, interpretable, &c, &mut pic),
         Ctx::Mpeg2(ctx) => mpeg2_data(ctx, &c, &mut pic),
     };
     AuData {
-        seq,
+        picture_rate: facts.as_ref().and_then(|f| f.picture_rate),
+        seq: facts.map(|f| f.seq),
         pic,
         grids,
         tiles,
     }
 }
 
-/// Données H.264 de l'image ([`au_data`]) ; rend la séquence.
+/// Données H.264 de l'image ([`au_data`]) ; rend les faits de la séquence.
 fn h264_data(
     ctx: &ma_h264::Context,
     activated: &Activated,
     interpretable: bool,
     c: &Collected,
     pic: &mut PicInfo,
-) -> Option<SeqInfo> {
+) -> Option<VideoFacts> {
     let pair = c.pictures >= 2;
     let sps = activated.sps.and_then(|id| ctx.sps(id));
     if let Some(Parsed::H264(p)) = &c.first {
@@ -803,10 +839,11 @@ fn h264_data(
             Scan::Interlaced
         };
     }
-    sps.filter(|_| interpretable).map(ma_h264::seq_info)
+    sps.filter(|_| interpretable)
+        .map(|s| ma_h264::facts(s, None))
 }
 
-/// Données HEVC de l'image ([`au_data`]) ; rend la séquence. Structure : `Frame`, ou
+/// Données HEVC de l'image ([`au_data`]) ; rend les faits de la séquence. Structure : `Frame`, ou
 /// `FieldPair` pour une entrée de deux images ; un champ HEVC (`field_seq_flag`) n'est dit que
 /// par le `pic_struct` d'une SEI `pic_timing`, que l'index ne lit pas (D10) : il n'est pas
 /// distingué d'une image.
@@ -816,7 +853,7 @@ fn hevc_data(
     interpretable: bool,
     c: &Collected,
     pic: &mut PicInfo,
-) -> Option<SeqInfo> {
+) -> Option<VideoFacts> {
     let sps = activated.sps.and_then(|id| ctx.sps(id));
     if let Some(Parsed::Hevc(p)) = &c.first {
         let t = p.nal_unit_type;
@@ -835,7 +872,7 @@ fn hevc_data(
         });
     }
     if let Some(sps) = sps {
-        pic.scan = ma_h265::seq_info(sps, None).scan;
+        pic.scan = ma_h265::scan(sps);
     }
     // Compte des tiles validé contre la taille de l'image (`tile_grid` : aucune si le PPS en
     // annonce plus que de CTB, §7.4.3.3) ; inconnu sans SPS.
@@ -846,7 +883,7 @@ fn hevc_data(
         .map(|(pps, sps)| ma_h265::tile_grid(sps, pps).count())
         .filter(|&n| n > 0);
     sps.filter(|_| interpretable)
-        .map(|s| ma_h265::seq_info(s, ctx.vps(s.vps_id)))
+        .map(|s| ma_h265::facts(s, ctx.vps(s.vps_id), None))
 }
 
 /// Type d'une image MPEG-2 d'après `picture_coding_type` ; D (4, MPEG-1, intra seulement en
@@ -859,8 +896,8 @@ fn mpeg2_picture_type(picture_coding_type: u8) -> PictureType {
     }
 }
 
-/// Données MPEG-2 de l'image ([`au_data`]) ; rend la séquence.
-fn mpeg2_data(ctx: &ma_mpeg2v::Context, c: &Collected, pic: &mut PicInfo) -> Option<SeqInfo> {
+/// Données MPEG-2 de l'image ([`au_data`]) ; rend les faits de la séquence.
+fn mpeg2_data(ctx: &ma_mpeg2v::Context, c: &Collected, pic: &mut PicInfo) -> Option<VideoFacts> {
     let pair = c.pictures >= 2;
     if let Some(Parsed::Mpeg2(ma_mpeg2v::Parsed {
         unit:
@@ -898,7 +935,7 @@ fn mpeg2_data(ctx: &ma_mpeg2v::Context, c: &Collected, pic: &mut PicInfo) -> Opt
         _ if sequence.is_some_and(|s| s.mpeg1) => pic.scan = Scan::Progressive,
         _ => {}
     }
-    sequence.map(ma_mpeg2v::seq_info)
+    sequence.map(ma_mpeg2v::facts)
 }
 
 /// État du calcul de POC d'une norme.
@@ -966,10 +1003,21 @@ impl PocWalker {
         let (mut pictures, mut ok, mut poc) = (0u32, true, None::<i32>);
         for (_, u) in units(codec, au) {
             let t = unit_type(codec, u[0]);
-            if !(startcode::is_slice(codec, t) || param_kind(codec, t).is_some()) {
+            let slice = startcode::is_slice(codec, t);
+            if !(slice || param_kind(codec, t).is_some()) || (slice && continues(codec, u)) {
                 continue;
             }
-            let p = self.cx.parse(u, true, &mut Fast);
+            // L'en-tête d'une tranche tient presque toujours dans sa borne : ses données ne sont
+            // désemballées que s'il n'a pas suffi.
+            let head = if slice {
+                &u[..u.len().min(crate::MAX_SLICE_HEADER_BYTES)]
+            } else {
+                u
+            };
+            let mut p = self.cx.parse(head, head.len() == u.len(), &mut Fast);
+            if head.len() < u.len() && !header_done(&p) {
+                p = self.cx.parse(u, true, &mut Fast);
+            }
             if !picture_start(&p) {
                 continue;
             }
@@ -1172,7 +1220,7 @@ mod tests {
     }
 
     /// VPS HEVC hostile de `len` octets environ : `vps_max_layer_id` = 63 et
-    /// `vps_num_layer_sets_minus1` = 10⁶ (non borné par la norme lue) donnent un
+    /// `vps_num_layer_sets_minus1` = 10⁶ (hors plage, relevé sans arrêt) donnent un
     /// `layer_id_included_flag` par bit jusqu'à la fin des données (revue finale de M4).
     fn hostile_vps(len: usize) -> Vec<u8> {
         let mut w = ma_bits::BitWriter::new();

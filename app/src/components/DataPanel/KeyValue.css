@@ -70,6 +70,54 @@ button.kv-value:hover {
   overflow-wrap: anywhere;
 }
 
+/* « Fiche › » (Profil, Niveau) : ouvre la fiche en clair à cette ligne. */
+/* Panneau étroit : le bouton passe sous la valeur, qui garde sa place. */
+.kv-with-action {
+  flex-wrap: wrap;
+  gap: 0 2px;
+}
+
+.kv-with-action .kv-key {
+  margin-right: 6px;
+}
+
+/* L'icône de copie se pose sur la fin de la valeur : sa place réservée ferait passer « 4.0 · Main tier » à la ligne. */
+.kv-with-action .kv-value {
+  position: relative;
+}
+
+.kv-with-action .kv-copy {
+  position: absolute;
+  right: 0;
+  background: var(--bg-hover);
+}
+
+.kv-with-action .kv-value {
+  flex-basis: 56px;
+}
+
+.kv-action {
+  margin-left: auto;
+  flex: none;
+  height: 18px;
+  margin-block: 2px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-small);
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.kv-action:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
 /* Icône de copie : visible au survol, au focus et sur la ligne copiée (accent). */
 .kv-copy {
   flex: none;

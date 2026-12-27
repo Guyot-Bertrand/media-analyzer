@@ -28,7 +28,7 @@ use super::{
     Jobs, Lifecycle, NavMode, NavTargets, PcrInfo, Reply, ReportCounts, ReportExport, ReportFilter,
     ReportFrom, ReportGroups, ReportOfFrame, ReportPage, SeqStats, Session, SessionId, Settings,
     StartedAnalyses, Structure, SyntaxFrame, Thumbnails, TrDashboard, TrHistogram, TrIndicatorCode,
-    ViewExport,
+    VideoSequences, VideoSheet, ViewExport,
 };
 use super::{
     AlignmentPage, CleanupSummary, ComputedPage, EventOrder, EventPage, ManifestCounts,
@@ -315,6 +315,23 @@ pub struct SeqStatsRequest {
     pub video: u32,
 }
 request!(SeqStatsRequest, seq_stats -> Reply<SeqStats>, |r| (r.session, r.video));
+
+/// `video_sequences` : séquences de la piste, choix de la fiche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct VideoSequencesRequest {
+    pub session: SessionId,
+    pub video: u32,
+}
+request!(VideoSequencesRequest, video_sequences -> Reply<VideoSequences>, |r| (r.session, r.video));
+
+/// `video_sheet` : fiche de la séquence `sequence` (`VideoSequenceView::index`) de la piste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct VideoSheetRequest {
+    pub session: SessionId,
+    pub video: u32,
+    pub sequence: u32,
+}
+request!(VideoSheetRequest, video_sheet -> Reply<VideoSheet>, |r| (r.session, r.video, r.sequence));
 
 /// `alignment` : unités des autres pistes rattachées à l'image `pres_idx`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -917,6 +934,8 @@ macro_rules! with_json_methods {
             $crate::api::methods::SyntaxFrameRequest,
             $crate::api::methods::FrameDataRequest,
             $crate::api::methods::SeqStatsRequest,
+            $crate::api::methods::VideoSequencesRequest,
+            $crate::api::methods::VideoSheetRequest,
             $crate::api::methods::AlignmentRequest,
             $crate::api::methods::StartAnalysisRequest,
             $crate::api::methods::AnalysesRequest,

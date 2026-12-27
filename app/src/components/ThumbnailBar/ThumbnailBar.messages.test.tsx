@@ -3,6 +3,7 @@ import { FluentBundle } from "@fluent/bundle";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { covers } from "../../test/covers";
 import { syntheticIssueRow, syntheticNavEngine } from "../../test/fixtures/syntheticNav";
 import { card, currentPres, mockBarWidth, plain, renderBar } from "../../test/fixtures/thumbnailBar";
 import { ThumbnailBar } from "./ThumbnailBar";
@@ -127,6 +128,33 @@ describe("thumbnail bar messages", () => {
     expect(currentPres(store)).toBe(expected);
     // Le saut abandonné ne reste pas affiché comme une saisie en cours.
     expect(screen.getByTestId("goto-input")).toHaveValue(String(expected));
+  });
+
+  // Instabilité de `settings.spec.ts` (« Aller à » 0 puis 137) : la réponse du premier saut effaçait
+  // la saisie du suivant et quittait le champ ; l'Entrée suivante renvoyait à l'image courante.
+  test("a goto reply keeps the next value being typed and its focus", async () => {
+    covers("NAV.GOTO.01");
+    const nav = syntheticNavEngine();
+    const replies = heldGotos(nav);
+    const { store } = renderBar(nav, 5);
+    const input = screen.getByTestId("goto-input");
+    await waitFor(() => expect(input).toHaveValue("5"));
+    act(() => input.focus());
+    goTo("20");
+    await waitFor(() => expect(replies.has(20)).toBe(true));
+    // Valeur suivante en cours de saisie à l'arrivée de la réponse : le saut validé se fait.
+    fireEvent.change(input, { target: { value: "13" } });
+    await replies.get(20)?.();
+    expect(currentPres(store)).toBe(20);
+    expect(input).toHaveValue("13");
+    expect(input).toHaveFocus();
+    // Entrée : saut à la valeur saisie ; sans autre saisie, le champ est quitté.
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(replies.has(13)).toBe(true));
+    await replies.get(13)?.();
+    expect(currentPres(store)).toBe(13);
+    expect(input).toHaveValue("13");
+    expect(input).not.toHaveFocus();
   });
 
   test("a late refused goto says nothing after a newer navigation", async () => {

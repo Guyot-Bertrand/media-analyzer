@@ -122,6 +122,11 @@ export function useOpenFlow(): OpenFlow {
   return flow;
 }
 
+/** `null` hors d'un `OpenFlowProvider` (vue montrée seule). */
+export function useOptionalOpenFlow(): OpenFlow | null {
+  return useContext(OpenFlowContext);
+}
+
 function asFailure(e: unknown): Failure {
   // Exception inattendue (ni moteur ni transport) : journalisée avant d'être montrée.
   if (!(e instanceof EngineFailure || e instanceof TransportFailure)) console.error("open failed", e);

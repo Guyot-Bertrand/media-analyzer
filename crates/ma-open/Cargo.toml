@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 ma-align = { path = "../ma-align" }
 ma-bmff = { path = "../ma-bmff" }
+ma-conform = { path = "../ma-conform" }
 ma-core = { path = "../ma-core" }
 ma-dash = { path = "../ma-dash" }
 ma-es = { path = "../ma-es" }

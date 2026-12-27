@@ -16,7 +16,7 @@ use std::sync::atomic::AtomicBool;
 
 use ma_core::{Alignment, AuSource, Codec, FrameEntry, Progress};
 use ma_es::ParamSet;
-use ma_io::{FileSource, HeadError, IoError, PROBE_BYTES, ReadAt, Source, read_head};
+use ma_io::{Cancel, FileSource, HeadError, IoError, PROBE_BYTES, ReadAt, Source, read_head};
 use ma_store::{SegCache, Store, StoreError, StoreOptions, Workspace};
 use ma_tr101290::{AnalysisOptions, AnalyzeError, Launch, TrConfigError, TransportAnalysis};
 use ma_ts::{PacketFormat, TsStructure, detect_format};
@@ -160,6 +160,13 @@ pub trait Resolver: Send + Sync {
     /// distant, [`crate::ott::NetResolver::remote`]). Défaut `true`.
     fn allows_local_files(&self) -> bool {
         true
+    }
+
+    /// Le même résolveur, dont les requêtes s'arrêtent aussi quand `stop` est levé. Défaut `None` :
+    /// ses lectures vont au bout.
+    fn stoppable(&self, stop: Arc<dyn Cancel>) -> Option<Arc<dyn Resolver>> {
+        let _ = stop;
+        None
     }
 
     /// Lit les octets `range` de `loc`, ressource dont la taille est déjà connue (`whole` : la
@@ -875,21 +882,35 @@ pub trait MediaFile: Send + Sync {
         let _ = (lane, program, offset);
         Ok(FrameAt::None)
     }
-    /// Positions que [`MediaFile::locate_frame_on`] situe dans l'image `decode_idx` de la vidéo
-    /// par défaut du programme `program` d'un TS : `[début, fin)`, `fin` = `None` (sans borne)
-    /// pour la dernière image d'un index complet. `None` : aucune position n'y est (encore)
-    /// située (programme sans vidéo, image pas publiée, dernière image d'un index en cours ou
-    /// arrêté avant la fin), ou autre format.
+    /// Image de la vidéo `video` d'un TS qui contient la position `offset`, qu'elle soit ou non la
+    /// vidéo par défaut de son programme : règle de [`MediaFile::locate_frame_on`]. Autre format,
+    /// ou piste inconnue : `FrameAt::None`.
+    ///
+    /// # Errors
+    /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`…).
+    fn locate_in_video_on(
+        &self,
+        lane: ma_store::ReadLane,
+        video: u32,
+        offset: u64,
+    ) -> Result<FrameAt, StoreError> {
+        let _ = (lane, video, offset);
+        Ok(FrameAt::None)
+    }
+    /// Positions que [`MediaFile::locate_in_video_on`] situe dans l'image `decode_idx` de la vidéo
+    /// `video` d'un TS : `[début, fin)`, `fin` = `None` (sans borne) pour la dernière image d'un
+    /// index complet. `None` : aucune position n'y est (encore) située (image pas publiée, dernière
+    /// image d'un index en cours ou arrêté avant la fin), ou autre format.
     ///
     /// # Errors
     /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`…).
     fn frame_span_on(
         &self,
         lane: ma_store::ReadLane,
-        program: u16,
+        video: u32,
         decode_idx: u32,
     ) -> Result<Option<(u64, Option<u64>)>, StoreError> {
-        let _ = (lane, program, decode_idx);
+        let _ = (lane, video, decode_idx);
         Ok(None)
     }
     /// Analyse de transport (contrôles TR 101 290, débits) d'un flux de transport ; `None` pour

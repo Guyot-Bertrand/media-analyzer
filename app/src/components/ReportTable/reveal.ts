@@ -13,7 +13,7 @@ import type { StoreApi } from "zustand";
 import type { EngineClient } from "../../api/client";
 import type { AppState } from "../../store/app";
 import { beginNavigation } from "../../store/goto";
-import { NARROW_WIDTH, defaultHidden } from "../AppShell/layout";
+import { hiddenNow } from "../AppShell/layout";
 
 const SEVERITY_RANK = { error: 0, warning: 1, info: 2 } as const;
 
@@ -31,8 +31,7 @@ export function messageToReveal(rows: readonly ReportRow[]): ReportRow | null {
 /** Rouvre le rapport s'il est replié. */
 function showReport(store: StoreApi<AppState>): void {
   const s = store.getState();
-  const hidden = s.prefs.hidden ?? defaultHidden(window.innerWidth < NARROW_WIDTH);
-  if (hidden.report) s.updatePrefs({ hidden: { ...hidden, report: false } });
+  if (hiddenNow(s.prefs.hidden, s.activeTab).report) s.updatePrefs({ hidden: { ...s.prefs.hidden, report: false } });
 }
 
 /** Numéro de la dernière pose du filtre par ligne, croissant pour toute la vie de l'application. */
@@ -59,6 +58,40 @@ export function revealInReport(store: StoreApi<AppState>, row: ReportRow): void 
   const holds = beginNavigation(store);
   store.setState({ reportReveal: { session: s.sessionId, seq: row.seq, id: row.description.id, pid: row.pid, holds } });
   showReport(store);
+}
+
+/**
+ * Sélectionne dans le rapport le message `seq` (« Message » de la fiche) ; rend faux s'il n'y est plus.
+ * Rejette l'échec de la lecture.
+ */
+export async function revealSeq(client: Pick<EngineClient, "query">, store: StoreApi<AppState>, session: SessionId, seq: number): Promise<boolean> {
+  const holds = beginNavigation(store);
+  const from = seq === 0 ? ({ type: "start" } as const) : ({ type: "after", seq: seq - 1 } as const);
+  const page = await client.query("report_page", { session, filter: {}, from, limit: 1 });
+  if (!holds()) return true;
+  const row = page.rows[0];
+  if (row?.seq !== seq) return false;
+  revealInReport(store, row);
+  return true;
+}
+
+/**
+ * Sélectionne dans le rapport le message d'une faute de syntaxe de l'image `decodeIdx` : le premier dont
+ * l'identifiant est dans `ids` ; rend faux s'il n'y est pas. Rejette l'échec de la lecture.
+ */
+export async function revealFault(
+  client: Pick<EngineClient, "query">,
+  store: StoreApi<AppState>,
+  session: SessionId,
+  at: { video: number; decodeIdx: number; ids: readonly string[] },
+): Promise<boolean> {
+  const holds = beginNavigation(store);
+  const of = await client.query("report_of_frame", { session, video: at.video, decode_idx: at.decodeIdx, limit: MAX_PAGE });
+  if (!holds()) return true;
+  const row = of.rows.find((r) => at.ids.includes(r.description.id));
+  if (row === undefined) return false;
+  revealInReport(store, row);
+  return true;
 }
 
 /**
