@@ -36,7 +36,8 @@ pub enum CadenceSource {
     Recognised {
         ppm: i32,
     },
-    /// La moyenne elle-même : la pente serait nulle par construction, elle n'est pas donnée.
+    /// La moyenne elle-même : la pente serait nulle par construction, elle n'est pas donnée, et
+    /// l'écart audio/vidéo est sans objet ([`crate::AudioCurve::new`]).
     Measured,
 }
 
@@ -150,9 +151,17 @@ impl MeanRate {
 /// L'attendu est la somme des trames affichées depuis le début du tronçon, convertie une seule
 /// fois : aucun arrondi ne s'ajoute d'une image à l'autre.
 ///
-/// Durée affichée inconnue (`fields` = 0) : elle est déduite du pas de PTS, au nombre entier de
-/// trames le plus proche (1 au moins). La dérive reste donc visible, mais pas une image répétée ou
-/// absente à cet endroit ; [`CadenceGap::deduced`] compte ces pas.
+/// Durée affichée inconnue (`fields` = 0) : elle est déduite des PTS, au nombre entier de trames (1
+/// au moins) qui garde l'écart le plus proche de sa moyenne glissante. Comparer à la moyenne, et non
+/// à l'image d'avant, empêche les arrondis de s'ajouter : ni la gigue ni un pas à mi-chemin de deux
+/// nombres de trames n'inventent une dérive. Une dérive réelle reste lue jusqu'à 1/64 de trame par
+/// image, soit 28 s par heure à deux trames par image.
+///
+/// À ces images, l'écart ne montre donc ni une image répétée ou absente, ni une cadence de référence
+/// fausse au-delà de cette limite (25 déclaré, 24 ou 50 réel) : il reste à une demi-trame près de sa
+/// moyenne. Une gigue qui atteint une demi-trame de part et d'autre (5 ms à 50 images/s) ne dit plus
+/// à quelle trame est l'image : des décalages d'une trame peuvent alors s'ajouter, et ces points ne
+/// se jugent pas. [`CadenceGap::deduced`] dit lesquels.
 #[derive(Debug, Clone)]
 pub struct CadenceGap {
     rate: Rational,
@@ -166,9 +175,41 @@ struct Run {
     first: i64,
     /// Trames attendues avant la dernière image.
     before: u64,
-    last: i64,
     /// Trames de la dernière image.
     shown: u8,
+    level: Level,
+}
+
+/// Moyenne glissante de l'écart, sur [`SMOOTH`] images au plus.
+#[derive(Debug, Clone, Copy)]
+struct Level {
+    /// Moyenne multipliée par `count`.
+    sum: i128,
+    count: i128,
+}
+
+const SMOOTH: i128 = 32;
+
+impl Level {
+    fn at(gap: i64) -> Level {
+        Level {
+            sum: gap.into(),
+            count: 1,
+        }
+    }
+
+    fn mean(self) -> i64 {
+        i64::try_from(self.sum / self.count).unwrap_or(0)
+    }
+
+    fn add(&mut self, gap: i64) {
+        if self.count == SMOOTH {
+            self.sum -= self.sum / SMOOTH;
+        } else {
+            self.count += 1;
+        }
+        self.sum += i128::from(gap);
+    }
 }
 
 impl CadenceGap {
@@ -189,22 +230,34 @@ impl CadenceGap {
             self.run = Some(Run {
                 first: pres_pts,
                 before: 0,
-                last: pres_pts,
                 shown: fields,
+                level: Level::at(0),
             });
             return 0;
         };
-        let since = |from: i64| span(i128::from(pres_pts) - i128::from(from), time_base);
-        let step = if run.shown == 0 {
-            self.deduced += 1;
-            nearest_fields(since(run.last), self.rate)
-        } else {
+        let since = span(i128::from(pres_pts) - i128::from(run.first), time_base);
+        let level = run.level.mean();
+        let known = run.shown != 0;
+        let step = if known {
             run.shown.into()
+        } else {
+            self.deduced += 1;
+            nearest_fields(since.saturating_sub(level), self.rate)
+                .saturating_sub(run.before)
+                .max(1)
         };
         run.before = run.before.saturating_add(step);
-        run.last = pres_pts;
         run.shown = fields;
-        since(run.first).saturating_sub(fields_span(run.before, self.rate))
+        let gap = since.saturating_sub(fields_span(run.before, self.rate));
+        // Marche certaine, d'une image : la moyenne la suit d'un coup, sinon l'image suivante de
+        // durée inconnue la déferait. En dessous d'une trame et demie, ce peut être la gigue.
+        let jump = fields_span(3, self.rate).unsigned_abs() / 2;
+        if known && gap.abs_diff(level) > jump {
+            run.level = Level::at(gap);
+        } else {
+            run.level.add(gap);
+        }
+        gap
     }
 
     /// Nouveau tronçon : l'image suivante est la nouvelle référence.
@@ -212,7 +265,9 @@ impl CadenceGap {
         self.run = None;
     }
 
-    /// Pas dont la durée affichée était inconnue, depuis la création.
+    /// Pas dont la durée affichée était inconnue, depuis la création. Le compte avance au
+    /// [`CadenceGap::push`] de l'image qui **suit** celle de durée inconnue : le comparer avant et
+    /// après chaque appel dit quels points sont déduits.
     #[must_use]
     pub fn deduced(&self) -> u64 {
         self.deduced

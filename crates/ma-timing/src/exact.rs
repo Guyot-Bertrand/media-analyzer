@@ -35,17 +35,16 @@ pub(crate) fn fields_span(fields: u64, rate: Rational) -> i64 {
     )
 }
 
-/// Nombre de trames le plus proche de `ticks`, 1 au moins ; à égale distance, le nombre pair.
+/// Nombre de trames le plus proche de `ticks`, 0 s'il est négatif ; à égale distance, le plus petit.
 pub(crate) fn nearest_fields(ticks: i64, rate: Rational) -> u64 {
     let per = HZ * u128::from(rate.den);
     let Ok(ticks) = u128::try_from(ticks) else {
-        return 1;
+        return 0;
     };
     if per == 0 {
-        return 1;
+        return 0;
     }
     let n = ticks.saturating_mul(2 * u128::from(rate.num));
     let (q, rest) = (n / per, n % per);
-    let up = rest > per - rest || (rest == per - rest && q % 2 == 1);
-    u64::try_from(q + u128::from(up)).unwrap_or(u64::MAX).max(1)
+    u64::try_from(q + u128::from(rest > per - rest)).unwrap_or(u64::MAX)
 }

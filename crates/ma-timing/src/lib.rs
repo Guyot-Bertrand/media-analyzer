@@ -38,6 +38,7 @@ pub enum NotApplicable {
     VariableRate,
     NoAudio,
     UnknownLevel,
+    /// Cadence ni déclarée ni reconnue : pas de référence.
     UnknownRate,
     Encrypted,
 }

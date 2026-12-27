@@ -1,7 +1,7 @@
 //! Écart audio/vidéo.
 
 use crate::exact::span;
-use crate::{NotApplicable, Rational};
+use crate::{CadenceSource, NotApplicable, Rational};
 
 /// Écart de l'audio à sa propre durée : PTS moins PTS attendu depuis la 1re trame du tronçon, d'après
 /// la durée que portent les trames, en ticks de 27 MHz. Positif : l'audio est en retard.
@@ -70,7 +70,8 @@ impl AudioGap {
         self.run = None;
     }
 
-    /// Pas dont la durée était inconnue, depuis la création.
+    /// Pas dont la durée était inconnue, depuis la création. Le compte avance au
+    /// [`AudioGap::push`] de la trame qui suit celle de durée inconnue.
     #[must_use]
     pub fn deduced(&self) -> u64 {
         self.deduced
@@ -99,9 +100,16 @@ pub struct AudioCurve<I> {
 }
 
 impl<I: Iterator<Item = AudioPoint>> AudioCurve<I> {
-    /// `Err(NoAudio)` sans aucune trame.
-    pub fn new(mut points: I) -> Result<AudioCurve<I>, NotApplicable> {
+    /// `source` : origine de la cadence de la vidéo ([`cadence`](crate::cadence)).
+    ///
+    /// `Err(NoAudio)` sans aucune trame. `Err(UnknownRate)` si la cadence n'est que mesurée : contre
+    /// sa propre moyenne, l'écart de la vidéo est nul par construction, et l'écart audio/vidéo
+    /// inventerait une dérive ou en cacherait une.
+    pub fn new(mut points: I, source: CadenceSource) -> Result<AudioCurve<I>, NotApplicable> {
         let after = Some(points.next().ok_or(NotApplicable::NoAudio)?);
+        if source == CadenceSource::Measured {
+            return Err(NotApplicable::UnknownRate);
+        }
         Ok(AudioCurve {
             points,
             before: None,
@@ -123,12 +131,13 @@ impl<I: Iterator<Item = AudioPoint>> AudioCurve<I> {
             return Some(a.gap);
         }
         let b = self.after.filter(|b| b.segment == segment)?;
-        let wide = i128::from;
-        let (part, whole) = (wide(pts) - wide(a.pts), wide(b.pts) - wide(a.pts));
-        // Arrondi au plus proche ; seule une entrée hostile atteint les bornes.
-        let rise = (wide(b.gap) - wide(a.gap)).saturating_mul(part);
-        let rise = rise.saturating_add(whole / 2).div_euclid(whole);
-        i64::try_from(wide(a.gap) + rise).ok()
+        // Facteurs sous 2^64 : le produit tient dans un `u128`. Arrondi au plus proche.
+        let whole = u128::from(b.pts.abs_diff(a.pts));
+        let part = u128::from(pts.abs_diff(a.pts));
+        let rise = (u128::from(b.gap.abs_diff(a.gap)) * part + whole / 2) / whole;
+        let rise = i128::try_from(rise).ok()?;
+        let rise = if b.gap < a.gap { -rise } else { rise };
+        i64::try_from(i128::from(a.gap) + rise).ok()
     }
 }
 

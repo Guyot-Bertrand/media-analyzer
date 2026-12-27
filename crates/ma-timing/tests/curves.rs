@@ -1,6 +1,7 @@
 //! Écart à la cadence, écart audio/vidéo et chiffres clés, sur des horodatages calculés à la main.
 //! Les cadences en 1001 ne sont couvertes qu'ici : le corpus n'en a pas.
 
+use ma_core::TsUnwrapper;
 use ma_timing::{
     AudioCurve, AudioGap, AudioPoint, AxisTime, CadenceGap, CadenceSource, MeanRate, NotApplicable,
     Rational, Stats, StatsBuilder, TICKS, av_gap, cadence, to_ticks,
@@ -46,9 +47,9 @@ fn assert_slope(s: &Stats, expected: f64) {
     assert!((slope - expected).abs() <= 1.0, "{slope} ms/h");
 }
 
-/// Bruit reproductible dans ±`max`.
-fn noise(max: i64) -> impl FnMut() -> i64 {
-    let mut x = 0x2545_F491_4F6C_DD1D_u64;
+/// Bruit reproductible dans ±`max`, propre à `seed`.
+fn noise(max: i64, seed: u64) -> impl FnMut() -> i64 {
+    let mut x = 0x2545_F491_4F6C_DD1D_u64.wrapping_mul(2 * seed + 1);
     move || {
         x ^= x << 13;
         x ^= x >> 7;
@@ -130,7 +131,7 @@ fn unknown_fields_deduced_from_pts() {
     assert_eq!(all, [0; 4]);
     // PTS égal ou en recul : une trame au moins.
     assert_eq!(gaps(PAL, [(0, 0), (0, 0)]), [0, -20 * MS]);
-    // À mi-chemin de deux nombres de trames, l'aller et le retour s'annulent.
+    // À mi-chemin de deux nombres de trames : sans effet sur la suite.
     let all = gaps(
         PAL,
         [(0, 0), (4500, 0), (7200, 0), (11_700, 0), (14_400, 0)],
@@ -142,6 +143,126 @@ fn unknown_fields_deduced_from_pts() {
         g.push(i64::try_from(i).unwrap() * 3600, fields, TS);
     }
     assert_eq!(g.deduced(), 1);
+}
+
+/// Pas de 2,5 trames : film en 3:2 dont les PTS sont réguliers et les durées perdues.
+#[test]
+#[covers("TIME.CADENCE.01")]
+fn unknown_fields_never_drift_between_two_counts() {
+    let field = 450_450;
+    let film = |pts: &dyn Fn(i64) -> i64, time_base: Rational| {
+        let mut g = CadenceGap::new(NTSC);
+        let s = stats((0..86_314).map(|i| {
+            let pts = pts(i);
+            (to_ticks(pts, time_base), g.push(pts, 0, time_base))
+        }));
+        assert!(s.min >= -field && s.max <= field, "{s:?}");
+        assert!(s.slope_ms_per_hour.unwrap().abs() <= 1.0, "{s:?}");
+    };
+    film(&|i| i * 15_015 / 4, TS);
+    film(&|i| i * 1001, r(1, 24_000));
+}
+
+#[test]
+#[covers("TIME.CADENCE.01")]
+fn unknown_fields_jitter_is_not_a_drift() {
+    for (hz, seed) in [50_i64, 60]
+        .into_iter()
+        .flat_map(|hz| (0..8).map(move |s| (hz, s)))
+    {
+        let mut jitter = noise(270, seed);
+        let mut g = CadenceGap::new(r(hz.unsigned_abs(), 1));
+        let s = stats((0..3600 * hz).map(|i| {
+            let pts = i * 90_000 / hz + jitter();
+            (pts * TICK90, g.push(pts, 0, TS))
+        }));
+        // Gigue et une trame, de part et d'autre de la 1re image.
+        let bound = 6 * MS + TICKS / (2 * hz);
+        assert!(s.min >= -bound && s.max <= bound, "{hz} {seed} {s:?}");
+        assert!(
+            s.slope_ms_per_hour.unwrap().abs() <= 1.0,
+            "{hz} {seed} {s:?}"
+        );
+    }
+}
+
+#[test]
+#[covers("TIME.CADENCE.01", "TIME.STATS.01")]
+fn unknown_fields_keep_a_real_drift() {
+    for (hz, drift, jitter) in [
+        (25_i64, -660_i64, 5_i64),
+        (50, -660, 3),
+        (50, 660, 0),
+        (60, -660, 3),
+    ] {
+        let mut jitter = noise(jitter * 90, 1);
+        let mut g = CadenceGap::new(r(hz.unsigned_abs(), 1));
+        let s = stats((0..3600 * hz).map(|i| {
+            let t = i * 90_000 / hz;
+            let pts = t + t * drift / HOUR_MS + jitter();
+            (t * TICK90, g.push(pts, 0, TS))
+        }));
+        assert_slope(&s, if drift < 0 { -660.0 } else { 660.0 });
+    }
+}
+
+/// Durées connues une fois sur deux, ou neuf sur dix ; gigue d'une demi-trame à 50 images/s.
+#[test]
+#[covers("TIME.CADENCE.01")]
+fn mixed_unknown_fields_jitter_is_not_a_drift() {
+    for (every, seed) in [2_i64, 10]
+        .into_iter()
+        .flat_map(|e| (0..8).map(move |s| (e, s)))
+    {
+        for ms in [3, 4] {
+            let mut jitter = noise(ms * 90, seed);
+            let mut g = CadenceGap::new(r(50, 1));
+            let s = stats((0..180_000).map(|i| {
+                let pts = i * 1800 + jitter();
+                let fields = if i % every == 0 { 0 } else { 2 };
+                (pts * TICK90, g.push(pts, fields, TS))
+            }));
+            assert!(
+                s.slope_ms_per_hour.unwrap().abs() <= 1.0,
+                "{every} {seed} {ms} {s:?}"
+            );
+        }
+    }
+}
+
+/// Durées connues, sauf quelques-unes : une vraie marche n'est pas défaite par la suivante inconnue.
+#[test]
+#[covers("TIME.CADENCE.01")]
+fn known_step_survives_an_unknown_duration() {
+    let all = gaps(
+        PAL,
+        (0..40).map(|i| {
+            (
+                (i + i64::from(i > 10)) * 3600,
+                if i >= 12 && i % 5 == 2 { 0 } else { 2 },
+            )
+        }),
+    );
+    assert!(all[..=10].iter().all(|g| *g == 0));
+    assert!(all[11..].iter().all(|g| *g == 40 * MS), "{all:?}");
+}
+
+/// PTS déroulés au passage de 2^33.
+#[test]
+#[covers("TIME.CADENCE.01", "TIME.AV.01")]
+fn gaps_cross_the_33_bit_wrap() {
+    let wrap = 1_u64 << 33;
+    let pts = |u: &mut TsUnwrapper, since: u64| u.unwrap((wrap - 90_000 + since) % wrap);
+    for fields in [2, 0] {
+        let (mut u, mut g) = (TsUnwrapper::new(33), CadenceGap::new(FILM));
+        for i in 0..100 {
+            assert!(g.push(pts(&mut u, i * 15_015 / 4), fields, TS).abs() <= TICK90);
+        }
+    }
+    let (mut u, mut a) = (TsUnwrapper::new(33), AudioGap::new(r(1, 48_000)));
+    for k in 0..100 {
+        assert_eq!(a.push(pts(&mut u, k * 2160), 1152, TS), 0);
+    }
 }
 
 #[test]
@@ -295,7 +416,7 @@ fn measured_has_no_slope() {
 #[test]
 #[covers("TIME.STATS.01")]
 fn slope_minus_660_with_jitter() {
-    let mut jitter = noise(5 * MS);
+    let mut jitter = noise(5 * MS, 0);
     let s = stats((0..90_000).map(|i| {
         let t = i * 40 * MS;
         (t, 620 * MS - t * 660 / HOUR_MS + jitter())
@@ -319,6 +440,32 @@ fn slope_ignores_break() {
     assert_slope(&s, -660.0);
     assert!(s.max_step.abs() < MS, "la rupture n'est pas une marche");
     assert!(s.max > 2000 * MS && s.min < 0);
+}
+
+/// L'arrondi des horodatages d'un flux parfait ne donne pas une pente à un court extrait.
+#[test]
+#[covers("TIME.STATS.01")]
+fn short_window_has_no_slope() {
+    let of = |images: i64, tick: i64| {
+        let mut g = CadenceGap::new(FILM);
+        let hz = TICKS / tick;
+        stats((0..images).map(|i| {
+            let pts = i * 1001 * hz / 24_000;
+            (pts * tick, g.push(pts, 2, r(1, hz.unsigned_abs())))
+        }))
+        .slope_ms_per_hour
+    };
+    for images in [2, 12, 24, 239] {
+        assert_eq!((of(images, 300), of(images, MS)), (None, None));
+    }
+    assert!(of(242, 300).unwrap().abs() < 1.0);
+    assert!(of(242, MS).unwrap().abs() < 10.0);
+    // Des tronçons courts ne s'ajoutent pas.
+    let mut s = StatsBuilder::new();
+    for i in 0..1000 {
+        s.push(u32::try_from(i / 100).unwrap(), AxisTime(i * 40 * MS), i);
+    }
+    assert_eq!(s.finish().unwrap().slope_ms_per_hour, None);
 }
 
 #[test]
@@ -347,7 +494,7 @@ fn av(pictures: i64, audio_pts: impl Fn(i64) -> i64) -> Vec<(i64, i64)> {
         pts: audio_pts(k) * TICK90,
         gap: a.push(audio_pts(k), 1152, TS),
     });
-    let mut audio = AudioCurve::new(points).unwrap();
+    let mut audio = AudioCurve::new(points, Declared).unwrap();
     let mut video = CadenceGap::new(PAL);
     (0..pictures)
         .filter_map(|i| {
@@ -378,11 +525,38 @@ fn av_drift_100ms_per_hour() {
     }
 }
 
+/// Contre sa propre moyenne, la vidéo a un écart nul : l'audio synchrone paraîtrait dériver.
+#[test]
+#[covers("TIME.AV.01", "TIME.CADENCE.01")]
+fn av_not_applicable_to_a_measured_rate() {
+    let mut m = MeanRate::default();
+    for i in 0..5000 {
+        // 25 images/s, horloge à +300 ppm.
+        m.push(i * 3600 * 10_003 / 10_000, 2, TS);
+    }
+    let (_, source) = cadence(None, false, m.rate()).unwrap();
+    assert_eq!(source, Measured);
+    let points = || {
+        std::iter::once(AudioPoint {
+            segment: 0,
+            pts: 0,
+            gap: 0,
+        })
+    };
+    let why = AudioCurve::new(points(), source).err();
+    assert_eq!(why, Some(NotApplicable::UnknownRate));
+    for source in [Declared, Recognised { ppm: 9 }] {
+        assert!(AudioCurve::new(points(), source).is_ok());
+    }
+}
+
 #[test]
 #[covers("TIME.AV.01")]
 fn av_no_audio() {
-    let none = AudioCurve::new(std::iter::empty());
-    assert_eq!(none.err(), Some(NotApplicable::NoAudio));
+    for source in [Declared, Measured] {
+        let none = AudioCurve::new(std::iter::empty(), source);
+        assert_eq!(none.err(), Some(NotApplicable::NoAudio));
+    }
 }
 
 #[test]
@@ -416,7 +590,7 @@ fn audio_interpolated_between_neighbours() {
         p(1, 15, 80),
         p(3, 0, 7),
     ];
-    let mut a = AudioCurve::new(points.into_iter()).unwrap();
+    let mut a = AudioCurve::new(points.into_iter(), Declared).unwrap();
     assert_eq!(a.at(0, 9), None);
     assert_eq!(a.at(0, 10), Some(0));
     assert_eq!(a.at(0, 14), Some(2));
@@ -470,11 +644,9 @@ fn hostile_values_stay_bounded() {
         pts,
         gap,
     });
-    let mut a = AudioCurve::new(points.into_iter()).unwrap();
-    assert!(
-        values
-            .into_iter()
-            .all(|t| a.at(0, t).is_some() || t < i64::MAX)
-    );
+    let mut a = AudioCurve::new(points.into_iter(), Declared).unwrap();
+    for t in [i64::MIN, 1 - i64::MAX, -1, 0, 1, i64::MAX - 1, i64::MAX] {
+        assert_eq!(a.at(0, t), Some(-1 - t));
+    }
     assert_eq!(av_gap(i64::MAX, i64::MIN), i64::MIN);
 }

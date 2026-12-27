@@ -1,9 +1,12 @@
 //! Chiffres clés d'une courbe.
 
-use crate::{AxisTime, CadenceSource};
+use crate::{AxisTime, CadenceSource, TICKS};
 
 /// Millisecondes par heure.
 const MS_PER_HOUR: f64 = 3_600_000.0;
+/// Durée du plus long tronçon sous laquelle la pente n'est pas donnée : l'arrondi des horodatages
+/// d'un flux parfait y paraîtrait comme une dérive (jusqu'à 700 ms/h sur deux images à 90 kHz).
+const MIN_SLOPE_SPAN: u64 = 10 * TICKS.unsigned_abs();
 
 /// Chiffres clés d'une courbe, dans l'unité de ses valeurs (ticks de 27 MHz pour une dérive).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -11,7 +14,7 @@ pub struct Stats {
     pub min: i64,
     pub max: i64,
     /// Pente des moindres carrés, pour des valeurs en ticks de 27 MHz ; affichage seulement. `None` :
-    /// cadence mesurée, ou aucun tronçon n'a deux instants.
+    /// cadence mesurée, ou aucun tronçon ne dure 10 s dans la fenêtre.
     pub slope_ms_per_hour: Option<f64>,
     /// Écart le plus grand entre deux points voisins d'un même tronçon, avec son signe.
     pub max_step: i64,
@@ -27,6 +30,8 @@ pub struct StatsBuilder {
     range: Option<(i64, i64)>,
     max_step: i64,
     run: Option<Run>,
+    /// Durée du plus long tronçon.
+    longest: u64,
     /// Sommes centrées des tronçons finis : t·v, t·t.
     done: (f64, f64),
 }
@@ -79,6 +84,7 @@ impl StatsBuilder {
             self.max_step = step;
         }
         run.last = v;
+        self.longest = self.longest.max(t.0.abs_diff(run.first.0));
         // Méthode de Welford : aucune grande somme, donc aucune perte de précision sur 24 h.
         let (x, y) = (since(t.0, run.first.0), since(v, run.first.1));
         run.count += 1.0;
@@ -95,10 +101,11 @@ impl StatsBuilder {
         self.close();
         let (min, max) = self.range?;
         let (tv, tt) = self.done;
+        let slope = !self.no_slope && self.longest >= MIN_SLOPE_SPAN;
         Some(Stats {
             min,
             max,
-            slope_ms_per_hour: (!self.no_slope && tt > 0.0).then(|| tv / tt * MS_PER_HOUR),
+            slope_ms_per_hour: (slope && tt > 0.0).then(|| tv / tt * MS_PER_HOUR),
             max_step: self.max_step,
         })
     }
