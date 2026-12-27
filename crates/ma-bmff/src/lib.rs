@@ -57,7 +57,10 @@ pub use check::{
     Boundary, FragmentChecker, MAX_ACTIVE_SIDX, MAX_CHUNKS, MAX_EMSG_EVENTS, MAX_PENDING_REFS,
     TFDT_TOLERANCE_TICKS, check_movie,
 };
-pub use config::{AvcConfig, CodecConfig, HevcConfig, parse_avcc, parse_dovi_config, parse_hvcc};
+pub use config::{
+    AvcConfig, CodecConfig, HevcConfig, parse_avcc, parse_clli, parse_dovi_config, parse_hvcc,
+    parse_mdcv,
+};
 pub use emsg::{EMSG_DATA_MAX, Emsg, EmsgTime};
 pub use event_sample::{Emib, EventBoxes, EventSample, parse_event_sample};
 pub use fields::{

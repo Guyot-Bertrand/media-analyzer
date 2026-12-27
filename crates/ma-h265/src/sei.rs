@@ -143,7 +143,9 @@ fn body<R: Recorder>(
             st.recovery_seen = true;
             let cnt = s.group("recovery_point", recovery_point);
             if first {
-                info.recovery_poc_cnt = cnt.ok();
+                info.recovery_poc_cnt = cnt.as_ref().ok().map(|r| r.0);
+                info.recovery_exact_match = cnt.as_ref().is_ok_and(|r| r.2);
+                info.recovery_broken_link = cnt.as_ref().is_ok_and(|r| r.1);
             }
             cnt.map(drop)
         }
@@ -240,11 +242,12 @@ fn decoded_picture_hash<R: Recorder>(
     Ok(())
 }
 
-fn recovery_point<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<i32, BitError> {
+/// `(recovery_poc_cnt, broken_link_flag, exact_match_flag)`.
+fn recovery_point<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<(i32, bool, bool), BitError> {
     let cnt = s.se("recovery_poc_cnt")?;
-    s.flag("exact_match_flag")?;
-    s.flag("broken_link_flag")?;
-    Ok(cnt)
+    let exact = s.flag("exact_match_flag")?;
+    let broken_link = s.flag("broken_link_flag")?;
+    Ok((cnt, broken_link, exact))
 }
 
 /// `time_code` ; rend la première horloge présente. `drop_frame` = `cnt_dropped_flag`.

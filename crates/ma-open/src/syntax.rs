@@ -21,7 +21,8 @@
 //! ([`SyntaxAccess::is_inserted_set`]).
 //!
 //! POC (D8 de M4) : calculé depuis le dernier point de reprise de l'index
-//! (`rap != RapKind::None`, l'entrée 0 à défaut), avec l'état d'un décodeur qui démarre là, sur
+//! (`rap != RapKind::None` ; HEVC, IRAP seulement : [`starts_poc`] ; l'entrée 0 à défaut), avec
+//! l'état d'un décodeur qui démarre là, sur
 //! au plus [`MAX_POC_WALK`] images. Le dernier parcours est gardé (un seul, sous verrou) : une
 //! demande plus loin dans la même séquence le prolonge. Le parcours est **annulable** : le jeton
 //! est consulté pendant l'attente de son verrou (tenu par un autre appel), entre deux entrées
@@ -56,8 +57,8 @@ use ma_core::{
     SeqInfo, SliceGrid, TileGrid,
 };
 use ma_es::{
-    ActiveIds, AuData, AuSyntax, PocWalker, StoredParam, active_ids, au_data, au_syntax,
-    sps_vps_id, video_facts,
+    ActiveIds, AuData, AuSyntax, ContainerHdr, PocWalker, StoredParam, active_ids, au_data,
+    au_syntax, sps_vps_id, video_facts,
 };
 use ma_io::{IoError, IoStats, ReadAt};
 use ma_store::{ParamSetRow, ParamSetsFor, ReadLane, Store, StoreError};
@@ -358,6 +359,16 @@ struct EntrySets {
     /// faux seulement si les lignes de l'entrée sont coupées et qu'aucune ligne gardée n'est
     /// située dans l'entrée (ou que sa position est inconnue).
     before_known: bool,
+}
+
+/// Le calcul du POC peut partir d'une entrée de point d'accès `rap`. Un point de reprise HEVC ne
+/// commence pas de séquence vidéo codée : le compte de ses images y continue.
+fn starts_poc(codec: Codec, rap: RapKind) -> bool {
+    match rap {
+        RapKind::None => false,
+        RapKind::Recovery { .. } => codec != Codec::Hevc,
+        _ => true,
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -963,7 +974,7 @@ impl SyntaxAccess {
                 if cancel() {
                     return Err(SyntaxError::Cancelled);
                 }
-                if src.entry(i).is_some_and(|e| e.rap != RapKind::None) {
+                if src.entry(i).is_some_and(|e| starts_poc(codec, e.rap)) {
                     return Ok(Some(i));
                 }
             }
@@ -1291,9 +1302,27 @@ impl SyntaxAccess {
         Ok(read(codec, &au, &stored(&own.sets.before)))
     }
 
+    /// Ce que le conteneur dit de l'entrée `decode_idx` : métadonnées HDR et Dolby Vision (dernière
+    /// PMT, entrée d'échantillon), indicateur d'accès aléatoire de son PES (TS).
+    fn declared(&self, decode_idx: u32) -> Result<(ContainerHdr, Option<bool>), SyntaxError> {
+        let mut at = Place::new(decode_idx);
+        Ok(match (self.place(&mut at), &self.source) {
+            (Ok(Placed::Ts(au)), Source::Ts(s)) => {
+                let hdr = ContainerHdr {
+                    dovi: s.index().video_descriptors(s.pid()).dovi,
+                    ..ContainerHdr::default()
+                };
+                (hdr, au.random_access)
+            }
+            (Ok(Placed::Bmff(sample)), Source::Bmff(s)) => (s.container_hdr(sample), None),
+            (Err(PlaceError::Store(e)), _) => return Err(e.into()),
+            _ => (ContainerHdr::default(), None),
+        })
+    }
+
     /// Faits de la séquence `seq` (rang dans [`Self::sequences`]), lus à sa 1re image
     /// interprétable, parmi ses [`SEQUENCE_PROBE`] premières ; `None` si aucune ne l'est.
-    /// Débit et intervalles mesurés, indicateur d'accès aléatoire et configuration du conteneur :
+    /// L'indicateur d'accès aléatoire est celui de cette image. Débit et intervalles mesurés :
     /// absents.
     ///
     /// # Errors
@@ -1313,11 +1342,13 @@ impl SyntaxAccess {
             if cancel() {
                 return Err(SyntaxError::Cancelled);
             }
+            let (container, random_access) = self.declared(i)?;
             let facts = self.probe(i, cancel, |codec, au, before| {
-                video_facts(codec, before, au, None)
+                video_facts(codec, before, au, &container)
             })?;
-            if facts.is_some() {
-                return Ok(facts);
+            if let Some(mut f) = facts {
+                f.random_access = random_access;
+                return Ok(Some(f));
             }
         }
         Ok(None)
@@ -1387,6 +1418,21 @@ mod tests {
     /// Lignes coupées : les jeux d'avant la 1re unité sont connus si une ligne gardée est située
     /// dans l'entrée (les lignes coupées la suivent dans le flux), inconnus si toutes les lignes
     /// gardées la précèdent ou si la position de l'entrée est inconnue.
+    /// Un point de reprise HEVC ne remet pas le POC à zéro.
+    #[ma_trace::covers("SYN.HEVC.RECOVERY.01")]
+    #[test]
+    fn poc_walk_never_starts_at_an_hevc_recovery_point() {
+        let recovery = RapKind::Recovery {
+            pres_span: 0,
+            broken_link: false,
+            exact: true,
+        };
+        assert!(starts_poc(Codec::H264, recovery));
+        assert!(!starts_poc(Codec::Hevc, recovery));
+        assert!(starts_poc(Codec::Hevc, RapKind::Cra));
+        assert!(!starts_poc(Codec::Hevc, RapKind::None));
+    }
+
     #[test]
     fn cut_rows_hide_the_sets_before_the_entry_only_without_a_kept_row_inside() {
         let pps = [0x68, 0xCE, 0x3C, 0x80];

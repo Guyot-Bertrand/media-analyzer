@@ -20,7 +20,7 @@
 
 use ma_bmff::Sample;
 use ma_core::Codec;
-use ma_es::{MAX_HEADER_BYTES, MAX_PARAM_SET_BYTES, is_slice};
+use ma_es::{ContainerHdr, MAX_HEADER_BYTES, MAX_PARAM_SET_BYTES, is_slice};
 
 use super::annexb::{START_CODE, is_aud, read_len};
 
@@ -55,6 +55,8 @@ pub(crate) struct EntryConf {
     /// Entrée du codec de son init (celui de la 1re entrée prise en charge) : sinon (autre codec
     /// du même init, entrée non vidéo), ses échantillons ne sont ni analysés ni rendus.
     pub(crate) usable: bool,
+    /// Métadonnées HDR et Dolby Vision de l'entrée (boîtes, SEI du `hvcC`).
+    pub(crate) hdr: ContainerHdr,
 }
 
 /// Morceau de la tête convertie rapporté au fichier.
@@ -359,6 +361,7 @@ mod tests {
             config_offset: 50,
             encrypted: false,
             usable: true,
+            hdr: ContainerHdr::default(),
         };
         let h = head_of(Codec::H264, &s, &entry, &data, true, &mut no_fetch()).unwrap();
         assert!(h.inserted);
@@ -392,6 +395,7 @@ mod tests {
             config_offset: 0,
             encrypted: false,
             usable: true,
+            hdr: ContainerHdr::default(),
         };
         let data = [0, 0, 1, 0xB3, 7, 0, 0];
         let s = sample(0, 10, 1);

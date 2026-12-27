@@ -11,10 +11,11 @@ pub enum NavMode {
     /// Toutes les images.
     All,
     /// Points d'accès aléatoire seulement (NAV.MODE.01) : toute image où le décodeur peut
-    /// démarrer, soit IDR, CRA, BLA (dont une I MPEG-2 à `broken_link`), point de reprise H.264
-    /// (toute image I, P ou B portant un SEI « recovery point », y compris le rafraîchissement
+    /// démarrer, soit IDR, CRA, BLA (dont une I MPEG-2 à `broken_link`), point de reprise H.264 ou
+    /// HEVC (toute image I, P ou B portant un SEI « recovery point », y compris le rafraîchissement
     /// progressif) et, en MPEG-2, toute image I, GOP ouvert ou fermé. Les images de la fenêtre de
     /// reprise d'un tel point se décodent depuis le RAP précédent ; liaison rompue : non décodables.
+    /// Un point HEVC approché (`exact_match_flag` à 0) est listé, mais aucun décodage n'en part.
     Rap,
     /// Images I seulement.
     Intra,
@@ -108,7 +109,7 @@ pub enum RapName {
     Idr,
     Cra,
     Bla,
-    /// Point de reprise (SEI « recovery point » H.264). L'étendue de reprise n'est pas rendue :
+    /// Point de reprise (SEI « recovery point » H.264 ou HEVC). L'étendue de reprise n'est pas rendue :
     /// elle se compte en présentation pour un TS, en décodage pour un ES brut.
     Recovery,
     /// Image I (MPEG-2) ; un RAP seulement si son GOP est fermé.

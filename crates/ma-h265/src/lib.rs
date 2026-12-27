@@ -391,6 +391,7 @@ pub fn is_irap(nal_unit_type: u8) -> bool {
 }
 
 /// Ce que l'indexation tire d'une unité SEI (NAL 39 ou 40).
+#[allow(clippy::struct_excessive_bools)] // drapeaux de la syntaxe, un par élément
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SeiInfo {
     /// Messages dont l'en-tête a été lu.
@@ -398,6 +399,10 @@ pub struct SeiInfo {
     /// `recovery_poc_cnt` du 1er message `recovery_point` ; `None` s'il est absent ou
     /// illisible.
     pub recovery_poc_cnt: Option<i32>,
+    /// `broken_link_flag` de ce message.
+    pub recovery_broken_link: bool,
+    /// `exact_match_flag` de ce message.
+    pub recovery_exact_match: bool,
     /// `user_data_registered_itu_t_t35` « GA94 » avec `cc_data` utile.
     pub captions: bool,
     /// `active_format` du premier `afd_data` (« DTG1 ») qui en porte un.

@@ -22,7 +22,7 @@ const PICTURES: [PictureType; 3] = [PictureType::I, PictureType::P, PictureType:
 const LEADINGS: [Leading; 3] = [Leading::None, Leading::Skippable, Leading::Decodable];
 
 fn rap(k: u8, span: u32) -> RapKind {
-    match k % 8 {
+    match k % 10 {
         0 => RapKind::None,
         1 => RapKind::Idr,
         2 => RapKind::Cra,
@@ -30,12 +30,14 @@ fn rap(k: u8, span: u32) -> RapKind {
         4 => RapKind::Recovery {
             pres_span: span,
             broken_link: false,
+            exact: true,
         },
         5 => RapKind::Intra { closed_gop: false },
         6 => RapKind::Intra { closed_gop: true },
-        _ => RapKind::Recovery {
+        k => RapKind::Recovery {
             pres_span: span,
-            broken_link: true,
+            broken_link: k != 8,
+            exact: k == 7,
         },
     }
 }
@@ -122,7 +124,7 @@ proptest! {
         let f = far.index(n);
         entries[f].pres_idx += 40_000;
         by_pres[f] += 40_000;
-        entries[recovery.index(n)].rap = RapKind::Recovery { pres_span: 70_000, broken_link: false };
+        entries[recovery.index(n)].rap = RapKind::Recovery { pres_span: 70_000, broken_link: false, exact: true };
         let mut fi = FrameIndex::new(0x100, 4);
         push_all(&mut fi, &entries, &by_pres, chunk);
         check(&fi, &entries, &by_pres);
@@ -208,6 +210,7 @@ fn frame_index_is_compact() {
     let recovery = compact_bytes_per_frame(RapKind::Recovery {
         pres_span: 3,
         broken_link: false,
+        exact: true,
     });
     assert!(recovery <= 16.0, "{recovery} octets/image");
     assert!(recovery > idr);

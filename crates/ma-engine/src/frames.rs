@@ -321,7 +321,7 @@ impl<'a> Raps<'a> {
         for d in (0..=d0).rev().take(MAX_NAV_SCAN as usize) {
             low = d;
             let Some(e) = src.entry(d) else { continue };
-            if e.rap != RapKind::None {
+            if e.rap.is_start() {
                 known.push(e);
                 if known.len() >= 2 && stops_walk(&e, &known[known.len() - 2]) {
                     break;
@@ -341,7 +341,7 @@ impl<'a> Raps<'a> {
     fn extend_to(&mut self, d: u32) {
         while self.frontier <= d {
             if let Some(e) = self.src.entry(self.frontier)
-                && e.rap != RapKind::None
+                && e.rap.is_start()
             {
                 self.known.push(e);
             }
@@ -608,6 +608,7 @@ mod tests {
                     RapKind::Recovery {
                         pres_span: 24,
                         broken_link: false,
+                        exact: true,
                     }
                 };
                 (d, rap)
@@ -630,6 +631,7 @@ mod tests {
         let rec = |pres_span, broken_link| RapKind::Recovery {
             pres_span,
             broken_link,
+            exact: true,
         };
         let s = FakeSource::with_raps(
             100,
@@ -639,6 +641,14 @@ mod tests {
                 (45, rec(24, true)),
                 (70, rec(u32::MAX, false)),
                 (80, rec(5, true)),
+                (
+                    90,
+                    RapKind::Recovery {
+                        pres_span: 0,
+                        broken_link: false,
+                        exact: false,
+                    },
+                ),
             ],
         );
         for from in 0..s.len() {

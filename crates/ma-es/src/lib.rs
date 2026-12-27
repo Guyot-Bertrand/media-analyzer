@@ -41,6 +41,7 @@ mod h264;
 mod hevc;
 mod messages;
 mod mpeg2;
+mod recovery;
 mod startcode;
 mod syntax;
 
@@ -48,9 +49,10 @@ pub use audio::{AudioFrame, AudioFramer, MAX_AUDIO_FRAME_BYTES, audio_framer, ti
 pub use decl::{ColourDesc, DECL_FIELDS, StreamDecl, param_diff, param_set_ids, stream_decl};
 pub use detect::{detect_es, rap_kind};
 pub use events::{EsEvent, FaultEvent, ParamSetEvent, fault_message, sub_family};
-pub use facts::{ActiveIds, active_ids, sps_vps_id, video_facts};
+pub use facts::{ActiveIds, ContainerHdr, active_ids, sps_vps_id, video_facts};
 pub use ma_core::{AudioCodec, Codec, ParamKind, PictureType};
 pub use messages::{MESSAGES, SYNTAX_EVENTS_LOST};
+pub use recovery::{MAX_RECOVERY_FRAMES, RecoverySearch};
 pub use syntax::{
     ActiveParam, AuData, AuSyntax, AuUnit, ColorTracker, DeclaredColors, MAX_DETAILED_NODES,
     MAX_DETAILED_UNITS, PocWalker, StoredParam, SyntaxContext, UnitRead, au_data, au_syntax, units,
@@ -188,17 +190,57 @@ pub enum RapClass {
     /// images de la fenêtre de reprise ne sont correctes qu'à sa fin ; avec `broken_link`, elles
     /// sont non décodables.
     Recovery { frame_cnt: u32, broken_link: bool },
+    /// HEVC : image ni IRAP ni de tête (RASL, RADL) précédée d'un SEI « recovery point »
+    /// (`recovery_poc_cnt`, un écart de POC, négatif si des images sorties avant celle-ci sont
+    /// déjà correctes ; `broken_link_flag`). R se cherche par POC ([`RecoverySearch`]).
+    /// `exact` : `exact_match_flag`.
+    PocRecovery {
+        poc_cnt: i32,
+        broken_link: bool,
+        exact: bool,
+    },
     /// MPEG-2 : image I précédée, dans la même AU, d'un en-tête de séquence ou de GOP.
     Intra { closed_gop: bool, broken_link: bool },
 }
 
-/// Image de tête lisible dans le type de NAL (HEVC).
+/// Image de tête (HEVC), lisible dans l'AU : d'une IRAP, d'après son type de NAL ; d'un point de
+/// reprise exact, d'après son POC, inférieur à celui du point (un point approché n'est pas un
+/// départ : les images qui le précèdent se décodent comme s'il n'y était pas).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NalLeading {
-    /// RASL (NAL 8 et 9).
+    /// RASL (NAL 8 et 9), ou image sortie avant la reprise.
     Skippable,
-    /// RADL (NAL 6 et 7).
+    /// RADL (NAL 6 et 7), ou image d'avant le point que la reprise couvre (`recovery_poc_cnt`
+    /// négatif).
     Decodable,
+}
+
+/// Unités de fin portées par l'AU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct AuEnds {
+    /// H.264 : NAL 10 ; HEVC : NAL 36 ; MPEG-2 : `sequence_end_code` (`B7`).
+    pub end_of_seq: bool,
+    /// H.264 : NAL 11 ; HEVC : NAL 37.
+    pub end_of_stream: bool,
+}
+
+impl AuEnds {
+    /// Fins de l'une ou l'autre de deux AU (paire de champs).
+    #[must_use]
+    pub fn or(self, other: AuEnds) -> AuEnds {
+        AuEnds {
+            end_of_seq: self.end_of_seq || other.end_of_seq,
+            end_of_stream: self.end_of_stream || other.end_of_stream,
+        }
+    }
+}
+
+/// `PicOrderCntVal` d'une image HEVC, comparable au sein d'une séquence vidéo codée seulement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Poc {
+    /// Rang de la séquence vidéo codée (CVS) depuis le début du découpage.
+    pub cvs: u32,
+    pub value: i32,
 }
 
 /// Métadonnées d'une AU.
@@ -227,6 +269,11 @@ pub struct AuMeta {
     /// suivis d'un `cc_data` avec `process_cc_data_flag` à 1 et `cc_count` non nul. Seuls les
     /// octets gardés du NAL ([`MAX_HEADER_BYTES`]) sont lus.
     pub captions: bool,
+    /// Fin de séquence ou de flux.
+    pub ends: AuEnds,
+    /// HEVC seulement, si le SPS et le PPS du 1er segment sont connus. Sert à résoudre les points
+    /// de reprise pendant l'indexation ; n'est pas indexé.
+    pub poc: Option<Poc>,
 }
 
 impl Default for AuMeta {
@@ -241,6 +288,8 @@ impl Default for AuMeta {
             frame_num: None,
             first_vcl_type: 0,
             captions: false,
+            ends: AuEnds::default(),
+            poc: None,
         }
     }
 }

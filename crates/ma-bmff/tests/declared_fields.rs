@@ -11,7 +11,7 @@ use ma_bmff::{
     BoxTree, Btrt, CodecConfig, Colr, DeclOffsets, FlagSource, FragmentReader, Limits, Movie,
     SampleEntry, VisualInfo, parse_dovi_config, parse_movie, read_tree,
 };
-use ma_core::hdr::DoviConfig;
+use ma_core::hdr::{ContentLight, DoviConfig, Mastering};
 use ma_testkit::bmff::{
     BoxBuf, DefaultsIn, Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, aac_esds,
     btrt_box, build, colr_nclx_box, find_boxes, pasp_box,
@@ -142,6 +142,42 @@ fn dovi_bytes() {
         assert_eq!(with(&body[..3]).dovi, None);
     }
     assert_eq!(video_entry(avc(640, 360)).1.dovi, None);
+}
+
+/// `mdcv` et `clli` d'une entrée visuelle ; coupées : absentes.
+#[covers("SHEET.HDR.01")]
+#[test]
+fn hdr_boxes_read() {
+    let mastering = Mastering {
+        primaries: [(13_250, 34_500), (7_500, 3_000), (34_000, 16_000)],
+        white: (15_635, 16_450),
+        max_luminance: 10_000_000,
+        min_luminance: 50,
+    };
+    let mut mdcv = Vec::new();
+    for (x, y) in mastering.primaries.into_iter().chain([mastering.white]) {
+        mdcv.extend(x.to_be_bytes());
+        mdcv.extend(y.to_be_bytes());
+    }
+    mdcv.extend(mastering.max_luminance.to_be_bytes());
+    mdcv.extend(mastering.min_luminance.to_be_bytes());
+    let clli = [3, 0xE8, 1, 0x90];
+    let light = ContentLight {
+        max_cll: 1000,
+        max_fall: 400,
+    };
+    let read = |mdcv: &[u8], clli: &[u8]| {
+        let e = video_entry(SampleEntrySpec::With {
+            inner: Box::new(avc(640, 360)),
+            extra: vec![dovi_box(*b"mdcv", mdcv), dovi_box(*b"clli", clli)],
+        })
+        .1;
+        (e.mastering, e.content_light)
+    };
+    assert_eq!(read(&mdcv, &clli), (Some(mastering), Some(light)));
+    assert_eq!(read(&mdcv[..23], &clli[..3]), (None, None));
+    let bare = video_entry(avc(640, 360)).1;
+    assert_eq!((bare.mastering, bare.content_light), (None, None));
 }
 
 #[covers("SYN.DOVI.01")]

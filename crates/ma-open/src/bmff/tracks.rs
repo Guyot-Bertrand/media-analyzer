@@ -524,6 +524,8 @@ mod tests {
                 pcm_frame_bytes: None,
                 visual: None,
                 dovi: None,
+                mastering: None,
+                content_light: None,
                 btrt: None,
                 esds_rates: None,
                 decl: ma_bmff::DeclOffsets::default(),

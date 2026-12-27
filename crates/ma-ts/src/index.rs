@@ -113,13 +113,14 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use ma_core::descriptors::VideoDescriptors;
 use ma_core::{
     Cause, Codec, DiscCursor, Discontinuities, Family, FrameEntry, Leading, Message, MessageSink,
     Param, PictureType, Progress, RapKind, Severity, Signal, TsUnwrapper,
 };
 use ma_es::{
-    AuBoundary, AuFramer, AuMeta, EsEvent, Field, FramerOptions, NalLeading, ParamSet, RapClass,
-    SyntaxLevel,
+    AuBoundary, AuEnds, AuFramer, AuMeta, EsEvent, Field, FramerOptions, NalLeading, ParamSet, Poc,
+    RapClass, RecoverySearch, SyntaxLevel,
 };
 use ma_io::{IoError, ReadAt};
 use ma_store::{
@@ -164,8 +165,6 @@ const MAX_PENDING_BYTES: u64 = 64 << 20;
 const MAX_PCR_PENDING: usize = 4096;
 /// Époques PCR gardées au plus par programme (au-delà : aucune nouvelle, la dernière s'étend).
 pub(crate) const MAX_EPOCHS_PER_PROGRAM: usize = 4096;
-/// `recovery_frame_cnt` pris en compte au plus.
-const MAX_RECOVERY_FRAMES: u32 = 256;
 /// Recul du PTS d'un RAP sous le maximum du segment qui ouvre un nouveau segment (1 s).
 pub(crate) const SEGMENT_BACKSTEP: i64 = 90_000;
 const PID_COUNT: usize = 8192;
@@ -203,6 +202,12 @@ pub struct AuInfo {
     pub fields: u8,
     /// Sous-titres CEA-608/708 présents dans l'entrée ([`AuMeta::captions`], d'un des champs).
     pub captions: bool,
+    /// `random_access_indicator` du paquet qui porte l'en-tête du PES dont l'entrée est la 1re AU,
+    /// comme le PTS ; `None` sinon (autre AU commencée avant elle dans le PES, ou octets perdus
+    /// depuis le début du PES).
+    pub random_access: Option<bool>,
+    /// Fins de séquence et de flux portées par l'entrée ([`AuMeta::ends`], d'un des champs).
+    pub ends: AuEnds,
 }
 
 /// Point d'accès aléatoire stocké sur un octet (`Recovery` garde son `pres_span` à part).
@@ -215,6 +220,9 @@ enum RapTag {
     Recovery,
     /// Reprise dont le `broken_link_flag` vaut 1 (même octet que les autres, valeur 7).
     RecoveryBroken,
+    /// Point de reprise approché (`exact` faux), sans et avec `broken_link_flag` : valeurs 8 et 9.
+    RecoveryApprox,
+    RecoveryApproxBroken,
     Intra,
     IntraClosed,
 }
@@ -227,11 +235,13 @@ impl RapTag {
             RapKind::Cra => RapTag::Cra,
             RapKind::Bla => RapTag::Bla,
             RapKind::Recovery {
-                broken_link: false, ..
-            } => RapTag::Recovery,
-            RapKind::Recovery {
-                broken_link: true, ..
-            } => RapTag::RecoveryBroken,
+                broken_link, exact, ..
+            } => match (exact, broken_link) {
+                (true, false) => RapTag::Recovery,
+                (true, true) => RapTag::RecoveryBroken,
+                (false, false) => RapTag::RecoveryApprox,
+                (false, true) => RapTag::RecoveryApproxBroken,
+            },
             RapKind::Intra { closed_gop: false } => RapTag::Intra,
             RapKind::Intra { closed_gop: true } => RapTag::IntraClosed,
         }
@@ -242,6 +252,25 @@ const FLAG_ESTIMATED: u8 = 1;
 const FLAG_DAMAGED: u8 = 2;
 const FLAG_DTS: u8 = 4;
 const FLAG_CAPTIONS: u8 = 8;
+/// L'entrée est la 1re de son PES : `FLAG_RANDOM_ACCESS` a un sens.
+const FLAG_STARTS_PES: u8 = 16;
+const FLAG_RANDOM_ACCESS: u8 = 32;
+const FLAG_END_OF_SEQ: u8 = 64;
+const FLAG_END_OF_STREAM: u8 = 128;
+
+/// Drapeaux d'une entrée hors horodatage et dégâts.
+fn unit_flags(captions: bool, random_access: Option<bool>, ends: AuEnds) -> u8 {
+    [
+        (captions, FLAG_CAPTIONS),
+        (random_access.is_some(), FLAG_STARTS_PES),
+        (random_access == Some(true), FLAG_RANDOM_ACCESS),
+        (ends.end_of_seq, FLAG_END_OF_SEQ),
+        (ends.end_of_stream, FLAG_END_OF_STREAM),
+    ]
+    .into_iter()
+    .filter(|&(on, _)| on)
+    .fold(0, |acc, (_, bit)| acc | bit)
+}
 
 /// Octets d'une ligne de détail en base : `Record` (privé) sérialisé, petit-boutiste, dans
 /// l'ordre de ses champs.
@@ -353,6 +382,8 @@ impl Record {
             RapTag::Intra => 5,
             RapTag::IntraClosed => 6,
             RapTag::RecoveryBroken => 7,
+            RapTag::RecoveryApprox => 8,
+            RapTag::RecoveryApproxBroken => 9,
         };
         let leading = match self.leading {
             Leading::None => 0,
@@ -404,6 +435,8 @@ impl Record {
             5 => RapTag::Intra,
             6 => RapTag::IntraClosed,
             7 => RapTag::RecoveryBroken,
+            8 => RapTag::RecoveryApprox,
+            9 => RapTag::RecoveryApproxBroken,
             _ => return None,
         };
         let leading = match r.u8()? {
@@ -457,6 +490,12 @@ impl Record {
             nal_type: self.nal_type,
             fields: self.fields,
             captions: self.flags & FLAG_CAPTIONS != 0,
+            random_access: (self.flags & FLAG_STARTS_PES != 0)
+                .then_some(self.flags & FLAG_RANDOM_ACCESS != 0),
+            ends: AuEnds {
+                end_of_seq: self.flags & FLAG_END_OF_SEQ != 0,
+                end_of_stream: self.flags & FLAG_END_OF_STREAM != 0,
+            },
         }
     }
 
@@ -466,13 +505,16 @@ impl Record {
             RapTag::Idr => RapKind::Idr,
             RapTag::Cra => RapKind::Cra,
             RapTag::Bla => RapKind::Bla,
-            RapTag::Recovery => RapKind::Recovery {
+            RapTag::Recovery
+            | RapTag::RecoveryBroken
+            | RapTag::RecoveryApprox
+            | RapTag::RecoveryApproxBroken => RapKind::Recovery {
                 pres_span: self.pres_span,
-                broken_link: false,
-            },
-            RapTag::RecoveryBroken => RapKind::Recovery {
-                pres_span: self.pres_span,
-                broken_link: true,
+                broken_link: matches!(
+                    self.rap,
+                    RapTag::RecoveryBroken | RapTag::RecoveryApproxBroken
+                ),
+                exact: matches!(self.rap, RapTag::Recovery | RapTag::RecoveryBroken),
             },
             RapTag::Intra => RapKind::Intra { closed_gop: false },
             RapTag::IntraClosed => RapKind::Intra { closed_gop: true },
@@ -940,6 +982,19 @@ impl TsIndex {
     #[must_use]
     pub fn structure(&self) -> TsStructure {
         self.read().structure.clone()
+    }
+
+    /// Descripteurs vidéo du PID `pid` dans la dernière PMT ; vides s'il n'y est pas.
+    #[must_use]
+    pub fn video_descriptors(&self, pid: u16) -> VideoDescriptors {
+        self.read()
+            .structure
+            .programs
+            .iter()
+            .flat_map(|p| &p.streams)
+            .find(|s| s.pid == pid)
+            .map(|s| s.video)
+            .unwrap_or_default()
     }
 
     /// PID vidéo indexés, dans l'ordre de leur apparition (y compris ceux retirés depuis).
@@ -1456,6 +1511,8 @@ struct ResolvedAu {
     pes_packet: u64,
     pts: Option<u64>,
     dts: Option<u64>,
+    /// Voir [`AuInfo::random_access`].
+    random_access: Option<bool>,
     /// Octets perdus dans l'AU (`damaged`) : numéro du 1er paquet reçu sur le PID après son
     /// 1er trou.
     loss: Option<u64>,
@@ -1465,12 +1522,8 @@ struct ResolvedAu {
 /// Point de reprise en attente de son image R.
 #[derive(Debug, Clone, Copy)]
 struct Recovery {
-    /// Borné à `MAX_RECOVERY_FRAMES`.
-    frame_cnt: u32,
-    /// `recovery_frame_cnt` au-delà du plafond : fenêtre non résolue (`pres_span = u32::MAX`).
-    capped: bool,
-    /// AU de référence vues dans [RAP, AU courante).
-    refs: u32,
+    /// Recherche de R ; `capped` : fenêtre non résolue (`pres_span = u32::MAX`).
+    search: RecoverySearch,
     /// Index de décodage de R.
     r: Option<u32>,
     /// Fermé par un nouveau segment : `r` est le 1er index du segment suivant, et
@@ -1480,14 +1533,9 @@ struct Recovery {
 
 impl Recovery {
     /// Prend en compte l'AU `decode_idx` (de référence ou non).
-    fn see(&mut self, decode_idx: u32, reference: bool) {
-        if self.r.is_some() {
-            return;
-        }
-        if self.refs == self.frame_cnt {
-            self.r = Some(decode_idx);
-        } else {
-            self.refs += u32::from(reference);
+    fn see(&mut self, decode_idx: u32, reference: bool, poc: Option<Poc>) {
+        if self.r.is_none() {
+            self.r = self.search.see(decode_idx, reference, poc);
         }
     }
 }
@@ -1642,7 +1690,8 @@ enum Kind {
 ///   [RAP, R) compte `frame_cnt` AU de référence ; `pres_span = pres(R) − pres(RAP)`, borné à 0.
 ///   Sans R en fin de flux (ou de lot forcé), `pres_span` couvre toutes les images présentées à
 ///   partir du RAP ; sans R à la fin de son segment, jusqu'à la fin du segment.
-/// - Images de tête : HEVC d'après le type de NAL ; H.264 et MPEG-2, une AU non RAP présentée
+/// - Point de reprise HEVC : R est cherchée par POC ([`RecoverySearch`]).
+/// - Images de tête : HEVC d'après le découpeur (type de NAL, POC après un point de reprise) ; H.264 et MPEG-2, une AU non RAP présentée
 ///   avant le dernier RAP (ordre de décodage) est `Skippable`, `Decodable` si ce RAP est une
 ///   `Idr` ou une `Intra` de GOP fermé. Avant le 1er RAP du flux : `None` (le Navigator rend
 ///   alors `BeforeFirstRap` ; les RASL d'une 1re CRA rendent `LeadingOfFirstRap`).
@@ -2146,20 +2195,15 @@ impl EntryBuilder {
                 .get_mut((d - self.base) as usize)
                 .and_then(|e| e.recovery.as_mut())
             {
-                rc.see(decode_idx, reference);
+                rc.see(decode_idx, reference, meta.poc);
             }
         }
-        let RapClass::Recovery { frame_cnt, .. } = meta.rap else {
-            return None;
-        };
         let mut rc = Recovery {
-            frame_cnt: frame_cnt.min(MAX_RECOVERY_FRAMES),
-            capped: frame_cnt > MAX_RECOVERY_FRAMES,
-            refs: 0,
+            search: RecoverySearch::of(meta)?,
             r: None,
             closed: false,
         };
-        rc.see(decode_idx, reference);
+        rc.see(decode_idx, reference, meta.poc);
         self.unresolved.push(decode_idx);
         Some(rc)
     }
@@ -2178,9 +2222,11 @@ impl EntryBuilder {
         let loss = first.loss.or(second.and_then(|s| s.loss));
         let damaged = loss.is_some();
         let mut captions = meta.captions;
+        let mut ends = meta.ends;
         if let Some(s) = second {
             params.insert(s.meta.params);
             captions |= s.meta.captions;
+            ends = ends.or(s.meta.ends);
         }
         // Les événements de syntaxe situés avant la fin de l'entrée en prennent l'image ; une
         // entrée endommagée leur donne la perte pour cause.
@@ -2191,7 +2237,7 @@ impl EntryBuilder {
         } else {
             FLAG_DTS
         } | if damaged { FLAG_DAMAGED } else { 0 }
-            | if captions { FLAG_CAPTIONS } else { 0 };
+            | unit_flags(captions, first.random_access, ends);
         let rec = Record {
             start_packet: first.start.packet_offset,
             end_packet: last.end.packet_offset,
@@ -2587,7 +2633,7 @@ impl EntryBuilder {
                 let pres = batch[i].rec.pres_idx;
                 let until = match rc.r {
                     // Plafond atteint : fenêtre non résolue, jamais un départ suffisant.
-                    _ if rc.capped => u32::MAX,
+                    _ if rc.search.capped() => u32::MAX,
                     // Segments concaténés : les images des segments antérieurs occupent
                     // exactement les rangs [0, 1er index du segment suivant).
                     Some(r) if rc.closed => r,
@@ -2659,6 +2705,7 @@ struct PesRec {
     pts: Option<u64>,
     dts: Option<u64>,
     packet_offset: u64,
+    random_access: bool,
     /// Une AU commence déjà dans ce PES.
     taken: bool,
 }
@@ -2725,6 +2772,7 @@ impl Track {
                 pts: s.pts,
                 dts: s.dts,
                 packet_offset: s.packet_offset,
+                random_access: s.random_access,
                 taken: false,
             };
             match self.pes.back_mut() {
@@ -2916,12 +2964,12 @@ impl Track {
         let front = self.pes.front().map_or(0, |p| p.id);
         let i = usize::try_from(owner.checked_sub(front)?).ok()?;
         let pes = self.pes.get_mut(i)?;
-        let mut timing = (None, None);
+        let mut timing = (None, None, None);
         if !pes.taken {
             pes.taken = true;
             let (from, to) = (pes.es_start, mark);
             if !self.gaps.iter().any(|&(g, _)| g > from && g <= to) {
-                timing = (pes.pts, pes.dts);
+                timing = (pes.pts, pes.dts, Some(pes.random_access));
             }
         }
         Some(ResolvedAu {
@@ -2933,6 +2981,7 @@ impl Track {
             pes_packet: pes.packet_offset,
             pts: timing.0,
             dts: timing.1,
+            random_access: timing.2,
             loss,
             meta: b.meta,
         })
@@ -4854,6 +4903,7 @@ mod tests {
             pes_packet: i * 188,
             pts,
             dts: None,
+            random_access: None,
             loss: None,
             meta,
         }
@@ -4913,7 +4963,8 @@ mod tests {
                     3,
                     RapKind::Recovery {
                         pres_span: 1,
-                        broken_link: false
+                        broken_link: false,
+                        exact: true
                     },
                     Leading::None
                 ),
@@ -4959,7 +5010,8 @@ mod tests {
             all.records[0].rap_kind(),
             RapKind::Recovery {
                 pres_span: u32::MAX,
-                broken_link: false
+                broken_link: false,
+                exact: true
             }
         );
     }
@@ -5402,7 +5454,8 @@ mod tests {
                 0,
                 RapKind::Recovery {
                     pres_span: 3,
-                    broken_link: false
+                    broken_link: false,
+                    exact: true
                 },
                 Leading::None
             )
@@ -5495,7 +5548,7 @@ mod tests {
             pres_span: 9,
             start_skip: 4,
             end_skip: u16::MAX,
-            flags: FLAG_DTS | FLAG_CAPTIONS | FLAG_DAMAGED,
+            flags: FLAG_DTS | FLAG_DAMAGED | FLAG_STARTS_PES,
             params,
             nal_type: 19,
             fields: 2,
@@ -5510,6 +5563,8 @@ mod tests {
             RapTag::Bla,
             RapTag::Recovery,
             RapTag::RecoveryBroken,
+            RapTag::RecoveryApprox,
+            RapTag::RecoveryApproxBroken,
             RapTag::Intra,
             RapTag::IntraClosed,
         ];
@@ -5528,7 +5583,30 @@ mod tests {
             assert_eq!(Record::from_bytes(&row), Some(r));
         }
         let au = base.au();
-        assert!(au.captions && au.damaged && !au.pts_estimated);
+        assert!(!au.captions && au.damaged && !au.pts_estimated);
+        assert_eq!(
+            (au.random_access, au.ends),
+            (Some(false), AuEnds::default())
+        );
+        // Drapeaux d'unité : toutes les combinaisons, sans toucher aux autres.
+        for bits in 0..16u8 {
+            let on = |k: u8| bits >> k & 1 != 0;
+            let ends = AuEnds {
+                end_of_seq: on(0),
+                end_of_stream: on(1),
+            };
+            for rai in [None, Some(on(2))] {
+                let r = Record {
+                    flags: FLAG_DTS | unit_flags(on(3), rai, ends),
+                    ..base
+                };
+                let mut row = Vec::new();
+                r.to_bytes(&mut row);
+                let au = Record::from_bytes(&row).unwrap().au();
+                assert_eq!((au.captions, au.random_access, au.ends), (on(3), rai, ends));
+                assert!(!au.damaged && !au.pts_estimated && au.dts.is_some());
+            }
+        }
         assert_eq!(au.dts, Some(i64::MAX));
         let mut row = Vec::new();
         base.to_bytes(&mut row);
@@ -6665,7 +6743,7 @@ mod tests {
             broken_link: true,
         };
         b.push(rau(0, Some(0), meta(rec, true, PictureType::I)), &mut sink);
-        let n = u64::from(MAX_RECOVERY_FRAMES) + 1;
+        let n = u64::from(ma_es::MAX_RECOVERY_FRAMES) + 1;
         for i in 1..=n {
             b.push(
                 rau(i, Some(i * 10), meta(RapClass::None, true, PictureType::P)),
@@ -6679,7 +6757,8 @@ mod tests {
             out.records[0].rap_kind(),
             RapKind::Recovery {
                 pres_span: u32::MAX,
-                broken_link: true
+                broken_link: true,
+                exact: true
             }
         );
     }
@@ -6693,7 +6772,7 @@ mod tests {
             broken_link: false,
         };
         b.push(rau(0, Some(0), meta(rec, true, PictureType::I)), &mut sink);
-        let n = u64::from(MAX_RECOVERY_FRAMES) + 1;
+        let n = u64::from(ma_es::MAX_RECOVERY_FRAMES) + 1;
         for i in 1..=n {
             b.push(
                 rau(i, Some(i * 10), meta(RapClass::None, true, PictureType::P)),
@@ -6711,7 +6790,8 @@ mod tests {
             out.records[0].rap_kind(),
             RapKind::Recovery {
                 pres_span: u32::MAX,
-                broken_link: false
+                broken_link: false,
+                exact: true
             }
         );
     }

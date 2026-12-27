@@ -779,6 +779,8 @@ mod tests {
                     nal_type: 0,
                     fields: 1,
                     captions: false,
+                    random_access: None,
+                    ends: ma_es::AuEnds::default(),
                 };
                 read_entry(
                     &src,
@@ -825,6 +827,8 @@ mod tests {
                 nal_type: 0,
                 fields: 1,
                 captions: false,
+                random_access: None,
+                ends: ma_es::AuEnds::default(),
             }
         };
         read_entry(
@@ -873,6 +877,8 @@ mod tests {
             nal_type: 0,
             fields: 1,
             captions: false,
+            random_access: None,
+            ends: ma_es::AuEnds::default(),
         };
         let read = |data: Vec<u8>| {
             let src = MemSource::new(data);
@@ -925,6 +931,8 @@ mod tests {
             nal_type: 0,
             fields: 1,
             captions: false,
+            random_access: None,
+            ends: ma_es::AuEnds::default(),
         };
         (au, e, loss, last.1)
     }

@@ -5,6 +5,7 @@
 //! d'une ressource segmentée (`discontinuities`), faits typés d'une vidéo ([`facts`]), métadonnées HDR et
 //! Dolby Vision ([`hdr`]). Aucune dépendance, aucun `unsafe`, aucun texte en langue naturelle.
 
+pub mod descriptors;
 mod discontinuities;
 pub mod facts;
 pub mod hdr;

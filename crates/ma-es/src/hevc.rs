@@ -2,7 +2,9 @@
 //!
 //! - Nouvelle AU sur une tranche dont `first_slice_segment_in_pic_flag` vaut 1, ou sur un NAL
 //!   32 à 35, 39, 41 à 44 ou 48 à 55 qui suit une tranche de l'AU courante (§7.4.2.4.4).
-//! - 19 et 20 ⇒ `Idr` ; 21 ⇒ `Cra` ; 16 à 18 ⇒ `Bla` ; 8 et 9 ⇒ RASL ; 6 et 7 ⇒ RADL.
+//! - 19 et 20 ⇒ `Idr` ; 21 ⇒ `Cra` ; 16 à 18 ⇒ `Bla` ; 8 et 9 ⇒ RASL ; 6 et 7 ⇒ RADL ; autre
+//!   image précédée d'un SEI `recovery_point` (type 6, §D.3.8) ⇒ `PocRecovery`, et les images
+//!   décodées après elle mais de POC inférieur sont ses images de tête.
 //! - SEI préfixe (NAL 39) `user_data_registered_itu_t_t35` (type 4) « GA94 » de type 3 ⇒
 //!   `captions`.
 //! - `slice_type` du 1er segment de l'image (lu avec le `num_extra_slice_header_bits` du PPS,
@@ -14,7 +16,7 @@
 
 use ma_bits::{Fast, Fault, Rbsp, rbsp_into};
 use ma_core::{Codec, ParamKind, PictureType};
-use ma_h265::{Context, Parsed, Unit, is_irap, rules};
+use ma_h265::{Context, Parsed, PocState, Stage, Unit, is_irap, rules};
 
 use crate::events::{
     EsEvent, Events, FaultEvent, ParamSetEvent, Rearm, Received, Redefinitions, Sets, fnv1a,
@@ -22,8 +24,8 @@ use crate::events::{
 use crate::framer::{NalKind, NalParser};
 use crate::startcode::is_slice;
 use crate::{
-    AuMeta, INDEX_ONLY_SLICE_BYTES, MAX_HEADER_BYTES, MAX_PARAM_SET_BYTES, MAX_SLICE_HEADER_BYTES,
-    NalLeading, ParamSet, RapClass, SyntaxLevel, kept_whole,
+    AuEnds, AuMeta, INDEX_ONLY_SLICE_BYTES, MAX_HEADER_BYTES, MAX_PARAM_SET_BYTES,
+    MAX_SLICE_HEADER_BYTES, NalLeading, ParamSet, Poc, RapClass, SyntaxLevel, kept_whole,
 };
 
 /// Fautes de dépendance (D4 c) et jeux qui les réarment.
@@ -73,6 +75,20 @@ struct Au {
     has_slice: bool,
     /// VPS et SPS redéfinis dans l'AU, jugés au 1er segment.
     redefined: Redefinitions,
+    /// 1er message `recovery_point` lisible, en `PocRecovery`.
+    recovery: Option<RapClass>,
+}
+
+/// Suivi du POC et du dernier point de reprise.
+#[derive(Default)]
+struct Order {
+    state: PocState,
+    /// Rang de la séquence vidéo codée courante ; 0 avant la 1re image.
+    cvs: u32,
+    /// L'AU précédente finit la séquence ou le flux : la suivante en commence une.
+    ended: bool,
+    /// Dernier point d'accès, si c'est un point de reprise exact : son POC et `recovery_poc_cnt`.
+    recovery: Option<(Poc, i32)>,
 }
 
 pub(crate) struct Hevc {
@@ -83,6 +99,7 @@ pub(crate) struct Hevc {
     sets: Sets,
     ev: Events,
     au: Au,
+    order: Order,
 }
 
 impl Default for Hevc {
@@ -107,6 +124,7 @@ impl Hevc {
             ]),
             ev,
             au: Au::default(),
+            order: Order::default(),
         }
     }
 
@@ -202,10 +220,67 @@ impl Hevc {
         })
     }
 
+    /// POC de l'image de la tranche du dernier `read` (sa 1re) ; tient le rang de la séquence vidéo
+    /// codée : une nouvelle commence à une IDR, une BLA, à la 1re image et après une fin de
+    /// séquence (IRAP à `NoRaslOutputFlag` = 1).
+    fn poc(&mut self) -> Option<Poc> {
+        let t = self.last.ty;
+        let ended = std::mem::take(&mut self.order.ended);
+        if ended || self.order.cvs == 0 || (16..=20).contains(&t) {
+            self.order.cvs = self.order.cvs.wrapping_add(1);
+        }
+        if ended {
+            self.order.state = PocState::default();
+        }
+        let tid = self.last.parsed.as_ref()?.temporal_id;
+        let h = self
+            .header()
+            .filter(|h| h.stage >= Stage::Picture && !h.dependent)?;
+        let (_, sps, _) = self.active();
+        let mut state = self.order.state.clone();
+        let value = state.next(sps?, t, tid, h);
+        self.order.state = state;
+        Some(Poc {
+            cvs: self.order.cvs,
+            value,
+        })
+    }
+
+    /// Point d'accès et image de tête que donnent un SEI « recovery point » et le POC.
+    fn recovery(&mut self, meta: &mut AuMeta, sei: Option<RapClass>) {
+        if meta.rap != RapClass::None {
+            self.order.recovery = None;
+        } else if meta.leading.is_some() {
+            // Images de tête d'une IRAP : le type de NAL décide.
+        } else if let Some(rap) = sei {
+            meta.rap = rap;
+            // Un point approché n'est pas un départ : le point d'accès précédent reste en vigueur.
+            if let RapClass::PocRecovery {
+                poc_cnt,
+                exact: true,
+                ..
+            } = rap
+            {
+                self.order.recovery = meta.poc.map(|p| (p, poc_cnt));
+            }
+        } else if let (Some(p), Some((at, poc_cnt))) = (meta.poc, self.order.recovery)
+            && p.cvs == at.cvs
+            && p.value < at.value
+        {
+            let correct = i64::from(p.value) >= i64::from(at.value) + i64::from(poc_cnt);
+            meta.leading = Some(if correct {
+                NalLeading::Decodable
+            } else {
+                NalLeading::Skippable
+            });
+        }
+    }
+
     /// 1re tranche de l'AU : métadonnées, puis redéfinitions jugées.
     fn first_slice(&mut self) {
         let t = self.last.ty;
         self.au.has_slice = true;
+        self.au.meta.poc = self.poc();
         let meta = &mut self.au.meta;
         meta.first_vcl_type = t;
         meta.reference = !(t <= 14 && t.is_multiple_of(2));
@@ -354,9 +429,19 @@ impl NalParser for Hevc {
                 params.insert(ParamSet::SEI);
                 if let Some(Unit::Sei(info)) = self.last.parsed.as_ref().map(|p| &p.unit) {
                     self.au.meta.captions |= info.captions;
+                    if self.au.recovery.is_none() {
+                        self.au.recovery =
+                            info.recovery_poc_cnt.map(|poc_cnt| RapClass::PocRecovery {
+                                poc_cnt,
+                                broken_link: info.recovery_broken_link,
+                                exact: info.recovery_exact_match,
+                            });
+                    }
                 }
             }
             40 => params.insert(ParamSet::SEI),
+            36 => self.au.meta.ends.end_of_seq = true,
+            37 => self.au.meta.ends.end_of_stream = true,
             _ => {}
         }
         if let Some(kind) = set_kind(t) {
@@ -372,7 +457,12 @@ impl NalParser for Hevc {
     fn take(&mut self) -> AuMeta {
         let au = std::mem::take(&mut self.au);
         self.ev.new_au(true);
-        au.meta
+        let mut meta = au.meta;
+        if au.has_slice {
+            self.recovery(&mut meta, au.recovery);
+        }
+        self.order.ended |= meta.ends != AuEnds::default();
+        meta
     }
 
     fn end(&mut self) {

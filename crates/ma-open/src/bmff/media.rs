@@ -115,7 +115,9 @@ use ma_core::{
     Alignment, AuSource, Codec, Discontinuities, Family, Message, MessageSink, Param, PictureType,
     Progress, Severity, TrackKind, Unit,
 };
-use ma_es::{AuBoundary, AuFramer, AuMeta, EsEvent, FramerOptions, RapClass, SyntaxLevel};
+use ma_es::{
+    AuBoundary, AuFramer, AuMeta, ContainerHdr, EsEvent, FramerOptions, RapClass, SyntaxLevel,
+};
 use ma_io::{
     BlockCache, CacheConfig, IoError, Locality, NetErrorKind, ReadAt, Source, SourceHealth,
 };
@@ -530,6 +532,7 @@ pub(super) fn video_conf(track: &Track) -> Result<TrackConf, [u8; 4]> {
                 config_offset: e.config_offset.unwrap_or(e.offset),
                 encrypted: e.protection.is_some(),
                 usable: false,
+                hdr: container_hdr(e),
             };
             (c, conf)
         })
@@ -551,6 +554,25 @@ pub(super) fn video_conf(track: &Track) -> Result<TrackConf, [u8; 4]> {
         timescale: track.timescale,
         entries,
     })
+}
+
+/// Métadonnées HDR et Dolby Vision que déclare l'entrée `e` ; SEI : préfixes (type 39) du `hvcC`.
+fn container_hdr(e: &ma_bmff::SampleEntry) -> ContainerHdr {
+    let sei = match &e.config {
+        CodecConfig::Hevc(h) => h
+            .arrays
+            .iter()
+            .filter(|(k, _)| *k == 39)
+            .flat_map(|(_, units)| units.iter().cloned())
+            .collect(),
+        _ => Vec::new(),
+    };
+    ContainerHdr {
+        dovi: e.dovi,
+        mastering: e.mastering,
+        content_light: e.content_light,
+        sei,
+    }
 }
 
 /// Échantillons poussés au découpeur, vus du contrôleur déclaré/mesuré : en attente, images
@@ -2402,6 +2424,7 @@ impl Pass<'_> {
                 let same = |x: &EntryConf| {
                     (x.codec, x.length_size, &x.params, x.encrypted, x.usable)
                         == (e.codec, e.length_size, &e.params, e.encrypted, e.usable)
+                        && x.hdr == e.hdr
                 };
                 let k = match merged.entries.iter().position(same) {
                     Some(k) => k + 1,

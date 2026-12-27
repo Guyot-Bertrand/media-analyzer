@@ -39,7 +39,9 @@
 //!   `(track, offset)`, `(offset)`, `(segment)` et `(unit)`, index d'expression `events_time`
 //!   (ordre par instant affiché, voir `events.rs`).
 //!
-//! Version 22 (M8d, Tâche 12) : colonnes `mpd_period`, `mpd_stream` et `mpd_event` de `events`
+//! Version 23 (M8e, Tâche 6) : tables inchangées ; les lignes de détail de `frames` disent aussi
+//! l'indicateur d'accès aléatoire et les fins de séquence et de flux (bits jusque-là nuls), et les
+//! points de reprise HEVC sont des points d'accès. Version 22 (M8d, Tâche 12) : colonnes `mpd_period`, `mpd_stream` et `mpd_event` de `events`
 //! (`Event` d'un MPD). Version 21 (M8b, Tâche 19) : index `events_time` (liste des événements par temps, rang d'un
 //! événement dans cet ordre). Version 20 (M8b, Tâche 17) : index partiel `messages_mp4` des messages MP4 par position
 //! (LED des boîtes, une requête par boîte). Version 19 (M8b, Tâche 13) : colonnes `timescale` et `unit` de `events` (événements MP4,
@@ -55,7 +57,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta` (publique : vérifiée par les tests des lecteurs).
-pub const SCHEMA_VERSION: &str = "22";
+pub const SCHEMA_VERSION: &str = "23";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 /// `synchronous=OFF` est posé avant le passage en WAL : sinon ce passage (journal de retour

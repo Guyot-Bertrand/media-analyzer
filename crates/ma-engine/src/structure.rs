@@ -594,6 +594,7 @@ mod tests {
             carries_pcr: false,
             analysed: matches!(kind, StreamKind::Video(Some(_))),
             id3: false,
+            video: ma_core::descriptors::VideoDescriptors::default(),
         }
     }
 

@@ -181,6 +181,7 @@ fn rap(h: &mut Fnv, r: RapKind) {
         RapKind::Recovery {
             pres_span,
             broken_link,
+            ..
         } => h.debug(&format_args!(
             "Recovery {{ pres_span: {pres_span} }}{}",
             if broken_link { " broken_link" } else { "" }

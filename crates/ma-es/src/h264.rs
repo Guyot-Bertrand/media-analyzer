@@ -360,6 +360,8 @@ impl NalParser for H264 {
                 self.param_set(ParamKind::Pps);
             }
             9 => self.au.meta.params.insert(ParamSet::AUD),
+            10 => self.au.meta.ends.end_of_seq = true,
+            11 => self.au.meta.ends.end_of_stream = true,
             _ => {}
         }
         self.faults();

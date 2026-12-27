@@ -39,7 +39,28 @@ macro_rules! sei {
     }};
 }
 
+/// Ce que le conteneur dit de la vidéo, par ordre de priorité décroissante après l'image
+/// elle-même : SEI de sa configuration, puis boîtes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ContainerHdr {
+    /// Boîte `dvcC` ou `dvvC`, descripteur 0xB0 d'un PMT.
+    pub dovi: Option<DoviConfig>,
+    /// Boîtes `mdcv` et `clli`.
+    pub mastering: Option<Mastering>,
+    pub content_light: Option<ContentLight>,
+    /// NAL SEI de l'enregistrement de configuration (`hvcC`) : valables pour tout le flux.
+    pub sei: Vec<Vec<u8>>,
+}
+
 impl Seen {
+    /// Volume de mastering, niveaux de lumière et transfert préféré d'un SEI de la configuration,
+    /// s'ils ne sont pas déjà connus ; le reste ne vaut que pour l'image qui le porte.
+    fn configured(&mut self, other: &Seen) {
+        self.mastering = self.mastering.or(other.mastering);
+        self.content_light = self.content_light.or(other.content_light);
+        self.alternative_transfer = self.alternative_transfer.or(other.alternative_transfer);
+    }
+
     fn unit(&mut self, p: &Parsed) {
         match p {
             Parsed::H264(p) => match &p.unit {
@@ -65,15 +86,15 @@ impl Seen {
         }
     }
 
-    fn fill(self, f: &mut VideoFacts, container: Option<&DoviConfig>) {
+    fn fill(self, f: &mut VideoFacts, container: &ContainerHdr) {
         let codec = f.codec();
         f.pic_struct = self.pic_struct;
-        f.mastering = self.mastering;
-        f.content_light = self.content_light;
+        f.mastering = self.mastering.or(container.mastering);
+        f.content_light = self.content_light.or(container.content_light);
         f.alternative_transfer = self.alternative_transfer;
         f.dynamic_hdr.hdr10plus = self.hdr10plus;
         f.dynamic_hdr.dolby_vision = self.dolby_vision;
-        f.dynamic_hdr.dovi = container.copied();
+        f.dynamic_hdr.dovi = container.dovi;
         f.delimiters = (codec != Codec::Mpeg2).then_some(self.delimiter);
         let (unit, field) = if codec == Codec::Mpeg2 {
             (FactUnit::PictureExtension, "picture_structure")
@@ -82,19 +103,26 @@ impl Seen {
         };
         let s = &mut f.sources;
         s.set_if(self.pic_struct.is_some(), FactId::PicStruct, unit, field);
+        let origin = |in_sei: bool, n| {
+            if in_sei {
+                FactUnit::Sei(n)
+            } else {
+                FactUnit::Container
+            }
+        };
         s.set_if(
-            self.mastering.is_some(),
+            f.mastering.is_some(),
             FactId::Mastering,
-            FactUnit::Sei(137),
+            origin(self.mastering.is_some(), 137),
             "max_display_mastering_luminance",
         );
         s.set_if(
-            self.content_light.is_some(),
+            f.content_light.is_some(),
             FactId::ContentLight,
-            FactUnit::Sei(144),
+            origin(self.content_light.is_some(), 144),
             "max_content_light_level",
         );
-        if container.is_some() {
+        if container.dovi.is_some() {
             s.set(FactId::DynamicHdr, FactUnit::Container, "dv_profile");
         } else if self.hdr10plus {
             s.set(
@@ -122,7 +150,7 @@ fn declared(cx: &SyntaxContext, pps_id: Option<u32>) -> Option<VideoFacts> {
 
 /// Faits d'une séquence dont `first_au` est la 1re image : jeux `params` en vigueur avant sa 1re
 /// unité (le `before` de [`crate::au_syntax`]), puis unités de l'image. `container` :
-/// configuration Dolby Vision déclarée par le conteneur. `None` si l'image n'est pas
+/// ce que déclare le conteneur (repli des SEI de l'image, configuration Dolby Vision). `None` si l'image n'est pas
 /// interprétable ([`crate::AuSyntax::interpretable`]).
 ///
 /// Paramètres : ceux que lit la 1re tranche. SEI : toutes celles de l'entrée (les unités Dolby
@@ -132,7 +160,7 @@ pub fn video_facts(
     codec: Codec,
     params: &[StoredParam<'_>],
     first_au: &[u8],
-    container: Option<&DoviConfig>,
+    container: &ContainerHdr,
 ) -> Option<VideoFacts> {
     let Prepared {
         mut cx,
@@ -160,6 +188,11 @@ pub fn video_facts(
         Some(f) => f,
         None => declared(&cx, None)?,
     };
+    for nal in container.sei.iter().filter(|n| !n.is_empty()) {
+        let mut own = Seen::default();
+        own.unit(&cx.parse(nal, true, &mut Fast));
+        seen.configured(&own);
+    }
     seen.fill(&mut facts, container);
     Some(facts)
 }

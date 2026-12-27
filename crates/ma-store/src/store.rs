@@ -1855,8 +1855,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text("22".into()));
-        assert_eq!(schema::SCHEMA_VERSION, "22");
+        assert_eq!(version, Value::Text("23".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "23");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));
@@ -2030,6 +2030,28 @@ mod tests {
         };
         assert_eq!(s.message_counts(&all).unwrap().errors, 14);
         assert_eq!(s.message_groups(&all).unwrap().len(), 2);
+    }
+
+    /// Base d'un schéma antérieur au chemin de la nouvelle : jamais reprise ni touchée.
+    #[test]
+    fn old_schema_refused() {
+        let w = Arc::new(Workspace::temporary().unwrap());
+        let path = w.dir().join("ancienne.sqlite");
+        let old = Connection::open(&path).unwrap();
+        schema::create(&old).unwrap();
+        old.execute(
+            "UPDATE meta SET value = '22' WHERE key = 'schema_version'",
+            [],
+        )
+        .unwrap();
+        old.close().unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let err = Store::create(Arc::clone(&w), path.clone(), StoreOptions::default()).unwrap_err();
+        assert!(
+            matches!(&err, StoreError::Io(e) if e.kind() == std::io::ErrorKind::AlreadyExists),
+            "{err:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     /// La requête des messages d'une image passe par `messages_frame`.

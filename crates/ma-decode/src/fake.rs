@@ -206,6 +206,7 @@ impl FakeSource {
                         RapKind::Recovery {
                             pres_span,
                             broken_link: false,
+                            exact: true,
                         },
                     )
                 } else {
@@ -902,7 +903,8 @@ mod tests {
             r.entry(5).unwrap().rap,
             RapKind::Recovery {
                 pres_span: 2,
-                broken_link: false
+                broken_link: false,
+                exact: true
             }
         );
         let m = FakeSource::starting_mid_gop(2, 4, 0, 3);

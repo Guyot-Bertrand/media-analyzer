@@ -33,7 +33,9 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWrite
 use std::time::Duration;
 
 use ma_core::{Codec, FrameEntry, Leading, PictureType, Progress, Signal};
-use ma_es::{AuMeta, NalLeading, ParamSet, RapClass, rap_kind};
+use ma_es::{
+    AuMeta, MAX_RECOVERY_FRAMES, NalLeading, ParamSet, RapClass, RecoverySearch, rap_kind,
+};
 use ma_store::{Detail, FrameIndex, ReadLane, Store, StoreError};
 
 use super::fragment_only::FragmentOnly;
@@ -45,8 +47,6 @@ pub const BMFF_RECORD_BYTES: usize = 40;
 
 /// Entrées en attente au plus (un `Recovery` non résolu retient les suivantes).
 pub(crate) const MAX_PENDING: usize = 4096;
-/// `recovery_frame_cnt` pris en compte au plus.
-const MAX_RECOVERY_FRAMES: u32 = 256;
 
 /// Unités de paramètres dans l'ordre de leurs bits (octet 1 de [`BmffSample::flags`]).
 const PARAM_BITS: [ParamSet; 8] = [
@@ -663,8 +663,9 @@ struct Pending {
 ///   ([`Self::reorder`], constat). Une nouvelle période (discontinuité d'une source
 ///   segmentée) ferme le segment ouvert et repart de zéro pour les PTS (une horloge remise à
 ///   zéro n'est pas un réordonnancement) : les rangs suivent l'ordre des périodes.
-/// - **Points de reprise** : R suivi par compte de références cumulé (tas des cibles, jamais
-///   de parcours des entrées en attente).
+/// - **Points de reprise** : H.264, R suivi par compte de références cumulé (tas des cibles,
+///   jamais de parcours des entrées en attente) ; HEVC, R cherchée par POC
+///   ([`RecoverySearch`]).
 pub(crate) struct EntryBuilder {
     codec: Codec,
     /// Entrées résolues non publiées, `decode_idx` à partir de `base`.
@@ -683,6 +684,8 @@ pub(crate) struct EntryBuilder {
     refs: u64,
     /// Points de reprise sans R : `(cible du compte de références, decode_idx)`.
     waiting: BinaryHeap<Reverse<(u64, u32)>>,
+    /// Points de reprise HEVC sans R, cherchée par POC : `(decode_idx, recherche)`.
+    searches: Vec<(u32, RecoverySearch)>,
     /// Dernier RAP (PTS, images de tête décodables).
     last_rap: Option<(i64, bool)>,
     /// Points de reprise coupés par le plafond, à signaler : `(decode_idx, frames)`.
@@ -709,6 +712,7 @@ impl EntryBuilder {
             pres_order: VecDeque::new(),
             refs: 0,
             waiting: BinaryHeap::new(),
+            searches: Vec::new(),
             last_rap: None,
             cut: Vec::new(),
             reorder: None,
@@ -730,6 +734,7 @@ impl EntryBuilder {
         self.max_pts = None;
         self.last_rap = None;
         self.waiting.clear();
+        self.searches.clear();
     }
 
     /// Entrées résolues jusqu'ici (rang de la prochaine).
@@ -750,6 +755,7 @@ impl EntryBuilder {
             + self.closed.capacity() * 4
             + self.pres_order.capacity() * 4
             + self.waiting.capacity() * 16
+            + self.searches.capacity() * std::mem::size_of::<(u32, RecoverySearch)>()
     }
 
     /// Résout l'échantillon suivant (`decode_idx = resolved()`), de détail `sample` (drapeaux de
@@ -791,7 +797,19 @@ impl EntryBuilder {
                 rc.r = Some(d);
             }
         }
+        self.search_by_poc(d, &meta);
         let recovery = match meta.rap {
+            RapClass::PocRecovery { .. } => RecoverySearch::of(&meta).map(|mut search| {
+                let r = search.see(d, meta.reference, meta.poc);
+                if r.is_none() {
+                    self.searches.push((d, search));
+                }
+                Recovery {
+                    capped: search.capped(),
+                    r,
+                    forced: None,
+                }
+            }),
             RapClass::Recovery { frame_cnt, .. } => {
                 let cnt = frame_cnt.min(MAX_RECOVERY_FRAMES);
                 let r = (cnt == 0).then_some(d);
@@ -846,6 +864,23 @@ impl EntryBuilder {
             }
             self.close_segment(d + 1);
         }
+    }
+
+    /// Points de reprise HEVC en attente : R cherchée dans l'image `d`. Ceux déjà publiés (coupés
+    /// au plafond) sont oubliés : au plus un par entrée en attente.
+    fn search_by_poc(&mut self, d: u32, meta: &AuMeta) {
+        let (base, pending) = (self.base, &mut self.pending);
+        self.searches.retain_mut(|(rap, search)| {
+            let Some(rc) = rap
+                .checked_sub(base)
+                .and_then(|k| pending.get_mut(k as usize))
+                .and_then(|p| p.recovery.as_mut())
+            else {
+                return false;
+            };
+            rc.r = search.see(d, meta.reference, meta.poc);
+            rc.r.is_none()
+        });
     }
 
     /// Ferme le segment ouvert à `end` (exclu) : rangs de présentation de ses images.
@@ -1229,7 +1264,8 @@ mod tests {
             e[4].rap,
             RapKind::Recovery {
                 pres_span: 0,
-                broken_link: false
+                broken_link: false,
+                exact: true
             }
         );
     }
@@ -1255,7 +1291,8 @@ mod tests {
             e[0].rap,
             RapKind::Recovery {
                 pres_span: 2,
-                broken_link: false
+                broken_link: false,
+                exact: true
             }
         );
     }

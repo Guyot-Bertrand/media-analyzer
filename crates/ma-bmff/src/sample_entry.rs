@@ -3,10 +3,13 @@
 //! `QuickTime`, `dac3`, `dec3`), configuration Dolby Vision (`dvcC`, `dvvC`) ; champs déclarés comparés au flux par M8c : dimensions, `pasp`,
 //! `colr` d'une entrée visuelle, `btrt`, débits de l'`esds`.
 
-use ma_core::hdr::DoviConfig;
+use ma_core::hdr::{ContentLight, DoviConfig, Mastering};
 use ma_core::{Param, Severity};
 
-use crate::config::{CodecConfig, EsInfo, parse_avcc, parse_dovi_config, parse_esds, parse_hvcc};
+use crate::config::{
+    CodecConfig, EsInfo, parse_avcc, parse_clli, parse_dovi_config, parse_esds, parse_hvcc,
+    parse_mdcv,
+};
 use crate::cursor::{Cur, read_head, read_payload};
 use crate::finding::{Finding, SubFamily};
 use crate::header::FourCc;
@@ -86,6 +89,9 @@ pub struct SampleEntry {
     /// son format : `hvc1` ou `avc1` pour une couche de base compatible, `dvh1`, `dvhe`, `dva1` ou
     /// `dvav` sinon.
     pub dovi: Option<DoviConfig>,
+    /// `mdcv` et `clli` d'une entrée visuelle ; `None` si la boîte manque ou est coupée.
+    pub mastering: Option<Mastering>,
+    pub content_light: Option<ContentLight>,
     /// `btrt` fille de l'entrée.
     pub btrt: Option<Btrt>,
     /// `(maxBitrate, avgBitrate)` du `DecoderConfigDescriptor` de l'`esds`.
@@ -295,6 +301,8 @@ pub(crate) fn parse_entry(
     }
     let esds = config_offset.filter(|_| matches!(&original, b"mp4v" | b"mp4a"));
     let (visual, btrt, decl) = declared(src, tree, node, esds)?;
+    let hdr = visual.map(|_| hdr_config(src, tree, node)).transpose()?;
+    let (dovi, mastering, content_light) = hdr.unwrap_or_default();
     Ok(SampleEntry {
         format,
         original,
@@ -304,27 +312,31 @@ pub(crate) fn parse_entry(
         config_offset,
         pcm_frame_bytes: pcm_frame_bytes(original, &audio),
         visual,
-        dovi: match visual {
-            Some(_) => dovi_config(src, tree, node)?,
-            None => None,
-        },
+        dovi,
+        mastering,
+        content_light,
         btrt,
         esds_rates,
         decl,
     })
 }
 
-/// Configuration Dolby Vision (`dvcC`, à défaut `dvvC`) de l'entrée `node`.
-fn dovi_config(
-    src: &dyn ByteSource,
-    tree: &BoxTree,
-    node: u32,
-) -> Result<Option<DoviConfig>, ReadError> {
-    let found = child(tree, node, *b"dvcC").or_else(|| child(tree, node, *b"dvvC"));
-    Ok(match found {
-        Some(c) => parse_dovi_config(&read_head(src, tree, c, 5)?),
-        None => None,
-    })
+/// Dolby Vision, volume de mastering, niveaux de lumière.
+type HdrConfig = (Option<DoviConfig>, Option<Mastering>, Option<ContentLight>);
+
+/// Configuration Dolby Vision (`dvcC`, à défaut `dvvC`), `mdcv` et `clli` de l'entrée `node`.
+fn hdr_config(src: &dyn ByteSource, tree: &BoxTree, node: u32) -> Result<HdrConfig, ReadError> {
+    // Boîte absente : corps vide, qu'aucune lecture n'accepte.
+    let body = |found: Option<u32>, n| match found {
+        Some(c) => read_head(src, tree, c, n),
+        None => Ok(Vec::new()),
+    };
+    let dovi = child(tree, node, *b"dvcC").or_else(|| child(tree, node, *b"dvvC"));
+    Ok((
+        parse_dovi_config(&body(dovi, 5)?),
+        parse_mdcv(&body(child(tree, node, *b"mdcv"), 24)?),
+        parse_clli(&body(child(tree, node, *b"clli"), 4)?),
+    ))
 }
 
 /// Champs déclarés de l'entrée `node` : [`VisualInfo`] (entrée visuelle), `btrt`, offsets de

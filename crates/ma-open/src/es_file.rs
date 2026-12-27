@@ -65,8 +65,8 @@ use ma_core::{
     PictureType, Progress, PtsOrder, Severity, Signal,
 };
 use ma_es::{
-    AuBoundary, AuFramer, EsEvent, Field, FramerOptions, NalLeading, ParamSet, RapClass,
-    SyntaxLevel, rap_kind,
+    AuBoundary, AuEnds, AuFramer, EsEvent, Field, FramerOptions, NalLeading, ParamSet, Poc,
+    RapClass, RecoverySearch, SyntaxLevel, rap_kind,
 };
 use ma_io::{BlockCache, CacheConfig, IoError, ReadAt, Source, SourceHealth};
 use ma_store::{
@@ -99,8 +99,6 @@ const READ_BLOCK: usize = 1 << 20;
 const PUSH_BLOCK: usize = 512;
 /// Entrées en attente au plus (un `Recovery` non résolu retient les suivantes).
 const MAX_PENDING: usize = 4096;
-/// `recovery_frame_cnt` pris en compte au plus.
-const MAX_RECOVERY_FRAMES: u32 = 256;
 pub(crate) const PANICKED: IoError = IoError::InvalidData(IoError::INDEX_PANIC);
 const OUT_OF_INDEX: &str = "au-out-of-index";
 pub(crate) const AU_TOO_LARGE: &str = "es-au-too-large";
@@ -119,6 +117,8 @@ const PARAM_BITS: [ParamSet; 8] = [
     ParamSet::GOP_HEADER,
 ];
 const FLAG_CAPTIONS: u8 = 1;
+const FLAG_END_OF_SEQ: u8 = 2;
+const FLAG_END_OF_STREAM: u8 = 4;
 
 /// Détail d'une entrée d'ES brut (une AU, ou une paire de champs). Ni PTS ni DTS : voir la
 /// documentation du module.
@@ -137,6 +137,8 @@ pub struct EsAuInfo {
     pub fields: u8,
     /// Sous-titres CEA-608/708 présents (`AuMeta::captions`, d'un des champs).
     pub captions: bool,
+    /// Fins de séquence et de flux (`AuMeta::ends`, d'un des champs).
+    pub ends: AuEnds,
 }
 
 impl EsAuInfo {
@@ -150,7 +152,14 @@ impl EsAuInfo {
             .enumerate()
             .filter(|(_, p)| self.params.contains(**p))
             .fold(0u8, |acc, (i, _)| acc | (1 << i));
-        let flags = if self.captions { FLAG_CAPTIONS } else { 0 };
+        let flags = [
+            (self.captions, FLAG_CAPTIONS),
+            (self.ends.end_of_seq, FLAG_END_OF_SEQ),
+            (self.ends.end_of_stream, FLAG_END_OF_STREAM),
+        ]
+        .into_iter()
+        .filter(|&(on, _)| on)
+        .fold(0, |acc, (_, bit)| acc | bit);
         out.extend_from_slice(&[params, self.nal_type, self.fields, flags]);
     }
 
@@ -177,6 +186,10 @@ impl EsAuInfo {
             nal_type,
             fields,
             captions: flags & FLAG_CAPTIONS != 0,
+            ends: AuEnds {
+                end_of_seq: flags & FLAG_END_OF_SEQ != 0,
+                end_of_stream: flags & FLAG_END_OF_STREAM != 0,
+            },
         })
     }
 }
@@ -186,27 +199,19 @@ impl EsAuInfo {
 /// Point de reprise en attente de son image R.
 #[derive(Debug, Clone, Copy)]
 struct Recovery {
-    frame_cnt: u32,
-    /// `recovery_frame_cnt` au-delà du plafond : fenêtre non résolue (`pres_span = u32::MAX`).
-    capped: bool,
+    /// Recherche de R ; `capped` : fenêtre non résolue (`pres_span = u32::MAX`).
+    search: RecoverySearch,
     /// Coupé sans R (fin de flux ou plafond de l'attente) : fenêtre non résolue aussi.
     forced: bool,
-    /// AU de référence vues dans [RAP, AU courante).
-    refs: u32,
     /// `R − RAP` (ordre de décodage), une fois R vue.
     span: Option<u32>,
 }
 
 impl Recovery {
     /// Prend en compte l'AU à `offset` AU du RAP.
-    fn see(&mut self, offset: u32, reference: bool) {
-        if self.span.is_some() {
-            return;
-        }
-        if self.refs == self.frame_cnt {
-            self.span = Some(offset);
-        } else {
-            self.refs += u32::from(reference);
+    fn see(&mut self, offset: u32, reference: bool, poc: Option<Poc>) {
+        if self.span.is_none() {
+            self.span = self.search.see(offset, reference, poc);
         }
     }
 }
@@ -343,7 +348,8 @@ impl EsBuilder {
         // Seuls les points de reprise non résolus avancent (au plus un par entrée en attente).
         for &pos in &self.unresolved {
             if let Some(rc) = self.pending.get_mut(pos).and_then(|p| p.recovery.as_mut()) {
-                rc.see(u32::try_from(index - pos).unwrap_or(u32::MAX), reference);
+                let offset = u32::try_from(index - pos).unwrap_or(u32::MAX);
+                rc.see(offset, reference, meta.poc);
             }
         }
         let pending = &self.pending;
@@ -353,25 +359,22 @@ impl EsBuilder {
                 .and_then(|p| p.recovery)
                 .is_some_and(|rc| rc.span.is_none())
         });
-        let recovery = match meta.rap {
-            RapClass::Recovery { frame_cnt, .. } => {
-                let mut rc = Recovery {
-                    frame_cnt: frame_cnt.min(MAX_RECOVERY_FRAMES),
-                    capped: frame_cnt > MAX_RECOVERY_FRAMES,
-                    forced: false,
-                    refs: 0,
-                    span: None,
-                };
-                rc.see(0, reference);
-                Some(rc)
-            }
-            _ => None,
-        };
+        let recovery = RecoverySearch::of(&meta).map(|search| {
+            let mut rc = Recovery {
+                search,
+                forced: false,
+                span: None,
+            };
+            rc.see(0, reference, meta.poc);
+            rc
+        });
         let mut params = meta.params;
         let mut captions = meta.captions;
+        let mut ends = meta.ends;
         if let Some(s) = second {
             params.insert(s.meta.params);
             captions |= s.meta.captions;
+            ends = ends.or(s.meta.ends);
         }
         let leading = self.leading(first);
         if recovery.is_some_and(|rc| rc.span.is_none()) {
@@ -389,6 +392,7 @@ impl EsBuilder {
                 nal_type: meta.first_vcl_type,
                 fields: 1 + u8::from(second.is_some()),
                 captions,
+                ends,
             },
             picture: meta.picture,
             rap: meta.rap,
@@ -430,7 +434,7 @@ impl EsBuilder {
         };
         for (d, p) in (self.base..).zip(self.pending.drain(..k)) {
             let span = p.recovery.map_or(0, |rc| {
-                if rc.capped || rc.forced {
+                if rc.search.capped() || rc.forced {
                     u32::MAX
                 } else {
                     rc.span.unwrap_or(0)
@@ -1541,7 +1545,8 @@ mod tests {
             e[0].rap,
             RapKind::Recovery {
                 pres_span: 3,
-                broken_link: false
+                broken_link: false,
+                exact: true
             }
         );
         assert_eq!(e.len(), 4);
@@ -1560,7 +1565,8 @@ mod tests {
             e[0].rap,
             RapKind::Recovery {
                 pres_span: 0,
-                broken_link: false
+                broken_link: false,
+                exact: true
             }
         );
         // Sans R à la fin du flux : fenêtre non résolue.
@@ -1582,7 +1588,8 @@ mod tests {
             e[0].rap,
             RapKind::Recovery {
                 pres_span: u32::MAX,
-                broken_link: false
+                broken_link: false,
+                exact: true
             }
         );
     }
@@ -1602,7 +1609,8 @@ mod tests {
             e[0].rap,
             RapKind::Recovery {
                 pres_span: u32::MAX,
-                broken_link: true
+                broken_link: true,
+                exact: true
             }
         );
     }
@@ -1628,7 +1636,8 @@ mod tests {
                         batch.entries[0].rap,
                         RapKind::Recovery {
                             pres_span: u32::MAX,
-                            broken_link: false
+                            broken_link: false,
+                            exact: true
                         }
                     );
                 }
@@ -1660,7 +1669,8 @@ mod tests {
             batch.entries[0].rap,
             RapKind::Recovery {
                 pres_span: u32::MAX,
-                broken_link: false
+                broken_link: false,
+                exact: true
             }
         );
         assert_eq!(b.cut, []);
@@ -1715,6 +1725,7 @@ mod tests {
         let mut params = ParamSet::EMPTY;
         for p in PARAM_BITS {
             params.insert(p);
+            let end_of_seq = p == ParamSet::SPS;
             let info = EsAuInfo {
                 start: 1 << 40,
                 end: (1 << 40) + 77,
@@ -1723,6 +1734,10 @@ mod tests {
                 nal_type: 5,
                 fields: 2,
                 captions: true,
+                ends: AuEnds {
+                    end_of_seq,
+                    end_of_stream: !end_of_seq,
+                },
             };
             let mut row = Vec::new();
             info.to_bytes(&mut row);

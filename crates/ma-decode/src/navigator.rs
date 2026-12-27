@@ -20,8 +20,7 @@ use crate::decoder::EventQueue;
 use crate::{
     AuReadError, AuSource, Codec, ColorMatrix, ColorSpec, DecodeError, DecodeErrorKind,
     DecodeEvent, DecodeMode, DecodedFrame, Decoder, DecoderFactory, DecoderStats, FrameEntry,
-    ModePref, NotDecodable, PtsOrder, RapKind, Received, Rect, Size, Viewport, ViewportError,
-    start_for,
+    ModePref, NotDecodable, PtsOrder, Received, Rect, Size, Viewport, ViewportError, start_for,
 };
 
 /// Côté minimal de la sortie du viewport de sondage : le traitement vidéo VA-API (VPP) refuse les
@@ -624,7 +623,7 @@ impl Navigator {
             return Err(FrameError::OutOfRange { pres_idx: 0, len });
         }
         let first_rap = (0..len)
-            .find(|&d| self.src.entry(d).is_some_and(|e| e.rap != RapKind::None))
+            .find(|&d| self.src.entry(d).is_some_and(|e| e.rap.is_start()))
             .ok_or(not_decodable(NotDecodable::BeforeFirstRap))?;
         let decodable = |d: u32| {
             start_for(&*self.src, d).ok()?;
@@ -635,7 +634,7 @@ impl Navigator {
             .ok_or(not_decodable(NotDecodable::LeadingOfFirstRap))?;
         let next_raps = (first.decode_idx + 1..len)
             .filter_map(decodable)
-            .filter(|e| e.rap != RapKind::None);
+            .filter(|e| e.rap.is_start());
         Ok(std::iter::once(first)
             .chain(next_raps)
             .take(PROBE_ATTEMPTS)
@@ -968,7 +967,7 @@ impl Navigator {
         s.colors.insert(entry.pts, self.colors.au(&self.buf));
         self.aus_sent += 1;
         s.next += 1;
-        if entry.rap != RapKind::None {
+        if entry.rap.is_start() {
             s.after_corrupt = false;
         }
         s.sent(entry.pts);
@@ -1551,6 +1550,7 @@ mod tests {
             vec![entry(crate::RapKind::Recovery {
                 pres_span: 4,
                 broken_link: false,
+                exact: true,
             })],
         );
         assert!(matches!(
@@ -1675,8 +1675,8 @@ mod tests {
         // RAP 20, nouvelle taille à partir de l'image 25 (pas un RAP).
         let src = FakeSource::closed_gops(4, 10, 0).with_size_change(25, SMALL);
         let rap_of = |p: u32| src.entry(src.decode_idx_of(p).unwrap()).unwrap().rap;
-        assert_ne!(rap_of(20), RapKind::None);
-        assert_eq!(rap_of(25), RapKind::None);
+        assert_ne!(rap_of(20), crate::RapKind::None);
+        assert_eq!(rap_of(25), crate::RapKind::None);
         let mut nav = nav_with(FakeFactory {
             size: HD,
             ..FakeFactory::new(&src)

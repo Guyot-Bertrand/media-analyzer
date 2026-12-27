@@ -64,7 +64,8 @@ pub use source::{TsAuSource, io_read_error, store_read_error};
 pub use structure::{EsInfo, Program, StructureBuilder, TsStructure};
 pub use syntax::{BytePos, MAX_PENDING_EVENTS, SyntaxEvents};
 pub use tables::{
-    AudioKind, Descriptor, Pat, Pmt, PmtStream, Sdt, SdtService, StreamKind, dovi_descriptor,
-    dvb_string, is_id3, parse_pat, parse_pmt, parse_sdt, stream_kind,
+    AudioKind, Descriptor, Pat, Pmt, PmtStream, Sdt, SdtService, StreamKind, avc_descriptor,
+    dovi_descriptor, dvb_string, hevc_descriptor, is_id3, parse_pat, parse_pmt, parse_sdt,
+    stream_kind, video_descriptors,
 };
 pub use tracks::{MARGIN_TICKS, MAX_SEGMENTS_PER_TRACK, stream_unit};

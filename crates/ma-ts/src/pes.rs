@@ -134,6 +134,8 @@ pub struct PesStart {
     /// Offset du paquet TS qui porte le début du PES (`PUSI`).
     pub packet_offset: u64,
     pub packet_index: u64,
+    /// `random_access_indicator` de ce paquet (faux sans champ d'adaptation).
+    pub random_access: bool,
 }
 
 /// Octets d'ES d'un paquet.
@@ -184,7 +186,7 @@ pub struct PesAssembler {
     scrambled_reported: bool,
     header: Vec<u8>,
     /// Paquet qui porte le début du PES en cours d'en-tête : (offset, index).
-    header_packet: (u64, u64),
+    header_packet: (u64, u64, bool),
     /// Le PES ouvert avant la dernière jonction ([`PesAssembler::junction`]) a pu perdre sa fin :
     /// c'est le cas si le 1er paquet à charge utile qui suit le continue.
     cut: bool,
@@ -202,7 +204,7 @@ impl PesAssembler {
             loss_packet: None,
             scrambled_reported: false,
             header: Vec::with_capacity(MAX_PES_HEADER + 184),
-            header_packet: (0, 0),
+            header_packet: (0, 0, false),
             cut: false,
         }
     }
@@ -335,7 +337,8 @@ impl PesAssembler {
             }
             self.header.clear();
             self.header.extend_from_slice(payload);
-            self.header_packet = (pkt.offset, pkt.index);
+            let random_access = pkt.packet.adaptation.is_some_and(|a| a.random_access);
+            self.header_packet = (pkt.offset, pkt.index, random_access);
             self.phase = Phase::Header;
             return self.decode_header(pkt, 0, sink);
         }
@@ -382,7 +385,7 @@ impl PesAssembler {
         let es_len = self.header.len().saturating_sub(parsed.header_len);
         let payload = pkt.packet.payload;
         let data = payload.get(payload.len().checked_sub(es_len)?..)?;
-        let (offset, index) = self.header_packet;
+        let (offset, index, random_access) = self.header_packet;
         self.phase = Phase::Data;
         self.header.clear();
         // Ancrage au paquet du PUSI si l'en-tête a commencé dans un paquet précédent.
@@ -398,6 +401,7 @@ impl PesAssembler {
                 dts: parsed.dts,
                 packet_offset: offset,
                 packet_index: index,
+                random_access,
             }),
             gap_before: std::mem::take(&mut self.gap),
             loss_packet: self.loss_packet.take(),
@@ -539,7 +543,8 @@ mod tests {
                 pts: Some(900),
                 dts: Some(800),
                 packet_offset: 0,
-                packet_index: 0
+                packet_index: 0,
+                random_access: false
             })
         );
         assert_eq!(
@@ -603,7 +608,8 @@ mod tests {
                 pts: Some(4242),
                 dts: Some(4000),
                 packet_offset: 1000,
-                packet_index: 7
+                packet_index: 7,
+                random_access: false
             })
         );
         let sp2 = ScannedPacket {

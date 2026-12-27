@@ -82,6 +82,28 @@ fn recovery(cnt: i32) -> Vec<u8> {
     w.finish()
 }
 
+#[test]
+fn recovery_point_keeps_its_flags() {
+    for (exact, broken) in [(false, true), (true, false)] {
+        let mut w = ma_bits::BitWriter::new();
+        w.se(4);
+        w.u(1, u64::from(exact));
+        w.u(1, u64::from(broken));
+        // Le 1er message décide, même si le suivant diffère.
+        let nal = prefix(&[(6, w.finish()), (6, recovery(5))]);
+        let (p, _) = read(&Context::new(), &nal);
+        let i = info(&p);
+        assert_eq!(
+            (
+                i.recovery_poc_cnt,
+                i.recovery_exact_match,
+                i.recovery_broken_link
+            ),
+            (Some(4), exact, broken)
+        );
+    }
+}
+
 /// Charge T.35 « GA94 » des tests de `ma-es` (sous-titres CEA-708).
 fn ga94() -> Vec<u8> {
     let mut v = vec![0xB5, 0x00, 0x31];
@@ -151,6 +173,7 @@ fn sei_recovery_point() {
         SeiInfo {
             messages: 3,
             recovery_poc_cnt: Some(-3),
+            recovery_exact_match: true,
             captions: true,
             ..SeiInfo::default()
         }
@@ -658,6 +681,7 @@ fn truncated_sei_faults() {
             SeiInfo {
                 messages: 2,
                 recovery_poc_cnt: Some(1),
+                recovery_exact_match: true,
                 ..SeiInfo::default()
             },
             "{ty}"

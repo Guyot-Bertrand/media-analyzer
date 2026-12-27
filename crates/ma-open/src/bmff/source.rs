@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ma_core::{AuReadError, AuSource, Codec, FrameEntry, PtsOrder};
+use ma_es::ContainerHdr;
 use ma_io::{BlockCache, IoError, ReadAt, Source, SourceHealth};
 use ma_store::{ReadLane, StoreError};
 use ma_ts::{MAX_AU_BYTES, io_read_error, store_read_error};
@@ -70,6 +71,14 @@ impl BmffAuSource {
             .map(|e| e.config_offset)
             .collect();
         offsets.into_iter()
+    }
+
+    /// Métadonnées HDR et Dolby Vision que déclare l'entrée d'échantillon de `s`.
+    pub(crate) fn container_hdr(&self, s: &BmffSample) -> ContainerHdr {
+        self.conf_for(s.entry())
+            .entry(s.entry())
+            .map(|e| e.hdr.clone())
+            .unwrap_or_default()
     }
 
     /// Configuration qui connaît l'entrée `index` : celle de la source, sinon celle de l'index

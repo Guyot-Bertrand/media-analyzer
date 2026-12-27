@@ -21,20 +21,34 @@ pub enum RapKind {
     Idr,
     Cra,
     Bla,
-    /// Point de reprise (SEI « recovery point » H.264, par exemple).
+    /// Point de reprise (SEI « recovery point » H.264 ou HEVC).
     ///
     /// `pres_span` : nombre d'images, en ordre de présentation à partir du RAP, qui ne sont pas
-    /// encore correctes ; la source le calcule à partir de `recovery_frame_cnt` (Tâche 10).
+    /// encore correctes ; la source le calcule à partir de `recovery_frame_cnt` ou `recovery_poc_cnt`.
     ///
     /// `broken_link` : `broken_link_flag` du SEI (les images précédant le point dans l'ordre de
     /// décodage ne sont pas reconstructibles ; la navigation en tire parti, Tâche 2).
+    ///
+    /// `exact` : `exact_match_flag` du SEI HEVC. À 0, les images que donne un décodage commencé ici
+    /// ne sont qu'approchées, même après la fenêtre (H.265 §D.3.8) : le point est relevé mais n'est
+    /// jamais un départ ([`RapKind::is_start`]). H.264 : vrai, le drapeau n'est pas consulté.
     Recovery {
         pres_span: u32,
         broken_link: bool,
+        exact: bool,
     },
     Intra {
         closed_gop: bool,
     },
+}
+
+impl RapKind {
+    /// Un décodage peut commencer à ce point et rendre des images identiques à celles d'un décodage
+    /// continu (après sa fenêtre, pour un point de reprise).
+    #[must_use]
+    pub fn is_start(self) -> bool {
+        !matches!(self, RapKind::None | RapKind::Recovery { exact: false, .. })
+    }
 }
 
 /// Image précédant son RAP en ordre de présentation.

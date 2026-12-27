@@ -24,7 +24,7 @@ fn rap_at_or_before(src: &dyn AuSource, from: u32, codec: Codec) -> Option<Frame
         .rev()
         .take_while(|&i| src.codec_at(i) == codec)
         .filter_map(|i| src.entry(i))
-        .find(|e| e.rap != RapKind::None)
+        .find(|e| e.rap.is_start())
 }
 
 /// `decode_idx` à partir duquel décoder pour obtenir l'image `decode_idx`.
@@ -33,7 +33,8 @@ fn rap_at_or_before(src: &dyn AuSource, from: u32, codec: Codec) -> Option<Frame
 /// (RASL, B précédant un I de GOP ouvert), ou si elle précède la fin de l'intervalle de reprise
 /// d'un `Recovery { pres_span }`, on part du RAP précédent. Exception : une cible `Skippable` dont le
 /// RAP le plus proche est un `Bla` (lien rompu) n'est pas décodable : le RAP précédent a été
-/// remplacé par un raccordement. Un changement de codec ([`AuSource::codec_at`]) vaut un début de
+/// remplacé par un raccordement. Un point de reprise HEVC approché ([`RapKind::is_start`] faux)
+/// n'est pas un RAP ici, comme dans tout ce module. Un changement de codec ([`AuSource::codec_at`]) vaut un début de
 /// source : aucun départ avant lui.
 ///
 /// # Errors
@@ -90,7 +91,7 @@ pub fn start_for(src: &dyn AuSource, decode_idx: u32) -> Result<u32, NotDecodabl
 
 /// `decode_idx` du premier RAP (ordre de décodage) ; aucune image avant lui n'est décodable.
 fn first_rap(src: &dyn AuSource) -> Option<u32> {
-    (0..src.len()).find(|&d| src.entry(d).is_some_and(|e| e.rap != RapKind::None))
+    (0..src.len()).find(|&d| src.entry(d).is_some_and(|e| e.rap.is_start()))
 }
 
 /// Image `pres_idx` décodable ([`start_for`] l'accepte), sachant le premier RAP `rap` : une image
@@ -142,7 +143,7 @@ fn rap_at_or_before_within(
             break;
         }
         if let Some(e) = entry_within(src, i, budget)?
-            && e.rap != RapKind::None
+            && e.rap.is_start()
         {
             return Ok(Some(e));
         }
@@ -219,7 +220,7 @@ pub fn start_for_within(
 /// `Exhausted` si le budget s'épuise avant la réponse.
 pub fn first_rap_within(src: &dyn AuSource, budget: &mut u32) -> Result<Option<u32>, Exhausted> {
     for d in 0..src.len() {
-        if entry_within(src, d, budget)?.is_some_and(|e| e.rap != RapKind::None) {
+        if entry_within(src, d, budget)?.is_some_and(|e| e.rap.is_start()) {
             return Ok(Some(d));
         }
     }
@@ -390,6 +391,7 @@ mod tests {
                 rap: RapKind::Recovery {
                     pres_span: 2,
                     broken_link: false,
+                    exact: true,
                 },
                 leading: Leading::None,
             }],
@@ -461,6 +463,7 @@ mod tests {
                     RapKind::Recovery {
                         pres_span,
                         broken_link,
+                        exact: true,
                     },
                 ),
             ],
@@ -499,6 +502,31 @@ mod tests {
     fn unresolved_recovery_is_never_a_start() {
         let s = recovery_at_25(u32::MAX, false);
         assert_eq!(start_for(&s, 60), Ok(0));
+    }
+
+    /// Point approché : ni départ, ni refus de sa fenêtre à liaison rompue ; seul dans la source,
+    /// aucune image n'est décodable et la recherche ne parcourt la source qu'une fois.
+    #[ma_trace::covers("SYN.HEVC.RECOVERY.01")]
+    #[test]
+    fn approximate_recovery_is_never_a_start() {
+        let approx = |broken_link| RapKind::Recovery {
+            pres_span: 24,
+            broken_link,
+            exact: false,
+        };
+        let s = FakeSource::with_raps(
+            100,
+            &[(0, RapKind::Idr), (25, approx(false)), (50, approx(true))],
+        );
+        for d in 0..100 {
+            assert_eq!(start_for(&s, d), Ok(0));
+            assert_eq!(start_for_within(&s, d, &mut u32::MAX.clone()), Some(Ok(0)));
+        }
+        let s = FakeSource::with_raps(100, &[(25, approx(false))]);
+        assert_eq!(start_for(&s, 60), Err(NotDecodable::BeforeFirstRap));
+        assert_eq!((first_decodable(&s), last_decodable(&s)), (None, None));
+        let mut budget = 100;
+        assert_eq!(first_rap_within(&s, &mut budget), Ok(None));
     }
 
     /// Image décodable de plus petit (ou plus grand) `pres_idx`, par la définition : `start_for`

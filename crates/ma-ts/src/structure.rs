@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use ma_core::descriptors::VideoDescriptors;
 use ma_core::{Family, Message, MessageSink, Param, Severity};
 
 use crate::messages::{PMT_CHANGED, PSI_CRC, PSI_INVALID, PSI_SECTION_MISSING};
@@ -10,6 +11,7 @@ use crate::psi::{Section, SectionAssembler};
 use crate::scan::ScannedPacket;
 use crate::tables::{
     Pat, Pmt, Sdt, SdtService, StreamKind, is_id3, parse_pat, parse_pmt, parse_sdt, stream_kind,
+    video_descriptors,
 };
 
 const PID_PAT: u16 = 0x0000;
@@ -34,6 +36,8 @@ pub struct EsInfo {
     /// Métadonnées temporisées ID3 (HLS) : `stream_type` 0x15 et `metadata_descriptor` de
     /// format `ID3 ` ; ses PES sont des événements (`SEG.EVENT.01`).
     pub id3: bool,
+    /// Descripteurs vidéo de la dernière PMT du programme.
+    pub video: VideoDescriptors,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -384,6 +388,7 @@ impl StructureBuilder {
                                 carries_pcr: pcr_pid == Some(s.pid),
                                 analysed: matches!(kind, StreamKind::Video(Some(_))),
                                 id3: is_id3(s.stream_type, &s.descriptors),
+                                video: video_descriptors(s.stream_type, &s.descriptors),
                             }
                         })
                         .collect()

@@ -873,7 +873,7 @@ fn rap_name(r: RapClass) -> Option<&'static str> {
         RapClass::Cra => Some("CRA"),
         RapClass::Bla => Some("BLA"),
         RapClass::Intra { .. } => Some("I"),
-        RapClass::None | RapClass::Recovery { .. } => None,
+        RapClass::None | RapClass::Recovery { .. } | RapClass::PocRecovery { .. } => None,
     }
 }
 

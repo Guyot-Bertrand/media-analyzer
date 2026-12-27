@@ -587,7 +587,8 @@ fn intra_refresh_es_has_recovery_points_on_p_pictures() {
             src.entry(d).unwrap().rap,
             RapKind::Recovery {
                 pres_span: 24,
-                broken_link: false
+                broken_link: false,
+                exact: true
             },
             "AU {d}"
         );

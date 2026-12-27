@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ma_bits::{End, UnitTree, Value, rbsp};
+use ma_core::facts::{FactId, FactUnit, HdrNature};
 use ma_core::{
     AuSource, BlockRun, Chroma, Codec, Family, Interp, Label, ParamKind, PicStructure, PictureType,
     PixelRect, PtsOrder, RapKind, Ratio, Scan, SeqInfo, SliceArea, SliceShape,
@@ -21,6 +22,9 @@ use ma_open::{
 use ma_store::{
     MessageFilter, PageFrom, ReadLane, RunKind, RunStatus, Store, StoreError, StoreOptions,
     Workspace, WriterHold,
+};
+use ma_testkit::bmff::{
+    BoxBuf, Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, build, es_samples,
 };
 use ma_testkit::{
     annexb_units, corpus_file, corpus_file_if_present, ffprobe_video_stream, parse_trace,
@@ -3273,4 +3277,171 @@ fn cropped_size_only_when_cropping() {
             .collect();
         assert_eq!(found, Vec::from_iter(expected), "{name}");
     }
+}
+
+/// MP4 d'une piste HEVC de 25 images par seconde, dans l'entrée `entry`.
+fn hevc_mp4(entry: SampleEntrySpec, samples: Vec<SampleSpec>) -> Vec<u8> {
+    build(&Mp4Spec {
+        ftyp: Some((*b"isom", vec![*b"isom", *b"hvc1"])),
+        movie_timescale: 1000,
+        tracks: vec![TrackSpec {
+            track_id: 1,
+            handler: *b"vide",
+            timescale: 90_000,
+            language: *b"und",
+            entries: vec![entry],
+            samples,
+            edits: Vec::new(),
+            length_size: 4,
+        }],
+        layout: Layout::MoovFirst,
+        co64: false,
+        stz2: false,
+        emsg: Vec::new(),
+        pssh: Vec::new(),
+    })
+}
+
+/// Métadonnées HDR d'un MP4 : une vidéo PQ dont les images ne portent aucun SEI est HDR10 si son
+/// `hvcC` ou ses boîtes `mdcv` et `clli` le disent, Dolby Vision si sa boîte `dvcC` le dit.
+#[ma_trace::covers("SHEET.HDR.01", "SHEET.FACT.01")]
+#[test]
+fn mp4_container_hdr_reaches_the_facts() {
+    let dir = tempfile::tempdir().unwrap();
+    let es = ma_testkit::ffmpeg_es(&corpus_file("hevc_pq_bare"));
+    let (config, samples) = es_samples(&es, Codec::Hevc, 4, 3600);
+    let facts = |config: Vec<u8>, extra: Vec<(&[u8; 4], Vec<u8>)>| {
+        let entry = SampleEntrySpec::With {
+            inner: Box::new(SampleEntrySpec::Hvc {
+                config,
+                width: 1280,
+                height: 720,
+            }),
+            extra: extra
+                .into_iter()
+                .map(|(kind, body)| {
+                    let mut b = BoxBuf::new(*kind);
+                    b.bytes(&body);
+                    b.finish()
+                })
+                .collect(),
+        };
+        let path = write_temp(&dir, "hdr.mp4", &hevc_mp4(entry, samples.clone()));
+        let (m, syn) = opened_path(&path, Duration::from_secs(60));
+        let f = syn.facts(0, &|| false).unwrap().unwrap();
+        m.close();
+        let light = f.content_light.map(|c| (c.max_cll, c.max_fall));
+        let source = f.source(FactId::ContentLight).map(|s| s.unit);
+        assert_eq!(f.random_access, None);
+        (f.hdr.unwrap(), f.mastering.is_some(), light, source)
+    };
+    assert_eq!(
+        facts(config.clone(), vec![]),
+        (HdrNature::Pq, false, None, None)
+    );
+    // Boîtes : volume de mastering (24 octets), niveaux de lumière.
+    let boxes = vec![(b"mdcv", vec![1; 24]), (b"clli", vec![1, 0xF4, 0, 200])];
+    let light = Some((500, 200));
+    assert_eq!(
+        facts(config.clone(), boxes.clone()),
+        (HdrNature::Hdr10, true, light, Some(FactUnit::Container))
+    );
+    // `hvcC` avec un tableau de SEI préfixes (niveaux de lumière) : avant les boîtes.
+    let sei = [39 << 1, 1, 144, 4, 3, 0xE8, 1, 0x90, 0x80];
+    let mut with_sei = config.clone();
+    with_sei[22] += 1;
+    with_sei.extend([0xA7, 0, 1, 0, u8::try_from(sei.len()).unwrap()]);
+    with_sei.extend(sei);
+    let light = Some((1000, 400));
+    assert_eq!(
+        facts(with_sei, boxes),
+        (HdrNature::Hdr10, true, light, Some(FactUnit::Sei(144)))
+    );
+    let dvcc = vec![1, 0, 8 << 1, 0x35, 0x10];
+    let dovi = HdrNature::DolbyVision { profile: Some(8) };
+    assert_eq!(facts(config, vec![(b"dvcC", dvcc)]).0, dovi);
+}
+
+/// TS : l'indicateur d'accès aléatoire de la 1re image et la configuration Dolby Vision de la PMT
+/// passent dans les faits ; une vidéo Dolby Vision déclarée en données privées (`stream_type`
+/// 0x06, sans couche de base compatible) est analysée en HEVC.
+#[ma_trace::covers("SHEET.FACT.01", "SYN.DOVI.01")]
+#[test]
+fn ts_declarations_reach_the_facts() {
+    use ma_ts::testutil::{descriptor, pmt, replace_psi};
+    let dir = tempfile::tempdir().unwrap();
+    let path = corpus_file("hevc_pq_bare");
+    let read = |path: &Path| {
+        let (m, syn) = opened_path(path, Duration::from_secs(60));
+        let f = syn.facts(0, &|| false).unwrap().unwrap();
+        let n = m.source(m.videos()[0].id).unwrap().len();
+        m.close();
+        (f.codec(), f.hdr.unwrap(), f.random_access, n)
+    };
+    let (codec, hdr, rai, n) = read(&path);
+    assert_eq!((codec, hdr, rai), (Codec::Hevc, HdrNature::Pq, Some(true)));
+    let st = TsAuSource::open(&path).unwrap().index().structure();
+    let p = &st.programs[0];
+    let pid = p.streams[0].pid;
+    let ts = std::fs::read(&path).unwrap();
+    let with = |stream_type, desc: &[u8]| {
+        let section = pmt(p.number, 1, pid, &[], &[(stream_type, pid, desc)]);
+        let data = replace_psi(&ts, p.pmt_pid, &[section]).unwrap();
+        read(&write_temp(&dir, "dovi.ts", &data))
+    };
+    let dovi = |profile| HdrNature::DolbyVision {
+        profile: Some(profile),
+    };
+    let config = |profile: u8, compat| descriptor(0xB0, &[1, 0, profile << 1, 0x35, compat]);
+    let want = |profile| (Codec::Hevc, dovi(profile), Some(true), n);
+    assert_eq!(with(0x24, &config(8, 0x1F)), want(8));
+    let private = [descriptor(0x05, b"DOVI"), config(5, 0x0F)].concat();
+    assert_eq!(with(0x06, &private), want(5));
+}
+
+/// Points de reprise HEVC d'un ES brut et d'un MP4 : même fenêtre (24 images) que celle du TS.
+#[ma_trace::covers("SYN.HEVC.RECOVERY.01")]
+#[test]
+fn hevc_recovery_in_es_and_mp4() {
+    let dir = tempfile::tempdir().unwrap();
+    let es = ma_testkit::ffmpeg_es(&corpus_file("hevc_recovery"));
+    let (config, samples) = es_samples(&es, Codec::Hevc, 4, 3600);
+    let entry = SampleEntrySpec::Hvc {
+        config,
+        width: 640,
+        height: 360,
+    };
+    let es_path = write_temp(&dir, "r.hevc", &es);
+    let mp4_path = write_temp(&dir, "r.mp4", &hevc_mp4(entry, samples));
+    for path in [es_path, mp4_path] {
+        let (m, _syn) = opened_path(&path, Duration::from_secs(60));
+        let au = m.source(m.videos()[0].id).unwrap();
+        assert_eq!(au.len(), 100);
+        let raps: Vec<(u32, RapKind)> = (0..100)
+            .map(|d| (d, au.entry(d).unwrap().rap))
+            .filter(|(_, r)| *r != RapKind::None)
+            .collect();
+        let recovery = RapKind::Recovery {
+            pres_span: 24,
+            broken_link: false,
+            exact: false,
+        };
+        assert_eq!(raps.len(), 4, "{}", path.display());
+        for (i, d) in [(1, 25), (2, 50), (3, 75)] {
+            assert_eq!(raps[i], (d, recovery), "{}", path.display());
+        }
+        m.close();
+    }
+}
+
+/// Fin de séquence d'un ES brut : celle de l'image qui la porte.
+#[test]
+fn es_ends_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let es = ma_testkit::ffmpeg_es(&corpus_file("h264_eos_middle"));
+    let (f, _syn) = es_file(&write_temp(&dir, "eos.h264", &es), Codec::H264);
+    let ends: Vec<u32> = (0..50)
+        .filter(|&d| f.index().au(d).unwrap().unwrap().ends.end_of_seq)
+        .collect();
+    assert_eq!(ends, [24]);
 }

@@ -89,6 +89,9 @@ fn apply(from: u32, d: i16) -> Option<u32> {
     from.checked_add_signed(i32::from(d))
 }
 
+/// Bit de l'étiquette d'un point de reprise approché (`exact` faux).
+const APPROX: u8 = 0x80;
+
 fn tag_of(e: &FrameEntry) -> u8 {
     let picture = match e.picture {
         PictureType::I => 0,
@@ -114,7 +117,8 @@ fn tag_of(e: &FrameEntry) -> u8 {
         Leading::Skippable => 1,
         Leading::Decodable => 2,
     };
-    picture | (rap << 2) | (leading << 5)
+    let approx = matches!(e.rap, RapKind::Recovery { exact: false, .. });
+    picture | (rap << 2) | (leading << 5) | if approx { APPROX } else { 0 }
 }
 
 impl FrameIndex {
@@ -269,6 +273,7 @@ impl FrameIndex {
             4 => RapKind::Recovery {
                 pres_span: self.spans.get(&decode_idx).copied().unwrap_or(0),
                 broken_link: false,
+                exact: tag & APPROX == 0,
             },
             5 => RapKind::Intra { closed_gop: false },
             6 => RapKind::Intra { closed_gop: true },
@@ -276,6 +281,7 @@ impl FrameIndex {
             _ => RapKind::Recovery {
                 pres_span: self.spans.get(&decode_idx).copied().unwrap_or(0),
                 broken_link: true,
+                exact: tag & APPROX == 0,
             },
         };
         let leading = match (tag >> 5) & 3 {

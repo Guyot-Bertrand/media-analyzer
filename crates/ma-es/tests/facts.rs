@@ -8,7 +8,15 @@ use ma_core::facts::{
 };
 use ma_core::hdr::{ContentLight, DoviConfig, Mastering};
 use ma_core::{Chroma, Codec, Interp, Ratio, Scan};
-use ma_es::{au_data, au_syntax, framer, units, video_facts};
+use ma_es::{ContainerHdr, au_data, au_syntax, framer, units, video_facts};
+
+/// Conteneur qui ne dit rien.
+const NONE: ContainerHdr = ContainerHdr {
+    dovi: None,
+    mastering: None,
+    content_light: None,
+    sei: Vec::new(),
+};
 use ma_testkit::{CorpusEntry, all, corpus_file, ffmpeg_es, ffprobe_video_stream, manifest};
 
 fn codec_of(e: &CorpusEntry) -> Option<Codec> {
@@ -76,7 +84,7 @@ fn first_facts(name: &str) -> (VideoFacts, Vec<u8>) {
     let codec = codec_of(&manifest(name)).expect("codec analysé");
     aus(name, codec, 8)
         .into_iter()
-        .find_map(|au| video_facts(codec, &[], &au, None).map(|f| (f, au)))
+        .find_map(|au| video_facts(codec, &[], &au, &NONE).map(|f| (f, au)))
         .unwrap_or_else(|| panic!("{name} : faits"))
 }
 
@@ -268,8 +276,12 @@ fn hdr_natures() {
     // Octets construits : aucun fichier réel.
     let (_, pq) = first_facts("hevc_pq_bare");
     let (_, hlg) = first_facts("hevc_hlg18");
-    let nature = |au: &[u8], container: Option<&DoviConfig>| {
-        let f = video_facts(Codec::Hevc, &[], au, container).unwrap();
+    let nature = |au: &[u8], dovi: Option<&DoviConfig>| {
+        let container = ContainerHdr {
+            dovi: dovi.copied(),
+            ..NONE
+        };
+        let f = video_facts(Codec::Hevc, &[], au, &container).unwrap();
         (f.hdr.unwrap(), f.source(FactId::HdrNature).map(|s| s.unit))
     };
     let sps = Some(FactUnit::Sps);
@@ -279,7 +291,7 @@ fn hdr_natures() {
     // HDR10+ sans PQ : la nature reste celle du transfert, le fait dynamique est gardé.
     let odd = before_first_slice(&hlg, &st2094);
     assert_eq!(nature(&odd, None), (HdrNature::Hlg, sps));
-    let f = video_facts(Codec::Hevc, &[], &odd, None).unwrap();
+    let f = video_facts(Codec::Hevc, &[], &odd, &NONE).unwrap();
     assert!(f.dynamic_hdr.hdr10plus);
     assert_eq!(f.source(FactId::DynamicHdr).unwrap().unit, FactUnit::Sei(4));
     // Niveaux de lumière seuls : HDR10.
@@ -297,11 +309,71 @@ fn hdr_natures() {
     let declared = (dovi(Some(8)), Some(FactUnit::Container));
     assert_eq!(nature(&rpu, Some(&c)), declared);
     assert_eq!(nature(&pq, Some(&c)), declared);
-    let f = video_facts(Codec::Hevc, &[], &pq, Some(&c)).unwrap();
+    let with_dovi = ContainerHdr {
+        dovi: Some(c),
+        ..NONE
+    };
+    let f = video_facts(Codec::Hevc, &[], &pq, &with_dovi).unwrap();
     assert_eq!(
         (f.dynamic_hdr.dolby_vision, f.dynamic_hdr.dovi),
         (false, Some(c))
     );
+}
+
+/// Métadonnées HDR du conteneur : repli de celles de l'image, SEI de la configuration avant les
+/// boîtes ; une vidéo PQ décrite par son seul conteneur est du HDR10.
+#[ma_trace::covers("SHEET.HDR.01")]
+#[test]
+fn container_hdr_completes_the_picture() {
+    let (_, pq) = first_facts("hevc_pq_bare");
+    let light = |max_cll, max_fall| ContentLight { max_cll, max_fall };
+    // NAL SEI de `hvcC` : sans code de début.
+    let sei = |n, body: &[u8]| {
+        let b = hevc_sei(n, body);
+        let at = b.iter().position(|&x| x == 1).unwrap() + 1;
+        b[at..].to_vec()
+    };
+    let boxes = ContainerHdr {
+        content_light: Some(light(500, 200)),
+        ..NONE
+    };
+    let read = |au: &[u8], c: &ContainerHdr| {
+        let f = video_facts(Codec::Hevc, &[], au, c).unwrap();
+        (
+            f.hdr.unwrap(),
+            f.content_light,
+            f.source(FactId::ContentLight).map(|s| s.unit),
+        )
+    };
+    let hdr10 = HdrNature::Hdr10;
+    assert_eq!(read(&pq, &NONE), (HdrNature::Pq, None, None));
+    assert_eq!(
+        read(&pq, &boxes),
+        (hdr10, Some(light(500, 200)), Some(FactUnit::Container))
+    );
+    let both = ContainerHdr {
+        sei: vec![Vec::new(), sei(144, &[3, 0xE8, 1, 0x90])],
+        ..boxes
+    };
+    assert_eq!(
+        read(&pq, &both),
+        (hdr10, Some(light(1000, 400)), Some(FactUnit::Sei(144)))
+    );
+    // L'image prime.
+    let own = before_first_slice(&pq, &hevc_sei(144, &[0, 10, 0, 5]));
+    assert_eq!(
+        read(&own, &both),
+        (hdr10, Some(light(10, 5)), Some(FactUnit::Sei(144)))
+    );
+    // Transfert préféré (HLG) ; un SEI qui ne vaut que pour son image (HDR10+) n'est pas repris.
+    let (_, hlg14) = first_facts("hevc_hlg14_sei");
+    let st2094 = sei(4, &[0xB5, 0, 0x3C, 0, 1, 4, 1, 0x40, 0x12, 0x34]);
+    let c = ContainerHdr {
+        sei: vec![sei(147, &[18]), st2094],
+        ..NONE
+    };
+    assert_eq!(read(&strip_sei(&hlg14), &c).0, HdrNature::Hlg);
+    assert_eq!(read(&pq, &c).0, HdrNature::Pq);
 }
 
 /// `au` sans ses SEI préfixes HEVC.
@@ -357,8 +429,8 @@ fn profile_source_is_sps() {
         .collect();
     let bare = aus("h264_720p_closed", codec, 2).remove(1);
     assert!(units(codec, &bare).all(|(_, u)| u[0] & 0x1F != 7));
-    assert_eq!(video_facts(codec, &[], &bare, None), None, "sans jeux");
-    let f = video_facts(codec, &sets, &bare, None).unwrap();
+    assert_eq!(video_facts(codec, &[], &bare, &NONE), None, "sans jeux");
+    let f = video_facts(codec, &sets, &bare, &NONE).unwrap();
     let s = f.source(FactId::Profile).unwrap();
     assert_eq!((s.unit, s.field), (FactUnit::Sps, "profile_idc"));
     assert_eq!(f.profile.unwrap().idc, 100);
@@ -465,11 +537,11 @@ fn damaged_first_au_never_panics() {
         let (f, au) = first_facts(name);
         let head = &au[..au.len().min(400)];
         for n in 0..head.len() {
-            let _ = video_facts(f.codec(), &[], &head[..n], None);
+            let _ = video_facts(f.codec(), &[], &head[..n], &NONE);
             for flip in [0xFF, 0x01] {
                 let mut bad = head.to_vec();
                 bad[n] ^= flip;
-                let _ = video_facts(f.codec(), &[], &bad, None);
+                let _ = video_facts(f.codec(), &[], &bad, &NONE);
             }
         }
     }
