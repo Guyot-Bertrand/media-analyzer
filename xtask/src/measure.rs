@@ -15,6 +15,7 @@
 //! Écran réel (`--screen real`) : jamais sans `--real-screen-consent`, posé par le porteur qui a
 //! donné son accord pour cette série (spec M7 §5).
 
+mod conf_bench;
 mod dash_bench;
 
 use crate::requirements::{self, Level, Status};
@@ -555,6 +556,12 @@ pub fn run(root: &Path, args: &MeasureArgs) -> anyhow::Result<bool> {
     };
     // Séries du banc du moteur jointes à celles de la fenêtre (mêmes noms de critères).
     let joined = join_series(window.as_ref(), engine.as_ref());
+    let conf = if wanted.iter().any(|r| needs_conf(r)) {
+        Some(conf_bench::run(root)?)
+    } else {
+        None
+    };
+    let joined = join_series(joined.as_ref(), conf.as_ref());
     let after = git_state(root)?;
     let (commit, dirty, why) = final_state(&before, &after);
     if let Some(why) = why {
@@ -761,9 +768,12 @@ fn needs_window(req: &str) -> bool {
 
 /// L'exigence a des critères du banc du moteur ([`run_engine`]).
 fn needs_engine(req: &str) -> bool {
-    probes(req)
-        .iter()
-        .any(|p| matches!(p, Probe::Value(v) if v.engine))
+    !mp4_values(req).is_empty()
+}
+
+/// L'exigence a des critères du banc de la conformité ([`conf_bench::run`]).
+fn needs_conf(req: &str) -> bool {
+    !conf_bench::values(req).is_empty()
 }
 
 /// Séries de la fenêtre et du moteur réunies (`series`), les autres clés de la fenêtre gardées
@@ -876,6 +886,55 @@ fn load_1min() -> f64 {
         .unwrap_or(f64::NAN)
 }
 
+/// Construit l'exemple `example` de `package` (release, [`TARGET`]) ; rend son binaire.
+fn build_bench(root: &Path, package: &str, example: &str) -> anyhow::Result<std::path::PathBuf> {
+    let (version, feature) = crate::ci::libavcodec_feature()?;
+    println!("==> banc du moteur : {example} (release), libavcodec {version}");
+    let ffmpeg_env = crate::ci::ffmpeg_link_env(crate::ci::embedded_ffmpeg()?.as_deref());
+    let mut build = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    build
+        .args(["build", "--release", "-p", package, "--example", example])
+        .arg("--target-dir")
+        .arg(root.join(TARGET))
+        .envs(ffmpeg_env)
+        .current_dir(root);
+    if package == "ma-engine" {
+        build.args(["--features", &format!("ma-ffmpeg/{feature}")]);
+    }
+    anyhow::ensure!(
+        crate::proc::run_limited(
+            &format!("cargo build {example}"),
+            &mut build,
+            CARGO_BUILD_LIMIT
+        )?,
+        "échec de la construction de {example}"
+    );
+    Ok(root.join(TARGET).join("release/examples").join(example))
+}
+
+/// Une exécution du banc `bin` sur `file`, espace de travail `work` : sa sortie `out`. `None` : en
+/// échec, dite et non comptée.
+fn run_bench<'a>(
+    root: &Path,
+    bin: &Path,
+    work: &Path,
+    file: &Path,
+    args: impl IntoIterator<Item = &'a str>,
+    out: &Path,
+) -> anyhow::Result<Option<serde_json::Value>> {
+    let mut c = Command::new(bin);
+    c.arg("--file").arg(file).arg("--json").arg(out).args(args);
+    c.env("MA_WORK_DIR", work).current_dir(root);
+    let name = format!("{} {}", bin.display(), out.display());
+    if !crate::proc::run_limited(&name, &mut c, ENGINE_RUN_LIMIT)? {
+        eprintln!("{name} : échec, exécution non comptée");
+        return Ok(None);
+    }
+    Ok(std::fs::read_to_string(out)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok()))
+}
+
 /// Banc du moteur (M8b, Tâche 21) : `session_bench` (release, [`TARGET`]), scénario de
 /// navigation, [`ENGINE_RUNS`] fois sur `mp4_long`, `ts_cbr25_loop` et la variante 0 de
 /// `hls_cmaf`, entrelacés (mp4, ts, cmaf, mp4…) ; charge à 1 min relevée avant chaque paire.
@@ -896,24 +955,7 @@ fn run_engine(root: &Path) -> anyhow::Result<Option<serde_json::Value>> {
             f.display()
         );
     }
-    let (version, feature) = crate::ci::libavcodec_feature()?;
-    println!("==> banc du moteur : session_bench (release), libavcodec {version}");
-    let ffmpeg_env = crate::ci::ffmpeg_link_env(crate::ci::embedded_ffmpeg()?.as_deref());
-    let mut build = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    build
-        .args(["build", "--release", "-p", "ma-engine", "--example"])
-        .arg("session_bench")
-        .arg("--features")
-        .arg(format!("ma-ffmpeg/{feature}"))
-        .arg("--target-dir")
-        .arg(root.join(TARGET))
-        .envs(ffmpeg_env)
-        .current_dir(root);
-    anyhow::ensure!(
-        crate::proc::run_limited("cargo build session_bench", &mut build, CARGO_BUILD_LIMIT)?,
-        "échec de la construction de session_bench"
-    );
-    let bin = root.join(TARGET).join("release/examples/session_bench");
+    let bin = build_bench(root, "ma-engine", "session_bench")?;
     let raw = root.join(RAW).join("engine");
     let work = root.join(TARGET).join("engine-work");
     for d in [&raw, &work] {
@@ -926,20 +968,9 @@ fn run_engine(root: &Path) -> anyhow::Result<Option<serde_json::Value>> {
                variant: Option<u32>,
                out: &Path|
      -> anyhow::Result<Option<serde_json::Value>> {
-        let mut c = Command::new(&bin);
-        c.arg("--file").arg(file).arg("--json").arg(out);
-        if let Some(v) = variant {
-            c.args(["--variant", &v.to_string()]);
-        }
-        c.env("MA_WORK_DIR", &work).current_dir(root);
-        let name = format!("session_bench {}", out.display());
-        if !crate::proc::run_limited(&name, &mut c, ENGINE_RUN_LIMIT)? {
-            eprintln!("{name} : échec, exécution non comptée");
-            return Ok(None);
-        }
-        Ok(std::fs::read_to_string(out)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok()))
+        let variant = variant.map(|v| v.to_string());
+        let args = variant.iter().flat_map(|v| ["--variant", v]);
+        run_bench(root, &bin, &work, file, args, out)
     };
     let (mut m, mut t, mut c, mut loads) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for k in 0..ENGINE_RUNS {
@@ -1310,7 +1341,7 @@ struct Value {
     /// Critère de la passe en décodage logiciel : lu dans `window-software.json`, manquant si
     /// cette passe n'a pas décodé en logiciel.
     software: bool,
-    /// Critère du banc du moteur ([`run_engine`], `session_bench`) : ses séries sont jointes à
+    /// Critère du banc du moteur ([`run_engine`], [`conf_bench`]) : ses séries sont jointes à
     /// celles de la fenêtre ; il ne fait pas lancer le banc de la fenêtre.
     engine: bool,
 }
@@ -1817,6 +1848,7 @@ fn probes(req: &str) -> Vec<Probe> {
             .chain(ott_values(req))
             .chain(dash_bench::values(req))
             .chain(mp4_values(req))
+            .chain(conf_bench::values(req))
             .map(Probe::Value)
             .collect(),
     };
@@ -3495,6 +3527,7 @@ mod tests {
     fn engine_bench_takes_medians_and_judges_mp4_criteria() {
         assert!(!needs_window("PERF.MP4.OPEN.01") && needs_engine("PERF.MP4.OPEN.01"));
         assert!(!needs_window("PERF.MP4.NAV.01") && needs_engine("PERF.MP4.NAV.01"));
+        assert!(!needs_window("PERF.CONF.01") && needs_conf("PERF.CONF.01"));
         assert!(needs_window("PERF.SEEK.01") && !needs_engine("PERF.SEEK.01"));
         let mp4 = [
             bench_run(300.0, 60.0, 40.0, 5.0, (6.0, 30.0), 199),
@@ -3580,7 +3613,7 @@ mod tests {
     }
 
     #[test]
-    fn measured_requirements_are_the_fifteen() {
+    fn measured_requirements_are_the_sixteen() {
         let reqs = measured_reqs(&crate::repo_root()).unwrap();
         assert_eq!(
             reqs.iter()
@@ -3605,6 +3638,8 @@ mod tests {
                 // M8b, Tâche 21 : banc du moteur (`session_bench`).
                 "PERF.MP4.OPEN.01",
                 "PERF.MP4.NAV.01",
+                // M8e, Tâche 17 : `syntax_bench` et `session_bench`.
+                "PERF.CONF.01",
             ]
             .into_iter()
             .collect()

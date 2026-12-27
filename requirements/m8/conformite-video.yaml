@@ -562,4 +562,4 @@
     - "Les seuils existants d'indexation et de navigation restent tenus pendant la passe."
   levels: [measure]
   source: "conception M8e §5.8"
-  status: draft
+  status: validated
