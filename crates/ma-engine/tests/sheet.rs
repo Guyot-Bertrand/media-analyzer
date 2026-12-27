@@ -444,6 +444,11 @@ fn sheet_keeps_the_rules_of_its_check() {
             &[Order, Profile, Level, Output, Systems, Dvb, Hdr][..],
         ),
         ("mp4_h264_aac", &[Order, Profile, Level, Output, Hdr][..]),
+        // MPEG-2 : ni règle HDR, ni AUD, ni descripteur jugé.
+        (
+            "mpeg2_576i_closed",
+            &[Order, Profile, Level, Output, Dvb][..],
+        ),
     ] {
         configure(&t, |c| c.level = true);
         let (s, video) = open(&t, &corpus_file(file));

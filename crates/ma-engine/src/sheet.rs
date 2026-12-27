@@ -176,7 +176,8 @@ pub(crate) fn sheet(
         codec: convert::codec(acc.codec_at(first)),
         pass: pass.state.view(store.committed_frames(video)),
         wait: pass.wait,
-        rules: (pass.run.and(pass.enabled)).map(|e| rules(e, media.ts_structure().is_some())),
+        rules: (pass.run.and(pass.enabled))
+            .map(|e| rules(e, acc.codec_at(first), media.ts_structure().is_some())),
         facts: SheetFacts::Unread,
         errors,
         warnings,
@@ -222,10 +223,16 @@ pub(crate) fn sheet(
     Ok(out)
 }
 
-/// Sous-familles qui valent pour ce contenu, jugées ou coupées selon `enabled`.
-fn rules(enabled: Enabled, ts: bool) -> Vec<RuleFamilyState> {
+/// Sous-familles qui valent pour ce contenu, jugées ou coupées selon `enabled`. En MPEG-2, ni HDR ni
+/// Systèmes (AUD et descripteur) n'ont de règle.
+fn rules(enabled: Enabled, codec: Codec, ts: bool) -> Vec<RuleFamilyState> {
     (SubFamily::ALL.into_iter())
-        .filter(|s| ts || !matches!(s, SubFamily::Systems | SubFamily::Dvb))
+        .filter(|s| match s {
+            SubFamily::Systems => ts && codec != Codec::Mpeg2,
+            SubFamily::Dvb => ts,
+            SubFamily::Hdr => codec != Codec::Mpeg2,
+            _ => true,
+        })
         .map(|s| RuleFamilyState {
             family: match s {
                 SubFamily::Order => RuleFamilyName::Order,
