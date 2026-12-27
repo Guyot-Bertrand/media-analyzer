@@ -44,7 +44,8 @@ const PCR_BYTE: u64 = 10;
 const PCR_FIELD: u8 = 8;
 
 /// Access unit à multiplexer ; horodatages en 90 kHz. `stamps` dit ce que son PES en écrit
-/// (`FORBIDDEN` : `PTS_DTS_flags` = 01, suivi du DTS s'il est donné) ; sans `OWN_PES`, elle suit la
+/// (`FORBIDDEN` : `PTS_DTS_flags` = 01, suivi du DTS s'il est donné ; `TRICK` : champ du mode
+/// « trick ») ; sans `OWN_PES`, elle suit la
 /// précédente dans le même PES.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestAu {
@@ -82,13 +83,21 @@ fn byte_tick(rate_bps: u64, n: u64, byte: u64) -> i64 {
     i64::try_from(t).expect("instant hors de i64")
 }
 
+/// Trames d'audio à multiplexer.
+#[derive(Debug, Clone, Copy)]
+struct Audio {
+    rate: u32,
+    frames: u32,
+    drift: i64,
+}
+
 /// Voir le module. Les réglages se combinent dans n'importe quel ordre ; [`TstdMux::build`] écrit.
 #[derive(Debug, Clone)]
 pub struct TstdMux {
     rate: u64,
     video: Option<(Codec, Vec<TestAu>)>,
     plan: Vec<PacketPlan>,
-    audio: Option<(u32, i64)>,
+    audio: Option<Audio>,
     discontinuities: BTreeMap<u64, u64>,
     drops: Vec<Range<u64>>,
 }
@@ -132,8 +141,23 @@ impl TstdMux {
     /// Audio muet, sur [`AUDIO_PID`] : `frames` trames MPEG-1 couche II de 24 ms, une par PES, la 1re
     /// au 1er PTS de la vidéo ; les PTS prennent `drift_ms_per_hour` de retard (d'avance si négatif).
     #[must_use]
-    pub fn audio(mut self, frames: u32, drift_ms_per_hour: i64) -> TstdMux {
-        self.audio = Some((frames, drift_ms_per_hour));
+    pub fn audio(self, frames: u32, drift_ms_per_hour: i64) -> TstdMux {
+        self.audio_at(48_000, frames, drift_ms_per_hour)
+    }
+
+    /// [`TstdMux::audio`] à la fréquence `rate` : 48 000 ou 44 100 Hz. Chaque PTS est arrondi au tick
+    /// le plus proche.
+    ///
+    /// # Panics
+    /// À une autre fréquence.
+    #[must_use]
+    pub fn audio_at(mut self, rate: u32, frames: u32, drift_ms_per_hour: i64) -> TstdMux {
+        assert!([44_100, 48_000].contains(&rate), "fréquence {rate}");
+        self.audio = Some(Audio {
+            rate,
+            frames,
+            drift: drift_ms_per_hour,
+        });
         self
     }
 
@@ -305,14 +329,14 @@ impl<'a> Writer<'a> {
             streams.push((stream_type, VIDEO_PID));
             queues.insert(VIDEO_PID, video_queue(aus));
         }
-        if let Some((frames, drift)) = mux.audio {
+        if let Some(audio) = mux.audio {
             let first = mux
                 .video
                 .as_ref()
                 .and_then(|(_, aus)| aus.first())
                 .map_or(90_000, |a| a.pts);
             streams.push((0x03, AUDIO_PID));
-            queues.insert(AUDIO_PID, audio_queue(first, frames, drift));
+            queues.insert(AUDIO_PID, audio_queue(first, audio));
         }
         for (pid, q) in &mut queues {
             q.planned = plan.values().any(|p| p.pid == *pid);
@@ -539,13 +563,20 @@ fn video_queue(aus: &[TestAu]) -> Queue {
     }
 }
 
-fn audio_queue(first: i64, frames: u32, drift_ms_per_hour: i64) -> Queue {
-    // MPEG-1 couche II, 32 kb/s, 48 kHz, mono ; aucune sous-bande allouée : silence.
-    let mut frame = vec![0; 96];
-    frame[..4].copy_from_slice(&[0xFF, 0xFD, 0x14, 0xC0]);
-    let pes = (0..i64::from(frames)).map(|k| {
-        let t = k * AUDIO_FRAME;
-        let pts = first + t + (t * drift_ms_per_hour).div_euclid(3_600_000);
+fn audio_queue(first: i64, audio: Audio) -> Queue {
+    // MPEG-1 couche II, 32 kb/s, mono ; aucune sous-bande allouée : silence. À 44,1 kHz, jamais de
+    // bourrage de trame.
+    let (size, sampling) = if audio.rate == 48_000 {
+        (96, 0x14)
+    } else {
+        (104, 0x10)
+    };
+    let mut frame = vec![0; size];
+    frame[..4].copy_from_slice(&[0xFF, 0xFD, sampling, 0xC0]);
+    let rate = i64::from(audio.rate);
+    let pes = (0..i64::from(audio.frames)).map(|k| {
+        let t = (k * 1152 * 90_000 + rate / 2) / rate;
+        let pts = first + t + (t * audio.drift).div_euclid(3_600_000);
         let au = TestAu {
             bytes: Vec::new(),
             pts,
@@ -579,9 +610,12 @@ fn pes_header(stream_id: u8, length: usize, au: &TestAu) -> Vec<u8> {
     };
     let mut h = vec![0, 0, 1, stream_id];
     h.extend(u16::try_from(length).expect("PES trop long").to_be_bytes());
-    h.extend([0x80, flags << 6]);
-    h.push(u8::try_from(stamps.len()).expect("10 octets au plus"));
+    // Mode « trick » : avance rapide, champ 0, image entière.
+    let trick: &[u8] = if s.trick() { &[0] } else { &[] };
+    h.extend([0x80, flags << 6 | u8::from(s.trick()) << 3]);
+    h.push(u8::try_from(stamps.len() + trick.len()).expect("11 octets au plus"));
     h.extend(stamps);
+    h.extend(trick);
     h
 }
 

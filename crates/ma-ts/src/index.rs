@@ -133,6 +133,7 @@ use crate::clock::ArrivalClock;
 use crate::epochs::{Epoch, Epochs};
 use crate::es_read::{EsMap, read_entry, read_es_across};
 use crate::file::{BaseGuard, WeakGuard};
+use crate::loss::{Loss, LossTracker};
 use crate::messages::{
     AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, CC_GAP, FORCED_PUBLISH, PTS_DISCONTINUITY,
 };
@@ -210,7 +211,8 @@ pub struct AuInfo {
     pub ends: AuEnds,
     /// Horodatages que porte le PES de l'entrée, dont elle est la 1re AU. `pts()` équivaut à
     /// `!pts_estimated` : pour une paire de champs dont seul le 2e est daté, ce sont les siens.
-    /// `NONE` : l'entrée suit une autre AU dans son PES, ou une perte la sépare du début de ce PES.
+    /// Ni `own_pes()` ni horodatage : l'entrée suit une autre AU dans son PES, ou une perte la sépare
+    /// du début de ce PES.
     /// Dans ce 2e cas elle n'est pas `damaged` ; c'est en général l'entrée d'avant qui l'est.
     pub stamps: StampFlags,
     /// Durée affichée en trames ([`AuMeta::display_fields`], somme de deux champs) ; 0 : inconnue.
@@ -710,6 +712,10 @@ struct Shared {
     declarations: Declarations,
     /// Descripteurs vidéo de chaque PID selon la position.
     descriptors: DescriptorHistory,
+    /// PID du PCR de chaque vidéo selon la position ([`TsIndex::pcr_pids`]).
+    pcr_pids: BTreeMap<u16, Vec<(u64, Option<u16>)>>,
+    /// Pertes de paquets ([`TsIndex::losses`]).
+    losses: Vec<Loss>,
 }
 
 /// Flux déclarés par une version de PMT (ou de PAT) appliquée, à partir du paquet qui la
@@ -1037,6 +1043,8 @@ impl TsIndex {
                 ts_rate_bps: None,
                 declarations: Declarations::default(),
                 descriptors: DescriptorHistory::default(),
+                pcr_pids: BTreeMap::new(),
+                losses: Vec::new(),
             }),
         }
     }
@@ -1199,6 +1207,56 @@ impl TsIndex {
         Record::from_bytes(&row)
             .map(|r| Some(r.au()))
             .ok_or_else(|| bad_row(row.len()))
+    }
+
+    /// Entrées publiées `range` du PID `pid`, dans l'ordre, lues d'un bloc sur la voie `lane` ; moins
+    /// que demandé à la fin de l'index.
+    ///
+    /// # Errors
+    /// Celles de [`TsIndex::au`].
+    pub fn aus_on(
+        &self,
+        lane: ReadLane,
+        pid: u16,
+        range: std::ops::Range<u32>,
+    ) -> Result<Vec<AuInfo>, StoreError> {
+        let end = self
+            .with_video(pid, VideoIndex::published)
+            .unwrap_or(0)
+            .min(range.end);
+        let range = range.start.min(end)..end;
+        let rows = self
+            .store
+            .frame_rows_on(lane, u32::from(pid), range.clone())?;
+        let mut out = Vec::with_capacity(range.len());
+        for row in &rows {
+            out.push(
+                Record::from_bytes(row)
+                    .map(|r| r.au())
+                    .ok_or_else(|| bad_row(row.len()))?,
+            );
+        }
+        // Fin pas encore validée en base : lue une à une, dans la traîne.
+        let stored = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+        for i in range.start.saturating_add(stored)..range.end {
+            out.extend(self.au_on(lane, pid, i)?);
+        }
+        Ok(out)
+    }
+
+    /// PID du PCR du programme de la vidéo `pid` : offset du paquet à partir duquel il vaut, dans
+    /// l'ordre du fichier ; `None` : le programme n'en a pas. Retirée de la PMT, la vidéo garde le
+    /// dernier. Au plus [`MAX_EPOCHS_PER_PROGRAM`] changements ; au-delà, plus aucun PCR.
+    #[must_use]
+    pub fn pcr_pids(&self, pid: u16) -> Vec<(u64, Option<u16>)> {
+        self.read().pcr_pids.get(&pid).cloned().unwrap_or_default()
+    }
+
+    /// Pertes de paquets, sur tous les PID, dans l'ordre du fichier. Au-delà de 65 536, plus aucune
+    /// n'est notée.
+    #[must_use]
+    pub fn losses(&self) -> Vec<Loss> {
+        self.read().losses.clone()
     }
 
     /// Segments de PTS publiés du PID vidéo `pid`, dans l'ordre (vide pour un autre PID).
@@ -2406,6 +2464,7 @@ impl EntryBuilder {
                 (dated && s.stamps.pts(), StampFlags::PTS),
                 (dated && s.stamps.dts(), StampFlags::DTS),
                 (s.stamps.forbidden(), StampFlags::FORBIDDEN),
+                (s.stamps.trick(), StampFlags::TRICK),
             ] {
                 if on {
                     stamps = stamps.with(flag);
@@ -2911,6 +2970,7 @@ fn stamps_of(s: &PesStart) -> StampFlags {
         (s.pts.is_some(), StampFlags::PTS),
         (s.dts.is_some(), StampFlags::DTS),
         (s.forbidden_stamps, StampFlags::FORBIDDEN),
+        (s.trick_mode, StampFlags::TRICK),
     ]
     .into_iter()
     .filter(|&(on, _)| on)
@@ -3176,7 +3236,12 @@ impl Track {
         let i = usize::try_from(owner.checked_sub(front)?).ok()?;
         let pes = self.pes.get_mut(i)?;
         let mut timing = (None, None, None);
-        let mut stamps = StampFlags::NONE;
+        // Le mode « trick » vaut pour toutes les images du PES, les horodatages pour la 1re.
+        let mut stamps = if pes.stamps.trick() {
+            StampFlags::TRICK
+        } else {
+            StampFlags::NONE
+        };
         if !pes.taken {
             pes.taken = true;
             let (from, to) = (pes.es_start, mark);
@@ -3249,6 +3314,9 @@ struct PcrTrack {
     /// Une discontinuité déclarée attend le PCR suivant de ce PID : il amorce la nouvelle base
     /// sans rien ouvrir d'autre, même s'il porte `discontinuity_indicator`.
     declared: bool,
+    /// Un paquet sans PCR du PID a porté `discontinuity_indicator` depuis le dernier PCR : le suivant
+    /// est dans une nouvelle base ([`PcrRow::discontinuity`]).
+    announced: bool,
 }
 
 /// Lot publié en mémoire, à envoyer à l'écrivain hors du verrou : (PID, 1re entrée, lignes).
@@ -3281,6 +3349,8 @@ struct Indexer<'o> {
     /// Lignes `param_sets` prêtes, envoyées avant toute image (D3 : avant les lots qui les
     /// citent).
     rows: Vec<ParamSetRow>,
+    /// Pertes de paquets, tous PID.
+    losses: LossTracker,
     /// Par PID : compteur de continuité du dernier paquet lu ; [`NO_CC`] pour un PID jamais vu.
     last_cc: Vec<u8>,
     /// Discontinuités déclarées hors bande (`IndexOptions::discontinuities`).
@@ -3314,6 +3384,30 @@ impl MessageSink for SoftSink<'_> {
             self.inner.push(m.at_soft_boundary());
         } else {
             self.inner.push(m);
+        }
+    }
+}
+
+/// Note le PID du PCR du programme (le 1er qui la déclare) de chaque vidéo analysée, s'il change.
+fn follow_pcr_pids(
+    known: &mut BTreeMap<u16, Vec<(u64, Option<u16>)>>,
+    structure: &TsStructure,
+    offset: u64,
+) {
+    let mut done = BTreeSet::new();
+    for prog in &structure.programs {
+        for es in prog.streams.iter().filter(|e| e.analysed) {
+            if !done.insert(es.pid) {
+                continue;
+            }
+            let list = known.entry(es.pid).or_default();
+            if list.last().is_some_and(|l| l.1 == prog.pcr_pid)
+                || list.len() == MAX_EPOCHS_PER_PROGRAM
+            {
+                continue;
+            }
+            let capped = list.len() + 1 == MAX_EPOCHS_PER_PROGRAM;
+            list.push((offset, prog.pcr_pid.filter(|_| !capped)));
         }
     }
 }
@@ -3358,6 +3452,7 @@ impl<'o> Indexer<'o> {
             frame_steps: Vec::new(),
             syntax_msgs: Vec::new(),
             rows: Vec::new(),
+            losses: LossTracker::new(),
             last_cc: vec![NO_CC; PID_COUNT],
             disc: disc.cursor(),
             declared: 0,
@@ -3410,10 +3505,13 @@ impl<'o> Indexer<'o> {
     /// des compteurs de continuité est oublié (`pid_declared` : un PID pas encore revu depuis la
     /// déclaration n'a plus de dernier compteur). Coût indépendant du nombre de PID vus, hors
     /// pistes et PID de PCR.
-    fn declare(&mut self, offset: u64) {
+    fn declare(&mut self, offset: u64, packet: u64) {
         self.declared = self.declared.wrapping_add(1);
+        self.losses.restart();
         if self.disc.lost() {
             self.declared_lost = self.declared;
+            self.losses
+                .note(None, packet.saturating_sub(1), packet, offset);
         }
         for t in self.pcr.values_mut() {
             t.unwrap = TsUnwrapper::new(33);
@@ -3536,7 +3634,7 @@ impl<'o> Indexer<'o> {
         sink: &mut dyn MessageSink,
     ) -> Result<(), StoreError> {
         if self.disc.hit(p.offset) {
-            self.declare(p.offset);
+            self.declare(p.offset, p.index);
         }
         let h = p.packet.header;
         if self.soft_first(p.offset, h.pid, h.afc & 1 != 0) {
@@ -3607,12 +3705,21 @@ impl<'o> Indexer<'o> {
         sink: &mut dyn MessageSink,
     ) -> Result<(), StoreError> {
         self.last_cc[usize::from(p.packet.header.pid)] = p.packet.header.cc;
+        self.losses.see(p);
         self.structure.push(p, sink);
         if self.structure.generation() != self.generation {
             self.generation = self.structure.generation();
             self.follow_structure(p.offset, sink)?;
         }
         let pid = usize::from(p.packet.header.pid);
+        if self.pcr_slot.get(pid) == Some(&true)
+            && let Some(af) = p.packet.adaptation
+            && af.pcr.is_none()
+            && af.discontinuity
+            && let Some(t) = self.pcr.get_mut(&p.packet.header.pid)
+        {
+            t.announced = true;
+        }
         if self.pcr_slot.get(pid) == Some(&true)
             && let Some(pcr) = p.packet.adaptation.and_then(|a| a.pcr.map(|v| (v, a)))
             && let Some(t) = self.pcr.get_mut(&p.packet.header.pid)
@@ -3621,6 +3728,7 @@ impl<'o> Indexer<'o> {
             // 1er PCR après une discontinuité déclarée : il amorce la base qu'elle a ouverte
             // (une rupture, une époque, un segment), même avec `discontinuity_indicator`.
             let declared = std::mem::take(&mut t.declared);
+            let announced = std::mem::take(&mut t.announced);
             if af.discontinuity && !declared {
                 // Nouvelle base de temps : le déroulement repart, le prochain RAP des vidéos
                 // du programme ouvre un segment de PTS.
@@ -3650,7 +3758,7 @@ impl<'o> Indexer<'o> {
                 packet_index: p.index,
                 offset: p.offset,
                 pcr: ticks,
-                discontinuity: af.discontinuity,
+                discontinuity: af.discontinuity || declared || announced,
             });
             // Tampon borné quelle que soit la période de publication.
             if t.buf.len() >= MAX_PCR_PENDING {
@@ -3761,6 +3869,7 @@ impl<'o> Indexer<'o> {
                     videos: Vec::new(),
                     programs: Vec::new(),
                     declared: false,
+                    announced: false,
                 });
                 t.programs.push(prog.number);
                 t.videos
@@ -3774,6 +3883,7 @@ impl<'o> Indexer<'o> {
                 .iter()
                 .filter_map(|&(p, v)| Some((p, v?)))
                 .collect();
+            follow_pcr_pids(&mut sh.pcr_pids, &structure, offset);
             sh.declarations.follow(&structure, offset);
             sh.descriptors.follow(&structure, offset);
             sh.structure = structure.clone();
@@ -3941,11 +4051,13 @@ impl<'o> Indexer<'o> {
             .map(|v| (v.pid, self.store().committed_frames(u32::from(v.pid))))
             .collect();
         let epochs = self.epochs.take_delta();
+        let mut losses = self.losses.take();
         let rate = self.clock.median_rate_bps();
         let outgoing = self.publish_in_memory(batches, |sh| {
             release(sh, &committed);
             sh.progress.bytes_done = done;
             sh.epochs.apply(epochs);
+            sh.losses.append(&mut losses);
             sh.ts_rate_bps = rate;
         })?;
         self.send(outgoing)?;
@@ -4458,7 +4570,12 @@ fn index_pass(
                         index: *index,
                         raw: **raw,
                     }),
-                    ScanEvent::BadAdaptation { .. } | ScanEvent::Resync { .. } => held.clear(),
+                    ScanEvent::BadAdaptation { .. } => held.clear(),
+                    ScanEvent::Resync { resumed, index, .. } => {
+                        held.clear();
+                        ix.losses
+                            .note(None, index.saturating_sub(1), *index, *resumed);
+                    }
                 }
                 if observed {
                     obs.event(&ev);

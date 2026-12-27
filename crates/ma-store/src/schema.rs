@@ -98,6 +98,7 @@ const TRACKS_SCHEMA: &str = "CREATE TABLE pcrs(
          size INTEGER NOT NULL, kind INTEGER NOT NULL, time_kind INTEGER NOT NULL,
          pts33 INTEGER, duration INTEGER, time INTEGER, seg INTEGER,
          seg_hint INTEGER NOT NULL, damaged INTEGER NOT NULL, raw_time INTEGER,
+         samples INTEGER, rate INTEGER,
          PRIMARY KEY(pid, seq)) WITHOUT ROWID;
      CREATE INDEX units_time ON units(pid, time);
      CREATE INDEX units_seg ON units(pid, seg, time);

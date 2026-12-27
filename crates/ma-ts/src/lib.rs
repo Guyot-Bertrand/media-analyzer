@@ -17,6 +17,7 @@ mod es_read;
 mod events;
 mod file;
 mod index;
+mod loss;
 mod messages;
 mod observe;
 mod packet;
@@ -44,6 +45,7 @@ pub use index::{
     AuInfo, IndexError, IndexGenerations, IndexHandle, IndexMarks, IndexOptions, RECORD_BYTES,
     Segment, TsIndex, VideoIndex, index, spawn_index, spawn_index_observed,
 };
+pub use loss::Loss;
 /// Avancement de l'indexation (déplacé dans `ma-core`, réexporté ici).
 pub use ma_core::Progress;
 /// Niveau de lecture de la syntaxe vidéo ([`IndexOptions::syntax`]).

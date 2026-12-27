@@ -44,7 +44,9 @@
 //! sous-titres ne le font pas (décalage de composition nul).
 
 use ma_bmff::{CodecConfig, SampleTables, Timeline, Track};
-use ma_core::{AudioCodec, TimeKind, TrackHorizon, TrackKind, TrackSegment, Unit, UnitKind};
+use ma_core::{
+    AudioCodec, Samples, TimeKind, TrackHorizon, TrackKind, TrackSegment, Unit, UnitKind,
+};
 use ma_store::TrackRow;
 
 use super::media::Ahead;
@@ -274,6 +276,11 @@ impl<'t> Follower<'t> {
                 pts33: None,
                 raw_time: Some(self.timeline.raw_presentation(s.dts, s.cts_offset)),
                 duration,
+                samples: Some(Samples {
+                    count: s.duration,
+                    rate: self.timeline.track_timescale(),
+                })
+                .filter(|s| duration.is_some() && s.count > 0 && s.rate > 0),
                 time: Some(time),
                 seg: Some(self.period),
                 seg_hint: self.period,

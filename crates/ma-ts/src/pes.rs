@@ -52,6 +52,8 @@ pub struct PesHeader {
     pub dts: Option<u64>,
     /// `PTS_DTS_flags` = 01, valeur interdite (H.222.0 §2.4.3.7).
     pub forbidden_stamps: bool,
+    /// `DSM_trick_mode_flag`.
+    pub trick_mode: bool,
     /// Taille de l'en-tête (début de l'ES) en octets.
     pub header_len: usize,
 }
@@ -107,6 +109,7 @@ pub fn parse_pes_header(buf: &[u8]) -> Result<PesHeader, PesError> {
             pts: None,
             dts: None,
             forbidden_stamps: false,
+            trick_mode: false,
             header_len: 6,
         });
     }
@@ -126,6 +129,7 @@ pub fn parse_pes_header(buf: &[u8]) -> Result<PesHeader, PesError> {
         pts,
         dts,
         forbidden_stamps: flags >> 6 == 1,
+        trick_mode: flags & 0x08 != 0,
         header_len,
     })
 }
@@ -137,6 +141,7 @@ pub struct PesStart {
     pub dts: Option<u64>,
     /// Voir [`PesHeader::forbidden_stamps`].
     pub forbidden_stamps: bool,
+    pub trick_mode: bool,
     /// Offset du paquet TS qui porte le début du PES (`PUSI`).
     pub packet_offset: u64,
     pub packet_index: u64,
@@ -406,6 +411,7 @@ impl PesAssembler {
                 pts: parsed.pts,
                 dts: parsed.dts,
                 forbidden_stamps: parsed.forbidden_stamps,
+                trick_mode: parsed.trick_mode,
                 packet_offset: offset,
                 packet_index: index,
                 random_access,
@@ -483,6 +489,7 @@ mod tests {
                 pts: Some(pts),
                 dts: None,
                 forbidden_stamps: false,
+                trick_mode: false,
                 header_len: 14,
             }
         );
@@ -551,6 +558,7 @@ mod tests {
                 pts: Some(900),
                 dts: Some(800),
                 forbidden_stamps: false,
+                trick_mode: false,
                 packet_offset: 0,
                 packet_index: 0,
                 random_access: false
@@ -617,6 +625,7 @@ mod tests {
                 pts: Some(4242),
                 dts: Some(4000),
                 forbidden_stamps: false,
+                trick_mode: false,
                 packet_offset: 1000,
                 packet_index: 7,
                 random_access: false

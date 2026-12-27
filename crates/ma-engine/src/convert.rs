@@ -1431,6 +1431,7 @@ mod tests {
             time_kind,
             pts33: Some(9),
             raw_time: None,
+            samples: None,
             duration: None,
             time: None,
             seg: None,

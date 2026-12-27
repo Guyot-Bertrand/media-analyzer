@@ -48,6 +48,7 @@ fn frame(seq: u64, seg: u32, time: Option<i64>) -> Unit {
         },
         pts33: time.map(|t| u64::try_from(t).unwrap()),
         raw_time: None,
+        samples: None,
         duration: Some(1_920),
         time,
         seg: time.map(|_| seg),

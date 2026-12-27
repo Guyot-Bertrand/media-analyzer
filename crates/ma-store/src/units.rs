@@ -2,7 +2,7 @@
 
 use std::ops::RangeInclusive;
 
-use ma_core::{AudioCodec, TimeKind, TrackKind, TrackSegment, Unit, UnitKind};
+use ma_core::{AudioCodec, Samples, TimeKind, TrackKind, TrackSegment, Unit, UnitKind};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 /// Durée maximale d'une unité prise en compte par [`crate::Store::units_overlapping`] (ticks
@@ -29,10 +29,9 @@ pub struct PcrRow {
     pub offset: u64,
     /// Ticks de 27 MHz, déroulés.
     pub pcr: i64,
-    /// `discontinuity_indicator` du paquet, ou discontinuité déclarée hors bande
-    /// (`EXT-X-DISCONTINUITY`, segment perdu) : l'indexeur la lit comme un indicateur
-    /// synthétique sur le 1er paquet de chaque PID après la jonction, donc marquée ici si ce
-    /// paquet porte un PCR.
+    /// Nouvelle base de temps annoncée : `discontinuity_indicator` du paquet, ou d'un paquet sans PCR
+    /// du même PID depuis le PCR d'avant, ou discontinuité déclarée hors bande depuis ce PCR
+    /// (`EXT-X-DISCONTINUITY`, segment perdu).
     pub discontinuity: bool,
 }
 
@@ -161,8 +160,8 @@ pub(crate) fn insert_tracks(tx: &Transaction<'_>, rows: &[TrackRow]) -> rusqlite
 pub(crate) fn insert_units(tx: &Transaction<'_>, rows: &[Unit]) -> rusqlite::Result<()> {
     let mut st = tx.prepare_cached(
         "INSERT INTO units(pid, seq, offset, size, kind, time_kind, pts33, duration, time, seg, \
-         seg_hint, damaged, raw_time) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+         seg_hint, damaged, raw_time, samples, rate) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
     )?;
     for u in rows {
         st.execute(params![
@@ -178,7 +177,9 @@ pub(crate) fn insert_units(tx: &Transaction<'_>, rows: &[Unit]) -> rusqlite::Res
             u.seg,
             u.seg_hint,
             u.damaged,
-            u.raw_time
+            u.raw_time,
+            u.samples.map(|s| s.count),
+            u.samples.map(|s| s.rate)
         ])?;
     }
     Ok(())
@@ -265,7 +266,7 @@ pub(crate) fn tracks(c: &Connection) -> rusqlite::Result<Vec<TrackRow>> {
 }
 
 const UNIT_COLUMNS: &str = "pid, seq, offset, size, kind, time_kind, pts33, duration, time, \
-     seg, seg_hint, damaged, raw_time";
+     seg, seg_hint, damaged, raw_time, samples, rate";
 
 fn unit_of(r: &Row<'_>) -> rusqlite::Result<Unit> {
     Ok(Unit {
@@ -282,6 +283,10 @@ fn unit_of(r: &Row<'_>) -> rusqlite::Result<Unit> {
         seg_hint: r.get(10)?,
         damaged: r.get(11)?,
         raw_time: r.get(12)?,
+        samples: r
+            .get::<_, Option<u32>>(13)?
+            .zip(r.get::<_, Option<u32>>(14)?)
+            .map(|(count, rate)| Samples { count, rate }),
     })
 }
 
@@ -529,6 +534,7 @@ mod tests {
                     time_kind: TimeKind::Pts,
                     pts33,
                     raw_time: None,
+                    samples: None,
                     duration: Some(2160),
                     time,
                     seg: time.map(|_| seg),

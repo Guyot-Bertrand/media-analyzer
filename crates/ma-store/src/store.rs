@@ -1145,6 +1145,36 @@ impl Store {
         })
     }
 
+    /// Détail validé des images `range` de la piste `track`, lu d'un bloc sur la voie `lane` : celles
+    /// qui se suivent sans trou depuis `range.start`, moins que demandé si la suite n'est pas en base.
+    /// `range` borne la mémoire : à l'appelant de la choisir courte.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn frame_rows_on(
+        &self,
+        lane: ReadLane,
+        track: u32,
+        range: Range<u32>,
+    ) -> Result<Vec<Vec<u8>>, StoreError> {
+        self.read(lane, |c| {
+            let mut st = c.prepare_cached(
+                "SELECT idx, data FROM frames WHERE track = ?1 AND idx >= ?2 AND idx < ?3
+                 ORDER BY idx",
+            )?;
+            let mut rows = st.query(rusqlite::params![track, range.start, range.end])?;
+            let mut out = Vec::new();
+            for want in range {
+                let Some(r) = rows.next()? else { break };
+                if r.get::<_, u32>(0)? != want {
+                    break;
+                }
+                out.push(r.get(1)?);
+            }
+            Ok(out)
+        })
+    }
+
     /// PCR du PID `pid` d'offset dans `[from_offset, to_offset]`, par offset croissant.
     ///
     /// # Errors
@@ -2350,6 +2380,7 @@ mod tests {
             time_kind: TimeKind::Pts,
             pts33: Some(1_000),
             raw_time: None,
+            samples: None,
             duration: Some(2_160),
             time: Some(1_000),
             seg: Some(0),
@@ -2412,6 +2443,7 @@ mod tests {
             time_kind: ma_core::TimeKind::Arrival,
             pts33: None,
             raw_time: None,
+            samples: None,
             duration: None,
             time: None,
             seg: None,

@@ -409,6 +409,7 @@ impl Mp4Events {
             time_kind: TimeKind::Pts,
             pts33: None,
             raw_time: Some(time),
+            samples: None,
             duration: None,
             time: Some(time),
             seg: Some(period),

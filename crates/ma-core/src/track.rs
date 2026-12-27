@@ -86,6 +86,15 @@ impl TrackKind {
     }
 }
 
+/// Durée exacte : `count / rate` secondes. TS : échantillons de la trame et leur fréquence ; MP4/MOV :
+/// durée de l'échantillon dans la timescale de la piste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Samples {
+    pub count: u32,
+    /// Jamais nul.
+    pub rate: u32,
+}
+
 /// Unité horodatée d'une piste.
 ///
 /// Repère (spec M8-0 §6.1) : chaque piste a ses propres segments de PTS ([`TrackSegment`]) ;
@@ -110,8 +119,8 @@ impl TrackKind {
 /// MP4/MOV (D2, F4) : `pts33` toujours absent (aucun instant n'est ramené à 33 bits), instant
 /// brut dans `raw_time` et `time` toujours présent (`time_kind == Pts`).
 ///
-/// `Debug` : `raw_time` n'est écrit que s'il est présent (texte d'une unité de TS inchangé,
-/// empreintes des tests de garde).
+/// `Debug` : `raw_time` n'est écrit que s'il est présent, `samples` ne l'est jamais (texte d'une
+/// unité de TS inchangé, empreintes des tests de garde).
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Unit {
     /// Identifiant de piste : PID d'un TS, `track_ID` d'un MP4.
@@ -131,6 +140,8 @@ pub struct Unit {
     pub raw_time: Option<i64>,
     /// Durée en ticks de 90 kHz (trames audio).
     pub duration: Option<u32>,
+    /// Durée exacte d'une trame audio, que `duration` arrondit. `None` : inconnue.
+    pub samples: Option<Samples>,
     /// Instant dans le repère de sa piste ; `None` : sans instant.
     pub time: Option<i64>,
     /// Segment de sa piste ; `None` : sans instant.
@@ -140,6 +151,7 @@ pub struct Unit {
     pub damaged: bool,
 }
 
+#[allow(clippy::missing_fields_in_debug, reason = "`samples` : voir le type")]
 impl std::fmt::Debug for Unit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut d = f.debug_struct("Unit");

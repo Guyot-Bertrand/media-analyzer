@@ -9,16 +9,17 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use ma_core::{Codec, FrameEntry, Leading, PictureType, RapKind, StampFlags, VecSink};
+use ma_core::{Codec, FrameEntry, Leading, PictureType, RapKind, Samples, StampFlags, VecSink};
 use ma_io::testing::{LatencySource, MemSource, TruncatingSource};
 use ma_io::{IoError, ReadAt};
-use ma_testkit::tstd_mux::{TestAu, TstdMux, VIDEO_PID};
+use ma_store::ReadLane;
+use ma_testkit::tstd_mux::{AUDIO_PID, PCR_PID, TestAu, TstdMux, VIDEO_PID};
 use ma_testkit::{
     corpus_file, corpus_file_if_present, ffmpeg_es, ffprobe_frames, ffprobe_packets, manifest,
 };
 use ma_ts::{
-    AuInfo, IndexError, IndexOptions, PacketFormat, StreamKind, TsIndex, index, probe, read_es,
-    spawn_index,
+    AuInfo, IndexError, IndexOptions, Loss, PacketFormat, StreamKind, TsIndex, index, probe,
+    read_es, spawn_index,
 };
 use proptest::prelude::*;
 
@@ -1645,5 +1646,161 @@ fn pulldown_fields() {
     ] {
         let got = shown(name);
         assert!(got.iter().all(|&n| n == want), "{name} : {got:?}");
+    }
+}
+
+/// Mode « trick » : lu dans l'en-tête du PES, pour toutes ses images et elles seules.
+#[test]
+fn trick_mode_of_its_pictures_only() {
+    let own = StampFlags::OWN_PES.with(StampFlags::PTS);
+    let trick = own.with(StampFlags::TRICK);
+    let r = run_full(&stamped(&[own, trick, StampFlags::NONE, own, own]));
+    let e = entries(&r.index, VIDEO_PID);
+    let got: Vec<StampFlags> = e.iter().map(|(_, a)| a.stamps).collect();
+    assert_eq!(got, [own, trick, StampFlags::TRICK, own, own]);
+}
+
+/// Vidéo et audio au débit constant : fichier entier.
+fn multiplexed(edit: impl FnOnce(TstdMux) -> TstdMux) -> Vec<u8> {
+    let own = StampFlags::OWN_PES.with(StampFlags::PTS);
+    let aus = (0i64..75)
+        .map(|i| TestAu {
+            bytes: intra_au(1_000),
+            pts: 90_000 + 3_600 * i,
+            dts: None,
+            stamps: own,
+        })
+        .collect();
+    edit(
+        TstdMux::constant(1_504_000)
+            .video(Codec::Mpeg2, aus)
+            .audio(100, 0),
+    )
+    .build()
+    .0
+}
+
+fn loaded(data: Vec<u8>) -> Loaded {
+    Loaded {
+        data,
+        format: PacketFormat::Ts188,
+        start: 0,
+    }
+}
+
+fn pid_at(data: &[u8], packet: usize) -> u16 {
+    let p = &data[packet * 188..];
+    u16::from_be_bytes([p[1] & 0x1F, p[2]])
+}
+
+/// Une perte est notée sur tout PID, avec le dernier paquet d'avant et le premier d'après.
+#[test]
+fn losses_are_noted_on_every_pid() {
+    let whole = multiplexed(|m| m);
+    let r = run_full(&loaded(whole.clone()));
+    assert_eq!(r.index.losses(), []);
+    for pid in [VIDEO_PID, AUDIO_PID, 0] {
+        // Un paquet du PID, au milieu du flux, avec charge utile.
+        let n = whole.len() / 188;
+        let of_pid = |k: &usize| pid_at(&whole, *k) == pid;
+        let lost = (n / 2..n).find(of_pid).unwrap();
+        let before = (0..lost).rev().find(of_pid).unwrap();
+        let after = (lost + 1..n).find(of_pid).unwrap();
+        let mut data = whole.clone();
+        data.drain(lost * 188..(lost + 1) * 188);
+        let want = Loss {
+            pid: Some(pid),
+            before: before as u64,
+            packet: after as u64 - 1,
+            offset: (after as u64 - 1) * 188,
+        };
+        assert_eq!(run_full(&loaded(data)).index.losses(), [want]);
+
+        // Répété une fois : ce n'est pas une perte. Deux fois : c'en est une.
+        let twin = whole[lost * 188..(lost + 1) * 188].to_vec();
+        let mut data = whole.clone();
+        data.splice(lost * 188..lost * 188, twin.clone());
+        assert_eq!(run_full(&loaded(data.clone())).index.losses(), []);
+        data.splice(lost * 188..lost * 188, twin);
+        assert_eq!(run_full(&loaded(data)).index.losses().len(), 1);
+    }
+}
+
+/// Bourrage : aucun compteur à suivre. Octets perdus hors de la grille : une perte, sans PID.
+#[test]
+fn lost_sync_is_a_loss() {
+    let mut data = multiplexed(|m| m);
+    let n = data.len() / 188;
+    let null = (n / 2..n).find(|k| pid_at(&data, *k) == 0x1FFF).unwrap();
+    data.drain(null * 188..null * 188 + 100);
+    let losses = run_full(&loaded(data)).index.losses();
+    assert_eq!(losses.len(), 1, "{losses:?}");
+    assert_eq!(losses[0].pid, None);
+}
+
+/// Une annonce portée par un paquet sans PCR vaut pour le PCR suivant du PID.
+#[test]
+fn announcement_without_pcr_reaches_the_next_pcr() {
+    let mut data = multiplexed(|m| m.discontinuity_at(700, 180_000));
+    let announced = |data: &[u8]| {
+        let r = run_full(&loaded(data.to_vec()));
+        let rows = r.index.store().pcrs(PCR_PID, 0, u64::MAX).unwrap();
+        rows.iter()
+            .filter(|p| p.discontinuity)
+            .map(|p| p.packet_index)
+            .collect::<Vec<_>>()
+    };
+    let at = announced(&data);
+    assert_eq!(at.len(), 1);
+    // Le paquet annonceur perd son PCR, pas son annonce.
+    let p = usize::try_from(at[0]).unwrap() * 188;
+    assert_eq!(data[p + 5], 0x90);
+    data[p + 5] = 0x80;
+    let next = announced(&data);
+    assert_eq!(next.len(), 1);
+    assert!(next[0] > at[0]);
+}
+
+/// PID du PCR d'une vidéo, selon la position.
+#[test]
+fn pcr_pid_of_a_video() {
+    let r = run_full(&loaded(multiplexed(|m| m)));
+    let list = r.index.pcr_pids(VIDEO_PID);
+    assert_eq!(
+        list.iter().map(|p| p.1).collect::<Vec<_>>(),
+        [Some(PCR_PID)]
+    );
+    assert_eq!(r.index.pcr_pids(AUDIO_PID), []);
+}
+
+/// Lecture par blocs : les mêmes entrées qu'une à une, sans dépasser l'index.
+#[test]
+fn block_read_matches_single_reads() {
+    let r = run_full(&loaded(multiplexed(|m| m)));
+    let one = entries(&r.index, VIDEO_PID);
+    let block = |range| {
+        r.index
+            .aus_on(ReadLane::Analysis, VIDEO_PID, range)
+            .unwrap()
+    };
+    let n = u32::try_from(one.len()).unwrap();
+    let all: Vec<_> = one.iter().map(|e| e.1).collect();
+    assert_eq!(block(0..n), all);
+    assert_eq!(block(10..20), all[10..20]);
+    assert_eq!(block(70..500), all[70..]);
+    assert_eq!(block(n..n + 1), []);
+    assert_eq!(r.index.aus_on(ReadLane::Analysis, 0x55, 0..5).unwrap(), []);
+}
+
+/// Durée exacte des trames, que `duration` arrondit en 90 kHz.
+#[test]
+fn audio_units_carry_their_samples() {
+    for rate in [48_000, 44_100] {
+        let (data, _) = TstdMux::constant(1_504_000).audio_at(rate, 50, 0).build();
+        let r = run_full(&loaded(data));
+        let units = r.index.store().units(u32::from(AUDIO_PID), 0..100).unwrap();
+        assert_eq!(units.len(), 50);
+        let want = Some(Samples { count: 1152, rate });
+        assert!(units.iter().all(|u| u.samples == want), "{units:?}");
     }
 }

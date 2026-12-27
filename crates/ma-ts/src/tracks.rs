@@ -125,8 +125,8 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use ma_core::{
-    AudioCodec, Family, Message, MessageSink, Param, Severity, TimeKind, TrackHorizon, TrackKind,
-    TrackSegment, Unit, UnitKind,
+    AudioCodec, Family, Message, MessageSink, Param, Samples, Severity, TimeKind, TrackHorizon,
+    TrackKind, TrackSegment, Unit, UnitKind,
 };
 use ma_es::{AudioFrame, AudioFramer, MAX_AUDIO_FRAME_BYTES, audio_framer, ticks_for_samples};
 use ma_store::{EventKind, EventRow, MAX_BATCH_ROWS, MAX_EVENT_PAYLOAD, TrackRow};
@@ -283,6 +283,7 @@ struct Fresh {
     time_kind: TimeKind,
     pts33: Option<u64>,
     duration: Option<u32>,
+    samples: Option<Samples>,
     damaged: bool,
     /// Charge utile gardée pour le relevé des événements (piste ID3 ou SCTE-35 seulement,
     /// [`MAX_EVENT_PAYLOAD`] octets au plus) ; `None` pour toute autre piste.
@@ -492,6 +493,10 @@ impl AudioUnits {
             time_kind,
             pts33,
             duration,
+            samples: (f.sample_rate > 0 && f.samples > 0).then_some(Samples {
+                count: f.samples,
+                rate: f.sample_rate,
+            }),
             damaged: f.damaged,
             payload: None,
         }
@@ -586,6 +591,7 @@ impl PesUnits {
                     time_kind,
                     pts33,
                     duration: None,
+                    samples: None,
                     damaged: false,
                     payload: self.capture.then(Vec::new),
                 },
@@ -681,6 +687,7 @@ impl SectionUnits {
                 time_kind,
                 pts33,
                 duration: None,
+                samples: None,
                 damaged: !s.crc_ok,
                 payload,
             });
@@ -1374,6 +1381,7 @@ impl Units {
                 pts33: f.pts33,
                 raw_time: None,
                 duration: f.duration,
+                samples: f.samples,
                 time,
                 seg: time.map(|_| seg),
                 seg_hint: seg,
@@ -1626,6 +1634,7 @@ mod tests {
             },
             pts33,
             duration: Some(2160),
+            samples: None,
             damaged: false,
             payload: None,
         }
@@ -1714,6 +1723,7 @@ mod tests {
             time_kind: TimeKind::Arrival,
             pts33: Some(t),
             duration: None,
+            samples: None,
             damaged: false,
             payload: None,
         };
@@ -2088,6 +2098,7 @@ mod tests {
             time_kind: TimeKind::Pts,
             pts33: Some(pts33),
             duration: None,
+            samples: None,
             damaged: false,
             payload: None,
         }

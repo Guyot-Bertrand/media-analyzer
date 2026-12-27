@@ -44,8 +44,8 @@ pub use syntax::{
 pub use time::{AxisTime, PCR_HZ, PTS_HZ, Pcr, TsUnwrapper};
 pub use tr::{Cause, CauseKind, Indicator, IndicatorState, TICKS_PER_SECOND};
 pub use track::{
-    AlignRule, AlignStatus, Alignment, AudioCodec, TimeKind, TrackHorizon, TrackKind, TrackSegment,
-    TrackUnits, Unit, UnitKind,
+    AlignRule, AlignStatus, Alignment, AudioCodec, Samples, TimeKind, TrackHorizon, TrackKind,
+    TrackSegment, TrackUnits, Unit, UnitKind,
 };
 pub use userinfo::mask_userinfo;
 
