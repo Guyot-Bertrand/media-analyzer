@@ -13,7 +13,7 @@
 // MP4 (UI.MP4.TREE.01) : racine `bmff`, `moov` ou segment d'initialisation d'une variante, pistes
 // « 1 · vidéo · avc1 · und » (track_ID dans la colonne d'identifiant, cadenas d'une piste chiffrée,
 // compteurs des messages) ; aucun nœud par fragment.
-import type { InterpView, RatioView, StructureNode } from "@contract";
+import type { InterpView, PassState, RatioView, StructureNode } from "@contract";
 import { Fragment, useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { asFailure } from "../../api/errors";
 import { formatHex, formatPid } from "../../format/pid";
@@ -28,7 +28,10 @@ import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptySta
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { NBSP } from "../SegmentsView/format";
 import type { ManifestRef } from "@contract";
+import { syntaxJob } from "../SyntaxView/CheckStatus";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { checkOfJob } from "../VideoSheet/check";
+import { useSheetState } from "../VideoSheet/SheetProvider";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
 import {
   dashCounts,
@@ -211,8 +214,45 @@ export function rawLabel(row: TreeRow): boolean {
   );
 }
 
+/** Vidéos indexées sous un nœud, lui compris. */
+function videosUnder(node: StructureNode): number[] {
+  const k = node.kind;
+  const own = k.type === "stream" ? (k.analysis === "indexed" ? k.video : null) : k.type === "raw_es" || k.type === "track" ? k.video : null;
+  return [...(own === null ? [] : [own]), ...node.children.flatMap(videosUnder)];
+}
+
+/** Contrôle pas fini d'une vidéo du nœud : sa LED à la place du vert, et ce qui en est dit. */
+type Unchecked = { led: LedState; text: string } | null;
+
+const UNCHECKED = {
+  off: { led: "off", id: "status-conformance-off" },
+  waiting: { led: "run", id: "status-conformance-waiting" },
+  running: { led: "run", id: "status-conformance-running" },
+  cancelled: { led: "off", id: "status-conformance-cancelled" },
+  failed: { led: "off", id: "status-conformance-failed" },
+} as const satisfies Record<Exclude<PassState["type"], "done">, { led: LedState; id: string }>;
+
+/**
+ * Le vert du moteur dit « aucun message » : pour une vidéo pas contrôlée, il se lirait « conforme ». L'état du
+ * contrôle est celui de la fiche pour la vidéo courante, celui de la tâche pour les autres.
+ */
+function useUnchecked(): (row: TreeRow) => Unchecked {
+  const t = useT();
+  const s = useSheetState();
+  const settings = useApp((x) => x.settings);
+  const job = useApp((x) => syntaxJob(x.jobs));
+  return (row) => {
+    if (s === null || s.session === null || row.node?.state !== "ok") return null;
+    const passes = videosUnder(row.node).map((v) => (v === s.video && s.latest !== null ? s.latest : checkOfJob(job, settings)).pass.type);
+    const worst = passes.find((p) => p !== "done" && UNCHECKED[p].led === "off") ?? passes.find((p) => p !== "done");
+    if (worst === undefined || worst === "done") return null;
+    const { led, id } = UNCHECKED[worst];
+    return { led, text: t("status-conformance", { state: t(id) }) };
+  };
+}
+
 /** Résumé des messages d'un nœud (infobulle). */
-function stateSummary(node: StructureNode, t: T, n: (v: number) => string): string {
+function stateSummary(node: StructureNode, t: T, n: (v: number) => string, unchecked: Unchecked): string {
   const parts: string[] = [];
   if (node.errors > 0) parts.push(t("tree-tip-errors", { n: node.errors, count: n(node.errors) }));
   if (node.warnings > 0) parts.push(t("tree-tip-warnings", { n: node.warnings, count: n(node.warnings) }));
@@ -220,7 +260,7 @@ function stateSummary(node: StructureNode, t: T, n: (v: number) => string): stri
   // État en défaut sans message compté : un indicateur TR 101 290.
   if (node.state === "error" || node.state === "warning") return t("tree-tip-indicator");
   if (node.state === "pending") return t("tree-tip-pending");
-  return t("tree-tip-ok");
+  return unchecked === null ? t("tree-tip-ok") : `${t("tree-tip-ok")} · ${unchecked.text}`;
 }
 
 /** Action de l'utilisateur sur une variante : en attente de la reconstitution, ou refusée. */
@@ -239,11 +279,12 @@ function rowTip(
   n: (v: number) => string,
   action: VariantAction = null,
   reconstructing = false,
+  unchecked: Unchecked = null,
 ): string {
   const node = row.node;
   if (node === null) return t("tree-pcr-row-tip");
   const k = node.kind;
-  const summary = stateSummary(node, t, n);
+  const summary = stateSummary(node, t, n, unchecked);
   let tip = summary;
   if (row.notAnalysed) tip = `${t("tree-tip-na")} — ${summary}`;
   else if (node.children.length > 0) tip = t("tree-tip-agg", { summary });
@@ -265,10 +306,10 @@ function rowTip(
 }
 
 /** État d'une icône du rail : résumé des messages, comme l'arbre (et la mention « non analysé »). */
-function railState(row: TreeRow, t: T, n: (v: number) => string): string {
+function railState(row: TreeRow, t: T, n: (v: number) => string, unchecked: Unchecked): string {
   const node = row.node;
   if (node === null) return t("tree-pcr-row-tip");
-  const summary = stateSummary(node, t, n);
+  const summary = stateSummary(node, t, n, unchecked);
   return row.notAnalysed ? `${summary} · ${t("tree-not-analysed")}` : summary;
 }
 
@@ -519,6 +560,7 @@ function Row({
   describedBy,
   selected,
   action,
+  unchecked,
   onPick,
   onToggle,
 }: {
@@ -534,6 +576,7 @@ function Row({
   selected: boolean;
   /** Action en cours ou refusée sur cette variante. */
   action: VariantAction;
+  unchecked: Unchecked;
   onPick: () => void;
   onToggle: () => void;
 }): JSX.Element {
@@ -547,7 +590,8 @@ function Row({
   const node = row.node;
   const kind = node?.kind;
   // Attente de la reconstitution : « en cours », jamais « analysée ».
-  const led = action === "pending" ? "run" : action !== null ? "err" : rowLed(row);
+  const own = rowLed(row);
+  const led = action === "pending" ? "run" : action !== null ? "err" : own === "ok" ? (unchecked?.led ?? own) : own;
   const encrypted =
     ((kind?.type === "manifest" || kind?.type === "variant" || kind?.type === "track") && kind.encrypted) ||
     (node !== null && isProtected(node));
@@ -564,7 +608,7 @@ function Row({
         );
   const analyzed = (kind?.type === "variant" || kind?.type === "rendition") && kind.analyzed;
   const lead = dashLead(row, live, t, l);
-  const tip = rowTip(row, t, n, action, reconstructing);
+  const tip = rowTip(row, t, n, action, reconstructing, unchecked);
   const classes = dash ? ["st-row", "st-dash"] : ["st-row"];
   if (active) classes.push("st-active");
   if (selected) classes.push("st-selected");
@@ -885,6 +929,7 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
   const selectStream = useSelect();
   const failureText = useFailureText();
   const treeRef = useRef<HTMLDivElement>(null);
+  const uncheckedOf = useUnchecked();
   // Analyse d'une variante demandée (store) : la session de la variante reste en ouverture le temps
   // de la reconstitution des segments (annulable) ; la variante n'est « analysée » que quand le
   // moteur le dit. Refus de la demande : dit sur la variante, propre à la session.
@@ -1114,6 +1159,7 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
                 describedBy={row.id === activeId ? descId : undefined}
                 selected={row === selectedRow}
                 action={actionOf(row)}
+                unchecked={uncheckedOf(row)}
                 onPick={() => {
                   setActive(row.id);
                   treeRef.current?.focus({ preventScroll: true });
@@ -1155,7 +1201,7 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
         <div id={descId} className="st-active-desc" data-testid="tree-active-desc" hidden={!focused}>
           {activeRow === undefined
             ? ""
-            : [dashLead(activeRow, live, t, l), rowTip(activeRow, t, n, actionOf(activeRow), reconstructing)].filter((x) => x !== null).join(" — ")}
+            : [dashLead(activeRow, live, t, l), rowTip(activeRow, t, n, actionOf(activeRow), reconstructing, uncheckedOf(activeRow))].filter((x) => x !== null).join(" — ")}
         </div>
         {cancelFailure !== null && cancelFailure.session === sessionId && (
           <div className="st-alert" role="alert" data-testid="tree-cancel-error">
@@ -1244,6 +1290,7 @@ export function StructureRail({ query, onShow }: { query: StructureQuery; onShow
   const upper = useApp((s) => s.settings?.ui.hex_uppercase ?? true);
   const fileName = useApp((s) => s.session?.file?.name ?? null);
   const select = useSelect();
+  const uncheckedOf = useUnchecked();
   const [focusState, setFocusState] = useState<{ owner: number | null; id: string } | null>(null);
   const [picked, setPicked] = useState<{ owner: number | null; id: string } | null>(null);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
@@ -1297,13 +1344,15 @@ export function StructureRail({ query, onShow }: { query: StructureQuery; onShow
           <div className="st-rail-sep" aria-hidden="true" />
           <div role="toolbar" aria-orientation="vertical" aria-label={t("tree-rail-label")} className="st-rail-items" onKeyDown={onKeyDown}>
             {rows.map((row) => {
-              const led: LedState | null = rowLed(row);
+              const unchecked = uncheckedOf(row);
+              const own = rowLed(row);
+              const led: LedState | null = own === "ok" ? (unchecked?.led ?? own) : own;
               const label = rowLabel(row, t, fileName, l);
               const pid = row.pid === null ? "" : formatPid(row.pid, upper);
               const tip = t("tree-rail-item-tip", {
                 label,
                 pid,
-                state: railState(row, t, n),
+                state: railState(row, t, n, unchecked),
               });
               const selected = row === selectedRow;
               return (

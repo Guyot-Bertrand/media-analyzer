@@ -162,4 +162,13 @@ describe("conformance summary of the status bar", () => {
     fireEvent.click(b);
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
+
+  test("a syntax fault lights the led whatever the state of the check", async () => {
+    covers("UI.CONF.STATUS.01");
+    for (const pass of [{ type: "off" }, { type: "waiting" }, { type: "cancelled", percent: 40 }] as Sheet["pass"][]) {
+      const one = show(() => ({ ...sheetLevelRate(), errors: 0, warnings: 0, pass }));
+      expect((await item()).querySelector(".led"), pass.type).toHaveAttribute("data-state", "err");
+      one.unmount();
+    }
+  });
 });

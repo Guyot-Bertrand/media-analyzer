@@ -256,6 +256,11 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
   // Ce qu'un lien de la fiche ou de la vue brute n'a pas pu montrer, et pourquoi.
   const [note, setNote] = useState<{ owner: string; cause: LinkNote } | null>(null);
   const now = useCheck();
+  /** État du contrôle à l'arrivée d'une réponse, pas à sa demande. */
+  const latestNow = useRef(now);
+  useEffect(() => {
+    latestNow.current = now;
+  });
   // Le contrôle s'est fini depuis : le lien peut avoir une autre réponse.
   const over = note?.cause.kind === "unchecked" && now?.check.pass.type === "done";
   const said = note !== null && !over && note.owner === noteOwner(session, current) ? note.cause : null;
@@ -316,7 +321,9 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
       return;
     }
     went.current = away.nonce;
-    const holds = beginNavigation(store);
+    const mine = beginNavigation(store);
+    // Demande retirée entre-temps (vue fermée, autre vidéo) : l'image ne bouge plus.
+    const holds = (): boolean => mine() && store.getState().syntaxTarget?.nonce === away.nonce;
     client.query("frame_data", { session, video: away.video, decode_idx: away.decodeIdx }).then(
       (d) => {
         const at = store.getState().current;
@@ -366,7 +373,7 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
     revealFault(client, store, session, { video, decodeIdx: row.unit.decodeIdx, ids }).then(
       (ok) => {
         if (ok) return;
-        say({ kind: now?.check.pass.type === "done" ? "message-none" : "unchecked" });
+        say({ kind: latestNow.current?.check.pass.type === "done" ? "message-none" : "unchecked" });
       },
       (e: unknown) => say({ kind: "failure", failure: asFailure(e) }),
     );

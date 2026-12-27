@@ -3252,3 +3252,5 @@ sheet-pass-stale-both = Réglages changés depuis ce contrôle : { $on }, activ
 sheet-empty-cause-beyond = Le contrôle est fini. La cause n'a pas été trouvée parmi les { $count } premiers messages du rapport sur des paramètres ; elle peut être dans les suivants.
 sheet-empty-cause-muted = Le contrôle est fini. Aucun message listé n'en donne la cause ; elle peut être parmi les messages en sourdine, comptés sans être listés.
 analysis-banner-settings-changed-all = Les réglages ont changé depuis l'ouverture du contenu, où ils ne lançaient pas ces analyses.
+shortcuts-sheet-field = Ligne de la fiche : aller au champ
+shortcuts-sheet-message = Ligne de la fiche ou élément en faute : aller au message

@@ -176,7 +176,7 @@ export function Tooltip({
           <div role="tooltip" id={id} ref={box} className="tooltip" style={place(anchor, side, height)}>
             <span className="tooltip-text">{content}</span>
             {shortcut !== undefined && (
-              <span className="tooltip-keys mono">{shortcutLabel(shortcut, t("key-shift"))}</span>
+              <span className="tooltip-keys mono">{shortcutLabel(shortcut, t("key-shift"), t("key-enter"))}</span>
             )}
           </div>,
           document.body,

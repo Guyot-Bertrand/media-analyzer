@@ -382,4 +382,75 @@ describe("syntax tab with the sheet", () => {
     await waitFor(() => expect(screen.getByTestId("syntax-tree-params")).toHaveFocus());
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
+
+  test("an empty report is green only once the video is judged", async () => {
+    covers("UI.SHEET.03");
+    const rowsAs = (verdict: Sheet["rows"][number]["verdict"]): Sheet["rows"] => sheet().rows.map((r) => ({ ...r, verdict }));
+    for (const [over, state] of [
+      [{ rows: rowsAs("not_applicable") }, "info"],
+      [{ rows: [], facts: "unread" }, "info"],
+      [{ rows: rowsAs("error") }, "info"],
+      [{ rows: rowsAs("ok") }, "ok"],
+    ] as [Partial<Sheet>, string][]) {
+      const t = engine({ sheet: () => ({ ...sheet(), errors: 0, warnings: 0, ...over, rows: over.rows ?? [] }) });
+      t.on("report_counts", (r) => ({ type: "ready", session: r.session, value: { errors: 0, warnings: 0, infos: 0, muted: 0, runs: [0, 1] } }));
+      t.on("report_page", (r) => ({ type: "ready", session: r.session, value: { rows: [], total: 0, first_row: 0, runs: [0, 1] } }));
+      const view = show(t, { report: true });
+      // Fiche lue.
+      await screen.findByTestId("sheet-sequence");
+      const empty = await screen.findByTestId("report-empty");
+      await waitFor(() => expect(empty.querySelector(".led")).toHaveAttribute("data-state", state));
+      view.unmount();
+    }
+  });
+
+  test("the keys of a row are given by its buttons and by the list of shortcuts", async () => {
+    covers("UI.SHEET.02");
+    show();
+    const row = await sheetRow("level");
+    for (const [id, keys] of [
+      ["sheet-field", "Entrée"],
+      ["sheet-message", "Ctrl+Entrée"],
+    ] as const) {
+      fireEvent.mouseEnter(within(row).getByTestId(id));
+      expect(screen.getAllByRole("tooltip").map((x) => x.querySelector(".tooltip-keys")?.textContent)).toContain(keys);
+      fireEvent.mouseLeave(within(row).getByTestId(id));
+    }
+  });
+
+  test("a check that ends before the answer is told as ended", async () => {
+    covers("UI.SHEET.02", "UI.SHEET.03");
+    let now: Sheet = { ...sheet(), pass: { type: "running", percent: 90 } };
+    let answer: () => void = () => undefined;
+    const t = engine({ sheet: () => now });
+    t.on("report_of_frame", (r) => new Promise((ok) => {
+      answer = () => ok({ type: "ready", session: r.session, value: { video: r.video, decode_idx: r.decode_idx, rows: [], more: false } });
+    }) as never);
+    show(t, { state: checkJob("running", 0.9) });
+    await askFault();
+    await waitFor(() => expect(t.calls.some((c) => c.method === "report_of_frame")).toBe(true));
+    now = { ...now, pass: { type: "done" } };
+    act(() => t.emit({ type: "resync" }));
+    await waitFor(() => expect(screen.queryByTestId("sheet-banner")).toBeNull());
+    answer();
+    expect(plain((await screen.findByTestId("syntax-link-note")).textContent)).toContain("Le rapport n'a pas de message");
+  });
+
+  test("a field asked then left behind does not move the picture", async () => {
+    covers("UI.SHEET.02");
+    let answer: () => void = () => undefined;
+    const t = engine({ sheet: () => sheet(12), frame: (f) => (f.decode_idx < 12 ? { ...f, active: [] } : f) });
+    t.on("frame_data", (r) => new Promise((ok) => {
+      answer = () => ok({ type: "ready", session: r.session, value: { video: r.video, entry: { pres_idx: 12 } } });
+    }) as never);
+    const view = show(t);
+    fireEvent.click(within(await sheetRow("profile")).getByTestId("sheet-field"));
+    await waitFor(() => expect(t.calls.some((c) => c.method === "frame_data")).toBe(true));
+    view.unmount();
+    await act(async () => {
+      answer();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(view.store.getState().current?.presIdx).toBe(3);
+  });
 });

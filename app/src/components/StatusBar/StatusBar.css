@@ -175,6 +175,23 @@
   cursor: pointer;
 }
 
+/* Tâche arrêtée : elle reste dite, mais cède la place la première ; son infobulle la donne entière. */
+.sb-job-ended {
+  flex-shrink: 1000;
+  /* Au moins sa marque. */
+  min-width: 24px;
+}
+
+.sb-job-ended .sb-item {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.sb-job-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Écran de portable : octets indexés dans l'infobulle seule, barre plus courte. */
 @media (max-width: 1500px) {
   .sb {
@@ -189,7 +206,7 @@
     width: 64px;
   }
 
-  /* Une autre tâche à dire : la taille et le format, le temps qu'elle dure, lui laissent la place. */
+  /* Autre tâche en attente ou en cours : la taille et le format lui laissent la place ; l'infobulle du nom les garde. */
   .sb:has(.sb-job) .sb-size,
   .sb:has(.sb-job) .sb-format {
     display: none;

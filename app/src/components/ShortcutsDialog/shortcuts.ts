@@ -8,6 +8,7 @@ import { OPEN_SHORTCUT, OPEN_URL_SHORTCUT, PANEL_SHORTCUTS } from "../TitleBar/T
 import type { PanelId } from "../AppShell/layout";
 import { EXPORT_SHORTCUT } from "../ReportTable/ReportTable";
 import { SYNTAX_SHORTCUTS } from "../SyntaxView/SyntaxView";
+import { ROW_SHORTCUTS } from "../VideoSheet/SheetRow";
 import { VIDEO_SHORTCUTS } from "../VideoView/VideoView";
 import { BOX_SHORTCUTS } from "../BoxTree/BoxTree";
 import { INIT_SHORTCUT, USE_INIT_SHORTCUT } from "../FragmentInitPrompt/FragmentInitPrompt";
@@ -21,6 +22,8 @@ export interface ShortcutRow {
   keysLabelId?: string;
   /** Affichage groupé de plusieurs notations (« Alt+1…9 »). */
   shown?: string;
+  /** Touche liée par la ligne qui a le focus, pas par `useShortcuts`. */
+  ofRow?: true;
 }
 
 export interface ShortcutGroup {
@@ -104,6 +107,8 @@ export function shortcutGroups(): ShortcutGroup[] {
         { labelId: "syntax-collapse", keys: [SYNTAX_SHORTCUTS.collapse, SYNTAX_SHORTCUTS.collapseAlt] },
         { labelId: "syntax-hex", keys: [SYNTAX_SHORTCUTS.hex] },
         { labelId: "syntax-raw", keys: [SYNTAX_SHORTCUTS.raw] },
+        { labelId: "shortcuts-sheet-field", keys: [ROW_SHORTCUTS.field], ofRow: true },
+        { labelId: "shortcuts-sheet-message", keys: [ROW_SHORTCUTS.message], ofRow: true },
       ],
     },
     {

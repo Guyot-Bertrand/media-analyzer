@@ -3249,3 +3249,5 @@ sheet-pass-stale-both = Settings changed since this check: { $on }, turned on si
 sheet-empty-cause-beyond = The check is finished. The cause was not found among the first { $count } messages of the report about parameters; it may be in the following ones.
 sheet-empty-cause-muted = The check is finished. No listed message gives the cause; it may be among the muted messages, counted without being listed.
 analysis-banner-settings-changed-all = The settings have changed since the content was opened, when they did not launch these analyses.
+shortcuts-sheet-field = Row of the sheet: go to the field
+shortcuts-sheet-message = Row of the sheet or element at fault: go to the message

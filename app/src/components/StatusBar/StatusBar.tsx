@@ -171,6 +171,7 @@ export function StatusBar({
       ? langRefusal.failure
       : null;
 
+  const format = file === null ? null : fileFormat(file.root, root);
   const [journalOpen, setJournalOpen] = useState(false);
   const journalButton = useRef<HTMLButtonElement>(null);
   const journalId = useId();
@@ -285,7 +286,14 @@ export function StatusBar({
         <span className="sb-item">{t("status-no-file")}</span>
       ) : (
         <>
-          <Tooltip content={t("status-file-tip", { path: file.path })}>
+          <Tooltip
+            content={[
+              t("status-file-tip", { path: file.path }),
+              // Aussi ici : une fenêtre étroite les retire de la barre pendant une tâche.
+              ...(file.size > 0 ? [`${formatBytes(file.size, l)} · ${t("status-size-tip", { bytes: formatInt(file.size, l) })}`] : []),
+              ...(format === null ? [] : [formatParts(format, t, l).map((p) => p.text).join(" · "), formatTip(format, t)]),
+            ].join("\n")}
+          >
             <span
               className="sb-item sb-file mono"
               tabIndex={0}
@@ -336,7 +344,7 @@ export function StatusBar({
               </span>
             </Tooltip>
           )}
-          <FormatItem format={fileFormat(file.root, root)} />
+          <FormatItem format={format} />
           {isDash(root) && root?.kind.type === "manifest" && root.kind.live && (
             <Tooltip content={t("tree-dash-live-tip")}>
               <span
@@ -689,79 +697,61 @@ const BMFF_FORMAT_NAMES = {
   fragment: "fMP4",
 } as const satisfies Record<BmffKindName, string>;
 
+/** Morceaux du format ; `raw` : nom normatif (conteneur, codec), jamais traduit. */
+function formatParts(
+  format: NonNullable<ReturnType<typeof fileFormat>>,
+  t: ReturnType<typeof useT>,
+  l: "fr" | "en",
+): { text: string; raw?: true }[] {
+  switch (format.type) {
+    case "es":
+      return [{ text: `ES ${format.codec}`, raw: true }];
+    case "dash":
+      return [
+        { text: `DASH · ${mpdType(format.live)}`, raw: true },
+        ...(format.periods === null ? [] : [{ text: t("tree-dash-periods", { n: format.periods, count: formatInt(format.periods, l) }) }]),
+      ];
+    case "mp4":
+      return [
+        { text: BMFF_FORMAT_NAMES[format.kind], raw: true },
+        ...(format.kind === "fragment" ? [{ text: t("status-format-fragment") }] : []),
+      ];
+    case "ts":
+      return [
+        { text: "MPEG-2 TS", raw: true },
+        { text: t("status-format-packet", { size: formatInt(format.packetSize, l) }) },
+        ...(format.programs === null ? [] : [{ text: t("status-format-programs", { n: format.programs, count: formatInt(format.programs, l) }) }]),
+      ];
+  }
+}
+
+function formatTip(format: NonNullable<ReturnType<typeof fileFormat>>, t: ReturnType<typeof useT>): string {
+  switch (format.type) {
+    case "es":
+      return t("status-format-es-tip");
+    case "dash":
+      return t("status-format-dash-tip");
+    case "mp4":
+      return t("status-format-mp4-tip");
+    case "ts":
+      return t("status-format-ts-tip", { arrival: format.arrival });
+  }
+}
+
 /** Format du fichier : conteneur, taille des paquets et programmes, format d'un ES, ou forme d'un MP4. */
-function FormatItem({
-  format,
-}: {
-  format: ReturnType<typeof fileFormat>;
-}): JSX.Element | null {
+function FormatItem({ format }: { format: ReturnType<typeof fileFormat> }): JSX.Element | null {
   const t = useT();
-  const locale = useLocale();
-  const l = locale === "en" ? "en" : "fr";
+  const l = useLocale() === "en" ? "en" : "fr";
   if (format === null) return null;
-  // Noms normatifs (conteneur, codec) jamais traduits ; taille des paquets et programmes traduits.
-  const parts: JSX.Element[] =
-    format.type === "es"
-      ? [<span key="es" translate="no">{`ES ${format.codec}`}</span>]
-      : format.type === "dash"
-        ? [
-            <span key="dash" translate="no">
-              {`DASH · ${mpdType(format.live)}`}
-            </span>,
-            ...(format.periods === null
-              ? []
-              : [
-                  <span key="periods">
-                    {t("tree-dash-periods", {
-                      n: format.periods,
-                      count: formatInt(format.periods, l),
-                    })}
-                  </span>,
-                ]),
-          ]
-      : format.type === "mp4"
-        ? [
-            <span key="mp4" translate="no">
-              {BMFF_FORMAT_NAMES[format.kind]}
-            </span>,
-            ...(format.kind === "fragment"
-              ? [<span key="lone">{t("status-format-fragment")}</span>]
-              : []),
-          ]
-        : [
-            <span key="ts" translate="no">
-              MPEG-2 TS
-            </span>,
-            <span key="size">
-              {t("status-format-packet", {
-                size: formatInt(format.packetSize, l),
-              })}
-            </span>,
-            ...(format.programs === null
-              ? []
-              : [
-                  <span key="programs">
-                    {t("status-format-programs", {
-                      n: format.programs,
-                      count: formatInt(format.programs, l),
-                    })}
-                  </span>,
-                ]),
-          ];
   return (
-    <Tooltip
-      content={
-        format.type === "es"
-          ? t("status-format-es-tip")
-          : format.type === "dash"
-            ? t("status-format-dash-tip")
-            : format.type === "mp4"
-            ? t("status-format-mp4-tip")
-            : t("status-format-ts-tip", { arrival: format.arrival })
-      }
-    >
+    <Tooltip content={formatTip(format, t)}>
       <span className="sb-item sb-format" tabIndex={0} data-testid="status-format">
-        {parts.flatMap((p, i) => (i === 0 ? [p] : [" · ", p]))}
+        {formatParts(format, t, l).flatMap((p, i) => [
+          ...(i === 0 ? [] : [" · "]),
+          <span key={p.text} {...(p.raw === true ? { translate: "no" as const } : {})}>
+            {p.text}
+          </span>,
+        ])}
       </span>
     </Tooltip>
   );
@@ -877,14 +867,14 @@ function JobStatus({
   if (offline && active) led = "off";
   return (
     <span
-      className="sb-group sb-job"
+      className={active ? "sb-group sb-job" : "sb-group sb-job-ended"}
       data-testid={`status-job-${job.kind}`}
       data-state={job.state}
     >
-      <Tooltip content={t("status-job-tip")}>
+      <Tooltip content={`${text}\n${t("status-job-tip")}`}>
         <span className="sb-item" tabIndex={0}>
           <Led state={led} size={11} label={t(`led-${led}`)} />
-          {text}
+          <span className="sb-job-text">{text}</span>
         </span>
       </Tooltip>
       <JobCancel job={job} cancelState={cancelState} offline={offline} onCancel={onCancel} />

@@ -15,6 +15,8 @@ function asFailed(value: unknown): unknown {
   const o = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, asFailed(v)]));
   if (o["kind"] === "syntax_check" && o["state"] === "cancelled") return { ...o, state: "failed", error: { type: "io", message: { id: "err-io-other", params: [] } } };
   if (o["type"] === "cancelled" && "percent" in o) return { ...o, type: "failed" };
+  // Analyse du transport finie : dite annulée, elle reste alors dans la barre.
+  if (o["kind"] === "transport" && o["state"] === "done") return { ...o, state: "cancelled" };
   // Fiche avec des comptes : le texte le plus long.
   if ("pass" in o && "errors" in o) return { ...o, errors: 12, warnings: 3 };
   return o;
@@ -78,6 +80,10 @@ for (const end of ["cancelled", "failed"] as const) {
     await page.getByTestId("sheet-banner").getByRole("button").click();
     await expect(status).toContainText(end === "failed" ? "contrôle en échec" : "contrôle interrompu");
     await look(end);
+    // Une tâche arrêtée reste dite, sans cacher la taille ni le format du fichier.
+    if (end === "failed") await expect(page.getByTestId("status-job-transport")).toHaveAttribute("data-state", "cancelled");
+    await expect(page.getByTestId("status-size")).toBeVisible();
+    await expect(page.getByTestId("status-format")).toBeVisible();
     expect(bad).toEqual([]);
   });
 }

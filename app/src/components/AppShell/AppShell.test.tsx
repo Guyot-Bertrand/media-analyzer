@@ -675,7 +675,10 @@ describe("view export", () => {
     expect(screen.getByTestId("boxes-view")).toBeInTheDocument();
     const listed = new Set(shortcutGroups().flatMap((g) => g.rows.flatMap((r) => r.keys)));
     expect([...bound].filter((k) => !listed.has(k))).toEqual([]);
-    expect([...listed].filter((k) => !bound.has(k))).toEqual([]);
+    // Touches de la ligne qui a le focus : liées par elle, pas par `useShortcuts`.
+    const ofRow = shortcutGroups().flatMap((g) => g.rows.filter((r) => r.ofRow === true).flatMap((r) => r.keys));
+    expect(ofRow).toEqual(["Enter", "Ctrl+Enter"]);
+    expect([...listed].filter((k) => !bound.has(k) && !ofRow.includes(k))).toEqual([]);
   });
 
   test("a lone fragment's report position opens the Boxes tab on the box (file scope, no Segments tab)", async () => {

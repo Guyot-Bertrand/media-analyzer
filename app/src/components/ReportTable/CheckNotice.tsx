@@ -5,7 +5,7 @@ import { useT } from "../../i18n/I18nProvider";
 import { useApp } from "../../store/context";
 import { EmptyState } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
-import { type CheckView, changedRules, isStale } from "../VideoSheet/check";
+import { type CheckView, changedRules, isJudged, isStale } from "../VideoSheet/check";
 import { CheckActions, useCheck, useCheckText } from "../VideoSheet/SheetBanner";
 import { useSheetState } from "../VideoSheet/SheetProvider";
 
@@ -34,7 +34,7 @@ export function CheckNotice(): JSX.Element | null {
   );
 }
 
-/** Rapport vide : « aucun message » n'y vaut « conforme » qu'une fois la vidéo, s'il y en a une, contrôlée et lue. */
+/** Rapport vide : « aucun message » n'y vaut « conforme » qu'une fois la vidéo, s'il y en a une, contrôlée, lue et jugée. */
 export function NoMessage(): JSX.Element {
   const t = useT();
   const sheet = useSheetState();
@@ -42,7 +42,7 @@ export function NoMessage(): JSX.Element {
   const now = useStopped();
   // Des règles seulement coupées depuis : tout a bien été contrôlé.
   const stopped = now !== null && (now.check.pass.type !== "done" || changedRules(now.check, settings).on.length > 0);
-  const clean = sheet === null || sheet.video === null || (sheet.latest?.pass.type === "done" && sheet.latest.facts !== "unread");
+  const clean = sheet === null || sheet.video === null || (sheet.latest !== null && isJudged(sheet.latest));
   return (
     <EmptyState led={!stopped && clean ? "ok" : "info"} title={t("report-empty")} body={t(stopped ? "report-empty-unchecked-body" : "report-empty-body")} live="status" />
   );

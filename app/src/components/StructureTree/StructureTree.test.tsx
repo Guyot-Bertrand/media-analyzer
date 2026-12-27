@@ -6,6 +6,7 @@ import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticOpeningSession, syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
 import { ottVariant, syntheticCmafTree, syntheticMp4Tree, syntheticOttTree, syntheticTree } from "../../test/fixtures/syntheticTree";
+import { sheetHdr10 } from "../../test/fixtures/engineSheets";
 import { installPanelGeometry } from "../../test/panelGeometry";
 import { renderWithApp } from "../../test/render";
 import { AppShell } from "../AppShell/AppShell";
@@ -364,6 +365,49 @@ describe("structure rail", () => {
     // Le bouton du rail déplie l'arbre.
     fireEvent.click(within(rail).getByRole("button", { name: "Afficher le panneau Structure" }));
     expect(screen.getByTestId("panel-structure")).toBeInTheDocument();
+  });
+});
+
+describe("state of a video not checked", () => {
+  let restoreGeometry: () => void;
+  beforeEach(() => {
+    restoreGeometry = installPanelGeometry();
+  });
+  afterEach(() => restoreGeometry());
+
+  test("a video without message is green only once its check is done", async () => {
+    covers("STRUCT.TREE.08", "UI.CONF.STATUS.01");
+    // Sans les fautes du flux audio : le programme et le TS seraient verts aussi.
+    const clean = (): Structure => {
+      const s = syntheticTree();
+      const heal = (x: StructureNode): StructureNode => ({ ...x, state: "ok", errors: 0, warnings: 0, children: x.children.map(heal) });
+      return { ...s, root: heal(s.root) };
+    };
+    for (const [pass, led, said] of [
+      [{ type: "off" }, "off", "Conformité vidéo : pas contrôlée"],
+      [{ type: "running", percent: 3 }, "run", "Conformité vidéo : contrôle en cours"],
+      [{ type: "cancelled", percent: 3 }, "off", "Conformité vidéo : contrôle interrompu"],
+      [{ type: "done" }, "ok", null],
+    ] as const) {
+      const transport = treeTransport(clean)
+        .on("video_sequences", (r) => ({ type: "ready", session: r.session, value: { video: r.video, sequences: [{ index: 0, first: 0, last: 24 }], truncated: false } }))
+        .on("video_sheet", (r) => ({ type: "ready", session: r.session, value: { ...sheetHdr10(), video: r.video, pass } }));
+      const view = renderWithApp(<OpenFlowProvider><SettingsFlowProvider><AppShell /></SettingsFlowProvider></OpenFlowProvider>, {
+        transport,
+        prefs: { hidden: { structure: false, data: true, report: true } },
+        state: READY,
+      });
+      await waitFor(() => expect(rows()).toHaveLength(9));
+      await waitFor(() => expect(row("pid:256")).toHaveAttribute("data-led", led));
+      for (const node of ["prog:1", "ts"]) expect(row(node), node).toHaveAttribute("data-led", led);
+      expect(row("pid:257")).toHaveAttribute("data-led", "ok");
+      if (said !== null) expect(plain(row("pid:256").getAttribute("data-tip"))).toContain(said);
+      fireEvent.click(screen.getByRole("button", { name: "Masquer" }));
+      const icon = within(screen.getByTestId("rail-structure")).getAllByTestId("rail-stream")[0] as HTMLElement;
+      expect(icon.querySelector(".led")).toHaveAttribute("data-state", led);
+      if (said !== null) expect(plain(icon.getAttribute("data-tip"))).toContain(said);
+      view.unmount();
+    }
   });
 });
 

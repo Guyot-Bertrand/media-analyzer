@@ -251,6 +251,8 @@ describe("status bar", () => {
     expect(
       within(screen.getByTestId("status-job-transport")).queryByRole("button"),
     ).toBeNull();
+    // Coupé faute de place, son texte reste entier dans l'infobulle.
+    expect(plain(screen.getByText(/tâche annulée/).closest("[data-tip]")?.getAttribute("data-tip"))).toContain("Analyse du transport : tâche annulée");
 
     act(() =>
       transport.emit({
@@ -584,6 +586,16 @@ describe("status bar", () => {
     expect(plain(screen.getByTestId("status-format").textContent)).toBe(
       "MPEG-2 TS · 188 B · 3 programs",
     );
+  });
+
+  test("the tooltip of the file name also gives its size and its format", () => {
+    covers("UI.STATUS.01");
+    renderBar({ transport: new FakeTransport() });
+    const tip = plain(screen.getByTestId("status-file").getAttribute("data-tip"));
+    expect(tip).toContain(plain(screen.getByTestId("status-size").textContent));
+    expect(tip).toContain(plain(screen.getByTestId("status-size").getAttribute("data-tip")));
+    expect(tip).toContain(plain(screen.getByTestId("status-format").textContent));
+    expect(tip).toContain("Heure d’arrivée");
   });
 
   test("file format tooltip says the arrival time is estimated", () => {

@@ -69,7 +69,7 @@ export function ConformanceStatus({ children }: { children?: ReactNode }): JSX.E
       parts.push(at === null ? t(STATES.running) : t("status-conformance-running-percent", { percent: formatInt(Math.min(99, Math.floor(at * 100)), l) }));
       tip.push(t("status-conformance-running-tip"));
     } else {
-      led = errors > 0 ? "err" : pass.type === "off" ? "off" : checkText(s.latest, s.indexEnded).led;
+      led = bad ?? (pass.type === "off" ? "off" : checkText(s.latest, s.indexEnded).led);
       parts.push(t(STATES[pass.type]));
       explain(s.latest);
     }

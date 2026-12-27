@@ -123,6 +123,11 @@ export function uncountedFault(sheet: VideoSheet): "error" | "warning" | null {
   return null;
 }
 
+/** Contrôle fini, lu et jugé : l'absence de message dit alors que la vidéo est saine. */
+export function isJudged(sheet: VideoSheet): boolean {
+  return sheet.pass.type === "done" && noCountsId(sheet) === null && uncountedFault(sheet) === null;
+}
+
 /** Texte qui remplace « 0 erreur » quand ce zéro ne dit pas que la vidéo est saine ; `null` : montrer les comptes. */
 export function noCountsId(sheet: VideoSheet): string | null {
   if (sheet.errors > 0 || sheet.warnings > 0) return null;

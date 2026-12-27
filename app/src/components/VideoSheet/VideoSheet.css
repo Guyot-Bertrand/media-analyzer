@@ -450,7 +450,8 @@
   white-space: nowrap;
 }
 
-/* Écran bas : la légende tient sur une ligne ; les gestes restent dits par les infobulles. */
+/* Écran bas : la légende tient sur une ligne ; les touches restent dites par les infobulles des
+   boutons et la liste des raccourcis. */
 @media (max-height: 850px) {
   .vsh:not([data-size="wide"]) .vsh-foot {
     flex-wrap: nowrap;

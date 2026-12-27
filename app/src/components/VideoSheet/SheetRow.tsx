@@ -43,6 +43,9 @@ const FACT_LABELS = {
   bitrate: "sheet-fact-bitrate",
 } as const satisfies Record<FactName, string>;
 
+/** Touches de la ligne qui a le focus. */
+export const ROW_SHORTCUTS = { field: "Enter", message: "Ctrl+Enter" } as const;
+
 /** Largeur de la fiche : valeur brute en colonne ; actions en icônes ; verdict réduit à sa marque. */
 export type SheetSize = "wide" | "compact" | "narrow";
 
@@ -181,7 +184,7 @@ export function SheetRow({
           )}
         </span>
         <span role="gridcell" className="vsh-actions">
-          <Tooltip content={messageTip}>
+          <Tooltip content={messageTip} {...(first === null ? {} : { shortcut: ROW_SHORTCUTS.message })}>
             <button
               type="button"
               className="vsh-action"
@@ -199,7 +202,7 @@ export function SheetRow({
             </button>
           </Tooltip>
           {target !== null && (
-            <Tooltip content={t("sheet-field-tip", { field: target.field })}>
+            <Tooltip content={t("sheet-field-tip", { field: target.field })} shortcut={ROW_SHORTCUTS.field}>
               <button type="button" className="vsh-action" data-testid="sheet-field" aria-label={size === "wide" ? undefined : t("sheet-field")} tabIndex={-1} onClick={() => onField(target)}>
                 <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M8 6l-5 6 5 6M16 6l5 6-5 6" />

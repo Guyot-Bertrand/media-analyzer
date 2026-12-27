@@ -88,9 +88,9 @@ export function useShortcuts(list: Shortcut[], scope?: RefObject<HTMLElement | n
 }
 
 /** Notation affichée d'un raccourci : « Shift » traduit (« Maj » en français). */
-export function shortcutLabel(keys: string, shift: string): string {
+export function shortcutLabel(keys: string, shift: string, enter = "Enter"): string {
   return keys
     .split(/\+(?!$)/)
-    .map((k) => (k === "Shift" ? shift : k))
+    .map((k) => (k === "Shift" ? shift : k === "Enter" ? enter : k))
     .join("+");
 }
