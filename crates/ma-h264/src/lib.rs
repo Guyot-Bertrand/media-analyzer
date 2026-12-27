@@ -33,6 +33,7 @@ mod tests;
 
 use ma_bits::{End, Faults, Recorder};
 use ma_core::facts::HrdRate;
+use ma_core::hdr::{ContentLight, Mastering};
 use ma_core::{MsgDef, PictureType, Timecode};
 
 pub use grid::slice_grid;
@@ -279,6 +280,18 @@ pub struct SeiInfo {
     /// Premier horodatage d'horloge d'une `pic_timing` détaillée (D10 : avec le SPS désigné par
     /// `Context::set_sei_sps`).
     pub timecode: Option<Timecode>,
+    /// `mastering_display_colour_volume` (type 137), 1er message lisible.
+    pub mastering: Option<Mastering>,
+    /// `content_light_level_info` (type 144), 1er message lisible.
+    pub content_light: Option<ContentLight>,
+    /// `preferred_transfer_characteristics` du 1er `alternative_transfer_characteristics`
+    /// (type 147) lisible.
+    pub alternative_transfer: Option<u8>,
+    /// En-tête HDR10+ (SMPTE ST 2094-40) dans un `user_data_registered_itu_t_t35`.
+    pub hdr10plus: bool,
+    /// `pic_struct` de la 1re `pic_timing` lisible qui en porte un (D10 : avec le SPS désigné par
+    /// `Context::set_sei_sps`).
+    pub pic_struct: Option<u8>,
 }
 
 /// Contenu reconnu d'une unité.
@@ -301,6 +314,11 @@ pub enum Unit {
     Slice(SliceHeader),
     /// SEI (NAL 6), même lue en partie.
     Sei(SeiInfo),
+    /// NAL 28, non spécifiée par la norme : métadonnées dynamiques Dolby Vision (RPU) probables,
+    /// listées sans être lues ; `rpu` toujours vrai.
+    DolbyVision {
+        rpu: bool,
+    },
     /// Unité listée sans être lue (partitions de tranche, extensions SVC, MVC et 3D…).
     Other,
     /// En-tête illisible, ou jeu de paramètres sans identifiant lisible.

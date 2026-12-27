@@ -2,11 +2,12 @@
 //! et déroulement des compteurs 33 bits (`time`), messages identifiés par une clé Fluent
 //! (`message`), indicateurs TR 101 290 (`tr`), pistes et unités horodatées (`track`),
 //! interprétations des champs de syntaxe et code temporel (`syntax`), discontinuités déclarées
-//! d'une ressource segmentée (`discontinuities`), faits typés d'une vidéo ([`facts`]). Aucune
-//! dépendance, aucun `unsafe`, aucun texte en langue naturelle.
+//! d'une ressource segmentée (`discontinuities`), faits typés d'une vidéo ([`facts`]), métadonnées HDR et
+//! Dolby Vision ([`hdr`]). Aucune dépendance, aucun `unsafe`, aucun texte en langue naturelle.
 
 mod discontinuities;
 pub mod facts;
+pub mod hdr;
 mod media;
 mod message;
 mod signal;

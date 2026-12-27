@@ -980,6 +980,18 @@ fn pps_slice_group_maps_are_read() {
     }
 }
 
+#[ma_trace::covers("SYN.DOVI.01")]
+#[test]
+fn dovi_bytes() {
+    let (p, nodes, _) = both(&Context::new(), &[0x1C, 0x19, 0x08, 0x80], true);
+    assert_eq!(p.unit, Unit::DolbyVision { rpu: true });
+    assert_eq!((p.nal_unit_type, p.end), (28, End::Complete));
+    assert!(p.faults.is_empty());
+    assert_eq!(leaf(&nodes, "rbsp_data").bit_len, 24);
+    let interp = leaf(&nodes, "nal_unit_type").interp;
+    assert!(matches!(interp, Some(Interp::Msg(l)) if l.id == "syn-dovi-rpu"));
+}
+
 #[test]
 fn aud_end_filler_and_other_units() {
     let mut ctx = Context::new();

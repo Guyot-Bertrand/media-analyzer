@@ -9,13 +9,15 @@ use std::sync::atomic::AtomicBool;
 use ma_bmff::rates::{SlidingMax, avg_bitrate};
 use ma_bmff::{
     BoxTree, Btrt, CodecConfig, Colr, DeclOffsets, FlagSource, FragmentReader, Limits, Movie,
-    SampleEntry, VisualInfo, parse_movie, read_tree,
+    SampleEntry, VisualInfo, parse_dovi_config, parse_movie, read_tree,
 };
+use ma_core::hdr::DoviConfig;
 use ma_testkit::bmff::{
     BoxBuf, DefaultsIn, Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, aac_esds,
     btrt_box, build, colr_nclx_box, find_boxes, pasp_box,
 };
 use ma_testkit::corpus_file;
+use ma_trace::covers;
 
 fn open(bytes: &[u8]) -> (BoxTree, Movie) {
     let limits = Limits::default();
@@ -97,6 +99,85 @@ fn in_stsd(bytes: &[u8], rest: &[ma_bmff::FourCc]) -> u64 {
     let mut path = STSD.to_vec();
     path.extend_from_slice(rest);
     find_boxes(bytes, &path)[0].0 as u64
+}
+
+/// Corps d'un `dvcC` ou `dvvC` : profil, niveau, drapeaux (RPU, EL, BL), compatibilité ; 24 octets.
+fn dovi_record(profile: u16, level: u16, flags: u16, compatibility: u8) -> Vec<u8> {
+    let mut v = vec![1, 0];
+    v.extend((profile << 9 | level << 3 | flags).to_be_bytes());
+    v.push(compatibility << 4);
+    v.resize(24, 0);
+    v
+}
+
+fn dovi_box(kind: ma_bmff::FourCc, body: &[u8]) -> Vec<u8> {
+    let mut b = BoxBuf::new(kind);
+    b.bytes(body);
+    b.finish()
+}
+
+#[covers("SYN.DOVI.01")]
+#[test]
+fn dovi_bytes() {
+    let body = dovi_record(8, 6, 0b101, 4);
+    let want = DoviConfig {
+        profile: 8,
+        level: 6,
+        rpu: true,
+        el: false,
+        bl: true,
+        compatibility: 4,
+    };
+    assert_eq!(parse_dovi_config(&body), Some(want));
+    assert_eq!(parse_dovi_config(&body[..3]), None);
+    for kind in [*b"dvcC", *b"dvvC"] {
+        let with = |body: &[u8]| {
+            video_entry(SampleEntrySpec::With {
+                inner: Box::new(avc(640, 360)),
+                extra: vec![dovi_box(kind, body)],
+            })
+            .1
+        };
+        assert_eq!(with(&body).dovi, Some(want));
+        assert_eq!(with(&body[..3]).dovi, None);
+    }
+    assert_eq!(video_entry(avc(640, 360)).1.dovi, None);
+}
+
+#[covers("SYN.DOVI.01")]
+#[test]
+fn dolby_vision_entries_read() {
+    let mut hvcc = vec![1, 0x02];
+    hvcc.extend([0x20, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 153]);
+    hvcc.extend([0xF0, 0, 0xFC, 0xFD, 0xFA, 0xFA, 0, 0, 0x0F, 0]);
+    for (format, conf, config, hevc) in [
+        (*b"dvh1", *b"hvcC", &hvcc[..], true),
+        (*b"dvhe", *b"hvcC", &hvcc, true),
+        (*b"dva1", *b"avcC", &AVCC, false),
+        (*b"dvav", *b"avcC", &AVCC, false),
+    ] {
+        // VisualSampleEntry : 78 octets, dimensions en 24.
+        let mut body = vec![0u8; 78];
+        body[7] = 1;
+        body[24..28].copy_from_slice(&[0x0F, 0x00, 0x08, 0x70]);
+        body.extend(dovi_box(conf, config));
+        body.extend(dovi_box(*b"dvcC", &dovi_record(5, 6, 0b101, 0)));
+        let (_, e) = video_entry(SampleEntrySpec::Raw {
+            fourcc: format,
+            body,
+        });
+        assert_eq!(e.format, format);
+        match &e.config {
+            CodecConfig::Hevc(c) if hevc => {
+                assert_eq!((c.profile, c.level, c.length_size), (2, 153, 4));
+            }
+            CodecConfig::Avc(c) if !hevc => assert_eq!((c.profile, c.length_size), (100, 4)),
+            c => panic!("{format:?} : {c:?}"),
+        }
+        assert_eq!(e.config_offset, Some(e.offset + 8 + 78));
+        assert_eq!(e.visual.map(|v| (v.width, v.height)), Some((3840, 2160)));
+        assert_eq!(e.dovi.map(|d| (d.profile, d.bl)), Some((5, true)));
+    }
 }
 
 #[test]

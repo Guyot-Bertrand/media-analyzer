@@ -27,15 +27,30 @@ pub const TITLES: &[(&str, &str)] = &[
     ("Registered User Data", "user_data_registered_itu_t_t35"),
     ("User Data Unregistered", "user_data_unregistered"),
     ("Recovery Point", "recovery_point"),
+    (
+        "Mastering Display Colour Volume",
+        "mastering_display_colour_volume",
+    ),
+    (
+        "Content Light Level Information",
+        "content_light_level_info",
+    ),
+    (
+        "Alternative Transfer Characteristics",
+        "alternative_transfer_characteristics",
+    ),
 ];
 
 /// Groupes de charge SEI où commence une sous-unité de `trace_headers`.
-pub const PAYLOADS: [&str; 5] = [
+pub const PAYLOADS: [&str; 8] = [
     "buffering_period",
     "pic_timing",
     "user_data_registered_itu_t_t35",
     "user_data_unregistered",
     "recovery_point",
+    "mastering_display_colour_volume",
+    "content_light_level_info",
+    "alternative_transfer_characteristics",
 ];
 
 /// Écarts admis, chacun avec sa raison.

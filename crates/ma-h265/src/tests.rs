@@ -872,6 +872,24 @@ fn unknown_extension_is_opaque() {
     assert!(c.pps(0).unwrap().core_ok);
 }
 
+#[ma_trace::covers("SYN.DOVI.01")]
+#[test]
+fn dovi_bytes() {
+    for (ty, rpu, label) in [(62, true, "syn-dovi-rpu"), (63, false, "syn-dovi-el")] {
+        let u = raw_unit(ty, 0, 1, &[(16, 0x1908)]);
+        let (p, nodes, _) = both(&Context::new(), &u, true);
+        assert_eq!(p.unit, Unit::DolbyVision { rpu });
+        assert_eq!(p.end, End::Complete);
+        assert!(p.faults.is_empty());
+        assert_eq!(leaf(&nodes, "rbsp_data").bit_len, 24);
+        let interp = leaf(&nodes, "nal_unit_type").interp;
+        assert!(matches!(interp, Some(Interp::Msg(l)) if l.id == label));
+        // Autre couche : listée comme toute unité multicouche.
+        let (p, ..) = both(&Context::new(), &raw_unit(ty, 1, 1, &[(16, 0x1908)]), true);
+        assert_eq!(p.unit, Unit::Other);
+    }
+}
+
 #[test]
 fn aud_end_filler_and_other_units() {
     let aud = raw_unit(35, 0, 1, &[(3, 2)]);

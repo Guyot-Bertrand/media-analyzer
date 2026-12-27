@@ -5,6 +5,7 @@
 use super::*;
 use crate::SeiInfo;
 use ma_core::Timecode;
+use ma_core::hdr::{ContentLight, Mastering};
 
 fn info(p: &Parsed) -> SeiInfo {
     match &p.unit {
@@ -186,7 +187,7 @@ fn sei_afd_dtg1() {
 #[test]
 fn sei_listed_without_detail() {
     let payload: Vec<u8> = (1..=24).collect();
-    let (p, nodes) = read(&Context::new(), &prefix(&[(137, payload)]));
+    let (p, nodes) = read(&Context::new(), &prefix(&[(149, payload)]));
     assert!(p.faults.is_empty(), "{:?}", p.faults);
     assert_eq!(p.end, End::Complete);
     assert_eq!(
@@ -197,18 +198,15 @@ fn sei_listed_without_detail() {
         }
     );
     let ty = leaf(&nodes, "last_payload_type_byte");
-    assert_eq!(ty.value, Some(Value::U(137)));
-    assert_eq!(
-        ty.interp,
-        Some(Interp::Name("mastering_display_colour_volume"))
-    );
+    assert_eq!(ty.value, Some(Value::U(149)));
+    assert_eq!(ty.interp, Some(Interp::Name("content_colour_volume")));
     assert_eq!(
         leaf(&nodes, "last_payload_size_byte").value,
         Some(Value::U(24))
     );
     let body = leaf(&nodes, "sei_payload");
     assert_eq!((body.bit_len, body.value), (24 * 8, Some(Value::Opaque)));
-    // Types 144 et 132 (préfixe, suffixe), type non nommé et charge de plus de 255 octets.
+    // Type 132 sans SPS désigné, type non nommé et charge de plus de 255 octets.
     let mut m = Vec::new();
     sei_message(&mut m, 132, &[0; 17]);
     sei_message(&mut m, 300, &[7; 300]);
@@ -216,12 +214,12 @@ fn sei_listed_without_detail() {
     assert!(p.faults.is_empty(), "{:?}", p.faults);
     assert_eq!(info(&p).messages, 2);
     assert_eq!(names(&nodes, "ff_byte"), 2);
-    let (p, _) = read(&Context::new(), &prefix(&[(144, vec![0, 1, 0, 2])]));
-    assert_eq!(info(&p).messages, 1);
     // Types propres aux SEI préfixe dans une suffixe : listés seulement.
     let mut m = Vec::new();
     sei_message(&mut m, 6, &recovery(2));
+    sei_message(&mut m, 144, &[0, 1, 0, 2]);
     let (p, nodes) = read(&Context::new(), &sei_unit(40, &m));
+    assert_eq!(info(&p).content_light, None);
     assert_eq!(info(&p).recovery_poc_cnt, None);
     assert_eq!(names(&nodes, "recovery_poc_cnt"), 0);
 }
@@ -326,6 +324,7 @@ fn sei_buffering_period_and_pic_timing_need_the_sps_hint() {
     assert_eq!((v.bit_len, v.value), (24, Some(Value::U(2001))));
     assert_eq!(leaf(&nodes, "pic_dpb_output_delay").bit_len, 10);
     assert_eq!(leaf(&nodes, "source_scan_type").value, Some(Value::U(1)));
+    assert_eq!(info(&p).pic_struct, Some(1));
     // SPS désigné absent, ou sans VUI : listées.
     let mut ctx = with(&[vps_bytes(&VpsB::basic()), sps_bytes(&hd())]);
     ctx.set_sei_sps(Some(0));
@@ -569,4 +568,111 @@ fn sei_active_parameter_sets() {
     assert_eq!(names(&nodes, "active_seq_parameter_set_id"), 2);
     assert_eq!(names(&nodes, "payload_bit_equal_to_one"), 0);
     assert!(leaf(&nodes, "sei_payload").bit_len > 0);
+}
+
+/// `mastering_display_colour_volume` : P3-D65, 1000 et 0,0050 cd/m².
+fn mastering() -> Vec<u8> {
+    let mut v = Vec::new();
+    for x in [13250u16, 34500, 7500, 3000, 34000, 16000, 15635, 16450] {
+        v.extend(x.to_be_bytes());
+    }
+    v.extend(10_000_000u32.to_be_bytes());
+    v.extend(50u32.to_be_bytes());
+    v
+}
+
+const P3_D65: Mastering = Mastering {
+    primaries: [(13250, 34500), (7500, 3000), (34000, 16000)],
+    white: (15635, 16450),
+    max_luminance: 10_000_000,
+    min_luminance: 50,
+};
+
+/// Charge T.35 HDR10+ (ST 2094-40), version 1, une fenêtre.
+fn hdr10_plus() -> Vec<u8> {
+    vec![0xB5, 0x00, 0x3C, 0x00, 0x01, 4, 1, 0x40, 0x12, 0x34]
+}
+
+#[ma_trace::covers("SYN.SEI.01", "SYN.SEI.02")]
+#[test]
+fn hdr_sei_are_detailed() {
+    let nal = prefix(&[
+        (137, mastering()),
+        (144, vec![0x03, 0xE8, 0x01, 0x90]),
+        (147, vec![18]),
+        (4, hdr10_plus()),
+        // Seul le 1er message de chaque type compte.
+        (144, vec![0, 1, 0, 2]),
+        (147, vec![16]),
+    ]);
+    let (p, nodes) = read(&Context::new(), &nal);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(
+        info(&p),
+        SeiInfo {
+            messages: 6,
+            mastering: Some(P3_D65),
+            content_light: Some(ContentLight {
+                max_cll: 1000,
+                max_fall: 400,
+            }),
+            alternative_transfer: Some(18),
+            hdr10plus: true,
+            ..SeiInfo::default()
+        }
+    );
+    let x = nodes
+        .iter()
+        .find(|n| n.name == "display_primaries_x" && n.idx.as_slice() == [2])
+        .unwrap();
+    assert_eq!((x.bit_len, x.value), (16, Some(Value::U(34000))));
+    assert_eq!(
+        leaf(&nodes, "min_display_mastering_luminance").value,
+        Some(Value::U(50))
+    );
+    assert_eq!(leaf(&nodes, "num_windows").value, Some(Value::U(1)));
+}
+
+#[ma_trace::covers("SYN.SEI.01", "VCONF.ROBUST.01")]
+#[test]
+fn truncated_sei_faults() {
+    // Chaque charge coupée d'un octet : une faute, aucune valeur, message suivant lu.
+    for (ty, payload) in [
+        (137, mastering()),
+        (144, vec![0x03, 0xE8, 0x01, 0x90]),
+        (147, vec![18]),
+    ] {
+        let cut = payload[..payload.len() - 1].to_vec();
+        let mut ctx = Context::new();
+        let nal = prefix(&[(ty, cut), (6, recovery(1))]);
+        let (p, _) = read(&ctx, &nal);
+        let f = p.faults.as_slice();
+        assert_eq!(
+            (f.len(), f[0].rule),
+            (1, &ma_bits::rules::TRUNCATED),
+            "{ty}"
+        );
+        assert_eq!(p.end, End::Complete);
+        assert_eq!(
+            info(&p),
+            SeiInfo {
+                messages: 2,
+                recovery_poc_cnt: Some(1),
+                ..SeiInfo::default()
+            },
+            "{ty}"
+        );
+        // L'unité suivante est lue sans faute, dans le même contexte.
+        ctx.parse(&nal, true, &mut ma_bits::Fast);
+        let next = ctx.parse(&prefix(&[(ty, payload)]), true, &mut ma_bits::Fast);
+        assert!(next.faults.is_empty(), "{ty}");
+        assert_ne!(
+            info(&next),
+            SeiInfo {
+                messages: 1,
+                ..SeiInfo::default()
+            },
+            "{ty}"
+        );
+    }
 }

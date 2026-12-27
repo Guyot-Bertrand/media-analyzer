@@ -173,6 +173,9 @@ syn-ratio = { $num }:{ $den }
 syn-rate = { $num }/{ $den }
 syn-reserved = reserved
 syn-unspecified = unspecified
+syn-dovi-rpu = unspecified by the standard, probably Dolby Vision (RPU metadata)
+syn-dovi-el = unspecified by the standard, probably Dolby Vision (enhancement layer)
+syn-t35-unknown-provider = unknown provider
 
 # Video syntax: H.264 rules (ma-h264)
 syn-h264-forbidden-zero-bit = forbidden_zero_bit is { $value } instead of 0 ({ $clause }).

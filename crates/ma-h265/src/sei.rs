@@ -4,7 +4,9 @@
 //! Charges détaillées : `user_data_registered_itu_t_t35` (§D.2.6, `ma_bits::userdata`) et
 //! `user_data_unregistered` (§D.2.7) dans les deux sortes de SEI ; dans une SEI préfixe,
 //! `recovery_point` (§D.2.8), `active_parameter_sets` (§D.2.21 ; `layer_sps_idx` avec le VPS
-//! désigné, la suite de la charge opaque s'il est inconnu), `time_code` (§D.2.27) et, si
+//! désigné, la suite de la charge opaque s'il est inconnu), `time_code` (§D.2.27), les SEI HDR
+//! (`mastering_display_colour_volume`, `content_light_level_info`,
+//! `alternative_transfer_characteristics`) et, si
 //! `Context::set_sei_sps` désigne un SPS avec VUI (D10), `buffering_period` (§D.2.2, HRD requis)
 //! et `pic_timing` (§D.2.3) ; dans une SEI suffixe, `decoded_picture_hash` (§D.2.20) si
 //! `Context::set_sei_sps` désigne un SPS (le nombre de composantes suit `chroma_format_idc`,
@@ -19,7 +21,10 @@
 //! lecture reprend au message suivant, que `payloadSize` situe.
 
 use crate::{Context, Hrd, SeiInfo, Unit, Vui, labels, nal, rules, sat8};
-use ma_bits::sei::{payload, sei_message_header, user_data_unregistered};
+use ma_bits::sei::{
+    alternative_transfer, content_light, mastering_display, payload, sei_message_header,
+    user_data_unregistered,
+};
 use ma_bits::userdata::{UserData, t35};
 use ma_bits::{BitError, Recorder, Syntax};
 use ma_core::Timecode;
@@ -105,7 +110,8 @@ fn body<R: Recorder>(
     match (ty, st.prefix) {
         (4, _) => {
             match s.group("user_data_registered_itu_t_t35", |s| t35(s, size))? {
-                UserData::Captions => info.captions = true,
+                UserData::Captions(_) => info.captions = true,
+                UserData::Hdr10Plus { .. } => info.hdr10plus = true,
                 UserData::Afd {
                     active_format: Some(af),
                 } if info.afd.is_none() => info.afd = Some(af),
@@ -123,7 +129,11 @@ fn body<R: Recorder>(
             None => Ok(()),
         },
         (1, true) => match st.vui {
-            Some(vui) => s.group("pic_timing", |s| pic_timing(s, vui)),
+            Some(vui) => {
+                let pic_struct = s.group("pic_timing", |s| pic_timing(s, vui))?;
+                info.pic_struct = info.pic_struct.or(pic_struct);
+                Ok(())
+            }
             None => Ok(()),
         },
         (6, true) => {
@@ -147,6 +157,21 @@ fn body<R: Recorder>(
             if info.timecode.is_none() {
                 info.timecode = tc;
             }
+            Ok(())
+        }
+        (137, true) => {
+            let m = s.group("mastering_display_colour_volume", mastering_display)?;
+            info.mastering = info.mastering.or(Some(m));
+            Ok(())
+        }
+        (144, true) => {
+            let l = s.group("content_light_level_info", content_light)?;
+            info.content_light = info.content_light.or(Some(l));
+            Ok(())
+        }
+        (147, true) => {
+            let t = s.group("alternative_transfer_characteristics", alternative_transfer)?;
+            info.alternative_transfer = info.alternative_transfer.or(Some(t));
             Ok(())
         }
         _ => Ok(()),
@@ -305,15 +330,16 @@ fn buffering_period<R: Recorder>(s: &mut Syntax<'_, '_, R>, h: &Hrd) -> Result<(
     Ok(())
 }
 
-/// `pic_timing` ; `CpbDpbDelaysPresentFlag` : HRD NAL ou VCL présent.
-fn pic_timing<R: Recorder>(s: &mut Syntax<'_, '_, R>, vui: &Vui) -> Result<(), BitError> {
+/// `pic_timing` ; rend `pic_struct` s'il est présent. `CpbDpbDelaysPresentFlag` : HRD NAL ou VCL présent.
+fn pic_timing<R: Recorder>(s: &mut Syntax<'_, '_, R>, vui: &Vui) -> Result<Option<u8>, BitError> {
+    let mut pic_struct = None;
     if vui.frame_field_info_present {
-        s.u("pic_struct", 4)?;
+        pic_struct = Some(sat8(s.u("pic_struct", 4)?));
         s.u("source_scan_type", 2)?;
         s.flag("duplicate_flag")?;
     }
     let Some(h) = vui.hrd.as_ref().filter(|h| h.nal || h.vcl) else {
-        return Ok(());
+        return Ok(pic_struct);
     };
     s.u(
         "au_cpb_removal_delay_minus1",
@@ -321,14 +347,14 @@ fn pic_timing<R: Recorder>(s: &mut Syntax<'_, '_, R>, vui: &Vui) -> Result<(), B
     )?;
     s.u("pic_dpb_output_delay", u32::from(h.dpb_output_delay_length))?;
     if !h.sub_pic_params {
-        return Ok(());
+        return Ok(pic_struct);
     }
     s.u(
         "pic_dpb_output_du_delay",
         u32::from(h.dpb_output_delay_du_length),
     )?;
     if !h.sub_pic_cpb_params_in_pic_timing_sei {
-        return Ok(());
+        return Ok(pic_struct);
     }
     let units = s.ue("num_decoding_units_minus1")?;
     let incr = u32::from(h.du_cpb_removal_delay_increment_length);
@@ -344,5 +370,5 @@ fn pic_timing<R: Recorder>(s: &mut Syntax<'_, '_, R>, vui: &Vui) -> Result<(), B
                 .u("du_cpb_removal_delay_increment_minus1", incr)?;
         }
     }
-    Ok(())
+    Ok(pic_struct)
 }

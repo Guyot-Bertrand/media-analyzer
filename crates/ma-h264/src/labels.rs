@@ -2,10 +2,10 @@
 
 use ma_bits::labels::msg;
 pub use ma_bits::labels::{chroma_format, sar_of};
-use ma_bits::rules::{LEVEL, RESERVED, UNSPECIFIED};
+use ma_bits::rules::{DOVI_RPU, LEVEL, RESERVED, UNSPECIFIED};
 use ma_core::Interp;
 
-/// `nal_unit_type` (table 7-1).
+/// `nal_unit_type` (table 7-1) ; 28, non spécifié par la norme, porte les RPU Dolby Vision.
 #[must_use]
 pub fn nal_unit_type(t: u8) -> Interp {
     let name = match t {
@@ -28,6 +28,7 @@ pub fn nal_unit_type(t: u8) -> Interp {
         19 => "auxiliary slice",
         20 => "slice extension",
         21 => "3D-AVC slice extension",
+        28 => return msg(DOVI_RPU, [0, 0]),
         17 | 18 | 22 | 23 => return msg(RESERVED, [0, 0]),
         _ => return msg(UNSPECIFIED, [0, 0]),
     };
@@ -172,6 +173,7 @@ mod tests {
         assert_eq!(nal_unit_type(7), Interp::Name("SPS"));
         assert_eq!(label(nal_unit_type(17)).0, "syn-reserved");
         assert_eq!(label(nal_unit_type(0)).0, "syn-unspecified");
+        assert_eq!(label(nal_unit_type(28)).0, "syn-dovi-rpu");
         assert_eq!(label(nal_unit_type(30)).0, "syn-unspecified");
         for t in 1..=21 {
             assert_ne!(

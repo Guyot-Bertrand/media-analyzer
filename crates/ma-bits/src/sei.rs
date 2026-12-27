@@ -6,9 +6,11 @@
 //! une charge plus courte que sa syntaxe est une unité tronquée, même en lecture partielle, et
 //! la lecture du message suivant reste possible.
 
+use crate::labels::{sat8, sat16, sat32};
 use crate::reader::BitError;
 use crate::syntax::{Recorder, Rule, Syntax};
 use ma_core::Interp;
+use ma_core::hdr::{ContentLight, Mastering};
 
 /// Valeur codée par octets 0xFF cumulés (`ff_byte`), puis le dernier octet `last`.
 fn ff_coded<R: Recorder>(s: &mut Syntax<'_, '_, R>, last: &'static str) -> Result<u32, BitError> {
@@ -90,6 +92,38 @@ pub fn user_data_unregistered<R: Recorder>(
         s.opaque("user_data_payload_byte", rest)?;
     }
     Ok(uuid)
+}
+
+/// `mastering_display_colour_volume` (type 137, même syntaxe en H.264 et HEVC).
+pub fn mastering_display<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<Mastering, BitError> {
+    let mut primaries = [(0, 0); 3];
+    for (c, p) in (0u32..).zip(primaries.iter_mut()) {
+        p.0 = sat16(s.at(&[c]).u("display_primaries_x", 16)?);
+        p.1 = sat16(s.at(&[c]).u("display_primaries_y", 16)?);
+    }
+    Ok(Mastering {
+        primaries,
+        white: (
+            sat16(s.u("white_point_x", 16)?),
+            sat16(s.u("white_point_y", 16)?),
+        ),
+        max_luminance: sat32(s.u("max_display_mastering_luminance", 32)?),
+        min_luminance: sat32(s.u("min_display_mastering_luminance", 32)?),
+    })
+}
+
+/// `content_light_level_info` (type 144, même syntaxe en H.264 et HEVC).
+pub fn content_light<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<ContentLight, BitError> {
+    Ok(ContentLight {
+        max_cll: sat16(s.u("max_content_light_level", 16)?),
+        max_fall: sat16(s.u("max_pic_average_light_level", 16)?),
+    })
+}
+
+/// `alternative_transfer_characteristics` (type 147, même syntaxe en H.264 et HEVC) :
+/// `preferred_transfer_characteristics`.
+pub fn alternative_transfer<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<u8, BitError> {
+    Ok(sat8(s.u("preferred_transfer_characteristics", 8)?))
 }
 
 #[cfg(test)]

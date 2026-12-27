@@ -1,11 +1,12 @@
 //! Entrées d'échantillon (`stsd`) : format, format d'origine d'une entrée chiffrée (`frma`),
 //! enregistrement de configuration (`avcC`, `hvcC`, `esds` direct ou dans le `wave` de
-//! `QuickTime`, `dac3`, `dec3`) ; champs déclarés comparés au flux par M8c : dimensions, `pasp`,
+//! `QuickTime`, `dac3`, `dec3`), configuration Dolby Vision (`dvcC`, `dvvC`) ; champs déclarés comparés au flux par M8c : dimensions, `pasp`,
 //! `colr` d'une entrée visuelle, `btrt`, débits de l'`esds`.
 
+use ma_core::hdr::DoviConfig;
 use ma_core::{Param, Severity};
 
-use crate::config::{CodecConfig, EsInfo, parse_avcc, parse_esds, parse_hvcc};
+use crate::config::{CodecConfig, EsInfo, parse_avcc, parse_dovi_config, parse_esds, parse_hvcc};
 use crate::cursor::{Cur, read_head, read_payload};
 use crate::finding::{Finding, SubFamily};
 use crate::header::FourCc;
@@ -81,6 +82,10 @@ pub struct SampleEntry {
     /// Entrée visuelle (`VisualSampleEntry`, `encv` compris) ; `None` pour les autres, ou si
     /// ses dimensions manquent.
     pub visual: Option<VisualInfo>,
+    /// Configuration Dolby Vision d'une entrée visuelle (`dvcC`, à défaut `dvvC`), quel que soit
+    /// son format : `hvc1` ou `avc1` pour une couche de base compatible, `dvh1`, `dvhe`, `dva1` ou
+    /// `dvav` sinon.
+    pub dovi: Option<DoviConfig>,
     /// `btrt` fille de l'entrée.
     pub btrt: Option<Btrt>,
     /// `(maxBitrate, avgBitrate)` du `DecoderConfigDescriptor` de l'`esds`.
@@ -187,6 +192,18 @@ fn es_config(info: EsInfo, a: &AudioFields) -> CodecConfig {
     }
 }
 
+/// Configuration `avcC` ou `hvcC` lue (`cfg`) et offset `at` de sa boîte ; `capped` : des jeux de
+/// paramètres ont été ignorés.
+fn nal_config<T>(
+    cfg: Option<(T, bool)>,
+    make: fn(T) -> CodecConfig,
+    at: u64,
+    capped: &mut bool,
+) -> (CodecConfig, Option<u64>) {
+    *capped = cfg.as_ref().is_some_and(|c| c.1);
+    (cfg.map_or(CodecConfig::Other, |c| make(c.0)), Some(at))
+}
+
 /// Entrée d'échantillon du nœud `node` (fille d'un `stsd`) de la piste `track` ; coupes
 /// (`mp4-box-read-limit`, `mp4-count-limit` de jeux de paramètres) ajoutées à `findings`.
 pub(crate) fn parse_entry(
@@ -219,25 +236,19 @@ pub(crate) fn parse_entry(
     let mut capped = false;
     let mut esds_rates = None;
     let (config, config_offset) = match &original {
-        b"avc1" | b"avc2" | b"avc3" | b"avc4" => match config_box(child(tree, node, *b"avcC"))? {
-            Some((at, b)) => {
-                let cfg = parse_avcc(&b, limits.max_parameter_sets);
-                capped = cfg.as_ref().is_some_and(|c| c.1);
-                (
-                    cfg.map_or(CodecConfig::Other, |c| CodecConfig::Avc(c.0)),
-                    Some(at),
-                )
+        b"avc1" | b"avc2" | b"avc3" | b"avc4" | b"dva1" | b"dvav" => {
+            match config_box(child(tree, node, *b"avcC"))? {
+                Some((at, b)) => {
+                    let cfg = parse_avcc(&b, limits.max_parameter_sets);
+                    nal_config(cfg, CodecConfig::Avc, at, &mut capped)
+                }
+                None => (CodecConfig::Other, None),
             }
-            None => (CodecConfig::Other, None),
-        },
-        b"hvc1" | b"hev1" => match config_box(child(tree, node, *b"hvcC"))? {
+        }
+        b"hvc1" | b"hev1" | b"dvh1" | b"dvhe" => match config_box(child(tree, node, *b"hvcC"))? {
             Some((at, b)) => {
                 let cfg = parse_hvcc(&b, limits.max_parameter_sets);
-                capped = cfg.as_ref().is_some_and(|c| c.1);
-                (
-                    cfg.map_or(CodecConfig::Other, |c| CodecConfig::Hevc(c.0)),
-                    Some(at),
-                )
+                nal_config(cfg, CodecConfig::Hevc, at, &mut capped)
             }
             None => (CodecConfig::Other, None),
         },
@@ -293,9 +304,26 @@ pub(crate) fn parse_entry(
         config_offset,
         pcm_frame_bytes: pcm_frame_bytes(original, &audio),
         visual,
+        dovi: match visual {
+            Some(_) => dovi_config(src, tree, node)?,
+            None => None,
+        },
         btrt,
         esds_rates,
         decl,
+    })
+}
+
+/// Configuration Dolby Vision (`dvcC`, à défaut `dvvC`) de l'entrée `node`.
+fn dovi_config(
+    src: &dyn ByteSource,
+    tree: &BoxTree,
+    node: u32,
+) -> Result<Option<DoviConfig>, ReadError> {
+    let found = child(tree, node, *b"dvcC").or_else(|| child(tree, node, *b"dvvC"));
+    Ok(match found {
+        Some(c) => parse_dovi_config(&read_head(src, tree, c, 5)?),
+        None => None,
     })
 }
 

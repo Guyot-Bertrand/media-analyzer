@@ -1,6 +1,7 @@
 //! En-tête de NAL (§7.3.1), aiguillage des charges (tranches NAL 1 et 5, SEI, jeux de
 //! paramètres), AUD (§7.3.2.4), fins (§7.3.2.5, §7.3.2.6) et bourrage (§7.3.2.7). Les partitions
-//! de tranche (NAL 2 à 4) et les extensions (NAL 20…) sont listées sans être lues.
+//! de tranche (NAL 2 à 4), les extensions (NAL 20…) et les RPU Dolby Vision (NAL 28) sont listées
+//! sans être lues.
 
 use crate::{Context, Parsed, Unit, labels, pps, rules, sat8, sei, slice, sps};
 use ma_bits::{BitError, End, Recorder, Syntax};
@@ -84,6 +85,11 @@ fn payload<R: Recorder>(
                 s.opaque("ff_byte", count * 8)
             })?;
             trailing(s)
+        }
+        28 => {
+            *unit = Unit::DolbyVision { rpu: true };
+            let rest = s.bits.bits_left();
+            s.opaque("rbsp_data", rest)
         }
         _ => {
             *unit = Unit::Other;

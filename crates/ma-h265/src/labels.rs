@@ -2,11 +2,11 @@
 
 use ma_bits::labels::msg;
 pub use ma_bits::labels::{chroma_format, sar_of};
-use ma_bits::rules::{LEVEL, RESERVED, UNSPECIFIED};
+use ma_bits::rules::{DOVI_EL, DOVI_RPU, LEVEL, RESERVED, UNSPECIFIED};
 use ma_core::Interp;
 
 /// `nal_unit_type` (table 7-1) : nom de la table, `syn-reserved` pour les types réservés,
-/// `syn-unspecified` pour 48 à 63.
+/// `syn-unspecified` pour 48 à 63, sauf 62 et 63, employés par Dolby Vision.
 #[must_use]
 pub fn nal_unit_type(t: u8) -> Interp {
     const NAMES: [&str; 10] = [
@@ -30,6 +30,8 @@ pub fn nal_unit_type(t: u8) -> Interp {
         38 => "FD_NUT",
         39 => "PREFIX_SEI_NUT",
         40 => "SUFFIX_SEI_NUT",
+        62 => return msg(DOVI_RPU, [0, 0]),
+        63 => return msg(DOVI_EL, [0, 0]),
         10..=15 | 22..=31 | 41..=47 => return msg(RESERVED, [0, 0]),
         _ => return msg(UNSPECIFIED, [0, 0]),
     };
@@ -188,9 +190,11 @@ mod tests {
         for t in [10, 15, 22, 23, 31, 41, 47] {
             assert_eq!(name(Some(nal_unit_type(t))), Some("syn-reserved"), "{t}");
         }
-        for t in [48, 63] {
+        for t in [48, 61] {
             assert_eq!(name(Some(nal_unit_type(t))), Some("syn-unspecified"), "{t}");
         }
+        assert_eq!(name(Some(nal_unit_type(62))), Some("syn-dovi-rpu"));
+        assert_eq!(name(Some(nal_unit_type(63))), Some("syn-dovi-el"));
         let named = (0..64)
             .filter(|&t| matches!(nal_unit_type(t), Interp::Name(_)))
             .count();

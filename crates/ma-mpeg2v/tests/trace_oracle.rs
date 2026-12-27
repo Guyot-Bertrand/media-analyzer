@@ -103,6 +103,31 @@ const SYNTHETIC_GAPS: &[TraceGap<'static>] = &[
     },
     TraceGap {
         unit: "User Data",
+        name: "em_data",
+        reason: "structure ATSC A/53 détaillée chez nous seulement",
+    },
+    TraceGap {
+        unit: "User Data",
+        name: "marker_bits*",
+        reason: "structure ATSC A/53 détaillée chez nous seulement",
+    },
+    TraceGap {
+        unit: "User Data",
+        name: "cc_valid*",
+        reason: "structure CTA-708 détaillée chez nous seulement",
+    },
+    TraceGap {
+        unit: "User Data",
+        name: "cc_type*",
+        reason: "structure CTA-708 détaillée chez nous seulement",
+    },
+    TraceGap {
+        unit: "User Data",
+        name: "cc_data_*",
+        reason: "structure CTA-708 détaillée chez nous seulement",
+    },
+    TraceGap {
+        unit: "User Data",
         name: "zero_bit",
         reason: "structure AFD (ETSI TS 101 154) détaillée chez nous seulement",
     },

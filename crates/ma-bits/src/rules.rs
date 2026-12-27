@@ -126,8 +126,37 @@ pub const UNSPECIFIED: MsgDef = MsgDef {
     params: &[],
 };
 
+/// Unité que la norme laisse non spécifiée, employée par Dolby Vision pour ses métadonnées
+/// dynamiques (RPU) : HEVC 62, H.264 28 (`Interp::Msg`).
+pub const DOVI_RPU: MsgDef = MsgDef {
+    id: "syn-dovi-rpu",
+    params: &[],
+};
+
+/// Unité que la norme laisse non spécifiée, employée par Dolby Vision pour sa couche
+/// d'amélioration : HEVC 63 (`Interp::Msg`).
+pub const DOVI_EL: MsgDef = MsgDef {
+    id: "syn-dovi-el",
+    params: &[],
+};
+
+/// Fournisseur T.35 inconnu (`Interp::Msg`) ; son code est la valeur du champ.
+pub const T35_UNKNOWN_PROVIDER: MsgDef = MsgDef {
+    id: "syn-t35-unknown-provider",
+    params: &[],
+};
+
 /// Interprétations communes (vérifiées contre `locales/{fr,en}/engine.ftl`).
-pub const LABELS: &[MsgDef] = &[LEVEL, RATIO, RATE, RESERVED, UNSPECIFIED];
+pub const LABELS: &[MsgDef] = &[
+    LEVEL,
+    RATIO,
+    RATE,
+    RESERVED,
+    UNSPECIFIED,
+    DOVI_RPU,
+    DOVI_EL,
+    T35_UNKNOWN_PROVIDER,
+];
 
 #[cfg(test)]
 mod tests {
@@ -145,7 +174,7 @@ mod tests {
             assert_eq!(d.params, ["clause", "value"], "{}", d.id);
         }
         assert_eq!(MESSAGES.len(), 6);
-        assert_eq!(LABELS.len(), 5);
+        assert_eq!(LABELS.len(), 8);
         assert!(LABELS.contains(&RATE));
     }
 }

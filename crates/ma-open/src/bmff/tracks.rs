@@ -523,6 +523,7 @@ mod tests {
                 config_offset: None,
                 pcm_frame_bytes: None,
                 visual: None,
+                dovi: None,
                 btrt: None,
                 esds_rates: None,
                 decl: ma_bmff::DeclOffsets::default(),

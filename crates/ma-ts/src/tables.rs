@@ -1,6 +1,7 @@
 //! Tables PAT, PMT, SDT, descripteurs et classification des flux élémentaires.
 
 use ma_core::Codec;
+use ma_core::hdr::DoviConfig;
 
 use crate::psi::Section;
 
@@ -338,6 +339,25 @@ pub fn is_id3(stream_type: u8, descriptors: &[Descriptor]) -> bool {
         })
 }
 
+/// `DOVI_video_stream_descriptor` (« Dolby Vision Streams Within the MPEG-2 Transport Stream
+/// Format » v1.2, table 3-2).
+const TAG_DOVI: u8 = 0xB0;
+
+/// Configuration Dolby Vision d'un descripteur 0xB0 ; `None` pour une autre étiquette ou des
+/// drapeaux coupés. L'étiquette est privée : à l'appelant de voir si le contexte (descripteur
+/// d'enregistrement `DOVI`, unités du flux) la confirme.
+#[must_use]
+pub fn dovi_descriptor(d: &Descriptor) -> Option<DoviConfig> {
+    if d.tag != TAG_DOVI {
+        return None;
+    }
+    // dv_version_major et dv_version_minor, puis les drapeaux.
+    let flags = be16(&d.data, 2)?;
+    // Sans couche de base : dependency_pid (13) et 3 bits réservés avant la compatibilité.
+    let last = if flags & 1 == 0 { 6 } else { 4 };
+    Some(DoviConfig::from_syntax(flags, d.data.get(last).copied()))
+}
+
 /// Classe un flux élémentaire. Seuls H.264, HEVC et MPEG-2 sont des vidéos analysées.
 #[must_use]
 pub fn stream_kind(stream_type: u8, descriptors: &[Descriptor]) -> StreamKind {
@@ -561,6 +581,45 @@ mod tests {
             tag,
             data: data.to_vec(),
         }]
+    }
+
+    #[ma_trace::covers("SYN.DOVI.01")]
+    #[test]
+    fn dovi_bytes() {
+        let read = |tag, data: &[u8]| dovi_descriptor(&d(tag, data)[0]);
+        // Version 1.0, profil 8, niveau 6, RPU et couche de base, compatibilité 1.
+        let one = DoviConfig {
+            profile: 8,
+            level: 6,
+            rpu: true,
+            el: false,
+            bl: true,
+            compatibility: 1,
+        };
+        assert_eq!(read(0xB0, &[1, 0, 0x10, 0x35, 0x1F]), Some(one));
+        // PID secondaire du profil 7 : RPU et couche d'amélioration, dependency_pid 0x1011.
+        let second = DoviConfig {
+            profile: 7,
+            el: true,
+            bl: false,
+            compatibility: 6,
+            ..one
+        };
+        assert_eq!(
+            read(0xB0, &[1, 0, 0x0E, 0x36, 0x80, 0x8F, 0x6F]),
+            Some(second)
+        );
+        // Compatibilité absente, puis drapeaux coupés, puis autre étiquette.
+        assert_eq!(
+            read(0xB0, &[1, 0, 0x10, 0x35]),
+            Some(DoviConfig {
+                compatibility: 0,
+                ..one
+            })
+        );
+        assert_eq!(read(0xB0, &[1, 0, 0x10]), None);
+        assert_eq!(read(0xB0, &[]), None);
+        assert_eq!(read(0xB1, &[1, 0, 0x10, 0x35, 0x1F]), None);
     }
 
     #[test]
