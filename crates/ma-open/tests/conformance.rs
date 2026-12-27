@@ -678,6 +678,10 @@ fn sps_forged_by_a_loss_is_not_judged() {
         for i in 1..10 {
             m.picture(&[&AUD[..], &slice(false, i)].concat(), 165);
         }
+        m.picture(&[&AUD[..], &idr(40)].concat(), 165);
+        for i in 1..10 {
+            m.picture(&[&AUD[..], &slice(false, i)].concat(), 165);
+        }
         if lose {
             m.packets.remove(at + 1);
         }
@@ -693,7 +697,9 @@ fn sps_forged_by_a_loss_is_not_judged() {
             .map(|m| m.id)
             .collect();
         let rows = media.store().unjudged(run, video).unwrap();
-        let of = |r: &&ma_store::UnjudgedRow| r.rule == "vid-level-size" && r.why == "damaged";
+        let of = |r: &&ma_store::UnjudgedRow| {
+            matches!(r.rule.as_str(), "vid-level-size" | "vid-sys-aud") && r.why == "damaged"
+        };
         (
             seqs.list.len(),
             ids,
@@ -701,7 +707,35 @@ fn sps_forged_by_a_loss_is_not_judged() {
         )
     };
     assert_eq!(run("whole.ts", false), (1, vec![], vec![]));
-    assert_eq!(run("lost.ts", true), (2, vec![], vec![1]));
+    // La séquence intacte qui suit n'hérite pas de la raison.
+    assert_eq!(run("lost.ts", true), (3, vec![], vec![1, 1]));
+}
+
+/// Perte dans des images d'avant le 1er SPS : elles ne sont d'aucune séquence, et la 1re séquence,
+/// intacte, est jugée.
+#[covers("SHEET.VERDICT.01")]
+#[test]
+fn loss_before_the_first_sequence_is_not_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Mux::new();
+    let mut long = slice(false, 1);
+    long.extend([0xA5; 600]);
+    let lost = m.picture(&[&AUD[..], &long].concat(), 165);
+    for i in 2..5 {
+        m.picture(&[&AUD[..], &slice(false, i)].concat(), 165);
+    }
+    m.picture(&[&AUD[..], &idr(20)].concat(), 165);
+    for i in 1..10 {
+        m.picture(&[&AUD[..], &slice(false, i)].concat(), 165);
+    }
+    m.packets.remove(lost + 1);
+    let media = open(&write_temp(&dir, "late.ts", &m.bytes()));
+    let run = checked(media.as_ref(), options(Enabled::default()));
+    let video = first_video(media.as_ref());
+    let seqs = media.syntax(video).unwrap().sequences(&|| false).unwrap();
+    assert_eq!(seqs.list[0].first, 4, "{seqs:?}");
+    let rows = media.store().unjudged(run, video).unwrap();
+    assert!(rows.iter().all(|r| r.why != "damaged"), "{rows:#?}");
 }
 
 /// Le paquet de l'AUD est perdu : la perte abîme l'image d'avant dans l'index, mais c'est la

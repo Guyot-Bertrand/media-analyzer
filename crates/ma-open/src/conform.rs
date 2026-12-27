@@ -337,8 +337,11 @@ impl Conform {
     }
 
     /// Une entrée de la séquence en cours n'a pas été lue, ou pas en entier : dit une fois que les
-    /// règles du flux y sont incomplètes.
+    /// règles du flux y sont incomplètes. Avant la 1re séquence, il n'y a rien à en dire.
     fn missed(&mut self, why: &'static str, sink: &mut StoreSink) {
+        if self.next == 0 {
+            return;
+        }
         let seq = self.sequence();
         if !self.is_said(why) {
             self.said.retain(|s| s.0 != why);
@@ -499,8 +502,12 @@ impl Conform {
             self.resume = true;
             return Ok(());
         }
-        let discontinuity = read.lost || std::mem::take(&mut self.resume);
-        if discontinuity && !self.is_said(SKIPPED) && !self.is_said(UNREACHABLE) {
+        // Ce qui manque avant la 1re image d'une séquence n'est pas perdu pour elle.
+        let opens = (self.next.checked_sub(1)).is_some_and(|n| self.sequences[n].first == idx);
+        let resume = std::mem::take(&mut self.resume);
+        let discontinuity = read.lost || resume;
+        if (read.lost || (resume && !opens)) && !self.is_said(SKIPPED) && !self.is_said(UNREACHABLE)
+        {
             self.missed(DAMAGED, sink);
         }
         let au = AuInput {
