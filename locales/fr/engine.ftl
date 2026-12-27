@@ -1054,9 +1054,9 @@ dash-essential-property = EssentialProperty déclaré : { $scheme }{ $value ->
 # Conformité vidéo (ma-conform)
 vid-order-aud = { $reason ->
     [repeat] Deuxième AUD dans la même access unit (unité n° { $rank })
-    [inside] AUD (unité n° { $rank }) entre deux slices d'une même image
+    [inside] AUD (unité n° { $rank }) suivie d'une slice qui n'est pas la 1re de son image : soit l'AUD coupe cette image en deux, soit le début de l'image manque
    *[late] AUD en position { $rank } dans l'access unit : { $unit } la précède
-}, alors qu'elle doit être unique et en première position ({ $clause }).
+}. Une access unit n'a qu'une AUD, en première position ({ $clause }).
 vid-order-incomplete-au = La 1re slice de l'image a first_mb_in_slice = { $first_mb } au lieu de 0 : { $unit ->
     [none] le début de l'image manque dans le flux
    *[other] soit l'unité { $unit } placée avant elle coupe une image en deux, soit le début de l'image manque
@@ -1082,6 +1082,7 @@ vid-order-mpeg2-extension = { $missing ->
 vid-order-mpeg2-sequence = { $reason ->
     [gop_first] En-tête de GOP placé avant l'en-tête de séquence de la même image : il doit le suivre
     [after_end] Image après sequence_end_code, sans nouvel en-tête de séquence : le flux est terminé à cet endroit
+    [b_picture] La 1re image qui suit un en-tête de séquence est de type B : elle doit être de type I ou P
    *[second_field] En-tête de séquence répété entre les deux trames d'une même image
 } ({ $clause }).
 vid-profile-tool = Profil { $profile } : { $tool ->
@@ -1100,7 +1101,9 @@ vid-profile-tool = Profil { $profile } : { $tool ->
     [reference_frames] { $value } images de référence déclarées, alors que chaque image doit être une IDR sans référence
     [reordering] réordonnancement déclaré de { $value } images, alors que chaque image doit être une IDR
     [dpb_size] tampon d'images décodées de taille { $value }, au-delà de { $limit }
-    [inter_pictures] image qui n'est pas un point d'accès, alors que toutes doivent l'être (profil Intra)
+    [non_idr_pictures] image non IDR, alors que toutes doivent être des IDR (profil Intra)
+    [non_irap_pictures] image non IRAP, alors que toutes doivent être des IRAP (profil Intra)
+    [separate_planes] plans de couleur codés séparément (separate_colour_plane_flag = 1), interdits
     [several_pictures] plus d'une image, alors que le flux doit n'en contenir qu'une
     [tiles_and_wavefronts] tuiles et traitement en vagues (WPP) activés ensemble, combinaison interdite
     [tile_width] colonne de tuiles large de { $value } échantillons, sous le minimum de { $limit }
@@ -1122,6 +1125,7 @@ vid-profile-constraint = { $tool ->
         [no_b] un flux sans slice B
        *[other] le respect du profil { $claim }
     }, ce que le flux contredit : { $tool ->
+        [high_syntax] chroma_format_idc est dans le SPS, comme dans tout profil High, ce que le profil { $claim } interdit
         [cabac] codage entropique CABAC, interdit : seul CAVLC est admis
         [transform_8x8] transformée 8 × 8 activée, interdite
         [b_slices] slices B, interdites
@@ -1137,7 +1141,9 @@ vid-profile-constraint = { $tool ->
         [reference_frames] { $value } images de référence déclarées, alors que chaque image doit être une IDR sans référence
         [reordering] réordonnancement déclaré de { $value } images, alors que chaque image doit être une IDR
         [dpb_size] tampon d'images décodées de taille { $value }, au-delà de { $limit }
-        [inter_pictures] image qui n'est pas un point d'accès, alors que toutes doivent l'être (profil Intra)
+        [non_idr_pictures] image non IDR, alors que toutes doivent être des IDR (profil Intra)
+        [non_irap_pictures] image non IRAP, alors que toutes doivent être des IRAP (profil Intra)
+        [separate_planes] plans de couleur codés séparément (separate_colour_plane_flag = 1), interdits
         [several_pictures] plus d'une image, alors que le flux doit n'en contenir qu'une
         [tiles_and_wavefronts] tuiles et traitement en vagues (WPP) activés ensemble, combinaison interdite
         [tile_width] colonne de tuiles large de { $value } échantillons, sous le minimum de { $limit }

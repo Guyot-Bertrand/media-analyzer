@@ -1054,9 +1054,9 @@ dash-essential-property = EssentialProperty declared: { $scheme }{ $value ->
 # Video conformance (ma-conform)
 vid-order-aud = { $reason ->
     [repeat] Second AUD in the same access unit (unit no. { $rank })
-    [inside] AUD (unit no. { $rank }) between two slices of the same picture
+    [inside] AUD (unit no. { $rank }) followed by a slice that is not the first of its picture: either the AUD splits this picture in two, or the start of the picture is missing
    *[late] AUD in position { $rank } of the access unit: { $unit } comes before it
-}, whereas it must be unique and come first ({ $clause }).
+}. An access unit has only one AUD, in first position ({ $clause }).
 vid-order-incomplete-au = The first slice of the picture has first_mb_in_slice = { $first_mb } instead of 0: { $unit ->
     [none] the start of the picture is missing from the stream
    *[other] either the { $unit } unit placed before it splits a picture in two, or the start of the picture is missing
@@ -1076,6 +1076,7 @@ vid-order-mpeg2-extension = { $missing ->
 vid-order-mpeg2-sequence = { $reason ->
     [gop_first] GOP header placed before the sequence header of the same picture: it must follow it
     [after_end] Picture after sequence_end_code, without a new sequence header: the stream has ended at that point
+    [b_picture] The first picture after a sequence header is a B picture: it must be an I or P picture
    *[second_field] Sequence header repeated between the two fields of the same picture
 } ({ $clause }).
 vid-profile-tool = { $profile } profile: { $tool ->
@@ -1094,7 +1095,9 @@ vid-profile-tool = { $profile } profile: { $tool ->
     [reference_frames] { $value } reference frames declared, whereas every picture must be an IDR without reference
     [reordering] reordering of { $value } frames declared, whereas every picture must be an IDR
     [dpb_size] decoded picture buffer size of { $value }, beyond { $limit }
-    [inter_pictures] picture that is not an access point, whereas all of them must be (Intra profile)
+    [non_idr_pictures] non-IDR picture, whereas all of them must be IDR (Intra profile)
+    [non_irap_pictures] non-IRAP picture, whereas all of them must be IRAP (Intra profile)
+    [separate_planes] separately coded colour planes (separate_colour_plane_flag = 1), forbidden
     [several_pictures] more than one picture, whereas the stream must contain only one
     [tiles_and_wavefronts] tiles and wavefront processing (WPP) enabled together, a forbidden combination
     [tile_width] tile column { $value } samples wide, below the minimum of { $limit }
@@ -1116,6 +1119,7 @@ vid-profile-constraint = { $tool ->
         [no_b] a stream without B slices
        *[other] conformance to the { $claim } profile
     }, which the stream contradicts: { $tool ->
+        [high_syntax] chroma_format_idc is in the SPS, as in every High profile, which the { $claim } profile forbids
         [cabac] CABAC entropy coding is forbidden: only CAVLC is allowed
         [transform_8x8] 8 × 8 transform enabled, forbidden
         [b_slices] B slices, forbidden
@@ -1131,7 +1135,9 @@ vid-profile-constraint = { $tool ->
         [reference_frames] { $value } reference frames declared, whereas every picture must be an IDR without reference
         [reordering] reordering of { $value } frames declared, whereas every picture must be an IDR
         [dpb_size] decoded picture buffer size of { $value }, beyond { $limit }
-        [inter_pictures] picture that is not an access point, whereas all of them must be (Intra profile)
+        [non_idr_pictures] non-IDR picture, whereas all of them must be IDR (Intra profile)
+        [non_irap_pictures] non-IRAP picture, whereas all of them must be IRAP (Intra profile)
+        [separate_planes] separately coded colour planes (separate_colour_plane_flag = 1), forbidden
         [several_pictures] more than one picture, whereas the stream must contain only one
         [tiles_and_wavefronts] tiles and wavefront processing (WPP) enabled together, a forbidden combination
         [tile_width] tile column { $value } samples wide, below the minimum of { $limit }

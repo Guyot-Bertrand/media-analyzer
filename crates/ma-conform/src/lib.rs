@@ -9,9 +9,10 @@
 //! **Une entrée peut porter deux images** (paire de trames) : elle est découpée en access units
 //! avant d'être jugée, selon H.264 §7.4.1.2.3, H.265 §7.4.2.4.4 et H.262 §6.1.1.
 //!
-//! **Ce qui n'est pas jugé** : le début du flux tant qu'aucune image n'a trouvé ses jeux de
-//! paramètres, et l'ordre des unités d'une entrée où des octets ont été perdus
-//! ([`AuInput::discontinuity`]) : la faute serait celle de la transmission.
+//! **Ce qui n'est pas jugé** : l'ordre des unités d'une entrée où des octets ont été perdus
+//! ([`AuInput::discontinuity`]) : la faute serait celle de la transmission ; un jeu de paramètres
+//! absent, dès qu'il a pu passer avant le début de la capture ou dans une perte ; l'ordre des
+//! unités H.264 d'un flux SVC ou MVC.
 
 mod log;
 mod messages;
@@ -146,7 +147,7 @@ impl Checker {
             quiet: false,
         };
         if let Stream::Hevc(s) = &mut self.stream {
-            s.open_sequence(&mut sink);
+            s.open_sequence();
         }
         sink.log.open_sequence(seq.index);
         profile::judge_facts(facts, &mut sink);
@@ -167,6 +168,9 @@ impl Checker {
             Stream::Mpeg2(s) => s.entry(units, &mut sink),
         }
         if all.next().is_some() {
+            if let Stream::Hevc(s) = &mut self.stream {
+                s.entry_cut();
+            }
             let cut = self.cut.get_or_insert(Cut {
                 decode_idx: au.decode_idx,
                 entries: 0,

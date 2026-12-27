@@ -16,8 +16,8 @@ macro_rules! msg {
 }
 
 msg!(
-    /// `reason` : `late` (`unit` la précède), `repeat` (seconde AUD), `inside` (entre deux slices
-    /// d'une même image) ; `rank` : celui de l'AUD.
+    /// `reason` : `late` (`unit` la précède), `repeat` (seconde AUD), `inside` (suivie d'une
+    /// slice qui n'est pas la 1re de son image) ; `rank` : celui de l'AUD.
     ORDER_AUD, "vid-order-aud", ["reason", "unit", "rank", "clause"]
 );
 msg!(
@@ -56,7 +56,7 @@ msg!(
 msg!(
     /// `reason` : `gop_first` (GOP avant l'en-tête de séquence), `after_end` (image ou GOP après
     /// `sequence_end_code` sans nouvel en-tête), `second_field` (en-tête répété entre les deux
-    /// trames d'une image).
+    /// trames d'une image), `b_picture` (image B juste après un en-tête de séquence).
     ORDER_MPEG2_SEQUENCE, "vid-order-mpeg2-sequence", ["reason", "clause"]
 );
 msg!(

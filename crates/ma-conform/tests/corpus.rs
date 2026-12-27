@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use ma_conform::{AuInput, Checker, Enabled, TrackContext, Wrapping};
+use ma_core::facts::Sequence;
 use ma_core::{Codec, RapKind};
+use ma_es::ContainerHdr;
 use ma_testkit::{all, corpus_file, public_file, public_streams};
 use ma_trace::covers;
 
@@ -55,6 +57,18 @@ fn check(codec: Codec, es: &[u8]) -> Vec<(String, u32, u64, Option<&'static str>
     };
     let mut c = Checker::new(&ctx, Enabled::default());
     let mut out = Vec::new();
+    // Les faits de la 1re image jugent la séquence, comme dans la passe.
+    let end = usize::try_from(aus[0].end).unwrap();
+    let start = usize::try_from(aus[0].start).unwrap();
+    let facts = ma_es::video_facts(codec, &[], &es[start..end], &ContainerHdr::default());
+    if let Some(f) = facts {
+        let seq = Sequence {
+            index: 0,
+            first: 0,
+            last: u32::try_from(aus.len() - 1).unwrap(),
+        };
+        c.sequence(&seq, &f, &mut out);
+    }
     for (i, a) in aus.iter().enumerate() {
         let range = usize::try_from(a.start).unwrap()..usize::try_from(a.end).unwrap();
         let au = AuInput {

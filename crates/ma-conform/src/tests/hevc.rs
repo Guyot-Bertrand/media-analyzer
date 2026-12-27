@@ -5,6 +5,7 @@ use ma_bits::{BitWriter, escape};
 use super::*;
 
 /// Jeux d'une séquence 256 × 128 (CTB de 16), POC sur 8 bits.
+#[allow(clippy::struct_excessive_bools)] // drapeaux de la syntaxe
 pub struct SetsB {
     pub profile_idc: u8,
     /// Drapeaux de compatibilité des profils cités.
@@ -20,6 +21,8 @@ pub struct SetsB {
     pub tiles: Option<u32>,
     pub wavefront: bool,
     pub field_seq: bool,
+    /// `separate_colour_plane_flag` (4:4:4).
+    pub separate: bool,
 }
 
 impl Default for SetsB {
@@ -36,6 +39,7 @@ impl Default for SetsB {
             tiles: None,
             wavefront: false,
             field_seq: false,
+            separate: false,
         }
     }
 }
@@ -91,7 +95,7 @@ pub fn sets(b: &SetsB) -> Vec<Vec<u8>> {
     s.ue(0);
     s.ue(b.chroma);
     if b.chroma == 3 {
-        s.u(1, 0);
+        s.u(1, u64::from(b.separate));
     }
     s.ue(256);
     s.ue(128);
@@ -288,6 +292,57 @@ fn hevc_prefix_late() {
     let f = only(&out, "vid-order-prefix-late");
     assert_eq!((f.decode_idx, uint(f, "rank")), (1, 2));
     assert_eq!(text(f, "unit"), "PREFIX_SEI_NUT");
+    // Séquence ouverte entre les deux : le constat reste à la séquence de son image.
+    let facts = {
+        let mut cx = ma_h265::Context::new();
+        for u in sets(&SetsB::default()) {
+            cx.parse(&ma_bits::rbsp(&u).data, true, &mut ma_bits::Fast);
+        }
+        ma_h265::facts(cx.sps(0).unwrap(), None, None)
+    };
+    let two_sequences = |lost| {
+        let mut c = checker(Codec::Hevc);
+        let mut out = Vec::new();
+        for (index, start) in [(0, 0), (1, 2)] {
+            let seq = Sequence {
+                index,
+                first: start,
+                last: start + 1,
+            };
+            c.sequence(&seq, &facts, &mut out);
+            feed(
+                &mut c,
+                start,
+                &annex_b(&first),
+                lost && index == 1,
+                &mut out,
+            );
+            feed(&mut c, start + 1, &annex_b(&late), false, &mut out);
+        }
+        let keys: Vec<_> = c
+            .counts()
+            .iter()
+            .map(|(k, _)| (k.sequence, k.decode_idx))
+            .collect();
+        (ids(&out), keys)
+    };
+    let want = (vec![("vid-order-prefix-late", 1)], vec![(0, 1)]);
+    assert_eq!(two_sequences(false), want);
+    // L'entrée suivante est abîmée : la slice qui manque a pu être perdue.
+    assert_eq!(two_sequences(true), (vec![], vec![]));
+    // Slice d'une autre couche après l'unité de tête : elle reste dans l'access unit.
+    let mut layer = slice(1, true);
+    layer[1] = 0x09;
+    let two_layers = vec![slice(1, true), sei(PREFIX), layer];
+    assert_eq!(
+        run(Codec::Hevc, &[first.clone(), two_layers, first.clone()]),
+        []
+    );
+    // Entrée coupée à la borne : la slice qui suit n'a pas été lue.
+    let mut long = vec![slice(1, true)];
+    long.resize(MAX_AU_UNITS, sei(PREFIX));
+    long.push(slice(1, false));
+    assert_eq!(run(Codec::Hevc, &[first.clone(), long, first.clone()]), []);
     // Dernière entrée : l'unité peut ouvrir une image que la fin du fichier a coupée.
     assert_eq!(run(Codec::Hevc, &[first, late]), []);
 }
@@ -314,6 +369,36 @@ fn hevc_param_unavailable() {
     assert_eq!((text(f, "set"), uint(f, "id")), ("PPS", 2));
     assert_eq!(text(f, "clause"), "H.265 §7.4.2.4.2");
     assert_eq!(run(Codec::Hevc, &[vec![slice_of(1, true, 2)]]), []);
+    // Capture commencée hors d'un point d'accès, puis IDR : le PPS 2 a pu passer avant.
+    let mut open = idr_of(&SetsB::default());
+    open[4] = slice(1, true);
+    let cites_2 = vec![slice_of(1, true, 2)];
+    let idr = idr_of(&SetsB::default());
+    assert_eq!(run(Codec::Hevc, &[open, idr, cites_2]), []);
+    // Image RASL de la CRA de tête : elle n'est pas décodée (§8.1.3).
+    let mut cra = idr_of(&SetsB::default());
+    cra[4] = slice(21, true);
+    assert_eq!(run(Codec::Hevc, &[cra, vec![slice_of(9, true, 2)]]), []);
+}
+
+/// `separate_colour_plane_flag` : interdit aux extensions de plage (§A.3.5).
+#[covers("VCONF.PROFILE.01")]
+#[test]
+fn separate_planes_in_range_extensions() {
+    let b = |separate| SetsB {
+        profile_idc: 4,
+        compat: vec![4],
+        constraints: 0b1_1000_0001,
+        chroma: 3,
+        depth: 10,
+        separate,
+        ..SetsB::default()
+    };
+    assert_eq!(
+        tools(&b(true)),
+        [hit("vid-profile-tool", "separate_planes", "Main 4:4:4 10")]
+    );
+    assert_eq!(tools(&b(false)), []);
 }
 
 fn tools(b: &SetsB) -> Vec<(&'static str, String, String)> {
@@ -451,7 +536,7 @@ fn range_extension_profiles() {
         tools(&b(0b1_1010_0100, 2, 10)),
         [hit(
             "vid-profile-tool",
-            "inter_pictures",
+            "non_irap_pictures",
             "Main 4:2:2 10 Intra"
         )]
     );

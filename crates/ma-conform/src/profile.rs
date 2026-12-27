@@ -219,6 +219,8 @@ struct AvcLimits {
     interlace: bool,
     cabac: bool,
     transform_8x8: bool,
+    /// `chroma_format_idc` et les éléments qui le suivent peuvent être dans le SPS.
+    high_syntax: bool,
     slice_groups: u8,
     redundant: bool,
     weighted: bool,
@@ -236,6 +238,7 @@ const AVC_ANY: AvcLimits = AvcLimits {
     interlace: true,
     cabac: true,
     transform_8x8: true,
+    high_syntax: true,
     slice_groups: u8::MAX,
     redundant: true,
     weighted: true,
@@ -250,6 +253,7 @@ const AVC_BASELINE: AvcLimits = AvcLimits {
     interlace: false,
     cabac: false,
     transform_8x8: false,
+    high_syntax: false,
     slice_groups: 8,
     redundant: true,
     weighted: false,
@@ -262,6 +266,7 @@ const AVC_MAIN: AvcLimits = AvcLimits {
     slice_groups: 1,
     redundant: false,
     transform_8x8: false,
+    high_syntax: false,
     switching: false,
     chroma: 1,
     depth: 8,
@@ -271,6 +276,7 @@ const AVC_MAIN: AvcLimits = AvcLimits {
 const AVC_EXTENDED: AvcLimits = AvcLimits {
     cabac: false,
     transform_8x8: false,
+    high_syntax: false,
     slice_groups: 8,
     chroma: 1,
     depth: 8,
@@ -279,6 +285,7 @@ const AVC_EXTENDED: AvcLimits = AvcLimits {
 /// §A.2.4.
 const AVC_HIGH: AvcLimits = AvcLimits {
     transform_8x8: true,
+    high_syntax: true,
     ..AVC_MAIN
 };
 /// §A.2.5.
@@ -511,6 +518,15 @@ impl Avc {
 
     fn check(&self, l: &AvcLimits, hits: &mut Vec<Hit>) {
         use FactUnit::{Pps, Sps};
+        // En premier : la contradiction tient au profil, quels que soient les outils employés.
+        if matches!(self.idc, 44 | 100 | 110 | 122 | 244) && !l.high_syntax {
+            hits.push(Hit::new(
+                "high_syntax",
+                FactId::Profile,
+                Sps,
+                "chroma_format_idc",
+            ));
+        }
         if self.chroma > l.chroma {
             hits.push(
                 Hit::new("chroma", FactId::Chroma, Sps, "chroma_format_idc")
@@ -570,39 +586,45 @@ impl Avc {
             ));
         }
         if l.intra {
-            if let Some(n) = self.ref_frames.filter(|n| *n > 0) {
-                hits.push(
-                    Hit::new(
-                        "reference_frames",
-                        FactId::References,
-                        Sps,
-                        "max_num_ref_frames",
-                    )
-                    .values(uint(n), uint(0u8)),
-                );
-            }
-            if let Some(n) = self.reorder.filter(|n| *n > 0) {
-                hits.push(
-                    Hit::new(
-                        "reordering",
-                        FactId::OutputOrder,
-                        Sps,
-                        "max_num_reorder_frames",
-                    )
-                    .values(uint(n), uint(0u8)),
-                );
-            }
-            if let Some(n) = self.dpb.filter(|n| *n > 0) {
-                hits.push(
-                    Hit::new(
-                        "dpb_size",
-                        FactId::References,
-                        Sps,
-                        "max_dec_frame_buffering",
-                    )
-                    .values(uint(n), uint(0u8)),
-                );
-            }
+            self.check_intra(hits);
+        }
+    }
+
+    /// Profil Intra : ni référence, ni réordonnancement, ni image gardée.
+    fn check_intra(&self, hits: &mut Vec<Hit>) {
+        use FactUnit::Sps;
+        if let Some(n) = self.ref_frames.filter(|n| *n > 0) {
+            hits.push(
+                Hit::new(
+                    "reference_frames",
+                    FactId::References,
+                    Sps,
+                    "max_num_ref_frames",
+                )
+                .values(uint(n), uint(0u8)),
+            );
+        }
+        if let Some(n) = self.reorder.filter(|n| *n > 0) {
+            hits.push(
+                Hit::new(
+                    "reordering",
+                    FactId::OutputOrder,
+                    Sps,
+                    "max_num_reorder_frames",
+                )
+                .values(uint(n), uint(0u8)),
+            );
+        }
+        if let Some(n) = self.dpb.filter(|n| *n > 0) {
+            hits.push(
+                Hit::new(
+                    "dpb_size",
+                    FactId::References,
+                    Sps,
+                    "max_dec_frame_buffering",
+                )
+                .values(uint(n), uint(0u8)),
+            );
         }
     }
 
@@ -615,7 +637,7 @@ impl Avc {
                 _ => {}
             }
             if l.intra && !idr {
-                hits.push(Hit::pictures("inter_pictures"));
+                hits.push(Hit::pictures("non_idr_pictures"));
             }
         });
     }
@@ -646,6 +668,8 @@ struct HevcLimits {
     chroma: (u8, u8),
     depth: u8,
     chroma_qp_offsets: bool,
+    /// `separate_colour_plane_flag` = 1.
+    separate_planes: bool,
     intra: bool,
     still: bool,
     fields: bool,
@@ -655,6 +679,7 @@ const HEVC_MAIN: HevcLimits = HevcLimits {
     chroma: (1, 1),
     depth: 8,
     chroma_qp_offsets: false,
+    separate_planes: true, // sans objet : 4:2:0 seul
     intra: false,
     still: false,
     fields: true,
@@ -700,6 +725,7 @@ fn range_limits(name: &str) -> Option<HevcLimits> {
         chroma: (0, chroma),
         depth,
         chroma_qp_offsets: chroma >= 2,
+        separate_planes: false,
         intra: name.ends_with(" Intra"),
         still: name.ends_with(" Still Picture"),
         fields: true,
@@ -735,6 +761,7 @@ pub(crate) struct Hevc {
     /// Plus petites largeur de colonne et hauteur de ligne de tuiles, en échantillons.
     tile_size: Option<(u32, u32)>,
     chroma_qp_offsets: bool,
+    separate_planes: bool,
 }
 
 impl Hevc {
@@ -757,6 +784,7 @@ impl Hevc {
                 .is_some_and(|t| t.wavefront && (t.columns > 1 || t.rows > 1)),
             tile_size: None,
             chroma_qp_offsets: false,
+            separate_planes: false,
         })
     }
 
@@ -775,6 +803,7 @@ impl Hevc {
             tiles_and_wavefronts: pps.tiles.is_some() && pps.entropy_coding_sync,
             tile_size,
             chroma_qp_offsets: pps.core_ok && pps.chroma_qp_offset_list_enabled,
+            separate_planes: sps.separate_colour_plane,
             ..Hevc::from_facts(&f).unwrap_or(Hevc {
                 idc: sps.ptl.profile_idc,
                 space: sps.ptl.profile_space,
@@ -790,6 +819,7 @@ impl Hevc {
                 tiles_and_wavefronts: false,
                 tile_size: None,
                 chroma_qp_offsets: false,
+                separate_planes: false,
             })
         }
     }
@@ -895,6 +925,14 @@ impl Hevc {
         } else if self.chroma > l.chroma.1 {
             hits.push(chroma("chroma").values(chroma_name(self.chroma), chroma_name(l.chroma.1)));
         }
+        if self.separate_planes && !l.separate_planes {
+            hits.push(Hit::new(
+                "separate_planes",
+                FactId::Chroma,
+                Sps,
+                "separate_colour_plane_flag",
+            ));
+        }
         bit_depth(self.depth.0, self.depth.1, l.depth, hits);
         if self.tiles_and_wavefronts {
             hits.push(Hit::new(
@@ -953,7 +991,7 @@ impl Hevc {
         let base = (name, clause, &limits);
         report(sink, base, self.claims(), true, |l, hits| {
             if l.intra && !irap {
-                hits.push(Hit::pictures("inter_pictures"));
+                hits.push(Hit::pictures("non_irap_pictures"));
             }
             if l.still && count > 1 {
                 hits.push(Hit::pictures("several_pictures"));

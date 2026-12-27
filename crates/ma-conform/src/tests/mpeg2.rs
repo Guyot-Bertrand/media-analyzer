@@ -170,6 +170,58 @@ fn mpeg2_sequence_header_misplaced() {
     );
 }
 
+/// Trames intra, un GOP par image (`temporal_reference` toujours 0) : une trame orpheline, au
+/// début de la capture ou après une perte, ne décale pas l'appariement.
+#[test]
+fn orphan_field_does_not_shift_pairs() {
+    let field = |s| vec![pic(0, 1), pic_ext(s), slice()];
+    let head = || vec![seq_header(), seq_ext(MP_ML, 1, 0)];
+    for gops in [false, true] {
+        let f = || {
+            let g = if gops { vec![gop()] } else { vec![] };
+            [head(), g, field(1), field(2)].concat()
+        };
+        assert_eq!(run(Codec::Mpeg2, &[field(2), f(), f(), f()]), []);
+        // La capture garde l'en-tête, pas la 1re trame.
+        let orphan = [head(), field(2)].concat();
+        assert_eq!(run(Codec::Mpeg2, &[orphan.clone(), f(), f(), f()]), []);
+        let mut c = checker(Codec::Mpeg2);
+        let mut out = Vec::new();
+        for (i, (e, lost)) in (0..).zip([(f(), false), (orphan, true), (f(), false), (f(), false)])
+        {
+            feed(&mut c, i, &annex_b(&e), lost, &mut out);
+        }
+        assert_eq!(out, []);
+        // Le cadrage retrouvé, la faute se voit.
+        let split = [head(), field(1), head(), field(2)].concat();
+        assert_eq!(
+            text(
+                only(
+                    &run(Codec::Mpeg2, &[field(2), f(), split]),
+                    "vid-order-mpeg2-sequence"
+                ),
+                "reason"
+            ),
+            "second_field"
+        );
+    }
+}
+
+/// L'image qui suit un en-tête de séquence est I ou P (§6.1.1.6).
+#[covers("VCONF.ORDER.03")]
+#[test]
+fn b_picture_after_sequence_header() {
+    let head = vec![seq_header(), seq_ext(MP_ML, 1, 0)];
+    let of = |kind| after([head.clone(), vec![pic(1, kind), pic_ext(3), slice()]].concat());
+    let out = of(3);
+    let f = only(&out, "vid-order-mpeg2-sequence");
+    assert_eq!(
+        (text(f, "reason"), text(f, "clause")),
+        ("b_picture", "H.262 §6.1.1.6")
+    );
+    assert_eq!(of(2), []);
+}
+
 #[covers("VCONF.PROFILE.01")]
 #[test]
 fn mpeg2_tools() {

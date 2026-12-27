@@ -27,11 +27,14 @@ impl Detail {
 pub(crate) struct Log {
     enabled: Enabled,
     sequence: u32,
-    /// 1er compte de la séquence en cours.
+    /// 1ers comptes de la séquence précédente (elle peut encore recevoir un constat) et de celle
+    /// en cours.
+    previous: usize,
     start: usize,
     counts: Vec<(CountKey, u64)>,
-    /// Dernière image comptée, par entrée de `counts`.
-    last: Vec<u32>,
+    /// Dernière image comptée, par entrée de `counts` ; `None` : faute des paramètres, comptée une
+    /// fois.
+    last: Vec<Option<u32>>,
 }
 
 impl Log {
@@ -39,6 +42,7 @@ impl Log {
         Log {
             enabled,
             sequence: 0,
+            previous: 0,
             start: 0,
             counts: Vec::new(),
             last: Vec::new(),
@@ -49,8 +53,13 @@ impl Log {
         &self.counts
     }
 
+    pub fn sequence(&self) -> u32 {
+        self.sequence
+    }
+
     pub fn open_sequence(&mut self, index: u32) {
         self.sequence = index;
+        self.previous = self.start;
         self.start = self.counts.len();
     }
 }
@@ -85,13 +94,20 @@ impl Sink<'_> {
         detail: impl FnOnce() -> Detail,
     ) {
         if !self.quiet {
-            self.raise(self.idx, rule, cause, per_picture, detail);
+            self.raise(
+                (self.log.sequence, self.idx),
+                rule,
+                cause,
+                per_picture,
+                detail,
+            );
         }
     }
 
+    /// Lève un constat sur l'image `idx` de la séquence en cours ou de la précédente.
     pub fn raise(
         &mut self,
-        idx: u32,
+        (sequence, idx): (u32, u32),
         rule: &'static ConfRule,
         cause: &'static str,
         per_picture: bool,
@@ -101,24 +117,24 @@ impl Sink<'_> {
         if !log.enabled.has(rule.sub) {
             return;
         }
-        let known = log.counts[log.start..]
-            .iter()
-            .position(|(k, _)| k.rule.def.id == rule.def.id && k.cause == cause);
-        if let Some(i) = known.map(|i| i + log.start) {
-            if per_picture && log.last[i] != idx {
-                log.last[i] = idx;
+        let known = log.counts[log.previous..].iter().position(|(k, _)| {
+            k.sequence == sequence && k.rule.def.id == rule.def.id && k.cause == cause
+        });
+        if let Some(i) = known.map(|i| i + log.previous) {
+            if per_picture && log.last[i].is_some_and(|l| l != idx) {
+                log.last[i] = Some(idx);
                 log.counts[i].1 += 1;
             }
             return;
         }
         let key = CountKey {
             rule,
-            sequence: log.sequence,
+            sequence,
             cause,
             decode_idx: idx,
         };
         log.counts.push((key, 1));
-        log.last.push(idx);
+        log.last.push(per_picture.then_some(idx));
         let d = detail();
         debug_assert_eq!(d.values.len(), rule.def.params.len(), "{}", rule.def.id);
         self.out.push(Finding {

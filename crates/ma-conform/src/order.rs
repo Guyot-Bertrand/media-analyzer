@@ -57,31 +57,34 @@ fn sei_types(rbsp: &[u8]) -> impl Iterator<Item = u32> + '_ {
 /// Jeu de paramètres absent : son nom et son identifiant.
 type Missing = (&'static str, u32);
 
-/// Suivi commun de `vid-order-param-unavailable` : muet tant qu'aucune image n'a trouvé ses jeux,
-/// et après une perte jusqu'au point d'accès suivant.
+/// Suivi commun de `vid-order-param-unavailable`. Un jeu n'est réclamé que si tout ce qui a pu
+/// l'apporter a été lu : le flux s'ouvre sur une IDR ou une IRAP qui trouve ses jeux, et rien n'a
+/// été perdu depuis. Aucune norme n'oblige à répéter un jeu à un point d'accès : après une perte,
+/// ou quand la capture commence en cours de route, un point d'accès ne lève donc pas le doute.
 #[derive(Default)]
 struct Availability {
-    started: bool,
-    lost: bool,
+    /// `None` : aucune slice lue.
+    complete: Option<bool>,
 }
 
 impl Availability {
-    fn found(&mut self, access_point: bool, quiet: bool) {
-        self.started = true;
-        if access_point && !quiet {
-            self.lost = false;
-        }
+    fn found(&mut self, access_point: bool) {
+        self.complete.get_or_insert(access_point);
+    }
+
+    fn lose(&mut self) {
+        self.complete = Some(false);
     }
 
     fn missing(
-        &self,
+        &mut self,
         sink: &mut Sink<'_>,
         (set, id): Missing,
         unit: impl FnOnce() -> String,
         rank: u64,
         clause: &'static str,
     ) {
-        if self.started && !self.lost {
+        if *self.complete.get_or_insert(false) {
             sink.picture(&rule::ORDER_PARAM_UNAVAILABLE, set, || {
                 Detail::new(vec![
                     text(set),
@@ -141,6 +144,11 @@ pub(crate) struct Avc {
     au: AvcAu,
     /// Une image a déjà été lue.
     seen: bool,
+    /// Le flux porte des unités SVC ou MVC (NAL 14, 15, 20 ou 21). Des unités de couche ou de vue
+    /// suivent alors les slices de base, et un NAL 14 précède chacune d'elles (§F.7.4.1.2.3,
+    /// §G.7.4.1.2.3) : les limites d'access unit de l'annexe A ne valent plus, ici comme dans
+    /// l'index. L'ordre n'est plus jugé, jusqu'à la fin du flux.
+    layered: bool,
     sets: Availability,
     /// PPS de la dernière slice, et ce que ses jeux déclarent.
     active: Option<(u32, profile::Avc)>,
@@ -158,7 +166,9 @@ impl Avc {
 
     pub fn entry<'a>(&mut self, units: impl Iterator<Item = &'a [u8]>, sink: &mut Sink<'_>) {
         self.au = AvcAu::default();
-        self.sets.lost |= sink.quiet;
+        if sink.quiet {
+            self.sets.lose();
+        }
         for u in units {
             self.unit(u, sink);
         }
@@ -168,8 +178,9 @@ impl Avc {
         let Some(t) = nal.first().map(|b| b & 0x1F) else {
             return;
         };
+        self.layered |= matches!(t, 14 | 15 | 20 | 21);
         let mut header = None;
-        let opens = match t {
+        let mut opens = match t {
             6..=9 | 14..=18 => true,
             1 | 2 | 5 => {
                 unwrap_nal(nal, MAX_SLICE_BYTES, &mut self.rbsp);
@@ -185,6 +196,14 @@ impl Avc {
             }
             _ => false,
         };
+        // Ordre des slices libre : après une fin de séquence, toute slice peut ouvrir l'image
+        // suivante.
+        opens |= self.au.end == Some("sequence")
+            && header.is_some_and(|h| {
+                let pps = u8::try_from(h.pps_id).ok().and_then(|i| self.cx.pps(i));
+                pps.and_then(|p| self.cx.sps(p.sps_id))
+                    .is_none_or(free_slice_order)
+            });
         if opens && self.au.vcl {
             self.au = AvcAu::default();
         }
@@ -198,7 +217,9 @@ impl Avc {
         }
         match t {
             9 => {
-                if self.au.aud {
+                if self.layered {
+                    // Ordre non jugé.
+                } else if self.au.aud {
                     bad_aud(sink, "repeat", "AUD".to_owned(), rank, AVC_ORDER);
                 } else if let Some(first) = self.au.first {
                     bad_aud(sink, "late", Self::name(first), rank, AVC_ORDER);
@@ -230,7 +251,7 @@ impl Avc {
         let sei = self.au.sei;
         unwrap_nal(nal, MAX_PARAM_SET_BYTES, &mut self.rbsp);
         for (message, kind) in (1u64..).zip(sei_types(&self.rbsp.data)) {
-            if kind == 0 && (sei, message) != (1, 1) {
+            if kind == 0 && (sei, message) != (1, 1) && !self.layered {
                 sink.picture(&rule::ORDER_BUFFERING_PERIOD, "", || {
                     Detail::new(vec![uint(sei), uint(message), text(AVC_ORDER)])
                 });
@@ -270,8 +291,8 @@ impl Avc {
             }
             return;
         };
-        self.sets.found(t == 5, sink.quiet);
-        if first && seen && h.first_mb != 0 && !free_slice_order(sps) {
+        self.sets.found(t == 5);
+        if first && seen && h.first_mb != 0 && !self.layered && !free_slice_order(sps) {
             let opener = self.au.first;
             sink.picture(&rule::ORDER_INCOMPLETE_AU, "", || {
                 let unit = opener.map_or_else(|| "none".to_owned(), Self::name);
@@ -314,8 +335,10 @@ struct HevcAu {
     end: Option<&'static str>,
 }
 
-/// Unités de tête restées sans slice à la fin d'une entrée : jugées si une autre entrée suit.
+/// Unités de tête restées sans slice à la fin d'une entrée : jugées si une autre entrée suit,
+/// intacte.
 struct Tail {
+    sequence: u32,
     idx: u32,
     first: u8,
     rank: u64,
@@ -357,16 +380,21 @@ impl Hevc {
         self.cx.parse(&self.rbsp.data, whole, &mut Fast);
     }
 
-    pub fn open_sequence(&mut self, sink: &mut Sink<'_>) {
-        self.close_tail(sink);
+    pub fn open_sequence(&mut self) {
         self.pictures = 0;
+    }
+
+    /// L'entrée lue a été coupée : ce qui suit ses unités de tête n'est pas connu.
+    pub fn entry_cut(&mut self) {
+        self.tail = None;
     }
 
     fn close_tail(&mut self, sink: &mut Sink<'_>) {
         let Some(t) = self.tail.take() else {
             return;
         };
-        sink.raise(t.idx, &rule::ORDER_PREFIX_LATE, "", true, || {
+        let at = (t.sequence, t.idx);
+        sink.raise(at, &rule::ORDER_PREFIX_LATE, "", true, || {
             misplaced(Self::name(t.first), t.rank, HEVC_ORDER)
         });
     }
@@ -374,7 +402,7 @@ impl Hevc {
     pub fn entry<'a>(&mut self, units: impl Iterator<Item = &'a [u8]>, sink: &mut Sink<'_>) {
         if sink.quiet {
             self.tail = None;
-            self.sets.lost = true;
+            self.sets.lose();
         }
         self.close_tail(sink);
         self.au = HevcAu::default();
@@ -386,6 +414,7 @@ impl Hevc {
             && let Some(first) = n.first.filter(|_| !sink.quiet)
         {
             self.tail = Some(Tail {
+                sequence: sink.log.sequence(),
                 idx: sink.idx,
                 first,
                 rank: self.au.units + 1,
@@ -399,6 +428,13 @@ impl Hevc {
         };
         let t = (b0 >> 1) & 0x3F;
         if (b0 & 1, b1 >> 3) != (0, 0) {
+            // Slice d'une autre couche : l'access unit continue, et les unités de tête lues depuis
+            // la slice de base ne suivent pas sa dernière unité VCL.
+            if t < 32
+                && let Some(n) = self.next.take()
+            {
+                self.au.units += n.units;
+            }
             return;
         }
         if t < 32 {
@@ -493,18 +529,22 @@ impl Hevc {
             return;
         };
         let clause = "H.265 §7.4.2.4.2";
+        // Image RASL : celle d'une CRA de tête n'est pas décodée (§8.1.3), donc ne réclame rien.
+        let decoded = !matches!(t, 8 | 9);
         let pps = u8::try_from(h.pps_id).ok().and_then(|i| self.cx.pps(i));
         let Some(pps) = pps else {
             self.active = None;
-            let what = ("PPS", h.pps_id);
-            self.sets
-                .missing(sink, what, || Self::name(t), rank, clause);
+            if decoded {
+                let what = ("PPS", h.pps_id);
+                self.sets
+                    .missing(sink, what, || Self::name(t), rank, clause);
+            }
             return;
         };
         let Some(sps) = self.cx.sps(pps.sps_id) else {
             self.active = None;
             // Au-delà de 15, l'identifiant ne désigne aucun SPS : faute de syntaxe du PPS.
-            if usize::from(pps.sps_id) < ma_h265::MAX_SPS {
+            if decoded && usize::from(pps.sps_id) < ma_h265::MAX_SPS {
                 let what = ("SPS", u32::from(pps.sps_id));
                 self.sets
                     .missing(sink, what, || Self::name(t), rank, clause);
@@ -512,7 +552,7 @@ impl Hevc {
             return;
         };
         let irap = ma_h265::is_irap(t);
-        self.sets.found(irap, sink.quiet);
+        self.sets.found(irap);
         if starts || self.active.as_ref().is_none_or(|(id, _)| *id != h.pps_id) {
             let set = profile::Hevc::new(sps, pps);
             set.judge(sink);
@@ -542,6 +582,7 @@ struct FirstField {
     header_after: bool,
 }
 
+#[allow(clippy::struct_excessive_bools)] // états indépendants de la lecture
 #[derive(Default)]
 pub(crate) struct Mpeg2 {
     cx: ma_mpeg2v::Context,
@@ -553,6 +594,12 @@ pub(crate) struct Mpeg2 {
     expect: Option<Expect>,
     /// `sequence_end_code` lu, sans en-tête depuis.
     ended: bool,
+    /// En-tête de séquence lu, sans image depuis.
+    header: bool,
+    /// Une entrée a déjà été lue.
+    started: bool,
+    /// Cadrage des trames connu : la prochaine est la première de sa paire.
+    framed: bool,
     /// `temporal_reference` et `picture_coding_type` de l'image en cours.
     picture: (u16, u8),
     field: Option<FirstField>,
@@ -588,10 +635,19 @@ impl Mpeg2 {
         if sink.quiet {
             self.field = None;
             self.ended = false;
+            self.header = false;
+            self.framed = false;
         }
         for u in units {
             self.unit(u, sink);
         }
+        self.started = true;
+    }
+
+    /// Un en-tête de séquence ou de GOP précède une image entière ou une 1re trame, sauf dans une
+    /// entrée abîmée et au début de la capture, où cette trame a pu manquer.
+    fn frame_from_header(&mut self, sink: &Sink<'_>) {
+        self.framed |= self.started && !sink.quiet;
     }
 
     fn open(&mut self) {
@@ -631,9 +687,15 @@ impl Mpeg2 {
                 if let Some(f) = &mut self.field {
                     f.header_after = true;
                 }
+                self.frame_from_header(sink);
+                self.header = true;
                 self.expect = Some(Expect::Sequence);
             }
-            (0xB8, _) => self.gop = true,
+            (0xB8, _) => {
+                self.gop = true;
+                self.field = None;
+                self.frame_from_header(sink);
+            }
             (0x00, k) => {
                 if std::mem::take(&mut self.ended) {
                     bad_sequence(sink, "after_end", "H.262 §6.2.2");
@@ -645,6 +707,10 @@ impl Mpeg2 {
                 } = k
                 {
                     self.picture = (temporal_reference, picture_coding_type);
+                    let after_header = std::mem::take(&mut self.header);
+                    if after_header && picture_coding_type == 3 && self.extended == Some(true) {
+                        bad_sequence(sink, "b_picture", "H.262 §6.1.1.6");
+                    }
                 }
             }
             (0xB7, _) => {
@@ -710,10 +776,13 @@ impl Mpeg2 {
     }
 
     /// Les deux trames d'une image ont le même `temporal_reference` (§6.3.9) et des parités
-    /// opposées : aucun en-tête de séquence ne les sépare (§6.1.1.6).
+    /// opposées : aucun en-tête de séquence ne les sépare (§6.1.1.6). Une trame n'est tenue pour
+    /// la première que si le cadrage est connu ; sinon elle peut être la seconde d'une paire dont
+    /// le début manque, et tout l'appariement serait décalé.
     fn pair_fields(&mut self, structure: u8, sink: &mut Sink<'_>) {
         let first = self.field.take();
         if !matches!(structure, 1 | 2) {
+            self.framed = !sink.quiet;
             return;
         }
         match first {
@@ -722,6 +791,9 @@ impl Mpeg2 {
                     bad_sequence(sink, "second_field", "H.262 §6.1.1.6");
                 }
             }
+            // Deux fois la même trame : une image manque, sans que l'on sache laquelle.
+            Some(f) if f.temporal_reference == self.picture.0 => self.framed = false,
+            _ if !self.framed => {}
             _ => {
                 self.field = Some(FirstField {
                     temporal_reference: self.picture.0,

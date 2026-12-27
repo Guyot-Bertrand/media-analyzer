@@ -171,9 +171,86 @@ fn stream_start_without_params_is_silent() {
     feed(&mut c, 1, &missing, true, &mut out);
     feed(&mut c, 2, &missing, false, &mut out);
     assert_eq!(out, []);
+    // Même après une IDR : le PPS 1 a pu passer dans la perte.
     feed(&mut c, 3, &annex_b(&idr()), false, &mut out);
     feed(&mut c, 4, &missing, false, &mut out);
-    assert_eq!(ids(&out), [("vid-order-param-unavailable", 4)]);
+    assert_eq!(out, []);
+}
+
+/// Capture commencée entre deux IDR : le PPS 1 n'a été envoyé qu'à l'IDR d'avant. Le flux est
+/// conforme ; rien ne le réclame, pas même après l'IDR suivante.
+#[test]
+fn capture_from_the_middle_never_claims_a_set() {
+    let mut open = idr();
+    open[3] = slice(1, 0, 7);
+    let cites_1 = || vec![aud(), slice_of(1, 0, 5, 1, None)];
+    assert_eq!(run(Codec::H264, &[open, cites_1(), idr(), cites_1()]), []);
+}
+
+/// SVC (§F.7.4.1.2.3) : une unité préfixe (NAL 14) devant chaque slice ; l'index coupe l'image à
+/// la seconde.
+#[test]
+fn svc_prefix_units_are_silent() {
+    let prefix = || vec![0x6E, 0x40, 0x80, 0x07, 0x80];
+    let mut first = idr();
+    first.insert(3, prefix());
+    let halves = [
+        vec![prefix(), slice(1, 0, 5)],
+        vec![prefix(), slice(1, 40, 5)],
+    ];
+    let mut split = vec![first.clone()];
+    for _ in 0..3 {
+        split.extend(halves.clone());
+    }
+    assert_eq!(run(Codec::H264, &split), []);
+    assert_eq!(run(Codec::H264, &[first, halves.concat()]), []);
+}
+
+/// MVC en ES brut : SPS de vue (NAL 15), PPS, SEI et slices de vue (NAL 20) après la base ;
+/// l'index les met devant l'AUD suivante.
+#[test]
+fn mvc_view_units_are_silent() {
+    let mut subset = sps(118, 0);
+    subset[0] = 0x6F;
+    let view = [
+        subset,
+        pps(false, false),
+        sei(&[37]),
+        vec![0x74, 0x40, 0x80, 0x07, 0x88, 0x80],
+    ];
+    let next = |first: Vec<Vec<u8>>| [view.to_vec(), first].concat();
+    let mut base = idr();
+    base.insert(3, sei(&[0]));
+    let p = vec![aud(), sei(&[0]), slice(1, 0, 5)];
+    assert_eq!(run(Codec::H264, &[base, next(p.clone()), next(p)]), []);
+}
+
+/// Les profils à `chroma_format_idc` ne tiennent jamais les clauses A.2.1 à A.2.3, qui interdisent
+/// cet élément dans le SPS (§7.4.2.1.1, NOTE 1).
+#[covers("VCONF.PROFILE.01")]
+#[test]
+fn high_cannot_claim_main() {
+    let out = run(
+        Codec::H264,
+        &[vec![sps(100, 0x40), pps(false, false), slice(5, 0, 7)]],
+    );
+    let f = only(&out, "vid-profile-constraint");
+    assert_eq!((text(f, "claim"), text(f, "tool")), ("Main", "high_syntax"));
+}
+
+/// Drapeau contredit par les paramètres, puis par des images : le compte reste celui des
+/// paramètres.
+#[test]
+fn parameter_fault_is_not_counted_per_picture() {
+    let mut c = checker(Codec::H264);
+    let mut out = Vec::new();
+    let first = annex_b(&[sps(77, 0x80), pps(true, false), slice(5, 0, 7)]);
+    feed(&mut c, 0, &first, false, &mut out);
+    for i in 1..4 {
+        feed(&mut c, i, &annex_b(&[slice(1, 0, 6)]), false, &mut out);
+    }
+    assert_eq!(text(only(&out, "vid-profile-constraint"), "tool"), "cabac");
+    assert_eq!(c.counts()[0].1, 1);
 }
 
 /// Entrée abîmée : l'ordre de ses unités ne prouve rien (deux access units recollées).
@@ -241,6 +318,10 @@ fn unit_after_eos() {
         after_idr(vec![slice(1, 0, 5), END_OF_SEQ.to_vec(), filler]),
         []
     );
+    // Baseline, ordre des slices libre : la slice peut ouvrir l'image suivante.
+    let base = vec![sps(66, 0), pps(false, false), slice(5, 0, 7)];
+    let free = vec![slice(1, 0, 5), END_OF_SEQ.to_vec(), slice(5, 40, 7)];
+    assert_eq!(run(Codec::H264, &[base, free]), []);
 }
 
 /// Un constat par outil, avec l'outil et le profil.
@@ -422,7 +503,7 @@ fn constraint_flags_are_judged() {
     let out = run_flags(110, 0x10, true, 0);
     assert_eq!(
         text(only(&out, "vid-profile-constraint"), "tool"),
-        "inter_pictures"
+        "non_idr_pictures"
     );
     assert_eq!(run_flags(100, 0, false, 1), []);
     // Main qui se dit aussi Baseline (constraint_set0_flag) avec des slices B.
