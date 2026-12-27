@@ -147,6 +147,7 @@ pub(crate) fn hrd<R: Recorder>(
     max_sub_minus1: u8,
     h: &mut Hrd,
 ) -> Result<(), BitError> {
+    h.complete = false;
     s.group("hrd_parameters", |s| {
         if common {
             common_info(s, h)?;
@@ -184,6 +185,7 @@ pub(crate) fn hrd<R: Recorder>(
                 }
             }
         }
+        h.complete = true;
         Ok(())
     })
 }

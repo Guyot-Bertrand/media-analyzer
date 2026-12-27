@@ -1,6 +1,9 @@
-//! Données de séquence tirées du bloc de séquence (DATA.SEQ.01).
+//! Faits et données de séquence tirés du bloc de séquence (SHEET.FACT.01, DATA.SEQ.01).
 
 use ma_bits::rules::RESERVED;
+use ma_core::facts::{
+    DeclaredRate, Entropy, FactId, FactUnit, LevelFact, PictureCoding, ProfileFact, VideoFacts,
+};
 use ma_core::{Chroma, Codec, Interp, Label, Ratio, Scan, SeqInfo};
 
 use crate::{Sequence, labels};
@@ -10,9 +13,20 @@ use crate::{Sequence, labels};
 /// `horizontal_size` × `vertical_size`, taille codée arrondie aux macroblocs (paires de
 /// macroblocs en hauteur pour une séquence entrelacée) ; DAR d'`aspect_ratio_information`
 /// (code 1 : SAR 1:1, DAR tiré de la taille d'affichage, F18) ; balayage de
-/// `progressive_sequence`.
+/// `progressive_sequence`. Projection de [`facts`].
 #[must_use]
 pub fn seq_info(seq: &Sequence) -> SeqInfo {
+    facts(seq).seq
+}
+
+/// `bit_rate_value` d'un flux MPEG-1 à débit variable (ISO/IEC 11172-2 §2.4.3.2) : aucun débit
+/// déclaré.
+const MPEG1_VARIABLE_RATE: u32 = 0x3_FFFF;
+
+/// Faits déclarés par le bloc de séquence, avec leur origine ; ceux de l'image restent absents
+/// (`ma_es::video_facts` les ajoute).
+#[must_use]
+pub fn facts(seq: &Sequence) -> VideoFacts {
     let reserved = Interp::Msg(Label {
         id: RESERVED.id,
         args: [0, 0, 0, 0],
@@ -32,7 +46,7 @@ pub fn seq_info(seq: &Sequence) -> SeqInfo {
     let progressive = seq.progressive_sequence.unwrap_or(true);
     let rows = if progressive { 16 } else { 32 };
     let ratio = |r: Option<(u32, u32)>| r.map(|(num, den)| Ratio { num, den });
-    SeqInfo {
+    let mut f = VideoFacts::new(SeqInfo {
         codec: Codec::Mpeg2,
         profile,
         level,
@@ -57,6 +71,119 @@ pub fn seq_info(seq: &Sequence) -> SeqInfo {
         bit_depth_luma: 8,
         bit_depth_chroma: 8,
         ctb_size: None,
+    });
+    f.display_size = seq.display_size;
+    f.coding = if progressive {
+        PictureCoding::Frames
+    } else {
+        PictureCoding::FramesOrFields
+    };
+    f.output.low_delay = seq.low_delay;
+    // Un seul octet pour le profil et le niveau.
+    f.profile = seq.profile_and_level.map(|idc| ProfileFact {
+        idc,
+        ..ProfileFact::default()
+    });
+    f.level = seq.profile_and_level.map(|idc| LevelFact {
+        idc,
+        high_tier: None,
+    });
+    f.entropy = Some(Entropy::Vlc);
+    f.video_format = seq.video_format;
+    f.primaries = seq.colour_primaries;
+    f.transfer = seq.transfer_characteristics;
+    f.matrix = seq.matrix_coefficients;
+    if seq.bit_rate != 0 && !(seq.mpeg1 && seq.bit_rate == MPEG1_VARIABLE_RATE) {
+        f.bit_rate = Some(DeclaredRate::Vbv {
+            bit_rate: u64::from(seq.bit_rate) * 400,
+            buffer: u64::from(seq.vbv_buffer_size),
+        });
+    }
+    sources(&mut f, seq);
+    f
+}
+
+/// Origine de chaque fait déclaré. Sans `sequence_extension` (MPEG-1), le balayage et la
+/// chrominance sont ceux de la norme : aucun champ.
+fn sources(f: &mut VideoFacts, seq: &Sequence) {
+    use FactUnit::{SequenceDisplayExtension, SequenceExtension, SequenceHeader};
+    let extended = !seq.mpeg1;
+    for (declared, fact, unit, field) in [
+        (true, FactId::Size, SequenceHeader, "horizontal_size_value"),
+        (
+            seq.progressive_sequence.is_some(),
+            FactId::Scan,
+            SequenceExtension,
+            "progressive_sequence",
+        ),
+        (
+            f.seq.dar.is_some(),
+            FactId::Aspect,
+            SequenceHeader,
+            "aspect_ratio_information",
+        ),
+        (
+            seq.display_size.is_some(),
+            FactId::Crop,
+            SequenceDisplayExtension,
+            "display_horizontal_size",
+        ),
+        (
+            f.seq.frame_rate.is_some(),
+            FactId::FrameRate,
+            SequenceHeader,
+            "frame_rate_code",
+        ),
+        (
+            seq.low_delay.is_some(),
+            FactId::OutputOrder,
+            SequenceExtension,
+            "low_delay",
+        ),
+        (
+            f.profile.is_some(),
+            FactId::Profile,
+            SequenceExtension,
+            "profile_and_level_indication",
+        ),
+        (
+            f.level.is_some(),
+            FactId::Level,
+            SequenceExtension,
+            "profile_and_level_indication",
+        ),
+        (
+            extended && seq.chroma_format.is_some(),
+            FactId::Chroma,
+            SequenceExtension,
+            "chroma_format",
+        ),
+        (
+            f.primaries.is_some(),
+            FactId::Primaries,
+            SequenceDisplayExtension,
+            "colour_primaries",
+        ),
+        (
+            f.transfer.is_some(),
+            FactId::Transfer,
+            SequenceDisplayExtension,
+            "transfer_characteristics",
+        ),
+        (
+            f.matrix.is_some(),
+            FactId::Matrix,
+            SequenceDisplayExtension,
+            "matrix_coefficients",
+        ),
+        (
+            f.bit_rate.is_some(),
+            FactId::Bitrate,
+            SequenceHeader,
+            "bit_rate_value",
+        ),
+    ] {
+        f.sources.set_if(declared, fact, unit, field);
     }
 }
 

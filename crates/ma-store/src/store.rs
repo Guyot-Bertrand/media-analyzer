@@ -681,6 +681,21 @@ impl Store {
         self.read(lane, |c| params::at(c, track, decode_idx))
     }
 
+    /// Tous les jeux de la piste `track`, une ligne par changement de contenu, dans l'ordre du flux
+    /// (`serial`), par page d'au plus `limit` lignes : `after` est le `serial` de la dernière ligne
+    /// de la page précédente. Une page plus courte que `limit` est la dernière. Voie des requêtes.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn param_sets_all(
+        &self,
+        track: u32,
+        after: Option<u64>,
+        limit: u32,
+    ) -> Result<Vec<ParamSetRow>, StoreError> {
+        self.read(ReadLane::Query, |c| params::all(c, track, after, limit))
+    }
+
     /// Jeux de l'entrée `decode_idx` de la piste `track`, sur la voie `lane` (une lecture) :
     /// ceux en vigueur à l'entrée précédente ([`ParamSetsFor::before`], comme
     /// [`Store::param_sets_at`] pour `decode_idx − 1`) et ceux que porte l'entrée

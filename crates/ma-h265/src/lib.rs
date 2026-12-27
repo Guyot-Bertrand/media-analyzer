@@ -45,7 +45,7 @@ use ma_core::hdr::{ContentLight, Mastering};
 use ma_core::{MsgDef, PictureType, Timecode};
 
 pub use grid::{slice_grid, tile_grid};
-pub use info::{nal_unit_name, scan, seq_info};
+pub use info::{facts, nal_unit_name, scan, seq_info};
 pub use poc::PocState;
 
 use ma_bits::{sat8, sat16, sat32};
@@ -98,6 +98,8 @@ pub struct Vps {
     /// `vps_max_sub_layers_minus1` + 1.
     pub max_sub_layers: u8,
     pub timing: Option<Timing>,
+    /// 1er HRD de l'ensemble de couches 0 (la couche de base seule, `hrd_layer_set_idx` = 0).
+    pub hrd: Option<Hrd>,
     /// L'unité a été lue jusqu'au bout, `rbsp_trailing_bits` compris.
     pub complete: bool,
 }
@@ -148,6 +150,8 @@ pub struct Hrd {
     pub nal_rates: Vec<HrdRate>,
     /// De même pour le HRD VCL.
     pub vcl_rates: Vec<HrdRate>,
+    /// Lu en entier : les débits sont ceux de la dernière sous-couche.
+    pub complete: bool,
 }
 
 /// VUI (§E.2.1), pour ce qui sert ailleurs.

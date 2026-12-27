@@ -5,7 +5,8 @@ use ma_bits::labels::cropped_size;
 use ma_bits::{BitError, Recorder, Syntax};
 
 /// Profils dont le SPS porte `chroma_format_idc` et la suite (§7.3.2.1.1).
-const CHROMA_PROFILES: [u8; 13] = [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135];
+pub(crate) const CHROMA_PROFILES: [u8; 13] =
+    [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135];
 
 const CONSTRAINT_FLAGS: [&str; 6] = [
     "constraint_set0_flag",

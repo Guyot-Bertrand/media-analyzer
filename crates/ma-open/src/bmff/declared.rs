@@ -442,8 +442,7 @@ fn field_value(d: &StreamDecl, field: &str) -> Param {
         "bit_depth_chroma" => u(u64::from(d.seq.bit_depth_chroma)),
         "sar" => d.seq.sar.map_or_else(none, |r| ratio_text(r.num, r.den)),
         "frame_rate" => d
-            .seq
-            .frame_rate
+            .picture_rate
             .map_or_else(none, |r| Param::Text(format!("{}/{}", r.num, r.den))),
         "colour_primaries" => colour.map_or_else(none, |c| u(u64::from(c.primaries))),
         "transfer_characteristics" => colour.map_or_else(none, |c| u(u64::from(c.transfer))),

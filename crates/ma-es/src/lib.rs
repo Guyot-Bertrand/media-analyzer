@@ -22,7 +22,7 @@
 //! [`au_syntax`] reconstruit à la demande les arbres syntaxiques d'une image : jeux de
 //! paramètres en vigueur, relus comme à leur réception, et unités de l'image ([`SyntaxContext`],
 //! [`units`]) ; [`au_data`] en tire les données de l'image et de sa séquence, [`PocWalker`] le
-//! POC.
+//! POC ; [`video_facts`] donne les faits typés d'une séquence, d'après sa 1re image.
 //!
 //! [`detect_es`] reconnaît un flux élémentaire vidéo brut par son contenu (STRUCT.OPEN.03) ;
 //! [`rap_kind`] est la correspondance, partagée par les index TS et ES brut, entre la classe de
@@ -35,6 +35,7 @@ mod audio;
 mod decl;
 mod detect;
 mod events;
+mod facts;
 mod framer;
 mod h264;
 mod hevc;
@@ -47,6 +48,7 @@ pub use audio::{AudioFrame, AudioFramer, MAX_AUDIO_FRAME_BYTES, audio_framer, ti
 pub use decl::{ColourDesc, DECL_FIELDS, StreamDecl, param_diff, param_set_ids, stream_decl};
 pub use detect::{detect_es, rap_kind};
 pub use events::{EsEvent, FaultEvent, ParamSetEvent, fault_message, sub_family};
+pub use facts::{ActiveIds, active_ids, sps_vps_id, video_facts};
 pub use ma_core::{AudioCodec, Codec, ParamKind, PictureType};
 pub use messages::{MESSAGES, SYNTAX_EVENTS_LOST};
 pub use syntax::{

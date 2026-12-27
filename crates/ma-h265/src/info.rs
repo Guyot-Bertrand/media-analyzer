@@ -1,9 +1,14 @@
-//! Données de séquence tirées d'un SPS et de son VPS (DATA.SEQ.01) et nom d'un type de NAL.
+//! Faits et données de séquence tirés d'un SPS, de son VPS et de son PPS (SHEET.FACT.01,
+//! DATA.SEQ.01), et nom d'un type de NAL.
 
 use ma_bits::rules::RESERVED;
+use ma_core::facts::{
+    DeclaredRate, Entropy, FactId, FactUnit, LevelFact, PictureCoding, ProfileFact, TilesFact,
+    VideoFacts,
+};
 use ma_core::{Chroma, Codec, Interp, Label, Ratio, Scan, SeqInfo};
 
-use crate::{Sps, Vps, labels, sat16};
+use crate::{Hrd, Pps, Sps, Vps, Vui, labels, sat16};
 
 /// Nom normatif du type de NAL (table 7-1) ; `None` pour un type réservé ou non spécifié.
 #[must_use]
@@ -26,11 +31,28 @@ pub fn scan(sps: &Sps) -> Scan {
 }
 
 /// Données de séquence du SPS (§7.4.3.2.1, §E.3.1) : taille rognée par la fenêtre de
-/// conformité, fréquence d'images `time_scale / num_units_in_tick` du VUI, sinon du VPS ;
+/// conformité, fréquence d'images `time_scale / num_units_in_tick` du VUI, sinon du VPS, divisée
+/// par deux si `field_seq_flag` = 1 (le tic est alors la durée d'une trame) ;
 /// balayage d'après `general_progressive_source_flag` et `general_interlaced_source_flag`
-/// (`Unknown` si les deux ou aucun) ; SAR du VUI, DAR déduit.
+/// (`Unknown` si les deux ou aucun) ; SAR du VUI, DAR déduit. Projection de [`facts`].
 #[must_use]
 pub fn seq_info(sps: &Sps, vps: Option<&Vps>) -> SeqInfo {
+    facts(sps, vps, None).seq
+}
+
+/// Débits d'un HRD ; `None` s'il n'a pas été lu en entier (ses débits peuvent être ceux d'une
+/// sous-couche inférieure) ou s'il n'en donne aucun.
+fn declared_rate(h: Option<&Hrd>) -> Option<DeclaredRate> {
+    let h = h.filter(|h| h.complete && (h.nal || h.vcl))?;
+    Some(DeclaredRate::Hrd {
+        nal: h.nal_rates.clone(),
+        vcl: h.vcl_rates.clone(),
+    })
+}
+
+/// Taille d'affichage (largeur, hauteur) et rognage (gauche, droite, haut, bas), en échantillons de
+/// luminance.
+fn window(sps: &Sps) -> (u32, u32, [u32; 4]) {
     let chroma_array_type = if sps.separate_colour_plane {
         0
     } else {
@@ -48,11 +70,45 @@ pub fn seq_info(sps: &Sps, vps: Option<&Vps>) -> SeqInfo {
     let height = sps
         .height
         .saturating_sub(top.saturating_add(bottom).saturating_mul(sub_h));
+    let crop = [
+        left.saturating_mul(sub_w),
+        right.saturating_mul(sub_w),
+        top.saturating_mul(sub_h),
+        bottom.saturating_mul(sub_h),
+    ];
+    (width, height, crop)
+}
+
+/// Faits de la VUI.
+fn vui_facts(f: &mut VideoFacts, v: &Vui) {
+    f.video_format = v.video_format;
+    f.primaries = v.colour_primaries;
+    f.transfer = v.transfer_characteristics;
+    f.matrix = v.matrix_coefficients;
+    f.full_range = v.full_range;
+    f.chroma_loc = v.chroma_loc;
+}
+
+/// Faits déclarés par le SPS, le VPS et le PPS actifs, avec leur origine ; ceux des SEI et de
+/// l'image restent absents (`ma_es::video_facts` les ajoute). Débit : HRD du SPS, sinon du VPS.
+#[must_use]
+pub fn facts(sps: &Sps, vps: Option<&Vps>, pps: Option<&Pps>) -> VideoFacts {
+    let (width, height, crop) = window(sps);
     let vui = sps.vui.as_ref();
-    let frame_rate = vui
-        .and_then(|v| v.timing)
-        .or_else(|| vps.and_then(|v| v.timing))
-        .and_then(|t| Ratio::reduced(u64::from(t.time_scale), u64::from(t.num_units_in_tick)));
+    let field_seq = vui.is_some_and(|v| v.field_seq);
+    let sps_timing = vui.and_then(|v| v.timing);
+    let timing = sps_timing.or_else(|| vps.and_then(|v| v.timing));
+    // Cadence de `pictures` images codées.
+    let rate = |pictures: u64| {
+        timing.and_then(|t| {
+            Ratio::reduced(
+                u64::from(t.time_scale),
+                pictures * u64::from(t.num_units_in_tick),
+            )
+        })
+    };
+    let picture_rate = rate(1);
+    let frame_rate = if field_seq { rate(2) } else { picture_rate };
     let sar = vui
         .and_then(|v| v.sar)
         .and_then(|(n, d)| Ratio::reduced(u64::from(n), u64::from(d)));
@@ -70,7 +126,7 @@ pub fn seq_info(sps: &Sps, vps: Option<&Vps>) -> SeqInfo {
     let ctb = (4..=6)
         .contains(&sps.log2_ctb)
         .then(|| sat16(1u32 << sps.log2_ctb));
-    SeqInfo {
+    let mut f = VideoFacts::new(SeqInfo {
         codec: Codec::Hevc,
         profile,
         level: Some(labels::level(ptl.level_idc)),
@@ -87,7 +143,117 @@ pub fn seq_info(sps: &Sps, vps: Option<&Vps>) -> SeqInfo {
         bit_depth_luma: sps.bit_depth_luma,
         bit_depth_chroma: sps.bit_depth_chroma,
         ctb_size: ctb,
+    });
+    f.picture_rate = picture_rate;
+    f.crop = crop;
+    if field_seq {
+        f.coding = PictureCoding::Fields;
     }
+    f.profile = Some(ProfileFact {
+        idc: ptl.profile_idc,
+        compat: ptl.compatibility,
+        constraints: ptl.constraint_flags,
+        space: Some(ptl.profile_space),
+    });
+    f.level = Some(LevelFact {
+        idc: ptl.level_idc,
+        high_tier: Some(ptl.tier),
+    });
+    f.output.max_reorder = Some(u32::from(sps.max_num_reorder));
+    f.output.max_latency_plus1 = Some(sps.max_latency_increase_plus1);
+    f.references.dpb = Some(u32::from(sps.max_dec_pic_buffering));
+    f.entropy = Some(Entropy::Cabac);
+    f.tiles = pps.map(|p| {
+        let (columns, rows) = p.tiles.as_ref().map_or((1, 1), |t| (t.columns, t.rows));
+        TilesFact {
+            columns,
+            rows,
+            wavefront: p.entropy_coding_sync,
+        }
+    });
+    if let Some(v) = vui {
+        vui_facts(&mut f, v);
+    }
+    let sps_rate = declared_rate(vui.and_then(|v| v.hrd.as_ref()));
+    let units = Units {
+        timing: if sps_timing.is_some() {
+            (FactUnit::Sps, "vui_time_scale")
+        } else {
+            (FactUnit::Vps, "vps_time_scale")
+        },
+        hrd: if sps_rate.is_some() {
+            FactUnit::Sps
+        } else {
+            FactUnit::Vps
+        },
+    };
+    f.bit_rate = sps_rate.or_else(|| declared_rate(vps.and_then(|v| v.hrd.as_ref())));
+    sources(&mut f, &units, pps);
+    f
+}
+
+/// Unités de la cadence et du débit : SPS (VUI), sinon VPS.
+struct Units {
+    timing: (FactUnit, &'static str),
+    hrd: FactUnit,
+}
+
+/// Origine de chaque fait déclaré. Le codage entropique n'a pas de champ : toujours CABAC.
+fn sources(f: &mut VideoFacts, units: &Units, pps: Option<&Pps>) {
+    let cropped = f.crop.iter().any(|&c| c != 0);
+    let (sar, transfer) = (f.seq.sar.is_some(), f.transfer.is_some());
+    let (range, loc) = (f.full_range.is_some(), f.chroma_loc.is_some());
+    for (declared, fact, field) in [
+        (true, FactId::Size, "pic_width_in_luma_samples"),
+        (
+            true,
+            FactId::Scan,
+            if f.coding == PictureCoding::Fields {
+                "field_seq_flag"
+            } else {
+                "general_progressive_source_flag"
+            },
+        ),
+        (sar, FactId::Aspect, "aspect_ratio_idc"),
+        (
+            true,
+            FactId::Crop,
+            if cropped {
+                "conf_win_left_offset"
+            } else {
+                "conformance_window_flag"
+            },
+        ),
+        (true, FactId::OutputOrder, "sps_max_num_reorder_pics"),
+        (true, FactId::Profile, "general_profile_idc"),
+        (true, FactId::Level, "general_level_idc"),
+        (true, FactId::Chroma, "chroma_format_idc"),
+        (true, FactId::BitDepth, "bit_depth_luma_minus8"),
+        (true, FactId::References, "sps_max_dec_pic_buffering_minus1"),
+        (f.primaries.is_some(), FactId::Primaries, "colour_primaries"),
+        (transfer, FactId::Transfer, "transfer_characteristics"),
+        (f.matrix.is_some(), FactId::Matrix, "matrix_coeffs"),
+        (range, FactId::Range, "video_full_range_flag"),
+        (loc, FactId::ChromaLoc, "chroma_sample_loc_type_top_field"),
+    ] {
+        f.sources.set_if(declared, fact, FactUnit::Sps, field);
+    }
+    let (unit, field) = units.timing;
+    let (rate, hrd) = (f.seq.frame_rate.is_some(), f.bit_rate.is_some());
+    f.sources.set_if(rate, FactId::FrameRate, unit, field);
+    f.sources
+        .set_if(hrd, FactId::Bitrate, units.hrd, "bit_rate_value_minus1");
+    let tiled = pps.is_some_and(|p| p.tiles.is_some());
+    f.sources.set_if(
+        pps.is_some(),
+        FactId::Tiles,
+        FactUnit::Pps,
+        if tiled {
+            "num_tile_columns_minus1"
+        } else {
+            "tiles_enabled_flag"
+        },
+    );
 }
 
 #[cfg(test)]

@@ -54,6 +54,11 @@ pub struct ProbeVideoStream {
     /// `r_frame_rate`.
     pub frame_rate: Option<(u32, u32)>,
     pub pix_fmt: String,
+    /// `color_primaries`, `color_transfer`, `color_space`, `color_range` ; `None` si inconnus.
+    pub primaries: Option<String>,
+    pub transfer: Option<String>,
+    pub matrix: Option<String>,
+    pub range: Option<String>,
     /// `progressive`, `tt`, `bb`, `tb`, `bt` ou `unknown`.
     pub field_order: String,
     /// `nb_read_packets` : images en TS (un paquet par image).
@@ -83,11 +88,13 @@ pub fn ffprobe_video_stream(path: &Path) -> ProbeVideoStream {
             "-count_packets",
             "-show_entries",
             "stream=codec_name,profile,level,width,height,sample_aspect_ratio,\
-             display_aspect_ratio,r_frame_rate,pix_fmt,field_order,nb_read_packets,duration",
+             display_aspect_ratio,r_frame_rate,pix_fmt,color_primaries,color_transfer,\
+             color_space,color_range,field_order,nb_read_packets,duration",
         ],
     );
     let st = &json["streams"][0];
     let text = |k: &str| st[k].as_str().map(str::to_owned);
+    let colour = |k: &str| text(k).filter(|v| v != "unknown");
     let dim = |k: &str| {
         int(&st[k])
             .and_then(|v| u32::try_from(v).ok())
@@ -103,6 +110,10 @@ pub fn ffprobe_video_stream(path: &Path) -> ProbeVideoStream {
         dar: ratio(&st["display_aspect_ratio"]),
         frame_rate: ratio(&st["r_frame_rate"]),
         pix_fmt: text("pix_fmt").unwrap_or_default(),
+        primaries: colour("color_primaries"),
+        transfer: colour("color_transfer"),
+        matrix: colour("color_space"),
+        range: colour("color_range"),
         field_order: text("field_order").unwrap_or_else(|| "unknown".to_owned()),
         packets: int(&st["nb_read_packets"])
             .and_then(|v| u64::try_from(v).ok())

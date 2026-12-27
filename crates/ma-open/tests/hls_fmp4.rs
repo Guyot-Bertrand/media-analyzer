@@ -975,6 +975,14 @@ fn new_init_codec_change_indexes_all_parts() {
             assert!(syn.data(d, &|| false).unwrap().poc.is_some());
         }
     }
+    // Un changement de codec ouvre une séquence, même au retour du même SPS.
+    let seqs = syn.sequences(&|| false).unwrap();
+    let ranges: Vec<_> = seqs.list.iter().map(|s| (s.first, s.last)).collect();
+    assert_eq!(ranges, [(0, 99), (100, 199), (200, 299)]);
+    for (i, codec) in [(0, Codec::H264), (1, Codec::Hevc), (2, Codec::H264)] {
+        let f = syn.facts(i, &|| false).unwrap().expect("faits");
+        assert_eq!(f.codec(), codec, "séquence {i}");
+    }
     m.close();
 }
 

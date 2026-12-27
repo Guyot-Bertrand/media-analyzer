@@ -3,13 +3,13 @@
 
 #![allow(clippy::many_single_char_names)] // fabriques de bits : w, b, s, p…
 
-use crate::{Context, Parsed, StRps, Tiles, Timing, Unit, rules, sps};
+use crate::{Context, Parsed, Sps, StRps, Tiles, Timing, Unit, Vui, facts, rules, seq_info, sps};
 use ma_bits::{
     BitError, End, Fast, Recorder, Rule, Syntax, SyntaxNode, TreeRecorder, UnitTree, Value, escape,
     rbsp,
 };
-use ma_core::facts::HrdRate;
-use ma_core::{Interp, Label};
+use ma_core::facts::{DeclaredRate, FactId, FactUnit, HrdRate};
+use ma_core::{Interp, Label, Ratio};
 use proptest::prelude::*;
 
 #[allow(clippy::wildcard_imports)]
@@ -437,6 +437,121 @@ fn vui_keeps_colour_description() {
             want,
             "{desc:?}"
         );
+    }
+}
+
+/// HRD NAL à deux sous-couches, deux CPB chacune : 1 Mb/s puis 2 Mb/s.
+fn two_layers() -> HrdB {
+    let layer = |mbps: u32| LayerB {
+        cpb_cnt_minus1: 1,
+        rates: vec![(mbps * 15_625 - 1, 15_624, false); 2],
+        ..LayerB::default()
+    };
+    HrdB {
+        nal: true,
+        lengths_minus1: [23, 23, 23],
+        layers: vec![layer(1), layer(2)],
+        ..HrdB::default()
+    }
+}
+
+/// VPS 0 de deux sous-couches dont le HRD de l'ensemble de couches `layer_set` est [`two_layers`].
+fn vps_with_hrd(layer_set: u32) -> Vec<u8> {
+    let mut b = VpsB::basic();
+    b.max_sub_minus1 = 1;
+    b.ordering = vec![[3, 1, 0], [4, 2, 5]];
+    b.max_layer_id = 1;
+    b.layer_sets = vec![vec![true, true]];
+    b.timing = Some(VpsTimingB {
+        ticks: 1,
+        scale: 50,
+        poc: None,
+        hrds: vec![(layer_set, true, two_layers())],
+    });
+    vps_bytes(&b)
+}
+
+/// Le débit déclaré vient du HRD du SPS, sinon de celui du VPS (ensemble de couches 0) ; un HRD
+/// coupé ne donne aucun débit, pas celui d'une sous-couche inférieure.
+#[test]
+fn declared_rate_from_whole_hrd_only() {
+    let mut b = SpsB::uhd();
+    b.max_sub_minus1 = 1;
+    b.ordering = vec![[1, 0, 0], [1, 0, 0]];
+    let bare = sps_bytes(&b);
+    b.vui = Some(VuiB {
+        timing: Some(TimingB {
+            ticks: 1,
+            scale: 50,
+            poc: None,
+            hrd: Some(two_layers()),
+        }),
+        ..VuiB::default()
+    });
+    let full = sps_bytes(&b);
+    let declared = |vps: &[u8], sps: &[u8], whole| {
+        let mut c = Context::new();
+        c.parse(vps, true, &mut Fast);
+        c.parse(sps, whole, &mut Fast);
+        let f = facts(c.sps(0).unwrap(), c.vps(0), None);
+        let rate = match &f.bit_rate {
+            Some(DeclaredRate::Hrd { nal, vcl }) => {
+                assert_eq!((nal.len(), vcl.len()), (2, 0));
+                Some(nal[0].bit_rate)
+            }
+            Some(r) => panic!("{r:?}"),
+            None => None,
+        };
+        (rate, f.source(FactId::Bitrate).map(|s| s.unit))
+    };
+    let no_hrd = vps_bytes(&VpsB::basic());
+    let two = (Some(2_000_000), Some(FactUnit::Sps));
+    assert_eq!(declared(&no_hrd, &full, true), two);
+    assert_eq!(declared(&vps_with_hrd(0), &full, true), two);
+    assert_eq!(declared(&no_hrd, &bare, true), (None, None));
+    let from_vps = (Some(2_000_000), Some(FactUnit::Vps));
+    assert_eq!(declared(&vps_with_hrd(0), &bare, true), from_vps);
+    assert_eq!(declared(&vps_with_hrd(1), &bare, true), (None, None));
+    // Coupures : jamais 1 Mb/s, le débit de la 1re sous-couche.
+    let mut lower_kept = 0;
+    for n in 0..full.len() {
+        let mut c = Context::new();
+        c.parse(&full[..n], false, &mut Fast);
+        let Some(sps) = c.sps(0).filter(|s| s.core_ok) else {
+            continue;
+        };
+        let hrd = sps.vui.as_ref().and_then(|v| v.hrd.as_ref());
+        lower_kept += usize::from(
+            hrd.is_some_and(|h| h.nal_rates.first().map(|r| r.bit_rate) == Some(1_000_000)),
+        );
+        let (rate, _) = declared(&no_hrd, &full[..n], false);
+        assert!(rate.is_none() || rate == Some(2_000_000), "{n} : {rate:?}");
+    }
+    assert!(lower_kept > 0, "aucune coupure dans la 1re sous-couche");
+}
+
+/// `field_seq_flag` = 1 : le tic est la durée d'une trame, la cadence affichée est la moitié de
+/// celle des images codées.
+#[ma_trace::covers("SYN.HEVC.FIELD.01")]
+#[test]
+fn field_sequence_halves_the_displayed_rate() {
+    for (field_seq, want) in [(true, 25), (false, 50)] {
+        let sps = Sps {
+            vui: Some(Vui {
+                field_seq,
+                timing: Some(Timing {
+                    num_units_in_tick: 1,
+                    time_scale: 50,
+                }),
+                ..Vui::default()
+            }),
+            ..Sps::default()
+        };
+        let f = facts(&sps, None, None);
+        let rate = |num| Ratio::reduced(num, 1);
+        assert_eq!(f.seq.frame_rate, rate(want));
+        assert_eq!(f.picture_rate, rate(50));
+        assert_eq!(seq_info(&sps, None), f.seq);
     }
 }
 

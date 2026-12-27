@@ -44,7 +44,7 @@ use ma_bits::{BitError, End, Faults, Recorder, Syntax};
 use ma_core::{MsgDef, Timecode};
 
 pub use grid::slice_grid;
-pub use info::seq_info;
+pub use info::{facts, seq_info};
 
 use ma_bits::{sat8, sat16, sat32};
 

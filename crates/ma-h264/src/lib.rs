@@ -37,7 +37,7 @@ use ma_core::hdr::{ContentLight, Mastering};
 use ma_core::{MsgDef, PictureType, Timecode};
 
 pub use grid::slice_grid;
-pub use info::{nal_unit_name, seq_info};
+pub use info::{facts, nal_unit_name, seq_info};
 pub use labels::sar_of;
 pub use poc::{Poc, PocState};
 pub use slice::{SliceStart, slice_start};

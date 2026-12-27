@@ -481,6 +481,40 @@ mod avc {
         nal(if idr { 0x65 } else { 0x41 }, w)
     }
 
+    /// SPS `id` Main minimal de `width_mbs` × 8 macroblocs, lu par [`slice_pps`].
+    pub fn sps_id(id: u32, width_mbs: u32) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.u(24, 0x4D_00_28); // Main, niveau 4
+        w.ue(id);
+        w.ue(0); // log2_max_frame_num_minus4
+        w.ue(0); // pic_order_cnt_type
+        w.ue(2); // log2_max_pic_order_cnt_lsb_minus4
+        w.ue(1);
+        w.u(1, 0);
+        w.ue(width_mbs - 1);
+        w.ue(7);
+        w.u(2, 0b11); // frame_mbs_only_flag, direct_8x8_inference_flag
+        w.u(2, 0); // rognage, VUI
+        nal(0x67, w)
+    }
+
+    /// PPS `id` du SPS `sps`, de QP initial 26 + `qp`.
+    pub fn pps_id(id: u32, sps: u32, qp: i32) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.ue(id);
+        w.ue(sps);
+        w.u(2, 0);
+        w.ue(0);
+        w.ue(0);
+        w.ue(0);
+        w.u(3, 0);
+        w.se(qp);
+        w.se(0);
+        w.se(0);
+        w.u(3, 0b100); // deblocking_filter_control_present_flag
+        nal(0x68, w)
+    }
+
     /// SPS 0 entrelacé (PAFF : `frame_mbs_only_flag` = 0, sans MBAFF), Main, 20 × 8 unités
     /// de carte, POC de type 0 sur 6 bits.
     pub fn sps_paff() -> Vec<u8> {
@@ -3020,5 +3054,198 @@ fn every_enumerated_field_named() {
         for field in expected {
             assert!(seen.contains(field), "{name} : {field} non lu ({seen:?})");
         }
+    }
+}
+
+// --- Séquences et faits (M8e, T5) --------------------------------------------------------
+
+/// Bornes (1re et dernière image) des séquences, rangs vérifiés.
+fn ranges(syn: &SyntaxAccess) -> Vec<(u32, u32)> {
+    let s = syn.sequences(&|| false).unwrap();
+    assert!(!s.truncated);
+    s.list
+        .iter()
+        .enumerate()
+        .map(|(i, q)| {
+            assert_eq!(q.index as usize, i);
+            (q.first, q.last)
+        })
+        .collect()
+}
+
+/// Ouvre un ES H.264 fait des images `images`, chacune ses unités.
+fn avc_images(dir: &tempfile::TempDir, images: &[Vec<Vec<u8>>]) -> (EsFile, SyntaxAccess) {
+    let data = avc::es(&images.concat());
+    let (f, syn) = es_file(&write_temp(dir, "seq.h264", &data), Codec::H264);
+    assert_eq!(syn.stats().unwrap().frames as usize, images.len());
+    (f, syn)
+}
+
+/// PPS 0 et 1 cités tour à tour, puis PPS 0 redéfini à chaque IDR : une seule séquence.
+#[ma_trace::covers("SHEET.SEQ.01")]
+#[test]
+fn alternating_pps_single_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut images = vec![vec![
+        avc::sps_id(0, 20),
+        avc::pps_id(0, 0, 0),
+        avc::pps_id(1, 0, 3),
+        avc::slice_pps(true, 0, 0, 0),
+    ]];
+    images.extend((1..10).map(|i| vec![avc::slice_pps(false, i, 0, u32::from(i % 2 == 1))]));
+    images.extend((1..5).map(|q| vec![avc::pps_id(0, 0, q), avc::slice_pps(true, 0, 0, 0)]));
+    let (_f, syn) = avc_images(&dir, &images);
+    let reads = syn.au_reads();
+    assert_eq!(ranges(&syn), [(0, 13)]);
+    assert_eq!(syn.au_reads(), reads, "les jeux en base suffisent");
+}
+
+/// SPS répété à l'identique à chaque IDR : une séquence. Le corpus à une séquence en rend une.
+#[ma_trace::covers("SHEET.SEQ.01")]
+#[test]
+fn repeated_sps_single_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = avc::stream(30, |i| match i % 10 {
+        0 => vec![avc::sps(77, 1, 20, 15, 0), avc::pps(None)],
+        _ => vec![],
+    });
+    let (_f, syn) = es_file(&write_temp(&dir, "rep.h264", &data), Codec::H264);
+    assert_eq!(ranges(&syn), [(0, 29)]);
+    for name in ["es_hevc", "es_mpeg2", "h264_720p_closed", "mp4_hevc"] {
+        let (_m, syn) = opened(name);
+        let frames = syn.stats().unwrap().frames;
+        assert_eq!(ranges(&syn), [(0, frames - 1)], "{name}");
+    }
+}
+
+/// Deux séquences : bornes là où la taille des images change, faits de chacune.
+#[ma_trace::covers("SHEET.SEQ.01", "SHEET.FACT.01")]
+#[test]
+fn two_sequences_ranges() {
+    for name in ["h264_two_sequences", "h264_size_change"] {
+        let (_m, syn) = opened(name);
+        let frames = syn.stats().unwrap().frames;
+        let size = |n| {
+            let s = data(&syn, n).seq.unwrap();
+            (s.width, s.height)
+        };
+        let sizes: Vec<_> = (0..frames).map(size).collect();
+        let cut = (1..frames)
+            .find(|&n| sizes[n as usize] != sizes[n as usize - 1])
+            .unwrap();
+        assert_eq!(ranges(&syn), [(0, cut - 1), (cut, frames - 1)], "{name}");
+        for (seq, at) in [(0, 0), (1, cut)] {
+            let f = syn.facts(seq, &|| false).unwrap().expect("faits");
+            assert_eq!(Some(f.seq), data(&syn, at).seq, "{name}, séquence {seq}");
+        }
+        assert!(matches!(
+            syn.facts(2, &|| false),
+            Err(SyntaxError::UnknownFrame)
+        ));
+    }
+}
+
+/// Deux SPS d'identifiants différents : le SPS actif est celui que cite la 1re tranche, même
+/// quand aucun jeu n'est renvoyé.
+#[ma_trace::covers("SHEET.SEQ.01")]
+#[test]
+fn active_sps_follows_the_slice() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut images = vec![vec![
+        avc::sps_id(0, 20),
+        avc::sps_id(1, 40),
+        avc::pps_id(0, 0, 0),
+        avc::pps_id(1, 1, 0),
+        avc::slice_pps(true, 0, 0, 0),
+    ]];
+    // IDR à 5 (SPS 1), 10 (SPS 1), 15 (SPS 0) ; le SPS 1 est redéfini à 17, sans être actif avant 20.
+    for i in 1..25u64 {
+        let pps = u32::from((5..15).contains(&i) || i >= 20);
+        let slice = avc::slice_pps(i % 5 == 0, i % 5, 0, pps);
+        images.push(if i == 17 {
+            vec![avc::sps_id(1, 60), slice]
+        } else {
+            vec![slice]
+        });
+    }
+    let (_f, syn) = avc_images(&dir, &images);
+    assert_eq!(ranges(&syn), [(0, 4), (5, 14), (15, 19), (20, 24)]);
+    let width = |s| syn.facts(s, &|| false).unwrap().unwrap().seq.width;
+    assert_eq!([0, 1, 2, 3].map(width), [320, 640, 320, 960]);
+    // Résultat gardé : aucune entrée relue.
+    let reads = syn.au_reads();
+    assert_eq!(ranges(&syn).len(), 4);
+    assert_eq!(syn.au_reads(), reads);
+}
+
+/// Au-delà de `MAX_SEQUENCES`, la dernière séquence absorbe le reste et la coupe est dite ;
+/// l'annulation rend la main.
+#[ma_trace::covers("SHEET.SEQ.01")]
+#[test]
+fn sequences_are_bounded_and_cancellable() {
+    let max = u32::try_from(ma_core::facts::MAX_SEQUENCES).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for (n, truncated) in [(max, false), (max + 50, true)] {
+        let images: Vec<_> = (0..n)
+            .map(|i| {
+                vec![
+                    avc::sps_id(0, 20 + i % 2),
+                    avc::pps_id(0, 0, 0),
+                    avc::slice(true, 0, 0),
+                ]
+            })
+            .collect();
+        let (_f, syn) = avc_images(&dir, &images);
+        let calls = std::cell::Cell::new(0);
+        let late = || {
+            calls.set(calls.get() + 1);
+            calls.get() > 3
+        };
+        assert!(matches!(syn.sequences(&late), Err(SyntaxError::Cancelled)));
+        let s = syn.sequences(&|| false).unwrap();
+        assert_eq!((s.list.len(), s.truncated), (max as usize, truncated));
+        let last = s.list.last().unwrap();
+        assert_eq!((last.first, last.last), (max - 1, n - 1));
+    }
+}
+
+/// Images d'avant le 1er SPS : d'aucune séquence.
+#[ma_trace::covers("SHEET.SEQ.01")]
+#[test]
+fn images_before_the_first_sps_have_no_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut images: Vec<_> = (1..4).map(|i| vec![avc::slice(false, i, 0)]).collect();
+    images.push(vec![
+        avc::sps_id(0, 20),
+        avc::pps_id(0, 0, 0),
+        avc::slice(true, 0, 0),
+    ]);
+    images.push(vec![avc::slice(false, 1, 0)]);
+    let (_f, syn) = avc_images(&dir, &images);
+    assert_eq!(ranges(&syn), [(3, 4)]);
+    let (_f, syn) = avc_images(&dir, &images[..3]);
+    assert_eq!(ranges(&syn), []);
+}
+
+/// ES brut HEVC codé en trames : une entrée par trame, 50 par seconde ; la durée n'est pas
+/// doublée par la cadence affichée (25).
+#[ma_trace::covers("SYN.HEVC.FIELD.01")]
+#[test]
+fn hevc_field_es_duration() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, per_second) in [
+        ("hevc_interlaced_fields", 50),
+        ("hevc_interlaced_frames", 25),
+    ] {
+        let es = ma_testkit::ffmpeg_es(&corpus_file(name));
+        let (_f, syn) = es_file(&write_temp(&dir, "i.hevc", &es), Codec::Hevc);
+        let stats = syn.stats().unwrap();
+        let want = i64::from(stats.frames) * 90_000 / per_second;
+        assert_eq!(stats.duration, Some(want), "{name}");
+        let f = syn.facts(0, &|| false).unwrap().unwrap();
+        assert_eq!(ratio(f.seq.frame_rate), Some((25, 1)), "{name}");
+        // Même durée que le TS, dont les PTS sont ceux du flux.
+        let (_m, ts) = opened(name);
+        assert_eq!(ts.stats().unwrap().duration, Some(want), "{name}");
     }
 }

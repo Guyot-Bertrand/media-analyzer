@@ -73,9 +73,12 @@ fn body<R: Recorder>(
         // Avec cprms_present_flag = 0, les paramètres communs sont ceux du précédent.
         let mut common = Hrd::default();
         for i in 0..n {
-            s.at(&[i]).ue("hrd_layer_set_idx")?;
+            let layer_set = s.at(&[i]).ue("hrd_layer_set_idx")?;
             let cprms = i == 0 || s.at(&[i]).flag("cprms_present_flag")?;
             vui::hrd(s, cprms, msl, &mut common)?;
+            if layer_set == 0 && v.hrd.is_none() {
+                v.hrd = Some(common.clone());
+            }
         }
     }
     if s.flag("vps_extension_flag")? {

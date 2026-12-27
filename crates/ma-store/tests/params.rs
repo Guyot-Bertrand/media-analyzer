@@ -207,3 +207,24 @@ fn param_sets_for_bounds_the_rows_of_an_entry() {
         (ma_store::MAX_OWN_SETS, false)
     );
 }
+
+#[test]
+fn param_sets_all_pages_in_stream_order() {
+    let (_w, s) = store();
+    let t = 0x103;
+    s.put_param_sets(history(t)).unwrap();
+    s.put_param_sets(history(t + 1)).unwrap();
+    s.flush().unwrap();
+    let all = s.param_sets_all(t, None, 10).unwrap();
+    assert_eq!(
+        all,
+        history(t),
+        "octets et positions compris, une seule piste"
+    );
+    let page = |after, limit| serials(&s.param_sets_all(t, after, limit).unwrap());
+    assert_eq!(page(None, 3), [0, 1, 2]);
+    assert_eq!(page(Some(2), 3), [3]);
+    assert!(page(Some(3), 3).is_empty());
+    assert!(page(Some(u64::MAX), 3).is_empty());
+    assert!(s.param_sets_all(t + 2, None, 3).unwrap().is_empty());
+}

@@ -1,7 +1,8 @@
 //! Arbres syntaxiques d'une image à la demande ([`SyntaxAccess`]), pour un TS, un ES brut et une
 //! piste vidéo MP4/MOV ;
 //! données de séquence et d'image ([`SyntaxAccess::data`], [`SyntaxAccess::stats`],
-//! [`SyntaxAccess::seq_size`]).
+//! [`SyntaxAccess::seq_size`]), séquences et leurs faits typés ([`SyntaxAccess::sequences`],
+//! [`SyntaxAccess::facts`]).
 //!
 //! [`SyntaxAccess::frame`] relit l'entrée d'index (`AuSource::read_au`), les jeux de paramètres
 //! de l'entrée (`Store::param_sets_for`, voie des requêtes ; voie donnée par
@@ -49,14 +50,19 @@
 //! ligne gardée est située dans l'entrée : voir `split_own`) ; sinon elles sont absentes et
 //! aucun parcours ne part d'elle.
 
+use ma_core::facts::{MAX_SEQUENCES, Sequence, Sequences, VideoFacts};
 use ma_core::{
     AuReadError, AuSource, Codec, FrameEntry, PTS_HZ, ParamKind, PicInfo, PtsOrder, RapKind, Ratio,
     SeqInfo, SliceGrid, TileGrid,
 };
-use ma_es::{AuData, AuSyntax, PocWalker, StoredParam, au_data, au_syntax};
+use ma_es::{
+    ActiveIds, AuData, AuSyntax, PocWalker, StoredParam, active_ids, au_data, au_syntax,
+    sps_vps_id, video_facts,
+};
 use ma_io::{IoError, IoStats, ReadAt};
 use ma_store::{ParamSetRow, ParamSetsFor, ReadLane, Store, StoreError};
 use ma_ts::{AuInfo, MAX_AU_BYTES, TsAuSource, io_read_error, store_read_error};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
@@ -133,6 +139,124 @@ const WALK_LOCK_POLL: Duration = Duration::from_millis(1);
 /// Entrées lues au plus par [`SyntaxAccess::stats`] pour trouver la fréquence d'images.
 const STATS_PROBE: u32 = 16;
 
+/// Lignes `param_sets` lues par page dans [`SyntaxAccess::sequences`] (64 Kio au plus chacune).
+const SETS_PAGE: u32 = 64;
+
+/// Entrées lues au plus pour trouver une image interprétable : 1re image d'une séquence
+/// ([`SyntaxAccess::facts`]), image qui dit le SPS actif ([`SyntaxAccess::sequences`]).
+const SEQUENCE_PROBE: u32 = 16;
+
+/// Genre du jeu qui porte la séquence.
+fn sequence_kind(codec: Codec) -> ParamKind {
+    match codec {
+        Codec::Mpeg2 => ParamKind::Mpeg2Sequence,
+        Codec::H264 | Codec::Hevc => ParamKind::Sps,
+    }
+}
+
+/// Contenu des jeux de séquence actifs : HEVC, VPS (s'il est reçu) et SPS ; H.264, SPS ; MPEG-2,
+/// bloc de séquence. Le PPS n'en fait pas partie (P3 de M8e).
+#[derive(PartialEq, Eq)]
+struct SequenceKey {
+    vps: Option<Vec<u8>>,
+    sps: Vec<u8>,
+}
+
+/// Parcours des jeux d'une piste, pour délimiter ses séquences.
+struct SequenceScan {
+    codec: Codec,
+    /// Dernière ligne reçue de chaque (genre, identifiant).
+    in_force: HashMap<(ParamKind, u8), ParamSetRow>,
+    current: Option<SequenceKey>,
+    out: Sequences,
+}
+
+impl SequenceScan {
+    fn new(codec: Codec) -> SequenceScan {
+        SequenceScan {
+            codec,
+            in_force: HashMap::new(),
+            current: None,
+            out: Sequences::default(),
+        }
+    }
+
+    /// Reçoit la ligne `row` d'une image de codec `codec`. Un changement de codec (nouvel init)
+    /// oublie les jeux de l'ancien : la séquence suivante est nouvelle.
+    fn receive(&mut self, codec: Codec, row: ParamSetRow) {
+        if codec != self.codec {
+            self.codec = codec;
+            self.in_force.clear();
+            self.current = None;
+        }
+        self.in_force.insert((row.kind, row.id), row);
+    }
+
+    fn sequence_ids(&self) -> impl Iterator<Item = u8> + '_ {
+        let kind = sequence_kind(self.codec);
+        self.in_force
+            .keys()
+            .filter(move |(k, _)| *k == kind)
+            .map(|&(_, id)| id)
+    }
+
+    /// Plusieurs identifiants reçus : seule la tranche dit lequel est actif.
+    fn ambiguous(&self) -> bool {
+        self.sequence_ids().nth(1).is_some()
+    }
+
+    /// Le seul jeu de séquence reçu.
+    fn only(&self) -> Option<ActiveIds> {
+        let sps = self.sequence_ids().next().filter(|_| !self.ambiguous())?;
+        let vps = (self.codec == Codec::Hevc)
+            .then(|| self.in_force.get(&(ParamKind::Sps, sps)))
+            .flatten()
+            .and_then(|r| sps_vps_id(&r.bytes));
+        Some(ActiveIds { vps, sps })
+    }
+
+    /// Les jeux `ids` sont actifs à l'image `decode_idx` : ouvre une séquence si leur contenu
+    /// change.
+    fn active(&mut self, decode_idx: u32, ids: ActiveIds) {
+        let bytes = |kind, id| self.in_force.get(&(kind, id)).map(|r| &r.bytes);
+        let Some(sps) = bytes(sequence_kind(self.codec), ids.sps) else {
+            return;
+        };
+        let vps = ids.vps.and_then(|id| bytes(ParamKind::Vps, id));
+        if let Some(c) = &self.current
+            && c.sps == *sps
+            && c.vps.as_ref() == vps
+        {
+            return;
+        }
+        let key = SequenceKey {
+            vps: vps.cloned(),
+            sps: sps.clone(),
+        };
+        self.current = Some(key);
+        if self.out.list.len() >= MAX_SEQUENCES {
+            self.out.truncated = true;
+            return;
+        }
+        self.out.list.push(Sequence {
+            index: u32::try_from(self.out.list.len()).unwrap_or(u32::MAX),
+            first: decode_idx,
+            last: decode_idx,
+        });
+    }
+
+    /// Séquences, la dernière étendue jusqu'à la dernière des `frames` images.
+    fn finish(self, frames: u32) -> Sequences {
+        let mut out = self.out;
+        let mut end = frames;
+        for s in out.list.iter_mut().rev() {
+            s.last = end.saturating_sub(1).max(s.first);
+            end = s.first;
+        }
+        out
+    }
+}
+
 /// Parcours de POC gardé : point de reprise, dernière entrée lue et son POC.
 #[derive(Clone)]
 struct Walk {
@@ -161,10 +285,7 @@ fn stored(rows: &[ParamSetRow]) -> Vec<StoredParam<'_>> {
 /// l'entrée dont `sets` sont les jeux ; `None` s'il n'y en a aucun, ou plusieurs identifiants
 /// (le jeu actif dépend alors de la tranche).
 fn seq_key(codec: Codec, sets: &ParamSetsFor) -> Option<u32> {
-    let kind = match codec {
-        Codec::Mpeg2 => ParamKind::Mpeg2Sequence,
-        Codec::H264 | Codec::Hevc => ParamKind::Sps,
-    };
+    let kind = sequence_kind(codec);
     let mut rows = sets
         .before
         .iter()
@@ -243,7 +364,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Fréquence d'images de [`SyntaxAccess::stats`].
+/// Cadence des images codées de [`SyntaxAccess::stats`].
 #[derive(Clone, Copy)]
 enum Rate {
     /// À rechercher (entrées validées encore trop peu nombreuses).
@@ -393,6 +514,8 @@ pub struct SyntaxAccess {
     rate: Mutex<Rate>,
     /// Dernière taille rendue par [`SyntaxAccess::seq_size`] et le `serial` de son jeu.
     size: Mutex<Option<(u32, (u32, u32))>>,
+    /// Séquences de la piste, et le nombre d'entrées validées qu'elles couvrent.
+    sequences: Mutex<Option<(u32, Sequences)>>,
 }
 
 impl SyntaxAccess {
@@ -407,6 +530,7 @@ impl SyntaxAccess {
             walk: Mutex::new(None),
             rate: Mutex::new(Rate::Unknown),
             size: Mutex::new(None),
+            sequences: Mutex::new(None),
         }
     }
 
@@ -757,6 +881,7 @@ impl SyntaxAccess {
             pic,
             mut grids,
             mut tiles,
+            ..
         } = au_data(
             self.codec_at(decode_idx),
             &au,
@@ -919,7 +1044,8 @@ impl SyntaxAccess {
         Ok(poc)
     }
 
-    /// Fréquence d'images de la 1re séquence lisible parmi les premières entrées **validées**
+    /// Cadence des images codées (une par entrée ; HEVC en trames : celle des trames, pas des images
+    /// affichées) de la 1re séquence lisible parmi les premières entrées **validées**
     /// (D10 : jamais sur des jeux incomplets). Fixée dès qu'une séquence est lue (avec ou sans
     /// fréquence) ou que [`STATS_PROBE`] entrées sont sondées sans séquence ; sinon à rechercher
     /// à l'appel suivant (entrées validées encore trop peu nombreuses). Une piste de moins de
@@ -944,8 +1070,8 @@ impl SyntaxAccess {
                 &stored(&sets.before),
                 &stored(&sets.own),
             );
-            if let Some(seq) = data.seq {
-                return Ok(Rate::Fixed(seq.frame_rate));
+            if data.seq.is_some() {
+                return Ok(Rate::Fixed(data.picture_rate));
             }
         }
         Ok(if probe == STATS_PROBE {
@@ -960,7 +1086,7 @@ impl SyntaxAccess {
     /// Seule la fréquence d'images est cherchée, dans au plus 16 entrées validées, jusqu'à ce
     /// qu'elle soit fixée (voir `frame_rate`) ; avant, la durée d'un ES brut est absente. Durée :
     /// TS, dernier PTS de l'index − premier + une durée d'image (de la fréquence d'images, sinon
-    /// l'écart moyen) ; ES brut, `frames / frame_rate`.
+    /// l'écart moyen) ; ES brut, `frames` / cadence des images codées.
     ///
     /// # Errors
     /// `Read` (lecture d'une AU), `Store`.
@@ -1020,6 +1146,181 @@ impl SyntaxAccess {
             duration,
             mean_bps,
         })
+    }
+
+    /// Séquences de la piste (SHEET.SEQ.01), sur ses entrées validées : une nouvelle commence à
+    /// l'image dont le contenu du SPS actif (et de son VPS en HEVC ; du bloc de séquence en
+    /// MPEG-2) diffère de celui de la précédente. Un jeu répété à l'identique ou un PPS qui change
+    /// n'en ouvrent pas. Les images d'avant le 1er jeu reçu ne sont d'aucune séquence.
+    ///
+    /// Les jeux se lisent en base. Des AU ne sont lues que si plusieurs SPS d'identifiants
+    /// différents sont en vigueur : le SPS actif est alors celui de la 1re tranche, lue aux images
+    /// où un jeu change et aux points d'accès, seuls endroits où un autre SPS peut être activé
+    /// (H.264 §7.4.1.2.1, H.265 §7.4.2.4.2). Une image dont la 1re tranche ne dit rien (illisible,
+    /// entrée trop grande ou invalide) laisse la main à la suivante, [`SEQUENCE_PROBE`] au plus.
+    ///
+    /// Au plus `MAX_SEQUENCES` : au-delà, la dernière absorbe le reste ([`Sequences::truncated`]).
+    /// Le résultat est gardé tant qu'aucune entrée n'est validée. `cancel` est consulté à chaque
+    /// page de jeux et à chaque image examinée.
+    ///
+    /// # Errors
+    /// `Cancelled`, `Read` (fichier modifié, tronqué ou illisible), `Store`.
+    pub fn sequences(&self, cancel: &dyn Fn() -> bool) -> Result<Sequences, SyntaxError> {
+        let frames = self.store.committed_frames(self.track);
+        if let Some((n, kept)) = &*lock(&self.sequences)
+            && *n == frames
+        {
+            return Ok(kept.clone());
+        }
+        let mut scan = SequenceScan::new(self.codec);
+        // Image dont les jeux sont en cours de réception.
+        let mut group: Option<u32> = None;
+        let mut after = None;
+        'pages: loop {
+            if cancel() {
+                return Err(SyntaxError::Cancelled);
+            }
+            let rows = self.store.param_sets_all(self.track, after, SETS_PAGE)?;
+            let last_page = rows.len() < SETS_PAGE as usize;
+            for row in rows {
+                let at = row.decode_idx;
+                if at >= frames {
+                    break 'pages;
+                }
+                if let Some(g) = group.filter(|&g| g != at) {
+                    self.settle(&mut scan, g..at, cancel)?;
+                    if scan.out.truncated {
+                        break 'pages;
+                    }
+                }
+                group = Some(at);
+                after = Some(u64::from(row.serial));
+                scan.receive(self.codec_at(at), row);
+            }
+            if last_page {
+                break;
+            }
+        }
+        if let Some(g) = group
+            && !scan.out.truncated
+        {
+            self.settle(&mut scan, g..frames, cancel)?;
+        }
+        let out = scan.finish(frames);
+        *lock(&self.sequences) = Some((frames, out.clone()));
+        Ok(out)
+    }
+
+    /// Séquences ouvertes parmi les images `range`, dont la 1re a reçu les derniers jeux de
+    /// `scan` et dont aucune autre n'en reçoit.
+    fn settle(
+        &self,
+        scan: &mut SequenceScan,
+        range: std::ops::Range<u32>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<(), SyntaxError> {
+        if let Some(ids) = scan.only() {
+            scan.active(range.start, ids);
+            return Ok(());
+        }
+        if !scan.ambiguous() {
+            return Ok(());
+        }
+        let first = range.start;
+        let mut probe = 0;
+        for i in range {
+            if cancel() {
+                return Err(SyntaxError::Cancelled);
+            }
+            if scan.out.truncated {
+                break;
+            }
+            let rap = || {
+                let e = self.source.au().entry(i);
+                e.is_some_and(|e| e.rap != RapKind::None)
+            };
+            if i == first || rap() {
+                probe = SEQUENCE_PROBE;
+            }
+            if probe == 0 || self.codec_at(i) != scan.codec {
+                continue;
+            }
+            probe -= 1;
+            if let Some(ids) = self.active_ids(i, cancel)? {
+                scan.active(i, ids);
+                probe = 0;
+            }
+        }
+        Ok(())
+    }
+
+    /// Jeux de séquence qu'active la 1re tranche de l'entrée `decode_idx` ; `None` si elle ne le
+    /// dit pas.
+    fn active_ids(
+        &self,
+        decode_idx: u32,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<ActiveIds>, SyntaxError> {
+        self.probe(decode_idx, cancel, active_ids)
+    }
+
+    /// Ce que `read` tire de l'entrée `decode_idx` : codec, octets, jeux reçus avant elle. `None`
+    /// aussi si l'entrée est trop grande ou invalide (les autres restent lisibles), ou si la
+    /// position de ses jeux est inconnue.
+    fn probe<T>(
+        &self,
+        decode_idx: u32,
+        cancel: &dyn Fn() -> bool,
+        read: impl Fn(Codec, &[u8], &[StoredParam<'_>]) -> Option<T>,
+    ) -> Result<Option<T>, SyntaxError> {
+        let mut at = Place::new(decode_idx);
+        let mut au = Vec::new();
+        match self.read_entry(&mut at, &mut au) {
+            Ok(_) => {}
+            Err(AuReadError::Other {
+                kind: std::io::ErrorKind::InvalidData,
+                ..
+            }) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        }
+        let own = self.sets(ReadLane::Query, &mut at, cancel)?;
+        if !own.before_known {
+            return Ok(None);
+        }
+        let codec = self.codec_at(decode_idx);
+        Ok(read(codec, &au, &stored(&own.sets.before)))
+    }
+
+    /// Faits de la séquence `seq` (rang dans [`Self::sequences`]), lus à sa 1re image
+    /// interprétable, parmi ses [`SEQUENCE_PROBE`] premières ; `None` si aucune ne l'est.
+    /// Débit et intervalles mesurés, indicateur d'accès aléatoire et configuration du conteneur :
+    /// absents.
+    ///
+    /// # Errors
+    /// `UnknownFrame` (séquence inconnue), `Cancelled`, `Read`, `Store`.
+    pub fn facts(
+        &self,
+        seq: u32,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<VideoFacts>, SyntaxError> {
+        let s = self
+            .sequences(cancel)?
+            .list
+            .get(seq as usize)
+            .copied()
+            .ok_or(SyntaxError::UnknownFrame)?;
+        for i in s.first..=s.last.min(s.first.saturating_add(SEQUENCE_PROBE - 1)) {
+            if cancel() {
+                return Err(SyntaxError::Cancelled);
+            }
+            let facts = self.probe(i, cancel, |codec, au, before| {
+                video_facts(codec, before, au, None)
+            })?;
+            if facts.is_some() {
+                return Ok(facts);
+            }
+        }
+        Ok(None)
     }
 
     /// Taille d'affichage (largeur, hauteur) de la séquence de l'entrée `decode_idx`, d'après les
