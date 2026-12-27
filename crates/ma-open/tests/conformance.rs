@@ -1139,6 +1139,26 @@ fn pictures_after_a_skipped_idr_are_not_compared() {
     assert_eq!(ids, ["vid-pass-au-skipped"]);
 }
 
+/// Image de plus de 65 536 unités : le reste n'est pas examiné, et c'est dit, sans constat.
+#[covers("VCONF.ROBUST.01")]
+#[test]
+fn units_beyond_the_limit_are_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut es = [idr(20), slice(false, 1)].concat();
+    // Remplissage (type 12), sans contrainte de place après la première tranche.
+    es.extend([0, 0, 1, 0x0C, 0xFF, 0x80].repeat(65_600));
+    es.extend(slice(false, 2));
+    let media = open(&write_temp(&dir, "units.h264", &es));
+    let run = checked(media.as_ref(), options(Enabled::default()));
+    let msgs = messages(media.store(), Family::Video);
+    let said: Vec<_> = msgs.iter().map(|m| (m.id.as_str(), m.severity)).collect();
+    assert_eq!(said, [("vid-pass-au-cut", Severity::Info)], "{msgs:#?}");
+    assert_eq!(uint(&msgs[0], "limit"), 65_536);
+    assert_eq!((uint(&msgs[0], "count"), msgs[0].decode_idx), (1, Some(1)));
+    let rows = media.store().unjudged(run, first_video(media.as_ref()));
+    assert!(rows.unwrap().iter().any(|r| r.why == "au_cut"));
+}
+
 /// Au-delà de `MAX_SEQUENCES`, les images ne se rattachent plus à une séquence connue : elles ne
 /// sont pas jugées sur les faits d'une autre, et c'est dit.
 #[covers("VCONF.ROBUST.01")]
