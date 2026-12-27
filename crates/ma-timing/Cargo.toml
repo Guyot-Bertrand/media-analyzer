@@ -1,6 +1,6 @@
 [package]
 name = "ma-timing"
-description = "Timing d'un flux : instants d'arrivée tirés des PCR, tronçons, marge avant décodage"
+description = "Timing d'un flux : instants d'arrivée tirés des PCR, tronçons, marge avant décodage, écarts de cadence et audio/vidéo"
 edition.workspace = true
 license.workspace = true
 version.workspace = true

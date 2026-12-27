@@ -82,13 +82,10 @@ impl Ratio {
         if num == 0 || den == 0 {
             return None;
         }
-        let (mut a, mut b) = (num, den);
-        while b != 0 {
-            (a, b) = (b, a % b);
-        }
+        let g = gcd(num, den);
         Some(Ratio {
-            num: u32::try_from(num / a).ok()?,
-            den: u32::try_from(den / a).ok()?,
+            num: u32::try_from(num / g).ok()?,
+            den: u32::try_from(den / g).ok()?,
         })
     }
 }
@@ -103,6 +100,45 @@ impl Ratio {
             u64::from(sar.den) * u64::from(height),
         )
     }
+}
+
+/// Rapport exact à termes larges : cadence, ou durée d'un tick. Comparer deux rapports réduits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Rational {
+    pub num: u64,
+    pub den: u64,
+}
+
+impl Rational {
+    /// `num/den` réduit ; `None` si un terme est nul.
+    #[must_use]
+    pub fn reduced(num: u64, den: u64) -> Option<Rational> {
+        if num == 0 || den == 0 {
+            return None;
+        }
+        let g = gcd(num, den);
+        Some(Rational {
+            num: num / g,
+            den: den / g,
+        })
+    }
+}
+
+impl From<Ratio> for Rational {
+    fn from(r: Ratio) -> Rational {
+        Rational {
+            num: r.num.into(),
+            den: r.den.into(),
+        }
+    }
+}
+
+/// Plus grand diviseur commun de deux termes non nuls.
+fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
 }
 
 /// Balayage.
@@ -417,6 +453,18 @@ mod tests {
         assert_eq!(Ratio::reduced(50, 1), Some(Ratio { num: 50, den: 1 }));
         assert_eq!(Ratio::reduced(0, 1), None);
         assert_eq!(Ratio::reduced(1, 0), None);
+        let wide = Rational::reduced(u64::MAX - 1, 2).unwrap();
+        assert_eq!((wide.num, wide.den), (u64::MAX / 2, 1));
+        assert_eq!(Rational::reduced(0, 1), None);
+        assert_eq!(Rational::reduced(1, 0), None);
+        let film = Ratio::reduced(48_000, 2002).unwrap();
+        assert_eq!(
+            Rational::from(film),
+            Rational {
+                num: 24_000,
+                den: 1001
+            }
+        );
         assert_eq!(Ratio::reduced(u64::MAX, 1), None);
         let square = Ratio { num: 1, den: 1 };
         assert_eq!(
