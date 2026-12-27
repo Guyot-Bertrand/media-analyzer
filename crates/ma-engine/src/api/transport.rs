@@ -83,7 +83,8 @@ pub enum AnalysisWait {
     OnDemand,
     /// Pas de décodage matériel : elle ralentirait la navigation.
     SoftwareDecoding,
-    /// Ajout v1 (M8e) : réglage `conformance.auto` coupé ; la conformité se demande.
+    /// Ajout v1 (M8e) : réglage `conformance.auto` coupé quand le lancement a été décidé, ou toutes les règles
+    /// l'étaient et ne le sont plus ; la conformité se demande.
     ConformanceOff,
     /// Ajout v1 (M8e) : toutes les règles de conformité sont coupées dans les réglages : aucun
     /// contrôle n'en jugerait. Rendu par la fiche (`VideoSheet::wait`) seulement.

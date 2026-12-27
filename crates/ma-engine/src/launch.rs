@@ -347,6 +347,8 @@ impl Core {
             return match auto {
                 _ if stopped => off(AnalysisWait::IndexIncomplete),
                 _ if next.is_none() => off(AnalysisWait::NoRule),
+                // Règles réactivées depuis la décision : le contrôle n'est pas parti, une demande le lance.
+                Some(Err(AnalysisWait::NoRule)) => off(AnalysisWait::ConformanceOff),
                 Some(Err(wait)) => off(wait),
                 Some(Ok(())) => none(State::Waiting, None),
                 // Pas encore décidé : ce qui ne partira pas est déjà connu.
@@ -366,6 +368,9 @@ impl Core {
         // Celui d'une analyse précédente ne dit rien de la demande en cours.
         let Some(status) = status.filter(|s| s.run == snap.run) else {
             return match snap.state {
+                // Demandé pendant l'indexation, qui s'est arrêtée : il ne partira plus, une autre demande non
+                // plus.
+                _ if stopped => off(AnalysisWait::IndexIncomplete),
                 RunState::Failed => none(State::Failed { done_to: 0 }, None),
                 RunState::Cancelled => none(State::Cancelled { done_to: 0 }, None),
                 RunState::Running | RunState::Complete => none(State::Waiting, None),

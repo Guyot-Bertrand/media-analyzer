@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 use common::{TestEngine, WAIT, engine_with_hooks, wait_index, wait_job, wait_state};
 use ma_engine::api::{
     AnalysisKind, AnalysisWait, ApiError, ConformanceSettings, DecodeModeName, FactName,
-    FactUnitName, FamilyName, JobId, JobResult, JobState, LaunchPolicy, MAX_PAGE, NodeValue,
-    NotReadyReason, PassState, Reply, ReportFilter, ReportFrom, ReportRow, RequestField, SessionId,
-    SessionState, Severity, SheetFacts, SheetRow, SheetTheme, SheetValue, UnjudgedReason, Verdict,
-    VideoSheet,
+    FactUnitName, FamilyName, JobId, JobKind, JobResult, JobState, LaunchPolicy, MAX_PAGE,
+    NodeValue, NotReadyReason, PassState, Reply, ReportFilter, ReportFrom, ReportRow, RequestField,
+    SessionId, SessionState, Severity, SheetFacts, SheetRow, SheetTheme, SheetValue,
+    UnjudgedReason, Verdict, VideoSheet,
 };
 use ma_engine::{Engine, TestHooks};
 use ma_testkit::{all, corpus_file, ffmpeg_es, ffmpeg_outputs};
@@ -529,6 +529,79 @@ fn waiting_is_never_promised_in_vain() {
         }
         assert!(early > 0, "{policy:?}");
     }
+}
+
+/// Règles toutes coupées à l'ouverture puis réactivées : la fiche ne dit plus qu'elles sont coupées, et le
+/// contrôle qu'elle propose juge.
+#[covers("VCONF.RUN.01", "SHEET.VERDICT.01")]
+#[test]
+fn rules_turned_on_again_can_be_launched() {
+    let all = |c: &mut ConformanceSettings, on| {
+        c.order = on;
+        c.profile = on;
+        c.level = on;
+        c.output = on;
+        c.systems = on;
+        c.hdr = on;
+    };
+    let t = engine(DecodeModeName::Software, |c| all(c, false));
+    let (s, video) = open(&t, &corpus_file("h264_level_rate"));
+    // La décision d'ouverture est prise et gardée.
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let all = t.analyses(s).expect("analyses").value.analyses;
+        let syntax = all.iter().find(|a| a.kind == AnalysisKind::Syntax);
+        if syntax.expect("disponible").wait == Some(AnalysisWait::NoRule) {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(sheet_of(&t, s, video, 0).wait, Some(AnalysisWait::NoRule));
+    configure(&t, |c| all(c, true));
+    let sheet = sheet_of(&t, s, video, 0);
+    assert_eq!(sheet.pass, PassState::Off);
+    assert_eq!(sheet.wait, Some(AnalysisWait::ConformanceOff));
+    check(&t, s);
+    let sheet = wait_pass(&t, s, video, PassState::Done);
+    assert_eq!(row(&sheet, FactName::Level).verdict, Verdict::Error);
+}
+
+/// Contrôle demandé pendant l'indexation, puis indexation annulée : il ne peut plus partir, la fiche ne
+/// propose pas de le relancer.
+#[covers("VCONF.RUN.01", "SHEET.VERDICT.01")]
+#[test]
+fn a_check_held_by_a_stopped_index_is_impossible() {
+    let dir = tempfile::tempdir().expect("dossier");
+    let t = on_demand();
+    let s = t.open(&long_file(dir.path()), None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let job = start(&t, s);
+    let file = || t.session().file.expect("fichier");
+    let deadline = Instant::now() + WAIT;
+    let video = loop {
+        assert!(Instant::now() < deadline);
+        let Some(video) = file().video else { continue };
+        let sheet = t
+            .video_sheet(s, video, 0)
+            .and_then(|r| value(&t, s, r, JobResult::into_video_sheet));
+        if let Ok(sheet) = sheet {
+            assert_eq!(sheet.pass, PassState::Waiting);
+            break video;
+        }
+    };
+    let jobs = t.jobs(s).expect("tâches").value.jobs;
+    let index = jobs.iter().find(|j| j.kind == JobKind::Index);
+    t.cancel_job(s, index.expect("indexation").job)
+        .expect("annulation");
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Cancelled);
+    assert!(
+        !file().index.complete,
+        "indexation finie avant l'annulation"
+    );
+    let sheet = sheet_of(&t, s, video, 0);
+    assert_eq!(sheet.pass, PassState::Off);
+    assert_eq!(sheet.wait, Some(AnalysisWait::IndexIncomplete));
 }
 
 /// Les règles DVB s'activent à la main et valent pour le contrôle suivant ; la fiche garde ce que dit celui
