@@ -1415,9 +1415,6 @@ mod tests {
         rows.iter().map(|r| r.serial).collect()
     }
 
-    /// Lignes coupées : les jeux d'avant la 1re unité sont connus si une ligne gardée est située
-    /// dans l'entrée (les lignes coupées la suivent dans le flux), inconnus si toutes les lignes
-    /// gardées la précèdent ou si la position de l'entrée est inconnue.
     /// Un point de reprise HEVC ne remet pas le POC à zéro.
     #[ma_trace::covers("SYN.HEVC.RECOVERY.01")]
     #[test]
@@ -1433,6 +1430,9 @@ mod tests {
         assert!(!starts_poc(Codec::Hevc, RapKind::None));
     }
 
+    /// Lignes coupées : les jeux d'avant la 1re unité sont connus si une ligne gardée est située
+    /// dans l'entrée (les lignes coupées la suivent dans le flux), inconnus si toutes les lignes
+    /// gardées la précèdent ou si la position de l'entrée est inconnue.
     #[test]
     fn cut_rows_hide_the_sets_before_the_entry_only_without_a_kept_row_inside() {
         let pps = [0x68, 0xCE, 0x3C, 0x80];

@@ -826,7 +826,9 @@ impl EntryBuilder {
         };
         self.refs += u64::from(meta.reference);
         let leading = self.leading(&meta, pts);
-        if (sample.sync() || meta.rap != RapClass::None) && params_available {
+        // Jamais devant un point approché, lu au milieu d'un décodage commencé plus tôt : les jeux de
+        // l'entrée, peut-être périmés, y remplaceraient ceux du flux.
+        if (sample.sync() || meta.rap.is_start()) && params_available {
             sample.flags |= BmffSample::INSERTED;
         }
         let mut params = meta.params;

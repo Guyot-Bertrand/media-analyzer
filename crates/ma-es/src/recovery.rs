@@ -122,6 +122,92 @@ impl RecoverySearch {
     }
 }
 
+/// Images de POC compris entre celui du point et celui de R (exclu), vues dans l'ordre de décodage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Before {
+    cvs: u32,
+    point: i64,
+    target: i64,
+    /// Rang qui suit la dernière.
+    end: u32,
+    /// Images vues de POC au moins égal à `target`.
+    later: u8,
+    settled: bool,
+}
+
+/// Fenêtre d'un point de reprise pour un index rangé en ordre de décodage (ES brut) : R, ou, en
+/// HEVC, la fin des images sorties avant R mais décodées après elle, que §D.3.8 ne garantit pas.
+/// En H.264, sans POC, R seule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecodeOrderSearch {
+    search: RecoverySearch,
+    r: Option<u32>,
+    before: Option<Before>,
+}
+
+impl DecodeOrderSearch {
+    /// Comme [`RecoverySearch::of`].
+    #[must_use]
+    pub fn of(meta: &AuMeta) -> Option<DecodeOrderSearch> {
+        let search = RecoverySearch::of(meta)?;
+        let before = match (search.rule, meta.poc) {
+            (Rule::Poc { cvs, target, .. }, Some(p)) if target > i64::from(p.value) => {
+                Some(Before {
+                    cvs,
+                    point: i64::from(p.value),
+                    target,
+                    end: 0,
+                    later: 0,
+                    settled: false,
+                })
+            }
+            _ => None,
+        };
+        Some(DecodeOrderSearch {
+            search,
+            r: None,
+            before,
+        })
+    }
+
+    /// Comme [`RecoverySearch::capped`].
+    #[must_use]
+    pub fn capped(&self) -> bool {
+        self.search.capped()
+    }
+
+    /// Prend en compte l'image de rang `idx` ; rend le rang de la fin de la fenêtre dès qu'il est
+    /// certain : R vue, et la séquence finie ou trop d'images sorties après R déjà décodées pour
+    /// qu'une image sortie avant elle puisse encore venir. Ne plus appeler ensuite.
+    pub fn see(&mut self, idx: u32, reference: bool, poc: Option<Poc>) -> Option<u32> {
+        if self.r.is_none() {
+            self.r = self.search.see(idx, reference, poc);
+        }
+        if let (Some(b), Some(p)) = (&mut self.before, poc) {
+            let value = i64::from(p.value);
+            if p.cvs != b.cvs {
+                b.settled = true;
+            } else if value >= b.target {
+                b.later = b.later.saturating_add(1);
+                b.settled |= b.later > MAX_REORDER;
+            } else if value >= b.point {
+                b.end = idx.saturating_add(1);
+            }
+        }
+        self.before
+            .is_none_or(|b| b.settled)
+            .then(|| self.end())
+            .flatten()
+    }
+
+    /// Fin de la fenêtre d'après les images vues ; `None` si R ne l'est pas. À la fin du flux, la
+    /// bonne.
+    #[must_use]
+    pub fn end(&self) -> Option<u32> {
+        self.r.map(|r| r.max(self.before.map_or(0, |b| b.end)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

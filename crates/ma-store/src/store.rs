@@ -2032,9 +2032,10 @@ mod tests {
         assert_eq!(s.message_groups(&all).unwrap().len(), 2);
     }
 
-    /// Base d'un schéma antérieur au chemin de la nouvelle : jamais reprise ni touchée.
+    /// Fichier déjà au chemin de la nouvelle base (ici d'un schéma antérieur) : jamais repris ni
+    /// touché, quelle que soit sa version.
     #[test]
-    fn old_schema_refused() {
+    fn existing_base_is_never_reused() {
         let w = Arc::new(Workspace::temporary().unwrap());
         let path = w.dir().join("ancienne.sqlite");
         let old = Connection::open(&path).unwrap();

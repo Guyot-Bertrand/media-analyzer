@@ -260,6 +260,9 @@ fn profile_level(codec: Codec, es: &[u8]) -> Option<(u8, u8)> {
 /// la suivent au décodage la précèdent à la présentation (`None` : non établi).
 fn sap_type(codec: Codec, first: &AuMeta, leading: Option<bool>) -> Option<u8> {
     // Images de tête décodables (RADL, GOP fermé) si elles sont permises, ou aucune (`_N_LP`).
+    if !first.rap.is_start() {
+        return Some(0);
+    }
     let (decodable, never) = match first.rap {
         RapClass::None => return Some(0),
         RapClass::Recovery { .. } | RapClass::PocRecovery { .. } => return Some(3),
@@ -318,7 +321,7 @@ fn probe(bytes: &[u8], last: bool) -> Result<HeadProbe, NeedMore> {
     framer.push(&pes.es, &mut aus);
     framer.finish(&mut aus);
     if let Some(first) = aus.first() {
-        probe.first_is_rap = Some(first.meta.rap != RapClass::None);
+        probe.first_is_rap = Some(first.meta.rap.is_start());
         // Unité suivante : dans le même PES, sinon au début du suivant.
         let leading = match aus.get(1) {
             Some(next) if codec == Codec::Hevc => Some(matches!(
@@ -815,6 +818,13 @@ mod tests {
             exact: true,
         };
         assert_eq!(sap(hevc, recovery, 1, None), Some(3));
+        // Approché : aucun décodage n'en part, ce n'est pas un point d'accès.
+        let approx = RapClass::PocRecovery {
+            poc_cnt: 0,
+            broken_link: false,
+            exact: false,
+        };
+        assert_eq!(sap(hevc, approx, 1, None), Some(0));
         assert_eq!(sap(hevc, RapClass::Idr, 20, None), Some(1));
         assert_eq!(sap(hevc, RapClass::Idr, 19, None), None);
         assert_eq!(sap(hevc, RapClass::Idr, 19, Some(false)), Some(1));

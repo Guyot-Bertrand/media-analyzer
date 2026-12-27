@@ -52,7 +52,7 @@ pub use events::{EsEvent, FaultEvent, ParamSetEvent, fault_message, sub_family};
 pub use facts::{ActiveIds, ContainerHdr, active_ids, sps_vps_id, video_facts};
 pub use ma_core::{AudioCodec, Codec, ParamKind, PictureType};
 pub use messages::{MESSAGES, SYNTAX_EVENTS_LOST};
-pub use recovery::{MAX_RECOVERY_FRAMES, RecoverySearch};
+pub use recovery::{DecodeOrderSearch, MAX_RECOVERY_FRAMES, RecoverySearch};
 pub use syntax::{
     ActiveParam, AuData, AuSyntax, AuUnit, ColorTracker, DeclaredColors, MAX_DETAILED_NODES,
     MAX_DETAILED_UNITS, PocWalker, StoredParam, SyntaxContext, UnitRead, au_data, au_syntax, units,
@@ -201,6 +201,18 @@ pub enum RapClass {
     },
     /// MPEG-2 : image I précédée, dans la même AU, d'un en-tête de séquence ou de GOP.
     Intra { closed_gop: bool, broken_link: bool },
+}
+
+impl RapClass {
+    /// Le décodage peut démarrer ici : tout point d'accès, sauf un point de reprise HEVC approché
+    /// (`exact_match_flag` = 0), dont les images restent différentes de celles du flux entier.
+    #[must_use]
+    pub fn is_start(self) -> bool {
+        !matches!(
+            self,
+            RapClass::None | RapClass::PocRecovery { exact: false, .. }
+        )
+    }
 }
 
 /// Image de tête (HEVC), lisible dans l'AU : d'une IRAP, d'après son type de NAL ; d'un point de

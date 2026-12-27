@@ -14,6 +14,7 @@ use ma_open::ott::{
 use ma_open::{FsResolver, Location, Resolver};
 use ma_testkit::bmff::{drop_first_sample, push_media, shift_tfdt};
 use ma_testkit::dash::{DashFixture, DashSpec, MpdEdit};
+use ma_testkit::hls::segment_from_picture;
 use ma_testkit::http::{Fault, TestServer};
 use ma_trace::covers;
 
@@ -662,6 +663,25 @@ fn whole_segment_encryption_is_not_judged() {
     let msgs = env.faults();
     assert_eq!(ids(&msgs), ["dash-protection-mismatch"; 2], "{msgs:#?}");
     assert!(msgs.iter().all(|m| text(m, "declared") == "false"));
+}
+
+/// Segment qui commence par un point de reprise HEVC approché : pas un point d'accès, même du
+/// type 3 qu'annonce le MPD.
+#[covers("DASH.CHECK.07")]
+#[test]
+fn approximate_recovery_point_is_not_a_sap() {
+    let env = env("dash_ts", &[(r#"startWithSAP="1""#, r#"startWithSAP="3""#)]);
+    env.patch("v0/seg2.ts", |b| {
+        *b = segment_from_picture("hevc_recovery", 25);
+    });
+    let mut msgs = env.faults();
+    // Les dates du segment, prises à un autre flux, sont sans rapport.
+    msgs.retain(|m| m.id != "dash-segment-misaligned");
+    let m = only(&msgs, "dash-segment-not-sap", Severity::Error, "Alignment");
+    assert_eq!(
+        (uint(m, "declared"), uint(m, "measured")),
+        (Some(3), Some(0))
+    );
 }
 
 /// Images chiffrées : jugées sur les seuls en-têtes de boîtes. Une image dite non synchrone n'est

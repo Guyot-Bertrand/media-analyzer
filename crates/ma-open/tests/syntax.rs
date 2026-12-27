@@ -3434,6 +3434,64 @@ fn hevc_recovery_in_es_and_mp4() {
     }
 }
 
+/// MP4 `hev1`, jeux du flux dans l'image 0 : ceux du `hvcC`, peut-être périmés, ne sont jamais
+/// écrits devant un point de reprise HEVC approché, qui se lit au milieu d'un décodage commencé
+/// plus tôt ; ils le sont devant un point exact, où le décodage peut démarrer.
+#[ma_trace::covers("SYN.HEVC.RECOVERY.01")]
+#[test]
+fn mp4_sets_are_inserted_only_at_an_exact_hevc_recovery_point() {
+    const SETS: [u8; 3] = [32, 33, 34];
+    let dir = tempfile::tempdir().unwrap();
+    let es = ma_testkit::ffmpeg_es(&corpus_file("hevc_recovery"));
+    let (config, mut samples) = es_samples(&es, Codec::Hevc, 4, 3600);
+    let mut head = Vec::new();
+    for (_, nal) in annexb_units(&es, true) {
+        if SETS.contains(&(nal[0] >> 1 & 0x3F)) && head.len() < 4096 {
+            head.extend(u32::try_from(nal.len()).unwrap().to_be_bytes());
+            head.extend_from_slice(nal);
+        }
+    }
+    assert!(head.len() > 3 * 4, "jeux absents du flux");
+    samples[0].data.splice(..0, head);
+    assert!(!samples[25].sync);
+    let sei = [39 << 1, 1, 6, 2, 0x06];
+    let read = |samples: Vec<SampleSpec>| {
+        let entry = SampleEntrySpec::Hvc {
+            config: config.clone(),
+            width: 640,
+            height: 360,
+        };
+        let mut mp4 = hevc_mp4(entry, samples);
+        for at in 0..mp4.len() - 4 {
+            if &mp4[at..at + 4] == b"hvc1" {
+                mp4[at..at + 4].copy_from_slice(b"hev1");
+            }
+        }
+        let (m, _syn) = opened_path(&write_temp(&dir, "hev1.mp4", &mp4), Duration::from_secs(60));
+        let au = m.source(m.videos()[0].id).unwrap();
+        let mut buf = Vec::new();
+        au.read_au(25, &mut buf).unwrap();
+        let sets: Vec<u8> = annexb_units(&buf, true)
+            .iter()
+            .map(|(_, nal)| nal[0] >> 1 & 0x3F)
+            .filter(|t| SETS.contains(t))
+            .collect();
+        let rap = au.entry(25).unwrap().rap;
+        m.close();
+        (rap, sets)
+    };
+    let recovery = |exact| RapKind::Recovery {
+        pres_span: 24,
+        broken_link: false,
+        exact,
+    };
+    assert_eq!(read(samples.clone()), (recovery(false), vec![]));
+    let data = &mut samples[25].data;
+    let at = data.windows(5).position(|w| w == sei).expect("SEI") + 5;
+    data[at] |= 0x10;
+    assert_eq!(read(samples), (recovery(true), SETS.to_vec()));
+}
+
 /// Fin de séquence d'un ES brut : celle de l'image qui la porte.
 #[test]
 fn es_ends_recorded() {

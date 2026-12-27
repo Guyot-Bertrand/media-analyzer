@@ -175,16 +175,17 @@ impl Fnv {
 }
 
 /// Empreinte de `rap` : texte `Debug` d'avant M8-0 pour `broken_link == false` (la fixture reste
-/// valable), texte distinct sinon.
+/// valable), texte distinct sinon ; de même pour `exact == false` (M8e).
 fn rap(h: &mut Fnv, r: RapKind) {
     match r {
         RapKind::Recovery {
             pres_span,
             broken_link,
-            ..
+            exact,
         } => h.debug(&format_args!(
-            "Recovery {{ pres_span: {pres_span} }}{}",
-            if broken_link { " broken_link" } else { "" }
+            "Recovery {{ pres_span: {pres_span} }}{}{}",
+            if broken_link { " broken_link" } else { "" },
+            if exact { "" } else { " approx" }
         )),
         other => h.debug(&other),
     }

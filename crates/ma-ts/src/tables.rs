@@ -435,11 +435,20 @@ fn dovi_config(stream_type: u8, descriptors: &[Descriptor]) -> Option<DoviConfig
     let owned = descriptors
         .iter()
         .any(|d| d.tag == TAG_PRIVATE_DATA_SPECIFIER);
-    let video = matches!(stream_type, 0x1B | 0x24);
-    if !dovi_registered(descriptors) && (owned || !video) {
-        return None;
+    if dovi_registered(descriptors) {
+        return descriptors.iter().find_map(dovi_descriptor);
     }
-    descriptors.iter().find_map(dovi_descriptor)
+    let codec = match stream_type {
+        0x1B => Codec::H264,
+        0x24 => Codec::Hevc,
+        _ => return None,
+    };
+    // Rien d'autre ne le dit Dolby Vision : version connue (1 à 3) et profil du codec du flux.
+    let plausible = |d: &Descriptor| {
+        let c = dovi_descriptor(d).filter(|&c| dovi_codec(c) == Some(codec))?;
+        matches!(d.data.first(), Some(1..=3)).then_some(c)
+    };
+    descriptors.iter().filter(|_| !owned).find_map(plausible)
 }
 
 /// Descripteurs vidéo d'un flux élémentaire : le 1er lisible de chaque sorte.
@@ -464,7 +473,8 @@ fn dovi_codec(c: DoviConfig) -> Option<Codec> {
 
 /// Classe un flux élémentaire. Seuls H.264, HEVC et MPEG-2 sont des vidéos analysées ; une vidéo
 /// Dolby Vision sans couche de base compatible (`stream_type` 0x06, enregistrement `DOVI` et
-/// descripteur 0xB0) est celle de son profil.
+/// descripteur 0xB0) est celle de son profil. Sans couche de base du tout (`bl_present_flag` = 0 :
+/// amélioration ou RPU seule d'un autre PID), des données.
 #[must_use]
 pub fn stream_kind(stream_type: u8, descriptors: &[Descriptor]) -> StreamKind {
     use AudioKind::{Aac, AacLatm, Ac3, Ac4, Eac3, Mpeg};
@@ -492,7 +502,9 @@ pub fn stream_kind(stream_type: u8, descriptors: &[Descriptor]) -> StreamKind {
                 _ => None,
             })
             .or_else(|| {
-                dovi_config(stream_type, descriptors).map(|c| StreamKind::Video(dovi_codec(c)))
+                dovi_config(stream_type, descriptors)
+                    .filter(|c| c.bl)
+                    .map(|c| StreamKind::Video(dovi_codec(c)))
             })
             .unwrap_or(StreamKind::Data),
         _ => StreamKind::Data,
@@ -841,6 +853,19 @@ mod tests {
         ] {
             let l = [reg.clone(), config(profile)].concat();
             assert_eq!(kind(&l), StreamKind::Video(codec), "{profile}");
+        }
+        // PID secondaire (sans couche de base) : couche d'amélioration ou RPU seule, pas une vidéo ;
+        // son descripteur reste lu.
+        let second = [reg.clone(), d(0xB0, &[1, 0, 0x0E, 0x36, 0x80, 0x8F, 0x6F])].concat();
+        assert_eq!(kind(&second), StreamKind::Data);
+        assert_eq!(dovi(0x06, &second), Some(7));
+        // Sans enregistrement : version et profil plausibles pour le codec du flux.
+        assert_eq!(dovi(0x1B, &d(0xB0, &[1, 0, 9 << 1, 0x35, 0x2F])), Some(9));
+        assert_eq!(dovi(0x1B, &config(8)), None);
+        assert_eq!(dovi(0x24, &config(9)), None);
+        assert_eq!(dovi(0x24, &config(33)), None);
+        for version in [0, 0x41] {
+            assert_eq!(dovi(0x24, &d(0xB0, &[version, 0, 0x10, 0x35, 0x1F])), None);
         }
         // Enregistrement seul, configuration seule ou coupée, autre enregistrement : données.
         assert_eq!(kind(&reg), StreamKind::Data);

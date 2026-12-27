@@ -500,6 +500,30 @@ fn framer_poc_matches_the_walk() {
     }
 }
 
+/// L'image qui suit une fin de séquence HEVC ouvre une séquence vidéo codée, même CRA (qui, au
+/// milieu d'un flux, n'en ouvre pas) ; une seule fois.
+#[test]
+fn hevc_end_of_sequence_opens_a_coded_video_sequence() {
+    let es = es_of("hevc_720p_open_gop");
+    let plain = frame_file("hevc_720p_open_gop");
+    let cra = (1..plain.len())
+        .find(|&i| plain[i].meta.rap == RapClass::Cra)
+        .unwrap();
+    let cvs =
+        |aus: &[AuBoundary]| -> Vec<u32> { aus.iter().map(|a| a.meta.poc.unwrap().cvs).collect() };
+    let before = cvs(&plain);
+    assert_eq!(before[cra - 1], before[cra]);
+    let cut = plain[cra].start as usize;
+    let data = [&es[..cut], &[0, 0, 1, 36 << 1, 1], &es[cut..]].concat();
+    let aus = frame(Codec::Hevc, &data, 1 << 16);
+    assert!(aus[cra - 1].meta.ends.end_of_seq);
+    let want: Vec<u32> = (0..)
+        .zip(&before)
+        .map(|(i, c)| c + u32::from(i >= cra))
+        .collect();
+    assert_eq!(cvs(&aus), want);
+}
+
 /// SEI « recovery point » HEVC : `recovery_poc_cnt`, `broken_link_flag`, `exact_match_flag`.
 fn hevc_recovery_sei(cnt: i32, broken_link: bool, exact: bool) -> Vec<u8> {
     let mut w = ma_bits::BitWriter::new();

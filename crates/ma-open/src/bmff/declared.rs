@@ -1240,7 +1240,7 @@ impl DeclaredChecker {
         };
         let sync = s.sample.sync();
         let (def, severity, measured) = match (sync, rap) {
-            (true, RapClass::None) => (
+            (true, r) if !r.is_start() => (
                 &MP4_DECL_SYNC_NOT_RAP,
                 Severity::Error,
                 picture_name(s.picture),
