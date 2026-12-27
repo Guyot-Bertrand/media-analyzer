@@ -32,7 +32,7 @@ const READ_WAIT: Duration = Duration::from_secs(5);
 /// Intervalle de surveillance d'un enfant.
 const POLL: Duration = Duration::from_millis(100);
 
-/// Groupes en cours (un seul, sauf pour `ui serve` : pont et Vite), demande d'arrêt reçue, et
+/// Groupes en cours (un seul, sauf pour `ui serve` : pont et Vite, et pour `fuzz --jobs`), demande d'arrêt reçue, et
 /// étapes à défaire en cours ([`hold_exit`]).
 struct State {
     groups: Vec<u32>,
@@ -80,6 +80,11 @@ pub fn request_stop() {
         StopAction::Exit if cfg!(test) => {}
         StopAction::Exit => std::process::exit(130),
     }
+}
+
+/// Vrai après une demande d'arrêt : plus rien ne doit être préparé.
+pub fn stop_requested() -> bool {
+    state().stopped
 }
 
 /// Suite d'une demande d'arrêt.

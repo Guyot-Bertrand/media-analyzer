@@ -43,9 +43,12 @@ enum Cmd {
         /// Durée par cible, en secondes.
         #[arg(long, default_value_t = fuzz::DEFAULT_SECS)]
         time: u64,
-        /// Une seule cible (défaut : toutes).
+        /// Seulement ces cibles (répétable ; défaut : toutes).
         #[arg(long)]
-        target: Option<String>,
+        target: Vec<String>,
+        /// Cibles lancées à la fois, de 1 à 8.
+        #[arg(long, default_value_t = fuzz::DEFAULT_JOBS, value_parser = fuzz::parse_jobs)]
+        jobs: usize,
     },
     /// Enregistrements du mock de M6 (`contract/recordings/`), tirés du corpus généré.
     Mock {
@@ -356,7 +359,7 @@ fn main() -> anyhow::Result<ExitCode> {
             };
             fetch::run(&repo_root(), only.as_deref(), out, mode)?
         }
-        Cmd::Fuzz { time, target } => fuzz::run(&repo_root(), time, target.as_deref())?,
+        Cmd::Fuzz { time, target, jobs } => fuzz::run(&repo_root(), time, &target, jobs)?,
         Cmd::Mock {
             cmd: MockCmd::Record(args),
         } => mock::record(&repo_root(), &args)?,
@@ -409,6 +412,28 @@ mod tests {
         }
         assert!(Cli::try_parse_from(["xtask", "ci", "--rerun-failed", "--rust"]).is_err());
         assert!(Cli::try_parse_from(["xtask", "ci", "--rerun-failed", "--ui"]).is_err());
+    }
+
+    #[test]
+    fn fuzz_command_is_parsed() {
+        let parse = |args: &[&str]| match Cli::try_parse_from(args).map(|c| c.cmd) {
+            Ok(Cmd::Fuzz { time, target, jobs }) => (time, target, jobs),
+            _ => panic!("{args:?} non reconnue"),
+        };
+        assert_eq!(
+            parse(&["xtask", "fuzz"]),
+            (fuzz::DEFAULT_SECS, Vec::new(), fuzz::DEFAULT_JOBS)
+        );
+        assert_eq!(
+            parse(&[
+                "xtask", "fuzz", "--time", "20", "--target", "es_h264", "--target", "conform",
+                "--jobs", "6"
+            ]),
+            (20, vec!["es_h264".to_owned(), "conform".to_owned()], 6)
+        );
+        for jobs in ["0", "9"] {
+            assert!(Cli::try_parse_from(["xtask", "fuzz", "--jobs", jobs]).is_err());
+        }
     }
 
     #[test]

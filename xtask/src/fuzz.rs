@@ -9,13 +9,20 @@
 //! `conform`, les
 //! playlists de test de `ma-hls` pour `hls_parse`, la tête des MP4, MOV et fragments du corpus
 //! pour `bmff_parse`),
-//! lance `cargo +nightly fuzz run` cible par cible, résume l'exécution et échoue si un artefact de
-//! plantage apparaît.
+//! construit les cibles (`cargo +nightly fuzz build`), lance `cargo +nightly fuzz run` à raison de
+//! `--jobs` cibles à la fois (sortie de chacune dans `target/fuzz-logs/<cible>.log`), résume
+//! l'exécution et échoue, après la dernière cible, si l'une d'elles sort en erreur, dépasse son
+//! délai ou écrit un artefact de plantage.
 
 use anyhow::Context;
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read};
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Cibles du dossier `fuzz/fuzz_targets/` (un test vérifie la correspondance).
 pub const TARGETS: [&str; 17] = [
@@ -192,7 +199,8 @@ impl Stats {
     }
 }
 
-/// Extrait `cov:` d'une ligne de progression (`#123 REDUCE cov: 456 ft: …`) ou `runs`/`secs` de la
+/// Extrait `cov:` et le nombre d'exécutions d'une ligne de progression (`#123 REDUCE cov: 456
+/// ft: …`, seul compte connu après un plantage) ou `runs`/`secs` de la
 /// ligne finale (`Done 1234 runs in 10 second(s)`), et les cumule dans `stats`.
 pub fn absorb_line(stats: &mut Stats, line: &str) {
     if let Some(rest) = line.strip_prefix("Done ") {
@@ -203,8 +211,9 @@ pub fn absorb_line(stats: &mut Stats, line: &str) {
             stats.runs = runs.parse().unwrap_or(stats.runs);
             stats.secs = secs.parse().unwrap_or(stats.secs);
         }
-    } else if line.starts_with('#') {
-        let mut it = line.split_whitespace();
+    } else if let Some(rest) = line.strip_prefix('#') {
+        let mut it = rest.split_whitespace();
+        stats.runs = it.next().and_then(|n| n.parse().ok()).unwrap_or(stats.runs);
         while let Some(w) = it.next() {
             if w == "cov:"
                 && let Some(n) = it.next().and_then(|n| n.parse().ok())
@@ -708,7 +717,6 @@ fn crash_artifacts(fuzz_dir: &Path, target: &str, since: std::time::SystemTime) 
         .collect()
 }
 
-/// Lance une cible `secs` secondes ; renvoie ses chiffres, ou une erreur si elle plante.
 /// Corpus de travail d'une cible : celui de `fuzz/corpus/<cible>` (accumulé d'un long fuzzing à
 /// l'autre), ou un dossier temporaire neuf qui ne contient que les amorces (`fresh` : fuzzing
 /// court de la CI, dont la durée ne doit pas croître avec le corpus accumulé).
@@ -750,13 +758,201 @@ impl Drop for WorkCorpus {
     }
 }
 
-fn run_target(
+/// Cibles lancées à la fois par défaut (`--jobs`). libFuzzer borne chacune à 2 Go : 6 tiennent
+/// dans les 18 Go de la garde de charge.
+pub const DEFAULT_JOBS: usize = 5;
+/// Borne haute de `--jobs`.
+const MAX_JOBS: usize = 8;
+/// Délai de la construction des cibles.
+const BUILD_LIMIT: Duration = Duration::from_hours(1);
+/// Marge du délai d'une cible sur sa durée de fuzzing : lecture du corpus, et plus que le
+/// `-timeout` de libFuzzer (1200 s), qui doit écrire son artefact avant l'arrêt.
+const TARGET_MARGIN: Duration = Duration::from_mins(25);
+/// Délai d'une cible sans durée de fin (`--time 0`).
+const UNBOUNDED_LIMIT: Duration = Duration::from_hours(7 * 24);
+
+/// Valeur de `--jobs` : de 1 à [`MAX_JOBS`].
+pub fn parse_jobs(v: &str) -> Result<usize, String> {
+    v.parse()
+        .ok()
+        .filter(|n| (1..=MAX_JOBS).contains(n))
+        .ok_or_else(|| format!("de 1 à {MAX_JOBS} attendu"))
+}
+
+/// Une cible prête à lancer.
+struct Job {
+    cmd: Command,
+    /// Artefacts de plantage écrits par cette exécution.
+    crashes: Box<dyn Fn() -> Vec<PathBuf>>,
+    /// Gardé jusqu'à la fin de la cible (corpus de travail).
+    _keep: Option<WorkCorpus>,
+}
+
+/// Résultat d'une cible.
+struct Outcome {
+    target: String,
+    stats: Stats,
+    /// Code de retour, signal, ou « délai » ; « - » si la cible n'a pas été menée à son terme.
+    code: String,
+    log: PathBuf,
+    crashes: Vec<PathBuf>,
+    /// Raison de la faute ; `None` : réussite.
+    fault: Option<String>,
+}
+
+impl Outcome {
+    fn new(target: &str, logs: &Path) -> Outcome {
+        Outcome {
+            target: target.to_owned(),
+            stats: Stats::default(),
+            code: "-".to_owned(),
+            log: logs.join(format!("{target}.log")),
+            crashes: Vec::new(),
+            fault: None,
+        }
+    }
+
+    /// Ligne du tableau final : durée, exécutions, exec/s, couverture, code de retour.
+    fn row(&self) -> String {
+        let s = &self.stats;
+        format!(
+            "{:<14} {:>4} s {:>11} {:>8.0} {:>6} {:>6}",
+            self.target,
+            s.secs,
+            s.runs,
+            s.exec_per_sec(),
+            s.cov,
+            self.code
+        )
+    }
+}
+
+/// Chaque cible en faute, sa raison, sa sortie et ses artefacts.
+fn failure_report(outcomes: &[Outcome]) -> String {
+    let mut text = String::new();
+    for o in outcomes {
+        let Some(why) = &o.fault else { continue };
+        let artifacts = if o.crashes.is_empty() {
+            "aucun".to_owned()
+        } else {
+            let paths: Vec<String> = o.crashes.iter().map(|p| p.display().to_string()).collect();
+            paths.join(", ")
+        };
+        let _ = writeln!(
+            text,
+            "erreur : {} : {why}\n  sortie : {}\n  artefact : {artifacts}",
+            o.target,
+            o.log.display()
+        );
+    }
+    text
+}
+
+/// Lance la cible de `outcome` dans son groupe de processus, sortie et erreurs dans son fichier,
+/// et remplit ses chiffres, son code et sa faute éventuelle.
+fn run_job(outcome: &mut Outcome, mut job: Job, limit: Duration) -> anyhow::Result<()> {
+    let log = std::fs::File::create(&outcome.log)
+        .with_context(|| format!("création de {}", outcome.log.display()))?;
+    job.cmd.stdout(log.try_clone()?).stderr(log);
+    let name = format!("fuzz {}", outcome.target);
+    let start = Instant::now();
+    let ended = crate::proc::status_limited(&name, &mut job.cmd, limit);
+    // Lus même après un arrêt : la sortie partielle et un artefact déjà écrit restent utiles.
+    let file = std::fs::File::open(&outcome.log)?;
+    for line in BufReader::new(file).split(b'\n') {
+        absorb_line(&mut outcome.stats, &String::from_utf8_lossy(&line?));
+    }
+    if outcome.stats.secs == 0 {
+        // Pas de ligne finale (plantage, arrêt) : temps écoulé.
+        outcome.stats.secs = start.elapsed().as_secs().max(1);
+    }
+    outcome.crashes = (job.crashes)();
+    outcome.fault = match ended? {
+        None => {
+            "délai".clone_into(&mut outcome.code);
+            Some(format!("délai de {} s dépassé", limit.as_secs()))
+        }
+        Some(status) => {
+            outcome.code = match (status.code(), status.signal()) {
+                (Some(c), _) => c.to_string(),
+                (None, Some(s)) => format!("sig {s}"),
+                (None, None) => "?".to_owned(),
+            };
+            (!status.success() || !outcome.crashes.is_empty())
+                .then(|| format!("plantage ({status})"))
+        }
+    };
+    Ok(())
+}
+
+/// Construit (`build`), puis lance les cibles préparées par `prepare`, `jobs` à la fois, chacune
+/// bornée à `limit`. La faute d'une cible n'arrête pas les autres ; une demande d'arrêt arrête
+/// tous les groupes lancés et ne lance plus rien. Résultats dans l'ordre de `targets`.
+fn run_parallel(
+    targets: &[&str],
+    jobs: usize,
+    logs: &Path,
+    limit: Duration,
+    build: &mut Command,
+    prepare: &(dyn Fn(&str) -> anyhow::Result<Job> + Sync),
+) -> anyhow::Result<Vec<Outcome>> {
+    anyhow::ensure!(
+        (1..=MAX_JOBS).contains(&jobs),
+        "--jobs {jobs} : de 1 à {MAX_JOBS} attendu"
+    );
+    // Entre deux cibles, aucun groupe n'est inscrit : un Ctrl+C ne doit pas couper court au
+    // retrait des corpus temporaires.
+    let _hold = crate::proc::hold_exit();
+    std::fs::create_dir_all(logs)?;
+    anyhow::ensure!(
+        crate::proc::run_limited("construction des cibles de fuzzing", build, BUILD_LIMIT)?,
+        "construction des cibles de fuzzing en échec (sortie ci-dessus)"
+    );
+    let next = AtomicUsize::new(0);
+    let done = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.min(targets.len()) {
+            scope.spawn(|| {
+                loop {
+                    let k = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(target) = targets.get(k) else { break };
+                    let mut outcome = Outcome::new(target, logs);
+                    let run = if crate::proc::stop_requested() {
+                        Err(anyhow::anyhow!("arrêt demandé, non lancée"))
+                    } else {
+                        prepare(target).and_then(|job| run_job(&mut outcome, job, limit))
+                    };
+                    if let Err(e) = run {
+                        outcome.fault = Some(format!("{e:#}"));
+                    }
+                    println!(
+                        "==> fuzz {target} : {}",
+                        if outcome.fault.is_none() {
+                            "terminé"
+                        } else {
+                            "en faute"
+                        }
+                    );
+                    done.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((k, outcome));
+                }
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
+    done.sort_by_key(|(k, _)| *k);
+    Ok(done.into_iter().map(|(_, o)| o).collect())
+}
+
+/// Amorces et commande `cargo fuzz run` d'une cible.
+fn prepare_target(
     root: &Path,
     corpus: &Path,
     target: &str,
     secs: u64,
     fresh: bool,
-) -> anyhow::Result<Stats> {
+) -> anyhow::Result<Job> {
     let fuzz_dir = root.join("fuzz");
     let work = WorkCorpus::new(&fuzz_dir, target, fresh)?;
     let seeds = seed(target, corpus, work.path())?;
@@ -766,38 +962,20 @@ fn run_target(
             "avertissement : aucune amorce pour {target} (corpus absent : cargo xtask corpus gen)"
         );
     }
-    let start = std::time::SystemTime::now();
-    let mut child = Command::new("cargo")
-        .args(["+nightly", "fuzz", "run", target])
+    let mut cmd = Command::new("cargo");
+    cmd.args(["+nightly", "fuzz", "run", target])
         .arg(work.path())
         .args(["--", "-print_final_stats=1"])
         .arg(format!("-max_total_time={secs}"))
         .arg(format!("-max_len={MAX_LEN}"))
-        .current_dir(root)
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stats = Stats::default();
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("stderr non capturé"))?;
-    for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-        eprintln!("{line}");
-        absorb_line(&mut stats, &line);
-    }
-    let exit = child.wait()?;
-    let crashes = crash_artifacts(&fuzz_dir, target, start);
-    anyhow::ensure!(
-        exit.success() && crashes.is_empty(),
-        "{target} : plantage ({}) ; entrées dans fuzz/artifacts/{target}/ : {}",
-        exit,
-        crashes
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    Ok(stats)
+        .current_dir(root);
+    let start = std::time::SystemTime::now();
+    let target = target.to_owned();
+    Ok(Job {
+        cmd,
+        crashes: Box::new(move || crash_artifacts(&fuzz_dir, &target, start)),
+        _keep: Some(work),
+    })
 }
 
 /// Étape « fuzzing court » de la CI : `SHORT_SECS` par cible si nightly et `cargo-fuzz` sont
@@ -807,7 +985,7 @@ pub fn short_run(root: &Path) -> anyhow::Result<bool> {
     short_run_with(
         fuzz_available(),
         || check_targets(root),
-        || run_with(root, SHORT_SECS, None, true),
+        || run_with(root, SHORT_SECS, &[], DEFAULT_JOBS, true),
     )
 }
 
@@ -834,53 +1012,74 @@ fn short_run_with(
     Ok(ok)
 }
 
-/// `cargo xtask fuzz` : lance `targets` (toutes si vide) `secs` secondes chacune.
-pub fn run(root: &Path, secs: u64, only: Option<&str>) -> anyhow::Result<bool> {
-    run_with(root, secs, only, false)
+/// `cargo xtask fuzz` : lance `targets` (toutes si vide) `secs` secondes chacune, `jobs` à la
+/// fois.
+pub fn run(root: &Path, secs: u64, targets: &[String], jobs: usize) -> anyhow::Result<bool> {
+    run_with(root, secs, targets, jobs, false)
+}
+
+/// Cibles demandées, dans l'ordre et sans doublon (deux exécutions d'une même cible
+/// partageraient corpus et sortie) ; toutes si `only` est vide.
+fn select_targets(only: &[String]) -> anyhow::Result<Vec<&'static str>> {
+    if only.is_empty() {
+        return Ok(TARGETS.to_vec());
+    }
+    let mut targets = Vec::new();
+    for name in only {
+        let t = TARGETS.iter().find(|t| **t == name).with_context(|| {
+            format!(
+                "cible inconnue « {name} » (cibles : {})",
+                TARGETS.join(", ")
+            )
+        })?;
+        if !targets.contains(t) {
+            targets.push(*t);
+        }
+    }
+    Ok(targets)
 }
 
 /// [`run`] ; `fresh` : corpus temporaire réduit aux amorces (voir [`WorkCorpus`]).
-fn run_with(root: &Path, secs: u64, only: Option<&str>, fresh: bool) -> anyhow::Result<bool> {
+fn run_with(
+    root: &Path,
+    secs: u64,
+    only: &[String],
+    jobs: usize,
+    fresh: bool,
+) -> anyhow::Result<bool> {
     let version = match fuzz_available() {
         Ok(v) => v,
         Err(why) => anyhow::bail!("{why} : {INSTALL}"),
     };
-    println!("==> fuzz : cargo {version}");
-    let targets: Vec<&str> = match only {
-        Some(t) => {
-            anyhow::ensure!(
-                TARGETS.contains(&t),
-                "cible inconnue « {t} » (cibles : {})",
-                TARGETS.join(", ")
-            );
-            vec![t]
-        }
-        None => TARGETS.to_vec(),
-    };
+    let targets = select_targets(only)?;
+    println!("==> fuzz : cargo {version}, {jobs} cible(s) à la fois");
     let corpus = crate::corpus::corpus_dir(None);
-    let mut ok = true;
-    println!("cible       durée  exécutions   exec/s    cov");
-    let mut rows = Vec::new();
-    for t in targets {
-        match run_target(root, &corpus, t, secs, fresh) {
-            Ok(s) => rows.push(format!(
-                "{t:<10} {:>4} s {:>11} {:>8.0} {:>6}",
-                s.secs,
-                s.runs,
-                s.exec_per_sec(),
-                s.cov
-            )),
-            Err(e) => {
-                eprintln!("erreur : {e}");
-                ok = false;
-                break;
-            }
-        }
+    let mut build = Command::new("cargo");
+    build.args(["+nightly", "fuzz", "build"]).current_dir(root);
+    // `cargo fuzz build` prend une cible ou toutes.
+    if let [one] = targets[..] {
+        build.arg(one);
     }
-    for r in rows {
-        println!("{r}");
+    let limit = if secs == 0 {
+        UNBOUNDED_LIMIT
+    } else {
+        Duration::from_secs(secs).saturating_add(TARGET_MARGIN)
+    };
+    let outcomes = run_parallel(
+        &targets,
+        jobs,
+        &root.join("target/fuzz-logs"),
+        limit,
+        &mut build,
+        &|t| prepare_target(root, &corpus, t, secs, fresh),
+    )?;
+    println!("cible           durée  exécutions   exec/s    cov   code");
+    for o in &outcomes {
+        println!("{}", o.row());
     }
-    Ok(ok)
+    eprint!("{}", failure_report(&outcomes));
+    anyhow::ensure!(!crate::proc::stop_requested(), "fuzz : arrêt demandé");
+    Ok(outcomes.iter().all(|o| o.fault.is_none()))
 }
 
 #[cfg(test)]
@@ -1247,5 +1446,273 @@ mod tests {
     fn es_targets_map_to_ffmpeg_formats() {
         assert_eq!(es_source("es_hevc"), Some(("hevc", "hevc_")));
         assert_eq!(es_source("ts_scan"), None);
+    }
+
+    /// Dossier d'un essai en parallèle, retiré en fin de test (même sur échec).
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("ma-xtask-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+
+        /// Fausse commande : `script` dans le dossier de l'essai, `$T` = la cible.
+        fn sh(&self, target: &str, script: &str) -> Command {
+            let mut c = Command::new("sh");
+            c.args(["-c", script]).env("T", target).current_dir(&self.0);
+            c
+        }
+
+        fn job(&self, target: &str, script: &str) -> Job {
+            Job {
+                cmd: self.sh(target, script),
+                crashes: Box::new(Vec::new),
+                _keep: None,
+            }
+        }
+
+        /// Lance `targets` sur le script `script`, construction réussie.
+        fn run(&self, targets: &[&str], jobs: usize, script: &str) -> Vec<Outcome> {
+            run_parallel(
+                targets,
+                jobs,
+                &self.0.join("logs"),
+                LIMIT,
+                &mut self.sh("", "true"),
+                &|t| Ok(self.job(t, script)),
+            )
+            .unwrap()
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    #[test]
+    fn at_most_n_at_once() {
+        let s = Scratch::new("atmost");
+        std::fs::create_dir(s.0.join("live")).unwrap();
+        let out = s.run(
+            &["a", "b", "c", "d", "e", "f"],
+            3,
+            "mkdir live/$T; sleep 0.3; ls live | wc -l >> seen; sleep 0.3; rmdir live/$T",
+        );
+        assert!(out.iter().all(|o| o.fault.is_none()));
+        let seen: Vec<usize> = std::fs::read_to_string(s.0.join("seen"))
+            .unwrap()
+            .split_whitespace()
+            .map(|n| n.parse().unwrap())
+            .collect();
+        assert_eq!(seen.len(), 6);
+        assert_eq!(seen.iter().max(), Some(&3), "{seen:?}");
+    }
+
+    #[test]
+    fn builds_before_any_run() {
+        let s = Scratch::new("build");
+        let out = run_parallel(
+            &["a", "b"],
+            2,
+            &s.0.join("logs"),
+            LIMIT,
+            &mut s.sh("", "sleep 0.3; echo x >> built"),
+            &|t| {
+                assert!(
+                    s.0.join("built").exists(),
+                    "{t} préparée avant la construction"
+                );
+                Ok(s.job(t, "test \"$(wc -l < built)\" -eq 1"))
+            },
+        )
+        .unwrap();
+        assert!(out.iter().all(|o| o.fault.is_none()));
+        // Échec de construction : tout s'arrête, aucune cible n'est préparée.
+        let err = run_parallel(
+            &["a"],
+            1,
+            &s.0.join("logs"),
+            LIMIT,
+            &mut s.sh("", "exit 101"),
+            &|_| panic!("cible préparée après un échec de construction"),
+        )
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("construction"), "{err}");
+    }
+
+    #[test]
+    fn one_failure_does_not_stop_others() {
+        let s = Scratch::new("onefail");
+        let out = run_parallel(
+            &["a", "b", "c", "d"],
+            1,
+            &s.0.join("logs"),
+            LIMIT,
+            &mut s.sh("", "true"),
+            &|t| {
+                anyhow::ensure!(t != "b", "amorces impossibles");
+                Ok(s.job(t, "touch ran-$T; test $T != a"))
+            },
+        )
+        .unwrap();
+        for t in ["a", "c", "d"] {
+            assert!(s.0.join(format!("ran-{t}")).exists(), "{t}");
+        }
+        let faults: Vec<bool> = out.iter().map(|o| o.fault.is_some()).collect();
+        assert_eq!(faults, [true, true, false, false]);
+        assert!(
+            out[1]
+                .fault
+                .as_deref()
+                .unwrap()
+                .contains("amorces impossibles")
+        );
+        // Chaque faute nomme la cible, sa sortie et son artefact.
+        let report = failure_report(&out);
+        assert!(
+            report.contains("a :") && report.contains("a.log"),
+            "{report}"
+        );
+        assert!(
+            report.contains("b :") && !report.contains("c :"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn summary_has_exit_code_per_target() {
+        let s = Scratch::new("summary");
+        let out = run_parallel(
+            &["ok", "crash", "quiet"],
+            3,
+            &s.0.join("logs"),
+            LIMIT,
+            &mut s.sh("", "true"),
+            &|t| {
+                let script = "if [ $T = crash ]; then echo '#77 NEW cov: 9' >&2; exit 77; fi; \
+                              printf '#5\\tREDUCE cov: 150 ft: 3\\n\\377\\nDone 9500 runs in 10 second(s)\\n' >&2";
+                let mut job = s.job(t, script);
+                if t == "quiet" {
+                    // Sortie 0 mais un artefact : faute quand même.
+                    job.crashes = Box::new(|| vec![PathBuf::from("artifacts/quiet/crash-1")]);
+                }
+                Ok(job)
+            },
+        )
+        .unwrap();
+        let cells = |k: usize| {
+            out[k]
+                .row()
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(cells(0), ["ok", "10", "s", "9500", "950", "150", "0"]);
+        assert_eq!(cells(1)[0], "crash");
+        assert_eq!(cells(1)[3], "77", "exécutions lues avant le plantage");
+        assert_eq!(cells(1).last().unwrap(), "77");
+        assert!(out[0].fault.is_none() && out[1].fault.is_some() && out[2].fault.is_some());
+        assert_eq!(cells(2).last().unwrap(), "0");
+        assert!(failure_report(&out).contains("artifacts/quiet/crash-1"));
+    }
+
+    #[test]
+    fn outputs_not_interleaved() {
+        let s = Scratch::new("outputs");
+        let out = s.run(
+            &["a", "b", "c"],
+            3,
+            "for i in $(seq 50); do echo $T; echo $T >&2; sleep 0.01; done",
+        );
+        for o in &out {
+            let text = std::fs::read_to_string(&o.log).unwrap();
+            assert_eq!(text, format!("{}\n", o.target).repeat(100), "{}", o.target);
+        }
+        assert_ne!(out[0].log, out[1].log);
+    }
+
+    #[test]
+    fn jobs_out_of_range_refused() {
+        assert_eq!(parse_jobs("1"), Ok(1));
+        assert_eq!(parse_jobs("8"), Ok(8));
+        for bad in ["0", "9", "-1", "deux"] {
+            assert!(parse_jobs(bad).is_err(), "{bad}");
+        }
+        let s = Scratch::new("range");
+        for jobs in [0, MAX_JOBS + 1] {
+            let r = run_parallel(
+                &["a"],
+                jobs,
+                &s.0.join("logs"),
+                LIMIT,
+                &mut s.sh("", "touch built"),
+                &|_| panic!("cible préparée"),
+            );
+            assert!(r.is_err(), "{jobs}");
+        }
+        assert!(!s.0.join("built").exists());
+    }
+
+    #[test]
+    fn deadline_stops_only_the_late_target() {
+        let s = Scratch::new("late");
+        let out = run_parallel(
+            &["slow", "fast"],
+            2,
+            &s.0.join("logs"),
+            Duration::from_secs(2),
+            &mut s.sh("", "true"),
+            &|t| Ok(s.job(t, "echo $$ > g-$T; if [ $T = slow ]; then sleep 60; fi")),
+        )
+        .unwrap();
+        assert_eq!(out[0].code, "délai");
+        assert!(out[0].fault.is_some() && out[1].fault.is_none());
+        let g = std::fs::read_to_string(s.0.join("g-slow")).unwrap();
+        assert_eq!(
+            crate::proc::live_members(g.trim().parse().unwrap()).unwrap(),
+            0
+        );
+    }
+
+    // `request_stop` est global au processus : ce test demande nextest (voir `proc.rs`).
+    #[test]
+    fn cancel_kills_every_group() {
+        let s = Scratch::new("cancel");
+        let groups = || -> Vec<u32> {
+            std::fs::read_to_string(s.0.join("groups"))
+                .unwrap_or_default()
+                .split_whitespace()
+                .filter_map(|g| g.parse().ok())
+                .collect()
+        };
+        let out = std::thread::scope(|sc| {
+            sc.spawn(|| {
+                let deadline = std::time::Instant::now() + LIMIT;
+                while groups().len() < 3 && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                crate::proc::request_stop();
+            });
+            // Chef et petit-fils : le groupe entier doit tomber, pas le seul enfant direct.
+            s.run(
+                &["a", "b", "c", "d"],
+                3,
+                "echo $$ >> groups; sleep 60 & sleep 60",
+            )
+        });
+        let groups = groups();
+        assert_eq!(groups.len(), 3, "la 4e cible n'est pas lancée");
+        for g in groups {
+            assert_eq!(crate::proc::live_members(g).unwrap(), 0, "groupe {g}");
+        }
+        assert!(out.iter().all(|o| o.fault.is_some()));
     }
 }
