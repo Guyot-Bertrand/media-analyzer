@@ -68,7 +68,7 @@ Mesures du moteur, sans la fenêtre. La passe ne ralentit pas l'indexation : ell
 | Fin de M8e / avant M8e | **-0,04 %** | +0,13 % | -3,4 % | tenu |
 | Fin de M8e / avant la Tâche 6 | **+2,72 %** | +2,34 % | +0,97 % | **dépassé** |
 
-- **Lecture.** M8e entier ne ralentit pas l'indexation de façon mesurable. Contre le point de départ de la Tâche 6, le seuil reste dépassé, comme en Tâche 6 (+2,02 %). D'un tour à l'autre, l'écart apparié va de -1,9 à +11,8 % : la série ne tranche pas à 1 % près. Le seuil n'a pas été changé et la série n'a pas été refaite.
+- **Lecture.** M8e entier ne ralentit pas l'indexation de façon mesurable. Contre le point de départ de la Tâche 6, le seuil reste dépassé, comme en Tâche 6 (+2,02 %). D'un tour à l'autre, l'écart apparié va de -1,9 à +11,8 % : la série ne tranche pas à 1 % près. Le seuil n'a pas été changé et la série n'a pas été refaite. **Accepté par le porteur le 2026-12-27.**
 - **Index `messages_span`** (schéma v25) : cette mesure **ne dit rien de son coût**, le fichier ne produit aucun message. À mesurer sur un flux qui en produit beaucoup.
 - **Attente de TR 101 290** quand le contrôle vidéo prend l'unique créneau : non mesurée de bout en bout. Elle dure au plus la passe vidéo, soit environ 4 s pour 1,6 Go (§2), fichier en cache ; davantage sur un disque lent.
 
@@ -88,9 +88,9 @@ Mesures du moteur, sans la fenêtre. La passe ne ralentit pas l'indexation : ell
 | `es_audio` | 195 749 | `syn_h264` | 190 674 |
 | `es_detect` | 1 141 065 | | |
 
-**Tests** : Rust 4 522 sur 4 522, couverture d'au moins 90 % pour chaque crate soumise au seuil ; interface 1 256 (vitest), 15 et 163 (Playwright, transport simulé et pont), 18 fichiers sur 18 dans la fenêtre Tauri. Traçabilité sans erreur.
+**Tests** : Rust 4 522 sur 4 522, couverture d'au moins 90 % pour chaque crate soumise au seuil ; interface 1 259 (vitest), 15 et 164 (Playwright, transport simulé et pont), 18 fichiers sur 18 dans la fenêtre Tauri. Traçabilité sans erreur.
 
-**Échec restant** : `cargo deny`, avis RUSTSEC-2026-0724 (`zbus` 5.19.0, déni de service local) publié le 2026-12-26, amené par `tauri-plugin-single-instance`. Voir `05-feuille-de-route-mvp.md`, « Reports de M8e ».
+**Avis de sécurité ignoré** : RUSTSEC-2026-0724 (`zbus` 5.19.0, déni de service local), publié le 2026-12-26, amené par `tauri-plugin-single-instance`. Ignoré dans `deny.toml` par décision du porteur du 2026-12-27, tant qu'aucun correctif n'est disponible (`05-feuille-de-route-mvp.md`, « Reports de M8e »).
 
 ## 8. Brouillon des notes de M8e
 
