@@ -38,7 +38,7 @@ Mesures **ciblées** seulement : la campagne complète est à la Tâche 17 du pl
 | Pas arrière p95 (PERF.STEP.02) | < 100 ms | **3,4 ms** | tenu |
 | Pas arrière, maximum (PERF.STEP.02) | < 250 ms | **31 ms** | tenu |
 
-Mesures du moteur, sans la fenêtre. L'indexation n'est pas touchée : la passe ne part qu'une fois l'index complet (87 à 97 ms sur `mp4_long`).
+Mesures du moteur, sans la fenêtre. La passe ne ralentit pas l'indexation : elle ne part qu'une fois l'index complet (87 à 97 ms sur `mp4_long`). L'indexation elle-même a changé dans M8e (découpeur HEVC, drapeaux des images, historique des descripteurs vidéo) : son coût est mesuré à part, avant la fusion (+2,02 % à remesurer).
 
 ## 4. Points laissés à mesurer par les relectures
 

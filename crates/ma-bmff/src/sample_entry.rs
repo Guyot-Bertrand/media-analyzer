@@ -1,7 +1,8 @@
 //! Entrées d'échantillon (`stsd`) : format, format d'origine d'une entrée chiffrée (`frma`),
 //! enregistrement de configuration (`avcC`, `hvcC`, `esds` direct ou dans le `wave` de
-//! `QuickTime`, `dac3`, `dec3`), configuration Dolby Vision (`dvcC`, `dvvC`) ; champs déclarés comparés au flux par M8c : dimensions, `pasp`,
-//! `colr` d'une entrée visuelle, `btrt`, débits de l'`esds`.
+//! `QuickTime`, `dac3`, `dec3`), configuration Dolby Vision (`dvcC`, `dvvC`) ; champs déclarés
+//! comparés au flux par M8c : dimensions, `pasp`, `colr` d'une entrée visuelle, `btrt`, débits de
+//! l'`esds`.
 
 use ma_core::hdr::{ContentLight, DoviConfig, Mastering};
 use ma_core::{Param, Severity};

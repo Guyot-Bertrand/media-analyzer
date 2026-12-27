@@ -1821,8 +1821,8 @@ enum Kind {
 ///   Sans R en fin de flux (ou de lot forcé), `pres_span` couvre toutes les images présentées à
 ///   partir du RAP ; sans R à la fin de son segment, jusqu'à la fin du segment.
 /// - Point de reprise HEVC : R est cherchée par POC ([`RecoverySearch`]).
-/// - Images de tête : HEVC d'après le découpeur (type de NAL, POC après un point de reprise) ; H.264 et MPEG-2, une AU non RAP présentée
-///   avant le dernier RAP (ordre de décodage) est `Skippable`, `Decodable` si ce RAP est une
+/// - Images de tête : HEVC d'après le découpeur (type de NAL, POC après un point de reprise) ;
+///   H.264 et MPEG-2, une AU non RAP présentée avant le dernier RAP (ordre de décodage) est `Skippable`, `Decodable` si ce RAP est une
 ///   `Idr` ou une `Intra` de GOP fermé. Avant le 1er RAP du flux : `None` (le Navigator rend
 ///   alors `BeforeFirstRap` ; les RASL d'une 1re CRA rendent `LeadingOfFirstRap`).
 struct EntryBuilder {
@@ -3829,9 +3829,14 @@ impl<'o> Indexer<'o> {
             let first = v.published();
             v.frames.push(&b.entries(first), &b.by_pres, &rows, done)?;
             v.es_bytes += b.records.iter().map(|r| u64::from(r.size)).sum::<u64>();
+            // PID revenu : sa première access unit peut être écartée sans position connue ; elle suit
+            // tout ce qui est publié.
+            let ends = v.segments.last().map(|s| s.last_offset);
+            let known = v.skipped.last().copied().max(ends).unwrap_or(0);
             v.extend_segments(&b.segments);
             let room = MAX_SKIPPED - v.skipped.len();
-            v.skipped.extend(b.skipped.iter().take(room));
+            let skipped = b.skipped.iter().take(room);
+            v.skipped.extend(skipped.map(|&s| s.max(known)));
             outgoing.push((v.pid, first, rows));
             sh.generations.frames += 1;
         }
@@ -5473,6 +5478,28 @@ mod tests {
             .collect();
         assert_eq!(segs, [(0, 0), (1, 2)]);
         assert!(idx.with_video(0x200, |_| ()).is_none());
+    }
+
+    #[test]
+    fn oversized_au_of_a_returning_pid_keeps_the_skipped_in_order() {
+        let mut big = au(2, 3);
+        big.resize(2 * MAX_AU_BYTES + 100_000, 0x55);
+        let mut ts = Ts::default();
+        ts.tables(0, 0x100, 0x100);
+        ts.pes(0x100, 3600, &au(1, 3), 184);
+        ts.pes(0x100, 7200, &au(2, 3), 184);
+        ts.tables(1, 0x101, 0x101);
+        ts.pes(0x101, 90_000, &au(1, 3), 184);
+        ts.tables(2, 0x100, 0x100);
+        // Écartée sans position connue : son début a quitté la mémoire.
+        ts.pes(0x100, 10_800, &big, 184);
+        ts.pes(0x100, 14_400, &au(1, 3), 184);
+        let (idx, _, r, _) = run(ts.bytes());
+        r.unwrap();
+        assert_eq!(all(&idx, 0x100).len(), 3);
+        let at = |i| idx.au(0x100, i).unwrap().unwrap().start.packet_offset;
+        assert!(!idx.video_dropped_between(0x100, 0, at(1)));
+        assert!(idx.video_dropped_between(0x100, at(1), at(2)));
     }
 
     /// Source qui annonce plus d'octets qu'elle n'en a (lecture courte sans erreur).

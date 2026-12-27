@@ -1,7 +1,7 @@
 //! En-tête de NAL (§7.3.1.2), aiguillage des charges (VPS, SPS, PPS, segments de tranche, SEI),
 //! AUD (§7.3.2.5), fins de séquence et de flux (§7.3.2.6, §7.3.2.7) et bourrage (§7.3.2.8). Les
-//! types réservés (dont les IRAP réservées 22 et 23), les unités Dolby Vision (62 et 63) et les unités de `nuh_layer_id` > 0 sont
-//! listés sans être lus.
+//! types réservés (dont les IRAP réservées 22 et 23), les unités Dolby Vision (62 et 63) et les
+//! unités de `nuh_layer_id` > 0 sont listés sans être lus.
 
 use crate::{Context, Parsed, Unit, labels, pps, rules, sat8, sei, slice, sps, vps};
 use ma_bits::{BitError, End, Recorder, Syntax};

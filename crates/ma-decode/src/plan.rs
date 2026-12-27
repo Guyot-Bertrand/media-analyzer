@@ -34,8 +34,8 @@ fn rap_at_or_before(src: &dyn AuSource, from: u32, codec: Codec) -> Option<Frame
 /// d'un `Recovery { pres_span }`, on part du RAP précédent. Exception : une cible `Skippable` dont le
 /// RAP le plus proche est un `Bla` (lien rompu) n'est pas décodable : le RAP précédent a été
 /// remplacé par un raccordement. Un point de reprise HEVC approché ([`RapKind::is_start`] faux)
-/// n'est pas un RAP ici, comme dans tout ce module. Un changement de codec ([`AuSource::codec_at`]) vaut un début de
-/// source : aucun départ avant lui.
+/// n'est pas un RAP ici, comme dans tout ce module. Un changement de codec
+/// ([`AuSource::codec_at`]) vaut un début de source : aucun départ avant lui.
 ///
 /// # Errors
 /// `OutOfRange` si `decode_idx` n'est pas dans la source ; `BeforeFirstRap` si aucun RAP ne

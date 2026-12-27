@@ -259,11 +259,13 @@ fn profile_level(codec: Codec, es: &[u8]) -> Option<(u8, u8)> {
 /// Type de point d'accès ([`HeadProbe::first_sap`]) d'une unité `first` ; `leading` : des images qui
 /// la suivent au décodage la précèdent à la présentation (`None` : non établi).
 fn sap_type(codec: Codec, first: &AuMeta, leading: Option<bool>) -> Option<u8> {
+    // Un point de reprise approché n'est pas un départ.
+    let class = match first.rap {
+        rap if rap.is_start() => rap,
+        _ => RapClass::None,
+    };
     // Images de tête décodables (RADL, GOP fermé) si elles sont permises, ou aucune (`_N_LP`).
-    if !first.rap.is_start() {
-        return Some(0);
-    }
-    let (decodable, never) = match first.rap {
+    let (decodable, never) = match class {
         RapClass::None => return Some(0),
         RapClass::Recovery { .. } | RapClass::PocRecovery { .. } => return Some(3),
         RapClass::Idr if codec == Codec::H264 => return Some(1),

@@ -1,6 +1,7 @@
 //! Enregistrements de configuration des entrées d'échantillon : `avcC` (ISO/IEC 14496-15 §5.3.3),
 //! `hvcC` (§8.3.3), `esds` (14496-1 §7.2.6 et 14496-3 §1.6.2.1), `dac3` et `dec3` (ETSI TS 102 366
-//! annexe F), `dvcC` et `dvvC` (Dolby Vision). Lecture tolérante : un enregistrement coupé rend ce qui en a été lu.
+//! annexe F), `dvcC` et `dvvC` (Dolby Vision). Lecture tolérante : un enregistrement coupé rend ce
+//! qui en a été lu.
 
 use ma_core::hdr::{ContentLight, DoviConfig, Mastering};
 

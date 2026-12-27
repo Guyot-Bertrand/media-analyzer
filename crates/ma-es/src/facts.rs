@@ -160,8 +160,8 @@ fn declared(cx: &SyntaxContext, pps_id: Option<u32>) -> Option<VideoFacts> {
 }
 
 /// Faits d'une séquence dont `first_au` est la 1re image : jeux `params` en vigueur avant sa 1re
-/// unité (le `before` de [`crate::au_syntax`]), puis unités de l'image. `container` :
-/// ce que déclare le conteneur (repli des SEI de l'image, configuration Dolby Vision). `None` si l'image n'est pas
+/// unité (le `before` de [`crate::au_syntax`]), puis unités de l'image. `container` : ce que déclare
+/// le conteneur (repli des SEI de l'image, configuration Dolby Vision). `None` si l'image n'est pas
 /// interprétable ([`crate::AuSyntax::interpretable`]).
 ///
 /// Paramètres : ceux que lit la 1re tranche. SEI : toutes celles de l'entrée (les unités Dolby
