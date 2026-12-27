@@ -21,6 +21,10 @@ pub enum Reading {
 }
 
 /// Horodatages et mesures d'une image.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "drapeaux du flux, indépendants les uns des autres"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AuTimes {
     pub decode_idx: u32,
@@ -39,6 +43,7 @@ pub struct AuTimes {
     /// Écart à la cadence ([`crate::CadenceGap`]).
     pub cadence_gap: Reading,
     /// Cet écart moins celui de l'image précédente du tronçon, en ordre de **présentation**.
+    /// `Unjudged(NoStamp)` aussi quand cette image précédente a un PTS estimé.
     pub cadence_step: Reading,
     /// Écart audio/vidéo ([`crate::av_gap`]).
     pub av_gap: Reading,
@@ -46,8 +51,12 @@ pub struct AuTimes {
     pub decode_discontinuity: bool,
     /// Faible délai déclaré : `low_delay_hrd_flag` = 1 (H.264, HEVC), `low_delay` = 1 (MPEG-2).
     pub low_delay: bool,
-    /// Le PTS peut manquer (§2.7.5) : mode « trick », ou image AVC de 24 heures.
-    pub pts_optional: bool,
+    /// Mode « trick » (`DSM_trick_mode_flag` = 1) : une discontinuité n'exige pas de PTS (§2.7.5), et
+    /// l'image peut arriver après son DTS (§2.4.2.7). Ce dernier point n'est pas répété pour l'AVC
+    /// (§2.14.3.1) ; dans le doute, rien n'est reproché.
+    pub trick_mode: bool,
+    /// Image AVC de 24 heures : elle ne porte jamais de PTS (§2.7.5).
+    pub avc_24h: bool,
 }
 
 /// Juge les images d'une vidéo, données en ordre de décodage.
@@ -58,7 +67,8 @@ pub struct TimingRules {
     started: bool,
     /// Tronçon et instant de décodage (90 kHz) de la dernière image datée.
     last_dts: Option<(u32, i64)>,
-    /// Image d'avant endommagée ou voisine d'une perte.
+    /// Le début du PES en cours a pu être perdu : vrai au début du flux et après une perte, jusqu'à
+    /// la prochaine image qui commence un PES.
     after_loss: bool,
     /// Dernière image en retard.
     last_late: Option<At>,
@@ -86,7 +96,7 @@ impl TimingRules {
             half_picture: cadence.map_or(0, |rate| fields_span(1, rate)),
             started: false,
             last_dts: None,
-            after_loss: false,
+            after_loss: true,
             last_late: None,
             judged: [false; RULES.len()],
             unjudged: Vec::new(),
@@ -106,7 +116,11 @@ impl TimingRules {
             self.pts_missing(au, stamps, &at, out);
         }
         self.started = true;
-        self.after_loss = matches!(au.unjudged, Some(UnjudgedWhy::Loss | UnjudgedWhy::Damaged));
+        if matches!(au.unjudged, Some(UnjudgedWhy::Loss | UnjudgedWhy::Damaged)) {
+            self.after_loss = true;
+        } else if au.stamps.is_none_or(StampFlags::own_pes) {
+            self.after_loss = false;
+        }
         self.margin(au, &at, out);
 
         let beyond = self.threshold;
@@ -161,13 +175,13 @@ impl TimingRules {
     /// PTS exigé sur la première image et après une discontinuité de décodage.
     fn pts_missing(&mut self, au: &AuTimes, stamps: StampFlags, at: &At, out: &mut EpisodeTracker) {
         let first = !self.started;
-        let after_break = au.decode_discontinuity && !au.low_delay;
-        if au.pts_optional || !(first || after_break) {
+        let after_break = au.decode_discontinuity && !au.trick_mode;
+        if au.avc_24h || !(first || after_break) {
             return;
         }
         // Une image sans rien à elle suit une autre image dans son PES, ou une perte la sépare du
-        // début de ce PES : seule l'image d'avant les distingue.
-        let lost = stamps == StampFlags::NONE && (first || self.after_loss);
+        // début de ce PES : seules les images d'avant les distinguent.
+        let lost = stamps == StampFlags::NONE && self.after_loss;
         if let Some(why) = au.unjudged.or(lost.then_some(UnjudgedWhy::Loss)) {
             self.skip(&PTS_MISSING, why);
             return;
@@ -183,8 +197,8 @@ impl TimingRules {
     /// Une image en retard n'est que `buf-late`. Tant que cet épisode peut se prolonger, une marge
     /// basse n'ajoute rien : elle n'est pas dite.
     fn margin(&mut self, au: &AuTimes, at: &At, out: &mut EpisodeTracker) {
-        // En faible délai, une image peut arriver après son DTS : les deux règles sont sans objet.
-        if au.low_delay {
+        // Une image peut alors arriver après son DTS : les deux règles sont sans objet.
+        if au.low_delay || au.trick_mode {
             return;
         }
         let low = self.threshold > 0;
@@ -230,15 +244,22 @@ impl TimingRules {
         at: &At,
         out: &mut EpisodeTracker,
     ) {
-        match (gap, au.unjudged) {
-            (Reading::NotApplicable, _) => (),
-            (_, Some(why)) | (Reading::Unjudged(why), None) => self.skip(rule, why),
-            (Reading::Value(v), None) => {
-                self.judge(rule);
-                if v.unsigned_abs() >= least.unsigned_abs() {
-                    out.hit(rule, at, v);
-                }
+        let (value, unsure) = match gap {
+            Reading::NotApplicable => return,
+            Reading::Value(v) => {
+                // Dans un TS, l'image sans PTS à elle n'a qu'un PTS estimé par l'index.
+                let estimated = au.stamps.is_some_and(|s| !s.pts());
+                (v, estimated.then_some(UnjudgedWhy::NoStamp))
             }
+            Reading::Unjudged(why) => (0, Some(why)),
+        };
+        if let Some(why) = au.unjudged.or(unsure) {
+            self.skip(rule, why);
+            return;
+        }
+        self.judge(rule);
+        if value.unsigned_abs() >= least.unsigned_abs() {
+            out.hit(rule, at, value);
         }
     }
 
@@ -255,14 +276,20 @@ impl TimingRules {
     /// `rule` n'a pas pu juger une image qu'elle concerne.
     fn skip(&mut self, rule: &'static EpisodeRule, why: UnjudgedWhy) {
         let i = rank(rule);
-        if self
+        let known = self
             .unjudged
-            .iter()
-            .all(|u| rank(u.rule) != i || u.why != why)
-        {
-            let partial = i.is_some_and(|i| self.judged[i]);
-            self.unjudged.push(Unjudged { rule, why, partial });
+            .iter_mut()
+            .find(|u| rank(u.rule) == i && u.why == why);
+        if let Some(u) = known {
+            u.count += 1;
+            return;
         }
+        self.unjudged.push(Unjudged {
+            rule,
+            why,
+            partial: i.is_some_and(|i| self.judged[i]),
+            count: 1,
+        });
     }
 
     /// Règles qui n'ont pas jugé toutes leurs images : une entrée par règle et par cause.

@@ -1385,12 +1385,12 @@ tim-dts-not-increasing = DTS not increasing: at picture { $picture } (decoding o
    *[other] {" "}({ $count } pictures in { $duration } ms)
 }. The decoder may skip pictures or resynchronise ({ $clause }).
 tim-dts-not-increasing-hint = A splice or an encoder restart may not be signalled as a discontinuity. If the stream has B pictures and no DTS at all, the multiplexer should probably write the DTS.
-tim-dts-without-pts = DTS announced without a PTS: PTS_DTS_flags = 01, a forbidden value{ $count ->
+tim-dts-without-pts = DTS announced without a PTS on picture { $picture } (decoding order, from 0): PTS_DTS_flags = 01, a forbidden value{ $count ->
     [1] {""}
    *[other] {" "}({ $count } pictures in { $duration } ms)
-}. The decoder does not know when to display the picture ({ $clause }).
+}. The decoder may not know when to display the picture ({ $clause }).
 tim-dts-without-pts-hint = The multiplexer may not have received the PTS of the picture, or the PES header might have been damaged before multiplexing.
-tim-dts-redundant = DTS present although it equals the PTS{ $count ->
+tim-dts-redundant = DTS present on picture { $picture } (decoding order, from 0) although it equals the PTS{ $count ->
     [1] {""}
    *[other] {" "}({ $count } pictures in { $duration } ms)
 }. It shall only be written when it differs ({ $clause }).
@@ -1398,7 +1398,7 @@ tim-dts-redundant-hint = The multiplexer may always write both timestamps. A set
 tim-pts-missing = PTS missing { $place ->
     [start] on the first picture of the video
    *[break] on the first picture after a decoding discontinuity
-}, where it is mandatory. The decoder does not know when to display it ({ $clause }).
+}, where it is mandatory. The decoder may not know when to display it ({ $clause }).
 tim-pts-missing-hint = If the file is an extract or an edit, the cut may have been made between two timed pictures. Otherwise, the multiplexer might not time the picture that follows a splice.
 tim-cadence-drift = Frame rate drift: picture { $picture } (decoding order, from 0) is displayed { $worst }.{ $frac } ms too { $side ->
     [late] late

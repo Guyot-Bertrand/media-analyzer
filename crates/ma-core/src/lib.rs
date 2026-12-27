@@ -25,7 +25,8 @@ mod userinfo;
 
 pub use discontinuities::{DiscCursor, Discontinuities};
 pub use episodes::{
-    At, Episode, EpisodeRule, EpisodeTracker, Episodes, MAX_EPISODES, Unjudged, UnjudgedWhy, Worst,
+    At, Clause, Episode, EpisodeRule, EpisodeTracker, Episodes, MAX_EPISODES, Unjudged,
+    UnjudgedWhy, Worst,
 };
 pub use media::{
     AuReadError, AuSource, Codec, FrameEntry, Leading, PictureType, PtsOrder, RapKind,

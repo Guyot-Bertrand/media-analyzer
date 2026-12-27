@@ -23,7 +23,7 @@ pub use axis::{AxisTime, margin};
 pub use cadence::{CadenceGap, CadenceSource, MeanRate, Rational, cadence};
 pub use exact::to_ticks;
 pub use ma_core::{
-    At, Episode, EpisodeRule, EpisodeTracker, Episodes, MAX_EPISODES, Unjudged, UnjudgedWhy,
+    At, Clause, Episode, EpisodeRule, EpisodeTracker, Episodes, MAX_EPISODES, Unjudged, UnjudgedWhy,
 };
 pub use rules::{AuTimes, Reading, TimingRules};
 pub use segments::{BreakCause, MAX_SEGMENTS, Segment};

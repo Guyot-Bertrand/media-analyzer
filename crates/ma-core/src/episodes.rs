@@ -1,7 +1,7 @@
 //! Épisodes : un défaut qui se répète sur des images voisines ne donne qu'un constat, avec son début,
 //! sa fin, sa pire valeur et son compte.
 
-use crate::{AxisTime, MsgDef, Severity, TICKS_PER_SECOND};
+use crate::{AxisTime, Codec, MsgDef, Severity, TICKS_PER_SECOND};
 
 /// Épisodes gardés au plus par règle. Au-delà, seul leur nombre est tenu ([`Episodes::totals`]).
 pub const MAX_EPISODES: usize = 1_000;
@@ -15,9 +15,35 @@ pub struct EpisodeRule {
     pub severity: Severity,
     /// Sous-famille : « timing » ou « buffer ».
     pub sub: &'static str,
-    /// Clause normative ; `""` sans exigence.
-    pub clause: &'static str,
+    pub clause: Clause,
     pub worst: Worst,
+}
+
+/// Clause normative d'une règle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clause {
+    /// Aucune exigence.
+    None,
+    Any(&'static str),
+    PerCodec {
+        mpeg2: &'static str,
+        h264: &'static str,
+        hevc: &'static str,
+    },
+}
+
+impl Clause {
+    /// Clause qui s'applique à `codec` ; `""` sans exigence.
+    #[must_use]
+    pub const fn of(self, codec: Codec) -> &'static str {
+        match (self, codec) {
+            (Clause::None, _) => "",
+            (Clause::Any(clause), _)
+            | (Clause::PerCodec { mpeg2: clause, .. }, Codec::Mpeg2)
+            | (Clause::PerCodec { h264: clause, .. }, Codec::H264)
+            | (Clause::PerCodec { hevc: clause, .. }, Codec::Hevc) => clause,
+        }
+    }
 }
 
 /// Laquelle des valeurs d'un épisode est la pire. À égalité, la première.
@@ -183,6 +209,8 @@ pub struct Unjudged {
     pub why: UnjudgedWhy,
     /// Elle a jugé d'autres images.
     pub partial: bool,
+    /// Images concernées et non jugées, pour cette cause.
+    pub count: u64,
 }
 
 /// Pourquoi une image n'est pas jugée.
@@ -206,6 +234,19 @@ pub enum UnjudgedWhy {
     UnknownDuration,
 }
 
+impl UnjudgedWhy {
+    /// Bord normal d'une capture : avant le premier PCR ou le premier point d'accès, ou après le
+    /// dernier PCR. Seul, il n'empêche pas « conforme » si la règle a jugé d'autres images ; il est dit
+    /// quand même.
+    #[must_use]
+    pub const fn is_edge(self) -> bool {
+        matches!(
+            self,
+            UnjudgedWhy::BeforeAccess | UnjudgedWhy::BeforePcr | UnjudgedWhy::AfterLastPcr
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,7 +257,7 @@ mod tests {
             hint: "",
             severity: Severity::Error,
             sub: "timing",
-            clause: "",
+            clause: Clause::None,
             worst,
         }
     }

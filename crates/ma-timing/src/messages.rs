@@ -6,14 +6,15 @@
 //! image (ordre de décodage, à partir de 0) ; `count`, le nombre d'images ; `duration`, la durée de l'épisode en millisecondes.
 
 use ma_core::{
-    Episode, EpisodeRule, Family, Message, MsgDef, Param, Severity, TICKS_PER_SECOND, Worst,
+    Clause, Codec, Episode, EpisodeRule, Family, Message, MsgDef, Param, Severity,
+    TICKS_PER_SECOND, Worst,
 };
 
 const TICKS_PER_US: u64 = TICKS_PER_SECOND.unsigned_abs() / 1_000_000;
 
 macro_rules! rule {
     ($(#[$doc:meta])* $name:ident, $id:literal, $params:expr, $severity:ident, $sub:literal,
-     $clause:literal, $worst:ident) => {
+     $clause:expr, $worst:ident) => {
         $(#[$doc])*
         pub static $name: EpisodeRule = EpisodeRule {
             def: MsgDef { id: $id, params: &$params },
@@ -31,59 +32,63 @@ rule!(
     /// limite : avertissement par décision du porteur.
     MARGIN_LOW, "tim-margin-low",
     ["threshold", "worst", "frac", "picture", "count", "duration"],
-    Warning, "timing", "", Lowest
+    Warning, "timing", Clause::None, Lowest
 );
 rule!(
     /// Valeur : PTS − DTS.
     PTS_BEFORE_DTS, "tim-pts-before-dts",
     ["worst", "frac", "picture", "count", "duration", "clause"],
-    Error, "timing", "H.222.0 §2.4.3.7", Lowest
+    Error, "timing", Clause::Any("H.222.0 §2.4.2.5, §2.4.3.7"), Lowest
 );
 rule!(
     /// Valeur : DTS moins celui de l'image datée précédente. Un DTS absent vaut le PTS.
     /// `change` : `same` ou `back`.
     DTS_NOT_INCREASING, "tim-dts-not-increasing",
     ["change", "worst", "frac", "picture", "count", "duration", "clause"],
-    Error, "timing", "H.222.0 §2.4.3.7", Lowest
+    Error, "timing", Clause::Any("H.222.0 §2.4.2.4, §2.4.3.7"), Lowest
 );
 rule!(
     /// `PTS_DTS_flags` = 01, ou DTS lu sans PTS.
-    DTS_WITHOUT_PTS, "tim-dts-without-pts", ["count", "duration", "clause"],
-    Error, "timing", "H.222.0 §2.4.3.7", First
+    DTS_WITHOUT_PTS, "tim-dts-without-pts", ["picture", "count", "duration", "clause"],
+    Error, "timing", Clause::Any("H.222.0 §2.4.3.7"), First
 );
 rule!(
     /// DTS présent et égal au PTS.
-    DTS_REDUNDANT, "tim-dts-redundant", ["count", "duration", "clause"],
-    Error, "timing", "H.222.0 §2.7.5", First
+    DTS_REDUNDANT, "tim-dts-redundant", ["picture", "count", "duration", "clause"],
+    Error, "timing", Clause::Any("H.222.0 §2.7.5"), First
 );
 rule!(
     /// Un épisode par image. Valeur : 0 pour la première image de la vidéo, 1 après une
     /// discontinuité de décodage. `place` : `start` ou `break`.
     PTS_MISSING, "tim-pts-missing", ["place", "clause"],
-    Error, "timing", "H.222.0 §2.7.5", First
+    Error, "timing", Clause::Any("H.222.0 §2.7.5"), First
 );
 rule!(
     /// Écart à la cadence au-delà du seuil. `side` : `late` ou `early`.
     CADENCE_DRIFT, "tim-cadence-drift",
     ["side", "threshold", "worst", "frac", "picture", "count", "duration"],
-    Info, "timing", "", Farthest
+    Info, "timing", Clause::None, Farthest
 );
 rule!(
     /// Marche de l'écart à la cadence, d'une demi-image au moins. `side` : `late` ou `early`.
     CADENCE_STEP, "tim-cadence-step",
     ["side", "worst", "frac", "picture", "count", "duration"],
-    Info, "timing", "", Farthest
+    Info, "timing", Clause::None, Farthest
 );
 rule!(
     /// Variation de l'écart audio/vidéo au-delà du seuil. `side` : `late` ou `early`, pour l'audio.
     AV_DRIFT, "tim-av-drift",
     ["side", "threshold", "worst", "frac", "picture", "count", "duration"],
-    Info, "timing", "", Farthest
+    Info, "timing", Clause::None, Farthest
 );
 rule!(
     /// Image arrivée après son DTS. Valeur : marge, négative.
     LATE, "buf-late", ["worst", "frac", "picture", "count", "duration", "clause"],
-    Error, "buffer", "H.222.0 §2.4.2.7, §2.14.3.1, §2.17.2", Lowest
+    Error, "buffer", Clause::PerCodec {
+        mpeg2: "H.222.0 §2.4.2.7",
+        h264: "H.222.0 §2.14.3.1",
+        hevc: "H.222.0 §2.17.2",
+    }, Lowest
 );
 
 /// Règles jugées par [`crate::TimingRules`].
@@ -101,9 +106,9 @@ pub static RULES: [&EpisodeRule; 10] = [
 ];
 
 /// Message d'un épisode d'une règle de [`RULES`], placé sur sa première image. `threshold_ms` :
-/// seuil donné à [`crate::TimingRules::new`].
+/// seuil donné à [`crate::TimingRules::new`]. `codec` : celui de la vidéo, pour la clause.
 #[must_use]
-pub fn message(e: &Episode, threshold_ms: u32) -> Message {
+pub fn message(e: &Episode, threshold_ms: u32, codec: Codec) -> Message {
     let rule = e.rule;
     // Une marge basse est arrondie vers zéro, donc jamais égale au seuil ; tout autre écart en
     // s'éloignant de zéro, donc jamais nul.
@@ -124,7 +129,7 @@ pub fn message(e: &Episode, threshold_ms: u32) -> Message {
             "picture" => Param::UInt(e.worst_idx.into()),
             "count" => Param::UInt(e.count),
             "duration" => Param::UInt(duration / (TICKS_PER_US * 1000)),
-            "clause" => Param::Text(rule.clause.to_owned()),
+            "clause" => Param::Text(rule.clause.of(codec).to_owned()),
             "change" => either(e.worst == 0, "same", "back"),
             "place" => either(e.worst == 0, "start", "break"),
             "side" => either(e.worst > 0, "late", "early"),

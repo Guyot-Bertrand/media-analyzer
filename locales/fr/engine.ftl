@@ -1401,12 +1401,12 @@ tim-dts-not-increasing = DTS non croissant : à l'image { $picture } (ordre de 
    *[other] {" "}({ $count } images en { $duration } ms)
 }. Le décodeur peut sauter des images ou se resynchroniser ({ $clause }).
 tim-dts-not-increasing-hint = Un raccord ou un redémarrage de l'encodeur n'est peut-être pas signalé comme une discontinuité. Si le flux a des images B et aucun DTS, le multiplexeur devrait sans doute écrire les DTS.
-tim-dts-without-pts = DTS annoncé sans PTS : PTS_DTS_flags = 01, valeur interdite{ $count ->
+tim-dts-without-pts = DTS annoncé sans PTS à l'image { $picture } (ordre de décodage, à partir de 0) : PTS_DTS_flags = 01, valeur interdite{ $count ->
     [1] {""}
    *[other] {" "}({ $count } images en { $duration } ms)
-}. Le décodeur ne sait pas quand afficher l'image ({ $clause }).
-tim-dts-without-pts-hint = Le multiplexeur n'a peut-être pas reçu le PTS de l'image, ou l'en-tête PES pourrait avoir été abîmé avant la multiplexion.
-tim-dts-redundant = DTS présent alors qu'il est égal au PTS{ $count ->
+}. Le décodeur peut ne pas savoir quand afficher l'image ({ $clause }).
+tim-dts-without-pts-hint = Le multiplexeur n'a peut-être pas reçu le PTS de l'image, ou l'en-tête PES pourrait avoir été abîmé avant le multiplexage.
+tim-dts-redundant = DTS présent à l'image { $picture } (ordre de décodage, à partir de 0) alors qu'il est égal au PTS{ $count ->
     [1] {""}
    *[other] {" "}({ $count } images en { $duration } ms)
 }. Il ne doit être écrit que s'il en diffère ({ $clause }).
@@ -1414,7 +1414,7 @@ tim-dts-redundant-hint = Le multiplexeur écrit peut-être toujours les deux hor
 tim-pts-missing = PTS absent { $place ->
     [start] de la première image de la vidéo
    *[break] de la première image après une discontinuité de décodage
-}, où il est obligatoire. Le décodeur ne sait pas quand l'afficher ({ $clause }).
+}, où il est obligatoire. Le décodeur peut ne pas savoir quand l'afficher ({ $clause }).
 tim-pts-missing-hint = Si le fichier est un extrait ou un montage, la coupe a peut-être été faite entre deux images datées. Sinon, le multiplexeur pourrait ne pas dater l'image qui suit un raccord.
 tim-cadence-drift = Écart à la cadence : l'image { $picture } (ordre de décodage, à partir de 0) s'affiche { $worst },{ $frac } ms trop { $side ->
     [late] tard

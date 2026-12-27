@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use ma_core::{Family, Param, Severity, StampFlags};
+use ma_core::{Codec, Family, Param, Severity, StampFlags};
 use ma_timing::messages::{self, RULES, message};
 use ma_timing::{
     AuTimes, AxisTime, Episode, EpisodeRule, EpisodeTracker, Episodes, MAX_EPISODES, Rational,
@@ -265,13 +265,16 @@ fn pts_missing_exemptions() {
         })
     };
     for idx in [0, 20] {
-        assert_eq!(judge(&case(idx, |a| a.pts_optional = true)), []);
+        assert_eq!(judge(&case(idx, |a| a.avc_24h = true)), []);
         // MP4 et ES : aucun PES.
         assert_eq!(judge(&case(idx, |a| a.stamps = None)), []);
     }
-    // Le faible délai n'exempte que d'après une discontinuité.
-    assert_eq!(judge(&case(20, |a| a.low_delay = true)), []);
-    assert_eq!(judge(&case(0, |a| a.low_delay = true)).len(), 1);
+    // Le mode « trick » n'exempte que d'après une discontinuité ; le faible délai, jamais.
+    assert_eq!(judge(&case(20, |a| a.trick_mode = true)), []);
+    only(&case(0, |a| a.trick_mode = true), &messages::PTS_MISSING);
+    for idx in [0, 20] {
+        only(&case(idx, |a| a.low_delay = true), &messages::PTS_MISSING);
+    }
 }
 
 /// Image sans horodatage à elle : dans son PES après une autre, ou séparée du début par une perte.
@@ -304,6 +307,71 @@ fn pts_missing_after_a_loss_is_not_accused() {
     });
     assert_eq!(judge(&first), []);
     assert!(unjudged(&first).contains(&("tim-pts-missing", UnjudgedWhy::Loss, false)));
+}
+
+/// Début de PES perdu : aucune de ses images n'est accusée, jusqu'au PES suivant.
+#[test]
+#[covers("TIME.STAMP.01")]
+fn loss_covers_the_whole_pes() {
+    let aus = stream(50, |a| match a.decode_idx {
+        19 => a.unjudged = Some(UnjudgedWhy::Damaged),
+        20..=22 => without_pts(a, StampFlags::NONE),
+        23 => {
+            a.decode_discontinuity = true;
+            without_pts(a, StampFlags::NONE);
+        }
+        _ => (),
+    });
+    assert_eq!(judge(&aus), []);
+    assert!(unjudged(&aus).contains(&("tim-pts-missing", UnjudgedWhy::Loss, true)));
+    // Au PES suivant, la règle juge de nouveau.
+    let next = stream(50, |a| match a.decode_idx {
+        19 => a.unjudged = Some(UnjudgedWhy::Damaged),
+        20 => without_pts(a, StampFlags::NONE),
+        22 => {
+            a.decode_discontinuity = true;
+            without_pts(a, StampFlags::NONE);
+        }
+        _ => (),
+    });
+    assert_eq!(only(&next, &messages::PTS_MISSING).first_idx, 22);
+}
+
+/// Capture prise en cours de diffusion : ses bords sont comptés, et distincts d'une perte.
+#[test]
+#[covers("TIME.BASE.02")]
+fn unjudged_pictures_are_counted() {
+    let aus = stream(50, |a| match a.decode_idx {
+        0..=6 => a.unjudged = Some(UnjudgedWhy::BeforeAccess),
+        7..=8 => a.margin = Reading::Unjudged(UnjudgedWhy::BeforePcr),
+        20 => a.unjudged = Some(UnjudgedWhy::Loss),
+        47..=49 => a.margin = Reading::Unjudged(UnjudgedWhy::AfterLastPcr),
+        _ => (),
+    });
+    let (episodes, list) = judge_at(THRESHOLD, &aus);
+    assert_eq!(episodes, Episodes::default());
+    let late: Vec<_> = list
+        .iter()
+        .filter(|u| u.rule.def.id == "buf-late")
+        .map(|u| (u.why, u.count, u.why.is_edge()))
+        .collect();
+    assert_eq!(
+        late,
+        [
+            (UnjudgedWhy::BeforeAccess, 7, true),
+            (UnjudgedWhy::BeforePcr, 2, true),
+            (UnjudgedWhy::Loss, 1, false),
+            (UnjudgedWhy::AfterLastPcr, 3, true),
+        ]
+    );
+    for why in [
+        UnjudgedWhy::Damaged,
+        UnjudgedWhy::TooManySegments,
+        UnjudgedWhy::NoStamp,
+        UnjudgedWhy::UnknownDuration,
+    ] {
+        assert!(!why.is_edge(), "{why:?}");
+    }
 }
 
 /// Marge en ms de chaque image.
@@ -402,16 +470,21 @@ fn one_tick_late_is_an_error() {
 #[test]
 #[covers("TSTD.EB.01")]
 fn low_delay_silences_late() {
-    let aus = stream(50, |a| {
-        a.margin = Value(-5 * MS);
-        a.low_delay = true;
-        if a.decode_idx == 49 {
-            a.margin = Reading::Unjudged(UnjudgedWhy::AfterLastPcr);
+    let allowed: [fn(&mut AuTimes); 2] = [|a| a.low_delay = true, |a| a.trick_mode = true];
+    for allow in allowed {
+        for margin in [-5 * MS, 5 * MS] {
+            let aus = stream(50, |a| {
+                a.margin = Value(margin);
+                allow(a);
+                if a.decode_idx == 49 {
+                    a.margin = Reading::Unjudged(UnjudgedWhy::AfterLastPcr);
+                }
+            });
+            let (episodes, unjudged) = judge_at(THRESHOLD, &aus);
+            // Sans objet, et non « pas jugée ».
+            assert_eq!((episodes, unjudged), (Episodes::default(), vec![]));
         }
-    });
-    let (episodes, unjudged) = judge_at(THRESHOLD, &aus);
-    // Sans objet, et non « pas jugée ».
-    assert_eq!((episodes, unjudged), (Episodes::default(), vec![]));
+    }
 }
 
 #[test]
@@ -548,13 +621,46 @@ fn margin_of_a_derived_stamp_is_not_judged() {
         }
     });
     assert_eq!(judge(&aus), []);
+    // Les écarts de ces images ne sont pas jugés non plus.
+    let of_margin: Vec<_> = unjudged(&aus)
+        .into_iter()
+        .filter(|u| !u.0.contains("-cadence-") && !u.0.contains("-av-"))
+        .collect();
     assert_eq!(
-        unjudged(&aus),
+        of_margin,
         [
             ("buf-late", UnjudgedWhy::NoStamp, true),
             ("tim-margin-low", UnjudgedWhy::NoStamp, true)
         ]
     );
+}
+
+/// PTS estimé par l'index (image sans PTS à elle) : il peut se tromper de plusieurs images.
+#[test]
+#[covers("TIME.CADENCE.01", "TIME.AV.01", "TIME.MARGIN.01")]
+fn gaps_of_an_estimated_pts_are_not_judged() {
+    type Edit = fn(&mut AuTimes);
+    let cases: [(&EpisodeRule, Edit); 3] = [
+        (&messages::CADENCE_DRIFT, |a| a.cadence_gap = Value(80 * MS)),
+        (&messages::CADENCE_STEP, |a| a.cadence_step = Value(80 * MS)),
+        (&messages::AV_DRIFT, |a| a.av_gap = Value(-80 * MS)),
+    ];
+    for (rule, wrong) in cases {
+        let case = |stamps| {
+            stream(20, |a| {
+                if a.decode_idx % 5 == 3 {
+                    a.stamps = stamps;
+                    wrong(a);
+                }
+            })
+        };
+        let inside_pes = case(Some(StampFlags::NONE));
+        assert_eq!(judge(&inside_pes), []);
+        assert!(unjudged(&inside_pes).contains(&(rule.def.id, UnjudgedWhy::NoStamp, true)));
+        // Avec son PTS, ou hors d'un TS, l'image est jugée.
+        only(&case(Some(BOTH)), rule);
+        assert!(ids(&judge(&case(None))).contains(&rule.def.id));
+    }
 }
 
 /// Points déduits des seuls PTS : ni dérive, ni marche, ni écart audio/vidéo.
@@ -634,14 +740,17 @@ fn hostile_values_do_not_panic() {
             );
         }
         for e in out.finish().list {
-            let _ = message(&e, u32::MAX);
+            let _ = message(&e, u32::MAX, Codec::H264);
         }
     }
 }
 
 /// Paramètres du message d'un épisode.
 fn params(e: &Episode) -> BTreeMap<&'static str, Param> {
-    message(e, THRESHOLD).params.into_iter().collect()
+    message(e, THRESHOLD, Codec::Hevc)
+        .params
+        .into_iter()
+        .collect()
 }
 
 #[test]
@@ -653,7 +762,7 @@ fn message_carries_picture_and_values() {
         }
     });
     let e = only(&aus, &messages::LATE);
-    let m = message(&e, THRESHOLD);
+    let m = message(&e, THRESHOLD, Codec::Hevc);
     assert_eq!((m.id, m.severity), ("buf-late", Severity::Error));
     assert_eq!((m.family, m.sub_family), (Family::Video, "buffer"));
     assert_eq!(m.decode_idx, Some(20));
@@ -668,7 +777,18 @@ fn message_carries_picture_and_values() {
         (&p["count"], &p["duration"]),
         (&Param::UInt(3), &Param::UInt(80))
     );
-    assert_eq!(p["clause"], Param::Text(messages::LATE.clause.into()));
+    // Une seule clause : celle du codec.
+    for (codec, clause) in [
+        (Codec::Mpeg2, "H.222.0 §2.4.2.7"),
+        (Codec::H264, "H.222.0 §2.14.3.1"),
+        (Codec::Hevc, "H.222.0 §2.17.2"),
+    ] {
+        assert!(
+            message(&e, THRESHOLD, codec)
+                .params
+                .contains(&("clause", Param::Text(clause.into())))
+        );
+    }
     // Marge basse : arrondie vers zéro, elle ne s'affiche jamais égale au seuil.
     let e = only(
         &stream(1, |a| a.margin = Value(40 * MS - 1)),
@@ -698,8 +818,15 @@ fn every_message_gives_its_declared_params() {
                 worst_idx: 2,
                 count: 2,
             };
-            let given: Vec<_> = message(&e, 40).params.iter().map(|p| p.0).collect();
+            let given: Vec<_> = message(&e, 40, Codec::H264)
+                .params
+                .iter()
+                .map(|p| p.0)
+                .collect();
             assert_eq!(given, rule.def.params, "{}", rule.def.id);
+            // L'image est nommée, sauf pour la règle qui n'en vise qu'une.
+            let named = given.contains(&"picture");
+            assert_eq!(named, rule.def.id != "tim-pts-missing", "{}", rule.def.id);
         }
     }
 }
