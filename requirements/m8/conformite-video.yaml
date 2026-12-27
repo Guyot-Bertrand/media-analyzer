@@ -29,7 +29,7 @@
     - "Les données de séquence du panneau Données sont dérivées des mêmes faits et ne changent pas de valeur."
   levels: [unit]
   source: "conception M8e §5.1"
-  status: validated
+  status: implemented
 
 - id: SHEET.FACT.02
   title: "Source de chaque fait"
@@ -41,7 +41,7 @@
     - "Le débit mesuré n'a pas de champ source et se distingue du débit déclaré."
   levels: [unit]
   source: "conception M8e §5.1, §5.6"
-  status: validated
+  status: implemented
 
 - id: SHEET.SEQ.01
   title: "Séquences"
@@ -53,7 +53,7 @@
     - "Un flux qui répète le même SPS à chaque image clé donne une seule séquence."
   levels: [unit]
   source: "conception M8e §5.1"
-  status: validated
+  status: implemented
 
 - id: SHEET.VERDICT.01
   title: "Verdict de chaque ligne"
@@ -66,7 +66,7 @@
     - "Une règle coupée dans les réglages ou une passe annulée ne donne jamais « conforme » aux lignes qui en dépendent."
   levels: [unit, ui]
   source: "conception M8e §5.6"
-  status: validated
+  status: implemented
 
 - id: SHEET.HDR.01
   title: "Nature HDR déduite"
@@ -78,7 +78,7 @@
     - "Dolby Vision et HDR10+ sont reconnus sur des octets construits ; aucun fichier réel n'est disponible (porteur, 2026-12-25)."
   levels: [unit]
   source: "conception M8e §5.1, §5.7 ; TS 101 154 §5.14.4.4.2.1"
-  status: validated
+  status: implemented
 
 # ── Interprétation et SEI ─────────────────────────────────────────────────────
 
@@ -94,7 +94,7 @@
     - "Les noms normatifs ne sont pas traduits ; les libellés descriptifs existent en français et en anglais."
   levels: [unit, ui]
   source: "conception M8e §5.2 ; Rec. ITU-T H.273"
-  status: validated
+  status: implemented
 
 - id: SYN.SEI.01
   title: "SEI HDR décodées"
@@ -106,7 +106,7 @@
     - "Une SEI tronquée donne un message et n'arrête pas l'analyse."
   levels: [unit]
   source: "conception M8e §5.2"
-  status: validated
+  status: implemented
 
 - id: SYN.SEI.02
   title: "Données utilisateur T.35"
@@ -118,7 +118,7 @@
     - "Un fournisseur T.35 inconnu est affiché comme tel, avec son code."
   levels: [unit]
   source: "conception M8e §5.2"
-  status: validated
+  status: implemented
 
 - id: SYN.SEI.03
   title: "Horodatage de pic_timing H.264"
@@ -129,7 +129,7 @@
     - "Un horodatage construit 10:20:30:12 est affiché tel quel, avec drop frame signalé s'il est posé."
   levels: [unit]
   source: "conception M8e §5.2"
-  status: validated
+  status: implemented
 
 - id: SYN.DOVI.01
   title: "Dolby Vision détecté"
@@ -141,7 +141,7 @@
     - "Une unité de type 62 ou 28 sans signalisation reste affichée comme non spécifiée par la norme, avec la mention Dolby Vision probable."
   levels: [unit]
   source: "conception M8e §5.2"
-  status: validated
+  status: implemented
 
 # ── Contrôles sur tout conteneur ──────────────────────────────────────────────
 
@@ -155,7 +155,7 @@
     - "Chaque règle a au moins un cas fautif qui la déclenche et un cas sain qui ne la déclenche pas."
   levels: [unit]
   source: "conception M8e §2, §5.7"
-  status: validated
+  status: implemented
 
 - id: VCONF.ORDER.01
   title: "Ordre des unités H.264"
@@ -166,7 +166,7 @@
     - "Un flux construit par défaut (AUD déplacé, SEI après la première slice, PPS après sa slice, unité après une fin de flux) lève le message, avec l'image et l'unité."
   levels: [unit]
   source: "conception M8e §5.3 ; H.264 §7.4.1.2.3"
-  status: validated
+  status: implemented
 
 - id: VCONF.ORDER.02
   title: "Ordre des unités HEVC"
@@ -178,7 +178,7 @@
     - "Une SEI suffixe après la dernière slice ne lève rien."
   levels: [unit]
   source: "conception M8e §5.3 ; H.265 §7.4.2.4.4"
-  status: validated
+  status: implemented
 
 - id: VCONF.ORDER.03
   title: "Ordre des en-têtes MPEG-2"
@@ -190,7 +190,7 @@
     - "Un flux MPEG-1 n'est pas jugé selon ces extensions."
   levels: [unit]
   source: "conception M8e §5.3 ; H.262 §6.1.1"
-  status: validated
+  status: implemented
 
 - id: VCONF.PROFILE.01
   title: "Outils et profil déclaré"
@@ -202,7 +202,7 @@
     - "Un profil non pris en charge (extensions multicouches, par exemple) donne une information, sans verdict conforme."
   levels: [unit]
   source: "conception M8e §5.3 ; H.264, H.265 annexe A, H.262 §8"
-  status: validated
+  status: implemented
 
 - id: VCONF.PROFILE.02
   title: "Drapeaux de contrainte et de compatibilité"
@@ -213,7 +213,7 @@
     - "Un flux HEVC Main 10 bits qui se déclare compatible Main lève l'erreur."
   levels: [unit]
   source: "conception M8e §5.3"
-  status: validated
+  status: implemented
 
 - id: VCONF.LEVEL.01
   title: "Limites de niveau H.264"
@@ -226,7 +226,7 @@
     - "Une cadence déclarée que les temps ne confirment pas (excès de moins de 2 %, gigue, suite trop courte) ne lève rien."
   levels: [unit]
   source: "conception M8e §5.3 ; H.264 tableau A-1, §A.3"
-  status: validated
+  status: implemented
 
 - id: VCONF.LEVEL.02
   title: "Limites de niveau HEVC"
@@ -238,7 +238,7 @@
     - "Un nombre de colonnes de tuiles au-delà de la limite du niveau lève l'erreur."
   levels: [unit]
   source: "conception M8e §5.3 ; H.265 §A.4"
-  status: validated
+  status: implemented
 
 - id: VCONF.LEVEL.03
   title: "Limites de niveau MPEG-2"
@@ -250,7 +250,7 @@
     - "vbv_buffer_size_value = 112 (224 Kio) en MP@ML ne lève rien ; 113 lève l'erreur."
   levels: [unit]
   source: "conception M8e §5.3 ; H.262 §8"
-  status: validated
+  status: implemented
 
 - id: VCONF.LEVEL.04
   title: "Débit mesuré contre niveau"
@@ -262,7 +262,7 @@
     - "Le message dit que la valeur est mesurée et ne se confond pas avec celui du débit déclaré."
   levels: [unit]
   source: "conception M8e §5.3"
-  status: validated
+  status: implemented
 
 - id: VCONF.OUTPUT.01
   title: "Ordre de sortie"
@@ -275,7 +275,7 @@
     - "Un flux avec images B et une boucle de PTS à 33 bits ne lève rien."
   levels: [unit]
   source: "conception M8e §5.3 ; H.264 §8.2.1, H.265 §8.3.1"
-  status: validated
+  status: implemented
 
 - id: VCONF.HDR.01
   title: "Cohérence HDR"
@@ -289,7 +289,7 @@
     - "HDR10+ sans PQ lève un avertissement ; une unité Dolby Vision sans signalisation, ou l'inverse, lève un avertissement (octets construits)."
   levels: [unit]
   source: "conception M8e §5.3 ; TS 101 154 §5.14.4.4.3"
-  status: validated
+  status: implemented
 
 # ── Contrôles propres au TS ───────────────────────────────────────────────────
 
@@ -303,7 +303,7 @@
     - "Le même flux en MP4 ou en ES brut ne lève rien, et la ligne AUD est sans objet."
   levels: [unit]
   source: "conception M8e §5.3 ; H.222.0 §2.14.1, §2.17.1"
-  status: validated
+  status: implemented
 
 - id: VCONF.SYS.02
   title: "Descripteur vidéo du PMT"
@@ -315,7 +315,7 @@
     - "Un TS sans descripteur ne lève rien."
   levels: [unit]
   source: "conception M8e §5.3 ; H.222.0 §2.6.64, §2.6.95"
-  status: validated
+  status: implemented
 
 - id: VCONF.DVB.01
   title: "Règles DVB activées explicitement"
@@ -327,7 +327,7 @@
     - "Une fois activées, elles s'appliquent à un TS et restent sans effet sur un MP4 ou un fMP4."
   levels: [unit, ui]
   source: "décision du porteur (2026-12-25) ; TS 101 154 V2.10.1"
-  status: validated
+  status: implemented
 
 - id: VCONF.DVB.02
   title: "Intervalle entre points d'accès"
@@ -340,7 +340,7 @@
     - "En MPEG-2, un intervalle de 1 s lève un avertissement, pas une erreur."
   levels: [unit]
   source: "TS 101 154 §5.5.5.1, §5.14.1.8.1, §5.1.7"
-  status: validated
+  status: implemented
 
 - id: VCONF.DVB.03
   title: "Signalisation des points d'accès"
@@ -352,7 +352,7 @@
     - "Un point d'accès HEVC annoncé par le TS et sans VPS lève une erreur ; une image que le TS n'annonce pas n'est pas jugée, et c'est dit."
   levels: [unit]
   source: "TS 101 154 §4.1.5.1, §5.5.5.0, §5.14.1.8.0"
-  status: validated
+  status: implemented
 
 - id: VCONF.DVB.04
   title: "Formats vidéo DVB"
@@ -365,7 +365,7 @@
     - "Une définition HEVC HD hors tableau 20 mais à pixels carrés n'est pas une erreur."
   levels: [unit]
   source: "TS 101 154 §5.1, §5.6, §5.7, §5.14.2, §5.14.3"
-  status: validated
+  status: implemented
 
 - id: VCONF.DVB.05
   title: "VUI et couleur DVB"
@@ -378,7 +378,7 @@
     - "Un HEVC en plage complète lève une erreur."
   levels: [unit]
   source: "TS 101 154 §5.5.3, §5.14.1.5, §5.14.4.4"
-  status: validated
+  status: implemented
 
 # ── Passe de conformité ───────────────────────────────────────────────────────
 
@@ -394,7 +394,7 @@
     - "Tant qu'elle attend une demande, la raison et un renvoi vers « Lancer le contrôle » se lisent partout où le résultat manque : fiche, lignes en attente, rapport, barre d'état."
   levels: [unit, e2e]
   source: "conception M8e §5.5 ; décision du porteur (2026-12-27)"
-  status: validated
+  status: implemented
 
 - id: VCONF.RUN.02
   title: "MP4, MOV et fMP4"
@@ -407,7 +407,7 @@
     - "Sur un MP4 en HTTP ou une variante fMP4, aucune requête de la passe ne part avant « Lancer le contrôle »."
   levels: [unit]
   source: "décisions du porteur (2026-12-25, 2026-12-27) ; conception M8e §5.5"
-  status: validated
+  status: implemented
 
 - id: VCONF.ROBUST.01
   title: "Entrées corrompues"
@@ -419,7 +419,7 @@
     - "Une règle qui se répète à chaque image donne un nombre borné de messages, avec le compte total."
   levels: [unit]
   source: "conception M8e §3"
-  status: validated
+  status: implemented
 
 # ── Reports rattachés à M8e ───────────────────────────────────────────────────
 
@@ -432,7 +432,7 @@
     - "Un HEVC en rafraîchissement intra progressif, avec SEI recovery_point et sans IRAP après la première image, donne ses points d'accès."
   levels: [unit]
   source: "conception M8e §2"
-  status: validated
+  status: implemented
 
 - id: SYN.HEVC.FIELD.01
   title: "Cadence HEVC entrelacée"
@@ -444,7 +444,7 @@
     - "Un HEVC entrelacé codé en images (field_seq_flag = 0) à 25 images/s donne 25 images/s."
   levels: [unit]
   source: "conception M8e §2"
-  status: validated
+  status: implemented
 
 - id: SYN.HEVC.RANGE.01
   title: "Valeurs HEVC hors plage signalées"
@@ -455,7 +455,7 @@
     - "Chaque champ, poussé une unité au-delà de sa borne, lève le message ; à la borne, il ne lève rien."
   levels: [unit]
   source: "conception M8e §2"
-  status: validated
+  status: implemented
 
 - id: RPT.VIDEO.01
   title: "Messages sur la vidéo choisie"
@@ -467,7 +467,7 @@
     - "Un message propre à une vidéo mène toujours à une image de cette vidéo."
   levels: [unit, ui]
   source: "conception M8e §5.6"
-  status: validated
+  status: implemented
 
 # ── Interface ─────────────────────────────────────────────────────────────────
 
@@ -483,7 +483,7 @@
     - "Fenêtre de moins de 900 px de haut : dans cet onglet, les octets et le rapport sont repliés au départ ; le choix de l'utilisateur l'emporte et est gardé ; « Champ » montre quand même les octets ; à 900 px et plus, rien ne change (décision du porteur, 2026-12-27)."
   levels: [ui, e2e]
   source: "décision du porteur (maquettes, 2026-12-25) ; HANDOFF M8e"
-  status: validated
+  status: implemented
 
 - id: UI.SHEET.02
   title: "Liens de la fiche"
@@ -496,7 +496,7 @@
     - "Tout est accessible au clavier."
   levels: [ui, e2e]
   source: "décision du porteur (2026-12-25) ; HANDOFF M8e"
-  status: validated
+  status: implemented
 
 - id: UI.SHEET.03
   title: "Valeur brute"
@@ -507,7 +507,7 @@
     - "Vue brute fermée en 1920 × 1080, la colonne est visible ; en vue compacte, l'infobulle la donne."
   levels: [ui]
   source: "décision du porteur (maquettes, 2026-12-25)"
-  status: validated
+  status: implemented
 
 - id: UI.SHEET.04
   title: "Marques de verdict"
@@ -518,7 +518,7 @@
     - "Chaque marque a un libellé accessible ; le contraste des trois marques neutres atteint 4,5:1 dans les deux thèmes."
   levels: [ui]
   source: "HANDOFF M8e"
-  status: validated
+  status: implemented
 
 - id: UI.CONF.STATUS.01
   title: "Résumé dans la barre d'état"
@@ -530,7 +530,7 @@
     - "Tant que la passe n'est pas finie, le résumé dit que le contrôle est en cours."
   levels: [ui]
   source: "décision du porteur (maquettes, 2026-12-25)"
-  status: validated
+  status: implemented
 
 - id: UI.CONF.REPORT.01
   title: "Sous-familles du rapport"
@@ -541,7 +541,7 @@
     - "Décocher une sous-famille cache ses messages et met à jour les comptes ; l'export suit le filtre."
   levels: [ui]
   source: "HANDOFF M8e"
-  status: validated
+  status: implemented
 
 - id: UI.CONF.SET.01
   title: "Réglages de conformité"
@@ -553,7 +553,7 @@
     - "Un changement s'applique à la passe suivante ; « Relancer le contrôle » l'applique tout de suite."
   levels: [ui]
   source: "HANDOFF M8e"
-  status: validated
+  status: implemented
 
 # ── Performance ───────────────────────────────────────────────────────────────
 
