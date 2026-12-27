@@ -6,7 +6,7 @@
 //!   décodage : lancé, sauf si le réglage est `OnDemand`, ou si le média est un MP4 ou un fMP4
 //!   distant (décision du porteur R14 de M8e, `Always` compris). En HTTP, l'indexation n'en lit que les
 //!   en-têtes et la passe le télécharge ; les segments d'une variante HLS ou DASH, lus entiers à
-//!   l'indexation, ne sont redemandés que si le cache les a lâchés. Avec `conformance.auto` coupé, la
+//!   l'indexation, ne sont redemandés que si le cache les a lâchés. Avec `conformance.auto` ou toutes les règles coupés, la
 //!   syntaxe part seule, selon la table ci-dessous. [`syntax_start`] tient toute la règle ;
 //!   sa raison sort dans `AnalysisStatus::wait`. Une demande faite avant n'est pas soumise deux fois.
 //! - **Décision du transport**, prise une fois par session, au premier instant où l'indexation est finie (index
@@ -55,7 +55,7 @@ use ma_open::{BmffMedia, MediaFile};
 use crate::api::{
     AnalysisKind, AnalysisWait, ApiError, DecodeModeName, Event, HwDecode, JobId, JobKind,
     JobState, LaunchPolicy, NotReadyReason, Priority, RequestField, RunState, SessionState,
-    UnsupportedReason,
+    Settings, UnsupportedReason,
 };
 use crate::convert;
 use crate::engine::Core;
@@ -89,18 +89,30 @@ pub(crate) fn syntax_start(policy: LaunchPolicy, download: bool) -> Result<(), A
     }
 }
 
-/// Le même, conformité à la demande seulement (`conformance.auto` coupé) : la syntaxe seule suit la table
-/// du transport. `None` tant que le mode est inconnu.
+/// Pourquoi la conformité ne partira pas seule, hors de [`syntax_start`] : lancement automatique ou toutes
+/// les règles coupés.
+fn conformance_off(settings: &Settings) -> Option<AnalysisWait> {
+    if settings::conformance(settings).is_none() {
+        Some(AnalysisWait::NoRule)
+    } else if settings.conformance.unwrap_or_default().auto {
+        None
+    } else {
+        Some(AnalysisWait::ConformanceOff)
+    }
+}
+
+/// Le même, sans la conformité (coupée pour la raison `off`) : la syntaxe seule suit la table du transport.
+/// `None` tant que le mode est inconnu.
 pub(crate) fn syntax_alone(
     policy: LaunchPolicy,
     mode: DecodeModeName,
     download: bool,
+    off: AnalysisWait,
 ) -> Option<Result<(), AnalysisWait>> {
     if let Err(wait) = syntax_start(policy, download) {
         return Some(Err(wait));
     }
-    let off = Err(AnalysisWait::ConformanceOff);
-    launches(policy, mode).map(|launch| if launch { Ok(()) } else { off })
+    launches(policy, mode).map(|launch| if launch { Ok(()) } else { Err(off) })
 }
 
 /// Plus rien à décider : session fermée, indexation arrêtée, ou décision déjà prise.
@@ -142,11 +154,10 @@ impl Core {
         let kinds = transport::available(media.as_ref());
         let has_syntax = kinds.contains(&AnalysisKind::Syntax);
         let download = media.bmff().is_some_and(BmffMedia::downloaded);
-        let conformance = settings.conformance.unwrap_or_default().auto;
-        let syntax = if conformance {
-            Some(syntax_start(policy, download))
-        } else {
-            syntax_alone(policy, mode, download)
+        let off = conformance_off(&settings);
+        let syntax = match off {
+            None => Some(syntax_start(policy, download)),
+            Some(off) => syntax_alone(policy, mode, download, off),
         };
         let waits = match policy {
             LaunchPolicy::OnDemand => AnalysisWait::OnDemand,
@@ -182,7 +193,7 @@ impl Core {
             let asked = d.analyses[transport::slot(AnalysisKind::Syntax)].is_some();
             if has_syntax && syntax.is_ok() && !asked {
                 let kinds = [AnalysisKind::Syntax];
-                let _ = self.submit_analyses(session, &mut d, &media, &kinds, conformance);
+                let _ = self.submit_analyses(session, &mut d, &media, &kinds, off.is_none());
             }
         }
         let Some(ts) = ts else {
@@ -337,7 +348,16 @@ impl Core {
                 _ if stopped => off(AnalysisWait::IndexIncomplete),
                 _ if next.is_none() => off(AnalysisWait::NoRule),
                 Some(Err(wait)) => off(wait),
-                _ => none(State::Waiting, None),
+                Some(Ok(())) => none(State::Waiting, None),
+                // Pas encore décidé : ce qui ne partira pas est déjà connu.
+                None => {
+                    let download = media.bmff().is_some_and(BmffMedia::downloaded);
+                    let start = syntax_start(settings.analysis.launch, download);
+                    match start.err().or_else(|| conformance_off(&settings)) {
+                        Some(wait) => off(wait),
+                        None => none(State::Waiting, None),
+                    }
+                }
             };
         };
         let sa = media.syntax_analysis();
@@ -462,6 +482,7 @@ mod tests {
     fn syntax_alone_follows_the_table() {
         use DecodeModeName::{Hardware, Software, Unknown};
         use LaunchPolicy::{Always, Auto, OnDemand};
+        let why = AnalysisWait::ConformanceOff;
         let off = Some(Err(AnalysisWait::ConformanceOff));
         for (policy, mode, want) in [
             (Auto, Hardware, Some(Ok(()))),
@@ -471,12 +492,12 @@ mod tests {
             (OnDemand, Hardware, Some(Err(AnalysisWait::OnDemand))),
         ] {
             assert_eq!(
-                syntax_alone(policy, mode, false),
+                syntax_alone(policy, mode, false, why),
                 want,
                 "{policy:?} {mode:?}"
             );
             let remote = Some(Err(AnalysisWait::RemoteMedia));
-            assert_eq!(syntax_alone(policy, mode, true), remote);
+            assert_eq!(syntax_alone(policy, mode, true, why), remote);
         }
     }
 

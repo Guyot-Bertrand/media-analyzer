@@ -408,11 +408,13 @@ impl<'a> Locator<'a> {
                 .pid
                 .map(u32::from)
                 .filter(|v| m.family != Family::Tr101290 && self.videos.contains(v));
+            // Un message propre à une vidéo ne va qu'à elle, choisie ou non.
             let chosen = program
                 .and_then(|p| self.chosen_in(p))
-                .filter(|c| own.is_none_or(|o| o == *c));
+                .filter(|_| own.is_none());
             match (m.decode_idx, m.offset, program, reference) {
                 (Some(d), ..) if own.is_some() => own.map(|v| (v, d)),
+                (None, Some(offset), ..) if let Some(v) = own => self.placed(v, offset)?,
                 (_, Some(offset), ..) if let Some(v) = chosen => self.placed(v, offset)?,
                 (Some(d), ..) => reference.map(|v| (v, d)),
                 (None, Some(offset), Some(p), Some(v)) => self

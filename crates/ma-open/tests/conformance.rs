@@ -1011,6 +1011,37 @@ fn settled_results_are_readable_before_the_end() {
     assert_eq!(media.store().measured(run, video, 0).unwrap(), None);
 }
 
+/// Une faute de syntaxe d'un SPS n'est connue qu'à l'image suivante : tant qu'elle n'est pas en base, la
+/// séquence n'est pas dite validée, passe annulée comprise.
+#[covers("SHEET.VERDICT.01")]
+#[test]
+fn settled_waits_for_the_syntax_verdicts() {
+    let dir = tempfile::tempdir().unwrap();
+    // `reserved_zero_2bits` du SPS à 1.
+    let mut es = idr(20);
+    es[6] |= 1;
+    for i in 1..50_000 {
+        es.extend(slice(false, i));
+    }
+    let media = open(&write_temp(&dir, "reserved.h264", &es));
+    let sa = analysis(media.as_ref());
+    let video = first_video(media.as_ref());
+    let run = sa.check_with(options(Enabled::default())).unwrap();
+    let t0 = Instant::now();
+    while sa.status(video).unwrap().settled_to == 0 {
+        assert!(t0.elapsed() < WAIT);
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    let known = || {
+        let rows = media.store().verdicts(run, video).unwrap();
+        rows.iter().any(|r| r.rule == "syn-h264-sps-reserved-zero")
+    };
+    assert!(known());
+    sa.cancel();
+    assert_eq!(sa.wait(WAIT), Some(RunStatus::Cancelled));
+    assert!(known());
+}
+
 /// Le débit et l'intervalle entre points d'accès, mesurés par la passe, sont en base, DVB coupé.
 #[covers("SHEET.VERDICT.01")]
 #[test]

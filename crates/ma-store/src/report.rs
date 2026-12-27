@@ -1122,7 +1122,7 @@ pub(crate) fn messages_at(
 }
 
 /// Messages d'une image ([`crate::Store::messages_in_frame`]) : ceux que la colonne « Image » du
-/// rapport (`ma-engine`) place sur l'image `decode_idx` de la piste `pid`, par trois voies :
+/// rapport (`ma-engine`) place sur l'image `decode_idx` de la piste `pid`, par ces voies :
 ///
 /// - rattachés à `decode_idx` sur le PID de la piste (`pid` ; `None` : ES brut, messages sans
 ///   PID) ;
@@ -1131,9 +1131,10 @@ pub(crate) fn messages_at(
 ///   hors de `video_pids` (l'image d'un tel message est celle de la vidéo par défaut de son
 ///   programme) ;
 /// - sans `decode_idx`, situés par leur position dans `span` (`[début, fin)`, fin `None` : sans
-///   borne), dans un programme de `programs` (même règle).
+///   borne), dans un programme de `programs` (même règle), ou sur le PID de la piste, hors famille
+///   TR 101 290, quel que soit son rang dans le programme.
 ///
-/// `programs` et `placed` vides : la première voie seule.
+/// `programs`, `placed` et `span` vides : la première voie seule.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FrameScope {
     pub decode_idx: u32,
@@ -1216,23 +1217,31 @@ pub(crate) fn frame_query(
         ));
         if let Some((within_span, span_args)) = &span {
             args.extend(span_args.iter().cloned());
+            args.push(tr.into());
+            args.extend(scope.video_pids.iter().map(int));
             args.extend(in_args);
             ways.push(format!(
-                "(decode_idx IS NULL AND {within_span} AND {in_program})"
+                "(decode_idx IS NULL AND {within_span} AND (messages.family = ? \
+                 OR messages.pid IS NULL OR messages.pid NOT IN ({videos})) AND {in_program})"
             ));
         }
+    }
+    if let (Some(p), Some((within_span, span_args))) = (scope.pid, &span) {
+        args.extend(span_args.iter().cloned());
+        args.extend([i64::from(p).into(), tr.into()]);
+        ways.push(format!(
+            "(decode_idx IS NULL AND {within_span} AND messages.pid = ? AND messages.family <> ?)"
+        ));
     }
     if let (false, Some((within_span, span_args))) = (scope.placed.is_empty(), span) {
         let (in_program, in_args) = within(&scope.placed, &scope.placed_pids);
         args.extend(span_args);
         args.push(tr.into());
         args.extend(scope.video_pids.iter().map(int));
-        args.push(scope.pid.map_or(Value::Null, |p| i64::from(p).into()));
         args.extend(in_args);
         ways.push(format!(
             "({within_span} AND (messages.family = ? OR messages.pid IS NULL \
-             OR messages.pid NOT IN ({videos}) OR (decode_idx IS NULL AND messages.pid = ?)) \
-             AND {in_program})"
+             OR messages.pid NOT IN ({videos})) AND {in_program})"
         ));
     }
     w.clauses.push(format!("({})", ways.join(" OR ")));

@@ -457,6 +457,80 @@ fn without_any_rule() {
     }
 }
 
+/// Toutes les règles coupées, lancement automatique gardé : la syntaxe seule suit la table des modes de
+/// décodage, comme avec `auto` coupé.
+#[covers("VCONF.RUN.01")]
+#[test]
+fn auto_without_any_rule() {
+    let none = |c: &mut ConformanceSettings| {
+        c.order = false;
+        c.profile = false;
+        c.level = false;
+        c.output = false;
+        c.systems = false;
+        c.hdr = false;
+        assert!(c.auto && !c.dvb);
+    };
+    for (mode, launched) in [
+        (DecodeModeName::Software, false),
+        (DecodeModeName::Hardware, true),
+    ] {
+        let t = engine(mode, none);
+        let (s, video) = open(&t, &corpus_file("h264_level_rate"));
+        let deadline = Instant::now() + WAIT;
+        let syntax = loop {
+            let all = t.analyses(s).expect("analyses").value.analyses;
+            let a = all.into_iter().find(|a| a.kind == AnalysisKind::Syntax);
+            let a = a.expect("disponible");
+            if a.auto.is_some() {
+                break a;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(syntax.auto, Some(launched), "{mode:?}");
+        assert_eq!(syntax.current.is_some(), launched, "{mode:?}");
+        let wait = (!launched).then_some(AnalysisWait::NoRule);
+        assert_eq!(syntax.wait, wait, "{mode:?}");
+        let sheet = wait_pass(&t, s, video, PassState::Off);
+        assert_eq!(sheet.wait, Some(AnalysisWait::NoRule));
+    }
+}
+
+/// Rien ne partira : la fiche le dit, et pourquoi, sans attendre la fin de l'indexation.
+#[covers("VCONF.RUN.01", "SHEET.VERDICT.01")]
+#[test]
+fn waiting_is_never_promised_in_vain() {
+    let dir = tempfile::tempdir().expect("dossier");
+    let path = long_file(dir.path());
+    for (policy, auto, why) in [
+        (LaunchPolicy::OnDemand, true, AnalysisWait::OnDemand),
+        (LaunchPolicy::Auto, false, AnalysisWait::ConformanceOff),
+    ] {
+        let t = engine(DecodeModeName::Software, |c| c.auto = auto);
+        let mut st = t.settings();
+        st.analysis.launch = policy;
+        t.set_settings(st).expect("réglages");
+        let s = t.open(&path, None);
+        assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+        let complete = || t.session().file.expect("fichier").index.complete;
+        let mut early = 0;
+        while !complete() {
+            let Some(video) = t.session().file.expect("fichier").video else {
+                continue;
+            };
+            let sheet = t
+                .video_sheet(s, video, 0)
+                .and_then(|r| value(&t, s, r, JobResult::into_video_sheet));
+            if let Ok(sheet) = sheet {
+                assert_eq!((sheet.pass, sheet.wait), (PassState::Off, Some(why)));
+                early += u32::from(!complete());
+            }
+        }
+        assert!(early > 0, "{policy:?}");
+    }
+}
+
 /// Les règles DVB s'activent à la main et valent pour le contrôle suivant ; la fiche garde ce que dit celui
 /// qui a tourné.
 #[covers("VCONF.DVB.01", "SHEET.VERDICT.01")]
@@ -483,6 +557,31 @@ fn dvb_setting_applies_next_pass() {
     configure(&t, |c| c.dvb = false);
     check(&t, s);
     off(&sheet_of(&t, s, video, 0));
+}
+
+/// Images annoncées mais pas encore en base : la séquence n'est pas inconnue, elle n'est pas prête.
+#[covers("SHEET.VERDICT.01")]
+#[test]
+fn sheet_before_the_first_commit_is_not_ready() {
+    let t = engine_with_hooks(TestHooks {
+        decode_mode: Some(Arc::new(|| DecodeModeName::Software)),
+        store_options: Some(Arc::new(|o| o.commit_delay = Duration::from_secs(1))),
+        ..TestHooks::default()
+    });
+    let s = t.open(&corpus_file("ts_ref"), None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let video = t.session().file.expect("fichier").video.expect("vidéo");
+    let early = t
+        .video_sheet(s, video, 0)
+        .and_then(|r| value(&t, s, r, JobResult::into_video_sheet));
+    assert_eq!(
+        early.err(),
+        Some(ApiError::NotReady {
+            reason: NotReadyReason::NotCommitted
+        })
+    );
+    wait_index(&t, &t.rx);
+    assert_ne!(sheet_of(&t, s, video, 0).rows, []);
 }
 
 /// Séquences, et demandes refusées.

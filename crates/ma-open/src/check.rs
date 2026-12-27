@@ -104,7 +104,7 @@ pub struct CheckStatus {
     /// Sous-familles jugées ; `None` : syntaxe seule.
     pub conformance: Option<Enabled>,
     pub state: CheckState,
-    /// Les résultats des images `[0, settled_to)` sont lisibles en base ; ceux qui demandent toute une
+    /// Les résultats des images `[0, settled_to)`, fautes de syntaxe comprises, sont lisibles en base ; ceux qui demandent toute une
     /// séquence ne le sont qu'à [`CheckState::Done`].
     pub settled_to: u32,
 }
@@ -1637,7 +1637,7 @@ impl Walk<'_> {
             cancel: &|| stopped().is_err(),
         };
         // La 1re image validée rend lisible tout ce que disent les paramètres de la 1re séquence.
-        let mut settled: Option<Instant> = None;
+        let (mut settled, mut settled_to) = (None::<Instant>, 0);
         for i in 0..t.entries {
             stopped()?;
             if let Some(codec) = target.turns(p, i) {
@@ -1658,9 +1658,16 @@ impl Walk<'_> {
             p.check.drain(p.conform.as_ref(), sink);
             self.job
                 .set_state(rank, CheckState::Running { done_to: i + 1 });
-            if p.conform.is_some() && settled.is_none_or(|t| t.elapsed() >= SETTLE_EVERY) {
+            // Les fautes de syntaxe d'une image ne sont prêtes qu'une fois celle-ci rattachée, donc à la
+            // suivante : seules les images rattachées ont tous leurs verdicts dans le lot.
+            let to = p.check.attached.min(i + 1);
+            if p.conform.is_some()
+                && to > settled_to
+                && settled.is_none_or(|t| t.elapsed() >= SETTLE_EVERY)
+            {
                 sink.flush()?;
-                self.job.settle(rank, i + 1);
+                self.job.settle(rank, to);
+                settled_to = to;
                 settled = Some(Instant::now());
             }
             self.progress(k, fed.end.min(self.len))?;

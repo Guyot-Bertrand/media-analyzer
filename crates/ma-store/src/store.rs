@@ -36,7 +36,7 @@ use crate::schema;
 use crate::search;
 use crate::tr::{self, PcrInfoRow, TrBatch, TrStateRow, TrSummaryRow};
 use crate::units::{self, PcrRow, TrackRow, Untimed};
-use crate::verdicts::{self, MeasuredRow, UnjudgedRow, VerdictBatch, VerdictRow};
+use crate::verdicts::{self, MeasuredRow, SequenceResults, UnjudgedRow, VerdictBatch, VerdictRow};
 use crate::workspace::Workspace;
 use crate::writer::{self, Cmd, MAX_BATCH_ROWS, Shared, WRITE_QUEUE, WriterStats};
 
@@ -729,6 +729,26 @@ impl Store {
     /// `Discarded`, `Sqlite`.
     pub fn unjudged(&self, run: RunId, track: u32) -> Result<Vec<UnjudgedRow>, StoreError> {
         self.read(ReadLane::Query, |c| verdicts::unjudged(c, run, track))
+    }
+
+    /// Verdicts, règles non jugées et mesures de l'analyse `run` dans la séquence `seq` de la piste
+    /// `track`, lus d'un même instant. `None` : analyse remplacée, dont les résultats sont supprimés ;
+    /// leur absence ne dit rien du flux. Voie des requêtes.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn sequence_results(
+        &self,
+        run: RunId,
+        track: u32,
+        seq: u32,
+    ) -> Result<Option<SequenceResults>, StoreError> {
+        self.read(ReadLane::Query, |c| {
+            let tx = c.unchecked_transaction()?;
+            let found = verdicts::of_sequence(&tx, run, (track, seq))?;
+            tx.commit()?;
+            Ok(found)
+        })
     }
 
     /// Valeurs que l'analyse `run` a mesurées dans la séquence `seq` de la piste `track`. Voie des

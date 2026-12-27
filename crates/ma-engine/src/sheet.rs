@@ -12,12 +12,12 @@
 //!
 //! Une règle qui ne compare rien ici (`ma_conform::judges` : codec, conteneur, valeur absente) ne compte
 //! pas. Deux raisons n'empêchent pas « conforme » quand une autre règle a jugé : l'absence d'un
-//! descripteur facultatif, et une sous-famille de transport coupée (`systems`, `dvb`), qui ne juge que la
-//! diffusion.
+//! descripteur facultatif, et les règles DVB coupées, ce qu'elles sont par défaut. Toute autre
+//! sous-famille coupée l'empêche, et la ligne le dit.
 //!
 //! Pendant la passe, une règle des paramètres a fini dès que ses résultats sont en base
 //! (`CheckStatus::settled_to`), une règle du flux à la fin de la vidéo. L'état de la passe est lu avant la
-//! base : ce qu'il dit fini y est.
+//! base : ce qu'il dit fini y est. Si une relance a supprimé ses résultats entre-temps, la fiche attend.
 
 use ma_bits::{UnitTree, Value};
 use ma_core::facts::{
@@ -28,13 +28,13 @@ use ma_open::{
     CheckState, ConfRule, Enabled, FactsQuality, FrameSyntax, MediaFile, Needs, RULES, RatedFacts,
     SubFamily, SyntaxAccess, SyntaxError, fact_of_syntax_rule, judges, knows_profile,
 };
-use ma_store::{MeasuredRow, MessageFilter, PidSel, UnjudgedRow, VerdictRow};
+use ma_store::{MeasuredRow, MessageFilter, PidSel, SequenceResults, UnjudgedRow, VerdictRow};
 
 use crate::api::{
     AnalysisWait, ApiError, DoviView, EntropyName, FactName, FactUnitName, FieldTarget,
-    HdrNatureName, HrdRateView, InterpView, PassState, PictureCodingName, RawField, RequestField,
-    SeqInfoView, SheetFacts, SheetRow, SheetTheme, SheetValue, UnjudgedReason, UnjudgedRule,
-    VbvView, Verdict, VideoSequenceView, VideoSequences, VideoSheet,
+    HdrNatureName, HrdRateView, InterpView, NotReadyReason, PassState, PictureCodingName, RawField,
+    RequestField, SeqInfoView, SheetFacts, SheetRow, SheetTheme, SheetValue, UnjudgedReason,
+    UnjudgedRule, VbvView, Verdict, VideoSequenceView, VideoSequences, VideoSheet,
 };
 use crate::{convert, syntax};
 
@@ -141,20 +141,31 @@ pub(crate) fn sheet(
 ) -> Result<VideoSheet, ApiError> {
     let store = media.store();
     let in_store = |e| convert::store_error(&e);
+    let all = acc.sequences(cancel).map_err(|e| failed(&e, video))?;
+    if all.list.is_empty() {
+        // Aucune image encore en base : la séquence n'est pas inconnue.
+        return Err(ApiError::NotReady {
+            reason: NotReadyReason::NotCommitted,
+        });
+    }
     let read = acc
         .rated_facts(sequence, cancel)
         .map_err(|e| failed(&e, video))?;
-    let all = acc.sequences(cancel).map_err(|e| failed(&e, video))?;
     let first = all.list.get(sequence as usize).map_or(0, |s| s.first);
-    let (mut verdicts, mut unjudged, mut measured) = (Vec::new(), Vec::new(), None);
-    if let Some(run) = pass.run {
-        verdicts = store.verdicts(run, video).map_err(in_store)?;
-        verdicts.retain(|v| v.seq == sequence);
-        unjudged = store.unjudged(run, video).map_err(in_store)?;
-        unjudged.retain(|u| u.seq == sequence);
-        measured = store.measured(run, video, sequence).map_err(in_store)?;
-    }
+    // Avant les résultats : s'ils sont encore là ensuite, ces comptes sont ceux de la même analyse.
     let (errors, warnings) = counts(media, video)?;
+    let (mut pass, mut found) = (*pass, SequenceResults::default());
+    if let Some(run) = pass.run {
+        let read = store.sequence_results(run, video, sequence);
+        if let Some(r) = read.map_err(in_store)? {
+            found = r;
+        } else {
+            // Relancée depuis le relevé : rien de la nouvelle n'est encore connu ici.
+            pass.run = None;
+            pass.state = State::Waiting;
+            pass.settled_to = 0;
+        }
+    }
     let mut out = VideoSheet {
         video,
         sequence,
@@ -185,10 +196,12 @@ pub(crate) fn sheet(
         ts: media.ts_structure().is_some(),
         enabled: pass.enabled,
         done: pass.state == State::Done,
-        settled: pass.state == State::Done || first < pass.settled_to,
-        verdicts: &verdicts,
-        unjudged: &unjudged,
-        measured,
+        // Hors d'une image sûre, ce qui a manqué à la passe n'est dit qu'à la fin.
+        settled: pass.state == State::Done
+            || (first < pass.settled_to && read.quality == FactsQuality::Sure),
+        verdicts: &found.verdicts,
+        unjudged: &found.unjudged,
+        measured: found.measured,
     };
     out.codec = convert::codec(read.facts.codec());
     out.facts = match read.quality {
@@ -356,9 +369,9 @@ fn of_lost_pictures(why: UnjudgedReason) -> bool {
     )
 }
 
-/// Cette sous-famille ne juge que la diffusion : coupée, elle ne retire rien au verdict des autres.
-fn carriage(sub: SubFamily) -> bool {
-    matches!(sub, SubFamily::Systems | SubFamily::Dvb)
+/// Cette sous-famille, coupée par défaut, ne retire rien au verdict des autres.
+fn opt_in(sub: SubFamily) -> bool {
+    sub == SubFamily::Dvb
 }
 
 /// Règles de syntaxe des faits, par codec : lues dans le SPS (vrai), déjà lu quand la séquence s'ouvre, ou
@@ -493,10 +506,10 @@ impl Judge<'_> {
             }
         }
         if said.judged {
-            // Une sous-famille de transport coupée ne s'explique que si elle manque au verdict.
+            // Les règles DVB coupées ne s'expliquent que si elles manquent au verdict.
             let of = |u: &UnjudgedRule| RULES.iter().find(|r| u.rule.as_deref() == Some(r.def.id));
             said.unjudged.retain(|u| {
-                u.why != UnjudgedReason::Disabled || !of(u).is_some_and(|r| carriage(r.sub))
+                u.why != UnjudgedReason::Disabled || !of(u).is_some_and(|r| opt_in(r.sub))
             });
         }
         said
@@ -520,7 +533,7 @@ impl Judge<'_> {
             });
         };
         if !self.enabled.is_some_and(|e| e.has(r.sub)) {
-            return push(UnjudgedReason::Disabled, false, !carriage(r.sub));
+            return push(UnjudgedReason::Disabled, false, !opt_in(r.sub));
         }
         if !(self.done || (r.needs == Needs::Params && self.settled)) {
             said.pending = true;
@@ -568,6 +581,8 @@ impl Judge<'_> {
         match lost {
             Some(why) if of_whole_sequence(why) => push(why, false),
             Some(why) if !sps => push(why, true),
+            // Les faits ne viennent pas d'une image sûre : la passe n'a peut-être jamais lu ce SPS.
+            Some(why) if self.quality != FactsQuality::Sure => push(why, false),
             _ => said.judged = true,
         }
     }
@@ -1284,6 +1299,112 @@ mod tests {
         assert_eq!(r.verdict, Verdict::NotApplicable);
         let why = UnjudgedReason::ProfileUnjudged;
         assert_eq!(whys(&r), [("vid-profile-tool", why, false)]);
+    }
+
+    /// Une sous-famille coupée n'est jamais tenue pour respectée, `systems` comprise, et la ligne le dit ;
+    /// seule `dvb`, coupée par défaut, fait exception.
+    #[covers("SHEET.VERDICT.01")]
+    #[test]
+    fn a_family_turned_off_is_said() {
+        let f = facts();
+        let on = done(&f);
+        assert_eq!(row(&on, FactId::Profile).verdict, Verdict::Ok);
+        let off = Judge {
+            enabled: Some(Enabled::default().with(SubFamily::Systems, false)),
+            ..done(&f)
+        };
+        for fact in [FactId::Profile, FactId::Level] {
+            let r = row(&off, fact);
+            assert_eq!(r.verdict, Verdict::NotApplicable, "{fact:?}");
+            let why = ("vid-sys-descriptor", UnjudgedReason::Disabled, false);
+            assert!(whys(&r).contains(&why), "{r:?}");
+        }
+        assert_eq!(row(&off, FactId::Size).verdict, Verdict::Ok);
+    }
+
+    /// Le SPS n'a peut-être jamais été lu par la passe : ses règles de syntaxe ne l'ont pas jugé.
+    #[covers("SHEET.VERDICT.01")]
+    #[test]
+    fn a_skipped_parameter_set_is_not_judged() {
+        let mut f = facts();
+        f.sources.set(FactId::Crop, FactUnit::Sps, "champ");
+        for (code, why) in [
+            ("au_skipped", UnjudgedReason::AuSkipped),
+            ("segment_unreachable", UnjudgedReason::SegmentUnreachable),
+        ] {
+            let lost = [because("vid-level-rate", code)];
+            let of = |quality| {
+                let j = Judge {
+                    quality,
+                    unjudged: &lost,
+                    ..done(&f)
+                };
+                row(&j, FactId::Crop)
+            };
+            assert_eq!(of(FactsQuality::Sure).verdict, Verdict::Ok);
+            let r = of(FactsQuality::Partial);
+            assert_eq!(r.verdict, Verdict::NotApplicable);
+            assert_eq!(whys(&r), [("syn-h264-sps-crop", why, false)]);
+        }
+    }
+
+    /// Relance entre le relevé de la passe et la lecture de la base : les résultats relevés n'existent
+    /// plus, la fiche attend ceux de la nouvelle au lieu de tout dire conforme.
+    #[covers("SHEET.VERDICT.01", "VCONF.RUN.01")]
+    #[test]
+    fn a_relaunch_during_the_read_is_not_a_clean_sheet() {
+        use std::time::{Duration, Instant};
+        let media = ma_open::Registry::mvp_opts(ma_open::OpenOptions {
+            syntax: ma_open::Launch::OnDemand,
+            ..ma_open::OpenOptions::default()
+        })
+        .open(
+            ma_open::Location::File(ma_testkit::corpus_file("h264_level_rate")),
+            std::sync::Arc::new(ma_open::FsResolver),
+            &std::sync::Arc::new(ma_store::Workspace::temporary().unwrap()),
+            ma_store::StoreOptions::default(),
+        )
+        .unwrap();
+        let t0 = Instant::now();
+        while !media.progress().complete {
+            assert!(t0.elapsed() < Duration::from_secs(120));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let video = media.videos()[0].id;
+        let acc = media.syntax(video).unwrap();
+        let sa = media.syntax_analysis().unwrap();
+        let check = || {
+            let run = sa
+                .check_with(ma_open::CheckOptions {
+                    conformance: Some(Enabled::default()),
+                    first: None,
+                })
+                .unwrap();
+            assert!(sa.wait(Duration::from_secs(120)).is_some());
+            run
+        };
+        let of = |run| {
+            let pass = Pass {
+                run: Some(run),
+                state: State::Done,
+                enabled: Some(Enabled::default()),
+                settled_to: u32::MAX,
+                wait: None,
+            };
+            sheet(media.as_ref(), &acc, (video, 0), &pass, &|| false).unwrap()
+        };
+        let bitrate = |s: &VideoSheet| {
+            let row = s.rows.iter().find(|r| r.fact == FactName::Bitrate);
+            row.unwrap().verdict
+        };
+        let old = check();
+        assert_eq!(bitrate(&of(old)), Verdict::Error);
+        let new = check();
+        let late = of(old);
+        assert_eq!(late.pass, PassState::Waiting);
+        assert_eq!(bitrate(&late), Verdict::Pending);
+        assert!(late.rows.iter().all(|r| r.verdict != Verdict::Ok));
+        assert_eq!(bitrate(&of(new)), Verdict::Error);
     }
 
     /// Des métadonnées HDR qu'une perte a pu emporter ne sont pas dites « non déclarées ».

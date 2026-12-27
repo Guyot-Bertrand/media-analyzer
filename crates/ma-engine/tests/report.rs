@@ -10,7 +10,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{
-    TestEngine, WAIT, engine_with_ffmpeg, engine_with_hooks, wait_index, wait_job, wait_state,
+    TestEngine, WAIT, analyses_on_demand, engine_with_ffmpeg, engine_with_hooks, wait_index,
+    wait_job, wait_state,
 };
 use ma_engine::api::{
     AnalysisKind, ApiError, Event, FamilyName, FrameRef, JobKind, JobResult, JobState, Language,
@@ -362,6 +363,8 @@ fn filter_without_pid_and_by_pid() {
 #[test]
 fn counts_and_groups_follow_the_current_analyses() {
     let t = engine_with_ffmpeg();
+    // Le lancement automatique du contrôle vidéo ajouterait une analyse, selon l'instant.
+    analyses_on_demand(&t);
     let s = open_indexed(&t, "tr_cc");
     let cc = continuity();
     let expected = u64::try_from(
@@ -1167,7 +1170,37 @@ fn selected_video_locates_messages() {
             .collect();
         assert_eq!(got, want, "image {decode_idx} de {video}");
     }
+    // Un message propre à une vidéo mène à une image de cette vidéo, quelle que soit la vidéo choisie,
+    // même quand il n'a que sa position.
+    let store = media.store();
+    let mut by_position = BTreeSet::new();
+    for rows in [&before, &after] {
+        for r in rows {
+            let own = r.pid.filter(|p| [0x100, 0x110].contains(p));
+            let Some(own) = own.filter(|_| r.family != FamilyName::Tr101290) else {
+                continue;
+            };
+            if let Some(f) = r.frame {
+                assert_eq!(f.video, u32::from(own), "{r:?}");
+                let m = store.message(r.seq).expect("lecture").expect("message");
+                if m.decode_idx.is_none() {
+                    by_position.insert(own);
+                }
+            }
+        }
+    }
+    assert_eq!(by_position, BTreeSet::from([0x100, 0x110]));
     t.select_video(s, 0x100).expect("vidéo choisie");
+    for (seq, frame) in &old {
+        let Some((0x100, decode_idx)) = *frame else {
+            continue;
+        };
+        let r = t.report_of_frame(s, 0x100, decode_idx, MAX_PAGE);
+        let of = value(&t, s, r, JobResult::into_report_of_frame);
+        assert!(of.rows.iter().any(|r| r.seq == *seq), "{seq}");
+        let here = |r: &ReportRow| r.frame.is_some_and(|f| f.video == 0x100);
+        assert!(of.rows.iter().all(here), "{of:?}");
+    }
     let back = all_rows(&t, s, &ReportFilter::default());
     assert_eq!(frames_of(&back), old);
 }

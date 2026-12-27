@@ -1040,6 +1040,9 @@ fn messages_in_frame_take_program_and_position() {
             msg(Family::Tr101290).pid(0x301).program(1).at(1_500), // 9 : programme 1 (son program)
             msg(Family::Transport).pid(0x101).at(999), // 10 : image précédente
             msg(Family::Transport).pid(0x101).frame(13), // 11 : image 13
+            msg(Family::Transport).pid(0x200).at(1_500), // 12 : autre vidéo, par sa position
+            msg(Family::Transport).pid(0x100).at(1_500), // 13 : piste, par sa position
+            msg(Family::Tr101290).pid(0x200).program(1).at(1_500), // 14 : TR, à la vidéo par défaut
         ],
     );
     let f = MessageFilter::default();
@@ -1054,19 +1057,19 @@ fn messages_in_frame_take_program_and_position() {
         decode_idx: 12,
         pid: Some(0x100),
         programs: vec![1],
-        program_pids: vec![0x100, 0x101, 0x1000],
+        program_pids: vec![0x100, 0x101, 0x200, 0x1000],
         video_pids: vec![0x100, 0x200],
         span: Some((1_000, Some(2_000))),
         ..FrameScope::default()
     };
-    assert_eq!(seqs(&scope, 100), [0, 1, 2, 4, 5, 9]);
+    assert_eq!(seqs(&scope, 100), [0, 1, 2, 4, 5, 9, 13, 14]);
     assert_eq!(seqs(&scope, 3), [0, 1, 2]);
     // Dernière image d'un index complet : sans borne de fin.
     let open = FrameScope {
         span: Some((1_000, None)),
         ..scope.clone()
     };
-    assert_eq!(seqs(&open, 100), [0, 1, 2, 4, 5, 6, 9]);
+    assert_eq!(seqs(&open, 100), [0, 1, 2, 4, 5, 6, 9, 13, 14]);
     // Fin d'image pas encore décidée : rien n'est situé par sa position.
     let undecided = FrameScope {
         span: None,
@@ -1078,7 +1081,7 @@ fn messages_in_frame_take_program_and_position() {
         programs: Vec::new(),
         ..scope
     };
-    assert_eq!(seqs(&alone, 100), [0]);
+    assert_eq!(seqs(&alone, 100), [0, 13]);
 }
 
 /// Programme à deux vidéos (revue finale M6a R-m2) : un message TR 101 290 rattaché à une image

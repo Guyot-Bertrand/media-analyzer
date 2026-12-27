@@ -193,3 +193,37 @@ fn verdicts_alone_are_sent_in_batches() {
     s.flush().unwrap();
     assert_eq!(s.verdicts(run, 0x100).unwrap().len(), n as usize + 1);
 }
+
+/// Résultats d'une séquence, lus ensemble ; ceux d'une analyse remplacée ne sont pas « aucun résultat ».
+#[ma_trace::covers("SHEET.VERDICT.01")]
+#[test]
+fn results_of_a_sequence_or_of_no_run() {
+    let (_w, s) = store(None);
+    let old = begin(&s);
+    let mut sink = s.message_sink_in(old);
+    for seq in 0..3 {
+        sink.push_with(message(), verdict(seq, Severity::Error, 1));
+        sink.unjudged(0x100, seq, LEVEL.id, "margin");
+        sink.measured(
+            0x100,
+            MeasuredRow {
+                seq,
+                ..MeasuredRow::default()
+            },
+        );
+    }
+    sink.flush().unwrap();
+    let found = s.sequence_results(old, 0x100, 1).unwrap().unwrap();
+    let mut verdicts = s.verdicts(old, 0x100).unwrap();
+    verdicts.retain(|v| v.seq == 1);
+    assert_eq!((found.verdicts.len(), &found.verdicts), (1, &verdicts));
+    assert_eq!(found.unjudged.len(), 1);
+    assert_eq!(found.unjudged[0].seq, 1);
+    assert_eq!(found.measured, s.measured(old, 0x100, 1).unwrap());
+    let none = s.sequence_results(old, 0x100, 9).unwrap();
+    assert_eq!(none, Some(ma_store::SequenceResults::default()));
+    let new = begin(&s);
+    s.flush().unwrap();
+    assert_eq!(s.sequence_results(old, 0x100, 1).unwrap(), None);
+    assert!(s.sequence_results(new, 0x100, 1).unwrap().is_some());
+}

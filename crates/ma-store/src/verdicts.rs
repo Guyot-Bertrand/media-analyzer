@@ -15,7 +15,7 @@
 
 use ma_core::Severity;
 use ma_core::facts::FactId;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 
 use crate::report::{severity_code, severity_of};
 use crate::runs::RunId;
@@ -151,31 +151,74 @@ pub(crate) fn insert(
     Ok((batch.verdicts.len() + batch.unjudged.len() + batch.measured.len()) as u64)
 }
 
+/// Ce que l'analyse a conclu d'une séquence ([`crate::Store::sequence_results`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SequenceResults {
+    pub verdicts: Vec<VerdictRow>,
+    pub unjudged: Vec<UnjudgedRow>,
+    pub measured: Option<MeasuredRow>,
+}
+
+/// Résultats de la séquence `seq` de la piste, dans la même transaction que la ligne de l'analyse : `None`
+/// si elle a été remplacée.
+pub(crate) fn of_sequence(
+    c: &Connection,
+    run: RunId,
+    (track, seq): (u32, u32),
+) -> rusqlite::Result<Option<SequenceResults>> {
+    if !c
+        .prepare_cached("SELECT 1 FROM runs WHERE run = ?1")?
+        .exists([run])?
+    {
+        return Ok(None);
+    }
+    Ok(Some(SequenceResults {
+        verdicts: verdict_rows(c, run, track, Some(seq))?,
+        unjudged: unjudged_rows(c, run, track, Some(seq))?,
+        measured: measured(c, run, (track, seq))?,
+    }))
+}
+
 /// Verdicts de la piste, par séquence, fait (« aucun » d'abord) et règle.
 pub(crate) fn verdicts(
     c: &Connection,
     run: RunId,
     track: u32,
 ) -> rusqlite::Result<Vec<VerdictRow>> {
-    c.prepare_cached(
+    verdict_rows(c, run, track, None)
+}
+
+/// Les mêmes, de la séquence `seq` seule si elle est donnée (clé primaire).
+fn verdict_rows(
+    c: &Connection,
+    run: RunId,
+    track: u32,
+    seq: Option<u32>,
+) -> rusqlite::Result<Vec<VerdictRow>> {
+    let sql = if seq.is_some() {
         "SELECT seq, fact, rule, severity, count, messages, first_message FROM verdicts
-         WHERE run = ?1 AND track = ?2 ORDER BY seq, fact, rule",
-    )?
-    .query_map([run, track], |r| {
-        let code: i64 = r.get(1)?;
-        let severity: i64 = r.get(3)?;
-        Ok(VerdictRow {
-            seq: r.get(0)?,
-            fact: u8::try_from(code).ok().and_then(FactId::from_code),
-            rule: r.get(2)?,
-            severity: severity_of(severity)
-                .ok_or(rusqlite::Error::IntegralValueOutOfRange(3, severity))?,
-            count: r.get(4)?,
-            messages: r.get(5)?,
-            first_message: r.get(6)?,
-        })
-    })?
-    .collect()
+         WHERE run = ?1 AND track = ?2 AND seq = ?3 ORDER BY seq, fact, rule"
+    } else {
+        "SELECT seq, fact, rule, severity, count, messages, first_message FROM verdicts
+         WHERE run = ?1 AND track = ?2 ORDER BY seq, fact, rule"
+    };
+    let args = [Some(run), Some(track), seq].into_iter().flatten();
+    c.prepare_cached(sql)?
+        .query_map(params_from_iter(args), |r| {
+            let code: i64 = r.get(1)?;
+            let severity: i64 = r.get(3)?;
+            Ok(VerdictRow {
+                seq: r.get(0)?,
+                fact: u8::try_from(code).ok().and_then(FactId::from_code),
+                rule: r.get(2)?,
+                severity: severity_of(severity)
+                    .ok_or(rusqlite::Error::IntegralValueOutOfRange(3, severity))?,
+                count: r.get(4)?,
+                messages: r.get(5)?,
+                first_message: r.get(6)?,
+            })
+        })?
+        .collect()
 }
 
 /// Règles non jugées de la piste, par séquence, règle et raison.
@@ -184,18 +227,33 @@ pub(crate) fn unjudged(
     run: RunId,
     track: u32,
 ) -> rusqlite::Result<Vec<UnjudgedRow>> {
-    c.prepare_cached(
+    unjudged_rows(c, run, track, None)
+}
+
+/// Les mêmes, de la séquence `seq` seule si elle est donnée (clé primaire).
+fn unjudged_rows(
+    c: &Connection,
+    run: RunId,
+    track: u32,
+    seq: Option<u32>,
+) -> rusqlite::Result<Vec<UnjudgedRow>> {
+    let sql = if seq.is_some() {
         "SELECT seq, rule, why FROM unjudged
-         WHERE run = ?1 AND track = ?2 ORDER BY seq, rule, why",
-    )?
-    .query_map([run, track], |r| {
-        Ok(UnjudgedRow {
-            seq: r.get(0)?,
-            rule: r.get(1)?,
-            why: r.get(2)?,
-        })
-    })?
-    .collect()
+         WHERE run = ?1 AND track = ?2 AND seq = ?3 ORDER BY seq, rule, why"
+    } else {
+        "SELECT seq, rule, why FROM unjudged
+         WHERE run = ?1 AND track = ?2 ORDER BY seq, rule, why"
+    };
+    let args = [Some(run), Some(track), seq].into_iter().flatten();
+    c.prepare_cached(sql)?
+        .query_map(params_from_iter(args), |r| {
+            Ok(UnjudgedRow {
+                seq: r.get(0)?,
+                rule: r.get(1)?,
+                why: r.get(2)?,
+            })
+        })?
+        .collect()
 }
 
 /// Valeurs mesurées de la séquence `seq` de la piste.
