@@ -193,8 +193,9 @@ pub use ma_core::AxisTime;                                     // struct AxisTim
 Un intervalle entre deux PCR est lu au plus une fois et gardé dans une fenêtre bornée : la mémoire ne croît pas avec la durée. Un écart de PCR nul, négatif ou supérieur à 10 s sans discontinuité annoncée ouvre un tronçon `PcrAnomaly`.
 
 **Recalage :**
-- `PcrRow { pid, packet_index, offset, pcr, discontinuity }` : `pcr` est déjà un `i64` déroulé, et `discontinuity` compte déjà les sauts non annoncés. `ArrivalMap` ne déroule pas une 2e fois ; `margin` ramène l'écart au DTS modulo 2^33.
+- `PcrRow { pid, packet_index, offset, pcr, discontinuity }` : `pcr` est déjà un `i64` déroulé, et `discontinuity` ne marque que les sauts **annoncés** (`discontinuity_indicator`, ou jonction déclarée hors bande), et seulement si le paquet annonceur porte lui-même un PCR. Un saut non annoncé arrive à `false` : `ArrivalMap` le voit s'il est nul, négatif ou de plus de 10 s (`PcrAnomaly`). `ArrivalMap` ne déroule pas une 2e fois ; `margin` ramène l'écart au DTS modulo 2^33.
 - La clé de la table est le PID du PCR, à prendre dans le programme de la vidéo ; il peut différer du PID de la vidéo et changer en cours de fichier. `Store::pcrs(pid, de, à)` rend tout un `Vec` : la Tâche 6 le lit par fenêtres.
+- Interface rendue : `ArrivalMap<I>` est générique sur l'itérateur et `arrival` prend `&mut self`, sinon tous les PCR resteraient en mémoire. `segments()` rend les tronçons déjà atteints, `finish()` les rend tous ; `forgotten()` et `capped()` disent pourquoi un instant manque.
 - `AxisTime` vit dans `ma-core` : les épisodes (`ma-core`) et `ma-buffer` s'en servent.
 
 - [ ] **Étape 1 :** tests : `interpolation_exact_to_tick` (`TstdMux`, débit constant puis variable par morceaux) ; `margin_across_pcr_wrap` ; `equal_or_backward_pcr_opens_segment` ; `declared_discontinuity_two_segments` ; `bytes_between_bases_use_old_rate` ; `before_first_pcr_is_none` ; `tail_after_last_pcr_not_judged` (`Extrapolated`) ; `packet_204_same_as_188`.
@@ -300,6 +301,11 @@ Sources : TS, `AuInfo`, table `pcrs`, `units` de la piste audio ; BMFF et varian
 - Modèle à suivre : `SyntaxAnalysis` et `Job` (`ma-open/src/check.rs`) : thread gardé contre les paniques, `CheckState`, contrôle final du fichier.
 - `Epochs` est borné à 4 096 par programme : au-delà, le dire (`unjudged`), pas une courbe fausse.
 - Essais sur TS, MP4 et ES.
+- **Annonce perdue par l'index** : une annonce ou une jonction HLS portée par un paquet sans PCR laisse le PCR suivant à `false`. Si la nouvelle base est entre 0 et 10 s en avant, elle serait lue comme la même base, en `Exact`, avec un faux débit. Mettre `discontinuity` sur le premier `PcrPoint` qui suit, d'après l'index ou les époques ; une rupture donnée n'y suffit pas, elle ne touche pas aux instants.
+- **Pertes** : les donner toutes en `BreakCause::Loss`, avec le premier paquet d'après. Une perte sur un autre PID que la vidéo fausse aussi l'intervalle de PCR. `Extrapolated` se montre et ne se juge pas : `judged: false`, avec la cause dans `unjudged`.
+- **Lecture d'`ArrivalMap`** : une table par vidéo, jamais partagée. Demander le début d'une image, puis sa fin ; le retour en arrière est borné à 1 024 PCR (`forgotten()` : défaut de l'appelant). `capped()` (plus de 65 536 tronçons) va dans `unjudged`. Prendre la liste des tronçons par `finish()`.
+- **Annulation et erreurs dans l'itérateur** : une seule question peut lire tous les PCR restants ; l'itérateur doit donc voir l'annulation, et garder à part l'erreur du store, qu'`ArrivalMap` ne porte pas.
+- Le tronçon 0 part du paquet 0, même avant le premier PCR. Sans PCR (MP4, ES), les ruptures données découpent quand même l'axe.
 
 - [ ] **Étape 1 :** tests : `ts_drift_660_end_to_end` (pente, un `tim-margin-low`) ; `mp4_has_no_margin` ; `es_has_no_drift` ; `audio_choice` ; `narrow_peak_visible_at_file_scale` (un creux d'une image sur 1 h, 1 000 points) ; `curve_size_bounded` (24 h simulées ≤ 64 Mio, comptés dans l'espace de travail) ; `rerun_replaces_previous` ; `no_file_read` (lecteur compteur : 0 octet) ; `cancel_under_500ms` ; `other_video_run_kept` ; `panic_ends_as_failed` ; `pid_removed_then_back` ; `video_without_own_pcr_pid`.
 - [ ] **Étape 2 :** ÉCHEC, implémentation ; durée sur `mpts_long` au rapport ; commit `feat(ma-open): analyse de timing, courbes min et max en base`.
@@ -377,6 +383,8 @@ pub struct Tstd;  impl Tstd {
 - `ma-buffer` ne dépend que de `ma-core` : `TstdParams` reçoit des nombres. C'est `ma-open` (Tâche 13) qui les tire de `VideoFacts` et de `ma-conform::tables` (`h264_limits`, `h265_limits`, `h265_cpb_factors`, `mpeg2_limits`), où `max_br` et `max_cpb` HEVC sont facultatifs.
 - `fault` rend une image et un instant ; la mise en épisodes (`EpisodeTracker`, `ma-core`) se fait dans `ma-open`.
 - Après une perte : ni accusation, ni vert ; `buf-unjudged` et `Unjudged` avec la cause, une fois par épisode. `low_delay` rend l'assèchement sans objet.
+- **`Entry.t0` et `t1` doivent être dans la même base** : au paquet d'une nouvelle base, les octets 0 à 9 sont datés dans l'ancienne. L'appelant (Tâche 13) repart au nouveau tronçon ; `Tstd` ne doit ni paniquer ni boucler si `t1` < `t0`.
+- Un instant `Extrapolated` (perte dans l'intervalle de PCR, après le dernier PCR, base non annoncée) donne `Au.judged = false`.
 
 - [ ] **Étape 1 :** écrire la **simulation naïve** du test (`tests/naive.rs` : octet par octet, sans rien reprendre de `src/`). Tests : `equals_naive_h264`, `_hevc`, `_mpeg2_leak`, `_mpeg2_vbv_delay`, `_hrd_schedule` (1 000 multiplexages aléatoires à graine fixe chacun) ; `params_high40_without_hrd` ; `one_tick_late_errors_exact_time_ok` ; `one_byte_over_tb`, `_mb` ; `tb_busy_900ms_ok_1100ms_error` ; `delay_1200ms_mpeg2_only` ; `still_picture_60s` ; `duplicate_not_in_mb` ; `au_larger_than_eb_does_not_stall` ; `low_delay_underflow_silent` ; `start_mid_gop_no_fault` ; `save_restore_same_result` ; `extreme_rates_no_overflow`.
 - [ ] **Étape 2 :** ÉCHEC, implémentation ; commit `feat(ma-buffer): modèle T-STD exact, H.264, HEVC et MPEG-2`.
@@ -478,6 +486,10 @@ TS : une passe de `PacketScanner` sur les seuls paquets de la vidéo ; instants 
 - C'est ici que `VideoFacts` et les tables de limites deviennent des paramètres (HbrFactor compris, par la fonction commune), et que les fautes deviennent des épisodes et des messages.
 - Fichier réécrit ou qui grandit : tous les résultats de la passe sont caducs, courbe comprise. Dette C m4 : un fichier supprimé ou un serveur injoignable ne doit pas finir « complet ».
 - Tables nouvelles dans `RUN_TABLES` ; `SCHEMA_VERSION` monte encore. Essais sur TS, ES et MP4, et sur un HLS dont un segment manque.
+- **Dater chaque paquet à son passage** : attendre l'image suivante pour dater la fin de la précédente sortirait de la fenêtre d'`ArrivalMap` (image fixe de 60 s : 1 500 PCR à 40 ms, pour 1 024 gardés).
+- **Paquet d'une nouvelle base** : ses octets 0 à 9 sont dans l'ancienne base, le reste dans la nouvelle ; `t0` et `t1` ne se comparent pas. Repartir au nouveau tronçon, dont la charge utile fait toujours partie.
+- **`fine`** : une table ouverte au milieu du fichier renumérote les tronçons depuis 0 et ignore le débit d'avant. La commencer au moins deux PCR plus tôt, lui donner les pertes de ces intervalles, et retrouver le tronçon par `curve_segments`.
+- Mêmes `PcrPoint` et mêmes pertes que la Tâche 6 (annonce perdue par l'index comprise) : une seule fonction pour les deux. L'itérateur voit l'annulation et garde l'erreur du store ; `Extrapolated` et `capped()` vont dans `unjudged`.
 
 - [ ] **Étape 1 :** tests : `ts_models_by_codec` ; `mp4_hrd_and_estimated` ; `es_declared_and_estimated` ; `fine_equals_full_simulation` (fenêtre au milieu, égale à une simulation complète) ; `single_picture_dip_visible` ; `partial_kept_after_cancel` ; `cancel_under_500ms` ; `loss_restarts_models` ; `parameters_change_mid_stream` ; `encrypted_not_judged` ; `hostile_hrd_and_pcr` ; `curves_counted_in_workspace` ; `rewritten_file_voids_all` ; `growing_file_says_reopen` ; `lost_segments_named` ; `pid_removed_then_back` ; `panic_ends_as_failed` ; `unjudged_listed`.
 - [ ] **Étape 2 :** ÉCHEC, implémentation ; débit de la passe sur `mpts_long`, comparé à TR 101 290, au rapport ; commit `feat(ma-open): passe des buffers, détail exact d'une fenêtre courte`.
