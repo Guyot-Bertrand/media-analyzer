@@ -63,6 +63,36 @@ fn sei_types(rbsp: &[u8]) -> impl Iterator<Item = u32> + '_ {
     sei_messages(rbsp, 1).map(|m| m.0)
 }
 
+/// Ce que déclarent les jeux de la dernière slice, par PPS : relu au début d'une image si des jeux ont
+/// été reçus depuis.
+struct Active<T> {
+    /// PPS, et ce que lui et son SPS déclarent.
+    set: Option<(u32, T)>,
+    stale: bool,
+}
+
+impl<T> Default for Active<T> {
+    fn default() -> Self {
+        Active {
+            set: None,
+            stale: false,
+        }
+    }
+}
+
+impl<T> Active<T> {
+    /// Jeux de la slice qui cite le PPS `pps` (`first` : la 1re de son image), et s'ils ont changé.
+    fn of(&mut self, pps: u32, first: bool, make: impl FnOnce() -> T) -> (&T, bool) {
+        let kept = self
+            .set
+            .take_if(|(id, _)| *id == pps && !(first && self.stale));
+        let changed = kept.is_none();
+        self.stale &= !changed;
+        let (_, set) = self.set.insert(kept.unwrap_or_else(|| (pps, make())));
+        (set, changed)
+    }
+}
+
 /// Jeu de paramètres absent : son nom et son identifiant.
 type Missing = (&'static str, u32);
 
@@ -162,9 +192,11 @@ pub(crate) struct Avc {
     layered: bool,
     sets: Availability,
     /// PPS de la dernière slice, et ce que ses jeux déclarent.
-    active: Option<(u32, profile::Avc)>,
+    active: Active<profile::Avc>,
     /// Lire `pic_struct` dans les SEI `pic_timing`.
     pub timing: bool,
+    /// Calcul des POC ; remis à zéro quand l'ordre de sortie perd son repère.
+    pub poc: ma_h264::PocState,
     /// Entrée en cours, pour l'ordre de sortie et le HDR.
     read: Entry,
 }
@@ -177,6 +209,7 @@ impl Avc {
     pub fn parameter(&mut self, nal: &[u8]) {
         let whole = unwrap_nal(nal, MAX_PARAM_SET_BYTES, &mut self.rbsp);
         self.cx.parse(&self.rbsp.data, whole, &mut Fast);
+        self.active.stale = true;
     }
 
     pub fn entry<'a>(
@@ -259,7 +292,7 @@ impl Avc {
                 self.au.vcl = true;
                 self.seen = true;
                 self.read.broken = true;
-                if let Some((_, set)) = &self.active {
+                if let Some((_, set)) = &self.active.set {
                     set.judge_partition(sink);
                 }
             }
@@ -297,7 +330,7 @@ impl Avc {
     /// `pic_struct` de la SEI lue, avec le SPS de l'image précédente (la 1re image est jugée par
     /// ses faits) : 5 à 8, une trame ou une image à répéter (table D-1).
     fn pic_timing(&mut self) {
-        let pps = self.active.as_ref().map(|(id, _)| *id);
+        let pps = self.active.set.as_ref().map(|(id, _)| *id);
         let pps = pps.and_then(|id| self.cx.pps(u8::try_from(id).ok()?));
         let sps = pps.map(|p| p.sps_id);
         self.cx.set_sei_sps(sps);
@@ -323,7 +356,7 @@ impl Avc {
         let starts = h.first_mb == 0 && h.colour_plane_id == 0;
         let pps = u8::try_from(h.pps_id).ok().and_then(|i| self.cx.pps(i));
         let Some(pps) = pps else {
-            self.active = None;
+            self.active.set = None;
             self.read.broken = true;
             let what = ("PPS", h.pps_id);
             let clause = "H.264 §7.4.1.2.1";
@@ -332,7 +365,7 @@ impl Avc {
             return;
         };
         let Some(sps) = self.cx.sps(pps.sps_id) else {
-            self.active = None;
+            self.active.set = None;
             self.read.broken = true;
             // Au-delà de 31, l'identifiant ne désigne aucun SPS : faute de syntaxe du PPS.
             if usize::from(pps.sps_id) < ma_h264::MAX_SPS {
@@ -367,9 +400,14 @@ impl Avc {
             s.intra &= intra;
         }
         if starts {
-            let reference = nal & 0x60 != 0;
-            match avc_picture(sps, t == 5, reference, &h) {
-                Some(p) => self.read.pictures.push(p),
+            let reference = nal >> 5 & 3;
+            match avc_picture(sps, t == 5, reference != 0, &h) {
+                Some(mut p) => {
+                    if sps.core_ok && pps.core_ok {
+                        p.poc = Some(self.poc.next(sps, t, reference, &h).value());
+                    }
+                    self.read.pictures.push(p);
+                }
                 None => self.read.broken = true,
             }
         }
@@ -380,14 +418,12 @@ impl Avc {
                 Detail::new(vec![uint(h.first_mb), text(unit), text(AVC_ORDER)])
             });
         }
-        if first || self.active.as_ref().is_none_or(|(id, _)| *id != h.pps_id) {
-            let set = profile::Avc::new(sps, pps);
+        let make = || profile::Avc::new(sps, pps);
+        let (set, changed) = self.active.of(h.pps_id, first, make);
+        if first || changed {
             set.judge(sink);
-            self.active = Some((h.pps_id, set));
         }
-        if let Some((_, set)) = &self.active {
-            set.judge_slice(t == 5, h.slice_type, sink);
-        }
+        set.judge_slice(t == 5, h.slice_type, sink);
     }
 }
 
@@ -409,6 +445,7 @@ fn avc_picture(
         return None;
     }
     Some(Picture {
+        poc: None,
         opens: idr || h.has_mmco5,
         zeroed: h.has_mmco5,
         anchor: match sps.poc {
@@ -474,7 +511,7 @@ pub(crate) struct Hevc {
     tail: Option<Tail>,
     seen: bool,
     sets: Availability,
-    active: Option<(u32, profile::Hevc)>,
+    active: Active<profile::Hevc>,
     /// Images de la séquence.
     pictures: u64,
     /// `MaxSliceSegmentsPerPicture` et niveau de la séquence, s'ils s'appliquent.
@@ -490,6 +527,8 @@ pub(crate) struct Hevc {
     skip_rasl: bool,
     /// Lire le transfert préféré dans les SEI.
     pub transfers: bool,
+    /// Calcul des POC ; remis à zéro quand l'ordre de sortie perd son repère.
+    pub poc: ma_h265::PocState,
 }
 
 /// Segments de slice de l'image en cours.
@@ -518,6 +557,7 @@ impl Hevc {
     pub fn parameter(&mut self, nal: &[u8]) {
         let whole = unwrap_nal(nal, MAX_PARAM_SET_BYTES, &mut self.rbsp);
         self.cx.parse(&self.rbsp.data, whole, &mut Fast);
+        self.active.stale = true;
     }
 
     pub fn open_sequence(&mut self, max_segments: Option<(u32, &'static str)>) {
@@ -672,8 +712,8 @@ impl Hevc {
         }
     }
 
-    /// Image dont `h` est l'en-tête du 1er segment.
-    fn picture(&mut self, t: u8, temporal_id: u8, h: &ma_h265::SliceHeader) {
+    /// Image dont `h` est l'en-tête du 1er segment, et `poc` le POC.
+    fn picture(&mut self, t: u8, temporal_id: u8, h: &ma_h265::SliceHeader, poc: Option<i32>) {
         let first = !std::mem::replace(&mut self.running, true);
         let bla = matches!(t, 16..=18);
         if ma_h265::is_irap(t) {
@@ -685,6 +725,7 @@ impl Hevc {
         }
         let rasl = matches!(t, 8 | 9);
         self.read.pictures.push(Picture {
+            poc,
             opens: matches!(t, 19 | 20) || bla || (first && ma_h265::is_irap(t)),
             // `prevTid0Pic` (§8.3.1).
             anchor: temporal_id == 0 && !matches!(t, 6..=9) && !(t <= 14 && t.is_multiple_of(2)),
@@ -783,7 +824,7 @@ impl Hevc {
         let decoded = !matches!(t, 8 | 9);
         let pps = u8::try_from(h.pps_id).ok().and_then(|i| self.cx.pps(i));
         let Some(pps) = pps else {
-            self.active = None;
+            self.active.set = None;
             self.read.broken = true;
             if decoded {
                 let what = ("PPS", h.pps_id);
@@ -793,7 +834,7 @@ impl Hevc {
             return;
         };
         let Some(sps) = self.cx.sps(pps.sps_id) else {
-            self.active = None;
+            self.active.set = None;
             self.read.broken = true;
             // Au-delà de 15, l'identifiant ne désigne aucun SPS : faute de syntaxe du PPS.
             if decoded && usize::from(pps.sps_id) < ma_h265::MAX_SPS {
@@ -805,18 +846,32 @@ impl Hevc {
         };
         let irap = ma_h265::is_irap(t);
         self.sets.found(irap);
-        if starts || self.active.as_ref().is_none_or(|(id, _)| *id != h.pps_id) {
-            let set = profile::Hevc::new(sps, pps);
+        let make = || profile::Hevc::new(sps, pps);
+        let (set, changed) = self.active.of(h.pps_id, starts, make);
+        if starts || changed {
             set.judge(sink);
-            self.active = Some((h.pps_id, set));
-        }
-        if starts && let Some((_, set)) = &self.active {
-            set.judge_picture(irap, self.pictures, sink);
         }
         if starts {
-            self.picture(t, (nal[1] & 7).saturating_sub(1), &h);
+            set.judge_picture(irap, self.pictures, sink);
+            let temporal_id = (nal[1] & 7).saturating_sub(1);
+            let poc = hevc_poc(&mut self.poc, (sps, pps), t, temporal_id, &h);
+            self.picture(t, temporal_id, &h, poc);
         }
     }
+}
+
+/// POC de l'image dont `h` est l'en-tête du 1er segment ; `None` s'il n'est pas lu jusque-là, ou si
+/// ses jeux sont illisibles.
+fn hevc_poc(
+    state: &mut ma_h265::PocState,
+    (sps, pps): (&ma_h265::Sps, &ma_h265::Pps),
+    t: u8,
+    temporal_id: u8,
+    h: &ma_h265::SliceHeader,
+) -> Option<i32> {
+    let sized = sps.pic_size_in_ctbs().is_some_and(|(w, h)| w > 0 && h > 0);
+    let usable = sized && sps.core_ok && pps.core_ok && h.stage >= ma_h265::Stage::Picture;
+    usable.then(|| state.next(sps, t, temporal_id, h))
 }
 
 // --- MPEG-2 ------------------------------------------------------------------------------------

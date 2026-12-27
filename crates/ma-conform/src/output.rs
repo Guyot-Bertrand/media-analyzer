@@ -8,7 +8,8 @@
 //! **Quand un POC est sûr.** Ses bits de poids fort se déduisent de l'image de référence précédente.
 //! Au début d'une capture, après une perte, une image illisible ou un saut des horodatages, rien n'est
 //! jugé avant l'image suivante qui sert de repère à ce calcul ; à partir d'elle, les POC sont exacts
-//! à une constante près. Après une perte, les jeux de paramètres doivent aussi être revenus, dans le
+//! à une constante près. Ce calcul est fait par la lecture de l'ordre des unités, sur les en-têtes
+//! qu'elle lit déjà ([`Picture::poc`]) ; ici, on lui dit quand repartir. Après une perte, les jeux de paramètres doivent aussi être revenus, dans le
 //! flux ou par [`crate::Checker::parameters`] : une image lue avec un SPS périmé aurait un faux POC.
 //! Les images qui les attendent en vain sont dites par [`crate::Checker::unjudged`].
 //!
@@ -19,7 +20,6 @@ use std::collections::VecDeque;
 use ma_core::Codec;
 use ma_core::Param;
 use ma_core::facts::{FactId, FactSource, FactUnit, VideoFacts};
-use ma_es::PocWalker;
 
 use crate::log::{Detail, Sink, text, uint};
 use crate::{AuInput, ConfRule, SubFamily, Why, rule};
@@ -39,6 +39,8 @@ pub(crate) const RPU_PREFIX: u8 = 0x19;
 #[allow(clippy::struct_excessive_bools)] // propriétés indépendantes de l'image
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Picture {
+    /// POC ; `None` : un jeu de paramètres est illisible.
+    pub poc: Option<i32>,
     /// Ouvre un ordre de POC.
     pub opens: bool,
     /// MMCO 5 : l'image compte ensuite pour un POC de 0 (H.264 §8.2.1).
@@ -145,7 +147,6 @@ impl TimeBase {
 /// Ordre de sortie H.264 et HEVC.
 pub(crate) struct Output {
     codec: Codec,
-    walker: PocWalker,
     time: TimeBase,
     /// SPS et PPS à recevoir de nouveau avant de juger.
     missing: [bool; 2],
@@ -185,7 +186,6 @@ impl Output {
     pub fn new(codec: Codec) -> Option<Output> {
         (codec != Codec::Mpeg2).then(|| Output {
             codec,
-            walker: PocWalker::new(codec, &[]),
             time: TimeBase::default(),
             missing: [false; 2],
             given: [false; 2],
@@ -210,9 +210,6 @@ impl Output {
             self.missing[usize::from(n)] = false;
             self.given[usize::from(n)] = true;
         }
-        let mut unit = vec![0, 0, 1];
-        unit.extend_from_slice(nal);
-        self.walker.next(&unit);
     }
 
     pub fn open(&mut self, facts: &VideoFacts) {
@@ -259,18 +256,12 @@ impl Output {
         self.field = None;
     }
 
-    /// `units` : toutes les unités de l'entrée.
-    pub fn entry<'a>(
-        &mut self,
-        au: &AuInput<'_>,
-        units: impl Iterator<Item = &'a [u8]>,
-        e: &Entry,
-        sink: &mut Sink<'_>,
-    ) {
+    /// Vrai : le calcul des POC doit repartir de zéro à l'entrée suivante, qui n'a plus de repère.
+    #[must_use]
+    pub fn entry(&mut self, au: &AuInput<'_>, e: &Entry, sink: &mut Sink<'_>) -> bool {
         if !sink.log.has(SubFamily::Output) {
-            return;
+            return false;
         }
-        let poc = self.walker.next_units(units);
         if self.time.jumps(au) {
             self.forget();
         }
@@ -280,14 +271,13 @@ impl Output {
             // Des jeux donnés juste avant valent, sauf si l'entrée abîmée a pu en porter d'autres.
             self.missing = given.map(|g| self.in_band || !g);
             self.forget();
-            self.walker.restart();
-            return;
+            return true;
         }
         for (missing, got) in self.missing.iter_mut().zip(e.sets) {
             *missing &= !got;
         }
         if e.pictures.is_empty() && !e.broken {
-            return;
+            return false;
         }
         self.waited |= self.missing != [false; 2];
         self.pairs.read = true;
@@ -295,6 +285,7 @@ impl Output {
             _ if e.broken || self.missing != [false; 2] => None,
             [p] => Some(p),
             [a, b] if is_pair(a, b) => Some(Picture {
+                poc: a.poc.zip(b.poc).map(|(a, b)| a.min(b)),
                 opens: a.opens || b.opens,
                 zeroed: a.zeroed || b.zeroed,
                 field: None,
@@ -304,23 +295,19 @@ impl Output {
         };
         let Some(p) = one else {
             self.forget();
-            self.walker.restart();
-            return;
+            return true;
         };
         Self::judge_idr(&e.pictures, sink);
-        match poc {
+        match p.poc {
             Some(poc) if !p.skipped => self.picture(au, p, poc, sink),
             Some(_) => {}
-            None => {
-                self.forget();
-                self.walker.restart();
-            }
+            None => self.forget(),
         }
         if e.ended {
             // Une CRA qui suit repart de `PicOrderCntMsb` = 0, et ouvre un ordre comme une IDR.
             self.forget();
-            self.walker.restart();
         }
+        e.ended || p.poc.is_none()
     }
 
     fn judge_idr(pictures: &[Picture], sink: &mut Sink<'_>) {

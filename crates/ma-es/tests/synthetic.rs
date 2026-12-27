@@ -1806,6 +1806,54 @@ fn hevc_poc_walk_is_lost_until_an_idr() {
     assert_eq!(w.next(&pic(bla)), Some(20));
 }
 
+/// En-tête de tranche plus long que la part lue d'abord (1 024 octets) : le parcours relit la tranche
+/// entière. Une image de référence H.264 dont l'en-tête n'est pas lu en entier n'a pas de POC (une
+/// MMCO 5 peut le remettre à zéro), et le parcours serait perdu.
+#[test]
+fn poc_walk_reads_a_long_slice_header() {
+    // POC de type 2 : deux fois `frame_num`, sauf remise à zéro.
+    let sets = [
+        h264_sps(Sps {
+            poc_type: 2,
+            ..MAIN
+        }),
+        h264_pps_full(0, 0),
+    ];
+    let pic = |frame_num: u64, marking: &[u32]| {
+        let mut w = BitWriter::new();
+        w.ue(0); // first_mb_in_slice
+        w.ue(5); // slice_type : P
+        w.ue(0);
+        w.u(4, frame_num);
+        w.u(1, 0); // num_ref_idx_active_override_flag
+        w.u(1, 0); // ref_pic_list_modification_flag_l0
+        w.u(1, u64::from(!marking.is_empty()));
+        for op in marking {
+            w.ue(*op);
+            if *op == 3 {
+                w.ue(u32::MAX - 1);
+                w.ue(u32::MAX - 1);
+            }
+        }
+        w.se(0); // slice_qp_delta
+        w.ue(1); // disable_deblocking_filter_idc
+        w.u(16, 0xA5A5);
+        es(&[nal(&[0x61], w)]).0
+    };
+    let mut ops = vec![3; 64];
+    ops.extend([5, 0]);
+    let long = pic(2, &ops);
+    assert!(long.len() > 1_040, "{}", long.len());
+
+    let idr = es(&[sets[0].clone(), sets[1].clone(), h264_slice(IDR)]).0;
+    let mut w = ma_es::PocWalker::new(Codec::H264, &[]);
+    assert_eq!(w.next(&idr), Some(0));
+    assert_eq!(w.next(&pic(1, &[])), Some(2));
+    // MMCO 5, en dernière opération : le compte repart après l'image.
+    assert_eq!(w.next(&long), Some(4));
+    assert_eq!(w.next(&pic(1, &[])), Some(2));
+}
+
 #[test]
 fn redefinition_of_a_set_that_is_not_active_is_allowed() {
     // H.264 : le SPS 1 change devant une image P qui active le SPS 0 (PPS 0) : conforme.

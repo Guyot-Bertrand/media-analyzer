@@ -315,19 +315,28 @@ impl Checker {
             }
         };
         let access = matches!(&self.stream, Stream::Mpeg2(s) if s.access);
-        let whole = all.next().is_none();
+        let next = all.next();
+        let whole = next.is_none();
+        // Au-delà de la borne, les jeux de paramètres comptent encore pour les images suivantes.
+        for u in next.into_iter().chain(all) {
+            match &mut self.stream {
+                Stream::Avc(s) if matches!(u[0] & 0x1F, 7 | 8) => s.parameter(u),
+                Stream::Hevc(s) if matches!(u[0] >> 1 & 0x3F, 32..=34) => s.parameter(u),
+                _ => {}
+            }
+        }
         read.broken |= !whole;
         if read.repeats {
             self.level.repeated();
         }
-        if let Some(o) = &mut self.output {
-            // Au-delà de la borne, les jeux de paramètres comptent encore pour les POC suivants.
-            let rest = if whole { None } else { Some(au.bytes) };
-            let rest = rest
-                .into_iter()
-                .flat_map(|b| ma_es::units(self.codec, b).skip(MAX_AU_UNITS));
-            let all = cut.iter().copied().chain(rest.map(|(_, u)| u));
-            o.entry(au, all, &read, &mut sink);
+        if let Some(o) = &mut self.output
+            && o.entry(au, &read, &mut sink)
+        {
+            match &mut self.stream {
+                Stream::Avc(s) => s.poc = ma_h264::PocState::default(),
+                Stream::Hevc(s) => s.poc = ma_h265::PocState::default(),
+                Stream::Mpeg2(_) => {}
+            }
         }
         self.hdr.entry(self.codec, &read, &mut sink);
         if let Some(s) = &mut self.systems {

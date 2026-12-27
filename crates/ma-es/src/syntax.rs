@@ -991,35 +991,17 @@ impl PocWalker {
         }
     }
 
-    /// Reprend le calcul à l'entrée suivante, comme au début d'un parcours, en gardant les jeux
-    /// reçus : après une perte, ou une fin de séquence (HEVC : la CRA qui suit repart de
-    /// `PicOrderCntMsb` = 0, §8.1.3).
-    pub fn restart(&mut self) {
-        self.state = match self.state {
-            PocKind::H264(_) => PocKind::H264(ma_h264::PocState::default()),
-            PocKind::Hevc(_) => PocKind::Hevc(ma_h265::PocState::default()),
-            PocKind::None => PocKind::None,
-        };
-        self.started = false;
-        self.lost = false;
-    }
-
     /// POC de l'entrée suivante `au` (le plus petit des deux champs d'une paire) ; `None` si
     /// une de ses images n'est pas interprétable (même règle que [`AuSyntax::interpretable`]),
     /// n'est pas lue jusqu'au POC (H.264, image de référence : jusqu'au bout de l'en-tête), si
     /// le parcours est perdu (voir le type), et toujours en MPEG-2.
     pub fn next(&mut self, au: &[u8]) -> Option<i32> {
-        self.next_units(units(self.cx.codec(), au).map(|(_, u)| u))
-    }
-
-    /// [`Self::next`] d'une entrée déjà découpée : ses unités, toutes, comme [`units`] les rend.
-    pub fn next_units<'a>(&mut self, units: impl Iterator<Item = &'a [u8]>) -> Option<i32> {
         if matches!(self.state, PocKind::None) {
             return None;
         }
         let codec = self.cx.codec();
         let (mut pictures, mut ok, mut poc) = (0u32, true, None::<i32>);
-        for u in units {
+        for (_, u) in units(codec, au) {
             let t = unit_type(codec, u[0]);
             let slice = startcode::is_slice(codec, t);
             if !(slice || param_kind(codec, t).is_some()) || (slice && continues(codec, u)) {
