@@ -61,6 +61,13 @@ describe("compliance settings", () => {
     expect(written[0]?.conformance).toEqual({ ...CONFORMANCE_DEFAULTS, dvb: true });
   });
 
+  test("the DVB tooltip does not send to the settings from the settings", async () => {
+    const { panel } = await open();
+    const tip = plain(within(panel).getByTestId("set-conf-dvb").getAttribute("data-tip") ?? within(panel).getByTestId("set-conf-dvb").closest("[data-tip]")?.getAttribute("data-tip"));
+    expect(tip).toContain("ETSI TS 101 154");
+    expect(tip).not.toContain("réglages");
+  });
+
   test("« Tout cocher » checks the whole section, then unchecks it", async () => {
     covers("UI.CONF.SET.01");
     const { panel } = await open();

@@ -82,6 +82,75 @@ describe("sub-families of the Video family", () => {
     expect(count(/^Niveau/)).toBe("2");
   });
 
+  test("the counts of the menu and those of the report never cancel each other for good", async () => {
+    covers("UI.CONF.REPORT.01");
+    const { transport } = engine();
+    // Comme le moteur : lectures lentes, un seul créneau par méthode, la nouvelle annule la précédente.
+    let running: { filter: string; cancel: () => void } | null = null;
+    const cancelled: string[] = [];
+    let steal = false;
+    transport.on("report_counts", (r) => {
+      running?.cancel();
+      return new Promise((resolve) => {
+        const filter = JSON.stringify(r.filter);
+        const own = {
+          filter,
+          cancel: () => {
+            clearTimeout(timer);
+            cancelled.push(filter);
+            resolve({ type: "cancelled" });
+          },
+        };
+        const timer = setTimeout(() => {
+          if (running === own) running = null;
+          resolve({ type: "ready", session: r.session, value: { errors: kept(r.filter).length, warnings: 0, infos: 0, muted: 0, runs: [0, 1] } });
+        }, 25);
+        running = own;
+        if (steal && filter.includes('["order"]')) {
+          steal = false;
+          own.cancel();
+        }
+      });
+    });
+    renderWithApp(<ReportTable />, { transport, state: ready });
+    fireEvent.change(screen.getByTestId("report-family"), { target: { value: "video" } });
+    await waitFor(() => expect(screen.getByTestId("report-total")).toHaveTextContent("11 messages"));
+    fireEvent.click(screen.getByTestId("report-subfamily-menu"));
+    const reads = (): number => transport.calls.filter((c) => c.method === "report_counts").length;
+    // Une case décochée pendant chacune des premières lectures du menu.
+    for (const name of [/^Niveau/, /^HDR/]) {
+      const before = reads();
+      await waitFor(() => expect(reads()).toBeGreaterThan(before));
+      fireEvent.click(box(name));
+    }
+    await waitFor(() => expect(screen.getByTestId("report-total")).toHaveTextContent("8 messages"));
+    const n = (name: RegExp): string => plain(box(name).closest("label")?.querySelector(".rp-sub-n")?.textContent);
+    await waitFor(() => expect([n(/^Toutes/), n(/^Ordre des/), n(/^Niveau/), n(/^Autres/)]).toEqual(["11", "1", "2", "3"]), { timeout: 4000 });
+    expect(screen.queryByText(/annulée/)).toBeNull();
+    // Seules les lectures du menu ont cédé la place.
+    expect(cancelled.filter((f) => f.includes('"order","profile"'))).toEqual([]);
+
+    // Une autre lecture du même créneau (LED des onglets) prend la place : la case est relue.
+    steal = true;
+    fireEvent.click(screen.getByTestId("report-subfamily-menu"));
+    fireEvent.click(screen.getByTestId("report-subfamily-menu"));
+    await waitFor(() => expect(steal).toBe(false));
+    await waitFor(() => expect(n(/^Toutes/)).toBe("11"), { timeout: 4000 });
+  });
+
+  test("no tooltip covers the boxes: none at opening, then beside the list", () => {
+    const { button } = open();
+    fireEvent.mouseEnter(button);
+    fireEvent.click(button);
+    expect(box(/^Toutes/)).toHaveFocus();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    const row = box(/^Ordre des unités/).closest("label") as HTMLElement;
+    row.getBoundingClientRect = () => new DOMRect(100, 200, 260, 24);
+    fireEvent.keyDown(box(/^Toutes/), { key: "ArrowDown" });
+    const tip = screen.getByRole("tooltip");
+    expect([tip.style.left, tip.style.top]).toEqual(["366px", "200px"]);
+  });
+
   test("no box checked: nothing is listed, and the reason is said", async () => {
     const { button, last, transport } = open();
     fireEvent.click(button);

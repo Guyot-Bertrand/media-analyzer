@@ -88,7 +88,7 @@ interface SharedRead {
  * Lecture différée remplacée dans le moteur par une requête plus récente de la même méthode : tâche
  * annulée, ou finie puis retirée avant la lecture de son résultat.
  */
-function replacedByEngine(e: unknown): boolean {
+export function replacedByEngine(e: unknown): boolean {
   return e instanceof EngineFailure && (e.error.type === "cancelled" || e.error.type === "unknown_job");
 }
 

@@ -798,7 +798,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
           </Tooltip>
         </label>
         {family === "video" ? (
-          <SubfamilyFilter session={session} filter={filter} version={runs} off={videoOff} onChange={setVideoOff} />
+          <SubfamilyFilter session={session} filter={filter} version={runs} reading={countsQ.status === "loading"} off={videoOff} onChange={setVideoOff} />
         ) : (
           <label className="rp-field">
             <span>{t("report-subfamily")}</span>

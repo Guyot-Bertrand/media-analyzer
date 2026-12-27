@@ -15,7 +15,7 @@ import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { goToDecode } from "../SegmentsView/format";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { type SheetFormat, isNameOnly, valueText } from "./format";
-import { conformanceOf, isExpected, noCountsId, uncountedFault } from "./check";
+import { isDvbOn, isExpected, noCountsId, uncountedFault } from "./check";
 import { SheetBanner } from "./SheetBanner";
 import { NoParameters, NoVideo } from "./SheetEmpty";
 import { SheetRow, type SheetSize } from "./SheetRow";
@@ -364,8 +364,7 @@ function SheetHead({ state, sheet, format, size }: { state: SheetState; sheet: S
   const canStep = (i: number): boolean => at >= 0 && i >= 0 && i < sequences.length && jump.state !== "sent";
   const jumpError = jump.state !== null && jump.state !== "sent" ? failureText(jump.state).message : null;
 
-  // Le réglage, pas ce qu'en disent les lignes : une règle jugée ne dit plus si DVB l'était.
-  const dvb = useApp((s) => conformanceOf(s.settings).dvb);
+  const dvb = useApp((s) => isDvbOn(sheet, s.settings));
   const pending = sheet.rows.filter((r) => r.verdict === "pending").length;
   const noCounts = noCountsId(sheet);
   // Vue étroite : dite dans l'infobulle, pour garder l'en-tête sur une ligne.

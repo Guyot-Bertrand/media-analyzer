@@ -15,7 +15,7 @@ const TEXTS = {
   level: { label: "report-sub-video-level", tip: "report-sub-video-level-tip" },
   output: { label: "report-sub-video-output", tip: "report-sub-video-output-tip" },
   systems: { label: "report-sub-video-systems-full", tip: "report-sub-video-systems-tip" },
-  dvb: { label: "set-conf-dvb", tip: "report-sub-video-dvb-tip" },
+  dvb: { label: "set-conf-dvb", tip: "set-conf-dvb-tip" },
   hdr: { label: "report-sub-video-hdr", tip: "report-sub-video-hdr-tip" },
 } as const satisfies Record<RuleFamily, { label: string; tip: string }>;
 

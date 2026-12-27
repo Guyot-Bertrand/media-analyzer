@@ -538,12 +538,45 @@ describe("the true state of the check, everywhere", () => {
     expect(plain(screen.getByTestId("sheet-banner").textContent)).toContain("activées depuis");
   });
 
-  test("the DVB pill is the setting, whatever the rows say", async () => {
+  const PARTIAL = [
+    ["running", { type: "running", percent: 40 }],
+    ["cancelled", { type: "cancelled", percent: 40 }],
+    ["failed", { type: "failed", percent: 40 }],
+  ] as const;
+
+  test.each(PARTIAL)("rules changed since the start of a check that is not finished are said (%s)", async (_name, pass) => {
+    covers("UI.CONF.SET.01");
+    const { store } = await show(engine(() => ({ ...sheetLevelRate(), pass })), { state: withRules({}) });
+    const text = (): string => plain(screen.getByTestId("sheet-banner").textContent);
+    expect(text()).toContain("40 %");
+    expect(text()).not.toContain("Réglages changés");
+    act(() => store.setState(withRules({ dvb: true })));
+    expect(text()).toContain("40 %");
+    expect(text()).toMatch(/Réglages changés depuis.* règles DVB, activées depuis/);
+    act(() => store.setState(withRules({ level: false })));
+    expect(text()).toMatch(/règles de niveau, coupées depuis/);
+    expect(screen.queryAllByRole("button", { name: "Relancer le contrôle" })).toHaveLength(pass.type === "running" ? 0 : 1);
+  });
+
+  test("the DVB pill is what the check judged, the setting as long as there is none", async () => {
     covers("VCONF.DVB.01");
-    const { store } = await show(engine(sheetHdr10), { state: withRules({ dvb: true }) });
-    expect(screen.getByTestId("sheet-dvb")).toHaveTextContent(/DVB\s:\soui/);
+    const pill = (): string => plain(screen.getByTestId("sheet-dvb").textContent);
+    for (const pass of [{ type: "done" } as const, ...PARTIAL.map((p) => p[1])]) {
+      const judged = (on: boolean) => (): Sheet => {
+        const s = sheetHdr10();
+        return { ...s, pass, rules: (s.rules ?? []).map((r) => (r.family === "dvb" ? { ...r, on } : r)) };
+      };
+      const off = await show(engine(judged(false)), { state: withRules({ dvb: true }) });
+      expect(pill(), pass.type).toBe("DVB : non");
+      off.unmount();
+      const on = await show(engine(judged(true)), { state: withRules({ dvb: false }) });
+      expect(pill(), pass.type).toBe("DVB : oui");
+      on.unmount();
+    }
+    const { store } = await show(engine(sheetOnDemand), { state: withRules({ dvb: true }) });
+    expect(pill()).toBe("DVB : oui");
     act(() => store.setState(withRules({ dvb: false })));
-    expect(screen.getByTestId("sheet-dvb")).toHaveTextContent(/DVB\s:\snon/);
+    expect(pill()).toBe("DVB : non");
   });
 
   test("software decoding is no longer the reason once analyses always start", async () => {

@@ -269,7 +269,7 @@ describe("app shell", () => {
     fireEvent.keyDown(screen.getByRole("dialog", { name: "Réglages" }), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByTestId("shell")).not.toHaveAttribute("inert");
-    // Débits ⇒ TR 101 290 (Ctrl+,), Syntaxe ⇒ Affichage.
+    // Débits ⇒ TR 101 290 (Ctrl+,), Syntaxe (la fiche) ⇒ Conformité vidéo.
     fireEvent.click(viewTabs().getByRole("tab", { name: "Débits" }));
     fireEvent.keyDown(document.body, { key: ",", ctrlKey: true });
     expect(await section()).toBe("TS / TR 101 290");
@@ -277,7 +277,7 @@ describe("app shell", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     fireEvent.click(viewTabs().getByRole("tab", { name: "Syntaxe" }));
     fireEvent.keyDown(document.body, { key: ",", ctrlKey: true });
-    expect(await section()).toBe("Affichage");
+    expect(await section()).toBe("Conformité vidéo");
   });
 
   test("a tab added by its spec shows in the tab bar", () => {

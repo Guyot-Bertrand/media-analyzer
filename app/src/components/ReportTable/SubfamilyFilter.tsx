@@ -4,11 +4,12 @@
 // là où il y a la place. Flèches entre les cases, Échap ferme et rend le focus au bouton.
 import type { ReportFilter, SessionId } from "@contract";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type JSX, type KeyboardEvent } from "react";
+import { replacedByEngine } from "../../api/client";
 import { isAbort } from "../../api/errors";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useClient } from "../../store/context";
-import { Tooltip } from "../Tooltip/Tooltip";
+import { Tooltip, closeTooltips, focusQuietly } from "../Tooltip/Tooltip";
 import { RULES } from "../VideoSheet/check";
 import type { RuleFamily } from "../VideoSheet/why";
 
@@ -40,41 +41,76 @@ export function videoSubFamilies(off: ReadonlySet<VideoSub>): string[] | null {
   return on.length === 0 ? [""] : on.flatMap(namesOf);
 }
 
-/** Repos entre deux lectures des nombres pendant une analyse (ms). */
+/** Repos entre deux lectures des nombres pendant une analyse, et avant de relire une case annulée (ms). */
 const COUNT_PAUSE_MS = 1000;
 
+type Counts = Partial<Record<VideoSub, number>>;
+
 /**
- * Messages de chaque sous-famille sous `filter`, lus l'un après l'autre (le moteur annule une lecture lente de
- * la même méthode quand une autre arrive), et relus quand le rapport change.
+ * Messages de chaque sous-famille sous `filter`, relus quand le rapport change. Le moteur annule une lecture
+ * lente quand une autre de la même méthode arrive : les cases sont lues l'une après l'autre, jamais pendant
+ * que le rapport lit ses propres comptes (`reading`), et une case annulée est relue.
  */
-function useCounts(session: SessionId | null, filter: ReportFilter, version: string): Partial<Record<VideoSub, number>> {
+function useCounts(session: SessionId | null, filter: ReportFilter, version: string, reading: boolean): Counts {
   const client = useClient();
   const base: ReportFilter = { ...filter };
   delete base.sub_families;
   const key = JSON.stringify([session, base, version]);
-  const [read, setRead] = useState<{ key: string; counts: Partial<Record<VideoSub, number>> }>({ key: "", counts: {} });
+  const [read, setRead] = useState<{ key: string; counts: Counts }>({ key: "", counts: {} });
+  /** Le rapport lit ses comptes ; lecture en vol à lui céder, et suite à donner quand il a fini. */
+  const gate = useRef<{ closed: boolean; inFlight: AbortController | null; resume: (() => void) | null }>({ closed: false, inFlight: null, resume: null });
+  // Avant l'effet du rapport qui lance sa lecture (effets de mise en page d'abord).
+  useLayoutEffect(() => {
+    const g = gate.current;
+    g.closed = reading;
+    if (reading) g.inFlight?.abort();
+    else g.resume?.();
+  }, [reading]);
   useEffect(() => {
     if (session === null) return undefined;
+    const g = gate.current;
     const under = (JSON.parse(key) as [SessionId, ReportFilter])[1];
     const severities = under.severities ?? ["error", "warning", "info"];
-    const ctrl = new AbortController();
+    let ended = false;
     let changed = true;
     let busy = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    const opened = (): Promise<void> =>
+      new Promise((resolve) => {
+        if (g.closed) g.resume = resolve;
+        else resolve();
+      });
+    const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, COUNT_PAUSE_MS));
+    /** Nombre d'une case ; `undefined` : illisible (la liste, elle, dit ses échecs) ou abandonné. */
+    const count = async (sub: VideoSub): Promise<number | undefined> => {
+      for (;;) {
+        await opened();
+        if (ended) return undefined;
+        const ctrl = new AbortController();
+        g.inFlight = ctrl;
+        try {
+          const c = await client.query("report_counts", { session, filter: { ...under, sub_families: namesOf(sub) } }, { signal: ctrl.signal });
+          return (severities.includes("error") ? c.errors : 0) + (severities.includes("warning") ? c.warnings : 0) + (severities.includes("info") ? c.infos : 0);
+        } catch (e) {
+          if (ended) return undefined;
+          // Cédée au rapport : reprise dès qu'il a fini. Annulée par une autre vue : après un repos.
+          if (isAbort(e)) continue;
+          if (!replacedByEngine(e)) return undefined;
+          await pause();
+        } finally {
+          if (g.inFlight === ctrl) g.inFlight = null;
+        }
+      }
+    };
     const sweep = async (): Promise<void> => {
       timer = null;
       busy = true;
       changed = false;
-      const counts: Partial<Record<VideoSub, number>> = {};
+      const counts: Counts = {};
       for (const sub of SUBS) {
-        try {
-          const c = await client.query("report_counts", { session, filter: { ...under, sub_families: namesOf(sub) } }, { signal: ctrl.signal });
-          counts[sub] = (severities.includes("error") ? c.errors : 0) + (severities.includes("warning") ? c.warnings : 0) + (severities.includes("info") ? c.infos : 0);
-        } catch (e) {
-          // Un nombre illisible est laissé vide ; la liste, elle, dit ses échecs.
-          if (isAbort(e)) return;
-        }
-        if (ctrl.signal.aborted) return;
+        const n = await count(sub);
+        if (ended) return;
+        if (n !== undefined) counts[sub] = n;
       }
       setRead({ key, counts });
       busy = false;
@@ -87,7 +123,8 @@ function useCounts(session: SessionId | null, filter: ReportFilter, version: str
       if (!busy && timer === null) timer = setTimeout(() => void sweep(), COUNT_PAUSE_MS);
     });
     return () => {
-      ctrl.abort();
+      ended = true;
+      g.inFlight?.abort();
       if (timer !== null) clearTimeout(timer);
       stop();
     };
@@ -99,6 +136,7 @@ export function SubfamilyFilter({
   session,
   filter,
   version,
+  reading,
   off,
   onChange,
 }: {
@@ -107,6 +145,8 @@ export function SubfamilyFilter({
   filter: ReportFilter;
   /** Change avec les analyses courantes. */
   version: string;
+  /** Le rapport lit ses propres comptes : la liste attend. */
+  reading: boolean;
   off: ReadonlySet<VideoSub>;
   onChange: (off: ReadonlySet<VideoSub>) => void;
 }): JSX.Element {
@@ -177,7 +217,7 @@ export function SubfamilyFilter({
           </svg>
         </button>
       </Tooltip>
-      {open && <SubfamilyList id={`${id}-list`} anchor={button} session={session} filter={filter} version={version} off={off} onChange={onChange} />}
+      {open && <SubfamilyList id={`${id}-list`} anchor={button} session={session} filter={filter} version={version} reading={reading} off={off} onChange={onChange} />}
     </div>
   );
 }
@@ -191,6 +231,7 @@ function SubfamilyList({
   session,
   filter,
   version,
+  reading,
   off,
   onChange,
 }: {
@@ -199,12 +240,13 @@ function SubfamilyList({
   session: SessionId | null;
   filter: ReportFilter;
   version: string;
+  reading: boolean;
   off: ReadonlySet<VideoSub>;
   onChange: (off: ReadonlySet<VideoSub>) => void;
 }): JSX.Element {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
-  const counts = useCounts(session, filter, version);
+  const counts = useCounts(session, filter, version, reading);
   const list = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<CSSProperties>({ left: 0, top: 0 });
   // Mesurée puis placée avant l'affichage : sous le bouton, sinon au-dessus.
@@ -215,7 +257,10 @@ function SubfamilyList({
     const below = at.bottom + GAP;
     const top = below + box.offsetHeight + GAP <= window.innerHeight ? below : at.top - GAP - box.offsetHeight;
     setPlace({ left: Math.max(GAP, Math.min(at.left, window.innerWidth - box.offsetWidth - GAP)), top: Math.max(GAP, top) });
-    box.querySelector("input")?.focus();
+    // Les infobulles ne couvrent pas les cases : aucune à l'ouverture, puis à côté de la liste.
+    closeTooltips();
+    const first = box.querySelector("input");
+    if (first !== null) focusQuietly(first);
   }, [anchor]);
 
   const every = SUBS.map((s) => counts[s]);
@@ -224,7 +269,7 @@ function SubfamilyList({
   return (
     <div ref={list} id={id} role="group" aria-label={t("report-subfamily")} className="rp-sub-list" style={place} data-testid="report-subfamily-list">
       <label className="rp-sub-item rp-sub-all">
-        <Tooltip content={t("report-subfamily-all-tip")}>
+        <Tooltip content={t("report-subfamily-all-tip")} side="end" beside=".rp-sub-item">
           <input
             type="checkbox"
             checked={off.size === 0}
@@ -239,7 +284,7 @@ function SubfamilyList({
       </label>
       {SUBS.map((s) => (
         <label key={s} className="rp-sub-item">
-          <Tooltip content={t(TEXTS[s].tip)}>
+          <Tooltip content={t(TEXTS[s].tip)} side="end" beside=".rp-sub-item">
             <input
               type="checkbox"
               checked={!off.has(s)}

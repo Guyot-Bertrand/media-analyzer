@@ -124,7 +124,7 @@ export function SheetRow({
       sentences.push(...longReasons(row, t, since));
     }
   }
-  if (sheet.pass.type === "done" && row.unjudged.some((u) => u.why === "disabled" && since(u.rule))) sentences.push(t("sheet-pending-where-again"));
+  if (pending === null && launch && row.unjudged.some((u) => u.why === "disabled" && since(u.rule))) sentences.push(t("sheet-pending-where-again"));
   const faulty = row.verdict === "error" || row.verdict === "warning";
   if (faulty) sentences.push(t("sheet-fault-long"));
   const muted = row.messages > 0 && row.first_message === null;

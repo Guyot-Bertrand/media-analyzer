@@ -59,16 +59,20 @@ export function turnedOnSince(rule: string | null, settings: Settings | null): b
 }
 
 /**
- * Sous-familles activées (`on`) ou coupées (`off`) depuis un contrôle fini, parmi celles qui valent pour ce
- * contenu : les premières n'ont pas été jugées, les secondes comptent encore dans ses verdicts.
+ * Sous-familles activées (`on`) ou coupées (`off`) depuis le départ du contrôle, fini ou non, parmi celles qui
+ * valent pour ce contenu : il ne juge pas les premières, les secondes comptent encore dans ses verdicts.
  */
 export function changedRules(check: CheckView, settings: Settings | null): { on: RuleFamily[]; off: RuleFamily[] } {
   const now = conformanceOf(settings);
-  const changed = settings === null || check.pass.type !== "done" ? [] : (check.rules ?? []).filter((r) => now[r.family] !== r.on);
+  const changed = settings === null ? [] : (check.rules ?? []).filter((r) => now[r.family] !== r.on);
   return { on: changed.filter((r) => !r.on).map((r) => r.family), off: changed.filter((r) => r.on).map((r) => r.family) };
 }
 
-/** Contrôle fini, mais avec d'autres règles que celles des réglages : le refaire les appliquerait. */
+/** Règles DVB : ce qu'en a fait le contrôle montré ; sans contrôle commencé, ce qu'en disent les réglages. */
+export const isDvbOn = (check: CheckView, settings: Settings | null): boolean =>
+  check.rules == null ? conformanceOf(settings).dvb : check.rules.some((r) => r.family === "dvb" && r.on);
+
+/** Contrôle fait, ou parti, avec d'autres règles que celles des réglages : le refaire les appliquerait. */
 export function isStale(check: CheckView, settings: Settings | null): boolean {
   const { on, off } = changedRules(check, settings);
   return on.length + off.length > 0;

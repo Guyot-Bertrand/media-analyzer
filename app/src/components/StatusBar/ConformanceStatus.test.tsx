@@ -8,7 +8,7 @@ import { SHEET_VIDEO, sheetHdr10, sheetLevelRate, sheetOnDemand } from "../../te
 import { syntheticJob, syntheticReadySession, syntheticSettings, syntheticSettingsFor } from "../../test/fixtures/syntheticEngine";
 import { renderWithApp } from "../../test/render";
 import { SheetProvider } from "../VideoSheet/SheetProvider";
-import { WAIT_TEXTS } from "../VideoSheet/check";
+import { CONFORMANCE_DEFAULTS, WAIT_TEXTS } from "../VideoSheet/check";
 import { StatusBar } from "./StatusBar";
 
 const plain = (s: string | null | undefined): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
@@ -76,6 +76,12 @@ describe("conformance summary of the status bar", () => {
     sheet = { ...sheet, pass: { type: "done" } };
     transport.emit({ type: "resync" });
     await waitFor(async () => expect(plain((await item()).textContent)).toBe("Conformité vidéo : 0 erreur · 0 avertissement"));
+  });
+
+  test("rules changed while the check runs are said", async () => {
+    const settings = { ...syntheticSettings(), conformance: { ...CONFORMANCE_DEFAULTS, dvb: true } };
+    show(() => ({ ...sheetHdr10(), pass: { type: "running", percent: 42 } }), false, settings);
+    expect(plain((await item()).getAttribute("data-tip"))).toContain("règles DVB, activées depuis");
   });
 
   test("a check that waits is never shown as clean and says why", async () => {

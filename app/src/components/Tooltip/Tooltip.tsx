@@ -92,12 +92,15 @@ export function Tooltip({
   shortcut,
   hover = true,
   side = "below",
+  beside,
   children,
 }: {
   content: string;
   shortcut?: string;
   /** Côté de l'infobulle (`below` par défaut). */
   side?: TooltipSide;
+  /** Sélecteur de l'ancêtre dont la boîte place l'infobulle (la ligne d'une case) ; par défaut, l'élément. */
+  beside?: string;
   /** Ouverte aussi au survol (faux pour une région qui contient d'autres éléments à infobulle). */
   hover?: boolean;
   children: ReactElement;
@@ -108,7 +111,7 @@ export function Tooltip({
   const child = children as ReactElement<ChildProps>;
   const p = child.props;
   const open = (e: { currentTarget: HTMLElement }): void => {
-    setAnchor(e.currentTarget.getBoundingClientRect());
+    setAnchor(((beside === undefined ? null : e.currentTarget.closest(beside)) ?? e.currentTarget).getBoundingClientRect());
     window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail: id }));
   };
   // Sa hauteur dépend du texte et des polices : mesurée une fois rendue, avant l'affichage.

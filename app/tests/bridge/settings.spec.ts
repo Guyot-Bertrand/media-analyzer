@@ -157,9 +157,10 @@ test("hex option applies to the syntax view", async ({ app }) => {
     .first()
     .getByTestId("syntax-val");
   await expect(width).toHaveText("79");
-  // Onglet Syntaxe ⇒ section Affichage : hexadécimal par défaut, chiffres en minuscules.
+  // Onglet Syntaxe ⇒ section Conformité vidéo ; Affichage : hexadécimal par défaut, chiffres en minuscules.
   const dialog = await openSettings(page);
-  await expect(dialog.getByRole("tab", { name: "Affichage" })).toHaveAttribute("aria-selected", "true");
+  await expect(dialog.getByRole("tab", { name: "Conformité vidéo" })).toHaveAttribute("aria-selected", "true");
+  await dialog.getByRole("tab", { name: "Affichage" }).click();
   await dialog.getByRole("checkbox", { name: /valeurs de syntaxe en hexadécimal/ }).check();
   await dialog.getByRole("checkbox", { name: /majuscules/ }).uncheck();
   await ok(dialog);

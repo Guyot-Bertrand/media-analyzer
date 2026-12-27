@@ -1,7 +1,8 @@
 // Où en est le contrôle de conformité de la vidéo, en tête de la fiche : pourquoi il manque des verdicts,
 // et de quoi y remédier (UI.SHEET.01, décision R14 du porteur). Un contrôle qui attend une demande dit sa
 // raison et porte « Lancer le contrôle » ; en cours, sa progression et « Interrompre » ; interrompu ou en
-// échec, « Relancer le contrôle ». Fini : rien, sauf si des règles ont été activées ou coupées depuis.
+// échec, « Relancer le contrôle ». Fini : rien, sauf si des règles ont été
+// activées ou coupées depuis ; un contrôle pas fini le dit aussi.
 import type { JSX, RefObject } from "react";
 import { useSessionAction } from "../../hooks/useSessionAction";
 import { useT } from "../../i18n/I18nProvider";
@@ -51,23 +52,42 @@ export function LaunchCheck({ again, buttonRef, testId = "sheet-launch" }: { aga
   );
 }
 
-/** Où en est un contrôle pas fini, et pourquoi. */
+/** Règles activées ou coupées depuis le départ du contrôle ; vide : aucune. */
+export function useChangedText(): (sheet: CheckView) => string {
+  const t = useT();
+  const settings = useApp((s) => s.settings);
+  return (sheet) => {
+    const changed = changedRules(sheet, settings);
+    const list = (families: readonly RuleFamily[]): string => families.map((f) => t(FAMILY_TEXTS[f])).join(", ");
+    const [on, off] = [list(changed.on), list(changed.off)];
+    if (on === "" && off === "") return "";
+    const running = sheet.pass.type === "running";
+    if (off === "") return t(running ? "sheet-running-stale-on" : "sheet-pass-stale-on", { on });
+    if (on === "") return t(running ? "sheet-running-stale-off" : "sheet-pass-stale-off", { off });
+    return t(running ? "sheet-running-stale-both" : "sheet-pass-stale-both", { on, off });
+  };
+}
+
+/** Où en est un contrôle pas fini, et pourquoi ; fini ou non, les règles changées depuis. */
 export function useCheckText(): (sheet: CheckView, indexEnded: boolean) => { text: string; led: LedState } {
   const t = useT();
   const failureText = useFailureText();
   const jobs = useApp((s) => s.jobs);
   const settings = useApp((s) => s.settings);
+  const changedText = useChangedText();
   return (sheet, indexEnded) => {
     const { pass, wait } = sheet;
+    const changed = changedText(sheet);
+    const and = (text: string): string => (changed === "" ? text : `${text} ${changed}`);
     switch (pass.type) {
       case "off":
         return { text: t(waitOf(wait, settings).id), led: "info" };
       case "waiting":
         return { text: t(indexEnded ? "sheet-pass-waiting" : "sheet-pass-waiting-index"), led: "run" };
       case "running":
-        return { text: t("sheet-pass-running", { percent: pass.percent }), led: "run" };
+        return { text: and(t("sheet-pass-running", { percent: pass.percent })), led: "run" };
       case "cancelled":
-        return { text: t("sheet-pass-cancelled", { percent: pass.percent }), led: "warn" };
+        return { text: and(t("sheet-pass-cancelled", { percent: pass.percent })), led: "warn" };
       case "failed": {
         const job = syntaxJob(jobs);
         const error = job?.state === "failed" ? job.error : null;
@@ -75,15 +95,10 @@ export function useCheckText(): (sheet: CheckView, indexEnded: boolean) => { tex
           error === null
             ? t("sheet-pass-failed", { percent: pass.percent })
             : t("sheet-pass-failed-why", { percent: pass.percent, reason: failureText(new EngineFailure(error)).message });
-        return { text, led: "err" };
+        return { text: and(text), led: "err" };
       }
-      case "done": {
-        const changed = changedRules(sheet, settings);
-        const list = (families: readonly RuleFamily[]): string => families.map((f) => t(FAMILY_TEXTS[f])).join(", ");
-        const [on, off] = [list(changed.on), list(changed.off)];
-        if (on === "" && off === "") return { text: "", led: "ok" };
-        return { text: t(off === "" ? "sheet-pass-stale-on" : on === "" ? "sheet-pass-stale-off" : "sheet-pass-stale-both", { on, off }), led: "info" };
-      }
+      case "done":
+        return { text: changed, led: changed === "" ? "ok" : "info" };
     }
   };
 }

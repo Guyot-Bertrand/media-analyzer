@@ -11,7 +11,7 @@ import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { syntaxJob } from "../SyntaxView/CheckStatus";
 import { Tooltip, closeTooltips } from "../Tooltip/Tooltip";
 import { type CheckView, canLaunch, noCountsId, uncountedFault } from "../VideoSheet/check";
-import { useCheck, useCheckText } from "../VideoSheet/SheetBanner";
+import { useChangedText, useCheck, useCheckText } from "../VideoSheet/SheetBanner";
 import { useSheetState } from "../VideoSheet/SheetProvider";
 
 const STATES = {
@@ -37,6 +37,7 @@ export function ConformanceStatus({ children }: { children?: ReactNode }): JSX.E
   const store = useAppStore();
   const failureText = useFailureText();
   const checkText = useCheckText();
+  const changedText = useChangedText();
   const settings = useApp((x) => x.settings);
   const job = useApp((x) => syntaxJob(x.jobs));
   const offline = useApp((x) => x.connection !== "up");
@@ -68,6 +69,8 @@ export function ConformanceStatus({ children }: { children?: ReactNode }): JSX.E
       led = bad ?? (offline ? "off" : "run");
       parts.push(at === null ? t(STATES.running) : t("status-conformance-running-percent", { percent: formatInt(Math.min(99, Math.floor(at * 100)), l) }));
       tip.push(t("status-conformance-running-tip"));
+      const changed = changedText(s.latest);
+      if (changed !== "") tip.push(changed);
     } else {
       led = bad ?? (pass.type === "off" ? "off" : checkText(s.latest, s.indexEnded).led);
       parts.push(t(STATES[pass.type]));

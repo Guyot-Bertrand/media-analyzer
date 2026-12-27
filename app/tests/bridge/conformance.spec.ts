@@ -53,7 +53,10 @@ test("the boxes filter the report and a rule turned off applies once the check i
   const box = await list.boundingBox();
   expect(box !== null && box.y >= 0 && box.y + box.height <= 768 && box.x >= 0 && box.x + box.width <= 1366).toBe(true);
   expect(await list.locator(".rp-sub-name").evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent))).toEqual([]);
+  expect(await page.getByRole("tooltip").count()).toBe(0);
   await list.getByTestId("report-sub-level").uncheck();
+  const tip = await page.getByRole("tooltip").boundingBox();
+  expect(tip !== null && box !== null && tip.x >= box.x + box.width - 1).toBe(true);
   await expect(levels).toHaveCount(0);
   await bothThemes(page, (theme) => shot(page, `sous-familles-${theme}`));
   await list.getByTestId("report-sub-level").check();
@@ -74,7 +77,10 @@ test("the boxes filter the report and a rule turned off applies once the check i
   await expect(banner).toHaveCount(0, { timeout: 60_000 });
   await expect(levels).toHaveCount(0);
 
+  // Activée après coup : ce contrôle ne l'a pas jugée, la pastille ne dit pas le contraire.
   await setRule(page, "dvb", true);
-  await expect(page.getByTestId("sheet-dvb")).toHaveText(/oui/);
   await expect.poll(async () => plain(await banner.textContent())).toContain("règles DVB, activées depuis, n'ont pas été jugées");
+  await expect(page.getByTestId("sheet-dvb")).toHaveText(/non/);
+  await banner.getByRole("button", { name: "Relancer le contrôle" }).click();
+  await expect(page.getByTestId("sheet-dvb")).toHaveText(/oui/, { timeout: 60_000 });
 });
