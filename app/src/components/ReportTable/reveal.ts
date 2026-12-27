@@ -62,6 +62,40 @@ export function revealInReport(store: StoreApi<AppState>, row: ReportRow): void 
 }
 
 /**
+ * Sélectionne dans le rapport le message `seq` (« Message » de la fiche) ; rend faux s'il n'y est plus.
+ * Rejette l'échec de la lecture.
+ */
+export async function revealSeq(client: Pick<EngineClient, "query">, store: StoreApi<AppState>, session: SessionId, seq: number): Promise<boolean> {
+  const holds = beginNavigation(store);
+  const from = seq === 0 ? ({ type: "start" } as const) : ({ type: "after", seq: seq - 1 } as const);
+  const page = await client.query("report_page", { session, filter: {}, from, limit: 1 });
+  if (!holds()) return true;
+  const row = page.rows[0];
+  if (row?.seq !== seq) return false;
+  revealInReport(store, row);
+  return true;
+}
+
+/**
+ * Sélectionne dans le rapport le message d'une faute de syntaxe de l'image `decodeIdx` : le premier dont
+ * l'identifiant est dans `ids` ; rend faux s'il n'y est pas. Rejette l'échec de la lecture.
+ */
+export async function revealFault(
+  client: Pick<EngineClient, "query">,
+  store: StoreApi<AppState>,
+  session: SessionId,
+  at: { video: number; decodeIdx: number; ids: readonly string[] },
+): Promise<boolean> {
+  const holds = beginNavigation(store);
+  const of = await client.query("report_of_frame", { session, video: at.video, decode_idx: at.decodeIdx, limit: MAX_PAGE });
+  if (!holds()) return true;
+  const row = of.rows.find((r) => at.ids.includes(r.description.id));
+  if (row === undefined) return false;
+  revealInReport(store, row);
+  return true;
+}
+
+/**
  * Rang du message `seq` parmi les `count` lignes de `filter` (par `seq` croissant) ; `null` s'il n'y
  * est pas (filtré, ou plus dans les analyses courantes).
  */

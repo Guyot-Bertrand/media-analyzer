@@ -3,7 +3,7 @@
 // redemandée. Pendant l'indexation, les séquences ne sont relues que par paliers (leur lecture parcourt
 // les jeux de paramètres déjà indexés).
 import type { CodecName, Event, SessionId, VideoSequenceView, VideoSheet } from "@contract";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { EngineFailure, type TransportFailure } from "../../api/errors";
 import { type QueryState, errorOf, useEngineQuery, valueOf } from "../../hooks/useEngineQuery";
 import { useFrameItem } from "../../hooks/useFrameItem";
@@ -28,6 +28,8 @@ export interface SheetState {
   sequence: VideoSequenceView | null;
   /** Fiche de `sequence` ; `null` : pas encore lue. */
   sheet: VideoSheet | null;
+  /** Dernière fiche lue de cette vidéo, de n'importe quelle séquence : son contrôle et ses comptes. */
+  latest: VideoSheet | null;
   /** Échec d'une lecture (jamais « pas encore prête »). */
   error: EngineFailure | TransportFailure | null;
   retry: () => void;
@@ -38,7 +40,11 @@ function notReady<T>(q: QueryState<T>): boolean {
   return e instanceof EngineFailure && e.error.type === "not_ready";
 }
 
-export function useVideoSheet(): SheetState {
+/**
+ * `live` : la fiche est à l'écran. Sinon (son état seul est montré, barre d'état et rapport), elle n'est pas
+ * relue à chaque pas du contrôle, seulement quand il change d'état.
+ */
+export function useVideoSheet(live = true): SheetState {
   const sessionId = useApp((s) => s.sessionId);
   const ready = useApp((s) => s.session?.state === "ready");
   const file = useApp((s) => s.session?.file ?? null);
@@ -73,13 +79,21 @@ export function useVideoSheet(): SheetState {
   const kept = last.owner === owner ? last.index : 0;
   const sequence = found ?? sequences?.find((s) => s.index === kept) ?? sequences?.[0] ?? null;
 
+  const checking = Object.values(jobs).some((j) => j.session === session && j.kind === "syntax_check" && j.state === "running");
+  // Dernier état du contrôle annoncé par le moteur.
+  const seenJob = useRef("");
   const refreshOn = (e: Event): boolean => {
     switch (e.type) {
-      case "job":
-        return e.job.session === session && e.job.kind === "syntax_check";
+      case "job": {
+        if (e.job.session !== session || e.job.kind !== "syntax_check") return false;
+        const state = `${session}:${e.job.job}:${e.job.state}`;
+        if (!live && seenJob.current === state) return false;
+        seenJob.current = state;
+        return true;
+      }
       // Pendant l'indexation, ces comptes ne sont pas ceux du contrôle.
       case "report_counts":
-        return e.session === session && indexEnded;
+        return e.session === session && indexEnded && (live || !checking);
       case "analysis_available":
         return e.session === session;
       case "resync":
@@ -90,7 +104,7 @@ export function useVideoSheet(): SheetState {
   };
   const sheetQ = useEngineQuery("video_sheet", base !== null && sequence !== null ? { ...base, sequence: sequence.index } : null, {
     attempt,
-    version: JSON.stringify([indexed, conformance ?? null, launch ?? null]),
+    version: JSON.stringify([indexed, conformance ?? null, launch ?? null, live]),
     refreshOn,
   });
   const value = valueOf(sheetQ);
@@ -115,6 +129,7 @@ export function useVideoSheet(): SheetState {
     truncated: list?.truncated ?? false,
     sequence,
     sheet,
+    latest: value !== null && value.video === video ? value : null,
     error: failed,
     retry: () => setAttempt((a) => a + 1),
   };

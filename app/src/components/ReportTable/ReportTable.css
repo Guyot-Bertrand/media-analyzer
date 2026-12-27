@@ -210,6 +210,30 @@
   color: var(--text);
 }
 
+.rp-check-notice {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 2px var(--space-3);
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--text-2);
+}
+
+.rp-check-title {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.rp-check-text {
+  min-width: 0;
+}
+
+.rp-check-notice .vsh-button {
+  height: 20px;
+}
+
 .rp-empty {
   flex: 1;
   min-height: 0;

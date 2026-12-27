@@ -42,6 +42,7 @@ import { Icon } from "../TitleBar/icons";
 import { ReportTable } from "../ReportTable/ReportTable";
 import { StatusBar } from "../StatusBar/StatusBar";
 import { StructureRail, StructureTree } from "../StructureTree/StructureTree";
+import { SheetProvider } from "../VideoSheet/SheetProvider";
 import { SyntaxView } from "../SyntaxView/SyntaxView";
 import { TransportView } from "../TransportView/TransportView";
 import { BitrateView } from "../BitrateView/BitrateView";
@@ -175,7 +176,16 @@ function PanelSeparator(): JSX.Element {
   );
 }
 
+/** Écran principal ; l'état de la fiche y est lu une fois pour la fiche, la barre d'état et le rapport. */
 export function AppShell(): JSX.Element {
+  return (
+    <SheetProvider>
+      <Shell />
+    </SheetProvider>
+  );
+}
+
+function Shell(): JSX.Element {
   const t = useT();
   const store = useAppStore();
   const flow = useOpenFlow();

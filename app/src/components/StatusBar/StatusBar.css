@@ -73,6 +73,17 @@
   cursor: pointer;
 }
 
+.sb-conf {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.sb-conf:hover {
+  background: var(--bg-hover);
+}
+
 .sb-button[aria-disabled="true"] {
   opacity: 0.6;
   cursor: default;

@@ -9,7 +9,7 @@ import { useT } from "../../i18n/I18nProvider";
 import { useApp, useClient } from "../../store/context";
 import { EngineFailure } from "../../api/errors";
 import { useFailureText } from "../EmptyState/EmptyState";
-import { LED_LABEL_IDS, Led } from "../Led/Led";
+import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { useOptionalSettingsFlow } from "../SettingsDialog/settingsFlow";
 import { syntaxJob } from "../SyntaxView/CheckStatus";
 import { Tooltip } from "../Tooltip/Tooltip";
@@ -43,7 +43,7 @@ export function canLaunch(sheet: Pick<VideoSheet, "pass" | "wait">): boolean {
 }
 
 /** Bouton qui lance le contrôle de la vidéo, et l'échec de sa demande. */
-export function LaunchCheck({ again, buttonRef }: { again: boolean; buttonRef?: RefObject<HTMLButtonElement | null> }): JSX.Element {
+export function LaunchCheck({ again, buttonRef, testId = "sheet-launch" }: { again: boolean; buttonRef?: RefObject<HTMLButtonElement | null>; testId?: string }): JSX.Element {
   const t = useT();
   const client = useClient();
   const session = useApp((s) => s.sessionId);
@@ -62,13 +62,71 @@ export function LaunchCheck({ again, buttonRef }: { again: boolean; buttonRef?: 
           type="button"
           ref={buttonRef}
           className="vsh-button vsh-primary"
-          data-testid="sheet-launch"
+          data-testid={testId}
           disabled={action.state === "sent"}
           onClick={() => action.run((s) => client.answer("start_analysis", { session: s, kinds: ["syntax"] }))}
         >
           {t(again ? "sheet-relaunch" : "sheet-launch")}
         </button>
       </Tooltip>
+    </>
+  );
+}
+
+/** Où en est un contrôle pas fini, et pourquoi. */
+export function useCheckText(): (sheet: Pick<VideoSheet, "pass" | "wait">, indexEnded: boolean) => { text: string; led: LedState } {
+  const t = useT();
+  const failureText = useFailureText();
+  const jobs = useApp((s) => s.jobs);
+  return ({ pass, wait }, indexEnded) => {
+    switch (pass.type) {
+      case "off":
+        return { text: t(waitOf(wait).id), led: "info" };
+      case "waiting":
+        return { text: t(indexEnded ? "sheet-pass-waiting" : "sheet-pass-waiting-index"), led: "run" };
+      case "running":
+        return { text: t("sheet-pass-running", { percent: pass.percent }), led: "run" };
+      case "cancelled":
+        return { text: t("sheet-pass-cancelled", { percent: pass.percent }), led: "warn" };
+      case "failed": {
+        const job = syntaxJob(jobs);
+        const error = job?.state === "failed" ? job.error : null;
+        const text =
+          error === null
+            ? t("sheet-pass-failed", { percent: pass.percent })
+            : t("sheet-pass-failed-why", { percent: pass.percent, reason: failureText(new EngineFailure(error)).message });
+        return { text, led: "err" };
+      }
+      case "done":
+        return { text: "", led: "ok" };
+    }
+  };
+}
+
+/** Ce qui remédie à un contrôle pas fait : le lancer, ou ouvrir les réglages si toutes ses règles sont coupées. */
+export function CheckActions({
+  sheet,
+  launchRef,
+  testId,
+}: {
+  sheet: Pick<VideoSheet, "pass" | "wait">;
+  launchRef?: RefObject<HTMLButtonElement | null>;
+  testId?: string;
+}): JSX.Element {
+  const t = useT();
+  const settings = useOptionalSettingsFlow();
+  return (
+    <>
+      {canLaunch(sheet) && (
+        <LaunchCheck again={sheet.pass.type !== "off"} {...(launchRef === undefined ? {} : { buttonRef: launchRef })} {...(testId === undefined ? {} : { testId })} />
+      )}
+      {sheet.pass.type === "off" && sheet.wait === "no_rule" && settings !== null && (
+        <Tooltip content={t("sheet-open-settings-tip")}>
+          <button type="button" className="vsh-button" onClick={() => settings.openSettings("video")}>
+            {t("sheet-open-settings")}
+          </button>
+        </Tooltip>
+      )}
     </>
   );
 }
@@ -87,36 +145,13 @@ export function SheetBanner({
   const failureText = useFailureText();
   const jobs = useApp((s) => s.jobs);
   const session = useApp((s) => s.sessionId);
-  const settings = useOptionalSettingsFlow();
+  const checkText = useCheckText();
   const stop = useSessionAction(session);
   const { pass } = sheet;
   if (pass.type === "done") return null;
 
   const job = syntaxJob(jobs);
-  let text: string;
-  switch (pass.type) {
-    case "off":
-      text = t(waitOf(sheet.wait).id);
-      break;
-    case "waiting":
-      text = t(indexEnded ? "sheet-pass-waiting" : "sheet-pass-waiting-index");
-      break;
-    case "running":
-      text = t("sheet-pass-running", { percent: pass.percent });
-      break;
-    case "cancelled":
-      text = t("sheet-pass-cancelled", { percent: pass.percent });
-      break;
-    case "failed": {
-      const error = job?.state === "failed" ? job.error : null;
-      text =
-        error === null
-          ? t("sheet-pass-failed", { percent: pass.percent })
-          : t("sheet-pass-failed-why", { percent: pass.percent, reason: failureText(new EngineFailure(error)).message });
-      break;
-    }
-  }
-  const led = pass.type === "running" || pass.type === "waiting" ? "run" : pass.type === "failed" ? "err" : pass.type === "cancelled" ? "warn" : "info";
+  const { text, led } = checkText(sheet, indexEnded);
   const stopError = stop.state !== null && stop.state !== "sent" ? failureText(stop.state).message : null;
   const running = pass.type === "running" && job !== null && job.state === "running" ? job.job : null;
   return (
@@ -140,14 +175,7 @@ export function SheetBanner({
           </button>
         </Tooltip>
       )}
-      {canLaunch(sheet) && <LaunchCheck again={pass.type !== "off"} buttonRef={launchRef} />}
-      {pass.type === "off" && sheet.wait === "no_rule" && settings !== null && (
-        <Tooltip content={t("sheet-open-settings-tip")}>
-          <button type="button" className="vsh-button" onClick={() => settings.openSettings("video")}>
-            {t("sheet-open-settings")}
-          </button>
-        </Tooltip>
-      )}
+      <CheckActions sheet={sheet} launchRef={launchRef} />
     </div>
   );
 }

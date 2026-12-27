@@ -69,6 +69,8 @@ export const KeyValue = memo(function KeyValue(p: {
   raw?: boolean;
   /** Texte copié, s'il diffère de la valeur montrée (URI raccourcie : URL entière, identifiants compris). */
   copyValue?: string;
+  /** Bouton posé après la valeur (« Fiche »). */
+  action?: ReactNode;
 }): JSX.Element {
   const t = useT();
   const shared = useContext(CopyContext);
@@ -93,7 +95,7 @@ export const KeyValue = memo(function KeyValue(p: {
     void copyText(p.copyValue ?? p.value).then((o) => copyState.report(domId, o));
   };
   return (
-    <div className="kv" data-testid="kv" data-key={p.keyId} data-copied={copied}>
+    <div className={p.action === undefined ? "kv" : "kv kv-with-action"} data-testid="kv" data-key={p.keyId} data-copied={copied}>
       <Tooltip content={tip}>
         <span className="kv-key" id={`${domId}-key`} data-testid="kv-key">
           {keyText}
@@ -133,6 +135,7 @@ export const KeyValue = memo(function KeyValue(p: {
           </span>
         </Tooltip>
       )}
+      {p.action}
     </div>
   );
 });

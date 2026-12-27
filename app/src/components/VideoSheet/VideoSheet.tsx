@@ -3,7 +3,7 @@
 // sept thèmes repliables, une ligne par paramètre. La fiche ne juge rien : verdicts, raisons et comptes
 // viennent du moteur (`video_sheet`). « Champ » et « Message » sont rendus à l'appelant.
 import type { FieldTarget, SheetTheme, VideoSheet as Sheet, Verdict } from "@contract";
-import { useLayoutEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { asFailure } from "../../api/errors";
 import { useSessionAction } from "../../hooks/useSessionAction";
 import { formatInt } from "../../i18n/format";
@@ -18,7 +18,8 @@ import { type SheetFormat, valueText } from "./format";
 import { SheetBanner } from "./SheetBanner";
 import { NoParameters, NoVideo } from "./SheetEmpty";
 import { SheetRow, type SheetSize } from "./SheetRow";
-import { useVideoSheet } from "./useVideoSheet";
+import { useSheetShown, useSheetState } from "./SheetProvider";
+import { type SheetState, useVideoSheet } from "./useVideoSheet";
 import { VERDICTS, VERDICT_LABELS } from "./verdict";
 import { VerdictMark } from "./VerdictMark";
 import { isDvbOff } from "./why";
@@ -64,17 +65,26 @@ function Chevron({ d }: { d: string }): JSX.Element {
   );
 }
 
-export function VideoSheet({
-  onField,
-  onMessage,
-}: {
+interface SheetLinks {
   /** « Champ » : montrer ce champ dans la vue brute. */
   onField: (target: FieldTarget) => void;
   /** « Message » : sélectionner ce message (`seq`) dans le rapport. */
   onMessage: (seq: number) => void;
-}): JSX.Element {
+}
+
+/** La fiche, lue par le `SheetProvider` de l'application s'il y en a un. */
+export function VideoSheet(links: SheetLinks): JSX.Element {
+  const state = useSheetState();
+  useSheetShown();
+  return state === null ? <OwnSheet {...links} /> : <SheetView state={state} {...links} />;
+}
+
+function OwnSheet(links: SheetLinks): JSX.Element {
+  return <SheetView state={useVideoSheet()} {...links} />;
+}
+
+function SheetView({ state: s, onField, onMessage }: SheetLinks & { state: SheetState }): JSX.Element {
   const t = useT();
-  const s = useVideoSheet();
   const file = useApp((x) => x.session?.file ?? null);
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const size = useSheetSize(root);
@@ -111,7 +121,7 @@ function Body({
   onField,
   onMessage,
 }: {
-  state: ReturnType<typeof useVideoSheet>;
+  state: SheetState;
   sheet: Sheet;
   size: SheetSize;
   onField: (target: FieldTarget) => void;
@@ -141,6 +151,25 @@ function Body({
     .filter((g) => g.rows.length > 0);
   const visible = themes.filter((g) => !closed.has(g.theme)).flatMap((g) => g.rows);
   const tabStop = visible.find((r) => r.fact === active)?.fact ?? visible[0]?.fact ?? null;
+
+  // Ligne demandée par une autre vue (Données) : son thème déplié, puis le focus.
+  const store = useAppStore();
+  const target = useApp((x) => x.sheetTarget);
+  const [seenTarget, setSeenTarget] = useState<number | null>(null);
+  if (target !== null && target.nonce !== seenTarget) {
+    setSeenTarget(target.nonce);
+    const asked = sheet.rows.find((r) => r.fact === target.fact);
+    if (asked !== undefined) {
+      setActive(asked.fact);
+      if (closed.has(asked.theme)) setClosed(new Set([...closed].filter((x) => x !== asked.theme)));
+    }
+  }
+  useEffect(() => {
+    if (target === null) return;
+    // Sans ligne demandée, pas de focus : son infobulle couvrirait la fiche.
+    if (target.fact !== null) grid.current?.querySelector<HTMLElement>('.vsh-row[tabindex="0"]')?.focus();
+    if (store.getState().sheetTarget === target) store.setState({ sheetTarget: null });
+  }, [target, store]);
 
   const step = (e: KeyboardEvent<HTMLElement>): void => {
     if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
@@ -178,23 +207,33 @@ function Body({
           ))}
           <div role="grid" aria-label={t("sheet-title")} aria-readonly="true" className="vsh-grid" data-testid="sheet-body" ref={grid} onKeyDown={step}>
             <div role="row" className="vsh-cols">
-              <span role="columnheader" className="vsh-label">
-                {t("sheet-col-label")}
-              </span>
-              <span role="columnheader" className="vsh-value">
-                {t("sheet-col-value")}
-              </span>
-              {size === "wide" && (
-                <span role="columnheader" className="vsh-raw">
-                  {t("sheet-col-raw")}
+              <Tooltip content={t("sheet-col-label-tip")}>
+                <span role="columnheader" className="vsh-label">
+                  {t("sheet-col-label")}
                 </span>
+              </Tooltip>
+              <Tooltip content={t("sheet-col-value-tip")}>
+                <span role="columnheader" className="vsh-value">
+                  {t("sheet-col-value")}
+                </span>
+              </Tooltip>
+              {size === "wide" && (
+                <Tooltip content={t("sheet-col-raw-tip")}>
+                  <span role="columnheader" className="vsh-raw">
+                    {t("sheet-col-raw")}
+                  </span>
+                </Tooltip>
               )}
-              <span role="columnheader" className="vsh-verdict">
-                {size === "narrow" ? "" : t("sheet-col-verdict")}
-              </span>
-              <span role="columnheader" className="vsh-actions">
-                {size === "narrow" ? "" : t("sheet-col-actions")}
-              </span>
+              <Tooltip content={t("sheet-col-verdict-tip")}>
+                <span role="columnheader" className="vsh-verdict">
+                  {size === "narrow" ? "" : t("sheet-col-verdict")}
+                </span>
+              </Tooltip>
+              <Tooltip content={t("sheet-col-actions-tip")}>
+                <span role="columnheader" className="vsh-actions">
+                  {size === "narrow" ? "" : t("sheet-col-actions")}
+                </span>
+              </Tooltip>
             </div>
             <div className="vsh-scroll" role="presentation">
               {themes.map(({ theme, rows }) => {
@@ -265,7 +304,7 @@ function Body({
 }
 
 /** En-tête : vidéo, séquence et ‹ ›, règles DVB, résumé. */
-function SheetHead({ state, sheet, format }: { state: ReturnType<typeof useVideoSheet>; sheet: Sheet; format: SheetFormat }): JSX.Element {
+function SheetHead({ state, sheet, format }: { state: SheetState; sheet: Sheet; format: SheetFormat }): JSX.Element {
   const t = useT();
   const client = useClient();
   const store = useAppStore();

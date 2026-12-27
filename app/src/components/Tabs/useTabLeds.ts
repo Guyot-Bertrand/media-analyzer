@@ -1,6 +1,6 @@
 // LED des onglets Syntaxe et Transport de la session prête (voir `tabLed`) : état de la dernière
 // analyse de chaque genre lu par `analyses` et compteurs du rapport de chaque famille lus par
-// `report_counts` (Syntaxe : `syntax` ; Transport : `tr101290` et `transport`).
+// `report_counts` (Syntaxe : `syntax` et `video`, sa fiche ; Transport : `tr101290` et `transport`).
 //
 // Relectures (jamais à chaque image) : `analyses` quand l'état d'une tâche de la session change
 // (pas son avancement) et après une relecture de l'état (`resync`) ; les compteurs quand le moteur
@@ -14,7 +14,7 @@ import { tabLed, type LedTab } from "./tabLed";
 
 /** Genre d'analyse et familles du rapport de chaque onglet. */
 const SOURCES: Record<LedTab, { kind: AnalysisKind; families: FamilyName[] }> = {
-  syntax: { kind: "syntax", families: ["syntax"] },
+  syntax: { kind: "syntax", families: ["syntax", "video"] },
   transport: { kind: "tr101290", families: ["tr101290", "transport"] },
 };
 

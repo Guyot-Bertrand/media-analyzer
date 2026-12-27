@@ -1,6 +1,6 @@
-/* Vue Syntaxe (SyntaxView.dc.html) : barre d'outils de 36 px au moins, deux volets côte à côte
-   séparés d'un filet (en-tête de 30 px sur bg-2, en-têtes de colonnes de 22 px, lignes de 21 px),
-   vue hexadécimale en bas. Ligne sélectionnée sur bg-selected avec filet accent ; ligne en faute
+/* Vue Syntaxe (SyntaxView.dc.html) : barre d'outils de 36 px au moins, fiche à gauche et vue brute à
+   droite séparées d'un filet (en-tête de 30 px sur bg-2, en-têtes de colonnes de 22 px, deux volets
+   l'un sous l'autre, lignes de 21 px), vue hexadécimale en bas. Ligne sélectionnée sur bg-selected avec filet accent ; ligne en faute
    teintée de sa gravité ; correspondance de la recherche soulignée d'accent ; feuille non
    détaillée en italique. */
 .sx {
@@ -113,12 +113,6 @@
   flex: 1;
 }
 
-.sx-legend {
-  color: var(--text-3);
-  font-size: var(--fs-small);
-  white-space: nowrap;
-}
-
 .sx-check {
   display: flex;
   align-items: center;
@@ -144,7 +138,7 @@
   flex-direction: column;
 }
 
-.sx-panes {
+.sx-main {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -152,7 +146,13 @@
   background: var(--line);
 }
 
-.sx-pane {
+.sx-sheet {
+  flex: 1.25 1 0;
+  min-width: 0;
+  background: var(--bg-1);
+}
+
+.sx-raw {
   flex: 1 1 0;
   min-width: 0;
   display: flex;
@@ -160,8 +160,120 @@
   background: var(--bg-1);
 }
 
-.sx-pane-head {
+.sx-raw-head {
   height: 30px;
+  flex: none;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 0 12px;
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.sx-raw-head .sx-base {
+  padding: 1px;
+}
+
+.sx-raw-head .sx-base-b {
+  height: 20px;
+}
+
+.sx-panes {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sx-pane {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Paramètres actifs : à la hauteur de leurs lignes, la moitié de la vue au plus. */
+.sx-pane-params {
+  flex: 0 1 auto;
+  max-height: 50%;
+}
+
+.sx-pane-params .sx-scroller {
+  flex: 0 1 auto;
+}
+
+/* Écran bas : au moins trois lignes, au-delà de la moitié s'il le faut. */
+.sx-pane-params.sx-pane-many {
+  max-height: max(50%, 109px);
+}
+
+.sx-pane-params.sx-pane-many .sx-scroller {
+  min-height: 63px;
+}
+
+.sx-pane-au {
+  flex: 1 1 0;
+  border-top: 1px solid var(--line);
+}
+
+.sx-fold {
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px 0 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.sx-fold:hover {
+  background: var(--bg-hover);
+}
+
+.sx-message {
+  flex: none;
+  width: 20px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: auto;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background: var(--bg-1);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.sx-message:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.sx-said {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-2);
+}
+
+.sx-said-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.sx-pane-head {
+  height: 26px;
   flex: none;
   box-sizing: border-box;
   display: flex;
@@ -178,6 +290,8 @@
 }
 
 .sx-pane-sub {
+  flex: 1;
+  min-width: 0;
   color: var(--text-3);
   font-size: var(--fs-small);
   white-space: nowrap;
@@ -232,7 +346,7 @@
 }
 
 .sx-c-int {
-  flex: 0 1 210px;
+  flex: 0 1 30%;
   min-width: 0;
   display: flex;
   align-items: center;

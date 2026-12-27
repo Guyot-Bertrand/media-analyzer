@@ -1,6 +1,7 @@
-import type { Analyses, AnalysisKind, AnalysisStatus, ApiError, RunState, Session, StartAnalysisRequest } from "@contract";
+import type { Analyses, AnalysisKind, AnalysisStatus, AnalysisWait, ApiError, RunState, Session, StartAnalysisRequest } from "@contract";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
+import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { SYNTHETIC_VIDEO, syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
 import { syntheticTrJob } from "../../test/fixtures/syntheticTransport";
@@ -269,3 +270,24 @@ describe("analysis status line (Ruling 41)", () => {
   });
 });
 
+describe("reason given by the engine", () => {
+  test("each reason of the engine is said once and remote content is never blamed on the settings", async () => {
+    covers("UI.SHEET.01");
+    const waiting = (kind: AnalysisKind, wait: AnalysisWait): AnalysisStatus => ({ ...status(kind, null, false), wait });
+    const r = setupWith([waiting("tr101290", "software_decoding"), waiting("bitrate", "software_decoding"), waiting("syntax", "conformance_off")], { decode: "software" });
+    const text = plain((await screen.findByTestId("analysis-banner")).textContent);
+    expect(text.match(/Décodage logiciel/g)).toHaveLength(1);
+    expect(text).toContain("Contrôle de la vidéo : son lancement automatique est coupé (réglages).");
+    r.unmount();
+    setupWith([waiting("syntax", "remote_media")]);
+    expect(plain((await screen.findByTestId("analysis-banner")).textContent)).toContain("Contenu distant");
+  });
+
+  test("an indexing that stopped is said instead of analyses still to come", async () => {
+    covers("UI.SHEET.01");
+    const r = setupWith([status("syntax", null, null)]);
+    await screen.findByTestId("analysis-status");
+    act(() => r.store.setState({ index: { bytes_done: 1, bytes_total: 10, complete: false, cancelled: true } }));
+    expect(plain(screen.getByTestId("analysis-status").textContent)).toContain("l'indexation s'est arrêtée avant la fin");
+  });
+});

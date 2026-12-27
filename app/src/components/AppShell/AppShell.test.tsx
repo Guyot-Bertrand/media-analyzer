@@ -739,11 +739,11 @@ describe("view export", () => {
     expect(led("Transport")).toHaveAttribute("data-state", "run");
     expect(led("Vidéo")).toBeNull();
     expect(led("Débits")).toBeNull();
-    // Compteurs lus par famille : syntaxe seule, puis TR 101 290 et transport.
+    // Compteurs lus par famille : syntaxe et vidéo, puis TR 101 290 et transport.
     const filters = transport.calls
       .filter((c) => c.method === "report_counts")
       .map((c) => (c.request as ReportCountsRequest).filter?.families);
-    expect(filters).toContainEqual(["syntax"]);
+    expect(filters).toContainEqual(["syntax", "video"]);
     expect(filters).toContainEqual(["tr101290", "transport"]);
     // Un pas d'image ne relit rien.
     const reads = (): number => transport.calls.filter((c) => c.method === "report_counts" || c.method === "analyses").length;

@@ -148,8 +148,8 @@ test("hex option applies to the syntax view", async ({ app }) => {
   await page.getByRole("tab", { name: "Syntaxe" }).click();
   const view = page.getByTestId("syntax-view");
   await expect(view).toBeVisible();
-  // Arbres dépliés : éléments du SPS visibles.
-  await page.getByTestId("syntax-expand").click();
+  // Élément du SPS amené en vue par la recherche.
+  await page.getByTestId("syntax-search").fill("pic_width_in_mbs_minus1");
   const width = view
     .getByTestId("syntax-tree-params")
     .getByTestId("syntax-row")

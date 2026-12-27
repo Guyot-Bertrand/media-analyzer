@@ -10,6 +10,8 @@ import type {
   DownloadId,
   DownloadInfo,
   Event,
+  FactName,
+  FieldTarget,
   IndexInfo,
   JobId,
   JobInfo,
@@ -148,6 +150,26 @@ export interface SegmentsTarget {
 export interface BoxTarget {
   scope: BoxScopeRef;
   offset: number;
+  nonce: number;
+}
+
+/**
+ * Champ à montrer dans la vue brute de l'onglet Syntaxe (« Champ » de la fiche, UI.SHEET.02) : `field`
+ * de l'unité `kind` `id`, lu par le moteur à l'image `decodeIdx` de `video`. `nonce` change à chaque
+ * demande.
+ */
+export interface SyntaxTarget {
+  video: number;
+  decodeIdx: number;
+  kind: FieldTarget["kind"];
+  id: number;
+  field: string;
+  nonce: number;
+}
+
+/** Fiche demandée par une autre vue, à la ligne `fact` (`null` : la première). */
+export interface SheetTarget {
+  fact: FactName | null;
   nonce: number;
 }
 
@@ -342,6 +364,14 @@ export interface AppState {
   viewRequest: ViewRequest | null;
   /** Boîte à montrer dans l'onglet Boîtes ou dans le détail d'un segment, ou `null` ; propre à la session. */
   boxTarget: BoxTarget | null;
+  /** Champ à montrer dans la vue brute, jusqu'à ce qu'elle l'ait montré ou abandonné ; propre à la session. */
+  syntaxTarget: SyntaxTarget | null;
+  /** Ligne de la fiche à montrer, jusqu'à ce qu'elle le soit ; propre à la session. */
+  sheetTarget: SheetTarget | null;
+  /** Montre un champ dans la vue brute de l'onglet Syntaxe, ouverte si elle ne l'est pas. */
+  openSyntaxField(target: Omit<SyntaxTarget, "nonce">): void;
+  /** Montre la fiche de la vidéo (onglet Syntaxe), à la ligne `fact` s'il y en a une. */
+  openSheet(fact: FactName | null): void;
   /** Montre la ligne `row` de la liste `sub` de l'onglet Segments, et l'onglet. */
   showSegments(sub: SegmentsTarget["sub"], row: number): void;
   /**
@@ -464,6 +494,8 @@ function sessionReset(): Pick<
   | "insecureHosts"
   | "segmentsTarget"
   | "boxTarget"
+  | "syntaxTarget"
+  | "sheetTarget"
 > {
   return {
     index: null,
@@ -485,6 +517,8 @@ function sessionReset(): Pick<
     insecureHosts: [],
     segmentsTarget: null,
     boxTarget: null,
+    syntaxTarget: null,
+    sheetTarget: null,
   };
 }
 
@@ -633,6 +667,8 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
   let segmentsNonce = 0;
   /** Numéro des demandes de la vue Manifeste : de même, la vue reste montée d'une session à l'autre. */
   let manifestNonce = 0;
+  /** Numéro des demandes de l'onglet Syntaxe (champ, ligne de la fiche). */
+  let syntaxNonce = 0;
   /**
    * Demande d'analyse (`analyze_variant`, `analyze_rendition`) ou de reconstitution (`reconstruct`)
    * d'une variante ou d'un rendu.
@@ -700,6 +736,17 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
 
     showView(tab) {
       set((cur) => ({ viewRequest: { tab, nonce: (cur.viewRequest?.nonce ?? 0) + 1 } }));
+    },
+
+    openSyntaxField(target) {
+      set({ syntaxTarget: { ...target, nonce: ++syntaxNonce } });
+      if (!get().prefs.syntaxRaw) get().updatePrefs({ syntaxRaw: true });
+      get().showView("syntax");
+    },
+
+    openSheet(fact) {
+      set({ sheetTarget: { fact, nonce: ++syntaxNonce } });
+      get().showView("syntax");
     },
 
     setCurrent(presIdx, video) {

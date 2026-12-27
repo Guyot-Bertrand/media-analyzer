@@ -127,6 +127,17 @@ describe("sheet of a video", () => {
     expect(faults).toEqual([]);
   });
 
+  test("a row asked by another view is shown in its folded theme and focused", async () => {
+    covers("UI.SHEET.02");
+    const { store } = await show(engine(sheetHdr10));
+    const theme = row("profile").closest('[role="rowgroup"]') as HTMLElement;
+    fireEvent.click(within(theme).getByTestId("sheet-theme"));
+    expect(screen.queryByTestId("sheet-row-profile")).toBeNull();
+    act(() => store.getState().openSheet("profile"));
+    expect(row("profile")).toHaveFocus();
+    expect(store.getState().sheetTarget).toBeNull();
+  });
+
   test("raw value in its column when there is room", async () => {
     covers("UI.SHEET.03");
     await show(engine(sheetLevelRate));

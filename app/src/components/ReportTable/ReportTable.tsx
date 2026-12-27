@@ -51,6 +51,7 @@ import { shortBoxPath } from "../BoxTree/boxes";
 import { formatHex } from "../../format/pid";
 import type { StructureNode } from "@contract";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { CheckNotice, NoMessage } from "./CheckNotice";
 import { expandable, groupKey, layoutOf, scrollTopFor, windowFor } from "./pages";
 import { useReportRows, type Segment, type WantedRows } from "./useReportRows";
 import { useReveal } from "./useReveal";
@@ -659,6 +660,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
     // « aucun message ». Le moteur les compte sans leur gravité : sous un filtre de gravité, elles ne
     // sont dites qu'en complément.
     const mutedOnly = counts.muted;
+    const none = mutedOnly === 0 && !filtered && !running;
     const [title, text2, led]: [string, string, LedState] =
       mutedOnly > 0 && severities.length > 0
         ? [t("report-empty-filtered"), t("report-empty-filtered-muted-body", { n: mutedOnly, count: n(mutedOnly) }), "info"]
@@ -671,7 +673,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
             : [t("report-empty"), t("report-empty-body"), "ok"];
     body = (
       <div className="rp-empty" data-testid="report-empty">
-        <EmptyState led={led} title={title} body={text2} live="status" />
+        {none ? <NoMessage /> : <EmptyState led={led} title={title} body={text2} live="status" />}
       </div>
     );
   } else {
@@ -884,6 +886,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
           </Tooltip>
         </div>
       )}
+      {session !== null && <CheckNotice />}
       <datalist id={`${baseId}-subs`}>
         {[...subFamilies].sort().map((s) => (
           <option key={s} value={s} />

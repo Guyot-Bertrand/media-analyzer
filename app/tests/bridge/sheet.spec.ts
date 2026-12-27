@@ -1,0 +1,104 @@
+// Onglet Syntaxe sur le pont (vrai moteur, corpus généré) : fiche en vue principale, vue brute, liens et
+// résumé de la barre d'état, à 1366 × 768 et 1920 × 1080. `MA_SHOTS_DIR` : y poser les captures.
+import { join } from "node:path";
+import type { Page } from "@playwright/test";
+import { covers } from "../../src/test/covers";
+import { bridgePerFile, expect, test } from "./fixtures";
+
+bridgePerFile({ settings: '[analysis]\nlaunch = "on_demand"\n' });
+
+const plain = (s: string | null): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
+
+async function shot(page: Page, name: string): Promise<void> {
+  const dir = process.env["MA_SHOTS_DIR"];
+  if (dir !== undefined && dir !== "") await page.screenshot({ path: join(dir, `${name}.png`) });
+}
+
+/** Éléments visibles dont le texte est coupé, ou qui sortent de la fiche par la droite. */
+function clipped(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const sheet = document.querySelector<HTMLElement>('[data-testid="video-sheet"]');
+    if (sheet === null) return ["fiche absente"];
+    const right = sheet.getBoundingClientRect().right;
+    const out: string[] = [];
+    for (const row of sheet.querySelectorAll<HTMLElement>(".vsh-row")) {
+      const value = row.querySelector<HTMLElement>('[data-testid="sheet-value"]');
+      const mark = row.querySelector<HTMLElement>(".vsh-verdict");
+      if (value === null || value.textContent === "" || value.scrollWidth > value.clientWidth + 1) out.push(`${row.dataset["testid"]} : valeur`);
+      if (mark === null || mark.getBoundingClientRect().width < 10 || mark.getBoundingClientRect().right > right) out.push(`${row.dataset["testid"]} : verdict`);
+    }
+    return out;
+  });
+}
+
+for (const [width, height] of [
+  [1366, 768],
+  [1920, 1080],
+] as const) {
+  test.describe(`${width} × ${height}`, () => {
+    test.use({ viewport: { width, height } });
+
+    test("the sheet waits with its reason everywhere then launches and links to the report and the raw view", async ({ app }) => {
+      covers("UI.SHEET.01", "UI.SHEET.02", "UI.CONF.STATUS.01");
+      const { page } = app;
+      await app.openFile("h264_level_rate.ts");
+      // Rapport replié d'office sur un écran de portable.
+      if (width < 1500) await page.getByTestId("rail-report").getByRole("button").click();
+      // Pas contrôlé : dit dans la barre d'état, le rapport et la fiche, avec de quoi lancer.
+      const status = page.getByTestId("status-conformance");
+      await expect(status).toContainText("pas contrôlée");
+      expect(plain(await status.getAttribute("data-tip"))).toContain("À la demande");
+      await expect(page.getByTestId("report-check")).toContainText("Contrôle pas lancé");
+      await status.click();
+      await expect(page.getByTestId("sheet-banner")).toContainText("Contrôle pas lancé");
+      await expect(page.getByTestId("syntax-raw")).toBeVisible();
+      await expect(page.getByTestId("sheet-row-level")).toBeVisible();
+      expect(await clipped(page)).toEqual([]);
+      await shot(page, `attente-${width}`);
+
+      await page.getByTestId("report-check-launch").click();
+      await expect(page.getByTestId("sheet-banner")).toHaveCount(0, { timeout: 60_000 });
+      await expect(page.getByTestId("report-check")).toHaveCount(0);
+      await expect(status).toContainText(/\d+ erreur/);
+
+      // Les nombres sont ceux du rapport pour cette vidéo.
+      await page.getByTestId("report-family").selectOption("video");
+      await expect(page.locator('[data-testid="report-row"][data-msg*="level"]').first()).toBeVisible();
+      const chip = async (name: string): Promise<number> => Number(await page.getByTestId(`report-chip-${name}`).locator(".rp-chip-n").textContent());
+      await expect
+        .poll(async () => (plain(await status.textContent()).match(/\d+/g) ?? []).map(Number))
+        .toEqual([await chip("error"), await chip("warning")]);
+
+      // « Message », malgré un filtre qui le cache.
+      await page.getByTestId("report-family").selectOption("tr101290");
+      const level = page.getByTestId("sheet-row-level");
+      await level.focus();
+      await page.keyboard.press("Control+Enter");
+      await expect(page.locator('[data-testid="report-row"][aria-selected="true"]')).toHaveAttribute("data-msg", /level/);
+
+      // « Champ » au clavier, vue brute fermée.
+      await page.getByTestId("syntax-raw-toggle").click();
+      await expect(page.getByTestId("syntax-raw")).toHaveCount(0);
+      await page.getByTestId("sheet-row-profile").focus();
+      await page.keyboard.press("Enter");
+      const picked = page.getByTestId("syntax-tree-params").locator('[aria-selected="true"]');
+      await expect(picked).toHaveAttribute("data-name", "profile_idc");
+      await expect(page.getByTestId("syntax-tree-params")).toBeFocused();
+      expect(await clipped(page)).toEqual([]);
+      await shot(page, `controle-${width}`);
+    });
+
+    test("both themes keep every value and mark with the raw view open", async ({ app }) => {
+      covers("UI.SHEET.01");
+      const { page } = app;
+      await app.openFile("hevc_hdr10.ts");
+      await page.getByTestId("status-conformance").click();
+      await expect(page.getByTestId("sheet-row-profile")).toBeVisible();
+      for (const theme of ["dark", "light"]) {
+        await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+        expect(await clipped(page)).toEqual([]);
+        await shot(page, `hdr10-${theme}-${width}`);
+      }
+    });
+  });
+}

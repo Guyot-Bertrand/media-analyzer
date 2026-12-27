@@ -1,5 +1,4 @@
-// Arbre d'une moitié de la vue Syntaxe (SyntaxView.dc.html) : en-tête du volet, en-têtes des
-// colonnes (élément, valeur, longueur et offset en bits, interprétation), lignes virtualisées
+// Arbre d'une moitié de la vue Syntaxe (SyntaxView.dc.html) : en-tête du volet (repliable), lignes virtualisées
 // (`windowFor`) d'un `treegrid` à un seul arrêt de tabulation (`aria-activedescendant`), ligne
 // active décrite au clavier. Le rendu d'une ligne (textes, infobulle) vient de la vue.
 import { useViewport } from "../../hooks/useViewport";
@@ -43,8 +42,11 @@ export function SyntaxPane({
   selectedKey,
   matches,
   busy,
+  folded = null,
+  onFold,
   onActivate,
   onToggle,
+  onMessage,
 }: {
   pane: PaneId;
   title: string;
@@ -61,9 +63,14 @@ export function SyntaxPane({
   selectedKey: string | null;
   matches: ReadonlySet<string>;
   busy: boolean;
+  /** Section repliable : repliée ou non ; `null` : toujours ouverte. */
+  folded?: boolean | null;
+  onFold?: () => void;
   /** Ligne rendue active (clic ou clavier) : elle devient l'élément sélectionné. */
   onActivate: (row: SyntaxRow) => void;
   onToggle: (row: SyntaxRow, open: boolean) => void;
+  /** Mène au message du rapport d'une ligne en faute (Ctrl+Entrée, bouton de la ligne). */
+  onMessage: (row: SyntaxRow) => void;
 }): JSX.Element {
   const t = useT();
   const baseId = useId();
@@ -91,7 +98,7 @@ export function SyntaxPane({
     if (el.scrollTop !== st) el.scrollTop = st;
     setScrollTop(st);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- seulement quand la ligne active change
-  }, [activeKey, active, viewport]);
+  }, [activeKey, active, viewport, scroller]);
 
   const go = (i: number): void => {
     const row = rows[Math.max(0, Math.min(count - 1, i))];
@@ -102,6 +109,11 @@ export function SyntaxPane({
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     const row = rows[active];
     if (row === undefined) return;
+    if (e.key === "Enter" && e.ctrlKey) {
+      e.preventDefault();
+      if (hasMessage(row)) onMessage(row);
+      return;
+    }
     switch (e.key) {
       case "ArrowDown":
         go(active + 1);
@@ -218,6 +230,26 @@ export function SyntaxPane({
           <span role="gridcell" className="sx-c-int" data-testid="syntax-int">
             {v.led !== null && <Led state={v.led} size={11} label={t(LED_LABEL_IDS[v.led])} />}
             <span className="sx-int-text">{v.interp}</span>
+            {hasMessage(row) && (
+              <Tooltip content={t("syntax-message-tip")} shortcut="Ctrl+Enter">
+                <button
+                  type="button"
+                  className="sx-message"
+                  data-testid="syntax-message"
+                  aria-label={t("syntax-message-tip")}
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onActivate(row);
+                    onMessage(row);
+                  }}
+                >
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M4 5h16v11H9l-5 4z" />
+                  </svg>
+                </button>
+              </Tooltip>
+            )}
           </span>
         </div>
       </Tooltip>,
@@ -225,56 +257,83 @@ export function SyntaxPane({
   }
 
   return (
-    <section className="sx-pane" aria-label={title} data-testid={`syntax-pane-${pane}`}>
+    <section className={`sx-pane sx-pane-${pane}${count > 3 ? " sx-pane-many" : ""}`} aria-label={title} data-testid={`syntax-pane-${pane}`}>
       <div className="sx-pane-head">
-        <span className="sx-pane-title">{title}</span>
+        {folded === null ? (
+          <span className="sx-pane-title">{title}</span>
+        ) : (
+          <Tooltip content={t(folded ? "syntax-params-unfold-tip" : "syntax-params-fold-tip")}>
+            <button type="button" className="sx-fold" data-testid={`syntax-${pane}-fold`} aria-expanded={!folded} onClick={onFold}>
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d={folded ? "M9 6l6 6-6 6" : "M6 9l6 6 6-6"} />
+              </svg>
+              <span className="sx-pane-title">{title}</span>
+            </button>
+          </Tooltip>
+        )}
         <span className="sx-pane-sub" data-testid={`syntax-sub-${pane}`} data-pres={pres} translate={subRaw ? "no" : undefined}>
           {sub}
         </span>
       </div>
-      <div className="sx-cols" aria-hidden="true">
-        <Tooltip content={t("syntax-col-el-tip")}>
-          <span className="sx-c-el">{t("syntax-col-el")}</span>
-        </Tooltip>
-        <Tooltip content={t("syntax-col-val-tip")}>
-          <span className="sx-c-val">{t("syntax-col-val")}</span>
-        </Tooltip>
-        <Tooltip content={t("syntax-col-len-tip")}>
-          <span className="sx-c-len">{t("syntax-col-len")}</span>
-        </Tooltip>
-        <Tooltip content={t("syntax-col-off-tip")}>
-          <span className="sx-c-off">{t("syntax-col-off")}</span>
-        </Tooltip>
-        <Tooltip content={t("syntax-col-int-tip")}>
-          <span className="sx-c-int">{t("syntax-col-int")}</span>
-        </Tooltip>
-      </div>
-      <Tooltip content={t("syntax-tree-tip")} hover={false}>
-        <div
-          ref={attach}
-          role="treegrid"
-          aria-label={title}
-          aria-activedescendant={active >= 0 ? domId(active) : undefined}
-          aria-busy={busy || undefined}
-          tabIndex={0}
-          className="sx-scroller"
-          data-testid={`syntax-tree-${pane}`}
-          onKeyDown={onKeyDown}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-          onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-        >
-          <div role="rowgroup" className="sx-sizer" style={{ height: win.height }}>
-            {visible}
+      {folded !== true && (
+        <>
+          <Tooltip content={t("syntax-tree-tip")} hover={false}>
+            <div
+              ref={attach}
+              role="treegrid"
+              aria-label={title}
+              aria-activedescendant={active >= 0 ? domId(active) : undefined}
+              aria-busy={busy || undefined}
+              tabIndex={0}
+              className="sx-scroller"
+              data-testid={`syntax-tree-${pane}`}
+              onKeyDown={onKeyDown}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+            >
+              <div role="rowgroup" className="sx-sizer" style={{ height: win.height }}>
+                {visible}
+              </div>
+            </div>
+          </Tooltip>
+          <div id={`${baseId}-desc`} className="sx-desc" data-testid={`syntax-active-desc-${pane}`} hidden={!focused}>
+            {activeRow === undefined ? "" : describe(view(activeRow))}
           </div>
-        </div>
-      </Tooltip>
-      <div id={`${baseId}-desc`} className="sx-desc" data-testid={`syntax-active-desc-${pane}`} hidden={!focused}>
-        {activeRow === undefined ? "" : describe(view(activeRow))}
-      </div>
-      {notes}
+          {notes}
+        </>
+      )}
     </section>
   );
+}
+
+/** En-têtes des colonnes des deux arbres. */
+export function SyntaxColumns(): JSX.Element {
+  const t = useT();
+  return (
+    <div className="sx-cols" aria-hidden="true">
+      <Tooltip content={t("syntax-col-el-tip")}>
+        <span className="sx-c-el">{t("syntax-col-el")}</span>
+      </Tooltip>
+      <Tooltip content={t("syntax-col-val-tip")}>
+        <span className="sx-c-val">{t("syntax-col-val")}</span>
+      </Tooltip>
+      <Tooltip content={t("syntax-col-len-tip")}>
+        <span className="sx-c-len">{t("syntax-col-len")}</span>
+      </Tooltip>
+      <Tooltip content={t("syntax-col-off-tip")}>
+        <span className="sx-c-off">{t("syntax-col-off")}</span>
+      </Tooltip>
+      <Tooltip content={t("syntax-col-int-tip")}>
+        <span className="sx-c-int">{t("syntax-col-int")}</span>
+      </Tooltip>
+    </div>
+  );
+}
+
+/** Ligne d'un élément en faute (l'en-tête d'une unité n'a pas de message à lui). */
+function hasMessage(row: SyntaxRow): boolean {
+  return row.node !== null && (row.unit.tree.nodes[row.node]?.fault ?? null) !== null;
 }
 
 /** Description de la ligne active (lecteur d'écran, focus clavier) : colonnes puis infobulle. */

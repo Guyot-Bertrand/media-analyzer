@@ -314,7 +314,7 @@ describe("syntax view", () => {
     const engine = syntheticSyntaxEngine({ frameError: { type: "unsupported", reason: "no_syntax" } });
     renderView(engine);
     expect(await screen.findByText("Syntaxe non disponible pour ce format de fichier.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Réessayer" })).toBeInTheDocument();
+    expect(within(screen.getByTestId("syntax-raw")).getByRole("button", { name: "Réessayer" })).toBeInTheDocument();
   });
 
   test("an evicted access unit is read again on retry with its syntax", async () => {
@@ -472,7 +472,7 @@ describe("syntax view", () => {
     engine.transport.on("syntax_frame", () => ({ type: "unsupported", reason: "no_syntax" }));
     act(() => store.setState({ current: { video: SYNTHETIC_VIDEO, presIdx: 13 } }));
     expect(await screen.findByText("Syntaxe non disponible pour ce format de fichier.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Réessayer" })).toBeInTheDocument();
+    expect(within(screen.getByTestId("syntax-raw")).getByRole("button", { name: "Réessayer" })).toBeInTheDocument();
     // Ni arbres de l'image 12 ni vue hexadécimale en chargement.
     expect(screen.queryByTestId("syntax-tree-au")).toBeNull();
     expect(screen.queryByTestId("hex-view")).toBeNull();

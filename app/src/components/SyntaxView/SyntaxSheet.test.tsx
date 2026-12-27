@@ -1,0 +1,281 @@
+// Onglet Syntaxe : la fiche en vue principale, la vue brute à droite, et leurs liens (« Champ »,
+// « Message ») vers l'arbre et vers le rapport.
+import type { ReportFilter, ReportRow, SyntaxFrame, VideoSequences, VideoSheet as Sheet } from "@contract";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AppState } from "../../store/app";
+import type { UiPrefs } from "../../store/prefs";
+import { covers } from "../../test/covers";
+import type { FakeTransport } from "../../test/fakeTransport";
+import { sheetLevelRate, sheetOnDemand } from "../../test/fixtures/engineSheets";
+import { SYNTHETIC_VIDEO, syntheticJob, syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
+import { syntheticReportRow } from "../../test/fixtures/syntheticReport";
+import { syntheticSyntaxEngine, syntheticSyntaxFrame } from "../../test/fixtures/syntheticSyntax";
+import { renderWithApp } from "../../test/render";
+import { ReportTable } from "../ReportTable/ReportTable";
+import { SheetProvider } from "../VideoSheet/SheetProvider";
+import { SyntaxView } from "./SyntaxView";
+
+const plain = (s: string | null | undefined): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
+
+const HEIGHTS: Record<string, number> = { "syntax-tree-params": 2_000, "syntax-tree-au": 2_000, "report-scroller": 400 };
+beforeEach(() => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1300);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return HEIGHTS[this.dataset["testid"] ?? ""] ?? 0;
+  });
+});
+afterEach(() => vi.restoreAllMocks());
+
+const TWO: VideoSequences = {
+  video: SYNTHETIC_VIDEO,
+  sequences: [
+    { index: 0, first: 0, last: 11 },
+    { index: 1, first: 12, last: 24 },
+  ],
+  truncated: false,
+};
+
+/** Fiche en erreur de niveau, son profil pris au SPS 0 de l'image `from`. */
+function sheet(from = 0, over: Partial<Sheet> = {}): Sheet {
+  const s = sheetLevelRate();
+  return {
+    ...s,
+    ...over,
+    rows: s.rows.map((r) =>
+      r.fact === "profile" ? { ...r, target: { decode_idx: from, kind: "sps" as const, id: 0, field: "profile_idc" } } : r,
+    ),
+  };
+}
+
+/** Rapport de 40 messages ; celui de rang 30 est le message de niveau de la fiche. */
+const REPORT: ReportRow[] = Array.from({ length: 40 }, (_, i) =>
+  i === 30
+    ? syntheticReportRow(30, { family: "video", sub_family: "level", pid: SYNTHETIC_VIDEO, description: { id: "vid-level-bitrate", params: [] } })
+    : syntheticReportRow(i, { severity: "warning" }),
+);
+const kept = (f: ReportFilter | undefined): ReportRow[] => REPORT.filter((r) => f?.severities === undefined || f.severities.length === 0 || f.severities.includes(r.severity));
+
+function engine(o: { sheet?: (sequence: number) => Sheet; frame?: (f: SyntaxFrame) => SyntaxFrame; ofFrame?: (decode: number) => ReportRow[] } = {}): FakeTransport {
+  const { transport } = syntheticSyntaxEngine();
+  const { frame } = o;
+  if (frame !== undefined) {
+    transport.on("syntax_frame", (r) => ({ type: "ready", session: r.session, value: frame(syntheticSyntaxFrame(r.decode_idx, r.video)) }));
+  }
+  return transport
+    .on("video_sequences", (r) => ({ type: "ready", session: r.session, value: TWO }))
+    .on("video_sheet", (r) => ({ type: "ready", session: r.session, value: { ...(o.sheet?.(r.sequence) ?? sheet()), sequence: r.sequence } }))
+    .on("report_counts", (r) => {
+      const rows = kept(r.filter);
+      const n = (s: string): number => rows.filter((x) => x.severity === s).length;
+      return { type: "ready", session: r.session, value: { errors: n("error"), warnings: n("warning"), infos: n("info"), muted: 0, runs: [0, 1] } };
+    })
+    .on("report_groups", (r) => ({ type: "ready", session: r.session, value: { groups: [], truncated: false, runs: [0, 1] } }))
+    .on("report_page", (r) => {
+      const rows = kept(r.filter);
+      const from = r.from;
+      const first = from.type === "row" ? from.row : from.type === "after" ? rows.findIndex((x) => x.seq > from.seq) : 0;
+      return { type: "ready", session: r.session, value: { rows: first < 0 ? [] : rows.slice(first, first + r.limit), total: rows.length, first_row: Math.max(0, first), runs: [0, 1] } };
+    })
+    .on("report_of_frame", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { video: r.video, decode_idx: r.decode_idx, rows: o.ofFrame?.(r.decode_idx) ?? [], more: false },
+    }));
+}
+
+function show(transport = engine(), o: { state?: Partial<AppState>; prefs?: Partial<UiPrefs>; report?: boolean } = {}) {
+  const session = syntheticReadySession(1);
+  return renderWithApp(
+    <SheetProvider>
+      <SyntaxView />
+      {o.report === true && <ReportTable />}
+    </SheetProvider>,
+    {
+      transport,
+      ...(o.prefs === undefined ? {} : { prefs: o.prefs }),
+      state: {
+        sessionId: 1,
+        session,
+        index: { bytes_done: 10, bytes_total: 10, complete: true, cancelled: false },
+        selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
+        current: { video: SYNTHETIC_VIDEO, presIdx: 3 },
+        published: [{ video: SYNTHETIC_VIDEO, published: 25 }],
+        settings: syntheticSettings(),
+        ...o.state,
+      },
+    },
+  );
+}
+
+const sheetRow = (fact: string): Promise<HTMLElement> => screen.findByTestId(`sheet-row-${fact}`);
+const selected = (p: "params" | "au"): string[] =>
+  within(screen.getByTestId(`syntax-tree-${p}`))
+    .queryAllByTestId("syntax-row")
+    .filter((r) => r.getAttribute("aria-selected") === "true")
+    .map((r) => plain(within(r).getByTestId("syntax-el").textContent));
+
+describe("syntax tab with the sheet", () => {
+  test("field_from_p_picture_opens_active_params", async () => {
+    covers("UI.SHEET.02");
+    // Image 3 (P), vue brute fermée.
+    const { store } = show(engine(), { prefs: { syntaxRaw: false } });
+    fireEvent.click(within(await sheetRow("profile")).getByTestId("sheet-field"));
+    await waitFor(() => expect(selected("params")).toEqual(["profile_idc"]));
+    expect(store.getState().prefs.syntaxRaw).toBe(true);
+    // Le jeu est en vigueur pour l'image courante : elle n'a pas bougé.
+    expect(store.getState().current?.presIdx).toBe(3);
+    expect(store.getState().syntaxTarget).toBeNull();
+    expect(screen.getByTestId("syntax-tree-params")).toHaveFocus();
+  });
+
+  test("a folded active params section opens for its field", async () => {
+    covers("UI.SHEET.02");
+    show();
+    fireEvent.click(await screen.findByTestId("syntax-params-fold"));
+    expect(screen.queryByTestId("syntax-tree-params")).toBeNull();
+    fireEvent.keyDown(await sheetRow("profile"), { key: "Enter" });
+    await waitFor(() => expect(selected("params")).toEqual(["profile_idc"]));
+  });
+
+  test("a field out of the current picture goes to its picture", async () => {
+    covers("UI.SHEET.02");
+    // Jeu en vigueur seulement à partir de l'image 12.
+    const t = engine({ sheet: () => sheet(12), frame: (f) => (f.decode_idx < 12 ? { ...f, active: [] } : f) });
+    t.on("frame_data", (r) => ({ type: "ready", session: r.session, value: { video: r.video, entry: { pres_idx: r.decode_idx } } as never }));
+    const { store } = show(t);
+    fireEvent.click(within(await sheetRow("profile")).getByTestId("sheet-field"));
+    await waitFor(() => expect(store.getState().current?.presIdx).toBe(12));
+    await waitFor(() => expect(selected("params")).toEqual(["profile_idc"]));
+  });
+
+  test("a field missing from its picture is said", async () => {
+    covers("UI.SHEET.02");
+    const t = engine({ sheet: () => sheet(3), frame: (f) => ({ ...f, active: [] }) });
+    const { store } = show(t);
+    fireEvent.click(within(await sheetRow("profile")).getByTestId("sheet-field"));
+    expect(plain((await screen.findByTestId("syntax-link-note")).textContent)).toContain("« profile_idc »");
+    expect(store.getState().current?.presIdx).toBe(3);
+  });
+
+  test("message_revealed_despite_filter", async () => {
+    covers("UI.SHEET.02");
+    const s = sheet();
+    const level = { ...s, rows: s.rows.map((r) => (r.fact === "level" ? { ...r, first_message: 30 } : r)) };
+    show(engine({ sheet: () => level }), { report: true });
+    // Filtré sur les avertissements : l'erreur de niveau est cachée.
+    fireEvent.click(await screen.findByTestId("report-group"));
+    fireEvent.click(screen.getByTestId("report-chip-warning"));
+    await waitFor(() => expect(plain(screen.getByTestId("report-total").textContent)).toContain("39"));
+    const row = await sheetRow("level");
+    row.focus();
+    fireEvent.keyDown(row, { key: "Enter", ctrlKey: true });
+    await waitFor(() => {
+      const on = screen.getAllByTestId("report-row").filter((r) => r.getAttribute("aria-selected") === "true");
+      expect(on.map((r) => r.dataset["seq"])).toEqual(["30"]);
+    });
+    expect(screen.getByTestId("report-chip-warning")).toHaveAttribute("aria-pressed", "false");
+  });
+
+  test("a message gone from the report is said", async () => {
+    covers("UI.SHEET.02");
+    const s = sheet();
+    show(engine({ sheet: () => ({ ...s, rows: s.rows.map((r) => (r.fact === "level" ? { ...r, first_message: 99 } : r)) }) }));
+    fireEvent.click(within(await sheetRow("level")).getByTestId("sheet-message"));
+    expect(plain((await screen.findByTestId("syntax-link-note")).textContent)).toContain("n'est plus dans le rapport");
+  });
+
+  test("sequence_follows_current_picture", async () => {
+    covers("UI.SHEET.01");
+    const { store } = show();
+    await waitFor(() => expect(plain(screen.getByTestId("sheet-sequence").textContent)).toContain("1 / 2"));
+    act(() => store.getState().setCurrent(12));
+    await waitFor(() => expect(plain(screen.getByTestId("sheet-sequence").textContent)).toContain("2 / 2"));
+  });
+
+  test("raw and hexadecimal toggles are remembered", async () => {
+    covers("UI.SHEET.01");
+    const { store } = show();
+    await screen.findByTestId("syntax-tree-au");
+    fireEvent.click(screen.getByTestId("syntax-raw-toggle"));
+    expect(screen.queryByTestId("syntax-tree-au")).toBeNull();
+    expect(await sheetRow("profile")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("syntax-hex-toggle"));
+    expect(store.getState().prefs).toMatchObject({ syntaxRaw: false, syntaxHexPanel: false });
+    fireEvent.keyDown(document.body, { key: "b", ctrlKey: true });
+    expect(await screen.findByTestId("syntax-tree-au")).toBeInTheDocument();
+    // Déc. / Hex. dans l'en-tête de la vue brute.
+    expect(within(screen.getByTestId("syntax-raw")).getByTestId("syntax-base-hex")).toBeInTheDocument();
+  });
+
+  test("a search opens the raw view", async () => {
+    covers("UI.SHEET.01");
+    show(engine(), { prefs: { syntaxRaw: false } });
+    await sheetRow("profile");
+    await waitFor(() => {
+      fireEvent.change(screen.getByTestId("syntax-search"), { target: { value: "" } });
+      fireEvent.change(screen.getByTestId("syntax-search"), { target: { value: "level_idc" } });
+      expect(selected("params")).toEqual(["level_idc"]);
+    });
+  });
+
+  test("the sheet stays when the picture cannot be read", async () => {
+    covers("UI.SHEET.01");
+    const t = engine();
+    t.on("syntax_frame", () => ({ type: "internal", message: { id: "err-internal-x", params: [] } }));
+    show(t);
+    expect(await sheetRow("profile")).toBeInTheDocument();
+    expect(await within(screen.getByTestId("syntax-raw")).findByRole("alert")).toBeInTheDocument();
+  });
+
+  test("a faulty raw row leads to its message with ctrl enter", async () => {
+    covers("UI.SHEET.02");
+    const fault = REPORT[30] as ReportRow;
+    const t = engine({ ofFrame: () => [{ ...fault, description: { id: "syn-h264-sps-reserved-zero", params: [] } }] });
+    const { store } = show(t);
+    fireEvent.change(await screen.findByTestId("syntax-search"), { target: { value: "reserved_zero_2bits" } });
+    await waitFor(() => expect(selected("params")).toEqual(["reserved_zero_2bits"]));
+    fireEvent.keyDown(screen.getByTestId("syntax-tree-params"), { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(store.getState().reportReveal?.seq).toBe(30));
+  });
+
+  test("a raw fault without message says why and offers the check", async () => {
+    covers("UI.SHEET.02");
+    const t = engine({ sheet: () => ({ ...sheet(), pass: { type: "off" }, wait: "on_demand" }) });
+    const asked: unknown[] = [];
+    t.on("start_analysis", (r) => {
+      asked.push(r.kinds);
+      return { session: r.session, value: { jobs: [7] } };
+    });
+    show(t);
+    fireEvent.change(await screen.findByTestId("syntax-search"), { target: { value: "reserved_zero_2bits" } });
+    await waitFor(() => expect(selected("params")).toEqual(["reserved_zero_2bits"]));
+    fireEvent.keyDown(screen.getByTestId("syntax-tree-params"), { key: "Enter", ctrlKey: true });
+    const note = await screen.findByTestId("syntax-link-note");
+    expect(plain(note.textContent)).toContain("Contrôle pas lancé : les analyses sont réglées sur « À la demande »");
+    fireEvent.click(within(note).getByRole("button", { name: "Lancer le contrôle" }));
+    await waitFor(() => expect(asked).toEqual([["syntax"]]));
+  });
+
+  test("the report says why the video is not checked and launches the check", async () => {
+    covers("UI.SHEET.01");
+    const t = engine({ sheet: () => sheetOnDemand() });
+    const asked: unknown[] = [];
+    t.on("start_analysis", (r) => {
+      asked.push(r.kinds);
+      return { session: r.session, value: { jobs: [7] } };
+    });
+    show(t, { report: true });
+    const note = await screen.findByTestId("report-check");
+    expect(plain(note.textContent)).toContain("Contrôle pas lancé : les analyses sont réglées sur « À la demande ».");
+    fireEvent.click(within(note).getByRole("button", { name: "Lancer le contrôle" }));
+    await waitFor(() => expect(asked).toEqual([["syntax"]]));
+  });
+
+  test("a finished check leaves the report without notice", async () => {
+    covers("UI.SHEET.01");
+    show(engine(), { report: true, state: { jobs: { 7: { ...syntheticJob(7, "done"), kind: "syntax_check" } } } });
+    await sheetRow("profile");
+    expect(screen.queryByTestId("report-check")).toBeNull();
+  });
+});

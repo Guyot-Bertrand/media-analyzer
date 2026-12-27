@@ -1,0 +1,101 @@
+// Résumé de conformité de la barre d'état (UI.CONF.STATUS.01).
+import type { AnalysisWait, FramesWindow, ReportCounts, VideoSheet as Sheet } from "@contract";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { describe, expect, test } from "vitest";
+import { covers } from "../../test/covers";
+import { FakeTransport } from "../../test/fakeTransport";
+import { SHEET_VIDEO, sheetLevelRate, sheetOnDemand } from "../../test/fixtures/engineSheets";
+import { syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
+import { renderWithApp } from "../../test/render";
+import { SheetProvider } from "../VideoSheet/SheetProvider";
+import { WAIT_TEXTS } from "../VideoSheet/SheetBanner";
+import { StatusBar } from "./StatusBar";
+
+const plain = (s: string | null | undefined): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
+
+/** Comptes du rapport filtré sur les règles vidéo de cette vidéo. */
+const REPORT: ReportCounts = { errors: 2, warnings: 1, infos: 0, muted: 0, runs: [0, 1] };
+
+function show(sheet: () => Sheet, empty = false) {
+  const transport = new FakeTransport()
+    .on("video_sequences", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { video: SHEET_VIDEO, sequences: empty ? [] : [{ index: 0, first: 0, last: 49 }], truncated: false },
+    }))
+    .on("video_sheet", (r) => ({ type: "ready", session: r.session, value: sheet() }))
+    .on("frames_window", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { video: r.video, published: 100, items: [{ pres_idx: r.pres_idx, decode_idx: r.pres_idx }] } as unknown as FramesWindow,
+    }));
+  const session = syntheticReadySession();
+  return renderWithApp(
+    <SheetProvider>
+      <StatusBar />
+    </SheetProvider>,
+    {
+      transport,
+      state: {
+        connection: "up",
+        session,
+        sessionId: 1,
+        index: { bytes_done: 10, bytes_total: 10, complete: true, cancelled: false },
+        published: [{ video: SHEET_VIDEO, published: 100 }],
+        current: { video: SHEET_VIDEO, presIdx: 0 },
+        selection: { video: SHEET_VIDEO, pid: SHEET_VIDEO },
+        settings: syntheticSettings(),
+      },
+    },
+  );
+}
+
+const item = (): Promise<HTMLElement> => screen.findByTestId("status-conformance");
+
+describe("conformance summary of the status bar", () => {
+  test("status_counts_equal_report", async () => {
+    covers("UI.CONF.STATUS.01");
+    const { store } = show(() => ({ ...sheetLevelRate(), errors: REPORT.errors, warnings: REPORT.warnings }));
+    const b = await item();
+    expect(plain(b.textContent)).toBe("Conformité vidéo : 2 erreurs · 1 avertissement");
+    expect(b.querySelector(".led")).toHaveAttribute("data-state", "err");
+    // Clic : la fiche, dans l'onglet Syntaxe.
+    fireEvent.click(b);
+    expect(store.getState().viewRequest?.tab).toBe("syntax");
+    expect(store.getState().sheetTarget).not.toBeNull();
+  });
+
+  test("status_says_running", async () => {
+    covers("UI.CONF.STATUS.01");
+    let sheet: Sheet = { ...sheetLevelRate(), pass: { type: "running", percent: 42 }, errors: 0, warnings: 0 };
+    const { transport } = show(() => sheet);
+    const b = await item();
+    expect(plain(b.textContent)).toBe("Conformité vidéo : contrôle en cours");
+    expect(b.querySelector(".led")).toHaveAttribute("data-state", "run");
+    sheet = { ...sheet, pass: { type: "done" } };
+    transport.emit({ type: "resync" });
+    await waitFor(async () => expect(plain((await item()).textContent)).toBe("Conformité vidéo : 0 erreur · 0 avertissement"));
+  });
+
+  test("a check that waits is never shown as clean and says why", async () => {
+    covers("UI.CONF.STATUS.01");
+    for (const wait of Object.keys(WAIT_TEXTS) as AnalysisWait[]) {
+      const view = show(() => ({ ...sheetOnDemand(), wait }));
+      const b = await item();
+      expect(plain(b.textContent), wait).toBe("Conformité vidéo : pas contrôlée");
+      const tip = plain(b.getAttribute("data-tip"));
+      expect(tip, wait).toMatch(/^(Contrôle|Aucun contrôle)/);
+      expect(tip.includes("« Lancer le contrôle »"), wait).toBe(WAIT_TEXTS[wait].launch);
+      view.unmount();
+    }
+  });
+
+  test("an interrupted check and unreadable parameters are said", async () => {
+    covers("UI.CONF.STATUS.01");
+    const view = show(() => ({ ...sheetLevelRate(), pass: { type: "cancelled", percent: 40 }, errors: 1, warnings: 0 }));
+    expect(plain((await item()).textContent)).toBe("Conformité vidéo : contrôle interrompu · 1 erreur · 0 avertissement");
+    view.unmount();
+    show(sheetLevelRate, true);
+    expect(plain((await item()).textContent)).toBe("Conformité vidéo : paramètres illisibles");
+  });
+});

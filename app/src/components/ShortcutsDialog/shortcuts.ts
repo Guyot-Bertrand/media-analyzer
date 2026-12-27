@@ -103,6 +103,7 @@ export function shortcutGroups(): ShortcutGroup[] {
         { labelId: "syntax-expand", keys: [SYNTAX_SHORTCUTS.expand] },
         { labelId: "syntax-collapse", keys: [SYNTAX_SHORTCUTS.collapse, SYNTAX_SHORTCUTS.collapseAlt] },
         { labelId: "syntax-hex", keys: [SYNTAX_SHORTCUTS.hex] },
+        { labelId: "syntax-raw", keys: [SYNTAX_SHORTCUTS.raw] },
       ],
     },
     {

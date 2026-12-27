@@ -33,6 +33,7 @@ import {
 import { urlParts } from "../OpenUrlDialog/url";
 import { isDash, mpdType } from "../StructureTree/dash";
 import { useOptionalSettingsFlow } from "../SettingsDialog/settingsFlow";
+import { ConformanceStatus } from "./ConformanceStatus";
 import { fileFormat } from "./fileFormat";
 import "./StatusBar.css";
 
@@ -549,6 +550,7 @@ export function StatusBar({
           onCancel={() => cancelJob(j.job)}
         />
       ))}
+      <ConformanceStatus />
       <div className="sb-spacer" />
       {file !== null && mode !== undefined && (
         <Tooltip content={t("status-decode-tip")}>

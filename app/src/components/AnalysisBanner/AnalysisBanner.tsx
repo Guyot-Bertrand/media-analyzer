@@ -16,7 +16,7 @@
 // seul : `analyses` n'en annonce aucune) n'a pas de place réservée ; tant que l'état n'est pas lu,
 // la place est gardée pour un TS (racine autre que `bmff`), pas pour un MP4.
 import { useSessionAction } from "../../hooks/useSessionAction";
-import type { AnalysisKind, AnalysisStatus } from "@contract";
+import type { AnalysisKind, AnalysisStatus, AnalysisWait } from "@contract";
 import { useEffect, useState, type JSX } from "react";
 import { asFailure } from "../../api/errors";
 import { useT } from "../../i18n/I18nProvider";
@@ -35,6 +35,30 @@ function reasonId(decode: string | undefined, hwDecode: string | undefined, laun
   return "analysis-banner-generic";
 }
 
+/**
+ * Raisons des genres proposés, telles que le moteur les donne (`AnalysisStatus.wait`), une fois chacune ; sans
+ * elles, celle que disent les réglages.
+ */
+function reasonIds(waits: readonly (AnalysisWait | null | undefined)[], decode: string | undefined, hwDecode: string | undefined, launch: string | undefined): string[] {
+  const ids = waits.map((wait) => {
+    switch (wait) {
+      case "remote_media":
+        return "analysis-banner-remote";
+      case "on_demand":
+        return "analysis-banner-on-demand";
+      case "software_decoding":
+        return hwDecode === "off" ? "analysis-banner-hw-off" : "analysis-banner-software";
+      case "conformance_off":
+        return "analysis-banner-conformance-off";
+      case "no_rule":
+        return "analysis-banner-no-rule";
+      default:
+        return reasonId(decode, hwDecode, launch);
+    }
+  });
+  return [...new Set(ids)];
+}
+
 type Translate = (id: string, args?: Record<string, string | number>) => string;
 
 /**
@@ -47,6 +71,7 @@ function statusText(
   closed: boolean,
   decode: string | undefined,
   policy: string | undefined,
+  indexStopped: boolean,
 ): string | null {
   if (!analyses.some((a) => a.available || a.current !== null)) return null;
   const list = (kinds: readonly AnalysisStatus[]): string =>
@@ -62,6 +87,8 @@ function statusText(
   else if (closed) return t("analysis-status-later");
   // Lancement automatique décidé, tâche pas encore connue : en cours de lancement.
   else if (analyses.some((a) => a.auto === true)) text = t("analysis-status-starting");
+  // Index incomplet : le moteur refuserait aussi une demande.
+  else if (indexStopped) return t("analysis-status-impossible");
   else return t("analysis-status-waiting");
   // Lancement automatique retenu par le moteur : d'office (réglages) ou d'après le décodage matériel.
   if (!analyses.some((a) => a.auto === true)) return text;
@@ -91,6 +118,9 @@ export function AnalysisBanner(): JSX.Element | null {
   });
   const hwDecode = useApp((s) => s.settings?.video.hw_decode);
   const policy = useApp((s) => s.settings?.analysis.launch);
+  const indexStopped = useApp(
+    (s) => s.index?.cancelled === true || Object.values(s.jobs).some((j) => j.session === s.sessionId && j.kind === "index" && (j.state === "failed" || j.state === "cancelled")),
+  );
   // Racine MP4 (connue dès la session prête) : pas de place réservée avant la lecture de l'état.
   const bmff = useApp((s) => s.session?.file?.root.type === "bmff");
 
@@ -142,7 +172,7 @@ export function AnalysisBanner(): JSX.Element | null {
   if (failed !== null && available === null) return reserved;
   const left = "kinds" in proposal && closed !== sessionId ? proposal.kinds : [];
   if (failed === null && left.length === 0) {
-    const text = "analyses" in proposal ? statusText(t, proposal.analyses, closed === sessionId, decode, policy) : null;
+    const text = "analyses" in proposal ? statusText(t, proposal.analyses, closed === sessionId, decode, policy, indexStopped) : null;
     if (text === null) return null;
     return (
       <div className="ab-slot" data-testid="analysis-slot">
@@ -169,7 +199,11 @@ export function AnalysisBanner(): JSX.Element | null {
       <Led state={failed === null ? "info" : "warn"} size={12} label={t(failed === null ? "led-info" : "led-warn")} />
       {failed === null ? (
         <span className="ab-text">
-          <span>{t(reasonId(decode, hwDecode, policy))}</span>{" "}
+          <span>
+            {reasonIds("analyses" in proposal ? proposal.analyses.filter((a) => left.includes(a.kind)).map((a) => a.wait) : [], decode, hwDecode, policy)
+              .map((id) => t(id))
+              .join(" ")}
+          </span>{" "}
           <span className="ab-kinds">{t("analysis-banner-kinds", { kinds: list })}</span>
         </span>
       ) : (
