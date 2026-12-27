@@ -194,6 +194,53 @@ mod tests {
         }
     }
 
+    /// Règles de timing : chaque cas se rend en entier dans les deux langues, piste comprise.
+    #[ma_trace::covers("RPT.HINT.01")]
+    #[test]
+    fn timing_rules_render_in_full() {
+        let text = |t: &str| ParamValue::Text(t.to_owned());
+        for lang in [Locale::Fr, Locale::En] {
+            let r = Renderer::new(lang);
+            for (id, name, cases) in [
+                ("tim-margin-low", "", ["", ""]),
+                ("tim-pts-before-dts", "", ["", ""]),
+                ("tim-dts-not-increasing", "change", ["same", "back"]),
+                ("tim-dts-without-pts", "", ["", ""]),
+                ("tim-dts-redundant", "", ["", ""]),
+                ("tim-pts-missing", "place", ["start", "break"]),
+                ("tim-cadence-drift", "side", ["late", "early"]),
+                ("tim-cadence-step", "side", ["late", "early"]),
+                ("tim-av-drift", "side", ["late", "early"]),
+                ("buf-late", "", ["", ""]),
+            ] {
+                for case in cases {
+                    for count in [1, 3] {
+                        let m = msg(
+                            id,
+                            vec![
+                                (name, text(case)),
+                                ("threshold", ParamValue::UInt(40)),
+                                ("worst", ParamValue::UInt(38)),
+                                ("frac", text("004")),
+                                ("picture", ParamValue::UInt(7)),
+                                ("count", ParamValue::UInt(count)),
+                                ("duration", ParamValue::UInt(80)),
+                                ("clause", text("§2")),
+                            ],
+                        );
+                        let t = r.render(&m);
+                        assert!(t != id && !t.contains(['{', '}']), "{id} : {t}");
+                        if id != "tim-pts-missing" {
+                            assert_eq!(t.contains("80 ms"), count > 1, "{id} : {t}");
+                        }
+                    }
+                }
+                let hint = format!("{id}-hint");
+                assert_ne!(r.render(&msg(&hint, vec![])), hint);
+            }
+        }
+    }
+
     /// Messages DASH avec tous leurs paramètres : `what` (`dash-adaptationset-mixed`) vaut
     /// `what`, les autres le texte `"x"`.
     fn dash_msg(id: &str, what: &str) -> MsgRef {

@@ -608,6 +608,11 @@ suffix = "-tip"
 file = "app/src/components/AppShell/AppShell.tsx"
 
 
+# Pistes de solution : la règle `<clé>` compose `<clé>-hint` (RPT.HINT.01).
+[[dynamic_suffixes]]
+suffix = "-hint"
+file = "crates/ma-timing/src/messages.rs"
+
 [[dynamic_prefixes]]
 prefix = "open-url-err-"
 file = "app/src/components/OpenUrlDialog/OpenUrlDialog.tsx"

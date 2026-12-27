@@ -1,6 +1,7 @@
 //! Timing d'un flux, sans lecture, ni base, ni texte : instants d'arrivée des octets d'un TS
 //! ([`ArrivalMap`]), tronçons ([`Segment`]), marge avant décodage ([`margin`]), écart à la cadence
-//! ([`CadenceGap`]), écart audio/vidéo ([`av_gap`]) et chiffres clés d'une courbe ([`Stats`]).
+//! ([`CadenceGap`]), écart audio/vidéo ([`av_gap`]), chiffres clés d'une courbe ([`Stats`]) et règles
+//! d'horodatage ([`TimingRules`]).
 //!
 //! Un instant d'arrivée est celui de H.222.0 §2.4.2 : interpolation linéaire entre les PCR, sans
 //! lissage ni plafond (au contraire de l'horloge de TR 101 290). Tout est calculé en entiers, sauf
@@ -11,6 +12,8 @@ mod av;
 mod axis;
 mod cadence;
 mod exact;
+pub mod messages;
+mod rules;
 mod segments;
 mod stats;
 
@@ -19,6 +22,10 @@ pub use av::{AudioCurve, AudioGap, AudioPoint, av_gap};
 pub use axis::{AxisTime, margin};
 pub use cadence::{CadenceGap, CadenceSource, MeanRate, Rational, cadence};
 pub use exact::to_ticks;
+pub use ma_core::{
+    At, Episode, EpisodeRule, EpisodeTracker, Episodes, MAX_EPISODES, Unjudged, UnjudgedWhy,
+};
+pub use rules::{AuTimes, Reading, TimingRules};
 pub use segments::{BreakCause, MAX_SEGMENTS, Segment};
 pub use stats::{Stats, StatsBuilder};
 

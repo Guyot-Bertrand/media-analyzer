@@ -4,11 +4,12 @@
 //! unités horodatées (`track`),
 //! interprétations des champs de syntaxe et code temporel (`syntax`), discontinuités déclarées
 //! d'une ressource segmentée (`discontinuities`), faits typés d'une vidéo ([`facts`]), métadonnées
-//! HDR et Dolby Vision ([`hdr`]), débit max sur une seconde ([`SlidingMax`]). Aucune dépendance,
-//! aucun `unsafe`, aucun texte en langue naturelle.
+//! HDR et Dolby Vision ([`hdr`]), débit max sur une seconde ([`SlidingMax`]), défauts regroupés en
+//! épisodes ([`EpisodeTracker`]). Aucune dépendance, aucun `unsafe`, aucun texte en langue naturelle.
 
 pub mod descriptors;
 mod discontinuities;
+mod episodes;
 pub mod facts;
 pub mod hdr;
 mod media;
@@ -23,6 +24,9 @@ mod track;
 mod userinfo;
 
 pub use discontinuities::{DiscCursor, Discontinuities};
+pub use episodes::{
+    At, Episode, EpisodeRule, EpisodeTracker, Episodes, MAX_EPISODES, Unjudged, UnjudgedWhy, Worst,
+};
 pub use media::{
     AuReadError, AuSource, Codec, FrameEntry, Leading, PictureType, PtsOrder, RapKind,
 };

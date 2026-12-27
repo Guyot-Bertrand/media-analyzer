@@ -1365,3 +1365,67 @@ vid-dvb-chroma-loc = { $reason ->
     }
    *[type] Chroma location of type { $top } (top field) and { $bottom } (bottom field): DVB recommends type { $advised }
 }. The receiver may shift colours slightly ({ $clause }, { $edition }).
+
+# Video timing and buffers (ma-timing); `-hint`: suggested fix
+tim-margin-low = Low margin before decoding: { $worst }.{ $frac } ms at its lowest, at picture { $picture } (decoding order, from 0), for a threshold of { $threshold } ms{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. No standard sets this threshold, but if the margin keeps falling, pictures will reach the decoder too late.
+tim-margin-low-hint = The multiplexer delay may be too short, or its bitrate too tight for this video. If the margin falls slowly, the encoder clock might not follow the multiplexer clock.
+tim-pts-before-dts = PTS lower than DTS: picture { $picture } (decoding order, from 0) should be displayed { $worst }.{ $frac } ms before it is decoded{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. The decoder cannot display it in time ({ $clause }).
+tim-pts-before-dts-hint = The offset between DTS and PTS may be too small for the B pictures of the stream. It might have to be increased in the encoder or the multiplexer.
+tim-dts-not-increasing = DTS not increasing: at picture { $picture } (decoding order, from 0), the decoding time (DTS, or PTS without a DTS) { $change ->
+    [same] is the same as that of the previous timed picture
+   *[back] goes back by { $worst }.{ $frac } ms from the previous timed picture
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. The decoder may skip pictures or resynchronise ({ $clause }).
+tim-dts-not-increasing-hint = A splice or an encoder restart may not be signalled as a discontinuity. If the stream has B pictures and no DTS at all, the multiplexer should probably write the DTS.
+tim-dts-without-pts = DTS announced without a PTS: PTS_DTS_flags = 01, a forbidden value{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. The decoder does not know when to display the picture ({ $clause }).
+tim-dts-without-pts-hint = The multiplexer may not have received the PTS of the picture, or the PES header might have been damaged before multiplexing.
+tim-dts-redundant = DTS present although it equals the PTS{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. It shall only be written when it differs ({ $clause }).
+tim-dts-redundant-hint = The multiplexer may always write both timestamps. A setting might be enough to write only the PTS when they are equal. Playback should not suffer.
+tim-pts-missing = PTS missing { $place ->
+    [start] on the first picture of the video
+   *[break] on the first picture after a decoding discontinuity
+}, where it is mandatory. The decoder does not know when to display it ({ $clause }).
+tim-pts-missing-hint = If the file is an extract or an edit, the cut may have been made between two timed pictures. Otherwise, the multiplexer might not time the picture that follows a splice.
+tim-cadence-drift = Frame rate drift: picture { $picture } (decoding order, from 0) is displayed { $worst }.{ $frac } ms too { $side ->
+    [late] late
+   *[early] early
+} compared with the reference frame rate, counted from the start of the section (threshold: { $threshold } ms){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}.
+tim-cadence-drift-hint = Pictures may have been repeated or lost before encoding, or the source clock might differ slightly from the announced frame rate. An undeclared variable frame rate would have the same effect.
+tim-cadence-step = PTS jump: picture { $picture } (decoding order, from 0) is displayed { $worst }.{ $frac } ms { $side ->
+    [late] later
+   *[early] earlier
+} than the frame rate implies after the picture displayed just before{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}.
+tim-cadence-step-hint = A picture may have been repeated or lost here, during capture, encoding or editing. A frame rate change would have the same effect.
+tim-av-drift = Gap between audio and video: at picture { $picture } (decoding order, from 0), the audio is { $worst }.{ $frac } ms { $side ->
+    [late] behind
+   *[early] ahead of
+} the video since the start of the section (threshold: { $threshold } ms){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. Each track is compared with its theoretical duration: this does not prove an audible offset.
+tim-av-drift-hint = Audio and video may not follow the same clock, or pictures or audio frames might be missing. Listening near the end of the file might confirm it.
+buf-late = Picture received too late: the last byte of picture { $picture } (decoding order, from 0) arrives { $worst }.{ $frac } ms after its decoding time (DTS, or PTS without a DTS){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. The decoder buffer (EB) does not hold the whole picture in time: it may be skipped or frozen ({ $clause }).
+buf-late-hint = The multiplexer delay may be too short, or the transport bitrate too low during a video bitrate peak. Increasing either, or reducing the peaks at encoding, might be enough.

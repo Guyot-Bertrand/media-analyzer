@@ -1381,3 +1381,67 @@ vid-dvb-chroma-loc = { $reason ->
     }
    *[type] Position de la chroma de type { $top } (trame supérieure) et { $bottom } (trame inférieure) : DVB recommande le type { $advised }
 }. Le récepteur peut décaler légèrement les couleurs ({ $clause }, { $edition }).
+
+# Timing et buffers vidéo (ma-timing) ; `-hint` : piste de solution
+tim-margin-low = Marge avant décodage faible : { $worst },{ $frac } ms au plus bas, à l'image { $picture } (ordre de décodage, à partir de 0), pour un seuil de { $threshold } ms{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Aucune norme ne fixe ce seuil, mais si la marge baisse encore, des images arriveront trop tard au décodeur.
+tim-margin-low-hint = Le délai du multiplexeur est peut-être trop court, ou son débit trop juste pour cette vidéo. Si la marge baisse lentement, l'horloge de l'encodeur pourrait ne pas suivre celle du multiplexeur.
+tim-pts-before-dts = PTS inférieur au DTS : l'image { $picture } (ordre de décodage, à partir de 0) devrait s'afficher { $worst },{ $frac } ms avant d'être décodée{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Le décodeur ne peut pas l'afficher à temps ({ $clause }).
+tim-pts-before-dts-hint = Le décalage entre DTS et PTS est peut-être trop petit pour les images B du flux. Il pourrait falloir l'augmenter dans l'encodeur ou le multiplexeur.
+tim-dts-not-increasing = DTS non croissant : à l'image { $picture } (ordre de décodage, à partir de 0), l'instant de décodage (DTS, ou PTS si le DTS est absent) { $change ->
+    [same] est le même que celui de l'image datée précédente
+   *[back] recule de { $worst },{ $frac } ms par rapport à l'image datée précédente
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Le décodeur peut sauter des images ou se resynchroniser ({ $clause }).
+tim-dts-not-increasing-hint = Un raccord ou un redémarrage de l'encodeur n'est peut-être pas signalé comme une discontinuité. Si le flux a des images B et aucun DTS, le multiplexeur devrait sans doute écrire les DTS.
+tim-dts-without-pts = DTS annoncé sans PTS : PTS_DTS_flags = 01, valeur interdite{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Le décodeur ne sait pas quand afficher l'image ({ $clause }).
+tim-dts-without-pts-hint = Le multiplexeur n'a peut-être pas reçu le PTS de l'image, ou l'en-tête PES pourrait avoir été abîmé avant la multiplexion.
+tim-dts-redundant = DTS présent alors qu'il est égal au PTS{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Il ne doit être écrit que s'il en diffère ({ $clause }).
+tim-dts-redundant-hint = Le multiplexeur écrit peut-être toujours les deux horodatages. Un réglage pourrait suffire pour n'écrire que le PTS quand ils sont égaux. La lecture ne devrait pas en souffrir.
+tim-pts-missing = PTS absent { $place ->
+    [start] de la première image de la vidéo
+   *[break] de la première image après une discontinuité de décodage
+}, où il est obligatoire. Le décodeur ne sait pas quand l'afficher ({ $clause }).
+tim-pts-missing-hint = Si le fichier est un extrait ou un montage, la coupe a peut-être été faite entre deux images datées. Sinon, le multiplexeur pourrait ne pas dater l'image qui suit un raccord.
+tim-cadence-drift = Écart à la cadence : l'image { $picture } (ordre de décodage, à partir de 0) s'affiche { $worst },{ $frac } ms trop { $side ->
+    [late] tard
+   *[early] tôt
+} par rapport à la cadence de référence, comptée depuis le début du tronçon (seuil : { $threshold } ms){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}.
+tim-cadence-drift-hint = Des images ont peut-être été répétées ou perdues avant l'encodage, ou l'horloge de la source pourrait différer un peu de la cadence annoncée. Une cadence variable non déclarée donnerait le même effet.
+tim-cadence-step = Saut de PTS : l'image { $picture } (ordre de décodage, à partir de 0) s'affiche { $worst },{ $frac } ms plus { $side ->
+    [late] tard
+   *[early] tôt
+} que la cadence ne le prévoit après l'image affichée juste avant{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}.
+tim-cadence-step-hint = Une image a peut-être été répétée ou perdue à cet endroit, à la capture, à l'encodage ou au montage. Un changement de cadence donnerait le même effet.
+tim-av-drift = Écart entre audio et vidéo : à l'image { $picture } (ordre de décodage, à partir de 0), l'audio a pris { $worst },{ $frac } ms { $side ->
+    [late] de retard
+   *[early] d'avance
+} sur la vidéo depuis le début du tronçon (seuil : { $threshold } ms){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Chaque piste est comparée à sa durée théorique : ce n'est pas la preuve d'un décalage audible.
+tim-av-drift-hint = L'audio et la vidéo ne suivent peut-être pas la même horloge, ou des images ou des trames audio pourraient manquer. Une écoute vers la fin du fichier pourrait le confirmer.
+buf-late = Image arrivée trop tard : le dernier octet de l'image { $picture } (ordre de décodage, à partir de 0) arrive { $worst },{ $frac } ms après son instant de décodage (DTS, ou PTS si le DTS est absent){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Le buffer du décodeur (EB) n'a pas l'image entière à temps : elle peut être sautée ou figée ({ $clause }).
+buf-late-hint = Le délai du multiplexeur est peut-être trop court, ou le débit du transport insuffisant pendant une pointe de débit de la vidéo. Augmenter l'un ou l'autre, ou réduire les pointes à l'encodage, pourrait suffire.
