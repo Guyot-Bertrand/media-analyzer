@@ -480,7 +480,10 @@
     - "Aller à une image d'une autre séquence change la fiche ; les flèches passent d'une séquence à l'autre."
     - "Les états sans vidéo, paramètres illisibles, passe en cours et passe annulée suivent les maquettes."
     - "À 1366 × 768, vue brute ouverte, aucune ligne ne perd sa valeur ni sa marque de verdict."
-    - "Fenêtre de moins de 900 px de haut : dans cet onglet, les octets et le rapport sont repliés au départ ; le choix de l'utilisateur l'emporte et est gardé ; « Champ » montre quand même les octets ; à 900 px et plus, rien ne change (décision du porteur, 2026-12-27)."
+    - "Fenêtre de moins de 900 px de haut : dans cet onglet, les octets et le rapport sont repliés tant que l'utilisateur ne les a pas lui-même ouverts ou fermés ; son choix l'emporte et est gardé ; à 900 px et plus, rien ne change (décision du porteur, 2026-12-27)."
+    - "Fenêtre de moins de 900 px de haut : « Champ » ouvre les octets repliés par défaut, sans en faire un choix ; il ne rouvre pas des octets que l'utilisateur a fermés."
+    - "Un choix ne vaut que pour son panneau : masquer ou redimensionner Structure n'enregistre rien pour le rapport."
+    - "Le rapport replié par défaut garde ses filtres, son regroupement, ses groupes dépliés et son défilement ; le focus qu'il avait passe à la vue."
   levels: [ui, e2e]
   source: "décision du porteur (maquettes, 2026-12-25) ; HANDOFF M8e"
   status: implemented

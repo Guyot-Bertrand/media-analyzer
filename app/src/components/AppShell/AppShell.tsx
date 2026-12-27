@@ -12,7 +12,7 @@
 // inactif, avec sa raison, sur la vue Vidéo (une image décodée n'a pas de contenu exportable).
 import { useAnyModal } from "../Dialog/modal";
 import type { ExportedView, SessionId, StructureNode } from "@contract";
-import { useCallback, useEffect, useRef, useState, type JSX, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import {
   Group,
   Panel,
@@ -61,7 +61,7 @@ import { manifestKept } from "../../store/app";
 import { ThumbnailBar, type NavActions } from "../ThumbnailBar/ThumbnailBar";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { VideoView } from "../VideoView/VideoView";
-import { NARROW_WIDTH, PANEL_IDS, afterUserResize, chosenSizes, layoutFor, shownHidden, shownLayout, type PanelId } from "./layout";
+import { NARROW_WIDTH, PANEL_IDS, afterUserResize, chosenSizes, hiddenNow, layoutFor, shownHidden, shownLayout, type PanelId } from "./layout";
 import { StreamHead } from "./StreamHead";
 import { fedByTransport, transportRunning } from "./exportPartial";
 import "./AppShell.css";
@@ -128,11 +128,14 @@ function Region({
   id,
   labelId,
   className,
+  folded = false,
   children,
 }: {
   id: string;
   labelId: string;
   className?: string;
+  /** Contenu gardé (filtres, défilement), ni vu ni atteint. */
+  folded?: boolean;
   children?: ReactNode;
 }): JSX.Element {
   const t = useT();
@@ -143,12 +146,17 @@ function Region({
         data-testid={id}
         aria-label={t(labelId)}
         tabIndex={0}
+        inert={folded}
+        style={folded ? FOLDED : undefined}
       >
         {children}
       </section>
     </Tooltip>
   );
 }
+
+/** Région repliée mais gardée : sa mise en page reste (`display: none` perdrait le défilement). */
+const FOLDED = { visibility: "hidden" } as const;
 
 /** Style de la rangée des panneaux (constante : même objet à chaque rendu). */
 const ROW_HEIGHT = { height: "auto" } as const;
@@ -289,6 +297,17 @@ function Shell(): JSX.Element {
 
   const low = useLow();
   const hidden: PanelHidden = shownHidden(prefs.hidden, activeTab, { narrow, low });
+  // Rapport déjà montré, puis replié par défaut (changement d'onglet, de taille) : gardé avec ses filtres,
+  // son défilement et sa sélection. Replié par l'utilisateur, ou jamais montré : démonté, il ne lit rien.
+  const [reportSeen, setReportSeen] = useState(false);
+  if (!hidden.report && !reportSeen) setReportSeen(true);
+  const reportKept = hidden.report && reportSeen && prefs.hidden?.report !== true;
+  const viewRef = useRef<HTMLDivElement | null>(null);
+  const reportRef = useRef<HTMLDivElement | null>(null);
+  // Le focus que le rapport gardé avait passe à la vue.
+  useLayoutEffect(() => {
+    if (reportKept && reportRef.current?.contains(document.activeElement) === true) viewRef.current?.focus();
+  }, [reportKept]);
   const layouts = layoutFor(shownLayout(prefs.layout, narrow), hidden);
   const hGroup = useGroupRef();
   const vGroup = useGroupRef();
@@ -309,7 +328,7 @@ function Shell(): JSX.Element {
   }, [vGroup, reportSize]);
 
   const togglePanel = (id: PanelId): void => {
-    updatePrefs({ hidden: { ...hidden, [id]: !hidden[id] } });
+    updatePrefs({ hidden: { ...prefs.hidden, [id]: !hidden[id] } });
   };
   const onUserLayout = (ids: PanelId[]) => (layout: Layout, meta: LayoutChangedMeta) => {
     if (!meta.isUserInteraction) return;
@@ -319,7 +338,7 @@ function Shell(): JSX.Element {
       if (size !== undefined) sizes[id] = size;
     }
     const { prefs: p } = store.getState();
-    updatePrefs(afterUserResize(p.layout, p.hidden ?? hidden, chosenSizes(p.layout, sizes, narrow)));
+    updatePrefs(afterUserResize(p.layout, p.hidden, hiddenNow(p.hidden, activeTab), chosenSizes(p.layout, sizes, narrow)));
   };
 
   // Export : l'état des vues (image courante, filtre, fenêtre) est lu au choix de l'entrée, jamais
@@ -490,6 +509,7 @@ function Shell(): JSX.Element {
                     {ready && <AnalysisBanner />}
                     <Tooltip content={t("region-view-tip")} hover={false}>
                       <div
+                        ref={viewRef}
                         role="tabpanel"
                         id={activeTab === null ? undefined : `${tabDomId(activeTab)}-panel`}
                         aria-labelledby={activeTab === null ? undefined : tabDomId(activeTab)}
@@ -540,10 +560,12 @@ function Shell(): JSX.Element {
           </Panel>
           <PanelSeparator />
           <Panel id="report" className="shell-panel">
-            {!hidden.report && (
-              <Region id="panel-report" labelId="region-report">
-                <ReportTable onHide={() => togglePanel("report")} ott={reportOtt} />
-              </Region>
+            {(!hidden.report || reportKept) && (
+              <div ref={reportRef} className="report-slot">
+                <Region id="panel-report" labelId="region-report" folded={reportKept}>
+                  <ReportTable onHide={() => togglePanel("report")} ott={reportOtt} />
+                </Region>
+              </div>
             )}
           </Panel>
         </Group>

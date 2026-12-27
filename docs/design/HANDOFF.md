@@ -278,7 +278,7 @@ Données d'exemple :
 - **DVB** : désactivé par défaut ; sans objet hors TS ; une règle DVB non activée donne « sans objet », jamais « conforme ».
 - **Vue brute ouverte** : la fiche passe en mode compact (actions en icônes) ; en 1366 × 768 elle devient étroite (verdict réduit à sa marque). « Champ » ouvre la vue brute si elle est fermée.
 - **Portable 1366 × 768** : fiche compacte (libellés plus courts, actions en icônes, valeur brute au survol).
-- **Fenêtre basse (moins de 900 px de haut)** : dans l'onglet Syntaxe, octets et rapport repliés au départ (porteur, 2026-12-27). Défaut seulement : le choix de l'utilisateur l'emporte ; « Champ » ouvre les octets.
+- **Fenêtre basse (moins de 900 px de haut)** : dans l'onglet Syntaxe, octets et rapport repliés au départ (porteur, 2026-12-27). Défaut seulement, jamais enregistré : le choix de l'utilisateur, un par panneau, l'emporte. « Champ » ouvre les octets repliés par défaut, pas ceux que l'utilisateur a fermés. Le rapport replié par défaut garde ses filtres et son défilement.
 
 ### Tokens ajoutés (`tokens.css`)
 

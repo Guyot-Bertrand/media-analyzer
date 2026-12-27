@@ -106,6 +106,8 @@ for (const [width, height] of [
       const picked = page.getByTestId("syntax-tree-params").locator('[aria-selected="true"]');
       await expect(picked).toHaveAttribute("data-name", "profile_idc");
       await expect(page.getByTestId("syntax-tree-params")).toBeFocused();
+      // Ses octets sont montrés, repliés par défaut (768 px de haut) ou non.
+      await expect(page.locator('[data-testid="hex-byte"][data-selected="true"]').first()).toBeVisible();
       // La vue brute vient de s'ouvrir : la fiche se remet en page à l'image suivante.
       await expect.poll(() => clipped(page)).toEqual([]);
       await shot(page, `controle-${width}`);
@@ -119,8 +121,15 @@ for (const [width, height] of [
       await expect(page.getByTestId("sheet-row-level")).toBeVisible();
       const cut: string[] = [];
       let seen = 0;
+      // Octets fermés au départ sous 900 px de haut : ouverts d'abord, pour voir les trois états partout.
+      const hex = page.getByTestId("syntax-hex-toggle");
+      await expect(hex).toHaveAttribute("aria-pressed", String(height >= 900));
+      if (height < 900) await hex.click();
       for (const closed of [null, "syntax-raw-toggle", "syntax-hex-toggle"]) {
-        if (closed !== null) await page.getByTestId(closed).click();
+        if (closed !== null) {
+          await page.getByTestId(closed).click();
+          await expect(page.getByTestId(closed)).toHaveAttribute("aria-pressed", "false");
+        }
         for (const row of await page.locator(".vsh-row").all()) {
           await row.focus();
           const tip = page.getByRole("tooltip");
@@ -153,3 +162,42 @@ for (const [width, height] of [
     });
   });
 }
+
+test.describe("1920 × 880", () => {
+  test.use({ viewport: { width: 1920, height: 880 } });
+
+  test("the report folded by the syntax tab comes back as it was left", async ({ app }) => {
+    covers("UI.SHEET.01", "UI.LAYOUT.02");
+    const { page } = app;
+    await app.openFile("tr_cc.ts");
+    await page.getByTestId("report-chip-warning").click();
+    await page.getByTestId("report-chip-error").click();
+    await page.getByTestId("report-group").click();
+    const scroller = page.getByTestId("report-scroller");
+    const top = (): Promise<number> => scroller.evaluate((el) => el.scrollTop);
+    await expect.poll(() => scroller.evaluate((el) => (el.scrollTo(0, 60), el.scrollTop))).toBe(60);
+    // Ligne active hors de la vue : le repli ne doit pas y ramener la liste.
+    await page.getByTestId("report-row").nth(4).click();
+    await scroller.evaluate((el) => el.scrollTo(0, 0));
+    await scroller.evaluate((el) => el.scrollTo(0, 44));
+    await page.getByTestId("report-table").focus();
+    /** Défilement et premier message rendu ; attendus stables avant le repli. */
+    const place = async (): Promise<unknown[]> => [await top(), await page.getByTestId("report-row").first().getAttribute("data-seq")];
+    await expect.poll(place).toEqual([44, "2"]);
+    const before = await place();
+
+    await page.keyboard.press("Alt+Digit2");
+    await expect(page.getByTestId("rail-report")).toBeVisible();
+    await expect(page.getByTestId("panel-report")).toBeHidden();
+    await expect(page.getByTestId("view")).toBeFocused();
+    // Ctrl+1 : Structure seule ; le rapport reste au défaut de l'onglet.
+    await page.keyboard.press("Control+Digit1");
+    await expect(page.getByTestId("rail-structure")).toBeVisible();
+    await expect(page.getByTestId("rail-report")).toBeVisible();
+
+    await page.keyboard.press("Alt+Digit1");
+    await expect(page.getByTestId("panel-report")).toBeVisible();
+    await expect(page.getByTestId("report-chip-error")).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(place).toEqual(before);
+  });
+});

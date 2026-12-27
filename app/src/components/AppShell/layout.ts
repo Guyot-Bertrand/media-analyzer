@@ -1,7 +1,7 @@
 // Disposition des panneaux de l'écran principal (UI.LAYOUT.02, UI.LAYOUT.03) : tailles des
 // préférences (en % de leur groupe) et panneaux masqués, traduites en dispositions des deux groupes
 // redimensionnables (horizontal : structure, centre, données ; vertical : principal, rapport).
-import { DEFAULT_PREFS, type PanelHidden, type PanelLayout } from "../../store/prefs";
+import { DEFAULT_PREFS, type PanelChoices, type PanelHidden, type PanelLayout } from "../../store/prefs";
 
 export type PanelId = keyof PanelHidden;
 
@@ -31,17 +31,16 @@ export function defaultHidden(narrow: boolean): PanelHidden {
 }
 
 /**
- * Panneaux masqués montrés : le choix de l'utilisateur s'il en a fait un, sinon ceux par défaut, rapport
- * compris dans l'onglet Syntaxe d'une fenêtre basse.
+ * Panneaux masqués montrés : pour chacun, le choix de l'utilisateur s'il en a fait un, sinon le défaut,
+ * qui replie aussi le rapport dans l'onglet Syntaxe d'une fenêtre basse.
  */
-export function shownHidden(chosen: PanelHidden | null, tab: string | null, at: { narrow: boolean; low: boolean }): PanelHidden {
-  if (chosen !== null) return chosen;
+export function shownHidden(chosen: PanelChoices | null, tab: string | null, at: { narrow: boolean; low: boolean }): PanelHidden {
   const base = defaultHidden(at.narrow);
-  return at.low && tab === "syntax" ? { ...base, report: true } : base;
+  return { ...base, ...(at.low && tab === "syntax" ? { report: true } : {}), ...chosen };
 }
 
 /** [`shownHidden`] pour la fenêtre telle qu'elle est (hors rendu). */
-export function hiddenNow(chosen: PanelHidden | null, tab: string | null): PanelHidden {
+export function hiddenNow(chosen: PanelChoices | null, tab: string | null): PanelHidden {
   return shownHidden(chosen, tab, { narrow: window.innerWidth < NARROW_WIDTH, low: window.innerHeight < LOW_HEIGHT });
 }
 
@@ -93,23 +92,22 @@ const COLLAPSED = 0.5;
 /**
  * Préférences après un redimensionnement fait par l'utilisateur : un panneau ramené à rien est
  * masqué (sa taille précédente gardée), un panneau masqué rouvert par son séparateur est réaffiché.
+ * `shown` : panneaux masqués à l'écran ; seul un état changé par le geste devient un choix.
  */
 export function afterUserResize(
   layout: PanelLayout,
-  hidden: PanelHidden,
+  chosen: PanelChoices | null,
+  shown: PanelHidden,
   sizes: Partial<Record<PanelId, number>>,
-): { layout: PanelLayout; hidden: PanelHidden } {
+): { layout: PanelLayout; hidden: PanelChoices | null } {
   const nextLayout = { ...layout };
-  const nextHidden = { ...hidden };
+  let hidden = chosen;
   for (const id of PANEL_IDS) {
     const size = sizes[id];
     if (size === undefined) continue;
-    if (size < COLLAPSED) {
-      nextHidden[id] = true;
-    } else {
-      nextHidden[id] = false;
-      nextLayout[id] = round(size);
-    }
+    const folded = size < COLLAPSED;
+    if (!folded) nextLayout[id] = round(size);
+    if (folded !== shown[id]) hidden = { ...hidden, [id]: folded };
   }
-  return { layout: nextLayout, hidden: nextHidden };
+  return { layout: nextLayout, hidden };
 }

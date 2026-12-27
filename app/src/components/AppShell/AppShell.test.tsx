@@ -25,7 +25,7 @@ import type { UiPrefs } from "../../store/prefs";
 import { syntheticReportRow } from "../../test/fixtures/syntheticReport";
 import { revealInReport } from "../ReportTable/reveal";
 import { AppShell, viewToExport } from "./AppShell";
-import { chosenSizes, layoutFor, shownHidden, shownLayout } from "./layout";
+import { afterUserResize, chosenSizes, layoutFor, shownHidden, shownLayout } from "./layout";
 
 // Touches passées à `useShortcuts` par toutes les vues montées (test des raccourcis de l'aide).
 const bound = vi.hoisted(() => new Set<string>());
@@ -141,9 +141,10 @@ describe("app shell", () => {
       expect(screen.getByTestId("rail-structure")).toBeInTheDocument();
       expect(screen.getByTestId("rail-data")).toBeInTheDocument();
       expect(screen.getByTestId("rail-report")).toBeInTheDocument();
-      // Un premier choix fixe les trois panneaux à partir de l'état affiché.
+      // Un choix ne vaut que pour son panneau.
       fireEvent.keyDown(document.body, ctrl(1));
-      expect(store.getState().prefs.hidden).toEqual({ structure: false, data: true, report: true });
+      expect(store.getState().prefs.hidden).toEqual({ structure: false });
+      expect(screen.getByTestId("rail-report")).toBeInTheDocument();
     } finally {
       window.innerWidth = width;
     }
@@ -156,7 +157,10 @@ describe("app shell", () => {
     expect(shownHidden(null, "syntax", low)).toEqual({ ...none, report: true });
     expect(shownHidden(null, "video", low)).toEqual(none);
     expect(shownHidden(null, "syntax", { narrow: false, low: false })).toEqual(none);
-    expect(shownHidden(none, "syntax", low)).toBe(none);
+    expect(shownHidden(none, "syntax", low)).toEqual(none);
+    // Un choix par panneau : celui de Structure ne dit rien du rapport.
+    expect(shownHidden({ structure: true }, "syntax", low)).toEqual({ ...none, structure: true, report: true });
+    expect(shownHidden({ structure: true }, "video", low)).toEqual({ ...none, structure: true });
     const { innerWidth, innerHeight } = window;
     try {
       window.innerWidth = 1920;
@@ -176,16 +180,103 @@ describe("app shell", () => {
       expect(await screen.findByTestId("panel-report")).toBeInTheDocument();
       fireEvent.click(viewTabs().getByRole("tab", { name: /Syntaxe/ }));
       fireEvent.click((await screen.findByTestId("rail-report")).querySelector("button") as HTMLElement);
-      expect(screen.getByTestId("panel-report")).toBeInTheDocument();
-      expect(store.getState().prefs.hidden).toEqual(none);
+      expect(screen.getByTestId("panel-report")).toBeVisible();
+      expect(store.getState().prefs.hidden).toEqual({ report: false });
       // Un lien vers un message le rouvre aussi.
       act(() => store.getState().updatePrefs({ hidden: null }));
       expect(screen.getByTestId("rail-report")).toBeInTheDocument();
       act(() => revealInReport(store, syntheticReportRow(0)));
-      expect(screen.getByTestId("panel-report")).toBeInTheDocument();
+      expect(screen.getByTestId("panel-report")).toBeVisible();
     } finally {
       Object.assign(window, { innerWidth, innerHeight });
     }
+  });
+
+  /** Coque d'une vidéo prête, dans une fenêtre de cette taille ; `run` puis taille d'origine. */
+  const inWindow = async (width: number, height: number, run: (store: ReturnType<typeof renderWithApp>["store"]) => Promise<void>): Promise<void> => {
+    const { innerWidth, innerHeight } = window;
+    try {
+      Object.assign(window, { innerWidth: width, innerHeight: height });
+      const transport = new FakeTransport().on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() }));
+      const { store } = renderWithApp(<Shell />, {
+        transport,
+        state: { sessionId: 1, session: syntheticReadySession(1), selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO } },
+      });
+      await viewTabs().findByRole("tab", { name: /Syntaxe/ });
+      await run(store);
+    } finally {
+      Object.assign(window, { innerWidth, innerHeight });
+    }
+  };
+  const goTab = (name: RegExp): void => void fireEvent.click(viewTabs().getByRole("tab", { name }));
+
+  test("another panel's choice never keeps the report's default", async () => {
+    covers("UI.LAYOUT.02", "UI.SHEET.01");
+    await inWindow(1920, 880, async (store) => {
+      goTab(/Syntaxe/);
+      await screen.findByTestId("rail-report");
+      fireEvent.keyDown(document.body, ctrl(1));
+      expect(store.getState().prefs.hidden).toEqual({ structure: true });
+      // Toujours replié ici, montré ailleurs, replié au retour.
+      expect(screen.getByTestId("rail-report")).toBeInTheDocument();
+      goTab(/Vidéo/);
+      expect(screen.queryByTestId("rail-report")).toBeNull();
+      expect(screen.getByTestId("panel-report")).toBeVisible();
+      fireEvent.keyDown(document.body, ctrl(1));
+      goTab(/Syntaxe/);
+      expect(screen.getByTestId("rail-report")).toBeInTheDocument();
+      expect(store.getState().prefs.hidden).toEqual({ structure: false });
+    });
+    // Séparateurs : seul un panneau replié ou rouvert par le geste est un choix.
+    const shown = { structure: false, data: false, report: true };
+    expect(afterUserResize(LAYOUT, null, shown, { structure: 30, data: 25 })).toEqual({ layout: { ...LAYOUT, structure: 30 }, hidden: null });
+    expect(afterUserResize(LAYOUT, null, shown, { structure: 0, data: 25 }).hidden).toEqual({ structure: true });
+    expect(afterUserResize(LAYOUT, { structure: true }, shown, { report: 12 })).toEqual({ layout: { ...LAYOUT, report: 12 }, hidden: { structure: true, report: false } });
+  });
+
+  test("the report folded by default keeps its filters, and gives its focus to the view", async () => {
+    covers("UI.LAYOUT.02", "UI.SHEET.01");
+    await inWindow(1920, 880, async () => {
+      fireEvent.change(await screen.findByTestId("report-family"), { target: { value: "tr101290" } });
+      const panel = screen.getByTestId("panel-report");
+      const chip = within(panel).getAllByRole("button", { pressed: false })[0] as HTMLElement;
+      fireEvent.click(chip);
+      chip.focus();
+      fireEvent.keyDown(chip, { key: "2", code: "Digit2", altKey: true });
+      expect(await screen.findByTestId("rail-report")).toBeInTheDocument();
+      expect(panel).not.toBeVisible();
+      expect(panel).toHaveAttribute("inert");
+      expect(screen.getByTestId("view")).toHaveFocus();
+      goTab(/Vidéo/);
+      expect(screen.getByTestId("panel-report")).toBe(panel);
+      expect(panel).toBeVisible();
+      expect(panel).not.toHaveAttribute("inert");
+      expect(screen.getByTestId("report-family")).toHaveValue("tr101290");
+      expect(chip).toHaveAttribute("aria-pressed", "true");
+    });
+  });
+
+  test("the default follows the height of the window", async () => {
+    covers("UI.SHEET.01");
+    await inWindow(1920, 1000, async (store) => {
+      goTab(/Syntaxe/);
+      await screen.findByTestId("syntax-hex-toggle");
+      const state = (): [boolean, string | null] => [
+        screen.queryByTestId("rail-report") !== null,
+        screen.getByTestId("syntax-hex-toggle").getAttribute("aria-pressed"),
+      ];
+      const resize = (h: number): void =>
+        act(() => {
+          window.innerHeight = h;
+          window.dispatchEvent(new Event("resize"));
+        });
+      expect(state()).toEqual([false, "true"]);
+      resize(899);
+      expect(state()).toEqual([true, "false"]);
+      resize(900);
+      expect(state()).toEqual([false, "true"]);
+      expect(store.getState().prefs.hidden).toBeNull();
+    });
   });
 
   test("the structure panel is wider by default on a narrow window, never over the user's choice", () => {

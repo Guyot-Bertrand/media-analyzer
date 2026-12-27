@@ -31,8 +31,7 @@ export function messageToReveal(rows: readonly ReportRow[]): ReportRow | null {
 /** Rouvre le rapport s'il est replié. */
 function showReport(store: StoreApi<AppState>): void {
   const s = store.getState();
-  const hidden = hiddenNow(s.prefs.hidden, s.activeTab);
-  if (hidden.report) s.updatePrefs({ hidden: { ...hidden, report: false } });
+  if (hiddenNow(s.prefs.hidden, s.activeTab).report) s.updatePrefs({ hidden: { ...s.prefs.hidden, report: false } });
 }
 
 /** Numéro de la dernière pose du filtre par ligne, croissant pour toute la vie de l'application. */

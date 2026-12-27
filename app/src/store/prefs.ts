@@ -75,10 +75,10 @@ export interface UiPrefs {
    */
   forgetUrlCredentials: boolean;
   /**
-   * Panneaux masqués (Ctrl+1/2/3). `null` : jamais choisi, d'après la largeur de la fenêtre
-   * (repliés sur un écran de portable, maquette Portable).
+   * Panneaux masqués ou montrés par l'utilisateur (Ctrl+1/2/3), un choix par panneau. Panneau absent, ou
+   * `null` : jamais choisi, d'après la fenêtre et l'onglet (`shownHidden`).
    */
-  hidden: PanelHidden | null;
+  hidden: PanelChoices | null;
   /** Carte des octets de l'onglet Boîtes repliée (Alt+M, M8b). */
   boxMapFolded: boolean;
   /** Frise des fragments de l'onglet Segments repliée (M8b). */
@@ -98,6 +98,9 @@ export interface PanelHidden {
   data: boolean;
   report: boolean;
 }
+
+/** Panneaux que l'utilisateur a lui-même masqués ou rouverts ; jamais un état par défaut. */
+export type PanelChoices = Partial<PanelHidden>;
 
 export interface PrefsStorage {
   load(): UiPrefs;
@@ -247,13 +250,14 @@ function readLayout(v: unknown): PanelLayout {
   return DEFAULT_PREFS.layout;
 }
 
-function readHidden(v: unknown): PanelHidden | null {
+function readHidden(v: unknown): PanelChoices | null {
   if (!isObject(v)) return DEFAULT_PREFS.hidden;
-  const { structure, data, report } = v;
-  if (typeof structure === "boolean" && typeof data === "boolean" && typeof report === "boolean") {
-    return { structure, data, report };
+  const out: PanelChoices = {};
+  for (const id of ["structure", "data", "report"] as const) {
+    const chosen = v[id];
+    if (typeof chosen === "boolean") out[id] = chosen;
   }
-  return DEFAULT_PREFS.hidden;
+  return Object.keys(out).length === 0 ? DEFAULT_PREFS.hidden : out;
 }
 
 /** Préférences lues d'une valeur quelconque : chaque champ illisible prend sa valeur par défaut. */

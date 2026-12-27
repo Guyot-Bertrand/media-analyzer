@@ -6,7 +6,6 @@ import type { JSX } from "react";
 import { useEngineQuery, valueOf } from "../../hooks/useEngineQuery";
 import { useMsg, useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore } from "../../store/context";
-import { hiddenNow } from "../AppShell/layout";
 import { EmptyState } from "../EmptyState/EmptyState";
 import { syntaxJob } from "../SyntaxView/CheckStatus";
 import { Tooltip } from "../Tooltip/Tooltip";
@@ -19,8 +18,7 @@ export function NoVideo({ searching }: { searching: boolean }): JSX.Element {
   const store = useAppStore();
   const showStructure = (): void => {
     const s = store.getState();
-    const hidden = hiddenNow(s.prefs.hidden, s.activeTab);
-    s.updatePrefs({ hidden: { ...hidden, structure: false } });
+    s.updatePrefs({ hidden: { ...s.prefs.hidden, structure: false } });
   };
   if (searching) return <EmptyState led="run" title={t("sheet-no-video-yet")} live="status" />;
   return (
