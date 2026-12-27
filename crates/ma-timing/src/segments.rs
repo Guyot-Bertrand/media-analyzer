@@ -4,6 +4,10 @@
 pub const MAX_SEGMENTS: usize = 65_536;
 
 /// Ce qui ouvre un tronçon.
+///
+/// Une rupture donnée au paquet même d'une nouvelle base la nomme : `Loss` ou `Period`, par exemple,
+/// peut donc cacher `PcrDiscontinuity` ou `PcrAnomaly`. De deux ruptures données au même paquet,
+/// seule la première paraît.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BreakCause {
     /// Début du flux.
@@ -22,6 +26,10 @@ pub enum BreakCause {
 }
 
 /// Morceau du flux, en paquets. Le premier part du paquet 0, même avant tout PCR.
+///
+/// À une nouvelle base, `first_packet` est le paquet de son premier PCR, mais ses octets 0 à 9 sont
+/// encore datés dans le tronçon d'avant ([`crate::ArrivalMap::arrival`]). Sa charge utile, qui suit
+/// le PCR, est toujours dans le nouveau.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Segment {
     /// Rang, à partir de 0.
@@ -76,6 +84,16 @@ impl Cuts {
 
     pub(crate) fn capped(&self) -> bool {
         self.capped.is_some()
+    }
+
+    /// Une perte est donnée, pas encore ouverte, jusqu'au paquet `packet` compris. Lu dans les
+    /// ruptures et non dans les tronçons, où une autre cause peut la cacher.
+    pub(crate) fn loss_ahead(&self, packet: u64) -> bool {
+        self.breaks
+            .iter()
+            .rev()
+            .take_while(|b| b.0 <= packet)
+            .any(|b| b.1 == BreakCause::Loss)
     }
 
     /// Ouvre les ruptures données jusqu'au paquet `packet` compris.

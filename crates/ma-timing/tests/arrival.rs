@@ -313,6 +313,11 @@ fn bytes_between_bases_use_old_rate() {
     assert_eq!(m.arrival(5, 0), None);
     assert_eq!(m.arrival(15, 10), Some((1, 135_000, Exact)));
 
+    // Base annoncée juste après un PCR anormal : l'ancienne n'a, elle aussi, qu'un PCR.
+    let points = [pt(0, 0), pt(10, 270_000), pt(20, 0), announced(30, 0)];
+    let mut m = map(&points);
+    assert_eq!(m.arrival(25, 10), Some((1, 135_000, Extrapolated)));
+
     // Même règle sur le multiplexeur, dernier intervalle amputé.
     let (ts, want) = TstdMux::constant(RATE)
         .place(vec![far(300)])
@@ -401,8 +406,8 @@ fn given_breaks_cut_without_moving_time() {
     ];
     let mut m = ArrivalMap::new(points.into_iter(), &breaks);
     assert_eq!(m.arrival(9, 187).unwrap().0, 1);
-    assert_eq!(m.arrival(10, 0), Some((2, 133_564, Exact)));
-    assert_eq!(m.arrival(10, 10), Some((2, 135_000, Exact)));
+    assert_eq!(m.arrival(10, 0), Some((2, 133_564, Extrapolated)));
+    assert_eq!(m.arrival(10, 10), Some((2, 135_000, Extrapolated)));
     // Une seule rupture au paquet 25, là où la base change : à l'octet 10.
     assert_eq!(m.arrival(25, 9).unwrap().0, 2);
     assert_eq!(m.arrival(25, 10), Some((3, 0, Exact)));
@@ -419,6 +424,49 @@ fn given_breaks_cut_without_moving_time() {
             (90, None, BreakCause::PtsDiscontinuity),
         ]
     );
+}
+
+/// Une perte fausse tout l'intervalle de PCR qui la contient : les paquets restants s'y étalent.
+/// Les instants sont montrés, jamais jugés ; ceux des PCR restent exacts.
+#[test]
+#[covers("TIME.BASE.01", "TIME.BASE.02")]
+fn loss_makes_its_interval_unjudged() {
+    // 1 000 paquets par seconde ; 2 000 perdus après le rang 20, entre les PCR 0 et 40.
+    let points = [
+        pt(0, 0),
+        pt(40, 2_040 * SLOT),
+        pt(80, 2_080 * SLOT),
+        announced(120, 0),
+        pt(160, 40 * SLOT),
+    ];
+    let with = |breaks: &[(u64, BreakCause)]| ArrivalMap::new(points.into_iter(), breaks);
+    let mut m = with(&[(21, BreakCause::Loss)]);
+    // Arrivé à 19 ms, daté à 969 ms.
+    assert_eq!(m.arrival(19, 10), Some((0, 969 * SLOT, Extrapolated)));
+    assert_eq!(m.arrival(30, 10), Some((1, 1_530 * SLOT, Extrapolated)));
+    assert_eq!(m.arrival(0, 10), Some((0, 0, Exact)));
+    assert_eq!(m.arrival(40, 10), Some((1, 2_040 * SLOT, Exact)));
+    assert_eq!(m.arrival(41, 10), Some((1, 2_041 * SLOT, Exact)));
+    assert_eq!(m.arrival(100, 10), Some((1, 2_100 * SLOT, Exact)));
+
+    // Juste devant le paquet du PCR : l'intervalle qui finit là, pas le suivant.
+    let mut m = with(&[(40, BreakCause::Loss)]);
+    assert_eq!(m.arrival(39, 10).unwrap().2, Extrapolated);
+    assert_eq!(m.arrival(41, 10).unwrap().2, Exact);
+    // Cachée par une autre rupture du même paquet.
+    let mut m = with(&[(21, BreakCause::PtsDiscontinuity), (21, BreakCause::Loss)]);
+    assert_eq!(m.arrival(19, 10).unwrap().2, Extrapolated);
+    assert_eq!(m.segments()[1].cause, BreakCause::PtsDiscontinuity);
+    // Une autre rupture ne perd rien.
+    let mut m = with(&[(21, BreakCause::PtsDiscontinuity)]);
+    assert_eq!(m.arrival(19, 10).unwrap().2, Exact);
+
+    // Vers une base annoncée : débit emprunté à un intervalle à perte, ou perte sur le chemin.
+    for lost in [60, 100, 120] {
+        let mut m = with(&[(lost, BreakCause::Loss)]);
+        assert_eq!(m.arrival(90, 10).unwrap().2, Extrapolated, "{lost}");
+        assert_eq!(m.arrival(130, 10).unwrap().2, Exact, "{lost}");
+    }
 }
 
 /// Les PCR sont lus au fil des questions ; seuls les derniers restent en mémoire.
@@ -442,6 +490,9 @@ fn pcrs_are_read_once_and_forgotten() {
     assert_eq!(m.arrival(oldest, 10), Some((0, t, Exact)));
     assert_eq!(m.arrival(oldest, 9), None);
     assert_eq!(read.get(), ahead);
+    // Oubliée, et non « avant le premier PCR ».
+    assert!(m.forgotten(oldest, 9) && m.forgotten(0, 10));
+    assert!(!m.forgotten(oldest, 10) && !m.forgotten(0, 9));
 }
 
 /// Entrées hostiles : ni panique, ni mémoire sans borne.
