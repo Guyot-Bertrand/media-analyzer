@@ -245,6 +245,30 @@ pub struct CorpusEntry {
     /// DASH : messages attendus ; voir [`CorpusEntry::dash_expects`].
     #[serde(default)]
     dash_expect: Vec<DashExpect>,
+    /// Flux sain : aucun message de conformité vidéo, information comprise, règles DVB coupées
+    /// (`VCONF.CLEAN.01`).
+    #[serde(default)]
+    pub clean: bool,
+    /// Messages de conformité vidéo attendus ; voir [`CorpusEntry::conf_expects`].
+    #[serde(default)]
+    conf_expect: Vec<ConfExpected>,
+}
+
+/// Message de conformité vidéo attendu (`[[file.conf_expect]]`, M8e) : un message par ligne. La
+/// liste d'une entrée est exhaustive avec les réglages par défaut ; une règle `vid-dvb-*` n'est
+/// attendue qu'avec les règles DVB actives, et sa présence ne dit rien des autres règles DVB.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfExpected {
+    /// Règle (« vid-level-rate »).
+    pub id: String,
+    /// Occurrences dans la séquence, que l'unique message regroupe (1 par défaut).
+    #[serde(default = "one")]
+    pub count: u64,
+    /// Image du message, en rang de décodage ; absente : non comparée.
+    pub frame: Option<u32>,
+    /// Champ en cause, sous son nom normatif ; absent : non comparé.
+    pub field: Option<String>,
 }
 
 /// Entrée DASH (`[file.dash]`, M8d) : dossier `<nom>/` avec le MPD (`mpd`, égal au nom de fichier
@@ -805,6 +829,12 @@ impl CorpusEntry {
         &self.dash_expect
     }
 
+    /// Messages de conformité vidéo attendus ; vide pour un flux sain ou non jugé.
+    #[must_use]
+    pub fn conf_expects(&self) -> &[ConfExpected] {
+        &self.conf_expect
+    }
+
     /// Fichiers d'un fragment seul ; `None` ailleurs.
     #[must_use]
     pub fn fragment(&self) -> Option<&FragmentFiles> {
@@ -1028,8 +1058,10 @@ mod tests {
     fn manifest_lists_the_corpus() {
         // 79 entrées de M8b et des sources propres de M8c, 67 recettes de l'injecteur MP4 (M8c),
         // 11 entrées DASH (M8d).
-        assert_eq!(entries().len(), 79 + 67 + 11);
-        assert_eq!(all().len(), 79 + 67 + 11);
+        // 28 entrées de conformité vidéo (M8e).
+        assert_eq!(entries().len(), 79 + 67 + 11 + 28);
+        assert_eq!(all().len(), 79 + 67 + 11 + 28);
+        assert_eq!(all().iter().filter(|e| e.has("conf")).count(), 28);
         assert_eq!(all().iter().filter(|e| e.has("dash")).count(), 11);
         assert_eq!(all().iter().filter(|e| e.has("mp4_injected")).count(), 67);
         assert_eq!(all().iter().filter(|e| e.has("tr_injected")).count(), 9);
@@ -1185,6 +1217,8 @@ mod tests {
             "fmp4_decl",
             "mp4_intra_refresh",
             "mp4_open_gop",
+            "conf_level",
+            "conf_level_frag",
         ];
         // Fichiers fautifs de l'injecteur MP4 (`mp4_injected`) exclus : voir
         // `injected_entries_carry_their_recipe`.
@@ -1449,6 +1483,39 @@ mod tests {
             pid = 1
             "#;
         assert!(toml::from_str::<Manifest>(bad).is_err());
+    }
+
+    /// Chaque entrée de conformité est saine ou a ses messages attendus, jamais les deux.
+    #[test]
+    fn conformance_expectations_parse() {
+        for e in all() {
+            assert!(!e.clean || e.conf_expects().is_empty(), "{}", e.name);
+            assert!(!e.clean || e.syntax_expect().is_empty(), "{}", e.name);
+            assert!(
+                !e.has("conf") || e.clean == e.conf_expects().is_empty(),
+                "{}",
+                e.name
+            );
+            for x in e.conf_expects() {
+                assert!(x.id.starts_with("vid-") && x.count >= 1, "{}", e.name);
+                assert!(x.frame.is_none_or(|f| f < e.frames), "{}", e.name);
+            }
+        }
+        assert_eq!(
+            manifest("ts_no_aud").conf_expects(),
+            [ConfExpected {
+                id: "vid-sys-aud".into(),
+                count: 50,
+                frame: Some(0),
+                field: None,
+            }]
+        );
+        let rate = manifest("h264_level_rate");
+        assert_eq!(rate.conf_expects()[0].count, 1);
+        for n in ["conf_level", "conf_level_frag"] {
+            assert_eq!(manifest(n).conf_expects(), rate.conf_expects(), "{n}");
+        }
+        assert!(manifest("hevc_hdr10").clean && !manifest("hevc_720p_cut").clean);
     }
 
     #[test]

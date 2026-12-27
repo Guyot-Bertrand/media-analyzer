@@ -12,7 +12,11 @@
 //!
 //! ISO BMFF (M8b) : les entrées de feature `bmff` (MP4, MOV, fMP4, CMAF) ont leurs recettes et
 //! leurs vérifications dans [`mp4`].
+//!
+//! Conformité vidéo (M8e) : les entrées de feature `conf` ont leurs retouches et leurs
+//! vérifications dans [`conf`].
 
+mod conf;
 pub(crate) mod dash;
 mod mp4;
 
@@ -130,6 +134,17 @@ pub struct Entry {
     /// lus par le test `dash_corpus_messages_exact` de `ma-open`.
     #[serde(default)]
     pub dash_expect: Vec<ma_testkit::DashExpect>,
+    /// Flux sain : aucun message de conformité vidéo attendu (`VCONF.CLEAN.01`). Lu ici par les
+    /// seuls tests du générateur ; les bancs le lisent dans `ma_testkit::CorpusEntry`.
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub clean: bool,
+    /// HEVC HDR : `MaxCLL,MaxFALL` écrits par x265 avec le mastering [`MASTER_DISPLAY`].
+    pub max_cll: Option<String>,
+    /// H.264 : niveau déclaré par x264 (« 4.0 »), même si le flux le dépasse.
+    pub level: Option<String>,
+    /// H.264 : HRD NAL à débit variable, `[débit en kb/s, CPB en kbit]`.
+    pub nal_hrd: Option<[u32; 2]>,
 }
 
 /// Découpe d'une entrée HLS (`[file.hls]`) : dossier `<nom>/` avec `master.m3u8`, puis
@@ -306,10 +321,10 @@ cb='if(lt(Y,{bh}),128,cb(X,Y))':cr='if(lt(Y,{bh}),128,cr(X,Y))',format={pix_fmt}
     )
 }
 
-/// Format de pixels d'une entrée : 10 bits pour les profils « … 10 », 8 bits sinon. Le même
-/// format sert au filtre d'incrustation (`encode`) et à l'encodeur (`encoder_args`).
+/// Format de pixels d'une entrée : 10 bits pour les profils « … 10 » (et `coded_10bit`, dont le
+/// profil déclaré est retouché), 8 bits sinon. Le même format sert au filtre d'incrustation (`encode`) et à l'encodeur (`encoder_args`).
 fn pix_fmt(entry: &Entry) -> &'static str {
-    if entry.profile.ends_with("10") {
+    if entry.profile.ends_with("10") || entry.has("coded_10bit") {
         "yuv420p10le"
     } else {
         "yuv420p"
@@ -330,26 +345,12 @@ fn codec_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
     let (gop, bframes) = (entry.gop, entry.bframes);
     let strs = |v: &[&str]| v.iter().map(|item| (*item).to_owned()).collect::<Vec<_>>();
     let mut args = match (entry.codec.as_str(), entry.profile.as_str()) {
-        ("h264", "High") => strs(&[
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-profile:v",
-            "high",
-            "-pix_fmt",
-            pix_fmt,
-        ]),
-        ("h264", "High 10") => strs(&[
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-profile:v",
-            "high10",
-            "-pix_fmt",
-            pix_fmt,
-        ]),
+        ("h264", "High") => x264_args("high", pix_fmt),
+        ("h264", "High 10") => x264_args("high10", pix_fmt),
+        // Profils déclarés par retouche ([`conf`]) d'un flux codé en High (transformée 8 x 8) et
+        // en Main (CABAC).
+        ("h264", "Main") if entry.has("conf_edit") => x264_args("high", pix_fmt),
+        ("h264", "Baseline") if entry.has("conf_edit") => x264_args("main", pix_fmt),
         ("hevc", "Main" | "Main 10") => strs(&[
             "-c:v",
             "libx265",
@@ -437,6 +438,22 @@ fn codec_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
     Ok(args)
 }
 
+/// Arguments communs aux entrées x264 : `profile` codé et format de pixels.
+fn x264_args(profile: &str, pix_fmt: &str) -> Vec<String> {
+    [
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-profile:v",
+        profile,
+        "-pix_fmt",
+        pix_fmt,
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
 /// Paramètres x264 propres à certaines entrées, à la suite des autres.
 fn x264_flags(entry: &Entry) -> String {
     let mut flags = String::new();
@@ -450,8 +467,32 @@ fn x264_flags(entry: &Entry) -> String {
     if entry.has("intra_refresh") {
         flags.push_str(":intra-refresh=1");
     }
+    if let Some(level) = &entry.level {
+        let _ = write!(flags, ":level={level}");
+    }
+    // Un seul fil : avec un VBV, la sortie de x264 à plusieurs fils change d'un lancement à l'autre,
+    // et `conf_level` et `conf_level_frag`, qui en dérivent, ont une empreinte.
+    if let Some([rate, cpb]) = entry.nal_hrd {
+        let _ = write!(
+            flags,
+            ":nal-hrd=vbr:vbv-maxrate={rate}:vbv-bufsize={cpb}:threads=1"
+        );
+    }
+    if entry.has("two_slices") {
+        flags.push_str(":slices=2");
+    }
+    // Baseline retouché : la prédiction pondérée des P (défaut de `veryfast`) serait un second
+    // outil hors profil.
+    if entry.profile == "Baseline" {
+        flags.push_str(":weightp=0");
+    }
     flags
 }
+
+/// Mastering P3-D65, 1 000 et 0,0050 cd/m² (x265 : V, B, R, blanc en 0,00002 ; luminances en
+/// 0,0001 cd/m²).
+const MASTER_DISPLAY: &str =
+    "G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50)";
 
 /// Paramètres x265 d'une entrée HEVC (`open` : GOP ouvert). Sans perte (`lossless`, mire) : x265
 /// contourne la quantification.
@@ -462,13 +503,38 @@ fn x265_params(entry: &Entry, open: u8) -> String {
     } else {
         ""
     };
-    format!(
+    let mut params = format!(
         "{lossless}keyint={gop}:min-keyint={gop}:scenecut=0:bframes={bframes}:b-adapt=0:open-gop={open}:repeat-headers=1:log-level=error"
-    )
+    );
+    if let Some(cll) = &entry.max_cll {
+        let _ = write!(params, ":master-display={MASTER_DISPLAY}:max-cll={cll}");
+    }
+    // SEI `alternative_transfer_characteristics` : HLG (18).
+    if entry.has("alt_transfer_hlg") {
+        params.push_str(":atc-sei=18");
+    }
+    // Codage en trames (`field_seq_flag` = 1), trame haute d'abord : la source donne les trames.
+    if entry.has("interlaced") {
+        params.push_str(":interlace=tff");
+    }
+    // Empreinte MD5 de chaque image (SEI suffixe).
+    if entry.has("picture_hash") {
+        params.push_str(":hash=1");
+    }
+    // Rafraîchissement progressif. Les outils coupés laissent passer des échantillons ou des
+    // vecteurs de la zone non rafraîchie : avec eux, un décodage commencé à un balayage ne se
+    // rétablit jamais, et le point de reprise ajouté par [`conf`] serait faux.
+    if entry.has("intra_refresh") {
+        params.push_str(
+            ":intra-refresh=1:no-temporal-mvp=1:no-sao=1:no-deblock=1:ref=1:constrained-intra=1",
+        );
+    }
+    params
 }
 
 /// Couleurs déclarées dans la VUI (M7, Tâche 8) : matrice BT.601 (`color_bt601`) ou BT.709
-/// (`color_bt709`, mire de la Tâche 12), plage pleine (`full_range`).
+/// (`color_bt709`, mire de la Tâche 12), plage pleine (`full_range`) ; BT.2020 (M8e) avec la
+/// fonction de transfert de [`bt2020_transfer`].
 fn color_args(entry: &Entry) -> Vec<String> {
     let mut args = Vec::new();
     if entry.has("color_bt709") {
@@ -497,24 +563,52 @@ fn color_args(entry: &Entry) -> Vec<String> {
             .map(str::to_owned),
         );
     }
+    if let Some(trc) = bt2020_transfer(entry) {
+        args.extend(
+            [
+                "-colorspace",
+                "bt2020nc",
+                "-color_primaries",
+                "bt2020",
+                "-color_trc",
+                trc,
+            ]
+            .map(str::to_owned),
+        );
+    }
     if entry.has("full_range") {
         args.extend(["-color_range", "pc"].map(str::to_owned));
     }
     args
 }
 
+/// Fonction de transfert (nom `FFmpeg`) d'une entrée BT.2020 : PQ (16, `color_pq`), HLG (18,
+/// `color_hlg`) ou BT.2020 10 bits (14, `color_bt2020`).
+fn bt2020_transfer(entry: &Entry) -> Option<&'static str> {
+    [
+        ("color_pq", "smpte2084"),
+        ("color_hlg", "arib-std-b67"),
+        ("color_bt2020", "bt2020-10"),
+    ]
+    .into_iter()
+    .find_map(|(feature, trc)| entry.has(feature).then_some(trc))
+}
+
 /// `color_space` et `color_range` attendus de ffprobe pour une entrée à feature de couleur
-/// (`color_bt601`, `color_bt709`, `full_range`, `color_unspecified`) ; `None` sans feature de
+/// (`color_bt601`, `color_bt709`, BT.2020, `full_range`, `color_unspecified`) ; `None` sans feature de
 /// couleur (non vérifié). Une matrice déclarée sans plage fait écrire à l'encodeur une plage
 /// limitée (`tv`).
 fn expected_color(e: &Entry) -> Option<(&'static str, &'static str)> {
     if e.has("color_unspecified") {
         return Some(("unknown", "unknown"));
     }
-    if !e.has("color_bt601") && !e.has("color_bt709") && !e.has("full_range") {
+    let bt2020 = bt2020_transfer(e).is_some();
+    if !e.has("color_bt601") && !e.has("color_bt709") && !e.has("full_range") && !bt2020 {
         return None;
     }
-    let space = if e.has("color_bt601") {
+    let space = if bt2020 {
+        "bt2020nc"
+    } else if e.has("color_bt601") {
         "smpte170m"
     } else if e.has("color_bt709") {
         "bt709"
@@ -2601,6 +2695,36 @@ fn hevc_type(unit: &[u8]) -> Option<u8> {
     unit.first().map(|b| (b >> 1) & 0x3F)
 }
 
+/// Octets d'une unité sans ses octets d'émulation (`00 00 03` devient `00 00`).
+fn unescape(unit: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(unit.len());
+    let mut zeros = 0;
+    for &b in unit {
+        if zeros >= 2 && b == 3 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+        out.push(b);
+    }
+    out
+}
+
+/// Inverse d'[`unescape`] : `03` inséré après deux zéros devant un octet de 0 à 3.
+fn escape(rbsp: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(rbsp.len() + rbsp.len() / 64);
+    let mut zeros = 0;
+    for &b in rbsp {
+        if zeros >= 2 && b <= 3 {
+            out.push(3);
+            zeros = 0;
+        }
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+        out.push(b);
+    }
+    out
+}
+
 /// `reserved_zero_2bits` (2 bits de poids faible du 3e octet de l'unité) mis à `11` dans chaque
 /// SPS H.264 de l'ES `es` ; renvoie les octets modifiés.
 fn sps_reserved_es(es: &mut [u8]) -> Vec<usize> {
@@ -2625,17 +2749,8 @@ fn sps_forbidden_es(es: &[u8]) -> anyhow::Result<Vec<u8>> {
         .find(|(_, u)| h264_type(u) == Some(7))
         .context("aucun SPS")?;
     anyhow::ensure!(unit.len() > 5, "SPS de {} octets", unit.len());
-    // Charge utile sans octets d'émulation (00 00 03 -> 00 00), en bits.
-    let mut rbsp = Vec::new();
-    let mut zeros = 0;
-    for &b in &unit[1..] {
-        if zeros >= 2 && b == 3 {
-            zeros = 0;
-            continue;
-        }
-        zeros = if b == 0 { zeros + 1 } else { 0 };
-        rbsp.push(b);
-    }
+    // Charge utile sans octets d'émulation, en bits.
+    let rbsp = unescape(&unit[1..]);
     let bits: Vec<bool> = rbsp
         .iter()
         .flat_map(|b| (0..8).rev().map(move |i| b >> i & 1 == 1))
@@ -2674,15 +2789,7 @@ fn sps_forbidden_es(es: &[u8]) -> anyhow::Result<Vec<u8>> {
         .map(|c| c.iter().fold(0, |a, &b| a << 1 | u8::from(b)))
         .collect();
     let mut sps = vec![unit[0]];
-    let mut zeros = 0;
-    for b in bytes {
-        if zeros >= 2 && b <= 3 {
-            sps.push(3);
-            zeros = 0;
-        }
-        zeros = if b == 0 { zeros + 1 } else { 0 };
-        sps.push(b);
-    }
+    sps.extend(escape(&bytes));
     Ok([&es[..p], &sps, &es[p + unit.len()..]].concat())
 }
 
@@ -3945,6 +4052,7 @@ enum Recipe {
     Mpts,
     Bars,
     Afd,
+    Conf,
     Encode,
 }
 
@@ -4005,6 +4113,8 @@ fn recipe(e: &Entry) -> Recipe {
         Recipe::Bars
     } else if e.has("afd") {
         Recipe::Afd
+    } else if e.has("conf") {
+        Recipe::Conf
     } else {
         Recipe::Encode
     }
@@ -4042,13 +4152,14 @@ fn check(e: &Entry, path: &Path, entries: &[Entry], dir: &Path) -> anyhow::Resul
         }
         (Recipe::Encode, ..) if e.has("intra_refresh") => verify_intra_refresh(e, path),
         (Recipe::Afd, ..) => verify_afd(e, path),
+        (Recipe::Conf, ..) => conf::verify(e, path),
         _ => Ok(()),
     }
 }
 
 /// Fichiers revérifiés même déjà présents : `big` (génération longue, parfois interrompue), le
 /// corpus TR 101 290 et les fichiers `syntax_error`, dont les attendus dépendent du contenu exact,
-/// et les dossiers HLS (un segment retiré à la main se voit), et les entrées ISO BMFF (empreintes et
+/// et le corpus de conformité, les dossiers HLS (un segment retiré à la main se voit), et les entrées ISO BMFF (empreintes et
 /// pistes, vérification rapide).
 fn recheck_present(e: &Entry) -> bool {
     e.big
@@ -4061,6 +4172,7 @@ fn recheck_present(e: &Entry) -> bool {
                 | Recipe::SyntaxError
                 // Couleurs de la 2e séquence ajoutées en M7 : une ancienne génération est refaite.
                 | Recipe::SizeChange
+                | Recipe::Conf
                 | Recipe::Bmff
                 | Recipe::Dash
         )
@@ -4193,6 +4305,7 @@ fn generate_in(
             Recipe::Mpts => make_mpts(e, &dest)?,
             Recipe::Bars => make_bars(e, &dest)?,
             Recipe::Afd => make_afd(e, &dest)?,
+            Recipe::Conf => conf::make(e, &dest)?,
             Recipe::Hls | Recipe::HlsFaults => unreachable!("dossier HLS : generate_hls"),
             Recipe::Bmff => unreachable!("ISO BMFF : mp4::generate"),
             Recipe::Dash => unreachable!("DASH : dash::generate"),
@@ -4350,6 +4463,8 @@ mod tests {
                 "fmp4_decl",
                 "mp4_intra_refresh",
                 "mp4_open_gop",
+                "conf_level",
+                "conf_level_frag",
             ]
         );
         for e in &bmff {
@@ -4502,7 +4617,9 @@ mod tests {
         let entries = load_manifest(root).unwrap();
         // 79 entrées de M8b et des sources propres de M8c, 67 recettes de l'injecteur MP4 (M8c),
         // 11 entrées DASH (M8d).
-        assert_eq!(entries.len(), 79 + 67 + 11);
+        // 28 entrées de conformité vidéo (M8e).
+        assert_eq!(entries.len(), 79 + 67 + 11 + 28);
+        assert_eq!(entries.iter().filter(|e| e.has("conf")).count(), 28);
         assert_eq!(entries.iter().filter(|e| e.has("dash")).count(), 11);
         assert_eq!(entries.iter().filter(|e| e.has("mp4_injected")).count(), 67);
         assert_eq!(entries.iter().filter(|e| e.big).count(), 5);
@@ -4708,6 +4825,65 @@ mod tests {
         assert_eq!(types, [9, 7, 8, 6, 5, 5, 9, 6, 1]);
         // Le reste de l'ES est intact.
         assert_eq!(out.len(), es.len() + 2 * (4 + sei.len()));
+    }
+
+    /// SEI HDR de x265 : chaîne exacte du mastering P3-D65 et de la lumière.
+    #[test]
+    fn x265_hdr_params_written() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let args = |n: &str| {
+            let e = entries.iter().find(|e| e.name == n).unwrap();
+            encoder_args(e).unwrap().join(" ")
+        };
+        let hdr10 = args("hevc_hdr10");
+        assert!(
+            hdr10.contains(
+                "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=1000,400"
+            ),
+            "{hdr10}"
+        );
+        for s in [
+            "-colorspace bt2020nc",
+            "-color_primaries bt2020",
+            "-color_trc smpte2084",
+            "yuv420p10le",
+        ] {
+            assert!(hdr10.contains(s), "{s} : {hdr10}");
+        }
+        assert!(args("hevc_cll_incoherent").contains(":max-cll=400,1000"));
+        let bare = args("hevc_pq_bare");
+        assert!(bare.contains("smpte2084") && !bare.contains("max-cll"));
+        assert!(args("hevc_hlg14_sei").contains(":atc-sei=18"));
+        assert!(!args("hevc_720p_main10").contains("master-display"));
+    }
+
+    /// `clean = true` : aucun défaut injecté, déduit ou attendu, et une source elle aussi saine.
+    #[test]
+    fn clean_entries_have_no_injection() {
+        const FAULTY: [&str; 6] = [
+            "syntax_error",
+            "tr_injected",
+            "tr_flood",
+            "mp4_injected",
+            "hls_faults",
+            "truncated",
+        ];
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let clean: Vec<&Entry> = entries.iter().filter(|e| e.clean).collect();
+        assert!(clean.len() >= 50, "{}", clean.len());
+        for e in clean {
+            assert!(
+                e.inject.is_empty() && e.mp4_edit.is_empty() && e.hls_fault.is_empty(),
+                "{}",
+                e.name
+            );
+            assert!(!FAULTY.iter().any(|f| e.has(f)), "{}", e.name);
+            if let Some(src) = source_of(e, &entries).unwrap() {
+                assert!(src.clean, "{} : source {}", e.name, src.name);
+            }
+        }
     }
 
     #[test]

@@ -987,6 +987,8 @@ fn poc_order_equals_presentation_order_on_corpus() {
         .iter()
         .filter(|e| !e.big && Path::new(&e.file).extension().is_some_and(|x| x == "ts"))
         .filter(|e| matches!(e.codec.as_str(), "h264" | "hevc"))
+        // Fautifs par construction (M8e) : PTS échangés, POC en double.
+        .filter(|e| !e.has("pts_disorder") && !e.has("poc_disorder"))
         .map(|e| e.name.clone())
         .collect();
     assert!(names.contains(&"hevc_720p_open_gop".to_owned()));

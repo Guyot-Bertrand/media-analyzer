@@ -89,6 +89,8 @@ pub enum Inject {
     PtsGap { pid: u16, at: f64, ms: u32 },
     /// Tous les paquets du PID retirés.
     RemoveAll { pid: u16 },
+    /// `random_access_indicator` effacé sur tous les paquets du PID (M8e, `ts_no_rai`).
+    RandomAccessClear { pid: u16 },
     /// Un paquet à charge utile du PID sur `every`, à partir du premier à `at` ou après : son seul
     /// compteur avancé de `cc_shift` (charge intacte, compteur non renuméroté). Vise 1.4 en masse
     /// (`tr_flood`) : chaque défaut donne une occurrence sur le paquet décalé et une sur le
@@ -154,6 +156,11 @@ fn payload_start(p: &[u8]) -> usize {
 /// `discontinuity_indicator` du champ d'adaptation.
 fn discontinuity(p: &[u8]) -> bool {
     af_len(p).is_some_and(|l| l >= 1 && p[5] & 0x80 != 0)
+}
+
+/// `random_access_indicator` du champ d'adaptation.
+pub fn random_access(p: &[u8]) -> bool {
+    af_len(p).is_some_and(|l| l >= 1 && p[5] & 0x40 != 0)
 }
 
 /// Valeur du PCR (ticks de 27 MHz), s'il y en a un.
@@ -423,6 +430,7 @@ fn op_pid(op: &Inject) -> Option<u16> {
         | Inject::PcrJump { pid, .. }
         | Inject::PtsGap { pid, .. }
         | Inject::CcEvery { pid, .. }
+        | Inject::RandomAccessClear { pid }
         | Inject::RemoveAll { pid } => Some(pid),
     }
 }
@@ -514,6 +522,7 @@ fn apply_one(t: &mut Ts<'_>, op: &Inject) -> anyhow::Result<Vec<usize>> {
             Ok(all)
         }
         Inject::PtsGap { pid, at, ms } => pts_gap(t, pid, at, ms),
+        Inject::RandomAccessClear { pid } => clear_random_access(t, pid),
         Inject::RemoveAll { pid } => {
             let all = t.of_pid(pid, 0, t.count);
             if all.is_empty() {
@@ -525,6 +534,22 @@ fn apply_one(t: &mut Ts<'_>, op: &Inject) -> anyhow::Result<Vec<usize>> {
             Ok(all)
         }
     }
+}
+
+/// [`Inject::RandomAccessClear`] ; erreur si aucun paquet ne porte l'indicateur.
+fn clear_random_access(t: &mut Ts<'_>, pid_: u16) -> anyhow::Result<Vec<usize>> {
+    let mut set = t.of_pid(pid_, 0, t.count);
+    set.retain(|&i| random_access(t.slot(i)));
+    if set.is_empty() {
+        bail!(
+            "aucun indicateur d'accès aléatoire sur le PID {}",
+            hex(pid_)
+        );
+    }
+    for &i in &set {
+        t.slot_mut(i)[5] &= !0x40;
+    }
+    Ok(set)
 }
 
 fn shift_pcr(p: &mut [u8], ticks: i64) {
@@ -1392,6 +1417,37 @@ mod tests {
             .collect();
         assert_eq!(removed.len(), 1, "{removed:?}");
         assert!(after.iter().all(|i| before.contains(i)));
+    }
+
+    /// Seuls les paquets du PID vidéo perdent leur indicateur, et rien d'autre ne change.
+    #[test]
+    fn rai_cleared_only_on_video_pid() {
+        let mut src = synth();
+        let mut set = Vec::new();
+        for pid_ in [0x100, 0x101] {
+            for i in packets_of(&src, pid_) {
+                if af_len(slot(&src, i)).is_some_and(|l| l >= 1) {
+                    slot_mut(&mut src, i)[5] |= 0x40;
+                    set.push((pid_, i));
+                }
+            }
+        }
+        let video: Vec<usize> = set.iter().filter(|s| s.0 == 0x100).map(|s| s.1).collect();
+        assert!(!video.is_empty() && video.len() < set.len());
+        let mut ts = src.clone();
+        let applied = apply(&mut ts, RATE, &[Inject::RandomAccessClear { pid: 0x100 }]).unwrap();
+        assert_eq!(
+            applied[0].packets,
+            video.iter().map(|&i| i as u64).collect::<Vec<_>>()
+        );
+        for i in 0..PACKETS {
+            let mut want = slot(&src, i).to_vec();
+            if video.contains(&i) {
+                want[5] &= !0x40;
+            }
+            assert_eq!(slot(&ts, i), want, "paquet {i}");
+        }
+        assert!(apply(&mut ts, RATE, &[Inject::RandomAccessClear { pid: 0x100 }]).is_err());
     }
 
     #[test]
