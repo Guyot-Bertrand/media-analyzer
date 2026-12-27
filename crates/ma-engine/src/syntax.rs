@@ -196,7 +196,7 @@ fn kept(s: &Session, video: u32) -> Option<Arc<SyntaxAccess>> {
         .map(|(_, a)| Arc::clone(a))
 }
 
-fn value(v: Value) -> NodeValue {
+pub(crate) fn value(v: Value) -> NodeValue {
     match v {
         Value::U(value) => NodeValue::U { value },
         Value::S(value) => NodeValue::S { value },

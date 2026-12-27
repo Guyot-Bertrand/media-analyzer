@@ -21,7 +21,7 @@ use ma_engine::api::{
     ReportPageRequest, ReportTargetRequest, RequestFrameRequest, RequestThumbnailsRequest,
     SelectVideoRequest, SeqStatsRequest, SessionRequest, SetSettingsRequest, SettingsRequest,
     StartAnalysisRequest, StructureRequest, SyntaxFrameRequest, TrDashboardRequest,
-    TrHistogramRequest, WaitFrameRequest, ts,
+    TrHistogramRequest, VideoSequencesRequest, VideoSheetRequest, WaitFrameRequest, ts,
 };
 use ma_engine::api::{
     BoxBytesRequest, BoxDetailRequest, BoxesRequest, ComputedSegmentsRequest, EventsRequest,
@@ -120,7 +120,7 @@ macro_rules! dispatch {
 }
 
 /// Méthodes appelées par le scénario de `record_mock`.
-const SCENARIO_METHODS: [&str; 56] = [
+const SCENARIO_METHODS: [&str; 58] = [
     "set_settings",
     "open",
     "close",
@@ -136,6 +136,8 @@ const SCENARIO_METHODS: [&str; 56] = [
     "syntax_frame",
     "frame_data",
     "seq_stats",
+    "video_sequences",
+    "video_sheet",
     "alignment",
     "tr_dashboard",
     "tr_histogram",
@@ -233,6 +235,8 @@ fn recordings_deserialize_into_contract_types() {
                 SyntaxFrameRequest,
                 FrameDataRequest,
                 SeqStatsRequest,
+                VideoSequencesRequest,
+                VideoSheetRequest,
                 AlignmentRequest,
                 StartAnalysisRequest,
                 AnalysesRequest,

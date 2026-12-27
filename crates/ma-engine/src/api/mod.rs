@@ -37,6 +37,7 @@ mod ott;
 mod report;
 mod session;
 pub(crate) mod settings;
+mod sheet;
 mod structure;
 mod syntax;
 mod transport;
@@ -88,7 +89,7 @@ pub use methods::{
     ReportTargetRequest, RequestFrameRequest, RequestThumbnailsRequest, SelectVideoRequest,
     SeqStatsRequest, SessionRequest, SetSettingsRequest, SettingsRequest, StartAnalysisRequest,
     StructureRequest, SyntaxBytesRequest, SyntaxFrameRequest, TrDashboardRequest,
-    TrHistogramRequest, WaitFrameRequest,
+    TrHistogramRequest, VideoSequencesRequest, VideoSheetRequest, WaitFrameRequest,
 };
 pub use methods::{
     AnalyzeRenditionRequest, AnalyzeVariantRequest, ComputedSegmentsRequest, EmptyWorkspaceRequest,
@@ -127,9 +128,14 @@ pub use session::{
     VideoInfo,
 };
 pub use settings::{
-    AnalysisSettings, FormatChoice, FormatSettings, HwDecode, Language, LaunchPolicy, LogSettings,
-    Mp4Settings, NetworkSettings, OttSettings, ReportSettings, SETTINGS_VERSION, Settings, Theme,
-    TrSettings, UiSettings, VideoSettings, WorkspaceSettings,
+    AnalysisSettings, ConformanceSettings, FormatChoice, FormatSettings, HwDecode, Language,
+    LaunchPolicy, LogSettings, Mp4Settings, NetworkSettings, OttSettings, ReportSettings,
+    SETTINGS_VERSION, Settings, Theme, TrSettings, UiSettings, VideoSettings, WorkspaceSettings,
+};
+pub use sheet::{
+    DoviView, EntropyName, FactName, FactUnitName, FieldTarget, HdrNatureName, HrdRateView,
+    PassState, PictureCodingName, RawField, SheetFacts, SheetRow, SheetTheme, SheetValue,
+    UnjudgedReason, UnjudgedRule, VbvView, Verdict, VideoSequenceView, VideoSequences, VideoSheet,
 };
 pub use structure::{
     NodeKind, NodeState, StreamAnalysisName, StreamKindName, Structure, StructureNode,

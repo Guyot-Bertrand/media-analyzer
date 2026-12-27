@@ -38,6 +38,7 @@ use super::methods::{
     DownloadCancelRequest, DownloadDashPlanRequest, DownloadInfoRequest, DownloadPlanRequest,
     DownloadStartRequest,
 };
+use super::methods::{VideoSequencesRequest, VideoSheetRequest};
 use super::settings::{
     ALIGN_TOLERANCE_MS, BITRATE_TOLERANCE_PCT, CONNECT_TIMEOUT_MS, DEFAULT_BITRATE_TOLERANCE_PCT,
     DEFAULT_CONNECT_TIMEOUT_MS, DEFAULT_MAX_SIZE_MIB, DEFAULT_READ_TIMEOUT_MS, DEFAULT_RETRIES,
@@ -87,6 +88,12 @@ use super::{
     BoxGroupKind, BoxGroupView, BoxGroups, BoxLocation, BoxMap, BoxMapBlock, BoxPlace,
     BoxSearchPage, BoxTarget, FragmentAggregate, FragmentBlock, FragmentTimeline, Interleave,
     InterleaveSlice,
+};
+use super::{
+    ConformanceSettings, DoviView, EntropyName, FactName, FactUnitName, FieldTarget, HdrNatureName,
+    HrdRateView, PassState, PictureCodingName, RawField, SheetFacts, SheetRow, SheetTheme,
+    SheetValue, UnjudgedReason, UnjudgedRule, VbvView, Verdict, VideoSequenceView, VideoSequences,
+    VideoSheet,
 };
 use super::{
     DashCopyChoiceView, DashCopyPlanView, DashRepChoice, DashRepKey, DownloadDest, DownloadId,
@@ -240,6 +247,27 @@ pub const TYPES: &[TypeEntry] = contract_types![
     TileGridView,
     FrameData,
     SeqStats,
+    DoviView,
+    EntropyName,
+    FactName,
+    FactUnitName,
+    FieldTarget,
+    HdrNatureName,
+    HrdRateView,
+    PassState,
+    PictureCodingName,
+    RawField,
+    SheetFacts,
+    SheetRow,
+    SheetTheme,
+    SheetValue,
+    UnjudgedReason,
+    UnjudgedRule,
+    VbvView,
+    Verdict,
+    VideoSequenceView,
+    VideoSequences,
+    VideoSheet,
     PtsOrderName,
     AudioCodecName,
     TrackKindName,
@@ -302,6 +330,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     OttSettings,
     // Ajout M8c : contrôles MP4.
     Mp4Settings,
+    ConformanceSettings,
     OttFormatName,
     RenditionKindName,
     SegmentStateName,
@@ -414,6 +443,8 @@ pub const TYPES: &[TypeEntry] = contract_types![
     SyntaxFrameRequest,
     FrameDataRequest,
     SeqStatsRequest,
+    VideoSequencesRequest,
+    VideoSheetRequest,
     AlignmentRequest,
     StartAnalysisRequest,
     AnalysesRequest,

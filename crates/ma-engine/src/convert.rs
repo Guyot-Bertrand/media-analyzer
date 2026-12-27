@@ -353,7 +353,7 @@ pub(crate) fn frame_entry(e: FrameEntry) -> FrameEntryView {
     }
 }
 
-fn ratio(r: Ratio) -> RatioView {
+pub(crate) fn ratio(r: Ratio) -> RatioView {
     RatioView {
         num: r.num,
         den: r.den,

@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use ma_open::{Enabled, SubFamily};
+
 use crate::api::ApiError;
 use crate::api::settings::{
     ALIGN_TOLERANCE_MS, BITRATE_TOLERANCE_PCT, CONNECT_TIMEOUT_MS, JUMP_GOPS, MAX_SIZE_MIB,
@@ -184,6 +186,22 @@ pub(crate) fn declared_options(s: &Settings) -> ma_open::DeclaredOptions {
         bitrate_tolerance_pct: s.mp4.clone().unwrap_or_default().bitrate_tolerance_pct,
         ..ma_open::DeclaredOptions::default()
     }
+}
+
+/// Sous-familles de conformité à juger ; `None` : aucune.
+pub(crate) fn conformance(s: &Settings) -> Option<Enabled> {
+    let c = s.conformance.unwrap_or_default();
+    let on = [
+        (SubFamily::Order, c.order),
+        (SubFamily::Profile, c.profile),
+        (SubFamily::Level, c.level),
+        (SubFamily::Output, c.output),
+        (SubFamily::Systems, c.systems),
+        (SubFamily::Dvb, c.dvb),
+        (SubFamily::Hdr, c.hdr),
+    ];
+    let enabled = (on.into_iter()).fold(Enabled::none(), |e, (sub, on)| e.with(sub, on));
+    on.iter().any(|x| x.1).then_some(enabled)
 }
 
 /// Ramène chaque valeur à ses bornes ; rend `(clé, valeur d'origine)` de celles qui ont bougé.
@@ -881,6 +899,58 @@ mod tests {
         );
         let back: Settings = toml::from_str(&toml::to_string(&kept).unwrap()).unwrap();
         assert_eq!(back, kept);
+    }
+
+    /// M8e : section facultative ; toutes les règles actives sauf DVB, conformité automatique ; chaque
+    /// réglage coupe sa sous-famille et elle seule ; aller-retour TOML.
+    #[ma_trace::covers("VCONF.RUN.01", "VCONF.DVB.01")]
+    #[test]
+    fn conformance_settings_default_and_kept() {
+        use ma_open::SubFamily as F;
+        let none = Settings::default();
+        assert_eq!(none.conformance, None);
+        assert!(crate::api::ConformanceSettings::default().auto);
+        assert_eq!(conformance(&none), Some(Enabled::default()));
+        assert!(!conformance(&none).unwrap().has(F::Dvb));
+
+        let subs = [
+            ("order", F::Order),
+            ("profile", F::Profile),
+            ("level", F::Level),
+            ("output", F::Output),
+            ("systems", F::Systems),
+            ("dvb", F::Dvb),
+            ("hdr", F::Hdr),
+        ];
+        let mut all_off = String::from("version = 1\n[conformance]\n");
+        for (key, sub) in subs {
+            // Clé absente : le défaut.
+            let on = key == "dvb";
+            let (_dir, s, messages) =
+                load_str(&format!("version = 1\n[conformance]\n{key} = {on}\n"));
+            assert_eq!(ids(&messages), Vec::<&str>::new(), "{key}");
+            assert_eq!(
+                conformance(&s),
+                Some(Enabled::default().with(sub, on)),
+                "{key}"
+            );
+            all_off.extend([key, " = false\n"]);
+        }
+        let (_dir, s, _) = load_str(&all_off);
+        assert_eq!(conformance(&s), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = load(dir.path());
+        let mut s = store.get();
+        s.conformance = Some(crate::api::ConformanceSettings {
+            auto: false,
+            dvb: true,
+            ..Default::default()
+        });
+        let (kept, messages) = store.set(s);
+        assert_eq!(ids(&messages), Vec::<&str>::new());
+        flushed(&store);
+        assert_eq!(load(dir.path()).0.get(), kept);
     }
 
     #[ma_trace::covers("SET.PERSIST.01")]

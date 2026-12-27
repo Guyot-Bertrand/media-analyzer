@@ -484,7 +484,7 @@ fn every_io_kind() -> [IoKind; 7] {
 }
 
 /// Tous les paramètres refusables ; même garde.
-fn every_request_field() -> [RequestField; 19] {
+fn every_request_field() -> [RequestField; 20] {
     let all = [
         RequestField::Count,
         RequestField::Kinds,
@@ -505,6 +505,7 @@ fn every_request_field() -> [RequestField; 19] {
         RequestField::Len,
         RequestField::Download,
         RequestField::Dash,
+        RequestField::Sequence,
     ];
     for field in all {
         match field {
@@ -526,7 +527,8 @@ fn every_request_field() -> [RequestField; 19] {
             | RequestField::Playlist
             | RequestField::Len
             | RequestField::Download
-            | RequestField::Dash => {}
+            | RequestField::Dash
+            | RequestField::Sequence => {}
         }
     }
     all
@@ -743,7 +745,7 @@ fn example(request: &str, field: &str) -> serde_json::Value {
     match field {
         "session" | "job" | "ticket" | "seq" | "download" => serde_json::json!(1),
         "video" | "pres_idx" | "decode_idx" | "pid" | "variant" | "rendition" | "segment"
-        | "buckets" => serde_json::json!(0),
+        | "buckets" | "sequence" => serde_json::json!(0),
         "count" | "limit" | "points" | "window_ms" | "out_width" | "out_height" => {
             serde_json::json!(16)
         }
@@ -818,12 +820,10 @@ macro_rules! request_parsers {
     };
 }
 
-/// Chaque requête se lit d'un JSON qui ne porte que ses champs obligatoires du TypeScript
-/// (`champ:` sans `?`) : un champ facultatif du TypeScript l'est aussi pour serde.
-#[test]
-fn every_request_parses_from_its_required_fields_only() {
+/// Lecture de chaque requête du contrat.
+fn every_request_parser() -> Vec<(String, Parser)> {
     use ma_engine::api::*;
-    let parsers: Vec<(String, Parser)> = request_parsers!(
+    request_parsers!(
         OpenRequest,
         CloseRequest,
         SessionRequest,
@@ -845,6 +845,8 @@ fn every_request_parses_from_its_required_fields_only() {
         SyntaxFrameRequest,
         FrameDataRequest,
         SeqStatsRequest,
+        VideoSequencesRequest,
+        VideoSheetRequest,
         AlignmentRequest,
         StartAnalysisRequest,
         AnalysesRequest,
@@ -893,7 +895,14 @@ fn every_request_parses_from_its_required_fields_only() {
         DownloadDashPlanRequest,
         FramePixelsRequest,
         SyntaxBytesRequest,
-    );
+    )
+}
+
+/// Chaque requête se lit d'un JSON qui ne porte que ses champs obligatoires du TypeScript
+/// (`champ:` sans `?`) : un champ facultatif du TypeScript l'est aussi pour serde.
+#[test]
+fn every_request_parses_from_its_required_fields_only() {
+    let parsers = every_request_parser();
     assert_eq!(parsers.len(), ts::methods().count());
     let names = ts::names();
     let mut optional = 0;
@@ -963,7 +972,7 @@ fn method_table_is_exact() {
         CancelJobRequest, JobResultRequest, SettingsRequest, SetSettingsRequest, StructureRequest,
         SelectVideoRequest, FramesWindowRequest, NavTargetsRequest, GotoFrameRequest,
         RequestFrameRequest, RequestThumbnailsRequest, WaitFrameRequest, DecodeModeRequest,
-        SyntaxFrameRequest, FrameDataRequest, SeqStatsRequest, AlignmentRequest,
+        SyntaxFrameRequest, FrameDataRequest, SeqStatsRequest, VideoSequencesRequest, VideoSheetRequest, AlignmentRequest,
         StartAnalysisRequest, AnalysesRequest, ReportPageRequest, ReportCountsRequest,
         ReportGroupsRequest, ReportOfFrameRequest, ReportTargetRequest, TrDashboardRequest,
         TrHistogramRequest, PcrInfoRequest, BitrateStatsRequest, BitrateSeriesRequest,

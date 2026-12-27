@@ -81,6 +81,14 @@ pub enum AnalysisWait {
     OnDemand,
     /// Pas de décodage matériel : elle ralentirait la navigation.
     SoftwareDecoding,
+    /// Ajout v1 (M8e) : réglage `conformance.auto` coupé ; la conformité se demande.
+    ConformanceOff,
+    /// Ajout v1 (M8e) : toutes les règles de conformité sont coupées dans les réglages : aucun
+    /// contrôle n'en jugerait. Rendu par la fiche (`VideoSheet::wait`) seulement.
+    NoRule,
+    /// Ajout v1 (M8e) : l'indexation s'est arrêtée avant la fin ; aucun contrôle ne peut partir. Rendu par
+    /// la fiche seulement.
+    IndexIncomplete,
 }
 
 /// État de chaque genre d'analyse (`Engine::analyses`), dans l'ordre `Tr101290`, `Bitrate`,

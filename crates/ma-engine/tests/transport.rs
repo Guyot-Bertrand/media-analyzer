@@ -18,8 +18,9 @@ use ma_engine::api::{
     AnalysisKind, AnalysisRef, AnalysisStatus, AnalysisWait, ApiError, BitrateStats,
     DecodeModeName, Event, FrameRequest, HwDecode, IndicatorStateName, IndicatorView, JobId,
     JobInfo, JobKind, JobResult, JobState, JobStep, LaunchPolicy, MAX_PAGE, NavMode,
-    NotReadyReason, Reply, ReportCounts, ReportFilter, ReportFrom, RequestField, RunState,
-    SessionId, SessionState, TrDashboard, TrIndicatorCode, TrPriority, UnsupportedReason,
+    NotReadyReason, PassState, Reply, ReportCounts, ReportFilter, ReportFrom, RequestField,
+    RunState, SessionId, SessionState, TrDashboard, TrIndicatorCode, TrPriority, UnsupportedReason,
+    Verdict,
 };
 use ma_engine::{Engine, MAX_WINDOW, QUERY_BUDGET, RETIRE_WAIT, TestHooks};
 use ma_io::{IoError, ReadAt};
@@ -449,9 +450,21 @@ fn remote_mp4_waits_for_a_request_and_says_why() {
                 "{case}"
             );
             assert_eq!(analysis_jobs(&t, s), Vec::<JobInfo>::new(), "{case}");
+            // La fiche dit la même raison (décision du porteur R14).
+            let sheet = || {
+                let video = t.session().file.expect("fichier").video.expect("vidéo");
+                let r = t.video_sheet(s, video, 0);
+                value(&t, s, r, JobResult::into_video_sheet)
+            };
+            let before = sheet();
+            let wait = Some(AnalysisWait::RemoteMedia);
+            assert_eq!((before.pass, before.wait), (PassState::Off, wait), "{case}");
+            assert!(before.rows.iter().all(|r| r.verdict != Verdict::Ok));
             let job = start(&t, s, &[AnalysisKind::Syntax])[0];
             assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done, "{case}");
             assert_eq!(status(&t, s, AnalysisKind::Syntax).wait, None, "{case}");
+            let after = sheet();
+            assert_eq!((after.pass, after.wait), (PassState::Done, None), "{case}");
         }
     }
     let t = engine_with_hooks(hooked_mode(DecodeModeName::Software));
@@ -1200,6 +1213,8 @@ fn relaunch_storm_keeps_one_pass() {
 #[test]
 fn changing_a_tr_setting_relaunches_only_tr() {
     let t = engine_with_hooks(TestHooks::default());
+    // Le lancement automatique du contrôle vidéo ajouterait une tâche, selon l'instant.
+    set_launch(&t, LaunchPolicy::OnDemand);
     let s = open_indexed(&t, "ts_ref");
     for job in start(&t, s, &[AnalysisKind::Tr101290, AnalysisKind::Syntax]) {
         assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);

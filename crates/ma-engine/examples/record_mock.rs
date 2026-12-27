@@ -8,7 +8,8 @@
 //! lancées toujours, langue `fr`), ouverture jusqu'à `Ready`, fin de l'indexation et des analyses ;
 //! puis `session`, `settings`, `jobs`, `analyses`, `structure` ; pour chaque vidéo `frames_window`
 //! (toutes, RAP), `nav_targets` (images 0 et 10), `request_frame` (image 0, 640 × 360) et son
-//! `Event::Frame`, `syntax_frame` et `frame_data` des images 0 et 1, `seq_stats`, `alignment` ;
+//! `Event::Frame`, `syntax_frame` et `frame_data` des images 0 et 1, `seq_stats`, `video_sequences` et
+//! `video_sheet` (1re séquence), `alignment` ;
 //! puis `tr_dashboard`, `tr_histogram` (« 1.4 »), `bitrate_stats`, `bitrate_series`,
 //! `report_page`, `report_counts`, `report_groups`, `export_report` (CSV du rapport entier, dans
 //! un dossier temporaire ; le fichier produit n'est pas enregistré) et sa fin, `export_view` (CSV
@@ -84,8 +85,8 @@ use ma_engine::api::{
     ReportPageRequest, ReportTargetRequest, RequestFrameRequest, RequestThumbnailsRequest,
     RunState, SelectVideoRequest, SeqStatsRequest, SessionId, SessionRequest, SetSettingsRequest,
     Settings, SettingsRequest, StartAnalysisRequest, Structure, StructureRequest,
-    SyntaxFrameRequest, TrDashboardRequest, TrHistogramRequest, TrIndicatorCode, ViewExport,
-    WaitFrameRequest,
+    SyntaxFrameRequest, TrDashboardRequest, TrHistogramRequest, TrIndicatorCode,
+    VideoSequencesRequest, VideoSheetRequest, ViewExport, WaitFrameRequest,
 };
 use ma_engine::api::{
     BoxBytesRequest, BoxDetailRequest, BoxPage, BoxScopeRef, BoxesRequest, Mp4SummaryRequest,
@@ -901,6 +902,12 @@ impl Recorder {
             });
         }
         let _ = self.reply(SeqStatsRequest { session, video });
+        let _ = self.reply(VideoSequencesRequest { session, video });
+        let _ = self.reply(VideoSheetRequest {
+            session,
+            video,
+            sequence: 0,
+        });
         let _ = self.reply(AlignmentRequest {
             session,
             video,

@@ -6,7 +6,7 @@ use ts_rs::TS;
 use super::{
     Alignment, ApiError, BitrateSeries, BitrateStats, FrameData, FrameRef, FramesWindow, JobId,
     PcrInfo, ReportCounts, ReportGroups, ReportOfFrame, ReportPage, SeqStats, SessionId, Structure,
-    SyntaxFrame, TrDashboard, TrHistogram,
+    SyntaxFrame, TrDashboard, TrHistogram, VideoSequences, VideoSheet,
 };
 use super::{
     AlignmentPage, ComputedPage, EventPage, ManifestCounts, ManifestText, OttMarks, SegmentDetail,
@@ -124,6 +124,10 @@ pub enum JobResult {
     Alignment { value: Alignment },
     /// Réponse différée de `Engine::seq_stats`.
     SeqStats { value: SeqStats },
+    /// Réponse différée de `Engine::video_sequences`.
+    VideoSequences { value: VideoSequences },
+    /// Réponse différée de `Engine::video_sheet`.
+    VideoSheet { value: VideoSheet },
     /// Réponse différée de `Engine::tr_dashboard`.
     TrDashboard { value: TrDashboard },
     /// Réponse différée de `Engine::tr_histogram`.
@@ -212,6 +216,8 @@ into_variant! {
     into_frame_data => FrameData: FrameData,
     into_alignment => Alignment: Alignment,
     into_seq_stats => SeqStats: SeqStats,
+    into_video_sequences => VideoSequences: VideoSequences,
+    into_video_sheet => VideoSheet: VideoSheet,
     into_tr_dashboard => TrDashboard: TrDashboard,
     into_tr_histogram => TrHistogram: TrHistogram,
     into_pcr_info => PcrInfo: PcrInfo,

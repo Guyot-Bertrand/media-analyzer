@@ -12,6 +12,7 @@
         "expected": null,
         "settings": {
           "analysis": {"launch": "always"},
+          "conformance": null,
           "formats": {
             "extensions": {}
           },
@@ -41,6 +42,7 @@
       },
       "response": {
         "analysis": {"launch": "always"},
+        "conformance": null,
         "formats": {
           "extensions": {}
         },
@@ -99,6 +101,7 @@
       "request": {},
       "response": {
         "analysis": {"launch": "always"},
+        "conformance": null,
         "formats": {
           "extensions": {}
         },
@@ -2155,6 +2158,7 @@
       "request": {
         "expected": {
           "analysis": {"launch": "always"},
+          "conformance": null,
           "formats": {
             "extensions": {}
           },
@@ -2183,6 +2187,7 @@
         },
         "settings": {
           "analysis": {"launch": "always"},
+          "conformance": null,
           "formats": {
             "extensions": {}
           },
@@ -2212,6 +2217,7 @@
       },
       "response": {
         "analysis": {"launch": "always"},
+        "conformance": null,
         "formats": {
           "extensions": {}
         },

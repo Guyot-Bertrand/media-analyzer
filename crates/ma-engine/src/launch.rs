@@ -5,7 +5,8 @@
 //! - **Contrôle vidéo** (syntaxe et conformité) : décidé dès l'index complet, sans attendre le mode de
 //!   décodage : lancé, sauf si le réglage est `OnDemand`, ou si le média est un MP4 ou un fMP4 à
 //!   télécharger (HTTP, variante HLS ou DASH) : l'indexation n'en lit que les en-têtes, la passe le lirait
-//!   en entier (décision du porteur R14 de M8e, `Always` compris). [`syntax_start`] tient toute la règle ;
+//!   en entier (décision du porteur R14 de M8e, `Always` compris). Avec `conformance.auto` coupé, la
+//!   syntaxe part seule, selon la table ci-dessous. [`syntax_start`] tient toute la règle ;
 //!   sa raison sort dans `AnalysisStatus::wait`. Une demande faite avant n'est pas soumise deux fois.
 //! - **Décision du transport**, prise une fois par session, au premier instant où l'indexation est finie (index
 //!   complet, non annulée) **et** où le mode de décodage est connu (décision du contrôleur,
@@ -52,13 +53,15 @@ use ma_open::{BmffMedia, MediaFile};
 
 use crate::api::{
     AnalysisKind, AnalysisWait, ApiError, DecodeModeName, Event, HwDecode, JobId, JobKind,
-    JobState, LaunchPolicy, NotReadyReason, Priority, RequestField, SessionState,
+    JobState, LaunchPolicy, NotReadyReason, Priority, RequestField, RunState, SessionState,
     UnsupportedReason,
 };
 use crate::convert;
 use crate::engine::Core;
 use crate::sched::JobSpec;
 use crate::session::{Data, Session};
+use crate::settings;
+use crate::sheet::{Pass, State};
 use crate::transport::{self, Reflected, Tracker};
 
 /// Période de relecture de `TestHooks::decode_mode` en attendant la décision.
@@ -83,6 +86,20 @@ pub(crate) fn syntax_start(policy: LaunchPolicy, download: bool) -> Result<(), A
         LaunchPolicy::OnDemand => Err(AnalysisWait::OnDemand),
         LaunchPolicy::Auto | LaunchPolicy::Always => Ok(()),
     }
+}
+
+/// Le même, conformité à la demande seulement (`conformance.auto` coupé) : la syntaxe seule suit la table
+/// du transport. `None` tant que le mode est inconnu.
+pub(crate) fn syntax_alone(
+    policy: LaunchPolicy,
+    mode: DecodeModeName,
+    download: bool,
+) -> Option<Result<(), AnalysisWait>> {
+    if let Err(wait) = syntax_start(policy, download) {
+        return Some(Err(wait));
+    }
+    let off = Err(AnalysisWait::ConformanceOff);
+    launches(policy, mode).map(|launch| if launch { Ok(()) } else { off })
 }
 
 /// Plus rien à décider : session fermée, indexation arrêtée, ou décision déjà prise.
@@ -123,14 +140,20 @@ impl Core {
         };
         let kinds = transport::available(media.as_ref());
         let has_syntax = kinds.contains(&AnalysisKind::Syntax);
-        let syntax = syntax_start(policy, media.bmff().is_some_and(BmffMedia::downloaded));
+        let download = media.bmff().is_some_and(BmffMedia::downloaded);
+        let conformance = settings.conformance.unwrap_or_default().auto;
+        let syntax = if conformance {
+            Some(syntax_start(policy, download))
+        } else {
+            syntax_alone(policy, mode, download)
+        };
         let waits = match policy {
             LaunchPolicy::OnDemand => AnalysisWait::OnDemand,
             LaunchPolicy::Auto | LaunchPolicy::Always => AnalysisWait::SoftwareDecoding,
         };
-        // Contrôle vidéo seul disponible : aucun mode de décodage à attendre.
+        // Contrôle vidéo seul disponible : sa décision est la seule.
         let ts = if kinds == [AnalysisKind::Syntax] {
-            Some(syntax)
+            syntax
         } else {
             launches(policy, mode).map(|launch| if launch { Ok(()) } else { Err(waits) })
         };
@@ -147,14 +170,18 @@ impl Core {
                 &mut d,
                 &media,
                 &[AnalysisKind::Tr101290, AnalysisKind::Bitrate],
+                true,
             );
         }
-        if d.syntax_auto.is_none() {
+        if d.syntax_auto.is_none()
+            && let Some(syntax) = syntax
+        {
             d.syntax_auto = Some(syntax);
             // Déjà demandé pendant l'indexation : une 2e tâche remplacerait la 1re.
             let asked = d.analyses[transport::slot(AnalysisKind::Syntax)].is_some();
             if has_syntax && syntax.is_ok() && !asked {
-                let _ = self.submit_analyses(session, &mut d, &media, &[AnalysisKind::Syntax]);
+                let kinds = [AnalysisKind::Syntax];
+                let _ = self.submit_analyses(session, &mut d, &media, &kinds, conformance);
             }
         }
         let Some(ts) = ts else {
@@ -178,7 +205,8 @@ impl Core {
 
     /// Soumet les tâches qui lancent `kinds` (verrou de la session tenu : l'admission des tâches
     /// retenues par l'index ne peut pas passer entre la lecture de `index_done` et la soumission ;
-    /// les réglages, verrou feuille, sont lus dessous).
+    /// les réglages, verrou feuille, sont lus dessous). `conformance` : le contrôle vidéo juge aussi la
+    /// conformité, selon les réglages du moment ; faux : la syntaxe seule.
     ///
     /// # Errors
     /// `SessionClosed`, `NotReady { IndexIncomplete }` (indexation arrêtée), `Unsupported` (genre
@@ -190,6 +218,7 @@ impl Core {
         d: &mut Data,
         media: &Arc<dyn MediaFile>,
         kinds: &[AnalysisKind],
+        conformance: bool,
     ) -> Result<Vec<JobId>, ApiError> {
         if d.state == SessionState::Closed {
             return Err(ApiError::SessionClosed {
@@ -267,7 +296,10 @@ impl Core {
             let sa = media
                 .syntax_analysis()
                 .ok_or_else(|| convert::unsupported(UnsupportedReason::NoSyntax))?;
-            let work = transport::syntax_work(tracker(), sa, d.video);
+            let enabled = conformance
+                .then(|| settings::conformance(&self.settings.get()))
+                .flatten();
+            let work = transport::syntax_work(tracker(), sa, enabled);
             let id = self
                 .sched
                 .submit(spec(JobKind::SyntaxCheck, "syntax"), work);
@@ -276,6 +308,63 @@ impl Core {
             jobs.push(id);
         }
         Ok(jobs)
+    }
+
+    /// Contrôle de conformité de la vidéo `video`, vu de la session (mémoire seulement).
+    pub(crate) fn pass(&self, session: &Session, media: &dyn MediaFile, video: u32) -> Pass {
+        let settings = self.settings.get();
+        let next = settings::conformance(&settings);
+        let (snap, auto, stopped) = {
+            let d = session.lock();
+            (
+                transport::snapshot(&self.sched, &d, AnalysisKind::Syntax).map(|s| s.memory()),
+                d.syntax_auto,
+                d.index_cancelled || d.index_failed,
+            )
+        };
+        let none = |state, wait| Pass {
+            run: None,
+            state,
+            enabled: next,
+            settled_to: 0,
+            wait,
+        };
+        let off = |wait| none(State::Off, Some(wait));
+        let Some(snap) = snap else {
+            // Rien de demandé.
+            return match auto {
+                _ if stopped => off(AnalysisWait::IndexIncomplete),
+                _ if next.is_none() => off(AnalysisWait::NoRule),
+                Some(Err(wait)) => off(wait),
+                _ => none(State::Waiting, None),
+            };
+        };
+        let sa = media.syntax_analysis();
+        let status = sa.as_ref().and_then(|sa| sa.status(video));
+        let failed = snap.state == RunState::Failed || sa.is_some_and(|sa| sa.failure().is_some());
+        // Celui d'une analyse précédente ne dit rien de la demande en cours.
+        let Some(status) = status.filter(|s| s.run == snap.run) else {
+            return match snap.state {
+                RunState::Failed => none(State::Failed { done_to: 0 }, None),
+                RunState::Cancelled => none(State::Cancelled { done_to: 0 }, None),
+                RunState::Running | RunState::Complete => none(State::Waiting, None),
+            };
+        };
+        if status.conformance.is_none() {
+            // Syntaxe seule.
+            return off(if next.is_none() {
+                AnalysisWait::NoRule
+            } else {
+                AnalysisWait::ConformanceOff
+            });
+        }
+        Pass {
+            run: Some(status.run),
+            state: State::of(status.state, failed),
+            enabled: status.conformance,
+            settled_to: status.settled_to,
+            wait: None,
+        }
     }
 
     /// Index de `session` complet : analyses retenues admises, puis décision de lancement.
@@ -333,7 +422,7 @@ impl Core {
             &[AnalysisKind::Tr101290]
         };
         // Session fermée ou index arrêté entre-temps : rien à relancer.
-        let _ = self.submit_analyses(session, &mut d, &media, kinds);
+        let _ = self.submit_analyses(session, &mut d, &media, kinds, true);
     }
 }
 
@@ -364,6 +453,29 @@ mod tests {
             assert_eq!(syntax_start(policy, false), local, "{policy:?}");
             let remote = Err(AnalysisWait::RemoteMedia);
             assert_eq!(syntax_start(policy, true), remote, "{policy:?}");
+        }
+    }
+
+    /// Conformité coupée : la syntaxe seule suit le mode de décodage, comme avant elle.
+    #[test]
+    fn syntax_alone_follows_the_table() {
+        use DecodeModeName::{Hardware, Software, Unknown};
+        use LaunchPolicy::{Always, Auto, OnDemand};
+        let off = Some(Err(AnalysisWait::ConformanceOff));
+        for (policy, mode, want) in [
+            (Auto, Hardware, Some(Ok(()))),
+            (Auto, Software, off),
+            (Auto, Unknown, None),
+            (Always, Unknown, Some(Ok(()))),
+            (OnDemand, Hardware, Some(Err(AnalysisWait::OnDemand))),
+        ] {
+            assert_eq!(
+                syntax_alone(policy, mode, false),
+                want,
+                "{policy:?} {mode:?}"
+            );
+            let remote = Some(Err(AnalysisWait::RemoteMedia));
+            assert_eq!(syntax_alone(policy, mode, true), remote);
         }
     }
 

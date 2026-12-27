@@ -685,19 +685,20 @@ pub(crate) fn transport_work(
     }
 }
 
-/// Travail d'une tâche `SyntaxCheck` (voir la documentation du module).
+/// Travail d'une tâche `SyntaxCheck` (voir la documentation du module) ; `conformance` : sous-familles
+/// jugées, `None` : syntaxe seule. La vidéo choisie à son départ passe la première.
 pub(crate) fn syntax_work(
     tracker: Tracker,
     sa: Arc<SyntaxAnalysis>,
-    first: Option<u32>,
+    conformance: Option<Enabled>,
 ) -> impl FnOnce(&JobCtx) -> Result<JobResult, ApiError> + Send + 'static {
     move |ctx| {
         if ctx.cancel.is_cancelled() {
             return Err(ApiError::Cancelled);
         }
         let options = CheckOptions {
-            conformance: Some(Enabled::default()),
-            first,
+            conformance,
+            first: tracker.session.lock().video,
         };
         let run = sa
             .check_with(options)

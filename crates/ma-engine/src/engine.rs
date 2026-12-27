@@ -74,7 +74,7 @@ use crate::api::{
     SyntaxFrame, Thumbnails, TrDashboard, TrHistogram, TrIndicatorCode, UnsupportedReason,
     ViewExport,
 };
-use crate::api::{AnalysisRef, RunState};
+use crate::api::{AnalysisRef, RunState, VideoSequences, VideoSheet};
 use crate::api::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
 use crate::api::{
     BoxGroups, BoxLocation, BoxMap, BoxSearchPage, BoxTarget, FragmentTimeline, Interleave,
@@ -106,6 +106,7 @@ use crate::sched::{JobCtx, JobSpec, SHUTDOWN_TIMEOUT, Scheduler};
 use crate::search;
 use crate::session::{self, Session};
 use crate::settings::{SettingsStore, config_dir_from, normalize_extension};
+use crate::sheet;
 use crate::structure;
 use crate::syntax;
 use crate::transport::{self, TRACK_SLICE};
@@ -2998,7 +2999,8 @@ impl Engine {
 
     /// Rend `video` piste montrée de la session (`FileInfo::video`) ; la réponse cite la session.
     /// Elle situe désormais les messages de son programme qui ne sont à aucune vidéo (RPT.VIDEO.01) :
-    /// les images du rapport et des occurrences TR 101 290 sont à relire.
+    /// les images du rapport et des occurrences TR 101 290 sont à relire. Le contrôle vidéo la prend juste
+    /// après celle en cours.
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`.
@@ -3016,6 +3018,11 @@ impl Engine {
             return Err(ApiError::SessionClosed { session });
         }
         d.video = Some(video);
+        drop(d);
+        // Contrôlée juste après celle en cours (P1).
+        if let Some(sa) = media.syntax_analysis() {
+            sa.prefer(video);
+        }
         Ok(Answer { session, value: () })
     }
 
@@ -3385,6 +3392,66 @@ impl Engine {
         reply
     }
 
+    /// Séquences de la piste `video` parmi les images indexées, dans l'ordre de décodage. Lit la base et
+    /// quelques images, donc différable (créneau `"video_sequences"`) et annulable.
+    ///
+    /// # Errors
+    /// Celles de [`Engine::seq_stats`], `Cancelled`, erreurs de la base.
+    pub fn video_sequences(
+        &self,
+        session: SessionId,
+        video: u32,
+    ) -> Result<Reply<VideoSequences>, ApiError> {
+        let reply = self.syntax_access(session, video).and_then(|(_, _, acc)| {
+            self.core.sched.query_api(
+                session,
+                "video_sequences",
+                |value| JobResult::VideoSequences { value },
+                JobResult::into_video_sequences,
+                move |ctx| sheet::sequences(&acc, video, &|| ctx.cancel.is_cancelled()),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Fiche de la séquence `sequence` de la piste `video` : faits déclarés et mesurés, verdict des règles
+    /// de conformité ligne par ligne, avant la fin du contrôle comme après (voir `sheet.rs`). À relire
+    /// quand le contrôle avance (`Event::Job` de sa tâche, `Event::ReportCounts`). Lit la base et une image,
+    /// donc différable (créneau `"video_sheet"`) et annulable.
+    ///
+    /// # Errors
+    /// Celles de [`Engine::seq_stats`], `InvalidRequest { field: "sequence" }` (séquence inconnue),
+    /// `Cancelled`, erreurs de la base.
+    pub fn video_sheet(
+        &self,
+        session: SessionId,
+        video: u32,
+        sequence: u32,
+    ) -> Result<Reply<VideoSheet>, ApiError> {
+        let reply = self
+            .syntax_access(session, video)
+            .and_then(|(s, media, acc)| {
+                let core = Arc::clone(&self.core);
+                self.core.sched.query_api(
+                    session,
+                    "video_sheet",
+                    |value| JobResult::VideoSheet { value },
+                    JobResult::into_video_sheet,
+                    move |ctx| {
+                        // Relevé au départ de la requête, avant de lire la base.
+                        let pass = core.pass(&s, media.as_ref(), video);
+                        let at = (video, sequence);
+                        sheet::sheet(media.as_ref(), &acc, at, &pass, &|| {
+                            ctx.cancel.is_cancelled()
+                        })
+                    },
+                )
+            });
+        self.still_open(session)?;
+        reply
+    }
+
     /// Unités des autres pistes du programme rattachées à l'image `pres_idx` de la piste `video`
     /// (ES brut : aucune piste, `order == Decode`). Lit la base, donc différable (créneau
     /// `"alignment"`).
@@ -3473,7 +3540,7 @@ impl Engine {
                 reason: NotReadyReason::Opening,
             })?;
             let mut d = s.lock();
-            self.core.submit_analyses(&s, &mut d, &media, &kinds)
+            self.core.submit_analyses(&s, &mut d, &media, &kinds, true)
         });
         self.still_open(session)?;
         jobs.map(|jobs| Answer {
