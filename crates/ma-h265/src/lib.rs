@@ -204,8 +204,9 @@ pub struct Sps {
     pub log2_ctb: u8,
     pub sao: bool,
     pub st_rps: Vec<StRps>,
-    /// `sps_max_dec_pic_buffering_minus1[ HighestTid ]` + 1 (dernière sous-couche).
-    pub max_dec_pic_buffering: u8,
+    /// `sps_max_dec_pic_buffering_minus1[ HighestTid ]` + 1 (dernière sous-couche), telle quelle :
+    /// peut dépasser 16, le plus grand DPB de la norme.
+    pub max_dec_pic_buffering: u32,
     /// `sps_max_num_reorder_pics[ HighestTid ]` (borné à 255).
     pub max_num_reorder: u8,
     /// `sps_max_latency_increase_plus1[ HighestTid ]` ; 0 : aucune limite.

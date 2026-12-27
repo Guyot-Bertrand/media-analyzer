@@ -1771,6 +1771,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "cbr", "loop"]
 big = true
+clean = true
 derived_from = "ts_cbr25"
 muxrate = 27000000
 fingerprint = "fnv1a64:bb0e5129221f4721"
@@ -2877,6 +2878,7 @@ code_bits = 16
 code_modulo = 65536
 features = ["bmff", "closed_gop", "long_mp4"]
 big = true
+clean = true
 derived_from = "ts_cbr25_loop"
 
 [[file.track]]
@@ -5866,8 +5868,7 @@ path = "Period[1]/AdaptationSet[1]/Representation[3]"
 # - clean : flux sain, aucun message de conformité vidéo, information comprise, règles DVB coupées (`VCONF.CLEAN.01`). La
 #   clé est posée aussi sur les entrées plus anciennes, plus haut. Ne la portent pas, outre les fichiers à défauts :
 #   `hevc_720p_cut` (dernière image tronquée), `ts_two_videos` (PTS qui reculent sans discontinuité signalée),
-#   `ts_cbr25_loop` et `mp4_long` (25,07 Mb/s mesurés sur 1 s aux raccords, entre les limites VCL, 25, et NAL, 30, du
-#   niveau 3.2), `mp4_cenc` (chiffré, non contrôlé), les mires (niveau 8.5 de x265 sans perte, non jugé), `frag_lone`
+#   `mp4_cenc` (chiffré, non contrôlé), les mires (niveau 8.5 de x265 sans perte, non jugé), `frag_lone`
 #   et les dossiers HLS et DASH (pas de fichier à ouvrir seul).
 # - [[file.conf_expect]] : un message attendu par ligne (id, count = occurrences que le message regroupe, 1 par défaut,
 #   frame = image en ordre de décodage, field = champ normatif ; frame et field absents : non comparés). Liste EXHAUSTIVE

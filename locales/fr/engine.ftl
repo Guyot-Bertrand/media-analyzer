@@ -1119,6 +1119,7 @@ vid-profile-tool = Profil { $profile } : { $tool ->
    *[other] outil interdit { $tool }
 } ({ $clause }).
 vid-profile-constraint = { $tool ->
+    [flag_one] { $flag } vaut 1, alors que le niveau { $claim } lui impose de valoir 0 : le tier High n'existe qu'à partir du niveau 4
     [flag_zero] { $flag } vaut 0, alors que le profil { $claim } lui impose de valoir 1
    *[other] { $flag } = 1 annonce { $claim ->
         [frames] un flux sans trame codée séparément
@@ -1159,5 +1160,63 @@ vid-profile-unjudged = { $reason ->
     [space] { $profile } : valeur réservée, qui rend le profil déclaré ininterprétable. Aucun outil ni aucune limite n'est vérifié
     [level] Niveau 8.5 déclaré (profil { $profile }) : la norme n'y fixe aucune limite. Taille, débit et tampon ne sont pas vérifiés
     [mpeg1] Flux MPEG-1 (aucune sequence_extension) : sans profil ni niveau MPEG-2, sa conformité n'est pas vérifiée
+    [level_unknown] { $profile } : la norme ne définit pas ce niveau pour ce profil. Taille, cadence, débit et buffer ne sont pas vérifiés
    *[unknown] { $profile } : valeur réservée ou inconnue. Aucun outil ni aucune limite n'est vérifié
 }.
+vid-level-size = Niveau { $level } : image codée de { $width } × { $height }, { $what ->
+    [width] largeur au-delà de { $limit }
+    [height] hauteur au-delà de { $limit }
+    [height_not_25] hauteur au-delà de { $limit } lignes, admise à 25 images/s seulement
+    [macroblocks] soit { $value } macroblocs, au-delà de { $limit }
+   *[samples] soit { $value } échantillons de luminance, au-delà de { $limit }
+} ({ $clause }).
+vid-level-rate = Niveau { $level } : { $source ->
+    [measured] cadence de { $rate } images/s, mesurée sur les temps de décodage
+   *[declared] cadence déclarée de { $rate } images/s
+}, { $what ->
+    [frame_rate] au-delà de { $limit } images/s
+    [macroblocks] soit { $value } macroblocs/s pour cette taille d'image, au-delà de { $limit }
+   *[samples] soit { $value } échantillons de luminance/s pour cette taille d'image, au-delà de { $limit }
+} ({ $clause }).
+vid-level-dpb = Niveau { $level } : { $field ->
+    [max_num_ref_frames] { $value } images de référence déclarées ({ $field })
+    [sps_max_dec_pic_buffering_minus1] buffer d'images décodées (DPB) de { $value } images, déclaré par { $field } + 1
+   *[max_dec_frame_buffering] buffer d'images décodées (DPB) de { $value } images, déclaré par { $field }
+}, au-delà de { $limit } pour cette taille d'image ({ $clause }).
+vid-level-hrd-rate = Débit déclaré ({ $hrd ->
+    [VBV] bit_rate
+   *[other] HRD { $hrd }
+}) de { $value } bit/s, au-delà de { $limit } bit/s, maximum { $hrd ->
+    [VBV] du niveau
+   *[other] { $hrd } du niveau
+} { $level }{ $tier ->
+    [none] { "" }
+   *[other] , tier { $tier },
+} en profil { $profile } ({ $clause }).
+vid-level-hrd-cpb = Taille de buffer déclarée ({ $hrd ->
+    [VBV] VBV
+   *[other] CPB, HRD { $hrd }
+}) de { $value } bits, au-delà de { $limit } bits, maximum { $hrd ->
+    [VBV] du niveau
+   *[other] { $hrd } du niveau
+} { $level }{ $tier ->
+    [none] { "" }
+   *[other] , tier { $tier },
+} en profil { $profile } ({ $clause }).
+vid-level-mv = Le SPS annonce des vecteurs de mouvement verticaux jusqu'à { $value } échantillons (log2_max_mv_length_vertical), alors que le niveau { $level } les limite à { $limit }. Ce n'est qu'un majorant : le flux reste conforme si ses vecteurs réels, non mesurés ici, tiennent dans le niveau ({ $clause }).
+vid-level-tiles = Niveau { $level } : { $value } { $what ->
+    [rows] rangées
+   *[columns] colonnes
+} de tuiles, au-delà de { $limit } ({ $clause }).
+vid-level-slices = Niveau { $level } : { $value } segments de slice dans l'image, au-delà de { $limit } ({ $clause }).
+vid-level-ctb = Niveau { $level } : blocs CTB de { $value } × { $value }, alors que seuls 32 × 32 et 64 × 64 sont admis dès le niveau 5 ({ $clause }).
+vid-level-measured-rate = Débit mesuré de { $value } bit/s sur une seconde, toutes unités comprises, au-delà de { $limit } bit/s, maximum { $hrd ->
+    [VBV] du niveau
+   *[other] { $hrd } du niveau
+} { $level }{ $tier ->
+    [none] { "" }
+   *[other] , tier { $tier },
+} en profil { $profile }. Cette seconde finit { $clock ->
+    [rate] à { $ms } ms du début de la séquence, d'après la cadence déclarée (flux sans horodatage)
+   *[dts] au DTS { $ms } ms
+}. C'est une mesure, pas le débit déclaré : le buffer du décodeur peut absorber une pointe, elle ne prouve pas à elle seule un écart à la norme ({ $clause }).

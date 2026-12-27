@@ -406,8 +406,9 @@ fn long_term<R: Recorder>(
     let pics = s.ue("num_long_term_pics")?;
     // 0 à sps_max_dec_pic_buffering_minus1 − NumNegativePics − NumPositivePics −
     // num_long_term_sps ; une borne négative (ensemble à court terme déjà trop grand) n'est pas
-    // imputée à num_long_term_pics nul.
-    let max = i64::from(sps.max_dec_pic_buffering)
+    // imputée à num_long_term_pics nul. Un DPB déclaré au-delà de 16 images, plus grand
+    // MaxDpbSize (§A.4.2), n'élargit pas cette borne.
+    let max = i64::from(sps.max_dec_pic_buffering.min(16))
         - 1
         - i64::try_from(rps.num_delta_pocs()).unwrap_or(0)
         - i64::from(from_sps);

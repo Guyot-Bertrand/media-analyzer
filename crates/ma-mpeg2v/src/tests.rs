@@ -1039,6 +1039,7 @@ fn rule_profile_level() {
         (0x14, "High@High"),
         (0x26, "Spatially Scalable@High 1440"),
         (0x3A, "SNR Scalable@Low"),
+        (0x42, "Main@HighP"),
         (0x58, "Simple@Main"),
         (0x85, "4:2:2@Main"),
         (0x82, "4:2:2@High"),

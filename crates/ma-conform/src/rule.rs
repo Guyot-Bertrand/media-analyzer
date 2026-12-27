@@ -135,13 +135,64 @@ rule!(
 );
 rule!(
     /// Drapeau de contrainte ou de compatibilité que le flux contredit.
-    PROFILE_CONSTRAINT, PROFILE_CONSTRAINT, Profile, [FactId::Profile], Both,
+    PROFILE_CONSTRAINT, PROFILE_CONSTRAINT, Profile, [FactId::Profile, FactId::Level], Both,
     "H.264 §7.4.2.1.1, H.265 §7.4.4"
 );
 rule!(
     /// Profil ou niveau non jugé : une information, jamais un verdict de conformité.
     PROFILE_UNJUDGED, PROFILE_UNJUDGED, Profile, [FactId::Profile, FactId::Level], Params,
     "H.264 §A.2, H.265 §A.3, H.262 §8"
+);
+
+// Toutes portent aussi sur la ligne du niveau ; un constat cite le fait mesuré à l'aune du niveau.
+rule!(
+    /// Surface, largeur ou hauteur de l'image.
+    LEVEL_SIZE, LEVEL_SIZE, Level, [FactId::Size, FactId::Level], Params,
+    "H.264 §A.3, H.265 §A.4.1, H.262 §8.5"
+);
+rule!(
+    /// Macroblocs, échantillons ou images par seconde. H.264 et HEVC : cadence déclarée, que les
+    /// temps de décodage confirment.
+    LEVEL_RATE, LEVEL_RATE, Level, [FactId::FrameRate, FactId::Level], Both,
+    "H.264 §A.3, H.265 §A.4.2, H.262 §8.5"
+);
+rule!(
+    /// Taille du DPB, ou nombre de références.
+    LEVEL_DPB, LEVEL_DPB, Level, [FactId::References, FactId::Level], Params,
+    "H.264 §A.3, H.265 §A.4.2"
+);
+rule!(
+    /// Débit déclaré.
+    LEVEL_HRD_RATE, LEVEL_HRD_RATE, Level, [FactId::Bitrate, FactId::Level], Params,
+    "H.264 §A.3, H.265 §A.4.2, H.262 §8.5"
+);
+rule!(
+    /// Tampon déclaré : CPB ou VBV.
+    LEVEL_HRD_CPB, LEVEL_HRD_CPB, Level, [FactId::Bitrate, FactId::Level], Params,
+    "H.264 §A.3, H.265 §A.4.1, H.262 §8.5"
+);
+rule!(
+    /// H.264 : étendue verticale des vecteurs annoncée au-delà de celle du niveau. Une information :
+    /// `log2_max_mv_length_vertical` n'est qu'un majorant (§E.2.1, 15 par défaut), et un flux qui
+    /// l'annonce large reste conforme si ses vecteurs tiennent dans le niveau.
+    LEVEL_MV, LEVEL_MV, Level, [FactId::Level], Params, "H.264 §A.3, §E.2.1"
+);
+rule!(
+    /// HEVC : colonnes ou rangées de tuiles.
+    LEVEL_TILES, LEVEL_TILES, Level, [FactId::Tiles, FactId::Level], Params, "H.265 §A.4.1"
+);
+rule!(
+    /// HEVC : segments de slice par image.
+    LEVEL_SLICES, LEVEL_SLICES, Level, [FactId::Level], Stream, "H.265 §A.4.2"
+);
+rule!(
+    /// HEVC : CTB de 16 interdit dès le niveau 5.
+    LEVEL_CTB, LEVEL_CTB, Level, [FactId::Level], Params, "H.265 §A.4.1"
+);
+rule!(
+    /// Débit mesuré sur une seconde, au-delà de la limite NAL (MPEG-2 : du VBV).
+    LEVEL_MEASURED_RATE, LEVEL_MEASURED_RATE, Level, [FactId::Bitrate, FactId::Level], Stream,
+    "H.264 §A.3, H.265 §A.4.2, H.262 §8.5"
 );
 
 /// Toutes les règles.
@@ -158,6 +209,16 @@ pub const RULES: &[&ConfRule] = &[
     &PROFILE_TOOL,
     &PROFILE_CONSTRAINT,
     &PROFILE_UNJUDGED,
+    &LEVEL_SIZE,
+    &LEVEL_RATE,
+    &LEVEL_DPB,
+    &LEVEL_HRD_RATE,
+    &LEVEL_HRD_CPB,
+    &LEVEL_MV,
+    &LEVEL_TILES,
+    &LEVEL_SLICES,
+    &LEVEL_CTB,
+    &LEVEL_MEASURED_RATE,
 ];
 
 /// Messages de la crate, vérifiés contre `locales/{fr,en}/engine.ftl`.
@@ -174,12 +235,26 @@ pub const MESSAGES: &[MsgDef] = &[
     m::PROFILE_TOOL,
     m::PROFILE_CONSTRAINT,
     m::PROFILE_UNJUDGED,
+    m::LEVEL_SIZE,
+    m::LEVEL_RATE,
+    m::LEVEL_DPB,
+    m::LEVEL_HRD_RATE,
+    m::LEVEL_HRD_CPB,
+    m::LEVEL_MV,
+    m::LEVEL_TILES,
+    m::LEVEL_SLICES,
+    m::LEVEL_CTB,
+    m::LEVEL_MEASURED_RATE,
 ];
 
-/// Gravité d'une règle : une obligation non tenue est une erreur.
+/// Gravité d'une règle : une obligation non tenue est une erreur ; un débit mesuré n'en prouve pas
+/// une, le CPB lissant les pointes.
 pub(crate) fn severity(rule: &ConfRule) -> Severity {
-    if rule.def.id == m::PROFILE_UNJUDGED.id {
+    let id = rule.def.id;
+    if id == m::PROFILE_UNJUDGED.id || id == m::LEVEL_MV.id {
         Severity::Info
+    } else if id == m::LEVEL_MEASURED_RATE.id {
+        Severity::Warning
     } else {
         Severity::Error
     }

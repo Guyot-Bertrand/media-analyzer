@@ -1,4 +1,4 @@
-//! Règles `order` et `profile` sur le corpus : rien sur un flux sain, exactement les messages
+//! Règles `order`, `profile` et `level` sur le corpus : rien sur un flux sain, exactement les messages
 //! attendus sur les autres. Les fichiers TS sont démultiplexés ici, sans index : une trame y est
 //! une entrée à elle seule.
 
@@ -12,10 +12,20 @@ use ma_es::ContainerHdr;
 use ma_testkit::{all, corpus_file, public_file, public_streams};
 use ma_trace::covers;
 
+/// Horodatage de 33 bits d'un en-tête de PES.
+fn timestamp(b: &[u8]) -> i64 {
+    let v = |i: usize| i64::from(b[i]);
+    (v(0) >> 1 & 7) << 30 | v(1) << 22 | (v(2) >> 1) << 15 | v(3) << 7 | v(4) >> 1
+}
+
+/// Début d'un PES dans le flux élémentaire et son temps de décodage, en 90 kHz.
+type Stamps = Vec<(u64, i64)>;
+
 /// Flux élémentaire du premier PID vidéo d'un TS de paquets de 188 octets.
-fn video_es(ts: &[u8]) -> Vec<u8> {
+fn video_es(ts: &[u8]) -> (Vec<u8>, Stamps) {
     let mut pid = None;
     let mut es = Vec::new();
+    let mut stamps = Vec::new();
     for p in ts.as_chunks::<188>().0 {
         let this = u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
         let start = p[1] & 0x40 != 0;
@@ -32,6 +42,15 @@ fn video_es(ts: &[u8]) -> Vec<u8> {
                 pid.get_or_insert(this);
             }
             if pid == Some(this) {
+                // PTS seul : il vaut aussi pour le DTS.
+                let at = match data[7] >> 6 {
+                    2 => Some(9),
+                    3 => Some(14),
+                    _ => None,
+                };
+                if let Some(b) = at.and_then(|at| data.get(at..at + 5)) {
+                    stamps.push((es.len() as u64, timestamp(b)));
+                }
                 data = &data[9 + usize::from(data[8])..];
             }
         }
@@ -39,11 +58,15 @@ fn video_es(ts: &[u8]) -> Vec<u8> {
             es.extend_from_slice(data);
         }
     }
-    es
+    (es, stamps)
 }
 
 /// Messages levés : identifiant, 1re image, nombre d'images et champ.
-fn check(codec: Codec, es: &[u8]) -> Vec<(String, u32, u64, Option<&'static str>)> {
+fn check(
+    codec: Codec,
+    es: &[u8],
+    stamps: &Stamps,
+) -> Vec<(String, u32, u64, Option<&'static str>)> {
     let mut framer = ma_es::framer(codec);
     let mut aus = Vec::new();
     framer.push(es, &mut aus);
@@ -69,12 +92,18 @@ fn check(codec: Codec, es: &[u8]) -> Vec<(String, u32, u64, Option<&'static str>
         };
         c.sequence(&seq, &f, &mut out);
     }
+    let mut stamps = stamps.iter().peekable();
     for (i, a) in aus.iter().enumerate() {
+        // Le temps d'un PES est celui de la 1re access unit qui y commence.
+        let mut dts = None;
+        while let Some((_, t)) = stamps.next_if(|(at, _)| *at <= a.start) {
+            dts = Some(*t);
+        }
         let range = usize::try_from(a.start).unwrap()..usize::try_from(a.end).unwrap();
         let au = AuInput {
             decode_idx: u32::try_from(i).unwrap(),
             bytes: &es[range],
-            dts: None,
+            dts,
             pts: None,
             rap: RapKind::None,
             random_access: None,
@@ -94,13 +123,16 @@ fn check(codec: Codec, es: &[u8]) -> Vec<(String, u32, u64, Option<&'static str>
         .collect()
 }
 
-/// `VCONF.CLEAN.01` est couvert par la passe entière ; ici, les deux sous-familles `order` et
-/// `profile`.
+/// `VCONF.CLEAN.01` est couvert par la passe entière ; ici, les sous-familles `order`, `profile` et
+/// `level`.
 #[covers(
     "VCONF.ORDER.01",
     "VCONF.ORDER.02",
     "VCONF.ORDER.03",
-    "VCONF.PROFILE.01"
+    "VCONF.PROFILE.01",
+    "VCONF.LEVEL.01",
+    "VCONF.LEVEL.02",
+    "VCONF.LEVEL.03"
 )]
 #[test]
 fn corpus_gives_exactly_the_expected_messages() {
@@ -121,11 +153,19 @@ fn corpus_gives_exactly_the_expected_messages() {
             continue;
         }
         let bytes = std::fs::read(corpus_file(&e.name)).unwrap();
-        let es = if ts { video_es(&bytes) } else { bytes };
+        let (es, stamps) = if ts {
+            video_es(&bytes)
+        } else {
+            (bytes, Vec::new())
+        };
         let mut want: Vec<_> = e
             .conf_expects()
             .iter()
-            .filter(|x| x.id.starts_with("vid-order-") || x.id.starts_with("vid-profile-"))
+            .filter(|x| {
+                ["vid-order-", "vid-profile-", "vid-level-"]
+                    .iter()
+                    .any(|p| x.id.starts_with(p))
+            })
             .map(|x| {
                 (
                     x.id.clone(),
@@ -135,7 +175,7 @@ fn corpus_gives_exactly_the_expected_messages() {
                 )
             })
             .collect();
-        let mut got = check(codec, &es);
+        let mut got = check(codec, &es, &stamps);
         // Un champ que le manifeste ne donne pas n'est pas comparé.
         for g in &mut got {
             if want.iter().any(|w| w.0 == g.0 && w.3.is_none()) {
@@ -158,18 +198,25 @@ fn corpus_gives_exactly_the_expected_messages() {
 
 /// Flux de conformité de l'UIT-T : conformes par construction, avec leurs cas rares (ordre des
 /// slices libre, slices redondantes, paires de trames, SEI entre deux slices, couches
-/// temporelles, profils d'extension de plage).
+/// temporelles, profils d'extension de plage). Deux flux H.264 annoncent des vecteurs plus longs que
+/// ceux de leur niveau, ce qui n'est qu'un majorant : `vid-level-mv` est donc une information.
 #[test]
 fn itu_conformance_streams_are_silent() {
-    let mut wrong = Vec::new();
+    let (mut wrong, mut wide) = (Vec::new(), Vec::new());
     for codec in [Codec::H264, Codec::Hevc] {
         for s in public_streams(codec) {
             let es = std::fs::read(public_file(&s.name)).unwrap();
-            let got = check(codec, &es);
+            let mut got = check(codec, &es, &Vec::new());
+            let all = got.len();
+            got.retain(|g| g.0 != "vid-level-mv");
+            if got.len() != all {
+                wide.push(s.name.clone());
+            }
             if !got.is_empty() {
                 wrong.push(format!("{} : {got:?}", s.name));
             }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(wide, ["CVSE2_Sony_B", "CVSEFDFT3_Sony_E"]);
 }

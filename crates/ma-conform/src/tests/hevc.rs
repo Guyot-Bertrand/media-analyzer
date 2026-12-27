@@ -177,6 +177,16 @@ fn slice_of(t: u8, first: bool, pps_id: u32) -> Vec<u8> {
     escape(&w.finish())
 }
 
+/// Seule slice d'une image IDR.
+pub fn idr_slice() -> Vec<u8> {
+    slice(19, true)
+}
+
+/// Segment d'une image de référence ; `first` : le premier de l'image.
+pub fn trail_slice(first: bool) -> Vec<u8> {
+    slice(1, first)
+}
+
 fn small(t: u8) -> Vec<u8> {
     vec![t << 1, 1, 0x50]
 }

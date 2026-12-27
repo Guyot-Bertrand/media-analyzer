@@ -900,12 +900,29 @@ fn rule_slice_lt_count() {
     let pps = PpsB::basic();
     let ctx = ctx_of(&sps, &pps);
     assert_eq!(ctx.sps(0).unwrap().max_dec_pic_buffering, 7);
-    // Au-delà de MaxDpbSize − 1 = 15 : ramené à 16.
+    // Au-delà de MaxDpbSize − 1 = 15 : gardé, faute du niveau.
     let big = SpsB {
         ordering: vec![[40, 2, 5]],
         ..hd()
     };
-    assert_eq!(ctx_of(&big, &pps).sps(0).unwrap().max_dec_pic_buffering, 16);
+    assert_eq!(ctx_of(&big, &pps).sps(0).unwrap().max_dec_pic_buffering, 41);
+    // num_long_term_pics = 13 > 16 − 1 − 3 = 12 : la borne reste celle d'un DPB de 16 images.
+    let big = SpsB {
+        lt: Some(vec![]),
+        ..big
+    };
+    let b = SliceB {
+        lt_counts: Some((0, 13)),
+        ..SliceB::trail(1)
+    };
+    check_rule(
+        &ctx_of(&big, &pps),
+        &slice_bytes(&big, &pps, &b),
+        &rules::SLICE_LT_COUNT,
+        13,
+        "num_long_term_pics",
+        false,
+    );
     // num_long_term_sps = 3 > num_long_term_ref_pics_sps = 2.
     let b = SliceB {
         lt_counts: Some((3, 0)),

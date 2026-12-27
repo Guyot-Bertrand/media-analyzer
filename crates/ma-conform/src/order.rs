@@ -357,6 +357,16 @@ pub(crate) struct Hevc {
     active: Option<(u32, profile::Hevc)>,
     /// Images de la séquence.
     pictures: u64,
+    /// `MaxSliceSegmentsPerPicture` et niveau de la séquence, s'ils s'appliquent.
+    max_segments: Option<(u32, &'static str)>,
+    segments: Option<Segments>,
+}
+
+/// Segments de slice de l'image en cours.
+struct Segments {
+    sequence: u32,
+    idx: u32,
+    count: u64,
 }
 
 /// Unité de tête (§7.4.2.4.4) : ouvre une access unit après une slice, et ne suit jamais la
@@ -380,8 +390,27 @@ impl Hevc {
         self.cx.parse(&self.rbsp.data, whole, &mut Fast);
     }
 
-    pub fn open_sequence(&mut self) {
+    pub fn open_sequence(&mut self, max_segments: Option<(u32, &'static str)>) {
         self.pictures = 0;
+        self.max_segments = max_segments;
+    }
+
+    /// Fin de l'image : elle a tous ses segments.
+    pub fn close_picture(&mut self, sink: &mut Sink<'_>) {
+        if let (Some(s), Some((max, level))) = (self.segments.take(), self.max_segments)
+            && s.count > u64::from(max)
+        {
+            let at = (s.sequence, s.idx);
+            sink.raise(at, &rule::LEVEL_SLICES, "", true, || Detail {
+                fact: Some(ma_core::facts::FactId::Level),
+                ..Detail::new(vec![
+                    uint(s.count),
+                    uint(max),
+                    text(level),
+                    text("H.265 §A.4.2, table A.8"),
+                ])
+            });
+        }
     }
 
     /// L'entrée lue a été coupée : ce qui suit ses unités de tête n'est pas connu.
@@ -403,6 +432,8 @@ impl Hevc {
         if sink.quiet {
             self.tail = None;
             self.sets.lose();
+            // Les segments d'une entrée abîmée peuvent être ceux d'une autre image.
+            self.close_picture(sink);
         }
         self.close_tail(sink);
         self.au = HevcAu::default();
@@ -522,6 +553,15 @@ impl Hevc {
         self.seen = true;
         if starts {
             self.pictures += 1;
+            self.close_picture(sink);
+            self.segments = (!sink.quiet).then(|| Segments {
+                sequence: sink.log.sequence(),
+                idx: sink.idx,
+                count: 0,
+            });
+        }
+        if let Some(s) = &mut self.segments {
+            s.count += 1;
         }
 
         unwrap_nal(nal, MAX_SLICE_BYTES, &mut self.rbsp);

@@ -65,7 +65,8 @@ pub fn frame_rate_interp(code: u8) -> Interp {
     frame_rate(code).map_or_else(reserved, |(n, d)| msg(RATE, [i64::from(n), i64::from(d)]))
 }
 
-/// Profil et niveau de `profile_and_level_indication` (§8, tables 8-2, 8-3 et 8-6), sous la
+/// Profil et niveau de `profile_and_level_indication` (§8, tables 8-2, 8-3 et 8-6 ; niveau `HighP`
+/// de l'amendement 3 de 2009, défini pour le seul profil Main), sous la
 /// forme « profil@niveau » ; `None` si le profil ou le niveau est réservé.
 #[must_use]
 pub fn profile_and_level(v: u8) -> Option<&'static str> {
@@ -93,6 +94,9 @@ pub fn profile_and_level(v: u8) -> Option<&'static str> {
             "Simple@Low",
         ],
     ];
+    if v == 0x42 {
+        return Some("Main@HighP");
+    }
     if v & 0x80 != 0 {
         // Échappement (table 8-6) : 4:2:2 et multivue.
         return match v {

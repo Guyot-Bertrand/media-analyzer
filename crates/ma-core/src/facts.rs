@@ -215,8 +215,8 @@ pub struct ReferencesFact {
     /// H.264 : `max_num_ref_frames`.
     pub max_ref_frames: Option<u8>,
     /// Taille déclarée du DPB, en images : H.264 `max_dec_frame_buffering` (si
-    /// `bitstream_restriction_flag`) ; HEVC `sps_max_dec_pic_buffering_minus1[ HighestTid ]` + 1
-    /// (borné à 16).
+    /// `bitstream_restriction_flag`) ; HEVC `sps_max_dec_pic_buffering_minus1[ HighestTid ]` + 1,
+    /// telle quelle.
     pub dpb: Option<u32>,
 }
 

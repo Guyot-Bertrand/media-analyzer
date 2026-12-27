@@ -67,7 +67,8 @@ msg!(
 msg!(
     /// `flag` : drapeau du SPS ; `claim` : ce qu'il annonce, profil, ou `frames` (images entières
     /// seulement), `no_b` (aucune slice B) ; `tool`, `value`, `limit` : ce qui le contredit.
-    /// `tool` = `flag_zero` : le drapeau doit valoir 1 pour ce profil.
+    /// `tool` = `flag_zero` : le drapeau doit valoir 1 pour ce profil ; `flag_one` : il doit
+    /// valoir 0 au niveau `claim`.
     PROFILE_CONSTRAINT, "vid-profile-constraint",
     ["flag", "claim", "tool", "value", "limit", "clause"]
 );
@@ -75,6 +76,54 @@ msg!(
     /// `reason` : `scope` (profil connu, non pris en charge), `unknown` (valeur réservée ou hors
     /// de la norme), `combination` (extensions de plage HEVC : drapeaux de contrainte qui ne
     /// désignent aucun profil), `space` (`general_profile_space` ≠ 0), `level` (niveau 8.5),
+    /// `level_unknown` (niveau que la norme ne définit pas pour ce profil),
     /// `mpeg1`. `profile` : nom, ou élément de syntaxe et valeur.
     PROFILE_UNJUDGED, "vid-profile-unjudged", ["reason", "profile"]
+);
+msg!(
+    /// `what` : `macroblocks` ou `samples` (surface), `width`, `height`, `height_not_25` (lignes
+    /// admises à 25 images par seconde seulement) ; `width`, `height` : taille codée (MPEG-2 :
+    /// déclarée) ; `value`, `limit` : dans l'unité de `what`. `level` : « 4.0 », « MP@ML ».
+    LEVEL_SIZE, "vid-level-size", ["what", "width", "height", "value", "limit", "level", "clause"]
+);
+msg!(
+    /// `what` : `macroblocks` ou `samples` par seconde, ou `frame_rate` ; `source` : `declared`, ou
+    /// `measured` (temps de décodage) si la cadence déclarée n'est qu'un pas d'horloge plus court ;
+    /// `rate` : images par seconde, « 50 » ou « 60000/1001 ».
+    LEVEL_RATE, "vid-level-rate", ["what", "source", "rate", "value", "limit", "level", "clause"]
+);
+msg!(
+    /// `field` : champ fautif ; `value`, `limit` : images.
+    LEVEL_DPB, "vid-level-dpb", ["field", "value", "limit", "level", "clause"]
+);
+msg!(
+    /// `hrd` : `NAL`, `VCL`, ou `VBV` (MPEG-2) ; bits par seconde ; `tier` : `none` hors de HEVC.
+    LEVEL_HRD_RATE, "vid-level-hrd-rate",
+    ["hrd", "value", "limit", "profile", "tier", "level", "clause"]
+);
+msg!(
+    /// Comme `vid-level-hrd-rate`, en bits.
+    LEVEL_HRD_CPB, "vid-level-hrd-cpb",
+    ["hrd", "value", "limit", "profile", "tier", "level", "clause"]
+);
+msg!(
+    /// En échantillons de luminance.
+    LEVEL_MV, "vid-level-mv", ["value", "limit", "level", "clause"]
+);
+msg!(
+    /// `what` : `columns` ou `rows`.
+    LEVEL_TILES, "vid-level-tiles", ["what", "value", "limit", "level", "clause"]
+);
+msg!(
+    LEVEL_SLICES,
+    "vid-level-slices",
+    ["value", "limit", "level", "clause"]
+);
+msg!(LEVEL_CTB, "vid-level-ctb", ["value", "level", "clause"]);
+msg!(
+    /// `value` : bits par seconde, toutes les unités comptées ; `limit` : celle de `hrd` (`NAL` ou
+    /// `VBV`) ; `ms` : instant de la fin de la seconde mesurée, un DTS si `clock` = `dts`, le temps
+    /// écoulé depuis le début de la séquence si `rate` (flux sans temps, cadence déclarée).
+    LEVEL_MEASURED_RATE, "vid-level-measured-rate",
+    ["value", "limit", "hrd", "ms", "clock", "profile", "tier", "level", "clause"]
 );

@@ -15,6 +15,7 @@ use crate::{
 mod avc;
 mod build;
 mod hevc;
+mod level;
 mod mpeg2;
 
 /// Entrée d'index : ses unités, sans code de début.

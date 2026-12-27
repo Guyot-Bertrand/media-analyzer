@@ -14,11 +14,13 @@
 //! absent, dès qu'il a pu passer avant le début de la capture ou dans une perte ; l'ordre des
 //! unités H.264 d'un flux SVC ou MVC.
 
+mod level;
 mod log;
 mod messages;
 mod order;
 mod profile;
 pub mod rule;
+pub mod tables;
 
 #[cfg(test)]
 mod tests;
@@ -85,11 +87,14 @@ pub struct Finding {
 ///
 /// Appels, dans l'ordre : [`Checker::parameters`] s'il y a des jeux hors du flux, puis pour chaque
 /// séquence [`Checker::sequence`] et ses [`Checker::access_unit`], enfin [`Checker::finish`]. Les
-/// séquences seules suffisent aux règles des paramètres ([`Needs::Params`], [`Needs::Both`]) ;
-/// sans elles, tout le flux compte pour une séquence.
+/// séquences seules suffisent aux règles des paramètres ([`Needs::Params`], et [`Needs::Both`]
+/// avant que le flux ne les complète) ; sans elles, tout le flux compte pour une séquence, dont le
+/// niveau n'est pas jugé. Les constats qui demandent toute la séquence (débit mesuré) sont rendus
+/// à l'ouverture de la suivante, ou par [`Checker::finish`].
 pub struct Checker {
     codec: Codec,
     stream: Stream,
+    level: level::Level,
     log: Log,
     cut: Option<Cut>,
 }
@@ -111,6 +116,7 @@ impl Checker {
                 Codec::Hevc => Stream::Hevc(Box::default()),
                 Codec::Mpeg2 => Stream::Mpeg2(Box::default()),
             },
+            level: level::Level::default(),
             log: Log::new(enabled),
             cut: None,
         }
@@ -146,11 +152,16 @@ impl Checker {
             idx: seq.first,
             quiet: false,
         };
+        self.level.close(&mut sink);
         if let Stream::Hevc(s) = &mut self.stream {
-            s.open_sequence();
+            s.close_picture(&mut sink);
         }
         sink.log.open_sequence(seq.index);
         profile::judge_facts(facts, &mut sink);
+        self.level.open(facts, &mut sink);
+        if let Stream::Hevc(s) = &mut self.stream {
+            s.open_sequence(self.level.segments);
+        }
     }
 
     pub fn access_unit(&mut self, au: &AuInput<'_>, out: &mut Vec<Finding>) {
@@ -160,6 +171,7 @@ impl Checker {
             idx: au.decode_idx,
             quiet: au.discontinuity,
         };
+        self.level.picture(au, &mut sink);
         let mut all = ma_es::units(self.codec, au.bytes).map(|(_, u)| u);
         let units = all.by_ref().take(MAX_AU_UNITS);
         match &mut self.stream {
@@ -181,8 +193,18 @@ impl Checker {
 
     /// Fin du flux. Les unités de tête restées sans slice à la fin de la dernière entrée ne sont
     /// pas jugées : elles peuvent ouvrir une image que la fin du fichier a coupée.
-    #[allow(clippy::unused_self, clippy::needless_pass_by_ref_mut)] // règles de fin : débits, RAP
-    pub fn finish(&mut self, _out: &mut Vec<Finding>) {}
+    pub fn finish(&mut self, out: &mut Vec<Finding>) {
+        let mut sink = Sink {
+            log: &mut self.log,
+            out,
+            idx: 0,
+            quiet: false,
+        };
+        self.level.close(&mut sink);
+        if let Stream::Hevc(s) = &mut self.stream {
+            s.close_picture(&mut sink);
+        }
+    }
 
     /// Occurrences de chaque constat, dans l'ordre où ils ont été levés : des images, ou 1 pour
     /// une faute des paramètres de la séquence.

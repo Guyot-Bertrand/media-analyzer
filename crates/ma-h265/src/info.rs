@@ -161,7 +161,7 @@ pub fn facts(sps: &Sps, vps: Option<&Vps>, pps: Option<&Pps>) -> VideoFacts {
     });
     f.output.max_reorder = Some(u32::from(sps.max_num_reorder));
     f.output.max_latency_plus1 = Some(sps.max_latency_increase_plus1);
-    f.references.dpb = Some(u32::from(sps.max_dec_pic_buffering));
+    f.references.dpb = Some(sps.max_dec_pic_buffering);
     f.entropy = Some(Entropy::Cabac);
     f.tiles = pps.map(|p| {
         let (columns, rows) = p.tiles.as_ref().map_or((1, 1), |t| (t.columns, t.rows));

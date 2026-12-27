@@ -106,10 +106,9 @@ fn body<R: Recorder>(
     }
     sps.log2_max_poc_lsb = sat8(lsb + 4);
     let [dpb, reorder, latency] = sub_layer_ordering(s, &SPS_ORDERING, msl)?;
-    // sps_max_dec_pic_buffering_minus1 ≤ MaxDpbSize − 1 ≤ 15 (§7.4.3.2.1, §A.4.2) : aucune
-    // règle ne le contrôle (il ne commande pas la syntaxe du SPS) ; la valeur gardée est
-    // ramenée à 16 pour la borne de num_long_term_pics.
-    sps.max_dec_pic_buffering = sat8(dpb.min(15) + 1);
+    // sps_max_dec_pic_buffering_minus1 ≤ MaxDpbSize − 1 ≤ 15 (§7.4.3.2.1, §A.4.2) : une limite du
+    // niveau, jugée par `ma-conform` ; la valeur est gardée telle quelle.
+    sps.max_dec_pic_buffering = dpb.saturating_add(1);
     sps.max_num_reorder = sat8(reorder);
     sps.max_latency_increase_plus1 = latency;
     coding_blocks(s, sps, [width_at, height_at])?;

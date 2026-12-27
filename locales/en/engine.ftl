@@ -1113,6 +1113,7 @@ vid-profile-tool = { $profile } profile: { $tool ->
    *[other] forbidden tool { $tool }
 } ({ $clause }).
 vid-profile-constraint = { $tool ->
+    [flag_one] { $flag } is 1, while level { $claim } requires 0: the High tier only exists from level 4
     [flag_zero] { $flag } is 0, whereas the { $claim } profile requires it to be 1
    *[other] { $flag } = 1 announces { $claim ->
         [frames] a stream without separately coded fields
@@ -1153,5 +1154,63 @@ vid-profile-unjudged = { $reason ->
     [space] { $profile }: reserved value, which makes the declared profile impossible to interpret. No tool or limit is verified
     [level] Level 8.5 declared ({ $profile } profile): the standard sets no limit there. Size, bit rate and buffer are not verified
     [mpeg1] MPEG-1 stream (no sequence_extension): without an MPEG-2 profile or level, its conformance is not verified
+    [level_unknown] { $profile }: the standard does not define this level for this profile. Size, rate, bit rate and buffer are not verified
    *[unknown] { $profile }: reserved or unknown value. No tool or limit is verified
 }.
+vid-level-size = Level { $level }: coded picture of { $width } × { $height }, { $what ->
+    [width] width beyond { $limit }
+    [height] height beyond { $limit }
+    [height_not_25] height beyond { $limit } lines, allowed at 25 frames/s only
+    [macroblocks] that is { $value } macroblocks, beyond { $limit }
+   *[samples] that is { $value } luma samples, beyond { $limit }
+} ({ $clause }).
+vid-level-rate = Level { $level }: { $source ->
+    [measured] rate of { $rate } pictures/s, measured on decoding times
+   *[declared] declared rate of { $rate } pictures/s
+}, { $what ->
+    [frame_rate] beyond { $limit } pictures/s
+    [macroblocks] that is { $value } macroblocks/s at this picture size, beyond { $limit }
+   *[samples] that is { $value } luma samples/s at this picture size, beyond { $limit }
+} ({ $clause }).
+vid-level-dpb = Level { $level }: { $field ->
+    [max_num_ref_frames] { $value } declared reference frames ({ $field })
+    [sps_max_dec_pic_buffering_minus1] decoded picture buffer (DPB) of { $value } pictures, declared by { $field } + 1
+   *[max_dec_frame_buffering] decoded picture buffer (DPB) of { $value } frames, declared by { $field }
+}, beyond { $limit } at this picture size ({ $clause }).
+vid-level-hrd-rate = Declared bit rate ({ $hrd ->
+    [VBV] bit_rate
+   *[other] { $hrd } HRD
+}) of { $value } bit/s, beyond { $limit } bit/s, the { $hrd ->
+    [VBV] maximum
+   *[other] { $hrd } maximum
+} of level { $level }{ $tier ->
+    [none] { "" }
+   *[other] , { $tier } tier,
+} in { $profile } profile ({ $clause }).
+vid-level-hrd-cpb = Declared buffer size ({ $hrd ->
+    [VBV] VBV
+   *[other] CPB, { $hrd } HRD
+}) of { $value } bits, beyond { $limit } bits, the { $hrd ->
+    [VBV] maximum
+   *[other] { $hrd } maximum
+} of level { $level }{ $tier ->
+    [none] { "" }
+   *[other] , { $tier } tier,
+} in { $profile } profile ({ $clause }).
+vid-level-mv = The SPS announces vertical motion vectors up to { $value } samples (log2_max_mv_length_vertical), while level { $level } limits them to { $limit }. This is only an upper bound: the stream still conforms if its actual vectors, not measured here, fit the level ({ $clause }).
+vid-level-tiles = Level { $level }: { $value } tile { $what ->
+    [rows] rows
+   *[columns] columns
+}, beyond { $limit } ({ $clause }).
+vid-level-slices = Level { $level }: { $value } slice segments in the picture, beyond { $limit } ({ $clause }).
+vid-level-ctb = Level { $level }: CTBs of { $value } × { $value }, while only 32 × 32 and 64 × 64 are allowed from level 5 ({ $clause }).
+vid-level-measured-rate = Measured bit rate of { $value } bit/s over one second, all units included, beyond { $limit } bit/s, the { $hrd ->
+    [VBV] maximum
+   *[other] { $hrd } maximum
+} of level { $level }{ $tier ->
+    [none] { "" }
+   *[other] , { $tier } tier,
+} in { $profile } profile. That second ends { $clock ->
+    [rate] { $ms } ms after the start of the sequence, from the declared rate (stream without timestamps)
+   *[dts] at DTS { $ms } ms
+}. This is a measurement, not the declared bit rate: the decoder buffer can absorb a peak, which alone does not prove a deviation from the standard ({ $clause }).

@@ -122,27 +122,58 @@ fn contradicted(
     });
 }
 
-/// Une information par séquence, quelle que soit la raison.
-fn unjudged(
+/// Une information par séquence pour le profil, une pour le niveau.
+pub(crate) fn unjudged(
     sink: &mut Sink<'_>,
     reason: &'static str,
     profile: impl Into<String>,
     (unit, field): (FactUnit, &'static str),
 ) {
-    let fact = if reason == "level" {
-        FactId::Level
+    let (fact, cause) = if reason.starts_with("level") {
+        (FactId::Level, "level")
     } else {
-        FactId::Profile
+        (FactId::Profile, "")
     };
     let profile = profile.into();
-    sink.put(&rule::PROFILE_UNJUDGED, "", false, || Detail {
+    sink.put(&rule::PROFILE_UNJUDGED, cause, false, || Detail {
         fact: Some(fact),
         field: Some(FactSource { unit, field }),
         values: vec![text(reason), text(profile)],
     });
 }
 
-fn name_of(profile: Interp) -> Option<&'static str> {
+/// Tier High déclaré à un niveau qui n'en a pas (H.265 §A.4.1 : sous le niveau 4).
+pub(crate) fn forbidden_tier(sink: &mut Sink<'_>, level: &'static str) {
+    let flag = "general_tier_flag";
+    sink.put(&rule::PROFILE_CONSTRAINT, flag, false, || Detail {
+        fact: Some(FactId::Level),
+        field: Some(FactSource {
+            unit: FactUnit::Sps,
+            field: flag,
+        }),
+        values: vec![
+            text(flag),
+            text(level),
+            text("flag_one"),
+            text("none"),
+            text("none"),
+            text("H.265 §A.4.1"),
+        ],
+    });
+}
+
+/// Le profil déclaré est de ceux que la crate juge ; les autres sont dits par
+/// `vid-profile-unjudged`, qui annonce que leurs limites ne sont pas vérifiées.
+pub(crate) fn is_judged(f: &VideoFacts) -> bool {
+    match (f.codec(), f.profile) {
+        (_, None) => false,
+        (Codec::H264, Some(p)) => avc_profile(p.idc).is_some(),
+        (Codec::Hevc, Some(_)) => Hevc::from_facts(f).is_some_and(|h| h.base().is_some()),
+        (Codec::Mpeg2, Some(p)) => Mpeg2::from_facts(p.idc, f).profile().is_some(),
+    }
+}
+
+pub(crate) fn name_of(profile: Interp) -> Option<&'static str> {
     match profile {
         Interp::Name(n) => Some(n),
         Interp::Msg(_) => None,
