@@ -283,7 +283,8 @@ fn recordings_deserialize_into_contract_types() {
 }
 
 /// Le lancement à la demande a son exemple : `AnalysisAvailable` dans l'enregistrement de
-/// `ON_DEMAND`, dans lui seul (`Always` ne l'émet pas).
+/// `ON_DEMAND`, et dans celui de `DASH`, dont le contrôle vidéo attend parce que le média est distant,
+/// ce que dit son `wait` ; dans eux seuls (`Always` ne l'émet pas sur les autres).
 #[test]
 fn analysis_available_is_recorded_on_demand_only() {
     for (name, text) in recordings() {
@@ -294,8 +295,10 @@ fn analysis_available_is_recorded_on_demand_only() {
             .iter()
             .filter(|e| e["type"] == "analysis_available")
             .count();
-        let expected = usize::from(name == record_mock::ON_DEMAND);
+        let remote = name == record_mock::DASH;
+        let expected = usize::from(name == record_mock::ON_DEMAND || remote);
         assert_eq!(available, expected, "{name}");
+        assert_eq!(text.contains("\"remote_media\""), remote, "{name}");
     }
 }
 

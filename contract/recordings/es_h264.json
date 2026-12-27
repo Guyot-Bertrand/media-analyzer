@@ -7198,7 +7198,7 @@
           "analyses": [
             {"auto": false, "available": false, "current": null, "kind": "tr101290"},
             {"auto": false, "available": false, "current": null, "kind": "bitrate"},
-            {"auto": false, "available": true, "current": null, "kind": "syntax"}
+            {"auto": false, "available": true, "current": null, "kind": "syntax", "wait": "on_demand"}
           ]
         }
       }

@@ -143,6 +143,19 @@
               "session": 1,
               "state": "done",
               "step": null
+            },
+            {
+              "error": null,
+              "job": 2,
+              "kind": "syntax_check",
+              "priority": "background",
+              "progress": 1.0,
+              "runs": [
+                {"kind": "syntax", "run": 1}
+              ],
+              "session": 1,
+              "state": "done",
+              "step": null
             }
           ]
         }
@@ -157,7 +170,12 @@
           "analyses": [
             {"auto": true, "available": false, "current": null, "kind": "tr101290"},
             {"auto": true, "available": false, "current": null, "kind": "bitrate"},
-            {"auto": true, "available": false, "current": null, "kind": "syntax"}
+            {
+              "auto": true,
+              "available": true,
+              "current": {"bytes_done": 1332469, "bytes_total": 1332469, "job": 2, "kind": "syntax", "run": 1, "state": "complete"},
+              "kind": "syntax"
+            }
           ]
         }
       }
@@ -1205,7 +1223,7 @@
           "errors": 0,
           "infos": 0,
           "muted": 0,
-          "runs": [0],
+          "runs": [0, 1],
           "warnings": 0
         }
       }
@@ -1230,11 +1248,11 @@
         "limit": 5,
         "session": 1
       },
-      "response": {"job": 2, "session": 1, "type": "deferred"}
+      "response": {"job": 3, "session": 1, "type": "deferred"}
     },
     {
       "method": "job_result",
-      "request": {"job": 2, "session": 1},
+      "request": {"job": 3, "session": 1},
       "response": {
         "session": 1,
         "value": {
@@ -1242,7 +1260,7 @@
           "value": {
             "first_row": 0,
             "rows": [],
-            "runs": [0],
+            "runs": [0, 1],
             "total": 0
           }
         }
@@ -1380,7 +1398,7 @@
         "errors": 0,
         "infos": 0,
         "muted": 0,
-        "runs": [0],
+        "runs": [0, 1],
         "warnings": 0
       },
       "session": 1,
@@ -1395,6 +1413,22 @@
         "priority": "background",
         "progress": 1.0,
         "runs": [],
+        "session": 1,
+        "state": "done",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "job": {
+        "error": null,
+        "job": 2,
+        "kind": "syntax_check",
+        "priority": "background",
+        "progress": 1.0,
+        "runs": [
+          {"kind": "syntax", "run": 1}
+        ],
         "session": 1,
         "state": "done",
         "step": null

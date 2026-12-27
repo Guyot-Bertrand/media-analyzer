@@ -5,7 +5,7 @@
 //!   seule passe ; `JobKind::SyntaxCheck`) : passe de fichier (`file_pass`), à clé
 //!   (`"transport"`, `"syntax"`), retenue jusqu'à la fin de l'indexation si elle est demandée
 //!   avant (`JobStep::WaitingForIndex`). Elle lance l'analyse (`TransportAnalysis::analyze` avec
-//!   les réglages `[tr101290]` du moment, ou `SyntaxAnalysis::check`), publie ses `runs`, puis la
+//!   les réglages `[tr101290]` du moment, ou `SyntaxAnalysis::check_with`, conformité comprise), publie ses `runs`, puis la
 //!   suit par tranches de [`TRACK_SLICE`] : progression (`bytes_done / bytes_total` de sa ligne
 //!   `runs`), état gardé dans la session, compteurs du rapport gardés (`Engine::report_counts`)
 //!   et `Event::ReportCounts`. Les lectures du suivi passent par la voie « analyses » de la base
@@ -37,7 +37,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ma_core::{Indicator, IndicatorState};
-use ma_open::{MediaFile, SyntaxAnalysis};
+use ma_open::{CheckOptions, Enabled, MediaFile, SyntaxAnalysis};
 use ma_store::{MessageFilter, ReadLane, RunInfo, RunStatus, Store, TrStateRow};
 use ma_tr101290::{TrConfig, TransportAnalysis};
 
@@ -106,7 +106,8 @@ impl Reflected {
     }
 }
 
-/// Genres disponibles pour ce média : TS ⇒ `Tr101290`, `Bitrate`, `Syntax` ; ES brut ⇒ `Syntax`.
+/// Genres disponibles pour ce média : TS ⇒ `Tr101290`, `Bitrate`, `Syntax` ; ES brut, MP4 et fMP4 avec
+/// vidéo ⇒ `Syntax`.
 pub(crate) fn available(media: &dyn MediaFile) -> Vec<AnalysisKind> {
     let mut kinds = Vec::with_capacity(3);
     if media.transport().is_some() {
@@ -685,12 +686,19 @@ pub(crate) fn transport_work(
 pub(crate) fn syntax_work(
     tracker: Tracker,
     sa: Arc<SyntaxAnalysis>,
+    first: Option<u32>,
 ) -> impl FnOnce(&JobCtx) -> Result<JobResult, ApiError> + Send + 'static {
     move |ctx| {
         if ctx.cancel.is_cancelled() {
             return Err(ApiError::Cancelled);
         }
-        let run = sa.check().map_err(|e| convert::store_error(&e))?;
+        let options = CheckOptions {
+            conformance: Some(Enabled::default()),
+            first,
+        };
+        let run = sa
+            .check_with(options)
+            .map_err(|e| convert::store_error(&e))?;
         let runs = vec![RunRef {
             kind: AnalysisKind::Syntax,
             run,

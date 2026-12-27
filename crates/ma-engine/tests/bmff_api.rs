@@ -481,6 +481,7 @@ fn boxes_never_read_mdat() {
         Arc::new(Counting(Arc::clone(&reads))),
         TestHooks::default(),
     );
+    common::analyses_on_demand(&t);
     let path = corpus_file("mp4_h264_aac");
     let s = indexed_in(&t, &path);
     let file = std::fs::read(&path).unwrap();
@@ -530,6 +531,7 @@ fn boxes_reads_are_grouped() {
         Arc::new(Counting(Arc::clone(&reads))),
         TestHooks::default(),
     );
+    common::analyses_on_demand(&t);
     let path = corpus_file("mp4_h264_aac");
     let s = indexed_in(&t, &path);
     std::thread::sleep(Duration::from_millis(200));
@@ -1207,4 +1209,57 @@ fn segments_first_frame_beyond_the_fragment_list() {
     let whole = first(cmaf_variant());
     assert!(whole.len() > 2 && whole.iter().all(Option::is_some));
     assert_eq!(first(cmaf_variant_in(short)), whole);
+}
+
+/// Deux vidéos : un message du contrôle vidéo mène à l'image de sa piste, bien que son texte ne la
+/// nomme pas.
+#[ma_trace::covers("VCONF.RUN.02")]
+#[test]
+fn video_check_messages_lead_to_their_track() {
+    let t = engine_with_ffmpeg();
+    let tracks = [(1, 3), (17, 7)].map(|(id, bad)| {
+        let mut track = TrackSpec {
+            track_id: id,
+            ..video_track(20)
+        };
+        // Longueur de la 1re unité hors de l'échantillon : image illisible.
+        track.samples[bad].data[0] = 0x7F;
+        track
+    });
+    let bytes = build(&Mp4Spec {
+        ftyp: Some((*b"isom", vec![*b"isom", *b"avc1"])),
+        movie_timescale: 1000,
+        tracks: tracks.to_vec(),
+        layout: Layout::MoovFirst,
+        co64: false,
+        stz2: false,
+        emsg: Vec::new(),
+        pssh: Vec::new(),
+    });
+    let path = write(&t, "two.mp4", &bytes);
+    let s = indexed_in(&t, &path);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let filter = ReportFilter {
+            families: vec![FamilyName::Video],
+            ..ReportFilter::default()
+        };
+        let page = value(
+            &t,
+            t.report_page(s, filter, ReportFrom::Start, 100),
+            JobResult::into_report_page,
+        );
+        let skipped: Vec<_> = page
+            .rows
+            .iter()
+            .filter(|r| r.description.id == "vid-pass-au-skipped")
+            .map(|r| r.frame.map(|f| (f.video, f.decode_idx)))
+            .collect();
+        if skipped.len() == 2 {
+            assert_eq!(skipped, [Some((1, 3)), Some((17, 7))]);
+            return;
+        }
+        assert!(Instant::now() < deadline, "{:#?}", page.rows);
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

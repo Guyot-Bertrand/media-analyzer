@@ -15,16 +15,17 @@ use common::{
 };
 use ma_decode::fake::FakeSource;
 use ma_engine::api::{
-    AnalysisKind, AnalysisRef, AnalysisStatus, ApiError, BitrateStats, DecodeModeName, Event,
-    FrameRequest, HwDecode, IndicatorStateName, IndicatorView, JobId, JobInfo, JobKind, JobResult,
-    JobState, JobStep, LaunchPolicy, MAX_PAGE, NavMode, NotReadyReason, Reply, ReportCounts,
-    ReportFilter, ReportFrom, RequestField, RunState, SessionId, SessionState, TrDashboard,
-    TrIndicatorCode, TrPriority, UnsupportedReason,
+    AnalysisKind, AnalysisRef, AnalysisStatus, AnalysisWait, ApiError, BitrateStats,
+    DecodeModeName, Event, FrameRequest, HwDecode, IndicatorStateName, IndicatorView, JobId,
+    JobInfo, JobKind, JobResult, JobState, JobStep, LaunchPolicy, MAX_PAGE, NavMode,
+    NotReadyReason, Reply, ReportCounts, ReportFilter, ReportFrom, RequestField, RunState,
+    SessionId, SessionState, TrDashboard, TrIndicatorCode, TrPriority, UnsupportedReason,
 };
 use ma_engine::{Engine, MAX_WINDOW, QUERY_BUDGET, RETIRE_WAIT, TestHooks};
 use ma_io::{IoError, ReadAt};
 use ma_open::{BackgroundReader, OpenOptions, Registry};
 use ma_store::{MessageFilter, ReadLane, RunKind};
+use ma_testkit::http::TestServer;
 use ma_testkit::{corpus_file, corpus_file_if_present, manifest};
 use ma_tr101290::TrConfig;
 
@@ -256,20 +257,26 @@ fn launch_policy_table() {
         (Always, Hardware, true),
         (Always, Software, true),
     ];
-    for name in ["ts_ref", "es_h264"] {
-        let (kinds, launched_jobs) = if name == "ts_ref" {
-            (
-                vec![
-                    AnalysisKind::Tr101290,
-                    AnalysisKind::Bitrate,
-                    AnalysisKind::Syntax,
-                ],
-                vec![JobKind::Transport, JobKind::SyntaxCheck],
-            )
+    for name in ["ts_ref", "es_h264", "conf_level", "conf_level_frag"] {
+        let transport: &[AnalysisKind] = if name == "ts_ref" {
+            &[AnalysisKind::Tr101290, AnalysisKind::Bitrate]
         } else {
-            (vec![AnalysisKind::Syntax], vec![JobKind::SyntaxCheck])
+            &[]
         };
         for (policy, mode, launches) in table {
+            // Le contrôle vidéo ne dépend pas du décodage.
+            let syntax = policy != OnDemand;
+            let (mut launched_jobs, mut kinds) = (Vec::new(), Vec::new());
+            if launches && !transport.is_empty() {
+                launched_jobs.push(JobKind::Transport);
+            } else {
+                kinds.extend_from_slice(transport);
+            }
+            if syntax {
+                launched_jobs.push(JobKind::SyntaxCheck);
+            } else {
+                kinds.push(AnalysisKind::Syntax);
+            }
             let case = format!("{name} {policy:?} {mode:?}");
             let t = engine_with_hooks(hooked_mode(mode));
             set_launch(&t, policy);
@@ -278,7 +285,20 @@ fn launch_policy_table() {
                 wait_until(WAIT, || statuses(&t, s)[0].auto.is_some()),
                 "{case} : aucune décision"
             );
-            assert!(statuses(&t, s).iter().all(|a| a.auto == Some(launches)));
+            for a in statuses(&t, s).iter().filter(|a| a.available) {
+                let auto = if a.kind == AnalysisKind::Syntax {
+                    syntax
+                } else {
+                    launches
+                };
+                let why = if policy == OnDemand {
+                    AnalysisWait::OnDemand
+                } else {
+                    AnalysisWait::SoftwareDecoding
+                };
+                assert_eq!(a.auto, Some(auto), "{case} {:?}", a.kind);
+                assert_eq!(a.wait, (!auto).then_some(why), "{case} {:?}", a.kind);
+            }
             let jobs: Vec<JobKind> = analysis_jobs(&t, s).iter().map(|j| j.kind).collect();
             let announced: Vec<Vec<AnalysisKind>> = std::iter::from_fn(|| t.rx.try_recv())
                 .filter_map(|e| match e {
@@ -286,13 +306,9 @@ fn launch_policy_table() {
                     _ => None,
                 })
                 .collect();
-            if launches {
-                assert_eq!(jobs, launched_jobs, "{case}");
-                assert!(announced.is_empty(), "{case} : {announced:?}");
-            } else {
-                assert!(jobs.is_empty(), "{case} : {jobs:?}");
-                assert_eq!(announced, vec![kinds.clone()], "{case}");
-            }
+            assert_eq!(jobs, launched_jobs, "{case}");
+            let expected: Vec<_> = (!kinds.is_empty()).then_some(kinds).into_iter().collect();
+            assert_eq!(announced, expected, "{case}");
         }
     }
 }
@@ -314,8 +330,13 @@ fn decision_waits_for_the_decode_mode() {
     let t = engine_with_hooks(hook);
     let s = open_indexed(&t, "ts_ref");
     std::thread::sleep(Duration::from_millis(300));
-    assert!(statuses(&t, s).iter().all(|a| a.auto.is_none()));
-    assert_eq!(analysis_jobs(&t, s), Vec::<JobInfo>::new());
+    for a in statuses(&t, s) {
+        // Le contrôle vidéo n'attend pas le mode de décodage.
+        let auto = (a.kind == AnalysisKind::Syntax).then_some(true);
+        assert_eq!((a.auto, a.wait), (auto, None), "{:?}", a.kind);
+    }
+    let jobs: Vec<JobKind> = analysis_jobs(&t, s).iter().map(|j| j.kind).collect();
+    assert_eq!(jobs, [JobKind::SyntaxCheck]);
     mode.store(1, Ordering::Release);
     assert!(
         wait_until(Duration::from_secs(5), || status(
@@ -328,7 +349,7 @@ fn decision_waits_for_the_decode_mode() {
         "décision non prise une fois le mode connu"
     );
     let jobs: Vec<JobKind> = analysis_jobs(&t, s).iter().map(|j| j.kind).collect();
-    assert_eq!(jobs, vec![JobKind::Transport, JobKind::SyntaxCheck]);
+    assert_eq!(jobs, vec![JobKind::SyntaxCheck, JobKind::Transport]);
 
     // Sans crochet : le mode du service d'images, connu à la 1re image décodée.
     let src = FakeSource::closed_gops(3, 10, 2);
@@ -368,6 +389,75 @@ fn decision_waits_for_the_decode_mode() {
     // Média factice : aucune analyse disponible, aucune tâche.
     assert!(statuses(&t, s).iter().all(|a| !a.available));
     assert_eq!(analysis_jobs(&t, s), Vec::<JobInfo>::new());
+}
+
+/// Contrôle vidéo demandé pendant l'indexation, puis décision de lancement : une seule tâche.
+#[ma_trace::covers("VCONF.RUN.02")]
+#[test]
+fn syntax_launched_once() {
+    for name in ["ts_ref", "conf_level"] {
+        let t = engine_with_hooks(TestHooks {
+            decode_mode: Some(Arc::new(|| DecodeModeName::Hardware)),
+            ..delayed_commits(Duration::from_secs(1))
+        });
+        let s = open(&t, &corpus_file(name));
+        assert!(!t.session().file.expect("fichier").index.complete, "{name}");
+        let job = start(&t, s, &[AnalysisKind::Syntax])[0];
+        wait_index(&t, &t.rx);
+        assert!(wait_until(WAIT, || statuses(&t, s)[0].auto.is_some()));
+        let syntax: Vec<JobId> = analysis_jobs(&t, s)
+            .iter()
+            .filter(|j| j.kind == JobKind::SyntaxCheck)
+            .map(|j| j.job)
+            .collect();
+        assert_eq!(syntax, [job], "{name}");
+        assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done, "{name}");
+    }
+}
+
+/// MP4 et fMP4 distants : rien n'est téléchargé pour le contrôle vidéo avant une demande, quel que soit
+/// le réglage, et l'état dit pourquoi ; demandé, il juge comme en local. Un TS distant part seul.
+#[ma_trace::covers("VCONF.RUN.02")]
+#[test]
+fn remote_mp4_waits_for_a_request_and_says_why() {
+    use LaunchPolicy::{Always, Auto, OnDemand};
+    let path = corpus_file("conf_level");
+    let server = TestServer::start(path.parent().unwrap().to_owned());
+    let open_url = |t: &TestEngine, name: &str| {
+        let file = corpus_file(name);
+        let file = file.file_name().unwrap().to_str().unwrap();
+        let s = t
+            .open_url(server.url(&format!("/{file}")).as_str())
+            .expect("open_url");
+        assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+        assert!(wait_until(WAIT, || {
+            statuses(t, s).iter().any(|a| a.available)
+                && status(t, s, AnalysisKind::Syntax).auto.is_some()
+        }));
+        s
+    };
+    for name in ["conf_level", "conf_level_frag"] {
+        for policy in [Auto, OnDemand, Always] {
+            let case = format!("{name} {policy:?}");
+            let t = engine_with_hooks(hooked_mode(DecodeModeName::Hardware));
+            set_launch(&t, policy);
+            let s = open_url(&t, name);
+            let a = status(&t, s, AnalysisKind::Syntax);
+            assert_eq!(
+                (a.available, a.auto, a.wait, a.current),
+                (true, Some(false), Some(AnalysisWait::RemoteMedia), None),
+                "{case}"
+            );
+            assert_eq!(analysis_jobs(&t, s), Vec::<JobInfo>::new(), "{case}");
+            let job = start(&t, s, &[AnalysisKind::Syntax])[0];
+            assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done, "{case}");
+            assert_eq!(status(&t, s, AnalysisKind::Syntax).wait, None, "{case}");
+        }
+    }
+    let t = engine_with_hooks(hooked_mode(DecodeModeName::Software));
+    let s = open_url(&t, "ts_ref");
+    let a = status(&t, s, AnalysisKind::Syntax);
+    assert_eq!((a.auto, a.wait), (Some(true), None));
 }
 
 #[test]
@@ -1588,7 +1678,9 @@ fn launch_decision_does_not_wait_for_frames_that_cannot_come() {
     t.set_settings(st).expect("réglages");
     let s = open_indexed(&t, "ts_ref");
     assert_eq!(decided(&t, s), Some(false));
-    assert_eq!(analysis_jobs(&t, s), Vec::<JobInfo>::new());
+    // Le contrôle vidéo part dans tous les modes.
+    let jobs: Vec<JobKind> = analysis_jobs(&t, s).iter().map(|j| j.kind).collect();
+    assert_eq!(jobs, [JobKind::SyntaxCheck]);
 
     // Sans piste vidéo : la règle (logiciel d'emblée) est gardée par `launch.rs`, mais un tel
     // fichier n'ouvre pas de session (`OpenError::NoVideo` ⇒ `Unsupported { NoVideo }`).

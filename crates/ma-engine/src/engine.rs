@@ -3518,15 +3518,27 @@ impl Engine {
             Ok(transport::KINDS
                 .iter()
                 .filter(|&&kind| kind != AnalysisKind::Manifest || manifest.is_some())
-                .map(|&kind| AnalysisStatus {
-                    kind,
-                    available: available.contains(&kind),
-                    current: if kind == AnalysisKind::Manifest {
+                .map(|&kind| {
+                    let auto = if kind == AnalysisKind::Syntax {
+                        d.syntax_auto
+                    } else {
+                        d.auto
+                    };
+                    let available = available.contains(&kind);
+                    let current = if kind == AnalysisKind::Manifest {
                         manifest
                     } else {
                         transport::snapshot(&self.core.sched, &d, kind).map(|snap| snap.memory())
-                    },
-                    auto: d.auto,
+                    };
+                    AnalysisStatus {
+                        kind,
+                        available,
+                        current,
+                        auto: auto.map(|a| a.is_ok()),
+                        wait: auto
+                            .and_then(Result::err)
+                            .filter(|_| available && current.is_none()),
+                    }
                 })
                 .collect())
         });

@@ -1482,8 +1482,22 @@ current: AnalysisRef | null,
 /**
  * Lancement automatique retenu pour cette session ; `None` tant que la décision n'est pas
  * prise (index pas fini, ou mode de décodage pas encore connu).
+ *
+ * Depuis M8e, propre à chaque genre : le contrôle vidéo (`Syntax`) n'attend pas le mode de
+ * décodage.
  */
-auto: boolean | null, };
+auto: boolean | null,
+/**
+ * Ajout v1 (M8e, Tâche 12) : pourquoi l'analyse attend une demande (`Engine::start_analysis`) ;
+ * absent tant que la décision n'est pas prise, si elle a été lancée ou si elle n'est pas
+ * disponible.
+ */
+wait?: AnalysisWait | null, };
+
+/**
+ * Pourquoi une analyse disponible n'a pas été lancée seule.
+ */
+export type AnalysisWait = "remote_media" | "on_demand" | "software_decoding";
 
 /**
  * État de chaque genre d'analyse (`Engine::analyses`), dans l'ordre `Tr101290`, `Bitrate`,

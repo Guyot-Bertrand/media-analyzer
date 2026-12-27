@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use ma_open::{MediaFile, SyntaxAccess};
 
 use crate::api::{
-    ApiError, Event, FileInfo, FormatChoice, IndexInfo, JobId, Session as ApiSession, SessionId,
-    SessionState, VideoFrames, VideoInfo,
+    AnalysisWait, ApiError, Event, FileInfo, FormatChoice, IndexInfo, JobId, Session as ApiSession,
+    SessionId, SessionState, VideoFrames, VideoInfo,
 };
 use crate::convert;
 
@@ -71,9 +71,11 @@ pub(crate) struct Data {
     pub index_failed: bool,
     /// Index complet : les analyses demandées avant ont été admises (`launch.rs`).
     pub index_done: bool,
-    /// Décision de lancement des analyses (option C, `launch.rs`) : `Some(true)` lancées,
-    /// `Some(false)` laissées à la demande ; `None` tant qu'elle n'est pas prise.
-    pub auto: Option<bool>,
+    /// Décision de lancement des analyses de transport (option C, `launch.rs`) : `Ok` lancées, `Err`
+    /// laissées à la demande, et pourquoi ; `None` tant qu'elle n'est pas prise.
+    pub auto: Option<Result<(), AnalysisWait>>,
+    /// Celle du contrôle vidéo, prise à la fin de l'indexation.
+    pub syntax_auto: Option<Result<(), AnalysisWait>>,
     /// Dernière analyse lancée de chaque genre (`Tr101290`, `Bitrate`, `Syntax`), que les réponses
     /// reflètent (`transport.rs`).
     pub analyses: [Option<Reflected>; 4],
@@ -134,6 +136,7 @@ impl Session {
                 index_failed: false,
                 index_done: false,
                 auto: None,
+                syntax_auto: None,
                 analyses: [None; 4],
                 search: Search::default(),
                 tr_config: None,

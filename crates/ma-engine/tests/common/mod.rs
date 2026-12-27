@@ -518,6 +518,13 @@ pub fn engine_custom(
     }
 }
 
+/// Analyses à la demande : aucune passe de fond ne se mêle aux lectures que compte un test.
+pub fn analyses_on_demand(t: &Engine) {
+    let mut st = t.settings();
+    st.analysis.launch = ma_engine::api::LaunchPolicy::OnDemand;
+    t.set_settings(st).expect("réglages");
+}
+
 /// Moteur `FFmpeg` (logiciel) avec les crochets `test`.
 pub fn engine_with_hooks(test: TestHooks) -> TestEngine {
     engine_custom(

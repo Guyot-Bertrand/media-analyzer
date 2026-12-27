@@ -309,6 +309,7 @@ fn interleave_by_30s_from_tables() {
         Arc::new(Counting(Arc::clone(&reads))),
         TestHooks::default(),
     );
+    common::analyses_on_demand(&t);
     // 95 s, deux pistes d'échantillons d'une demi-seconde (190 chacune) ; tailles différentes.
     let a = video_track(1, 190, 45_000);
     let mut b = video_track(2, 190, 45_000);

@@ -143,7 +143,7 @@ pub use syntax::{
     UnitView,
 };
 pub use transport::{
-    Analyses, AnalysisRef, AnalysisStatus, BitrateSeries, BitrateStats, IndicatorRow,
+    Analyses, AnalysisRef, AnalysisStatus, AnalysisWait, BitrateSeries, BitrateStats, IndicatorRow,
     IndicatorStateName, IndicatorView, OccurrenceRef, PcrInfo, PcrInfoRowView, PidBpsView,
     PidRateView, ReportCounts, RunState, SeriesPointView, StartedAnalyses, SummaryRow, TrDashboard,
     TrHistogram, TrIndicatorCode, TrPriority,
