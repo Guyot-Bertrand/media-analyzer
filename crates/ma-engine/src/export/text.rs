@@ -3,7 +3,8 @@
 //! En-tête de quatre lignes (`export-report-title`, `export-report-date` en ISO 8601 UTC,
 //! `export-report-filter` ou `export-report-filter-none`, `export-report-counts`), plus, pour un
 //! fichier qui a une heure d'arrivée (TS), `export-report-arrival` (« estimée d'après les PCR »,
-//! RPT.ARRIVAL.01), une ligne vide, la ligne des titres des six colonnes du rapport (`export-col-*`), puis une ligne par
+//! RPT.ARRIVAL.01), et une ligne par vidéo dont le contrôle de conformité n'est pas fini
+//! (`export-report-check`), une ligne vide, la ligne des titres des six colonnes du rapport (`export-col-*`), puis une ligne par
 //! message : `Type⇥Famille⇥Sous-famille⇥Image⇥Position⇥Description`, `—` pour une image ou une
 //! position absente. L'image est son numéro dans l'ordre de présentation (celui de la
 //! navigation), `—` tant qu'elle n'est pas publiée. Un message dont le contrôle dépend de l'heure
@@ -19,8 +20,8 @@ use ma_core::MsgDef;
 use ma_open::ott::{OttManifest, RenditionKind};
 
 use crate::api::{
-    ArrivalSource, FamilyName, Locale, ManifestRef, MsgRef, ParamValue, PidFilter, ReportCounts,
-    ReportFilter, ReportRow, Severity,
+    AnalysisWait, ArrivalSource, FamilyName, Locale, ManifestRef, MsgRef, ParamValue, PassState,
+    PidFilter, ReportCounts, ReportFilter, ReportRow, Severity, VideoCheck,
 };
 use crate::fluent::Renderer;
 use crate::messages;
@@ -32,6 +33,10 @@ pub(crate) const ABSENT: &str = "—";
 pub(crate) struct TextExport {
     renderer: Renderer,
     lang: Locale,
+    /// L'image d'un message est suivie de sa piste.
+    tracks: bool,
+    /// Lignes d'en-tête des contrôles non finis.
+    checks: Vec<String>,
 }
 
 fn text(v: &str) -> ParamValue {
@@ -136,12 +141,62 @@ pub(crate) fn one_line(s: &str) -> String {
     s.replace(['\t', '\n', '\r'], " ")
 }
 
+/// Raison d'une absence de contrôle.
+fn off(wait: Option<AnalysisWait>) -> &'static str {
+    match wait {
+        Some(AnalysisWait::RemoteMedia) => "remote_media",
+        Some(AnalysisWait::OnDemand) => "on_demand",
+        Some(AnalysisWait::SoftwareDecoding) => "software_decoding",
+        Some(AnalysisWait::ConformanceOff) => "conformance_off",
+        Some(AnalysisWait::NoRule) => "no_rule",
+        Some(AnalysisWait::IndexIncomplete) => "index_incomplete",
+        None => "off",
+    }
+}
+
 impl TextExport {
     pub fn new(lang: Locale) -> TextExport {
         TextExport {
             renderer: Renderer::new(lang),
             lang,
+            tracks: false,
+            checks: Vec::new(),
         }
+    }
+
+    pub fn with_tracks(self, tracks: bool) -> TextExport {
+        TextExport { tracks, ..self }
+    }
+
+    /// Avec une ligne d'en-tête par vidéo dont le contrôle de conformité n'est pas fini ; `ts` : une vidéo y est
+    /// nommée par son PID, ailleurs par sa piste.
+    pub fn with_checks(mut self, checks: &[VideoCheck], ts: bool) -> TextExport {
+        let line = |c: &VideoCheck| {
+            let (state, percent) = match c.pass {
+                PassState::Done => return None,
+                PassState::Off => (off(c.wait), 0),
+                PassState::Waiting => ("waiting", 0),
+                PassState::Running { percent } => ("running", percent),
+                PassState::Cancelled { percent } => ("cancelled", percent),
+                PassState::Failed { percent } => ("failed", percent),
+            };
+            let (scope, video) = match (checks.len() > 1, ts) {
+                (false, _) => ("only", String::new()),
+                (true, true) => ("pid", format!("0x{:04X}", c.video)),
+                (true, false) => ("track", c.video.to_string()),
+            };
+            Some(self.with(
+                messages::EXPORT_REPORT_CHECK,
+                vec![
+                    ("scope", text(scope)),
+                    ("video", text(&video)),
+                    ("state", text(state)),
+                    ("percent", ParamValue::UInt(u64::from(percent))),
+                ],
+            ))
+        };
+        self.checks = checks.iter().filter_map(line).collect();
+        self
     }
 
     fn plain(&self, def: MsgDef) -> String {
@@ -251,7 +306,8 @@ impl TextExport {
     }
 
     /// En-tête : quatre lignes (cinq pour un fichier qui a une heure d'arrivée, `arrival` : son
-    /// origine, `export-report-arrival`), une ligne vide, titres des colonnes.
+    /// origine, `export-report-arrival`), puis les contrôles non finis ([`Self::with_checks`]), une ligne vide, titres des
+    /// colonnes.
     pub fn header(
         &self,
         file: &str,
@@ -297,7 +353,8 @@ impl TextExport {
             )
         });
         let mut out = String::new();
-        for l in lines.into_iter().chain(arrival) {
+        let checks = self.checks.iter().cloned();
+        for l in lines.into_iter().chain(arrival).chain(checks) {
             out.push_str(&one_line(&l));
             out.push('\n');
         }
@@ -313,6 +370,16 @@ impl TextExport {
             .frame
             .and_then(|f| f.pres_idx)
             .map_or_else(|| ABSENT.to_owned(), |p| p.to_string());
+        let frame = match r.frame {
+            Some(f) if self.tracks => self.with(
+                messages::EXPORT_FRAME_TRACK,
+                vec![
+                    ("frame", text(&frame)),
+                    ("track", text(&f.video.to_string())),
+                ],
+            ),
+            _ => frame,
+        };
         let offset = r
             .offset
             .map_or_else(|| ABSENT.to_owned(), |o| o.to_string());
@@ -478,6 +545,43 @@ mod tests {
         );
         let h = en.header("f.264", "d", &filter, &counts, None, None);
         assert_eq!(h.lines().count(), 6, "{h}");
+    }
+
+    /// Un contrôle pas fini est dit, avec sa raison ; fini, rien.
+    #[ma_trace::covers("VCONF.RUN.01")]
+    #[test]
+    fn header_says_an_unfinished_check() {
+        let check = |video, pass, wait| VideoCheck {
+            video,
+            pass,
+            wait,
+            unjudged: None,
+        };
+        let said =
+            |lang, checks: &[VideoCheck], ts| TextExport::new(lang).with_checks(checks, ts).checks;
+        let off = check(1, PassState::Off, Some(AnalysisWait::RemoteMedia));
+        assert_eq!(
+            said(Locale::Fr, std::slice::from_ref(&off), false),
+            [
+                "Contrôle de conformité vidéo\u{a0}: pas fait (fichier distant\u{a0}: il se lance à la demande)"
+            ]
+        );
+        let all = [
+            check(0x100, PassState::Cancelled { percent: 40 }, None),
+            check(0x101, PassState::Done, None),
+            check(0x102, PassState::Failed { percent: 7 }, None),
+        ];
+        assert_eq!(
+            said(Locale::Fr, &all, true),
+            [
+                "Contrôle de conformité vidéo (PID 0x0100)\u{a0}: annulé à 40\u{a0}%",
+                "Contrôle de conformité vidéo (PID 0x0102)\u{a0}: en échec à 7\u{a0}%",
+            ]
+        );
+        assert_eq!(
+            said(Locale::En, &all[..2], false),
+            ["Video conformance check (track 256): cancelled at 40%"]
+        );
     }
 
     #[test]

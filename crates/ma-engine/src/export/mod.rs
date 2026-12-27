@@ -27,7 +27,7 @@ use ma_store::{PageFrom, ReadLane, RunScope, StoredMessage};
 
 use crate::api::{
     ApiError, EXPORT_PAGE, ExportFormat, JobResult, JobStep, Locale, ReportExport, ReportRow,
-    RootInfo,
+    RootInfo, VideoCheck,
 };
 use crate::convert;
 use crate::hooks::{ExportHook, ExportPoint};
@@ -46,6 +46,8 @@ pub(crate) struct ExportJob {
     pub media: Arc<dyn MediaFile>,
     /// Vidéo choisie de la session à la demande.
     pub video: Option<u32>,
+    /// Contrôle de conformité de chaque vidéo à la demande.
+    pub checks: Vec<VideoCheck>,
     pub file: String,
     pub export: ReportExport,
     pub locale: Locale,
@@ -72,7 +74,7 @@ pub(crate) fn progress(written: u64, total: u64) -> f32 {
 /// Lignes d'un format.
 enum Format {
     Csv,
-    Text(text::TextExport),
+    Text(Box<text::TextExport>),
 }
 
 impl Format {
@@ -227,7 +229,12 @@ pub(crate) fn run(
             Format::Csv
         }
         ExportFormat::Text => {
-            let t = text::TextExport::new(job.locale);
+            let ts = job.media.ts_structure().is_some();
+            // En TS, le PID est dans le rapport.
+            let several = !ts && job.media.videos().len() > 1;
+            let t = text::TextExport::new(job.locale)
+                .with_tracks(several)
+                .with_checks(&job.checks, ts);
             // Origine de l'heure d'arrivée, dite par la racine du fichier (TS seulement).
             let arrival = match convert::root(job.media.format()) {
                 RootInfo::TransportStream { arrival, .. } => Some(arrival),
@@ -244,7 +251,7 @@ pub(crate) fn run(
             file.writer()
                 .write_all(header.as_bytes())
                 .map_err(|e| atomic::io(&e))?;
-            Format::Text(t)
+            Format::Text(Box::new(t))
         }
     };
     let mut locator = Locator::on(job.media.as_ref(), ReadLane::Analysis, job.video);

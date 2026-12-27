@@ -3563,6 +3563,7 @@ impl Engine {
                 reason: NotReadyReason::Opening,
             })?;
             let available = transport::available(media.as_ref());
+            let videos = self.core.video_checks(&s, media.as_ref());
             let d = s.lock();
             // Contrôle du manifeste (M8a) : seulement pour une session de manifeste, relevé
             // sur son état (jamais lancé par `start_analysis`).
@@ -3586,7 +3587,7 @@ impl Engine {
                     job: None,
                 }
             });
-            Ok(transport::KINDS
+            let analyses = transport::KINDS
                 .iter()
                 .filter(|&&kind| kind != AnalysisKind::Manifest || manifest.is_some())
                 .map(|&kind| {
@@ -3611,13 +3612,11 @@ impl Engine {
                             .filter(|_| available && current.is_none()),
                     }
                 })
-                .collect())
+                .collect();
+            Ok(Analyses { analyses, videos })
         });
         self.still_open(session)?;
-        value.map(|analyses| Answer {
-            session,
-            value: Analyses { analyses },
-        })
+        value.map(|value| Answer { session, value })
     }
 
     /// Exporte le rapport sous `req.filter` (analyses courantes) dans `req.path`, en CSV machine
@@ -3643,7 +3642,9 @@ impl Engine {
                 let locale = req
                     .lang
                     .unwrap_or_else(|| self.core.settings.get().ui.language.locale());
+                let checks = self.core.video_checks(&s, media.as_ref());
                 let job = export::ExportJob {
+                    checks: checks.unwrap_or_default(),
                     media,
                     video: s.lock().video,
                     file: s.path.to_string_lossy().into_owned(),

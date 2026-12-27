@@ -23,11 +23,13 @@
 //! de l'image. Après une image marquée `discontinuity`, ceux en vigueur lui sont redonnés avant la
 //! suivante : le `Checker` ne sait pas sinon qu'ils valent encore.
 
+use std::collections::BTreeSet;
+
 use ma_conform::{
     AuInput, Checker, ConfRule, Enabled, Finding, MAX_AU_UNITS, Needs, RULES, SubFamily,
-    TrackContext, Wrapping, fact_of_syntax_rule, rule,
+    TrackContext, Why, Wrapping, fact_of_syntax_rule, judges, knows_profile, rule,
 };
-use ma_core::facts::{FactId, HdrNature, MAX_SEQUENCES, Sequence};
+use ma_core::facts::{FactId, HdrNature, MAX_SEQUENCES, Sequence, VideoFacts};
 use ma_core::{Codec, Family, Message, MessageSink, MsgDef, Param, ParamKind, RapKind, Severity};
 use ma_es::StoredParam;
 use ma_store::{MeasuredRow, StoreSink, Verdict};
@@ -57,6 +59,56 @@ const DAMAGED: &str = "damaged";
 const UNREACHABLE: &str = "segment_unreachable";
 /// la piste est chiffrée : aucune de ses images n'est lue.
 const ENCRYPTED: &str = "encrypted";
+/// profil que les règles ne connaissent pas ([`rule::PROFILE_UNJUDGED`] le dit) : jamais écrite en base,
+/// où les faits la disent.
+const PROFILE_UNJUDGED: &str = "profile_unjudged";
+
+/// Ce que le contrôle d'une vidéo n'a pas pu juger, toutes séquences réunies : une règle activée, qui vaut
+/// pour ce flux, et la raison. Vide : tout l'a été, et l'absence de message dit la vidéo saine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Gap {
+    /// `None` : aucune règle en particulier (rien n'a pu être lu, ou la valeur elle-même est perdue).
+    pub rule: Option<&'static str>,
+    /// Code de la raison, comme en base ([`ma_store::UnjudgedRow`]), ou `profile_unjudged`.
+    pub why: &'static str,
+}
+
+impl Gap {
+    fn of(rule: &ConfRule, why: &'static str) -> Gap {
+        Gap {
+            rule: Some(rule.def.id),
+            why,
+        }
+    }
+
+    pub(crate) fn whole(why: &'static str) -> Gap {
+        Gap { rule: None, why }
+    }
+
+    /// Celle d'une piste chiffrée.
+    pub(crate) fn encrypted() -> Gap {
+        Gap::whole(ENCRYPTED)
+    }
+}
+
+/// Règles qui jugent une ligne au moins de la fiche d'une séquence, par rang dans [`RULES`].
+#[derive(Clone, Copy, Default)]
+struct Applicable(u64);
+
+const _: () = assert!(RULES.len() <= 64);
+
+impl Applicable {
+    fn new(f: &VideoFacts, wrapping: Wrapping) -> Applicable {
+        let on = |r: &ConfRule| r.facts.iter().any(|&x| judges(r, x, f, wrapping));
+        let bits = RULES.iter().enumerate().filter(|(_, r)| on(r));
+        Applicable(bits.fold(0, |all, (i, _)| all | 1 << i))
+    }
+
+    fn has(self, rule: &ConfRule) -> bool {
+        let at = RULES.iter().position(|r| r.def.id == rule.def.id);
+        at.is_some_and(|i| self.0 & (1 << i) != 0)
+    }
+}
 
 /// D'où vient la piste, et ce qui la désigne dans un message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,6 +331,9 @@ pub(crate) struct Conform {
     /// De même, valeurs mesurées déjà envoyées.
     measured: usize,
     done: bool,
+    /// Par rang de séquence ; absente : séquence sans faits.
+    applicable: Vec<Applicable>,
+    gaps: BTreeSet<Gap>,
 }
 
 impl Conform {
@@ -324,6 +379,8 @@ impl Conform {
             unjudged: 0,
             measured: 0,
             done: false,
+            applicable: Vec::new(),
+            gaps: BTreeSet::new(),
         })
     }
 
@@ -333,10 +390,50 @@ impl Conform {
     }
 
     /// Dit les règles de la séquence `seq` non jugées, pour la raison `why`.
-    fn not_judged(&self, seq: u32, stream: bool, why: &'static str, sink: &mut StoreSink) {
+    fn not_judged(&mut self, seq: u32, stream: bool, why: &'static str, sink: &mut StoreSink) {
+        let mut any = false;
         for r in rules(self.of, self.enabled, stream) {
             sink.unjudged(self.track, seq, r.def.id, why);
+            any |= self.gap(seq, r, why);
         }
+        if !any {
+            // Aucune règle à nommer, mais des images n'ont pas été jugées.
+            self.gaps.insert(Gap::whole(why));
+        }
+    }
+
+    /// Retient que `rule` n'a pas été jugée, si elle vaut pour la séquence `seq` ; rend si c'est le cas.
+    fn gap(&mut self, seq: u32, rule: &ConfRule, why: &'static str) -> bool {
+        let of = usize::try_from(seq)
+            .ok()
+            .and_then(|i| self.applicable.get(i));
+        let on = of.is_some_and(|a| a.has(rule));
+        if on {
+            self.gaps.insert(Gap::of(rule, why));
+        }
+        on
+    }
+
+    /// Règles qui valent pour la séquence `seq`, de faits `f`.
+    fn applies(&mut self, seq: u32, f: &VideoFacts) {
+        let at = usize::try_from(seq).unwrap_or(usize::MAX);
+        if at >= MAX_SEQUENCES {
+            return;
+        }
+        if self.applicable.len() <= at {
+            self.applicable.resize(at + 1, Applicable::default());
+        }
+        self.applicable[at] = Applicable::new(f, self.of.wrapping());
+        if self.enabled.has(SubFamily::Profile) && f.profile.is_some() && !knows_profile(f) {
+            for r in [&rule::PROFILE_TOOL, &rule::PROFILE_CONSTRAINT] {
+                self.gaps.insert(Gap::of(r, PROFILE_UNJUDGED));
+            }
+        }
+    }
+
+    /// Ce qui n'a pas été jugé, une fois la piste finie ([`Self::finish`]).
+    pub fn gaps(&self) -> Vec<Gap> {
+        self.gaps.iter().copied().collect()
     }
 
     /// Une entrée de la séquence en cours n'a pas été lue, ou pas en entier : dit une fois que les
@@ -440,7 +537,8 @@ impl Conform {
             let (mut f, sure) = match read {
                 SequenceFacts::Sure(f) => (f, true),
                 SequenceFacts::Partial(f) => (f, false),
-                SequenceFacts::Doubtful(_) => {
+                SequenceFacts::Doubtful(f) => {
+                    self.applies(s.index, &f);
                     self.not_judged(s.index, false, DAMAGED, sink);
                     continue;
                 }
@@ -457,6 +555,7 @@ impl Conform {
                     f.deduce_hdr();
                 }
             }
+            self.applies(s.index, &f);
             if !sure && self.codec != Codec::Mpeg2 {
                 // Métadonnées HDR et RPU peut-être perdues : ni « PQ sans métadonnées », ni des
                 // primaires jugées sans savoir si la vidéo est en Dolby Vision.
@@ -467,8 +566,10 @@ impl Conform {
                 if self.enabled.has(SubFamily::Hdr) {
                     for r in [&rule::HDR_PQ_WITHOUT_METADATA, &rule::HDR_PRIMARIES] {
                         sink.unjudged(self.track, s.index, r.def.id, DAMAGED);
+                        self.gap(s.index, r, DAMAGED);
                     }
                 }
+                self.gaps.insert(Gap::whole(DAMAGED));
             }
             let first = std::mem::take(&mut self.fresh);
             self.checker.sequence(&s, &f, &mut self.found);
@@ -600,6 +701,9 @@ impl Conform {
         if std::mem::replace(&mut self.done, true) {
             return Ok(());
         }
+        if self.sequences.is_empty() {
+            self.gaps.insert(Gap::whole(NO_FACTS));
+        }
         self.close(place, sink)?;
         let skipped = self.skipped.message(self.of);
         for m in skipped.into_iter().chain(self.unreachable.message(self.of)) {
@@ -678,6 +782,13 @@ impl Conform {
     fn reasons(&mut self, sink: &mut StoreSink) {
         for u in &self.checker.unjudged()[self.unjudged..] {
             sink.unjudged(self.track, u.sequence, u.rule.def.id, u.why.as_str());
+        }
+        let new: Vec<_> = self.checker.unjudged()[self.unjudged..].to_vec();
+        for u in new {
+            // Un descripteur absent est permis ; muet sur un fait, il a servi aux autres.
+            if u.why != Why::NoDescriptor && u.why.only_fact().is_none() {
+                self.gap(u.sequence, u.rule, u.why.as_str());
+            }
         }
         self.unjudged = self.checker.unjudged().len();
         for m in &self.checker.measured()[self.measured..] {

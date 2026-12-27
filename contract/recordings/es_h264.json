@@ -179,6 +179,15 @@
               "current": {"bytes_done": 5080306, "bytes_total": 5080306, "job": 2, "kind": "syntax", "run": 1, "state": "complete"},
               "kind": "syntax"
             }
+          ],
+          "videos": [
+            {
+              "pass": {"type": "done"},
+              "unjudged": [
+                {"partial": false, "rule": "vid-level-measured-rate", "why": "no_clock"}
+              ],
+              "video": 0
+            }
           ]
         }
       }
@@ -7166,6 +7175,9 @@
             {"family": "hdr", "on": true}
           ],
           "sequence": 0,
+          "unjudged": [
+            {"partial": false, "rule": "vid-level-measured-rate", "why": "no_clock"}
+          ],
           "video": 0,
           "warnings": 0
         }
@@ -7692,6 +7704,13 @@
             {"auto": false, "available": false, "current": null, "kind": "tr101290"},
             {"auto": false, "available": false, "current": null, "kind": "bitrate"},
             {"auto": false, "available": true, "current": null, "kind": "syntax", "wait": "on_demand"}
+          ],
+          "videos": [
+            {
+              "pass": {"type": "off"},
+              "video": 0,
+              "wait": "on_demand"
+            }
           ]
         }
       }
@@ -7723,6 +7742,15 @@
               "available": true,
               "current": {"bytes_done": 5080306, "bytes_total": 5080306, "job": 7, "kind": "syntax", "run": 1, "state": "complete"},
               "kind": "syntax"
+            }
+          ],
+          "videos": [
+            {
+              "pass": {"type": "done"},
+              "unjudged": [
+                {"partial": false, "rule": "vid-level-measured-rate", "why": "no_clock"}
+              ],
+              "video": 0
             }
           ]
         }

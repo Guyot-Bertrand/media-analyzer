@@ -179,6 +179,13 @@
               "current": {"bytes_done": 1332469, "bytes_total": 1332469, "job": 2, "kind": "syntax", "run": 1, "state": "complete"},
               "kind": "syntax"
             }
+          ],
+          "videos": [
+            {
+              "pass": {"type": "done"},
+              "unjudged": [],
+              "video": 1
+            }
           ]
         }
       }

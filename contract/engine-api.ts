@@ -1421,6 +1421,11 @@ export type SheetFacts = "sure" | "partial" | "doubtful" | "unread";
  */
 export type SheetRow = { theme: SheetTheme, fact: FactName, value: SheetValue,
 /**
+ * Ajout v1 (M8e) : la valeur est déclarée par le conteneur (PMT, boîtes du MP4), pas par le flux ; `raw`
+ * est alors vide.
+ */
+container?: boolean,
+/**
  * Champs dont vient la valeur, tels que codés ; le premier est celui de `target`. Vide : valeur
  * mesurée, déduite, ou absente.
  */
@@ -1579,6 +1584,12 @@ rules?: Array<RuleFamilyState> | null, facts: SheetFacts,
  * Messages de conformité de toute la vidéo (sept sous-familles), comme le rapport filtré sur elle.
  */
 errors: number, warnings: number,
+/**
+ * Ajout v1 (M8e) : règles activées et valant pour ce contenu que le contrôle n'a pas pu juger, dans
+ * toute la vidéo : vide, tout l'a été, et l'absence de message dit la vidéo saine. Une règle peut y
+ * être pour plusieurs raisons. Absent tant que le contrôle de cette vidéo n'est pas fini.
+ */
+unjudged?: Array<UnjudgedRule> | null,
 /**
  * Dans l'ordre des thèmes ; seulement les faits qui existent pour ce codec et ce conteneur.
  */
@@ -1757,7 +1768,11 @@ export type AnalysisWait = "remote_media" | "on_demand" | "software_decoding" | 
  * État de chaque genre d'analyse (`Engine::analyses`), dans l'ordre `Tr101290`, `Bitrate`,
  * `Syntax`.
  */
-export type Analyses = { analyses: Array<AnalysisStatus>, };
+export type Analyses = { analyses: Array<AnalysisStatus>,
+/**
+ * Ajout v1 (M8e) : contrôle de conformité de chaque vidéo, dans l'ordre du fichier ; absent sans vidéo.
+ */
+videos?: Array<VideoCheck> | null, };
 
 /**
  * Tâches créées par `Engine::start_analysis`, une par genre demandé, dans l'ordre de la demande.

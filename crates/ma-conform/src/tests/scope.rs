@@ -46,7 +46,10 @@ fn a_rule_only_vouches_for_what_it_compares() {
         compared(tool, &avc, Wrapping::Ts),
         [Profile, Scan, ChromaFact, BitDepth]
     );
-    assert_eq!(compared(tool, &hevc, Wrapping::Ts), [Profile, ChromaFact, BitDepth]);
+    assert_eq!(
+        compared(tool, &hevc, Wrapping::Ts),
+        [Profile, ChromaFact, BitDepth]
+    );
     assert_eq!(
         compared(tool, &mpeg2, Wrapping::Ts),
         [Profile, Aspect, FrameRate, ChromaFact]
@@ -55,7 +58,10 @@ fn a_rule_only_vouches_for_what_it_compares() {
     // Le descripteur H.264 ne dit ni balayage ni transfert ; aucun n'existe en MPEG-2.
     let descriptor = "vid-sys-descriptor";
     assert_eq!(compared(descriptor, &avc, Wrapping::Ts), [Profile, Level]);
-    assert_eq!(compared(descriptor, &hevc, Wrapping::Ts), [Profile, Level, Scan]);
+    assert_eq!(
+        compared(descriptor, &hevc, Wrapping::Ts),
+        [Profile, Level, Scan]
+    );
     assert_eq!(compared(descriptor, &mpeg2, Wrapping::Ts), []);
 
     // Hors d'un TS, ni DVB ni H.222.0.

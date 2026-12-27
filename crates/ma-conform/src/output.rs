@@ -147,6 +147,7 @@ impl TimeBase {
 }
 
 /// Ordre de sortie H.264 et HEVC.
+#[allow(clippy::struct_excessive_bools)] // états indépendants
 pub(crate) struct Output {
     codec: Codec,
     time: TimeBase,

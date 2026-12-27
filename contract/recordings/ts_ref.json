@@ -203,6 +203,13 @@
               "current": {"bytes_done": 1491216, "bytes_total": 1491216, "job": 3, "kind": "syntax", "run": 3, "state": "complete"},
               "kind": "syntax"
             }
+          ],
+          "videos": [
+            {
+              "pass": {"type": "done"},
+              "unjudged": [],
+              "video": 256
+            }
           ]
         }
       }
@@ -12451,6 +12458,7 @@
             {"family": "hdr", "on": true}
           ],
           "sequence": 0,
+          "unjudged": [],
           "video": 256,
           "warnings": 0
         }

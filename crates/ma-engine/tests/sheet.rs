@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 
 use common::{TestEngine, WAIT, engine_with_hooks, wait_index, wait_job, wait_state};
 use ma_engine::api::{
-    AnalysisKind, AnalysisWait, ApiError, ConformanceSettings, DecodeModeName, FactName,
-    FactUnitName, FamilyName, JobId, JobKind, JobResult, JobState, LaunchPolicy, MAX_PAGE,
-    NodeValue, NotReadyReason, PassState, Reply, ReportFilter, ReportFrom, ReportRow, RequestField,
-    RuleFamilyName, RuleFamilyState, SessionId, SessionState, Severity, SheetFacts, SheetRow,
-    SheetTheme, SheetValue, UnjudgedReason, Verdict, VideoSheet,
+    AnalysisKind, AnalysisWait, ApiError, ConformanceSettings, DecodeModeName, ExportFormat,
+    FactName, FactUnitName, FamilyName, JobId, JobKind, JobResult, JobState, LaunchPolicy, Locale,
+    MAX_PAGE, NodeValue, NotReadyReason, PassState, Reply, ReportExport, ReportFilter, ReportFrom,
+    ReportRow, RequestField, RuleFamilyName, RuleFamilyState, SessionId, SessionState, Severity,
+    SheetFacts, SheetRow, SheetTheme, SheetValue, UnjudgedReason, Verdict, VideoSheet,
 };
 use ma_engine::{Engine, TestHooks};
 use ma_testkit::{all, corpus_file, ffmpeg_es, ffmpeg_outputs};
@@ -805,7 +805,37 @@ fn two_videos_mp4_located() {
     let [_, second] = videos[..] else {
         panic!("{videos:?}");
     };
+    // Rien n'est jugé, et cela se dit : par vidéo, et dans l'export.
+    let checks = || (t.analyses(s).expect("analyses").value.videos).expect("vidéos");
+    let state: Vec<_> = (checks().into_iter())
+        .map(|c| (c.video, c.pass, c.wait, c.unjudged))
+        .collect();
+    let off = |v| (v, PassState::Off, Some(AnalysisWait::ConformanceOff), None);
+    assert_eq!(state, [off(first), off(second)]);
+    let out = dir.path().join("export.txt");
+    let text = text_export(&t, s, &out);
+    let said = |v: u32| {
+        format!(
+            "Contrôle de conformité vidéo (piste {v})\u{a0}: pas fait (il se lance à la demande)"
+        )
+    };
+    assert!(
+        text.contains(&said(first)) && text.contains(&said(second)),
+        "{text}"
+    );
+
     check(&t, s);
+    // La vidéo saine est jugée en entier sans être choisie.
+    let all = checks();
+    assert!(all.iter().all(|c| c.pass == PassState::Done), "{all:?}");
+    assert_eq!(all[0].unjudged, Some(vec![]));
+    assert_eq!(sheet_of(&t, s, first, 0).unjudged, Some(vec![]));
+    let text = text_export(&t, s, &out);
+    assert!(!text.contains("Contrôle de conformité vidéo"), "{text}");
+    let line = (text.lines())
+        .find(|l| l.starts_with("Erreur\tVidéo"))
+        .expect("faute");
+    assert!(line.contains(&format!(" (piste {second})\t")), "{line}");
     let rows = report(&t, s);
     let found: Vec<_> = rows
         .iter()
@@ -821,6 +851,18 @@ fn two_videos_mp4_located() {
     let again = report(&t, s);
     let again = again.iter().find(|r| r.seq == found[0].seq);
     assert_eq!(again.expect("message").frame, found[0].frame);
+}
+
+fn text_export(t: &TestEngine, s: SessionId, path: &Path) -> String {
+    let req = ReportExport {
+        path: path.to_str().expect("chemin").to_owned(),
+        format: ExportFormat::Text,
+        filter: ReportFilter::default(),
+        lang: Some(Locale::Fr),
+    };
+    let job = t.export_report(s, req).expect("export").value.job;
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
+    std::fs::read_to_string(path).expect("export")
 }
 
 /// La vidéo choisie est contrôlée ensuite, avant celles qui la précèdent dans le fichier.

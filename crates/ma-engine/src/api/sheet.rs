@@ -86,8 +86,30 @@ pub struct VideoSheet {
     pub errors: u64,
     #[ts(type = "number")]
     pub warnings: u64,
+    /// Ajout v1 (M8e) : règles activées et valant pour ce contenu que le contrôle n'a pas pu juger, dans
+    /// toute la vidéo : vide, tout l'a été, et l'absence de message dit la vidéo saine. Une règle peut y
+    /// être pour plusieurs raisons. Absent tant que le contrôle de cette vidéo n'est pas fini.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unjudged: Option<Vec<UnjudgedRule>>,
     /// Dans l'ordre des thèmes ; seulement les faits qui existent pour ce codec et ce conteneur.
     pub rows: Vec<SheetRow>,
+}
+
+/// Contrôle de conformité d'une vidéo, sans sa fiche (`Analyses::videos`) : ce qu'il faut pour dire
+/// « saine » d'une vidéo qui n'est pas choisie. Lu en mémoire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct VideoCheck {
+    pub video: u32,
+    pub pass: PassState,
+    /// Comme `VideoSheet::wait`.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<AnalysisWait>,
+    /// Comme `VideoSheet::unjudged`.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unjudged: Option<Vec<UnjudgedRule>>,
 }
 
 /// Sous-famille de règles, du nom de son réglage (`ConformanceSettings`).
@@ -162,6 +184,11 @@ pub struct SheetRow {
     pub theme: SheetTheme,
     pub fact: FactName,
     pub value: SheetValue,
+    /// Ajout v1 (M8e) : la valeur est déclarée par le conteneur (PMT, boîtes du MP4), pas par le flux ; `raw`
+    /// est alors vide.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub container: bool,
     /// Champs dont vient la valeur, tels que codés ; le premier est celui de `target`. Vide : valeur
     /// mesurée, déduite, ou absente.
     pub raw: Vec<RawField>,

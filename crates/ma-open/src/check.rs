@@ -49,7 +49,9 @@ use ma_tr101290::Launch;
 use ma_ts::{BytePos, EsMap, MAX_AU_BYTES, SyntaxEvents, TsSources, VideoIndex};
 
 use crate::bmff::{BmffAuSource, BmffFile, BmffSample, START_CODE, SampleMap};
-use crate::conform::{self, Carrier, Conform, Origin, Place, Read, Sets, Skipped, Unreachable};
+use crate::conform::{
+    self, Carrier, Conform, Gap, Origin, Place, Read, Sets, Skipped, Unreachable,
+};
 use crate::es_file::{ES_TRACK, EsAuSource, read_full};
 use crate::ott::SegmentTable;
 use crate::pass_reader::{LostSegment, PassReader};
@@ -1124,6 +1126,8 @@ struct Slot {
     state: CheckState,
     /// Voir [`CheckStatus::settled_to`].
     settled_to: u32,
+    /// Voir [`SyntaxAnalysis::gaps`] ; connu à la fin de la piste.
+    gaps: Vec<Gap>,
 }
 
 impl Board {
@@ -1175,6 +1179,12 @@ impl Job {
 
     fn set_state(&self, rank: usize, state: CheckState) {
         lock(&self.board).tracks[rank].state = state;
+    }
+
+    fn done(&self, rank: usize, gaps: Vec<Gap>) {
+        let slot = &mut lock(&self.board).tracks[rank];
+        slot.state = CheckState::Done;
+        slot.gaps = gaps;
     }
 
     /// Les résultats de la piste, jusqu'à l'image `to` exclue, viennent d'être validés en base. Sauf si une
@@ -1402,6 +1412,19 @@ impl SyntaxAnalysis {
         })
     }
 
+    /// Ce que le contrôle `run` n'a pas pu juger de la vidéo `video` ; `None` : il n'en a pas fini avec elle, il
+    /// n'est plus le dernier lancé, ou n'a contrôlé que la syntaxe.
+    #[must_use]
+    pub fn gaps(&self, run: RunId, video: u32) -> Option<Vec<Gap>> {
+        let job = lock(&self.job).clone()?;
+        if job.run != run || job.options.conformance.is_none() || job.rewritten() {
+            return None;
+        }
+        let board = lock(&job.board);
+        let t = board.tracks.iter().find(|t| t.id == video)?;
+        (t.state == CheckState::Done).then(|| t.gaps.clone())
+    }
+
     /// Conformité jugée par le dernier contrôle lancé ; `None` : syntaxe seule, ou aucun contrôle.
     #[must_use]
     pub fn conformance(&self) -> Option<Enabled> {
@@ -1589,6 +1612,7 @@ fn pass(
         id: t.id,
         state: CheckState::Waiting,
         settled_to: 0,
+        gaps: Vec::new(),
     };
     lock(&job.board).tracks = tracks.iter().map(slot).collect();
     let reader = Arc::new(target.pass_reader(&job.cancel));
@@ -1609,18 +1633,19 @@ fn pass(
         let Some(rank) = next else {
             break;
         };
-        walk.track(k, rank, &tracks[rank], sink)
-            .map_err(|e| match (e, reader.fatal()) {
-                // La vraie cause, et non ce qu'en dit la lecture qui l'a rencontrée.
-                (Stop::Failed(_), Some(cause)) => cause.into(),
-                (e, _) => e,
-            })?;
+        let gaps =
+            walk.track(k, rank, &tracks[rank], sink)
+                .map_err(|e| match (e, reader.fatal()) {
+                    // La vraie cause, et non ce qu'en dit la lecture qui l'a rencontrée.
+                    (Stop::Failed(_), Some(cause)) => cause.into(),
+                    (e, _) => e,
+                })?;
         // « Fini » se lit avec tous ses résultats.
         sink.flush()?;
         // Annulée entre-temps, l'analyse a pu se fermer sans eux.
         stopped()?;
         job.settle(rank, tracks[rank].entries);
-        job.set_state(rank, CheckState::Done);
+        job.done(rank, gaps);
     }
     target.unchanged(reader.stop(), &tracks)
 }
@@ -1642,12 +1667,19 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    /// Contrôle la piste `t` (rang `rank`), la `k`-ième à passer.
-    fn track(&mut self, k: u64, rank: usize, t: &Track, sink: &mut StoreSink) -> Result<(), Stop> {
+    /// Contrôle la piste `t` (rang `rank`), la `k`-ième à passer ; rend ce que la conformité n'a pas pu en
+    /// juger.
+    fn track(
+        &mut self,
+        k: u64,
+        rank: usize,
+        t: &Track,
+        sink: &mut StoreSink,
+    ) -> Result<Vec<Gap>, Stop> {
         let cancel = || (self.stopped)().is_err();
         if t.encrypted {
             conform::encrypted((t.id, t.of), self.job.options.conformance, sink);
-            return Ok(());
+            return Ok(vec![Gap::encrypted()]);
         }
         let conform = match self.job.options.conformance {
             Some(e) => self
@@ -1676,7 +1708,10 @@ impl Walk<'_> {
         {
             c.stop(sink);
         }
-        r
+        r?;
+        // Images introuvables : la piste n'a pas été jugée du tout.
+        let unread = || vec![Gap::whole("no_facts")];
+        Ok(p.conform.map_or_else(unread, |c| c.gaps()))
     }
 
     fn entries(

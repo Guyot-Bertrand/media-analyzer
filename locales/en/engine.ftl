@@ -415,6 +415,24 @@ export-report-filter-none = Filter: none (all messages)
 export-report-arrival = Arrival time: { $arrival ->
    *[estimated] estimated from the PCRs
 }
+export-report-check = Video conformance check{ $scope ->
+    [pid] {" "}(PID { $video })
+    [track] {" "}(track { $video })
+   *[only] {""}
+}: { $state ->
+    [remote_media] not run (remote file: started on demand)
+    [on_demand] not run (started on demand)
+    [software_decoding] not run (no hardware decoding: started on demand)
+    [conformance_off] not run (started on demand)
+    [no_rule] not run (every rule is turned off in the settings)
+    [index_incomplete] not run (indexing stopped before the end)
+    [waiting] not run yet
+    [running] running at export time ({ $percent }%)
+    [cancelled] cancelled at { $percent }%
+    [failed] failed at { $percent }%
+   *[off] not run
+}
+export-frame-track = { $frame } (track { $track })
 export-report-counts = Messages: { $errors ->
         [one] { $errors } error
        *[other] { $errors } errors

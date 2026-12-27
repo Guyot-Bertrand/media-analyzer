@@ -205,6 +205,23 @@
               "current": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 3, "kind": "syntax", "run": 3, "state": "complete"},
               "kind": "syntax"
             }
+          ],
+          "videos": [
+            {
+              "pass": {"type": "done"},
+              "unjudged": [],
+              "video": 256
+            },
+            {
+              "pass": {"type": "done"},
+              "unjudged": [],
+              "video": 257
+            },
+            {
+              "pass": {"type": "done"},
+              "unjudged": [],
+              "video": 258
+            }
           ]
         }
       }
@@ -6961,6 +6978,7 @@
             {"family": "hdr", "on": true}
           ],
           "sequence": 0,
+          "unjudged": [],
           "video": 256,
           "warnings": 0
         }
@@ -13618,6 +13636,7 @@
             {"family": "hdr", "on": true}
           ],
           "sequence": 0,
+          "unjudged": [],
           "video": 257,
           "warnings": 0
         }
@@ -20275,6 +20294,7 @@
             {"family": "hdr", "on": true}
           ],
           "sequence": 0,
+          "unjudged": [],
           "video": 258,
           "warnings": 0
         }

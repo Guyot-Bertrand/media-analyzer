@@ -50,12 +50,12 @@ use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::Duration;
 
-use ma_open::{BmffMedia, MediaFile};
+use ma_open::{BmffMedia, MediaFile, VideoTrack};
 
 use crate::api::{
     AnalysisKind, AnalysisWait, ApiError, DecodeModeName, Event, HwDecode, JobId, JobKind,
     JobState, LaunchPolicy, NotReadyReason, Priority, RequestField, RunState, SessionState,
-    Settings, UnsupportedReason,
+    Settings, UnsupportedReason, VideoCheck,
 };
 use crate::convert;
 use crate::engine::Core;
@@ -340,6 +340,7 @@ impl Core {
             enabled: next,
             settled_to: 0,
             wait,
+            gaps: None,
         };
         let off = |wait| none(State::Off, Some(wait));
         let Some(snap) = snap else {
@@ -364,7 +365,8 @@ impl Core {
         };
         let sa = media.syntax_analysis();
         let status = sa.as_ref().and_then(|sa| sa.status(video));
-        let failed = snap.state == RunState::Failed || sa.is_some_and(|sa| sa.failure().is_some());
+        let failed =
+            snap.state == RunState::Failed || sa.as_ref().is_some_and(|sa| sa.failure().is_some());
         // Celui d'une analyse précédente ne dit rien de la demande en cours.
         let Some(status) = status.filter(|s| s.run == snap.run) else {
             return match snap.state {
@@ -390,7 +392,23 @@ impl Core {
             enabled: status.conformance,
             settled_to: status.settled_to,
             wait: None,
+            gaps: sa.and_then(|sa| sa.gaps(status.run, video)),
         }
+    }
+
+    /// Contrôle de conformité de chaque vidéo de `media` ; `None` : aucune, ou aucun contrôle possible.
+    pub(crate) fn video_checks(
+        &self,
+        session: &Session,
+        media: &dyn MediaFile,
+    ) -> Option<Vec<VideoCheck>> {
+        media.syntax_analysis()?;
+        let of = |v: &VideoTrack| {
+            let pass = self.pass(session, media, v.id);
+            pass.check(v.id, media.store().committed_frames(v.id))
+        };
+        let all: Vec<_> = media.videos().iter().map(of).collect();
+        (!all.is_empty()).then_some(all)
     }
 
     /// Index de `session` complet : analyses retenues admises, puis décision de lancement.

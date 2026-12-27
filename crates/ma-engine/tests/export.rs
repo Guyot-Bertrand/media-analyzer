@@ -405,7 +405,18 @@ fn text_export_follows_the_language() {
                 || arrival == "Arrival time: estimated from the PCRs",
             "{arrival}"
         );
-        assert_eq!(text.lines().nth(5), Some(""), "ligne vide après l'en-tête");
+        // Contrôle de conformité pas fini : dit avant la ligne vide.
+        let check = text.lines().nth(5).expect("6e ligne");
+        let said = [
+            "Contrôle de conformité vidéo\u{a0}: ",
+            "Video conformance check: ",
+        ];
+        let after = 5 + usize::from(said.iter().any(|x| check.starts_with(x)));
+        assert_eq!(
+            text.lines().nth(after),
+            Some(""),
+            "ligne vide après l'en-tête"
+        );
     }
     // Sans langue : celle des réglages.
     let mut st = t.settings();

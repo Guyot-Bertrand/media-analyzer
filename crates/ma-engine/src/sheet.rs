@@ -25,8 +25,9 @@ use ma_core::facts::{
 };
 use ma_core::{Codec, Family, ParamKind, Severity};
 use ma_open::{
-    CheckState, ConfRule, Enabled, FactsQuality, FrameSyntax, MediaFile, Needs, RULES, RatedFacts,
-    SubFamily, SyntaxAccess, SyntaxError, fact_of_syntax_rule, judges, knows_profile,
+    CheckState, ConfRule, Enabled, FactsQuality, FrameSyntax, Gap, MediaFile, Needs, RULES,
+    RatedFacts, SubFamily, SyntaxAccess, SyntaxError, Why, Wrapping, fact_of_syntax_rule, judges,
+    knows_profile,
 };
 use ma_store::{MeasuredRow, MessageFilter, PidSel, SequenceResults, UnjudgedRow, VerdictRow};
 
@@ -34,8 +35,8 @@ use crate::api::{
     AnalysisWait, ApiError, DoviView, EntropyName, FactName, FactUnitName, FieldTarget,
     HdrNatureName, HrdRateView, InterpView, NotReadyReason, PassState, PictureCodingName, RawField,
     RequestField, RuleFamilyName, RuleFamilyState, SeqInfoView, SheetFacts, SheetRow, SheetTheme,
-    SheetValue, UnjudgedReason, UnjudgedRule, VbvView, Verdict, VideoSequenceView, VideoSequences,
-    VideoSheet,
+    SheetValue, UnjudgedReason, UnjudgedRule, VbvView, Verdict, VideoCheck, VideoSequenceView,
+    VideoSequences, VideoSheet,
 };
 use crate::{convert, syntax};
 
@@ -75,7 +76,7 @@ fn failed(e: &SyntaxError, video: u32) -> ApiError {
 }
 
 /// Contrôle de la vidéo tel que la session le voit, relevé sur le fil appelant, avant la base.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct Pass {
     /// Analyse dont les résultats se lisent ; `None` : aucune, ou pas commencée.
     pub run: Option<u32>,
@@ -85,6 +86,33 @@ pub(crate) struct Pass {
     /// Images dont les résultats sont lisibles.
     pub settled_to: u32,
     pub wait: Option<AnalysisWait>,
+    /// Ce que le contrôle fini n'a pas pu juger, dans toute la vidéo.
+    pub gaps: Option<Vec<Gap>>,
+}
+
+impl Pass {
+    fn unjudged(&self) -> Option<Vec<UnjudgedRule>> {
+        let of = |g: &Gap| {
+            let why = reason(g.why);
+            UnjudgedRule {
+                rule: g.rule.map(str::to_owned),
+                why,
+                partial: g.rule.is_some() && of_lost_pictures(why),
+            }
+        };
+        let gaps = self.gaps.as_ref().filter(|_| self.state == State::Done)?;
+        Some(gaps.iter().map(of).collect())
+    }
+
+    /// Sans la fiche ; `frames` : images de la vidéo.
+    pub fn check(&self, video: u32, frames: u32) -> VideoCheck {
+        VideoCheck {
+            video,
+            pass: self.state.view(frames),
+            wait: self.wait,
+            unjudged: self.unjudged(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,7 +186,7 @@ pub(crate) fn sheet(
     let first = all.list.get(sequence as usize).map_or(0, |s| s.first);
     // Avant les résultats : s'ils sont encore là ensuite, ces comptes sont ceux de la même analyse.
     let (errors, warnings) = counts(media, video)?;
-    let (mut pass, mut found) = (*pass, SequenceResults::default());
+    let (mut pass, mut found) = (pass.clone(), SequenceResults::default());
     if let Some(run) = pass.run {
         let read = store.sequence_results(run, video, sequence);
         if let Some(r) = read.map_err(in_store)? {
@@ -181,6 +209,7 @@ pub(crate) fn sheet(
         facts: SheetFacts::Unread,
         errors,
         warnings,
+        unjudged: pass.unjudged(),
         rows: Vec::new(),
     };
     let Some(read) = read else {
@@ -199,7 +228,7 @@ pub(crate) fn sheet(
     let judge = Judge {
         facts: &read.facts,
         quality: read.quality,
-        ts: media.ts_structure().is_some(),
+        wrapping: wrapping(media),
         enabled: pass.enabled,
         done: pass.state == State::Done,
         // Hors d'une image sûre, ce qui a manqué à la passe n'est dit qu'à la fin.
@@ -216,7 +245,7 @@ pub(crate) fn sheet(
         FactsQuality::Doubtful => SheetFacts::Doubtful,
     };
     out.rows = (FactId::ALL.into_iter())
-        .filter(|&f| exists(f, read.facts.codec(), judge.ts))
+        .filter(|&f| exists(f, read.facts.codec(), judge.wrapping == Wrapping::Ts))
         .map(|f| judge.row(f, &source))
         .collect();
     out.rows.sort_by_key(|r| r.theme);
@@ -246,6 +275,16 @@ fn rules(enabled: Enabled, codec: Codec, ts: bool) -> Vec<RuleFamilyState> {
             on: enabled.has(s),
         })
         .collect()
+}
+
+fn wrapping(media: &dyn MediaFile) -> Wrapping {
+    if media.ts_structure().is_some() {
+        Wrapping::Ts
+    } else if media.bmff().is_some() {
+        Wrapping::Other
+    } else {
+        Wrapping::Raw
+    }
 }
 
 /// Erreurs et avertissements de conformité de la vidéo : ceux du rapport filtré sur elle.
@@ -385,6 +424,7 @@ fn reason(code: &str) -> UnjudgedReason {
         "damaged" => R::Damaged,
         "segment_unreachable" => R::SegmentUnreachable,
         "encrypted" => R::Encrypted,
+        "profile_unjudged" => R::ProfileUnjudged,
         _ => R::Other,
     }
 }
@@ -453,7 +493,7 @@ struct Said {
 struct Judge<'a> {
     facts: &'a VideoFacts,
     quality: FactsQuality,
-    ts: bool,
+    wrapping: Wrapping,
     enabled: Option<Enabled>,
     /// Tous les résultats de la vidéo sont en base ; ceux des paramètres de la séquence.
     done: bool,
@@ -498,6 +538,7 @@ impl Judge<'_> {
             theme: theme(fact),
             fact: name(fact),
             value,
+            container: (self.facts.source(fact)).is_some_and(|s| s.unit == FactUnit::Container),
             target: source.target(fact),
             raw: raw.into_iter().map(|r| r.0).collect(),
             verdict,
@@ -552,7 +593,7 @@ impl Judge<'_> {
         let unknown = matches!(r.def.id, PROFILE_TOOL | PROFILE_CONSTRAINT)
             && self.facts.profile.is_some()
             && !knows_profile(self.facts);
-        if !unknown && !judges(r, fact, self.facts, self.ts) {
+        if !unknown && !judges(r, fact, self.facts, self.wrapping) {
             return;
         }
         let mut push = |why, partial, blocks| {
@@ -573,7 +614,13 @@ impl Judge<'_> {
         if unknown {
             return push(UnjudgedReason::ProfileUnjudged, false, true);
         }
-        let mut whys = self.unjudged.iter().filter(|u| u.rule == r.def.id);
+        let of_rule = |u: &&UnjudgedRow| u.rule == r.def.id;
+        let silent = |u: &UnjudgedRow| Why::of_code(&u.why).and_then(Why::only_fact);
+        if (self.unjudged.iter().filter(of_rule)).any(|u| silent(u) == Some(fact)) {
+            // Rien à comparer à ce fait : la règle y est sans objet.
+            return;
+        }
+        let mut whys = (self.unjudged.iter().filter(of_rule)).filter(|u| silent(u).is_none());
         if let Some(u) = whys.next() {
             for u in std::iter::once(u).chain(whys) {
                 let why = reason(&u.why);
@@ -1049,7 +1096,6 @@ fn related(fact: FactId) -> &'static [&'static str] {
 mod tests {
     use ma_core::facts::{LevelFact, ProfileFact};
     use ma_core::{Chroma, Interp, Ratio, Scan, SeqInfo};
-    use ma_open::Why;
     use ma_trace::covers;
 
     use super::*;
@@ -1093,7 +1139,7 @@ mod tests {
         Judge {
             facts,
             quality: FactsQuality::Sure,
-            ts: true,
+            wrapping: Wrapping::Ts,
             enabled: Some(Enabled::default()),
             done: true,
             settled: true,
@@ -1260,7 +1306,10 @@ mod tests {
             ..done(&f)
         };
         assert_eq!(row(&j, FactId::ChromaLoc).verdict, Verdict::Ok);
-        let j = Judge { ts: false, ..j };
+        let j = Judge {
+            wrapping: Wrapping::Other,
+            ..j
+        };
         let r = row(&j, FactId::ChromaLoc);
         assert_eq!((r.verdict, r.unjudged), (Verdict::NotApplicable, vec![]));
         assert_eq!(row(&j, FactId::Size).verdict, Verdict::Ok);
@@ -1269,9 +1318,18 @@ mod tests {
     /// Une règle non jugée n'est jamais « conforme », et la ligne dit pourquoi.
     #[covers("SHEET.VERDICT.01")]
     #[test]
+    fn a_value_of_the_container_says_so() {
+        let mut f = facts();
+        assert!(!row(&done(&f), FactId::Size).container);
+        f.sources
+            .set(FactId::DynamicHdr, FactUnit::Container, "dv_profile");
+        assert!(row(&done(&f), FactId::DynamicHdr).container);
+    }
+
+    #[test]
     fn an_unjudged_rule_is_never_ok() {
         let f = facts();
-        for why in Why::ALL {
+        for why in Why::ALL.into_iter().filter(|w| w.only_fact().is_none()) {
             assert_ne!(reason(why.as_str()), UnjudgedReason::Other, "{why:?}");
         }
         for code in [
@@ -1312,6 +1370,20 @@ mod tests {
             assert_eq!(r.verdict, Verdict::NotApplicable);
             let why = UnjudgedReason::Damaged;
             assert!(whys(&r).contains(&("vid-level-rate", why, partial)));
+        }
+
+        // Descripteur HEVC muet sur le balayage : sans objet là, il a servi au reste.
+        let mut hevc = facts();
+        hevc.seq.codec = Codec::Hevc;
+        let mute = [because("vid-sys-descriptor", "scan_unsaid")];
+        let j = Judge {
+            unjudged: &mute,
+            ..done(&hevc)
+        };
+        for fact in [FactId::Scan, FactId::Level] {
+            let r = row(&j, fact);
+            let descriptor = |w: &(&str, UnjudgedReason, bool)| w.0 == "vid-sys-descriptor";
+            assert!(!whys(&r).iter().any(descriptor), "{:?}", r.unjudged);
         }
 
         // Sans descripteur dans la PMT, rien ne manque au flux.
@@ -1421,6 +1493,7 @@ mod tests {
                 enabled: Some(Enabled::default()),
                 settled_to: u32::MAX,
                 wait: None,
+                gaps: sa.gaps(run, video),
             };
             sheet(media.as_ref(), &acc, (video, 0), &pass, &|| false).unwrap()
         };

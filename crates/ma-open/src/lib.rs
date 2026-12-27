@@ -57,9 +57,11 @@ pub use bmff::{
     TimelineAggregate, TimelineBlock, TimelineData,
 };
 pub use check::{CheckError, CheckOptions, CheckState, CheckStatus, SyntaxAnalysis};
+pub use conform::Gap;
 pub use es_file::{ES_PTS_STEP, ES_RECORD_BYTES, ES_TRACK, EsAuInfo, EsAuSource, EsFile, EsIndex};
 pub use ma_conform::{
-    ConfRule, Enabled, Needs, RULES, SubFamily, Why, fact_of_syntax_rule, judges, knows_profile,
+    ConfRule, Enabled, Needs, RULES, SubFamily, Why, Wrapping, fact_of_syntax_rule, judges,
+    knows_profile,
 };
 pub use ma_io::{PROBE_BYTES, Source};
 pub use ma_tr101290::Launch;

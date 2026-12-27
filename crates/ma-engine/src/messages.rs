@@ -322,6 +322,18 @@ pub(crate) const EXPORT_REPORT_ARRIVAL: MsgDef = MsgDef {
     id: "export-report-arrival",
     params: &["arrival"],
 };
+/// Export texte, une ligne par vidéo dont le contrôle de conformité n'est pas fini : sans elle, « 0
+/// erreur » se lirait comme un verdict. `scope` : `pid`, `track`, ou `only` (une seule vidéo, `video`
+/// vide) ; `state` : nom de `PassState`, ou raison de `AnalysisWait` s'il n'y a pas de contrôle.
+pub(crate) const EXPORT_REPORT_CHECK: MsgDef = MsgDef {
+    id: "export-report-check",
+    params: &["scope", "video", "state", "percent"],
+};
+/// Export texte, image d'un message d'un MP4 à plusieurs vidéos.
+pub(crate) const EXPORT_FRAME_TRACK: MsgDef = MsgDef {
+    id: "export-frame-track",
+    params: &["frame", "track"],
+};
 /// Critère du filtre : gravités.
 pub(crate) const EXPORT_FILTER_SEVERITIES: MsgDef = MsgDef {
     id: "export-filter-severities",
@@ -1213,6 +1225,8 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_REPORT_FILTER_NONE,
     EXPORT_REPORT_COUNTS,
     EXPORT_REPORT_ARRIVAL,
+    EXPORT_REPORT_CHECK,
+    EXPORT_FRAME_TRACK,
     EXPORT_FILTER_SEVERITIES,
     EXPORT_FILTER_FAMILIES,
     EXPORT_FILTER_SUB_FAMILIES,

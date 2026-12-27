@@ -495,6 +495,13 @@ fn losses_are_not_faults() {
             assert!(bad.is_empty(), "{name}, un paquet sur {step} : {bad:#?}");
             // Les règles que la perte fait taire ne passent pas pour tenues.
             assert!(damaged(media.as_ref(), run) > 0, "{name}, {step}");
+            // Pour la vidéo non plus ; une règle qui ne vaut pas pour ce flux n'y est pas.
+            let gaps = analysis(media.as_ref()).gaps(run, first_video(media.as_ref()));
+            let gaps = gaps.unwrap();
+            assert!(gaps.iter().any(|g| g.why == "damaged"), "{name}, {step}");
+            let odd = |r: &str| r.starts_with("vid-dvb-") || r.starts_with("vid-order-mpeg2-");
+            let of_other = |g: &&ma_open::Gap| name.starts_with('h') && g.rule.is_some_and(odd);
+            assert_eq!(gaps.iter().find(of_other), None, "{name}, {step}");
             // Une faute de syntaxe due à la perte reste un message, jamais un verdict sur un fait.
             let rows = media.store().verdicts(run, first_video(media.as_ref()));
             let rows = rows.unwrap();
@@ -906,8 +913,26 @@ fn rewritten_file_leaves_no_video_done() {
                 "{name}, {} : {status:?}",
                 v.id
             );
+            assert_eq!(sa.gaps(status.run, v.id), None, "{name}");
         }
     }
+}
+
+/// Ce qui n'a pas été jugé se sait par vidéo, sans lire la base : rien d'un flux sain (pertes :
+/// `losses_are_not_faults`).
+#[covers("SHEET.VERDICT.01")]
+#[test]
+fn gaps_say_what_was_not_judged() {
+    let media = many_videos();
+    let sa = analysis(media.as_ref());
+    let run = checked(media.as_ref(), options(Enabled::default()));
+    for v in media.videos() {
+        assert_eq!(sa.gaps(run, v.id), Some(vec![]));
+        assert_eq!(sa.gaps(run + 1, v.id), None);
+    }
+    sa.check().unwrap();
+    assert_eq!(sa.wait(WAIT), Some(RunStatus::Complete));
+    assert_eq!(sa.gaps(run, 256), None, "syntaxe seule");
 }
 
 /// La vidéo préférée passe juste après celle en cours, qui va au bout.

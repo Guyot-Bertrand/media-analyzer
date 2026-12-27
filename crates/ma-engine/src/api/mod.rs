@@ -135,8 +135,8 @@ pub use settings::{
 pub use sheet::{
     DoviView, EntropyName, FactName, FactUnitName, FieldTarget, HdrNatureName, HrdRateView,
     PassState, PictureCodingName, RawField, RuleFamilyName, RuleFamilyState, SheetFacts, SheetRow,
-    SheetTheme, SheetValue, UnjudgedReason, UnjudgedRule, VbvView, Verdict, VideoSequenceView,
-    VideoSequences, VideoSheet,
+    SheetTheme, SheetValue, UnjudgedReason, UnjudgedRule, VbvView, Verdict, VideoCheck,
+    VideoSequenceView, VideoSequences, VideoSheet,
 };
 pub use structure::{
     NodeKind, NodeState, StreamAnalysisName, StreamKindName, Structure, StructureNode,

@@ -415,6 +415,24 @@ export-report-filter-none = Filtre : aucun (tous les messages)
 export-report-arrival = Heure d'arrivée : { $arrival ->
    *[estimated] estimée d'après les PCR
 }
+export-report-check = Contrôle de conformité vidéo{ $scope ->
+    [pid] {" "}(PID { $video })
+    [track] {" "}(piste { $video })
+   *[only] {""}
+} : { $state ->
+    [remote_media] pas fait (fichier distant : il se lance à la demande)
+    [on_demand] pas fait (il se lance à la demande)
+    [software_decoding] pas fait (pas de décodage matériel : il se lance à la demande)
+    [conformance_off] pas fait (il se lance à la demande)
+    [no_rule] pas fait (toutes les règles sont coupées dans les réglages)
+    [index_incomplete] pas fait (l'indexation s'est arrêtée avant la fin)
+    [waiting] pas encore fait
+    [running] en cours à l'export ({ $percent } %)
+    [cancelled] annulé à { $percent } %
+    [failed] en échec à { $percent } %
+   *[off] pas fait
+}
+export-frame-track = { $frame } (piste { $track })
 export-report-counts = Messages : { $errors ->
         [one] { $errors } erreur
        *[other] { $errors } erreurs

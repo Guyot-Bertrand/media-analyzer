@@ -15,7 +15,7 @@ use ts_rs::TS;
 
 use ma_core::Indicator;
 
-use super::{AnalysisKind, FrameRef, JobId};
+use super::{AnalysisKind, FrameRef, JobId, VideoCheck};
 
 /// État d'une analyse enregistrée.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -87,7 +87,8 @@ pub enum AnalysisWait {
     /// l'étaient et ne le sont plus ; la conformité se demande.
     ConformanceOff,
     /// Ajout v1 (M8e) : toutes les règles de conformité sont coupées dans les réglages : aucun
-    /// contrôle n'en jugerait. Rendu par la fiche (`VideoSheet::wait`) seulement.
+    /// contrôle n'en jugerait. Rendu par la fiche (`VideoSheet::wait`), et ici si le contrôle n'est pas
+    /// parti seul pour cette raison.
     NoRule,
     /// Ajout v1 (M8e) : l'indexation s'est arrêtée avant la fin ; aucun contrôle ne peut partir. Rendu par
     /// la fiche seulement.
@@ -99,6 +100,10 @@ pub enum AnalysisWait {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Analyses {
     pub analyses: Vec<AnalysisStatus>,
+    /// Ajout v1 (M8e) : contrôle de conformité de chaque vidéo, dans l'ordre du fichier ; absent sans vidéo.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub videos: Option<Vec<VideoCheck>>,
 }
 
 /// Tâches créées par `Engine::start_analysis`, une par genre demandé, dans l'ordre de la demande.

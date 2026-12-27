@@ -264,7 +264,11 @@ impl Checker {
             sink.log.forget();
         }
         sink.log.open_sequence(seq.index);
-        if let Some(d) = self.declared.take().filter(|_| self.wrapping == Wrapping::Ts) {
+        if let Some(d) = self
+            .declared
+            .take()
+            .filter(|_| self.wrapping == Wrapping::Ts)
+        {
             self.hdr.declare(d);
             if let Some(s) = &mut self.systems {
                 s.descriptors = d;

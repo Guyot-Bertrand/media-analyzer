@@ -209,6 +209,13 @@
               "current": {"bytes_done": 1000, "bytes_total": 1000, "job": null, "kind": "manifest", "run": 1, "state": "complete"},
               "kind": "manifest"
             }
+          ],
+          "videos": [
+            {
+              "pass": {"type": "done"},
+              "unjudged": [],
+              "video": 256
+            }
           ]
         }
       }

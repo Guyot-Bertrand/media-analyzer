@@ -203,6 +203,24 @@
               "current": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 3, "kind": "syntax", "run": 3, "state": "complete"},
               "kind": "syntax"
             }
+          ],
+          "videos": [
+            {
+              "pass": {"type": "done"},
+              "unjudged": [
+                {"partial": true, "rule": "vid-level-measured-rate", "why": "damaged"},
+                {"partial": true, "rule": "vid-level-rate", "why": "damaged"},
+                {"partial": true, "rule": "vid-order-aud", "why": "damaged"},
+                {"partial": true, "rule": "vid-output-duplicate-poc", "why": "damaged"},
+                {"partial": true, "rule": "vid-output-idr-poc", "why": "damaged"},
+                {"partial": true, "rule": "vid-output-pts-order", "why": "damaged"},
+                {"partial": true, "rule": "vid-output-reorder", "why": "damaged"},
+                {"partial": true, "rule": "vid-profile-constraint", "why": "damaged"},
+                {"partial": true, "rule": "vid-profile-tool", "why": "damaged"},
+                {"partial": true, "rule": "vid-sys-aud", "why": "damaged"}
+              ],
+              "video": 256
+            }
           ]
         }
       }
@@ -7598,6 +7616,18 @@
             {"family": "hdr", "on": true}
           ],
           "sequence": 0,
+          "unjudged": [
+            {"partial": true, "rule": "vid-level-measured-rate", "why": "damaged"},
+            {"partial": true, "rule": "vid-level-rate", "why": "damaged"},
+            {"partial": true, "rule": "vid-order-aud", "why": "damaged"},
+            {"partial": true, "rule": "vid-output-duplicate-poc", "why": "damaged"},
+            {"partial": true, "rule": "vid-output-idr-poc", "why": "damaged"},
+            {"partial": true, "rule": "vid-output-pts-order", "why": "damaged"},
+            {"partial": true, "rule": "vid-output-reorder", "why": "damaged"},
+            {"partial": true, "rule": "vid-profile-constraint", "why": "damaged"},
+            {"partial": true, "rule": "vid-profile-tool", "why": "damaged"},
+            {"partial": true, "rule": "vid-sys-aud", "why": "damaged"}
+          ],
           "video": 256,
           "warnings": 0
         }
