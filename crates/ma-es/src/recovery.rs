@@ -83,7 +83,7 @@ impl RecoverySearch {
     ///
     /// HEVC : R absente (aucune image de ce POC) n'est sûre qu'à la séquence suivante (dont la 1re
     /// image est alors R, si rien n'a dépassé le POC cherché) ou quand trop d'images l'ont déjà
-    /// dépassé pour qu'une plus proche puisse encore venir ([`MAX_REORDER`]). Une image de POC
+    /// dépassé pour qu'une plus proche puisse encore venir (`MAX_REORDER`). Une image de POC
     /// inconnu ne compte pas.
     pub fn see(&mut self, idx: u32, reference: bool, poc: Option<Poc>) -> Option<u32> {
         match &mut self.rule {

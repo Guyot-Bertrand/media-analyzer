@@ -1271,7 +1271,7 @@ impl SyntaxAccess {
     /// différents sont en vigueur : le SPS actif est alors celui de la 1re tranche, lue aux images
     /// où un jeu change et aux points d'accès, seuls endroits où un autre SPS peut être activé
     /// (H.264 §7.4.1.2.1, H.265 §7.4.2.4.2). Une image dont la 1re tranche ne dit rien (illisible,
-    /// entrée trop grande ou invalide) laisse la main à la suivante, [`SEQUENCE_PROBE`] au plus.
+    /// entrée trop grande ou invalide) laisse la main à la suivante, `SEQUENCE_PROBE` au plus.
     ///
     /// Au plus `MAX_SEQUENCES` : au-delà, la dernière absorbe le reste ([`Sequences::truncated`]).
     /// Le résultat est gardé tant qu'aucune entrée n'est validée. `cancel` est consulté à chaque
@@ -1428,7 +1428,7 @@ impl SyntaxAccess {
     }
 
     /// Faits de la séquence `seq` (rang dans [`Self::sequences`]), lus à son 1er point d'accès
-    /// intact, à défaut à sa 1re image interprétable ([`Self::facts_of`]) ; `None` si aucune ne
+    /// intact, à défaut à sa 1re image interprétable (`facts_of`) ; `None` si aucune ne
     /// l'est. L'indicateur d'accès aléatoire est celui de cette image. Débit et intervalles mesurés :
     /// absents.
     ///
