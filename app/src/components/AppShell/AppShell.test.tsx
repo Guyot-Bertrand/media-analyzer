@@ -720,6 +720,7 @@ describe("view export", () => {
             { kind: "bitrate", available: true, current: null, auto: true },
             { kind: "syntax", available: true, current: analysisRef("syntax", "complete"), auto: true },
           ],
+          videos: [{ video: SYNTHETIC_VIDEO, pass: { type: "done" }, unjudged: [] }],
         },
       }))
       .on("report_counts", (r) => {

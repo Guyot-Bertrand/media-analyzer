@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { JSX } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { JobInfo, Structure, StructureNode, VideoSheet } from "@contract";
+import type { JobInfo, Structure, StructureNode, VideoCheck, VideoSheet } from "@contract";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticJob, syntheticOpeningSession, syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
@@ -425,10 +425,11 @@ describe("state of a video not checked", () => {
     return { ...s, root: change(s.root) };
   };
 
-  async function twoPrograms(sheet: Partial<VideoSheet>, job: JobInfo["state"] | null) {
+  async function twoPrograms(sheet: Partial<VideoSheet>, job: JobInfo["state"] | null, checks?: VideoCheck[]) {
     const transport = treeTransport(twoVideos)
       .on("video_sequences", (r) => ({ type: "ready", session: r.session, value: { video: r.video, sequences: [{ index: 0, first: 0, last: 24 }], truncated: false } }))
       .on("video_sheet", (r) => ({ type: "ready", session: r.session, value: { ...sheetHdr10(), ...sheet, video: r.video } }));
+    if (checks !== undefined) transport.on("analyses", (r) => ({ session: r.session, value: { analyses: [], videos: checks } }));
     const view = renderWithApp(<OpenFlowProvider><SettingsFlowProvider><AppShell /></SettingsFlowProvider></OpenFlowProvider>, {
       transport,
       prefs: { hidden: { structure: false, data: true, report: true } },
@@ -465,6 +466,21 @@ describe("state of a video not checked", () => {
       const other = icons.find((x) => x.dataset["pid"] === "513") as HTMLElement;
       expect(other.querySelector(".led")).toHaveAttribute("data-state", led);
       expect(plain(other.getAttribute("data-tip"))).toContain(said);
+      view.unmount();
+    }
+  });
+
+  test("a clean video is green without being selected, and so is the node above", async () => {
+    covers("STRUCT.TREE.08", "UI.CONF.STATUS.01");
+    const done: VideoCheck = { video: 0x0201, pass: { type: "done" }, unjudged: [] };
+    for (const [check, led, said] of [
+      [done, "ok", "Aucun"],
+      [{ ...done, unjudged: [{ rule: "vid-level-rate", why: "damaged", partial: true }] }, "info", "1 règle non jugée (perte dans le flux)"],
+      [{ video: 0x0201, pass: { type: "off" }, wait: "no_rule" }, "off", "pas contrôlée"],
+    ] as [VideoCheck, string, string][]) {
+      const view = await twoPrograms({ pass: { type: "done" } }, "done", [{ ...done, video: 256 }, check]);
+      for (const node of ["pid:513", "prog:2"]) await waitFor(() => expect(state(node)).toEqual([led, expect.stringContaining(said)]));
+      expect(state("pid:256")[0]).toBe("ok");
       view.unmount();
     }
   });

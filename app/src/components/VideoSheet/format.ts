@@ -289,6 +289,7 @@ function rawField(r: RawField): string {
 export function rawText(row: SheetRow, f: SheetFormat): string {
   if (row.raw.length > 0) return row.raw.map(rawField).join(SEP);
   if (row.value.type === "absent") return "";
+  if (row.container === true) return f.t("sheet-raw-container");
   if (MEASURED.has(row.fact)) return f.t(row.value.type === "bitrate" && row.value.measured_max === null ? "sheet-v-not-measured" : "sheet-raw-measured");
   // MPEG-2 : 8 bits, sans champ qui le dise.
   return f.t(row.fact === "bit_depth" ? "sheet-raw-implied" : "sheet-raw-seen");

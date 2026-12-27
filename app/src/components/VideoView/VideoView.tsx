@@ -386,6 +386,7 @@ export function VideoView({
   // Lecture en échec (rang ou messages) : dite avec « Réessayer », jamais présentée comme « aucun
   // message ».
   const [badAttempt, setBadAttempt] = useState(0);
+  const taken = useApp((s) => s.videoTaken);
   const badBase = badKey !== null && sessionId !== null && video !== null ? { session: sessionId, video } : null;
   const badWindowQ = useEngineQuery(
     "frames_window",
@@ -397,7 +398,7 @@ export function VideoView({
   const ofFrameQ = useEngineQuery(
     "report_of_frame",
     badBase !== null && badItem !== null ? { ...badBase, decode_idx: badItem.decode_idx, limit: MAX_PAGE } : null,
-    { refreshOn: (e) => e.type === "report_counts" && e.session === sessionId, attempt: badAttempt },
+    { refreshOn: (e) => e.type === "report_counts" && e.session === sessionId, attempt: badAttempt, version: String(taken) },
   );
   const ofFrame = valueOf(ofFrameQ);
   const badReadError = badBase === null ? null : (errorOf(badWindowQ) ?? (badItem === null ? null : errorOf(ofFrameQ)));

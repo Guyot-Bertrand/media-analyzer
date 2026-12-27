@@ -202,14 +202,14 @@ describe("sheet of a video", () => {
     covers("UI.SHEET.01");
     const t = engine(sheetHdr10, THREE).on("frame_data", (r) => ({ type: "ready", session: r.session, value: { video: r.video, entry: { pres_idx: r.decode_idx, decode_idx: r.decode_idx } } }) as never);
     const { store } = await show(t);
-    expect(plain(screen.getByTestId("sheet-sequence").textContent)).toBe("Séquence 1 / 3images 0 – 24");
+    expect(plain(screen.getByTestId("sheet-sequence").textContent)).toBe("Séquence 1 / 3images 0 – 24 (ordre de décodage)");
     expect(screen.getByRole("button", { name: "Séquence précédente" })).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(screen.getByRole("button", { name: "Séquence suivante" }));
     await waitFor(() => expect(store.getState().current?.presIdx).toBe(25));
-    await waitFor(() => expect(plain(screen.getByTestId("sheet-sequence").textContent)).toBe("Séquence 2 / 3images 25 – 49"));
+    await waitFor(() => expect(plain(screen.getByTestId("sheet-sequence").textContent)).toBe("Séquence 2 / 3images 25 – 49 (ordre de décodage)"));
     // Aller à une image d'une autre séquence change la fiche.
     act(() => store.getState().setCurrent(70));
-    await waitFor(() => expect(plain(screen.getByTestId("sheet-sequence").textContent)).toBe("Séquence 3 / 3images 50 – 99"));
+    await waitFor(() => expect(plain(screen.getByTestId("sheet-sequence").textContent)).toBe("Séquence 3 / 3images 50 – 99 (ordre de décodage)"));
     expect(t.calls.filter((c) => c.method === "video_sheet").at(-1)?.request).toEqual({ session: 1, video: SHEET_VIDEO, sequence: 2 });
     expect(screen.getByRole("button", { name: "Séquence suivante" })).toHaveAttribute("aria-disabled", "true");
   });
@@ -773,5 +773,110 @@ describe("answers of another content", () => {
       await Promise.resolve();
     });
     expect(await screen.findByTestId("sheet-body")).toBeInTheDocument();
+  });
+});
+
+describe("final review of the milestone", () => {
+  const summary = (): string => plain(screen.getByTestId("sheet-summary").textContent);
+  const frameData = (t: FakeTransport): FakeTransport =>
+    t.on("frame_data", (r) => ({ type: "ready", session: r.session, value: { video: r.video, entry: { pres_idx: r.decode_idx, decode_idx: r.decode_idx } } }) as never);
+
+  test("rules left unjudged are counted with their reason", async () => {
+    covers("SHEET.VERDICT.01");
+    await show(engine(() => ({ ...sheetLostPackets(), errors: 0, warnings: 0 })));
+    expect(summary()).toContain("10 règles non jugées (perte dans le flux)");
+  });
+
+  test("rules turned off by the user are not a missed check", async () => {
+    covers("SHEET.VERDICT.01");
+    await show(engine(() => {
+      const s = sheetHdr10();
+      return { ...s, rows: s.rows.map((r): SheetRow => (r.fact === "level" ? { ...r, verdict: "not_applicable", unjudged: [{ rule: "vid-level-size", why: "disabled", partial: false }] } : r)) };
+    }));
+    expect(summary()).not.toContain("non jugée");
+    expect(cell("level", "verdict")).toContain("coupées");
+  });
+
+  test("the next sequence keeps the focus and the folded themes, and never shows the values of the previous one", async () => {
+    covers("UI.SHEET.01");
+    let answer: () => void = () => undefined;
+    const t = frameData(engine(sheetHdr10, THREE)).on("video_sheet", (r) => {
+      const ready = { type: "ready" as const, session: r.session, value: { ...sheetHdr10(), sequence: r.sequence } };
+      return r.sequence === 0 ? ready : new Promise((done) => (answer = () => done(ready)));
+    });
+    await show(t);
+    const first = screen.getAllByTestId("sheet-theme")[0] as HTMLElement;
+    fireEvent.click(first);
+    const next = screen.getByRole("button", { name: "Séquence suivante" });
+    act(() => next.focus());
+    fireEvent.click(next);
+    await waitFor(() => expect(t.calls.filter((c) => c.method === "video_sheet").at(-1)?.request).toMatchObject({ sequence: 1 }));
+    expect(screen.queryByTestId("sheet-body")).toBeNull();
+    expect(plain(document.querySelector(".vsh-about")?.textContent)).not.toContain("1280");
+    expect(screen.getByRole("button", { name: "Séquence suivante" })).toHaveFocus();
+    await act(async () => {
+      answer();
+      await Promise.resolve();
+    });
+    expect(await screen.findByTestId("sheet-body")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Séquence suivante" })).toHaveFocus();
+    expect(screen.getAllByTestId("sheet-theme")[0]).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("a picture before the first parameters: the sheet is the one of the sequence that follows, and says so", async () => {
+    covers("UI.SHEET.01");
+    const later = (from: number, n: number): VideoSequences => ({
+      video: SHEET_VIDEO,
+      sequences: Array.from({ length: n }, (_, i) => ({ index: i, first: from + i * 20, last: from + i * 20 + 19 })),
+      truncated: false,
+    });
+    for (const n of [1, 2]) {
+      const view = await show(engine(sheetHdr10, later(5, n)));
+      await waitFor(() => expect(screen.getByTestId("sheet-note-before")).toBeInTheDocument());
+      expect(plain(screen.getByTestId("sheet-note-before").textContent)).toContain("Image reçue avant les premiers paramètres : fiche de la séquence qui suit.");
+      expect(plain(screen.getByTestId("sheet-sequence").textContent)).toContain(`Séquence 1 / ${n}`);
+      act(() => view.store.getState().setCurrent(7));
+      await waitFor(() => expect(screen.queryByTestId("sheet-note-before")).toBeNull());
+      view.unmount();
+    }
+  });
+
+  test("a value declared by the container is not said to come from the stream", async () => {
+    covers("UI.SHEET.03");
+    await show(engine(() => {
+      const s = sheetHdr10();
+      return { ...s, rows: s.rows.map((r) => (r.fact === "mastering" ? { ...r, raw: [], container: true } : r)) };
+    }));
+    expect(cell("mastering", "raw")).toBe("déclaré par le conteneur");
+  });
+
+  test("a file written again: the failure is said even though the sheet cannot be read, with the way out", async () => {
+    covers("VCONF.RUN.01", "UI.SHEET.01");
+    let gone = false;
+    const t = engine(sheetHdr10).on("video_sheet", (r) => (gone ? { type: "io", kind: "modified" } : { type: "ready", session: r.session, value: sheetHdr10() }));
+    const { store } = await show(t);
+    gone = true;
+    const job = syntaxJob({ state: "failed", error: { type: "io", kind: "modified" } });
+    act(() => store.setState({ jobs: { 7: job } }));
+    act(() => t.emit({ type: "job", job }));
+    await waitFor(() => expect(screen.getByTestId("sheet-banner")).toHaveAttribute("data-pass", "failed"));
+    expect(plain(screen.getByTestId("sheet-banner").textContent)).toContain("Rouvrez-le pour l'analyser.");
+    expect(screen.queryByRole("button", { name: "Relancer le contrôle" })).toBeNull();
+    expect(summary()).not.toContain("0erreur");
+  });
+
+  test("rules changed while the check waits are said", async () => {
+    const settings = { ...syntheticSettings(), conformance: { auto: true, order: true, profile: true, level: true, output: true, systems: true, dvb: true, hdr: true } };
+    await show(engine(() => ({ ...sheetHdr10(), pass: { type: "waiting" }, unjudged: null })), { state: { settings } });
+    expect(plain(screen.getByTestId("sheet-banner").textContent)).toContain("règles DVB, activées depuis");
+  });
+
+  test("a row asked while there is no parameter to show is not kept for the next video", async () => {
+    covers("UI.SHEET.02");
+    const t = engine(sheetHdr10, { ...ONE, sequences: [] });
+    const { store } = renderWithApp(<VideoSheet onField={() => undefined} onMessage={() => undefined} />, { transport: t, state: state() });
+    await screen.findByTestId("sheet-empty");
+    act(() => store.getState().openSheet("profile"));
+    expect(store.getState().sheetTarget).toBeNull();
   });
 });

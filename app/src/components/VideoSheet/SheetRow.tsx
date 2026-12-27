@@ -7,6 +7,7 @@ import { formatInt } from "../../i18n/format";
 import { useT } from "../../i18n/I18nProvider";
 import { useApp } from "../../store/context";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { syntaxJob } from "../SyntaxView/CheckStatus";
 import { canLaunch, turnedOnSince, waitOf } from "./check";
 import { type SheetFormat, isNameOnly, rawText, valueText } from "./format";
 import { VERDICT_LABELS } from "./verdict";
@@ -100,7 +101,8 @@ export function SheetRow({
   const raw = rawText(row, format);
   const verdict = t(VERDICT_LABELS[row.verdict]);
   const settings = useApp((s) => s.settings);
-  const launch = canLaunch(sheet, settings);
+  const job = useApp((s) => syntaxJob(s.jobs));
+  const launch = canLaunch(sheet, settings, job);
   const since = (rule: string | null): boolean => turnedOnSince(rule, settings);
   const pending = row.verdict === "pending" ? pendingTexts(sheet, settings) : null;
 

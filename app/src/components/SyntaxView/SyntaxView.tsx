@@ -621,7 +621,7 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
   const syntaxOnly = sheet === null || sheet.latest?.wait === "no_rule";
 
   return (
-    <div className="sx" data-testid="syntax-view">
+    <div className="sx" data-testid="syntax-view" tabIndex={-1} data-check-focus>
       <div role="toolbar" aria-label={t("syntax-toolbar")} className="sx-toolbar">
         <label className="sx-search">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">

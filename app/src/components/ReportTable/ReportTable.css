@@ -418,6 +418,11 @@
   width: 76px;
 }
 
+/* « 1 234 · piste 2 » */
+.rp-tracks .rp-c-img {
+  width: 124px;
+}
+
 .rp-c-pos {
   width: 120px;
 }

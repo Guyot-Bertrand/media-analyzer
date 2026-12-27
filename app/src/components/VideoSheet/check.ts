@@ -1,7 +1,7 @@
 // Ce que l'interface conclut de l'état du contrôle (`pass`, `wait`) et des réglages du moment : la raison
 // d'un contrôle pas fait, s'il peut se lancer, s'il date d'avant les réglages, et ce que valent ses comptes.
-import type { AnalysisWait, ConformanceSettings, JobInfo, Settings, VideoSheet } from "@contract";
-import { type RuleFamily, familyOf } from "./why";
+import type { AnalysisWait, ConformanceSettings, JobInfo, Settings, SheetRow, UnjudgedRule, VideoCheck, VideoSheet } from "@contract";
+import { type RuleFamily, familyOf, isRealGap } from "./why";
 
 /** État d'un contrôle ; sans `rules` : celui d'une vidéo sans fiche, ou qui n'a rien contrôlé. */
 export type CheckView = Pick<VideoSheet, "pass" | "wait" | "rules">;
@@ -78,14 +78,18 @@ export function isStale(check: CheckView, settings: Settings | null): boolean {
   return on.length + off.length > 0;
 }
 
-/** Une demande lance (ou relance) le contrôle, et le ferait avancer. */
-export function canLaunch(check: CheckView, settings: Settings | null): boolean {
+/** Le fichier a été réécrit depuis son ouverture : toute relecture échouera, il faut le rouvrir. */
+export const isRewritten = (job: JobInfo | null): boolean => job?.state === "failed" && job.error?.type === "io" && job.error.kind === "modified";
+
+/** Une demande lance (ou relance) le contrôle, et le ferait avancer. `job` : la dernière tâche de contrôle. */
+export function canLaunch(check: CheckView, settings: Settings | null, job: JobInfo | null): boolean {
   switch (check.pass.type) {
     case "off":
       return waitOf(check.wait, settings).launch;
     case "cancelled":
-    case "failed":
       return true;
+    case "failed":
+      return !isRewritten(job);
     case "done":
       return isStale(check, settings);
     default:
@@ -127,10 +131,26 @@ export function uncountedFault(sheet: VideoSheet): "error" | "warning" | null {
   return null;
 }
 
-/** Contrôle fini, lu et jugé : l'absence de message dit alors que la vidéo est saine. */
-export function isJudged(sheet: VideoSheet): boolean {
-  return sheet.pass.type === "done" && noCountsId(sheet) === null && uncountedFault(sheet) === null;
+/** Ligne que le contrôle aurait dû juger et n'a pas pu. */
+export const isLeftUnjudged = (r: SheetRow): boolean => r.verdict === "not_applicable" && r.unjudged.some(isRealGap);
+
+/** Ce qu'un contrôle fini n'a pas pu juger, dans toute la vidéo ; à défaut, dans la séquence montrée. */
+export function gapsOf(sheet: VideoSheet): readonly UnjudgedRule[] {
+  if (sheet.pass.type !== "done") return [];
+  const video = (sheet.unjudged ?? []).filter(isRealGap);
+  return video.length > 0 ? video : sheet.rows.filter(isLeftUnjudged).flatMap((r) => r.unjudged.filter(isRealGap));
 }
+
+/** Contrôle fini, lu et jugé en entier : l'absence de message dit alors que la vidéo est saine. */
+export function isJudged(sheet: VideoSheet): boolean {
+  return sheet.pass.type === "done" && noCountsId(sheet) === null && uncountedFault(sheet) === null && gapsOf(sheet).length === 0;
+}
+
+/** Même question pour une vidéo dont la fiche n'est pas lue. */
+export const isCheckJudged = (c: VideoCheck): boolean => c.pass.type === "done" && c.unjudged != null && !c.unjudged.some(isRealGap);
+
+/** Toutes les vidéos du fichier sont jugées en entier ; faux sans vidéo, ou sans état connu. */
+export const allJudged = (checks: readonly VideoCheck[] | null | undefined): boolean => checks != null && checks.length > 0 && checks.every(isCheckJudged);
 
 /** Texte qui remplace « 0 erreur » quand ce zéro ne dit pas que la vidéo est saine ; `null` : montrer les comptes. */
 export function noCountsId(sheet: VideoSheet): string | null {

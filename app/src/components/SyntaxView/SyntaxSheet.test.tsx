@@ -1,13 +1,13 @@
 // Onglet Syntaxe : la fiche en vue principale, la vue brute à droite, et leurs liens (« Champ »,
 // « Message ») vers l'arbre et vers le rapport.
-import type { JobInfo, ReportFilter, ReportRow, SyntaxFrame, VideoSequences, VideoSheet as Sheet } from "@contract";
+import type { JobInfo, ReportFilter, ReportRow, SyntaxFrame, VideoCheck, VideoSequences, VideoSheet as Sheet } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { AppState } from "../../store/app";
 import type { UiPrefs } from "../../store/prefs";
 import { covers } from "../../test/covers";
 import type { FakeTransport } from "../../test/fakeTransport";
-import { sheetLevelRate, sheetOnDemand } from "../../test/fixtures/engineSheets";
+import { sheetHdr10, sheetLevelRate, sheetOnDemand } from "../../test/fixtures/engineSheets";
 import { SYNTHETIC_VIDEO, syntheticJob, syntheticReadySession, syntheticSettings, syntheticSettingsFor } from "../../test/fixtures/syntheticEngine";
 import { syntheticReportRow } from "../../test/fixtures/syntheticReport";
 import { syntheticSyntaxEngine, syntheticSyntaxFrame } from "../../test/fixtures/syntheticSyntax";
@@ -452,5 +452,83 @@ describe("syntax tab with the sheet", () => {
       await new Promise((r) => setTimeout(r, 20));
     });
     expect(view.store.getState().current?.presIdx).toBe(3);
+  });
+});
+
+describe("two videos", () => {
+  const OTHER = SYNTHETIC_VIDEO + 1;
+  const done: VideoCheck = { video: SYNTHETIC_VIDEO, pass: { type: "done" }, unjudged: [] };
+  /** `root` : conteneur du fichier. */
+  const two = (over: Partial<AppState> = {}, mp4 = false): Partial<AppState> => {
+    const session = syntheticReadySession(1);
+    const file = session.file;
+    const first = file?.videos[0];
+    if (file != null && first !== undefined) {
+      file.videos = [first, { ...first, video: OTHER }];
+      if (mp4) file.root = { type: "bmff", kind: "mp4" };
+    }
+    return { session, selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO }, ...over };
+  };
+
+  test("the frames of the report are read again once the engine has taken the chosen video", async () => {
+    covers("RPT.VIDEO.01");
+    let chosen = SYNTHETIC_VIDEO;
+    let take: () => void = () => undefined;
+    const t = engine();
+    // Message sans vidéo : le moteur le situe sur l'image de la vidéo choisie.
+    const at = (): ReportRow["frame"] => ({ video: chosen, decode_idx: chosen === OTHER ? 9 : 4, pres_idx: chosen === OTHER ? 9 : 4 });
+    t.on("report_page", (r) => ({ type: "ready", session: r.session, value: { rows: [syntheticReportRow(0, { frame: at() })], total: 1, first_row: 0, runs: [0, 1] } }))
+      .on("report_counts", (r) => ({ type: "ready", session: r.session, value: { errors: 1, warnings: 0, infos: 0, muted: 0, runs: [0, 1] } }))
+      .on("select_video", (r) => new Promise((ok) => (take = () => ((chosen = r.video), ok({ session: r.session, value: null })))));
+    const { store } = show(t, { report: true, state: two() });
+    fireEvent.click(screen.getByTestId("report-group"));
+    const pres = (): (string | undefined)[] => screen.queryAllByTestId("report-row").map((r) => r.dataset["pres"]);
+    await waitFor(() => expect(pres()).toEqual(["4"]));
+    const ofFrame = (): number => t.calls.filter((c) => c.method === "report_of_frame").length;
+    act(() => store.getState().selectStream(OTHER, OTHER));
+    await waitFor(() => expect(t.calls.some((c) => c.method === "report_of_frame" && (c.request as { video: number }).video === OTHER)).toBe(true));
+    const before = ofFrame();
+    await act(async () => {
+      take();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(pres()).toEqual(["9"]));
+    await waitFor(() => expect(ofFrame()).toBeGreaterThan(before));
+  });
+
+  test("a check stopped before the other video is said, and the empty report is not green", async () => {
+    covers("VCONF.RUN.01");
+    for (const [state, text] of [["cancelled", "interrompu"], ["failed", "échec"]] as const) {
+      const clean = { ...sheetHdr10(), video: SYNTHETIC_VIDEO };
+      const t = engine({ sheet: () => clean })
+        .on("analyses", (r) => ({ session: r.session, value: { analyses: [], videos: [done, { video: OTHER, pass: { type: state, percent: 10 } }] } }))
+        .on("report_counts", (r) => ({ type: "ready", session: r.session, value: { errors: 0, warnings: 0, infos: 0, muted: 0, runs: [0, 1] } }));
+      const view = show(t, { report: true, state: two({ jobs: { 7: { ...syntheticJob(7, state), kind: "syntax_check", progress: 0.5 } } }) });
+      const note = await screen.findByTestId("report-check");
+      expect(plain(note.textContent)).toContain(text);
+      expect(plain(note.textContent)).toContain("1 vidéo sur 2");
+      expect(within(note).getByRole("button", { name: "Relancer le contrôle" })).toBeInTheDocument();
+      expect(screen.getByTestId("report-empty").querySelector(".led")).not.toHaveAttribute("data-state", "ok");
+      view.unmount();
+    }
+  });
+
+  test("the track of a message is shown when an MP4 has several videos", async () => {
+    const t = engine();
+    t.on("report_page", (r) => ({ type: "ready", session: r.session, value: { rows: [syntheticReportRow(0, { frame: { video: 2, decode_idx: 12, pres_idx: 12 } })], total: 1, first_row: 0, runs: [0, 1] } }));
+    show(t, { report: true, state: two({}, true) });
+    fireEvent.click(screen.getByTestId("report-group"));
+    await waitFor(() => expect(plain(document.querySelector('[data-testid="report-row"] .rp-c-img')?.textContent)).toBe("12 · piste 2"));
+  });
+
+  test("launching from the report keeps the keyboard focus in it", async () => {
+    const t = engine({ sheet: () => sheetOnDemand() }).on("start_analysis", (r) => ({ session: r.session, value: { jobs: [7] } }));
+    show(t, { report: true, state: { settings: syntheticSettingsFor("on_demand") } });
+    const button = within(await screen.findByTestId("report-check")).getByRole("button", { name: "Lancer le contrôle" });
+    act(() => button.focus());
+    fireEvent.click(button);
+    expect(document.activeElement).toHaveAttribute("data-check-focus");
+    // Ce qui prend le focus reste quand l'encart s'en va.
+    expect(document.activeElement?.closest('[data-testid="report-check"]')).toBeNull();
   });
 });

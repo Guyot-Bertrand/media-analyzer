@@ -2,12 +2,15 @@
 // relue quand le contrôle avance. Une réponse « pas encore prête » n'est jamais un échec : elle est
 // redemandée. Pendant l'indexation, les séquences ne sont relues que par paliers (leur lecture parcourt
 // les jeux de paramètres déjà indexés).
-import type { CodecName, Event, SessionId, VideoSequenceView, VideoSheet } from "@contract";
+import type { CodecName, Event, SessionId, VideoCheck, VideoSequenceView, VideoSheet } from "@contract";
 import { useEffect, useRef, useState } from "react";
 import { EngineFailure, type TransportFailure } from "../../api/errors";
+import { useAnalyses } from "../../hooks/useAnalyses";
 import { type QueryState, errorOf, useEngineQuery, valueOf } from "../../hooks/useEngineQuery";
 import { useFrameItem } from "../../hooks/useFrameItem";
 import { useApp } from "../../store/context";
+import { syntaxJob } from "../SyntaxView/CheckStatus";
+import { isRewritten } from "./check";
 
 /** Attente avant de redemander une réponse pas encore prête (ms). */
 const RETRY_MS = 500;
@@ -30,12 +33,16 @@ export interface SheetState {
   truncated: boolean;
   /** Image courante au-delà de la liste tronquée : `sequence` n'est pas la sienne. */
   beyond: boolean;
+  /** Image courante avant la première séquence : `sequence` est celle qui suit. */
+  before: boolean;
   /** Séquence montrée : celle de l'image courante. */
   sequence: VideoSequenceView | null;
   /** Fiche de `sequence` ; `null` : pas encore lue. */
   sheet: VideoSheet | null;
   /** Dernière fiche lue de cette vidéo, de n'importe quelle séquence : son contrôle et ses comptes. */
   latest: VideoSheet | null;
+  /** Contrôle de chaque vidéo du fichier ; `null` : pas encore lu. */
+  checks: readonly VideoCheck[] | null;
   /** Échec d'une lecture (jamais « pas encore prête »). */
   error: EngineFailure | TransportFailure | null;
   retry: () => void;
@@ -44,6 +51,17 @@ export interface SheetState {
 function notReady<T>(q: QueryState<T>): boolean {
   const e = errorOf(q);
   return e instanceof EngineFailure && e.error.type === "not_ready";
+}
+
+/** Fiche d'un contrôle qui a échoué depuis : plus rien n'y est dit conforme. */
+function asFailed(sheet: VideoSheet): VideoSheet {
+  if (sheet.pass.type === "failed") return sheet;
+  return {
+    ...sheet,
+    pass: { type: "failed", percent: 0 },
+    unjudged: null,
+    rows: sheet.rows.map((r) => (r.verdict === "ok" ? { ...r, verdict: "pending" } : r)),
+  };
 }
 
 /**
@@ -70,6 +88,7 @@ export function useVideoSheet(live = true): SheetState {
     index === null || index.bytes_total === 0 ? 0 : Math.floor((index.bytes_done / index.bytes_total) * INDEX_STEPS);
   const indexed = indexEnded ? "end" : String(step);
 
+  const checks = useAnalyses(session)?.videos ?? null;
   const [attempt, setAttempt] = useState(0);
   const sequencesQ = useEngineQuery("video_sequences", base, { attempt, version: indexed });
   const read = valueOf(sequencesQ);
@@ -81,7 +100,8 @@ export function useVideoSheet(live = true): SheetState {
   const owner = `${session ?? ""}:${video ?? ""}`;
   const sequences = list?.sequences ?? null;
   const own = at === null ? undefined : sequences?.find((s) => at >= s.first && at <= s.last);
-  const found = at === null ? undefined : (own ?? sequences?.at(-1));
+  const before = at !== null && at < (sequences?.[0]?.first ?? 0);
+  const found = at === null ? undefined : (own ?? (before ? sequences?.[0] : sequences?.at(-1)));
   if (found !== undefined && (last.owner !== owner || last.index !== found.index)) setLast({ owner, index: found.index });
   const kept = last.owner === owner ? last.index : 0;
   const sequence = found ?? sequences?.find((s) => s.index === kept) ?? sequences?.[0] ?? null;
@@ -123,7 +143,12 @@ export function useVideoSheet(live = true): SheetState {
     version: JSON.stringify([indexed, conformance ?? null, launch ?? null, live]),
     refreshOn,
   });
-  const value = valueOf(sheetQ);
+  const failed = (notReady(sequencesQ) ? null : errorOf(sequencesQ)) ?? (notReady(sheetQ) ? null : errorOf(sheetQ));
+  // Contrôle en échec, et fiche qui ne peut plus être relue : la dernière lue dit encore ce qui ne tient plus.
+  const job = syntaxJob(jobs);
+  const lost = isRewritten(job) || (job?.state === "failed" && failed !== null);
+  const read2 = valueOf(sheetQ);
+  const value = read2 !== null && lost ? asFailed(read2) : read2;
   // Jamais la fiche d'une autre vidéo ni d'une autre séquence.
   const sheet = value !== null && value.video === video && value.sequence === sequence?.index ? value : null;
 
@@ -134,7 +159,6 @@ export function useVideoSheet(live = true): SheetState {
     return () => clearTimeout(timer);
   }, [waiting, attempt]);
 
-  const failed = (notReady(sequencesQ) ? null : errorOf(sequencesQ)) ?? (notReady(sheetQ) ? null : errorOf(sheetQ));
   return {
     session,
     video,
@@ -145,8 +169,10 @@ export function useVideoSheet(live = true): SheetState {
     sequencesFinal: indexEnded && sequencesQ.status === "ready",
     truncated: list?.truncated ?? false,
     beyond: list?.truncated === true && at !== null && own === undefined && at > (sequences?.at(-1)?.last ?? at),
+    before,
     sequence,
     sheet,
+    checks,
     latest: value !== null && value.video === video ? value : null,
     error: failed,
     retry: () => setAttempt((a) => a + 1),

@@ -253,7 +253,7 @@ test("ts_ref tree has no timing notice", async ({ app }) => {
   await expect(app.page.getByTestId("tts-notice")).toHaveCount(0);
 });
 
-test("of two videos, only the selected one can be green: its sheet alone says that it was judged", async ({ app }) => {
+test("of two videos, the healthy one stays green when the other is selected: each has its own verdict", async ({ app }) => {
   covers("UI.CONF.STATUS.01");
   await app.openFile("ts_two_videos.ts");
   const { page } = app;
@@ -267,8 +267,7 @@ test("of two videos, only the selected one can be green: its sheet alone says th
   await expect(warned).toHaveAttribute("data-led", "warn");
   await warned.click();
   await expect(warned).toHaveAttribute("aria-selected", "true");
-  await expect(clean).toHaveAttribute("data-led", "off");
-  await expect(clean).toHaveAttribute("data-tip", /contrôle fini, résultat donné quand la vidéo est sélectionnée/);
+  await expect(clean).toHaveAttribute("data-led", "ok");
   await expect(warned).toHaveAttribute("data-led", "warn");
   const dir = process.env["MA_SHOTS_DIR"];
   if (dir !== undefined) await page.screenshot({ path: `${dir}/deux-videos-1920.png` });

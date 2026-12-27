@@ -235,9 +235,13 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
   const shown = severities.length === 0 ? SEVERITIES : severities;
   const total = counts === null ? 0 : shown.reduce((sum, s) => sum + counts[COUNT_OF[s]], 0);
   const runs = counts === null ? "" : counts.runs.join(",");
+  // Vidéo prise par le moteur : il situe sur elle les messages sans vidéo (RPT.VIDEO.01).
+  const taken = useApp((s) => s.videoTaken);
 
   // Messages de l'image courante (UI.SYNC.01 : le rapport suit l'image courante) : rang de décodage
   // par `frames_window`, puis `report_of_frame` ; leurs lignes sont marquées dans la liste.
+  const root = useApp((s) => s.session?.file?.root ?? null);
+  const several = useApp((s) => (s.session?.file?.videos.length ?? 0) > 1);
   const current = useApp((s) => s.current);
   const itemQ = useEngineQuery(
     "frames_window",
@@ -251,7 +255,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
     session !== null && current !== null && item !== null && item.pres_idx === current.presIdx
       ? { session, video: current.video, decode_idx: item.decode_idx, limit: MAX_PAGE }
       : null,
-    { refreshOn: live },
+    { refreshOn: live, version: String(taken) },
   );
   const ofFrame = ofFrameQ.status === "ready" ? ofFrameQ.value : null;
   const onFrame = useMemo(() => new Set(ofFrame?.rows.map((r) => r.seq) ?? []), [ofFrame]);
@@ -332,7 +336,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
     if (w === undefined) bySeg.set(seg.key, { seg, first: row, last: row });
     else bySeg.set(seg.key, { seg, first: Math.min(w.first, row), last: Math.max(w.last, row) });
   }
-  const rows = useReportRows(session, runs, [...bySeg.values()]);
+  const rows = useReportRows(session, `${runs}|${taken}`, [...bySeg.values()]);
 
   const active = activeState !== null && activeState.owner === listOwner && activeState.index < count ? activeState.index : null;
   const rowId = (i: number): string => `${baseId}-row-${i}`;
@@ -509,6 +513,8 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
 
   // Ligne rendue.
   const subFamilies = new Set<string>();
+  // MP4 à plusieurs vidéos : sans PID, deux « image 12 » se confondraient.
+  const tracks = root?.type === "bmff" && several;
   const renderRow = (i: number, top: number): JSX.Element => {
     const it = itemAt(i);
     const r: ReportRow | undefined = it.seg.count > 0 ? rows.row(it.seg, it.row) : undefined;
@@ -586,6 +592,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
           </span>
           <span role="gridcell" className="rp-c-num rp-c-img mono">
             {r === undefined ? "" : pres === null ? "—" : n(pres)}
+            {tracks && r?.frame != null && ` · ${t("sheet-track", { n: r.frame.video })}`}
           </span>
           <span role="gridcell" className="rp-c-num rp-c-pos mono">
             {r === undefined ? "" : r.manifest !== undefined ? (
@@ -755,7 +762,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
   const mine = notice !== null && notice.session === session ? notice.text : null;
 
   return (
-    <div className={mpd ? "rp rp-dash" : "rp"} data-testid="report-view" data-running={session !== null && running}>
+    <div className={["rp", ...(mpd ? ["rp-dash"] : []), ...(tracks ? ["rp-tracks"] : [])].join(" ")} tabIndex={-1} data-check-focus data-testid="report-view" data-running={session !== null && running}>
       <div className="rp-head">
         <span className="rp-title">{t("report-title")}</span>
         <div ref={chipsRef} role="group" aria-label={t("report-quick")} className="rp-chips">

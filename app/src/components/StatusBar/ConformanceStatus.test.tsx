@@ -1,10 +1,10 @@
 // Résumé de conformité de la barre d'état (UI.CONF.STATUS.01).
-import type { AnalysisWait, FramesWindow, JobInfo, ReportCounts, VideoSheet as Sheet } from "@contract";
+import type { AnalysisWait, FramesWindow, JobInfo, ReportCounts, VideoCheck, VideoSheet as Sheet } from "@contract";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
-import { SHEET_VIDEO, sheetHdr10, sheetLevelRate, sheetOnDemand } from "../../test/fixtures/engineSheets";
+import { SHEET_VIDEO, sheetHdr10, sheetLevelRate, sheetLostPackets, sheetOnDemand } from "../../test/fixtures/engineSheets";
 import { syntheticJob, syntheticReadySession, syntheticSettings, syntheticSettingsFor } from "../../test/fixtures/syntheticEngine";
 import { renderWithApp } from "../../test/render";
 import { SheetProvider } from "../VideoSheet/SheetProvider";
@@ -16,7 +16,8 @@ const plain = (s: string | null | undefined): string => (s ?? "").replace(/[\u00
 /** Comptes du rapport filtré sur les règles vidéo de cette vidéo. */
 const REPORT: ReportCounts = { errors: 2, warnings: 1, infos: 0, muted: 0, runs: [0, 1] };
 
-function show(sheet: () => Sheet, empty = false, settings = syntheticSettings(), jobs: JobInfo[] = []) {
+/** `checks` : contrôle de chaque vidéo du fichier, qui en a alors plusieurs. */
+function show(sheet: () => Sheet, empty = false, settings = syntheticSettings(), jobs: JobInfo[] = [], checks: VideoCheck[] = []) {
   const transport = new FakeTransport()
     .on("video_sequences", (r) => ({
       type: "ready",
@@ -28,8 +29,11 @@ function show(sheet: () => Sheet, empty = false, settings = syntheticSettings(),
       type: "ready",
       session: r.session,
       value: { video: r.video, published: 100, items: [{ pres_idx: r.pres_idx, decode_idx: r.pres_idx }] } as unknown as FramesWindow,
-    }));
+    }))
+    .on("analyses", (r) => ({ session: r.session, value: { analyses: [], videos: checks } }));
   const session = syntheticReadySession();
+  const first = session.file?.videos[0];
+  if (session.file != null && first !== undefined && checks.length > 0) session.file.videos = checks.map((c) => ({ ...first, video: c.video }));
   return renderWithApp(
     <SheetProvider>
       <StatusBar />
@@ -176,5 +180,43 @@ describe("conformance summary of the status bar", () => {
       expect((await item()).querySelector(".led"), pass.type).toHaveAttribute("data-state", "err");
       one.unmount();
     }
+  });
+
+  test("rules left unjudged are counted with their reason, never green", async () => {
+    covers("UI.CONF.STATUS.01");
+    show(() => ({ ...sheetLostPackets(), errors: 0, warnings: 0, rows: sheetHdr10().rows }));
+    const b = await item();
+    expect(b.querySelector(".led")).toHaveAttribute("data-state", "info");
+    expect(plain(b.textContent)).toBe("Conformité vidéo : 0 erreur · 0 avertissement · 10 règles non jugées (perte dans le flux)");
+  });
+
+  describe("two videos", () => {
+    const other = SHEET_VIDEO + 1;
+    const done: VideoCheck = { video: SHEET_VIDEO, pass: { type: "done" }, unjudged: [] };
+    const job = (state: JobInfo["state"], progress: number | null = null): JobInfo => ({ ...syntheticJob(7, state), session: 1, kind: "syntax_check", progress });
+
+    test("the check of another video is still said, and can be cancelled", async () => {
+      covers("UI.CONF.STATUS.01", "VCONF.RUN.01");
+      const view = show(sheetHdr10, false, syntheticSettings(), [job("running", 0.6)], [done, { video: other, pass: { type: "running", percent: 20 } }]);
+      view.transport.on("cancel_job", () => null);
+      expect(plain((await item()).textContent)).toBe("Conformité vidéo : 0 erreur · 0 avertissement");
+      expect(screen.getByTestId("status-job-syntax_check")).toHaveAttribute("data-state", "running");
+      fireEvent.click(screen.getByRole("button", { name: "Annuler" }));
+      await waitFor(() => expect(view.transport.calls.filter((c) => c.method === "cancel_job")).toHaveLength(1));
+      view.unmount();
+      for (const state of ["cancelled", "failed"] as const) {
+        const one = show(sheetHdr10, false, syntheticSettings(), [job(state)], [done, { video: other, pass: { type: state, percent: 20 } }]);
+        await item();
+        expect(screen.getByTestId("status-job-syntax_check")).toHaveAttribute("data-state", state);
+        one.unmount();
+      }
+    });
+
+    test("the percentage is the one of the shown video", async () => {
+      covers("UI.CONF.STATUS.01");
+      const running: Sheet = { ...sheetHdr10(), pass: { type: "running", percent: 0 }, unjudged: null };
+      show(() => running, false, syntheticSettings(), [job("running", 0.6)], [{ video: SHEET_VIDEO, pass: { type: "running", percent: 20 } }, { ...done, video: other }]);
+      await waitFor(async () => expect(plain((await item()).textContent)).toBe("Conformité vidéo : contrôle en cours, 20 %"));
+    });
   });
 });

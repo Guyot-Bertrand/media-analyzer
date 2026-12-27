@@ -88,10 +88,11 @@ export function NoParameters({
   const file = useApp((s) => s.session?.file ?? null);
   const settings = useApp((s) => s.settings);
   const job = useApp((s) => syntaxJob(s.jobs));
+  const taken = useApp((s) => s.videoTaken);
   const ts = file?.root.type === "transport_stream";
   const filter: ReportFilter = { ids: [...CAUSES], ...(ts ? { pids: [{ type: "pid", pid: video }] } : {}) };
   const refreshOn = (e: Event): boolean => e.type === "report_counts" || e.type === "resync";
-  const query = useEngineQuery("report_page", { session, filter, from: { type: "start" }, limit: CAUSES_READ }, { refreshOn });
+  const query = useEngineQuery("report_page", { session, filter, from: { type: "start" }, limit: CAUSES_READ }, { refreshOn, version: String(taken) });
   // Un message d'une autre séquence, ou d'une autre vidéo, n'est pas la cause.
   const alone = ts || file?.videos.length === 1;
   const isCause = (r: ReportRow): boolean => {
@@ -117,7 +118,7 @@ export function NoParameters({
   const hint =
     cause !== null || (sheet === null && !indexComplete)
       ? null
-      : canLaunch(check, settings)
+      : canLaunch(check, settings, job)
         ? "sheet-empty-launch"
         : type === "running" || type === "waiting"
           ? "sheet-empty-running"

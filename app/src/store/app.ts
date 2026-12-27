@@ -368,6 +368,11 @@ export interface AppState {
   syntaxTarget: SyntaxTarget | null;
   /** Ligne de la fiche à montrer, jusqu'à ce qu'elle le soit ; propre à la session. */
   sheetTarget: SheetTarget | null;
+  /**
+   * Fois où le moteur a pris une autre vidéo (`select_video` réglé). Il situe sur elle les messages et les
+   * occurrences qui ne sont à aucune vidéo (RPT.VIDEO.01) : ce compte entre dans la clé de leurs lectures.
+   */
+  videoTaken: number;
   /** Montre un champ dans la vue brute de l'onglet Syntaxe, ouverte si elle ne l'est pas. */
   openSyntaxField(target: Omit<SyntaxTarget, "nonce">): void;
   /** Montre la fiche de la vidéo (onglet Syntaxe), à la ligne `fact` s'il y en a une. */
@@ -496,6 +501,7 @@ function sessionReset(): Pick<
   | "boxTarget"
   | "syntaxTarget"
   | "sheetTarget"
+  | "videoTaken"
 > {
   return {
     index: null,
@@ -519,6 +525,7 @@ function sessionReset(): Pick<
     boxTarget: null,
     syntaxTarget: null,
     sheetTarget: null,
+    videoTaken: 0,
   };
 }
 
@@ -766,6 +773,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
       if (s.sessionId !== null) {
         client
           .answer("select_video", { session: s.sessionId, video })
+          .then(() => set((x) => (x.sessionId === s.sessionId ? { videoTaken: x.videoTaken + 1 } : x)))
           .catch(logFailure("select_video failed"));
       }
     },
@@ -1093,6 +1101,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
           if (first.video !== s.session?.file?.video) {
             client
               .answer("select_video", { session: id, video: first.video })
+              .then(() => store.setState((x) => (x.sessionId === id ? { videoTaken: x.videoTaken + 1 } : x)))
               .catch(logFailure("select_video failed"));
           }
         }

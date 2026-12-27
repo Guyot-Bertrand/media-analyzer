@@ -1,4 +1,7 @@
+import type { VideoCheck } from "@contract";
 import { expect, test } from "vitest";
+import { covers } from "../../test/covers";
+import { allJudged } from "../VideoSheet/check";
 import { tabLed } from "./tabLed";
 
 const NONE = { errors: 0, warnings: 0 };
@@ -36,8 +39,25 @@ test("never launched cancelled or failed analysis is never green", () => {
   }
 });
 
-test("a complete analysis without fault is ok for syntax and info for transport", () => {
-  expect(tabLed("syntax", "complete", NONE)).toBe("ok");
+test("a complete syntax analysis is green only when every video was judged", () => {
+  covers("UI.CONF.STATUS.01");
+  expect(tabLed("syntax", "complete", NONE, true)).toBe("ok");
+  // Syntaxe seule, règles non jugées, paramètres illisibles : rien ne dit la vidéo conforme.
+  expect(tabLed("syntax", "complete", NONE, false)).toBe("info");
+  expect(tabLed("syntax", "complete", NONE)).toBe("info");
+  expect(tabLed("syntax", "complete", { errors: 1, warnings: 0 }, false)).toBe("err");
+});
+
+test("every video must be judged", () => {
+  const done: VideoCheck = { video: 1, pass: { type: "done" }, unjudged: [] };
+  expect(allJudged([done, { ...done, video: 2 }])).toBe(true);
+  expect(allJudged([done, { video: 2, pass: { type: "off" }, wait: "no_rule" }])).toBe(false);
+  expect(allJudged([done, { ...done, unjudged: [{ rule: null, why: "no_facts", partial: false }] }])).toBe(false);
+  expect(allJudged([])).toBe(false);
+  expect(allJudged(null)).toBe(false);
+});
+
+test("a complete transport analysis without fault is info", () => {
   // Des indicateurs TR 101 290 peuvent être non évaluables : jamais « conforme ».
   expect(tabLed("transport", "complete", NONE)).toBe("info");
 });

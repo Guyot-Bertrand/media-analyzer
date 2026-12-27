@@ -10,10 +10,11 @@ import { useApp, useClient } from "../../store/context";
 import { EngineFailure } from "../../api/errors";
 import { useFailureText } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
+import { useOptionalOpenFlow } from "../OpenDialog/openFlow";
 import { useOptionalSettingsFlow } from "../SettingsDialog/settingsFlow";
 import { syntaxJob } from "../SyntaxView/CheckStatus";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { type CheckView, canLaunch, changedRules, checkOfJob, isStale, waitOf } from "./check";
+import { type CheckView, canLaunch, isRewritten, changedRules, checkOfJob, isStale, waitOf } from "./check";
 import { useSheetState } from "./SheetProvider";
 import { FAMILY_TEXTS, type RuleFamily } from "./why";
 
@@ -40,8 +41,8 @@ export function LaunchCheck({ again, buttonRef, testId = "sheet-launch" }: { aga
           data-testid={testId}
           disabled={action.state === "sent"}
           onClick={(e) => {
-            // Ce bouton va disparaître : le focus passe à l'état du contrôle, qui reste.
-            if (document.activeElement === e.currentTarget) e.currentTarget.closest<HTMLElement>(".vsh-banner")?.focus();
+            // Ce bouton va disparaître : le focus passe à ce qui reste, l'état du contrôle ou la vue.
+            if (document.activeElement === e.currentTarget) e.currentTarget.closest<HTMLElement>("[data-check-focus]")?.focus();
             action.run((s) => client.answer("start_analysis", { session: s, kinds: ["syntax"] }));
           }}
         >
@@ -61,7 +62,7 @@ export function useChangedText(): (sheet: CheckView) => string {
     const list = (families: readonly RuleFamily[]): string => families.map((f) => t(FAMILY_TEXTS[f])).join(", ");
     const [on, off] = [list(changed.on), list(changed.off)];
     if (on === "" && off === "") return "";
-    const running = sheet.pass.type === "running";
+    const running = sheet.pass.type === "running" || sheet.pass.type === "waiting";
     if (off === "") return t(running ? "sheet-running-stale-on" : "sheet-pass-stale-on", { on });
     if (on === "") return t(running ? "sheet-running-stale-off" : "sheet-pass-stale-off", { off });
     return t(running ? "sheet-running-stale-both" : "sheet-pass-stale-both", { on, off });
@@ -83,7 +84,7 @@ export function useCheckText(): (sheet: CheckView, indexEnded: boolean) => { tex
       case "off":
         return { text: t(waitOf(wait, settings).id), led: "info" };
       case "waiting":
-        return { text: t(indexEnded ? "sheet-pass-waiting" : "sheet-pass-waiting-index"), led: "run" };
+        return { text: and(t(indexEnded ? "sheet-pass-waiting" : "sheet-pass-waiting-index")), led: "run" };
       case "running":
         return { text: and(t("sheet-pass-running", { percent: pass.percent })), led: "run" };
       case "cancelled":
@@ -133,12 +134,23 @@ export function CheckActions({
   const t = useT();
   const settings = useApp((s) => s.settings);
   const flow = useOptionalSettingsFlow();
+  const opening = useOptionalOpenFlow();
+  const job = useApp((s) => syntaxJob(s.jobs));
+  const path = useApp((s) => s.session?.file?.path ?? "");
+  const launch = canLaunch(sheet, settings, job);
   return (
     <>
-      {canLaunch(sheet, settings) && (
+      {sheet.pass.type === "failed" && isRewritten(job) && opening !== null && path !== "" && (
+        <Tooltip content={t("sheet-reopen-tip")}>
+          <button type="button" className="vsh-button vsh-primary" data-testid="sheet-reopen" onClick={() => (/^https?:\/\//i.test(path) ? opening.openUrl(path) : opening.open(path))}>
+            {t("sheet-reopen")}
+          </button>
+        </Tooltip>
+      )}
+      {launch && (
         <LaunchCheck again={sheet.pass.type !== "off"} {...(launchRef === undefined ? {} : { buttonRef: launchRef })} {...(testId === undefined ? {} : { testId })} />
       )}
-      {sheet.pass.type === "off" && sheet.wait === "no_rule" && !canLaunch(sheet, settings) && flow !== null && (
+      {sheet.pass.type === "off" && sheet.wait === "no_rule" && !launch && flow !== null && (
         <Tooltip content={t("sheet-open-settings-tip")}>
           <button type="button" className="vsh-button" onClick={() => flow.openSettings("conformance")}>
             {t("sheet-open-settings")}
@@ -174,7 +186,7 @@ export function SheetBanner({
   const stopError = stop.state !== null && stop.state !== "sent" ? failureText(stop.state).message : null;
   const running = pass.type === "running" && job !== null && job.state === "running" ? job.job : null;
   return (
-    <div className="vsh-banner" role="region" tabIndex={-1} aria-label={t("sheet-banner")} data-testid="sheet-banner" data-pass={pass.type}>
+    <div className="vsh-banner" role="region" tabIndex={-1} data-check-focus aria-label={t("sheet-banner")} data-testid="sheet-banner" data-pass={pass.type}>
       <Led state={led} size={12} label={t(LED_LABEL_IDS[led])} />
       {/* Annoncé quand le contrôle change d'état, pas à chaque pour cent. */}
       <span className="vsh-banner-text" {...(pass.type === "running" ? {} : { role: "status" })}>

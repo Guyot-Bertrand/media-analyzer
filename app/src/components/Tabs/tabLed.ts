@@ -3,8 +3,10 @@
 // de la famille de l'onglet (`report_counts`). Jamais lancée : inactive, quels que soient les
 // messages de l'indexation (spec M7 §2 n°4 : pas encore analysé = inactive). Sinon, dans cet ordre :
 // erreurs, avertissements, analyse en cours, annulée ou en échec (inactive : une analyse qui n'a pas
-// fini ne dit rien de conforme), enfin finie sans faute. Transport finie sans faute : « information »,
-// jamais « conforme » (des indicateurs TR 101 290 peuvent rester non évaluables).
+// fini ne dit rien de conforme), enfin finie sans faute. Syntaxe : « conforme » seulement si la conformité de
+// toutes les vidéos a été jugée en entier, sinon « information » (syntaxe seule, règles non jugées, paramètres
+// illisibles). Transport : « information », jamais « conforme » (des indicateurs TR 101 290 peuvent rester non
+// évaluables).
 import type { RunState } from "@contract";
 import type { LedState } from "../Led/Led";
 
@@ -15,6 +17,7 @@ export function tabLed(
   tab: LedTab,
   run: RunState | null,
   counts: { errors: number; warnings: number } | null,
+  judged = false,
 ): LedState {
   if (run === null) return "off";
   if (counts !== null && counts.errors > 0) return "err";
@@ -22,5 +25,5 @@ export function tabLed(
   if (run === "running") return "run";
   // Compteurs pas encore lus : aucune absence de faute n'est affirmée.
   if (run !== "complete" || counts === null) return "off";
-  return tab === "syntax" ? "ok" : "info";
+  return tab === "syntax" && judged ? "ok" : "info";
 }

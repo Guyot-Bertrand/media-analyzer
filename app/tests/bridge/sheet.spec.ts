@@ -61,7 +61,7 @@ for (const [width, height] of [
     test.use({ viewport: { width, height } });
 
     test("the sheet waits with its reason everywhere then launches and links to the report and the raw view", async ({ app }) => {
-      covers("UI.SHEET.01", "UI.SHEET.02", "UI.CONF.STATUS.01");
+      covers("UI.SHEET.01", "UI.SHEET.02", "UI.CONF.STATUS.01", "VCONF.RUN.01");
       const { page } = app;
       await app.openFile("h264_level_rate.ts");
       // Rapport replié d'office sur un écran de portable.

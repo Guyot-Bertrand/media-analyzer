@@ -65,6 +65,15 @@ const dashboardCalls = (t: FakeTransport): TrDashboardRequest[] =>
   t.calls.filter((c) => c.method === "tr_dashboard").map((c) => c.request as TrDashboardRequest);
 
 describe("transport view", () => {
+  test("occurrences are read again once the engine has taken another video", async () => {
+    covers("RPT.VIDEO.01");
+    const transport = engine(() => syntheticDashboard("complete", SYNTHETIC_TS_BYTES)).on("select_video", (r) => ({ session: r.session, value: null }));
+    const { store } = renderView(transport);
+    await waitFor(() => expect(dashboardCalls(transport)).toHaveLength(1));
+    act(() => store.getState().selectStream(0x0201, 0x0201));
+    await waitFor(() => expect(dashboardCalls(transport)).toHaveLength(2));
+  });
+
   test("dashboard reloads on each transport progress event and shows partial state", async () => {
     covers("TS.TR.PARTIAL.01");
     let bytes = 0;

@@ -100,9 +100,9 @@ export function mainReason(row: SheetRow): UnjudgedRule | null {
   return best;
 }
 
-/** La raison retire quelque chose au contrôle : ni descripteur facultatif, ni règles DVB coupées. */
+/** La raison retire quelque chose au contrôle : ni descripteur facultatif, ni règles coupées par l'utilisateur. */
 export function isRealGap(u: UnjudgedRule): boolean {
-  return u.why !== "no_descriptor" && !isDvbOff(u);
+  return u.why !== "no_descriptor" && u.why !== "disabled";
 }
 
 /** Raison en quelques mots. */
@@ -123,4 +123,15 @@ export function longReasons(row: SheetRow, t: Translate, since: (rule: string | 
     return u.partial && !faulty ? `${why} ${t("sheet-why-partial-long")}` : why;
   });
   return [...new Set(out)];
+}
+
+/** Ce qui n'a pas été jugé : le nombre de règles, et une raison ; `null` : rien. */
+export function gapsText(list: readonly UnjudgedRule[], t: Translate): string | null {
+  const gaps = list.filter(isRealGap);
+  // D'abord une règle restée sans aucun jugement.
+  const main = gaps.find((u) => u.rule !== null && !u.partial) ?? gaps[0];
+  if (main === undefined) return null;
+  const n = new Set(gaps.map((u) => u.rule).filter((rule) => rule !== null)).size;
+  const why = shortReason({ ...main, partial: false }, t);
+  return n === 0 ? t("sheet-gaps-some", { why }) : t("sheet-gaps", { n, why });
 }

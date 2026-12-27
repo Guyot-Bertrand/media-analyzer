@@ -15,7 +15,7 @@ import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { goToDecode } from "../SegmentsView/format";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { type SheetFormat, isNameOnly, valueText } from "./format";
-import { isDvbOn, isExpected, noCountsId, uncountedFault } from "./check";
+import { gapsOf, isDvbOn, isExpected, isLeftUnjudged, noCountsId, uncountedFault } from "./check";
 import { SheetBanner } from "./SheetBanner";
 import { NoParameters, NoVideo } from "./SheetEmpty";
 import { SheetRow, type SheetSize } from "./SheetRow";
@@ -23,7 +23,7 @@ import { useSheetShown, useSheetState } from "./SheetProvider";
 import { type SheetState, useVideoSheet } from "./useVideoSheet";
 import { VERDICTS, VERDICT_LABELS } from "./verdict";
 import { VerdictMark } from "./VerdictMark";
-import { isRealGap } from "./why";
+import { gapsText } from "./why";
 import "./VideoSheet.css";
 
 const THEMES = {
@@ -35,6 +35,9 @@ const THEMES = {
   access: "sheet-theme-access",
   bitrate: "sheet-theme-bitrate",
 } as const satisfies Record<SheetTheme, string>;
+
+/** Notes qui informent sans avertir d'un manque. */
+const INFO_NOTES: ReadonlySet<string> = new Set(["syntax", "before"]);
 
 /** Largeur (px) à partir de laquelle la valeur brute a sa colonne ; sous la seconde, verdict réduit. */
 const WIDE = 1080;
@@ -52,9 +55,6 @@ function useSheetSize(root: HTMLElement | null): SheetSize {
   }, [root]);
   return width >= WIDE ? "wide" : width >= COMPACT ? "compact" : "narrow";
 }
-
-/** Ligne que le contrôle aurait dû juger et n'a pas pu. */
-const isLeftUnjudged = (r: Row): boolean => r.verdict === "not_applicable" && r.unjudged.some(isRealGap);
 
 /** Verdict montré par l'en-tête d'un thème : une faute, une attente, une lacune, sinon conforme. */
 function themeVerdict(rows: readonly Row[]): Verdict | null {
@@ -96,12 +96,20 @@ function SheetView({ state: s, onField, onMessage }: SheetLinks & { state: Sheet
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const size = useSheetSize(root);
 
+  // Rien à montrer : la ligne demandée par une autre vue n'attend pas une autre vidéo.
+  const store = useAppStore();
+  const target = useApp((x) => x.sheetTarget);
+  const nothing = s.session !== null && ((s.video === null && s.indexEnded) || (s.sequencesFinal && s.sequences?.length === 0));
+  useEffect(() => {
+    if (target !== null && nothing && store.getState().sheetTarget === target) store.setState({ sheetTarget: null });
+  }, [target, nothing, store]);
+
   let body: JSX.Element;
   if (s.session === null || file === null) {
     body = <LoadingState />;
   } else if (s.video === null) {
     body = <NoVideo searching={!s.indexEnded} />;
-  } else if (s.error !== null && s.sheet === null) {
+  } else if (s.error !== null && s.latest === null) {
     body = <ViewError error={s.error} onRetry={s.retry} />;
   } else if (s.sequences !== null && s.sequences.length === 0) {
     body = s.sequencesFinal ? (
@@ -118,10 +126,10 @@ function SheetView({ state: s, onField, onMessage }: SheetLinks & { state: Sheet
     ) : (
       <LoadingState label={t("sheet-no-params-yet")} />
     );
-  } else if (s.sheet === null) {
+  } else if (s.latest === null) {
     body = <LoadingState label={t("sheet-loading")} />;
   } else {
-    body = <Body key={`${s.session}:${s.video}`} state={s} sheet={s.sheet} size={size} onField={onField} onMessage={onMessage} />;
+    body = <Body key={`${s.session}:${s.video}`} state={s} sheet={s.sheet} latest={s.latest} size={size} onField={onField} onMessage={onMessage} />;
   }
   return (
     <div className="vsh" data-size={size} data-testid="video-sheet" ref={setRoot}>
@@ -130,15 +138,22 @@ function SheetView({ state: s, onField, onMessage }: SheetLinks & { state: Sheet
   );
 }
 
+/**
+ * Fiche d'une vidéo, montée tant qu'elle est choisie : d'une séquence à l'autre, l'en-tête, les thèmes repliés et
+ * le défilement restent. `sheet` : la séquence montrée, `null` tant qu'elle se lit ; `latest` : la dernière lue,
+ * dont seuls valent le contrôle et les comptes, qui sont ceux de la vidéo.
+ */
 function Body({
   state,
   sheet,
+  latest,
   size,
   onField,
   onMessage,
 }: {
   state: SheetState;
-  sheet: Sheet;
+  sheet: Sheet | null;
+  latest: Sheet;
   size: SheetSize;
   onField: (target: FieldTarget) => void;
   onMessage: (seq: number) => void;
@@ -152,19 +167,26 @@ function Body({
   const [active, setActive] = useState<string | null>(null);
   const grid = useRef<HTMLDivElement>(null);
   const launchRef = useRef<HTMLButtonElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const scrolled = useRef(0);
+  const loading = sheet === null;
+  useLayoutEffect(() => {
+    if (!loading && scroller.current !== null) scroller.current.scrollTop = scrolled.current;
+  }, [loading]);
 
   const settings = useApp((x) => x.settings);
-  const sizeRow = sheet.rows.find((r) => r.value.type === "size");
+  const allRows = sheet?.rows ?? [];
+  const sizeRow = allRows.find((r) => r.value.type === "size");
   const format: SheetFormat = {
     t,
     msg,
     l,
-    codec: sheet.codec,
-    measuring: isExpected(sheet, settings),
+    codec: latest.codec,
+    measuring: isExpected(latest, settings),
     oneField: sizeRow?.value.type === "size" && sizeRow.value.one_field,
   };
   const themes = (Object.keys(THEMES) as SheetTheme[])
-    .map((theme) => ({ theme, rows: sheet.rows.filter((r) => r.theme === theme) }))
+    .map((theme) => ({ theme, rows: allRows.filter((r) => r.theme === theme) }))
     .filter((g) => g.rows.length > 0);
   const visible = themes.filter((g) => !closed.has(g.theme)).flatMap((g) => g.rows);
   const tabStop = visible.find((r) => r.fact === active)?.fact ?? visible[0]?.fact ?? null;
@@ -173,7 +195,7 @@ function Body({
   const store = useAppStore();
   const target = useApp((x) => x.sheetTarget);
   const [seenTarget, setSeenTarget] = useState<number | null>(null);
-  if (target !== null && target.nonce !== seenTarget) {
+  if (sheet !== null && target !== null && target.nonce !== seenTarget) {
     setSeenTarget(target.nonce);
     const asked = sheet.rows.find((r) => r.fact === target.fact);
     if (asked !== undefined) {
@@ -182,11 +204,11 @@ function Body({
     }
   }
   useEffect(() => {
-    if (target === null) return;
+    if (target === null || loading) return;
     // Sans ligne demandée, pas de focus : son infobulle couvrirait la fiche.
     if (target.fact !== null) grid.current?.querySelector<HTMLElement>('.vsh-row[tabindex="0"]')?.focus();
     if (store.getState().sheetTarget === target) store.setState({ sheetTarget: null });
-  }, [target, store]);
+  }, [target, store, loading]);
 
   const step = (e: KeyboardEvent<HTMLElement>): void => {
     if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
@@ -199,19 +221,26 @@ function Body({
   };
 
   // Lignes en faute par un message de la famille Syntaxe, que le résumé ne compte pas.
-  const uncounted = uncountedFault(sheet) !== null;
+  const uncounted = sheet !== null && uncountedFault(sheet) !== null;
   const notes: { id: string; text: string }[] = [];
-  if (sheet.facts === "partial") notes.push({ id: "partial", text: t("sheet-note-partial") });
-  if (sheet.facts === "doubtful") notes.push({ id: "doubtful", text: t("sheet-note-doubtful") });
+  if (sheet?.facts === "partial") notes.push({ id: "partial", text: t("sheet-note-partial") });
+  if (sheet?.facts === "doubtful") notes.push({ id: "doubtful", text: t("sheet-note-doubtful") });
+  if (state.before) notes.push({ id: "before", text: t("sheet-note-before") });
   if (state.beyond) notes.push({ id: "beyond", text: t("sheet-note-beyond") });
   if (uncounted) notes.push({ id: "syntax", text: t("sheet-note-syntax") });
   if (state.error !== null) notes.push({ id: "reread", text: t("sheet-note-reread", { reason: failureText(state.error).message }) });
 
   return (
     <>
-      <SheetHead state={state} sheet={sheet} format={format} size={size} />
-      <SheetBanner sheet={sheet} indexEnded={state.indexEnded} launchRef={launchRef} />
-      {sheet.facts === "unread" && state.session !== null ? (
+      <SheetHead state={state} sheet={sheet} latest={latest} format={format} size={size} />
+      <SheetBanner sheet={latest} indexEnded={state.indexEnded} launchRef={launchRef} />
+      {sheet === null ? (
+        state.error !== null ? (
+          <ViewError error={state.error} onRetry={state.retry} />
+        ) : (
+          <LoadingState label={t("sheet-loading")} />
+        )
+      ) : sheet.facts === "unread" && state.session !== null ? (
         <NoParameters
           key={sheet.sequence}
           session={state.session}
@@ -226,7 +255,7 @@ function Body({
         <>
           {notes.map((x) => (
             <p key={x.id} className="vsh-note" role="note" data-testid={`sheet-note-${x.id}`}>
-              <Led state={x.id === "syntax" ? "info" : "warn"} size={11} label={t(LED_LABEL_IDS[x.id === "syntax" ? "info" : "warn"])} />
+              <Led state={INFO_NOTES.has(x.id) ? "info" : "warn"} size={11} label={t(LED_LABEL_IDS[INFO_NOTES.has(x.id) ? "info" : "warn"])} />
               <span>{x.text}</span>
             </p>
           ))}
@@ -260,7 +289,14 @@ function Body({
                 </span>
               </Tooltip>
             </div>
-            <div className="vsh-scroll" role="presentation">
+            <div
+              className="vsh-scroll"
+              role="presentation"
+              ref={scroller}
+              onScroll={(e) => {
+                scrolled.current = e.currentTarget.scrollTop;
+              }}
+            >
               {themes.map(({ theme, rows }) => {
                 const open = !closed.has(theme);
                 const worst = themeVerdict(rows);
@@ -331,7 +367,19 @@ function Body({
 }
 
 /** En-tête : vidéo, séquence et ‹ ›, règles DVB, résumé. */
-function SheetHead({ state, sheet, format, size }: { state: SheetState; sheet: Sheet; format: SheetFormat; size: SheetSize }): JSX.Element {
+function SheetHead({
+  state,
+  sheet,
+  latest,
+  format,
+  size,
+}: {
+  state: SheetState;
+  sheet: Sheet | null;
+  latest: Sheet;
+  format: SheetFormat;
+  size: SheetSize;
+}): JSX.Element {
   const t = useT();
   const client = useClient();
   const store = useAppStore();
@@ -344,14 +392,15 @@ function SheetHead({ state, sheet, format, size }: { state: SheetState; sheet: S
   const nameOf = (video: number): string => (ts ? pidHex(video) : file?.root.type === "bmff" ? t("sheet-track", { n: video }) : "");
   const jump = useSessionAction(state.session);
 
+  const rows = sheet?.rows ?? [];
   const of = (fact: string): string | null => {
-    const r = sheet.rows.find((x) => x.fact === fact && x.value.type !== "absent");
+    const r = rows.find((x) => x.fact === fact && x.value.type !== "absent");
     return r === undefined ? null : r.value.type === "size" ? `${r.value.width} × ${r.value.height}` : valueText(r, format);
   };
   const profile = of("profile");
-  const profileRow = sheet.rows.find((x) => x.fact === "profile" && x.value.type !== "absent");
+  const profileRow = rows.find((x) => x.fact === "profile" && x.value.type !== "absent");
   const aboutIsName = profileRow === undefined || isNameOnly(profileRow, format);
-  const about = [[CODEC_SHORT_NAMES[sheet.codec], profile].filter((x) => x !== null).join(" "), of("size")].filter((x) => x !== null).join(" · ");
+  const about = [[CODEC_SHORT_NAMES[latest.codec], profile].filter((x) => x !== null).join(" "), of("size")].filter((x) => x !== null).join(" · ");
 
   const sequences = state.sequences ?? [];
   const at = sequences.findIndex((x) => x.index === state.sequence?.index);
@@ -364,9 +413,10 @@ function SheetHead({ state, sheet, format, size }: { state: SheetState; sheet: S
   const canStep = (i: number): boolean => at >= 0 && i >= 0 && i < sequences.length && jump.state !== "sent";
   const jumpError = jump.state !== null && jump.state !== "sent" ? failureText(jump.state).message : null;
 
-  const dvb = useApp((s) => isDvbOn(sheet, s.settings));
-  const pending = sheet.rows.filter((r) => r.verdict === "pending").length;
-  const noCounts = noCountsId(sheet);
+  const dvb = useApp((s) => isDvbOn(latest, s.settings));
+  const pending = rows.filter((r) => r.verdict === "pending").length;
+  const noCounts = noCountsId(latest);
+  const gaps = gapsText(gapsOf(latest), t);
   // Vue étroite : dite dans l'infobulle, pour garder l'en-tête sur une ligne.
   const range = state.sequence === null ? null : t("sheet-sequence-range", { first: n(state.sequence.first), last: n(state.sequence.last) });
   return (
@@ -376,7 +426,7 @@ function SheetHead({ state, sheet, format, size }: { state: SheetState; sheet: S
           <select
             className="vsh-select"
             aria-label={t("sheet-video")}
-            value={sheet.video}
+            value={latest.video}
             onChange={(e) => {
               const video = Number(e.target.value);
               store.getState().selectStream(ts ? video : null, video);
@@ -384,14 +434,14 @@ function SheetHead({ state, sheet, format, size }: { state: SheetState; sheet: S
           >
             {videos.map((v) => (
               <option key={v.video} value={v.video}>
-                {[nameOf(v.video), v.video === sheet.video ? about : CODEC_SHORT_NAMES[v.codec]].filter((x) => x !== "").join(" ")}
+                {[nameOf(v.video), v.video === latest.video ? about : CODEC_SHORT_NAMES[v.codec]].filter((x) => x !== "").join(" ")}
               </option>
             ))}
           </select>
         </Tooltip>
       ) : (
         <span className="vsh-video">
-          {nameOf(sheet.video) !== "" && <span className="vsh-pid mono">{nameOf(sheet.video)}</span>}
+          {nameOf(latest.video) !== "" && <span className="vsh-pid mono">{nameOf(latest.video)}</span>}
           <span className="vsh-about" {...(aboutIsName ? { translate: "no" as const } : {})}>{about}</span>
         </span>
       )}
@@ -420,7 +470,7 @@ function SheetHead({ state, sheet, format, size }: { state: SheetState; sheet: S
         </span>
       )}
       <span className="vsh-spacer" />
-      {ts && sheet.rows.length > 0 && (
+      {ts && latest.rows.length > 0 && (
         <Tooltip content={t("sheet-dvb-tip")}>
           <span className="vsh-chip" data-testid="sheet-dvb">
             {t(dvb ? "sheet-dvb-on" : "sheet-dvb-off")}
@@ -433,17 +483,23 @@ function SheetHead({ state, sheet, format, size }: { state: SheetState; sheet: S
             <span className="vsh-count">{t(noCounts)}</span>
           ) : (
             <>
-              <span className="vsh-count" data-on={sheet.errors > 0 ? "error" : undefined}>
+              <span className="vsh-count" data-on={latest.errors > 0 ? "error" : undefined}>
                 <Led state="err" size={11} label={t(LED_LABEL_IDS.err)} />
-                <span className="mono vsh-strong">{n(sheet.errors)}</span>
-                <span>{t("sheet-errors", { n: sheet.errors })}</span>
+                <span className="mono vsh-strong">{n(latest.errors)}</span>
+                <span>{t("sheet-errors", { n: latest.errors })}</span>
               </span>
-              <span className="vsh-count" data-on={sheet.warnings > 0 ? "warning" : undefined}>
+              <span className="vsh-count" data-on={latest.warnings > 0 ? "warning" : undefined}>
                 <Led state="warn" size={11} label={t(LED_LABEL_IDS.warn)} />
-                <span className="mono vsh-strong">{n(sheet.warnings)}</span>
-                <span>{t("sheet-warnings", { n: sheet.warnings })}</span>
+                <span className="mono vsh-strong">{n(latest.warnings)}</span>
+                <span>{t("sheet-warnings", { n: latest.warnings })}</span>
               </span>
             </>
+          )}
+          {gaps !== null && (
+            <span className="vsh-count">
+              <Led state="info" size={11} label={t(LED_LABEL_IDS.info)} />
+              <span>{gaps}</span>
+            </span>
           )}
           {pending > 0 && (
             <span className="vsh-count">

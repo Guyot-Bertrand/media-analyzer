@@ -13,7 +13,7 @@
 // MP4 (UI.MP4.TREE.01) : racine `bmff`, `moov` ou segment d'initialisation d'une variante, pistes
 // « 1 · vidéo · avc1 · und » (track_ID dans la colonne d'identifiant, cadenas d'une piste chiffrée,
 // compteurs des messages) ; aucun nœud par fragment.
-import type { InterpView, PassState, RatioView, StructureNode } from "@contract";
+import type { InterpView, PassState, RatioView, StructureNode, UnjudgedRule } from "@contract";
 import { Fragment, useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { asFailure } from "../../api/errors";
 import { formatHex, formatPid } from "../../format/pid";
@@ -30,9 +30,10 @@ import { NBSP } from "../SegmentsView/format";
 import type { ManifestRef } from "@contract";
 import { syntaxJob } from "../SyntaxView/CheckStatus";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { type CheckView, checkOfJob, isJudged, noCountsId } from "../VideoSheet/check";
+import { type CheckView, checkOfJob, gapsOf, isJudged, noCountsId, uncountedFault } from "../VideoSheet/check";
 import { useSheetState } from "../VideoSheet/SheetProvider";
 import type { SheetState } from "../VideoSheet/useVideoSheet";
+import { gapsText } from "../VideoSheet/why";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
 import {
   dashCounts,
@@ -228,7 +229,7 @@ function videosUnder(node: StructureNode): (number | null)[] {
 /** Vidéo d'un nœud sans jugement connu : sa LED à la place du vert, et ce qui en est dit. */
 type Unchecked = { led: LedState; text: string } | null;
 
-type Mark = { led: LedState; id: string };
+type Mark = { led: LedState; id: string } | { led: LedState; said: string };
 
 const UNCHECKED = {
   off: { led: "off", id: "status-conformance-off" },
@@ -238,12 +239,20 @@ const UNCHECKED = {
   failed: { led: "off", id: "status-conformance-failed" },
 } as const satisfies Record<Exclude<PassState["type"], "done">, Mark>;
 
+/** Contrôle fini, mais des règles n'ont pas pu juger : leur nombre et la raison ; `null` : tout l'a été. */
+function gapsMark(gaps: readonly UnjudgedRule[], t: T): Mark | null {
+  const said = gapsText(gaps, t);
+  return said === null ? null : { led: "info", said };
+}
+
 /** Vidéo courante : sa fiche dit si le contrôle l'a jugée ; `null` : oui. */
-function currentMark(s: SheetState, job: CheckView): Mark | null {
+function currentMark(s: SheetState, job: CheckView, t: T): Mark | null {
   if (s.latest !== null) {
     const { pass } = s.latest;
     if (pass.type !== "done") return UNCHECKED[pass.type];
-    return isJudged(s.latest) ? null : { led: "off", id: noCountsId(s.latest) ?? "status-conformance-syntax" };
+    if (isJudged(s.latest)) return null;
+    const id = noCountsId(s.latest) ?? (uncountedFault(s.latest) === null ? null : "status-conformance-syntax");
+    return id === null ? gapsMark(gapsOf(s.latest), t) : { led: "off", id };
   }
   if (job.pass.type !== "done") return UNCHECKED[job.pass.type];
   if (s.error !== null) return { led: "off", id: "status-conformance-unread" };
@@ -252,10 +261,15 @@ function currentMark(s: SheetState, job: CheckView): Mark | null {
 }
 
 /**
- * Autre vidéo : sans sa fiche, seul l'avancement de la tâche est connu, jamais si elle a jugé quelque chose.
- * Une passe de syntaxe seule est la même tâche : la fiche courante la dit (`off`).
+ * Autre vidéo : l'état de son contrôle, rendu par le moteur (`checks`) ; `null` : jugée en entier. Sans lui, seul
+ * l'avancement de la tâche est connu, jamais si elle a jugé quelque chose. Une passe de syntaxe seule est la
+ * même tâche : la fiche courante la dit (`off`).
  */
-function otherMark(s: SheetState, job: CheckView): Mark {
+function otherMark(s: SheetState, video: number, job: CheckView, t: T): Mark | null {
+  const own = s.checks?.find((c) => c.video === video);
+  if (own !== undefined && (own.pass.type !== "done" || own.unjudged != null)) {
+    return own.pass.type === "done" ? gapsMark(own.unjudged ?? [], t) : UNCHECKED[own.pass.type];
+  }
   const { pass } = s.latest?.pass.type === "off" ? s.latest : job;
   return pass.type === "done" ? { led: "off", id: "tree-check-other" } : UNCHECKED[pass.type];
 }
@@ -270,10 +284,10 @@ function useUnchecked(): (row: TreeRow) => Unchecked {
     if (s === null || s.session === null || row.node?.state !== "ok") return null;
     const check = checkOfJob(job, settings);
     const marks = videosUnder(row.node)
-      .map((v) => (v === null ? UNCHECKED.off : v === s.video ? currentMark(s, check) : otherMark(s, check)))
+      .map((v) => (v === null ? UNCHECKED.off : v === s.video ? currentMark(s, check, t) : otherMark(s, v, check, t)))
       .filter((m) => m !== null);
-    const worst = marks.find((m) => m.led === "off") ?? marks[0];
-    return worst === undefined ? null : { led: worst.led, text: t("status-conformance", { state: t(worst.id) }) };
+    const worst = marks.find((m) => m.led === "off") ?? marks.find((m) => m.led === "info") ?? marks[0];
+    return worst === undefined ? null : { led: worst.led, text: t("status-conformance", { state: "said" in worst ? worst.said : t(worst.id) }) };
   };
 }
 

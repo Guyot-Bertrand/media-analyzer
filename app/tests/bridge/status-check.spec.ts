@@ -52,7 +52,7 @@ function cutOff(page: Page): Promise<string[]> {
 
 for (const end of ["cancelled", "failed"] as const) {
   test(`the status bar holds whole while the check runs and once it is ${end}`, async ({ app }) => {
-    covers("UI.CONF.STATUS.01");
+    covers("UI.CONF.STATUS.01", "VCONF.RUN.01");
     test.setTimeout(120_000);
     rewrite.failed = end === "failed";
     const { page } = app;
