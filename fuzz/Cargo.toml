@@ -1,6 +1,6 @@
 [package]
 name = "ma-fuzz"
-description = "Cibles cargo-fuzz des parseurs TS et ES, de la lecture des playlists HLS et de l'arbre des boîtes ISO BMFF, de l'analyseur TR 101 290 et des lecteurs de syntaxe vidéo (hors workspace, nightly)"
+description = "Cibles cargo-fuzz des parseurs TS et ES, de la lecture des playlists HLS et de l'arbre des boîtes ISO BMFF, de l'analyseur TR 101 290 des lecteurs de syntaxe vidéo et des règles de conformité (hors workspace, nightly)"
 edition = "2024"
 license = "GPL-3.0-or-later"
 version = "0.0.0"
@@ -13,6 +13,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 ma-bits = { path = "../crates/ma-bits" }
 ma-bmff = { path = "../crates/ma-bmff" }
+ma-conform = { path = "../crates/ma-conform" }
 ma-core = { path = "../crates/ma-core" }
 ma-es = { path = "../crates/ma-es" }
 ma-h264 = { path = "../crates/ma-h264" }
@@ -123,6 +124,13 @@ bench = false
 [[bin]]
 name = "es_syntax"
 path = "fuzz_targets/es_syntax.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "conform"
+path = "fuzz_targets/conform.rs"
 test = false
 doc = false
 bench = false

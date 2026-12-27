@@ -16,8 +16,12 @@
 use std::fmt::Debug;
 
 use ma_bits::{End, Fast, Fault, Faults, Rbsp, Rule, TreeRecorder, UnitTree, rbsp, rules};
-use ma_core::{Codec, ParamKind};
-use ma_es::{PocWalker, StoredParam};
+use ma_conform::{AuInput, Checker, Enabled, RULES, SubFamily, TrackContext, Wrapping};
+use ma_core::descriptors::{AvcDescriptor, HevcDescriptor, VideoDescriptors};
+use ma_core::facts::Sequence;
+use ma_core::hdr::DoviConfig;
+use ma_core::{Codec, ParamKind, RapKind};
+use ma_es::{ContainerHdr, PocWalker, RapClass, StoredParam};
 
 /// Lecteur d'une norme : contexte et lecture d'une unité dans les deux modes.
 pub trait Reader: PartialEq + Debug + Sized {
@@ -452,6 +456,170 @@ pub fn run_syntax(data: &[u8]) {
     }
 }
 
+/// AU jugées au plus par entrée de `conform` : assez pour les fenêtres des règles de sortie.
+const CONFORM_AUS: usize = 256;
+/// Octets de réglage d'une entrée de `conform`, avant le flux.
+pub const CONFORM_HEAD: usize = 4;
+
+/// Point d'entrée de la cible `conform` : les AU de l'entrée passent par `video_facts` et par le
+/// `Checker`, comme dans la passe.
+///
+/// Octets de tête : norme (bits 0 et 1), jeux d'amorce et jeux de l'entrée hors du flux (bits 2 et
+/// 3), enveloppe (bits 4 et 5), Dolby Vision du conteneur (bit 6), PMT qui change (bit 7) ; graine des
+/// temps, des pertes et des points d'accès ; deux octets des descripteurs. Invariants : aucune
+/// panique ; constats d'une règle connue, bornés par séquence ; rien n'est dit non jugé d'une séquence
+/// qui n'existe pas.
+pub fn run_conform(data: &[u8]) {
+    let Some((&[sel, seed, d0, d1], rest)) = data.split_first_chunk::<CONFORM_HEAD>() else {
+        return;
+    };
+    let codec = codec_of(sel);
+    let mut sets = Vec::new();
+    if sel & ES_SYNTAX_PRIMED != 0 {
+        sets.extend(stored_sets(codec, priming_es(codec)));
+    }
+    if sel & ES_SYNTAX_OWN_SETS != 0 {
+        sets.extend(stored_sets(codec, rest));
+    }
+    let params = as_stored(&sets);
+    let wrapping = match sel >> 4 & 3 {
+        0 | 3 => Wrapping::Ts,
+        1 => Wrapping::Other,
+        _ => Wrapping::Raw,
+    };
+    let dovi = DoviConfig::from_syntax(u16::from_be_bytes([d0, d1]), Some(d1));
+    let descriptors = descriptors(d0, d1, dovi);
+    let container = ContainerHdr {
+        dovi: (sel & 0x40 != 0).then_some(dovi),
+        ..ContainerHdr::default()
+    };
+    let ctx = TrackContext {
+        codec,
+        wrapping,
+        descriptors: (d0 != 0).then_some(&descriptors),
+        dovi: container.dovi,
+    };
+    let mut checker = Checker::new(&ctx, Enabled::default().with(SubFamily::Dvb, true));
+    checker.parameters(&params);
+
+    let mut framer = ma_es::framer(codec);
+    let mut aus = Vec::new();
+    framer.push(rest, &mut aus);
+    framer.finish(&mut aus);
+    let (mut out, mut sequences) = (Vec::new(), 0u32);
+    let mut chaos = u32::from(seed);
+    let mut dts = 0i64;
+    for (i, a) in aus.iter().take(CONFORM_AUS).enumerate() {
+        let span = usize::try_from(a.start)
+            .ok()
+            .zip(usize::try_from(a.end).ok());
+        let Some(bytes) = span.and_then(|(s, e)| rest.get(s..e)) else {
+            continue;
+        };
+        let decode_idx = u32::try_from(i).unwrap_or(u32::MAX);
+        // Suite congruente : une graine nulle donne un flux régulier, sans perte.
+        chaos = chaos.wrapping_mul(1_664_525);
+        let r = chaos >> 8;
+        dts = dts.wrapping_add(match r & 0x1F {
+            1 => i64::MAX / 3,
+            2 => -7_200,
+            3 => 0,
+            _ => 3_600,
+        });
+        let rap = match a.meta.rap {
+            RapClass::None => RapKind::None,
+            RapClass::Cra => RapKind::Cra,
+            RapClass::Bla => RapKind::Bla,
+            _ => RapKind::Idr,
+        };
+        if rap != RapKind::None || i == 0 {
+            if sel & 0x80 != 0 {
+                checker.descriptors((sequences % 2 == 0).then_some(&descriptors));
+            }
+            if let Some(facts) = ma_es::video_facts(codec, &params, bytes, &container) {
+                let seq = Sequence {
+                    index: sequences,
+                    first: decode_idx,
+                    last: decode_idx.saturating_add(u32::from(d1)),
+                };
+                checker.sequence(&seq, &facts, &mut out);
+                sequences += 1;
+            }
+        }
+        let discontinuity = r >> 5 & 0x1F == 1;
+        checker.access_unit(
+            &AuInput {
+                decode_idx,
+                bytes,
+                dts: (r >> 10 & 0x1F != 1).then_some(dts),
+                pts: (r >> 15 & 0x1F != 1).then_some(dts.wrapping_add(i64::from(r >> 20) * 3_600)),
+                rap,
+                random_access: (wrapping == Wrapping::Ts).then_some(rap != RapKind::None),
+                discontinuity,
+                new_time_base: r >> 20 & 0x1F == 1,
+            },
+            &mut out,
+        );
+        if discontinuity {
+            checker.parameters(&params);
+        }
+    }
+    checker.finish(&mut out);
+
+    // Un constat par séquence, règle, et fait ou outil : jamais un par image.
+    let bound = 8 * RULES.len() * (sequences.max(1) as usize);
+    assert!(
+        out.len() <= bound,
+        "{} constats pour {sequences}",
+        out.len()
+    );
+    for f in &out {
+        assert!(RULES.iter().any(|r| r.def.id == f.rule.def.id));
+        // Les paramètres sont ceux du message : son texte n'a pas de trou.
+        assert!(
+            f.params.iter().map(|(k, _)| k).eq(f.rule.def.params),
+            "{f:?}"
+        );
+    }
+    assert_eq!(checker.counts().len(), out.len());
+    for u in checker.unjudged() {
+        assert!(u.sequence < sequences.max(1), "{u:?}");
+    }
+}
+
+/// Descripteurs d'une PMT, d'après deux octets de l'entrée.
+fn descriptors(d0: u8, d1: u8, dovi: DoviConfig) -> VideoDescriptors {
+    let flag = |k: u8| d1 >> k & 1 != 0;
+    VideoDescriptors {
+        avc: (d0 & 1 != 0).then_some(AvcDescriptor {
+            profile_idc: d1,
+            constraints: d0,
+            level_idc: d1,
+            still_present: flag(0),
+            picture_24_hour: flag(1),
+            frame_packing_sei_not_present: flag(2),
+        }),
+        hevc: (d0 & 2 != 0).then_some(HevcDescriptor {
+            profile_space: 0,
+            tier: flag(0),
+            profile_idc: d1 >> 3,
+            compatibility: u32::from(d0) << 24,
+            progressive_source: flag(1),
+            interlaced_source: flag(2),
+            non_packed: flag(3),
+            frame_only: flag(4),
+            copied_44_bits: u64::from(d0),
+            level_idc: d1,
+            still_present: flag(5),
+            picture_24_hour: flag(6),
+            sub_pic_hrd_params_not_present: flag(7),
+            hdr_wcg_idc: d1 & 3,
+            temporal_ids: (d0 & 8 != 0).then_some((d1 & 7, d1 >> 3 & 7)),
+        }),
+        dovi: (d0 & 4 != 0).then_some(dovi),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -676,6 +844,24 @@ mod tests {
             run_syntax(&[sel]);
         }
         run_syntax(&[]);
+    }
+
+    #[test]
+    fn conformity_reads_primed_and_hostile_inputs() {
+        let slice = [0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x33, 0xFF];
+        for sel in 0..=u8::MAX {
+            for head in [[0, 0, 0], [7, 0xFF, 0x5A]] {
+                let mut data = vec![sel];
+                data.extend_from_slice(&head);
+                for _ in 0..3 {
+                    data.extend_from_slice(priming_es(codec_of(sel)));
+                    data.extend_from_slice(&slice);
+                }
+                run_conform(&data);
+            }
+            run_conform(&[sel, 1, 2, 3, 0, 0, 1, 0xFF, 0x00, 0x00, 0x01]);
+            run_conform(&[sel]);
+        }
     }
 
     #[test]

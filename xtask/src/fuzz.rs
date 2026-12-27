@@ -5,7 +5,8 @@
 //! corpus d'amorce (les 64 premiers Kio des fichiers du corpus généré, l'ES vidéo pour les cibles
 //! `es_*` vidéo, les ES audio de `ts_tracks` et `ts_ref` pour `es_audio`, les têtes des TS et
 //! des ES bruts du corpus pour `es_detect`, les unités des ES du corpus et des flux de conformité
-//! pour les cibles différentielles `syn_*`, le début des ES vidéo du corpus pour `es_syntax`, les
+//! pour les cibles différentielles `syn_*`, le début des ES vidéo du corpus pour `es_syntax` et
+//! `conform`, les
 //! playlists de test de `ma-hls` pour `hls_parse`, la tête des MP4, MOV et fragments du corpus
 //! pour `bmff_parse`),
 //! lance `cargo +nightly fuzz run` cible par cible, résume l'exécution et échoue si un artefact de
@@ -17,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Cibles du dossier `fuzz/fuzz_targets/` (un test vérifie la correspondance).
-pub const TARGETS: [&str; 16] = [
+pub const TARGETS: [&str; 17] = [
     "ts_scan",
     "ts_scan_events",
     "ts_index",
@@ -31,6 +32,7 @@ pub const TARGETS: [&str; 16] = [
     "syn_hevc",
     "syn_mpeg2",
     "es_syntax",
+    "conform",
     "hls_parse",
     "bmff_parse",
     "dash_parse",
@@ -436,6 +438,49 @@ fn is_raw_es_seed(target: &str, ext: &std::ffi::OsStr) -> bool {
     target == "es_detect" && ["h264", "hevc", "m2v", "bin"].iter().any(|e| ext == *e)
 }
 
+/// Octets de tête des amorces `conform` (`ma_fuzz::run_conform`), après la norme : TS sans
+/// descripteur ni perte ; puis descripteurs, Dolby Vision, pertes et PMT qui change.
+const CONFORM_HEADS: [(&str, [u8; 4]); 2] = [
+    ("plain", [0b1000, 0, 0, 0]),
+    ("rough", [0b1100_1000, 7, 0xFF, 0x5A]),
+];
+
+/// Amorces de `conform` : l'ES vidéo de chaque TS du corpus dont le nom dit la norme (jeux, SEI HDR,
+/// fautes de conformité), sous chaque tête de [`CONFORM_HEADS`].
+fn seed_conform(corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(corpus)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "ts"))
+        .collect();
+    files.sort();
+    let mut n = 0;
+    for p in files {
+        let name = p.file_stem().unwrap_or_default().to_string_lossy();
+        let sources = ["es_h264", "es_hevc", "es_mpeg2"].into_iter().zip(0u8..);
+        let Some((format, codec)) = sources
+            .filter_map(|(t, codec)| Some((es_source(t)?, codec)))
+            .find_map(|((format, prefix), codec)| {
+                name.starts_with(prefix).then_some((format, codec))
+            })
+        else {
+            continue;
+        };
+        let Some(es) = ffmpeg_extract(&p, "0:v:0", format, &["-frames:v", "40"]) else {
+            continue;
+        };
+        for (tag, mut head) in CONFORM_HEADS {
+            head[0] |= codec;
+            let seed = [&head[..], &es[..es.len().min(SEED_BYTES - head.len())]].concat();
+            write_seed(dest, &format!("{name}-{tag}"), &seed)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
 /// Amorces de `target` dans `dest` ; renvoie le nombre de fichiers écrits. Un corpus absent donne
 /// zéro amorce (avertissement), pas une erreur.
 fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
@@ -445,6 +490,9 @@ fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
     }
     if target == "es_syntax" {
         return seed_es_syntax(corpus, dest);
+    }
+    if target == "conform" {
+        return seed_conform(corpus, dest);
     }
     if target == "hls_parse" {
         return seed_hls(&crate::repo_root().join(HLS_FIXTURES), dest);
@@ -847,7 +895,7 @@ mod tests {
         let mut listed: Vec<String> = TARGETS.iter().map(|t| (*t).to_owned()).collect();
         listed.sort();
         assert_eq!(listed, on_disk);
-        assert_eq!(TARGETS.len(), 16);
+        assert_eq!(TARGETS.len(), 17);
     }
 
     /// Jeux d'amorce des cibles `syn_*` (`fuzz/priming/`, inclus par `fuzz/src/lib.rs`) : des
@@ -979,6 +1027,23 @@ mod tests {
         assert_eq!(mpeg2.len(), SEED_BYTES);
         assert_eq!(mpeg2[0], ES_SYNTAX_SELECTOR | 2);
         assert_eq!(ES_SYNTAX_SELECTOR, 0b1100);
+    }
+
+    #[test]
+    fn conform_is_seeded_from_the_corpus_ts() {
+        let corpus = crate::corpus::corpus_dir(None);
+        let tmp = std::env::temp_dir().join(format!("ma-xtask-conf-{}", std::process::id()));
+        let (one, dest) = (tmp.join("c"), tmp.join("d"));
+        std::fs::create_dir_all(&one).unwrap();
+        for f in ["hevc_hdr10.ts", "ts_ref.ts"] {
+            std::os::unix::fs::symlink(corpus.join(f), one.join(f)).unwrap();
+        }
+        let n = seed("conform", &one, &dest).unwrap();
+        let rough = std::fs::read(dest.join("hevc_hdr10-rough")).unwrap();
+        std::fs::remove_dir_all(&tmp).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(rough[..4], [0b1100_1001, 7, 0xFF, 0x5A]);
+        assert!(rough[4..].starts_with(&[0, 0]) && rough.len() <= SEED_BYTES);
     }
 
     #[test]
