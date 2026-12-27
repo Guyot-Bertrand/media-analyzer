@@ -1201,7 +1201,7 @@ pub(crate) fn open_representation(
     let resolver: Arc<dyn Resolver> = Arc::new(WholeFileResolver {
         inner: Arc::clone(&input.resolver),
         files,
-        cancel: Arc::clone(&input.cancel),
+        cancel: Arc::clone(&input.cancel) as _,
     });
     let count = plan.segments.len() as u64;
     let built = SegmentedSource::build_with_inits(

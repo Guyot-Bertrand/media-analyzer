@@ -9,6 +9,7 @@
 use std::io;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use ma_core::{AuReadError, AuSource, Codec, FrameEntry, PtsOrder};
 use ma_es::ContainerHdr;
@@ -114,6 +115,15 @@ impl BmffAuSource {
         self.health.revalidate(self.io.source())
     }
 
+    /// [`Self::check_file`] qu'on peut arrêter : `stop` levé, une source distante n'attend plus la
+    /// réponse.
+    ///
+    /// # Errors
+    /// Celles de [`Self::check_file`] ; `Cancelled`.
+    pub fn check_file_until(&self, stop: &AtomicBool) -> Result<(), IoError> {
+        self.health.revalidate_until(self.io.source(), stop)
+    }
+
     /// AU de l'échantillon `s` (détail déjà lu), comme `read_au` ; rend la plage de `buf`
     /// occupée par les jeux insérés.
     ///
@@ -160,10 +170,10 @@ impl BmffAuSource {
     }
 
     /// Octets bruts de l'échantillon par `reader` (lecteur des passes de fond), même contrôle de
-    /// l'état du fichier ; puis conversion.
+    /// l'état du fichier (`stop` l'arrête) ; puis conversion.
     pub(crate) fn read_background(
         &self,
-        reader: &dyn ReadAt,
+        (reader, stop): (&dyn ReadAt, &AtomicBool),
         s: &BmffSample,
         buf: &mut Vec<u8>,
     ) -> Result<Option<Range<usize>>, IoError> {
@@ -172,7 +182,7 @@ impl BmffAuSource {
         self.check_sample(s)?;
         let mut raw = vec![0u8; sample_bytes(s)?];
         read_full(reader, s.offset, &mut raw).or_else(|e| {
-            self.check_file()?;
+            self.check_file_until(stop)?;
             self.check_sample(s)?;
             Err(e)
         })?;

@@ -41,6 +41,8 @@ struct Counted {
     reads: Mutex<Vec<(u64, usize)>>,
     /// Durée d'une lecture, en millisecondes.
     delay: AtomicU64,
+    /// Durée ajoutée par Mio demandé, en millisecondes : partage réseau lent.
+    per_mib: AtomicU64,
 }
 
 impl ReadAt for Counted {
@@ -50,7 +52,10 @@ impl ReadAt for Counted {
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
         self.reads.lock().unwrap().push((offset, buf.len()));
-        std::thread::sleep(Duration::from_millis(self.delay.load(Ordering::SeqCst)));
+        let size = self.per_mib.load(Ordering::SeqCst) * buf.len() as u64 / (1 << 20);
+        std::thread::sleep(Duration::from_millis(
+            self.delay.load(Ordering::SeqCst) + size,
+        ));
         let from = usize::try_from(offset).unwrap().min(self.data.len());
         let n = buf.len().min(self.data.len() - from);
         buf[..n].copy_from_slice(&self.data[from..from + n]);
@@ -84,6 +89,7 @@ fn open_counted(data: Vec<u8>) -> (Arc<Counted>, Box<dyn MediaFile>) {
         data,
         reads: Mutex::default(),
         delay: AtomicU64::new(0),
+        per_mib: AtomicU64::new(0),
     });
     let reader = BmffReader {
         syntax: Launch::OnDemand,
@@ -551,6 +557,136 @@ fn cancel_mid_sample() {
     let reads = src.reads.lock().unwrap();
     let read: usize = reads[before..].iter().map(|r| r.1).sum();
     assert!(read < big / 2, "{read} octets lus");
+}
+
+/// Annulation pendant la relecture d'un échantillon de 24 Mio pour les faits de la 1re séquence : la
+/// lecture ne va pas au bout.
+#[covers("VCONF.RUN.02")]
+#[test]
+fn cancel_while_reading_the_facts() {
+    let (entry, mut samples) = avc(es_samples(&clean_es(1, 3), Codec::H264, 4, TICKS));
+    let big = 24 << 20;
+    let mut filler = u32::try_from(big).unwrap().to_be_bytes().to_vec();
+    filler.push(12);
+    filler.resize(4 + big, 0xFF);
+    samples[0].data.extend(filler);
+    let (src, m) = open_counted(mp4(vec![track(1, vec![entry], samples)]));
+    let sa = analysis(m.as_ref());
+    src.reads.lock().unwrap().clear();
+    src.per_mib.store(60, Ordering::SeqCst);
+    sa.check_with(all_families()).unwrap();
+    // 1re lecture : l'image ; 2e, du même octet : les faits.
+    let again = || {
+        let reads = src.reads.lock().unwrap();
+        let first = reads.first().map(|r| r.0);
+        reads.iter().filter(|r| Some(r.0) == first).count() > 1
+    };
+    let t0 = Instant::now();
+    while !again() {
+        assert!(t0.elapsed() < WAIT, "{:?}", sa.check_state(1));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    cancelled_quickly(&sa);
+}
+
+/// Le contrôle en cours, annulé, s'arrête en moins de 500 ms.
+fn cancelled_quickly(sa: &SyntaxAnalysis) {
+    let t0 = Instant::now();
+    sa.cancel();
+    assert_eq!(sa.wait(Duration::from_secs(30)), Some(RunStatus::Cancelled));
+    let took = t0.elapsed();
+    assert!(took < Duration::from_millis(500), "{took:?}");
+}
+
+/// MP4 en HTTP dont le serveur ne répond plus : l'annulation n'attend pas la requête en cours.
+#[covers("VCONF.RUN.02")]
+#[test]
+fn cancel_interrupts_the_request() {
+    let path = corpus_file("conf_level");
+    let name = format!("/{}", path.file_name().unwrap().to_str().unwrap());
+    let server = TestServer::start(path.parent().unwrap().to_owned());
+    let client = Arc::new(HttpClient::new(HttpConfig::default()).unwrap());
+    let resolver: Arc<dyn Resolver> = Arc::new(NetResolver::remote(
+        client,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(FsResolver),
+    ));
+    let media = Registry::mvp_opts(OpenOptions {
+        syntax: Launch::OnDemand,
+        ..OpenOptions::default()
+    })
+    .open(
+        Location::Url(server.url(&name)),
+        resolver,
+        &Arc::new(Workspace::temporary().unwrap()),
+        StoreOptions::default(),
+    )
+    .unwrap();
+    wait_index(media.as_ref());
+    server.fault(&name, Fault::Stall);
+    let before = server.requests().len();
+    let sa = analysis(media.as_ref());
+    sa.check_with(all_families()).unwrap();
+    wait_request(&server, before);
+    cancelled_quickly(&sa);
+}
+
+fn wait_request(server: &TestServer, before: usize) {
+    let t0 = Instant::now();
+    while server.requests().len() == before {
+        assert!(t0.elapsed() < WAIT, "aucune requête");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Segment retenu par le serveur : l'annulation ne l'attend pas, et une nouvelle passe le lit.
+#[covers("VCONF.RUN.02")]
+#[test]
+fn cancel_interrupts_a_segment() {
+    for spec in [
+        HlsSpec::fmp4("hls_cmaf", 1, 4),
+        HlsSpec::new("ts_ref", 1, 4),
+    ] {
+        let env = fixture(&spec);
+        let m = env.media.as_ref();
+        evict(&env.ws, m);
+        let path = env.fx.as_ref().unwrap().segment(0, 0);
+        env.server.fault(&path, Fault::Stall);
+        let before = env.server.requests().len();
+        let sa = analysis(m);
+        sa.check_with(all_families()).unwrap();
+        wait_request(&env.server, before);
+        cancelled_quickly(&sa);
+        env.server.clear_faults(&path);
+        checked(m);
+    }
+}
+
+/// Fichier réécrit, à la même taille, entre l'index et la passe : elle échoue et le dit, que son
+/// nouveau contenu se lise encore ou non.
+#[covers("VCONF.RUN.02")]
+#[test]
+fn rewritten_file_fails_the_pass() {
+    let clean = mp4(vec![{
+        let (entry, samples) = avc(es_samples(&clean_es(8, 10), Codec::H264, 4, TICKS));
+        track(1, vec![entry], samples)
+    }]);
+    let mdat = clean.windows(4).position(|w| w == b"mdat").unwrap() + 4;
+    let mut unreadable = clean.clone();
+    unreadable[mdat..].fill(0xFF);
+    for (case, bytes) in [("illisible", unreadable), ("lisible", clean.clone())] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("f.mp4");
+        std::fs::write(&path, &clean).unwrap();
+        let m = open_path(&path);
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&path, &bytes).unwrap();
+        let sa = analysis(m.as_ref());
+        sa.check_with(all_families()).unwrap();
+        assert_eq!(sa.wait(WAIT), Some(RunStatus::Failed), "{case}");
+        let why = format!("{:?}", sa.failure());
+        assert!(why.contains("Modified"), "{case} : {why}");
+    }
 }
 
 // ------------------------------------------------------------------ variantes HLS

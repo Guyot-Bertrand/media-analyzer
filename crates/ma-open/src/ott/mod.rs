@@ -47,7 +47,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use ma_io::{IoError, NetErrorKind, Source};
+use ma_io::{Cancel, EitherCancel, IoError, NetErrorKind, Source};
 use ma_net::{HttpClient, HttpSource, MAX_UNRANGED_BYTES};
 use url::Url;
 
@@ -137,6 +137,8 @@ pub const SEGMENT_BOUNDS: &str = "ott-segment-bounds";
 pub struct NetResolver {
     client: Arc<HttpClient>,
     cancel: Arc<AtomicBool>,
+    /// Observé par les requêtes : `cancel`, ou lui et l'arrêt de [`Resolver::stoppable`].
+    stop: Arc<dyn Cancel>,
     /// Fichiers ([`Location::File`] et `file://`) : [`crate::FsResolver`], ou celui des tests.
     files: Arc<dyn Resolver>,
     /// Le manifeste de la session est local (fichier, partage monté) : fichiers permis.
@@ -154,6 +156,7 @@ impl NetResolver {
     ) -> NetResolver {
         NetResolver {
             client,
+            stop: Arc::clone(&cancel) as _,
             cancel,
             files,
             local_files: true,
@@ -170,6 +173,7 @@ impl NetResolver {
     ) -> NetResolver {
         NetResolver {
             client,
+            stop: Arc::clone(&cancel) as _,
             cancel,
             files,
             local_files: false,
@@ -230,6 +234,16 @@ impl NetResolver {
 }
 
 impl Resolver for NetResolver {
+    fn stoppable(&self, stop: Arc<dyn Cancel>) -> Option<Arc<dyn Resolver>> {
+        Some(Arc::new(NetResolver {
+            client: Arc::clone(&self.client),
+            cancel: Arc::clone(&self.cancel),
+            stop: Arc::new(EitherCancel(Arc::clone(&self.stop), stop)),
+            files: Arc::clone(&self.files),
+            local_files: self.local_files,
+        }))
+    }
+
     fn allows_local_files(&self) -> bool {
         self.local_files
     }
@@ -243,11 +257,11 @@ impl Resolver for NetResolver {
             Target::Http(url) => url,
         };
         let absent = |k: &NetErrorKind| matches!(k, NetErrorKind::Status(404 | 410));
-        match self.client.head(url, &self.cancel) {
+        match self.client.head(url, &self.stop) {
             Ok(_) => Ok(true),
             Err(e) if absent(&e.kind) => Ok(false),
             Err(e) if matches!(e.kind, NetErrorKind::Status(400 | 403 | 405 | 501)) => {
-                match self.client.get_range_or_whole(url, 0..1, 1, &self.cancel) {
+                match self.client.get_range_or_whole(url, 0..1, 1, &self.stop) {
                     Ok(_) => Ok(true),
                     Err(e) if e.kind == NetErrorKind::TooLarge => Ok(true),
                     Err(e) if absent(&e.kind) => Ok(false),
@@ -266,10 +280,10 @@ impl Resolver for NetResolver {
             Target::File(f) => return self.files.probe_size(&f),
             Target::Http(url) => url,
         };
-        match self.client.head(url, &self.cancel) {
+        match self.client.head(url, &self.stop) {
             Ok(meta) => Ok(meta.len),
             Err(e) if matches!(e.kind, NetErrorKind::Status(400 | 403 | 405 | 501)) => {
-                match self.client.get_range_or_whole(url, 0..1, 1, &self.cancel) {
+                match self.client.get_range_or_whole(url, 0..1, 1, &self.stop) {
                     Ok(_) => Ok(None),
                     Err(e) if e.kind == NetErrorKind::TooLarge => Ok(None),
                     Err(e) => Err(e.into()),
@@ -297,7 +311,7 @@ impl Resolver for NetResolver {
             Target::File(f) => return self.files.read_if(&f, max, want),
             Target::Http(url) => url,
         };
-        let (meta, bytes, whole) = self.client.get_if(url, max, want, &self.cancel)?;
+        let (meta, bytes, whole) = self.client.get_if(url, max, want, &self.stop)?;
         Ok(ReadIf {
             bytes,
             whole,
@@ -320,13 +334,13 @@ impl Resolver for NetResolver {
         }
         let (meta, body, whole) = if range.end <= MAX_UNRANGED_BYTES {
             self.client
-                .get_range_or_prefix_meta(url, range.clone(), &self.cancel)?
+                .get_range_or_prefix_meta(url, range.clone(), &self.stop)?
         } else {
             self.client.get_range_or_whole_meta(
                 url,
                 range.clone(),
                 MAX_UNRANGED_BYTES,
-                &self.cancel,
+                &self.stop,
             )?
         };
         if !whole {
@@ -363,7 +377,7 @@ impl Resolver for NetResolver {
         }
         let (body, whole) =
             self.client
-                .get_range_or_whole(url, range, MAX_UNRANGED_BYTES, &self.cancel)?;
+                .get_range_or_whole(url, range, MAX_UNRANGED_BYTES, &self.stop)?;
         Ok(if whole {
             RangeBody::Whole(body)
         } else {
@@ -375,7 +389,7 @@ impl Resolver for NetResolver {
     fn read_capped(&self, loc: &Location, max: u64) -> Result<Vec<u8>, IoError> {
         match self.target(loc)? {
             Target::File(f) => self.files.read_capped(&f, max),
-            Target::Http(url) => Ok(self.client.get(url, None, max, &self.cancel)?),
+            Target::Http(url) => Ok(self.client.get(url, None, max, &self.stop)?),
         }
     }
 
@@ -413,7 +427,7 @@ impl Resolver for NetResolver {
             });
         }
         let body = if whole && range.start == 0 {
-            self.client.get(url, None, len, &self.cancel)?
+            self.client.get(url, None, len, &self.stop)?
         } else {
             // Serveur qui ignore `Range` (réponse `200`) : la ressource entière arrive dans la
             // même requête, la plage en est extraite. Un corps coupé ou un `Content-Range`
@@ -422,7 +436,7 @@ impl Resolver for NetResolver {
                 url,
                 range.clone(),
                 MAX_UNRANGED_BYTES,
-                &self.cancel,
+                &self.stop,
             )?;
             if whole_body {
                 let start = usize::try_from(range.start).unwrap_or(usize::MAX);

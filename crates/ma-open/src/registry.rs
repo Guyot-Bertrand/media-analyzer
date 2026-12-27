@@ -16,7 +16,7 @@ use std::sync::atomic::AtomicBool;
 
 use ma_core::{Alignment, AuSource, Codec, FrameEntry, Progress};
 use ma_es::ParamSet;
-use ma_io::{FileSource, HeadError, IoError, PROBE_BYTES, ReadAt, Source, read_head};
+use ma_io::{Cancel, FileSource, HeadError, IoError, PROBE_BYTES, ReadAt, Source, read_head};
 use ma_store::{SegCache, Store, StoreError, StoreOptions, Workspace};
 use ma_tr101290::{AnalysisOptions, AnalyzeError, Launch, TrConfigError, TransportAnalysis};
 use ma_ts::{PacketFormat, TsStructure, detect_format};
@@ -160,6 +160,13 @@ pub trait Resolver: Send + Sync {
     /// distant, [`crate::ott::NetResolver::remote`]). Défaut `true`.
     fn allows_local_files(&self) -> bool {
         true
+    }
+
+    /// Le même résolveur, dont les requêtes s'arrêtent aussi quand `stop` est levé. Défaut `None` :
+    /// ses lectures vont au bout.
+    fn stoppable(&self, stop: Arc<dyn Cancel>) -> Option<Arc<dyn Resolver>> {
+        let _ = stop;
+        None
     }
 
     /// Lit les octets `range` de `loc`, ressource dont la taille est déjà connue (`whole` : la

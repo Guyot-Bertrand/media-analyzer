@@ -40,6 +40,13 @@ pub(crate) struct Direct {
 }
 
 impl Direct {
+    fn counted(&self, read: Result<usize, IoError>) -> Result<usize, IoError> {
+        self.syscalls.fetch_add(1, Ordering::Relaxed);
+        self.bytes
+            .fetch_add(read.as_ref().map_or(0, |n| *n as u64), Ordering::Relaxed);
+        read
+    }
+
     pub(crate) fn stats(&self) -> IoStats {
         IoStats {
             syscalls: self.syscalls.load(Ordering::Relaxed),
@@ -55,10 +62,16 @@ impl ReadAt for Direct {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
-        self.syscalls.fetch_add(1, Ordering::Relaxed);
-        let n = self.io.source().read_at(offset, buf)?;
-        self.bytes.fetch_add(n as u64, Ordering::Relaxed);
-        Ok(n)
+        self.counted(self.io.source().read_at(offset, buf))
+    }
+
+    fn read_until(
+        &self,
+        offset: u64,
+        buf: &mut [u8],
+        stop: &Arc<AtomicBool>,
+    ) -> Result<usize, IoError> {
+        self.counted(self.io.source().read_until(offset, buf, stop))
     }
 
     fn resume_point(&self, failed_offset: u64) -> Option<u64> {

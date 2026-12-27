@@ -64,7 +64,7 @@ use ma_io::{IoError, IoStats, ReadAt};
 use ma_store::{ParamSetRow, ParamSetsFor, ReadLane, Store, StoreError};
 use ma_ts::{AuInfo, MAX_AU_BYTES, TsAuSource, io_read_error, store_read_error};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
@@ -916,9 +916,11 @@ impl SyntaxAccess {
         placed: &Placed,
         buf: &mut Vec<u8>,
     ) -> Result<Option<std::ops::Range<usize>>, AuReadError> {
+        let never = AtomicBool::new(false);
+        let stop = self.pass.as_ref().map_or(&never, |p| p.stop());
         match (&self.source, placed) {
             (Source::Bmff(s), Placed::Bmff(sample)) => s
-                .read_background(reader, sample, buf)
+                .read_background((reader, stop), sample, buf)
                 .map_err(|e| self.unread(e, (sample.offset, sample.end()))),
             (Source::Ts(s), Placed::Ts(au)) => {
                 s.check_au(au).map_err(io_read_error)?;
@@ -926,7 +928,7 @@ impl SyntaxAccess {
                     .read_es(reader, s.pid(), au, buf)
                     .or_else(|e| {
                         buf.clear();
-                        s.check_file()?;
+                        s.check_file_until(stop)?;
                         s.check_au(au)?;
                         Err(e)
                     })
@@ -944,7 +946,7 @@ impl SyntaxAccess {
                 read_full(reader, au.start, buf)
                     .or_else(|e| {
                         buf.clear();
-                        s.check_file()?;
+                        s.check_file_until(stop)?;
                         s.check_au(au)?;
                         Err(e)
                     })

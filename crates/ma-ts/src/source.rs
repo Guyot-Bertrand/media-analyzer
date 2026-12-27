@@ -30,6 +30,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use ma_core::{AuReadError, AuSource, Codec, FrameEntry};
 use ma_io::{BlockCache, IoError, IoStats, NetErrorKind, Source, SourceHealth};
@@ -294,6 +295,15 @@ impl TsAuSource {
     /// `Modified`, ou l'erreur du système (métadonnées illisibles).
     pub fn check_file(&self) -> Result<(), IoError> {
         self.revalidate()
+    }
+
+    /// [`Self::check_file`] qu'on peut arrêter : `stop` levé, une source distante n'attend plus la
+    /// réponse.
+    ///
+    /// # Errors
+    /// Celles de [`Self::check_file`] ; `Cancelled`.
+    pub fn check_file_until(&self, stop: &AtomicBool) -> Result<(), IoError> {
+        self.health.revalidate_until(self.io.source(), stop)
     }
 
     /// Octets de l'entrée dont `au` est le détail (lu par l'appelant, [`TsAuSource::au_info`]),

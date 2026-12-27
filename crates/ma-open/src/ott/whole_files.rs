@@ -4,11 +4,10 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
-use ma_io::{IoError, NetErrorKind, Source};
+use ma_io::{Cancel, EitherCancel, IoError, NetErrorKind, Source};
 use ma_store::SegCache;
 use url::Url;
 
@@ -110,8 +109,8 @@ impl WholeFiles {
     /// en sort (rien n'est alors alloué), si le cache est illisible ou si `cancel` est levé (vu
     /// tous les `READ_CHUNK` octets).
     #[must_use]
-    pub fn read(&self, url: &Url, range: Range<u64>, cancel: &AtomicBool) -> Option<Vec<u8>> {
-        if cancel.load(Ordering::SeqCst) {
+    pub fn read(&self, url: &Url, range: Range<u64>, cancel: &dyn Cancel) -> Option<Vec<u8>> {
+        if cancel.is_cancelled() {
             return None;
         }
         if let Some(b) = self.in_memory(url) {
@@ -125,7 +124,7 @@ impl WholeFiles {
         let mut buf = vec![0; n];
         let mut at = range.start;
         for chunk in buf.chunks_mut(READ_CHUNK) {
-            if cancel.load(Ordering::SeqCst) {
+            if cancel.is_cancelled() {
                 return None;
             }
             match self.cache.read_at(key, at, chunk) {
@@ -138,7 +137,7 @@ impl WholeFiles {
 
     /// Garde le corps entier `bytes` de `url`, sur disque ou, si le cache le refuse, en mémoire
     /// (voir le type). `cancel` est vu pendant l'écriture : levé, rien n'est gardé.
-    pub fn put(&self, url: &Url, bytes: &[u8], cancel: &AtomicBool) {
+    pub fn put(&self, url: &Url, bytes: &[u8], cancel: &dyn Cancel) {
         let len = bytes.len() as u64;
         let key = {
             let mut files = lock(&self.files);
@@ -157,7 +156,7 @@ impl WholeFiles {
                 }
             }
         };
-        let go_on = || !cancel.load(Ordering::SeqCst);
+        let go_on = || !cancel.is_cancelled();
         let kept = key.is_some_and(|k| self.cache.put_while(k, bytes, &go_on).is_ok());
         let mut refused = lock(&self.refused);
         if kept {
@@ -185,7 +184,7 @@ impl WholeFiles {
         &self,
         url: &Url,
         range: &Range<u64>,
-        cancel: &AtomicBool,
+        cancel: &dyn Cancel,
     ) -> Option<Vec<u8>> {
         let size = self.size(url)?;
         self.read(url, range.start.min(size)..range.end.min(size), cancel)
@@ -203,7 +202,7 @@ impl WholeFiles {
         url: &Url,
         range: &Range<u64>,
         inner: &dyn Resolver,
-        cancel: &AtomicBool,
+        cancel: &dyn Cancel,
     ) -> Result<RangeBody, IoError> {
         let failed = |kind| IoError::Net {
             kind,
@@ -228,7 +227,7 @@ impl WholeFiles {
         if let Some(b) = self.clipped(url, range, cancel) {
             return Ok(RangeBody::Range(b));
         }
-        if cancel.load(Ordering::SeqCst) {
+        if cancel.is_cancelled() {
             return Err(failed(NetErrorKind::Cancelled));
         }
         if *state == Served::TooLarge {
@@ -253,7 +252,7 @@ impl WholeFiles {
         url: &Url,
         range: &Range<u64>,
         inner: &dyn Resolver,
-        cancel: &AtomicBool,
+        cancel: &dyn Cancel,
     ) -> Result<Vec<u8>, IoError> {
         let truncated = |actual_len| IoError::Truncated {
             expected_len: range.end,
@@ -276,14 +275,14 @@ impl WholeFiles {
 
 /// Verrou de `m`, attendu par tranches de [`WAIT`] tant que `cancel` n'est pas levé (celui qui le
 /// tient lit peut-être un fichier entier).
-fn wait_lock<'a, T>(m: &'a Mutex<T>, cancel: &AtomicBool) -> Option<MutexGuard<'a, T>> {
+fn wait_lock<'a, T>(m: &'a Mutex<T>, cancel: &dyn Cancel) -> Option<MutexGuard<'a, T>> {
     loop {
         match m.try_lock() {
             Ok(g) => return Some(g),
             Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
             Err(TryLockError::WouldBlock) => {}
         }
-        if cancel.load(Ordering::SeqCst) {
+        if cancel.is_cancelled() {
             return None;
         }
         std::thread::sleep(WAIT);
@@ -296,10 +295,18 @@ fn wait_lock<'a, T>(m: &'a Mutex<T>, cancel: &AtomicBool) -> Option<MutexGuard<'
 pub(crate) struct WholeFileResolver {
     pub(crate) inner: Arc<dyn Resolver>,
     pub(crate) files: Arc<WholeFiles>,
-    pub(crate) cancel: Arc<AtomicBool>,
+    pub(crate) cancel: Arc<dyn Cancel>,
 }
 
 impl Resolver for WholeFileResolver {
+    fn stoppable(&self, stop: Arc<dyn Cancel>) -> Option<Arc<dyn Resolver>> {
+        Some(Arc::new(WholeFileResolver {
+            inner: self.inner.stoppable(Arc::clone(&stop))?,
+            files: Arc::clone(&self.files),
+            cancel: Arc::new(EitherCancel(Arc::clone(&self.cancel), stop)),
+        }))
+    }
+
     fn open(&self, loc: &Location) -> Result<Source, IoError> {
         self.inner.open(loc)
     }
@@ -354,6 +361,8 @@ impl Resolver for WholeFileResolver {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use ma_store::Workspace;
 
     use super::*;

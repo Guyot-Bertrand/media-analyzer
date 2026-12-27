@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use ma_io::{IoError, Locality, NetErrorKind, ReadAt, SourceImpl};
+use ma_io::{Cancel, EitherCancel, IoError, Locality, NetErrorKind, ReadAt, SourceImpl};
 use url::Url;
 
 use crate::client::{HttpClient, HttpMeta, MAX_UNRANGED_BYTES, NetError};
@@ -238,6 +238,21 @@ impl ReadAt for HttpSource {
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+        self.read(offset, buf, &self.cancel)
+    }
+
+    fn read_until(
+        &self,
+        offset: u64,
+        buf: &mut [u8],
+        stop: &Arc<AtomicBool>,
+    ) -> Result<usize, IoError> {
+        self.read(offset, buf, &EitherCancel(&self.cancel, stop))
+    }
+}
+
+impl HttpSource {
+    fn read(&self, offset: u64, buf: &mut [u8], cancel: &dyn Cancel) -> Result<usize, IoError> {
         if offset >= self.len || buf.is_empty() {
             return Ok(0);
         }
@@ -252,7 +267,7 @@ impl ReadAt for HttpSource {
             Mode::Ranged { .. } => {
                 let body = self
                     .client
-                    .get(&self.url, Some(offset..offset + n), n, &self.cancel)?;
+                    .get(&self.url, Some(offset..offset + n), n, cancel)?;
                 if body.len() < n_usize {
                     return Err(IoError::Truncated {
                         expected_len: self.len,
@@ -264,10 +279,8 @@ impl ReadAt for HttpSource {
             }
         }
     }
-}
 
-impl SourceImpl for HttpSource {
-    fn check_unchanged(&self) -> Result<(), IoError> {
+    fn unchanged(&self, cancel: &dyn Cancel) -> Result<(), IoError> {
         let Mode::Ranged {
             etag,
             last_modified,
@@ -276,13 +289,13 @@ impl SourceImpl for HttpSource {
             // La copie en mémoire ne change pas.
             return Ok(());
         };
-        let now = match self.client.head(&self.url, &self.cancel) {
+        let now = match self.client.head(&self.url, cancel) {
             Ok(m) => m,
             // `HEAD` refusé : longueur et validateurs relus sur un `GET` du 1er octet.
             Err(e) if head_refused(&e) => {
                 let (mut m, _, _) =
                     self.client
-                        .get_range_or_whole_meta(&self.url, 0..1, 1, &self.cancel)?;
+                        .get_range_or_whole_meta(&self.url, 0..1, 1, cancel)?;
                 m.len = m.total;
                 m
             }
@@ -303,6 +316,16 @@ impl SourceImpl for HttpSource {
             return Err(IoError::Modified);
         }
         Ok(())
+    }
+}
+
+impl SourceImpl for HttpSource {
+    fn check_unchanged(&self) -> Result<(), IoError> {
+        self.unchanged(&self.cancel)
+    }
+
+    fn check_unchanged_until(&self, stop: &AtomicBool) -> Result<(), IoError> {
+        self.unchanged(&EitherCancel(&self.cancel, stop))
     }
 
     fn locality(&self) -> Locality {

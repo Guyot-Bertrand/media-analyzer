@@ -1218,6 +1218,15 @@ impl ReadAt for Direct {
         self.0.source().read_at(offset, buf)
     }
 
+    fn read_until(
+        &self,
+        offset: u64,
+        buf: &mut [u8],
+        stop: &Arc<AtomicBool>,
+    ) -> Result<usize, IoError> {
+        self.0.source().read_until(offset, buf, stop)
+    }
+
     fn resume_point(&self, failed_offset: u64) -> Option<u64> {
         self.0.source().resume_point(failed_offset)
     }
@@ -1282,6 +1291,15 @@ impl EsAuSource {
     /// `Modified`, ou l'erreur du système.
     pub fn check_file(&self) -> Result<(), IoError> {
         self.revalidate()
+    }
+
+    /// [`Self::check_file`] qu'on peut arrêter : `stop` levé, une source distante n'attend plus la
+    /// réponse.
+    ///
+    /// # Errors
+    /// Celles de [`Self::check_file`] ; `Cancelled`.
+    pub fn check_file_until(&self, stop: &AtomicBool) -> Result<(), IoError> {
+        self.health.revalidate_until(self.io.source(), stop)
     }
 
     fn revalidate(&self) -> Result<(), IoError> {

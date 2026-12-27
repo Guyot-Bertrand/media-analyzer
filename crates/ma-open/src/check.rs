@@ -396,15 +396,15 @@ impl Target {
         }
     }
 
-    /// Lecteur d'une passe : ses segments perdus ne valent que pour elle.
-    fn pass_reader(&self) -> PassReader {
+    /// Lecteur d'une passe, arrêté par `stop` : ses segments perdus ne valent que pour elle.
+    fn pass_reader(&self, stop: &Arc<AtomicBool>) -> PassReader {
         let (reader, table) = match self {
             Target::Ts { reader, table, .. } | Target::Bmff { reader, table, .. } => {
                 (reader, table.clone())
             }
             Target::Es { reader, .. } => (reader, None),
         };
-        PassReader::new(Arc::clone(reader), table)
+        PassReader::new(Arc::clone(reader), table, Arc::clone(stop))
     }
 
     /// Fin de la passe d'indexation, attendue au plus `timeout` (notifiée par l'indexeur).
@@ -584,7 +584,7 @@ impl Target {
         match self {
             Target::Ts { sources, .. } => feed_ts(sources, reader, p, i, buf),
             Target::Es { source, .. } => feed_es(source, reader, p, i, buf, stopped),
-            Target::Bmff { file, .. } => self.feed_bmff(file, reader, p, i, buf, stopped),
+            Target::Bmff { file, .. } => self.feed_bmff(file, reader, p, i, buf),
         }
     }
 }
@@ -616,7 +616,6 @@ impl Target {
         p: &mut TrackPass<'_>,
         i: u32,
         buf: &mut Vec<u8>,
-        stopped: &dyn Fn() -> Result<(), Stop>,
     ) -> Result<Fed, Stop> {
         let track = p.track;
         let Some(state) = &mut p.bmff else {
@@ -637,10 +636,9 @@ impl Target {
             sets: Sets::default(),
         };
         let before = state.before.replace((s.offset, s.period));
-        let read = state
-            .source
-            .read_blocks(reader, &s, &mut state.raw, stopped)?;
-        let units = match read.and_then(|()| state.source.units(&s, &state.raw, buf)) {
+        let read = state.source.read_sample(reader, &s, &mut state.raw);
+        let units = match read.and_then(|()| state.source.units(&s, &state.raw, buf, reader.stop()))
+        {
             Ok(units) => units,
             Err(err) => {
                 if !matches!(err, IoError::InvalidData(_)) {
@@ -680,7 +678,12 @@ impl Target {
         if state.unsure {
             // Sa lecture par un décodeur commence par les jeux de l'entrée (point d'accès).
             let own = conf.filter(|_| s.inserted()).map(|e| e.params.clone());
-            let known: Vec<_> = own.into_iter().flatten().chain(units.sets).collect();
+            let known: Vec<_> = if units.more_sets {
+                Vec::new()
+            } else {
+                let inband = units.sets.into_iter().map(|u| state.raw[u].to_vec());
+                own.into_iter().flatten().chain(inband).collect()
+            };
             state.unsure = known.is_empty();
             fed.sets.after = Some(known);
         }
@@ -773,7 +776,7 @@ fn feed_ts(
             if matches!(e, IoError::InvalidData(_)) {
                 // Le contenu n'est plus celui de l'index : fichier réécrit ?
                 if let Some(s) = sources.source(pid) {
-                    s.check_file()?;
+                    s.check_file_until(reader.stop())?;
                 }
             } else {
                 fed.lost = Some(reader.absorb(e, ts_range(&au))?);
@@ -1071,7 +1074,7 @@ enum Phase {
 /// Contrôle lancé : son analyse, sa demande d'arrêt, sa phase, la cause d'un échec.
 struct Job {
     run: RunId,
-    cancel: AtomicBool,
+    cancel: Arc<AtomicBool>,
     phase: Mutex<Phase>,
     done: Condvar,
     failure: Mutex<Option<CheckError>>,
@@ -1124,7 +1127,7 @@ impl Job {
                 tracks: Vec::new(),
                 preferred: options.first,
             }),
-            cancel: AtomicBool::new(false),
+            cancel: Arc::default(),
             phase: Mutex::new(Phase::Running),
             done: Condvar::new(),
             failure: Mutex::new(None),
@@ -1531,7 +1534,7 @@ fn pass(
         settled_to: 0,
     };
     lock(&job.board).tracks = tracks.iter().map(slot).collect();
-    let reader = Arc::new(target.pass_reader());
+    let reader = Arc::new(target.pass_reader(&job.cancel));
     let mut walk = Walk {
         target,
         reader: Arc::clone(&reader),

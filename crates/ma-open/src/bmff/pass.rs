@@ -1,20 +1,21 @@
-//! Échantillons relus par la passe de contrôle ([`crate::check`]) : lecture par blocs (annulable au
-//! milieu d'un gros échantillon), conversion en Annex B **sans** les jeux de l'entrée, et position
-//! dans le fichier de chaque octet converti.
+//! Échantillons relus par la passe de contrôle ([`crate::check`]) : lecture, conversion en Annex B
+//! **sans** les jeux de l'entrée, et position dans le fichier de chaque octet converti.
 
+use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
+use ma_conform::MAX_AU_UNITS;
 use ma_core::Codec;
-use ma_io::{BlockCache, IoError, ReadAt, Source, SourceHealth};
+use ma_io::{BlockCache, IoError, Source, SourceHealth};
 use ma_ts::MAX_AU_BYTES;
 
 use super::annexb::{START_CODE, each_unit, is_aud, to_annex_b_with};
 use super::index::{BmffIndex, BmffSample};
 use super::source::{BmffAuSource, SAMPLE_INVALID, convert_error, sample_bytes};
 use crate::es_file::read_full;
+use crate::pass_reader::PassReader;
 
-/// Octets lus d'un coup : l'annulation est consultée entre deux blocs.
-const READ_BLOCK: usize = 1 << 20;
 /// Morceaux d'un échantillon situés au plus. Il en faut un seul avec des longueurs de 4 octets ; avec
 /// des longueurs plus courtes, un par unité. Au-delà, un octet n'a plus de position.
 const MAX_PIECES: usize = 65_536;
@@ -88,8 +89,10 @@ pub(crate) struct SampleUnits {
     pub map: SampleMap,
     /// Octets convertis de l'AUD de tête : les jeux de l'entrée viennent après elle.
     pub head: usize,
-    /// Jeux de paramètres portés par l'échantillon lui-même.
-    pub sets: Vec<Vec<u8>>,
+    /// Jeux de paramètres portés par l'échantillon lui-même : plages de ses octets lus, au plus [`MAX_AU_UNITS`].
+    pub sets: Vec<Range<usize>>,
+    /// Il en porte d'autres : on ne sait pas tous ceux qui valent après lui.
+    pub more_sets: bool,
 }
 
 fn is_set(codec: Codec, first: u8) -> bool {
@@ -101,44 +104,35 @@ fn is_set(codec: Codec, first: u8) -> bool {
 }
 
 impl BmffAuSource {
-    /// Octets bruts de `s` dans `raw`, par blocs ; `stopped` est consulté avant chacun. `Ok(Err(_))` :
-    /// lecture en échec, état du fichier contrôlé.
-    pub(crate) fn read_blocks<E>(
+    /// Octets bruts de `s` dans `raw`, l'état du fichier contrôlé comme en navigation.
+    pub(crate) fn read_sample(
         &self,
-        reader: &dyn ReadAt,
+        reader: &PassReader,
         s: &BmffSample,
         raw: &mut Vec<u8>,
-        stopped: &dyn Fn() -> Result<(), E>,
-    ) -> Result<Result<(), IoError>, E> {
+    ) -> Result<(), IoError> {
         raw.clear();
-        let size = match self
-            .readable(s)
-            .and_then(|()| self.check_sample(s))
-            .and_then(|()| sample_bytes(s))
-        {
-            Ok(n) => n,
-            Err(e) => return Ok(Err(e)),
-        };
-        while raw.len() < size {
-            stopped()?;
-            let from = raw.len();
-            raw.resize(size.min(from + READ_BLOCK), 0);
-            if let Err(e) = read_full(reader, s.offset + from as u64, &mut raw[from..]) {
-                return Ok(self
-                    .check_file()
-                    .and_then(|()| self.check_sample(s))
-                    .and(Err(e)));
-            }
+        self.readable(s)?;
+        if self.health.tick() {
+            self.check_file_until(reader.stop())?;
         }
-        Ok(Ok(()))
+        self.check_sample(s)?;
+        raw.resize(sample_bytes(s)?, 0);
+        read_full(reader, s.offset, raw).or_else(|e| {
+            self.check_file_until(reader.stop())?;
+            self.check_sample(s)?;
+            Err(e)
+        })
     }
 
-    /// Convertit l'échantillon `raw` dans `buf`, sans les jeux de son entrée.
+    /// Convertit l'échantillon `raw` dans `buf`, sans les jeux de son entrée. S'il ne se lit pas, le
+    /// fichier est contrôlé (`stop` l'arrête) : réécrit depuis l'index, c'est lui la cause.
     pub(crate) fn units(
         &self,
         s: &BmffSample,
         raw: &[u8],
         buf: &mut Vec<u8>,
+        stop: &AtomicBool,
     ) -> Result<SampleUnits, IoError> {
         buf.clear();
         let conf = self.conf_for(s.entry());
@@ -146,43 +140,66 @@ impl BmffAuSource {
             .entry(s.entry())
             .ok_or(IoError::InvalidData(SAMPLE_INVALID))?;
         let (codec, n) = (entry.codec, entry.length_size);
-        to_annex_b_with(codec, raw, n, None, buf, MAX_AU_BYTES).map_err(|e| convert_error(&e))?;
-        let mut out = SampleUnits::default();
-        let map = &mut out.map;
-        if n == 0 {
-            map.pieces.push((0, s.offset));
-            map.known = buf.len() as u64;
-            return Ok(out);
-        }
-        let (mut written, mut first) = (0u64, true);
-        // Longueurs déjà contrôlées par la conversion.
-        let _ = each_unit(raw, n, |u| {
-            let start = written + START_CODE.len() as u64;
-            let file = s.offset + u.start as u64;
-            written = start + u.len() as u64;
-            // Même écart entre l'octet converti et le fichier : même morceau.
-            let same = |&(c, f): &(u64, u64)| f + (start - c) == file;
-            if map.pieces.last().is_some_and(same) {
-                map.known = written;
-            } else if map.pieces.len() < MAX_PIECES {
-                map.pieces.push((start, file));
-                map.known = written;
-            }
-            if is_set(codec, raw[u.start]) {
-                out.sets.push(raw[u.clone()].to_vec());
-            }
-            if std::mem::take(&mut first) && is_aud(codec, raw[u.start]) {
-                out.head = START_CODE.len() + u.len();
-            }
-        });
-        out.map.insert_at = out.head as u64;
-        Ok(out)
+        to_annex_b_with(codec, raw, n, None, buf, MAX_AU_BYTES).or_else(|e| {
+            self.check_file_until(stop)?;
+            Err(convert_error(&e))
+        })?;
+        Ok(locate(codec, raw, n, s.offset, buf.len() as u64))
     }
+}
+
+/// Situe les unités de `raw` (longueurs de `n` octets, déjà contrôlées par la conversion), lu à
+/// `offset` et converti en `converted` octets.
+fn locate(codec: Codec, raw: &[u8], n: u8, offset: u64, converted: u64) -> SampleUnits {
+    let mut out = SampleUnits::default();
+    let map = &mut out.map;
+    if n == 0 {
+        map.pieces.push((0, offset));
+        map.known = converted;
+        return out;
+    }
+    let (mut written, mut first) = (0u64, true);
+    let _ = each_unit(raw, n, |u| {
+        let start = written + START_CODE.len() as u64;
+        let file = offset + u.start as u64;
+        written = start + u.len() as u64;
+        // Même écart entre l'octet converti et le fichier : même morceau.
+        let same = |&(c, f): &(u64, u64)| f + (start - c) == file;
+        if map.pieces.last().is_some_and(same) {
+            map.known = written;
+        } else if map.pieces.len() < MAX_PIECES {
+            map.pieces.push((start, file));
+            map.known = written;
+        }
+        if is_set(codec, raw[u.start]) {
+            if out.sets.len() < MAX_AU_UNITS {
+                out.sets.push(u.clone());
+            } else {
+                out.more_sets = true;
+            }
+        }
+        if std::mem::take(&mut first) && is_aud(codec, raw[u.start]) {
+            out.head = START_CODE.len() + u.len();
+        }
+    });
+    out.map.insert_at = out.head as u64;
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Échantillon fait de jeux d'un octet : au-delà de ce que la passe examine d'une image, ils ne
+    /// sont plus relevés, et c'est su.
+    #[test]
+    fn hostile_sets_are_bounded() {
+        let units = |count: usize| locate(Codec::H264, &[1, 0x67].repeat(count), 1, 0, 0);
+        let few = units(MAX_AU_UNITS);
+        assert_eq!((few.sets.len(), few.more_sets), (MAX_AU_UNITS, false));
+        let many = units(MAX_AU_UNITS + 1);
+        assert_eq!((many.sets.len(), many.more_sets), (MAX_AU_UNITS, true));
+    }
 
     #[test]
     fn every_byte_is_located_around_the_inserted_sets() {
