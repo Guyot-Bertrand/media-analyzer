@@ -93,6 +93,8 @@ Ces ajouts changent la version du schéma de la base temporaire.
 
 La conformité tourne avec le contrôle de syntaxe (même passe, en fond, annulable, progression), une fois par vidéo. Elle **démarre d'elle-même après l'indexation** pour la vidéo choisie (politique de lancement existante), et un réglage permet de la couper ; sinon une fiche resterait « en attente » sur un fichier où personne n'a lancé le contrôle.
 
+**Exception : contenu fMP4 ou MP4 distant (décision du porteur, 2026-12-27).** Sur un MP4 ou fMP4 en HTTP, et sur une variante HLS ou DASH en fMP4, la passe **attend « Lancer le contrôle »**, et aucune de ses requêtes ne part avant. L'indexation d'un MP4 n'en lit que les en-têtes : la passe téléchargerait tout le reste. Les segments d'une variante fMP4 sont déjà lus par l'indexation, et ne sont redemandés que si le cache les a lâchés. L'utilisateur doit comprendre clairement pourquoi les détails manquent : la raison, avec un renvoi clair vers ce bouton, se lit partout où le manque se voit (fiche, lignes en attente, rapport, barre d'état). Une variante HLS en TS n'est pas concernée.
+
 **MP4, MOV, fMP4** : le contrôle de syntaxe y tourne aujourd'hui pendant l'indexation, pour toutes les pistes à la fois, et `BmffMedia` n'expose pas de passe à la demande. M8e crée une **passe de conformité à la demande pour le BMFF**, par vidéo, sur le modèle de celle du TS et des ES (décision du porteur : passe complète), sans alourdir l'indexation. La fiche se calcule à partir des paramètres actifs, sans parcourir le flux : elle s'affiche tout de suite, avec des verdicts « en attente » jusqu'à la fin de la passe pour les règles qui demandent le flux entier (intervalles d'accès, ordre de sortie, débit mesuré).
 
 ### 5.6 API et interface
@@ -120,6 +122,8 @@ Nouveau fichier `requirements/m8/conformite-video.yaml`, à faire valider par le
 ## 6. Décisions
 
 **Du porteur (2026-12-25)** : public = opérateur technique, expert ou non, qui vérifie la conformité ; conformité **aux normes seulement** (gabarits : M15+) ; approche par **couche de faits** ; M8e = conformité vidéo + interprétation lisible, M8f = timing et buffers ; F15 hors de M8 ; **règles DVB coupées par défaut, activées explicitement** ; **MP4 couvert en entier** (passe de conformité à la demande pour le BMFF) ; pas de fichier Dolby Vision ni HDR10+ réel.
+
+**Du porteur (2026-12-27)** : passe **sur demande** pour les MP4, fMP4, HLS et DASH fMP4 distants, avec la raison et le renvoi au bouton partout (§5.5) ; une taille H.264 hors des tableaux DVB reste une **erreur** (règles DVB coupées par défaut), modifiable plus tard.
 
 **Du concepteur (à relire)** : règles de flux sur tout conteneur, règles TS sur TS seulement ; conformité dans la passe du contrôle de syntaxe, **démarrée d'elle-même après l'indexation** (réglage pour la couper) ; activation par sous-famille ; famille `Video` et ses sous-familles ; Dolby Vision détecté et configuration lue, RPU non décodé ; POC non indexé ; débit jugé sur le déclaré et sur le mesuré ; seuil DVB de 5 s fixé par la norme ; **TS 101 154 dernière édition** ; **`SeqInfo` dérivé des faits** ; **exigences validées avant le plan**, moteur en avance sur les maquettes, interface en dernier.
 

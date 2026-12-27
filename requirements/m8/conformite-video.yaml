@@ -1,5 +1,6 @@
 # Conformité vidéo et paramètres en clair (lot M8, étape M8e)
-# Validées par le porteur le 2026-12-25, règle de gravité comprise ; PERF.CONF.01 reste draft jusqu'à sa mesure. Conception validée le 2026-12-25 :
+# Validées par le porteur le 2026-12-25, règle de gravité comprise ; PERF.CONF.01 validée avec son banc le 2026-12-27
+# (docs/23-mesures-m8e.md). Précisées le 2026-12-27 : VCONF.LEVEL.01, VCONF.LEVEL.02, VCONF.DVB.03, VCONF.DVB.05, VCONF.RUN.01, VCONF.RUN.02. Conception validée le 2026-12-25 :
 # docs/superpowers/specs/2026-12-25-m8e-conformite-video-design.md ; maquettes : docs/design/HANDOFF.md, section M8e.
 #
 # Règles communes :
@@ -216,12 +217,13 @@
 
 - id: VCONF.LEVEL.01
   title: "Limites de niveau H.264"
-  description: "Taille d'image, cadence de macroblocs, DPB, vecteurs verticaux déclarés, débit et CPB du HRD respectent le niveau déclaré. Les limites de débit et de CPB suivent le profil et le type de HRD (VCL ou NAL)."
+  description: "Taille d'image, cadence de macroblocs, DPB, vecteurs verticaux déclarés, débit et CPB du HRD respectent le niveau déclaré. Les limites de débit et de CPB suivent le profil et le type de HRD (VCL ou NAL). La cadence déclarée n'est une faute que si les temps du flux la confirment ; l'amplitude verticale déclarée des vecteurs n'est qu'un majorant : au-delà de la limite, c'est une information."
   domain: F5
   lot: M8
   acceptance:
     - "En High, niveau 4.0, un HRD NAL de 40 Mb/s lève l'erreur avec la valeur, la limite (30 Mb/s) et le type de HRD ; 25 Mb/s ne lève rien."
-    - "Un 1920 × 1080 à 50 images/s déclaré niveau 4.0 lève l'erreur de cadence de macroblocs."
+    - "Un 1920 × 1080 à 50 images/s déclaré niveau 4.0, dont les temps confirment la cadence pendant au moins 5 s, lève l'erreur de cadence de macroblocs."
+    - "Une cadence déclarée que les temps ne confirment pas (excès de moins de 2 %, gigue, suite trop courte) ne lève rien."
   levels: [unit]
   source: "conception M8e §5.3 ; H.264 tableau A-1, §A.3"
   status: validated
@@ -232,7 +234,7 @@
   domain: F5
   lot: M8
   acceptance:
-    - "Un 3840 × 2160 à 50 images/s déclaré niveau 5.0 lève l'erreur de cadence ; déclaré 5.1, il ne lève rien."
+    - "Un 3840 × 2160 à 50 images/s déclaré niveau 5.0, cadence confirmée par les temps du flux, lève l'erreur de cadence ; déclaré 5.1, il ne lève rien."
     - "Un nombre de colonnes de tuiles au-delà de la limite du niveau lève l'erreur."
   levels: [unit]
   source: "conception M8e §5.3 ; H.265 §A.4"
@@ -347,7 +349,7 @@
   lot: M8
   acceptance:
     - "Un point d'accès H.264 ou HEVC sans l'indicateur lève une erreur ; en MPEG-2, un avertissement."
-    - "Un point d'accès HEVC sans VPS lève une erreur."
+    - "Un point d'accès HEVC annoncé par le TS et sans VPS lève une erreur ; une image que le TS n'annonce pas n'est pas jugée, et c'est dit."
   levels: [unit]
   source: "TS 101 154 §4.1.5.1, §5.5.5.0, §5.14.1.8.0"
   status: validated
@@ -372,7 +374,7 @@
   lot: M8
   acceptance:
     - "Un HEVC sans chroma_loc_info lève une erreur ; un H.264 sans cette information, un avertissement (recommandation)."
-    - "Un HEVC UHD HLG10 avec transfer_characteristics = 14 mais sans la SEI alternative_transfer_characteristics lève une erreur."
+    - "Un HEVC UHD HLG10 avec transfer_characteristics = 14 mais sans la SEI alternative_transfer_characteristics lève une erreur, si la PMT ou une SEI du flux annonce du HLG ; sinon la règle est dite non jugée, car un flux SDR porte la même valeur."
     - "Un HEVC en plage complète lève une erreur."
   levels: [unit]
   source: "TS 101 154 §5.5.3, §5.14.1.5, §5.14.4.4"
@@ -382,27 +384,29 @@
 
 - id: VCONF.RUN.01
   title: "Passe en fond"
-  description: "La conformité tourne avec le contrôle de syntaxe, une fois par vidéo, en fond. Elle démarre après l'indexation pour la vidéo choisie, sauf si le réglage la coupe. Elle est annulable et montre sa progression."
+  description: "La conformité tourne avec le contrôle de syntaxe, une fois par vidéo, en fond. Elle démarre après l'indexation pour la vidéo choisie, sauf si le réglage la coupe. Quand elle demande un téléchargement qu'on n'a pas voulu (MP4 et fMP4 distants, HLS et DASH en fMP4 : décision du porteur du 2026-12-27), elle attend « Lancer le contrôle ». Elle est annulable et montre sa progression."
   domain: F5
   lot: M8
   acceptance:
     - "Après l'indexation, la passe démarre sans action ; réglage coupé, elle ne démarre qu'à la demande."
     - "L'annulation prend effet en moins de 500 ms ; les lignes qui en dépendent restent en attente et la passe peut être relancée."
     - "La fiche s'affiche avant la fin de la passe."
+    - "Tant qu'elle attend une demande, la raison et un renvoi vers « Lancer le contrôle » se lisent partout où le résultat manque : fiche, lignes en attente, rapport, barre d'état."
   levels: [unit, e2e]
-  source: "conception M8e §5.5"
+  source: "conception M8e §5.5 ; décision du porteur (2026-12-27)"
   status: validated
 
 - id: VCONF.RUN.02
   title: "MP4, MOV et fMP4"
-  description: "Une passe à la demande, par vidéo, applique aux MP4, MOV, fMP4 et variantes OTT en fMP4 les mêmes règles que sur un TS, sauf celles propres au TS."
+  description: "Une passe à la demande, par vidéo, applique aux MP4, MOV, fMP4 et variantes OTT en fMP4 les mêmes règles que sur un TS, sauf celles propres au TS. Sur un fichier local, elle suit VCONF.RUN.01 ; à distance, rien n'est lu avant la demande."
   domain: F5
   lot: M8
   acceptance:
     - "Le même flux fautif en TS, en MP4 et en fMP4 lève les mêmes messages hors règles propres au TS."
     - "L'indexation d'un MP4 ne lit pas plus d'octets qu'avant M8e."
+    - "Sur un MP4 en HTTP ou une variante fMP4, aucune requête de la passe ne part avant « Lancer le contrôle »."
   levels: [unit]
-  source: "décision du porteur (2026-12-25) ; conception M8e §5.5"
+  source: "décisions du porteur (2026-12-25, 2026-12-27) ; conception M8e §5.5"
   status: validated
 
 - id: VCONF.ROBUST.01

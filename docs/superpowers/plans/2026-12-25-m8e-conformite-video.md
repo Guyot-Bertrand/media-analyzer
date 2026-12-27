@@ -51,38 +51,53 @@
 
 Identifiants `vid-*`, `Family::Video`. **P** : jugée sur les paramètres de la séquence ; **F** : demande le flux.
 
+Aligné le 2026-12-27 (Tâche 17) sur les règles réalisées (`ma_conform::RULES`), écarts acceptés compris (« Écarts acceptés », sous le tableau).
+
 | Sous-famille | Règle | Codec | Gravité | Quand | Clause |
 |---|---|---|---|---|---|
 | `order` | `vid-order-aud` (AUD ailleurs qu'en tête, ou en double) | AVC, HEVC | Error | F | H.264 §7.4.1.2.3, H.265 §7.4.2.4.4 |
-| | `vid-order-incomplete-au` (première slice qui ne commence pas l'image, P5) | AVC | Error | F | H.264 §7.4.1.2.3 |
-| | `vid-order-param-unavailable` (slice dont le SPS ou PPS n'est pas encore reçu, hors début de flux) | AVC, HEVC | Error | F | H.264 §7.4.1.2.1, H.265 §7.4.2.4.2 |
+| | `vid-order-incomplete-au` (première slice qui ne commence pas l'image, sans ordre de slices libre ni perte) | AVC | Error | F | H.264 §7.4.1.2.3 |
+| | `vid-order-param-unavailable` (slice dont le SPS ou PPS n'est pas encore reçu ; à partir d'une IDR ou IRAP, jamais après une perte) | AVC, HEVC | Error | F | H.264 §7.4.1.2.1, H.265 §7.4.2.4.2 |
 | | `vid-order-buffering-period` (pas en première SEI) | AVC | Error | F | H.264 §7.4.1.2.3 |
 | | `vid-order-prefix-late`, `vid-order-suffix-early` | HEVC | Error | F | H.265 §7.4.2.4.4 |
 | | `vid-order-end` (unité après EOS ou EOB dans l'access unit) | AVC, HEVC | Error | F | idem |
-| | `vid-order-mpeg2-extension`, `vid-order-mpeg2-sequence` | MPEG-2 | Error | F | H.262 §6.1.1 |
+| | `vid-order-mpeg2-extension`, `vid-order-mpeg2-sequence` | MPEG-2 | Error | F | H.262 §6.2.2, §6.1.1 |
 | `profile` | `vid-profile-tool` (`tool`, `profile`) | tous | Error | P, F | H.264 §A.2, H.265 §A.3, H.262 §8 |
-| | `vid-profile-constraint` | AVC, HEVC | Error | P | idem |
+| | `vid-profile-constraint` (drapeaux de contrainte et de compatibilité, `high_tier` sous le niveau 4) | AVC, HEVC | Error | P, F | H.264 §7.4.2.1.1, H.265 §7.4.4 |
 | | `vid-profile-unjudged` | tous | Info | P | — |
-| `level` | `vid-level-size`, `-rate`, `-dpb`, `-hrd-rate`, `-hrd-cpb` | tous | Error | P | tableaux ci-dessous |
-| | `vid-level-mv` | AVC | Error | P | H.264 tableau A-1 |
+| `level` | `vid-level-size`, `-hrd-rate`, `-hrd-cpb` | tous | Error | P | tableaux ci-dessous |
+| | `vid-level-dpb` | AVC, HEVC | Error | P | H.264 §A.3, H.265 §A.4.2 |
+| | `vid-level-rate` | tous | Error | MPEG-2 : P ; AVC, HEVC : P, confirmé par F | tableaux ci-dessous |
+| | `vid-level-mv` (majorant annoncé, vecteurs non lus) | AVC | Info | P | H.264 §A.3, §E.2.1 |
 | | `vid-level-tiles`, `-slices`, `-ctb` | HEVC | Error | P, F (`slices`) | H.265 §A.4.1 |
 | | `vid-level-measured-rate` | tous | Warning | F | tableaux ci-dessous |
 | `output` | `vid-output-idr-poc` | AVC | Error | F | H.264 §8.2.1 |
-| | `vid-output-duplicate-poc`, `vid-output-reorder`, `vid-output-pts-order` | AVC, HEVC | Error | F | H.264 §8.2.1, §C.4 ; H.265 §8.3.1, §C.5 |
+| | `vid-output-duplicate-poc`, `vid-output-reorder`, `vid-output-pts-order` | AVC, HEVC | Error | F | H.264 §8.2.1, §E.2.1, §C.4.5.3 ; H.265 §8.3.1, §7.4.3.2.1, §C.5.2.4 |
 | | `vid-output-mpeg2-temporal-reference` | MPEG-2 | Error | F | H.262 §6.3.9 |
 | `hdr` | `vid-hdr-fall-over-cll`, `vid-hdr-primaries`, `vid-hdr-10plus-without-pq`, `vid-hdr-dovi-signalling` | HEVC, AVC | Warning | P, F | cohérence |
-| | `vid-hdr-cll-over-mastering`, `vid-hdr-pq-without-metadata` | HEVC, AVC | Info | P | TS 101 154 §5.14.4.4.3 |
+| | `vid-hdr-cll-over-mastering`, `vid-hdr-pq-without-metadata` | HEVC, AVC | Info | P | H.264 §D.2.31, H.265 §D.3.35 ; TS 101 154 §5.14.4.4.3 |
 | `systems` (TS) | `vid-sys-aud` | AVC, HEVC | Error | F | H.222.0 §2.14.1, §2.17.1 |
 | | `vid-sys-descriptor` (`field`, `declared`, `found`) | AVC, HEVC | Error | P | H.222.0 §2.6.64, §2.6.95 |
 | `dvb` (TS) | `vid-dvb-rap-interval` (> 5 s en DTS) | AVC, HEVC | Error | F | TS 101 154 §5.5.5.1, §5.14.1.8.1 |
 | | `vid-dvb-rap-mean` (> 2 s), `vid-dvb-mpeg2-rap` (> 500 ms) | selon | Warning | F | idem, §5.1.7 |
 | | `vid-dvb-rap-indicator` | AVC, HEVC : Error ; MPEG-2 : Warning | | F | §4.1.5.1 |
-| | `vid-dvb-rap-params` | AVC, HEVC | Error | F | §5.5.5, §5.14.1.8.0 |
+| | `vid-dvb-rap-params` (seulement si le TS annonce le point d'accès) | AVC, HEVC | Error | F | §3.1, §5.14.1.8.0 |
 | | `vid-dvb-format` (`nearest`, `field`) | tous | Error | P | §5.1 à §5.7, §5.14.2 à §5.14.4 |
-| | `vid-dvb-colour`, `vid-dvb-range`, `vid-dvb-hlg-sei` | HEVC | Error | P | §5.14.1.5, §5.14.4.4.2.1 |
+| | `vid-dvb-colour` (absente : aussi en AVC et MPEG-2) | tous | Error | P | §5.2.5, §5.4.5, §5.6, §5.7.1.3, §5.14.1.5.3 à §5.14.4.4 |
+| | `vid-dvb-range` | HEVC | Error | P | §5.14.1.5.2 |
+| | `vid-dvb-hlg-sei` (seulement si la PMT ou une SEI annonce du HLG) | HEVC | Error | F | §5.14.4.4.2.1 |
 | | `vid-dvb-chroma-loc` | HEVC absente : Error ; AVC absente ou type déconseillé : Warning | | P | §5.5.3.3, §5.14.1.5.4 |
 
-Hors de `ConfRule` (ni fait, ni verdict), émis par la passe de `ma-open`, `Family::Video`, sous-famille « index » (TS, ES) ou « mp4 » comme les messages existants, Info : `vid-pass-encrypted` (piste chiffrée non contrôlée), `vid-pass-au-skipped` (`count`, `reason` : trop grande, illisible, hors de l'index), `vid-pass-truncated` (`what` : séquences ou unités au-delà de la borne).
+Hors de `ConfRule` (ni fait, ni verdict), émis par la passe de `ma-open`, `Family::Video`, sous-famille « index » (TS, ES) ou « mp4 » comme les messages existants, Info : `vid-pass-encrypted` (piste chiffrée non contrôlée), `vid-pass-au-skipped` (images trop grandes, illisibles ou hors de l'index), `vid-pass-au-cut` (unités au-delà de la borne d'une image), `vid-pass-sequences-cut` (séquences au-delà de la borne), `vid-pass-segments-unreachable` (segments que le serveur ne rend plus).
+
+**Écarts acceptés** (Rulings du suivi, repris ici ; principe : ne jamais accuser un flux conforme, et dire « non jugé » plutôt que « conforme ») :
+
+- `vid-level-mv` est une information : `log2_max_mv_length_vertical` n'est qu'un majorant, les vecteurs ne sont pas lus.
+- `vid-level-rate` en H.264 et HEVC : la cadence déclarée n'est jugée que confirmée par les temps du flux (au moins 5 s de suite, plus de 2 % au-dessus de la limite). En MPEG-2, `frame_rate_code` est normatif : les paramètres suffisent.
+- Taille H.264 hors des tableaux DVB (640 × 360 par exemple) : **erreur**, comme l'exigence VCONF.DVB.04. Décision du porteur du 2026-12-27, modifiable plus tard si besoin.
+- Couleur absente en H.264 et MPEG-2 HD : erreur, le texte de l'ETSI l'exige.
+- `vid-dvb-rap-params` et `vid-dvb-hlg-sei` sont plus étroites que VCONF.DVB.03 et VCONF.DVB.05 ; ce qui n'est pas jugé est dit par `Checker::unjudged`.
+- Aucune règle de cadence, de sous-titres ni d'AFD, ni ATSC ou DASH-IF : ni les exigences ni ce catalogue n'en demandent.
 
 ## Limites de niveau (vérifiées dans les textes le 2026-12-25)
 
@@ -174,8 +189,8 @@ Largeur et hauteur ≤ √(8 × MaxLumaPs). CTB de 32 ou 64 dès le niveau 5. DP
 | `hevc_cll_incoherent` | CLL 400,1000 |
 | `hevc_interlaced_fields`, `hevc_interlaced_frames` | `field_seq_flag` 1, puis entrelacé codé en images (VUI retouché) |
 | `hevc_recovery` | rafraîchissement intra, une seule IRAP |
-| `h264_level_rate`, `h264_level_size` | HRD NAL 40 Mb/s puis 1080p50, déclarés 4.0 |
-| `hevc_level_rate` | 2160p50 déclaré 5.0 |
+| `h264_level_rate`, `h264_level_fast` | HRD NAL 40 Mb/s puis 1080p50 (260 images), déclarés 4.0 |
+| `hevc_level_fast` | 2160p50 déclaré 5.0 |
 | `h264_baseline_cabac`, `h264_main_8x8`, `hevc_main_10bits` | `profile_idc` retouché |
 | `mpeg2_ml_oversize`, `mpeg2_no_picture_ext` | 1080 déclaré MP@ML ; extension retirée |
 | `ts_no_aud`, `ts_no_rai`, `ts_rap_6s`, `ts_rap_mean_3s` | AUD retirés ; indicateur effacé ; GOP de 6 s ; GOP de 3 s |
