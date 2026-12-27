@@ -718,7 +718,9 @@ Points ouverts à la clôture de la Tâche 18 (mesures : `21-mesures-m8d.md`) :
 
 Relevés pendant l'exécution (relectures des Tâches 5 à 16, mesures de la Tâche 17). Aucun n'accuse à tort un flux courant ; ceux qui peuvent le faire sont en tête. Le détail est au rapport cité (`.superpowers/sdd/2026-12-25-m8e-conformite-video/`).
 
-- **Coût de la passe (PERF.CONF.01)** : 1,39 fois la syntaxe seule sur `mpts_long`, dans le seuil de 1,5 (décision du porteur, 2026-12-27 ; 1,25 proposé avant) ; voir `23-mesures-m8e.md` §2. Pour descendre plus bas sur un flux d'images très petites, il faudrait que le découpeur de syntaxe et la conformité partagent les en-têtes de slice : changement d'architecture, non fait, qui donnerait environ 1,26 (calculé).
+- **Coût de la passe (PERF.CONF.01)** : 1,43 fois la syntaxe seule sur `mpts_long` à la clôture (1,39 en Tâche 17), dans le seuil de 1,5 (décision du porteur, 2026-12-27 ; 1,25 proposé avant) ; voir `23-mesures-m8e.md` §2. Pour descendre plus bas sur un flux d'images très petites, il faudrait que le découpeur de syntaxe et la conformité partagent les en-têtes de slice : changement d'architecture, non fait, qui donnerait environ 1,26 (calculé).
+- **À trancher par le porteur : avis RUSTSEC-2026-0724** (`zbus` 5.19.0, déni de service local, corrigé en 6.9), amené par `tauri-plugin-single-instance` 2.5.5, dont aucune version stable n'emploie `zbus` 6. `cargo deny`, donc la CI, échoue tant que l'avis n'est ni ignoré avec justification dans `deny.toml`, ni réglé par le greffon.
+- **Vitesse d'indexation** : -0,04 % contre la 0.9.1, mais +2,72 % contre l'état d'avant la Tâche 6, pour un seuil de +2 % (`23-mesures-m8e.md` §6). Seuil inchangé.
 - **Fausse accusation possible, cas étroits** :
   - Cadence et niveau : une rafale d'images datées presque ensemble **au début** d'une suite (temps pris à l'arrivée, cache d'un serveur), avec une cadence déclarée trop haute (T8 n1). Débit mesuré : à 12,5 images/s, la fenêtre d'une seconde en tient 1,04 ; un débit constant à moins de 4 % de la limite reçoit un avertissement (T8 n4).
   - Transfert HLG : une PMT restée « HDR » sur un passage SDR en BT.2020 fait dire « HLG sans SEI » (T10, règles DVB, coupées par défaut).
@@ -737,11 +739,11 @@ Relevés pendant l'exécution (relectures des Tâches 5 à 16, mesures de la Tâ
   - Fiche : si la 1re IDR est sautée et son SPS jamais relu par la passe, « rognage » reste dit conforme (T13 n2). Sans point d'accès intact et complet, une image intacte qui porte ses jeux reste « douteuse » (T11 n2).
 - **Doublon voulu en l'état** : un PPS ou un SPS absent donne deux erreurs pour la même slice, `syn-*-pps-missing` ou `syn-*-sps-missing` (Syntaxe) et `vid-order-param-unavailable` (Vidéo, VCONF.ORDER.01). À dédoublonner plus tard.
 - **Passe et fichiers** :
-  - Ordre des passes d'un TS : si le mode de décodage n'est pas encore connu à la fin de l'index, le contrôle vidéo prend l'unique créneau, et TR 101 290 et les débits attendent toute sa durée (zone C m2). À mesurer sur un gros TS.
+  - Ordre des passes d'un TS : si le mode de décodage n'est pas encore connu à la fin de l'index, le contrôle vidéo prend l'unique créneau, et TR 101 290 et les débits attendent toute sa durée (zone C m2). Non mesuré de bout en bout ; au plus la durée de la passe vidéo, environ 4 s pour 1,6 Go en cache (`23-mesures-m8e.md` §6).
   - Vidéo changée à l'instant du lancement : la nouvelle passe à son tour, pas en premier ; aucun résultat faux (zone C m3).
   - En fin de passe, seule l'erreur « fichier modifié » compte : un fichier local supprimé ou un partage démonté finit « complet », comme un serveur injoignable (zone C m4).
   - `BlockCache` ne transmet pas `read_until` : sans effet aujourd'hui (la passe lit sans ce cache), un appelant futur y perdrait l'arrêt rapide (A-m4).
-  - L'index `messages_span` (schéma v25) couvre tous les messages : coût à suivre avec la mesure d'indexation (zone C m6).
+  - L'index `messages_span` (schéma v25) couvre tous les messages : coût non connu : le fichier de la mesure d'indexation ne produit aucun message (`23-mesures-m8e.md` §6). À mesurer sur un flux qui en produit beaucoup (zone C m6).
   - Source d'une piste introuvable : la conformité est omise sans le dire (cas non attendu, T11 m4) ; commentaires mal coupés dans `check.rs`, `schema.rs`, `messages.rs` (T11 m6).
   - Un fichier local qui grandit pendant la passe (enregistrement en cours) la fait échouer, « fichier modifié », comme en navigation ; l'interface dit de le rouvrir ; avant la Tâche 17, un TS ou un ES pouvait finir sans rien dire.
   - Un MP4 sur NFS est tenu pour local et démarre seul, une variante d'un manifeste local sur NFS attend une demande (T12 m4). Un bloc de 1 Mio en cours de lecture sur un partage monté n'est pas interruptible.
