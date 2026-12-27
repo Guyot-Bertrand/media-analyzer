@@ -7,6 +7,8 @@ use super::*;
 struct In {
     units: Au,
     pts: Option<i64>,
+    /// En 90 kHz.
+    dts: Option<i64>,
     lost: bool,
 }
 
@@ -14,6 +16,7 @@ fn at(units: Au, pts: i64) -> In {
     In {
         units,
         pts: Some(pts * 3_600),
+        dts: None,
         lost: false,
     }
 }
@@ -37,7 +40,7 @@ fn run_at(codec: Codec, entries: &[In], declared: Option<u32>) -> Vec<Finding> {
         let au = AuInput {
             decode_idx: u32::try_from(i).unwrap(),
             bytes: &annex_b(&e.units),
-            dts: None,
+            dts: e.dts,
             pts: e.pts,
             rap: RapKind::None,
             random_access: None,
@@ -437,6 +440,166 @@ fn time_base_change_is_not_a_disorder() {
     }
 }
 
+/// Les DTS avancent, les PTS reculent d'une image B à l'autre : rien. Le DTS recule, de moins de 10 s
+/// et sans IDR : la base de temps a changé, rien n'est comparé par-dessus.
+#[covers("VCONF.OUTPUT.01")]
+#[test]
+fn dts_step_back_is_not_a_disorder() {
+    let v = [i(0), p(8), b(4), p(16), b(12)];
+    let mut e = avc(&type0(), &v);
+    for (n, x) in e.iter_mut().enumerate() {
+        x.dts = Some((90 + i64::try_from(n).unwrap()) * 3_600);
+    }
+    assert_eq!(run_at(Codec::H264, &e, Some(1)), []);
+    let back = |e: &mut [In]| {
+        for x in &mut e[3..] {
+            x.pts = x.pts.map(|t| t - 5 * 90_000 / 2);
+        }
+    };
+    back(&mut e);
+    // Seuls les PTS reculent : une faute.
+    assert_eq!(
+        ids(&run_at(Codec::H264, &e, Some(1))),
+        [("vid-output-pts-order", 3)]
+    );
+    for x in &mut e[3..] {
+        x.dts = x.dts.map(|t| t - 5 * 90_000 / 2);
+    }
+    assert_eq!(run_at(Codec::H264, &e, Some(1)), []);
+}
+
+/// Un seul PTS faux, trop tardif : une image en faute, pas toutes celles qu'il dépasse.
+#[covers("VCONF.OUTPUT.01")]
+#[test]
+fn one_wrong_pts_counts_once() {
+    let mut plain = vec![i(0)];
+    plain.extend((1..20).map(|n| p(4 * n)));
+    let mut gop = vec![i(0)];
+    gop.extend((1..10).flat_map(|n| [p(8 * n), b(8 * n - 4)]));
+    for (pictures, wrong) in [(&plain, 300), (&plain, 0), (&gop, 0)] {
+        let mut e = avc(&type0(), pictures);
+        e[5].pts = Some(wrong * 3_600);
+        let mut c = full_checker(Codec::H264);
+        let mut out = Vec::new();
+        for (n, x) in e.iter().enumerate() {
+            let au = AuInput {
+                decode_idx: u32::try_from(n).unwrap(),
+                bytes: &annex_b(&x.units),
+                dts: None,
+                pts: x.pts,
+                rap: RapKind::None,
+                random_access: None,
+                discontinuity: false,
+            };
+            c.access_unit(&au, &mut out);
+        }
+        let f = out
+            .iter()
+            .find(|f| f.rule.def.id == "vid-output-pts-order")
+            .unwrap();
+        assert!([u64::from(f.decode_idx), uint(f, "other")].contains(&5));
+        let n = c.counts().iter().find(|(k, _)| k.rule == f.rule).unwrap().1;
+        assert_eq!(n, 1, "PTS {wrong}");
+    }
+}
+
+type Ids = Vec<(&'static str, u32)>;
+type NotJudged = Vec<(&'static str, Why)>;
+
+/// Juge `e`, jeux `sets` donnés avant, et de nouveau avant l'entrée `again`.
+fn run_given(codec: Codec, e: &[In], sets: &Au, again: Option<usize>) -> (Ids, NotJudged) {
+    let stored: Vec<_> = (0u32..)
+        .zip(sets)
+        .map(|(serial, bytes)| StoredParam {
+            kind: ParamKind::Sps,
+            id: 0,
+            serial,
+            dep: None,
+            decode_idx: 0,
+            offset: 0,
+            bytes,
+        })
+        .collect();
+    let mut c = full_checker(codec);
+    let mut out = Vec::new();
+    c.parameters(&stored);
+    for (n, x) in e.iter().enumerate() {
+        if again == Some(n) {
+            c.parameters(&stored);
+        }
+        let au = AuInput {
+            decode_idx: u32::try_from(n).unwrap(),
+            bytes: &annex_b(&x.units),
+            dts: None,
+            pts: x.pts,
+            rap: RapKind::None,
+            random_access: None,
+            discontinuity: x.lost,
+        };
+        c.access_unit(&au, &mut out);
+    }
+    c.finish(&mut out);
+    let of = c
+        .unjudged()
+        .iter()
+        .filter(|u| u.rule.sub == SubFamily::Output);
+    (
+        ids(&out),
+        of.map(|u| (u.rule.def.id, u.why)).collect::<Vec<_>>(),
+    )
+}
+
+/// Jeux hors bande (`avcC`, `hvcC`) : une coupure ne les perd pas, l'appelant les redonne, avant ou
+/// après l'entrée abîmée.
+#[covers("VCONF.OUTPUT.01")]
+#[test]
+fn parameters_given_again_after_a_loss() {
+    for codec in [Codec::H264, Codec::Hevc] {
+        let (mut e, sets) = if codec == Codec::H264 {
+            let v = [i(0), p(8), b(4), p(16), b(12), p(24), b(20)];
+            let mut e = avc(&type0(), &v);
+            let sets: Au = e[0].units.drain(..2).collect();
+            (e, sets)
+        } else {
+            let mut v = HEVC_GOP.to_vec();
+            v.truncate(3);
+            v.extend([(TRAIL_R, 8), (TRAIL_R, 6), (TRAIL_R, 12), (TRAIL_R, 10)]);
+            let mut e = hevc_in(&hevc::SetsB::default(), &v);
+            let sets: Au = e[0].units.drain(..3).collect();
+            (e, sets)
+        };
+        e[3].lost = true;
+        (e[5].pts, e[6].pts) = (e[6].pts, e[5].pts);
+        let run = |again| run_given(codec, &e, &sets, again);
+        for n in [3, 4] {
+            assert_eq!(run(Some(n)), (vec![("vid-output-pts-order", 6)], vec![]));
+        }
+        // Non redonnés : rien n'est jugé, et c'est dit.
+        let (found, unjudged) = run(None);
+        assert_eq!(found, []);
+        let mut want = vec![
+            ("vid-output-duplicate-poc", Why::SetsLost),
+            ("vid-output-reorder", Why::SetsLost),
+            ("vid-output-pts-order", Why::SetsLost),
+        ];
+        if codec == Codec::H264 {
+            want.insert(0, ("vid-output-idr-poc", Why::SetsLost));
+        }
+        assert_eq!(unjudged, want);
+
+        // Aucune image n'attendait les jeux : rien à dire.
+        (e[3].lost, e[6].lost) = (false, true);
+        assert_eq!(run_given(codec, &e, &sets, None), (vec![], vec![]));
+        (e[3].lost, e[6].lost) = (true, false);
+
+        // Le flux en porte aussi : l'entrée abîmée a pu en emporter d'autres.
+        e[1].units.splice(0..0, sets.clone());
+        assert_eq!(run_given(codec, &e, &sets, Some(3)), (vec![], want));
+        let after = run_given(codec, &e, &sets, Some(4));
+        assert_eq!(after, (vec![("vid-output-pts-order", 6)], vec![]));
+    }
+}
+
 /// RASL d'une CRA de tête, ou qui suit une fin de séquence : ni décodée, ni affichée.
 #[covers("VCONF.OUTPUT.01")]
 #[test]
@@ -565,6 +728,7 @@ fn frame(kind: u8, tref: u16, gop: bool) -> In {
     In {
         units: v,
         pts: None,
+        dts: None,
         lost: false,
     }
 }

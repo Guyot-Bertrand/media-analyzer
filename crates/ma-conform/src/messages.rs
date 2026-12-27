@@ -175,6 +175,6 @@ msg!(
     HDR_CLL_OVER_MASTERING, "vid-hdr-cll-over-mastering", ["cll", "luminance", "clause"]
 );
 msg!(
-    /// `reason` : `absent` (aucune SEI), ou `zero` (niveaux de lumière à 0/0, non indiqués).
+    /// `reason` : `absent` (aucune SEI), ou `zero` (valeurs toutes « non indiquées »).
     HDR_PQ_WITHOUT_METADATA, "vid-hdr-pq-without-metadata", ["reason", "clause"]
 );

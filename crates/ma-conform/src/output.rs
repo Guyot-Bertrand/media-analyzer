@@ -8,8 +8,9 @@
 //! **Quand un POC est sûr.** Ses bits de poids fort se déduisent de l'image de référence précédente.
 //! Au début d'une capture, après une perte, une image illisible ou un saut des horodatages, rien n'est
 //! jugé avant l'image suivante qui sert de repère à ce calcul ; à partir d'elle, les POC sont exacts
-//! à une constante près. Après une perte, les jeux de paramètres doivent aussi être revenus : une
-//! image lue avec un SPS périmé aurait un faux POC.
+//! à une constante près. Après une perte, les jeux de paramètres doivent aussi être revenus, dans le
+//! flux ou par [`crate::Checker::parameters`] : une image lue avec un SPS périmé aurait un faux POC.
+//! Les images qui les attendent en vain sont dites par [`crate::Checker::unjudged`].
 //!
 //! Un flux SVC ou MVC n'est pas jugé, comme pour l'ordre des unités.
 
@@ -21,7 +22,7 @@ use ma_core::facts::{FactId, FactSource, FactUnit, VideoFacts};
 use ma_es::PocWalker;
 
 use crate::log::{Detail, Sink, text, uint};
-use crate::{AuInput, SubFamily, rule};
+use crate::{AuInput, ConfRule, SubFamily, Why, rule};
 
 /// Images gardées. Le DPB en a 16 au plus : un réordonnancement ne porte pas plus loin.
 const WINDOW: usize = 32;
@@ -29,6 +30,10 @@ const WINDOW: usize = 32;
 /// Écart de temps entre deux images qui se suivent en décodage, en 90 kHz (10 s) : au-delà, la base
 /// de temps a changé.
 const JUMP: i64 = 900_000;
+
+/// 1er octet d'une RPU Dolby Vision, après l'en-tête de NAL. Aucune norme publique ne le donne ;
+/// `FFmpeg` (`dovi_rpudec.c`) l'exige aussi.
+pub(crate) const RPU_PREFIX: u8 = 0x19;
 
 /// Image codée (ou trame) lue dans une entrée.
 #[allow(clippy::struct_excessive_bools)] // propriétés indépendantes de l'image
@@ -62,10 +67,11 @@ pub(crate) struct Entry {
     pub broken: bool,
     /// Fin de séquence ou de flux après la dernière image.
     pub ended: bool,
-    /// 1re unité Dolby Vision (type de NAL).
-    pub dolby: Option<u8>,
-    /// Métadonnées dynamiques Dolby Vision (RPU).
+    /// Unité du type des métadonnées Dolby Vision (RPU) : 28 en H.264, 62 en HEVC. La norme laisse
+    /// ces types à qui veut.
     pub rpu: bool,
+    /// Une de ces unités commence comme une RPU ([`RPU_PREFIX`]).
+    pub dolby: bool,
     /// Image ou trame à répéter ; H.264 : lu seulement si `order::Avc::timing`.
     pub repeats: bool,
 }
@@ -114,6 +120,12 @@ pub(crate) struct Output {
     time: TimeBase,
     /// SPS et PPS à recevoir de nouveau avant de juger.
     missing: [bool; 2],
+    /// SPS et PPS donnés hors du flux depuis la dernière entrée.
+    given: [bool; 2],
+    /// Le flux porte des SPS ou des PPS : une perte a pu en emporter.
+    in_band: bool,
+    /// Des images de la séquence n'ont pas été jugées, faute de ces jeux.
+    waited: bool,
     /// Un repère a été lu : les POC sont comparables.
     anchored: bool,
     /// Dernières images du même ordre, dans l'ordre de décodage.
@@ -132,6 +144,9 @@ impl Output {
             walker: PocWalker::new(codec, &[]),
             time: TimeBase::default(),
             missing: [false; 2],
+            given: [false; 2],
+            in_band: false,
+            waited: false,
             anchored: false,
             seen: VecDeque::new(),
             field: None,
@@ -139,8 +154,17 @@ impl Output {
         })
     }
 
-    /// Jeu de paramètres hors du flux (NAL sans code de début).
+    /// Jeu de paramètres hors du flux (NAL sans code de début) ; il vaut réception.
     pub fn parameter(&mut self, nal: &[u8]) {
+        let set = match (self.codec, nal.first()) {
+            (Codec::H264, Some(b)) => (b & 0x1F).checked_sub(7),
+            (Codec::Hevc, Some(b)) => (b >> 1 & 0x3F).checked_sub(33),
+            _ => None,
+        };
+        if let Some(n @ 0..=1) = set {
+            self.missing[usize::from(n)] = false;
+            self.given[usize::from(n)] = true;
+        }
         let mut unit = vec![0, 0, 1];
         unit.extend_from_slice(nal);
         self.walker.next(&unit);
@@ -148,6 +172,24 @@ impl Output {
 
     pub fn open(&mut self, facts: &VideoFacts) {
         self.max_reorder = facts.output.max_reorder;
+    }
+
+    /// Fin de la séquence `sequence` : dit les règles que des jeux jamais revenus ont fait taire.
+    pub fn close(&mut self, sequence: u32, sink: &mut Sink<'_>) {
+        const RULES: [&ConfRule; 4] = [
+            &rule::OUTPUT_IDR_POC,
+            &rule::OUTPUT_DUPLICATE_POC,
+            &rule::OUTPUT_REORDER,
+            &rule::OUTPUT_PTS_ORDER,
+        ];
+        let waited = std::mem::take(&mut self.waited);
+        if !waited || self.missing == [false; 2] {
+            return;
+        }
+        // Le POC d'une IDR HEVC est toujours 0.
+        for rule in &RULES[usize::from(self.codec == Codec::Hevc)..] {
+            sink.log.not_judged(sequence, rule, Why::SetsLost);
+        }
     }
 
     /// Oublie les images lues ; reprend au prochain repère.
@@ -165,8 +207,11 @@ impl Output {
         if self.time.jumps(au) {
             self.forget();
         }
+        let given = std::mem::take(&mut self.given);
+        self.in_band |= e.sets != [false; 2];
         if sink.quiet {
-            self.missing = [true; 2];
+            // Des jeux donnés juste avant valent, sauf si l'entrée abîmée a pu en porter d'autres.
+            self.missing = given.map(|g| self.in_band || !g);
             self.forget();
             self.walker.restart();
             return;
@@ -177,6 +222,7 @@ impl Output {
         if e.pictures.is_empty() && !e.broken {
             return;
         }
+        self.waited |= self.missing != [false; 2];
         let one = match e.pictures[..] {
             _ if e.broken || self.missing != [false; 2] => None,
             [p] => Some(p),
@@ -248,7 +294,7 @@ impl Output {
             // Son POC est faux : il ne dit plus son rang d'affichage.
             new.output = false;
         }
-        self.compare(new, sink);
+        self.compare(&mut new, sink);
         if self.seen.len() == WINDOW {
             self.seen.pop_front();
         }
@@ -271,7 +317,7 @@ impl Output {
     }
 
     /// Réordonnancement et PTS de `new`, contre les images décodées avant elle.
-    fn compare(&self, new: Seen, sink: &mut Sink<'_>) {
+    fn compare(&mut self, new: &mut Seen, sink: &mut Sink<'_>) {
         let avc = self.codec == Codec::H264;
         if !new.output {
             return;
@@ -298,14 +344,20 @@ impl Output {
         let Some(pts) = new.pts else {
             return;
         };
-        let swapped = shown()
-            .filter_map(|s| Some((s, s.pts?)))
-            .filter(|(s, t)| {
-                let d = elapsed(*t, pts);
-                (new.poc > s.poc && d < 0) || (new.poc < s.poc && d > 0)
-            })
-            .min_by_key(|(s, _)| s.poc.abs_diff(new.poc));
-        if let Some((old, old_pts)) = swapped {
+        let swapped = |s: &Seen| {
+            let d = s.pts.map_or(0, |t| elapsed(t, pts));
+            s.output && ((new.poc > s.poc && d < 0) || (new.poc < s.poc && d > 0))
+        };
+        let (mut against, mut nearest) = (0, None);
+        for (n, s) in self.seen.iter().enumerate().filter(|(_, s)| swapped(s)) {
+            against += 1;
+            let gap = s.poc.abs_diff(new.poc);
+            if nearest.is_none_or(|(_, least)| gap < least) {
+                nearest = Some((n, gap));
+            }
+        }
+        let old = nearest.and_then(|(n, _)| self.seen.get_mut(n));
+        if let Some((old, old_pts)) = old.and_then(|s| s.pts.map(|t| (s, t))) {
             sink.picture(&rule::OUTPUT_PTS_ORDER, "", || {
                 let clause = if avc {
                     "H.264 §C.4.5.3"
@@ -324,6 +376,12 @@ impl Output {
                     ],
                 )
             });
+            // Une image en faute ne met pas en cause celles qui la suivent. En désaccord avec plusieurs,
+            // c'est la nouvelle ; avec une seule, l'une ou l'autre.
+            new.pts = None;
+            if against == 1 {
+                old.pts = None;
+            }
         }
     }
 }

@@ -397,7 +397,7 @@ impl VideoFacts {
                 None | Some(0 | 2 | 3 | 19..) => (None, None),
                 Some(16) if dynamic.hdr10plus => (Some(HdrNature::Hdr10Plus), transfer),
                 Some(16)
-                    if self.mastering.is_some()
+                    if self.mastering.is_some_and(Mastering::is_indicated)
                         || self.content_light.is_some_and(ContentLight::is_indicated) =>
                 {
                     (Some(HdrNature::Hdr10), transfer)

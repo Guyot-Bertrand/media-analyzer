@@ -11,7 +11,7 @@ use ma_bits::{Fast, Rbsp, rbsp_into};
 use ma_es::MAX_PARAM_SET_BYTES;
 
 use crate::log::{Detail, Sink, text, uint};
-use crate::output::{self, Entry, Picture};
+use crate::output::{self, Entry, Picture, RPU_PREFIX};
 use crate::{profile, rule};
 
 /// Octets d'une slice lus au plus : son en-tête (borne du découpeur de `ma-es`).
@@ -255,8 +255,8 @@ impl Avc {
             10 if self.au.vcl => self.au.end = self.au.end.or(Some("sequence")),
             11 if self.au.vcl => self.au.end = Some("stream"),
             28 => {
-                self.read.dolby.get_or_insert(t);
                 self.read.rpu = true;
+                self.read.dolby |= nal.get(1) == Some(&RPU_PREFIX);
             }
             _ => {}
         }
@@ -616,9 +616,9 @@ impl Hevc {
                 self.running = false;
                 self.read.ended |= !self.read.pictures.is_empty();
             }
-            62 | 63 => {
-                self.read.dolby.get_or_insert(t);
-                self.read.rpu |= t == 62;
+            62 => {
+                self.read.rpu = true;
+                self.read.dolby |= nal.get(2) == Some(&RPU_PREFIX);
             }
             _ => {}
         }

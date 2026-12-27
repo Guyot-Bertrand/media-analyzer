@@ -80,6 +80,28 @@ fn zero_cll_is_unknown() {
     let f = only(&out, "vid-hdr-pq-without-metadata");
     assert_eq!(text(f, "reason"), "zero");
     assert_eq!(bare(light(0, 400)), []);
+    // Mastering dont toutes les valeurs sont hors plage : rien d'indiqué non plus.
+    let blank = Mastering {
+        primaries: [(0, 0); 3],
+        white: (0, 0),
+        max_luminance: 0,
+        min_luminance: 0,
+    };
+    let out = judge(|f| {
+        f.mastering = Some(blank);
+        f.content_light = None;
+    });
+    let f = only(&out, "vid-hdr-pq-without-metadata");
+    assert_eq!(text(f, "reason"), "zero");
+    let known = Mastering {
+        max_luminance: 10_000_000,
+        ..blank
+    };
+    let out = judge(|f| {
+        f.mastering = Some(known);
+        f.content_light = None;
+    });
+    assert_eq!(out, []);
 }
 
 #[covers("VCONF.HDR.01")]
@@ -93,6 +115,15 @@ fn pq_bare_is_info() {
     assert_eq!(f.severity, Severity::Info);
     assert_eq!(f.fact, Some(FactId::HdrNature));
     assert_eq!(text(f, "reason"), "absent");
+    assert_eq!(text(f, "clause"), "ETSI TS 101 154 §5.14.4.4.3");
+    // Cette clause ne porte que sur HEVC.
+    let mut f = hdr10(Codec::H264);
+    (f.mastering, f.content_light) = (None, None);
+    f.deduce_hdr();
+    let mut out = Vec::new();
+    checker(Codec::H264).sequence(&SEQ, &f, &mut out);
+    let f = only(&out, "vid-hdr-pq-without-metadata");
+    assert_eq!(text(f, "clause"), "H.264 §7.4.2.3");
 }
 
 #[covers("VCONF.HDR.01")]
@@ -117,6 +148,12 @@ fn pq_without_bt2020() {
         f.dynamic_hdr.dovi = Some(dovi(5, 0));
     });
     assert_eq!(five, []);
+    // Dolby Vision sans configuration : sa compatibilité n'est pas connue.
+    let unknown = judge(|f| {
+        f.primaries = Some(2);
+        f.dynamic_hdr.dolby_vision = true;
+    });
+    assert_eq!(unknown, []);
 }
 
 #[covers("VCONF.HDR.01")]
@@ -191,7 +228,7 @@ fn dovi(profile: u8, compatibility: u8) -> DoviConfig {
     }
 }
 
-/// Unité Dolby Vision : métadonnées (62, ou 28 en H.264) ou couche d'amélioration (63).
+/// Unité Dolby Vision : métadonnées (62, ou 28 en H.264 ; préfixe 0x19) ou couche d'amélioration (63).
 fn dolby(codec: Codec, nal: u8) -> Vec<u8> {
     match codec {
         Codec::Hevc => vec![nal << 1, 1, 0x19, 8, 9, 0x80],
@@ -251,7 +288,7 @@ const MP4: (Wrapping, bool) = (Wrapping::Other, false);
 #[covers("VCONF.HDR.01")]
 #[test]
 fn dovi_without_signalling() {
-    for (codec, nal) in [(Codec::Hevc, 62), (Codec::Hevc, 63), (Codec::H264, 28)] {
+    for (codec, nal) in [(Codec::Hevc, 62), (Codec::H264, 28)] {
         for (wrapped, container) in [(TS, "ts"), (MP4, "mp4")] {
             let out = dolby_run(codec, wrapped, None, nal, &[1, 2]);
             let f = only(&out, "vid-hdr-dovi-signalling");
@@ -266,10 +303,36 @@ fn dovi_without_signalling() {
         for wrapped in [(Wrapping::Raw, false), (Wrapping::Ts, false)] {
             assert_eq!(dolby_run(codec, wrapped, None, nal, &[0, 1, 2]), []);
         }
-        assert_eq!(
-            dolby_run(codec, TS, Some(dovi(8, 1)), nal, &[0, 1, 2]).len(),
-            usize::from(nal == 63)
-        );
+        assert_eq!(dolby_run(codec, TS, Some(dovi(8, 1)), nal, &[0, 1, 2]), []);
+    }
+    // Couche d'amélioration seule : rien ne la distingue d'un usage privé de ce type.
+    assert_eq!(dolby_run(Codec::Hevc, TS, None, 63, &[1, 2]), []);
+    let out = dolby_run(Codec::Hevc, TS, Some(dovi(8, 1)), 63, &[0, 1, 2]);
+    assert_eq!(
+        text(only(&out, "vid-hdr-dovi-signalling"), "reason"),
+        "no_rpu"
+    );
+}
+
+/// NAL 28 et 62 sans le préfixe d'une RPU : un usage privé, que la norme permet.
+#[covers("VCONF.HDR.01")]
+#[test]
+fn private_nal_is_not_dolby_vision() {
+    let descriptors = VideoDescriptors::default();
+    for (codec, unit) in [
+        (Codec::Hevc, vec![62 << 1, 1, 0x42, 8, 9, 0x80]),
+        (Codec::H264, vec![28, 0x42, 8, 9, 0x80]),
+    ] {
+        let ctx = TrackContext {
+            codec,
+            wrapping: Wrapping::Ts,
+            descriptors: Some(&descriptors),
+            dovi: None,
+        };
+        let mut c = Checker::new(&ctx, Enabled::none().with(SubFamily::Hdr, true));
+        let mut out = Vec::new();
+        feed(&mut c, 0, &annex_b(&[unit]), false, &mut out);
+        assert_eq!(out, []);
     }
 }
 

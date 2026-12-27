@@ -134,6 +134,10 @@ impl Checker {
     }
 
     /// Jeux de paramètres hors bande (`avcC`, `hvcC`), ou reçus avant la 1re access unit.
+    ///
+    /// À rappeler avec les jeux en vigueur à chaque [`AuInput::discontinuity`] d'un flux dont les
+    /// jeux sont hors bande, avant cette entrée ou la suivante : le contrôle ne sait pas sinon qu'ils
+    /// valent encore, et l'ordre de sortie n'est plus jugé ([`Why::SetsLost`]).
     pub fn parameters(&mut self, sets: &[StoredParam<'_>]) {
         let mut sets: Vec<_> = sets.iter().collect();
         sets.sort_by_key(|p| p.serial);
@@ -168,6 +172,9 @@ impl Checker {
         };
         self.level.close(self.codec, &mut sink);
         self.hdr.close(self.codec, &mut sink);
+        if let Some(o) = &mut self.output {
+            o.close(sink.log.sequence(), &mut sink);
+        }
         if let Stream::Hevc(s) = &mut self.stream {
             s.close_picture(&mut sink);
         }
@@ -242,6 +249,9 @@ impl Checker {
         };
         self.level.close(self.codec, &mut sink);
         self.hdr.close(self.codec, &mut sink);
+        if let Some(o) = &mut self.output {
+            o.close(sink.log.sequence(), &mut sink);
+        }
         if let Stream::Hevc(s) = &mut self.stream {
             s.close_picture(&mut sink);
         }
@@ -254,7 +264,7 @@ impl Checker {
         self.log.counts()
     }
 
-    /// Règles `vid-level-*` qui n'ont pas pu être jugées : sans constat, elles ne sont pas pour
+    /// Règles `vid-level-*` et `vid-output-*` qui n'ont pas pu être jugées : sans constat, elles ne sont pas pour
     /// autant tenues. Complet après [`Checker::finish`] ; une séquence y entre quand elle finit.
     #[must_use]
     pub fn unjudged(&self) -> &[Unjudged] {
@@ -305,6 +315,9 @@ pub enum Why {
     TooShort,
     /// Cadence au-delà de la limite, de trop peu pour l'affirmer.
     Margin,
+    /// `vid-output-*` : après une perte, le SPS et le PPS ne sont revenus ni dans le flux, ni par
+    /// [`Checker::parameters`], jusqu'à la fin de la séquence.
+    SetsLost,
 }
 
 /// Entrées dont des unités n'ont pas été examinées ([`MAX_AU_UNITS`]).

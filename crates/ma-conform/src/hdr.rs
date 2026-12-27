@@ -6,7 +6,7 @@
 
 use ma_core::Codec;
 use ma_core::facts::{FactId, FactSource, FactUnit, HdrNature, VideoFacts};
-use ma_core::hdr::DoviConfig;
+use ma_core::hdr::{DoviConfig, Mastering};
 
 use crate::log::{Detail, Sink, text, uint};
 use crate::output::Entry;
@@ -80,7 +80,10 @@ impl Hdr {
             _ => None,
         };
         // Une couche de base Dolby Vision compatible avec aucune norme n'est pas du BT.2020.
-        let proprietary = self.dovi.is_some_and(|d| d.compatibility == 0);
+        // Sans configuration, cette compatibilité n'est pas connue.
+        let proprietary = self
+            .dovi
+            .map_or(f.dynamic_hdr.dolby_vision, |d| d.compatibility == 0);
         if let Some(name) = name.filter(|_| f.primaries != Some(BT2020) && !proprietary) {
             sink.put(&rule::HDR_PRIMARIES, "", false, || Detail {
                 fact: Some(FactId::Primaries),
@@ -106,7 +109,7 @@ impl Hdr {
             });
         }
         if f.hdr == Some(HdrNature::Pq) {
-            let reason = if f.content_light.is_some() {
+            let reason = if f.content_light.is_some() || f.mastering.is_some() {
                 "zero"
             } else {
                 "absent"
@@ -114,13 +117,23 @@ impl Hdr {
             sink.put(&rule::HDR_PQ_WITHOUT_METADATA, "", false, || Detail {
                 fact: Some(FactId::HdrNature),
                 field: f.source(FactId::Transfer),
-                values: vec![text(reason), text("ETSI TS 101 154 §5.14.4.4.3")],
+                values: vec![
+                    text(reason),
+                    // La clause de la TS 101 154 ne porte que sur HEVC ; en H.264, aucune SEI
+                    // n'est nécessaire au décodage.
+                    text(if f.codec() == Codec::H264 {
+                        "H.264 §7.4.2.3"
+                    } else {
+                        "ETSI TS 101 154 §5.14.4.4.3"
+                    }),
+                ],
             });
         }
     }
 
     pub fn entry(&mut self, codec: Codec, e: &Entry, sink: &mut Sink<'_>) {
-        if let Some(nal) = e.dolby.filter(|_| self.dovi.is_none())
+        if e.dolby
+            && self.dovi.is_none()
             && let Some(container) = self.declares
         {
             sink.put(&rule::HDR_DOVI_SIGNALLING, "unsignalled", false, || {
@@ -129,7 +142,7 @@ impl Hdr {
                     field: None,
                     values: vec![
                         text("unsignalled"),
-                        uint(nal),
+                        uint(rpu_nal(codec)),
                         text(container),
                         text("none"),
                     ],
@@ -166,7 +179,7 @@ impl Hdr {
             }),
             values: vec![
                 text("no_rpu"),
-                uint(if codec == Codec::H264 { 28u8 } else { 62 }),
+                uint(rpu_nal(codec)),
                 text(self.declares.unwrap_or("none")),
                 text(d.profile.to_string()),
             ],
@@ -191,11 +204,7 @@ fn light(f: &VideoFacts, sink: &mut Sink<'_>) {
             ],
         });
     }
-    // Hors de cette plage, la luminance n'est pas indiquée.
-    let max = f
-        .mastering
-        .map(|m| m.max_luminance)
-        .filter(|l| (50_000..=100_000_000).contains(l));
+    let max = f.mastering.and_then(Mastering::known_max_luminance);
     if let Some(max) = max.filter(|l| u32::from(c.max_cll) * 10_000 > *l) {
         sink.put(&rule::HDR_CLL_OVER_MASTERING, "", false, || Detail {
             fact: Some(FactId::ContentLight),
@@ -207,6 +216,11 @@ fn light(f: &VideoFacts, sink: &mut Sink<'_>) {
             ],
         });
     }
+}
+
+/// Type de NAL des métadonnées dynamiques Dolby Vision.
+fn rpu_nal(codec: Codec) -> u8 {
+    if codec == Codec::H264 { 28 } else { 62 }
 }
 
 fn light_clause(codec: Codec) -> &'static str {

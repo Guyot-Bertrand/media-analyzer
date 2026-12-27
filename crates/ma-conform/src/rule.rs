@@ -248,7 +248,7 @@ rule!(
 rule!(
     /// PQ sans métadonnée statique : permis.
     HDR_PQ_WITHOUT_METADATA, HDR_PQ_WITHOUT_METADATA, Hdr, [FactId::HdrNature], Params,
-    "ETSI TS 101 154 §5.14.4.4.3"
+    "H.264 §7.4.2.3, ETSI TS 101 154 §5.14.4.4.3"
 );
 
 /// Toutes les règles.

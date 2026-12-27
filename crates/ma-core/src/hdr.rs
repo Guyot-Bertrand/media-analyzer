@@ -15,6 +15,27 @@ pub struct Mastering {
     pub min_luminance: u32,
 }
 
+impl Mastering {
+    /// Luminance maximale, si elle est indiquée : hors de sa plage, la norme la dit inconnue
+    /// (H.264 §D.2.29, H.265 §D.3.28).
+    #[must_use]
+    pub fn known_max_luminance(self) -> Option<u32> {
+        Some(self.max_luminance).filter(|l| (50_000..=100_000_000).contains(l))
+    }
+
+    /// Une valeur au moins est indiquée (mêmes clauses).
+    #[must_use]
+    pub fn is_indicated(self) -> bool {
+        self.known_max_luminance().is_some()
+            || (1..=50_000).contains(&self.min_luminance)
+            || self
+                .primaries
+                .iter()
+                .chain([&self.white])
+                .any(|(x, y)| (5..=37_000).contains(x) || (5..=42_000).contains(y))
+    }
+}
+
 /// `content_light_level_info` (H.264 et H.265, annexe D), en cd/m² ; 0 : borne non indiquée.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContentLight {

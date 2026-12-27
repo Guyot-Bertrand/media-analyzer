@@ -1237,7 +1237,7 @@ vid-output-mpeg2-temporal-reference = temporal_reference = { $value } instead of
     [gop] the first picture displayed after a GOP header must carry 0
    *[picture] it must increase by 1 from the picture displayed just before, picture { $other } (decoding order, starting from 0). A picture is missing, extra or misnumbered
 } ({ $clause }).
-vid-hdr-fall-over-cll = MaxFALL ({ $fall } cd/m²) exceeds MaxCLL ({ $cll } cd/m²): the average light level of a picture cannot exceed that of its brightest pixel. One of the two values is wrong, or they are swapped ({ $clause }).
+vid-hdr-fall-over-cll = MaxFALL ({ $fall } cd/m²) exceeds MaxCLL ({ $cll } cd/m²): the average light level of a picture cannot exceed that of its brightest pixel. These two announced maximums contradict each other, or are swapped ({ $clause }).
 vid-hdr-primaries = { $transfer } transfer { $primaries ->
     [none] without declared primaries
     [2] with unspecified primaries (colour_primaries = 2)
@@ -1253,10 +1253,10 @@ vid-hdr-dovi-signalling = { $reason ->
    *[unsignalled] NAL unit { $nal } in the stream, usually reserved for Dolby Vision, but { $container ->
         [ts] no Dolby Vision descriptor was recognised in the PMT
        *[mp4] the track has no Dolby Vision configuration (dvcC or dvvC box)
-    }: a player will not know that the video is Dolby Vision
+    }: if it really is Dolby Vision, a player will not know
 }.
 vid-hdr-cll-over-mastering = MaxCLL ({ $cll } cd/m²) exceeds the maximum luminance of the mastering display ({ $luminance } cd/m²): this is allowed, but some pixels are brighter than what that display could show during grading ({ $clause }).
 vid-hdr-pq-without-metadata = PQ video without static HDR metadata: { $reason ->
-    [zero] neither mastering display nor light level (MaxCLL and MaxFALL are 0, meaning "not indicated")
+    [zero] neither mastering display nor light level (the values present all mean "not indicated")
    *[absent] neither mastering display nor content light levels
 }. This is allowed: the display adapts the picture without knowing how bright the content is ({ $clause }).

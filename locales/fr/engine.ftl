@@ -1243,7 +1243,7 @@ vid-output-mpeg2-temporal-reference = temporal_reference = { $value } au lieu de
     [gop] la 1re image affichée après un en-tête de GOP doit porter 0
    *[picture] il doit avancer de 1 depuis l'image affichée juste avant, l'image { $other } (ordre de décodage, à partir de 0). Une image manque, est en trop, ou est mal numérotée
 } ({ $clause }).
-vid-hdr-fall-over-cll = MaxFALL ({ $fall } cd/m²) dépasse MaxCLL ({ $cll } cd/m²) : la luminosité moyenne d'une image ne peut pas dépasser celle de son pixel le plus lumineux. L'une des deux valeurs est fausse, ou elles sont inversées ({ $clause }).
+vid-hdr-fall-over-cll = MaxFALL ({ $fall } cd/m²) dépasse MaxCLL ({ $cll } cd/m²) : la luminosité moyenne d'une image ne peut pas dépasser celle de son pixel le plus lumineux. Ces deux maximums annoncés se contredisent, ou sont inversés ({ $clause }).
 vid-hdr-primaries = Transfert { $transfer } { $primaries ->
     [none] sans primaires déclarées
     [2] avec des primaires non spécifiées (colour_primaries = 2)
@@ -1259,10 +1259,10 @@ vid-hdr-dovi-signalling = { $reason ->
    *[unsignalled] Unité NAL { $nal } dans le flux, d'ordinaire réservée à Dolby Vision, mais { $container ->
         [ts] aucun descripteur Dolby Vision n'a été reconnu dans la PMT
        *[mp4] la piste n'a pas de configuration Dolby Vision (boîte dvcC ou dvvC)
-    } : un lecteur ne saura pas que la vidéo est en Dolby Vision
+    } : si c'est bien du Dolby Vision, un lecteur ne le saura pas
 }.
 vid-hdr-cll-over-mastering = MaxCLL ({ $cll } cd/m²) dépasse la luminance maximale de l'écran de mastering ({ $luminance } cd/m²) : c'est permis, mais des pixels sont plus lumineux que ce que cet écran a pu montrer lors de l'étalonnage ({ $clause }).
 vid-hdr-pq-without-metadata = Vidéo PQ sans métadonnées HDR statiques : { $reason ->
-    [zero] ni écran de mastering, ni niveau de lumière (MaxCLL et MaxFALL valent 0, soit « non indiqué »)
+    [zero] ni écran de mastering, ni niveau de lumière (les valeurs présentes signifient toutes « non indiqué »)
    *[absent] ni écran de mastering, ni niveaux de lumière du contenu
 }. C'est permis : l'écran adapte l'image sans connaître la luminosité du contenu ({ $clause }).
