@@ -1,0 +1,121 @@
+// Lectures de la fiche : séquences de la vidéo courante, séquence de l'image courante, puis sa fiche,
+// relue quand le contrôle avance. Une réponse « pas encore prête » n'est jamais un échec : elle est
+// redemandée. Pendant l'indexation, les séquences ne sont relues que par paliers (leur lecture parcourt
+// les jeux de paramètres déjà indexés).
+import type { CodecName, Event, SessionId, VideoSequenceView, VideoSheet } from "@contract";
+import { useEffect, useState } from "react";
+import { EngineFailure, type TransportFailure } from "../../api/errors";
+import { type QueryState, errorOf, useEngineQuery, valueOf } from "../../hooks/useEngineQuery";
+import { useFrameItem } from "../../hooks/useFrameItem";
+import { useApp } from "../../store/context";
+
+/** Attente avant de redemander une réponse pas encore prête (ms). */
+const RETRY_MS = 500;
+/** Relectures au plus pendant l'indexation. */
+const INDEX_STEPS = 20;
+
+export interface SheetState {
+  session: SessionId | null;
+  video: number | null;
+  codec: CodecName | null;
+  /** Indexation finie, annulée ou en échec : plus aucune image à venir. */
+  indexEnded: boolean;
+  indexComplete: boolean;
+  /** `null` : pas encore lues. */
+  sequences: readonly VideoSequenceView[] | null;
+  truncated: boolean;
+  /** Séquence montrée : celle de l'image courante. */
+  sequence: VideoSequenceView | null;
+  /** Fiche de `sequence` ; `null` : pas encore lue. */
+  sheet: VideoSheet | null;
+  /** Échec d'une lecture (jamais « pas encore prête »). */
+  error: EngineFailure | TransportFailure | null;
+  retry: () => void;
+}
+
+function notReady<T>(q: QueryState<T>): boolean {
+  const e = errorOf(q);
+  return e instanceof EngineFailure && e.error.type === "not_ready";
+}
+
+export function useVideoSheet(): SheetState {
+  const sessionId = useApp((s) => s.sessionId);
+  const ready = useApp((s) => s.session?.state === "ready");
+  const file = useApp((s) => s.session?.file ?? null);
+  const current = useApp((s) => s.current);
+  const index = useApp((s) => s.index);
+  const jobs = useApp((s) => s.jobs);
+  const conformance = useApp((s) => s.settings?.conformance);
+  const launch = useApp((s) => s.settings?.analysis.launch);
+  const session = ready ? sessionId : null;
+  const video = current?.video ?? file?.video ?? null;
+  const base = session !== null && video !== null ? { session, video } : null;
+
+  const indexFailed = Object.values(jobs).some((j) => j.session === session && j.kind === "index" && j.state === "failed");
+  const indexComplete = index?.complete === true;
+  const indexEnded = indexComplete || index?.cancelled === true || indexFailed;
+  const step =
+    index === null || index.bytes_total === 0 ? 0 : Math.floor((index.bytes_done / index.bytes_total) * INDEX_STEPS);
+  const indexed = indexEnded ? "end" : String(step);
+
+  const [attempt, setAttempt] = useState(0);
+  const sequencesQ = useEngineQuery("video_sequences", base, { attempt, version: indexed });
+  const read = valueOf(sequencesQ);
+  const list = read !== null && read.video === video ? read : null;
+  const { item } = useFrameItem(base, current?.presIdx ?? null, attempt);
+  const at = item?.decode_idx ?? null;
+  // Image courante pas (encore) située : la dernière séquence qui l'était, sinon la 1re.
+  const [last, setLast] = useState<{ owner: string; index: number }>({ owner: "", index: 0 });
+  const owner = `${session ?? ""}:${video ?? ""}`;
+  const sequences = list?.sequences ?? null;
+  const found = at === null ? undefined : (sequences?.find((s) => at >= s.first && at <= s.last) ?? sequences?.at(-1));
+  if (found !== undefined && (last.owner !== owner || last.index !== found.index)) setLast({ owner, index: found.index });
+  const kept = last.owner === owner ? last.index : 0;
+  const sequence = found ?? sequences?.find((s) => s.index === kept) ?? sequences?.[0] ?? null;
+
+  const refreshOn = (e: Event): boolean => {
+    switch (e.type) {
+      case "job":
+        return e.job.session === session && e.job.kind === "syntax_check";
+      // Pendant l'indexation, ces comptes ne sont pas ceux du contrôle.
+      case "report_counts":
+        return e.session === session && indexEnded;
+      case "analysis_available":
+        return e.session === session;
+      case "resync":
+        return true;
+      default:
+        return false;
+    }
+  };
+  const sheetQ = useEngineQuery("video_sheet", base !== null && sequence !== null ? { ...base, sequence: sequence.index } : null, {
+    attempt,
+    version: JSON.stringify([indexed, conformance ?? null, launch ?? null]),
+    refreshOn,
+  });
+  const value = valueOf(sheetQ);
+  // Jamais la fiche d'une autre vidéo ni d'une autre séquence.
+  const sheet = value !== null && value.video === video && value.sequence === sequence?.index ? value : null;
+
+  const waiting = notReady(sequencesQ) || notReady(sheetQ);
+  useEffect(() => {
+    if (!waiting) return undefined;
+    const timer = setTimeout(() => setAttempt((a) => a + 1), RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [waiting, attempt]);
+
+  const failed = (notReady(sequencesQ) ? null : errorOf(sequencesQ)) ?? (notReady(sheetQ) ? null : errorOf(sheetQ));
+  return {
+    session,
+    video,
+    codec: file?.videos.find((v) => v.video === video)?.codec ?? null,
+    indexEnded,
+    indexComplete,
+    sequences,
+    truncated: list?.truncated ?? false,
+    sequence,
+    sheet,
+    error: failed,
+    retry: () => setAttempt((a) => a + 1),
+  };
+}

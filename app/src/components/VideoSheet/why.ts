@@ -1,0 +1,102 @@
+// Pourquoi une règle n'a pas jugé une ligne de la fiche : texte court (cellule du verdict) et phrase
+// entière (infobulle), par raison du contrat. Table exhaustive : une raison ajoutée ne compile pas sans
+// ses textes.
+import type { SheetRow, UnjudgedReason, UnjudgedRule } from "@contract";
+
+/** Clés Fluent d'une raison. */
+interface WhyText {
+  short: string;
+  long: string;
+}
+
+export const WHY_TEXTS = {
+  no_limits: { short: "sheet-why-no-limits", long: "sheet-why-no-limits-long" },
+  no_rate: { short: "sheet-why-no-rate", long: "sheet-why-no-rate-long" },
+  no_clock: { short: "sheet-why-no-clock", long: "sheet-why-no-clock-long" },
+  unplaced: { short: "sheet-why-unplaced", long: "sheet-why-unplaced-long" },
+  too_short: { short: "sheet-why-too-short", long: "sheet-why-too-short-long" },
+  margin: { short: "sheet-why-margin", long: "sheet-why-margin-long" },
+  sets_lost: { short: "sheet-why-sets-lost", long: "sheet-why-sets-lost-long" },
+  boundaries: { short: "sheet-why-boundaries", long: "sheet-why-boundaries-long" },
+  pmt_changed: { short: "sheet-why-pmt-changed", long: "sheet-why-pmt-changed-long" },
+  no_descriptor: { short: "sheet-why-no-descriptor", long: "sheet-why-no-descriptor-long" },
+  sub_layers: { short: "sheet-why-sub-layers", long: "sheet-why-sub-layers-long" },
+  undecided: { short: "sheet-why-undecided", long: "sheet-why-undecided-long" },
+  smaller_picture: { short: "sheet-why-smaller-picture", long: "sheet-why-smaller-picture-long" },
+  out_of_scope: { short: "sheet-why-out-of-scope", long: "sheet-why-out-of-scope-long" },
+  no_access_point: { short: "sheet-why-no-access-point", long: "sheet-why-no-access-point-long" },
+  no_indicator: { short: "sheet-why-no-indicator", long: "sheet-why-no-indicator-long" },
+  hlg_or_sdr: { short: "sheet-why-hlg-or-sdr", long: "sheet-why-hlg-or-sdr-long" },
+  still_pictures: { short: "sheet-why-still-pictures", long: "sheet-why-still-pictures-long" },
+  not_compared: { short: "sheet-why-not-compared", long: "sheet-why-not-compared-long" },
+  au_skipped: { short: "sheet-why-au-skipped", long: "sheet-why-au-skipped-long" },
+  au_cut: { short: "sheet-why-au-cut", long: "sheet-why-au-cut-long" },
+  sequences_cut: { short: "sheet-why-sequences-cut", long: "sheet-why-sequences-cut-long" },
+  no_facts: { short: "sheet-why-no-facts", long: "sheet-why-no-facts-long" },
+  damaged: { short: "sheet-why-damaged", long: "sheet-why-damaged-long" },
+  segment_unreachable: { short: "sheet-why-segment-unreachable", long: "sheet-why-segment-unreachable-long" },
+  encrypted: { short: "sheet-why-encrypted", long: "sheet-why-encrypted-long" },
+  profile_unjudged: { short: "sheet-why-profile-unjudged", long: "sheet-why-profile-unjudged-long" },
+  disabled: { short: "sheet-why-disabled", long: "sheet-why-disabled-long" },
+  other: { short: "sheet-why-other", long: "sheet-why-other-long" },
+} as const satisfies Record<UnjudgedReason, WhyText>;
+
+/** Sous-familles de conformité, dites par le début de l'identifiant d'une règle. */
+const FAMILY_OF = {
+  "vid-order-": "sheet-rules-order",
+  "vid-profile-": "sheet-rules-profile",
+  "vid-level-": "sheet-rules-level",
+  "vid-output-": "sheet-rules-output",
+  "vid-sys-": "sheet-rules-systems",
+  "vid-dvb-": "sheet-rules-dvb",
+  "vid-hdr-": "sheet-rules-hdr",
+} as const;
+
+export type Translate = (id: string, args?: Record<string, string | number>) => string;
+
+function familyId(rule: string | null): string {
+  const found = Object.entries(FAMILY_OF).find(([prefix]) => rule?.startsWith(prefix) === true);
+  return found === undefined ? "sheet-rules-some" : found[1];
+}
+
+/** Règle DVB coupée dans les réglages, ce qu'elles sont par défaut. */
+export function isDvbOff(u: UnjudgedRule): boolean {
+  return u.why === "disabled" && u.rule?.startsWith("vid-dvb-") === true;
+}
+
+/** Texte d'une raison ; une raison que cette version ne connaît pas a celui d'`other`. */
+function textsOf(why: UnjudgedReason): WhyText {
+  return Object.hasOwn(WHY_TEXTS, why) ? WHY_TEXTS[why] : WHY_TEXTS.other;
+}
+
+/**
+ * Raison à montrer dans la cellule : d'abord une règle restée sans aucun jugement, puis une règle
+ * jugée sur une partie des images ; à défaut, les règles DVB coupées, puis le descripteur absent, qui
+ * est permis. `null` : aucune règle ne juge la ligne.
+ */
+export function mainReason(row: SheetRow): UnjudgedRule | null {
+  const weight = (u: UnjudgedRule): number => (u.why === "no_descriptor" ? 3 : isDvbOff(u) ? 2 : u.partial ? 1 : 0);
+  let best: UnjudgedRule | null = null;
+  for (const u of row.unjudged) if (best === null || weight(u) < weight(best)) best = u;
+  return best;
+}
+
+/** La raison retire quelque chose au contrôle : ni descripteur facultatif, ni règles DVB coupées. */
+export function isRealGap(u: UnjudgedRule): boolean {
+  return u.why !== "no_descriptor" && !isDvbOff(u);
+}
+
+/** Raison en quelques mots. */
+export function shortReason(u: UnjudgedRule, t: Translate): string {
+  const why = t(textsOf(u.why).short, { rules: t(familyId(u.rule)) });
+  return u.partial ? t("sheet-why-partial", { why }) : why;
+}
+
+/** Raisons d'une ligne en phrases, sans redite. */
+export function longReasons(row: SheetRow, t: Translate): string[] {
+  const out = row.unjudged.map((u) => {
+    const why = t(textsOf(u.why).long, { rules: t(familyId(u.rule)) });
+    return u.partial ? `${why} ${t("sheet-why-partial-long")}` : why;
+  });
+  return [...new Set(out)];
+}

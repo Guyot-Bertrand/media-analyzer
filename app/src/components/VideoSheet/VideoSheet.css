@@ -1,0 +1,467 @@
+/* Fiche en clair (FicheView.dc.html) : en-tête de 38 px sur bg-2, bandeau du contrôle, en-têtes de
+   colonnes de 22 px, thèmes de 26 px, lignes de 24 px. Trois largeurs (`data-size`) : `wide` (valeur
+   brute en colonne), `compact` (actions en icônes), `narrow` (verdict réduit à sa marque). */
+.vsh {
+  --vsh-label: 190px;
+  --vsh-verdict: 270px;
+  --vsh-actions: 160px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-1);
+  color: var(--text);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
+
+.vsh[data-size="compact"] {
+  --vsh-label: 142px;
+  --vsh-verdict: 236px;
+  --vsh-actions: 64px;
+}
+
+.vsh[data-size="narrow"] {
+  --vsh-label: 118px;
+  --vsh-verdict: 16px;
+  --vsh-actions: 64px;
+}
+
+.vsh-head {
+  flex: none;
+  min-height: 38px;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-2);
+}
+
+.vsh-video,
+.vsh-select {
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vsh-select {
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--bg-field);
+  color: var(--text);
+  font: inherit;
+}
+
+.vsh-pid {
+  margin-right: 6px;
+  color: var(--text-2);
+  font-size: var(--fs-mono);
+}
+
+.vsh-about,
+.vsh-strong {
+  font-weight: 600;
+}
+
+.vsh-dim {
+  color: var(--text-3);
+}
+
+.vsh-seq {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.vsh-seq-text {
+  white-space: nowrap;
+}
+
+.vsh-range {
+  margin-left: 8px;
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.vsh[data-size="narrow"] .vsh-range {
+  display: none;
+}
+
+.vsh-step {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.vsh-step:disabled {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.vsh-chevron {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.vsh-spacer {
+  flex: 1;
+}
+
+.vsh-chip {
+  padding: 1px 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  color: var(--text-2);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+
+.vsh-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+.vsh-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-2);
+}
+
+.vsh-count[data-on="error"] {
+  color: var(--err);
+}
+
+.vsh-count[data-on="warning"] {
+  color: var(--warn);
+}
+
+.vsh-banner,
+.vsh-note {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-2);
+}
+
+.vsh-note {
+  color: var(--text-2);
+}
+
+.vsh-banner-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.vsh-banner-error {
+  color: var(--err);
+}
+
+.vsh-progress {
+  flex: none;
+  width: 140px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line-strong);
+  overflow: hidden;
+}
+
+.vsh-progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--text-2);
+}
+
+.vsh-button {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.vsh-button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.vsh-button:disabled {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.vsh-primary {
+  background: var(--bg-3);
+  font-weight: 600;
+}
+
+.vsh-grid {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.vsh-cols {
+  flex: none;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  /* Barre de défilement des lignes comprise : les colonnes restent alignées. */
+  padding: 0 12px 0 30px;
+  overflow: hidden;
+  scrollbar-gutter: stable;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.vsh-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.vsh-theme {
+  width: 100%;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  outline-offset: -2px;
+}
+
+.vsh-theme .vsh-chevron {
+  color: var(--text-3);
+}
+
+.vsh-theme[aria-expanded="true"] .vsh-chevron {
+  transform: rotate(90deg);
+}
+
+.vsh-theme-name {
+  font-weight: 600;
+}
+
+.vsh-theme-sum {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.vsh-row {
+  min-height: 24px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 1px 12px 1px 28px;
+  border-left: 2px solid transparent;
+  border-bottom: 1px solid var(--bg-hover);
+  outline-offset: -2px;
+}
+
+.vsh-row:hover {
+  background: var(--bg-hover);
+}
+
+.vsh-row[data-verdict="error"] {
+  border-left-color: var(--err);
+  background: var(--err-bg);
+}
+
+.vsh-row[data-verdict="warning"] {
+  border-left-color: var(--warn);
+  background: var(--warn-bg);
+}
+
+.vsh-label {
+  flex: none;
+  width: var(--vsh-label);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vsh-row .vsh-label {
+  color: var(--text-2);
+}
+
+/* Une valeur ne se coupe jamais : elle passe à la ligne. */
+.vsh-value {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.vsh-absent {
+  color: var(--text-3);
+  font-style: italic;
+}
+
+.vsh-raw {
+  flex: 1.4;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vsh-row .vsh-raw {
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.vsh-verdict {
+  flex: none;
+  width: var(--vsh-verdict);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.vsh-verdict-text {
+  min-width: 0;
+  color: var(--text-2);
+}
+
+.vsh-row[data-verdict="error"] .vsh-verdict-text {
+  color: var(--err);
+}
+
+.vsh-row[data-verdict="warning"] .vsh-verdict-text {
+  color: var(--warn);
+}
+
+.vsh-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.vsh-link:hover {
+  color: var(--text);
+}
+
+.vsh-actions {
+  flex: none;
+  width: var(--vsh-actions);
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.vsh-action {
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.vsh-action svg {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.vsh-action:hover:not(:disabled) {
+  background: var(--bg-3);
+  color: var(--text);
+}
+
+.vsh-action:disabled {
+  border-color: var(--line);
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.vsh-foot {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 14px;
+  padding: 5px 12px 5px 30px;
+  border-top: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.vsh-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.vsh-empty {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.vsh-empty-cause {
+  flex-basis: 100%;
+  max-width: 440px;
+  color: var(--text-2);
+}

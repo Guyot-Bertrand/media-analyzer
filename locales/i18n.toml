@@ -281,6 +281,16 @@ same_text = [
     "frag-timeline-leg-emsg",
     "frag-timeline-leg-frag",
     "frag-timeline-seg-tip",
+
+    # Fiche en clair de la vidéo (M8e) : termes identiques dans les deux langues.
+    "sheet-col-verdict",
+    "sheet-theme-hdr",
+    "sheet-message",
+    "sheet-v-size",
+    "sheet-coding-mbaff",
+    "sheet-v-monochrome",
+    "sheet-v-bits",
+    "sheet-v-max",
 ]
 
 # Clés composées dans le code (`t(`panel-${id}`)`) : tout identifiant qui commence par le préfixe
