@@ -24,7 +24,7 @@
   flex: none;
 }
 
-/* Faute de place, le nom du fichier cède seul (son infobulle le donne entier) : le reste n'est jamais coupé. */
+/* Faute de place, le nom du fichier cède d'abord, puis le texte des autres tâches (infobulles entières) : le reste n'est jamais coupé. */
 .sb-file {
   display: block;
   flex: 0 1000 auto;
@@ -182,6 +182,12 @@
   min-width: 24px;
 }
 
+/* Plusieurs tâches à la fois : le texte de celles en cours cède ensuite, jamais leur bouton. */
+.sb-job {
+  flex-shrink: 100;
+}
+
+.sb-job .sb-item,
 .sb-job-ended .sb-item {
   flex: 0 1 auto;
   min-width: 0;

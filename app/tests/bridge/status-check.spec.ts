@@ -33,7 +33,7 @@ const test = base.extend({
 });
 test.use({ viewport: { width: 1366, height: 768 } });
 
-/** Éléments de la barre coupés ou qui sortent de la fenêtre ; le nom du fichier, lui, a une ellipse. */
+/** Éléments de la barre coupés ou qui sortent de la fenêtre ; le nom du fichier et le texte des autres tâches, eux, ont une ellipse. */
 function cutOff(page: Page): Promise<string[]> {
   return page.evaluate(() => {
     const bar = document.querySelector<HTMLElement>('[data-testid="statusbar"]');
