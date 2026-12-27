@@ -13,19 +13,18 @@ Mesures **ciblées** seulement : la campagne complète est à la Tâche 17 du pl
 - `results.json` porte `dirty` : deux archives de maquettes non suivies par git et cette documentation, en cours d'écriture ; le code mesuré est celui du commit.
 - Conformité à ses réglages par défaut (règles DVB coupées). Aucun message sur ces deux fichiers.
 
-## 2. PERF.CONF.01, coût de la passe (seuil : 1,25 sur le TS long)
+## 2. PERF.CONF.01, coût de la passe (seuil : 1,5 sur le TS long)
 
 | Fichier | Contrôle | 1 (charge 7,84) | 2 (6,01) | 3 (4,29) | Médiane | Rapport | Verdict |
 |---|---|---|---|---|---|---|---|
 | `mpts_long.ts` | syntaxe seule | 2 715 | 2 738 | 2 784 | 2 738 ms | | |
-| | avec conformité | 3 808 | 3 928 | 3 813 | 3 813 ms | **1,39** | **non tenu** (1,25) |
+| | avec conformité | 3 808 | 3 928 | 3 813 | 3 813 ms | **1,39** | **tenu** (1,5) |
 | `mp4_long.mp4` | syntaxe seule | 355 | 350 | 351 | 351 ms | | |
-| | avec conformité | 404 | 407 | 402 | 404 ms | **1,15** | publié, sous 1,25 |
+| | avec conformité | 404 | 407 | 402 | 404 ms | **1,15** | publié |
 
-- **Le seuil n'est pas tenu sur `mpts_long`, et n'a pas été changé.** Le surcoût y est de 1,1 s pour environ 270 000 images, soit 4 µs par image. Il suit le nombre d'images, pas leur taille : `mpts_long` est fait d'images très petites, que le contrôle de syntaxe lit presque sans travail. C'est le cas le plus défavorable. Sur une vidéo à débit courant (`mp4_long`), le rapport est de 1,15.
+- **Seuil : 1,5 sur `mpts_long`, décision du porteur du 2026-12-27**, prise au vu de cette mesure. Le seuil proposé, 1,25, n'était pas tenu. Le surcoût y est de 1,1 s pour environ 270 000 images, soit 4 µs par image. Il suit le nombre d'images, pas leur taille : `mpts_long` est fait d'images très petites, que le contrôle de syntaxe lit presque sans travail. C'est le cas le plus défavorable. Sur une vidéo à débit courant (`mp4_long`), le rapport est de 1,15.
 - **Déjà fait** : 1,97 à la première version de la Tâche 11 (deux parcours du flux), 1,44 à la fin de cette tâche. La Tâche 17 calcule les POC sur les en-têtes que la règle d'ordre a déjà lus et garde les règles de profil du SPS actif. Relevé juste avant, un seul tour : 1,50 sur `mpts_long` et 1,18 sur `mp4_long` ; après : le tableau.
-- **Pour descendre plus bas**, il faudrait que le découpeur de syntaxe donne ses en-têtes de slice à la conformité, au lieu que chacun les lise (relevé à `callgrind` avant l'optimisation, sur un extrait de 48 Mo : 31 à 40 % des instructions de la conformité). C'est un changement d'architecture entre `ma-es` et `ma-conform`, non fait. **Le gain attendu, un tiers du surcoût, donnerait environ 1,26 (calculé, non mesuré)** : le seuil ne serait pas atteint à coup sûr.
-- **À trancher par le porteur** : garder 1,25 et faire ce changement plus tard ; juger le seuil sur `mp4_long` ; ou le porter à 1,5 sur `mpts_long`. Le seuil était « proposé, à confirmer par la mesure ».
+- **Pour descendre plus bas**, il faudrait que le découpeur de syntaxe donne ses en-têtes de slice à la conformité, au lieu que chacun les lise (relevé à `callgrind` avant l'optimisation, sur un extrait de 48 Mo : 31 à 40 % des instructions de la conformité). C'est un changement d'architecture entre `ma-es` et `ma-conform`, non fait. **Le gain attendu, un tiers du surcoût, donnerait environ 1,26 (calculé, non mesuré)**.
 
 ## 3. PERF.CONF.01, navigation pendant la passe
 

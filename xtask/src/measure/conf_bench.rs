@@ -29,12 +29,12 @@ pub(super) fn values(req: &str) -> Vec<Value> {
             .count(count, 100)
             .gates(RUNS)
     };
-    // Le seuil porte sur « le TS long du corpus » ; le MP4 est publié.
+    // Le seuil porte sur « le TS long du corpus » (1,5 : décision du porteur, 2026-12-27) ; le MP4 est publié.
     [
         ratio(
             MPTS,
             "mpts_long : contrôle avec conformité / syntaxe seule",
-            Some(1.25),
+            Some(1.5),
         ),
         ratio(
             MP4,
@@ -169,7 +169,8 @@ mod tests {
             (r.value, r.verdict)
         };
         assert_eq!(judge(&[120.0, 500.0, 110.0]), (Some(1.2), Verdict::Passed));
-        assert_eq!(judge(&[130.0, 500.0, 110.0]), (Some(1.3), Verdict::Failed));
+        assert_eq!(judge(&[140.0, 500.0, 110.0]), (Some(1.4), Verdict::Passed));
+        assert_eq!(judge(&[160.0, 500.0, 110.0]), (Some(1.6), Verdict::Failed));
         // Un tour manque : le critère aussi.
         assert_eq!(judge(&[120.0, 110.0]), (None, Verdict::Missing));
         assert!(!needs_window("PERF.CONF.01"));

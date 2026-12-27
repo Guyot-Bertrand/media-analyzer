@@ -563,7 +563,7 @@
   domain: TRANS
   lot: M8
   acceptance:
-    - "Sur le TS long du corpus, la passe complète dure au plus 1,25 fois le contrôle de syntaxe seul (seuil proposé, à confirmer par la mesure)."
+    - "Sur le TS long du corpus, la passe complète dure au plus 1,5 fois le contrôle de syntaxe seul (mpts_long ; décision du porteur du 2026-12-27, le seuil proposé était 1,25)."
     - "Les seuils existants d'indexation et de navigation restent tenus pendant la passe."
   levels: [measure]
   source: "conception M8e §5.8"

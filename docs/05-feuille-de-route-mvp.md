@@ -718,7 +718,7 @@ Points ouverts à la clôture de la Tâche 18 (mesures : `21-mesures-m8d.md`) :
 
 Relevés pendant l'exécution (relectures des Tâches 5 à 16, mesures de la Tâche 17). Aucun n'accuse à tort un flux courant ; ceux qui peuvent le faire sont en tête. Le détail est au rapport cité (`.superpowers/sdd/2026-12-25-m8e-conformite-video/`).
 
-- **Coût de la passe (PERF.CONF.01, à trancher par le porteur)** : voir `23-mesures-m8e.md` §2. Pour descendre plus bas sur un flux d'images très petites, il faudrait que le découpeur de syntaxe et la conformité partagent les en-têtes de slice : changement d'architecture, non fait, qui donnerait environ 1,26 (calculé) pour un seuil de 1,25.
+- **Coût de la passe (PERF.CONF.01)** : 1,39 fois la syntaxe seule sur `mpts_long`, dans le seuil de 1,5 (décision du porteur, 2026-12-27 ; 1,25 proposé avant) ; voir `23-mesures-m8e.md` §2. Pour descendre plus bas sur un flux d'images très petites, il faudrait que le découpeur de syntaxe et la conformité partagent les en-têtes de slice : changement d'architecture, non fait, qui donnerait environ 1,26 (calculé).
 - **Fausse accusation possible, cas étroits** :
   - Cadence et niveau : une rafale d'images datées presque ensemble **au début** d'une suite (temps pris à l'arrivée, cache d'un serveur), avec une cadence déclarée trop haute (T8 n1). Débit mesuré : à 12,5 images/s, la fenêtre d'une seconde en tient 1,04 ; un débit constant à moins de 4 % de la limite reçoit un avertissement (T8 n4).
   - Transfert HLG : une PMT restée « HDR » sur un passage SDR en BT.2020 fait dire « HLG sans SEI » (T10, règles DVB, coupées par défaut).

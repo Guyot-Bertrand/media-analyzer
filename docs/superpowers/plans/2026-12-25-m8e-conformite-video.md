@@ -450,7 +450,7 @@ pub struct ConformanceSettings { auto: bool, order: bool, profile: bool, level: 
 - [ ] `clean_corpus_has_no_finding` sur toutes les entrées `clean` (gros fichiers en étape longue) ; toute entrée retirée de `clean` l'est avec sa raison écrite. `every_rule_has_a_faulty_case` : chaque règle du catalogue est levée par une entrée ou un test nommé.
 - [ ] Passe sur les flux de conformité publics ITU-T : chaque message est examiné ; un faux positif est corrigé, un vrai écart est noté.
 - [ ] Cible de fuzz `conform` (faits et `Checker`), 60 s ici, porte complète à la Tâche 18.
-- [ ] Banc `PERF.CONF.01` (l'exigence passe de `draft` à `validated` avec son banc : `measured_reqs` écarte les `draft`) : passe avec et sans conformité sur `mpts_long` et `mp4_long`, 3 tours. Au-delà de 1,25 : optimiser, sinon présenter le chiffre au porteur sans changer le seuil.
+- [ ] Banc `PERF.CONF.01` (l'exigence passe de `draft` à `validated` avec son banc : `measured_reqs` écarte les `draft`) : passe avec et sans conformité sur `mpts_long` et `mp4_long`, 3 tours. Au-delà de 1,25 : optimiser, sinon présenter le chiffre au porteur sans changer le seuil. **Décision du porteur (2026-12-27) : seuil porté à 1,5 sur `mpts_long` (mesuré : 1,39).**
 - [ ] e2e : ouvrir `h264_level_rate`, lire l'erreur dans la fiche, aller au message puis au champ. Commit par sujet.
 
 ### Task 18: relecture globale et vague de correction finale

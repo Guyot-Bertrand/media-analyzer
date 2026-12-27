@@ -117,7 +117,7 @@ La conformité tourne avec le contrôle de syntaxe (même passe, en fond, annula
 
 ### 5.8 Exigences
 
-Nouveau fichier `requirements/m8/conformite-video.yaml`, à faire valider par le porteur avant le plan (comme pour M8a–M8d) : faits et fiche, verdicts, interprétation, SEI, chaque sous-famille de contrôles, reports, réglages, performance (durée de la passe de conformité par rapport au contrôle de syntaxe seul).
+Nouveau fichier `requirements/m8/conformite-video.yaml`, à faire valider par le porteur avant le plan (comme pour M8a–M8d) : faits et fiche, verdicts, interprétation, SEI, chaque sous-famille de contrôles, reports, réglages, performance (durée de la passe de conformité par rapport au contrôle de syntaxe seul : au plus 1,5 fois sur `mpts_long`, décision du porteur du 2026-12-27).
 
 ## 6. Décisions
 
