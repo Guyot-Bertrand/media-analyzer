@@ -882,6 +882,34 @@ fn chosen_video_first() {
     assert_eq!(sa.check_state(9_999), CheckState::Waiting);
 }
 
+/// Même contenu réécrit après l'index : la passe lit tout, puis échoue. Aucune vidéo n'est « finie », pas même
+/// celles qui l'étaient avant ce constat.
+#[covers("VCONF.RUN.02")]
+#[test]
+fn rewritten_file_leaves_no_video_done() {
+    let dir = tempfile::tempdir().unwrap();
+    for (entry, name) in [("mpts_3prog", "f.ts"), ("es_h264", "f.h264")] {
+        let bytes = std::fs::read(corpus_file(entry)).unwrap();
+        let path = write_temp(&dir, name, &bytes);
+        let media = open(&path);
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&path, &bytes).unwrap();
+        let sa = analysis(media.as_ref());
+        sa.check_with(options(Enabled::default())).unwrap();
+        assert_eq!(sa.wait(WAIT), Some(RunStatus::Failed), "{name}");
+        let why = format!("{:?}", sa.failure());
+        assert!(why.contains("Modified"), "{name} : {why}");
+        for v in media.videos() {
+            let status = sa.status(v.id).unwrap();
+            assert!(
+                matches!(status.state, CheckState::Stopped { .. }) && status.settled_to == 0,
+                "{name}, {} : {status:?}",
+                v.id
+            );
+        }
+    }
+}
+
 /// La vidéo préférée passe juste après celle en cours, qui va au bout.
 #[covers("VCONF.RUN.01")]
 #[test]

@@ -662,6 +662,15 @@ fn cancel_interrupts_a_segment() {
     }
 }
 
+/// Le contrôle de la vidéo n'est pas « fini », et rien de ce qu'il a lu ne se lit comme acquis.
+fn assert_nothing_holds(sa: &SyntaxAnalysis, video: u32, case: &str) {
+    let status = sa.status(video).unwrap();
+    assert!(
+        matches!(status.state, CheckState::Stopped { .. }) && status.settled_to == 0,
+        "{case} : {status:?}"
+    );
+}
+
 /// Fichier réécrit, à la même taille, entre l'index et la passe : elle échoue et le dit, que son
 /// nouveau contenu se lise encore ou non, et même trop court pour un contrôle en cours de lecture.
 #[covers("VCONF.RUN.02")]
@@ -693,6 +702,7 @@ fn rewritten_file_fails_the_pass() {
         assert_eq!(sa.wait(WAIT), Some(RunStatus::Failed), "{case}");
         let why = format!("{:?}", sa.failure());
         assert!(why.contains("Modified"), "{case} : {why}");
+        assert_nothing_holds(&sa, 1, case);
     }
 }
 

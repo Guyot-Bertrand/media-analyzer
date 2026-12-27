@@ -32,6 +32,7 @@
 //! et [`SyntaxAnalysis::wait`] disent alors tous deux `Complete`.
 
 use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -93,7 +94,8 @@ pub enum CheckState {
     Running { done_to: u32 },
     /// Fini : ses messages et ses verdicts sont tous en base.
     Done,
-    /// Annulé ou en échec : images `[0, done_to)` contrôlées, résultats partiels.
+    /// Annulé ou en échec : images `[0, done_to)` contrôlées, résultats partiels. Le fichier a changé pendant
+    /// le contrôle : toutes ses vidéos y sont, finies comprises, et rien de ce qu'elles disaient ne vaut plus.
     Stopped { done_to: u32 },
 }
 
@@ -270,6 +272,9 @@ pub enum CheckError {
     /// Base de travail (supprimée, écrivain arrêté…).
     #[error(transparent)]
     Store(StoreError),
+    /// Le fil du contrôle s'est arrêté sur une panique.
+    #[error("contrôle interrompu par une erreur interne")]
+    Panicked,
 }
 
 impl CheckError {
@@ -286,6 +291,7 @@ impl CheckError {
             },
             CheckError::Io(e) => CheckError::Io(copy_io(e)),
             CheckError::Store(e) => CheckError::Store(copy_store(e)),
+            CheckError::Panicked => CheckError::Panicked,
         }
     }
 }
@@ -1186,12 +1192,29 @@ impl Job {
             let t = board.tracks.iter().find(|t| t.id == id)?;
             (t.state, t.settled_to)
         };
+        if self.rewritten() {
+            // Lus en partie dans un autre contenu : même une piste finie ne vaut plus.
+            let done_to = match found {
+                CheckState::Waiting => 0,
+                CheckState::Running { done_to } | CheckState::Stopped { done_to } => done_to,
+                CheckState::Done => settled,
+            };
+            return Some((CheckState::Stopped { done_to }, 0));
+        }
         let state = match found {
             CheckState::Running { done_to } if self.stopped() => CheckState::Stopped { done_to },
             CheckState::Waiting if self.stopped() => CheckState::Stopped { done_to: 0 },
             _ => found,
         };
         Some((state, settled))
+    }
+
+    /// Le fichier a changé depuis l'index : aucun résultat ne vaut plus.
+    fn rewritten(&self) -> bool {
+        matches!(
+            *lock(&self.failure),
+            Some(CheckError::Io(IoError::Modified))
+        )
     }
 
     /// Arrêté, ou sur le point de l'être.
@@ -1328,8 +1351,9 @@ impl SyntaxAnalysis {
         let spawned = std::thread::Builder::new()
             .name("ma-syntax".into())
             .spawn(move || {
-                let status = run_check(&target, &store, &thread_job);
-                thread_job.finish(status);
+                guarded(&store, &thread_job, || {
+                    run_check(&target, &store, &thread_job)
+                });
             });
         if let Err(e) = spawned {
             RunReporter::new(Arc::clone(&self.store), RunKind::Syntax, run)
@@ -1480,6 +1504,17 @@ impl Drop for SyntaxAnalysis {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Clôt `job` sur l'issue de `check`, panique comprise : sinon `wait` n'aboutirait jamais, et la tâche
+/// garderait le créneau des passes de fichier.
+fn guarded(store: &Arc<Store>, job: &Job, check: impl FnOnce() -> RunStatus) {
+    let status = catch_unwind(AssertUnwindSafe(check)).unwrap_or_else(|_| {
+        *lock(&job.failure) = Some(CheckError::Panicked);
+        RunReporter::new(Arc::clone(store), RunKind::Syntax, job.run).abort(RunStatus::Failed);
+        RunStatus::Failed
+    });
+    job.finish(status);
 }
 
 /// Fil `ma-syntax` : contrôle, puis fin de l'analyse (une seule, sans effet si elle a été
@@ -1771,6 +1806,25 @@ mod tests {
         assert!(sa.failure().is_none());
         // Plus de nouveau contrôle.
         assert!(matches!(sa.check(), Err(StoreError::Discarded)));
+    }
+
+    /// Sans cela, la tâche resterait « en cours » sans fin et bloquerait les autres passes du fichier.
+    #[test]
+    fn panic_fails_the_check() {
+        let (mut file, sa) = es_check();
+        file.join().unwrap();
+        let store = Arc::clone(file.store());
+        let run = store.begin_run(RunKind::Syntax, String::new(), 1).unwrap();
+        let job = Arc::new(Job::new(run));
+        *lock(&sa.job) = Some(Arc::clone(&job));
+        let (thread_store, thread_job) = (Arc::clone(&store), Arc::clone(&job));
+        let thread = std::thread::spawn(move || {
+            guarded(&thread_store, &thread_job, || panic!("défaut du contrôle"));
+        });
+        assert_eq!(sa.wait(Duration::from_secs(10)), Some(RunStatus::Failed));
+        thread.join().unwrap();
+        assert!(matches!(sa.failure(), Some(CheckError::Panicked)));
+        assert_eq!(sa.info().unwrap().unwrap().status, RunStatus::Failed);
     }
 
     #[test]
