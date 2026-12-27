@@ -19,6 +19,7 @@
 //! - `http::TestServer` (feature `http`) : serveur HTTP(S) local des tests réseau, avec fautes
 //!   injectables ; binaire `test-http-server` pour les tests e2e.
 //! - [`shift_timestamps`] : décalage des PCR, PTS et DTS d'un TS (variantes HLS décalées).
+//! - [`tstd_mux`] : multiplexeur TS dont chaque paquet arrive à un instant exact.
 //! - [`vm_hwm`], [`reset_vm_hwm`] : pic de mémoire résidente (tests de mémoire bornée).
 //! - Oracles `ffprobe`, `ffmpeg` et `TSDuck` ([`ffprobe_packets`], [`ffmpeg_es`], [`tsduck_continuity`],
 //!   [`tsduck_pcrverify`], [`tsduck_pcrextract`], [`tsduck_pid_stats`]…).
@@ -46,6 +47,7 @@ mod memory;
 mod oracle;
 mod trace;
 mod ts_time;
+pub mod tstd_mux;
 
 pub use catalog::{CatalogEntry, check_catalog, check_syntax, read_entries};
 pub use conformance::{

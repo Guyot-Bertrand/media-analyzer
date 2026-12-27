@@ -5875,7 +5875,7 @@ path = "Period[1]/AdaptationSet[1]/Representation[3]"
 #   avec les réglages par défaut ; une ligne `vid-dvb-*` n'est attendue qu'avec les règles DVB actives, sans rien dire
 #   des autres règles DVB. Les messages de la famille `Syntax` n'en sont pas.
 # - max_cll : `MaxCLL,MaxFALL` (SEI 144), avec le mastering P3-D65 1000 / 0,0050 cd/m² (SEI 137) ; level : niveau H.264
-#   déclaré ; nal_hrd : HRD NAL à débit variable, [kb/s, kbit].
+#   déclaré ; nal_hrd : HRD NAL, [kb/s, kbit], à débit variable sauf `hrd_cbr` (M8f).
 # - features : `color_pq`, `color_hlg`, `color_bt2020` (BT.2020, transfert 16, 18, 14), `alt_transfer_hlg` (SEI 147 = 18),
 #   `interlaced` en HEVC (codage en trames : `size` = une trame, `fps` = trames par seconde), `two_slices`,
 #   `picture_hash` (SEI suffixe MD5), `coded_10bit` (10 bits sous un profil déclaré à 8 bits), `pts_disorder` et
@@ -6582,3 +6582,265 @@ samples = 50
 [[file.conf_expect]]
 id = "vid-level-hrd-rate"
 frame = 0
+
+# Timing et buffers (M8f, Tâche 1) : feature `timing`, recettes dans `xtask/src/corpus/timing.rs`, choisies par le nom ;
+# valeurs contrôlées par le test `corpus_timing` de `ma-testkit`.
+# - nal_hrd : à débit constant avec `hrd_cbr` ; `fixed_rate` : `fixed_frame_rate_flag` = 1 ; `even_sizes` : VBV d'une
+#   image, sans HRD ; `pulldown` : 3:2. En MPEG-2, VBV de 74 x 16 384 bits, 3,5 Mb/s déclarés à débit variable.
+# - muxrate : au plus le débit de sortie du buffer de transport, qui ne peut donc pas déborder.
+# - timing_except : règles de timing qu'une entrée `clean` lève quand même (vrai défaut de l'encodeur ou du
+#   multiplexeur) ; elle reste saine pour tout le reste.
+
+# HRD NAL à débit constant (1,536 Mb/s, CPB de 768 kbit), données de remplissage comprises.
+[[file]]
+name = "h264_hrd_cbr"
+file = "h264_hrd_cbr.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 125
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["timing", "closed_gop", "hrd_cbr", "fixed_rate"]
+big = false
+bitrate = "1536k"
+muxrate = 1750000
+nal_hrd = [1536, 768]
+clean = true
+
+# `h264_hrd_cbr` remultiplexé en MP4 sans réencodage.
+[[file]]
+name = "h264_hrd_cbr_mp4"
+file = "h264_hrd_cbr.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 125
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["timing", "bmff", "closed_gop"]
+big = false
+derived_from = "h264_hrd_cbr"
+fingerprint = "fnv1a64:d2db9667cbe061c7"
+clean = true
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 125
+
+# HRD NAL à débit variable (2 Mb/s, CPB de 1 Mbit), 1 Mb/s en moyenne.
+[[file]]
+name = "h264_hrd_vbr"
+file = "h264_hrd_vbr.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 125
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["timing", "closed_gop", "fixed_rate"]
+big = false
+bitrate = "1M"
+muxrate = 2300000
+nal_hrd = [2000, 1000]
+clean = true
+
+# HRD NAL à débit variable (2 Mb/s, CPB de 1 Mbit), écrit par x265.
+[[file]]
+name = "hevc_hrd_vbr"
+file = "hevc_hrd_vbr.ts"
+codec = "hevc"
+profile = "Main"
+size = "640x360"
+fps = 25
+frames = 125
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["timing", "closed_gop"]
+big = false
+bitrate = "1M"
+muxrate = 2150000
+nal_hrd = [2000, 1000]
+clean = true
+
+# `h264_hrd_vbr` dont le SPS déclare un CPB quatre fois plus petit (250 kbit).
+[[file]]
+name = "h264_cpb_quarter"
+file = "h264_cpb_quarter.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 125
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["timing", "closed_gop"]
+big = false
+derived_from = "h264_hrd_vbr"
+
+# `h264_hrd_vbr` dont l'image 30 (décodage) a un `dpb_output_delay` trop long d'une image.
+[[file]]
+name = "h264_dpb_output_wrong"
+file = "h264_dpb_output_wrong.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 125
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["timing", "closed_gop"]
+big = false
+derived_from = "h264_hrd_vbr"
+
+# VBV à débit constant (3 Mb/s), `vbv_delay` écrit.
+[[file]]
+name = "mpeg2_vbv_cbr"
+file = "mpeg2_vbv_cbr.ts"
+codec = "mpeg2video"
+profile = "Main"
+size = "720x576"
+fps = 25
+frames = 130
+gop = 13
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["timing", "closed_gop", "hrd_cbr"]
+big = false
+bitrate = "3M"
+muxrate = 3300000
+clean = true
+
+# VBV à débit variable, `vbv_delay` = 0xFFFF.
+[[file]]
+name = "mpeg2_vbv_vbr"
+file = "mpeg2_vbv_vbr.ts"
+codec = "mpeg2video"
+profile = "Main"
+size = "720x576"
+fps = 25
+frames = 130
+gop = 13
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["timing", "closed_gop"]
+big = false
+bitrate = "2M"
+muxrate = 3700000
+clean = true
+
+# Film à 24 images/s en 3:2 (`repeat_first_field`), déclaré à 30 images/s entrelacées.
+[[file]]
+name = "mpeg2_pulldown"
+file = "mpeg2_pulldown.ts"
+codec = "mpeg2video"
+profile = "Main"
+size = "720x480"
+fps = 24
+frames = 130
+gop = 13
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["timing", "closed_gop", "pulldown"]
+big = false
+bitrate = "2M"
+muxrate = 3700000
+clean = true
+
+# `mpeg2_vbv_vbr` dont une image est complétée d'octets nuls : 10 % de plus que le contenu du VBV à son retrait.
+[[file]]
+name = "mpeg2_vbv_under"
+file = "mpeg2_vbv_under.ts"
+codec = "mpeg2video"
+profile = "Main"
+size = "720x576"
+fps = 25
+frames = 130
+gop = 13
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["timing", "closed_gop"]
+big = false
+muxrate = 6000000
+derived_from = "mpeg2_vbv_vbr"
+
+# Horodatages qui avancent de 660 ms par heure sur le PCR : marge de la vidéo de 45,5 à 34,5 ms en 60 s.
+[[file]]
+name = "ts_drift_660"
+file = "ts_drift_660.ts"
+codec = "h264"
+profile = "High"
+size = "320x180"
+fps = 25
+frames = 1500
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["timing", "closed_gop", "even_sizes"]
+big = false
+bitrate = "400k"
+muxrate = 601600
+
+# Audio (MPEG-1 couche II, muet) qui prend 100 ms de retard par heure sur la vidéo.
+[[file]]
+name = "ts_audio_drift_100"
+file = "ts_audio_drift_100.ts"
+codec = "h264"
+profile = "High"
+size = "320x180"
+fps = 25
+frames = 1500
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["timing", "closed_gop", "even_sizes", "audio"]
+big = false
+bitrate = "400k"
+muxrate = 601600
+
+# PTS irréguliers (de 0 à 16 ms de retard sur la cadence), sans SEI de timing.
+[[file]]
+name = "mp4_irregular_pts"
+file = "mp4_irregular_pts.mp4"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 125
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["timing", "bmff", "closed_gop"]
+big = false
+bitrate = "1M"
+fingerprint = "fnv1a64:96f5e97f19bbe98d"
+
+[[file.track]]
+track_id = 1
+handler = "vide"
+codec = "h264"
+samples = 125

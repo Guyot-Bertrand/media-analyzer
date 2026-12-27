@@ -100,8 +100,11 @@ pub(super) enum Kind {
     TrackIdBig,
     HlsCmaf,
     FragLone,
-    /// Source remultiplexée en MP4 sans réencodage (`mp4_long`, `conf_level`).
+    /// Source remultiplexée en MP4 sans réencodage (`mp4_long`, `conf_level`,
+    /// `h264_hrd_cbr_mp4`).
     Remux,
+    /// Vidéo seule aux PTS irréguliers (`mp4_irregular_pts`, [`encode_irregular`]).
+    Irregular,
     /// Sources propres de M8c (`mp4_decl`, `fmp4_decl`, `mp4_intra_refresh`, `mp4_open_gop`) :
     /// débits déclarés (`btrt`, `esds`) égaux aux débits mesurés ([`declare_rates`]).
     Decl,
@@ -125,7 +128,8 @@ pub(super) fn kind(e: &Entry) -> anyhow::Result<Kind> {
         "mp4_trackid_big" => Kind::TrackIdBig,
         "hls_cmaf" => Kind::HlsCmaf,
         "frag_lone" => Kind::FragLone,
-        "mp4_long" | "conf_level" => Kind::Remux,
+        "mp4_long" | "conf_level" | "h264_hrd_cbr_mp4" => Kind::Remux,
+        "mp4_irregular_pts" => Kind::Irregular,
         "mp4_decl" | "fmp4_decl" | "mp4_intra_refresh" | "mp4_open_gop" => Kind::Decl,
         other => bail!("{other} : pas de recette ISO BMFF"),
     })
@@ -233,6 +237,7 @@ pub(super) fn generate(
 fn make(e: &Entry, part: &Path, entries: &[Entry], dir: &Path) -> anyhow::Result<()> {
     match kind(e)? {
         Kind::Encode => encode(e, part),
+        Kind::Irregular => encode_irregular(e, part),
         Kind::MovNoFtyp => {
             let mut b = std::fs::read(source_path(e, entries, dir)?)?;
             ftyp_to_free(&mut b)?;
@@ -315,6 +320,29 @@ fn encode(e: &Entry, part: &Path) -> anyhow::Result<()> {
     cmd.args(["-ac", "2"])
         .args(BITEXACT)
         .args(["-f", format])
+        .arg(part);
+    run_tool(&mut cmd).map(drop)
+}
+
+/// `testsrc2` numérotée dont l'image `n` paraît de 0 à 16 ms après `n` / `fps` (cinq retards en
+/// alternance) : cadence variable, sans SEI de timing.
+fn encode_irregular(e: &Entry, part: &Path) -> anyhow::Result<()> {
+    let (w, h) = e.dims()?;
+    let mut cmd = ffmpeg();
+    cmd.args(["-f", "lavfi", "-i"])
+        .arg(format!("testsrc2=size={w}x{h}:rate={}", e.fps))
+        .args(["-frames:v", &e.frames.to_string(), "-vf"])
+        .arg(format!(
+            "{},settb=1/90000,setpts='N*{}+360*mod(7*N,5)'",
+            code_filter(w, h, e.code_modulo, "yuv420p"),
+            90_000 / e.fps
+        ))
+        .args(["-fps_mode", "passthrough", "-enc_time_base", "1:90000"])
+        .args(codec_args(e)?)
+        .args(["-threads", ENCODE_THREADS])
+        .args(["-video_track_timescale", "90000"])
+        .args(BITEXACT)
+        .args(["-f", "mp4"])
         .arg(part);
     run_tool(&mut cmd).map(drop)
 }
@@ -839,7 +867,7 @@ pub(super) fn check(e: &Entry, path: &Path, dir: &Path) -> anyhow::Result<()> {
                 bail!("ftyp `qt  ` attendu");
             }
         }
-        Kind::Encode | Kind::TrackIdBig | Kind::Remux => {
+        Kind::Encode | Kind::TrackIdBig | Kind::Remux | Kind::Irregular => {
             if top.last() != Some(b"moov") {
                 bail!("moov attendu en fin (FFmpeg sans +faststart)");
             }

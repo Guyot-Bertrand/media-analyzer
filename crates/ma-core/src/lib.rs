@@ -1,6 +1,7 @@
 //! Types partagés du moteur de Media Analyzer : codec et entrées d'index (`media`), horodatages
 //! et déroulement des compteurs 33 bits (`time`), messages identifiés par une clé Fluent
-//! (`message`), indicateurs TR 101 290 (`tr`), pistes et unités horodatées (`track`),
+//! (`message`), présence des horodatages ([`StampFlags`]), indicateurs TR 101 290 (`tr`), pistes et
+//! unités horodatées (`track`),
 //! interprétations des champs de syntaxe et code temporel (`syntax`), discontinuités déclarées
 //! d'une ressource segmentée (`discontinuities`), faits typés d'une vidéo ([`facts`]), métadonnées
 //! HDR et Dolby Vision ([`hdr`]), débit max sur une seconde ([`SlidingMax`]). Aucune dépendance,
@@ -14,6 +15,7 @@ mod media;
 mod message;
 mod rates;
 mod signal;
+mod stamps;
 mod syntax;
 mod time;
 mod tr;
@@ -29,6 +31,7 @@ pub use message::{
 };
 pub use rates::SlidingMax;
 pub use signal::Signal;
+pub use stamps::StampFlags;
 pub use syntax::{
     BlockRun, Chroma, Interp, Label, MAX_GRID_BLOCKS, ParamKind, PicInfo, PicStructure, PixelRect,
     Ratio, Scan, SeqInfo, SliceArea, SliceGrid, SliceShape, TileGrid, Timecode,

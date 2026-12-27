@@ -1,0 +1,73 @@
+//! Horodatages qu'une access unit porte réellement dans son PES (H.222.0 §2.4.3.7).
+
+/// Présence des horodatages d'une access unit, sur un octet (rangé tel quel dans l'index).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct StampFlags(u8);
+
+impl StampFlags {
+    /// Aucun horodatage, access unit à l'intérieur d'un PES.
+    pub const NONE: StampFlags = StampFlags(0);
+    /// PTS présent (`PTS_DTS_flags` = 10 ou 11).
+    pub const PTS: StampFlags = StampFlags(1);
+    /// DTS présent (`PTS_DTS_flags` = 11).
+    pub const DTS: StampFlags = StampFlags(1 << 1);
+    /// `PTS_DTS_flags` = 01, valeur interdite.
+    pub const FORBIDDEN: StampFlags = StampFlags(1 << 2);
+    /// L'access unit commence un PES.
+    pub const OWN_PES: StampFlags = StampFlags(1 << 3);
+
+    const ALL: u8 = Self::PTS.0 | Self::DTS.0 | Self::FORBIDDEN.0 | Self::OWN_PES.0;
+
+    #[must_use]
+    pub const fn with(self, other: StampFlags) -> StampFlags {
+        StampFlags(self.0 | other.0)
+    }
+
+    #[must_use]
+    pub const fn pts(self) -> bool {
+        self.0 & Self::PTS.0 != 0
+    }
+
+    #[must_use]
+    pub const fn dts(self) -> bool {
+        self.0 & Self::DTS.0 != 0
+    }
+
+    #[must_use]
+    pub const fn forbidden(self) -> bool {
+        self.0 & Self::FORBIDDEN.0 != 0
+    }
+
+    #[must_use]
+    pub const fn own_pes(self) -> bool {
+        self.0 & Self::OWN_PES.0 != 0
+    }
+
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// Octet relu ; les bits sans signification sont ignorés.
+    #[must_use]
+    pub const fn from_bits(bits: u8) -> StampFlags {
+        StampFlags(bits & Self::ALL)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flags_survive_their_byte() {
+        let both = StampFlags::PTS
+            .with(StampFlags::DTS)
+            .with(StampFlags::OWN_PES);
+        assert!(both.pts() && both.dts() && both.own_pes() && !both.forbidden());
+        assert_eq!(StampFlags::from_bits(both.bits()), both);
+        assert!(StampFlags::FORBIDDEN.forbidden() && !StampFlags::FORBIDDEN.pts());
+        assert_eq!(StampFlags::from_bits(0xF0), StampFlags::NONE);
+        assert_eq!(StampFlags::default(), StampFlags::NONE);
+    }
+}
