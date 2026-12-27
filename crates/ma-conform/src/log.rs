@@ -1,0 +1,141 @@
+//! Constats : un par séquence, règle et cause, puis un compte d'images.
+
+use ma_core::Param;
+use ma_core::facts::{FactId, FactSource};
+
+use crate::rule::severity;
+use crate::{ConfRule, CountKey, Enabled, Finding};
+
+/// Contenu d'un constat, hors de ce qui l'identifie.
+pub(crate) struct Detail {
+    pub fact: Option<FactId>,
+    pub field: Option<FactSource>,
+    /// Dans l'ordre de `MsgDef::params`.
+    pub values: Vec<Param>,
+}
+
+impl Detail {
+    pub fn new(values: Vec<Param>) -> Detail {
+        Detail {
+            fact: None,
+            field: None,
+            values,
+        }
+    }
+}
+
+pub(crate) struct Log {
+    enabled: Enabled,
+    sequence: u32,
+    /// 1er compte de la séquence en cours.
+    start: usize,
+    counts: Vec<(CountKey, u64)>,
+    /// Dernière image comptée, par entrée de `counts`.
+    last: Vec<u32>,
+}
+
+impl Log {
+    pub fn new(enabled: Enabled) -> Log {
+        Log {
+            enabled,
+            sequence: 0,
+            start: 0,
+            counts: Vec::new(),
+            last: Vec::new(),
+        }
+    }
+
+    pub fn counts(&self) -> &[(CountKey, u64)] {
+        &self.counts
+    }
+
+    pub fn open_sequence(&mut self, index: u32) {
+        self.sequence = index;
+        self.start = self.counts.len();
+    }
+}
+
+/// Où vont les constats d'une entrée d'index.
+pub(crate) struct Sink<'a> {
+    pub log: &'a mut Log,
+    pub out: &'a mut Vec<Finding>,
+    pub idx: u32,
+    /// Entrée abîmée : rien n'est levé.
+    pub quiet: bool,
+}
+
+impl Sink<'_> {
+    /// Faute de l'image en cours, comptée une fois par image.
+    pub fn picture(
+        &mut self,
+        rule: &'static ConfRule,
+        cause: &'static str,
+        detail: impl FnOnce() -> Detail,
+    ) {
+        self.put(rule, cause, true, detail);
+    }
+
+    /// `per_picture` faux : faute des paramètres de la séquence, comptée une fois quel que soit le
+    /// nombre d'images qui les activent.
+    pub fn put(
+        &mut self,
+        rule: &'static ConfRule,
+        cause: &'static str,
+        per_picture: bool,
+        detail: impl FnOnce() -> Detail,
+    ) {
+        if !self.quiet {
+            self.raise(self.idx, rule, cause, per_picture, detail);
+        }
+    }
+
+    pub fn raise(
+        &mut self,
+        idx: u32,
+        rule: &'static ConfRule,
+        cause: &'static str,
+        per_picture: bool,
+        detail: impl FnOnce() -> Detail,
+    ) {
+        let log = &mut *self.log;
+        if !log.enabled.has(rule.sub) {
+            return;
+        }
+        let known = log.counts[log.start..]
+            .iter()
+            .position(|(k, _)| k.rule.def.id == rule.def.id && k.cause == cause);
+        if let Some(i) = known.map(|i| i + log.start) {
+            if per_picture && log.last[i] != idx {
+                log.last[i] = idx;
+                log.counts[i].1 += 1;
+            }
+            return;
+        }
+        let key = CountKey {
+            rule,
+            sequence: log.sequence,
+            cause,
+            decode_idx: idx,
+        };
+        log.counts.push((key, 1));
+        log.last.push(idx);
+        let d = detail();
+        debug_assert_eq!(d.values.len(), rule.def.params.len(), "{}", rule.def.id);
+        self.out.push(Finding {
+            rule,
+            fact: d.fact,
+            severity: severity(rule),
+            decode_idx: idx,
+            field: d.field,
+            params: rule.def.params.iter().copied().zip(d.values).collect(),
+        });
+    }
+}
+
+pub(crate) fn text(s: impl Into<String>) -> Param {
+    Param::Text(s.into())
+}
+
+pub(crate) fn uint(n: impl Into<u64>) -> Param {
+    Param::UInt(n.into())
+}

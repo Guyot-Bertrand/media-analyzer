@@ -1,0 +1,215 @@
+//! Conformité vidéo : juge un flux H.264, HEVC ou MPEG-2 contre les obligations de sa norme.
+//!
+//! [`Checker`] reçoit, dans l'ordre de décodage, les faits de chaque séquence
+//! ([`Checker::sequence`]) et les octets de chaque entrée d'index ([`Checker::access_unit`]) ; il
+//! rend des [`Finding`], jamais de texte. Une règle qui se répète d'image en image donne **un**
+//! constat par séquence, règle et cause (l'outil, le drapeau, la raison), puis un compte
+//! ([`Checker::counts`]).
+//!
+//! **Une entrée peut porter deux images** (paire de trames) : elle est découpée en access units
+//! avant d'être jugée, selon H.264 §7.4.1.2.3, H.265 §7.4.2.4.4 et H.262 §6.1.1.
+//!
+//! **Ce qui n'est pas jugé** : le début du flux tant qu'aucune image n'a trouvé ses jeux de
+//! paramètres, et l'ordre des unités d'une entrée où des octets ont été perdus
+//! ([`AuInput::discontinuity`]) : la faute serait celle de la transmission.
+
+mod log;
+mod messages;
+mod order;
+mod profile;
+pub mod rule;
+
+#[cfg(test)]
+mod tests;
+
+use ma_core::descriptors::VideoDescriptors;
+use ma_core::facts::{FactId, FactSource, Sequence, VideoFacts};
+use ma_core::hdr::DoviConfig;
+use ma_core::{Codec, Param, RapKind, Severity};
+use ma_es::StoredParam;
+
+use log::{Log, Sink};
+pub use rule::{ConfRule, Enabled, MESSAGES, Needs, RULES, SubFamily, fact_of_syntax_rule};
+
+/// Unités examinées au plus par entrée d'index ; voir [`Checker::cut`].
+pub const MAX_AU_UNITS: usize = 65_536;
+
+/// Transport du flux élémentaire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Wrapping {
+    Ts,
+    Other,
+}
+
+/// Ce que l'on sait de la piste avant de lire le flux.
+#[derive(Debug, Clone, Copy)]
+pub struct TrackContext<'a> {
+    pub codec: Codec,
+    pub wrapping: Wrapping,
+    pub descriptors: Option<&'a VideoDescriptors>,
+    pub dovi: Option<DoviConfig>,
+}
+
+/// Entrée d'index à juger.
+#[derive(Debug, Clone, Copy)]
+pub struct AuInput<'a> {
+    pub decode_idx: u32,
+    /// Annex B (H.264, HEVC) ou flux MPEG-2.
+    pub bytes: &'a [u8],
+    /// 90 kHz.
+    pub dts: Option<i64>,
+    /// 90 kHz ; `None` : absent du flux (jamais une valeur estimée).
+    pub pts: Option<i64>,
+    pub rap: RapKind,
+    /// `random_access_indicator` ; `None` hors d'un TS.
+    pub random_access: Option<bool>,
+    /// Des octets ont été perdus dans l'entrée ou juste avant elle, ou le flux y est coupé.
+    pub discontinuity: bool,
+}
+
+/// Constat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub rule: &'static ConfRule,
+    /// Un de `rule.facts`.
+    pub fact: Option<FactId>,
+    pub severity: Severity,
+    pub decode_idx: u32,
+    /// Champ en cause ; `None` : la faute n'est pas dans un champ d'un jeu de paramètres.
+    pub field: Option<FactSource>,
+    pub params: Vec<(&'static str, Param)>,
+}
+
+/// Contrôle d'une piste.
+///
+/// Appels, dans l'ordre : [`Checker::parameters`] s'il y a des jeux hors du flux, puis pour chaque
+/// séquence [`Checker::sequence`] et ses [`Checker::access_unit`], enfin [`Checker::finish`]. Les
+/// séquences seules suffisent aux règles des paramètres ([`Needs::Params`], [`Needs::Both`]) ;
+/// sans elles, tout le flux compte pour une séquence.
+pub struct Checker {
+    codec: Codec,
+    stream: Stream,
+    log: Log,
+    cut: Option<Cut>,
+}
+
+/// Lecture du flux, par norme.
+enum Stream {
+    Avc(Box<order::Avc>),
+    Hevc(Box<order::Hevc>),
+    Mpeg2(Box<order::Mpeg2>),
+}
+
+impl Checker {
+    #[must_use]
+    pub fn new(ctx: &TrackContext<'_>, enabled: Enabled) -> Checker {
+        Checker {
+            codec: ctx.codec,
+            stream: match ctx.codec {
+                Codec::H264 => Stream::Avc(Box::default()),
+                Codec::Hevc => Stream::Hevc(Box::default()),
+                Codec::Mpeg2 => Stream::Mpeg2(Box::default()),
+            },
+            log: Log::new(enabled),
+            cut: None,
+        }
+    }
+
+    /// Jeux de paramètres hors bande (`avcC`, `hvcC`), ou reçus avant la 1re access unit.
+    pub fn parameters(&mut self, sets: &[StoredParam<'_>]) {
+        let mut sets: Vec<_> = sets.iter().collect();
+        sets.sort_by_key(|p| p.serial);
+        for p in sets {
+            match &mut self.stream {
+                Stream::Avc(s) => s.parameter(p.bytes),
+                Stream::Hevc(s) => s.parameter(p.bytes),
+                Stream::Mpeg2(s) => {
+                    // Bloc de séquence : 1re unité sans code de début, les suivantes avec.
+                    let mut block = vec![0, 0, 1];
+                    block.extend_from_slice(p.bytes);
+                    let mut it = ma_es::units(Codec::Mpeg2, &block).peekable();
+                    while let Some((_, u)) = it.next() {
+                        let whole = it.peek().is_some() || u.len() < ma_es::MAX_HEADER_BYTES;
+                        s.parameter(u, whole);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ouvre la séquence `seq` : ses constats et ses comptes sont les siens.
+    pub fn sequence(&mut self, seq: &Sequence, facts: &VideoFacts, out: &mut Vec<Finding>) {
+        let mut sink = Sink {
+            log: &mut self.log,
+            out,
+            idx: seq.first,
+            quiet: false,
+        };
+        if let Stream::Hevc(s) = &mut self.stream {
+            s.open_sequence(&mut sink);
+        }
+        sink.log.open_sequence(seq.index);
+        profile::judge_facts(facts, &mut sink);
+    }
+
+    pub fn access_unit(&mut self, au: &AuInput<'_>, out: &mut Vec<Finding>) {
+        let mut sink = Sink {
+            log: &mut self.log,
+            out,
+            idx: au.decode_idx,
+            quiet: au.discontinuity,
+        };
+        let mut all = ma_es::units(self.codec, au.bytes).map(|(_, u)| u);
+        let units = all.by_ref().take(MAX_AU_UNITS);
+        match &mut self.stream {
+            Stream::Avc(s) => s.entry(units, &mut sink),
+            Stream::Hevc(s) => s.entry(units, &mut sink),
+            Stream::Mpeg2(s) => s.entry(units, &mut sink),
+        }
+        if all.next().is_some() {
+            let cut = self.cut.get_or_insert(Cut {
+                decode_idx: au.decode_idx,
+                entries: 0,
+            });
+            cut.entries += 1;
+        }
+    }
+
+    /// Fin du flux. Les unités de tête restées sans slice à la fin de la dernière entrée ne sont
+    /// pas jugées : elles peuvent ouvrir une image que la fin du fichier a coupée.
+    #[allow(clippy::unused_self, clippy::needless_pass_by_ref_mut)] // règles de fin : débits, RAP
+    pub fn finish(&mut self, _out: &mut Vec<Finding>) {}
+
+    /// Occurrences de chaque constat, dans l'ordre où ils ont été levés : des images, ou 1 pour
+    /// une faute des paramètres de la séquence.
+    #[must_use]
+    pub fn counts(&self) -> &[(CountKey, u64)] {
+        self.log.counts()
+    }
+
+    /// Entrées de plus de [`MAX_AU_UNITS`] unités : l'appelant le dit, le contrôle est incomplet.
+    #[must_use]
+    pub fn cut(&self) -> Option<Cut> {
+        self.cut
+    }
+}
+
+/// Ce que compte [`Checker::counts`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CountKey {
+    pub rule: &'static ConfRule,
+    /// Rang de la séquence ([`Sequence::index`]).
+    pub sequence: u32,
+    /// Cause distinguée par la règle : outil, drapeau ou raison ; `""` : une seule.
+    pub cause: &'static str,
+    /// Image du constat.
+    pub decode_idx: u32,
+}
+
+/// Entrées dont des unités n'ont pas été examinées ([`MAX_AU_UNITS`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cut {
+    /// 1re entrée concernée.
+    pub decode_idx: u32,
+    pub entries: u64,
+}

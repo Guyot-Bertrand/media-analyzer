@@ -1050,3 +1050,102 @@ dash-essential-property = EssentialProperty declared: { $scheme }{ $value ->
         [none] {""}
        *[other] {" "}({ $value })
     }; a player that does not understand this scheme ignores the element carrying it.
+
+# Video conformance (ma-conform)
+vid-order-aud = { $reason ->
+    [repeat] Second AUD in the same access unit (unit no. { $rank })
+    [inside] AUD (unit no. { $rank }) between two slices of the same picture
+   *[late] AUD in position { $rank } of the access unit: { $unit } comes before it
+}, whereas it must be unique and come first ({ $clause }).
+vid-order-incomplete-au = The first slice of the picture has first_mb_in_slice = { $first_mb } instead of 0: { $unit ->
+    [none] the start of the picture is missing from the stream
+   *[other] either the { $unit } unit placed before it splits a picture in two, or the start of the picture is missing
+} ({ $clause }).
+vid-order-param-unavailable = The slice (unit no. { $rank }, { $unit }) depends on { $set } { $id }, which no readable unit carried before it: the picture cannot be decoded ({ $clause }).
+vid-order-buffering-period = buffering_period SEI found as message no. { $message } of SEI unit no. { $sei } in the access unit: it must be the first message of the first SEI unit ({ $clause }).
+vid-order-prefix-late = Unit { $unit } (no. { $rank }) after the last slice of the picture: it must come before it, or open the next access unit ({ $clause }).
+vid-order-suffix-early = Unit { $unit } (no. { $rank }) before the first slice of the picture: it must follow it ({ $clause }).
+vid-order-end = Unit { $unit } (no. { $rank }) after { $end ->
+    [stream] the end of stream unit, which must be the last one of the access unit
+   *[sequence] the end of sequence unit, which must follow the whole picture
+} ({ $clause }).
+vid-order-mpeg2-extension = { $missing ->
+    [sequence_extension] The sequence header
+   *[picture_coding_extension] The picture header
+} is not followed by { $missing }, mandatory right after it in MPEG-2: unit no. { $rank } is { $unit } ({ $clause }).
+vid-order-mpeg2-sequence = { $reason ->
+    [gop_first] GOP header placed before the sequence header of the same picture: it must follow it
+    [after_end] Picture after sequence_end_code, without a new sequence header: the stream has ended at that point
+   *[second_field] Sequence header repeated between the two fields of the same picture
+} ({ $clause }).
+vid-profile-tool = { $profile } profile: { $tool ->
+    [cabac] CABAC entropy coding is forbidden: only CAVLC is allowed
+    [transform_8x8] 8 × 8 transform enabled, forbidden
+    [b_slices] B slices, forbidden
+    [sp_si_slices] SP or SI slices, forbidden
+    [data_partitioning] data-partitioned slices (NAL 2 to 4), forbidden
+    [interlace] interlaced coding allowed by the SPS (frame_mbs_only_flag = 0), forbidden
+    [chroma] { $value } chroma, beyond { $limit }
+    [monochrome] monochrome picture (4:0:0), whereas only 4:2:0 is allowed
+    [bit_depth] { $value } bits per sample, beyond { $limit }
+    [slice_groups] { $value } slice groups, beyond { $limit }
+    [redundant_pictures] redundant pictures announced by the PPS (redundant_pic_cnt_present_flag = 1), forbidden
+    [weighted_prediction] weighted prediction, forbidden
+    [reference_frames] { $value } reference frames declared, whereas every picture must be an IDR without reference
+    [reordering] reordering of { $value } frames declared, whereas every picture must be an IDR
+    [dpb_size] decoded picture buffer size of { $value }, beyond { $limit }
+    [inter_pictures] picture that is not an access point, whereas all of them must be (Intra profile)
+    [several_pictures] more than one picture, whereas the stream must contain only one
+    [tiles_and_wavefronts] tiles and wavefront processing (WPP) enabled together, a forbidden combination
+    [tile_width] tile column { $value } samples wide, below the minimum of { $limit }
+    [tile_height] tile row { $value } samples high, below the minimum of { $limit }
+    [chroma_qp_offset_list] chroma QP offset list (chroma_qp_offset_list_enabled_flag = 1), forbidden
+    [field_pictures] separately coded fields (field_seq_flag = 1)
+    [b_pictures] B pictures, forbidden
+    [intra_dc_precision] intra DC coefficient precision of { $value } bits, beyond { $limit }
+    [frame_rate_extension] frame_rate_extension_n/d = { $value }, whereas both fields must be 0
+    [aspect_ratio] 2.21:1 display aspect ratio (aspect_ratio_information = 4), which no profile allows
+    [repeat_first_field] repeat_first_field = 1, forbidden at this frame rate
+    [scalable_extension] scalable extension, forbidden
+   *[other] forbidden tool { $tool }
+} ({ $clause }).
+vid-profile-constraint = { $tool ->
+    [flag_zero] { $flag } is 0, whereas the { $claim } profile requires it to be 1
+   *[other] { $flag } = 1 announces { $claim ->
+        [frames] a stream without separately coded fields
+        [no_b] a stream without B slices
+       *[other] conformance to the { $claim } profile
+    }, which the stream contradicts: { $tool ->
+        [cabac] CABAC entropy coding is forbidden: only CAVLC is allowed
+        [transform_8x8] 8 × 8 transform enabled, forbidden
+        [b_slices] B slices, forbidden
+        [sp_si_slices] SP or SI slices, forbidden
+        [data_partitioning] data-partitioned slices (NAL 2 to 4), forbidden
+        [interlace] interlaced coding allowed by the SPS (frame_mbs_only_flag = 0), forbidden
+        [chroma] { $value } chroma, beyond { $limit }
+        [monochrome] monochrome picture (4:0:0), whereas only 4:2:0 is allowed
+        [bit_depth] { $value } bits per sample, beyond { $limit }
+        [slice_groups] { $value } slice groups, beyond { $limit }
+        [redundant_pictures] redundant pictures announced by the PPS (redundant_pic_cnt_present_flag = 1), forbidden
+        [weighted_prediction] weighted prediction, forbidden
+        [reference_frames] { $value } reference frames declared, whereas every picture must be an IDR without reference
+        [reordering] reordering of { $value } frames declared, whereas every picture must be an IDR
+        [dpb_size] decoded picture buffer size of { $value }, beyond { $limit }
+        [inter_pictures] picture that is not an access point, whereas all of them must be (Intra profile)
+        [several_pictures] more than one picture, whereas the stream must contain only one
+        [tiles_and_wavefronts] tiles and wavefront processing (WPP) enabled together, a forbidden combination
+        [tile_width] tile column { $value } samples wide, below the minimum of { $limit }
+        [tile_height] tile row { $value } samples high, below the minimum of { $limit }
+        [chroma_qp_offset_list] chroma QP offset list (chroma_qp_offset_list_enabled_flag = 1), forbidden
+        [field_pictures] separately coded fields (field_seq_flag = 1)
+       *[other] forbidden tool { $tool }
+    }
+} ({ $clause }).
+vid-profile-unjudged = { $reason ->
+    [scope] { $profile } profile: not supported by the conformance check. The tools and limits of this profile are not verified
+    [combination] { $profile } profile: the constraint flags of the SPS designate no profile of H.265 table A.2. No tool or limit can be verified
+    [space] { $profile }: reserved value, which makes the declared profile impossible to interpret. No tool or limit is verified
+    [level] Level 8.5 declared ({ $profile } profile): the standard sets no limit there. Size, bit rate and buffer are not verified
+    [mpeg1] MPEG-1 stream (no sequence_extension): without an MPEG-2 profile or level, its conformance is not verified
+   *[unknown] { $profile }: reserved or unknown value. No tool or limit is verified
+}.

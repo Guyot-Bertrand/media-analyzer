@@ -1050,3 +1050,108 @@ dash-essential-property = EssentialProperty déclaré : { $scheme }{ $value ->
         [none] {""}
        *[other] {" "}({ $value })
     } ; un lecteur qui ne comprend pas ce schéma ignore l'élément qui le porte.
+
+# Conformité vidéo (ma-conform)
+vid-order-aud = { $reason ->
+    [repeat] Deuxième AUD dans la même access unit (unité n° { $rank })
+    [inside] AUD (unité n° { $rank }) entre deux slices d'une même image
+   *[late] AUD en position { $rank } dans l'access unit : { $unit } la précède
+}, alors qu'elle doit être unique et en première position ({ $clause }).
+vid-order-incomplete-au = La 1re slice de l'image a first_mb_in_slice = { $first_mb } au lieu de 0 : { $unit ->
+    [none] le début de l'image manque dans le flux
+   *[other] soit l'unité { $unit } placée avant elle coupe une image en deux, soit le début de l'image manque
+} ({ $clause }).
+vid-order-param-unavailable = La slice (unité n° { $rank }, { $unit }) dépend du { $set } n° { $id }, qu'aucune unité lisible n'a apporté avant elle : l'image n'est pas décodable ({ $clause }).
+vid-order-buffering-period = SEI buffering_period en { $message ->
+    [1] 1er message
+   *[other] { $message }e message
+} de { $sei ->
+    [1] la 1re SEI
+   *[other] la { $sei }e SEI
+} de l'access unit : elle doit être le 1er message de la 1re SEI ({ $clause }).
+vid-order-prefix-late = Unité { $unit } (n° { $rank }) après la dernière slice de l'image : elle doit la précéder, ou ouvrir l'access unit suivante ({ $clause }).
+vid-order-suffix-early = Unité { $unit } (n° { $rank }) avant la 1re slice de l'image : elle doit la suivre ({ $clause }).
+vid-order-end = Unité { $unit } (n° { $rank }) après { $end ->
+    [stream] l'unité de fin de flux, qui doit être la dernière de l'access unit
+   *[sequence] l'unité de fin de séquence, qui doit suivre toute l'image
+} ({ $clause }).
+vid-order-mpeg2-extension = { $missing ->
+    [sequence_extension] L'en-tête de séquence
+   *[picture_coding_extension] L'en-tête d'image
+} n'est pas suivi de { $missing }, obligatoire juste après lui en MPEG-2 : l'unité n° { $rank } est { $unit } ({ $clause }).
+vid-order-mpeg2-sequence = { $reason ->
+    [gop_first] En-tête de GOP placé avant l'en-tête de séquence de la même image : il doit le suivre
+    [after_end] Image après sequence_end_code, sans nouvel en-tête de séquence : le flux est terminé à cet endroit
+   *[second_field] En-tête de séquence répété entre les deux trames d'une même image
+} ({ $clause }).
+vid-profile-tool = Profil { $profile } : { $tool ->
+    [cabac] codage entropique CABAC, interdit : seul CAVLC est admis
+    [transform_8x8] transformée 8 × 8 activée, interdite
+    [b_slices] slices B, interdites
+    [sp_si_slices] slices SP ou SI, interdites
+    [data_partitioning] slices partitionnées (NAL 2 à 4), interdites
+    [interlace] codage entrelacé permis par le SPS (frame_mbs_only_flag = 0), interdit
+    [chroma] chrominance { $value }, au-delà de { $limit }
+    [monochrome] image monochrome (4:0:0), alors que seul le 4:2:0 est admis
+    [bit_depth] { $value } bits par échantillon, au-delà de { $limit }
+    [slice_groups] { $value } groupes de slices, au-delà de { $limit }
+    [redundant_pictures] images redondantes annoncées par le PPS (redundant_pic_cnt_present_flag = 1), interdites
+    [weighted_prediction] prédiction pondérée, interdite
+    [reference_frames] { $value } images de référence déclarées, alors que chaque image doit être une IDR sans référence
+    [reordering] réordonnancement déclaré de { $value } images, alors que chaque image doit être une IDR
+    [dpb_size] tampon d'images décodées de taille { $value }, au-delà de { $limit }
+    [inter_pictures] image qui n'est pas un point d'accès, alors que toutes doivent l'être (profil Intra)
+    [several_pictures] plus d'une image, alors que le flux doit n'en contenir qu'une
+    [tiles_and_wavefronts] tuiles et traitement en vagues (WPP) activés ensemble, combinaison interdite
+    [tile_width] colonne de tuiles large de { $value } échantillons, sous le minimum de { $limit }
+    [tile_height] ligne de tuiles haute de { $value } échantillons, sous le minimum de { $limit }
+    [chroma_qp_offset_list] liste de décalages de QP de chrominance (chroma_qp_offset_list_enabled_flag = 1), interdite
+    [field_pictures] trames codées séparément (field_seq_flag = 1)
+    [b_pictures] images B, interdites
+    [intra_dc_precision] précision des coefficients DC intra de { $value } bits, au-delà de { $limit }
+    [frame_rate_extension] frame_rate_extension_n/d = { $value }, alors que les deux champs doivent valoir 0
+    [aspect_ratio] rapport d'affichage 2,21:1 (aspect_ratio_information = 4), qu'aucun profil n'admet
+    [repeat_first_field] repeat_first_field = 1, interdit à cette cadence
+    [scalable_extension] extension d'échelonnabilité, interdite
+   *[other] outil interdit { $tool }
+} ({ $clause }).
+vid-profile-constraint = { $tool ->
+    [flag_zero] { $flag } vaut 0, alors que le profil { $claim } lui impose de valoir 1
+   *[other] { $flag } = 1 annonce { $claim ->
+        [frames] un flux sans trame codée séparément
+        [no_b] un flux sans slice B
+       *[other] le respect du profil { $claim }
+    }, ce que le flux contredit : { $tool ->
+        [cabac] codage entropique CABAC, interdit : seul CAVLC est admis
+        [transform_8x8] transformée 8 × 8 activée, interdite
+        [b_slices] slices B, interdites
+        [sp_si_slices] slices SP ou SI, interdites
+        [data_partitioning] slices partitionnées (NAL 2 à 4), interdites
+        [interlace] codage entrelacé permis par le SPS (frame_mbs_only_flag = 0), interdit
+        [chroma] chrominance { $value }, au-delà de { $limit }
+        [monochrome] image monochrome (4:0:0), alors que seul le 4:2:0 est admis
+        [bit_depth] { $value } bits par échantillon, au-delà de { $limit }
+        [slice_groups] { $value } groupes de slices, au-delà de { $limit }
+        [redundant_pictures] images redondantes annoncées par le PPS (redundant_pic_cnt_present_flag = 1), interdites
+        [weighted_prediction] prédiction pondérée, interdite
+        [reference_frames] { $value } images de référence déclarées, alors que chaque image doit être une IDR sans référence
+        [reordering] réordonnancement déclaré de { $value } images, alors que chaque image doit être une IDR
+        [dpb_size] tampon d'images décodées de taille { $value }, au-delà de { $limit }
+        [inter_pictures] image qui n'est pas un point d'accès, alors que toutes doivent l'être (profil Intra)
+        [several_pictures] plus d'une image, alors que le flux doit n'en contenir qu'une
+        [tiles_and_wavefronts] tuiles et traitement en vagues (WPP) activés ensemble, combinaison interdite
+        [tile_width] colonne de tuiles large de { $value } échantillons, sous le minimum de { $limit }
+        [tile_height] ligne de tuiles haute de { $value } échantillons, sous le minimum de { $limit }
+        [chroma_qp_offset_list] liste de décalages de QP de chrominance (chroma_qp_offset_list_enabled_flag = 1), interdite
+        [field_pictures] trames codées séparément (field_seq_flag = 1)
+       *[other] outil interdit { $tool }
+    }
+} ({ $clause }).
+vid-profile-unjudged = { $reason ->
+    [scope] Profil { $profile } : non pris en charge par le contrôle de conformité. Les outils et les limites de ce profil ne sont pas vérifiés
+    [combination] Profil { $profile } : les drapeaux de contrainte du SPS ne désignent aucun profil de la table A.2 de H.265. Aucun outil ni aucune limite ne peut être vérifié
+    [space] { $profile } : valeur réservée, qui rend le profil déclaré ininterprétable. Aucun outil ni aucune limite n'est vérifié
+    [level] Niveau 8.5 déclaré (profil { $profile }) : la norme n'y fixe aucune limite. Taille, débit et tampon ne sont pas vérifiés
+    [mpeg1] Flux MPEG-1 (aucune sequence_extension) : sans profil ni niveau MPEG-2, sa conformité n'est pas vérifiée
+   *[unknown] { $profile } : valeur réservée ou inconnue. Aucun outil ni aucune limite n'est vérifié
+}.
