@@ -224,14 +224,24 @@ pub enum UnjudgedWhy {
     BeforeAccess,
     /// Avant le premier PCR : arrivée inconnue.
     BeforePcr,
-    /// Après le dernier PCR : arrivée extrapolée. Vaut pour la fin de tout TS.
+    /// Après le dernier PCR, d'une seconde au plus : arrivée extrapolée. Vaut pour la fin de tout TS.
     AfterLastPcr,
+    /// Plus d'une seconde de flux sans PCR : ils cessent avant la fin, ou commencent trop tard.
+    PcrAbsent,
+    /// L'image, ou l'intervalle de PCR qui la date, est à cheval sur une rupture de l'horloge.
+    ClockBreak,
     /// Trop de tronçons : plus rien n'est daté.
     TooManySegments,
     /// L'image ne porte pas d'horodatage : le sien est déduit.
     NoStamp,
     /// Durée affichée d'une image d'avant inconnue : l'écart est déduit des seuls PTS.
     UnknownDuration,
+    /// Le dernier octet de l'image n'est connu qu'au paquet près, et la réponse en dépend.
+    UnknownByte,
+    /// Paire de champs : le second a son propre instant de décodage, inconnu.
+    SecondField,
+    /// Le flux annonce des images de 24 heures, qui ne portent pas de PTS : celle-ci en est peut-être une.
+    Picture24h,
 }
 
 impl UnjudgedWhy {

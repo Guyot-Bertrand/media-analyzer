@@ -265,7 +265,12 @@ fn pts_missing_exemptions() {
         })
     };
     for idx in [0, 20] {
-        assert_eq!(judge(&case(idx, |a| a.avc_24h = true)), []);
+        // L'exemption n'est qu'annoncée possible : rien n'est reproché, et la raison est dite.
+        let aus = case(idx, |a| a.avc_24h = true);
+        assert_eq!(judge(&aus), []);
+        let why = UnjudgedWhy::Picture24h;
+        assert!(unjudged(&aus).contains(&("tim-pts-missing", why, idx > 0)));
+        assert!(!why.is_edge());
         // MP4 et ES : aucun PES.
         assert_eq!(judge(&case(idx, |a| a.stamps = None)), []);
     }
@@ -275,6 +280,27 @@ fn pts_missing_exemptions() {
     for idx in [0, 20] {
         only(&case(idx, |a| a.low_delay = true), &messages::PTS_MISSING);
     }
+}
+
+/// Une image de 24 h annoncée possible, mais qui porte son PTS, est jugée comme les autres.
+#[test]
+#[covers("TIME.STAMP.01")]
+fn dated_picture_needs_no_24h_exemption() {
+    assert_eq!(unjudged(&stream(50, |a| a.avc_24h = true)), []);
+}
+
+/// Mode « trick » d'une image qui suit une autre dans son PES, après une perte : ce drapeau n'est pas
+/// un horodatage à elle.
+#[test]
+#[covers("TIME.STAMP.01")]
+fn trick_flag_is_not_a_stamp() {
+    let aus = stream(50, |a| {
+        if a.decode_idx == 0 {
+            without_pts(a, StampFlags::TRICK);
+        }
+    });
+    assert_eq!(judge(&aus), []);
+    assert!(unjudged(&aus).contains(&("tim-pts-missing", UnjudgedWhy::Loss, false)));
 }
 
 /// Image sans horodatage à elle : dans son PES après une autre, ou séparée du début par une perte.
@@ -369,6 +395,11 @@ fn unjudged_pictures_are_counted() {
         UnjudgedWhy::TooManySegments,
         UnjudgedWhy::NoStamp,
         UnjudgedWhy::UnknownDuration,
+        UnjudgedWhy::PcrAbsent,
+        UnjudgedWhy::ClockBreak,
+        UnjudgedWhy::UnknownByte,
+        UnjudgedWhy::SecondField,
+        UnjudgedWhy::Picture24h,
     ] {
         assert!(!why.is_edge(), "{why:?}");
     }

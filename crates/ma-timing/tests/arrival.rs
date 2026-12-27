@@ -4,7 +4,8 @@
 use ma_core::{Codec, StampFlags, TsUnwrapper, VecSink};
 use ma_testkit::tstd_mux::{PacketPlan, TestAu, TstdMux, VIDEO_PID};
 use ma_timing::{
-    ArrivalMap, BreakCause, Certainty, MAX_SEGMENTS, PcrPoint, Segment, TICKS, WINDOW, margin,
+    ArrivalMap, BreakCause, Certainty, MAX_SEGMENTS, PcrPoint, Segment, TICKS, UnjudgedWhy, WINDOW,
+    margin,
 };
 use ma_trace::covers;
 use ma_ts::{PacketFormat, PacketScanner};
@@ -52,6 +53,7 @@ fn pcrs(file: Vec<u8>, format: PacketFormat) -> Vec<PcrPoint> {
             packet: p.index,
             pcr: unwrap.unwrap(pcr.base) * 300 + i64::from(pcr.ext),
             discontinuity: af.discontinuity,
+            loss: false,
         });
     }
     out
@@ -62,6 +64,7 @@ fn pt(packet: u64, pcr: i64) -> PcrPoint {
         packet,
         pcr,
         discontinuity: false,
+        loss: false,
     }
 }
 
@@ -96,6 +99,95 @@ fn far(slot: i64) -> PacketPlan {
         payload: 184,
         duplicate: false,
     }
+}
+
+/// La cause d'un instant qui ne se juge pas, dans chaque cas.
+#[test]
+#[covers("TIME.BASE.01")]
+fn doubt_names_its_cause() {
+    use UnjudgedWhy::{AfterLastPcr, BeforePcr, ClockBreak, Loss, PcrAbsent, TooManySegments};
+    // 100 paquets par intervalle de 100 ms.
+    let step = 100 * SLOT;
+    let mut lossy = pt(400, 4 * step);
+    lossy.loss = true;
+    let points = [
+        pt(100, step),
+        pt(200, 2 * step),
+        pt(300, 3 * step),
+        lossy,
+        pt(500, 5 * step),
+        // Base suivante non annoncée, puis annoncée.
+        pt(600, step),
+        pt(700, 2 * step),
+        announced(800, 0),
+        // Un seul PCR dans sa base, avant une rupture.
+        announced(900, 7 * step),
+        pt(1_000, 8 * step),
+    ];
+    let mut m = map(&points);
+    let mut why = |packet| {
+        m.arrival(packet, 0);
+        m.doubt(packet, 0)
+    };
+    assert_eq!(why(50), Some(BeforePcr));
+    assert_eq!(why(150), None);
+    assert_eq!(why(350), Some(Loss));
+    assert_eq!(why(450), None);
+    assert_eq!(why(550), Some(ClockBreak));
+    assert_eq!(why(650), None);
+    // Fin d'une base annoncée : l'instant est défini.
+    assert_eq!(why(750), None);
+    assert_eq!(why(850), Some(ClockBreak));
+    assert_eq!(why(950), None);
+    assert_eq!(why(1_050), Some(AfterLastPcr));
+    // Une seconde de flux après le dernier PCR, puis au-delà.
+    assert_eq!(why(2_000), Some(AfterLastPcr));
+    assert_eq!(why(2_001), Some(PcrAbsent));
+    // Un débit pris à un intervalle troué ne vaut pas mieux que lui.
+    let mut m = map(&[
+        pt(0, 0),
+        lossy_at(100, step),
+        announced(200, 0),
+        pt(300, step),
+    ]);
+    m.arrival(150, 0);
+    assert_eq!(m.doubt(150, 0), Some(Loss));
+
+    let breaks: Vec<_> = (1..=MAX_SEGMENTS as u64)
+        .map(|p| (p * 2, BreakCause::Loss))
+        .collect();
+    let mut m = ArrivalMap::new([pt(0, 0), pt(400_000, step)].into_iter(), &breaks);
+    assert_eq!(m.arrival(300_000, 0), None);
+    assert_eq!(m.doubt(300_000, 0), Some(TooManySegments));
+}
+
+fn lossy_at(packet: u64, pcr: i64) -> PcrPoint {
+    PcrPoint {
+        loss: true,
+        ..pt(packet, pcr)
+    }
+}
+
+/// Un PCR marqué « perte » vaut une rupture [`BreakCause::Loss`] pour les instants, sans ouvrir de
+/// tronçon.
+#[test]
+#[covers("TIME.BASE.01")]
+fn loss_flag_only_blurs_its_interval() {
+    let step = 100 * SLOT;
+    let mut m = map(&[
+        pt(0, 0),
+        pt(100, step),
+        lossy_at(200, 2 * step),
+        pt(300, 3 * step),
+    ]);
+    let got: Vec<_> = [50, 150, 250]
+        .map(|p| m.arrival(p, 0).map(|a| (a.0, a.2)))
+        .into();
+    assert_eq!(
+        got,
+        [Some((0, Exact)), Some((0, Extrapolated)), Some((0, Exact))]
+    );
+    assert_eq!(m.finish().len(), 1);
 }
 
 /// Débit constant, débit sans instants entiers, puis débit variable par morceaux (paquets retirés).

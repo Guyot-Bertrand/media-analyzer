@@ -55,7 +55,8 @@ pub struct AuTimes {
     /// l'image peut arriver après son DTS (§2.4.2.7). Ce dernier point n'est pas répété pour l'AVC
     /// (§2.14.3.1) ; dans le doute, rien n'est reproché.
     pub trick_mode: bool,
-    /// Image AVC de 24 heures : elle ne porte jamais de PTS (§2.7.5).
+    /// Le flux annonce des images AVC de 24 heures, qui ne portent jamais de PTS (§2.7.5) : une image
+    /// sans PTS en est peut-être une.
     pub avc_24h: bool,
 }
 
@@ -176,19 +177,25 @@ impl TimingRules {
     fn pts_missing(&mut self, au: &AuTimes, stamps: StampFlags, at: &At, out: &mut EpisodeTracker) {
         let first = !self.started;
         let after_break = au.decode_discontinuity && !au.trick_mode;
-        if au.avc_24h || !(first || after_break) {
+        if !(first || after_break) {
             return;
         }
         // Une image sans rien à elle suit une autre image dans son PES, ou une perte la sépare du
         // début de ce PES : seules les images d'avant les distinguent.
-        let lost = stamps == StampFlags::NONE && self.after_loss;
-        if let Some(why) = au.unjudged.or(lost.then_some(UnjudgedWhy::Loss)) {
+        // `PTS_DTS_flags` = 01 : `tim-dts-without-pts` dit déjà que le PTS manque.
+        let bare = !stamps.pts() && !stamps.dts() && !stamps.forbidden();
+        let lost = bare && !stamps.own_pes() && self.after_loss;
+        let unsure = if lost {
+            Some(UnjudgedWhy::Loss)
+        } else {
+            (bare && au.avc_24h).then_some(UnjudgedWhy::Picture24h)
+        };
+        if let Some(why) = au.unjudged.or(unsure) {
             self.skip(&PTS_MISSING, why);
             return;
         }
         self.judge(&PTS_MISSING);
-        // `PTS_DTS_flags` = 01 : `tim-dts-without-pts` dit déjà que le PTS manque.
-        if !stamps.pts() && !stamps.dts() && !stamps.forbidden() {
+        if bare {
             out.hit(&PTS_MISSING, at, i64::from(!first));
             out.close(&PTS_MISSING);
         }

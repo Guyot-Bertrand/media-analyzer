@@ -1,6 +1,7 @@
 //! Horodatages qu'une access unit porte réellement dans son PES (H.222.0 §2.4.3.7).
 
-/// Présence des horodatages d'une access unit, sur un octet (rangé tel quel dans l'index).
+/// Présence des horodatages d'une access unit et mode « trick » de son PES, sur un octet (rangé tel
+/// quel dans l'index).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct StampFlags(u8);
 
@@ -16,8 +17,11 @@ impl StampFlags {
     pub const FORBIDDEN: StampFlags = StampFlags(1 << 2);
     /// L'access unit commence un PES.
     pub const OWN_PES: StampFlags = StampFlags(1 << 3);
+    /// `DSM_trick_mode_flag` = 1 dans le PES de l'access unit, qu'elle le commence ou non. Ce n'est pas
+    /// un horodatage.
+    pub const TRICK: StampFlags = StampFlags(1 << 4);
 
-    const ALL: u8 = Self::PTS.0 | Self::DTS.0 | Self::FORBIDDEN.0 | Self::OWN_PES.0;
+    const ALL: u8 = Self::PTS.0 | Self::DTS.0 | Self::FORBIDDEN.0 | Self::OWN_PES.0 | Self::TRICK.0;
 
     #[must_use]
     pub const fn with(self, other: StampFlags) -> StampFlags {
@@ -45,6 +49,11 @@ impl StampFlags {
     }
 
     #[must_use]
+    pub const fn trick(self) -> bool {
+        self.0 & Self::TRICK.0 != 0
+    }
+
+    #[must_use]
     pub const fn bits(self) -> u8 {
         self.0
     }
@@ -68,7 +77,9 @@ mod tests {
         assert!(both.pts() && both.dts() && both.own_pes() && !both.forbidden());
         assert_eq!(StampFlags::from_bits(both.bits()), both);
         assert!(StampFlags::FORBIDDEN.forbidden() && !StampFlags::FORBIDDEN.pts());
-        assert_eq!(StampFlags::from_bits(0xF0), StampFlags::NONE);
+        assert_eq!(StampFlags::from_bits(0xE0), StampFlags::NONE);
+        let trick = StampFlags::from_bits(StampFlags::TRICK.bits());
+        assert!(trick.trick() && !trick.own_pes() && !both.trick());
         assert_eq!(StampFlags::default(), StampFlags::NONE);
     }
 }

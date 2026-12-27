@@ -3,6 +3,8 @@
 use std::collections::VecDeque;
 use std::iter::Fuse;
 
+use ma_core::UnjudgedWhy;
+
 use crate::TICKS;
 use crate::segments::{BreakCause, Cuts, Place, Segment};
 
@@ -29,6 +31,10 @@ pub struct PcrPoint {
     pub pcr: i64,
     /// Nouvelle base de temps annoncée.
     pub discontinuity: bool,
+    /// Des paquets ont pu être perdus entre le PCR d'avant et celui-ci. Une [`BreakCause::Loss`] donnée
+    /// au premier paquet d'après la perte n'en dit que la fin ; elle a pu commencer quelques PCR plus
+    /// tôt.
+    pub loss: bool,
 }
 
 /// Valeur d'un instant.
@@ -179,6 +185,44 @@ impl<I: Iterator<Item = PcrPoint>> ArrivalMap<I> {
         Some((segment, i64::try_from(t).unwrap_or(i64::MAX), certainty))
     }
 
+    /// Pourquoi l'instant de cet octet ne se juge pas ; `None` s'il est [`Certainty::Exact`]. À demander
+    /// après [`ArrivalMap::arrival`] du même octet.
+    #[must_use]
+    pub fn doubt(&self, packet: u64, byte: u16) -> Option<UnjudgedWhy> {
+        let place = (packet, byte);
+        if self.cuts.index_at(place).is_none() {
+            return Some(UnjudgedWhy::TooManySegments);
+        }
+        let i = self
+            .window
+            .partition_point(|a| a.at <= place)
+            .checked_sub(1);
+        let Some((i, from)) = i.and_then(|i| Some((i, self.window.get(i)?))) else {
+            return Some(UnjudgedWhy::BeforePcr);
+        };
+        if from.at == place {
+            return None;
+        }
+        let Some(to) = self.window.get(i + 1) else {
+            // Sans débit, la durée écoulée est inconnue ; aucun octet n'a alors d'instant.
+            let since = from
+                .rate
+                .map_or(0, |r| i128::from(packet - from.at.0) * r.ticks / r.packets);
+            return Some(if since > i128::from(TICKS) {
+                UnjudgedWhy::PcrAbsent
+            } else {
+                UnjudgedWhy::AfterLastPcr
+            });
+        };
+        match to.link {
+            _ if to.loss => Some(UnjudgedWhy::Loss),
+            Link::Same => None,
+            Link::Announced if from.link != Link::Same => Some(UnjudgedWhy::ClockBreak),
+            Link::Announced => from.loss.then_some(UnjudgedWhy::Loss),
+            Link::Anomaly => Some(UnjudgedWhy::ClockBreak),
+        }
+    }
+
     /// Lit un PCR ; `false` : il n'y en a plus.
     fn read(&mut self) -> bool {
         let Some(p) = self.pcrs.next() else {
@@ -203,7 +247,7 @@ impl<I: Iterator<Item = PcrPoint>> ArrivalMap<I> {
         };
         self.first.get_or_insert(at);
         // Avant d'ouvrir les ruptures : celles qui restent suivent le PCR d'avant.
-        let loss = self.cuts.loss_ahead(p.packet);
+        let loss = p.loss || self.cuts.loss_ahead(p.packet);
         match link {
             Link::Announced if !self.window.is_empty() => {
                 self.cuts.new_base(at, BreakCause::PcrDiscontinuity);
