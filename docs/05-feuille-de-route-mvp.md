@@ -750,7 +750,8 @@ Relevés pendant l'exécution (relectures des Tâches 5 à 16, mesures de la Tâ
   - Point de reprise HEVC en MP4 : `search_by_poc` parcourt jusqu'à 4 096 recherches par image sur un fichier hostile (T6 m4) ; un point exact non synchrone y reçoit les jeux du `hvcC`, peut-être périmés (T6 n1).
   - Séquences : avec plusieurs SPS en vigueur, `sequences()` relit une image par point d'accès à chaque appel fait pendant l'indexation (T5 m6 ; mesuré, `23-mesures-m8e.md` §4). Reprise incrémentale si le cas se voit.
 - **Interface** :
-  - ES brut H.264 ou HEVC : sans horloge, le débit mesuré ne peut pas être jugé ; un tel fichier n'est donc jamais vert, la barre d'état et la fiche en donnent la raison.
+  - ES brut : sans horloge, le débit mesuré n'est jugé que si la cadence déclarée est sûre. Un ES HEVC n'est donc jamais vert, ni un ES H.264 sans `fixed_frame_rate_flag` = 1 ; la barre d'état et la fiche en donnent la raison. Un ES H.264 qui porte ce drapeau, sans image à répéter et d'au moins une seconde, est jugé. Exception : une vidéo d'une seule image n'a pas de débit.
+  - TS dont tous les PES n'ont pas de PTS (permis par H.222.0) : une image sans date coupe la fenêtre de mesure ; si aucune seconde entière n'est datée, le débit n'est pas jugé et la vidéo reste neutre (« images sans date »).
   - Un avertissement Vidéo de l'indexation (images sans PTS) rend l'onglet Syntaxe orange, alors que la barre d'état et la fiche ne comptent que les règles de conformité.
   - Fiche étroite : plage d'images de la séquence à la souris seulement (T15 n4) ; l'icône de copie couvre la fin d'une valeur pleine (T15 n5) ; barre d'état : « Annuler » coupé le premier sur une URL longue (T15 n6, à mesurer).
   - Menu des sous-familles : sans nombres pendant une analyse sur un gros rapport (T16 n1) ; l'export texte cite les sous-familles par leur nom brut (T16 m5).
