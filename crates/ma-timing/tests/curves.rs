@@ -137,12 +137,16 @@ fn unknown_fields_deduced_from_pts() {
         [(0, 0), (4500, 0), (7200, 0), (11_700, 0), (14_400, 0)],
     );
     assert_eq!(all, [0, 10 * MS, 0, 10 * MS, 0]);
-    // Une durée connue ne compte pas comme déduite ; la dernière image n'a encore rien avancé.
+    // Tous les pas comptent à partir de la 1re durée inconnue, celui d'avant non.
     let mut g = CadenceGap::new(PAL);
     for (i, fields) in [2, 0, 2, 0].into_iter().enumerate() {
         g.push(i64::try_from(i).unwrap() * 3600, fields, TS);
     }
-    assert_eq!(g.deduced(), 1);
+    assert_eq!(g.deduced(), 2);
+    g.restart();
+    g.push(0, 2, TS);
+    g.push(3600, 2, TS);
+    assert_eq!(g.deduced(), 2);
 }
 
 /// Pas de 2,5 trames : film en 3:2 dont les PTS sont réguliers et les durées perdues.
@@ -189,18 +193,23 @@ fn unknown_fields_jitter_is_not_a_drift() {
 #[test]
 #[covers("TIME.CADENCE.01", "TIME.STATS.01")]
 fn unknown_fields_keep_a_real_drift() {
-    for (hz, drift, jitter) in [
+    let cases = [
         (25_i64, -660_i64, 5_i64),
         (50, -660, 3),
         (50, 660, 0),
         (60, -660, 3),
-    ] {
+    ];
+    for ((hz, drift, jitter), every) in cases
+        .into_iter()
+        .flat_map(|c| [1, 2, 10].map(|every| (c, every)))
+    {
         let mut jitter = noise(jitter * 90, 1);
         let mut g = CadenceGap::new(r(hz.unsigned_abs(), 1));
         let s = stats((0..3600 * hz).map(|i| {
             let t = i * 90_000 / hz;
             let pts = t + t * drift / HOUR_MS + jitter();
-            (t * TICK90, g.push(pts, 0, TS))
+            let fields = if i % every == 0 { 0 } else { 2 };
+            (t * TICK90, g.push(pts, fields, TS))
         }));
         assert_slope(&s, if drift < 0 { -660.0 } else { 660.0 });
     }
@@ -245,6 +254,66 @@ fn known_step_survives_an_unknown_duration() {
     );
     assert!(all[..=10].iter().all(|g| *g == 0));
     assert!(all[11..].iter().all(|g| *g == 40 * MS), "{all:?}");
+}
+
+/// PTS faux de loin en loin (`off` ms, un sur `period`), une durée inconnue sur `every` : 25 images/s
+/// pendant une heure, sans dérive.
+fn stray_pts(every: i64, period: i32, off: i32) -> Stats {
+    let (period, off) = (i64::from(period), i64::from(off));
+    let mut g = CadenceGap::new(PAL);
+    stats((0..90_000).map(|i| {
+        let stray = if i % period == period - 1 {
+            off * 90
+        } else {
+            0
+        };
+        let fields = if i % every == every / 2 { 0 } else { 2 };
+        (i * 40 * MS, g.push(i * 3600 + stray, fields, TS))
+    }))
+}
+
+/// Un PTS faux est un défaut, pas une dérive, quelles que soient les durées connues.
+#[test]
+#[covers("TIME.CADENCE.01", "TIME.STATS.01")]
+fn stray_pts_never_drift() {
+    let mut failed = Vec::new();
+    for every in [1, 2, 7, 10, 100, 45_000, 200_000] {
+        for period in [3, 10, 25, 250, 251, 45_001] {
+            for off in [-40, 40, -20, 25, 80] {
+                let s = stray_pts(every, period, off);
+                let slope = s.slope_ms_per_hour.unwrap();
+                // Pics vus avant la 1re durée inconnue, ramenés à une demi-trame après : la courbe
+                // change au plus de leur moyenne, une fois.
+                let most = f64::max(1.0, 3.0 * f64::from(off.abs()) / f64::from(period));
+                let bound = i64::from(2 * off.abs()) * MS;
+                if slope.abs() > most || s.min < -bound || s.max > bound {
+                    failed.push((every, period, off, slope));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{} : {failed:?}", failed.len());
+}
+
+/// Dès la 1re durée inconnue, seuls les PTS comptent jusqu'à la fin du tronçon.
+#[test]
+#[covers("TIME.CADENCE.01")]
+fn after_an_unknown_only_pts_count() {
+    let run = |every: i64| {
+        let mut jitter = noise(8 * MS / TICK90, 3);
+        gaps(
+            PAL,
+            (0..5000).map(move |i| {
+                let repeated = i64::from(i > 2000);
+                let pts = (i + repeated) * 3600 + if i == 0 { 0 } else { jitter() };
+                (pts, if i % every == 0 { 0 } else { 2 })
+            }),
+        )
+    };
+    let all = run(1);
+    for every in [2, 10, 5000] {
+        assert_eq!(run(every), all);
+    }
 }
 
 /// PTS déroulés au passage de 2^33.

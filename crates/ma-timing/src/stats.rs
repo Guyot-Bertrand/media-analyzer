@@ -5,7 +5,8 @@ use crate::{AxisTime, CadenceSource, TICKS};
 /// Millisecondes par heure.
 const MS_PER_HOUR: f64 = 3_600_000.0;
 /// Durée du plus long tronçon sous laquelle la pente n'est pas donnée : l'arrondi des horodatages
-/// d'un flux parfait y paraîtrait comme une dérive (jusqu'à 700 ms/h sur deux images à 90 kHz).
+/// d'un flux parfait y paraîtrait comme une dérive (jusqu'à 1 200 ms/h sur deux images à 59,94
+/// images/s et 90 kHz).
 const MIN_SLOPE_SPAN: u64 = 10 * TICKS.unsigned_abs();
 
 /// Chiffres clés d'une courbe, dans l'unité de ses valeurs (ticks de 27 MHz pour une dérive).

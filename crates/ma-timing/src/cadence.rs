@@ -1,5 +1,7 @@
 //! Écart à la cadence.
 
+use std::num::NonZeroU8;
+
 pub use ma_core::Rational;
 
 use crate::exact::{fields_span, nearest_fields, span, to_ticks};
@@ -151,17 +153,23 @@ impl MeanRate {
 /// L'attendu est la somme des trames affichées depuis le début du tronçon, convertie une seule
 /// fois : aucun arrondi ne s'ajoute d'une image à l'autre.
 ///
-/// Durée affichée inconnue (`fields` = 0) : elle est déduite des PTS, au nombre entier de trames (1
-/// au moins) qui garde l'écart le plus proche de sa moyenne glissante. Comparer à la moyenne, et non
-/// à l'image d'avant, empêche les arrondis de s'ajouter : ni la gigue ni un pas à mi-chemin de deux
-/// nombres de trames n'inventent une dérive. Une dérive réelle reste lue jusqu'à 1/64 de trame par
-/// image, soit 28 s par heure à deux trames par image.
+/// Durée affichée inconnue (`fields` = 0) : dès cette image et jusqu'à la fin du tronçon, seuls les
+/// PTS comptent, même si des durées sont connues ensuite. Chaque écart est ramené, par un nombre
+/// entier de trames, au plus près de la moyenne glissante de l'écart : à une demi-trame au plus. Rien
+/// ne s'additionne d'une image à l'autre, donc ni la gigue, ni un pas à mi-chemin de deux nombres de
+/// trames, ni un PTS isolé faux n'inventent une dérive. Une dérive réelle reste lue jusqu'à 1/64 de
+/// trame par image, soit 28 s par heure à deux trames par image.
 ///
-/// À ces images, l'écart ne montre donc ni une image répétée ou absente, ni une cadence de référence
-/// fausse au-delà de cette limite (25 déclaré, 24 ou 50 réel) : il reste à une demi-trame près de sa
-/// moyenne. Une gigue qui atteint une demi-trame de part et d'autre (5 ms à 50 images/s) ne dit plus
-/// à quelle trame est l'image : des décalages d'une trame peuvent alors s'ajouter, et ces points ne
-/// se jugent pas. [`CadenceGap::deduced`] dit lesquels.
+/// Ce que ces points ne montrent pas :
+/// - une image répétée ou absente ; seule paraît, sur le point même, une image qui n'avance pas d'une
+///   trame au moins sur la précédente ;
+/// - une cadence de référence fausse au-delà de cette limite (25 déclaré, 24 ou 50 réel) ;
+/// - une marche survenue juste avant : confirmée par moins de deux images, ou d'une seule trame dans
+///   les quelque 20 images d'avant, elle peut être défaite.
+///
+/// Une gigue qui atteint une demi-trame de part et d'autre (5 ms à 50 images/s) ne dit plus à quelle
+/// trame est l'image : la moyenne peut alors glisser. Ces points ne se jugent pas ;
+/// [`CadenceGap::deduced`] dit lesquels.
 #[derive(Debug, Clone)]
 pub struct CadenceGap {
     rate: Rational,
@@ -175,8 +183,10 @@ struct Run {
     first: i64,
     /// Trames attendues avant la dernière image.
     before: u64,
-    /// Trames de la dernière image.
-    shown: u8,
+    /// Trames de la dernière image ; `None` dès la 1re durée inconnue du tronçon.
+    shown: Option<NonZeroU8>,
+    /// Trois derniers écarts à durée connue.
+    recent: [i64; 3],
     level: Level,
 }
 
@@ -230,32 +240,36 @@ impl CadenceGap {
             self.run = Some(Run {
                 first: pres_pts,
                 before: 0,
-                shown: fields,
+                shown: NonZeroU8::new(fields),
+                recent: [0; 3],
                 level: Level::at(0),
             });
             return 0;
         };
         let since = span(i128::from(pres_pts) - i128::from(run.first), time_base);
         let level = run.level.mean();
-        let known = run.shown != 0;
-        let step = if known {
-            run.shown.into()
-        } else {
+        let gap_at = |fields| since.saturating_sub(fields_span(fields, self.rate));
+        let Some(shown) = run.shown else {
             self.deduced += 1;
-            nearest_fields(since.saturating_sub(level), self.rate)
-                .saturating_sub(run.before)
-                .max(1)
+            let least = run.before.saturating_add(1);
+            run.before = nearest_fields(since.saturating_sub(level), self.rate);
+            run.level.add(gap_at(run.before));
+            return gap_at(run.before.max(least));
         };
-        run.before = run.before.saturating_add(step);
-        run.shown = fields;
-        let gap = since.saturating_sub(fields_span(run.before, self.rate));
-        // Marche certaine, d'une image : la moyenne la suit d'un coup, sinon l'image suivante de
-        // durée inconnue la déferait. En dessous d'une trame et demie, ce peut être la gigue.
-        let jump = fields_span(3, self.rate).unsigned_abs() / 2;
-        if known && gap.abs_diff(level) > jump {
-            run.level = Level::at(gap);
+        run.before = run.before.saturating_add(shown.get().into());
+        run.shown = NonZeroU8::new(fields);
+        let gap = gap_at(run.before);
+        // Niveau de départ des déductions à venir. La médiane écarte un PTS isolé faux ; une marche
+        // confirmée, de plus d'une trame et demie (en dessous, ce peut être la gigue), est suivie d'un
+        // coup.
+        run.recent = [run.recent[1], run.recent[2], gap];
+        let mut sorted = run.recent;
+        sorted.sort_unstable();
+        let median = sorted[1];
+        if median.abs_diff(level) > fields_span(3, self.rate).unsigned_abs() / 2 {
+            run.level = Level::at(median);
         } else {
-            run.level.add(gap);
+            run.level.add(median);
         }
         gap
     }
@@ -265,9 +279,9 @@ impl CadenceGap {
         self.run = None;
     }
 
-    /// Pas dont la durée affichée était inconnue, depuis la création. Le compte avance au
-    /// [`CadenceGap::push`] de l'image qui **suit** celle de durée inconnue : le comparer avant et
-    /// après chaque appel dit quels points sont déduits.
+    /// Points placés d'après leurs seuls PTS, depuis la création : tous ceux qui suivent, dans son
+    /// tronçon, une image de durée inconnue. Comparer le compte avant et après chaque
+    /// [`CadenceGap::push`] dit lesquels.
     #[must_use]
     pub fn deduced(&self) -> u64 {
         self.deduced
