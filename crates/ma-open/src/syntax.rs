@@ -51,7 +51,7 @@
 //! ligne gardée est située dans l'entrée : voir `split_own`) ; sinon elles sont absentes et
 //! aucun parcours ne part d'elle.
 
-use ma_core::facts::{MAX_SEQUENCES, Sequence, Sequences, VideoFacts};
+use ma_core::facts::{HdrNature, MAX_SEQUENCES, Sequence, Sequences, VideoFacts};
 use ma_core::{
     AuReadError, AuSource, Codec, FrameEntry, PTS_HZ, ParamKind, PicInfo, PtsOrder, RapKind, Ratio,
     SeqInfo, SliceGrid, TileGrid,
@@ -608,6 +608,19 @@ impl SyntaxAccess {
             Bytes::Nav => ReadLane::Nav,
             Bytes::Background(_) => ReadLane::Analysis,
         }
+    }
+
+    /// Voie de la base où se lisent les jeux de paramètres des séquences.
+    fn sets_lane(&self) -> ReadLane {
+        match self.bytes {
+            Bytes::Nav => ReadLane::Query,
+            Bytes::Background(_) => ReadLane::Analysis,
+        }
+    }
+
+    /// Entrée `decode_idx` de l'index ; `None` : pas publiée.
+    pub(crate) fn entry(&self, decode_idx: u32) -> Option<FrameEntry> {
+        self.source.au().entry(decode_idx)
     }
 
     /// Lectures du cache de blocs de la navigation du fichier (partagé par toutes ses sources) ;
@@ -1191,7 +1204,9 @@ impl SyntaxAccess {
             if cancel() {
                 return Err(SyntaxError::Cancelled);
             }
-            let rows = self.store.param_sets_all(self.track, after, SETS_PAGE)?;
+            let rows =
+                self.store
+                    .param_sets_all_on(self.sets_lane(), self.track, after, SETS_PAGE)?;
             let last_page = rows.len() < SETS_PAGE as usize;
             for row in rows {
                 let at = row.decode_idx;
@@ -1294,7 +1309,7 @@ impl SyntaxAccess {
             }) => return Ok(None),
             Err(e) => return Err(e.into()),
         }
-        let own = self.sets(ReadLane::Query, &mut at, cancel)?;
+        let own = self.sets(self.sets_lane(), &mut at, cancel)?;
         if !own.before_known {
             return Ok(None);
         }
@@ -1302,14 +1317,16 @@ impl SyntaxAccess {
         Ok(read(codec, &au, &stored(&own.sets.before)))
     }
 
-    /// Ce que le conteneur dit de l'entrée `decode_idx` : métadonnées HDR et Dolby Vision (dernière
-    /// PMT, entrée d'échantillon), indicateur d'accès aléatoire de son PES (TS).
+    /// Ce que le conteneur dit de l'entrée `decode_idx` : métadonnées HDR et Dolby Vision (PMT en
+    /// vigueur à cette entrée, entrée d'échantillon), indicateur d'accès aléatoire de son PES (TS).
     fn declared(&self, decode_idx: u32) -> Result<(ContainerHdr, Option<bool>), SyntaxError> {
         let mut at = Place::new(decode_idx);
         Ok(match (self.place(&mut at), &self.source) {
             (Ok(Placed::Ts(au)), Source::Ts(s)) => {
+                let at = au.start.packet_offset;
+                let declared = s.index().video_descriptors_between(s.pid(), at, at);
                 let hdr = ContainerHdr {
-                    dovi: s.index().video_descriptors(s.pid()).dovi,
+                    dovi: declared.and_then(|d| d.dovi),
                     ..ContainerHdr::default()
                 };
                 (hdr, au.random_access)
@@ -1320,9 +1337,9 @@ impl SyntaxAccess {
         })
     }
 
-    /// Faits de la séquence `seq` (rang dans [`Self::sequences`]), lus à sa 1re image
-    /// interprétable, parmi ses [`SEQUENCE_PROBE`] premières ; `None` si aucune ne l'est.
-    /// L'indicateur d'accès aléatoire est celui de cette image. Débit et intervalles mesurés :
+    /// Faits de la séquence `seq` (rang dans [`Self::sequences`]), lus à son 1er point d'accès
+    /// intact, à défaut à sa 1re image interprétable ([`Self::facts_of`]) ; `None` si aucune ne
+    /// l'est. L'indicateur d'accès aléatoire est celui de cette image. Débit et intervalles mesurés :
     /// absents.
     ///
     /// # Errors
@@ -1338,20 +1355,80 @@ impl SyntaxAccess {
             .get(seq as usize)
             .copied()
             .ok_or(SyntaxError::UnknownFrame)?;
+        Ok(self.facts_of(&s, cancel)?.map(|(f, _)| f))
+    }
+
+    /// Faits de la séquence `s`, et vrai si ce qui en est absent l'est sûrement.
+    ///
+    /// Les SEI qui valent pour toute la séquence (HDR) sont dues à son image de tête (IDR, BLA) ;
+    /// les points d'accès suivants n'ont pas à les redire. Une vidéo PQ n'est donc dite sans
+    /// métadonnées que si une image de tête intacte n'en porte pas, ou si aucun des points d'accès
+    /// essayés, tous intacts, n'en porte. Une perte a pu les emporter.
+    ///
+    /// Images essayées : les points d'accès intacts, [`SEQUENCE_PROBE`] au plus, puis les
+    /// [`SEQUENCE_PROBE`] premières images de la séquence.
+    pub(crate) fn facts_of(
+        &self,
+        s: &Sequence,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<(VideoFacts, bool)>, SyntaxError> {
+        let (mut bare, mut whole, mut tried) = (None, true, 0);
+        for i in s.first..=s.last {
+            if cancel() {
+                return Err(SyntaxError::Cancelled);
+            }
+            let rap = self.entry(i).map_or(RapKind::None, |e| e.rap);
+            if rap == RapKind::None {
+                continue;
+            }
+            let facts = if self.place(&mut Place::new(i))?.damaged() {
+                None
+            } else {
+                self.facts_at(i, cancel)?
+            };
+            match facts {
+                Some(f) if f.hdr != Some(HdrNature::Pq) => return Ok(Some((f, true))),
+                Some(f) if whole && matches!(rap, RapKind::Idr | RapKind::Bla) => {
+                    return Ok(Some((f, true)));
+                }
+                Some(f) => {
+                    bare.get_or_insert(f);
+                }
+                None => whole = false,
+            }
+            tried += 1;
+            if tried == SEQUENCE_PROBE {
+                break;
+            }
+        }
+        if let Some(f) = bare {
+            return Ok(Some((f, whole)));
+        }
         for i in s.first..=s.last.min(s.first.saturating_add(SEQUENCE_PROBE - 1)) {
             if cancel() {
                 return Err(SyntaxError::Cancelled);
             }
-            let (container, random_access) = self.declared(i)?;
-            let facts = self.probe(i, cancel, |codec, au, before| {
-                video_facts(codec, before, au, &container)
-            })?;
-            if let Some(mut f) = facts {
-                f.random_access = random_access;
-                return Ok(Some(f));
+            if let Some(f) = self.facts_at(i, cancel)? {
+                return Ok(Some((f, false)));
             }
         }
         Ok(None)
+    }
+
+    /// Faits lus à l'image `decode_idx` ; `None` si elle n'est pas interprétable.
+    fn facts_at(
+        &self,
+        decode_idx: u32,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<VideoFacts>, SyntaxError> {
+        let (container, random_access) = self.declared(decode_idx)?;
+        let facts = self.probe(decode_idx, cancel, |codec, au, before| {
+            video_facts(codec, before, au, &container)
+        })?;
+        Ok(facts.map(|mut f| {
+            f.random_access = random_access;
+            f
+        }))
     }
 
     /// Taille d'affichage (largeur, hauteur) de la séquence de l'entrée `decode_idx`, d'après les

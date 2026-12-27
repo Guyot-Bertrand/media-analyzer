@@ -1,0 +1,837 @@
+//! Passe de conformité vidéo (M8e) : messages et verdicts d'un TS et d'un ES brut, ordre des vidéos,
+//! annulation et reprise, entrées illisibles.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ma_bits::{BitWriter, escape};
+use ma_core::facts::{FactId, MAX_SEQUENCES};
+use ma_core::{Family, Param, Severity};
+use ma_open::{
+    CheckOptions, CheckState, Enabled, FsResolver, Launch, Location, MediaFile, OpenError,
+    OpenOptions, Registry, SubFamily, SyntaxAnalysis,
+};
+use ma_store::{
+    MessageFilter, PageFrom, RunStatus, Store, StoreOptions, StoredMessage, VerdictRow, Workspace,
+};
+use ma_testkit::{all, corpus_file, corpus_file_if_present, ffmpeg_es};
+use ma_trace::covers;
+
+const WAIT: Duration = Duration::from_secs(120);
+
+// ------------------------------------------------------------------ H.264 fabriqué
+
+fn nal(header: u8, w: BitWriter) -> Vec<u8> {
+    let mut v = vec![0, 0, 0, 1, header];
+    v.extend(escape(&w.finish()));
+    v
+}
+
+/// SPS 0, Main au niveau 4, `width_mbs` × 8 macroblocs ; PPS 0, CAVLC.
+fn sets(width_mbs: u32) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.u(24, 0x4D_00_28);
+    w.ue(0);
+    w.ue(0); // log2_max_frame_num_minus4
+    w.ue(0); // pic_order_cnt_type
+    w.ue(2); // log2_max_pic_order_cnt_lsb_minus4
+    w.ue(1);
+    w.u(1, 0);
+    w.ue(width_mbs - 1);
+    w.ue(7);
+    w.u(2, 0b11); // frame_mbs_only_flag, direct_8x8_inference_flag
+    w.u(2, 0); // rognage, VUI
+    let sps = nal(0x67, w);
+    let mut w = BitWriter::new();
+    w.ue(0);
+    w.ue(0);
+    w.u(2, 0);
+    w.ue(0);
+    w.ue(0);
+    w.ue(0);
+    w.u(3, 0);
+    w.se(0);
+    w.se(0);
+    w.se(0);
+    w.u(3, 0b100); // deblocking_filter_control_present_flag
+    [sps, nal(0x68, w)].concat()
+}
+
+/// Tranche : IDR de type I, sinon P de référence, image `frame` depuis l'IDR.
+fn slice(idr: bool, frame: u64) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.ue(0);
+    w.ue(if idr { 7 } else { 5 });
+    w.ue(0);
+    w.u(4, frame % 16);
+    if idr {
+        w.ue(0);
+    }
+    w.u(6, (2 * frame) % 64);
+    // IDR : dec_ref_pic_marking ; P : num_ref_idx_override, ref_pic_list_modification, marking.
+    w.u(if idr { 2 } else { 3 }, 0);
+    w.se(0);
+    w.ue(1);
+    w.u(16, 0xA5A5);
+    nal(if idr { 0x65 } else { 0x41 }, w)
+}
+
+fn idr(width_mbs: u32) -> Vec<u8> {
+    [sets(width_mbs), slice(true, 0)].concat()
+}
+
+// ------------------------------------------------------------------ ouverture
+
+fn write_temp(dir: &tempfile::TempDir, name: &str, data: &[u8]) -> PathBuf {
+    let path = dir.path().join(name);
+    std::fs::write(&path, data).unwrap();
+    path
+}
+
+/// Média ouvert et indexé, contrôle à la demande.
+fn open(path: &Path) -> Box<dyn MediaFile> {
+    try_open(path).unwrap()
+}
+
+fn try_open(path: &Path) -> Result<Box<dyn MediaFile>, OpenError> {
+    let ws = Arc::new(Workspace::temporary().unwrap());
+    let media = Registry::mvp_opts(OpenOptions {
+        syntax: Launch::OnDemand,
+        ..OpenOptions::default()
+    })
+    .open(
+        Location::File(path.to_path_buf()),
+        Arc::new(FsResolver),
+        &ws,
+        StoreOptions::default(),
+    )?;
+    let t0 = Instant::now();
+    while !media.progress().complete {
+        assert!(t0.elapsed() < Duration::from_secs(600), "indexation");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    Ok(media)
+}
+
+fn analysis(media: &dyn MediaFile) -> Arc<SyntaxAnalysis> {
+    media.syntax_analysis().unwrap()
+}
+
+fn options(enabled: Enabled) -> CheckOptions {
+    CheckOptions {
+        conformance: Some(enabled),
+        first: None,
+    }
+}
+
+/// Passe entière, puis son analyse.
+fn checked(media: &dyn MediaFile, o: CheckOptions) -> u32 {
+    let sa = analysis(media);
+    let run = sa.check_with(o).unwrap();
+    let end = sa.wait(WAIT);
+    assert_eq!(end, Some(RunStatus::Complete), "{:?}", sa.failure());
+    run
+}
+
+fn messages(store: &Store, family: Family) -> Vec<StoredMessage> {
+    let f = MessageFilter {
+        families: vec![family],
+        ..MessageFilter::default()
+    };
+    let mut all = store.messages(&f, PageFrom::Start, 100_000).unwrap();
+    // `Video` porte aussi les messages de l'index (`ts-*`, `es-*`).
+    all.retain(|m| family != Family::Video || m.id.starts_with("vid-"));
+    all
+}
+
+fn uint(m: &StoredMessage, name: &str) -> u64 {
+    match m.params.iter().find(|p| p.0 == name) {
+        Some((_, Param::UInt(n))) => *n,
+        other => panic!("{} : paramètre {name} : {other:?}", m.id),
+    }
+}
+
+/// 1re vidéo : piste de la base.
+fn first_video(media: &dyn MediaFile) -> u32 {
+    media.videos()[0].id
+}
+
+// ------------------------------------------------------------------ messages et verdicts
+
+/// Chaque entrée fautive du corpus donne exactement les messages de son manifeste, une fois par
+/// séquence, avec leur compte dans le verdict ; chaque entrée saine n'en donne aucun.
+#[covers("VCONF.RUN.01", "VCONF.CLEAN.01", "SHEET.VERDICT.01")]
+#[test]
+fn defects_reported_once_per_sequence() {
+    let (mut wrong, mut sick, mut clean) = (Vec::new(), 0, 0);
+    for e in all() {
+        let expects = e.conf_expects();
+        let kind = Path::new(&e.file).extension().and_then(|x| x.to_str());
+        let ours = matches!(kind, Some("ts" | "h264" | "hevc" | "m2v"));
+        if !ours || e.big || (!e.clean && expects.is_empty()) {
+            continue;
+        }
+        let dvb = expects.iter().any(|x| x.id.starts_with("vid-dvb-"));
+        let media = open(&corpus_file(&e.name));
+        let run = checked(
+            media.as_ref(),
+            options(Enabled::default().with(SubFamily::Dvb, dvb)),
+        );
+        let store = media.store();
+        let mut got = Vec::new();
+        for v in media.videos() {
+            let rows = store.verdicts(run, v.id).unwrap();
+            for m in messages(store, Family::Video) {
+                if m.pid.is_some_and(|p| u32::from(p) != v.id) {
+                    continue;
+                }
+                let of_dvb = m.id.starts_with("vid-dvb-");
+                // Le manifeste ne dit rien des autres règles DVB d'un fichier.
+                if of_dvb && expects.iter().all(|x| x.id != m.id) {
+                    continue;
+                }
+                let cited: Vec<_> = rows
+                    .iter()
+                    .filter(|r| r.first_message == Some(m.seq))
+                    .collect();
+                assert_eq!(cited.len(), 1, "{} : {m:?} {rows:?}", e.name);
+                assert_eq!(cited[0].rule, m.id);
+                assert_eq!(m.family, Family::Video);
+                assert!(m.offset.is_some(), "{m:?}");
+                let at = expects.iter().find(|x| x.id == m.id).and_then(|x| x.frame);
+                let frame = at.and(m.decode_idx);
+                got.push((m.id.clone(), frame, cited[0].count));
+            }
+        }
+        let mut want: Vec<_> = expects
+            .iter()
+            .map(|x| (x.id.clone(), x.frame, x.count))
+            .collect();
+        got.sort();
+        want.sort();
+        if got != want {
+            wrong.push(format!("{} : {got:?}, attendu {want:?}", e.name));
+        }
+        *(if e.clean { &mut clean } else { &mut sick }) += 1;
+        media.close();
+    }
+    println!("{clean} sains, {sick} fautifs");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(clean >= 20 && sick >= 20, "{clean} {sick}");
+}
+
+/// Trois séquences (la dernière égale à la 1re) qui emploient chacune un outil hors de leur profil.
+fn three_faulty_sequences(dir: &tempfile::TempDir) -> PathBuf {
+    let es: Vec<_> = all()
+        .iter()
+        .filter(|e| {
+            let x = e.conf_expects();
+            e.codec == "h264" && x.len() == 1 && x[0].id == "vid-profile-tool"
+        })
+        .map(|e| ffmpeg_es(&corpus_file(&e.name)))
+        .collect();
+    let [a, b] = &es[..] else {
+        panic!("deux flux H.264 attendus : {}", es.len());
+    };
+    write_temp(dir, "three.h264", &[&a[..], b, a].concat())
+}
+
+/// Sourdine du rapport à 1 message par règle : le verdict des séquences suivantes reste.
+#[covers("SHEET.VERDICT.01")]
+#[test]
+fn verdict_survives_muting() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = open(&three_faulty_sequences(&dir));
+    let store = media.store();
+    store.set_mute_after(Some(1));
+    let run = checked(media.as_ref(), options(Enabled::default()));
+    let kept: Vec<_> = messages(store, Family::Video);
+    assert_eq!(
+        kept.iter().filter(|m| m.id == "vid-profile-tool").count(),
+        1
+    );
+    let rows = store.verdicts(run, first_video(media.as_ref())).unwrap();
+    let tools: Vec<&VerdictRow> = rows
+        .iter()
+        .filter(|r| r.rule == "vid-profile-tool")
+        .collect();
+    assert_eq!(tools.iter().map(|r| r.seq).collect::<Vec<_>>(), [0, 1, 2]);
+    assert!(tools.iter().all(|r| r.severity == Severity::Error));
+    let cited: Vec<_> = tools.iter().map(|r| r.first_message.is_some()).collect();
+    assert_eq!(cited, [true, false, false]);
+}
+
+/// Une faute de syntaxe dans un champ dont vient un fait donne son verdict à ce fait, sans changer
+/// le message ; une faute de structure n'en donne pas.
+#[covers("SHEET.VERDICT.01")]
+#[test]
+fn syntax_faults_reach_the_verdicts() {
+    let dir = tempfile::tempdir().unwrap();
+    // `reserved_zero_2bits` du SPS à 1.
+    let mut es = idr(20);
+    es[6] |= 1;
+    es.extend(slice(false, 1));
+    let media = open(&write_temp(&dir, "reserved.h264", &es));
+    let run = checked(media.as_ref(), options(Enabled::default()));
+    let syntax = messages(media.store(), Family::Syntax);
+    let m = syntax
+        .iter()
+        .find(|m| m.id == "syn-h264-sps-reserved-zero")
+        .unwrap();
+    let rows = media
+        .store()
+        .verdicts(run, first_video(media.as_ref()))
+        .unwrap();
+    let row = rows.iter().find(|r| r.rule == m.id).unwrap();
+    assert_eq!((row.seq, row.fact), (0, Some(FactId::Profile)));
+    assert_eq!((row.severity, row.first_message), (m.severity, Some(m.seq)));
+}
+
+/// Sans conformité : ni message `vid-*`, ni verdict, et les messages de syntaxe sont les mêmes.
+#[covers("VCONF.RUN.01")]
+#[test]
+fn conformance_off_same_messages_as_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut es = idr(20);
+    es[6] |= 1;
+    for i in 1..20 {
+        es.extend(slice(false, i));
+        if i % 5 == 0 {
+            es.extend([0, 0, 1, 0x41, 0x80]); // tranche coupée
+        }
+    }
+    let made = write_temp(&dir, "sick.h264", &es);
+    let sick = |name: &str| corpus_file(name);
+    for path in [made, sick("h264_720p_closed"), sick("mpts_3prog")] {
+        let media = open(&path);
+        let sa = analysis(media.as_ref());
+        let key = |m: &StoredMessage| {
+            let at = (m.offset, m.pid, m.decode_idx, m.packet);
+            (m.id.clone(), at, format!("{:?}", m.params))
+        };
+        let run = sa.check().unwrap();
+        assert_eq!(sa.wait(WAIT), Some(RunStatus::Complete));
+        assert_eq!(sa.conformance(), None);
+        let off: Vec<_> = messages(media.store(), Family::Syntax)
+            .iter()
+            .map(key)
+            .collect();
+        assert_eq!(messages(media.store(), Family::Video), []);
+        for v in media.videos() {
+            assert_eq!(media.store().verdicts(run, v.id).unwrap(), []);
+            assert_eq!(media.store().unjudged(run, v.id).unwrap(), []);
+        }
+        checked(media.as_ref(), options(Enabled::default()));
+        assert_eq!(sa.conformance(), Some(Enabled::default()));
+        let on: Vec<_> = messages(media.store(), Family::Syntax)
+            .iter()
+            .map(key)
+            .collect();
+        assert_eq!(on, off, "{}", path.display());
+    }
+}
+
+/// Une règle que le flux ne permet pas de juger est gardée avec sa raison.
+#[covers("SHEET.VERDICT.01")]
+#[test]
+fn unjudged_rules_are_kept() {
+    // ES brut sans cadence : ni niveau de cadence, ni débit.
+    let dir = tempfile::tempdir().unwrap();
+    let es = [idr(20), slice(false, 1)].concat();
+    let media = open(&write_temp(&dir, "short.h264", &es));
+    let run = checked(media.as_ref(), options(Enabled::default()));
+    let video = first_video(media.as_ref());
+    let rows = media.store().unjudged(run, video).unwrap();
+    let why = |rule: &str| rows.iter().find(|r| r.rule == rule).map(|r| r.why.as_str());
+    assert_eq!(why("vid-level-rate"), Some("no_rate"));
+    // Une sous-famille coupée n'y entre pas : c'est le réglage qui le dit.
+    let none = Enabled::none().with(SubFamily::Order, true);
+    let run = checked(media.as_ref(), options(none));
+    assert_eq!(media.store().unjudged(run, video).unwrap(), []);
+    let info = analysis(media.as_ref()).info().unwrap().unwrap();
+    assert_eq!(info.config, "conformance=order");
+}
+
+/// PMT dont le descripteur change en cours de séquence : jamais comparé, et c'est dit. Descripteur
+/// faux dans toute la capture : comparé.
+#[covers("VCONF.SYS.02")]
+#[test]
+fn pmt_change_is_not_compared() {
+    use ma_ts::testutil::{descriptor, pmt, replace_psi};
+    let dir = tempfile::tempdir().unwrap();
+    let ts = std::fs::read(corpus_file("h264_720p_closed")).unwrap();
+    let st = ma_ts::TsAuSource::open(&corpus_file("h264_720p_closed"))
+        .unwrap()
+        .index()
+        .structure();
+    let p = &st.programs[0];
+    let pid = p.streams[0].pid;
+    // AVC_video_descriptor : High, niveau 1.0 (faux) ou 5.1.
+    let with = |version, level: u8| {
+        let d = descriptor(40, &[100, 0, level, 0x3F]);
+        let section = pmt(p.number, version, pid, &[], &[(0x1B, pid, &d)]);
+        replace_psi(&ts, p.pmt_pid, &[section]).unwrap()
+    };
+    let (low, high) = (with(1, 10), with(2, 51));
+    let run = |name: &str, data: &[u8]| {
+        let media = open(&write_temp(&dir, name, data));
+        let run = checked(media.as_ref(), options(Enabled::default()));
+        let found = messages(media.store(), Family::Video)
+            .iter()
+            .filter(|m| m.id == "vid-sys-descriptor")
+            .count();
+        let video = first_video(media.as_ref());
+        let rows = media.store().unjudged(run, video).unwrap();
+        let why = rows.into_iter().find(|r| r.rule == "vid-sys-descriptor");
+        (found, why.map(|r| r.why))
+    };
+    let said = |why: &str| Some(why.to_owned());
+    assert_eq!(run("low.ts", &low), (1, None));
+    assert_eq!(run("high.ts", &high), (0, None));
+    let half = ts.len() / 2 / 188 * 188;
+    let both = [&low[..half], &high[half..]].concat();
+    assert_eq!(run("both.ts", &both), (0, said("pmt_changed")));
+    // Sans descripteur, il n'y a rien à comparer.
+    let section = pmt(p.number, 1, pid, &[], &[(0x1B, pid, &[])]);
+    let none = replace_psi(&ts, p.pmt_pid, &[section]).unwrap();
+    assert_eq!(run("none.ts", &none), (0, said("no_descriptor")));
+}
+
+/// Paquets perdus partout dans un flux sain : la perte n'est jamais imputée au flux.
+#[covers("VCONF.CLEAN.01")]
+#[test]
+fn losses_are_not_faults() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["h264_720p_closed", "hevc_hdr10", "mpeg2_576i_closed"] {
+        let mut ts = std::fs::read(corpus_file(name)).unwrap();
+        for step in [97, 389, 1_201] {
+            let mut n = 0;
+            let kept: Vec<u8> = ts
+                .as_chunks::<188>()
+                .0
+                .iter()
+                .filter(|p| {
+                    // La PAT reste.
+                    n += 1;
+                    n % step != 0 || (p[1] & 0x1F, p[2]) == (0, 0)
+                })
+                .flatten()
+                .copied()
+                .collect();
+            ts = kept;
+            let media = open(&write_temp(&dir, "lossy.ts", &ts));
+            let run = checked(media.as_ref(), options(Enabled::default()));
+            let bad: Vec<_> = messages(media.store(), Family::Video)
+                .into_iter()
+                .filter(|m| m.severity != Severity::Info)
+                .collect();
+            assert!(bad.is_empty(), "{name}, un paquet sur {step} : {bad:#?}");
+            // Une faute de syntaxe due à la perte reste un message, jamais un verdict sur un fait.
+            let rows = media.store().verdicts(run, first_video(media.as_ref()));
+            let rows = rows.unwrap();
+            assert!(
+                rows.iter().all(|r| r.severity == Severity::Info),
+                "{rows:#?}"
+            );
+        }
+    }
+}
+
+/// Jonction annoncée par `discontinuity_indicator`, la nouvelle base 7 s plus loin : aucun temps
+/// n'est comparé à travers elle.
+#[covers("VCONF.CLEAN.01")]
+#[test]
+fn announced_junction_is_not_a_fault() {
+    const PID: u16 = 0x100;
+    let dir = tempfile::tempdir().unwrap();
+    let ts = std::fs::read(corpus_file("h264_720p_closed")).unwrap();
+    let media = open(&corpus_file("h264_720p_closed"));
+    assert_eq!(first_video(media.as_ref()), u32::from(PID));
+    let source = ma_ts::TsAuSource::open(&corpus_file("h264_720p_closed")).unwrap();
+    // Un point d'accès du milieu : la 2e moitié commence à son 1er paquet.
+    let cut = (20..500)
+        .filter_map(|i| source.index().au(PID, i).unwrap())
+        .find(|au| au.random_access == Some(true))
+        .unwrap()
+        .start
+        .packet_offset;
+    let cut = usize::try_from(cut).unwrap();
+    let mut second = ts[cut..].to_vec();
+    ma_testkit::shift_timestamps(&mut second, 7 * 90_000);
+    // Champ d'adaptation du point d'accès : `discontinuity_indicator`.
+    assert!(second[3] & 0x20 != 0 && second[4] > 0);
+    second[5] |= 0x80;
+    // Les mêmes messages que le fichier d'origine, dont la vidéo n'est pas un format DVB.
+    let ids = |path: &Path| {
+        let media = open(path);
+        let enabled = Enabled::default().with(SubFamily::Dvb, true);
+        checked(media.as_ref(), options(enabled));
+        let found = messages(media.store(), Family::Video);
+        found.into_iter().map(|m| m.id).collect::<Vec<_>>()
+    };
+    let joined = write_temp(&dir, "joined.ts", &[&ts[..cut], &second].concat());
+    assert_eq!(ids(&joined), ids(&corpus_file("h264_720p_closed")));
+}
+
+/// Rangs des paquets de `ts` où commence `pattern`.
+fn packets_with(ts: &[u8], pattern: &[u8]) -> Vec<usize> {
+    let packets = ts.as_chunks::<188>().0.iter().enumerate();
+    packets
+        .filter(|(_, p)| p.windows(pattern.len()).any(|w| w == pattern))
+        .map(|(n, _)| n)
+        .collect()
+}
+
+/// `ts` sans les paquets `lost`.
+fn without(ts: &[u8], lost: &[usize]) -> Vec<u8> {
+    let packets = ts.as_chunks::<188>().0.iter().enumerate();
+    packets
+        .filter(|(n, _)| !lost.contains(n))
+        .flat_map(|(_, p)| *p)
+        .collect()
+}
+
+/// Faute de syntaxe dans une entrée dont un paquet est perdu : elle reste un message, qui cite la
+/// perte ; aucun fait n'en est accusé.
+#[covers("SHEET.VERDICT.01")]
+#[test]
+fn syntax_fault_from_a_loss_has_no_verdict() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ts = std::fs::read(corpus_file("h264_720p_closed")).unwrap();
+    let sps = packets_with(&ts, &[0, 0, 1, 0x67])[1];
+    let at = sps * 188;
+    let in_packet = ts[at..at + 188]
+        .windows(4)
+        .position(|w| w == [0, 0, 1, 0x67])
+        .unwrap();
+    // `reserved_zero_2bits` à 1.
+    ts[at + in_packet + 5] |= 1;
+    let verdicts = |name: &str, data: &[u8]| {
+        let media = open(&write_temp(&dir, name, data));
+        let run = checked(media.as_ref(), options(Enabled::default()));
+        let said = messages(media.store(), Family::Syntax);
+        assert!(said.iter().any(|m| m.id == "syn-h264-sps-reserved-zero"));
+        let rows = media.store().verdicts(run, first_video(media.as_ref()));
+        rows.unwrap()
+            .iter()
+            .filter(|r| r.rule == "syn-h264-sps-reserved-zero")
+            .count()
+    };
+    assert_eq!(verdicts("whole.ts", &ts), 1);
+    let pid = |n: usize| (ts[n * 188 + 1] & 0x1F, ts[n * 188 + 2]);
+    let next = (sps + 1..sps + 100).find(|n| pid(*n) == pid(sps)).unwrap();
+    assert_eq!(verdicts("lost.ts", &without(&ts, &[next])), 0);
+}
+
+/// PQ dont chaque point d'accès a perdu le paquet de ses métadonnées : leur absence n'est pas
+/// reprochée au flux, et c'est dit.
+#[covers("VCONF.CLEAN.01")]
+#[test]
+fn lost_hdr_metadata_is_not_missing_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ts = std::fs::read(corpus_file("hevc_hdr10")).unwrap();
+    // SEI préfixe, mastering_display_colour_volume (137, 24 octets), dans le paquet des jeux de
+    // paramètres : la fin du paquet, depuis ce SEI, devient du bourrage, et la continuité saute
+    // comme si elle avait formé un paquet de plus.
+    let sei = [0, 0, 1, 0x4E, 0x01, 0x89, 0x18];
+    let raps = packets_with(&ts, &sei);
+    assert!(raps.len() >= 2);
+    let mut lost = 0;
+    for (n, p) in ts.as_chunks_mut::<188>().0.iter_mut().enumerate() {
+        if (p[1] & 0x1F, p[2]) != (1, 0) {
+            continue;
+        }
+        p[3] = p[3] & 0xF0 | (p[3] + lost) & 0x0F;
+        if raps.contains(&n) {
+            let at = p.windows(sei.len()).position(|w| w == sei).unwrap();
+            let payload = 5 + usize::from(p[4]);
+            assert!(p[3] & 0x20 != 0);
+            p.copy_within(payload..at, payload + 188 - at);
+            p[payload..payload + 188 - at].fill(0xFF);
+            p[4] += u8::try_from(188 - at).unwrap();
+            lost += 1;
+        }
+    }
+    let media = open(&write_temp(&dir, "nosei.ts", &ts));
+    let run = checked(media.as_ref(), options(Enabled::default()));
+    let found = messages(media.store(), Family::Video);
+    assert!(
+        found.iter().all(|m| m.severity == Severity::Info),
+        "{found:#?}"
+    );
+    let rows = media.store().unjudged(run, first_video(media.as_ref()));
+    let rule = "vid-hdr-pq-without-metadata";
+    let rows = rows.unwrap();
+    let why = rows.iter().find(|r| r.rule == rule).map(|r| r.why.as_str());
+    assert_eq!(why, Some("damaged"), "{rows:#?}");
+}
+
+// ------------------------------------------------------------------ ordre et état
+
+/// Pistes finies, dans l'ordre où l'état les a montrées finies ; `on` : appelé à chaque relevé.
+fn order(
+    media: &dyn MediaFile,
+    sa: &SyntaxAnalysis,
+    mut on: impl FnMut(&[CheckState]),
+) -> Vec<u32> {
+    let videos: Vec<u32> = media.videos().iter().map(|v| v.id).collect();
+    let (mut done, t0) = (Vec::new(), Instant::now());
+    while done.len() < videos.len() {
+        assert!(t0.elapsed() < WAIT, "passe trop longue");
+        let states: Vec<_> = videos.iter().map(|v| sa.check_state(*v)).collect();
+        let running = states
+            .iter()
+            .filter(|s| matches!(s, CheckState::Running { .. }))
+            .count();
+        assert!(running <= 1, "{states:?}");
+        let new: Vec<u32> = videos
+            .iter()
+            .zip(&states)
+            .filter(|(v, s)| **s == CheckState::Done && !done.contains(*v))
+            .map(|(v, _)| *v)
+            .collect();
+        assert!(new.len() <= 1, "deux pistes finies entre deux relevés");
+        done.extend(new);
+        on(&states);
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    done
+}
+
+/// Plusieurs vidéos dont le contrôle dure assez pour que son ordre se lise dans l'état.
+fn many_videos() -> Box<dyn MediaFile> {
+    let media = open(&corpus_file("mpts_3prog"));
+    assert_eq!(media.videos().len(), 3);
+    media
+}
+
+#[covers("VCONF.RUN.01")]
+#[test]
+fn chosen_video_first() {
+    let media = many_videos();
+    let sa = analysis(media.as_ref());
+    let ids: Vec<u32> = media.videos().iter().map(|v| v.id).collect();
+    for v in &ids {
+        assert_eq!(sa.check_state(*v), CheckState::Waiting);
+    }
+    for (first, want) in [
+        (Some(ids[2]), [ids[2], ids[0], ids[1]]),
+        (None, [ids[0], ids[1], ids[2]]),
+        // Vidéo inconnue : ordre des pistes.
+        (Some(9_999), [ids[0], ids[1], ids[2]]),
+    ] {
+        sa.check_with(CheckOptions {
+            conformance: Some(Enabled::default()),
+            first,
+        })
+        .unwrap();
+        assert_eq!(order(media.as_ref(), &sa, |_| ()), want);
+        assert_eq!(sa.wait(WAIT), Some(RunStatus::Complete));
+    }
+    assert_eq!(sa.check_state(9_999), CheckState::Waiting);
+}
+
+/// La vidéo préférée passe juste après celle en cours, qui va au bout.
+#[covers("VCONF.RUN.01")]
+#[test]
+fn prefer_moves_next() {
+    let media = many_videos();
+    let sa = analysis(media.as_ref());
+    let ids: Vec<u32> = media.videos().iter().map(|v| v.id).collect();
+    sa.check_with(options(Enabled::default())).unwrap();
+    let mut asked = false;
+    let got = order(media.as_ref(), &sa, |states| {
+        if !asked && matches!(states[0], CheckState::Running { .. }) {
+            sa.prefer(ids[2]);
+            asked = true;
+        }
+    });
+    assert!(asked);
+    assert_eq!(got, [ids[0], ids[2], ids[1]]);
+    // Rien à avancer une fois finie.
+    sa.prefer(ids[1]);
+    assert_eq!(sa.check_state(ids[1]), CheckState::Done);
+}
+
+/// Annulée en moins de 500 ms, la passe dit jusqu'où elle est allée ; une nouvelle passe va au bout.
+#[covers("VCONF.RUN.01")]
+#[test]
+fn cancel_under_500ms() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = corpus_file_if_present("mpts_long").unwrap_or_else(|| {
+        let mut es = Vec::new();
+        for i in 0..50_000 {
+            es.extend(if i % 50 == 0 {
+                idr(20)
+            } else {
+                slice(false, i % 50)
+            });
+        }
+        write_temp(&dir, "long.h264", &es)
+    });
+    let media = open(&path);
+    let sa = analysis(media.as_ref());
+    sa.check_with(options(Enabled::default())).unwrap();
+    let video = first_video(media.as_ref());
+    let t0 = Instant::now();
+    while !matches!(sa.check_state(video), CheckState::Running { done_to } if done_to > 100) {
+        assert!(t0.elapsed() < WAIT, "{:?}", sa.check_state(video));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let t0 = Instant::now();
+    sa.cancel();
+    assert_eq!(sa.wait(Duration::from_secs(10)), Some(RunStatus::Cancelled));
+    let took = t0.elapsed();
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    let CheckState::Stopped { done_to } = sa.check_state(video) else {
+        panic!("{:?}", sa.check_state(video));
+    };
+    assert!(done_to > 100);
+    for v in &media.videos()[1..] {
+        assert_eq!(sa.check_state(v.id), CheckState::Stopped { done_to: 0 });
+    }
+    // Reprise : une nouvelle passe, depuis le début ; menée au bout sur un fichier court.
+    if path.starts_with(dir.path()) {
+        checked(media.as_ref(), options(Enabled::default()));
+        assert_eq!(sa.check_state(video), CheckState::Done);
+    } else {
+        sa.check_with(options(Enabled::default())).unwrap();
+        assert!(!matches!(sa.check_state(video), CheckState::Stopped { .. }));
+        sa.cancel();
+        assert_eq!(sa.wait(Duration::from_secs(10)), Some(RunStatus::Cancelled));
+    }
+}
+
+// ------------------------------------------------------------------ entrées illisibles
+
+/// Image de plus de 32 Mio dans un ES : contrôlée en syntaxe, sautée par la conformité, et dite ;
+/// les règles du flux de sa séquence ne passent pas pour tenues.
+#[covers("VCONF.ROBUST.01")]
+#[test]
+fn oversized_au_skipped_and_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut es = [idr(20), slice(false, 1)].concat();
+    es.extend(slice(false, 2));
+    es.extend(std::iter::repeat_n(0xFF_u8, 33 << 20));
+    es.extend(slice(false, 3));
+    es.extend(idr(40));
+    es.extend(slice(false, 1));
+    let media = open(&write_temp(&dir, "big.h264", &es));
+    let run = checked(media.as_ref(), options(Enabled::default()));
+    let msgs = messages(media.store(), Family::Video);
+    let said: Vec<_> = msgs
+        .iter()
+        .filter(|m| m.id == "vid-pass-au-skipped")
+        .collect();
+    assert_eq!(said.len(), 1, "{msgs:#?}");
+    assert_eq!(said[0].severity, Severity::Info);
+    assert_eq!((uint(said[0], "count"), uint(said[0], "first")), (1, 2));
+    assert_eq!(said[0].decode_idx, Some(2));
+    // Une image manque : ni l'ordre ni les POC ne sont en cause.
+    assert!(msgs.iter().all(|m| m.severity == Severity::Info));
+    let rows = media.store().unjudged(run, first_video(media.as_ref()));
+    let skipped: BTreeSet<_> = rows
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.why == "au_skipped")
+        .map(|r| (r.seq, r.rule))
+        .collect();
+    assert!(skipped.contains(&(0, "vid-order-aud".to_owned())));
+    assert!(skipped.iter().all(|r| r.0 == 0), "{skipped:?}");
+    assert!(!skipped.iter().any(|r| r.1.starts_with("vid-sys-")));
+}
+
+/// Au-delà de `MAX_SEQUENCES`, les images ne se rattachent plus à une séquence connue : elles ne
+/// sont pas jugées sur les faits d'une autre, et c'est dit.
+#[covers("VCONF.ROBUST.01")]
+#[test]
+fn too_many_sequences_are_cut_and_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let n = MAX_SEQUENCES + 50;
+    let es: Vec<u8> = (0..n)
+        .flat_map(|i| idr(if i % 2 == 0 { 20 } else { 21 }))
+        .collect();
+    let media = open(&write_temp(&dir, "many.h264", &es));
+    let run = checked(media.as_ref(), options(Enabled::default()));
+    let msgs = messages(media.store(), Family::Video);
+    let cut: Vec<_> = msgs
+        .iter()
+        .filter(|m| m.id == "vid-pass-sequences-cut")
+        .collect();
+    assert_eq!(cut.len(), 1);
+    let last = u32::try_from(MAX_SEQUENCES - 1).unwrap();
+    assert_eq!(uint(cut[0], "limit"), MAX_SEQUENCES as u64);
+    assert_eq!(cut[0].decode_idx, Some(last));
+    let rows = media.store().unjudged(run, first_video(media.as_ref()));
+    let rows = rows.unwrap();
+    assert!(
+        rows.iter()
+            .any(|r| r.seq == last && r.rule == "vid-output-reorder" && r.why == "sequences_cut")
+    );
+}
+
+/// Corpus abîmé au hasard (graine fixe), TS et ES : la passe va au bout, ses messages restent
+/// bornés.
+#[covers("VCONF.ROBUST.01")]
+#[test]
+fn corrupted_corpus_never_panics() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut unknown = Vec::new();
+    let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        usize::try_from(seed % n as u64).unwrap()
+    };
+    for name in [
+        "h264_720p_closed",
+        "h264_1080i_mbaff",
+        "hevc_hdr10",
+        "hevc_hlg14_sei",
+        "mpeg2_576i_closed",
+        "es_h264",
+        "es_hevc",
+        "es_mpeg2",
+    ] {
+        let clean = std::fs::read(corpus_file(name)).unwrap();
+        for rate in [200, 5_000, 100_000] {
+            let mut data = clean.clone();
+            for _ in 0..(data.len() / rate).max(1) {
+                let at = next(data.len());
+                data[at] = u8::try_from(next(256)).unwrap();
+            }
+            let cut = data.len() - next(data.len() / 4);
+            data.truncate(cut);
+            // En-têtes gardés : le fichier reste ouvrable.
+            data[..2_000].copy_from_slice(&clean[..2_000]);
+            let ext = corpus_file(name);
+            let ext = ext.extension().unwrap().to_str().unwrap();
+            if ext == "ts" {
+                // Octets de synchronisation gardés : trop de pertes, et ce n'est plus un TS.
+                data.iter_mut().step_by(188).for_each(|b| *b = 0x47);
+            }
+            let media = match try_open(&write_temp(&dir, &format!("x.{ext}"), &data)) {
+                Ok(m) => m,
+                // Trop abîmé pour être reconnu : rien à contrôler.
+                Err(OpenError::Unrecognized) => {
+                    unknown.push((name, rate));
+                    continue;
+                }
+                Err(e) => panic!("{name} : {e}"),
+            };
+            let enabled = Enabled::default().with(SubFamily::Dvb, true);
+            let run = checked(media.as_ref(), options(enabled));
+            for v in media.videos() {
+                let seqs = media.syntax(v.id).unwrap().sequences(&|| false).unwrap();
+                let rows = media.store().verdicts(run, v.id).unwrap();
+                let bound = 60 * seqs.list.len().max(1);
+                assert!(rows.len() <= bound, "{name} : {}", rows.len());
+            }
+            media.close();
+        }
+    }
+    assert!(unknown.len() <= 3, "{unknown:?}");
+}

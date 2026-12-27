@@ -266,9 +266,8 @@ impl TsReader {
         transport.attach(Arc::clone(file.index()), Arc::clone(&reader));
         let syntax = Arc::new(SyntaxAnalysis::ts(
             self.syntax,
-            Arc::clone(file.index()),
+            file.sources(),
             Arc::clone(&reader),
-            Arc::clone(file.index().store()),
         ));
         Ok(Box::new(TsMedia {
             file,
@@ -752,9 +751,8 @@ impl EsMedia {
         let reader = background(wrap, file.reader());
         let syntax = Arc::new(SyntaxAnalysis::es(
             launch,
-            Arc::clone(file.index()),
+            file.source(),
             Arc::clone(&reader),
-            Arc::clone(file.store()),
         ));
         EsMedia {
             file,
@@ -1072,9 +1070,8 @@ mod tests {
         transport.attach(Arc::clone(ts.index()), Arc::clone(&slow) as Arc<dyn ReadAt>);
         let syntax = Arc::new(SyntaxAnalysis::ts(
             Launch::OnDemand,
-            Arc::clone(ts.index()),
+            ts.sources(),
             ts.reader(),
-            Arc::clone(ts.index().store()),
         ));
         let media = TsMedia {
             file: ts,
@@ -1183,9 +1180,8 @@ mod tests {
         transport.attach(Arc::clone(ts.index()), Arc::clone(&reader));
         let syntax = Arc::new(SyntaxAnalysis::ts(
             Launch::OnDemand,
-            Arc::clone(ts.index()),
+            ts.sources(),
             Arc::clone(&reader),
-            Arc::clone(ts.index().store()),
         ));
         let media = TsMedia {
             file: ts,

@@ -75,6 +75,8 @@ pub(crate) const RUN_TABLES: &[&str] = &[
     "br_slice_pos",
     "br_totals",
     "br_timing",
+    "verdicts",
+    "unjudged",
 ];
 
 impl RunKind {

@@ -53,14 +53,42 @@ pub enum Wrapping {
     Raw,
 }
 
+/// Descripteurs vidéo de la PMT, tels qu'une séquence peut leur être comparée.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Declared {
+    /// Aucune PMT lue.
+    Unread,
+    One(VideoDescriptors),
+    /// La PMT a changé pendant la séquence : aucune version ne vaut pour toutes ses images.
+    Changed,
+}
+
+impl Declared {
+    fn of(ctx: &TrackContext<'_>) -> Declared {
+        ctx.descriptors
+            .map_or(Declared::Unread, |d| Declared::One(*d))
+    }
+
+    /// Ceux à comparer ; tous absents s'il n'y en a pas.
+    pub fn get(&self) -> VideoDescriptors {
+        match self {
+            Declared::One(d) => *d,
+            Declared::Unread | Declared::Changed => VideoDescriptors::default(),
+        }
+    }
+
+    pub fn changed(&self) -> bool {
+        matches!(self, Declared::Changed)
+    }
+}
+
 /// Ce que l'on sait de la piste avant de lire le flux.
 #[derive(Debug, Clone, Copy)]
 pub struct TrackContext<'a> {
     pub codec: Codec,
     pub wrapping: Wrapping,
     /// TS : ceux de la PMT, même tous absents ; `None` : aucune PMT lue, ou hors d'un TS. Ils sont
-    /// comparés à toutes les séquences : si la PMT change en cours de flux, ceux d'une autre
-    /// version accuseraient une vidéo conforme.
+    /// comparés à toutes les séquences, jusqu'à [`Checker::descriptors`].
     pub descriptors: Option<&'a VideoDescriptors>,
     pub dovi: Option<DoviConfig>,
 }
@@ -80,6 +108,9 @@ pub struct AuInput<'a> {
     pub random_access: Option<bool>,
     /// Des octets ont été perdus dans l'entrée ou juste avant elle, ou le flux y est coupé.
     pub discontinuity: bool,
+    /// Une nouvelle base de temps annoncée (`discontinuity_indicator` sur le PCR) commence à
+    /// l'entrée : ses temps ne se comparent pas à ceux d'avant. Aucun octet n'est perdu pour autant.
+    pub new_time_base: bool,
 }
 
 /// Constat.
@@ -105,6 +136,7 @@ pub struct Finding {
 /// à l'ouverture de la suivante, ou par [`Checker::finish`].
 pub struct Checker {
     codec: Codec,
+    ts: bool,
     stream: Stream,
     level: level::Level,
     output: Option<output::Output>,
@@ -112,6 +144,10 @@ pub struct Checker {
     /// Dans un TS seulement.
     systems: Option<systems::Systems>,
     dvb: Option<dvb::Dvb>,
+    /// Descripteurs de la prochaine séquence, s'ils changent.
+    declared: Option<Declared>,
+    /// Une séquence a été ouverte.
+    opened: bool,
     log: Log,
     cut: Option<Cut>,
 }
@@ -130,6 +166,7 @@ impl Checker {
         let dvb = (ts && enabled.has(SubFamily::Dvb)).then(|| dvb::Dvb::new(ctx));
         Checker {
             codec: ctx.codec,
+            ts,
             stream: match ctx.codec {
                 Codec::H264 => Stream::Avc(Box::default()),
                 Codec::Hevc => {
@@ -144,6 +181,8 @@ impl Checker {
             hdr: hdr::Hdr::new(ctx),
             systems: (ts && enabled.has(SubFamily::Systems)).then(|| systems::Systems::new(ctx)),
             dvb,
+            declared: None,
+            opened: false,
             log: Log::new(enabled, ctx.codec),
             cut: None,
         }
@@ -178,6 +217,16 @@ impl Checker {
         }
     }
 
+    /// Descripteurs vidéo de la PMT en vigueur pendant les séquences ouvertes ensuite, jusqu'au
+    /// prochain appel ; `None` : la PMT change pendant la séquence. Rien ne leur est alors comparé
+    /// ([`Why::PmtChanged`]). Sans effet hors d'un TS.
+    ///
+    /// Une version de la PMT ne vaut que pour les images de son temps : ses descripteurs, comparés à
+    /// une autre partie du flux, accuseraient une vidéo conforme.
+    pub fn descriptors(&mut self, of_the_pmt: Option<&VideoDescriptors>) {
+        self.declared = Some(of_the_pmt.map_or(Declared::Changed, |d| Declared::One(*d)));
+    }
+
     /// Ouvre la séquence `seq` : ses constats et ses comptes sont les siens.
     pub fn sequence(&mut self, seq: &Sequence, facts: &VideoFacts, out: &mut Vec<Finding>) {
         let mut sink = Sink {
@@ -200,7 +249,20 @@ impl Checker {
         if let Some(d) = &mut self.dvb {
             d.close(&mut sink);
         }
+        if !std::mem::replace(&mut self.opened, true) {
+            // Les images lues avant la 1re séquence ne sont d'aucune.
+            sink.log.forget_unjudged();
+        }
         sink.log.open_sequence(seq.index);
+        if let Some(d) = self.declared.take().filter(|_| self.ts) {
+            self.hdr.declare(d);
+            if let Some(s) = &mut self.systems {
+                s.descriptors = d;
+            }
+            if let Some(s) = &mut self.dvb {
+                s.descriptors = d;
+            }
+        }
         profile::judge_facts(facts, &mut sink);
         self.level.open(facts, &mut sink);
         self.hdr.open(facts, &mut sink);
@@ -369,6 +431,10 @@ pub enum Why {
     SetsLost,
     /// `vid-sys-aud` : limites des access units incertaines (SVC, MVC, ordre des slices libre).
     Boundaries,
+    /// La PMT a changé pendant la séquence : ses descripteurs ne valent pas pour toutes les images.
+    PmtChanged,
+    /// `vid-sys-descriptor` : la PMT ne porte pas de descripteur de cette vidéo.
+    NoDescriptor,
     /// Le descripteur de la PMT décrit une partie des sous-couches temporelles, pas le flux entier.
     SubLayers,
     /// `vid-sys-descriptor` : rien ne dit si le profil du flux entre dans celui du descripteur.
@@ -382,6 +448,51 @@ pub enum Why {
     NoAccessPoint,
     /// `vid-dvb-rap-indicator` : indicateur inconnu à tous les points d'accès lus.
     NoIndicator,
+}
+
+impl Why {
+    /// Toutes les raisons, dans l'ordre de leur déclaration.
+    pub const ALL: [Why; 16] = [
+        Why::NoLimits,
+        Why::NoRate,
+        Why::NoClock,
+        Why::Unplaced,
+        Why::TooShort,
+        Why::Margin,
+        Why::SetsLost,
+        Why::Boundaries,
+        Why::PmtChanged,
+        Why::NoDescriptor,
+        Why::SubLayers,
+        Why::Undecided,
+        Why::SmallerPicture,
+        Why::OutOfScope,
+        Why::NoAccessPoint,
+        Why::NoIndicator,
+    ];
+
+    /// Code stable, écrit dans la base de travail.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Why::NoLimits => "no_limits",
+            Why::NoRate => "no_rate",
+            Why::NoClock => "no_clock",
+            Why::Unplaced => "unplaced",
+            Why::TooShort => "too_short",
+            Why::Margin => "margin",
+            Why::SetsLost => "sets_lost",
+            Why::Boundaries => "boundaries",
+            Why::PmtChanged => "pmt_changed",
+            Why::NoDescriptor => "no_descriptor",
+            Why::SubLayers => "sub_layers",
+            Why::Undecided => "undecided",
+            Why::SmallerPicture => "smaller_picture",
+            Why::OutOfScope => "out_of_scope",
+            Why::NoAccessPoint => "no_access_point",
+            Why::NoIndicator => "no_indicator",
+        }
+    }
 }
 
 /// Entrées dont des unités n'ont pas été examinées ([`MAX_AU_UNITS`]).

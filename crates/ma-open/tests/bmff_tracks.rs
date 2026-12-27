@@ -496,7 +496,7 @@ fn raw_time_signed_pts33_none() {
     let tu = &units(&*ts_file, 0x101)[0];
     assert!(tu.pts33.is_some());
     assert_eq!(tu.raw_time, None);
-    assert_eq!(ma_store::SCHEMA_VERSION, "23");
+    assert_eq!(ma_store::SCHEMA_VERSION, "24");
 }
 
 /// Point d'attention 4 : un MP4 audio seul s'ouvre (`Opener` compris), sans vidéo, ses pistes et

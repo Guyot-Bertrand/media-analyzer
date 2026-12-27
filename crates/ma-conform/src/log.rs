@@ -72,6 +72,11 @@ impl Log {
         }
     }
 
+    /// Oublie les règles non jugées jusqu'ici.
+    pub fn forget_unjudged(&mut self) {
+        self.unjudged.clear();
+    }
+
     pub fn has(&self, sub: SubFamily) -> bool {
         self.enabled.has(sub)
     }

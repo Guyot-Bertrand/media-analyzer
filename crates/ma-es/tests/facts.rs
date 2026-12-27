@@ -305,6 +305,23 @@ fn hdr_natures() {
     let rpu = [&pq[..], &[0, 0, 1, 62 << 1, 1, 0x19, 8, 9]].concat();
     let dovi = |profile| HdrNature::DolbyVision { profile };
     assert_eq!(nature(&rpu, None), (dovi(None), None));
+    // Types « non spécifiés » : un usage privé, ou une unité 63 seule, n'est pas du Dolby Vision.
+    for private in [
+        &[0, 0, 1, 62 << 1, 1, 0x20, 8, 9][..],
+        &[0, 0, 1, 62 << 1, 1],
+        &[0, 0, 1, 63 << 1, 1, 0x19, 8, 9],
+    ] {
+        let au = [&pq[..], private].concat();
+        assert_eq!(nature(&au, None), nature(&pq, None));
+        let f = video_facts(Codec::Hevc, &[], &au, &NONE).unwrap();
+        assert!(!f.dynamic_hdr.dolby_vision);
+    }
+    let (_, avc) = first_facts("h264_720p_closed");
+    for (first, seen) in [(0x19, true), (0x20, false)] {
+        let au = [&avc[..], &[0, 0, 1, 28, first, 8, 9]].concat();
+        let f = video_facts(Codec::H264, &[], &au, &NONE).unwrap();
+        assert_eq!(f.dynamic_hdr.dolby_vision, seen);
+    }
     let c = DoviConfig::from_syntax(8 << 9 | 6 << 3 | 0b101, Some(0x10));
     let declared = (dovi(Some(8)), Some(FactUnit::Container));
     assert_eq!(nature(&rpu, Some(&c)), declared);

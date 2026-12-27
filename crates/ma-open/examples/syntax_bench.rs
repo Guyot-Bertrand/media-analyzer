@@ -17,6 +17,8 @@
 //!   (`dd if=<f> iflag=nocache count=0`) avant l'ouverture (`index_ms` est alors l'indexation à
 //!   froid) et à nouveau avant le 1er contrôle (`check_ms` : contrôle à froid) ; un 2e contrôle
 //!   suit, fichier dans le cache (`warm_check_ms`, `null` sans `--cold`).
+//!   Avec `--conformance` (M8e) : la conformité vidéo est jugée dans la même lecture, sous-familles
+//!   par défaut ; `conf_messages` : messages `vid-*`.
 //! - `access` : indexation complète, puis sur la 1re piste vidéo, `--steps` images (200 par
 //!   défaut) tirées au hasard (graine `--seed`, 17 par défaut), puis `--steps` pas consécutifs
 //!   depuis le milieu de la piste : durées de `SyntaxAccess::frame` et de `SyntaxAccess::data`
@@ -39,7 +41,9 @@ use std::time::{Duration, Instant};
 use ma_core::Family;
 use ma_es::{SyntaxLevel, detect_es};
 use ma_io::FileSource;
-use ma_open::{EsFile, FsResolver, Launch, Location, MediaFile, OpenOptions, Registry};
+use ma_open::{
+    CheckOptions, Enabled, EsFile, FsResolver, Launch, Location, MediaFile, OpenOptions, Registry,
+};
 use ma_store::{
     MessageFilter, RunKind, RunStatus, Store, StoreOptions, Workspace, release_shared_workspace,
     shared_workspace,
@@ -59,6 +63,7 @@ struct Args {
     syntax: SyntaxLevel,
     cancel_after_ms: u64,
     cold: bool,
+    conformance: bool,
     steps: u32,
     seed: u64,
     json: String,
@@ -74,6 +79,7 @@ fn parse_args() -> Result<Args, String> {
     let mut syntax = SyntaxLevel::Full;
     let (mut cancel_after_ms, mut steps, mut seed) = (1_000, 200, 17);
     let mut cold = false;
+    let mut conformance = false;
     let mut it = std::env::args_os().skip(1);
     while let Some(a) = it.next() {
         match a.to_str() {
@@ -97,6 +103,7 @@ fn parse_args() -> Result<Args, String> {
             }
             Some("--cancel-after-ms") => cancel_after_ms = number(it.next(), "--cancel-after-ms")?,
             Some("--cold") => cold = true,
+            Some("--conformance") => conformance = true,
             Some("--steps") => steps = number(it.next(), "--steps <n>")?,
             Some("--seed") => seed = number(it.next(), "--seed <n>")?,
             _ => return Err(format!("argument inconnu : {}", a.to_string_lossy())),
@@ -109,6 +116,7 @@ fn parse_args() -> Result<Args, String> {
         syntax,
         cancel_after_ms,
         cold,
+        conformance,
         steps,
         seed,
         json: json.ok_or("--json <sortie> attendu")?,
@@ -163,9 +171,13 @@ fn drop_cache(file: &Path) -> Result<(), String> {
 
 /// Messages de famille `Syntax` en base (sourdine comprise).
 fn syntax_messages(store: &Store) -> Result<u64, String> {
+    count(store, Family::Syntax)
+}
+
+fn count(store: &Store, family: Family) -> Result<u64, String> {
     let c = store
         .message_counts(&MessageFilter {
-            families: vec![Family::Syntax],
+            families: vec![family],
             ..MessageFilter::default()
         })
         .map_err(|e| format!("messages : {e}"))?;
@@ -199,9 +211,9 @@ fn status(s: Option<RunStatus>) -> String {
 }
 
 /// Contrôle complet ; rend sa durée.
-fn full_check(sa: &ma_open::SyntaxAnalysis) -> Result<f64, String> {
+fn full_check(sa: &ma_open::SyntaxAnalysis, o: CheckOptions) -> Result<f64, String> {
     let t = Instant::now();
-    sa.check().map_err(|e| format!("contrôle : {e}"))?;
+    sa.check_with(o).map_err(|e| format!("contrôle : {e}"))?;
     let done = sa.wait(Duration::from_secs(3_600));
     let check_ms = ms(t);
     if done != Some(RunStatus::Complete) {
@@ -219,16 +231,25 @@ fn check(args: &Args) -> Result<String, String> {
     if args.cold {
         drop_cache(&args.file)?;
     }
-    let check_ms = full_check(&sa)?;
+    let options = CheckOptions {
+        conformance: args.conformance.then(Enabled::default),
+        first: None,
+    };
+    let before = count(media.store(), Family::Video)?;
+    let check_ms = full_check(&sa, options)?;
     let check_messages = syntax_messages(media.store())?;
+    // Ceux de l'index, déjà là, ne comptent pas.
+    let conf_messages = count(media.store(), Family::Video)?.saturating_sub(before);
     let warm_check_ms = if args.cold {
-        format!("{:.1}", full_check(&sa)?)
+        format!("{:.1}", full_check(&sa, options)?)
     } else {
         "null".into()
     };
     // Contrôle annulé en cours de route.
     let t = Instant::now();
-    let run = sa.check().map_err(|e| format!("contrôle : {e}"))?;
+    let run = sa
+        .check_with(options)
+        .map_err(|e| format!("contrôle : {e}"))?;
     std::thread::sleep(Duration::from_millis(args.cancel_after_ms));
     let t_cancel = Instant::now();
     sa.cancel();
@@ -244,13 +265,14 @@ fn check(args: &Args) -> Result<String, String> {
     let vm = vm_hwm_kb();
     media.close();
     Ok(format!(
-        "{{\"mode\": \"check\", \"cold\": {}, \"index_ms\": {index_ms:.1}, \"check_ms\": {check_ms:.1}, \
+        "{{\"mode\": \"check\", \"cold\": {}, \"conformance\": {}, \"index_ms\": {index_ms:.1}, \"check_ms\": {check_ms:.1}, \
          \"warm_check_ms\": {warm_check_ms}, \
-         \"check_messages\": {check_messages}, \"cancel_after_ms\": {launched_ms:.1}, \
+         \"check_messages\": {check_messages}, \"conf_messages\": {conf_messages}, \"cancel_after_ms\": {launched_ms:.1}, \
          \"cancel_ms\": {cancel_ms:.2}, \"cancel_idle_ms\": {cancel_idle_ms:.2}, \
          \"cancel_status\": \"{:?}\", \"cancel_wait\": {}, \"cancel_bytes_done\": {}, \
          \"bytes_total\": {}, \"vm_hwm_kb\": {vm}}}\n",
         args.cold,
+        args.conformance,
         info.status,
         status(idle),
         info.bytes_done,

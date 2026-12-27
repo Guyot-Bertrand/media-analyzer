@@ -39,7 +39,7 @@ pub use clock::ArrivalClock;
 pub use epochs::{Epoch, Epochs};
 pub use es_read::{EsMap, read_es};
 pub use events::{ID3_SCHEME, LONG_SECTION, MAX_TS_EVENTS, SCTE35_SCHEME, id3_frames};
-pub use file::TsFile;
+pub use file::{TsFile, TsSources};
 pub use index::{
     AuInfo, IndexError, IndexGenerations, IndexHandle, IndexMarks, IndexOptions, RECORD_BYTES,
     Segment, TsIndex, VideoIndex, index, spawn_index, spawn_index_observed,

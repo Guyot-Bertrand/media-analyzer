@@ -72,6 +72,18 @@ impl FactId {
         FactId::Delimiters,
         FactId::Bitrate,
     ];
+
+    /// Rang dans [`FactId::ALL`] : code écrit dans la base de travail.
+    #[must_use]
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    /// Fait de code `code` ([`FactId::code`]).
+    #[must_use]
+    pub fn from_code(code: u8) -> Option<FactId> {
+        FactId::ALL.get(usize::from(code)).copied()
+    }
 }
 
 /// Unité d'où vient un fait.
@@ -484,6 +496,7 @@ mod tests {
                 s.get(f).unwrap().unit,
                 FactUnit::Sei(u32::try_from(i).unwrap())
             );
+            assert_eq!(FactId::from_code(f.code()), Some(f));
         }
     }
 }

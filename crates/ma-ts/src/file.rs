@@ -160,6 +160,34 @@ pub struct TsFile {
     handle: Mutex<Option<IndexHandle>>,
 }
 
+/// Ce qu'il faut pour ouvrir plus tard les sources d'AU d'un [`TsFile`] ([`TsFile::sources`]), sans
+/// le tenir : ne garde ni l'indexeur, ni la base ; une source ouverte, elle, garde la base.
+#[derive(Clone)]
+pub struct TsSources {
+    index: Arc<TsIndex>,
+    io: Arc<BlockCache<Source>>,
+    health: Arc<SourceHealth>,
+}
+
+impl TsSources {
+    #[must_use]
+    pub fn index(&self) -> &Arc<TsIndex> {
+        &self.index
+    }
+
+    /// Voir [`TsFile::source`].
+    #[must_use]
+    pub fn source(&self, pid: u16) -> Option<TsAuSource> {
+        TsAuSource::build(
+            Arc::clone(&self.index),
+            Arc::clone(&self.io),
+            Arc::clone(&self.health),
+            pid,
+            None,
+        )
+    }
+}
+
 impl TsFile {
     /// Lance l'indexation en fond de `file` (format et 1er paquet donnés par
     /// [`crate::probe`]) dans `store` ; les messages de l'indexation vont dans
@@ -338,6 +366,16 @@ impl TsFile {
             pid,
             Some(Arc::clone(&self.direct)),
         )
+    }
+
+    /// De quoi ouvrir les sources du fichier depuis un autre fil.
+    #[must_use]
+    pub fn sources(&self) -> TsSources {
+        TsSources {
+            index: Arc::clone(&self.index),
+            io: Arc::clone(&self.io),
+            health: Arc::clone(&self.health),
+        }
     }
 
     fn with_handle<R>(&self, f: impl FnOnce(&mut IndexHandle) -> R) -> Option<R> {

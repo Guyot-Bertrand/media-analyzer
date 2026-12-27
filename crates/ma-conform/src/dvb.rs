@@ -9,13 +9,12 @@
 //! **Intervalles** : en temps de décodage. La mesure s'arrête et repart à une perte, à une entrée
 //! illisible et à un saut des horodatages, où un point d'accès a pu disparaître.
 
-use ma_core::descriptors::VideoDescriptors;
 use ma_core::facts::{FactId, FactSource, VideoFacts};
 use ma_core::{Codec, RapKind};
 
 use crate::log::{Detail, Sink, text, uint};
 use crate::output::{Entry, Start, TimeBase, elapsed};
-use crate::{AuInput, ConfRule, TrackContext, Why, dvb_formats, rule};
+use crate::{AuInput, ConfRule, Declared, TrackContext, Why, dvb_formats, rule};
 
 /// Édition vérifiée (mai 2026), citée par chaque constat.
 pub(crate) const EDITION: &str = "V2.10.1";
@@ -56,7 +55,8 @@ enum Point {
 #[allow(clippy::struct_excessive_bools)] // faits indépendants
 pub(crate) struct Dvb {
     codec: Codec,
-    descriptors: VideoDescriptors,
+    /// Ceux de la séquence en cours.
+    pub descriptors: Declared,
     time: TimeBase,
     anchor: Option<Anchor>,
     last: Option<At>,
@@ -89,7 +89,7 @@ impl Dvb {
     pub fn new(ctx: &TrackContext<'_>) -> Dvb {
         Dvb {
             codec: ctx.codec,
-            descriptors: ctx.descriptors.copied().unwrap_or_default(),
+            descriptors: Declared::of(ctx),
             time: TimeBase::default(),
             anchor: None,
             last: None,
@@ -228,7 +228,11 @@ impl Dvb {
             return;
         }
         // Le transfert 14 sans SEI est aussi celui du SDR BT.2020 : il faut un signe du HLG.
-        let hdr = self.descriptors.hevc.is_some_and(|d| d.hdr_wcg_idc == 2);
+        let hdr = self
+            .descriptors
+            .get()
+            .hevc
+            .is_some_and(|d| d.hdr_wcg_idc == 2);
         if let Some(v) = start.and_then(|s| s.alternative) {
             self.alternative = Some(v);
         } else if let Some((14, field)) = self.transfer

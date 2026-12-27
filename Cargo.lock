@@ -2678,6 +2678,7 @@ dependencies = [
  "ma-align",
  "ma-bits",
  "ma-bmff",
+ "ma-conform",
  "ma-core",
  "ma-dash",
  "ma-es",

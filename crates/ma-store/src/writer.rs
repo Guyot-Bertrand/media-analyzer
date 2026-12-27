@@ -35,6 +35,7 @@ use crate::tr::{self, TrBatch};
 use crate::units::{
     PcrRow, TrackRow, insert_pcrs, insert_track_segments, insert_tracks, insert_units,
 };
+use crate::verdicts::{self, VerdictBatch};
 
 /// Retenue de test (`Cmd::Hold`) : relâchement, point de synchronisation (prise de la
 /// retenue), compte des lots joints à sa transaction pendant la retenue.
@@ -171,10 +172,13 @@ pub(crate) enum Cmd {
     },
     /// Événements seuls (lot de `MAX_BATCH_ROWS` lignes et `EVENT_BATCH_BYTES` octets au plus).
     Events(Vec<EventRow>),
-    /// Messages du rapport de l'analyse `run` (lot de `MESSAGE_BATCH` au plus).
+    /// Messages du rapport de l'analyse `run`, avec leurs verdicts (lots de `MESSAGE_BATCH` au
+    /// plus).
     Messages {
         run: RunId,
         msgs: Vec<Message>,
+        /// Verdicts des messages du lot, et règles non jugées.
+        verdicts: VerdictBatch,
     },
     /// Résultats TR 101 290 de l'analyse `run` ([`crate::TrBatch`], `MAX_BATCH_ROWS` lignes au plus).
     Tr {
@@ -540,6 +544,26 @@ fn write(
     Ok(true)
 }
 
+/// Écrit des lignes d'image de la piste `track` à partir du rang `first` ; rend leur nombre.
+fn insert_frames<'a>(
+    tx: &Transaction<'_>,
+    track: u32,
+    first: u32,
+    rows: impl Iterator<Item = &'a [u8]>,
+) -> rusqlite::Result<u32> {
+    let mut st = tx.prepare_cached("INSERT INTO frames(track, idx, data) VALUES (?1, ?2, ?3)")?;
+    // `first + n ≤ u32::MAX` est vérifié à l'envoi ; aucune addition ne déborde ici.
+    let mut n = 0u32;
+    for row in rows {
+        let Some(idx) = first.checked_add(n) else {
+            break;
+        };
+        st.execute(params![track, idx, row])?;
+        n += 1;
+    }
+    Ok(n)
+}
+
 fn apply(
     tx: &Transaction<'_>,
     cmd: Cmd,
@@ -554,17 +578,7 @@ fn apply(
             row_len,
             rows,
         } => {
-            let mut st =
-                tx.prepare_cached("INSERT INTO frames(track, idx, data) VALUES (?1, ?2, ?3)")?;
-            // `first + n ≤ u32::MAX` est vérifié à l'envoi ; aucune addition ne déborde ici.
-            let mut n = 0u32;
-            for row in rows.chunks_exact(row_len) {
-                let Some(idx) = first.checked_add(n) else {
-                    break;
-                };
-                st.execute(params![track, idx, row])?;
-                n += 1;
-            }
+            let n = insert_frames(tx, track, first, rows.chunks_exact(row_len))?;
             p.frames.push((track, first, n));
             p.rows += u64::from(n);
         }
@@ -601,10 +615,18 @@ fn apply(
             events::insert(tx, &rows)?;
             p.rows += rows.len() as u64;
         }
-        Cmd::Messages { run, msgs } => {
+        Cmd::Messages {
+            run,
+            msgs,
+            verdicts,
+        } => {
             // Lot d'une analyse remplacée (ou jamais commencée) : jeté.
             if live.is_live(run) {
-                p.rows += report.insert(tx, run, &msgs)?;
+                let (rows, seqs) = report.insert(tx, run, &msgs)?;
+                p.rows += rows;
+                if !verdicts.is_empty() {
+                    p.rows += verdicts::insert(tx, run, &verdicts, &seqs)?;
+                }
             }
         }
         // Lots TR et débits d'une analyse remplacée, jamais commencée, de l'indexation (0) ou

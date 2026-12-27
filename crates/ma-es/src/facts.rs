@@ -15,6 +15,11 @@ use crate::startcode::{is_slice, unit_type};
 use crate::syntax::{Ctx, Parsed, Prepared, StoredParam, SyntaxContext, param_kind, prepare};
 use crate::units;
 
+/// 1er octet d'une RPU Dolby Vision, après l'en-tête de NAL : les types 28 (H.264) et 62 (HEVC)
+/// sont « non spécifiés », donc laissés à tout usage privé. Aucune norme publique ne le donne ;
+/// `FFmpeg` (`dovi_rpudec.c`) l'exige aussi.
+const RPU_PREFIX: u8 = 0x19;
+
 /// Ce que l'image dit d'elle-même ; le 1er message lisible de chaque sorte gagne.
 #[derive(Default)]
 struct Seen {
@@ -61,18 +66,24 @@ impl Seen {
         self.alternative_transfer = self.alternative_transfer.or(other.alternative_transfer);
     }
 
-    fn unit(&mut self, p: &Parsed) {
+    /// `nal` : l'unité lue en `p`.
+    fn unit(&mut self, p: &Parsed, nal: &[u8]) {
         match p {
             Parsed::H264(p) => match &p.unit {
                 ma_h264::Unit::Sei(i) => sei!(self, i),
                 ma_h264::Unit::Aud { .. } => self.delimiter = true,
-                ma_h264::Unit::DolbyVision { .. } => self.dolby_vision = true,
+                ma_h264::Unit::DolbyVision { .. } => {
+                    self.dolby_vision |= nal.get(1) == Some(&RPU_PREFIX);
+                }
                 _ => {}
             },
             Parsed::Hevc(p) => match &p.unit {
                 ma_h265::Unit::Sei(i) => sei!(self, i),
                 ma_h265::Unit::Aud { .. } => self.delimiter = true,
-                ma_h265::Unit::DolbyVision { .. } => self.dolby_vision = true,
+                // Une unité 63 (couche d'amélioration) seule ne prouve rien.
+                ma_h265::Unit::DolbyVision { rpu } => {
+                    self.dolby_vision |= *rpu && nal.get(2) == Some(&RPU_PREFIX);
+                }
                 _ => {}
             },
             Parsed::Mpeg2(p) => {
@@ -180,7 +191,7 @@ pub fn video_facts(
                 facts = Some(declared(&cx, pps)?);
             }
         } else if facts.is_none() || param_kind(codec, t).is_none() {
-            seen.unit(&cx.parse(u, true, &mut Fast));
+            seen.unit(&cx.parse(u, true, &mut Fast), u);
         }
     }
     // MPEG-2 : une image sans tranche reste interprétable.
@@ -190,7 +201,7 @@ pub fn video_facts(
     };
     for nal in container.sei.iter().filter(|n| !n.is_empty()) {
         let mut own = Seen::default();
-        own.unit(&cx.parse(nal, true, &mut Fast));
+        own.unit(&cx.parse(nal, true, &mut Fast), nal);
         seen.configured(&own);
     }
     seen.fill(&mut facts, container);

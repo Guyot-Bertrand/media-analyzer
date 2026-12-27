@@ -171,7 +171,7 @@ impl Claim {
 
     fn picture(&mut self, au: &AuInput<'_>) {
         self.read += 1;
-        if au.discontinuity {
+        if au.discontinuity || au.new_time_base {
             self.end_run();
         }
         let Some(dts) = au.dts else {
@@ -285,7 +285,7 @@ impl Measure {
     fn picture(&mut self, au: &AuInput<'_>) {
         let rank = self.pictures;
         self.pictures += 1;
-        if au.discontinuity {
+        if au.discontinuity || au.new_time_base {
             self.base = None;
         }
         let now = if let Some(dts) = au.dts {

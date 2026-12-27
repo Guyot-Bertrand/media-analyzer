@@ -20,6 +20,7 @@ mod hevc;
 mod level;
 mod mpeg2;
 mod output;
+mod pass;
 mod systems;
 
 /// Entrée d'index : ses unités, sans code de début.
@@ -67,6 +68,7 @@ fn feed(c: &mut Checker, idx: u32, bytes: &[u8], discontinuity: bool, out: &mut 
         rap: RapKind::None,
         random_access: None,
         discontinuity,
+        new_time_base: false,
     };
     c.access_unit(&au, out);
 }

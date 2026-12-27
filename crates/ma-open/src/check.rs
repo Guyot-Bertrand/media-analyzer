@@ -33,16 +33,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use ma_core::{Cause, Codec, MessageSink};
+use ma_conform::Enabled;
+use ma_core::{AuReadError, Cause, Codec, MessageSink};
 use ma_es::{AuFramer, EsEvent, FramerOptions, SyntaxLevel};
 use ma_io::{IoError, ReadAt};
 use ma_store::{
     ReadLane, RunId, RunInfo, RunKind, RunReporter, RunStatus, Store, StoreError, StoreSink,
 };
 use ma_tr101290::Launch;
-use ma_ts::{BytePos, EsMap, SyntaxEvents, TsIndex, VideoIndex};
+use ma_ts::{BytePos, EsMap, MAX_AU_BYTES, SyntaxEvents, TsSources, VideoIndex};
 
-use crate::es_file::{ES_TRACK, EsIndex, read_full};
+use crate::conform::{self, Conform, Origin, Place, Read, Skipped};
+use crate::es_file::{ES_TRACK, EsAuSource, read_full};
+use crate::syntax::{SyntaxAccess, SyntaxError};
 
 /// Octets poussés au plus par appel au découpeur (comme l'indexation d'un ES brut) : sa file
 /// d'événements est vidée après chaque `push`.
@@ -62,15 +65,37 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Réglages d'un contrôle ([`SyntaxAnalysis::check_with`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CheckOptions {
+    /// Sous-familles de la conformité vidéo, jugée dans la même lecture ; `None` : syntaxe seule.
+    pub conformance: Option<Enabled>,
+    /// Vidéo contrôlée en premier (TS : son PID) ; les autres suivent dans l'ordre des pistes.
+    pub first: Option<u32>,
+}
+
+/// Où en est le contrôle d'une vidéo ([`SyntaxAnalysis::check_state`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckState {
+    /// Pas commencé.
+    Waiting,
+    /// En cours : images `[0, done_to)` contrôlées, en ordre de décodage.
+    Running { done_to: u32 },
+    /// Fini : ses messages et ses verdicts sont tous en base.
+    Done,
+    /// Annulé ou en échec : images `[0, done_to)` contrôlées, résultats partiels.
+    Stopped { done_to: u32 },
+}
+
 /// Fichier contrôlé : index, lecture directe (jamais le cache de navigation).
 #[derive(Clone)]
 enum Target {
     Ts {
-        index: Arc<TsIndex>,
+        sources: TsSources,
         reader: Arc<dyn ReadAt>,
     },
     Es {
-        index: Arc<EsIndex>,
+        source: EsAuSource,
         reader: Arc<dyn ReadAt>,
     },
 }
@@ -94,6 +119,35 @@ enum Located {
 struct Entry {
     located: Located,
     cause: Option<Cause>,
+}
+
+/// Entrée précédente d'une piste.
+struct Before {
+    /// Offsets de son début et de sa fin dans le fichier.
+    start: u64,
+    end: u64,
+    damaged: bool,
+}
+
+/// Issue de la lecture d'une entrée.
+struct Fed {
+    /// Fin de l'entrée dans le fichier.
+    end: u64,
+    place: Place,
+    /// Ce que la conformité en sait ; `None` : octets illisibles, ou entrée trop grande pour elle.
+    read: Option<Read>,
+}
+
+/// Contrôle d'une piste en cours : syntaxe, conformité, et ce qui les relie à la lecture.
+struct TrackPass<'a> {
+    track: &'a Track,
+    check: TrackCheck,
+    conform: Option<Conform>,
+    before: Option<Before>,
+    /// 1re entrée de chaque base de temps, dans l'ordre (TS).
+    bases: Vec<u32>,
+    /// Entrées illisibles, sans conformité pour les dire.
+    skipped: Skipped,
 }
 
 /// Cause de l'échec d'un contrôle (`RunStatus::Failed`, [`SyntaxAnalysis::failure`]).
@@ -188,6 +242,33 @@ impl From<StoreError> for Stop {
     }
 }
 
+impl From<SyntaxError> for Stop {
+    fn from(e: SyntaxError) -> Stop {
+        let other = |kind, detail: String| IoError::Os(std::io::Error::new(kind, detail));
+        Stop::Failed(match e {
+            SyntaxError::Cancelled | SyntaxError::Read(AuReadError::Cancelled) => {
+                return Stop::Cancelled;
+            }
+            SyntaxError::Store(e) => CheckError::Store(e),
+            SyntaxError::Read(AuReadError::Discarded) => CheckError::Store(StoreError::Discarded),
+            SyntaxError::Read(AuReadError::Modified) => CheckError::Io(IoError::Modified),
+            SyntaxError::Read(AuReadError::Truncated {
+                expected_len,
+                actual_len,
+            }) => CheckError::Io(IoError::Truncated {
+                expected_len,
+                actual_len,
+            }),
+            SyntaxError::Read(AuReadError::Other { kind, detail }) => {
+                CheckError::Io(other(kind, detail))
+            }
+            e @ (SyntaxError::UnknownFrame | SyntaxError::NotCommitted) => {
+                CheckError::Io(other(std::io::ErrorKind::InvalidInput, e.to_string()))
+            }
+        })
+    }
+}
+
 impl From<IoError> for Stop {
     fn from(e: IoError) -> Stop {
         Stop::Failed(CheckError::Io(e))
@@ -195,34 +276,42 @@ impl From<IoError> for Stop {
 }
 
 impl Target {
+    fn store(&self) -> &Arc<Store> {
+        match self {
+            Target::Ts { sources, .. } => sources.index().store(),
+            Target::Es { source, .. } => source.index().store(),
+        }
+    }
+
     fn len(&self) -> u64 {
         match self {
-            Target::Ts { index, .. } => index.progress().bytes_total,
-            Target::Es { index, .. } => index.progress().bytes_total,
+            Target::Ts { sources, .. } => sources.index().progress().bytes_total,
+            Target::Es { source, .. } => source.index().progress().bytes_total,
         }
     }
 
     /// Fin de la passe d'indexation, attendue au plus `timeout` (notifiée par l'indexeur).
     fn wait_pass_end(&self, timeout: Duration) -> bool {
         match self {
-            Target::Ts { index, .. } => index.wait_pass_end(timeout),
-            Target::Es { index, .. } => index.wait_pass_end(timeout),
+            Target::Ts { sources, .. } => sources.index().wait_pass_end(timeout),
+            Target::Es { source, .. } => source.index().wait_pass_end(timeout),
         }
     }
 
     fn pass_ended(&self) -> bool {
         match self {
-            Target::Ts { index, .. } => index.pass_ended(),
-            Target::Es { index, .. } => index.pass_ended(),
+            Target::Ts { sources, .. } => sources.index().pass_ended(),
+            Target::Es { source, .. } => source.index().pass_ended(),
         }
     }
 
     /// Index complet (`Some(true)`), en cours (`Some(false)`), ou passe finie sans index
     /// complet (`None`, définitif). La fin de passe est lue avant `complete` (posée après lui).
     fn indexed(&self) -> Option<bool> {
-        let (ended, complete) = match self {
-            Target::Ts { index, .. } => (index.pass_ended(), index.progress().complete),
-            Target::Es { index, .. } => (index.pass_ended(), index.progress().complete),
+        let ended = self.pass_ended();
+        let complete = match self {
+            Target::Ts { sources, .. } => sources.index().progress().complete,
+            Target::Es { source, .. } => source.index().progress().complete,
         };
         match (complete, ended) {
             (true, _) => Some(true),
@@ -233,88 +322,237 @@ impl Target {
 
     fn tracks(&self) -> Vec<Track> {
         match self {
-            Target::Ts { index, .. } => index
-                .videos()
-                .into_iter()
-                .map(|(pid, codec)| Track {
-                    id: u32::from(pid),
-                    codec,
-                    pid: Some(pid),
-                    entries: index.with_video(pid, VideoIndex::published).unwrap_or(0),
-                })
-                .collect(),
-            Target::Es { index, .. } => vec![Track {
+            Target::Ts { sources, .. } => {
+                let index = sources.index();
+                index
+                    .videos()
+                    .into_iter()
+                    .map(|(pid, codec)| Track {
+                        id: u32::from(pid),
+                        codec,
+                        pid: Some(pid),
+                        entries: index.with_video(pid, VideoIndex::published).unwrap_or(0),
+                    })
+                    .collect()
+            }
+            Target::Es { source, .. } => vec![Track {
                 id: ES_TRACK,
-                codec: index.codec(),
+                codec: source.index().codec(),
                 pid: None,
-                entries: index.published(),
+                entries: source.index().published(),
             }],
         }
     }
 
-    /// Relit l'entrée `i` de la piste `track` et pousse ses octets dans `check`. TS : entrée
-    /// entière dans `buf` (bornée par `read_entry`) ; ES brut : par blocs de [`READ_BLOCK`]
-    /// octets, quelle que soit sa taille, comme l'indexation qui n'a jamais l'AU entière.
-    /// Rend la fin de l'entrée dans le fichier.
-    fn feed(
-        &self,
-        track: u32,
-        i: u32,
-        buf: &mut Vec<u8>,
-        check: &mut TrackCheck,
-        stopped: &dyn Fn() -> Result<(), Stop>,
-    ) -> Result<u64, Stop> {
-        match self {
-            Target::Ts { index, reader } => {
-                // Piste d'un TS : son identifiant est son PID (13 bits), la conversion ne peut
-                // pas échouer.
-                let pid = u16::try_from(track).expect("piste d'un TS : PID sur 13 bits");
-                let au = index
-                    .au_on(ReadLane::Analysis, pid, i)?
-                    .ok_or(missing(track, i))?;
-                let mut map = EsMap::default();
-                index.read_entry(&**reader, pid, &au, buf, &mut map)?;
-                let cause = au
-                    .damaged
-                    .then(|| map.loss_packet())
-                    .flatten()
-                    .map(Cause::loss);
-                let entry = Entry {
-                    located: Located::Ts(map),
-                    cause,
-                };
-                check.begin(i, entry, buf.len() as u64);
-                check.feed(buf);
-                Ok(au.end.packet_offset)
+    /// Accès de fond aux faits de la piste (jamais le cache de navigation).
+    fn access(&self, t: &Track) -> Option<SyntaxAccess> {
+        let store = Arc::clone(self.store());
+        Some(match self {
+            Target::Ts { sources, reader } => {
+                SyntaxAccess::ts(sources.source(t.pid?)?, store).background(Arc::clone(reader))
             }
-            Target::Es { index, reader } => {
-                let au = index
-                    .au_on(ReadLane::Analysis, i)?
-                    .ok_or(missing(track, i))?;
-                let size = au.end.saturating_sub(au.start);
-                let entry = Entry {
-                    located: Located::Es { start: au.start },
-                    cause: None,
-                };
-                check.begin(i, entry, size);
-                let mut at = au.start;
-                while at < au.end {
-                    if at > au.start {
-                        stopped()?;
-                    }
-                    let n = usize::try_from(au.end - at)
-                        .unwrap_or(usize::MAX)
-                        .min(READ_BLOCK);
-                    buf.clear();
-                    buf.resize(n, 0);
-                    read_full(&**reader, at, buf)?;
-                    check.feed(buf);
-                    at += n as u64;
-                }
-                Ok(au.end)
+            Target::Es { source, reader } => {
+                SyntaxAccess::es(source.clone(), t.id, store).background(Arc::clone(reader))
             }
+        })
+    }
+
+    /// 1res entrées des bases de temps de la piste, sauf la 1re.
+    fn bases(&self, t: &Track) -> Vec<u32> {
+        match (self, t.pid) {
+            (Target::Ts { sources, .. }, Some(pid)) => {
+                let all = sources.index().segments(pid);
+                all.iter().skip(1).map(|s| s.first_decode_idx).collect()
+            }
+            _ => Vec::new(),
         }
     }
+
+    /// Position de l'entrée `i` de la piste.
+    fn place(&self, t: &Track, i: u32) -> Result<Place, SyntaxError> {
+        let lane = ReadLane::Analysis;
+        match (self, t.pid) {
+            (Target::Ts { sources, .. }, Some(pid)) => {
+                let au = sources.index().au_on(lane, pid, i)?;
+                au.map(|au| Place {
+                    offset: au.start.packet_offset,
+                    packet: Some(au.packet_index),
+                })
+            }
+            (Target::Ts { .. }, None) => None,
+            (Target::Es { source, .. }, _) => source.index().au_on(lane, i)?.map(|au| Place {
+                offset: au.start,
+                packet: None,
+            }),
+        }
+        .ok_or(SyntaxError::UnknownFrame)
+    }
+
+    /// Descripteurs de la PMT pendant les images `[first, last]` ; `None` : ils changent, ou hors
+    /// d'un TS.
+    fn descriptors(
+        &self,
+        t: &Track,
+        (first, last): (u32, u32),
+    ) -> Result<conform::Descriptors, SyntaxError> {
+        let (Target::Ts { sources, .. }, Some(pid)) = (self, t.pid) else {
+            return Ok(None);
+        };
+        let (from, to) = (self.place(t, first)?, self.place(t, last)?);
+        let index = sources.index();
+        Ok(index.video_descriptors_between(pid, from.offset, to.offset))
+    }
+
+    /// Relit l'entrée `i` de la piste et pousse ses octets dans le contrôle de syntaxe. TS : entrée
+    /// entière dans `buf` (bornée par `read_entry`) ; ES brut : par blocs de [`READ_BLOCK`]
+    /// octets, quelle que soit sa taille, comme l'indexation qui n'a jamais l'AU entière ; elle
+    /// n'est gardée entière dans `buf` que pour la conformité, et jusqu'à [`MAX_AU_BYTES`].
+    ///
+    /// Une entrée que ses octets rendent illisible (`InvalidData`) est sautée ; seul un fichier
+    /// perdu arrête le contrôle.
+    fn feed(
+        &self,
+        p: &mut TrackPass<'_>,
+        i: u32,
+        buf: &mut Vec<u8>,
+        stopped: &dyn Fn() -> Result<(), Stop>,
+    ) -> Result<Fed, Stop> {
+        match self {
+            Target::Ts { sources, reader } => feed_ts(sources, &**reader, p, i, buf),
+            Target::Es { source, reader } => feed_es(source, &**reader, p, i, buf, stopped),
+        }
+    }
+}
+
+/// [`Target::feed`] d'un TS.
+fn feed_ts(
+    sources: &TsSources,
+    reader: &dyn ReadAt,
+    p: &mut TrackPass<'_>,
+    i: u32,
+    buf: &mut Vec<u8>,
+) -> Result<Fed, Stop> {
+    let track = p.track.id;
+    let index = sources.index();
+    // Piste d'un TS : son identifiant est son PID (13 bits), la conversion ne peut
+    // pas échouer.
+    let pid = u16::try_from(track).expect("piste d'un TS : PID sur 13 bits");
+    let au = index
+        .au_on(ReadLane::Analysis, pid, i)?
+        .ok_or(missing(track, i))?;
+    let start = au.start.packet_offset;
+    let mut fed = Fed {
+        end: au.end.packet_offset,
+        place: Place {
+            offset: start,
+            packet: Some(au.packet_index),
+        },
+        read: None,
+    };
+    let mut map = EsMap::default();
+    match index.read_entry(reader, pid, &au, buf, &mut map) {
+        Ok(()) => {}
+        Err(IoError::InvalidData(_)) => return Ok(fed),
+        Err(e) => return Err(e.into()),
+    }
+    let cause = au
+        .damaged
+        .then(|| map.loss_packet())
+        .flatten()
+        .map(Cause::loss);
+    let entry = Entry {
+        located: Located::Ts(map),
+        cause,
+    };
+    p.check.begin(i, entry, buf.len() as u64);
+    p.check.feed(buf);
+    // Une perte entre deux entrées n'endommage que la 1re, alors qu'elle a pu emporter
+    // les premières unités de la 2e. Une entrée trop grande pour l'index n'y laisse
+    // qu'un vide ; un PID que la PMT ne déclare plus n'est pas indexé.
+    let lost = au.damaged
+        || p.before.as_ref().is_some_and(|b| {
+            b.damaged
+                || start.saturating_sub(b.end) > MAX_AU_BYTES as u64
+                || index.video_dropped_between(pid, b.start, start)
+        });
+    fed.read = Some(Read {
+        place: fed.place,
+        dts: au.dts,
+        pts: (!au.pts_estimated).then_some(au.pts_raw),
+        random_access: au.random_access,
+        lost,
+        new_time_base: p.bases.binary_search(&i).is_ok(),
+    });
+    p.before = Some(Before {
+        start,
+        end: fed.end,
+        damaged: au.damaged,
+    });
+    Ok(fed)
+}
+
+/// [`Target::feed`] d'un ES brut.
+fn feed_es(
+    source: &EsAuSource,
+    reader: &dyn ReadAt,
+    p: &mut TrackPass<'_>,
+    i: u32,
+    buf: &mut Vec<u8>,
+    stopped: &dyn Fn() -> Result<(), Stop>,
+) -> Result<Fed, Stop> {
+    let track = p.track.id;
+    let au = source
+        .index()
+        .au_on(ReadLane::Analysis, i)?
+        .ok_or(missing(track, i))?;
+    let size = au.end.saturating_sub(au.start);
+    let keep = p.conform.is_some() && size <= MAX_AU_BYTES as u64;
+    let entry = Entry {
+        located: Located::Es { start: au.start },
+        cause: None,
+    };
+    p.check.begin(i, entry, size);
+    let mut at = au.start;
+    buf.clear();
+    while at < au.end {
+        if at > au.start {
+            stopped()?;
+        }
+        let n = usize::try_from(au.end - at)
+            .unwrap_or(usize::MAX)
+            .min(READ_BLOCK);
+        if !keep {
+            buf.clear();
+        }
+        let from = buf.len();
+        buf.resize(from + n, 0);
+        read_full(reader, at, &mut buf[from..])?;
+        p.check.feed(&buf[from..]);
+        at += n as u64;
+    }
+    let place = Place {
+        offset: au.start,
+        packet: None,
+    };
+    let read = Read {
+        place,
+        dts: None,
+        pts: None,
+        random_access: None,
+        // Octets que l'index n'a rattachés à aucune entrée.
+        lost: p.before.as_ref().is_some_and(|b| au.start > b.end),
+        new_time_base: false,
+    };
+    p.before = Some(Before {
+        start: au.start,
+        end: au.end,
+        damaged: false,
+    });
+    Ok(Fed {
+        end: au.end,
+        place,
+        read: keep.then_some(read),
+    })
 }
 
 fn missing(track: u32, decode_idx: u32) -> Stop {
@@ -447,9 +685,13 @@ impl TrackCheck {
         self.events.report_lost(self.framer.dropped_events());
     }
 
-    fn drain(&mut self, sink: &mut StoreSink) {
+    /// Envoie les messages prêts, avec leur verdict si la conformité en tire un.
+    fn drain(&mut self, conform: Option<&Conform>, sink: &mut StoreSink) {
         for m in self.events.take_messages() {
-            sink.push(m);
+            match conform.and_then(|c| c.of_syntax(&m)) {
+                Some(v) => sink.push_with(m, v),
+                None => sink.push(m),
+            }
         }
         // Lignes `param_sets` : aucune (jeux ignorés, déjà en base).
         let _ = self.events.take_rows();
@@ -472,12 +714,47 @@ struct Job {
     phase: Mutex<Phase>,
     done: Condvar,
     failure: Mutex<Option<CheckError>>,
+    options: CheckOptions,
+    board: Mutex<Board>,
+}
+
+/// Avancement par piste, et ordre demandé.
+struct Board {
+    /// Dans l'ordre des pistes ; vide avant la fin de l'indexation.
+    tracks: Vec<(u32, CheckState)>,
+    /// Piste à prendre dès que celle en cours est finie.
+    preferred: Option<u32>,
+}
+
+impl Board {
+    /// Rang de la prochaine piste à contrôler : la préférée si elle attend, sinon la 1re en attente.
+    fn take_next(&mut self) -> Option<usize> {
+        let preferred = self.preferred.take();
+        let waiting = |t: &(u32, CheckState)| t.1 == CheckState::Waiting;
+        let next = self
+            .tracks
+            .iter()
+            .position(|t| Some(t.0) == preferred && waiting(t))
+            .or_else(|| self.tracks.iter().position(waiting))?;
+        self.tracks[next].1 = CheckState::Running { done_to: 0 };
+        Some(next)
+    }
 }
 
 impl Job {
+    #[cfg(test)]
     fn new(run: RunId) -> Job {
+        Job::with(run, CheckOptions::default())
+    }
+
+    fn with(run: RunId, options: CheckOptions) -> Job {
         Job {
             run,
+            options,
+            board: Mutex::new(Board {
+                tracks: Vec::new(),
+                preferred: options.first,
+            }),
             cancel: AtomicBool::new(false),
             phase: Mutex::new(Phase::Running),
             done: Condvar::new(),
@@ -494,6 +771,25 @@ impl Job {
         }
         *phase = Phase::Finishing;
         true
+    }
+
+    fn set_state(&self, rank: usize, state: CheckState) {
+        lock(&self.board).tracks[rank].1 = state;
+    }
+
+    /// État de la piste `id` ; `None` : pas encore connue du contrôle.
+    fn state(&self, id: u32) -> Option<CheckState> {
+        let found = lock(&self.board).tracks.iter().find(|t| t.0 == id)?.1;
+        Some(match found {
+            CheckState::Running { done_to } if self.stopped() => CheckState::Stopped { done_to },
+            CheckState::Waiting if self.stopped() => CheckState::Stopped { done_to: 0 },
+            _ => found,
+        })
+    }
+
+    /// Arrêté, ou sur le point de l'être.
+    fn stopped(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst) || matches!(*lock(&self.phase), Phase::Done(_))
     }
 
     fn finish(&self, status: RunStatus) {
@@ -531,34 +827,31 @@ impl std::fmt::Debug for SyntaxAnalysis {
 }
 
 impl SyntaxAnalysis {
-    /// Contrôle d'un TS indexé dans `index`, relu par `reader` (lecture directe).
-    pub(crate) fn ts(
-        launch: Launch,
-        index: Arc<TsIndex>,
-        reader: Arc<dyn ReadAt>,
-        store: Arc<Store>,
-    ) -> SyntaxAnalysis {
+    fn new(launch: Launch, target: Target) -> SyntaxAnalysis {
         SyntaxAnalysis {
             launch,
-            target: Target::Ts { index, reader },
-            store,
+            store: Arc::clone(target.store()),
+            target,
             job: Mutex::new(None),
         }
     }
 
-    /// Contrôle d'un ES brut indexé dans `index`, relu par `reader` (lecture directe).
+    /// Contrôle du TS de `sources`, relu par `reader` (lecture directe).
+    pub(crate) fn ts(
+        launch: Launch,
+        sources: TsSources,
+        reader: Arc<dyn ReadAt>,
+    ) -> SyntaxAnalysis {
+        SyntaxAnalysis::new(launch, Target::Ts { sources, reader })
+    }
+
+    /// Contrôle de l'ES brut de `source`, relu par `reader` (lecture directe).
     pub(crate) fn es(
         launch: Launch,
-        index: Arc<EsIndex>,
+        source: EsAuSource,
         reader: Arc<dyn ReadAt>,
-        store: Arc<Store>,
     ) -> SyntaxAnalysis {
-        SyntaxAnalysis {
-            launch,
-            target: Target::Es { index, reader },
-            store,
-            job: Mutex::new(None),
-        }
+        SyntaxAnalysis::new(launch, Target::Es { source, reader })
     }
 
     /// Lancement choisi à l'ouverture.
@@ -567,25 +860,36 @@ impl SyntaxAnalysis {
         self.launch
     }
 
-    /// Lance (ou relance) le contrôle de tout le fichier ; l'analyse précédente est remplacée
+    /// Lance (ou relance) le contrôle de la syntaxe seule : [`SyntaxAnalysis::check_with`] sans
+    /// conformité.
+    ///
+    /// # Errors
+    /// Celles de [`SyntaxAnalysis::check_with`].
+    pub fn check(&self) -> Result<RunId, StoreError> {
+        self.check_with(CheckOptions::default())
+    }
+
+    /// Lance (ou relance) le contrôle de tout le fichier selon `options` ; l'analyse précédente est remplacée
     /// (M3, D4) : celle de l'indexation, ou celle d'un contrôle précédent, dont le fil s'arrête
     /// sans plus rien écrire. Rend l'analyse commencée (sur la taille du fichier).
     ///
     /// # Errors
     /// Celles de `begin_run` (`Discarded` après `close` du média…) ; `Io` si le fil ne peut pas
     /// être créé (l'analyse finit alors `Failed`).
-    pub fn check(&self) -> Result<RunId, StoreError> {
+    pub fn check_with(&self, options: CheckOptions) -> Result<RunId, StoreError> {
         let mut slot = lock(&self.job);
         if self.store.is_discarded() {
             return Err(StoreError::Discarded);
         }
-        let run = self
-            .store
-            .begin_run(RunKind::Syntax, String::new(), self.target.len())?;
+        let run = self.store.begin_run(
+            RunKind::Syntax,
+            conform::config(options.conformance),
+            self.target.len(),
+        )?;
         if let Some(old) = slot.take() {
             old.cancel.store(true, Ordering::SeqCst);
         }
-        let job = Arc::new(Job::new(run));
+        let job = Arc::new(Job::with(run, options));
         let (target, store, thread_job) = (
             self.target.clone(),
             Arc::clone(&self.store),
@@ -605,6 +909,37 @@ impl SyntaxAnalysis {
         }
         *slot = Some(job);
         Ok(run)
+    }
+
+    /// Fait passer la vidéo `video` juste après celle en cours de contrôle, qui va au bout. Sans
+    /// effet si elle est déjà contrôlée, ou sans contrôle en cours.
+    pub fn prefer(&self, video: u32) {
+        if let Some(job) = lock(&self.job).as_ref() {
+            lock(&job.board).preferred = Some(video);
+        }
+    }
+
+    /// Où en est la vidéo `video` dans le dernier contrôle lancé par [`SyntaxAnalysis::check`] ou
+    /// [`SyntaxAnalysis::check_with`] ; `Waiting` sans contrôle, ou si elle est inconnue.
+    #[must_use]
+    pub fn check_state(&self, video: u32) -> CheckState {
+        let Some(job) = lock(&self.job).clone() else {
+            return CheckState::Waiting;
+        };
+        if let Some(s) = job.state(video) {
+            return s;
+        }
+        // Arrêté avant de connaître les pistes.
+        if job.stopped() && self.target.tracks().iter().any(|t| t.id == video) {
+            return CheckState::Stopped { done_to: 0 };
+        }
+        CheckState::Waiting
+    }
+
+    /// Conformité jugée par le dernier contrôle lancé ; `None` : syntaxe seule, ou aucun contrôle.
+    #[must_use]
+    pub fn conformance(&self) -> Option<Enabled> {
+        lock(&self.job).as_ref()?.options.conformance
     }
 
     /// Demande l'arrêt du contrôle en cours sans rien écrire ni attendre : le fil s'arrête à
@@ -773,30 +1108,123 @@ fn pass(
     }
     let len = target.len();
     let tracks = target.tracks();
-    let n = tracks.len().max(1) as u64;
-    let step = (len / PROGRESS_STEPS).max(1);
-    let mut last_sent = 0u64;
-    let mut buf = Vec::new();
-    for (k, t) in (0u64..).zip(&tracks) {
-        let mut check = TrackCheck::new(t);
-        for i in 0..t.entries {
-            stopped()?;
-            let end = target
-                .feed(t.id, i, &mut buf, &mut check, &stopped)?
-                .min(len);
-            check.drain(sink);
-            let done =
-                u64::try_from((u128::from(k) * u128::from(len) + u128::from(end)) / u128::from(n))
-                    .unwrap_or(len);
-            if done >= last_sent + step {
-                last_sent = done;
-                reporter.progress(done)?;
-            }
-        }
-        check.finish(t.entries);
-        check.drain(sink);
+    lock(&job.board).tracks = tracks.iter().map(|t| (t.id, CheckState::Waiting)).collect();
+    let mut walk = Walk {
+        target,
+        job,
+        reporter,
+        stopped: &stopped,
+        len,
+        tracks: tracks.len().max(1) as u64,
+        last_sent: 0,
+        buf: Vec::new(),
+    };
+    for k in 0u64.. {
+        // Hors du `while let` : le verrou est rendu avant de contrôler la piste.
+        let next = lock(&job.board).take_next();
+        let Some(rank) = next else {
+            break;
+        };
+        walk.track(k, rank, &tracks[rank], sink)?;
+        // « Fini » se lit avec tous ses résultats.
+        sink.flush()?;
+        job.set_state(rank, CheckState::Done);
     }
     Ok(())
+}
+
+/// Parcours des pistes.
+struct Walk<'a> {
+    target: &'a Target,
+    job: &'a Job,
+    reporter: &'a RunReporter,
+    stopped: &'a dyn Fn() -> Result<(), Stop>,
+    /// Taille du fichier.
+    len: u64,
+    /// Nombre de pistes.
+    tracks: u64,
+    /// Dernier avancement envoyé.
+    last_sent: u64,
+    buf: Vec<u8>,
+}
+
+impl Walk<'_> {
+    /// Contrôle la piste `t` (rang `rank`), la `k`-ième à passer.
+    fn track(&mut self, k: u64, rank: usize, t: &Track, sink: &mut StoreSink) -> Result<(), Stop> {
+        let cancel = || (self.stopped)().is_err();
+        let conform = match self.job.options.conformance {
+            Some(e) => self
+                .target
+                .access(t)
+                .map(|a| Conform::new(a, (t.id, t.pid), e, &cancel))
+                .transpose()?,
+            None => None,
+        };
+        let mut p = TrackPass {
+            track: t,
+            check: TrackCheck::new(t),
+            conform,
+            before: None,
+            bases: self.target.bases(t),
+            skipped: Skipped::default(),
+        };
+        let r = self.entries(k, rank, &mut p, sink);
+        if r.is_err()
+            && let Some(c) = &mut p.conform
+        {
+            c.stop(sink);
+        }
+        r
+    }
+
+    fn entries(
+        &mut self,
+        k: u64,
+        rank: usize,
+        p: &mut TrackPass<'_>,
+        sink: &mut StoreSink,
+    ) -> Result<(), Stop> {
+        let (target, stopped, t) = (self.target, self.stopped, p.track);
+        let from = Origin {
+            place: &|i| target.place(t, i),
+            descriptors: &|s| target.descriptors(t, (s.first, s.last)),
+            cancel: &|| stopped().is_err(),
+        };
+        for i in 0..t.entries {
+            stopped()?;
+            let fed = target.feed(p, i, &mut self.buf, stopped)?;
+            match (&mut p.conform, &fed.read) {
+                (Some(c), Some(read)) => c.entry(i, read, &self.buf, &from, sink)?,
+                (Some(c), None) => c.skip(i, fed.place, &from, sink)?,
+                (None, None) if t.pid.is_some() => p.skipped.add(i, fed.place),
+                (None, _) => {}
+            }
+            p.check.drain(p.conform.as_ref(), sink);
+            self.job
+                .set_state(rank, CheckState::Running { done_to: i + 1 });
+            self.progress(k, fed.end.min(self.len))?;
+        }
+        p.check.finish(t.entries);
+        p.check.drain(p.conform.as_ref(), sink);
+        if let Some(c) = &mut p.conform {
+            c.finish(from.place, sink)?;
+        }
+        if let Some(m) = p.skipped.message(t.pid) {
+            sink.push(m);
+        }
+        Ok(())
+    }
+
+    /// `end` : position atteinte dans la `k`-ième piste contrôlée.
+    fn progress(&mut self, k: u64, end: u64) -> Result<(), StoreError> {
+        let at = u128::from(k) * u128::from(self.len) + u128::from(end);
+        let done = u64::try_from(at / u128::from(self.tracks)).unwrap_or(self.len);
+        if done >= self.last_sent + (self.len / PROGRESS_STEPS).max(1) {
+            self.last_sent = done;
+            self.reporter.progress(done)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -822,12 +1250,7 @@ mod tests {
             store(),
             SyntaxLevel::IndexOnly,
         );
-        let sa = SyntaxAnalysis::es(
-            Launch::OnDemand,
-            Arc::clone(file.index()),
-            file.reader(),
-            Arc::clone(file.store()),
-        );
+        let sa = SyntaxAnalysis::es(Launch::OnDemand, file.source(), file.reader());
         (file, sa)
     }
 
@@ -926,7 +1349,7 @@ mod tests {
         let run = store.begin_run(RunKind::Syntax, String::new(), 1).unwrap();
         let job = Arc::new(Job::new(run));
         let target = Target::Es {
-            index: Arc::clone(file.index()),
+            source: file.source(),
             reader: Arc::new(CancelThenFail(Arc::clone(&job))),
         };
         assert_eq!(run_check(&target, &store, &job), RunStatus::Cancelled);
@@ -938,7 +1361,7 @@ mod tests {
         let run = store.begin_run(RunKind::Syntax, String::new(), 1).unwrap();
         let job = Arc::new(Job::new(run));
         let target = Target::Es {
-            index: Arc::clone(file.index()),
+            source: file.source(),
             reader: Arc::new(MemFail),
         };
         assert_eq!(run_check(&target, &store, &job), RunStatus::Failed);
@@ -971,7 +1394,7 @@ mod tests {
         let run = store.begin_run(RunKind::Syntax, String::new(), 1).unwrap();
         let job = Arc::new(Job::new(run));
         let target = Target::Es {
-            index: Arc::clone(file.index()),
+            source: file.source(),
             reader: Arc::new(DiscardThenFail(Arc::clone(&store))),
         };
         assert_eq!(run_check(&target, &store, &job), RunStatus::Cancelled);

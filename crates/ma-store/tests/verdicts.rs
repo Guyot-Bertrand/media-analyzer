@@ -1,0 +1,166 @@
+//! Verdicts d'une piste vidéo par séquence, fait et règle, et règles non jugées : attribués au
+//! message qu'ils citent, cumulés, indépendants de la sourdine, remplacés avec leur analyse.
+
+use std::sync::Arc;
+
+use ma_core::facts::FactId;
+use ma_core::{Family, Message, MessageSink, MsgDef, Severity};
+use ma_store::{
+    MessageFilter, PageFrom, RunKind, Store, StoreOptions, UnjudgedRow, Verdict, VerdictRow,
+    Workspace,
+};
+
+const LEVEL: MsgDef = MsgDef {
+    id: "vid-test-level",
+    params: &[],
+};
+
+fn store(mute_after: Option<u32>) -> (Arc<Workspace>, Arc<Store>) {
+    let w = Arc::new(Workspace::temporary().unwrap());
+    let s = w
+        .create_store(StoreOptions {
+            mute_after,
+            ..StoreOptions::default()
+        })
+        .unwrap();
+    (w, s)
+}
+
+fn begin(s: &Store) -> u32 {
+    s.begin_run(RunKind::Syntax, String::new(), 1).unwrap()
+}
+
+fn message() -> Message {
+    Message::new(&LEVEL, Severity::Error, Family::Video, "level").pid(0x100)
+}
+
+fn verdict(seq: u32, severity: Severity, count: u64) -> Verdict {
+    Verdict {
+        track: 0x100,
+        seq,
+        fact: Some(FactId::Level),
+        rule: LEVEL.id,
+        severity,
+        count,
+    }
+}
+
+fn row(seq: u32, severity: Severity, count: u64, first_message: Option<u64>) -> VerdictRow {
+    VerdictRow {
+        seq,
+        fact: Some(FactId::Level),
+        rule: LEVEL.id.to_owned(),
+        severity,
+        count,
+        first_message,
+    }
+}
+
+/// Le verdict cite le 1er message de sa clé, compte toutes les occurrences et garde la pire
+/// gravité ; les autres pistes ont les leurs.
+#[ma_trace::covers("SHEET.VERDICT.01")]
+#[test]
+fn verdicts_add_up_and_cite_their_message() {
+    let (_w, s) = store(None);
+    let run = begin(&s);
+    let mut sink = s.message_sink_in(run);
+    // Un message sans verdict décale les `seq`.
+    sink.push(message());
+    sink.push_with(message(), verdict(1, Severity::Warning, 1));
+    sink.push_with(message(), verdict(1, Severity::Error, 1));
+    sink.flush().unwrap();
+    // Compte complété plus tard, sans message.
+    sink.verdict(verdict(1, Severity::Warning, 40));
+    sink.verdict(Verdict {
+        fact: None,
+        ..verdict(0, Severity::Info, 2)
+    });
+    sink.verdict(Verdict {
+        track: 7,
+        ..verdict(0, Severity::Info, 1)
+    });
+    sink.flush().unwrap();
+    let lone = VerdictRow {
+        fact: None,
+        ..row(0, Severity::Info, 2, None)
+    };
+    let all = [lone, row(1, Severity::Error, 42, Some(1))];
+    assert_eq!(s.verdicts(run, 0x100).unwrap(), all);
+    assert_eq!(s.verdicts(run, 7).unwrap().len(), 1);
+    assert_eq!(s.verdicts(run, 8).unwrap(), []);
+    let page = s.messages(&MessageFilter::default(), PageFrom::After(0), 1);
+    assert_eq!(page.unwrap()[0].seq, 1);
+}
+
+/// Message en sourdine : le verdict reste, sans message à citer.
+#[ma_trace::covers("SHEET.VERDICT.01")]
+#[test]
+fn muted_message_keeps_its_verdict() {
+    let (_w, s) = store(Some(1));
+    let run = begin(&s);
+    let mut sink = s.message_sink_in(run);
+    sink.push_with(message(), verdict(0, Severity::Error, 1));
+    sink.push_with(message(), verdict(1, Severity::Error, 1));
+    sink.flush().unwrap();
+    let all = [
+        row(0, Severity::Error, 1, Some(0)),
+        row(1, Severity::Error, 1, None),
+    ];
+    assert_eq!(s.verdicts(run, 0x100).unwrap(), all);
+}
+
+#[ma_trace::covers("SHEET.VERDICT.01")]
+#[test]
+fn unjudged_rules_keep_their_reason() {
+    let (_w, s) = store(None);
+    let run = begin(&s);
+    let mut sink = s.message_sink_in(run);
+    for (seq, why) in [(1, "no_rate"), (0, "margin"), (1, "no_rate")] {
+        sink.unjudged(0x100, seq, LEVEL.id, why);
+    }
+    sink.flush().unwrap();
+    let row = |seq, why: &str| UnjudgedRow {
+        seq,
+        rule: LEVEL.id.to_owned(),
+        why: why.to_owned(),
+    };
+    let all = [row(0, "margin"), row(1, "no_rate")];
+    assert_eq!(s.unjudged(run, 0x100).unwrap(), all);
+}
+
+/// Une nouvelle analyse vide les verdicts de la précédente, dont les lots tardifs sont jetés.
+#[ma_trace::covers("VCONF.RUN.01")]
+#[test]
+fn a_new_run_replaces_the_verdicts() {
+    let (_w, s) = store(None);
+    let old = begin(&s);
+    let mut late = s.message_sink_in(old);
+    late.push_with(message(), verdict(0, Severity::Error, 1));
+    late.unjudged(0x100, 0, LEVEL.id, "margin");
+    late.flush().unwrap();
+    let new = begin(&s);
+    late.push_with(message(), verdict(1, Severity::Error, 1));
+    late.unjudged(0x100, 1, LEVEL.id, "margin");
+    late.flush().unwrap();
+    for run in [old, new] {
+        assert_eq!(s.verdicts(run, 0x100).unwrap(), []);
+        assert_eq!(s.unjudged(run, 0x100).unwrap(), []);
+    }
+}
+
+/// Un lot de verdicts sans message part aussi quand il est plein.
+#[test]
+fn verdicts_alone_are_sent_in_batches() {
+    let (_w, s) = store(None);
+    let run = begin(&s);
+    let mut sink = s.message_sink_in(run);
+    let n = u32::try_from(ma_store::MESSAGE_BATCH).unwrap();
+    for seq in 0..=n {
+        sink.verdict(verdict(seq, Severity::Info, 1));
+    }
+    s.flush().unwrap();
+    assert_eq!(s.verdicts(run, 0x100).unwrap().len(), n as usize);
+    drop(sink);
+    s.flush().unwrap();
+    assert_eq!(s.verdicts(run, 0x100).unwrap().len(), n as usize + 1);
+}

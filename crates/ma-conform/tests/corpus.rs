@@ -129,6 +129,7 @@ fn check(
             rap: RapKind::None,
             random_access,
             discontinuity: false,
+            new_time_base: false,
         };
         c.access_unit(&au, &mut out);
     }

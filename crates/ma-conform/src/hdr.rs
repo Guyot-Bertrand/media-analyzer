@@ -10,7 +10,7 @@ use ma_core::hdr::{DoviConfig, Mastering};
 
 use crate::log::{Detail, Sink, text, uint};
 use crate::output::Entry;
-use crate::{TrackContext, Wrapping, rule};
+use crate::{Declared, TrackContext, Why, Wrapping, rule};
 
 const PQ: u8 = 16;
 const HLG: u8 = 18;
@@ -31,6 +31,8 @@ fn nits(v: u32) -> String {
 pub(crate) struct Hdr {
     /// Où le conteneur déclare Dolby Vision ; `None` : il ne le peut pas, ou on ne l'a pas lu.
     declares: Option<&'static str>,
+    /// La PMT a changé pendant la séquence.
+    changed: bool,
     track: Option<DoviConfig>,
     dovi: Option<DoviConfig>,
     sequence: u32,
@@ -48,6 +50,7 @@ impl Hdr {
                 Wrapping::Other => Some("mp4"),
                 Wrapping::Raw => None,
             },
+            changed: false,
             track: ctx.dovi,
             dovi: ctx.dovi,
             sequence: 0,
@@ -55,6 +58,13 @@ impl Hdr {
             without_rpu: 0,
             rpu: false,
         }
+    }
+
+    /// PMT des séquences suivantes (TS) ; sa configuration Dolby Vision est dans leurs faits.
+    pub fn declare(&mut self, d: Declared) {
+        self.declares = matches!(d, Declared::One(_)).then_some("ts");
+        self.track = None;
+        self.changed = d.changed();
     }
 
     /// Juge les faits d'une séquence, dont l'image `sink.idx` est la première.
@@ -66,6 +76,10 @@ impl Hdr {
         self.rpu = false;
         if f.codec() == Codec::Mpeg2 {
             return;
+        }
+        if self.changed {
+            let rule = &rule::HDR_DOVI_SIGNALLING;
+            sink.log.not_judged(self.sequence, rule, Why::PmtChanged);
         }
         light(f, sink);
         self.colour(f, sink);

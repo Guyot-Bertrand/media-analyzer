@@ -674,6 +674,8 @@ struct Shared {
     /// Historique des déclarations des programmes (PMT, PAT) : programme et pistes selon la
     /// position (`TsIndex::program_of_video_at`, alignement).
     declarations: Declarations,
+    /// Descripteurs vidéo de chaque PID selon la position.
+    descriptors: DescriptorHistory,
 }
 
 /// Flux déclarés par une version de PMT (ou de PAT) appliquée, à partir du paquet qui la
@@ -811,6 +813,89 @@ impl Declarations {
     }
 }
 
+/// Changements de descripteurs vidéo gardés au plus, tous PID confondus (quelques Mio).
+const MAX_DESCRIPTOR_CHANGES: usize = 1 << 16;
+
+/// Descripteurs vidéo de chaque PID analysé, selon la position : une entrée par changement, à
+/// partir du paquet qui complète la PMT ; `None` : le PID n'est plus déclaré.
+///
+/// Au-delà de [`MAX_DESCRIPTOR_CHANGES`] (PMT qui change sans cesse), plus rien n'est noté : les
+/// descripteurs sont alors inconnus à partir du 1er changement non noté.
+#[derive(Debug, Default)]
+struct DescriptorHistory {
+    by_pid: BTreeMap<u16, Vec<(u64, Option<VideoDescriptors>)>>,
+    stored: usize,
+    /// Position du 1er changement non noté.
+    unknown_from: Option<u64>,
+}
+
+impl DescriptorHistory {
+    /// Structure appliquée au paquet d'offset `offset`.
+    fn follow(&mut self, structure: &TsStructure, offset: u64) {
+        let mut now = BTreeMap::new();
+        for s in structure.programs.iter().flat_map(|p| &p.streams) {
+            if s.analysed {
+                now.entry(s.pid).or_insert(s.video);
+            }
+        }
+        self.apply(&now, offset);
+    }
+
+    fn apply(&mut self, now: &BTreeMap<u16, VideoDescriptors>, offset: u64) {
+        let known: Vec<u16> = self.by_pid.keys().copied().collect();
+        for pid in known {
+            if !now.contains_key(&pid) {
+                self.push(pid, offset, None);
+            }
+        }
+        for (pid, d) in now {
+            self.push(*pid, offset, Some(*d));
+        }
+    }
+
+    fn push(&mut self, pid: u16, offset: u64, d: Option<VideoDescriptors>) {
+        let list = self.by_pid.entry(pid).or_default();
+        if list.last().is_some_and(|l| l.1 == d) {
+            return;
+        }
+        if self.stored >= MAX_DESCRIPTOR_CHANGES {
+            self.unknown_from.get_or_insert(offset);
+            return;
+        }
+        self.stored += 1;
+        list.push((offset, d));
+    }
+
+    /// États en vigueur de `from` à `to` compris (celui de la 1re déclaration avant elle).
+    fn between(
+        &self,
+        pid: u16,
+        from: u64,
+        to: u64,
+    ) -> impl Iterator<Item = Option<VideoDescriptors>> + '_ {
+        let list = self.by_pid.get(&pid).map_or(&[][..], Vec::as_slice);
+        let end = list.partition_point(|d| d.0 <= to).max(1).min(list.len());
+        let start = list[..end].partition_point(|d| d.0 <= from);
+        list[start.saturating_sub(1)..end].iter().map(|d| d.1)
+    }
+
+    /// Voir [`TsIndex::video_descriptors_between`].
+    fn only(&self, pid: u16, from: u64, to: u64) -> Option<VideoDescriptors> {
+        if self.unknown_from.is_some_and(|u| u <= to) {
+            return None;
+        }
+        let mut states = self.between(pid, from, to).flatten();
+        let first = states.next()?;
+        states.all(|d| d == first).then_some(first)
+    }
+
+    /// Voir [`TsIndex::video_dropped_between`].
+    fn dropped(&self, pid: u16, from: u64, to: u64) -> bool {
+        self.unknown_from.is_some_and(|u| u <= to)
+            || self.between(pid, from, to).any(|d| d.is_none())
+    }
+}
+
 /// Générations de l'index : chacune avance quand la partie qu'elle désigne est republiée.
 /// Deux relevés égaux garantissent que ni la structure, ni les vidéos par défaut, ni le nombre
 /// d'images publiées d'aucune vidéo n'ont changé entre eux.
@@ -914,6 +999,7 @@ impl TsIndex {
                 epochs: Epochs::default(),
                 ts_rate_bps: None,
                 declarations: Declarations::default(),
+                descriptors: DescriptorHistory::default(),
             }),
         }
     }
@@ -995,6 +1081,26 @@ impl TsIndex {
             .find(|s| s.pid == pid)
             .map(|s| s.video)
             .unwrap_or_default()
+    }
+
+    /// Descripteurs vidéo que la PMT donne au PID `pid` de l'offset `from` à l'offset `to` compris ;
+    /// vides si elle n'en porte aucun. `None` : ils y changent, ou sont inconnus ; aucun ne vaut
+    /// alors pour toute la plage.
+    #[must_use]
+    pub fn video_descriptors_between(
+        &self,
+        pid: u16,
+        from: u64,
+        to: u64,
+    ) -> Option<VideoDescriptors> {
+        self.read().descriptors.only(pid, from, to)
+    }
+
+    /// La PMT a cessé de déclarer le PID vidéo `pid` entre les offsets `from` et `to` compris (ou
+    /// rien ne dit le contraire) : des images de cette plage ont pu ne pas être indexées.
+    #[must_use]
+    pub fn video_dropped_between(&self, pid: u16, from: u64, to: u64) -> bool {
+        self.read().descriptors.dropped(pid, from, to)
     }
 
     /// PID vidéo indexés, dans l'ordre de leur apparition (y compris ceux retirés depuis).
@@ -3560,6 +3666,7 @@ impl<'o> Indexer<'o> {
                 .filter_map(|&(p, v)| Some((p, v?)))
                 .collect();
             sh.declarations.follow(&structure, offset);
+            sh.descriptors.follow(&structure, offset);
             sh.structure = structure.clone();
             sh.generations.structure += 1;
         }
@@ -4574,6 +4681,54 @@ mod tests {
         assert!(d.retired(0, 0x100, 188));
         assert!(!d.retired(0, 0x100, 0));
         assert_eq!(d.program_of_video_at(0x101, 188), Some(P));
+    }
+
+    /// Descripteurs par position : une plage qui en voit deux versions n'en a aucune, un PID retiré
+    /// puis revenu se voit, l'historique plein ne rend plus rien.
+    #[ma_trace::covers("VCONF.SYS.02")]
+    #[test]
+    fn descriptors_follow_the_position() {
+        const PID: u16 = 0x100;
+        let level = |level_idc| VideoDescriptors {
+            avc: Some(ma_core::descriptors::AvcDescriptor {
+                profile_idc: 100,
+                constraints: 0,
+                level_idc,
+                still_present: false,
+                picture_24_hour: false,
+                frame_packing_sei_not_present: false,
+            }),
+            ..VideoDescriptors::default()
+        };
+        let mut h = DescriptorHistory::default();
+        let on = |d| BTreeMap::from([(PID, d)]);
+        h.apply(&on(level(40)), 100);
+        h.apply(&on(level(40)), 200);
+        h.apply(&on(level(41)), 300);
+        h.apply(&BTreeMap::new(), 400);
+        h.apply(&on(level(41)), 500);
+        for (from, to, want) in [
+            (0, 50, Some(level(40))),
+            (100, 299, Some(level(40))),
+            (299, 300, None),
+            (300, 399, Some(level(41))),
+            (350, 600, Some(level(41))),
+            (400, 450, None),
+        ] {
+            assert_eq!(h.only(PID, from, to), want, "{from}..={to}");
+        }
+        for (from, to, want) in [(100, 399, false), (350, 600, true), (500, 600, false)] {
+            assert_eq!(h.dropped(PID, from, to), want, "{from}..={to}");
+        }
+        assert_eq!(h.only(PID + 1, 0, 600), None);
+        for i in 0..=MAX_DESCRIPTOR_CHANGES as u64 {
+            h.apply(&on(level(40 + (i % 2) as u8)), 1_000 + i);
+        }
+        assert_eq!(h.stored, MAX_DESCRIPTOR_CHANGES);
+        let end = h.unknown_from.unwrap();
+        assert!(h.only(PID, end - 1, end - 1).is_some());
+        assert_eq!(h.only(PID, end, end), None);
+        assert!(h.dropped(PID, end, end));
     }
 
     fn unit(bytes: &[u8]) -> Vec<u8> {

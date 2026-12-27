@@ -242,6 +242,7 @@ fn judge_all(f: &VideoFacts, pics: &[Pic]) -> (Vec<Finding>, Vec<Unjudged>) {
             rap: RapKind::None,
             random_access: None,
             discontinuity: *discontinuity,
+            new_time_base: false,
         };
         c.access_unit(&au, &mut out);
     }
@@ -856,6 +857,7 @@ fn measured_rate_is_per_sequence() {
                 rap: RapKind::None,
                 random_access: None,
                 discontinuity: false,
+                new_time_base: false,
             };
             c.access_unit(&au, &mut out);
         }
@@ -1115,6 +1117,7 @@ fn pictures_before_the_first_sequence() {
             rap: RapKind::None,
             random_access: None,
             discontinuity: false,
+            new_time_base: false,
         };
         c.access_unit(&au, &mut Vec::new());
     };

@@ -25,6 +25,8 @@
 //! - jeux de paramètres vidéo ([`Store::put_param_sets`], [`Store::param_sets_at`],
 //!   [`Store::param_sets_for`], [`ParamSetRow`]) : une ligne par changement, jeux en vigueur à
 //!   une image ;
+//! - verdicts de la conformité vidéo ([`StoreSink::push_with`], [`Store::verdicts`],
+//!   [`Store::unjudged`]), par séquence, fait et règle, indépendants de la sourdine ;
 //! - événements des segments et du manifeste ([`Store::put_events`], [`Store::events`],
 //!   [`Store::event_count`], [`Store::events_at`], [`EventRow`], [`EventFilter`]) ;
 //! - [`TextRenderer`], [`StoredMessage`] : le moteur n'émet aucun texte, l'appelant le rend.
@@ -48,6 +50,7 @@ mod seg_cache;
 mod store;
 mod tr;
 mod units;
+mod verdicts;
 mod workspace;
 mod writer;
 
@@ -79,6 +82,7 @@ pub use tr::{
     TrSummaryRow,
 };
 pub use units::{MAX_UNIT_TICKS, PcrRow, TrackRow, Untimed};
+pub use verdicts::{UnjudgedRow, Verdict, VerdictRow};
 pub use workspace::{
     CleanupReport, DEFAULT_MAX_BYTES, Disk, TempWorkspace, WORK_DIR_ENV, Workspace, WorkspaceUsage,
     default_work_dir, free_disk_bytes, is_remote_fs_type, path_is_on_remote_fs,

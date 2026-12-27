@@ -99,6 +99,7 @@ fn read_with(c: &mut Checker, pics: &[Pic]) -> Vec<Finding> {
             rap: p.rap,
             random_access: p.rai,
             discontinuity: p.lost,
+            new_time_base: false,
         };
         c.access_unit(&au, &mut out);
     }

@@ -63,6 +63,7 @@ use crate::error::StoreError;
 use crate::runs::RunId;
 use crate::search;
 use crate::store::{Store, StoredMessage, TextRenderer};
+use crate::verdicts::{Unjudged, Verdict, VerdictBatch};
 
 /// Messages par lot envoyé à l'écrivain par [`StoreSink`].
 pub const MESSAGE_BATCH: usize = 1_024;
@@ -208,6 +209,8 @@ pub struct StoreSink {
     store: Arc<Store>,
     run: RunId,
     batch: Vec<Message>,
+    /// Verdicts du lot en cours.
+    verdicts: VerdictBatch,
 }
 
 impl std::fmt::Debug for StoreSink {
@@ -225,15 +228,50 @@ impl StoreSink {
             store,
             run,
             batch: Vec::with_capacity(MESSAGE_BATCH),
+            verdicts: VerdictBatch::default(),
         }
     }
 
     fn send(&mut self) -> Result<(), StoreError> {
-        if self.batch.is_empty() {
+        if self.batch.is_empty() && self.verdicts.is_empty() {
             return Ok(());
         }
         let batch = std::mem::replace(&mut self.batch, Vec::with_capacity(MESSAGE_BATCH));
-        self.store.put_messages(self.run, batch)
+        let verdicts = std::mem::take(&mut self.verdicts);
+        self.store.put_messages(self.run, batch, verdicts)
+    }
+
+    fn send_if_full(&mut self) {
+        let v = &self.verdicts;
+        let longest = self.batch.len().max(v.verdicts.len()).max(v.unjudged.len());
+        if longest >= MESSAGE_BATCH {
+            // Erreur gardée par le magasin (écrivain arrêté, base supprimée).
+            let _ = self.send();
+        }
+    }
+
+    /// Message `m` et le verdict qui le cite.
+    pub fn push_with(&mut self, m: Message, v: Verdict) {
+        self.verdicts.verdicts.push((Some(self.batch.len()), v));
+        self.batch.push(m);
+        self.send_if_full();
+    }
+
+    /// Verdict sans message : ajoute ses occurrences à celles de sa clé.
+    pub fn verdict(&mut self, v: Verdict) {
+        self.verdicts.verdicts.push((None, v));
+        self.send_if_full();
+    }
+
+    /// La règle `rule` n'a pas pu être jugée dans la séquence `seq` de la piste `track`.
+    pub fn unjudged(&mut self, track: u32, seq: u32, rule: &'static str, why: &'static str) {
+        self.verdicts.unjudged.push(Unjudged {
+            track,
+            seq,
+            rule,
+            why,
+        });
+        self.send_if_full();
     }
 
     /// Envoie le lot en cours et attend la validation de tout ce qui a été envoyé.
@@ -250,16 +288,14 @@ impl StoreSink {
     /// Abandonne le lot en cours sans l'envoyer (analyse remplacée : rien ne doit plus partir).
     pub fn discard(mut self) {
         self.batch.clear();
+        self.verdicts = VerdictBatch::default();
     }
 }
 
 impl MessageSink for StoreSink {
     fn push(&mut self, m: Message) {
         self.batch.push(m);
-        if self.batch.len() >= MESSAGE_BATCH {
-            // Erreur gardée par le magasin (écrivain arrêté, base supprimée).
-            let _ = self.send();
-        }
+        self.send_if_full();
     }
 }
 
@@ -269,7 +305,7 @@ impl Drop for StoreSink {
     }
 }
 
-fn severity_code(s: Severity) -> i64 {
+pub(crate) fn severity_code(s: Severity) -> i64 {
     match s {
         Severity::Error => 0,
         Severity::Warning => 1,
@@ -277,7 +313,7 @@ fn severity_code(s: Severity) -> i64 {
     }
 }
 
-fn severity_of(code: i64) -> Option<Severity> {
+pub(crate) fn severity_of(code: i64) -> Option<Severity> {
     Some(match code {
         0 => Severity::Error,
         1 => Severity::Warning,
@@ -554,13 +590,14 @@ impl ReportWriter {
     }
 
     /// Écrit les messages non mis en sourdine de l'analyse `run` ; rend le nombre de lignes
-    /// écrites.
+    /// écrites, et le `seq` de chaque message (`None` : en sourdine).
     pub(crate) fn insert(
         &mut self,
         tx: &Transaction<'_>,
         run: RunId,
         msgs: &[Message],
-    ) -> rusqlite::Result<u64> {
+    ) -> rusqlite::Result<(u64, Vec<Option<u64>>)> {
+        let mut seqs = Vec::with_capacity(msgs.len());
         let mut st = tx.prepare_cached(
             "INSERT INTO messages(seq, id, severity, family, sub_family, offset, pid, decode_idx,
              params, run, packet, program, arrival, cause_ind, cause_packet, arrival_source,
@@ -601,11 +638,13 @@ impl ReportWriter {
             let kept = self.muting.entry((run, m.id, m.pid, track)).or_insert(0);
             let mute = self.mute_after.load(Ordering::Relaxed);
             if mute != NO_MUTE && *kept >= u64::from(mute) {
+                seqs.push(None);
                 continue;
             }
             if track.is_some() {
                 let all = self.muting_tracks.entry((run, m.id)).or_insert(0);
                 if mute != NO_MUTE && *all >= u64::from(mute).saturating_mul(TRACK_MUTE_FACTOR) {
+                    seqs.push(None);
                     continue;
                 }
                 *all += 1;
@@ -613,6 +652,7 @@ impl ReportWriter {
             *kept += 1;
             let seq = self.next_seq;
             self.next_seq += 1;
+            seqs.push(Some(seq));
             k.stored += 1;
             k.first_seq.get_or_insert(seq);
             let rank = self.stored.entry(run).or_insert(0);
@@ -649,7 +689,7 @@ impl ReportWriter {
             }
             written += 1;
         }
-        Ok(written)
+        Ok((written, seqs))
     }
 
     /// Écrit les compteurs modifiés (avant la validation de la transaction).

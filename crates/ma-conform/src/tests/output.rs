@@ -45,6 +45,7 @@ fn run_at(codec: Codec, entries: &[In], declared: Option<u32>) -> Vec<Finding> {
             rap: RapKind::None,
             random_access: None,
             discontinuity: e.lost,
+            new_time_base: false,
         };
         c.access_unit(&au, &mut out);
     }
@@ -490,6 +491,7 @@ fn one_wrong_pts_counts_once() {
                 rap: RapKind::None,
                 random_access: None,
                 discontinuity: false,
+                new_time_base: false,
             };
             c.access_unit(&au, &mut out);
         }
@@ -535,6 +537,7 @@ fn run_given(codec: Codec, e: &[In], sets: &Au, again: Option<usize>) -> (Ids, N
             rap: RapKind::None,
             random_access: None,
             discontinuity: x.lost,
+            new_time_base: false,
         };
         c.access_unit(&au, &mut out);
     }

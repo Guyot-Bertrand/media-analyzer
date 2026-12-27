@@ -1052,6 +1052,15 @@ dash-essential-property = EssentialProperty déclaré : { $scheme }{ $value ->
     } ; un lecteur qui ne comprend pas ce schéma ignore l'élément qui le porte.
 
 # Conformité vidéo (ma-conform)
+vid-pass-au-skipped = Contrôle vidéo : { $count ->
+    [one] { $count } image n'a pas été contrôlée en entier, car elle est illisible ou trop grande (image { $first })
+   *[other] { $count } images n'ont pas été contrôlées en entier, car elles sont illisibles ou trop grandes (la première : image { $first })
+}.
+vid-pass-au-cut = Conformité vidéo : { $count ->
+    [one] { $count } image contient plus de { $limit } unités (image { $first }). Seules les { $limit } premières ont été contrôlées
+   *[other] { $count } images contiennent plus de { $limit } unités (la première : image { $first }). Seules les { $limit } premières de chacune ont été contrôlées
+}.
+vid-pass-sequences-cut = Conformité vidéo : les paramètres de la vidéo changent au moins { $limit } fois. Les images à partir de l'image { $first } n'ont pas été contrôlées.
 vid-order-aud = { $reason ->
     [repeat] Deuxième AUD dans la même access unit (unité n° { $rank })
     [inside] AUD (unité n° { $rank }) suivie d'une slice qui n'est pas la 1re de son image : soit l'AUD coupe cette image en deux, soit le début de l'image manque

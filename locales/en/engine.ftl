@@ -1052,6 +1052,15 @@ dash-essential-property = EssentialProperty declared: { $scheme }{ $value ->
     }; a player that does not understand this scheme ignores the element carrying it.
 
 # Video conformance (ma-conform)
+vid-pass-au-skipped = Video check: { $count ->
+    [one] { $count } picture was not fully checked because it is unreadable or too large (picture { $first })
+   *[other] { $count } pictures were not fully checked because they are unreadable or too large (the first one: picture { $first })
+}.
+vid-pass-au-cut = Video conformance: { $count ->
+    [one] { $count } picture contains more than { $limit } units (picture { $first }). Only the first { $limit } were checked
+   *[other] { $count } pictures contain more than { $limit } units (the first one: picture { $first }). Only the first { $limit } of each were checked
+}.
+vid-pass-sequences-cut = Video conformance: the video parameters change at least { $limit } times. Pictures from picture { $first } onwards were not checked.
 vid-order-aud = { $reason ->
     [repeat] Second AUD in the same access unit (unit no. { $rank })
     [inside] AUD (unit no. { $rank }) followed by a slice that is not the first of its picture: either the AUD splits this picture in two, or the start of the picture is missing

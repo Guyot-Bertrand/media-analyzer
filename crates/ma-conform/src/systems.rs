@@ -1,23 +1,24 @@
 //! Transport en TS (sous-famille `systems`), ISO/IEC 13818-1 (Rec. UIT-T H.222.0, 08/2023) : AUD de
 //! chaque access unit H.264 et HEVC, descripteur vidéo de la PMT contre le SPS.
 //!
-//! **Descripteur.** Il vaut pour tout le flux : une séquence peut avoir un niveau plus bas, ou un
+//! **Descripteur.** Il vaut pour tout le flux que décrit sa PMT : une séquence peut avoir un niveau plus bas, ou un
 //! profil inclus dans celui qu'il annonce (§2.6.65, §2.6.96, notes). Seul ce qui le **dépasse** est
 //! une faute. Un drapeau de contrainte à 0 dans le SPS ne dit rien (H.264 §7.4.2.1.1) : il n'est pas
 //! comparé.
 
-use ma_core::descriptors::{AvcDescriptor, HevcDescriptor, VideoDescriptors};
+use ma_core::descriptors::{AvcDescriptor, HevcDescriptor};
 use ma_core::facts::{FactId, PictureCoding, ProfileFact, VideoFacts};
 use ma_core::{Codec, Scan};
 
 use crate::log::{Detail, Sink, text};
 use crate::output::Entry;
 use crate::tables::{h264_limits, h265_limits};
-use crate::{TrackContext, Why, rule};
+use crate::{Declared, TrackContext, Why, rule};
 
 pub(crate) struct Systems {
     codec: Codec,
-    descriptors: VideoDescriptors,
+    /// Ceux de la séquence en cours.
+    pub descriptors: Declared,
     /// Une entrée a été lue.
     started: bool,
     /// 1re entrée du flux, sans AUD : la capture a pu en couper le début. Séquence et image.
@@ -30,7 +31,7 @@ impl Systems {
     pub fn new(ctx: &TrackContext<'_>) -> Systems {
         Systems {
             codec: ctx.codec,
-            descriptors: ctx.descriptors.copied().unwrap_or_default(),
+            descriptors: Declared::of(ctx),
             started: false,
             first: None,
             unsure: false,
@@ -38,18 +39,13 @@ impl Systems {
     }
 
     pub fn open(&mut self, f: &VideoFacts, sink: &mut Sink<'_>) {
-        match self.codec {
-            Codec::H264 => {
-                if let Some(d) = self.descriptors.avc {
-                    avc(d, f, sink);
-                }
-            }
-            Codec::Hevc => {
-                if let Some(d) = &self.descriptors.hevc {
-                    hevc(d, f, sink);
-                }
-            }
-            Codec::Mpeg2 => {}
+        let d = self.descriptors.get();
+        match (self.codec, d.avc, &d.hevc) {
+            (Codec::Mpeg2, ..) => {}
+            _ if self.descriptors.changed() => unknown(Why::PmtChanged, sink),
+            (Codec::H264, Some(d), _) => avc(d, f, sink),
+            (Codec::Hevc, _, Some(d)) => hevc(d, f, sink),
+            _ => unknown(Why::NoDescriptor, sink),
         }
     }
 

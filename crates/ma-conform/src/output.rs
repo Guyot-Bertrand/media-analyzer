@@ -115,7 +115,8 @@ pub(crate) fn elapsed(from: i64, to: i64) -> i64 {
     if d >= 1 << 32 { d - (1 << 33) } else { d }
 }
 
-/// Saut de la base de temps : le temps de décodage recule, ou avance de plus de [`JUMP`].
+/// Saut de la base de temps : annoncé, ou le temps de décodage recule, ou avance de plus de
+/// [`JUMP`].
 #[derive(Debug, Default)]
 pub(crate) struct TimeBase {
     /// Temps de la dernière image datée ; vrai : un DTS.
@@ -124,6 +125,10 @@ pub(crate) struct TimeBase {
 
 impl TimeBase {
     pub fn jumps(&mut self, au: &AuInput<'_>) -> bool {
+        if au.new_time_base {
+            self.last = au.dts.map(|t| (true, t)).or(au.pts.map(|t| (false, t)));
+            return true;
+        }
         let now = match (au.dts, au.pts) {
             (Some(t), _) => (true, t),
             (None, Some(t)) => (false, t),

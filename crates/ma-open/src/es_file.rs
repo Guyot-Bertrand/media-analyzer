@@ -1234,6 +1234,7 @@ impl ReadAt for Direct {
 /// `REVALIDATE_EVERY` lectures et après une lecture en échec, comme pour un TS : `Modified` est
 /// définitif, une troncature borne les AU servies ; ce constat ([`SourceHealth`]) est partagé
 /// par le fichier et ses sources. Elle garde la base vivante (voir la documentation du module).
+#[derive(Clone)]
 pub struct EsAuSource {
     /// Index, et par lui la base (`EsIndex::store`) : gardée tant que la source vit.
     index: Arc<EsIndex>,

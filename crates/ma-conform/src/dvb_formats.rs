@@ -5,7 +5,6 @@
 //! Tolérances : 704 × 576 et 704 × 480 (image active de 720) ; rapport d'image exact même par un autre
 //! SAR que celui du tableau ; 8 échantillons sur le 16:9 du HEVC ; 10 millionièmes sur la cadence.
 
-use ma_core::descriptors::VideoDescriptors;
 use ma_core::facts::{FactId, FactUnit, PictureCoding, VideoFacts};
 use ma_core::{Chroma, Codec, Ratio, Scan};
 
@@ -13,7 +12,7 @@ use crate::dvb::EDITION;
 use crate::log::{Detail, Sink, text, uint};
 use crate::systems::profile_name;
 use crate::tables::{h264_limits, h265_limits};
-use crate::{Why, profile, rule};
+use crate::{Declared, Why, profile, rule};
 
 type Size = (u32, u32);
 
@@ -739,7 +738,7 @@ fn clause(section: &str) -> String {
     format!("ETSI TS 101 154 {section}")
 }
 
-pub(crate) fn judge(f: &VideoFacts, d: &VideoDescriptors, sink: &mut Sink<'_>) {
+pub(crate) fn judge(f: &VideoFacts, declared: &Declared, sink: &mut Sink<'_>) {
     let codec = f.codec();
     signal(codec, f, sink);
     let sequence = sink.log.sequence();
@@ -755,6 +754,13 @@ pub(crate) fn judge(f: &VideoFacts, d: &VideoDescriptors, sink: &mut Sink<'_>) {
         }
         return;
     }
+    // Images fixes, sous-couches et HDR y sont annoncés : le tableau à suivre en dépend.
+    if declared.changed() && codec != Codec::Mpeg2 {
+        sink.log
+            .not_judged(sequence, &rule::DVB_FORMAT, Why::PmtChanged);
+        return;
+    }
+    let d = declared.get();
     let sets: Vec<Candidate> = match codec {
         Codec::H264 => {
             let still = d.avc.is_some_and(|d| d.still_present);

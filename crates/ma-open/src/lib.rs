@@ -33,6 +33,7 @@
 
 pub mod bmff;
 mod check;
+mod conform;
 mod es_file;
 mod messages;
 pub mod ott;
@@ -54,8 +55,9 @@ pub use bmff::{
     MAX_SEARCH_HITS, MAX_TIMELINE_BLOCKS, MapBlock, ROWS_BATCH, SEARCH_PAGE, SearchPage,
     TimelineAggregate, TimelineBlock, TimelineData,
 };
-pub use check::{CheckError, SyntaxAnalysis};
+pub use check::{CheckError, CheckOptions, CheckState, SyntaxAnalysis};
 pub use es_file::{ES_PTS_STEP, ES_RECORD_BYTES, ES_TRACK, EsAuInfo, EsAuSource, EsFile, EsIndex};
+pub use ma_conform::{Enabled, SubFamily};
 pub use ma_io::{PROBE_BYTES, Source};
 pub use ma_tr101290::Launch;
 pub use ma_ts::IndexError;

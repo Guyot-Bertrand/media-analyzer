@@ -36,6 +36,7 @@ use crate::schema;
 use crate::search;
 use crate::tr::{self, PcrInfoRow, TrBatch, TrStateRow, TrSummaryRow};
 use crate::units::{self, PcrRow, TrackRow, Untimed};
+use crate::verdicts::{self, UnjudgedRow, VerdictBatch, VerdictRow};
 use crate::workspace::Workspace;
 use crate::writer::{self, Cmd, MAX_BATCH_ROWS, Shared, WRITE_QUEUE, WriterStats};
 
@@ -693,7 +694,39 @@ impl Store {
         after: Option<u64>,
         limit: u32,
     ) -> Result<Vec<ParamSetRow>, StoreError> {
-        self.read(ReadLane::Query, |c| params::all(c, track, after, limit))
+        self.param_sets_all_on(ReadLane::Query, track, after, limit)
+    }
+
+    /// [`Store::param_sets_all`] sur la voie `lane`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn param_sets_all_on(
+        &self,
+        lane: ReadLane,
+        track: u32,
+        after: Option<u64>,
+        limit: u32,
+    ) -> Result<Vec<ParamSetRow>, StoreError> {
+        self.read(lane, |c| params::all(c, track, after, limit))
+    }
+
+    /// Verdicts de la conformité de la piste `track` dans l'analyse `run`, par séquence, fait et
+    /// règle ; ceux d'une analyse remplacée sont supprimés. Voie des requêtes.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn verdicts(&self, run: RunId, track: u32) -> Result<Vec<VerdictRow>, StoreError> {
+        self.read(ReadLane::Query, |c| verdicts::verdicts(c, run, track))
+    }
+
+    /// Règles que l'analyse `run` n'a pas pu juger sur la piste `track`, et pourquoi : sans verdict,
+    /// elles ne sont pas pour autant tenues. Voie des requêtes.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn unjudged(&self, run: RunId, track: u32) -> Result<Vec<UnjudgedRow>, StoreError> {
+        self.read(ReadLane::Query, |c| verdicts::unjudged(c, run, track))
     }
 
     /// Jeux de l'entrée `decode_idx` de la piste `track`, sur la voie `lane` (une lecture) :
@@ -1236,9 +1269,18 @@ impl Store {
         StoreSink::new(Arc::clone(self), run)
     }
 
-    /// Envoie un lot de messages de l'analyse `run` à l'écrivain.
-    pub(crate) fn put_messages(&self, run: RunId, msgs: Vec<Message>) -> Result<(), StoreError> {
-        self.send(Cmd::Messages { run, msgs })
+    /// Envoie un lot de messages de l'analyse `run`, et ses verdicts, à l'écrivain.
+    pub(crate) fn put_messages(
+        &self,
+        run: RunId,
+        msgs: Vec<Message>,
+        verdicts: VerdictBatch,
+    ) -> Result<(), StoreError> {
+        self.send(Cmd::Messages {
+            run,
+            msgs,
+            verdicts,
+        })
     }
 
     /// Commence une analyse du genre `kind` (réglages `config`, sérialisés par l'appelant ;
@@ -1855,8 +1897,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text("23".into()));
-        assert_eq!(schema::SCHEMA_VERSION, "23");
+        assert_eq!(version, Value::Text("24".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "24");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));
@@ -1903,7 +1945,9 @@ mod tests {
                 "tr_summary",
                 "track_segments",
                 "tracks",
-                "units"
+                "units",
+                "unjudged",
+                "verdicts"
             ]
         );
     }

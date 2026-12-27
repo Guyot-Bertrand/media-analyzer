@@ -163,7 +163,7 @@ fn aud_not_applicable_outside_ts() {
     }
 }
 
-fn avc_facts(profile: u8, flags: u8, level: u8) -> VideoFacts {
+pub fn avc_facts(profile: u8, flags: u8, level: u8) -> VideoFacts {
     let mut f = level::plain_facts(Codec::H264);
     f.profile = Some(ProfileFact {
         idc: profile,
@@ -193,7 +193,7 @@ fn hevc_facts(profile: u8, level: u8, high: bool) -> VideoFacts {
     f
 }
 
-fn avc_desc(profile_idc: u8, constraints: u8, level_idc: u8) -> VideoDescriptors {
+pub fn avc_desc(profile_idc: u8, constraints: u8, level_idc: u8) -> VideoDescriptors {
     VideoDescriptors {
         avc: Some(AvcDescriptor {
             profile_idc,
@@ -274,7 +274,9 @@ fn descriptor_level_mismatch() {
     for level in [40, 51] {
         assert_eq!(compare(&avc_desc(100, 0, level), &f), agree());
     }
-    assert_eq!(compare(&VideoDescriptors::default(), &f), agree());
+    // Rien à comparer : la règle n'est pas tenue pour autant.
+    let nothing = compare(&VideoDescriptors::default(), &f);
+    assert_eq!(nothing, (vec![], vec![Why::NoDescriptor]));
     // Niveau 1b : entre 1 et 1.1, écrit 11 et `constraint_set3_flag` en Main.
     let low = avc_facts(77, 0x50, 11);
     let got = compare(&avc_desc(77, 0x40, 10), &low);
