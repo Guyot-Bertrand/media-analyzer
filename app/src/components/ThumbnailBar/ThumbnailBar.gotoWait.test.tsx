@@ -157,6 +157,22 @@ describe("goto beyond the indexed part", () => {
     await waitFor(() => expect(currentPres(store)).toBe(80));
   });
 
+  // Même règle après une attente (bien plus longue qu'une réponse) : l'image enfin indexée devient
+  // courante sans effacer la valeur suivante en cours de saisie ni quitter le champ.
+  test("landing after the wait keeps the next value being typed and its focus", async () => {
+    covers("PERF.OPEN.01", "NAV.GOTO.01");
+    const { store, progress } = growingIndex(100);
+    const input = screen.getByTestId("goto-input");
+    act(() => input.focus());
+    goto("40");
+    await waitFor(() => expect(pending()).not.toBeNull());
+    fireEvent.change(input, { target: { value: "7" } });
+    progress(100);
+    await waitFor(() => expect(currentPres(store)).toBe(40));
+    expect(input).toHaveValue("7");
+    expect(input).toHaveFocus();
+  });
+
   // Tâche 0b de M8c : la fermeture du fichier n'est pas un autre geste de navigation, l'attente
   // finit avec sa cause (« L'indexation s'est arrêtée… ») au lieu de disparaître sans message.
   test("closing the file removes the indicator without jumping, with a notice", async () => {

@@ -54,12 +54,13 @@ test("hardware decoding off shows software mode with correct frames", async ({ a
   await expect(page.getByTestId("video-mode")).toHaveAttribute("data-mode", "software");
   await expect(page.getByTestId("status-decode")).toHaveAttribute("data-mode", "software");
   // Images correctes : le numéro incrusté de l'image dessinée est celui de l'image demandée.
+  // L'image 0 est déjà courante : la saisie de 137 peut précéder la réponse du saut à 0 (elle doit
+  // alors être gardée : `a goto reply keeps the next value being typed and its focus`).
   for (const pres of [0, 137, 1, 249, 76]) {
     await page.getByTestId("goto-input").fill(String(pres));
     await page.getByTestId("goto-input").press("Enter");
     await expect(page.getByTestId("video-info")).toContainText(`Prés. ${pres}`);
-    // Diagnostic (Tâche 17c : une fois, image restée à 0 pendant 5 s après « Aller à » 137, non
-    // reproduit) : à l'échec, l'image que la vue dit montrer, les numéros lus et une capture.
+    // À l'échec : l'image que la vue dit montrer, les numéros lus et une capture.
     const seen: (number | null)[] = [];
     try {
       await expect
