@@ -193,18 +193,18 @@ syn-cropped-size = image recadrée : { NUMBER($width, useGrouping: 0) } × { NU
 
 # Syntaxe vidéo : champs énumérés (ma-bits)
 syn-pic-struct-frame = image progressive
-syn-pic-struct-top = champ supérieur
-syn-pic-struct-bottom = champ inférieur
-syn-pic-struct-top-bottom = champ supérieur puis inférieur
-syn-pic-struct-bottom-top = champ inférieur puis supérieur
-syn-pic-struct-top-bottom-top = supérieur, inférieur, supérieur répété
-syn-pic-struct-bottom-top-bottom = inférieur, supérieur, inférieur répété
+syn-pic-struct-top = trame supérieure
+syn-pic-struct-bottom = trame inférieure
+syn-pic-struct-top-bottom = trame supérieure puis inférieure
+syn-pic-struct-bottom-top = trame inférieure puis supérieure
+syn-pic-struct-top-bottom-top = trames supérieure, inférieure, supérieure répétée
+syn-pic-struct-bottom-top-bottom = trames inférieure, supérieure, inférieure répétée
 syn-pic-struct-doubling = image doublée
 syn-pic-struct-tripling = image triplée
-syn-pic-struct-top-prev-bottom = champ supérieur apparié au champ inférieur précédent
-syn-pic-struct-bottom-prev-top = champ inférieur apparié au champ supérieur précédent
-syn-pic-struct-top-next-bottom = champ supérieur apparié au champ inférieur suivant
-syn-pic-struct-bottom-next-top = champ inférieur apparié au champ supérieur suivant
+syn-pic-struct-top-prev-bottom = trame supérieure appariée à la trame inférieure précédente
+syn-pic-struct-bottom-prev-top = trame inférieure appariée à la trame supérieure précédente
+syn-pic-struct-top-next-bottom = trame supérieure appariée à la trame inférieure suivante
+syn-pic-struct-bottom-next-top = trame inférieure appariée à la trame supérieure suivante
 syn-afd-box-16-9-top = bandes, image 16:9 en haut
 syn-afd-box-14-9-top = bandes, image 14:9 en haut
 syn-afd-box-wider-16-9 = bandes, image plus large que 16:9, centrée
@@ -291,7 +291,7 @@ syn-hevc-pps-id = PPS : pps_pic_parameter_set_id { $value } hors de la plage 
 syn-hevc-pps-sps-missing = Segment de slice : le PPS qu'il active cite le SPS { $value }, absent ou hors plage ({ $clause }).
 syn-hevc-pps-ref-idx = PPS : nombre d'images de référence par défaut (moins 1) { $value } au-delà de 14 ({ $clause }).
 syn-hevc-pps-qp = PPS : QP initial ou décalage de QP de chrominance { $value } hors plage ({ $clause }).
-syn-hevc-pps-tiles = PPS : découpage en tiles plus grand que l'image (valeur { $value }, { $clause }).
+syn-hevc-pps-tiles = PPS : découpage en tuiles plus grand que l'image (valeur { $value }, { $clause }).
 syn-hevc-pps-parallel-merge = PPS : log2_parallel_merge_level_minus2 { $value } au-delà de la taille de CTB ({ $clause }).
 syn-hevc-pps-chroma-qp-list = PPS : chroma_qp_offset_list_len_minus1 { $value } au-delà de 5 ({ $clause }).
 syn-hevc-slice-pps-missing = Segment de slice : le PPS { $value } qu'il cite est absent ({ $clause }).
@@ -326,8 +326,8 @@ syn-mpeg2-time-code = GOP : time_code hors plage (valeur { $value }, { $clause
 syn-mpeg2-seq-changed = En-tête de séquence différent du précédent sans sequence_end_code entre les deux (nouvelle valeur { $value }, { $clause }).
 
 # Syntaxe vidéo : interprétations MPEG-2 (ma-mpeg2v)
-syn-mpeg2-top-field = champ du haut
-syn-mpeg2-bottom-field = champ du bas
+syn-mpeg2-top-field = trame supérieure
+syn-mpeg2-bottom-field = trame inférieure
 syn-mpeg2-frame-picture = image entière
 
 # Erreurs de l'API du moteur (ma-engine)
@@ -344,7 +344,7 @@ api-unknown-job = Tâche inconnue ou déjà oubliée.
 api-invalid-request = Requête invalide : champ « { $field } » incorrect.
 api-cancelled = Tâche annulée.
 api-io-truncated = Le fichier a été tronqué pendant la lecture.
-api-io-modified = Le fichier a été modifié pendant la lecture.
+api-io-modified = Le fichier a changé depuis son ouverture (enregistrement en cours, ou fichier réécrit). Rouvrez-le pour l'analyser.
 api-io-discarded = Les données de travail du fichier ont été supprimées (fichier fermé).
 api-io-not-found = Fichier ou dossier introuvable.
 api-io-access-denied = Accès refusé : droits insuffisants sur le fichier ou son dossier.
@@ -535,7 +535,7 @@ export-view-key-nal-unit-name = Nom du type de NAL
 export-view-key-structure = Structure
 export-view-key-scan = Balayage
 export-view-key-slices = Slices
-export-view-key-tiles = Tiles
+export-view-key-tiles = Tuiles
 export-view-key-param-sets = Jeux de paramètres présents
 export-view-key-timecode = Code temporel
 export-view-key-profile = Profil
@@ -1071,18 +1071,18 @@ dash-essential-property = EssentialProperty déclaré : { $scheme }{ $value ->
 
 # Conformité vidéo (ma-conform)
 vid-pass-au-skipped = Contrôle vidéo : { $count ->
-    [one] { $count } image n'a pas été contrôlée en entier, car elle est illisible ou trop grande (image { $first })
-   *[other] { $count } images n'ont pas été contrôlées en entier, car elles sont illisibles ou trop grandes (la première : image { $first })
+    [one] { $count } image n'a pas été contrôlée en entier, car elle est illisible ou trop grande (image { $first }, ordre de décodage, à partir de 0)
+   *[other] { $count } images n'ont pas été contrôlées en entier, car elles sont illisibles ou trop grandes (la première : image { $first }, ordre de décodage, à partir de 0)
 }.
-vid-pass-au-cut = Conformité vidéo : { $count ->
-    [one] { $count } image contient plus de { $limit } unités (image { $first }). Seules les { $limit } premières ont été contrôlées
-   *[other] { $count } images contiennent plus de { $limit } unités (la première : image { $first }). Seules les { $limit } premières de chacune ont été contrôlées
+vid-pass-au-cut = Contrôle vidéo : { $count ->
+    [one] { $count } image contient plus de { $limit } unités (image { $first }, ordre de décodage, à partir de 0). Seules les { $limit } premières ont été contrôlées
+   *[other] { $count } images contiennent plus de { $limit } unités (la première : image { $first }, ordre de décodage, à partir de 0). Seules les { $limit } premières de chacune ont été contrôlées
 }.
-vid-pass-sequences-cut = Conformité vidéo : les paramètres de la vidéo changent au moins { $limit } fois. Les images à partir de l'image { $first } n'ont pas été contrôlées.
+vid-pass-sequences-cut = Contrôle vidéo : les paramètres de la vidéo changent au moins { $limit } fois. Les images à partir de l'image { $first } (ordre de décodage, à partir de 0) n'ont pas été contrôlées.
 vid-pass-encrypted = Contrôle vidéo : la piste { $track } est chiffrée. Ses images ne sont ni lues ni contrôlées.
 vid-pass-segments-unreachable = Contrôle vidéo incomplet : { $count ->
-    [one] { $count } image (image { $first }) n'a pas été contrôlée
-   *[other] { $count } images (la première : image { $first }) n'ont pas été contrôlées
+    [one] { $count } image (image { $first }, ordre de décodage, à partir de 0) n'a pas été contrôlée
+   *[other] { $count } images (la première : image { $first }, ordre de décodage, à partir de 0) n'ont pas été contrôlées
 }, car { $segments ->
     [one] le segment { $number } ne peut plus être téléchargé
    *[other] { $segments } segments ne peuvent plus être téléchargés (le premier : segment { $number })
@@ -1148,7 +1148,7 @@ vid-profile-tool = Profil { $profile } : { $tool ->
     [several_pictures] plus d'une image, alors que le flux doit n'en contenir qu'une
     [tiles_and_wavefronts] tuiles et traitement en vagues (WPP) activés ensemble, combinaison interdite
     [tile_width] colonne de tuiles large de { $value } échantillons, sous le minimum de { $limit }
-    [tile_height] ligne de tuiles haute de { $value } échantillons, sous le minimum de { $limit }
+    [tile_height] rangée de tuiles haute de { $value } échantillons, sous le minimum de { $limit }
     [chroma_qp_offset_list] liste de décalages de QP de chrominance (chroma_qp_offset_list_enabled_flag = 1), interdite
     [field_pictures] trames codées séparément (field_seq_flag = 1)
     [b_pictures] images B, interdites
@@ -1189,7 +1189,7 @@ vid-profile-constraint = { $tool ->
         [several_pictures] plus d'une image, alors que le flux doit n'en contenir qu'une
         [tiles_and_wavefronts] tuiles et traitement en vagues (WPP) activés ensemble, combinaison interdite
         [tile_width] colonne de tuiles large de { $value } échantillons, sous le minimum de { $limit }
-        [tile_height] ligne de tuiles haute de { $value } échantillons, sous le minimum de { $limit }
+        [tile_height] rangée de tuiles haute de { $value } échantillons, sous le minimum de { $limit }
         [chroma_qp_offset_list] liste de décalages de QP de chrominance (chroma_qp_offset_list_enabled_flag = 1), interdite
         [field_pictures] trames codées séparément (field_seq_flag = 1)
        *[other] outil interdit { $tool }
@@ -1202,7 +1202,7 @@ vid-profile-unjudged = { $reason ->
     [level] Niveau 8.5 déclaré (profil { $profile }) : la norme n'y fixe aucune limite. Taille, débit et tampon ne sont pas vérifiés
     [dvb] { $profile } : format de diffusion que le contrôle DVB ne couvre pas encore. Taille, cadence, niveau et couleur ne sont pas vérifiés pour DVB
     [mpeg1] Flux MPEG-1 (aucune sequence_extension) : sans profil ni niveau MPEG-2, sa conformité n'est pas vérifiée
-    [level_unknown] { $profile } : la norme ne définit pas ce niveau pour ce profil. Taille, cadence, débit et buffer ne sont pas vérifiés
+    [level_unknown] { $profile } : la norme ne définit pas ce niveau pour ce profil. Taille, cadence, débit et tampon ne sont pas vérifiés
    *[unknown] { $profile } : valeur réservée ou inconnue. Aucun outil ni aucune limite n'est vérifié
 }.
 vid-level-size = Niveau { $level } : { $size ->
@@ -1225,8 +1225,8 @@ vid-level-rate = Niveau { $level } : { $source ->
 } ({ $clause }).
 vid-level-dpb = Niveau { $level } : { $field ->
     [max_num_ref_frames] { $value } images de référence déclarées ({ $field })
-    [sps_max_dec_pic_buffering_minus1] buffer d'images décodées (DPB) de { $value } images, déclaré par { $field } + 1
-   *[max_dec_frame_buffering] buffer d'images décodées (DPB) de { $value } images, déclaré par { $field }
+    [sps_max_dec_pic_buffering_minus1] tampon d'images décodées (DPB) de { $value } images, déclaré par { $field } + 1
+   *[max_dec_frame_buffering] tampon d'images décodées (DPB) de { $value } images, déclaré par { $field }
 }, au-delà de { $limit } pour cette taille d'image ({ $clause }).
 vid-level-hrd-rate = Débit déclaré ({ $hrd ->
     [VBV] bit_rate
@@ -1241,7 +1241,7 @@ vid-level-hrd-rate = Débit déclaré ({ $hrd ->
     [VBV] { "" }
    *[other] { " " }en profil { $profile }
 } ({ $clause }).
-vid-level-hrd-cpb = Taille de buffer déclarée ({ $hrd ->
+vid-level-hrd-cpb = Taille de tampon déclarée ({ $hrd ->
     [VBV] VBV
    *[other] CPB, HRD { $hrd }
 }) de { $value } bits, au-delà de { $limit } bits, maximum { $hrd ->
@@ -1273,7 +1273,7 @@ vid-level-measured-rate = Débit mesuré de { $value } bit/s sur une seconde, to
 }. Cette seconde finit { $clock ->
     [rate] à { $ms } ms du début de la séquence, d'après la cadence déclarée (flux sans horodatage)
    *[dts] au DTS { $ms } ms
-}. C'est une mesure, pas le débit déclaré : le buffer du décodeur peut absorber une pointe, elle ne prouve pas à elle seule un écart à la norme ({ $clause }).
+}. C'est une mesure, pas le débit déclaré : le tampon du décodeur peut absorber une pointe, elle ne prouve pas à elle seule un écart à la norme ({ $clause }).
 vid-output-idr-poc = Image IDR de POC { $poc } : le POC d'une IDR doit être 0, l'ordre d'affichage repart d'elle ({ $clause }).
 vid-output-duplicate-poc = POC { $poc } déjà porté par l'image { $other } (ordre de décodage, à partir de 0) de la même séquence : l'ordre d'affichage des deux images est indéterminé ({ $clause }).
 vid-output-reorder = { $value ->
@@ -1325,17 +1325,17 @@ vid-sys-descriptor = Descripteur vidéo de la PMT, { $field ->
    *[other] { $field } = { $declared }, mais la vidéo déclare { $found }
 }. Un récepteur qui se fie à la PMT peut accepter une vidéo qu'il ne sait pas décoder, ou mal l'afficher ({ $clause }).
 vid-dvb-rap-interval = { $reason ->
-    [between] { $ms } ms entre deux points d'accès (depuis l'image { $other })
-    [start] { $ms } ms avant le premier point d'accès (depuis l'image { $other })
-    [end] { $ms } ms sans nouveau point d'accès (depuis l'image { $other })
-   *[none] Aucun point d'accès en { $ms } ms (depuis l'image { $other })
+    [between] { $ms } ms entre deux points d'accès (depuis l'image { $other }, ordre de décodage, à partir de 0)
+    [start] { $ms } ms avant le premier point d'accès (depuis l'image { $other }, ordre de décodage, à partir de 0)
+    [end] { $ms } ms sans nouveau point d'accès (depuis l'image { $other }, ordre de décodage, à partir de 0)
+   *[none] Aucun point d'accès en { $ms } ms (depuis l'image { $other }, ordre de décodage, à partir de 0)
 } : DVB en exige un toutes les { $limit } ms au plus. Un récepteur qui change de chaîne attend jusque-là sa première image ({ $clause }, { $edition }).
 vid-dvb-rap-mean = Points d'accès espacés de { $ms } ms en moyenne (sur { $intervals } intervalles) : DVB recommande { $limit } ms au plus, pour un changement de chaîne rapide ({ $clause }, { $edition }).
 vid-dvb-mpeg2-rap = { $reason ->
-    [between] { $ms } ms entre deux en-têtes de séquence suivis d'une image I (depuis l'image { $other })
-    [start] { $ms } ms avant le premier en-tête de séquence suivi d'une image I (depuis l'image { $other })
-    [end] { $ms } ms sans nouvel en-tête de séquence suivi d'une image I (depuis l'image { $other })
-   *[none] Aucun en-tête de séquence suivi d'une image I en { $ms } ms (depuis l'image { $other })
+    [between] { $ms } ms entre deux en-têtes de séquence suivis d'une image I (depuis l'image { $other }, ordre de décodage, à partir de 0)
+    [start] { $ms } ms avant le premier en-tête de séquence suivi d'une image I (depuis l'image { $other }, ordre de décodage, à partir de 0)
+    [end] { $ms } ms sans nouvel en-tête de séquence suivi d'une image I (depuis l'image { $other }, ordre de décodage, à partir de 0)
+   *[none] Aucun en-tête de séquence suivi d'une image I en { $ms } ms (depuis l'image { $other }, ordre de décodage, à partir de 0)
 } : DVB en recommande un toutes les { $limit } ms au moins, pour un changement de chaîne rapide ({ $clause }, { $edition }).
 vid-dvb-rap-indicator = Point d'accès dont le paquet TS a random_access_indicator = 0 : DVB { $codec ->
     [mpeg2] recommande
@@ -1379,5 +1379,5 @@ vid-dvb-chroma-loc = { $reason ->
         [none] {""}
        *[other] {" "}(type { $advised } conseillé)
     }
-   *[type] Position de la chroma de type { $top } (trame du haut) et { $bottom } (trame du bas) : DVB recommande le type { $advised }
+   *[type] Position de la chroma de type { $top } (trame supérieure) et { $bottom } (trame inférieure) : DVB recommande le type { $advised }
 }. Le récepteur peut décaler légèrement les couleurs ({ $clause }, { $edition }).

@@ -19,7 +19,6 @@ same_text = [
     "data-poc",
     "data-pts",
     "data-pts-delta",
-    "data-slices",
     "data-stat-inter",
     "data-stat-intra",
     "data-track-scte35",
@@ -44,7 +43,6 @@ same_text = [
     "tree-rendition-lang",
     "video-mode-hardware",
     "video-slices",
-    "video-tiles",
     "video-where-ctb",
     "video-where-slice",
     "video-where-tile",
@@ -61,7 +59,6 @@ same_text = [
     "export-view-col-stream-type",
     "export-view-key-slices",
     "export-view-key-tier",
-    "export-view-key-tiles",
 
     # Noms de langue : chacun s'écrit dans sa propre langue, dans les deux catalogues.
     "lang-en",

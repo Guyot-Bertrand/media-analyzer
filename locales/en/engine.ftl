@@ -344,7 +344,7 @@ api-unknown-job = Unknown or already forgotten job.
 api-invalid-request = Invalid request: field “{ $field }” is incorrect.
 api-cancelled = Job cancelled.
 api-io-truncated = The file was truncated while being read.
-api-io-modified = The file was modified while being read.
+api-io-modified = The file has changed since it was opened (still being recorded, or written again). Open it again to analyse it.
 api-io-discarded = The file's working data has been deleted (file closed).
 api-io-not-found = File or folder not found.
 api-io-access-denied = Access denied: insufficient permissions on the file or its folder.
@@ -1071,18 +1071,18 @@ dash-essential-property = EssentialProperty declared: { $scheme }{ $value ->
 
 # Video conformance (ma-conform)
 vid-pass-au-skipped = Video check: { $count ->
-    [one] { $count } picture was not fully checked because it is unreadable or too large (picture { $first })
-   *[other] { $count } pictures were not fully checked because they are unreadable or too large (the first one: picture { $first })
+    [one] { $count } picture was not fully checked because it is unreadable or too large (picture { $first }, decoding order, from 0)
+   *[other] { $count } pictures were not fully checked because they are unreadable or too large (the first one: picture { $first }, decoding order, from 0)
 }.
-vid-pass-au-cut = Video conformance: { $count ->
-    [one] { $count } picture contains more than { $limit } units (picture { $first }). Only the first { $limit } were checked
-   *[other] { $count } pictures contain more than { $limit } units (the first one: picture { $first }). Only the first { $limit } of each were checked
+vid-pass-au-cut = Video check: { $count ->
+    [one] { $count } picture contains more than { $limit } units (picture { $first }, decoding order, from 0). Only the first { $limit } were checked
+   *[other] { $count } pictures contain more than { $limit } units (the first one: picture { $first }, decoding order, from 0). Only the first { $limit } of each were checked
 }.
-vid-pass-sequences-cut = Video conformance: the video parameters change at least { $limit } times. Pictures from picture { $first } onwards were not checked.
+vid-pass-sequences-cut = Video check: the video parameters change at least { $limit } times. Pictures from picture { $first } (decoding order, from 0) onwards were not checked.
 vid-pass-encrypted = Video check: track { $track } is encrypted. Its pictures are neither read nor checked.
 vid-pass-segments-unreachable = Video check incomplete: { $count ->
-    [one] { $count } picture (picture { $first }) was not checked
-   *[other] { $count } pictures (the first one: picture { $first }) were not checked
+    [one] { $count } picture (picture { $first }, decoding order, from 0) was not checked
+   *[other] { $count } pictures (the first one: picture { $first }, decoding order, from 0) were not checked
 } because { $segments ->
     [one] segment { $number } can no longer be downloaded
    *[other] { $segments } segments can no longer be downloaded (the first one: segment { $number })
@@ -1313,17 +1313,17 @@ vid-sys-descriptor = Video descriptor of the PMT, { $field ->
    *[other] { $field } = { $declared }, but the video declares { $found }
 }. A receiver that relies on the PMT may accept a video it cannot decode, or display it wrongly ({ $clause }).
 vid-dvb-rap-interval = { $reason ->
-    [between] { $ms } ms between two access points (since picture { $other })
-    [start] { $ms } ms before the first access point (since picture { $other })
-    [end] { $ms } ms without a new access point (since picture { $other })
-   *[none] No access point in { $ms } ms (since picture { $other })
+    [between] { $ms } ms between two access points (since picture { $other }, decoding order, from 0)
+    [start] { $ms } ms before the first access point (since picture { $other }, decoding order, from 0)
+    [end] { $ms } ms without a new access point (since picture { $other }, decoding order, from 0)
+   *[none] No access point in { $ms } ms (since picture { $other }, decoding order, from 0)
 }: DVB requires one at least every { $limit } ms. A receiver that changes channel waits that long for its first picture ({ $clause }, { $edition }).
 vid-dvb-rap-mean = Access points { $ms } ms apart on average (over { $intervals } intervals): DVB recommends { $limit } ms at most, for fast channel changes ({ $clause }, { $edition }).
 vid-dvb-mpeg2-rap = { $reason ->
-    [between] { $ms } ms between two sequence headers followed by an I picture (since picture { $other })
-    [start] { $ms } ms before the first sequence header followed by an I picture (since picture { $other })
-    [end] { $ms } ms without a new sequence header followed by an I picture (since picture { $other })
-   *[none] No sequence header followed by an I picture in { $ms } ms (since picture { $other })
+    [between] { $ms } ms between two sequence headers followed by an I picture (since picture { $other }, decoding order, from 0)
+    [start] { $ms } ms before the first sequence header followed by an I picture (since picture { $other }, decoding order, from 0)
+    [end] { $ms } ms without a new sequence header followed by an I picture (since picture { $other }, decoding order, from 0)
+   *[none] No sequence header followed by an I picture in { $ms } ms (since picture { $other }, decoding order, from 0)
 }: DVB recommends one at least every { $limit } ms, for fast channel changes ({ $clause }, { $edition }).
 vid-dvb-rap-indicator = Access point whose TS packet has random_access_indicator = 0: DVB { $codec ->
     [mpeg2] recommends

@@ -103,7 +103,7 @@ test("analyses on demand are proposed after indexing with the reason of the engi
   const banner = page.getByTestId("analysis-banner");
   await expect(banner).toBeVisible({ timeout: 60_000 });
   expect(plain(await banner.textContent())).toContain("Analyses lancées à la demande (réglages)");
-  expect(plain(await banner.textContent())).toContain("À lancer : TR 101 290, débits, syntaxe");
+  expect(plain(await banner.textContent())).toContain("À lancer : TR 101 290, débits, syntaxe et conformité vidéo");
   await transportTab(page);
   await expect(page.getByTestId("tr-state")).toHaveAttribute("data-run", "none");
   await expect(page.getByTestId("tr-run")).toBeVisible();

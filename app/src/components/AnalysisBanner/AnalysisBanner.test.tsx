@@ -56,7 +56,7 @@ describe("analysis banner", () => {
     const banner = await screen.findByTestId("analysis-banner");
     // Raison dite d'après les réglages (décodage matériel désactivé), jamais déduite.
     expect(plain(banner.textContent)).toContain("Décodage matériel désactivé");
-    expect(plain(banner.textContent)).toContain("À lancer : TR 101 290, débits, syntaxe");
+    expect(plain(banner.textContent)).toContain("À lancer : TR 101 290, débits, syntaxe et conformité vidéo");
     // Jamais de lancement implicite.
     await waitFor(() => expect(transport.calls.some((c) => c.method === "analyses")).toBe(true));
     expect(startCalls(transport)).toEqual([]);
@@ -88,7 +88,7 @@ describe("analysis banner", () => {
     // Page rechargée : l'événement est passé, `analyses` suffit à retrouver la proposition.
     setup(["tr101290"]);
     const banner = await screen.findByTestId("analysis-banner");
-    expect(plain(banner.textContent)).toContain("À lancer : débits, syntaxe");
+    expect(plain(banner.textContent)).toContain("À lancer : débits, syntaxe et conformité vidéo");
   });
 
   test("an unreadable analysis state proposes nothing and says so", async () => {
@@ -118,7 +118,7 @@ describe("analysis banner", () => {
   test("a pass just launched from a view disables launch until the analyses are read again", async () => {
     const { transport } = setup();
     const banner = await screen.findByTestId("analysis-banner");
-    expect(plain(banner.textContent)).toContain("À lancer : TR 101 290, débits, syntaxe");
+    expect(plain(banner.textContent)).toContain("À lancer : TR 101 290, débits, syntaxe et conformité vidéo");
     expect(screen.getByTestId("analysis-launch")).toBeEnabled();
     // Passe transport lancée depuis la vue : relecture en attente, « Lancer » inactif.
     let answer: (() => void) | null = null;
@@ -228,7 +228,7 @@ describe("analysis status line (Ruling 41)", () => {
       decode: "software",
     });
     const line = await screen.findByTestId("analysis-status");
-    expect(plain(line.textContent)).toBe("Analyses terminées : TR 101 290, débits, syntaxe · lancées d’office (réglages)");
+    expect(plain(line.textContent)).toBe("Analyses terminées : TR 101 290, débits, syntaxe et conformité vidéo · lancées d’office (réglages)");
   });
 
   test("interrupted analyses are said as such", async () => {

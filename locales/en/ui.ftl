@@ -53,7 +53,7 @@ err-unknown-download = The engine no longer tracks this download: it was restart
 err-invalid-request = Request rejected: field “{ $field }” is incorrect.
 err-cancelled = Operation cancelled.
 err-io-truncated = The file was truncated while being read.
-err-io-modified = The file was modified while being read.
+err-io-modified = The file has changed since it was opened (still being recorded, or written again). Open it again to analyse it.
 err-io-discarded = The file's working data has been deleted (file closed).
 err-io-not-found = File or folder not found.
 err-io-access-denied = Access denied: insufficient permissions on the file or its folder.
@@ -1181,7 +1181,7 @@ analysis-reread-tip = Read the state of the file analyses again
 analysis-banner-kinds = To run: { $kinds }
 analysis-kind-tr101290 = TR 101 290
 analysis-kind-bitrate = bitrates
-analysis-kind-syntax = syntax
+analysis-kind-syntax = syntax and video conformance
 analysis-list-separator = { ", " }
 analysis-launch = Run
 analysis-launch-tip = Run these analyses now, in the background
@@ -2880,12 +2880,12 @@ sheet-sequence-previous = Previous sequence
 sheet-sequence-next = Next sequence
 sheet-sequence-tip = Run of pictures coded with the same parameters; the sheet follows the current picture
 sheet-sequence-truncated-tip = The stream has more sequences: only the first ones are listed
-sheet-sequence-range = pictures { $first } – { $last }
+sheet-sequence-range = pictures { $first } – { $last } (decoding order)
 sheet-dvb-off = DVB: off
 sheet-dvb-on = DVB: on
 sheet-dvb-tip = DVB rules (ETSI TS 101 154): judged or not by this check, otherwise as set in the settings. No effect outside a TS
 sheet-summary = Report messages
-sheet-summary-tip = Messages of the Video family of the report, over the whole video, then rows still pending in this sequence
+sheet-summary-tip = Conformance messages of the report (standards only), over the whole video, then rows still pending in this sequence
 sheet-errors = { $n ->
     [one] error
    *[other] errors
@@ -3257,3 +3257,21 @@ sheet-running-stale-off = Settings changed since it started: { $off }, turned of
 sheet-running-stale-both = Settings changed since it started: { $on }, turned on since, are not judged by it; { $off }, turned off since, still count in the verdicts and the report.
 tree-check-reading = check done, result being read
 tree-check-other = check done, result given when the video is selected
+sheet-gaps = { $n ->
+    [one] { $n } rule not judged
+   *[other] { $n } rules not judged
+} ({ $why })
+sheet-gaps-some = video not judged in full ({ $why })
+sheet-raw-container = declared by the container
+sheet-reopen = Open the file again
+sheet-reopen-tip = Opens the file again and indexes it: its analyses start over
+sheet-note-before = Picture received before the first parameters: sheet of the sequence that follows.
+report-check-others = { $done ->
+    [one] { $done } video of { $total } checked.
+   *[other] { $done } videos of { $total } checked.
+}
+report-check-others-cancelled = { $done ->
+    [one] Check interrupted: { $done } video of { $total } checked.
+   *[other] Check interrupted: { $done } videos of { $total } checked.
+}
+report-empty-gaps = Not everything was judged: { $gaps }.

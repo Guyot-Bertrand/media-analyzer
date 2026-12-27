@@ -53,7 +53,7 @@ err-unknown-download = Le moteur ne suit plus ce téléchargement : il a été 
 err-invalid-request = Requête refusée : champ « { $field } » incorrect.
 err-cancelled = Opération annulée.
 err-io-truncated = Le fichier a été tronqué pendant la lecture.
-err-io-modified = Le fichier a été modifié pendant la lecture.
+err-io-modified = Le fichier a changé depuis son ouverture (enregistrement en cours, ou fichier réécrit). Rouvrez-le pour l'analyser.
 err-io-discarded = Les données de travail du fichier ont été supprimées (fichier fermé).
 err-io-not-found = Fichier ou dossier introuvable.
 err-io-access-denied = Accès refusé : droits insuffisants sur le fichier ou son dossier.
@@ -242,9 +242,9 @@ video-v-tip = Afficher la chrominance V / Cr
 video-grids = Grilles
 video-slices = Slices
 video-slices-tip = Grille des slices issue du parsing des en-têtes de slice
-video-tiles = Tiles
-video-tiles-tip = Grille des tiles HEVC ({ $cols } colonnes × { $rows } lignes)
-video-tiles-none-tip = Grille des tiles HEVC : pas de tiles dans cette image
+video-tiles = Tuiles
+video-tiles-tip = Grille des tuiles HEVC ({ $cols } colonnes × { $rows } lignes)
+video-tiles-none-tip = Grille des tuiles HEVC : une seule tuile dans cette image
 video-overlays = Surimpressions
 video-soon = bientôt
 video-ovl-block = Type de bloc
@@ -472,8 +472,8 @@ data-scan-value = { $scan ->
     [interlaced] Entrelacé
    *[other] Inconnu
 }
-data-slices = Slices · tiles
-data-slices-tip = Nombre de slices de l’image et grille de tiles (colonnes × lignes, HEVC)
+data-slices = Slices · tuiles
+data-slices-tip = Nombre de slices de l’image et grille de tuiles (colonnes × lignes, HEVC)
 data-params = Paramètres présents
 data-params-tip = Unités de paramètres présentes dans cette access unit
 data-timecode = Code temporel
@@ -1181,7 +1181,7 @@ analysis-reread-tip = Relire l’état des analyses du fichier
 analysis-banner-kinds = À lancer : { $kinds }
 analysis-kind-tr101290 = TR 101 290
 analysis-kind-bitrate = débits
-analysis-kind-syntax = syntaxe
+analysis-kind-syntax = syntaxe et conformité vidéo
 analysis-list-separator = { ", " }
 analysis-launch = Lancer
 analysis-launch-tip = Lancer maintenant ces analyses, en arrière-plan
@@ -1384,7 +1384,7 @@ welcome-mod-syntax = Syntaxe
 welcome-mod-syntax-v = bit à bit : VPS/SPS/PPS, SEI, slices
 welcome-mod-syntax-tip = Éléments de syntaxe de chaque image, avec leurs octets
 welcome-mod-image = Image
-welcome-mod-image-v = décodage, zoom 50–400 %, Y/U/V, slices, tiles
+welcome-mod-image-v = décodage, zoom 50–400 %, Y/U/V, slices, tuiles
 welcome-mod-image-tip = Image décodée, composantes et grille de découpage
 welcome-mod-report = Rapport
 welcome-mod-report-v = filtres, regroupement, export CSV / texte
@@ -2880,12 +2880,12 @@ sheet-sequence-previous = Séquence précédente
 sheet-sequence-next = Séquence suivante
 sheet-sequence-tip = Suite d'images codées avec les mêmes paramètres ; la fiche suit l'image courante
 sheet-sequence-truncated-tip = Le flux a plus de séquences : seules les premières sont listées
-sheet-sequence-range = images { $first } – { $last }
+sheet-sequence-range = images { $first } – { $last } (ordre de décodage)
 sheet-dvb-off = DVB : non
 sheet-dvb-on = DVB : oui
 sheet-dvb-tip = Règles DVB (ETSI TS 101 154) : jugées ou non par ce contrôle, sinon selon les réglages. Sans effet hors d'un TS
 sheet-summary = Messages du rapport
-sheet-summary-tip = Messages de la famille Vidéo du rapport, sur toute la vidéo, puis lignes en attente dans cette séquence
+sheet-summary-tip = Messages de conformité du rapport (normes seulement), sur toute la vidéo, puis lignes en attente dans cette séquence
 sheet-errors = { $n ->
     [one] erreur
    *[other] erreurs
@@ -3260,3 +3260,21 @@ sheet-running-stale-off = Réglages changés depuis son départ : { $off }, cou
 sheet-running-stale-both = Réglages changés depuis son départ : { $on }, activées depuis, n'y sont pas jugées ; { $off }, coupées depuis, comptent encore dans les verdicts et le rapport.
 tree-check-reading = contrôle fini, résultat en cours de lecture
 tree-check-other = contrôle fini, résultat donné quand la vidéo est sélectionnée
+sheet-gaps = { $n ->
+    [one] { $n } règle non jugée
+   *[other] { $n } règles non jugées
+} ({ $why })
+sheet-gaps-some = vidéo non jugée en entier ({ $why })
+sheet-raw-container = déclaré par le conteneur
+sheet-reopen = Rouvrir le fichier
+sheet-reopen-tip = Ouvre de nouveau le fichier et l'indexe : ses analyses repartent de zéro
+sheet-note-before = Image reçue avant les premiers paramètres : fiche de la séquence qui suit.
+report-check-others = { $done ->
+    [one] { $done } vidéo sur { $total } contrôlée.
+   *[other] { $done } vidéos sur { $total } contrôlées.
+}
+report-check-others-cancelled = { $done ->
+    [one] Contrôle interrompu : { $done } vidéo sur { $total } contrôlée.
+   *[other] Contrôle interrompu : { $done } vidéos sur { $total } contrôlées.
+}
+report-empty-gaps = Pas tout jugé : { $gaps }.
