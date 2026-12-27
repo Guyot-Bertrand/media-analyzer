@@ -1512,7 +1512,7 @@ measured_max: number | null, };
 /**
  * Pourquoi une règle n'a pas été jugée dans la séquence.
  */
-export type UnjudgedReason = "no_limits" | "no_rate" | "no_clock" | "unplaced" | "too_short" | "margin" | "sets_lost" | "boundaries" | "pmt_changed" | "no_descriptor" | "sub_layers" | "undecided" | "smaller_picture" | "out_of_scope" | "no_access_point" | "no_indicator" | "hlg_or_sdr" | "still_pictures" | "not_compared" | "au_skipped" | "au_cut" | "sequences_cut" | "no_facts" | "damaged" | "segment_unreachable" | "encrypted" | "profile_unjudged" | "disabled" | "other";
+export type UnjudgedReason = "no_limits" | "no_rate" | "no_clock" | "unplaced" | "too_short" | "margin" | "sets_lost" | "boundaries" | "pmt_changed" | "no_descriptor" | "sub_layers" | "undecided" | "smaller_picture" | "out_of_scope" | "no_access_point" | "no_indicator" | "hlg_or_sdr" | "still_pictures" | "not_compared" | "uncomparable" | "au_skipped" | "au_cut" | "sequences_cut" | "no_facts" | "damaged" | "segment_unreachable" | "encrypted" | "profile_unjudged" | "disabled" | "other";
 
 /**
  * Règle qui n'a pas pu juger une ligne.

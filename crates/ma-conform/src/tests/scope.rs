@@ -101,6 +101,12 @@ fn an_absent_value_is_not_compared() {
     f.output.max_reorder = Some(2);
     some("vid-output-reorder", &f);
 
+    // Une image trop grosse y fait sauter des valeurs.
+    let mut low = facts(Codec::Mpeg2, 0x48, 0);
+    some("vid-output-mpeg2-temporal-reference", &low);
+    low.output.low_delay = Some(true);
+    none("vid-output-mpeg2-temporal-reference", &low);
+
     f.references = ReferencesFact::default();
     none("vid-level-dpb", &f);
     f.references.dpb = Some(4);

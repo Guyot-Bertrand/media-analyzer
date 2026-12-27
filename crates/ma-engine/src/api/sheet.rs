@@ -271,8 +271,10 @@ pub enum UnjudgedReason {
     HlgOrSdr,
     /// La PMT annonce des images fixes : la cadence n'est pas imposée.
     StillPictures,
-    /// Aucune paire d'images à comparer.
+    /// Rien à comparer : flux tout IDR, une seule image. Sans objet : n'empêche pas « conforme » pour la vidéo.
     NotCompared,
+    /// Des images étaient à comparer, et n'ont pas pu l'être : PTS tous égaux, images sans suite sûre.
+    Uncomparable,
     /// Images illisibles sautées.
     AuSkipped,
     /// Images de trop d'unités, lues en partie.

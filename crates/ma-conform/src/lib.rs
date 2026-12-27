@@ -492,9 +492,12 @@ pub enum Why {
     /// `vid-dvb-format` : la PMT annonce que le flux peut contenir des images fixes, dont la cadence
     /// n'est pas imposée.
     StillPictures,
-    /// `vid-output-*` : aucune paire d'images à comparer (flux tout IDR, séquence d'une image, PTS
-    /// tous égaux).
+    /// `vid-output-*` : rien à comparer (flux tout IDR, séquence d'une image) ; `vid-level-measured-rate` :
+    /// vidéo d'une seule image, sans débit. La règle est sans objet, rien n'a manqué au contrôle.
     NotCompared,
+    /// `vid-output-*` : des images étaient à comparer, et n'ont pas pu l'être (PTS tous égaux, image
+    /// illisible, rupture de la base de temps).
+    Uncomparable,
     /// `vid-sys-descriptor` : le descripteur HEVC ne dit rien du balayage ; ses autres champs sont comparés.
     ScanUnsaid,
     /// De même du transfert.
@@ -503,7 +506,7 @@ pub enum Why {
 
 impl Why {
     /// Toutes les raisons, dans l'ordre de leur déclaration.
-    pub const ALL: [Why; 21] = [
+    pub const ALL: [Why; 22] = [
         Why::NoLimits,
         Why::NoRate,
         Why::NoClock,
@@ -523,6 +526,7 @@ impl Why {
         Why::HlgOrSdr,
         Why::StillPictures,
         Why::NotCompared,
+        Why::Uncomparable,
         Why::ScanUnsaid,
         Why::TransferUnsaid,
     ];
@@ -550,6 +554,7 @@ impl Why {
             Why::HlgOrSdr => "hlg_or_sdr",
             Why::StillPictures => "still_pictures",
             Why::NotCompared => "not_compared",
+            Why::Uncomparable => "uncomparable",
             Why::ScanUnsaid => "scan_unsaid",
             Why::TransferUnsaid => "transfer_unsaid",
         }

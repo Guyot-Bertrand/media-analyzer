@@ -773,8 +773,22 @@ fn disabled_output_is_silent() {
 
 // --- MPEG-2 ------------------------------------------------------------------------------------
 
-/// Règles de l'ordre de sortie restées sans objet de comparaison, séquence 0 ouverte.
+/// Règles de l'ordre de sortie sans objet, séquence 0 ouverte.
 fn idle(codec: Codec, entries: &[In], max_reorder: Option<u32>) -> Vec<&'static str> {
+    let all = left(codec, entries, max_reorder);
+    assert!(all.iter().all(|u| u.1 == Why::NotCompared), "{all:?}");
+    all.into_iter().map(|u| u.0).collect()
+}
+
+/// Règles de l'ordre de sortie qui avaient des images à comparer, et n'ont pas pu.
+fn stuck(codec: Codec, entries: &[In], max_reorder: Option<u32>) -> Vec<&'static str> {
+    let all = left(codec, entries, max_reorder);
+    assert!(all.iter().all(|u| u.1 == Why::Uncomparable), "{all:?}");
+    all.into_iter().map(|u| u.0).collect()
+}
+
+/// Règles de l'ordre de sortie non jugées, et pourquoi, séquence 0 ouverte.
+fn left(codec: Codec, entries: &[In], max_reorder: Option<u32>) -> Vec<(&'static str, Why)> {
     let mut c = full_checker(codec);
     let mut f = level::plain_facts(codec);
     f.output.max_reorder = max_reorder;
@@ -800,8 +814,9 @@ fn idle(codec: Codec, entries: &[In], max_reorder: Option<u32>) -> Vec<&'static 
     }
     c.finish(&mut out);
     let all = c.unjudged().iter();
-    all.filter(|u| u.why == Why::NotCompared && u.sequence == 0)
-        .map(|u| u.rule.def.id)
+    all.filter(|u| matches!(u.why, Why::NotCompared | Why::Uncomparable) && u.sequence == 0)
+        .filter(|u| u.rule.sub == SubFamily::Output)
+        .map(|u| (u.rule.def.id, u.why))
         .collect()
 }
 
@@ -827,15 +842,28 @@ fn nothing_compared_is_said() {
     // Un GOP ordinaire compare tout.
     let mut e = avc(&type0(), &gop());
     assert_eq!(idle(Codec::H264, &e, Some(2)), [""; 0]);
-    // PTS tous égaux : leur ordre ne dit rien.
+    // PTS tous égaux : il y avait des images à comparer, leur ordre ne dit rien.
     for x in &mut e {
         x.pts = Some(0);
     }
-    assert_eq!(idle(Codec::H264, &e, Some(2)), [pairs[2]]);
+    assert_eq!(stuck(Codec::H264, &e, Some(2)), [pairs[2]]);
+    // Une rupture de la base de temps à chaque image : aucune ne se compare à la précédente.
+    let mut e = avc(&type0(), &gop());
+    for (n, x) in e.iter_mut().enumerate() {
+        x.pts = Some(i64::try_from(n).unwrap() * 2_000_000);
+    }
+    assert_eq!(stuck(Codec::H264, &e, Some(2)), pairs);
     // MPEG-2 : une image seule.
     let tref = "vid-output-mpeg2-temporal-reference";
     assert_eq!(idle(Codec::Mpeg2, &mpeg2_gops()[..1], None), [tref]);
     assert_eq!(idle(Codec::Mpeg2, &mpeg2_gops(), None), [""; 0]);
+    // Deux images, dont la dernière n'est jamais sûre.
+    let two = [mpeg2_gops().swap_remove(0), frame(P, 3, false)];
+    assert_eq!(stuck(Codec::Mpeg2, &two, None), [tref]);
+    // `low_delay` : la règle ne vaut pas, `scope::judges` le dit.
+    let mut low = mpeg2_gops();
+    low[0].units[1][5] |= 0x80;
+    assert_eq!(idle(Codec::Mpeg2, &low, None), [""; 0]);
 }
 
 /// Image MPEG-2 : type, `temporal_reference` ; `gop` : en-tête de GOP avant elle.

@@ -100,7 +100,8 @@ fn limits(rule: &ConfRule, f: &VideoFacts) -> bool {
 fn order(rule: &ConfRule, f: &VideoFacts) -> bool {
     let id = rule.def.id;
     if id == rule::OUTPUT_MPEG2_TEMPORAL_REFERENCE.def.id {
-        return f.codec() == Codec::Mpeg2;
+        // `low_delay` : une image trop grosse fait sauter des valeurs.
+        return f.codec() == Codec::Mpeg2 && f.output.low_delay != Some(true);
     }
     // Le POC d'une IDR HEVC est toujours 0.
     let idr = f.codec() == Codec::H264 || id != rule::OUTPUT_IDR_POC.def.id;

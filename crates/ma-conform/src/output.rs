@@ -184,6 +184,9 @@ struct Pairs {
     poc: bool,
     shown: bool,
     pts: bool,
+    /// Une image n'a pas pu être suivie, ou comparée à celles d'avant : illisible, base de temps rompue,
+    /// jeux perdus.
+    missed: bool,
 }
 
 impl Output {
@@ -222,8 +225,8 @@ impl Output {
         self.max_reorder = facts.output.max_reorder;
     }
 
-    /// Fin de la séquence `sequence` : dit les règles que des jeux jamais revenus ont fait taire, et
-    /// celles qui n'ont trouvé aucune image à comparer (flux tout IDR, séquence d'une image).
+    /// Fin de la séquence `sequence` : dit les règles que des jeux jamais revenus ont fait taire, celles
+    /// qui n'avaient rien à comparer (flux tout IDR, séquence d'une image) et celles qui n'ont pas pu.
     pub fn close(&mut self, sequence: u32, sink: &mut Sink<'_>) {
         const RULES: [&ConfRule; 4] = [
             &rule::OUTPUT_IDR_POC,
@@ -250,7 +253,14 @@ impl Output {
                 (&rule::OUTPUT_PTS_ORDER, pairs.dated && !pairs.pts),
             ] {
                 if idle {
-                    sink.log.not_judged(sequence, rule, Why::NotCompared);
+                    // Deux images du même ordre, affichées et datées : seuls leurs PTS manquent à la règle.
+                    let equal = rule.def.id == rule::OUTPUT_PTS_ORDER.def.id && pairs.shown;
+                    let why = if pairs.missed || equal {
+                        Why::Uncomparable
+                    } else {
+                        Why::NotCompared
+                    };
+                    sink.log.not_judged(sequence, rule, why);
                 }
             }
             return;
@@ -293,7 +303,7 @@ impl Output {
             return false;
         }
         self.waited |= self.missing != [false; 2];
-        self.pairs.read = true;
+        let first = !std::mem::replace(&mut self.pairs.read, true);
         let one = match e.pictures[..] {
             _ if e.broken || self.missing != [false; 2] => None,
             [p] => Some(p),
@@ -307,9 +317,12 @@ impl Output {
             _ => None,
         };
         let Some(p) = one else {
+            self.pairs.missed = true;
             self.forget();
             return true;
         };
+        // Elle ne se compare à rien sans ouvrir un ordre : les images d'avant ont été oubliées.
+        self.pairs.missed |= p.poc.is_none() || !(first || p.opens) && self.seen.is_empty();
         Self::judge_idr(&e.pictures, sink);
         match p.poc {
             Some(poc) if !p.skipped => self.picture(au, p, poc, sink),
@@ -520,9 +533,12 @@ pub(crate) struct Display {
     last: Option<Shown>,
     /// 1re trame qui attend la seconde : `picture_structure`, `temporal_reference`.
     field: Option<(u8, u16)>,
-    /// Dans la séquence : une entrée a été lue, deux images ont été comparées.
-    read: bool,
+    /// Dans la séquence : images lues ; deux ont été comparées.
+    pictures: u32,
     compared: bool,
+    /// L'entrée en cours n'a pas encore donné d'image ; une entrée n'en a pas donné de sûre.
+    pending: bool,
+    missed: bool,
 }
 
 impl Display {
@@ -536,14 +552,26 @@ impl Display {
     /// Fin de la séquence `sequence`.
     pub fn close(&mut self, sequence: u32, sink: &mut Sink<'_>) {
         let compared = std::mem::take(&mut self.compared);
-        if std::mem::take(&mut self.read) && !compared {
-            let rule = &rule::OUTPUT_MPEG2_TEMPORAL_REFERENCE;
-            sink.log.not_judged(sequence, rule, Why::NotCompared);
-        }
+        let pictures = std::mem::take(&mut self.pictures);
+        let missed = std::mem::take(&mut self.pending) | std::mem::take(&mut self.missed);
+        let why = match pictures {
+            _ if compared => return,
+            0 if !missed => return,
+            1 if !missed => Why::NotCompared,
+            _ => Why::Uncomparable,
+        };
+        let rule = &rule::OUTPUT_MPEG2_TEMPORAL_REFERENCE;
+        sink.log.not_judged(sequence, rule, why);
+    }
+
+    /// Image d'une séquence à `low_delay` : la règle n'y vaut pas ([`crate::judges`]).
+    pub fn low_delay(&mut self) {
+        self.pending = false;
+        self.forget();
     }
 
     pub fn time(&mut self, au: &AuInput<'_>) {
-        self.read = true;
+        self.missed |= std::mem::replace(&mut self.pending, true);
         if self.time.jumps(au) {
             self.forget();
         }
@@ -560,7 +588,9 @@ impl Display {
         structure: u8,
         sink: &mut Sink<'_>,
     ) {
+        self.pending = false;
         if sink.quiet {
+            self.missed = true;
             self.forget();
             return;
         }
@@ -571,6 +601,7 @@ impl Display {
             }
             self.field = Some((structure, temporal_reference));
         }
+        self.pictures = self.pictures.saturating_add(1);
         let new = Shown {
             sequence: sink.log.sequence(),
             idx: sink.idx,

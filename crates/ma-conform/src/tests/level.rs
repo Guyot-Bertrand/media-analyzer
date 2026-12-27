@@ -1071,6 +1071,11 @@ fn what_is_not_judged_is_said() {
         unsaid(&avc(100, 40, HD, None), &steady(100, 25, 100)),
         [(rate, Why::NoRate)]
     );
+    // Une vidéo d'une seule image n'a pas de débit.
+    let alone = [(measured, Why::NotCompared)];
+    let still = avc(100, 40, HD, Some(25));
+    assert_eq!(unsaid(&still, &steady(1, 25, 100)), alone);
+    assert_eq!(unsaid(&still, &[(None, 100, false)]), alone);
     let raw = vec![(None, 100, false); 300];
     assert_eq!(
         unsaid(&hevc(120, false, HD, Some(50)), &raw),

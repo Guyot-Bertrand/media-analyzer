@@ -785,8 +785,10 @@ impl Conform {
         }
         let new: Vec<_> = self.checker.unjudged()[self.unjudged..].to_vec();
         for u in new {
-            // Un descripteur absent est permis ; muet sur un fait, il a servi aux autres.
-            if u.why != Why::NoDescriptor && u.why.only_fact().is_none() {
+            // Un descripteur absent est permis ; muet sur un fait, il a servi aux autres. Une règle qui n'avait
+            // rien à comparer est sans objet.
+            if !matches!(u.why, Why::NoDescriptor | Why::NotCompared) && u.why.only_fact().is_none()
+            {
                 self.gap(u.sequence, u.rule, u.why.as_str());
             }
         }

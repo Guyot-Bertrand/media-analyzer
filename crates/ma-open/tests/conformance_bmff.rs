@@ -1019,3 +1019,34 @@ fn stopped_server_fails_with_the_cause() {
     let kind = format!("{:?}", NetErrorKind::Unreachable);
     assert!(failure.contains(&kind), "{failure}");
 }
+
+/// Un flux tout IDR ou d'une seule image n'a rien à comparer : ce n'est pas un contrôle manqué. Des PTS
+/// tous égaux en sont un.
+#[covers("VCONF.RUN.02", "SHEET.VERDICT.01")]
+#[test]
+fn nothing_to_compare_is_not_a_gap() {
+    let gaps = |(entry, samples)| {
+        let (_, media) = open_counted(mp4(vec![track(1, vec![entry], samples)]));
+        let run = checked(media.as_ref());
+        assert_eq!(ids(&messages(media.store())), [""; 0]);
+        let id = video(media.as_ref());
+        let why = reasons(media.as_ref(), run);
+        let idle = why.contains(&(0, "not_compared".to_owned()));
+        let gaps = analysis(media.as_ref()).gaps(run, id).unwrap();
+        (
+            idle,
+            gaps.iter().map(|g| (g.rule, g.why)).collect::<Vec<_>>(),
+        )
+    };
+    let of = |gops, len| avc(es_samples(&clean_es(gops, len), Codec::H264, 4, TICKS));
+    assert_eq!(gaps(of(50, 1)), (true, vec![]), "tout IDR");
+    assert_eq!(gaps(of(1, 1)), (true, vec![]), "une image");
+    assert_eq!(gaps(of(4, 12)), (false, vec![]), "GOP ordinaire");
+    let (entry, mut samples) = of(4, 12);
+    // Toutes les images d'un GOP présentées au même instant.
+    for (n, s) in samples.iter_mut().enumerate() {
+        s.cts = (11 - i32::try_from(n % 12).unwrap()) * i32::try_from(TICKS).unwrap();
+    }
+    let (_, stuck) = gaps((entry, samples));
+    assert_eq!(stuck, [(Some("vid-output-pts-order"), "uncomparable")]);
+}

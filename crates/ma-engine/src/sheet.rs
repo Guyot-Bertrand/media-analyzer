@@ -417,6 +417,7 @@ fn reason(code: &str) -> UnjudgedReason {
         "hlg_or_sdr" => R::HlgOrSdr,
         "still_pictures" => R::StillPictures,
         "not_compared" => R::NotCompared,
+        "uncomparable" => R::Uncomparable,
         "au_skipped" => R::AuSkipped,
         "au_cut" => R::AuCut,
         "sequences_cut" => R::SequencesCut,
@@ -1315,8 +1316,8 @@ mod tests {
         assert_eq!(row(&j, FactId::Size).verdict, Verdict::Ok);
     }
 
-    /// Une règle non jugée n'est jamais « conforme », et la ligne dit pourquoi.
-    #[covers("SHEET.VERDICT.01")]
+    /// Une valeur lue dans le conteneur le dit : elle ne vient pas du flux.
+    #[covers("SHEET.FACT.02")]
     #[test]
     fn a_value_of_the_container_says_so() {
         let mut f = facts();
@@ -1326,6 +1327,8 @@ mod tests {
         assert!(row(&done(&f), FactId::DynamicHdr).container);
     }
 
+    /// Une règle non jugée n'est jamais « conforme », et la ligne dit pourquoi.
+    #[covers("SHEET.VERDICT.01")]
     #[test]
     fn an_unjudged_rule_is_never_ok() {
         let f = facts();

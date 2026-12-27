@@ -1,5 +1,5 @@
 // Résumé de conformité de la barre d'état (UI.CONF.STATUS.01).
-import type { AnalysisWait, FramesWindow, JobInfo, ReportCounts, VideoCheck, VideoSheet as Sheet } from "@contract";
+import type { AnalysisWait, FramesWindow, JobInfo, ReportCounts, UnjudgedReason, VideoCheck, VideoSheet as Sheet } from "@contract";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { covers } from "../../test/covers";
@@ -188,6 +188,25 @@ describe("conformance summary of the status bar", () => {
     const b = await item();
     expect(b.querySelector(".led")).toHaveAttribute("data-state", "info");
     expect(plain(b.textContent)).toBe("Conformité vidéo : 0 erreur · 0 avertissement · 10 règles non jugées (perte dans le flux)");
+  });
+
+  test("a rule with nothing to compare is not a missed check, one that could not compare is", async () => {
+    covers("UI.CONF.STATUS.01", "SHEET.VERDICT.01");
+    // Flux tout IDR : la ligne de l'ordre de sortie le dit, la vidéo reste jugée.
+    const of = (why: UnjudgedReason) => (): Sheet => {
+      const s = sheetHdr10();
+      const unjudged = [{ rule: "vid-output-pts-order", why, partial: false }];
+      return { ...s, errors: 0, warnings: 0, unjudged: [], rows: s.rows.map((r) => (r.fact === "output_order" ? { ...r, verdict: "not_applicable" as const, unjudged } : r)) };
+    };
+    const green = show(of("not_compared"));
+    const b = await item();
+    expect(b.querySelector(".led")).toHaveAttribute("data-state", "ok");
+    expect(plain(b.textContent)).toBe("Conformité vidéo : 0 erreur · 0 avertissement");
+    green.unmount();
+    show(of("uncomparable"));
+    const c = await item();
+    expect(c.querySelector(".led")).toHaveAttribute("data-state", "info");
+    expect(plain(c.textContent)).toBe("Conformité vidéo : 0 erreur · 0 avertissement · 1 règle non jugée (images non comparables)");
   });
 
   describe("two videos", () => {

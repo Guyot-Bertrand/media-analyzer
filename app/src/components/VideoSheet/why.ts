@@ -29,6 +29,7 @@ export const WHY_TEXTS = {
   hlg_or_sdr: { short: "sheet-why-hlg-or-sdr", long: "sheet-why-hlg-or-sdr-long" },
   still_pictures: { short: "sheet-why-still-pictures", long: "sheet-why-still-pictures-long" },
   not_compared: { short: "sheet-why-not-compared", long: "sheet-why-not-compared-long" },
+  uncomparable: { short: "sheet-why-uncomparable", long: "sheet-why-uncomparable-long" },
   au_skipped: { short: "sheet-why-au-skipped", long: "sheet-why-au-skipped-long" },
   au_cut: { short: "sheet-why-au-cut", long: "sheet-why-au-cut-long" },
   sequences_cut: { short: "sheet-why-sequences-cut", long: "sheet-why-sequences-cut-long" },
@@ -90,19 +91,22 @@ function textsOf(why: UnjudgedReason): WhyText {
 
 /**
  * Raison à montrer dans la cellule : d'abord une règle restée sans aucun jugement, puis une règle
- * jugée sur une partie des images ; à défaut, les règles DVB coupées, puis le descripteur absent, qui
- * est permis. `null` : aucune règle ne juge la ligne.
+ * jugée sur une partie des images ; à défaut, les règles DVB coupées ou sans rien à comparer, puis le
+ * descripteur absent, qui est permis. `null` : aucune règle ne juge la ligne.
  */
 export function mainReason(row: SheetRow): UnjudgedRule | null {
-  const weight = (u: UnjudgedRule): number => (u.why === "no_descriptor" ? 3 : isDvbOff(u) ? 2 : u.partial ? 1 : 0);
+  const weight = (u: UnjudgedRule): number => (u.why === "no_descriptor" ? 3 : isDvbOff(u) || u.why === "not_compared" ? 2 : u.partial ? 1 : 0);
   let best: UnjudgedRule | null = null;
   for (const u of row.unjudged) if (best === null || weight(u) < weight(best)) best = u;
   return best;
 }
 
-/** La raison retire quelque chose au contrôle : ni descripteur facultatif, ni règles coupées par l'utilisateur. */
+/**
+ * La raison retire quelque chose au contrôle : ni descripteur facultatif, ni règle qui n'avait rien à comparer,
+ * ni règles coupées par l'utilisateur.
+ */
 export function isRealGap(u: UnjudgedRule): boolean {
-  return u.why !== "no_descriptor" && u.why !== "disabled";
+  return u.why !== "no_descriptor" && u.why !== "not_compared" && u.why !== "disabled";
 }
 
 /** Raison en quelques mots. */

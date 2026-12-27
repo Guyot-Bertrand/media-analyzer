@@ -1075,7 +1075,7 @@ impl Mpeg2 {
                     if seq.low_delay == Some(false) {
                         self.display.picture(self.picture, picture_structure, sink);
                     } else {
-                        self.display.forget();
+                        self.display.low_delay();
                     }
                 }
             }

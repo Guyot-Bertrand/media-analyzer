@@ -334,7 +334,8 @@ impl Measure {
     }
 
     /// Fin de la séquence ; `repeats` : une image à répéter y a été vue.
-    fn close(self, sequence: u32, repeats: bool, sink: &mut Sink<'_>) {
+    /// `only` : la vidéo n'a pas d'autre séquence.
+    fn close(self, sequence: u32, repeats: bool, only: bool, sink: &mut Sink<'_>) {
         let sure = self.dated || (self.rate.is_some() && !repeats);
         let over = |b: &Best| {
             self.limit
@@ -371,6 +372,9 @@ impl Measure {
                 }
             });
             return;
+        } else if only && self.pictures == 1 {
+            // Une seule image n'a pas de débit.
+            Why::NotCompared
         } else if self.pictures > 0 && !sure {
             Why::NoClock
         } else if self.full {
@@ -406,9 +410,12 @@ impl Who {
 
 /// Règles de niveau d'une piste ; l'état est celui de la séquence en cours.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // états indépendants
 pub(crate) struct Level {
     sequence: u32,
     first: u32,
+    /// Une séquence précède celle en cours.
+    several: bool,
     /// Les faits de la séquence ont été donnés.
     opened: bool,
     /// Des images ont été lues sans eux ; oublié dès qu'une séquence s'ouvre.
@@ -427,6 +434,7 @@ impl Level {
         *self = Level {
             sequence: sink.log.sequence(),
             first: sink.idx,
+            several: self.opened,
             opened: true,
             ..Level::default()
         };
@@ -466,18 +474,22 @@ impl Level {
 
     /// Fin de la séquence : sa cadence, son plus grand débit, et ce qui n'a pas pu être jugé.
     pub fn close(&mut self, sink: &mut Sink<'_>) {
+        self.end(false, sink);
+    }
+
+    fn end(&mut self, only: bool, sink: &mut Sink<'_>) {
         if let Some(c) = self.claim.take() {
             c.close(self.sequence, self.first, self.repeats, sink);
         }
         if let Some(m) = self.measure.take() {
-            m.close(self.sequence, self.repeats, sink);
+            m.close(self.sequence, self.repeats, only, sink);
         }
     }
 
     /// Fin du flux. Des images lues avant la 1re séquence (capture prise en cours de GOP) ne sont
     /// d'aucune ; seules, elles ne disent que l'absence de tout jugement.
     pub fn finish(&mut self, codec: Codec, sink: &mut Sink<'_>) {
-        self.close(sink);
+        self.end(!self.several, sink);
         if std::mem::take(&mut self.alone) {
             no_limits(codec, self.sequence, sink);
         }
