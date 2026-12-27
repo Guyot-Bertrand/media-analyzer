@@ -10,12 +10,13 @@
 //! - **Image d'un message** (colonne « Image », RPT.NAV.01) : avec un `decode_idx`, l'image de
 //!   la vidéo du PID du message, ou de la vidéo par défaut de son programme (son `program`,
 //!   à défaut le programme de son PID ; toujours elle pour un message TR 101 290, dont l'image
-//!   est celle de la vidéo par défaut) ; sans `decode_idx`, l'image de la vidéo par défaut
-//!   qui contient sa position (`MediaFile::frame_at`) ; ES brut : sa piste unique. `None` pour
-//!   un message global (ni image ni position situable). La vidéo choisie (`Engine::select_video`,
-//!   RPT.VIDEO.01) remplace la vidéo par défaut dans les programmes qui la déclarent : l'image est
-//!   alors celle qui contient la position du message (à défaut de position, celle de la vidéo par
-//!   défaut).
+//!   est celle de la vidéo par défaut) ; sans `decode_idx`, l'image qui contient sa position : dans
+//!   la vidéo du PID du message s'il en a une (hors TR 101 290), sinon dans la vidéo par défaut
+//!   (`MediaFile::frame_at`) ; ES brut : sa piste unique. `None` pour un message global (ni image
+//!   ni position situable). La vidéo choisie (`Engine::select_video`, RPT.VIDEO.01) remplace la
+//!   vidéo par défaut dans les programmes qui la déclarent, sauf pour un message propre à une
+//!   vidéo, qui ne va qu'à elle : l'image est alors celle qui contient la position du message (à
+//!   défaut de position, celle de la vidéo par défaut).
 //! - **Recherche** : la base est créée avec un rendu Fluent dans la langue des réglages ; un
 //!   changement de langue la reconstruit (`search.rs`).
 //! - **Groupes** : au plus [`MAX_GROUPS`], les premiers par première occurrence.

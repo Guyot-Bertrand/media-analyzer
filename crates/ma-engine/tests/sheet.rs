@@ -584,6 +584,41 @@ fn sheet_before_the_first_commit_is_not_ready() {
     assert_ne!(sheet_of(&t, s, video, 0).rows, []);
 }
 
+/// Flux sans aucun SPS, index fini : la fiche n'est pas « pas prête », elle ne le sera jamais.
+#[covers("SHEET.VERDICT.01")]
+#[test]
+fn a_stream_without_sps_is_not_waited_for() {
+    let mut ts = std::fs::read(corpus_file("h264_720p_closed")).unwrap();
+    let mut lost = 0;
+    for i in 3..ts.len() {
+        if ts[i - 3..=i] == [0, 0, 1, 0x67] {
+            // nal_unit_type 24, non spécifié : l'unité est ignorée.
+            ts[i] = 0x78;
+            lost += 1;
+        }
+    }
+    assert!(lost > 0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("no_sps.ts");
+    std::fs::write(&path, ts).unwrap();
+    let t = on_demand();
+    let (s, video) = open(&t, &path);
+    let file = t.session().file.expect("fichier");
+    assert!(file.videos[0].published > 0);
+    let r = t.video_sequences(s, video).expect("séquences");
+    let all = value(&t, s, r, JobResult::into_video_sequences).expect("séquences");
+    assert_eq!(all.sequences, []);
+    let refused = t
+        .video_sheet(s, video, 0)
+        .and_then(|r| value(&t, s, r, JobResult::into_video_sheet));
+    assert_eq!(
+        refused.err(),
+        Some(ApiError::InvalidRequest {
+            field: RequestField::Sequence
+        })
+    );
+}
+
 /// Séquences, et demandes refusées.
 #[covers("SHEET.VERDICT.01")]
 #[test]

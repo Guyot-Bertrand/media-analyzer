@@ -3421,8 +3421,9 @@ impl Engine {
     /// donc différable (créneau `"video_sheet"`) et annulable.
     ///
     /// # Errors
-    /// Celles de [`Engine::seq_stats`], `NotReady { NotCommitted }` (aucune image encore validée),
-    /// `InvalidRequest { field: "sequence" }` (séquence inconnue des images validées),
+    /// Celles de [`Engine::seq_stats`], `NotReady { NotCommitted }` (aucune séquence encore validée,
+    /// indexation en cours), `InvalidRequest { field: "sequence" }` (séquence inconnue des images
+    /// validées ; toutes le sont dans un flux sans jeu de paramètres, une fois indexé),
     /// `Cancelled`, erreurs de la base.
     pub fn video_sheet(
         &self,

@@ -141,9 +141,12 @@ pub(crate) fn sheet(
 ) -> Result<VideoSheet, ApiError> {
     let store = media.store();
     let in_store = |e| convert::store_error(&e);
+    // Avant la liste : une indexation finie ici y a déjà tout écrit.
+    let ended = media.progress().complete || media.index_end().is_some();
     let all = acc.sequences(cancel).map_err(|e| failed(&e, video))?;
-    if all.list.is_empty() {
-        // Aucune image encore en base : la séquence n'est pas inconnue.
+    if all.list.is_empty() && !ended {
+        // Rien encore en base : la séquence n'est pas inconnue. L'index fini, elle l'est (flux sans jeu de
+        // paramètres) : rien ne serait plus jamais prêt.
         return Err(ApiError::NotReady {
             reason: NotReadyReason::NotCommitted,
         });
