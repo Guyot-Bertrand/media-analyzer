@@ -5,6 +5,11 @@ pub const PTS_HZ: u64 = 90_000;
 /// Fréquence de l'horloge PCR (Hz).
 pub const PCR_HZ: u64 = 27_000_000;
 
+/// Position sur l'axe commun des courbes, en ticks de 27 MHz : temps de décodage écoulé dans le
+/// tronçon, les tronçons étant mis bout à bout. Ce n'est ni un horodatage ni un instant d'arrivée.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct AxisTime(pub i64);
+
 /// Déroule un compteur de `bits` bits qui boucle (PTS, DTS, base PCR) en une valeur continue.
 #[derive(Debug, Clone)]
 pub struct TsUnwrapper {

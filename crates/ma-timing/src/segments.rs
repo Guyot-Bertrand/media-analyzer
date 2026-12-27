@@ -1,0 +1,128 @@
+//! Tronçons : morceaux du flux entre lesquels rien n'est comparé.
+
+/// Tronçons tenus au plus : au-delà, plus rien n'est daté ([`crate::ArrivalMap::capped`]).
+pub const MAX_SEGMENTS: usize = 65_536;
+
+/// Ce qui ouvre un tronçon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BreakCause {
+    /// Début du flux.
+    Start,
+    /// Nouvelle base de temps annoncée (`discontinuity_indicator`, ou jonction déclarée hors bande).
+    PcrDiscontinuity,
+    /// PCR égal, en recul ou en avance de plus de 10 s sur le précédent, sans annonce.
+    PcrAnomaly,
+    PtsDiscontinuity,
+    /// Paquets perdus.
+    Loss,
+    /// Changement de Period DASH.
+    Period,
+    /// Changement de segment d'initialisation.
+    Init,
+}
+
+/// Morceau du flux, en paquets. Le premier part du paquet 0, même avant tout PCR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Segment {
+    /// Rang, à partir de 0.
+    pub index: u32,
+    pub first_packet: u64,
+    /// Premier paquet du tronçon suivant ; `None` pour le dernier connu.
+    pub end_packet: Option<u64>,
+    pub cause: BreakCause,
+}
+
+/// Place d'un octet dans le flux : paquet, puis octet de ce paquet.
+pub(crate) type Place = (u64, u16);
+
+/// Découpe, au fil de la lecture des PCR.
+#[derive(Debug, Clone)]
+pub(crate) struct Cuts {
+    /// Ruptures données pas encore ouvertes, la prochaine en dernier.
+    breaks: Vec<(u64, BreakCause)>,
+    list: Vec<Segment>,
+    /// Premier octet de chaque tronçon de `list`.
+    starts: Vec<Place>,
+    /// Premier octet au-delà du plafond.
+    capped: Option<Place>,
+}
+
+impl Cuts {
+    pub(crate) fn new(breaks: &[(u64, BreakCause)]) -> Cuts {
+        let mut breaks = breaks.to_vec();
+        // Tri stable : au même paquet, la première donnée l'emporte.
+        breaks.sort_by_key(|b| b.0);
+        breaks.reverse();
+        Cuts {
+            breaks,
+            list: vec![Segment {
+                index: 0,
+                first_packet: 0,
+                end_packet: None,
+                cause: BreakCause::Start,
+            }],
+            starts: vec![(0, 0)],
+            capped: None,
+        }
+    }
+
+    pub(crate) fn list(&self) -> &[Segment] {
+        &self.list
+    }
+
+    pub(crate) fn into_list(self) -> Vec<Segment> {
+        self.list
+    }
+
+    pub(crate) fn capped(&self) -> bool {
+        self.capped.is_some()
+    }
+
+    /// Ouvre les ruptures données jusqu'au paquet `packet` compris.
+    pub(crate) fn follow(&mut self, packet: u64) {
+        while let Some((at, cause)) = self.breaks.pop_if(|b| b.0 <= packet) {
+            self.open((at, 0), cause);
+        }
+    }
+
+    /// Nouvelle base de temps à la place `at`. Une rupture donnée au même paquet ne fait qu'un
+    /// tronçon avec elle, et le nomme.
+    pub(crate) fn new_base(&mut self, at: Place, cause: BreakCause) {
+        if let Some(before) = at.0.checked_sub(1) {
+            self.follow(before);
+        }
+        let given = self.breaks.last().filter(|b| b.0 == at.0);
+        self.open(at, given.map_or(cause, |b| b.1));
+    }
+
+    /// Sans effet au paquet qui ouvre déjà le dernier tronçon.
+    fn open(&mut self, at: Place, cause: BreakCause) {
+        let Some(last) = self.list.last_mut() else {
+            return;
+        };
+        if self.capped.is_some() || last.first_packet == at.0 {
+            return;
+        }
+        last.end_packet = Some(at.0);
+        if self.list.len() == MAX_SEGMENTS {
+            self.capped = Some(at);
+            return;
+        }
+        self.list.push(Segment {
+            index: u32::try_from(self.list.len()).expect("plafond sous u32"),
+            first_packet: at.0,
+            end_packet: None,
+            cause,
+        });
+        self.starts.push(at);
+    }
+
+    /// Rang du tronçon de l'octet `at` ; `None` au-delà du plafond.
+    pub(crate) fn index_at(&self, at: Place) -> Option<u32> {
+        if self.capped.is_some_and(|c| at >= c) {
+            return None;
+        }
+        let i = self.starts.partition_point(|s| *s <= at).checked_sub(1)?;
+        self.list.get(i).map(|s| s.index)
+    }
+}

@@ -2734,6 +2734,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ma-timing"
+version = "0.9.1"
+dependencies = [
+ "ma-core",
+ "ma-io",
+ "ma-testkit",
+ "ma-trace",
+ "ma-ts",
+]
+
+[[package]]
 name = "ma-tr101290"
 version = "0.9.1"
 dependencies = [

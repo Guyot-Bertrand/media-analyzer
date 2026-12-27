@@ -36,7 +36,7 @@ pub use syntax::{
     BlockRun, Chroma, Interp, Label, MAX_GRID_BLOCKS, ParamKind, PicInfo, PicStructure, PixelRect,
     Ratio, Scan, SeqInfo, SliceArea, SliceGrid, SliceShape, TileGrid, Timecode,
 };
-pub use time::{PCR_HZ, PTS_HZ, Pcr, TsUnwrapper};
+pub use time::{AxisTime, PCR_HZ, PTS_HZ, Pcr, TsUnwrapper};
 pub use tr::{Cause, CauseKind, Indicator, IndicatorState, TICKS_PER_SECOND};
 pub use track::{
     AlignRule, AlignStatus, Alignment, AudioCodec, TimeKind, TrackHorizon, TrackKind, TrackSegment,
