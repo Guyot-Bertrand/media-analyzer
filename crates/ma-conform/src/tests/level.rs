@@ -1100,3 +1100,51 @@ fn what_is_not_judged_is_said() {
     c.finish(&mut Vec::new());
     assert_eq!(c.unjudged(), []);
 }
+
+/// Capture commencée avant le 1er jeu de paramètres : ses premières images ne sont d'aucune
+/// séquence, et ne disent rien de la séquence 0.
+#[covers("VCONF.LEVEL.01", "VCONF.LEVEL.02", "VCONF.LEVEL.03")]
+#[test]
+fn pictures_before_the_first_sequence() {
+    let picture = |c: &mut Checker, i: u32| {
+        let au = AuInput {
+            decode_idx: i,
+            bytes: &[0xFF; 100],
+            dts: Some(i64::from(i) * 3_600),
+            pts: None,
+            rap: RapKind::None,
+            random_access: None,
+            discontinuity: false,
+        };
+        c.access_unit(&au, &mut Vec::new());
+    };
+    for (f, rules) in [
+        (avc(100, 40, HD, Some(25)), 7),
+        (hevc(120, false, HD, Some(25)), 9),
+        (mpeg2(0x48, (720, 576), 25), 5),
+    ] {
+        let mut c = checker(f.codec());
+        for i in 0..5 {
+            picture(&mut c, i);
+        }
+        let seq = Sequence {
+            index: 0,
+            first: 5,
+            last: 99,
+        };
+        c.sequence(&seq, &f, &mut Vec::new());
+        for i in 5..100 {
+            picture(&mut c, i);
+        }
+        c.finish(&mut Vec::new());
+        assert_eq!(c.unjudged(), [], "{:?}", f.codec());
+
+        // Aucune séquence : rien n'est jugé.
+        let mut c = checker(f.codec());
+        picture(&mut c, 0);
+        assert_eq!(c.unjudged(), []);
+        c.finish(&mut Vec::new());
+        assert_eq!(c.unjudged().len(), rules);
+        assert!(c.unjudged().iter().all(|u| u.why == Why::NoLimits));
+    }
+}

@@ -170,7 +170,7 @@ impl Checker {
             idx: seq.first,
             quiet: false,
         };
-        self.level.close(self.codec, &mut sink);
+        self.level.close(&mut sink);
         self.hdr.close(self.codec, &mut sink);
         if let Some(o) = &mut self.output {
             o.close(sink.log.sequence(), &mut sink);
@@ -247,7 +247,7 @@ impl Checker {
             idx: 0,
             quiet: false,
         };
-        self.level.close(self.codec, &mut sink);
+        self.level.finish(self.codec, &mut sink);
         self.hdr.close(self.codec, &mut sink);
         if let Some(o) = &mut self.output {
             o.close(sink.log.sequence(), &mut sink);
@@ -266,6 +266,11 @@ impl Checker {
 
     /// Règles `vid-level-*` et `vid-output-*` qui n'ont pas pu être jugées : sans constat, elles ne sont pas pour
     /// autant tenues. Complet après [`Checker::finish`] ; une séquence y entre quand elle finit.
+    ///
+    /// Une règle qui n'y est pas a été jugée sur ce que le flux permettait, pas forcément sur toute
+    /// la séquence : la cadence l'est en moyenne sur chaque suite sans coupure (un excès noyé dans
+    /// une suite plus lente ne se voit pas), le débit dès qu'une seconde entière a pu être mesurée.
+    /// Des images lues avant la 1re séquence n'y entrent que si aucune séquence ne s'ouvre.
     #[must_use]
     pub fn unjudged(&self) -> &[Unjudged] {
         self.log.unjudged()

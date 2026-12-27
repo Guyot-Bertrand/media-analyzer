@@ -17,6 +17,9 @@
 //! temps, la cadence déclarée date les images aux mêmes conditions que ci-dessus. Une image sans
 //! temps parmi d'autres datées (plusieurs par PES) n'a pas d'instant connu : elle coupe la mesure.
 //!
+//! La fenêtre d'une seconde compte des images entières : à une cadence ni entière ni en 1000/1001
+//! (12,5 images/s : 13 images, soit 1,04 s), elle surestime le débit d'une fraction d'image.
+//!
 //! Ce qui n'a pas pu être jugé est dit par [`crate::Checker::unjudged`].
 //!
 //! Non vérifié : `MinCR`, nombre de vecteurs par paire de macroblocs, slices par image H.264 (table
@@ -392,7 +395,7 @@ pub(crate) struct Level {
     first: u32,
     /// Les faits de la séquence ont été donnés.
     opened: bool,
-    /// Des images ont été lues sans eux.
+    /// Des images ont été lues sans eux ; oublié dès qu'une séquence s'ouvre.
     alone: bool,
     /// Une image dure plus que la cadence déclarée ne le dit (trame ou image à répéter).
     repeats: bool,
@@ -438,15 +441,21 @@ impl Level {
     }
 
     /// Fin de la séquence : sa cadence, son plus grand débit, et ce qui n'a pas pu être jugé.
-    pub fn close(&mut self, codec: Codec, sink: &mut Sink<'_>) {
-        if std::mem::take(&mut self.alone) {
-            no_limits(codec, self.sequence, sink);
-        }
+    pub fn close(&mut self, sink: &mut Sink<'_>) {
         if let Some(c) = self.claim.take() {
             c.close(self.sequence, self.first, self.repeats, sink);
         }
         if let Some(m) = self.measure.take() {
             m.close(self.sequence, self.repeats, sink);
+        }
+    }
+
+    /// Fin du flux. Des images lues avant la 1re séquence (capture prise en cours de GOP) ne sont
+    /// d'aucune ; seules, elles ne disent que l'absence de tout jugement.
+    pub fn finish(&mut self, codec: Codec, sink: &mut Sink<'_>) {
+        self.close(sink);
+        if std::mem::take(&mut self.alone) {
+            no_limits(codec, self.sequence, sink);
         }
     }
 
