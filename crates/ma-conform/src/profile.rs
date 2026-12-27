@@ -175,6 +175,14 @@ pub(crate) fn is_judged(f: &VideoFacts) -> bool {
     }
 }
 
+/// H.264 : un drapeau annonce un profil Intra, seul à limiter les références et le réordonnancement.
+pub(crate) fn is_avc_intra(f: &VideoFacts) -> bool {
+    f.codec() == Codec::H264
+        && Avc::from_facts(f).is_some_and(|a| {
+            avc_profile(a.idc).is_some_and(|(_, l)| l.intra) || a.claims().any(|c| c.limits.intra)
+        })
+}
+
 pub(crate) fn name_of(profile: Interp) -> Option<&'static str> {
     match profile {
         Interp::Name(n) => Some(n),

@@ -29,7 +29,7 @@
 use ma_core::facts::{DeclaredRate, FactId, FactSource, FactUnit, HrdRate, VideoFacts};
 use ma_core::{Codec, Param, Ratio, SlidingMax};
 
-use crate::log::{Detail, Sink, text, uint};
+use crate::log::{Detail, Measured, Sink, text, uint};
 use crate::profile::{self, unjudged};
 use crate::tables::{h264_limits, h265_cpb_factors, h265_limits, mpeg2_limits};
 use crate::{AuInput, ConfRule, RULES, SubFamily, Why, rule};
@@ -259,7 +259,8 @@ struct Best {
 
 /// Débit mesuré d'une séquence, repris après chaque coupure.
 struct Measure {
-    limit: u64,
+    /// `None` : inconnue, ou aucune ne s'applique ; le débit n'est que mesuré.
+    limit: Option<u64>,
     /// `NAL` ou `VBV`.
     kind: &'static str,
     who: Who,
@@ -335,14 +336,29 @@ impl Measure {
     /// Fin de la séquence ; `repeats` : une image à répéter y a été vue.
     fn close(self, sequence: u32, repeats: bool, sink: &mut Sink<'_>) {
         let sure = self.dated || (self.rate.is_some() && !repeats);
-        let limit = u128::from(self.limit) * ROUNDING.0;
-        let over = |b: &Best| u128::from(b.bps) * ROUNDING.1 > limit;
+        let over = |b: &Best| {
+            self.limit
+                .is_some_and(|l| u128::from(b.bps) * ROUNDING.1 > u128::from(l) * ROUNDING.0)
+        };
+        // Sur moins d'une seconde, ce n'est pas un débit, sauf pour dire ce qu'il dépasse déjà.
+        let best = self
+            .best
+            .as_ref()
+            .filter(|b| sure && (self.full || over(b)));
+        if let Some(best) = best {
+            sink.log.measure(Measured {
+                sequence,
+                max_bps: Some(best.bps),
+                ..Measured::default()
+            });
+        }
+        let Some(limit) = self.limit else { return };
         let why = if let Some(best) = self.best.filter(|b| sure && over(b)) {
             let at = (sequence, best.idx);
             sink.raise(at, &rule::LEVEL_MEASURED_RATE, "", false, || {
                 let mut values = vec![
                     uint(best.bps),
-                    uint(self.limit),
+                    uint(limit),
                     text(self.kind),
                     Param::Int(best.at.div_euclid(90)),
                     text(if self.dated { "dts" } else { "rate" }),
@@ -423,6 +439,14 @@ impl Level {
         if !limits {
             no_limits(f.codec(), self.sequence, sink);
         }
+        if self.measure.is_none() {
+            let who = Who {
+                profile: String::new(),
+                tier: "none",
+                level: "",
+            };
+            self.measure(f, "", None, &who, "");
+        }
     }
 
     pub fn picture(&mut self, au: &AuInput<'_>) {
@@ -479,7 +503,7 @@ impl Level {
         &mut self,
         f: &VideoFacts,
         kind: &'static str,
-        limit: u64,
+        limit: Option<u64>,
         who: &Who,
         clause: &'static str,
     ) {
@@ -589,7 +613,7 @@ impl Level {
                 hrd(f, sink, (kind, rates), limits, true, &who, [clause; 2]);
             }
         }
-        self.measure(f, "NAL", scaled(l.max_br, l.nal_factor), &who, clause);
+        self.measure(f, "NAL", Some(scaled(l.max_br, l.nal_factor)), &who, clause);
         true
     }
 
@@ -687,9 +711,7 @@ impl Level {
         let name = name(f);
         // §A.4.2 : cadence, segments et débit ne limitent que les profils vidéo, pas ceux d'image
         // fixe (Main 10 Still Picture : general_one_picture_only_constraint_flag).
-        let still = p.idc == 3
-            || name.ends_with(" Still Picture")
-            || (p.idc == 2 && p.constraints & 0b10 != 0);
+        let still = is_still(f);
         if !still {
             // fR : 1/300 s, 1/960 s dans le tier High dès le niveau 7.
             let per_second = if high && level.idc >= 210 { 960 } else { 300 };
@@ -740,7 +762,7 @@ impl Level {
             }
         }
         if !still {
-            self.measure(f, "NAL", rate(nal_factor), &who, VIDEO);
+            self.measure(f, "NAL", Some(rate(nal_factor)), &who, VIDEO);
         }
         true
     }
@@ -808,9 +830,19 @@ impl Level {
             let limits = [u64::from(l.max_bit_rate), u64::from(l.max_vbv)];
             hrd(f, sink, ("VBV", &declared), limits, false, &who, clauses);
         }
-        self.measure(f, "VBV", u64::from(l.max_bit_rate), &who, clauses[0]);
+        self.measure(f, "VBV", Some(l.max_bit_rate.into()), &who, clauses[0]);
         true
     }
+}
+
+/// Profil HEVC d'image fixe.
+pub(crate) fn is_still(f: &VideoFacts) -> bool {
+    f.codec() == Codec::Hevc
+        && f.profile.is_some_and(|p| {
+            p.idc == 3
+                || name(f).ends_with(" Still Picture")
+                || (p.idc == 2 && p.constraints & 0b10 != 0)
+        })
 }
 
 fn name(f: &VideoFacts) -> String {

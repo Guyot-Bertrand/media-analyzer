@@ -284,6 +284,9 @@ const TABLE_20: &[Size] = &[
     (960, 540),
 ];
 
+/// Plus grande image des ensembles HEVC de niveau 4.1, en échantillons.
+const HEVC_HD_LUMA: u64 = 2_228_224;
+
 const BT2020_HDR: &[Colour] = &[[9, 14, 9], [9, 16, 9]];
 
 const HEVC: &[Hevc] = &[
@@ -293,7 +296,7 @@ const HEVC: &[Hevc] = &[
         main10_only: false,
         ten_bits: false,
         level: 123,
-        luma: 2_228_224,
+        luma: HEVC_HD_LUMA,
         largest: (1_920, 1_080),
         stretched: &[(1_440, 1_080), (960, 720)],
         colours: &[[1, 1, 1], [1, 11, 1]],
@@ -827,6 +830,28 @@ pub(crate) fn judge(f: &VideoFacts, declared: &Declared, sink: &mut Sink<'_>) {
         for g in &near.gaps {
             raise(near.name, g, f, sink);
         }
+    }
+}
+
+/// `vid-dvb-format` compare-t-elle `fact` aux ensembles du codec ?
+pub(crate) fn compares(fact: FactId, f: &VideoFacts) -> bool {
+    match f.codec() {
+        Codec::Hevc => true,
+        // Sans ensemble qui ait sa taille, ses proportions ne se comparent pas : la taille est en faute.
+        Codec::H264 => !matches!(fact, FactId::Scan | FactId::BitDepth),
+        Codec::Mpeg2 => !matches!(fact, FactId::Scan | FactId::BitDepth | FactId::Level),
+    }
+}
+
+/// De même pour `vid-dvb-colour`. H.264 et MPEG-2 : la présence d'une description seulement, dite sur la
+/// ligne des primaires ; HEVC : les valeurs, sauf en HD aux tailles sans triplet imposé.
+pub(crate) fn compares_colour(fact: FactId, f: &VideoFacts) -> bool {
+    let size = (f.seq.width, frame_height(f));
+    let hd = u64::from(size.0) * u64::from(size.1) <= HEVC_HD_LUMA;
+    match f.codec() {
+        Codec::Hevc => !hd || TABLE_20.contains(&size),
+        Codec::H264 => fact == FactId::Primaries,
+        Codec::Mpeg2 => fact == FactId::Primaries && (size.0 > 720 || size.1 > 576),
     }
 }
 

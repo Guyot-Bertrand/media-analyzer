@@ -1,6 +1,6 @@
 //! Tests des règles sur des flux fabriqués bit à bit : pour chacune, un flux fautif et un sain.
 
-use ma_core::facts::{FactId, FactUnit, Sequence};
+use ma_core::facts::{FactId, FactUnit, Sequence, VideoFacts};
 use ma_core::{Codec, Param, ParamKind, RapKind, Severity};
 use ma_es::StoredParam;
 use ma_testkit::check_catalog;
@@ -9,7 +9,7 @@ use proptest::prelude::*;
 
 use crate::{
     AuInput, Checker, Enabled, Finding, MAX_AU_UNITS, MESSAGES, RULES, SubFamily, TrackContext,
-    Unjudged, Why, Wrapping, fact_of_syntax_rule,
+    Unjudged, Why, Wrapping, fact_of_syntax_rule, judges,
 };
 
 mod avc;
@@ -21,6 +21,7 @@ mod level;
 mod mpeg2;
 mod output;
 mod pass;
+mod scope;
 mod systems;
 
 /// Entrée d'index : ses unités, sans code de début.
@@ -96,6 +97,19 @@ fn check_findings(out: &[Finding]) {
         let names: Vec<_> = f.params.iter().map(|p| p.0).collect();
         assert_eq!(names, f.rule.def.params, "{}", f.rule.def.id);
         assert!(f.fact.is_none_or(|x| f.rule.facts.contains(&x)), "{f:?}");
+    }
+}
+
+/// Une règle qui met un fait en faute le compare. Appelé par [`Checker::sequence`] dans tous les tests.
+pub(crate) fn in_scope(out: &[Finding], f: &VideoFacts, ts: bool) {
+    for x in out
+        .iter()
+        .filter(|x| x.rule.def.id != "vid-profile-unjudged")
+    {
+        assert!(
+            x.fact.is_none_or(|fact| judges(x.rule, fact, f, ts)),
+            "{x:?}"
+        );
     }
 }
 

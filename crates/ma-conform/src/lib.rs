@@ -25,6 +25,7 @@ mod order;
 mod output;
 mod profile;
 pub mod rule;
+mod scope;
 mod systems;
 pub mod tables;
 
@@ -37,8 +38,10 @@ use ma_core::hdr::DoviConfig;
 use ma_core::{Codec, Param, RapKind, Severity};
 use ma_es::StoredParam;
 
+pub use log::Measured;
 use log::{Log, Sink};
 pub use rule::{ConfRule, Enabled, MESSAGES, Needs, RULES, SubFamily, fact_of_syntax_rule};
+pub use scope::{judges, knows_profile};
 
 /// Unités examinées au plus par entrée d'index ; voir [`Checker::cut`].
 pub const MAX_AU_UNITS: usize = 65_536;
@@ -143,7 +146,8 @@ pub struct Checker {
     hdr: hdr::Hdr,
     /// Dans un TS seulement.
     systems: Option<systems::Systems>,
-    dvb: Option<dvb::Dvb>,
+    /// Mesure aussi l'intervalle entre points d'accès, quels que soient le conteneur et les réglages.
+    dvb: dvb::Dvb,
     /// Descripteurs de la prochaine séquence, s'ils changent.
     declared: Option<Declared>,
     /// Une séquence a été ouverte.
@@ -163,7 +167,9 @@ impl Checker {
     #[must_use]
     pub fn new(ctx: &TrackContext<'_>, enabled: Enabled) -> Checker {
         let ts = ctx.wrapping == Wrapping::Ts;
-        let dvb = (ts && enabled.has(SubFamily::Dvb)).then(|| dvb::Dvb::new(ctx));
+        let judged = ts && enabled.has(SubFamily::Dvb);
+        // Hors d'un TS, la sous-famille est sans objet.
+        let enabled = enabled.with(SubFamily::Dvb, judged);
         Checker {
             codec: ctx.codec,
             ts,
@@ -171,7 +177,7 @@ impl Checker {
                 Codec::H264 => Stream::Avc(Box::default()),
                 Codec::Hevc => {
                     let mut s = Box::<order::Hevc>::default();
-                    s.transfers = dvb.is_some();
+                    s.transfers = judged;
                     Stream::Hevc(s)
                 }
                 Codec::Mpeg2 => Stream::Mpeg2(Box::default()),
@@ -180,7 +186,7 @@ impl Checker {
             output: output::Output::new(ctx.codec),
             hdr: hdr::Hdr::new(ctx),
             systems: (ts && enabled.has(SubFamily::Systems)).then(|| systems::Systems::new(ctx)),
-            dvb,
+            dvb: dvb::Dvb::new(ctx, judged),
             declared: None,
             opened: false,
             log: Log::new(enabled, ctx.codec),
@@ -246,12 +252,13 @@ impl Checker {
         if let Some(s) = &mut self.systems {
             s.close(&mut sink);
         }
-        if let Some(d) = &mut self.dvb {
-            d.close(&mut sink);
+        if let Stream::Mpeg2(s) = &mut self.stream {
+            s.display.close(sink.log.sequence(), &mut sink);
         }
+        self.dvb.close(&mut sink);
         if !std::mem::replace(&mut self.opened, true) {
             // Les images lues avant la 1re séquence ne sont d'aucune.
-            sink.log.forget_unjudged();
+            sink.log.forget();
         }
         sink.log.open_sequence(seq.index);
         if let Some(d) = self.declared.take().filter(|_| self.ts) {
@@ -259,19 +266,19 @@ impl Checker {
             if let Some(s) = &mut self.systems {
                 s.descriptors = d;
             }
-            if let Some(s) = &mut self.dvb {
-                s.descriptors = d;
-            }
+            self.dvb.descriptors = d;
         }
+        #[cfg(test)]
+        let before = sink.out.len();
         profile::judge_facts(facts, &mut sink);
         self.level.open(facts, &mut sink);
         self.hdr.open(facts, &mut sink);
         if let Some(s) = &mut self.systems {
             s.open(facts, &mut sink);
         }
-        if let Some(d) = &mut self.dvb {
-            d.open(facts, &mut sink);
-        }
+        self.dvb.open(facts, &mut sink);
+        #[cfg(test)]
+        tests::in_scope(&sink.out[before..], facts, self.ts);
         if let Some(o) = &mut self.output {
             o.open(facts);
         }
@@ -326,9 +333,7 @@ impl Checker {
         if let Some(s) = &mut self.systems {
             s.entry(&read, &mut sink);
         }
-        if let Some(d) = &mut self.dvb {
-            d.entry(au, &read, access, &mut sink);
-        }
+        self.dvb.entry(au, &read, access, &mut sink);
         if !whole {
             self.hdr.entry_cut();
             if let Stream::Hevc(s) = &mut self.stream {
@@ -363,10 +368,11 @@ impl Checker {
             s.close(&mut sink);
             s.finish(&mut sink);
         }
-        if let Some(d) = &mut self.dvb {
-            d.close(&mut sink);
-            d.finish(&mut sink);
+        if let Stream::Mpeg2(s) = &mut self.stream {
+            s.display.close(sink.log.sequence(), &mut sink);
         }
+        self.dvb.close(&mut sink);
+        self.dvb.finish(&mut sink);
     }
 
     /// Occurrences de chaque constat, dans l'ordre où ils ont été levés : des images, ou 1 pour
@@ -387,6 +393,13 @@ impl Checker {
     #[must_use]
     pub fn unjudged(&self) -> &[Unjudged] {
         self.log.unjudged()
+    }
+
+    /// Valeurs mesurées, par séquence : une entrée quand elle finit pour le débit, à
+    /// [`Checker::finish`] pour les points d'accès. Mesurées même si aucune règle ne les juge.
+    #[must_use]
+    pub fn measured(&self) -> &[Measured] {
+        self.log.measured()
     }
 
     /// Entrées de plus de [`MAX_AU_UNITS`] unités : l'appelant le dit, le contrôle est incomplet.
@@ -461,11 +474,14 @@ pub enum Why {
     /// `vid-dvb-format` : la PMT annonce que le flux peut contenir des images fixes, dont la cadence
     /// n'est pas imposée.
     StillPictures,
+    /// `vid-output-*` : aucune paire d'images à comparer (flux tout IDR, séquence d'une image, PTS
+    /// tous égaux).
+    NotCompared,
 }
 
 impl Why {
     /// Toutes les raisons, dans l'ordre de leur déclaration.
-    pub const ALL: [Why; 18] = [
+    pub const ALL: [Why; 19] = [
         Why::NoLimits,
         Why::NoRate,
         Why::NoClock,
@@ -484,6 +500,7 @@ impl Why {
         Why::NoIndicator,
         Why::HlgOrSdr,
         Why::StillPictures,
+        Why::NotCompared,
     ];
 
     /// Code stable, écrit dans la base de travail.
@@ -508,6 +525,7 @@ impl Why {
             Why::NoIndicator => "no_indicator",
             Why::HlgOrSdr => "hlg_or_sdr",
             Why::StillPictures => "still_pictures",
+            Why::NotCompared => "not_compared",
         }
     }
 }

@@ -24,6 +24,19 @@ impl Detail {
     }
 }
 
+/// Valeurs mesurées dans une séquence ; `None` : pas mesurable, ou dite par une autre entrée.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Measured {
+    /// Rang de la séquence ([`ma_core::facts::Sequence::index`]).
+    pub sequence: u32,
+    /// Plus grand débit sur une seconde glissante, en bits par seconde.
+    pub max_bps: Option<u64>,
+    /// Intervalles entre points d'accès, en 90 kHz : le plus long, et la moyenne de ceux qui vont
+    /// d'un point d'accès au suivant.
+    pub rap_max: Option<u64>,
+    pub rap_mean: Option<u64>,
+}
+
 pub(crate) struct Log {
     enabled: Enabled,
     codec: Codec,
@@ -37,6 +50,7 @@ pub(crate) struct Log {
     /// fois.
     last: Vec<Option<u32>>,
     unjudged: Vec<Unjudged>,
+    measured: Vec<Measured>,
 }
 
 impl Log {
@@ -50,6 +64,7 @@ impl Log {
             counts: Vec::new(),
             last: Vec::new(),
             unjudged: Vec::new(),
+            measured: Vec::new(),
         }
     }
 
@@ -72,9 +87,18 @@ impl Log {
         }
     }
 
-    /// Oublie les règles non jugées jusqu'ici.
-    pub fn forget_unjudged(&mut self) {
+    pub fn measured(&self) -> &[Measured] {
+        &self.measured
+    }
+
+    pub fn measure(&mut self, m: Measured) {
+        self.measured.push(m);
+    }
+
+    /// Oublie les règles non jugées et les valeurs mesurées jusqu'ici.
+    pub fn forget(&mut self) {
         self.unjudged.clear();
+        self.measured.clear();
     }
 
     pub fn has(&self, sub: SubFamily) -> bool {

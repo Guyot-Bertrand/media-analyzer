@@ -724,6 +724,71 @@ fn disabled_output_is_silent() {
 
 // --- MPEG-2 ------------------------------------------------------------------------------------
 
+/// Règles de l'ordre de sortie restées sans objet de comparaison, séquence 0 ouverte.
+fn idle(codec: Codec, entries: &[In], max_reorder: Option<u32>) -> Vec<&'static str> {
+    let mut c = full_checker(codec);
+    let mut f = level::plain_facts(codec);
+    f.output.max_reorder = max_reorder;
+    let seq = Sequence {
+        index: 0,
+        first: 0,
+        last: 99,
+    };
+    let mut out = Vec::new();
+    c.sequence(&seq, &f, &mut out);
+    for (n, e) in entries.iter().enumerate() {
+        let au = AuInput {
+            decode_idx: u32::try_from(n).unwrap(),
+            bytes: &annex_b(&e.units),
+            dts: e.dts,
+            pts: e.pts,
+            rap: RapKind::None,
+            random_access: None,
+            discontinuity: false,
+            new_time_base: false,
+        };
+        c.access_unit(&au, &mut out);
+    }
+    c.finish(&mut out);
+    let all = c.unjudged().iter();
+    all.filter(|u| u.why == Why::NotCompared && u.sequence == 0)
+        .map(|u| u.rule.def.id)
+        .collect()
+}
+
+/// Une règle qui compare deux images n'est pas tenue par un flux qui n'en a jamais deux à comparer.
+#[covers("SHEET.VERDICT.01")]
+#[test]
+fn nothing_compared_is_said() {
+    let pairs = [
+        "vid-output-duplicate-poc",
+        "vid-output-reorder",
+        "vid-output-pts-order",
+    ];
+    // Tout IDR : chaque image ouvre un ordre.
+    let idrs = |n: i64| -> Vec<In> {
+        let mut e: Vec<In> = (0..n).map(|t| at(vec![i(0).bytes(&type0())], t)).collect();
+        e[0].units.splice(0..0, sets(&type0()));
+        e
+    };
+    assert_eq!(idle(Codec::H264, &idrs(5), Some(2)), pairs);
+    assert_eq!(idle(Codec::H264, &idrs(1), Some(2)), pairs);
+    // Rien n'est déclaré : `reorder` est sans objet, pas en attente d'images.
+    assert_eq!(idle(Codec::H264, &idrs(5), None), [pairs[0], pairs[2]]);
+    // Un GOP ordinaire compare tout.
+    let mut e = avc(&type0(), &gop());
+    assert_eq!(idle(Codec::H264, &e, Some(2)), [""; 0]);
+    // PTS tous égaux : leur ordre ne dit rien.
+    for x in &mut e {
+        x.pts = Some(0);
+    }
+    assert_eq!(idle(Codec::H264, &e, Some(2)), [pairs[2]]);
+    // MPEG-2 : une image seule.
+    let tref = "vid-output-mpeg2-temporal-reference";
+    assert_eq!(idle(Codec::Mpeg2, &mpeg2_gops()[..1], None), [tref]);
+    assert_eq!(idle(Codec::Mpeg2, &mpeg2_gops(), None), [""; 0]);
+}
+
 /// Image MPEG-2 : type, `temporal_reference` ; `gop` : en-tête de GOP avant elle.
 fn frame(kind: u8, tref: u16, gop: bool) -> In {
     let mut v = if gop { vec![mpeg2::gop()] } else { vec![] };

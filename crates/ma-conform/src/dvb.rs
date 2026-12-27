@@ -1,4 +1,5 @@
-//! Diffusion DVB (sous-famille `dvb`), ETSI TS 101 154, dans un TS seulement : points d'accès et SEI
+//! Diffusion DVB (sous-famille `dvb`), ETSI TS 101 154, dans un TS seulement (l'intervalle entre points
+//! d'accès, lui, est mesuré partout) : points d'accès et SEI
 //! du HLG ici, formats et couleur dans [`crate::dvb_formats`].
 //!
 //! **Point d'accès** (§3.1) : IDR ou image I à reprise immédiate en H.264, IRAP ou `TRAIL_R`
@@ -14,9 +15,9 @@
 use ma_core::facts::{FactId, FactSource, VideoFacts};
 use ma_core::{Codec, RapKind};
 
-use crate::log::{Detail, Sink, text, uint};
+use crate::log::{Detail, Measured, Sink, text, uint};
 use crate::output::{Entry, Start, TimeBase, elapsed};
-use crate::{AuInput, ConfRule, Declared, TrackContext, Why, dvb_formats, rule};
+use crate::{AuInput, ConfRule, Declared, TrackContext, Why, Wrapping, dvb_formats, rule};
 
 /// Édition vérifiée (mai 2026), citée par chaque constat.
 pub(crate) const EDITION: &str = "V2.10.1";
@@ -91,6 +92,13 @@ enum Point {
 #[allow(clippy::struct_excessive_bools)] // faits indépendants
 pub(crate) struct Dvb {
     codec: Codec,
+    /// Dans un TS, un point d'accès se juge sur les octets de l'image ; ailleurs, ses jeux de paramètres
+    /// peuvent être hors du flux, et l'index le dit.
+    ts: bool,
+    /// Les règles DVB sont jugées ; faux : seule la mesure des intervalles sert.
+    judged: bool,
+    /// Intervalles de chaque séquence, par rang croissant.
+    spans: Vec<Spans>,
     /// Ceux de la séquence en cours.
     pub descriptors: Declared,
     time: TimeBase,
@@ -125,12 +133,40 @@ pub(crate) struct Dvb {
     mpeg2_clause: &'static str,
 }
 
+/// Intervalles entre points d'accès d'une séquence (celle où ils finissent), en 90 kHz.
+#[derive(Default)]
+struct Spans {
+    sequence: u32,
+    /// Entre deux points d'accès.
+    longest: u64,
+    sum: u64,
+    count: u64,
+    /// Le plus long de ceux qui commencent ou finissent avec la mesure : une borne inférieure.
+    open: u64,
+}
+
+impl Spans {
+    fn measured(&self, limit: u64) -> Option<Measured> {
+        // Seul, un intervalle coupé ne dit que ce qu'il dépasse.
+        let known = self.count > 0 || exceeds(self.open, 1, limit);
+        known.then(|| Measured {
+            sequence: self.sequence,
+            max_bps: None,
+            rap_max: Some(self.longest.max(self.open)),
+            rap_mean: self.sum.checked_div(self.count),
+        })
+    }
+}
+
 type FactTransfer = (u8, Option<FactSource>);
 
 impl Dvb {
-    pub fn new(ctx: &TrackContext<'_>) -> Dvb {
+    pub fn new(ctx: &TrackContext<'_>, judged: bool) -> Dvb {
         Dvb {
             codec: ctx.codec,
+            ts: ctx.wrapping == Wrapping::Ts,
+            judged,
+            spans: Vec::new(),
             descriptors: Declared::of(ctx),
             time: TimeBase::default(),
             pace: Pace::default(),
@@ -164,7 +200,9 @@ impl Dvb {
         if self.codec == Codec::Mpeg2 {
             self.mpeg2_clause = dvb_formats::mpeg2_rap_clause(f);
         }
-        dvb_formats::judge(f, &self.descriptors, sink);
+        if self.judged {
+            dvb_formats::judge(f, &self.descriptors, sink);
+        }
     }
 
     /// `access` : MPEG-2, l'entrée porte un en-tête de séquence puis une image I.
@@ -189,6 +227,10 @@ impl Dvb {
             return;
         }
         let point = match (self.codec, e.start) {
+            _ if !self.ts => match au.rap {
+                RapKind::None => Point::No,
+                _ => Point::Sure,
+            },
             (Codec::Mpeg2, _) if access => Point::Sure,
             (Codec::H264 | Codec::Hevc, Some(s)) => self.classify(au, s, sink),
             _ => Point::No,
@@ -321,6 +363,14 @@ impl Dvb {
             self.count += 1;
             self.measured = true;
         }
+        let spans = self.spans(at.sequence);
+        if from.point {
+            spans.longest = spans.longest.max(ticks);
+            spans.sum = spans.sum.saturating_add(ticks);
+            spans.count += 1;
+        } else {
+            spans.open = spans.open.max(ticks);
+        }
         let reason = if from.point { "between" } else { "start" };
         self.interval(reason, ticks, from.at, at, sink);
     }
@@ -331,9 +381,24 @@ impl Dvb {
             return;
         };
         if let Ok(ticks) = u64::try_from(elapsed(from.at.time, last.time)) {
+            let spans = self.spans(last.sequence);
+            spans.open = spans.open.max(ticks);
             let reason = if from.point { "end" } else { "none" };
             self.interval(reason, ticks, from.at, last, sink);
         }
+    }
+
+    /// Intervalles de la séquence `sequence`, la dernière ou celle d'avant.
+    fn spans(&mut self, sequence: u32) -> &mut Spans {
+        let known = self.spans.iter().rposition(|s| s.sequence == sequence);
+        let at = known.unwrap_or_else(|| {
+            self.spans.push(Spans {
+                sequence,
+                ..Spans::default()
+            });
+            self.spans.len() - 1
+        });
+        &mut self.spans[at]
     }
 
     fn interval(
@@ -414,7 +479,12 @@ impl Dvb {
     /// Fin du flux.
     pub fn finish(&mut self, sink: &mut Sink<'_>) {
         self.stop(sink);
-        let (rule, _, clause) = self.interval_rule();
+        let (rule, limit, clause) = self.interval_rule();
+        for s in std::mem::take(&mut self.spans) {
+            if let Some(m) = s.measured(limit) {
+                sink.log.measure(m);
+            }
+        }
         let mean = self.codec != Codec::Mpeg2;
         let why = if self.undated {
             Why::NoClock

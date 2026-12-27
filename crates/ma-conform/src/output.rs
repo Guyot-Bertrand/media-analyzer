@@ -163,6 +163,21 @@ pub(crate) struct Output {
     field: Option<(bool, u32)>,
     /// `max_num_reorder_frames` ou `sps_max_num_reorder_pics`.
     max_reorder: Option<u32>,
+    /// Ce qui a été lu et comparé dans la séquence.
+    pairs: Pairs,
+}
+
+/// Comparaisons faites dans une séquence : une règle qui n'a rien comparé n'est pas tenue.
+#[derive(Debug, Clone, Copy, Default)]
+#[allow(clippy::struct_excessive_bools)] // comparaisons indépendantes
+struct Pairs {
+    /// Une image a été lue ; une image à afficher, datée.
+    read: bool,
+    dated: bool,
+    /// Deux images du même ordre ; deux images à afficher ; deux PTS différents.
+    poc: bool,
+    shown: bool,
+    pts: bool,
 }
 
 impl Output {
@@ -180,6 +195,7 @@ impl Output {
             seen: VecDeque::new(),
             field: None,
             max_reorder: None,
+            pairs: Pairs::default(),
         })
     }
 
@@ -203,7 +219,8 @@ impl Output {
         self.max_reorder = facts.output.max_reorder;
     }
 
-    /// Fin de la séquence `sequence` : dit les règles que des jeux jamais revenus ont fait taire.
+    /// Fin de la séquence `sequence` : dit les règles que des jeux jamais revenus ont fait taire, et
+    /// celles qui n'ont trouvé aucune image à comparer (flux tout IDR, séquence d'une image).
     pub fn close(&mut self, sequence: u32, sink: &mut Sink<'_>) {
         const RULES: [&ConfRule; 4] = [
             &rule::OUTPUT_IDR_POC,
@@ -212,7 +229,21 @@ impl Output {
             &rule::OUTPUT_PTS_ORDER,
         ];
         let waited = std::mem::take(&mut self.waited);
+        let pairs = std::mem::take(&mut self.pairs);
         if !waited || self.missing == [false; 2] {
+            for (rule, idle) in [
+                (&rule::OUTPUT_DUPLICATE_POC, pairs.read && !pairs.poc),
+                (
+                    &rule::OUTPUT_REORDER,
+                    pairs.read && !pairs.shown && self.max_reorder.is_some(),
+                ),
+                // Sans aucun PTS (flux brut), la règle est sans objet.
+                (&rule::OUTPUT_PTS_ORDER, pairs.dated && !pairs.pts),
+            ] {
+                if idle {
+                    sink.log.not_judged(sequence, rule, Why::NotCompared);
+                }
+            }
             return;
         }
         // Le POC d'une IDR HEVC est toujours 0.
@@ -259,6 +290,7 @@ impl Output {
             return;
         }
         self.waited |= self.missing != [false; 2];
+        self.pairs.read = true;
         let one = match e.pictures[..] {
             _ if e.broken || self.missing != [false; 2] => None,
             [p] => Some(p),
@@ -326,6 +358,7 @@ impl Output {
             pts: au.pts,
             output: p.output,
         };
+        self.pairs.poc |= !self.seen.is_empty();
         if self.duplicate(new, sink) {
             // Son POC est faux : il ne dit plus son rang d'affichage.
             new.output = false;
@@ -359,6 +392,7 @@ impl Output {
             return;
         }
         let shown = || self.seen.iter().filter(|s| s.output);
+        self.pairs.shown |= shown().next().is_some();
         let after = shown().filter(|s| s.poc > new.poc).count();
         if let Some(max) = self.max_reorder
             && u32::try_from(after).is_ok_and(|n| n > max)
@@ -380,6 +414,8 @@ impl Output {
         let Some(pts) = new.pts else {
             return;
         };
+        self.pairs.dated = true;
+        self.pairs.pts |= shown().any(|s| s.pts.is_some_and(|t| t != pts));
         let swapped = |s: &Seen| {
             let d = s.pts.map_or(0, |t| elapsed(t, pts));
             s.output && ((new.poc > s.poc && d < 0) || (new.poc < s.poc && d > 0))
@@ -484,6 +520,9 @@ pub(crate) struct Display {
     last: Option<Shown>,
     /// 1re trame qui attend la seconde : `picture_structure`, `temporal_reference`.
     field: Option<(u8, u16)>,
+    /// Dans la séquence : une entrée a été lue, deux images ont été comparées.
+    read: bool,
+    compared: bool,
 }
 
 impl Display {
@@ -494,7 +533,17 @@ impl Display {
         self.field = None;
     }
 
+    /// Fin de la séquence `sequence`.
+    pub fn close(&mut self, sequence: u32, sink: &mut Sink<'_>) {
+        let compared = std::mem::take(&mut self.compared);
+        if std::mem::take(&mut self.read) && !compared {
+            let rule = &rule::OUTPUT_MPEG2_TEMPORAL_REFERENCE;
+            sink.log.not_judged(sequence, rule, Why::NotCompared);
+        }
+    }
+
     pub fn time(&mut self, au: &AuInput<'_>) {
+        self.read = true;
         if self.time.jumps(au) {
             self.forget();
         }
@@ -544,6 +593,7 @@ impl Display {
         let Some(old) = self.last.replace(new) else {
             return;
         };
+        self.compared = true;
         let (after, expected) = if old.gop == new.gop {
             ("picture", (old.temporal_reference + 1) % 1024)
         } else {
