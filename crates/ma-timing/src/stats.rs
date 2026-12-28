@@ -31,7 +31,7 @@ pub struct StatsBuilder {
     range: Option<(i64, i64)>,
     max_step: i64,
     run: Option<Run>,
-    /// Durée du plus long tronçon.
+    /// Durée du plus long tronçon qui compte dans la pente.
     longest: u64,
     /// Sommes centrées des tronçons finis : t·v, t·t.
     done: (f64, f64),
@@ -55,13 +55,20 @@ impl StatsBuilder {
         StatsBuilder::default()
     }
 
-    /// Pour un écart à la cadence : sans pente si la cadence est mesurée.
+    /// Pour un écart à la cadence : sans pente si la cadence est mesurée ([`StatsBuilder::set_cadence`]).
     #[must_use]
     pub fn for_cadence(source: CadenceSource) -> StatsBuilder {
         StatsBuilder {
             no_slope: source == CadenceSource::Measured,
             ..StatsBuilder::default()
         }
+    }
+
+    /// Origine de la cadence des points à venir, à donner au début d'un tronçon. Mesurée : sa pente, nulle
+    /// par construction, ne compte pas.
+    pub fn set_cadence(&mut self, source: CadenceSource) {
+        self.close();
+        self.no_slope = source == CadenceSource::Measured;
     }
 
     /// Point suivant ; les points d'un tronçon se suivent.
@@ -85,7 +92,9 @@ impl StatsBuilder {
             self.max_step = step;
         }
         run.last = v;
-        self.longest = self.longest.max(t.0.abs_diff(run.first.0));
+        if !self.no_slope {
+            self.longest = self.longest.max(t.0.abs_diff(run.first.0));
+        }
         // Méthode de Welford : aucune grande somme, donc aucune perte de précision sur 24 h.
         let (x, y) = (since(t.0, run.first.0), since(v, run.first.1));
         run.count += 1.0;
@@ -102,7 +111,7 @@ impl StatsBuilder {
         self.close();
         let (min, max) = self.range?;
         let (tv, tt) = self.done;
-        let slope = !self.no_slope && self.longest >= MIN_SLOPE_SPAN;
+        let slope = self.longest >= MIN_SLOPE_SPAN;
         Some(Stats {
             min,
             max,
@@ -112,7 +121,7 @@ impl StatsBuilder {
     }
 
     fn close(&mut self) {
-        if let Some(run) = self.run.take() {
+        if let Some(run) = self.run.take().filter(|_| !self.no_slope) {
             self.done.0 += run.tv;
             self.done.1 += run.tt;
         }

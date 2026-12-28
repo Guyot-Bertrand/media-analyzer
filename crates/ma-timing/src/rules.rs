@@ -104,6 +104,11 @@ impl TimingRules {
         }
     }
 
+    /// Cadence de référence des images à venir, si elle change d'un tronçon à l'autre.
+    pub fn set_cadence(&mut self, cadence: Rational) {
+        self.half_picture = fields_span(1, cadence);
+    }
+
     /// Image suivante : ses défauts vont dans `out`.
     pub fn push(&mut self, au: &AuTimes, out: &mut EpisodeTracker) {
         let at = At {
@@ -129,7 +134,7 @@ impl TimingRules {
             self.gap(&CADENCE_DRIFT, au, au.cadence_gap, beyond + 1, &at, out);
             self.gap(&AV_DRIFT, au, au.av_gap, beyond + 1, &at, out);
         }
-        if self.half_picture > 0 {
+        if self.half_picture > 0 || matches!(au.cadence_step, Reading::Unjudged(_)) {
             let least = self.half_picture;
             self.gap(&CADENCE_STEP, au, au.cadence_step, least, &at, out);
         }

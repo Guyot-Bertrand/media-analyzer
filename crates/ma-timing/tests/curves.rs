@@ -482,6 +482,25 @@ fn measured_has_no_slope() {
     }
 }
 
+/// Tronçon à cadence mesurée parmi d'autres : sa pente, nulle par construction, ne dilue pas la leur.
+#[test]
+fn measured_segments_do_not_flatten_the_slope() {
+    let mut s = StatsBuilder::new();
+    for (segment, source, rise) in [
+        (0, CadenceSource::Declared, 27),
+        (1, CadenceSource::Measured, 0),
+        (2, CadenceSource::Declared, 27),
+    ] {
+        s.set_cadence(source);
+        for i in 0..20 {
+            s.push(segment, AxisTime(i * 27_000_000), i * rise);
+        }
+    }
+    let slope = s.finish().unwrap().slope_ms_per_hour.unwrap();
+    // 27 ticks, soit 1 µs, par seconde.
+    assert!((slope - 3.6).abs() < 1e-9, "{slope}");
+}
+
 #[test]
 #[covers("TIME.STATS.01")]
 fn slope_minus_660_with_jitter() {

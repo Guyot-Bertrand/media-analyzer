@@ -106,9 +106,19 @@ fn ppm(mean: Rational, standard: Rational) -> Option<i32> {
 /// chiffrée, MP4 en champs), c'est la cadence des images de l'index.
 #[derive(Debug, Clone, Default)]
 pub struct MeanRate {
-    last: Option<(i64, u8)>,
+    last: Option<Pending>,
     known: Steps,
     unknown: Steps,
+}
+
+/// Dernière image à PTS sûr, et ce qui la suit.
+#[derive(Debug, Clone, Copy)]
+struct Pending {
+    t: i64,
+    /// Pas jusqu'à la prochaine image sûre, et trames affichées.
+    count: u64,
+    fields: u64,
+    unknown: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -122,15 +132,30 @@ impl MeanRate {
     /// Image suivante, en ordre de présentation ; arguments de [`CadenceGap::push`].
     pub fn push(&mut self, pres_pts: i64, fields: u8, time_base: Rational) {
         let t = to_ticks(pres_pts, time_base);
-        if let Some((last, shown)) = self.last.replace((t, fields)) {
-            let steps = if shown == 0 {
+        let next = Pending {
+            t,
+            count: 1,
+            fields: fields.into(),
+            unknown: fields == 0,
+        };
+        if let Some(last) = self.last.replace(next) {
+            let steps = if last.unknown {
                 &mut self.unknown
             } else {
                 &mut self.known
             };
-            steps.count += 1;
-            steps.fields = steps.fields.saturating_add(shown.into());
-            steps.ticks = steps.ticks.saturating_add(t.saturating_sub(last));
+            steps.count = steps.count.saturating_add(last.count);
+            steps.fields = steps.fields.saturating_add(last.fields);
+            steps.ticks = steps.ticks.saturating_add(t.saturating_sub(last.t));
+        }
+    }
+
+    /// Image suivante dont le PTS n'est pas sûr : seule sa durée affichée compte.
+    pub fn pass(&mut self, fields: u8) {
+        if let Some(last) = &mut self.last {
+            last.count += 1;
+            last.fields = last.fields.saturating_add(fields.into());
+            last.unknown |= fields == 0;
         }
     }
 

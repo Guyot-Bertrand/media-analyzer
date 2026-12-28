@@ -242,6 +242,10 @@ pub enum UnjudgedWhy {
     SecondField,
     /// Le flux annonce des images de 24 heures, qui ne portent pas de PTS : celle-ci en est peut-être une.
     Picture24h,
+    /// Cadence variable dans ce tronçon, alors que d'autres se jugent.
+    VariableRate,
+    /// Cadence seulement mesurée dans ce tronçon : l'écart audio/vidéo n'y a pas de référence.
+    UnknownRate,
 }
 
 impl UnjudgedWhy {
@@ -262,6 +266,8 @@ impl UnjudgedWhy {
             UnjudgedWhy::UnknownByte => "unknown-byte",
             UnjudgedWhy::SecondField => "second-field",
             UnjudgedWhy::Picture24h => "picture-24h",
+            UnjudgedWhy::VariableRate => "variable-rate",
+            UnjudgedWhy::UnknownRate => "unknown-rate",
         }
     }
 

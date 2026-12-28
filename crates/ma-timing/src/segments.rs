@@ -14,6 +14,9 @@ pub enum BreakCause {
     Start,
     /// Nouvelle base de temps annoncée (`discontinuity_indicator`, ou jonction déclarée hors bande).
     PcrDiscontinuity,
+    /// Changement du PID du PCR : rien ne dit que la nouvelle horloge continue l'ancienne, et rien
+    /// n'annonce une discontinuité de décodage.
+    PcrPid,
     /// PCR égal, en recul ou en avance de plus de 10 s sur le précédent, sans annonce.
     PcrAnomaly,
     PtsDiscontinuity,
@@ -32,6 +35,7 @@ impl BreakCause {
         match self {
             BreakCause::Start => "start",
             BreakCause::PcrDiscontinuity => "pcr-discontinuity",
+            BreakCause::PcrPid => "pcr-pid",
             BreakCause::PcrAnomaly => "pcr-anomaly",
             BreakCause::PtsDiscontinuity => "pts-discontinuity",
             BreakCause::Loss => "loss",
