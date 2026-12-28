@@ -972,6 +972,34 @@ fn clock_that_stops_is_not_an_edge() {
     assert!(!absent.edge && absent.count > 100, "{absent:?}");
 }
 
+/// Capture prise au milieu d'un GOP : un bord normal si le premier point d'accès vient en 10 s au plus.
+#[test]
+fn a_late_access_point_is_not_an_edge() {
+    // Le premier point d'accès est l'image `n`, à 40 ms par image.
+    let from = |n: u64| {
+        let mut aus = plain(n + 200, Some((25, 1)), at_25(0));
+        for (i, au) in (0..).zip(&mut aus) {
+            let k = if i < n { 1 + i } else { (i - n) % GOP };
+            au.bytes = picture(Some((25, 1)), k, k);
+        }
+        let s = seen(&ts(mux(aus)));
+        assert_clean(&s);
+        assert!(s.judged("buf-late"));
+        s
+    };
+    for (n, why, edge) in [(250, "before-access", true), (251, "access-late", false)] {
+        let s = from(n);
+        let of = s
+            .unjudged
+            .iter()
+            .find(|u| u.rule == "buf-late" && u.why == why);
+        let of = of.unwrap_or_else(|| panic!("{n} {:#?}", s.unjudged));
+        assert_eq!((of.edge, of.count), (edge, n));
+        let other = s.unjudged.iter().filter(|u| u.why != why);
+        assert!(other.clone().all(|u| u.why == "after-last-pcr"), "{n}");
+    }
+}
+
 /// Image arrivée après son DTS ; en mode « trick », la règle est sans objet pour elle seule.
 #[covers("TIME.MARGIN.01")]
 #[test]

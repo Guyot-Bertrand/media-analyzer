@@ -355,6 +355,8 @@ pub struct TimingInfoRow {
     pub cadence: Option<(u64, u64, String)>,
     /// Écart de la moyenne à la cadence reconnue.
     pub ppm: Option<i32>,
+    /// Instant du premier point d'accès, quand il vient trop tard pour un bord normal de capture.
+    pub first_access: Option<AxisTime>,
 }
 
 /// Bilan d'une règle.
@@ -535,10 +537,19 @@ pub(crate) fn insert(tx: &Transaction<'_>, run: RunId, b: &CurveBatch) -> rusqli
             (Some(int(c.0)), Some(int(c.1)), Some(&c.2))
         });
         tx.prepare_cached(
-            "INSERT OR REPLACE INTO timing_info(run, track, audio, rate_num, rate_den, source, ppm)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT OR REPLACE INTO timing_info(run, track, audio, rate_num, rate_den, source, ppm,
+             first_access) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )?
-        .execute(params![run, track, t.audio, num, den, source, t.ppm])?;
+        .execute(params![
+            run,
+            track,
+            t.audio,
+            num,
+            den,
+            source,
+            t.ppm,
+            t.first_access.map(|a| a.0)
+        ])?;
     }
     let mut st = tx.prepare_cached(
         "INSERT OR REPLACE INTO rule_results(run, track, rule, judged, episodes)
@@ -740,7 +751,7 @@ pub(crate) fn timing(
     track: u32,
 ) -> rusqlite::Result<Option<TimingInfoRow>> {
     c.prepare_cached(
-        "SELECT audio, rate_num, rate_den, source, ppm FROM timing_info
+        "SELECT audio, rate_num, rate_den, source, ppm, first_access FROM timing_info
          WHERE run = ?1 AND track = ?2",
     )?
     .query_row([run, track], |r| {
@@ -748,6 +759,7 @@ pub(crate) fn timing(
             audio: r.get(0)?,
             cadence: cadence_at(r, 1)?,
             ppm: r.get(4)?,
+            first_access: r.get::<_, Option<i64>>(5)?.map(AxisTime),
         })
     })
     .optional()

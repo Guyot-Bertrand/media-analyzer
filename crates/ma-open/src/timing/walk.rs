@@ -27,6 +27,8 @@ use crate::check::Stop;
 
 /// Saut de DTS au-delà duquel deux images ne sont plus sur la même horloge.
 const MAX_JUMP: i64 = 10 * 90_000;
+/// Attente du premier point d'accès qui reste un bord normal de capture : un GOP long.
+const MAX_ACCESS_WAIT: i64 = 10 * TICKS;
 /// Pertes notées au plus par l'index : au-delà, il n'en dit plus rien.
 const MAX_LOSSES: usize = 65_536;
 /// Durée d'une image dont la cadence est inconnue, pour l'axe seulement.
@@ -93,13 +95,20 @@ struct Step {
     announced: bool,
 }
 
+/// Premier point d'accès, et ce que valent les images d'avant.
+#[derive(Debug, Clone, Copy)]
+struct Access {
+    idx: u32,
+    before: UnjudgedWhy,
+}
+
 /// Suit les ruptures, image par image.
 struct Cutter<'a> {
     pictures: Pictures<'a>,
     segs: &'a Segs,
     /// Pertes de la vidéo, à venir.
     lost: &'a [u64],
-    access: u32,
+    access: Access,
     seg: usize,
     prev: Option<Pic>,
     /// Des images du bloc en cours manquent peut-être à l'index.
@@ -107,7 +116,7 @@ struct Cutter<'a> {
 }
 
 impl<'a> Cutter<'a> {
-    fn new(pictures: Pictures<'a>, segs: &'a Segs, lost: &'a [u64], access: u32) -> Cutter<'a> {
+    fn new(pictures: Pictures<'a>, segs: &'a Segs, lost: &'a [u64], access: Access) -> Cutter<'a> {
         Cutter {
             pictures,
             segs,
@@ -162,8 +171,8 @@ impl<'a> Cutter<'a> {
             })
         } else if !crossed.is_empty() {
             Cut::Clean(UnjudgedWhy::ClockBreak)
-        } else if p.idx == self.access && p.idx > 0 {
-            Cut::Clean(UnjudgedWhy::BeforeAccess)
+        } else if p.idx == self.access.idx && p.idx > 0 {
+            Cut::Clean(self.access.before)
         } else {
             Cut::None
         };
@@ -176,7 +185,7 @@ impl<'a> Cutter<'a> {
         } else if lost {
             Some(UnjudgedWhy::Loss)
         } else {
-            (p.idx < self.access).then_some(UnjudgedWhy::BeforeAccess)
+            (p.idx < self.access.idx).then_some(self.access.before)
         };
         let announced = crossed
             .iter()
@@ -205,6 +214,8 @@ struct Survey {
     threshold: i64,
     /// DTS (90 kHz) de la 1re image datée d'après le premier PCR.
     dts_at_pcr: Option<i64>,
+    /// Temps de décodage écoulé, bout à bout, de la 1re image au premier point d'accès.
+    access_at: i64,
 }
 
 /// Image du premier parcours.
@@ -227,7 +238,10 @@ fn blocks(count: u32) -> impl Iterator<Item = std::ops::Range<u32>> {
 
 impl Job<'_> {
     pub(super) fn analyse(&self) -> Result<(), Stop> {
-        let access = self.pictures.first_access(self.stopped)?;
+        let mut access = Access {
+            idx: self.pictures.first_access(self.stopped)?,
+            before: UnjudgedWhy::BeforeAccess,
+        };
         let losses = match self.pictures {
             Pictures::Ts { index, pid } => Losses::of(index, pid),
             Pictures::Bmff { .. } => Losses::default(),
@@ -241,6 +255,9 @@ impl Job<'_> {
             self.segments(&losses, &survey.breaks, &clock::Notes::default())?
         };
         let segs = based(segs, &survey.starts);
+        if survey.access_at > MAX_ACCESS_WAIT {
+            access.before = UnjudgedWhy::AccessLate;
+        }
         self.judge(&segs, &losses, access, &survey, first_pcr.first.get())
     }
 
@@ -297,7 +314,7 @@ impl Job<'_> {
         &self,
         segs: &Segs,
         losses: &Losses,
-        access: u32,
+        access: Access,
         first_pcr: Option<u64>,
     ) -> Result<Survey, Stop> {
         let mut out = Survey {
@@ -307,7 +324,9 @@ impl Job<'_> {
             meter: Meter::default(),
             threshold: i64::from(self.options.threshold_ms) * (TICKS / 1_000),
             dts_at_pcr: None,
+            access_at: 0,
         };
+        let mut clock = Clock::default();
         let mut reader = Reader::new(self.pictures);
         let mut cutter = Cutter::new(self.pictures, segs, &losses.video, access);
         let mut order = Order::new();
@@ -331,6 +350,9 @@ impl Job<'_> {
                     if out.breaks.len() < MAX_SEGMENTS {
                         out.breaks.push((p.place, p.offset, cause));
                     }
+                }
+                if p.idx <= access.idx {
+                    out.access_at = clock.place(p, step.entered, PICTURE);
                 }
                 if step.entered && out.starts.len() < 2 * MAX_SEGMENTS {
                     out.starts.push((p.place, p.pts, p.period, p.common));
@@ -388,7 +410,7 @@ impl Job<'_> {
         &self,
         segs: &Segs,
         losses: &Losses,
-        access: u32,
+        access: Access,
         survey: &Survey,
         first_pcr: Option<u64>,
     ) -> Result<(), Stop> {
@@ -453,6 +475,7 @@ impl Job<'_> {
         let mut cutter = Cutter::new(self.pictures, segs, &losses.video, access);
         let mut order = Order::new();
         let mut placed = Vec::new();
+        let mut first_access = None;
         let ended = || {
             let stop = clock_notes.stop.take().or(audio_notes.stop.take());
             stop.map_or(Ok(()), Err)
@@ -464,6 +487,9 @@ impl Job<'_> {
             for p in &pics {
                 let step = cutter.step(p);
                 let at = axis.place(p, &step, segs);
+                if p.idx == access.idx && access.before == UnjudgedWhy::AccessLate {
+                    first_access = Some(at);
+                }
                 let (value, reading) = dates.margin(p, step.seg);
                 let doubt = p.doubt();
                 let row = Row {
@@ -501,6 +527,7 @@ impl Job<'_> {
                 Some((_, CadenceSource::Recognised { ppm })) => Some(ppm),
                 _ => None,
             },
+            first_access,
         };
         let infos = vec![
             CurveInfoRow {
@@ -639,13 +666,44 @@ fn coded((rate, source): (Rational, CadenceSource)) -> (u64, u64, String) {
     (rate.num, rate.den, source.code().to_owned())
 }
 
-/// Axe commun : temps de décodage écoulé dans chaque tronçon, bout à bout.
+/// Temps de décodage écoulé dans chaque tronçon, bout à bout.
+#[derive(Default)]
+struct Clock {
+    /// Instant de la dernière image ; `None` avant la première.
+    last: Option<i64>,
+    /// Instant de l'axe et de décodage de la 1re image datée du tronçon.
+    origin: Option<(i64, i64)>,
+}
+
+impl Clock {
+    /// Instant qui suit la dernière image.
+    fn next(&self, picture: i64) -> i64 {
+        self.last.map_or(0, |last| last.saturating_add(picture))
+    }
+
+    /// Instant de `p` ; `new` : elle ouvre un tronçon.
+    fn place(&mut self, p: &Pic, new: bool, picture: i64) -> i64 {
+        let next = self.next(picture);
+        if new {
+            self.origin = None;
+        }
+        let floor = self.last.filter(|_| !new).unwrap_or(next);
+        // Sans instant de décodage, une image suit la précédente.
+        let at = p.dts.map_or(next, |dts| {
+            let dts = to_ticks(dts, p.time_base);
+            let (axis, from) = *self.origin.get_or_insert((next, dts));
+            axis.saturating_add(dts.saturating_sub(from)).max(floor)
+        });
+        self.last = Some(at);
+        at
+    }
+}
+
+/// Axe commun : [`Clock`], et ses tronçons.
 struct Axis<'a> {
     references: &'a References,
     picture: i64,
-    last: i64,
-    /// Instant de l'axe et de décodage de la 1re image datée du tronçon.
-    origin: Option<(i64, i64)>,
+    clock: Clock,
     rows: Vec<CurveSegmentRow>,
 }
 
@@ -654,18 +712,13 @@ impl<'a> Axis<'a> {
         Axis {
             references,
             picture,
-            last: 0,
-            origin: None,
+            clock: Clock::default(),
             rows: Vec::new(),
         }
     }
 
     fn place(&mut self, p: &Pic, step: &Step, segs: &Segs) -> AxisTime {
-        let next = if self.rows.is_empty() {
-            0
-        } else {
-            self.last.saturating_add(self.picture)
-        };
+        let next = self.clock.next(self.picture);
         let new = self
             .rows
             .last()
@@ -674,7 +727,6 @@ impl<'a> Axis<'a> {
             if let Some(row) = self.rows.last_mut() {
                 row.end = AxisTime(next);
             }
-            self.origin = None;
             self.rows.push(CurveSegmentRow {
                 segment: u32::try_from(step.seg).unwrap_or(u32::MAX),
                 start: AxisTime(next),
@@ -684,19 +736,12 @@ impl<'a> Axis<'a> {
                 cadence: self.references.of(step.seg).ok().map(coded),
             });
         }
-        let floor = if new { next } else { self.last };
-        // Sans instant de décodage, une image suit la précédente.
-        self.last = p.dts.map_or(next, |dts| {
-            let dts = to_ticks(dts, p.time_base);
-            let (axis, from) = *self.origin.get_or_insert((next, dts));
-            axis.saturating_add(dts.saturating_sub(from)).max(floor)
-        });
-        AxisTime(self.last)
+        AxisTime(self.clock.place(p, new, self.picture))
     }
 
     fn finish(mut self) -> Vec<CurveSegmentRow> {
         if let Some(row) = self.rows.last_mut() {
-            row.end = AxisTime(self.last.saturating_add(self.picture));
+            row.end = AxisTime(self.clock.next(self.picture));
         }
         self.rows
     }

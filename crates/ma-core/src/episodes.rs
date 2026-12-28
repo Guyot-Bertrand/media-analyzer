@@ -223,8 +223,10 @@ pub enum UnjudgedWhy {
     Loss,
     /// Des octets de l'image sont perdus.
     Damaged,
-    /// Avant le premier point d'accès.
+    /// Avant le premier point d'accès, qui vient en 10 s de flux au plus.
     BeforeAccess,
+    /// Avant le premier point d'accès, qui vient après plus de 10 s de flux.
+    AccessLate,
     /// Avant le premier PCR : arrivée inconnue.
     BeforePcr,
     /// Après le dernier PCR, d'une seconde au plus : arrivée extrapolée. Vaut pour la fin de tout TS.
@@ -264,6 +266,7 @@ impl UnjudgedWhy {
             UnjudgedWhy::Loss => "loss",
             UnjudgedWhy::Damaged => "damaged",
             UnjudgedWhy::BeforeAccess => "before-access",
+            UnjudgedWhy::AccessLate => "access-late",
             UnjudgedWhy::BeforePcr => "before-pcr",
             UnjudgedWhy::AfterLastPcr => "after-last-pcr",
             UnjudgedWhy::PcrAbsent => "pcr-absent",
