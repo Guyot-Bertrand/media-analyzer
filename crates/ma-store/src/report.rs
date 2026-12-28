@@ -807,12 +807,8 @@ impl ReportWriter {
         if self.masked.contains_key(&run) {
             return Ok(());
         }
-        let rows = "FROM messages
-             WHERE decode_idx BETWEEN ?1 AND ?2 AND pid = ?3 AND id = ?4 AND run = 0";
-        let mut copy = tx.prepare_cached(&format!(
-            "INSERT INTO masked_messages({ALL_COLUMNS}, by_run) SELECT {ALL_COLUMNS}, ?5 {rows}"
-        ))?;
-        let mut delete = tx.prepare_cached(&format!("DELETE {rows}"))?;
+        let [copy, delete] = mask_sql();
+        let (mut copy, mut delete) = (tx.prepare_cached(&copy)?, tx.prepare_cached(&delete)?);
         let (mut stored, mut pictures) = (0, 0_u64);
         for (first, last) in ranges {
             copy.execute(params![first, last, pid, id, run])?;
@@ -1713,6 +1709,19 @@ pub(crate) fn mark_offsets(
 }
 
 /// Plan de la requête de [`range_marks`] (tests : l'index partiel sert).
+/// Copie, puis suppression, des messages d'une suite d'images que masque une analyse.
+fn mask_sql() -> [String; 2] {
+    // Sans l'index nommé, SQLite relit tous les messages de la clé pour chaque suite.
+    let rows = "FROM messages INDEXED BY messages_frame
+         WHERE decode_idx BETWEEN ?1 AND ?2 AND pid = ?3 AND id = ?4 AND run = 0";
+    [
+        format!(
+            "INSERT INTO masked_messages({ALL_COLUMNS}, by_run) SELECT {ALL_COLUMNS}, ?5 {rows}"
+        ),
+        format!("DELETE {rows}"),
+    ]
+}
+
 #[cfg(test)]
 pub(crate) fn range_marks_plan(c: &Connection, family: Family) -> rusqlite::Result<String> {
     let sql = format!("EXPLAIN QUERY PLAN {}", range_marks_sql(family, None));
@@ -1798,6 +1807,27 @@ mod tests {
         crate::schema::create(&c).unwrap();
         let plan = range_marks_plan(&c, Family::Mp4).unwrap();
         assert!(plan.contains("messages_mp4"), "{plan}");
+    }
+
+    /// Masquage d'une suite d'images : ses seuls messages sont lus, jamais tous ceux de l'indexation.
+    #[test]
+    fn mask_reads_only_the_messages_of_the_pictures() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::schema::create(&c).unwrap();
+        for sql in mask_sql() {
+            let mut st = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let zeros = vec![0i64; st.parameter_count()];
+            let plan: Vec<String> = st
+                .query_map(rusqlite::params_from_iter(zeros), |r| r.get(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let plan = plan.join(" ; ");
+            assert!(
+                plan.contains("messages_frame (decode_idx>? AND decode_idx<?)"),
+                "{plan}"
+            );
+        }
     }
 
     /// Recherche de marque du rang : un pas dans l'index `(run, seq)`, sans parcourir les marques
