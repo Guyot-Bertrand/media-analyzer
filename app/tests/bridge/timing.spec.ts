@@ -143,8 +143,8 @@ for (const [width, height] of [
       await expect.poll(() => page.getByTestId("timing-status").textContent()).not.toBe(before);
       await page.mouse.wheel(0, -300);
       await expect(page.getByTestId("timing-zoom-all")).not.toHaveText("tout le fichier");
-      // Aucun vert tant que les buffers ne sont pas contrôlés.
-      await expect(page.getByTestId("timing-panel-buffer")).toContainText("Buffers non contrôlés");
+      // L'onglet ouvert a lancé la passe des buffers ; elle trouve des défauts, donc rien n'est vert.
+      await expect(page.getByTestId("timing-panel-buffer")).toContainText("Contrôle des buffers terminé");
       await expect(page.locator('[data-testid="timing-view"] .led[data-state="ok"]')).toHaveCount(0);
       await shot(page, `clean-${size}`);
     });

@@ -571,6 +571,16 @@ fn harmless(u: &TimingUnjudged) -> bool {
     u.exempt || (u.edge && (u.partial || once))
 }
 
+/// Verdict de la vue. `done` : l'analyse de timing est finie ; `changed` : les buffers ont été jugés selon
+/// d'autres règles que celles du moment, dont certaines n'ont donc pas été jugées.
+fn concluded(verdict: Verdict, done: bool, changed: bool) -> Verdict {
+    match verdict {
+        _ if !done => Verdict::Pending,
+        Verdict::Ok if changed => Verdict::NotApplicable,
+        v => v,
+    }
+}
+
 /// Verdict de l'ensemble des règles des analyses finies (`TimingView::verdict`). Une estimation seule n'a rien
 /// jugé : rien n'est déclaré.
 fn verdict(
@@ -642,12 +652,8 @@ pub(crate) fn view(
         // Règles de la passe des buffers, si elles ne sont plus celles de la vue.
         let families = passed.launched.map(|l| l.families);
         let other = families.filter(|f| *f != options.families);
-        let verdict = match verdict(&results.episodes, &results.rules, &unjudged) {
-            _ if !now.done() => Verdict::Pending,
-            // Des règles voulues n'ont pas été jugées.
-            Verdict::Ok if passed.done() && other.is_some() => Verdict::NotApplicable,
-            v => v,
-        };
+        let verdict = verdict(&results.episodes, &results.rules, &unjudged);
+        let verdict = concluded(verdict, now.done(), passed.done() && other.is_some());
         let groups = groups(&results.rules, &mut results.episodes);
         Ok(TimingView {
             video,
@@ -1394,6 +1400,14 @@ mod tests {
         assert_eq!(verdict(&info, &both, &[]), Verdict::Ok);
         assert_eq!(verdict(&info, &both[..1], &[]), Verdict::NotApplicable);
         assert_eq!(verdict(&[], &both[..1], &[]), Verdict::NotApplicable);
+    }
+
+    #[test]
+    fn changed_rules_are_not_green() {
+        assert_eq!(concluded(Verdict::Ok, true, false), Verdict::Ok);
+        assert_eq!(concluded(Verdict::Ok, true, true), Verdict::NotApplicable);
+        assert_eq!(concluded(Verdict::Error, true, true), Verdict::Error);
+        assert_eq!(concluded(Verdict::Ok, false, false), Verdict::Pending);
     }
 
     /// Des milliers de défauts : la liste reste bornée, garde ceux des règles rares et le pire de chacune ; les

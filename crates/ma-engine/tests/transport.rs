@@ -474,6 +474,14 @@ fn hls_fmp4_variant_waits_for_a_request() {
         );
         let syntax = |j: &JobInfo| j.kind == JobKind::SyntaxCheck;
         assert!(!analysis_jobs(&t, s).iter().any(syntax), "variante {v}");
+        // Ni les buffers, onglet Timing ouvert.
+        let video = t.session().file.expect("fichier").video.expect("vidéo");
+        t.timing_view(s, video, true).expect("vue");
+        let a = status(&t, s, AnalysisKind::Buffers);
+        let wait = Some(AnalysisWait::RemoteMedia);
+        assert_eq!((a.wait, a.current), (wait, None), "variante {v}");
+        let buffers = |j: &JobInfo| j.kind == JobKind::Buffers;
+        assert!(!analysis_jobs(&t, s).iter().any(buffers), "variante {v}");
         let job = start(&t, s, &[AnalysisKind::Syntax])[0];
         assert_eq!(
             wait_job(&t.rx, job, WAIT).state,
