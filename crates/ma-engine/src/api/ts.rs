@@ -65,7 +65,7 @@ use super::{
     ScanName, SeqInfoView, SeqStats, SeriesPointView, Session, SessionId, SessionState, Settings,
     Severity, SliceAreaView, SliceGridView, SliceShapeName, StartedAnalyses, StreamAnalysisName,
     StreamKindName, Structure, StructureNode, SummaryRow, SyntaxFrame, SyntaxNodeView, Theme,
-    Thumbnails, TileGridView, TimeKindName, TimecodeView, TrDashboard, TrHistogram,
+    Thumbnails, TileGridView, TimeKindName, TimecodeView, TimingJob, TrDashboard, TrHistogram,
     TrIndicatorCode, TrPriority, TrSettings, TrackKindName, TrackUnitsView, TreeEnd, UiSettings,
     UnitKindName, UnitTreeView, UnitView, UnsupportedReason, VideoFrames, VideoInfo, VideoSettings,
     ViewExport, ViewRect,
@@ -83,9 +83,9 @@ use super::{
 };
 use super::{
     AudioChoice, BreakCauseName, BreakView, BuffersLaunch, CadenceSourceName, CadenceView,
-    CurveInfo, CurveName, CurveUnit, EpisodeView, PictureTiming, Series, SeriesPoint, SeriesQuery,
-    SeriesStats, TimingReason, TimingRulesView, TimingSeries, TimingSettings, TimingUnjudged,
-    TimingView,
+    CurveInfo, CurveName, CurveUnit, EpisodeView, NoSlope, PictureTiming, Series, SeriesPoint,
+    SeriesQuery, SeriesStats, TimingReason, TimingRulesView, TimingSeries, TimingSettings,
+    TimingUnjudged, TimingView,
 };
 use super::{
     BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName, BoxPage,
@@ -294,6 +294,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     SeriesPoint,
     SeriesQuery,
     SeriesStats,
+    NoSlope,
     TimingReason,
     TimingRulesView,
     TimingSeries,
@@ -315,6 +316,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     AnalysisWait,
     Analyses,
     StartedAnalyses,
+    TimingJob,
     TrIndicatorCode,
     TrPriority,
     IndicatorStateName,

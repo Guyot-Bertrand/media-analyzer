@@ -574,6 +574,25 @@ pub(crate) fn insert(tx: &Transaction<'_>, run: RunId, b: &CurveBatch) -> rusqli
     Ok((b.blocks.len() + b.segments.len() + small) as u64)
 }
 
+/// Finesse d'une lecture de `points` points : la plus grande qui donne encore une tranche au moins par point.
+fn level_of((from, to): (i64, i64), points: u32, live: bool) -> usize {
+    let points = u128::from(points.clamp(1, MAX_CURVE_POINTS));
+    WIDTHS
+        .iter()
+        .take(if live { 1 } else { WIDTHS.len() })
+        .rposition(|w| u128::from(w.unsigned_abs()) * points <= to.abs_diff(from).into())
+        .unwrap_or(0)
+}
+
+/// Fin du dernier point que rend [`crate::Store::curve`] pour la même demande : `to` ou un peu après, au bout de
+/// sa tranche.
+#[must_use]
+pub fn curve_points_end((from, to): (AxisTime, AxisTime), points: u32) -> AxisTime {
+    let width = WIDTHS[level_of((from.0, to.0), points, false)];
+    let last = to.0.saturating_sub(1).div_euclid(width);
+    AxisTime(last.saturating_add(1).saturating_mul(width))
+}
+
 /// Voir [`crate::Store::curve`].
 pub(crate) fn curve(
     c: &Connection,
@@ -588,15 +607,8 @@ pub(crate) fn curve(
     if from >= to {
         return Ok(Vec::new());
     }
+    let level = level_of(window, points, live);
     let points = u64::from(points.clamp(1, MAX_CURVE_POINTS));
-    // La plus grande finesse qui donne encore une tranche au moins par point.
-    let level = WIDTHS
-        .iter()
-        .take(if live { 1 } else { WIDTHS.len() })
-        .rposition(|w| {
-            u128::from(w.unsigned_abs()) * u128::from(points) <= to.abs_diff(from).into()
-        })
-        .unwrap_or(0);
     let width = WIDTHS[level];
     let (first, last) = (from.div_euclid(width), (to - 1).div_euclid(width));
     let count = last.abs_diff(first) + 1;

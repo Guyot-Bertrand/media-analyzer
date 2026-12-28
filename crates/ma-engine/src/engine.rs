@@ -71,8 +71,8 @@ use crate::api::{
     NavMode, NavTargets, NotReadyReason, PcrInfo, Priority, Reply, ReportCounts, ReportExport,
     ReportFilter, ReportFrom, ReportGroups, ReportOfFrame, ReportPage, RequestField, SeqStats,
     Session as ApiSession, SessionId, SessionState, Settings, StartedAnalyses, Structure,
-    SyntaxFrame, Thumbnails, TrDashboard, TrHistogram, TrIndicatorCode, UnsupportedReason,
-    ViewExport,
+    SyntaxFrame, Thumbnails, TimingJob, TrDashboard, TrHistogram, TrIndicatorCode,
+    UnsupportedReason, ViewExport,
 };
 use crate::api::{AnalysisRef, RunState, VideoSequences, VideoSheet};
 use crate::api::{BoxBytes, BoxDetail, BoxPage, BoxScopeRef, Mp4Summary};
@@ -3542,6 +3542,7 @@ impl Engine {
         decode_idx: u32,
     ) -> Result<Reply<PictureTiming>, ApiError> {
         let reply = self.video_source(session, video).and_then(|(s, media, _)| {
+            let core = Arc::clone(&self.core);
             self.core.sched.query_api(
                 session,
                 "timing_picture",
@@ -3549,7 +3550,7 @@ impl Engine {
                 JobResult::into_timing_picture,
                 move |ctx| {
                     let cancel = || ctx.cancel.is_cancelled();
-                    timing::picture(&s, media.as_ref(), video, decode_idx, &cancel)
+                    timing::picture(&core, &s, media.as_ref(), (video, decode_idx), &cancel)
                 },
             )
         });
@@ -3718,7 +3719,18 @@ impl Engine {
                     }
                 })
                 .collect();
-            Ok(Analyses { analyses, videos })
+            let mut timings: Vec<_> = (d.timings.iter())
+                .map(|(&video, l)| TimingJob {
+                    video,
+                    job: l.r.job,
+                })
+                .collect();
+            timings.sort_unstable_by_key(|t| t.video);
+            Ok(Analyses {
+                analyses,
+                videos,
+                timings: (!timings.is_empty()).then_some(timings),
+            })
         });
         self.still_open(session)?;
         value.map(|value| Answer { session, value })

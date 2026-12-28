@@ -11,9 +11,10 @@ use ma_core::{Codec, StampFlags};
 use ma_engine::api::{
     AnalysisKind, AnalysisStatus, AnalysisWait, ApiError, BreakCauseName, CadenceSourceName,
     CurveName, DecodeModeName, FamilyName, FrameIndex, JobId, JobInfo, JobKind, JobResult,
-    JobState, LaunchPolicy, MAX_CURVE_POINTS, MAX_PAGE, NotReadyReason, PassState, PictureTiming,
-    Reply, ReportFilter, ReportFrom, ReportRow, RequestField, SeriesQuery, SessionId, SessionState,
-    Severity, TimingReason, TimingSeries, TimingSettings, TimingUnjudged, TimingView, Verdict,
+    JobState, LaunchPolicy, MAX_CURVE_POINTS, MAX_PAGE, NoSlope, NotReadyReason, PassState,
+    PictureTiming, Reply, ReportFilter, ReportFrom, ReportRow, RequestField, SeriesQuery,
+    SessionId, SessionState, Severity, TimingJob, TimingReason, TimingSeries, TimingSettings,
+    TimingUnjudged, TimingView, Verdict,
 };
 use ma_engine::{Engine, TestHooks};
 use ma_testkit::corpus_file;
@@ -772,6 +773,124 @@ fn break_yields_null() {
             (cut.at, None, None)
         );
     }
+}
+
+/// Le point qui contient une rupture est marqué, quelle que soit la largeur des points, et lui seul ; aucun
+/// autre ne porte de valeur de l'autre côté.
+#[covers("UI.TIMING.08")]
+#[test]
+fn a_point_holding_a_break_is_marked() {
+    let t = engine(|_| {});
+    let mut aus = plain(600, at_25);
+    // Décalée d'une demi-tranche : la rupture tombe dans une tranche, jamais à son début.
+    for (i, au) in (0..).zip(&mut aus).skip(301) {
+        au.pts = 9_000_000 + (i - 301) * 3_600;
+    }
+    let bytes = mux(aus)
+        .discontinuity_at(packet_at(12_640), 9_000_000 - 54_000)
+        .build()
+        .0;
+    let (s, video) = open(&t, &bytes);
+    let v = done(&t, s, video);
+    let [cut] = &v.breaks[..] else {
+        panic!("{:?}", v.breaks);
+    };
+    assert_ne!(cut.at % (100 * MS), 0);
+    // De 1 à 240 tranches par point, largeurs inégales comprises.
+    for points in [1, 2, 7, 50, 90, 170, 4_000] {
+        let asked = query(&[CurveName::Margin], 0, v.duration, points);
+        let read = ask(&t, s, asked).expect("séries");
+        let list: Vec<_> = read.series[0].points.iter().collect();
+        let marked: Vec<_> = list.iter().filter(|p| p.broken).collect();
+        assert_eq!(marked.len(), 1, "{points}");
+        let after = list.iter().filter(|p| p.t > marked[0].t && p.min.is_some());
+        let end = after.map(|p| p.t).next().unwrap_or(v.duration);
+        assert!(marked[0].t < cut.at && cut.at < end, "{points}");
+    }
+    // Rupture juste hors de la fenêtre, mais dans la tranche de son bord.
+    let slice = 100 * MS;
+    let at = cut.at / slice * slice;
+    for (from, to) in [
+        (at - 10 * slice, cut.at - MS),
+        (cut.at + MS, at + 10 * slice),
+    ] {
+        let read = ask(&t, s, query(&[CurveName::Margin], from, to, 4_000)).expect("séries");
+        let marked = read.series[0].points.iter().filter(|p| p.broken);
+        assert_eq!(marked.map(|p| p.t).collect::<Vec<_>>(), [at]);
+    }
+}
+
+/// Instant de l'image elle-même sur l'axe, pas celui de sa tranche ; il manque tant que l'analyse n'a pas fini.
+#[covers("UI.TIMING.08")]
+#[test]
+fn a_picture_has_its_own_axis_time() {
+    let t = on_demand();
+    let (s, video) = open(&t, &two_bases());
+    assert_eq!(picture_of(&t, s, 3).expect("image").at, None);
+    assert!(jobs(&t, s).is_empty(), "lire une image ne lance rien");
+    let v = done(&t, s, video);
+    for idx in [0, 1, 2, 3, 299] {
+        let at = picture_of(&t, s, idx).expect("image").at;
+        assert_eq!(at, Some(i64::from(idx) * 40 * MS), "{idx}");
+    }
+    let cut = v.breaks[0].at;
+    for idx in [300, 301, 599] {
+        let at = picture_of(&t, s, idx).expect("image").at;
+        assert_eq!(at, Some(cut + i64::from(idx - 300) * 40 * MS), "{idx}");
+    }
+
+    // Le début d'un défaut est l'instant de sa première image.
+    let t = engine(|_| {});
+    let (s, video) = open(&t, &drifting());
+    let e = done(&t, s, video).episodes[0].clone();
+    assert_eq!(
+        picture_of(&t, s, e.first_idx).expect("image").at,
+        Some(e.start)
+    );
+
+    // Des DTS qui reculent : l'axe, lui, ne recule pas. L'instant n'est plus sûr, donc pas donné.
+    let t = engine(|_| {});
+    let mut aus = plain(100, at_25);
+    aus[50].pts = at_25(40);
+    let (s, video) = open(&t, &mux(aus).build().0);
+    done(&t, s, video);
+    assert_eq!(picture_of(&t, s, 49).expect("image").at, Some(49 * 40 * MS));
+    assert_eq!(picture_of(&t, s, 50).expect("image").at, None);
+    assert_eq!(picture_of(&t, s, 60).expect("image").at, None);
+}
+
+/// Pente absente : la raison.
+#[covers("UI.TIMING.08")]
+#[test]
+fn a_missing_slope_has_its_reason() {
+    let t = engine(|_| {});
+    let (s, video) = open(&t, &drifting());
+    let v = done(&t, s, video);
+    let why = |s, from, to| {
+        let read = ask(&t, s, query(&[CurveName::Margin], from, to, 50)).expect("séries");
+        let stats = read.series[0].stats.expect("chiffres");
+        assert_eq!(stats.slope_ms_per_hour.is_none(), stats.no_slope.is_some());
+        stats.no_slope
+    };
+    assert_eq!(why(s, 0, v.duration), None);
+    assert_eq!(why(s, 0, 5_000 * MS), Some(NoSlope::Short));
+    // Fichier entier de moins de 10 s : la raison vient aussi, sans être rangée en base.
+    let (s, video) = open(&t, &mux(plain(100, at_25)).build().0);
+    let v = done(&t, s, video);
+    assert_eq!(why(s, 0, v.duration), Some(NoSlope::Short));
+}
+
+/// Vidéos dont l'analyse est lancée, avec sa tâche, choisies ou non.
+#[covers("UI.TIMING.08")]
+#[test]
+fn launched_timings_are_listed_by_video() {
+    let t = on_demand();
+    let (s, video) = open(&t, &drifting());
+    let listed = || t.analyses(s).expect("analyses").value.timings;
+    assert_eq!(listed(), None);
+    done(&t, s, video);
+    let job = jobs(&t, s)[0].job;
+    assert_eq!(listed(), Some(vec![TimingJob { video, job }]));
 }
 
 #[covers("UI.TIMING.08")]

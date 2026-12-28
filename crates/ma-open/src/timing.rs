@@ -206,6 +206,20 @@ impl TimingAnalysis {
         })
     }
 
+    /// Instant de décodage de l'image `decode_idx`, dans le repère de [`PictureTimes::dts`] ; `None` : pas connu.
+    ///
+    /// # Errors
+    /// Celles de [`TimingAnalysis::picture_times`].
+    pub fn decode_time(&self, video: u32, decode_idx: u32) -> Result<Option<i64>, CheckError> {
+        let Some(pictures) = self.pictures(video) else {
+            return Ok(None);
+        };
+        picture::decode_time(&pictures, decode_idx).map_err(|stop| match stop {
+            Stop::Failed(e) => e,
+            Stop::Cancelled => CheckError::Store(StoreError::Discarded),
+        })
+    }
+
     /// Images d'une vidéo connue de l'index, hors d'un ES.
     fn pictures(&self, video: u32) -> Option<Pictures<'_>> {
         match &self.target {

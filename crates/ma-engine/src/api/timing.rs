@@ -314,6 +314,25 @@ pub struct SeriesPoint {
     pub max: Option<i64>,
     /// Première image du point, en ordre de décodage.
     pub idx: Option<u32>,
+    /// Une rupture tombe à l'intérieur du point : ses valeurs mêlent deux tronçons. Le tracer relierait les deux
+    /// côtés, et il ne dit rien d'une image. Inconnu, donc absent, tant que l'analyse n'est pas finie.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub broken: bool,
+}
+
+/// Pourquoi une courbe n'a pas de pente.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum NoSlope {
+    /// Analyse pas finie, ou arrêtée : ses tronçons ne sont pas connus.
+    Unfinished,
+    /// Aucune image jugée.
+    Unjudged,
+    /// Cadence mesurée sur le flux : l'écart y est nul en moyenne, par construction.
+    Measured,
+    /// Moins de 10 s jugées sans rupture.
+    Short,
 }
 
 /// Chiffres clés d'une courbe sur la fenêtre, à une tranche de 100 ms près à ses bords.
@@ -323,8 +342,11 @@ pub struct SeriesStats {
     pub min: i64,
     #[ts(type = "number")]
     pub max: i64,
-    /// `None` : cadence mesurée, ou moins de 10 s sans rupture dans la fenêtre.
+    /// `None` : `no_slope` dit pourquoi.
     pub slope_ms_per_hour: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub no_slope: Option<NoSlope>,
     /// Plus grande marche entre deux images voisines d'un même tronçon, avec son signe ; `None` : aucune image
     /// jugée sur une partie de l'axe.
     #[ts(type = "number | null")]
@@ -383,6 +405,11 @@ pub struct PictureTiming {
     pub pes: Option<u64>,
     /// Octets de l'image.
     pub size: u32,
+    /// Son instant sur l'axe des courbes. `None` : analyse pas finie, image sans horodatage, ou DTS qui reculent
+    /// avant elle dans son tronçon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub at: Option<i64>,
     /// Temps passé dans EB, d'après l'analyse des buffers ; `None` : pas calculé.
     #[ts(type = "number | null")]
     pub eb_delay: Option<i64>,

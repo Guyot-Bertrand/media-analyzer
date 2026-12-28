@@ -104,6 +104,18 @@ pub struct Analyses {
     #[ts(optional = nullable)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub videos: Option<Vec<VideoCheck>>,
+    /// Ajout v1 (M8f) : dernière analyse de timing demandée pour chaque vidéo, choisie ou non ; absent sans
+    /// aucune. Lire `timing_view` d'une vidéo listée ne lance rien.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timings: Option<Vec<TimingJob>>,
+}
+
+/// Analyse de timing demandée pour une vidéo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TimingJob {
+    pub video: u32,
+    pub job: JobId,
 }
 
 /// Tâches créées par `Engine::start_analysis`, une par genre demandé, dans l'ordre de la demande.

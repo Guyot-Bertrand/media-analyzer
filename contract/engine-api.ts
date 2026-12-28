@@ -1763,6 +1763,11 @@ pes: number | null,
  */
 size: number,
 /**
+ * Son instant sur l'axe des courbes. `None` : analyse pas finie, image sans horodatage, ou DTS qui reculent
+ * avant elle dans son tronçon.
+ */
+at?: number,
+/**
  * Temps passé dans EB, d'après l'analyse des buffers ; `None` : pas calculé.
  */
 eb_delay: number | null, };
@@ -1789,7 +1794,12 @@ min: number | null, max: number | null,
 /**
  * Première image du point, en ordre de décodage.
  */
-idx: number | null, };
+idx: number | null,
+/**
+ * Une rupture tombe à l'intérieur du point : ses valeurs mêlent deux tronçons. Le tracer relierait les deux
+ * côtés, et il ne dit rien d'une image. Inconnu, donc absent, tant que l'analyse n'est pas finie.
+ */
+broken?: boolean, };
 
 /**
  * Fenêtre demandée à `Engine::timing_series`.
@@ -1814,9 +1824,9 @@ points: number, };
  */
 export type SeriesStats = { min: number, max: number,
 /**
- * `None` : cadence mesurée, ou moins de 10 s sans rupture dans la fenêtre.
+ * `None` : `no_slope` dit pourquoi.
  */
-slope_ms_per_hour: number | null,
+slope_ms_per_hour: number | null, no_slope?: NoSlope,
 /**
  * Plus grande marche entre deux images voisines d'un même tronçon, avec son signe ; `None` : aucune image
  * jugée sur une partie de l'axe.
@@ -1827,6 +1837,11 @@ max_step: number | null,
  * courbe montre comptent ; `TimingView::unjudged` les compte toutes.
  */
 partial: boolean, };
+
+/**
+ * Pourquoi une courbe n'a pas de pente.
+ */
+export type NoSlope = "unfinished" | "unjudged" | "measured" | "short";
 
 /**
  * Pourquoi une courbe manque, ou pourquoi une règle n'a pas jugé une image.
@@ -2101,12 +2116,22 @@ export type Analyses = { analyses: Array<AnalysisStatus>,
 /**
  * Ajout v1 (M8e) : contrôle de conformité de chaque vidéo, dans l'ordre du fichier ; absent sans vidéo.
  */
-videos?: Array<VideoCheck> | null, };
+videos?: Array<VideoCheck> | null,
+/**
+ * Ajout v1 (M8f) : dernière analyse de timing demandée pour chaque vidéo, choisie ou non ; absent sans
+ * aucune. Lire `timing_view` d'une vidéo listée ne lance rien.
+ */
+timings?: Array<TimingJob> | null, };
 
 /**
  * Tâches créées par `Engine::start_analysis`, une par genre demandé, dans l'ordre de la demande.
  */
 export type StartedAnalyses = { jobs: Array<JobId>, };
+
+/**
+ * Analyse de timing demandée pour une vidéo.
+ */
+export type TimingJob = { video: number, job: JobId, };
 
 /**
  * Code normatif d'un indicateur TR 101 290 (« 1.1 » … « 2.6 », « 2.3a », « 2.3b ») : identifiant

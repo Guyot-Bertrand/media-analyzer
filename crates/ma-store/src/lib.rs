@@ -65,6 +65,7 @@ pub use bitrate::{
 pub use curves::{
     CurveBatch, CurveBlock, CurveBuilder, CurveId, CurveInfoRow, CurveSegmentRow, CurveSlice,
     CurveStats, EpisodeRow, MAX_CURVE_POINTS, RuleResultRow, RuleUnjudgedRow, TimingInfoRow,
+    curve_points_end,
 };
 pub use error::StoreError;
 pub use events::{

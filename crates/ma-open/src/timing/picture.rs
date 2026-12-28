@@ -40,6 +40,16 @@ pub struct PictureTimes {
     pub size: u32,
 }
 
+/// Instant de décodage de l'image `idx`, en ticks de 27 MHz ; `None` : elle n'en a pas, ou n'existe pas.
+pub(super) fn decode_time(pictures: &Pictures<'_>, idx: u32) -> Result<Option<i64>, Stop> {
+    if idx >= pictures.count() {
+        return Ok(None);
+    }
+    let pics = pictures.read(idx..idx + 1)?;
+    let p = pics.first();
+    Ok(p.and_then(|p| p.dts.map(|t| to_ticks(t, p.time_base))))
+}
+
 /// `None` : aucune image de ce rang.
 pub(super) fn times(
     pictures: &Pictures<'_>,

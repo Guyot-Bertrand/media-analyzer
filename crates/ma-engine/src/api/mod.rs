@@ -154,14 +154,15 @@ pub use syntax::{
 };
 pub use timing::{
     AudioChoice, BreakCauseName, BreakView, CadenceSourceName, CadenceView, CurveInfo, CurveName,
-    CurveUnit, EpisodeView, MAX_CURVE_POINTS, PictureTiming, Series, SeriesPoint, SeriesQuery,
-    SeriesStats, TimingReason, TimingRulesView, TimingSeries, TimingUnjudged, TimingView,
+    CurveUnit, EpisodeView, MAX_CURVE_POINTS, NoSlope, PictureTiming, Series, SeriesPoint,
+    SeriesQuery, SeriesStats, TimingReason, TimingRulesView, TimingSeries, TimingUnjudged,
+    TimingView,
 };
 pub use transport::{
     Analyses, AnalysisRef, AnalysisStatus, AnalysisWait, BitrateSeries, BitrateStats, IndicatorRow,
     IndicatorStateName, IndicatorView, OccurrenceRef, PcrInfo, PcrInfoRowView, PidBpsView,
-    PidRateView, ReportCounts, RunState, SeriesPointView, StartedAnalyses, SummaryRow, TrDashboard,
-    TrHistogram, TrIndicatorCode, TrPriority,
+    PidRateView, ReportCounts, RunState, SeriesPointView, StartedAnalyses, SummaryRow, TimingJob,
+    TrDashboard, TrHistogram, TrIndicatorCode, TrPriority,
 };
 
 /// Version du contrat ; incrémentée à toute rupture après le gel.

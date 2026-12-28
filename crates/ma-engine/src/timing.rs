@@ -18,15 +18,16 @@ use ma_core::AxisTime;
 use ma_io::IoError;
 use ma_open::{CheckError, MediaFile, TimingAnalysis, TimingOptions};
 use ma_store::{
-    CurveId, CurveInfoRow, CurveSegmentRow, CurveSlice, EpisodeRow, ReadLane, RuleResultRow,
-    RuleUnjudgedRow, RunKind, RunStatus, Store, StoreError, TimingInfoRow,
+    CurveId, CurveInfoRow, CurveSegmentRow, CurveSlice, CurveStats, EpisodeRow, ReadLane,
+    RuleResultRow, RuleUnjudgedRow, RunKind, RunStatus, Store, StoreError, TimingInfoRow,
+    curve_points_end,
 };
 use ma_timing::{CadenceSource, StatsBuilder, TICKS};
 
 use crate::api::{
     AnalysisKind, AnalysisWait, ApiError, AudioChoice, BreakCauseName, BreakView,
     CadenceSourceName, CadenceView, CurveInfo, CurveName, CurveUnit, EpisodeView, FrameIndex,
-    JobId, JobKind, JobResult, JobState, JobStep, LaunchPolicy, NotReadyReason, PassState,
+    JobId, JobKind, JobResult, JobState, JobStep, LaunchPolicy, NoSlope, NotReadyReason, PassState,
     PictureTiming, Priority, RequestField, RunRef, RunState, Series, SeriesPoint, SeriesQuery,
     SeriesStats, SessionState, Severity, TimingReason, TimingRulesView, TimingSeries,
     TimingUnjudged, TimingView, UnsupportedReason, Verdict,
@@ -718,25 +719,29 @@ pub(crate) fn series(
             } else {
                 store.curve_live(run, video, id, at, q.points)
             };
-            let points = points(&slices.map_err(db)?, &segments, window);
+            let points = points(
+                &slices.map_err(db)?,
+                &segments,
+                window,
+                curve_points_end(at, q.points).0,
+            );
             let whole = (done && window == (0, end))
                 .then(|| infos.iter().find(|i| i.curve == id))
                 .flatten()
                 .and_then(|i| i.stats.as_ref().ok());
-            let stats = if let Some(s) = whole {
-                Some(SeriesStats {
-                    min: s.min,
-                    max: s.max,
-                    slope_ms_per_hour: s.slope_ms_per_hour,
-                    max_step: Some(s.max_step),
-                    partial: s.partial,
-                })
-            } else {
+            let scan = || {
                 let mut w = WindowStats::new(done.then_some((&segments, curve)));
-                store
-                    .curve_scan(run, video, id, at, &mut |s| w.push(s))
-                    .map_err(db)?;
-                w.finish()
+                let read = store.curve_scan(run, video, id, at, &mut |s| w.push(s));
+                read.map(|()| w).map_err(db)
+            };
+            let stats = match whole {
+                // La raison d'une pente absente n'est pas rangée : elle vient des tranches.
+                Some(s) if s.slope_ms_per_hour.is_none() => {
+                    let why = scan()?.no_slope().unwrap_or(NoSlope::Short);
+                    Some(whole_stats(s, Some(why)))
+                }
+                Some(s) => Some(whole_stats(s, None)),
+                None => scan()?.finish(),
             };
             out.series.push(Series {
                 curve,
@@ -748,25 +753,44 @@ pub(crate) fn series(
     })
 }
 
+/// Chiffres du fichier entier, rangés par l'analyse.
+fn whole_stats(s: &CurveStats, no_slope: Option<NoSlope>) -> SeriesStats {
+    SeriesStats {
+        min: s.min,
+        max: s.max,
+        slope_ms_per_hour: s.slope_ms_per_hour,
+        no_slope,
+        max_step: Some(s.max_step),
+        partial: s.partial,
+    }
+}
+
 /// Points montrés : tranches non vides, et un point nul là où la courbe s'interrompt, un au plus entre deux
-/// voisins.
+/// voisins. `end` : fin du dernier point.
 fn points(
     slices: &[CurveSlice],
     segments: &[CurveSegmentRow],
     (from, to): (i64, i64),
+    end: i64,
 ) -> Vec<SeriesPoint> {
     let null = |t| SeriesPoint {
         t,
         min: None,
         max: None,
         idx: None,
+        broken: false,
+    };
+    // Rupture à l'intérieur du point, même hors de la fenêtre : il en déborde à ses bords.
+    let broken = |start: i64, end: i64| {
+        let next = segments.partition_point(|s| s.start.0 <= start).max(1);
+        segments.get(next).is_some_and(|s| s.start.0 < end)
     };
     let mut out: Vec<SeriesPoint> = Vec::with_capacity(slices.len());
     let breaks = segments.iter().skip(1).map(|s| s.start.0);
     let mut breaks = breaks.filter(|b| (from..to).contains(b)).peekable();
     // Début des tranches vides qui suivent le dernier point.
     let mut hole = None;
-    for s in slices {
+    for (i, s) in slices.iter().enumerate() {
         if s.is_empty() {
             hole = hole.or(Some(s.t));
             continue;
@@ -783,6 +807,7 @@ fn points(
             min: Some(s.min),
             max: Some(s.max),
             idx: Some(s.first_idx),
+            broken: broken(s.t, slices.get(i + 1).map_or(end, |next| next.t)),
         });
     }
     // Rupture à l'intérieur du dernier point.
@@ -805,6 +830,8 @@ struct WindowStats<'a> {
     left: bool,
     step: i64,
     slope: StatsBuilder,
+    /// Comme `slope`, cadences mesurées comprises : dit si elles seules empêchent la pente.
+    any: StatsBuilder,
 }
 
 impl<'a> WindowStats<'a> {
@@ -817,6 +844,7 @@ impl<'a> WindowStats<'a> {
             left: false,
             step: 0,
             slope: StatsBuilder::new(),
+            any: StatsBuilder::new(),
         }
     }
 
@@ -857,15 +885,38 @@ impl<'a> WindowStats<'a> {
         let middle = s.min.midpoint(s.max);
         let segment = u32::try_from(at).unwrap_or(u32::MAX);
         self.slope.push(segment, AxisTime(s.t), middle);
+        self.any.push(segment, AxisTime(s.t), middle);
+    }
+
+    /// Pourquoi il n'y a pas de pente ; `None` : il y en a une.
+    fn no_slope(&self) -> Option<NoSlope> {
+        let has = |b: &StatsBuilder| {
+            (b.clone().finish())
+                .and_then(|s| s.slope_ms_per_hour)
+                .is_some()
+        };
+        if self.segments.is_none() {
+            Some(NoSlope::Unfinished)
+        } else if self.judged.is_none() {
+            Some(NoSlope::Unjudged)
+        } else if has(&self.slope) {
+            None
+        } else if has(&self.any) {
+            Some(NoSlope::Measured)
+        } else {
+            Some(NoSlope::Short)
+        }
     }
 
     fn finish(self) -> Option<SeriesStats> {
         let shown = self.shown?;
         let (min, max) = self.judged.unwrap_or(shown);
+        let no_slope = self.no_slope();
         Some(SeriesStats {
             min,
             max,
             slope_ms_per_hour: self.slope.finish().and_then(|s| s.slope_ms_per_hour),
+            no_slope,
             max_step: self.judged.map(|_| self.step),
             partial: self.left,
         })
@@ -874,12 +925,51 @@ impl<'a> WindowStats<'a> {
 
 // ------------------------------------------------------------------ image
 
-/// Horodatages de l'image `decode_idx`, lus dans l'index.
-pub(crate) fn picture(
+/// Instant sur l'axe de l'image `idx`, dont le DTS est `dts` : celui de l'analyse, si elle est finie. Elle ne laisse
+/// pas l'axe reculer avec les DTS : après un tel défaut, l'instant n'est pas sûr dans ce tronçon.
+fn axis_time(
+    core: &Core,
     session: &Session,
     media: &dyn MediaFile,
-    video: u32,
-    decode_idx: u32,
+    (video, idx): (u32, u32),
+    dts: Option<i64>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<i64>, ApiError> {
+    let Some(dts) = dts else {
+        return Ok(None);
+    };
+    let (ta, store) = (timing_of(media)?, media.store());
+    core.timing_read(session, video, cancel, |now| {
+        // Règles coupées : rien ne dit si les DTS avancent.
+        let checked = now.launched.is_some_and(|l| l.options.families.timing);
+        let Some(run) = now.run().filter(|_| now.done() && checked) else {
+            return Ok(None);
+        };
+        let segments = store.curve_segments(run, video).map_err(db)?;
+        let at = segments.partition_point(|s| s.first_idx <= idx);
+        let Some(segment) = at.checked_sub(1).and_then(|i| segments.get(i)) else {
+            return Ok(None);
+        };
+        let back = store.episodes(run, video).map_err(db)?;
+        let mut back = back
+            .iter()
+            .filter(|e| e.rule == ma_timing::messages::DTS_NOT_INCREASING.def.id);
+        if back.any(|e| (segment.first_idx..=idx).contains(&e.first_idx)) {
+            return Ok(None);
+        }
+        let from = ta.decode_time(video, segment.first_idx);
+        let from = from.map_err(|e| convert::check_error(&e))?;
+        let at = from.map(|from| segment.start.0.saturating_add(dts.saturating_sub(from)));
+        Ok(at.filter(|at| (segment.start.0..=segment.end.0).contains(at)))
+    })
+}
+
+/// Horodatages de l'image `decode_idx`, lus dans l'index.
+pub(crate) fn picture(
+    core: &Core,
+    session: &Session,
+    media: &dyn MediaFile,
+    (video, decode_idx): (u32, u32),
     cancel: &dyn Fn() -> bool,
 ) -> Result<PictureTiming, ApiError> {
     let times = timing_of(media)?.picture_times(video, decode_idx, cancel);
@@ -921,6 +1011,7 @@ pub(crate) fn picture(
         margin_reason: p.why.map(|w| reason(w.code())).or_else(missing),
         pes: p.pes,
         size: p.size,
+        at: axis_time(core, session, media, (video, decode_idx), p.dts, cancel)?,
         eb_delay: None,
     })
 }
@@ -1095,7 +1186,7 @@ mod tests {
     fn holes_and_breaks_cut_the_curve_once() {
         const NONE: [i64; 0] = [];
         let holes = |list: Vec<CurveSlice>, segments: &[CurveSegmentRow]| {
-            let all = points(&list, segments, (0, 100 * SLICE));
+            let all = points(&list, segments, (0, 100 * SLICE), 100 * SLICE);
             assert!(all.is_sorted_by_key(|p| p.t));
             let nulls = all.iter().filter(|p| p.min.is_none());
             nulls.map(|p| p.t).collect::<Vec<_>>()
@@ -1137,7 +1228,10 @@ mod tests {
         assert!((slope - 36.0).abs() < 1e-6, "{slope}");
         assert_eq!((s.min, s.partial, s.max_step), (0, false, Some(0)));
         let s = run(CurveName::Cadence, "measured", true);
-        assert_eq!(s.slope_ms_per_hour, None);
+        assert_eq!(
+            (s.slope_ms_per_hour, s.no_slope),
+            (None, Some(NoSlope::Measured))
+        );
         assert!(
             run(CurveName::Cadence, "declared", true)
                 .slope_ms_per_hour
@@ -1145,8 +1239,8 @@ mod tests {
         );
         let s = run(CurveName::Margin, "declared", false);
         assert_eq!(
-            (s.slope_ms_per_hour, s.max_step, s.partial),
-            (None, None, true)
+            (s.no_slope, s.max_step, s.partial),
+            (Some(NoSlope::Unjudged), None, true)
         );
         assert_eq!(s.min, 0);
         assert_eq!(WindowStats::new(None).finish(), None);
@@ -1159,5 +1253,6 @@ mod tests {
         }
         let s = w.finish().expect("chiffres");
         assert_eq!((s.min, s.max, s.partial), (0, 9, true));
+        assert_eq!(s.no_slope, Some(NoSlope::Unfinished));
     }
 }
