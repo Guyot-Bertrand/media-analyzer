@@ -1,6 +1,6 @@
 //! Tailles et débits du T-STD, tirés des limites de niveau et du HRD.
 
-use ma_core::TICKS_PER_SECOND;
+use ma_core::{PCR_TOLERANCE, STAMP_TOLERANCE, TICKS_PER_SECOND};
 
 /// Taille de TB, dans tous les cas (H.222.0 §2.4.2.4).
 pub const TB_BYTES: u32 = 512;
@@ -12,6 +12,36 @@ pub enum Transfer {
     Leak { rbx: u64 },
     /// Instants fixés par le HRD ou par `vbv_delay` ([`crate::Tstd::schedule`]).
     Schedule,
+}
+
+/// Erreur permise par H.222.0 sur les instants reçus, en ticks de 27 MHz : une faute doit la dépasser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Tolerance {
+    /// Retard d'un octet sur un instant de décodage ou sur un instant déclaré.
+    pub late: u32,
+    /// Séjour d'une image.
+    pub delay: u32,
+    /// Durée entre deux arrivées.
+    pub span: u32,
+}
+
+impl Tolerance {
+    /// Instants exacts.
+    pub const NONE: Tolerance = Tolerance {
+        late: 0,
+        delay: 0,
+        span: 0,
+    };
+    /// Instants tirés d'un flux de transport.
+    ///
+    /// - `late` : [`STAMP_TOLERANCE`] ;
+    /// - `delay` : [`PCR_TOLERANCE`] seule, car un DTS tronqué ne peut qu'abréger le séjour ;
+    /// - `span` : deux PCR peuvent se tromper de 13,5 ticks en sens contraires.
+    pub const STREAM: Tolerance = Tolerance {
+        late: STAMP_TOLERANCE,
+        delay: PCR_TOLERANCE,
+        span: 27,
+    };
 }
 
 /// Paramètres du modèle. Débits en bits par seconde, tailles en octets, `max_delay` en ticks de 27 MHz.
@@ -27,6 +57,8 @@ pub struct TstdParams {
     pub mb_must_empty: bool,
     /// Faible délai déclaré : une image peut manquer dans EB à son instant de décodage.
     pub low_delay: bool,
+    /// [`Tolerance::STREAM`] pour un flux reçu.
+    pub tolerance: Tolerance,
 }
 
 /// H.264 : limites du niveau (tableau A.1) et HRD NAL.
@@ -45,20 +77,27 @@ pub struct AvcLimits {
     pub still: bool,
 }
 
+/// Un CPB déclaré : débit en bits par seconde, taille en bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cpb {
+    pub bit_rate: u64,
+    pub cpb_size: u64,
+}
+
 /// HEVC : limites du niveau (annexe A) et HRD NAL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HevcLimits {
+pub struct HevcLimits<'a> {
     /// `BrNalFactor` × `MaxBR` et `BrVclFactor` × `MaxBR`, en bits par seconde.
     pub nal_rate: u64,
     pub vcl_rate: u64,
     /// `CpbNalFactor` × `MaxCPB`, en bits.
     pub nal_cpb: u64,
-    /// `BitRate[SchedSelIdx]` du HRD NAL, sinon la valeur par défaut d'E.3.3 (bits par seconde).
-    /// `SchedSelIdx` est le `target_schedule_idx` du descripteur de timing, 0 s'il est absent
-    /// (H.222.0 §2.6.98), et non `cpb_cnt_minus1` comme en H.264.
-    pub bit_rate: u64,
-    /// `CpbSize[SchedSelIdx]` du HRD NAL, en bits.
-    pub cpb_size: Option<u64>,
+    /// Débit par défaut d'E.3.3, en bits par seconde : sans HRD NAL.
+    pub default_rate: u64,
+    /// CPB du HRD NAL, dans l'ordre de `SchedSelIdx` ; vide sans HRD.
+    pub cpbs: &'a [Cpb],
+    /// `target_schedule_idx` du descripteur de timing, s'il est présent.
+    pub target: Option<usize>,
     pub hrd_managed: bool,
     pub low_delay: bool,
     pub still: bool,
@@ -97,11 +136,16 @@ fn at_rate(rate: u64, num: u128, den: u128) -> Option<u64> {
     u64::try_from((u128::from(rate) * num).div_ceil(den)).ok()
 }
 
+/// Débit déclaré au plus, en fois celui du niveau : au-delà, ce n'est pas un débit.
+const MAX_EXCESS: u64 = 10;
+
 /// H.264 et HEVC : seuls les nombres diffèrent.
 struct Common {
     max_rate: u64,
     max_cpb: u64,
-    rx: u64,
+    /// Débit déclaré, et facteur de Rx.
+    bit_rate: u64,
+    factor: (u64, u64),
     cpb_size: Option<u64>,
     hrd_managed: bool,
     low_delay: bool,
@@ -111,13 +155,17 @@ struct Common {
 impl Common {
     fn build(&self) -> Option<TstdParams> {
         let cpb = self.cpb_size.unwrap_or(self.max_cpb);
-        if self.max_rate == 0 || self.rx == 0 || cpb == 0 {
+        let rx = at_rate(self.bit_rate, self.factor.0.into(), self.factor.1.into())?;
+        if self.max_rate == 0 || rx == 0 || cpb == 0 {
+            return None;
+        }
+        if self.bit_rate > self.max_rate.saturating_mul(MAX_EXCESS) {
             return None;
         }
         let spare = self.max_cpb.checked_sub(cpb)?;
         Some(TstdParams {
             tb_bytes: TB_BYTES,
-            rx: self.rx,
+            rx,
             mb_bytes: bytes(overhead(self.max_rate.max(2_000_000)) + u128::from(spare))?,
             eb_bytes: bytes(cpb.into())?,
             transfer: if self.hrd_managed {
@@ -128,6 +176,7 @@ impl Common {
             max_delay: seconds(self.still, 10),
             mb_must_empty: false,
             low_delay: self.low_delay,
+            tolerance: Tolerance::STREAM,
         })
     }
 }
@@ -137,7 +186,7 @@ fn seconds(still: bool, normal: i64) -> i64 {
     TICKS_PER_SECOND * if still { 60 } else { normal }
 }
 
-/// `None` : une limite est nulle ou démesurée, ou le buffer déclaré dépasse celui du niveau. La taille
+/// `None` : une limite est nulle ou démesurée, le débit déclaré passe dix fois celui du niveau, ou le buffer déclaré dépasse celui du niveau. La taille
 /// de MB n'est alors pas définie, et rien ne se juge.
 impl TstdParams {
     /// H.264 (§2.14.3.1). Les limites valent 1 200 × `MaxBR` et 1 200 × `MaxCPB` pour tous les profils.
@@ -146,7 +195,8 @@ impl TstdParams {
         Common {
             max_rate: l.max_br.checked_mul(1200)?,
             max_cpb: l.max_cpb.checked_mul(1200)?,
-            rx: at_rate(l.bit_rate, 6, 5)?,
+            bit_rate: l.bit_rate,
+            factor: (6, 5),
             cpb_size: l.cpb_size,
             hrd_managed: l.hrd_managed,
             low_delay: l.low_delay,
@@ -156,16 +206,27 @@ impl TstdParams {
     }
 
     /// HEVC en une couche (§2.17.2).
+    ///
+    /// `SchedSelIdx` est le `target_schedule_idx`, ou 0, en méthode HRD seulement (§2.6.98). Par fuite,
+    /// le texte ne le fixe pas : entre plusieurs CPB, rien ne dit lequel le flux suit, et le résultat
+    /// est `None`.
     #[must_use]
     pub fn hevc(l: &HevcLimits) -> Option<TstdParams> {
         if l.vcl_rate == 0 {
             return None;
         }
+        let cpb = match (l.cpbs, l.hrd_managed) {
+            ([], _) => None,
+            (all, true) => Some(*all.get(l.target.unwrap_or(0))?),
+            ([only], false) => Some(*only),
+            (_, false) => return None,
+        };
         Common {
             max_rate: l.nal_rate,
             max_cpb: l.nal_cpb,
-            rx: at_rate(l.bit_rate, l.nal_rate.into(), l.vcl_rate.into())?,
-            cpb_size: l.cpb_size,
+            bit_rate: cpb.map_or(l.default_rate, |c| c.bit_rate),
+            factor: (l.nal_rate, l.vcl_rate),
+            cpb_size: cpb.map(|c| c.cpb_size),
             hrd_managed: l.hrd_managed,
             low_delay: l.low_delay,
             still: l.still,
@@ -198,6 +259,7 @@ impl TstdParams {
             max_delay: seconds(l.still, 1),
             mb_must_empty: !l.vbv_delay,
             low_delay: l.low_delay,
+            tolerance: Tolerance::STREAM,
         })
     }
 }

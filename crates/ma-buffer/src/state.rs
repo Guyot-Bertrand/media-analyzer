@@ -1,0 +1,349 @@
+//! État d'une simulation, et son écriture en octets.
+
+use std::collections::VecDeque;
+
+use crate::steps::Steps;
+use crate::wire::{Wire, wire};
+use crate::{Tolerance, Transfer, TstdParams};
+
+/// Hors de toute date possible, sans risque de dépassement.
+pub(crate) const FAR: i128 = 1 << 120;
+
+/// Octets d'un paquet qui vont dans MB : en-tête PES, puis charge.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Batch {
+    /// Entrée dans MB de l'octet `i` du paquet : la plus tardive des deux.
+    pub queued: Steps,
+    pub direct: Steps,
+    /// Premier octet pour lequel `direct` l'emporte.
+    pub switch: u64,
+    pub header: u64,
+    pub payload: u64,
+    pub end: u64,
+    pub decode_idx: u32,
+    pub judged: bool,
+}
+wire!(Batch {
+    queued,
+    direct,
+    switch,
+    header,
+    payload,
+    end,
+    decode_idx,
+    judged
+});
+
+impl Batch {
+    pub(crate) fn at(&self, i: u64) -> i128 {
+        self.queued.at(i).max(self.direct.at(i))
+    }
+}
+
+/// Paquet qui entre dans MB octet par octet : MB peut déborder pendant son entrée.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Entering {
+    pub batch: Batch,
+    /// Premier octet pas encore entré.
+    pub next: u64,
+}
+wire!(Entering { batch, next });
+
+/// Occupation de MB à compter après l'entrée d'un octet.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Count {
+    /// Quand compter.
+    pub due: i128,
+    /// Octets entrés dans MB jusqu'à celui-là, depuis le début.
+    pub entered: u64,
+    /// Dernier octet du paquet : son entrée.
+    pub last: Option<i128>,
+    pub decode_idx: u32,
+    pub judged: bool,
+}
+wire!(Count {
+    due,
+    entered,
+    last,
+    decode_idx,
+    judged
+});
+
+/// Octets de charge dans MB, entrés à intervalles égaux.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Piece {
+    pub n: u64,
+    pub arrive: Steps,
+    /// Octets d'en-tête PES juste avant, et entrée du premier.
+    pub header: u64,
+    pub header_at: i128,
+}
+wire!(Piece {
+    n,
+    arrive,
+    header,
+    header_at
+});
+
+wire!(Steps { t0, step });
+
+/// Entrée dans EB fixée d'avance pour les octets `from` à `to`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Interval {
+    pub from: u64,
+    pub to: u64,
+    /// `None` : instants inconnus, les octets passent aussitôt.
+    pub span: Option<Span>,
+}
+wire!(Interval { from, to, span });
+
+/// L'octet de rang `i` entre à `t0 + (i − origin + 1) × (t1 − t0) / n`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Span {
+    pub origin: u64,
+    pub n: u64,
+    pub t0: i64,
+    pub t1: i64,
+}
+wire!(Span { origin, n, t0, t1 });
+
+/// Charge d'un paquet récent, par son arrivée dans TB.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Recent {
+    pub rank: u64,
+    pub n: u64,
+    pub arrive: Steps,
+}
+wire!(Recent { rank, n, arrive });
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Waiting {
+    pub decode_idx: u32,
+    pub start: u64,
+    pub end: u64,
+    /// Instant de décodage, et retrait simulé : jamais avant le précédent, ni avant l'annonce.
+    pub due: i128,
+    pub removal: i128,
+    pub judged: bool,
+    pub on_time: bool,
+    /// Quand compter EB, un peu avant le retrait ; `None` : débordement pas jugé.
+    pub check: Option<i128>,
+    /// Octets passés dans EB à cet instant.
+    pub before: Option<u64>,
+    /// Entrée du dernier octet dans EB.
+    pub complete: Option<i128>,
+}
+wire!(Waiting {
+    decode_idx,
+    start,
+    end,
+    due,
+    removal,
+    judged,
+    on_time,
+    check,
+    before,
+    complete
+});
+
+#[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // faits indépendants
+pub(crate) struct State {
+    /// Tick de l'instant 0 ; `None` avant le premier paquet.
+    pub base: Option<i64>,
+    /// Dernier paquet reçu.
+    pub last_t0: i64,
+    pub last_t1: i64,
+    pub last_idx: u32,
+
+    /// Sortie du dernier octet de TB, et début de la période sans vide.
+    pub tb_exit: i128,
+    pub tb_since: i128,
+    pub tb_doubt: bool,
+
+    /// Octets de charge reçus.
+    pub received: u64,
+    /// Rang à partir duquel tout est connu.
+    pub trusted: u64,
+    pub recent: VecDeque<Recent>,
+    /// Première image pas encore annoncée : son rang, et l'arrivée de son premier octet.
+    pub au_start: u64,
+    pub au_first: Option<i128>,
+
+    /// Paquets encore dans TB, puis celui qui entre dans MB.
+    pub coming: VecDeque<Batch>,
+    pub entering: Option<Entering>,
+    pub counts: VecDeque<Count>,
+    /// Plus grande occupation comptée pour le paquet en cours.
+    pub peak: u64,
+
+    pub mb: VecDeque<Piece>,
+    /// Octets entrés dans MB et sortis de MB, en-têtes compris.
+    pub entered: u64,
+    pub left: u64,
+    /// En-tête PES dont la charge n'est pas encore entrée, et son entrée.
+    pub tail: u64,
+    pub tail_at: i128,
+    pub mb_since: i128,
+    pub mb_doubt: bool,
+
+    /// Octets passés dans EB, sortie du dernier de MB, et dernier retrait : aucune sortie retenue par EB
+    /// plein n'est plus tôt.
+    pub out: u64,
+    pub exit: i128,
+    pub freed: i128,
+    /// Octets retirés d'EB.
+    pub removed: u64,
+    /// La dernière image retirée est sûre.
+    pub sure: bool,
+    /// Images annoncées, les plus anciennes d'abord ; `checked` d'entre elles ont leur compte d'EB,
+    /// `gone` sont retirées, et `full` entières dans EB.
+    pub aus: VecDeque<Waiting>,
+    pub checked: u64,
+    pub gone: u64,
+    pub full: u64,
+
+    pub intervals: VecDeque<Interval>,
+    /// Premier octet sans intervalle, et fin des derniers instants inconnus.
+    pub planned: u64,
+    pub unplanned: u64,
+    pub said_unplanned: bool,
+    /// (rang, retard) d'octets entrés dans EB après l'instant fixé.
+    pub behind: VecDeque<Behind>,
+}
+wire!(State {
+    base,
+    last_t0,
+    last_t1,
+    last_idx,
+    tb_exit,
+    tb_since,
+    tb_doubt,
+    received,
+    trusted,
+    recent,
+    au_start,
+    au_first,
+    coming,
+    entering,
+    counts,
+    peak,
+    mb,
+    entered,
+    left,
+    tail,
+    tail_at,
+    mb_since,
+    mb_doubt,
+    out,
+    exit,
+    freed,
+    removed,
+    sure,
+    aus,
+    checked,
+    gone,
+    full,
+    intervals,
+    planned,
+    unplanned,
+    said_unplanned,
+    behind,
+});
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Behind {
+    pub rank: u64,
+    pub late: i128,
+}
+wire!(Behind { rank, late });
+
+impl State {
+    /// Image annoncée de rang `n`.
+    pub(crate) fn image(&self, n: u64) -> Option<&Waiting> {
+        self.aus.get(usize::try_from(n).ok()?)
+    }
+
+    pub(crate) fn new() -> State {
+        State {
+            base: None,
+            last_t0: 0,
+            last_t1: 0,
+            last_idx: 0,
+            tb_exit: -FAR,
+            tb_since: 0,
+            tb_doubt: false,
+            received: 0,
+            trusted: 0,
+            recent: VecDeque::new(),
+            au_start: 0,
+            au_first: None,
+            coming: VecDeque::new(),
+            entering: None,
+            counts: VecDeque::new(),
+            peak: 0,
+            mb: VecDeque::new(),
+            entered: 0,
+            left: 0,
+            tail: 0,
+            tail_at: 0,
+            mb_since: 0,
+            mb_doubt: false,
+            out: 0,
+            exit: -FAR,
+            freed: -FAR,
+            removed: 0,
+            sure: true,
+            aus: VecDeque::new(),
+            checked: 0,
+            gone: 0,
+            full: 0,
+            intervals: VecDeque::new(),
+            planned: 0,
+            unplanned: 0,
+            said_unplanned: false,
+            behind: VecDeque::new(),
+        }
+    }
+}
+
+/// À augmenter dès que l'état change de forme ou de sens.
+pub(crate) const VERSION: u32 = 1;
+
+wire!(TstdParams {
+    tb_bytes,
+    rx,
+    mb_bytes,
+    eb_bytes,
+    transfer,
+    max_delay,
+    mb_must_empty,
+    low_delay,
+    tolerance
+});
+wire!(Tolerance { late, delay, span });
+
+impl Wire for Transfer {
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            Transfer::Leak { rbx } => Some(*rbx),
+            Transfer::Schedule => None,
+        }
+        .put(out);
+    }
+
+    fn get(from: &mut &[u8]) -> Option<Transfer> {
+        Some(match Option::get(from)? {
+            Some(rbx) => Transfer::Leak { rbx },
+            None => Transfer::Schedule,
+        })
+    }
+}
+
+impl Recent {
+    /// Arrivée de l'octet de rang `rank`, s'il est dans ce paquet.
+    pub(crate) fn find(&self, rank: u64) -> Option<i128> {
+        let i = rank.checked_sub(self.rank)?;
+        (i < self.n).then(|| self.arrive.at(i))
+    }
+}

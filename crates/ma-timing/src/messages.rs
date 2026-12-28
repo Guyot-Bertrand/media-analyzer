@@ -82,7 +82,7 @@ rule!(
     Info, "timing", Clause::None, Farthest
 );
 rule!(
-    /// Image arrivée après son DTS. Valeur : marge, négative.
+    /// Image arrivée après son DTS, au-delà de [`ma_core::STAMP_TOLERANCE`]. Valeur : marge, négative.
     LATE, "buf-late", ["worst", "frac", "picture", "count", "duration", "clause"],
     Error, "buffer", Clause::PerCodec {
         mpeg2: "H.222.0 §2.4.2.7",

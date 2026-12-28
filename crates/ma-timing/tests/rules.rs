@@ -51,7 +51,7 @@ fn stream(n: u32, mut edit: impl FnMut(&mut AuTimes)) -> Vec<AuTimes> {
 }
 
 fn judge_at(threshold: u32, aus: &[AuTimes]) -> (Episodes, Vec<Unjudged>) {
-    let mut rules = TimingRules::new(threshold, Some(PAL));
+    let mut rules = TimingRules::new(threshold, Some(PAL)).tolerance(0);
     let mut out = EpisodeTracker::default();
     for a in aus {
         rules.push(a, &mut out);
@@ -482,6 +482,30 @@ fn threshold_zero_no_warning() {
     assert_eq!(ids(&judge_at(0, &late).0.list), ["buf-late"]);
 }
 
+/// Dans un flux, une marge que l'arrondi du DTS et l'erreur permise aux PCR expliquent n'est pas un retard :
+/// l'avertissement dit une marge nulle.
+#[test]
+#[covers("TSTD.EB.01", "TIME.MARGIN.02")]
+fn late_only_beyond_the_dating_error() {
+    let case = |ticks: i64, threshold| {
+        let mut rules = TimingRules::new(threshold, Some(PAL));
+        let mut out = EpisodeTracker::default();
+        for a in stream(5, |a| a.margin = Value(ticks)) {
+            rules.push(&a, &mut out);
+        }
+        let list = out.finish().list;
+        let seen: Vec<_> = list.iter().map(|e| (e.rule.def.id, e.worst)).collect();
+        seen
+    };
+    for ticks in [0, -1, -299, -313] {
+        assert_eq!(case(ticks, THRESHOLD), [("tim-margin-low", 0)], "{ticks}");
+        assert_eq!(case(ticks, 0), [], "{ticks}");
+    }
+    for threshold in [0, THRESHOLD] {
+        assert_eq!(case(-314, threshold), [("buf-late", -314)]);
+    }
+}
+
 #[test]
 #[covers("TSTD.EB.01")]
 fn one_tick_late_is_an_error() {
@@ -816,7 +840,7 @@ fn single_picture_not_blocked() {
 #[test]
 #[covers("BUF.ROBUST.01")]
 fn repeated_fault_gives_bounded_episodes() {
-    let mut rules = TimingRules::new(THRESHOLD, Some(PAL));
+    let mut rules = TimingRules::new(THRESHOLD, Some(PAL)).tolerance(0);
     let mut out = EpisodeTracker::default();
     for i in 0..1_001_u32 {
         let mut a = au(i * 100);

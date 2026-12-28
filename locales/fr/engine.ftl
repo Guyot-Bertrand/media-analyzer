@@ -1464,7 +1464,7 @@ buf-eb-underflow = Image incomplète à son décodage : le dernier octet de l'i
     [1] {""}
    *[other] {" "}({ $count } images en { $duration } ms)
 }. L'image peut être sautée ou figée ({ $clause }).
-buf-eb-underflow-hint = L'image arrive peut-être trop juste, encore retenue dans les buffers précédents. Augmenter un peu le délai du multiplexeur, ou réduire les pointes de débit à l'encodage, pourrait suffire.
+buf-eb-underflow-hint = L'image arrive peut-être trop juste, encore retenue dans les buffers précédents : augmenter un peu le délai du multiplexeur, ou réduire les pointes de débit à l'encodage, pourrait suffire. Si le flux déclare ses délais (HRD ou vbv_delay), ils finissent peut-être après le DTS : c'est alors l'encodeur qu'il faudrait corriger.
 buf-mb-underflow = Données absentes du buffer de multiplexage (MB) : un octet de l'image { $picture } (ordre de décodage, à partir de 0) y arrive { $worst },{ $frac } ms après l'instant où le flux déclare qu'il en sort{ $count ->
     [1] {""}
    *[other] {" "}({ $count } images en { $duration } ms)
@@ -1474,7 +1474,7 @@ buf-tb-not-empty = Buffer de transport (TB) jamais vide pendant { $worst },{ $fr
     [1] {""}
    *[other] {" "}({ $count } images en { $duration } ms)
 }. Il doit se vider au moins une fois par seconde ({ $clause }).
-buf-tb-not-empty-hint = Le débit de la vidéo dans le transport dépasse peut-être longtemps celui que permet son niveau. Baisser ce débit, ou déclarer un niveau plus élevé, pourrait suffire.
+buf-tb-not-empty-hint = Le débit de la vidéo dans le transport dépasse peut-être longtemps celui que permet le débit déclaré (HRD) ou le niveau. Baisser ce débit, ou déclarer un débit ou un niveau plus élevé, pourrait suffire.
 buf-mb-not-empty = Buffer de multiplexage (MB) jamais vide pendant { $worst },{ $frac } ms, jusqu'à l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
     [1] {""}
    *[other] {" "}({ $count } images en { $duration } ms)

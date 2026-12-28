@@ -1448,7 +1448,7 @@ buf-eb-underflow = Picture incomplete when decoded: the last byte of picture { $
     [1] {""}
    *[other] {" "}({ $count } pictures in { $duration } ms)
 }. The picture may be skipped or frozen ({ $clause }).
-buf-eb-underflow-hint = The picture may arrive just too late, still held in the previous buffers. A slightly longer multiplexer delay, or lower bitrate peaks at encoding, might be enough.
+buf-eb-underflow-hint = The picture may arrive just too late, still held in the previous buffers: a slightly longer multiplexer delay, or lower bitrate peaks at encoding, might be enough. If the stream declares its delays (HRD or vbv_delay), they may end after the DTS: the encoder would then be the one to correct.
 buf-mb-underflow = Data missing from the multiplexing buffer (MB): a byte of picture { $picture } (decoding order, from 0) arrives there { $worst }.{ $frac } ms after the time at which the stream declares that it leaves{ $count ->
     [1] {""}
    *[other] {" "}({ $count } pictures in { $duration } ms)
@@ -1458,7 +1458,7 @@ buf-tb-not-empty = Transport buffer (TB) never empty for { $worst }.{ $frac } ms
     [1] {""}
    *[other] {" "}({ $count } pictures in { $duration } ms)
 }. It shall empty at least once every second ({ $clause }).
-buf-tb-not-empty-hint = The video bitrate in the transport may exceed for a long time what its level allows. Lowering it, or declaring a higher level, might be enough.
+buf-tb-not-empty-hint = The video bitrate in the transport may exceed for a long time what the declared bitrate (HRD) or the level allows. Lowering it, or declaring a higher bitrate or level, might be enough.
 buf-mb-not-empty = Multiplexing buffer (MB) never empty for { $worst }.{ $frac } ms, up to picture { $picture } (decoding order, from 0){ $count ->
     [1] {""}
    *[other] {" "}({ $count } pictures in { $duration } ms)

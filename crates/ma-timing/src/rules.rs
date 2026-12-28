@@ -1,6 +1,8 @@
 //! Règles d'horodatage, image par image.
 
-use ma_core::{At, AxisTime, EpisodeRule, EpisodeTracker, StampFlags, Unjudged, UnjudgedWhy};
+use ma_core::{
+    At, AxisTime, EpisodeRule, EpisodeTracker, STAMP_TOLERANCE, StampFlags, Unjudged, UnjudgedWhy,
+};
 
 use crate::exact::fields_span;
 use crate::messages::{
@@ -64,6 +66,8 @@ pub struct AuTimes {
 #[derive(Debug, Clone)]
 pub struct TimingRules {
     threshold: i64,
+    /// Retard qui n'est pas une faute.
+    tolerance: i64,
     half_picture: i64,
     started: bool,
     /// Tronçon et instant de décodage (90 kHz) de la dernière image datée.
@@ -126,6 +130,7 @@ impl TimingRules {
     pub fn new(threshold_ms: u32, cadence: Option<Rational>) -> TimingRules {
         TimingRules {
             threshold: i64::from(threshold_ms) * (TICKS / 1000),
+            tolerance: STAMP_TOLERANCE.into(),
             half_picture: cadence.map_or(0, |rate| fields_span(1, rate)),
             started: false,
             last_dts: None,
@@ -142,6 +147,15 @@ impl TimingRules {
     #[must_use]
     pub fn only(self, families: Families) -> TimingRules {
         TimingRules { families, ..self }
+    }
+
+    /// Retard permis, en ticks de 27 MHz, au lieu de [`STAMP_TOLERANCE`] : 0 si les instants sont exacts.
+    #[must_use]
+    pub fn tolerance(self, ticks: u32) -> TimingRules {
+        TimingRules {
+            tolerance: ticks.into(),
+            ..self
+        }
     }
 
     /// Cadence de référence des images à venir, si elle change d'un tronçon à l'autre.
@@ -285,7 +299,7 @@ impl TimingRules {
         if low {
             self.judge(&MARGIN_LOW);
         }
-        if margin < 0 {
+        if margin < -self.tolerance {
             // Coupée, elle ne dit rien : la marge basse reste dite.
             if self.families.has(&LATE) {
                 self.last_late = Some(*at);
@@ -297,7 +311,14 @@ impl TimingRules {
                 l.segment == at.segment && at.axis.0.saturating_sub(l.axis.0) <= TICKS
             });
             if !covered {
-                self.hit(&MARGIN_LOW, at, margin, out);
+                // Dans la tolérance, l'image n'est pas en retard : la marge est nulle.
+                let late = margin < -self.tolerance;
+                self.hit(
+                    &MARGIN_LOW,
+                    at,
+                    if late { margin } else { margin.max(0) },
+                    out,
+                );
             }
         }
     }

@@ -6,7 +6,9 @@
 //! - un octet sort d'un buffer au plus tôt : dès son entrée si rien ne le précède, sinon la durée d'un
 //!   octet après la sortie du précédent ; à l'instant de sa sortie, il occupe encore le buffer ;
 //! - une faute doit rester vraie si les instants donnés, arrondis au tick, se trompent d'un tick : la
-//!   marge d'un octet y suffit, sauf aux très hauts débits, où l'occupation se lit un peu plus tard.
+//!   marge d'un octet y suffit, sauf aux très hauts débits, où l'occupation se lit un peu plus tard ;
+//! - la tolérance s'ajoute à ce tick ;
+//! - une image non jugée n'a pas d'instant sûr : elle part dès que possible.
 
 use ma_buffer::{Au, Entry, Transfer, TstdParams};
 
@@ -62,11 +64,19 @@ pub fn simulate(p: &TstdParams, flow: &Flow) -> Result {
     let s = 187 * rx * rbx;
     let tick = |t: i128| i64::try_from(t.div_euclid(s)).unwrap();
     let (tau_x, tau_b) = (BYTE * s / rx, BYTE * s / rbx);
-    let tb_wait = (s - tau_x).max(0);
+    let slack = p.tolerance;
+    let (late_ok, stay_ok, span_ok) = (
+        (i128::from(slack.late) + 1) * s,
+        (i128::from(p.max_delay) + i128::from(slack.delay) + 1) * s,
+        (i128::from(slack.span) + 1) * s,
+    );
+    let second = SECOND * s + span_ok;
+    let tb_wait = (span_ok - tau_x).max(0);
     let mb_wait = match p.transfer {
         // Entre l'entrée du premier bit d'un octet et celle du dernier, MB se vide aussi.
-        Transfer::Leak { .. } => (s + tau_x - tau_b).max(0),
-        Transfer::Schedule => s + tau_x,
+        Transfer::Leak { .. } => (span_ok + tau_x - tau_b).max(0),
+        // La sortie d'un octet est une date déclarée.
+        Transfer::Schedule => span_ok.max(late_ok) + tau_x,
     };
     let mut out = Result::default();
 
@@ -113,16 +123,21 @@ pub fn simulate(p: &TstdParams, flow: &Flow) -> Result {
             let v = i64::try_from(peak).unwrap();
             out.faults.push(("buf-tb-overflow", e.decode_idx, v));
         }
-        if longest > (SECOND + 1) * s {
+        if longest > second {
             out.faults
                 .push(("buf-tb-not-empty", e.decode_idx, tick(longest)));
         }
     }
 
-    // Retraits : au DTS ; une image en retard, dès qu'elle est annoncée.
+    // Retraits : au DTS ; une image en retard ou non jugée, dès qu'elle est annoncée.
     let mut removals: Vec<(i128, usize)> = Vec::new(); // (instant, octets retirés en tout)
     for (after, au) in &flow.aus {
-        let t = i128::from(au.removal).max(flow.packets[*after].t0.into()) * s;
+        let known = i128::from(flow.packets[*after].t0);
+        let t = if au.judged {
+            known.max(au.removal.into()) * s
+        } else {
+            known * s
+        };
         let t = t.max(removals.last().map_or(-NEVER, |r| r.0));
         removals.push((t, usize::try_from(au.payload_end).unwrap() + 1));
     }
@@ -190,7 +205,7 @@ pub fn simulate(p: &TstdParams, flow: &Flow) -> Result {
         let (mut start, mut longest, mut last) = (-NEVER, 0, -NEVER);
         for (k, &exit) in mb_exits.iter().enumerate() {
             if last <= items[k].0 {
-                if longest > (SECOND + 1) * s {
+                if longest > second {
                     out.faults.push(("buf-mb-not-empty", 0, tick(longest)));
                 }
                 (start, longest) = (items[k].0, 0);
@@ -201,14 +216,14 @@ pub fn simulate(p: &TstdParams, flow: &Flow) -> Result {
             last = exit;
             longest = longest.max(exit - start);
         }
-        if longest > (SECOND + 1) * s {
+        if longest > second {
             out.faults.push(("buf-mb-not-empty", 0, tick(longest)));
         }
     }
 
     // EB à chaque retrait, et chaque image.
     let mut gone = 0;
-    for (n, (_, au)) in flow.aus.iter().enumerate() {
+    for (n, (after, au)) in flow.aus.iter().enumerate() {
         let (t, end) = removals[n];
         let entered = |x: i128| exits.partition_point(|&e| e <= x);
         let mut inside = entered(t).saturating_sub(gone);
@@ -216,9 +231,11 @@ pub fn simulate(p: &TstdParams, flow: &Flow) -> Result {
             // L'octet qui profite de ce retrait n'est pas encore entré.
             inside = inside.min(eb);
         } else {
-            let sure = entered(t - s).saturating_sub(gone);
-            // En retard, l'image aurait déjà dû partir : rien de sûr.
-            if sure > eb && au.judged && au.on_time {
+            let sure = entered(t - late_ok).saturating_sub(gone);
+            let announced = i128::from(flow.packets[*after].t0) * s;
+            // En retard, l'image aurait déjà dû partir : rien de sûr. Annoncée trop tard, elle ne se
+            // compte plus.
+            if sure > eb && au.judged && au.on_time && announced <= t - late_ok {
                 let v = i64::try_from(sure).unwrap();
                 out.faults.push(("buf-eb-overflow", au.decode_idx, v));
             }
@@ -229,7 +246,7 @@ pub fn simulate(p: &TstdParams, flow: &Flow) -> Result {
         if au.judged {
             let r = i128::from(au.removal) * s;
             let stay = r - payload_at[gone];
-            if stay >= (i128::from(p.max_delay) + 1) * s {
+            if stay >= stay_ok {
                 out.faults.push(("buf-delay", au.decode_idx, tick(stay)));
             }
             let late = exits[end - 1] - r;
@@ -241,10 +258,10 @@ pub fn simulate(p: &TstdParams, flow: &Flow) -> Result {
                     .filter_map(|k| Some(payload_in[k] - planned.get(k)?))
                     .max()
                     .unwrap_or(0);
-                if late >= s {
+                if late >= late_ok {
                     out.faults
                         .push(("buf-eb-underflow", au.decode_idx, tick(late)));
-                } else if behind >= s {
+                } else if behind >= late_ok {
                     out.faults
                         .push(("buf-mb-underflow", au.decode_idx, tick(behind)));
                 }
@@ -252,7 +269,8 @@ pub fn simulate(p: &TstdParams, flow: &Flow) -> Result {
         }
         gone = end;
     }
-    if p.transfer == Transfer::Schedule && exits.len() - gone.min(exits.len()) > eb {
+    let sure = flow.aus.last().is_none_or(|(_, a)| a.judged && a.on_time);
+    if p.transfer == Transfer::Schedule && sure && exits.len() - gone.min(exits.len()) > eb {
         let v = i64::try_from(exits.len() - gone).unwrap();
         let idx = flow.packets.last().unwrap().decode_idx;
         out.faults.push(("buf-eb-overflow", idx, v));

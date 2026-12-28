@@ -10,8 +10,8 @@ use std::path::Path;
 
 use ma_buffer::messages::{self, RULES, UNJUDGED, message};
 use ma_buffer::{
-    Au, AvcLimits, Buf, Entry, HevcLimits, MAX_WAITING, Mpeg2Limits, Sink, Transfer, Tstd,
-    TstdParams,
+    Au, AvcLimits, Buf, Cpb, Entry, HevcLimits, MAX_WAITING, Mpeg2Limits, Sink, Tolerance,
+    Transfer, Tstd, TstdParams,
 };
 use ma_core::{AxisTime, Codec, Episode, EpisodeRule, Param, Severity, UnjudgedWhy};
 use ma_trace::covers;
@@ -113,6 +113,7 @@ fn leak(rx: u64, rbx: u64, mb: u64, eb: u64) -> TstdParams {
         max_delay: 10 * SECOND,
         mb_must_empty: false,
         low_delay: false,
+        tolerance: Tolerance::NONE,
     }
 }
 
@@ -351,10 +352,23 @@ fn varied(seen: &BTreeMap<&'static str, u32>, rules: &[&str]) {
 
 fn small(r: &mut Rng, rates: &[(u64, u64)]) -> TstdParams {
     let (rx, rbx) = rates[usize::try_from(r.below(rates.len() as u64)).unwrap()];
+    let tolerance = match r.below(4) {
+        0 | 1 => Tolerance::NONE,
+        2 => Tolerance::STREAM,
+        _ => Tolerance {
+            late: u32::try_from(r.below(2000)).unwrap(),
+            delay: u32::try_from(r.below(50)).unwrap(),
+            span: u32::try_from(r.below(100)).unwrap(),
+        },
+    };
     if r.one_in(4) {
-        return leak(rx, rbx, r.range(9000, 15_000), r.range(CALM, 2 * CALM));
+        return TstdParams {
+            tolerance,
+            ..leak(rx, rbx, r.range(9000, 15_000), r.range(CALM, 2 * CALM))
+        };
     }
     TstdParams {
+        tolerance,
         low_delay: r.one_in(8),
         max_delay: if r.one_in(2) {
             10 * SECOND
@@ -443,6 +457,46 @@ fn equals_naive_hrd_schedule() {
     varied(&seen, &SCHEDULE_FAULTS);
 }
 
+/// Un flux sans faute, dont des paquets et des images sont mal datés et donnés comme tels : personne n'est
+/// accusé.
+#[test]
+#[covers("TSTD.MODEL.01", "TSTD.EB.01", "TSTD.OVER.01")]
+fn doubt_never_accuses_a_clean_stream() {
+    let mut clean = [0; 2];
+    for seed in 0..4000 {
+        let mut r = Rng::new(8_000_000 + seed);
+        let mut p = small(&mut r, &[(18_000_000, 15_000_000), (18_000, 15_000)]);
+        let schedule = r.one_in(2);
+        if schedule {
+            p.transfer = Transfer::Schedule;
+        }
+        p.mb_must_empty = !schedule;
+        let mut flow = random_flow(&mut r, &p);
+        if !run(p, &flow).result().faults.is_empty() {
+            continue;
+        }
+        clean[usize::from(schedule)] += 1;
+        for n in 1..flow.packets.len() - 1 {
+            if r.one_in(10) {
+                let (from, to) = (flow.packets[n - 1].t1, flow.packets[n + 1].t0);
+                let e = &mut flow.packets[n];
+                e.t0 = from + r.time(to - from);
+                e.t1 = e.t0 + r.time(to - e.t0);
+                e.judged = false;
+            }
+        }
+        for (_, a) in &mut flow.aus {
+            if r.one_in(8) {
+                a.judged = false;
+                a.removal += r.time(20 * SECOND) - 5 * SECOND;
+            }
+        }
+        let log = run(p, &flow);
+        assert_eq!(log.result().faults, [], "tirage {seed} : {p:?}");
+    }
+    assert!(clean.iter().all(|&n| n > 100), "{clean:?}");
+}
+
 #[test]
 #[covers("TSTD.MODEL.01")]
 fn save_restore_same_result() {
@@ -510,6 +564,7 @@ fn params_high40_without_hrd() {
             max_delay: 10 * SECOND,
             mb_must_empty: false,
             low_delay: false,
+            tolerance: Tolerance::STREAM,
         }
     );
 }
@@ -547,8 +602,9 @@ fn params_follow_the_hrd_and_the_level() {
         nal_rate: 22_000_000,
         vcl_rate: 20_000_000,
         nal_cpb: 22_000_000,
-        bit_rate: 22_000_000,
-        cpb_size: None,
+        default_rate: 22_000_000,
+        cpbs: &[],
+        target: None,
         hrd_managed: false,
         low_delay: true,
         still: false,
@@ -559,6 +615,7 @@ fn params_follow_the_hrd_and_the_level() {
     assert_eq!(p.mb_bytes, 14_667);
     assert_eq!(p.transfer, Transfer::Leak { rbx: 22_000_000 });
     assert!(p.low_delay && !p.mb_must_empty && p.max_delay == 10 * SECOND);
+    assert_eq!(p.tolerance, Tolerance::STREAM);
 
     // MPEG-2 Main@Main, puis Main@High.
     let main = Mpeg2Limits {
@@ -578,6 +635,7 @@ fn params_follow_the_hrd_and_the_level() {
     );
     assert_eq!(p.transfer, Transfer::Leak { rbx: 15_000_000 });
     assert!(p.mb_must_empty && p.max_delay == SECOND);
+    assert_eq!(p.tolerance, Tolerance::STREAM);
     let half = Mpeg2Limits {
         vbv_size: 917_504,
         ..main
@@ -602,6 +660,65 @@ fn params_follow_the_hrd_and_the_level() {
     })
     .unwrap();
     assert!(p.transfer == Transfer::Schedule && !p.mb_must_empty);
+}
+
+/// HEVC : §2.6.98 ne fixe le CPB suivi qu'en méthode HRD ; par fuite, entre plusieurs, rien à juger.
+#[test]
+#[covers("TSTD.MODEL.01")]
+fn hevc_schedule_index_is_only_known_with_the_hrd_method() {
+    let cpb = |mbit: u64| Cpb {
+        bit_rate: mbit * 1_000_000,
+        cpb_size: mbit * 1_000_000,
+    };
+    let two = [cpb(10), cpb(20)];
+    let params = |cpbs, target, hrd_managed| {
+        TstdParams::hevc(&HevcLimits {
+            nal_rate: 22_000_000,
+            vcl_rate: 20_000_000,
+            nal_cpb: 22_000_000,
+            default_rate: 22_000_000,
+            cpbs,
+            target,
+            hrd_managed,
+            low_delay: false,
+            still: false,
+        })
+        .map(|p| (p.rx, p.eb_bytes))
+    };
+    let (small, large) = ((11_000_000, 1_250_000), (22_000_000, 2_500_000));
+    assert_eq!(params(&two, Some(1), true), Some(large));
+    assert_eq!(params(&two, None, true), Some(small));
+    assert_eq!(params(&two, Some(2), true), None);
+    assert_eq!(params(&two[..1], None, false), Some(small));
+    assert_eq!(params(&two, None, false), None);
+    assert_eq!(params(&two, Some(1), false), None);
+}
+
+/// Un débit déclaré sans rapport avec le niveau n'est pas un débit.
+#[test]
+#[covers("BUF.ROBUST.01")]
+fn absurd_rate_gives_no_model() {
+    let avc = |bit_rate| TstdParams::avc(&AvcLimits { bit_rate, ..HIGH40 });
+    let hevc = |bit_rate| {
+        TstdParams::hevc(&HevcLimits {
+            nal_rate: 24_000_000,
+            vcl_rate: 20_000_000,
+            nal_cpb: 24_000_000,
+            default_rate: 24_000_000,
+            cpbs: &[Cpb {
+                bit_rate,
+                cpb_size: 1_000_000,
+            }],
+            target: None,
+            hrd_managed: true,
+            low_delay: false,
+            still: false,
+        })
+    };
+    // Dix fois 24 Mb/s.
+    assert!(avc(240_000_000).is_some() && hevc(240_000_000).is_some());
+    assert!(avc(240_000_001).is_none() && hevc(240_000_001).is_none());
+    assert!(avc(1 << 53).is_none() && hevc(1 << 53).is_none());
 }
 
 /// Un buffer déclaré plus grand que celui du niveau : la taille de MB n'a plus de sens, rien à juger.
@@ -665,6 +782,100 @@ fn one_tick_late_errors_exact_time_ok() {
     assert_eq!(faults(1670, false), [("buf-eb-underflow", 0, 1)]);
     assert_eq!(faults(671, false), [("buf-eb-underflow", 0, 1000)]);
     assert_eq!(faults(1670, true), []);
+}
+
+/// Un DTS tronqué à 90 kHz cache jusqu'à 299 ticks, et un PCR se trompe de 14 au plus.
+#[test]
+#[covers("TSTD.EB.01", "TSTD.OVER.01", "TSTD.DELAY.01")]
+fn stream_tolerance_on_both_sides() {
+    let p = TstdParams {
+        tolerance: Tolerance::STREAM,
+        ..plain()
+    };
+    let one = |p, removal, schedule| {
+        let flow = Flow {
+            packets: vec![full(0, 374, 0)],
+            aus: vec![(0, au(0, 183, removal))],
+            schedule,
+        };
+        run(p, &flow).faults
+    };
+    // Entière dans EB au tick 1 671.
+    assert_eq!(one(p, 1671 - 299, vec![]), []);
+    assert_eq!(one(p, 1671 - 313, vec![]), []);
+    assert_eq!(one(p, 1671 - 314, vec![]), [("buf-eb-underflow", 0, 314)]);
+
+    // Premier octet utile au tick 8.
+    let second = TstdParams {
+        max_delay: SECOND,
+        ..p
+    };
+    assert_eq!(one(second, SECOND + 8 + 14, vec![]), []);
+    assert_eq!(
+        one(second, SECOND + 8 + 15, vec![]),
+        [("buf-delay", 0, SECOND + 15)]
+    );
+
+    // L'octet `i` entre dans MB au tick 24 + 6 i, et doit en sortir à `t0` + 6 + 6 i.
+    let hrd = TstdParams {
+        transfer: Transfer::Schedule,
+        ..p
+    };
+    let planned = |t0| one(hrd, 20_000, vec![(0, 183, t0, t0 + 184 * 6)]);
+    assert_eq!(planned(18 - 313), []);
+    assert_eq!(planned(18 - 314), [("buf-mb-underflow", 0, 314)]);
+
+    // EB d'une image ; le premier octet de la suivante y entre au tick 10 010.
+    let over = |tolerance, removal| {
+        let flow = Flow {
+            packets: vec![full(0, 374, 0), full(2000, 2374, 1)],
+            aus: vec![(0, au(0, 183, removal)), (1, au(1, 367, 30_000))],
+            schedule: vec![(0, 183, 1200, 2304), (184, 367, 10_000, 11_840)],
+        };
+        let p = TstdParams {
+            tolerance,
+            eb_bytes: 184,
+            ..hrd
+        };
+        run(p, &flow).faults
+    };
+    assert_eq!(over(Tolerance::NONE, 10_010), []);
+    assert_eq!(over(Tolerance::NONE, 10_011), [("buf-eb-overflow", 0, 185)]);
+    assert_eq!(over(Tolerance::STREAM, 10_010 + 313), []);
+    assert_eq!(
+        over(Tolerance::STREAM, 10_010 + 314),
+        [("buf-eb-overflow", 0, 185)]
+    );
+
+    // 28 ticks plus tard, TB a rendu 4 octets de plus.
+    for (last, faults) in [(140, vec![]), (141, vec![("buf-tb-overflow", 0, 513)])] {
+        let burst = |bytes| Entry {
+            bytes,
+            payload: 0,
+            ..full(1000, 1000, 0)
+        };
+        let flow = Flow {
+            packets: [188, 188, last].map(burst).to_vec(),
+            ..Flow::default()
+        };
+        assert_eq!(run(p, &flow).faults, faults);
+    }
+
+    // MB occupé du tick 5 024 à 183 × 9 ticks après le retrait.
+    let edge = SECOND + 28 + 5024 - 183 * 9;
+    for (removal, faults) in [(edge, 0), (edge + 1, 1)] {
+        let flow = Flow {
+            packets: vec![full(0, 374, 0), full(5000, 5374, 1)],
+            aus: vec![(0, au(0, 183, removal)), (1, au(1, 367, removal + 9999))],
+            ..Flow::default()
+        };
+        let p = TstdParams {
+            mb_must_empty: true,
+            eb_bytes: 184,
+            ..p
+        };
+        assert_eq!(run(p, &flow).busy.len(), faults);
+    }
 }
 
 /// Une image arrivée après son DTS a déjà son message (`buf-late`) : pas de second.
@@ -991,6 +1202,144 @@ fn picture_delayed_by_doubtful_data_not_judged() {
     assert_eq!(faults(false), []);
 }
 
+/// Une image non jugée, au DTS bien trop tardif, ne retient ni EB ni les images suivantes.
+#[test]
+#[covers("TSTD.EB.01", "TSTD.OVER.01")]
+fn unjudged_removal_does_not_hold_the_next_pictures() {
+    let flow = |judged| Flow {
+        packets: (0..12)
+            .map(|n| full(i64::from(n) * 5000, i64::from(n) * 5000 + 374, n))
+            .collect(),
+        aus: (0..12_u32)
+            .map(|n| {
+                let t = i64::from(n) * 5000;
+                let a = au(n, u64::from(n + 1) * 184 - 1, t + 4000);
+                let doubtful = Au {
+                    judged,
+                    removal: 10 * SECOND,
+                    ..a
+                };
+                (n as usize, if n == 0 { doubtful } else { a })
+            })
+            .collect(),
+        // Chaque octet sort de MB 6 ticks après y être entré.
+        schedule: (0..12)
+            .map(|n: u32| {
+                let (from, t) = (u64::from(n) * 184, i64::from(n) * 5000 + 24);
+                (from, from + 183, t, t + 184 * 6)
+            })
+            .collect(),
+    };
+    let by_leak = leak(36_000_000, 24_000_000, 200, 1000);
+    let by_hrd = TstdParams {
+        transfer: Transfer::Schedule,
+        ..by_leak
+    };
+    for (p, id) in [
+        (by_leak, "buf-eb-underflow"),
+        (by_leak, "buf-mb-overflow"),
+        (by_hrd, "buf-eb-overflow"),
+    ] {
+        assert!(run(p, &flow(true)).ids().contains(&id), "{id}");
+        assert_eq!(run(p, &flow(false)).faults, []);
+    }
+}
+
+/// Un paquet sûr, retenu dans TB par des paquets mal datés qui ne vont pas dans MB.
+#[test]
+#[covers("TSTD.EB.01")]
+fn doubt_of_tb_follows_into_mb() {
+    let faults = |judged| {
+        let mut packets = vec![
+            Entry {
+                judged,
+                payload: 0,
+                ..full(0, 0, 0)
+            };
+            2
+        ];
+        packets.push(full(10, 384, 0));
+        let flow = Flow {
+            packets,
+            aus: vec![(2, au(0, 183, 3000))],
+            ..Flow::default()
+        };
+        run(plain(), &flow).faults
+    };
+    // 564 octets à 6 ticks : le premier octet de charge sort de TB au tick 380 × 6 = 2 280, le dernier
+    // de MB 183 × 9 ticks plus tard.
+    assert_eq!(faults(true), [("buf-eb-underflow", 0, 927)]);
+    assert_eq!(faults(false), []);
+}
+
+/// Premier paquet de l'image mal daté : ni son séjour, ni le retard de ses octets sur le HRD.
+#[test]
+#[covers("TSTD.DELAY.01", "TSTD.MODEL.01")]
+fn doubtful_first_packet_gives_no_delay() {
+    let flow = |judged, schedule| Flow {
+        packets: vec![
+            Entry {
+                judged,
+                ..full(5000, 5374, 0)
+            },
+            full(2 * SECOND, 2 * SECOND + 374, 0),
+        ],
+        aus: vec![(1, au(0, 367, 2 * SECOND + 20_000))],
+        schedule,
+    };
+    let p = TstdParams {
+        max_delay: SECOND,
+        ..plain()
+    };
+    assert_eq!(run(p, &flow(true, vec![])).ids(), ["buf-delay"]);
+    assert_eq!(run(p, &flow(false, vec![])).faults, []);
+    let p = TstdParams {
+        transfer: Transfer::Schedule,
+        ..plain()
+    };
+    let t = 2 * SECOND + 5000;
+    let plan = vec![(0, 183, 1000, 3000), (184, 367, t, t + 2000)];
+    assert_eq!(
+        run(p, &flow(true, plan.clone())).ids(),
+        ["buf-mb-underflow"]
+    );
+    assert_eq!(run(p, &flow(false, plan)).faults, []);
+}
+
+/// Débordement d'EB avant un retrait, ou à la fin du flux : pas sur des données mal datées, ni après une
+/// image non jugée.
+#[test]
+#[covers("TSTD.OVER.01")]
+fn eb_overflow_needs_sure_data() {
+    let p = TstdParams {
+        transfer: Transfer::Schedule,
+        eb_bytes: 184,
+        ..plain()
+    };
+    let faults = |picture, packet, announced: usize| {
+        let mut flow = Flow {
+            packets: (0..3).map(|n| full(n * 2000, n * 2000 + 374, 0)).collect(),
+            aus: vec![(0, au(0, 183, 20_000)), (2, au(1, 551, 30_000))],
+            schedule: vec![(0, 551, 1200, 1200 + 552 * 12)],
+        };
+        flow.aus.truncate(announced);
+        flow.aus[0].1.judged = picture;
+        flow.packets[2].judged = packet;
+        run(p, &flow).faults
+    };
+    let before = ("buf-eb-overflow", 0, 552);
+    let after = ("buf-eb-overflow", 0, 368);
+    let large = ("buf-au-too-large", 1, 368);
+    let second = ("buf-eb-overflow", 1, 368);
+    assert_eq!(faults(true, true, 2), [before, second, large]);
+    assert_eq!(faults(false, true, 2), [second, large]);
+    assert_eq!(faults(true, false, 2), []);
+    // La seconde image n'est pas finie.
+    assert_eq!(faults(true, true, 1), [before, after]);
+    assert_eq!(faults(false, true, 1), []);
+    assert_eq!(faults(true, false, 1), []);
+}
+
 /// Un intervalle à cheval sur deux images (`vbv_delay` va d'un code de début d'image au suivant), et un
 /// DTS qui recule : chaque image se juge sur son propre dernier octet.
 #[test]
@@ -1102,6 +1451,28 @@ fn backlog_restarts_and_says_so() {
     m.access_unit(&au(10, n + 1, t + 5374), &mut out);
     m.finish(&mut out);
     assert_eq!(out.faults[before..], [("buf-eb-underflow", 10, 1122 - 374)]);
+}
+
+/// Des paquets datés du même tick, à un débit sans limite : l'attente reste bornée.
+#[test]
+#[covers("BUF.ROBUST.01")]
+fn endless_burst_is_bounded() {
+    let p = TstdParams {
+        transfer: Transfer::Schedule,
+        ..leak(1 << 53, 1, 1000, 1000)
+    };
+    let mut m = Tstd::new(p);
+    let mut out = Log::default();
+    m.schedule(0, 65_536 * 184, SECOND, 2 * SECOND);
+    for _ in 0..65_535 {
+        m.packet(&full(0, 0, 0), &mut out);
+    }
+    // Un tick plus tard, tous sont sortis de TB, et rien n'est encore à compter dans MB.
+    m.packet(&full(1, 1, 0), &mut out);
+    let size = m.save().len();
+    assert!(size < 8 << 20, "{size}");
+    assert!(out.unjudged.contains(&UnjudgedWhy::Backlog));
+    m.finish(&mut out);
 }
 
 /// Débits, tailles et instants extrêmes : ni panique ni boucle.

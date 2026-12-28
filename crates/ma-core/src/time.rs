@@ -5,6 +5,14 @@ pub const PTS_HZ: u64 = 90_000;
 /// Fréquence de l'horloge PCR (Hz).
 pub const PCR_HZ: u64 = 27_000_000;
 
+/// Erreur permise sur un instant tiré des PCR, en ticks de 27 MHz : ±500 ns, soit 13,5 ticks (H.222.0
+/// §2.4.2.3), et le demi-tick d'arrondi d'une arrivée.
+pub const PCR_TOLERANCE: u32 = 14;
+/// Retard permis à un octet sur un instant de décodage. Un DTS ou un PTS est tronqué à 90 kHz
+/// (`DTS = (f × td) DIV 300`, éq. 2-12) : le vrai instant suit `300 × DTS` de moins de 300 ticks, soit
+/// 299 en entiers. S'y ajoute [`PCR_TOLERANCE`], celle de l'arrivée.
+pub const STAMP_TOLERANCE: u32 = 299 + PCR_TOLERANCE;
+
 /// Position sur l'axe commun des courbes, en ticks de 27 MHz : temps de décodage écoulé dans le
 /// tronçon, les tronçons étant mis bout à bout. Ce n'est ni un horodatage ni un instant d'arrivée.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]

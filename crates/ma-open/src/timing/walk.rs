@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ma_core::{AxisTime, StampFlags};
+use ma_core::{AxisTime, STAMP_TOLERANCE, StampFlags};
 use ma_store::{
     CurveBatch, CurveBuilder, CurveId, CurveInfoRow, CurveSegmentRow, CurveStats, RuleResultRow,
     RuleUnjudgedRow, RunId, RunReporter, Store, TimingInfoRow,
@@ -846,11 +846,13 @@ pub(super) fn arrivals<I: Iterator<Item = PcrPoint>>(
 
 /// Marge d'une image dont le dernier octet n'est connu qu'au paquet près : `low` s'il finit le paquet,
 /// `high` s'il est au premier octet possible. `pair` : deux access units, dont la 2e a son propre instant
-/// de décodage. Seul un retard certain est une valeur négative.
+/// de décodage. Un retard d'au plus [`STAMP_TOLERANCE`] n'en est pas un ; au-delà, seul un retard certain est
+/// une valeur jugée.
 fn proven(low: i64, high: i64, pair: bool) -> (Option<i64>, Reading) {
-    if low >= 0 {
+    let least = -i64::from(STAMP_TOLERANCE);
+    if low >= least {
         (Some(low), Reading::Value(low))
-    } else if high >= 0 {
+    } else if high >= least {
         (Some(low), Reading::Unjudged(UnjudgedWhy::UnknownByte))
     } else if pair {
         (Some(high), Reading::Unjudged(UnjudgedWhy::SecondField))
@@ -1214,13 +1216,20 @@ mod tests {
     fn only_a_certain_delay_is_negative() {
         let unjudged = Reading::Unjudged;
         assert_eq!(proven(5, 9, true), (Some(5), Reading::Value(5)));
+        // Jusqu'à 313 ticks, l'arrondi du DTS et l'erreur permise aux PCR suffisent.
         for pair in [false, true] {
-            let want = (Some(-5), unjudged(UnjudgedWhy::UnknownByte));
-            assert_eq!(proven(-5, 0, pair), want);
+            assert_eq!(proven(-313, 9, pair), (Some(-313), Reading::Value(-313)));
+            for high in [0, -313] {
+                let want = (Some(-314), unjudged(UnjudgedWhy::UnknownByte));
+                assert_eq!(proven(-314, high, pair), want);
+            }
         }
-        assert_eq!(proven(-9, -5, false), (Some(-5), Reading::Value(-5)));
-        let want = (Some(-5), unjudged(UnjudgedWhy::SecondField));
-        assert_eq!(proven(-9, -5, true), want);
+        assert_eq!(
+            proven(-900, -314, false),
+            (Some(-314), Reading::Value(-314))
+        );
+        let want = (Some(-314), unjudged(UnjudgedWhy::SecondField));
+        assert_eq!(proven(-900, -314, true), want);
     }
 
     /// Dernier octet dans un paquet qui porte le PCR d'une nouvelle base : ses deux instants possibles sont
