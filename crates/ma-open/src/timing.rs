@@ -17,6 +17,7 @@
 mod audio;
 mod clock;
 mod order;
+mod picture;
 mod pictures;
 mod rate;
 mod walk;
@@ -29,19 +30,23 @@ use std::time::Duration;
 
 use ma_core::TrackKind;
 use ma_store::{
-    CurveBatch, CurveId, CurveInfoRow, RunId, RunKind, RunReporter, RunStatus, Store, StoreError,
-    TimingInfoRow,
+    CurveBatch, CurveId, CurveInfoRow, ReadLane, RunId, RunKind, RunReporter, RunStatus, Store,
+    StoreError, TimingInfoRow,
 };
-use ma_timing::NotApplicable;
+use ma_timing::{Families, NotApplicable};
 use ma_ts::TsIndex;
 
 use crate::check::{CheckError, Stop, Target};
 use crate::es_file::ES_TRACK;
+pub use picture::PictureTimes;
 use pictures::Pictures;
 use walk::Job;
 
 /// Lignes de taille fixe lues d'un coup (jamais des jeux de paramètres) : l'arrêt est consulté entre deux lectures.
 const PAGE: u32 = 4_096;
+/// Avertissement de l'index sur une image sans PTS : une règle d'horodatage qui dit la même chose de la même
+/// image le remplace, et le PTS manquant n'est annoncé qu'une fois.
+const NO_PTS: &str = "ts-au-no-pts";
 /// Tranche de l'attente de la fin de l'indexation, notifiée.
 const WAIT_SLICE: Duration = Duration::from_millis(100);
 
@@ -50,6 +55,28 @@ const CHECK_SLICE: Duration = Duration::from_millis(20);
 
 /// `Err` : il faut s'arrêter.
 type Stopped<'a> = &'a dyn Fn() -> Result<(), Stop>;
+
+/// Règles d'une analyse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimingOptions {
+    /// Seuil de la marge et des écarts ; 0 coupe leurs règles.
+    pub threshold_ms: u32,
+    /// Une sous-famille coupée n'a ni message, ni bilan ; les courbes ne changent pas.
+    pub families: Families,
+}
+
+impl TimingOptions {
+    fn config(self, audio: Option<u32>) -> String {
+        let Families { timing, buffer } = self.families;
+        let (timing, buffer) = (u8::from(timing), u8::from(buffer));
+        let threshold = self.threshold_ms;
+        let config = format!("threshold_ms={threshold};timing={timing};buffer={buffer}");
+        match audio {
+            Some(audio) => format!("{config};audio={audio}"),
+            None => config,
+        }
+    }
+}
 
 /// Analyse de timing d'un fichier ouvert (voir la documentation du module).
 pub struct TimingAnalysis {
@@ -80,8 +107,7 @@ impl TimingAnalysis {
     /// cette vidéo, et s'arrête elle-même si une autre la remplace.
     ///
     /// `audio` : piste comparée ; `None` : la première piste audio du programme. Une piste d'un autre
-    /// programme vaut « pas d'audio » : les horloges ne se comparent pas. `threshold_ms` : seuil de la
-    /// marge et des écarts, 0 pour couper leurs règles. `cancel` est consulté souvent (moins de 500 ms
+    /// programme vaut « pas d'audio » : les horloges ne se comparent pas. `cancel` est consulté souvent (moins de 500 ms
     /// entre deux fois) ; s'il devient vrai, l'analyse finit `Cancelled`.
     ///
     /// # Errors
@@ -90,16 +116,12 @@ impl TimingAnalysis {
         &self,
         video: u32,
         audio: Option<u32>,
-        threshold_ms: u32,
+        options: TimingOptions,
         cancel: &dyn Fn() -> bool,
     ) -> Result<RunId, StoreError> {
         let store = self.target.store();
-        let config = match audio {
-            Some(audio) => format!("threshold_ms={threshold_ms};audio={audio}"),
-            None => format!("threshold_ms={threshold_ms}"),
-        };
         let len = self.target.len();
-        let run = store.begin_track_run(RunKind::Timing, video, config, len)?;
+        let run = store.begin_track_run(RunKind::Timing, video, options.config(audio), len)?;
         self.failures().remove(&video);
         let mut reporter = RunReporter::for_track(Arc::clone(store), RunKind::Timing, video, run);
         let gone = || self.closed.load(Ordering::SeqCst) || store.is_discarded();
@@ -112,7 +134,7 @@ impl TimingAnalysis {
                     Ok(())
                 }
             };
-            self.analyse((run, &reporter), (video, audio), threshold_ms, &stopped)?;
+            self.analyse((run, &reporter), (video, audio), options, &stopped)?;
             stopped()
         };
         let done = catch_unwind(AssertUnwindSafe(work))
@@ -134,6 +156,75 @@ impl TimingAnalysis {
     #[must_use]
     pub fn failure(&self, video: u32) -> Option<CheckError> {
         self.failures().get(&video).map(CheckError::reissue)
+    }
+
+    /// Pistes audio du programme de `video`, comparables à elle ; la première est celle que prend une analyse
+    /// sans autre demande. Vide pour un ES.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn audio_tracks(&self, video: u32) -> Result<Vec<u32>, StoreError> {
+        let pictures = self.pictures(video);
+        pictures.map_or(Ok(Vec::new()), |p| audio_tracks(self.target.store(), &p))
+    }
+
+    /// Horodatages, arrivée et marge de l'image `decode_idx`, sans aucune analyse ; `None` : aucune image de
+    /// ce rang, ou piste inconnue. L'indexation doit être finie.
+    ///
+    /// # Errors
+    /// `Unindexed` ; `Store` ; `MissingEntry`. Vrai de `cancel` : `Store(Discarded)`.
+    pub fn picture_times(
+        &self,
+        video: u32,
+        decode_idx: u32,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<PictureTimes>, CheckError> {
+        if self.target.indexed() != Some(true) {
+            return Err(CheckError::Unindexed);
+        }
+        if let (Target::Es { source, .. }, ES_TRACK) = (&self.target, video) {
+            let au = source.index().au_on(ReadLane::Query, decode_idx);
+            let au = au.map_err(CheckError::Store)?;
+            return Ok(au.map(|au| PictureTimes {
+                size: au.size,
+                ..PictureTimes::default()
+            }));
+        }
+        let Some(pictures) = self.pictures(video) else {
+            return Ok(None);
+        };
+        let stopped = || {
+            if cancel() || self.closed.load(Ordering::SeqCst) {
+                Err(Stop::Cancelled)
+            } else {
+                Ok(())
+            }
+        };
+        picture::times(&pictures, decode_idx, &stopped).map_err(|stop| match stop {
+            Stop::Failed(e) => e,
+            Stop::Cancelled => CheckError::Store(StoreError::Discarded),
+        })
+    }
+
+    /// Images d'une vidéo connue de l'index, hors d'un ES.
+    fn pictures(&self, video: u32) -> Option<Pictures<'_>> {
+        match &self.target {
+            Target::Es { .. } => None,
+            Target::Ts { sources, .. } => {
+                let index: &TsIndex = sources.index();
+                let pid = u16::try_from(video).ok()?;
+                let known = index.videos().iter().any(|v| v.0 == pid);
+                known.then_some(Pictures::Ts { index, pid })
+            }
+            Target::Bmff { file, .. } => {
+                let index = &*file.index;
+                let known = index.videos().iter().any(|v| v.0 == video);
+                known.then_some(Pictures::Bmff {
+                    index,
+                    track: video,
+                })
+            }
+        }
     }
 
     /// Fermeture du média : toute analyse s'arrête, sans être attendue.
@@ -172,7 +263,7 @@ impl TimingAnalysis {
         &self,
         (run, reporter): (RunId, &RunReporter),
         (video, audio): (u32, Option<u32>),
-        threshold_ms: u32,
+        options: TimingOptions,
         stopped: Stopped<'_>,
     ) -> Result<(), Stop> {
         loop {
@@ -192,34 +283,23 @@ impl TimingAnalysis {
                 decode_idx: 0,
             })
         };
-        let pictures = match &self.target {
-            Target::Es { .. } if video == ES_TRACK => {
-                store.put_curves(run, without_stamps(video))?;
-                None
-            }
-            Target::Es { .. } => return Err(unknown()),
-            Target::Ts { sources, .. } => {
-                let index: &TsIndex = sources.index();
-                let pid = u16::try_from(video).map_err(|_| unknown())?;
-                let known = index.videos().iter().any(|v| v.0 == pid);
-                Some(known.then_some(Pictures::Ts { index, pid }))
-            }
-            Target::Bmff { file, .. } => {
-                let index = &*file.index;
-                let known = index.videos().iter().any(|v| v.0 == video);
-                let track = video;
-                Some(known.then_some(Pictures::Bmff { index, track }))
-            }
-        };
-        if let Some(pictures) = pictures {
-            let pictures = pictures.ok_or_else(unknown)?;
+        if matches!(self.target, Target::Es { .. }) && video == ES_TRACK {
+            store.put_curves(run, without_stamps(video))?;
+        } else {
+            let pictures = self.pictures(video).ok_or_else(unknown)?;
             let job = Job {
                 store,
                 run,
                 reporter,
                 pictures,
-                audio: audio_of(store, &pictures, audio)?,
-                threshold_ms,
+                audio: match audio {
+                    None => audio_tracks(store, &pictures)?.first().copied(),
+                    // D'un autre programme, elle ne se compare pas.
+                    Some(audio) => audio_tracks(store, &pictures)?
+                        .into_iter()
+                        .find(|&t| t == audio),
+                },
+                options,
                 len: self.target.len(),
                 stopped,
             };
@@ -259,36 +339,25 @@ fn without_stamps(track: u32) -> CurveBatch {
     }
 }
 
-/// Piste audio à comparer à la vidéo : `wanted`, ou la première de son programme.
-fn audio_of(
-    store: &Store,
-    pictures: &Pictures<'_>,
-    wanted: Option<u32>,
-) -> Result<Option<u32>, Stop> {
-    let program = match pictures {
-        Pictures::Ts { index, pid } => index.program_of_video(*pid),
-        Pictures::Bmff { .. } => None,
-    };
-    let mut tracks = store.tracks()?;
-    tracks.retain(|t| {
-        matches!(t.kind, TrackKind::Audio(_))
-            && match pictures {
-                Pictures::Ts { .. } => Some(t.program) == program,
-                Pictures::Bmff { .. } => true,
-            }
-    });
-    if let Some(wanted) = wanted {
-        return Ok(tracks.iter().map(|t| t.pid).find(|&t| t == wanted));
-    }
-    // Dans l'ordre de la PMT ; un PID qui n'y est plus vient après.
-    let order: Vec<u32> = match pictures {
-        Pictures::Ts { index, .. } => {
+/// Pistes audio du programme de la vidéo, dans l'ordre de la PMT ; un PID qui n'y est plus vient après.
+fn audio_tracks(store: &Store, pictures: &Pictures<'_>) -> Result<Vec<u32>, StoreError> {
+    let (program, order) = match pictures {
+        Pictures::Ts { index, pid } => {
+            let program = index.program_of_video(*pid);
             let programs = index.structure().programs;
             let of = programs.into_iter().filter(|p| Some(p.number) == program);
-            of.flat_map(|p| p.streams).map(|s| s.pid.into()).collect()
+            let pids = of.flat_map(|p| p.streams).map(|s| u32::from(s.pid));
+            (program, pids.collect())
         }
-        Pictures::Bmff { .. } => Vec::new(),
+        Pictures::Bmff { .. } => (None, Vec::new()),
     };
+    let ts = matches!(pictures, Pictures::Ts { .. });
     let rank = |t: u32| order.iter().position(|&o| o == t).unwrap_or(usize::MAX);
-    Ok(tracks.iter().map(|t| t.pid).min_by_key(|&t| (rank(t), t)))
+    let tracks = store
+        .tracks()?
+        .into_iter()
+        .filter(|t| matches!(t.kind, TrackKind::Audio(_)) && (!ts || Some(t.program) == program));
+    let mut tracks: Vec<u32> = tracks.map(|t| t.pid).collect();
+    tracks.sort_by_key(|&t| (rank(t), t));
+    Ok(tracks)
 }

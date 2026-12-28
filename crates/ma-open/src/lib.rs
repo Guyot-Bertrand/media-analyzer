@@ -80,4 +80,4 @@ pub use syntax::{
     SyntaxError,
 };
 pub use task::{OpenStatus, OpenTask, Opener};
-pub use timing::TimingAnalysis;
+pub use timing::{PictureTimes, TimingAnalysis, TimingOptions};

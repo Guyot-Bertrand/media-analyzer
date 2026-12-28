@@ -10,10 +10,11 @@ use ma_core::{AxisTime, Codec, Severity, StampFlags};
 use ma_io::{IoError, Locality, ReadAt, Source, SourceImpl};
 use ma_open::{
     CheckError, FsResolver, Launch, Location, MediaFile, OpenOptions, Registry, Resolver,
+    TimingOptions,
 };
 use ma_store::{
-    CurveId, CurveInfoRow, CurveStats, EpisodeRow, ReadLane, RuleResultRow, RuleUnjudgedRow, RunId,
-    RunKind, RunStatus, StoreOptions, Workspace,
+    CurveId, CurveInfoRow, CurveStats, EpisodeRow, MessageFilter, PageFrom, ReadLane,
+    RuleResultRow, RuleUnjudgedRow, RunId, RunKind, RunStatus, StoreOptions, Workspace,
 };
 use ma_testkit::bmff::{
     DefaultsIn, Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, aac_esds, build,
@@ -23,6 +24,7 @@ use ma_testkit::tstd_mux::{
     AUDIO_PID, PCR_PID, PacketPlan, TestAu, TstdMux, VIDEO_PID as PID, slot_tick,
 };
 use ma_testkit::{all, corpus_file, corpus_file_if_present};
+use ma_timing::{Families, UnjudgedWhy};
 use ma_trace::covers;
 
 const VIDEO: u32 = PID as u32;
@@ -234,6 +236,13 @@ impl Seen {
     }
 }
 
+fn at(threshold_ms: u32) -> TimingOptions {
+    TimingOptions {
+        threshold_ms,
+        families: Families::default(),
+    }
+}
+
 fn status(media: &dyn MediaFile, video: u32) -> RunStatus {
     let info = media
         .store()
@@ -243,7 +252,9 @@ fn status(media: &dyn MediaFile, video: u32) -> RunStatus {
 
 fn analysed(media: &dyn MediaFile, video: u32, audio: Option<u32>, threshold_ms: u32) -> Seen {
     let timing = media.timing_analysis().unwrap();
-    let run = timing.run(video, audio, threshold_ms, &|| false).unwrap();
+    let run = timing
+        .run(video, audio, at(threshold_ms), &|| false)
+        .unwrap();
     let failure = timing.failure(video);
     assert_eq!(status(media, video), RunStatus::Complete, "{failure:?}");
     let store = media.store();
@@ -1406,7 +1417,7 @@ fn cancel_under_500ms() {
             last.0 = Instant::now();
             asked.fetch_add(1, Ordering::SeqCst) + 1 >= stop_at
         };
-        timing.run(VIDEO, None, 40, &cancel).unwrap();
+        timing.run(VIDEO, None, at(40), &cancel).unwrap();
         status(media.media.as_ref(), VIDEO)
     };
     assert_eq!(run(usize::MAX), RunStatus::Complete);
@@ -1440,7 +1451,7 @@ fn slow_final_check_is_interrupted() {
         }
         now
     };
-    timing.run(VIDEO, None, 40, &cancel).unwrap();
+    timing.run(VIDEO, None, at(40), &cancel).unwrap();
     assert_eq!(status(media.as_ref(), VIDEO), RunStatus::Cancelled);
     let waited = asked.get().unwrap().elapsed();
     assert!(waited < Duration::from_millis(500), "{waited:?}");
@@ -1448,7 +1459,7 @@ fn slow_final_check_is_interrupted() {
     let before = checks();
     std::thread::scope(|s| {
         let first = s.spawn(|| {
-            timing.run(VIDEO, None, 40, &|| false).unwrap();
+            timing.run(VIDEO, None, at(40), &|| false).unwrap();
             Instant::now()
         });
         while checks() == before {
@@ -1456,7 +1467,9 @@ fn slow_final_check_is_interrupted() {
         }
         let t0 = Instant::now();
         timing
-            .run(VIDEO, None, 20, &|| t0.elapsed() > Duration::from_secs(1))
+            .run(VIDEO, None, at(20), &|| {
+                t0.elapsed() > Duration::from_secs(1)
+            })
             .unwrap();
         let waited = first.join().unwrap().saturating_duration_since(t0);
         assert!(waited < Duration::from_millis(500), "{waited:?}");
@@ -1469,7 +1482,7 @@ fn slow_final_check_is_interrupted() {
         assert!(checks() == before, "essai");
         false
     };
-    timing.run(VIDEO, None, 40, &cancel).unwrap();
+    timing.run(VIDEO, None, at(40), &cancel).unwrap();
     assert_eq!(status(media.as_ref(), VIDEO), RunStatus::Failed);
     assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
 }
@@ -1479,7 +1492,9 @@ fn panic_ends_as_failed() {
     let media = ts(mux(plain(100, Some((25, 1)), at_25(0))));
     let m = media.media.as_ref();
     let timing = m.timing_analysis().unwrap();
-    timing.run(VIDEO, None, 40, &|| panic!("essai")).unwrap();
+    timing
+        .run(VIDEO, None, at(40), &|| panic!("essai"))
+        .unwrap();
     assert_eq!(status(m, VIDEO), RunStatus::Failed);
     let failure = timing.failure(VIDEO);
     assert!(matches!(failure, Some(CheckError::Panicked)), "{failure:?}");
@@ -1487,7 +1502,7 @@ fn panic_ends_as_failed() {
     assert_clean(&seen(&media));
     assert!(timing.failure(VIDEO).is_none());
     // Vidéo inconnue : un échec dit, pas une analyse vide.
-    timing.run(0x1ABC, None, 40, &|| false).unwrap();
+    timing.run(0x1ABC, None, at(40), &|| false).unwrap();
     assert_eq!(status(m, 0x1ABC), RunStatus::Failed);
 }
 
@@ -1496,7 +1511,7 @@ fn closed_media_refuses() {
     let media = ts(mux(plain(100, Some((25, 1)), at_25(0))));
     let timing = media.media.timing_analysis().unwrap();
     media.media.close();
-    assert!(timing.run(VIDEO, None, 40, &|| false).is_err());
+    assert!(timing.run(VIDEO, None, at(40), &|| false).is_err());
 }
 
 // ------------------------------------------------------------------ corpus
@@ -1558,4 +1573,126 @@ fn big_clean_files_are_not_accused() {
         media.close();
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Une image montrée seule a la marge de la courbe, partout : bords, perte, changement d'horloge.
+#[covers("TIME.MARGIN.01")]
+#[test]
+fn one_picture_has_the_margin_of_the_curve() {
+    let every_200 = |i: i64| 90_000 + i * 18_000 + (i / 100) * 90_000_000;
+    let aus = plain(200, None, every_200);
+    let packet = u64::try_from(20_600 * MS).unwrap() * RATE / (188 * 8 * 27_000_000);
+    let whole = mux(aus).discontinuity_at(packet, 90_000_000 + 20 * 90_000 - 54_000);
+    let media = ts(whole.drop_packets(900..930));
+    let s = seen(&media);
+    assert!(s.segments.len() >= 3, "{:?}", s.segments);
+
+    let mut curve = std::collections::HashMap::new();
+    let all = (AxisTime(0), s.end);
+    let store = media.media.store();
+    store
+        .curve_scan(s.run, VIDEO, CurveId::Margin, all, &mut |c| {
+            assert_eq!(c.min, c.max, "une image par tranche");
+            curve.insert(c.first_idx, (c.min, c.judged));
+        })
+        .unwrap();
+    let timing = media.media.timing_analysis().unwrap();
+    let (mut dated, mut judged) = (0, 0);
+    let count = u32::try_from(200 - 1).unwrap();
+    for idx in 0..count - 2 {
+        let Some(p) = timing.picture_times(VIDEO, idx, &|| false).unwrap() else {
+            panic!("image {idx}");
+        };
+        assert_eq!(p.margin, curve.get(&idx).map(|c| c.0), "{idx} {p:?}");
+        assert_eq!(
+            p.why.is_none(),
+            curve.get(&idx).is_some_and(|c| c.1),
+            "{idx} {p:?}"
+        );
+        assert!(p.size > 0 && p.pes.is_some() && p.dts_derived, "{p:?}");
+        assert_eq!(p.dts, p.pts);
+        if let Some(margin) = p.margin {
+            let (first, last) = (p.arrival_first.unwrap(), p.arrival_last.unwrap());
+            assert_eq!(p.dts.unwrap() - last, margin);
+            assert!((0..10 * MS).contains(&(last - first)), "{idx} {p:?}");
+            dated += 1;
+        }
+        judged += u32::from(p.why.is_none());
+    }
+    assert!(dated > 190 && judged > 180, "{dated} {judged}");
+    assert_eq!(
+        timing.picture_times(VIDEO, 10_000, &|| false).unwrap(),
+        None
+    );
+    assert_eq!(timing.picture_times(0x1ABC, 0, &|| false).unwrap(), None);
+}
+
+/// Sans PTS ni DTS, aucune valeur n'est inventée.
+#[test]
+fn a_picture_without_stamps_says_so() {
+    let mut aus = plain(100, Some((25, 1)), at_25(0));
+    aus[50].stamps = StampFlags::OWN_PES;
+    let media = ts(mux(aus));
+    let timing = media.media.timing_analysis().unwrap();
+    let p = timing.picture_times(VIDEO, 50, &|| false).unwrap().unwrap();
+    assert_eq!((p.pts, p.dts, p.margin), (None, None, None));
+    assert_eq!(p.why, Some(UnjudgedWhy::NoStamp));
+    assert!(p.arrival_last.is_some());
+}
+
+/// Images dont un message dit que le PTS manque, par règle.
+fn missing_pts(media: &Open) -> Vec<(String, Option<u32>)> {
+    let store = media.media.store();
+    store.flush().unwrap();
+    let all = MessageFilter::default();
+    let list = store.messages(&all, PageFrom::Start, 100).unwrap();
+    list.into_iter()
+        .filter(|m| ["ts-au-no-pts", "tim-pts-missing", "tim-dts-without-pts"].contains(&&*m.id))
+        .map(|m| (m.id, m.decode_idx))
+        .collect()
+}
+
+/// Un PTS manquant est dit une fois : par la règle quand il est exigé, par l'index ailleurs.
+#[covers("TIME.STAMP.01")]
+#[test]
+fn a_missing_pts_is_said_once() {
+    let mut aus = plain(100, Some((25, 1)), at_25(0));
+    aus[0].stamps = StampFlags::OWN_PES;
+    aus[30].stamps = StampFlags::OWN_PES;
+    aus[60].stamps = StampFlags::OWN_PES.with(StampFlags::FORBIDDEN);
+    let media = ts(mux(aus));
+    let index = |i| ("ts-au-no-pts".to_owned(), Some(i));
+    let all = [index(0), index(30), index(60)];
+    assert_eq!(missing_pts(&media), all);
+
+    seen(&media);
+    let rule = |id: &str, i| (id.to_owned(), Some(i));
+    let once = [
+        index(30),
+        rule("tim-pts-missing", 0),
+        rule("tim-dts-without-pts", 60),
+    ];
+    assert_eq!(missing_pts(&media), once);
+
+    // Règles coupées : l'index garde les siens.
+    let timing = media.media.timing_analysis().unwrap();
+    let cut = TimingOptions {
+        families: Families {
+            timing: false,
+            buffer: true,
+        },
+        ..at(40)
+    };
+    timing.run(VIDEO, None, cut, &|| false).unwrap();
+    assert_eq!(missing_pts(&media), all);
+}
+
+/// Pistes à comparer : celles du programme, la première est celle par défaut.
+#[test]
+fn audio_tracks_start_with_the_default() {
+    let media = ts(mux(plain(100, Some((25, 1)), at_25(0))).audio(200, 0));
+    let timing = media.media.timing_analysis().unwrap();
+    assert_eq!(timing.audio_tracks(VIDEO).unwrap(), [u32::from(AUDIO_PID)]);
+    assert_eq!(seen(&media).audio, Some(AUDIO_PID.into()));
+    assert_eq!(timing.audio_tracks(0x1ABC).unwrap(), Vec::<u32>::new());
 }

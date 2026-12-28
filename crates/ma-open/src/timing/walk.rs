@@ -22,7 +22,7 @@ use super::clock::{self, Break, Pcrs, Seg, Segs};
 use super::order::{Cut, Doubt, Order, Placed, Spot};
 use super::pictures::{Declared, End, Pic, Pictures, Reader};
 use super::rate::{Found, Meter, References, field};
-use super::{PAGE, Stopped, audio};
+use super::{NO_PTS, PAGE, Stopped, TimingOptions, audio};
 use crate::check::Stop;
 
 /// Saut de DTS au-delà duquel deux images ne sont plus sur la même horloge.
@@ -40,7 +40,7 @@ pub(super) struct Job<'a> {
     pub pictures: Pictures<'a>,
     /// Piste audio à comparer.
     pub audio: Option<u32>,
-    pub threshold_ms: u32,
+    pub options: TimingOptions,
     /// Octets du fichier, pour l'avancement.
     pub len: u64,
     pub stopped: Stopped<'a>,
@@ -48,17 +48,17 @@ pub(super) struct Job<'a> {
 
 /// Pertes d'un TS.
 #[derive(Default)]
-struct Losses {
-    reaches: Vec<(u64, u64)>,
+pub(super) struct Losses {
+    pub reaches: Vec<(u64, u64)>,
     /// 1er paquet d'après chaque perte qui a pu toucher la vidéo.
     video: Vec<u64>,
-    breaks: Vec<Break>,
+    pub breaks: Vec<Break>,
     /// Place à partir de laquelle l'index n'en a plus noté.
     unknown_from: Option<u64>,
 }
 
 impl Losses {
-    fn of(index: &TsIndex, pid: u16) -> Losses {
+    pub(super) fn of(index: &TsIndex, pid: u16) -> Losses {
         let all = index.losses();
         let on_video = all.iter().filter(|l| l.pid.is_none_or(|p| p == pid));
         let mut video: Vec<_> = on_video.map(|l| l.packet).collect();
@@ -305,7 +305,7 @@ impl Job<'_> {
             starts: Vec::new(),
             rates: Vec::new(),
             meter: Meter::default(),
-            threshold: i64::from(self.threshold_ms) * (TICKS / 1_000),
+            threshold: i64::from(self.options.threshold_ms) * (TICKS / 1_000),
             dts_at_pcr: None,
         };
         let mut reader = Reader::new(self.pictures);
@@ -439,7 +439,8 @@ impl Job<'_> {
         let mut axis = Axis::new(picture, &references);
         let mut out = Output {
             job: self,
-            rules: TimingRules::new(self.threshold_ms, main.map(|r| r.0)),
+            rules: TimingRules::new(self.options.threshold_ms, main.map(|r| r.0))
+                .only(self.options.families),
             tracker: EpisodeTracker::default(),
             margin: CurveBuilder::new(CurveId::Margin),
             cadence: CurveBuilder::new(CurveId::Cadence),
@@ -702,16 +703,16 @@ impl<'a> Axis<'a> {
 }
 
 /// Instants d'arrivée, et marge de chaque image.
-struct Dates<'a> {
-    map: Option<ArrivalMap<Pcrs<'a>>>,
-    segs: &'a Segs,
-    first_pcr: Option<u64>,
-    dts_at_pcr: Option<i64>,
+pub(super) struct Dates<'a> {
+    pub map: Option<ArrivalMap<Pcrs<'a>>>,
+    pub segs: &'a Segs,
+    pub first_pcr: Option<u64>,
+    pub dts_at_pcr: Option<i64>,
 }
 
 impl Dates<'_> {
     /// Marge à montrer, et ce qu'on peut en juger.
-    fn margin(&mut self, p: &Pic, seg: usize) -> (Option<i64>, Reading) {
+    pub(super) fn margin(&mut self, p: &Pic, seg: usize) -> (Option<i64>, Reading) {
         let (Some(map), Some(End { packet, first_byte })) = (&mut self.map, p.end) else {
             return (None, Reading::NotApplicable);
         };
@@ -771,10 +772,10 @@ impl Dates<'_> {
 }
 
 /// Instant d'un octet ([`ArrivalMap::arrival`]).
-type Instant = Option<(u32, i64, Certainty)>;
+pub(super) type Instant = Option<(u32, i64, Certainty)>;
 
 /// Instants d'arrivée de l'octet `first_byte` et du dernier du paquet, et pourquoi ils ne se jugent pas.
-fn arrivals<I: Iterator<Item = PcrPoint>>(
+pub(super) fn arrivals<I: Iterator<Item = PcrPoint>>(
     map: &mut ArrivalMap<I>,
     packet: u64,
     first_byte: u16,
@@ -808,12 +809,15 @@ fn proven(low: i64, high: i64, pair: bool) -> (Option<i64>, Reading) {
     }
 }
 
+/// Point d'une courbe : sa valeur, et son écart avec le point jugé d'avant ; `None` s'il n'est pas jugé.
+type Shown = (i64, Option<i64>);
+
 /// Image en cours de jugement.
 struct Row {
     au: AuTimes,
     margin: Option<i64>,
-    cadence: Option<i64>,
-    av: Option<i64>,
+    cadence: Option<Shown>,
+    av: Option<Shown>,
     pts: i64,
     shown: u8,
     time_base: Rational,
@@ -908,8 +912,10 @@ impl<I: Iterator<Item = ma_timing::AudioPoint>> Gaps<'_, I> {
         // Un écart qui tient à un PTS estimé, ou à l'autre champ, n'est pas celui de l'image.
         let shown = !matches!(why, Some(UnjudgedWhy::NoStamp | UnjudgedWhy::SecondField));
         let why = why.or(row.au.unjudged);
-        row.cadence = shown.then_some(gap);
-        self.cadence_stats.add(segment, t, row.cadence, why);
+        let step = self
+            .cadence_stats
+            .add(segment, t, shown.then_some(gap), why);
+        row.cadence = shown.then_some((gap, step));
         if let Some(audio) = &mut self.av {
             if source == CadenceSource::Measured {
                 // Contre sa propre moyenne, la vidéo ne peut pas servir de référence.
@@ -921,8 +927,8 @@ impl<I: Iterator<Item = ma_timing::AudioPoint>> Gaps<'_, I> {
             if let Some(audio) = at {
                 let gap = av_gap(gap, audio);
                 row.au.av_gap = reading(gap);
-                row.av = shown.then_some(gap);
-                self.av_stats.add(segment, t, row.av, why);
+                let step = self.av_stats.add(segment, t, shown.then_some(gap), why);
+                row.av = shown.then_some((gap, step));
             } else {
                 row.au.av_gap = self.audio.absent(self.segs, segment as usize);
                 if let Reading::Unjudged(why) = row.au.av_gap {
@@ -958,16 +964,23 @@ impl Figures {
         *self.left.entry(why.code()).or_default() += 1;
     }
 
-    fn add(&mut self, segment: u32, t: AxisTime, value: Option<i64>, why: Option<UnjudgedWhy>) {
+    /// Point suivant, et pourquoi il ne se juge pas. Rend l'écart avec le point jugé d'avant, s'il l'est.
+    fn add(
+        &mut self,
+        segment: u32,
+        t: AxisTime,
+        value: Option<i64>,
+        why: Option<UnjudgedWhy>,
+    ) -> Option<i64> {
         if let Some(why) = why {
             self.leave(why);
         }
-        let Some(value) = value else { return };
+        let value = value?;
         if why.is_none() {
-            self.judged.push(segment, t, value);
-        } else {
-            self.shown.push(segment, t, value);
+            return Some(self.judged.push(segment, t, value));
         }
+        self.shown.push(segment, t, value);
+        None
     }
 
     /// Point montré, dont les règles sont sans objet.
@@ -1037,19 +1050,20 @@ impl Output<'_> {
             _ => au.unjudged,
         };
         // Une telle image peut arriver après son DTS : sa marge n'est pas jugée.
+        let mut step = None;
         if let (true, Some(margin)) = (au.low_delay || au.trick_mode, row.margin) {
             self.margin_stats.exempt(au.segment, au.axis, margin);
         } else if au.margin != Reading::NotApplicable {
-            self.margin_stats.add(au.segment, au.axis, row.margin, why);
+            step = self.margin_stats.add(au.segment, au.axis, row.margin, why);
         }
         let curves = [
-            (&mut self.margin, row.margin),
+            (&mut self.margin, row.margin.map(|v| (v, step))),
             (&mut self.cadence, row.cadence),
             (&mut self.av, row.av),
         ];
         for (curve, value) in curves {
-            if let Some(value) = value {
-                curve.push(au.axis, value, au.decode_idx);
+            if let Some((value, step)) = value {
+                curve.push(au.axis, value, step, au.decode_idx);
             }
         }
     }
@@ -1123,7 +1137,7 @@ impl Output<'_> {
             let Some(codec) = job.pictures.codec(first) else {
                 continue;
             };
-            let mut m = messages::message(episode, job.threshold_ms, codec);
+            let mut m = messages::message(episode, job.options.threshold_ms, codec);
             if let Some(offset) = job.pictures.offset(first)? {
                 m = m.at(offset);
             }
@@ -1134,6 +1148,10 @@ impl Output<'_> {
             sink.push_episode(m, track, seq, *episode);
         }
         sink.flush()?;
+        if let Pictures::Ts { pid, .. } = job.pictures {
+            let said = self.rules.pts_said().to_vec();
+            job.store.mask_messages(job.run, NO_PTS, pid, said)?;
+        }
         Ok(())
     }
 }

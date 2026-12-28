@@ -114,6 +114,15 @@ impl<'a> Pcrs<'a> {
         }
     }
 
+    /// Seulement ceux qui commencent à l'octet `offset` ou plus loin.
+    pub(super) fn from(mut self, offset: u64) -> Pcrs<'a> {
+        self.spans.retain(|s| s.2 >= offset);
+        for span in &mut self.spans {
+            span.1 = span.1.max(offset);
+        }
+        self
+    }
+
     fn row(&mut self) -> Result<Option<PcrRow>, Stop> {
         loop {
             if let Some(row) = self.page.pop_front() {

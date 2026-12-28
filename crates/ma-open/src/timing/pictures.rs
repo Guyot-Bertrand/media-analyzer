@@ -111,7 +111,7 @@ impl Pictures<'_> {
     }
 
     /// Images `range`, lues d'un bloc.
-    fn read(&self, range: Range<u32>) -> Result<Vec<Pic>, Stop> {
+    pub(super) fn read(&self, range: Range<u32>) -> Result<Vec<Pic>, Stop> {
         let mut out = Vec::with_capacity(range.len());
         let missing = |idx| {
             Stop::Failed(CheckError::MissingEntry {
