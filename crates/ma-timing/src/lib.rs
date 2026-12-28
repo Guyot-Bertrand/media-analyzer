@@ -25,7 +25,7 @@ pub use exact::to_ticks;
 pub use ma_core::{
     At, Clause, Episode, EpisodeRule, EpisodeTracker, Episodes, MAX_EPISODES, Unjudged, UnjudgedWhy,
 };
-pub use rules::{AuTimes, Reading, TimingRules};
+pub use rules::{AuTimes, Families, Reading, TimingRules};
 pub use segments::{BreakCause, MAX_SEGMENTS, Segment};
 pub use stats::{Stats, StatsBuilder};
 

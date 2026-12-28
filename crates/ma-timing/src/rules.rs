@@ -76,7 +76,39 @@ pub struct TimingRules {
     /// Règles qui ont jugé au moins une image, dans l'ordre de [`RULES`].
     judged: [bool; RULES.len()],
     unjudged: Vec<Unjudged>,
+    families: Families,
+    /// Suites d'images dont une règle dit déjà que le PTS manque.
+    pts_said: Vec<(u32, u32)>,
 }
+
+/// Sous-familles de règles à juger ; une sous-famille coupée n'a ni défaut, ni bilan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Families {
+    pub timing: bool,
+    pub buffer: bool,
+}
+
+impl Default for Families {
+    fn default() -> Families {
+        Families {
+            timing: true,
+            buffer: true,
+        }
+    }
+}
+
+impl Families {
+    fn has(self, rule: &EpisodeRule) -> bool {
+        if rule.sub == "buffer" {
+            self.buffer
+        } else {
+            self.timing
+        }
+    }
+}
+
+/// Suites d'images gardées au plus par [`TimingRules::pts_said`].
+const MAX_SAID: usize = 65_536;
 
 /// Règles qui lisent les horodatages du PES, hors `tim-pts-missing`.
 static STAMPS: [&EpisodeRule; 4] = [
@@ -101,7 +133,15 @@ impl TimingRules {
             last_late: None,
             judged: [false; RULES.len()],
             unjudged: Vec::new(),
+            families: Families::default(),
+            pts_said: Vec::new(),
         }
+    }
+
+    /// Ne juge que ces sous-familles.
+    #[must_use]
+    pub fn only(self, families: Families) -> TimingRules {
+        TimingRules { families, ..self }
     }
 
     /// Cadence de référence des images à venir, si elle change d'un tronçon à l'autre.
@@ -158,15 +198,22 @@ impl TimingRules {
             self.judge(rule);
         }
         if stamps.forbidden() || !stamps.pts() {
-            out.hit(&DTS_WITHOUT_PTS, at, 0);
+            let kept = self.hit(&DTS_WITHOUT_PTS, at, 0, out);
+            if kept && stamps.forbidden() {
+                self.say_pts(at.decode_idx);
+            }
         }
         let Some(pts) = au.pts.filter(|_| stamps.pts()) else {
             return;
         };
         let dts = au.dts.filter(|_| stamps.dts());
         match dts.map(|dts| gap90(pts, dts)) {
-            Some(0) => out.hit(&DTS_REDUNDANT, at, 0),
-            Some(gap) if gap < 0 => out.hit(&PTS_BEFORE_DTS, at, gap * TICKS_90),
+            Some(0) => {
+                self.hit(&DTS_REDUNDANT, at, 0, out);
+            }
+            Some(gap) if gap < 0 => {
+                self.hit(&PTS_BEFORE_DTS, at, gap * TICKS_90, out);
+            }
             _ => (),
         }
         let decode = dts.unwrap_or(pts);
@@ -174,7 +221,7 @@ impl TimingRules {
             && segment == au.segment
             && gap90(decode, last) <= 0
         {
-            out.hit(&DTS_NOT_INCREASING, at, gap90(decode, last) * TICKS_90);
+            self.hit(&DTS_NOT_INCREASING, at, gap90(decode, last) * TICKS_90, out);
         }
     }
 
@@ -201,7 +248,9 @@ impl TimingRules {
         }
         self.judge(&PTS_MISSING);
         if bare {
-            out.hit(&PTS_MISSING, at, i64::from(!first));
+            if self.hit(&PTS_MISSING, at, i64::from(!first), out) {
+                self.say_pts(at.decode_idx);
+            }
             out.close(&PTS_MISSING);
         }
     }
@@ -209,20 +258,23 @@ impl TimingRules {
     /// Une image en retard n'est que `buf-late`. Tant que cet épisode peut se prolonger, une marge
     /// basse n'ajoute rien : elle n'est pas dite.
     fn margin(&mut self, au: &AuTimes, at: &At, out: &mut EpisodeTracker) {
-        // Une image peut alors arriver après son DTS : les deux règles sont sans objet.
-        if au.low_delay || au.trick_mode {
-            return;
-        }
         let low = self.threshold > 0;
+        // Une image peut alors arriver après son DTS : les deux règles sont sans objet.
+        let exempt = if au.low_delay {
+            Some(UnjudgedWhy::LowDelay)
+        } else {
+            au.trick_mode.then_some(UnjudgedWhy::TrickMode)
+        };
         let (margin, unsure) = match au.margin {
             Reading::NotApplicable => return,
+            _ if exempt.is_some() => (0, None),
             Reading::Value(margin) => {
                 let dated = au.stamps.is_some_and(StampFlags::pts);
                 (margin, (!dated).then_some(UnjudgedWhy::NoStamp))
             }
             Reading::Unjudged(why) => (0, Some(why)),
         };
-        if let Some(why) = au.unjudged.or(unsure) {
+        if let Some(why) = exempt.or(au.unjudged).or(unsure) {
             self.skip(&LATE, why);
             if low {
                 self.skip(&MARGIN_LOW, why);
@@ -234,14 +286,18 @@ impl TimingRules {
             self.judge(&MARGIN_LOW);
         }
         if margin < 0 {
-            out.hit(&LATE, at, margin);
-            self.last_late = Some(*at);
-        } else if margin < self.threshold {
+            // Coupée, elle ne dit rien : la marge basse reste dite.
+            if self.families.has(&LATE) {
+                self.last_late = Some(*at);
+            }
+            self.hit(&LATE, at, margin, out);
+        }
+        if low && margin < self.threshold {
             let covered = self.last_late.is_some_and(|l| {
                 l.segment == at.segment && at.axis.0.saturating_sub(l.axis.0) <= TICKS
             });
             if !covered {
-                out.hit(&MARGIN_LOW, at, margin);
+                self.hit(&MARGIN_LOW, at, margin, out);
             }
         }
     }
@@ -271,12 +327,44 @@ impl TimingRules {
         }
         self.judge(rule);
         if value.unsigned_abs() >= least.unsigned_abs() {
-            out.hit(rule, at, value);
+            self.hit(rule, at, value, out);
         }
+    }
+
+    /// Défaut de `rule`, si elle n'est pas coupée. Vrai si son épisode est gardé.
+    fn hit(
+        &self,
+        rule: &'static EpisodeRule,
+        at: &At,
+        value: i64,
+        out: &mut EpisodeTracker,
+    ) -> bool {
+        self.families.has(rule) && out.hit(rule, at, value)
+    }
+
+    /// Une règle dit que le PTS de cette image manque.
+    fn say_pts(&mut self, idx: u32) {
+        if let Some(last) = self.pts_said.last_mut()
+            && idx <= last.1.saturating_add(1)
+        {
+            last.1 = last.1.max(idx);
+        } else if self.pts_said.len() < MAX_SAID {
+            self.pts_said.push((idx, idx));
+        }
+    }
+
+    /// Suites d'images (rangs de décodage, dernier compris) dont un épisode gardé dit que le PTS manque :
+    /// `tim-pts-missing`, ou `tim-dts-without-pts` pour la valeur interdite. [`MAX_SAID`] au plus.
+    #[must_use]
+    pub fn pts_said(&self) -> &[(u32, u32)] {
+        &self.pts_said
     }
 
     /// `rule` a jugé une image.
     fn judge(&mut self, rule: &'static EpisodeRule) {
+        if !self.families.has(rule) {
+            return;
+        }
         let Some(i) = rank(rule) else { return };
         if !std::mem::replace(&mut self.judged[i], true) {
             for u in &mut self.unjudged {
@@ -287,6 +375,9 @@ impl TimingRules {
 
     /// `rule` n'a pas pu juger une image qu'elle concerne.
     fn skip(&mut self, rule: &'static EpisodeRule, why: UnjudgedWhy) {
+        if !self.families.has(rule) {
+            return;
+        }
         let i = rank(rule);
         let known = self
             .unjudged

@@ -6,8 +6,8 @@ use std::path::Path;
 use ma_core::{Codec, Family, Param, Severity, StampFlags};
 use ma_timing::messages::{self, RULES, message};
 use ma_timing::{
-    AuTimes, AxisTime, Episode, EpisodeRule, EpisodeTracker, Episodes, MAX_EPISODES, Rational,
-    Reading, TICKS, TimingRules, Unjudged, UnjudgedWhy,
+    AuTimes, AxisTime, Episode, EpisodeRule, EpisodeTracker, Episodes, Families, MAX_EPISODES,
+    Rational, Reading, TICKS, TimingRules, Unjudged, UnjudgedWhy,
 };
 use ma_trace::covers;
 
@@ -501,8 +501,11 @@ fn one_tick_late_is_an_error() {
 #[test]
 #[covers("TSTD.EB.01")]
 fn low_delay_silences_late() {
-    let allowed: [fn(&mut AuTimes); 2] = [|a| a.low_delay = true, |a| a.trick_mode = true];
-    for allow in allowed {
+    let allowed: [(fn(&mut AuTimes), _); 2] = [
+        (|a| a.low_delay = true, UnjudgedWhy::LowDelay),
+        (|a| a.trick_mode = true, UnjudgedWhy::TrickMode),
+    ];
+    for (allow, why) in allowed {
         for margin in [-5 * MS, 5 * MS] {
             let aus = stream(50, |a| {
                 a.margin = Value(margin);
@@ -512,10 +515,90 @@ fn low_delay_silences_late() {
                 }
             });
             let (episodes, unjudged) = judge_at(THRESHOLD, &aus);
-            // Sans objet, et non « pas jugée ».
-            assert_eq!((episodes, unjudged), (Episodes::default(), vec![]));
+            assert_eq!(episodes, Episodes::default());
+            // Sans objet, et dit : ni « pas jugée » ni « conforme ».
+            let said: Vec<_> = unjudged
+                .iter()
+                .map(|u| (u.rule.def.id, u.why, u.partial, u.count))
+                .collect();
+            assert_eq!(
+                said,
+                [
+                    ("buf-late", why, false, 50),
+                    ("tim-margin-low", why, false, 50)
+                ]
+            );
+            assert!(why.is_exempt() && !why.is_edge());
         }
     }
+}
+
+/// Une sous-famille coupée ne dit rien, et ne retire rien à l'autre.
+#[test]
+#[covers("UI.TIMING.08")]
+fn cut_family_is_silent() {
+    let aus = stream(50, |a| {
+        a.margin = Value(-5 * MS);
+        a.pts = a.dts;
+    });
+    let seen = |timing, buffer| {
+        let families = Families { timing, buffer };
+        let mut rules = TimingRules::new(THRESHOLD, Some(PAL)).only(families);
+        let mut out = EpisodeTracker::default();
+        for a in &aus {
+            rules.push(a, &mut out);
+        }
+        let judged: Vec<_> = rules.judged().map(|r| r.sub).collect();
+        assert_eq!(judged.contains(&"timing"), timing);
+        assert_eq!(judged.contains(&"buffer"), buffer);
+        ids(&out.finish().list)
+    };
+    assert_eq!(seen(true, true), ["tim-dts-redundant", "buf-late"]);
+    assert_eq!(seen(false, true), ["buf-late"]);
+    assert_eq!(seen(true, false), ["tim-dts-redundant", "tim-margin-low"]);
+    assert_eq!(seen(false, false), Vec::<&str>::new());
+}
+
+/// Images dont une règle dit que le PTS manque.
+#[test]
+#[covers("TIME.STAMP.01")]
+fn missing_pts_is_said_once() {
+    let said = |families, edit: fn(&mut AuTimes)| {
+        let mut rules = TimingRules::new(THRESHOLD, Some(PAL)).only(families);
+        let mut out = EpisodeTracker::default();
+        for a in stream(5_000, edit) {
+            rules.push(&a, &mut out);
+        }
+        rules.pts_said().to_vec()
+    };
+    let all = Families::default();
+    let first: fn(&mut AuTimes) = |a| {
+        // Ailleurs qu'au début, aucune règle ne le dit.
+        if [0, 30].contains(&a.decode_idx) {
+            without_pts(a, StampFlags::OWN_PES);
+        }
+    };
+    assert_eq!(said(all, first), [(0, 0)]);
+    let cut = Families {
+        timing: false,
+        ..all
+    };
+    assert_eq!(said(cut, first), []);
+    let forbidden: fn(&mut AuTimes) = |a| {
+        if (10..20).contains(&a.decode_idx) || a.decode_idx == 25 {
+            without_pts(a, StampFlags::OWN_PES.with(StampFlags::FORBIDDEN));
+        }
+    };
+    assert_eq!(said(all, forbidden), [(10, 19), (25, 25)]);
+    // Au-delà des épisodes gardés, rien ne le dit plus.
+    let many: fn(&mut AuTimes) = |a| {
+        if a.decode_idx.is_multiple_of(2) {
+            a.decode_discontinuity = true;
+            without_pts(a, StampFlags::OWN_PES);
+        }
+    };
+    let last = 2 * (u32::try_from(MAX_EPISODES).unwrap() - 1);
+    assert_eq!(said(all, many).last(), Some(&(last, last)));
 }
 
 #[test]

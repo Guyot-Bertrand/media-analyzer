@@ -71,8 +71,9 @@ impl StatsBuilder {
         self.no_slope = source == CadenceSource::Measured;
     }
 
-    /// Point suivant ; les points d'un tronçon se suivent.
-    pub fn push(&mut self, segment: u32, t: AxisTime, v: i64) {
+    /// Point suivant ; les points d'un tronçon se suivent. Rend son écart avec celui d'avant dans son
+    /// tronçon, 0 pour le premier.
+    pub fn push(&mut self, segment: u32, t: AxisTime, v: i64) -> i64 {
         let (min, max) = self.range.unwrap_or((v, v));
         self.range = Some((min.min(v), max.max(v)));
         if self.run.is_some_and(|r| r.segment != segment) {
@@ -103,6 +104,14 @@ impl StatsBuilder {
         run.mean.1 += (y - run.mean.1) / run.count;
         run.tt += dx * (x - run.mean.0);
         run.tv += dx * (y - run.mean.1);
+        step
+    }
+
+    /// Marche connue par ailleurs, quand les points donnés en résument plusieurs.
+    pub fn step(&mut self, step: i64) {
+        if step.unsigned_abs() > self.max_step.unsigned_abs() {
+            self.max_step = step;
+        }
     }
 
     /// `None` sans aucun point.

@@ -131,8 +131,9 @@ impl Open {
 }
 
 impl EpisodeTracker {
-    /// Défaut de l'image `at`. Compté une fois par image et par règle.
-    pub fn hit(&mut self, rule: &'static EpisodeRule, at: &At, value: i64) {
+    /// Défaut de l'image `at`. Compté une fois par image et par règle. Faux si son épisode n'est pas
+    /// gardé ([`MAX_EPISODES`]) : rien ne dira ce défaut, hors du nombre d'épisodes.
+    pub fn hit(&mut self, rule: &'static EpisodeRule, at: &At, value: i64) -> bool {
         if let Some(open) = self.open.iter_mut().find(|o| o.rule.def.id == rule.def.id) {
             if open.reaches(at) {
                 let again = open.last.decode_idx == at.decode_idx;
@@ -145,7 +146,7 @@ impl EpisodeTracker {
                         (e.worst, e.worst_idx) = (value, at.decode_idx);
                     }
                 }
-                return;
+                return open.slot.is_some();
             }
             self.close(rule);
         }
@@ -168,6 +169,7 @@ impl EpisodeTracker {
                 count: 1,
             });
         }
+        slot.is_some()
     }
 
     /// Image `at`, en défaut ou non : ferme les épisodes qu'elle ne peut plus prolonger.
@@ -200,9 +202,10 @@ impl EpisodeTracker {
     }
 }
 
-/// Règle qui n'a pas jugé toutes les images qu'elle concerne.
+/// Règle qui n'a pas jugé toutes les images qu'elle concerne, ou qui est sans objet pour elles
+/// ([`UnjudgedWhy::is_exempt`]).
 ///
-/// Une règle sans objet (faible délai déclaré, seuil à 0, rien à comparer) n'y paraît pas.
+/// Une règle coupée (seuil à 0, sous-famille) ou qui n'a rien à comparer n'y paraît pas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unjudged {
     pub rule: &'static EpisodeRule,
@@ -247,6 +250,10 @@ pub enum UnjudgedWhy {
     VariableRate,
     /// Cadence seulement mesurée dans ce tronçon : l'écart audio/vidéo n'y a pas de référence.
     UnknownRate,
+    /// Faible délai déclaré : une image peut arriver après son DTS.
+    LowDelay,
+    /// Mode « trick » : une image peut arriver après son DTS.
+    TrickMode,
 }
 
 impl UnjudgedWhy {
@@ -269,7 +276,16 @@ impl UnjudgedWhy {
             UnjudgedWhy::Picture24h => "picture-24h",
             UnjudgedWhy::VariableRate => "variable-rate",
             UnjudgedWhy::UnknownRate => "unknown-rate",
+            UnjudgedWhy::LowDelay => "low-delay",
+            UnjudgedWhy::TrickMode => "trick-mode",
         }
+    }
+
+    /// La règle est sans objet pour ces images : ce n'est pas une lacune, mais elle n'est pas « conforme »
+    /// pour autant.
+    #[must_use]
+    pub const fn is_exempt(self) -> bool {
+        matches!(self, UnjudgedWhy::LowDelay | UnjudgedWhy::TrickMode)
     }
 
     /// Bord normal d'une capture : avant le premier PCR ou le premier point d'accès, ou après le
