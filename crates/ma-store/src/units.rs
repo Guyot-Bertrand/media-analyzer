@@ -572,42 +572,6 @@ mod tests {
     /// 250 000 unités d'une piste (3 segments ; le segment 2 commence loin) : chaque requête de
     /// l'alignement passe par son index, et reste rapide là où le segment n'a aucune unité avant
     /// l'instant demandé ou là où toute la piste précède la fenêtre (minors 2 et 3, T9 tour 1).
-    /// Au-delà de 13 colonnes, SQLite compare les clés par sa voie lente : indexation 2 % plus longue.
-    #[test]
-    fn units_keep_thirteen_columns() {
-        let c = Connection::open_in_memory().unwrap();
-        crate::schema::create(&c).unwrap();
-        let n: u32 = c
-            .query_row("SELECT count(*) FROM pragma_table_info('units')", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(n, 13);
-    }
-
-    #[test]
-    fn raw_column_round_trips() {
-        let c = Connection::open_in_memory().unwrap();
-        let samples = [
-            None,
-            Some(Samples {
-                count: u32::MAX,
-                rate: 44_100,
-            }),
-        ];
-        for time in [None, Some(0), Some(i64::MIN), Some(-1), Some(i64::MAX)] {
-            for samples in samples {
-                let raw = Raw { time, samples };
-                let back: Raw = c.query_row("SELECT ?1", [raw], |r| r.get(0)).unwrap();
-                assert_eq!(back, raw);
-            }
-        }
-        for len in [0, 1, 7, 9, 15, 17] {
-            let bad = c.query_row("SELECT zeroblob(?1)", [len], |r| r.get::<_, Raw>(0));
-            assert!(bad.is_err(), "{len}");
-        }
-    }
-
     #[test]
     fn unit_queries_use_their_indexes() {
         const N: u64 = 250_000;
@@ -714,6 +678,42 @@ mod tests {
         assert!(v.iter().all(|u| u.seg == Some(1)));
         for d in [d1, d2, d3, d4, d5, d6] {
             assert!(d < Duration::from_millis(20), "{d:?}");
+        }
+    }
+
+    /// Au-delà de 13 colonnes, SQLite compare les clés par sa voie lente : indexation 2 % plus longue.
+    #[test]
+    fn units_keep_thirteen_columns() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::schema::create(&c).unwrap();
+        let n: u32 = c
+            .query_row("SELECT count(*) FROM pragma_table_info('units')", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(n, 13);
+    }
+
+    #[test]
+    fn raw_column_round_trips() {
+        let c = Connection::open_in_memory().unwrap();
+        let samples = [
+            None,
+            Some(Samples {
+                count: u32::MAX,
+                rate: 44_100,
+            }),
+        ];
+        for time in [None, Some(0), Some(i64::MIN), Some(-1), Some(i64::MAX)] {
+            for samples in samples {
+                let raw = Raw { time, samples };
+                let back: Raw = c.query_row("SELECT ?1", [raw], |r| r.get(0)).unwrap();
+                assert_eq!(back, raw);
+            }
+        }
+        for len in [0, 1, 7, 9, 15, 17] {
+            let bad = c.query_row("SELECT zeroblob(?1)", [len], |r| r.get::<_, Raw>(0));
+            assert!(bad.is_err(), "{len}");
         }
     }
 }
