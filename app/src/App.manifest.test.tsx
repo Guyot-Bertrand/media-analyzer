@@ -174,7 +174,7 @@ test("a manifest has Manifeste next to Variantes; it follows the tree, and a rep
   expect(screen.getByTestId("report-table")).toHaveFocus();
 });
 
-test("with an analyzed variant, Manifeste is Alt+6 and messages of reconstructed segments carry R", async () => {
+test("with an analyzed variant, Manifeste is Alt+7 and messages of reconstructed segments carry R", async () => {
   covers("HLS.RECON.07", "UI.MANIFEST.01", "RPT.POS.01");
   const structure = syntheticOttTree([
     ottVariant(1, { analyzed: true, reconstructed: 3 }, "ok", syntheticStructure().root.children),
@@ -189,7 +189,7 @@ test("with an analyzed variant, Manifeste is Alt+6 and messages of reconstructed
     transport.emit({ type: "session", session: 1, state: "ready", error: null });
     await Promise.resolve();
   });
-  await waitFor(() => expect(tabIds()).toEqual(["video", "syntax", "transport", "bitrate", "segments", "manifest", "variants"]));
+  await waitFor(() => expect(tabIds()).toEqual(["video", "syntax", "transport", "bitrate", "timing", "segments", "manifest", "variants"]));
   fireEvent.click(screen.getByTestId("report-group"));
   await waitFor(() => expect(screen.getAllByTestId("report-row")).toHaveLength(4));
   const marked = (seq: number): boolean =>
@@ -201,8 +201,8 @@ test("with an analyzed variant, Manifeste is Alt+6 and messages of reconstructed
   const mark = within(screen.getAllByTestId("report-row").find((x) => x.dataset["seq"] === "20") as HTMLElement).getByTestId("report-recon");
   expect(mark).toHaveAccessibleName("reconstructed");
   expect(mark.getAttribute("data-tip")).toContain("reconstructed segment");
-  // Alt+6 : Manifeste, la variante analysée par défaut.
-  fireEvent.keyDown(window, { key: "6", code: "Digit6", altKey: true });
+  // Alt+7 : Manifeste, la variante analysée par défaut.
+  fireEvent.keyDown(window, { key: "7", code: "Digit7", altKey: true });
   await waitFor(() => expect(screen.getByTestId("manifest-view")).toHaveAttribute("data-playlist", "variant:1"));
 });
 

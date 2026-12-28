@@ -3,7 +3,7 @@
 // sous-titres…, HANDOFF §6) s'ajoutent au registre sans toucher à la barre.
 
 export interface TabSpec {
-  id: "video" | "syntax" | "transport" | "bitrate" | "segments" | "manifest" | "variants" | "boxes" | (string & {});
+  id: "video" | "syntax" | "transport" | "bitrate" | "timing" | "segments" | "manifest" | "variants" | "boxes" | (string & {});
   /** Identifiant Fluent du libellé ; l'infobulle est `<labelId>-tip`, sauf `tipId`. */
   labelId: string;
   /** Infobulle propre à la source (Segments d'un fMP4 local : ses fragments, pas une variante). */
@@ -22,12 +22,13 @@ export interface TabRule {
 
 const EVERY: TabRule["kinds"] = ["video", "audio", "data", "program", "ts"];
 
-/** Onglets du MVP : Vidéo et Syntaxe pour un flux vidéo, Transport et Débits partout. */
+/** Onglets d'un flux : Vidéo, Syntaxe et Timing pour une vidéo, Transport et Débits partout. */
 export const MVP_TABS: readonly TabRule[] = [
   { spec: { id: "video", labelId: "tab-video", available: true }, kinds: ["video"] },
   { spec: { id: "syntax", labelId: "tab-syntax", available: true }, kinds: ["video"] },
   { spec: { id: "transport", labelId: "tab-transport", available: true }, kinds: EVERY },
   { spec: { id: "bitrate", labelId: "tab-bitrate", available: true }, kinds: EVERY },
+  { spec: { id: "timing", labelId: "tab-timing", available: true }, kinds: ["video"] },
 ];
 
 /**
@@ -106,7 +107,8 @@ export function tabsFor(
   }
   if (kind === null) return MVP_TABS.map((r) => ({ ...r.spec, available: false }));
   // Fragment seul : Vidéo et Syntaxe, quelle que soit la sélection (sans segment d'initialisation,
-  // la vue Vidéo dit ce qui manque).
+  // la vue Vidéo dit ce qui manque). Pas de Timing : quelques secondes sans heure d'arrivée ni début de
+  // fichier ne montrent ni marge, ni pente, ni buffer (Main.dc.html).
   if (source === "fragment") {
     return [...MVP_TABS.filter((r) => r.spec.id === "video" || r.spec.id === "syntax").map((r) => ({ ...r.spec })), { ...BOXES_TAB }];
   }

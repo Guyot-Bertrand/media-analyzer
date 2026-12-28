@@ -6,6 +6,7 @@
 import type {
   AnalysisKind,
   BoxScopeRef,
+  CurveName,
   DecodeModeName,
   DownloadId,
   DownloadInfo,
@@ -171,6 +172,51 @@ export interface SyntaxTarget {
 export interface SheetTarget {
   fact: FactName | null;
   nonce: number;
+}
+
+/** Panneaux de l'onglet Timing. */
+export type TimingPanel = "drift" | "buffer" | "defects";
+
+/** Défaut de l'onglet Timing : sa règle et sa première image (son message change de numéro à chaque analyse). */
+export interface EpisodeRef {
+  id: string;
+  first_idx: number;
+}
+
+/** Ce que l'onglet Timing montre d'une vidéo. */
+export interface TimingPlace {
+  /** Fenêtre de temps des graphes (ticks de 27 MHz, fin exclue) ; `null` : tout le fichier. */
+  window: readonly [number, number] | null;
+  /** Défaut choisi. */
+  episode: EpisodeRef | null;
+  /** Le défaut choisi par une autre vue reste à centrer, dès que ses instants sont lus. */
+  reveal: boolean;
+  /** Dernière image (rang de présentation) que la fenêtre a suivie : elle ne la ramène qu'une fois. */
+  followed: number | null;
+  /** Piste audio demandée ; `null` : celle du moteur. */
+  audio: number | null;
+}
+
+/** État de l'onglet Timing. */
+export interface TimingState extends TimingPlace {
+  /** Session et vidéo de la place : pour une autre, elle ne vaut plus (`timingOf`). */
+  session: SessionId | null;
+  video: number | null;
+  /** Panneaux que l'utilisateur a ouverts ou repliés ; `null` : jamais choisi, d'après la fenêtre. */
+  open: Record<TimingPanel, boolean | null>;
+  /** Panneau que l'utilisateur a agrandi. */
+  maximized: TimingPanel | null;
+  /** Courbes qu'il a retirées. */
+  hidden: readonly CurveName[];
+}
+
+const NO_PLACE: TimingPlace = { window: null, episode: null, reveal: false, followed: null, audio: null };
+
+const timingPlace = ({ window, episode, reveal, followed, audio }: TimingPlace): TimingPlace => ({ window, episode, reveal, followed, audio });
+
+/** Place de l'onglet Timing dans `video` ; celle d'une autre vidéo ou d'une autre session n'y vaut pas. */
+export function timingOf(s: Pick<AppState, "timing">, session: SessionId | null, video: number | null): TimingPlace {
+  return s.timing.session === session && s.timing.video === video ? s.timing : NO_PLACE;
 }
 
 /** Onglet de la vue centrale demandé par une autre vue (`nonce` : chaque demande compte). */
@@ -375,6 +421,14 @@ export interface AppState {
    * occurrences qui ne sont à aucune vidéo (RPT.VIDEO.01) : ce compte entre dans la clé de leurs lectures.
    */
   videoTaken: number;
+  /** Onglet Timing : place dans la vidéo, et choix de l'utilisateur, gardés d'une vidéo et d'une session à l'autre. */
+  timing: TimingState;
+  /** Change la place de l'onglet Timing dans `video`. */
+  keepTiming(session: SessionId, video: number, change: Partial<TimingPlace>): void;
+  /** Choix de l'utilisateur dans l'onglet Timing : jamais un défaut dû à la fenêtre. */
+  chooseTiming(change: Partial<Pick<TimingState, "open" | "maximized" | "hidden">>): void;
+  /** Montre l'onglet Timing sur `video`, son défaut `episode` choisi et centré. */
+  openTiming(target: { video: number; episode: EpisodeRef | null }): void;
   /** Montre un champ dans la vue brute de l'onglet Syntaxe, ouverte si elle ne l'est pas. */
   openSyntaxField(target: Omit<SyntaxTarget, "nonce">): void;
   /** Montre la fiche de la vidéo (onglet Syntaxe), à la ligne `fact` s'il y en a une. */
@@ -726,6 +780,23 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     bitrateWindowMs: DEFAULT_BITRATE_WINDOW_MS,
     viewRequest: null,
     activeTab: null,
+    timing: { session: null, video: null, ...NO_PLACE, open: { drift: null, buffer: null, defects: null }, maximized: null, hidden: [] },
+
+    keepTiming(session, video, change) {
+      set((cur) => ({ timing: { ...cur.timing, session, video, ...timingPlace(timingOf(cur, session, video)), ...change } }));
+    },
+
+    chooseTiming(change) {
+      set((cur) => ({ timing: { ...cur.timing, ...change } }));
+    },
+
+    openTiming({ video, episode }) {
+      const s = get();
+      if (s.sessionId === null) return;
+      if (video !== s.current?.video) s.selectStream(s.session?.file?.root.type === "transport_stream" ? video : null, video);
+      if (episode !== null) s.keepTiming(s.sessionId, video, { episode, reveal: true });
+      s.showView("timing");
+    },
 
     showSegments(sub, row) {
       set((cur) => ({

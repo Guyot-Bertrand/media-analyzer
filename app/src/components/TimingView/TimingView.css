@@ -1,0 +1,511 @@
+/* Onglet Timing (TimingView.dc.html) : barre d'outils de 38 px, puis trois panneaux à en-tête de 28 px. Les
+   panneaux ouverts se partagent la hauteur ; replié, un panneau garde son en-tête et son contenu monté. */
+.tm {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-1);
+  color: var(--text);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  outline: none;
+}
+
+.tm .mono {
+  font-size: var(--fs-mono);
+}
+
+.tm-toolbar {
+  flex: none;
+  min-height: 38px;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-2);
+}
+
+.tm-pick,
+.tm-nav,
+.tm-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.tm-zoom {
+  gap: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+}
+
+.tm-dim {
+  color: var(--text-3);
+}
+
+.tm-strong {
+  font-weight: 600;
+}
+
+.tm-help {
+  align-self: flex-start;
+  text-decoration: underline dotted var(--text-3);
+  text-underline-offset: 3px;
+}
+
+.tm-error {
+  color: var(--err);
+}
+
+.tm-spacer {
+  flex: 1;
+}
+
+.tm-select {
+  height: 26px;
+  max-width: 220px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--bg-field);
+  color: var(--text);
+}
+
+.tm-icon,
+.tm-window {
+  flex: none;
+  height: 24px;
+  min-width: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.tm-window {
+  padding: 0 8px;
+  border-inline: 1px solid var(--line-strong);
+  border-radius: 0;
+  color: var(--text);
+}
+
+.tm-framed {
+  border: 1px solid var(--line-strong);
+}
+
+.tm-icon:hover:not([aria-disabled="true"]),
+.tm-window:hover,
+.tm-fold:hover,
+.tm-action:hover:not([aria-disabled="true"]),
+.tm-button:hover:not(:disabled, [aria-disabled="true"]) {
+  background: var(--bg-hover);
+}
+
+.tm-icon[aria-pressed="true"] {
+  background: var(--bg-3);
+  color: var(--text);
+}
+
+.tm-icon[aria-disabled="true"],
+.tm-action[aria-disabled="true"],
+.tm-button[aria-disabled="true"],
+.tm-button:disabled {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.tm-position {
+  min-width: 82px;
+  text-align: center;
+}
+
+.tm-status {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.tm-status-mark {
+  flex: none;
+  width: 2px;
+  height: 14px;
+  background: var(--accent);
+}
+
+.tm-banner,
+.tm-note {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-2);
+}
+
+.tm-banner-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.tm-progress {
+  flex: none;
+  width: 140px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line-strong);
+  overflow: hidden;
+}
+
+.tm-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--text-2);
+}
+
+.tm-button {
+  flex: none;
+  align-self: flex-start;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tm-panels {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.tm-panel {
+  flex: none;
+  min-height: 28px;
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--line);
+}
+
+.tm-panel[data-open="true"] {
+  flex: 1 1 0;
+}
+
+.tm-panel-drift[data-open="true"] {
+  flex-grow: 2;
+}
+
+/* Sans courbe, ce panneau ne prend que la place de son message : le reste va aux graphes. */
+.tm-panel-buffer[data-open="true"]:has(> .tm-body > .tm-card) {
+  flex: 0 1 auto;
+}
+
+.tm-head {
+  flex: none;
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px 0 4px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-2);
+}
+
+.tm-fold {
+  flex: none;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tm-chevron,
+.tm-stroke {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tm-chevron {
+  stroke-width: 2.6;
+}
+
+.tm-fold[aria-expanded="true"] .tm-chevron {
+  transform: rotate(90deg);
+}
+
+.tm-curve {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.tm-curve input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.tm-curve[data-off] {
+  color: var(--text-disabled);
+}
+
+.tm-stats,
+.tm-conclusion {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tm-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* Replié : hors de vue et du clavier, mais gardé. */
+.tm-panel[data-open="false"] .tm-body {
+  flex: none;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+
+.tm-graph {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.tm-na {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+}
+
+.tm-na svg {
+  flex: none;
+  margin-top: 3px;
+}
+
+.tm-plot {
+  position: relative;
+  flex: 1;
+  min-height: 60px;
+  overflow: hidden;
+}
+
+.tm-canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.tm-canvas .u-over {
+  cursor: crosshair;
+}
+
+/* Repères par-dessus le canevas : eux seuls prennent le pointeur. */
+.tm-over {
+  position: absolute;
+  inset: 0 0 0 auto;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.tm-undone {
+  position: absolute;
+  inset: 0 0 0 auto;
+  background: repeating-linear-gradient(135deg, var(--line) 0 1px, transparent 1px 7px);
+}
+
+.tm-break {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  margin-left: -4px;
+  pointer-events: auto;
+}
+
+.tm-tag {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  padding: 0 6px;
+  border: 1px dashed var(--warn);
+  border-radius: 3px;
+  background: var(--bg-1);
+  color: var(--text-2);
+  font-size: var(--fs-small);
+  pointer-events: auto;
+}
+
+.tm-unit {
+  position: absolute;
+  bottom: 2px;
+  left: 8px;
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.tm-times {
+  position: relative;
+  flex: none;
+  height: 18px;
+  margin-left: 64px;
+  border-top: 1px solid var(--line);
+  color: var(--text-3);
+}
+
+.tm-times span {
+  position: absolute;
+  top: 1px;
+  font-size: 10.5px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.tm-times span[data-edge="start"] {
+  transform: none;
+}
+
+.tm-times span[data-edge="end"] {
+  transform: translateX(calc(-100% - 4px));
+}
+
+.tm-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.tm-card-text {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 720px;
+  color: var(--text-2);
+}
+
+.tm-card-text .tm-strong {
+  color: var(--text);
+}
+
+.tm-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.tm-defect {
+  border-bottom: 1px solid var(--line);
+}
+
+.tm-defect[data-chosen="true"] {
+  background: var(--bg-selected);
+}
+
+.tm-defect-row {
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 12px;
+}
+
+.tm-defect-title {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tm-defect-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tm-defect-meta {
+  margin-left: auto;
+}
+
+.tm-action {
+  flex: none;
+  height: 22px;
+  min-width: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-small);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tm-hint {
+  padding: 2px 12px 8px 36px;
+  color: var(--text-2);
+}
+
+.tm-pages {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  color: var(--text-2);
+}

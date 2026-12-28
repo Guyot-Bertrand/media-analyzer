@@ -66,3 +66,13 @@ test("unread counters never make a complete analysis green", () => {
   expect(tabLed("syntax", "complete", null)).toBe("off");
   expect(tabLed("transport", "complete", null)).toBe("off");
 });
+
+test("the timing tab shows its faults, and is green only when everything is judged", () => {
+  covers("UI.TIMING.01");
+  expect(tabLed("timing", "complete", { errors: 1, warnings: 2 }, true)).toBe("err");
+  expect(tabLed("timing", "complete", { errors: 0, warnings: 2 }, true)).toBe("warn");
+  expect(tabLed("timing", "complete", NONE, true)).toBe("ok");
+  expect(tabLed("timing", "complete", NONE, false)).toBe("info");
+  expect(tabLed("timing", "running", NONE, true)).toBe("run");
+  expect(tabLed("timing", null, { errors: 1, warnings: 0 })).toBe("off");
+});

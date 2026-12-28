@@ -12,10 +12,10 @@ test("open dialog opens a corpus file and enables the video tabs", async ({ app 
   await app.openFile("ts_ref.ts");
   const { page } = app;
   await expect(page.locator(".titlebar-file-name")).toHaveText("ts_ref.ts");
-  // Première piste vidéo sélectionnée : les quatre onglets, Vidéo actif ; Alt+2 ouvre Syntaxe.
+  // Première piste vidéo sélectionnée : les cinq onglets, Vidéo actif ; Alt+2 ouvre Syntaxe.
   // Onglets de la vue centrale (le panneau Données a les siens).
   const views = page.getByRole("tablist", { name: "Vues d’analyse" });
-  await expect(views.getByRole("tab")).toHaveText(["Vidéo", "Syntaxe", "Transport", "Débits"]);
+  await expect(views.getByRole("tab")).toHaveText(["Vidéo", "Syntaxe", "Transport", "Débits", "Timing"]);
   await expect(views.getByRole("tab", { name: "Vidéo" })).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("Alt+Digit2");
   await expect(views.getByRole("tab", { name: "Syntaxe" })).toHaveAttribute("aria-selected", "true");

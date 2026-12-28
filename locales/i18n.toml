@@ -148,6 +148,14 @@ same_text = [
     "tree-dash-content-audio",
     "tree-dash-content-image",
     "variants-dash-segments",
+    # Onglet Timing (M8f) : termes de métier et unités.
+    "tab-timing",
+    "timing-audio",
+    "timing-buffer",
+    "timing-ms",
+    "timing-read-av",
+    "timing-read-cadence",
+    "timing-s",
     # Données et Transport d'une variante (M8a, Tâche 18) : « Segment », « URI », « URL », « Format »,
     # « Type », « Codecs », « Playlist », « Index ».
     "data-group-segment",

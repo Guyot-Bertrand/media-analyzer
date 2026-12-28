@@ -327,7 +327,7 @@ describe("app shell", () => {
       },
     });
     const names = () => viewTabs().getAllByRole("tab").map((t) => t.textContent);
-    expect(names()).toEqual(["Vidéo", "Syntaxe", "Transport", "Débits"]);
+    expect(names()).toEqual(["Vidéo", "Syntaxe", "Transport", "Débits", "Timing"]);
     expect(viewTabs().getByRole("tab", { name: "Vidéo" })).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(document.body, alt(2));
     expect(viewTabs().getByRole("tab", { name: "Syntaxe" })).toHaveAttribute("aria-selected", "true");
@@ -343,9 +343,9 @@ describe("app shell", () => {
   test("an mp4, a local fMP4 and an fMP4 variant select their video track on opening, from an empty selection", async () => {
     const base = syntheticReadySession(1);
     const cases = [
-      ["mp4", syntheticMp4Tree(), ["Vidéo", "Syntaxe", "Transport", "Débits", "Boîtes"], "video"],
-      ["fragmented", syntheticMp4Tree({ kind: "fragmented", fragments: 500 }), ["Vidéo", "Syntaxe", "Transport", "Débits", "Segments", "Boîtes"], "video"],
-      ["cmaf", syntheticCmafTree(), ["Vidéo", "Syntaxe", "Transport", "Débits", "Segments", "Manifeste", "Variantes"], "video"],
+      ["mp4", syntheticMp4Tree(), ["Vidéo", "Syntaxe", "Transport", "Débits", "Timing", "Boîtes"], "video"],
+      ["fragmented", syntheticMp4Tree({ kind: "fragmented", fragments: 500 }), ["Vidéo", "Syntaxe", "Transport", "Débits", "Timing", "Segments", "Boîtes"], "video"],
+      ["cmaf", syntheticCmafTree(), ["Vidéo", "Syntaxe", "Transport", "Débits", "Timing", "Segments", "Manifeste", "Variantes"], "video"],
     ] as const;
     for (const [kind, tree, expected, first] of cases) {
       const session = {
@@ -793,7 +793,7 @@ describe("view export", () => {
     // Vidéo montée d'office ; Syntaxe ensuite (Alt+2) : chaque vue câble ses touches à son montage.
     fireEvent.keyDown(document.body, alt(2));
     cleanup();
-    // Onglet Boîtes d'un MP4 (5e onglet d'une piste vidéo : Alt+5), touches de la vue.
+    // Onglet Boîtes d'un MP4 (6e onglet d'une piste vidéo : Alt+6), touches de la vue.
     renderWithApp(<Shell />, {
       transport: new FakeTransport()
         .on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticMp4Tree() }))
@@ -803,7 +803,7 @@ describe("view export", () => {
       state: { sessionId: 1, session: syntheticReadySession(1), selection: { video: 1, pid: 1 } },
     });
     await waitFor(() => expect(viewTabs().getByRole("tab", { name: "Boîtes" })).toBeInTheDocument());
-    fireEvent.keyDown(document.body, alt(5));
+    fireEvent.keyDown(document.body, alt(6));
     expect(screen.getByTestId("boxes-view")).toBeInTheDocument();
     const listed = new Set(shortcutGroups().flatMap((g) => g.rows.flatMap((r) => r.keys)));
     expect([...bound].filter((k) => !listed.has(k))).toEqual([]);
