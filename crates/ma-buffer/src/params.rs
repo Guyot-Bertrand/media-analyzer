@@ -214,9 +214,16 @@ impl Common {
     }
 }
 
-/// Délai maximal : 60 s pour une image fixe.
+/// Plus long séjour admis d'une image fixe, en ticks de 27 MHz.
+pub const STILL_DELAY: i64 = 60 * TICKS_PER_SECOND;
+
+/// Délai maximal.
 fn seconds(still: bool, normal: i64) -> i64 {
-    TICKS_PER_SECOND * if still { 60 } else { normal }
+    if still {
+        STILL_DELAY
+    } else {
+        TICKS_PER_SECOND * normal
+    }
 }
 
 impl TstdParams {

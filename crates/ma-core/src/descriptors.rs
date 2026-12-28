@@ -1,5 +1,5 @@
 //! Descripteurs vidéo d'un PMT (ISO/IEC 13818-1 §2.6.64 et §2.6.95, Dolby Vision) : valeurs telles
-//! que déclarées, sans jugement. Descripteurs de timing (§2.6.32, §2.6.66, §2.6.97) à part
+//! que déclarées, sans jugement. Descripteurs de timing (§2.6.2, §2.6.32, §2.6.66, §2.6.97) à part
 //! ([`TimingDescriptors`]).
 
 use crate::hdr::DoviConfig;
@@ -71,6 +71,13 @@ pub struct StdDescriptor {
     pub leak_valid: bool,
 }
 
+/// `video_stream_descriptor` (étiquette 0x02, MPEG-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoStreamDescriptor {
+    /// `still_picture_flag` : que des images fixes. À 0, il peut encore y en avoir (§2.6.3).
+    pub still_picture: bool,
+}
+
 /// Descripteurs de timing d'un flux élémentaire ; `None` : absent ou coupé.
 ///
 /// Hors de [`VideoDescriptors`] à dessein : la conformité compare ceux-là, et y verrait une PMT
@@ -80,4 +87,5 @@ pub struct TimingDescriptors {
     pub avc: Option<TimingDescriptor>,
     pub hevc: Option<TimingDescriptor>,
     pub std: Option<StdDescriptor>,
+    pub stream: Option<VideoStreamDescriptor>,
 }

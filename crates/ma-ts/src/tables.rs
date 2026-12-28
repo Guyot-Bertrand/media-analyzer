@@ -3,7 +3,7 @@
 use ma_core::Codec;
 use ma_core::descriptors::{
     AvcDescriptor, HevcDescriptor, StdDescriptor, TimingDescriptor, TimingDescriptors,
-    VideoDescriptors,
+    VideoDescriptors, VideoStreamDescriptor,
 };
 use ma_core::hdr::DoviConfig;
 
@@ -464,6 +464,8 @@ pub fn video_descriptors(stream_type: u8, descriptors: &[Descriptor]) -> VideoDe
     }
 }
 
+/// `video_stream_descriptor` (H.222.0 §2.6.2).
+const TAG_VIDEO_STREAM: u8 = 0x02;
 /// `STD_descriptor` (H.222.0 §2.6.32).
 const TAG_STD: u8 = 0x11;
 /// `AVC_timing_and_HRD_descriptor` (§2.6.66).
@@ -479,7 +481,17 @@ pub fn timing_descriptors(descriptors: &[Descriptor]) -> TimingDescriptors {
         avc: descriptors.iter().find_map(avc_timing_descriptor),
         hevc: descriptors.iter().find_map(hevc_timing_descriptor),
         std: descriptors.iter().find_map(std_descriptor),
+        stream: descriptors.iter().find_map(video_stream_descriptor),
     }
+}
+
+fn video_stream_descriptor(d: &Descriptor) -> Option<VideoStreamDescriptor> {
+    let (TAG_VIDEO_STREAM, &[flags, ..]) = (d.tag, &d.data[..]) else {
+        return None;
+    };
+    Some(VideoStreamDescriptor {
+        still_picture: flags & 1 != 0,
+    })
 }
 
 fn std_descriptor(d: &Descriptor) -> Option<StdDescriptor> {
@@ -822,6 +834,12 @@ mod tests {
             assert_eq!(one(17, &[byte]), TimingDescriptors { std, ..none });
         }
         assert_eq!(one(17, &[]), none);
+        // `video_stream_descriptor` : `still_picture_flag` est le dernier bit, avec ou sans la suite.
+        for (data, still_picture) in [(&[0x1F, 0x48, 0x5F][..], true), (&[0xFE], false)] {
+            let stream = Some(VideoStreamDescriptor { still_picture });
+            assert_eq!(one(2, data), TimingDescriptors { stream, ..none });
+        }
+        assert_eq!(one(2, &[]), none);
         let hrd = |hrd_management_valid, target_schedule_idx| {
             Some(TimingDescriptor {
                 hrd_management_valid,

@@ -7,7 +7,7 @@ use std::mem;
 
 use ma_buffer::messages::Reason;
 use ma_buffer::wire::{Wire, open, seal, wire};
-use ma_buffer::{Au, Entry, Sink as _, Transfer, Tstd, TstdParams};
+use ma_buffer::{Au, Entry, STILL_DELAY, Sink as _, Transfer, Tstd, TstdParams};
 use ma_core::{Codec, STAMP_TOLERANCE, UnjudgedWhy};
 use ma_timing::{Reading, margin};
 
@@ -103,6 +103,22 @@ pub(super) struct Shot {
     pub margin: Reading,
     pub trick: bool,
     pub pmt: Option<Declared>,
+    /// Peut-être seule dans sa séquence : écart de son PTS à celui de la suivante (90 kHz), s'il est connu.
+    pub alone: Option<Alone>,
+}
+
+/// Image d'accès dont la séquence peut finir avec elle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Alone(pub Option<i64>);
+
+impl Alone {
+    /// Une image fixe est suivie deux périodes plus tard au moins (H.222.0 §2.1.139), à l'arrondi du PTS près.
+    fn still(self, decl: &ma_es::BufferDecl) -> bool {
+        let period = params::picture(decl).map(super::models::seconds);
+        self.0
+            .zip(period)
+            .is_none_or(|(gap, period)| gap.saturating_add(1).saturating_mul(300) >= 2 * period)
+    }
 }
 
 /// Image à retirer ; ses rangs partent du premier octet du modèle.
@@ -113,13 +129,15 @@ struct Leaving {
     removal: i64,
     judged: bool,
     on_time: bool,
+    maybe_still: bool,
 }
 wire!(Leaving {
     decode_idx,
     end,
     removal,
     judged,
-    on_time
+    on_time,
+    maybe_still
 });
 
 /// Image dont l'intervalle de la suivante n'est pas encore connu.
@@ -151,6 +169,8 @@ struct Live {
     base: u64,
     held: Option<Held>,
     code: Option<Code>,
+    /// Instant de l'axe du dernier paquet donné depuis la reprise.
+    reached: Option<i64>,
 }
 
 #[derive(Default)]
@@ -163,8 +183,9 @@ pub(super) struct Track {
 
 fn leave(out: &mut Out, why: impl Into<Reason>, at: Spot) {
     let why = why.into();
-    out.leave(Group::Tstd, why, at);
-    out.leave(Group::Late, why, at);
+    for g in Group::TSTD {
+        out.leave(g, why, at);
+    }
 }
 
 impl Track {
@@ -259,6 +280,7 @@ impl Track {
                 base: start,
                 held: None,
                 code: None,
+                reached: None,
             });
         }
         let Some(live) = &mut self.live else {
@@ -298,6 +320,12 @@ impl Track {
         let (seg, shift) = (live.seg, live.shift);
         live.model.finish(&mut self.tap);
         out.take(Channel::Tstd, &mut self.tap, at, |e| place(e, seg, shift));
+    }
+
+    /// Le modèle en cours a reçu tous les paquets jusqu'à l'instant `t` de l'axe.
+    pub(super) fn past(&self, t: i64) -> bool {
+        let live = self.live.as_ref();
+        live.is_none_or(|l| l.reached.is_some_and(|r| r > t))
     }
 
     pub(super) fn save(&self) -> Vec<u8> {
@@ -355,6 +383,7 @@ impl Track {
                 base,
                 held,
                 code,
+                reached: None,
             });
         }
         b.is_empty().then_some(track)
@@ -429,6 +458,7 @@ impl Live {
                 ..f.entry
             };
             self.model.packet(&entry, tap);
+            self.reached = Some(entry.t0.saturating_add(self.shift));
             while let Some(a) = aus.next_if(|a| self.base + a.end < f.end()) {
                 let au = Au {
                     decode_idx: a.decode_idx,
@@ -436,6 +466,7 @@ impl Live {
                     removal: a.removal,
                     judged: a.judged,
                     on_time: a.on_time,
+                    maybe_still: a.maybe_still,
                 };
                 self.model.access_unit(&au, tap);
             }
@@ -464,7 +495,7 @@ fn leaving(
     out: &mut Out,
 ) -> Vec<Leaving> {
     let at = shot.at;
-    let (_, end) = shot.bytes;
+    let (start, end) = shot.bytes;
     let pair = parts.len() > 1;
     let mut why = match shot.margin {
         Reading::Unjudged(UnjudgedWhy::UnknownByte | UnjudgedWhy::SecondField) => None,
@@ -479,6 +510,13 @@ fn leaving(
     if let Some(why) = why {
         leave(out, why, at);
     }
+    let quiet = shot.pmt.is_none_or(|p| p.still.is_none());
+    let maybe = quiet && shot.alone.is_some_and(|a| a.still(decl));
+    let of = |f: &&Fed| f.entry.payload > 0 && f.rank <= start && f.end() > start;
+    let entered = batch.iter().find(of).map(|f| f.at(start));
+    // Séjour qu'une image fixe peut avoir, et aucune autre.
+    let long = params.max_delay..=STILL_DELAY + i64::from(params.tolerance.delay);
+    let maybe_still = maybe && entered.is_some_and(|t| long.contains(&(removal - t)));
     let mut all = Vec::with_capacity(parts.len());
     for n in 0..parts.len() {
         let rest: u64 = parts[n + 1..].iter().map(|p| u64::from(p.bytes)).sum();
@@ -503,6 +541,11 @@ fn leaving(
         };
         if judged {
             out.judge(Group::Tstd);
+            if maybe_still {
+                out.leave(Group::Delay, Reason::MaybeStill, at);
+            } else {
+                out.judge(Group::Delay);
+            }
             if params.low_delay {
                 out.leave(Group::Late, UnjudgedWhy::LowDelay, at);
             } else if on_time || matches!(shot.margin, Reading::Value(_)) && !pair {
@@ -523,6 +566,7 @@ fn leaving(
             removal,
             judged,
             on_time,
+            maybe_still,
         });
     }
     all

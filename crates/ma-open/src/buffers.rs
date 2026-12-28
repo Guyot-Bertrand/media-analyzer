@@ -28,11 +28,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ma_buffer::messages::{self, Reason};
-use ma_core::{AuReadError, AxisTime, Message, PictureType, TICKS_PER_SECOND};
+use ma_core::{AuReadError, AxisTime, Codec, Message, PictureType, TICKS_PER_SECOND};
 use ma_io::IoError;
 use ma_store::{
-    CurveBatch, CurveId, CurveInfoRow, ReadLane, RuleUnjudgedRow, RunId, RunKind, RunReporter,
-    RunStatus, StoreError,
+    CurveBatch, CurveId, CurveInfoRow, MessageFilter, PageFrom, PidSel, ReadLane, RuleUnjudgedRow,
+    RunId, RunKind, RunReporter, RunStatus, StoreError,
 };
 use ma_ts::TsIndex;
 
@@ -40,7 +40,7 @@ use crate::check::{CheckError, Stop, Target};
 use crate::es_file::ES_TRACK;
 use crate::timing::pictures::Pictures;
 use crate::timing::walk::Ground;
-use out::{Found, Kind, Window};
+use out::{Found, Group, Kind, Window};
 use pass::{Job, Summary};
 
 /// Plus longue fenêtre de [`BuffersAnalysis::fine`].
@@ -105,7 +105,7 @@ impl BuffersAnalysis {
     /// la précédente de cette vidéo, et s'arrête elle-même si une autre la remplace.
     ///
     /// `cancel` est consulté toutes les 20 ms environ ; s'il devient vrai, l'analyse finit `Cancelled`, et ses
-    /// courbes, jusque là, restent. `progress` reçoit la part faite, de 0 à 1. Fichier réécrit, ou qui a
+    /// courbes, jusque là, restent. `progress` reçoit la part faite, de 0 à 1. Fichier réécrit, coupé, ou qui a
     /// grandi, depuis l'indexation : `Failed`, et plus aucun résultat.
     ///
     /// # Errors
@@ -175,8 +175,8 @@ impl BuffersAnalysis {
     /// reprise de l'analyse `run`.
     ///
     /// # Errors
-    /// `Discarded` : `run` n'est plus l'analyse courante de `video` ; `Cancelled` ; `Modified` ; une erreur de
-    /// lecture.
+    /// `Discarded` : `run` n'est plus l'analyse courante de `video` ; `Cancelled` ; `Modified` ; `Truncated` ;
+    /// une erreur de lecture.
     pub fn fine(
         &self,
         run: RunId,
@@ -351,15 +351,15 @@ impl BuffersAnalysis {
         }
     }
 
-    /// Le fichier est toujours celui de l'index, et se lit encore.
+    /// Le fichier est toujours celui de l'index, entier, et se lit encore.
     fn unchanged(&self, video: u32, stop: &AtomicBool) -> Result<(), Stop> {
         let checked = match &self.target {
             Target::Ts { sources, .. } => u16::try_from(video)
                 .ok()
                 .and_then(|pid| sources.source(pid))
-                .map(|s| s.check_file_until(stop)),
-            Target::Es { source, .. } => Some(source.check_file_until(stop)),
-            Target::Bmff { file, .. } => file.source(video).map(|s| s.check_file_until(stop)),
+                .map(|s| s.check_intact_until(stop)),
+            Target::Es { source, .. } => Some(source.check_intact_until(stop)),
+            Target::Bmff { file, .. } => file.source(video).map(|s| s.check_intact_until(stop)),
         };
         match checked {
             Some(Err(_)) if stop.load(Ordering::SeqCst) => Err(Stop::Cancelled),
@@ -376,7 +376,7 @@ impl BuffersAnalysis {
         stop: &Arc<AtomicBool>,
         at: &AtomicU64,
     ) -> Result<(), Stop> {
-        if self.encrypted(video) {
+        if self.encrypted(video)? {
             return self.say_encrypted(run, video);
         }
         if self.is_empty(video) {
@@ -391,16 +391,15 @@ impl BuffersAnalysis {
         if !cancelled()
             && let Err(e) = self.unchanged(video, stop)
         {
-            if let Stop::Failed(CheckError::Io(IoError::Modified)) = &e {
+            if let Stop::Failed(CheckError::Io(IoError::Modified | IoError::Truncated { .. })) = &e
+            {
                 // Rien de ce qui est lu ne parle du fichier de l'index.
                 store.void_run(run)?;
+                return Err(e);
             }
-            return Err(match (e, done) {
-                (e @ Stop::Failed(CheckError::Io(IoError::Modified)), _) => e,
-                // La première erreur est la plus précise.
-                (_, Err(first)) => first,
-                (e, _) => e,
-            });
+            // La première erreur est la plus précise, avant la passe comme pendant.
+            done?.ended?;
+            return Err(e);
         }
         let Summary {
             results,
@@ -480,11 +479,27 @@ impl BuffersAnalysis {
         }
     }
 
-    fn encrypted(&self, video: u32) -> bool {
-        match &self.target {
+    fn encrypted(&self, video: u32) -> Result<bool, Stop> {
+        Ok(match &self.target {
             Target::Bmff { file, .. } => file.index.conf(video).is_some_and(|c| c.encrypted()),
+            // Sans une image en clair, l'index n'a que son message.
+            Target::Ts { .. } if self.is_empty(video) => self.scrambled(video)?,
             _ => false,
-        }
+        })
+    }
+
+    /// L'index a vu des paquets embrouillés de cette vidéo.
+    fn scrambled(&self, video: u32) -> Result<bool, Stop> {
+        let Ok(pid) = u16::try_from(video) else {
+            return Ok(false);
+        };
+        let filter = MessageFilter {
+            ids: vec![ma_ts::SCRAMBLED.id.to_owned()],
+            pids: vec![PidSel::Pid(pid)],
+            ..MessageFilter::default()
+        };
+        let store = self.target.store();
+        Ok(!store.messages(&filter, PageFrom::Start, 1)?.is_empty())
     }
 
     fn is_empty(&self, video: u32) -> bool {
@@ -498,12 +513,31 @@ impl BuffersAnalysis {
     fn say_encrypted(&self, run: RunId, video: u32) -> Result<(), Stop> {
         let why = Reason::Encrypted;
         let count = self.pictures(video).map_or(0, |p| p.count());
-        let curves = [CurveId::Dpb, CurveId::CpbEstimated];
+        let ts = matches!(self.target, Target::Ts { .. });
+        let mpeg2 = match self.pictures(video) {
+            Some(Pictures::Ts { index, .. }) => {
+                let codec = index.videos().into_iter().find(|v| u32::from(v.0) == video);
+                codec.is_some_and(|v| v.1 == Codec::Mpeg2)
+            }
+            _ => false,
+        };
+        let own = if mpeg2 { CurveId::Vbv } else { CurveId::Dpb };
+        let curves = if ts {
+            vec![CurveId::Tb, CurveId::Mb, CurveId::Eb, own]
+        } else {
+            vec![own, CurveId::CpbEstimated]
+        };
         let info = |curve| CurveInfoRow {
             curve,
             stats: Err(why.code().to_owned()),
         };
-        let rules = [&messages::DPB_OVERFLOW, &messages::ESTIMATED_UNDERFLOW];
+        let mut groups = vec![if mpeg2 { Group::Vbv } else { Group::Dpb }];
+        if ts {
+            groups.extend(Group::TSTD);
+        } else {
+            groups.push(Group::Estimated);
+        }
+        let rules = groups.into_iter().flat_map(|g| g.rules(None));
         let unjudged = rules.map(|r| RuleUnjudgedRow {
             rule: r.def.id.to_owned(),
             why: why.code().to_owned(),
@@ -514,12 +548,17 @@ impl BuffersAnalysis {
         let store = self.target.store();
         let batch = CurveBatch {
             track: video,
-            infos: curves.map(info).into(),
-            unjudged: unjudged.into(),
+            infos: curves.into_iter().map(info).collect(),
+            unjudged: unjudged.collect(),
             ..CurveBatch::default()
         };
         store.put_curves(run, batch)?;
-        self.report(run, video, &[], &[], vec![messages::unjudged(why, 0)])
+        let mut said = messages::unjudged(why, 0);
+        if count == 0 {
+            // Le message n'a pas d'image à montrer.
+            said.decode_idx = None;
+        }
+        self.report(run, video, &[], &[], vec![said])
     }
 }
 

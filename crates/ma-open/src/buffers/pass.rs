@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use ma_buffer::STILL_DELAY;
 use ma_buffer::messages::{self, Reason};
 use ma_buffer::wire::{Wire, open, seal, wire};
 use ma_core::{AxisTime, Codec, Message, PictureType, RapKind, UnjudgedWhy};
@@ -18,7 +19,7 @@ use super::models::{Digest, Models, Unit, seconds};
 use super::out::{Group, Out, Results, Spot, Window};
 use super::packets::{Anchor, Got, Packets};
 use super::params::{self, Declared};
-use super::tstd::{Fed, Shot, Track};
+use super::tstd::{Alone, Fed, Shot, Track};
 use crate::bmff::{BmffAuSource, BmffFile, BmffSample, START_CODE};
 use crate::check::{CheckError, Stop, Target, missing};
 use crate::conform::{Carrier, Place, Unreachable};
@@ -37,6 +38,8 @@ const CHECKPOINT_EVERY: i64 = if cfg!(test) { TICKS } else { 10 * TICKS };
 const CHECKPOINTS_BYTES: usize = 16 << 20;
 /// Une fenêtre fine s'arrête au plus à cette distance de sa fin : le plus long séjour admis d'un octet.
 const PAST_WINDOW: i64 = 11 * TICKS;
+/// De même d'une image fixe, si des paquets de la fenêtre sont encore à lire.
+const PAST_STILLS: i64 = STILL_DELAY + TICKS;
 /// PCR à lire avant un point de reprise pour retrouver les mêmes instants.
 const PCRS_BEFORE: u32 = 64;
 /// Images entre deux envois de blocs de courbe.
@@ -326,7 +329,9 @@ impl Job<'_> {
     /// La fenêtre fine est couverte.
     fn covered(e: &Engine) -> bool {
         e.out.window().is_some_and(|w| {
-            e.last.axis > w.to && (w.done() || e.last.axis > w.to.saturating_add(PAST_WINDOW))
+            let past = |by| e.last.axis > w.to.saturating_add(by);
+            let fed = || e.track.as_ref().is_none_or(|t| t.past(w.to));
+            past(0) && (w.done() || past(PAST_WINDOW) && fed() || past(PAST_STILLS))
         })
     }
 
@@ -437,8 +442,23 @@ impl Job<'_> {
                         range.clone().map(of).collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
-                for ((p, au), kind) in pics.iter().zip(&aus).zip(kinds) {
-                    let kind = kind.ok_or_else(|| self.missing(p.idx))?;
+                for (i, (p, au)) in pics.iter().zip(&aus).enumerate() {
+                    let of = |i: usize| kinds.get(i).copied().flatten();
+                    let kind = of(i).ok_or_else(|| self.missing(p.idx))?;
+                    let alone = match (kind.1, aus.get(i + 1)) {
+                        (false, _) => None,
+                        (true, Some(next)) => {
+                            alone(au, Some((next, of(i + 1).is_none_or(|k| k.1))))
+                        }
+                        (true, None) => {
+                            // La suivante est dans le bloc d'après.
+                            let after = p.idx + 1..count.min(p.idx + 2);
+                            let next = index.aus_on(ReadLane::Analysis, pid, after)?.pop();
+                            let rap = |v: &ma_ts::VideoIndex| v.entry(p.idx + 1).map(|e| e.rap);
+                            let rap = index.with_video(pid, rap).flatten();
+                            alone(au, next.as_ref().map(|n| (n, rap != Some(RapKind::None))))
+                        }
+                    };
                     if points.due(e.last.axis)
                         && let Some(anchor) = packets.anchor()
                     {
@@ -476,6 +496,7 @@ impl Job<'_> {
                         margin,
                         trick: au.stamps.trick(),
                         pmt: declared(index, pid, au),
+                        alone,
                     };
                     let lost = match got {
                         Got::Lost(lost) => {
@@ -874,10 +895,26 @@ fn located(au: &AuInfo) -> Place {
 fn declared(index: &TsIndex, pid: u16, au: &AuInfo) -> Option<Declared> {
     let (from, to) = (au.start.packet_offset, au.end.packet_offset);
     let video = index.video_descriptors_between(pid, from, to)?;
-    let still =
-        video.avc.is_some_and(|d| d.still_present) || video.hevc.is_some_and(|d| d.still_present);
+    let timing = index.timing_descriptors_between(pid, from, to)?;
+    let avc = video.avc.map(|d| d.still_present);
+    let still = avc.or(video.hevc.map(|d| d.still_present));
+    // `still_picture_flag` à 0 n'exclut pas les images fixes (H.222.0 §2.6.3).
+    let mpeg2 = timing.stream.filter(|d| d.still_picture).map(|_| true);
     Some(Declared {
-        timing: index.timing_descriptors_between(pid, from, to)?,
-        still,
+        timing,
+        still: still.or(mpeg2),
     })
+}
+
+/// `au` est une image d'accès, et la suivante en est une aussi, ou n'est pas sûre : elle est peut-être seule
+/// dans sa séquence. `next` : la suivante, et si c'est une image d'accès ; `None` : fin du flux.
+fn alone(au: &AuInfo, next: Option<(&AuInfo, bool)>) -> Option<Alone> {
+    let Some((next, rap)) = next else {
+        return Some(Alone(None));
+    };
+    let ends = au.ends.end_of_seq || rap || next.damaged;
+    let sure = !next.damaged && !next.pts_estimated;
+    // PTS du flux, sur 33 bits.
+    let gap = (next.pts_raw - au.pts_raw).rem_euclid(1 << 33);
+    ends.then_some(Alone(sure.then_some(gap)))
 }

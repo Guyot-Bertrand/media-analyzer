@@ -1461,7 +1461,7 @@ buf-mb-overflow = Débordement du buffer de multiplexage (MB) : { $worst } octe
     [1] {""}
    *[other] {" "}({ $count } images en { $duration } ms)
 }. Le récepteur peut perdre des données de la vidéo ({ $clause }).
-buf-mb-overflow-hint = La vidéo arrive peut-être trop en avance : quand le buffer suivant (EB) est plein, les données s'accumulent ici. Réduire le délai du multiplexeur ou lisser l'envoi pourrait suffire.
+buf-mb-overflow-hint = La vidéo arrive peut-être trop en avance : quand le buffer suivant (EB) est plein, les données s'accumulent ici. Réduire le délai du multiplexeur ou lisser l'envoi pourrait suffire. Si le buffer de transport (TB) déborde sur les mêmes images, la cause est sans doute la même : des images envoyées d'un bloc.
 buf-eb-overflow = Débordement du buffer de la vidéo (EB) : { $worst } octets pour { $size }, avant le décodage de l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
     [1] {""}
    *[other] {" "}({ $count } images en { $duration } ms)
@@ -1648,6 +1648,7 @@ buf-unjudged = Buffers : un contrôle ou plus ne juge pas cette image, et peut-
     [encrypted] la vidéo est chiffrée : ses en-têtes et ses délais sont illisibles
     [unknown-profile] le profil n'a pas de limites de débit et de buffer connues de l'analyse
     [mpeg1] la vidéo est en MPEG-1, dont le buffer n'est pas simulé
+    [maybe-still] l'image est peut-être une image fixe, qui a droit à 60 s dans les buffers, mais la PMT ne le déclare pas
    *[other] raison inconnue
 }.
 buf-unjudged-hint = Le reste du flux est peut-être jugé normalement. Si la cause se répète, vérifier d'abord les horodatages et les pertes de paquets pourrait aider.

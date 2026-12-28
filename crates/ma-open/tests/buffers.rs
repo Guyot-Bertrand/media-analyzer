@@ -4,11 +4,11 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ma_core::{AxisTime, Codec, Param, Severity};
-use ma_io::IoError;
+use ma_io::{IoError, Locality, ReadAt, Source, SourceImpl};
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::{NetResolver, VariantRef, open_manifest};
 use ma_open::{
@@ -23,7 +23,7 @@ use ma_store::{
 use ma_testkit::bmff::{Layout, Mp4Spec, SampleEntrySpec, TrackSpec, build, es_samples};
 use ma_testkit::hls::{HlsFixture, HlsSpec};
 use ma_testkit::http::{Fault, TestServer};
-use ma_testkit::tstd_mux::{PMT_PID, TstdMux, VIDEO_PID};
+use ma_testkit::tstd_mux::{PCR_PID, PMT_PID, TestAu, TstdMux, VIDEO_PID};
 use ma_testkit::{all, corpus_file, corpus_file_if_present};
 use ma_trace::covers;
 
@@ -522,6 +522,142 @@ fn a_capture_cut_at_both_ends_stays_green() {
     }
 }
 
+/// Image I MPEG-2 seule dans sa séquence, dans un paquet.
+fn still() -> Vec<u8> {
+    let es = std::fs::read(corpus_file("es_mpeg2")).unwrap();
+    let slice = es.windows(4).position(|w| w == [0, 0, 1, 1]).unwrap();
+    es[..slice + 24].to_vec()
+}
+
+/// `n` images fixes MPEG-2, une toutes les `every` ms, reçues `early` ms avant leur décodage. `flag` :
+/// `still_picture_flag` du descripteur, s'il y en a un.
+fn stills(n: i64, every: i64, early: i64, flag: Option<u8>) -> Seen {
+    use ma_ts::testutil::{pmt, psi_packets};
+    let unit = still();
+    let aus: Vec<_> = (0..n)
+        .map(|i| TestAu {
+            bytes: unit.clone(),
+            pts: 90 * (early + 1_000 + i * every),
+            dts: None,
+            stamps: OWN,
+        })
+        .collect();
+    let plan = plan(&aus, |i| 27_000 * (1_000 + i * every));
+    let made = TstdMux::constant(RATE).video(Codec::Mpeg2, aus).place(plan);
+    let (mut bytes, _) = made.build();
+    if let Some(flag) = flag {
+        // Profil principal, niveau principal ; 25 images par seconde.
+        let info = [0x02, 3, 0x18 | flag, 0x48, 0x5F];
+        let table = pmt(1, 0, PCR_PID, &[], &[(0x02, VIDEO_PID, &info)]);
+        for p in bytes.as_chunks_mut::<188>().0 {
+            if u16::from_be_bytes([p[1], p[2]]) & 0x1FFF == PMT_PID {
+                *p = psi_packets(PMT_PID, &table, p[3] & 15)[0];
+            }
+        }
+    }
+    let media = open("t.ts", &bytes);
+    let s = analysed(media.media.as_ref(), VIDEO);
+    let said = messages(media.media.as_ref());
+    let maybe = Param::Text("maybe-still".into());
+    let told = said
+        .iter()
+        .any(|m| m.id == "buf-unjudged" && *param(m, "reason") == maybe);
+    let left = s.whys("buf-delay").contains(&"maybe-still");
+    assert_eq!(told, left, "{said:#?}");
+    s
+}
+
+/// Une image fixe peut rester 60 s dans les buffers (H.222.0 §2.4.2.7) : le descripteur le dit, ou l'image est
+/// seule dans sa séquence, et son séjour entre 1 et 60 s ne se juge pas. Les autres règles la jugent.
+#[test]
+#[covers("BUF.PASS.01", "TSTD.DELAY.01")]
+fn still_pictures_may_stay_sixty_seconds() {
+    let said = stills(6, 5_000, 4_900, Some(1));
+    assert_eq!(said.faults(), [""; 0]);
+    assert_eq!(said.verdict("buf-delay"), Verdict::Green);
+    // Sans descripteur, ou `still_picture_flag` à 0 : elles restent permises.
+    for flag in [None, Some(0)] {
+        let s = stills(6, 5_000, 4_900, flag);
+        assert_eq!(s.faults(), [""; 0], "{flag:?}");
+        assert_eq!(s.verdict("buf-delay"), Verdict::Partial, "{flag:?}");
+        assert_eq!(s.whys("buf-delay"), ["maybe-still"], "{flag:?}");
+        for rule in ["buf-tb-overflow", "buf-mb-not-empty", "buf-eb-underflow"] {
+            assert_eq!(s.verdict(rule), Verdict::Green, "{flag:?} {rule}");
+        }
+    }
+    // Reçue moins d'une seconde avant : conforme, fixe ou non.
+    let soon = stills(6, 5_000, 900, None);
+    assert_eq!(soon.verdict("buf-delay"), Verdict::Green);
+    // Plus de 60 s : trop, même pour une image fixe.
+    for flag in [None, Some(1)] {
+        let long = stills(6, 5_000, 61_000, flag);
+        assert_eq!(long.faults(), ["buf-delay"; 6], "{flag:?}");
+    }
+    // Une image par période n'est pas fixe ; la dernière du flux, peut-être.
+    let moving = stills(100, 40, 1_500, None);
+    assert_eq!(moving.faults(), ["buf-delay"]);
+    let of = moving.unjudged.iter().find(|u| u.rule == "buf-delay");
+    assert_eq!(of.unwrap().count, 1);
+}
+
+/// Segment qui commence au milieu d'une image, après une discontinuité déclarée : les paquets sautés jusqu'à
+/// la suivante ne sont pas des octets d'en-tête PES, et rien n'est reproché.
+#[test]
+#[covers("BUF.PASS.01")]
+fn skipped_packets_are_not_pes_header() {
+    let mut aus = plain(200, Some((25, 1)), at_25(0));
+    aus[60].bytes.extend(filler(60_000));
+    let made = TstdMux::constant(5_000_000).video(Codec::H264, aus);
+    let (bytes, _) = made.build();
+    let starts = |p: &[u8; 188]| {
+        let pid = u16::from_be_bytes([p[1], p[2]]) & 0x1FFF;
+        pid == VIDEO_PID && p[1] & 0x40 != 0
+    };
+    let packets = bytes.as_chunks::<188>().0.iter().enumerate();
+    let big = packets.filter(|p| starts(p.1)).nth(60).unwrap().0 * 188;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.ts"), &bytes[..big]).unwrap();
+    std::fs::write(dir.path().join("b.ts"), &bytes[big + 188..]).unwrap();
+    let list = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXTINF:2.4,\na.ts\n\
+                #EXT-X-DISCONTINUITY\n#EXTINF:5.6,\nb.ts\n#EXT-X-ENDLIST\n";
+    let path = dir.path().join("m.m3u8");
+    std::fs::write(&path, list).unwrap();
+    let ws = Arc::new(Workspace::temporary().unwrap());
+    let media = open_hls(&Location::File(path), Arc::new(FsResolver), &ws);
+    let s = analysed(media.as_ref(), media.videos()[0].id);
+    assert_eq!(s.faults(), [""; 0]);
+}
+
+/// Vidéo de TS entièrement embrouillée : la raison est dite, et rien n'est vert.
+#[test]
+#[covers("BUF.PASS.01")]
+fn scrambled_ts_says_encrypted() {
+    for (name, codec) in [
+        ("h264_hrd_cbr", CurveId::Dpb),
+        ("mpeg2_vbv_cbr", CurveId::Vbv),
+    ] {
+        let mut bytes = std::fs::read(corpus_file(name)).unwrap();
+        for p in bytes.as_chunks_mut::<188>().0 {
+            if u16::from_be_bytes([p[1], p[2]]) & 0x1FFF == VIDEO_PID {
+                p[3] |= 0x80;
+            }
+        }
+        let media = open("t.ts", &bytes);
+        let s = analysed(media.media.as_ref(), VIDEO);
+        assert_eq!((s.faults(), s.rules.len()), (Vec::new(), 0));
+        for id in TSTD.iter().chain(&[codec]) {
+            assert_eq!(s.stats(*id), Err("encrypted"), "{name} {id:?}");
+        }
+        for rule in ["buf-tb-overflow", "buf-eb-underflow", "buf-delay"] {
+            assert_eq!(s.whys(rule), ["encrypted"], "{name} {rule}");
+        }
+        let said = messages(media.media.as_ref());
+        let ids: Vec<_> = said.iter().map(|m| (&*m.id, m.decode_idx)).collect();
+        assert_eq!(ids, [("buf-unjudged", None)], "{name}");
+        assert_eq!(param(&said[0], "reason"), &Param::Text("encrypted".into()));
+    }
+}
+
 // ------------------------------------------------------------------ entrées hostiles
 
 /// SPS dont le HRD NAL a `rate` et `size` en valeurs codées, et les échelles les plus grandes.
@@ -726,15 +862,17 @@ fn cancel_under_500ms() {
     }
 }
 
-/// Même contenu réécrit après l'index : tout est caduc, courbe comprise, et la cause est dite.
+/// Contenu réécrit après l'index, de même taille ou plus court : tout est caduc, courbe comprise, et la cause
+/// est dite.
 #[test]
 #[covers("BUF.PASS.01")]
 fn rewritten_file_voids_all() {
-    for (entry, name) in [
+    let files = [
         ("h264_cpb_quarter", "f.ts"),
         ("es_h264", "f.h264"),
         ("mp4_h264_aac", "f.mp4"),
-    ] {
+    ];
+    for ((entry, name), shorter) in files.iter().flat_map(|f| [(*f, false), (*f, true)]) {
         let dir = tempfile::tempdir().unwrap();
         let bytes = std::fs::read(corpus_file(entry)).unwrap();
         let path = dir.path().join(name);
@@ -744,24 +882,36 @@ fn rewritten_file_voids_all() {
         let video = m.videos()[0].id;
         let done = analysed(m, video);
         std::thread::sleep(Duration::from_millis(20));
-        std::fs::write(&path, &bytes).unwrap();
+        let kept = if shorter {
+            bytes.len() - bytes.len() / 50
+        } else {
+            bytes.len()
+        };
+        std::fs::write(&path, &bytes[..kept]).unwrap();
         let buffers = m.buffers_analysis().unwrap();
         let fine = buffers.fine(done.run, video, AxisTime(0), AxisTime(SECOND), &|| false);
-        assert!(
-            matches!(fine, Err(ma_core::AuReadError::Modified)),
-            "{fine:?}"
-        );
-        assert_voided(m, video);
+        let said = match fine {
+            Err(ma_core::AuReadError::Modified) => !shorter,
+            Err(ma_core::AuReadError::Truncated { .. }) => shorter,
+            _ => false,
+        };
+        assert!(said, "{name} {shorter} {fine:?}");
+        let run = buffers.run(video, &|| false, &|_| {}).unwrap();
+        assert_voided(m, video, run);
     }
 }
 
 /// L'analyse échoue parce que le fichier n'est plus celui de l'index, et n'a aucun résultat.
-fn assert_voided(m: &dyn MediaFile, video: u32) {
+fn assert_voided(m: &dyn MediaFile, video: u32, run: RunId) {
     let buffers = m.buffers_analysis().unwrap();
-    let run = buffers.run(video, &|| false, &|_| {}).unwrap();
     assert_eq!(status(m, video), RunStatus::Failed);
     let failure = buffers.failure(video);
-    let modified = matches!(failure, Some(CheckError::Io(IoError::Modified)));
+    let modified = matches!(
+        failure,
+        Some(CheckError::Io(
+            IoError::Modified | IoError::Truncated { .. }
+        ))
+    );
     assert!(modified, "{failure:?}");
     let s = results(m, video, run);
     assert_eq!((s.infos.len(), s.rules.len(), s.unjudged.len()), (0, 0, 0));
@@ -791,7 +941,129 @@ fn growing_file_says_reopen() {
         .unwrap();
     std::thread::sleep(Duration::from_millis(20));
     file.write_all(&bytes[..188 * 10]).unwrap();
-    assert_voided(media.as_ref(), VIDEO);
+    let buffers = media.buffers_analysis().unwrap();
+    let run = buffers.run(VIDEO, &|| false, &|_| {}).unwrap();
+    assert_voided(media.as_ref(), VIDEO, run);
+}
+
+/// Fichier coupé pendant la passe, courbe et points de reprise déjà envoyés : plus aucun résultat.
+#[test]
+#[covers("BUF.PASS.01")]
+fn file_cut_during_the_pass_voids_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bytes, _) = mux(plain(60_000, Some((25, 1)), at_25(0))).build();
+    let path = dir.path().join("t.ts");
+    std::fs::write(&path, &bytes).unwrap();
+    let media = open_with(&path, Arc::new(FsResolver));
+    let m = media.as_ref();
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let cut = Cell::new(false);
+    let buffers = m.buffers_analysis().unwrap();
+    let run = buffers
+        .run(VIDEO, &|| false, &|part| {
+            if part > 0.3 && !cut.replace(true) {
+                let store = m.store();
+                store.flush().unwrap();
+                let run = store.current_track_run(RunKind::Buffers, VIDEO).unwrap();
+                let sent = store.curve_end(run, VIDEO, CurveId::Eb).unwrap();
+                assert!(sent.is_some());
+                file.set_len(bytes.len() as u64 / 2).unwrap();
+            }
+        })
+        .unwrap();
+    assert!(cut.get());
+    assert_voided(m, VIDEO, run);
+}
+
+/// Source qui, une fois `down`, ne se lit plus, puis ne se contrôle plus pour une autre cause.
+#[derive(Debug)]
+struct Failing {
+    data: Vec<u8>,
+    down: AtomicBool,
+}
+
+impl ReadAt for Failing {
+    fn len(&self) -> u64 {
+        self.data.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+        if self.down.load(Ordering::SeqCst) {
+            return Err(std::io::Error::other("lecture").into());
+        }
+        let from = usize::try_from(offset).unwrap().min(self.data.len());
+        let n = buf.len().min(self.data.len() - from);
+        buf[..n].copy_from_slice(&self.data[from..from + n]);
+        Ok(n)
+    }
+}
+
+impl SourceImpl for Failing {
+    fn check_unchanged(&self) -> Result<(), IoError> {
+        if self.down.load(Ordering::SeqCst) {
+            return Err(std::io::Error::other("contrôle").into());
+        }
+        Ok(())
+    }
+
+    fn locality(&self) -> Locality {
+        Locality::Remote
+    }
+}
+
+struct FailingAt(Arc<Failing>);
+
+impl Resolver for FailingAt {
+    fn open(&self, _: &Location) -> Result<Source, IoError> {
+        Ok(Source::Http(Arc::clone(&self.0) as Arc<dyn SourceImpl>))
+    }
+}
+
+/// Lecture puis contrôle final en échec : la première cause est la plus précise.
+#[test]
+#[covers("BUF.PASS.01")]
+fn first_failure_is_the_one_said() {
+    let (data, _) = mux(plain(60_000, Some((25, 1)), at_25(0))).build();
+    let source = Arc::new(Failing {
+        data,
+        down: AtomicBool::new(false),
+    });
+    let media = open_with(Path::new("t.ts"), Arc::new(FailingAt(Arc::clone(&source))));
+    let buffers = media.buffers_analysis().unwrap();
+    buffers
+        .run(VIDEO, &|| false, &|part| {
+            source.down.store(part > 0.2, Ordering::SeqCst);
+        })
+        .unwrap();
+    assert_eq!(status(media.as_ref(), VIDEO), RunStatus::Failed);
+    let failure = format!("{:?}", buffers.failure(VIDEO).unwrap());
+    assert!(failure.contains("lecture"), "{failure}");
+}
+
+/// Première variante du manifeste `at`, indexée.
+fn open_hls(at: &Location, resolver: Arc<dyn Resolver>, ws: &Arc<Workspace>) -> Box<dyn MediaFile> {
+    let manifest = open_manifest(at, &resolver, &AtomicBool::new(false)).unwrap();
+    let input = VariantInput {
+        resolver,
+        cache: ws.create_seg_cache().unwrap(),
+        cancel: Arc::new(AtomicBool::new(false)),
+        workspace: Arc::clone(ws),
+        reconstructed: None,
+        dash_indexes: None,
+    };
+    let media = Registry::mvp_opts(OpenOptions {
+        syntax: Launch::OnDemand,
+        ..OpenOptions::default()
+    })
+    .open_variant(
+        &manifest,
+        VariantRef::Variant(0),
+        input,
+        ws.create_store(StoreOptions::default()).unwrap(),
+    )
+    .unwrap();
+    wait_indexed(media.as_ref());
+    media
 }
 
 /// Segment injoignable pendant la passe : le reste est suivi, la vraie cause est dite, et rien n'est
@@ -810,28 +1082,8 @@ fn lost_segments_named() {
     ));
     let ws = Arc::new(Workspace::temporary().unwrap());
     let master = Location::Url(server.url(fx.master()));
-    let manifest = open_manifest(&master, &resolver, &AtomicBool::new(false)).unwrap();
-    let input = VariantInput {
-        resolver,
-        cache: ws.create_seg_cache().unwrap(),
-        cancel,
-        workspace: Arc::clone(&ws),
-        reconstructed: None,
-        dash_indexes: None,
-    };
-    let media = Registry::mvp_opts(OpenOptions {
-        syntax: Launch::OnDemand,
-        ..OpenOptions::default()
-    })
-    .open_variant(
-        &manifest,
-        VariantRef::Variant(0),
-        input,
-        ws.create_store(StoreOptions::default()).unwrap(),
-    )
-    .unwrap();
+    let media = open_hls(&master, resolver, &ws);
     let m = media.as_ref();
-    wait_indexed(m);
     let video = m.videos()[0].id;
     let whole = analysed(m, video);
     assert_eq!(whole.faults(), [""; 0]);
@@ -911,6 +1163,9 @@ fn panic_ends_as_failed() {
 
 // ------------------------------------------------------------------ corpus
 
+/// Première image, pire valeur et nombre d'épisodes d'une règle.
+type Sum = (u32, i64, usize);
+
 /// Fautes d'un fichier sain, et ce qui n'y est pas jugé.
 fn accused(name: &str, path: &Path) -> Vec<String> {
     let media = open_with(path, Arc::new(FsResolver));
@@ -928,21 +1183,16 @@ fn accused(name: &str, path: &Path) -> Vec<String> {
         for i in &s.infos {
             println!("    {:?} {:?}", i.curve, i.stats);
         }
+        let mut seen: BTreeMap<&str, Sum> = BTreeMap::new();
         for e in s.episodes.iter().filter(|e| e.rule != "buf-unjudged") {
-            let line = format!(
-                "{name} {} : {} image {} pire {} ×{} à {} ms",
-                v.id,
-                e.rule,
-                e.first_idx,
-                e.worst,
-                e.count,
-                e.start.0 / 27_000
-            );
-            let known = proven(name, &e.rule);
-            println!("  {} {line}", if known { "prouvé" } else { "!!" });
-            if !known {
-                wrong.push(line);
-            }
+            let r = seen.entry(&e.rule).or_insert((e.first_idx, 0, 0));
+            *r = (r.0.min(e.first_idx), r.1.max(e.worst.abs()), r.2 + 1);
+        }
+        let known = PROVEN.iter().filter(|p| p.0 == name && p.1 == v.id);
+        let known: BTreeMap<_, _> = known.map(|p| (p.2, p.3)).collect();
+        println!("  {seen:?}");
+        if seen != known {
+            wrong.push(format!("{name} {} : {seen:?} pour {known:?}", v.id));
         }
     }
     media.close();
@@ -950,32 +1200,64 @@ fn accused(name: &str, path: &Path) -> Vec<String> {
 }
 
 /// Défauts de buffers prouvés de fichiers sains pour le reste : chaque valeur est retrouvée par une simulation
-/// naïve, écrite à part. Ils viennent de `FFmpeg`, qui multiplexe sans suivre le T-STD.
-const PROVEN: [(&[&str], &[&str]); 5] = [
+/// naïve, écrite à part. Avec leur vidéo, leur première image, leur pire valeur et leur nombre d'épisodes : une
+/// faute de plus, ou qui empire, se voit. Ils viennent de `FFmpeg`, qui multiplexe sans suivre le T-STD.
+const PROVEN: [(&str, u32, &str, Sum); 22] = [
     // Jusqu'à 15,2 Mb/s entre deux PCR ; TB d'un niveau 4 se vide à 14,52 Mb/s.
+    ("hevc_720p_open_gop", 256, "buf-tb-overflow", (99, 1659, 1)),
     (
-        &["hevc_720p_open_gop", "hevc_720p_open_gop_from_cra"],
-        &["buf-tb-overflow"],
+        "hevc_720p_open_gop_from_cra",
+        256,
+        "buf-tb-overflow",
+        (50, 1659, 1),
     ),
     // 541 et 525 Ko reçus avant leur DTS, pour 239 Ko de TB, MB et EB.
     (
-        &["mpeg2_576i_closed", "mpeg2_576i_open"],
-        &["buf-mb-overflow", "buf-mb-not-empty"],
+        "mpeg2_576i_closed",
+        256,
+        "buf-mb-not-empty",
+        (33, 125_323_621, 1),
     ),
+    ("mpeg2_576i_closed", 256, "buf-mb-overflow", (8, 312_058, 1)),
+    (
+        "mpeg2_576i_open",
+        256,
+        "buf-mb-not-empty",
+        (32, 125_567_716, 1),
+    ),
+    ("mpeg2_576i_open", 256, "buf-mb-overflow", (8, 295_985, 1)),
     // FFmpeg ajoute à chaque image un délimiteur de 6 octets que x264 n'a pas compté dans son HRD :
-    // 4,4 périodes de 90 kHz de plus par GOP.
-    (&["ts_cbr25", "ts_cbr25_loop"], &["buf-cpb-initial-delay"]),
-    // 24,5 Mb/s au niveau 3.2, dont MB se vide à 24 Mb/s : il se remplit, en 13 s.
-    (&["ts_cbr25_loop"], &["buf-mb-overflow", "buf-eb-underflow"]),
+    // 4,4 périodes de 90 kHz de plus par GOP. Relu en boucle, 24,5 Mb/s au niveau 3.2, dont MB se vide à
+    // 24 Mb/s : il se remplit, en 13 s.
+    ("ts_cbr25_loop", 256, "buf-cpb-initial-delay", (25, 39, 23)),
+    (
+        "ts_cbr25_loop",
+        256,
+        "buf-eb-underflow",
+        (500, 88_295_778, 2),
+    ),
+    (
+        "ts_cbr25_loop",
+        256,
+        "buf-mb-overflow",
+        (343, 12_044_981, 2),
+    ),
+    ("ts_cbr25", 256, "buf-cpb-initial-delay", (25, 39, 1)),
     // Niveau 1.2, profil High : TB se vide à 0,69 Mb/s et MB à 0,46 Mb/s, et les images partent d'un bloc au
     // débit du multiplex.
-    (&["mpts_long"], &["buf-tb-overflow", "buf-mb-overflow"]),
+    ("mpts_long", 256, "buf-mb-overflow", (76, 1967, 1000)),
+    ("mpts_long", 256, "buf-tb-overflow", (0, 4202, 1)),
+    ("mpts_long", 259, "buf-mb-overflow", (76, 1967, 1000)),
+    ("mpts_long", 259, "buf-tb-overflow", (0, 4172, 1)),
+    ("mpts_long", 262, "buf-mb-overflow", (76, 1967, 980)),
+    ("mpts_long", 262, "buf-tb-overflow", (0, 4136, 1)),
+    ("mpts_long", 265, "buf-mb-overflow", (76, 1967, 893)),
+    ("mpts_long", 265, "buf-tb-overflow", (0, 4091, 1)),
+    ("mpts_long", 268, "buf-mb-overflow", (76, 1967, 869)),
+    ("mpts_long", 268, "buf-tb-overflow", (0, 4032, 1)),
+    ("mpts_long", 271, "buf-mb-overflow", (76, 1967, 813)),
+    ("mpts_long", 271, "buf-tb-overflow", (0, 3955, 1)),
 ];
-
-fn proven(name: &str, rule: &str) -> bool {
-    let of = |(names, rules): &(&[&str], &[&str])| names.contains(&name) && rules.contains(&rule);
-    PROVEN.iter().any(of)
-}
 
 /// Aucun flux sain du corpus n'est accusé, sauf d'un défaut prouvé ; dit ce qui n'y est pas jugé, et pourquoi. `cargo nextest run -p
 /// ma-open --test buffers --run-ignored only --no-capture`.

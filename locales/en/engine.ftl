@@ -1445,7 +1445,7 @@ buf-mb-overflow = Multiplexing buffer (MB) overflow: { $worst } bytes for { $siz
     [1] {""}
    *[other] {" "}({ $count } pictures in { $duration } ms)
 }. The receiver may lose video data ({ $clause }).
-buf-mb-overflow-hint = The video may arrive too early: when the next buffer (EB) is full, data pile up here. Reducing the multiplexer delay or smoothing the output might be enough.
+buf-mb-overflow-hint = The video may arrive too early: when the next buffer (EB) is full, data pile up here. Reducing the multiplexer delay or smoothing the output might be enough. If the transport buffer (TB) overflows on the same pictures, the cause is probably the same: pictures sent in one block.
 buf-eb-overflow = Video buffer (EB) overflow: { $worst } bytes for { $size }, before picture { $picture } (decoding order, from 0) is decoded{ $count ->
     [1] {""}
    *[other] {" "}({ $count } pictures in { $duration } ms)
@@ -1632,6 +1632,7 @@ buf-unjudged = Buffers: one or more checks do not judge this picture, and maybe 
     [encrypted] the video is encrypted: its headers and delays cannot be read
     [unknown-profile] the analysis knows no bit rate and buffer limits for this profile
     [mpeg1] the video is MPEG-1, whose buffer is not simulated
+    [maybe-still] the picture may be a still picture, allowed 60 s in the buffers, but the PMT does not declare it
    *[other] unknown reason
 }.
 buf-unjudged-hint = The rest of the stream may be judged normally. If the cause repeats, checking the timestamps and the packet losses first might help.

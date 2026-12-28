@@ -5,9 +5,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use ma_core::AxisTime;
+use ma_core::{AxisTime, Codec, StampFlags};
 use ma_store::{CurveId, ReadLane, RunId, RunKind, RunStatus, StoreOptions, Workspace};
 use ma_testkit::corpus_file;
+use ma_testkit::tstd_mux::{PacketPlan, TestAu, TstdMux, VIDEO_PID, slot_tick};
 use ma_trace::covers;
 
 use super::out::Window;
@@ -59,6 +60,134 @@ fn from_start(a: &BuffersAnalysis, video: u32, from: i64, to: i64) -> FineCurves
     }
 }
 
+/// Compare chaque fenêtre à une simulation complète ; rend ses images, et combien ont un point de reprise.
+fn compare(name: &str, media: &dyn MediaFile, starts: impl Iterator<Item = i64>) -> (usize, usize) {
+    let a = media.buffers_analysis().unwrap();
+    let video = media.videos()[0].id;
+    let run = analysed(&a, media, video);
+    let (mut seen, mut resumed) = (0, 0);
+    for from in starts {
+        let to = from + MAX_FINE;
+        let (start, end) = (AxisTime(from), AxisTime(to));
+        let got = a.fine(run, video, start, end, &|| false).unwrap();
+        let point = media.store().curve_checkpoint(run, video, start).unwrap();
+        resumed += usize::from(point.is_some());
+        let want = from_start(&a, video, from, to);
+        assert_eq!(got.pictures, want.pictures, "{name} {from}");
+        for (g, w) in got.curves.iter().zip(&want.curves) {
+            assert_eq!(g.0, w.0, "{name} {from}");
+            let at = g.1.iter().zip(&w.1).position(|(a, b)| a != b);
+            assert_eq!(
+                (at, g.1.len()),
+                (None, w.1.len()),
+                "{name} {from} {:?}",
+                g.0
+            );
+        }
+        assert_eq!(got, want, "{name} {from}");
+        assert!(got.pictures.iter().all(|p| (from..=to).contains(&p.t)));
+        seen += got.pictures.len();
+    }
+    (seen, resumed)
+}
+
+/// Image I MPEG-2 et sa séquence, en moins d'un paquet.
+fn intra() -> Vec<u8> {
+    let es = std::fs::read(corpus_file("es_mpeg2")).unwrap();
+    let slice = es.windows(4).position(|w| w == [0, 0, 1, 1]).unwrap();
+    es[..slice + 24].to_vec()
+}
+
+fn mpeg2(aus: Vec<TestAu>, plan: Vec<PacketPlan>) -> (tempfile::TempDir, Box<dyn MediaFile>) {
+    let made = TstdMux::constant(200_000).video(Codec::Mpeg2, aus);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.ts");
+    std::fs::write(&path, made.place(plan).build().0).unwrap();
+    let media = open(&path);
+    (dir, media)
+}
+
+/// Images dont les octets de la suivante partagent un paquet, et dont chacune change les paramètres du modèle :
+/// repris entre deux, il repart du même paquet.
+#[test]
+#[covers("BUF.CURVE.01")]
+fn a_model_restarts_in_a_shared_packet_after_a_checkpoint() {
+    const SHARED: usize = 10;
+    let mut es = Vec::new();
+    let unit = intra();
+    let aus = (0..200_i64)
+        .map(|i| {
+            let mut unit = unit.clone();
+            // Dernier bit de `vbv_buffer_size_value`.
+            unit[11] = unit[11] & !8 | u8::try_from(i % 2).unwrap() << 3;
+            es.extend(unit);
+            let kept = if i == 199 { 0 } else { SHARED };
+            let bytes = es.drain(..es.len() - kept).collect();
+            TestAu {
+                bytes,
+                pts: 90_000 + i * 3_600,
+                dts: None,
+                stamps: StampFlags::PTS.with(StampFlags::OWN_PES),
+            }
+        })
+        .collect();
+    let (_dir, media) = mpeg2(aus, Vec::new());
+    // Juste après chaque point de reprise : l'image suivante efface l'écart.
+    let video = media.videos()[0].id;
+    let run = analysed(&media.buffers_analysis().unwrap(), media.as_ref(), video);
+    let point = |s: i64| {
+        let of = AxisTime(s * MAX_FINE);
+        media.store().curve_checkpoint(run, video, of).unwrap()
+    };
+    let starts: Vec<_> = (2..8).filter_map(point).map(|p| p.t.0).collect();
+    let (_, resumed) = compare("partage", media.as_ref(), starts.iter().copied());
+    assert_eq!((starts.len(), resumed), (6, 6));
+}
+
+/// Images fixes reçues 40 s avant leur décodage : la fenêtre a encore les octets de celles d'après.
+#[test]
+#[covers("BUF.CURVE.01")]
+fn fine_waits_for_still_pictures() {
+    const RATE: u64 = 200_000;
+    let unit = intra();
+    let at = |i: i64| 1 + 9 * i;
+    let aus = (0..12)
+        .map(|i| TestAu {
+            bytes: unit.clone(),
+            pts: 90_000 * (at(i) + 40),
+            dts: None,
+            stamps: StampFlags::PTS.with(StampFlags::OWN_PES),
+        })
+        .collect();
+    let payload = 14 + unit.len();
+    let plan = (0..12)
+        .map(|i| {
+            let n = u64::try_from(at(i)).unwrap() * RATE / (188 * 8);
+            PacketPlan {
+                at: slot_tick(RATE, n),
+                pid: VIDEO_PID,
+                adaptation: u8::try_from(184 - payload).unwrap(),
+                payload,
+                duplicate: false,
+            }
+        })
+        .collect();
+    let (_dir, media) = mpeg2(aus, plan);
+    let a = media.buffers_analysis().unwrap();
+    let video = media.videos()[0].id;
+    let run = analysed(&a, media.as_ref(), video);
+    // Au retrait d'une image, les quatre suivantes sont déjà là.
+    for k in 0..7 {
+        let t = 9 * k * MAX_FINE;
+        let (from, to) = (AxisTime(t), AxisTime(t + MAX_FINE));
+        let fine = a.fine(run, video, from, to, &|| false).unwrap();
+        let eb = fine.curves.iter().find(|c| c.0 == CurveId::Eb).unwrap();
+        let size = unit.len() as u64;
+        let held: Vec<_> = eb.1.iter().map(|p| p.1 / size).collect();
+        assert_eq!(held, [5, 4], "{k} {:?}", eb.1);
+    }
+}
+
 /// Une fenêtre au milieu du fichier, refaite depuis un point de reprise, est celle d'une simulation
 /// complète, et ses images sont celles de l'axe.
 #[test]
@@ -88,34 +217,8 @@ fn fine_equals_full_simulation() {
     ];
     for name in files {
         let media = open(&corpus_file(name));
-        let a = media.buffers_analysis().unwrap();
-        let video = media.videos()[0].id;
-        let run = analysed(&a, media.as_ref(), video);
-        let store = media.store();
-        let (mut seen, mut resumed) = (0, 0);
-        for half in 0..12 {
-            let from = half * MAX_FINE / 2 + 1_234_567;
-            let to = from + MAX_FINE;
-            let (start, end) = (AxisTime(from), AxisTime(to));
-            let got = a.fine(run, video, start, end, &|| false).unwrap();
-            let point = store.curve_checkpoint(run, video, start).unwrap();
-            resumed += usize::from(point.is_some());
-            let want = from_start(&a, video, from, to);
-            assert_eq!(got.pictures, want.pictures, "{name} {half}");
-            for (g, w) in got.curves.iter().zip(&want.curves) {
-                assert_eq!(g.0, w.0, "{name} {half}");
-                let at = g.1.iter().zip(&w.1).position(|(a, b)| a != b);
-                assert_eq!(
-                    (at, g.1.len()),
-                    (None, w.1.len()),
-                    "{name} {half} {:?}",
-                    g.0
-                );
-            }
-            assert_eq!(got, want, "{name} {half}");
-            assert!(got.pictures.iter().all(|p| (from..=to).contains(&p.t)));
-            seen += got.pictures.len();
-        }
+        let starts = (0..12).map(|half| half * MAX_FINE / 2 + 1_234_567);
+        let (seen, resumed) = compare(name, media.as_ref(), starts);
         assert!(seen > 0 && resumed > 0, "{name} : {seen} {resumed}");
         media.close();
     }

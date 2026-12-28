@@ -268,7 +268,8 @@ impl PesAssembler {
     }
 
     /// Vrai tant qu'un en-tête PES attend la suite de ses octets.
-    pub(crate) fn in_header(&self) -> bool {
+    #[must_use]
+    pub fn in_header(&self) -> bool {
         self.phase == Phase::Header
     }
 

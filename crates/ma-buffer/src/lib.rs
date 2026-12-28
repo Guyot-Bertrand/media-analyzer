@@ -30,7 +30,8 @@ pub use hrd_output::{
     OutputPicture, OutputRegularity, STAMP_DRIFT_PPM, StampAgreement, output_ticks,
 };
 pub use params::{
-    AvcLimits, HevcLimits, Mpeg2Limits, NoModel, TB_BYTES, Tolerance, Transfer, TstdParams,
+    AvcLimits, HevcLimits, Mpeg2Limits, NoModel, STILL_DELAY, TB_BYTES, Tolerance, Transfer,
+    TstdParams,
 };
 pub use tstd::{Au, Buf, Entry, MAX_WAITING, Sink, Tstd};
 pub use vbv::{Vbv, VbvIntervals, VbvParams, VbvPicture};

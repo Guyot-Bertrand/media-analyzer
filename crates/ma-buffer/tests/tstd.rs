@@ -153,6 +153,7 @@ fn au(decode_idx: u32, payload_end: u64, removal: i64) -> Au {
         removal,
         judged: true,
         on_time: true,
+        maybe_still: false,
     }
 }
 
@@ -1131,6 +1132,10 @@ fn delay_1200ms_mpeg2_only() {
     assert_eq!(run(second, &flow(1000)).faults, []);
     assert_eq!(run(plain(), &flow(1200)).faults, []);
     assert_eq!(run(plain(), &flow(10_001)).ids(), ["buf-delay"]);
+    // Peut-être une image fixe : l'appelant sait s'il faut la juger.
+    let mut doubt = flow(1200);
+    doubt.aus[0].1.maybe_still = true;
+    assert_eq!(run(second, &doubt).faults, []);
 }
 
 #[test]

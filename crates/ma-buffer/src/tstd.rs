@@ -90,6 +90,8 @@ pub struct Au {
     /// Son dernier octet est arrivé avant son instant de décodage, à [`ma_core::STAMP_TOLERANCE`] près.
     /// Sinon elle a déjà son message (`buf-late`).
     pub on_time: bool,
+    /// Peut-être une image fixe, sans que rien ne le dise : son séjour ne se juge pas.
+    pub maybe_still: bool,
 }
 
 /// Reçoit les résultats. Instants en ticks de 27 MHz ; dans l'ordre du temps pour un même buffer, à
@@ -483,7 +485,7 @@ impl Tstd {
             match first {
                 Some(first) => {
                     let delay = due - first;
-                    if delay >= self.u.stay {
+                    if delay >= self.u.stay && !au.maybe_still {
                         let v = self.u.ticks(delay);
                         out.fault(&DELAY, au.decode_idx, au.removal, v);
                     }

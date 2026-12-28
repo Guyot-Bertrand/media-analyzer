@@ -432,6 +432,8 @@ pub enum Reason {
     UnknownProfile,
     /// MPEG-1 : son buffer n'est pas simulé.
     Mpeg1,
+    /// Peut-être une image fixe, admise 60 s dans les buffers, sans que la PMT le dise.
+    MaybeStill,
 }
 
 impl From<UnjudgedWhy> for Reason {
@@ -466,6 +468,7 @@ impl Reason {
             Reason::Encrypted => "encrypted",
             Reason::UnknownProfile => "unknown-profile",
             Reason::Mpeg1 => "mpeg1",
+            Reason::MaybeStill => "maybe-still",
         }
     }
 
@@ -496,7 +499,7 @@ pub fn unjudged(why: impl Into<Reason>, decode_idx: u32) -> Message {
 }
 
 /// Toutes les causes hors de [`UnjudgedWhy`], au rang qu'elles ont dans un état.
-const OTHERS: [Reason; 14] = [
+const OTHERS: [Reason; 15] = [
     Reason::Model(NoModel::LevelLimit),
     Reason::Model(NoModel::NothingDeclared),
     Reason::Model(NoModel::RateTooHigh),
@@ -511,6 +514,7 @@ const OTHERS: [Reason; 14] = [
     Reason::Encrypted,
     Reason::UnknownProfile,
     Reason::Mpeg1,
+    Reason::MaybeStill,
 ];
 
 impl Wire for Reason {

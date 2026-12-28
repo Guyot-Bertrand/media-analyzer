@@ -51,7 +51,7 @@ pub use ma_core::Progress;
 /// Niveau de lecture de la syntaxe vidéo ([`IndexOptions::syntax`]).
 pub use ma_es::SyntaxLevel;
 pub use ma_io::REVALIDATE_EVERY;
-pub use messages::MESSAGES;
+pub use messages::{MESSAGES, SCRAMBLED};
 pub use observe::{FrameLookup, PUBLISH_CHECK_PACKETS, PacketObserver, observe};
 pub use packet::{
     AdaptationField, Packet, PacketError, PacketFormat, PacketHeader, TS_PACKET_SIZE,

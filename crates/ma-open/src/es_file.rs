@@ -1317,6 +1317,14 @@ impl EsAuSource {
         self.health.revalidate_until(self.io.source(), stop)
     }
 
+    /// [`Self::check_file_until`], une troncature comprise.
+    ///
+    /// # Errors
+    /// Celles de [`Self::check_file_until`] ; `Truncated`.
+    pub fn check_intact_until(&self, stop: &AtomicBool) -> Result<(), IoError> {
+        self.health.intact_until(self.io.source(), stop)
+    }
+
     fn revalidate(&self) -> Result<(), IoError> {
         self.health.revalidate(self.io.source())
     }

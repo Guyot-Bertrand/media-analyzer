@@ -18,8 +18,8 @@ type Level = (u64, u64);
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Declared {
     pub timing: TimingDescriptors,
-    /// Des images fixes sont annoncées.
-    pub still: bool,
+    /// Des images fixes sont annoncées ; `None` : rien ne dit s'il y en a.
+    pub still: Option<bool>,
 }
 
 impl Declared {
@@ -144,7 +144,7 @@ pub(super) fn tstd(
                 cpb_size: last.map(|r| r.cpb_size),
                 hrd_managed: managed,
                 low_delay,
-                still: pmt.still,
+                still: pmt.still == Some(true),
             })?
         }
         Codec::Hevc => {
@@ -158,7 +158,7 @@ pub(super) fn tstd(
                 target: target(pmt.timing),
                 hrd_managed: managed,
                 low_delay,
-                still: pmt.still,
+                still: pmt.still == Some(true),
             })?
         }
         Codec::Mpeg2 => {
@@ -174,7 +174,7 @@ pub(super) fn tstd(
                 high: high(idc),
                 vbv_delay: delay && !trick && pmt.timing.std.is_some_and(|s| !s.leak_valid),
                 low_delay,
-                still: pmt.still,
+                still: pmt.still == Some(true),
             })?
         }
     })

@@ -74,6 +74,8 @@ pub(super) enum Group {
     Tstd,
     /// Image qui manque dans EB : sans objet en faible délai.
     Late,
+    /// Séjour trop long : sans réponse pour une image peut-être fixe.
+    Delay,
     Cpb,
     Stamps,
     Output,
@@ -112,14 +114,17 @@ impl Channel {
 }
 
 impl Group {
+    /// Ceux du T-STD.
+    pub(super) const TSTD: [Group; 3] = [Group::Tstd, Group::Late, Group::Delay];
+
     /// Règles du groupe ; `params` : celles que la méthode du T-STD a en plus.
-    fn rules(self, tstd: Option<&TstdParams>) -> Vec<&'static EpisodeRule> {
+    pub(super) fn rules(self, tstd: Option<&TstdParams>) -> Vec<&'static EpisodeRule> {
         use messages as m;
         match self {
             Group::Tstd => {
                 let schedule = tstd.is_some_and(|p| p.transfer == Transfer::Schedule);
                 let mut all = vec![&m::TB_OVERFLOW, &m::MB_OVERFLOW, &m::TB_NOT_EMPTY];
-                all.extend([&m::DELAY, &m::AU_TOO_LARGE]);
+                all.push(&m::AU_TOO_LARGE);
                 all.extend(schedule.then_some(&m::EB_OVERFLOW));
                 all.extend(
                     tstd.is_some_and(|p| p.mb_must_empty)
@@ -127,6 +132,7 @@ impl Group {
                 );
                 all
             }
+            Group::Delay => vec![&m::DELAY],
             Group::Late => {
                 let schedule = tstd.is_some_and(|p| p.transfer == Transfer::Schedule);
                 let mut all = vec![&m::EB_UNDERFLOW];
@@ -317,7 +323,7 @@ impl Out {
             _ => None,
         };
         let groups: &[Group] = match channel {
-            Channel::Tstd => &[Group::Tstd, Group::Late],
+            Channel::Tstd => &Group::TSTD,
             _ => &[channel.group()],
         };
         for g in groups {
@@ -387,9 +393,13 @@ impl Out {
                     value,
                 ),
                 Event::Unjudged(why, idx) => {
-                    self.leave(channel.group(), why, Spot { idx, ..at });
-                    if channel == Channel::Tstd {
-                        self.leave(Group::Late, why, Spot { idx, ..at });
+                    let own = [channel.group()];
+                    let groups = match channel {
+                        Channel::Tstd => &Group::TSTD[..],
+                        _ => &own,
+                    };
+                    for g in groups {
+                        self.leave(*g, why, Spot { idx, ..at });
                     }
                 }
             }

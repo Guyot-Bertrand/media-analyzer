@@ -306,7 +306,9 @@ impl<'a> Packets<'a> {
             let duplicate = asm.repeats(&p);
             let chunk = asm.push(&p, &mut Discard);
             let payload = chunk.as_ref().map_or(0, |c| c.data.len());
-            let mut entry = entry(&p, payload, duplicate);
+            // Un paquet sauté jusqu'au début du PES suivant ne porte pas d'en-tête.
+            let ignored = duplicate || (chunk.is_none() && !asm.in_header());
+            let mut entry = entry(&p, payload, (duplicate, ignored));
             entry.decode_idx = idx;
             if let Some(c) = &chunk {
                 self.piece.offset = c.pos.packet_offset;
@@ -350,10 +352,11 @@ impl<'a> Packets<'a> {
     }
 }
 
-fn entry(p: &ScannedPacket<'_>, payload: usize, duplicate: bool) -> Entry {
+/// `ignored` : sa charge n'est ni de l'en-tête PES ni de l'ES.
+fn entry(p: &ScannedPacket<'_>, payload: usize, (duplicate, ignored): (bool, bool)) -> Entry {
     let header = &p.packet.header;
     let all = p.packet.payload.len();
-    let rest = if duplicate || header.tei || header.afc & 1 == 0 {
+    let rest = if ignored || header.tei || header.afc & 1 == 0 {
         0
     } else {
         all.saturating_sub(payload)

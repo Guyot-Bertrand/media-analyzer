@@ -347,6 +347,9 @@ mod tests {
                     assert_eq!(t.contains("80 ms"), count > 1, "{id} : {t}");
                 }
             }
+            // Images envoyées d'un bloc : TB et MB débordent ensemble, pour la même cause.
+            let hint = r.render(&msg("buf-mb-overflow-hint", vec![]));
+            assert!(hint.contains("(TB)"), "{hint}");
             let reason = |code| r.render(&msg("buf-unjudged", vec![("reason", text(code))]));
             let other = reason("other");
             let mut texts = std::collections::BTreeSet::new();
@@ -391,7 +394,12 @@ mod tests {
             };
             assert_eq!(n, rank);
         }
-        let own = [Reason::Encrypted, Reason::UnknownProfile, Reason::Mpeg1];
+        let own = [
+            Reason::Encrypted,
+            Reason::UnknownProfile,
+            Reason::Mpeg1,
+            Reason::MaybeStill,
+        ];
         let whys = ma_core::UnjudgedWhy::ALL.iter().map(|&w| Reason::Why(w));
         let all = whys.chain(models.map(Reason::Model)).chain(own);
         all.map(Reason::code).collect()
