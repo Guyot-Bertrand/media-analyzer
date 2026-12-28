@@ -568,6 +568,7 @@ pub(crate) fn curve(
     id: CurveId,
     window: (i64, i64),
     points: u32,
+    live: bool,
 ) -> rusqlite::Result<Vec<CurveSlice>> {
     let (from, to) = window;
     if from >= to {
@@ -577,6 +578,7 @@ pub(crate) fn curve(
     // La plus grande finesse qui donne encore une tranche au moins par point.
     let level = WIDTHS
         .iter()
+        .take(if live { 1 } else { WIDTHS.len() })
         .rposition(|w| {
             u128::from(w.unsigned_abs()) * u128::from(points) <= to.abs_diff(from).into()
         })
@@ -605,6 +607,22 @@ pub(crate) fn curve(
         },
     )?;
     Ok(out)
+}
+
+/// Voir [`crate::Store::curve_end`].
+pub(crate) fn end(
+    c: &Connection,
+    run: RunId,
+    track: u32,
+    id: CurveId,
+) -> rusqlite::Result<Option<i64>> {
+    let last: Option<i64> = c
+        .prepare_cached(
+            "SELECT MAX(block) FROM curves WHERE run = ?1 AND track = ?2 AND curve = ?3 AND level = 0",
+        )?
+        .query_row(params![run, track, id.code()], |r| r.get(0))?;
+    let end = |b: i64| b.saturating_add(1).saturating_mul(BLOCK_SLICES * WIDTHS[0]);
+    Ok(last.map(end))
 }
 
 /// Voir [`crate::Store::curve_scan`].

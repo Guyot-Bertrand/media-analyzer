@@ -1562,7 +1562,40 @@ impl Store {
         points: u32,
     ) -> Result<Vec<CurveSlice>, StoreError> {
         self.read(ReadLane::Query, |c| {
-            curves::curve(c, run, track, id, (from.0, to.0), points)
+            curves::curve(c, run, track, id, (from.0, to.0), points, false)
+        })
+    }
+
+    /// Comme [`Store::curve`], pour une analyse pas finie ou arrêtée : lit les tranches de 100 ms, les seules
+    /// écrites au fil de l'eau jusqu'à [`Store::curve_end`].
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn curve_live(
+        &self,
+        run: RunId,
+        track: u32,
+        id: CurveId,
+        (from, to): (AxisTime, AxisTime),
+        points: u32,
+    ) -> Result<Vec<CurveSlice>, StoreError> {
+        self.read(ReadLane::Query, |c| {
+            curves::curve(c, run, track, id, (from.0, to.0), points, true)
+        })
+    }
+
+    /// Fin des tranches écrites de la courbe `id`, au bloc près ; `None` : aucune.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn curve_end(
+        &self,
+        run: RunId,
+        track: u32,
+        id: CurveId,
+    ) -> Result<Option<AxisTime>, StoreError> {
+        self.read(ReadLane::Query, |c| {
+            Ok(curves::end(c, run, track, id)?.map(AxisTime))
         })
     }
 

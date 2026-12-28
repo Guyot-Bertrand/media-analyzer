@@ -154,6 +154,40 @@ fn scan_gives_slices_with_their_step() {
     assert_eq!(scan(5, 5), []);
 }
 
+/// Analyse en cours : à toute échelle, les blocs finis se lisent jusqu'à la fin annoncée, avant que les niveaux
+/// grossiers soient écrits.
+#[test]
+#[covers("BUF.CURVE.01")]
+fn a_running_curve_reads_up_to_its_end() {
+    let (_w, s) = store();
+    let run = s
+        .begin_track_run(RunKind::Timing, 7, String::new(), 0)
+        .unwrap();
+    let end = || s.curve_end(run, 7, CurveId::Margin).unwrap();
+    assert_eq!(end(), None);
+    let mut b = CurveBuilder::new(CurveId::Margin);
+    for i in 0..25 * 60_u32 {
+        b.push(AxisTime(i64::from(i) * PICTURE), i.into(), Some(1), i);
+    }
+    let batch = CurveBatch {
+        track: 7,
+        blocks: b.take(),
+        ..CurveBatch::default()
+    };
+    s.put_curves(run, batch).unwrap();
+    s.flush().unwrap();
+    // Deux blocs de 25,6 s sur une minute.
+    let to = end().unwrap();
+    assert_eq!(to.0, 512 * TICKS_PER_SECOND / 10);
+    let live = s
+        .curve_live(run, 7, CurveId::Margin, (AxisTime(0), to), 4)
+        .unwrap();
+    assert_eq!(live.len(), 4);
+    assert!(live.iter().all(|p| !p.is_empty()));
+    assert_eq!(live[3].max, 512 * 25 / 10 - 1);
+    assert_eq!(read(&s, run, 7, (0, to.0), 4), []);
+}
+
 /// 24 h à 25 images par seconde, trois courbes au bruit d'une seconde : 64 Mio au plus.
 #[test]
 #[covers("BUF.CURVE.01")]
