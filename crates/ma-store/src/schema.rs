@@ -43,8 +43,8 @@
 //!   `(track, offset)`, `(offset)`, `(segment)` et `(unit)`, index d'expression `events_time`
 //!   (ordre par instant affiché, voir `events.rs`).
 //!
-//! Version 27 (M8f, Tâche 6) : tables de `curves.rs`, colonne `track` de `runs`, colonnes `samples` et
-//! `rate` de `units` (durée exacte d'une trame audio).
+//! Version 27 (M8f, Tâche 6) : tables de `curves.rs`, colonne `track` de `runs`, `raw_time` de `units`
+//! porte aussi la durée exacte d'une trame audio (voir `units.rs`).
 //! Version 26 (M8f, Tâche 3) : tables inchangées ; les lignes de détail de `frames` portent aussi la
 //! durée affichée et, pour un TS, les horodatages présents et le nombre de paquets de l'image.
 //! Version 25 (M8e, Tâche 13) : table `measured`, colonne `messages` de `verdicts`, index
@@ -101,8 +101,7 @@ const TRACKS_SCHEMA: &str = "CREATE TABLE pcrs(
          pid INTEGER NOT NULL, seq INTEGER NOT NULL, offset INTEGER NOT NULL,
          size INTEGER NOT NULL, kind INTEGER NOT NULL, time_kind INTEGER NOT NULL,
          pts33 INTEGER, duration INTEGER, time INTEGER, seg INTEGER,
-         seg_hint INTEGER NOT NULL, damaged INTEGER NOT NULL, raw_time INTEGER,
-         samples INTEGER, rate INTEGER,
+         seg_hint INTEGER NOT NULL, damaged INTEGER NOT NULL, raw_time,
          PRIMARY KEY(pid, seq)) WITHOUT ROWID;
      CREATE INDEX units_time ON units(pid, time);
      CREATE INDEX units_seg ON units(pid, seg, time);

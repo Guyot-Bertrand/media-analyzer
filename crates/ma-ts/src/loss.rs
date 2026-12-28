@@ -71,11 +71,26 @@ impl LossTracker {
     }
 
     /// Paquet lu. Après un `discontinuity_indicator`, le compteur repart (H.222.0 §2.4.3.4).
+    #[inline]
     pub(crate) fn see(&mut self, p: &ScannedPacket<'_>) {
         let h = &p.packet.header;
         if h.pid == NULL_PID {
             return;
         }
+        let Some(last) = self.last.get_mut(usize::from(h.pid)) else {
+            return;
+        };
+        // Presque tous les paquets : charge utile, compteur attendu. Rien à noter, annonce ou non.
+        let next = last.cc.wrapping_add(1) & 0x0F;
+        if h.cc == next && h.afc & 1 != 0 && !h.tei && last.era == self.era {
+            (last.packet, last.cc, last.repeated) = (p.index, next, false);
+        } else {
+            self.see_other(p);
+        }
+    }
+
+    fn see_other(&mut self, p: &ScannedPacket<'_>) {
+        let h = &p.packet.header;
         let Some(last) = self.last.get_mut(usize::from(h.pid)) else {
             return;
         };

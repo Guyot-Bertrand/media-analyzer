@@ -3712,10 +3712,10 @@ impl<'o> Indexer<'o> {
             self.follow_structure(p.offset, sink)?;
         }
         let pid = usize::from(p.packet.header.pid);
-        if self.pcr_slot.get(pid) == Some(&true)
-            && let Some(af) = p.packet.adaptation
-            && af.pcr.is_none()
+        if let Some(af) = p.packet.adaptation
             && af.discontinuity
+            && af.pcr.is_none()
+            && self.pcr_slot.get(pid) == Some(&true)
             && let Some(t) = self.pcr.get_mut(&p.packet.header.pid)
         {
             t.announced = true;

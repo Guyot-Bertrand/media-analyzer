@@ -3,6 +3,7 @@
 use std::ops::RangeInclusive;
 
 use ma_core::{AudioCodec, Samples, TimeKind, TrackKind, TrackSegment, Unit, UnitKind};
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, Null, ToSql, ToSqlOutput, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 /// Durée maximale d'une unité prise en compte par [`crate::Store::units_overlapping`] (ticks
@@ -160,8 +161,8 @@ pub(crate) fn insert_tracks(tx: &Transaction<'_>, rows: &[TrackRow]) -> rusqlite
 pub(crate) fn insert_units(tx: &Transaction<'_>, rows: &[Unit]) -> rusqlite::Result<()> {
     let mut st = tx.prepare_cached(
         "INSERT INTO units(pid, seq, offset, size, kind, time_kind, pts33, duration, time, seg, \
-         seg_hint, damaged, raw_time, samples, rate) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+         seg_hint, damaged, raw_time) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
     )?;
     for u in rows {
         st.execute(params![
@@ -177,9 +178,7 @@ pub(crate) fn insert_units(tx: &Transaction<'_>, rows: &[Unit]) -> rusqlite::Res
             u.seg,
             u.seg_hint,
             u.damaged,
-            u.raw_time,
-            u.samples.map(|s| s.count),
-            u.samples.map(|s| s.rate)
+            Raw::of(u)
         ])?;
     }
     Ok(())
@@ -271,10 +270,69 @@ pub(crate) fn tracks(c: &Connection) -> rusqlite::Result<Vec<TrackRow>> {
     .collect()
 }
 
+/// Colonne `raw_time` de `units` : l'instant brut seul, en entier ; avec une durée exacte, un blob
+/// (nombre et fréquence, puis l'instant s'il existe, petit-boutistes).
+///
+/// Pas de colonne de plus : au-delà de 13, SQLite quitte sa comparaison rapide des clés, et l'index se
+/// construit nettement moins vite (test `units_keep_thirteen_columns`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Raw {
+    time: Option<i64>,
+    samples: Option<Samples>,
+}
+
+impl Raw {
+    fn of(u: &Unit) -> Raw {
+        Raw {
+            time: u.raw_time,
+            samples: u.samples,
+        }
+    }
+}
+
+impl ToSql for Raw {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        let Some(s) = self.samples else {
+            return Ok(self.time.map_or(ToSqlOutput::from(Null), ToSqlOutput::from));
+        };
+        let mut out = Vec::with_capacity(16);
+        out.extend(s.count.to_le_bytes());
+        out.extend(s.rate.to_le_bytes());
+        out.extend(self.time.into_iter().flat_map(i64::to_le_bytes));
+        Ok(ToSqlOutput::from(out))
+    }
+}
+
+impl FromSql for Raw {
+    fn column_result(v: ValueRef<'_>) -> FromSqlResult<Raw> {
+        let ValueRef::Blob(b) = v else {
+            return Ok(Raw {
+                time: Option::column_result(v)?,
+                samples: None,
+            });
+        };
+        let bad = || FromSqlError::InvalidType;
+        let (count, rest) = b.split_first_chunk().ok_or_else(bad)?;
+        let (rate, rest) = rest.split_first_chunk().ok_or_else(bad)?;
+        let time = match rest {
+            [] => None,
+            _ => Some(i64::from_le_bytes(rest.try_into().map_err(|_| bad())?)),
+        };
+        Ok(Raw {
+            time,
+            samples: Some(Samples {
+                count: u32::from_le_bytes(*count),
+                rate: u32::from_le_bytes(*rate),
+            }),
+        })
+    }
+}
+
 const UNIT_COLUMNS: &str = "pid, seq, offset, size, kind, time_kind, pts33, duration, time, \
-     seg, seg_hint, damaged, raw_time, samples, rate";
+     seg, seg_hint, damaged, raw_time";
 
 fn unit_of(r: &Row<'_>) -> rusqlite::Result<Unit> {
+    let Raw { time, samples } = r.get(12)?;
     Ok(Unit {
         pid: r.get(0)?,
         seq: r.get(1)?,
@@ -288,11 +346,8 @@ fn unit_of(r: &Row<'_>) -> rusqlite::Result<Unit> {
         seg: r.get(9)?,
         seg_hint: r.get(10)?,
         damaged: r.get(11)?,
-        raw_time: r.get(12)?,
-        samples: r
-            .get::<_, Option<u32>>(13)?
-            .zip(r.get::<_, Option<u32>>(14)?)
-            .map(|(count, rate)| Samples { count, rate }),
+        raw_time: time,
+        samples,
     })
 }
 
@@ -517,6 +572,42 @@ mod tests {
     /// 250 000 unités d'une piste (3 segments ; le segment 2 commence loin) : chaque requête de
     /// l'alignement passe par son index, et reste rapide là où le segment n'a aucune unité avant
     /// l'instant demandé ou là où toute la piste précède la fenêtre (minors 2 et 3, T9 tour 1).
+    /// Au-delà de 13 colonnes, SQLite compare les clés par sa voie lente : indexation 2 % plus longue.
+    #[test]
+    fn units_keep_thirteen_columns() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::schema::create(&c).unwrap();
+        let n: u32 = c
+            .query_row("SELECT count(*) FROM pragma_table_info('units')", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(n, 13);
+    }
+
+    #[test]
+    fn raw_column_round_trips() {
+        let c = Connection::open_in_memory().unwrap();
+        let samples = [
+            None,
+            Some(Samples {
+                count: u32::MAX,
+                rate: 44_100,
+            }),
+        ];
+        for time in [None, Some(0), Some(i64::MIN), Some(-1), Some(i64::MAX)] {
+            for samples in samples {
+                let raw = Raw { time, samples };
+                let back: Raw = c.query_row("SELECT ?1", [raw], |r| r.get(0)).unwrap();
+                assert_eq!(back, raw);
+            }
+        }
+        for len in [0, 1, 7, 9, 15, 17] {
+            let bad = c.query_row("SELECT zeroblob(?1)", [len], |r| r.get::<_, Raw>(0));
+            assert!(bad.is_err(), "{len}");
+        }
+    }
+
     #[test]
     fn unit_queries_use_their_indexes() {
         const N: u64 = 250_000;
