@@ -272,7 +272,7 @@ struct Walk {
 }
 
 /// Lignes `param_sets` vues comme jeux stockés.
-fn stored(rows: &[ParamSetRow]) -> Vec<StoredParam<'_>> {
+pub(crate) fn stored(rows: &[ParamSetRow]) -> Vec<StoredParam<'_>> {
     rows.iter()
         .map(|r| StoredParam {
             kind: r.kind,

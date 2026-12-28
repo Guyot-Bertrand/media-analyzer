@@ -25,7 +25,7 @@ const MAX_STEP: u64 = 90_000;
 
 /// Dernier octet d'une image de TS, connu au paquet près.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct End {
+pub(crate) struct End {
     pub packet: u64,
     /// 1er octet du paquet où il peut être : l'en-tête de 4 octets, puis les octets d'ES d'avant.
     pub first_byte: u16,
@@ -37,7 +37,7 @@ pub(super) struct End {
     reason = "faits de l'index, indépendants"
 )]
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Pic {
+pub(crate) struct Pic {
     pub idx: u32,
     pub pres: u32,
     /// Paquet de son début (TS), ou son rang de décodage.
@@ -67,7 +67,7 @@ pub(super) struct Pic {
 
 impl Pic {
     /// Le PTS est estimé par l'index, ou celui du second champ, dont le premier n'a rien à lui.
-    pub(super) fn doubt(&self) -> Doubt {
+    pub(crate) fn doubt(&self) -> Doubt {
         match self.stamps {
             Some(s) if !s.pts() => Doubt::Estimated,
             Some(s) if self.pair && !s.own_pes() => Doubt::SecondField,
@@ -78,20 +78,20 @@ impl Pic {
 
 /// Vidéo lue dans son index.
 #[derive(Clone, Copy)]
-pub(super) enum Pictures<'a> {
+pub(crate) enum Pictures<'a> {
     Ts { index: &'a TsIndex, pid: u16 },
     Bmff { index: &'a BmffIndex, track: u32 },
 }
 
 impl Pictures<'_> {
-    pub(super) fn track(&self) -> u32 {
+    pub(crate) fn track(&self) -> u32 {
         match *self {
             Pictures::Ts { pid, .. } => pid.into(),
             Pictures::Bmff { track, .. } => track,
         }
     }
 
-    pub(super) fn count(&self) -> u32 {
+    pub(crate) fn count(&self) -> u32 {
         match *self {
             Pictures::Ts { index, pid } => index.with_video(pid, VideoIndex::published),
             Pictures::Bmff { index, track } => Some(index.published(track)),
@@ -100,7 +100,7 @@ impl Pictures<'_> {
     }
 
     /// Codec de l'image `idx`.
-    pub(super) fn codec(&self, idx: u32) -> Option<Codec> {
+    pub(crate) fn codec(&self, idx: u32) -> Option<Codec> {
         match *self {
             Pictures::Ts { index, pid } => index.with_video(pid, VideoIndex::codec),
             Pictures::Bmff { index, track } => index.codec_at(track, idx).or_else(|| {
@@ -111,7 +111,7 @@ impl Pictures<'_> {
     }
 
     /// Images `range`, lues d'un bloc.
-    pub(super) fn read(&self, range: Range<u32>) -> Result<Vec<Pic>, Stop> {
+    pub(crate) fn read(&self, range: Range<u32>) -> Result<Vec<Pic>, Stop> {
         let mut out = Vec::with_capacity(range.len());
         let missing = |idx| {
             Stop::Failed(CheckError::MissingEntry {
@@ -198,7 +198,7 @@ impl Pictures<'_> {
 
     /// Premier point d'accès ; `None` : l'index n'en a aucun. Rien ne dit alors que la vidéo commence avant
     /// ses images, qui se jugent toutes.
-    pub(super) fn first_access(&self, stopped: Stopped<'_>) -> Result<Option<u32>, Stop> {
+    pub(crate) fn first_access(&self, stopped: Stopped<'_>) -> Result<Option<u32>, Stop> {
         let is = |e: Option<FrameEntry>| e.is_some_and(|e| e.rap != RapKind::None);
         let count = self.count();
         for from in (0..count).step_by(PAGE as usize) {
@@ -218,7 +218,7 @@ impl Pictures<'_> {
     }
 
     /// Octet du fichier où commence l'image `idx`.
-    pub(super) fn offset(&self, idx: u32) -> Result<Option<u64>, Stop> {
+    pub(crate) fn offset(&self, idx: u32) -> Result<Option<u64>, Stop> {
         Ok(match *self {
             Pictures::Ts { index, pid } => index
                 .au_on(ReadLane::Analysis, pid, idx)?
@@ -233,7 +233,7 @@ impl Pictures<'_> {
 /// Lit les images dans l'ordre et raccorde les PTS d'un segment de l'index à l'autre.
 ///
 /// L'index repart de zéro au point d'accès qui suit une annonce, même si les PTS du flux continuent.
-pub(super) struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     pictures: Pictures<'a>,
     /// 1res images des segments de l'index, à venir.
     resets: std::iter::Peekable<std::vec::IntoIter<u32>>,
@@ -242,7 +242,7 @@ pub(super) struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    pub(super) fn new(pictures: Pictures<'a>) -> Reader<'a> {
+    pub(crate) fn new(pictures: Pictures<'a>) -> Reader<'a> {
         let segments = match pictures {
             Pictures::Ts { index, pid } => index.segments(pid),
             Pictures::Bmff { .. } => Vec::new(),
@@ -256,7 +256,30 @@ impl<'a> Reader<'a> {
         }
     }
 
-    pub(super) fn read(&mut self, range: Range<u32>) -> Result<Vec<Pic>, Stop> {
+    /// Reprend à l'image `idx`, avec l'état de [`Reader::state_after`] la précédente.
+    pub(crate) fn resume(&mut self, idx: u32, shift: i64, last: Option<i64>) {
+        while self.resets.next_if(|&i| i < idx).is_some() {}
+        (self.shift, self.last) = (shift, last);
+    }
+
+    /// État juste après l'image `prev`, déjà lue, même si d'autres l'ont été depuis.
+    pub(crate) fn state_after(&self, prev: &Pic) -> Result<(i64, Option<i64>), Stop> {
+        let raw = self.peek(prev.idx)?.pts;
+        Ok((prev.pts.saturating_sub(raw), Some(prev.pts)))
+    }
+
+    /// Image `idx`, telle que l'index la donne.
+    pub(crate) fn peek(&self, idx: u32) -> Result<Pic, Stop> {
+        let end = idx.saturating_add(1);
+        let missing = CheckError::MissingEntry {
+            track: self.pictures.track(),
+            decode_idx: idx,
+        };
+        let mut pics = self.pictures.read(idx..end)?;
+        pics.pop().ok_or(Stop::Failed(missing))
+    }
+
+    pub(crate) fn read(&mut self, range: Range<u32>) -> Result<Vec<Pic>, Stop> {
         const HALF: i64 = 1 << 32;
         let mut pics = self.pictures.read(range)?;
         for p in pics.iter_mut().filter(|p| p.stamps.is_some()) {
@@ -282,7 +305,7 @@ impl<'a> Reader<'a> {
 
 /// Ce que les jeux de paramètres d'une vidéo déclarent du temps.
 #[derive(Debug, Default)]
-pub(super) struct Declared {
+pub(crate) struct Declared {
     /// Seulement si tous disent la même cadence, fixe.
     pub rate: Option<Rational>,
     /// Deux cadences fixes différentes.
@@ -292,7 +315,7 @@ pub(super) struct Declared {
 }
 
 impl Declared {
-    pub(super) fn read(pictures: &Pictures<'_>, stopped: Stopped<'_>) -> Result<Declared, Stop> {
+    pub(crate) fn read(pictures: &Pictures<'_>, stopped: Stopped<'_>) -> Result<Declared, Stop> {
         let store = match pictures {
             Pictures::Ts { index, .. } => index.store(),
             Pictures::Bmff { index, .. } => index.store(),
@@ -350,7 +373,7 @@ impl Declared {
         Ok(out)
     }
 
-    pub(super) fn low_delay(&self, idx: u32) -> bool {
+    pub(crate) fn low_delay(&self, idx: u32) -> bool {
         let i = self.low_delay.partition_point(|l| l.0 <= idx);
         i.checked_sub(1).is_some_and(|i| self.low_delay[i].1)
     }

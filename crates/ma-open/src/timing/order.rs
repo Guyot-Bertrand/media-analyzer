@@ -10,11 +10,11 @@ use ma_timing::UnjudgedWhy;
 
 /// Profondeur de réordonnancement la plus grande (`max_num_reorder_frames`, H.264 et HEVC) : une image
 /// absente ou mal rangée ne fausse que des images à cette distance au plus.
-pub(super) const REORDER: u32 = 16;
+pub(crate) const REORDER: u32 = 16;
 
 /// Ce qui sépare une image de celle d'avant, en ordre de décodage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Cut {
+pub(crate) enum Cut {
     None,
     /// Nouvelle référence, sans image manquante.
     Clean(UnjudgedWhy),
@@ -24,7 +24,7 @@ pub(super) enum Cut {
 
 /// Ce que vaut le PTS d'une image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Doubt {
+pub(crate) enum Doubt {
     None,
     /// Estimé par l'index : le rang de l'image aussi peut être faux.
     Estimated,
@@ -34,7 +34,7 @@ pub(super) enum Doubt {
 
 /// Place d'une image dans la suite des écarts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Spot {
+pub(crate) enum Spot {
     /// Première d'une suite : la référence, jamais une image au PTS incertain.
     Start,
     Next,
@@ -44,7 +44,7 @@ pub(super) enum Spot {
 
 /// Image rendue en ordre de présentation.
 #[derive(Debug)]
-pub(super) struct Placed<T> {
+pub(crate) struct Placed<T> {
     pub item: T,
     pub spot: Spot,
     /// À [`REORDER`] images au plus d'une image à PTS estimé, dont la place peut être fausse.
@@ -75,7 +75,7 @@ struct Tail {
 /// Images données en ordre de décodage, rendues en ordre de présentation. La mémoire suit la
 /// profondeur du réordonnancement, que l'index borne.
 #[derive(Debug)]
-pub(super) struct Order<T> {
+pub(crate) struct Order<T> {
     next: u32,
     waiting: BTreeMap<u32, (Held<T>, bool)>,
     ahead: VecDeque<Held<T>>,
@@ -92,7 +92,7 @@ pub(super) struct Order<T> {
 }
 
 impl<T> Order<T> {
-    pub(super) fn new() -> Order<T> {
+    pub(crate) fn new() -> Order<T> {
         Order {
             next: 0,
             waiting: BTreeMap::new(),
@@ -110,7 +110,7 @@ impl<T> Order<T> {
 
     /// Image suivante, de rang de présentation `pres`. `outside` : elle ne se juge pas, sans rien
     /// dire de ses voisines. `doubt` : son PTS n'est pas le sien.
-    pub(super) fn push(
+    pub(crate) fn push(
         &mut self,
         pres: u32,
         cut: Cut,
@@ -157,7 +157,7 @@ impl<T> Order<T> {
     }
 
     /// Rend les dernières images.
-    pub(super) fn finish(mut self, out: &mut Vec<Placed<T>>) {
+    pub(crate) fn finish(mut self, out: &mut Vec<Placed<T>>) {
         for (_, (held, estimated)) in std::mem::take(&mut self.waiting) {
             self.advance(held, estimated, out);
         }

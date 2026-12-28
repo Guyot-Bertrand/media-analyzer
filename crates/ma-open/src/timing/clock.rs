@@ -15,7 +15,7 @@ const MAX_GAP: i64 = 10 * TICKS;
 
 /// Morceau du flux ; rien n'est comparé d'un morceau à l'autre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Seg {
+pub(crate) struct Seg {
     /// 1re place : paquet d'un TS, rang de décodage d'un MP4.
     pub first: u64,
     /// Octet du fichier où il commence (TS).
@@ -28,11 +28,11 @@ pub(super) struct Seg {
 }
 
 /// Rupture connue de l'index : 1re place, octet du fichier, cause.
-pub(super) type Break = (u64, u64, BreakCause);
+pub(crate) type Break = (u64, u64, BreakCause);
 
 /// Tronçons d'une vidéo.
 #[derive(Debug, Default)]
-pub(super) struct Segs {
+pub(crate) struct Segs {
     pub list: Vec<Seg>,
     /// Place à partir de laquelle plus rien n'est daté : trop de tronçons ou de pertes.
     pub capped: Option<u64>,
@@ -42,7 +42,7 @@ pub(super) struct Segs {
 
 impl Segs {
     /// Rang du tronçon de `place`, cherché en avant depuis `from`.
-    pub(super) fn find(&self, from: usize, place: u64) -> usize {
+    pub(crate) fn find(&self, from: usize, place: u64) -> usize {
         let mut i = from;
         while self.list.get(i + 1).is_some_and(|s| s.first <= place) {
             i += 1;
@@ -53,7 +53,7 @@ impl Segs {
 
 /// Ce que l'itérateur de PCR dit à côté des points.
 #[derive(Default)]
-pub(super) struct Notes {
+pub(crate) struct Notes {
     /// Arrêt ou erreur de lecture : l'itérateur a fini trop tôt.
     pub stop: RefCell<Option<Stop>>,
     /// Paquet et octet de chaque PCR qui ouvre une base de temps.
@@ -65,7 +65,7 @@ pub(super) struct Notes {
 }
 
 /// PCR du programme d'une vidéo, dans l'ordre du flux.
-pub(super) struct Pcrs<'a> {
+pub(crate) struct Pcrs<'a> {
     index: &'a TsIndex,
     /// (PID, premier et dernier octets où il est celui du programme), le prochain en dernier.
     spans: Vec<(u16, u64, u64)>,
@@ -83,7 +83,7 @@ pub(super) struct Pcrs<'a> {
 }
 
 impl<'a> Pcrs<'a> {
-    pub(super) fn new(
+    pub(crate) fn new(
         index: &'a TsIndex,
         video: u16,
         losses: &'a [(u64, u64)],
@@ -115,7 +115,7 @@ impl<'a> Pcrs<'a> {
     }
 
     /// Seulement ceux qui commencent à l'octet `offset` ou plus loin.
-    pub(super) fn from(mut self, offset: u64) -> Pcrs<'a> {
+    pub(crate) fn from(mut self, offset: u64) -> Pcrs<'a> {
         self.spans.retain(|s| s.2 >= offset);
         for span in &mut self.spans {
             span.1 = span.1.max(offset);
@@ -195,14 +195,14 @@ impl Iterator for Pcrs<'_> {
 }
 
 /// Pertes rangées pour [`Pcrs`].
-pub(super) fn reaches(losses: &[Loss]) -> Vec<(u64, u64)> {
+pub(crate) fn reaches(losses: &[Loss]) -> Vec<(u64, u64)> {
     let mut out: Vec<_> = losses.iter().map(|l| (l.before, l.packet)).collect();
     out.sort_unstable();
     out
 }
 
 /// Tous les tronçons : ruptures `breaks` (triées par place) et bases de temps des PCR, lus une fois.
-pub(super) fn segments(pcrs: Pcrs<'_>, breaks: &[Break]) -> Result<Segs, Stop> {
+pub(crate) fn segments(pcrs: Pcrs<'_>, breaks: &[Break]) -> Result<Segs, Stop> {
     let notes = pcrs.notes;
     let given: Vec<_> = breaks.iter().map(|b| (b.0, b.2)).collect();
     let found = ArrivalMap::new(pcrs, &given).finish();

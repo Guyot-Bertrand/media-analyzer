@@ -35,7 +35,7 @@ const MAX_LOSSES: usize = 65_536;
 const PICTURE: i64 = TICKS / 25;
 
 /// Ce qu'il faut pour analyser une vidéo.
-pub(super) struct Job<'a> {
+pub(crate) struct Job<'a> {
     pub store: &'a Arc<Store>,
     pub run: RunId,
     pub reporter: &'a RunReporter,
@@ -50,17 +50,17 @@ pub(super) struct Job<'a> {
 
 /// Pertes d'un TS.
 #[derive(Default)]
-pub(super) struct Losses {
+pub(crate) struct Losses {
     pub reaches: Vec<(u64, u64)>,
     /// 1er paquet d'après chaque perte qui a pu toucher la vidéo.
-    video: Vec<u64>,
+    pub video: Vec<u64>,
     pub breaks: Vec<Break>,
     /// Place à partir de laquelle l'index n'en a plus noté.
     unknown_from: Option<u64>,
 }
 
 impl Losses {
-    pub(super) fn of(index: &TsIndex, pid: u16) -> Losses {
+    pub(crate) fn of(index: &TsIndex, pid: u16) -> Losses {
         let all = index.losses();
         let on_video = all.iter().filter(|l| l.pid.is_none_or(|p| p == pid));
         let mut video: Vec<_> = on_video.map(|l| l.packet).collect();
@@ -84,28 +84,28 @@ impl Losses {
 
 /// Place d'une image parmi les ruptures connues.
 #[derive(Debug, Clone, Copy)]
-struct Step {
-    seg: usize,
+pub(crate) struct Step {
+    pub seg: usize,
     /// Première image de son tronçon.
-    entered: bool,
-    cut: Cut,
+    pub entered: bool,
+    pub cut: Cut,
     /// L'image entière ne se juge pas.
-    unjudged: Option<UnjudgedWhy>,
+    pub unjudged: Option<UnjudgedWhy>,
     /// Première image d'une nouvelle base de temps annoncée.
     announced: bool,
 }
 
 /// Premier point d'accès, et ce que valent les images d'avant.
 #[derive(Debug, Clone, Copy)]
-struct Access {
+pub(crate) struct Access {
     /// 0 sans aucun point d'accès.
-    idx: u32,
-    none: bool,
-    before: UnjudgedWhy,
+    pub idx: u32,
+    pub none: bool,
+    pub before: UnjudgedWhy,
 }
 
 /// Suit les ruptures, image par image.
-struct Cutter<'a> {
+pub(crate) struct Cutter<'a> {
     pictures: Pictures<'a>,
     segs: &'a Segs,
     /// Pertes de la vidéo, à venir.
@@ -130,6 +130,14 @@ impl<'a> Cutter<'a> {
         }
     }
 
+    /// Reprend après l'image `prev`, du tronçon `segment`.
+    pub(crate) fn resume(&mut self, prev: Pic, segment: u32) {
+        self.seg = segment as usize;
+        let passed = self.lost.partition_point(|&l| l <= prev.place);
+        self.lost = &self.lost[passed..];
+        self.prev = Some(prev);
+    }
+
     /// Des images manquent peut-être à l'index entre celles de début `from` et `to`.
     fn dropped(&self, from: u64, to: u64) -> bool {
         match self.pictures {
@@ -139,13 +147,13 @@ impl<'a> Cutter<'a> {
     }
 
     /// Une seule question pour tout un bloc, le plus souvent.
-    fn block(&mut self, pics: &[Pic]) {
+    pub(crate) fn block(&mut self, pics: &[Pic]) {
         let from = self.prev.or(pics.first().copied()).map(|p| p.offset);
         let to = pics.last().map(|p| p.offset);
         self.dropped = from.zip(to).is_some_and(|(a, b)| self.dropped(a, b));
     }
 
-    fn step(&mut self, p: &Pic) -> Step {
+    pub(crate) fn step(&mut self, p: &Pic) -> Step {
         let before = self.seg;
         self.seg = self.segs.find(before, p.place);
         let crossed = &self.segs.list[before + 1..=self.seg];
@@ -204,7 +212,7 @@ impl<'a> Cutter<'a> {
 }
 
 /// Résultat du premier parcours.
-struct Survey {
+pub(crate) struct Survey {
     /// Ruptures que ni les PCR ni les pertes ne disent.
     breaks: Vec<Break>,
     /// (place de sa 1re image, son PTS, période, plus petit PTS commun) de chaque tronçon.
@@ -232,48 +240,160 @@ struct Timed {
 }
 
 /// Blocs d'images.
-fn blocks(count: u32) -> impl Iterator<Item = std::ops::Range<u32>> {
+pub(crate) fn blocks(count: u32) -> impl Iterator<Item = std::ops::Range<u32>> {
     (0..count)
         .step_by(PAGE as usize)
         .map(move |from| from..count.min(from.saturating_add(PAGE)))
 }
 
-impl Job<'_> {
-    pub(super) fn analyse(&self) -> Result<(), Stop> {
-        let first = self.pictures.first_access(self.stopped)?;
+/// Ce qui situe les images d'une vidéo : pertes, tronçons, premier point d'accès, cadences. Le timing et les
+/// buffers en partent tous les deux : une image est au même endroit de l'axe.
+pub(crate) struct Ground {
+    pub losses: Losses,
+    pub segs: Segs,
+    pub access: Access,
+    pub declared: Declared,
+    pub references: References,
+    survey: Survey,
+    /// Paquet du premier PCR.
+    first_pcr: Option<u64>,
+    /// Ruptures données à [`ArrivalMap`].
+    breaks: Vec<(u64, BreakCause)>,
+}
+
+impl Ground {
+    /// `threshold_ms` : seuil des écarts, 0 pour aucun.
+    pub(crate) fn lay(
+        pictures: Pictures<'_>,
+        threshold_ms: u32,
+        stopped: Stopped<'_>,
+    ) -> Result<Ground, Stop> {
+        let on = Surveyor {
+            pictures,
+            threshold_ms,
+            stopped,
+        };
+        let first = pictures.first_access(stopped)?;
         let mut access = Access {
             idx: first.unwrap_or(0),
-            none: first.is_none() && self.pictures.count() > 0,
+            none: first.is_none() && pictures.count() > 0,
             before: UnjudgedWhy::BeforeAccess,
         };
-        let losses = match self.pictures {
+        let losses = match pictures {
             Pictures::Ts { index, pid } => Losses::of(index, pid),
             Pictures::Bmff { .. } => Losses::default(),
         };
-        let first_pcr = clock::Notes::default();
-        let segs = self.segments(&losses, &[], &first_pcr)?;
-        let survey = self.survey(&segs, &losses, access, first_pcr.first.get())?;
+        let notes = clock::Notes::default();
+        let segs = on.segments(&losses, &[], &notes)?;
+        let first_pcr = notes.first.get();
+        let survey = on.survey(&segs, &losses, access, first_pcr)?;
         let segs = if survey.breaks.is_empty() {
             segs
         } else {
-            self.segments(&losses, &survey.breaks, &clock::Notes::default())?
+            on.segments(&losses, &survey.breaks, &clock::Notes::default())?
         };
         let segs = based(segs, &survey.starts);
         if survey.access_at > MAX_ACCESS_WAIT {
             access.before = UnjudgedWhy::AccessLate;
         }
-        self.judge(&segs, &losses, access, &survey, first_pcr.first.get())
+        let declared = Declared::read(&pictures, stopped)?;
+        let firsts = survey.starts.iter().map(|s| s.0);
+        let found = firsts.zip(survey.rates.iter().copied());
+        let references = References::new(&segs, found, &declared);
+        Ok(Ground {
+            breaks: segs
+                .list
+                .iter()
+                .skip(1)
+                .map(|s| (s.first, s.cause))
+                .collect(),
+            losses,
+            segs,
+            access,
+            declared,
+            references,
+            survey,
+            first_pcr,
+        })
     }
 
-    fn pcrs<'s>(&'s self, losses: &'s Losses, notes: &'s clock::Notes) -> Option<Pcrs<'s>> {
-        match self.pictures {
-            Pictures::Ts { index, pid } => {
-                Some(Pcrs::new(index, pid, &losses.reaches, self.stopped, notes))
-            }
-            Pictures::Bmff { .. } => None,
+    /// Instants d'arrivée, d'après les PCR à partir de l'octet `from` ; `None` hors d'un TS.
+    pub(crate) fn arrivals<'a>(
+        &'a self,
+        pictures: Pictures<'a>,
+        from: u64,
+        stopped: Stopped<'a>,
+        notes: &'a clock::Notes,
+    ) -> Option<ArrivalMap<Pcrs<'a>>> {
+        let pcrs = pcrs(pictures, &self.losses, stopped, notes)?;
+        Some(ArrivalMap::new(pcrs.from(from), &self.breaks))
+    }
+
+    /// Instants d'arrivée et marges, comme [`Ground::arrivals`].
+    pub(crate) fn dates<'a>(
+        &'a self,
+        pictures: Pictures<'a>,
+        from: u64,
+        stopped: Stopped<'a>,
+        notes: &'a clock::Notes,
+    ) -> Dates<'a> {
+        Dates {
+            map: self.arrivals(pictures, from, stopped, notes),
+            segs: &self.segs,
+            first_pcr: self.first_pcr,
+            dts_at_pcr: self.survey.dts_at_pcr,
         }
     }
 
+    pub(crate) fn cutter<'a>(&'a self, pictures: Pictures<'a>) -> Cutter<'a> {
+        Cutter::new(pictures, &self.segs, &self.losses.video, self.access)
+    }
+
+    /// Axe repris à l'état `s`.
+    pub(crate) fn axis_from(&self, s: AxisState) -> Axis<'_> {
+        let mut axis = self.axis();
+        axis.clock = Clock {
+            last: s.last,
+            origin: s.origin,
+        };
+        axis.rows.push(CurveSegmentRow {
+            segment: s.segment,
+            start: AxisTime(0),
+            end: AxisTime(0),
+            cause: String::new(),
+            first_idx: 0,
+            cadence: None,
+        });
+        axis
+    }
+
+    pub(crate) fn axis(&self) -> Axis<'_> {
+        let main = self.references.main;
+        let picture = main.map_or(PICTURE, |(rate, _)| to_ticks(2, field(rate)).max(1));
+        Axis::new(picture, &self.references)
+    }
+}
+
+fn pcrs<'a>(
+    pictures: Pictures<'a>,
+    losses: &'a Losses,
+    stopped: Stopped<'a>,
+    notes: &'a clock::Notes,
+) -> Option<Pcrs<'a>> {
+    match pictures {
+        Pictures::Ts { index, pid } => Some(Pcrs::new(index, pid, &losses.reaches, stopped, notes)),
+        Pictures::Bmff { .. } => None,
+    }
+}
+
+/// Premier parcours.
+struct Surveyor<'a> {
+    pictures: Pictures<'a>,
+    threshold_ms: u32,
+    stopped: Stopped<'a>,
+}
+
+impl Surveyor<'_> {
     fn segments(
         &self,
         losses: &Losses,
@@ -284,7 +404,7 @@ impl Job<'_> {
         let mut breaks = [&losses.breaks[..], found].concat();
         breaks.sort_by_key(|b| b.0);
         breaks.dedup_by_key(|b| b.0);
-        let mut segs = if let Some(pcrs) = self.pcrs(losses, notes) {
+        let mut segs = if let Some(pcrs) = pcrs(self.pictures, losses, self.stopped, notes) {
             clock::segments(pcrs, &breaks)?
         } else {
             let first = (0, 0, BreakCause::Start);
@@ -326,7 +446,7 @@ impl Job<'_> {
             starts: Vec::new(),
             rates: Vec::new(),
             meter: Meter::default(),
-            threshold: i64::from(self.options.threshold_ms) * (TICKS / 1_000),
+            threshold: i64::from(self.threshold_ms) * (TICKS / 1_000),
             dts_at_pcr: None,
             access_at: 0,
         };
@@ -391,6 +511,13 @@ impl Job<'_> {
         out.close();
         Ok(out)
     }
+}
+
+impl Job<'_> {
+    pub(crate) fn analyse(&self) -> Result<(), Stop> {
+        let ground = Ground::lay(self.pictures, self.options.threshold_ms, self.stopped)?;
+        self.judge(&ground)
+    }
 
     /// Piste audio à comparer, ses trames, et ce qu'elles taisent.
     fn frames<'s>(&'s self, segs: &'s Segs, notes: &'s audio::Notes) -> Option<audio::Frames<'s>> {
@@ -410,18 +537,14 @@ impl Job<'_> {
         clippy::too_many_lines,
         reason = "une seule boucle, et ce qu'elle partage"
     )]
-    fn judge(
-        &self,
-        segs: &Segs,
-        losses: &Losses,
-        access: Access,
-        survey: &Survey,
-        first_pcr: Option<u64>,
-    ) -> Result<(), Stop> {
-        let declared = Declared::read(&self.pictures, self.stopped)?;
-        let firsts = survey.starts.iter().map(|s| s.0);
-        let found = firsts.zip(survey.rates.iter().copied());
-        let references = References::new(segs, found, &declared);
+    fn judge(&self, ground: &Ground) -> Result<(), Stop> {
+        let Ground {
+            segs,
+            access,
+            declared,
+            references,
+            ..
+        } = ground;
         let audio_notes = audio::Notes::default();
         let av = references.absent.map_or_else(
             || {
@@ -440,7 +563,7 @@ impl Job<'_> {
         });
         let mut gaps = Gaps {
             segs,
-            references: &references,
+            references,
             cadence: None,
             last: None,
             level: 0,
@@ -451,18 +574,9 @@ impl Job<'_> {
             av_stats: Figures::default(),
         };
         let clock_notes = clock::Notes::default();
-        let breaks: Vec<_> = segs.list[1..].iter().map(|s| (s.first, s.cause)).collect();
-        let mut dates = Dates {
-            map: self
-                .pcrs(losses, &clock_notes)
-                .map(|pcrs| ArrivalMap::new(pcrs, &breaks)),
-            segs,
-            first_pcr,
-            dts_at_pcr: survey.dts_at_pcr,
-        };
+        let mut dates = ground.dates(self.pictures, 0, self.stopped, &clock_notes);
         let main = references.main;
-        let picture = main.map_or(PICTURE, |(rate, _)| to_ticks(2, field(rate)).max(1));
-        let mut axis = Axis::new(picture, &references);
+        let mut axis = ground.axis();
         let mut out = Output {
             job: self,
             rules: TimingRules::new(self.options.threshold_ms, main.map(|r| r.0))
@@ -476,7 +590,7 @@ impl Job<'_> {
             waiting: BTreeMap::new(),
         };
         let mut reader = Reader::new(self.pictures);
-        let mut cutter = Cutter::new(self.pictures, segs, &losses.video, access);
+        let mut cutter = ground.cutter(self.pictures);
         let mut order = Order::new();
         let mut placed = Vec::new();
         let mut first_access = None;
@@ -497,7 +611,7 @@ impl Job<'_> {
                 let (value, reading) = dates.margin(p, step.seg);
                 let doubt = p.doubt();
                 let row = Row {
-                    au: self.times(p, &step, at, reading, &declared),
+                    au: self.times(p, &step, at, reading, declared),
                     margin: value,
                     cadence: None,
                     av: None,
@@ -704,8 +818,21 @@ impl Clock {
     }
 }
 
+/// Ce qui place les images suivantes sur l'axe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct AxisState {
+    pub segment: u32,
+    pub last: Option<i64>,
+    pub origin: Option<(i64, i64)>,
+}
+ma_buffer::wire::wire!(AxisState {
+    segment,
+    last,
+    origin
+});
+
 /// Axe commun : [`Clock`], et ses tronçons.
-struct Axis<'a> {
+pub(crate) struct Axis<'a> {
     references: &'a References,
     picture: i64,
     clock: Clock,
@@ -722,7 +849,7 @@ impl<'a> Axis<'a> {
         }
     }
 
-    fn place(&mut self, p: &Pic, step: &Step, segs: &Segs) -> AxisTime {
+    pub(crate) fn place(&mut self, p: &Pic, step: &Step, segs: &Segs) -> AxisTime {
         let next = self.clock.next(self.picture);
         let new = self
             .rows
@@ -744,7 +871,22 @@ impl<'a> Axis<'a> {
         AxisTime(self.clock.place(p, new, self.picture))
     }
 
-    fn finish(mut self) -> Vec<CurveSegmentRow> {
+    /// Instant de l'axe − instant de décodage, dans le tronçon en cours.
+    pub(crate) fn shift(&self) -> Option<i64> {
+        self.clock
+            .origin
+            .map(|(axis, from)| axis.saturating_sub(from))
+    }
+
+    pub(crate) fn state(&self) -> AxisState {
+        AxisState {
+            segment: self.rows.last().map_or(0, |r| r.segment),
+            last: self.clock.last,
+            origin: self.clock.origin,
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> Vec<CurveSegmentRow> {
         if let Some(row) = self.rows.last_mut() {
             row.end = AxisTime(self.clock.next(self.picture));
         }
@@ -753,7 +895,7 @@ impl<'a> Axis<'a> {
 }
 
 /// Instants d'arrivée, et marge de chaque image.
-pub(super) struct Dates<'a> {
+pub(crate) struct Dates<'a> {
     pub map: Option<ArrivalMap<Pcrs<'a>>>,
     pub segs: &'a Segs,
     pub first_pcr: Option<u64>,
@@ -762,7 +904,7 @@ pub(super) struct Dates<'a> {
 
 impl Dates<'_> {
     /// Marge à montrer, et ce qu'on peut en juger.
-    pub(super) fn margin(&mut self, p: &Pic, seg: usize) -> (Option<i64>, Reading) {
+    pub(crate) fn margin(&mut self, p: &Pic, seg: usize) -> (Option<i64>, Reading) {
         let (Some(map), Some(End { packet, first_byte })) = (&mut self.map, p.end) else {
             return (None, Reading::NotApplicable);
         };
@@ -822,10 +964,10 @@ impl Dates<'_> {
 }
 
 /// Instant d'un octet ([`ArrivalMap::arrival`]).
-pub(super) type Instant = Option<(u32, i64, Certainty)>;
+pub(crate) type Instant = Option<(u32, i64, Certainty)>;
 
 /// Instants d'arrivée de l'octet `first_byte` et du dernier du paquet, et pourquoi ils ne se jugent pas.
-pub(super) fn arrivals<I: Iterator<Item = PcrPoint>>(
+pub(crate) fn arrivals<I: Iterator<Item = PcrPoint>>(
     map: &mut ArrivalMap<I>,
     packet: u64,
     first_byte: u16,
@@ -1179,6 +1321,7 @@ impl Output<'_> {
             timing: Some(timing),
             rules: rules.filter(|r| r.judged || r.episodes > 0).collect(),
             unjudged: unjudged.collect(),
+            ..CurveBatch::default()
         };
         job.store.put_curves(job.run, batch)?;
         let mut sink = job.store.message_sink_in(job.run);

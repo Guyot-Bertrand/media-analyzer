@@ -32,6 +32,7 @@
 //! - Les erreurs d'indexation sont celles de `ma-ts` ([`IndexError`], réexportée).
 
 pub mod bmff;
+mod buffers;
 mod check;
 mod conform;
 mod es_file;
@@ -57,6 +58,7 @@ pub use bmff::{
     MAX_SEARCH_HITS, MAX_TIMELINE_BLOCKS, MapBlock, ROWS_BATCH, SEARCH_PAGE, SearchPage,
     TimelineAggregate, TimelineBlock, TimelineData,
 };
+pub use buffers::{BuffersAnalysis, FineCurves, MAX_FINE, PictureMark};
 pub use check::{CheckError, CheckOptions, CheckState, CheckStatus, SyntaxAnalysis};
 pub use conform::Gap;
 pub use es_file::{ES_PTS_STEP, ES_RECORD_BYTES, ES_TRACK, EsAuInfo, EsAuSource, EsFile, EsIndex};

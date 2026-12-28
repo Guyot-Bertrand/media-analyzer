@@ -15,7 +15,7 @@ const BEND: (i64, i64) = (TICKS / 1_000, TICKS / 100);
 const SAME: u64 = TICKS.unsigned_abs() / 1_000;
 
 /// Durée d'une trame à `rate` images par seconde.
-pub(super) fn field(rate: Rational) -> Rational {
+pub(crate) fn field(rate: Rational) -> Rational {
     Rational {
         num: rate.den,
         den: rate.num.saturating_mul(2),
@@ -31,7 +31,7 @@ type Step = (u64, i64);
 /// Deux de suite en sont un. Ce qui reste doit suivre une droite, et donne la référence : une moyenne qui
 /// compterait les trous ne serait celle d'aucune image.
 #[derive(Debug, Default)]
-pub(super) struct Meter {
+pub(crate) struct Meter {
     mean: MeanRate,
     /// Dernière image sûre, et trames affichées depuis ; `None` : une durée est inconnue.
     last: Option<(i64, Option<u64>)>,
@@ -55,7 +55,7 @@ pub(super) struct Meter {
 
 impl Meter {
     /// Image sûre, en ordre de présentation.
-    pub(super) fn push(&mut self, pts: i64, shown: u8, time_base: Rational) {
+    pub(crate) fn push(&mut self, pts: i64, shown: u8, time_base: Rational) {
         self.mean.push(pts, shown, time_base);
         let t = to_ticks(pts, time_base);
         let fields = (shown > 0).then_some(u64::from(shown));
@@ -66,7 +66,7 @@ impl Meter {
     }
 
     /// Image présente, mais dont le PTS n'est pas sûr : seule sa durée compte.
-    pub(super) fn pass(&mut self, shown: u8) {
+    pub(crate) fn pass(&mut self, shown: u8) {
         self.left = true;
         self.unknown |= shown == 0;
         self.mean.pass(shown);
@@ -78,13 +78,13 @@ impl Meter {
     }
 
     /// Image hors de toute suite.
-    pub(super) fn leave(&mut self) {
+    pub(crate) fn leave(&mut self) {
         self.left = true;
         self.restart();
     }
 
     /// Nouvelle suite.
-    pub(super) fn restart(&mut self) {
+    pub(crate) fn restart(&mut self) {
         self.mean.restart();
         self.last = None;
         self.held = None;
@@ -161,7 +161,7 @@ impl Meter {
     }
 
     /// `threshold` : seuil des écarts, en ticks.
-    pub(super) fn finish(mut self, threshold: i64) -> Found {
+    pub(crate) fn finish(mut self, threshold: i64) -> Found {
         self.settle();
         let beyond = if threshold > 0 {
             (threshold / 4).clamp(BEND.0, BEND.1)
@@ -192,7 +192,7 @@ impl Meter {
 
 /// Cadence mesurée d'un tronçon.
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct Found {
+pub(crate) struct Found {
     mean: Option<Rational>,
     sum: Step,
     variable: bool,
@@ -200,11 +200,11 @@ pub(super) struct Found {
 }
 
 /// Référence d'un tronçon. `Err(None)` : aucune image assez sûre pour en donner une.
-pub(super) type Reference = Result<(Rational, CadenceSource), Option<NotApplicable>>;
+pub(crate) type Reference = Result<(Rational, CadenceSource), Option<NotApplicable>>;
 
 /// Références de tous les tronçons.
 #[derive(Debug)]
-pub(super) struct References {
+pub(crate) struct References {
     list: Vec<Reference>,
     /// Celle du plus long tronçon qui en a une.
     pub main: Option<(Rational, CadenceSource)>,
@@ -214,7 +214,7 @@ pub(super) struct References {
 
 impl References {
     /// `found` : place de la 1re image d'un tronçon, et ce qu'il a donné, par place croissante.
-    pub(super) fn new(
+    pub(crate) fn new(
         segs: &Segs,
         found: impl Iterator<Item = (u64, Found)>,
         declared: &Declared,
@@ -265,7 +265,7 @@ impl References {
         References { list, main, absent }
     }
 
-    pub(super) fn of(&self, segment: usize) -> Reference {
+    pub(crate) fn of(&self, segment: usize) -> Reference {
         self.list
             .get(segment)
             .copied()
@@ -273,7 +273,7 @@ impl References {
     }
 
     /// Origine à donner à l'écart audio/vidéo : mesurée si elle l'est partout.
-    pub(super) fn source(&self) -> CadenceSource {
+    pub(crate) fn source(&self) -> CadenceSource {
         let measured = |r: &Reference| matches!(r, Ok((_, CadenceSource::Measured)));
         let better = |r: &Reference| r.is_ok() && !measured(r);
         if self.list.iter().any(measured) && !self.list.iter().any(better) {

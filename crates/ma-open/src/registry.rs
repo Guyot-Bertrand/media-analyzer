@@ -22,6 +22,7 @@ use ma_tr101290::{AnalysisOptions, AnalyzeError, Launch, TrConfigError, Transpor
 use ma_ts::{PacketFormat, TsStructure, detect_format};
 
 use crate::bmff::{BmffKind, BmffReader, InitMismatch, check_init, fragment_tracks};
+use crate::buffers::BuffersAnalysis;
 use crate::check::{SyntaxAnalysis, copy_io, copy_store};
 use crate::messages::{
     MP4_INIT_INCOMPATIBLE, OPEN_ABANDONED, OPEN_ACCESS_DENIED, OPEN_ANALYSIS_SETTINGS, OPEN_EMPTY,
@@ -939,6 +940,11 @@ pub trait MediaFile: Send + Sync {
     fn syntax_analysis(&self) -> Option<Arc<SyntaxAnalysis>> {
         None
     }
+    /// Analyse des buffers de chaque vidéo du média ; `None` pour un format qui ne la connaît pas.
+    fn buffers_analysis(&self) -> Option<Arc<BuffersAnalysis>> {
+        None
+    }
+
     /// Analyse de timing de chaque vidéo du média, d'après son index ; `None` pour un format qui ne la
     /// fait pas.
     fn timing_analysis(&self) -> Option<Arc<TimingAnalysis>> {

@@ -142,6 +142,7 @@ use super::reader::{BmffKind, BmffReader};
 use super::report::{TrackNames, to_message};
 use super::source::BmffAuSource;
 use super::tracks::{EventTrack, Follower, OtherPlan, classify};
+use crate::buffers::BuffersAnalysis;
 use crate::check::SyntaxAnalysis;
 use crate::es_file::{Direct, PANICKED, Sinks, Worker, read_full};
 use crate::messages::{
@@ -3671,6 +3672,7 @@ pub struct BmffMedia {
     /// Contrôle de syntaxe et de conformité à la demande.
     syntax: Arc<SyntaxAnalysis>,
     timing: Arc<TimingAnalysis>,
+    buffers: Arc<BuffersAnalysis>,
     /// Segments et décomptes des pistes lus par l'alignement.
     facts: ma_align::FactsCache,
     fragments: Arc<FragmentList>,
@@ -3848,6 +3850,7 @@ impl BmffMedia {
             closed: AtomicBool::new(false),
             background,
             timing: Arc::new(syntax.timing()),
+            buffers: Arc::new(syntax.buffers()),
             syntax,
             facts: ma_align::FactsCache::default(),
             fragments,
@@ -4058,6 +4061,7 @@ impl MediaFile for BmffMedia {
         // Avant la suppression de la base : le fil du contrôle s'arrête à l'entrée suivante.
         self.syntax.stop();
         self.timing.stop();
+        self.buffers.stop();
         self.index.store().discard();
     }
 
@@ -4129,6 +4133,10 @@ impl MediaFile for BmffMedia {
     fn syntax_analysis(&self) -> Option<Arc<SyntaxAnalysis>> {
         let empty = self.index.pass_ended() && self.index.videos().is_empty();
         (!empty).then(|| Arc::clone(&self.syntax))
+    }
+
+    fn buffers_analysis(&self) -> Option<Arc<BuffersAnalysis>> {
+        Some(Arc::clone(&self.buffers))
     }
 
     fn timing_analysis(&self) -> Option<Arc<TimingAnalysis>> {

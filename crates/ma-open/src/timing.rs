@@ -15,12 +15,12 @@
 //! des points montrés, sans pente.
 
 mod audio;
-mod clock;
-mod order;
+pub(crate) mod clock;
+pub(crate) mod order;
 mod picture;
-mod pictures;
+pub(crate) mod pictures;
 mod rate;
-mod walk;
+pub(crate) mod walk;
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -43,7 +43,7 @@ use pictures::Pictures;
 use walk::Job;
 
 /// Lignes de taille fixe lues d'un coup (jamais des jeux de paramètres) : l'arrêt est consulté entre deux lectures.
-const PAGE: u32 = 4_096;
+pub(crate) const PAGE: u32 = 4_096;
 /// Avertissement de l'index sur une image sans PTS : une règle d'horodatage qui dit la même chose de la même
 /// image le remplace, et le PTS manquant n'est annoncé qu'une fois.
 const NO_PTS: &str = "ts-au-no-pts";
@@ -54,7 +54,7 @@ const WAIT_SLICE: Duration = Duration::from_millis(100);
 const CHECK_SLICE: Duration = Duration::from_millis(20);
 
 /// `Err` : il faut s'arrêter.
-type Stopped<'a> = &'a dyn Fn() -> Result<(), Stop>;
+pub(crate) type Stopped<'a> = &'a dyn Fn() -> Result<(), Stop>;
 
 /// Règles d'une analyse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

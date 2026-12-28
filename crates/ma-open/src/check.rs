@@ -49,6 +49,7 @@ use ma_tr101290::Launch;
 use ma_ts::{BytePos, EsMap, MAX_AU_BYTES, SyntaxEvents, TsSources, VideoIndex};
 
 use crate::bmff::{BmffAuSource, BmffFile, BmffSample, START_CODE, SampleMap};
+use crate::buffers::BuffersAnalysis;
 use crate::conform::{
     self, Carrier, Conform, Gap, Origin, Place, Read, Sets, Skipped, Unreachable,
 };
@@ -407,7 +408,7 @@ impl Target {
     }
 
     /// Lecteur d'une passe, arrêté par `stop` : ses segments perdus ne valent que pour elle.
-    fn pass_reader(&self, stop: &Arc<AtomicBool>) -> PassReader {
+    pub(crate) fn pass_reader(&self, stop: &Arc<AtomicBool>) -> PassReader {
         let (reader, table) = match self {
             Target::Ts { reader, table, .. } | Target::Bmff { reader, table, .. } => {
                 (reader, table.clone())
@@ -756,7 +757,7 @@ impl Target {
     ///
     /// Une nouvelle période (discontinuité déclarée, `Period`, init) n'est pas une perte ; mais une
     /// image qui n'y est pas un point d'accès se réfère à d'autres, qui manquent.
-    fn junction(
+    pub(crate) fn junction(
         file: &BmffFile,
         reader: &PassReader,
         (track, i): (u32, u32),
@@ -936,7 +937,7 @@ fn feed_es(
     })
 }
 
-fn missing(track: u32, decode_idx: u32) -> Stop {
+pub(crate) fn missing(track: u32, decode_idx: u32) -> Stop {
     Stop::Failed(CheckError::MissingEntry { track, decode_idx })
 }
 
@@ -1321,6 +1322,11 @@ impl SyntaxAnalysis {
         reader: Arc<dyn ReadAt>,
     ) -> SyntaxAnalysis {
         SyntaxAnalysis::new(launch, Target::Es { source, reader })
+    }
+
+    /// Analyse des buffers du même fichier.
+    pub(crate) fn buffers(&self) -> BuffersAnalysis {
+        BuffersAnalysis::new(self.target.clone())
     }
 
     /// Analyse de timing du même fichier.

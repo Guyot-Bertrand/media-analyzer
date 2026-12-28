@@ -87,7 +87,7 @@ impl PassReader {
     }
 
     /// Jeton d'annulation de la passe.
-    pub fn stop(&self) -> &AtomicBool {
+    pub fn stop(&self) -> &Arc<AtomicBool> {
         &self.stop
     }
 
