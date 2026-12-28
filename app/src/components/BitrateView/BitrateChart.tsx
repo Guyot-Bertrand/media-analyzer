@@ -9,46 +9,12 @@ import { useEffect, useRef, useState, type JSX } from "react";
 import type uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import { TransportFailure } from "../../api/errors";
+import { loadPlot, useThemeTokens } from "../../plot/uplot";
 import { ViewError } from "../EmptyState/EmptyState";
-
-/**
- * `uplot`, chargé à la première vue du graphe : le module lit `matchMedia` dès son import, et
- * n'a rien à faire dans le reste de l'interface.
- */
-let loading: Promise<typeof uPlot> | null = null;
-function loadPlot(): Promise<typeof uPlot> {
-  loading ??= import("uplot").then(
-    (m) => m.default,
-    (e: unknown) => {
-      // Chargement en échec : le suivant (« Réessayer ») retente l'import.
-      loading = null;
-      throw e;
-    },
-  );
-  return loading;
-}
 
 /** Variables du thème lues pour le canevas. */
 const TOKENS = ["--series-1", "--series-2", "--series-3", "--series-4", "--series-5", "--series-6", "--text", "--text-3", "--line"] as const;
 type Token = (typeof TOKENS)[number];
-
-function readTokens(): Record<Token, string> {
-  const style = getComputedStyle(document.documentElement);
-  const out = {} as Record<Token, string>;
-  for (const name of TOKENS) out[name] = style.getPropertyValue(name).trim();
-  return out;
-}
-
-/** Couleurs du thème courant, relues à chaque changement de `data-theme`. */
-export function useThemeColors(): Record<Token, string> {
-  const [colors, setColors] = useState(readTokens);
-  useEffect(() => {
-    const obs = new MutationObserver(() => setColors(readTokens()));
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style", "class"] });
-    return () => obs.disconnect();
-  }, []);
-  return colors;
-}
 
 export interface ChartSeries {
   /** Libellé de la série (PID). */
@@ -97,7 +63,7 @@ export function BitrateChart(p: ChartProps): JSX.Element {
   // Chargement de `uplot` en échec (dit avec « Réessayer », qui le retente : `tries`).
   const [failed, setFailed] = useState<TransportFailure | null>(null);
   const [tries, setTries] = useState(0);
-  const colors = useThemeColors();
+  const colors = useThemeTokens(TOKENS);
   // Rappels et données de la vue tenus à jour sans recréer le graphe (avant les effets qui les lisent).
   const latest = useRef(p);
   useEffect(() => {
