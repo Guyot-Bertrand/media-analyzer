@@ -28,7 +28,8 @@ type Step = (u64, i64);
 /// Mesure la cadence d'un tronçon, et si elle est constante. Mémoire bornée.
 ///
 /// Un pas irrégulier isolé (image absente) n'est pas un changement de cadence : il est laissé de côté.
-/// Deux de suite en sont un. Ce qui reste doit suivre une droite.
+/// Deux de suite en sont un. Ce qui reste doit suivre une droite, et donne la référence : une moyenne qui
+/// compterait les trous ne serait celle d'aucune image.
 #[derive(Debug, Default)]
 pub(super) struct Meter {
     mean: MeanRate,
@@ -48,6 +49,8 @@ pub(super) struct Meter {
     window: i64,
     /// Des images n'ont pas compté.
     left: bool,
+    /// Des durées affichées manquent : `sum` ne vaut pas pour tout le tronçon.
+    unknown: bool,
 }
 
 impl Meter {
@@ -56,6 +59,7 @@ impl Meter {
         self.mean.push(pts, shown, time_base);
         let t = to_ticks(pts, time_base);
         let fields = (shown > 0).then_some(u64::from(shown));
+        self.unknown |= shown == 0;
         if let Some((before, Some(fields))) = self.last.replace((t, fields)) {
             self.step((fields, t.saturating_sub(before)));
         }
@@ -64,6 +68,7 @@ impl Meter {
     /// Image présente, mais dont le PTS n'est pas sûr : seule sa durée compte.
     pub(super) fn pass(&mut self, shown: u8) {
         self.left = true;
+        self.unknown |= shown == 0;
         self.mean.pass(shown);
         if let Some((_, fields)) = &mut self.last {
             *fields = fields
@@ -169,8 +174,15 @@ impl Meter {
             let on_line = i128::from(ticks) * i128::from(p.0) / i128::from(fields.max(1));
             (i128::from(p.1) - on_line).unsigned_abs() > u128::from(beyond.unsigned_abs())
         };
+        let regular = u64::try_from(ticks)
+            .ok()
+            .filter(|_| !self.unknown)
+            .and_then(|ticks| {
+                let num = fields.saturating_mul(TICKS.unsigned_abs() / 2);
+                Rational::reduced(num, ticks)
+            });
         Found {
-            mean: self.mean.rate(),
+            mean: regular.or_else(|| self.mean.rate()),
             sum: self.sum,
             variable: self.off.saturating_mul(10) > self.total || self.points.iter().any(bent),
             left: self.left,
@@ -310,7 +322,11 @@ mod tests {
     #[test]
     fn isolated_holes_are_not_a_variable_rate() {
         let every = |n: i64| (0..1_000).map(move |i| if i % n == n - 1 { 7_200 } else { 3_600 });
-        assert!(!measure(every(20)).variable);
+        let some = measure(every(20));
+        assert!(!some.variable);
+        let (rate, source) = reference(some, &Declared::default()).unwrap();
+        assert_eq!(rate, Rational { num: 25, den: 1 });
+        assert_eq!(source, CadenceSource::Recognised { ppm: 0 });
         assert!(measure(every(8)).variable);
     }
 

@@ -712,6 +712,76 @@ fn a_missing_picture_is_still_said() {
     assert_eq!(s.episodes[0].first_idx, 700);
 }
 
+/// Horodatages à `fps` images par seconde, sans les images que `skipped` désigne ; `n` : images restantes.
+fn with_holes(n: usize, fps: i64, skipped: impl Fn(i64) -> bool) -> Vec<i64> {
+    let kept = (0..).filter(|&i| !skipped(i)).take(n);
+    kept.map(|i| 90_000 + i * 90_000 / fps).collect()
+}
+
+/// Images absentes sans cadence déclarée (téléphone, capture d'écran) : la cadence est reconnue malgré
+/// elles, chaque marche est dite, et aucune dérive n'est reprochée, ni avant ni après.
+#[covers("TIME.BASE.02", "TIME.AV.01")]
+#[test]
+fn missing_pictures_are_steps_not_a_drift() {
+    // Un tirage fixe : 0,2 % d'images, jamais deux de suite.
+    let drawn = |i: i64| i % 500 == (i / 500) * 197 % 499;
+    let cases = [
+        (30, with_holes(3_480, 30, |i| i < 1_800 && i % 15 == 14)),
+        (25, with_holes(1_500, 25, |i| i == 1_200 || i == 1_201)),
+        (30, with_holes(17_964, 30, drawn)),
+    ];
+    for (fps, pts) in cases {
+        let count = pts.len() as u64;
+        let at = |i: i64| pts[usize::try_from(i).unwrap()];
+        let first = (1..pts.len()).find(|&i| pts[i] - pts[i - 1] > 90_000 / fps * 3 / 2);
+        let seconds = u32::try_from((pts[pts.len() - 1] - 90_000) / 90_000).unwrap();
+        let frames = seconds * 1_000 / 24;
+        let s = seen(&ts(mux(plain(count, None, at)).audio(frames, 0)));
+        let steps = s.faults().iter().all(|&f| f == "tim-cadence-step");
+        assert!(steps && !s.faults().is_empty(), "{fps} {:?}", s.faults());
+        let found = s.episodes[0].first_idx as usize;
+        assert_eq!(Some(found), first, "{fps}");
+        assert_eq!(
+            s.cadence,
+            Some((fps.unsigned_abs(), 1, "recognised".into()))
+        );
+        // Jugé jusqu'au premier trou seulement, et c'est dit.
+        for rule in ["tim-cadence-drift", "tim-av-drift"] {
+            assert!(s.judged(rule), "{fps} {rule}");
+            assert!(s.whys(rule).contains(&"variable-rate"), "{fps} {rule}");
+        }
+        assert!(!s.whys("tim-cadence-step").contains(&"variable-rate"));
+        for curve in [CurveId::Cadence, CurveId::Av] {
+            let stats = s.stats(curve).unwrap();
+            assert!(stats.partial, "{fps} {stats:?}");
+            assert!(stats.max < MS && stats.min > -MS, "{fps} {stats:?}");
+        }
+    }
+}
+
+/// Le même trou caché parmi des images à PTS estimé : la marche ne se juge pas, la dérive non plus.
+#[test]
+fn a_hole_among_estimated_pts_ends_the_drift() {
+    let pts = with_holes(1_500, 25, |i| i == 1_200 || i == 1_201);
+    let mut aus = plain(1_500, None, |i| pts[usize::try_from(i).unwrap()]);
+    aus[1_195].stamps = StampFlags::OWN_PES;
+    let s = seen(&ts(mux(aus)));
+    assert_clean(&s);
+    assert!(s.whys("tim-cadence-drift").contains(&"variable-rate"));
+}
+
+/// Cadence déclarée fixe : les images absentes décalent bien la suite, et c'est un défaut.
+#[test]
+fn missing_pictures_drift_from_a_declared_rate() {
+    let pts = with_holes(1_500, 25, |i| i == 1_200 || i == 1_201);
+    let aus = plain(1_500, Some((25, 1)), |i| pts[usize::try_from(i).unwrap()]);
+    let s = seen(&ts(mux(aus)));
+    let mut faults = s.faults();
+    faults.sort_unstable();
+    assert_eq!(faults, ["tim-cadence-drift", "tim-cadence-step"]);
+    assert!(s.episodes.iter().all(|e| e.first_idx == 1_200));
+}
+
 /// Paquets perdus : l'axe est coupé, rien n'est reproché autour, et la suite se juge.
 #[covers("TIME.BASE.02")]
 #[test]

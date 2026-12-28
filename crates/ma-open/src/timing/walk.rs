@@ -417,6 +417,8 @@ impl Job<'_> {
             references: &references,
             cadence: None,
             last: None,
+            level: 0,
+            shifted: false,
             av: av.ok(),
             audio: &audio_notes,
             cadence_stats: Figures::default(),
@@ -829,6 +831,10 @@ struct Gaps<'a, I> {
     cadence: Option<CadenceGap>,
     /// Écart de l'image d'avant dans sa suite, et pourquoi il ne se juge pas.
     last: Option<(i64, Option<UnjudgedWhy>)>,
+    /// Écart de la dernière image sûre de la suite.
+    level: i64,
+    /// Une marche a décalé la suite, sans cadence déclarée.
+    shifted: bool,
     av: Option<AudioCurve<I>>,
     audio: &'a audio::Notes,
     cadence_stats: Figures,
@@ -868,6 +874,8 @@ impl<I: Iterator<Item = ma_timing::AudioPoint>> Gaps<'_, I> {
         if placed.spot == Spot::Start {
             self.cadence = None;
             self.last = None;
+            self.level = 0;
+            self.shifted = false;
             self.cadence_stats.judged.set_cadence(source);
         }
         let cadence = self.cadence.get_or_insert_with(|| CadenceGap::new(rate));
@@ -881,12 +889,22 @@ impl<I: Iterator<Item = ma_timing::AudioPoint>> Gaps<'_, I> {
             (cadence.deduced() > known).then_some(UnjudgedWhy::UnknownDuration)
         };
         let reading = |v| why.map_or(Reading::Value(v), Reading::Unjudged);
-        row.au.cadence_gap = reading(gap);
         row.au.cadence_step = match self.last.replace((gap, why)) {
             None => Reading::NotApplicable,
             Some((_, Some(before))) => Reading::Unjudged(why.unwrap_or(before)),
             Some((before, None)) => reading(gap.saturating_sub(before)),
         };
+        // Rien ne dit qu'un flux sans cadence déclarée doive rattraper une image absente : la marche est
+        // dite, la suite n'est pas une dérive. Comparé à la dernière image sûre, un trou caché parmi des PTS
+        // estimés compte aussi.
+        if why.is_none() {
+            let step = gap.abs_diff(self.level);
+            self.shifted |= source != CadenceSource::Declared && step >= least_shift(rate);
+            self.level = gap;
+        }
+        let why = why.or(self.shifted.then_some(UnjudgedWhy::VariableRate));
+        let reading = |v| why.map_or(Reading::Value(v), Reading::Unjudged);
+        row.au.cadence_gap = reading(gap);
         // Un écart qui tient à un PTS estimé, ou à l'autre champ, n'est pas celui de l'image.
         let shown = !matches!(why, Some(UnjudgedWhy::NoStamp | UnjudgedWhy::SecondField));
         let why = why.or(row.au.unjudged);
@@ -914,6 +932,14 @@ impl<I: Iterator<Item = ma_timing::AudioPoint>> Gaps<'_, I> {
         }
         row
     }
+}
+
+/// Marche qui décale une suite : une demi-image, comme `tim-cadence-step` et [`Meter`], à un huitième
+/// près. L'un et l'autre la mesurent contre des durées un peu différentes ; aucune marche ne doit passer
+/// entre les deux.
+fn least_shift(rate: Rational) -> u64 {
+    let half = to_ticks(1, field(rate)).unsigned_abs();
+    (half - half / 8).max(1)
 }
 
 /// Chiffres clés d'une courbe : ceux des points jugés, ou à défaut des points montrés.

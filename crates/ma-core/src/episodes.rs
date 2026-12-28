@@ -242,7 +242,8 @@ pub enum UnjudgedWhy {
     SecondField,
     /// Le flux annonce des images de 24 heures, qui ne portent pas de PTS : celle-ci en est peut-être une.
     Picture24h,
-    /// Cadence variable dans ce tronçon, alors que d'autres se jugent.
+    /// Sans cadence déclarée : cadence variable dans ce tronçon, alors que d'autres se jugent, ou image
+    /// absente plus tôt dans la suite, qui décale tout ce qui la suit.
     VariableRate,
     /// Cadence seulement mesurée dans ce tronçon : l'écart audio/vidéo n'y a pas de référence.
     UnknownRate,
