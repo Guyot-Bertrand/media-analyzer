@@ -144,6 +144,7 @@ pub fn facts(sps: &Sps, pps: Option<&Pps>) -> VideoFacts {
 /// Faits de la VUI.
 fn vui_facts(f: &mut VideoFacts, v: &Vui) {
     f.fixed_rate = v.timing.map(|t| t.fixed_frame_rate);
+    f.low_delay_hrd = v.low_delay_hrd;
     f.video_format = v.video_format;
     f.primaries = v.colour_primaries;
     f.transfer = v.transfer_characteristics;
@@ -353,6 +354,7 @@ mod tests {
                 }),
                 nal_hrd: hrd(11, 12),
                 vcl_hrd: hrd(13, 14),
+                low_delay_hrd: Some(true),
                 restriction: Some(Restriction {
                     log2_max_mv_length_vertical: 8,
                     max_num_reorder_frames: 6,
@@ -405,6 +407,7 @@ mod tests {
                 nal: vec![hrd_rate(11), hrd_rate(12)],
                 vcl: vec![hrd_rate(13), hrd_rate(14)],
             }),
+            low_delay_hrd: Some(true),
             sources: f.sources,
             ..VideoFacts::new(seq_info(&sps))
         };

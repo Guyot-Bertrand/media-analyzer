@@ -42,7 +42,7 @@ mod tests;
 use ma_bits::{End, Faults, Recorder};
 use ma_core::facts::HrdRate;
 use ma_core::hdr::{ContentLight, Mastering};
-use ma_core::{MsgDef, PictureType, Timecode};
+use ma_core::{MsgDef, PictureType, SeiTiming, Timecode};
 
 pub use grid::{slice_grid, tile_grid};
 pub use info::{facts, nal_unit_name, scan, seq_info};
@@ -136,6 +136,9 @@ pub struct Hrd {
     /// `sub_pic_hrd_params_present_flag`.
     pub sub_pic_params: bool,
     pub sub_pic_cpb_params_in_pic_timing_sei: bool,
+    /// `tick_divisor_minus2` + 2 : sous-ticks par tick d'horloge (§C.1, C-2) ; 0 sans paramètres de
+    /// sous-image.
+    pub tick_divisor: u16,
     pub du_cpb_removal_delay_increment_length: u8,
     pub dpb_output_delay_du_length: u8,
     pub initial_cpb_removal_delay_length: u8,
@@ -536,6 +539,14 @@ impl Context {
     /// données n'est pas une faute, `End::Cut`).
     pub fn parse<R: Recorder>(&mut self, nal: &[u8], whole: bool, rec: &mut R) -> Parsed {
         nal::parse(self, nal, whole, rec)
+    }
+
+    /// Délais que porte l'unité SEI préfixe `nal` de la couche de base (désemballée, entière,
+    /// en-tête compris), lus avec le SPS désigné par [`Context::set_sei_sps`] et, s'il n'a pas de
+    /// HRD, celui de son VPS ; rien pour une autre unité, ou sans SPS désigné.
+    #[must_use]
+    pub fn sei_timing(&self, nal: &[u8]) -> SeiTiming {
+        sei::timing(self, nal)
     }
 }
 

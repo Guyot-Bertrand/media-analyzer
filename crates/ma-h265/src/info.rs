@@ -51,6 +51,19 @@ fn declared_rate(h: Option<&Hrd>) -> Option<DeclaredRate> {
     })
 }
 
+/// HRD retenu pour une image du SPS dont le VUI est `vui` : celui du SPS, sinon celui du VPS
+/// (`CpbDpbDelaysPresentFlag` vient de l'un ou de l'autre, §E.3.2). Un HRD sans partie NAL ni VCL
+/// ne vaut que si l'autre n'en a pas non plus.
+pub(crate) fn hrd_of<'a>(vui: Option<&'a Vui>, vps: Option<&'a Vps>) -> Option<&'a Hrd> {
+    let own = vui.and_then(|v| v.hrd.as_ref());
+    let present = |h: &&Hrd| h.nal || h.vcl;
+    // Un HRD de VPS coupé n'a pas de longueurs sûres : il ferait des fautes là où il n'y en a pas.
+    let from_vps = vps.and_then(|v| v.hrd.as_ref()).filter(|h| h.complete);
+    own.filter(present)
+        .or_else(|| from_vps.filter(present))
+        .or(own)
+}
+
 /// Taille d'affichage (largeur, hauteur) et rognage (gauche, droite, haut, bas), en échantillons de
 /// luminance.
 fn window(sps: &Sps) -> (u32, u32, [u32; 4]) {
@@ -198,7 +211,14 @@ pub fn facts(sps: &Sps, vps: Option<&Vps>, pps: Option<&Pps>) -> VideoFacts {
             FactUnit::Vps
         },
     };
-    f.bit_rate = sps_rate.or_else(|| declared_rate(vps.and_then(|v| v.hrd.as_ref())));
+    let vps_hrd = vps.and_then(|v| v.hrd.as_ref());
+    let hrd = if sps_rate.is_some() {
+        vui.and_then(|v| v.hrd.as_ref())
+    } else {
+        vps_hrd
+    };
+    f.bit_rate = sps_rate.or_else(|| declared_rate(vps_hrd));
+    f.low_delay_hrd = hrd.filter(|_| f.bit_rate.is_some()).map(|h| h.low_delay);
     sources(&mut f, &units, pps);
     f
 }
@@ -338,6 +358,7 @@ mod tests {
                     cpb_cnt: 2,
                     nal_rates: vec![hrd_rate(11), hrd_rate(12)],
                     vcl_rates: vec![hrd_rate(13), hrd_rate(14)],
+                    low_delay: true,
                     complete: true,
                     ..Hrd::default()
                 }),
@@ -394,6 +415,7 @@ mod tests {
                 nal: vec![hrd_rate(11), hrd_rate(12)],
                 vcl: vec![hrd_rate(13), hrd_rate(14)],
             }),
+            low_delay_hrd: Some(true),
             sources: f.sources,
             ..VideoFacts::new(seq_info(&sps, None))
         };

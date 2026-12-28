@@ -596,6 +596,7 @@ mod tests {
             analysed: matches!(kind, StreamKind::Video(Some(_))),
             id3: false,
             video: ma_core::descriptors::VideoDescriptors::default(),
+            timing: ma_core::descriptors::TimingDescriptors::default(),
         }
     }
 

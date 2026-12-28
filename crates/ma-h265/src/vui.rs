@@ -7,7 +7,7 @@
 //! (`elemental_duration_in_tc_minus1`, lu plus loin) : [`crate::facts`] en tient compte, pas cette
 //! interprétation.
 
-use crate::{Hrd, Timing, Vui, labels, rules, sat8, sat32};
+use crate::{Hrd, Timing, Vui, labels, rules, sat8, sat16, sat32};
 use ma_bits::labels::{
     bit_rate, chroma_sample_loc, colour_primaries, cpb_size, matrix_coefficients,
     transfer_characteristics, video_format,
@@ -212,7 +212,7 @@ fn common_info<R: Recorder>(s: &mut Syntax<'_, '_, R>, h: &mut Hrd) -> Result<()
     }
     h.sub_pic_params = s.flag("sub_pic_hrd_params_present_flag")?;
     if h.sub_pic_params {
-        s.u("tick_divisor_minus2", 8)?;
+        h.tick_divisor = sat16(s.u("tick_divisor_minus2", 8)? + 2);
         h.du_cpb_removal_delay_increment_length =
             sat8(s.u("du_cpb_removal_delay_increment_length_minus1", 5)? + 1);
         h.sub_pic_cpb_params_in_pic_timing_sei =

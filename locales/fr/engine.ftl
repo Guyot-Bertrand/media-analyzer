@@ -329,6 +329,7 @@ syn-mpeg2-seq-changed = En-tête de séquence différent du précédent sans seq
 syn-mpeg2-top-field = trame supérieure
 syn-mpeg2-bottom-field = trame inférieure
 syn-mpeg2-frame-picture = image entière
+syn-mpeg2-vbv-delay-none = aucun délai donné : buffer VBV rempli au débit maximal, jusqu'à être plein
 
 # Erreurs de l'API du moteur (ma-engine)
 api-no-session = Aucun fichier ouvert.

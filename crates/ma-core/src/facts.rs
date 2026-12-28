@@ -330,6 +330,9 @@ pub struct VideoFacts {
     /// H.264 et HEVC : délimiteur d'access unit (AUD) dans la 1re access unit.
     pub delimiters: Option<bool>,
     pub bit_rate: Option<DeclaredRate>,
+    /// `low_delay_hrd_flag` du HRD (H.264 : SPS ; HEVC : celui de `bit_rate`). `None` sans HRD, et en
+    /// MPEG-2, dont le `low_delay` est dans [`OutputOrderFact`].
+    pub low_delay_hrd: Option<bool>,
     pub measured: Measured,
     pub sources: FactSources,
 }
@@ -369,6 +372,7 @@ impl VideoFacts {
             random_access: None,
             delimiters: None,
             bit_rate: None,
+            low_delay_hrd: None,
             measured: Measured::default(),
             sources: FactSources::default(),
         }

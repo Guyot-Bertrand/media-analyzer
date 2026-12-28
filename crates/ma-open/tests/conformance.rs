@@ -457,6 +457,70 @@ fn pmt_change_is_not_compared() {
     assert_eq!(run("none.ts", &none), (0, said("no_descriptor")));
 }
 
+/// Descripteurs de timing (STD, HRD) qui apparaissent et changent en cours de séquence : la
+/// comparaison des descripteurs vidéo n'en sait rien, et ils sont lus à part.
+#[covers("VCONF.SYS.02")]
+#[test]
+fn new_descriptors_do_not_change_conformance() {
+    use ma_ts::testutil::{descriptor, pmt, replace_psi};
+    let dir = tempfile::tempdir().unwrap();
+    let source = corpus_file("h264_720p_closed");
+    let ts = std::fs::read(&source).unwrap();
+    let st = ma_ts::TsAuSource::open(&source)
+        .unwrap()
+        .index()
+        .structure();
+    let p = &st.programs[0];
+    let pid = p.streams[0].pid;
+    // AVC_video_descriptor : High, niveau 5.1 ; puis les descripteurs de timing `more`.
+    let with = |version, more: &[&[u8]]| {
+        let video = descriptor(40, &[100, 0, 51, 0x3F]);
+        let info = [video, more.concat()].concat();
+        let section = pmt(p.number, version, pid, &[], &[(0x1B, pid, &info)]);
+        replace_psi(&ts, p.pmt_pid, &[section]).unwrap()
+    };
+    let (std, hrd) = (descriptor(17, &[0xFE]), descriptor(42, &[0xFE, 0x1F]));
+    let hevc = descriptor(63, &[3, 0x80]);
+    let (bare, timed) = (with(1, &[]), with(2, &[&std, &hrd, &hevc]));
+    let half = ts.len() / 2 / 188 * 188;
+    let run = |name: &str, data: &[u8]| {
+        let media = open(&write_temp(&dir, name, data));
+        let run = checked(media.as_ref(), options(Enabled::default()));
+        let found: Vec<_> = messages(media.store(), Family::Video)
+            .into_iter()
+            .map(|m| (m.id, m.severity))
+            .collect();
+        let rows = media
+            .store()
+            .unjudged(run, first_video(media.as_ref()))
+            .unwrap();
+        (found, rows)
+    };
+    let want = run("bare.ts", &bare);
+    assert!(
+        want.1.iter().all(|r| r.why != "pmt_changed"),
+        "{:?}",
+        want.1
+    );
+    assert_eq!(run("timed.ts", &timed), want);
+    let both = [&bare[..half], &timed[half..]].concat();
+    assert_eq!(run("both.ts", &both), want);
+
+    let path = write_temp(&dir, "read.ts", &both);
+    let file = ma_ts::TsAuSource::open(&path).unwrap();
+    let index = file.index();
+    let last = both.len() as u64 - 188;
+    let read = index.timing_descriptors_between(pid, last, last).unwrap();
+    assert_eq!(read.std.map(|d| d.leak_valid), Some(false));
+    assert_eq!(read.avc.map(|d| d.hrd_management_valid), Some(true));
+    assert_eq!(read.hevc.map(|d| d.target_schedule_idx), Some(Some(0)));
+    assert_eq!(index.timing_descriptors_between(pid, 0, last), None);
+    assert_eq!(
+        index.timing_descriptors_between(pid, 0, 0),
+        Some(ma_core::descriptors::TimingDescriptors::default())
+    );
+}
+
 /// Paquets perdus partout dans un flux sain : la perte n'est jamais imputée au flux.
 #[covers("VCONF.CLEAN.01")]
 #[test]

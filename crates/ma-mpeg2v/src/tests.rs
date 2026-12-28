@@ -402,7 +402,8 @@ fn picture_header_and_coding_extension() {
         p.unit,
         Unit::Picture {
             temporal_reference: 5,
-            picture_coding_type: 3
+            picture_coding_type: 3,
+            vbv_delay: Some(0xFFFF),
         }
     );
     assert_eq!(nodes[0].name, "picture_header");
@@ -703,7 +704,8 @@ fn mpeg1_stream_has_no_extension() {
         p.unit,
         Unit::Picture {
             temporal_reference: 1,
-            picture_coding_type: 2
+            picture_coding_type: 2,
+            vbv_delay: Some(0xFFFF),
         }
     );
     let s = slice_bytes(&SliceB {
@@ -1632,7 +1634,7 @@ fn catalog_is_complete() {
     let issues = ma_testkit::check_catalog(crate::MESSAGES, &locales);
     assert!(issues.is_empty(), "{issues:?}");
     assert_eq!(rules::ALL.len(), 15);
-    assert_eq!(crate::MESSAGES.len(), rules::ALL.len() + 3);
+    assert_eq!(crate::MESSAGES.len(), rules::ALL.len() + 4);
     for (r, d) in rules::ALL.iter().zip(crate::MESSAGES) {
         assert_eq!(&r.def, d);
         assert_eq!(d.params, ["clause", "value"]);
@@ -1655,4 +1657,39 @@ fn recorder_is_generic() {
     let mut c = Context::new();
     assert_eq!(takes(&mut c, &mut Fast).unit, Unit::SequenceEnd);
     assert!(c.sequence().is_none());
+}
+
+/// `vbv_delay` en périodes de 90 kHz ; 0xFFFF n'est pas un délai (H.262 §6.3.9).
+#[ma_trace::covers("SYN.SEI.04")]
+#[test]
+fn vbv_delay_ffff_named() {
+    let read = |vbv_delay| {
+        let bytes = pic_bytes(&PicB {
+            vbv_delay,
+            ..PicB::of(0, 1)
+        });
+        let (p, nodes, _) = clean(&sd_ctx(), &bytes);
+        let Unit::Picture { vbv_delay: got, .. } = p.unit else {
+            panic!("{:?}", p.unit);
+        };
+        assert_eq!(got, Some(vbv_delay));
+        match leaf(&nodes, "vbv_delay").interp {
+            Some(Interp::Msg(l)) => (l.id, l.args[0], l.args[1]),
+            i => panic!("{i:?}"),
+        }
+    };
+    assert_eq!(read(18_000), ("syn-ms", 200, 0));
+    assert_eq!(read(0xFFFE), ("syn-ms-frac", 728, 156));
+    assert_eq!(read(0), ("syn-ms", 0, 0));
+    assert_eq!(read(0xFFFF).0, "syn-mpeg2-vbv-delay-none");
+    // Coupé avant la fin du champ : pas de valeur.
+    let bytes = pic_bytes(&PicB::of(0, 1));
+    let p = sd_ctx().parse(&bytes[..4], true, &mut Fast);
+    assert!(matches!(
+        p.unit,
+        Unit::Picture {
+            vbv_delay: None,
+            ..
+        }
+    ));
 }

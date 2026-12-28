@@ -33,6 +33,8 @@ pub trait Reader: PartialEq + Debug + Sized {
     fn primed_sets() -> &'static [u8];
     /// Après l'amorce : SPS des SEI qui en dépendent (D10).
     fn after_priming(&mut self) {}
+    /// Délais d'une unité SEI (H.264, HEVC) : aucune panique.
+    fn timing(&self, _unit: &[u8]) {}
     fn parse_fast(&mut self, unit: &[u8], whole: bool) -> Self::Parsed;
     fn parse_tree(&mut self, unit: &[u8], whole: bool, rec: &mut TreeRecorder) -> Self::Parsed;
     fn faults(p: &Self::Parsed) -> &Faults;
@@ -87,6 +89,7 @@ pub fn run<R: Reader>(data: &[u8]) {
         let pt = tree.parse_tree(&data, whole, &mut rec);
         assert_eq!(pf, pt, "Parsed différents");
         assert_eq!(fast, tree, "contextes différents");
+        fast.timing(&data);
         let t = UnitTree::from_parts(rec, R::faults(&pt), R::end(&pt), map.as_ref(), unit.len());
         if let Err(e) = check_tree(&t, R::faults(&pt).as_slice(), 8 * data.len() as u64) {
             panic!("{e}");
@@ -216,6 +219,11 @@ impl Reader for ma_h264::Context {
     fn after_priming(&mut self) {
         self.set_sei_sps(Some(0));
     }
+    fn timing(&self, unit: &[u8]) {
+        let t = self.sei_timing(unit);
+        let cpbs = t.buffering.map_or(0, |b| b.nal.len().max(b.vcl.len()));
+        assert!(cpbs <= 32, "{cpbs} CPB");
+    }
     fn parse_fast(&mut self, unit: &[u8], whole: bool) -> Self::Parsed {
         self.parse(unit, whole, &mut Fast)
     }
@@ -241,6 +249,11 @@ impl Reader for ma_h265::Context {
     }
     fn after_priming(&mut self) {
         self.set_sei_sps(Some(0));
+    }
+    fn timing(&self, unit: &[u8]) {
+        let t = self.sei_timing(unit);
+        let cpbs = t.buffering.map_or(0, |b| b.nal.len().max(b.vcl.len()));
+        assert!(cpbs <= 32, "{cpbs} CPB");
     }
     fn parse_fast(&mut self, unit: &[u8], whole: bool) -> Self::Parsed {
         self.parse(unit, whole, &mut Fast)
@@ -404,7 +417,7 @@ fn check_node_budget(units: &[ma_es::AuUnit]) {
 }
 
 /// Point d'entrée de la cible `es_syntax` : arbres (`au_syntax`), données et grilles
-/// (`au_data`, `SeqInfo`) et parcours de POC (`PocWalker`) des AU de l'entrée, sous des jeux
+/// (`au_data`, `SeqInfo`), timing (`au_timings`) et parcours de POC (`PocWalker`) des AU de l'entrée, sous des jeux
 /// amorcés ou tirés de l'entrée. Invariant : aucune panique ; unités et nœuds bornés
 /// ([`check_node_budget`]).
 pub fn run_syntax(data: &[u8]) {
@@ -450,6 +463,11 @@ pub fn run_syntax(data: &[u8]) {
         assert!(syn.units.len() <= ma_es::MAX_DETAILED_UNITS);
         check_node_budget(&syn.units);
         let _ = ma_es::au_data(codec, au, before, own);
+        if let Some(t) = ma_es::au_timings(codec, before, au) {
+            assert!((1..=2).contains(&t.len()));
+            let bytes: usize = t.iter().map(|t| t.nal_bytes as usize).sum();
+            assert_eq!(bytes, au.len(), "octets des access units");
+        }
         // Parcours qui part de la 1re entrée, sous les jeux en vigueur avant sa 1re unité.
         let w = walker.get_or_insert_with(|| PocWalker::new(codec, before));
         let _ = w.next(au);

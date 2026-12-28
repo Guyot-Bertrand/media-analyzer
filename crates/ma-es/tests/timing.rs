@@ -1,0 +1,343 @@
+//! Valeurs de timing d'une access unit (`au_timing`), comparées à `trace_headers` et à des octets
+//! construits.
+
+use ma_bits::{BitWriter, escape};
+use ma_core::{Codec, ParamKind};
+use ma_es::{
+    AuTiming, BufferingPeriod, InitialDelay, StoredParam, au_timing, au_timings, framer,
+    param_set_ids, units,
+};
+use ma_testkit::{TraceUnit, corpus_file, ffmpeg_es, trace_headers};
+use proptest::prelude::*;
+
+/// Access units d'un flux élémentaire, dans l'ordre de décodage.
+fn cut(codec: Codec, es: &[u8]) -> Vec<&[u8]> {
+    let mut f = framer(codec);
+    let mut out = Vec::new();
+    f.push(es, &mut out);
+    f.finish(&mut out);
+    let at = |v: u64| usize::try_from(v).unwrap();
+    out.iter().map(|b| &es[at(b.start)..at(b.end)]).collect()
+}
+
+/// Jeux de paramètres que portent les octets `es`, dans l'ordre de leur réception.
+fn sets(codec: Codec, es: &[u8]) -> Vec<StoredParam<'_>> {
+    let all: Vec<&[u8]> = units(codec, es).map(|(_, u)| u).collect();
+    param_set_ids(codec, &all)
+        .into_iter()
+        .zip(&all)
+        .zip(0..)
+        .filter_map(|((id, bytes), serial)| {
+            let (kind, id) = id?;
+            Some(StoredParam {
+                kind,
+                id,
+                serial,
+                dep: None,
+                decode_idx: 0,
+                offset: 0,
+                bytes,
+            })
+        })
+        .collect()
+}
+
+/// Valeurs lues par `trace_headers`, une entrée par `pic_timing` : champs de la mise en buffer qui
+/// la précède (nom sans indice), délais de retrait et de sortie.
+struct Traced {
+    buffering: Vec<(String, u32)>,
+    removal: u32,
+    output: u32,
+}
+
+fn traced(trace: &[TraceUnit], removal: &str, output: &str) -> Vec<Traced> {
+    let mut out = Vec::new();
+    let mut buffering = Vec::new();
+    let mut last = 0;
+    for f in trace.iter().flat_map(|u| &u.fields) {
+        let name = f.name.split('[').next().unwrap_or_default();
+        let value = u32::try_from(f.value).unwrap_or(u32::MAX);
+        if name.contains("initial_cpb_removal") && !name.ends_with("length_minus1")
+            || ["concatenation_flag", "cpb_delay_offset", "dpb_delay_offset"].contains(&name)
+            || name == "au_cpb_removal_delay_delta_minus1"
+        {
+            buffering.push((name.to_owned(), value));
+        } else if name == removal {
+            last = value;
+        } else if name == output {
+            out.push(Traced {
+                buffering: std::mem::take(&mut buffering),
+                removal: last,
+                output: value,
+            });
+        }
+    }
+    out
+}
+
+/// Mise en buffer attendue d'après les champs lus.
+fn buffering(hevc: bool, fields: &[(String, u32)]) -> Option<BufferingPeriod> {
+    if fields.is_empty() {
+        return None;
+    }
+    let all = |name: &'static str| fields.iter().filter(move |f| f.0 == name).map(|f| f.1);
+    let one = |name: &'static str| all(name).next();
+    let pairs = |delay: &'static str, offset: &'static str| {
+        all(delay)
+            .zip(all(offset))
+            .map(|(delay, offset)| InitialDelay { delay, offset })
+            .collect::<Vec<_>>()
+    };
+    let (delay, offset) = if hevc {
+        (
+            "nal_initial_cpb_removal_delay",
+            "nal_initial_cpb_removal_offset",
+        )
+    } else {
+        (
+            "initial_cpb_removal_delay",
+            "initial_cpb_removal_delay_offset",
+        )
+    };
+    Some(BufferingPeriod {
+        nal: pairs(delay, offset),
+        vcl: pairs(
+            "vcl_initial_cpb_removal_delay",
+            "vcl_initial_cpb_removal_offset",
+        ),
+        concatenation: one("concatenation_flag") == Some(1),
+        cpb_removal_delay_delta: one("au_cpb_removal_delay_delta_minus1").map(|v| v + 1),
+        cpb_delay_offset: one("cpb_delay_offset").unwrap_or(0),
+        dpb_delay_offset: one("dpb_delay_offset").unwrap_or(0),
+        ..BufferingPeriod::default()
+    })
+}
+
+#[ma_trace::covers("SYN.SEI.04")]
+#[test]
+fn au_timing_matches_trace_headers() {
+    for name in ["h264_hrd_cbr", "h264_hrd_vbr", "hevc_hrd_vbr"] {
+        let hevc = name.starts_with("hevc");
+        let (codec, removal, output, plus) = if hevc {
+            let names = ("au_cpb_removal_delay_minus1", "pic_dpb_output_delay");
+            (Codec::Hevc, names.0, names.1, 1)
+        } else {
+            (Codec::H264, "cpb_removal_delay", "dpb_output_delay", 0)
+        };
+        let mut trace = trace_headers(&corpus_file(name));
+        trace.retain(|u| !u.extradata);
+        let want = traced(&trace, removal, output);
+        let es = ffmpeg_es(&corpus_file(name));
+        let params = sets(codec, &es);
+        let aus = cut(codec, &es);
+        assert_eq!(aus.len(), want.len(), "{name}");
+        assert!(want.iter().any(|w| !w.buffering.is_empty()), "{name}");
+        let mut total = 0;
+        for (i, (au, want)) in aus.iter().zip(&want).enumerate() {
+            let t = au_timing(codec, &params, au).unwrap();
+            assert_eq!(t.buffering, buffering(hevc, &want.buffering), "{name}, {i}");
+            assert_eq!(
+                t.cpb_removal_delay,
+                Some(want.removal + plus),
+                "{name}, {i}"
+            );
+            assert_eq!(t.dpb_output_delay, Some(want.output), "{name}, {i}");
+            assert_eq!((t.vbv_delay, t.unreadable), (None, false), "{name}, {i}");
+            // Type I : unités VCL et de remplissage, sans code de début ni zéros de fin.
+            let vcl: usize = units(codec, au)
+                .filter(|(_, u)| match codec {
+                    Codec::Hevc => matches!(u[0] >> 1, 0..=31 | 38),
+                    _ => matches!(u[0] & 0x1F, 1..=5 | 12),
+                })
+                .map(|(_, u)| u.len())
+                .sum();
+            assert_eq!(t.vcl_bytes as usize, vcl, "{name}, {i}");
+            assert_eq!(t.nal_bytes as usize, au.len(), "{name}, {i}");
+            total += t.nal_bytes as usize;
+        }
+        assert_eq!(total, es.len(), "{name}");
+    }
+}
+
+/// MPEG-2 : `vbv_delay` de chaque image, 0xFFFF compris.
+#[ma_trace::covers("SYN.SEI.04")]
+#[test]
+fn vbv_delay_matches_trace_headers() {
+    for name in ["mpeg2_vbv_cbr", "mpeg2_vbv_vbr"] {
+        let mut trace = trace_headers(&corpus_file(name));
+        trace.retain(|u| !u.extradata);
+        let want: Vec<_> = trace
+            .iter()
+            .flat_map(|u| &u.fields)
+            .filter(|f| f.name == "vbv_delay")
+            .map(|f| u16::try_from(f.value).ok())
+            .collect();
+        let es = ffmpeg_es(&corpus_file(name));
+        let first = units(Codec::Mpeg2, &es)
+            .find(|(_, u)| u[0] == 0xB3)
+            .unwrap();
+        let params = [StoredParam {
+            kind: ParamKind::Mpeg2Sequence,
+            id: 0,
+            serial: 0,
+            dep: None,
+            decode_idx: 0,
+            offset: 0,
+            bytes: first.1,
+        }];
+        let got: Vec<_> = cut(Codec::Mpeg2, &es)
+            .iter()
+            .map(|au| au_timing(Codec::Mpeg2, &params, au).unwrap().vbv_delay)
+            .collect();
+        assert_eq!(got, want, "{name}");
+        assert!(!got.is_empty(), "{name}");
+    }
+}
+
+// ------------------------------------------------------------------ octets construits
+
+fn nal(header: u8, w: BitWriter) -> Vec<u8> {
+    let mut v = vec![0, 0, 0, 1, header];
+    v.extend(escape(&w.finish()));
+    v
+}
+
+/// SPS Main entrelacé, tick de 1/50 s, HRD NAL d'un CPB aux longueurs de 24 bits ; PPS 0.
+fn field_sets() -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.u(8, 77);
+    w.u(8, 0);
+    w.u(8, 40);
+    w.ue(0);
+    w.ue(0); // log2_max_frame_num_minus4
+    w.ue(2); // pic_order_cnt_type
+    w.ue(1);
+    w.u(1, 0);
+    w.ue(79);
+    w.ue(22);
+    w.u(1, 0); // frame_mbs_only_flag
+    w.u(1, 0);
+    w.u(1, 1);
+    w.u(1, 0);
+    w.u(1, 1); // vui_parameters_present_flag
+    w.u(4, 0);
+    w.u(1, 1); // timing_info_present_flag
+    w.u(32, 1);
+    w.u(32, 50);
+    w.u(1, 1);
+    w.u(1, 1); // nal_hrd_parameters_present_flag
+    w.ue(0);
+    w.u(8, 0);
+    w.ue(999);
+    w.ue(999);
+    w.u(1, 0);
+    w.u(5, 23);
+    w.u(5, 23);
+    w.u(5, 23);
+    w.u(5, 0);
+    w.u(1, 0); // vcl_hrd_parameters_present_flag
+    w.u(1, 0); // low_delay_hrd_flag
+    w.u(1, 0);
+    w.u(1, 0);
+    let mut pps = BitWriter::new();
+    pps.ue(0);
+    pps.ue(0);
+    pps.u(2, 0);
+    pps.ue(0);
+    pps.ue(0);
+    pps.ue(0);
+    pps.u(3, 0);
+    pps.se(0);
+    pps.se(0);
+    pps.se(0);
+    pps.u(3, 0);
+    [nal(0x67, w), nal(0x68, pps)].concat()
+}
+
+/// `pic_timing` : délais de retrait et de sortie.
+fn pic_timing(removal: u64, output: u64) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.u(8, 1);
+    w.u(8, 6);
+    w.u(24, removal);
+    w.u(24, output);
+    nal(0x06, w)
+}
+
+fn field(bottom: bool, first_mb: u32) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.ue(first_mb);
+    w.ue(7);
+    w.ue(0);
+    w.u(4, 0);
+    w.u(1, 1);
+    w.u(1, u64::from(bottom));
+    w.u(24, 0x5A_5A5A);
+    nal(0x41, w)
+}
+
+fn delays(t: &AuTiming) -> (Option<u32>, Option<u32>) {
+    (t.cpb_removal_delay, t.dpb_output_delay)
+}
+
+/// Entrée d'index faite de deux trames : deux access units, chacune avec ses délais et sa taille.
+#[test]
+fn field_pair_is_two_access_units() {
+    let head = field_sets();
+    let params = sets(Codec::H264, &head);
+    let top = [pic_timing(2, 3), field(false, 0), field(false, 9)].concat();
+    let bottom = [pic_timing(4, 5), field(true, 0), field(true, 9)].concat();
+    let pair = [top.clone(), bottom.clone()].concat();
+    let got = au_timings(Codec::H264, &params, &pair).unwrap();
+    assert_eq!(got.len(), 2);
+    assert_eq!(delays(&got[0]), (Some(2), Some(3)));
+    assert_eq!(delays(&got[1]), (Some(4), Some(5)));
+    let size = |t: &AuTiming| t.nal_bytes as usize;
+    assert_eq!((size(&got[0]), size(&got[1])), (top.len(), bottom.len()));
+    assert_eq!(got[0].vcl_bytes, got[1].vcl_bytes);
+    // Une seule image : la même chose, dite seule. Une paire n'est pas une access unit.
+    let one = au_timing(Codec::H264, &params, &top).unwrap();
+    assert_eq!(one, got[0]);
+    assert_eq!(au_timing(Codec::H264, &params, &pair), None);
+    // Trame du bas sans SEI devant elle : la parité la sépare.
+    let bare = [top.clone(), field(true, 0)].concat();
+    let got = au_timings(Codec::H264, &params, &bare).unwrap();
+    assert_eq!(got.len(), 2);
+    assert_eq!(delays(&got[1]), (None, None));
+    assert_eq!(size(&got[0]), top.len());
+    // SEI illisible, SPS perdu.
+    let mut cut_sei = vec![0, 0, 0, 1, 0x06, 1, 2, 0x11, 0x11, 0x80];
+    cut_sei.extend(field(false, 0));
+    let t = au_timing(Codec::H264, &params, &cut_sei).unwrap();
+    assert_eq!((delays(&t), t.unreadable), ((None, None), true));
+    assert_eq!(au_timing(Codec::H264, &params[1..], &top), None);
+    assert_eq!(au_timing(Codec::H264, &params, &[]), None);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+    /// Entrées hostiles : aucune panique, deux images au plus, tailles qui couvrent l'entrée.
+    #[test]
+    fn hostile_entries_never_panic(
+        flips in proptest::collection::vec((any::<usize>(), any::<u8>()), 0..12),
+        cut in any::<usize>(),
+        codec in prop_oneof![Just(Codec::H264), Just(Codec::Hevc), Just(Codec::Mpeg2)],
+        tail in proptest::collection::vec(prop_oneof![Just(0u8), Just(0), Just(1), any::<u8>()], 0..200),
+    ) {
+        let mut au = [field_sets(), pic_timing(2, 3), field(false, 0), pic_timing(4, 5), field(true, 0)].concat();
+        for (at, v) in flips {
+            let n = au.len();
+            au[at % n] = v;
+        }
+        au.truncate(cut % (au.len() + 1));
+        au.extend(tail);
+        let head = field_sets();
+        let params = sets(Codec::H264, &head);
+        if let Some(got) = au_timings(codec, &params, &au) {
+            prop_assert!((1..=2).contains(&got.len()));
+            let sum: usize = got.iter().map(|t| t.nal_bytes as usize).sum();
+            prop_assert_eq!(sum, au.len());
+            prop_assert!(got.iter().all(|t| t.vcl_bytes <= t.nal_bytes));
+        }
+    }
+}

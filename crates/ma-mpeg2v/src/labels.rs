@@ -1,8 +1,8 @@
 //! Interprétations des valeurs lues : noms normatifs (`Interp::Name`), messages communs de
 //! `ma-bits` (rapport, fréquence, réservé) et messages propres (`picture_structure`).
 
-use ma_bits::labels::msg;
 pub use ma_bits::labels::video_format;
+use ma_bits::labels::{delay, msg};
 use ma_bits::rules::{RATE, RATIO, RESERVED};
 use ma_core::{Interp, MsgDef};
 
@@ -23,6 +23,12 @@ pub const BOTTOM_FIELD: MsgDef = MsgDef {
 /// `picture_structure` = 3.
 pub const FRAME_PICTURE: MsgDef = MsgDef {
     id: "syn-mpeg2-frame-picture",
+    params: &[],
+};
+
+/// `vbv_delay` = 0xFFFF : aucun délai donné, le VBV se remplit selon H.262 §C.3.2.
+pub const VBV_DELAY_NONE: MsgDef = MsgDef {
+    id: "syn-mpeg2-vbv-delay-none",
     params: &[],
 };
 
@@ -153,5 +159,13 @@ pub fn picture_structure(v: u8) -> Interp {
         2 => msg(BOTTOM_FIELD, [0, 0]),
         3 => msg(FRAME_PICTURE, [0, 0]),
         _ => reserved(),
+    }
+}
+
+/// `vbv_delay`, en périodes de l'horloge à 90 kHz (§6.3.9).
+pub fn vbv_delay(v: u16) -> Option<Interp> {
+    match v {
+        u16::MAX => Some(msg(VBV_DELAY_NONE, [])),
+        _ => delay(u64::from(v), 1, 90_000),
     }
 }

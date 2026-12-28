@@ -28,8 +28,8 @@
 use ma_bits::{End, Fast, Faults, Rbsp, Recorder, TreeRecorder, UnitTree, rbsp_into};
 use ma_core::facts::VideoFacts;
 use ma_core::{
-    Codec, ParamKind, PicInfo, PicStructure, PictureType, Ratio, Scan, SeqInfo, SliceGrid,
-    TileGrid, Timecode,
+    Codec, ParamKind, PicInfo, PicStructure, PictureType, Ratio, Scan, SeiTiming, SeqInfo,
+    SliceGrid, TileGrid, Timecode,
 };
 
 use crate::startcode::unit_type;
@@ -155,6 +155,17 @@ impl SyntaxContext {
             unit_type: p.unit_type(),
             faults: p.faults().clone(),
             end: p.end(),
+        }
+    }
+
+    /// Délais de l'unité SEI `unit` sous le SPS de l'image ([`Self::set_sei_sps`]) ; aucun en
+    /// MPEG-2.
+    pub(crate) fn sei_timing(&mut self, unit: &[u8]) -> SeiTiming {
+        rbsp_into(unit, &mut self.rbsp);
+        match &self.ctx {
+            Ctx::H264(c) => c.sei_timing(&self.rbsp.data),
+            Ctx::Hevc(c) => c.sei_timing(&self.rbsp.data),
+            Ctx::Mpeg2(_) => SeiTiming::default(),
         }
     }
 
@@ -565,7 +576,10 @@ pub(crate) fn prepare(codec: Codec, au: &[u8], before: &[StoredParam<'_>]) -> Pr
         let t = unit_type(codec, u[0]);
         if startcode::is_slice(codec, t) {
             if codec != Codec::Mpeg2 {
-                first_pps = at_first.parse(u, true, &mut Fast).slice_pps();
+                // L'identifiant du PPS est au début : le reste de la tranche n'est pas désemballé.
+                let head = &u[..u.len().min(crate::MAX_SLICE_HEADER_BYTES)];
+                let whole = head.len() == u.len();
+                first_pps = at_first.parse(head, whole, &mut Fast).slice_pps();
             }
             break;
         }
@@ -904,6 +918,7 @@ fn mpeg2_data(ctx: &ma_mpeg2v::Context, c: &Collected, pic: &mut PicInfo) -> Opt
             ma_mpeg2v::Unit::Picture {
                 temporal_reference,
                 picture_coding_type,
+                ..
             },
         ..
     })) = &c.first

@@ -68,6 +68,6 @@ pub use syntax::{BytePos, MAX_PENDING_EVENTS, SyntaxEvents};
 pub use tables::{
     AudioKind, Descriptor, Pat, Pmt, PmtStream, Sdt, SdtService, StreamKind, avc_descriptor,
     dovi_descriptor, dvb_string, hevc_descriptor, is_id3, parse_pat, parse_pmt, parse_sdt,
-    stream_kind, video_descriptors,
+    stream_kind, timing_descriptors, video_descriptors,
 };
 pub use tracks::{MARGIN_TICKS, MAX_SEGMENTS_PER_TRACK, stream_unit};

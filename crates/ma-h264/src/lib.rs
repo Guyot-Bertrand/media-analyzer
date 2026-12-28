@@ -34,7 +34,7 @@ mod tests;
 use ma_bits::{End, Faults, Recorder};
 use ma_core::facts::HrdRate;
 use ma_core::hdr::{ContentLight, Mastering};
-use ma_core::{MsgDef, PictureType, Timecode};
+use ma_core::{MsgDef, PictureType, SeiTiming, Timecode};
 
 pub use grid::slice_grid;
 pub use info::{facts, nal_unit_name, seq_info};
@@ -381,6 +381,13 @@ impl Context {
     /// n'est pas une faute, `End::Cut`).
     pub fn parse<R: Recorder>(&mut self, nal: &[u8], whole: bool, rec: &mut R) -> Parsed {
         nal::parse(self, nal, whole, rec)
+    }
+
+    /// Délais que porte l'unité SEI `nal` (désemballée, entière, en-tête compris), lus avec le SPS
+    /// désigné par [`Context::set_sei_sps`] ; rien pour une autre unité, ou sans SPS désigné.
+    #[must_use]
+    pub fn sei_timing(&self, nal: &[u8]) -> SeiTiming {
+        sei::timing(self, nal)
     }
 }
 

@@ -113,7 +113,7 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ma_core::descriptors::VideoDescriptors;
+use ma_core::descriptors::{TimingDescriptors, VideoDescriptors};
 use ma_core::{
     Cause, Codec, DiscCursor, Discontinuities, Family, FrameEntry, Leading, Message, MessageSink,
     Param, PictureType, Progress, RapKind, Severity, Signal, StampFlags, TsUnwrapper,
@@ -141,7 +141,7 @@ use crate::observe::{Checks, FrameLookup, Observers, PacketObserver, PendingObse
 use crate::packet::{AdaptationField, PacketFormat};
 use crate::pes::{EsPos, MAX_AU_BYTES, PesAssembler, PesStart};
 use crate::scan::{PacketScanner, ScanEvent, ScannedPacket};
-use crate::structure::{StructureBuilder, TsStructure};
+use crate::structure::{EsInfo, StructureBuilder, TsStructure};
 use crate::syntax::{BytePos, SyntaxEvents};
 use crate::tables::StreamKind;
 use crate::tracks::Units;
@@ -713,7 +713,9 @@ struct Shared {
     /// position (`TsIndex::program_of_video_at`, alignement).
     declarations: Declarations,
     /// Descripteurs vidéo de chaque PID selon la position.
-    descriptors: DescriptorHistory,
+    descriptors: DescriptorHistory<VideoDescriptors>,
+    /// À part : un descripteur de timing qui change ne fait pas changer les descripteurs vidéo.
+    timing_descriptors: DescriptorHistory<TimingDescriptors>,
     /// PID du PCR de chaque vidéo selon la position ([`TsIndex::pcr_pids`]).
     pcr_pids: BTreeMap<u16, Vec<(u64, Option<u16>)>>,
     /// Pertes de paquets ([`TsIndex::losses`]).
@@ -858,35 +860,35 @@ impl Declarations {
 /// Positions d'access units écartées gardées par vidéo (512 Kio).
 const MAX_SKIPPED: usize = 1 << 16;
 
-/// Changements de descripteurs vidéo gardés au plus, tous PID confondus (quelques Mio).
+/// Changements de descripteurs gardés au plus par historique, tous PID confondus (quelques Mio).
 const MAX_DESCRIPTOR_CHANGES: usize = 1 << 16;
 
-/// Descripteurs vidéo de chaque PID analysé, selon la position : une entrée par changement, à
+/// Descripteurs (vidéo, ou de timing) de chaque PID analysé, selon la position : une entrée par changement, à
 /// partir du paquet qui complète la PMT ; `None` : le PID n'est plus déclaré.
 ///
 /// Au-delà de [`MAX_DESCRIPTOR_CHANGES`] (PMT qui change sans cesse), plus rien n'est noté : les
 /// descripteurs sont alors inconnus à partir du 1er changement non noté.
 #[derive(Debug, Default)]
-struct DescriptorHistory {
-    by_pid: BTreeMap<u16, Vec<(u64, Option<VideoDescriptors>)>>,
+struct DescriptorHistory<D> {
+    by_pid: BTreeMap<u16, Vec<(u64, Option<D>)>>,
     stored: usize,
     /// Position du 1er changement non noté.
     unknown_from: Option<u64>,
 }
 
-impl DescriptorHistory {
-    /// Structure appliquée au paquet d'offset `offset`.
-    fn follow(&mut self, structure: &TsStructure, offset: u64) {
+impl<D: Copy + PartialEq> DescriptorHistory<D> {
+    /// Structure appliquée au paquet d'offset `offset` ; `of` : descripteurs suivis.
+    fn follow(&mut self, structure: &TsStructure, offset: u64, of: impl Fn(&EsInfo) -> D) {
         let mut now = BTreeMap::new();
         for s in structure.programs.iter().flat_map(|p| &p.streams) {
             if s.analysed {
-                now.entry(s.pid).or_insert(s.video);
+                now.entry(s.pid).or_insert_with(|| of(s));
             }
         }
         self.apply(&now, offset);
     }
 
-    fn apply(&mut self, now: &BTreeMap<u16, VideoDescriptors>, offset: u64) {
+    fn apply(&mut self, now: &BTreeMap<u16, D>, offset: u64) {
         let known: Vec<u16> = self.by_pid.keys().copied().collect();
         for pid in known {
             if !now.contains_key(&pid) {
@@ -898,7 +900,7 @@ impl DescriptorHistory {
         }
     }
 
-    fn push(&mut self, pid: u16, offset: u64, d: Option<VideoDescriptors>) {
+    fn push(&mut self, pid: u16, offset: u64, d: Option<D>) {
         let list = self.by_pid.entry(pid).or_default();
         if list.last().is_some_and(|l| l.1 == d) {
             return;
@@ -912,12 +914,7 @@ impl DescriptorHistory {
     }
 
     /// États en vigueur de `from` à `to` compris (celui de la 1re déclaration avant elle).
-    fn between(
-        &self,
-        pid: u16,
-        from: u64,
-        to: u64,
-    ) -> impl Iterator<Item = Option<VideoDescriptors>> + '_ {
+    fn between(&self, pid: u16, from: u64, to: u64) -> impl Iterator<Item = Option<D>> + '_ {
         let list = self.by_pid.get(&pid).map_or(&[][..], Vec::as_slice);
         let end = list.partition_point(|d| d.0 <= to).max(1).min(list.len());
         let start = list[..end].partition_point(|d| d.0 <= from);
@@ -925,7 +922,7 @@ impl DescriptorHistory {
     }
 
     /// Voir [`TsIndex::video_descriptors_between`].
-    fn only(&self, pid: u16, from: u64, to: u64) -> Option<VideoDescriptors> {
+    fn only(&self, pid: u16, from: u64, to: u64) -> Option<D> {
         if self.unknown_from.is_some_and(|u| u <= to) {
             return None;
         }
@@ -1045,6 +1042,7 @@ impl TsIndex {
                 ts_rate_bps: None,
                 declarations: Declarations::default(),
                 descriptors: DescriptorHistory::default(),
+                timing_descriptors: DescriptorHistory::default(),
                 pcr_pids: BTreeMap::new(),
                 losses: Vec::new(),
             }),
@@ -1141,6 +1139,18 @@ impl TsIndex {
         to: u64,
     ) -> Option<VideoDescriptors> {
         self.read().descriptors.only(pid, from, to)
+    }
+
+    /// Descripteurs de timing (STD, HRD) que la PMT donne au PID `pid` entre les offsets `from` et
+    /// `to` compris, dans les conditions de [`TsIndex::video_descriptors_between`].
+    #[must_use]
+    pub fn timing_descriptors_between(
+        &self,
+        pid: u16,
+        from: u64,
+        to: u64,
+    ) -> Option<TimingDescriptors> {
+        self.read().timing_descriptors.only(pid, from, to)
     }
 
     /// Des images de la vidéo `pid` manquent peut-être à l'index entre les offsets `from` et `to`
@@ -3885,7 +3895,9 @@ impl<'o> Indexer<'o> {
                 .collect();
             follow_pcr_pids(&mut sh.pcr_pids, &structure, offset);
             sh.declarations.follow(&structure, offset);
-            sh.descriptors.follow(&structure, offset);
+            sh.descriptors.follow(&structure, offset, |s| s.video);
+            sh.timing_descriptors
+                .follow(&structure, offset, |s| s.timing);
             sh.structure = structure.clone();
             sh.generations.structure += 1;
         }
@@ -4962,6 +4974,48 @@ mod tests {
         assert!(h.only(PID, end - 1, end - 1).is_some());
         assert_eq!(h.only(PID, end, end), None);
         assert!(h.dropped(PID, end, end));
+    }
+
+    /// Descripteurs de timing : suivis à part, un changement n'en fait pas un des descripteurs vidéo.
+    #[test]
+    fn timing_descriptors_follow_apart() {
+        use ma_core::descriptors::StdDescriptor;
+        const PID: u16 = 0x100;
+        let std = |leak_valid| TimingDescriptors {
+            std: Some(StdDescriptor { leak_valid }),
+            ..TimingDescriptors::default()
+        };
+        let table = |timing| TsStructure {
+            format: PacketFormat::Ts188,
+            ts_id: None,
+            has_cat: false,
+            programs: vec![crate::Program {
+                number: 1,
+                pmt_pid: 0x1000,
+                pcr_pid: None,
+                service: None,
+                streams: vec![EsInfo {
+                    pid: PID,
+                    stream_type: 2,
+                    kind: crate::StreamKind::Video(Some(Codec::Mpeg2)),
+                    carries_pcr: false,
+                    analysed: true,
+                    id3: false,
+                    video: VideoDescriptors::default(),
+                    timing,
+                }],
+            }],
+        };
+        let mut video = DescriptorHistory::default();
+        let mut timing = DescriptorHistory::default();
+        for (at, d) in [(100, std(true)), (300, std(false))] {
+            video.follow(&table(d), at, |s| s.video);
+            timing.follow(&table(d), at, |s| s.timing);
+        }
+        assert_eq!(video.only(PID, 0, 400), Some(VideoDescriptors::default()));
+        assert_eq!(timing.only(PID, 0, 400), None);
+        assert_eq!(timing.only(PID, 0, 299), Some(std(true)));
+        assert_eq!(timing.only(PID, 300, 400), Some(std(false)));
     }
 
     fn unit(bytes: &[u8]) -> Vec<u8> {

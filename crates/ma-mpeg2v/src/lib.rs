@@ -182,6 +182,8 @@ pub enum Unit {
     Picture {
         temporal_reference: u16,
         picture_coding_type: u8,
+        /// `vbv_delay`, en 90 kHz (0xFFFF : aucun délai donné) ; `None` : coupé avant.
+        vbv_delay: Option<u16>,
     },
     UserData {
         /// `active_format` d'un `afd_data` (« DTG1 »).
@@ -362,4 +364,5 @@ pub const MESSAGES: &[MsgDef] = &[
     labels::TOP_FIELD,
     labels::BOTTOM_FIELD,
     labels::FRAME_PICTURE,
+    labels::VBV_DELAY_NONE,
 ];

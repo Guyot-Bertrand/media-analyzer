@@ -45,6 +45,7 @@ mod mpeg2;
 mod recovery;
 mod startcode;
 mod syntax;
+mod timing;
 
 pub use audio::{AudioFrame, AudioFramer, MAX_AUDIO_FRAME_BYTES, audio_framer, ticks_for_samples};
 pub use decl::{
@@ -54,13 +55,14 @@ pub use decl::{
 pub use detect::{detect_es, rap_kind};
 pub use events::{EsEvent, FaultEvent, ParamSetEvent, fault_message, sub_family};
 pub use facts::{ActiveIds, ContainerHdr, active_ids, sps_vps_id, video_facts};
-pub use ma_core::{AudioCodec, Codec, ParamKind, PictureType};
+pub use ma_core::{AudioCodec, BufferingPeriod, Codec, InitialDelay, ParamKind, PictureType};
 pub use messages::{MESSAGES, SYNTAX_EVENTS_LOST};
 pub use recovery::{DecodeOrderSearch, MAX_RECOVERY_FRAMES, RecoverySearch};
 pub use syntax::{
     ActiveParam, AuData, AuSyntax, AuUnit, ColorTracker, DeclaredColors, MAX_DETAILED_NODES,
     MAX_DETAILED_UNITS, PocWalker, StoredParam, SyntaxContext, UnitRead, au_data, au_syntax, units,
 };
+pub use timing::{AuTiming, au_timing, au_timings};
 
 /// Octets gardés au plus pour une SEI, un AUD, une unité MPEG-2 hors tranche et toute unité
 /// qui n'est ni un jeu de paramètres ni une tranche.

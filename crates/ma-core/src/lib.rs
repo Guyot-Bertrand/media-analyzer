@@ -3,10 +3,11 @@
 //! (`message`), présence des horodatages ([`StampFlags`]), indicateurs TR 101 290 (`tr`), pistes et
 //! unités horodatées (`track`),
 //! interprétations des champs de syntaxe et code temporel (`syntax`), discontinuités déclarées
-//! d'une ressource segmentée (`discontinuities`), faits typés d'une vidéo ([`facts`]), métadonnées
+//! d'une ressource segmentée (`discontinuities`), délais des SEI de timing ([`SeiTiming`]), faits typés d'une vidéo ([`facts`]), métadonnées
 //! HDR et Dolby Vision ([`hdr`]), débit max sur une seconde ([`SlidingMax`]), défauts regroupés en
 //! épisodes ([`EpisodeTracker`]). Aucune dépendance, aucun `unsafe`, aucun texte en langue naturelle.
 
+mod delays;
 pub mod descriptors;
 mod discontinuities;
 mod episodes;
@@ -23,6 +24,7 @@ mod tr;
 mod track;
 mod userinfo;
 
+pub use delays::{BufferingPeriod, InitialDelay, SeiTiming};
 pub use discontinuities::{DiscCursor, Discontinuities};
 pub use episodes::{
     At, Clause, Episode, EpisodeRule, EpisodeTracker, Episodes, MAX_EPISODES, Unjudged,

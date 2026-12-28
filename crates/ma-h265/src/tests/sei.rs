@@ -4,8 +4,8 @@
 
 use super::*;
 use crate::SeiInfo;
-use ma_core::Timecode;
 use ma_core::hdr::{ContentLight, Mastering};
+use ma_core::{BufferingPeriod, InitialDelay, SeiTiming, Timecode};
 
 fn info(p: &Parsed) -> SeiInfo {
     match &p.unit {
@@ -699,4 +699,197 @@ fn truncated_sei_faults() {
             "{ty}"
         );
     }
+}
+
+/// Interprétation en ms : partie entière, millièmes.
+fn ms(n: &SyntaxNode) -> Option<(i64, i64)> {
+    match n.interp? {
+        Interp::Msg(l) if l.id == "syn-ms" => Some((l.args[0], 0)),
+        Interp::Msg(l) if l.id == "syn-ms-frac" => Some((l.args[0], l.args[1])),
+        i => panic!("pas une durée : {i:?}"),
+    }
+}
+
+/// Délais en 90 kHz et en ticks (20 ms) du SPS de [`hinted_sps`], décalages et écart compris.
+#[ma_trace::covers("SYN.SEI.04")]
+#[test]
+fn hevc_delays_in_ms() {
+    let ctx = hinted_ctx(None);
+    let nal = prefix(&[(0, buffering_period()), (1, pic_timing())]);
+    let (p, nodes) = read(&ctx, &nal);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    for (name, want) in [
+        ("cpb_delay_offset", (60, 0)),
+        ("dpb_delay_offset", (80, 0)),
+        // Valeurs « moins 1 » : 5 + 1 et 7 + 1 ticks.
+        ("au_cpb_removal_delay_delta_minus1", (120, 0)),
+        ("au_cpb_removal_delay_minus1", (160, 0)),
+        ("pic_dpb_output_delay", (160, 0)),
+    ] {
+        assert_eq!(ms(leaf(&nodes, name)), Some(want), "{name}");
+    }
+    let nal_delay = nodes
+        .iter()
+        .find(|n| n.name == "nal_initial_cpb_removal_delay")
+        .unwrap();
+    assert_eq!(ms(nal_delay), Some((11, 111)));
+}
+
+/// Sous-images : le sous-tick est le tick divisé par `tick_divisor_minus2` + 2 (C-2).
+#[ma_trace::covers("SYN.SEI.04")]
+#[test]
+fn hevc_sub_ticks_in_ms() {
+    let ctx = hinted_ctx(Some((10, 3, true, 4)));
+    let mut w = ma_bits::BitWriter::new();
+    w.u(7, 0);
+    w.u(16, 7);
+    w.u(10, 8);
+    w.u(5, 9); // pic_dpb_output_du_delay
+    w.ue(1);
+    w.u(1, 0);
+    w.ue(0);
+    w.u(4, 5); // du_cpb_removal_delay_increment_minus1
+    w.ue(0);
+    let (p, nodes) = read(&ctx, &prefix(&[(1, w.finish())]));
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    // 20 ms / 12 = 1,667 ms.
+    assert_eq!(ms(leaf(&nodes, "pic_dpb_output_du_delay")), Some((15, 0)));
+    let du = leaf(&nodes, "du_cpb_removal_delay_increment_minus1");
+    assert_eq!(ms(du), Some((10, 0)));
+}
+
+/// Sans horloge dans le SPS actif, aucune valeur en ms ; le HRD vient alors du VPS.
+#[ma_trace::covers("SYN.SEI.04")]
+#[test]
+fn no_tick_no_ms() {
+    let hrd = hinted_sps(None).vui.unwrap().timing.unwrap().hrd.unwrap();
+    let vps = VpsB {
+        timing: Some(VpsTimingB {
+            ticks: 1,
+            scale: 50,
+            poc: None,
+            hrds: vec![(0, true, hrd)],
+        }),
+        ..VpsB::basic()
+    };
+    let sps = SpsB {
+        vui: Some(VuiB {
+            frame_field: true,
+            ..VuiB::default()
+        }),
+        ..hd()
+    };
+    let mut ctx = with(&[vps_bytes(&vps), sps_bytes(&sps)]);
+    ctx.set_sei_sps(Some(0));
+    let nal = prefix(&[(0, buffering_period()), (1, pic_timing())]);
+    let (p, nodes) = read(&ctx, &nal);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    for name in [
+        "cpb_delay_offset",
+        "au_cpb_removal_delay_minus1",
+        "pic_dpb_output_delay",
+    ] {
+        assert_eq!(leaf(&nodes, name).interp, None, "{name}");
+    }
+    // Les délais à 90 kHz n'ont pas besoin du tick, et les valeurs par image sont là.
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n.name == "nal_initial_cpb_removal_delay" && n.interp.is_some())
+    );
+    assert_eq!(ctx.sei_timing(&nal), values());
+}
+
+fn initial(delay: u32) -> [InitialDelay; 2] {
+    [0, 1].map(|k| InitialDelay {
+        delay: delay + k,
+        offset: delay + 1_000 + k,
+    })
+}
+
+/// Valeurs de [`buffering_period`] et de [`pic_timing`].
+fn values() -> SeiTiming {
+    SeiTiming {
+        buffering: Some(BufferingPeriod {
+            nal: initial(1_000).to_vec(),
+            vcl: initial(1_000).to_vec(),
+            nal_alt: initial(3_000).to_vec(),
+            vcl_alt: initial(3_000).to_vec(),
+            concatenation: false,
+            cpb_removal_delay_delta: Some(6),
+            cpb_delay_offset: 3,
+            dpb_delay_offset: 4,
+        }),
+        cpb_removal_delay: Some(8),
+        dpb_output_delay: Some(8),
+        unreadable: false,
+    }
+}
+
+#[test]
+fn sei_timing_values() {
+    let nal = prefix(&[(0, buffering_period()), (1, pic_timing())]);
+    let ctx = hinted_ctx(None);
+    assert_eq!(ctx.sei_timing(&nal), values());
+    // SEI suffixe, couche supérieure, autre unité, rien : aucune valeur.
+    let mut suffix = nal.clone();
+    suffix[0] = 40 << 1;
+    let mut layer = nal.clone();
+    layer[1] |= 1 << 3;
+    for other in [suffix, layer, vec![0x46, 0x01, 0x50], vec![0x4E], vec![]] {
+        assert_eq!(ctx.sei_timing(&other), SeiTiming::default(), "{other:x?}");
+    }
+}
+
+#[test]
+fn truncated_sei_is_none() {
+    let ctx = hinted_ctx(None);
+    let none = SeiTiming {
+        unreadable: true,
+        ..SeiTiming::default()
+    };
+    for (ty, payload) in [(0, buffering_period()), (1, pic_timing())] {
+        for n in 0..payload.len() {
+            let nal = prefix(&[(ty, payload[..n].to_vec())]);
+            assert_eq!(ctx.sei_timing(&nal), none, "{ty}, {n}");
+        }
+    }
+    let whole = prefix(&[(0, buffering_period()), (1, pic_timing())]);
+    for n in 3..whole.len() - 1 {
+        assert!(ctx.sei_timing(&whole[..n]).unreadable, "{n}");
+    }
+    // Ni HRD dans le SPS, ni VPS reçu : le HRD peut être dans le VPS.
+    let mut lost = with(&[sps_bytes(&hd())]);
+    lost.set_sei_sps(Some(0));
+    assert_eq!(lost.sei_timing(&whole), none);
+    // HRD coupé dans le SPS : ses longueurs ne sont pas sûres.
+    let mut sps = sps_bytes(&hinted_sps(None));
+    sps.truncate(sps.len() - 4);
+    let mut cut = with(&[vps_bytes(&VpsB::basic())]);
+    cut.parse(&sps, true, &mut Fast);
+    cut.set_sei_sps(Some(0));
+    let hrd = cut.sps(0).unwrap().vui.as_ref().unwrap().hrd.as_ref();
+    assert!(hrd.is_some_and(|h| !h.complete));
+    assert_eq!(cut.sei_timing(&whole), none);
+}
+
+/// `low_delay_hrd_flag` du HRD retenu, dans les faits.
+#[test]
+fn low_delay_hrd_reaches_the_facts() {
+    let of = |low_delay| {
+        let mut b = hinted_sps(None);
+        let hrd = b.vui.as_mut().unwrap().timing.as_mut().unwrap();
+        hrd.hrd.as_mut().unwrap().layers = vec![LayerB {
+            low_delay,
+            ..LayerB::default()
+        }];
+        let ctx = with(&[vps_bytes(&VpsB::basic()), sps_bytes(&b)]);
+        facts(ctx.sps(0).unwrap(), ctx.vps(0), None).low_delay_hrd
+    };
+    assert_eq!((of(true), of(false)), (Some(true), Some(false)));
+    let ctx = with(&[vps_bytes(&VpsB::basic()), sps_bytes(&hd())]);
+    assert_eq!(
+        facts(ctx.sps(0).unwrap(), ctx.vps(0), None).low_delay_hrd,
+        None
+    );
 }

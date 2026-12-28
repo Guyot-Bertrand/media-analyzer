@@ -329,6 +329,7 @@ syn-mpeg2-seq-changed = Sequence header differs from the previous one without a 
 syn-mpeg2-top-field = top field
 syn-mpeg2-bottom-field = bottom field
 syn-mpeg2-frame-picture = frame picture
+syn-mpeg2-vbv-delay-none = no delay given: VBV buffer filled at the maximum rate until full
 
 # Engine API errors (ma-engine)
 api-no-session = No file is open.

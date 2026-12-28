@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::SeiInfo;
-use ma_core::Timecode;
 use ma_core::hdr::{ContentLight, Mastering};
+use ma_core::{BufferingPeriod, InitialDelay, SeiTiming, Timecode};
 
 /// Valeur codée par octets 0xFF cumulés.
 fn ff(v: usize) -> Vec<u8> {
@@ -551,4 +551,155 @@ fn avc_timestamp() {
             Some(Value::Flag(drop_frame))
         );
     }
+}
+
+/// Interprétation en ms : partie entière, millièmes.
+fn ms(n: &SyntaxNode) -> Option<(i64, i64)> {
+    match n.interp? {
+        Interp::Msg(l) if l.id == "syn-ms" => Some((l.args[0], 0)),
+        Interp::Msg(l) if l.id == "syn-ms-frac" => Some((l.args[0], l.args[1])),
+        i => panic!("pas une durée : {i:?}"),
+    }
+}
+
+/// `buffering_period` du SPS `id`, un CPB par paire (délai, décalage) de 24 bits.
+fn buffering_of(id: u32, cpbs: &[(u64, u64)]) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.ue(id);
+    for &(delay, offset) in cpbs {
+        w.u(24, delay);
+        w.u(24, offset);
+    }
+    w.finish()
+}
+
+#[ma_trace::covers("SYN.SEI.04")]
+#[test]
+fn initial_delay_81000_is_900ms() {
+    let mut ctx = with(&[sps_bytes(&hinted_sps())]);
+    ctx.set_sei_sps(Some(0));
+    let (p, nodes) = read(&ctx, &sei_nal(&[(0, buffering_of(0, &[(81_000, 9_001)]))]));
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(
+        ms(leaf(&nodes, "initial_cpb_removal_delay")),
+        Some((900, 0))
+    );
+    assert_eq!(
+        ms(leaf(&nodes, "initial_cpb_removal_delay_offset")),
+        Some((100, 11))
+    );
+}
+
+/// Deux SPS de ticks différents : celui de l'image donne la durée du tick.
+#[ma_trace::covers("SYN.SEI.04")]
+#[test]
+fn removal_delay_uses_active_sps_tick() {
+    let mut other = hinted_sps();
+    other.id = 1;
+    other.vui.as_mut().unwrap().timing = Some((1_001, 60_000, true));
+    let mut ctx = with(&[sps_bytes(&hinted_sps()), sps_bytes(&other)]);
+    let nal = sei_nal(&[(1, pic_timing(true))]);
+    for (sps, removal, output) in [(0, (2_000, 0), (4_000, 0)), (1, (1_668, 333), (3_336, 667))] {
+        ctx.set_sei_sps(Some(sps));
+        let (p, nodes) = read(&ctx, &nal);
+        assert!(p.faults.is_empty(), "{:?}", p.faults);
+        assert_eq!(ms(leaf(&nodes, "cpb_removal_delay")), Some(removal));
+        assert_eq!(ms(leaf(&nodes, "dpb_output_delay")), Some(output));
+    }
+}
+
+#[ma_trace::covers("SYN.SEI.04")]
+#[test]
+fn no_tick_no_ms() {
+    for timing in [None, Some((0, 50, true)), Some((1, 0, true))] {
+        let mut sps = hinted_sps();
+        sps.vui.as_mut().unwrap().timing = timing;
+        let mut ctx = with(&[sps_bytes(&sps)]);
+        ctx.set_sei_sps(Some(0));
+        let (_, nodes) = read(&ctx, &sei_nal(&[(1, pic_timing(true))]));
+        for (name, v) in [("cpb_removal_delay", 100), ("dpb_output_delay", 200)] {
+            let n = leaf(&nodes, name);
+            assert_eq!((n.value, n.interp), (Some(Value::U(v)), None), "{name}");
+        }
+    }
+}
+
+/// Valeurs d'une unité SEI, sous le SPS `sps` désigné.
+fn timing(sps: &SpsB, nal: &[u8]) -> SeiTiming {
+    let mut ctx = with(&[sps_bytes(sps)]);
+    ctx.set_sei_sps(Some(0));
+    ctx.sei_timing(nal)
+}
+
+fn initial(delay: u32, offset: u32) -> InitialDelay {
+    InitialDelay { delay, offset }
+}
+
+/// Valeurs par image : HRD NAL et VCL, dans l'ordre des CPB.
+#[test]
+fn sei_timing_values() {
+    let mut sps = hinted_sps();
+    let two = HrdB {
+        cpb_cnt_minus1: 1,
+        ..HrdB::default()
+    };
+    sps.vui.as_mut().unwrap().nal_hrd = Some(two);
+    sps.vui.as_mut().unwrap().vcl_hrd = Some(HrdB::default());
+    let bp = buffering_of(0, &[(1, 2), (3, 4), (5, 6)]);
+    let nal = sei_nal(&[(6, recovery(0)), (0, bp), (1, pic_timing(true))]);
+    let want = SeiTiming {
+        buffering: Some(BufferingPeriod {
+            nal: vec![initial(1, 2), initial(3, 4)],
+            vcl: vec![initial(5, 6)],
+            ..BufferingPeriod::default()
+        }),
+        cpb_removal_delay: Some(100),
+        dpb_output_delay: Some(200),
+        unreadable: false,
+    };
+    assert_eq!(timing(&sps, &nal), want);
+    // Sans HRD, ou sans SPS désigné : rien à lire, et rien d'illisible.
+    let mut bare = hinted_sps();
+    bare.vui.as_mut().unwrap().nal_hrd = None;
+    let clock = sei_nal(&[(1, vec![0x00])]);
+    assert_eq!(timing(&bare, &clock), SeiTiming::default());
+    let ctx = with(&[sps_bytes(&sps)]);
+    assert_eq!(ctx.sei_timing(&nal), SeiTiming::default());
+    // Une autre unité n'a pas de valeur.
+    assert_eq!(timing(&sps, &[0x09, 0xF0]), SeiTiming::default());
+    assert_eq!(timing(&sps, &[]), SeiTiming::default());
+}
+
+/// Message coupé : aucune valeur, et c'est dit. Coupé à chaque octet, rien ne panique.
+#[test]
+fn truncated_sei_is_none() {
+    let sps = hinted_sps();
+    let bp = buffering_of(0, &[(1_000, 2_000)]);
+    let pt = pic_timing(true);
+    let none = SeiTiming {
+        unreadable: true,
+        ..SeiTiming::default()
+    };
+    for n in 0..bp.len() {
+        let t = timing(&sps, &sei_nal(&[(0, bp[..n].to_vec())]));
+        assert_eq!(t, none, "{n}");
+    }
+    for n in 0..pt.len() {
+        let t = timing(&sps, &sei_nal(&[(1, pt[..n].to_vec())]));
+        assert_eq!(t, none, "{n}");
+    }
+    // Le message lisible garde ses valeurs, l'autre est signalé.
+    let t = timing(&sps, &sei_nal(&[(0, bp[..3].to_vec()), (1, pt.clone())]));
+    assert_eq!(
+        (t.buffering, t.cpb_removal_delay, t.unreadable),
+        (None, Some(100), true)
+    );
+    // Unité coupée : la suite pouvait porter un message de timing.
+    let whole = sei_nal(&[(0, bp.clone()), (1, pt)]);
+    for n in 2..whole.len() - 1 {
+        assert!(timing(&sps, &whole[..n]).unreadable, "{n}");
+    }
+    // Mise en buffer d'un autre SPS : ses longueurs ne sont pas celles du SPS actif.
+    let t = timing(&sps, &sei_nal(&[(0, buffering_of(1, &[(1, 2)]))]));
+    assert_eq!(t, none);
 }

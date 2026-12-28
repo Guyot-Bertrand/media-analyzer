@@ -1039,6 +1039,7 @@ impl Mpeg2 {
                 if let U::Picture {
                     temporal_reference,
                     picture_coding_type,
+                    ..
                 } = k
                 {
                     self.picture = (temporal_reference, picture_coding_type);
