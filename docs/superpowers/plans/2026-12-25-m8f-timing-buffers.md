@@ -63,12 +63,12 @@ TB = 512 octets dans tous les cas. Toutes les tailles sont converties en octets 
 |---|---|---|---|
 | R (débit de niveau) | 1200 × MaxBR, tous profils | BrNalFactor × MaxBR | Rmax (tableau 8-13) |
 | Rx | 1,2 × BitRate[SchedSelIdx] | (BrNalFactor / BrVclFactor) × BitRate[SchedSelIdx] | 1,2 × Rmax |
-| EB | `CpbSize[cpb_cnt_minus1]` du HRD NAL, sinon 1200 × MaxCPB | idem, sinon CpbNalFactor × MaxCPB | `vbv_buffer_size` |
+| EB | `CpbSize[cpb_cnt_minus1]` du HRD NAL, sinon 1200 × MaxCPB | `CpbSize[SchedSelIdx]`, sinon CpbNalFactor × MaxCPB | `vbv_buffer_size` |
 | MB | BSmux + BSoh + 1200 × MaxCPB − EB | BSmux + BSoh + CpbNalFactor × MaxCPB − EB | Low et Main : BSmux + BSoh + VBVmax − `vbv_buffer_size` ; High-1440 et High : BSmux + BSoh |
-| BSmux ; BSoh | 0,004 s ; 1/750 s × max(R, 2 Mb/s) | idem | 0,004 s ; 1/750 s × Rmax |
+| BSmux ; BSoh | (0,004 s ; 1/750 s) × max(R, 2 Mb/s) | idem | (0,004 s ; 1/750 s) × Rmax |
 | Rbx (fuite) | R | R | Low et Main : Rmax ; High-1440 et High : min(1,05 × débit déclaré, Rmax) |
 | Délai maximal | 10 s (image fixe 60 s) | 10 s (60 s) | 1 s (60 s) |
-| Autre méthode | HRD si `hrd_management_valid_flag` = 1, `SchedSelIdx` = `cpb_cnt_minus1` | idem | `vbv_delay` si descripteur STD présent, `leak_valid` = 0 et `vbv_delay` ≠ 0xFFFF |
+| Autre méthode | HRD si `hrd_management_valid_flag` = 1, `SchedSelIdx` = `cpb_cnt_minus1` | idem, mais `SchedSelIdx` = `target_schedule_idx` du descripteur, 0 s'il est absent (§2.6.98) | `vbv_delay` si descripteur STD présent, `leak_valid` = 0, `vbv_delay` ≠ 0xFFFF et hors mode « trick » |
 
 - Sans HRD NAL, `BitRate` vaut la valeur par défaut d'E.2.2 (H.264 : 1200 × MaxBR en Baseline, Main, Extended, sinon `cpbBrNalFactor` × MaxBR) ou d'E.3.3 (HEVC).
 - **Repère de test, High 4.0 sans HRD** : R = 24 Mb/s, Rx = 36 Mb/s, EB = 30 Mbit, MB = 96 000 + 32 000 = 128 000 bits.
@@ -98,6 +98,7 @@ TB = 512 octets dans tous les cas. Toutes les tailles sont converties en octets 
 | `buffer` | `buf-late` (image arrivée après son DTS) | Error | T | H.222.0 §2.4.2.7, §2.14.3.1, §2.17.2 |
 | | `buf-eb-underflow`, `buf-tb-overflow`, `buf-mb-overflow`, `buf-eb-overflow` | Error | B | idem |
 | | `buf-tb-not-empty`, `buf-mb-not-empty` (MPEG-2 par fuite), `buf-delay`, `buf-au-too-large` | Error | B | idem |
+| | `buf-mb-underflow` (méthodes HRD et `vbv_delay` : octet absent de MB à l'instant fixé ; ajoutée à la Tâche 9) | Error | B | H.222.0 §2.4.2.7, §2.6.67, §2.6.98 |
 | | `buf-cpb-overflow`, `buf-cpb-underflow`, `buf-cpb-initial-delay` (`hrd` = nal ou vcl, `index`) | Error | B | H.264 §C.3, H.265 §C.4 |
 | | `buf-dpb-overflow` | Error | B | idem |
 | | `buf-vbv-overflow`, `buf-vbv-underflow`, `buf-vbv-rate` | Error | B | H.262 annexe C |
@@ -522,6 +523,14 @@ TS : une passe de `PacketScanner` sur les seuls paquets de la vidéo ; instants 
 - **Paquet d'une nouvelle base** : ses octets 0 à 9 sont dans l'ancienne base, le reste dans la nouvelle ; `t0` et `t1` ne se comparent pas. Repartir au nouveau tronçon, dont la charge utile fait toujours partie.
 - **`fine`** : une table ouverte au milieu du fichier renumérote les tronçons depuis 0 et ignore le débit d'avant. La commencer au moins deux PCR plus tôt, lui donner les pertes de ces intervalles, et retrouver le tronçon par `curve_segments`.
 - Mêmes `PcrPoint` et mêmes pertes que la Tâche 6 (annonce perdue par l'index comprise) : une seule fonction pour les deux. L'itérateur voit l'annulation et garde l'erreur du store ; `Extrapolated` et `capped()` vont dans `unjudged`.
+
+- **`ma-buffer` tel que livré (Tâche 9)** :
+  - `Entry` porte en plus `decode_idx` et `judged` (faux dès qu'un instant est `Extrapolated` : TB et MB ne sont plus jugés jusqu'à ce qu'ils se vident). `Sink::fault` rend une `&'static EpisodeRule`, à donner telle quelle à `EpisodeTracker::hit` ; `Sink::unjudged(why, …)` demande un message `messages::unjudged` et une ligne `Unjudged`.
+  - Ordre des appels : `access_unit` aussitôt après le paquet qui finit l'image ; en méthode `Schedule`, `schedule` **avant** les paquets de l'intervalle, donc garder une image d'avance (`vbv_delay` va d'un code de début d'image au suivant) ; `finish` à la fin de chaque tronçon.
+  - Rangs d'octets comptés depuis le premier octet de charge donné au modèle, paquets répétés exclus.
+  - Paramètres par `TstdParams::{avc, hevc, mpeg2}` ; `None` : pas de T-STD (buffer déclaré plus grand que celui du niveau, limite nulle), à dire non jugé.
+  - Mode « trick » : méthode par fuite, et `Au.judged` faux (retrait des images B inconnu).
+  - `UnjudgedWhy::{Backlog, NoSchedule}` : noms à donner au contrat (`TimingReason`) à la Tâche 14 ; d'ici là, `Other`.
 
 - [ ] **Étape 1 :** tests : `ts_models_by_codec` ; `mp4_hrd_and_estimated` ; `es_declared_and_estimated` ; `fine_equals_full_simulation` (fenêtre au milieu, égale à une simulation complète) ; `single_picture_dip_visible` ; `partial_kept_after_cancel` ; `cancel_under_500ms` ; `loss_restarts_models` ; `parameters_change_mid_stream` ; `encrypted_not_judged` ; `hostile_hrd_and_pcr` ; `curves_counted_in_workspace` ; `rewritten_file_voids_all` ; `growing_file_says_reopen` ; `lost_segments_named` ; `pid_removed_then_back` ; `panic_ends_as_failed` ; `unjudged_listed`.
 - [ ] **Étape 2 :** ÉCHEC, implémentation ; débit de la passe sur `mpts_long`, comparé à TR 101 290, au rapport ; commit `feat(ma-open): passe des buffers, détail exact d'une fenêtre courte`.
