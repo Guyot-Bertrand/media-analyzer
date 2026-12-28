@@ -30,6 +30,7 @@
 //!   `TestHooks::decode_mode`, un fil `ma-launch` relit le crochet toutes les [`LAUNCH_POLL`]
 //!   jusqu'à la décision. Un repli logiciel **après** la décision ne l'annule pas : la barrière
 //!   de navigation (D5) prend le relais.
+//! - **Timing** (M8f) : ne lit que l'index, donc hors de cette table : voir `timing.rs`.
 //! - **Demande** : une tâche par passe (voir `transport.rs`) ; demandée avant la fin de
 //!   l'indexation, elle reste `Pending` (`JobStep::WaitingForIndex`) et est admise à sa fin ;
 //!   l'indexation arrêtée (annulée ou en échec), elle finit `Cancelled`, et toute demande
@@ -151,7 +152,9 @@ impl Core {
         let Some(media) = session.media() else {
             return true;
         };
-        let kinds = transport::available(media.as_ref());
+        // Le timing ne lit pas le fichier : il a sa propre décision (`timing.rs`).
+        let mut kinds = transport::available(media.as_ref());
+        kinds.retain(|&k| k != AnalysisKind::Timing);
         let has_syntax = kinds.contains(&AnalysisKind::Syntax);
         let download = media.bmff().is_some_and(BmffMedia::downloaded);
         let off = conformance_off(&settings);
@@ -190,7 +193,7 @@ impl Core {
         {
             d.syntax_auto = Some(syntax);
             // Déjà demandé pendant l'indexation : une 2e tâche remplacerait la 1re.
-            let asked = d.analyses[transport::slot(AnalysisKind::Syntax)].is_some();
+            let asked = d.reflected(AnalysisKind::Syntax).is_some();
             if has_syntax && syntax.is_ok() && !asked {
                 let kinds = [AnalysisKind::Syntax];
                 let _ = self.submit_analyses(session, &mut d, &media, &kinds, off.is_none());
@@ -242,6 +245,12 @@ impl Core {
                 reason: NotReadyReason::IndexIncomplete,
             });
         }
+        // Pas encore d'analyse de ce genre.
+        if kinds.contains(&AnalysisKind::Buffers) {
+            return Err(ApiError::InvalidRequest {
+                field: RequestField::Kinds,
+            });
+        }
         let available = transport::available(media.as_ref());
         if let Some(k) = kinds.iter().find(|k| !available.contains(k)) {
             return Err(convert::unsupported(match k {
@@ -251,6 +260,7 @@ impl Core {
                     UnsupportedReason::NoTransport
                 }
                 AnalysisKind::Syntax => UnsupportedReason::NoSyntax,
+                AnalysisKind::Timing | AnalysisKind::Buffers => UnsupportedReason::NoVideo,
             }));
         }
         let held = !d.index_done;
@@ -281,7 +291,7 @@ impl Core {
             })?;
             // Genres de la tâche de transport non finie que celle-ci remplace.
             let unfinished = |k: AnalysisKind| {
-                d.analyses[transport::slot(k)].is_some_and(|r| {
+                d.reflected(k).is_some_and(|r| {
                     matches!(
                         self.sched.job_state(r.job),
                         Some(JobState::Pending | JobState::Running)
@@ -300,7 +310,7 @@ impl Core {
                 .sched
                 .submit(spec(JobKind::Transport, "transport"), work);
             for k in wanted {
-                d.analyses[transport::slot(k)] = Some(Reflected::requested(id, bytes_total));
+                d.reflect(k, Reflected::requested(id, bytes_total));
             }
             jobs.push(id);
         }
@@ -315,9 +325,15 @@ impl Core {
             let id = self
                 .sched
                 .submit(spec(JobKind::SyntaxCheck, "syntax"), work);
-            d.analyses[transport::slot(AnalysisKind::Syntax)] =
-                Some(Reflected::requested(id, bytes_total));
+            d.reflect(AnalysisKind::Syntax, Reflected::requested(id, bytes_total));
             jobs.push(id);
+        }
+        if kinds.contains(&AnalysisKind::Timing) {
+            let video = d
+                .video
+                .ok_or_else(|| convert::unsupported(UnsupportedReason::NoVideo))?;
+            let audio = d.timings.get(&video).and_then(|l| l.audio);
+            jobs.push(self.submit_timing(session, d, media, (video, audio))?);
         }
         Ok(jobs)
     }
@@ -420,6 +436,9 @@ impl Core {
             }
             d.index_done = true;
             self.sched.release_held(session.id);
+            if let Some(media) = d.media.clone() {
+                self.auto_timing(session, &mut d, &media);
+            }
         }
         if self.decide(session) || self.decode_mode.is_none() {
             return;
@@ -452,14 +471,15 @@ impl Core {
             return;
         };
         let mut d = session.lock();
-        let Some(tr) = d.analyses[transport::slot(AnalysisKind::Tr101290)] else {
+        let Some(tr) = d.reflected(AnalysisKind::Tr101290) else {
             return;
         };
         if d.tr_config.as_ref() == Some(&self.settings.get().tr101290.to_config()) {
             return;
         }
-        let with_bitrate =
-            d.analyses[transport::slot(AnalysisKind::Bitrate)].is_some_and(|b| b.job == tr.job);
+        let with_bitrate = d
+            .reflected(AnalysisKind::Bitrate)
+            .is_some_and(|b| b.job == tr.job);
         let kinds: &[AnalysisKind] = if with_bitrate {
             &[AnalysisKind::Tr101290, AnalysisKind::Bitrate]
         } else {

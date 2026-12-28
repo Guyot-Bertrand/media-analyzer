@@ -32,6 +32,9 @@ pub(crate) const ALIGN_TOLERANCE_MS: std::ops::RangeInclusive<u32> = 0..=1000;
 pub(crate) const BITRATE_TOLERANCE_PCT: std::ops::RangeInclusive<u32> = 1..=100;
 /// Défaut de `mp4.bitrate_tolerance_pct`.
 pub(crate) const DEFAULT_BITRATE_TOLERANCE_PCT: u8 = 10;
+/// Bornes de `timing.drift_threshold_ms` ; 0 : règles de seuil coupées.
+pub(crate) const DRIFT_THRESHOLD_MS: std::ops::RangeInclusive<u32> = 0..=1000;
+pub(crate) const DEFAULT_DRIFT_THRESHOLD_MS: u32 = 40;
 /// Défaut de `network.connect_timeout_ms`.
 pub(crate) const DEFAULT_CONNECT_TIMEOUT_MS: u32 = 3000;
 /// Défaut de `network.read_timeout_ms`.
@@ -440,6 +443,42 @@ impl Default for ConformanceSettings {
     }
 }
 
+/// Quand part la passe des buffers, qui relit le fichier (M8f).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum BuffersLaunch {
+    /// À la première ouverture de l'onglet Timing.
+    #[default]
+    OnOpen,
+    /// Avec les analyses automatiques, après l'indexation (`analysis.launch`).
+    AfterIndex,
+}
+
+/// Réglages de l'analyse de timing (M8f). Un changement du seuil ou d'une sous-famille refait aussitôt
+/// l'analyse, sans relire le fichier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+pub struct TimingSettings {
+    /// Seuil de la marge avant décodage et des écarts, en ms, de 0 à 1 000 ; 0 : leurs règles sont coupées.
+    pub drift_threshold_ms: u32,
+    pub buffers: BuffersLaunch,
+    /// Règles « timing » : horodatages, marge, écarts. Coupées, ni message ni voyant ; les courbes restent.
+    pub timing: bool,
+    /// Règles « buffer ».
+    pub buffer: bool,
+}
+
+impl Default for TimingSettings {
+    fn default() -> Self {
+        Self {
+            drift_threshold_ms: DEFAULT_DRIFT_THRESHOLD_MS,
+            buffers: BuffersLaunch::default(),
+            timing: true,
+            buffer: true,
+        }
+    }
+}
+
 /// Tous les réglages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
@@ -475,6 +514,10 @@ pub struct Settings {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub conformance: Option<ConformanceSettings>,
+    /// Ajout v1 (M8f) : analyse de timing ; `None` : valeurs par défaut.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub timing: Option<TimingSettings>,
 }
 
 impl Default for Settings {
@@ -493,6 +536,7 @@ impl Default for Settings {
             ott: None,
             mp4: None,
             conformance: None,
+            timing: None,
         }
     }
 }

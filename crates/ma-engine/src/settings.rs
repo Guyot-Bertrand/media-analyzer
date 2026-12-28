@@ -22,12 +22,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use ma_open::{Enabled, SubFamily};
+use ma_open::{Enabled, SubFamily, TimingOptions};
+use ma_timing::Families;
 
 use crate::api::ApiError;
 use crate::api::settings::{
-    ALIGN_TOLERANCE_MS, BITRATE_TOLERANCE_PCT, CONNECT_TIMEOUT_MS, JUMP_GOPS, MAX_SIZE_MIB,
-    MEAN_RATE_WINDOW_S, READ_TIMEOUT_MS, RETRIES,
+    ALIGN_TOLERANCE_MS, BITRATE_TOLERANCE_PCT, CONNECT_TIMEOUT_MS, DRIFT_THRESHOLD_MS, JUMP_GOPS,
+    MAX_SIZE_MIB, MEAN_RATE_WINDOW_S, READ_TIMEOUT_MS, RETRIES,
 };
 use crate::api::{
     IoKind, LifecycleMessage, MsgRef, ParamValue, SETTINGS_VERSION, Settings, Severity,
@@ -97,6 +98,7 @@ fn bounds() -> Vec<(&'static str, &'static str, i64, i64)> {
         ("workspace", "max_size_mib", &MAX_SIZE_MIB),
         ("ott", "align_tolerance_ms", &ALIGN_TOLERANCE_MS),
         ("mp4", "bitrate_tolerance_pct", &BITRATE_TOLERANCE_PCT),
+        ("timing", "drift_threshold_ms", &DRIFT_THRESHOLD_MS),
     ] {
         let (lo, hi) = range(r);
         v.push((section, key, lo, hi));
@@ -204,6 +206,18 @@ pub(crate) fn conformance(s: &Settings) -> Option<Enabled> {
     on.iter().any(|x| x.1).then_some(enabled)
 }
 
+/// Règles de l'analyse de timing.
+pub(crate) fn timing(s: &Settings) -> TimingOptions {
+    let t = s.timing.unwrap_or_default();
+    TimingOptions {
+        threshold_ms: t.drift_threshold_ms,
+        families: Families {
+            timing: t.timing,
+            buffer: t.buffer,
+        },
+    }
+}
+
 /// Ramène chaque valeur à ses bornes ; rend `(clé, valeur d'origine)` de celles qui ont bougé.
 /// Les extensions sont rangées par [`normalize_extension`], une clé vide une fois rangée écartée
 /// (sans message).
@@ -290,6 +304,13 @@ fn clamp(s: &mut Settings) -> Vec<(String, i64)> {
             &BITRATE_TOLERANCE_PCT,
         );
         m.bitrate_tolerance_pct = u8::try_from(pct).unwrap_or(100);
+    }
+    if let Some(t) = &mut s.timing {
+        bound(
+            "timing.drift_threshold_ms",
+            &mut t.drift_threshold_ms,
+            &DRIFT_THRESHOLD_MS,
+        );
     }
     s.version = SETTINGS_VERSION;
     let normalized = std::mem::take(&mut s.formats.extensions)
@@ -826,6 +847,7 @@ mod tests {
             workspace: Some(crate::api::WorkspaceSettings::default()),
             ott: Some(crate::api::OttSettings::default()),
             mp4: Some(crate::api::Mp4Settings::default()),
+            timing: Some(crate::api::TimingSettings::default()),
             ..Settings::default()
         };
         let body = toml::to_string(&all).unwrap();
@@ -951,6 +973,44 @@ mod tests {
         assert_eq!(ids(&messages), Vec::<&str>::new());
         flushed(&store);
         assert_eq!(load(dir.path()).0.get(), kept);
+    }
+
+    /// M8f : section et clés absentes d'un ancien fichier ⇒ défauts, jamais écrits comme un choix ; seuil
+    /// hors bornes ramené à la borne et dit.
+    #[ma_trace::covers("TIME.MARGIN.02")]
+    #[test]
+    fn old_settings_file_gets_defaults() {
+        use crate::api::{BuffersLaunch, TimingSettings};
+        let all = TimingOptions {
+            threshold_ms: 40,
+            families: Families::default(),
+        };
+        let (dir, s, messages) = load_str("version = 1\n[mp4]\nbitrate_tolerance_pct = 20\n");
+        assert_eq!(ids(&messages), Vec::<&str>::new());
+        assert_eq!((s.timing, timing(&s)), (None, all));
+        let (store, _) = load(dir.path());
+        store.set(s);
+        flushed(&store);
+        let file = fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
+        assert!(!file.contains("[timing]"), "{file}");
+
+        let (_dir, s, _) = load_str("version = 1\n[timing]\nbuffer = false\n");
+        let want = TimingSettings {
+            drift_threshold_ms: 40,
+            buffers: BuffersLaunch::OnOpen,
+            timing: true,
+            buffer: false,
+        };
+        assert_eq!(s.timing, Some(want));
+        for (given, kept) in [(5_000, 1_000), (-1, 0)] {
+            let (_dir, s, messages) = load_str(&format!(
+                "version = 1\n[timing]\ndrift_threshold_ms = {given}\nbuffers = \"after_index\"\n"
+            ));
+            assert_eq!(ids(&messages), ["settings-clamped"]);
+            let t = s.timing.unwrap();
+            assert_eq!(t.drift_threshold_ms, kept);
+            assert_eq!(t.buffers, BuffersLaunch::AfterIndex);
+        }
     }
 
     #[ma_trace::covers("SET.PERSIST.01")]
@@ -1721,6 +1781,10 @@ mod tests {
                     ..Default::default()
                 }),
                 mp4: Some(crate::api::Mp4Settings { bitrate_tolerance_pct: pct }),
+                timing: Some(crate::api::TimingSettings {
+                    drift_threshold_ms: window,
+                    ..Default::default()
+                }),
                 ..Settings::default()
             };
             let mut s = before.clone();

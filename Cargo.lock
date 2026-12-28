@@ -2555,6 +2555,7 @@ dependencies = [
  "ma-open",
  "ma-store",
  "ma-testkit",
+ "ma-timing",
  "ma-tr101290",
  "ma-trace",
  "ma-ts",

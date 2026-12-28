@@ -95,6 +95,9 @@ pub struct TestHooks {
     pub decode_mode: Option<DecodeModeHook>,
     /// Voir [`TrackHook`].
     pub tracking_stopped: Option<TrackHook>,
+    /// L'analyse de timing, qui ne lit pas le fichier, attend quand même son tour parmi les passes de
+    /// fichier : numéros d'analyse et de message dans le même ordre à chaque fois (enregistreur du mock).
+    pub serial_analyses: bool,
     /// Voir [`RebuildHook`].
     pub search_rebuild: Option<RebuildHook>,
     /// Voir [`OffsetReadHook`].
@@ -139,6 +142,7 @@ impl std::fmt::Debug for TestHooks {
                 "tracking_stopped",
                 &self.tracking_stopped.as_ref().map(|_| ".."),
             )
+            .field("serial_analyses", &self.serial_analyses)
             .field(
                 "search_rebuild",
                 &self.search_rebuild.as_ref().map(|_| ".."),

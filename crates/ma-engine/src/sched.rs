@@ -226,7 +226,12 @@ struct State {
 /// fichier et export ; les requêtes et la reconstruction de la recherche n'en ont pas.
 fn measured(kind: JobKind) -> bool {
     match kind {
-        JobKind::Index | JobKind::Transport | JobKind::SyntaxCheck | JobKind::Export => true,
+        JobKind::Index
+        | JobKind::Transport
+        | JobKind::SyntaxCheck
+        | JobKind::Export
+        | JobKind::Timing
+        | JobKind::Buffers => true,
         JobKind::SearchRebuild | JobKind::Query => false,
     }
 }
@@ -1810,6 +1815,8 @@ mod tests {
             JobKind::Transport,
             JobKind::SyntaxCheck,
             JobKind::Export,
+            JobKind::Timing,
+            JobKind::Buffers,
         ]
         .into_iter()
         .map(|kind| sched.submit(JobSpec { kind, ..bg() }, |_| Ok(())))

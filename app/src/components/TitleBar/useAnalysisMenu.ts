@@ -5,13 +5,13 @@
 //   (règle de la vue Débits ; la vue Transport propose alors « Interrompre » à la place) ;
 // - contrôler la syntaxe : session prête, et aucune tâche `syntax_check` en cours ou terminée (la
 //   vue Syntaxe ne propose le lancement qu'à vide, ou après un échec ou une interruption) ;
-// - interrompre : toute analyse en attente ou en cours, passe de transport et/ou contrôle de syntaxe
+// - interrompre : toute analyse en attente ou en cours, passe de transport, contrôle de syntaxe, timing et buffers
 //   (`cancel_job` de chacune, comme les boutons des vues Transport et Débits et la barre d'état) ;
 //   inactif seulement quand aucune ne tourne.
 // Un envoi en cours (`sent`) les rend toutes inactives, comme dans les vues. L'état vient du
 // store (tâches de la session), jamais déduit d'une vue montée ou non. Le refus d'une action par le
 // moteur est rendu à l'appelant (`failure`), qui le dit.
-import type { JobInfo } from "@contract";
+import type { JobInfo, JobKind } from "@contract";
 import { useState } from "react";
 import { useT } from "../../i18n/I18nProvider";
 import { useSessionAction } from "../../hooks/useSessionAction";
@@ -22,6 +22,9 @@ import type { MenuItem } from "./Menu";
 
 /** Genres lancés par la vue Transport : TR 101 290 et débits, une seule passe sur le fichier. */
 const TRANSPORT_KINDS = ["tr101290", "bitrate"] as const;
+
+/** Tâches qu'« Interrompre » arrête. */
+const ANALYSIS_JOBS: readonly JobKind[] = ["transport", "syntax_check", "timing", "buffers"];
 
 const live = (j: JobInfo): boolean => j.state === "pending" || j.state === "running";
 
@@ -40,7 +43,7 @@ export function useAnalysisMenu(): { items: MenuItem[]; failure: Failure | null;
   const failure = action.state !== null && action.state !== "sent" && action.state !== dismissed ? action.state : null;
   const transport = Object.values(jobs).find((j) => j.session === session && j.kind === "transport" && live(j)) ?? null;
   const running = Object.values(jobs).filter(
-    (j) => j.session === session && (j.kind === "transport" || j.kind === "syntax_check") && live(j),
+    (j) => j.session === session && ANALYSIS_JOBS.includes(j.kind) && live(j),
   );
   const check = syntaxJob(jobs);
   const checkable = check === null || check.state === "cancelled" || check.state === "failed";

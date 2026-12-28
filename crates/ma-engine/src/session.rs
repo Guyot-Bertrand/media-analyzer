@@ -9,6 +9,7 @@
 //!
 //! Verrous : moteur, puis session, puis ordonnanceur, puis canal (et journal, puis canal).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -16,8 +17,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use ma_open::{MediaFile, SyntaxAccess};
 
 use crate::api::{
-    AnalysisWait, ApiError, Event, FileInfo, FormatChoice, IndexInfo, JobId, Session as ApiSession,
-    SessionId, SessionState, VideoFrames, VideoInfo,
+    AnalysisKind, AnalysisWait, ApiError, Event, FileInfo, FormatChoice, IndexInfo, JobId,
+    Session as ApiSession, SessionId, SessionState, VideoFrames, VideoInfo,
 };
 use crate::convert;
 
@@ -44,7 +45,8 @@ use crate::frames::Ends;
 use crate::image::Frames;
 use crate::search::Search;
 use crate::syntax::AuCache;
-use crate::transport::Reflected;
+use crate::timing::Launched;
+use crate::transport::{self, Reflected};
 use ma_tr101290::TrConfig;
 
 /// Ce qu'une session fermée laisse à fermer.
@@ -79,6 +81,10 @@ pub(crate) struct Data {
     /// Dernière analyse lancée de chaque genre (`Tr101290`, `Bitrate`, `Syntax`), que les réponses
     /// reflètent (`transport.rs`).
     pub analyses: [Option<Reflected>; 4],
+    /// Dernière analyse de timing demandée pour chaque vidéo (`timing.rs`).
+    pub timings: BTreeMap<u32, Launched>,
+    /// Décision de lancement du timing, prise à la fin de l'indexation.
+    pub timing_auto: Option<Result<(), AnalysisWait>>,
     /// Index de recherche du rapport : langue voulue, langue en base, reconstruction en cours
     /// (`search.rs`).
     pub search: Search,
@@ -138,6 +144,8 @@ impl Session {
                 auto: None,
                 syntax_auto: None,
                 analyses: [None; 4],
+                timings: BTreeMap::new(),
+                timing_auto: None,
                 search: Search::default(),
                 tr_config: None,
                 nav_ends: Vec::new(),
@@ -314,6 +322,28 @@ pub(crate) fn video_frames(media: &dyn MediaFile) -> Vec<VideoFrames> {
 }
 
 impl Data {
+    /// Dernière analyse lancée du genre `kind` ; celles d'une vidéo : de la vidéo choisie.
+    pub fn reflected(&self, kind: AnalysisKind) -> Option<Reflected> {
+        match transport::slot(kind) {
+            Some(slot) => self.analyses[slot],
+            None if kind == AnalysisKind::Timing => self.timings.get(&self.video?).map(|l| l.r),
+            None => None,
+        }
+    }
+
+    /// Celle de la tâche `job`, si elle est encore la dernière lancée du genre `kind`, commun aux vidéos.
+    pub fn reflected_mut(&mut self, kind: AnalysisKind, job: JobId) -> Option<&mut Reflected> {
+        let r = self.analyses[transport::slot(kind)?].as_mut();
+        r.filter(|r| r.job == job)
+    }
+
+    /// Garde `r`, dernière analyse lancée du genre `kind`, commun aux vidéos.
+    pub fn reflect(&mut self, kind: AnalysisKind, r: Reflected) {
+        if let Some(slot) = transport::slot(kind) {
+            self.analyses[slot] = Some(r);
+        }
+    }
+
     /// Bouts gardés de la piste `video`.
     pub fn nav_ends(&self, video: u32) -> Option<Ends> {
         self.nav_ends.iter().find(|e| e.video == video).copied()

@@ -56,6 +56,7 @@ pub mod settings;
 mod sheet;
 mod structure;
 mod syntax;
+mod timing;
 mod transport;
 
 pub use api::MAX_COMPUTED_PAGE;

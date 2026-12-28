@@ -62,21 +62,24 @@ pub const CANCEL_SLICE: Duration = Duration::from_millis(50);
 /// avec [`CANCEL_SLICE`], la tâche finit `Cancelled` en moins de 500 ms (PERF.JOB.01).
 pub const STOP_BUDGET: Duration = Duration::from_millis(400);
 
-/// Genres d'analyse, dans l'ordre des tableaux de la session.
-pub(crate) const KINDS: [AnalysisKind; 4] = [
+/// Genres d'analyse, dans l'ordre de `Engine::analyses`.
+pub(crate) const KINDS: [AnalysisKind; 6] = [
     AnalysisKind::Tr101290,
     AnalysisKind::Bitrate,
     AnalysisKind::Syntax,
     AnalysisKind::Manifest,
+    AnalysisKind::Timing,
+    AnalysisKind::Buffers,
 ];
 
-/// Rang du genre dans `Data::analyses`.
-pub(crate) fn slot(kind: AnalysisKind) -> usize {
+/// Rang du genre dans `Data::analyses` ; `None` : une analyse par vidéo, gardée à part (`timing.rs`).
+pub(crate) fn slot(kind: AnalysisKind) -> Option<usize> {
     match kind {
-        AnalysisKind::Tr101290 => 0,
-        AnalysisKind::Bitrate => 1,
-        AnalysisKind::Syntax => 2,
-        AnalysisKind::Manifest => 3,
+        AnalysisKind::Tr101290 => Some(0),
+        AnalysisKind::Bitrate => Some(1),
+        AnalysisKind::Syntax => Some(2),
+        AnalysisKind::Manifest => Some(3),
+        AnalysisKind::Timing | AnalysisKind::Buffers => None,
     }
 }
 
@@ -107,14 +110,17 @@ impl Reflected {
 }
 
 /// Genres disponibles pour ce média : TS ⇒ `Tr101290`, `Bitrate`, `Syntax` ; ES brut, MP4 et fMP4 avec
-/// vidéo ⇒ `Syntax`.
+/// vidéo ⇒ `Syntax` ; `Timing` avec une vidéo. `Buffers` ne l'est pas encore.
 pub(crate) fn available(media: &dyn MediaFile) -> Vec<AnalysisKind> {
-    let mut kinds = Vec::with_capacity(3);
+    let mut kinds = Vec::with_capacity(4);
     if media.transport().is_some() {
         kinds.extend([AnalysisKind::Tr101290, AnalysisKind::Bitrate]);
     }
     if media.syntax_analysis().is_some() {
         kinds.push(AnalysisKind::Syntax);
+    }
+    if media.timing_analysis().is_some() && !media.videos().is_empty() {
+        kinds.push(AnalysisKind::Timing);
     }
     kinds
 }
@@ -134,7 +140,7 @@ pub(crate) struct Snapshot {
 /// Analyse reflétée du genre `kind` de la session (verrou de la session tenu ; l'ordonnanceur
 /// vient après dans l'ordre des verrous).
 pub(crate) fn snapshot(sched: &Scheduler, d: &Data, kind: AnalysisKind) -> Option<Snapshot> {
-    d.analyses[slot(kind)].map(|r| Snapshot {
+    d.reflected(kind).map(|r| Snapshot {
         kind,
         r,
         job_state: sched.job_state(r.job),
@@ -465,7 +471,7 @@ impl Tracker {
     /// la dernière lancée du genre).
     fn started(&self, job: JobId, kind: AnalysisKind, run: u32) {
         let mut d = self.session.lock();
-        if let Some(r) = d.analyses[slot(kind)].as_mut().filter(|r| r.job == job) {
+        if let Some(r) = d.reflected_mut(kind, job) {
             r.run = Some(run);
         }
     }
@@ -473,9 +479,7 @@ impl Tracker {
     /// État relevé de l'analyse `run` (base, ou `state` sans ligne validée).
     fn update(&self, job: JobId, kind: AnalysisKind, run: u32, info: Option<&RunInfo>) {
         let mut d = self.session.lock();
-        if let Some(r) = d.analyses[slot(kind)]
-            .as_mut()
-            .filter(|r| r.job == job && r.run == Some(run))
+        if let Some(r) = d.reflected_mut(kind, job).filter(|r| r.run == Some(run))
             && let Some(info) = info
         {
             r.state = convert::run_state(info.status);
@@ -490,9 +494,9 @@ impl Tracker {
     fn ended(&self, job: JobId, runs: &[RunRef], state: RunState) {
         let mut d = self.session.lock();
         for rr in runs {
-            if let Some(r) = d.analyses[slot(rr.kind)]
-                .as_mut()
-                .filter(|r| r.job == job && r.run == Some(rr.run))
+            if let Some(r) = d
+                .reflected_mut(rr.kind, job)
+                .filter(|r| r.run == Some(rr.run))
                 && r.state == RunState::Running
             {
                 r.state = state;
@@ -627,7 +631,7 @@ fn stop(seen: Instant, idle: &mut impl FnMut(Duration) -> bool, cancel: impl FnO
     clippy::cast_possible_truncation,
     reason = "fraction d'avancement, de 0 à 1"
 )]
-fn fraction(done: u64, total: u64) -> f32 {
+pub(crate) fn fraction(done: u64, total: u64) -> f32 {
     if total == 0 {
         0.0
     } else {
@@ -638,9 +642,9 @@ fn fraction(done: u64, total: u64) -> f32 {
 /// Analyses de la base vues par le contrat.
 fn run_refs(runs: &[(ma_store::RunKind, u32)]) -> Vec<RunRef> {
     runs.iter()
-        .filter_map(|&(kind, run)| {
-            let kind = convert::analysis_kind(kind)?;
-            Some(RunRef { kind, run })
+        .map(|&(kind, run)| RunRef {
+            kind: convert::analysis_kind(kind),
+            run,
         })
         .collect()
 }

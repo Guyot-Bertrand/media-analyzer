@@ -83,6 +83,7 @@ use crate::api::{
     DashCopyChoiceView, DashCopyPlanView, DownloadDest, DownloadId, DownloadInfo, DownloadRequest,
     HlsCopyChoice, HlsCopyPlanView,
 };
+use crate::api::{PictureTiming, SeriesQuery, TimingSeries, TimingView};
 use crate::convert;
 use crate::download::{self, Downloads};
 use crate::events::{EventHub, EventReceiver};
@@ -109,6 +110,7 @@ use crate::settings::{SettingsStore, config_dir_from, normalize_extension};
 use crate::sheet;
 use crate::structure;
 use crate::syntax;
+use crate::timing;
 use crate::transport::{self, TRACK_SLICE};
 
 /// Horloge de la copie locale d'un direct : l'heure où elle a été faite.
@@ -316,6 +318,8 @@ pub(crate) struct Core {
     pub(crate) decode_mode: Option<DecodeModeHook>,
     /// Crochet de test : barrière du suivi des analyses (`TestHooks::tracking_stopped`).
     pub(crate) tracking_stopped: Option<TrackHook>,
+    /// `TestHooks::serial_analyses`.
+    pub(crate) serial_analyses: bool,
     /// Crochet de test : avant chaque reconstruction de la recherche (`TestHooks::search_rebuild`).
     pub(crate) search_rebuild: Option<RebuildHook>,
     /// Crochet de test : points du parcours d'un export (`TestHooks::export_point`).
@@ -1583,6 +1587,7 @@ impl Engine {
             store_options: test.store_options,
             decode_mode: test.decode_mode,
             tracking_stopped: test.tracking_stopped,
+            serial_analyses: test.serial_analyses,
             search_rebuild: test.search_rebuild,
             export_point: test.export_point,
             offset_read: test.offset_read,
@@ -2920,6 +2925,7 @@ impl Engine {
         let current = self.lock().session.clone();
         if let Some(session) = &current {
             self.core.tr_settings_changed(session);
+            self.core.timing_settings_changed(session);
             self.core.language_changed(session);
             // Sourdine du rapport : vaut tout de suite pour la base de la session ouverte.
             if let Some(media) = session.media() {
@@ -3018,6 +3024,10 @@ impl Engine {
             return Err(ApiError::SessionClosed { session });
         }
         d.video = Some(video);
+        // Son timing, s'il part seul (pendant l'indexation : à sa fin).
+        if d.index_done {
+            self.core.auto_timing(&s, &mut d, &media);
+        }
         drop(d);
         // Contrôlée juste après celle en cours (P1).
         if let Some(sa) = media.syntax_analysis() {
@@ -3454,6 +3464,95 @@ impl Engine {
         reply
     }
 
+    /// Vue de l'onglet Timing de la piste `video` : état de l'analyse, courbes disponibles, ruptures, défauts
+    /// et verdict ; à relire quand sa tâche avance (`Event::Job`). Lance l'analyse qui attendait l'ouverture de
+    /// l'onglet, jamais celle que l'utilisateur a arrêtée. Différable (créneau `"timing_view"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`, `Unsupported { NoVideo }` (format
+    /// sans analyse de timing), `Cancelled`, erreurs de la base.
+    pub fn timing_view(
+        &self,
+        session: SessionId,
+        video: u32,
+    ) -> Result<Reply<TimingView>, ApiError> {
+        let reply = self.video_source(session, video).and_then(|(s, media, _)| {
+            self.core.timing_opened(&s, &media, video);
+            let core = Arc::clone(&self.core);
+            self.core.sched.query_api(
+                session,
+                "timing_view",
+                |value| JobResult::TimingView { value },
+                JobResult::into_timing_view,
+                move |ctx| {
+                    let cancel = || ctx.cancel.is_cancelled();
+                    timing::view(&core, &s, media.as_ref(), video, &cancel)
+                },
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Courbes de timing sur une fenêtre de l'axe : points et chiffres clés, déjà pendant l'analyse
+    /// (`TimingSeries::complete_to`). Une autre piste audio que celle de l'analyse la relance. Différable
+    /// (créneau `"timing_series"`).
+    ///
+    /// # Errors
+    /// Celles de [`Engine::timing_view`] ; `InvalidRequest` (`points`, `curves`, `to`, `audio`).
+    pub fn timing_series(
+        &self,
+        session: SessionId,
+        query: SeriesQuery,
+    ) -> Result<Reply<TimingSeries>, ApiError> {
+        let reply = self
+            .video_source(session, query.video)
+            .and_then(|(s, media, _)| {
+                timing::check(&query)?;
+                self.core.timing_opened(&s, &media, query.video);
+                let core = Arc::clone(&self.core);
+                self.core.sched.query_api(
+                    session,
+                    "timing_series",
+                    |value| JobResult::TimingSeries { value },
+                    JobResult::into_timing_series,
+                    move |ctx| {
+                        let cancel = || ctx.cancel.is_cancelled();
+                        timing::series(&core, &s, &media, &query, &cancel)
+                    },
+                )
+            });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Horodatages, arrivée et marge de l'image `decode_idx` de la piste `video`, lus dans l'index, sans
+    /// analyse. Différable (créneau `"timing_picture"`).
+    ///
+    /// # Errors
+    /// Celles de [`Engine::timing_view`] ; `UnknownFrame`, `NotReady { NotCommitted }` (indexation pas finie).
+    pub fn timing_picture(
+        &self,
+        session: SessionId,
+        video: u32,
+        decode_idx: u32,
+    ) -> Result<Reply<PictureTiming>, ApiError> {
+        let reply = self.video_source(session, video).and_then(|(_, media, _)| {
+            self.core.sched.query_api(
+                session,
+                "timing_picture",
+                |value| JobResult::TimingPicture { value },
+                JobResult::into_timing_picture,
+                move |ctx| {
+                    let cancel = || ctx.cancel.is_cancelled();
+                    timing::picture(media.as_ref(), video, decode_idx, &cancel)
+                },
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
     /// Unités des autres pistes du programme rattachées à l'image `pres_idx` de la piste `video`
     /// (ES brut : aucune piste, `order == Decode`). Lit la base, donc différable (créneau
     /// `"alignment"`).
@@ -3551,7 +3650,8 @@ impl Engine {
         })
     }
 
-    /// État de chaque genre d'analyse (`Tr101290`, `Bitrate`, `Syntax`) : disponible pour ce
+    /// État de chaque genre d'analyse (`Tr101290`, `Bitrate`, `Syntax`, `Timing` de la vidéo choisie, `Buffers`,
+    /// pas encore disponible) : disponible pour ce
     /// format, dernière analyse lancée (état relevé par sa tâche, sans lire la base), décision de
     /// lancement automatique.
     ///
@@ -3591,10 +3691,11 @@ impl Engine {
                 .iter()
                 .filter(|&&kind| kind != AnalysisKind::Manifest || manifest.is_some())
                 .map(|&kind| {
-                    let auto = if kind == AnalysisKind::Syntax {
-                        d.syntax_auto
-                    } else {
-                        d.auto
+                    let auto = match kind {
+                        AnalysisKind::Syntax => d.syntax_auto,
+                        AnalysisKind::Timing => d.timing_auto,
+                        AnalysisKind::Buffers => None,
+                        _ => d.auto,
                     };
                     let available = available.contains(&kind);
                     let current = if kind == AnalysisKind::Manifest {

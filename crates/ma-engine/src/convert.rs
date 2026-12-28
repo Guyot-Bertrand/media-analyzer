@@ -794,15 +794,16 @@ pub(crate) fn transport_error(e: &TransportFailure) -> ApiError {
     }
 }
 
-/// Genre d'analyse du contrat ; `None` : pas encore au contrat.
-pub(crate) fn analysis_kind(k: RunKind) -> Option<AnalysisKind> {
-    Some(match k {
+/// Genre d'analyse du contrat.
+pub(crate) fn analysis_kind(k: RunKind) -> AnalysisKind {
+    match k {
         RunKind::Tr => AnalysisKind::Tr101290,
         RunKind::Bitrate => AnalysisKind::Bitrate,
         RunKind::Syntax => AnalysisKind::Syntax,
         RunKind::Manifest => AnalysisKind::Manifest,
-        RunKind::Timing | RunKind::Buffers => return None,
-    })
+        RunKind::Timing => AnalysisKind::Timing,
+        RunKind::Buffers => AnalysisKind::Buffers,
+    }
 }
 
 /// Genre d'analyse de la base.
@@ -812,6 +813,8 @@ pub(crate) fn run_kind(k: AnalysisKind) -> RunKind {
         AnalysisKind::Bitrate => RunKind::Bitrate,
         AnalysisKind::Syntax => RunKind::Syntax,
         AnalysisKind::Manifest => RunKind::Manifest,
+        AnalysisKind::Timing => RunKind::Timing,
+        AnalysisKind::Buffers => RunKind::Buffers,
     }
 }
 

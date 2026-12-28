@@ -40,6 +40,7 @@ pub(crate) mod settings;
 mod sheet;
 mod structure;
 mod syntax;
+mod timing;
 mod transport;
 pub mod ts;
 
@@ -108,6 +109,7 @@ pub use methods::{
     DownloadCancelRequest, DownloadDashPlanRequest, DownloadInfoRequest, DownloadPlanRequest,
     DownloadStartRequest,
 };
+pub use methods::{TimingPictureRequest, TimingSeriesRequest, TimingViewRequest};
 pub use ott::{
     AddressingName, AlignmentPage, AlignmentRow, CleanupSummary, ComputedPage, ComputedSegmentLine,
     DashContentName, DashRepInfo, EventKindName, EventOrder, EventPage, EventSourceView, EventView,
@@ -128,9 +130,10 @@ pub use session::{
     VideoInfo,
 };
 pub use settings::{
-    AnalysisSettings, ConformanceSettings, FormatChoice, FormatSettings, HwDecode, Language,
-    LaunchPolicy, LogSettings, Mp4Settings, NetworkSettings, OttSettings, ReportSettings,
-    SETTINGS_VERSION, Settings, Theme, TrSettings, UiSettings, VideoSettings, WorkspaceSettings,
+    AnalysisSettings, BuffersLaunch, ConformanceSettings, FormatChoice, FormatSettings, HwDecode,
+    Language, LaunchPolicy, LogSettings, Mp4Settings, NetworkSettings, OttSettings, ReportSettings,
+    SETTINGS_VERSION, Settings, Theme, TimingSettings, TrSettings, UiSettings, VideoSettings,
+    WorkspaceSettings,
 };
 pub use sheet::{
     DoviView, EntropyName, FactName, FactUnitName, FieldTarget, HdrNatureName, HrdRateView,
@@ -148,6 +151,11 @@ pub use syntax::{
     SliceAreaView, SliceGridView, SliceShapeName, SyntaxFrame, SyntaxNodeView, TileGridView,
     TimeKindName, TimecodeView, TrackKindName, TrackUnitsView, TreeEnd, UnitKindName, UnitTreeView,
     UnitView,
+};
+pub use timing::{
+    AudioChoice, BreakCauseName, BreakView, CadenceSourceName, CadenceView, CurveInfo, CurveName,
+    CurveUnit, EpisodeView, MAX_CURVE_POINTS, PictureTiming, Series, SeriesPoint, SeriesQuery,
+    SeriesStats, TimingReason, TimingRulesView, TimingSeries, TimingUnjudged, TimingView,
 };
 pub use transport::{
     Analyses, AnalysisRef, AnalysisStatus, AnalysisWait, BitrateSeries, BitrateStats, IndicatorRow,

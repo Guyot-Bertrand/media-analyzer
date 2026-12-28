@@ -175,6 +175,21 @@ export const BITRATE_TOLERANCE_PCT_MAX = 100;
 export const BITRATE_TOLERANCE_PCT_DEFAULT = 10;
 
 /**
+ * Valeur maximale de `timing.drift_threshold_ms` (ramenée à la borne ; 0 : règles de seuil coupées).
+ */
+export const DRIFT_THRESHOLD_MS_MAX = 1000;
+
+/**
+ * Valeur de `timing.drift_threshold_ms` quand la section `timing` est absente.
+ */
+export const DRIFT_THRESHOLD_MS_DEFAULT = 40;
+
+/**
+ * `points` maximal de `timing_series`.
+ */
+export const MAX_CURVE_POINTS = 4096;
+
+/**
  * Boîtes rendues au plus par `boxes` (`truncated` au-delà).
  */
 export const MAX_BOX_PAGE = 2000;
@@ -274,7 +289,7 @@ export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "
  * Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en
  * TypeScript).
  */
-export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path" | "url" | "variant" | "rendition" | "segment" | "buckets" | "playlist" | "len" | "download" | "dash" | "sequence";
+export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path" | "url" | "variant" | "rendition" | "segment" | "buckets" | "playlist" | "len" | "download" | "dash" | "sequence" | "audio" | "curves" | "points" | "to";
 
 /**
  * Numéro d'une image dans sa piste, dans l'ordre de présentation ou de décodage.
@@ -314,7 +329,7 @@ export type Priority = "interactive" | "near" | "background";
 /**
  * Genre de tâche.
  */
-export type JobKind = "index" | "transport" | "syntax_check" | "export" | "search_rebuild" | "query";
+export type JobKind = "index" | "transport" | "syntax_check" | "export" | "search_rebuild" | "query" | "timing" | "buffers";
 
 /**
  * État d'une tâche.
@@ -329,7 +344,7 @@ export type JobStep = "waiting_for_index" | "waiting_for_slot" | "reading" | "wr
 /**
  * Genre d'analyse enregistrée.
  */
-export type AnalysisKind = "tr101290" | "bitrate" | "syntax" | "manifest";
+export type AnalysisKind = "tr101290" | "bitrate" | "syntax" | "manifest" | "timing" | "buffers";
 
 /**
  * Analyse enregistrée produite par une tâche.
@@ -356,7 +371,7 @@ export type Jobs = { jobs: Array<JobInfo>, };
  * Résultat d'une tâche finie, pris par `Engine::job_result`. Chaque requête différable y ajoute
  * sa variante (portant `value`), nommée comme sa méthode (`frames_window` ⇒ `FramesWindow`).
  */
-export type JobResult = { "type": "unit" } | { "type": "structure", value: Structure, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "video_sequences", value: VideoSequences, } | { "type": "video_sheet", value: VideoSheet, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, } | { "type": "segments", value: SegmentPage, } | { "type": "segment_detail", value: SegmentDetail, } | { "type": "events", value: EventPage, } | { "type": "ott_marks", value: OttMarks, } | { "type": "manifest_text", value: ManifestText, } | { "type": "variants", value: VariantsSummary, } | { "type": "segment_alignment", value: AlignmentPage, } | { "type": "computed_segments", value: ComputedPage, } | { "type": "manifest_counts", value: ManifestCounts, } | { "type": "boxes", value: BoxPage, } | { "type": "box_detail", value: BoxDetail, } | { "type": "box_bytes", value: BoxBytes, } | { "type": "mp4_summary", value: Mp4Summary, } | { "type": "box_map", value: BoxMap, } | { "type": "interleave", value: Interleave, } | { "type": "fragment_timeline", value: FragmentTimeline, } | { "type": "box_groups", value: BoxGroups, } | { "type": "box_goto", value: BoxLocation | null, } | { "type": "box_search", value: BoxSearchPage, };
+export type JobResult = { "type": "unit" } | { "type": "structure", value: Structure, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "video_sequences", value: VideoSequences, } | { "type": "video_sheet", value: VideoSheet, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, } | { "type": "segments", value: SegmentPage, } | { "type": "segment_detail", value: SegmentDetail, } | { "type": "events", value: EventPage, } | { "type": "ott_marks", value: OttMarks, } | { "type": "manifest_text", value: ManifestText, } | { "type": "variants", value: VariantsSummary, } | { "type": "segment_alignment", value: AlignmentPage, } | { "type": "computed_segments", value: ComputedPage, } | { "type": "manifest_counts", value: ManifestCounts, } | { "type": "boxes", value: BoxPage, } | { "type": "box_detail", value: BoxDetail, } | { "type": "box_bytes", value: BoxBytes, } | { "type": "mp4_summary", value: Mp4Summary, } | { "type": "box_map", value: BoxMap, } | { "type": "interleave", value: Interleave, } | { "type": "fragment_timeline", value: FragmentTimeline, } | { "type": "box_groups", value: BoxGroups, } | { "type": "box_goto", value: BoxLocation | null, } | { "type": "box_search", value: BoxSearchPage, } | { "type": "timing_view", value: TimingView, } | { "type": "timing_series", value: TimingSeries, } | { "type": "timing_picture", value: PictureTiming, };
 
 /**
  * Message du cycle de vie (ouverture, réglages…), numéroté.
@@ -614,7 +629,11 @@ mp4?: Mp4Settings | null,
 /**
  * Ajout v1 (M8e) : contrôles de conformité vidéo ; `None` : valeurs par défaut.
  */
-conformance?: ConformanceSettings | null, };
+conformance?: ConformanceSettings | null,
+/**
+ * Ajout v1 (M8f) : analyse de timing ; `None` : valeurs par défaut.
+ */
+timing?: TimingSettings | null, };
 
 /**
  * Codec d'une piste vidéo.
@@ -1610,6 +1629,287 @@ unjudged?: Array<UnjudgedRule> | null,
 rows: Array<SheetRow>, };
 
 /**
+ * Piste audio à laquelle la vidéo peut se comparer.
+ */
+export type AudioChoice = { track: number,
+/**
+ * Celle de la courbe `av`, faite ou demandée.
+ */
+compared: boolean, };
+
+/**
+ * Ce qui ouvre un tronçon de l'axe.
+ */
+export type BreakCauseName = "pcr_discontinuity" | "pcr_pid" | "pcr_anomaly" | "pts_discontinuity" | "loss" | "period" | "init" | "other";
+
+/**
+ * Rupture de l'axe : début d'un tronçon, hors du premier.
+ */
+export type BreakView = { at: number, cause: BreakCauseName,
+/**
+ * Première image d'après, en ordre de décodage.
+ */
+first_idx: number,
+/**
+ * Cadence de référence du tronçon qui commence ; absente si elle est inconnue ou sans objet.
+ */
+cadence?: CadenceView | null, };
+
+/**
+ * D'où vient la cadence de référence.
+ */
+export type CadenceSourceName = "declared" | "recognised" | "measured";
+
+/**
+ * Cadence de référence, en images par seconde, hors images absentes.
+ */
+export type CadenceView = { num: number, den: number, source: CadenceSourceName,
+/**
+ * Écart de la moyenne mesurée à la cadence reconnue, en millionièmes.
+ */
+ppm: number | null,
+/**
+ * Des tronçons ont une autre cadence ([`BreakView::cadence`]) ; celle-ci est celle du plus long.
+ */
+varies: boolean, };
+
+/**
+ * Ce que la vue dit d'une courbe.
+ */
+export type CurveInfo = { id: CurveName,
+/**
+ * Des points existent.
+ */
+available: boolean,
+/**
+ * Pourquoi il n'y a aucun point ; absent tant que l'analyse n'est pas finie.
+ */
+reason: TimingReason | null,
+/**
+ * Courbe estimée : les limites du flux ne sont pas déclarées.
+ */
+estimated: boolean,
+/**
+ * Plafond de la courbe ; `None` : elle n'en a pas.
+ */
+max: number | null, unit: CurveUnit,
+/**
+ * Référence des courbes `cadence` et `av`.
+ */
+cadence: CadenceView | null, };
+
+/**
+ * Courbe d'une vidéo.
+ */
+export type CurveName = "margin" | "cadence" | "av";
+
+/**
+ * Unité des valeurs d'une courbe.
+ */
+export type CurveUnit = "ticks" | "bytes";
+
+/**
+ * Défaut : suite d'images voisines qui manquent à une même règle.
+ */
+export type EpisodeView = {
+/**
+ * Identifiant de la règle et de son message.
+ */
+id: string, severity: Severity,
+/**
+ * Instants de la première et de la dernière image en défaut.
+ */
+start: number, end: number,
+/**
+ * Pire valeur, dans l'unité de la règle, et son image.
+ */
+worst: number, worst_idx: number, first_idx: number,
+/**
+ * Images en défaut.
+ */
+count: number,
+/**
+ * `seq` de son message au rapport ; `None` : en sourdine.
+ */
+message: number | null,
+/**
+ * Clé Fluent de la piste de solution.
+ */
+hint: string, };
+
+/**
+ * Horodatages d'une image (`Engine::timing_picture`), dans un même repère : arrivées et marge se comparent
+ * au DTS.
+ */
+export type PictureTiming = { video: number, decode_idx: number,
+/**
+ * Arrivée du premier et du dernier octet, au paquet près ; `None` hors d'un TS, ou sans PCR pour la dater.
+ */
+arrival_first: number | null, arrival_last: number | null, dts: number | null, pts: number | null,
+/**
+ * L'image ne porte pas de DTS : c'est son PTS.
+ */
+dts_derived: boolean, margin: number | null,
+/**
+ * Pourquoi la marge manque, ou ne se juge pas.
+ */
+margin_reason: TimingReason | null,
+/**
+ * Octet du fichier où commence son PES (TS).
+ */
+pes: number | null,
+/**
+ * Octets de l'image.
+ */
+size: number,
+/**
+ * Temps passé dans EB, d'après l'analyse des buffers ; `None` : pas calculé.
+ */
+eb_delay: number | null, };
+
+/**
+ * Courbe sur la fenêtre.
+ */
+export type Series = { curve: CurveName, points: Array<SeriesPoint>,
+/**
+ * `None` : aucun point.
+ */
+stats: SeriesStats | null, };
+
+/**
+ * Point d'une série : valeurs extrêmes entre `t` et le point suivant.
+ */
+export type SeriesPoint = { t: number,
+/**
+ * `None`, comme `max` et `idx` : la courbe s'interrompt ici (rupture, ou plus d'une seconde sans valeur).
+ */
+min: number | null, max: number | null,
+/**
+ * Première image du point, en ordre de décodage.
+ */
+idx: number | null, };
+
+/**
+ * Fenêtre demandée à `Engine::timing_series`.
+ */
+export type SeriesQuery = { video: number,
+/**
+ * Piste audio de la courbe `av` ; absente : celle de l'analyse. Une autre relance l'analyse.
+ */
+audio?: number | null, curves: Array<CurveName>, from: number,
+/**
+ * Exclu.
+ */
+to: number,
+/**
+ * Points par courbe, de 1 à `MAX_CURVE_POINTS`.
+ */
+points: number, };
+
+/**
+ * Chiffres clés d'une courbe sur la fenêtre, à une tranche de 100 ms près à ses bords.
+ */
+export type SeriesStats = { min: number, max: number,
+/**
+ * `None` : cadence mesurée, ou moins de 10 s sans rupture dans la fenêtre.
+ */
+slope_ms_per_hour: number | null,
+/**
+ * Plus grande marche entre deux images voisines d'un même tronçon, avec son signe ; `None` : aucune image
+ * jugée sur une partie de l'axe.
+ */
+max_step: number | null,
+/**
+ * Des images qui ne se jugent pas sont laissées de côté.
+ */
+partial: boolean, };
+
+/**
+ * Pourquoi une courbe manque, ou pourquoi une règle n'a pas jugé une image.
+ */
+export type TimingReason = "no_arrival" | "no_timestamps" | "too_few_pictures" | "variable_rate" | "no_audio" | "unknown_level" | "unknown_rate" | "encrypted" | "loss" | "damaged" | "before_access" | "before_pcr" | "after_last_pcr" | "pcr_absent" | "clock_break" | "too_many_segments" | "no_stamp" | "unknown_duration" | "unknown_byte" | "second_field" | "picture24h" | "low_delay" | "trick_mode" | "other";
+
+/**
+ * Règles jugées par une analyse de timing : seuil et sous-familles.
+ */
+export type TimingRulesView = {
+/**
+ * 0 : les règles de seuil sont coupées.
+ */
+threshold_ms: number, timing: boolean, buffer: boolean, };
+
+/**
+ * Réponse de `Engine::timing_series`.
+ */
+export type TimingSeries = { from: number, to: number,
+/**
+ * Dans l'ordre demandé.
+ */
+series: Array<Series>,
+/**
+ * Analyse pas finie : les courbes sont complètes jusqu'à cet instant. `None` : elles le sont toutes.
+ */
+complete_to: number | null, };
+
+/**
+ * Images qu'une règle n'a pas jugées, pour une raison.
+ */
+export type TimingUnjudged = {
+/**
+ * Identifiant du message de la règle.
+ */
+rule: string, why: TimingReason,
+/**
+ * Elle a jugé d'autres images.
+ */
+partial: boolean,
+/**
+ * Bord normal d'une capture prise en cours de diffusion : dit, mais n'empêche pas « conforme » si la
+ * règle a jugé d'autres images.
+ */
+edge: boolean,
+/**
+ * La règle est sans objet pour ces images : ce n'est ni une lacune, ni « conforme ».
+ */
+exempt: boolean, count: number, };
+
+/**
+ * Vue de l'onglet Timing d'une vidéo (`Engine::timing_view`).
+ */
+export type TimingView = { video: number,
+/**
+ * La première est celle que l'analyse prend sans autre demande.
+ */
+audio: Array<AudioChoice>,
+/**
+ * Longueur de l'axe ; celle déjà calculée tant que l'analyse n'est pas finie.
+ */
+duration: number, breaks: Array<BreakView>, curves: Array<CurveInfo>,
+/**
+ * 1 000 par règle au plus ; `episodes_total` les compte tous.
+ */
+episodes: Array<EpisodeView>, episodes_total: number,
+/**
+ * Ensemble des règles : `error` ou `warning`, le pire défaut ; `ok`, tout ce qui se juge l'a été, sans
+ * défaut, aux bords normaux d'une capture près ; `pending`, analyse pas finie ; `not_applicable`, rien
+ * n'a été jugé, ou pas assez pour conclure : `unjudged` dit pourquoi.
+ */
+verdict: Verdict,
+/**
+ * Règles de cette analyse : des réglages changés depuis se voient ici.
+ */
+rules: TimingRulesView, timing: PassState, buffers: PassState,
+/**
+ * Pourquoi l'analyse n'est pas partie (`timing` = `off`) ; absent sinon.
+ */
+timing_wait?: AnalysisWait | null, buffers_wait?: AnalysisWait | null, unjudged: Array<TimingUnjudged>,
+/**
+ * Le fichier a été réécrit depuis son ouverture : ces résultats ne sont plus les siens. Le rouvrir les
+ * refait.
+ */
+stale: boolean, };
+
+/**
  * Ordre des instants des images.
  */
 export type PtsOrderName = "presentation" | "decode";
@@ -2187,7 +2487,12 @@ manifest?: ManifestPos,
  * Ajout v1 (M8b, MP4.CHECK.01) : boîte d'un message MP4 (paramètre de contexte `box` et
  * position du message) ; colonne Position « chemin @ 0x… » ou « seg. n + 0x… ».
  */
-box_pos?: BoxPosView, };
+box_pos?: BoxPosView,
+/**
+ * Ajout v1 (M8f) : clé Fluent de la piste de solution, sans paramètre ; absente si le message n'en a
+ * pas.
+ */
+hint?: string, };
 
 /**
  * Page du rapport.
@@ -2484,6 +2789,29 @@ dvb: boolean,
  * Cohérence HDR.
  */
 hdr: boolean, };
+
+/**
+ * Quand part la passe des buffers, qui relit le fichier (M8f).
+ */
+export type BuffersLaunch = "on_open" | "after_index";
+
+/**
+ * Réglages de l'analyse de timing (M8f). Un changement du seuil ou d'une sous-famille refait aussitôt
+ * l'analyse, sans relire le fichier.
+ */
+export type TimingSettings = {
+/**
+ * Seuil de la marge avant décodage et des écarts, en ms, de 0 à 1 000 ; 0 : leurs règles sont coupées.
+ */
+drift_threshold_ms: number, buffers: BuffersLaunch,
+/**
+ * Règles « timing » : horodatages, marge, écarts. Coupées, ni message ni voyant ; les courbes restent.
+ */
+timing: boolean,
+/**
+ * Règles « buffer ».
+ */
+buffer: boolean, };
 
 /**
  * Format d'un manifeste.
@@ -3912,6 +4240,21 @@ export type VideoSequencesRequest = { session: SessionId, video: number, };
 export type VideoSheetRequest = { session: SessionId, video: number, sequence: number, };
 
 /**
+ * `timing_view` : vue de l'onglet Timing de la vidéo ; lance l'analyse qui attendait son ouverture.
+ */
+export type TimingViewRequest = { session: SessionId, video: number, };
+
+/**
+ * `timing_series` : points et chiffres clés des courbes sur une fenêtre.
+ */
+export type TimingSeriesRequest = { session: SessionId, query: SeriesQuery, };
+
+/**
+ * `timing_picture` : horodatages, arrivée et marge de l'image `decode_idx`.
+ */
+export type TimingPictureRequest = { session: SessionId, video: number, decode_idx: number, };
+
+/**
  * `alignment` : unités des autres pistes rattachées à l'image `pres_idx`.
  */
 export type AlignmentRequest = { session: SessionId, video: number, pres_idx: number, };
@@ -4242,6 +4585,9 @@ export type EngineMethods = {
   seq_stats: { request: SeqStatsRequest, response: Reply<SeqStats> },
   video_sequences: { request: VideoSequencesRequest, response: Reply<VideoSequences> },
   video_sheet: { request: VideoSheetRequest, response: Reply<VideoSheet> },
+  timing_view: { request: TimingViewRequest, response: Reply<TimingView> },
+  timing_series: { request: TimingSeriesRequest, response: Reply<TimingSeries> },
+  timing_picture: { request: TimingPictureRequest, response: Reply<PictureTiming> },
   alignment: { request: AlignmentRequest, response: Reply<Alignment> },
   start_analysis: { request: StartAnalysisRequest, response: Answer<StartedAnalyses> },
   analyses: { request: AnalysesRequest, response: Answer<Analyses> },

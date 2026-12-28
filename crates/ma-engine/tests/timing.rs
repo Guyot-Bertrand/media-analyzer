@@ -1,0 +1,787 @@
+//! Onglet Timing (M8f) : lancement de l'analyse, vue, séries, horodatages d'une image et réglages.
+
+mod common;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::{TestEngine, WAIT, engine_with_hooks, wait_index, wait_job, wait_state};
+use ma_bits::{BitWriter, escape};
+use ma_core::{Codec, StampFlags};
+use ma_engine::api::{
+    AnalysisKind, AnalysisStatus, AnalysisWait, ApiError, BreakCauseName, CadenceSourceName,
+    CurveName, DecodeModeName, FamilyName, FrameIndex, JobId, JobInfo, JobKind, JobResult,
+    JobState, LaunchPolicy, MAX_CURVE_POINTS, MAX_PAGE, NotReadyReason, PassState, PictureTiming,
+    Reply, ReportFilter, ReportFrom, ReportRow, RequestField, SeriesQuery, SessionId, SessionState,
+    Severity, TimingReason, TimingSeries, TimingSettings, TimingUnjudged, TimingView, Verdict,
+};
+use ma_engine::{Engine, TestHooks};
+use ma_testkit::corpus_file;
+use ma_testkit::http::TestServer;
+use ma_testkit::tstd_mux::{AUDIO_PID, PacketPlan, TestAu, TstdMux, VIDEO_PID, slot_tick};
+use ma_trace::covers;
+
+const VIDEO: u32 = VIDEO_PID as u32;
+const MS: i64 = 27_000;
+/// Débit des flux fabriqués : un paquet toutes les 7,52 ms.
+const RATE: u64 = 200_000;
+const OWN: StampFlags = StampFlags::PTS.with(StampFlags::OWN_PES);
+
+// ------------------------------------------------------------------ flux fabriqués
+
+fn nal(header: u8, w: BitWriter) -> Vec<u8> {
+    let mut v = vec![0, 0, 0, 1, header];
+    v.extend(escape(&w.finish()));
+    v
+}
+
+/// SPS 0 et PPS 0, à 25 images par seconde déclarées fixes.
+fn sets() -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.u(24, 0x4D_00_28);
+    w.ue(0);
+    w.ue(0);
+    w.ue(0);
+    w.ue(2);
+    w.ue(1);
+    w.u(1, 0);
+    w.ue(7);
+    w.ue(7);
+    w.u(2, 0b11);
+    w.u(1, 0);
+    w.u(1, 1);
+    w.u(4, 0);
+    w.u(1, 1);
+    w.u(32, 1);
+    w.u(32, 50);
+    w.u(1, 1);
+    w.u(4, 0);
+    let sps = nal(0x67, w);
+    let mut w = BitWriter::new();
+    w.ue(0);
+    w.ue(0);
+    w.u(2, 0);
+    w.ue(0);
+    w.ue(0);
+    w.ue(0);
+    w.u(3, 0);
+    w.se(0);
+    w.se(0);
+    w.se(0);
+    w.u(3, 0b100);
+    [sps, nal(0x68, w)].concat()
+}
+
+/// Access unit : IDR et ses jeux toutes les 100 images, sinon P de référence.
+fn picture(rank: u64) -> Vec<u8> {
+    let idr = rank == 0;
+    let mut w = BitWriter::new();
+    w.ue(0);
+    w.ue(if idr { 7 } else { 5 });
+    w.ue(0);
+    w.u(4, rank % 16);
+    if idr {
+        w.ue(0);
+    }
+    w.u(6, (2 * rank) % 64);
+    w.u(if idr { 2 } else { 3 }, 0);
+    w.se(0);
+    w.ue(1);
+    w.u(16, 0xA5A5);
+    let mut au = vec![0, 0, 0, 1, 0x09, 0xF0];
+    if idr {
+        au.extend(sets());
+    }
+    au.extend(nal(if idr { 0x65 } else { 0x41 }, w));
+    au
+}
+
+fn plain(n: u64, pts: impl Fn(i64) -> i64) -> Vec<TestAu> {
+    (0..n)
+        .map(|i| TestAu {
+            bytes: picture(i % 100),
+            pts: pts(i64::try_from(i).unwrap()),
+            dts: None,
+            stamps: OWN,
+        })
+        .collect()
+}
+
+/// PTS à 25 images par seconde depuis 1 s.
+fn at_25(i: i64) -> i64 {
+    90_000 + i * 3_600
+}
+
+fn mux(aus: Vec<TestAu>) -> TstdMux {
+    TstdMux::constant(RATE).video(Codec::H264, aus)
+}
+
+fn packet_at(ms: i64) -> u64 {
+    u64::try_from(ms * MS).unwrap() * RATE / (188 * 8 * 27_000_000)
+}
+
+/// Instant de l'image `i` dans le multiplex, en ms.
+fn sent(i: i64) -> i64 {
+    100 + 40 * i
+}
+
+/// 500 images qui perdent 122 ms de marge en 20 s : elle passe sous 40 ms.
+fn drifting() -> Vec<u8> {
+    let aus = plain(500, |i| (sent(i) + 130) * 90 - 22 * i);
+    let place = |(i, au): (i64, &TestAu)| {
+        let payload = 14 + au.bytes.len();
+        PacketPlan {
+            at: slot_tick(RATE, packet_at(sent(i))),
+            pid: VIDEO_PID,
+            adaptation: u8::try_from(184 - payload).unwrap(),
+            payload,
+            duplicate: false,
+        }
+    };
+    let places = (0..).zip(&aus).map(place).collect();
+    mux(aus).place(places).build().0
+}
+
+/// 600 images saines, deux bases de temps.
+fn two_bases() -> Vec<u8> {
+    let mut aus = plain(600, at_25);
+    for (i, au) in (0..).zip(&mut aus).skip(300) {
+        au.pts = 9_000_000 + (i - 300) * 3_600;
+    }
+    mux(aus)
+        .discontinuity_at(packet_at(12_600), 9_000_000 - 54_000)
+        .build()
+        .0
+}
+
+// ------------------------------------------------------------------ moteur
+
+fn engine(f: impl FnOnce(&mut TimingSettings)) -> TestEngine {
+    let t = engine_with_hooks(TestHooks {
+        decode_mode: Some(Arc::new(|| DecodeModeName::Software)),
+        ..TestHooks::default()
+    });
+    configure(&t, f);
+    t
+}
+
+fn configure(t: &Engine, f: impl FnOnce(&mut TimingSettings)) {
+    let mut s = t.settings();
+    let mut c = s.timing.unwrap_or_default();
+    f(&mut c);
+    s.timing = Some(c);
+    t.set_settings(s).expect("réglages");
+}
+
+fn on_demand() -> TestEngine {
+    let t = engine(|_| {});
+    let mut s = t.settings();
+    s.analysis.launch = LaunchPolicy::OnDemand;
+    t.set_settings(s).expect("réglages");
+    t
+}
+
+/// Ouvre `bytes` et attend son index ; sa vidéo choisie.
+fn open(t: &TestEngine, bytes: &[u8]) -> (SessionId, u32) {
+    let path = t.files.path().join("t.ts");
+    std::fs::write(&path, bytes).expect("fichier");
+    open_path(t, &path)
+}
+
+fn open_path(t: &TestEngine, path: &std::path::Path) -> (SessionId, u32) {
+    let s = t.open(path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    wait_index(t, &t.rx);
+    let file = t.session().file.expect("fichier");
+    (s, file.video.expect("vidéo"))
+}
+
+fn value<T>(
+    t: &Engine,
+    s: SessionId,
+    r: Reply<T>,
+    unwrap: fn(JobResult) -> Option<T>,
+) -> Result<T, ApiError> {
+    let job = match r {
+        Reply::Ready { value, .. } => return Ok(value),
+        Reply::Deferred { job, .. } => job,
+    };
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match t.job_result(s, job) {
+            Err(ApiError::NotReady {
+                reason: NotReadyReason::JobRunning,
+            }) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(2)),
+            r => return r.map(|a| unwrap(a.value).expect("résultat d'une autre requête")),
+        }
+    }
+}
+
+fn view(t: &Engine, s: SessionId, video: u32) -> TimingView {
+    let r = t.timing_view(s, video).expect("vue");
+    value(t, s, r, JobResult::into_timing_view).expect("vue")
+}
+
+/// Vue d'une analyse finie.
+fn done(t: &Engine, s: SessionId, video: u32) -> TimingView {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let v = view(t, s, video);
+        if v.timing == PassState::Done {
+            return v;
+        }
+        let going = matches!(v.timing, PassState::Waiting | PassState::Running { .. });
+        assert!(going && Instant::now() < deadline, "{:?}", v.timing);
+        assert_eq!(v.verdict, Verdict::Pending);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn ask(t: &Engine, s: SessionId, q: SeriesQuery) -> Result<TimingSeries, ApiError> {
+    let r = t.timing_series(s, q)?;
+    value(t, s, r, JobResult::into_timing_series)
+}
+
+fn query(curves: &[CurveName], from: i64, to: i64, points: u32) -> SeriesQuery {
+    SeriesQuery {
+        video: VIDEO,
+        audio: None,
+        curves: curves.to_vec(),
+        from,
+        to,
+        points,
+    }
+}
+
+fn picture_of(t: &Engine, s: SessionId, idx: u32) -> Result<PictureTiming, ApiError> {
+    let r = t.timing_picture(s, VIDEO, idx)?;
+    value(t, s, r, JobResult::into_timing_picture)
+}
+
+fn report(t: &Engine, s: SessionId) -> Vec<ReportRow> {
+    let r = t.report_page(s, ReportFilter::default(), ReportFrom::Start, MAX_PAGE);
+    value(t, s, r.expect("rapport"), JobResult::into_report_page)
+        .expect("rapport")
+        .rows
+}
+
+fn said(t: &Engine, s: SessionId) -> Vec<String> {
+    let rows = report(t, s).into_iter();
+    let of = rows.filter(|r| ["timing", "buffer"].contains(&r.sub_family.as_str()));
+    of.map(|r| r.description.id).collect()
+}
+
+fn jobs(t: &Engine, s: SessionId) -> Vec<JobInfo> {
+    let all = t.jobs(s).expect("tâches").value.jobs.into_iter();
+    all.filter(|j| j.kind == JobKind::Timing).collect()
+}
+
+/// Première analyse lancée, juste après l'index complet.
+fn launched(t: &Engine, s: SessionId) -> JobId {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(j) = jobs(t, s).first() {
+            return j.job;
+        }
+        assert!(Instant::now() < deadline, "aucune analyse");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn status(t: &Engine, s: SessionId, kind: AnalysisKind) -> AnalysisStatus {
+    let all = t.analyses(s).expect("analyses").value.analyses;
+    all.into_iter().find(|a| a.kind == kind).expect("genre")
+}
+
+fn finished(t: &TestEngine, job: JobId) {
+    let end = wait_job(&t.rx, job, WAIT);
+    assert_eq!(end.state, JobState::Done, "{end:?}");
+}
+
+fn curve(v: &TimingView, id: CurveName) -> &ma_engine::api::CurveInfo {
+    v.curves.iter().find(|c| c.id == id).expect("courbe")
+}
+
+// ------------------------------------------------------------------ lancement
+
+/// Lancée seule dès l'index complet, décodage logiciel compris : elle ne lit pas le fichier.
+#[covers("TIME.MARGIN.02", "UI.TIMING.08")]
+#[test]
+fn timing_runs_after_index() {
+    let t = engine(|_| {});
+    let (s, video) = open(&t, &drifting());
+    finished(&t, launched(&t, s));
+    let a = status(&t, s, AnalysisKind::Timing);
+    assert_eq!((a.available, a.auto, a.wait), (true, Some(true), None));
+    assert!(a.current.expect("lancée").run > 0);
+    // Déjà au rapport, sans que l'onglet ait été ouvert.
+    assert!(said(&t, s).contains(&"tim-margin-low".to_owned()));
+
+    let v = view(&t, s, video);
+    assert_eq!((v.timing, v.timing_wait), (PassState::Done, None));
+    assert_eq!((v.buffers, v.stale), (PassState::Off, false));
+    assert_eq!(v.verdict, Verdict::Warning);
+    let low = v.episodes.iter().find(|e| e.id == "tim-margin-low");
+    let low = low.expect("épisode");
+    assert_eq!(low.severity, Severity::Warning);
+    assert_eq!(low.hint, "tim-margin-low-hint");
+    assert!(low.start < low.end && low.end < v.duration && low.worst < 40 * MS);
+    let rows = report(&t, s);
+    let row = rows.iter().find(|r| Some(r.seq) == low.message);
+    assert_eq!(row.expect("message").description.id, "tim-margin-low");
+    assert_eq!(v.episodes_total, v.episodes.len() as u64);
+
+    let margin = curve(&v, CurveName::Margin);
+    assert!(margin.available && margin.reason.is_none() && !margin.estimated);
+    let av = curve(&v, CurveName::Av);
+    assert_eq!(
+        (av.available, av.reason),
+        (false, Some(TimingReason::NoAudio))
+    );
+    let cadence = curve(&v, CurveName::Cadence).cadence.expect("cadence");
+    assert_eq!((cadence.num, cadence.den), (25, 1));
+    assert_eq!(cadence.source, CadenceSourceName::Declared);
+    assert!(!cadence.varies);
+    assert_eq!(jobs(&t, s).len(), 1, "la vue ne relance rien");
+
+    let buffers = status(&t, s, AnalysisKind::Buffers);
+    assert_eq!((buffers.available, buffers.current), (false, None));
+    let kinds = vec![AnalysisKind::Buffers];
+    assert!(t.start_analysis(s, kinds).is_err());
+}
+
+/// À la demande : rien ne part avant que l'onglet demande sa vue.
+#[covers("UI.TIMING.08")]
+#[test]
+fn on_demand_waits_for_view() {
+    let t = on_demand();
+    let (s, video) = open(&t, &drifting());
+    let deadline = Instant::now() + WAIT;
+    while status(&t, s, AnalysisKind::Timing).auto.is_none() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let a = status(&t, s, AnalysisKind::Timing);
+    let on_demand = Some(AnalysisWait::OnDemand);
+    assert_eq!((a.auto, a.wait, a.current), (Some(false), on_demand, None));
+    assert_eq!(jobs(&t, s), []);
+
+    done(&t, s, video);
+    assert_eq!(status(&t, s, AnalysisKind::Timing).wait, None);
+    assert_eq!(jobs(&t, s).len(), 1);
+}
+
+/// Indexation ralentie d'une seconde.
+fn slow_index() -> TestHooks {
+    TestHooks {
+        decode_mode: Some(Arc::new(|| DecodeModeName::Software)),
+        store_options: Some(Arc::new(|o: &mut ma_store::StoreOptions| {
+            o.commit_delay = Duration::from_secs(1);
+        })),
+        ..TestHooks::default()
+    }
+}
+
+/// Demandée pendant l'indexation puis annulée, elle ne repart que sur demande, même si la vue est relue.
+#[test]
+fn a_cancelled_analysis_waits_for_a_request() {
+    let t = engine_with_hooks(slow_index());
+    let s = t.open(&corpus_file("ts_ref"), None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let video = t.session().file.expect("fichier").video.expect("vidéo");
+    assert_eq!(view(&t, s, video).timing, PassState::Waiting);
+    t.cancel_job(s, jobs(&t, s)[0].job).expect("annulation");
+    wait_index(&t, &t.rx);
+    let v = view(&t, s, video);
+    assert_eq!(v.timing, PassState::Cancelled { percent: 0 });
+    assert_eq!((v.verdict, v.timing_wait), (Verdict::Pending, None));
+    let q = SeriesQuery {
+        video,
+        ..query(&[CurveName::Margin], 0, 1, 1)
+    };
+    assert_eq!(ask(&t, s, q).expect("séries").complete_to, Some(0));
+    assert_eq!(jobs(&t, s).len(), 1);
+    let kinds = vec![AnalysisKind::Timing];
+    let job = t.start_analysis(s, kinds).expect("lancement").value.jobs[0];
+    finished(&t, job);
+    assert_eq!(view(&t, s, video).timing, PassState::Done);
+}
+
+/// Indexation arrêtée : aucune analyse ne partira, et la vue le dit.
+#[covers("UI.TIMING.08")]
+#[test]
+fn view_says_wait_reason() {
+    let t = engine_with_hooks(slow_index());
+    let s = t.open(&corpus_file("ts_ref"), None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let all = t.jobs(s).expect("tâches").value.jobs;
+    let index = all.iter().find(|j| j.kind == JobKind::Index);
+    let index = index.expect("indexation").job;
+    t.cancel_job(s, index).expect("annulation");
+    wait_job(&t.rx, index, WAIT);
+    let video = t.session().file.expect("fichier").video.expect("vidéo");
+    let deadline = Instant::now() + WAIT;
+    let v = loop {
+        let v = view(&t, s, video);
+        if v.timing == PassState::Off || Instant::now() > deadline {
+            break v;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(v.timing, PassState::Off);
+    assert_eq!(v.timing_wait, Some(AnalysisWait::IndexIncomplete));
+    assert_eq!(v.verdict, Verdict::Pending);
+    assert_eq!(v.episodes, []);
+    let unknown = t.timing_view(s, 0x1ABC).map(|_| ());
+    assert_eq!(unknown, Err(ApiError::UnknownVideo { video: 0x1ABC }));
+}
+
+// ------------------------------------------------------------------ réglages
+
+fn requests(server: &TestServer) -> usize {
+    let mut n = server.requests().len();
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let now = server.requests().len();
+        if now == n {
+            return n;
+        }
+        n = now;
+    }
+}
+
+/// Requêtes de contenu depuis la `from`e : hors contrôle que le fichier n'a pas changé.
+fn content(server: &TestServer, from: usize) -> Vec<String> {
+    let all = server.requests().into_iter().skip(from);
+    all.filter(|r| r.0 != "HEAD")
+        .map(|r| format!("{r:?}"))
+        .collect()
+}
+
+/// Un autre seuil refait les messages sans relire le fichier.
+#[covers("TIME.MARGIN.02")]
+#[test]
+fn threshold_change_updates_messages_without_reading() {
+    let t = engine(|_| {});
+    let bytes = drifting();
+    std::fs::write(t.files.path().join("t.ts"), bytes).expect("fichier");
+    let server = TestServer::start(t.files.path().to_owned());
+    let s = t.open_url(server.url("/t.ts").as_str()).expect("ouverture");
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    wait_index(&t, &t.rx);
+    let v = done(&t, s, VIDEO);
+    assert_eq!(v.rules.threshold_ms, 40);
+    let low = |v: &TimingView| {
+        let mut of = v.episodes.iter().filter(|e| e.id == "tim-margin-low");
+        of.next().map(|e| e.first_idx)
+    };
+    let first = low(&v).expect("sous 40 ms");
+    let read = requests(&server);
+
+    configure(&t, |c| c.drift_threshold_ms = 80);
+    let v = done(&t, s, VIDEO);
+    assert_eq!(v.rules.threshold_ms, 80);
+    assert!(low(&v).expect("sous 80 ms") < first);
+    configure(&t, |c| c.drift_threshold_ms = 0);
+    let v = done(&t, s, VIDEO);
+    assert_eq!((v.rules.threshold_ms, low(&v)), (0, None));
+    assert!(!said(&t, s).contains(&"tim-margin-low".to_owned()));
+    assert!(curve(&v, CurveName::Margin).available);
+    let count = jobs(&t, s).len();
+    // Un réglage sans rapport ne relance rien.
+    configure(&t, |_| {});
+    assert_eq!(jobs(&t, s).len(), count);
+    assert_eq!(content(&server, read), Vec::<String>::new());
+}
+
+/// Sous-famille coupée : ni message, ni verdict ; la courbe reste.
+#[covers("UI.TIMING.08")]
+#[test]
+fn sub_family_off_no_message() {
+    let t = engine(|c| c.timing = false);
+    let (s, video) = open(&t, &drifting());
+    let v = done(&t, s, video);
+    assert_eq!(said(&t, s), Vec::<String>::new());
+    assert_eq!((v.episodes.len(), v.verdict), (0, Verdict::Ok));
+    assert!(curve(&v, CurveName::Margin).available);
+    // Plus aucune règle : rien n'a été jugé, donc rien n'est conforme.
+    configure(&t, |c| c.buffer = false);
+    let v = done(&t, s, video);
+    assert!(!v.rules.timing && !v.rules.buffer);
+    assert_eq!(v.verdict, Verdict::NotApplicable);
+}
+
+// ------------------------------------------------------------------ séries
+
+#[covers("UI.TIMING.08")]
+#[test]
+fn series_window_and_stats() {
+    use CurveName::{Av, Cadence, Margin};
+    let t = engine(|_| {});
+    let (s, video) = open(&t, &drifting());
+    let v = done(&t, s, video);
+    let whole = ask(&t, s, query(&[Cadence, Margin, Av], 0, v.duration, 50)).expect("séries");
+    assert_eq!((whole.from, whole.to), (0, v.duration));
+    assert_eq!(whole.complete_to, None);
+    let ids: Vec<_> = whole.series.iter().map(|x| x.curve).collect();
+    assert_eq!(ids, [Cadence, Margin, Av]);
+    assert!(whole.series[2].points.is_empty() && whole.series[2].stats.is_none());
+    let margin = &whole.series[1];
+    assert!((30..=50).contains(&margin.points.len()));
+    assert!(margin.points.is_sorted_by_key(|p| p.t));
+    let stats = margin.stats.expect("chiffres");
+    let low = margin.points.iter().filter_map(|p| p.min).min();
+    assert_eq!(low, Some(stats.min));
+    // 22 ticks de 90 kHz par image de 40 ms.
+    let slope = stats.slope_ms_per_hour.expect("pente");
+    assert!((slope + 22_000.0).abs() < 500.0, "{slope}");
+
+    // Une partie : ses propres extrêmes, la même pente.
+    let (from, to) = (4_000 * MS, 16_000 * MS);
+    let part = ask(&t, s, query(&[Margin], from, to, 4_000)).expect("séries");
+    let points = &part.series[0].points;
+    assert!(points.iter().all(|p| (from..to).contains(&p.t)));
+    let part = part.series[0].stats.expect("chiffres");
+    assert!(part.min > stats.min && part.max < stats.max, "{part:?}");
+    let slope = part.slope_ms_per_hour.expect("pente");
+    assert!((slope + 22_000.0).abs() < 1_000.0, "{slope}");
+    assert!(part.max_step.expect("marche").abs() < 10 * MS, "{part:?}");
+    // Moins de 10 s : pas de pente.
+    let short = ask(&t, s, query(&[Margin], from, from + 5_000 * MS, 10)).expect("séries");
+    assert_eq!(
+        short.series[0].stats.expect("chiffres").slope_ms_per_hour,
+        None
+    );
+
+    for (q, field) in [
+        (query(&[Margin], 0, 1, 0), RequestField::Points),
+        (
+            query(&[Margin], 0, 1, MAX_CURVE_POINTS + 1),
+            RequestField::Points,
+        ),
+        (query(&[], 0, 1, 1), RequestField::Curves),
+        (query(&[Margin; 9], 0, 1, 1), RequestField::Curves),
+        (query(&[Margin], 1, 1, 1), RequestField::To),
+        (
+            SeriesQuery {
+                audio: Some(AUDIO_PID.into()),
+                ..query(&[Margin], 0, 1, 1)
+            },
+            RequestField::Audio,
+        ),
+    ] {
+        let e = ask(&t, s, q.clone());
+        assert_eq!(e, Err(ApiError::InvalidRequest { field }), "{q:?}");
+    }
+    let wide = ask(&t, s, query(&[Margin], i64::MIN, i64::MAX, 50)).expect("séries");
+    assert_eq!(wide.series[0].stats, Some(stats));
+    let after = ask(&t, s, query(&[Margin], v.duration, i64::MAX, 50)).expect("séries");
+    assert_eq!(after.series[0].points, []);
+}
+
+/// Une rupture coupe la courbe, à toute échelle.
+#[covers("UI.TIMING.08")]
+#[test]
+fn break_yields_null() {
+    let t = engine(|_| {});
+    let (s, video) = open(&t, &two_bases());
+    let v = done(&t, s, video);
+    let [cut] = &v.breaks[..] else {
+        panic!("{:?}", v.breaks);
+    };
+    assert_eq!(cut.cause, BreakCauseName::PcrDiscontinuity);
+    assert_eq!(cut.first_idx, 300);
+    assert!(cut.cadence.is_some());
+    assert_eq!(v.verdict, Verdict::Ok, "{:?}", v.unjudged);
+    for points in [2, 30, 4_000] {
+        let asked = query(&[CurveName::Cadence], 0, v.duration, points);
+        let read = ask(&t, s, asked).expect("séries");
+        let nulls: Vec<_> = read.series[0]
+            .points
+            .iter()
+            .filter(|p| p.min.is_none())
+            .collect();
+        assert_eq!(nulls.len(), 1, "{points}");
+        assert_eq!(
+            (nulls[0].t, nulls[0].max, nulls[0].idx),
+            (cut.at, None, None)
+        );
+    }
+}
+
+#[covers("UI.TIMING.08")]
+#[test]
+fn picture_timing_values() {
+    let t = engine(|_| {});
+    let (s, _) = open(&t, &drifting());
+    let p = picture_of(&t, s, 100).expect("image");
+    assert_eq!((p.video, p.decode_idx), (VIDEO, 100));
+    let (dts, margin) = (p.dts.expect("dts"), p.margin.expect("marge"));
+    assert!(p.dts_derived && p.pts == p.dts);
+    assert_eq!(dts - p.arrival_last.expect("arrivée"), margin);
+    // 130 ms à la 1re image, 22 ticks de 90 kHz de moins par image.
+    let want = 130 * MS - 100 * 22 * 300;
+    assert!((margin - want).abs() < 9 * MS, "{margin} {want}");
+    assert!(p.arrival_first <= p.arrival_last);
+    assert!(p.size > 0 && p.pes.is_some_and(|pes| pes % 188 == 0));
+    assert_eq!((p.margin_reason, p.eb_delay), (None, None));
+    let frame = FrameIndex::Decode { decode_idx: 9_999 };
+    assert_eq!(
+        picture_of(&t, s, 9_999),
+        Err(ApiError::UnknownFrame {
+            video: VIDEO,
+            frame
+        })
+    );
+}
+
+/// Le détail d'un message de timing donne la clé de sa piste de solution ; les autres n'en ont pas.
+#[covers("RPT.HINT.01")]
+#[test]
+fn message_detail_carries_hint() {
+    let t = engine(|_| {});
+    let (s, video) = open(&t, &drifting());
+    done(&t, s, video);
+    let rows = report(&t, s);
+    let low = rows.iter().find(|r| r.description.id == "tim-margin-low");
+    let low = low.expect("message");
+    assert_eq!(low.family, FamilyName::Video);
+    assert_eq!(low.hint.as_deref(), Some("tim-margin-low-hint"));
+    for r in &rows {
+        let timing = ["timing", "buffer"].contains(&r.sub_family.as_str());
+        assert_eq!(r.hint.is_some(), timing, "{r:?}");
+    }
+}
+
+// ------------------------------------------------------------------ verdict
+
+/// Bords d'une capture : dits, comptés, sans empêcher « conforme » ; une perte l'empêche.
+#[covers("UI.TIMING.08")]
+#[test]
+fn only_normal_edges_leave_the_green() {
+    let t = engine(|_| {});
+    // Capture commencée au milieu d'un GOP.
+    let clean = || {
+        let mut aus = plain(600, at_25);
+        for (i, au) in (50..).zip(&mut aus) {
+            au.bytes = picture(i % 100);
+        }
+        mux(aus)
+    };
+    let (s, video) = open(&t, &clean().build().0);
+    let v = done(&t, s, video);
+    assert_eq!((v.verdict, v.episodes_total), (Verdict::Ok, 0), "{v:#?}");
+    let mut all = v.unjudged.iter();
+    assert!(all.all(|u| u.edge && u.count > 0), "{v:?}");
+    let early = |u: &TimingUnjudged| u.why == TimingReason::BeforeAccess && u.count == 50;
+    assert!(v.unjudged.iter().any(early), "{:?}", v.unjudged);
+
+    let (s, video) = open(&t, &clean().drop_packets(900..930).build().0);
+    let v = done(&t, s, video);
+    assert_eq!(v.verdict, Verdict::NotApplicable, "{:?}", v.episodes);
+    assert!(v.breaks.iter().any(|b| b.cause == BreakCauseName::Loss));
+    let lost = v.unjudged.iter().find(|u| u.why == TimingReason::Loss);
+    assert!(lost.is_some_and(|u| !u.edge && u.count > 0), "{v:?}");
+}
+
+/// Mode « trick » : les règles d'arrivée sont sans objet, et ne passent pas pour conformes.
+#[covers("UI.TIMING.08")]
+#[test]
+fn trick_mode_is_not_applicable() {
+    let t = engine(|_| {});
+    let mut aus = plain(600, at_25);
+    for au in &mut aus {
+        au.stamps = au.stamps.with(StampFlags::TRICK);
+    }
+    let (s, video) = open(&t, &mux(aus).build().0);
+    let v = done(&t, s, video);
+    for rule in ["buf-late", "tim-margin-low"] {
+        let u = v.unjudged.iter().find(|u| u.rule == rule && u.exempt);
+        let u = u.unwrap_or_else(|| panic!("{rule} {:?}", v.unjudged));
+        assert_eq!((u.why, u.partial), (TimingReason::TrickMode, false));
+    }
+}
+
+/// Un ES n'a pas d'horodatage : rien n'est jugé, la raison est dite, rien n'est vert.
+#[test]
+fn nothing_judged_is_never_green() {
+    let t = engine(|_| {});
+    let (s, video) = open_path(&t, &corpus_file("es_h264"));
+    let v = done(&t, s, video);
+    assert_eq!(v.verdict, Verdict::NotApplicable);
+    assert_eq!((v.episodes_total, v.audio.len()), (0, 0));
+    let no_stamps = Some(TimingReason::NoTimestamps);
+    assert!(
+        v.curves
+            .iter()
+            .all(|c| !c.available && c.reason == no_stamps)
+    );
+    let p = t.timing_picture(s, video, 0).expect("image");
+    let p = value(&t, s, p, JobResult::into_timing_picture).expect("image");
+    assert_eq!((p.dts, p.pts, p.margin), (None, None, None));
+    assert_eq!(p.margin_reason, no_stamps);
+}
+
+// ------------------------------------------------------------------ pistes
+
+/// La vidéo suivante a son analyse ; celle d'avant garde la sienne.
+#[covers("UI.TIMING.08")]
+#[test]
+fn second_video_keeps_first() {
+    let t = engine(|_| {});
+    let (s, first) = open_path(&t, &corpus_file("ts_two_videos"));
+    let one = done(&t, s, first);
+    let videos = t.session().file.expect("fichier").videos;
+    let second = videos.iter().find(|v| v.video != first).expect("2e").video;
+    t.select_video(s, second).expect("choix");
+    assert_eq!(jobs(&t, s).len(), 2, "lancée par le choix");
+    let two = done(&t, s, second);
+    assert_eq!((one.video, two.video), (first, second));
+    t.select_video(s, first).expect("choix");
+    assert_eq!(view(&t, s, first), one);
+    assert_eq!(jobs(&t, s).len(), 2, "rien n'est refait");
+}
+
+/// Une autre piste audio refait l'analyse, qui garde ce choix ; redemander la même ne refait rien.
+#[covers("UI.TIMING.08")]
+#[test]
+fn another_audio_track_is_compared() {
+    let t = engine(|_| {});
+    let file = std::fs::read(corpus_file("ts_ref")).expect("corpus");
+    let (s, video) = open(&t, &file);
+    let first = done(&t, s, video);
+    let compared = |v: &TimingView| -> Vec<bool> { v.audio.iter().map(|a| a.compared).collect() };
+    assert_eq!(compared(&first), [true, false]);
+    for (track, launched) in [(0, 1), (1, 2), (1, 2)] {
+        let av = SeriesQuery {
+            audio: Some(first.audio[track].track),
+            ..query(&[CurveName::Av], 0, first.duration, 100)
+        };
+        ask(&t, s, av).expect("séries");
+        assert_eq!(jobs(&t, s).len(), launched, "piste {track}");
+        let now = done(&t, s, video);
+        assert!(compared(&now)[track], "{:?}", now.audio);
+        assert!(curve(&now, CurveName::Av).available, "{:?}", now.curves);
+    }
+}
+
+/// Un MP4 distant : l'index suffit, rien d'autre n'est téléchargé ; la marge dit pourquoi elle manque.
+#[covers("UI.TIMING.08")]
+#[test]
+fn remote_mp4_timing_runs_without_reading() {
+    let path = corpus_file("conf_level");
+    let server = TestServer::start(path.parent().unwrap().to_owned());
+    let t = on_demand();
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let url = server.url(&format!("/{name}"));
+    let s = t.open_url(url.as_str()).expect("ouverture");
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    wait_index(&t, &t.rx);
+    let read = requests(&server);
+    let video = t.session().file.expect("fichier").video.expect("vidéo");
+    let v = done(&t, s, video);
+    let margin = curve(&v, CurveName::Margin);
+    assert_eq!(margin.reason, Some(TimingReason::NoArrival));
+    assert!(curve(&v, CurveName::Cadence).available, "{:?}", v.curves);
+    assert_eq!(content(&server, read), Vec::<String>::new());
+}

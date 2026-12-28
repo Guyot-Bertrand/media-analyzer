@@ -509,7 +509,12 @@ impl<'a> Locator<'a> {
             .then(|| indicator_of(&m.id))
             .flatten()
             .map(TrIndicatorCode::of);
+        let hint = ma_timing::messages::RULES
+            .iter()
+            .find(|r| r.def.id == m.id)
+            .map(|r| r.hint.to_owned());
         Ok(ReportRow {
+            hint,
             seq: m.seq,
             run: m.run,
             severity: convert::severity(m.severity),

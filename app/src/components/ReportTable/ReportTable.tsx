@@ -130,7 +130,7 @@ export function ReportTable({ onHide, ott = null }: { onHide?: () => void; ott?:
   const ready = useApp((s) => s.session?.state === "ready");
   const running = useApp((s) =>
     Object.values(s.jobs).some(
-      (j) => (j.state === "running" || j.state === "pending") && ["index", "transport", "syntax_check"].includes(j.kind),
+      (j) => (j.state === "running" || j.state === "pending") && ["index", "transport", "syntax_check", "timing", "buffers"].includes(j.kind),
     ),
   );
   const session = ready ? sid : null;

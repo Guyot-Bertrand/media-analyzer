@@ -43,6 +43,7 @@ use super::{
     DashCopyChoiceView, DashCopyPlanView, DownloadDest, DownloadId, DownloadInfo, DownloadRequest,
     HlsCopyChoice, HlsCopyPlanView,
 };
+use super::{PictureTiming, SeriesQuery, TimingSeries, TimingView};
 use crate::Engine;
 
 /// Requête d'une méthode du moteur.
@@ -332,6 +333,31 @@ pub struct VideoSheetRequest {
     pub sequence: u32,
 }
 request!(VideoSheetRequest, video_sheet -> Reply<VideoSheet>, |r| (r.session, r.video, r.sequence));
+
+/// `timing_view` : vue de l'onglet Timing de la vidéo ; lance l'analyse qui attendait son ouverture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TimingViewRequest {
+    pub session: SessionId,
+    pub video: u32,
+}
+request!(TimingViewRequest, timing_view -> Reply<TimingView>, |r| (r.session, r.video));
+
+/// `timing_series` : points et chiffres clés des courbes sur une fenêtre.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TimingSeriesRequest {
+    pub session: SessionId,
+    pub query: SeriesQuery,
+}
+request!(TimingSeriesRequest, timing_series -> Reply<TimingSeries>, |r| (r.session, r.query));
+
+/// `timing_picture` : horodatages, arrivée et marge de l'image `decode_idx`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct TimingPictureRequest {
+    pub session: SessionId,
+    pub video: u32,
+    pub decode_idx: u32,
+}
+request!(TimingPictureRequest, timing_picture -> Reply<PictureTiming>, |r| (r.session, r.video, r.decode_idx));
 
 /// `alignment` : unités des autres pistes rattachées à l'image `pres_idx`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -936,6 +962,9 @@ macro_rules! with_json_methods {
             $crate::api::methods::SeqStatsRequest,
             $crate::api::methods::VideoSequencesRequest,
             $crate::api::methods::VideoSheetRequest,
+            $crate::api::methods::TimingViewRequest,
+            $crate::api::methods::TimingSeriesRequest,
+            $crate::api::methods::TimingPictureRequest,
             $crate::api::methods::AlignmentRequest,
             $crate::api::methods::StartAnalysisRequest,
             $crate::api::methods::AnalysesRequest,

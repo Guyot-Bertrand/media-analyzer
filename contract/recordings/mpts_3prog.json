@@ -21,6 +21,7 @@
           "network": null,
           "ott": null,
           "report": {"mute_after": 1000},
+          "timing": null,
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
             "ignore_tei": false,
@@ -51,6 +52,7 @@
         "network": null,
         "ott": null,
         "report": {"mute_after": 1000},
+        "timing": null,
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
           "ignore_tei": false,
@@ -112,6 +114,7 @@
         "network": null,
         "ott": null,
         "report": {"mute_after": 1000},
+        "timing": null,
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
           "ignore_tei": false,
@@ -152,12 +155,11 @@
             {
               "error": null,
               "job": 2,
-              "kind": "transport",
+              "kind": "timing",
               "priority": "background",
               "progress": 1.0,
               "runs": [
-                {"kind": "tr101290", "run": 1},
-                {"kind": "bitrate", "run": 2}
+                {"kind": "timing", "run": 1}
               ],
               "session": 1,
               "state": "done",
@@ -166,11 +168,25 @@
             {
               "error": null,
               "job": 3,
+              "kind": "transport",
+              "priority": "background",
+              "progress": 1.0,
+              "runs": [
+                {"kind": "tr101290", "run": 2},
+                {"kind": "bitrate", "run": 3}
+              ],
+              "session": 1,
+              "state": "done",
+              "step": null
+            },
+            {
+              "error": null,
+              "job": 4,
               "kind": "syntax_check",
               "priority": "background",
               "progress": 1.0,
               "runs": [
-                {"kind": "syntax", "run": 3}
+                {"kind": "syntax", "run": 4}
               ],
               "session": 1,
               "state": "done",
@@ -190,21 +206,28 @@
             {
               "auto": true,
               "available": true,
-              "current": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
+              "current": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 3, "kind": "tr101290", "run": 2, "state": "complete"},
               "kind": "tr101290"
             },
             {
               "auto": true,
               "available": true,
-              "current": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 2, "kind": "bitrate", "run": 2, "state": "complete"},
+              "current": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 3, "kind": "bitrate", "run": 3, "state": "complete"},
               "kind": "bitrate"
             },
             {
               "auto": true,
               "available": true,
-              "current": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 3, "kind": "syntax", "run": 3, "state": "complete"},
+              "current": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 4, "kind": "syntax", "run": 4, "state": "complete"},
               "kind": "syntax"
-            }
+            },
+            {
+              "auto": true,
+              "available": true,
+              "current": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 2, "kind": "timing", "run": 1, "state": "complete"},
+              "kind": "timing"
+            },
+            {"auto": null, "available": false, "current": null, "kind": "buffers"}
           ],
           "videos": [
             {
@@ -6985,6 +7008,143 @@
       }
     },
     {
+      "method": "timing_view",
+      "request": {"session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "audio": [],
+          "breaks": [],
+          "buffers": {"type": "off"},
+          "curves": [
+            {"available": true, "cadence": null, "estimated": false, "id": "margin", "max": null, "reason": null, "unit": "ticks"},
+            {
+              "available": true,
+              "cadence": {"den": 1, "num": 25, "ppm": 0, "source": "recognised", "varies": false},
+              "estimated": false,
+              "id": "cadence",
+              "max": null,
+              "reason": null,
+              "unit": "ticks"
+            },
+            {
+              "available": false,
+              "cadence": {"den": 1, "num": 25, "ppm": 0, "source": "recognised", "varies": false},
+              "estimated": false,
+              "id": "av",
+              "max": null,
+              "reason": "no_audio",
+              "unit": "ticks"
+            }
+          ],
+          "duration": 54000000,
+          "episodes": [],
+          "episodes_total": 0,
+          "rules": {"buffer": true, "threshold_ms": 40, "timing": true},
+          "stale": false,
+          "timing": {"type": "done"},
+          "unjudged": [
+            {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "buf-late", "why": "after_last_pcr"},
+            {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "tim-margin-low", "why": "after_last_pcr"}
+          ],
+          "verdict": "ok",
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "timing_series",
+      "request": {
+        "query": {
+          "audio": null,
+          "curves": ["margin", "cadence", "av"],
+          "from": 0,
+          "points": 60,
+          "to": 54000000,
+          "video": 256
+        },
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "complete_to": null,
+          "from": 0,
+          "series": [
+            {
+              "curve": "margin",
+              "points": [
+                {"idx": 0, "max": 18532878, "min": 18401438, "t": 0},
+                {"idx": 3, "max": 18500708, "min": 18494969, "t": 2700000},
+                {"idx": 5, "max": 18690793, "min": 18459879, "t": 5400000},
+                {"idx": 8, "max": 18543497, "min": 18525646, "t": 8100000},
+                {"idx": 10, "max": 18638778, "min": 18465347, "t": 10800000},
+                {"idx": 13, "max": 18732691, "min": 18557736, "t": 13500000},
+                {"idx": 15, "max": 18553750, "min": 18432615, "t": 16200000},
+                {"idx": 18, "max": 18649777, "min": 18595057, "t": 18900000},
+                {"idx": 20, "max": 18543623, "min": 18493046, "t": 21600000},
+                {"idx": 23, "max": 18548590, "min": 18449228, "t": 24300000},
+                {"idx": 25, "max": 18551011, "min": 18453224, "t": 27000000},
+                {"idx": 28, "max": 18639781, "min": 18591725, "t": 29700000},
+                {"idx": 30, "max": 18538369, "min": 18490714, "t": 32400000},
+                {"idx": 33, "max": 18601354, "min": 18454145, "t": 35100000},
+                {"idx": 35, "max": 18659211, "min": 18516385, "t": 37800000},
+                {"idx": 38, "max": 18497246, "min": 18458756, "t": 40500000},
+                {"idx": 40, "max": 18645483, "min": 18530894, "t": 43200000},
+                {"idx": 43, "max": 18507806, "min": 18505086, "t": 45900000},
+                {"idx": 45, "max": 18617246, "min": 18475897, "t": 48600000},
+                {"idx": 48, "max": 18639888, "min": 18565171, "t": 51300000}
+              ],
+              "stats": {"max": 18732691, "max_step": -174955, "min": 18401438, "partial": true, "slope_ms_per_hour": null}
+            },
+            {
+              "curve": "cadence",
+              "points": [
+                {"idx": 0, "max": 0, "min": 0, "t": 0},
+                {"idx": 3, "max": 0, "min": 0, "t": 2700000},
+                {"idx": 5, "max": 0, "min": 0, "t": 5400000},
+                {"idx": 8, "max": 0, "min": 0, "t": 8100000},
+                {"idx": 10, "max": 0, "min": 0, "t": 10800000},
+                {"idx": 13, "max": 0, "min": 0, "t": 13500000},
+                {"idx": 15, "max": 0, "min": 0, "t": 16200000},
+                {"idx": 18, "max": 0, "min": 0, "t": 18900000},
+                {"idx": 20, "max": 0, "min": 0, "t": 21600000},
+                {"idx": 23, "max": 0, "min": 0, "t": 24300000},
+                {"idx": 25, "max": 0, "min": 0, "t": 27000000},
+                {"idx": 28, "max": 0, "min": 0, "t": 29700000},
+                {"idx": 30, "max": 0, "min": 0, "t": 32400000},
+                {"idx": 33, "max": 0, "min": 0, "t": 35100000},
+                {"idx": 35, "max": 0, "min": 0, "t": 37800000},
+                {"idx": 38, "max": 0, "min": 0, "t": 40500000},
+                {"idx": 40, "max": 0, "min": 0, "t": 43200000},
+                {"idx": 43, "max": 0, "min": 0, "t": 45900000},
+                {"idx": 45, "max": 0, "min": 0, "t": 48600000},
+                {"idx": 48, "max": 0, "min": 0, "t": 51300000}
+              ],
+              "stats": {"max": 0, "max_step": 0, "min": 0, "partial": false, "slope_ms_per_hour": null}
+            },
+            {
+              "curve": "av",
+              "points": [],
+              "stats": null
+            }
+          ],
+          "to": 54000000
+        }
+      }
+    },
+    {
+      "method": "timing_picture",
+      "request": {"decode_idx": 0, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {"arrival_first": null, "arrival_last": 19310847, "decode_idx": 0, "dts": 37800000, "dts_derived": false, "eb_delay": null, "margin": 18489153, "margin_reason": null, "pes": 940, "pts": 39960000, "size": 13764, "video": 256}
+      }
+    },
+    {
       "method": "alignment",
       "request": {"pres_idx": 0, "session": 1, "video": 256},
       "response": {
@@ -13640,6 +13800,143 @@
           "video": 257,
           "warnings": 0
         }
+      }
+    },
+    {
+      "method": "timing_view",
+      "request": {"session": 1, "video": 257},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "audio": [],
+          "breaks": [],
+          "buffers": {"type": "off"},
+          "curves": [
+            {"available": true, "cadence": null, "estimated": false, "id": "margin", "max": null, "reason": null, "unit": "ticks"},
+            {
+              "available": true,
+              "cadence": {"den": 1, "num": 25, "ppm": 0, "source": "recognised", "varies": false},
+              "estimated": false,
+              "id": "cadence",
+              "max": null,
+              "reason": null,
+              "unit": "ticks"
+            },
+            {
+              "available": false,
+              "cadence": {"den": 1, "num": 25, "ppm": 0, "source": "recognised", "varies": false},
+              "estimated": false,
+              "id": "av",
+              "max": null,
+              "reason": "no_audio",
+              "unit": "ticks"
+            }
+          ],
+          "duration": 54000000,
+          "episodes": [],
+          "episodes_total": 0,
+          "rules": {"buffer": true, "threshold_ms": 40, "timing": true},
+          "stale": false,
+          "timing": {"type": "done"},
+          "unjudged": [
+            {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "buf-late", "why": "after_last_pcr"},
+            {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "tim-margin-low", "why": "after_last_pcr"}
+          ],
+          "verdict": "ok",
+          "video": 257
+        }
+      }
+    },
+    {
+      "method": "timing_series",
+      "request": {
+        "query": {
+          "audio": null,
+          "curves": ["margin", "cadence", "av"],
+          "from": 0,
+          "points": 60,
+          "to": 54000000,
+          "video": 257
+        },
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "complete_to": null,
+          "from": 0,
+          "series": [
+            {
+              "curve": "margin",
+              "points": [
+                {"idx": 0, "max": 18550714, "min": 18386215, "t": 0},
+                {"idx": 3, "max": 18598811, "min": 18470139, "t": 2700000},
+                {"idx": 5, "max": 18619734, "min": 18474277, "t": 5400000},
+                {"idx": 8, "max": 18594356, "min": 18560340, "t": 8100000},
+                {"idx": 10, "max": 18641983, "min": 18476628, "t": 10800000},
+                {"idx": 13, "max": 18592869, "min": 18555848, "t": 13500000},
+                {"idx": 15, "max": 18678697, "min": 18462351, "t": 16200000},
+                {"idx": 18, "max": 18596675, "min": 18547974, "t": 18900000},
+                {"idx": 20, "max": 18625060, "min": 18465054, "t": 21600000},
+                {"idx": 23, "max": 18619193, "min": 18473215, "t": 24300000},
+                {"idx": 25, "max": 18526083, "min": 18473577, "t": 27000000},
+                {"idx": 28, "max": 18591725, "min": 18538610, "t": 29700000},
+                {"idx": 30, "max": 18618466, "min": 18474457, "t": 32400000},
+                {"idx": 33, "max": 18603996, "min": 18482153, "t": 35100000},
+                {"idx": 35, "max": 18613349, "min": 18551430, "t": 37800000},
+                {"idx": 38, "max": 18488172, "min": 18478698, "t": 40500000},
+                {"idx": 40, "max": 18596162, "min": 18544408, "t": 43200000},
+                {"idx": 43, "max": 18586422, "min": 18490617, "t": 45900000},
+                {"idx": 45, "max": 18585263, "min": 18499928, "t": 48600000},
+                {"idx": 48, "max": 18657263, "min": 18571763, "t": 51300000}
+              ],
+              "stats": {"max": 18678697, "max_step": -216346, "min": 18386215, "partial": true, "slope_ms_per_hour": null}
+            },
+            {
+              "curve": "cadence",
+              "points": [
+                {"idx": 0, "max": 0, "min": 0, "t": 0},
+                {"idx": 3, "max": 0, "min": 0, "t": 2700000},
+                {"idx": 5, "max": 0, "min": 0, "t": 5400000},
+                {"idx": 8, "max": 0, "min": 0, "t": 8100000},
+                {"idx": 10, "max": 0, "min": 0, "t": 10800000},
+                {"idx": 13, "max": 0, "min": 0, "t": 13500000},
+                {"idx": 15, "max": 0, "min": 0, "t": 16200000},
+                {"idx": 18, "max": 0, "min": 0, "t": 18900000},
+                {"idx": 20, "max": 0, "min": 0, "t": 21600000},
+                {"idx": 23, "max": 0, "min": 0, "t": 24300000},
+                {"idx": 25, "max": 0, "min": 0, "t": 27000000},
+                {"idx": 28, "max": 0, "min": 0, "t": 29700000},
+                {"idx": 30, "max": 0, "min": 0, "t": 32400000},
+                {"idx": 33, "max": 0, "min": 0, "t": 35100000},
+                {"idx": 35, "max": 0, "min": 0, "t": 37800000},
+                {"idx": 38, "max": 0, "min": 0, "t": 40500000},
+                {"idx": 40, "max": 0, "min": 0, "t": 43200000},
+                {"idx": 43, "max": 0, "min": 0, "t": 45900000},
+                {"idx": 45, "max": 0, "min": 0, "t": 48600000},
+                {"idx": 48, "max": 0, "min": 0, "t": 51300000}
+              ],
+              "stats": {"max": 0, "max_step": 0, "min": 0, "partial": false, "slope_ms_per_hour": null}
+            },
+            {
+              "curve": "av",
+              "points": [],
+              "stats": null
+            }
+          ],
+          "to": 54000000
+        }
+      }
+    },
+    {
+      "method": "timing_picture",
+      "request": {"decode_idx": 0, "session": 1, "video": 257},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {"arrival_first": null, "arrival_last": 19362067, "decode_idx": 0, "dts": 37800000, "dts_derived": false, "eb_delay": null, "margin": 18437933, "margin_reason": null, "pes": 15792, "pts": 39960000, "size": 13836, "video": 257}
       }
     },
     {
@@ -20301,6 +20598,143 @@
       }
     },
     {
+      "method": "timing_view",
+      "request": {"session": 1, "video": 258},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "audio": [],
+          "breaks": [],
+          "buffers": {"type": "off"},
+          "curves": [
+            {"available": true, "cadence": null, "estimated": false, "id": "margin", "max": null, "reason": null, "unit": "ticks"},
+            {
+              "available": true,
+              "cadence": {"den": 1, "num": 25, "ppm": 0, "source": "recognised", "varies": false},
+              "estimated": false,
+              "id": "cadence",
+              "max": null,
+              "reason": null,
+              "unit": "ticks"
+            },
+            {
+              "available": false,
+              "cadence": {"den": 1, "num": 25, "ppm": 0, "source": "recognised", "varies": false},
+              "estimated": false,
+              "id": "av",
+              "max": null,
+              "reason": "no_audio",
+              "unit": "ticks"
+            }
+          ],
+          "duration": 54000000,
+          "episodes": [],
+          "episodes_total": 0,
+          "rules": {"buffer": true, "threshold_ms": 40, "timing": true},
+          "stale": false,
+          "timing": {"type": "done"},
+          "unjudged": [
+            {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "buf-late", "why": "after_last_pcr"},
+            {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "tim-margin-low", "why": "after_last_pcr"}
+          ],
+          "verdict": "ok",
+          "video": 258
+        }
+      }
+    },
+    {
+      "method": "timing_series",
+      "request": {
+        "query": {
+          "audio": null,
+          "curves": ["margin", "cadence", "av"],
+          "from": 0,
+          "points": 60,
+          "to": 54000000,
+          "video": 258
+        },
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "complete_to": null,
+          "from": 0,
+          "series": [
+            {
+              "curve": "margin",
+              "points": [
+                {"idx": 0, "max": 18566897, "min": 18368973, "t": 0},
+                {"idx": 3, "max": 18687824, "min": 18442067, "t": 2700000},
+                {"idx": 5, "max": 18623724, "min": 18435396, "t": 5400000},
+                {"idx": 8, "max": 18664986, "min": 18575663, "t": 8100000},
+                {"idx": 10, "max": 18645110, "min": 18454787, "t": 10800000},
+                {"idx": 13, "max": 18620622, "min": 18383292, "t": 13500000},
+                {"idx": 15, "max": 18776766, "min": 18430254, "t": 16200000},
+                {"idx": 18, "max": 18599069, "min": 18451280, "t": 18900000},
+                {"idx": 20, "max": 18721749, "min": 18444081, "t": 21600000},
+                {"idx": 23, "max": 18666172, "min": 18501835, "t": 24300000},
+                {"idx": 25, "max": 18518170, "min": 18451709, "t": 27000000},
+                {"idx": 28, "max": 18591725, "min": 18437439, "t": 29700000},
+                {"idx": 30, "max": 18702265, "min": 18452116, "t": 32400000},
+                {"idx": 33, "max": 18606593, "min": 18511516, "t": 35100000},
+                {"idx": 35, "max": 18700106, "min": 18445540, "t": 37800000},
+                {"idx": 38, "max": 18515463, "min": 18458360, "t": 40500000},
+                {"idx": 40, "max": 18598658, "min": 18458945, "t": 43200000},
+                {"idx": 43, "max": 18659484, "min": 18474095, "t": 45900000},
+                {"idx": 45, "max": 18582746, "min": 18477653, "t": 48600000},
+                {"idx": 48, "max": 18674423, "min": 18569330, "t": 51300000}
+              ],
+              "stats": {"max": 18776766, "max_step": -346512, "min": 18368973, "partial": true, "slope_ms_per_hour": null}
+            },
+            {
+              "curve": "cadence",
+              "points": [
+                {"idx": 0, "max": 0, "min": 0, "t": 0},
+                {"idx": 3, "max": 0, "min": 0, "t": 2700000},
+                {"idx": 5, "max": 0, "min": 0, "t": 5400000},
+                {"idx": 8, "max": 0, "min": 0, "t": 8100000},
+                {"idx": 10, "max": 0, "min": 0, "t": 10800000},
+                {"idx": 13, "max": 0, "min": 0, "t": 13500000},
+                {"idx": 15, "max": 0, "min": 0, "t": 16200000},
+                {"idx": 18, "max": 0, "min": 0, "t": 18900000},
+                {"idx": 20, "max": 0, "min": 0, "t": 21600000},
+                {"idx": 23, "max": 0, "min": 0, "t": 24300000},
+                {"idx": 25, "max": 0, "min": 0, "t": 27000000},
+                {"idx": 28, "max": 0, "min": 0, "t": 29700000},
+                {"idx": 30, "max": 0, "min": 0, "t": 32400000},
+                {"idx": 33, "max": 0, "min": 0, "t": 35100000},
+                {"idx": 35, "max": 0, "min": 0, "t": 37800000},
+                {"idx": 38, "max": 0, "min": 0, "t": 40500000},
+                {"idx": 40, "max": 0, "min": 0, "t": 43200000},
+                {"idx": 43, "max": 0, "min": 0, "t": 45900000},
+                {"idx": 45, "max": 0, "min": 0, "t": 48600000},
+                {"idx": 48, "max": 0, "min": 0, "t": 51300000}
+              ],
+              "stats": {"max": 0, "max_step": 0, "min": 0, "partial": false, "slope_ms_per_hour": null}
+            },
+            {
+              "curve": "av",
+              "points": [],
+              "stats": null
+            }
+          ],
+          "to": 54000000
+        }
+      }
+    },
+    {
+      "method": "timing_picture",
+      "request": {"decode_idx": 0, "session": 1, "video": 258},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {"arrival_first": null, "arrival_last": 19420742, "decode_idx": 0, "dts": 37800000, "dts_derived": false, "eb_delay": null, "margin": 18379258, "margin_reason": null, "pes": 30832, "pts": 39960000, "size": 13822, "video": 258}
+      }
+    },
+    {
       "method": "alignment",
       "request": {"pres_idx": 0, "session": 1, "video": 258},
       "response": {
@@ -20327,7 +20761,7 @@
         "session": 1,
         "type": "ready",
         "value": {
-          "analysis": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
+          "analysis": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 3, "kind": "tr101290", "run": 2, "state": "complete"},
           "indicators": [
             {"first": null, "indicator": "1.1", "last": null, "priority": "p1", "state": "correct", "total": 0},
             {"first": null, "indicator": "1.2", "last": null, "priority": "p1", "state": "correct", "total": 0},
@@ -20468,7 +20902,7 @@
         "session": 1,
         "type": "ready",
         "value": {
-          "analysis": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
+          "analysis": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 3, "kind": "tr101290", "run": 2, "state": "complete"},
           "buckets": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
           "indicator": "1.4",
           "offset_from": 0,
@@ -20485,7 +20919,7 @@
         "session": 1,
         "type": "ready",
         "value": {
-          "analysis": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 2, "kind": "bitrate", "run": 2, "state": "complete"},
+          "analysis": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 3, "kind": "bitrate", "run": 3, "state": "complete"},
           "mux_bps": 7286870.8898233,
           "pids": [
             {"max_bps": 16544.0, "mean_bps": 16774.213621022558, "min_bps": 15040.0, "packets": 22, "pid": 0, "share": 0.0023019776080359946},
@@ -20513,7 +20947,7 @@
         "session": 1,
         "type": "ready",
         "value": {
-          "analysis": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 2, "kind": "bitrate", "run": 2, "state": "complete"},
+          "analysis": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 3, "kind": "bitrate", "run": 3, "state": "complete"},
           "points": [
             {
               "bps": [
@@ -20944,7 +21378,7 @@
               "packet": 634,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 0,
               "severity": "warning",
               "sub_family": "p2",
@@ -20974,7 +21408,7 @@
               "packet": 686,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 1,
               "severity": "warning",
               "sub_family": "p2",
@@ -21004,7 +21438,7 @@
               "packet": 738,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 2,
               "severity": "warning",
               "sub_family": "p2",
@@ -21034,7 +21468,7 @@
               "packet": 792,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 3,
               "severity": "warning",
               "sub_family": "p2",
@@ -21064,7 +21498,7 @@
               "packet": 844,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 4,
               "severity": "warning",
               "sub_family": "p2",
@@ -21094,7 +21528,7 @@
               "packet": 896,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 5,
               "severity": "warning",
               "sub_family": "p2",
@@ -21124,7 +21558,7 @@
               "packet": 1050,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 6,
               "severity": "warning",
               "sub_family": "p2",
@@ -21154,7 +21588,7 @@
               "packet": 1086,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 7,
               "severity": "warning",
               "sub_family": "p2",
@@ -21184,7 +21618,7 @@
               "packet": 1122,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 8,
               "severity": "warning",
               "sub_family": "p2",
@@ -21214,7 +21648,7 @@
               "packet": 1323,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 9,
               "severity": "warning",
               "sub_family": "p2",
@@ -21244,7 +21678,7 @@
               "packet": 1363,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 10,
               "severity": "warning",
               "sub_family": "p2",
@@ -21274,7 +21708,7 @@
               "packet": 1403,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 11,
               "severity": "warning",
               "sub_family": "p2",
@@ -21304,7 +21738,7 @@
               "packet": 1563,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 12,
               "severity": "warning",
               "sub_family": "p2",
@@ -21334,7 +21768,7 @@
               "packet": 1615,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 13,
               "severity": "warning",
               "sub_family": "p2",
@@ -21364,7 +21798,7 @@
               "packet": 1667,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 14,
               "severity": "warning",
               "sub_family": "p2",
@@ -21394,7 +21828,7 @@
               "packet": 1847,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 15,
               "severity": "warning",
               "sub_family": "p2",
@@ -21424,7 +21858,7 @@
               "packet": 1882,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 16,
               "severity": "warning",
               "sub_family": "p2",
@@ -21454,7 +21888,7 @@
               "packet": 1921,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 17,
               "severity": "warning",
               "sub_family": "p2",
@@ -21484,7 +21918,7 @@
               "packet": 2209,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 18,
               "severity": "warning",
               "sub_family": "p2",
@@ -21514,7 +21948,7 @@
               "packet": 2209,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 19,
               "severity": "warning",
               "sub_family": "p2",
@@ -21544,7 +21978,7 @@
               "packet": 2251,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 20,
               "severity": "warning",
               "sub_family": "p2",
@@ -21574,7 +22008,7 @@
               "packet": 2436,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 21,
               "severity": "warning",
               "sub_family": "p2",
@@ -21604,7 +22038,7 @@
               "packet": 2510,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 22,
               "severity": "warning",
               "sub_family": "p2",
@@ -21634,7 +22068,7 @@
               "packet": 2583,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 23,
               "severity": "warning",
               "sub_family": "p2",
@@ -21664,7 +22098,7 @@
               "packet": 2886,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 24,
               "severity": "warning",
               "sub_family": "p2",
@@ -21694,7 +22128,7 @@
               "packet": 2886,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 25,
               "severity": "warning",
               "sub_family": "p2",
@@ -21724,7 +22158,7 @@
               "packet": 2923,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 26,
               "severity": "warning",
               "sub_family": "p2",
@@ -21754,7 +22188,7 @@
               "packet": 3262,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 27,
               "severity": "warning",
               "sub_family": "p2",
@@ -21784,7 +22218,7 @@
               "packet": 3262,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 28,
               "severity": "warning",
               "sub_family": "p2",
@@ -21814,7 +22248,7 @@
               "packet": 3304,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 29,
               "severity": "warning",
               "sub_family": "p2",
@@ -21844,7 +22278,7 @@
               "packet": 3580,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 30,
               "severity": "warning",
               "sub_family": "p2",
@@ -21874,7 +22308,7 @@
               "packet": 3605,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 31,
               "severity": "warning",
               "sub_family": "p2",
@@ -21904,7 +22338,7 @@
               "packet": 3685,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 32,
               "severity": "warning",
               "sub_family": "p2",
@@ -21934,7 +22368,7 @@
               "packet": 4590,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 33,
               "severity": "warning",
               "sub_family": "p2",
@@ -21964,7 +22398,7 @@
               "packet": 4590,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 34,
               "severity": "warning",
               "sub_family": "p2",
@@ -21994,7 +22428,7 @@
               "packet": 4609,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 35,
               "severity": "warning",
               "sub_family": "p2",
@@ -22024,7 +22458,7 @@
               "packet": 4960,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 36,
               "severity": "warning",
               "sub_family": "p2",
@@ -22054,7 +22488,7 @@
               "packet": 4960,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 37,
               "severity": "warning",
               "sub_family": "p2",
@@ -22084,7 +22518,7 @@
               "packet": 4999,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 38,
               "severity": "warning",
               "sub_family": "p2",
@@ -22114,7 +22548,7 @@
               "packet": 5387,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 39,
               "severity": "warning",
               "sub_family": "p2",
@@ -22144,7 +22578,7 @@
               "packet": 5387,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 40,
               "severity": "warning",
               "sub_family": "p2",
@@ -22174,7 +22608,7 @@
               "packet": 5426,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 41,
               "severity": "warning",
               "sub_family": "p2",
@@ -22204,7 +22638,7 @@
               "packet": 5708,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 42,
               "severity": "warning",
               "sub_family": "p2",
@@ -22234,7 +22668,7 @@
               "packet": 5761,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 43,
               "severity": "warning",
               "sub_family": "p2",
@@ -22264,7 +22698,7 @@
               "packet": 5844,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 44,
               "severity": "warning",
               "sub_family": "p2",
@@ -22294,7 +22728,7 @@
               "packet": 6218,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 45,
               "severity": "warning",
               "sub_family": "p2",
@@ -22324,7 +22758,7 @@
               "packet": 6218,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 46,
               "severity": "warning",
               "sub_family": "p2",
@@ -22354,7 +22788,7 @@
               "packet": 6251,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 47,
               "severity": "warning",
               "sub_family": "p2",
@@ -22384,7 +22818,7 @@
               "packet": 6666,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 48,
               "severity": "warning",
               "sub_family": "p2",
@@ -22414,7 +22848,7 @@
               "packet": 6666,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 49,
               "severity": "warning",
               "sub_family": "p2",
@@ -22444,7 +22878,7 @@
               "packet": 6712,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 50,
               "severity": "warning",
               "sub_family": "p2",
@@ -22474,7 +22908,7 @@
               "packet": 6989,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 51,
               "severity": "warning",
               "sub_family": "p2",
@@ -22504,7 +22938,7 @@
               "packet": 7063,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 52,
               "severity": "warning",
               "sub_family": "p2",
@@ -22534,7 +22968,7 @@
               "packet": 7152,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 53,
               "severity": "warning",
               "sub_family": "p2",
@@ -22564,7 +22998,7 @@
               "packet": 7553,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 54,
               "severity": "warning",
               "sub_family": "p2",
@@ -22594,7 +23028,7 @@
               "packet": 7553,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 55,
               "severity": "warning",
               "sub_family": "p2",
@@ -22624,7 +23058,7 @@
               "packet": 7592,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 56,
               "severity": "warning",
               "sub_family": "p2",
@@ -22654,7 +23088,7 @@
               "packet": 8042,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 57,
               "severity": "warning",
               "sub_family": "p2",
@@ -22684,7 +23118,7 @@
               "packet": 8042,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 58,
               "severity": "warning",
               "sub_family": "p2",
@@ -22714,7 +23148,7 @@
               "packet": 8093,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 59,
               "severity": "warning",
               "sub_family": "p2",
@@ -22744,7 +23178,7 @@
               "packet": 8372,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 60,
               "severity": "warning",
               "sub_family": "p2",
@@ -22774,7 +23208,7 @@
               "packet": 8459,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 61,
               "severity": "warning",
               "sub_family": "p2",
@@ -22804,7 +23238,7 @@
               "packet": 8547,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 62,
               "severity": "warning",
               "sub_family": "p2",
@@ -22834,7 +23268,7 @@
               "packet": 8915,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 63,
               "severity": "warning",
               "sub_family": "p2",
@@ -22864,7 +23298,7 @@
               "packet": 8926,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 64,
               "severity": "warning",
               "sub_family": "p2",
@@ -22894,7 +23328,7 @@
               "packet": 8996,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 65,
               "severity": "warning",
               "sub_family": "p2",
@@ -22924,7 +23358,7 @@
               "packet": 9383,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 66,
               "severity": "warning",
               "sub_family": "p2",
@@ -22954,7 +23388,7 @@
               "packet": 9408,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 67,
               "severity": "warning",
               "sub_family": "p2",
@@ -22984,7 +23418,7 @@
               "packet": 9481,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 68,
               "severity": "warning",
               "sub_family": "p2",
@@ -23004,7 +23438,7 @@
               "packet": 9118,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 69,
               "severity": "info",
               "sub_family": "p1",
@@ -23024,7 +23458,7 @@
               "packet": 9192,
               "pid": 257,
               "program": 2,
-              "run": 1,
+              "run": 2,
               "seq": 70,
               "severity": "info",
               "sub_family": "p1",
@@ -23044,14 +23478,14 @@
               "packet": 9265,
               "pid": 258,
               "program": 3,
-              "run": 1,
+              "run": 2,
               "seq": 71,
               "severity": "info",
               "sub_family": "p1",
               "tr_priority": null
             }
           ],
-          "runs": [0, 1, 2, 3],
+          "runs": [0, 1, 2, 3, 4, 5, 6],
           "total": 72
         }
       }
@@ -23076,7 +23510,7 @@
           "errors": 0,
           "infos": 3,
           "muted": 0,
-          "runs": [0, 1, 2, 3],
+          "runs": [0, 1, 2, 3, 4, 5, 6],
           "warnings": 69
         }
       }
@@ -23106,7 +23540,7 @@
             {"family": "tr101290", "first_seq": 70, "id": "tr-pcr-accuracy-vbr", "pid": 257, "severity": "info", "stored": 1, "total": 1},
             {"family": "tr101290", "first_seq": 71, "id": "tr-pcr-accuracy-vbr", "pid": 258, "severity": "info", "stored": 1, "total": 1}
           ],
-          "runs": [0, 1, 2, 3],
+          "runs": [0, 1, 2, 3, 4, 5, 6],
           "truncated": false
         }
       }
@@ -23131,7 +23565,7 @@
       },
       "response": {
         "session": 1,
-        "value": {"job": 4}
+        "value": {"job": 5}
       }
     },
     {
@@ -23147,7 +23581,7 @@
       },
       "response": {
         "session": 1,
-        "value": {"job": 5}
+        "value": {"job": 6}
       }
     },
     {
@@ -23162,7 +23596,7 @@
         "session": 1,
         "type": "ready",
         "value": {
-          "analysis": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
+          "analysis": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 3, "kind": "tr101290", "run": 2, "state": "complete"},
           "pid": 256,
           "rows": [
             {"dev_max_ns": 8268707, "dev_min_ns": 8268707, "mean_bps": 6038536, "pcrs": 1, "pid": 256, "slice": 1},
@@ -23228,7 +23662,7 @@
               "packet": 634,
               "pid": 256,
               "program": 1,
-              "run": 1,
+              "run": 2,
               "seq": 0,
               "severity": "warning",
               "sub_family": "p2",
@@ -23350,11 +23784,11 @@
         "limit": 5,
         "session": 1
       },
-      "response": {"job": 6, "session": 1, "type": "deferred"}
+      "response": {"job": 7, "session": 1, "type": "deferred"}
     },
     {
       "method": "job_result",
-      "request": {"job": 6, "session": 1},
+      "request": {"job": 7, "session": 1},
       "response": {
         "session": 1,
         "value": {
@@ -23386,7 +23820,7 @@
                 "packet": 634,
                 "pid": 256,
                 "program": 1,
-                "run": 1,
+                "run": 2,
                 "seq": 0,
                 "severity": "warning",
                 "sub_family": "p2",
@@ -23416,7 +23850,7 @@
                 "packet": 686,
                 "pid": 257,
                 "program": 2,
-                "run": 1,
+                "run": 2,
                 "seq": 1,
                 "severity": "warning",
                 "sub_family": "p2",
@@ -23446,7 +23880,7 @@
                 "packet": 738,
                 "pid": 258,
                 "program": 3,
-                "run": 1,
+                "run": 2,
                 "seq": 2,
                 "severity": "warning",
                 "sub_family": "p2",
@@ -23476,7 +23910,7 @@
                 "packet": 792,
                 "pid": 256,
                 "program": 1,
-                "run": 1,
+                "run": 2,
                 "seq": 3,
                 "severity": "warning",
                 "sub_family": "p2",
@@ -23506,14 +23940,14 @@
                 "packet": 844,
                 "pid": 257,
                 "program": 2,
-                "run": 1,
+                "run": 2,
                 "seq": 4,
                 "severity": "warning",
                 "sub_family": "p2",
                 "tr_priority": "p2"
               }
             ],
-            "runs": [0, 1, 2, 3],
+            "runs": [0, 1, 2, 3, 4, 5, 6],
             "total": 72
           }
         }
@@ -23539,12 +23973,12 @@
       },
       "response": {
         "session": 1,
-        "value": {"job": 7}
+        "value": {"job": 8}
       }
     },
     {
       "method": "cancel_job",
-      "request": {"job": 7, "session": 1},
+      "request": {"job": 8, "session": 1},
       "response": null
     },
     {
@@ -23561,6 +23995,7 @@
           "network": null,
           "ott": null,
           "report": {"mute_after": 1000},
+          "timing": null,
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
             "ignore_tei": false,
@@ -23590,6 +24025,7 @@
           "network": null,
           "ott": null,
           "report": {"mute_after": 1000},
+          "timing": null,
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
             "ignore_tei": false,
@@ -23620,6 +24056,7 @@
         "network": null,
         "ott": null,
         "report": {"mute_after": 1000},
+        "timing": null,
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
           "ignore_tei": false,
@@ -23684,7 +24121,7 @@
         "errors": 0,
         "infos": 3,
         "muted": 0,
-        "runs": [0, 1, 2, 3],
+        "runs": [0, 1, 2, 3, 4, 5, 6],
         "warnings": 69
       },
       "session": 1,
@@ -23709,12 +24146,11 @@
       "job": {
         "error": null,
         "job": 2,
-        "kind": "transport",
+        "kind": "timing",
         "priority": "background",
         "progress": 1.0,
         "runs": [
-          {"kind": "tr101290", "run": 1},
-          {"kind": "bitrate", "run": 2}
+          {"kind": "timing", "run": 1}
         ],
         "session": 1,
         "state": "done",
@@ -23726,11 +24162,12 @@
       "job": {
         "error": null,
         "job": 3,
-        "kind": "syntax_check",
+        "kind": "transport",
         "priority": "background",
         "progress": 1.0,
         "runs": [
-          {"kind": "syntax", "run": 3}
+          {"kind": "tr101290", "run": 2},
+          {"kind": "bitrate", "run": 3}
         ],
         "session": 1,
         "state": "done",
@@ -23742,10 +24179,44 @@
       "job": {
         "error": null,
         "job": 4,
-        "kind": "export",
+        "kind": "syntax_check",
         "priority": "background",
         "progress": 1.0,
-        "runs": [],
+        "runs": [
+          {"kind": "syntax", "run": 4}
+        ],
+        "session": 1,
+        "state": "done",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "job": {
+        "error": null,
+        "job": 9,
+        "kind": "timing",
+        "priority": "background",
+        "progress": 1.0,
+        "runs": [
+          {"kind": "timing", "run": 5}
+        ],
+        "session": 1,
+        "state": "done",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "job": {
+        "error": null,
+        "job": 10,
+        "kind": "timing",
+        "priority": "background",
+        "progress": 1.0,
+        "runs": [
+          {"kind": "timing", "run": 6}
+        ],
         "session": 1,
         "state": "done",
         "step": null
@@ -23769,7 +24240,21 @@
     {
       "job": {
         "error": null,
-        "job": 7,
+        "job": 6,
+        "kind": "export",
+        "priority": "background",
+        "progress": 1.0,
+        "runs": [],
+        "session": 1,
+        "state": "done",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "job": {
+        "error": null,
+        "job": 8,
         "kind": "export",
         "priority": "background",
         "progress": 0.0,

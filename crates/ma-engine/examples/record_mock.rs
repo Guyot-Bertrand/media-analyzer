@@ -9,7 +9,8 @@
 //! puis `session`, `settings`, `jobs`, `analyses`, `structure` ; pour chaque vidéo `frames_window`
 //! (toutes, RAP), `nav_targets` (images 0 et 10), `request_frame` (image 0, 640 × 360) et son
 //! `Event::Frame`, `syntax_frame` et `frame_data` des images 0 et 1, `seq_stats`, `video_sequences` et
-//! `video_sheet` (1re séquence), `alignment` ;
+//! `video_sheet` (1re séquence), `timing_view` (analyse finie), `timing_series` (tout l'axe, 60 points),
+//! `timing_picture` (image 0), `alignment` ;
 //! puis `tr_dashboard`, `tr_histogram` (« 1.4 »), `bitrate_stats`, `bitrate_series`,
 //! `report_page`, `report_counts`, `report_groups`, `export_report` (CSV du rapport entier, dans
 //! un dossier temporaire ; le fichier produit n'est pas enregistré) et sa fin, `export_view` (CSV
@@ -76,16 +77,17 @@ use ma_core::Codec;
 use ma_decode::{DecodeError, Decoder, DecoderFactory, ModePref};
 use ma_engine::api::{
     API_VERSION, AlignmentRequest, AnalysesRequest, AnalysisKind, ApiError, BitrateSeriesRequest,
-    BitrateStatsRequest, CancelJobRequest, CloseRequest, DecodeModeRequest, EngineRequest, Event,
-    ExportFormat, ExportReportRequest, ExportViewRequest, ExportedView, FrameDataRequest,
-    FrameOutcome, FrameRequest, FramesWindowRequest, GotoFrameRequest, HwDecode, JobId, JobInfo,
-    JobKind, JobResultRequest, JobState, JobsRequest, Language, LaunchPolicy, LifecycleRequest,
-    NavMode, NavTargetsRequest, OpenRequest, PcrInfoRequest, Reply, ReportCountsRequest,
-    ReportExport, ReportFilter, ReportFrom, ReportGroupsRequest, ReportOfFrameRequest, ReportPage,
-    ReportPageRequest, ReportTargetRequest, RequestFrameRequest, RequestThumbnailsRequest,
-    RunState, SelectVideoRequest, SeqStatsRequest, SessionId, SessionRequest, SetSettingsRequest,
-    Settings, SettingsRequest, StartAnalysisRequest, Structure, StructureRequest,
-    SyntaxFrameRequest, TrDashboardRequest, TrHistogramRequest, TrIndicatorCode,
+    BitrateStatsRequest, CancelJobRequest, CloseRequest, CurveName, DecodeModeRequest,
+    EngineRequest, Event, ExportFormat, ExportReportRequest, ExportViewRequest, ExportedView,
+    FrameDataRequest, FrameOutcome, FrameRequest, FramesWindowRequest, GotoFrameRequest, HwDecode,
+    JobId, JobInfo, JobKind, JobResultRequest, JobState, JobsRequest, Language, LaunchPolicy,
+    LifecycleRequest, NavMode, NavTargetsRequest, OpenRequest, PcrInfoRequest, Reply,
+    ReportCountsRequest, ReportExport, ReportFilter, ReportFrom, ReportGroupsRequest,
+    ReportOfFrameRequest, ReportPage, ReportPageRequest, ReportTargetRequest, RequestFrameRequest,
+    RequestThumbnailsRequest, RunState, SelectVideoRequest, SeqStatsRequest, SeriesQuery,
+    SessionId, SessionRequest, SetSettingsRequest, Settings, SettingsRequest, StartAnalysisRequest,
+    Structure, StructureRequest, SyntaxFrameRequest, TimingPictureRequest, TimingSeriesRequest,
+    TimingViewRequest, TrDashboardRequest, TrHistogramRequest, TrIndicatorCode,
     VideoSequencesRequest, VideoSheetRequest, ViewExport, WaitFrameRequest,
 };
 use ma_engine::api::{
@@ -296,6 +298,7 @@ impl Recorder {
             downloads_dir: None,
             test: TestHooks {
                 export_point: Some(Arc::new(move |p| at.at(p))),
+                serial_analyses: true,
                 ..TestHooks::default()
             },
         };
@@ -908,10 +911,37 @@ impl Recorder {
             video,
             sequence: 0,
         });
+        self.timing(video);
         let _ = self.reply(AlignmentRequest {
             session,
             video,
             pres_idx: 0,
+        });
+    }
+
+    /// Onglet Timing d'une vidéo : vue de l'analyse finie (sa demande lance celle d'une vidéo qui n'est pas
+    /// choisie), courbes de tout l'axe, horodatages de la 1re image.
+    fn timing(&mut self, video: u32) {
+        let session = self.session;
+        let _ = self.engine.timing_view(session, video);
+        self.until("timing", Recorder::settled);
+        let view = self.reply(TimingViewRequest { session, video });
+        let to = ready(view).map_or(0, |v| v.duration).max(1);
+        let _ = self.reply(TimingSeriesRequest {
+            session,
+            query: SeriesQuery {
+                video,
+                audio: None,
+                curves: vec![CurveName::Margin, CurveName::Cadence, CurveName::Av],
+                from: 0,
+                to,
+                points: 60,
+            },
+        });
+        let _ = self.reply(TimingPictureRequest {
+            session,
+            video,
+            decode_idx: 0,
         });
     }
 
@@ -1264,6 +1294,7 @@ impl Recorder {
                 decode_idx,
             });
         }
+        self.timing(video);
         let request = FrameRequest {
             video,
             pres_idx: 0,

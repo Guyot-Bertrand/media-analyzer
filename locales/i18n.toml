@@ -160,6 +160,10 @@ same_text = [
     "tr-seg-index",
     "tr-seg-label",
 
+    # Analyses « timing » et « buffers » (M8f) : mots gardés tels quels en français.
+    "analysis-kind-buffers",
+    "analysis-kind-timing",
+
     # Gabarits sans mot à traduire (variables, ponctuation, symboles, touches).
     "analysis-kind-tr101290",
     "analysis-list-separator",

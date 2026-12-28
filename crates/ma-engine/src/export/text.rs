@@ -416,6 +416,7 @@ mod tests {
 
     fn row() -> ReportRow {
         ReportRow {
+            hint: None,
             seq: 1,
             run: 0,
             severity: Severity::Error,

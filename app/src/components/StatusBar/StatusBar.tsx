@@ -41,6 +41,8 @@ import "./StatusBar.css";
 const SHOWN_KINDS: readonly JobKind[] = [
   "transport",
   "syntax_check",
+  "timing",
+  "buffers",
   "export",
   "search_rebuild",
 ];
