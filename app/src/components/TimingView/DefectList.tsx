@@ -1,17 +1,16 @@
 // Liste des défauts : un par ligne, avec début, durée et pire valeur, et de quoi aller au graphe, à l'image et au
 // message. La piste de solution n'est ouverte que sous le défaut choisi.
-import type { EpisodeView, Severity } from "@contract";
+import type { EpisodeView } from "@contract";
 import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
-import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
+import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { episodeMeta, episodeTitle, timeText } from "./format";
+import { SEVERITY_LEDS } from "./verdict";
 
 /** Lignes d'une page : un flux très abîmé en a des milliers. */
 const PAGE = 200;
-
-export const SEVERITY_LEDS: Record<Severity, LedState> = { error: "err", warning: "warn", info: "info" };
 
 const ICONS = {
   graph: "M3 17l5-6 4 4 6-8 3 3",
@@ -49,6 +48,7 @@ export function DefectList({
   threshold,
   compact,
   empty,
+  notes,
   notice,
   onChoose,
   onGraph,
@@ -65,6 +65,8 @@ export function DefectList({
   compact: boolean;
   /** Ce que dit la liste sans défaut. */
   empty: ReactNode;
+  /** Ce qui n'est pas jugé sans rien changer au verdict. */
+  notes: readonly string[];
   notice: string | null;
   onChoose: (at: number) => void;
   onGraph: (at: number) => void;
@@ -133,6 +135,11 @@ export function DefectList({
               </div>
             );
           })}
+        </div>
+      )}
+      {notes.length > 0 && (
+        <div className="tm-notes" role="note" data-testid="timing-notes">
+          {notes.join(" ")}
         </div>
       )}
       {(pages > 1 || total > episodes.length) && (

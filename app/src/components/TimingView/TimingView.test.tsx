@@ -1,5 +1,5 @@
 import type { JSX } from "react";
-import type { ApiError, EpisodeView, TimingSeriesRequest, TimingView as View } from "@contract";
+import type { ApiError, EpisodeView, NoSlope, TimingSeriesRequest, TimingView as View } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { RenderLocale } from "../../i18n/locale";
@@ -11,7 +11,7 @@ import { FakePlot } from "../../test/fixtures/fakePlot";
 import { syntheticFrameData } from "../../test/fixtures/syntheticData";
 import { SYNTHETIC_VIDEO, syntheticJob, syntheticReadySession, syntheticStructure } from "../../test/fixtures/syntheticEngine";
 import { syntheticNavEngine } from "../../test/fixtures/syntheticNav";
-import { TIMING_BREAK, TIMING_DURATION, TIMING_EPISODES, TIMING_S, syntheticCurve, syntheticEpisode, syntheticTimingSeries, syntheticTimingView, timingEngine } from "../../test/fixtures/syntheticTiming";
+import { TIMING_AFTER, TIMING_BREAK, TIMING_DURATION, TIMING_EPISODES, TIMING_S, syntheticCurve, syntheticEpisode, syntheticTimingPicture, syntheticTimingSeries, syntheticTimingView, timingEngine, timingInstant } from "../../test/fixtures/syntheticTiming";
 import { renderWithApp } from "../../test/render";
 import { OpenFlowProvider } from "../OpenDialog/openFlow";
 import { ThumbnailBar } from "../ThumbnailBar/ThumbnailBar";
@@ -63,6 +63,10 @@ function show(transport: FakeTransport, o: { state?: Partial<AppState>; locale?:
   );
 }
 
+/** Tâche de timing de chaque vidéo, comme `analyses` les rend. */
+const withJobs = (t: FakeTransport, jobs: Record<number, number>): FakeTransport =>
+  t.on("analyses", (r) => ({ session: r.session, value: { analyses: [], videos: [], timings: Object.entries(jobs).map(([video, job]) => ({ video: Number(video), job })) } }));
+
 const plots = (): FakePlot[] => FakePlot.live();
 const drift = async (): Promise<FakePlot> => {
   await waitFor(() => expect(plots()[0]?.data[0].length ?? 0).toBeGreaterThan(0));
@@ -90,14 +94,14 @@ describe("axis", () => {
     const { store } = show(t);
     const p = await drift();
     expect(p.range("x")).toEqual([0, TIMING_DURATION]);
-    // Molette : autour du pointeur ; la fenêtre est celle du magasin, donc de tous les graphes.
+    // Molette : autour du pointeur ; la fenêtre est celle du magasin. Un seul graphe existe pour l'instant : que les
+    // autres la suivent se prouve quand le panneau Buffer a les siens.
     act(() => void p.wheel(500, -100));
     const [from, to] = p.range("x");
     expect(to - from).toBeLessThan(TIMING_DURATION);
     expect((from + to) / 2).toBeCloseTo(TIMING_DURATION / 2, -6);
     expect(timingOf(store.getState(), 1, SYNTHETIC_VIDEO).window).toEqual([from, to]);
     await waitFor(() => expect(lastWindow(t)).toEqual([Math.floor(from), Math.ceil(to)]));
-    for (const other of plots()) expect(other.range("x")).toEqual([from, to]);
     // Glisser : même zoom, autre endroit.
     act(() => p.drag(500, 600));
     const moved = p.range("x");
@@ -132,6 +136,30 @@ describe("axis", () => {
     const mark = screen.getByTestId("timing-break");
     expect(plain(mark.dataset["tip"])).toContain("Le PID qui porte l'horloge (PCR) a changé");
     expect(p.draw().some((c) => c.startsWith("moveTo(664"))).toBe(true);
+  });
+
+  test("a break in every point says why the graph is empty and offers to zoom", async () => {
+    const t = engine();
+    t.on("timing_series", (r) => {
+      const s = syntheticTimingSeries(r.query);
+      const all = r.query.to - r.query.from > 50 * TIMING_S;
+      return { type: "ready", session: r.session, value: { ...s, series: s.series.map((x) => ({ ...x, points: x.points.map((p) => (all && p.min !== null ? { ...p, broken: true } : p)) })) } };
+    });
+    const { store } = show(t);
+    expect(plain((await screen.findByTestId("timing-cut")).textContent)).toContain("chaque point contient une rupture");
+    fireEvent.click(screen.getByTestId("timing-cut-zoom"));
+    await waitFor(() => expect(screen.queryByTestId("timing-cut")).toBeNull());
+    expect(timingOf(store.getState(), 1, SYNTHETIC_VIDEO).window).not.toBeNull();
+  });
+
+  test("breaks beyond the marks are counted", async () => {
+    const breaks = Array.from({ length: 73 }, (_, i) => ({ at: (i + 1) * TIMING_S, cause: "loss" as const, first_idx: (i + 1) * 25 }));
+    const { store } = show(engine({ breaks }));
+    await drift();
+    expect(screen.getAllByTestId("timing-break")).toHaveLength(50);
+    expect(plain(screen.getByTestId("timing-breaks-more").textContent)).toContain("23 autres");
+    act(() => store.getState().keepTiming(1, SYNTHETIC_VIDEO, { window: [60 * TIMING_S, 80 * TIMING_S] }));
+    expect(screen.queryByTestId("timing-breaks-more")).toBeNull();
   });
 
   test("never_curves_of_another_video", async () => {
@@ -195,6 +223,72 @@ describe("cursor", () => {
     expect(t.calls.filter((c) => c.method === "frame_data").at(-1)?.request).toMatchObject({ decode_idx: 1250, video: SYNTHETIC_VIDEO });
   });
 
+  test("the time of a picture is its own, not the start of its slice", async () => {
+    covers("UI.TIMING.02");
+    const { store } = show(engine());
+    await drift();
+    for (const [n, text] of [
+      [1, "00:00:00.040"],
+      [2, "00:00:00.080"],
+      [3, "00:00:00.120"],
+      [1503, "00:01:00.110"],
+    ] as const) {
+      act(() => store.getState().setCurrent(n));
+      await waitFor(() => expect(status()).toContain(text));
+      expect(status()).not.toContain("≈");
+    }
+  });
+
+  test("a time that is not known exactly is written without milliseconds, and says why", async () => {
+    const t = engine();
+    t.on("timing_picture", (r) => {
+      const value = syntheticTimingPicture(r.video, r.decode_idx);
+      delete value.at;
+      return { type: "ready", session: r.session, value };
+    });
+    show(t);
+    await waitFor(() => expect(status()).toContain("marge"));
+    await waitFor(() => expect(status()).toMatch(/≈ 00:00:(39|40)\.\d ·/));
+    expect(plain(screen.getByTestId("timing-status").dataset["tip"])).toContain("Instant approché");
+  });
+
+  test("a click goes to the nearest picture, wherever it falls in its slice", async () => {
+    covers("UI.TIMING.02");
+    const { store } = show(engine());
+    const p = await drift();
+    for (const n of [3, 1333, 1501, 1502, 1777]) {
+      act(() => p.click((timingInstant(n) / TIMING_DURATION) * 1000));
+      await waitFor(() => expect(store.getState().current?.presIdx).toBe(n));
+    }
+  });
+
+  test("a click corrects its first guess by the exact time of the picture", async () => {
+    covers("UI.TIMING.02");
+    const t = engine();
+    // Les tranches situent mal les images : celle d'un instant est trois rangs plus tôt.
+    t.on("timing_picture", (r) => ({ type: "ready", session: r.session, value: syntheticTimingPicture(r.video, r.decode_idx, { at: timingInstant(r.decode_idx + 3) }) }));
+    const { store } = show(t);
+    const p = await drift();
+    act(() => p.click((timingInstant(503) / TIMING_DURATION) * 1000));
+    await waitFor(() => expect(store.getState().current?.presIdx).toBe(500));
+  });
+
+  test("a picture next to a break has no cadence nor audio offset, and says why", async () => {
+    covers("UI.TIMING.02");
+    const { store } = show(engine());
+    await drift();
+    for (const n of [TIMING_AFTER - 1, TIMING_AFTER]) {
+      act(() => store.getState().setCurrent(n));
+      await waitFor(() => expect(status()).toContain(timingInstant(n) < TIMING_BREAK ? "00:01:00.040" : "00:01:00.070"));
+      await waitFor(() => expect(status()).toContain("marge"));
+      expect(status()).not.toContain("cadence");
+      expect(status()).not.toContain("A/V");
+      expect(plain(screen.getByTestId("timing-status").dataset["tip"])).toContain("Une rupture tombe dans la tranche");
+    }
+    act(() => store.getState().setCurrent(TIMING_AFTER + 100));
+    await waitFor(() => expect(status()).toContain("A/V +3,0 ms"));
+  });
+
   test("a click where the curves are not read yet goes nowhere, never to a wrong picture", async () => {
     const t = engine();
     // Courbes lues quand l'analyse n'en était qu'à 10 s.
@@ -236,7 +330,7 @@ describe("cursor", () => {
     const s = screen.getByRole("status", { name: "Valeurs à l'image courante" });
     // Marge de l'image elle-même, comme le panneau Données ; les rangs disent leur ordre.
     await waitFor(() => expect(plain(s.textContent)).toContain("marge 300,0 ms"));
-    await waitFor(() => expect(plain(s.textContent)).toContain("cadence 0,0 ms"));
+    await waitFor(() => expect(plain(s.textContent)).toContain("écart de cadence 0,0 ms"));
     const text = plain(s.textContent);
     expect(text).toContain("00:00:40.000");
     expect(text).toContain("image 1 000 (affichage)");
@@ -252,7 +346,7 @@ describe("cursor", () => {
         ? {
             type: "ready",
             session: r.session,
-            value: { video: r.video, decode_idx: r.decode_idx, arrival_first: 0, arrival_last: 0, dts: 1, pts: 1, dts_derived: false, margin: 27_000 * 77, margin_reason: null, pes: null, size: 1, eb_delay: null },
+            value: syntheticTimingPicture(r.video, r.decode_idx, { margin: 27_000 * 77 }),
           }
         : { type: "not_ready", reason: "opening" },
     );
@@ -267,7 +361,7 @@ describe("cursor", () => {
     t.on("timing_picture", (r) => ({
       type: "ready",
       session: r.session,
-      value: { video: r.video, decode_idx: r.decode_idx, arrival_first: null, arrival_last: null, dts: 1, pts: 1, dts_derived: false, margin: null, margin_reason: "before_pcr", pes: null, size: 1, eb_delay: null },
+      value: syntheticTimingPicture(r.video, r.decode_idx, { arrival_first: null, arrival_last: null, margin: null, margin_reason: "before_pcr" }),
     }));
     show(t);
     await waitFor(() => expect(status()).toContain("marge inconnue"));
@@ -379,6 +473,23 @@ describe("defects", () => {
     expect(to).toBeGreaterThanOrEqual(20 * TIMING_S);
   });
 
+  test("a window chosen before the current picture is located stays where it was put", async () => {
+    const t = engine();
+    let release = (): void => undefined;
+    t.on("timing_picture", async (r) => {
+      await new Promise<void>((ok) => (release = ok));
+      return { type: "ready", session: r.session, value: syntheticTimingPicture(r.video, r.decode_idx) };
+    });
+    const { store } = show(t);
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    await waitFor(() => expect(t.calls.some((c) => c.method === "timing_picture")).toBe(true));
+    fireEvent.click(within(rows()[1] as HTMLElement).getByTestId("timing-graph"));
+    const chosen = timingOf(store.getState(), 1, SYNTHETIC_VIDEO).window;
+    act(() => release());
+    await waitFor(() => expect(status()).toContain("marge"));
+    expect(timingOf(store.getState(), 1, SYNTHETIC_VIDEO).window).toEqual(chosen);
+  });
+
   test("hint_only_under_selected", async () => {
     covers("UI.TIMING.05");
     show(engine());
@@ -484,7 +595,7 @@ describe("states", () => {
     await waitFor(() => expect(panel("defects").querySelector('.led[data-state="ok"]')).not.toBeNull());
   });
 
-  test("rules left unjudged are counted with their reason, normal edges are not", async () => {
+  test("rules left unjudged are counted with their reason, normal edges are said apart", async () => {
     covers("UI.TIMING.06");
     show(
       engine({
@@ -501,8 +612,57 @@ describe("states", () => {
       }),
     );
     await waitFor(() => expect(plain(panel("defects").textContent)).toContain("2 règles"));
-    expect(plain(panel("defects").textContent)).toContain("des paquets sont perdus");
+    // Un raccord non signalé se lit comme une perte : jamais affirmée.
+    expect(plain(panel("defects").textContent)).toContain("des paquets sont peut-être perdus, ou un raccord n'est pas signalé");
+    expect(plain(panel("defects").textContent)).not.toContain("raison principale");
     expect(panel("defects").querySelector('.led[data-state="ok"]')).toBeNull();
+  });
+
+  test("what is not judged without a consequence is still said, with its count and reason", async () => {
+    covers("UI.TIMING.06");
+    show(
+      engine({
+        ...none,
+        verdict: "ok",
+        buffers: { type: "done" },
+        unjudged: [
+          { rule: "tim-margin-low", why: "before_access", partial: true, edge: true, exempt: false, count: 12 },
+          { rule: "tim-cadence-step", why: "before_access", partial: true, edge: true, exempt: false, count: 9 },
+          { rule: "tim-margin-low", why: "low_delay", partial: false, edge: false, exempt: true, count: 2500 },
+          { rule: "buf-late", why: "low_delay", partial: false, edge: false, exempt: true, count: 2500 },
+        ],
+      }),
+    );
+    const notes = plain((await screen.findByTestId("timing-notes")).textContent);
+    expect(notes).toContain("12 images non jugées, sans effet sur le verdict : avant le premier point d'accès");
+    expect(notes).toContain("2 règles sans objet : le flux déclare un faible délai");
+    // Repliée, la liste le dit dans l'infobulle de sa conclusion.
+    fireEvent.click(fold("defects"));
+    expect(plain(screen.getByTestId("timing-conclusion").dataset["tip"])).toContain("2 règles sans objet");
+  });
+
+  test("several reasons give the main one as such", async () => {
+    show(
+      engine({
+        ...none,
+        verdict: "not_applicable",
+        unjudged: [
+          { rule: "tim-cadence-step", why: "loss", partial: true, edge: false, exempt: false, count: 12 },
+          { rule: "tim-margin-low", why: "encrypted", partial: false, edge: false, exempt: false, count: 3 },
+        ],
+      }),
+    );
+    await waitFor(() => expect(plain(panel("defects").textContent)).toContain("2 règles non jugées en entier : le contenu est chiffré (raison principale)"));
+  });
+
+  test("incomplete values come first, with their reason", async () => {
+    const t = engine({ unjudged: [{ rule: "tim-margin-low", why: "before_access", partial: true, edge: true, exempt: false, count: 12 }] });
+    t.on("timing_series", (r) => {
+      const s = syntheticTimingSeries(r.query);
+      return { type: "ready", session: r.session, value: { ...s, series: s.series.map((x) => (x.stats === null ? x : { ...x, stats: { ...x.stats, partial: true } })) } };
+    });
+    show(t);
+    await waitFor(() => expect(plain(screen.getByTestId("timing-stats").textContent)).toMatch(/^valeurs incomplètes : avant le premier point d'accès/));
   });
 
   test("access points late or missing are said without a verdict", async () => {
@@ -525,15 +685,32 @@ describe("states", () => {
     await waitFor(() => expect(stats()).toContain("pente −18 000,0 ms/h"));
     act(() => store.getState().keepTiming(1, SYNTHETIC_VIDEO, { window: [0, 5 * TIMING_S] }));
     await waitFor(() => expect(stats()).toContain("pente non calculée : moins de 10 s"));
+    let why: NoSlope = "measured";
     t.on("timing_series", (r) => {
       const s = syntheticTimingSeries(r.query);
-      return { type: "ready", session: r.session, value: { ...s, series: s.series.map((x) => (x.stats === null ? x : { ...x, stats: { ...x.stats, slope_ms_per_hour: null } })) } };
+      return { type: "ready", session: r.session, value: { ...s, series: s.series.map((x) => (x.stats === null ? x : { ...x, stats: { ...x.stats, slope_ms_per_hour: null, no_slope: why } })) } };
     });
     act(() => store.getState().keepTiming(1, SYNTHETIC_VIDEO, { window: null }));
-    fireEvent.click(screen.getByTestId("timing-curve-margin"));
-    act(() => t.emit({ type: "resync" }));
-    await waitFor(() => expect(stats()).toContain("pente non calculée : cadence mesurée sur le flux"));
+    for (const [reason, text] of [
+      ["measured", "cadence mesurée sur le flux"],
+      ["unjudged", "aucune image n'a pu être jugée"],
+      ["unfinished", "analyse pas terminée"],
+    ] as const) {
+      why = reason;
+      act(() => t.emit({ type: "resync" }));
+      await waitFor(() => expect(stats()).toContain(`pente non calculée : ${text}`));
+    }
     expect(stats()).not.toContain("pente 0");
+  });
+
+  test("a stopped analysis is not said to be running", async () => {
+    const t = engine({ ...none, verdict: "pending", timing: { type: "cancelled", percent: 63 } });
+    t.on("timing_series", (r) => {
+      const s = syntheticTimingSeries(r.query);
+      return { type: "ready", session: r.session, value: { ...s, series: s.series.map((x) => (x.stats === null ? x : { ...x, stats: { ...x.stats, slope_ms_per_hour: null, no_slope: "unfinished" as const } })) } };
+    });
+    show(t);
+    await waitFor(() => expect(plain(screen.getByTestId("timing-stats").textContent)).toContain("pente non calculée : analyse pas terminée"));
   });
 
   test("the reference cadence leaves missing pictures out and says where it comes from", async () => {
@@ -543,6 +720,9 @@ describe("states", () => {
     expect(plain(label.textContent)).toContain("29,97 images/s");
     expect(plain(box.dataset["tip"])).toContain("hors images absentes");
     expect(plain(box.dataset["tip"])).toContain("reconnue");
+    // Celle du plus long tronçon, pas du premier.
+    expect(plain(box.dataset["tip"])).toContain("sa plus longue partie sans rupture");
+    expect(plain(box.dataset["tip"])).toContain("Au-dessus de zéro, l'image s'affiche trop tard");
   });
 
   test("the audio offset never concludes to a loss of sync", async () => {
@@ -577,9 +757,32 @@ describe("states", () => {
     expect(screen.queryByTestId("timing-launch")).toBeNull();
     stale.unmount();
     const failed = { ...syntheticJob(9, "failed", 1), kind: "timing" as const, error: { type: "io", kind: "modified" } as ApiError };
-    show(engine({ ...none, verdict: "pending", timing: { type: "failed", percent: 10 } }), { state: { jobs: { 9: failed } } });
+    const t = withJobs(engine({ ...none, verdict: "pending", timing: { type: "failed", percent: 10 } }), { [SYNTHETIC_VIDEO]: 9 });
+    show(t, { state: { jobs: { 9: failed } } });
     expect(await screen.findByTestId("timing-reopen")).toBeInTheDocument();
     expect(screen.queryByTestId("timing-launch")).toBeNull();
+  });
+
+  test("the banner stops and explains the analysis of its own video", async () => {
+    covers("UI.TIMING.06");
+    const job = (id: number, state: "running" | "failed") => ({ ...syntheticJob(id, state, 1), kind: "timing" as const });
+    // L'autre vidéo a la tâche la plus récente, et en échec sur un fichier réécrit.
+    const other = { ...job(12, "failed"), error: { type: "io", kind: "modified" } as ApiError };
+    const t = withJobs(engine({ ...none, verdict: "pending", timing: { type: "running", percent: 20 } }), { [SYNTHETIC_VIDEO]: 9, [OTHER]: 12 });
+    t.on("cancel_job", () => null);
+    const running = show(t, { state: { jobs: { 9: job(9, "running"), 12: other } } });
+    fireEvent.click(await screen.findByTestId("timing-stop"));
+    await waitFor(() => expect(t.calls.find((c) => c.method === "cancel_job")?.request).toMatchObject({ job: 9 }));
+    running.unmount();
+    const own = { ...job(9, "failed"), error: null };
+    show(withJobs(engine({ ...none, verdict: "pending", timing: { type: "failed", percent: 10 } }), { [SYNTHETIC_VIDEO]: 9, [OTHER]: 12 }), { state: { jobs: { 9: own, 12: other } } });
+    expect(await screen.findByTestId("timing-launch")).toHaveTextContent("Relancer");
+    expect(screen.queryByTestId("timing-reopen")).toBeNull();
+  });
+
+  test("a worst margin just under the threshold is never written as the threshold", async () => {
+    show(engine({ episodes: [syntheticEpisode({ worst: 39.97 * 27_000 })], episodes_total: 1 }));
+    await waitFor(() => expect(plain(rows()[0]?.textContent)).toContain("au pire 39,9 ms"));
   });
 
   test("without a video the view says so", () => {

@@ -2,8 +2,9 @@
 // Buffer et Défauts. La fenêtre et le défaut choisi sont dans le magasin, propres à la vidéo ; le curseur est
 // l'image courante de l'application. Les panneaux ouverts dépendent de la fenêtre tant que l'utilisateur n'a rien
 // choisi : un défaut n'est jamais enregistré comme un choix.
-import type { CurveName, EpisodeView, StructureNode, TimingSeries, TimingView as View } from "@contract";
-import { useEffect, useMemo, useState, type JSX } from "react";
+import type { CurveName, EpisodeView, SessionId, StructureNode, TimingSeries } from "@contract";
+import { useEffect, useMemo, useRef, useState, type JSX } from "react";
+import type { EngineClient } from "../../api/client";
 import { asFailure } from "../../api/errors";
 import { useAnalyses } from "../../hooks/useAnalyses";
 import { useFrameItem } from "../../hooks/useFrameItem";
@@ -14,42 +15,23 @@ import { useLocale, useT } from "../../i18n/I18nProvider";
 import { type AppState, type EpisodeRef, type TimingPanel, type TimingPlace, timingOf } from "../../store/app";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
-import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
+import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { revealSeq } from "../ReportTable/reveal";
 import { goToDecode } from "../SegmentsView/format";
+import { Tooltip } from "../Tooltip/Tooltip";
 import { BufferPanel } from "./BufferPanel";
-import { DefectList, SEVERITY_LEDS } from "./DefectList";
+import { DefectList } from "./DefectList";
 import { DriftPanel, DriftStats, DriftTools } from "./DriftPanel";
 import { Panel } from "./Panel";
 import { PassBanner } from "./PassBanner";
 import { TIMING_SHORTCUTS, Toolbar, type Readout } from "./Toolbar";
-import { type Knot, type Span, TICKS_PER_S, centreSpan, episodeSpan, knotsOf, overlaps, panSpan, pictureAt, timeOf, valueAt, zoomSpan } from "./axis";
-import { type Translate, episodeTitle, gapText, gapsText, msText, timeText, whyText } from "./format";
+import { type Knot, type Span, TICKS_PER_S, centreSpan, episodeSpan, knotsOf, overlaps, panSpan, periodAt, pictureAt, timeOf, valueAt, zoomSpan } from "./axis";
+import { aboutText, episodeTitle, gapText, msText, timeText, whyText } from "./format";
 import { useTimingCurves, useTimingPicture, useTimingView } from "./useTiming";
+import { summary, worstLed } from "./verdict";
 import "./TimingView.css";
 
 const PANELS: readonly TimingPanel[] = ["drift", "buffer", "defects"];
-
-const worst = (list: readonly EpisodeView[]): LedState | null => {
-  const found = (["error", "warning", "info"] as const).find((s) => list.some((e) => e.severity === s));
-  return found === undefined ? null : SEVERITY_LEDS[found];
-};
-
-/** Ce que la vue conclut : jamais « conforme » tant qu'une règle ou les buffers restent sans jugement. */
-function summary(view: View, t: Translate): { led: LedState; text: string } {
-  if (view.timing.type !== "done") return { led: view.timing.type === "running" || view.timing.type === "waiting" ? "run" : "off", text: t("timing-pending") };
-  const gaps = gapsText(view.unjudged, t);
-  const led = worst(view.episodes);
-  if (led !== null) return { led, text: gaps ?? "" };
-  const { rules } = view;
-  if (!rules.timing && !rules.buffer) return { led: "off", text: t("timing-rules-off") };
-  const buffers = view.buffers.type === "done" ? [] : [`${t("timing-buffers-unchecked")}.`];
-  const cut = [...(rules.timing ? [] : [t("timing-rules-timing-off")]), ...(rules.threshold_ms === 0 ? [t("timing-threshold-off")] : [])];
-  if (gaps !== null) return { led: "info", text: [t("timing-none-but", { gaps }), ...cut, ...buffers].join(" ") };
-  if (view.verdict !== "ok") return { led: "info", text: [t("timing-none-judged"), ...cut, ...buffers].join(" ") };
-  if (buffers.length > 0 || cut.length > 0 || view.stale) return { led: "info", text: [t("timing-none"), ...cut, ...buffers].join(" ") };
-  return { led: "ok", text: t("timing-none-all") };
-}
 
 const covers = (s: TimingSeries | null, [from, to]: Span): boolean => s !== null && s.from <= from && s.to >= to;
 
@@ -100,8 +82,10 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
     [curves.whole, curves.detail, view],
   );
   const reached = view?.timing.type === "done" || (idx !== null && idx <= (knots.at(-1)?.idx ?? -1));
-  const cursor = idx !== null && reached ? timeOf(knots, idx, duration) : null;
-  const own = useTimingPicture(session, video, idx);
+  const { picture: own, pending } = useTimingPicture(session, video, idx);
+  /** Instant exact, s'il est connu ; sinon celui que donnent les tranches, à l'une d'elles près. */
+  const exact = own?.at ?? null;
+  const cursor = exact ?? (idx !== null && reached ? timeOf(knots, idx, duration) : null);
 
   // Un défaut demandé par une autre vue se centre une fois connu ; sinon la fenêtre suit l'image courante, une fois
   // par changement d'image.
@@ -115,10 +99,10 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
     else if (settled) keep({ reveal: false });
   }, [place.reveal, target, settled]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (cursor === null || presIdx === null || place.reveal || place.followed === presIdx) return;
+    if (cursor === null || pending || presIdx === null || place.reveal || place.followed === presIdx) return;
     const out = place.window !== null && (cursor < place.window[0] || cursor >= place.window[1]);
     keep({ followed: presIdx, ...(out ? { window: centreSpan(span, cursor, duration) } : {}) });
-  }, [cursor, presIdx, place.reveal, place.followed]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cursor, pending, presIdx, place.reveal, place.followed]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Échec d'une action de la vue, propre à la vidéo. */
   const owner = `${session} ${video}`;
@@ -127,22 +111,32 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
 
   // Gestes répétés (molette, glisser) : toujours depuis la fenêtre du magasin, jamais celle du dernier rendu.
   const now = (): Span => timingOf(store.getState(), session, video).window ?? [0, duration];
+  /** Fenêtre choisie par l'utilisateur : une image courante lue juste après ne la déplace pas. */
+  const show = (w: Span | null, more: Partial<TimingPlace> = {}): void => keep({ window: w === null ? null : whole(w, duration), followed: presIdx, ...more });
   const zoom = (factor: number, at?: number): void => {
     const w = now();
     const middle = cursor !== null && cursor >= w[0] && cursor < w[1] ? cursor : (w[0] + w[1]) / 2;
-    keep({ window: whole(zoomSpan(w, factor, at ?? middle, duration), duration) });
+    show(zoomSpan(w, factor, at ?? middle, duration));
   };
-  const pan = (delta: number): void => keep({ window: whole(panSpan(now(), delta, duration), duration) });
+  const pan = (delta: number): void => show(panSpan(now(), delta, duration));
   const goTo = (decodeIdx: number): void => {
     if (session === null) return;
     say(null);
     goToDecode(client, store, session, decodeIdx).catch((e: unknown) => say(failureText(asFailure(e)).message));
   };
+  const picked = useRef(0);
   const pick = (at: number): void => {
     // Au-delà des courbes lues, aucune image n'est située : une image fausse serait pire que rien.
     if (at > Math.max(curves.whole?.to ?? -1, curves.detail?.to ?? -1)) return;
-    const to = pictureAt(knots, Math.min(Math.max(0, at), duration));
-    if (to !== null) goTo(to);
+    const t = Math.min(Math.max(0, at), duration);
+    const guess = pictureAt(knots, t);
+    if (guess === null || session === null || video === null) return;
+    const mine = ++picked.current;
+    nearest(client, { session, video }, knots, t, guess).then((to) => {
+      // Un clic plus récent, une autre vidéo ou une autre session l'emporte.
+      const now = store.getState();
+      if (picked.current === mine && now.sessionId === session && now.selection.video === video) goTo(to);
+    }, () => undefined);
   };
   const refOf = (e: EpisodeView): EpisodeRef => ({ id: e.id, first_idx: e.first_idx });
   const select = (at: number): void => {
@@ -151,11 +145,12 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
     const w = now();
     // Hors de la fenêtre : elle y va, au même zoom.
     const middle = Math.min((e.start + e.end) / 2, e.start + (w[1] - w[0]) / 2);
-    keep({ episode: refOf(e), ...(overlaps(e, w) ? {} : { window: whole(centreSpan(w, middle, duration), duration) }) });
+    if (overlaps(e, w)) keep({ episode: refOf(e) });
+    else show(centreSpan(w, middle, duration), { episode: refOf(e) });
   };
   const graph = (at: number): void => {
     const e = episodes[at];
-    if (e !== undefined) keep({ episode: refOf(e), window: whole(episodeSpan(e, duration), duration) });
+    if (e !== undefined) show(episodeSpan(e, duration), { episode: refOf(e) });
   };
   const message = (seq: number): void => {
     if (session === null) return;
@@ -170,7 +165,7 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
   useShortcuts([
     ...[TIMING_SHORTCUTS.zoomIn, TIMING_SHORTCUTS.zoomInShift, TIMING_SHORTCUTS.zoomInEquals].map((keys) => ({ keys, enabled: () => view !== null, run: () => zoom(0.5) })),
     { keys: TIMING_SHORTCUTS.zoomOut, enabled: () => view !== null, run: () => zoom(2) },
-    { keys: TIMING_SHORTCUTS.all, enabled: () => view !== null, run: () => keep({ window: null }) },
+    { keys: TIMING_SHORTCUTS.all, enabled: () => view !== null, run: () => show(null) },
   ]);
 
   if (session === null || video === null) {
@@ -207,30 +202,39 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
   const readout = ((): Readout => {
     const parts: string[] = [];
     const tips = [t("timing-status-tip")];
-    if (cursor !== null) parts.push(timeText(cursor));
+    if (exact !== null) parts.push(timeText(exact));
+    else if (cursor !== null) {
+      parts.push(aboutText(cursor));
+      if (!pending) tips.push(t("timing-read-about"));
+    }
     if (presIdx !== null && idx !== null) parts.push(t(compact ? "timing-read-picture-short" : "timing-read-picture", { n: formatInt(presIdx, l), d: formatInt(idx, l) }));
     if (own !== null) {
       if (own.margin !== null) parts.push(t("timing-read-margin", { v: msText(own.margin, l) }));
       else if (view?.curves.find((c) => c.id === "margin")?.available === true) parts.push(t("timing-read-no-margin"));
       if (own.margin_reason !== null) tips.push(t(own.margin === null ? "timing-read-why" : "timing-read-unsure", { why: whyText(own.margin_reason, t) }));
     }
-    // Cadence et audio/vidéo : du point qui contient l'image, au plus près du zoom.
+    // Cadence et audio/vidéo : du point qui contient l'image, au plus près du zoom ; jamais de celui qu'une rupture
+    // partage, où la valeur peut être de l'autre côté.
+    let broken = false;
     for (const [id, text] of [["cadence", "timing-read-cadence"], ["av", "timing-read-av"]] as const) {
-      const of = (s: TimingSeries | null): [number, number] | null => (idx === null || s === null || cursor === null || cursor < s.from || cursor >= s.to ? null : valueAt(s.series.find((x) => x.curve === id)?.points ?? [], idx));
+      const of = (s: TimingSeries | null) => (idx === null || s === null || cursor === null || cursor < s.from || cursor >= s.to ? null : valueAt(s.series.find((x) => x.curve === id)?.points ?? [], idx, cursor));
       const v = of(curves.detail) ?? of(curves.whole);
-      if (v === null) continue;
+      broken ||= v === "broken";
+      if (v === null || v === "broken") continue;
       const [a, b] = [gapText(v[0], l), gapText(v[1], l)];
       parts.push(t(text, { v: a === b ? a : t("timing-read-range", { min: a, max: b }) }));
     }
+    if (broken) tips.push(t("timing-read-broken"));
     return { text: parts.length === 0 ? t("timing-read-none") : parts.join(" · "), tip: tips.join(" ") };
   })();
 
   const total = view?.episodes_total ?? 0;
-  const concluded = view === null ? null : summary(view, t);
-  const defectStats = (): string => {
+  const concluded = view === null ? null : summary(view, l, t);
+  const conclusion = ((): string => {
     if (target !== undefined && !isOpen("defects")) return episodeTitle(target, threshold, t);
+    // Dépliée et vide, la liste le dit elle-même.
     return total > 0 || !isOpen("defects") ? (concluded?.text ?? "") : "";
-  };
+  })();
   return (
     <div className="tm" data-testid="timing-view" data-video={video} data-compact={compact || undefined} data-timing-focus tabIndex={-1}>
       <Toolbar
@@ -240,12 +244,12 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
         onAudio={(audio) => keep({ audio })}
         window={place.window}
         onZoom={zoom}
-        onAll={() => keep({ window: null })}
+        onAll={() => show(null)}
         defects={{ at: chosen, listed: episodes.length, total }}
         onDefect={select}
         readout={readout}
       />
-      {view !== null && <PassBanner view={view} />}
+      {view !== null && <PassBanner view={view} analyses={analyses} />}
       {view !== null && (view.no_access === true || view.first_access != null) && (
         <div className="tm-note" data-testid="timing-access">
           <Led state="info" size={12} label={t(LED_LABEL_IDS.info)} />
@@ -261,7 +265,7 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
                 {...frame(id)}
                 title={t("timing-drift")}
                 tip={t("timing-drift-tip")}
-                led={worst(episodes.filter((e) => e.id.startsWith("tim-") || e.id === "buf-late"))}
+                led={worstLed(episodes.filter((e) => e.message !== null && (e.id.startsWith("tim-") || e.id === "buf-late")))}
                 tools={view !== null && <DriftTools view={view} hidden={timing.hidden} onToggle={(c) => choose({ hidden: toggled(timing.hidden, c) })} />}
                 stats={view !== null && <DriftStats view={view} series={curves.current ? (place.window === null ? curves.whole : curves.detail) : null} hidden={timing.hidden} />}
               >
@@ -307,7 +311,15 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
               title={settled ? t("timing-defects-count", { count: formatInt(total, l) }) : t("timing-defects")}
               tip={t("timing-defects-tip")}
               led={concluded?.led ?? null}
-              stats={<span className="tm-conclusion">{defectStats()}</span>}
+              stats={
+                conclusion !== "" && (
+                  <Tooltip content={[conclusion, ...(concluded?.notes ?? [])].join(" ")}>
+                    <span className="tm-conclusion" data-testid="timing-conclusion" tabIndex={0}>
+                      {conclusion}
+                    </span>
+                  </Tooltip>
+                )
+              }
             >
               {view !== null && concluded !== null && (
                 <DefectList
@@ -323,6 +335,7 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
                       <span>{concluded.text}</span>
                     </div>
                   }
+                  notes={concluded.notes}
                   notice={failure?.owner === owner ? failure.text : null}
                   onChoose={select}
                   onGraph={graph}
@@ -336,6 +349,28 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
       </div>
     </div>
   );
+}
+
+/** Lectures au plus pour situer un clic. */
+const PICK_READS = 4;
+
+/**
+ * Image la plus proche de l'instant `t` : les tranches en donnent une à quelques images près, l'instant exact de
+ * celle-ci la corrige. Sans lui (analyse en cours), la première estimation.
+ */
+async function nearest(client: EngineClient, of: { session: SessionId; video: number }, knots: readonly Knot[], t: number, guess: number): Promise<number> {
+  let best = { idx: guess, off: Infinity };
+  const seen = new Set<number>();
+  for (let idx = guess; seen.size < PICK_READS && !seen.has(idx); ) {
+    seen.add(idx);
+    const read = await client.query("timing_picture", { ...of, decode_idx: idx }).catch(() => null);
+    const period = periodAt(knots, idx);
+    if (read?.at === undefined || period === null) break;
+    const off = t - read.at;
+    if (Math.abs(off) < best.off) best = { idx, off: Math.abs(off) };
+    idx = Math.max(0, idx + Math.round(off / period));
+  }
+  return best.idx;
 }
 
 const toggled = (list: readonly CurveName[], id: CurveName): CurveName[] => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);

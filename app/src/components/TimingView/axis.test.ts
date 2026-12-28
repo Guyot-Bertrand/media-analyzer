@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
-import { TIMING_BREAK, TIMING_DURATION, TIMING_S, syntheticTimingSeries } from "../../test/fixtures/syntheticTiming";
+import { TIMING_AFTER, TIMING_BREAK, TIMING_DURATION, TIMING_S, syntheticTimingSeries, timingInstant } from "../../test/fixtures/syntheticTiming";
 import { MIN_SPAN, episodeSpan, knotsOf, mergeSeries, panSpan, pictureAt,
-  runsOf, ticksOf, timeOf, valueAt, valueRange, zoomSpan } from "./axis";
+  periodAt, runsOf, ticksOf, timeOf, valueAt, valueRange, zoomSpan } from "./axis";
 
 const D = TIMING_DURATION;
 const whole = syntheticTimingSeries({ video: 1, curves: ["margin", "av"], from: 0, to: D, points: 100 });
@@ -40,7 +40,8 @@ test("series are merged on one axis and a break leaves a null, never a value", (
   expect(cut).toBeGreaterThan(0);
   expect(xs[cut]).toBeLessThanOrEqual(TIMING_BREAK);
   expect(margin?.max[cut]).toBeNull();
-  expect(margin?.min[cut + 1]).not.toBeNull();
+  // Le point qui contient la rupture, puis la rupture : la courbe reprend au point suivant.
+  expect(margin?.min.slice(cut, cut + 3)).toEqual([null, null, expect.any(Number)]);
 });
 
 test("a break at the very instant of a point keeps both the cut and the value", () => {
@@ -53,26 +54,41 @@ test("a break at the very instant of a point keeps both the cut and the value", 
 });
 
 test("a picture and an instant map to each other between two points", () => {
-  const knots = knotsOf(whole.series, [{ at: TIMING_BREAK, first_idx: 1500 }]);
-  expect(timeOf(knots, 0, D)).toBe(0);
-  expect(timeOf(knots, 1010, D)).toBeCloseTo(40.4 * TIMING_S, -4);
-  expect(pictureAt(knots, 40.41 * TIMING_S)).toBe(1010);
+  const knots = knotsOf(whole.series, [{ at: TIMING_BREAK, first_idx: TIMING_AFTER }]);
+  // Un repère date une image du début de sa tranche : à une tranche près seulement, dans les deux sens.
+  const slice = 0.1 * TIMING_S;
+  for (const n of [0, 7, 1010, 1501, 1502, 1503, 2100]) {
+    expect(Math.abs((timeOf(knots, n, D) ?? NaN) - timingInstant(n)), String(n)).toBeLessThan(slice);
+    expect(Math.abs((pictureAt(knots, timingInstant(n)) ?? NaN) - n), String(n)).toBeLessThanOrEqual(3);
+  }
+  // De quoi corriger : le temps d'une image, autour d'elle.
+  expect((periodAt(knots, 1010) ?? NaN) / TIMING_S).toBeCloseTo(0.04, 2);
+  expect(periodAt([], 3)).toBeNull();
   // Après le dernier point, sans dépasser le fichier.
-  expect(timeOf(knots, 2499, D)).toBeCloseTo(99.96 * TIMING_S, -5);
+  expect(Math.abs((timeOf(knots, 2499, D) ?? NaN) - timingInstant(2499))).toBeLessThan(slice);
   expect(timeOf(knots, 9999, D)).toBe(D);
   expect(timeOf([], 3, D)).toBeNull();
   expect(pictureAt([], 3)).toBeNull();
 });
 
-test("the value of a picture is the range of its point, none in a hole", () => {
+test("the value of a picture is the range of its point, none in a hole nor in a point that holds a break", () => {
   const points = [
     { t: 0, min: 1, max: 4, idx: 0 },
     { t: 10, min: null, max: null, idx: null },
     { t: 20, min: 7, max: 7, idx: 5 },
+    { t: 30, min: 7, max: 90, idx: 8, broken: true },
+    { t: 36, min: null, max: null, idx: null },
+    { t: 40, min: 90, max: 90, idx: 12 },
   ];
-  expect(valueAt(points, 3)).toEqual([1, 4]);
-  expect(valueAt(points, 5)).toEqual([7, 7]);
-  expect(valueAt([{ t: 0, min: 1, max: 1, idx: 4 }], 2)).toBeNull();
+  expect(valueAt(points, 1, 4)).toEqual([1, 4]);
+  // Image sans valeur, dans le trou : pas celle d'avant.
+  expect(valueAt(points, 3, 14)).toBeNull();
+  expect(valueAt(points, 5, 21)).toEqual([7, 7]);
+  // Des deux côtés de la rupture : la plage mêle les deux tronçons.
+  expect(valueAt(points, 8, 31)).toBe("broken");
+  expect(valueAt(points, 11, 38)).toBe("broken");
+  expect(valueAt(points, 12, 41)).toEqual([90, 90]);
+  expect(valueAt([{ t: 0, min: 1, max: 1, idx: 4 }], 2, 0)).toBeNull();
 });
 
 test("the scale holds the zero line, the values and the threshold", () => {
@@ -89,13 +105,28 @@ test("time marks are spread from one end of the window to the other", () => {
   expect(ticksOf([0, 100], 5)).toEqual([0, 25, 50, 75, 100]);
 });
 
-test("a slice that holds a break is not drawn: its values are from both sides", () => {
-  const p = (t: number, v: number) => ({ t, min: v, max: v, idx: t });
-  const { xs, columns } = mergeSeries([
-    { curve: "margin", stats: null, points: [p(0, 5), p(100, 4), { t: 200, min: 3, max: 9, idx: 200 }, { t: 260, min: null, max: null, idx: null }, p(300, 9)] },
-  ]);
-  expect(xs).toEqual([0, 100, 260, 300]);
-  expect(columns.get("margin")?.max).toEqual([5, 4, null, 9]);
+const point = (t: number, v: number) => ({ t, min: v, max: v, idx: t });
+const mixed = (t: number) => ({ t, min: 3, max: 9, idx: t, broken: true });
+const hole = (t: number) => ({ t, min: null, max: null, idx: null });
+
+test("a point that holds a break is a cut, whatever the widths of the points", () => {
+  // Le point mêlé (200 à 400) est deux fois plus large que ses voisins.
+  const uneven = [point(0, 5), point(100, 4), mixed(200), hole(350), point(400, 9), point(500, 9)];
+  const { xs, columns } = mergeSeries([{ curve: "margin", stats: null, points: uneven }]);
+  expect(xs).toEqual([0, 100, 200, 350, 400, 500]);
+  expect(columns.get("margin")?.max).toEqual([5, 4, null, null, 9, 9]);
+  expect(columns.get("margin")?.min).toEqual([5, 4, null, null, 9, 9]);
+});
+
+test("a healthy point before a hole is kept", () => {
+  // 5 images/s : une tranche sur deux est vide, et la coupure suit de près un point sain.
+  const { columns } = mergeSeries([{ curve: "margin", stats: null, points: [point(0, 5), point(200, 4), hole(300), point(2000, 6)] }]);
+  expect(columns.get("margin")?.max).toEqual([5, 4, null, 6]);
+});
+
+test("a break in every point leaves nothing to draw", () => {
+  const { columns } = mergeSeries([{ curve: "margin", stats: null, points: [0, 100, 200].flatMap((t) => [mixed(t), hole(t + 40)]) }]);
+  expect(columns.get("margin")?.max.every((v) => v === null)).toBe(true);
 });
 
 test("runs stop at a break, step over the instants of other curves and are cut at the window", () => {

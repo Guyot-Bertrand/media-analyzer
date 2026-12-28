@@ -5,6 +5,7 @@
 // perdue). Rien d'une autre vidéo n'est jamais rendu.
 import type { Event, PictureTiming, SessionId, TimingSeries, TimingView } from "@contract";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { replacedByEngine } from "../../api/client";
 import { EngineFailure, type TransportFailure, asFailure, isAbort, isSessionClosed } from "../../api/errors";
 import { errorOf, useEngineQuery, valueOf } from "../../hooks/useEngineQuery";
 import { useApp, useClient } from "../../store/context";
@@ -19,12 +20,14 @@ const SETTLE_MS = 80;
 type Failure = EngineFailure | TransportFailure;
 
 const notReady = (e: unknown): boolean => e instanceof EngineFailure && e.error.type === "not_ready";
+/** Pas prête, ou remplacée dans le moteur par une lecture plus récente (autre lecteur) : à redemander. */
+const toRepeat = (e: unknown): boolean => notReady(e) || replacedByEngine(e);
 
 function concerns(e: Event, session: SessionId): boolean {
   return e.type === "resync" || (e.type === "job" && e.job.session === session && (e.job.kind === "timing" || e.job.kind === "buffers"));
 }
 
-/** Relance d'une lecture : à la main, ou seule tant que le moteur n'est pas prêt (ce n'est pas une erreur). */
+/** Relance d'une lecture : à la main, ou seule tant qu'elle n'a pas pu aboutir (ce n'est pas une erreur). */
 function useAttempt(): { attempt: number; retry: () => void; settle: (error: Failure | null) => Failure | null } {
   const [attempt, setAttempt] = useState(0);
   const [waiting, setWaiting] = useState(false);
@@ -37,37 +40,40 @@ function useAttempt(): { attempt: number; retry: () => void; settle: (error: Fai
     attempt,
     retry: () => setAttempt((n) => n + 1),
     settle: (error) => {
-      const early = notReady(error);
+      const early = toRepeat(error);
       if (early !== waiting) setWaiting(early);
       return early ? null : error;
     },
   };
 }
 
-export function useTimingView(session: SessionId | null, video: number | null): { view: TimingView | null; error: Failure | null; retry: () => void } {
+/** `progress` : relue aussi à l'avancement de l'analyse, pas seulement quand elle change d'état. */
+export function useTimingView(session: SessionId | null, video: number | null, progress = true): { view: TimingView | null; error: Failure | null; retry: () => void } {
   const { attempt, retry, settle } = useAttempt();
   const indexEnded = useApp((s) => s.index?.complete === true || s.index?.cancelled === true);
   const settings = useApp((s) => (s.settings === null ? "" : JSON.stringify([s.settings.timing, s.settings.analysis.launch])));
   const q = useEngineQuery("timing_view", session === null || video === null ? null : { session, video }, {
     attempt,
     version: `${indexEnded} ${settings}`,
-    refreshOn: (e) => session !== null && concerns(e, session),
+    refreshOn: (e) =>
+      session !== null && (e.type === "report_counts" ? e.session === session : concerns(e, session) && (progress || e.type !== "job" || e.job.state !== "running")),
   });
   const read = valueOf(q);
   const error = settle(errorOf(q));
   return { view: read?.video === video ? read : null, error, retry };
 }
 
-/** Horodatages et marge de l'image `idx` (rang de décodage) ; `null` : pas encore lus. */
-export function useTimingPicture(session: SessionId | null, video: number | null, idx: number | null): PictureTiming | null {
+/** Horodatages, marge et instant de l'image `idx` (rang de décodage) ; `pending` : pas encore lus. */
+export function useTimingPicture(session: SessionId | null, video: number | null, idx: number | null): { picture: PictureTiming | null; pending: boolean } {
   const { attempt, settle } = useAttempt();
   const q = useEngineQuery("timing_picture", session !== null && video !== null && idx !== null ? { session, video, decode_idx: idx } : null, {
     attempt,
     refreshOn: (e) => session !== null && concerns(e, session),
   });
-  settle(errorOf(q));
+  const error = settle(errorOf(q));
   const read = valueOf(q);
-  return read !== null && read.video === video && read.decode_idx === idx ? read : null;
+  const picture = read !== null && read.video === video && read.decode_idx === idx ? read : null;
+  return { picture, pending: picture === null && error === null };
 }
 
 export interface TimingCurves {
@@ -148,8 +154,7 @@ export function useTimingCurves(o: {
           }
         } catch (e) {
           if (ctrl.signal.aborted || isAbort(e) || isSessionClosed(e)) return;
-          // Pas prête, ou remplacée par une lecture plus récente : redemandée.
-          if (notReady(e) || (e instanceof EngineFailure && e.error.type === "cancelled")) timer = setTimeout(start, RETRY_MS);
+          if (toRepeat(e)) timer = setTimeout(start, RETRY_MS);
           else setRead((r) => ({ owner: mine, whole: null, detail: null, ...(r?.owner === mine ? r : {}), error: asFailure(e) }));
         }
       } while (dirty && !ctrl.signal.aborted);

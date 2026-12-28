@@ -48,25 +48,11 @@ export interface Column {
 }
 
 /**
- * Points à tracer. Le moteur range les valeurs par tranches de largeur fixe : celle qui contient une rupture mêle
- * les valeurs des deux côtés, et sa plage dessinerait le trait qui les relie. Elle n'est pas tracée ; les
- * chiffres et les défauts la comptent. Une coupure sans rupture commence, elle, après la tranche.
+ * Courbes sur un même axe d'instants croissants. Un point nul garde son instant à lui : la coupure reste. Un point
+ * qui contient une rupture en est une aussi : sa plage relierait les deux côtés.
  */
-function drawable(points: readonly SeriesPoint[]): SeriesPoint[] {
-  let width = Infinity;
-  points.forEach((p, i) => {
-    const next = points[i + 1];
-    if (next !== undefined && p.min !== null && next.min !== null) width = Math.min(width, next.t - p.t);
-  });
-  return points.filter((p, i) => {
-    const next = points[i + 1];
-    return p.min === null || next === undefined || next.min !== null || width === Infinity || next.t >= p.t + width;
-  });
-}
-
-/** Courbes sur un même axe d'instants croissants. Un point nul garde son instant à lui : la coupure reste. */
 export function mergeSeries(series: readonly Series[]): { xs: number[]; columns: Map<CurveName, Column> } {
-  const kept = series.map((s) => ({ curve: s.curve, points: drawable(s.points) }));
+  const kept = series.map((s) => ({ curve: s.curve, points: s.points.map((p) => (p.broken === true ? { ...p, min: null, max: null } : p)) }));
   const placed = kept.map((s) => ({
     curve: s.curve,
     points: s.points.map((p, i) => {
@@ -180,11 +166,34 @@ export function pictureAt(knots: readonly Knot[], t: number): number | null {
   return Math.max(0, Math.round(a.idx + ((t - a.t) * (b.idx - a.idx)) / (b.t - a.t)));
 }
 
-/** Valeurs extrêmes du point qui contient l'image `idx` ; `null` : avant le premier. */
-export function valueAt(points: readonly SeriesPoint[], idx: number): [number, number] | null {
-  const shown = points.filter((p) => p.idx !== null);
-  const p = shown[lastWhere(shown, (x) => (x.idx ?? 0) <= idx)];
-  return p === undefined || p.min === null || p.max === null ? null : [p.min, p.max];
+/** Temps entre deux images voisines autour de l'image `idx` ; `null` : inconnu. */
+export function periodAt(knots: readonly Knot[], idx: number): number | null {
+  const pair = around(knots, lastWhere(knots, (k) => k.idx <= idx));
+  return pair === null ? null : (pair[1].t - pair[0].t) / (pair[1].idx - pair[0].idx);
+}
+
+/**
+ * Valeurs extrêmes du point qui contient l'image `idx`, d'instant `t` ; `"broken"` : une rupture tombe dans ce point,
+ * dont les valeurs ne disent rien de l'image ; `null` : aucune valeur.
+ */
+export function valueAt(points: readonly SeriesPoint[], idx: number, t: number): [number, number] | "broken" | null {
+  const at = points.reduce((found, p, i) => (p.idx !== null && p.idx <= idx ? i : found), -1);
+  const [p, next] = [points[at], points[at + 1]];
+  if (p === undefined || p.min === null || p.max === null) return null;
+  if (p.broken === true) return "broken";
+  return next !== undefined && next.min === null && t >= next.t ? null : [p.min, p.max];
+}
+
+/** Points de la fenêtre qui se tracent, et s'il n'y en a aucun à cause des seules ruptures. */
+export function drawnIn(points: readonly SeriesPoint[], [from, to]: Span): { spans: Span[]; broken: boolean } {
+  const spans: Span[] = [];
+  let broken = false;
+  points.forEach((p, i) => {
+    if (p.min === null || p.max === null || p.t >= to || (points[i + 1]?.t ?? Infinity) < from) return;
+    if (p.broken === true) broken = true;
+    else spans.push([p.min, p.max]);
+  });
+  return { spans, broken: broken && spans.length === 0 };
 }
 
 /** Échelle des valeurs : la ligne 0, chaque plage et le seuil, avec un peu d'air. */

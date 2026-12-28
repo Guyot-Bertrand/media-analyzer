@@ -3313,7 +3313,9 @@ timing-position-none = { $n ->
    *[other] { $count } defects
 }
 timing-status = Values at the current picture
-timing-status-tip = Time and values of the current picture. Cadence and A/V are those of the short slice of time that holds it; zooming in refines it.
+timing-status-tip = Time and values of the current picture. The cadence offset and A/V are those of the short slice of time that holds it; zooming in refines them.
+timing-read-about = Approximate time (≈): the exact time is not known, because the analysis is not finished or the timestamps of the picture do not give it.
+timing-read-broken = A break falls in the slice of time of this picture: its values mix both sides, so the cadence offset and A/V are not given.
 timing-read-none = current picture not located
 timing-read-picture = picture { $n } (display), { $d } (decoding)
 timing-read-picture-short = picture { $n } (disp.), { $d } (dec.)
@@ -3321,7 +3323,7 @@ timing-read-margin = margin { $v } ms
 timing-read-no-margin = margin unknown
 timing-read-why = Margin unknown: { $why }.
 timing-read-unsure = Margin given but not judged: { $why }.
-timing-read-cadence = cadence { $v } ms
+timing-read-cadence = cadence offset { $v } ms
 timing-read-av = A/V { $v } ms
 timing-read-range = { $min } to { $max }
 timing-ms = { $v } ms
@@ -3341,11 +3343,11 @@ timing-margin = margin before decoding
 timing-margin-tip = Time between the full arrival of a picture and the instant set to decode it (DTS). Below zero, the picture arrives too late.
 timing-cadence = cadence offset
 timing-cadence-to = offset from { $rate } pictures/s
-timing-cadence-tip = Offset between the display time (PTS) of a picture and the one it would have at a steady cadence.
+timing-cadence-tip = Offset between the display time (PTS) of a picture and the one it would have at a steady cadence. Above zero, the picture is displayed too late; below, too early.
 timing-cadence-declared = Reference: { $rate } pictures/s, declared by the stream.
 timing-cadence-recognised = Reference: { $rate } pictures/s, usual cadence recognised from the PTS, missing pictures left out.
 timing-cadence-measured = Reference: { $rate } pictures/s, measured on the stream itself, missing pictures left out: it cannot show a slow drift.
-timing-cadence-varies = The cadence changes during the file; this is the first one.
+timing-cadence-varies = The cadence changes during the file; this is the one of its longest part without a break.
 timing-av = audio/video offset
 timing-av-tip = Lead gained or lost by the video over the audio since the start, from the duration of what was received. An offset is not proof that sound and picture are out of sync: a missing picture or a wrongly declared cadence creates one too, even when the PTS are right.
 timing-na-margin = No margin before decoding: { $why }.
@@ -3359,7 +3361,7 @@ timing-why-no-audio = no audio track to compare
 timing-why-unknown-level = the level of the stream is unknown
 timing-why-unknown-rate = the cadence is neither declared nor recognised
 timing-why-encrypted = the content is encrypted
-timing-why-loss = packets are lost
+timing-why-loss = packets may be lost, or a splice is not announced
 timing-why-damaged = bytes of the picture are lost
 timing-why-before-access = before the first access point, as at the start of any capture
 timing-why-access-late = no access point in the first 10 seconds
@@ -3377,6 +3379,12 @@ timing-why-low-delay = the stream declares low delay, which allows a picture to 
 timing-why-trick-mode = the stream is in trick mode (slow motion, fast forward), which allows a picture to arrive after its decoding time
 timing-why-other = reason this version cannot name
 timing-break-tip = { $cause }, at { $at }. The curves stop and start again: nothing joins them.
+timing-cut = No curve at this zoom: every point holds a break, and drawing it would join two unrelated parts.
+timing-cut-zoom = Zoom in
+timing-breaks-more = { $n ->
+    [one] Only the first { $shown } breaks of this window have a mark; { $count } more is drawn without an explanation. Zoom in to see it.
+   *[other] Only the first { $shown } breaks of this window have a mark; { $count } more are drawn without an explanation. Zoom in to see them.
+}
 timing-break-pcr-discontinuity = Clock (PCR) discontinuity announced by the stream
 timing-break-pcr-pid = The PID that carries the clock (PCR) changed
 timing-break-pcr-anomaly = Unannounced clock (PCR) jump
@@ -3389,15 +3397,19 @@ timing-threshold = threshold { $ms } ms
 timing-threshold-tip = Margin below which the analyzer warns. It is a setting: no standard sets this value.
 timing-drift-alt = Graph over time: { $curves }. The values at the current picture are in the toolbar.
 timing-stats = { $curve } { $min } to { $max } ms
-timing-stats-tip = Figures of the time window shown. The slope is how much the offset changes per hour.
+timing-stats-tip = Figures of the time window shown, to within 100 ms: the smallest or the largest may come from a picture just outside, even across a break. The slope is how much the offset changes per hour.
 timing-stats-none = no value in this window
 timing-reading = reading…
 timing-slope = slope { $v } ms/h
 timing-slope-running = slope not computed: analysis running
+timing-slope-stopped = slope not computed: analysis not finished
+timing-slope-unjudged = slope not computed: no picture could be judged
 timing-slope-measured = slope not computed: cadence measured on the stream
 timing-slope-short = slope not computed: less than 10 s without a break
+timing-slope-none = slope not computed
 timing-step = largest step { $v } ms
 timing-partial = incomplete values
+timing-partial-why = incomplete values: { $why }
 timing-pictures = { $n ->
     [one] { $count } picture
    *[other] { $count } pictures
@@ -3432,9 +3444,19 @@ timing-gaps = { $n ->
     [one] { $n } rule not fully judged: { $why }
    *[other] { $n } rules not fully judged: { $why }
 }
+timing-mainly = { $why } (main reason)
+timing-note-edge = { $n ->
+    [one] { $count } picture not judged, with no effect on the verdict: { $why }.
+   *[other] { $count } pictures not judged, with no effect on the verdict: { $why }.
+}
+timing-note-exempt = { $n ->
+    [one] { $count } rule not applicable: { $why }.
+   *[other] { $count } rules not applicable: { $why }.
+}
 timing-pending = Analysis not finished
 timing-rules-off = No check: the timing and buffer rules are turned off in the settings.
 timing-rules-timing-off = The timing rules are turned off in the settings.
+timing-rules-buffer-off = The buffer rules are turned off in the settings.
 timing-threshold-off = The margin is not checked: its threshold is 0 in the settings.
 timing-none = No timing defect.
 timing-none-but = No defect found, but { $gaps }.

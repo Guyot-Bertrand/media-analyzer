@@ -154,7 +154,6 @@ same_text = [
     "timing-buffer",
     "timing-ms",
     "timing-read-av",
-    "timing-read-cadence",
     "timing-s",
     # Données et Transport d'une variante (M8a, Tâche 18) : « Segment », « URI », « URL », « Format »,
     # « Type », « Codecs », « Playlist », « Index ».

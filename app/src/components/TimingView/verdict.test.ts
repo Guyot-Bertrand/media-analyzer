@@ -1,0 +1,36 @@
+import type { TimingUnjudged, TimingView } from "@contract";
+import { expect, test } from "vitest";
+import { covers } from "../../test/covers";
+import { syntheticEpisode, syntheticTimingView } from "../../test/fixtures/syntheticTiming";
+import { timingLed } from "./verdict";
+
+const clean = { verdict: "ok", episodes: [], episodes_total: 0, buffers: { type: "done" } } satisfies Partial<TimingView>;
+const led = (over: Partial<TimingView>) => timingLed(syntheticTimingView({ ...clean, ...over }));
+const gap: TimingUnjudged = { rule: "tim-cadence-step", why: "loss", partial: true, edge: false, exempt: false, count: 1 };
+
+test("green needs every rule on and judged, buffers included", () => {
+  covers("UI.TIMING.01");
+  expect(led({})).toBe("ok");
+  expect(led({ buffers: { type: "off" } })).toBe("info");
+  expect(led({ rules: { threshold_ms: 40, timing: false, buffer: true } })).toBe("info");
+  expect(led({ rules: { threshold_ms: 40, timing: true, buffer: false } })).toBe("info");
+  expect(led({ rules: { threshold_ms: 0, timing: true, buffer: true } })).toBe("info");
+  expect(led({ rules: { threshold_ms: 40, timing: false, buffer: false } })).toBe("off");
+  expect(led({ unjudged: [gap] })).toBe("info");
+  expect(led({ unjudged: [{ ...gap, exempt: true }] })).toBe("ok");
+  expect(led({ verdict: "not_applicable" })).toBe("info");
+  expect(led({ stale: true })).toBe("info");
+});
+
+test("a fault comes first, then the state of both passes", () => {
+  const one = (severity: "error" | "warning" | "info", message: number | null = 1) => ({ episodes: [syntheticEpisode({ severity, message })], episodes_total: 1 });
+  expect(led({ ...one("error"), verdict: "error" })).toBe("err");
+  expect(led({ ...one("warning"), verdict: "warning" })).toBe("warn");
+  expect(led({ ...one("info") })).toBe("info");
+  // En sourdine : pas accusé, pas vert non plus.
+  expect(led({ ...one("error", null), verdict: "error" })).toBe("info");
+  expect(led({ timing: { type: "running", percent: 3 }, verdict: "pending" })).toBe("run");
+  expect(led({ buffers: { type: "running", percent: 3 } })).toBe("run");
+  expect(led({ timing: { type: "cancelled", percent: 3 }, verdict: "pending" })).toBe("off");
+  expect(led({ timing: { type: "failed", percent: 3 }, verdict: "pending" })).toBe("off");
+});

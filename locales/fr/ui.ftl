@@ -3316,7 +3316,9 @@ timing-position-none = { $n ->
    *[other] { $count } défauts
 }
 timing-status = Valeurs à l'image courante
-timing-status-tip = Instant et valeurs de l'image courante. Cadence et A/V sont celles de la petite tranche de temps qui la contient ; zoomer l'affine.
+timing-status-tip = Instant et valeurs de l'image courante. Écart de cadence et A/V sont ceux de la petite tranche de temps qui la contient ; zoomer les affine.
+timing-read-about = Instant approché (≈) : l'instant exact n'est pas connu, car l'analyse n'est pas finie ou les horodatages de l'image ne le donnent pas.
+timing-read-broken = Une rupture tombe dans la tranche de temps de cette image : ses valeurs mêlent les deux côtés, donc l'écart de cadence et A/V ne sont pas donnés.
 timing-read-none = image courante non située
 timing-read-picture = image { $n } (affichage), { $d } (décodage)
 timing-read-picture-short = image { $n } (affich.), { $d } (déc.)
@@ -3324,7 +3326,7 @@ timing-read-margin = marge { $v } ms
 timing-read-no-margin = marge inconnue
 timing-read-why = Marge inconnue : { $why }.
 timing-read-unsure = Marge donnée mais non jugée : { $why }.
-timing-read-cadence = cadence { $v } ms
+timing-read-cadence = écart de cadence { $v } ms
 timing-read-av = A/V { $v } ms
 timing-read-range = { $min } à { $max }
 timing-ms = { $v } ms
@@ -3344,11 +3346,11 @@ timing-margin = marge avant décodage
 timing-margin-tip = Temps entre l'arrivée complète d'une image et l'instant prévu pour la décoder (DTS). Sous zéro, l'image arrive trop tard.
 timing-cadence = écart de cadence
 timing-cadence-to = écart à { $rate } images/s
-timing-cadence-tip = Écart entre l'heure d'affichage (PTS) d'une image et celle qu'elle aurait à cadence régulière.
+timing-cadence-tip = Écart entre l'heure d'affichage (PTS) d'une image et celle qu'elle aurait à cadence régulière. Au-dessus de zéro, l'image s'affiche trop tard ; en dessous, trop tôt.
 timing-cadence-declared = Référence : { $rate } images/s, déclarée par le flux.
 timing-cadence-recognised = Référence : { $rate } images/s, cadence usuelle reconnue d'après les PTS, hors images absentes.
 timing-cadence-measured = Référence : { $rate } images/s, mesurée sur le flux lui-même, hors images absentes : elle ne peut pas montrer une dérive lente.
-timing-cadence-varies = La cadence change au cours du fichier ; celle-ci est la première.
+timing-cadence-varies = La cadence change au cours du fichier ; celle-ci est celle de sa plus longue partie sans rupture.
 timing-av = écart audio/vidéo
 timing-av-tip = Avance prise ou perdue par la vidéo sur l'audio depuis le début, d'après la durée de ce qui a été reçu. Un écart n'est pas la preuve d'une désynchronisation à l'écoute : une image absente ou une cadence mal déclarée le crée aussi, même si les PTS sont justes.
 timing-na-margin = Pas de marge avant décodage : { $why }.
@@ -3362,7 +3364,7 @@ timing-why-no-audio = aucune piste audio à comparer
 timing-why-unknown-level = le niveau du flux est inconnu
 timing-why-unknown-rate = la cadence n'est ni déclarée ni reconnue
 timing-why-encrypted = le contenu est chiffré
-timing-why-loss = des paquets sont perdus
+timing-why-loss = des paquets sont peut-être perdus, ou un raccord n'est pas signalé
 timing-why-damaged = des octets de l'image sont perdus
 timing-why-before-access = avant le premier point d'accès, comme au début de toute capture
 timing-why-access-late = aucun point d'accès dans les 10 premières secondes
@@ -3380,6 +3382,12 @@ timing-why-low-delay = le flux déclare un faible délai, qui permet à une imag
 timing-why-trick-mode = le flux est en lecture spéciale (ralenti, avance rapide), qui permet à une image d'arriver après son instant de décodage
 timing-why-other = raison que cette version ne sait pas nommer
 timing-break-tip = { $cause }, à { $at }. Les courbes s'arrêtent et repartent : rien ne les relie.
+timing-cut = Aucune courbe à ce zoom : chaque point contient une rupture, et le tracer relierait deux parties sans rapport.
+timing-cut-zoom = Zoomer
+timing-breaks-more = { $n ->
+    [one] Seules les { $shown } premières ruptures de cette fenêtre portent un repère ; { $count } autre est dessinée sans explication. Zoomer la montre.
+   *[other] Seules les { $shown } premières ruptures de cette fenêtre portent un repère ; { $count } autres sont dessinées sans explication. Zoomer les montre.
+}
 timing-break-pcr-discontinuity = Discontinuité d'horloge (PCR) annoncée par le flux
 timing-break-pcr-pid = Le PID qui porte l'horloge (PCR) a changé
 timing-break-pcr-anomaly = Saut d'horloge (PCR) non annoncé
@@ -3392,15 +3400,19 @@ timing-threshold = seuil { $ms } ms
 timing-threshold-tip = Marge sous laquelle l'analyseur avertit. C'est un réglage : aucune norme ne fixe cette valeur.
 timing-drift-alt = Graphe dans le temps : { $curves }. Les valeurs à l'image courante se lisent dans la barre d'outils.
 timing-stats = { $curve } { $min } à { $max } ms
-timing-stats-tip = Chiffres de la fenêtre de temps montrée. La pente dit de combien l'écart change par heure.
+timing-stats-tip = Chiffres de la fenêtre de temps montrée, à 100 ms près : le plus petit ou le plus grand peut venir d'une image juste en dehors, même de l'autre côté d'une rupture. La pente dit de combien l'écart change par heure.
 timing-stats-none = aucune valeur dans cette fenêtre
 timing-reading = lecture…
 timing-slope = pente { $v } ms/h
 timing-slope-running = pente non calculée : analyse en cours
+timing-slope-stopped = pente non calculée : analyse pas terminée
+timing-slope-unjudged = pente non calculée : aucune image n'a pu être jugée
 timing-slope-measured = pente non calculée : cadence mesurée sur le flux
 timing-slope-short = pente non calculée : moins de 10 s sans rupture
+timing-slope-none = pente non calculée
 timing-step = plus grand saut { $v } ms
 timing-partial = valeurs incomplètes
+timing-partial-why = valeurs incomplètes : { $why }
 timing-pictures = { $n ->
     [one] { $count } image
    *[other] { $count } images
@@ -3435,9 +3447,19 @@ timing-gaps = { $n ->
     [one] { $n } règle non jugée en entier : { $why }
    *[other] { $n } règles non jugées en entier : { $why }
 }
+timing-mainly = { $why } (raison principale)
+timing-note-edge = { $n ->
+    [one] { $count } image non jugée, sans effet sur le verdict : { $why }.
+   *[other] { $count } images non jugées, sans effet sur le verdict : { $why }.
+}
+timing-note-exempt = { $n ->
+    [one] { $count } règle sans objet : { $why }.
+   *[other] { $count } règles sans objet : { $why }.
+}
 timing-pending = Analyse pas terminée
 timing-rules-off = Aucun contrôle : les règles de timing et de buffer sont coupées dans les réglages.
 timing-rules-timing-off = Les règles de timing sont coupées dans les réglages.
+timing-rules-buffer-off = Les règles de buffer sont coupées dans les réglages.
 timing-threshold-off = La marge n'est pas contrôlée : son seuil est à 0 dans les réglages.
 timing-none = Aucun défaut de timing.
 timing-none-but = Aucun défaut trouvé, mais { $gaps }.

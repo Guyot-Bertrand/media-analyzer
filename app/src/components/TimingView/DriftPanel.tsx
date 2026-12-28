@@ -2,14 +2,15 @@
 // courbe absente dit pourquoi ; une pente absente aussi, jamais 0.
 import type { CurveInfo, CurveName, SeriesStats, TimingSeries, TimingView } from "@contract";
 import { Fragment, useMemo, type JSX } from "react";
+import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { type Span, mergeSeries, overlaps, ticksOf, valueRange } from "./axis";
+import { MIN_SPAN, type Span, drawnIn, mergeSeries, overlaps, ticksOf, valueRange } from "./axis";
 import { CurveChart, type ChartCurve, type ChartZone, type CurveColor } from "./CurveChart";
-import { CURVES, MS_INCREMENTS, type Translate, axisText, breakText, cadenceText, gapText, msText, rateText, timeText, whyText } from "./format";
+import { CURVES, MS_INCREMENTS, type Translate, axisText, breakText, cadenceText, gapText, msText, noSlopeText, partialText, rateText, timeText, whyText } from "./format";
 
 /** Repères de rupture atteignables un à un ; au-delà, seulement dessinés. */
-const BREAK_MARKS = 50;
+export const BREAK_MARKS = 50;
 
 const STYLES: Record<CurveName, { color: CurveColor; dash: readonly number[] }> = {
   margin: { color: "--timing-series-1", dash: [] },
@@ -57,12 +58,8 @@ export function DriftTools({ view, hidden, onToggle }: { view: TimingView; hidde
   );
 }
 
-function slopeText(s: SeriesStats, info: CurveInfo | undefined, running: boolean, l: "fr" | "en", t: Translate): string {
-  if (s.slope_ms_per_hour !== null) return t("timing-slope", { v: gapText(s.slope_ms_per_hour * 27_000, l) });
-  if (running) return t("timing-slope-running");
-  // Une cadence tirée du flux lui-même ne peut pas montrer qu'il en dévie.
-  return t(info?.id === "cadence" && info.cadence?.source === "measured" ? "timing-slope-measured" : "timing-slope-short");
-}
+const slopeText = (s: SeriesStats, view: TimingView, l: "fr" | "en", t: Translate): string =>
+  s.slope_ms_per_hour === null ? noSlopeText(s.no_slope, view.timing, t) : t("timing-slope", { v: gapText(s.slope_ms_per_hour * 27_000, l) });
 
 /** Chiffres clés de la fenêtre : la première courbe montrée en clair, toutes dans l'infobulle. */
 export function DriftStats({ view, series, hidden }: { view: TimingView; series: TimingSeries | null; hidden: readonly CurveName[] }): JSX.Element | null {
@@ -75,10 +72,11 @@ export function DriftStats({ view, series, hidden }: { view: TimingView; series:
     if (s === null) return [];
     const write = (v: number): string => (id === "margin" ? msText(v, l) : gapText(v, l));
     const parts = [
+      // D'abord ce qui limite les chiffres.
+      ...(s.partial ? [partialText(id, view.unjudged, t)] : []),
       t("timing-stats", { curve: t(NAMES[id]), min: write(s.min), max: write(s.max) }),
-      slopeText(s, infoOf(view, id), view.timing.type !== "done", l, t),
+      slopeText(s, view, l, t),
       ...(s.max_step === null ? [] : [t("timing-step", { v: gapText(s.max_step, l) })]),
-      ...(s.partial ? [t("timing-partial")] : []),
     ];
     return [parts.join(" · ")];
   });
@@ -138,17 +136,13 @@ export function DriftPanel({
   }, [series, shownKey]);
   // Seuil de la marge : sans elle, la ligne n'a pas de sens.
   const line = threshold > 0 && isShown(view, "margin", hidden) ? threshold * 27_000 : null;
-  const range = useMemo(() => {
-    const spans: Span[] = [];
-    for (const s of merged.list) {
-      s.points.forEach((p, i) => {
-        const next = s.points[i + 1]?.t ?? p.t;
-        if (p.min !== null && p.max !== null && p.t < to && next >= from) spans.push([p.min, p.max]);
-      });
-    }
+  const { range, cut } = useMemo(() => {
+    const drawn = merged.list.map((s) => drawnIn(s.points, [from, to]));
     let [low, high] = [0, 0];
-    for (const [a, b] of spans) [low, high] = [Math.min(low, a), Math.max(high, b)];
-    return valueRange([[low, high]], line);
+    for (const [a, b] of drawn.flatMap((d) => d.spans)) [low, high] = [Math.min(low, a), Math.max(high, b)];
+    // Rien à tracer, faute de points sans rupture : à dire, le graphe serait vide à côté de ses chiffres.
+    const cut = drawn.some((d) => d.broken) && drawn.every((d) => d.spans.length === 0);
+    return { range: valueRange([[low, high]], line), cut };
   }, [merged, from, to, line]);
   const zones = useMemo(
     (): ChartZone[] => view.episodes.map((e, i) => ({ from: e.start, to: e.end, fault: e.severity !== "info", chosen: i === chosen, e })).filter((z) => overlaps(z.e, [from, to])),
@@ -156,7 +150,9 @@ export function DriftPanel({
   );
   const breaks = useMemo(() => view.breaks.map((b) => b.at), [view.breaks]);
   const place = (at: number): string => `${((at - from) / (to - from)) * 100}%`;
-  const marks = view.breaks.filter((b) => b.at >= from && b.at < to).slice(0, BREAK_MARKS);
+  const inside = view.breaks.filter((b) => b.at >= from && b.at < to);
+  const marks = inside.slice(0, BREAK_MARKS);
+  const unnamed = inside.length - marks.length;
   const missing = view.curves.flatMap((c) => (!c.available && c.reason !== null ? [{ id: c.id, why: c.reason }] : []));
   const n = compact ? 3 : 5;
   return (
@@ -177,6 +173,21 @@ export function DriftPanel({
               </Fragment>
             ))}
           </span>
+        </div>
+      )}
+      {cut && (
+        <div className="tm-na" role="note" data-testid="timing-cut">
+          <span>{t("timing-cut")}</span>
+          {to - from > MIN_SPAN && (
+            <button type="button" className="tm-button" data-testid="timing-cut-zoom" onClick={() => onZoom(0.25, cursor !== null && cursor >= from && cursor < to ? cursor : (from + to) / 2)}>
+              {t("timing-cut-zoom")}
+            </button>
+          )}
+        </div>
+      )}
+      {unnamed > 0 && (
+        <div className="tm-na" role="note" data-testid="timing-breaks-more">
+          {t("timing-breaks-more", { shown: BREAK_MARKS, n: unnamed, count: formatInt(unnamed, l) })}
         </div>
       )}
       {merged.curves.length > 0 && (

@@ -43,6 +43,10 @@ function overflowing(page: Page): Promise<string[]> {
   });
 }
 
+/** Texte coupé par sa boîte : les chiffres passent à la ligne, jamais tronqués. */
+const truncated = (page: Page): Promise<boolean> =>
+  page.getByTestId("timing-stats").evaluate((el) => el.scrollWidth > el.clientWidth + 1 || getComputedStyle(el).textOverflow === "ellipsis");
+
 const openTab = async (page: Page): Promise<void> => {
   await page.getByRole("tablist", { name: "Vues d’analyse" }).getByRole("tab", { name: "Timing" }).click();
   await expect(page.getByTestId("timing-view")).toBeVisible();
@@ -58,6 +62,16 @@ async function checkBreak(page: Page, size: string): Promise<void> {
   await expect(page.getByRole("tooltip")).toContainText("Paquets perdus, ou raccord non signalé");
   await expect(page.getByRole("tooltip")).toContainText("rien ne les relie");
   await shot(page, `break-${size}`);
+  // Le trait lui-même laisse le clic au graphe : seul le repère, en haut, le prend.
+  await page.keyboard.press("Escape");
+  const [at, graph] = [await mark.boundingBox(), await page.locator(".tm-canvas .u-over").boundingBox()];
+  if (at === null || graph === null) throw new Error("graphe absent");
+  await expect(page.getByTestId("timing-stats")).toContainText("ms");
+  const before = await page.getByTestId("timing-status").textContent();
+  await page.mouse.click(at.x + at.width / 2, graph.y + graph.height / 2);
+  await expect.poll(() => page.getByTestId("timing-status").textContent()).not.toBe(before);
+  await expect.poll(async () => plain(await page.getByTestId("timing-status").textContent())).toMatch(/^00:.*marge/);
+  await shot(page, `break-${size}-picture`);
 }
 
 for (const [width, height] of [
@@ -77,6 +91,7 @@ for (const [width, height] of [
       await expect.poll(async () => plain(await page.getByTestId("timing-stats").textContent())).toMatch(/pente −\d/);
       await expect(page.getByTestId("timing-panel-defects")).toHaveAttribute("data-open", String(!low));
       expect(await overflowing(page)).toEqual([]);
+      expect(await truncated(page)).toBe(false);
       await page.getByTestId("timing-next").click();
       await expect(page.getByTestId("timing-position")).toContainText("1 / ");
       if (low) {
@@ -111,6 +126,18 @@ for (const [width, height] of [
       const box = await over.boundingBox();
       if (box === null) throw new Error("graphe absent");
       await expect.poll(async () => plain(await page.getByTestId("timing-status").textContent())).toContain("marge");
+      // Pas à pas, chaque image d'un flux régulier est à son instant exact : un multiple de 40 ms.
+      await page.getByTestId("timing-zoom-in").focus();
+      let last = await page.getByTestId("timing-status").textContent();
+      for (let i = 0; i < 4; i++) {
+        await page.keyboard.press("ArrowRight");
+        await expect.poll(() => page.getByTestId("timing-status").textContent()).not.toBe(last);
+        const time = /^00:00:(\d\d)\.(\d{3}) .*marge/;
+        await expect.poll(async () => plain(await page.getByTestId("timing-status").textContent())).toMatch(time);
+        last = await page.getByTestId("timing-status").textContent();
+        const [, seconds, ms] = time.exec(plain(last)) ?? [];
+        expect((Number(seconds) * 1000 + Number(ms)) % 40, plain(last)).toBe(0);
+      }
       const before = await page.getByTestId("timing-status").textContent();
       await page.mouse.click(box.x + box.width * 0.6, box.y + box.height / 2);
       await expect.poll(() => page.getByTestId("timing-status").textContent()).not.toBe(before);
@@ -173,5 +200,11 @@ test("two videos keep their own window", async ({ app }) => {
   await select.selectOption(other ?? "");
   await expect(page.getByTestId("timing-view")).toHaveAttribute("data-video", other ?? "");
   await expect(page.getByTestId("timing-zoom-all")).toHaveText("tout le fichier");
+  // Une fois finie, l'onglet et le panneau Défauts disent la même chose de cette vidéo.
+  await expect(page.getByTestId("timing-stats")).toContainText("ms", { timeout: 60_000 });
+  const panel = page.getByTestId("timing-panel-defects").locator(".tm-head .led");
+  await expect(panel).toHaveAttribute("data-state", /^(info|warn|err)$/, { timeout: 60_000 });
+  const state = (await panel.getAttribute("data-state")) ?? "";
+  await expect(page.getByRole("tab", { name: "Timing" }).locator(".led")).toHaveAttribute("data-state", state);
   await shot(page, "two-videos");
 });

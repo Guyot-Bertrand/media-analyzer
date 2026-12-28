@@ -1,6 +1,6 @@
 // Où en est l'analyse de timing, en tête de l'onglet : pourquoi elle manque, et de quoi y remédier. Un fichier
 // réécrit depuis son ouverture se rouvre : le relancer échouerait. Finie sur un fichier inchangé : rien.
-import type { TimingView } from "@contract";
+import type { Analyses, TimingView } from "@contract";
 import type { JSX } from "react";
 import { EngineFailure } from "../../api/errors";
 import { useSessionAction } from "../../hooks/useSessionAction";
@@ -45,7 +45,7 @@ export function Launch({ kind, label, tip, testId }: { kind: "timing" | "buffers
   );
 }
 
-export function PassBanner({ view }: { view: TimingView }): JSX.Element | null {
+export function PassBanner({ view, analyses }: { view: TimingView; analyses: Analyses | null }): JSX.Element | null {
   const t = useT();
   const client = useClient();
   const failureText = useFailureText();
@@ -55,9 +55,9 @@ export function PassBanner({ view }: { view: TimingView }): JSX.Element | null {
   const jobs = useApp((s) => s.jobs);
   const stop = useSessionAction(session);
   const pass = view.timing;
-  const job = Object.values(jobs)
-    .filter((j) => j.kind === "timing")
-    .reduce<(typeof jobs)[number] | null>((last, j) => (last === null || j.job > last.job ? j : last), null);
+  // Plusieurs vidéos s'analysent à la fois : la tâche de celle-ci, jamais une autre.
+  const mine = analyses?.timings?.find((x) => x.video === view.video)?.job;
+  const job = mine === undefined ? null : (jobs[mine] ?? null);
   const rewritten = view.stale || (pass.type === "failed" && isRewritten(job));
   if (pass.type === "done" && !rewritten) return null;
 

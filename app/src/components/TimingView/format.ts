@@ -1,6 +1,6 @@
 // Écritures de l'onglet Timing : instants, durées, écarts en ms, et textes de chaque code du contrat. Tables
 // exhaustives : un code ajouté au contrat ne compile pas sans son texte.
-import type { AnalysisWait, BreakCauseName, CadenceSourceName, CadenceView, CurveName, EpisodeView, TimingReason, TimingUnjudged } from "@contract";
+import type { AnalysisWait, BreakCauseName, CadenceSourceName, CadenceView, CurveName, EpisodeView, NoSlope, PassState, TimingReason, TimingUnjudged } from "@contract";
 import { formatDecimal, formatInt, formatTrimmed } from "../../i18n/format";
 import type { UiLocale } from "../../i18n/locale";
 import { formatArrival } from "../TransportView/indicators";
@@ -11,24 +11,30 @@ export type Translate = (id: string, args?: Record<string, string | number>) => 
 /** Signe moins typographique : `Intl` écrit un trait d'union en français. */
 const minus = (s: string): string => s.replace("-", "−");
 
-/** Ticks en ms, une décimale ; trois sous 0,1 ms, pour ne jamais écrire 0 d'un retard réel. */
-export function msText(ticks: number, l: UiLocale, sign = false): string {
+/**
+ * Marge en ms : une décimale, vers zéro comme dans son message (39,97 ms, sous un seuil de 40, ne s'écrit pas
+ * 40,0) ; trois sous 0,1 ms, pour ne jamais écrire 0 d'un retard réel.
+ */
+export function msText(ticks: number, l: UiLocale): string {
   const ms = ticks / TICKS_PER_MS;
-  const small = ms !== 0 && Math.abs(ms) < 0.1;
   // Sous la microseconde : arrondi de calcul.
-  const value = Math.abs(ms) < 0.0005 ? 0 : ms;
-  const text = minus(formatDecimal(value, small && value !== 0 ? 3 : 1, l));
-  return sign && value > 0 ? `+${text}` : text;
+  if (Math.abs(ms) < 0.0005) return formatDecimal(0, 1, l);
+  if (Math.abs(ms) < 0.1) return minus(formatDecimal(ms, 3, l));
+  return minus(formatDecimal(Math.trunc((ticks * 10) / TICKS_PER_MS) / 10, 1, l));
 }
 
 /** Écart d'horodatages, à 0,1 ms près : leur pas (11 µs à 90 kHz) n'est pas un écart. */
 export function gapText(ticks: number, l: UiLocale): string {
   const tenth = Math.round(ticks / TICKS_PER_MS * 10) / 10;
-  return msText((tenth === 0 ? 0 : tenth) * TICKS_PER_MS, l, true);
+  const text = minus(formatDecimal(tenth === 0 ? 0 : tenth, 1, l));
+  return tenth > 0 ? `+${text}` : text;
 }
 
 /** Instant de l'axe : « 00:56:33.200 ». */
 export const timeText = (t: number): string => formatArrival(Math.max(0, t));
+
+/** Instant approché, au dixième de seconde : « ≈ 00:56:33.2 ». */
+export const aboutText = (t: number): string => `≈ ${timeText(t).slice(0, -2)}`;
 
 /** Durée en secondes, une décimale ; en ms sous une seconde. */
 export function lengthText(ticks: number, l: UiLocale, t: Translate): string {
@@ -132,13 +138,17 @@ export function episodeTitle(e: Pick<EpisodeView, "id">, threshold: number, t: T
   return known === undefined ? t("timing-ep-other", { id: e.id }) : t(known.title, { threshold: String(threshold) });
 }
 
+/** Pire écart : sous 0,1 ms, ses trois décimales, jamais 0. */
+const worstGap = (ticks: number, l: UiLocale): string =>
+  Math.abs(ticks) < TICKS_PER_MS / 10 ? `${ticks > 0 ? "+" : ""}${msText(ticks, l)}` : gapText(ticks, l);
+
 /** Durée, nombre d'images et pire valeur d'un défaut. */
 export function episodeMeta(e: EpisodeView, l: UiLocale, t: Translate): string {
   const value = EPISODES[e.id]?.value ?? null;
   return [
     ...(e.end > e.start ? [lengthText(e.end - e.start, l, t)] : []),
     t("timing-pictures", { n: e.count, count: formatInt(e.count, l) }),
-    ...(value === null ? [] : [t("timing-worst", { v: msText(e.worst, l, value === "gap") })]),
+    ...(value === null ? [] : [t("timing-worst", { v: value === "gap" ? worstGap(e.worst, l) : msText(e.worst, l) })]),
   ].join(" · ");
 }
 
@@ -147,13 +157,68 @@ export function gapsOf(list: readonly TimingUnjudged[]): TimingUnjudged[] {
   return list.filter((u) => !u.exempt && !(u.edge && (u.partial || u.rule === "tim-pts-missing")));
 }
 
-/** « 2 règles non jugées en entier : des paquets sont perdus » ; `null` : tout l'a été. */
-export function gapsText(list: readonly TimingUnjudged[], t: Translate): string | null {
-  const gaps = gapsOf(list);
-  // D'abord une règle restée sans aucun jugement, puis la raison qui touche le plus d'images.
-  const main = [...gaps].sort((a, b) => Number(a.partial) - Number(b.partial) || b.count - a.count)[0];
+/** Raison principale, et « surtout » s'il y en a d'autres ; `list` : la principale d'abord. */
+function mainWhy(list: readonly TimingUnjudged[], t: Translate): string | null {
+  const [main] = list;
   if (main === undefined) return null;
-  return t("timing-gaps", { n: new Set(gaps.map((u) => u.rule)).size, why: whyText(main.why, t) });
+  const why = whyText(main.why, t);
+  return list.some((u) => u.why !== main.why) ? t("timing-mainly", { why }) : why;
+}
+
+/**
+ * Ce qui n'est pas jugé sans rien changer au verdict : images au bord d'une capture, avec leur nombre, et règles sans
+ * objet. Une phrase par raison.
+ */
+export function notesOf(list: readonly TimingUnjudged[], l: UiLocale, t: Translate): string[] {
+  const gaps = new Set(gapsOf(list));
+  const quiet = list.filter((u) => !gaps.has(u));
+  const by = (exempt: boolean): TimingUnjudged[][] => {
+    const all = quiet.filter((u) => u.exempt === exempt);
+    return [...new Set(all.map((u) => u.why))].map((why) => all.filter((u) => u.why === why));
+  };
+  return [
+    // Plusieurs règles laissent les mêmes images : le plus grand nombre, pas la somme.
+    ...by(false).map((us) => {
+      const n = Math.max(...us.map((u) => u.count));
+      return { n, text: "timing-note-edge", why: us[0]?.why ?? "other" } as const;
+    }),
+    ...by(true).map((us) => ({ n: new Set(us.map((u) => u.rule)).size, text: "timing-note-exempt", why: us[0]?.why ?? "other" }) as const),
+  ].map(({ n, text, why }) => t(text, { n, count: formatInt(n, l), why: whyText(why, t) }));
+}
+
+/** Règles qui jugent chaque courbe. */
+const RULES_OF: Record<CurveName, readonly string[]> = {
+  margin: ["tim-margin-low", "buf-late"],
+  cadence: ["tim-cadence-drift", "tim-cadence-step"],
+  av: ["tim-av-drift"],
+};
+
+/** « valeurs incomplètes : raison » d'une courbe dont des images ne se jugent pas. */
+export function partialText(id: CurveName, list: readonly TimingUnjudged[], t: Translate): string {
+  const mine = list.filter((u) => RULES_OF[id].includes(u.rule)).sort((a, b) => b.count - a.count);
+  const why = mainWhy(mine, t);
+  return why === null ? t("timing-partial") : t("timing-partial-why", { why });
+}
+
+const NO_SLOPE = {
+  unfinished: "timing-slope-stopped",
+  unjudged: "timing-slope-unjudged",
+  measured: "timing-slope-measured",
+  short: "timing-slope-short",
+} as const satisfies Record<NoSlope, string>;
+
+/** Pourquoi une courbe n'a pas de pente. */
+export function noSlopeText(why: NoSlope | undefined, pass: PassState, t: Translate): string {
+  if (pass.type === "running" || pass.type === "waiting") return t("timing-slope-running");
+  return t(why !== undefined && Object.hasOwn(NO_SLOPE, why) ? NO_SLOPE[why] : "timing-slope-none");
+}
+
+/** « 2 règles non jugées en entier : le contenu est chiffré » ; `null` : tout l'a été. */
+export function gapsText(list: readonly TimingUnjudged[], t: Translate): string | null {
+  // D'abord une règle restée sans aucun jugement, puis la raison qui touche le plus d'images.
+  const gaps = gapsOf(list).sort((a, b) => Number(a.partial) - Number(b.partial) || b.count - a.count);
+  const why = mainWhy(gaps, t);
+  return why === null ? null : t("timing-gaps", { n: new Set(gaps.map((u) => u.rule)).size, why });
 }
 
 export const CURVES: readonly CurveName[] = ["margin", "cadence", "av"];
