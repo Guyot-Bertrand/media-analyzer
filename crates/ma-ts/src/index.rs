@@ -166,6 +166,8 @@ const MAX_PENDING_BYTES: u64 = 64 << 20;
 const MAX_PCR_PENDING: usize = 4096;
 /// Époques PCR gardées au plus par programme (au-delà : aucune nouvelle, la dernière s'étend).
 pub(crate) const MAX_EPOCHS_PER_PROGRAM: usize = 4096;
+/// Changements de PID du PCR suivis au plus par vidéo ([`TsIndex::pcr_pids`]).
+pub const MAX_PCR_PIDS: usize = MAX_EPOCHS_PER_PROGRAM;
 /// Recul du PTS d'un RAP sous le maximum du segment qui ouvre un nouveau segment (1 s).
 pub(crate) const SEGMENT_BACKSTEP: i64 = 90_000;
 const PID_COUNT: usize = 8192;
@@ -1246,7 +1248,7 @@ impl TsIndex {
 
     /// PID du PCR du programme de la vidéo `pid` : offset du paquet à partir duquel il vaut, dans
     /// l'ordre du fichier ; `None` : le programme n'en a pas. Retirée de la PMT, la vidéo garde le
-    /// dernier. Au plus 4 096 changements ; au-delà, plus aucun PCR.
+    /// dernier. Au plus [`MAX_PCR_PIDS`] entrées : à la dernière, `None`, l'index ne le suit plus.
     #[must_use]
     pub fn pcr_pids(&self, pid: u16) -> Vec<(u64, Option<u16>)> {
         self.read().pcr_pids.get(&pid).cloned().unwrap_or_default()
@@ -3401,12 +3403,10 @@ fn follow_pcr_pids(
                 continue;
             }
             let list = known.entry(es.pid).or_default();
-            if list.last().is_some_and(|l| l.1 == prog.pcr_pid)
-                || list.len() == MAX_EPOCHS_PER_PROGRAM
-            {
+            if list.last().is_some_and(|l| l.1 == prog.pcr_pid) || list.len() == MAX_PCR_PIDS {
                 continue;
             }
-            let capped = list.len() + 1 == MAX_EPOCHS_PER_PROGRAM;
+            let capped = list.len() + 1 == MAX_PCR_PIDS;
             list.push((offset, prog.pcr_pid.filter(|_| !capped)));
         }
     }
