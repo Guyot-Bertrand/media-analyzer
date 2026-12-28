@@ -51,17 +51,43 @@ fn declared_rate(h: Option<&Hrd>) -> Option<DeclaredRate> {
     })
 }
 
-/// HRD retenu pour une image du SPS dont le VUI est `vui` : celui du SPS, sinon celui du VPS
-/// (`CpbDpbDelaysPresentFlag` vient de l'un ou de l'autre, §E.3.2). Un HRD sans partie NAL ni VCL
-/// ne vaut que si l'autre n'en a pas non plus.
-pub(crate) fn hrd_of<'a>(vui: Option<&'a Vui>, vps: Option<&'a Vps>) -> Option<&'a Hrd> {
-    let own = vui.and_then(|v| v.hrd.as_ref());
+/// HRD qui donne les longueurs des délais des SEI non imbriquées, sous `sps` et son VPS ; faux si
+/// elles ne sont pas sûres (un délai peut alors être là sans pouvoir être lu).
+///
+/// Celui du SPS, sinon celui du VPS (`CpbDpbDelaysPresentFlag` vient de l'un ou de l'autre,
+/// §E.3.2). Le HRD gardé du VPS est celui de l'ensemble de couches 0, à la dernière sous-couche :
+/// il ne vaut que
+/// - si le flux n'a qu'un calque : sinon, ces SEI suivent le HRD du point de fonctionnement qui
+///   contient tous les calques (§D.3.1) ;
+/// - si le SPS déclare autant de sous-couches : `cpb_cnt_minus1` peut différer de l'une à l'autre.
+pub(crate) fn sei_hrd<'a>(sps: &'a Sps, vps: Option<&'a Vps>) -> (Option<&'a Hrd>, bool) {
     let present = |h: &&Hrd| h.nal || h.vcl;
-    // Un HRD de VPS coupé n'a pas de longueurs sûres : il ferait des fautes là où il n'y en a pas.
-    let from_vps = vps.and_then(|v| v.hrd.as_ref()).filter(|h| h.complete);
-    own.filter(present)
-        .or_else(|| from_vps.filter(present))
-        .or(own)
+    let own = sps.vui.as_ref().and_then(|v| v.hrd.as_ref());
+    if let Some(h) = own.filter(present) {
+        return (Some(h), h.complete);
+    }
+    // Un SPS coupé avait peut-être son propre HRD ; un VPS perdu ou coupé, le sien.
+    let Some(vps) = vps.filter(|_| sps.complete) else {
+        return (None, false);
+    };
+    let single_layer = vps.max_layers_minus1 == 0;
+    match vps.hrd.as_ref() {
+        Some(h) if present(&h) => {
+            let usable = single_layer && h.complete && vps.max_sub_layers == sps.max_sub_layers;
+            (usable.then_some(h), usable)
+        }
+        // Avec plusieurs calques, seul le HRD de l'ensemble 0 est gardé : un autre peut exister.
+        _ => (own, single_layer && vps.complete),
+    }
+}
+
+/// Les infos de trame (`pic_struct`, `source_scan_type`, `duplicate_flag`) sont dans
+/// `pic_timing` : `frame_field_info_present_flag` ou, sans VUI, sa valeur déduite (§E.3.1).
+pub(crate) fn frame_field_info(sps: &Sps) -> bool {
+    match &sps.vui {
+        Some(v) => v.frame_field_info_present,
+        None => sps.complete && sps.ptl.progressive_source && sps.ptl.interlaced_source,
+    }
 }
 
 /// Taille d'affichage (largeur, hauteur) et rognage (gauche, droite, haut, bas), en échantillons de

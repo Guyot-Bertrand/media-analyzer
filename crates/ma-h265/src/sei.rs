@@ -20,7 +20,7 @@
 //! Une charge plus courte que sa syntaxe est une unité tronquée marquée sur son groupe ; la
 //! lecture reprend au message suivant, que `payloadSize` situe.
 
-use crate::info::hrd_of;
+use crate::info::{frame_field_info, sei_hrd};
 use crate::{Context, Hrd, SeiInfo, Sps, Timing, Unit, labels, nal, rules, sat8, sat32};
 use ma_bits::labels::{counting_type, delay, msg, pic_struct_h265, source_scan_type};
 use ma_bits::rules::RESERVED;
@@ -85,8 +85,9 @@ struct State<'v> {
     prefix: bool,
     /// SPS désigné par `Context::set_sei_sps` (D10).
     sps: Option<&'v Sps>,
-    /// Son HRD, sinon celui de son VPS ([`hrd_of`]).
+    /// HRD qui donne les longueurs des délais, et vrai si elles sont sûres ([`sei_hrd`]).
     hrd: Option<&'v Hrd>,
+    lengths_known: bool,
     info: SeiInfo,
     /// Délais, gardés seulement pour [`timing`] : l'indexation ne les demande pas.
     timing: Option<SeiTiming>,
@@ -98,26 +99,17 @@ struct State<'v> {
 impl<'v> State<'v> {
     fn new(ctx: &'v Context, prefix: bool) -> State<'v> {
         let sps = ctx.sei_sps.and_then(|id| ctx.sps(id));
-        let vui = sps.and_then(|sps| sps.vui.as_ref());
+        let (hrd, lengths_known) =
+            sps.map_or((None, false), |sps| sei_hrd(sps, ctx.vps(sps.vps_id)));
         State {
             ctx,
             prefix,
             sps,
-            hrd: hrd_of(vui, sps.and_then(|sps| ctx.vps(sps.vps_id))),
+            hrd,
+            lengths_known,
             info: SeiInfo::default(),
             timing: None,
             recovery_seen: false,
-        }
-    }
-
-    /// Le HRD est lu en entier, ou absent d'un SPS et d'un VPS lus en entier : les longueurs des
-    /// délais sont sûres.
-    fn lengths_known(&self) -> bool {
-        match self.hrd {
-            Some(h) => h.complete,
-            None => self.sps.is_some_and(|sps| {
-                sps.complete && self.ctx.vps(sps.vps_id).is_some_and(|vps| vps.complete)
-            }),
         }
     }
 }
@@ -128,18 +120,18 @@ fn message<R: Recorder>(s: &mut Syntax<'_, '_, R>, st: &mut State<'_>) -> Result
         st.info.messages = st.info.messages.saturating_add(1);
         payload(s, size, &rules::SEI_SIZE, |s| {
             let r = body(s, ty, size, st);
-            if st.prefix && matches!(ty, 0 | 1) {
-                let known = st.lengths_known();
-                if let Some(t) = &mut st.timing {
-                    t.unreadable |= r.is_err() || !known;
-                }
+            let timing = st.prefix && matches!(ty, 0 | 1);
+            if let (true, Some(t)) = (timing, &mut st.timing) {
+                t.unreadable |= r.is_err() || !st.lengths_known;
             }
+            // Délais laissés opaques, faute de longueurs : ce ne sont pas des bits d'alignement.
+            let unread = timing && st.hrd.is_none() && !st.lengths_known;
             // Différent de ma-h264 à dessein : en HEVC, une charge peut porter des données
             // d'extension (`reserved_payload_extension_data`) avant les bits d'alignement ;
             // s'il reste plus qu'un alignement, tout le reste est opaque. H.264 n'a pas
             // d'extension de charge (§D.1.1) : les bits d'alignement suivent toujours la charge.
             let tail = s.bits.bits_left();
-            if r.is_ok() && !s.bits.is_byte_aligned() && tail < 8 {
+            if r.is_ok() && !unread && !s.bits.is_byte_aligned() && tail < 8 {
                 s.flag("payload_bit_equal_to_one")?;
                 while !s.bits.is_byte_aligned() {
                     s.flag("payload_bit_equal_to_zero")?;
@@ -161,7 +153,7 @@ fn body<R: Recorder>(
     size: u32,
     st: &mut State<'_>,
 ) -> Result<(), BitError> {
-    let known = st.timing.is_some() && st.lengths_known();
+    let known = st.lengths_known;
     let info = &mut st.info;
     match (ty, st.prefix) {
         (4, _) => {
@@ -199,7 +191,8 @@ fn body<R: Recorder>(
             Ok(())
         }
         (1, true) => {
-            let Some(sps) = st.sps.filter(|sps| sps.vui.is_some() || st.hrd.is_some()) else {
+            let read = |sps: &&Sps| sps.vui.is_some() || frame_field_info(sps) || st.hrd.is_some();
+            let Some(sps) = st.sps.filter(read) else {
                 return Ok(());
             };
             let p = s.group("pic_timing", |s| pic_timing(s, sps, st.hrd))?;
@@ -521,7 +514,7 @@ fn pic_timing<R: Recorder>(
     hrd: Option<&Hrd>,
 ) -> Result<PicTiming, BitError> {
     let mut out = PicTiming::default();
-    if sps.vui.as_ref().is_some_and(|v| v.frame_field_info_present) {
+    if frame_field_info(sps) {
         let ps = sat8(s.u("pic_struct", 4)?);
         s.interp(pic_struct_h265(ps));
         out.pic_struct = Some(ps);

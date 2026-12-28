@@ -201,6 +201,71 @@ fn vbv_delay_matches_trace_headers() {
     }
 }
 
+/// Octets de type I comptés à la main : 1re tranche du corpus coupée à 40 octets, puis des unités
+/// construites ; aucun code de début, aucun zéro de fin.
+#[test]
+fn vcl_bytes_counted_by_hand() {
+    // Codec, fichier, unités ajoutées, total attendu.
+    let cases: [(Codec, &str, &[&[u8]], u32); 3] = [
+        // Tranche (3 octets), remplissage (5) ; SEI, fin de séquence : hors du compte.
+        (
+            Codec::H264,
+            "h264_hrd_cbr",
+            &[
+                &[0x01, 0x40, 0x80],
+                &[0x0C, 0xFF, 0xFF, 0xFF, 0x80],
+                &[0x06, 0x05, 0x00, 0x80],
+                &[0x0A],
+            ],
+            48,
+        ),
+        // Tranche (4), remplissage (6) ; SEI suffixe, tranche et remplissage du calque 1 : hors du
+        // compte.
+        (
+            Codec::Hevc,
+            "hevc_hrd_vbr",
+            &[
+                &[0x02, 0x01, 0x40, 0x80],
+                &[0x4C, 0x01, 0xFF, 0xFF, 0xFF, 0x80],
+                &[0x50, 0x01, 0x05, 0x00, 0x80],
+                &[0x02, 0x09, 0x40, 0x80],
+                &[0x4C, 0x09, 0xFF, 0x80],
+            ],
+            50,
+        ),
+        // Deux tranches (6 et 4) ; données utilisateur : hors du compte.
+        (
+            Codec::Mpeg2,
+            "mpeg2_vbv_cbr",
+            &[
+                &[0x02, 0x11, 0x22, 0x33, 0x44, 0x55],
+                &[0x03, 0x11, 0x22, 0x33],
+                &[0xB2, 0x41, 0x42],
+            ],
+            50,
+        ),
+    ];
+    for (codec, name, added, want) in cases {
+        let es = ffmpeg_es(&corpus_file(name));
+        let slice = |u: &[u8]| match codec {
+            Codec::H264 => matches!(u[0] & 0x1F, 1 | 5),
+            Codec::Hevc => u[0] >> 1 < 32,
+            Codec::Mpeg2 => (0x01..=0xAF).contains(&u[0]),
+        };
+        let at = units(codec, &es).find(|(_, u)| slice(u)).unwrap().0;
+        // Jeux et en-têtes d'avant la tranche, code de début de celle-ci compris.
+        let mut au = es[..at + 40].to_vec();
+        *au.last_mut().unwrap() = 0xFF;
+        for unit in added {
+            au.extend([0, 0, 1]);
+            au.extend(*unit);
+        }
+        let t = au_timing(codec, &[], &au).unwrap();
+        assert_eq!(t.vcl_bytes, want, "{name}");
+        assert_eq!(t.nal_bytes as usize, au.len(), "{name}");
+    }
+}
+
 // ------------------------------------------------------------------ octets construits
 
 fn nal(header: u8, w: BitWriter) -> Vec<u8> {

@@ -331,7 +331,8 @@ pub struct VideoFacts {
     pub delimiters: Option<bool>,
     pub bit_rate: Option<DeclaredRate>,
     /// `low_delay_hrd_flag` du HRD (H.264 : SPS ; HEVC : celui de `bit_rate`). `None` sans HRD, et en
-    /// MPEG-2, dont le `low_delay` est dans [`OutputOrderFact`].
+    /// MPEG-2, dont le `low_delay` est dans [`OutputOrderFact`]. À prendre avec les débits et les
+    /// tailles de ce HRD ; `TimingDecl::low_delay` de `ma-es`, plus large, dit s'il faut exempter.
     pub low_delay_hrd: Option<bool>,
     pub measured: Measured,
     pub sources: FactSources,

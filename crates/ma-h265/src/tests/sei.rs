@@ -893,3 +893,185 @@ fn low_delay_hrd_reaches_the_facts() {
         None
     );
 }
+
+/// HRD NAL et VCL à deux CPB, aux longueurs `minus1` + 1 ; [`buffering_period`] et [`pic_timing`]
+/// sont écrits pour [23, 15, 9].
+fn hrd_of_lengths(lengths_minus1: [u8; 3]) -> HrdB {
+    HrdB {
+        lengths_minus1,
+        ..hinted_sps(None).vui.unwrap().timing.unwrap().hrd.unwrap()
+    }
+}
+
+/// VPS d'un seul calque dont l'ensemble de couches 0 a le HRD `hrd`.
+fn hrd_vps(hrd: HrdB) -> VpsB {
+    VpsB {
+        timing: Some(VpsTimingB {
+            ticks: 1,
+            scale: 50,
+            poc: None,
+            hrds: vec![(0, true, hrd)],
+        }),
+        ..VpsB::basic()
+    }
+}
+
+/// SPS dont le VUI ne porte que `frame_field_info_present_flag` = 1.
+fn frame_info_sps() -> SpsB {
+    SpsB {
+        vui: Some(VuiB {
+            frame_field: true,
+            ..VuiB::default()
+        }),
+        ..hd()
+    }
+}
+
+fn hinted(units: &[Vec<u8>]) -> Context {
+    let mut ctx = with(units);
+    ctx.set_sei_sps(Some(0));
+    ctx
+}
+
+fn unreadable() -> SeiTiming {
+    SeiTiming {
+        unreadable: true,
+        ..SeiTiming::default()
+    }
+}
+
+/// Sans VUI, `frame_field_info_present_flag` vaut 1 si la source est dite à la fois progressive et
+/// entrelacée, sinon 0 (§E.3.1) ; HRD du VPS.
+#[ma_trace::covers("SYN.SEI.04")]
+#[test]
+fn frame_field_info_is_inferred_without_vui() {
+    let vps = vps_bytes(&hrd_vps(hrd_of_lengths([23, 23, 23])));
+    for (progressive, interlaced) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut sps = hd();
+        sps.ptl.flags[0] = progressive;
+        sps.ptl.flags[1] = interlaced;
+        let ctx = hinted(&[vps.clone(), sps_bytes(&sps)]);
+        let inferred = progressive && interlaced;
+        let mut w = ma_bits::BitWriter::new();
+        if inferred {
+            w.u(4, 0); // pic_struct
+            w.u(2, 1); // source_scan_type
+            w.u(1, 0); // duplicate_flag
+        }
+        w.u(24, 0); // au_cpb_removal_delay_minus1
+        w.u(24, 5); // pic_dpb_output_delay
+        let nal = prefix(&[(1, w.finish())]);
+        let (p, _) = read(&ctx, &nal);
+        assert!(p.faults.is_empty(), "{:?}", p.faults);
+        assert_eq!(info(&p).pic_struct, inferred.then_some(0));
+        let want = SeiTiming {
+            cpb_removal_delay: Some(1),
+            dpb_output_delay: Some(5),
+            ..SeiTiming::default()
+        };
+        assert_eq!(ctx.sei_timing(&nal), want, "{progressive}, {interlaced}");
+    }
+}
+
+/// Plusieurs calques : les SEI non imbriquées suivent le HRD du point de fonctionnement entier
+/// (§D.3.1), pas celui de l'ensemble 0. Rien n'est lu avec de mauvaises longueurs.
+#[ma_trace::covers("SYN.SEI.04")]
+#[test]
+fn vps_hrd_needs_a_single_layer() {
+    let nal = prefix(&[(0, buffering_period()), (1, pic_timing())]);
+    // Ensemble 0 : autres longueurs, plus grandes ou plus petites ; ensemble 1 : les bonnes.
+    for lengths in [[31, 31, 31], [9, 9, 9]] {
+        let mut vps = hrd_vps(hrd_of_lengths(lengths));
+        vps.max_layers_minus1 = 1;
+        vps.max_layer_id = 1;
+        vps.layer_sets = vec![vec![true, true]];
+        let hrds = &mut vps.timing.as_mut().unwrap().hrds;
+        hrds.push((1, true, hrd_of_lengths([23, 15, 9])));
+        // Sans VUI : tout est opaque.
+        let ctx = hinted(&[vps_bytes(&vps), sps_bytes(&hd())]);
+        assert!(ctx.vps(0).unwrap().hrd.is_some());
+        let (p, nodes) = read(&ctx, &nal);
+        assert!(p.faults.is_empty(), "{:?}", p.faults);
+        assert_eq!(names(&nodes, "sei_payload"), 2);
+        assert!(!groups(&nodes).contains(&"buffering_period"));
+        assert!(!groups(&nodes).contains(&"pic_timing"));
+        assert_eq!(ctx.sei_timing(&nal), unreadable());
+        // Avec les infos de trame : `pic_struct` se lit, la suite est opaque.
+        let ctx = hinted(&[vps_bytes(&vps), sps_bytes(&frame_info_sps())]);
+        let (p, nodes) = read(&ctx, &nal);
+        assert!(p.faults.is_empty(), "{:?}", p.faults);
+        assert_eq!(info(&p).pic_struct, Some(1));
+        assert_eq!(names(&nodes, "sei_payload"), 2);
+        assert_eq!(names(&nodes, "payload_bit_equal_to_one"), 0);
+        assert_eq!(ctx.sei_timing(&nal), unreadable());
+    }
+}
+
+/// Le HRD du SPS passe avant celui du VPS ; sans partie NAL ni VCL, il lui laisse la place.
+#[ma_trace::covers("SYN.SEI.04")]
+#[test]
+fn sps_hrd_comes_before_the_vps_one() {
+    let nal = prefix(&[(0, buffering_period()), (1, pic_timing())]);
+    let other = vps_bytes(&hrd_vps(hrd_of_lengths([9, 9, 7])));
+    let ctx = hinted(&[other, sps_bytes(&hinted_sps(None))]);
+    assert_eq!(ctx.sei_timing(&nal), values());
+
+    let mut empty = hinted_sps(None);
+    let timing = empty.vui.as_mut().unwrap().timing.as_mut().unwrap();
+    let hrd = timing.hrd.as_mut().unwrap();
+    (hrd.nal, hrd.vcl) = (false, false);
+    let good = vps_bytes(&hrd_vps(hrd_of_lengths([23, 15, 9])));
+    let ctx = hinted(&[good, sps_bytes(&empty)]);
+    assert_eq!(ctx.sei_timing(&nal), values());
+    // VPS perdu : il portait peut-être les longueurs.
+    let ctx = hinted(&[sps_bytes(&empty)]);
+    assert_eq!(ctx.sei_timing(&nal), unreadable());
+    // VPS sans HRD : le flux n'a pas de délais, et une `pic_timing` sans eux est lisible.
+    let ctx = hinted(&[vps_bytes(&VpsB::basic()), sps_bytes(&empty)]);
+    let frame_info = prefix(&[(1, vec![0x15])]);
+    assert_eq!(ctx.sei_timing(&frame_info), SeiTiming::default());
+}
+
+/// Le HRD du VPS est celui de sa dernière sous-couche : inutilisable si le SPS en déclare moins.
+#[test]
+fn vps_hrd_needs_the_same_sub_layers() {
+    let nal = prefix(&[(0, buffering_period()), (1, pic_timing())]);
+    let mut hrd = hrd_of_lengths([23, 15, 9]);
+    let top = LayerB {
+        cpb_cnt_minus1: 3,
+        ..LayerB::default()
+    };
+    hrd.layers.push(top);
+    let mut vps = hrd_vps(hrd);
+    vps.max_sub_minus1 = 1;
+    vps.ptl.sub = vec![SubB::default()];
+    vps.ordering = vec![[4, 2, 5]; 2];
+    let ctx = hinted(&[vps_bytes(&vps), sps_bytes(&frame_info_sps())]);
+    assert_eq!(ctx.vps(0).unwrap().hrd.as_ref().unwrap().cpb_cnt, 4);
+    let (p, _) = read(&ctx, &nal);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(ctx.sei_timing(&nal), unreadable());
+}
+
+/// Deux messages de la même sorte : le 1er gagne.
+#[test]
+fn first_timing_message_wins() {
+    let mut w = ma_bits::BitWriter::new();
+    w.u(7, 0);
+    w.u(16, 99);
+    w.u(10, 98);
+    let later = w.finish();
+    let mut other = buffering_period();
+    other[8] ^= 0x10;
+    let nal = prefix(&[
+        (0, buffering_period()),
+        (1, pic_timing()),
+        (0, other.clone()),
+        (1, later.clone()),
+    ]);
+    let ctx = hinted_ctx(None);
+    assert_eq!(ctx.sei_timing(&nal), values());
+    let alone = ctx.sei_timing(&prefix(&[(0, other), (1, later)]));
+    assert_ne!(alone.buffering, values().buffering);
+    assert_eq!(alone.cpb_removal_delay, Some(100));
+}

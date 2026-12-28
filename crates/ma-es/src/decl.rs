@@ -190,7 +190,9 @@ pub struct TimingDecl {
     /// `fixed_frame_rate_flag` = 1 ; HEVC, durée fixe donnée par le HRD ; MPEG-2, toujours.
     pub frame_rate: Option<Ratio>,
     /// Faible délai : `low_delay_hrd_flag` (H.264, HEVC), `low_delay` (MPEG-2). Une image peut alors
-    /// arriver après son instant de décodage.
+    /// arriver après son instant de décodage. HEVC : vrai si le HRD du SPS ou celui du VPS le dit,
+    /// pour ne pas accuser une image permise par l'un des deux ; `VideoFacts::low_delay_hrd` est
+    /// celui du seul HRD retenu.
     pub low_delay: bool,
 }
 

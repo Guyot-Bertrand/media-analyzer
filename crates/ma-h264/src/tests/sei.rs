@@ -703,3 +703,53 @@ fn truncated_sei_is_none() {
     let t = timing(&sps, &sei_nal(&[(0, buffering_of(1, &[(1, 2)]))]));
     assert_eq!(t, none);
 }
+
+/// HRD coupé dans le SPS : ses longueurs ne sont pas sûres, aucune valeur.
+#[test]
+fn cut_sps_hrd_is_unreadable() {
+    let bytes = sps_bytes(&hinted_sps());
+    let nal = sei_nal(&[
+        (0, buffering_of(0, &[(1_000, 2_000)])),
+        (1, pic_timing(true)),
+    ]);
+    let mut cuts = 0;
+    for n in 1..bytes.len() {
+        let mut ctx = Context::new();
+        ctx.parse(&bytes[..n], true, &mut ma_bits::Fast);
+        ctx.set_sei_sps(Some(0));
+        let Some(vui) = ctx.sps(0).and_then(|s| s.vui.as_ref()) else {
+            continue;
+        };
+        if vui.low_delay_hrd.is_some() {
+            continue;
+        }
+        cuts += 1;
+        let none = SeiTiming {
+            unreadable: true,
+            ..SeiTiming::default()
+        };
+        assert_eq!(ctx.sei_timing(&nal), none, "{n}");
+    }
+    assert!(cuts > 0);
+}
+
+/// Deux messages de la même sorte : le 1er gagne.
+#[test]
+fn first_timing_message_wins() {
+    let mut w = BitWriter::new();
+    w.u(24, 7);
+    w.u(24, 8);
+    w.u(8, 0);
+    let nal = sei_nal(&[
+        (0, buffering_of(0, &[(1, 2)])),
+        (1, pic_timing(true)),
+        (0, buffering_of(0, &[(3, 4)])),
+        (1, w.finish()),
+    ]);
+    let t = timing(&hinted_sps(), &nal);
+    assert_eq!(t.buffering.unwrap().nal, [initial(1, 2)]);
+    assert_eq!(
+        (t.cpb_removal_delay, t.dpb_output_delay),
+        (Some(100), Some(200))
+    );
+}

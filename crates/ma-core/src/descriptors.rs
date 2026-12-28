@@ -60,7 +60,7 @@ pub struct TimingDescriptor {
     /// `hrd_management_valid_flag` : les octets passent de MB à EB selon le HRD NAL, et non par fuite.
     pub hrd_management_valid: bool,
     /// HEVC : `target_schedule_idx` ; `None` s'il est annoncé absent (0 est alors sous-entendu,
-    /// §2.6.98), et en AVC, où l'indice est `cpb_cnt_minus1` (§2.6.67).
+    /// mais seulement si `hrd_management_valid_flag` = 1, §2.6.98), et en AVC, où l'indice est `cpb_cnt_minus1` (§2.6.67).
     pub target_schedule_idx: Option<u8>,
 }
 
