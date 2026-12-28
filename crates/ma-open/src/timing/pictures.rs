@@ -11,6 +11,7 @@ use ma_ts::{TsIndex, VideoIndex};
 use super::{PAGE, Stopped};
 use crate::bmff::BmffIndex;
 use crate::check::{CheckError, Stop};
+use crate::syntax::SETS_PAGE;
 
 const HZ_90: Rational = Rational {
     num: 1,
@@ -302,8 +303,8 @@ impl Declared {
         loop {
             stopped()?;
             let rows =
-                store.param_sets_all_on(ReadLane::Analysis, pictures.track(), after, PAGE)?;
-            let last = rows.len() < PAGE as usize;
+                store.param_sets_all_on(ReadLane::Analysis, pictures.track(), after, SETS_PAGE)?;
+            let last = rows.len() < SETS_PAGE as usize;
             after = rows.last().map(|r| r.serial.into()).or(after);
             for row in rows {
                 match row.kind {
@@ -350,5 +351,16 @@ impl Declared {
     pub(super) fn low_delay(&self, idx: u32) -> bool {
         let i = self.low_delay.partition_point(|l| l.0 <= idx);
         i.checked_sub(1).is_some_and(|i| self.low_delay[i].1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un flux hostile remplit chaque jeu : une page tient quand même en peu de mémoire.
+    #[test]
+    fn a_page_of_parameter_sets_is_small() {
+        assert!(SETS_PAGE as usize * ma_es::MAX_PARAM_SET_BYTES <= 4 << 20);
     }
 }

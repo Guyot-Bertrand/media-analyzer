@@ -144,8 +144,8 @@ const WALK_LOCK_POLL: Duration = Duration::from_millis(1);
 /// Entrées lues au plus par [`SyntaxAccess::stats`] pour trouver la fréquence d'images.
 const STATS_PROBE: u32 = 16;
 
-/// Lignes `param_sets` lues par page dans [`SyntaxAccess::sequences`] (64 Kio au plus chacune).
-const SETS_PAGE: u32 = 64;
+/// Lignes `param_sets` lues par page : 64 Kio au plus chacune, donc 4 Mio par page.
+pub(crate) const SETS_PAGE: u32 = 64;
 
 /// Entrées lues au plus pour trouver une image interprétable : 1re image d'une séquence
 /// ([`SyntaxAccess::facts`]), image qui dit le SPS actif ([`SyntaxAccess::sequences`]).

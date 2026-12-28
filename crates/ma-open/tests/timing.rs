@@ -384,6 +384,27 @@ fn undeclared_rate_gives_no_av_gap() {
     assert_eq!(s.stats(CurveId::Cadence).unwrap().slope_ms_per_hour, None);
 }
 
+/// Jeux de paramètres lus jusqu'au dernier, où que tombe la fin de page : seul le dernier SPS change de
+/// cadence.
+#[test]
+fn every_parameter_set_is_read() {
+    for n in [31, 32, 33, 63, 64, 65, 127, 128, 129, 200] {
+        let mut aus = plain(n + 1, None, at_25(0));
+        for (i, au) in (0..).zip(&mut aus) {
+            let fixed = if i == n { (50, 1) } else { (25, 1) };
+            au.bytes = picture(Some(fixed), 0, 0);
+            // Niveau 4 ou 4.1 : un nouveau contenu à chaque image.
+            let level = au.bytes.windows(4).position(|w| w == [0x67, 0x4D, 0, 0x28]);
+            au.bytes[level.unwrap() + 3] += u8::from(i % 2 == 1);
+        }
+        let media = ts(mux(aus));
+        let rows = media.media.store().param_sets_all(VIDEO, None, 1_000);
+        assert!(rows.unwrap().len() as u64 > n, "{n}");
+        let s = seen(&media);
+        assert_eq!(s.stats(CurveId::Cadence), Err("variable-rate"), "{n}");
+    }
+}
+
 /// GOP pyramidal M = 4 (`P4 B2 b1 b3`) ; la 1re b d'un groupe sur dix n'a pas de PTS.
 fn pyramid(groups: i64, (num, den): (i64, i64)) -> Vec<TestAu> {
     let time = |n: i64| 90_000 + n * 90_000 * den / num;

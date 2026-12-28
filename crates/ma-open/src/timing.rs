@@ -39,7 +39,7 @@ use crate::es_file::ES_TRACK;
 use pictures::Pictures;
 use walk::Job;
 
-/// Lignes lues d'un coup : l'arrêt est consulté entre deux lectures.
+/// Lignes de taille fixe lues d'un coup (jamais des jeux de paramètres) : l'arrêt est consulté entre deux lectures.
 const PAGE: u32 = 4_096;
 /// Tranche de l'attente de la fin de l'indexation, notifiée.
 const WAIT_SLICE: Duration = Duration::from_millis(100);
