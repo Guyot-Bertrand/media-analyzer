@@ -735,6 +735,24 @@ fn mp4_has_no_margin() {
     assert_eq!(ids, gaps);
 }
 
+/// MP4 à 44,1 kHz : des trames plus courtes, justes en 90 kHz, parmi des trames arrondies. Aucune dérive, et
+/// tout se juge.
+#[covers("TIME.AV.01")]
+#[test]
+fn mp4_audio_of_mixed_durations() {
+    let mut audio = aac_track(2, 600);
+    audio.timescale = 44_100;
+    for i in [0, 1, 300] {
+        audio.samples[i].duration = 441;
+    }
+    let media = mp4(vec![video_track(1), audio]);
+    let s = analysed(media.media.as_ref(), 1, None, 40);
+    assert_clean(&s);
+    let av = s.stats(CurveId::Av).unwrap();
+    assert_eq!((av.min, av.max, av.partial), (0, 0, false));
+    assert!(s.whys("tim-av-drift").is_empty(), "{:?}", s.unjudged);
+}
+
 /// fMP4 dont un fragment manque : l'axe est coupé, le trou n'est pas une marche de cadence.
 #[covers("TIME.BASE.02")]
 #[test]

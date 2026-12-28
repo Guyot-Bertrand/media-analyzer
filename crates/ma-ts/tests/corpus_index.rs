@@ -1800,7 +1800,19 @@ fn audio_units_carry_their_samples() {
         let r = run_full(&loaded(data));
         let units = r.index.store().units(u32::from(AUDIO_PID), 0..100).unwrap();
         assert_eq!(units.len(), 50);
-        let want = Some(Samples { count: 1152, rate });
-        assert!(units.iter().all(|u| u.samples == want), "{units:?}");
+        // 48 kHz : 2 160 ticks justes, rien de plus à ranger. 44,1 kHz : 2 351,02.
+        let rounded = Samples { count: 1152, rate };
+        let whole = Samples {
+            count: 2_160,
+            rate: 90_000,
+        };
+        let (kept, exact) = if rate == 48_000 {
+            (None, whole)
+        } else {
+            (Some(rounded), rounded)
+        };
+        for u in &units {
+            assert_eq!((u.samples, u.exact_duration()), (kept, Some(exact)));
+        }
     }
 }

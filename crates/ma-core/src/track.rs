@@ -95,6 +95,19 @@ pub struct Samples {
     pub rate: u32,
 }
 
+impl Samples {
+    /// `count / rate` secondes, si `duration` (90 kHz) l'arrondit ; `None` si elle est exacte, ou si l'une
+    /// ou l'autre est inconnue (0).
+    ///
+    /// Un TS compte des centaines de milliers de trames, et presque toutes sont exactes (48 kHz) : ne
+    /// ranger que les autres garde l'index petit et rapide.
+    #[must_use]
+    pub fn rounded(count: u32, rate: u32, duration: Option<u32>) -> Option<Samples> {
+        let exact = u64::from(count) * 90_000 == u64::from(duration?) * u64::from(rate);
+        (count > 0 && rate > 0 && !exact).then_some(Samples { count, rate })
+    }
+}
+
 /// Unité horodatée d'une piste.
 ///
 /// Repère (spec M8-0 §6.1) : chaque piste a ses propres segments de PTS ([`TrackSegment`]) ;
@@ -140,7 +153,8 @@ pub struct Unit {
     pub raw_time: Option<i64>,
     /// Durée en ticks de 90 kHz (trames audio).
     pub duration: Option<u32>,
-    /// Durée exacte d'une trame audio, que `duration` arrondit. `None` : inconnue.
+    /// Durée exacte d'une trame audio, à lire par [`Unit::exact_duration`]. TS : seulement si `duration`
+    /// l'arrondit ([`Samples::rounded`]). MP4/MOV : toujours, sa fréquence étant l'unité de `raw_time`.
     pub samples: Option<Samples>,
     /// Instant dans le repère de sa piste ; `None` : sans instant.
     pub time: Option<i64>,
@@ -149,6 +163,19 @@ pub struct Unit {
     /// Segment de sa piste qui contient son paquet de début.
     pub seg_hint: u32,
     pub damaged: bool,
+}
+
+impl Unit {
+    /// Durée exacte ; `None` : inconnue.
+    #[must_use]
+    pub fn exact_duration(&self) -> Option<Samples> {
+        let whole = |count| Samples {
+            count,
+            rate: 90_000,
+        };
+        self.samples
+            .or_else(|| self.duration.filter(|&d| d > 0).map(whole))
+    }
 }
 
 #[allow(clippy::missing_fields_in_debug, reason = "`samples` : voir le type")]

@@ -25,7 +25,7 @@ struct Run {
     taken: i128,
     last: i64,
     /// Durée de la dernière trame.
-    duration: u32,
+    duration: u64,
 }
 
 impl AudioGap {
@@ -43,7 +43,7 @@ impl AudioGap {
 
     /// Trame suivante : son PTS en ticks de `time_base` secondes, déroulé, et sa durée (0 :
     /// inconnue).
-    pub fn push(&mut self, pts: i64, duration: u32, time_base: Rational) -> i64 {
+    pub fn push(&mut self, pts: i64, duration: u64, time_base: Rational) -> i64 {
         let Some(run) = &mut self.run else {
             self.run = Some(Run {
                 first: pts,
@@ -58,7 +58,7 @@ impl AudioGap {
             self.deduced += 1;
             run.taken += i128::from(pts) - i128::from(run.last);
         }
-        run.before = run.before.saturating_add(run.duration.into());
+        run.before = run.before.saturating_add(run.duration);
         run.last = pts;
         run.duration = duration;
         let since = i128::from(pts) - i128::from(run.first) - run.taken;

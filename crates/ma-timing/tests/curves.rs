@@ -695,7 +695,7 @@ fn hostile_values_stay_bounded() {
                     m.push(v, fields, tb);
                 }
                 a.push(v, 0, tb);
-                a.push(v, u32::MAX, tb);
+                a.push(v, u64::MAX, tb);
             }
             let _ = m.rate();
         }

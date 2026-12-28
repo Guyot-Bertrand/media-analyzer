@@ -493,10 +493,7 @@ impl AudioUnits {
             time_kind,
             pts33,
             duration,
-            samples: (f.sample_rate > 0 && f.samples > 0).then_some(Samples {
-                count: f.samples,
-                rate: f.sample_rate,
-            }),
+            samples: Samples::rounded(f.samples, f.sample_rate, duration),
             damaged: f.damaged,
             payload: None,
         }
