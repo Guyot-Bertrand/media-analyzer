@@ -215,6 +215,8 @@ pub(crate) enum Cmd {
         run: RunId,
         bytes_done: u64,
     },
+    /// Résultats caducs ([`crate::Store::void_run`]).
+    VoidRun(RunId),
     EndRun {
         run: RunId,
         status: RunStatus,
@@ -708,6 +710,13 @@ fn apply(
         Cmd::RunProgress { run, bytes_done } => {
             if live.is_live(run) {
                 runs::set_progress(tx, run, bytes_done)?;
+            }
+        }
+        Cmd::VoidRun(run) => {
+            if live.is_live(run) && run != 0 {
+                report.unmask(tx, run)?;
+                runs::clear(tx, run)?;
+                report.forget_run(run);
             }
         }
         Cmd::EndRun { run, status } => {

@@ -1473,6 +1473,15 @@ impl Store {
         self.send(Cmd::EndRun { run, status })
     }
 
+    /// Supprime tout ce que l'analyse `run` a écrit : le fichier lu n'est plus celui de l'index. Elle reste
+    /// l'analyse courante, à clore par [`Store::end_run`].
+    ///
+    /// # Errors
+    /// `Discarded`, `WriterStopped`, `WriterFailed`.
+    pub fn void_run(&self, run: RunId) -> Result<(), StoreError> {
+        self.send(Cmd::VoidRun(run))
+    }
+
     /// Dernière analyse validée du genre `kind` (connexion « requêtes »).
     ///
     /// # Errors

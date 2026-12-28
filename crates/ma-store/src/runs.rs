@@ -187,10 +187,9 @@ pub(crate) fn begin(
     bytes_total: u64,
 ) -> rusqlite::Result<()> {
     if prev != 0 {
-        for table in RUN_TABLES.iter().chain(&["runs"]) {
-            tx.prepare_cached(&format!("DELETE FROM {table} WHERE run = ?1"))?
-                .execute([prev])?;
-        }
+        clear(tx, prev)?;
+        tx.prepare_cached("DELETE FROM runs WHERE run = ?1")?
+            .execute([prev])?;
     }
     tx.prepare_cached(
         "INSERT INTO runs(run, kind, config, status, bytes_done, bytes_total, track)
@@ -204,6 +203,15 @@ pub(crate) fn begin(
         bytes_total,
         track_code(track)
     ])?;
+    Ok(())
+}
+
+/// Supprime les résultats de `run`, mais garde sa ligne.
+pub(crate) fn clear(tx: &Transaction<'_>, run: RunId) -> rusqlite::Result<()> {
+    for table in RUN_TABLES {
+        tx.prepare_cached(&format!("DELETE FROM {table} WHERE run = ?1"))?
+            .execute([run])?;
+    }
     Ok(())
 }
 

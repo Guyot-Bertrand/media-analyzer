@@ -222,7 +222,8 @@ impl PesAssembler {
 
     /// Assembleur qui reprend au milieu d'un PES (relecture à partir d'un paquet de données) :
     /// le premier paquet est de l'ES, sans historique de compteur.
-    pub(crate) fn resuming(pid: u16) -> Self {
+    #[must_use]
+    pub fn resuming(pid: u16) -> Self {
         PesAssembler {
             phase: Phase::Data,
             ..PesAssembler::new(pid)
@@ -237,12 +238,7 @@ impl PesAssembler {
     /// `lost` : des octets manquent devant la jonction (segment perdu). Un trou n'est noté que
     /// dans ce cas, et si le 1er paquet à charge utile continue un PES (celui d'avant a donc pu
     /// perdre sa fin) : une jonction saine n'abîme pas l'image qui la précède.
-    pub(crate) fn junction(
-        &mut self,
-        pkt: &ScannedPacket<'_>,
-        lost: bool,
-        sink: &mut dyn MessageSink,
-    ) {
+    pub fn junction(&mut self, pkt: &ScannedPacket<'_>, lost: bool, sink: &mut dyn MessageSink) {
         self.last_cc = None;
         self.duplicate_seen = false;
         self.cut = lost && self.phase != Phase::Skip;
@@ -253,6 +249,17 @@ impl PesAssembler {
             self.header.clear();
         }
         self.phase = Phase::Skip;
+    }
+
+    /// `pkt` répète le paquet d'avant : [`PesAssembler::push`] l'ignorera.
+    #[must_use]
+    pub fn repeats(&self, pkt: &ScannedPacket<'_>) -> bool {
+        let h = &pkt.packet.header;
+        h.pid == self.pid
+            && h.afc & 1 != 0
+            && !h.tei
+            && self.last_cc == Some(h.cc)
+            && !self.duplicate_seen
     }
 
     /// Perte constatée que le prochain chunk portera : numéro du 1er paquet reçu après elle.

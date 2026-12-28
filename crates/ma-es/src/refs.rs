@@ -147,6 +147,17 @@ impl RefsWalker {
         self.state = State::default();
     }
 
+    /// Jeux de paramètres en Annexe B, reçus hors des entrées.
+    pub fn sets(&mut self, units_of: &[u8]) {
+        let codec = self.cx.codec();
+        for (_, u) in units(codec, units_of) {
+            let t = unit_type(codec, u[0]);
+            if param_kind(codec, t).is_some() && (codec != Codec::Hevc || layer(u) == 0) {
+                self.param(t, u);
+            }
+        }
+    }
+
     /// Images codées de l'entrée suivante `au` : une, ou deux pour une paire de champs ; aucune si elle ne
     /// contient que des images redondantes (H.264) ou une autre couche (HEVC). `Err` : ni elles
     /// ni les suivantes ne se jugent, jusqu'à une IDR (HEVC : ou une BLA) ou un nouveau départ.

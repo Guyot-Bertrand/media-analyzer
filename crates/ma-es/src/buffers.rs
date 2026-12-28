@@ -104,6 +104,14 @@ impl BufferWalker {
         self.stale |= !params.is_empty();
     }
 
+    /// Comme [`BufferWalker::params`], pour des jeux en Annexe B.
+    pub fn sets(&mut self, units_of: &[u8]) {
+        let codec = self.cx.codec();
+        for (_, u) in units(codec, units_of) {
+            self.set(unit_type(codec, u[0]), u);
+        }
+    }
+
     /// Entrée suivante ; `None` si l'image n'est pas interprétable (jeux absents ou illisibles, aucune
     /// tranche). Ses jeux de paramètres sont gardés dans tous les cas.
     pub fn next(&mut self, entry: &[u8]) -> Option<BufferEntry> {

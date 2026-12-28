@@ -293,6 +293,67 @@ fn last_checkpoint_before_an_instant() {
     assert_eq!(at(&s, next, 60 * second), None);
 }
 
+/// Résultats caducs : courbes, points de reprise, bilans et messages de cette analyse disparaissent, elle reste
+/// l'analyse courante, et finit. Ceux d'une autre piste restent.
+#[test]
+#[covers("BUF.PASS.01")]
+fn voided_run_has_no_results() {
+    let (_w, s) = store();
+    let fill = |track| {
+        let run = s
+            .begin_track_run(RunKind::Buffers, track, String::new(), 0)
+            .unwrap();
+        write(&s, run, track, 100, i64::from);
+        let batch = CurveBatch {
+            track,
+            checkpoints: vec![CurveCheckpoint {
+                t: AxisTime(0),
+                decode_idx: 0,
+                packet: 0,
+                state: vec![1],
+            }],
+            rules: vec![RuleResultRow {
+                rule: "buf-late".into(),
+                judged: true,
+                episodes: 1,
+            }],
+            ..CurveBatch::default()
+        };
+        s.put_curves(run, batch).unwrap();
+        let mut sink = s.message_sink_in(run);
+        sink.push_episode(
+            Message::new(&RULE.def, Severity::Warning, Family::Video, "timing"),
+            track,
+            0,
+            episode(0),
+        );
+        sink.flush().unwrap();
+        run
+    };
+    let (kept, gone) = (fill(1), fill(2));
+    s.void_run(gone).unwrap();
+    s.flush().unwrap();
+    let end = AxisTime(PICTURE * 100);
+    let results = |run, track| {
+        let points = s
+            .curve(run, track, CurveId::Margin, AxisTime(0), end, 10)
+            .unwrap();
+        (
+            points.is_empty(),
+            s.curve_checkpoint(run, track, end).unwrap().is_none(),
+            s.rule_results(run, track).unwrap().0.is_empty(),
+            s.episodes(run, track).unwrap().is_empty(),
+        )
+    };
+    assert_eq!(results(gone, 2), (true, true, true, true));
+    assert_eq!(results(kept, 1), (false, false, false, false));
+    let left = s
+        .messages(&MessageFilter::default(), PageFrom::Start, 10)
+        .unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(s.current_track_run(RunKind::Buffers, 2), Some(gone));
+}
+
 fn episode(first_idx: u32) -> Episode {
     Episode {
         rule: &RULE,
