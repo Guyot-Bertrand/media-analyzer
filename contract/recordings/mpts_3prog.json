@@ -13867,7 +13867,7 @@
             {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "buf-late", "why": "after_last_pcr"},
             {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "tim-margin-low", "why": "after_last_pcr"}
           ],
-          "verdict": "ok",
+          "verdict": "not_applicable",
           "video": 257
         }
       }
@@ -20663,7 +20663,7 @@
             {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "buf-late", "why": "after_last_pcr"},
             {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "tim-margin-low", "why": "after_last_pcr"}
           ],
-          "verdict": "ok",
+          "verdict": "not_applicable",
           "video": 258
         }
       }

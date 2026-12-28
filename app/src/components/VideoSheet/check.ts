@@ -14,6 +14,8 @@ export const WAIT_TEXTS = {
   conformance_off: { id: "sheet-wait-conformance-off", launch: true },
   no_rule: { id: "sheet-wait-no-rule", launch: false },
   index_incomplete: { id: "sheet-wait-index-incomplete", launch: false },
+  // Des buffers seulement ; le moteur ne le rend pas ici.
+  decode_mode: { id: "sheet-wait-unknown", launch: true },
 } as const satisfies Record<AnalysisWait, { id: string; launch: boolean }>;
 
 /** Réglages de conformité quand leur section est absente (`ConformanceSettings::default()` du moteur). */

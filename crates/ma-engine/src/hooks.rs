@@ -101,7 +101,7 @@ pub struct TestHooks {
     /// Appelé par l'analyse de timing chaque fois qu'elle consulte l'annulation : un crochet qui attend la
     /// tient en cours.
     pub timing_step: Option<TrackHook>,
-    /// De même pour la passe des buffers ; son travail avance quand même, seule sa fin attend.
+    /// De même pour la passe des buffers.
     pub buffers_step: Option<TrackHook>,
     /// Voir [`RebuildHook`].
     pub search_rebuild: Option<RebuildHook>,

@@ -571,12 +571,12 @@ fn harmless(u: &TimingUnjudged) -> bool {
     u.exempt || (u.edge && (u.partial || once))
 }
 
-/// Verdict de la vue. `done` : l'analyse de timing est finie ; `changed` : les buffers ont été jugés selon
-/// d'autres règles que celles du moment, dont certaines n'ont donc pas été jugées.
-fn concluded(verdict: Verdict, done: bool, changed: bool) -> Verdict {
+/// Verdict de la vue. `done` : l'analyse de timing est finie ; `judged` : la passe des buffers aussi, selon les
+/// règles du moment, ou aucune n'en est attendue.
+fn concluded(verdict: Verdict, done: bool, judged: bool) -> Verdict {
     match verdict {
         _ if !done => Verdict::Pending,
-        Verdict::Ok if changed => Verdict::NotApplicable,
+        Verdict::Ok if !judged => Verdict::NotApplicable,
         v => v,
     }
 }
@@ -653,7 +653,16 @@ pub(crate) fn view(
         let families = passed.launched.map(|l| l.families);
         let other = families.filter(|f| *f != options.families);
         let verdict = verdict(&results.episodes, &results.rules, &unjudged);
-        let verdict = concluded(verdict, now.done(), passed.done() && other.is_some());
+        let stale =
+            now.launched.is_some_and(|l| l.stale) || passed.launched.is_some_and(|l| l.stale);
+        // Les règles voulues de la passe ont-elles jugé ? Sans la famille « buffer », elle n'est pas attendue.
+        let asked = options.families.buffer;
+        let judged = if passed.done() {
+            other.is_none() && !stale
+        } else {
+            !asked
+        };
+        let verdict = concluded(verdict, now.done(), judged);
         let groups = groups(&results.rules, &mut results.episodes);
         Ok(TimingView {
             video,
@@ -689,8 +698,7 @@ pub(crate) fn view(
                 .and_then(|i| i.first_access)
                 .map(|a| a.0),
             no_access: results.timing.as_ref().is_some_and(|i| i.no_access),
-            stale: now.launched.is_some_and(|l| l.stale)
-                || passed.launched.is_some_and(|l| l.stale),
+            stale,
         })
     })
 }
@@ -1403,11 +1411,11 @@ mod tests {
     }
 
     #[test]
-    fn changed_rules_are_not_green() {
-        assert_eq!(concluded(Verdict::Ok, true, false), Verdict::Ok);
-        assert_eq!(concluded(Verdict::Ok, true, true), Verdict::NotApplicable);
-        assert_eq!(concluded(Verdict::Error, true, true), Verdict::Error);
-        assert_eq!(concluded(Verdict::Ok, false, false), Verdict::Pending);
+    fn green_needs_both_analyses() {
+        assert_eq!(concluded(Verdict::Ok, true, true), Verdict::Ok);
+        assert_eq!(concluded(Verdict::Ok, true, false), Verdict::NotApplicable);
+        assert_eq!(concluded(Verdict::Error, true, false), Verdict::Error);
+        assert_eq!(concluded(Verdict::Ok, false, true), Verdict::Pending);
     }
 
     /// Des milliers de défauts : la liste reste bornée, garde ceux des règles rares et le pire de chacune ; les

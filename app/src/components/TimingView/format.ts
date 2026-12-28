@@ -142,6 +142,7 @@ export const WAIT_TEXTS = {
   conformance_off: { id: "timing-wait-other", launch: true },
   no_rule: { id: "timing-wait-other", launch: true },
   index_incomplete: { id: "timing-wait-index-incomplete", launch: false },
+  decode_mode: { id: "timing-buffers-decode-mode", launch: true },
 } as const satisfies Record<AnalysisWait, { id: string; launch: boolean }>;
 
 export const waitText = (wait: AnalysisWait | null | undefined): { id: string; launch: boolean } =>

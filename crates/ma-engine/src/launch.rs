@@ -216,6 +216,9 @@ impl Core {
                 kinds: waiting,
             });
         }
+        drop(d);
+        // Après les passes que cette décision vient de lancer.
+        self.auto_buffers(session);
         true
     }
 
@@ -442,7 +445,7 @@ impl Core {
             }
         }
         let decided = self.decide(session);
-        // Après les passes que cette décision vient de lancer.
+        // Pas décidée : les buffers partent quand même s'ils n'ont pas à l'attendre.
         self.auto_buffers(session);
         if decided || self.decode_mode.is_none() {
             return;

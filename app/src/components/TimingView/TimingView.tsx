@@ -55,7 +55,7 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
 
   const { view, error, retry } = useTimingView(session, video, { opened: true });
   const analyses = useAnalyses(session);
-    const [width, setWidth] = useState(0);
+  const [width, setWidth] = useState(0);
   const duration = Math.max(1, view?.duration ?? 1);
   const started = view !== null && view.timing.type !== "off" && view.timing.type !== "waiting";
   const curves = useTimingCurves({

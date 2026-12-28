@@ -574,7 +574,7 @@ fn a_started_analysis_can_be_cancelled() {
     let kinds = vec![AnalysisKind::Timing];
     let job = t.start_analysis(s, kinds).expect("lancement").value.jobs[0];
     finished(&t, job);
-    assert_eq!(view(&t, s, video).verdict, Verdict::Ok);
+    assert_eq!(checked(&t, s, video).verdict, Verdict::Ok);
 }
 
 /// Fichier réécrit depuis son ouverture : l'analyse échoue, et la vue dit de le rouvrir.
@@ -666,13 +666,14 @@ fn threshold_change_updates_messages_without_reading() {
 fn sub_family_off_no_message() {
     let t = engine(|c| c.timing = false);
     let (s, video) = open(&t, &drifting());
-    let v = done(&t, s, video);
-    assert_eq!(said(&t, s), Vec::<String>::new());
+    let v = checked(&t, s, video);
+    let own = |id: &String| id.starts_with("tim-");
+    assert!(!said(&t, s).iter().any(own));
     assert_eq!((v.episodes.len(), v.verdict), (0, Verdict::Ok));
     assert!(curve(&v, CurveName::Margin).available);
     // Plus aucune règle : rien n'a été jugé, donc rien n'est conforme.
     configure(&t, |c| c.buffer = false);
-    let v = done(&t, s, video);
+    let v = checked(&t, s, video);
     assert!(!v.rules.timing && !v.rules.buffer);
     assert_eq!(v.verdict, Verdict::NotApplicable);
 }
@@ -751,7 +752,7 @@ fn series_window_and_stats() {
 fn break_yields_null() {
     let t = engine(|_| {});
     let (s, video) = open(&t, &two_bases());
-    let v = done(&t, s, video);
+    let v = checked(&t, s, video);
     let [cut] = &v.breaks[..] else {
         panic!("{:?}", v.breaks);
     };
@@ -953,7 +954,7 @@ fn only_normal_edges_leave_the_green() {
         mux(aus)
     };
     let (s, video) = open(&t, &clean().build().0);
-    let v = done(&t, s, video);
+    let v = checked(&t, s, video);
     assert_eq!((v.verdict, v.episodes_total), (Verdict::Ok, 0), "{v:#?}");
     let mut all = v.unjudged.iter();
     assert!(all.all(|u| u.edge && u.count > 0), "{v:?}");
@@ -961,7 +962,7 @@ fn only_normal_edges_leave_the_green() {
     assert!(v.unjudged.iter().any(early), "{:?}", v.unjudged);
 
     let (s, video) = open(&t, &clean().drop_packets(900..930).build().0);
-    let v = done(&t, s, video);
+    let v = checked(&t, s, video);
     assert_eq!(v.verdict, Verdict::NotApplicable, "{:?}", v.episodes);
     assert!(v.breaks.iter().any(|b| b.cause == BreakCauseName::Loss));
     let lost = v.unjudged.iter().find(|u| u.why == TimingReason::Loss);
@@ -978,7 +979,7 @@ fn trick_mode_is_not_applicable() {
         au.stamps = au.stamps.with(StampFlags::TRICK);
     }
     let (s, video) = open(&t, &mux(aus).build().0);
-    let v = done(&t, s, video);
+    let v = checked(&t, s, video);
     for rule in ["buf-late", "tim-margin-low"] {
         let u = v.unjudged.iter().find(|u| u.rule == rule && u.exempt);
         let u = u.unwrap_or_else(|| panic!("{rule} {:?}", v.unjudged));
@@ -999,7 +1000,7 @@ fn low_delay_is_not_applicable() {
             au.bytes = picture_in(i % 100, low_delay);
         }
         let (s, video) = open(&t, &mux(aus).build().0);
-        let v = done(&t, s, video);
+        let v = checked(&t, s, video);
         assert_eq!(v.verdict, Verdict::Ok, "{:?}", v.unjudged);
         for rule in ["buf-late", "tim-margin-low"] {
             let u = v.unjudged.iter().find(|u| u.rule == rule && u.exempt);
@@ -1021,7 +1022,7 @@ fn a_late_access_point_prevents_the_green() {
             au.bytes = picture(if i < n { 1 + i } else { (i - n) % 100 });
         }
         let (s, video) = open(&t, &mux(aus).build().0);
-        let v = done(&t, s, video);
+        let v = checked(&t, s, video);
         assert_eq!(
             (v.verdict, v.episodes_total),
             (verdict, 0),
@@ -1042,7 +1043,8 @@ fn a_late_access_point_prevents_the_green() {
 #[test]
 fn a_stream_without_access_point_says_so() {
     for none in [false, true] {
-        let t = engine(|_| {});
+        // Les numéros d'images de ce flux sautent, ce que le DPB ne juge pas : timing seul.
+        let t = engine(|c| c.buffer = false);
         let mut aus = plain(600, at_25);
         for (i, au) in (0..).zip(&mut aus) {
             au.bytes = picture(if none { 1 + i % 99 } else { i % 100 });
@@ -1320,14 +1322,26 @@ fn switch_video_mid_pass() {
 #[covers("BUF.PASS.01")]
 #[test]
 fn partial_series_has_complete_to() {
-    let t = engine(|_| {});
-    let (s, video) = open(&t, &mux(plain(30_000, at_25)).build().0);
+    let gate = Arc::new(Gate::default());
+    let hold = Arc::clone(&gate);
+    let t = engine_with_hooks(TestHooks {
+        decode_mode: Some(Arc::new(|| DecodeModeName::Software)),
+        buffers_step: Some(Arc::new(move || hold.wait())),
+        ..TestHooks::default()
+    });
+    let (s, video) = open(&t, &mux(plain(9_000, at_25)).build().0);
     done(&t, s, video);
     opened(&t, s, video);
-    let going = until(&t, s, video, |v| {
-        assert_ne!(v.buffers, PassState::Done, "trop rapide");
-        v.curves.iter().any(|c| c.id == CurveName::Eb)
-    });
+    // Tenue dès que des points sont écrits.
+    let store = Arc::clone(t.test_media(s).expect("média").store());
+    let going = loop {
+        gate.step();
+        store.flush().expect("base");
+        let v = view(&t, s, video);
+        if v.curves.iter().any(|c| c.id == CurveName::Eb) {
+            break v;
+        }
+    };
     assert!(matches!(going.buffers, PassState::Running { .. }));
     let eb = curve(&going, CurveName::Eb);
     assert_eq!((eb.available, eb.max, eb.reason), (true, None, None));
@@ -1341,6 +1355,7 @@ fn partial_series_has_complete_to() {
     let t0 = Instant::now();
     let job = passes(&t, s)[0].job;
     t.cancel_job(s, job).expect("annulation");
+    gate.allow(u64::MAX);
     assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Cancelled);
     assert!(
         t0.elapsed() < Duration::from_millis(500),
@@ -1581,23 +1596,242 @@ fn short_window_is_exact() {
     );
 }
 
-/// Sous-famille coupée puis rétablie : la passe est refaite, sans message la première fois.
+/// Une règle changée ne relit jamais le fichier : la vue dit selon quelles règles la passe a jugé, sans vert, et
+/// une demande la refait. Les règles d'avant rétablies, son résultat vaut à nouveau.
 #[covers("BUF.PASS.01")]
 #[test]
-fn families_apply_to_buffers() {
-    let t = engine(|c| c.buffer = false);
-    let (s, video) = open(&t, &drifting());
-    let v = checked(&t, s, video);
-    assert!(curve(&v, CurveName::Eb).available);
-    assert!(!said(&t, s).iter().any(|id| id.starts_with("buf-")));
-    configure(&t, |c| c.buffer = true);
-    let v = until(&t, s, video, |v| {
-        v.rules.buffer && v.timing == PassState::Done && v.buffers == PassState::Done
+fn changed_rules_never_rerun_the_pass() {
+    for launch in [BuffersLaunch::OnOpen, BuffersLaunch::AfterIndex] {
+        let t = engine(|c| (c.buffer, c.buffers) = (false, launch));
+        let (s, video) = open(&t, &mux(plain(500, at_25)).build().0);
+        let v = checked(&t, s, video);
+        assert!(curve(&v, CurveName::Eb).available);
+        assert!(!said(&t, s).iter().any(|id| id.starts_with("buf-")));
+        assert_eq!(v.verdict, Verdict::Ok, "{:?}", v.unjudged);
+
+        configure(&t, |c| c.buffer = true);
+        done(&t, s, video);
+        let v = opened(&t, s, video);
+        assert_eq!((v.buffers, passes(&t, s).len()), (PassState::Done, 1));
+        let old = BuffersRulesView {
+            timing: true,
+            buffer: false,
+        };
+        assert_eq!(v.buffers_rules, Some(old));
+        assert_eq!(v.verdict, Verdict::NotApplicable);
+
+        configure(&t, |c| c.buffer = false);
+        let v = done(&t, s, video);
+        assert_eq!((v.buffers_rules, v.verdict), (None, Verdict::Ok));
+        assert_eq!(passes(&t, s).len(), 1);
+
+        configure(&t, |c| c.buffer = true);
+        done(&t, s, video);
+        finished(&t, start_buffers(&t, s));
+        let v = view(&t, s, video);
+        assert_eq!((v.buffers_rules, v.verdict), (None, Verdict::Ok));
+        assert!(said(&t, s).contains(&"buf-no-hrd".to_owned()));
+        let hinted = report(&t, s)
+            .into_iter()
+            .find(|r| r.description.id == "buf-no-hrd");
+        assert_eq!(hinted.unwrap().hint.as_deref(), Some("buf-no-hrd-hint"));
+    }
+}
+
+/// Règles de buffer actives : « conforme » seulement une fois qu'elles ont jugé.
+#[covers("BUF.PASS.01")]
+#[test]
+fn green_needs_the_buffer_pass() {
+    let gate = Arc::new(Gate::default());
+    let hold = Arc::clone(&gate);
+    let t = engine_with_hooks(TestHooks {
+        decode_mode: Some(Arc::new(|| DecodeModeName::Software)),
+        buffers_step: Some(Arc::new(move || hold.wait())),
+        ..TestHooks::default()
     });
-    assert_eq!((v.buffers_rules, passes(&t, s).len()), (None, 2));
-    assert!(said(&t, s).contains(&"buf-no-hrd".to_owned()));
-    let hinted = report(&t, s)
-        .into_iter()
-        .find(|r| r.description.id == "buf-no-hrd");
-    assert_eq!(hinted.unwrap().hint.as_deref(), Some("buf-no-hrd-hint"));
+    let (s, video) = open(&t, &mux(plain(500, at_25)).build().0);
+    let v = done(&t, s, video);
+    let verdict = |v: &TimingView| (v.verdict, v.episodes_total);
+    assert_eq!(v.buffers, PassState::Off);
+    assert_eq!(verdict(&v), (Verdict::NotApplicable, 0));
+    opened(&t, s, video);
+    gate.step();
+    let v = until(&t, s, video, |v| {
+        matches!(v.buffers, PassState::Running { .. })
+    });
+    assert_eq!(verdict(&v), (Verdict::NotApplicable, 0));
+    t.cancel_job(s, passes(&t, s)[0].job).expect("annulation");
+    gate.allow(u64::MAX);
+    let v = until(&t, s, video, cancelled);
+    assert_eq!(verdict(&v), (Verdict::NotApplicable, 0));
+    finished(&t, start_buffers(&t, s));
+    assert_eq!(verdict(&view(&t, s, video)), (Verdict::Ok, 0));
+}
+
+/// Tant que le mode de décodage est inconnu, l'analyse du transport ne sait pas si elle part : les buffers
+/// l'attendent et le disent, puis passent après elle. Une demande n'attend pas.
+#[covers("BUF.PASS.01")]
+#[test]
+fn never_ahead_of_the_transport_analysis() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for (launch, ask_for_it) in [
+        (BuffersLaunch::AfterIndex, false),
+        (BuffersLaunch::OnOpen, false),
+        (BuffersLaunch::OnOpen, true),
+    ] {
+        let known = Arc::new(AtomicBool::new(false));
+        let mode = Arc::clone(&known);
+        let t = engine_with_hooks(TestHooks {
+            decode_mode: Some(Arc::new(move || {
+                if mode.load(Ordering::Acquire) {
+                    DecodeModeName::Hardware
+                } else {
+                    DecodeModeName::Unknown
+                }
+            })),
+            ..TestHooks::default()
+        });
+        configure(&t, |c| c.buffers = launch);
+        let (s, video) = open(&t, &drifting());
+        done(&t, s, video);
+        let v = opened(&t, s, video);
+        assert_eq!(passes(&t, s), [], "{launch:?}");
+        assert_eq!(v.buffers, PassState::Waiting);
+        assert_eq!(v.buffers_wait, Some(AnalysisWait::DecodeMode));
+        let a = status(&t, s, AnalysisKind::Buffers);
+        let after = launch == BuffersLaunch::AfterIndex;
+        assert_eq!(a.auto, (!after).then_some(false));
+        if ask_for_it {
+            finished(&t, start_buffers(&t, s));
+            let v = view(&t, s, video);
+            assert_eq!((v.buffers, v.buffers_wait), (PassState::Done, None));
+            continue;
+        }
+        known.store(true, Ordering::Release);
+        let v = until(&t, s, video, |v| v.buffers == PassState::Done);
+        assert_eq!(v.buffers_wait, None);
+        let transport = jobs_of(&t, s, JobKind::Transport)[0].job;
+        let [pass] = &passes(&t, s)[..] else {
+            panic!("une seule passe");
+        };
+        assert!(pass.job > transport, "{launch:?}");
+    }
+}
+
+/// Un défaut de buffer va jusqu'à la vue : épisode, groupe, verdict.
+#[covers("BUF.PASS.01")]
+#[test]
+fn a_buffer_fault_reaches_the_view() {
+    let t = engine(|_| {});
+    let (s, video) = open_path(&t, &corpus_file("mpeg2_576i_closed"));
+    let v = done(&t, s, video);
+    assert_eq!((v.episodes_total, v.verdict), (0, Verdict::NotApplicable));
+    let v = checked(&t, s, video);
+    assert_eq!(v.verdict, Verdict::Error);
+    let e = v.episodes.iter().find(|e| e.id == "buf-mb-overflow");
+    let e = e.expect("épisode");
+    assert_eq!(
+        (e.severity, &*e.hint),
+        (Severity::Error, "buf-mb-overflow-hint")
+    );
+    assert!(e.message.is_some() && e.count > 0);
+    let groups = v.groups.as_deref().expect("groupes");
+    let of = groups.iter().find(|g| g.id == e.id).expect("groupe");
+    assert_eq!(of.severity, Severity::Error);
+    assert!(of.episodes >= 1 && u64::from(of.listed) == of.episodes);
+    assert!(v.episodes_total >= of.episodes);
+}
+
+/// Fichier réécrit après l'analyse de timing : la passe échoue, et la vue dit de le rouvrir.
+#[covers("BUF.PASS.01")]
+#[test]
+fn a_file_rewritten_before_the_pass_is_stale() {
+    let t = engine(|_| {});
+    let (s, video) = open(&t, &mux(plain(500, at_25)).build().0);
+    done(&t, s, video);
+    std::fs::write(t.files.path().join("t.ts"), two_bases()).expect("fichier");
+    opened(&t, s, video);
+    let v = until(&t, s, video, |v| {
+        matches!(v.buffers, PassState::Failed { .. })
+    });
+    assert_eq!((v.timing, v.stale), (PassState::Done, true));
+    assert_eq!(v.verdict, Verdict::NotApplicable);
+}
+
+/// Un flux dont seul un contrôle de buffer ne peut rien dire (niveau inconnu) : pas de vert, et la raison.
+#[covers("BUF.EST.01")]
+#[test]
+fn one_unjudged_buffer_rule_prevents_the_green() {
+    let mut aus = plain(500, at_25);
+    for au in &mut aus {
+        let sps = [0x67, 0x4D, 0x00, 0x28];
+        if let Some(at) = au.bytes.windows(4).position(|w| w == sps) {
+            au.bytes[at + 3] = 7;
+        }
+    }
+    let t = engine(|_| {});
+    let (s, video) = open(&t, &mux(aus).build().0);
+    let v = checked(&t, s, video);
+    let blocking: Vec<_> = (v.unjudged.iter())
+        .filter(|u| !u.exempt && !u.edge)
+        .collect();
+    assert_ne!(blocking.len(), 0);
+    for u in blocking {
+        assert!(u.rule.starts_with("buf-"), "{u:?}");
+        assert_eq!(u.why, TimingReason::UnknownLevel, "{u:?}");
+    }
+    assert_eq!((v.verdict, v.episodes_total), (Verdict::NotApplicable, 0));
+}
+
+/// Arrêtée par l'utilisateur, puis une autre vidéo choisie avant que son travail ait rendu : elle ne repart pas
+/// au retour.
+#[covers("BUF.PASS.01")]
+#[test]
+fn a_stopped_pass_stays_stopped_after_a_switch() {
+    let gate = Arc::new(Gate::default());
+    let hold = Arc::clone(&gate);
+    let t = engine_with_hooks(TestHooks {
+        decode_mode: Some(Arc::new(|| DecodeModeName::Software)),
+        buffers_step: Some(Arc::new(move || hold.wait())),
+        ..TestHooks::default()
+    });
+    let (s, first) = open_path(&t, &corpus_file("ts_two_videos"));
+    done(&t, s, first);
+    opened(&t, s, first);
+    gate.step();
+    t.cancel_job(s, passes(&t, s)[0].job).expect("annulation");
+    let videos = t.session().file.expect("fichier").videos;
+    let second = videos.iter().find(|v| v.video != first).expect("2e").video;
+    t.select_video(s, second).expect("choix");
+    t.select_video(s, first).expect("choix");
+    gate.allow(u64::MAX);
+    until(&t, s, first, cancelled);
+    assert!(cancelled(&opened(&t, s, first)), "relancée sans demande");
+    assert_eq!(passes(&t, s).len(), 1);
+}
+
+/// Points exacts illisibles (fichier réécrit depuis) : les tranches de la base les remplacent, et les autres
+/// courbes ne sont pas perdues.
+#[covers("BUF.CURVE.01")]
+#[test]
+fn an_unreadable_window_falls_back_to_slices() {
+    let t = engine(|_| {});
+    let (s, video) = open(&t, &mux(plain(500, at_25)).build().0);
+    checked(&t, s, video);
+    let near = query(
+        &[CurveName::Margin, CurveName::Eb],
+        5_000 * MS,
+        5_500 * MS,
+        100,
+    );
+    let before = ask(&t, s, near.clone()).expect("séries");
+    assert!(before.series[1].exact);
+    std::fs::write(t.files.path().join("t.ts"), two_bases()).expect("fichier");
+    let after = ask(&t, s, near).expect("séries");
+    assert_eq!(after.series[0], before.series[0]);
+    assert!(!after.series[1].exact && !after.series[1].points.is_empty());
+    assert_eq!(after.pictures, None);
+    let r = t.timing_picture(s, video, 130, true).expect("image");
+    let p = value(&t, s, r, JobResult::into_timing_picture).expect("image");
+    assert!(p.margin.is_some() && p.eb_delay.is_none());
 }

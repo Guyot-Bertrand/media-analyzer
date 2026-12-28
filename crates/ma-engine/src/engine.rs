@@ -2847,10 +2847,11 @@ impl Engine {
     /// # Errors
     /// `SessionClosed`, `NoSession`, `UnknownJob` (tâche inconnue ou d'une autre session).
     pub fn cancel_job(&self, session: SessionId, job: JobId) -> Result<(), ApiError> {
-        self.open_session(session)?;
+        let s = self.open_session(session)?;
         if self.core.sched.job_session(job) != Some(session) {
             return Err(ApiError::UnknownJob { job });
         }
+        Core::buffers_stopped(&mut s.lock(), job);
         self.core.sched.cancel(job)
     }
 
@@ -2932,7 +2933,8 @@ impl Engine {
         if let Some(session) = &current {
             self.core.tr_settings_changed(session);
             self.core.timing_settings_changed(session);
-            self.core.buffers_settings_changed(session);
+            // Le réglage de lancement peut demander la passe ; une règle changée, jamais.
+            self.core.auto_buffers(session);
             self.core.language_changed(session);
             // Sourdine du rapport : vaut tout de suite pour la base de la session ouverte.
             if let Some(media) = session.media() {
@@ -3715,7 +3717,7 @@ impl Engine {
                     let auto = match kind {
                         AnalysisKind::Syntax => d.syntax_auto,
                         AnalysisKind::Timing => d.timing_auto,
-                        AnalysisKind::Buffers => d.index_done.then_some(buffers),
+                        AnalysisKind::Buffers => self.core.buffers_decision(&d, buffers),
                         _ => d.auto,
                     };
                     let available = available.contains(&kind);

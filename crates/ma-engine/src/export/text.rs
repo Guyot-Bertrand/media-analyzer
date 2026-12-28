@@ -150,6 +150,7 @@ fn off(wait: Option<AnalysisWait>) -> &'static str {
         Some(AnalysisWait::ConformanceOff) => "conformance_off",
         Some(AnalysisWait::NoRule) => "no_rule",
         Some(AnalysisWait::IndexIncomplete) => "index_incomplete",
+        Some(AnalysisWait::DecodeMode) => "decode_mode",
         None => "off",
     }
 }

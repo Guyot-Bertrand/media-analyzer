@@ -630,6 +630,11 @@ describe("states", () => {
     const index = show(engine({ ...none, buffers: { type: "waiting" }, buffers_wait: null, buffers_behind: "index" }));
     await waitFor(() => expect(panel("buffer")).toHaveTextContent("démarre après l'indexation"));
     index.unmount();
+    // Le mode de décodage peut tarder : une demande n'attend pas.
+    const mode = show(engine({ ...none, buffers: { type: "waiting" }, buffers_wait: "decode_mode" }));
+    await screen.findByTestId("timing-launch-buffers");
+    expect(panel("buffer")).toHaveTextContent("attend la première image décodée");
+    mode.unmount();
     show(engine({ ...none, buffers_wait: "remote_media" }));
     await screen.findByTestId("timing-launch-buffers");
     expect(panel("buffer")).toHaveTextContent("peut la télécharger");
@@ -653,8 +658,16 @@ describe("states", () => {
   test("rules changed since the buffer pass are said, with the way to apply them", async () => {
     show(engine({ ...none, verdict: "not_applicable", buffers: { type: "done" }, buffers_rules: { timing: true, buffer: false } }));
     await screen.findByTestId("timing-launch-buffers");
+    expect(plain(panel("defects").textContent)).not.toContain("rien n'a pu être jugé");
     expect(panel("buffer")).toHaveTextContent("Les règles ont changé");
     expect(panel("defects").querySelector('.led[data-state="ok"]')).toBeNull();
+  });
+
+  test("buffers left unchecked never read as nothing judged", async () => {
+    covers("UI.TIMING.06");
+    show(engine({ ...none, verdict: "not_applicable", buffers: { type: "off" } }));
+    await waitFor(() => expect(plain(panel("defects").textContent)).toContain("Aucun défaut de timing. Buffers non contrôlés."));
+    expect(plain(panel("defects").textContent)).not.toContain("rien n'a pu être jugé");
   });
 
   test("an unknown number of pictures is never written as zero", async () => {

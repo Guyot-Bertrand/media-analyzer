@@ -22,11 +22,13 @@ export function BufferPanel({ view, analyses }: { view: TimingView; analyses: An
   // La passe de cette vidéo, jamais celle d'une autre.
   const mine = analyses?.buffers?.find((x) => x.video === view.video)?.job;
   const job = mine === undefined ? null : (jobs[mine] ?? null);
+  /** Pas encore demandée au moteur : il attend le mode de décodage. */
+  const undecided = pass.type === "waiting" && view.buffers_wait === "decode_mode";
   const changed = pass.type === "done" && view.buffers_rules != null;
   const [why, led] = ((): [string, LedState] => {
     switch (pass.type) {
       case "waiting":
-        return [behindText(view.buffers_behind, t), "run"];
+        return [undecided ? t(wait.id) : behindText(view.buffers_behind, t), "run"];
       case "running":
         return [t("timing-buffers-running", { percent: pass.percent }), "run"];
       case "cancelled":
@@ -44,7 +46,7 @@ export function BufferPanel({ view, analyses }: { view: TimingView; analyses: An
         return [t(view.buffers_wait === "index_incomplete" ? wait.id : "timing-buffers-off"), "off"];
     }
   })();
-  const launch = available === true && !view.stale && (pass.type === "off" ? wait.launch : pass.type === "cancelled" || pass.type === "failed" || changed);
+  const launch = available === true && !view.stale && (pass.type === "off" ? wait.launch : pass.type === "cancelled" || pass.type === "failed" || undecided || changed);
   const running = job !== null && (job.state === "pending" || job.state === "running") ? job.job : null;
   return (
     <div className="tm-card" data-testid="timing-buffers" data-pass={pass.type}>
@@ -59,7 +61,7 @@ export function BufferPanel({ view, analyses }: { view: TimingView; analyses: An
         )}
         <span>{why}</span>
         {(pass.type === "waiting" || pass.type === "running") && running !== null && <Stop key={running} job={running} tip={t("timing-buffers-stop-tip")} testId="timing-stop-buffers" />}
-        {launch && <Launch kind="buffers" label={t(pass.type === "off" ? "timing-buffers-launch" : "timing-buffers-relaunch")} tip={t("timing-buffers-launch-tip")} testId="timing-launch-buffers" />}
+        {launch && <Launch kind="buffers" label={t(pass.type === "off" || undecided ? "timing-buffers-launch" : "timing-buffers-relaunch")} tip={t("timing-buffers-launch-tip")} testId="timing-launch-buffers" />}
       </div>
     </div>
   );

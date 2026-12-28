@@ -455,7 +455,8 @@ pub enum BuffersLaunch {
 }
 
 /// Réglages de l'analyse de timing (M8f). Un changement du seuil ou d'une sous-famille refait aussitôt
-/// l'analyse, sans relire le fichier.
+/// l'analyse de timing, sans relire le fichier. La passe des buffers, qui le relirait, ne se refait que sur
+/// demande : `TimingView::buffers_rules` dit d'ici là selon quelles règles elle a jugé.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 pub struct TimingSettings {

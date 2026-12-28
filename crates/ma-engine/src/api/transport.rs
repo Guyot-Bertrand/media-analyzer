@@ -93,6 +93,9 @@ pub enum AnalysisWait {
     /// Ajout v1 (M8e) : l'indexation s'est arrêtée avant la fin ; aucun contrôle ne peut partir. Rendu par
     /// la fiche et par la vue de timing (`TimingView::timing_wait`).
     IndexIncomplete,
+    /// Ajout v1 (M8f) : la première image n'est pas décodée. Son mode de décodage dit si l'analyse du transport
+    /// part seule, et celle-ci passe avant les buffers. Rendu par la vue de timing (`TimingView::buffers_wait`).
+    DecodeMode,
 }
 
 /// État de chaque genre d'analyse (`Engine::analyses`), dans l'ordre `Tr101290`, `Bitrate`, `Syntax`,

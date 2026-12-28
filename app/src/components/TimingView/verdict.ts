@@ -42,7 +42,9 @@ export function summary(view: TimingView, l: UiLocale, t: Translate): { led: Led
   ];
   const found = ((): string => {
     if (gaps !== null) return t("timing-none-but", { gaps });
-    if (view.verdict !== "ok") return t("timing-none-judged");
+    // Sans la passe des buffers, le moteur ne conclut pas : cela ne veut pas dire que rien n'a été jugé.
+    const buffersMissing = view.buffers.type !== "done" || view.buffers_rules != null || view.stale;
+    if (view.verdict !== "ok" && !buffersMissing) return t("timing-none-judged");
     return t(rest.length > 0 || view.stale ? "timing-none" : "timing-none-all");
   })();
   return { led, text: [found, ...rest].join(" "), notes };

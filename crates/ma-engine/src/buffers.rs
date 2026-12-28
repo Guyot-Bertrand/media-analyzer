@@ -7,13 +7,15 @@
 //!   sans demande (`start_analysis`).
 //! - **Une par vidéo** : finie, arrêtée ou en échec, elle ne repart que sur demande. Choisir une autre vidéo
 //!   arrête la sienne, dont la courbe reste ; elle repart quand l'onglet revient sur cette vidéo.
-//! - **Règles** : un changement de sous-famille la refait, sauf sur un média distant : la vue dit alors que ses
-//!   règles ne sont plus celles des réglages.
+//! - **Règles** : un changement de sous-famille ne la refait pas, car elle relirait le fichier sans demande : la
+//!   vue dit que ses règles ne sont plus celles des réglages, et n'est pas verte.
+//! - **Ordre** : jamais avant l'analyse du transport. Tant que celle-ci attend le mode de décodage, la passe
+//!   attend aussi (`AnalysisWait::DecodeMode`) ; une demande n'attend pas.
 
 use std::cmp::Reverse;
 use std::sync::Arc;
 
-use ma_core::{AuReadError, AxisTime};
+use ma_core::AxisTime;
 use ma_open::{BmffMedia, Families, FineCurves, MAX_FINE, MediaFile};
 use ma_store::{CurveId, CurveInfoRow, CurveSegmentRow, Store, curve_points_end};
 
@@ -44,6 +46,8 @@ pub(crate) struct Launched {
     pub stale: bool,
     /// Arrêtée par le choix d'une autre vidéo, pas par l'utilisateur.
     switched: bool,
+    /// Arrêtée par l'utilisateur.
+    stopped: bool,
 }
 
 /// Où en est la passe d'une vidéo.
@@ -135,6 +139,7 @@ impl Core {
             families,
             stale: false,
             switched: false,
+            stopped: false,
         };
         d.buffers.insert(video, launched);
         Ok(job)
@@ -153,8 +158,18 @@ impl Core {
         }
     }
 
-    /// Lance la passe de la vidéo choisie si l'indexation est finie et que le réglage, ou l'onglet ouvert entre
-    /// temps, le demande.
+    /// La même décision, une fois que l'ordre des analyses la permet ; `None` : pas encore.
+    pub(crate) fn buffers_decision(
+        &self,
+        d: &Data,
+        start: Result<(), AnalysisWait>,
+    ) -> Option<Result<(), AnalysisWait>> {
+        let early = start.is_ok() && self.transport_undecided(d);
+        (d.index_done && !early).then_some(start)
+    }
+
+    /// Lance la passe de la vidéo choisie si le réglage, ou l'onglet ouvert entre-temps, le demande, une fois
+    /// l'indexation finie et le sort de l'analyse du transport décidé.
     pub(crate) fn auto_buffers(&self, session: &Arc<Session>) {
         let Some(media) = session.media() else {
             return;
@@ -163,7 +178,10 @@ impl Core {
         let mut d = session.lock();
         let opened = d.video.is_some() && d.buffers_opened == d.video;
         let wanted = start.is_ok() || opened && start != Err(AnalysisWait::RemoteMedia);
-        if let Some(video) = d.video.filter(|_| d.index_done && wanted) {
+        if let Some(video) = d
+            .video
+            .filter(|_| d.index_done && wanted && !self.transport_undecided(&d))
+        {
             self.first_buffers(session, &mut d, &media, video);
         }
     }
@@ -182,10 +200,10 @@ impl Core {
         if d.video != Some(video) {
             return;
         }
-        if d.index_done {
+        if d.index_done && !self.transport_undecided(&d) {
             self.first_buffers(session, &mut d, media, video);
         } else {
-            // Elle passera après les analyses que la fin de l'indexation lance.
+            // Elle passera après les analyses que la fin de l'indexation, puis le mode de décodage, lancent.
             d.buffers_opened = Some(video);
         }
     }
@@ -211,11 +229,19 @@ impl Core {
         )
     }
 
+    /// L'utilisateur arrête la tâche `job` : si c'est une passe des buffers, elle ne repartira pas seule.
+    pub(crate) fn buffers_stopped(d: &mut Data, job: JobId) {
+        for l in d.buffers.values_mut().filter(|l| l.r.job == job) {
+            (l.stopped, l.switched) = (true, false);
+        }
+    }
+
     /// `video` est choisie : la passe d'une autre s'arrête.
     pub(crate) fn leave_buffers(&self, d: &mut Data, video: u32) {
         d.buffers_opened = d.buffers_opened.filter(|v| *v == video);
         for (_, l) in d.buffers.iter_mut().filter(|(v, _)| **v != video) {
-            if self.unfinished(l) {
+            // Son travail est fini dès que son état l'est, un peu avant sa tâche.
+            if self.unfinished(l) && l.r.state == RunState::Running && !l.stopped {
                 l.switched = true;
                 // Finie entre-temps : rien à arrêter.
                 let _ = self.sched.cancel(l.r.job);
@@ -223,32 +249,10 @@ impl Core {
         }
     }
 
-    /// Réglages peut-être changés : refait les passes dont les sous-familles ne sont plus celles du moment, et
-    /// lance celle que le nouveau réglage demande.
-    pub(crate) fn buffers_settings_changed(&self, session: &Arc<Session>) {
-        let Some(media) = session.media() else {
-            return;
-        };
-        if !downloaded(media.as_ref()) {
-            let families = settings::timing(&self.settings.get()).families;
-            let mut d = session.lock();
-            let chosen = d.video;
-            let mut again = false;
-            for (&video, l) in d.buffers.iter_mut().filter(|(_, l)| l.families != families) {
-                let kept = l.r.state == RunState::Complete;
-                if chosen == Some(video) {
-                    again = kept || self.unfinished(l);
-                } else {
-                    // Refaite au retour sur cette vidéo.
-                    l.switched |= kept;
-                }
-            }
-            if let Some(video) = chosen.filter(|_| again) {
-                // Session fermée ou index arrêté entre-temps : rien à refaire.
-                let _ = self.submit_buffers(session, &mut d, &media, video);
-            }
-        }
-        self.auto_buffers(session);
+    /// L'analyse du transport attend le mode de décodage pour savoir si elle part : la passe attend avec elle, pour
+    /// ne pas lui passer devant.
+    fn transport_undecided(&self, d: &Data) -> bool {
+        d.auto.is_none() && self.settings.get().analysis.launch != LaunchPolicy::OnDemand
     }
 
     /// État de la passe de `video` (mémoire seulement).
@@ -273,10 +277,15 @@ impl Core {
                     of(PassState::Off, Some(AnalysisWait::RemoteMedia), None)
                 }
                 Err(wait) if !opened => of(PassState::Off, Some(wait), None),
-                // Elle partira à la fin de l'indexation.
+                // Elle partira à la fin de l'indexation, ou une fois le mode de décodage connu.
                 _ if d.video == Some(video) => {
                     let behind = (!d.index_done).then_some(JobKind::Index);
-                    of(PassState::Waiting, None, behind)
+                    let mode = d.index_done && self.transport_undecided(&d);
+                    of(
+                        PassState::Waiting,
+                        mode.then_some(AnalysisWait::DecodeMode),
+                        behind,
+                    )
                 }
                 _ => of(PassState::Off, Some(AnalysisWait::OnDemand), None),
             };
@@ -531,8 +540,8 @@ pub(crate) fn series(
     Ok(())
 }
 
-/// Points exacts autour de `window`, aussi loin de chaque côté que la borne le permet ; `None` : la passe a été
-/// remplacée entre-temps.
+/// Points exacts autour de `window`, aussi loin de chaque côté que la borne le permet ; `None` : le média ne se
+/// relit plus, ou la passe a été remplacée entre-temps.
 fn exact_window(
     media: &dyn MediaFile,
     of: (u32, u32),
@@ -555,9 +564,9 @@ fn fine(
     };
     match ba.fine(run, video, AxisTime(from), AxisTime(to), cancel) {
         Ok(f) => Ok(Some(f)),
-        Err(AuReadError::Discarded) if !cancel() => Ok(None),
         Err(_) if cancel() => Err(ApiError::Cancelled),
-        Err(e) => Err(convert::au_read_error(&e)),
+        // Relecture impossible (fichier réécrit, secteur illisible) : les tranches de la base restent.
+        Err(_) => Ok(None),
     }
 }
 

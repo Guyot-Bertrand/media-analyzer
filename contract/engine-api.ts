@@ -1852,7 +1852,9 @@ size: number,
 at?: number,
 /**
  * Temps passé dans EB, de l'entrée de son premier octet à son retrait, d'après la passe des buffers ;
- * `None` : pas demandé (`TimingPictureRequest::eb_delay`), passe pas finie, ou pas d'EB.
+ * `None` : pas demandé (`TimingPictureRequest::eb_delay`), passe pas finie, pas d'EB,
+ * `at` inconnu (famille `timing` coupée, DTS qui recule), séjour plus long que ce qui se relit, ou média
+ * illisible.
  */
 eb_delay: number | null, };
 
@@ -1871,6 +1873,7 @@ cpb?: CpbTest | null,
 /**
  * Fenêtre d'une seconde au plus : points exacts de la simulation, à relier par des droites. Un retrait en
  * donne deux au même instant : avant, puis après. Un point peut dépasser de chaque côté de la fenêtre.
+ * Faux aussi pour une fenêtre courte que le média ne permet plus de relire (fichier réécrit) : tranches.
  */
 exact?: boolean, };
 
@@ -2018,9 +2021,11 @@ duration: number, breaks: Array<BreakView>, curves: Array<CurveInfo>,
  */
 episodes: Array<EpisodeView>, episodes_total: number,
 /**
- * Ensemble des règles des analyses finies (`buffers` ne compte que si elle est `done`) : `error` ou `warning`, le pire défaut ; `ok`, tout ce qui se juge l'a été, sans
- * défaut, aux bords normaux d'une capture près ; `pending`, analyse pas finie ; `not_applicable`, rien
- * n'a été jugé, ou pas assez pour conclure : `unjudged` dit pourquoi.
+ * Ensemble des règles des deux analyses : `error` ou `warning`, le pire défaut de celles qui sont finies ;
+ * `ok`, tout ce qui se juge l'a été, sans défaut, aux bords normaux d'une capture près (si `rules.buffer`,
+ * la passe des buffers est donc finie, selon ces règles) ; `pending`, analyse de timing pas finie ;
+ * `not_applicable`, rien n'a été jugé, ou pas assez pour conclure : `buffers`, `buffers_rules`, `stale` et
+ * `unjudged` disent pourquoi.
  */
 verdict: Verdict,
 /**
@@ -2033,7 +2038,8 @@ rules: TimingRulesView, timing: PassState, buffers: PassState,
 timing_wait?: AnalysisWait | null,
 /**
  * De même pour `buffers`. `remote_media` : elle relirait tout le média, donc jamais sans demande ;
- * `on_demand` : elle part à la première ouverture de l'onglet (`TimingViewRequest::opened`).
+ * `on_demand` : elle part à la première ouverture de l'onglet (`TimingViewRequest::opened`). Avec `buffers`
+ * = `waiting`, `decode_mode` seul : elle partira après l'analyse du transport, ou tout de suite sur demande.
  */
 buffers_wait?: AnalysisWait | null,
 /**
@@ -2232,7 +2238,7 @@ wait?: AnalysisWait | null, };
 /**
  * Pourquoi une analyse disponible n'a pas été lancée seule.
  */
-export type AnalysisWait = "remote_media" | "on_demand" | "software_decoding" | "conformance_off" | "no_rule" | "index_incomplete";
+export type AnalysisWait = "remote_media" | "on_demand" | "software_decoding" | "conformance_off" | "no_rule" | "index_incomplete" | "decode_mode";
 
 /**
  * État de chaque genre d'analyse (`Engine::analyses`), dans l'ordre `Tr101290`, `Bitrate`, `Syntax`,
@@ -2967,7 +2973,8 @@ export type BuffersLaunch = "on_open" | "after_index";
 
 /**
  * Réglages de l'analyse de timing (M8f). Un changement du seuil ou d'une sous-famille refait aussitôt
- * l'analyse, sans relire le fichier.
+ * l'analyse de timing, sans relire le fichier. La passe des buffers, qui le relirait, ne se refait que sur
+ * demande : `TimingView::buffers_rules` dit d'ici là selon quelles règles elle a jugé.
  */
 export type TimingSettings = {
 /**

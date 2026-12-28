@@ -384,9 +384,11 @@ pub struct TimingView {
     pub episodes: Vec<EpisodeView>,
     #[ts(type = "number")]
     pub episodes_total: u64,
-    /// Ensemble des règles des analyses finies (`buffers` ne compte que si elle est `done`) : `error` ou `warning`, le pire défaut ; `ok`, tout ce qui se juge l'a été, sans
-    /// défaut, aux bords normaux d'une capture près ; `pending`, analyse pas finie ; `not_applicable`, rien
-    /// n'a été jugé, ou pas assez pour conclure : `unjudged` dit pourquoi.
+    /// Ensemble des règles des deux analyses : `error` ou `warning`, le pire défaut de celles qui sont finies ;
+    /// `ok`, tout ce qui se juge l'a été, sans défaut, aux bords normaux d'une capture près (si `rules.buffer`,
+    /// la passe des buffers est donc finie, selon ces règles) ; `pending`, analyse de timing pas finie ;
+    /// `not_applicable`, rien n'a été jugé, ou pas assez pour conclure : `buffers`, `buffers_rules`, `stale` et
+    /// `unjudged` disent pourquoi.
     pub verdict: Verdict,
     /// Règles de cette analyse : des réglages changés depuis se voient ici.
     pub rules: TimingRulesView,
@@ -397,7 +399,8 @@ pub struct TimingView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing_wait: Option<AnalysisWait>,
     /// De même pour `buffers`. `remote_media` : elle relirait tout le média, donc jamais sans demande ;
-    /// `on_demand` : elle part à la première ouverture de l'onglet (`TimingViewRequest::opened`).
+    /// `on_demand` : elle part à la première ouverture de l'onglet (`TimingViewRequest::opened`). Avec `buffers`
+    /// = `waiting`, `decode_mode` seul : elle partira après l'analyse du transport, ou tout de suite sur demande.
     #[ts(optional = nullable)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buffers_wait: Option<AnalysisWait>,
@@ -522,6 +525,7 @@ pub struct Series {
     pub cpb: Option<CpbTest>,
     /// Fenêtre d'une seconde au plus : points exacts de la simulation, à relier par des droites. Un retrait en
     /// donne deux au même instant : avant, puis après. Un point peut dépasser de chaque côté de la fenêtre.
+    /// Faux aussi pour une fenêtre courte que le média ne permet plus de relire (fichier réécrit) : tranches.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub exact: bool,
@@ -588,7 +592,9 @@ pub struct PictureTiming {
     #[ts(optional, type = "number")]
     pub at: Option<i64>,
     /// Temps passé dans EB, de l'entrée de son premier octet à son retrait, d'après la passe des buffers ;
-    /// `None` : pas demandé (`TimingPictureRequest::eb_delay`), passe pas finie, ou pas d'EB.
+    /// `None` : pas demandé (`TimingPictureRequest::eb_delay`), passe pas finie, pas d'EB,
+    /// `at` inconnu (famille `timing` coupée, DTS qui recule), séjour plus long que ce qui se relit, ou média
+    /// illisible.
     #[ts(type = "number | null")]
     pub eb_delay: Option<i64>,
 }
