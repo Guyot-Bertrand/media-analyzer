@@ -1246,7 +1246,7 @@ impl TsIndex {
 
     /// PID du PCR du programme de la vidéo `pid` : offset du paquet à partir duquel il vaut, dans
     /// l'ordre du fichier ; `None` : le programme n'en a pas. Retirée de la PMT, la vidéo garde le
-    /// dernier. Au plus [`MAX_EPOCHS_PER_PROGRAM`] changements ; au-delà, plus aucun PCR.
+    /// dernier. Au plus 4 096 changements ; au-delà, plus aucun PCR.
     #[must_use]
     pub fn pcr_pids(&self, pid: u16) -> Vec<(u64, Option<u16>)> {
         self.read().pcr_pids.get(&pid).cloned().unwrap_or_default()
