@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{TestEngine, WAIT, engine_with_hooks, wait_index, wait_job, wait_state};
@@ -35,8 +35,8 @@ fn nal(header: u8, w: BitWriter) -> Vec<u8> {
     v
 }
 
-/// SPS 0 et PPS 0, à 25 images par seconde déclarées fixes.
-fn sets() -> Vec<u8> {
+/// SPS 0 et PPS 0, à 25 images par seconde déclarées fixes ; `low_delay` : un HRD qui déclare le faible délai.
+fn sets(low_delay: bool) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.u(24, 0x4D_00_28);
     w.ue(0);
@@ -55,7 +55,23 @@ fn sets() -> Vec<u8> {
     w.u(32, 1);
     w.u(32, 50);
     w.u(1, 1);
-    w.u(4, 0);
+    if low_delay {
+        w.u(1, 1);
+        w.ue(0);
+        w.u(8, 0);
+        w.ue(999);
+        w.ue(999);
+        w.u(1, 0);
+        w.u(5, 23);
+        w.u(5, 23);
+        w.u(5, 23);
+        w.u(5, 0);
+        w.u(1, 0);
+        w.u(1, 1);
+        w.u(2, 0);
+    } else {
+        w.u(4, 0);
+    }
     let sps = nal(0x67, w);
     let mut w = BitWriter::new();
     w.ue(0);
@@ -74,6 +90,10 @@ fn sets() -> Vec<u8> {
 
 /// Access unit : IDR et ses jeux toutes les 100 images, sinon P de référence.
 fn picture(rank: u64) -> Vec<u8> {
+    picture_in(rank, false)
+}
+
+fn picture_in(rank: u64, low_delay: bool) -> Vec<u8> {
     let idr = rank == 0;
     let mut w = BitWriter::new();
     w.ue(0);
@@ -90,7 +110,7 @@ fn picture(rank: u64) -> Vec<u8> {
     w.u(16, 0xA5A5);
     let mut au = vec![0, 0, 0, 1, 0x09, 0xF0];
     if idr {
-        au.extend(sets());
+        au.extend(sets(low_delay));
     }
     au.extend(nal(if idr { 0x65 } else { 0x41 }, w));
     au
@@ -434,6 +454,151 @@ fn view_says_wait_reason() {
     assert_eq!(v.episodes, []);
     let unknown = t.timing_view(s, 0x1ABC).map(|_| ());
     assert_eq!(unknown, Err(ApiError::UnknownVideo { video: 0x1ABC }));
+    // « Pas encore » serait faux : rien ne viendra.
+    let asked = t.timing_picture(s, video, 0);
+    let said = asked.and_then(|r| value(&t, s, r, JobResult::into_timing_picture));
+    let reason = NotReadyReason::IndexIncomplete;
+    assert_eq!(said, Err(ApiError::NotReady { reason }));
+}
+
+/// Tient l'analyse à chaque consultation de l'annulation, jusqu'à ce que le test la laisse avancer.
+#[derive(Default)]
+struct Gate {
+    /// (pas permis, analyse arrêtée au pas suivant)
+    state: Mutex<(u64, bool)>,
+    moved: Condvar,
+}
+
+impl Gate {
+    fn wait(&self) {
+        let mut st = self.state.lock().unwrap();
+        while st.0 == 0 {
+            st.1 = true;
+            self.moved.notify_all();
+            st = self.moved.wait(st).unwrap();
+        }
+        st.0 -= 1;
+        st.1 = false;
+    }
+
+    fn allow(&self, steps: u64) {
+        let mut st = self.state.lock().unwrap();
+        (st.0, st.1) = (steps, false);
+        self.moved.notify_all();
+    }
+
+    /// Laisse faire un pas, et attend le suivant.
+    fn step(&self) {
+        self.allow(1);
+        let st = self.state.lock().unwrap();
+        let parked = self.moved.wait_timeout_while(st, WAIT, |st| !st.1);
+        assert!(!parked.unwrap().1.timed_out(), "analyse perdue");
+    }
+}
+
+/// Analyse d'une vidéo de six minutes, tenue dès que des points de la marge sont écrits.
+fn held() -> (TestEngine, Arc<Gate>, SessionId, u32) {
+    let gate = Arc::new(Gate::default());
+    let hold = Arc::clone(&gate);
+    let t = engine_with_hooks(TestHooks {
+        decode_mode: Some(Arc::new(|| DecodeModeName::Software)),
+        timing_step: Some(Arc::new(move || hold.wait())),
+        ..TestHooks::default()
+    });
+    let (s, video) = open(&t, &mux(plain(9_000, at_25)).build().0);
+    launched(&t, s);
+    let store = Arc::clone(t.test_media(s).expect("média").store());
+    for _ in 0..100_000 {
+        gate.step();
+        store.flush().expect("base");
+        let q = query(&[CurveName::Margin], 0, 1, 1);
+        if ask(&t, s, q).expect("séries").complete_to > Some(0) {
+            return (t, gate, s, video);
+        }
+    }
+    panic!("aucun point");
+}
+
+/// Pendant l'analyse, les courbes se lisent jusqu'où elles sont écrites ; le reste vient à la fin.
+#[covers("UI.TIMING.08")]
+#[test]
+fn a_running_analysis_shows_what_is_written() {
+    let (t, gate, s, video) = held();
+    let v = view(&t, s, video);
+    assert!(
+        matches!(v.timing, PassState::Running { percent: 0..=99 }),
+        "{:?}",
+        v.timing
+    );
+    assert_eq!((v.verdict, v.unjudged.len()), (Verdict::Pending, 0));
+    assert!(curve(&v, CurveName::Margin).available && v.duration > 0);
+
+    let ask_all = || ask(&t, s, query(&[CurveName::Margin], 0, i64::MAX, 100)).expect("séries");
+    let part = ask_all();
+    assert_eq!(part.complete_to, Some(v.duration));
+    let last = part.series[0].points.last().expect("point").t;
+    assert!(last < v.duration && part.series[0].stats.is_some());
+
+    gate.allow(u64::MAX);
+    let end = done(&t, s, video);
+    assert!(end.duration > v.duration);
+    let whole = ask_all();
+    assert_eq!(whole.complete_to, None);
+    assert!(whole.series[0].points.last().expect("point").t > last);
+    // Ce qui était montré n'a pas changé.
+    let again = query(&[CurveName::Margin], 0, v.duration, 100);
+    let again = ask(&t, s, again).expect("séries");
+    assert_eq!(again.series[0].points, part.series[0].points);
+}
+
+/// Annulée en route : l'état et l'avancement le disent, sans aucun verdict ; elle ne repart que sur demande.
+#[test]
+fn a_started_analysis_can_be_cancelled() {
+    let (t, gate, s, video) = held();
+    let job = jobs(&t, s)[0].job;
+    t.cancel_job(s, job).expect("annulation");
+    gate.allow(u64::MAX);
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Cancelled);
+    let v = view(&t, s, video);
+    assert!(
+        matches!(v.timing, PassState::Cancelled { percent: 0..=99 }),
+        "{:?}",
+        v.timing
+    );
+    assert_eq!(
+        (v.verdict, v.stale, v.episodes.len()),
+        (Verdict::Pending, false, 0)
+    );
+    assert_eq!(jobs(&t, s).len(), 1);
+    let kinds = vec![AnalysisKind::Timing];
+    let job = t.start_analysis(s, kinds).expect("lancement").value.jobs[0];
+    finished(&t, job);
+    assert_eq!(view(&t, s, video).verdict, Verdict::Ok);
+}
+
+/// Fichier réécrit depuis son ouverture : l'analyse échoue, et la vue dit de le rouvrir.
+#[covers("UI.TIMING.08")]
+#[test]
+fn a_rewritten_file_is_stale() {
+    let t = on_demand();
+    let (s, video) = open(&t, &drifting());
+    std::fs::write(t.files.path().join("t.ts"), two_bases()).expect("fichier");
+    let deadline = Instant::now() + WAIT;
+    let v = loop {
+        let v = view(&t, s, video);
+        let going = matches!(v.timing, PassState::Waiting | PassState::Running { .. });
+        if !going || Instant::now() > deadline {
+            break v;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(
+        matches!(v.timing, PassState::Failed { .. }),
+        "{:?}",
+        v.timing
+    );
+    assert_eq!((v.stale, v.verdict), (true, Verdict::Pending));
+    assert_eq!(v.episodes, []);
 }
 
 // ------------------------------------------------------------------ réglages
@@ -699,6 +864,57 @@ fn trick_mode_is_not_applicable() {
         let u = v.unjudged.iter().find(|u| u.rule == rule && u.exempt);
         let u = u.unwrap_or_else(|| panic!("{rule} {:?}", v.unjudged));
         assert_eq!((u.why, u.partial), (TimingReason::TrickMode, false));
+    }
+    // Les autres règles ont tout jugé.
+    assert_eq!(v.verdict, Verdict::Ok, "{:?}", v.unjudged);
+}
+
+/// Faible délai déclaré : les mêmes règles sont sans objet, même pour des images en retard.
+#[covers("UI.TIMING.08")]
+#[test]
+fn low_delay_is_not_applicable() {
+    for low_delay in [false, true] {
+        let t = engine(|_| {});
+        let mut aus = plain(600, at_25);
+        for (i, au) in (0..).zip(&mut aus) {
+            au.bytes = picture_in(i % 100, low_delay);
+        }
+        let (s, video) = open(&t, &mux(aus).build().0);
+        let v = done(&t, s, video);
+        assert_eq!(v.verdict, Verdict::Ok, "{:?}", v.unjudged);
+        for rule in ["buf-late", "tim-margin-low"] {
+            let u = v.unjudged.iter().find(|u| u.rule == rule && u.exempt);
+            let why = u.map(|u| (u.why, u.partial));
+            assert_eq!(why, low_delay.then_some((TimingReason::LowDelay, false)));
+        }
+    }
+}
+
+/// Le premier point d'accès : un bord normal en 10 s au plus ; au-delà, plus de vert, et la vue dit quand il
+/// vient.
+#[covers("UI.TIMING.08")]
+#[test]
+fn a_late_access_point_prevents_the_green() {
+    for (n, verdict) in [(250, Verdict::Ok), (251, Verdict::NotApplicable)] {
+        let t = engine(|_| {});
+        let mut aus = plain(n + 200, at_25);
+        for (i, au) in (0..).zip(&mut aus) {
+            au.bytes = picture(if i < n { 1 + i } else { (i - n) % 100 });
+        }
+        let (s, video) = open(&t, &mux(aus).build().0);
+        let v = done(&t, s, video);
+        assert_eq!(
+            (v.verdict, v.episodes_total),
+            (verdict, 0),
+            "{:?}",
+            v.unjudged
+        );
+        let late = v.unjudged.iter().any(|u| u.why == TimingReason::AccessLate);
+        assert_eq!(late, n == 251);
+        assert_eq!(v.first_access, late.then_some(251 * 40 * MS));
+        // Une seule image : sa place suffit à le dire.
+        let p = picture_of(&t, s, 10).expect("image");
+        assert_eq!(p.margin_reason, Some(TimingReason::BeforeAccess));
     }
 }
 

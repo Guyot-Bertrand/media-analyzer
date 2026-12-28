@@ -60,8 +60,12 @@ pub enum TimingReason {
     Loss,
     /// Des octets de l'image sont perdus.
     Damaged,
-    /// Avant le premier point d'accès : bord normal d'une capture.
+    /// Avant le premier point d'accès : bord normal d'une capture. Pour une seule image
+    /// (`PictureTiming::margin_reason`), quelle que soit l'attente.
     BeforeAccess,
+    /// Avant le premier point d'accès, qui vient après plus de 10 s de flux (`TimingView::first_access`) : ce
+    /// n'est plus un bord normal.
+    AccessLate,
     /// Avant le premier PCR : bord normal d'une capture.
     BeforePcr,
     /// Après le dernier PCR : bord normal d'une capture.
@@ -187,7 +191,9 @@ pub struct TimingUnjudged {
     /// Elle a jugé d'autres images.
     pub partial: bool,
     /// Bord normal d'une capture prise en cours de diffusion : dit, mais n'empêche pas « conforme » si la
-    /// règle a jugé d'autres images.
+    /// règle a jugé d'autres images. Exception, `tim-pts-missing` : même sans autre image jugée, car elle ne
+    /// vise que la première image du flux et celle qui suit une discontinuité, et une capture n'a souvent ni
+    /// l'une ni l'autre. Une autre règle doit alors avoir jugé quelque chose.
     pub edge: bool,
     /// La règle est sans objet pour ces images : ce n'est ni une lacune, ni « conforme ».
     pub exempt: bool,
@@ -261,6 +267,11 @@ pub struct TimingView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buffers_wait: Option<AnalysisWait>,
     pub unjudged: Vec<TimingUnjudged>,
+    /// Instant du premier point d'accès, s'il vient après plus de 10 s de flux ; `unjudged` compte alors les
+    /// images d'avant (`access_late`).
+    #[ts(optional = nullable, type = "number | null")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_access: Option<i64>,
     /// Le fichier a été réécrit depuis son ouverture : ces résultats ne sont plus les siens. Le rouvrir les
     /// refait.
     pub stale: bool,
@@ -280,7 +291,8 @@ pub struct SeriesQuery {
     /// Exclu.
     #[ts(type = "number")]
     pub to: i64,
-    /// Points par courbe, de 1 à `MAX_CURVE_POINTS`.
+    /// Points qui portent des valeurs, au plus, par courbe : de 1 à `MAX_CURVE_POINTS`. Les points nuls des
+    /// interruptions s'y ajoutent, un au plus après chacun : jusqu'à deux fois plus en tout.
     pub points: u32,
 }
 
@@ -289,7 +301,9 @@ pub struct SeriesQuery {
 pub struct SeriesPoint {
     #[ts(type = "number")]
     pub t: i64,
-    /// `None`, comme `max` et `idx` : la courbe s'interrompt ici (rupture, ou plus d'une seconde sans valeur).
+    /// `None`, comme `max` et `idx` : la courbe s'interrompt ici : rupture, ou plus d'une seconde sans
+    /// valeur. À grande échelle, un trou qui tient dans un point ou à cheval sur deux ne se voit pas ; une
+    /// rupture, toujours.
     #[ts(type = "number | null")]
     pub min: Option<i64>,
     #[ts(type = "number | null")]
@@ -311,7 +325,8 @@ pub struct SeriesStats {
     /// jugée sur une partie de l'axe.
     #[ts(type = "number | null")]
     pub max_step: Option<i64>,
-    /// Des images qui ne se jugent pas sont laissées de côté.
+    /// Des images qui ne se jugent pas sont laissées de côté. Sur une partie de l'axe, seules celles que la
+    /// courbe montre comptent ; `TimingView::unjudged` les compte toutes.
     pub partial: bool,
 }
 

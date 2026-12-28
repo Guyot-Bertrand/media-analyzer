@@ -33,6 +33,7 @@ use crate::api::{
 };
 use crate::convert;
 use crate::engine::Core;
+use crate::hooks::TrackHook;
 use crate::sched::{JobCtx, JobSpec};
 use crate::session::{Data, Session};
 use crate::settings;
@@ -44,8 +45,6 @@ const MAX_CURVES: usize = 8;
 const CURVES: [CurveName; 3] = [CurveName::Margin, CurveName::Cadence, CurveName::Av];
 /// Largeur d'une tranche lue par [`Store::curve_scan`].
 const SLICE: i64 = TICKS / 10;
-/// Lectures d'une réponse au plus, quand une nouvelle analyse remplace celle qu'elle lit.
-const TRIES: usize = 3;
 
 /// Dernière analyse demandée pour une vidéo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,7 +129,13 @@ impl Core {
             replaces: Some(format!("timing:{video}")),
             waits_for_index: !d.index_done,
         };
-        let work = work(tracker, ta, (video, audio), options);
+        let work = work(
+            tracker,
+            ta,
+            (video, audio),
+            options,
+            self.timing_step.clone(),
+        );
         let job = self.sched.submit(spec, work);
         let launched = Launched {
             r: Reflected::requested(job, media.progress().bytes_total),
@@ -250,7 +255,7 @@ impl Core {
     ) -> Result<T, ApiError> {
         let key = |now: &Now| now.launched.map(|l| (l.r.job, l.r.run));
         let mut now = self.timing_now(session, video);
-        for _ in 1..TRIES {
+        loop {
             if cancel() {
                 return Err(ApiError::Cancelled);
             }
@@ -261,7 +266,6 @@ impl Core {
             }
             now = after;
         }
-        read(&now)
     }
 }
 
@@ -272,6 +276,7 @@ fn work(
     ta: Arc<TimingAnalysis>,
     (video, audio): (u32, Option<u32>),
     options: TimingOptions,
+    step: Option<TrackHook>,
 ) -> impl FnOnce(&JobCtx) -> Result<JobResult, ApiError> + Send + 'static {
     move |ctx| {
         if ctx.cancel.is_cancelled() {
@@ -308,6 +313,9 @@ fn work(
             }
         };
         let cancelled = || {
+            if let Some(step) = &step {
+                step();
+            }
             if ctx.cancel.is_cancelled() {
                 return true;
             }
@@ -373,6 +381,7 @@ fn reason(code: &str) -> TimingReason {
         "loss" => T::Loss,
         "damaged" => T::Damaged,
         "before-access" => T::BeforeAccess,
+        "access-late" => T::AccessLate,
         "before-pcr" => T::BeforePcr,
         "after-last-pcr" => T::AfterLastPcr,
         "pcr-absent" => T::PcrAbsent,
@@ -566,6 +575,9 @@ pub(crate) fn view(
             timing_wait: now.wait,
             buffers_wait: None,
             unjudged,
+            first_access: (results.timing.as_ref())
+                .and_then(|i| i.first_access)
+                .map(|a| a.0),
             stale: now.launched.is_some_and(|l| l.stale),
         })
     })
@@ -788,6 +800,8 @@ struct WindowStats<'a> {
     at: Option<usize>,
     judged: Option<(i64, i64)>,
     shown: Option<(i64, i64)>,
+    /// Une tranche ne se juge pas.
+    left: bool,
     step: i64,
     slope: StatsBuilder,
 }
@@ -799,6 +813,7 @@ impl<'a> WindowStats<'a> {
             at: None,
             judged: None,
             shown: None,
+            left: false,
             step: 0,
             slope: StatsBuilder::new(),
         }
@@ -810,6 +825,7 @@ impl<'a> WindowStats<'a> {
         };
         self.shown = wider(self.shown);
         if !s.judged {
+            self.left = true;
             return;
         }
         self.judged = wider(self.judged);
@@ -850,7 +866,7 @@ impl<'a> WindowStats<'a> {
             max,
             slope_ms_per_hour: self.slope.finish().and_then(|s| s.slope_ms_per_hour),
             max_step: self.judged.map(|_| self.step),
-            partial: self.judged != self.shown,
+            partial: self.left,
         })
     }
 }
@@ -859,6 +875,7 @@ impl<'a> WindowStats<'a> {
 
 /// Horodatages de l'image `decode_idx`, lus dans l'index.
 pub(crate) fn picture(
+    session: &Session,
     media: &dyn MediaFile,
     video: u32,
     decode_idx: u32,
@@ -869,7 +886,14 @@ pub(crate) fn picture(
         .map_err(|e| match e {
             _ if cancel() => ApiError::Cancelled,
             CheckError::Unindexed => ApiError::NotReady {
-                reason: NotReadyReason::NotCommitted,
+                reason: {
+                    let d = session.lock();
+                    if d.index_cancelled || d.index_failed {
+                        NotReadyReason::IndexIncomplete
+                    } else {
+                        NotReadyReason::NotCommitted
+                    }
+                },
             },
             e => convert::check_error(&e),
         })?
@@ -926,6 +950,7 @@ mod tests {
             W::Loss,
             W::Damaged,
             W::BeforeAccess,
+            W::AccessLate,
             W::BeforePcr,
             W::AfterLastPcr,
             W::PcrAbsent,
@@ -1026,6 +1051,12 @@ mod tests {
             (false, vec![], Verdict::NotApplicable),
             (true, vec![first(W::BeforeAccess)], Verdict::Ok),
             (true, vec![first(W::Loss)], Verdict::NotApplicable),
+            (
+                true,
+                vec![left(W::AccessLate, true)],
+                Verdict::NotApplicable,
+            ),
+            (true, vec![first(W::AccessLate)], Verdict::NotApplicable),
             (false, vec![first(W::BeforeAccess)], Verdict::NotApplicable),
         ];
         for (judged, left, want) in cases {
@@ -1118,5 +1149,14 @@ mod tests {
         );
         assert_eq!(s.min, 0);
         assert_eq!(WindowStats::new(None).finish(), None);
+        // Des images non jugées dont les valeurs restent entre les extrêmes des autres.
+        let mut w = WindowStats::new(None);
+        for k in 0..10 {
+            let mut s = slice(k, Some(k));
+            s.judged = k != 5;
+            w.push(&s);
+        }
+        let s = w.finish().expect("chiffres");
+        assert_eq!((s.min, s.max, s.partial), (0, 9, true));
     }
 }

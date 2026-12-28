@@ -1781,7 +1781,9 @@ stats: SeriesStats | null, };
  */
 export type SeriesPoint = { t: number,
 /**
- * `None`, comme `max` et `idx` : la courbe s'interrompt ici (rupture, ou plus d'une seconde sans valeur).
+ * `None`, comme `max` et `idx` : la courbe s'interrompt ici : rupture, ou plus d'une seconde sans
+ * valeur. À grande échelle, un trou qui tient dans un point ou à cheval sur deux ne se voit pas ; une
+ * rupture, toujours.
  */
 min: number | null, max: number | null,
 /**
@@ -1802,7 +1804,8 @@ audio?: number | null, curves: Array<CurveName>, from: number,
  */
 to: number,
 /**
- * Points par courbe, de 1 à `MAX_CURVE_POINTS`.
+ * Points qui portent des valeurs, au plus, par courbe : de 1 à `MAX_CURVE_POINTS`. Les points nuls des
+ * interruptions s'y ajoutent, un au plus après chacun : jusqu'à deux fois plus en tout.
  */
 points: number, };
 
@@ -1820,14 +1823,15 @@ slope_ms_per_hour: number | null,
  */
 max_step: number | null,
 /**
- * Des images qui ne se jugent pas sont laissées de côté.
+ * Des images qui ne se jugent pas sont laissées de côté. Sur une partie de l'axe, seules celles que la
+ * courbe montre comptent ; `TimingView::unjudged` les compte toutes.
  */
 partial: boolean, };
 
 /**
  * Pourquoi une courbe manque, ou pourquoi une règle n'a pas jugé une image.
  */
-export type TimingReason = "no_arrival" | "no_timestamps" | "too_few_pictures" | "variable_rate" | "no_audio" | "unknown_level" | "unknown_rate" | "encrypted" | "loss" | "damaged" | "before_access" | "before_pcr" | "after_last_pcr" | "pcr_absent" | "clock_break" | "too_many_segments" | "no_stamp" | "unknown_duration" | "unknown_byte" | "second_field" | "picture24h" | "low_delay" | "trick_mode" | "other";
+export type TimingReason = "no_arrival" | "no_timestamps" | "too_few_pictures" | "variable_rate" | "no_audio" | "unknown_level" | "unknown_rate" | "encrypted" | "loss" | "damaged" | "before_access" | "access_late" | "before_pcr" | "after_last_pcr" | "pcr_absent" | "clock_break" | "too_many_segments" | "no_stamp" | "unknown_duration" | "unknown_byte" | "second_field" | "picture24h" | "low_delay" | "trick_mode" | "other";
 
 /**
  * Règles jugées par une analyse de timing : seuil et sous-familles.
@@ -1865,7 +1869,9 @@ rule: string, why: TimingReason,
 partial: boolean,
 /**
  * Bord normal d'une capture prise en cours de diffusion : dit, mais n'empêche pas « conforme » si la
- * règle a jugé d'autres images.
+ * règle a jugé d'autres images. Exception, `tim-pts-missing` : même sans autre image jugée, car elle ne
+ * vise que la première image du flux et celle qui suit une discontinuité, et une capture n'a souvent ni
+ * l'une ni l'autre. Une autre règle doit alors avoir jugé quelque chose.
  */
 edge: boolean,
 /**
@@ -1903,6 +1909,11 @@ rules: TimingRulesView, timing: PassState, buffers: PassState,
  * Pourquoi l'analyse n'est pas partie (`timing` = `off`) ; absent sinon.
  */
 timing_wait?: AnalysisWait | null, buffers_wait?: AnalysisWait | null, unjudged: Array<TimingUnjudged>,
+/**
+ * Instant du premier point d'accès, s'il vient après plus de 10 s de flux ; `unjudged` compte alors les
+ * images d'avant (`access_late`).
+ */
+first_access?: number | null,
 /**
  * Le fichier a été réécrit depuis son ouverture : ces résultats ne sont plus les siens. Le rouvrir les
  * refait.
@@ -2079,8 +2090,8 @@ wait?: AnalysisWait | null, };
 export type AnalysisWait = "remote_media" | "on_demand" | "software_decoding" | "conformance_off" | "no_rule" | "index_incomplete";
 
 /**
- * État de chaque genre d'analyse (`Engine::analyses`), dans l'ordre `Tr101290`, `Bitrate`,
- * `Syntax`.
+ * État de chaque genre d'analyse (`Engine::analyses`), dans l'ordre `Tr101290`, `Bitrate`, `Syntax`,
+ * `Manifest` (session OTT seulement), `Timing` (de la vidéo choisie), `Buffers` (pas encore disponible).
  */
 export type Analyses = { analyses: Array<AnalysisStatus>,
 /**

@@ -98,6 +98,9 @@ pub struct TestHooks {
     /// L'analyse de timing, qui ne lit pas le fichier, attend quand même son tour parmi les passes de
     /// fichier : numéros d'analyse et de message dans le même ordre à chaque fois (enregistreur du mock).
     pub serial_analyses: bool,
+    /// Appelé par l'analyse de timing chaque fois qu'elle consulte l'annulation : un crochet qui attend la
+    /// tient en cours.
+    pub timing_step: Option<TrackHook>,
     /// Voir [`RebuildHook`].
     pub search_rebuild: Option<RebuildHook>,
     /// Voir [`OffsetReadHook`].
@@ -143,6 +146,7 @@ impl std::fmt::Debug for TestHooks {
                 &self.tracking_stopped.as_ref().map(|_| ".."),
             )
             .field("serial_analyses", &self.serial_analyses)
+            .field("timing_step", &self.timing_step.as_ref().map(|_| ".."))
             .field(
                 "search_rebuild",
                 &self.search_rebuild.as_ref().map(|_| ".."),

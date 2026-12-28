@@ -320,6 +320,8 @@ pub(crate) struct Core {
     pub(crate) tracking_stopped: Option<TrackHook>,
     /// `TestHooks::serial_analyses`.
     pub(crate) serial_analyses: bool,
+    /// `TestHooks::timing_step`.
+    pub(crate) timing_step: Option<TrackHook>,
     /// Crochet de test : avant chaque reconstruction de la recherche (`TestHooks::search_rebuild`).
     pub(crate) search_rebuild: Option<RebuildHook>,
     /// Crochet de test : points du parcours d'un export (`TestHooks::export_point`).
@@ -1588,6 +1590,7 @@ impl Engine {
             decode_mode: test.decode_mode,
             tracking_stopped: test.tracking_stopped,
             serial_analyses: test.serial_analyses,
+            timing_step: test.timing_step,
             search_rebuild: test.search_rebuild,
             export_point: test.export_point,
             offset_read: test.offset_read,
@@ -3530,14 +3533,15 @@ impl Engine {
     /// analyse. Différable (créneau `"timing_picture"`).
     ///
     /// # Errors
-    /// Celles de [`Engine::timing_view`] ; `UnknownFrame`, `NotReady { NotCommitted }` (indexation pas finie).
+    /// Celles de [`Engine::timing_view`] ; `UnknownFrame`, `NotReady { NotCommitted }` (indexation pas finie),
+    /// `NotReady { IndexIncomplete }` (indexation arrêtée).
     pub fn timing_picture(
         &self,
         session: SessionId,
         video: u32,
         decode_idx: u32,
     ) -> Result<Reply<PictureTiming>, ApiError> {
-        let reply = self.video_source(session, video).and_then(|(_, media, _)| {
+        let reply = self.video_source(session, video).and_then(|(s, media, _)| {
             self.core.sched.query_api(
                 session,
                 "timing_picture",
@@ -3545,7 +3549,7 @@ impl Engine {
                 JobResult::into_timing_picture,
                 move |ctx| {
                     let cancel = || ctx.cancel.is_cancelled();
-                    timing::picture(media.as_ref(), video, decode_idx, &cancel)
+                    timing::picture(&s, media.as_ref(), video, decode_idx, &cancel)
                 },
             )
         });

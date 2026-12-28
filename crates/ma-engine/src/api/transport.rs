@@ -91,12 +91,12 @@ pub enum AnalysisWait {
     /// parti seul pour cette raison.
     NoRule,
     /// Ajout v1 (M8e) : l'indexation s'est arrêtée avant la fin ; aucun contrôle ne peut partir. Rendu par
-    /// la fiche seulement.
+    /// la fiche et par la vue de timing (`TimingView::timing_wait`).
     IndexIncomplete,
 }
 
-/// État de chaque genre d'analyse (`Engine::analyses`), dans l'ordre `Tr101290`, `Bitrate`,
-/// `Syntax`.
+/// État de chaque genre d'analyse (`Engine::analyses`), dans l'ordre `Tr101290`, `Bitrate`, `Syntax`,
+/// `Manifest` (session OTT seulement), `Timing` (de la vidéo choisie), `Buffers` (pas encore disponible).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Analyses {
     pub analyses: Vec<AnalysisStatus>,
