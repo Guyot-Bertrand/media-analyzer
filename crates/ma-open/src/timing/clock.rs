@@ -1,7 +1,7 @@
 //! PCR d'une vidéo, lus par pages, et tronçons de l'axe.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use ma_store::{PcrRow, ReadLane};
 use ma_timing::{ArrivalMap, BreakCause, MAX_SEGMENTS, PcrPoint, TICKS};
@@ -36,6 +36,8 @@ pub(super) struct Segs {
     pub list: Vec<Seg>,
     /// Place à partir de laquelle plus rien n'est daté : trop de tronçons ou de pertes.
     pub capped: Option<u64>,
+    /// Octet à partir duquel l'index ne suit plus le PID du PCR : trop de changements.
+    pub untracked: Option<u64>,
 }
 
 impl Segs {
@@ -56,6 +58,8 @@ pub(super) struct Notes {
     pub stop: RefCell<Option<Stop>>,
     /// Paquet et octet de chaque PCR qui ouvre une base de temps.
     bases: RefCell<Vec<(u64, u64)>>,
+    /// Paquets de ceux qui le font seulement parce que leur PID a changé.
+    moved: RefCell<HashSet<u64>>,
     /// Paquet du premier PCR.
     pub first: Cell<Option<u64>>,
 }
@@ -155,13 +159,17 @@ impl Iterator for Pcrs<'_> {
             self.lost_to = self.lost_to.max(*to);
             self.losses = &self.losses[1..];
         }
-        let discontinuity = std::mem::take(&mut self.moved) || row.discontinuity;
+        let moved = std::mem::take(&mut self.moved);
+        let discontinuity = moved || row.discontinuity;
         let gap = self.last.map(|l| row.pcr.saturating_sub(l.pcr));
         let mut bases = self.notes.bases.borrow_mut();
         if gap.is_some_and(|gap| discontinuity || gap <= 0 || gap > MAX_GAP)
             && bases.len() < MAX_SEGMENTS
         {
             bases.push((row.packet_index, row.offset));
+            if moved && !row.discontinuity {
+                self.notes.moved.borrow_mut().insert(row.packet_index);
+            }
         }
         if self.last.is_none() {
             self.notes.first.set(Some(row.packet_index));
@@ -196,15 +204,21 @@ pub(super) fn segments(pcrs: Pcrs<'_>, breaks: &[Break]) -> Result<Segs, Stop> {
     let mut offsets: HashMap<u64, u64> = bases.into_iter().collect();
     offsets.extend(breaks.iter().map(|b| (b.0, b.1)));
     let capped = found.last().and_then(|s| s.end_packet);
+    let moved = notes.moved.take();
+    let cause = |s: &ma_timing::Segment| match s.cause {
+        BreakCause::PcrDiscontinuity if moved.contains(&s.first_packet) => BreakCause::PcrPid,
+        cause => cause,
+    };
     let list = found.iter().map(|s| Seg {
         first: s.first_packet,
         offset: offsets.get(&s.first_packet).copied().unwrap_or(0),
-        cause: s.cause,
+        cause: cause(s),
         base: None,
         at: (0, 0),
     });
     Ok(Segs {
         list: list.collect(),
         capped,
+        untracked: None,
     })
 }

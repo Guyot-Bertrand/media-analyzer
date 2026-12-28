@@ -158,7 +158,7 @@ const CURVES_SCHEMA: &str = "
          CREATE TABLE curve_segments(
              run INTEGER NOT NULL, track INTEGER NOT NULL, seg INTEGER NOT NULL,
              start INTEGER NOT NULL, end INTEGER NOT NULL, cause TEXT NOT NULL,
-             first_idx INTEGER NOT NULL,
+             first_idx INTEGER NOT NULL, rate_num INTEGER, rate_den INTEGER, source TEXT,
              PRIMARY KEY(run, track, seg)) WITHOUT ROWID;
          CREATE TABLE timing_info(
              run INTEGER NOT NULL, track INTEGER NOT NULL, audio INTEGER, rate_num INTEGER,

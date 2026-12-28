@@ -18,6 +18,7 @@ mod audio;
 mod clock;
 mod order;
 mod pictures;
+mod rate;
 mod walk;
 
 use std::collections::HashMap;
@@ -43,6 +44,9 @@ use walk::Job;
 const PAGE: u32 = 4_096;
 /// Tranche de l'attente de la fin de l'indexation, notifiée.
 const WAIT_SLICE: Duration = Duration::from_millis(100);
+
+/// Entre deux consultations de l'arrêt pendant le contrôle final.
+const CHECK_SLICE: Duration = Duration::from_millis(20);
 
 /// `Err` : il faut s'arrêter.
 type Stopped<'a> = &'a dyn Fn() -> Result<(), Stop>;
@@ -141,6 +145,29 @@ impl TimingAnalysis {
         self.failures.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Contrôle final du fichier. Il peut interroger un serveur : il a son propre fil, et celui-ci
+    /// continue de consulter `stopped`, qui l'interrompt.
+    fn unchanged(&self, video: u32, stopped: Stopped<'_>) -> Result<(), Stop> {
+        let stop = AtomicBool::new(false);
+        let waiting = std::thread::current();
+        std::thread::scope(|s| {
+            // Avant le fil, donc aussi si `stopped` panique : la portée n'attend alors que l'arrêt.
+            let raise = Raise(&stop);
+            let check = s.spawn(|| {
+                let checked = self.target.unchanged(&stop, [video]);
+                waiting.unpark();
+                checked
+            });
+            while !check.is_finished() {
+                stopped()?;
+                std::thread::park_timeout(CHECK_SLICE);
+            }
+            drop(raise);
+            let checked = check.join();
+            Ok(checked.map_err(|_| Stop::Failed(CheckError::Panicked))??)
+        })
+    }
+
     fn analyse(
         &self,
         (run, reporter): (RunId, &RunReporter),
@@ -199,7 +226,16 @@ impl TimingAnalysis {
             job.analyse()?;
         }
         // Réécrit depuis l'index, le fichier ouvert n'est plus celui des résultats.
-        Ok(self.target.unchanged(&self.closed, [video])?)
+        self.unchanged(video, stopped)
+    }
+}
+
+/// Lève l'arrêt en sortant de portée, même par une panique.
+struct Raise<'a>(&'a AtomicBool);
+
+impl Drop for Raise<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
     }
 }
 

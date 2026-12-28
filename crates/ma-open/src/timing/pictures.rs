@@ -8,6 +8,7 @@ use ma_es::{TimingDecl, timing_decl};
 use ma_store::ReadLane;
 use ma_ts::{TsIndex, VideoIndex};
 
+use super::order::Doubt;
 use super::{PAGE, Stopped};
 use crate::bmff::BmffIndex;
 use crate::check::{CheckError, Stop};
@@ -65,13 +66,13 @@ pub(super) struct Pic {
 }
 
 impl Pic {
-    pub(super) fn estimated(&self) -> bool {
-        self.stamps.is_some_and(|s| !s.pts())
-    }
-
-    /// Le PTS est celui du second champ : le premier n'a rien à lui.
-    pub(super) fn second_field(&self) -> bool {
-        self.pair && self.stamps.is_some_and(|s| s.pts() && !s.own_pes())
+    /// Le PTS est estimé par l'index, ou celui du second champ, dont le premier n'a rien à lui.
+    pub(super) fn doubt(&self) -> Doubt {
+        match self.stamps {
+            Some(s) if !s.pts() => Doubt::Estimated,
+            Some(s) if self.pair && !s.own_pes() => Doubt::SecondField,
+            _ => Doubt::None,
+        }
     }
 }
 
@@ -197,10 +198,11 @@ impl Pictures<'_> {
 
     /// Premier point d'accès ; 0 si l'index n'en a aucun : rien ne dit alors que la vidéo commence avant
     /// ses images.
-    pub(super) fn first_access(&self) -> u32 {
+    pub(super) fn first_access(&self, stopped: Stopped<'_>) -> Result<u32, Stop> {
         let is = |e: Option<FrameEntry>| e.is_some_and(|e| e.rap != RapKind::None);
         let count = self.count();
         for from in (0..count).step_by(PAGE as usize) {
+            stopped()?;
             let mut range = from..count.min(from.saturating_add(PAGE));
             let found = match *self {
                 Pictures::Ts { index, pid } => index
@@ -209,10 +211,10 @@ impl Pictures<'_> {
                 Pictures::Bmff { index, track } => range.find(|&i| is(index.entry(track, i))),
             };
             if let Some(found) = found {
-                return found;
+                return Ok(found);
             }
         }
-        0
+        Ok(0)
     }
 
     /// Octet du fichier où commence l'image `idx`.

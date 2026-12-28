@@ -3,7 +3,7 @@
 //! Le premier trouve les ruptures que l'horloge ne dit pas, le début de chaque tronçon et la cadence
 //! moyenne ; le second date, compare et juge. Rien n'est gardé d'une image une fois jugée.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ma_core::{AxisTime, StampFlags};
@@ -13,14 +13,15 @@ use ma_store::{
 };
 use ma_timing::{
     ArrivalMap, AuTimes, AudioCurve, BreakCause, CadenceGap, CadenceSource, Certainty,
-    EpisodeTracker, MAX_SEGMENTS, MeanRate, NotApplicable, Rational, Reading, Stats, StatsBuilder,
-    TICKS, TimingRules, UnjudgedWhy, av_gap, cadence, margin, messages, to_ticks,
+    EpisodeTracker, MAX_SEGMENTS, NotApplicable, PcrPoint, Rational, Reading, Stats, StatsBuilder,
+    TICKS, TimingRules, UnjudgedWhy, av_gap, margin, messages, to_ticks,
 };
-use ma_ts::TsIndex;
+use ma_ts::{MAX_PCR_PIDS, TsIndex};
 
 use super::clock::{self, Break, Pcrs, Seg, Segs};
-use super::order::{Cut, Order, Placed, Spot};
+use super::order::{Cut, Doubt, Order, Placed, Spot};
 use super::pictures::{Declared, End, Pic, Pictures, Reader};
+use super::rate::{Found, Meter, References, field};
 use super::{PAGE, Stopped, audio};
 use crate::check::Stop;
 
@@ -30,8 +31,6 @@ const MAX_JUMP: i64 = 10 * 90_000;
 const MAX_LOSSES: usize = 65_536;
 /// Durée d'une image dont la cadence est inconnue, pour l'axe seulement.
 const PICTURE: i64 = TICKS / 25;
-/// Pas différents comptés un à un ; les autres sont tenus pour irréguliers.
-const MAX_STEPS: usize = 4_096;
 
 /// Ce qu'il faut pour analyser une vidéo.
 pub(super) struct Job<'a> {
@@ -168,7 +167,9 @@ impl<'a> Cutter<'a> {
         } else {
             Cut::None
         };
-        let unjudged = if self.segs.capped.is_some_and(|c| p.place >= c) {
+        let capped = self.segs.capped.is_some_and(|c| p.place >= c)
+            || self.segs.untracked.is_some_and(|o| p.offset >= o);
+        let unjudged = if capped {
             Some(UnjudgedWhy::TooManySegments)
         } else if p.damaged {
             Some(UnjudgedWhy::Damaged)
@@ -197,53 +198,24 @@ struct Survey {
     breaks: Vec<Break>,
     /// (place de sa 1re image, son PTS, période, plus petit PTS commun) de chaque tronçon.
     starts: Vec<(u64, i64, u32, i64)>,
-    mean: MeanRate,
-    steps: Steps,
+    /// Cadence des tronçons finis, dans l'ordre de `starts`, et mesure de celui en cours.
+    rates: Vec<Found>,
+    meter: Meter,
+    /// Seuil des écarts, en ticks.
+    threshold: i64,
     /// DTS (90 kHz) de la 1re image datée d'après le premier PCR.
     dts_at_pcr: Option<i64>,
 }
 
-/// Pas entre images voisines, en présentation.
-#[derive(Default)]
-struct Steps {
-    counts: HashMap<(u8, i64), u64>,
-    others: u64,
-}
-
-impl Steps {
-    fn add(&mut self, shown: u8, ticks: i64) {
-        // Durée affichée inconnue : un pas ne dit rien.
-        if shown == 0 {
-            return;
-        }
-        if let Some(n) = self.counts.get_mut(&(shown, ticks)) {
-            *n += 1;
-        } else if self.counts.len() < MAX_STEPS {
-            self.counts.insert((shown, ticks), 1);
-        } else {
-            self.others += 1;
-        }
-    }
-
-    /// Plus d'un pas sur dix s'écarte d'une demi-image de ce que `rate` attend.
-    fn variable(&self, rate: Rational) -> bool {
-        let half = to_ticks(1, field(rate));
-        let off = |&(shown, ticks): &(u8, i64)| {
-            let want = to_ticks(shown.into(), field(rate));
-            ticks.abs_diff(want) >= half.unsigned_abs().max(1)
-        };
-        let total: u64 = self.counts.values().sum::<u64>() + self.others;
-        let wrong: u64 = self.counts.iter().filter(|c| off(c.0)).map(|c| c.1).sum();
-        (wrong + self.others).saturating_mul(10) > total
-    }
-}
-
-/// Durée d'une trame à `rate` images par seconde.
-fn field(rate: Rational) -> Rational {
-    Rational {
-        num: rate.den,
-        den: rate.num.saturating_mul(2),
-    }
+/// Image du premier parcours.
+#[derive(Debug, Clone, Copy)]
+struct Timed {
+    /// Rang de son tronçon dans [`Survey::starts`].
+    start: usize,
+    pts: i64,
+    shown: u8,
+    time_base: Rational,
+    second: bool,
 }
 
 /// Blocs d'images.
@@ -255,7 +227,7 @@ fn blocks(count: u32) -> impl Iterator<Item = std::ops::Range<u32>> {
 
 impl Job<'_> {
     pub(super) fn analyse(&self) -> Result<(), Stop> {
-        let access = self.pictures.first_access();
+        let access = self.pictures.first_access(self.stopped)?;
         let losses = match self.pictures {
             Pictures::Ts { index, pid } => Losses::of(index, pid),
             Pictures::Bmff { .. } => Losses::default(),
@@ -308,8 +280,13 @@ impl Job<'_> {
                     })
                     .collect(),
                 capped: breaks.get(MAX_SEGMENTS - 1).map(|b| b.0),
+                untracked: None,
             }
         };
+        if let Pictures::Ts { index, pid } = self.pictures {
+            let pids = index.pcr_pids(pid);
+            segs.untracked = pids.get(MAX_PCR_PIDS - 1).map(|p| p.0);
+        }
         let caps = [segs.capped, losses.unknown_from];
         segs.capped = caps.into_iter().flatten().min();
         Ok(segs)
@@ -326,8 +303,9 @@ impl Job<'_> {
         let mut out = Survey {
             breaks: Vec::new(),
             starts: Vec::new(),
-            mean: MeanRate::default(),
-            steps: Steps::default(),
+            rates: Vec::new(),
+            meter: Meter::default(),
+            threshold: i64::from(self.threshold_ms) * (TICKS / 1_000),
             dts_at_pcr: None,
         };
         let mut reader = Reader::new(self.pictures);
@@ -335,7 +313,6 @@ impl Job<'_> {
         let mut order = Order::new();
         let mut placed = Vec::new();
         let (mut prev, mut last_dts) = (None::<Pic>, None::<i64>);
-        let mut last = None::<(i64, u8)>;
         for range in blocks(self.pictures.count()) {
             (self.stopped)()?;
             let pics = reader.read(range)?;
@@ -366,19 +343,26 @@ impl Job<'_> {
                         out.dts_at_pcr = p.dts;
                     }
                 }
-                let item = (p.pts, p.shown, p.time_base);
-                let est = p.estimated();
-                order.push(p.pres, step.cut, step.unjudged, est, item, &mut placed);
+                let doubt = p.doubt();
+                let item = Timed {
+                    start: out.starts.len().saturating_sub(1),
+                    pts: p.pts,
+                    shown: p.shown,
+                    time_base: p.time_base,
+                    second: doubt == Doubt::SecondField,
+                };
+                order.push(p.pres, step.cut, step.unjudged, doubt, item, &mut placed);
                 prev = Some(*p);
             }
             for pic in placed.drain(..) {
-                out.count(&pic, &mut last);
+                out.count(&pic);
             }
         }
         order.finish(&mut placed);
         for pic in placed.drain(..) {
-            out.count(&pic, &mut last);
+            out.count(&pic);
         }
+        out.close();
         Ok(out)
     }
 
@@ -409,19 +393,17 @@ impl Job<'_> {
         first_pcr: Option<u64>,
     ) -> Result<(), Stop> {
         let declared = Declared::read(&self.pictures, self.stopped)?;
-        let mean = survey.mean.rate();
-        let mut reference = cadence(declared.rate, declared.several, mean);
-        if let Ok((rate, source)) = reference
-            && source != CadenceSource::Declared
-            && survey.steps.variable(rate)
-        {
-            reference = Err(NotApplicable::VariableRate);
-        }
+        let firsts = survey.starts.iter().map(|s| s.0);
+        let found = firsts.zip(survey.rates.iter().copied());
+        let references = References::new(segs, found, &declared);
         let audio_notes = audio::Notes::default();
-        let av = reference.and_then(|(_, source)| {
-            let frames = self.frames(segs, &audio_notes);
-            AudioCurve::new(frames.into_iter().flatten(), source)
-        });
+        let av = references.absent.map_or_else(
+            || {
+                let frames = self.frames(segs, &audio_notes);
+                AudioCurve::new(frames.into_iter().flatten(), references.source())
+            },
+            Err,
+        );
         let av_missing = av.as_ref().err().map(|&why| {
             if why == NotApplicable::NoAudio && audio_notes.seen.get() {
                 // L'audio est là, mais aucune de ses trames n'est datée.
@@ -430,15 +412,15 @@ impl Job<'_> {
                 why.code()
             }
         });
-        let source = reference.map_or(CadenceSource::Declared, |r| r.1);
         let mut gaps = Gaps {
             segs,
-            cadence: reference.ok().map(|r| CadenceGap::new(r.0)),
+            references: &references,
+            cadence: None,
             last: None,
             av: av.ok(),
             audio: &audio_notes,
-            cadence_stats: Figures::new(StatsBuilder::for_cadence(source)),
-            av_stats: Figures::new(StatsBuilder::new()),
+            cadence_stats: Figures::default(),
+            av_stats: Figures::default(),
         };
         let clock_notes = clock::Notes::default();
         let breaks: Vec<_> = segs.list[1..].iter().map(|s| (s.first, s.cause)).collect();
@@ -450,16 +432,17 @@ impl Job<'_> {
             first_pcr,
             dts_at_pcr: survey.dts_at_pcr,
         };
-        let picture = reference.map_or(PICTURE, |(rate, _)| to_ticks(2, field(rate)).max(1));
-        let mut axis = Axis::new(picture);
+        let main = references.main;
+        let picture = main.map_or(PICTURE, |(rate, _)| to_ticks(2, field(rate)).max(1));
+        let mut axis = Axis::new(picture, &references);
         let mut out = Output {
             job: self,
-            rules: TimingRules::new(self.threshold_ms, reference.ok().map(|r| r.0)),
+            rules: TimingRules::new(self.threshold_ms, main.map(|r| r.0)),
             tracker: EpisodeTracker::default(),
             margin: CurveBuilder::new(CurveId::Margin),
             cadence: CurveBuilder::new(CurveId::Cadence),
             av: CurveBuilder::new(CurveId::Av),
-            margin_stats: Figures::new(StatsBuilder::new()),
+            margin_stats: Figures::default(),
             next: 0,
             waiting: BTreeMap::new(),
         };
@@ -479,6 +462,7 @@ impl Job<'_> {
                 let step = cutter.step(p);
                 let at = axis.place(p, &step, segs);
                 let (value, reading) = dates.margin(p, step.seg);
+                let doubt = p.doubt();
                 let row = Row {
                     au: self.times(p, &step, at, reading, &declared),
                     margin: value,
@@ -488,10 +472,10 @@ impl Job<'_> {
                     shown: p.shown,
                     time_base: p.time_base,
                     common: p.common,
-                    second: p.second_field(),
+                    second: doubt == Doubt::SecondField,
+                    rate: None,
                 };
-                let est = p.estimated();
-                order.push(p.pres, step.cut, step.unjudged, est, row, &mut placed);
+                order.push(p.pres, step.cut, step.unjudged, doubt, row, &mut placed);
             }
             for row in placed.drain(..) {
                 out.push(gaps.measure(row));
@@ -509,11 +493,9 @@ impl Job<'_> {
         ended()?;
         let timing = TimingInfoRow {
             audio: self.audio,
-            cadence: reference
-                .ok()
-                .map(|(rate, source)| (rate.num, rate.den, source.code().to_owned())),
-            ppm: match reference {
-                Ok((_, CadenceSource::Recognised { ppm })) => Some(ppm),
+            cadence: main.map(coded),
+            ppm: match main {
+                Some((_, CadenceSource::Recognised { ppm })) => Some(ppm),
                 _ => None,
             },
         };
@@ -531,7 +513,7 @@ impl Job<'_> {
                 curve: CurveId::Cadence,
                 stats: gaps
                     .cadence_stats
-                    .info(reference.err().map(NotApplicable::code)),
+                    .info(references.absent.map(NotApplicable::code)),
             },
             CurveInfoRow {
                 curve: CurveId::Av,
@@ -615,27 +597,48 @@ fn based(mut segs: Segs, starts: &[(u64, i64, u32, i64)]) -> Segs {
 }
 
 impl Survey {
-    fn count(&mut self, pic: &Placed<(i64, u8, Rational)>, last: &mut Option<(i64, u8)>) {
-        let (pts, shown, time_base) = pic.item;
-        if pic.spot != Spot::Next {
-            self.mean.restart();
-            *last = None;
-        }
-        if matches!(pic.spot, Spot::Out(_)) {
+    /// Tronçon en cours fini.
+    fn close(&mut self) {
+        let done = std::mem::take(&mut self.meter).finish(self.threshold);
+        self.rates.push(done);
+    }
+
+    fn count(&mut self, pic: &Placed<Timed>) {
+        let Timed {
+            start,
+            pts,
+            shown,
+            time_base,
+            second,
+        } = pic.item;
+        // Près d'une rupture, les images des deux côtés s'entremêlent ; aucune n'est alors dans une suite.
+        if start < self.rates.len() {
             return;
         }
-        self.mean.push(pts, shown, time_base);
-        let t = to_ticks(pts, time_base);
-        if let Some((before, fields)) = last.replace((t, shown))
-            && !pic.near_estimate
-        {
-            self.steps.add(fields, t.saturating_sub(before));
+        while start > self.rates.len() {
+            self.close();
+        }
+        match pic.spot {
+            Spot::Out(_) => return self.meter.leave(),
+            Spot::Start => self.meter.restart(),
+            Spot::Next => {}
+        }
+        if pic.near_estimate || second {
+            self.meter.pass(shown);
+        } else {
+            self.meter.push(pts, shown, time_base);
         }
     }
 }
 
+/// Cadence, comme elle est rangée.
+fn coded((rate, source): (Rational, CadenceSource)) -> (u64, u64, String) {
+    (rate.num, rate.den, source.code().to_owned())
+}
+
 /// Axe commun : temps de décodage écoulé dans chaque tronçon, bout à bout.
-struct Axis {
+struct Axis<'a> {
+    references: &'a References,
     picture: i64,
     last: i64,
     /// Instant de l'axe et de décodage de la 1re image datée du tronçon.
@@ -643,9 +646,10 @@ struct Axis {
     rows: Vec<CurveSegmentRow>,
 }
 
-impl Axis {
-    fn new(picture: i64) -> Axis {
+impl<'a> Axis<'a> {
+    fn new(picture: i64, references: &'a References) -> Axis<'a> {
         Axis {
+            references,
             picture,
             last: 0,
             origin: None,
@@ -674,6 +678,7 @@ impl Axis {
                 end: AxisTime(next),
                 cause: segs.list[step.seg].cause.code().to_owned(),
                 first_idx: p.idx,
+                cadence: self.references.of(step.seg).ok().map(coded),
             });
         }
         let floor = if new { next } else { self.last };
@@ -709,9 +714,16 @@ impl Dates<'_> {
             return (None, Reading::NotApplicable);
         };
         // Les images suivantes commencent ici ou plus loin : la fenêtre de PCR ne recule pas.
-        let first = map.arrival(packet, first_byte);
-        let last = map.arrival(packet, 187);
-        let doubt = map.doubt(packet, 187).or(map.doubt(packet, first_byte));
+        let (first, last, doubt) = arrivals(map, packet, first_byte);
+        let doubt = match doubt {
+            // Les PCR ne cessent pas : l'index ne suit plus leur PID.
+            Some(UnjudgedWhy::AfterLastPcr | UnjudgedWhy::PcrAbsent)
+                if self.segs.untracked.is_some() =>
+            {
+                Some(UnjudgedWhy::TooManySegments)
+            }
+            doubt => doubt,
+        };
         let end = self.segs.find(seg, packet);
         if end != seg {
             let holed = self.segs.list[seg + 1..=end]
@@ -756,6 +768,29 @@ impl Dates<'_> {
     }
 }
 
+/// Instant d'un octet ([`ArrivalMap::arrival`]).
+type Instant = Option<(u32, i64, Certainty)>;
+
+/// Instants d'arrivée de l'octet `first_byte` et du dernier du paquet, et pourquoi ils ne se jugent pas.
+fn arrivals<I: Iterator<Item = PcrPoint>>(
+    map: &mut ArrivalMap<I>,
+    packet: u64,
+    first_byte: u16,
+) -> (Instant, Instant, Option<UnjudgedWhy>) {
+    /// Premier octet qui suit la base d'un PCR : la charge utile n'est jamais avant.
+    const AFTER_PCR: u16 = 11;
+    let mut first = map.arrival(packet, first_byte);
+    let last = map.arrival(packet, 187);
+    let mut from = first_byte;
+    // Ce paquet porte le PCR d'une nouvelle base : son en-tête est daté dans l'ancienne, l'image non.
+    if first.map(|f| f.0) != last.map(|l| l.0) && first_byte < AFTER_PCR {
+        from = AFTER_PCR;
+        first = map.arrival(packet, from);
+    }
+    let doubt = map.doubt(packet, 187).or(map.doubt(packet, from));
+    (first, last, doubt)
+}
+
 /// Marge d'une image dont le dernier octet n'est connu qu'au paquet près : `low` s'il finit le paquet,
 /// `high` s'il est au premier octet possible. `pair` : deux access units, dont la 2e a son propre instant
 /// de décodage. Seul un retard certain est une valeur négative.
@@ -782,11 +817,15 @@ struct Row {
     time_base: Rational,
     common: i64,
     second: bool,
+    /// Cadence de référence de son tronçon.
+    rate: Option<Rational>,
 }
 
 /// Écarts qui se comptent en ordre de présentation.
 struct Gaps<'a, I> {
     segs: &'a Segs,
+    references: &'a References,
+    /// Écarts de la suite en cours, à la cadence de son tronçon.
     cadence: Option<CadenceGap>,
     /// Écart de l'image d'avant dans sa suite, et pourquoi il ne se juge pas.
     last: Option<(i64, Option<UnjudgedWhy>)>,
@@ -799,12 +838,18 @@ struct Gaps<'a, I> {
 impl<I: Iterator<Item = ma_timing::AudioPoint>> Gaps<'_, I> {
     fn measure(&mut self, placed: Placed<Row>) -> Row {
         let mut row = placed.item;
-        let Some(cadence) = &mut self.cadence else {
+        if self.references.absent.is_some() {
             return row;
-        };
+        }
         let t = AxisTime(to_ticks(row.pts, row.time_base));
         let segment = row.au.segment;
-        if let Spot::Out(why) = placed.spot {
+        let reference = self.references.of(segment as usize);
+        let out = match (placed.spot, reference) {
+            (Spot::Out(why), _) => Some(why),
+            (_, Err(Some(NotApplicable::VariableRate))) => Some(UnjudgedWhy::VariableRate),
+            _ => None,
+        };
+        if let Some(why) = out {
             self.last = None;
             row.au.cadence_gap = Reading::Unjudged(why);
             row.au.cadence_step = Reading::Unjudged(why);
@@ -815,10 +860,17 @@ impl<I: Iterator<Item = ma_timing::AudioPoint>> Gaps<'_, I> {
             }
             return row;
         }
+        // Une image seule : rien à comparer.
+        let Ok((rate, source)) = reference else {
+            return row;
+        };
+        row.rate = Some(rate);
         if placed.spot == Spot::Start {
-            cadence.restart();
+            self.cadence = None;
             self.last = None;
+            self.cadence_stats.judged.set_cadence(source);
         }
+        let cadence = self.cadence.get_or_insert_with(|| CadenceGap::new(rate));
         let known = cadence.deduced();
         let gap = cadence.push(row.pts, row.shown, row.time_base);
         let why = if placed.near_estimate {
@@ -841,6 +893,12 @@ impl<I: Iterator<Item = ma_timing::AudioPoint>> Gaps<'_, I> {
         row.cadence = shown.then_some(gap);
         self.cadence_stats.add(segment, t, row.cadence, why);
         if let Some(audio) = &mut self.av {
+            if source == CadenceSource::Measured {
+                // Contre sa propre moyenne, la vidéo ne peut pas servir de référence.
+                row.au.av_gap = Reading::Unjudged(UnjudgedWhy::UnknownRate);
+                self.av_stats.leave(UnjudgedWhy::UnknownRate);
+                return row;
+            }
             let at = audio.at(segment, row.common.saturating_mul(300));
             if let Some(audio) = at {
                 let gap = av_gap(gap, audio);
@@ -865,16 +923,11 @@ struct Figures {
     shown: StatsBuilder,
     /// Points laissés de côté, par cause.
     left: BTreeMap<&'static str, u64>,
+    /// Des points sont montrés, mais leurs règles sont sans objet.
+    exempt: bool,
 }
 
 impl Figures {
-    fn new(judged: StatsBuilder) -> Figures {
-        Figures {
-            judged,
-            ..Figures::default()
-        }
-    }
-
     fn leave(&mut self, why: UnjudgedWhy) {
         *self.left.entry(why.code()).or_default() += 1;
     }
@@ -891,12 +944,18 @@ impl Figures {
         }
     }
 
+    /// Point montré, dont les règles sont sans objet.
+    fn exempt(&mut self, segment: u32, t: AxisTime, value: i64) {
+        self.exempt = true;
+        self.shown.push(segment, t, value);
+    }
+
     /// `absent` : raison d'une courbe sans objet. Sans aucun point, c'est la cause la plus fréquente.
     fn info(self, absent: Option<&'static str>) -> Result<CurveStats, String> {
         if let Some(absent) = absent {
             return Err(absent.to_owned());
         }
-        let partial = !self.left.is_empty();
+        let partial = self.exempt || !self.left.is_empty();
         let found = self.judged.finish().or_else(|| {
             let shown = self.shown.finish()?;
             Some(Stats {
@@ -943,12 +1002,18 @@ impl Output<'_> {
 
     fn judge(&mut self, row: &Row) {
         let au = &row.au;
+        if let Some(rate) = row.rate {
+            self.rules.set_cadence(rate);
+        }
         self.rules.push(au, &mut self.tracker);
         let why = match au.margin {
             Reading::Unjudged(why) => Some(au.unjudged.unwrap_or(why)),
             _ => au.unjudged,
         };
-        if au.margin != Reading::NotApplicable {
+        // Une telle image peut arriver après son DTS : sa marge n'est pas jugée.
+        if let (true, Some(margin)) = (au.low_delay || au.trick_mode, row.margin) {
+            self.margin_stats.exempt(au.segment, au.axis, margin);
+        } else if au.margin != Reading::NotApplicable {
             self.margin_stats.add(au.segment, au.axis, row.margin, why);
         }
         let curves = [
@@ -1064,18 +1129,29 @@ mod tests {
         assert_eq!(proven(-9, -5, true), want);
     }
 
-    /// Une cadence variable ne se prend pas pour un défaut par image ; quelques images absentes, si.
+    /// Dernier octet dans un paquet qui porte le PCR d'une nouvelle base : ses deux instants possibles sont
+    /// dans la nouvelle.
     #[test]
-    fn irregular_steps_mean_a_variable_rate() {
-        let rate = Rational { num: 25, den: 1 };
-        let mut steps = Steps::default();
-        for i in 0..100 {
-            steps.add(2, 1_080_000 * if i % 20 == 0 { 2 } else { 1 });
-        }
-        assert!(!steps.variable(rate));
-        for _ in 0..10 {
-            steps.add(2, 1_700_000);
-        }
-        assert!(steps.variable(rate));
+    fn both_ends_are_on_the_same_clock() {
+        let pcr = |packet, pcr, discontinuity| PcrPoint {
+            packet,
+            pcr,
+            discontinuity,
+            loss: false,
+        };
+        let points = [
+            pcr(0, 0, false),
+            pcr(100, 1_000_000, false),
+            pcr(200, 900_000_000, true),
+            pcr(300, 901_000_000, false),
+        ];
+        let mut map = ArrivalMap::new(points.into_iter(), &[]);
+        let (first, last, doubt) = arrivals(&mut map, 200, 4);
+        let (first, last) = (first.unwrap(), last.unwrap());
+        assert_eq!((first.0, last.0, doubt), (1, 1, None));
+        assert!((0..10_000).contains(&(last.1 - first.1)));
+        // Un paquet ordinaire garde son premier octet.
+        let (first, _, _) = arrivals(&mut map, 250, 4);
+        assert_eq!(first, map.arrival(250, 4));
     }
 }

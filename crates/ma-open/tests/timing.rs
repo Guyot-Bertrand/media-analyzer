@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ma_bits::{BitWriter, escape};
@@ -19,7 +19,9 @@ use ma_testkit::bmff::{
     DefaultsIn, Layout, Mp4Spec, SampleEntrySpec, SampleSpec, TrackSpec, aac_esds, build,
     es_samples, shift_tfdt,
 };
-use ma_testkit::tstd_mux::{AUDIO_PID, PacketPlan, TestAu, TstdMux, VIDEO_PID as PID, slot_tick};
+use ma_testkit::tstd_mux::{
+    AUDIO_PID, PCR_PID, PacketPlan, TestAu, TstdMux, VIDEO_PID as PID, slot_tick,
+};
 use ma_testkit::{all, corpus_file, corpus_file_if_present};
 use ma_trace::covers;
 
@@ -203,6 +205,8 @@ struct Seen {
     cadence: Option<(u64, u64, String)>,
     audio: Option<u32>,
     segments: Vec<String>,
+    /// Cadence de référence de chaque tronçon.
+    rates: Vec<Option<(u64, u64, String)>>,
     end: AxisTime,
     episodes: Vec<EpisodeRow>,
     rules: Vec<RuleResultRow>,
@@ -252,6 +256,7 @@ fn analysed(media: &dyn MediaFile, video: u32, audio: Option<u32>, threshold_ms:
         cadence: info.cadence,
         audio: info.audio,
         end: segments.last().map_or(AxisTime(0), |s| s.end),
+        rates: segments.iter().map(|s| s.cadence.clone()).collect(),
         segments: segments.into_iter().map(|s| s.cause).collect(),
         episodes: store.episodes(run, video).unwrap(),
         rules,
@@ -434,13 +439,7 @@ fn pyramid(groups: i64, (num, den): (i64, i64)) -> Vec<TestAu> {
 #[test]
 fn neighbours_of_an_estimated_pts_are_not_judged() {
     for rate in [(24_000, 1_001), (25, 1)] {
-        let mut aus = pyramid(100, rate);
-        for au in &mut aus {
-            // PTS = DTS : un DTS redondant serait un défaut à lui seul.
-            if au.dts == Some(au.pts) {
-                (au.dts, au.stamps) = (None, OWN);
-            }
-        }
+        let aus = without_redundant_dts(pyramid(100, rate));
         let media = ts(mux(aus));
         let s = seen(&media);
         assert_clean(&s);
@@ -451,6 +450,266 @@ fn neighbours_of_an_estimated_pts_are_not_judged() {
         let cadence = s.stats(CurveId::Cadence).unwrap();
         assert!(cadence.partial && cadence.max < MS, "{cadence:?}");
     }
+}
+
+/// `aus` sans DTS égal au PTS : un DTS redondant serait un défaut à lui seul.
+fn without_redundant_dts(mut aus: Vec<TestAu>) -> Vec<TestAu> {
+    for au in &mut aus {
+        if au.dts == Some(au.pts) {
+            (au.dts, au.stamps) = (None, OWN);
+        }
+    }
+    aus
+}
+
+/// Après une perte, la suite reprend à un rang quelconque : jamais sur une image à PTS estimé, ni près
+/// d'elle. Une seule image d'écart (41,7 ms) accuserait tout le tronçon.
+#[covers("TIME.BASE.02")]
+#[test]
+fn a_run_never_starts_near_an_estimated_pts() {
+    let mut judged = 0;
+    for from in (1_000..1_240).step_by(3) {
+        let aus = without_redundant_dts(pyramid(100, (24_000, 1_001)));
+        let s = seen(&ts(mux(aus).drop_packets(from..from + 12)));
+        assert_eq!(s.faults(), Vec::<&str>::new(), "{from} {:?}", s.episodes);
+        if s.judged("tim-cadence-drift") {
+            judged += 1;
+            let cadence = s.stats(CurveId::Cadence).unwrap();
+            assert!(cadence.max < MS && cadence.min > -MS, "{from} {cadence:?}");
+        }
+    }
+    assert!(judged > 60, "{judged}");
+}
+
+/// La toute première image n'a pas de PTS, dans un flux réordonné : c'est une faute, et la seule.
+#[test]
+fn first_estimated_pts_is_not_a_reference() {
+    let mut aus = without_redundant_dts(pyramid(100, (24_000, 1_001)));
+    (aus[0].dts, aus[0].stamps) = (None, StampFlags::OWN_PES);
+    let s = seen(&ts(mux(aus)));
+    assert_eq!(s.faults(), ["tim-pts-missing"], "{:?}", s.episodes);
+    assert!(s.judged("tim-cadence-drift"));
+    let cadence = s.stats(CurveId::Cadence).unwrap();
+    assert!(cadence.max < MS && cadence.min > -MS, "{cadence:?}");
+}
+
+/// PTS trop rares pour qu'une image soit loin de toute estimation : rien ne se juge, et la raison est la
+/// vraie, cadence déclarée ou non.
+#[test]
+fn sparse_pts_say_no_stamp() {
+    for fixed in [Some((25, 1)), None] {
+        let mut aus = plain(300, fixed, at_25(0));
+        for (i, au) in aus.iter_mut().enumerate() {
+            if i % 12 != 0 {
+                au.stamps = StampFlags::OWN_PES;
+            }
+        }
+        let s = seen(&ts(mux(aus).audio(480, 0)));
+        assert_clean(&s);
+        for (rule, curve) in [
+            ("tim-cadence-drift", CurveId::Cadence),
+            ("tim-av-drift", CurveId::Av),
+        ] {
+            assert!(!s.judged(rule), "{fixed:?} {rule}");
+            assert_eq!(s.whys(rule), ["no-stamp"], "{fixed:?} {rule}");
+            assert_eq!(s.stats(curve), Err("no-stamp"), "{fixed:?}");
+        }
+        assert_eq!(s.whys("tim-cadence-step"), ["no-stamp"], "{fixed:?}");
+    }
+}
+
+/// Champ d'une paire, une access unit par champ ; `decode` : rang de l'image depuis l'IDR.
+fn field(decode: u64, bottom: bool) -> Vec<u8> {
+    let idr = decode == 0;
+    let mut au = vec![0, 0, 0, 1, 0x09, 0xF0];
+    if idr && !bottom {
+        let mut w = BitWriter::new();
+        w.u(24, 0x4D_00_28);
+        for v in [0, 0, 0, 2, 1] {
+            w.ue(v);
+        }
+        w.u(1, 0);
+        w.ue(7);
+        w.ue(3);
+        w.u(1, 0); // frame_mbs_only_flag
+        w.u(1, 0); // mb_adaptive_frame_field_flag
+        w.u(1, 1); // direct_8x8_inference_flag
+        w.u(1, 0); // rognage
+        w.u(1, 1); // VUI
+        w.u(4, 0);
+        w.u(1, 1);
+        w.u(32, 1);
+        w.u(32, 50);
+        w.u(1, 1);
+        w.u(4, 0);
+        let sps = nal(0x67, w);
+        let all = sets(None);
+        let pps = all.windows(5).position(|w| w == [0, 0, 0, 1, 0x68]);
+        au.extend(sps);
+        au.extend(&all[pps.unwrap()..]);
+    }
+    let mut w = BitWriter::new();
+    w.ue(0);
+    w.ue(if idr { 7 } else { 5 });
+    w.ue(0);
+    w.u(4, decode % 16);
+    w.u(1, 1); // field_pic_flag
+    w.u(1, u64::from(bottom));
+    if idr {
+        w.ue(0);
+    }
+    w.u(6, (2 * decode + u64::from(bottom)) % 64);
+    w.u(if idr { 2 } else { 3 }, 0);
+    w.se(0);
+    w.ue(1);
+    w.u(16, 0xA5A5);
+    au.extend(nal(if idr { 0x65 } else { 0x41 }, w));
+    au
+}
+
+/// Paires de champs à 25 images par seconde ; `second_only` : paires dont seul le second champ a un
+/// PES, et son PTS.
+fn field_pairs(n: u64, second_only: impl Fn(u64) -> bool) -> Vec<TestAu> {
+    let au = |i: u64, bottom: bool| {
+        let late = second_only(i);
+        let pts = 90_000 + i64::try_from(i).unwrap() * 3_600 + 1_800 * i64::from(bottom);
+        TestAu {
+            bytes: field(i % GOP, bottom),
+            pts,
+            dts: None,
+            stamps: if late && !bottom {
+                StampFlags::NONE
+            } else {
+                OWN
+            },
+        }
+    };
+    (0..n).flat_map(|i| [au(i, false), au(i, true)]).collect()
+}
+
+/// Le PTS d'une paire peut être celui de son second champ, vingt millisecondes plus tard : elle ne sert
+/// pas de référence non plus.
+#[test]
+fn a_run_never_starts_on_a_second_field() {
+    for from in (1_000..1_130).step_by(10) {
+        let whole = mux(field_pairs(400, |i| i % 3 == 1));
+        let media = ts(whole.drop_packets(from..from + 12));
+        let s = analysed(media.media.as_ref(), VIDEO, None, 10);
+        assert_eq!(s.faults(), Vec::<&str>::new(), "{from} {:?}", s.episodes);
+        assert!(s.judged("tim-cadence-drift"));
+        assert!(s.whys("tim-cadence-drift").contains(&"second-field"));
+    }
+}
+
+/// Paire arrivée après le DTS de son premier champ : le second a le sien, inconnu.
+#[test]
+fn late_field_pair_is_not_accused() {
+    let aus = field_pairs(100, |_| false);
+    // La 50e paire et les suivantes arrivent 20 ms trop tard, un paquet par champ.
+    let places = plan(&aus, |i| match i {
+        100..146 => (1_000 + 20 * 100 + 20 + 15 * (i - 100)) * MS,
+        _ => (800 + 20 * i) * MS,
+    });
+    let s = seen(&ts(mux(aus).place(places)));
+    assert!(!s.faults().contains(&"buf-late"), "{:?}", s.episodes);
+    let whys = s.whys("buf-late");
+    assert!(whys.contains(&"second-field"), "{whys:?}");
+}
+
+/// Deux programmes bout à bout, sans cadence déclarée : chaque tronçon a la sienne, et se juge.
+#[covers("TIME.BASE.02")]
+#[test]
+fn each_segment_has_its_own_rate() {
+    let mut aus = plain(1_500, None, at_25(0));
+    for (i, au) in (0..).zip(&mut aus).skip(750) {
+        au.pts = 90_000_000 + (i - 750) * 3_000;
+    }
+    let packet = u64::try_from(30_600 * MS).unwrap() * RATE / (188 * 8 * 27_000_000);
+    let media = ts(mux(aus).discontinuity_at(packet, 90_000_000 - 54_000));
+    let s = seen(&media);
+    assert_clean(&s);
+    assert_eq!(s.segments, ["start", "pcr-discontinuity"]);
+    assert!(s.judged("tim-cadence-drift") && s.judged("tim-cadence-step"));
+    let cadence = s.stats(CurveId::Cadence).unwrap();
+    assert!(cadence.max < MS && cadence.min > -MS, "{cadence:?}");
+    let rates: Vec<_> = s.rates.iter().flatten().map(|r| (r.0, r.1)).collect();
+    assert_eq!(rates, [(25, 1), (30, 1)]);
+}
+
+/// Cadence reconnue dans un tronçon, seulement mesurée dans l'autre : l'écart audio/vidéo se juge dans le
+/// premier, et le second est dit.
+#[covers("TIME.AV.01")]
+#[test]
+fn av_gap_is_left_out_where_the_rate_is_measured() {
+    let mut aus = plain(1_500, None, at_25(0));
+    for (i, au) in (0..).zip(&mut aus).skip(750) {
+        let i = i - 750;
+        au.pts = 90_000_000 + i * 3_600 + i * 3_600 * 300 / 1_000_000;
+    }
+    let packet = u64::try_from(30_600 * MS).unwrap() * RATE / (188 * 8 * 27_000_000);
+    let whole = mux(aus).discontinuity_at(packet, 90_000_000 - 54_000);
+    let s = seen(&ts(whole.audio(1_200, 0)));
+    assert_clean(&s);
+    assert!(s.judged("tim-av-drift"));
+    assert!(s.whys("tim-av-drift").contains(&"unknown-rate"));
+    let sources: Vec<_> = s.rates.iter().flatten().map(|r| r.2.as_str()).collect();
+    assert_eq!(sources, ["recognised", "measured"]);
+}
+
+/// Cadence non déclarée qui change sans coupure, ou s'écarte un court moment : variable, jamais un défaut.
+/// Le reste du fichier garderait sinon l'écart pris pendant le passage.
+#[covers("TIME.BASE.02")]
+#[test]
+fn a_rate_that_changes_is_variable() {
+    let half = |i: i64| 90_000 + i.min(750) * 3_600 + (i - 750).max(0) * 3_000;
+    let close = |i: i64| 90_000 + i * 3_750 + (i - 3_000).max(0) * 15 / 4;
+    // Dix images à 30 par seconde : 110 ppm sur dix minutes, sous le seuil de la cadence reconnue.
+    let short = |i: i64| 90_000 + i * 3_600 - (i - 7_000).clamp(0, 10) * 600;
+    let tail = |i: i64| 90_000 + i * 3_600 - (i - 1_450).max(0) * 600;
+    let slow = |i: i64| 90_000 + i * 3_600 + (i - 700).clamp(0, 40) * 3_600;
+    let cases: [(u64, &dyn Fn(i64) -> i64); 5] = [
+        (1_500, &half),
+        (6_000, &close),
+        (15_000, &short),
+        (1_500, &tail),
+        (1_500, &slow),
+    ];
+    for (n, (count, pts)) in cases.into_iter().enumerate() {
+        let s = seen(&ts(mux(plain(count, None, pts))));
+        assert_eq!(s.faults(), Vec::<&str>::new(), "cas {n} {:?}", s.episodes);
+        assert_eq!(s.stats(CurveId::Cadence), Err("variable-rate"), "cas {n}");
+        assert_eq!(s.stats(CurveId::Av), Err("variable-rate"), "cas {n}");
+    }
+}
+
+/// Un tronçon à cadence variable parmi d'autres : la règle juge les autres, et dit ce qu'elle laisse.
+#[test]
+fn a_variable_segment_is_said() {
+    let mut aus = plain(1_500, None, at_25(0));
+    for (i, au) in (0..).zip(&mut aus).skip(750) {
+        let i = i - 750;
+        au.pts = 90_000_000 + i.min(400) * 3_000 + (i - 400).max(0) * 3_600;
+    }
+    let packet = u64::try_from(30_600 * MS).unwrap() * RATE / (188 * 8 * 27_000_000);
+    let media = ts(mux(aus).discontinuity_at(packet, 90_000_000 - 54_000));
+    let s = seen(&media);
+    assert_clean(&s);
+    for rule in ["tim-cadence-drift", "tim-cadence-step"] {
+        assert!(s.judged(rule));
+        assert!(s.whys(rule).contains(&"variable-rate"), "{:?}", s.unjudged);
+    }
+    assert!(s.stats(CurveId::Cadence).unwrap().partial);
+    assert_eq!(s.rates.iter().flatten().count(), 1);
+}
+
+/// Quelques images absentes ne font pas une cadence variable : le défaut est dit.
+#[covers("TIME.BASE.02")]
+#[test]
+fn a_missing_picture_is_still_said() {
+    let hole = |i: i64| 90_000 + (i + i64::from(i >= 700)) * 3_600;
+    let s = seen(&ts(mux(plain(15_000, None, hole))));
+    assert_eq!(s.faults(), ["tim-cadence-step"], "{:?}", s.episodes);
+    assert_eq!(s.episodes[0].first_idx, 700);
 }
 
 /// Paquets perdus : l'axe est coupé, rien n'est reproché autour, et la suite se juge.
@@ -494,6 +753,114 @@ fn index_segment_without_a_jump_is_not_a_break() {
     let s = seen(&ts(mux(aus).discontinuity_at(packet, base.unsigned_abs())));
     assert_clean(&s);
     assert_eq!(s.segments, ["start", "pcr-discontinuity"]);
+}
+
+/// Nouvelle base dont le paquet d'annonce est perdu : rien n'est reproché, ni la rupture passée sous
+/// silence.
+#[test]
+fn lost_announcement_is_not_a_fault() {
+    let mut aus = plain(600, Some((25, 1)), at_25(0));
+    for (i, au) in aus.iter_mut().enumerate().skip(300) {
+        au.pts = 90_000_000 + i64::try_from(i - 300).unwrap() * 3_600;
+    }
+    let packet = u64::try_from(12_600 * MS).unwrap() * RATE / (188 * 8 * 27_000_000);
+    let whole = mux(aus).discontinuity_at(packet, 90_000_000 - 54_000);
+    let s = seen(&ts(whole.drop_packets(packet..packet + 14)));
+    assert_clean(&s);
+    assert!(!s.segments.contains(&"pcr-discontinuity".into()));
+    assert!(s.segments.len() > 1, "{:?}", s.segments);
+    assert!(s.judged("buf-late"));
+}
+
+/// Paquets de la PMT de `bytes` à partir du paquet `from`, refaits avec un autre PID de PCR.
+fn new_pcr_pid(bytes: &mut [u8], from: usize, pid: u16) {
+    use ma_ts::testutil::{pmt, psi_packets};
+    let table = pmt(1, 1, pid, &[], &[(0x1B, PID, &[])]);
+    for p in bytes.chunks_mut(188).skip(from) {
+        match u16::from_be_bytes([p[1] & 0x1F, p[2]]) {
+            0x1000 => p.copy_from_slice(&psi_packets(0x1000, &table, p[3] & 15)[0]),
+            PCR_PID => {
+                p[1] = p[1] & 0xE0 | pid.to_be_bytes()[0];
+                p[2] = pid.to_be_bytes()[1];
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Rang du premier paquet de la PMT après la `n`-ième image.
+fn table_after(bytes: &[u8], n: usize) -> usize {
+    let mut seen = 0;
+    let found = bytes.chunks(188).position(|p| {
+        let pid = u16::from_be_bytes([p[1] & 0x1F, p[2]]);
+        seen += usize::from(pid == PID && p[1] & 0x40 != 0);
+        seen > n && pid == 0x1000
+    });
+    found.unwrap()
+}
+
+/// La PMT change le PID du PCR, l'horloge continue : par prudence les instants repartent, mais aucun
+/// drapeau n'annonce de discontinuité de décodage, donc aucun PTS n'est exigé.
+#[covers("TIME.BASE.02")]
+#[test]
+fn a_new_pcr_pid_is_not_a_discontinuity() {
+    let mut aus = plain(500, Some((25, 1)), at_25(0));
+    for au in &mut aus[250..268] {
+        au.stamps = StampFlags::OWN_PES;
+    }
+    let mut bytes = mux(aus).build().0;
+    let from = table_after(&bytes, 252);
+    new_pcr_pid(&mut bytes, from, 0x1FE);
+    let s = seen(&open("t.ts", &bytes));
+    assert_clean(&s);
+    assert_eq!(s.segments, ["start", "pcr-pid"]);
+    assert!(s.judged("buf-late"));
+}
+
+/// Plus de changements de PID du PCR que l'index n'en garde : c'est ce qui est dit, pas « les PCR
+/// cessent ».
+#[test]
+fn too_many_pcr_pids_are_said() {
+    use ma_ts::testutil::{pmt, psi_packets};
+    let mut bytes = mux(plain(300, Some((25, 1)), at_25(0))).build().0;
+    let from = table_after(&bytes, 150);
+    let tables: Vec<u8> = (0..4_200_u16)
+        .flat_map(|i| {
+            let version = u8::try_from(i % 31 + 1).unwrap();
+            let table = pmt(1, version, 0x1FE + i % 2, &[], &[(0x1B, PID, &[])]);
+            psi_packets(0x1000, &table, u8::try_from(i % 16).unwrap()).concat()
+        })
+        .collect();
+    bytes.splice(from * 188..from * 188, tables);
+    let s = seen(&open("t.ts", &bytes));
+    assert_clean(&s);
+    let whys = s.whys("buf-late");
+    assert!(whys.contains(&"too-many-segments"), "{whys:?}");
+    assert!(!whys.contains(&"after-last-pcr") && !whys.contains(&"pcr-absent"));
+}
+
+/// Plus de pertes que l'index n'en note : rien n'est jugé après.
+#[test]
+fn too_many_losses_are_said() {
+    let mut bytes = mux(plain(300, Some((25, 1)), at_25(0))).build().0;
+    let from = table_after(&bytes, 150);
+    let holes: Vec<u8> = (0..65_600_u32)
+        .flat_map(|i| {
+            let cc = u8::try_from(2 * i % 16).unwrap();
+            ma_ts::testutil::packet(0x300, false, cc, None, &[0; 184])
+        })
+        .collect();
+    bytes.splice(from * 188..from * 188, holes);
+    let s = seen(&open("t.ts", &bytes));
+    assert_clean(&s);
+    for rule in ["buf-late", "tim-cadence-step"] {
+        assert!(s.judged(rule));
+        assert!(
+            s.whys(rule).contains(&"too-many-segments"),
+            "{:?}",
+            s.unjudged
+        );
+    }
 }
 
 /// Les PCR cessent avant la fin : la suite n'est pas datée, et ce n'est pas un bord normal.
@@ -543,6 +910,9 @@ fn late_picture_and_trick_mode() {
         assert!(s.judged("buf-late"));
         if trick {
             assert_eq!(late, Vec::<&EpisodeRow>::new());
+            // Sa marge n'est pas jugée : elle ne donne pas le minimum.
+            let margin = s.stats(CurveId::Margin).unwrap();
+            assert!(margin.min >= 0 && margin.partial, "{margin:?}");
         } else {
             assert_eq!((late.len(), late[0].count, late[0].first_idx), (1, 1, 50));
             assert_eq!(late[0].severity, Severity::Error);
@@ -692,6 +1062,14 @@ fn video_track(id: u32) -> TrackSpec {
     }
 }
 
+fn encrypted(inner: SampleEntrySpec) -> SampleEntrySpec {
+    SampleEntrySpec::Encrypted {
+        inner: Box::new(inner),
+        scheme: *b"cenc",
+        kid: [5; 16],
+    }
+}
+
 fn aac_track(id: u32, frames: usize) -> TrackSpec {
     let sample = SampleSpec {
         data: vec![0; 16],
@@ -751,6 +1129,37 @@ fn mp4_audio_of_mixed_durations() {
     let av = s.stats(CurveId::Av).unwrap();
     assert_eq!((av.min, av.max, av.partial), (0, 0, false));
     assert!(s.whys("tim-av-drift").is_empty(), "{:?}", s.unjudged);
+}
+
+/// Trame audio de durée inconnue : la suite du tronçon ne se juge pas, et n'invente aucun écart.
+#[covers("TIME.AV.01")]
+#[test]
+fn audio_of_unknown_duration_is_not_judged() {
+    let mut audio = aac_track(2, 600);
+    audio.samples[100].duration = 0;
+    let media = mp4(vec![video_track(1), audio]);
+    let s = analysed(media.media.as_ref(), 1, None, 40);
+    assert_clean(&s);
+    assert!(s.judged("tim-av-drift"));
+    assert_eq!(s.whys("tim-av-drift"), ["unknown-duration"]);
+}
+
+/// Vidéo chiffrée : la durée affichée de ses images est inconnue, leurs écarts sont déduits des PTS, donc
+/// jamais jugés.
+#[covers("TIME.BASE.02", "TIME.AV.01")]
+#[test]
+fn deduced_points_are_not_judged() {
+    let mut video = video_track(1);
+    let entry = video.entries.remove(0);
+    video.entries.push(encrypted(entry));
+    let media = mp4(vec![video, aac_track(2, 600)]);
+    let s = analysed(media.media.as_ref(), 1, None, 40);
+    assert_clean(&s);
+    for rule in ["tim-cadence-drift", "tim-cadence-step", "tim-av-drift"] {
+        assert_eq!(s.whys(rule), ["unknown-duration"], "{rule}");
+        let u = s.unjudged.iter().find(|u| u.rule == rule).unwrap();
+        assert!(!u.edge && u.count > 50, "{u:?}");
+    }
 }
 
 /// fMP4 dont un fragment manque : l'axe est coupé, le trou n'est pas une marche de cadence.
@@ -831,6 +1240,20 @@ fn rerun_replaces_previous_and_keeps_the_other_video() {
 struct Counted {
     data: Vec<u8>,
     read: AtomicU64,
+    /// Le contrôle du fichier attend qu'on l'arrête, comme sur un serveur muet.
+    slow: AtomicBool,
+    checks: AtomicUsize,
+}
+
+impl Counted {
+    fn new(data: Vec<u8>) -> Arc<Counted> {
+        Arc::new(Counted {
+            data,
+            read: AtomicU64::new(0),
+            slow: AtomicBool::new(false),
+            checks: AtomicUsize::new(0),
+        })
+    }
 }
 
 impl std::fmt::Debug for Counted {
@@ -858,6 +1281,18 @@ impl SourceImpl for Counted {
         Ok(())
     }
 
+    fn check_unchanged_until(&self, stop: &AtomicBool) -> Result<(), IoError> {
+        self.checks.fetch_add(1, Ordering::SeqCst);
+        let t0 = Instant::now();
+        while self.slow.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(5) {
+            if stop.load(Ordering::SeqCst) {
+                return Err(std::io::Error::other("arrêt").into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+
     fn locality(&self) -> Locality {
         Locality::Remote
     }
@@ -875,10 +1310,7 @@ impl Resolver for Served {
 fn no_file_read() {
     let video = plain(300, Some((25, 1)), at_25(0));
     let (data, _) = mux(video).audio(500, 0).build();
-    let file = Arc::new(Counted {
-        data,
-        read: AtomicU64::new(0),
-    });
+    let file = Counted::new(data);
     let media = open_with(Path::new("t.ts"), Arc::new(Served(Arc::clone(&file))));
     let before = file.read.load(Ordering::SeqCst);
     assert!(before > 0);
@@ -917,6 +1349,59 @@ fn cancel_under_500ms() {
     let longest = last.lock().unwrap().1;
     assert!(longest < Duration::from_millis(500), "{longest:?}");
     assert!(timing.failure(VIDEO).is_none());
+}
+
+/// Serveur muet pendant le contrôle final : l'annulation, puis le remplacement, n'attendent pas sa réponse.
+#[test]
+fn slow_final_check_is_interrupted() {
+    let (data, _) = mux(plain(300, Some((25, 1)), at_25(0))).build();
+    let file = Counted::new(data);
+    let media = open_with(Path::new("t.ts"), Arc::new(Served(Arc::clone(&file))));
+    let timing = media.timing_analysis().unwrap();
+    file.slow.store(true, Ordering::SeqCst);
+    let checks = || file.checks.load(Ordering::SeqCst);
+
+    let before = checks();
+    let asked = std::cell::Cell::new(None);
+    let cancel = || {
+        let now = checks() > before;
+        if now && asked.get().is_none() {
+            asked.set(Some(Instant::now()));
+        }
+        now
+    };
+    timing.run(VIDEO, None, 40, &cancel).unwrap();
+    assert_eq!(status(media.as_ref(), VIDEO), RunStatus::Cancelled);
+    let waited = asked.get().unwrap().elapsed();
+    assert!(waited < Duration::from_millis(500), "{waited:?}");
+
+    let before = checks();
+    std::thread::scope(|s| {
+        let first = s.spawn(|| {
+            timing.run(VIDEO, None, 40, &|| false).unwrap();
+            Instant::now()
+        });
+        while checks() == before {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let t0 = Instant::now();
+        timing
+            .run(VIDEO, None, 20, &|| t0.elapsed() > Duration::from_secs(1))
+            .unwrap();
+        let waited = first.join().unwrap().saturating_duration_since(t0);
+        assert!(waited < Duration::from_millis(500), "{waited:?}");
+    });
+
+    // Un panique pendant l'attente ne la prolonge pas non plus.
+    let before = checks();
+    let t0 = Instant::now();
+    let cancel = || {
+        assert!(checks() == before, "essai");
+        false
+    };
+    timing.run(VIDEO, None, 40, &cancel).unwrap();
+    assert_eq!(status(media.as_ref(), VIDEO), RunStatus::Failed);
+    assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
 }
 
 #[test]
@@ -974,24 +1459,33 @@ fn clean_corpus_is_not_accused() {
     assert!(count >= 20, "{count}");
 }
 
-/// Durée sur `mpts_long`, toutes vidéos : `cargo nextest run --release -p ma-open --test timing
-/// --run-ignored only --no-capture`.
+/// Gros fichiers sains : aucun n'est accusé à tort, et durée de chaque analyse. `cargo nextest run --release -p
+/// ma-open --test timing --run-ignored only --no-capture`.
 #[test]
 #[ignore = "mesure"]
-fn time_on_mpts_long() {
-    let path = corpus_file_if_present("mpts_long").expect("à générer");
-    let media = open_with(&path, Arc::new(FsResolver));
-    let t0 = Instant::now();
-    for v in media.videos() {
-        let t = Instant::now();
-        let s = analysed(media.as_ref(), v.id, None, 40);
-        let faults = s.episodes.len();
-        println!(
-            "{} : {:?}, {faults} épisodes, {:?}",
-            v.id,
-            t.elapsed(),
-            s.infos
-        );
+fn big_clean_files_are_not_accused() {
+    let mut wrong = Vec::new();
+    for e in all().iter().filter(|e| e.clean && e.big) {
+        let Some(path) = corpus_file_if_present(&e.name) else {
+            println!("{} : absent", e.name);
+            continue;
+        };
+        let media = open_with(&path, Arc::new(FsResolver));
+        for v in media.videos() {
+            let t = Instant::now();
+            let s = analysed(media.as_ref(), v.id, None, 40);
+            let (took, faults) = (t.elapsed(), s.faults());
+            println!(
+                "{} {} : {took:?}, {faults:?}, {:?}",
+                e.name, v.id, s.cadence
+            );
+            // Fichiers bouclés : deux images de même PTS à chaque raccord. Le constat est juste.
+            let looped = ["ts_cbr25_loop", "mp4_long"].contains(&&*e.name);
+            if !faults.iter().all(|&f| looped && f == "tim-cadence-step") {
+                wrong.push((e.name.clone(), v.id));
+            }
+        }
+        media.close();
     }
-    println!("total : {:?}", t0.elapsed());
+    assert!(wrong.is_empty(), "{wrong:?}");
 }

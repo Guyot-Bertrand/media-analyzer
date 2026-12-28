@@ -63,8 +63,7 @@ pub(super) struct Frames<'a> {
 /// Suite de trames d'un tronçon.
 struct Run {
     gap: AudioGap,
-    /// Fréquence des durées ; 0 : inconnue.
-    /// Voir [`common`].
+    /// Unités par seconde des durées ([`common`]).
     base: u64,
     /// Fréquence des PTS.
     clock: u32,

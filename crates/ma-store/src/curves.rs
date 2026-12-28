@@ -19,7 +19,7 @@
 //! tranches vides sautées, minimum et première image en écart avec la tranche d'avant, étendue.
 
 use ma_core::{AxisTime, Episode, Severity};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use crate::report::{severity_code, severity_of};
 use crate::runs::RunId;
@@ -290,6 +290,9 @@ pub struct CurveSegmentRow {
     pub cause: String,
     /// Première image, en ordre de décodage.
     pub first_idx: u32,
+    /// Cadence de référence du tronçon, comme [`TimingInfoRow::cadence`] ; `None` : sans objet, ou
+    /// inconnue.
+    pub cadence: Option<(u64, u64, String)>,
 }
 
 /// Chiffres clés d'une courbe, dans l'unité de ses valeurs.
@@ -318,7 +321,8 @@ pub struct TimingInfoRow {
     /// Piste audio comparée ; `None` : aucune.
     pub audio: Option<u32>,
     /// Cadence de référence, en images par seconde (numérateur, dénominateur), et code de son
-    /// origine ; `None` : sans objet.
+    /// origine : celle du plus long tronçon qui en a une. Chaque tronçon a la sienne
+    /// ([`CurveSegmentRow::cadence`]). `None` : sans objet.
     pub cadence: Option<(u64, u64, String)>,
     /// Écart de la moyenne à la cadence reconnue.
     pub ppm: Option<i32>,
@@ -458,8 +462,9 @@ pub(crate) fn insert(tx: &Transaction<'_>, run: RunId, b: &CurveBatch) -> rusqli
         ])?;
     }
     let mut st = tx.prepare_cached(
-        "INSERT OR REPLACE INTO curve_segments(run, track, seg, start, end, cause, first_idx)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT OR REPLACE INTO curve_segments(run, track, seg, start, end, cause, first_idx,
+             rate_num, rate_den, source)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?;
     for r in &b.segments {
         st.execute(params![
@@ -469,7 +474,10 @@ pub(crate) fn insert(tx: &Transaction<'_>, run: RunId, b: &CurveBatch) -> rusqli
             r.start.0,
             r.end.0,
             r.cause,
-            r.first_idx
+            r.first_idx,
+            r.cadence.as_ref().map(|c| c.0),
+            r.cadence.as_ref().map(|c| c.1),
+            r.cadence.as_ref().map(|c| &c.2)
         ])?;
     }
     let mut st = tx.prepare_cached(
@@ -619,7 +627,8 @@ pub(crate) fn segments(
     track: u32,
 ) -> rusqlite::Result<Vec<CurveSegmentRow>> {
     c.prepare_cached(
-        "SELECT seg, start, end, cause, first_idx FROM curve_segments
+        "SELECT seg, start, end, cause, first_idx, rate_num, rate_den, source
+         FROM curve_segments
          WHERE run = ?1 AND track = ?2 ORDER BY seg",
     )?
     .query_map([run, track], |r| {
@@ -629,9 +638,18 @@ pub(crate) fn segments(
             end: AxisTime(r.get(2)?),
             cause: r.get(3)?,
             first_idx: r.get(4)?,
+            cadence: cadence_at(r, 5)?,
         })
     })?
     .collect()
+}
+
+/// Cadence rangée dans trois colonnes à partir de `at` : numérateur, dénominateur, origine.
+fn cadence_at(r: &Row<'_>, at: usize) -> rusqlite::Result<Option<(u64, u64, String)>> {
+    let source: Option<String> = r.get(at + 2)?;
+    source
+        .map(|source| Ok((r.get(at)?, r.get(at + 1)?, source)))
+        .transpose()
 }
 
 pub(crate) fn timing(
@@ -644,13 +662,9 @@ pub(crate) fn timing(
          WHERE run = ?1 AND track = ?2",
     )?
     .query_row([run, track], |r| {
-        let source: Option<String> = r.get(3)?;
         Ok(TimingInfoRow {
             audio: r.get(0)?,
-            cadence: match source {
-                Some(source) => Some((r.get(1)?, r.get(2)?, source)),
-                None => None,
-            },
+            cadence: cadence_at(r, 1)?,
             ppm: r.get(4)?,
         })
     })

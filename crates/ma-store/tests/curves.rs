@@ -207,6 +207,7 @@ fn fill(s: &Arc<Store>, run: u32, track: u32) {
             end: AxisTime(9),
             cause: "start".into(),
             first_idx: 0,
+            cadence: Some((25, 1, "declared".into())),
         }],
         rules: vec![RuleResultRow {
             rule: RULE.def.id.into(),
@@ -252,6 +253,8 @@ fn runs_are_held_per_track() {
     assert!(empty(&s, old, 7) && empty(&s, new, 7));
     for (run, track) in [(other_video, 8), (other_kind, 7)] {
         assert!(!empty(&s, run, track));
+        let segments = s.curve_segments(run, track).unwrap();
+        assert_eq!(segments[0].cadence, Some((25, 1, "declared".into())));
         let e = s.episodes(run, track).unwrap();
         let m = s
             .messages(&ma_store::MessageFilter::default(), PageFrom::Start, 10)

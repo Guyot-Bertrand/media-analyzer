@@ -22,10 +22,20 @@ pub(super) enum Cut {
     Hole(UnjudgedWhy),
 }
 
+/// Ce que vaut le PTS d'une image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Doubt {
+    None,
+    /// Estimé par l'index : le rang de l'image aussi peut être faux.
+    Estimated,
+    /// Celui du second champ, dont le premier n'a rien.
+    SecondField,
+}
+
 /// Place d'une image dans la suite des écarts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Spot {
-    /// Première d'une suite : la référence.
+    /// Première d'une suite : la référence, jamais une image au PTS incertain.
     Start,
     Next,
     /// Hors de toute suite.
@@ -50,6 +60,7 @@ struct Held<T> {
     floor: u32,
     why: UnjudgedWhy,
     outside: Option<UnjudgedWhy>,
+    second: bool,
 }
 
 /// Fin d'une suite devant un trou.
@@ -98,13 +109,13 @@ impl<T> Order<T> {
     }
 
     /// Image suivante, de rang de présentation `pres`. `outside` : elle ne se juge pas, sans rien
-    /// dire de ses voisines. `estimated` : son PTS l'est.
+    /// dire de ses voisines. `doubt` : son PTS n'est pas le sien.
     pub(super) fn push(
         &mut self,
         pres: u32,
         cut: Cut,
         outside: Option<UnjudgedWhy>,
-        estimated: bool,
+        doubt: Doubt,
         item: T,
         out: &mut Vec<Placed<T>>,
     ) {
@@ -136,8 +147,9 @@ impl<T> Order<T> {
             floor: self.floor,
             why: self.why,
             outside,
+            second: doubt == Doubt::SecondField,
         };
-        self.waiting.insert(pres, (held, estimated));
+        self.waiting.insert(pres, (held, doubt == Doubt::Estimated));
         while let Some((held, estimated)) = self.waiting.remove(&self.next) {
             self.advance(held, estimated, out);
             self.next += 1;
@@ -185,6 +197,19 @@ impl<T> Order<T> {
         } else {
             tails.find(|t| t.run > held.run).map(|t| t.why)
         };
+        let near_estimate = self
+            .estimated
+            .is_some_and(|e| e.saturating_add(REORDER) >= pres);
+        // La référence vaut pour toute la suite : elle attend une image dont l'instant et le rang sont
+        // sûrs.
+        let why = why.or_else(|| {
+            let opens = self.open != Some(held.run);
+            match (opens, near_estimate, held.second) {
+                (true, true, _) => Some(UnjudgedWhy::NoStamp),
+                (true, _, true) => Some(UnjudgedWhy::SecondField),
+                _ => None,
+            }
+        });
         let spot = match why {
             Some(why) => {
                 self.open = None;
@@ -196,9 +221,7 @@ impl<T> Order<T> {
         Placed {
             item: held.item,
             spot,
-            near_estimate: self
-                .estimated
-                .is_some_and(|e| e.saturating_add(REORDER) >= pres),
+            near_estimate,
         }
     }
 }
@@ -213,7 +236,7 @@ mod tests {
         let mut order = Order::new();
         let mut out = Vec::new();
         for &(pres, cut) in pics {
-            order.push(pres, cut, None, false, pres, &mut out);
+            order.push(pres, cut, None, Doubt::None, pres, &mut out);
         }
         order.finish(&mut out);
         out.into_iter().map(|p| (p.item, p.spot)).collect()
@@ -277,7 +300,12 @@ mod tests {
         let mut out = Vec::new();
         for i in 0..80 {
             let outside = (i < 2).then_some(BeforeAccess);
-            order.push(i, Cut::None, outside, i == 40, i, &mut out);
+            let doubt = if i == 40 {
+                Doubt::Estimated
+            } else {
+                Doubt::None
+            };
+            order.push(i, Cut::None, outside, doubt, i, &mut out);
         }
         order.finish(&mut out);
         for p in out {
@@ -288,6 +316,31 @@ mod tests {
                 _ => Spot::Next,
             };
             assert_eq!(p.spot, want);
+        }
+    }
+
+    /// Référence : ni une image à PTS estimé, ni ses voisines, ni un second champ.
+    #[test]
+    fn a_run_waits_for_a_sure_reference() {
+        let mut order = Order::new();
+        let mut out = Vec::new();
+        for i in 0..40 {
+            let doubt = match i {
+                3 => Doubt::Estimated,
+                20 | 21 | 30 => Doubt::SecondField,
+                _ => Doubt::None,
+            };
+            order.push(i, Cut::None, None, doubt, i, &mut out);
+        }
+        order.finish(&mut out);
+        for p in out {
+            let want = match p.item {
+                0..=19 => Spot::Out(UnjudgedWhy::NoStamp),
+                20 | 21 => Spot::Out(UnjudgedWhy::SecondField),
+                22 => Spot::Start,
+                _ => Spot::Next,
+            };
+            assert_eq!(p.spot, want, "{}", p.item);
         }
     }
 }
