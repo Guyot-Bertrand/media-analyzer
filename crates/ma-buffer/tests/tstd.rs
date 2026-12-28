@@ -10,7 +10,7 @@ use std::path::Path;
 
 use ma_buffer::messages::{self, RULES, UNJUDGED, message};
 use ma_buffer::{
-    Au, AvcLimits, Buf, Cpb, Entry, HevcLimits, MAX_WAITING, Mpeg2Limits, Sink, Tolerance,
+    Au, AvcLimits, Buf, Cpb, Entry, HevcLimits, MAX_WAITING, Mpeg2Limits, NoModel, Sink, Tolerance,
     Transfer, Tstd, TstdParams,
 };
 use ma_core::{AxisTime, Codec, Episode, EpisodeRule, Param, Severity, UnjudgedWhy};
@@ -686,12 +686,12 @@ fn hevc_schedule_index_is_only_known_with_the_hrd_method() {
         .map(|p| (p.rx, p.eb_bytes))
     };
     let (small, large) = ((11_000_000, 1_250_000), (22_000_000, 2_500_000));
-    assert_eq!(params(&two, Some(1), true), Some(large));
-    assert_eq!(params(&two, None, true), Some(small));
-    assert_eq!(params(&two, Some(2), true), None);
-    assert_eq!(params(&two[..1], None, false), Some(small));
-    assert_eq!(params(&two, None, false), None);
-    assert_eq!(params(&two, Some(1), false), None);
+    assert_eq!(params(&two, Some(1), true), Ok(large));
+    assert_eq!(params(&two, None, true), Ok(small));
+    assert_eq!(params(&two, Some(2), true), Err(NoModel::UnknownSchedule));
+    assert_eq!(params(&two[..1], None, false), Ok(small));
+    assert_eq!(params(&two, None, false), Err(NoModel::SeveralCpbs));
+    assert_eq!(params(&two, Some(1), false), Err(NoModel::SeveralCpbs));
 }
 
 /// Un débit déclaré sans rapport avec le niveau n'est pas un débit.
@@ -716,9 +716,11 @@ fn absurd_rate_gives_no_model() {
         })
     };
     // Dix fois 24 Mb/s.
-    assert!(avc(240_000_000).is_some() && hevc(240_000_000).is_some());
-    assert!(avc(240_000_001).is_none() && hevc(240_000_001).is_none());
-    assert!(avc(1 << 53).is_none() && hevc(1 << 53).is_none());
+    assert!(avc(240_000_000).is_ok() && hevc(240_000_000).is_ok());
+    for rate in [240_000_001, 1 << 53, u64::MAX] {
+        assert_eq!(avc(rate), Err(NoModel::RateTooHigh));
+        assert_eq!(hevc(rate), Err(NoModel::RateTooHigh));
+    }
 }
 
 /// Un buffer déclaré plus grand que celui du niveau : la taille de MB n'a plus de sens, rien à juger.
@@ -730,7 +732,7 @@ fn sizes_beyond_the_level_give_no_model() {
             cpb_size: Some(cpb_size),
             ..HIGH40
         };
-        assert_eq!(TstdParams::avc(&l), None);
+        assert_eq!(TstdParams::avc(&l), Err(NoModel::BufferTooLarge));
     }
     let all = u64::MAX;
     let huge = AvcLimits {
@@ -740,23 +742,61 @@ fn sizes_beyond_the_level_give_no_model() {
         cpb_size: Some(all),
         ..HIGH40
     };
-    let _ = TstdParams::avc(&huge);
-    for zero in [
-        AvcLimits {
-            bit_rate: 0,
-            ..HIGH40
-        },
-        AvcLimits {
-            max_br: 0,
-            ..HIGH40
-        },
-        AvcLimits {
-            max_cpb: 0,
-            ..HIGH40
-        },
-    ] {
-        assert_eq!(TstdParams::avc(&zero), None);
-    }
+    assert_eq!(TstdParams::avc(&huge), Err(NoModel::LevelLimit));
+    let avc = |edit: fn(&mut AvcLimits)| {
+        let mut l = HIGH40;
+        edit(&mut l);
+        TstdParams::avc(&l)
+    };
+    assert_eq!(avc(|l| l.max_br = 0), Err(NoModel::LevelLimit));
+    assert_eq!(avc(|l| l.max_cpb = 0), Err(NoModel::LevelLimit));
+    assert_eq!(avc(|l| l.bit_rate = 0), Err(NoModel::NothingDeclared));
+    assert_eq!(avc(|l| l.cpb_size = Some(0)), Err(NoModel::NothingDeclared));
+
+    let hevc = |edit: fn(&mut HevcLimits)| {
+        let mut l = HevcLimits {
+            nal_rate: 22_000_000,
+            vcl_rate: 20_000_000,
+            nal_cpb: 22_000_000,
+            default_rate: 22_000_000,
+            cpbs: &[],
+            target: None,
+            hrd_managed: false,
+            low_delay: false,
+            still: false,
+        };
+        edit(&mut l);
+        TstdParams::hevc(&l)
+    };
+    assert!(hevc(|_| ()).is_ok());
+    assert_eq!(hevc(|l| l.nal_rate = 0), Err(NoModel::LevelLimit));
+    assert_eq!(hevc(|l| l.vcl_rate = 0), Err(NoModel::LevelLimit));
+    assert_eq!(hevc(|l| l.nal_cpb = 0), Err(NoModel::LevelLimit));
+
+    let mpeg2 = |edit: fn(&mut Mpeg2Limits)| {
+        let mut l = Mpeg2Limits {
+            max_rate: 80_000_000,
+            max_vbv: 9_781_248,
+            vbv_size: 9_781_248,
+            declared_rate: 20_000_000,
+            high: true,
+            vbv_delay: false,
+            low_delay: false,
+            still: false,
+        };
+        edit(&mut l);
+        TstdParams::mpeg2(&l)
+    };
+    assert!(mpeg2(|_| ()).is_ok());
+    assert_eq!(mpeg2(|l| l.max_rate = 0), Err(NoModel::LevelLimit));
+    assert_eq!(mpeg2(|l| l.max_rate = u64::MAX), Err(NoModel::LevelLimit));
+    assert_eq!(mpeg2(|l| l.max_vbv = 0), Err(NoModel::LevelLimit));
+    assert_eq!(mpeg2(|l| l.vbv_size += 1), Err(NoModel::BufferTooLarge));
+    assert_eq!(mpeg2(|l| l.vbv_size = 0), Err(NoModel::NothingDeclared));
+    assert_eq!(
+        mpeg2(|l| l.declared_rate = 0),
+        Err(NoModel::NothingDeclared)
+    );
 }
 
 // ── Valeurs calculées à la main ───────────────────────────────────────────────
@@ -787,6 +827,7 @@ fn one_tick_late_errors_exact_time_ok() {
 /// Un DTS tronqué à 90 kHz cache jusqu'à 299 ticks, et un PCR se trompe de 14 au plus.
 #[test]
 #[covers("TSTD.EB.01", "TSTD.OVER.01", "TSTD.DELAY.01")]
+#[allow(clippy::too_many_lines)] // une limite après l'autre
 fn stream_tolerance_on_both_sides() {
     let p = TstdParams {
         tolerance: Tolerance::STREAM,
@@ -876,6 +917,37 @@ fn stream_tolerance_on_both_sides() {
         };
         assert_eq!(run(p, &flow).busy.len(), faults);
     }
+
+    // Un octet tous les 72 000 ticks : 1 au tick 0, qui passe aussitôt, puis 376 au tick `from`. Le
+    // dernier sort au tick 376 × 72 000 = 27 072 000.
+    let slow = TstdParams { rx: 3000, ..p };
+    for (from, faults) in [
+        (71_972, vec![]),
+        (71_971, vec![("buf-tb-not-empty", 0, SECOND + 29)]),
+    ] {
+        let flow = Flow {
+            packets: [(1, 0), (376, from)]
+                .map(|(bytes, t)| Entry {
+                    bytes,
+                    payload: 0,
+                    ..full(t, t, 0)
+                })
+                .to_vec(),
+            ..Flow::default()
+        };
+        assert_eq!(run(slow, &flow).faults, faults);
+    }
+
+    // MB : le dernier octet y entre au tick 1 122. Par fuite, l'octet `i` en sort au tick 24 + 9 i, et
+    // MB se compte 28 + 6 − 9 = 25 ticks plus tard : restent les octets 125 à 183. En `Schedule`, il
+    // sort au tick 1 132 + 10 i, et MB se compte 314 + 6 = 320 ticks plus tard : octets 31 à 183.
+    let peak =
+        |p: TstdParams, mb_bytes, schedule| one(TstdParams { mb_bytes, ..p }, 20_000, schedule);
+    let plan = || vec![(0, 183, 1122, 1122 + 184 * 10)];
+    assert_eq!(peak(p, 59, vec![]), []);
+    assert_eq!(peak(p, 58, vec![]), [("buf-mb-overflow", 0, 59)]);
+    assert_eq!(peak(hrd, 153, plan()), []);
+    assert_eq!(peak(hrd, 152, plan()), [("buf-mb-overflow", 0, 153)]);
 }
 
 /// Une image arrivée après son DTS a déjà son message (`buf-late`) : pas de second.

@@ -13,6 +13,6 @@ mod tstd;
 mod wire;
 
 pub use params::{
-    AvcLimits, Cpb, HevcLimits, Mpeg2Limits, TB_BYTES, Tolerance, Transfer, TstdParams,
+    AvcLimits, Cpb, HevcLimits, Mpeg2Limits, NoModel, TB_BYTES, Tolerance, Transfer, TstdParams,
 };
 pub use tstd::{Au, Buf, Entry, MAX_WAITING, Sink, Tstd};

@@ -79,7 +79,8 @@ pub struct Au {
     pub removal: i64,
     /// Entière, et datée avec certitude.
     pub judged: bool,
-    /// Son dernier octet est arrivé avant son retrait. Sinon elle a déjà son message (`buf-late`).
+    /// Son dernier octet est arrivé avant son instant de décodage, à [`ma_core::STAMP_TOLERANCE`] près.
+    /// Sinon elle a déjà son message (`buf-late`).
     pub on_time: bool,
 }
 

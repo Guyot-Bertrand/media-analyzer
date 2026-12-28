@@ -128,12 +128,29 @@ fn overhead(rate: u64) -> u128 {
 }
 
 /// Octets de `bits` (H.222.0 §2.4.2.4, note 2).
-fn bytes(bits: u128) -> Option<u64> {
-    u64::try_from(bits.div_ceil(8)).ok()
+fn bytes(bits: u128) -> Result<u64, NoModel> {
+    u64::try_from(bits.div_ceil(8)).map_err(|_| NoModel::LevelLimit)
 }
 
 fn at_rate(rate: u64, num: u128, den: u128) -> Option<u64> {
     u64::try_from((u128::from(rate) * num).div_ceil(den)).ok()
+}
+
+/// Pourquoi il n'y a pas de T-STD : rien ne se juge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NoModel {
+    /// Limite du niveau nulle ou démesurée.
+    LevelLimit,
+    /// Débit ou taille de buffer déclarés nuls.
+    NothingDeclared,
+    /// Débit déclaré de plus de dix fois celui du niveau : ce n'est pas un débit.
+    RateTooHigh,
+    /// Buffer déclaré plus grand que celui du niveau : la taille de MB n'est pas définie.
+    BufferTooLarge,
+    /// HEVC en méthode HRD : `target_schedule_idx` au-delà des CPB déclarés.
+    UnknownSchedule,
+    /// HEVC par fuite : plusieurs CPB déclarés, et rien ne dit lequel le flux suit (§2.6.98).
+    SeveralCpbs,
 }
 
 /// Débit déclaré au plus, en fois celui du niveau : au-delà, ce n'est pas un débit.
@@ -153,17 +170,24 @@ struct Common {
 }
 
 impl Common {
-    fn build(&self) -> Option<TstdParams> {
+    fn build(&self) -> Result<TstdParams, NoModel> {
+        let (num, den) = self.factor;
+        if self.max_rate == 0 || self.max_cpb == 0 || num == 0 || den == 0 {
+            return Err(NoModel::LevelLimit);
+        }
         let cpb = self.cpb_size.unwrap_or(self.max_cpb);
-        let rx = at_rate(self.bit_rate, self.factor.0.into(), self.factor.1.into())?;
-        if self.max_rate == 0 || rx == 0 || cpb == 0 {
-            return None;
+        if self.bit_rate == 0 || cpb == 0 {
+            return Err(NoModel::NothingDeclared);
         }
         if self.bit_rate > self.max_rate.saturating_mul(MAX_EXCESS) {
-            return None;
+            return Err(NoModel::RateTooHigh);
         }
-        let spare = self.max_cpb.checked_sub(cpb)?;
-        Some(TstdParams {
+        let rx = at_rate(self.bit_rate, num.into(), den.into()).ok_or(NoModel::RateTooHigh)?;
+        let spare = self
+            .max_cpb
+            .checked_sub(cpb)
+            .ok_or(NoModel::BufferTooLarge)?;
+        Ok(TstdParams {
             tb_bytes: TB_BYTES,
             rx,
             mb_bytes: bytes(overhead(self.max_rate.max(2_000_000)) + u128::from(spare))?,
@@ -186,15 +210,16 @@ fn seconds(still: bool, normal: i64) -> i64 {
     TICKS_PER_SECOND * if still { 60 } else { normal }
 }
 
-/// `None` : une limite est nulle ou démesurée, le débit déclaré passe dix fois celui du niveau, ou le buffer déclaré dépasse celui du niveau. La taille
-/// de MB n'est alors pas définie, et rien ne se juge.
 impl TstdParams {
     /// H.264 (§2.14.3.1). Les limites valent 1 200 × `MaxBR` et 1 200 × `MaxCPB` pour tous les profils.
-    #[must_use]
-    pub fn avc(l: &AvcLimits) -> Option<TstdParams> {
+    ///
+    /// # Errors
+    ///
+    /// Voir [`NoModel`].
+    pub fn avc(l: &AvcLimits) -> Result<TstdParams, NoModel> {
         Common {
-            max_rate: l.max_br.checked_mul(1200)?,
-            max_cpb: l.max_cpb.checked_mul(1200)?,
+            max_rate: l.max_br.checked_mul(1200).ok_or(NoModel::LevelLimit)?,
+            max_cpb: l.max_cpb.checked_mul(1200).ok_or(NoModel::LevelLimit)?,
             bit_rate: l.bit_rate,
             factor: (6, 5),
             cpb_size: l.cpb_size,
@@ -208,18 +233,21 @@ impl TstdParams {
     /// HEVC en une couche (§2.17.2).
     ///
     /// `SchedSelIdx` est le `target_schedule_idx`, ou 0, en méthode HRD seulement (§2.6.98). Par fuite,
-    /// le texte ne le fixe pas : entre plusieurs CPB, rien ne dit lequel le flux suit, et le résultat
-    /// est `None`.
-    #[must_use]
-    pub fn hevc(l: &HevcLimits) -> Option<TstdParams> {
-        if l.vcl_rate == 0 {
-            return None;
-        }
+    /// le texte ne le fixe pas : entre plusieurs CPB, rien ne dit lequel le flux suit
+    /// ([`NoModel::SeveralCpbs`]).
+    ///
+    /// # Errors
+    ///
+    /// Voir [`NoModel`].
+    pub fn hevc(l: &HevcLimits) -> Result<TstdParams, NoModel> {
         let cpb = match (l.cpbs, l.hrd_managed) {
             ([], _) => None,
-            (all, true) => Some(*all.get(l.target.unwrap_or(0))?),
+            (all, true) => {
+                let at = l.target.unwrap_or(0);
+                Some(*all.get(at).ok_or(NoModel::UnknownSchedule)?)
+            }
             ([only], false) => Some(*only),
-            (_, false) => return None,
+            (_, false) => return Err(NoModel::SeveralCpbs),
         };
         Common {
             max_rate: l.nal_rate,
@@ -235,20 +263,31 @@ impl TstdParams {
     }
 
     /// MPEG-2 (§2.4.2.4).
-    #[must_use]
-    pub fn mpeg2(l: &Mpeg2Limits) -> Option<TstdParams> {
-        let unused = l.max_vbv.checked_sub(l.vbv_size)?;
-        if l.max_rate == 0 || l.vbv_size == 0 || l.declared_rate == 0 {
-            return None;
+    ///
+    /// # Errors
+    ///
+    /// Voir [`NoModel`].
+    pub fn mpeg2(l: &Mpeg2Limits) -> Result<TstdParams, NoModel> {
+        if l.max_rate == 0 || l.max_vbv == 0 {
+            return Err(NoModel::LevelLimit);
         }
+        if l.vbv_size == 0 || l.declared_rate == 0 {
+            return Err(NoModel::NothingDeclared);
+        }
+        let unused = l
+            .max_vbv
+            .checked_sub(l.vbv_size)
+            .ok_or(NoModel::BufferTooLarge)?;
         let (spare, rbx) = if l.high {
-            (0, at_rate(l.declared_rate, 21, 20)?.min(l.max_rate))
+            // Trop grand pour se compter : la limite l'emporte.
+            let rate = at_rate(l.declared_rate, 21, 20).unwrap_or(u64::MAX);
+            (0, rate.min(l.max_rate))
         } else {
             (unused, l.max_rate)
         };
-        Some(TstdParams {
+        Ok(TstdParams {
             tb_bytes: TB_BYTES,
-            rx: at_rate(l.max_rate, 6, 5)?,
+            rx: at_rate(l.max_rate, 6, 5).ok_or(NoModel::LevelLimit)?,
             mb_bytes: bytes(overhead(l.max_rate) + u128::from(spare))?,
             eb_bytes: bytes(l.vbv_size.into())?,
             transfer: if l.vbv_delay {
