@@ -57,7 +57,7 @@
   - **313 pour un retard** = 299 + 14. `DTS = (f × td) DIV 300` (éq. 2-12) : le vrai décodage suit 300 × DTS de moins de 300 ticks. PCR à ±500 ns (§2.4.2.3), soit 13,5 ticks, et un demi-tick d'arrondi de l'arrivée. Sert à `buf-late`, `buf-eb-underflow`, `buf-mb-underflow` et à l'instant où `buf-eb-overflow` compte EB (délais du HRD et `vbv_delay` sont aussi en 90 kHz : H.262 C.3.1, note).
   - **14 pour un séjour** (`buf-delay`) : un DTS tronqué ne peut que l'abréger.
   - **27 entre deux arrivées** (deux PCR en sens contraires) : occupation de TB et de MB, durées d'une seconde. En méthode `Schedule`, MB prend 313, car ses sorties sont des dates déclarées.
-  - Une marge de −313 à 0 n'est pas en retard : ni `buf-late`, ni marge négative dans `tim-margin-low` (il dit 0). La courbe garde la valeur exacte, et l'infobulle dit cette précision.
+  - Une marge de −313 à 0 n'est pas en retard : ni `buf-late`, ni marge négative dans `tim-margin-low` (il dit 0). Au-delà, si la sous-famille `buffer` est coupée, c'est `tim-margin-low` qui dit le retard (`side` = late). La courbe garde la valeur exacte, et l'infobulle dit cette précision.
   - Tolérance 0 : tests exacts seulement (`Tolerance::NONE`, `TimingRules::tolerance(0)`). `TSTD.EB.01` (« en retard d'un tick lève l'erreur ») n'est donc vrai que du modèle à instants exacts, pas d'un flux reçu : à faire préciser par le porteur.
 - **P10 · Courbes stockées** : minimum et maximum par tranche de 100 ms, puis ×16 et ×256. Fenêtre de plus de 1 s : tranches. En dessous : nouvelle simulation depuis le point de reprise précédent (tous les 10 s de temps de décodage).
 
@@ -95,7 +95,7 @@ TB = 512 octets dans tous les cas. Toutes les tailles sont converties en octets 
 
 | Sous-famille | Règle | Gravité | Où | Clause |
 |---|---|---|---|---|
-| `timing` | `tim-margin-low` (`threshold`, `worst`) | Warning | T | décision du porteur |
+| `timing` | `tim-margin-low` (`side`, `threshold`, `worst`) | Warning | T | décision du porteur |
 | | `tim-pts-before-dts`, `tim-dts-not-increasing`, `tim-dts-without-pts` | Error | T | H.222.0 §2.4.3.7 |
 | | `tim-dts-redundant` (DTS présent et égal au PTS), `tim-pts-missing` (première image, ou après une discontinuité de décodage) | Error | T | H.222.0 §2.7.5 |
 | | `tim-cadence-drift`, `tim-cadence-step`, `tim-av-drift` | Info | T | — |
@@ -534,12 +534,12 @@ TS : une passe de `PacketScanner` sur les seuls paquets de la vidéo ; instants 
   - `Entry` porte en plus `decode_idx` et `judged` (faux dès qu'un instant est `Extrapolated` : TB et MB ne sont plus jugés jusqu'à ce qu'ils se vident). `Sink::fault` rend une `&'static EpisodeRule`, à donner telle quelle à `EpisodeTracker::hit` ; `Sink::unjudged(why, …)` demande un message `messages::unjudged` et une ligne `Unjudged`.
   - Ordre des appels : `access_unit` aussitôt après le paquet qui finit l'image ; en méthode `Schedule`, `schedule` **avant** les paquets de l'intervalle, donc garder une image d'avance (`vbv_delay` va d'un code de début d'image au suivant) ; `finish` à la fin de chaque tronçon.
   - Rangs d'octets comptés depuis le premier octet de charge donné au modèle, paquets répétés exclus.
-  - Paramètres par `TstdParams::{avc, hevc, mpeg2}`, avec la tolérance d'un flux ; `None` : pas de T-STD (buffer déclaré plus grand que celui du niveau, débit déclaré de plus de dix fois celui du niveau, limite nulle, `target_schedule_idx` au-delà des CPB), à dire non jugé.
-  - HEVC : donner tous les CPB du HRD NAL (`cpbs`) et `target_schedule_idx` (`target`). Par fuite avec plusieurs CPB : `None`, à dire non jugé avec sa raison.
+  - Paramètres par `TstdParams::{avc, hevc, mpeg2}`, avec la tolérance d'un flux ; `Err(NoModel)` : pas de T-STD, à dire non jugé avec sa cause. Un code et un texte FR et EN par variante, jamais « raison inconnue » : `LevelLimit` (limite du niveau nulle ou démesurée), `NothingDeclared` (débit ou taille de buffer déclarés nuls), `RateTooHigh` (débit déclaré de plus de dix fois celui du niveau), `BufferTooLarge` (buffer déclaré plus grand que celui du niveau), `UnknownSchedule` (`target_schedule_idx` au-delà des CPB), `SeveralCpbs` (HEVC par fuite, plusieurs CPB). Faire la correspondance par un `match` exhaustif, et l'essayer sur chaque variante.
+  - HEVC : donner tous les CPB du HRD NAL (`cpbs`) et `target_schedule_idx` (`target`). Par fuite avec plusieurs CPB : `SeveralCpbs`.
   - `Au.on_time` : marge de −313 ticks ou plus (`STAMP_TOLERANCE`), comme `buf-late` ; sinon les deux règles ne se raccordent plus.
   - Une image non jugée quitte EB dès son annonce : lui donner son DTS, même faux, ne retient pas les suivantes.
   - `Sink::unjudged` sort à chaque image (`Damaged`) ou nouveau départ (`ClockBreak`, `Backlog`) : regrouper par cause et par épisode avant d'écrire un message.
-  - `buf-unjudged` n'a de texte que pour les raisons du modèle ; y ajouter celles de l'appelant (perte, chiffré, niveau sans limite, `after-last-pcr`, plusieurs CPB), sinon il dit « raison inconnue ».
+  - `buf-unjudged` n'a de texte que pour les raisons du modèle ; y ajouter celles de l'appelant (perte, chiffré, niveau sans limite, profil hors des tableaux, MPEG-1, `after-last-pcr` et les autres causes d'`UnjudgedWhy`, les six de `NoModel`), sinon il dit « raison inconnue ».
   - Point de reprise : 13 à 18 Ko, mais 117 Ko mesurés quand MB garde 320 Ko, au-delà des 64 Kio prévus. Or un débordement est justement ce que l'on ouvrira : mesurer, et relever la limite s'il le faut.
   - Mode « trick » : méthode par fuite, et `Au.judged` faux (retrait des images B inconnu).
   - `UnjudgedWhy::{Backlog, NoSchedule}` : noms à donner au contrat (`TimingReason`) à la Tâche 14 ; d'ici là, `Other`.
