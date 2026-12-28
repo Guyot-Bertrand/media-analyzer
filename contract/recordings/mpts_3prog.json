@@ -227,7 +227,7 @@
               "current": {"bytes_done": 1796716, "bytes_total": 1796716, "job": 2, "kind": "timing", "run": 1, "state": "complete"},
               "kind": "timing"
             },
-            {"auto": null, "available": false, "current": null, "kind": "buffers"}
+            {"auto": false, "available": true, "current": null, "kind": "buffers", "wait": "on_demand"}
           ],
           "timings": [
             {"job": 2, "video": 256}
@@ -7012,14 +7012,14 @@
     },
     {
       "method": "timing_view",
-      "request": {"session": 1, "video": 256},
+      "request": {"opened": true, "session": 1, "video": 256},
       "response": {
         "session": 1,
         "type": "ready",
         "value": {
           "audio": [],
           "breaks": [],
-          "buffers": {"type": "off"},
+          "buffers": {"type": "done"},
           "curves": [
             {"available": true, "cadence": null, "estimated": false, "id": "margin", "max": null, "reason": null, "unit": "ticks"},
             {
@@ -7039,7 +7039,21 @@
               "max": null,
               "reason": "no_audio",
               "unit": "ticks"
-            }
+            },
+            {"available": true, "cadence": null, "estimated": false, "id": "tb", "max": 512, "reason": null, "unit": "bytes"},
+            {"available": true, "cadence": null, "estimated": false, "id": "mb", "max": 8000, "reason": null, "unit": "bytes"},
+            {"available": true, "cadence": null, "estimated": false, "id": "eb", "max": 1500000, "reason": null, "unit": "bytes"},
+            {
+              "available": false,
+              "cadence": null,
+              "cpb": {"index": 0, "vcl": false},
+              "estimated": false,
+              "id": "cpb",
+              "max": null,
+              "reason": "no_hrd",
+              "unit": "bytes"
+            },
+            {"available": true, "cadence": null, "estimated": false, "id": "dpb", "max": 4, "reason": null, "unit": "pictures"}
           ],
           "duration": 54000000,
           "episodes": [],
@@ -7049,7 +7063,13 @@
           "timing": {"type": "done"},
           "unjudged": [
             {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "buf-late", "why": "after_last_pcr"},
-            {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "tim-margin-low", "why": "after_last_pcr"}
+            {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "tim-margin-low", "why": "after_last_pcr"},
+            {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "buf-au-too-large", "why": "after_last_pcr"},
+            {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "buf-delay", "why": "after_last_pcr"},
+            {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "buf-eb-underflow", "why": "after_last_pcr"},
+            {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "buf-mb-overflow", "why": "after_last_pcr"},
+            {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "buf-tb-not-empty", "why": "after_last_pcr"},
+            {"count": 2, "edge": true, "exempt": false, "partial": true, "rule": "buf-tb-overflow", "why": "after_last_pcr"}
           ],
           "verdict": "ok",
           "video": 256
@@ -13807,7 +13827,7 @@
     },
     {
       "method": "timing_view",
-      "request": {"session": 1, "video": 257},
+      "request": {"opened": true, "session": 1, "video": 257},
       "response": {
         "session": 1,
         "type": "ready",
@@ -13815,6 +13835,7 @@
           "audio": [],
           "breaks": [],
           "buffers": {"type": "off"},
+          "buffers_wait": "on_demand",
           "curves": [
             {"available": true, "cadence": null, "estimated": false, "id": "margin", "max": null, "reason": null, "unit": "ticks"},
             {
@@ -20602,7 +20623,7 @@
     },
     {
       "method": "timing_view",
-      "request": {"session": 1, "video": 258},
+      "request": {"opened": true, "session": 1, "video": 258},
       "response": {
         "session": 1,
         "type": "ready",
@@ -20610,6 +20631,7 @@
           "audio": [],
           "breaks": [],
           "buffers": {"type": "off"},
+          "buffers_wait": "on_demand",
           "curves": [
             {"available": true, "cadence": null, "estimated": false, "id": "margin", "max": null, "reason": null, "unit": "ticks"},
             {
@@ -23486,10 +23508,31 @@
               "severity": "info",
               "sub_family": "p1",
               "tr_priority": null
+            },
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "buf-no-hrd",
+                "params": []
+              },
+              "family": "video",
+              "frame": null,
+              "hint": "buf-no-hrd-hint",
+              "indicator": null,
+              "offset": null,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 5,
+              "seq": 72,
+              "severity": "info",
+              "sub_family": "buffer",
+              "tr_priority": null
             }
           ],
-          "runs": [0, 1, 2, 3, 4, 5, 6],
-          "total": 72
+          "runs": [0, 1, 2, 3, 4, 5, 6, 7],
+          "total": 73
         }
       }
     },
@@ -23511,9 +23554,9 @@
         "type": "ready",
         "value": {
           "errors": 0,
-          "infos": 3,
+          "infos": 4,
           "muted": 0,
-          "runs": [0, 1, 2, 3, 4, 5, 6],
+          "runs": [0, 1, 2, 3, 4, 5, 6, 7],
           "warnings": 69
         }
       }
@@ -23541,9 +23584,10 @@
             {"family": "tr101290", "first_seq": 2, "id": "tr-pcr-repetition", "pid": 258, "severity": "warning", "stored": 23, "total": 23},
             {"family": "tr101290", "first_seq": 69, "id": "tr-pcr-accuracy-vbr", "pid": 256, "severity": "info", "stored": 1, "total": 1},
             {"family": "tr101290", "first_seq": 70, "id": "tr-pcr-accuracy-vbr", "pid": 257, "severity": "info", "stored": 1, "total": 1},
-            {"family": "tr101290", "first_seq": 71, "id": "tr-pcr-accuracy-vbr", "pid": 258, "severity": "info", "stored": 1, "total": 1}
+            {"family": "tr101290", "first_seq": 71, "id": "tr-pcr-accuracy-vbr", "pid": 258, "severity": "info", "stored": 1, "total": 1},
+            {"family": "video", "first_seq": 72, "id": "buf-no-hrd", "pid": 256, "severity": "info", "stored": 1, "total": 1}
           ],
-          "runs": [0, 1, 2, 3, 4, 5, 6],
+          "runs": [0, 1, 2, 3, 4, 5, 6, 7],
           "truncated": false
         }
       }
@@ -23950,8 +23994,8 @@
                 "tr_priority": "p2"
               }
             ],
-            "runs": [0, 1, 2, 3, 4, 5, 6],
-            "total": 72
+            "runs": [0, 1, 2, 3, 4, 5, 6, 7],
+            "total": 73
           }
         }
       }
@@ -24122,9 +24166,9 @@
     {
       "counts": {
         "errors": 0,
-        "infos": 3,
+        "infos": 4,
         "muted": 0,
-        "runs": [0, 1, 2, 3, 4, 5, 6],
+        "runs": [0, 1, 2, 3, 4, 5, 6, 7],
         "warnings": 69
       },
       "session": 1,
@@ -24198,11 +24242,11 @@
       "job": {
         "error": null,
         "job": 9,
-        "kind": "timing",
+        "kind": "buffers",
         "priority": "background",
         "progress": 1.0,
         "runs": [
-          {"kind": "timing", "run": 5}
+          {"kind": "buffers", "run": 5}
         ],
         "session": 1,
         "state": "done",
@@ -24219,6 +24263,22 @@
         "progress": 1.0,
         "runs": [
           {"kind": "timing", "run": 6}
+        ],
+        "session": 1,
+        "state": "done",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "job": {
+        "error": null,
+        "job": 11,
+        "kind": "timing",
+        "priority": "background",
+        "progress": 1.0,
+        "runs": [
+          {"kind": "timing", "run": 7}
         ],
         "session": 1,
         "state": "done",

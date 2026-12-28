@@ -201,7 +201,7 @@
               "current": {"bytes_done": 1332469, "bytes_total": 1332469, "job": 2, "kind": "timing", "run": 1, "state": "complete"},
               "kind": "timing"
             },
-            {"auto": null, "available": false, "current": null, "kind": "buffers"}
+            {"auto": false, "available": true, "current": null, "kind": "buffers", "wait": "on_demand"}
           ],
           "timings": [
             {"job": 2, "video": 1}
@@ -703,7 +703,7 @@
     },
     {
       "method": "timing_view",
-      "request": {"session": 1, "video": 1},
+      "request": {"opened": true, "session": 1, "video": 1},
       "response": {
         "session": 1,
         "type": "ready",
@@ -712,7 +712,7 @@
             {"compared": true, "track": 2}
           ],
           "breaks": [],
-          "buffers": {"type": "off"},
+          "buffers": {"type": "done"},
           "curves": [
             {"available": false, "cadence": null, "estimated": false, "id": "margin", "max": null, "reason": "no_arrival", "unit": "ticks"},
             {
@@ -732,7 +732,31 @@
               "max": null,
               "reason": null,
               "unit": "ticks"
-            }
+            },
+            {"available": false, "cadence": null, "estimated": false, "id": "tb", "max": null, "reason": "no_arrival", "unit": "bytes"},
+            {"available": false, "cadence": null, "estimated": false, "id": "mb", "max": null, "reason": "no_arrival", "unit": "bytes"},
+            {"available": false, "cadence": null, "estimated": false, "id": "eb", "max": null, "reason": "no_arrival", "unit": "bytes"},
+            {
+              "available": false,
+              "cadence": null,
+              "cpb": {"index": 0, "vcl": false},
+              "estimated": false,
+              "id": "cpb",
+              "max": null,
+              "reason": "no_hrd",
+              "unit": "bytes"
+            },
+            {
+              "assumptions": {"declared": false, "rate": 15000000, "size": 15000000, "start_delay": 27000000, "varies": false},
+              "available": true,
+              "cadence": null,
+              "estimated": true,
+              "id": "cpb_estimated",
+              "max": 1875000,
+              "reason": null,
+              "unit": "bytes"
+            },
+            {"available": true, "cadence": null, "estimated": false, "id": "dpb", "max": 4, "reason": null, "unit": "pictures"}
           ],
           "duration": 270000000,
           "episodes": [],
@@ -1473,9 +1497,9 @@
         "type": "ready",
         "value": {
           "errors": 0,
-          "infos": 0,
+          "infos": 1,
           "muted": 0,
-          "runs": [0, 1, 2],
+          "runs": [0, 1, 2, 3],
           "warnings": 0
         }
       }
@@ -1511,9 +1535,31 @@
           "type": "report_page",
           "value": {
             "first_row": 0,
-            "rows": [],
-            "runs": [0, 1, 2],
-            "total": 0
+            "rows": [
+              {
+                "arrival": null,
+                "cause": null,
+                "description": {
+                  "id": "buf-no-hrd",
+                  "params": []
+                },
+                "family": "video",
+                "frame": null,
+                "hint": "buf-no-hrd-hint",
+                "indicator": null,
+                "offset": null,
+                "packet": null,
+                "pid": null,
+                "program": null,
+                "run": 3,
+                "seq": 0,
+                "severity": "info",
+                "sub_family": "buffer",
+                "tr_priority": null
+              }
+            ],
+            "runs": [0, 1, 2, 3],
+            "total": 1
           }
         }
       }
@@ -1654,9 +1700,9 @@
     {
       "counts": {
         "errors": 0,
-        "infos": 0,
+        "infos": 1,
         "muted": 0,
-        "runs": [0, 1, 2],
+        "runs": [0, 1, 2, 3],
         "warnings": 0
       },
       "session": 1,
@@ -1702,6 +1748,22 @@
         "progress": 1.0,
         "runs": [
           {"kind": "syntax", "run": 2}
+        ],
+        "session": 1,
+        "state": "done",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "job": {
+        "error": null,
+        "job": 5,
+        "kind": "buffers",
+        "priority": "background",
+        "progress": 1.0,
+        "runs": [
+          {"kind": "buffers", "run": 3}
         ],
         "session": 1,
         "state": "done",

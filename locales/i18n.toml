@@ -152,6 +152,7 @@ same_text = [
     "tab-timing",
     "timing-audio",
     "timing-buffer",
+    "timing-group",
     "timing-ms",
     "timing-read-av",
     "timing-s",

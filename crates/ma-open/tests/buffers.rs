@@ -12,11 +12,11 @@ use ma_io::{IoError, Locality, ReadAt, Source, SourceImpl};
 use ma_net::{HttpClient, HttpConfig};
 use ma_open::ott::{NetResolver, VariantRef, open_manifest};
 use ma_open::{
-    CheckError, FsResolver, Launch, Location, MediaFile, OpenOptions, Registry, Resolver,
+    CheckError, Families, FsResolver, Launch, Location, MediaFile, OpenOptions, Registry, Resolver,
     VariantInput,
 };
 use ma_store::{
-    CurveId, CurveInfoRow, CurveStats, EpisodeRow, MessageFilter, PageFrom, ReadLane,
+    CurveId, CurveInfoRow, CurveLimit, CurveStats, EpisodeRow, MessageFilter, PageFrom, ReadLane,
     RuleResultRow, RuleUnjudgedRow, RunId, RunKind, RunStatus, StoreOptions, StoredMessage,
     Workspace,
 };
@@ -62,6 +62,11 @@ impl Seen {
         let info = self.infos.iter().find(|i| i.curve == id);
         let info = info.unwrap_or_else(|| panic!("{id:?} : {:#?}", self.infos));
         info.stats.as_ref().map(|s| *s).map_err(String::as_str)
+    }
+
+    fn limit(&self, id: CurveId) -> CurveLimit {
+        let info = self.infos.iter().find(|i| i.curve == id).expect("courbe");
+        info.limit.expect("taille")
     }
 
     /// Règles en défaut, une entrée par épisode.
@@ -123,7 +128,9 @@ fn results(media: &dyn MediaFile, video: u32, run: RunId) -> Seen {
 
 fn analysed(media: &dyn MediaFile, video: u32) -> Seen {
     let buffers = media.buffers_analysis().unwrap();
-    let run = buffers.run(video, &|| false, &|_| {}).unwrap();
+    let run = buffers
+        .run(video, Families::default(), &|| false, &|_| {})
+        .unwrap();
     let failure = buffers.failure(video);
     assert_eq!(status(media, video), RunStatus::Complete, "{failure:?}");
     results(media, video, run)
@@ -265,6 +272,12 @@ fn mp4_hrd_and_estimated() {
     let s = analysed(media.media.as_ref(), 1);
     assert_eq!(s.stats(CPB), Err("no-hrd"));
     assert_eq!(s.stats(CurveId::CpbEstimated).unwrap().max, 37_500_000 / 8);
+    let limit = s.limit(CurveId::CpbEstimated);
+    assert_eq!((limit.least, limit.most), (37_500_000 / 8, 37_500_000 / 8));
+    let assumed = limit.assumed.expect("hypothèses");
+    assert_eq!((assumed.rate, assumed.size), (30_000_000, 37_500_000));
+    assert!(!assumed.declared && !assumed.varies && assumed.start_delay == SECOND);
+    assert_eq!(s.limit(CurveId::Dpb).assumed, None);
     assert_eq!(s.verdict("buf-estimated-underflow"), Verdict::Green);
     let ids: Vec<_> = messages(media.media.as_ref())
         .iter()
@@ -705,7 +718,9 @@ fn hostile_hrd_and_pcr() {
         let t0 = Instant::now();
         for v in m.videos() {
             let buffers = m.buffers_analysis().unwrap();
-            let run = buffers.run(v.id, &|| false, &|_| {}).unwrap();
+            let run = buffers
+                .run(v.id, Families::default(), &|| false, &|_| {})
+                .unwrap();
             let failure = buffers.failure(v.id);
             assert!(!matches!(failure, Some(CheckError::Panicked)));
             let s = results(m, v.id, run);
@@ -774,6 +789,29 @@ fn curves_counted_in_workspace() {
     assert!((100_000..8_000_000).contains(&grown), "{grown}");
 }
 
+/// Une sous-famille coupée n'a ni message, ni bilan, ni épisode ; courbes et tailles restent.
+#[test]
+#[covers("BUF.PASS.01")]
+fn a_family_off_keeps_curves() {
+    let media = ts(mux(plain(600, Some((25, 1)), at_25(0))));
+    let m = media.media.as_ref();
+    let all = analysed(m, VIDEO);
+    assert!(all.rules.iter().any(|r| r.rule == "buf-eb-underflow"));
+    let off = Families {
+        timing: true,
+        buffer: false,
+    };
+    let buffers = m.buffers_analysis().unwrap();
+    let run = buffers.run(VIDEO, off, &|| false, &|_| {}).unwrap();
+    let s = results(m, VIDEO, run);
+    let of = |r: &str| r.starts_with("buf-");
+    assert!(!s.rules.iter().any(|r| of(&r.rule)), "{:?}", s.rules);
+    assert!(!s.unjudged.iter().any(|u| of(&u.rule)), "{:?}", s.unjudged);
+    assert_eq!((s.faults().len(), messages(m).len()), (0, 0));
+    assert_eq!(s.infos, all.infos);
+    assert!(s.limit(CurveId::Eb).most >= s.stats(CurveId::Eb).unwrap().max);
+}
+
 // ------------------------------------------------------------------ arrêt, fichier, réseau
 
 /// Annulée à mi-chemin : la courbe déjà faite reste, l'analyse est `Cancelled`, et rien n'est jugé.
@@ -786,7 +824,7 @@ fn partial_kept_after_cancel() {
     let half = Cell::new(false);
     let shown = Cell::new(0.0_f32);
     let run = buffers
-        .run(VIDEO, &|| half.get(), &|part| {
+        .run(VIDEO, Families::default(), &|| half.get(), &|part| {
             assert!(part >= shown.get(), "{part}");
             shown.set(part);
             half.set(part > 0.3);
@@ -847,14 +885,18 @@ fn cancel_under_500ms() {
                 }
                 now
             };
-            buffers.run(VIDEO, &cancel, &|_| {}).unwrap();
+            buffers
+                .run(VIDEO, Families::default(), &cancel, &|_| {})
+                .unwrap();
             let took = asked.get().unwrap().elapsed();
             assert_eq!(status(m, VIDEO), RunStatus::Cancelled, "{wait}");
             assert!(took < Duration::from_millis(500), "{wait} : {took:?}");
         }
         // Une fenêtre fine s'arrête de même.
         let t0 = Instant::now();
-        let run = buffers.run(VIDEO, &|| true, &|_| {}).unwrap();
+        let run = buffers
+            .run(VIDEO, Families::default(), &|| true, &|_| {})
+            .unwrap();
         let fine = buffers.fine(run, VIDEO, AxisTime(0), AxisTime(SECOND), &|| {
             t0.elapsed() > Duration::from_millis(5)
         });
@@ -896,7 +938,9 @@ fn rewritten_file_voids_all() {
             _ => false,
         };
         assert!(said, "{name} {shorter} {fine:?}");
-        let run = buffers.run(video, &|| false, &|_| {}).unwrap();
+        let run = buffers
+            .run(video, Families::default(), &|| false, &|_| {})
+            .unwrap();
         assert_voided(m, video, run);
     }
 }
@@ -942,7 +986,9 @@ fn growing_file_says_reopen() {
     std::thread::sleep(Duration::from_millis(20));
     file.write_all(&bytes[..188 * 10]).unwrap();
     let buffers = media.buffers_analysis().unwrap();
-    let run = buffers.run(VIDEO, &|| false, &|_| {}).unwrap();
+    let run = buffers
+        .run(VIDEO, Families::default(), &|| false, &|_| {})
+        .unwrap();
     assert_voided(media.as_ref(), VIDEO, run);
 }
 
@@ -960,7 +1006,7 @@ fn file_cut_during_the_pass_voids_all() {
     let cut = Cell::new(false);
     let buffers = m.buffers_analysis().unwrap();
     let run = buffers
-        .run(VIDEO, &|| false, &|part| {
+        .run(VIDEO, Families::default(), &|| false, &|part| {
             if part > 0.3 && !cut.replace(true) {
                 let store = m.store();
                 store.flush().unwrap();
@@ -1031,7 +1077,7 @@ fn first_failure_is_the_one_said() {
     let media = open_with(Path::new("t.ts"), Arc::new(FailingAt(Arc::clone(&source))));
     let buffers = media.buffers_analysis().unwrap();
     buffers
-        .run(VIDEO, &|| false, &|part| {
+        .run(VIDEO, Families::default(), &|| false, &|part| {
             source.down.store(part > 0.2, Ordering::SeqCst);
         })
         .unwrap();
@@ -1149,7 +1195,9 @@ fn panic_ends_as_failed() {
             assert!(asked.get() <= last, "essai");
             false
         };
-        buffers.run(VIDEO, &cancel, &|_| {}).unwrap();
+        buffers
+            .run(VIDEO, Families::default(), &cancel, &|_| {})
+            .unwrap();
         assert_eq!(status(m, VIDEO), RunStatus::Failed);
         let failure = buffers.failure(VIDEO);
         assert!(matches!(failure, Some(CheckError::Panicked)), "{failure:?}");
@@ -1157,7 +1205,9 @@ fn panic_ends_as_failed() {
     assert_eq!(analysed(m, VIDEO).faults(), [""; 0]);
     assert!(buffers.failure(VIDEO).is_none());
     // Vidéo inconnue : un échec dit, pas une analyse vide.
-    buffers.run(0x1ABC, &|| false, &|_| {}).unwrap();
+    buffers
+        .run(0x1ABC, Families::default(), &|| false, &|_| {})
+        .unwrap();
     assert_eq!(status(m, 0x1ABC), RunStatus::Failed);
 }
 

@@ -45,15 +45,34 @@ export function Launch({ kind, label, tip, testId }: { kind: "timing" | "buffers
   );
 }
 
-export function PassBanner({ view, analyses }: { view: TimingView; analyses: Analyses | null }): JSX.Element | null {
+/** Bouton qui arrête la tâche `job`, et l'échec de sa demande. */
+export function Stop({ job, tip, testId }: { job: number; tip: string; testId: string }): JSX.Element {
   const t = useT();
   const client = useClient();
+  const stop = useSessionAction(useApp((s) => s.sessionId));
+  const failureText = useFailureText();
+  return (
+    <>
+      {stop.state !== null && stop.state !== "sent" && (
+        <span className="tm-error" role="alert">
+          {failureText(stop.state).message}
+        </span>
+      )}
+      <Tooltip content={tip}>
+        <button type="button" className="tm-button" data-testid={testId} disabled={stop.state === "sent"} onClick={() => stop.run((s) => client.call("cancel_job", { session: s, job }))}>
+          {t("sheet-stop")}
+        </button>
+      </Tooltip>
+    </>
+  );
+}
+
+export function PassBanner({ view, analyses }: { view: TimingView; analyses: Analyses | null }): JSX.Element | null {
+  const t = useT();
   const failureText = useFailureText();
   const flow = useOptionalOpenFlow();
-  const session = useApp((s) => s.sessionId);
   const path = useApp((s) => s.session?.file?.path ?? "");
   const jobs = useApp((s) => s.jobs);
-  const stop = useSessionAction(session);
   const pass = view.timing;
   // Plusieurs vidéos s'analysent à la fois : la tâche de celle-ci, jamais une autre.
   const mine = analyses?.timings?.find((x) => x.video === view.video)?.job;
@@ -92,18 +111,7 @@ export function PassBanner({ view, analyses }: { view: TimingView; analyses: Ana
           <span style={{ width: `${pass.percent}%` }} />
         </span>
       )}
-      {stop.state !== null && stop.state !== "sent" && (
-        <span className="tm-error" role="alert">
-          {failureText(stop.state).message}
-        </span>
-      )}
-      {running !== null && (
-        <Tooltip content={t("timing-stop-tip")}>
-          <button type="button" className="tm-button" data-testid="timing-stop" disabled={stop.state === "sent"} onClick={() => stop.run((s) => client.call("cancel_job", { session: s, job: running }))}>
-            {t("sheet-stop")}
-          </button>
-        </Tooltip>
-      )}
+      {running !== null && <Stop key={running} job={running} tip={t("timing-stop-tip")} testId="timing-stop" />}
       {rewritten && flow !== null && path !== "" && (
         <Tooltip content={t("sheet-reopen-tip")}>
           <button type="button" className="tm-button" data-testid="timing-reopen" onClick={() => (/^https?:\/\//i.test(path) ? flow.openUrl(path) : flow.open(path))}>

@@ -181,6 +181,8 @@ export type TimingPanel = "drift" | "buffer" | "defects";
 export interface EpisodeRef {
   id: string;
   first_idx: number;
+  /** Rang parmi les défauts qui ont ces deux-là en commun (un par CPB) ; absent : le premier. */
+  nth?: number;
 }
 
 /** Ce que l'onglet Timing montre d'une vidéo. */

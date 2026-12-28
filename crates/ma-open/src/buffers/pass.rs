@@ -11,7 +11,7 @@ use ma_store::{
     CurveBatch, CurveCheckpoint, CurveId, CurveSegmentRow, MAX_CHECKPOINT_BYTES, ReadLane, RunId,
     Store,
 };
-use ma_timing::{BreakCause, TICKS, to_ticks};
+use ma_timing::{BreakCause, Families, TICKS, to_ticks};
 use ma_ts::{AuInfo, TsIndex};
 
 use super::PictureMark;
@@ -53,6 +53,8 @@ const DELIMITER: u64 = 7;
 pub(super) struct Job<'a> {
     pub target: &'a Target,
     pub video: u32,
+    /// Règles à garder.
+    pub families: Families,
     /// `None` : fenêtre fine, rien n'est rangé.
     pub run: Option<RunId>,
     /// Images, et ce qui les situe ; `None` pour un ES.
@@ -208,7 +210,10 @@ impl Job<'_> {
     /// Suit la vidéo entière. Un arrêt garde ce qui est déjà mesuré.
     pub(super) fn whole(&self) -> Result<Summary, Stop> {
         let codec = self.codec(0).ok_or_else(|| self.missing(0))?;
-        let mut e = self.engine(codec, Out::new(None, Arc::clone(self.reader.stop())));
+        let mut e = self.engine(
+            codec,
+            Out::new(self.families, None, Arc::clone(self.reader.stop())),
+        );
         let mut segments = Vec::new();
         let ended = self.follow(&mut e, None, &mut segments);
         let at_end = ended.is_ok();
@@ -234,7 +239,7 @@ impl Job<'_> {
         window: Window,
         from: Option<&CurveCheckpoint>,
     ) -> Result<(Window, Vec<PictureMark>), Stop> {
-        let mut out = Out::new(Some(window), Arc::clone(self.reader.stop()));
+        let mut out = Out::new(self.families, Some(window), Arc::clone(self.reader.stop()));
         let at = from.map(|c| {
             let mut b = open(VERSION, &c.state)?;
             let codec = CODECS.get(usize::from(u8::get(&mut b)?))?;

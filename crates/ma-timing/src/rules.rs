@@ -102,7 +102,9 @@ impl Default for Families {
 }
 
 impl Families {
-    fn has(self, rule: &EpisodeRule) -> bool {
+    /// La règle est à juger.
+    #[must_use]
+    pub fn has(self, rule: &EpisodeRule) -> bool {
         if rule.sub == "buffer" {
             self.buffer
         } else {

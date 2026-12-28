@@ -34,6 +34,7 @@ use ma_store::{
     CurveBatch, CurveId, CurveInfoRow, MessageFilter, PageFrom, PidSel, ReadLane, RuleUnjudgedRow,
     RunId, RunKind, RunReporter, RunStatus, StoreError,
 };
+use ma_timing::Families;
 use ma_ts::TsIndex;
 
 use crate::check::{CheckError, Stop, Target};
@@ -104,6 +105,8 @@ impl BuffersAnalysis {
     /// appelant attend la fin de l'indexation, puis celle du travail, fait par un autre fil. Elle remplace
     /// la précédente de cette vidéo, et s'arrête elle-même si une autre la remplace.
     ///
+    /// `families` : une sous-famille coupée n'a ni message, ni bilan ; les courbes ne changent pas.
+    ///
     /// `cancel` est consulté toutes les 20 ms environ ; s'il devient vrai, l'analyse finit `Cancelled`, et ses
     /// courbes, jusque là, restent. `progress` reçoit la part faite, de 0 à 1. Fichier réécrit, coupé, ou qui a
     /// grandi, depuis l'indexation : `Failed`, et plus aucun résultat.
@@ -113,6 +116,7 @@ impl BuffersAnalysis {
     pub fn run(
         &self,
         video: u32,
+        families: Families,
         cancel: &dyn Fn() -> bool,
         progress: &dyn Fn(f32),
     ) -> Result<RunId, StoreError> {
@@ -136,7 +140,7 @@ impl BuffersAnalysis {
             let mut told = 0;
             Self::supervised(
                 &stopped,
-                |stop| self.analyse(run, video, stop, &at),
+                |stop| self.analyse(run, (video, families), stop, &at),
                 || {
                     let now = at.load(Ordering::Relaxed).min(len);
                     if now > told {
@@ -202,9 +206,10 @@ impl BuffersAnalysis {
             Self::supervised(
                 &stopped,
                 |stop| {
-                    let ended = self.with_job(None, video, stop, &|_| {}, |job| {
-                        job.fine(Window::new(from, to), point.as_ref())
-                    });
+                    let ended =
+                        self.with_job(None, (video, Families::default()), stop, &|_| {}, |job| {
+                            job.fine(Window::new(from, to), point.as_ref())
+                        });
                     self.unchanged(video, stop)?;
                     ended
                 },
@@ -282,7 +287,7 @@ impl BuffersAnalysis {
     fn with_job<T>(
         &self,
         run: Option<RunId>,
-        video: u32,
+        (video, families): (u32, Families),
         stop: &Arc<AtomicBool>,
         progress: &dyn Fn(u64),
         work: impl FnOnce(&Job<'_>) -> Result<T, Stop>,
@@ -306,6 +311,7 @@ impl BuffersAnalysis {
         work(&Job {
             target: &self.target,
             video,
+            families,
             run,
             known,
             reader: &reader,
@@ -372,12 +378,12 @@ impl BuffersAnalysis {
     fn analyse(
         &self,
         run: RunId,
-        video: u32,
+        (video, families): (u32, Families),
         stop: &Arc<AtomicBool>,
         at: &AtomicU64,
     ) -> Result<(), Stop> {
         if self.encrypted(video)? {
-            return self.say_encrypted(run, video);
+            return self.say_encrypted(run, video, families);
         }
         if self.is_empty(video) {
             return Err(crate::check::missing(video, 0));
@@ -385,7 +391,9 @@ impl BuffersAnalysis {
         let progress = |now| at.store(now, Ordering::Relaxed);
         #[allow(clippy::redundant_closure_for_method_calls)]
         // `Job::whole` fixerait la durée de vie
-        let done = self.with_job(Some(run), video, stop, &progress, |job| job.whole());
+        let done = self.with_job(Some(run), (video, families), stop, &progress, |job| {
+            job.whole()
+        });
         let cancelled = || stop.load(Ordering::SeqCst);
         let store = self.target.store();
         if !cancelled()
@@ -420,6 +428,8 @@ impl BuffersAnalysis {
         };
         store.put_curves(run, batch)?;
         ended?;
+        let mut said = said;
+        said.retain(|m| families.buffer || m.sub_family != messages::UNJUDGED.sub);
         self.report(run, video, &results.found, &results.whys, said)
     }
 
@@ -510,7 +520,7 @@ impl BuffersAnalysis {
     }
 
     /// Aucune image ne se lit : aucun contrôle ne juge, et une seule cause le dit.
-    fn say_encrypted(&self, run: RunId, video: u32) -> Result<(), Stop> {
+    fn say_encrypted(&self, run: RunId, video: u32, families: Families) -> Result<(), Stop> {
         let why = Reason::Encrypted;
         let count = self.pictures(video).map_or(0, |p| p.count());
         let ts = matches!(self.target, Target::Ts { .. });
@@ -530,6 +540,8 @@ impl BuffersAnalysis {
         let info = |curve| CurveInfoRow {
             curve,
             stats: Err(why.code().to_owned()),
+            limit: None,
+            faults: 0,
         };
         let mut groups = vec![if mpeg2 { Group::Vbv } else { Group::Dpb }];
         if ts {
@@ -538,6 +550,7 @@ impl BuffersAnalysis {
             groups.push(Group::Estimated);
         }
         let rules = groups.into_iter().flat_map(|g| g.rules(None));
+        let rules = rules.filter(|r| families.has(r));
         let unjudged = rules.map(|r| RuleUnjudgedRow {
             rule: r.def.id.to_owned(),
             why: why.code().to_owned(),
@@ -558,7 +571,8 @@ impl BuffersAnalysis {
             // Le message n'a pas d'image à montrer.
             said.decode_idx = None;
         }
-        self.report(run, video, &[], &[], vec![said])
+        let said = Vec::from_iter(families.buffer.then_some(said));
+        self.report(run, video, &[], &[], said)
     }
 }
 

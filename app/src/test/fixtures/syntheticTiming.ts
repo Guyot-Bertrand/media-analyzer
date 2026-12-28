@@ -69,6 +69,7 @@ export function syntheticTimingView(over: Partial<TimingView> = {}): TimingView 
     rules: { threshold_ms: 40, timing: true, buffer: true },
     timing: { type: "done" },
     buffers: { type: "off" },
+    buffers_wait: "on_demand",
     unjudged: [],
     stale: false,
     ...over,
@@ -141,7 +142,7 @@ export function timingEngine(transport: FakeTransport, view: (video: number) => 
       value: {
         analyses: [
           { kind: "timing", available: true, current: null, auto: true },
-          { kind: "buffers", available: false, current: null, auto: false },
+          { kind: "buffers", available: true, current: null, auto: false },
         ],
         videos: [],
       },

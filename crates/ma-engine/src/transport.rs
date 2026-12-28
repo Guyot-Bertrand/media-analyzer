@@ -110,9 +110,9 @@ impl Reflected {
 }
 
 /// Genres disponibles pour ce média : TS ⇒ `Tr101290`, `Bitrate`, `Syntax` ; ES brut, MP4 et fMP4 avec
-/// vidéo ⇒ `Syntax` ; `Timing` avec une vidéo. `Buffers` ne l'est pas encore.
+/// vidéo ⇒ `Syntax` ; `Timing` et `Buffers` avec une vidéo.
 pub(crate) fn available(media: &dyn MediaFile) -> Vec<AnalysisKind> {
-    let mut kinds = Vec::with_capacity(4);
+    let mut kinds = Vec::with_capacity(5);
     if media.transport().is_some() {
         kinds.extend([AnalysisKind::Tr101290, AnalysisKind::Bitrate]);
     }
@@ -121,6 +121,9 @@ pub(crate) fn available(media: &dyn MediaFile) -> Vec<AnalysisKind> {
     }
     if media.timing_analysis().is_some() && !media.videos().is_empty() {
         kinds.push(AnalysisKind::Timing);
+    }
+    if media.buffers_analysis().is_some() && !media.videos().is_empty() {
+        kinds.push(AnalysisKind::Buffers);
     }
     kinds
 }

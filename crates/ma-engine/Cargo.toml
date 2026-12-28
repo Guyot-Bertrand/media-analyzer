@@ -34,6 +34,7 @@ ma-io = { path = "../ma-io" }
 ma-net = { path = "../ma-net" }
 ma-open = { path = "../ma-open" }
 ma-store = { path = "../ma-store" }
+ma-buffer = { path = "../ma-buffer" }
 ma-timing = { path = "../ma-timing" }
 ma-ts = { path = "../ma-ts" }
 ma-tr101290 = { path = "../ma-tr101290" }
@@ -48,7 +49,6 @@ url = "2"
 [dev-dependencies]
 ma-engine = { path = ".", features = ["test-hooks", "dispatch"] }
 ma-bits = { path = "../ma-bits", features = ["writer"] }
-ma-buffer = { path = "../ma-buffer" }
 ma-dash = { path = "../ma-dash" }
 ma-decode = { path = "../ma-decode", features = ["fake"] }
 ma-ffmpeg = { path = "../ma-ffmpeg" }

@@ -96,7 +96,7 @@ pub enum AnalysisWait {
 }
 
 /// État de chaque genre d'analyse (`Engine::analyses`), dans l'ordre `Tr101290`, `Bitrate`, `Syntax`,
-/// `Manifest` (session OTT seulement), `Timing` (de la vidéo choisie), `Buffers` (pas encore disponible).
+/// `Manifest` (session OTT seulement), `Timing` et `Buffers` (de la vidéo choisie).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Analyses {
     pub analyses: Vec<AnalysisStatus>,
@@ -109,9 +109,13 @@ pub struct Analyses {
     #[ts(optional = nullable)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timings: Option<Vec<TimingJob>>,
+    /// Ajout v1 (M8f) : de même, dernière passe des buffers demandée pour chaque vidéo.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffers: Option<Vec<TimingJob>>,
 }
 
-/// Analyse de timing demandée pour une vidéo.
+/// Analyse de timing, ou des buffers, demandée pour une vidéo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct TimingJob {
     pub video: u32,

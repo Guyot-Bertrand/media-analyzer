@@ -40,6 +40,7 @@ impl NetCtx {
         }
     }
 }
+use crate::buffers;
 use crate::events::EventHub;
 use crate::frames::Ends;
 use crate::image::Frames;
@@ -85,6 +86,10 @@ pub(crate) struct Data {
     pub timings: BTreeMap<u32, Launched>,
     /// Décision de lancement du timing, prise à la fin de l'indexation.
     pub timing_auto: Option<Result<(), AnalysisWait>>,
+    /// Dernière passe des buffers demandée pour chaque vidéo (`buffers.rs`).
+    pub buffers: BTreeMap<u32, buffers::Launched>,
+    /// Vidéo dont l'onglet Timing s'est ouvert pendant l'indexation.
+    pub buffers_opened: Option<u32>,
     /// Index de recherche du rapport : langue voulue, langue en base, reconstruction en cours
     /// (`search.rs`).
     pub search: Search,
@@ -146,6 +151,8 @@ impl Session {
                 analyses: [None; 4],
                 timings: BTreeMap::new(),
                 timing_auto: None,
+                buffers: BTreeMap::new(),
+                buffers_opened: None,
                 search: Search::default(),
                 tr_config: None,
                 nav_ends: Vec::new(),
@@ -327,8 +334,26 @@ impl Data {
         match transport::slot(kind) {
             Some(slot) => self.analyses[slot],
             None if kind == AnalysisKind::Timing => self.timings.get(&self.video?).map(|l| l.r),
-            None => None,
+            None => self.buffers.get(&self.video?).map(|l| l.r),
         }
+    }
+
+    /// Dernière analyse `Timing` ou `Buffers` de `video`, si c'est encore celle de la tâche `job`, et si son
+    /// fichier a été réécrit.
+    pub fn launched_mut(
+        &mut self,
+        kind: AnalysisKind,
+        video: u32,
+        job: JobId,
+    ) -> Option<(&mut Reflected, &mut bool)> {
+        let (r, stale) = if kind == AnalysisKind::Timing {
+            let l = self.timings.get_mut(&video)?;
+            (&mut l.r, &mut l.stale)
+        } else {
+            let l = self.buffers.get_mut(&video)?;
+            (&mut l.r, &mut l.stale)
+        };
+        (r.job == job).then_some((r, stale))
     }
 
     /// Celle de la tâche `job`, si elle est encore la dernière lancée du genre `kind`, commun aux vidéos.

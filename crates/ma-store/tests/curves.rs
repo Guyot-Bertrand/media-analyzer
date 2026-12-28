@@ -9,9 +9,10 @@ use ma_core::{
     TICKS_PER_SECOND, Worst,
 };
 use ma_store::{
-    CurveBatch, CurveBuilder, CurveCheckpoint, CurveId, CurveSegmentRow, CurveSlice,
-    MAX_CHECKPOINT_BYTES, MAX_CURVE_POINTS, MessageFilter, PageAt, PageFrom, RuleResultRow,
-    RunKind, RunReporter, RunStatus, Store, StoreOptions, TextRenderer, Workspace,
+    CurveAssumptions, CurveBatch, CurveBuilder, CurveCheckpoint, CurveId, CurveInfoRow, CurveLimit,
+    CurveSegmentRow, CurveSlice, MAX_CHECKPOINT_BYTES, MAX_CURVE_POINTS, MessageFilter, PageAt,
+    PageFrom, RuleResultRow, RunKind, RunReporter, RunStatus, Store, StoreOptions, TextRenderer,
+    Workspace,
 };
 use ma_trace::covers;
 
@@ -186,6 +187,57 @@ fn a_running_curve_reads_up_to_its_end() {
     assert!(live.iter().all(|p| !p.is_empty()));
     assert_eq!(live[3].max, 512 * 25 / 10 - 1);
     assert_eq!(read(&s, run, 7, (0, to.0), 4), []);
+}
+
+/// Courbes déjà écrites d'une analyse, et leur bilan : taille, hypothèses et défauts relus tels quels.
+#[test]
+#[covers("BUF.EST.01")]
+fn curves_are_listed_with_their_buffer() {
+    let (_w, s) = store();
+    let run = s
+        .begin_track_run(RunKind::Buffers, 7, String::new(), 0)
+        .unwrap();
+    assert_eq!(s.curve_ids(run, 7).unwrap(), []);
+    let cpb = CurveId::Cpb {
+        vcl: true,
+        index: 3,
+    };
+    let mut blocks = Vec::new();
+    for id in [cpb, CurveId::Eb] {
+        let mut b = CurveBuilder::new(id);
+        b.push(AxisTime(0), 1, Some(0), 0);
+        b.push(AxisTime(TICKS_PER_SECOND * 60), 1, Some(0), 1);
+        blocks.extend(b.finish());
+    }
+    let info = |curve, limit, faults| CurveInfoRow {
+        curve,
+        stats: Err("encrypted".into()),
+        limit,
+        faults,
+    };
+    let limit = CurveLimit {
+        least: 10,
+        most: 20,
+        assumed: Some(CurveAssumptions {
+            rate: 30_000_000,
+            size: 37_500_000,
+            declared: false,
+            start_delay: TICKS_PER_SECOND,
+            varies: true,
+        }),
+    };
+    let infos = vec![info(CurveId::Eb, None, 0), info(cpb, Some(limit), 5)];
+    let batch = CurveBatch {
+        track: 7,
+        blocks,
+        infos: infos.clone(),
+        ..CurveBatch::default()
+    };
+    s.put_curves(run, batch).unwrap();
+    s.flush().unwrap();
+    assert_eq!(s.curve_ids(run, 7).unwrap(), [CurveId::Eb, cpb]);
+    assert_eq!(s.curve_ids(run, 8).unwrap(), []);
+    assert_eq!(s.curve_infos(run, 7).unwrap(), infos);
 }
 
 /// 24 h à 25 images par seconde, trois courbes au bruit d'une seconde : 64 Mio au plus.

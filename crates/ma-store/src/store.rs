@@ -1608,6 +1608,14 @@ impl Store {
         })
     }
 
+    /// Courbes de la piste qui ont déjà des tranches écrites, analyse finie ou non.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn curve_ids(&self, run: RunId, track: u32) -> Result<Vec<CurveId>, StoreError> {
+        self.read(ReadLane::Query, |c| curves::ids(c, run, track))
+    }
+
     /// Donne à `each`, dans l'ordre, les tranches de 100 ms non vides de la courbe `id` qui touchent la
     /// fenêtre `[from, to)` de l'axe. Rien n'est gardé : 24 h ne coûtent que du temps.
     ///
@@ -2226,8 +2234,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text("31".into()));
-        assert_eq!(schema::SCHEMA_VERSION, "31");
+        assert_eq!(version, Value::Text("32".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "32");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));

@@ -251,6 +251,22 @@ pub static RULES: [&EpisodeRule; 9] = [
     &AU_TOO_LARGE,
 ];
 
+/// Toutes les règles de ce module.
+pub fn all_rules() -> impl Iterator<Item = &'static EpisodeRule> {
+    let own = [
+        &HRD_DTS,
+        &HRD_PTS,
+        &HRD_OUTPUT,
+        &ESTIMATED_UNDERFLOW,
+        &DPB_OVERFLOW,
+        &UNJUDGED,
+        &NO_HRD,
+        &HRD_NO_SEI,
+    ];
+    let lists = [&RULES[..], &CPB_RULES, &VBV_RULES];
+    lists.into_iter().flatten().copied().chain(own)
+}
+
 /// Millisecondes entières, et microsecondes restantes en trois chiffres. Arrondi vers le haut : un
 /// dépassement ne s'affiche jamais égal à sa limite.
 fn millis(ticks: u64) -> (u64, String) {
@@ -499,7 +515,7 @@ pub fn unjudged(why: impl Into<Reason>, decode_idx: u32) -> Message {
 }
 
 /// Toutes les causes hors de [`UnjudgedWhy`], au rang qu'elles ont dans un état.
-const OTHERS: [Reason; 15] = [
+pub const OTHERS: [Reason; 15] = [
     Reason::Model(NoModel::LevelLimit),
     Reason::Model(NoModel::NothingDeclared),
     Reason::Model(NoModel::RateTooHigh),

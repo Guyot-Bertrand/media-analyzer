@@ -296,6 +296,36 @@ impl State {
         }
     }
 
+    /// Tâche que `job`, en attente, attend : l'indexation de sa session, la passe qui tient le créneau, ou
+    /// celle qu'elle remplace.
+    fn blocker(&self, job: &Job) -> Option<&Job> {
+        let others = || {
+            let active = self.active.iter().filter(|id| **id != job.info.job);
+            active.map(|id| &self.jobs[id])
+        };
+        if job.held {
+            let index =
+                |o: &&Job| o.info.session == job.info.session && o.info.kind == JobKind::Index;
+            return others().find(index);
+        }
+        if let Some(after) = job.after {
+            return self.jobs.get(&after);
+        }
+        if job.file_pass && !self.slot_free(job) {
+            let ahead = |o: &&Job| {
+                o.file_pass
+                    && !o.held
+                    && (o.info.state == JobState::Running || o.info.job < job.info.job)
+            };
+            // Celle qui tourne, sinon la première admise.
+            return others()
+                .filter(ahead)
+                .min_by_key(|o| (o.info.state != JobState::Running, o.info.job));
+        }
+        let key = job.replaces.as_ref()?;
+        others().find(|o| o.info.job < job.info.job && o.replaces.as_ref() == Some(key))
+    }
+
     /// Tâches de la session (non finies seulement si `active_only`), visibles ou non.
     fn of_session(&self, session: SessionId, active_only: bool) -> Vec<JobId> {
         self.jobs
@@ -1014,6 +1044,17 @@ impl Scheduler {
             .get(&job)
             .filter(|j| j.listed())
             .map(|j| j.info.state)
+    }
+
+    /// Genre de la tâche qui retient `job` ([`State::blocker`]) ; `None` : rien ne la retient, ou elle n'attend
+    /// plus.
+    pub fn waits_behind(&self, job: JobId) -> Option<JobKind> {
+        let st = self.inner.lock();
+        let job = st.jobs.get(&job)?;
+        (job.info.state == JobState::Pending)
+            .then(|| st.blocker(job))
+            .flatten()
+            .map(|o| o.info.kind)
     }
 
     /// Session d'une tâche listée ; `None` si la tâche est inconnue (ou pas encore différée).

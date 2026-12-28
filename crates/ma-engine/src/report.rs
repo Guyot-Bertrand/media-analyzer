@@ -509,8 +509,8 @@ impl<'a> Locator<'a> {
             .then(|| indicator_of(&m.id))
             .flatten()
             .map(TrIndicatorCode::of);
-        let hint = ma_timing::messages::RULES
-            .iter()
+        let hint = (ma_timing::messages::RULES.iter().copied())
+            .chain(ma_buffer::messages::all_rules())
             .find(|r| r.def.id == m.id)
             .map(|r| r.hint.to_owned());
         Ok(ReportRow {

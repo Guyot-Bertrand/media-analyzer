@@ -20,7 +20,7 @@ export function timingLed(view: TimingView): LedState {
   if (timing.type === "waiting" || timing.type === "running") return "run";
   if (timing.type !== "done" || (!rules.timing && !rules.buffer)) return "off";
   if (buffers.type === "waiting" || buffers.type === "running") return "run";
-  const all = rules.timing && rules.buffer && rules.threshold_ms > 0 && buffers.type === "done" && gapsOf(view.unjudged).length === 0;
+  const all = rules.timing && rules.buffer && rules.threshold_ms > 0 && buffers.type === "done" && view.buffers_rules == null && gapsOf(view.unjudged).length === 0;
   return all && view.verdict === "ok" && view.episodes_total === 0 && !view.stale ? "ok" : "info";
 }
 
@@ -37,6 +37,7 @@ export function summary(view: TimingView, l: UiLocale, t: Translate): { led: Led
     ...(rules.timing ? [] : [t("timing-rules-timing-off")]),
     ...(rules.buffer ? [] : [t("timing-rules-buffer-off")]),
     ...(rules.threshold_ms === 0 ? [t("timing-threshold-off")] : []),
+    ...(view.buffers_rules == null ? [] : [t("timing-buffers-rules")]),
     ...(view.buffers.type === "done" ? [] : [`${t("timing-buffers-unchecked")}.`]),
   ];
   const found = ((): string => {

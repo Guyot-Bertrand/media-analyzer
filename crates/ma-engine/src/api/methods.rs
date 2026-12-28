@@ -334,13 +334,17 @@ pub struct VideoSheetRequest {
 }
 request!(VideoSheetRequest, video_sheet -> Reply<VideoSheet>, |r| (r.session, r.video, r.sequence));
 
-/// `timing_view` : vue de l'onglet Timing de la vidéo ; lance l'analyse qui attendait son ouverture.
+/// `timing_view` : vue de l'onglet Timing de la vidéo ; lance l'analyse de timing si elle attendait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct TimingViewRequest {
     pub session: SessionId,
     pub video: u32,
+    /// L'onglet est ouvert : lance aussi la passe des buffers qui l'attendait. Absent : simple lecture (LED).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub opened: bool,
 }
-request!(TimingViewRequest, timing_view -> Reply<TimingView>, |r| (r.session, r.video));
+request!(TimingViewRequest, timing_view -> Reply<TimingView>, |r| (r.session, r.video, r.opened));
 
 /// `timing_series` : points et chiffres clés des courbes sur une fenêtre.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -356,8 +360,12 @@ pub struct TimingPictureRequest {
     pub session: SessionId,
     pub video: u32,
     pub decode_idx: u32,
+    /// Calcule aussi `PictureTiming::eb_delay`, ce qui relit quelques secondes du média.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub eb_delay: bool,
 }
-request!(TimingPictureRequest, timing_picture -> Reply<PictureTiming>, |r| (r.session, r.video, r.decode_idx));
+request!(TimingPictureRequest, timing_picture -> Reply<PictureTiming>, |r| (r.session, r.video, r.decode_idx, r.eb_delay));
 
 /// `alignment` : unités des autres pistes rattachées à l'image `pres_idx`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

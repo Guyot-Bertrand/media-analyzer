@@ -1,6 +1,6 @@
 // Écritures de l'onglet Timing : instants, durées, écarts en ms, et textes de chaque code du contrat. Tables
 // exhaustives : un code ajouté au contrat ne compile pas sans son texte.
-import type { AnalysisWait, BreakCauseName, CadenceSourceName, CadenceView, CurveName, EpisodeView, NoSlope, PassState, TimingReason, TimingUnjudged } from "@contract";
+import type { AnalysisWait, BreakCauseName, CadenceSourceName, CadenceView, CurveName, EpisodeView, JobKind, NoSlope, PassState, TimingReason, TimingUnjudged } from "@contract";
 import { formatDecimal, formatInt, formatTrimmed } from "../../i18n/format";
 import type { UiLocale } from "../../i18n/locale";
 import { formatArrival } from "../TransportView/indicators";
@@ -72,6 +72,34 @@ export const WHY_TEXTS = {
   picture24h: "timing-why-picture-24h",
   low_delay: "timing-why-low-delay",
   trick_mode: "timing-why-trick-mode",
+  backlog: "timing-why-backlog",
+  no_schedule: "timing-why-no-schedule",
+  before_buffering: "timing-why-before-buffering",
+  buffering_late: "timing-why-buffering-late",
+  hrd_delay: "timing-why-hrd-delay",
+  decoding_unit: "timing-why-decoding-unit",
+  unknown_size: "timing-why-unknown-size",
+  stream_edge: "timing-why-stream-edge",
+  sequence_edge: "timing-why-sequence-edge",
+  unreadable: "timing-why-unreadable",
+  unknown_refs: "timing-why-unknown-refs",
+  mixed_delays: "timing-why-mixed-delays",
+  removal_late: "timing-why-removal-late",
+  level_limit: "timing-why-level-limit",
+  nothing_declared: "timing-why-nothing-declared",
+  rate_too_high: "timing-why-rate-too-high",
+  buffer_too_large: "timing-why-buffer-too-large",
+  unknown_schedule: "timing-why-unknown-schedule",
+  several_cpbs: "timing-why-several-cpbs",
+  no_clock: "timing-why-no-clock",
+  extreme: "timing-why-extreme",
+  dpb_too_large: "timing-why-dpb-too-large",
+  no_rate: "timing-why-no-rate",
+  unknown_profile: "timing-why-unknown-profile",
+  mpeg1: "timing-why-mpeg1",
+  maybe_still: "timing-why-maybe-still",
+  no_hrd: "timing-why-no-hrd",
+  no_sei: "timing-why-no-sei",
   other: "timing-why-other",
 } as const satisfies Record<TimingReason, string>;
 
@@ -119,8 +147,22 @@ export const WAIT_TEXTS = {
 export const waitText = (wait: AnalysisWait | null | undefined): { id: string; launch: boolean } =>
   wait != null && Object.hasOwn(WAIT_TEXTS, wait) ? WAIT_TEXTS[wait] : { id: "timing-wait-other", launch: true };
 
-/** Titre court d'un défaut, et si sa pire valeur est un écart en ms qui se lit. */
-const EPISODES: Readonly<Record<string, { title: string; value: "margin" | "gap" | null }>> = {
+const JOB_TEXTS: Partial<Record<JobKind, string>> = {
+  transport: "status-job-transport",
+  syntax_check: "status-job-syntax_check",
+  timing: "status-job-timing",
+  buffers: "status-job-buffers",
+};
+
+/** Ce qu'attend la passe des buffers ; `null` : la place, dès qu'il y en a. */
+export function behindText(kind: JobKind | null | undefined, t: Translate): string {
+  if (kind === "index") return t("timing-buffers-behind-index");
+  const job = kind == null ? undefined : JOB_TEXTS[kind];
+  return job === undefined ? t("timing-buffers-waiting") : t("timing-buffers-behind", { job: t(job) });
+}
+
+/** Titre court d'un défaut, et ce que sa pire valeur mesure, si elle se lit seule. */
+const EPISODES: Readonly<Record<string, { title: string; value: "margin" | "gap" | "bytes" | "bits" | null }>> = {
   "tim-margin-low": { title: "timing-ep-margin-low", value: "margin" },
   "tim-pts-before-dts": { title: "timing-ep-pts-before-dts", value: "gap" },
   "tim-dts-not-increasing": { title: "timing-ep-dts-not-increasing", value: "gap" },
@@ -131,6 +173,28 @@ const EPISODES: Readonly<Record<string, { title: string; value: "margin" | "gap"
   "tim-cadence-step": { title: "timing-ep-cadence-step", value: "gap" },
   "tim-av-drift": { title: "timing-ep-av-drift", value: "gap" },
   "buf-late": { title: "timing-ep-late", value: "margin" },
+  "buf-tb-overflow": { title: "timing-ep-tb-overflow", value: "bytes" },
+  "buf-mb-overflow": { title: "timing-ep-mb-overflow", value: "bytes" },
+  "buf-eb-overflow": { title: "timing-ep-eb-overflow", value: "bytes" },
+  "buf-eb-underflow": { title: "timing-ep-eb-underflow", value: "margin" },
+  "buf-mb-underflow": { title: "timing-ep-mb-underflow", value: "margin" },
+  "buf-tb-not-empty": { title: "timing-ep-tb-not-empty", value: "margin" },
+  "buf-mb-not-empty": { title: "timing-ep-mb-not-empty", value: "margin" },
+  "buf-delay": { title: "timing-ep-delay", value: "margin" },
+  "buf-au-too-large": { title: "timing-ep-au-too-large", value: "bytes" },
+  "buf-cpb-overflow": { title: "timing-ep-cpb-overflow", value: "bits" },
+  "buf-cpb-underflow": { title: "timing-ep-cpb-underflow", value: "margin" },
+  "buf-cpb-initial-delay": { title: "timing-ep-cpb-initial-delay", value: null },
+  "buf-cpb-initial-range": { title: "timing-ep-cpb-initial-range", value: null },
+  "buf-cpb-initial-alt-range": { title: "timing-ep-cpb-initial-alt-range", value: null },
+  "tim-hrd-dts": { title: "timing-ep-hrd-dts", value: "gap" },
+  "tim-hrd-pts": { title: "timing-ep-hrd-pts", value: "gap" },
+  "tim-hrd-output": { title: "timing-ep-hrd-output", value: "gap" },
+  "buf-estimated-underflow": { title: "timing-ep-estimated-underflow", value: "margin" },
+  "buf-dpb-overflow": { title: "timing-ep-dpb-overflow", value: null },
+  "buf-vbv-overflow": { title: "timing-ep-vbv-overflow", value: "bits" },
+  "buf-vbv-underflow": { title: "timing-ep-vbv-underflow", value: "margin" },
+  "buf-vbv-rate": { title: "timing-ep-vbv-rate", value: null },
 };
 
 export function episodeTitle(e: Pick<EpisodeView, "id">, threshold: number, t: Translate): string {
@@ -142,13 +206,27 @@ export function episodeTitle(e: Pick<EpisodeView, "id">, threshold: number, t: T
 const worstGap = (ticks: number, l: UiLocale): string =>
   Math.abs(ticks) < TICKS_PER_MS / 10 ? `${ticks > 0 ? "+" : ""}${msText(ticks, l)}` : gapText(ticks, l);
 
+function worstText(e: EpisodeView, l: UiLocale, t: Translate): string | null {
+  const value = EPISODES[e.id]?.value ?? null;
+  switch (value) {
+    case null:
+      return null;
+    case "bytes":
+      return t("timing-worst-bytes", { v: formatInt(e.worst, l) });
+    case "bits":
+      return t("timing-worst-bits", { v: formatInt(e.worst, l) });
+    default:
+      return t("timing-worst", { v: value === "gap" ? worstGap(e.worst, l) : msText(e.worst, l) });
+  }
+}
+
 /** Durée, nombre d'images et pire valeur d'un défaut. */
 export function episodeMeta(e: EpisodeView, l: UiLocale, t: Translate): string {
-  const value = EPISODES[e.id]?.value ?? null;
+  const worst = worstText(e, l, t);
   return [
     ...(e.end > e.start ? [lengthText(e.end - e.start, l, t)] : []),
     t("timing-pictures", { n: e.count, count: formatInt(e.count, l) }),
-    ...(value === null ? [] : [t("timing-worst", { v: value === "gap" ? worstGap(e.worst, l) : msText(e.worst, l) })]),
+    ...(worst === null ? [] : [worst]),
   ].join(" · ");
 }
 
@@ -186,15 +264,21 @@ export function notesOf(list: readonly TimingUnjudged[], l: UiLocale, t: Transla
   ].map(({ n, text, why }) => t(text, { n, count: formatInt(n, l), why: whyText(why, t) }));
 }
 
+/** Courbes du panneau Dérive ; les autres sont des buffers. */
+export type DriftCurve = Extract<CurveName, "margin" | "cadence" | "av">;
+
+/** Défaut qui se voit au panneau Dérive. */
+export const isDrift = (e: Pick<EpisodeView, "id">): boolean => e.id.startsWith("tim-") || e.id === "buf-late";
+
 /** Règles qui jugent chaque courbe. */
-const RULES_OF: Record<CurveName, readonly string[]> = {
+const RULES_OF: Record<DriftCurve, readonly string[]> = {
   margin: ["tim-margin-low", "buf-late"],
   cadence: ["tim-cadence-drift", "tim-cadence-step"],
   av: ["tim-av-drift"],
 };
 
 /** « valeurs incomplètes : raison » d'une courbe dont des images ne se jugent pas. */
-export function partialText(id: CurveName, list: readonly TimingUnjudged[], t: Translate): string {
+export function partialText(id: DriftCurve, list: readonly TimingUnjudged[], t: Translate): string {
   const mine = list.filter((u) => RULES_OF[id].includes(u.rule)).sort((a, b) => b.count - a.count);
   const why = mainWhy(mine, t);
   return why === null ? t("timing-partial") : t("timing-partial-why", { why });
@@ -221,4 +305,4 @@ export function gapsText(list: readonly TimingUnjudged[], t: Translate): string 
   return why === null ? null : t("timing-gaps", { n: new Set(gaps.map((u) => u.rule)).size, why });
 }
 
-export const CURVES: readonly CurveName[] = ["margin", "cadence", "av"];
+export const CURVES: readonly DriftCurve[] = ["margin", "cadence", "av"];

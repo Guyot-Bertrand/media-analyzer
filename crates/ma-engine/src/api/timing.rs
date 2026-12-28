@@ -7,9 +7,12 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{AnalysisWait, PassState, Severity, Verdict};
+use super::{AnalysisWait, JobKind, PassState, PictureKind, Severity, Verdict};
 
 pub use ma_store::MAX_CURVE_POINTS;
+
+/// Défauts listés au plus par [`TimingView::episodes`].
+pub const MAX_LISTED_EPISODES: usize = 2_000;
 
 /// Courbe d'une vidéo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
@@ -22,6 +25,26 @@ pub enum CurveName {
     Cadence,
     /// Écart audio/vidéo.
     Av,
+    /// Buffers du T-STD, dans l'ordre où les octets les traversent.
+    Tb,
+    Mb,
+    Eb,
+    /// CPB déclaré ; un flux peut en déclarer plusieurs : [`CpbTest`] dit lequel.
+    Cpb,
+    /// DPB, en images.
+    Dpb,
+    Vbv,
+    /// CPB estimé, faute de HRD déclaré : une information, jamais une faute.
+    CpbEstimated,
+}
+
+/// Un des CPB déclarés par le flux.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+pub struct CpbTest {
+    /// HRD « VCL » ; sinon « NAL ».
+    pub vcl: bool,
+    /// Rang du CPB dans le HRD (`SchedSelIdx`), à partir de 0.
+    pub index: u8,
 }
 
 /// Unité des valeurs d'une courbe.
@@ -32,6 +55,8 @@ pub enum CurveUnit {
     Ticks,
     /// Octets.
     Bytes,
+    /// Images.
+    Pictures,
 }
 
 /// Pourquoi une courbe manque, ou pourquoi une règle n'a pas jugé une image.
@@ -90,6 +115,62 @@ pub enum TimingReason {
     LowDelay,
     /// Sans objet : mode « trick », une image peut arriver après son DTS.
     TrickMode,
+    /// Trop de données en attente dans un buffer simulé : il est reparti vide.
+    Backlog,
+    /// Instant d'entrée dans le buffer (HRD ou `vbv_delay`) inconnu.
+    NoSchedule,
+    /// Avant la première SEI `buffering_period` : bord normal d'une capture.
+    BeforeBuffering,
+    /// De même, mais plus de 10 s après le début, ou sans date pour le dire.
+    BufferingLate,
+    /// Le délai de retrait du HRD n'avance pas, ou saute.
+    HrdDelay,
+    /// HRD par unité de décodage (HEVC) : seul celui par access unit est simulé.
+    DecodingUnit,
+    /// Taille d'origine de l'image inconnue (préfixes de longueur du MP4), et la réponse en dépend.
+    UnknownSize,
+    /// VBV, première ou dernière image du flux : bord normal.
+    StreamEdge,
+    /// VBV, début ou fin d'une séquence au milieu du flux, ou reprise après une perte.
+    SequenceEdge,
+    /// En-tête d'image, ou jeux de paramètres qu'il cite, absents ou illisibles.
+    Unreadable,
+    /// L'image dépend de références d'avant le début ou d'avant une perte.
+    UnknownRefs,
+    /// `vbv_delay` = 0xFFFF pour une partie seulement des images d'une séquence.
+    MixedDelays,
+    /// Faible délai : une image est retirée du VBV plus tard que prévu, et la suite n'est plus datée.
+    RemovalLate,
+    /// Limite du niveau nulle ou démesurée.
+    LevelLimit,
+    /// Débit ou taille de buffer déclarés nuls.
+    NothingDeclared,
+    /// Débit déclaré de plus de dix fois celui du niveau.
+    RateTooHigh,
+    /// Buffer déclaré plus grand que celui du niveau : la taille de MB n'est pas définie.
+    BufferTooLarge,
+    /// HEVC : `target_schedule_idx` au-delà des CPB déclarés.
+    UnknownSchedule,
+    /// HEVC : plusieurs CPB déclarés, et rien ne dit lequel le flux suit.
+    SeveralCpbs,
+    /// HRD sans horloge (`num_units_in_tick`, `time_scale`) : ses délais n'ont pas de durée.
+    NoClock,
+    /// Débit et horloge du HRD sans commune mesure raisonnable.
+    Extreme,
+    /// DPB déclaré de plus de 16 images.
+    DpbTooLarge,
+    /// Ni horodatage ni cadence déclarée : les images n'ont pas d'instant.
+    NoRate,
+    /// Profil hors des tableaux de limites.
+    UnknownProfile,
+    /// MPEG-1 : son buffer n'est pas simulé.
+    Mpeg1,
+    /// Peut-être une image fixe, admise 60 s dans les buffers, sans que la PMT le dise.
+    MaybeStill,
+    /// Aucun HRD déclaré : il n'y a pas de CPB à simuler.
+    NoHrd,
+    /// HRD déclaré, mais sans les SEI qui le pilotent.
+    NoSei,
     /// Raison que cette version du contrat ne nomme pas.
     Other,
 }
@@ -170,16 +251,47 @@ pub struct CurveInfo {
     pub id: CurveName,
     /// Des points existent.
     pub available: bool,
-    /// Pourquoi il n'y a aucun point ; absent tant que l'analyse n'est pas finie.
+    /// Pourquoi il n'y a aucun point ; absent tant que l'analyse de la courbe n'est pas finie.
     pub reason: Option<TimingReason>,
     /// Courbe estimée : les limites du flux ne sont pas déclarées.
     pub estimated: bool,
-    /// Plafond de la courbe ; `None` : elle n'en a pas.
+    /// Taille du buffer, plafond de la courbe ; `None` : elle n'en a pas, ou pas encore (analyse en cours).
     #[ts(type = "number | null")]
     pub max: Option<i64>,
     pub unit: CurveUnit,
     /// Référence des courbes `cadence` et `av`.
     pub cadence: Option<CadenceView>,
+    /// Le flux change de taille de buffer : la plus petite ; `max` est la plus grande. Le plafond n'est alors
+    /// pas une ligne droite, et la courbe seule ne dit pas où il est dépassé : les défauts le disent.
+    #[ts(optional = nullable, type = "number | null")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_least: Option<i64>,
+    /// CPB de la courbe `cpb`.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpb: Option<CpbTest>,
+    /// Hypothèses d'une courbe estimée.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assumptions: Option<Assumptions>,
+}
+
+/// Hypothèses du CPB estimé, au début du flux.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Assumptions {
+    /// Débit d'entrée, en bits par seconde.
+    #[ts(type = "number")]
+    pub rate: u64,
+    /// Taille du buffer, en bits.
+    #[ts(type = "number")]
+    pub size: u64,
+    /// Débit et taille déclarés par le flux ; sinon, valeurs par défaut de son niveau.
+    pub declared: bool,
+    /// Attente avant le premier retrait.
+    #[ts(type = "number")]
+    pub start_delay: i64,
+    /// Elles changent plus loin dans le flux.
+    pub varies: bool,
 }
 
 /// Images qu'une règle n'a pas jugées, pour une raison.
@@ -197,6 +309,7 @@ pub struct TimingUnjudged {
     pub edge: bool,
     /// La règle est sans objet pour ces images : ce n'est ni une lacune, ni « conforme ».
     pub exempt: bool,
+    /// 0 : nombre inconnu (contenu tout chiffré : aucune image n'y a été trouvée).
     #[ts(type = "number")]
     pub count: u64,
 }
@@ -227,6 +340,25 @@ pub struct EpisodeView {
     pub hint: String,
 }
 
+/// Tous les défauts d'une règle, listés ou non.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct EpisodeGroup {
+    /// Identifiant de la règle.
+    pub id: String,
+    pub severity: Severity,
+    #[ts(type = "number")]
+    pub episodes: u64,
+    /// Ceux que donne `TimingView::episodes`.
+    pub listed: u32,
+}
+
+/// Sous-familles jugées par une passe des buffers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct BuffersRulesView {
+    pub timing: bool,
+    pub buffer: bool,
+}
+
 /// Règles jugées par une analyse de timing : seuil et sous-familles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct TimingRulesView {
@@ -247,11 +379,12 @@ pub struct TimingView {
     pub duration: i64,
     pub breaks: Vec<BreakView>,
     pub curves: Vec<CurveInfo>,
-    /// 1 000 par règle au plus ; `episodes_total` les compte tous.
+    /// Défauts des deux analyses, dans l'ordre du temps : [`MAX_LISTED_EPISODES`] au plus, partagés entre les
+    /// règles, la pire valeur de chacune comprise ; `episodes_total` les compte tous, `groups` par règle.
     pub episodes: Vec<EpisodeView>,
     #[ts(type = "number")]
     pub episodes_total: u64,
-    /// Ensemble des règles : `error` ou `warning`, le pire défaut ; `ok`, tout ce qui se juge l'a été, sans
+    /// Ensemble des règles des analyses finies (`buffers` ne compte que si elle est `done`) : `error` ou `warning`, le pire défaut ; `ok`, tout ce qui se juge l'a été, sans
     /// défaut, aux bords normaux d'une capture près ; `pending`, analyse pas finie ; `not_applicable`, rien
     /// n'a été jugé, ou pas assez pour conclure : `unjudged` dit pourquoi.
     pub verdict: Verdict,
@@ -263,9 +396,25 @@ pub struct TimingView {
     #[ts(optional = nullable)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing_wait: Option<AnalysisWait>,
+    /// De même pour `buffers`. `remote_media` : elle relirait tout le média, donc jamais sans demande ;
+    /// `on_demand` : elle part à la première ouverture de l'onglet (`TimingViewRequest::opened`).
     #[ts(optional = nullable)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buffers_wait: Option<AnalysisWait>,
+    /// `buffers` = `waiting` : tâche dont elle attend la fin, de cette session ou d'une autre ; absent si elle
+    /// n'attend qu'un fil libre.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffers_behind: Option<JobKind>,
+    /// Sous-familles de la passe des buffers, si ce ne sont plus celles de `rules` : la relancer applique les
+    /// réglages du moment. Absent sinon.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffers_rules: Option<BuffersRulesView>,
+    /// Défauts par règle, les plus graves puis les plus nombreux d'abord ; absent sans défaut.
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups: Option<Vec<EpisodeGroup>>,
     pub unjudged: Vec<TimingUnjudged>,
     /// Instant du premier point d'accès, s'il vient après plus de 10 s de flux ; `unjudged` compte alors les
     /// images d'avant (`access_late`).
@@ -298,6 +447,10 @@ pub struct SeriesQuery {
     /// Points qui portent des valeurs, au plus, par courbe : de 1 à `MAX_CURVE_POINTS`. Les points nuls des
     /// interruptions s'y ajoutent, un au plus après chacun : jusqu'à deux fois plus en tout.
     pub points: u32,
+    /// CPB de la courbe `cpb` ; absent : le premier de [`TimingView::curves`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub cpb: Option<CpbTest>,
 }
 
 /// Point d'une série : valeurs extrêmes entre `t` et le point suivant.
@@ -342,7 +495,7 @@ pub struct SeriesStats {
     pub min: i64,
     #[ts(type = "number")]
     pub max: i64,
-    /// `None` : `no_slope` dit pourquoi.
+    /// `None` : `no_slope` dit pourquoi, sauf pour un buffer, qui n'a jamais de pente.
     pub slope_ms_per_hour: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -363,6 +516,25 @@ pub struct Series {
     pub points: Vec<SeriesPoint>,
     /// `None` : aucun point.
     pub stats: Option<SeriesStats>,
+    /// CPB de la courbe `cpb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub cpb: Option<CpbTest>,
+    /// Fenêtre d'une seconde au plus : points exacts de la simulation, à relier par des droites. Un retrait en
+    /// donne deux au même instant : avant, puis après. Un point peut dépasser de chaque côté de la fenêtre.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub exact: bool,
+}
+
+/// Image décodée dans la fenêtre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct PictureMark {
+    /// Son instant de décodage sur l'axe.
+    #[ts(type = "number")]
+    pub t: i64,
+    pub decode_idx: u32,
+    pub kind: PictureKind,
 }
 
 /// Réponse de `Engine::timing_series`.
@@ -374,9 +546,14 @@ pub struct TimingSeries {
     pub to: i64,
     /// Dans l'ordre demandé.
     pub series: Vec<Series>,
-    /// Analyse pas finie : les courbes sont complètes jusqu'à cet instant. `None` : elles le sont toutes.
+    /// Une des analyses n'est pas finie : les courbes sont complètes jusqu'à cet instant. `None` : elles le
+    /// sont toutes.
     #[ts(type = "number | null")]
     pub complete_to: Option<i64>,
+    /// Images de la fenêtre, avec les points exacts d'un buffer ([`Series::exact`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub pictures: Option<Vec<PictureMark>>,
 }
 
 /// Horodatages d'une image (`Engine::timing_picture`), dans un même repère : arrivées et marge se comparent
@@ -410,7 +587,8 @@ pub struct PictureTiming {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub at: Option<i64>,
-    /// Temps passé dans EB, d'après l'analyse des buffers ; `None` : pas calculé.
+    /// Temps passé dans EB, de l'entrée de son premier octet à son retrait, d'après la passe des buffers ;
+    /// `None` : pas demandé (`TimingPictureRequest::eb_delay`), passe pas finie, ou pas d'EB.
     #[ts(type = "number | null")]
     pub eb_delay: Option<i64>,
 }

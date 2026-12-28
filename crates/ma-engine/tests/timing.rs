@@ -9,12 +9,12 @@ use common::{TestEngine, WAIT, engine_with_hooks, wait_index, wait_job, wait_sta
 use ma_bits::{BitWriter, escape};
 use ma_core::{Codec, StampFlags};
 use ma_engine::api::{
-    AnalysisKind, AnalysisStatus, AnalysisWait, ApiError, BreakCauseName, CadenceSourceName,
-    CurveName, DecodeModeName, FamilyName, FrameIndex, JobId, JobInfo, JobKind, JobResult,
-    JobState, LaunchPolicy, MAX_CURVE_POINTS, MAX_PAGE, NoSlope, NotReadyReason, PassState,
-    PictureTiming, Reply, ReportFilter, ReportFrom, ReportRow, RequestField, SeriesQuery,
-    SessionId, SessionState, Severity, TimingJob, TimingReason, TimingSeries, TimingSettings,
-    TimingUnjudged, TimingView, Verdict,
+    AnalysisKind, AnalysisStatus, AnalysisWait, ApiError, BreakCauseName, BuffersLaunch,
+    BuffersRulesView, CadenceSourceName, CurveName, CurveUnit, DecodeModeName, FamilyName,
+    FrameIndex, JobId, JobInfo, JobKind, JobResult, JobState, LaunchPolicy, MAX_CURVE_POINTS,
+    MAX_PAGE, NoSlope, NotReadyReason, PassState, PictureTiming, Reply, ReportFilter, ReportFrom,
+    ReportRow, RequestField, SeriesQuery, SessionId, SessionState, Severity, TimingJob,
+    TimingReason, TimingSeries, TimingSettings, TimingUnjudged, TimingView, Verdict,
 };
 use ma_engine::{Engine, TestHooks};
 use ma_testkit::corpus_file;
@@ -239,7 +239,7 @@ fn value<T>(
 }
 
 fn view(t: &Engine, s: SessionId, video: u32) -> TimingView {
-    let r = t.timing_view(s, video).expect("vue");
+    let r = t.timing_view(s, video, false).expect("vue");
     value(t, s, r, JobResult::into_timing_view).expect("vue")
 }
 
@@ -271,11 +271,12 @@ fn query(curves: &[CurveName], from: i64, to: i64, points: u32) -> SeriesQuery {
         from,
         to,
         points,
+        cpb: None,
     }
 }
 
 fn picture_of(t: &Engine, s: SessionId, idx: u32) -> Result<PictureTiming, ApiError> {
-    let r = t.timing_picture(s, VIDEO, idx)?;
+    let r = t.timing_picture(s, VIDEO, idx, false)?;
     value(t, s, r, JobResult::into_timing_picture)
 }
 
@@ -293,8 +294,12 @@ fn said(t: &Engine, s: SessionId) -> Vec<String> {
 }
 
 fn jobs(t: &Engine, s: SessionId) -> Vec<JobInfo> {
+    jobs_of(t, s, JobKind::Timing)
+}
+
+fn jobs_of(t: &Engine, s: SessionId, kind: JobKind) -> Vec<JobInfo> {
     let all = t.jobs(s).expect("tâches").value.jobs.into_iter();
-    all.filter(|j| j.kind == JobKind::Timing).collect()
+    all.filter(|j| j.kind == kind).collect()
 }
 
 /// Première analyse lancée, juste après l'index complet.
@@ -364,11 +369,6 @@ fn timing_runs_after_index() {
     assert_eq!(cadence.source, CadenceSourceName::Declared);
     assert!(!cadence.varies);
     assert_eq!(jobs(&t, s).len(), 1, "la vue ne relance rien");
-
-    let buffers = status(&t, s, AnalysisKind::Buffers);
-    assert_eq!((buffers.available, buffers.current), (false, None));
-    let kinds = vec![AnalysisKind::Buffers];
-    assert!(t.start_analysis(s, kinds).is_err());
 }
 
 /// À la demande : rien ne part avant que l'onglet demande sa vue.
@@ -453,10 +453,10 @@ fn view_says_wait_reason() {
     assert_eq!(v.timing_wait, Some(AnalysisWait::IndexIncomplete));
     assert_eq!(v.verdict, Verdict::Pending);
     assert_eq!(v.episodes, []);
-    let unknown = t.timing_view(s, 0x1ABC).map(|_| ());
+    let unknown = t.timing_view(s, 0x1ABC, false).map(|_| ());
     assert_eq!(unknown, Err(ApiError::UnknownVideo { video: 0x1ABC }));
     // « Pas encore » serait faux : rien ne viendra.
-    let asked = t.timing_picture(s, video, 0);
+    let asked = t.timing_picture(s, video, 0, false);
     let said = asked.and_then(|r| value(&t, s, r, JobResult::into_timing_picture));
     let reason = NotReadyReason::IndexIncomplete;
     assert_eq!(said, Err(ApiError::NotReady { reason }));
@@ -1072,7 +1072,7 @@ fn nothing_judged_is_never_green() {
             .iter()
             .all(|c| !c.available && c.reason == no_stamps)
     );
-    let p = t.timing_picture(s, video, 0).expect("image");
+    let p = t.timing_picture(s, video, 0, false).expect("image");
     let p = value(&t, s, p, JobResult::into_timing_picture).expect("image");
     assert_eq!((p.dts, p.pts, p.margin), (None, None, None));
     assert_eq!(p.margin_reason, no_stamps);
@@ -1140,4 +1140,464 @@ fn remote_mp4_timing_runs_without_reading() {
     assert_eq!(margin.reason, Some(TimingReason::NoArrival));
     assert!(curve(&v, CurveName::Cadence).available, "{:?}", v.curves);
     assert_eq!(content(&server, read), Vec::<String>::new());
+}
+
+// ------------------------------------------------------------------ passe des buffers
+
+/// Vue lue par l'onglet ouvert.
+fn opened(t: &Engine, s: SessionId, video: u32) -> TimingView {
+    let r = t.timing_view(s, video, true).expect("vue");
+    value(t, s, r, JobResult::into_timing_view).expect("vue")
+}
+
+/// Relit la vue, sans ouvrir l'onglet, jusqu'à `ready`.
+fn until(t: &Engine, s: SessionId, video: u32, ready: impl Fn(&TimingView) -> bool) -> TimingView {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let v = view(t, s, video);
+        if ready(&v) {
+            return v;
+        }
+        assert!(Instant::now() < deadline, "{:?}", v.buffers);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Vue des deux analyses finies, onglet ouvert.
+fn checked(t: &Engine, s: SessionId, video: u32) -> TimingView {
+    opened(t, s, video);
+    until(t, s, video, |v| {
+        let failed = matches!(v.buffers, PassState::Failed { .. });
+        assert!(!failed, "{:?}", v.buffers);
+        v.timing == PassState::Done && v.buffers == PassState::Done
+    })
+}
+
+fn passes(t: &Engine, s: SessionId) -> Vec<JobInfo> {
+    jobs_of(t, s, JobKind::Buffers)
+}
+
+fn cancelled(v: &TimingView) -> bool {
+    matches!(v.buffers, PassState::Cancelled { .. })
+}
+
+fn start_buffers(t: &Engine, s: SessionId) -> JobId {
+    let kinds = vec![AnalysisKind::Buffers];
+    t.start_analysis(s, kinds).expect("lancement").value.jobs[0]
+}
+
+/// Réglage par défaut : ni l'ouverture du fichier, ni la lecture de la vue par la LED ne lancent la passe ;
+/// l'onglet ouvert, si.
+#[covers("BUF.PASS.01")]
+#[test]
+fn not_started_until_view_opened() {
+    use CurveName::{Av, Cadence, Cpb, Dpb, Eb, Margin, Mb, Tb};
+    let t = engine(|_| {});
+    let (s, video) = open(&t, &drifting());
+    let v = done(&t, s, video);
+    assert_eq!(v.buffers, PassState::Off);
+    assert_eq!(v.buffers_wait, Some(AnalysisWait::OnDemand));
+    assert!(v.curves.iter().all(|c| c.id != CurveName::Eb));
+    assert_eq!(passes(&t, s), []);
+    let state = status(&t, s, AnalysisKind::Buffers);
+    let wait = Some(AnalysisWait::OnDemand);
+    assert_eq!(
+        (state.available, state.auto, state.wait),
+        (true, Some(false), wait)
+    );
+
+    let v = checked(&t, s, video);
+    assert_eq!((v.buffers_wait, v.buffers_behind), (None, None));
+    let ids: Vec<_> = v.curves.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [Margin, Cadence, Av, Tb, Mb, Eb, Cpb, Dpb]);
+    for (id, unit) in [
+        (Tb, CurveUnit::Bytes),
+        (Eb, CurveUnit::Bytes),
+        (Dpb, CurveUnit::Pictures),
+    ] {
+        let c = curve(&v, id);
+        assert!(c.available && !c.estimated && c.max > Some(0), "{c:?}");
+        assert_eq!((c.unit, c.max_least, c.cadence), (unit, None, None));
+    }
+    assert_eq!(curve(&v, Tb).max, Some(512));
+    let cpb = curve(&v, Cpb);
+    assert_eq!(
+        (cpb.available, cpb.reason),
+        (false, Some(TimingReason::NoHrd))
+    );
+    let state = t.analyses(s).expect("analyses").value;
+    let job = passes(&t, s)[0].job;
+    assert_eq!(state.buffers, Some(vec![TimingJob { video, job }]));
+}
+
+/// Réglage « après l'indexation » : elle part seule, derrière le contrôle vidéo ; à la demande, elle attend
+/// l'onglet.
+#[covers("BUF.PASS.01")]
+#[test]
+fn after_index_setting() {
+    let t = engine(|c| c.buffers = BuffersLaunch::AfterIndex);
+    let (s, video) = open(&t, &drifting());
+    let v = until(&t, s, video, |v| v.buffers == PassState::Done);
+    assert!(curve(&v, CurveName::Eb).available);
+    let syntax = jobs_of(&t, s, JobKind::SyntaxCheck)[0].job;
+    assert!(passes(&t, s)[0].job > syntax);
+    let a = status(&t, s, AnalysisKind::Buffers);
+    assert_eq!((a.auto, a.wait), (Some(true), None));
+
+    let t = on_demand();
+    configure(&t, |c| c.buffers = BuffersLaunch::AfterIndex);
+    let (s, video) = open(&t, &drifting());
+    let v = done(&t, s, video);
+    assert_eq!(v.buffers_wait, Some(AnalysisWait::OnDemand));
+    assert_eq!(passes(&t, s), []);
+    checked(&t, s, video);
+}
+
+/// Onglet ouvert pendant l'indexation : elle attend, et le dit, puis part après elle.
+#[covers("BUF.PASS.01")]
+#[test]
+fn opened_while_indexing_waits_for_the_index() {
+    let t = engine_with_hooks(slow_index());
+    let s = t.open(&corpus_file("ts_ref"), None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let video = t.session().file.expect("fichier").video.expect("vidéo");
+    let v = opened(&t, s, video);
+    assert_eq!(v.buffers, PassState::Waiting);
+    assert_eq!(v.buffers_behind, Some(JobKind::Index));
+    wait_index(&t, &t.rx);
+    until(&t, s, video, |v| v.buffers == PassState::Done);
+}
+
+#[covers("BUF.PASS.01")]
+#[test]
+fn reopen_does_not_rerun() {
+    let t = engine(|_| {});
+    let (s, video) = open(&t, &drifting());
+    let first = checked(&t, s, video);
+    let again = opened(&t, s, video);
+    assert_eq!(first, again);
+    assert_eq!(passes(&t, s).len(), 1);
+}
+
+/// Une autre vidéo choisie : la passe de la première s'arrête, sa courbe reste ; elle repart quand l'onglet y
+/// revient.
+#[covers("BUF.PASS.01")]
+#[test]
+fn switch_video_mid_pass() {
+    let gate = Arc::new(Gate::default());
+    let hold = Arc::clone(&gate);
+    let t = engine_with_hooks(TestHooks {
+        decode_mode: Some(Arc::new(|| DecodeModeName::Software)),
+        buffers_step: Some(Arc::new(move || hold.wait())),
+        ..TestHooks::default()
+    });
+    let (s, first) = open_path(&t, &corpus_file("ts_two_videos"));
+    done(&t, s, first);
+    opened(&t, s, first);
+    gate.step();
+    until(&t, s, first, |v| {
+        matches!(v.buffers, PassState::Running { .. })
+    });
+    let videos = t.session().file.expect("fichier").videos;
+    let second = videos.iter().find(|v| v.video != first).expect("2e").video;
+    t.select_video(s, second).expect("choix");
+    gate.allow(u64::MAX);
+    until(&t, s, first, cancelled);
+    assert_eq!(view(&t, s, second).buffers, PassState::Off);
+    // Une vidéo qui n'est plus choisie ne relance rien.
+    assert!(cancelled(&opened(&t, s, first)));
+    let two = checked(&t, s, second);
+    assert_eq!((two.video, two.buffers), (second, PassState::Done));
+    t.select_video(s, first).expect("choix");
+    assert!(cancelled(&view(&t, s, first)));
+    checked(&t, s, first);
+    assert_eq!(view(&t, s, second).buffers, PassState::Done);
+    assert_eq!(passes(&t, s).len(), 3);
+}
+
+/// Annulée en route, en moins de 500 ms : ce qui est fait reste, marqué partiel, sans verdict de buffer ; elle ne
+/// repart que sur demande, et va alors au bout.
+#[covers("BUF.PASS.01")]
+#[test]
+fn partial_series_has_complete_to() {
+    let t = engine(|_| {});
+    let (s, video) = open(&t, &mux(plain(30_000, at_25)).build().0);
+    done(&t, s, video);
+    opened(&t, s, video);
+    let going = until(&t, s, video, |v| {
+        assert_ne!(v.buffers, PassState::Done, "trop rapide");
+        v.curves.iter().any(|c| c.id == CurveName::Eb)
+    });
+    assert!(matches!(going.buffers, PassState::Running { .. }));
+    let eb = curve(&going, CurveName::Eb);
+    assert_eq!((eb.available, eb.max, eb.reason), (true, None, None));
+    let all = |id| ask(&t, s, query(&[id], 0, i64::MAX, 100)).expect("séries");
+    let part = all(CurveName::Eb);
+    assert!(part.complete_to > Some(0) && part.complete_to < Some(going.duration));
+    assert!(part.series[0].stats.is_some());
+    // Celles de l'autre analyse sont complètes.
+    assert_eq!(all(CurveName::Margin).complete_to, None);
+
+    let t0 = Instant::now();
+    let job = passes(&t, s)[0].job;
+    t.cancel_job(s, job).expect("annulation");
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Cancelled);
+    assert!(
+        t0.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        t0.elapsed()
+    );
+    let v = opened(&t, s, video);
+    assert!(cancelled(&v), "{:?}", v.buffers);
+    assert!(curve(&v, CurveName::Eb).max > Some(0));
+    assert!(
+        v.episodes
+            .iter()
+            .all(|e| !e.id.starts_with("buf-") || e.id == "buf-late")
+    );
+    let kept = all(CurveName::Eb);
+    let end = kept.complete_to.expect("partielle");
+    assert!(
+        end >= part.complete_to.unwrap() && end < v.duration,
+        "{end}"
+    );
+    assert!(kept.series[0].points.last().expect("point").t < end);
+}
+
+#[covers("BUF.PASS.01")]
+#[test]
+fn restart_after_cancel() {
+    let gate = Arc::new(Gate::default());
+    let hold = Arc::clone(&gate);
+    let t = engine_with_hooks(TestHooks {
+        decode_mode: Some(Arc::new(|| DecodeModeName::Software)),
+        buffers_step: Some(Arc::new(move || hold.wait())),
+        ..TestHooks::default()
+    });
+    let (s, video) = open(&t, &drifting());
+    done(&t, s, video);
+    opened(&t, s, video);
+    gate.step();
+    t.cancel_job(s, passes(&t, s)[0].job).expect("annulation");
+    gate.allow(u64::MAX);
+    until(&t, s, video, cancelled);
+    assert!(cancelled(&opened(&t, s, video)), "relancée sans demande");
+    assert_eq!(passes(&t, s).len(), 1);
+    finished(&t, start_buffers(&t, s));
+    assert_eq!(view(&t, s, video).buffers, PassState::Done);
+}
+
+/// Rien n'est déclaré : la courbe est estimée, avec ses hypothèses ; un flux élémentaire a l'axe des buffers.
+#[covers("BUF.EST.01")]
+#[test]
+fn estimated_flag_and_assumptions() {
+    let t = engine(|_| {});
+    let (s, video) = open_path(&t, &corpus_file("es_h264"));
+    let v = checked(&t, s, video);
+    let c = curve(&v, CurveName::CpbEstimated);
+    assert!(c.available && c.estimated);
+    assert_eq!((c.max, c.unit), (Some(21_000_000 / 8), CurveUnit::Bytes));
+    let given = c.assumptions.expect("hypothèses");
+    assert_eq!(
+        (given.size, given.declared, given.varies),
+        (21_000_000, false, false)
+    );
+    assert!(given.rate > 0 && given.start_delay > 0);
+    assert!(
+        v.curves
+            .iter()
+            .all(|c| c.estimated == c.assumptions.is_some())
+    );
+    assert_eq!(
+        curve(&v, CurveName::Eb).reason,
+        Some(TimingReason::NoArrival)
+    );
+    assert!(v.duration > 0);
+}
+
+/// MP4 distant : ni l'onglet ni le réglage ne la lancent ; une demande, si.
+#[covers("BUF.PASS.01")]
+#[test]
+fn remote_mp4_waits_for_request() {
+    let path = corpus_file("conf_level");
+    let server = TestServer::start(path.parent().unwrap().to_owned());
+    let t = engine(|c| c.buffers = BuffersLaunch::AfterIndex);
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let url = server.url(&format!("/{name}"));
+    let s = t.open_url(url.as_str()).expect("ouverture");
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    wait_index(&t, &t.rx);
+    let video = t.session().file.expect("fichier").video.expect("vidéo");
+    done(&t, s, video);
+    let v = opened(&t, s, video);
+    assert_eq!(v.buffers, PassState::Off);
+    assert_eq!(v.buffers_wait, Some(AnalysisWait::RemoteMedia));
+    assert_eq!(passes(&t, s), []);
+    let a = status(&t, s, AnalysisKind::Buffers);
+    assert_eq!(a.wait, Some(AnalysisWait::RemoteMedia));
+
+    finished(&t, start_buffers(&t, s));
+    let v = view(&t, s, video);
+    assert_eq!((v.buffers, v.buffers_wait), (PassState::Done, None));
+    // Sous-famille coupée : rien n'est relu sans demande, et la vue dit que les règles ne sont plus les mêmes.
+    configure(&t, |c| c.buffer = false);
+    let v = done(&t, s, video);
+    assert_eq!(passes(&t, s).len(), 1);
+    let kept = BuffersRulesView {
+        timing: true,
+        buffer: true,
+    };
+    assert_eq!((v.rules.buffer, v.buffers_rules), (false, Some(kept)));
+    assert_ne!(v.verdict, Verdict::Ok);
+}
+
+/// Une seule passe de fichier à la fois : elle dit laquelle elle attend, même demandée par l'utilisateur.
+#[covers("BUF.PASS.01")]
+#[test]
+fn waits_for_slot_and_says_so() {
+    let gate = Arc::new(Gate::default());
+    let hold = Arc::clone(&gate);
+    let t = engine_with_hooks(TestHooks {
+        decode_mode: Some(Arc::new(|| DecodeModeName::Software)),
+        // L'analyse de timing, tenue, garde le créneau des passes.
+        serial_analyses: true,
+        timing_step: Some(Arc::new(move || hold.wait())),
+        ..TestHooks::default()
+    });
+    let (s, video) = open(&t, &drifting());
+    let deadline = Instant::now() + WAIT;
+    while !jobs(&t, s).iter().any(|j| j.state == JobState::Running) {
+        assert!(Instant::now() < deadline, "timing pas parti");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let job = start_buffers(&t, s);
+    // Le temps que la tâche d'indexation rende la main.
+    let v = until(&t, s, video, |v| v.buffers_behind == Some(JobKind::Timing));
+    assert_eq!(v.buffers, PassState::Waiting);
+    gate.allow(u64::MAX);
+    finished(&t, job);
+    let v = view(&t, s, video);
+    assert_eq!((v.buffers, v.buffers_behind), (PassState::Done, None));
+}
+
+/// Flux élémentaire sans cadence déclarée : ses images n'ont pas d'instant, donc rien n'est vert.
+#[covers("BUF.EST.01")]
+#[test]
+fn not_green_with_unjudged() {
+    let mut w = BitWriter::new();
+    w.u(24, 0x4D_00_28);
+    for v in [0, 0, 0, 2, 1] {
+        w.ue(v);
+    }
+    w.u(1, 0);
+    w.ue(7);
+    w.ue(7);
+    // Sans VUI.
+    w.u(4, 0b1100);
+    let bare = nal(0x67, w);
+    let full = sets(false);
+    let pps = full
+        .windows(5)
+        .position(|w| w == [0, 0, 0, 1, 0x68])
+        .unwrap();
+    let mut es = Vec::new();
+    for i in 0..200 {
+        let au = picture(i % 100);
+        match au.windows(5).position(|w| w == [0, 0, 0, 1, 0x67]) {
+            Some(at) => {
+                es.extend(&au[..at]);
+                es.extend(&bare);
+                es.extend(&au[at + pps..]);
+            }
+            None => es.extend(au),
+        }
+    }
+    let t = engine(|_| {});
+    let path = t.files.path().join("t.h264");
+    std::fs::write(&path, es).expect("fichier");
+    let (s, video) = open_path(&t, &path);
+    let v = checked(&t, s, video);
+    assert_eq!(v.verdict, Verdict::NotApplicable, "{:?}", v.unjudged);
+    let estimated = curve(&v, CurveName::CpbEstimated);
+    assert_eq!(
+        (estimated.available, estimated.reason),
+        (false, Some(TimingReason::NoRate))
+    );
+    let left = v
+        .unjudged
+        .iter()
+        .find(|u| u.rule == "buf-estimated-underflow");
+    assert_eq!(left.expect("dit").why, TimingReason::NoRate);
+}
+
+/// Fenêtre d'une seconde au plus : points exacts, images et leur type ; plus large : tranches. Une image a le
+/// temps qu'elle passe dans EB.
+#[covers("BUF.CURVE.01")]
+#[test]
+fn short_window_is_exact() {
+    const SECOND: i64 = 1_000 * MS;
+    let t = engine(|_| {});
+    let (s, video) = open(&t, &mux(plain(500, at_25)).build().0);
+    let v = checked(&t, s, video);
+    let eb =
+        |from, to, points| ask(&t, s, query(&[CurveName::Eb], from, to, points)).expect("séries");
+    let near = eb(5 * SECOND, 5 * SECOND + SECOND / 2, 4_000);
+    assert_eq!(near.complete_to, None);
+    let one = &near.series[0];
+    assert!(one.exact);
+    // Chaque retrait : deux points au même instant, à celui de son image.
+    let pictures = near.pictures.as_deref().expect("images");
+    assert!((12..=13).contains(&pictures.len()), "{}", pictures.len());
+    for p in pictures {
+        let at: Vec<_> = one.points.iter().filter(|x| x.t == p.t).collect();
+        assert!(at.len() >= 2 && at[0].min > at[at.len() - 1].min, "{at:?}");
+        assert_eq!(at[0].idx, Some(p.decode_idx));
+    }
+    let few = eb(5 * SECOND, 5 * SECOND + SECOND / 2, 10);
+    assert!(!few.series[0].exact && few.series[0].points.len() <= 10);
+    let top = |s: &TimingSeries| s.series[0].points.iter().filter_map(|p| p.max).max();
+    assert_eq!(top(&few), top(&near));
+    let wide = eb(0, v.duration, 1_000);
+    assert!(!wide.series[0].exact && wide.pictures.is_none());
+    let stats = wide.series[0].stats.expect("chiffres");
+    assert_eq!((stats.slope_ms_per_hour, stats.no_slope), (None, None));
+
+    let idx = pictures[3].decode_idx;
+    let ask = |with| {
+        let r = t.timing_picture(s, video, idx, with).expect("image");
+        value(&t, s, r, JobResult::into_timing_picture).expect("image")
+    };
+    assert_eq!(ask(false).eb_delay, None);
+    let p = ask(true);
+    assert_eq!(p.at, Some(pictures[3].t));
+    let delay = p.eb_delay.expect("temps dans EB");
+    // Au plus depuis son arrivée, au moins sa marge après son dernier octet.
+    let since = p.dts.unwrap() - p.arrival_first.unwrap();
+    assert!(delay > 0 && delay <= since, "{delay} {since}");
+    assert!(
+        delay + 10 * MS > p.margin.unwrap(),
+        "{delay} {:?}",
+        p.margin
+    );
+}
+
+/// Sous-famille coupée puis rétablie : la passe est refaite, sans message la première fois.
+#[covers("BUF.PASS.01")]
+#[test]
+fn families_apply_to_buffers() {
+    let t = engine(|c| c.buffer = false);
+    let (s, video) = open(&t, &drifting());
+    let v = checked(&t, s, video);
+    assert!(curve(&v, CurveName::Eb).available);
+    assert!(!said(&t, s).iter().any(|id| id.starts_with("buf-")));
+    configure(&t, |c| c.buffer = true);
+    let v = until(&t, s, video, |v| {
+        v.rules.buffer && v.timing == PassState::Done && v.buffers == PassState::Done
+    });
+    assert_eq!((v.buffers_rules, passes(&t, s).len()), (None, 2));
+    assert!(said(&t, s).contains(&"buf-no-hrd".to_owned()));
+    let hinted = report(&t, s)
+        .into_iter()
+        .find(|r| r.description.id == "buf-no-hrd");
+    assert_eq!(hinted.unwrap().hint.as_deref(), Some("buf-no-hrd-hint"));
 }

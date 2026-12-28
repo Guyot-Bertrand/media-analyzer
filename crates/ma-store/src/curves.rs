@@ -341,12 +341,40 @@ pub struct CurveStats {
     pub partial: bool,
 }
 
+/// Taille du buffer d'une courbe, dans l'unité de ses valeurs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CurveLimit {
+    /// Plus petite et plus grande tailles : elles diffèrent si le flux en change.
+    pub least: i64,
+    pub most: i64,
+    /// Buffer estimé.
+    pub assumed: Option<CurveAssumptions>,
+}
+
+/// Hypothèses d'un buffer estimé, au début du flux.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CurveAssumptions {
+    /// Débit d'entrée, en bits par seconde, et taille, en bits.
+    pub rate: u64,
+    pub size: u64,
+    /// Tirés du flux ; sinon, valeurs par défaut du niveau.
+    pub declared: bool,
+    /// Attente avant le premier retrait, en ticks de 27 MHz.
+    pub start_delay: i64,
+    /// Elles changent plus loin.
+    pub varies: bool,
+}
+
 /// Ce qu'une analyse dit d'une courbe.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CurveInfoRow {
     pub curve: CurveId,
     /// `Err` : code de la raison de son absence.
     pub stats: Result<CurveStats, String>,
+    /// `None` : pas de buffer.
+    pub limit: Option<CurveLimit>,
+    /// Épisodes d'un test de CPB, dont plusieurs partagent les mêmes règles ; 0 ailleurs.
+    pub faults: u64,
 }
 
 /// Références d'une analyse de timing.
@@ -510,6 +538,40 @@ fn insert_checkpoints(tx: &Transaction<'_>, run: RunId, b: &CurveBatch) -> rusql
     Ok(points)
 }
 
+fn insert_infos(tx: &Transaction<'_>, run: RunId, b: &CurveBatch) -> rusqlite::Result<()> {
+    let track = b.track;
+    let mut st = tx.prepare_cached(
+        "INSERT OR REPLACE INTO curve_info(run, track, curve, reason, min, max, slope, max_step,
+             partial, least, most, rate, size, declared, start_delay, varies,
+             faults)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+    )?;
+    for r in &b.infos {
+        let s = r.stats.as_ref().ok();
+        let assumed = r.limit.and_then(|l| l.assumed);
+        st.execute(params![
+            run,
+            track,
+            r.curve.code(),
+            r.stats.as_ref().err(),
+            s.map(|s| s.min),
+            s.map(|s| s.max),
+            s.and_then(|s| s.slope_ms_per_hour),
+            s.map(|s| s.max_step),
+            s.is_some_and(|s| s.partial),
+            r.limit.map(|l| l.least),
+            r.limit.map(|l| l.most),
+            assumed.map(|a| a.rate.cast_signed()),
+            assumed.map(|a| a.size.cast_signed()),
+            assumed.map(|a| a.declared),
+            assumed.map(|a| a.start_delay),
+            assumed.map(|a| a.varies),
+            r.faults,
+        ])?;
+    }
+    Ok(())
+}
+
 /// Écrit un lot (fil écrivain) ; rend le nombre de lignes. Une ligne de même clé est remplacée.
 pub(crate) fn insert(tx: &Transaction<'_>, run: RunId, b: &CurveBatch) -> rusqlite::Result<u64> {
     let track = b.track;
@@ -546,25 +608,7 @@ pub(crate) fn insert(tx: &Transaction<'_>, run: RunId, b: &CurveBatch) -> rusqli
             r.cadence.as_ref().map(|c| &c.2)
         ])?;
     }
-    let mut st = tx.prepare_cached(
-        "INSERT OR REPLACE INTO curve_info(run, track, curve, reason, min, max, slope, max_step,
-             partial)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-    )?;
-    for r in &b.infos {
-        let s = r.stats.as_ref().ok();
-        st.execute(params![
-            run,
-            track,
-            r.curve.code(),
-            r.stats.as_ref().err(),
-            s.map(|s| s.min),
-            s.map(|s| s.max),
-            s.and_then(|s| s.slope_ms_per_hour),
-            s.map(|s| s.max_step),
-            s.is_some_and(|s| s.partial),
-        ])?;
-    }
+    insert_infos(tx, run, b)?;
     if let Some(t) = &b.timing {
         let (num, den, source) = t.cadence.as_ref().map_or((None, None, None), |c| {
             // Le moteur ne donne que des cadences réduites, bien en deçà de la borne.
@@ -741,7 +785,8 @@ fn slices(
 
 pub(crate) fn infos(c: &Connection, run: RunId, track: u32) -> rusqlite::Result<Vec<CurveInfoRow>> {
     c.prepare_cached(
-        "SELECT curve, reason, min, max, slope, max_step, partial FROM curve_info
+        "SELECT curve, reason, min, max, slope, max_step, partial, least, most, rate, size, declared,
+             start_delay, varies, faults FROM curve_info
          WHERE run = ?1 AND track = ?2 ORDER BY curve",
     )?
     .query_map([run, track], |r| {
@@ -759,9 +804,49 @@ pub(crate) fn infos(c: &Connection, run: RunId, track: u32) -> rusqlite::Result<
                     partial: r.get(6)?,
                 }),
             },
+            limit: limit_at(r)?,
+            faults: r.get(14)?,
         })
     })?
     .collect()
+}
+
+fn limit_at(r: &Row<'_>) -> rusqlite::Result<Option<CurveLimit>> {
+    let (Some(least), Some(most)) = (r.get(7)?, r.get(8)?) else {
+        return Ok(None);
+    };
+    let assumed = match r.get::<_, Option<i64>>(9)? {
+        None => None,
+        Some(rate) => Some(CurveAssumptions {
+            rate: rate.cast_unsigned(),
+            size: r.get::<_, i64>(10)?.cast_unsigned(),
+            declared: r.get(11)?,
+            start_delay: r.get(12)?,
+            varies: r.get(13)?,
+        }),
+    };
+    Ok(Some(CurveLimit {
+        least,
+        most,
+        assumed,
+    }))
+}
+
+/// Voir [`crate::Store::curve_ids`].
+pub(crate) fn ids(c: &Connection, run: RunId, track: u32) -> rusqlite::Result<Vec<CurveId>> {
+    let mut st = c.prepare_cached(
+        "SELECT MIN(curve) FROM curves WHERE run = ?1 AND track = ?2 AND curve > ?3",
+    )?;
+    let mut out = Vec::new();
+    let mut after = -1;
+    // Une recherche par courbe, jamais un parcours de leurs blocs.
+    while let Some(code) =
+        st.query_row(params![run, track, after], |r| r.get::<_, Option<i64>>(0))?
+    {
+        out.extend(CurveId::of(code));
+        after = code;
+    }
+    Ok(out)
 }
 
 pub(crate) fn segments(

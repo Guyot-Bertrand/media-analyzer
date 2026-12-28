@@ -73,7 +73,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta` (publique : vérifiée par les tests des lecteurs).
-pub const SCHEMA_VERSION: &str = "31";
+pub const SCHEMA_VERSION: &str = "32";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 /// `synchronous=OFF` est posé avant le passage en WAL : sinon ce passage (journal de retour
@@ -160,7 +160,9 @@ const CURVES_SCHEMA: &str = "
          CREATE TABLE curve_info(
              run INTEGER NOT NULL, track INTEGER NOT NULL, curve INTEGER NOT NULL,
              reason TEXT, min INTEGER, max INTEGER, slope REAL, max_step INTEGER,
-             partial INTEGER NOT NULL,
+             partial INTEGER NOT NULL, least INTEGER, most INTEGER, rate INTEGER, size INTEGER,
+             declared INTEGER, start_delay INTEGER, varies INTEGER,
+             faults INTEGER NOT NULL,
              PRIMARY KEY(run, track, curve)) WITHOUT ROWID;
          CREATE TABLE curve_segments(
              run INTEGER NOT NULL, track INTEGER NOT NULL, seg INTEGER NOT NULL,

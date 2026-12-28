@@ -153,10 +153,11 @@ pub use syntax::{
     UnitView,
 };
 pub use timing::{
-    AudioChoice, BreakCauseName, BreakView, CadenceSourceName, CadenceView, CurveInfo, CurveName,
-    CurveUnit, EpisodeView, MAX_CURVE_POINTS, NoSlope, PictureTiming, Series, SeriesPoint,
-    SeriesQuery, SeriesStats, TimingReason, TimingRulesView, TimingSeries, TimingUnjudged,
-    TimingView,
+    Assumptions, AudioChoice, BreakCauseName, BreakView, BuffersRulesView, CadenceSourceName,
+    CadenceView, CpbTest, CurveInfo, CurveName, CurveUnit, EpisodeGroup, EpisodeView,
+    MAX_CURVE_POINTS, MAX_LISTED_EPISODES, NoSlope, PictureMark, PictureTiming, Series,
+    SeriesPoint, SeriesQuery, SeriesStats, TimingReason, TimingRulesView, TimingSeries,
+    TimingUnjudged, TimingView,
 };
 pub use transport::{
     Analyses, AnalysisRef, AnalysisStatus, AnalysisWait, BitrateSeries, BitrateStats, IndicatorRow,

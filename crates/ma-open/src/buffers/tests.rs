@@ -9,6 +9,7 @@ use ma_core::{AxisTime, Codec, StampFlags};
 use ma_store::{CurveId, ReadLane, RunId, RunKind, RunStatus, StoreOptions, Workspace};
 use ma_testkit::corpus_file;
 use ma_testkit::tstd_mux::{PacketPlan, TestAu, TstdMux, VIDEO_PID, slot_tick};
+use ma_timing::Families;
 use ma_trace::covers;
 
 use super::out::Window;
@@ -34,7 +35,9 @@ fn open(path: &Path) -> Box<dyn MediaFile> {
 }
 
 fn analysed(a: &BuffersAnalysis, media: &dyn MediaFile, video: u32) -> RunId {
-    let run = a.run(video, &|| false, &|_| {}).unwrap();
+    let run = a
+        .run(video, Families::default(), &|| false, &|_| {})
+        .unwrap();
     let info = media
         .store()
         .track_run_info_on(ReadLane::Query, RunKind::Buffers, video);
@@ -50,7 +53,7 @@ fn analysed(a: &BuffersAnalysis, media: &dyn MediaFile, video: u32) -> RunId {
 /// La même fenêtre, simulée depuis le début du fichier.
 fn from_start(a: &BuffersAnalysis, video: u32, from: i64, to: i64) -> FineCurves {
     let stop = Arc::new(AtomicBool::new(false));
-    let done = a.with_job(None, video, &stop, &|_| {}, |job| {
+    let done = a.with_job(None, (video, Families::default()), &stop, &|_| {}, |job| {
         job.fine(Window::new(from, to), None)
     });
     let (window, pictures) = done.unwrap_or_else(|_| panic!("simulation"));

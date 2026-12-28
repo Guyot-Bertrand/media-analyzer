@@ -473,7 +473,7 @@ impl Recorder {
     }
 
     /// Indexation finie, analyses lancées et finies, leurs fins reçues ; ou laissées à la demande
-    /// (contrôle vidéo d'un fMP4 distant), et annoncées.
+    /// (contrôle vidéo d'un fMP4 distant), et annoncées. Les buffers attendent l'onglet Timing sans annonce.
     fn settled(&mut self) -> bool {
         let s = self.session;
         if !self.engine.session().file.is_some_and(|f| f.index.complete) || !self.indexed() {
@@ -490,7 +490,8 @@ impl Recorder {
         };
         analyses.value.analyses.iter().all(|a| {
             !a.available
-                || (a.wait.is_some() && !self.available.is_empty())
+                || (a.wait.is_some()
+                    && (a.kind == AnalysisKind::Buffers || !self.available.is_empty()))
                 || a.current.is_some_and(|c| {
                     c.state != RunState::Running
                         && c.job.is_some_and(|j| self.finals.contains_key(&j))
@@ -919,13 +920,17 @@ impl Recorder {
         });
     }
 
-    /// Onglet Timing d'une vidéo : vue de l'analyse finie (sa demande lance celle d'une vidéo qui n'est pas
-    /// choisie), courbes de tout l'axe, horodatages de la 1re image.
+    /// Onglet Timing ouvert sur une vidéo : vue des analyses finies (sa demande les lance, buffers de la vidéo
+    /// choisie compris), courbes de tout l'axe, horodatages de la 1re image.
     fn timing(&mut self, video: u32) {
         let session = self.session;
-        let _ = self.engine.timing_view(session, video);
+        let _ = self.engine.timing_view(session, video, true);
         self.until("timing", Recorder::settled);
-        let view = self.reply(TimingViewRequest { session, video });
+        let view = self.reply(TimingViewRequest {
+            session,
+            video,
+            opened: true,
+        });
         let to = ready(view).map_or(0, |v| v.duration).max(1);
         let _ = self.reply(TimingSeriesRequest {
             session,
@@ -936,12 +941,14 @@ impl Recorder {
                 from: 0,
                 to,
                 points: 60,
+                cpb: None,
             },
         });
         let _ = self.reply(TimingPictureRequest {
             session,
             video,
             decode_idx: 0,
+            eb_delay: false,
         });
     }
 

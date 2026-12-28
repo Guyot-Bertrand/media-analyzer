@@ -30,7 +30,8 @@
 //!   `TestHooks::decode_mode`, un fil `ma-launch` relit le crochet toutes les [`LAUNCH_POLL`]
 //!   jusqu'à la décision. Un repli logiciel **après** la décision ne l'annule pas : la barrière
 //!   de navigation (D5) prend le relais.
-//! - **Timing** (M8f) : ne lit que l'index, donc hors de cette table : voir `timing.rs`.
+//! - **Timing** (M8f) : ne lit que l'index, donc hors de cette table : voir `timing.rs`. **Buffers** : une passe
+//!   de fichier, qui part après les autres et selon son propre réglage : voir `buffers.rs`.
 //! - **Demande** : une tâche par passe (voir `transport.rs`) ; demandée avant la fin de
 //!   l'indexation, elle reste `Pending` (`JobStep::WaitingForIndex`) et est admise à sa fin ;
 //!   l'indexation arrêtée (annulée ou en échec), elle finit `Cancelled`, et toute demande
@@ -152,9 +153,9 @@ impl Core {
         let Some(media) = session.media() else {
             return true;
         };
-        // Le timing ne lit pas le fichier : il a sa propre décision (`timing.rs`).
+        // Timing et buffers ont leur propre décision (`timing.rs`, `buffers.rs`).
         let mut kinds = transport::available(media.as_ref());
-        kinds.retain(|&k| k != AnalysisKind::Timing);
+        kinds.retain(|k| !matches!(k, AnalysisKind::Timing | AnalysisKind::Buffers));
         let has_syntax = kinds.contains(&AnalysisKind::Syntax);
         let download = media.bmff().is_some_and(BmffMedia::downloaded);
         let off = conformance_off(&settings);
@@ -245,12 +246,6 @@ impl Core {
                 reason: NotReadyReason::IndexIncomplete,
             });
         }
-        // Pas encore d'analyse de ce genre.
-        if kinds.contains(&AnalysisKind::Buffers) {
-            return Err(ApiError::InvalidRequest {
-                field: RequestField::Kinds,
-            });
-        }
         let available = transport::available(media.as_ref());
         if let Some(k) = kinds.iter().find(|k| !available.contains(k)) {
             return Err(convert::unsupported(match k {
@@ -334,6 +329,12 @@ impl Core {
                 .ok_or_else(|| convert::unsupported(UnsupportedReason::NoVideo))?;
             let audio = d.timings.get(&video).and_then(|l| l.audio);
             jobs.push(self.submit_timing(session, d, media, (video, audio))?);
+        }
+        if kinds.contains(&AnalysisKind::Buffers) {
+            let video = d
+                .video
+                .ok_or_else(|| convert::unsupported(UnsupportedReason::NoVideo))?;
+            jobs.push(self.submit_buffers(session, d, media, video)?);
         }
         Ok(jobs)
     }
@@ -440,7 +441,10 @@ impl Core {
                 self.auto_timing(session, &mut d, &media);
             }
         }
-        if self.decide(session) || self.decode_mode.is_none() {
+        let decided = self.decide(session);
+        // Après les passes que cette décision vient de lancer.
+        self.auto_buffers(session);
+        if decided || self.decode_mode.is_none() {
             return;
         }
         // Crochet de test : relu jusqu'à ce qu'il rende un mode connu.

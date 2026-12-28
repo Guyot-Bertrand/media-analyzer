@@ -43,7 +43,7 @@ export function useTabLeds(session: SessionId | null): Partial<Record<LedTab, Le
   const transport = useCounts(session, COUNTED.transport);
   const video = useApp((s) => s.selection.video);
   const launched = analyses?.timings?.some((x) => x.video === video) === true;
-  const { view: timing } = useTimingView(session, launched ? video : null, false);
+  const { view: timing } = useTimingView(session, launched ? video : null, { progress: false });
   /** Dernière analyse du genre ; `null` : jamais lancée, ou pas encore lu. */
   const run = (kind: AnalysisKind): RunState | null => analyses?.analyses.find((a) => a.kind === kind)?.current?.state ?? null;
   if (session === null) return {};

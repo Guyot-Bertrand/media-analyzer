@@ -31,6 +31,7 @@
 pub mod api;
 mod atomic;
 mod bmff;
+mod buffers;
 mod convert;
 mod download;
 mod engine;

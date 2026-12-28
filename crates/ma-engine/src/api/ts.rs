@@ -82,10 +82,11 @@ use super::{
     VariantsSummary, WorkspaceSettings, WorkspaceUsageView,
 };
 use super::{
-    AudioChoice, BreakCauseName, BreakView, BuffersLaunch, CadenceSourceName, CadenceView,
-    CurveInfo, CurveName, CurveUnit, EpisodeView, NoSlope, PictureTiming, Series, SeriesPoint,
-    SeriesQuery, SeriesStats, TimingReason, TimingRulesView, TimingSeries, TimingSettings,
-    TimingUnjudged, TimingView,
+    Assumptions, AudioChoice, BreakCauseName, BreakView, BuffersLaunch, BuffersRulesView,
+    CadenceSourceName, CadenceView, CpbTest, CurveInfo, CurveName, CurveUnit, EpisodeGroup,
+    EpisodeView, NoSlope, PictureMark, PictureTiming, Series, SeriesPoint, SeriesQuery,
+    SeriesStats, TimingReason, TimingRulesView, TimingSeries, TimingSettings, TimingUnjudged,
+    TimingView,
 };
 use super::{
     BmffKindName, BoxBytes, BoxDetail, BoxEntriesView, BoxFieldView, BoxKnownName, BoxPage,
@@ -281,8 +282,13 @@ pub const TYPES: &[TypeEntry] = contract_types![
     VideoSheet,
     // Ajouts M8f : timing.
     AudioChoice,
+    Assumptions,
     BreakCauseName,
     BreakView,
+    BuffersRulesView,
+    CpbTest,
+    EpisodeGroup,
+    PictureMark,
     CadenceSourceName,
     CadenceView,
     CurveInfo,
@@ -763,6 +769,11 @@ pub const BOUNDS: &[Bound] = &[
         name: "MAX_CURVE_POINTS",
         value: super::MAX_CURVE_POINTS as u64,
         doc: "`points` maximal de `timing_series`.",
+    },
+    Bound {
+        name: "MAX_LISTED_EPISODES",
+        value: super::MAX_LISTED_EPISODES as u64,
+        doc: "Défauts listés au plus par `timing_view` ; `episodes_total` et `groups` les comptent tous.",
     },
     Bound {
         name: "MAX_BOX_PAGE",

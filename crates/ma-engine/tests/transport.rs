@@ -287,8 +287,9 @@ fn launch_policy_table() {
                 wait_until(WAIT, || statuses(&t, s)[0].auto.is_some()),
                 "{case} : aucune décision"
             );
-            // Timing : sa propre décision (`tests/timing.rs`).
-            let ours = |a: &&AnalysisStatus| a.available && a.kind != AnalysisKind::Timing;
+            // Timing et buffers : leur propre décision (`tests/timing.rs`).
+            let own = [AnalysisKind::Timing, AnalysisKind::Buffers];
+            let ours = |a: &&AnalysisStatus| a.available && !own.contains(&a.kind);
             for a in statuses(&t, s).iter().filter(ours) {
                 let auto = if a.kind == AnalysisKind::Syntax {
                     syntax
@@ -335,10 +336,13 @@ fn decision_waits_for_the_decode_mode() {
     let s = open_indexed(&t, "ts_ref");
     std::thread::sleep(Duration::from_millis(300));
     for a in statuses(&t, s) {
-        // Ni le contrôle vidéo, ni le timing n'attendent le mode de décodage.
-        let early = [AnalysisKind::Syntax, AnalysisKind::Timing];
-        let auto = early.contains(&a.kind).then_some(true);
-        assert_eq!((a.auto, a.wait), (auto, None), "{:?}", a.kind);
+        // Ni le contrôle vidéo, ni le timing n'attendent le mode de décodage ; les buffers, l'onglet.
+        let want = match a.kind {
+            AnalysisKind::Syntax | AnalysisKind::Timing => (Some(true), None),
+            AnalysisKind::Buffers => (Some(false), Some(AnalysisWait::OnDemand)),
+            _ => (None, None),
+        };
+        assert_eq!((a.auto, a.wait), want, "{:?}", a.kind);
     }
     let jobs: Vec<JobKind> = analysis_jobs(&t, s).iter().map(|j| j.kind).collect();
     assert_eq!(jobs, [JobKind::SyntaxCheck]);
@@ -1365,7 +1369,7 @@ fn raw_es_has_no_transport() {
             (AnalysisKind::Syntax, true),
             // Pas d'entrée `manifest` : session sans manifeste (M8a, tâche 14).
             (AnalysisKind::Timing, true),
-            (AnalysisKind::Buffers, false),
+            (AnalysisKind::Buffers, true),
         ]
     );
 }

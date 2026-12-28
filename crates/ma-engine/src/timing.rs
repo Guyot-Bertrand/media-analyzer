@@ -1,4 +1,5 @@
-//! Timing d'une vidéo (M8f) : lancement de son analyse, vue de l'onglet, séries, horodatages d'une image.
+//! Timing d'une vidéo (M8f) : lancement de son analyse, vue de l'onglet, séries, horodatages d'une image. La
+//! passe des buffers et ses courbes, que la vue et les séries réunissent aux siennes : `buffers.rs`.
 //!
 //! - **Lancement** : l'analyse ne lit que l'index. Elle part donc dès l'index complet pour la vidéo choisie,
 //!   quel que soit le décodage, média distant compris, sauf si `analysis.launch` = `OnDemand` : elle attend
@@ -11,27 +12,30 @@
 //!   épisodes et règles viennent à la fin.
 
 use std::cell::Cell;
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use ma_core::AxisTime;
+use ma_core::{AxisTime, Worst};
 use ma_io::IoError;
 use ma_open::{CheckError, MediaFile, TimingAnalysis, TimingOptions};
 use ma_store::{
     CurveId, CurveInfoRow, CurveSegmentRow, CurveSlice, CurveStats, EpisodeRow, ReadLane,
-    RuleResultRow, RuleUnjudgedRow, RunKind, RunStatus, Store, StoreError, TimingInfoRow,
-    curve_points_end,
+    RuleResultRow, RuleUnjudgedRow, RunStatus, Store, StoreError, TimingInfoRow, curve_points_end,
 };
 use ma_timing::{CadenceSource, StatsBuilder, TICKS};
 
 use crate::api::{
-    AnalysisKind, AnalysisWait, ApiError, AudioChoice, BreakCauseName, BreakView,
-    CadenceSourceName, CadenceView, CurveInfo, CurveName, CurveUnit, EpisodeView, FrameIndex,
-    JobId, JobKind, JobResult, JobState, JobStep, LaunchPolicy, NoSlope, NotReadyReason, PassState,
-    PictureTiming, Priority, RequestField, RunRef, RunState, Series, SeriesPoint, SeriesQuery,
-    SeriesStats, SessionState, Severity, TimingReason, TimingRulesView, TimingSeries,
-    TimingUnjudged, TimingView, UnsupportedReason, Verdict,
+    AnalysisKind, AnalysisWait, ApiError, AudioChoice, BreakCauseName, BreakView, BuffersRulesView,
+    CadenceSourceName, CadenceView, CpbTest, CurveInfo, CurveName, CurveUnit, EpisodeGroup,
+    EpisodeView, FrameIndex, JobId, JobKind, JobResult, JobState, JobStep, LaunchPolicy,
+    MAX_LISTED_EPISODES, NoSlope, NotReadyReason, PassState, PictureTiming, Priority, RequestField,
+    RunRef, RunState, Series, SeriesPoint, SeriesQuery, SeriesStats, SessionState, Severity,
+    TimingReason, TimingRulesView, TimingSeries, TimingUnjudged, TimingView, UnsupportedReason,
+    Verdict,
 };
+use crate::buffers;
 use crate::convert;
 use crate::engine::Core;
 use crate::hooks::TrackHook;
@@ -47,7 +51,7 @@ const CURVES: [CurveName; 3] = [CurveName::Margin, CurveName::Cadence, CurveName
 /// Largeur d'une tranche lue par [`Store::curve_scan`].
 const SLICE: i64 = TICKS / 10;
 
-/// Dernière analyse demandée pour une vidéo.
+/// Dernière analyse de timing demandée pour une vidéo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Launched {
     pub r: Reflected,
@@ -130,12 +134,17 @@ impl Core {
             replaces: Some(format!("timing:{video}")),
             waits_for_index: !d.index_done,
         };
+        let pass = Pass {
+            kind: AnalysisKind::Timing,
+            video,
+            step: self.timing_step.clone(),
+        };
+        let failure = Arc::clone(&ta);
         let work = work(
             tracker,
-            ta,
-            (video, audio),
-            options,
-            self.timing_step.clone(),
+            pass,
+            move |cancel| ta.run(video, audio, options, cancel),
+            move || failure.failure(video),
         );
         let job = self.sched.submit(spec, work);
         let launched = Launched {
@@ -222,46 +231,58 @@ impl Core {
         let Some(l) = launched else {
             return off(AnalysisWait::OnDemand);
         };
-        let percent = percent(&l.r);
-        let state = if started {
-            match l.r.state {
-                RunState::Running => PassState::Running { percent },
-                RunState::Complete => PassState::Done,
-                RunState::Cancelled => PassState::Cancelled { percent },
-                RunState::Failed => PassState::Failed { percent },
-            }
-        } else {
-            match self.sched.job_state(l.r.job) {
-                Some(JobState::Pending | JobState::Running) => PassState::Waiting,
-                Some(JobState::Failed) => PassState::Failed { percent: 0 },
-                Some(JobState::Done | JobState::Cancelled) | None => {
-                    PassState::Cancelled { percent: 0 }
-                }
-            }
-        };
         Now {
             launched,
-            state,
+            state: self.pass_state(&l.r),
             wait: None,
         }
     }
 
-    /// Lit une réponse sur l'analyse du moment ; recommencée si une autre l'a remplacée entre-temps.
+    /// État d'une analyse demandée.
+    pub(crate) fn pass_state(&self, r: &Reflected) -> PassState {
+        let percent = percent(r);
+        if r.run.is_some() {
+            return match r.state {
+                RunState::Running => PassState::Running { percent },
+                RunState::Complete => PassState::Done,
+                RunState::Cancelled => PassState::Cancelled { percent },
+                RunState::Failed => PassState::Failed { percent },
+            };
+        }
+        match self.sched.job_state(r.job) {
+            Some(JobState::Pending | JobState::Running) => PassState::Waiting,
+            Some(JobState::Failed) => PassState::Failed { percent: 0 },
+            Some(JobState::Done | JobState::Cancelled) | None => {
+                PassState::Cancelled { percent: 0 }
+            }
+        }
+    }
+
+    /// Lit une réponse sur les analyses du moment ; recommencée si une autre en a remplacé une entre-temps.
     fn timing_read<T>(
         &self,
         session: &Session,
+        media: &dyn MediaFile,
         video: u32,
         cancel: &dyn Fn() -> bool,
-        read: impl Fn(&Now) -> Result<T, ApiError>,
+        read: impl Fn(&Now, &buffers::Now) -> Result<T, ApiError>,
     ) -> Result<T, ApiError> {
-        let key = |now: &Now| now.launched.map(|l| (l.r.job, l.r.run));
-        let mut now = self.timing_now(session, video);
+        let both = || {
+            let buffers = self.buffers_now(session, media, video);
+            (self.timing_now(session, video), buffers)
+        };
+        let key = |now: &(Now, buffers::Now)| {
+            let of = |r: &Reflected| (r.job, r.run);
+            let timing = now.0.launched.map(|l| of(&l.r));
+            (timing, now.1.launched.map(|l| of(&l.r)))
+        };
+        let mut now = both();
         loop {
             if cancel() {
                 return Err(ApiError::Cancelled);
             }
-            let value = read(&now)?;
-            let after = self.timing_now(session, video);
+            let value = read(&now.0, &now.1)?;
+            let after = both();
             if key(&after) == key(&now) {
                 return Ok(value);
             }
@@ -270,45 +291,51 @@ impl Core {
     }
 }
 
-/// Travail d'une tâche `Timing`. L'analyse tourne sur le fil de la tâche ; elle consulte l'annulation plus
-/// souvent que toutes les 500 ms, et chaque consultation sert à relever son avancement.
-fn work(
+/// Analyse d'une vidéo que [`work`] suit.
+pub(crate) struct Pass {
+    /// `Timing` ou `Buffers`.
+    pub kind: AnalysisKind,
+    pub video: u32,
+    pub step: Option<TrackHook>,
+}
+
+/// Travail d'une tâche `Timing` ou `Buffers`. `run` rend l'analyse, finie ; elle consulte l'annulation, sur le
+/// fil de la tâche, plus souvent que toutes les 500 ms, et chaque consultation sert à relever son avancement.
+/// `failure` : cause de son échec.
+pub(crate) fn work(
     tracker: Tracker,
-    ta: Arc<TimingAnalysis>,
-    (video, audio): (u32, Option<u32>),
-    options: TimingOptions,
-    step: Option<TrackHook>,
+    Pass { kind, video, step }: Pass,
+    run: impl FnOnce(&dyn Fn() -> bool) -> Result<u32, StoreError> + Send + 'static,
+    failure: impl Fn() -> Option<CheckError> + Send + 'static,
 ) -> impl FnOnce(&JobCtx) -> Result<JobResult, ApiError> + Send + 'static {
+    let run_kind = convert::run_kind(kind);
     move |ctx| {
         if ctx.cancel.is_cancelled() {
             return Err(ApiError::Cancelled);
         }
         let store = &tracker.store;
-        let update = |f: &dyn Fn(&mut Launched)| {
+        let update = |f: &dyn Fn(&mut Reflected, &mut bool)| {
             let mut d = tracker.session.lock();
-            if let Some(l) = d.timings.get_mut(&video).filter(|l| l.r.job == ctx.id) {
-                f(l);
+            if let Some((r, stale)) = d.launched_mut(kind, video, ctx.id) {
+                f(r, stale);
             }
         };
         let info = |run| {
-            let info = store.track_run_info_on(ReadLane::Analysis, RunKind::Timing, video);
+            let info = store.track_run_info_on(ReadLane::Analysis, run_kind, video);
             info.map(|i| i.filter(|i| i.run == run))
         };
         let last = Cell::new(None::<Instant>);
         let follow = || {
-            let Some(run) = store.current_track_run(RunKind::Timing, video) else {
+            let Some(run) = store.current_track_run(run_kind, video) else {
                 return;
             };
             if last.replace(Some(Instant::now())).is_none() {
-                update(&|l| l.r.run = Some(run));
-                ctx.set_runs(vec![RunRef {
-                    kind: AnalysisKind::Timing,
-                    run,
-                }]);
+                update(&|r, _| r.run = Some(run));
+                ctx.set_runs(vec![RunRef { kind, run }]);
             }
             // Sans ligne validée, ou illisible : le relevé suivant.
             if let Ok(Some(i)) = info(run) {
-                update(&|l| (l.r.bytes_done, l.r.bytes_total) = (i.bytes_done, i.bytes_total));
+                update(&|r, _| (r.bytes_done, r.bytes_total) = (i.bytes_done, i.bytes_total));
                 let done = fraction(i.bytes_done, i.bytes_total);
                 ctx.progress(done, Some(JobStep::Reading));
             }
@@ -325,15 +352,13 @@ fn work(
             }
             false
         };
-        let ended = ta
-            .run(video, audio, options, &cancelled)
-            .and_then(|run| Ok((run, info(run)?)));
+        let ended = run(&cancelled).and_then(|run| Ok((run, info(run)?)));
         let (run, end, stale) = match ended {
             Ok((run, Some(i))) => match i.status {
                 RunStatus::Complete => (Some(run), Ok(i), false),
                 RunStatus::Cancelled => (Some(run), Err(ApiError::Cancelled), false),
                 RunStatus::Failed | RunStatus::Running => {
-                    let cause = ta.failure(video);
+                    let cause = failure();
                     let stale = matches!(
                         cause,
                         Some(CheckError::Io(
@@ -348,12 +373,12 @@ fn work(
             Ok((run, None)) => (Some(run), Err(ApiError::Cancelled), false),
             Err(e) => (None, Err(convert::store_error(&e)), false),
         };
-        update(&|l| {
-            l.r.run = run.or(l.r.run);
-            l.stale = stale;
-            l.r.state = match &end {
+        update(&|r, void| {
+            r.run = run.or(r.run);
+            *void = stale;
+            r.state = match &end {
                 Ok(i) => {
-                    (l.r.bytes_done, l.r.bytes_total) = (i.bytes_done, i.bytes_total);
+                    (r.bytes_done, r.bytes_total) = (i.bytes_done, i.bytes_total);
                     RunState::Complete
                 }
                 Err(ApiError::Cancelled) => RunState::Cancelled,
@@ -368,7 +393,7 @@ fn work(
 // ------------------------------------------------------------------ codes
 
 /// Raison d'un code de la base.
-fn reason(code: &str) -> TimingReason {
+pub(crate) fn reason(code: &str) -> TimingReason {
     use TimingReason as T;
     match code {
         "no-arrival" => T::NoArrival,
@@ -395,6 +420,34 @@ fn reason(code: &str) -> TimingReason {
         "picture-24h" => T::Picture24h,
         "low-delay" => T::LowDelay,
         "trick-mode" => T::TrickMode,
+        "backlog" => T::Backlog,
+        "no-schedule" => T::NoSchedule,
+        "before-buffering" => T::BeforeBuffering,
+        "buffering-late" => T::BufferingLate,
+        "hrd-delay" => T::HrdDelay,
+        "decoding-unit" => T::DecodingUnit,
+        "unknown-size" => T::UnknownSize,
+        "stream-edge" => T::StreamEdge,
+        "sequence-edge" => T::SequenceEdge,
+        "unreadable" => T::Unreadable,
+        "unknown-refs" => T::UnknownRefs,
+        "mixed-delays" => T::MixedDelays,
+        "removal-late" => T::RemovalLate,
+        "level-limit" => T::LevelLimit,
+        "nothing-declared" => T::NothingDeclared,
+        "rate-too-high" => T::RateTooHigh,
+        "buffer-too-large" => T::BufferTooLarge,
+        "unknown-schedule" => T::UnknownSchedule,
+        "several-cpbs" => T::SeveralCpbs,
+        "no-clock" => T::NoClock,
+        "extreme" => T::Extreme,
+        "dpb-too-large" => T::DpbTooLarge,
+        "no-rate" => T::NoRate,
+        "unknown-profile" => T::UnknownProfile,
+        "mpeg1" => T::Mpeg1,
+        "maybe-still" => T::MaybeStill,
+        "no-hrd" => T::NoHrd,
+        "no-sei" => T::NoSei,
         _ => T::Other,
     }
 }
@@ -421,16 +474,32 @@ fn source(code: &str) -> CadenceSourceName {
     }
 }
 
-fn curve_id(name: CurveName) -> CurveId {
+/// `cpb` : CPB de [`CurveName::Cpb`].
+fn curve_id(name: CurveName, cpb: CpbTest) -> CurveId {
     match name {
         CurveName::Margin => CurveId::Margin,
         CurveName::Cadence => CurveId::Cadence,
         CurveName::Av => CurveId::Av,
+        CurveName::Tb => CurveId::Tb,
+        CurveName::Mb => CurveId::Mb,
+        CurveName::Eb => CurveId::Eb,
+        CurveName::Cpb => CurveId::Cpb {
+            vcl: cpb.vcl,
+            index: cpb.index,
+        },
+        CurveName::Dpb => CurveId::Dpb,
+        CurveName::Vbv => CurveId::Vbv,
+        CurveName::CpbEstimated => CurveId::CpbEstimated,
     }
 }
 
+/// Courbe de l'analyse de timing ; les autres sont de la passe des buffers.
+fn drift(name: CurveName) -> bool {
+    CURVES.contains(&name)
+}
+
 #[expect(clippy::needless_pass_by_value, reason = "passée à `map_err`")]
-fn db(e: StoreError) -> ApiError {
+pub(crate) fn db(e: StoreError) -> ApiError {
     convert::store_error(&e)
 }
 
@@ -438,8 +507,8 @@ fn db(e: StoreError) -> ApiError {
 
 /// Résultats d'une analyse ; vides tant qu'elle n'est pas finie.
 #[derive(Default)]
-struct Results {
-    infos: Vec<CurveInfoRow>,
+pub(crate) struct Results {
+    pub infos: Vec<CurveInfoRow>,
     segments: Vec<CurveSegmentRow>,
     timing: Option<TimingInfoRow>,
     episodes: Vec<EpisodeRow>,
@@ -448,7 +517,7 @@ struct Results {
 }
 
 impl Results {
-    fn read(store: &Store, run: u32, video: u32) -> Result<Results, StoreError> {
+    pub(crate) fn read(store: &Store, run: u32, video: u32) -> Result<Results, StoreError> {
         let (rules, unjudged) = store.rule_results(run, video)?;
         Ok(Results {
             infos: store.curve_infos(run, video)?,
@@ -475,7 +544,8 @@ impl Results {
     }
 
     fn curve(&self, id: CurveName) -> CurveInfo {
-        let info = self.infos.iter().find(|i| i.curve == curve_id(id));
+        let row = curve_id(id, CpbTest::default());
+        let info = self.infos.iter().find(|i| i.curve == row);
         let stats = info.map(|i| &i.stats);
         CurveInfo {
             id,
@@ -485,6 +555,9 @@ impl Results {
             max: None,
             unit: CurveUnit::Ticks,
             cadence: self.cadence().filter(|_| id != CurveName::Margin),
+            max_least: None,
+            cpb: None,
+            assumptions: None,
         }
     }
 }
@@ -498,18 +571,21 @@ fn harmless(u: &TimingUnjudged) -> bool {
     u.exempt || (u.edge && (u.partial || once))
 }
 
-/// Verdict de l'ensemble des règles d'une analyse finie (`TimingView::verdict`).
+/// Verdict de l'ensemble des règles des analyses finies (`TimingView::verdict`). Une estimation seule n'a rien
+/// jugé : rien n'est déclaré.
 fn verdict(
     episodes: &[EpisodeRow],
     rules: &[RuleResultRow],
     unjudged: &[TimingUnjudged],
 ) -> Verdict {
+    let estimated = ma_buffer::messages::ESTIMATED_UNDERFLOW.def.id;
     let worst = |s| episodes.iter().any(|e| convert::severity(e.severity) == s);
     if worst(Severity::Error) {
         Verdict::Error
     } else if worst(Severity::Warning) {
         Verdict::Warning
-    } else if rules.iter().any(|r| r.judged) && unjudged.iter().all(harmless) {
+    } else if rules.iter().any(|r| r.judged && r.rule != estimated) && unjudged.iter().all(harmless)
+    {
         Verdict::Ok
     } else {
         Verdict::NotApplicable
@@ -527,8 +603,8 @@ pub(crate) fn view(
     let tracks = timing_of(media)?.audio_tracks(video).map_err(db)?;
     let store = media.store();
     let next = settings::timing(&core.settings.get());
-    core.timing_read(session, video, cancel, |now| {
-        let results = match now.run().filter(|_| now.done()) {
+    core.timing_read(session, media, video, cancel, |now, passed| {
+        let mut results = match now.run().filter(|_| now.done()) {
             Some(run) => Results::read(store, run, video).map_err(db)?,
             None => Results::default(),
         };
@@ -536,7 +612,8 @@ pub(crate) fn view(
         let mut duration = results.segments.last().map_or(0, |s| s.end.0);
         if let Some(run) = now.run().filter(|_| !now.done()) {
             for c in &mut curves {
-                let end = store.curve_end(run, video, curve_id(c.id)).map_err(db)?;
+                let id = curve_id(c.id, CpbTest::default());
+                let end = store.curve_end(run, video, id).map_err(db)?;
                 c.available = end.is_some();
                 duration = duration.max(end.map_or(0, |e| e.0));
             }
@@ -546,8 +623,32 @@ pub(crate) fn view(
             Some(info) => info.audio,
             None => asked.or(tracks.first().copied()),
         };
-        let unjudged: Vec<_> = results.unjudged.iter().map(unjudged).collect();
         let options = now.launched.map_or(next, |l| l.options);
+        let mut filled = buffers::Filled::read(store, passed, video)?;
+        curves.append(&mut filled.curves);
+        // Un flux élémentaire n'a que l'axe des buffers.
+        duration = duration.max(filled.end);
+        let mut buffers = filled.results;
+        if results.segments.is_empty() {
+            results.segments = std::mem::take(&mut buffers.segments);
+        }
+        results.episodes.append(&mut buffers.episodes);
+        results.rules.append(&mut buffers.rules);
+        results.unjudged.append(&mut buffers.unjudged);
+        // Une image qu'un contrôle ne juge pas a un message, mais n'est pas un défaut : `unjudged` la compte.
+        let left = ma_buffer::messages::UNJUDGED.def.id;
+        results.episodes.retain(|e| e.rule != left);
+        let unjudged: Vec<_> = results.unjudged.iter().map(unjudged).collect();
+        // Règles de la passe des buffers, si elles ne sont plus celles de la vue.
+        let families = passed.launched.map(|l| l.families);
+        let other = families.filter(|f| *f != options.families);
+        let verdict = match verdict(&results.episodes, &results.rules, &unjudged) {
+            _ if !now.done() => Verdict::Pending,
+            // Des règles voulues n'ont pas été jugées.
+            Verdict::Ok if passed.done() && other.is_some() => Verdict::NotApplicable,
+            v => v,
+        };
+        let groups = groups(&results.rules, &mut results.episodes);
         Ok(TimingView {
             video,
             audio: (tracks.iter())
@@ -561,28 +662,99 @@ pub(crate) fn view(
             curves,
             episodes: results.episodes.iter().map(episode).collect(),
             episodes_total: results.rules.iter().map(|r| r.episodes).sum(),
-            verdict: if now.done() {
-                verdict(&results.episodes, &results.rules, &unjudged)
-            } else {
-                Verdict::Pending
-            },
+            verdict,
             rules: TimingRulesView {
                 threshold_ms: options.threshold_ms,
                 timing: options.families.timing,
                 buffer: options.families.buffer,
             },
             timing: now.state,
-            buffers: PassState::Off,
+            buffers: passed.state,
             timing_wait: now.wait,
-            buffers_wait: None,
+            buffers_wait: passed.wait,
+            buffers_behind: passed.behind,
+            buffers_rules: other.map(|f| BuffersRulesView {
+                timing: f.timing,
+                buffer: f.buffer,
+            }),
+            groups: (!groups.is_empty()).then_some(groups),
             unjudged,
             first_access: (results.timing.as_ref())
                 .and_then(|i| i.first_access)
                 .map(|a| a.0),
             no_access: results.timing.as_ref().is_some_and(|i| i.no_access),
-            stale: now.launched.is_some_and(|l| l.stale),
+            stale: now.launched.is_some_and(|l| l.stale)
+                || passed.launched.is_some_and(|l| l.stale),
         })
     })
+}
+
+/// Défauts par règle, et `episodes` réduits à ceux qui se listent, dans l'ordre du temps : au plus
+/// [`MAX_LISTED_EPISODES`], partagés entre les règles ; chacune garde les premiers et le pire.
+fn groups(rules: &[RuleResultRow], episodes: &mut Vec<EpisodeRow>) -> Vec<EpisodeGroup> {
+    let mut by: BTreeMap<String, Vec<EpisodeRow>> = BTreeMap::new();
+    for e in episodes.drain(..) {
+        by.entry(e.rule.clone()).or_default().push(e);
+    }
+    // Part de chaque règle ; une règle qui n'a pas besoin de la sienne laisse le reste aux suivantes.
+    let mut lists: Vec<_> = by.into_iter().collect();
+    lists.sort_by_key(|(_, l)| l.len());
+    let (mut left, mut waiting) = (MAX_LISTED_EPISODES, lists.len());
+    let mut out = Vec::with_capacity(lists.len());
+    for (rule, mut list) in lists {
+        let share = left / waiting.max(1);
+        let severity = convert::severity(list[0].severity);
+        if list.len() > share {
+            let how = worst_of(&rule);
+            let key = |&i: &usize| (gravity(how, list[i].worst), Reverse(i));
+            let worst = (0..list.len()).max_by_key(key);
+            let worst = worst.filter(|&w| w >= share && share > 0);
+            if let Some(w) = worst {
+                list.swap(w, share - 1);
+            }
+            list.truncate(share);
+        }
+        (left, waiting) = (left - list.len(), waiting - 1);
+        let total = rules
+            .iter()
+            .find(|r| r.rule == rule)
+            .map_or(0, |r| r.episodes);
+        out.push(EpisodeGroup {
+            id: rule,
+            severity,
+            episodes: total.max(list.len() as u64),
+            listed: u32::try_from(list.len()).unwrap_or(u32::MAX),
+        });
+        episodes.append(&mut list);
+    }
+    episodes.sort_by(|a, b| (a.start, a.first_idx, &a.rule).cmp(&(b.start, b.first_idx, &b.rule)));
+    out.sort_by_key(|g| (rank(g.severity), Reverse(g.episodes)));
+    out
+}
+
+/// Ce qui est pire pour la règle `id`.
+fn worst_of(id: &str) -> Worst {
+    (ma_timing::messages::RULES.iter().copied())
+        .chain(ma_buffer::messages::all_rules())
+        .find(|r| r.def.id == id)
+        .map_or(Worst::First, |r| r.worst)
+}
+
+fn gravity(how: Worst, value: i64) -> i128 {
+    match how {
+        Worst::Lowest => -i128::from(value),
+        Worst::Highest => value.into(),
+        Worst::Farthest => i128::from(value).abs(),
+        Worst::First => 0,
+    }
+}
+
+fn rank(s: Severity) -> u8 {
+    match s {
+        Severity::Error => 0,
+        Severity::Warning => 1,
+        Severity::Info => 2,
+    }
 }
 
 fn break_view(s: &CurveSegmentRow) -> BreakView {
@@ -670,91 +842,124 @@ pub(crate) fn series(
         }
     }
     let store = media.store();
-    core.timing_read(session, video, cancel, |now| {
+    core.timing_read(session, media.as_ref(), video, cancel, |now, passed| {
         let mut out = TimingSeries {
             from: q.from,
             to: q.to,
             series: Vec::with_capacity(q.curves.len()),
             complete_to: None,
+            pictures: None,
         };
-        let empty = |curve| Series {
-            curve,
-            points: Vec::new(),
-            stats: None,
-        };
-        let Some(run) = now.run() else {
-            out.series.extend(q.curves.iter().map(|&c| empty(c)));
-            out.complete_to = Some(0);
-            return Ok(out);
-        };
-        let done = now.done();
-        let (segments, infos, end) = if done {
-            let segments = store.curve_segments(run, video).map_err(db)?;
-            let end = segments.last().map_or(0, |s| s.end.0);
-            let infos = store.curve_infos(run, video).map_err(db)?;
-            (segments, infos, end)
-        } else {
-            let ends = q.curves.iter().filter_map(|&c| {
-                let end = store.curve_end(run, video, curve_id(c));
-                end.transpose()
-            });
-            let ends: Vec<_> = ends.collect::<Result<_, _>>().map_err(db)?;
-            let end = ends.iter().map(|e| e.0).min().unwrap_or(0);
-            out.complete_to = Some(end);
-            (Vec::new(), Vec::new(), end)
-        };
-        let window = (q.from.max(0), q.to.min(end));
-        for &curve in &q.curves {
-            if cancel() {
-                return Err(ApiError::Cancelled);
-            }
-            if window.0 >= window.1 {
-                out.series.push(empty(curve));
-                continue;
-            }
-            let id = curve_id(curve);
-            let at = (AxisTime(window.0), AxisTime(window.1));
-            let slices = if done {
-                store.curve(run, video, id, at.0, at.1, q.points)
-            } else {
-                store.curve_live(run, video, id, at, q.points)
-            };
-            let points = points(
-                &slices.map_err(db)?,
-                &segments,
-                window,
-                curve_points_end(at, q.points).0,
-            );
-            let whole = (done && window == (0, end))
-                .then(|| infos.iter().find(|i| i.curve == id))
-                .flatten()
-                .and_then(|i| i.stats.as_ref().ok());
-            let scan = || {
-                let mut w = WindowStats::new(done.then_some((&segments, curve)));
-                let read = store.curve_scan(run, video, id, at, &mut |s| w.push(s));
-                read.map(|()| w).map_err(db)
-            };
-            let stats = match whole {
-                // La raison d'une pente absente n'est pas rangée : elle vient des tranches.
-                Some(s) if s.slope_ms_per_hour.is_none() => {
-                    let why = scan()?.no_slope().unwrap_or(NoSlope::Short);
-                    Some(whole_stats(s, Some(why)))
-                }
-                Some(s) => Some(whole_stats(s, None)),
-                None => scan()?.finish(),
-            };
-            out.series.push(Series {
-                curve,
-                points,
-                stats,
-            });
+        let (own, others): (Vec<_>, Vec<_>) = q.curves.iter().partition(|c| drift(**c));
+        if !own.is_empty() {
+            drift_series(store, now, (video, q), &own, cancel, &mut out)?;
         }
+        if !others.is_empty() {
+            buffers::series(media.as_ref(), passed, q, &others, cancel, &mut out)?;
+        }
+        // Dans l'ordre demandé.
+        let at = |s: &Series| q.curves.iter().position(|c| *c == s.curve);
+        out.series.sort_by_key(at);
         Ok(out)
     })
 }
 
+/// Courbes `curves` de l'analyse de timing.
+fn drift_series(
+    store: &Store,
+    now: &Now,
+    (video, q): (u32, &SeriesQuery),
+    curves: &[CurveName],
+    cancel: &dyn Fn() -> bool,
+    out: &mut TimingSeries,
+) -> Result<(), ApiError> {
+    let curve_id = |c| curve_id(c, CpbTest::default());
+    let Some(run) = now.run() else {
+        out.series
+            .extend(curves.iter().map(|&c| no_points(c, None)));
+        out.complete_to = Some(0);
+        return Ok(());
+    };
+    let done = now.done();
+    let (segments, infos, end) = if done {
+        let segments = store.curve_segments(run, video).map_err(db)?;
+        let end = segments.last().map_or(0, |s| s.end.0);
+        let infos = store.curve_infos(run, video).map_err(db)?;
+        (segments, infos, end)
+    } else {
+        let ends = curves.iter().filter_map(|&c| {
+            let end = store.curve_end(run, video, curve_id(c));
+            end.transpose()
+        });
+        let ends: Vec<_> = ends.collect::<Result<_, _>>().map_err(db)?;
+        let end = ends.iter().map(|e| e.0).min().unwrap_or(0);
+        out.complete_to = Some(end);
+        (Vec::new(), Vec::new(), end)
+    };
+    let window = (q.from.max(0), q.to.min(end));
+    for &curve in curves {
+        if cancel() {
+            return Err(ApiError::Cancelled);
+        }
+        if window.0 >= window.1 {
+            out.series.push(no_points(curve, None));
+            continue;
+        }
+        let id = curve_id(curve);
+        let at = (AxisTime(window.0), AxisTime(window.1));
+        let slices = if done {
+            store.curve(run, video, id, at.0, at.1, q.points)
+        } else {
+            store.curve_live(run, video, id, at, q.points)
+        };
+        let points = points(
+            &slices.map_err(db)?,
+            &segments,
+            window,
+            curve_points_end(at, q.points).0,
+        );
+        let whole = (done && window == (0, end))
+            .then(|| infos.iter().find(|i| i.curve == id))
+            .flatten()
+            .and_then(|i| i.stats.as_ref().ok());
+        let scan = || {
+            let mut w = WindowStats::new(done.then_some((&segments, curve)));
+            let read = store.curve_scan(run, video, id, at, &mut |s| w.push(s));
+            read.map(|()| w).map_err(db)
+        };
+        let stats = match whole {
+            // La raison d'une pente absente n'est pas rangée : elle vient des tranches.
+            Some(s) if s.slope_ms_per_hour.is_none() => {
+                let why = scan()?.no_slope().unwrap_or(NoSlope::Short);
+                Some(whole_stats(s, Some(why)))
+            }
+            Some(s) => Some(whole_stats(s, None)),
+            None => scan()?.finish(),
+        };
+        out.series.push(Series {
+            curve,
+            points,
+            stats,
+            cpb: None,
+            exact: false,
+        });
+    }
+    Ok(())
+}
+
+/// Série sans aucun point.
+pub(crate) fn no_points(curve: CurveName, cpb: Option<CpbTest>) -> Series {
+    Series {
+        curve,
+        points: Vec::new(),
+        stats: None,
+        cpb,
+        exact: false,
+    }
+}
+
 /// Chiffres du fichier entier, rangés par l'analyse.
-fn whole_stats(s: &CurveStats, no_slope: Option<NoSlope>) -> SeriesStats {
+pub(crate) fn whole_stats(s: &CurveStats, no_slope: Option<NoSlope>) -> SeriesStats {
     SeriesStats {
         min: s.min,
         max: s.max,
@@ -767,7 +972,7 @@ fn whole_stats(s: &CurveStats, no_slope: Option<NoSlope>) -> SeriesStats {
 
 /// Points montrés : tranches non vides, et un point nul là où la courbe s'interrompt, un au plus entre deux
 /// voisins. `end` : fin du dernier point.
-fn points(
+pub(crate) fn points(
     slices: &[CurveSlice],
     segments: &[CurveSegmentRow],
     (from, to): (i64, i64),
@@ -819,7 +1024,7 @@ fn points(
 
 /// Chiffres clés d'une partie de l'axe, tranche par tranche : ceux des tranches jugées, sinon ceux des
 /// tranches montrées, sans pente ni marche.
-struct WindowStats<'a> {
+pub(crate) struct WindowStats<'a> {
     /// `None` : tronçons pas encore connus, donc pas de pente.
     segments: Option<(&'a [CurveSegmentRow], CurveName)>,
     /// Tronçon en cours.
@@ -835,7 +1040,7 @@ struct WindowStats<'a> {
 }
 
 impl<'a> WindowStats<'a> {
-    fn new(segments: Option<(&'a Vec<CurveSegmentRow>, CurveName)>) -> WindowStats<'a> {
+    pub(crate) fn new(segments: Option<(&'a Vec<CurveSegmentRow>, CurveName)>) -> WindowStats<'a> {
         WindowStats {
             segments: segments.map(|(s, c)| (&s[..], c)),
             at: None,
@@ -848,7 +1053,7 @@ impl<'a> WindowStats<'a> {
         }
     }
 
-    fn push(&mut self, s: &CurveSlice) {
+    pub(crate) fn push(&mut self, s: &CurveSlice) {
         let wider = |r: Option<(i64, i64)>| {
             Some(r.map_or((s.min, s.max), |r| (r.0.min(s.min), r.1.max(s.max))))
         };
@@ -908,7 +1113,7 @@ impl<'a> WindowStats<'a> {
         }
     }
 
-    fn finish(self) -> Option<SeriesStats> {
+    pub(crate) fn finish(self) -> Option<SeriesStats> {
         let shown = self.shown?;
         let (min, max) = self.judged.unwrap_or(shown);
         let no_slope = self.no_slope();
@@ -939,7 +1144,7 @@ fn axis_time(
         return Ok(None);
     };
     let (ta, store) = (timing_of(media)?, media.store());
-    core.timing_read(session, video, cancel, |now| {
+    core.timing_read(session, media, video, cancel, |now, _| {
         // Règles coupées : rien ne dit si les DTS avancent.
         let checked = now.launched.is_some_and(|l| l.options.families.timing);
         let Some(run) = now.run().filter(|_| now.done() && checked) else {
@@ -964,12 +1169,14 @@ fn axis_time(
     })
 }
 
-/// Horodatages de l'image `decode_idx`, lus dans l'index.
+/// Horodatages de l'image `decode_idx`, lus dans l'index ; `eb_delay` : aussi son temps dans EB, qui relit
+/// quelques secondes du média.
 pub(crate) fn picture(
     core: &Core,
     session: &Session,
     media: &dyn MediaFile,
     (video, decode_idx): (u32, u32),
+    eb_delay: bool,
     cancel: &dyn Fn() -> bool,
 ) -> Result<PictureTiming, ApiError> {
     let times = timing_of(media)?.picture_times(video, decode_idx, cancel);
@@ -999,6 +1206,16 @@ pub(crate) fn picture(
             TimingReason::NoArrival
         })
     };
+    let at = axis_time(core, session, media, (video, decode_idx), p.dts, cancel)?;
+    let eb_delay = match at.filter(|_| eb_delay) {
+        Some(at) => core.timing_read(session, media, video, cancel, |_, passed| {
+            buffers::eb_delay(media, passed, (video, decode_idx), at, cancel)
+        })?,
+        None => None,
+    };
+    // Aucun octet n'entre dans EB avant d'arriver.
+    let since = p.dts.zip(p.arrival_first).map(|(dts, first)| dts - first);
+    let eb_delay = eb_delay.map(|d: i64| since.filter(|s| *s > 0).map_or(d, |s| d.min(s)));
     Ok(PictureTiming {
         video,
         decode_idx,
@@ -1011,8 +1228,8 @@ pub(crate) fn picture(
         margin_reason: p.why.map(|w| reason(w.code())).or_else(missing),
         pes: p.pes,
         size: p.size,
-        at: axis_time(core, session, media, (video, decode_idx), p.dts, cancel)?,
-        eb_delay: None,
+        at,
+        eb_delay,
     })
 }
 
@@ -1038,31 +1255,13 @@ mod tests {
             N::UnknownRate,
             N::Encrypted,
         ];
-        let whys = [
-            W::Loss,
-            W::Damaged,
-            W::BeforeAccess,
-            W::AccessLate,
-            W::BeforePcr,
-            W::AfterLastPcr,
-            W::PcrAbsent,
-            W::ClockBreak,
-            W::TooManySegments,
-            W::NoStamp,
-            W::UnknownDuration,
-            W::UnknownByte,
-            W::SecondField,
-            W::Picture24h,
-            W::VariableRate,
-            W::UnknownRate,
-            W::LowDelay,
-            W::TrickMode,
-        ];
-        let codes = na.map(N::code).into_iter().chain(whys.map(W::code));
-        for code in codes {
+        let whys = W::ALL.iter().map(|w| w.code());
+        let others = ma_buffer::messages::OTHERS.iter().map(|r| r.code());
+        let codes = na.map(N::code).into_iter().chain(whys).chain(others);
+        for code in codes.chain(["no-hrd", "no-sei"]) {
             assert_ne!(reason(code), TimingReason::Other, "{code}");
         }
-        for w in whys {
+        for w in W::ALL {
             let of = unjudged(&RuleUnjudgedRow {
                 rule: String::new(),
                 why: w.code().to_owned(),
@@ -1158,6 +1357,76 @@ mod tests {
                 "{judged} {left:?}"
             );
         }
+    }
+
+    fn row(rule: &str, severity: ma_core::Severity, at: i64, worst: i64) -> EpisodeRow {
+        EpisodeRow {
+            seq: 0,
+            rule: rule.into(),
+            severity,
+            segment: 0,
+            first_idx: 0,
+            last_idx: 0,
+            start: AxisTime(at),
+            end: AxisTime(at),
+            worst,
+            worst_idx: 0,
+            count: 1,
+            message: None,
+        }
+    }
+
+    fn result(rule: &str, episodes: u64) -> RuleResultRow {
+        RuleResultRow {
+            rule: rule.into(),
+            judged: true,
+            episodes,
+        }
+    }
+
+    /// Une information n'accuse pas ; une estimation, seule, ne rend rien vert.
+    #[test]
+    fn led_ignores_info() {
+        let estimated = "buf-estimated-underflow";
+        let info = [row(estimated, ma_core::Severity::Info, 0, 1)];
+        let dpb = result("buf-dpb-overflow", 0);
+        let both = [result(estimated, 1), dpb];
+        assert_eq!(verdict(&info, &both, &[]), Verdict::Ok);
+        assert_eq!(verdict(&info, &both[..1], &[]), Verdict::NotApplicable);
+        assert_eq!(verdict(&[], &both[..1], &[]), Verdict::NotApplicable);
+    }
+
+    /// Des milliers de défauts : la liste reste bornée, garde ceux des règles rares et le pire de chacune ; les
+    /// groupes les comptent tous.
+    #[test]
+    fn listed_episodes_are_bounded() {
+        use ma_core::Severity::{Error, Warning};
+        let mut list = Vec::new();
+        for i in 0..1_000 {
+            let high = if i == 990 { 5_000 } else { i };
+            list.push(row("buf-mb-overflow", Error, i, high));
+            list.push(row("buf-tb-overflow", Error, i, i));
+            let low = if i == 995 { -7 } else { 30 };
+            list.push(row("tim-margin-low", Warning, i, low));
+        }
+        list.push(row("buf-delay", Error, 999, 1));
+        let rules = [
+            result("buf-mb-overflow", 40_000),
+            result("buf-tb-overflow", 1_000),
+            result("tim-margin-low", 1_000),
+            result("buf-delay", 1),
+        ];
+        let all = groups(&rules, &mut list);
+        assert!(list.len() <= MAX_LISTED_EPISODES && list.len() > MAX_LISTED_EPISODES - 10);
+        assert!(list.is_sorted_by_key(|e| e.start));
+        let has = |rule: &str, worst| list.iter().any(|e| e.rule == rule && e.worst == worst);
+        assert!(has("buf-mb-overflow", 5_000) && has("buf-delay", 1));
+        assert!(has("tim-margin-low", -7));
+        let of = |g: &EpisodeGroup| (g.id.clone(), g.episodes);
+        assert_eq!(of(&all[0]), ("buf-mb-overflow".to_owned(), 40_000));
+        assert_eq!(all[3].id, "tim-margin-low");
+        let listed: u32 = all.iter().map(|g| g.listed).sum();
+        assert_eq!(listed as usize, list.len());
     }
 
     fn segment(segment: u32, start: i64, from: &str) -> CurveSegmentRow {

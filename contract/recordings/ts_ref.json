@@ -225,7 +225,7 @@
               "current": {"bytes_done": 1491216, "bytes_total": 1491216, "job": 2, "kind": "timing", "run": 1, "state": "complete"},
               "kind": "timing"
             },
-            {"auto": null, "available": false, "current": null, "kind": "buffers"}
+            {"auto": false, "available": true, "current": null, "kind": "buffers", "wait": "on_demand"}
           ],
           "timings": [
             {"job": 2, "video": 256}
@@ -12492,7 +12492,7 @@
     },
     {
       "method": "timing_view",
-      "request": {"session": 1, "video": 256},
+      "request": {"opened": true, "session": 1, "video": 256},
       "response": {
         "session": 1,
         "type": "ready",
@@ -12502,7 +12502,7 @@
             {"compared": false, "track": 258}
           ],
           "breaks": [],
-          "buffers": {"type": "off"},
+          "buffers": {"type": "done"},
           "curves": [
             {"available": true, "cadence": null, "estimated": false, "id": "margin", "max": null, "reason": null, "unit": "ticks"},
             {
@@ -12522,7 +12522,21 @@
               "max": null,
               "reason": null,
               "unit": "ticks"
-            }
+            },
+            {"available": true, "cadence": null, "estimated": false, "id": "tb", "max": 512, "reason": null, "unit": "bytes"},
+            {"available": true, "cadence": null, "estimated": false, "id": "mb", "max": 8800, "reason": null, "unit": "bytes"},
+            {"available": true, "cadence": null, "estimated": false, "id": "eb", "max": 1650000, "reason": null, "unit": "bytes"},
+            {
+              "available": false,
+              "cadence": null,
+              "cpb": {"index": 0, "vcl": false},
+              "estimated": false,
+              "id": "cpb",
+              "max": null,
+              "reason": "no_hrd",
+              "unit": "bytes"
+            },
+            {"available": true, "cadence": null, "estimated": false, "id": "dpb", "max": 5, "reason": null, "unit": "pictures"}
           ],
           "duration": 54000000,
           "episodes": [],
@@ -12532,7 +12546,13 @@
           "timing": {"type": "done"},
           "unjudged": [
             {"count": 1, "edge": true, "exempt": false, "partial": true, "rule": "buf-late", "why": "after_last_pcr"},
-            {"count": 1, "edge": true, "exempt": false, "partial": true, "rule": "tim-margin-low", "why": "after_last_pcr"}
+            {"count": 1, "edge": true, "exempt": false, "partial": true, "rule": "tim-margin-low", "why": "after_last_pcr"},
+            {"count": 1, "edge": true, "exempt": false, "partial": true, "rule": "buf-au-too-large", "why": "after_last_pcr"},
+            {"count": 1, "edge": true, "exempt": false, "partial": true, "rule": "buf-delay", "why": "after_last_pcr"},
+            {"count": 1, "edge": true, "exempt": false, "partial": true, "rule": "buf-eb-underflow", "why": "after_last_pcr"},
+            {"count": 1, "edge": true, "exempt": false, "partial": true, "rule": "buf-mb-overflow", "why": "after_last_pcr"},
+            {"count": 1, "edge": true, "exempt": false, "partial": true, "rule": "buf-tb-not-empty", "why": "after_last_pcr"},
+            {"count": 1, "edge": true, "exempt": false, "partial": true, "rule": "buf-tb-overflow", "why": "after_last_pcr"}
           ],
           "verdict": "ok",
           "video": 256
@@ -13231,9 +13251,31 @@
         "type": "ready",
         "value": {
           "first_row": 0,
-          "rows": [],
-          "runs": [0, 1, 2, 3, 4],
-          "total": 0
+          "rows": [
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "buf-no-hrd",
+                "params": []
+              },
+              "family": "video",
+              "frame": null,
+              "hint": "buf-no-hrd-hint",
+              "indicator": null,
+              "offset": null,
+              "packet": null,
+              "pid": 256,
+              "program": null,
+              "run": 5,
+              "seq": 0,
+              "severity": "info",
+              "sub_family": "buffer",
+              "tr_priority": null
+            }
+          ],
+          "runs": [0, 1, 2, 3, 4, 5],
+          "total": 1
         }
       }
     },
@@ -13255,9 +13297,9 @@
         "type": "ready",
         "value": {
           "errors": 0,
-          "infos": 0,
+          "infos": 1,
           "muted": 0,
-          "runs": [0, 1, 2, 3, 4],
+          "runs": [0, 1, 2, 3, 4, 5],
           "warnings": 0
         }
       }
@@ -13279,8 +13321,10 @@
         "session": 1,
         "type": "ready",
         "value": {
-          "groups": [],
-          "runs": [0, 1, 2, 3, 4],
+          "groups": [
+            {"family": "video", "first_seq": 0, "id": "buf-no-hrd", "pid": 256, "severity": "info", "stored": 1, "total": 1}
+          ],
+          "runs": [0, 1, 2, 3, 4, 5],
           "truncated": false
         }
       }
@@ -13358,6 +13402,11 @@
           ]
         }
       }
+    },
+    {
+      "method": "report_target",
+      "request": {"seq": 0, "session": 1},
+      "response": {"session": 1, "type": "ready", "value": null}
     },
     {
       "method": "goto_frame",
@@ -13481,9 +13530,31 @@
           "type": "report_page",
           "value": {
             "first_row": 0,
-            "rows": [],
-            "runs": [0, 1, 2, 3, 4],
-            "total": 0
+            "rows": [
+              {
+                "arrival": null,
+                "cause": null,
+                "description": {
+                  "id": "buf-no-hrd",
+                  "params": []
+                },
+                "family": "video",
+                "frame": null,
+                "hint": "buf-no-hrd-hint",
+                "indicator": null,
+                "offset": null,
+                "packet": null,
+                "pid": 256,
+                "program": null,
+                "run": 5,
+                "seq": 0,
+                "severity": "info",
+                "sub_family": "buffer",
+                "tr_priority": null
+              }
+            ],
+            "runs": [0, 1, 2, 3, 4, 5],
+            "total": 1
           }
         }
       }
@@ -13652,9 +13723,9 @@
     {
       "counts": {
         "errors": 0,
-        "infos": 0,
+        "infos": 1,
         "muted": 0,
-        "runs": [0, 1, 2, 3, 4],
+        "runs": [0, 1, 2, 3, 4, 5],
         "warnings": 0
       },
       "session": 1,
@@ -13717,6 +13788,22 @@
         "progress": 1.0,
         "runs": [
           {"kind": "syntax", "run": 4}
+        ],
+        "session": 1,
+        "state": "done",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "job": {
+        "error": null,
+        "job": 9,
+        "kind": "buffers",
+        "priority": "background",
+        "progress": 1.0,
+        "runs": [
+          {"kind": "buffers", "run": 5}
         ],
         "session": 1,
         "state": "done",

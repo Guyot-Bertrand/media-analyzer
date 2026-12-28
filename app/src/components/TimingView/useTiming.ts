@@ -1,5 +1,5 @@
-// Lectures de l'onglet Timing : la vue (`timing_view`, dont la première lecture lance l'analyse qui attend
-// l'ouverture de l'onglet), puis les courbes, d'abord sur tout le fichier (elles placent les images sur
+// Lectures de l'onglet Timing : la vue (`timing_view`, dont la première lecture lance l'analyse de timing
+// qui attend ; `opened`, l'onglet étant ouvert, aussi la passe des buffers), puis les courbes, d'abord sur tout le fichier (elles placent les images sur
 // l'axe), ensuite sur la fenêtre. Le moteur remplace une lecture de courbes par la suivante : elles passent une
 // à une, et une relecture demandée pendant l'une d'elles la suit toujours (la fin de l'analyse n'est pas
 // perdue). Rien d'une autre vidéo n'est jamais rendu.
@@ -47,14 +47,19 @@ function useAttempt(): { attempt: number; retry: () => void; settle: (error: Fai
   };
 }
 
-/** `progress` : relue aussi à l'avancement de l'analyse, pas seulement quand elle change d'état. */
-export function useTimingView(session: SessionId | null, video: number | null, progress = true): { view: TimingView | null; error: Failure | null; retry: () => void } {
+/**
+ * `progress` : relue aussi à l'avancement de l'analyse, pas seulement quand elle change d'état. `opened` : l'onglet
+ * est ouvert, donc la passe des buffers qui l'attendait démarre.
+ */
+export function useTimingView(session: SessionId | null, video: number | null, { progress = true, opened = false } = {}): { view: TimingView | null; error: Failure | null; retry: () => void } {
   const { attempt, retry, settle } = useAttempt();
   const indexEnded = useApp((s) => s.index?.complete === true || s.index?.cancelled === true);
   const settings = useApp((s) => (s.settings === null ? "" : JSON.stringify([s.settings.timing, s.settings.analysis.launch])));
-  const q = useEngineQuery("timing_view", session === null || video === null ? null : { session, video }, {
+  // Le moteur ne lance rien pour une vidéo qu'il n'a pas encore choisie : relue quand il l'a fait.
+  const taken = useApp((s) => s.videoTaken);
+  const q = useEngineQuery("timing_view", session === null || video === null ? null : { session, video, ...(opened ? { opened } : {}) }, {
     attempt,
-    version: `${indexEnded} ${settings}`,
+    version: `${indexEnded} ${settings} ${taken}`,
     refreshOn: (e) =>
       session !== null && (e.type === "report_counts" ? e.session === session : concerns(e, session) && (progress || e.type !== "job" || e.job.state !== "running")),
   });

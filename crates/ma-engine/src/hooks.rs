@@ -101,6 +101,8 @@ pub struct TestHooks {
     /// Appelé par l'analyse de timing chaque fois qu'elle consulte l'annulation : un crochet qui attend la
     /// tient en cours.
     pub timing_step: Option<TrackHook>,
+    /// De même pour la passe des buffers ; son travail avance quand même, seule sa fin attend.
+    pub buffers_step: Option<TrackHook>,
     /// Voir [`RebuildHook`].
     pub search_rebuild: Option<RebuildHook>,
     /// Voir [`OffsetReadHook`].
@@ -147,6 +149,7 @@ impl std::fmt::Debug for TestHooks {
             )
             .field("serial_analyses", &self.serial_analyses)
             .field("timing_step", &self.timing_step.as_ref().map(|_| ".."))
+            .field("buffers_step", &self.buffers_step.as_ref().map(|_| ".."))
             .field(
                 "search_rebuild",
                 &self.search_rebuild.as_ref().map(|_| ".."),

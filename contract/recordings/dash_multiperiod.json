@@ -189,7 +189,7 @@
               "current": {"bytes_done": 2892231, "bytes_total": 2892231, "job": 2, "kind": "timing", "run": 2, "state": "complete"},
               "kind": "timing"
             },
-            {"auto": null, "available": false, "current": null, "kind": "buffers"}
+            {"auto": false, "available": true, "current": null, "kind": "buffers", "wait": "remote_media"}
           ],
           "timings": [
             {"job": 2, "video": 1}

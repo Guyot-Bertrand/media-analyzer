@@ -537,6 +537,28 @@ describe("defects", () => {
     await waitFor(() => expect(rows()).toHaveLength(50));
   });
 
+  test("thousands of defects are summed up by rule", async () => {
+    const mb: EpisodeView[] = Array.from({ length: 300 }, (_, i) => syntheticEpisode({ id: "buf-mb-overflow", severity: "error", worst: 70_000, start: i * 1000, end: i * 1000, first_idx: i, hint: "buf-mb-overflow-hint" }));
+    const groups = [
+      { id: "buf-mb-overflow", severity: "error", episodes: 41_000, listed: 300 },
+      { id: "tim-margin-low", severity: "warning", episodes: 2, listed: 0 },
+    ] as const;
+    show(engine({ episodes: mb, episodes_total: 41_002, groups: [...groups] }));
+    await waitFor(() => expect(rows()).toHaveLength(200));
+    const text = plain(screen.getByTestId("timing-groups").textContent);
+    expect(text).toContain("Débordement du buffer de multiplexage (MB) (41 000) · Marge avant décodage sous le seuil de 40 ms (2)");
+    expect(plain(rows()[0]?.textContent ?? "")).toContain("70 000 octets");
+  });
+
+  test("defects of two CPBs at the same picture are chosen one after the other", async () => {
+    const cpb = syntheticEpisode({ id: "buf-cpb-overflow", severity: "error", hint: "buf-cpb-overflow-hint" });
+    const { store } = show(engine({ episodes: [cpb, { ...cpb, message: 42 }, syntheticEpisode()], episodes_total: 3 }));
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    fireEvent.click(within(rows()[1] as HTMLElement).getByTestId("timing-defect-title"));
+    expect(rows().map((r) => r.dataset["chosen"])).toEqual(["false", "true", "false"]);
+    expect(timingOf(store.getState(), 1, SYNTHETIC_VIDEO).episode).toEqual({ id: "buf-cpb-overflow", first_idx: 2000, nth: 1 });
+  });
+
   test("a defect asked by another view is chosen and centred once known", async () => {
     const t = engine();
     const { store } = show(t, { state: { settings: null } });
@@ -576,9 +598,81 @@ describe("states", () => {
     expect(document.querySelector('[data-testid="timing-view"] .led[data-state="ok"]')).toBeNull();
     const buffer = panel("buffer");
     expect(buffer).toHaveTextContent("Buffers non contrôlés");
-    // Cette version ne sait pas encore lancer la passe : aucun bouton qui échouerait.
-    expect(buffer).toHaveTextContent("pas encore");
+    expect(buffer).toHaveTextContent("Leur contrôle n'a pas été lancé");
+  });
+
+  test("content that cannot be checked says so, without a button that would fail", async () => {
+    const t = engine({ ...none, verdict: "ok" });
+    t.on("analyses", (r) => ({ session: r.session, value: { analyses: [{ kind: "buffers", available: false, current: null, auto: null }], videos: [] } }));
+    show(t);
+    await waitFor(() => expect(panel("buffer")).toHaveTextContent("ne permet pas de les contrôler"));
     expect(screen.queryByTestId("timing-launch-buffers")).toBeNull();
+  });
+
+  test("the open tab says so to the engine, which then starts the buffer pass", async () => {
+    covers("UI.TIMING.06");
+    const t = engine(none);
+    const { store } = show(t);
+    const asked = () => t.calls.filter((c) => c.method === "timing_view");
+    await waitFor(() => expect(asked()[0]?.request).toEqual({ session: 1, video: SYNTHETIC_VIDEO, opened: true }));
+    // Le moteur ne lance rien avant d'avoir pris cette vidéo.
+    const before = asked().length;
+    act(() => store.setState((s) => ({ videoTaken: s.videoTaken + 1 })));
+    await waitFor(() => expect(asked().length).toBeGreaterThan(before));
+  });
+
+  test("a waiting buffer pass says what it waits for, remote media what it costs", async () => {
+    covers("UI.TIMING.06");
+    const busy = show(engine({ ...none, buffers: { type: "waiting" }, buffers_wait: null, buffers_behind: "syntax_check" }));
+    await waitFor(() => expect(plain(panel("buffer").textContent)).toContain("attend la fin d'une autre tâche : Contrôle de syntaxe"));
+    expect(screen.queryByTestId("timing-launch-buffers")).toBeNull();
+    busy.unmount();
+    const index = show(engine({ ...none, buffers: { type: "waiting" }, buffers_wait: null, buffers_behind: "index" }));
+    await waitFor(() => expect(panel("buffer")).toHaveTextContent("démarre après l'indexation"));
+    index.unmount();
+    show(engine({ ...none, buffers_wait: "remote_media" }));
+    await screen.findByTestId("timing-launch-buffers");
+    expect(panel("buffer")).toHaveTextContent("peut la télécharger");
+  });
+
+  test("a failed buffer pass gives its reason, a running one can be stopped", async () => {
+    const job = (state: "failed" | "running") => ({ ...syntheticJob(7, state, 1), kind: "buffers" as const });
+    const with7 = (t: FakeTransport) =>
+      t.on("analyses", (r) => ({ session: r.session, value: { analyses: [{ kind: "buffers", available: true, current: null, auto: true }], videos: [], buffers: [{ video: SYNTHETIC_VIDEO, job: 7 }] } }));
+    const failed = show(with7(engine({ ...none, buffers: { type: "failed", percent: 40 } })), { state: { jobs: { 7: { ...job("failed"), error: { type: "io", kind: "modified" } } } } });
+    await waitFor(() => expect(plain(panel("buffer").textContent)).toContain("Contrôle en échec à 40 % : "));
+    expect(screen.getByTestId("timing-launch-buffers")).toHaveTextContent("Contrôler à nouveau");
+    failed.unmount();
+    const t = with7(engine({ ...none, buffers: { type: "running", percent: 4 } }));
+    t.on("cancel_job", () => null);
+    show(t, { state: { jobs: { 7: job("running") } } });
+    fireEvent.click(await screen.findByTestId("timing-stop-buffers"));
+    await waitFor(() => expect(t.calls.find((c) => c.method === "cancel_job")?.request).toEqual({ session: 1, job: 7 }));
+  });
+
+  test("rules changed since the buffer pass are said, with the way to apply them", async () => {
+    show(engine({ ...none, verdict: "not_applicable", buffers: { type: "done" }, buffers_rules: { timing: true, buffer: false } }));
+    await screen.findByTestId("timing-launch-buffers");
+    expect(panel("buffer")).toHaveTextContent("Les règles ont changé");
+    expect(panel("defects").querySelector('.led[data-state="ok"]')).toBeNull();
+  });
+
+  test("an unknown number of pictures is never written as zero", async () => {
+    covers("UI.TIMING.06");
+    const all = { partial: false, edge: false, exempt: false, count: 0 } as const;
+    show(engine({ ...none, verdict: "not_applicable", buffers: { type: "done" }, unjudged: [{ ...all, rule: "buf-tb-overflow", why: "encrypted" }, { ...all, rule: "tim-margin-low", why: "before_access", partial: true, edge: true }] }));
+    const notes = plain((await screen.findByTestId("timing-notes")).textContent);
+    expect(notes).toContain("Des images ne sont pas jugées, sans effet sur le verdict : avant le premier point d'accès");
+    expect(plain(panel("defects").textContent)).toContain("1 règle non jugée en entier : le contenu est chiffré");
+    expect(plain(panel("defects").textContent)).not.toMatch(/\b0 image/);
+  });
+
+  test("buffer curves stay out of the drift panel", async () => {
+    const eb = syntheticCurve("eb", { available: false, reason: "no_schedule", cadence: null, unit: "bytes" });
+    show(engine({ ...none, buffers: { type: "done" }, curves: [syntheticCurve("margin"), syntheticCurve("cadence"), syntheticCurve("av"), eb] }));
+    await screen.findByTestId("timing-curve-margin");
+    expect(screen.queryByTestId("timing-na")).toBeNull();
+    expect(screen.queryByTestId("timing-curve-eb")).toBeNull();
   });
 
   test("the buffer pass can be launched where the engine offers it", async () => {

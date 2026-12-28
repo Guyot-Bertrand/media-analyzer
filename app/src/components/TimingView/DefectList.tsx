@@ -1,6 +1,6 @@
 // Liste des défauts : un par ligne, avec début, durée et pire valeur, et de quoi aller au graphe, à l'image et au
 // message. La piste de solution n'est ouverte que sous le défaut choisi.
-import type { EpisodeView } from "@contract";
+import type { EpisodeGroup, EpisodeView } from "@contract";
 import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
@@ -44,6 +44,7 @@ export function DefectList({
   owner,
   episodes,
   total,
+  groups,
   chosen,
   threshold,
   compact,
@@ -59,6 +60,8 @@ export function DefectList({
   owner: string;
   episodes: readonly EpisodeView[];
   total: number;
+  /** Tous les défauts, par règle ; montrés si la liste ne tient pas sur une page. */
+  groups: readonly EpisodeGroup[];
   /** Rang du défaut choisi ; −1 : aucun. */
   chosen: number;
   threshold: number;
@@ -94,6 +97,11 @@ export function DefectList({
         </div>
       )}
       {episodes.length === 0 && empty}
+      {groups.length > 1 && total > PAGE && (
+        <div className="tm-notes" data-testid="timing-groups">
+          {groups.map((g) => t("timing-group", { title: episodeTitle(g, threshold, t), count: formatInt(g.episodes, l) })).join(" · ")}
+        </div>
+      )}
       {episodes.length > 0 && (
         <div role="list" aria-label={t("timing-nav")}>
           {episodes.slice(first, first + PAGE).map((e, i) => {
@@ -102,7 +110,7 @@ export function DefectList({
             const start = timeText(e.start);
             const meta = episodeMeta(e, l, t);
             return (
-              <div role="listitem" key={`${e.id} ${e.first_idx}`} className="tm-defect" data-testid="timing-defect" data-chosen={selected} data-severity={e.severity}>
+              <div role="listitem" key={at} className="tm-defect" data-testid="timing-defect" data-chosen={selected} data-severity={e.severity}>
                 <div className="tm-defect-row">
                   <Led state={SEVERITY_LEDS[e.severity]} size={12} label={t(LED_LABEL_IDS[SEVERITY_LEDS[e.severity]])} />
                   <Tooltip content={t("timing-defect-tip", { start, meta })}>

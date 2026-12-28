@@ -190,6 +190,11 @@ export const DRIFT_THRESHOLD_MS_DEFAULT = 40;
 export const MAX_CURVE_POINTS = 4096;
 
 /**
+ * Défauts listés au plus par `timing_view` ; `episodes_total` et `groups` les comptent tous.
+ */
+export const MAX_LISTED_EPISODES = 2000;
+
+/**
  * Boîtes rendues au plus par `boxes` (`truncated` au-delà).
  */
 export const MAX_BOX_PAGE = 2000;
@@ -1638,6 +1643,31 @@ export type AudioChoice = { track: number,
 compared: boolean, };
 
 /**
+ * Hypothèses du CPB estimé, au début du flux.
+ */
+export type Assumptions = {
+/**
+ * Débit d'entrée, en bits par seconde.
+ */
+rate: number,
+/**
+ * Taille du buffer, en bits.
+ */
+size: number,
+/**
+ * Débit et taille déclarés par le flux ; sinon, valeurs par défaut de son niveau.
+ */
+declared: boolean,
+/**
+ * Attente avant le premier retrait.
+ */
+start_delay: number,
+/**
+ * Elles changent plus loin dans le flux.
+ */
+varies: boolean, };
+
+/**
  * Ce qui ouvre un tronçon de l'axe.
  */
 export type BreakCauseName = "pcr_discontinuity" | "pcr_pid" | "pcr_anomaly" | "pts_discontinuity" | "loss" | "period" | "init" | "other";
@@ -1654,6 +1684,46 @@ first_idx: number,
  * Cadence de référence du tronçon qui commence ; absente si elle est inconnue ou sans objet.
  */
 cadence?: CadenceView | null, };
+
+/**
+ * Sous-familles jugées par une passe des buffers.
+ */
+export type BuffersRulesView = { timing: boolean, buffer: boolean, };
+
+/**
+ * Un des CPB déclarés par le flux.
+ */
+export type CpbTest = {
+/**
+ * HRD « VCL » ; sinon « NAL ».
+ */
+vcl: boolean,
+/**
+ * Rang du CPB dans le HRD (`SchedSelIdx`), à partir de 0.
+ */
+index: number, };
+
+/**
+ * Tous les défauts d'une règle, listés ou non.
+ */
+export type EpisodeGroup = {
+/**
+ * Identifiant de la règle.
+ */
+id: string, severity: Severity, episodes: number,
+/**
+ * Ceux que donne `TimingView::episodes`.
+ */
+listed: number, };
+
+/**
+ * Image décodée dans la fenêtre.
+ */
+export type PictureMark = {
+/**
+ * Son instant de décodage sur l'axe.
+ */
+t: number, decode_idx: number, kind: PictureKind, };
 
 /**
  * D'où vient la cadence de référence.
@@ -1682,7 +1752,7 @@ export type CurveInfo = { id: CurveName,
  */
 available: boolean,
 /**
- * Pourquoi il n'y a aucun point ; absent tant que l'analyse n'est pas finie.
+ * Pourquoi il n'y a aucun point ; absent tant que l'analyse de la courbe n'est pas finie.
  */
 reason: TimingReason | null,
 /**
@@ -1690,23 +1760,36 @@ reason: TimingReason | null,
  */
 estimated: boolean,
 /**
- * Plafond de la courbe ; `None` : elle n'en a pas.
+ * Taille du buffer, plafond de la courbe ; `None` : elle n'en a pas, ou pas encore (analyse en cours).
  */
 max: number | null, unit: CurveUnit,
 /**
  * Référence des courbes `cadence` et `av`.
  */
-cadence: CadenceView | null, };
+cadence: CadenceView | null,
+/**
+ * Le flux change de taille de buffer : la plus petite ; `max` est la plus grande. Le plafond n'est alors
+ * pas une ligne droite, et la courbe seule ne dit pas où il est dépassé : les défauts le disent.
+ */
+max_least?: number | null,
+/**
+ * CPB de la courbe `cpb`.
+ */
+cpb?: CpbTest | null,
+/**
+ * Hypothèses d'une courbe estimée.
+ */
+assumptions?: Assumptions | null, };
 
 /**
  * Courbe d'une vidéo.
  */
-export type CurveName = "margin" | "cadence" | "av";
+export type CurveName = "margin" | "cadence" | "av" | "tb" | "mb" | "eb" | "cpb" | "dpb" | "vbv" | "cpb_estimated";
 
 /**
  * Unité des valeurs d'une courbe.
  */
-export type CurveUnit = "ticks" | "bytes";
+export type CurveUnit = "ticks" | "bytes" | "pictures";
 
 /**
  * Défaut : suite d'images voisines qui manquent à une même règle.
@@ -1768,7 +1851,8 @@ size: number,
  */
 at?: number,
 /**
- * Temps passé dans EB, d'après l'analyse des buffers ; `None` : pas calculé.
+ * Temps passé dans EB, de l'entrée de son premier octet à son retrait, d'après la passe des buffers ;
+ * `None` : pas demandé (`TimingPictureRequest::eb_delay`), passe pas finie, ou pas d'EB.
  */
 eb_delay: number | null, };
 
@@ -1779,7 +1863,16 @@ export type Series = { curve: CurveName, points: Array<SeriesPoint>,
 /**
  * `None` : aucun point.
  */
-stats: SeriesStats | null, };
+stats: SeriesStats | null,
+/**
+ * CPB de la courbe `cpb`.
+ */
+cpb?: CpbTest | null,
+/**
+ * Fenêtre d'une seconde au plus : points exacts de la simulation, à relier par des droites. Un retrait en
+ * donne deux au même instant : avant, puis après. Un point peut dépasser de chaque côté de la fenêtre.
+ */
+exact?: boolean, };
 
 /**
  * Point d'une série : valeurs extrêmes entre `t` et le point suivant.
@@ -1817,14 +1910,18 @@ to: number,
  * Points qui portent des valeurs, au plus, par courbe : de 1 à `MAX_CURVE_POINTS`. Les points nuls des
  * interruptions s'y ajoutent, un au plus après chacun : jusqu'à deux fois plus en tout.
  */
-points: number, };
+points: number,
+/**
+ * CPB de la courbe `cpb` ; absent : le premier de [`TimingView::curves`].
+ */
+cpb?: CpbTest | null, };
 
 /**
  * Chiffres clés d'une courbe sur la fenêtre, à une tranche de 100 ms près à ses bords.
  */
 export type SeriesStats = { min: number, max: number,
 /**
- * `None` : `no_slope` dit pourquoi.
+ * `None` : `no_slope` dit pourquoi, sauf pour un buffer, qui n'a jamais de pente.
  */
 slope_ms_per_hour: number | null, no_slope?: NoSlope,
 /**
@@ -1846,7 +1943,7 @@ export type NoSlope = "unfinished" | "unjudged" | "measured" | "short";
 /**
  * Pourquoi une courbe manque, ou pourquoi une règle n'a pas jugé une image.
  */
-export type TimingReason = "no_arrival" | "no_timestamps" | "too_few_pictures" | "variable_rate" | "no_audio" | "unknown_level" | "unknown_rate" | "encrypted" | "loss" | "damaged" | "before_access" | "access_late" | "before_pcr" | "after_last_pcr" | "pcr_absent" | "clock_break" | "too_many_segments" | "no_stamp" | "unknown_duration" | "unknown_byte" | "second_field" | "picture24h" | "low_delay" | "trick_mode" | "other";
+export type TimingReason = "no_arrival" | "no_timestamps" | "too_few_pictures" | "variable_rate" | "no_audio" | "unknown_level" | "unknown_rate" | "encrypted" | "loss" | "damaged" | "before_access" | "access_late" | "before_pcr" | "after_last_pcr" | "pcr_absent" | "clock_break" | "too_many_segments" | "no_stamp" | "unknown_duration" | "unknown_byte" | "second_field" | "picture24h" | "low_delay" | "trick_mode" | "backlog" | "no_schedule" | "before_buffering" | "buffering_late" | "hrd_delay" | "decoding_unit" | "unknown_size" | "stream_edge" | "sequence_edge" | "unreadable" | "unknown_refs" | "mixed_delays" | "removal_late" | "level_limit" | "nothing_declared" | "rate_too_high" | "buffer_too_large" | "unknown_schedule" | "several_cpbs" | "no_clock" | "extreme" | "dpb_too_large" | "no_rate" | "unknown_profile" | "mpeg1" | "maybe_still" | "no_hrd" | "no_sei" | "other";
 
 /**
  * Règles jugées par une analyse de timing : seuil et sous-familles.
@@ -1866,9 +1963,14 @@ export type TimingSeries = { from: number, to: number,
  */
 series: Array<Series>,
 /**
- * Analyse pas finie : les courbes sont complètes jusqu'à cet instant. `None` : elles le sont toutes.
+ * Une des analyses n'est pas finie : les courbes sont complètes jusqu'à cet instant. `None` : elles le
+ * sont toutes.
  */
-complete_to: number | null, };
+complete_to: number | null,
+/**
+ * Images de la fenêtre, avec les points exacts d'un buffer ([`Series::exact`]).
+ */
+pictures?: Array<PictureMark> | null, };
 
 /**
  * Images qu'une règle n'a pas jugées, pour une raison.
@@ -1892,7 +1994,11 @@ edge: boolean,
 /**
  * La règle est sans objet pour ces images : ce n'est ni une lacune, ni « conforme ».
  */
-exempt: boolean, count: number, };
+exempt: boolean,
+/**
+ * 0 : nombre inconnu (contenu tout chiffré : aucune image n'y a été trouvée).
+ */
+count: number, };
 
 /**
  * Vue de l'onglet Timing d'une vidéo (`Engine::timing_view`).
@@ -1907,11 +2013,12 @@ audio: Array<AudioChoice>,
  */
 duration: number, breaks: Array<BreakView>, curves: Array<CurveInfo>,
 /**
- * 1 000 par règle au plus ; `episodes_total` les compte tous.
+ * Défauts des deux analyses, dans l'ordre du temps : [`MAX_LISTED_EPISODES`] au plus, partagés entre les
+ * règles, la pire valeur de chacune comprise ; `episodes_total` les compte tous, `groups` par règle.
  */
 episodes: Array<EpisodeView>, episodes_total: number,
 /**
- * Ensemble des règles : `error` ou `warning`, le pire défaut ; `ok`, tout ce qui se juge l'a été, sans
+ * Ensemble des règles des analyses finies (`buffers` ne compte que si elle est `done`) : `error` ou `warning`, le pire défaut ; `ok`, tout ce qui se juge l'a été, sans
  * défaut, aux bords normaux d'une capture près ; `pending`, analyse pas finie ; `not_applicable`, rien
  * n'a été jugé, ou pas assez pour conclure : `unjudged` dit pourquoi.
  */
@@ -1923,7 +2030,26 @@ rules: TimingRulesView, timing: PassState, buffers: PassState,
 /**
  * Pourquoi l'analyse n'est pas partie (`timing` = `off`) ; absent sinon.
  */
-timing_wait?: AnalysisWait | null, buffers_wait?: AnalysisWait | null, unjudged: Array<TimingUnjudged>,
+timing_wait?: AnalysisWait | null,
+/**
+ * De même pour `buffers`. `remote_media` : elle relirait tout le média, donc jamais sans demande ;
+ * `on_demand` : elle part à la première ouverture de l'onglet (`TimingViewRequest::opened`).
+ */
+buffers_wait?: AnalysisWait | null,
+/**
+ * `buffers` = `waiting` : tâche dont elle attend la fin, de cette session ou d'une autre ; absent si elle
+ * n'attend qu'un fil libre.
+ */
+buffers_behind?: JobKind | null,
+/**
+ * Sous-familles de la passe des buffers, si ce ne sont plus celles de `rules` : la relancer applique les
+ * réglages du moment. Absent sinon.
+ */
+buffers_rules?: BuffersRulesView | null,
+/**
+ * Défauts par règle, les plus graves puis les plus nombreux d'abord ; absent sans défaut.
+ */
+groups?: Array<EpisodeGroup> | null, unjudged: Array<TimingUnjudged>,
 /**
  * Instant du premier point d'accès, s'il vient après plus de 10 s de flux ; `unjudged` compte alors les
  * images d'avant (`access_late`).
@@ -2110,7 +2236,7 @@ export type AnalysisWait = "remote_media" | "on_demand" | "software_decoding" | 
 
 /**
  * État de chaque genre d'analyse (`Engine::analyses`), dans l'ordre `Tr101290`, `Bitrate`, `Syntax`,
- * `Manifest` (session OTT seulement), `Timing` (de la vidéo choisie), `Buffers` (pas encore disponible).
+ * `Manifest` (session OTT seulement), `Timing` et `Buffers` (de la vidéo choisie).
  */
 export type Analyses = { analyses: Array<AnalysisStatus>,
 /**
@@ -2121,7 +2247,11 @@ videos?: Array<VideoCheck> | null,
  * Ajout v1 (M8f) : dernière analyse de timing demandée pour chaque vidéo, choisie ou non ; absent sans
  * aucune. Lire `timing_view` d'une vidéo listée ne lance rien.
  */
-timings?: Array<TimingJob> | null, };
+timings?: Array<TimingJob> | null,
+/**
+ * Ajout v1 (M8f) : de même, dernière passe des buffers demandée pour chaque vidéo.
+ */
+buffers?: Array<TimingJob> | null, };
 
 /**
  * Tâches créées par `Engine::start_analysis`, une par genre demandé, dans l'ordre de la demande.
@@ -2129,7 +2259,7 @@ timings?: Array<TimingJob> | null, };
 export type StartedAnalyses = { jobs: Array<JobId>, };
 
 /**
- * Analyse de timing demandée pour une vidéo.
+ * Analyse de timing, ou des buffers, demandée pour une vidéo.
  */
 export type TimingJob = { video: number, job: JobId, };
 
@@ -4280,9 +4410,13 @@ export type VideoSequencesRequest = { session: SessionId, video: number, };
 export type VideoSheetRequest = { session: SessionId, video: number, sequence: number, };
 
 /**
- * `timing_view` : vue de l'onglet Timing de la vidéo ; lance l'analyse qui attendait son ouverture.
+ * `timing_view` : vue de l'onglet Timing de la vidéo ; lance l'analyse de timing si elle attendait.
  */
-export type TimingViewRequest = { session: SessionId, video: number, };
+export type TimingViewRequest = { session: SessionId, video: number,
+/**
+ * L'onglet est ouvert : lance aussi la passe des buffers qui l'attendait. Absent : simple lecture (LED).
+ */
+opened?: boolean, };
 
 /**
  * `timing_series` : points et chiffres clés des courbes sur une fenêtre.
@@ -4292,7 +4426,11 @@ export type TimingSeriesRequest = { session: SessionId, query: SeriesQuery, };
 /**
  * `timing_picture` : horodatages, arrivée et marge de l'image `decode_idx`.
  */
-export type TimingPictureRequest = { session: SessionId, video: number, decode_idx: number, };
+export type TimingPictureRequest = { session: SessionId, video: number, decode_idx: number,
+/**
+ * Calcule aussi `PictureTiming::eb_delay`, ce qui relit quelques secondes du média.
+ */
+eb_delay?: boolean, };
 
 /**
  * `alignment` : unités des autres pistes rattachées à l'image `pres_idx`.

@@ -19,7 +19,7 @@ export function useAnalyses(session: SessionId | null): Analyses | null {
   );
   const several = useApp((s) => (s.session?.file?.videos.length ?? 0) > 1);
   const indexEnded = useApp((s) => s.index?.complete === true || s.index?.cancelled === true);
-  const settings = useApp((s) => (s.settings === null ? "" : JSON.stringify([s.settings.conformance, s.settings.analysis.launch])));
+  const settings = useApp((s) => (s.settings === null ? "" : JSON.stringify([s.settings.conformance, s.settings.timing, s.settings.analysis.launch])));
   const [ticks, setTicks] = useState(0);
   const readAt = useRef(-RUNNING_MS);
   useEffect(

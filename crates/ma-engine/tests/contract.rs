@@ -944,8 +944,9 @@ fn every_request_parses_from_its_required_fields_only() {
     // dix-neuf depuis `BoxesRequest.from` (Tâche 17b, tour 1), vingt et un depuis
     // `EventsRequest.order` et `at_seq` (Tâche 19, tour 1), vingt-deux depuis
     // `ManifestTextRequest.original` (M8c, Tâche 9d), vingt-trois depuis
-    // `ComputedSegmentsRequest.rendition` (M8d, Tâche 16, tour 1).
-    assert_eq!(optional, 23, "champs facultatifs des requêtes");
+    // `ComputedSegmentsRequest.rendition` (M8d, Tâche 16, tour 1), vingt-cinq depuis
+    // `TimingViewRequest.opened` et `TimingPictureRequest.eb_delay` (M8f, Tâche 14).
+    assert_eq!(optional, 25, "champs facultatifs des requêtes");
     // Le filtre du rapport : tous ses champs sont facultatifs, `{}` est le filtre vide.
     assert!(
         names
@@ -1041,7 +1042,7 @@ fn method_table_is_exact() {
 )]
 fn bounds_are_exported_with_their_values() {
     use ma_engine::api as box_api;
-    let expected: [(&str, u64); 44] = [
+    let expected: [(&str, u64); 45] = [
         (
             "SETTINGS_VERSION",
             u64::from(ma_engine::api::SETTINGS_VERSION),
@@ -1086,6 +1087,7 @@ fn bounds_are_exported_with_their_values() {
         ("DRIFT_THRESHOLD_MS_MAX", 1000),
         ("DRIFT_THRESHOLD_MS_DEFAULT", 40),
         ("MAX_CURVE_POINTS", 4096),
+        ("MAX_LISTED_EPISODES", 2000),
         ("MAX_BOX_PAGE", u64::from(ma_engine::api::MAX_BOX_PAGE)),
         (
             "MAX_BOX_ENTRIES",

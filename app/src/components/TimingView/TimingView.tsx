@@ -26,7 +26,7 @@ import { Panel } from "./Panel";
 import { PassBanner } from "./PassBanner";
 import { TIMING_SHORTCUTS, Toolbar, type Readout } from "./Toolbar";
 import { type Knot, type Span, TICKS_PER_S, centreSpan, episodeSpan, knotsOf, overlaps, panSpan, periodAt, pictureAt, timeOf, valueAt, zoomSpan } from "./axis";
-import { aboutText, episodeTitle, gapText, msText, timeText, whyText } from "./format";
+import { aboutText, episodeTitle, gapText, isDrift, msText, timeText, whyText } from "./format";
 import { useTimingCurves, useTimingPicture, useTimingView } from "./useTiming";
 import { summary, worstLed } from "./verdict";
 import "./TimingView.css";
@@ -53,10 +53,9 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
   };
   const choose: AppState["chooseTiming"] = (change) => store.getState().chooseTiming(change);
 
-  const { view, error, retry } = useTimingView(session, video);
+  const { view, error, retry } = useTimingView(session, video, { opened: true });
   const analyses = useAnalyses(session);
-  const buffersOffered = analyses?.analyses.find((a) => a.kind === "buffers")?.available === true;
-  const [width, setWidth] = useState(0);
+    const [width, setWidth] = useState(0);
   const duration = Math.max(1, view?.duration ?? 1);
   const started = view !== null && view.timing.type !== "off" && view.timing.type !== "waiting";
   const curves = useTimingCurves({
@@ -90,7 +89,13 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
   // Un défaut demandé par une autre vue se centre une fois connu ; sinon la fenêtre suit l'image courante, une fois
   // par changement d'image.
   const episodes = view?.episodes ?? [];
-  const chosen = place.episode === null ? -1 : episodes.findIndex((e) => e.id === place.episode?.id && e.first_idx === place.episode.first_idx);
+  const same = (e: EpisodeView, r: { id: string; first_idx: number }): boolean => e.id === r.id && e.first_idx === r.first_idx;
+  const chosen = ((): number => {
+    const r = place.episode;
+    if (r === null) return -1;
+    let nth = r.nth ?? 0;
+    return episodes.findIndex((e) => same(e, r) && nth-- === 0);
+  })();
   const target = episodes[chosen];
   const settled = view?.timing.type === "done";
   useEffect(() => {
@@ -138,19 +143,22 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
       if (picked.current === mine && now.sessionId === session && now.selection.video === video) goTo(to);
     }, () => undefined);
   };
-  const refOf = (e: EpisodeView): EpisodeRef => ({ id: e.id, first_idx: e.first_idx });
+  const refOf = (e: EpisodeView, at: number): EpisodeRef => {
+    const nth = episodes.slice(0, at).filter((x) => same(x, e)).length;
+    return { id: e.id, first_idx: e.first_idx, ...(nth === 0 ? {} : { nth }) };
+  };
   const select = (at: number): void => {
     const e = episodes[at];
     if (e === undefined) return;
     const w = now();
     // Hors de la fenêtre : elle y va, au même zoom.
     const middle = Math.min((e.start + e.end) / 2, e.start + (w[1] - w[0]) / 2);
-    if (overlaps(e, w)) keep({ episode: refOf(e) });
-    else show(centreSpan(w, middle, duration), { episode: refOf(e) });
+    if (overlaps(e, w)) keep({ episode: refOf(e, at) });
+    else show(centreSpan(w, middle, duration), { episode: refOf(e, at) });
   };
   const graph = (at: number): void => {
     const e = episodes[at];
-    if (e !== undefined) show(episodeSpan(e, duration), { episode: refOf(e) });
+    if (e !== undefined) show(episodeSpan(e, duration), { episode: refOf(e, at) });
   };
   const message = (seq: number): void => {
     if (session === null) return;
@@ -265,7 +273,7 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
                 {...frame(id)}
                 title={t("timing-drift")}
                 tip={t("timing-drift-tip")}
-                led={worstLed(episodes.filter((e) => e.message !== null && (e.id.startsWith("tim-") || e.id === "buf-late")))}
+                led={worstLed(episodes.filter((e) => e.message !== null && isDrift(e)))}
                 tools={view !== null && <DriftTools view={view} hidden={timing.hidden} onToggle={(c) => choose({ hidden: toggled(timing.hidden, c) })} />}
                 stats={view !== null && <DriftStats view={view} series={curves.current ? (place.window === null ? curves.whole : curves.detail) : null} hidden={timing.hidden} />}
               >
@@ -300,7 +308,7 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
           if (id === "buffer") {
             return (
               <Panel key={id} {...frame(id)} title={t("timing-buffer")} tip={t("timing-buffer-tip")}>
-                {view !== null && <BufferPanel view={view} available={buffersOffered} />}
+                {view !== null && <BufferPanel view={view} analyses={analyses} />}
               </Panel>
             );
           }
@@ -326,6 +334,7 @@ export function TimingView({ root, compact = false }: { root: StructureNode | nu
                   owner={owner}
                   episodes={episodes}
                   total={total}
+                  groups={view.groups ?? []}
                   chosen={chosen}
                   threshold={view.rules.threshold_ms}
                   compact={compact}

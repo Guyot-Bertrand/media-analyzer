@@ -12,8 +12,10 @@ use ma_core::{
     At, AxisTime, Codec, Episode, EpisodeRule, EpisodeTracker, MAX_EPISODES, Message, UnjudgedWhy,
 };
 use ma_store::{
-    CurveBlock, CurveBuilder, CurveId, CurveInfoRow, CurveStats, RuleResultRow, RuleUnjudgedRow,
+    CurveAssumptions, CurveBlock, CurveBuilder, CurveId, CurveInfoRow, CurveLimit, CurveStats,
+    RuleResultRow, RuleUnjudgedRow,
 };
+use ma_timing::Families;
 
 /// Points gardés au plus dans une fenêtre fine : bien plus qu'une seconde n'en a, même à 1 Gb/s.
 const MAX_FINE_POINTS: usize = 1 << 21;
@@ -162,6 +164,47 @@ pub(super) enum Kind {
     Vbv(VbvParams),
 }
 
+impl Kind {
+    /// Tailles des buffers que montrent les courbes de `channel`.
+    fn limits(&self, channel: Channel) -> Vec<(CurveId, CurveLimit)> {
+        let plain = |buf, size: u64| (channel.curve(buf), limit(size, None));
+        match self {
+            Kind::Tstd(p) => vec![
+                plain(Buf::Tb, p.tb_bytes.into()),
+                plain(Buf::Mb, p.mb_bytes),
+                plain(Buf::Eb, p.eb_bytes),
+            ],
+            Kind::Cpb(p) => vec![plain(Buf::Cpb, p.rate.cpb_size / 8)],
+            Kind::Estimated(a) => {
+                let assumed = CurveAssumptions {
+                    rate: a.rate,
+                    size: a.size,
+                    declared: a.declared,
+                    start_delay: a.start_delay,
+                    varies: false,
+                };
+                vec![(
+                    channel.curve(Buf::Estimated),
+                    limit(a.size / 8, Some(assumed)),
+                )]
+            }
+            // Une image est toujours gardée ([`messages::dpb_message`]).
+            Kind::Dpb(size, _) => vec![plain(Buf::Dpb, (*size).max(1).into())],
+            Kind::Vbv(p) => vec![plain(Buf::Vbv, p.size_bits / 8)],
+            Kind::Stamps | Kind::Output => Vec::new(),
+        }
+    }
+}
+
+fn limit(size: u64, assumed: Option<CurveAssumptions>) -> CurveLimit {
+    let size = i64::try_from(size).unwrap_or(i64::MAX);
+    CurveLimit {
+        least: size,
+        most: size,
+        assumed,
+    }
+}
+
 struct Slot {
     channel: Channel,
     kind: Kind,
@@ -268,6 +311,11 @@ pub(super) struct Out {
     totals: BTreeMap<&'static str, (usize, u64)>,
     whys: BTreeMap<&'static str, (Reason, EpisodeTracker)>,
     tallies: BTreeMap<Group, Tally>,
+    /// Tailles des buffers.
+    limits: Vec<(CurveId, CurveLimit)>,
+    /// Épisodes de chaque test de CPB, un ajout par jeu de paramètres.
+    cpb_faults: Vec<(CurveId, u64)>,
+    families: Families,
     window: Option<Window>,
     /// Dernier instant d'une courbe.
     latest: i64,
@@ -287,8 +335,8 @@ pub(super) struct Results {
 }
 
 impl Out {
-    /// `window` : ne garde que ces points, sans rien juger.
-    pub(super) fn new(window: Option<Window>, stop: Arc<AtomicBool>) -> Out {
+    /// `families` : règles à garder ; `window` : ne garde que ces points, sans rien juger.
+    pub(super) fn new(families: Families, window: Option<Window>, stop: Arc<AtomicBool>) -> Out {
         Out {
             curves: Vec::new(),
             slots: Vec::new(),
@@ -296,6 +344,9 @@ impl Out {
             totals: BTreeMap::new(),
             whys: BTreeMap::new(),
             tallies: BTreeMap::new(),
+            limits: Vec::new(),
+            cpb_faults: Vec::new(),
+            families,
             window,
             latest: i64::MIN,
             stop,
@@ -341,6 +392,19 @@ impl Out {
             let old = self.slots.swap_remove(i);
             self.close(old);
         }
+        for (id, new) in kind.limits(channel) {
+            let Some((_, l)) = self.limits.iter_mut().find(|l| l.0 == id) else {
+                self.limits.push((id, new));
+                continue;
+            };
+            (l.least, l.most) = (l.least.min(new.least), l.most.max(new.most));
+            if let (Some(a), Some(b)) = (&mut l.assumed, new.assumed) {
+                a.varies |= CurveAssumptions {
+                    varies: false,
+                    ..*a
+                } != b;
+            }
+        }
         self.slots.push(Slot {
             channel,
             kind,
@@ -350,7 +414,18 @@ impl Out {
     }
 
     fn close(&mut self, slot: Slot) {
-        let episodes = slot.tracker.finish();
+        let mut episodes = slot.tracker.finish();
+        let families = self.families;
+        if let Channel::Cpb(_) = slot.channel {
+            let id = slot.channel.curve(Buf::Cpb);
+            let count = episodes.totals.iter().map(|t| t.1).sum();
+            match self.cpb_faults.iter_mut().find(|f| f.0 == id) {
+                Some(f) => f.1 += count,
+                None => self.cpb_faults.push((id, count)),
+            }
+        }
+        episodes.totals.retain(|t| families.has(t.0));
+        episodes.list.retain(|e| families.has(e.rule));
         for (rule, n) in &episodes.totals {
             self.totals.entry(rule.def.id).or_default().1 += n;
         }
@@ -465,7 +540,10 @@ impl Out {
         if left.last.replace(at.idx) != Some(at.idx) {
             left.count += 1;
         }
-        if why.is_edge() || why.is_exempt() {
+        let families = self.families;
+        let wanted =
+            families.has(&messages::UNJUDGED) && group.rules(None).iter().any(|r| families.has(r));
+        if why.is_edge() || why.is_exempt() || !wanted {
             return;
         }
         let (_, tracker) = self
@@ -532,6 +610,8 @@ impl Out {
                 out.infos.push(CurveInfoRow {
                     curve: *id,
                     stats: Err(why.clone()),
+                    limit: None,
+                    faults: 0,
                 });
             }
         }
@@ -546,6 +626,13 @@ impl Out {
                         max_step,
                         partial: c.partial,
                     }),
+                    limit: self.limits.iter().find(|l| l.0 == c.id).map(|l| l.1),
+                    faults: self
+                        .cpb_faults
+                        .iter()
+                        .filter(|f| f.0 == c.id)
+                        .map(|f| f.1)
+                        .sum(),
                 });
             }
             out.blocks.extend(c.builder.finish());
@@ -556,7 +643,7 @@ impl Out {
             } else {
                 t.rules.clone()
             };
-            for rule in rules {
+            for rule in rules.into_iter().filter(|r| self.families.has(r)) {
                 let id = rule.def.id;
                 let episodes = self.totals.get(id).map_or(0, |t| t.1);
                 if t.judged || episodes > 0 {

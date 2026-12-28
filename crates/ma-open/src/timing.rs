@@ -338,6 +338,8 @@ fn without_stamps(track: u32) -> CurveBatch {
     let info = |curve| CurveInfoRow {
         curve,
         stats: Err(NotApplicable::NoTimestamps.code().to_owned()),
+        limit: None,
+        faults: 0,
     };
     CurveBatch {
         track,

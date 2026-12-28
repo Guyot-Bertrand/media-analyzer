@@ -7,28 +7,28 @@ import { useLocale, useT } from "../../i18n/I18nProvider";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { MIN_SPAN, type Span, drawnIn, mergeSeries, overlaps, ticksOf, valueRange } from "./axis";
 import { CurveChart, type ChartCurve, type ChartZone, type CurveColor } from "./CurveChart";
-import { CURVES, MS_INCREMENTS, type Translate, axisText, breakText, cadenceText, gapText, msText, noSlopeText, partialText, rateText, timeText, whyText } from "./format";
+import { CURVES, type DriftCurve, MS_INCREMENTS, type Translate, axisText, breakText, cadenceText, gapText, isDrift, msText, noSlopeText, partialText, rateText, timeText, whyText } from "./format";
 
 /** Repères de rupture atteignables un à un ; au-delà, seulement dessinés. */
 export const BREAK_MARKS = 50;
 
-const STYLES: Record<CurveName, { color: CurveColor; dash: readonly number[] }> = {
+const STYLES: Record<DriftCurve, { color: CurveColor; dash: readonly number[] }> = {
   margin: { color: "--timing-series-1", dash: [] },
   cadence: { color: "--timing-series-2", dash: [6, 4] },
   av: { color: "--timing-series-3", dash: [7, 3, 1.5, 3] },
 };
 
-const NAMES = { margin: "timing-margin", cadence: "timing-cadence", av: "timing-av" } as const satisfies Record<CurveName, string>;
-const NOT_DONE = { margin: "timing-na-margin", cadence: "timing-na-cadence", av: "timing-na-av" } as const satisfies Record<CurveName, string>;
+const NAMES = { margin: "timing-margin", cadence: "timing-cadence", av: "timing-av" } as const satisfies Record<DriftCurve, string>;
+const NOT_DONE = { margin: "timing-na-margin", cadence: "timing-na-cadence", av: "timing-na-av" } as const satisfies Record<DriftCurve, string>;
 
 const infoOf = (view: TimingView, id: CurveName): CurveInfo | undefined => view.curves.find((c) => c.id === id);
 export const isShown = (view: TimingView, id: CurveName, hidden: readonly CurveName[]): boolean => infoOf(view, id)?.available === true && !hidden.includes(id);
 
 /** Cases des courbes, avec leur trait. */
-export function DriftTools({ view, hidden, onToggle }: { view: TimingView; hidden: readonly CurveName[]; onToggle: (id: CurveName) => void }): JSX.Element {
+export function DriftTools({ view, hidden, onToggle }: { view: TimingView; hidden: readonly CurveName[]; onToggle: (id: DriftCurve) => void }): JSX.Element {
   const t = useT();
   const l = useLocale() === "en" ? "en" : "fr";
-  const tipOf = (id: CurveName): string => {
+  const tipOf = (id: DriftCurve): string => {
     if (id === "margin") return t("timing-margin-tip");
     if (id === "av") return t("timing-av-tip");
     const cadence = infoOf(view, id)?.cadence ?? null;
@@ -145,7 +145,7 @@ export function DriftPanel({
     return { range: valueRange([[low, high]], line), cut };
   }, [merged, from, to, line]);
   const zones = useMemo(
-    (): ChartZone[] => view.episodes.map((e, i) => ({ from: e.start, to: e.end, fault: e.severity !== "info", chosen: i === chosen, e })).filter((z) => overlaps(z.e, [from, to])),
+    (): ChartZone[] => view.episodes.map((e, i) => ({ from: e.start, to: e.end, fault: e.severity !== "info", chosen: i === chosen, e })).filter((z) => (z.chosen || isDrift(z.e)) && overlaps(z.e, [from, to])),
     [view.episodes, chosen, from, to],
   );
   const breaks = useMemo(() => view.breaks.map((b) => b.at), [view.breaks]);
@@ -153,7 +153,10 @@ export function DriftPanel({
   const inside = view.breaks.filter((b) => b.at >= from && b.at < to);
   const marks = inside.slice(0, BREAK_MARKS);
   const unnamed = inside.length - marks.length;
-  const missing = view.curves.flatMap((c) => (!c.available && c.reason !== null ? [{ id: c.id, why: c.reason }] : []));
+  const missing = CURVES.flatMap((id) => {
+    const c = infoOf(view, id);
+    return c !== undefined && !c.available && c.reason !== null ? [{ id, why: c.reason }] : [];
+  });
   const n = compact ? 3 : 5;
   return (
     <div className="tm-graph">
@@ -193,7 +196,7 @@ export function DriftPanel({
       {merged.curves.length > 0 && (
         <>
           <CurveChart
-            label={t("timing-drift-alt", { curves: merged.curves.map((c) => t(NAMES[c.id as CurveName])).join(", ") })}
+            label={t("timing-drift-alt", { curves: merged.curves.map((c) => t(NAMES[c.id as DriftCurve])).join(", ") })}
             xs={merged.xs}
             curves={merged.curves}
             window={window}

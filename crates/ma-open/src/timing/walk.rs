@@ -657,16 +657,22 @@ impl Job<'_> {
                         .is_none()
                         .then_some(NotApplicable::NoArrival.code()),
                 ),
+                limit: None,
+                faults: 0,
             },
             CurveInfoRow {
                 curve: CurveId::Cadence,
                 stats: gaps
                     .cadence_stats
                     .info(references.absent.map(NotApplicable::code)),
+                limit: None,
+                faults: 0,
             },
             CurveInfoRow {
                 curve: CurveId::Av,
                 stats: gaps.av_stats.info(av_missing),
+                limit: None,
+                faults: 0,
             },
         ];
         out.finish(axis.finish(), infos, timing)
