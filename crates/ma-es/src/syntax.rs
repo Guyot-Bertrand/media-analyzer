@@ -132,6 +132,24 @@ impl SyntaxContext {
         }
     }
 
+    /// En-tête de la tranche H.264 `unit`, avec sa gestion des références.
+    pub(crate) fn h264_refs(&mut self, unit: &[u8]) -> Option<ma_h264::SliceRefs> {
+        rbsp_into(unit, &mut self.rbsp);
+        match &self.ctx {
+            Ctx::H264(c) => c.slice_refs(&self.rbsp.data),
+            _ => None,
+        }
+    }
+
+    /// En-tête du segment de tranche HEVC `unit`, avec son ensemble de références.
+    pub(crate) fn hevc_refs(&mut self, unit: &[u8]) -> Option<ma_h265::SliceRefs> {
+        rbsp_into(unit, &mut self.rbsp);
+        match &self.ctx {
+            Ctx::Hevc(c) => c.slice_refs(&self.rbsp.data),
+            _ => None,
+        }
+    }
+
     pub(crate) fn parse<R: Recorder>(&mut self, unit: &[u8], whole: bool, rec: &mut R) -> Parsed {
         match &mut self.ctx {
             Ctx::H264(c) => {
@@ -541,7 +559,7 @@ pub fn au_syntax(
 }
 
 /// Contexte qui a lu les jeux `params` dans l'ordre de leur réception (`serial`).
-fn context(codec: Codec, params: &[StoredParam<'_>]) -> SyntaxContext {
+pub(crate) fn context(codec: Codec, params: &[StoredParam<'_>]) -> SyntaxContext {
     let mut sorted: Vec<&StoredParam<'_>> = params.iter().collect();
     sorted.sort_by_key(|p| p.serial);
     let mut cx = SyntaxContext::new(codec);
@@ -631,7 +649,7 @@ pub(crate) fn param_kind(codec: Codec, unit_type: u8) -> Option<ParamKind> {
 
 /// La tranche `u` n'est sûrement pas la 1re de son image, d'après ses premiers bits : inutile de
 /// la lire pour savoir que [`picture_start`] est faux.
-fn continues(codec: Codec, u: &[u8]) -> bool {
+pub(crate) fn continues(codec: Codec, u: &[u8]) -> bool {
     match (codec, u) {
         // `first_mb_in_slice` = 0 s'écrit `1` ; 7 zéros au plus : le code tient dans l'unité.
         (Codec::H264, [_, b, _, _, ..]) => (1..0x80).contains(b),

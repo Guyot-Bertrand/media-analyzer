@@ -18,5 +18,6 @@ ma-conform = { path = "../ma-conform" }
 ma-es = { path = "../ma-es" }
 ma-h264 = { path = "../ma-h264" }
 ma-h265 = { path = "../ma-h265" }
+ma-mpeg2v = { path = "../ma-mpeg2v" }
 ma-testkit = { path = "../ma-testkit" }
 ma-trace = { path = "../ma-trace" }

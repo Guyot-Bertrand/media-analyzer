@@ -43,6 +43,7 @@ mod hevc;
 mod messages;
 mod mpeg2;
 mod recovery;
+mod refs;
 mod startcode;
 mod syntax;
 mod timing;
@@ -58,6 +59,7 @@ pub use facts::{ActiveIds, ContainerHdr, active_ids, sps_vps_id, video_facts};
 pub use ma_core::{AudioCodec, BufferingPeriod, Codec, InitialDelay, ParamKind, PictureType};
 pub use messages::{MESSAGES, SYNTAX_EVENTS_LOST};
 pub use recovery::{DecodeOrderSearch, MAX_RECOVERY_FRAMES, RecoverySearch};
+pub use refs::RefsWalker;
 pub use syntax::{
     ActiveParam, AuData, AuSyntax, AuUnit, ColorTracker, DeclaredColors, MAX_DETAILED_NODES,
     MAX_DETAILED_UNITS, PocWalker, StoredParam, SyntaxContext, UnitRead, au_data, au_syntax, units,

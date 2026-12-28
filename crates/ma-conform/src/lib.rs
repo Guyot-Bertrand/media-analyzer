@@ -38,6 +38,7 @@ use ma_core::hdr::DoviConfig;
 use ma_core::{Codec, Param, RapKind, Severity};
 use ma_es::StoredParam;
 
+pub use level::dpb_pictures;
 pub use log::Measured;
 use log::{Log, Sink};
 pub use rule::{ConfRule, Enabled, MESSAGES, Needs, RULES, SubFamily, fact_of_syntax_rule};

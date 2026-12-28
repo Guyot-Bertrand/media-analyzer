@@ -142,8 +142,10 @@ fn body<R: Recorder>(
         }
         sps.num_long_term_ref_pics_sps = sat8(lt);
         for i in 0..lt {
-            s.at(&[i])
+            let lsb = s
+                .at(&[i])
                 .u("lt_ref_pic_poc_lsb_sps", u32::from(sps.log2_max_poc_lsb))?;
+            sps.lt_ref_pic_poc_lsb_sps.push(ma_bits::sat32(lsb));
             if s.at(&[i]).flag("used_by_curr_pic_lt_sps_flag")? {
                 sps.used_by_curr_pic_lt_sps |= 1 << i;
             }

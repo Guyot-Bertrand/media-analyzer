@@ -12,7 +12,7 @@ use ma_core::{
     TICKS_PER_SECOND, UnjudgedWhy, Worst,
 };
 
-use crate::{Assumptions, CpbParams, TstdParams};
+use crate::{Assumptions, CpbParams, TstdParams, VbvParams};
 
 const TICKS_PER_US: u64 = TICKS_PER_SECOND.unsigned_abs() / 1_000_000;
 const TICKS_PER_90K: u64 = TICKS_PER_SECOND.unsigned_abs() / 90_000;
@@ -28,6 +28,8 @@ const HRD_TESTS: Clause = Clause::PerCodec {
     h264: "H.264 §C.3",
     hevc: "H.265 §C.4",
 };
+
+const VBV: Clause = Clause::Any("H.262 annexe C");
 
 macro_rules! rule {
     ($(#[$doc:meta])* $name:ident, $id:literal, $params:expr, $severity:ident, $clause:expr,
@@ -181,6 +183,37 @@ rule!(
     Clause::PerCodec { mpeg2: "", h264: "H.264 §D.2.2", hevc: "H.265 §D.3.2" }, First
 );
 
+rule!(
+    /// Valeur : images que le DPB doit garder, avec l'image courante.
+    DPB_OVERFLOW, "buf-dpb-overflow",
+    ["worst", "size", "picture", "count", "duration", "clause"],
+    Error, HRD_TESTS, Highest
+);
+rule!(
+    /// Valeur : bits dans le VBV juste avant un retrait, arrondis vers le haut ; en faible délai, bits
+    /// d'une image plus grosse que le buffer.
+    VBV_OVERFLOW, "buf-vbv-overflow",
+    ["worst", "size", "picture", "count", "duration", "clause"],
+    Error, VBV, Highest
+);
+rule!(
+    /// Hors faible délai : l'image n'est pas entière à son retrait. Valeur : ce qu'il manque pour cela, en
+    /// ticks.
+    VBV_UNDERFLOW, "buf-vbv-underflow",
+    ["worst", "frac", "picture", "count", "duration", "clause"],
+    Error, VBV, Highest
+);
+rule!(
+    /// Les `vbv_delay` de deux images demandent un débit plus grand que celui de la séquence. Valeur : ce
+    /// débit, en bits par seconde, vers le haut.
+    VBV_RATE, "buf-vbv-rate",
+    ["worst", "limit", "picture", "count", "duration", "clause"],
+    Error, VBV, Highest
+);
+
+/// Règles levées par [`crate::Vbv`].
+pub static VBV_RULES: [&EpisodeRule; 3] = [&VBV_OVERFLOW, &VBV_UNDERFLOW, &VBV_RATE];
+
 /// Règles levées par [`crate::Cpb`].
 pub static CPB_RULES: [&EpisodeRule; 4] = [
     &CPB_OVERFLOW,
@@ -314,6 +347,28 @@ pub fn estimated_message(e: &Episode, a: &Assumptions, codec: Codec) -> Message 
         )),
         "rate" => Some(Param::UInt(a.rate)),
         "size" => Some(Param::UInt(a.size)),
+        _ => None,
+    })
+}
+
+/// Message d'un épisode de [`DPB_OVERFLOW`], pour un DPB de `size` images.
+#[must_use]
+pub fn dpb_message(e: &Episode, size: u32, codec: Codec) -> Message {
+    build(e, codec, |name| match name {
+        "worst" => Some(Param::UInt(e.worst.unsigned_abs())),
+        "size" => Some(Param::UInt(size.max(1).into())),
+        _ => None,
+    })
+}
+
+/// Message d'un épisode d'une règle de [`VBV_RULES`] ; tailles en bits, débits en bits par seconde.
+#[must_use]
+pub fn vbv_message(e: &Episode, p: &VbvParams) -> Message {
+    let raw = e.rule.def.id != "buf-vbv-underflow";
+    build(e, Codec::Mpeg2, |name| match name {
+        "worst" if raw => Some(Param::UInt(e.worst.unsigned_abs())),
+        "size" => Some(Param::UInt(p.size_bits)),
+        "limit" => Some(Param::UInt(p.rate)),
         _ => None,
     })
 }

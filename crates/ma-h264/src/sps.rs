@@ -102,7 +102,7 @@ fn data<R: Recorder>(
         s.fault(&rules::SPS_REF_FRAMES, i64::from(refs));
     }
     sps.max_num_ref_frames = sat8(refs);
-    s.flag("gaps_in_frame_num_value_allowed_flag")?;
+    sps.gaps_in_frame_num_allowed = s.flag("gaps_in_frame_num_value_allowed_flag")?;
     sps.width_mbs = s.ue("pic_width_in_mbs_minus1")?.saturating_add(1);
     sps.height_map_units = s.ue("pic_height_in_map_units_minus1")?.saturating_add(1);
     sps.frame_mbs_only = s.flag("frame_mbs_only_flag")?;

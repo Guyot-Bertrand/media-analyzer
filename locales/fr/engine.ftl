@@ -1571,6 +1571,26 @@ buf-no-hrd = CPB déclaré sans objet : le flux ne déclare pas de HRD. Ce n'es
 buf-no-hrd-hint = Pour une diffusion à débit constant ou contrôlé, activer le HRD dans l'encodeur (par exemple nal-hrd avec x264) pourrait permettre ce contrôle.
 buf-hrd-no-sei = CPB déclaré non simulé : le flux déclare un HRD, mais ne porte pas les SEI buffering_period et pic_timing qui en donnent les instants. La norme les demande dans le flux, sauf si elles sont transmises par un autre moyen ({ $clause }).
 buf-hrd-no-sei-hint = L'encodeur devrait sans doute écrire ces SEI, ou ne pas déclarer de HRD. Un outil de remultiplexage les a peut-être retirées.
+buf-dpb-overflow = Trop d'images à garder dans le DPB : { $worst } pour une taille de { $size }, à l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Un décodeur dimensionné pour ce flux peut perdre des images, ou les montrer trop tôt ({ $clause }).
+buf-dpb-overflow-hint = La taille du DPB (max_dec_frame_buffering ou sps_max_dec_pic_buffering_minus1), ou le niveau s'il la fixe, est peut-être trop petite pour ce flux. Des instants de sortie trop tardifs (dpb_output_delay ou PTS) donneraient aussi ce type d'écart.
+buf-vbv-overflow = VBV en débordement : { $worst } bits pour un buffer de { $size }, à l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Un décodeur dimensionné pour ce flux peut perdre des données ({ $clause }).
+buf-vbv-overflow-hint = Le contrôle de débit de l'encodeur ne tient peut-être pas compte de vbv_buffer_size, ou les vbv_delay pourraient être faux. Un remultiplexage qui retire du bourrage donnerait aussi ce type d'écart.
+buf-vbv-underflow = VBV en assèchement : à l'image { $picture } (ordre de décodage, à partir de 0), le dernier bit arrive { $worst },{ $frac } ms après le retrait{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Un décodeur dimensionné pour ce flux peut manquer cette image ({ $clause }).
+buf-vbv-underflow-hint = Une image ou une scène est peut-être trop grosse pour le débit et le buffer déclarés. Limiter la taille des images dans l'encodeur, ou augmenter vbv_buffer_size, pourrait suffire.
+buf-vbv-rate = Débit d'entrée du VBV trop élevé : les vbv_delay demandent { $worst } bit/s pour { $limit } bit/s déclarés, à partir de l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+} ({ $clause }).
+buf-vbv-rate-hint = Le débit de la séquence est peut-être sous-estimé, ou les vbv_delay n'ont pas été recalculés après une modification du flux. Un montage sans réencodage pourrait l'expliquer.
 buf-unjudged = Buffers non jugés à partir de cette image : { $reason ->
     [backlog] trop de données en attente dans la simulation, repartie d'un buffer vide
     [clock-break] l'horloge du programme recule ou saute, la simulation est repartie d'un buffer vide
@@ -1583,6 +1603,12 @@ buf-unjudged = Buffers non jugés à partir de cette image : { $reason ->
     [decoding-unit] le HRD est déclaré par unité de décodage, et seul celui par image est simulé
     [unknown-duration] la durée d'affichage de l'image précédente est inconnue (pic_struct réservé)
     [loss] des paquets sont perdus, et les délais ne se suivent plus
+    [no-stamp] des images n'ont pas d'horodatage
+    [stream-edge] première ou dernière image, ou reprise après une perte : l'image qui la précède ou qui la suit est inconnue, et le VBV en dépend
+    [unreadable] l'en-tête de l'image, ou les paramètres qu'il cite, manquent ou sont illisibles
+    [unknown-refs] l'image change le sort d'images de référence d'avant le début ou d'avant une perte, qu'on ne connaît pas
+    [mixed-delays] vbv_delay donne un délai pour certaines images et aucun (0xFFFF) pour d'autres
+    [removal-late] en faible délai, une image est retirée du VBV plus tard que prévu, et les instants suivants ne sont plus sûrs
    *[other] raison inconnue
 }.
 buf-unjudged-hint = Le reste du flux est peut-être jugé normalement. Si la cause se répète, vérifier d'abord les horodatages et les pertes de paquets pourrait aider.

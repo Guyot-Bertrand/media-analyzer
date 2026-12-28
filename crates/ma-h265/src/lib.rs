@@ -47,6 +47,7 @@ use ma_core::{MsgDef, PictureType, SeiTiming, Timecode};
 pub use grid::{slice_grid, tile_grid};
 pub use info::{facts, nal_unit_name, scan, seq_info};
 pub use poc::PocState;
+pub use slice::{LongRef, RefSet, SliceRefs};
 
 use ma_bits::{sat8, sat16, sat32};
 
@@ -224,6 +225,8 @@ pub struct Sps {
     pub num_long_term_ref_pics_sps: u8,
     /// `used_by_curr_pic_lt_sps_flag[ i ]` au bit `i`.
     pub used_by_curr_pic_lt_sps: u32,
+    /// `lt_ref_pic_poc_lsb_sps[ i ]`.
+    pub lt_ref_pic_poc_lsb_sps: Vec<u32>,
     pub temporal_mvp: bool,
     pub vui: Option<Vui>,
     /// Tout ce qui précède `vui_parameters_present_flag` a été lu : tout ce dont dépend
@@ -259,6 +262,7 @@ impl Default for Sps {
             long_term_ref_pics_present: false,
             num_long_term_ref_pics_sps: 0,
             used_by_curr_pic_lt_sps: 0,
+            lt_ref_pic_poc_lsb_sps: Vec::new(),
             temporal_mvp: false,
             vui: None,
             core_ok: false,
@@ -547,6 +551,14 @@ impl Context {
     #[must_use]
     pub fn sei_timing(&self, nal: &[u8]) -> SeiTiming {
         sei::timing(self, nal)
+    }
+
+    /// En-tête du segment de tranche `nal` (couche de base, désemballé, en-tête compris, fin coupée ou
+    /// non) et son ensemble de références ; `None` pour une autre unité, ou si
+    /// `slice_pic_parameter_set_id` manque.
+    #[must_use]
+    pub fn slice_refs(&self, nal: &[u8]) -> Option<SliceRefs> {
+        slice::refs(self, nal)
     }
 }
 

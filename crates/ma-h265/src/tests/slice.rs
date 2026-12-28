@@ -1150,3 +1150,67 @@ fn rule_slice_entry_points() {
         false,
     );
 }
+
+/// Ensemble de références d'un segment : images à court terme, à long terme, tirées du SPS ou non.
+#[test]
+fn slice_refs_keeps_the_reference_set() {
+    use crate::LongRef;
+    let mut sps = hd();
+    sps.st_rps = vec![RpsB::Explicit {
+        neg: vec![(0, true)],
+        pos: vec![(1, false)],
+    }];
+    sps.lt = Some(vec![(3, true), (7, false), (9, true)]);
+    sps.ordering = vec![[8, 2, 5]];
+    let pps = PpsB::basic();
+    let ctx = ctx_of(&sps, &pps);
+    let mut b = SliceB::trail(2);
+    b.lt = vec![
+        LtB::Sps {
+            idx: 2,
+            msb: Some(1),
+        },
+        LtB::Sps {
+            idx: 1,
+            msb: Some(2),
+        },
+        LtB::Pic {
+            lsb: 17,
+            used: true,
+            msb: None,
+        },
+        LtB::Pic {
+            lsb: 5,
+            used: false,
+            msb: Some(4),
+        },
+    ];
+    let nal = slice_bytes(&sps, &pps, &b);
+    let r = ctx.slice_refs(&nal).unwrap();
+    let (p, _, _) = both(&ctx, &nal, true);
+    assert_eq!(
+        (p.unit, r.header.stage),
+        (Unit::Slice(r.header), Stage::Full)
+    );
+    assert_eq!((r.nal_unit_type, r.temporal_id), (1, 0));
+    let short = &r.refs.short;
+    assert_eq!((short.num_negative, short.num_positive), (1, 1));
+    assert_eq!(short.delta_poc[..2], [-1, 2]);
+    // Équation 7-52 : 1, puis 1 + 2 ; la seconde suite repart de 0.
+    let long = [(9, Some(1)), (7, Some(3)), (17, None), (5, Some(4))];
+    let long = long.map(|(lsb, msb_cycle)| LongRef { lsb, msb_cycle });
+    assert_eq!(r.refs.long, long);
+    assert!(!r.refs.no_output_of_prior_pics);
+
+    let mut idr = SliceB::idr();
+    idr.no_output = true;
+    let r = ctx.slice_refs(&slice_bytes(&sps, &pps, &idr)).unwrap();
+    assert!(r.refs.no_output_of_prior_pics && r.refs.long.is_empty());
+    assert_eq!(r.refs.short.num_delta_pocs(), 0);
+    // Autre couche, autre unité, unité coupée.
+    let mut layer = nal.clone();
+    layer[1] |= 1 << 3;
+    assert_eq!(ctx.slice_refs(&layer), None);
+    assert_eq!(ctx.slice_refs(&sps_bytes(&sps)), None);
+    assert_eq!(ctx.slice_refs(&nal[..1]), None);
+}

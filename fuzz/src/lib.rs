@@ -445,7 +445,7 @@ pub fn run_syntax(data: &[u8]) {
     let mut aus = Vec::new();
     framer.push(rest, &mut aus);
     framer.finish(&mut aus);
-    let mut walker = None;
+    let (mut walker, mut refs) = (None, None);
     let mut entries: Vec<&[u8]> = aus
         .iter()
         .take(ES_SYNTAX_AUS)
@@ -471,6 +471,14 @@ pub fn run_syntax(data: &[u8]) {
         // Parcours qui part de la 1re entrée, sous les jeux en vigueur avant sa 1re unité.
         let w = walker.get_or_insert_with(|| PocWalker::new(codec, before));
         let _ = w.next(au);
+        // De même pour les références : à une perte, il repart de l'entrée suivante.
+        let refs = refs.get_or_insert_with(|| ma_es::RefsWalker::new(codec, before));
+        if let Some(w) = refs {
+            match w.next(au) {
+                Ok(pictures) => assert!(!pictures.is_empty()),
+                Err(_) => w.restart(),
+            }
+        }
     }
 }
 

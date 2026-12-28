@@ -40,7 +40,7 @@ pub use grid::slice_grid;
 pub use info::{facts, nal_unit_name, seq_info};
 pub use labels::sar_of;
 pub use poc::{Poc, PocState};
-pub use slice::{SliceStart, slice_start};
+pub use slice::{SliceRefs, SliceStart, slice_start};
 
 use ma_bits::sat8;
 
@@ -139,6 +139,8 @@ pub struct Sps {
     pub log2_max_frame_num: u8,
     pub poc: PocParams,
     pub max_num_ref_frames: u8,
+    /// `gaps_in_frame_num_value_allowed_flag`.
+    pub gaps_in_frame_num_allowed: bool,
     pub width_mbs: u32,
     pub height_map_units: u32,
     pub frame_mbs_only: bool,
@@ -169,6 +171,7 @@ impl Default for Sps {
             log2_max_frame_num: 4,
             poc: PocParams::Type2,
             max_num_ref_frames: 0,
+            gaps_in_frame_num_allowed: false,
             width_mbs: 0,
             height_map_units: 0,
             frame_mbs_only: true,
@@ -388,6 +391,13 @@ impl Context {
     #[must_use]
     pub fn sei_timing(&self, nal: &[u8]) -> SeiTiming {
         sei::timing(self, nal)
+    }
+
+    /// En-tête de la tranche `nal` (NAL 1 ou 5, désemballée, en-tête compris, fin coupée ou non) et ce
+    /// qu'il fait des références ; `None` pour une autre unité, ou si `pic_parameter_set_id` manque.
+    #[must_use]
+    pub fn slice_refs(&self, nal: &[u8]) -> Option<SliceRefs> {
+        slice::refs(self, nal)
     }
 }
 

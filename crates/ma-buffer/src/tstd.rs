@@ -51,6 +51,10 @@ pub enum Buf {
     Cpb,
     /// CPB estimé ([`crate::EstimatedCpb`]).
     Estimated,
+    /// DPB ([`crate::Dpb`]), en images et non en octets.
+    Dpb,
+    /// VBV ([`crate::Vbv`]).
+    Vbv,
 }
 
 /// Paquet de la vidéo.
@@ -95,7 +99,8 @@ pub trait Sink {
     /// MB : de même à l'entrée d'un paquet, avant lui, et à son dernier octet. EB : à chaque retrait,
     /// avant et après. Entre deux points, TB et MB ne montent que pendant un paquet, EB qu'entre deux
     /// retraits. CPB et CPB estimé : comme EB, en octets arrondis vers le haut ; le CPB compte ses
-    /// instants depuis l'entrée du premier bit de l'image qui l'initialise.
+    /// instants depuis l'entrée du premier bit de l'image qui l'initialise. VBV : comme EB, aux instants
+    /// donnés avec les images. DPB : images avant, puis avec l'image courante, à son retrait.
     fn level(&mut self, buf: Buf, t: i64, bytes: u64);
     /// Faute d'une règle de [`crate::messages`] ; `value` : voir la règle.
     fn fault(&mut self, rule: &'static EpisodeRule, decode_idx: u32, t: i64, value: i64);

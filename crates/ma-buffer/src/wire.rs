@@ -23,7 +23,7 @@ macro_rules! number {
         }
     )*};
 }
-number!(u8, u32, u64, i64, i128);
+number!(u8, u16, i32, u32, u64, i64, i128);
 
 impl Wire for bool {
     fn put(&self, out: &mut Vec<u8>) {
@@ -59,6 +59,30 @@ impl<T: Wire> Wire for Option<T> {
         } else {
             None
         })
+    }
+}
+
+impl<A: Wire, B: Wire> Wire for (A, B) {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.0.put(out);
+        self.1.put(out);
+    }
+
+    fn get(from: &mut &[u8]) -> Option<(A, B)> {
+        Some((A::get(from)?, B::get(from)?))
+    }
+}
+
+impl<T: Wire> Wire for Vec<T> {
+    fn put(&self, out: &mut Vec<u8>) {
+        (self.len() as u64).put(out);
+        for v in self {
+            v.put(out);
+        }
+    }
+
+    fn get(from: &mut &[u8]) -> Option<Vec<T>> {
+        <VecDeque<T> as Wire>::get(from).map(Vec::from)
     }
 }
 

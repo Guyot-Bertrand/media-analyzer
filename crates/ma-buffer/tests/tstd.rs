@@ -38,7 +38,7 @@ impl Sink for Log {
             Buf::Tb => self.tb.push((t, bytes)),
             Buf::Mb => self.mb.push((t, bytes)),
             Buf::Eb => self.eb.push((t, bytes)),
-            Buf::Cpb | Buf::Estimated => panic!("buffer d'un autre modèle"),
+            _ => panic!("buffer d'un autre modèle"),
         }
     }
 

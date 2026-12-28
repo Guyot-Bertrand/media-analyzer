@@ -173,9 +173,10 @@ fn vbv_delay_matches_trace_headers() {
             .map(|f| u16::try_from(f.value).ok())
             .collect();
         let es = ffmpeg_es(&corpus_file(name));
-        let first = units(Codec::Mpeg2, &es)
-            .find(|(_, u)| u[0] == 0xB3)
-            .unwrap();
+        // Bloc de séquence : en-tête et extension.
+        let start = units(Codec::Mpeg2, &es).next().unwrap().0;
+        let end = units(Codec::Mpeg2, &es).nth(2).unwrap().0 - 3;
+        assert_eq!(es[start], 0xB3);
         let params = [StoredParam {
             kind: ParamKind::Mpeg2Sequence,
             id: 0,
@@ -183,11 +184,18 @@ fn vbv_delay_matches_trace_headers() {
             dep: None,
             decode_idx: 0,
             offset: 0,
-            bytes: first.1,
+            bytes: &es[start..end],
         }];
         let got: Vec<_> = cut(Codec::Mpeg2, &es)
             .iter()
-            .map(|au| au_timing(Codec::Mpeg2, &params, au).unwrap().vbv_delay)
+            .map(|au| {
+                let t = au_timing(Codec::Mpeg2, &params, au).unwrap();
+                // Fin du code de début d'image, et cadence tirée des extensions.
+                assert!(au[..t.header_bytes as usize].ends_with(&[0, 0, 1, 0]));
+                let c = t.cadence.unwrap();
+                assert_eq!((c.gop, c.progressive), (au.contains(&0xB8) && c.gop, true));
+                t.vbv_delay
+            })
             .collect();
         assert_eq!(got, want, "{name}");
         assert!(!got.is_empty(), "{name}");

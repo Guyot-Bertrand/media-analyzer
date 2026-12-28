@@ -21,7 +21,7 @@ use crate::{
     Context, Pps, SliceHeader, Sps, StRps, Stage, Unit, is_irap, labels, rules, sat8, sat32, sps,
 };
 use ma_bits::rules::NOT_INTERPRETABLE;
-use ma_bits::{BitError, Recorder, Rule, Syntax};
+use ma_bits::{BitError, Fast, Recorder, Rule, Syntax};
 
 /// Noms des éléments par liste de référence (L0, L1).
 struct ListNames {
@@ -73,7 +73,7 @@ pub(crate) fn read<R: Recorder>(
     let mut started = false;
     let r = s.group("slice_segment_layer_rbsp", |s| {
         s.group("slice_segment_header", |s| {
-            header(ctx, s, ty, &mut h, &mut started)
+            header(ctx, s, ty, &mut h, &mut started, None)
         })?;
         // `slice_segment_data` et `rbsp_slice_segment_trailing_bits` : non lus.
         let rest = s.bits.bits_left();
@@ -83,6 +83,62 @@ pub(crate) fn read<R: Recorder>(
         *unit = Unit::Slice(h);
     }
     r
+}
+
+/// Image à long terme de l'ensemble de références (§7.4.7.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LongRef {
+    /// `PocLsbLt`.
+    pub lsb: u32,
+    /// `DeltaPocMsbCycleLt`, si `delta_poc_msb_present_flag` = 1.
+    pub msb_cycle: Option<u64>,
+}
+
+/// Ce que l'en-tête dit des images déjà décodées.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RefSet {
+    /// `no_output_of_prior_pics_flag` ; faux hors IRAP.
+    pub no_output_of_prior_pics: bool,
+    /// Vide pour une IDR.
+    pub short: StRps,
+    pub long: Vec<LongRef>,
+}
+
+/// En-tête d'un segment de tranche, avec son ensemble de références ([`Context::slice_refs`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SliceRefs {
+    pub nal_unit_type: u8,
+    pub temporal_id: u8,
+    pub header: SliceHeader,
+    /// Sûr à l'étape [`Stage::Full`] seulement.
+    pub refs: RefSet,
+}
+
+/// En-tête du segment `rbsp` (en-tête de NAL compris), entier ou non.
+pub(crate) fn refs(ctx: &Context, rbsp: &[u8]) -> Option<SliceRefs> {
+    let (&[a, b], rest) = rbsp.split_first_chunk()?;
+    let nal_unit_type = a >> 1 & 63;
+    let layer = (a & 1) << 5 | b >> 3;
+    if layer != 0 || !matches!(nal_unit_type, 0..=9 | 16..=21) {
+        return None;
+    }
+    let mut fast = Fast;
+    let mut s = Syntax::partial(rest, &mut fast);
+    let (mut h, mut started, mut refs) = (SliceHeader::default(), false, RefSet::default());
+    let _ = header(
+        ctx,
+        &mut s,
+        nal_unit_type,
+        &mut h,
+        &mut started,
+        Some(&mut refs),
+    );
+    started.then_some(SliceRefs {
+        nal_unit_type,
+        temporal_id: (b & 7).saturating_sub(1),
+        header: h,
+        refs,
+    })
 }
 
 /// Arrêt faute de jeu de paramètres : le reste de l'unité est une feuille opaque, marquée.
@@ -139,17 +195,21 @@ fn ctbs(sps: &Sps) -> (u64, u64) {
     (u64::from(w), u64::from(h))
 }
 
-/// `slice_segment_header`, `byte_alignment` compris.
+/// `slice_segment_header`, `byte_alignment` compris ; son ensemble de références dans `keep`.
 fn header<R: Recorder>(
     ctx: &Context,
     s: &mut Syntax<'_, '_, R>,
     ty: u8,
     h: &mut SliceHeader,
     started: &mut bool,
+    mut keep: Option<&mut RefSet>,
 ) -> Result<(), BitError> {
     h.first_slice_segment_in_pic = s.flag("first_slice_segment_in_pic_flag")?;
     if is_irap(ty) {
-        s.flag("no_output_of_prior_pics_flag")?;
+        let flag = s.flag("no_output_of_prior_pics_flag")?;
+        if let Some(keep) = &mut keep {
+            keep.no_output_of_prior_pics = flag;
+        }
     }
     let pps_id_bit = s.bits.bit_pos();
     h.pps_id = s.ue("slice_pic_parameter_set_id")?;
@@ -203,7 +263,7 @@ fn header<R: Recorder>(
     }
     h.stage = Stage::Picture;
     if !h.dependent {
-        rest(s, sps, pps, ty, h)?;
+        rest(s, (sps, pps), ty, h, keep)?;
     }
     entry_points(s, sps, pps, h)?;
     if pps.slice_segment_header_extension_present {
@@ -265,10 +325,10 @@ fn chroma_array_type(sps: &Sps) -> u8 {
 #[allow(clippy::too_many_lines)] // une fonction par structure de syntaxe, comme la norme
 fn rest<R: Recorder>(
     s: &mut Syntax<'_, '_, R>,
-    sps: &Sps,
-    pps: &Pps,
+    (sps, pps): (&Sps, &Pps),
     ty: u8,
     h: &SliceHeader,
+    mut keep: Option<&mut RefSet>,
 ) -> Result<(), BitError> {
     // slice_type : 0 B, 1 P, 2 I.
     let st = h.slice_type.unwrap_or(2);
@@ -292,8 +352,11 @@ fn rest<R: Recorder>(
             sps::st_ref_pic_set(s, n, n, &sps.st_rps)?
         };
         total += rps.used.count_ones();
+        if let Some(keep) = &mut keep {
+            keep.short = rps;
+        }
         if sps.long_term_ref_pics_present {
-            total += long_term(s, sps, &rps)?;
+            total += long_term(s, sps, &rps, keep.map(|k| &mut k.long))?;
         }
         if sps.temporal_mvp {
             tmvp = s.flag("slice_temporal_mvp_enabled_flag")?;
@@ -388,12 +451,13 @@ fn rest<R: Recorder>(
     Ok(())
 }
 
-/// Images à long terme ; rend le nombre de celles qui servent à l'image courante
+/// Images à long terme, rangées dans `keep` ; rend le nombre de celles qui servent à l'image courante
 /// (`UsedByCurrPicLt`).
 fn long_term<R: Recorder>(
     s: &mut Syntax<'_, '_, R>,
     sps: &Sps,
     rps: &StRps,
+    mut keep: Option<&mut Vec<LongRef>>,
 ) -> Result<u32, BitError> {
     let in_sps = u32::from(sps.num_long_term_ref_pics_sps);
     let mut from_sps = 0;
@@ -417,8 +481,9 @@ fn long_term<R: Recorder>(
     }
     let idx_bits = ceil_log2(u64::from(in_sps));
     let mut used = 0;
+    let mut cycle = 0u64;
     for i in 0..from_sps + pics {
-        if i < from_sps {
+        let lsb = if i < from_sps {
             let idx = if in_sps > 1 {
                 s.at(&[i]).u("lt_idx_sps", idx_bits)?
             } else {
@@ -429,15 +494,30 @@ fn long_term<R: Recorder>(
             if idx < u64::from(in_sps) && sps.used_by_curr_pic_lt_sps >> idx & 1 == 1 {
                 used += 1;
             }
+            let idx = usize::try_from(idx).unwrap_or(usize::MAX);
+            sps.lt_ref_pic_poc_lsb_sps.get(idx).copied()
         } else {
-            s.at(&[i])
+            let lsb = s
+                .at(&[i])
                 .u("poc_lsb_lt", u32::from(sps.log2_max_poc_lsb))?;
             if s.at(&[i]).flag("used_by_curr_pic_lt_flag")? {
                 used += 1;
             }
+            Some(sat32(lsb))
+        };
+        // Équation 7-52 : l'écart s'ajoute à celui de l'image d'avant, dans chacune des deux suites.
+        if i == from_sps {
+            cycle = 0;
         }
-        if s.at(&[i]).flag("delta_poc_msb_present_flag")? {
-            s.at(&[i]).ue("delta_poc_msb_cycle_lt")?;
+        let present = s.at(&[i]).flag("delta_poc_msb_present_flag")?;
+        if present {
+            cycle += u64::from(s.at(&[i]).ue("delta_poc_msb_cycle_lt")?);
+        }
+        if let (Some(keep), Some(lsb)) = (&mut keep, lsb) {
+            keep.push(LongRef {
+                lsb,
+                msb_cycle: present.then_some(cycle),
+            });
         }
     }
     Ok(used)

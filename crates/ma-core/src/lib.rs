@@ -16,6 +16,7 @@ pub mod hdr;
 mod media;
 mod message;
 mod rates;
+mod refs;
 mod signal;
 mod stamps;
 mod syntax;
@@ -37,6 +38,7 @@ pub use message::{
     ArrivalSource, CONTEXT_PARAMS, Family, Message, MessageSink, MsgDef, Param, Severity, VecSink,
 };
 pub use rates::SlidingMax;
+pub use refs::{KeptRef, Marking, Mmco, Mpeg2Cadence, PictureRefs};
 pub use signal::Signal;
 pub use stamps::StampFlags;
 pub use syntax::{

@@ -2481,6 +2481,7 @@ dependencies = [
  "ma-es",
  "ma-h264",
  "ma-h265",
+ "ma-mpeg2v",
  "ma-testkit",
  "ma-trace",
 ]

@@ -1555,6 +1555,26 @@ buf-no-hrd = Declared CPB not applicable: the stream does not declare a HRD. Thi
 buf-no-hrd-hint = For delivery at a constant or controlled bit rate, enabling the HRD in the encoder (for example nal-hrd with x264) might allow this check.
 buf-hrd-no-sei = Declared CPB not simulated: the stream declares a HRD, but does not carry the buffering_period and pic_timing SEI that give its times. The standard requires them in the stream, unless they are sent by some other means ({ $clause }).
 buf-hrd-no-sei-hint = The encoder should probably write these SEI, or not declare a HRD. A remultiplexing tool may have removed them.
+buf-dpb-overflow = Too many pictures to keep in the DPB: { $worst } for a size of { $size }, at picture { $picture } (decoding order, from 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. A decoder sized for this stream may lose pictures, or show them too early ({ $clause }).
+buf-dpb-overflow-hint = The DPB size (max_dec_frame_buffering or sps_max_dec_pic_buffering_minus1), or the level if it sets it, may be too small for this stream. Output times that are too late (dpb_output_delay or PTS) would also give this kind of deviation.
+buf-vbv-overflow = VBV overflow: { $worst } bits for a buffer of { $size }, at picture { $picture } (decoding order, from 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. A decoder sized for this stream may lose data ({ $clause }).
+buf-vbv-overflow-hint = The rate control of the encoder may not take vbv_buffer_size into account, or the vbv_delay values might be wrong. Remultiplexing that removes stuffing would also give this kind of deviation.
+buf-vbv-underflow = VBV underflow: at picture { $picture } (decoding order, from 0), the last bit arrives { $worst }.{ $frac } ms after the removal{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. A decoder sized for this stream may miss this picture ({ $clause }).
+buf-vbv-underflow-hint = A picture or a scene may be too large for the declared bit rate and buffer. Limiting the size of pictures in the encoder, or increasing vbv_buffer_size, might be enough.
+buf-vbv-rate = VBV input bit rate too high: the vbv_delay values require { $worst } bit/s for { $limit } bit/s declared, from picture { $picture } on (decoding order, from 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+} ({ $clause }).
+buf-vbv-rate-hint = The bit rate of the sequence may be underestimated, or the vbv_delay values were not computed again after the stream was changed. Editing without re-encoding might explain it.
 buf-unjudged = Buffers not judged from this picture on: { $reason ->
     [backlog] too much data waiting in the simulation, restarted from an empty buffer
     [clock-break] the program clock goes back or jumps, the simulation restarted from an empty buffer
@@ -1567,6 +1587,12 @@ buf-unjudged = Buffers not judged from this picture on: { $reason ->
     [decoding-unit] the HRD is declared per decoding unit, and only the one per picture is simulated
     [unknown-duration] the display duration of the previous picture is unknown (reserved pic_struct)
     [loss] packets are lost, and the delays no longer follow on
+    [no-stamp] pictures have no timestamp
+    [stream-edge] first or last picture, or restart after a loss: the picture before or after it is unknown, and the VBV depends on it
+    [unreadable] the header of the picture, or the parameters it refers to, are missing or unreadable
+    [unknown-refs] the picture changes what becomes of reference pictures from before the start or before a loss, which are unknown
+    [mixed-delays] vbv_delay gives a delay for some pictures and none (0xFFFF) for others
+    [removal-late] in low delay, a picture is removed from the VBV later than planned, and the times after it are no longer certain
    *[other] unknown reason
 }.
 buf-unjudged-hint = The rest of the stream may be judged normally. If the cause repeats, checking the timestamps and the packet losses first might help.

@@ -133,7 +133,9 @@ fn at_rate(rate: u64, num: u128, den: u128) -> Option<u64> {
 /// Pourquoi il n'y a pas de modèle : rien ne se juge.
 ///
 /// T-STD : les six premières. CPB déclaré ([`crate::Cpb`]) : `NothingDeclared`, `NoClock` et `Extreme`.
-/// CPB estimé ([`crate::Assumptions`]) : `LevelLimit`, `UnknownLevel` et `UnknownRate`.
+/// CPB estimé ([`crate::Assumptions`]) : `LevelLimit`, `UnknownLevel` et `UnknownRate`. DPB
+/// ([`crate::Dpb`]) : `DpbTooLarge`, et `UnknownLevel` si rien ne donne sa taille. VBV ([`crate::Vbv`]) :
+/// comme le CPB déclaré.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NoModel {
     /// Limite du niveau nulle ou démesurée.
@@ -154,6 +156,8 @@ pub enum NoModel {
     Extreme,
     /// Niveau inconnu, et aucun débit déclaré.
     UnknownLevel,
+    /// DPB déclaré de plus de 16 images, le maximum de la norme : `vid-level-dpb` le dit déjà.
+    DpbTooLarge,
     /// Ni horodatage ni cadence déclarée : les images n'ont pas d'instant.
     UnknownRate,
 }

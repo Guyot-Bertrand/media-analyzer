@@ -5,10 +5,12 @@
 //! [`crate::au_syntax`] : l'indexation n'en dépend pas.
 
 use ma_bits::Fast;
-use ma_core::{BufferingPeriod, Codec, SeiTiming};
+use ma_core::{BufferingPeriod, Codec, Mpeg2Cadence, SeiTiming};
 
 use crate::startcode::{is_slice, unit_type};
-use crate::syntax::{Parsed, Prepared, StoredParam, SyntaxContext, param_kind, prepare, units};
+use crate::syntax::{
+    Ctx, Parsed, Prepared, StoredParam, SyntaxContext, param_kind, prepare, units,
+};
 use crate::{INDEX_ONLY_SLICE_BYTES, MAX_HEADER_BYTES};
 
 /// Valeurs de timing d'une access unit ; délais tels que codés (voir [`SeiTiming`]).
@@ -20,6 +22,11 @@ pub struct AuTiming {
     pub dpb_output_delay: Option<u32>,
     /// MPEG-2, en 90 kHz ; 0xFFFF : aucun délai donné.
     pub vbv_delay: Option<u16>,
+    /// MPEG-2 : octets jusqu'à la fin du code de début d'image, que `vbv_delay` date (H.262 §C.3.1) ; 0
+    /// ailleurs.
+    pub header_bytes: u32,
+    /// MPEG-2 ; `None` si l'en-tête, ses extensions ou la séquence manquent (toujours en MPEG-1).
+    pub cadence: Option<Mpeg2Cadence>,
     /// Unités VCL et de remplissage, sans code de début : flux de type I, que mesure le HRD VCL
     /// (H.264 et H.265 §C.1). H.264 : types 1 à 5 et 12 ; HEVC : 0 à 31 et 38, couche de base ;
     /// MPEG-2 : tranches.
@@ -139,21 +146,19 @@ fn read(cx: &mut SyntaxContext, au: &[u8]) -> AuTiming {
         nal_bytes: size(au.len()),
         ..AuTiming::default()
     };
-    for (_, u) in units(codec, au) {
+    let (mut gop, mut coding) = (false, None);
+    for (at, u) in units(codec, au) {
         let t = unit_type(codec, u[0]);
         if in_vcl(codec, t, u) {
             out.vcl_bytes = out.vcl_bytes.saturating_add(size(u.len()));
         } else if codec == Codec::Mpeg2 {
-            if t == 0x00 && out.vbv_delay.is_none() {
-                let head = &u[..u.len().min(MAX_HEADER_BYTES)];
-                if let Parsed::Mpeg2(ma_mpeg2v::Parsed {
-                    unit: ma_mpeg2v::Unit::Picture { vbv_delay, .. },
-                    ..
-                }) = cx.parse(head, head.len() == u.len(), &mut Fast)
-                {
-                    out.vbv_delay = vbv_delay;
-                }
+            gop |= t == 0xB8;
+            if t == 0x00 && out.header_bytes == 0 {
+                out.header_bytes = size(at + 1);
+                read_mpeg2(cx, u, &mut out, &mut coding);
                 out.unreadable |= out.vbv_delay.is_none();
+            } else if matches!(t, 0xB3 | 0xB5) {
+                read_mpeg2(cx, u, &mut out, &mut coding);
             }
         } else if param_kind(codec, t).is_some() {
             cx.parse(u, true, &mut Fast);
@@ -161,11 +166,64 @@ fn read(cx: &mut SyntaxContext, au: &[u8]) -> AuTiming {
             sei.merge(cx.sei_timing(u));
         }
     }
+    if let Some(c) = &mut out.cadence {
+        c.gop = gop;
+    }
     out.buffering = sei.buffering;
     out.cpb_removal_delay = sei.cpb_removal_delay;
     out.dpb_output_delay = sei.dpb_output_delay;
     out.unreadable |= sei.unreadable;
     out
+}
+
+/// En-tête de séquence ou d'image MPEG-2, ou extension.
+/// `coding` : `temporal_reference` et `picture_coding_type` de l'image en cours.
+fn read_mpeg2(
+    cx: &mut SyntaxContext,
+    u: &[u8],
+    out: &mut AuTiming,
+    coding: &mut Option<(u16, u8)>,
+) {
+    use ma_mpeg2v::Unit;
+    let head = &u[..u.len().min(MAX_HEADER_BYTES)];
+    let Parsed::Mpeg2(p) = cx.parse(head, head.len() == u.len(), &mut Fast) else {
+        return;
+    };
+    match p.unit {
+        Unit::Picture {
+            temporal_reference,
+            picture_coding_type,
+            vbv_delay,
+        } => {
+            out.vbv_delay = vbv_delay;
+            *coding = Some((temporal_reference, picture_coding_type));
+        }
+        Unit::PictureCodingExtension {
+            picture_structure,
+            top_field_first,
+            repeat_first_field,
+            ..
+        } => {
+            let Ctx::Mpeg2(c) = &cx.ctx else { return };
+            let Some((seq, (temporal_reference, coding))) = c.sequence().zip(*coding) else {
+                return;
+            };
+            let Some((progressive, low_delay)) = seq.progressive_sequence.zip(seq.low_delay) else {
+                return;
+            };
+            out.cadence = Some(Mpeg2Cadence {
+                progressive,
+                low_delay,
+                field: picture_structure != 3,
+                b_picture: coding == 3,
+                repeat_first_field,
+                top_field_first,
+                temporal_reference,
+                gop: false,
+            });
+        }
+        _ => {}
+    }
 }
 
 /// L'unité compte dans le flux de type I ([`AuTiming::vcl_bytes`]).

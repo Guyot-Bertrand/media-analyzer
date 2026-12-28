@@ -43,7 +43,7 @@ impl Sink for Log {
         match buf {
             Buf::Cpb => self.cpb.push((t, bytes)),
             Buf::Estimated => self.estimated.push((t, bytes)),
-            Buf::Tb | Buf::Mb | Buf::Eb => panic!("{buf:?}"),
+            _ => panic!("{buf:?}"),
         }
     }
 
