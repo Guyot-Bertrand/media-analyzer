@@ -45,6 +45,7 @@
 //!   `(track, offset)`, `(offset)`, `(segment)` et `(unit)`, index d'expression `events_time`
 //!   (ordre par instant affiché, voir `events.rs`).
 //!
+//! Version 30 (M8f, Tâche 8) : `timing_info.no_access`.
 //! Version 29 (M8f, Tâche 7) : `timing_info.first_access`.
 //! Version 28 (M8f, Tâche 7) : table `masked_messages` ; les blocs de `curves` portent aussi la plus grande
 //! marche de chaque tranche et si elle est jugée.
@@ -71,7 +72,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta` (publique : vérifiée par les tests des lecteurs).
-pub const SCHEMA_VERSION: &str = "29";
+pub const SCHEMA_VERSION: &str = "30";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 /// `synchronous=OFF` est posé avant le passage en WAL : sinon ce passage (journal de retour
@@ -168,6 +169,7 @@ const CURVES_SCHEMA: &str = "
          CREATE TABLE timing_info(
              run INTEGER NOT NULL, track INTEGER NOT NULL, audio INTEGER, rate_num INTEGER,
              rate_den INTEGER, source TEXT, ppm INTEGER, first_access INTEGER,
+             no_access INTEGER NOT NULL,
              PRIMARY KEY(run, track)) WITHOUT ROWID;
          CREATE TABLE episodes(
              run INTEGER NOT NULL, track INTEGER NOT NULL, seq INTEGER NOT NULL,

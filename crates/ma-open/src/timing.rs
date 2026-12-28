@@ -335,6 +335,7 @@ fn without_stamps(track: u32) -> CurveBatch {
             cadence: None,
             ppm: None,
             first_access: None,
+            no_access: false,
         }),
         ..CurveBatch::default()
     }

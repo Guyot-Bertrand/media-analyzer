@@ -78,7 +78,7 @@ pub(super) fn times(
             arrival(&mut out, (index, pid), (p, first_byte), stopped)?;
             let low_delay =
                 out.margin.is_some() && Declared::read(pictures, stopped)?.low_delay(idx);
-            let access = pictures.first_access(stopped)?;
+            let access = pictures.first_access(stopped)?.unwrap_or(0);
             out.why = if low_delay {
                 Some(UnjudgedWhy::LowDelay)
             } else if stamps.trick() && out.margin.is_some() {

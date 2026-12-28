@@ -357,6 +357,8 @@ pub struct TimingInfoRow {
     pub ppm: Option<i32>,
     /// Instant du premier point d'accès, quand il vient trop tard pour un bord normal de capture.
     pub first_access: Option<AxisTime>,
+    /// Aucune image n'est un point d'accès.
+    pub no_access: bool,
 }
 
 /// Bilan d'une règle.
@@ -538,7 +540,7 @@ pub(crate) fn insert(tx: &Transaction<'_>, run: RunId, b: &CurveBatch) -> rusqli
         });
         tx.prepare_cached(
             "INSERT OR REPLACE INTO timing_info(run, track, audio, rate_num, rate_den, source, ppm,
-             first_access) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             first_access, no_access) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?
         .execute(params![
             run,
@@ -548,7 +550,8 @@ pub(crate) fn insert(tx: &Transaction<'_>, run: RunId, b: &CurveBatch) -> rusqli
             den,
             source,
             t.ppm,
-            t.first_access.map(|a| a.0)
+            t.first_access.map(|a| a.0),
+            t.no_access
         ])?;
     }
     let mut st = tx.prepare_cached(
@@ -751,8 +754,8 @@ pub(crate) fn timing(
     track: u32,
 ) -> rusqlite::Result<Option<TimingInfoRow>> {
     c.prepare_cached(
-        "SELECT audio, rate_num, rate_den, source, ppm, first_access FROM timing_info
-         WHERE run = ?1 AND track = ?2",
+        "SELECT audio, rate_num, rate_den, source, ppm, first_access, no_access
+         FROM timing_info WHERE run = ?1 AND track = ?2",
     )?
     .query_row([run, track], |r| {
         Ok(TimingInfoRow {
@@ -760,6 +763,7 @@ pub(crate) fn timing(
             cadence: cadence_at(r, 1)?,
             ppm: r.get(4)?,
             first_access: r.get::<_, Option<i64>>(5)?.map(AxisTime),
+            no_access: r.get(6)?,
         })
     })
     .optional()

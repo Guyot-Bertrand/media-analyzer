@@ -578,6 +578,7 @@ pub(crate) fn view(
             first_access: (results.timing.as_ref())
                 .and_then(|i| i.first_access)
                 .map(|a| a.0),
+            no_access: results.timing.as_ref().is_some_and(|i| i.no_access),
             stale: now.launched.is_some_and(|l| l.stale),
         })
     })

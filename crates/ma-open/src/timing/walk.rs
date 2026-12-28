@@ -98,7 +98,9 @@ struct Step {
 /// Premier point d'accès, et ce que valent les images d'avant.
 #[derive(Debug, Clone, Copy)]
 struct Access {
+    /// 0 sans aucun point d'accès.
     idx: u32,
+    none: bool,
     before: UnjudgedWhy,
 }
 
@@ -238,8 +240,10 @@ fn blocks(count: u32) -> impl Iterator<Item = std::ops::Range<u32>> {
 
 impl Job<'_> {
     pub(super) fn analyse(&self) -> Result<(), Stop> {
+        let first = self.pictures.first_access(self.stopped)?;
         let mut access = Access {
-            idx: self.pictures.first_access(self.stopped)?,
+            idx: first.unwrap_or(0),
+            none: first.is_none() && self.pictures.count() > 0,
             before: UnjudgedWhy::BeforeAccess,
         };
         let losses = match self.pictures {
@@ -528,6 +532,7 @@ impl Job<'_> {
                 _ => None,
             },
             first_access,
+            no_access: access.none,
         };
         let infos = vec![
             CurveInfoRow {

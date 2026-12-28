@@ -196,9 +196,9 @@ impl Pictures<'_> {
         Ok(out)
     }
 
-    /// Premier point d'accès ; 0 si l'index n'en a aucun : rien ne dit alors que la vidéo commence avant
-    /// ses images.
-    pub(super) fn first_access(&self, stopped: Stopped<'_>) -> Result<u32, Stop> {
+    /// Premier point d'accès ; `None` : l'index n'en a aucun. Rien ne dit alors que la vidéo commence avant
+    /// ses images, qui se jugent toutes.
+    pub(super) fn first_access(&self, stopped: Stopped<'_>) -> Result<Option<u32>, Stop> {
         let is = |e: Option<FrameEntry>| e.is_some_and(|e| e.rap != RapKind::None);
         let count = self.count();
         for from in (0..count).step_by(PAGE as usize) {
@@ -210,11 +210,11 @@ impl Pictures<'_> {
                     .flatten(),
                 Pictures::Bmff { index, track } => range.find(|&i| is(index.entry(track, i))),
             };
-            if let Some(found) = found {
+            if found.is_some() {
                 return Ok(found);
             }
         }
-        Ok(0)
+        Ok(None)
     }
 
     /// Octet du fichier où commence l'image `idx`.

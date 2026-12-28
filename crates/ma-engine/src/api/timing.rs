@@ -272,6 +272,10 @@ pub struct TimingView {
     #[ts(optional = nullable, type = "number | null")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_access: Option<i64>,
+    /// Aucune image n'est un point d'accès : toutes sont jugées quand même, `verdict` n'en dépend pas.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub no_access: bool,
     /// Le fichier a été réécrit depuis son ouverture : ces résultats ne sont plus les siens. Le rouvrir les
     /// refait.
     pub stale: bool,

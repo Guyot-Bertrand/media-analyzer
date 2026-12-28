@@ -1915,6 +1915,10 @@ timing_wait?: AnalysisWait | null, buffers_wait?: AnalysisWait | null, unjudged:
  */
 first_access?: number | null,
 /**
+ * Aucune image n'est un point d'accès : toutes sont jugées quand même, `verdict` n'en dépend pas.
+ */
+no_access?: boolean,
+/**
  * Le fichier a été réécrit depuis son ouverture : ces résultats ne sont plus les siens. Le rouvrir les
  * refait.
  */

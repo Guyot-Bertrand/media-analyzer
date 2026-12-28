@@ -918,6 +918,27 @@ fn a_late_access_point_prevents_the_green() {
     }
 }
 
+/// Un flux sans aucun point d'accès : la vue le dit, tout reste jugé, et le verdict ne change pas.
+#[covers("UI.TIMING.06")]
+#[test]
+fn a_stream_without_access_point_says_so() {
+    for none in [false, true] {
+        let t = engine(|_| {});
+        let mut aus = plain(600, at_25);
+        for (i, au) in (0..).zip(&mut aus) {
+            au.bytes = picture(if none { 1 + i % 99 } else { i % 100 });
+            // Rafraîchissement progressif : les paramètres sont là, sans image intra.
+            if none && i % 100 == 0 {
+                au.bytes.splice(6..6, sets(false));
+            }
+        }
+        let (s, video) = open(&t, &mux(aus).build().0);
+        let v = done(&t, s, video);
+        assert_eq!((v.no_access, v.first_access), (none, None));
+        assert_eq!(v.verdict, Verdict::Ok, "{:?}", v.unjudged);
+    }
+}
+
 /// Un ES n'a pas d'horodatage : rien n'est jugé, la raison est dite, rien n'est vert.
 #[test]
 fn nothing_judged_is_never_green() {
