@@ -43,7 +43,7 @@ fn on_track(def: &MsgDef, severity: Severity, track: u32) -> Message {
 #[test]
 #[covers("MP4.CHECK.01")]
 fn message_track_column_counts() {
-    assert_eq!(SCHEMA_VERSION, "27");
+    assert_eq!(SCHEMA_VERSION, "28");
     let (_w, s) = store();
     let mut sink = s.message_sink();
     // Piste 1 : 3 erreurs (sourdine à 2 : 2 enregistrées), 1 avertissement ; piste 70 000 :

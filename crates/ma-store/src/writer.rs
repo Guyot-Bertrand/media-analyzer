@@ -197,6 +197,13 @@ pub(crate) enum Cmd {
         run: RunId,
         batch: CurveBatch,
     },
+    /// Messages d'indexation que l'analyse `run` remplace ([`crate::Store::mask_messages`]).
+    Mask {
+        run: RunId,
+        id: &'static str,
+        pid: u16,
+        ranges: Vec<(u32, u32)>,
+    },
     /// Commencer l'analyse `run` et supprimer l'analyse remplacée du même genre.
     BeginRun {
         run: RunId,
@@ -586,6 +593,21 @@ fn insert_curves(
     }
 }
 
+fn insert_messages(
+    tx: &Transaction<'_>,
+    report: &mut ReportWriter,
+    run: RunId,
+    msgs: &[Message],
+    verdicts: &VerdictBatch,
+) -> rusqlite::Result<u64> {
+    let (mut rows, seqs) = report.insert(tx, run, msgs)?;
+    if !verdicts.is_empty() {
+        rows += verdicts::insert(tx, run, verdicts, &seqs)?;
+    }
+    Ok(rows)
+}
+
+#[allow(clippy::too_many_lines, reason = "un bras par commande de l'écrivain")]
 fn apply(
     tx: &Transaction<'_>,
     cmd: Cmd,
@@ -644,11 +666,7 @@ fn apply(
         } => {
             // Lot d'une analyse remplacée (ou jamais commencée) : jeté.
             if live.is_live(run) {
-                let (rows, seqs) = report.insert(tx, run, &msgs)?;
-                p.rows += rows;
-                if !verdicts.is_empty() {
-                    p.rows += verdicts::insert(tx, run, &verdicts, &seqs)?;
-                }
+                p.rows += insert_messages(tx, report, run, &msgs, &verdicts)?;
             }
         }
         // Lots TR et débits d'une analyse remplacée, jamais commencée, de l'indexation (0) ou
@@ -664,6 +682,16 @@ fn apply(
             }
         }
         Cmd::Curves { run, batch } => p.rows += insert_curves(tx, live, run, &batch)?,
+        Cmd::Mask {
+            run,
+            id,
+            pid,
+            ranges,
+        } => {
+            if run != 0 && live.is_live(run) {
+                report.mask(tx, run, id, pid, &ranges)?;
+            }
+        }
         Cmd::BeginRun {
             run,
             key,
@@ -672,6 +700,7 @@ fn apply(
         } => {
             // `None` : un commencement plus récent du même genre est déjà passé.
             if let Some(prev) = live.begin(key, run) {
+                report.unmask(tx, prev)?;
                 runs::begin(tx, key, run, prev, &config, bytes_total)?;
                 report.forget_run(prev);
             }

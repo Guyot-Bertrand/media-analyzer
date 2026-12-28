@@ -48,6 +48,10 @@
 //! la sourdine). Les compteurs sont tenus par l'écrivain (cartes en
 //! mémoire, une entrée par clé) et écrits dans `message_counts` à chaque transaction ; les
 //! entrées d'une analyse remplacée sont oubliées ([`ReportWriter::forget_run`]).
+//!
+//! Masque ([`Store::mask_messages`]) : une analyse par piste retire des messages d'indexation qu'elle
+//! répète. Leurs lignes passent dans `masked_messages`, les compteurs et les marques suivent ; tout revient
+//! quand l'analyse est remplacée.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -576,6 +580,19 @@ struct KeyCount {
     dirty: bool,
 }
 
+/// Colonnes de `messages`, dans l'ordre du schéma ; `masked_messages` a les mêmes, puis `by_run`.
+const ALL_COLUMNS: &str = "seq, run, id, severity, family, sub_family, offset, pid, decode_idx, params, \
+     packet, program, arrival, cause_ind, cause_packet, arrival_source, manifest_playlist, \
+     manifest_line, track";
+
+/// Messages d'une clé retirés par une analyse.
+struct Masked {
+    key: CountKey,
+    stored: u64,
+    /// Occurrences en sourdine, qui n'ont pas de ligne.
+    muted: u64,
+}
+
 /// Valeur du seuil partagé qui désigne l'absence de sourdine (`None`).
 pub(crate) const NO_MUTE: u32 = u32::MAX;
 
@@ -594,6 +611,8 @@ pub(crate) struct ReportWriter {
     /// Messages enregistrés par analyse (rang des marques).
     stored: HashMap<RunId, u64>,
     counts: HashMap<CountKey, KeyCount>,
+    /// Messages retirés par chaque analyse courante.
+    masked: HashMap<RunId, Masked>,
 }
 
 impl ReportWriter {
@@ -607,6 +626,7 @@ impl ReportWriter {
             muting_tracks: HashMap::new(),
             stored: HashMap::new(),
             counts: HashMap::new(),
+            masked: HashMap::new(),
         }
     }
 
@@ -721,10 +741,32 @@ impl ReportWriter {
              first_occ)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         )?;
+        let mut none = tx.prepare_cached(
+            "DELETE FROM message_counts WHERE run = ?1 AND id = ?2 AND pid = ?3 AND program = ?4
+             AND severity = ?5 AND family = ?6 AND sub_family = ?7 AND manifest_playlist = ?8
+             AND manifest_line = ?9 AND track = ?10",
+        )?;
         for ((run, id, pid, program, severity, family, sub_family, manifest, track), k) in
             &mut self.counts
         {
             if !k.dirty {
+                continue;
+            }
+            if k.total == 0 {
+                // Toutes ses occurrences sont masquées.
+                none.execute(params![
+                    run,
+                    id,
+                    pid_key(*pid),
+                    pid_key(*program),
+                    severity_code(*severity),
+                    family_code(*family),
+                    sub_family,
+                    manifest.as_ref().map_or("", |(p, _)| &**p),
+                    manifest.as_ref().map_or(-1, |(_, l)| i64::from(*l)),
+                    track_key(*track),
+                ])?;
+                k.dirty = false;
                 continue;
             }
             st.execute(params![
@@ -745,6 +787,104 @@ impl ReportWriter {
             ])?;
             k.dirty = false;
         }
+        Ok(())
+    }
+
+    /// Retire du rapport les messages d'indexation `id` du PID `pid` des images `ranges`, une occurrence
+    /// par image, tant que l'analyse `run` est courante. Une seule fois par analyse.
+    pub(crate) fn mask(
+        &mut self,
+        tx: &Transaction<'_>,
+        run: RunId,
+        id: &'static str,
+        pid: u16,
+        ranges: &[(u32, u32)],
+    ) -> rusqlite::Result<()> {
+        let of = |k: &CountKey| k.0 == 0 && k.1 == id && k.2 == Some(pid);
+        let Some((key, k)) = self.counts.iter_mut().find(|c| of(c.0)) else {
+            return Ok(());
+        };
+        if self.masked.contains_key(&run) {
+            return Ok(());
+        }
+        let rows = "FROM messages
+             WHERE decode_idx BETWEEN ?1 AND ?2 AND pid = ?3 AND id = ?4 AND run = 0";
+        let mut copy = tx.prepare_cached(&format!(
+            "INSERT INTO masked_messages({ALL_COLUMNS}, by_run) SELECT {ALL_COLUMNS}, ?5 {rows}"
+        ))?;
+        let mut delete = tx.prepare_cached(&format!("DELETE {rows}"))?;
+        let (mut stored, mut pictures) = (0, 0_u64);
+        for (first, last) in ranges {
+            copy.execute(params![first, last, pid, id, run])?;
+            stored += delete.execute(params![first, last, pid, id])? as u64;
+            pictures += u64::from(last.abs_diff(*first)) + 1;
+        }
+        let stored = stored.min(k.stored);
+        let muted = pictures
+            .saturating_sub(stored)
+            .min(k.total.saturating_sub(k.stored));
+        k.stored -= stored;
+        k.total -= stored + muted;
+        let masked = Masked {
+            key: key.clone(),
+            stored,
+            muted,
+        };
+        self.masked.insert(run, masked);
+        self.recount(tx, run)
+    }
+
+    /// Rend les messages que `run` masquait.
+    pub(crate) fn unmask(&mut self, tx: &Transaction<'_>, run: RunId) -> rusqlite::Result<()> {
+        let Some(m) = self.masked.get(&run) else {
+            return Ok(());
+        };
+        tx.prepare_cached(&format!(
+            "INSERT INTO messages({ALL_COLUMNS}) SELECT {ALL_COLUMNS} FROM masked_messages
+             WHERE by_run = ?1"
+        ))?
+        .execute([run])?;
+        tx.prepare_cached("DELETE FROM masked_messages WHERE by_run = ?1")?
+            .execute([run])?;
+        if let Some(k) = self.counts.get_mut(&m.key) {
+            k.stored += m.stored;
+            k.total += m.stored + m.muted;
+        }
+        self.recount(tx, run)?;
+        self.masked.remove(&run);
+        Ok(())
+    }
+
+    /// Premier message de la clé que `run` masque, et marques de l'indexation, d'après `messages`.
+    fn recount(&mut self, tx: &Transaction<'_>, run: RunId) -> rusqlite::Result<()> {
+        let Some(m) = self.masked.get(&run) else {
+            return Ok(());
+        };
+        if let Some(k) = self.counts.get_mut(&m.key) {
+            k.first_seq = tx
+                .prepare_cached(
+                    "SELECT min(seq) FROM messages WHERE id = ?1 AND pid = ?2 AND run = 0",
+                )?
+                .query_row(params![m.key.1, m.key.2], |r| r.get(0))?;
+            k.dirty = true;
+        }
+        if m.stored == 0 {
+            return Ok(());
+        }
+        let left = tx
+            .prepare_cached("SELECT count(*) FROM messages WHERE run = 0")?
+            .query_row([], |r| r.get(0))?;
+        self.stored.insert(0, left);
+        tx.prepare_cached("DELETE FROM message_marks WHERE run = 0")?
+            .execute([])?;
+        tx.prepare_cached(
+            "INSERT INTO message_marks(run, k, seq)
+             SELECT 0, rank / ?1, seq FROM
+                 (SELECT seq, row_number() OVER (ORDER BY seq) - 1 AS rank
+                  FROM messages WHERE run = 0)
+             WHERE rank % ?1 = 0",
+        )?
+        .execute([MARK_STEP])?;
         Ok(())
     }
 

@@ -5,12 +5,13 @@
 use std::sync::Arc;
 
 use ma_core::{
-    AxisTime, Clause, Episode, EpisodeRule, Family, Message, MsgDef, Severity, TICKS_PER_SECOND,
-    Worst,
+    AxisTime, Clause, Episode, EpisodeRule, Family, Message, MessageSink, MsgDef, Severity,
+    TICKS_PER_SECOND, Worst,
 };
 use ma_store::{
-    CurveBatch, CurveBuilder, CurveId, CurveSegmentRow, CurveSlice, MAX_CURVE_POINTS, PageFrom,
-    RuleResultRow, RunKind, RunReporter, RunStatus, Store, StoreOptions, Workspace,
+    CurveBatch, CurveBuilder, CurveId, CurveSegmentRow, CurveSlice, MAX_CURVE_POINTS,
+    MessageFilter, PageAt, PageFrom, RuleResultRow, RunKind, RunReporter, RunStatus, Store,
+    StoreOptions, TextRenderer, Workspace,
 };
 use ma_trace::covers;
 
@@ -26,7 +27,7 @@ fn store() -> (Arc<Workspace>, Arc<Store>) {
 fn write(store: &Store, run: u32, track: u32, pictures: u32, value: impl Fn(u32) -> i64) {
     let mut b = CurveBuilder::new(CurveId::Margin);
     for i in 0..pictures {
-        b.push(AxisTime(i64::from(i) * PICTURE), value(i), i);
+        b.push(AxisTime(i64::from(i) * PICTURE), value(i), Some(0), i);
         if i % 10_000 == 0 {
             let blocks = b.take();
             let batch = CurveBatch {
@@ -92,10 +93,10 @@ fn holes_are_marked() {
         .begin_track_run(RunKind::Timing, 7, String::new(), 0)
         .unwrap();
     let mut b = CurveBuilder::new(CurveId::Margin);
-    b.push(AxisTime(0), 1, 0);
-    b.push(AxisTime(10 * TICKS_PER_SECOND), 2, 1);
+    b.push(AxisTime(0), 1, Some(0), 0);
+    b.push(AxisTime(10 * TICKS_PER_SECOND), 2, Some(0), 1);
     // Un recul ne déplace pas les points déjà posés.
-    b.push(AxisTime(-TICKS_PER_SECOND), 3, 2);
+    b.push(AxisTime(-TICKS_PER_SECOND), 3, Some(0), 2);
     let blocks = b.finish();
     s.put_curves(
         run,
@@ -118,6 +119,41 @@ fn holes_are_marked() {
     assert_eq!(read(&s, run, 7, (i64::MIN, i64::MAX), 10).len(), 10);
 }
 
+/// Tranches d'une partie de l'axe : une image non jugée marque la sienne, la marche d'une image y reste.
+#[test]
+#[covers("TIME.STATS.01")]
+fn scan_gives_slices_with_their_step() {
+    let (_w, s) = store();
+    let run = s
+        .begin_track_run(RunKind::Timing, 7, String::new(), 0)
+        .unwrap();
+    let mut b = CurveBuilder::new(CurveId::Margin);
+    for (i, step) in (0..).zip([Some(0), Some(-7), Some(3), None, Some(4)]) {
+        b.push(AxisTime(i64::from(i) * PICTURE * 5 / 4), 10, step, i);
+    }
+    let batch = CurveBatch {
+        track: 7,
+        blocks: b.finish(),
+        ..CurveBatch::default()
+    };
+    s.put_curves(run, batch).unwrap();
+    s.flush().unwrap();
+    let scan = |from, to| {
+        let mut out = Vec::new();
+        let span = (AxisTime(from), AxisTime(to));
+        s.curve_scan(run, 7, CurveId::Margin, span, &mut |c| {
+            out.push((c.t, c.judged, c.step));
+        })
+        .unwrap();
+        out
+    };
+    let slice = TICKS_PER_SECOND / 10;
+    let all = [(0, true, -7), (slice, false, 3), (2 * slice, true, 4)];
+    assert_eq!(scan(i64::MIN, i64::MAX), all);
+    assert_eq!(scan(slice, slice + 1), all[1..2]);
+    assert_eq!(scan(5, 5), []);
+}
+
 /// 24 h à 25 images par seconde, trois courbes au bruit d'une seconde : 64 Mio au plus.
 #[test]
 #[covers("BUF.CURVE.01")]
@@ -128,13 +164,15 @@ fn curve_size_bounded() {
         .unwrap();
     let mut noise = 1_u64;
     let mut curves = [CurveId::Margin, CurveId::Cadence, CurveId::Av].map(CurveBuilder::new);
+    let mut lasts = [0; 3];
     for i in 0..24 * 3600 * 25_u32 {
-        for c in &mut curves {
+        for (c, last) in curves.iter_mut().zip(&mut lasts) {
             noise ^= noise << 13;
             noise ^= noise >> 7;
             noise ^= noise << 17;
             let v = (noise % (2 * TICKS_PER_SECOND.unsigned_abs())) as i64 - TICKS_PER_SECOND;
-            c.push(AxisTime(i64::from(i) * PICTURE), v, i);
+            c.push(AxisTime(i64::from(i) * PICTURE), v, Some(v - *last), i);
+            *last = v;
         }
         if i % 20_000 == 0 {
             for c in &mut curves {
@@ -278,4 +316,105 @@ fn runs_are_held_per_track() {
     };
     assert_eq!(info(RunKind::Timing, 7).status, RunStatus::Complete);
     assert_eq!(info(RunKind::Timing, 8).status, RunStatus::Running);
+}
+
+static NO_PTS: MsgDef = MsgDef {
+    id: "ts-au-no-pts",
+    params: &[],
+};
+
+/// Identifiant, PID, enregistrés, occurrences, premier message.
+type Group = (String, Option<u16>, u64, u64, Option<u64>);
+
+/// Texte de recherche : l'identifiant.
+struct Ids;
+
+impl TextRenderer for Ids {
+    fn render(&self, m: &ma_store::StoredMessage) -> String {
+        m.id.replace('-', " ")
+    }
+}
+
+/// Une analyse retire du rapport les messages d'indexation qu'elle répète, partout ; ils reviennent quand
+/// elle est remplacée.
+#[test]
+fn masked_messages_leave_the_report_and_come_back() {
+    const MUTE: u32 = 10_000;
+    let w = Arc::new(Workspace::temporary().unwrap());
+    let options = StoreOptions {
+        mute_after: Some(MUTE),
+        renderer: Some(Arc::new(Ids)),
+        ..StoreOptions::default()
+    };
+    let s = w.create_store(options).unwrap();
+    let mut sink = s.message_sink_in(0);
+    // 12 000 images sans PTS, dont 2 000 en sourdine ; un autre PID, un autre message.
+    for i in 0..12_000 {
+        let m = Message::new(&NO_PTS, Severity::Warning, Family::Video, "index");
+        sink.push(m.pid(256).frame(i));
+    }
+    let other = Message::new(&NO_PTS, Severity::Warning, Family::Video, "index");
+    sink.push(other.pid(257).frame(0));
+    let other = Message::new(&RULE.def, Severity::Warning, Family::Video, "index");
+    sink.push(other.pid(256).frame(0));
+    sink.flush().unwrap();
+
+    let all = MessageFilter::default();
+    let text = MessageFilter {
+        text: Some("pts".into()),
+        ..all.clone()
+    };
+    let seen = || {
+        s.flush().unwrap();
+        let count = |f: &MessageFilter| {
+            let (page, counts) = s.page_with_counts(f, PageAt::Row(5_000), 1).unwrap();
+            (page.first().map(|m| m.seq), counts.warnings, counts.muted)
+        };
+        let groups = s.message_groups(&all).unwrap();
+        let groups: Vec<_> = groups
+            .iter()
+            .map(|g| (g.id.clone(), g.pid, g.stored, g.total, g.first_seq))
+            .collect();
+        (count(&all), count(&text), groups)
+    };
+    let before = seen();
+    assert_eq!(before.0, (Some(5_000), 10_002, 2_000));
+
+    let run = s
+        .begin_track_run(RunKind::Timing, 256, String::new(), 0)
+        .unwrap();
+    s.mask_messages(
+        run,
+        NO_PTS.id,
+        256,
+        vec![(0, 99), (200, 200), (11_990, 11_999)],
+    )
+    .unwrap();
+    let after = seen();
+    assert_eq!(after.0, (Some(5_101), 9_901, 1_990));
+    assert_eq!((after.1.0, after.1.1), (Some(5_101), 9_900));
+    let of = |g: &[Group]| {
+        g.iter()
+            .find(|g| g.0 == NO_PTS.id && g.1 == Some(256))
+            .cloned()
+    };
+    assert_eq!(
+        of(&after.2),
+        Some((NO_PTS.id.into(), Some(256), 9_899, 11_889, Some(100)))
+    );
+    // Un nouveau rendu les garde en réserve.
+    s.rebuild_search(Arc::new(Ids)).unwrap();
+
+    let next = s
+        .begin_track_run(RunKind::Timing, 256, String::new(), 0)
+        .unwrap();
+    assert_eq!(seen(), before);
+    // Une analyse remplacée ne masque plus rien ; tout masquer retire aussi le groupe.
+    s.mask_messages(run, NO_PTS.id, 256, vec![(0, 99)]).unwrap();
+    assert_eq!(seen(), before);
+    s.mask_messages(next, NO_PTS.id, 256, vec![(0, 11_999)])
+        .unwrap();
+    let after = seen();
+    assert_eq!(after.0, (None, 2, 0));
+    assert_eq!(of(&after.2), None);
 }

@@ -29,6 +29,8 @@
 //!   PID », « aucun programme » et « aucune piste » = -1, « aucune ligne de manifeste » =
 //!   `('', -1)` ; index `(manifest_playlist, manifest_line)` (compteurs et sourdine d'une
 //!   ligne) ; compteurs des nœuds `track:<id>` par la colonne `track` ;
+//! - `masked_messages` : messages d'indexation retirés de `messages` tant que l'analyse `by_run` est courante,
+//!   parce qu'elle dit la même chose des mêmes images (voir [`crate::Store::mask_messages`]) ;
 //! - `messages_fts` : recherche plein texte (FTS5, sans contenu, `rowid = seq`) ;
 //! - `runs` : analyse courante de chaque genre, ou de chaque genre et piste (voir `runs.rs`) ;
 //! - `tr_states`, `tr_summary`, `tr_hist`, `tr_pcr_info` : résultats TR 101 290 (voir `tr.rs`) ;
@@ -43,6 +45,8 @@
 //!   `(track, offset)`, `(offset)`, `(segment)` et `(unit)`, index d'expression `events_time`
 //!   (ordre par instant affiché, voir `events.rs`).
 //!
+//! Version 28 (M8f, Tâche 7) : table `masked_messages` ; les blocs de `curves` portent aussi la plus grande
+//! marche de chaque tranche et si elle est jugée.
 //! Version 27 (M8f, Tâche 6) : tables de `curves.rs`, colonne `track` de `runs`, `raw_time` de `units`
 //! porte aussi la durée exacte d'une trame audio (voir `units.rs`).
 //! Version 26 (M8f, Tâche 3) : tables inchangées ; les lignes de détail de `frames` portent aussi la
@@ -66,7 +70,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta` (publique : vérifiée par les tests des lecteurs).
-pub const SCHEMA_VERSION: &str = "27";
+pub const SCHEMA_VERSION: &str = "28";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 /// `synchronous=OFF` est posé avant le passage en WAL : sinon ce passage (journal de retour
@@ -180,10 +184,22 @@ const CURVES_SCHEMA: &str = "
              edge INTEGER NOT NULL, partial INTEGER NOT NULL, count INTEGER NOT NULL,
              PRIMARY KEY(run, track, rule, why)) WITHOUT ROWID;";
 
+/// Messages retirés du rapport par une analyse : colonnes de `messages`, puis l'analyse.
+const MASKED_SCHEMA: &str = "
+         CREATE TABLE masked_messages(
+             seq INTEGER PRIMARY KEY, run INTEGER NOT NULL, id TEXT NOT NULL,
+             severity INTEGER NOT NULL, family INTEGER NOT NULL, sub_family TEXT NOT NULL,
+             offset INTEGER, pid INTEGER, decode_idx INTEGER, params TEXT NOT NULL,
+             packet INTEGER, program INTEGER, arrival INTEGER, cause_ind TEXT,
+             cause_packet INTEGER, arrival_source INTEGER, manifest_playlist TEXT,
+             manifest_line INTEGER, track INTEGER, by_run INTEGER NOT NULL);
+         CREATE INDEX masked_messages_run ON masked_messages(by_run);";
+
 /// Crée le schéma d'une base neuve.
 pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(VERDICTS_SCHEMA)?;
     conn.execute_batch(CURVES_SCHEMA)?;
+    conn.execute_batch(MASKED_SCHEMA)?;
     conn.execute_batch(TRACKS_SCHEMA)?;
     conn.execute_batch(EVENTS_SCHEMA)?;
     conn.execute_batch(

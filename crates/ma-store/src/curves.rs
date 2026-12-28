@@ -16,7 +16,9 @@
 //! Règles, causes et raisons sont des codes, jamais du texte à montrer.
 //!
 //! Un bloc (`data`) est la suite de ses tranches non vides, en entiers de longueur variable :
-//! tranches vides sautées, minimum et première image en écart avec la tranche d'avant, étendue.
+//! tranches vides sautées et points tous jugés ou non, minimum et première image en écart avec la tranche
+//! d'avant, étendue, plus grande marche. Ces deux drapeaux et la marche servent aux chiffres clés d'une
+//! partie de l'axe ([`crate::Store::curve_scan`]).
 
 use ma_core::{AxisTime, Episode, Severity};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -100,6 +102,10 @@ pub struct CurveSlice {
     pub max: i64,
     /// Première image de la tranche, dans l'ordre où la courbe a été construite.
     pub first_idx: u32,
+    /// Tous ses points sont jugés.
+    pub judged: bool,
+    /// Plus grande marche qui mène à l'un de ses points jugés, avec son signe.
+    pub step: i64,
 }
 
 impl CurveSlice {
@@ -109,6 +115,8 @@ impl CurveSlice {
             min: i64::MAX,
             max: i64::MIN,
             first_idx: 0,
+            judged: true,
+            step: 0,
         }
     }
 
@@ -118,12 +126,16 @@ impl CurveSlice {
         self.min > self.max
     }
 
-    fn add(&mut self, min: i64, max: i64, first_idx: u32) {
+    fn add(&mut self, s: &CurveSlice) {
         if self.is_empty() {
-            self.first_idx = first_idx;
+            self.first_idx = s.first_idx;
         }
-        self.min = self.min.min(min);
-        self.max = self.max.max(max);
+        self.min = self.min.min(s.min);
+        self.max = self.max.max(s.max);
+        self.judged &= s.judged;
+        if s.step.unsigned_abs() > self.step.unsigned_abs() {
+            self.step = s.step;
+        }
     }
 }
 
@@ -164,9 +176,18 @@ impl CurveBuilder {
         }
     }
 
-    /// Point suivant : instants croissants (un recul est ramené à l'instant d'avant).
-    pub fn push(&mut self, t: AxisTime, value: i64, idx: u32) {
+    /// Point suivant : instants croissants (un recul est ramené à l'instant d'avant). `step` : écart avec
+    /// le point jugé d'avant ; `None` : ce point n'est pas jugé.
+    pub fn push(&mut self, t: AxisTime, value: i64, step: Option<i64>, idx: u32) {
         self.last = self.last.max(t.0);
+        let point = CurveSlice {
+            t: 0,
+            min: value,
+            max: value,
+            first_idx: idx,
+            judged: step.is_some(),
+            step: step.unwrap_or(0),
+        };
         for (level, (width, open)) in WIDTHS.iter().zip(&mut self.open).enumerate() {
             let slice = self.last.div_euclid(*width);
             let block = slice.div_euclid(BLOCK_SLICES);
@@ -178,7 +199,7 @@ impl CurveBuilder {
                 open.slices.push((slice, CurveSlice::empty(0)));
             }
             if let Some((_, s)) = open.slices.last_mut() {
-                s.add(value, value, idx);
+                s.add(&point);
             }
         }
     }
@@ -249,31 +270,39 @@ fn encode(block: i64, slices: &[(i64, CurveSlice)]) -> Vec<u8> {
     let mut out = Vec::with_capacity(slices.len() * 9);
     let (mut next, mut min, mut idx) = (block * BLOCK_SLICES, 0, 0);
     for (slice, s) in slices {
-        put(&mut out, slice.abs_diff(next));
+        put(&mut out, slice.abs_diff(next) << 1 | u64::from(!s.judged));
         put_gap(&mut out, s.min, min);
         put(&mut out, s.max.wrapping_sub(s.min).cast_unsigned());
         put_gap(&mut out, s.first_idx.into(), idx);
+        put_gap(&mut out, s.step, 0);
         (next, min, idx) = (slice + 1, s.min, s.first_idx.into());
     }
     out
 }
 
-/// Tranches non vides d'un bloc, avec leur rang sur l'axe ; `None` : bloc illisible.
-fn decode(block: i64, mut data: &[u8]) -> Option<Vec<(i64, CurveSlice)>> {
+/// Tranches non vides d'un bloc, de largeur `width`, avec leur rang sur l'axe ; `None` : bloc illisible.
+fn decode(block: i64, width: i64, mut data: &[u8]) -> Option<Vec<(i64, CurveSlice)>> {
     let first = block.checked_mul(BLOCK_SLICES)?;
     let end = first.checked_add(BLOCK_SLICES)?;
     let mut out = Vec::new();
     let (mut next, mut min, mut idx) = (first, 0, 0);
     while !data.is_empty() {
-        let slice = next.checked_add_unsigned(get(&mut data)?)?;
+        let head = get(&mut data)?;
+        let slice = next.checked_add_unsigned(head >> 1)?;
         if slice >= end {
             return None;
         }
         min = get_gap(&mut data, min)?;
         let max = min.wrapping_add(get(&mut data)?.cast_signed());
         idx = get_gap(&mut data, idx)?;
-        let mut s = CurveSlice::empty(0);
-        s.add(min, max, u32::try_from(idx).ok()?);
+        let s = CurveSlice {
+            t: slice.saturating_mul(width),
+            min,
+            max,
+            first_idx: u32::try_from(idx).ok()?,
+            judged: head & 1 == 0,
+            step: get_gap(&mut data, 0)?,
+        };
         out.push((slice, s));
         next = slice + 1;
     }
@@ -556,6 +585,50 @@ pub(crate) fn curve(
     let (first, last) = (from.div_euclid(width), (to - 1).div_euclid(width));
     let count = last.abs_diff(first) + 1;
     let points = points.min(count);
+    let mut out: Vec<CurveSlice> = Vec::new();
+    slices(
+        c,
+        (run, track, id),
+        level,
+        (first, last),
+        &mut |slice, s| {
+            if out.is_empty() {
+                let at = |i| {
+                    let slice = first.saturating_add_unsigned(group_start(i, count, points));
+                    CurveSlice::empty(slice.saturating_mul(width))
+                };
+                out = (0..points).map(at).collect();
+            }
+            if let Some(p) = out.get_mut(group_of(slice.abs_diff(first), count, points)) {
+                p.add(s);
+            }
+        },
+    )?;
+    Ok(out)
+}
+
+/// Voir [`crate::Store::curve_scan`].
+pub(crate) fn scan(
+    c: &Connection,
+    of: (RunId, u32, CurveId),
+    (from, to): (i64, i64),
+    each: &mut dyn FnMut(&CurveSlice),
+) -> rusqlite::Result<()> {
+    if from >= to {
+        return Ok(());
+    }
+    let span = (from.div_euclid(WIDTHS[0]), (to - 1).div_euclid(WIDTHS[0]));
+    slices(c, of, 0, span, &mut |_, s| each(s))
+}
+
+/// Tranches non vides de rang `first` à `last` d'un niveau, dans l'ordre.
+fn slices(
+    c: &Connection,
+    (run, track, id): (RunId, u32, CurveId),
+    level: usize,
+    (first, last): (i64, i64),
+    each: &mut dyn FnMut(i64, &CurveSlice),
+) -> rusqlite::Result<()> {
     let mut st = c.prepare_cached(
         "SELECT block, data FROM curves
          WHERE run = ?1 AND track = ?2 AND curve = ?3 AND level = ?4 AND block BETWEEN ?5 AND ?6
@@ -569,31 +642,22 @@ pub(crate) fn curve(
         first.div_euclid(BLOCK_SLICES),
         last.div_euclid(BLOCK_SLICES)
     ])?;
-    let mut out: Vec<CurveSlice> = Vec::new();
     while let Some(r) = rows.next()? {
-        if out.is_empty() {
-            let at = |i| {
-                let slice = first.saturating_add_unsigned(group_start(i, count, points));
-                CurveSlice::empty(slice.saturating_mul(width))
-            };
-            out = (0..points).map(at).collect();
-        }
-        let slices = decode(r.get(0)?, r.get_ref(1)?.as_blob()?).ok_or_else(|| {
-            rusqlite::Error::FromSqlConversionFailure(
-                1,
-                rusqlite::types::Type::Blob,
-                "bloc de courbe illisible".into(),
-            )
-        })?;
-        for (slice, s) in slices {
-            if (first..=last).contains(&slice)
-                && let Some(p) = out.get_mut(group_of(slice.abs_diff(first), count, points))
-            {
-                p.add(s.min, s.max, s.first_idx);
+        let block =
+            decode(r.get(0)?, WIDTHS[level], r.get_ref(1)?.as_blob()?).ok_or_else(|| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    1,
+                    rusqlite::types::Type::Blob,
+                    "bloc de courbe illisible".into(),
+                )
+            })?;
+        for (slice, s) in &block {
+            if (first..=last).contains(slice) {
+                each(*slice, s);
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 pub(crate) fn infos(c: &Connection, run: RunId, track: u32) -> rusqlite::Result<Vec<CurveInfoRow>> {
@@ -783,23 +847,29 @@ mod tests {
     fn blocks_roundtrip() {
         for block in [0, -3, 1 << 40] {
             let first = block * BLOCK_SLICES;
-            let slice = |k: i64, min, max, first_idx| {
-                let mut s = CurveSlice::empty(0);
-                s.add(min, max, first_idx);
+            let slice = |k: i64, min, max, first_idx, step| {
+                let s = CurveSlice {
+                    t: (first + k).saturating_mul(100),
+                    min,
+                    max,
+                    first_idx,
+                    judged: step != 1,
+                    step,
+                };
                 (first + k, s)
             };
             let slices = [
-                slice(0, i64::MIN, i64::MAX, 7),
-                slice(1, i64::MAX, i64::MAX, 0),
-                slice(200, -1, 1, u32::MAX),
-                slice(255, 0, 0, 3),
+                slice(0, i64::MIN, i64::MAX, 7, 0),
+                slice(1, i64::MAX, i64::MAX, 0, i64::MIN),
+                slice(200, -1, 1, u32::MAX, i64::MAX),
+                slice(255, 0, 0, 3, 1),
             ];
             let data = encode(block, &slices);
-            assert_eq!(decode(block, &data).unwrap(), slices);
+            assert_eq!(decode(block, 100, &data).unwrap(), slices);
             // Tronqué ou décalé : refusé, sans panique.
-            assert_eq!(decode(block, &data[..data.len() - 1]), None);
-            assert_eq!(decode(block, &[0xFF; 40]), None);
+            assert_eq!(decode(block, 100, &data[..data.len() - 1]), None);
+            assert_eq!(decode(block, 100, &[0xFF; 40]), None);
         }
-        assert_eq!(decode(i64::MAX, &[0]), None);
+        assert_eq!(decode(i64::MAX, 100, &[0]), None);
     }
 }

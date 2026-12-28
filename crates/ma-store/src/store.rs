@@ -1519,6 +1519,31 @@ impl Store {
         Ok(())
     }
 
+    /// Retire du rapport, le temps de l'analyse `run`, les messages d'indexation `id` du PID `pid` des
+    /// images `ranges` (rangs de décodage, dernier compris) : `run` dit déjà ce qu'ils disent. Compteurs,
+    /// groupes, recherche et exports ne les ont plus ; ils reviennent quand une autre analyse remplace
+    /// `run`. Sans effet si `run` n'est plus courante.
+    ///
+    /// # Errors
+    /// `Discarded`, `WriterStopped`, `WriterFailed`.
+    pub fn mask_messages(
+        &self,
+        run: RunId,
+        id: &'static str,
+        pid: u16,
+        ranges: Vec<(u32, u32)>,
+    ) -> Result<(), StoreError> {
+        if ranges.is_empty() {
+            return Ok(());
+        }
+        self.send(Cmd::Mask {
+            run,
+            id,
+            pid,
+            ranges,
+        })
+    }
+
     /// Courbe `id` de la piste sur la fenêtre `[from, to)` de l'axe, en `points` points au plus
     /// ([`crate::MAX_CURVE_POINTS`]) qui la couvrent sans trou : un pic d'une seule image n'est jamais perdu.
     /// Un point sans image est marqué ([`CurveSlice::is_empty`]) ; aucun point s'il n'y a rien près de
@@ -1538,6 +1563,24 @@ impl Store {
     ) -> Result<Vec<CurveSlice>, StoreError> {
         self.read(ReadLane::Query, |c| {
             curves::curve(c, run, track, id, (from.0, to.0), points)
+        })
+    }
+
+    /// Donne à `each`, dans l'ordre, les tranches de 100 ms non vides de la courbe `id` qui touchent la
+    /// fenêtre `[from, to)` de l'axe. Rien n'est gardé : 24 h ne coûtent que du temps.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn curve_scan(
+        &self,
+        run: RunId,
+        track: u32,
+        id: CurveId,
+        (from, to): (AxisTime, AxisTime),
+        each: &mut dyn FnMut(&CurveSlice),
+    ) -> Result<(), StoreError> {
+        self.read(ReadLane::Query, |c| {
+            curves::scan(c, (run, track, id), (from.0, to.0), each)
         })
     }
 
@@ -2128,8 +2171,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text("27".into()));
-        assert_eq!(schema::SCHEMA_VERSION, "27");
+        assert_eq!(version, Value::Text("28".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "28");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));
@@ -2166,6 +2209,7 @@ mod tests {
                 "episodes",
                 "events",
                 "frames",
+                "masked_messages",
                 "measured",
                 "message_counts",
                 "message_marks",
