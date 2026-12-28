@@ -108,6 +108,11 @@ pub trait Sink {
     /// départ, `Damaged` à chaque image, `NoSchedule` à chaque suite d'octets sans intervalle : à
     /// regrouper par l'appelant.
     fn unjudged(&mut self, why: UnjudgedWhy, decode_idx: u32, t: i64);
+
+    /// L'appelant s'arrête : le modèle peut rendre la main au milieu d'une image, et ne sert plus.
+    fn stopped(&self) -> bool {
+        false
+    }
 }
 
 /// Fractions de tick, et durées dans cette unité.
@@ -561,6 +566,8 @@ impl Tstd {
                 return;
             }
             match next {
+                // Jusqu'à 12 Mo attendent TB, et peuvent entrer dans MB octet par octet.
+                Next::Enter if out.stopped() => return,
                 Next::Enter => {
                     self.enter(t, to, out);
                     if self.s.counts.len() >= MAX_WAITING {

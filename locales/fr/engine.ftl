@@ -1610,7 +1610,7 @@ buf-unjudged = Buffers : un contrôle ou plus ne juge pas cette image, et peut-
     [before-buffering] le flux commence avant la première SEI buffering_period, qui fixe les instants du HRD
     [buffering-late] la première SEI buffering_period, qui fixe les instants du HRD, vient plus de 10 s après le début, ou à un moment inconnu
     [unknown-size] la taille exacte des images est inconnue dans ce conteneur (préfixes de longueur au lieu de codes de début), et le résultat en dépend
-    [hrd-delay] le délai de retrait (cpb_removal_delay) n'avance pas, ou les valeurs du HRD sont démesurées
+    [hrd-delay] le délai de retrait (cpb_removal_delay) n'avance pas ou repart de 0, ou les valeurs du HRD sont démesurées
     [decoding-unit] le HRD est déclaré par unité de décodage, et seul celui par image est simulé
     [unknown-duration] la durée d'affichage de l'image précédente est inconnue (pic_struct réservé)
     [loss] des paquets sont perdus, et les délais ne se suivent plus

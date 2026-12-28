@@ -1594,7 +1594,7 @@ buf-unjudged = Buffers: one or more checks do not judge this picture, and maybe 
     [before-buffering] the stream starts before the first buffering_period SEI, which sets the HRD times
     [buffering-late] the first buffering_period SEI, which sets the HRD times, comes more than 10 s after the start, or at an unknown time
     [unknown-size] the exact size of the pictures is unknown in this container (length prefixes instead of start codes), and the result depends on it
-    [hrd-delay] the removal delay (cpb_removal_delay) does not advance, or the HRD values are out of all proportion
+    [hrd-delay] the removal delay (cpb_removal_delay) does not advance or starts again from 0, or the HRD values are out of all proportion
     [decoding-unit] the HRD is declared per decoding unit, and only the one per picture is simulated
     [unknown-duration] the display duration of the previous picture is unknown (reserved pic_struct)
     [loss] packets are lost, and the delays no longer follow on

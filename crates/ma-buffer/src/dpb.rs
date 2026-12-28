@@ -157,6 +157,12 @@ impl Dpb {
         })
     }
 
+    /// D'où viennent ses instants.
+    #[must_use]
+    pub fn clock(&self) -> DpbClock {
+        self.clock
+    }
+
     /// Image suivante. Niveaux ([`Buf::Dpb`], en images) : avant elle, puis avec elle.
     pub fn push(&mut self, p: &DpbPicture<'_>, out: &mut dyn Sink) {
         let resets = match &p.refs.marking {

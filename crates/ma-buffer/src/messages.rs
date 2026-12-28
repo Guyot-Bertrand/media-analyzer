@@ -12,6 +12,7 @@ use ma_core::{
     TICKS_PER_SECOND, UnjudgedWhy, Worst,
 };
 
+use crate::wire::Wire;
 use crate::{Assumptions, CpbParams, DpbClock, NoModel, TstdParams, VbvParams};
 
 const TICKS_PER_US: u64 = TICKS_PER_SECOND.unsigned_abs() / 1_000_000;
@@ -492,4 +493,60 @@ pub fn unjudged(why: impl Into<Reason>, decode_idx: u32) -> Message {
     )
     .frame(decode_idx)
     .param("reason", Param::Text(why.into().code().to_owned()))
+}
+
+/// Toutes les causes hors de [`UnjudgedWhy`], au rang qu'elles ont dans un état.
+const OTHERS: [Reason; 14] = [
+    Reason::Model(NoModel::LevelLimit),
+    Reason::Model(NoModel::NothingDeclared),
+    Reason::Model(NoModel::RateTooHigh),
+    Reason::Model(NoModel::BufferTooLarge),
+    Reason::Model(NoModel::UnknownSchedule),
+    Reason::Model(NoModel::SeveralCpbs),
+    Reason::Model(NoModel::NoClock),
+    Reason::Model(NoModel::Extreme),
+    Reason::Model(NoModel::UnknownLevel),
+    Reason::Model(NoModel::DpbTooLarge),
+    Reason::Model(NoModel::UnknownRate),
+    Reason::Encrypted,
+    Reason::UnknownProfile,
+    Reason::Mpeg1,
+];
+
+impl Wire for Reason {
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            Reason::Why(why) => Some(*why).put(out),
+            other => {
+                None::<UnjudgedWhy>.put(out);
+                let at = OTHERS.iter().position(|o| o == other);
+                debug_assert!(at.is_some(), "cause absente d'OTHERS");
+                u8::try_from(at.unwrap_or(0)).unwrap_or(0).put(out);
+            }
+        }
+    }
+
+    fn get(from: &mut &[u8]) -> Option<Reason> {
+        match Option::<UnjudgedWhy>::get(from)? {
+            Some(why) => Some(Reason::Why(why)),
+            None => OTHERS.get(usize::from(u8::get(from)?)).copied(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_reason_survives_a_state() {
+        let whys = UnjudgedWhy::ALL.iter().map(|&w| Reason::Why(w));
+        for r in whys.chain(OTHERS) {
+            let mut bytes = Vec::new();
+            r.put(&mut bytes);
+            let mut from = &bytes[..];
+            assert_eq!(Reason::get(&mut from), Some(r));
+            assert_eq!(from, [0_u8; 0]);
+        }
+    }
 }

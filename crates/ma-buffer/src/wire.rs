@@ -1,11 +1,15 @@
 //! Écriture d'un état en octets, et sa lecture : entiers petit-boutistes, dans l'ordre des champs.
+//!
+//! L'appelant des modèles y range son propre état à côté des leurs, avec les mêmes garanties.
 
 use std::collections::VecDeque;
 
 use ma_core::UnjudgedWhy;
 
-pub(crate) trait Wire: Sized {
+/// Valeur qui s'écrit dans un état, et s'y relit.
+pub trait Wire: Sized {
     fn put(&self, out: &mut Vec<u8>);
+    /// `None` : octets qui manquent, ou qui ne sont pas une telle valeur.
     fn get(from: &mut &[u8]) -> Option<Self>;
 }
 
@@ -24,6 +28,16 @@ macro_rules! number {
     )*};
 }
 number!(u8, u16, i32, u32, u64, i64, i128);
+
+impl Wire for usize {
+    fn put(&self, out: &mut Vec<u8>) {
+        (*self as u64).put(out);
+    }
+
+    fn get(from: &mut &[u8]) -> Option<usize> {
+        usize::try_from(u64::get(from)?).ok()
+    }
+}
 
 impl Wire for bool {
     fn put(&self, out: &mut Vec<u8>) {
@@ -101,8 +115,10 @@ impl<T: Wire> Wire for VecDeque<T> {
     }
 }
 
-/// Champs dans l'ordre donné ; en oublier un ne compile pas.
-macro_rules! wire {
+/// [`Wire`] d'une structure : champs dans l'ordre donné ; en oublier un ne compile pas.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! __wire {
     ($t:ident { $($f:ident),* $(,)? }) => {
         impl $crate::wire::Wire for $t {
             fn put(&self, out: &mut Vec<u8>) {
@@ -115,7 +131,7 @@ macro_rules! wire {
         }
     };
 }
-pub(crate) use wire;
+pub use crate::__wire as wire;
 
 /// Somme FNV-1a : tout octet changé la change.
 fn checksum(bytes: &[u8]) -> u64 {
@@ -125,7 +141,8 @@ fn checksum(bytes: &[u8]) -> u64 {
 }
 
 /// État écrit par `put`, avec sa version et sa somme.
-pub(crate) fn seal(version: u32, put: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+#[must_use]
+pub fn seal(version: u32, put: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
     let mut out = Vec::new();
     version.put(&mut out);
     put(&mut out);
@@ -134,7 +151,8 @@ pub(crate) fn seal(version: u32, put: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
 }
 
 /// Octets de l'état, si [`seal`] les a écrits avec cette version et qu'ils sont intacts.
-pub(crate) fn open(version: u32, b: &[u8]) -> Option<&[u8]> {
+#[must_use]
+pub fn open(version: u32, b: &[u8]) -> Option<&[u8]> {
     let (mut body, sum) = b.split_last_chunk::<8>()?;
     if checksum(body) != u64::from_le_bytes(*sum) || u32::get(&mut body)? != version {
         return None;

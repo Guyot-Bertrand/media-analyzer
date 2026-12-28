@@ -126,9 +126,10 @@ struct Scale {
     most: i128,
 }
 
-/// Plus long retrait qu'on croit après un bouclage du compteur, en secondes. Au-delà, le délai n'a pas
-/// bouclé : il a cessé d'avancer.
-const LONGEST_WRAP: i128 = 60;
+/// Plus long écart avec l'image précédente qu'on croit après un bouclage du compteur, en secondes. Au-delà,
+/// le délai n'a pas bouclé : il a cessé d'avancer, ou l'encodeur est reparti de 0 (fichiers mis bout à
+/// bout).
+const LONGEST_WRAP: i128 = 1;
 
 const VERSION: u32 = u32::from_le_bytes(*b"cpb2");
 

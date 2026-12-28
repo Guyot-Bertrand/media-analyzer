@@ -848,6 +848,31 @@ fn stuck_removal_delay_is_not_judged() {
     assert_eq!(started, [yes, no, None, None, yes, no]);
 }
 
+/// Fichiers mis bout à bout : le compteur de l'encodeur repart de 0, sans avoir bouclé. Sur 10 bits, un
+/// bouclage mettrait l'image 38 s plus loin, et le CPB déborderait.
+#[test]
+#[covers("HRD.CPB.01")]
+fn restarted_encoder_is_not_a_wrap() {
+    let start = period(9_000, 0);
+    let aus = [
+        first(1_000, &start),
+        au(1, 1_000, 46),
+        au(2, 1_000, 48),
+        HrdAu {
+            decode_idx: 3,
+            ..first(1_000, &start)
+        },
+        au(4, 1_000, 2),
+    ];
+    let mut p = slow(20_000, false);
+    p.delay_bits = 10;
+    let (out, times) = run_cut(p, &aus, |_| true);
+    assert_eq!(out.faults, []);
+    assert_eq!(out.unjudged, [(UnjudgedWhy::HrdDelay, 3)]);
+    let started: Vec<_> = times.iter().map(|t| t.unwrap().restarted).collect();
+    assert_eq!(started, [true, false, false, true, false]);
+}
+
 /// Sans délai lisible, aucun instant n'est inventé ; avant la première mise en buffer non plus.
 #[test]
 #[covers("HRD.CPB.01")]

@@ -21,7 +21,7 @@ mod state;
 mod steps;
 mod tstd;
 mod vbv;
-mod wire;
+pub mod wire;
 
 pub use cpb::{Cpb, CpbParams, HRD_UNITS, HrdAu, HrdTest, HrdTimes};
 pub use dpb::{Dpb, DpbClock, DpbPicture};
