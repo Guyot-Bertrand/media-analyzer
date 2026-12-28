@@ -515,6 +515,38 @@ fn h264_dpb_and_references() {
     assert_eq!(uint(only(&judge(&f, &[]), "vid-level-dpb"), "limit"), 16);
 }
 
+/// Taille à simuler : déclarée, sinon tirée du niveau ; 0 si le profil est tout intra.
+#[covers("HRD.DPB.01")]
+#[test]
+fn dpb_size_to_simulate() {
+    let mut f = avc(100, 40, HD, None);
+    assert_eq!(crate::dpb_pictures(&f), Some(4));
+    f.references.dpb = Some(2);
+    assert_eq!(crate::dpb_pictures(&f), Some(2));
+    assert_eq!(
+        crate::dpb_pictures(&avc(100, 40, (320, 192), None)),
+        Some(16)
+    );
+    // `constraint_set3_flag` : High 10 Intra en 110, niveau 1b en 77 (396 macroblocs, 99 par image).
+    for (idc, compat, size) in [(110, 0x10, 0), (110, 0, 4), (77, 0x10, 4)] {
+        let (level, at) = if idc == 77 {
+            (11, (176, 144))
+        } else {
+            (40, HD)
+        };
+        let mut f = avc(idc, level, at, None);
+        f.profile.as_mut().unwrap().compat = compat;
+        assert_eq!(crate::dpb_pictures(&f), Some(size), "{idc} {compat}");
+    }
+    f = avc(100, 40, HD, None);
+    f.level = None;
+    assert_eq!(crate::dpb_pictures(&f), None);
+    // HEVC : le SPS la déclare toujours.
+    let mut f = hevc(150, false, UHD, None);
+    f.references.dpb = Some(20);
+    assert_eq!(crate::dpb_pictures(&f), Some(20));
+}
+
 /// `sps_max_dec_pic_buffering_minus1` au-delà de 15 arrive entier jusqu'à la règle.
 #[covers("VCONF.LEVEL.02")]
 #[test]

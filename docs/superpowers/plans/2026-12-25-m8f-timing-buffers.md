@@ -561,6 +561,16 @@ TS : une passe de `PacketScanner` sur les seuls paquets de la vidéo ; instants 
   - `HrdTimes.vague` (faible délai, taille incertaine) : `removal` et `output` ne sont pas sûrs. Le DPB (Tâche 12) ne doit pas juger ces images.
   - `UnjudgedWhy::{BeforeBuffering, BufferingLate, UnknownSize, HrdDelay, DecodingUnit}` : aussi à nommer dans `TimingReason` à la Tâche 14.
 
+- **DPB et VBV tels que livrés (Tâche 12)** :
+  - Références : `ma_es::RefsWalker` (fichier `refs.rs`, et non `marking.rs`), `None` en MPEG-2. `next(au)` rend une `PictureRefs` par image codée, donc deux pour une paire de champs : un appel à `Dpb::push` pour chacune. Sur `Err(cause)` : `Dpb::skip(cause, …)`. Après une perte ou une image abîmée : `skip`, puis au point d'accès suivant `walker.restart()` et `DpbPicture.access` vrai. Sans `restart`, il attend une IDR (HEVC : ou une BLA).
+  - `DpbClock`, choisi une fois par séquence : `Hrd` si `HrdTimes` existe (`removal` et `output` tels quels) ; sinon `Stamps` en TS (DTS et PTS déroulés, en 1/`HRD_UNITS` de tick) ; sinon `Order` (MP4, ES), où l'instant ne sert qu'à dater. En `Stamps`, une image sans PTS propre a besoin d'un instant déduit (`h264_720p_pes_grouped`) ; sans lui, elle n'est pas jugée (`NoStamp`).
+  - `HrdTimes.vague` : ne pas appeler `push`, mais `skip(UnknownSize, …)`. `HrdTimes.restarted` : les instants repartent, donc un nouveau `Dpb`.
+  - Taille : `ma_conform::dpb_pictures` ; `None` : non jugé, avec `NoModel::UnknownLevel`. Nouveau `Dpb` dès que la taille, `max_num_ref_frames` ou l'horloge change. Plus de 16 images : `NoModel::DpbTooLarge`, onzième variante, à nommer elle aussi.
+  - Des PTS faux peuvent aussi lever `buf-dpb-overflow` en `Stamps` (`h264_pts_swapped`, une fois) : conséquence de la même faute. La piste cite les PTS.
+  - VBV : `AuTiming` porte `header_bytes` (jusqu'à la fin du code de début d'image) et `cadence` ; le reste de l'image va dans `body_bits`. Un `VbvPicture` par image codée, `halves` donné par `VbvIntervals::next`. Perte : `Vbv::skip` et `VbvIntervals::restart`. `finish` puis nouvel objet à la fin d'une séquence, ou si ses paramètres changent. MPEG-1 : pas de VBV simulé, à dire.
+  - `messages::dpb_message` et `vbv_message` ; un `EpisodeTracker` par objet.
+  - Causes nouvelles d'`UnjudgedWhy`, à nommer dans `TimingReason` à la Tâche 14 (`Other` d'ici là) : `StreamEdge`, `Unreadable`, `UnknownRefs`, `MixedDelays`, `RemovalLate`. `StreamEdge` est un bord normal : `is_edge` le dit, et il n'empêche pas le vert. Les autres l'empêchent.
+
 - [ ] **Étape 1 :** tests : `ts_models_by_codec` ; `mp4_hrd_and_estimated` ; `es_declared_and_estimated` ; `fine_equals_full_simulation` (fenêtre au milieu, égale à une simulation complète) ; `single_picture_dip_visible` ; `partial_kept_after_cancel` ; `cancel_under_500ms` ; `loss_restarts_models` ; `parameters_change_mid_stream` ; `encrypted_not_judged` ; `hostile_hrd_and_pcr` ; `curves_counted_in_workspace` ; `rewritten_file_voids_all` ; `growing_file_says_reopen` ; `lost_segments_named` ; `pid_removed_then_back` ; `panic_ends_as_failed` ; `unjudged_listed`.
 - [ ] **Étape 2 :** ÉCHEC, implémentation ; débit de la passe sur `mpts_long`, comparé à TR 101 290, au rapport ; commit `feat(ma-open): passe des buffers, détail exact d'une fenêtre courte`.
 

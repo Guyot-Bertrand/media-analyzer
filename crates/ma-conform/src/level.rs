@@ -952,7 +952,6 @@ fn no_limits(codec: Codec, sequence: u32, sink: &mut Sink<'_>) {
     }
 }
 
-/// Taille du DPB ou nombre de références, en images : un message, pour le premier en faute.
 /// Taille du DPB de la séquence, en images, déclarée ou déduite du niveau (H.264 §E.2.1,
 /// `max_dec_frame_buffering`) ; `None` : rien de déclaré, et niveau ou profil inconnus.
 #[must_use]
@@ -970,6 +969,7 @@ pub fn dpb_pictures(f: &VideoFacts) -> Option<u32> {
     Some(l.max_dpb_mbs.checked_div(mbs)?.min(16))
 }
 
+/// Taille du DPB ou nombre de références, en images : un message, pour le premier en faute.
 fn dpb_size(
     sink: &mut Sink<'_>,
     value: Option<u64>,
