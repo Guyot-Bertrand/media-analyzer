@@ -760,6 +760,16 @@ Relevés pendant l'exécution (relectures des Tâches 5 à 16, mesures de la Tâ
   - « Aller à » : recliquer dans le champ sans rien taper avant la réponse, ou Échap avant 150 ms (l'image vient quand même) ; focus repris avant la 1re frappe, message d'erreur effacé (relecture du correctif 00801efe).
 - **Outillage** : `declared()` (`xtask/src/corpus/conf.rs`) ne relit ni le profil ni le HRD des fichiers fabriqués, sa branche `size_change` ne sert plus, le rang 28 de `h264_dup_poc` n'est pas relu (T1 m1 à m3). `every_rule_has_a_faulty_case` vérifie que le test cité existe, pas qu'il lève la règle ; les règles `vid-dvb-*` n'ont pas d'essai automatique sur le corpus (zone C m5). `chroma_loc` saturé à 255 sans le dire (T2 m2), `CcCount` partiel (T3 m1), `pic_struct` en AVC sans cas de test (T3 m4), test manquant (T7 n4). `cargo doc -p ma-es` avertit d'un lien vers un élément privé (T9). Le banc de PERF.CONF.01 mesure le rapport par `syntax_bench` (contrôle seul), pas par l'application.
 
+## Reports de M8f
+
+- **Dette de l'analyse Timing (relecture de la Tâche 6)** :
+  - « Variable » trop large : sans cadence déclarée, deux pas irréguliers de suite, ou un seul PTS faux tombé sur un point du contrôle (un par seconde), font dire tout le tronçon variable, même long de plusieurs heures. C'est dit, donc pas un faux jugement, mais la raison est trompeuse.
+  - Tronçon de moins d'une seconde : aucun point de contrôle, donc jamais variable par la courbure ; effet de l'ordre du seuil au plus.
+  - Une seule image sûre dans un tronçon non déclaré, suivie d'images toutes proches d'un PTS estimé : sans référence, ces images sont sans objet au lieu de `no-stamp` (très rare).
+  - Durées inconnues (piste chiffrée, MP4 en champs) : aucun pas mesuré, donc jamais « variable » ; les points déduits ne sont pas jugés, mais la cadence affichée peut être une moyenne sans sens.
+  - Deux cadences fixes déclarées : toute la vidéo est dite variable, alors que chaque tronçon a maintenant la sienne (prudent, et dit).
+  - Jonction HLS dont l'audio précède le 1er PCR : non étudiée.
+
 ## Version complète de M8, à la fin de M8g
 
 Décision du porteur : la version complète de M8 (**0.10.0** proposée) sort à la fin de **M8g**, pas de M8f. M8e est fusionné en local (4ccc8386) ; M8f le sera avec l'accord du porteur, sans poussée ni version non plus. Étapes reprises de l'ancienne Tâche 19 du plan M8f, à mettre en dernière tâche du plan M8g :
