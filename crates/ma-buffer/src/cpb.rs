@@ -7,7 +7,9 @@
 use std::collections::VecDeque;
 
 use ma_core::facts::HrdRate;
-use ma_core::{BufferingPeriod, InitialDelay, Rational, TICKS_PER_SECOND, UnjudgedWhy};
+use ma_core::{
+    BufferingPeriod, InitialDelay, MAX_START_WAIT, Rational, TICKS_PER_SECOND, UnjudgedWhy,
+};
 
 use crate::wire::{Wire, open, seal, wire};
 use crate::{Buf, MAX_WAITING, NoModel, Sink, messages};
@@ -54,6 +56,9 @@ wire!(CpbParams {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HrdAu<'a> {
     pub decode_idx: u32,
+    /// Instant de décodage sur l'axe du flux, en ticks de 27 MHz, porté ou déduit. Il ne sert qu'à borner
+    /// l'attente de la première `buffering_period` ; `None` : cette attente n'est pas excusée.
+    pub time: Option<i64>,
     /// Tous ses octets, et ses unités VCL et de remplissage, en bits.
     pub nal_bits: u64,
     pub vcl_bits: u64,
@@ -84,6 +89,9 @@ pub struct HrdTimes {
     pub removal: i128,
     /// Sortie du DPB après ce retrait (C-12, C-15 en HEVC) ; `None` sans son délai.
     pub output: Option<i128>,
+    /// En faible délai, la taille exacte de l'image, inconnue, peut changer le tick de son retrait :
+    /// `removal` et `output` sont incertains. `nominal` et [`HrdTimes::nominal_output`] restent justes.
+    pub vague: bool,
     /// Cette image initialise le HRD : l'origine des temps change.
     pub restarted: bool,
 }
@@ -122,7 +130,7 @@ struct Scale {
 /// bouclé : il a cessé d'avancer.
 const LONGEST_WRAP: i128 = 60;
 
-const VERSION: u32 = u32::from_le_bytes(*b"cpb1");
+const VERSION: u32 = u32::from_le_bytes(*b"cpb2");
 
 #[derive(Debug, Clone)]
 struct State {
@@ -130,6 +138,8 @@ struct State {
     run: Option<Run>,
     /// Pourquoi il l'attend.
     idle: UnjudgedWhy,
+    /// Instant de la première image qui a attendu la première mise en buffer.
+    since: Option<i64>,
     /// Images pas encore retirées, dans l'ordre de décodage.
     queue: VecDeque<Pending>,
     /// Combien, au début de la file, sont entières dans le CPB au dernier instant compté, et leur durée.
@@ -141,6 +151,7 @@ struct State {
 wire!(State {
     run,
     idle,
+    since,
     queue,
     whole,
     held,
@@ -189,6 +200,8 @@ struct Pending {
     sure: i128,
     /// Faible délai : l'incertitude des tailles peut changer le tick du retrait.
     vague: bool,
+    /// Il est déjà dit que sa taille manque pour la juger.
+    told: bool,
 }
 wire!(Pending {
     decode_idx,
@@ -196,8 +209,19 @@ wire!(Pending {
     end,
     removal,
     sure,
-    vague
+    vague,
+    told
 });
+
+/// tg de C-15 et C-16 : du dernier bit précédent au retrait nominal.
+#[derive(Clone, Copy)]
+enum Gap {
+    /// Première image du HRD : il n'y en a pas.
+    First,
+    /// Il dépend de tailles inconnues.
+    Unsure,
+    Exact(i128),
+}
 
 /// Image à placer.
 #[derive(Clone, Copy)]
@@ -206,8 +230,7 @@ struct Placed {
     start: i128,
     /// Ticks à retrancher de sa sortie (`DpbDelayOffset`).
     output_offset: i128,
-    /// tg : du dernier bit précédent au retrait nominal. `None` si rien ne le dit exactement.
-    gap: Option<i128>,
+    gap: Gap,
     /// Cette image initialise le HRD.
     fresh: bool,
 }
@@ -295,6 +318,7 @@ impl Cpb {
             s: State {
                 run: None,
                 idle: UnjudgedWhy::BeforeBuffering,
+                since: None,
                 queue: VecDeque::new(),
                 whole: 0,
                 held: 0,
@@ -322,11 +346,26 @@ impl Cpb {
                 Err(why) => self.skip(why, au.decode_idx, out),
             }
         } else if idle && period.is_none() {
+            self.wait(au.time);
             out.unjudged(self.s.idle, au.decode_idx, 0);
         }
         // Toute mise en buffer peut initialiser le HRD (§C.1).
         let placed = self.start(au, period?);
         self.place(au, period, placed, out)
+    }
+
+    /// Attente de la première mise en buffer : un bord de capture tant qu'elle est courte.
+    fn wait(&mut self, time: Option<i64>) {
+        if self.s.idle != UnjudgedWhy::BeforeBuffering {
+            return;
+        }
+        let short = time.is_some_and(|t| {
+            let since = *self.s.since.get_or_insert(t);
+            t.abs_diff(since) <= MAX_START_WAIT.unsigned_abs()
+        });
+        if !short {
+            self.s.idle = UnjudgedWhy::BufferingLate;
+        }
     }
 
     /// Image `decode_idx` perdue, abîmée ou sans jeu de paramètres : plus rien n'est jugé, jusqu'à la
@@ -367,15 +406,19 @@ impl Cpb {
         list.get(usize::from(self.p.test.index)).copied()
     }
 
-    /// Délais alternatifs de ce test, pour une image BLA sans images RASL.
-    fn alternative(&self, au: &HrdAu<'_>, b: &BufferingPeriod) -> Option<InitialDelay> {
+    /// Délais alternatifs écrits pour ce test.
+    fn written_alternative(&self, b: &BufferingPeriod) -> Option<InitialDelay> {
         let list = if self.p.test.nal {
             &b.nal_alt
         } else {
             &b.vcl_alt
         };
-        let found = list.get(usize::from(self.p.test.index)).copied();
-        found.filter(|_| au.bla_without_rasl)
+        list.get(usize::from(self.p.test.index)).copied()
+    }
+
+    /// Ceux qui s'appliquent : pour une image BLA sans images RASL.
+    fn alternative(&self, au: &HrdAu<'_>, b: &BufferingPeriod) -> Option<InitialDelay> {
+        self.written_alternative(b).filter(|_| au.bla_without_rasl)
     }
 
     /// Image qui initialise le HRD : premier bit à 0 (C-2, C-7 ; HEVC : C-9).
@@ -398,7 +441,7 @@ impl Cpb {
             },
             start: 0,
             output_offset: offsets.1.into(),
-            gap: None,
+            gap: Gap::First,
             fresh: true,
         }
     }
@@ -426,6 +469,7 @@ impl Cpb {
                 // l'arrondi de son délai.
                 let mut placed = self.start(au, (b, first));
                 placed.run.sure = -u.khz90;
+                placed.gap = Gap::Unsure;
                 return Ok(placed);
             }
             let after = sum(run.kept, u.times(delta.into()));
@@ -476,7 +520,7 @@ impl Cpb {
         } else {
             last.1.max(earliest)
         };
-        let mut gap = Some(nominal - last.1);
+        let mut gap = Gap::Exact(nominal - last.1);
         if period.is_some() && self.s.doubt > run.sure {
             // Tailles incertaines : le HRD repart de cette image, à la même heure. Les précédentes en
             // voient trop de bits si elle entre plus tôt : leur doute augmente d'autant. Le sien compte
@@ -486,7 +530,7 @@ impl Cpb {
             self.s.doubt = doubt.ok_or(UnjudgedWhy::HrdDelay)?;
             run.sure = self.s.doubt - u.khz90;
             start = earliest;
-            gap = None;
+            gap = Gap::Unsure;
         }
         Ok(Placed {
             run,
@@ -545,11 +589,18 @@ impl Cpb {
             nominal
         };
         let at = u.ticks(nominal);
+        // Au pire, l'image est-elle encore en retard, ou finit-elle à l'heure ?
+        let straddles = doubt > 0 && late <= doubt && late + doubt > 0;
+        let vague = self.p.low_delay && doubt > 0 && late + doubt > 0;
         if !self.p.low_delay && late > doubt {
             out.fault(&messages::CPB_UNDERFLOW, au.decode_idx, at, u.late(late));
         }
-        if let Some((_, first)) = period {
-            self.initial_delay(au.decode_idx, at, first, gap, out);
+        if let Some((b, first)) = period {
+            self.initial_delay(au.decode_idx, at, (b, first), gap, out);
+        }
+        let told = matches!(gap, Gap::Unsure) || (!self.p.low_delay && straddles);
+        if told {
+            out.unjudged(UnjudgedWhy::UnknownSize, au.decode_idx, at);
         }
         self.s.queue.push_back(Pending {
             decode_idx: au.decode_idx,
@@ -557,7 +608,8 @@ impl Cpb {
             end,
             removal,
             sure: run.sure,
-            vague: self.p.low_delay && doubt > 0 && late + doubt > 0,
+            vague,
+            told,
         });
         self.s.run = Some(run);
         Some(HrdTimes {
@@ -565,25 +617,28 @@ impl Cpb {
             nominal: u.public(nominal),
             removal: u.public(removal),
             output: output.flatten().map(|d| u.public(removal + d)),
+            vague,
             restarted: fresh,
         })
     }
 
-    /// Bornes du délai initial : sa sémantique, puis C-15 et C-16 (HEVC : C-18 et C-19).
+    /// Bornes du délai initial : sa sémantique, qui vaut aussi pour le délai alternatif, puis C-15 et C-16 (HEVC : C-18 et C-19).
     fn initial_delay(
         &self,
         idx: u32,
         at: i64,
-        first: InitialDelay,
-        gap: Option<i128>,
+        (b, first): (&BufferingPeriod, InitialDelay),
+        gap: Gap,
         out: &mut dyn Sink,
     ) {
         let u = &self.u;
-        let delay = i128::from(first.delay);
-        if delay == 0 || delay * u.khz90 > u.size {
-            out.fault(&messages::CPB_INITIAL_RANGE, idx, at, first.delay.into());
+        let wrong = |d: &InitialDelay| d.delay == 0 || i128::from(d.delay) * u.khz90 > u.size;
+        let mut written = std::iter::once(first).chain(self.written_alternative(b));
+        if let Some(d) = written.find(wrong) {
+            out.fault(&messages::CPB_INITIAL_RANGE, idx, at, d.delay.into());
         }
-        let Some(gap) = gap else { return };
+        let Gap::Exact(gap) = gap else { return };
+        let delay = i128::from(first.delay);
         let (low, high) = (gap.div_euclid(u.khz90), ceil(gap, u.khz90));
         let off = if delay > high {
             delay - high
@@ -631,10 +686,18 @@ impl Cpb {
                 out.level(Buf::Cpb, at, bytes(before));
                 out.level(Buf::Cpb, at, bytes(after));
             }
-            let sure = before - (self.s.doubt - n.sure);
-            if sure > self.u.size && !n.vague {
+            let doubt = self.s.doubt - n.sure;
+            // Un retrait incertain peut tomber quelques ticks plus tard, et le CPB se remplit encore.
+            let later = if n.vague {
+                ceil(doubt, self.u.tick) * self.u.tick
+            } else {
+                0
+            };
+            if before - doubt > self.u.size && !n.vague {
                 let bits = clamp(ceil(before, self.u.bit));
                 out.fault(&messages::CPB_OVERFLOW, n.decode_idx, at, bits);
+            } else if doubt > 0 && before + doubt + later > self.u.size && !n.told {
+                out.unjudged(UnjudgedWhy::UnknownSize, n.decode_idx, at);
             }
         }
     }

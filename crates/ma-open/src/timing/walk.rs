@@ -28,7 +28,7 @@ use crate::check::Stop;
 /// Saut de DTS au-delà duquel deux images ne sont plus sur la même horloge.
 const MAX_JUMP: i64 = 10 * 90_000;
 /// Attente du premier point d'accès qui reste un bord normal de capture : un GOP long.
-const MAX_ACCESS_WAIT: i64 = 10 * TICKS;
+const MAX_ACCESS_WAIT: i64 = ma_core::MAX_START_WAIT;
 /// Pertes notées au plus par l'index : au-delà, il n'en dit plus rien.
 const MAX_LOSSES: usize = 65_536;
 /// Durée d'une image dont la cadence est inconnue, pour l'axe seulement.

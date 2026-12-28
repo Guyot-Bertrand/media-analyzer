@@ -310,6 +310,7 @@ fn equals_naive_cpb() {
                 nominal: scaled(b.nominal),
                 removal: scaled(b.removal),
                 output: Some(scaled(b.output)),
+                vague: false,
                 restarted: n == 0,
             };
             assert_eq!(*a, Some(b), "graine {seed}, image {n}");
@@ -542,7 +543,16 @@ fn mp4_sizes_are_not_exact() {
     };
     let raw = with(false);
     assert!(raw.faults.iter().any(|f| f.0 == "buf-cpb-initial-delay"));
-    assert!(with(true).clean());
+    let out = with(true);
+    assert_eq!(out.faults, []);
+    // C-16 n'est pas jugé, et c'est dit à chaque mise en buffer.
+    for idx in [25, 50, 75, 100] {
+        assert!(
+            out.unjudged.contains(&(UnjudgedWhy::UnknownSize, idx)),
+            "{idx}"
+        );
+    }
+    assert!(out.unjudged.iter().all(|u| u.0 == UnjudgedWhy::UnknownSize));
 }
 
 #[test]
@@ -842,7 +852,10 @@ fn stuck_removal_delay_is_not_judged() {
 fn missing_sei_is_not_judged() {
     let start = period(9_000, 0);
     let aus = [
-        au(0, 1_000, 5),
+        HrdAu {
+            time: Some(0),
+            ..au(0, 1_000, 5)
+        },
         HrdAu {
             decode_idx: 1,
             ..first(1_000, &start)
@@ -892,8 +905,9 @@ fn uncertain_sizes_get_the_benefit_of_the_doubt() {
             nal_slack: slack,
             ..first(9_010, &start)
         };
-        // 10 bits de retard.
-        assert_eq!(run(slow(20_000, false), &[doubtful]).faults.len(), want);
+        // 10 bits de retard : une faute, ou un doute qui se dit.
+        let out = run(slow(20_000, false), &[doubtful]);
+        assert_eq!((out.faults.len(), out.unjudged.len()), (want, 1 - want));
         // 10 bits de trop, à débit constant.
         let aus = [
             HrdAu {
@@ -902,7 +916,8 @@ fn uncertain_sizes_get_the_benefit_of_the_doubt() {
             },
             au(1, 5_000, 1),
         ];
-        assert_eq!(run(slow(8_990, true), &aus).faults.len(), want + 1);
+        let out = run(slow(8_990, true), &aus);
+        assert_eq!((out.faults.len(), out.unjudged.len()), (want + 1, 1 - want));
     }
     // Un bit de trop par image, pendant 4 000 images à débit constant : sans nouveau départ, plus de
     // 3 600 bits d'erreur, donc des accusations.
@@ -914,7 +929,7 @@ fn uncertain_sizes_get_the_benefit_of_the_doubt() {
             ..au(n, 3_601, if n == 0 { 0 } else { (n - 1) % 10 + 1 })
         })
         .collect();
-    assert!(run(slow(9_000, true), &aus).clean());
+    assert_eq!(run(slow(9_000, true), &aus).faults, []);
     // Le HRD VCL ne compte ni codes de début ni jeux de paramètres.
     let mut p = slow(20_000, false);
     p.test.nal = false;
@@ -954,7 +969,8 @@ fn restart_allows_for_the_rounded_delay() {
     };
     assert!(run(p, &aus(0)).clean());
     let out = run(p, &aus(1));
-    assert!(out.clean(), "{out:?}");
+    assert_eq!(out.faults, []);
+    assert!(out.unjudged.contains(&(UnjudgedWhy::UnknownSize, 1)));
 }
 
 /// Ce même arrondi peut faire entrer trop tôt l'image d'où il repart : les précédentes, pas encore
@@ -979,7 +995,8 @@ fn restart_does_not_accuse_the_pictures_before() {
             au(3, 80_000, 2),
         ];
         let out = run(p, &aus);
-        assert!(out.clean(), "{slack} : {out:?}");
+        assert_eq!(out.faults, [], "{slack}");
+        assert_eq!(out.unjudged.is_empty(), slack == 0, "{slack}");
     }
 }
 
@@ -1010,7 +1027,8 @@ fn uncertain_splice_restarts() {
             au(3, 90_000, 2),
         ];
         let (out, times) = run_cut(p, &aus, |_| true);
-        assert!(out.clean(), "{slack} : {out:?}");
+        assert_eq!(out.faults, [], "{slack}");
+        assert!(out.unjudged.contains(&(UnjudgedWhy::UnknownSize, 1)));
         assert_eq!(times[1].unwrap().restarted, want, "{slack}");
     }
 }
@@ -1030,7 +1048,14 @@ fn uncertain_removal_tick_is_not_judged() {
             },
             au(1, 9_000, 3),
         ];
-        assert_eq!(run(p, &aus).faults.len(), want, "{slack}");
+        let out = run(p, &aus);
+        assert_eq!(out.faults.len(), want, "{slack}");
+        let told: &[_] = if want == 0 {
+            &[(UnjudgedWhy::UnknownSize, 0)]
+        } else {
+            &[]
+        };
+        assert_eq!(out.unjudged, told, "{slack}");
     }
 }
 
@@ -1080,9 +1105,214 @@ fn uncertain_sizes_never_accuse_a_clean_stream() {
             a.nal_slack = slack;
         }
         let out = run(params_of(&t), &aus);
-        assert!(out.clean(), "graine {seed}, {t:?} : {:?}", out.faults);
+        assert_eq!(out.faults, [], "graine {seed}, {t:?}");
+        assert!(out.unjudged.iter().all(|u| u.0 == UnjudgedWhy::UnknownSize));
     }
     assert!(clean >= 1_000 && without >= 100, "{clean}, {without}");
+}
+
+/// Flux fautifs dont les tailles sont mal connues : une faute, ou l'aveu qu'elle n'a pas pu être jugée ;
+/// jamais un silence.
+#[test]
+#[covers("HRD.CPB.01")]
+fn uncertain_sizes_never_hide_a_fault() {
+    let (mut faulty, mut silent) = (0, 0);
+    for seed in 0..10_000 {
+        let r = &mut Rng::new(seed);
+        let (t, mut pictures) = random_stream(r);
+        if naive_cpb::simulate(&t, &pictures).faults.is_empty() {
+            continue;
+        }
+        faulty += 1;
+        let slack: Vec<_> = pictures.iter().map(|_| r.below(33)).collect();
+        for (p, &slack) in pictures.iter_mut().zip(&slack) {
+            let by = i128::from(slack) * if r.one_in(2) { 1 } else { -1 };
+            p.bits = (p.bits + by).max(0);
+        }
+        let periods = periods_of(&pictures);
+        let mut aus = aus_of(&pictures, &periods);
+        for (a, &slack) in aus.iter_mut().zip(&slack) {
+            a.nal_slack = slack;
+        }
+        let out = run(params_of(&t), &aus);
+        silent += u32::from(out.faults.is_empty());
+        assert!(!out.clean(), "graine {seed}, {t:?}");
+    }
+    assert!(faulty >= 1_000 && silent >= 50, "{faulty}, {silent}");
+}
+
+/// Une faute que les tailles comptées ne montrent pas, mais que le doute permet, se dit une seule fois
+/// par image ; à un bit près, rien n'est à dire.
+#[test]
+#[covers("HRD.CPB.01")]
+fn hidden_faults_are_told_once() {
+    let start = period(9_000, 0);
+    let told = |p, bits, nal_slack, next| {
+        let one = HrdAu {
+            nal_slack,
+            ..first(bits, &start)
+        };
+        let out = run(p, &[one, next]);
+        assert_eq!(out.faults, [], "{bits}, {nal_slack}");
+        out.unjudged
+    };
+    let once = [(UnjudgedWhy::UnknownSize, 0)];
+    // Fin d'arrivée 5 bits avant le retrait.
+    let next = au(1, 10, 1);
+    assert_eq!(told(slow(20_000, false), 8_995, 5, next), []);
+    assert_eq!(told(slow(20_000, false), 8_995, 6, next), once);
+    // 9 000 bits au retrait, 5 de moins que la taille.
+    let next = au(1, 5_000, 1);
+    assert_eq!(told(slow(9_005, true), 5_000, 5, next), []);
+    assert_eq!(told(slow(9_005, true), 5_000, 6, next), once);
+    // Assèchement et débordement également possibles.
+    assert_eq!(told(slow(9_000, true), 9_000, 5, au(1, 10, 1)), once);
+    // Faible délai : 12 600 bits au retrait compté, 3 600 de plus au tick suivant.
+    let next = au(1, 9_000, 3);
+    let low = |size| CpbParams {
+        low_delay: true,
+        ..slow(size, true)
+    };
+    assert_eq!(told(low(16_201), 9_001, 2, next), once);
+    assert_eq!(told(low(16_202), 9_001, 2, next), []);
+}
+
+/// Faible délai et cadence fixe : une image de 9 000 bits comptée 9 001 semble sortir un tick trop tard.
+#[test]
+#[covers("HRD.OUTPUT.01")]
+fn uncertain_removal_gives_no_irregular_output() {
+    let start = period(9_000, 0);
+    let mut p = slow(20_000, false);
+    p.low_delay = true;
+    for (slack, faults) in [(0, 2), (2, 0)] {
+        let mut aus = vec![first(1_000, &start)];
+        for n in 1..60 {
+            aus.push(au(n, 1_000, n));
+        }
+        // Retrait nominal à 12 600, arrivée depuis 3 600.
+        aus[1].nal_bits = 9_001;
+        aus[1].nal_slack = slack;
+        let (_, times) = run_cut(p, &aus, |_| false);
+        let times: Vec<_> = times.into_iter().map(Option::unwrap).collect();
+        assert_eq!(times[1].vague, slack > 0);
+        assert_eq!(times[1].nominal_output(), Some(times[1].nominal));
+        let out = regular(&times, tick(1, 25), true, shown);
+        assert_eq!(out.faults.len(), faults, "{slack} : {:?}", out.faults);
+        let told: &[_] = if slack > 0 {
+            &[(UnjudgedWhy::UnknownSize, 1)]
+        } else {
+            &[]
+        };
+        assert_eq!(out.unjudged, told, "{slack}");
+    }
+}
+
+/// Une capture peut commencer avant la première mise en buffer, mais pas longtemps : 10 s.
+#[test]
+#[covers("HRD.CPB.01")]
+fn late_first_buffering_is_not_an_edge() {
+    let whys = |times: &[Option<i64>]| -> Vec<_> {
+        let aus: Vec<_> = (0..)
+            .zip(times)
+            .map(|(n, &time)| HrdAu {
+                time,
+                ..au(n, 100, 1)
+            })
+            .collect();
+        let (out, _) = run_cut(slow(20_000, false), &aus, |_| true);
+        out.unjudged.iter().map(|u| u.0).collect()
+    };
+    let (early, late) = (UnjudgedWhy::BeforeBuffering, UnjudgedWhy::BufferingLate);
+    assert!(early.is_edge() && !late.is_edge());
+    let at = |t: i64| Some(5 * SECOND + t);
+    assert_eq!(
+        whys(&[at(0), at(10 * SECOND), at(10 * SECOND + 1), at(0)]),
+        [early, early, late, late]
+    );
+    // Horloge qui recule de plus de 10 s, ou date inconnue : rien ne prouve que l'attente est courte.
+    assert_eq!(whys(&[at(0), at(-11 * SECOND)]), [early, late]);
+    assert_eq!(whys(&[None, at(0)]), [late, late]);
+    assert_eq!(whys(&[Some(i64::MIN), Some(i64::MAX)]), [early, late]);
+}
+
+/// H.265 §D.3.2 : un délai alternatif obéit aux mêmes bornes que l'autre.
+#[test]
+#[covers("HRD.CPB.01")]
+fn alternative_delay_within_the_cpb_duration() {
+    for (delay, alt, want) in [
+        (9_000, 0, Some(0)),
+        (9_000, 20_001, Some(20_001)),
+        (9_000, 20_000, None),
+        (0, 9_000, Some(0)),
+    ] {
+        for bla_without_rasl in [true, false] {
+            let bp = BufferingPeriod {
+                nal_alt: vec![InitialDelay {
+                    delay: alt,
+                    offset: 0,
+                }],
+                ..period(delay, 0)
+            };
+            let one = HrdAu {
+                bla_without_rasl,
+                ..first(0, &bp)
+            };
+            let out = run(slow(20_000, false), &[one]);
+            let want: Vec<Fault> = want
+                .map(|v| ("buf-cpb-initial-range", 0, v))
+                .into_iter()
+                .collect();
+            assert_eq!(out.faults, want, "{delay}, {alt}");
+        }
+    }
+}
+
+/// Un écart passager, même de plusieurs images, est daté de son début, et le retour à l'heure n'est pas
+/// accusé.
+#[test]
+#[covers("TIME.HRD.01")]
+fn passing_shift_is_dated_from_its_start() {
+    let times = steady(200, tick(1, 25));
+    let good = stamped(&times, 0);
+    let shifted = |wrong: std::ops::Range<usize>| -> Vec<_> {
+        let by = |n: usize| if wrong.contains(&n) { FRAME } else { 0 };
+        let late = |n: usize, t: Option<i64>| t.map(|t| t + by(n));
+        good.iter()
+            .enumerate()
+            .map(|(n, s)| (late(n, s.0), late(n, s.1)))
+            .collect()
+    };
+    for len in [1, 2, 3, 20] {
+        let faults = agree(&times, &shifted(40..40 + len)).faults;
+        let ids: Vec<_> = faults.iter().map(|f| (f.0, f.1)).collect();
+        assert_eq!(ids, [("tim-hrd-dts", 40)], "{len}");
+    }
+    // Même chose avec deux horloges qui dérivent et une fenêtre resserrée par mille images.
+    let long = steady(1_100, tick(1, 25));
+    for ppm in [99, -99] {
+        let mut wrong = stamped(&long, ppm);
+        for s in &mut wrong[1_000..1_025] {
+            *s = (s.0.map(|t| t + FRAME), s.1.map(|t| t + FRAME));
+        }
+        assert_eq!(agree(&long, &wrong).faults.len(), 1, "{ppm}");
+    }
+    // Deux écarts de suite, puis retour à l'heure du début.
+    let mut wrong = shifted(40..44);
+    for s in &mut wrong[42..44] {
+        *s = (s.0.map(|t| t + FRAME), s.1.map(|t| t + FRAME));
+    }
+    let faults = agree(&times, &wrong).faults;
+    assert_eq!(faults.iter().map(|f| f.1).collect::<Vec<_>>(), [40, 42]);
+    // Après un décalage, un DTS seul à l'ancienne heure est faux : son PTS le dit.
+    let mut wrong = shifted(40..200);
+    wrong[45].0 = good[45].0;
+    let faults = agree(&times, &wrong).faults;
+    let ids: Vec<_> = faults.iter().map(|f| (f.0, f.1)).collect();
+    assert_eq!(ids, [("tim-hrd-dts", 40), ("tim-hrd-dts", 45)]);
+    // Décalage durable, puis un autre : deux constats.
+    let faults = agree(&times, &shifted(40..140)).faults;
+    let ids: Vec<_> = faults.iter().map(|f| f.1).collect();
+    assert_eq!(ids, [40, 140]);
 }
 
 #[test]
@@ -1285,6 +1515,7 @@ fn steady(n: u32, frame: Rational) -> Vec<HrdTimes> {
                 nominal: at(k),
                 removal: at(k),
                 output: Some(at(k + 2)),
+                vague: false,
                 restarted: k == 0,
             }
         })
@@ -1545,6 +1776,7 @@ fn output_chain_follows_the_shown_pictures() {
         nominal: u(removal),
         removal: u(removal),
         output: output.map(u),
+        vague: false,
         restarted: k == 0,
     };
     let list = |v: &[(i128, Option<i128>)]| -> Vec<HrdTimes> {
@@ -1625,6 +1857,7 @@ fn unknown_output_hides_the_gap_it_fills() {
                 nominal: u(a.0),
                 removal: u(a.0),
                 output: a.1.map(u),
+                vague: false,
                 restarted: n == 0,
             })
             .collect();
@@ -1651,6 +1884,37 @@ fn unknown_output_hides_the_gap_it_fills() {
         (3, Some(6)),
         (4, Some(10)),
     ]);
+}
+
+/// Un retrait peut-être trop tardif ne clôt pas l'ordre de sortie : l'image 1 sort après les images 3 et 4.
+#[test]
+#[covers("HRD.OUTPUT.01")]
+fn uncertain_removal_does_not_close_the_output_order() {
+    let u = |ticks: i128| ticks * 27_000_000 * HRD_UNITS / 50;
+    let times: Vec<_> = [
+        (0, 0, 2, false),
+        (1, 1, 8, false),
+        (2, 8, 9, true),
+        (3, 3, 4, false),
+        (4, 4, 6, false),
+    ]
+    .into_iter()
+    .map(|(nominal, removal, output, vague)| HrdTimes {
+        arrival: (0, 0),
+        nominal: u(nominal),
+        removal: u(removal),
+        output: Some(u(output)),
+        vague,
+        restarted: nominal == 0,
+    })
+    .collect();
+    let two = |n| OutputPicture {
+        ticks: Some(2),
+        ..shown(n)
+    };
+    let out = regular(&times, tick(1, 50), true, two);
+    assert_eq!(out.faults, []);
+    assert_eq!(out.unjudged, [(UnjudgedWhy::UnknownSize, 2)]);
 }
 
 /// Sans SEI de timing, des PTS irréguliers ne disent rien du HRD.
@@ -1888,7 +2152,11 @@ fn every_message_gives_its_declared_params() {
         r,
         messages::estimated_message(&episode(r, 1, 1), &high40(), codec),
     ));
-    all.push((&messages::NO_HRD, messages::no_hrd(MissingHrd::Sei)));
+    all.push((&messages::NO_HRD, messages::no_hrd(MissingHrd::Hrd, codec)));
+    all.push((
+        &messages::HRD_NO_SEI,
+        messages::no_hrd(MissingHrd::Sei, codec),
+    ));
     for (rule, m) in all {
         let given: Vec<_> = m.params.iter().map(|p| p.0).collect();
         assert_eq!(given, rule.def.params, "{}", rule.def.id);
@@ -1937,6 +2205,7 @@ fn every_hrd_rule_has_hint_in_both_languages() {
             &messages::HRD_OUTPUT,
             &messages::ESTIMATED_UNDERFLOW,
             &messages::NO_HRD,
+            &messages::HRD_NO_SEI,
             &UNJUDGED,
         ])
         .collect();

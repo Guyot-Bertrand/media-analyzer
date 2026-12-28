@@ -1548,20 +1548,21 @@ buf-estimated-underflow = Estimated buffer empty too soon: at picture { $picture
    *[other] {" "}({ $count } pictures in { $duration } ms)
 }. Estimate with a bit rate of { $rate } bit/s and a buffer of { $size } bits, { $source ->
     [declared] declared by the stream
-   *[level] default values of the level, as the stream declares nothing
+   *[level] default values of the level, as the stream does not declare a NAL HRD
 }.
 buf-estimated-underflow-hint = This is not an error: the actual input bit rate is not known. A picture or a scene may be too large for delivery at this bit rate.
-buf-no-hrd = Declared CPB not applicable: { $missing ->
-    [sei] a HRD is declared, but the stream has no buffering_period or pic_timing SEI
-   *[hrd] the stream does not declare a HRD
-}. This is not an error.
+buf-no-hrd = Declared CPB not applicable: the stream does not declare a HRD. This is not an error.
 buf-no-hrd-hint = For delivery at a constant or controlled bit rate, enabling the HRD in the encoder (for example nal-hrd with x264) might allow this check.
+buf-hrd-no-sei = Declared CPB not simulated: the stream declares a HRD, but does not carry the buffering_period and pic_timing SEI that give its times. The standard requires them in the stream, unless they are sent by some other means ({ $clause }).
+buf-hrd-no-sei-hint = The encoder should probably write these SEI, or not declare a HRD. A remultiplexing tool may have removed them.
 buf-unjudged = Buffers not judged from this picture on: { $reason ->
     [backlog] too much data waiting in the simulation, restarted from an empty buffer
     [clock-break] the program clock goes back or jumps, the simulation restarted from an empty buffer
     [no-schedule] the stream announces delays (HRD or vbv_delay), but they are missing or unreadable
     [damaged] data of the picture are missing
     [before-buffering] the stream starts before the first buffering_period SEI, which sets the HRD times
+    [buffering-late] the first buffering_period SEI, which sets the HRD times, comes more than 10 s after the start, or at an unknown time
+    [unknown-size] the exact size of the pictures is unknown in this container (length prefixes instead of start codes), and the result depends on it
     [hrd-delay] the removal delay (cpb_removal_delay) does not advance, or the HRD values are out of all proportion
     [decoding-unit] the HRD is declared per decoding unit, and only the one per picture is simulated
     [unknown-duration] the display duration of the previous picture is unknown (reserved pic_struct)

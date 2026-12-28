@@ -75,7 +75,10 @@ pub struct StampAgreement {
     s: Agreement,
 }
 
-const AGREEMENT: u32 = u32::from_le_bytes(*b"agr1");
+const AGREEMENT: u32 = u32::from_le_bytes(*b"agr2");
+
+/// Un décalage de moins d'images est passager : l'écart était le sien, pas celui du retour à l'heure.
+const PASSING: u32 = 32;
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Agreement {
@@ -84,12 +87,17 @@ struct Agreement {
     /// Ceux qu'indique le dernier horodatage en faute : s'il est confirmé, c'est tout le flux qui s'est
     /// décalé.
     moved: Option<Window>,
+    /// Fenêtre d'avant le dernier décalage admis, et combien d'images peuvent encore y revenir.
+    before: Option<Window>,
+    returns: u32,
     /// Retrait nominal de la dernière image comparée.
     last: i128,
 }
 wire!(Agreement {
     window,
     moved,
+    before,
+    returns,
     last
 });
 
@@ -130,12 +138,28 @@ impl StampAgreement {
             return;
         };
         let candidate = self.s.moved.take().map(|w| w.widen(moved));
+        self.s.returns = self.s.returns.saturating_sub(1);
+        let before = self.s.before.take().filter(|_| self.s.returns > 0);
+        self.s.before = before.map(|w| w.widen(moved));
+        // Le PTS est resté à l'heure : seul le DTS est faux.
+        let on_time = dts
+            .and(pts)
+            .and_then(|(p, loose)| Window::of(p, loose).and(window));
         // Fenêtre qui juge le PTS.
         let mut by = own;
         if let Some(both) = window.and(own) {
             self.s.window = Some(both);
             by = both;
+        } else if let (None, Some(both)) = (on_time, self.s.before.and_then(|w| w.and(own))) {
+            // Retour à l'heure : le décalage est déjà dit, à sa première image.
+            self.s.window = Some(both);
+            self.s.before = None;
+            by = both;
         } else if let Some(both) = candidate.and_then(|c| c.and(own)) {
+            if self.s.before.is_none() {
+                self.s.before = Some(window);
+                self.s.returns = PASSING;
+            }
             self.s.window = Some(both);
             by = both;
         } else {
@@ -146,11 +170,7 @@ impl StampAgreement {
                 &messages::HRD_PTS
             };
             out.fault(rule, decode_idx, at, window.off(d));
-            let on_time = dts
-                .and(pts)
-                .and_then(|(p, loose)| Window::of(p, loose).and(window));
             if let Some(both) = on_time {
-                // Le PTS est resté à l'heure : seul le DTS est faux.
                 self.s.window = Some(both);
                 return;
             }
@@ -267,8 +287,14 @@ impl OutputRegularity {
             // Origine neuve ; des images ont pu se perdre parmi celles en attente.
             self.s = Outputs::default();
         }
+        // Un retrait incertain n'est pas plus tôt que son instant nominal.
+        let removal = if times.vague {
+            times.nominal
+        } else {
+            times.removal
+        };
         while let Some(&next) = self.s.pending.front() {
-            if next.at > times.removal {
+            if next.at > removal {
                 break;
             }
             self.s.pending.pop_front();
@@ -284,8 +310,13 @@ impl OutputRegularity {
         let blind = self.s.blind > 0;
         self.s.blind = self.s.blind.saturating_sub(1);
         let t = i64::try_from(times.removal.div_euclid(HRD_UNITS)).unwrap_or(i64::MAX);
-        let Some(at) = times.output else {
-            out.unjudged(UnjudgedWhy::NoSchedule, p.decode_idx, t);
+        let Some(at) = times.output.filter(|_| !times.vague) else {
+            let why = if times.output.is_some() {
+                UnjudgedWhy::UnknownSize
+            } else {
+                UnjudgedWhy::NoSchedule
+            };
+            out.unjudged(why, p.decode_idx, t);
             self.s.pending.iter_mut().for_each(|o| o.blind = true);
             self.s.blind = BLIND;
             return;

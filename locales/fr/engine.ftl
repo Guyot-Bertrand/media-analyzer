@@ -1564,20 +1564,21 @@ buf-estimated-underflow = Buffer estimé vide trop tôt : à l'image { $picture
    *[other] {" "}({ $count } images en { $duration } ms)
 }. Estimation avec un débit de { $rate } bit/s et un buffer de { $size } bits, { $source ->
     [declared] déclarés par le flux
-   *[level] valeurs par défaut du niveau, car le flux ne déclare rien
+   *[level] valeurs par défaut du niveau, car le flux ne déclare pas de HRD NAL
 }.
 buf-estimated-underflow-hint = Ce n'est pas une erreur : le vrai débit d'entrée n'est pas connu. Une image ou une scène est peut-être trop grosse pour une diffusion à ce débit.
-buf-no-hrd = CPB déclaré sans objet : { $missing ->
-    [sei] un HRD est déclaré, mais le flux n'a pas de SEI buffering_period ou pic_timing
-   *[hrd] le flux ne déclare pas de HRD
-}. Ce n'est pas une erreur.
+buf-no-hrd = CPB déclaré sans objet : le flux ne déclare pas de HRD. Ce n'est pas une erreur.
 buf-no-hrd-hint = Pour une diffusion à débit constant ou contrôlé, activer le HRD dans l'encodeur (par exemple nal-hrd avec x264) pourrait permettre ce contrôle.
+buf-hrd-no-sei = CPB déclaré non simulé : le flux déclare un HRD, mais ne porte pas les SEI buffering_period et pic_timing qui en donnent les instants. La norme les demande dans le flux, sauf si elles sont transmises par un autre moyen ({ $clause }).
+buf-hrd-no-sei-hint = L'encodeur devrait sans doute écrire ces SEI, ou ne pas déclarer de HRD. Un outil de remultiplexage les a peut-être retirées.
 buf-unjudged = Buffers non jugés à partir de cette image : { $reason ->
     [backlog] trop de données en attente dans la simulation, repartie d'un buffer vide
     [clock-break] l'horloge du programme recule ou saute, la simulation est repartie d'un buffer vide
     [no-schedule] le flux annonce des délais (HRD ou vbv_delay), mais ils manquent ou sont illisibles
     [damaged] des données de l'image manquent
     [before-buffering] le flux commence avant la première SEI buffering_period, qui fixe les instants du HRD
+    [buffering-late] la première SEI buffering_period, qui fixe les instants du HRD, vient plus de 10 s après le début, ou à un moment inconnu
+    [unknown-size] la taille exacte des images est inconnue dans ce conteneur (préfixes de longueur au lieu de codes de début), et le résultat en dépend
     [hrd-delay] le délai de retrait (cpb_removal_delay) n'avance pas, ou les valeurs du HRD sont démesurées
     [decoding-unit] le HRD est déclaré par unité de décodage, et seul celui par image est simulé
     [unknown-duration] la durée d'affichage de l'image précédente est inconnue (pic_struct réservé)

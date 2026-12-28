@@ -355,6 +355,8 @@ mod tests {
                 "no-schedule",
                 "damaged",
                 "before-buffering",
+                "buffering-late",
+                "unknown-size",
                 "hrd-delay",
                 "decoding-unit",
                 "unknown-duration",
@@ -427,8 +429,10 @@ mod tests {
                 // Chaque variante a son texte.
                 assert!(seen.len() > 1, "{id}");
             }
-            let missing = |what| r.render(&msg("buf-no-hrd", vec![("missing", text(what))]));
-            assert_ne!(missing("hrd"), missing("sei"));
+            let t = r.render(&msg("buf-hrd-no-sei", vec![("clause", text("§2"))]));
+            // La norme demande ces SEI : ne jamais dire que leur absence n'est pas une erreur.
+            assert!(t.contains("(§2)") && t.contains("buffering_period"), "{t}");
+            assert!(!t.contains("pas une erreur") && !t.contains("not an error"));
         }
     }
 

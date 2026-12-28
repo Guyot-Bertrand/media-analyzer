@@ -27,8 +27,8 @@ mod userinfo;
 pub use delays::{BufferingPeriod, InitialDelay, SeiTiming};
 pub use discontinuities::{DiscCursor, Discontinuities};
 pub use episodes::{
-    At, Clause, Episode, EpisodeRule, EpisodeTracker, Episodes, MAX_EPISODES, Unjudged,
-    UnjudgedWhy, Worst,
+    At, Clause, Episode, EpisodeRule, EpisodeTracker, Episodes, MAX_EPISODES, MAX_START_WAIT,
+    Unjudged, UnjudgedWhy, Worst,
 };
 pub use media::{
     AuReadError, AuSource, Codec, FrameEntry, Leading, PictureType, PtsOrder, RapKind,

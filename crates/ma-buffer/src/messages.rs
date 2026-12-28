@@ -171,9 +171,14 @@ rule!(
     Info, Clause::None, Highest
 );
 rule!(
-    /// Le CPB n'est pas simulé, faute de HRD ou de ses SEI : il n'y a rien à comparer. Message :
-    /// [`no_hrd`].
-    NO_HRD, "buf-no-hrd", ["missing"], Info, Clause::None, First
+    /// Aucun HRD déclaré : il n'y a pas de CPB à simuler. Message : [`no_hrd`].
+    NO_HRD, "buf-no-hrd", [], Info, Clause::None, First
+);
+rule!(
+    /// HRD déclaré, mais sans les SEI que la norme demande avec lui. Message : [`no_hrd`]. Une
+    /// information : la norme admet aussi de les transmettre autrement.
+    HRD_NO_SEI, "buf-hrd-no-sei", ["clause"], Info,
+    Clause::PerCodec { mpeg2: "", h264: "H.264 §D.2.2", hevc: "H.265 §D.3.2" }, First
 );
 
 /// Règles levées par [`crate::Cpb`].
@@ -325,13 +330,16 @@ pub enum MissingHrd {
 /// Le CPB déclaré est sans objet. Une SEI illisible ou un jeu de paramètres perdu n'en sont pas :
 /// [`unjudged`].
 #[must_use]
-pub fn no_hrd(missing: MissingHrd) -> Message {
-    let missing = match missing {
-        MissingHrd::Hrd => "hrd",
-        MissingHrd::Sei => "sei",
+pub fn no_hrd(missing: MissingHrd, codec: Codec) -> Message {
+    let rule = match missing {
+        MissingHrd::Hrd => &NO_HRD,
+        MissingHrd::Sei => &HRD_NO_SEI,
     };
-    Message::new(&NO_HRD.def, NO_HRD.severity, Family::Video, NO_HRD.sub)
-        .param("missing", Param::Text(missing.to_owned()))
+    let m = Message::new(&rule.def, rule.severity, Family::Video, rule.sub);
+    match missing {
+        MissingHrd::Hrd => m,
+        MissingHrd::Sei => m.param("clause", Param::Text(rule.clause.of(codec).to_owned())),
+    }
 }
 
 /// Message d'un arrêt du jugement ([`crate::Sink::unjudged`]), placé sur l'image où il commence.

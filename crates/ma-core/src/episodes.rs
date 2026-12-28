@@ -216,116 +216,89 @@ pub struct Unjudged {
     pub count: u64,
 }
 
-/// Pourquoi une image n'est pas jugée.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum UnjudgedWhy {
+/// Attente d'un premier point d'accès ou d'une première `buffering_period` qui reste un bord normal de
+/// capture ([`UnjudgedWhy::is_edge`]), en ticks de 27 MHz.
+pub const MAX_START_WAIT: i64 = 10 * crate::TICKS_PER_SECOND;
+
+/// L'énumération, sa liste et ses codes d'un seul tenant : une cause ne peut pas manquer à la liste.
+macro_rules! causes {
+    ($($(#[$doc:meta])* $name:ident => $code:literal,)*) => {
+        /// Pourquoi une image n'est pas jugée.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum UnjudgedWhy {
+            $($(#[$doc])* $name,)*
+        }
+
+        impl UnjudgedWhy {
+            /// Toutes les causes, dans l'ordre de leur déclaration.
+            pub const ALL: &'static [UnjudgedWhy] = &[$(UnjudgedWhy::$name),*];
+
+            /// Code rangé en base, jamais montré.
+            #[must_use]
+            pub const fn code(self) -> &'static str {
+                match self {
+                    $(UnjudgedWhy::$name => $code,)*
+                }
+            }
+        }
+    };
+}
+
+causes! {
     /// Première image après une perte, ou perte dans l'intervalle de PCR qui la date.
-    Loss,
+    Loss => "loss",
     /// Des octets de l'image sont perdus.
-    Damaged,
+    Damaged => "damaged",
     /// Avant le premier point d'accès, qui vient en 10 s de flux au plus.
-    BeforeAccess,
+    BeforeAccess => "before-access",
     /// Avant le premier point d'accès, qui vient après plus de 10 s de flux.
-    AccessLate,
+    AccessLate => "access-late",
     /// Avant le premier PCR : arrivée inconnue.
-    BeforePcr,
+    BeforePcr => "before-pcr",
     /// Après le dernier PCR, d'une seconde au plus : arrivée extrapolée. Vaut pour la fin de tout TS.
-    AfterLastPcr,
+    AfterLastPcr => "after-last-pcr",
     /// Plus d'une seconde de flux sans PCR : ils cessent avant la fin, ou commencent trop tard.
-    PcrAbsent,
+    PcrAbsent => "pcr-absent",
     /// L'image, ou l'intervalle de PCR qui la date, est à cheval sur une rupture de l'horloge.
-    ClockBreak,
+    ClockBreak => "clock-break",
     /// Trop de tronçons : plus rien n'est daté.
-    TooManySegments,
+    TooManySegments => "too-many-segments",
     /// L'image ne porte pas d'horodatage : le sien est déduit.
-    NoStamp,
+    NoStamp => "no-stamp",
     /// Durée affichée d'une image d'avant inconnue : l'écart est déduit des seuls PTS.
-    UnknownDuration,
+    UnknownDuration => "unknown-duration",
     /// Le dernier octet de l'image n'est connu qu'au paquet près, et la réponse en dépend.
-    UnknownByte,
+    UnknownByte => "unknown-byte",
     /// Paire de champs : le second a son propre instant de décodage, inconnu.
-    SecondField,
+    SecondField => "second-field",
     /// Le flux annonce des images de 24 heures, qui ne portent pas de PTS : celle-ci en est peut-être une.
-    Picture24h,
+    Picture24h => "picture-24h",
     /// Sans cadence déclarée : cadence variable dans ce tronçon, alors que d'autres se jugent, ou image
     /// absente plus tôt dans la suite, qui décale tout ce qui la suit.
-    VariableRate,
+    VariableRate => "variable-rate",
     /// Cadence seulement mesurée dans ce tronçon : l'écart audio/vidéo n'y a pas de référence.
-    UnknownRate,
+    UnknownRate => "unknown-rate",
     /// Faible délai déclaré : une image peut arriver après son DTS.
-    LowDelay,
+    LowDelay => "low-delay",
     /// Mode « trick » : une image peut arriver après son DTS.
-    TrickMode,
+    TrickMode => "trick-mode",
     /// Trop de données en attente dans un modèle de buffer : il est reparti vide.
-    Backlog,
+    Backlog => "backlog",
     /// Instant d'entrée dans le buffer (HRD ou `vbv_delay`) inconnu.
-    NoSchedule,
-    /// Aucun message `buffering_period` n'a encore initialisé le HRD.
-    BeforeBuffering,
+    NoSchedule => "no-schedule",
+    /// Avant la première `buffering_period`, qui initialise le HRD, en 10 s de flux au plus.
+    BeforeBuffering => "before-buffering",
+    /// Avant la première `buffering_period`, plus de 10 s après le début, ou sans date pour le dire.
+    BufferingLate => "buffering-late",
     /// Le délai de retrait du HRD n'avance pas, ou saute sans mesure.
-    HrdDelay,
+    HrdDelay => "hrd-delay",
     /// HRD par unité de décodage (HEVC) : seul le HRD par access unit est simulé.
-    DecodingUnit,
+    DecodingUnit => "decoding-unit",
+    /// Taille exacte de l'image inconnue (préfixes de longueur du MP4), et la réponse en dépend.
+    UnknownSize => "unknown-size",
 }
 
 impl UnjudgedWhy {
-    /// Toutes les causes, dans l'ordre de leur déclaration.
-    pub const ALL: [UnjudgedWhy; 23] = [
-        UnjudgedWhy::Loss,
-        UnjudgedWhy::Damaged,
-        UnjudgedWhy::BeforeAccess,
-        UnjudgedWhy::AccessLate,
-        UnjudgedWhy::BeforePcr,
-        UnjudgedWhy::AfterLastPcr,
-        UnjudgedWhy::PcrAbsent,
-        UnjudgedWhy::ClockBreak,
-        UnjudgedWhy::TooManySegments,
-        UnjudgedWhy::NoStamp,
-        UnjudgedWhy::UnknownDuration,
-        UnjudgedWhy::UnknownByte,
-        UnjudgedWhy::SecondField,
-        UnjudgedWhy::Picture24h,
-        UnjudgedWhy::VariableRate,
-        UnjudgedWhy::UnknownRate,
-        UnjudgedWhy::LowDelay,
-        UnjudgedWhy::TrickMode,
-        UnjudgedWhy::Backlog,
-        UnjudgedWhy::NoSchedule,
-        UnjudgedWhy::BeforeBuffering,
-        UnjudgedWhy::HrdDelay,
-        UnjudgedWhy::DecodingUnit,
-    ];
-
-    /// Code rangé en base, jamais montré.
-    #[must_use]
-    pub const fn code(self) -> &'static str {
-        match self {
-            UnjudgedWhy::Loss => "loss",
-            UnjudgedWhy::Damaged => "damaged",
-            UnjudgedWhy::BeforeAccess => "before-access",
-            UnjudgedWhy::AccessLate => "access-late",
-            UnjudgedWhy::BeforePcr => "before-pcr",
-            UnjudgedWhy::AfterLastPcr => "after-last-pcr",
-            UnjudgedWhy::PcrAbsent => "pcr-absent",
-            UnjudgedWhy::ClockBreak => "clock-break",
-            UnjudgedWhy::TooManySegments => "too-many-segments",
-            UnjudgedWhy::NoStamp => "no-stamp",
-            UnjudgedWhy::UnknownDuration => "unknown-duration",
-            UnjudgedWhy::UnknownByte => "unknown-byte",
-            UnjudgedWhy::SecondField => "second-field",
-            UnjudgedWhy::Picture24h => "picture-24h",
-            UnjudgedWhy::VariableRate => "variable-rate",
-            UnjudgedWhy::UnknownRate => "unknown-rate",
-            UnjudgedWhy::LowDelay => "low-delay",
-            UnjudgedWhy::TrickMode => "trick-mode",
-            UnjudgedWhy::Backlog => "backlog",
-            UnjudgedWhy::NoSchedule => "no-schedule",
-            UnjudgedWhy::BeforeBuffering => "before-buffering",
-            UnjudgedWhy::HrdDelay => "hrd-delay",
-            UnjudgedWhy::DecodingUnit => "decoding-unit",
-        }
-    }
-
     /// La règle est sans objet pour ces images : ce n'est pas une lacune, mais elle n'est pas « conforme »
     /// pour autant.
     #[must_use]
@@ -334,8 +307,8 @@ impl UnjudgedWhy {
     }
 
     /// Bord normal d'une capture : avant le premier PCR, le premier point d'accès ou la première mise en
-    /// buffer du HRD, ou après le dernier PCR. Seul, il n'empêche pas « conforme » si la règle a jugé d'autres images ; il est dit
-    /// quand même.
+    /// buffer du HRD, ou après le dernier PCR. Seul, il n'empêche pas « conforme » si la règle a jugé
+    /// d'autres images ; il est dit quand même.
     #[must_use]
     pub const fn is_edge(self) -> bool {
         matches!(
@@ -354,8 +327,8 @@ mod tests {
 
     #[test]
     fn every_cause_is_listed_at_its_rank() {
-        for (n, why) in UnjudgedWhy::ALL.into_iter().enumerate() {
-            assert_eq!(why as usize, n, "{}", why.code());
+        for (n, why) in UnjudgedWhy::ALL.iter().enumerate() {
+            assert_eq!(*why as usize, n, "{}", why.code());
         }
     }
 
