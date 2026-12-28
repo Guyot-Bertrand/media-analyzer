@@ -354,7 +354,7 @@ impl TimingRules {
     }
 
     /// Suites d'images (rangs de décodage, dernier compris) dont un épisode gardé dit que le PTS manque :
-    /// `tim-pts-missing`, ou `tim-dts-without-pts` pour la valeur interdite. [`MAX_SAID`] au plus.
+    /// `tim-pts-missing`, ou `tim-dts-without-pts` pour la valeur interdite. `MAX_SAID` au plus.
     #[must_use]
     pub fn pts_said(&self) -> &[(u32, u32)] {
         &self.pts_said

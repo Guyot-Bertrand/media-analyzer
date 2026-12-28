@@ -107,13 +107,6 @@ impl StatsBuilder {
         step
     }
 
-    /// Marche connue par ailleurs, quand les points donnés en résument plusieurs.
-    pub fn step(&mut self, step: i64) {
-        if step.unsigned_abs() > self.max_step.unsigned_abs() {
-            self.max_step = step;
-        }
-    }
-
     /// `None` sans aucun point.
     #[must_use]
     pub fn finish(mut self) -> Option<Stats> {
