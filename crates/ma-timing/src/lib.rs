@@ -49,3 +49,20 @@ pub enum NotApplicable {
     UnknownRate,
     Encrypted,
 }
+
+impl NotApplicable {
+    /// Code rangé en base, jamais montré.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            NotApplicable::NoArrival => "no-arrival",
+            NotApplicable::NoTimestamps => "no-timestamps",
+            NotApplicable::TooFewPictures => "too-few-pictures",
+            NotApplicable::VariableRate => "variable-rate",
+            NotApplicable::NoAudio => "no-audio",
+            NotApplicable::UnknownLevel => "unknown-level",
+            NotApplicable::UnknownRate => "unknown-rate",
+            NotApplicable::Encrypted => "encrypted",
+        }
+    }
+}

@@ -25,6 +25,22 @@ pub enum BreakCause {
     Init,
 }
 
+impl BreakCause {
+    /// Code rangé en base, jamais montré.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            BreakCause::Start => "start",
+            BreakCause::PcrDiscontinuity => "pcr-discontinuity",
+            BreakCause::PcrAnomaly => "pcr-anomaly",
+            BreakCause::PtsDiscontinuity => "pts-discontinuity",
+            BreakCause::Loss => "loss",
+            BreakCause::Period => "period",
+            BreakCause::Init => "init",
+        }
+    }
+}
+
 /// Morceau du flux, en paquets. Le premier part du paquet 0, même avant tout PCR.
 ///
 /// À une nouvelle base, `first_packet` est le paquet de son premier PCR, mais ses octets 0 à 9 sont

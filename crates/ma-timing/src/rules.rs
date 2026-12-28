@@ -299,6 +299,12 @@ impl TimingRules {
         });
     }
 
+    /// Règles qui ont jugé au moins une image, dans l'ordre de [`RULES`].
+    pub fn judged(&self) -> impl Iterator<Item = &'static EpisodeRule> + '_ {
+        let rules = RULES.iter().zip(self.judged);
+        rules.filter(|r| r.1).map(|r| *r.0)
+    }
+
     /// Règles qui n'ont pas jugé toutes leurs images : une entrée par règle et par cause.
     #[must_use]
     pub fn unjudged(&self) -> &[Unjudged] {

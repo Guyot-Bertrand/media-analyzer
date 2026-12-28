@@ -231,12 +231,18 @@ pub(crate) fn track_segments(c: &Connection, pid: u32) -> rusqlite::Result<Vec<T
     .collect()
 }
 
-pub(crate) fn pcrs(c: &Connection, pid: u16, from: u64, to: u64) -> rusqlite::Result<Vec<PcrRow>> {
+pub(crate) fn pcrs(
+    c: &Connection,
+    pid: u16,
+    from: u64,
+    to: u64,
+    limit: u32,
+) -> rusqlite::Result<Vec<PcrRow>> {
     let mut st = c.prepare_cached(
         "SELECT pid, packet_index, offset, pcr, discontinuity FROM pcrs \
-         WHERE pid = ?1 AND offset BETWEEN ?2 AND ?3 ORDER BY offset",
+         WHERE pid = ?1 AND offset BETWEEN ?2 AND ?3 ORDER BY offset LIMIT ?4",
     )?;
-    st.query_map(params![pid, sql_offset(from), sql_offset(to)], |r| {
+    st.query_map(params![pid, sql_offset(from), sql_offset(to), limit], |r| {
         Ok(PcrRow {
             pid: r.get(0)?,
             packet_index: r.get(1)?,

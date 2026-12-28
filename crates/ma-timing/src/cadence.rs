@@ -43,6 +43,18 @@ pub enum CadenceSource {
     Measured,
 }
 
+impl CadenceSource {
+    /// Code rangé en base, jamais montré.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            CadenceSource::Declared => "declared",
+            CadenceSource::Recognised { .. } => "recognised",
+            CadenceSource::Measured => "measured",
+        }
+    }
+}
+
 /// Cadence de référence de [`CadenceGap`], et son origine.
 ///
 /// - `declared` : cadence des images **affichées** (`SeqInfo::frame_rate`), pas des images codées

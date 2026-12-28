@@ -1190,7 +1190,23 @@ impl Store {
         to_offset: u64,
     ) -> Result<Vec<PcrRow>, StoreError> {
         self.read(ReadLane::Query, |c| {
-            units::pcrs(c, pid, from_offset, to_offset)
+            units::pcrs(c, pid, from_offset, to_offset, u32::MAX)
+        })
+    }
+
+    /// [`Store::pcrs`] sur la voie `lane`, les `limit` premiers.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn pcrs_on(
+        &self,
+        lane: ReadLane,
+        pid: u16,
+        offsets: RangeInclusive<u64>,
+        limit: u32,
+    ) -> Result<Vec<PcrRow>, StoreError> {
+        self.read(lane, |c| {
+            units::pcrs(c, pid, *offsets.start(), *offsets.end(), limit)
         })
     }
 
@@ -1249,6 +1265,19 @@ impl Store {
         self.read(ReadLane::Query, |c| {
             units::units_by_seq(c, pid, seqs.start, seqs.end)
         })
+    }
+
+    /// [`Store::units`] sur la voie `lane`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn units_on(
+        &self,
+        lane: ReadLane,
+        pid: u32,
+        seqs: Range<u64>,
+    ) -> Result<Vec<Unit>, StoreError> {
+        self.read(lane, |c| units::units_by_seq(c, pid, seqs.start, seqs.end))
     }
 
     /// Unités sans instant (`pts33` absent) et non alignées (`pts33` présent, `time` absent) qui

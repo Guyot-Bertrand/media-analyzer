@@ -245,6 +245,26 @@ pub enum UnjudgedWhy {
 }
 
 impl UnjudgedWhy {
+    /// Code rangé en base, jamais montré.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            UnjudgedWhy::Loss => "loss",
+            UnjudgedWhy::Damaged => "damaged",
+            UnjudgedWhy::BeforeAccess => "before-access",
+            UnjudgedWhy::BeforePcr => "before-pcr",
+            UnjudgedWhy::AfterLastPcr => "after-last-pcr",
+            UnjudgedWhy::PcrAbsent => "pcr-absent",
+            UnjudgedWhy::ClockBreak => "clock-break",
+            UnjudgedWhy::TooManySegments => "too-many-segments",
+            UnjudgedWhy::NoStamp => "no-stamp",
+            UnjudgedWhy::UnknownDuration => "unknown-duration",
+            UnjudgedWhy::UnknownByte => "unknown-byte",
+            UnjudgedWhy::SecondField => "second-field",
+            UnjudgedWhy::Picture24h => "picture-24h",
+        }
+    }
+
     /// Bord normal d'une capture : avant le premier PCR ou le premier point d'accès, ou après le
     /// dernier PCR. Seul, il n'empêche pas « conforme » si la règle a jugé d'autres images ; il est dit
     /// quand même.
