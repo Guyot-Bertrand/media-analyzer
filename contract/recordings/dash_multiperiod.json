@@ -191,6 +191,9 @@
             },
             {"auto": null, "available": false, "current": null, "kind": "buffers"}
           ],
+          "timings": [
+            {"job": 2, "video": 1}
+          ],
           "videos": [
             {
               "pass": {"type": "off"},

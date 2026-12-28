@@ -227,6 +227,9 @@
             },
             {"auto": null, "available": false, "current": null, "kind": "buffers"}
           ],
+          "timings": [
+            {"job": 2, "video": 256}
+          ],
           "videos": [
             {
               "pass": {"type": "done"},
@@ -7774,7 +7777,7 @@
                 {"idx": 25, "max": 18604296, "min": 18215496, "t": 27000000},
                 {"idx": 33, "max": 18585504, "min": 18426960, "t": 35100000},
                 {"idx": 40, "max": 18559584, "min": 18331488, "t": 43200000},
-                {"idx": 50, "max": 18549216, "min": 18069048, "t": 54000000},
+                {"broken": true, "idx": 50, "max": 18549216, "min": 18069048, "t": 54000000},
                 {"idx": null, "max": null, "min": null, "t": 55080000},
                 {"idx": 58, "max": 18560016, "min": 18361728, "t": 62100000},
                 {"idx": 65, "max": 18545112, "min": 18317016, "t": 70200000},
@@ -7787,14 +7790,14 @@
                 {"idx": 125, "max": 18566712, "min": 18056088, "t": 135000000},
                 {"idx": 133, "max": 18554184, "min": 18369072, "t": 143100000},
                 {"idx": 140, "max": 18564120, "min": 18334512, "t": 151200000},
-                {"idx": 150, "max": 18536688, "min": 17929944, "t": 162000000},
+                {"broken": true, "idx": 150, "max": 18536688, "min": 17929944, "t": 162000000},
                 {"idx": null, "max": null, "min": null, "t": 163080000},
                 {"idx": 158, "max": 18542736, "min": 18303840, "t": 170100000},
                 {"idx": 165, "max": 18534096, "min": 18367776, "t": 178200000},
                 {"idx": 175, "max": 18547920, "min": 17996688, "t": 189000000},
                 {"idx": 183, "max": 18508824, "min": 18329976, "t": 197100000},
                 {"idx": 190, "max": 18546840, "min": 18333000, "t": 205200000},
-                {"idx": 200, "max": 18563904, "min": 18053280, "t": 216000000},
+                {"broken": true, "idx": 200, "max": 18563904, "min": 18053280, "t": 216000000},
                 {"idx": null, "max": null, "min": null, "t": 217080000},
                 {"idx": 208, "max": 18564552, "min": 18427176, "t": 224100000},
                 {"idx": 215, "max": 18581616, "min": 18362160, "t": 232200000},
@@ -7807,7 +7810,7 @@
                 {"idx": 275, "max": 18530640, "min": 18020016, "t": 297000000},
                 {"idx": 283, "max": 18511848, "min": 18333000, "t": 305100000},
                 {"idx": 290, "max": 18539712, "min": 18349200, "t": 313200000},
-                {"idx": 301, "max": 18566928, "min": 18395208, "t": 324000000},
+                {"broken": true, "idx": 301, "max": 18566928, "min": 18395208, "t": 324000000},
                 {"idx": null, "max": null, "min": null, "t": 325080000},
                 {"idx": 308, "max": 18548136, "min": 18409896, "t": 332100000},
                 {"idx": 315, "max": 18544032, "min": 18395640, "t": 340200000},
@@ -7833,7 +7836,7 @@
                 {"idx": 483, "max": 18497592, "min": 18318744, "t": 521100000},
                 {"idx": 490, "max": 18554400, "min": 18342072, "t": 529200000}
               ],
-              "stats": {"max": 18689832, "max_step": -595080, "min": 17949168, "partial": true, "slope_ms_per_hour": null}
+              "stats": {"max": 18689832, "max_step": -595080, "min": 17949168, "no_slope": "short", "partial": true, "slope_ms_per_hour": null}
             },
             {
               "curve": "cadence",
@@ -7891,7 +7894,7 @@
                 {"idx": 483, "max": 0, "min": 0, "t": 521100000},
                 {"idx": 490, "max": 0, "min": 0, "t": 529200000}
               ],
-              "stats": {"max": 0, "max_step": 0, "min": 0, "partial": true, "slope_ms_per_hour": null}
+              "stats": {"max": 0, "max_step": 0, "min": 0, "no_slope": "short", "partial": true, "slope_ms_per_hour": null}
             },
             {
               "curve": "av",
@@ -7949,7 +7952,7 @@
                 {"idx": 483, "max": 0, "min": 0, "t": 521100000},
                 {"idx": 490, "max": 0, "min": 0, "t": 529200000}
               ],
-              "stats": {"max": 0, "max_step": 0, "min": 0, "partial": true, "slope_ms_per_hour": null}
+              "stats": {"max": 0, "max_step": 0, "min": 0, "no_slope": "short", "partial": true, "slope_ms_per_hour": null}
             }
           ],
           "to": 540000000
@@ -7962,7 +7965,7 @@
       "response": {
         "session": 1,
         "type": "ready",
-        "value": {"arrival_first": null, "arrival_last": 19488816, "decode_idx": 0, "dts": 37800000, "dts_derived": false, "eb_delay": null, "margin": 18311184, "margin_reason": null, "pes": 940, "pts": 39960000, "size": 9640, "video": 256}
+        "value": {"arrival_first": null, "arrival_last": 19488816, "at": 0, "decode_idx": 0, "dts": 37800000, "dts_derived": false, "eb_delay": null, "margin": 18311184, "margin_reason": null, "pes": 940, "pts": 39960000, "size": 9640, "video": 256}
       }
     },
     {

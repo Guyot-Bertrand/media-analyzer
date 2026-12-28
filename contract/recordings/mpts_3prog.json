@@ -229,6 +229,9 @@
             },
             {"auto": null, "available": false, "current": null, "kind": "buffers"}
           ],
+          "timings": [
+            {"job": 2, "video": 256}
+          ],
           "videos": [
             {
               "pass": {"type": "done"},
@@ -7097,7 +7100,7 @@
                 {"idx": 45, "max": 18617246, "min": 18475897, "t": 48600000},
                 {"idx": 48, "max": 18639888, "min": 18565171, "t": 51300000}
               ],
-              "stats": {"max": 18732691, "max_step": -174955, "min": 18401438, "partial": true, "slope_ms_per_hour": null}
+              "stats": {"max": 18732691, "max_step": -174955, "min": 18401438, "no_slope": "short", "partial": true, "slope_ms_per_hour": null}
             },
             {
               "curve": "cadence",
@@ -7123,7 +7126,7 @@
                 {"idx": 45, "max": 0, "min": 0, "t": 48600000},
                 {"idx": 48, "max": 0, "min": 0, "t": 51300000}
               ],
-              "stats": {"max": 0, "max_step": 0, "min": 0, "partial": false, "slope_ms_per_hour": null}
+              "stats": {"max": 0, "max_step": 0, "min": 0, "no_slope": "short", "partial": false, "slope_ms_per_hour": null}
             },
             {
               "curve": "av",
@@ -7141,7 +7144,7 @@
       "response": {
         "session": 1,
         "type": "ready",
-        "value": {"arrival_first": null, "arrival_last": 19310847, "decode_idx": 0, "dts": 37800000, "dts_derived": false, "eb_delay": null, "margin": 18489153, "margin_reason": null, "pes": 940, "pts": 39960000, "size": 13764, "video": 256}
+        "value": {"arrival_first": null, "arrival_last": 19310847, "at": 0, "decode_idx": 0, "dts": 37800000, "dts_derived": false, "eb_delay": null, "margin": 18489153, "margin_reason": null, "pes": 940, "pts": 39960000, "size": 13764, "video": 256}
       }
     },
     {
@@ -13892,7 +13895,7 @@
                 {"idx": 45, "max": 18585263, "min": 18499928, "t": 48600000},
                 {"idx": 48, "max": 18657263, "min": 18571763, "t": 51300000}
               ],
-              "stats": {"max": 18678697, "max_step": -216346, "min": 18386215, "partial": true, "slope_ms_per_hour": null}
+              "stats": {"max": 18678697, "max_step": -216346, "min": 18386215, "no_slope": "short", "partial": true, "slope_ms_per_hour": null}
             },
             {
               "curve": "cadence",
@@ -13918,7 +13921,7 @@
                 {"idx": 45, "max": 0, "min": 0, "t": 48600000},
                 {"idx": 48, "max": 0, "min": 0, "t": 51300000}
               ],
-              "stats": {"max": 0, "max_step": 0, "min": 0, "partial": false, "slope_ms_per_hour": null}
+              "stats": {"max": 0, "max_step": 0, "min": 0, "no_slope": "short", "partial": false, "slope_ms_per_hour": null}
             },
             {
               "curve": "av",
@@ -13936,7 +13939,7 @@
       "response": {
         "session": 1,
         "type": "ready",
-        "value": {"arrival_first": null, "arrival_last": 19362067, "decode_idx": 0, "dts": 37800000, "dts_derived": false, "eb_delay": null, "margin": 18437933, "margin_reason": null, "pes": 15792, "pts": 39960000, "size": 13836, "video": 257}
+        "value": {"arrival_first": null, "arrival_last": 19362067, "at": 0, "decode_idx": 0, "dts": 37800000, "dts_derived": false, "eb_delay": null, "margin": 18437933, "margin_reason": null, "pes": 15792, "pts": 39960000, "size": 13836, "video": 257}
       }
     },
     {
@@ -20687,7 +20690,7 @@
                 {"idx": 45, "max": 18582746, "min": 18477653, "t": 48600000},
                 {"idx": 48, "max": 18674423, "min": 18569330, "t": 51300000}
               ],
-              "stats": {"max": 18776766, "max_step": -346512, "min": 18368973, "partial": true, "slope_ms_per_hour": null}
+              "stats": {"max": 18776766, "max_step": -346512, "min": 18368973, "no_slope": "short", "partial": true, "slope_ms_per_hour": null}
             },
             {
               "curve": "cadence",
@@ -20713,7 +20716,7 @@
                 {"idx": 45, "max": 0, "min": 0, "t": 48600000},
                 {"idx": 48, "max": 0, "min": 0, "t": 51300000}
               ],
-              "stats": {"max": 0, "max_step": 0, "min": 0, "partial": false, "slope_ms_per_hour": null}
+              "stats": {"max": 0, "max_step": 0, "min": 0, "no_slope": "short", "partial": false, "slope_ms_per_hour": null}
             },
             {
               "curve": "av",
@@ -20731,7 +20734,7 @@
       "response": {
         "session": 1,
         "type": "ready",
-        "value": {"arrival_first": null, "arrival_last": 19420742, "decode_idx": 0, "dts": 37800000, "dts_derived": false, "eb_delay": null, "margin": 18379258, "margin_reason": null, "pes": 30832, "pts": 39960000, "size": 13822, "video": 258}
+        "value": {"arrival_first": null, "arrival_last": 19420742, "at": 0, "decode_idx": 0, "dts": 37800000, "dts_derived": false, "eb_delay": null, "margin": 18379258, "margin_reason": null, "pes": 30832, "pts": 39960000, "size": 13822, "video": 258}
       }
     },
     {

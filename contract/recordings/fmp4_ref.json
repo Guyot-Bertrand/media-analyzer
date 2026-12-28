@@ -203,6 +203,9 @@
             },
             {"auto": null, "available": false, "current": null, "kind": "buffers"}
           ],
+          "timings": [
+            {"job": 2, "video": 1}
+          ],
           "videos": [
             {
               "pass": {"type": "done"},
@@ -832,7 +835,7 @@
                 {"idx": 240, "max": 0, "min": 0, "t": 259200000},
                 {"idx": 245, "max": 0, "min": 0, "t": 264600000}
               ],
-              "stats": {"max": 0, "max_step": 0, "min": 0, "partial": false, "slope_ms_per_hour": null}
+              "stats": {"max": 0, "max_step": 0, "min": 0, "no_slope": "short", "partial": false, "slope_ms_per_hour": null}
             },
             {
               "curve": "av",
@@ -898,7 +901,7 @@
                 {"idx": 240, "max": 0, "min": 0, "t": 259200000},
                 {"idx": 245, "max": 0, "min": 0, "t": 264600000}
               ],
-              "stats": {"max": 0, "max_step": 0, "min": 0, "partial": false, "slope_ms_per_hour": null}
+              "stats": {"max": 0, "max_step": 0, "min": 0, "no_slope": "short", "partial": false, "slope_ms_per_hour": null}
             }
           ],
           "to": 270000000
@@ -911,7 +914,7 @@
       "response": {
         "session": 1,
         "type": "ready",
-        "value": {"arrival_first": null, "arrival_last": null, "decode_idx": 0, "dts": 0, "dts_derived": false, "eb_delay": null, "margin": null, "margin_reason": "no_arrival", "pes": null, "pts": 2160000, "size": 7785, "video": 1}
+        "value": {"arrival_first": null, "arrival_last": null, "at": 0, "decode_idx": 0, "dts": 0, "dts_derived": false, "eb_delay": null, "margin": null, "margin_reason": "no_arrival", "pes": null, "pts": 2160000, "size": 7785, "video": 1}
       }
     },
     {
