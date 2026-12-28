@@ -474,9 +474,8 @@ pub fn run_syntax(data: &[u8]) {
         // De même pour les références : à une perte, il repart de l'entrée suivante.
         let refs = refs.get_or_insert_with(|| ma_es::RefsWalker::new(codec, before));
         if let Some(w) = refs {
-            match w.next(au) {
-                Ok(pictures) => assert!(!pictures.is_empty()),
-                Err(_) => w.restart(),
+            if w.next(au).is_err() {
+                w.restart();
             }
         }
     }

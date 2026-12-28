@@ -305,6 +305,43 @@ fn field_pair_is_one_frame() {
     assert_eq!(out.pairs()[2].1, 2);
 }
 
+/// L'horloge repart en arrière : les sorties en attente sont dans l'ancienne base, plus rien n'est sûr
+/// jusqu'à un point d'accès. En avant, elles sont toutes passées.
+#[test]
+#[covers("HRD.DPB.01")]
+fn clock_break_is_not_a_fault() {
+    const SECOND: i64 = 27_000_000;
+    let waits = |n: i64, at: i64| {
+        let p = plain(1, i32::try_from(n).unwrap() * 2 + 2);
+        (p, at + n, at + n + 3)
+    };
+    // Trois images en attente au plus, la référence en plus ; puis une autre base, à la quatrième.
+    let list = |second: i64, access: Option<PictureRefs>| {
+        let mut l = vec![(idr(), 10 * SECOND, 10 * SECOND)];
+        l.extend((1..5).map(|n| waits(n, 10 * SECOND)));
+        l.extend(access.map(|p| (p, second, second)));
+        l.extend((1..9).map(|n| waits(n, second)));
+        l
+    };
+    let broken = (UnjudgedWhy::ClockBreak, 5);
+    for clock in [DpbClock::Hrd, DpbClock::Stamps] {
+        let out = run(4, 1, clock, &list(0, None));
+        assert_eq!((out.faults, out.unjudged), (vec![], vec![broken]));
+        // Une IDR la rompt aussi, mais tout repart d'elle.
+        let out = run(4, 1, clock, &list(0, Some(idr())));
+        assert_eq!((out.faults, out.unjudged), (vec![], vec![broken]));
+        assert_eq!(out.levels.len(), 2 * 14);
+        let ahead = run(4, 1, clock, &list(3_600 * SECOND, None));
+        assert!(ahead.clean(), "{ahead:?}");
+    }
+    // Un DTS arrondi, un tick de 90 kHz trop tôt, n'est pas une rupture.
+    let near = [(idr(), 900, 900), (sliding(1), 600, 600)];
+    assert!(run(4, 1, DpbClock::Stamps, &near).clean());
+    // Sans instants, l'ordre seul : rien à rompre.
+    let near = [(idr(), SECOND, 0), (sliding(1), 0, 0)];
+    assert!(run(4, 1, DpbClock::Order, &near).clean());
+}
+
 /// Second champ d'une référence : la fenêtre ne glisse pas une seconde fois, et la trame sort avec le
 /// dernier de ses champs.
 #[test]

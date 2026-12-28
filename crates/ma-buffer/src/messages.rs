@@ -12,7 +12,7 @@ use ma_core::{
     TICKS_PER_SECOND, UnjudgedWhy, Worst,
 };
 
-use crate::{Assumptions, CpbParams, TstdParams, VbvParams};
+use crate::{Assumptions, CpbParams, DpbClock, TstdParams, VbvParams};
 
 const TICKS_PER_US: u64 = TICKS_PER_SECOND.unsigned_abs() / 1_000_000;
 const TICKS_PER_90K: u64 = TICKS_PER_SECOND.unsigned_abs() / 90_000;
@@ -21,6 +21,13 @@ const MANAGEMENT: Clause = Clause::PerCodec {
     mpeg2: "H.222.0 §2.4.2.7",
     h264: "H.222.0 §2.14.3.1",
     hevc: "H.222.0 §2.17.2",
+};
+
+/// DPB sans instants : l'ordre de sortie seul.
+const OUTPUT_ORDER: Clause = Clause::PerCodec {
+    mpeg2: "",
+    h264: "H.264 §C.4",
+    hevc: "H.265 §C.5",
 };
 
 const HRD_TESTS: Clause = Clause::PerCodec {
@@ -351,12 +358,20 @@ pub fn estimated_message(e: &Episode, a: &Assumptions, codec: Codec) -> Message 
     })
 }
 
-/// Message d'un épisode de [`DPB_OVERFLOW`], pour un DPB de `size` images.
+/// Message d'un épisode de [`DPB_OVERFLOW`], pour un DPB de `size` images suivi à l'horloge `clock`.
 #[must_use]
-pub fn dpb_message(e: &Episode, size: u32, codec: Codec) -> Message {
+pub fn dpb_message(e: &Episode, size: u32, codec: Codec, clock: DpbClock) -> Message {
     build(e, codec, |name| match name {
         "worst" => Some(Param::UInt(e.worst.unsigned_abs())),
         "size" => Some(Param::UInt(size.max(1).into())),
+        "clause" => {
+            let clause = match clock {
+                DpbClock::Hrd => e.rule.clause,
+                DpbClock::Stamps => MANAGEMENT,
+                DpbClock::Order => OUTPUT_ORDER,
+            };
+            Some(Param::Text(clause.of(codec).to_owned()))
+        }
         _ => None,
     })
 }

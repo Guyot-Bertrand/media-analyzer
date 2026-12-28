@@ -1588,7 +1588,8 @@ buf-unjudged = Buffers not judged from this picture on: { $reason ->
     [unknown-duration] the display duration of the previous picture is unknown (reserved pic_struct)
     [loss] packets are lost, and the delays no longer follow on
     [no-stamp] pictures have no timestamp
-    [stream-edge] first or last picture, or restart after a loss: the picture before or after it is unknown, and the VBV depends on it
+    [stream-edge] first or last picture of the stream: the picture before or after it is unknown, and the VBV depends on it
+    [sequence-edge] a sequence starts or ends at this picture, or the check restarts after a loss: the VBV does not know the picture before or after it, and depends on it
     [unreadable] the header of the picture, or the parameters it refers to, are missing or unreadable
     [unknown-refs] the picture changes what becomes of reference pictures from before the start or before a loss, which are unknown
     [mixed-delays] vbv_delay gives a delay for some pictures and none (0xFFFF) for others

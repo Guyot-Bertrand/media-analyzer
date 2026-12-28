@@ -112,11 +112,14 @@ struct State {
     open: Option<i128>,
     /// Images depuis le départ, ou la reprise ; plus d'une fois passé son bord.
     since: u8,
+    /// Rien n'a encore interrompu la suite qui commence au début du flux.
+    at_start: bool,
 }
 wire!(State {
     declared,
     open,
-    since
+    since,
+    at_start
 });
 
 /// Simulation d'une séquence ; après une fin de séquence ou un changement de taille ou de débit, un
@@ -129,6 +132,15 @@ pub struct Vbv {
 }
 
 const VERSION: u32 = u32::from_le_bytes(*b"vbv1");
+
+/// Bord normal d'une capture (`stream`), ou coupure en son milieu.
+fn edge(stream: bool) -> UnjudgedWhy {
+    if stream {
+        UnjudgedWhy::StreamEdge
+    } else {
+        UnjudgedWhy::SequenceEdge
+    }
+}
 
 fn ceil(a: i128, b: i128) -> i128 {
     -(-a).div_euclid(b)
@@ -168,13 +180,18 @@ impl Scale {
 }
 
 impl Vbv {
+    /// `at_start` : la première image donnée est celle du flux, et non d'une séquence qui en suit une autre.
+    ///
     /// # Errors
     /// Taille, débit ou cadence nuls ou démesurés : rien n'est simulé.
-    pub fn new(p: VbvParams) -> Result<Vbv, NoModel> {
+    pub fn new(p: VbvParams, at_start: bool) -> Result<Vbv, NoModel> {
         Ok(Vbv {
             u: Scale::new(&p)?,
             p,
-            s: State::default(),
+            s: State {
+                at_start,
+                ..State::default()
+            },
         })
     }
 
@@ -206,7 +223,7 @@ impl Vbv {
         if halves.is_none() {
             // Normal pour la première image, ou pour le second champ de la première.
             let why = if since < 2 {
-                UnjudgedWhy::StreamEdge
+                edge(self.s.at_start)
             } else {
                 UnjudgedWhy::NoSchedule
             };
@@ -221,15 +238,17 @@ impl Vbv {
         self.settle(out);
         self.s.open = None;
         self.s.since = 0;
+        self.s.at_start = false;
         out.unjudged(why, decode_idx, time);
     }
 
-    /// Fin de la séquence : juge les retraits qui restent. L'entrée de la dernière image n'est pas datée.
-    pub fn finish(mut self, out: &mut dyn Sink) {
+    /// Fin de la séquence : juge les retraits qui restent. L'entrée de la dernière image n'est pas datée ;
+    /// `at_end` : c'est la dernière du flux.
+    pub fn finish(mut self, at_end: bool, out: &mut dyn Sink) {
         let last = self.s.declared.as_ref().map(|d| d.last);
         self.settle(out);
         if let Some(r) = last {
-            out.unjudged(UnjudgedWhy::StreamEdge, r.decode_idx, r.time);
+            out.unjudged(edge(at_end), r.decode_idx, r.time);
         }
     }
 

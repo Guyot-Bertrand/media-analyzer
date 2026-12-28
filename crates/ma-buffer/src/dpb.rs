@@ -165,6 +165,16 @@ impl Dpb {
             _ => false,
         };
         let hevc = matches!(p.refs.marking, Marking::Irap { .. } | Marking::Keep(_));
+        let timed = self.clock != DpbClock::Order;
+        let tolerance = match self.clock {
+            DpbClock::Stamps => i128::from(STAMP_TOLERANCE) * HRD_UNITS,
+            _ => 0,
+        };
+        let back = |at: i128| timed && at.saturating_add(tolerance) < self.s.last;
+        if self.s.idle.is_none() && p.removal.is_some_and(back) {
+            // Les sorties en attente sont dans l'ancienne base.
+            self.skip(UnjudgedWhy::ClockBreak, p.decode_idx, out);
+        }
         if let Some(why) = self.s.idle {
             // Une référence inconnue le reste jusqu'à une remise à zéro.
             if !(resets || p.access && why != UnjudgedWhy::UnknownRefs) {
@@ -177,7 +187,6 @@ impl Dpb {
             self.s.complete = false;
         }
         self.s.complete |= resets || hevc;
-        let timed = self.clock != DpbClock::Order;
         let Some((now, output)) = self.times(p) else {
             let why = match self.clock {
                 DpbClock::Stamps => UnjudgedWhy::NoStamp,
@@ -194,10 +203,6 @@ impl Dpb {
                 return;
             }
         }
-        let tolerance = match self.clock {
-            DpbClock::Stamps => i128::from(STAMP_TOLERANCE) * HRD_UNITS,
-            _ => 0,
-        };
         // Sortie au plus tard à cet instant : la place est libre.
         let horizon = now.saturating_add(tolerance);
 

@@ -1604,7 +1604,8 @@ buf-unjudged = Buffers non jugés à partir de cette image : { $reason ->
     [unknown-duration] la durée d'affichage de l'image précédente est inconnue (pic_struct réservé)
     [loss] des paquets sont perdus, et les délais ne se suivent plus
     [no-stamp] des images n'ont pas d'horodatage
-    [stream-edge] première ou dernière image, ou reprise après une perte : l'image qui la précède ou qui la suit est inconnue, et le VBV en dépend
+    [stream-edge] première ou dernière image du flux : celle qui la précède ou qui la suit est inconnue, et le VBV en dépend
+    [sequence-edge] une séquence commence ou finit à cette image, ou le contrôle reprend après une perte : l'image qui la précède ou qui la suit n'est pas connue du VBV, qui en dépend
     [unreadable] l'en-tête de l'image, ou les paramètres qu'il cite, manquent ou sont illisibles
     [unknown-refs] l'image change le sort d'images de référence d'avant le début ou d'avant une perte, qu'on ne connaît pas
     [mixed-delays] vbv_delay donne un délai pour certaines images et aucun (0xFFFF) pour d'autres

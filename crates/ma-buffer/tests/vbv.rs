@@ -9,7 +9,7 @@ mod naive_vbv;
 use std::path::Path;
 
 use ma_buffer::messages::{self, DPB_OVERFLOW, VBV_OVERFLOW, VBV_RATE, VBV_RULES, VBV_UNDERFLOW};
-use ma_buffer::{Buf, NoModel, Sink, Vbv, VbvIntervals, VbvParams, VbvPicture};
+use ma_buffer::{Buf, DpbClock, NoModel, Sink, Vbv, VbvIntervals, VbvParams, VbvPicture};
 use ma_core::{
     AxisTime, Codec, Episode, EpisodeRule, Message, Mpeg2Cadence, Param, Rational, Severity,
     UnjudgedWhy,
@@ -81,14 +81,14 @@ fn picture(decode_idx: u32, bits: u64, delay: u16) -> VbvPicture {
 /// Simulation, avec une sauvegarde après chaque image que `cut` désigne.
 fn run_cut(p: VbvParams, pictures: &[VbvPicture], cut: impl Fn(u32) -> bool) -> Log {
     let mut out = Log::default();
-    let mut v = Vbv::new(p).unwrap();
+    let mut v = Vbv::new(p, true).unwrap();
     for x in pictures {
         v.push(x, &mut out);
         if cut(x.decode_idx) {
             v = Vbv::restore(&v.save()).unwrap();
         }
     }
-    v.finish(&mut out);
+    v.finish(true, &mut out);
     out
 }
 
@@ -489,7 +489,7 @@ fn vbv_mode_change_and_loss_restart() {
     assert_eq!(out.faults, []);
     assert_eq!(out.unjudged, [(UnjudgedWhy::MixedDelays, 4)]);
     let mut out = Log::default();
-    let mut v = Vbv::new(params(7_300, 90_000)).unwrap();
+    let mut v = Vbv::new(params(7_300, 90_000), true).unwrap();
     for x in &pictures[..3] {
         v.push(x, &mut out);
     }
@@ -497,14 +497,14 @@ fn vbv_mode_change_and_loss_restart() {
     for x in &pictures[4..] {
         v.push(x, &mut out);
     }
-    v.finish(&mut out);
+    v.finish(true, &mut out);
     assert_eq!(out.faults, []);
     assert_eq!(out.unjudged, [(UnjudgedWhy::Loss, 3)]);
     // Après une perte, l'intervalle de la première image est inconnu, comme au départ ; dans une paire
     // de champs, celui du second.
     for unknown in [0, 1] {
         let mut out = Log::default();
-        let mut v = Vbv::new(params(7_300, 90_000)).unwrap();
+        let mut v = Vbv::new(params(7_300, 90_000), true).unwrap();
         for _ in 0..2 {
             for (n, x) in pictures[..4].iter().enumerate() {
                 let halves = x.halves.filter(|_| n != unknown);
@@ -513,9 +513,33 @@ fn vbv_mode_change_and_loss_restart() {
             v.skip(UnjudgedWhy::Loss, 4, 0, &mut out);
         }
         let edge = (UnjudgedWhy::StreamEdge, u32::try_from(unknown).unwrap());
+        let again = (UnjudgedWhy::SequenceEdge, edge.1);
         let loss = (UnjudgedWhy::Loss, 4);
-        assert_eq!(out.unjudged, [edge, loss, edge, loss]);
+        assert_eq!(out.unjudged, [edge, loss, again, loss]);
     }
+}
+
+/// Seuls le vrai début et la vraie fin du flux sont des bords normaux : au milieu, une séquence qui
+/// commence ou finit laisse des images non jugées, et le dit autrement.
+#[test]
+#[covers("VBV.MODEL.01")]
+fn vbv_sequence_change_is_not_a_stream_edge() {
+    let mut pictures: Vec<_> = (0..5).map(|n| picture(n, 3_600, 7_200)).collect();
+    pictures[0].halves = None;
+    let (stream, sequence) = (UnjudgedWhy::StreamEdge, UnjudgedWhy::SequenceEdge);
+    for (start, end) in [(true, false), (false, false), (false, true)] {
+        let mut out = Log::default();
+        let mut v = Vbv::new(params(7_300, 90_000), start).unwrap();
+        for x in &pictures {
+            v.push(x, &mut out);
+            v = Vbv::restore(&v.save()).unwrap();
+        }
+        v.finish(end, &mut out);
+        assert_eq!(out.faults, []);
+        let of = |edge| if edge { stream } else { sequence };
+        assert_eq!(out.unjudged, [(of(start), 0), (of(end), 4)]);
+    }
+    assert!(stream.is_edge() && !sequence.is_edge());
 }
 
 /// Intervalles d'examen de C.9 à C.12, en demi-périodes de trame.
@@ -595,7 +619,7 @@ fn vbv_pulldown_intervals() {
 #[test]
 fn vbv_without_size_rate_or_clock_has_no_model() {
     let p = params(7_300, 90_000);
-    let of = |p| Vbv::new(p).err();
+    let of = |p| Vbv::new(p, true).err();
     assert_eq!(of(p), None);
     assert_eq!(
         of(VbvParams { size_bits: 0, ..p }),
@@ -630,7 +654,9 @@ fn hostile_vbv_is_bounded() {
                 den: pick(r),
             },
         };
-        let Ok(mut v) = Vbv::new(p) else { continue };
+        let Ok(mut v) = Vbv::new(p, true) else {
+            continue;
+        };
         let mut out = Log::default();
         for n in 0..200 {
             let delay = if r.one_in(3) {
@@ -649,13 +675,13 @@ fn hostile_vbv_is_bounded() {
             v.push(&x, &mut out);
         }
         assert!(v.save().len() < 40_000);
-        v.finish(&mut out);
+        v.finish(true, &mut out);
     }
 }
 
 #[test]
 fn damaged_vbv_state_is_refused() {
-    let mut v = Vbv::new(params(7_300, 90_000)).unwrap();
+    let mut v = Vbv::new(params(7_300, 90_000), true).unwrap();
     for n in 0..5 {
         v.push(&picture(n, 3_600, 7_200), &mut Log::default());
     }
@@ -689,7 +715,7 @@ fn episode(rule: &'static EpisodeRule, worst: i64) -> Episode {
 #[covers("HRD.DPB.01", "VBV.MODEL.01")]
 fn messages_give_the_value_and_the_limit() {
     let p = params(7_300, 90_000);
-    let dpb = |codec| messages::dpb_message(&episode(&DPB_OVERFLOW, 5), 4, codec);
+    let dpb = |codec| messages::dpb_message(&episode(&DPB_OVERFLOW, 5), 4, codec, DpbClock::Hrd);
     let vbv = |rule, worst| messages::vbv_message(&episode(rule, worst), &p);
     let all = [
         (&DPB_OVERFLOW, dpb(Codec::H264)),
@@ -707,6 +733,17 @@ fn messages_give_the_value_and_the_limit() {
         found.map(|p| p.1.clone()).unwrap()
     };
     let text = |t: &str| Param::Text(t.into());
+    // La clause suit ce qui date les sorties.
+    for (clock, h264, hevc) in [
+        (DpbClock::Hrd, "H.264 §C.3", "H.265 §C.4"),
+        (DpbClock::Stamps, "H.222.0 §2.14.3.1", "H.222.0 §2.17.2"),
+        (DpbClock::Order, "H.264 §C.4", "H.265 §C.5"),
+    ] {
+        for (codec, clause) in [(Codec::H264, h264), (Codec::Hevc, hevc)] {
+            let m = messages::dpb_message(&episode(&DPB_OVERFLOW, 5), 4, codec, clock);
+            assert_eq!(value(&m, "clause"), text(clause));
+        }
+    }
     let [dpb_h264, over, under, rate] = all.map(|(_, m)| m);
     let of = |m: &Message, names: [&str; 2]| names.map(|n| value(m, n));
     assert_eq!(of(&dpb_h264, ["worst", "size"]), [5, 4].map(Param::UInt));
@@ -751,6 +788,7 @@ fn dpb_and_vbv_texts_exist_in_both_languages() {
             W::NoSchedule,
             W::Loss,
             W::StreamEdge,
+            W::SequenceEdge,
             W::Unreadable,
             W::UnknownRefs,
             W::MixedDelays,

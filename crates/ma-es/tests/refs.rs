@@ -35,6 +35,10 @@ fn avc_sps(header: u8, id: u32, width: u32, frames_only: bool, gaps: bool) -> Ve
 }
 
 fn avc_pps(id: u32, sps: u32) -> Vec<u8> {
+    pps_with(id, sps, false)
+}
+
+fn pps_with(id: u32, sps: u32, redundant: bool) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.ue(id);
     w.ue(sps);
@@ -46,7 +50,7 @@ fn avc_pps(id: u32, sps: u32) -> Vec<u8> {
     w.se(0);
     w.se(0);
     w.se(0);
-    w.u(3, 0);
+    w.u(3, u64::from(redundant));
     nal(&[0x68], w)
 }
 
@@ -60,11 +64,14 @@ struct Avc {
     field: Option<Option<bool>>,
     /// Opérations codées, chacune suivie de ses arguments, sans la fin.
     ops: &'static [u32],
+    first_mb: u32,
+    /// `redundant_pic_cnt`, si le PPS l'annonce.
+    redundant: Option<u32>,
 }
 
 fn avc(s: Avc) -> Vec<u8> {
     let mut w = BitWriter::new();
-    w.ue(0);
+    w.ue(s.first_mb);
     w.ue(7);
     w.ue(0);
     w.u(4, s.frame_num);
@@ -76,6 +83,9 @@ fn avc(s: Avc) -> Vec<u8> {
     }
     if s.idr {
         w.ue(0);
+    }
+    if let Some(n) = s.redundant {
+        w.ue(n);
     }
     if s.idr {
         w.u(2, 0);
@@ -326,6 +336,76 @@ fn unreadable_pictures_stop_the_walk() {
     assert!(RefsWalker::new(Codec::Mpeg2, &[]).is_none());
 }
 
+/// Une image codée redondante (`redundant_pic_cnt` > 0) ne se décode pas : elle n'est pas une image de
+/// plus (H.264 §C.2.2), dans l'entrée de la primaire ou dans la sienne.
+#[test]
+#[covers("HRD.DPB.01")]
+fn redundant_pictures_are_not_pictures() {
+    let coded = |frame_num, first_mb, redundant| {
+        avc(Avc {
+            ops: &[1, 0],
+            first_mb,
+            redundant: Some(redundant),
+            ..frame(frame_num)
+        })
+    };
+    let first = avc(Avc {
+        idr: true,
+        redundant: Some(0),
+        ..frame(0)
+    });
+    let sets = [avc_sps(0x67, 0, 11, true, false), pps_with(0, 0, true)].concat();
+    let start = [sets, first].concat();
+    let got = walk(
+        Codec::H264,
+        &[
+            start.clone(),
+            [coded(1, 0, 0), coded(1, 0, 1), coded(1, 9, 1)].concat(),
+            coded(2, 0, 0),
+            [coded(2, 0, 1), coded(2, 9, 1)].concat(),
+            coded(2, 0, 2),
+            coded(3, 0, 0),
+        ],
+    );
+    let counts: Vec<_> = got.iter().map(|r| r.as_ref().unwrap().len()).collect();
+    assert_eq!(counts, [1, 1, 1, 0, 0, 1]);
+    // Le début de la primaire manque : sa copie ne la remplace pas.
+    let cut = [coded(1, 9, 0), coded(1, 0, 1)].concat();
+    let got = walk(Codec::H264, &[start.clone(), cut]);
+    assert_eq!(got[1], Err(UnjudgedWhy::Unreadable));
+    // Fin d'une image d'avant, puis une image entière : elle compte, même si cette fin est illisible
+    // (macrobloc 9, `slice_type` 20).
+    let unreadable = vec![0, 0, 0, 1, 0x21, 0x14, 0x15, 0xFF, 0xFF];
+    for tail in [coded(1, 9, 0), unreadable] {
+        let entry = [tail, coded(1, 0, 0)].concat();
+        assert!(walk(Codec::H264, &[start.clone(), entry])[1].is_ok());
+    }
+}
+
+/// Départ sur une image qui n'est pas une référence : la suivante porte le même `frame_num`, sans saut.
+#[test]
+#[covers("HRD.DPB.01")]
+fn start_on_a_picture_that_is_no_reference() {
+    let b = |frame_num| {
+        avc(Avc {
+            reference: false,
+            ..frame(frame_num)
+        })
+    };
+    for gaps in [false, true] {
+        let first = [sets(true, gaps), b(5)].concat();
+        let got = walk(Codec::H264, &[first, b(5), avc(frame(5)), avc(frame(6))]);
+        assert!(got.iter().all(|r| one(r).missing == 0));
+        let first = [sets(true, gaps), b(0)].concat();
+        let got = walk(Codec::H264, &[first, avc(frame(0)), avc(frame(1))]);
+        assert!(got.iter().all(|r| one(r).missing == 0));
+    }
+    // Une référence manque vraiment.
+    let first = [sets(true, false), b(5)].concat();
+    let got = walk(Codec::H264, &[first, avc(frame(6))]);
+    assert_eq!(got[1], Err(UnjudgedWhy::Loss));
+}
+
 /// Un SPS d'une autre couche (NAL 15), et un PPS de même identifiant que celui de la base qui le cite.
 #[test]
 #[covers("HRD.DPB.01")]
@@ -516,4 +596,51 @@ fn hevc_reference_sets_are_read() {
     ];
     assert_eq!(shown, expected);
     assert!(p.iter().all(|p| p.reference));
+}
+
+/// Unités d'une autre couche (MV-HEVC, SHVC), jeux de paramètres et fins de séquence compris : la couche
+/// de base seule compte.
+#[test]
+#[covers("HRD.DPB.01")]
+fn hevc_layers_are_ignored() {
+    const CRA: u8 = 21;
+    // Second octet : `nuh_layer_id` = 1.
+    let layer = |mut unit: Vec<u8>| {
+        unit[5] |= 8;
+        unit
+    };
+    let junk = |ty: u8| layer(vec![0, 0, 0, 1, ty << 1, 1, 0xFF, 0x5A, 0x80]);
+    let end = |ty: u8| layer(vec![0, 0, 0, 1, ty << 1, 1]);
+    let cra = |lsb| hevc(CRA, false, lsb, &[], &[]);
+    let got = walk(
+        Codec::Hevc,
+        &[
+            [hevc_sets(), junk(33), junk(34), cra(3), layer(cra(3))].concat(),
+            [hevc(1, false, 4, &[1], &[]), junk(1), end(36), end(37)].concat(),
+            [cra(5), layer(cra(5))].concat(),
+            layer(cra(6)),
+            hevc(1, false, 7, &[2], &[]),
+            vec![0, 0, 0, 1, 36 << 1, 1],
+        ],
+    );
+    let counts: Vec<_> = got[..5].iter().map(|r| r.as_ref().map(Vec::len)).collect();
+    assert_eq!(counts, [Ok(1), Ok(1), Ok(1), Ok(0), Ok(1)]);
+    // Ni POC ni séquence repartis à cause de l'autre couche.
+    assert_eq!(one(&got[2]).marking, Marking::Keep(vec![]));
+    assert_eq!([2, 4].map(|n| one(&got[n]).poc), [5, 7]);
+    assert_eq!(got[5], Err(UnjudgedWhy::Unreadable));
+}
+
+/// Une fin de séquence avant la première image ne vaut que pour elle.
+#[test]
+#[covers("HRD.DPB.01")]
+fn hevc_end_before_the_first_picture() {
+    let end = vec![0, 0, 0, 1, 36 << 1, 1];
+    let cra = |lsb| hevc(21, false, lsb, &[], &[]);
+    let got = walk(Codec::Hevc, &[[end, hevc_sets(), cra(3)].concat(), cra(5)]);
+    let irap = Marking::Irap {
+        no_output_of_prior: true,
+    };
+    let markings = got.iter().map(|r| one(r).marking.clone());
+    assert_eq!(markings.collect::<Vec<_>>(), [irap, Marking::Keep(vec![])]);
 }

@@ -49,6 +49,16 @@ struct Field {
     frame_num: u32,
 }
 
+/// Ce qu'est une tranche.
+enum Slice {
+    /// La 1re d'une image.
+    Picture(PictureRefs),
+    /// Une autre de la même image.
+    More,
+    /// D'une image codée redondante (H.264), qui n'est pas décodée (§C.2.2).
+    Redundant,
+}
+
 /// Largeur, hauteur, et ce qui fixe la taille du DPB.
 #[derive(Clone, PartialEq, Eq)]
 struct Format([u32; 6]);
@@ -70,7 +80,8 @@ impl RefsWalker {
         self.state = State::default();
     }
 
-    /// Images codées de l'entrée suivante `au` : une, ou deux pour une paire de champs. `Err` : ni elles
+    /// Images codées de l'entrée suivante `au` : une, ou deux pour une paire de champs ; aucune si elle ne
+    /// contient que des images redondantes (H.264) ou une autre couche (HEVC). `Err` : ni elles
     /// ni les suivantes ne se jugent, jusqu'à une IDR (HEVC : ou une BLA) ou un nouveau départ.
     ///
     /// # Errors
@@ -88,25 +99,38 @@ impl RefsWalker {
     fn read(&mut self, au: &[u8]) -> Result<Vec<PictureRefs>, UnjudgedWhy> {
         let codec = self.cx.codec();
         let mut out = Vec::new();
+        // Tranches qui ne sont pas à ranger, et tranches d'une image dont la 1re manque.
+        let (mut aside, mut headless) = (false, false);
         for (_, u) in units(codec, au) {
             let t = unit_type(codec, u[0]);
+            if codec == Codec::Hevc && layer(u) > 0 {
+                aside |= is_slice(codec, t);
+                continue;
+            }
             if param_kind(codec, t).is_some() {
                 self.param(t, u);
             } else if codec == Codec::H264 && t == 15 {
                 self.layer_sps |= ids(u, 4).map_or(0, |[id]| 1u32.checked_shl(id).unwrap_or(0));
             } else if codec == Codec::Hevc && matches!(t, 36 | 37) {
                 self.state.ended = true;
-            } else if is_slice(codec, t) && !continues(codec, u) {
+            } else if is_slice(codec, t) && (out.is_empty() || !continues(codec, u)) {
                 let head = &u[..u.len().min(crate::MAX_SLICE_HEADER_BYTES)];
-                let picture = match self.slice(head) {
+                let slice = match self.slice(head) {
                     // L'en-tête ne tient pas dans sa borne.
                     Err(UnjudgedWhy::Unreadable) if head.len() < u.len() => self.slice(u),
                     r => r,
                 };
-                out.extend(picture?);
+                match slice {
+                    Ok(Slice::Picture(p)) => out.push(p),
+                    Ok(Slice::Redundant) => aside = true,
+                    Ok(Slice::More) => headless = true,
+                    // Fin d'une image d'avant.
+                    Err(_) if continues(codec, u) => headless = true,
+                    Err(why) => return Err(why),
+                }
             }
         }
-        if out.is_empty() {
+        if out.is_empty() && (headless || !aside) {
             return Err(UnjudgedWhy::Unreadable);
         }
         Ok(out)
@@ -125,21 +149,23 @@ impl RefsWalker {
         self.cx.parse(u, true, &mut Fast);
     }
 
-    /// Image dont `u` est la 1re tranche ; `Ok(None)` : la tranche n'en est pas une.
-    fn slice(&mut self, u: &[u8]) -> Result<Option<PictureRefs>, UnjudgedWhy> {
+    fn slice(&mut self, u: &[u8]) -> Result<Slice, UnjudgedWhy> {
         if self.cx.codec() == Codec::H264 {
             let s = self.cx.h264_refs(u).ok_or(UnjudgedWhy::Unreadable)?;
             let h = &s.header;
-            if h.first_mb != 0 || h.colour_plane_id != 0 {
-                return Ok(None);
+            if h.redundant_pic_cnt != 0 {
+                return Ok(Slice::Redundant);
             }
-            self.h264(&s).map(Some)
+            if h.first_mb != 0 || h.colour_plane_id != 0 {
+                return Ok(Slice::More);
+            }
+            self.h264(&s).map(Slice::Picture)
         } else {
             let s = self.cx.hevc_refs(u).ok_or(UnjudgedWhy::Unreadable)?;
             if !s.header.first_slice_segment_in_pic {
-                return Ok(None);
+                return Ok(Slice::More);
             }
-            self.hevc(&s).map(Some)
+            self.hevc(&s).map(Slice::Picture)
         }
     }
 
@@ -182,7 +208,8 @@ impl RefsWalker {
         let frame_num = if h.has_mmco5 { 0 } else { h.frame_num };
         if reference {
             st.prev_ref_frame_num = frame_num;
-        } else if missing > 0 {
+        } else if missing > 0 || !st.started {
+            // Au départ aussi : la référence qui précède n'est pas connue, mais son numéro l'est.
             st.prev_ref_frame_num = h.frame_num.wrapping_sub(1) & (max - 1);
         }
         st.first_field = bottom
@@ -246,7 +273,8 @@ impl RefsWalker {
             return Err(why);
         }
         // §8.1.3 : NoRaslOutputFlag.
-        let first = !st.started || std::mem::take(&mut st.ended);
+        let ended = std::mem::take(&mut st.ended);
+        let first = ended || !st.started;
         let restarts = is_irap(t) && (first || t != 21);
         if first {
             st.hevc = ma_h265::PocState::default();
@@ -283,6 +311,11 @@ impl RefsWalker {
             ..PictureRefs::default()
         })
     }
+}
+
+/// `nuh_layer_id` de l'unité HEVC `u`.
+fn layer(u: &[u8]) -> u8 {
+    (u[0] & 1) << 5 | u.get(1).map_or(0, |b| b >> 3)
 }
 
 /// Références que garde l'image de `PicOrderCntVal` `poc` (H.265 §8.3.2).

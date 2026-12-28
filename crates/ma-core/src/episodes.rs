@@ -296,9 +296,11 @@ causes! {
     DecodingUnit => "decoding-unit",
     /// Taille exacte de l'image inconnue (préfixes de longueur du MP4), et la réponse en dépend.
     UnknownSize => "unknown-size",
-    /// VBV : l'intervalle qui suit la première image, ou le débit d'entrée de la dernière, dépend d'une
-    /// image inconnue (H.262 §C.3.1, §C.9, §C.11).
+    /// VBV, au vrai début ou à la vraie fin du flux : l'intervalle qui suit la première image, ou le débit
+    /// d'entrée de la dernière, dépend d'une image inconnue (H.262 §C.3.1, §C.9, §C.11).
     StreamEdge => "stream-edge",
+    /// De même au milieu du flux : début ou fin d'une séquence, ou reprise après une perte.
+    SequenceEdge => "sequence-edge",
     /// En-tête d'image, ou jeux de paramètres qu'il cite, absents ou illisibles.
     Unreadable => "unreadable",
     /// L'image change le sort de références d'avant le début ou d'avant une perte, qu'on ne connaît pas.
@@ -319,7 +321,7 @@ impl UnjudgedWhy {
     }
 
     /// Bord normal d'une capture : avant le premier PCR, le premier point d'accès ou la première mise en
-    /// buffer du HRD, après le dernier PCR, ou première et dernière images du VBV. Seul, il n'empêche pas
+    /// buffer du HRD, après le dernier PCR, ou première et dernière images du flux dans le VBV. Seul, il n'empêche pas
     /// « conforme » si la règle a jugé d'autres images ; il est dit quand même.
     #[must_use]
     pub const fn is_edge(self) -> bool {
