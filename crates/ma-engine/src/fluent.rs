@@ -241,6 +241,51 @@ mod tests {
         }
     }
 
+    /// Règles des buffers : de même, et chaque raison de ne pas juger.
+    #[ma_trace::covers("RPT.HINT.01", "TSTD.OVER.01")]
+    #[test]
+    fn buffer_rules_render_in_full() {
+        let text = |t: &str| ParamValue::Text(t.to_owned());
+        for lang in [Locale::Fr, Locale::En] {
+            let r = Renderer::new(lang);
+            for id in [
+                "buf-tb-overflow",
+                "buf-mb-overflow",
+                "buf-eb-overflow",
+                "buf-eb-underflow",
+                "buf-mb-underflow",
+                "buf-tb-not-empty",
+                "buf-mb-not-empty",
+                "buf-delay",
+                "buf-au-too-large",
+            ] {
+                for count in [1, 3] {
+                    let t = r.render(&msg(
+                        id,
+                        vec![
+                            ("worst", ParamValue::UInt(513)),
+                            ("frac", text("004")),
+                            ("size", ParamValue::UInt(512)),
+                            ("limit", ParamValue::UInt(10)),
+                            ("picture", ParamValue::UInt(7)),
+                            ("count", ParamValue::UInt(count)),
+                            ("duration", ParamValue::UInt(80)),
+                            ("clause", text("§2")),
+                        ],
+                    ));
+                    assert!(t != id && !t.contains(['{', '}']), "{id} : {t}");
+                    assert!(t.contains("513") && t.contains("(§2)"), "{id} : {t}");
+                    assert_eq!(t.contains("80 ms"), count > 1, "{id} : {t}");
+                }
+            }
+            let reason = |code| r.render(&msg("buf-unjudged", vec![("reason", text(code))]));
+            let other = reason("other");
+            for code in ["backlog", "clock-break", "no-schedule", "damaged"] {
+                assert_ne!(reason(code), other, "{code}");
+            }
+        }
+    }
+
     /// Messages DASH avec tous leurs paramètres : `what` (`dash-adaptationset-mixed`) vaut
     /// `what`, les autres le texte `"x"`.
     fn dash_msg(id: &str, what: &str) -> MsgRef {

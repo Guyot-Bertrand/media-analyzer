@@ -256,6 +256,10 @@ pub enum UnjudgedWhy {
     LowDelay,
     /// Mode « trick » : une image peut arriver après son DTS.
     TrickMode,
+    /// Trop de données en attente dans un modèle de buffer : il est reparti vide.
+    Backlog,
+    /// Instant d'entrée dans le buffer (HRD ou `vbv_delay`) inconnu.
+    NoSchedule,
 }
 
 impl UnjudgedWhy {
@@ -281,6 +285,8 @@ impl UnjudgedWhy {
             UnjudgedWhy::UnknownRate => "unknown-rate",
             UnjudgedWhy::LowDelay => "low-delay",
             UnjudgedWhy::TrickMode => "trick-mode",
+            UnjudgedWhy::Backlog => "backlog",
+            UnjudgedWhy::NoSchedule => "no-schedule",
         }
     }
 

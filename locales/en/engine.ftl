@@ -1429,3 +1429,56 @@ buf-late = Picture received too late: the last byte of picture { $picture } (dec
    *[other] {" "}({ $count } pictures in { $duration } ms)
 }. The decoder buffer (EB) does not hold the whole picture in time: it may be skipped or frozen ({ $clause }).
 buf-late-hint = The multiplexer delay may be too short, or the transport bitrate too low during a video bitrate peak. Increasing either, or reducing the peaks at encoding, might be enough.
+buf-tb-overflow = Transport buffer (TB) overflow: { $worst } bytes for { $size }, at picture { $picture } (decoding order, from 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. The receiver may lose video packets ({ $clause }).
+buf-tb-overflow-hint = The video packets may be sent in bursts. The multiplexer could spread them more evenly.
+buf-mb-overflow = Multiplexing buffer (MB) overflow: { $worst } bytes for { $size }, at picture { $picture } (decoding order, from 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. The receiver may lose video data ({ $clause }).
+buf-mb-overflow-hint = The video may arrive too early: when the next buffer (EB) is full, data pile up here. Reducing the multiplexer delay or smoothing the output might be enough.
+buf-eb-overflow = Video buffer (EB) overflow: { $worst } bytes for { $size }, before picture { $picture } (decoding order, from 0) is decoded{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. The decoder may lose data ({ $clause }).
+buf-eb-overflow-hint = The delays declared in the video (HRD or vbv_delay) may not match the DTS, or the encoder might exceed the buffer size it declares.
+buf-eb-underflow = Picture incomplete when decoded: the last byte of picture { $picture } (decoding order, from 0) is received in time, but enters the video buffer (EB) { $worst }.{ $frac } ms after the decoding time{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. The picture may be skipped or frozen ({ $clause }).
+buf-eb-underflow-hint = The picture may arrive just too late, still held in the previous buffers. A slightly longer multiplexer delay, or lower bitrate peaks at encoding, might be enough.
+buf-mb-underflow = Data missing from the multiplexing buffer (MB): a byte of picture { $picture } (decoding order, from 0) arrives there { $worst }.{ $frac } ms after the time at which the stream declares that it leaves{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. A decoder that follows the declared delays may run out of data ({ $clause }).
+buf-mb-underflow-hint = The multiplexer may not send the video according to the delays it declares (HRD or vbv_delay). If it does not follow them, it should probably announce the leak method in the descriptor.
+buf-tb-not-empty = Transport buffer (TB) never empty for { $worst }.{ $frac } ms, up to picture { $picture } (decoding order, from 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. It shall empty at least once every second ({ $clause }).
+buf-tb-not-empty-hint = The video bitrate in the transport may exceed for a long time what its level allows. Lowering it, or declaring a higher level, might be enough.
+buf-mb-not-empty = Multiplexing buffer (MB) never empty for { $worst }.{ $frac } ms, up to picture { $picture } (decoding order, from 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. It shall empty at least once every second ({ $clause }).
+buf-mb-not-empty-hint = The video may arrive too early, and the next buffer (EB) stays full. Reducing the multiplexer delay might be enough.
+buf-delay = Too long in the buffers: the first byte of picture { $picture } (decoding order, from 0) arrives { $worst }.{ $frac } ms before its decoding, for { $limit } s at most{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. A receiver may run out of memory ({ $clause }).
+buf-delay-hint = The multiplexer delay may be too long, or the video bitrate very low for the buffer size used. Reducing this delay might be enough.
+buf-au-too-large = Picture larger than the video buffer (EB): { $worst } bytes for { $size }, at picture { $picture } (decoding order, from 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. It cannot fit there whole when decoded ({ $clause }).
+buf-au-too-large-hint = The encoder may not limit the size of pictures, or the declared buffer size or level might be too small for this stream.
+buf-unjudged = Buffers not judged from this picture on: { $reason ->
+    [backlog] too much data waiting in the simulation, restarted from an empty buffer
+    [clock-break] the program clock goes back or jumps, the simulation restarted from an empty buffer
+    [no-schedule] the stream announces delays (HRD or vbv_delay), but they are missing or unreadable
+    [damaged] data of the picture are missing
+   *[other] unknown reason
+}.
+buf-unjudged-hint = The rest of the stream may be judged normally. If the cause repeats, checking the timestamps and the packet losses first might help.

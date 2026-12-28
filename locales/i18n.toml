@@ -624,6 +624,10 @@ file = "app/src/components/AppShell/AppShell.tsx"
 suffix = "-hint"
 file = "crates/ma-timing/src/messages.rs"
 
+[[dynamic_suffixes]]
+suffix = "-hint"
+file = "crates/ma-buffer/src/messages.rs"
+
 [[dynamic_prefixes]]
 prefix = "open-url-err-"
 file = "app/src/components/OpenUrlDialog/OpenUrlDialog.tsx"

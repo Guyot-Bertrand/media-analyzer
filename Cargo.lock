@@ -2472,6 +2472,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ma-buffer"
+version = "0.9.1"
+dependencies = [
+ "ma-core",
+ "ma-testkit",
+ "ma-trace",
+]
+
+[[package]]
 name = "ma-conform"
 version = "0.9.1"
 dependencies = [

@@ -1445,3 +1445,56 @@ buf-late = Image arrivée trop tard : le dernier octet de l'image { $picture } 
    *[other] {" "}({ $count } images en { $duration } ms)
 }. Le buffer du décodeur (EB) n'a pas l'image entière à temps : elle peut être sautée ou figée ({ $clause }).
 buf-late-hint = Le délai du multiplexeur est peut-être trop court, ou le débit du transport insuffisant pendant une pointe de débit de la vidéo. Augmenter l'un ou l'autre, ou réduire les pointes à l'encodage, pourrait suffire.
+buf-tb-overflow = Débordement du buffer de transport (TB) : { $worst } octets pour { $size }, à l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Le récepteur peut perdre des paquets de la vidéo ({ $clause }).
+buf-tb-overflow-hint = Les paquets de la vidéo sont peut-être envoyés en rafales. Le multiplexeur pourrait les répartir plus régulièrement.
+buf-mb-overflow = Débordement du buffer de multiplexage (MB) : { $worst } octets pour { $size }, à l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Le récepteur peut perdre des données de la vidéo ({ $clause }).
+buf-mb-overflow-hint = La vidéo arrive peut-être trop en avance : quand le buffer suivant (EB) est plein, les données s'accumulent ici. Réduire le délai du multiplexeur ou lisser l'envoi pourrait suffire.
+buf-eb-overflow = Débordement du buffer de la vidéo (EB) : { $worst } octets pour { $size }, avant le décodage de l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Le décodeur peut perdre des données ({ $clause }).
+buf-eb-overflow-hint = Les délais déclarés dans la vidéo (HRD ou vbv_delay) ne correspondent peut-être pas aux DTS, ou l'encodeur pourrait dépasser la taille de buffer qu'il déclare.
+buf-eb-underflow = Image incomplète à son décodage : le dernier octet de l'image { $picture } (ordre de décodage, à partir de 0) est reçu à temps, mais entre dans le buffer de la vidéo (EB) { $worst },{ $frac } ms après l'instant de décodage{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. L'image peut être sautée ou figée ({ $clause }).
+buf-eb-underflow-hint = L'image arrive peut-être trop juste, encore retenue dans les buffers précédents. Augmenter un peu le délai du multiplexeur, ou réduire les pointes de débit à l'encodage, pourrait suffire.
+buf-mb-underflow = Données absentes du buffer de multiplexage (MB) : un octet de l'image { $picture } (ordre de décodage, à partir de 0) y arrive { $worst },{ $frac } ms après l'instant où le flux déclare qu'il en sort{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Un décodeur qui suit les délais déclarés peut manquer de données ({ $clause }).
+buf-mb-underflow-hint = Le multiplexeur n'envoie peut-être pas la vidéo selon les délais qu'elle déclare (HRD ou vbv_delay). S'il ne les suit pas, il devrait sans doute annoncer la méthode par fuite dans le descripteur.
+buf-tb-not-empty = Buffer de transport (TB) jamais vide pendant { $worst },{ $frac } ms, jusqu'à l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Il doit se vider au moins une fois par seconde ({ $clause }).
+buf-tb-not-empty-hint = Le débit de la vidéo dans le transport dépasse peut-être longtemps celui que permet son niveau. Baisser ce débit, ou déclarer un niveau plus élevé, pourrait suffire.
+buf-mb-not-empty = Buffer de multiplexage (MB) jamais vide pendant { $worst },{ $frac } ms, jusqu'à l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Il doit se vider au moins une fois par seconde ({ $clause }).
+buf-mb-not-empty-hint = La vidéo arrive peut-être trop en avance, et le buffer suivant (EB) reste plein. Réduire le délai du multiplexeur pourrait suffire.
+buf-delay = Séjour trop long dans les buffers : le premier octet de l'image { $picture } (ordre de décodage, à partir de 0) arrive { $worst },{ $frac } ms avant son décodage, pour { $limit } s au plus{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Un récepteur peut manquer de mémoire ({ $clause }).
+buf-delay-hint = Le délai du multiplexeur est peut-être trop long, ou le débit de la vidéo très bas pour la taille de buffer utilisée. Réduire ce délai pourrait suffire.
+buf-au-too-large = Image plus grosse que le buffer de la vidéo (EB) : { $worst } octets pour { $size }, à l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Elle ne peut pas y tenir entière à son décodage ({ $clause }).
+buf-au-too-large-hint = L'encodeur ne limite peut-être pas la taille des images, ou la taille de buffer ou le niveau déclarés pourraient être trop petits pour ce flux.
+buf-unjudged = Buffers non jugés à partir de cette image : { $reason ->
+    [backlog] trop de données en attente dans la simulation, repartie d'un buffer vide
+    [clock-break] l'horloge du programme recule ou saute, la simulation est repartie d'un buffer vide
+    [no-schedule] le flux annonce des délais (HRD ou vbv_delay), mais ils manquent ou sont illisibles
+    [damaged] des données de l'image manquent
+   *[other] raison inconnue
+}.
+buf-unjudged-hint = Le reste du flux est peut-être jugé normalement. Si la cause se répète, vérifier d'abord les horodatages et les pertes de paquets pourrait aider.
