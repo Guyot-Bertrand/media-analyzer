@@ -1471,7 +1471,7 @@ buf-eb-underflow = Image incomplète à son décodage : le dernier octet de l'i
     [1] {""}
    *[other] {" "}({ $count } images en { $duration } ms)
 }. L'image peut être sautée ou figée ({ $clause }).
-buf-eb-underflow-hint = L'image arrive peut-être trop juste, encore retenue dans les buffers précédents : augmenter un peu le délai du multiplexeur, ou réduire les pointes de débit à l'encodage, pourrait suffire. Si le flux déclare ses délais (HRD ou vbv_delay), ils finissent peut-être après le DTS : c'est alors l'encodeur qu'il faudrait corriger.
+buf-eb-underflow-hint = L'image arrive peut-être trop juste, encore retenue dans les buffers précédents : augmenter un peu le délai du multiplexeur, ou réduire les pointes de débit à l'encodage, pourrait suffire. Si le flux déclare ses délais (HRD ou vbv_delay), ils finissent peut-être après le DTS : c'est alors l'encodeur qu'il faudrait corriger.
 buf-mb-underflow = Données absentes du buffer de multiplexage (MB) : un octet de l'image { $picture } (ordre de décodage, à partir de 0) y arrive { $worst },{ $frac } ms après l'instant où le flux déclare qu'il en sort{ $count ->
     [1] {""}
    *[other] {" "}({ $count } images en { $duration } ms)
