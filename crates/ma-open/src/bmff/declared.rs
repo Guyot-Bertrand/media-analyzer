@@ -93,7 +93,7 @@ use ma_bmff::{
     SampleTables, SubFamily, Track, Traf, VisualInfo,
 };
 use ma_core::{Codec, MsgDef, Param, ParamKind, PictureType, Severity};
-use ma_es::{RapClass, StreamDecl, param_diff, param_set_ids, stream_decl};
+use ma_es::{RapClass, StreamDecl, param_diff, param_set_ids, sequence_units, stream_decl};
 
 use super::index::BmffSample;
 use crate::messages::{
@@ -466,25 +466,6 @@ fn diffs(codec: Codec, declared: &[u8], measured: &[u8]) -> Vec<Diff> {
             _ => (field, hex(declared), hex(measured)),
         })
         .collect()
-}
-
-/// Unités d'un bloc de séquence MPEG-2 (codes de début internes compris).
-fn mpeg2_units(block: &[u8]) -> Vec<&[u8]> {
-    let mut out = Vec::new();
-    let mut start = 0;
-    let mut k = 0;
-    while k + 3 <= block.len() {
-        if block[k..k + 3] == [0, 0, 1] {
-            out.push(&block[start..k]);
-            k += 3;
-            start = k;
-        } else {
-            k += 1;
-        }
-    }
-    out.push(&block[start..]);
-    out.retain(|u| !u.is_empty());
-    out
 }
 
 /// Constat de `field` dans `out` si `declared` et `measured` diffèrent.
@@ -1322,7 +1303,7 @@ impl DeclaredChecker {
                     }
                 }
                 (Codec::Mpeg2, ParamKind::Mpeg2Sequence) => {
-                    if let Some(r) = stream_decl(d.codec, &mpeg2_units(p.bytes)) {
+                    if let Some(r) = stream_decl(d.codec, &sequence_units(p.bytes)) {
                         vals = d.reference(&r);
                         vals.extend(frame_rate_val(d, cadence));
                     }

@@ -3,7 +3,7 @@
 //! MPEG-2 brut.
 
 use ma_core::{Codec, Ratio};
-use ma_es::{ColourDesc, param_diff, stream_decl, units};
+use ma_es::{ColourDesc, param_diff, stream_decl, timing_decl, units};
 use ma_testkit::bmff::find_boxes;
 use ma_testkit::{corpus_file, manifest};
 
@@ -193,4 +193,30 @@ fn param_set_ids_of_configs() {
         param_set_ids(Codec::Mpeg2, &us),
         [Some((ParamKind::Mpeg2Sequence, 0))]
     );
+}
+
+/// Cadence retenue seulement si le flux la dit fixe.
+#[test]
+fn timing_decl_keeps_fixed_rates_only() {
+    let h264 = timing_decl(Codec::H264, None, &mp4_decl_sps()).unwrap();
+    assert_eq!((h264.frame_rate, h264.low_delay), (rate(25, 1), false));
+
+    // x265 sans HRD : une horloge, mais aucune durée fixe d'image.
+    let bytes = read("mp4_hevc");
+    let sets = hvcc_units(config(&bytes, *b"hvc1", *b"hvcC"));
+    let of = |kind| sets.iter().find(|u| (u[0] >> 1) & 0x3F == kind).copied();
+    let hevc = timing_decl(Codec::Hevc, of(32), of(33).unwrap()).unwrap();
+    assert_eq!((hevc.frame_rate, hevc.low_delay), (None, false));
+
+    let bytes = read("es_mpeg2");
+    let next = |from: usize, code: u8| {
+        let at = bytes[from..].windows(4).position(|w| w == [0, 0, 1, code]);
+        from + at.unwrap()
+    };
+    let start = next(0, 0xB3);
+    let sequence = &bytes[start + 3..next(start, 0xB8)];
+    let mpeg2 = timing_decl(Codec::Mpeg2, None, sequence).unwrap();
+    let fps = manifest("es_mpeg2").fps;
+    assert_eq!((mpeg2.frame_rate, mpeg2.low_delay), (rate(fps, 1), false));
+    assert_eq!(timing_decl(Codec::H264, None, &[0x67]), None);
 }

@@ -163,6 +163,92 @@ fn mpeg2(units: &[&[u8]]) -> Option<StreamDecl> {
     })
 }
 
+/// Unités d'un bloc de séquence MPEG-2 (codes de début internes compris).
+#[must_use]
+pub fn sequence_units(block: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut k = 0;
+    while k + 3 <= block.len() {
+        if block[k..k + 3] == [0, 0, 1] {
+            out.push(&block[start..k]);
+            k += 3;
+            start = k;
+        } else {
+            k += 1;
+        }
+    }
+    out.push(&block[start..]);
+    out.retain(|u| !u.is_empty());
+    out
+}
+
+/// Ce qu'un jeu de paramètres dit du temps, pour l'analyse de timing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimingDecl {
+    /// Images affichées par seconde, seulement si le flux les dit fixes : H.264,
+    /// `fixed_frame_rate_flag` = 1 ; HEVC, durée fixe donnée par le HRD ; MPEG-2, toujours.
+    pub frame_rate: Option<Ratio>,
+    /// Faible délai : `low_delay_hrd_flag` (H.264, HEVC), `low_delay` (MPEG-2). Une image peut alors
+    /// arriver après son instant de décodage.
+    pub low_delay: bool,
+}
+
+/// Lit `set` : SPS (H.264, HEVC ; `vps` : celui qu'il cite), ou séquence MPEG-2 et ses extensions,
+/// tels que les rend [`crate::ParamSetEvent`]. `None` s'il est illisible.
+#[must_use]
+pub fn timing_decl(codec: Codec, vps: Option<&[u8]>, set: &[u8]) -> Option<TimingDecl> {
+    match codec {
+        Codec::H264 => {
+            let mut cx = ma_h264::Context::new();
+            let ma_h264::Unit::Sps { id } = cx.parse(&rbsp(set).data, true, &mut Fast).unit else {
+                return None;
+            };
+            let sps = cx.sps(id).filter(|s| s.core_ok)?;
+            let f = ma_h264::facts(sps, None);
+            Some(TimingDecl {
+                frame_rate: f.seq.frame_rate.filter(|_| f.fixed_rate == Some(true)),
+                low_delay: sps.vui.as_ref().and_then(|v| v.low_delay_hrd) == Some(true),
+            })
+        }
+        Codec::Hevc => {
+            let mut cx = ma_h265::Context::new();
+            if let Some(vps) = vps {
+                cx.parse(&rbsp(vps).data, true, &mut Fast);
+            }
+            let ma_h265::Unit::Sps { id } = cx.parse(&rbsp(set).data, true, &mut Fast).unit else {
+                return None;
+            };
+            let sps = cx.sps(id).filter(|s| s.core_ok)?;
+            let vps = cx.vps(sps.vps_id);
+            let vui = sps.vui.as_ref();
+            let hrds = [
+                vui.and_then(|v| v.hrd.as_ref()),
+                vps.and_then(|v| v.hrd.as_ref()),
+            ];
+            // Le HRD de l'horloge qui donne la cadence : celle du VUI, sinon celle du VPS.
+            let clock = usize::from(vui.is_none_or(|v| v.timing.is_none()));
+            let fixed = hrds[clock].is_some_and(|h| h.complete && h.picture_ticks.is_some());
+            let f = ma_h265::facts(sps, vps, None);
+            Some(TimingDecl {
+                frame_rate: f.seq.frame_rate.filter(|_| fixed),
+                low_delay: hrds.into_iter().flatten().any(|h| h.low_delay),
+            })
+        }
+        Codec::Mpeg2 => {
+            let mut cx = ma_mpeg2v::Context::new();
+            for u in sequence_units(set) {
+                cx.parse(u, true, &mut Fast);
+            }
+            let s = cx.sequence()?;
+            Some(TimingDecl {
+                frame_rate: ma_mpeg2v::facts(s).seq.frame_rate,
+                low_delay: s.low_delay == Some(true),
+            })
+        }
+    }
+}
+
 /// Genre et identifiant de chaque jeu de paramètres de `units`, lus dans l'ordre avec un même
 /// contexte (un VPS ou un SPS lu sert aux suivants : configuration `avcC`/`hvcC`) ; `None` pour
 /// une unité qui n'est pas un jeu, ou dont l'identifiant est illisible. MPEG-2 : un

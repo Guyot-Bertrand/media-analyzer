@@ -171,6 +171,7 @@ pub(crate) fn hrd<R: Recorder>(
             } else {
                 s.at(&[i]).flag("low_delay_hrd_flag")?
             };
+            h.low_delay = low_delay;
             let cpb = if low_delay {
                 0
             } else {
