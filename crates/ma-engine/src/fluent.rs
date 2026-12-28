@@ -349,9 +349,86 @@ mod tests {
             }
             let reason = |code| r.render(&msg("buf-unjudged", vec![("reason", text(code))]));
             let other = reason("other");
-            for code in ["backlog", "clock-break", "no-schedule", "damaged"] {
+            for code in [
+                "backlog",
+                "clock-break",
+                "no-schedule",
+                "damaged",
+                "before-buffering",
+                "hrd-delay",
+                "decoding-unit",
+                "unknown-duration",
+                "loss",
+            ] {
                 assert_ne!(reason(code), other, "{code}");
             }
+        }
+    }
+
+    #[test]
+    fn hrd_rules_render_in_full() {
+        let text = |t: &str| ParamValue::Text(t.to_owned());
+        for lang in [Locale::Fr, Locale::En] {
+            let r = Renderer::new(lang);
+            for id in [
+                "buf-cpb-overflow",
+                "buf-cpb-underflow",
+                "buf-cpb-initial-delay",
+                "buf-cpb-initial-range",
+                "tim-hrd-dts",
+                "tim-hrd-pts",
+                "tim-hrd-output",
+                "buf-estimated-underflow",
+            ] {
+                let mut seen = std::collections::BTreeSet::new();
+                for (hrd, side, kind, source) in [
+                    ("nal", "early", "zero", "declared"),
+                    ("vcl", "late", "long", "level"),
+                    ("vcl", "short", "long", "level"),
+                ] {
+                    let t = r.render(&msg(
+                        id,
+                        vec![
+                            ("hrd", text(hrd)),
+                            ("index", ParamValue::UInt(2)),
+                            ("side", text(side)),
+                            ("kind", text(kind)),
+                            ("source", text(source)),
+                            ("worst", ParamValue::UInt(513)),
+                            ("frac", text("004")),
+                            ("size", ParamValue::UInt(512)),
+                            ("rate", ParamValue::UInt(9_000)),
+                            ("max", ParamValue::UInt(100)),
+                            ("max_frac", text("011")),
+                            ("found", ParamValue::UInt(3)),
+                            ("found_frac", text("040001")),
+                            ("expected", ParamValue::UInt(2)),
+                            ("expected_frac", text("000001")),
+                            ("picture", ParamValue::UInt(7)),
+                            ("count", ParamValue::UInt(3)),
+                            ("duration", ParamValue::UInt(80)),
+                            ("clause", text("§2")),
+                        ],
+                    ));
+                    assert!(t != id && !t.contains(['{', '}']), "{id} : {t}");
+                    assert!(t.contains("80 ms") && t.contains(" 7"), "{id} : {t}");
+                    assert_eq!(
+                        t.contains("513"),
+                        !t.contains("interdit") && !t.contains("forbidden"),
+                        "{id} : {t}"
+                    );
+                    assert_eq!(
+                        t.contains("(§2)"),
+                        id != "buf-estimated-underflow",
+                        "{id} : {t}"
+                    );
+                    seen.insert(t);
+                }
+                // Chaque variante a son texte.
+                assert!(seen.len() > 1, "{id}");
+            }
+            let missing = |what| r.render(&msg("buf-no-hrd", vec![("missing", text(what))]));
+            assert_ne!(missing("hrd"), missing("sei"));
         }
     }
 

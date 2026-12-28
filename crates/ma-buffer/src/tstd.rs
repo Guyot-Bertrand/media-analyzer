@@ -22,7 +22,7 @@ use crate::state::{
     Batch, Behind, Count, Entering, FAR, Interval, Piece, Recent, Span, State, VERSION, Waiting,
 };
 use crate::steps::{Steps, busy, catch_up, div};
-use crate::wire::{Wire, checksum};
+use crate::wire::{Wire, open, seal};
 use crate::{Transfer, TstdParams};
 
 /// Images, suites d'octets ou intervalles en attente au plus : au-delà, la simulation repart vide
@@ -47,6 +47,10 @@ pub enum Buf {
     Tb,
     Mb,
     Eb,
+    /// CPB d'un test du HRD ([`crate::Cpb`]).
+    Cpb,
+    /// CPB estimé ([`crate::EstimatedCpb`]).
+    Estimated,
 }
 
 /// Paquet de la vidéo.
@@ -90,9 +94,10 @@ pub trait Sink {
     /// Octets dans un buffer. TB : au premier octet d'un paquet, avant et avec lui, puis au dernier.
     /// MB : de même à l'entrée d'un paquet, avant lui, et à son dernier octet. EB : à chaque retrait,
     /// avant et après. Entre deux points, TB et MB ne montent que pendant un paquet, EB qu'entre deux
-    /// retraits.
+    /// retraits. CPB et CPB estimé : comme EB, en octets arrondis vers le haut ; le CPB compte ses
+    /// instants depuis l'entrée du premier bit de l'image qui l'initialise.
     fn level(&mut self, buf: Buf, t: i64, bytes: u64);
-    /// Faute d'une règle de [`crate::messages::RULES`] ; `value` : voir la règle.
+    /// Faute d'une règle de [`crate::messages`] ; `value` : voir la règle.
     fn fault(&mut self, rule: &'static EpisodeRule, decode_idx: u32, t: i64, value: i64);
     /// Rien n'est jugé pour un temps à partir de cette image. `ClockBreak` et `Backlog` à chaque nouveau
     /// départ, `Damaged` à chaque image, `NoSchedule` à chaque suite d'octets sans intervalle : à
@@ -881,25 +886,16 @@ impl Tstd {
     /// État complet, pour reprendre plus tard au même point.
     #[must_use]
     pub fn save(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        VERSION.put(&mut out);
-        self.p.put(&mut out);
-        self.s.put(&mut out);
-        checksum(&out).put(&mut out);
-        out
+        seal(VERSION, |out| {
+            self.p.put(out);
+            self.s.put(out);
+        })
     }
 
     /// `None` : octets abîmés, ou écrits par une autre version.
     #[must_use]
     pub fn restore(b: &[u8]) -> Option<Tstd> {
-        let (body, sum) = b.split_last_chunk::<8>()?;
-        if checksum(body) != u64::from_le_bytes(*sum) {
-            return None;
-        }
-        let mut from = body;
-        if u32::get(&mut from)? != VERSION {
-            return None;
-        }
+        let mut from = open(VERSION, b)?;
         let p = TstdParams::get(&mut from)?;
         let s = State::get(&mut from)?;
         from.is_empty().then(|| Tstd {

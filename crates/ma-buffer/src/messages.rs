@@ -1,5 +1,5 @@
-//! Règles des buffers et leurs messages (identifiants Fluent, jamais de phrase), famille
-//! [`Family::Video`], sous-famille « buffer ».
+//! Règles des buffers et du HRD, et leurs messages (identifiants Fluent, jamais de phrase), famille
+//! [`Family::Video`], sous-famille « buffer », ou « timing » pour les instants du HRD (`tim-hrd-*`).
 //!
 //! Paramètres communs : `worst`, la pire valeur, en octets pour un débordement ou une image trop
 //! grosse, sinon en millisecondes entières, avec ses microsecondes restantes dans `frac` (texte de
@@ -12,9 +12,10 @@ use ma_core::{
     TICKS_PER_SECOND, UnjudgedWhy, Worst,
 };
 
-use crate::TstdParams;
+use crate::{Assumptions, CpbParams, TstdParams};
 
 const TICKS_PER_US: u64 = TICKS_PER_SECOND.unsigned_abs() / 1_000_000;
+const TICKS_PER_90K: u64 = TICKS_PER_SECOND.unsigned_abs() / 90_000;
 
 const MANAGEMENT: Clause = Clause::PerCodec {
     mpeg2: "H.222.0 §2.4.2.7",
@@ -22,15 +23,25 @@ const MANAGEMENT: Clause = Clause::PerCodec {
     hevc: "H.222.0 §2.17.2",
 };
 
+const HRD_TESTS: Clause = Clause::PerCodec {
+    mpeg2: "",
+    h264: "H.264 §C.3",
+    hevc: "H.265 §C.4",
+};
+
 macro_rules! rule {
     ($(#[$doc:meta])* $name:ident, $id:literal, $params:expr, $severity:ident, $clause:expr,
      $worst:ident) => {
+        rule!($(#[$doc])* $name, $id, "buffer", $params, $severity, $clause, $worst);
+    };
+    ($(#[$doc:meta])* $name:ident, $id:literal, $sub:literal, $params:expr, $severity:ident,
+     $clause:expr, $worst:ident) => {
         $(#[$doc])*
         pub static $name: EpisodeRule = EpisodeRule {
             def: MsgDef { id: $id, params: &$params },
             hint: concat!($id, "-hint"),
             severity: Severity::$severity,
-            sub: "buffer",
+            sub: $sub,
             clause: $clause,
             worst: Worst::$worst,
         };
@@ -103,6 +114,76 @@ rule!(
     UNJUDGED, "buf-unjudged", ["reason"], Info, Clause::None, First
 );
 
+rule!(
+    /// Valeur : bits dans le CPB juste avant un retrait, arrondis vers le haut. Image : celle qui en sort.
+    CPB_OVERFLOW, "buf-cpb-overflow",
+    ["hrd", "index", "worst", "size", "picture", "count", "duration", "clause"],
+    Error, HRD_TESTS, Highest
+);
+rule!(
+    /// Hors faible délai : le dernier bit de l'image entre dans le CPB après son retrait nominal. Valeur :
+    /// ce retard, en ticks.
+    CPB_UNDERFLOW, "buf-cpb-underflow",
+    ["hrd", "index", "worst", "frac", "picture", "count", "duration", "clause"],
+    Error, HRD_TESTS, Highest
+);
+rule!(
+    /// `initial_cpb_removal_delay` hors de C-15 et C-16 (H.265 : C-18 et C-19). Valeur, en périodes de
+    /// 90 kHz : de combien il dépasse (positive), ou manque à débit constant (négative).
+    CPB_INITIAL_DELAY, "buf-cpb-initial-delay",
+    ["hrd", "index", "side", "worst", "frac", "picture", "count", "duration", "clause"],
+    Error, HRD_TESTS, Farthest
+);
+rule!(
+    /// `initial_cpb_removal_delay` nul, ou plus long que la durée du CPB au débit déclaré. Valeur : ce
+    /// délai, en périodes de 90 kHz.
+    CPB_INITIAL_RANGE, "buf-cpb-initial-range",
+    ["hrd", "index", "kind", "worst", "frac", "max", "max_frac", "picture", "count", "duration", "clause"],
+    Error, Clause::PerCodec { mpeg2: "", h264: "H.264 §D.2.2", hevc: "H.265 §D.3.2" }, Highest
+);
+rule!(
+    /// Le DTS ne désigne pas le retrait nominal du CPB. Valeur : écart, en ticks ; positive s'il est trop
+    /// tardif.
+    HRD_DTS, "tim-hrd-dts", "timing",
+    ["found", "found_frac", "expected", "expected_frac", "worst", "frac", "side", "picture", "count",
+     "duration", "clause"],
+    Error, Clause::Any("H.222.0 §2.4.3.7"), Farthest
+);
+rule!(
+    /// Le PTS ne désigne pas la sortie nominale du DPB. Valeur : comme [`HRD_DTS`].
+    HRD_PTS, "tim-hrd-pts", "timing",
+    ["found", "found_frac", "expected", "expected_frac", "worst", "frac", "side", "picture", "count",
+     "duration", "clause"],
+    Error, Clause::Any("H.222.0 §2.4.3.7"), Farthest
+);
+rule!(
+    /// Cadence fixe déclarée : l'image sort trop tôt ou trop tard après la précédente. Valeur : écart, en
+    /// ticks ; positive si elle sort trop tard.
+    HRD_OUTPUT, "tim-hrd-output", "timing",
+    ["side", "worst", "frac", "picture", "count", "duration", "clause"],
+    Error, Clause::PerCodec { mpeg2: "", h264: "H.264 §E.2.1", hevc: "H.265 §E.3.2" }, Farthest
+);
+rule!(
+    /// CPB estimé vide avant la fin de l'image : une information, car rien n'est déclaré. Valeur : retard
+    /// du dernier bit, en ticks.
+    ESTIMATED_UNDERFLOW, "buf-estimated-underflow",
+    ["source", "rate", "size", "worst", "frac", "picture", "count", "duration"],
+    Info, Clause::None, Highest
+);
+rule!(
+    /// Le CPB n'est pas simulé, faute de HRD ou de ses SEI : il n'y a rien à comparer. Message :
+    /// [`no_hrd`].
+    NO_HRD, "buf-no-hrd", ["missing"], Info, Clause::None, First
+);
+
+/// Règles levées par [`crate::Cpb`].
+pub static CPB_RULES: [&EpisodeRule; 4] = [
+    &CPB_OVERFLOW,
+    &CPB_UNDERFLOW,
+    &CPB_INITIAL_DELAY,
+    &CPB_INITIAL_RANGE,
+];
+
 /// Règles levées par [`crate::Tstd`].
 pub static RULES: [&EpisodeRule; 9] = [
     &TB_OVERFLOW,
@@ -116,36 +197,141 @@ pub static RULES: [&EpisodeRule; 9] = [
     &AU_TOO_LARGE,
 ];
 
-/// Message d'un épisode d'une règle de [`RULES`], placé sur sa première image. `p` : paramètres du
-/// modèle ; `codec` : celui de la vidéo, pour la clause.
-#[must_use]
-pub fn message(e: &Episode, p: &TstdParams, codec: Codec) -> Message {
+/// Millisecondes entières, et microsecondes restantes en trois chiffres. Arrondi vers le haut : un
+/// dépassement ne s'affiche jamais égal à sa limite.
+fn millis(ticks: u64) -> (u64, String) {
+    let us = ticks.div_ceil(TICKS_PER_US);
+    (us / 1000, format!("{:03}", us % 1000))
+}
+
+/// Message de l'épisode `e`, placé sur sa première image. `own` : paramètres propres au modèle.
+fn build(e: &Episode, codec: Codec, own: impl Fn(&str) -> Option<Param>) -> Message {
     let rule = e.rule;
-    let worst = e.worst.unsigned_abs();
-    // Arrondi vers le haut : un dépassement ne s'affiche jamais égal à sa limite.
-    let us = worst.div_ceil(TICKS_PER_US);
-    let size = match rule.def.id {
-        "buf-tb-overflow" => p.tb_bytes.into(),
-        "buf-mb-overflow" => p.mb_bytes,
-        _ => p.eb_bytes,
-    };
-    let in_bytes = rule.def.params.contains(&"size");
+    let late = millis(e.worst.unsigned_abs());
     let duration = e.end.0.saturating_sub(e.start.0).max(0).unsigned_abs();
     let m = Message::new(&rule.def, rule.severity, Family::Video, rule.sub).frame(e.first_idx);
     rule.def.params.iter().fold(m, |m, &name| {
-        let value = match name {
-            "worst" => Param::UInt(if in_bytes { worst } else { us / 1000 }),
-            "frac" => Param::Text(format!("{:03}", us % 1000)),
-            "size" => Param::UInt(size),
-            "limit" => Param::UInt(p.max_delay.unsigned_abs() / TICKS_PER_SECOND.unsigned_abs()),
+        let value = own(name).unwrap_or_else(|| match name {
+            "worst" => Param::UInt(late.0),
+            "frac" => Param::Text(late.1.clone()),
+            "side" => Param::Text(if e.worst < 0 { "early" } else { "late" }.to_owned()),
             "picture" => Param::UInt(e.worst_idx.into()),
             "count" => Param::UInt(e.count),
             "duration" => Param::UInt(duration / (TICKS_PER_US * 1000)),
             "clause" => Param::Text(rule.clause.of(codec).to_owned()),
             _ => unreachable!("paramètre {name} d'une règle de ce module"),
-        };
+        });
         m.param(name, value)
     })
+}
+
+/// Message d'un épisode d'une règle de [`RULES`]. `p` : paramètres du modèle ; `codec` : celui de la
+/// vidéo, pour la clause.
+#[must_use]
+pub fn message(e: &Episode, p: &TstdParams, codec: Codec) -> Message {
+    let size = match e.rule.def.id {
+        "buf-tb-overflow" => p.tb_bytes.into(),
+        "buf-mb-overflow" => p.mb_bytes,
+        _ => p.eb_bytes,
+    };
+    let in_bytes = e.rule.def.params.contains(&"size");
+    build(e, codec, |name| match name {
+        "worst" if in_bytes => Some(Param::UInt(e.worst.unsigned_abs())),
+        "size" => Some(Param::UInt(size)),
+        "limit" => Some(Param::UInt(
+            p.max_delay.unsigned_abs() / TICKS_PER_SECOND.unsigned_abs(),
+        )),
+        _ => None,
+    })
+}
+
+/// Message d'un épisode d'une règle de [`CPB_RULES`], pour le test de paramètres `p`. Débordement :
+/// `worst` et `size` en bits.
+#[must_use]
+pub fn cpb_message(e: &Episode, p: &CpbParams, codec: Codec) -> Message {
+    let id = e.rule.def.id;
+    let in_90k = id.starts_with("buf-cpb-initial");
+    let own = if in_90k {
+        millis(e.worst.unsigned_abs().saturating_mul(TICKS_PER_90K))
+    } else {
+        millis(e.worst.unsigned_abs())
+    };
+    // Durée du CPB, vers le bas : le délai montré dépasse toujours cette limite.
+    let full = u128::from(p.rate.cpb_size) * 1_000_000 / u128::from(p.rate.bit_rate.max(1));
+    let full = u64::try_from(full).unwrap_or(u64::MAX);
+    let text = |t: &str| Some(Param::Text(t.to_owned()));
+    build(e, codec, |name| match name {
+        "hrd" => text(if p.test.nal { "nal" } else { "vcl" }),
+        "index" => Some(Param::UInt(p.test.index.into())),
+        "size" => Some(Param::UInt(p.rate.cpb_size)),
+        "worst" if id == "buf-cpb-overflow" => Some(Param::UInt(e.worst.unsigned_abs())),
+        "worst" => Some(Param::UInt(own.0)),
+        "frac" => Some(Param::Text(own.1.clone())),
+        "side" => text(if e.worst < 0 { "short" } else { "long" }),
+        "kind" => text(if e.worst == 0 { "zero" } else { "long" }),
+        "max" => Some(Param::UInt(full / 1000)),
+        "max_frac" => Some(Param::Text(format!("{:03}", full % 1000))),
+        _ => None,
+    })
+}
+
+/// Message d'un épisode de [`HRD_DTS`] ou de [`HRD_PTS`]. `found` : cet horodatage, déroulé, pour l'image
+/// `e.worst_idx`, en ticks de 27 MHz. Instants en secondes, avec six décimales.
+#[must_use]
+pub fn stamp_message(e: &Episode, found: i64, codec: Codec) -> Message {
+    let of = |t: i64| {
+        let us = t.max(0).unsigned_abs() / TICKS_PER_US;
+        (us / 1_000_000, format!("{:06}", us % 1_000_000))
+    };
+    let (found, expected) = (of(found), of(found.saturating_sub(e.worst)));
+    build(e, codec, |name| match name {
+        "found" => Some(Param::UInt(found.0)),
+        "found_frac" => Some(Param::Text(found.1.clone())),
+        "expected" => Some(Param::UInt(expected.0)),
+        "expected_frac" => Some(Param::Text(expected.1.clone())),
+        _ => None,
+    })
+}
+
+/// Message d'un épisode de [`HRD_OUTPUT`].
+#[must_use]
+pub fn output_message(e: &Episode, codec: Codec) -> Message {
+    build(e, codec, |_| None)
+}
+
+/// Message d'un épisode de [`ESTIMATED_UNDERFLOW`], avec ses hypothèses : `rate` en bits par seconde,
+/// `size` en bits.
+#[must_use]
+pub fn estimated_message(e: &Episode, a: &Assumptions, codec: Codec) -> Message {
+    build(e, codec, |name| match name {
+        "source" => Some(Param::Text(
+            if a.declared { "declared" } else { "level" }.to_owned(),
+        )),
+        "rate" => Some(Param::UInt(a.rate)),
+        "size" => Some(Param::UInt(a.size)),
+        _ => None,
+    })
+}
+
+/// Ce qui manque pour simuler le CPB déclaré.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MissingHrd {
+    /// Aucun HRD dans les jeux de paramètres.
+    Hrd,
+    /// Un HRD, mais aucune SEI `buffering_period` ou `pic_timing`.
+    Sei,
+}
+
+/// Le CPB déclaré est sans objet. Une SEI illisible ou un jeu de paramètres perdu n'en sont pas :
+/// [`unjudged`].
+#[must_use]
+pub fn no_hrd(missing: MissingHrd) -> Message {
+    let missing = match missing {
+        MissingHrd::Hrd => "hrd",
+        MissingHrd::Sei => "sei",
+    };
+    Message::new(&NO_HRD.def, NO_HRD.severity, Family::Video, NO_HRD.sub)
+        .param("missing", Param::Text(missing.to_owned()))
 }
 
 /// Message d'un arrêt du jugement ([`crate::Sink::unjudged`]), placé sur l'image où il commence.

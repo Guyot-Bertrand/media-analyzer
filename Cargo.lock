@@ -2475,7 +2475,12 @@ dependencies = [
 name = "ma-buffer"
 version = "0.9.1"
 dependencies = [
+ "ma-bits",
+ "ma-conform",
  "ma-core",
+ "ma-es",
+ "ma-h264",
+ "ma-h265",
  "ma-testkit",
  "ma-trace",
 ]

@@ -1,5 +1,6 @@
 //! Tailles et débits du T-STD, tirés des limites de niveau et du HRD.
 
+use ma_core::facts::HrdRate;
 use ma_core::{PCR_TOLERANCE, STAMP_TOLERANCE, TICKS_PER_SECOND};
 
 /// Taille de TB, dans tous les cas (H.222.0 §2.4.2.4).
@@ -77,13 +78,6 @@ pub struct AvcLimits {
     pub still: bool,
 }
 
-/// Un CPB déclaré : débit en bits par seconde, taille en bits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Cpb {
-    pub bit_rate: u64,
-    pub cpb_size: u64,
-}
-
 /// HEVC : limites du niveau (annexe A) et HRD NAL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HevcLimits<'a> {
@@ -95,7 +89,7 @@ pub struct HevcLimits<'a> {
     /// Débit par défaut d'E.3.3, en bits par seconde : sans HRD NAL.
     pub default_rate: u64,
     /// CPB du HRD NAL, dans l'ordre de `SchedSelIdx` ; vide sans HRD.
-    pub cpbs: &'a [Cpb],
+    pub cpbs: &'a [HrdRate],
     /// `target_schedule_idx` du descripteur de timing, s'il est présent.
     pub target: Option<usize>,
     pub hrd_managed: bool,
@@ -136,7 +130,10 @@ fn at_rate(rate: u64, num: u128, den: u128) -> Option<u64> {
     u64::try_from((u128::from(rate) * num).div_ceil(den)).ok()
 }
 
-/// Pourquoi il n'y a pas de T-STD : rien ne se juge.
+/// Pourquoi il n'y a pas de modèle : rien ne se juge.
+///
+/// T-STD : les six premières. CPB déclaré ([`crate::Cpb`]) : `NothingDeclared`, `NoClock` et `Extreme`.
+/// CPB estimé ([`crate::Assumptions`]) : `LevelLimit`, `UnknownLevel` et `UnknownRate`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NoModel {
     /// Limite du niveau nulle ou démesurée.
@@ -151,6 +148,14 @@ pub enum NoModel {
     UnknownSchedule,
     /// HEVC par fuite : plusieurs CPB déclarés, et rien ne dit lequel le flux suit (§2.6.98).
     SeveralCpbs,
+    /// HRD sans horloge (`num_units_in_tick`, `time_scale`) : ses délais n'ont pas de durée.
+    NoClock,
+    /// Débit et horloge du HRD sans commune mesure raisonnable : le calcul exact ne tient pas.
+    Extreme,
+    /// Niveau inconnu, et aucun débit déclaré.
+    UnknownLevel,
+    /// Ni horodatage ni cadence déclarée : les images n'ont pas d'instant.
+    UnknownRate,
 }
 
 /// Débit déclaré au plus, en fois celui du niveau : au-delà, ce n'est pas un débit.

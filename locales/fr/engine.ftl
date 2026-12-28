@@ -1497,11 +1497,91 @@ buf-au-too-large = Image plus grosse que le buffer de la vidéo (EB) : { $worst
    *[other] {" "}({ $count } images en { $duration } ms)
 }. Elle ne peut pas y tenir entière à son décodage ({ $clause }).
 buf-au-too-large-hint = L'encodeur ne limite peut-être pas la taille des images, ou la taille de buffer ou le niveau déclarés pourraient être trop petits pour ce flux.
+buf-cpb-overflow = CPB en débordement (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }) : { $worst } bits pour une taille déclarée de { $size }, juste avant le retrait de l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Un décodeur dimensionné pour ce flux peut perdre des données ({ $clause }).
+buf-cpb-overflow-hint = La taille ou le débit du HRD sont peut-être mal déclarés, ou le contrôle de débit de l'encodeur pourrait ne pas en tenir compte. Un remultiplexage qui retire des données de remplissage donnerait aussi ce type d'écart.
+buf-cpb-underflow = CPB en assèchement (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }) : à l'image { $picture } (ordre de décodage, à partir de 0), le dernier bit arrive { $worst },{ $frac } ms après l'instant de retrait déclaré{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Un décodeur qui suit ces instants n'a pas encore toute l'image ({ $clause }).
+buf-cpb-underflow-hint = L'image est peut-être trop grosse pour le débit déclaré, ou les délais des SEI pourraient ne plus correspondre au flux. Si des images peuvent être en retard par choix (faible délai), low_delay_hrd_flag devrait sans doute valoir 1.
+buf-cpb-initial-delay = Délai initial du CPB incohérent (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }) : à l'image { $picture } (ordre de décodage, à partir de 0), initial_cpb_removal_delay est trop { $side ->
+    [short] court
+   *[long] long
+} de { $worst },{ $frac } ms pour ce que le flux a déjà transmis{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Un décodeur qui démarre là ne retrouve pas les mêmes instants que s'il avait lu depuis le début ({ $clause }).
+buf-cpb-initial-delay-hint = Des données ont peut-être été ajoutées ou retirées après l'encodage sans recalcul des SEI, ou le débit réel pourrait différer du débit déclaré. À débit constant, vérifier les données de remplissage pourrait aider.
+buf-cpb-initial-range = Délai initial du CPB hors limites (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }) : à l'image { $picture } (ordre de décodage, à partir de 0), initial_cpb_removal_delay { $kind ->
+    [zero] est nul, ce qui est interdit
+   *[long] vaut { $worst },{ $frac } ms, plus que les { $max },{ $max_frac } ms que le CPB contient au débit déclaré
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+} ({ $clause }).
+buf-cpb-initial-range-hint = La taille de CPB déclarée est peut-être trop petite, ou le délai pourrait avoir été calculé pour un autre débit.
+tim-hrd-dts = DTS en désaccord avec le HRD : à l'image { $picture } (ordre de décodage, à partir de 0), le DTS est { $found },{ $found_frac } s, alors que les SEI donnent { $expected },{ $expected_frac } s, soit { $worst },{ $frac } ms trop { $side ->
+    [early] tôt
+   *[late] tard
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Selon l'horloge suivie, un décodeur ne décode pas cette image au même instant ({ $clause }).
+tim-hrd-dts-hint = Le multiplexeur a peut-être recalculé les DTS sans tenir compte des SEI, ou des images pourraient avoir été retirées ou dupliquées après l'encodage.
+tim-hrd-pts = PTS en désaccord avec le HRD : à l'image { $picture } (ordre de décodage, à partir de 0), le PTS est { $found },{ $found_frac } s, alors que les SEI donnent { $expected },{ $expected_frac } s, soit { $worst },{ $frac } ms trop { $side ->
+    [early] tôt
+   *[late] tard
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Selon l'horloge suivie, un décodeur n'affiche pas cette image au même instant ({ $clause }).
+tim-hrd-pts-hint = Le délai de sortie de cette image (dpb_output_delay) est peut-être faux dans sa SEI, ou le multiplexeur pourrait avoir modifié son PTS.
+tim-hrd-output = Sortie irrégulière selon le HRD : la cadence est déclarée fixe, mais l'image { $picture } (ordre de décodage, à partir de 0) sort { $worst },{ $frac } ms trop { $side ->
+    [early] tôt
+   *[late] tard
+} après la précédente{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Un décodeur qui suit ces instants peut saccader ({ $clause }).
+tim-hrd-output-hint = Le délai de sortie d'une image (dpb_output_delay) est peut-être faux, ou une image pourrait avoir été retirée après l'encodage. Si la cadence varie vraiment, elle ne devrait sans doute pas être déclarée fixe.
+buf-estimated-underflow = Buffer estimé vide trop tôt : à l'image { $picture } (ordre de décodage, à partir de 0), le dernier bit arriverait { $worst },{ $frac } ms après le décodage{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+}. Estimation avec un débit de { $rate } bit/s et un buffer de { $size } bits, { $source ->
+    [declared] déclarés par le flux
+   *[level] valeurs par défaut du niveau, car le flux ne déclare rien
+}.
+buf-estimated-underflow-hint = Ce n'est pas une erreur : le vrai débit d'entrée n'est pas connu. Une image ou une scène est peut-être trop grosse pour une diffusion à ce débit.
+buf-no-hrd = CPB déclaré sans objet : { $missing ->
+    [sei] un HRD est déclaré, mais le flux n'a pas de SEI buffering_period ou pic_timing
+   *[hrd] le flux ne déclare pas de HRD
+}. Ce n'est pas une erreur.
+buf-no-hrd-hint = Pour une diffusion à débit constant ou contrôlé, activer le HRD dans l'encodeur (par exemple nal-hrd avec x264) pourrait permettre ce contrôle.
 buf-unjudged = Buffers non jugés à partir de cette image : { $reason ->
     [backlog] trop de données en attente dans la simulation, repartie d'un buffer vide
     [clock-break] l'horloge du programme recule ou saute, la simulation est repartie d'un buffer vide
     [no-schedule] le flux annonce des délais (HRD ou vbv_delay), mais ils manquent ou sont illisibles
     [damaged] des données de l'image manquent
+    [before-buffering] le flux commence avant la première SEI buffering_period, qui fixe les instants du HRD
+    [hrd-delay] le délai de retrait (cpb_removal_delay) n'avance pas, ou les valeurs du HRD sont démesurées
+    [decoding-unit] le HRD est déclaré par unité de décodage, et seul celui par image est simulé
+    [unknown-duration] la durée d'affichage de l'image précédente est inconnue (pic_struct réservé)
+    [loss] des paquets sont perdus, et les délais ne se suivent plus
    *[other] raison inconnue
 }.
 buf-unjudged-hint = Le reste du flux est peut-être jugé normalement. Si la cause se répète, vérifier d'abord les horodatages et les pertes de paquets pourrait aider.

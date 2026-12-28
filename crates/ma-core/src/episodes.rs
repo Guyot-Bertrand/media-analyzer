@@ -260,9 +260,42 @@ pub enum UnjudgedWhy {
     Backlog,
     /// Instant d'entrée dans le buffer (HRD ou `vbv_delay`) inconnu.
     NoSchedule,
+    /// Aucun message `buffering_period` n'a encore initialisé le HRD.
+    BeforeBuffering,
+    /// Le délai de retrait du HRD n'avance pas, ou saute sans mesure.
+    HrdDelay,
+    /// HRD par unité de décodage (HEVC) : seul le HRD par access unit est simulé.
+    DecodingUnit,
 }
 
 impl UnjudgedWhy {
+    /// Toutes les causes, dans l'ordre de leur déclaration.
+    pub const ALL: [UnjudgedWhy; 23] = [
+        UnjudgedWhy::Loss,
+        UnjudgedWhy::Damaged,
+        UnjudgedWhy::BeforeAccess,
+        UnjudgedWhy::AccessLate,
+        UnjudgedWhy::BeforePcr,
+        UnjudgedWhy::AfterLastPcr,
+        UnjudgedWhy::PcrAbsent,
+        UnjudgedWhy::ClockBreak,
+        UnjudgedWhy::TooManySegments,
+        UnjudgedWhy::NoStamp,
+        UnjudgedWhy::UnknownDuration,
+        UnjudgedWhy::UnknownByte,
+        UnjudgedWhy::SecondField,
+        UnjudgedWhy::Picture24h,
+        UnjudgedWhy::VariableRate,
+        UnjudgedWhy::UnknownRate,
+        UnjudgedWhy::LowDelay,
+        UnjudgedWhy::TrickMode,
+        UnjudgedWhy::Backlog,
+        UnjudgedWhy::NoSchedule,
+        UnjudgedWhy::BeforeBuffering,
+        UnjudgedWhy::HrdDelay,
+        UnjudgedWhy::DecodingUnit,
+    ];
+
     /// Code rangé en base, jamais montré.
     #[must_use]
     pub const fn code(self) -> &'static str {
@@ -287,6 +320,9 @@ impl UnjudgedWhy {
             UnjudgedWhy::TrickMode => "trick-mode",
             UnjudgedWhy::Backlog => "backlog",
             UnjudgedWhy::NoSchedule => "no-schedule",
+            UnjudgedWhy::BeforeBuffering => "before-buffering",
+            UnjudgedWhy::HrdDelay => "hrd-delay",
+            UnjudgedWhy::DecodingUnit => "decoding-unit",
         }
     }
 
@@ -297,14 +333,17 @@ impl UnjudgedWhy {
         matches!(self, UnjudgedWhy::LowDelay | UnjudgedWhy::TrickMode)
     }
 
-    /// Bord normal d'une capture : avant le premier PCR ou le premier point d'accès, ou après le
-    /// dernier PCR. Seul, il n'empêche pas « conforme » si la règle a jugé d'autres images ; il est dit
+    /// Bord normal d'une capture : avant le premier PCR, le premier point d'accès ou la première mise en
+    /// buffer du HRD, ou après le dernier PCR. Seul, il n'empêche pas « conforme » si la règle a jugé d'autres images ; il est dit
     /// quand même.
     #[must_use]
     pub const fn is_edge(self) -> bool {
         matches!(
             self,
-            UnjudgedWhy::BeforeAccess | UnjudgedWhy::BeforePcr | UnjudgedWhy::AfterLastPcr
+            UnjudgedWhy::BeforeAccess
+                | UnjudgedWhy::BeforePcr
+                | UnjudgedWhy::AfterLastPcr
+                | UnjudgedWhy::BeforeBuffering
         )
     }
 }
@@ -312,6 +351,13 @@ impl UnjudgedWhy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_cause_is_listed_at_its_rank() {
+        for (n, why) in UnjudgedWhy::ALL.into_iter().enumerate() {
+            assert_eq!(why as usize, n, "{}", why.code());
+        }
+    }
 
     const fn rule(id: &'static str, worst: Worst) -> EpisodeRule {
         EpisodeRule {

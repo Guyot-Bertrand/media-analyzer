@@ -1481,11 +1481,91 @@ buf-au-too-large = Picture larger than the video buffer (EB): { $worst } bytes f
    *[other] {" "}({ $count } pictures in { $duration } ms)
 }. It cannot fit there whole when decoded ({ $clause }).
 buf-au-too-large-hint = The encoder may not limit the size of pictures, or the declared buffer size or level might be too small for this stream.
+buf-cpb-overflow = CPB overflow (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }): { $worst } bits for a declared size of { $size }, just before the removal of picture { $picture } (decoding order, from 0){ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. A decoder sized for this stream may lose data ({ $clause }).
+buf-cpb-overflow-hint = The HRD size or bit rate may be wrongly declared, or the rate control of the encoder might not take it into account. Remultiplexing that removes filler data would also give this kind of deviation.
+buf-cpb-underflow = CPB underflow (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }): at picture { $picture } (decoding order, from 0), the last bit arrives { $worst }.{ $frac } ms after the declared removal time{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. A decoder that follows these times does not have the whole picture yet ({ $clause }).
+buf-cpb-underflow-hint = The picture may be too large for the declared bit rate, or the SEI delays might no longer match the stream. If pictures may be late by design (low delay), low_delay_hrd_flag should probably be 1.
+buf-cpb-initial-delay = Inconsistent initial CPB delay (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }): at picture { $picture } (decoding order, from 0), initial_cpb_removal_delay is { $worst }.{ $frac } ms too { $side ->
+    [short] short
+   *[long] long
+} for what the stream has already transmitted{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. A decoder that starts there does not get the same times as one that has read from the beginning ({ $clause }).
+buf-cpb-initial-delay-hint = Data may have been added or removed after encoding without computing the SEI again, or the actual bit rate might differ from the declared one. At constant bit rate, checking the filler data might help.
+buf-cpb-initial-range = Initial CPB delay out of range (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }): at picture { $picture } (decoding order, from 0), initial_cpb_removal_delay { $kind ->
+    [zero] is zero, which is forbidden
+   *[long] is { $worst }.{ $frac } ms, more than the { $max }.{ $max_frac } ms that the CPB holds at the declared bit rate
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+} ({ $clause }).
+buf-cpb-initial-range-hint = The declared CPB size may be too small, or the delay might have been computed for another bit rate.
+tim-hrd-dts = DTS in disagreement with the HRD: at picture { $picture } (decoding order, from 0), the DTS is { $found }.{ $found_frac } s, whereas the SEI give { $expected }.{ $expected_frac } s, which is { $worst }.{ $frac } ms too { $side ->
+    [early] early
+   *[late] late
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. Depending on the clock it follows, a decoder does not decode this picture at the same time ({ $clause }).
+tim-hrd-dts-hint = The multiplexer may have computed the DTS again without regard to the SEI, or pictures might have been removed or duplicated after encoding.
+tim-hrd-pts = PTS in disagreement with the HRD: at picture { $picture } (decoding order, from 0), the PTS is { $found }.{ $found_frac } s, whereas the SEI give { $expected }.{ $expected_frac } s, which is { $worst }.{ $frac } ms too { $side ->
+    [early] early
+   *[late] late
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. Depending on the clock it follows, a decoder does not display this picture at the same time ({ $clause }).
+tim-hrd-pts-hint = The output delay of this picture (dpb_output_delay) may be wrong in its SEI, or the multiplexer might have changed its PTS.
+tim-hrd-output = Irregular output according to the HRD: the frame rate is declared fixed, but picture { $picture } (decoding order, from 0) is output { $worst }.{ $frac } ms too { $side ->
+    [early] early
+   *[late] late
+} after the previous one{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. A decoder that follows these times may judder ({ $clause }).
+tim-hrd-output-hint = The output delay of a picture (dpb_output_delay) may be wrong, or a picture might have been removed after encoding. If the frame rate really varies, it should probably not be declared fixed.
+buf-estimated-underflow = Estimated buffer empty too soon: at picture { $picture } (decoding order, from 0), the last bit would arrive { $worst }.{ $frac } ms after decoding{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+}. Estimate with a bit rate of { $rate } bit/s and a buffer of { $size } bits, { $source ->
+    [declared] declared by the stream
+   *[level] default values of the level, as the stream declares nothing
+}.
+buf-estimated-underflow-hint = This is not an error: the actual input bit rate is not known. A picture or a scene may be too large for delivery at this bit rate.
+buf-no-hrd = Declared CPB not applicable: { $missing ->
+    [sei] a HRD is declared, but the stream has no buffering_period or pic_timing SEI
+   *[hrd] the stream does not declare a HRD
+}. This is not an error.
+buf-no-hrd-hint = For delivery at a constant or controlled bit rate, enabling the HRD in the encoder (for example nal-hrd with x264) might allow this check.
 buf-unjudged = Buffers not judged from this picture on: { $reason ->
     [backlog] too much data waiting in the simulation, restarted from an empty buffer
     [clock-break] the program clock goes back or jumps, the simulation restarted from an empty buffer
     [no-schedule] the stream announces delays (HRD or vbv_delay), but they are missing or unreadable
     [damaged] data of the picture are missing
+    [before-buffering] the stream starts before the first buffering_period SEI, which sets the HRD times
+    [hrd-delay] the removal delay (cpb_removal_delay) does not advance, or the HRD values are out of all proportion
+    [decoding-unit] the HRD is declared per decoding unit, and only the one per picture is simulated
+    [unknown-duration] the display duration of the previous picture is unknown (reserved pic_struct)
+    [loss] packets are lost, and the delays no longer follow on
    *[other] unknown reason
 }.
 buf-unjudged-hint = The rest of the stream may be judged normally. If the cause repeats, checking the timestamps and the packet losses first might help.

@@ -2,6 +2,8 @@
 
 use std::collections::VecDeque;
 
+use ma_core::UnjudgedWhy;
+
 pub(crate) trait Wire: Sized {
     fn put(&self, out: &mut Vec<u8>);
     fn get(from: &mut &[u8]) -> Option<Self>;
@@ -30,6 +32,16 @@ impl Wire for bool {
 
     fn get(from: &mut &[u8]) -> Option<bool> {
         Some(u8::get(from)? != 0)
+    }
+}
+
+impl Wire for UnjudgedWhy {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.push(*self as u8);
+    }
+
+    fn get(from: &mut &[u8]) -> Option<UnjudgedWhy> {
+        UnjudgedWhy::ALL.get(usize::from(u8::get(from)?)).copied()
     }
 }
 
@@ -82,8 +94,26 @@ macro_rules! wire {
 pub(crate) use wire;
 
 /// Somme FNV-1a : tout octet changé la change.
-pub(crate) fn checksum(bytes: &[u8]) -> u64 {
+fn checksum(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xCBF2_9CE4_8422_2325, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3)
     })
+}
+
+/// État écrit par `put`, avec sa version et sa somme.
+pub(crate) fn seal(version: u32, put: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+    let mut out = Vec::new();
+    version.put(&mut out);
+    put(&mut out);
+    checksum(&out).put(&mut out);
+    out
+}
+
+/// Octets de l'état, si [`seal`] les a écrits avec cette version et qu'ils sont intacts.
+pub(crate) fn open(version: u32, b: &[u8]) -> Option<&[u8]> {
+    let (mut body, sum) = b.split_last_chunk::<8>()?;
+    if checksum(body) != u64::from_le_bytes(*sum) || u32::get(&mut body)? != version {
+        return None;
+    }
+    Some(body)
 }

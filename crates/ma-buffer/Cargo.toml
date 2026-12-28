@@ -13,5 +13,10 @@ workspace = true
 ma-core = { path = "../ma-core" }
 
 [dev-dependencies]
+ma-bits = { path = "../ma-bits" }
+ma-conform = { path = "../ma-conform" }
+ma-es = { path = "../ma-es" }
+ma-h264 = { path = "../ma-h264" }
+ma-h265 = { path = "../ma-h265" }
 ma-testkit = { path = "../ma-testkit" }
 ma-trace = { path = "../ma-trace" }

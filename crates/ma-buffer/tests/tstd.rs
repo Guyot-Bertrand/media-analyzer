@@ -10,9 +10,10 @@ use std::path::Path;
 
 use ma_buffer::messages::{self, RULES, UNJUDGED, message};
 use ma_buffer::{
-    Au, AvcLimits, Buf, Cpb, Entry, HevcLimits, MAX_WAITING, Mpeg2Limits, NoModel, Sink, Tolerance,
+    Au, AvcLimits, Buf, Entry, HevcLimits, MAX_WAITING, Mpeg2Limits, NoModel, Sink, Tolerance,
     Transfer, Tstd, TstdParams,
 };
+use ma_core::facts::HrdRate;
 use ma_core::{AxisTime, Codec, Episode, EpisodeRule, Param, Severity, UnjudgedWhy};
 use ma_trace::covers;
 use naive::{Fault, Flow};
@@ -37,6 +38,7 @@ impl Sink for Log {
             Buf::Tb => self.tb.push((t, bytes)),
             Buf::Mb => self.mb.push((t, bytes)),
             Buf::Eb => self.eb.push((t, bytes)),
+            Buf::Cpb | Buf::Estimated => panic!("buffer d'un autre modèle"),
         }
     }
 
@@ -666,9 +668,10 @@ fn params_follow_the_hrd_and_the_level() {
 #[test]
 #[covers("TSTD.MODEL.01")]
 fn hevc_schedule_index_is_only_known_with_the_hrd_method() {
-    let cpb = |mbit: u64| Cpb {
+    let cpb = |mbit: u64| HrdRate {
         bit_rate: mbit * 1_000_000,
         cpb_size: mbit * 1_000_000,
+        cbr: false,
     };
     let two = [cpb(10), cpb(20)];
     let params = |cpbs, target, hrd_managed| {
@@ -705,9 +708,10 @@ fn absurd_rate_gives_no_model() {
             vcl_rate: 20_000_000,
             nal_cpb: 24_000_000,
             default_rate: 24_000_000,
-            cpbs: &[Cpb {
+            cpbs: &[HrdRate {
                 bit_rate,
                 cpb_size: 1_000_000,
+                cbr: false,
             }],
             target: None,
             hrd_managed: true,
