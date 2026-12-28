@@ -28,10 +28,11 @@ macro_rules! rule {
 }
 
 rule!(
-    /// Marge avant décodage positive, sous le seuil `threshold` (ms). Aucune norme ne fixe cette
-    /// limite : avertissement par décision du porteur.
+    /// Marge avant décodage sous le seuil `threshold` (ms). Aucune norme ne fixe cette limite :
+    /// avertissement par décision du porteur. `side` : `early`, l'image arrive à temps ; `late`, après son
+    /// instant de décodage, quand [`LATE`] n'est pas jugée ([`crate::Families`]).
     MARGIN_LOW, "tim-margin-low",
-    ["threshold", "worst", "frac", "picture", "count", "duration"],
+    ["side", "threshold", "worst", "frac", "picture", "count", "duration"],
     Warning, "timing", Clause::None, Lowest
 );
 rule!(
@@ -110,10 +111,12 @@ pub static RULES: [&EpisodeRule; 10] = [
 #[must_use]
 pub fn message(e: &Episode, threshold_ms: u32, codec: Codec) -> Message {
     let rule = e.rule;
-    // Une marge basse est arrondie vers zéro, donc jamais égale au seuil ; tout autre écart en
-    // s'éloignant de zéro, donc jamais nul.
+    // Une marge basse est arrondie vers zéro, donc jamais égale au seuil ; tout autre écart, retard
+    // compris, en s'éloignant de zéro, donc jamais nul.
     let ticks = e.worst.unsigned_abs();
-    let us = if rule.def.id == MARGIN_LOW.def.id {
+    let margin = rule.def.id == MARGIN_LOW.def.id;
+    let late = if margin { e.worst < 0 } else { e.worst > 0 };
+    let us = if margin && !late {
         ticks / TICKS_PER_US
     } else {
         ticks.div_ceil(TICKS_PER_US)
@@ -132,7 +135,7 @@ pub fn message(e: &Episode, threshold_ms: u32, codec: Codec) -> Message {
             "clause" => Param::Text(rule.clause.of(codec).to_owned()),
             "change" => either(e.worst == 0, "same", "back"),
             "place" => either(e.worst == 0, "start", "break"),
-            "side" => either(e.worst > 0, "late", "early"),
+            "side" => either(late, "late", "early"),
             _ => unreachable!("paramètre {name} d'une règle de ce module"),
         };
         m.param(name, value)

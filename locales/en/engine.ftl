@@ -1367,10 +1367,16 @@ vid-dvb-chroma-loc = { $reason ->
 }. The receiver may shift colours slightly ({ $clause }, { $edition }).
 
 # Video timing and buffers (ma-timing); `-hint`: suggested fix
-tim-margin-low = Low margin before decoding: { $worst }.{ $frac } ms at its lowest, at picture { $picture } (decoding order, from 0), for a threshold of { $threshold } ms{ $count ->
-    [1] {""}
-   *[other] {" "}({ $count } pictures in { $duration } ms)
-}. No standard sets this threshold, but if the margin keeps falling, pictures will reach the decoder too late.
+tim-margin-low = { $side ->
+    [late] Picture arrived too late: the last byte of picture { $picture } (decoding order, from 0) arrives { $worst }.{ $frac } ms after its decoding instant (DTS, or PTS if the DTS is absent), for a wanted margin of { $threshold } ms{ $count ->
+        [1] {""}
+       *[other] {" "}({ $count } pictures under this threshold in { $duration } ms)
+    }. The picture may be skipped or frozen.
+   *[early] Low margin before decoding: { $worst }.{ $frac } ms at its lowest, at picture { $picture } (decoding order, from 0), for a threshold of { $threshold } ms{ $count ->
+        [1] {""}
+       *[other] {" "}({ $count } pictures in { $duration } ms)
+    }. No standard sets this threshold, but if the margin keeps falling, pictures will reach the decoder too late.
+}
 tim-margin-low-hint = The multiplexer delay may be too short, or its bitrate too tight for this video. If the margin falls slowly, the encoder clock might not follow the multiplexer clock.
 tim-pts-before-dts = PTS lower than DTS: picture { $picture } (decoding order, from 0) should be displayed { $worst }.{ $frac } ms before it is decoded{ $count ->
     [1] {""}

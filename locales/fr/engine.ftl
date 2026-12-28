@@ -1383,10 +1383,16 @@ vid-dvb-chroma-loc = { $reason ->
 }. Le récepteur peut décaler légèrement les couleurs ({ $clause }, { $edition }).
 
 # Timing et buffers vidéo (ma-timing) ; `-hint` : piste de solution
-tim-margin-low = Marge avant décodage faible : { $worst },{ $frac } ms au plus bas, à l'image { $picture } (ordre de décodage, à partir de 0), pour un seuil de { $threshold } ms{ $count ->
-    [1] {""}
-   *[other] {" "}({ $count } images en { $duration } ms)
-}. Aucune norme ne fixe ce seuil, mais si la marge baisse encore, des images arriveront trop tard au décodeur.
+tim-margin-low = { $side ->
+    [late] Image arrivée trop tard : le dernier octet de l'image { $picture } (ordre de décodage, à partir de 0) arrive { $worst },{ $frac } ms après son instant de décodage (DTS, ou PTS si le DTS est absent), pour une marge voulue de { $threshold } ms{ $count ->
+        [1] {""}
+       *[other] {" "}({ $count } images sous ce seuil en { $duration } ms)
+    }. L'image peut être sautée ou figée.
+   *[early] Marge avant décodage faible : { $worst },{ $frac } ms au plus bas, à l'image { $picture } (ordre de décodage, à partir de 0), pour un seuil de { $threshold } ms{ $count ->
+        [1] {""}
+       *[other] {" "}({ $count } images en { $duration } ms)
+    }. Aucune norme ne fixe ce seuil, mais si la marge baisse encore, des images arriveront trop tard au décodeur.
+}
 tim-margin-low-hint = Le délai du multiplexeur est peut-être trop court, ou son débit trop juste pour cette vidéo. Si la marge baisse lentement, l'horloge de l'encodeur pourrait ne pas suivre celle du multiplexeur.
 tim-pts-before-dts = PTS inférieur au DTS : l'image { $picture } (ordre de décodage, à partir de 0) devrait s'afficher { $worst },{ $frac } ms avant d'être décodée{ $count ->
     [1] {""}

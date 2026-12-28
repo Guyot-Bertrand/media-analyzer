@@ -202,7 +202,7 @@ mod tests {
         for lang in [Locale::Fr, Locale::En] {
             let r = Renderer::new(lang);
             for (id, name, cases) in [
-                ("tim-margin-low", "", ["", ""]),
+                ("tim-margin-low", "side", ["late", "early"]),
                 ("tim-pts-before-dts", "", ["", ""]),
                 ("tim-dts-not-increasing", "change", ["same", "back"]),
                 ("tim-dts-without-pts", "", ["", ""]),
@@ -239,6 +239,75 @@ mod tests {
                 assert_ne!(r.render(&msg(&hint, vec![])), hint);
             }
         }
+    }
+
+    /// « buffer » coupée, `buf-late` se tait : l'avertissement de marge dit alors lui-même le retard, et non
+    /// une marge positive.
+    #[ma_trace::covers("TIME.MARGIN.02", "UI.TIMING.08")]
+    #[test]
+    fn late_margin_reads_as_late_without_the_buffer_rules() {
+        use ma_core::{Codec, EpisodeTracker, StampFlags};
+        use ma_timing::{AuTimes, Families, Reading, TICKS, TimingRules};
+
+        let read = |margin, lang| {
+            let families = Families {
+                timing: true,
+                buffer: false,
+            };
+            let mut rules = TimingRules::new(40, None).only(families);
+            let mut out = EpisodeTracker::default();
+            rules.push(
+                &AuTimes {
+                    decode_idx: 7,
+                    pts: Some(7200),
+                    dts: Some(3600),
+                    stamps: Some(
+                        StampFlags::OWN_PES
+                            .with(StampFlags::PTS)
+                            .with(StampFlags::DTS),
+                    ),
+                    margin: Reading::Value(margin),
+                    ..AuTimes::default()
+                },
+                &mut out,
+            );
+            let list = out.finish().list;
+            assert_eq!(list.len(), 1);
+            let m = ma_timing::messages::message(&list[0], 40, Codec::H264);
+            assert_eq!((m.id, m.severity), ("tim-margin-low", Severity::Warning));
+            Renderer::new(lang).render(&crate::convert::message(&m))
+        };
+        let ms = TICKS / 1000;
+        for (margin, fr, en) in [
+            // Arrondi en s'éloignant de zéro : 38 ms et un tick.
+            (
+                -38 * ms - 1,
+                "38,001 ms après son instant de décodage",
+                "38.001 ms after its decoding instant",
+            ),
+            (-314, "0,012 ms après", "0.012 ms after"),
+        ] {
+            let text = read(margin, Locale::Fr);
+            assert!(text.starts_with("Image arrivée trop tard"), "{text}");
+            assert!(text.contains(fr) && text.contains("image 7"), "{text}");
+            assert!(!text.contains("si la marge baisse"), "{text}");
+            let text = read(margin, Locale::En);
+            assert!(text.starts_with("Picture arrived too late"), "{text}");
+            assert!(text.contains(en) && text.contains("picture 7"), "{text}");
+            assert!(!text.contains("if the margin keeps"), "{text}");
+        }
+        // Pas en retard : le texte de toujours, arrondi vers zéro.
+        for (margin, value) in [
+            (38 * ms + 26, "38,000 ms au plus bas"),
+            (-313, "0,000 ms au plus bas"),
+        ] {
+            let text = read(margin, Locale::Fr);
+            assert!(text.starts_with("Marge avant décodage faible"), "{text}");
+            assert!(text.contains(value), "{text}");
+        }
+        // Message rangé avant ce paramètre.
+        let old = Renderer::new(Locale::Fr).render(&msg("tim-margin-low", vec![]));
+        assert!(old.starts_with("Marge avant décodage faible"), "{old}");
     }
 
     /// Règles des buffers : de même, et chaque raison de ne pas juger.
