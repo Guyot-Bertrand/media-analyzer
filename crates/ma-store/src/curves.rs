@@ -10,6 +10,7 @@
 //! - `curve_segments` : tronçons de l'axe ;
 //! - `timing_info` : cadence de référence et piste audio ;
 //! - `episodes` : défauts groupés, avec le message de chacun ;
+//! - `curve_checkpoints` : états d'une simulation de buffers, d'où la reprendre au milieu du fichier ;
 //! - `rule_results` : règles qui ont jugé ou relevé quelque chose ; `rule_unjudged` : images qu'une
 //!   règle n'a pas jugées, par cause. Une règle absente des deux était sans objet.
 //!
@@ -35,6 +36,10 @@ const WIDTHS: [i64; 3] = [2_700_000, 2_700_000 * 16, 2_700_000 * 256];
 pub const MAX_CURVE_POINTS: u32 = 4_096;
 /// Lignes par lot : un bloc fait 7 Kio au pire.
 pub(crate) const CURVE_BATCH_ROWS: usize = 1_024;
+
+/// État le plus gros qu'un point de reprise garde. Un buffer qui déborde en décrit bien plus (117 Kio
+/// mesurés) qu'un buffer sain (moins de 20 Kio), et c'est lui que l'on voudra voir de près.
+pub const MAX_CHECKPOINT_BYTES: usize = 512 << 10;
 
 /// Courbe d'une vidéo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -384,6 +389,17 @@ pub struct RuleUnjudgedRow {
     pub count: u64,
 }
 
+/// Point de reprise d'une simulation, au début de l'image `decode_idx`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurveCheckpoint {
+    pub t: AxisTime,
+    pub decode_idx: u32,
+    /// TS : premier paquet que la reprise doit donner aux modèles. 0 ailleurs.
+    pub packet: u64,
+    /// Au plus [`MAX_CHECKPOINT_BYTES`] : plus gros, il n'est pas écrit, et le précédent sert.
+    pub state: Vec<u8>,
+}
+
 /// Résultats d'une piste, à écrire ([`crate::Store::put_curves`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CurveBatch {
@@ -394,6 +410,7 @@ pub struct CurveBatch {
     pub timing: Option<TimingInfoRow>,
     pub rules: Vec<RuleResultRow>,
     pub unjudged: Vec<RuleUnjudgedRow>,
+    pub checkpoints: Vec<CurveCheckpoint>,
 }
 
 impl CurveBatch {
@@ -475,6 +492,22 @@ pub(crate) fn insert_episodes(
         ])?;
     }
     Ok(rows.len() as u64)
+}
+
+/// Points de reprise d'un lot ; rend leur nombre, les trop gros laissés de côté.
+fn insert_checkpoints(tx: &Transaction<'_>, run: RunId, b: &CurveBatch) -> rusqlite::Result<usize> {
+    let mut st = tx.prepare_cached(
+        "INSERT OR REPLACE INTO curve_checkpoints(run, track, t, decode_idx, packet, state)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    let kept = |p: &&CurveCheckpoint| p.state.len() <= MAX_CHECKPOINT_BYTES;
+    let mut points = 0;
+    for r in b.checkpoints.iter().filter(kept) {
+        let packet = r.packet.cast_signed();
+        st.execute(params![run, b.track, r.t.0, r.decode_idx, packet, r.state])?;
+        points += 1;
+    }
+    Ok(points)
 }
 
 /// Écrit un lot (fil écrivain) ; rend le nombre de lignes. Une ligne de même clé est remplacée.
@@ -570,7 +603,9 @@ pub(crate) fn insert(tx: &Transaction<'_>, run: RunId, b: &CurveBatch) -> rusqli
             run, track, r.rule, r.why, r.edge, r.partial, r.count
         ])?;
     }
-    let small = b.infos.len() + b.rules.len() + b.unjudged.len() + usize::from(b.timing.is_some());
+    let points = insert_checkpoints(tx, run, b)?;
+    let small =
+        points + b.infos.len() + b.rules.len() + b.unjudged.len() + usize::from(b.timing.is_some());
     Ok((b.blocks.len() + b.segments.len() + small) as u64)
 }
 
@@ -776,6 +811,28 @@ pub(crate) fn timing(
             ppm: r.get(4)?,
             first_access: r.get::<_, Option<i64>>(5)?.map(AxisTime),
             no_access: r.get(6)?,
+        })
+    })
+    .optional()
+}
+
+/// Voir [`crate::Store::curve_checkpoint`].
+pub(crate) fn checkpoint(
+    c: &Connection,
+    run: RunId,
+    track: u32,
+    at: i64,
+) -> rusqlite::Result<Option<CurveCheckpoint>> {
+    c.prepare_cached(
+        "SELECT t, decode_idx, packet, state FROM curve_checkpoints
+         WHERE run = ?1 AND track = ?2 AND t <= ?3 ORDER BY t DESC LIMIT 1",
+    )?
+    .query_row(params![run, track, at], |r| {
+        Ok(CurveCheckpoint {
+            t: AxisTime(r.get(0)?),
+            decode_idx: r.get(1)?,
+            packet: r.get::<_, i64>(2)?.cast_unsigned(),
+            state: r.get(3)?,
         })
     })
     .optional()

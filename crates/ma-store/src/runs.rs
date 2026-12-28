@@ -89,6 +89,7 @@ pub(crate) const RUN_TABLES: &[&str] = &[
     "curves",
     "curve_info",
     "curve_segments",
+    "curve_checkpoints",
     "timing_info",
     "episodes",
     "rule_results",

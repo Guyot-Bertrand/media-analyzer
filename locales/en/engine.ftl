@@ -1519,6 +1519,17 @@ buf-cpb-initial-range = Initial CPB delay out of range (HRD { $hrd ->
    *[other] {" "}({ $count } pictures in { $duration } ms)
 } ({ $clause }).
 buf-cpb-initial-range-hint = The declared CPB size may be too small, or the delay might have been computed for another bit rate.
+buf-cpb-initial-alt-range = Alternative initial CPB delay out of range (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }): at picture { $picture } (decoding order, from 0), initial_alt_cpb_removal_delay { $kind ->
+    [zero] is zero, which is forbidden
+   *[long] is { $worst }.{ $frac } ms, more than the { $max }.{ $max_frac } ms that the CPB holds at the declared bit rate
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } pictures in { $duration } ms)
+} ({ $clause }).
+buf-cpb-initial-alt-range-hint = The declared CPB size may be too small, or the delay might have been computed for another bit rate.
 tim-hrd-dts = DTS in disagreement with the HRD: at picture { $picture } (decoding order, from 0), the DTS is { $found }.{ $found_frac } s, whereas the SEI give { $expected }.{ $expected_frac } s, which is { $worst }.{ $frac } ms too { $side ->
     [early] early
    *[late] late
@@ -1553,7 +1564,7 @@ buf-estimated-underflow = Estimated buffer empty too soon: at picture { $picture
 buf-estimated-underflow-hint = This is not an error: the actual input bit rate is not known. A picture or a scene may be too large for delivery at this bit rate.
 buf-no-hrd = Declared CPB not applicable: the stream does not declare a HRD. This is not an error.
 buf-no-hrd-hint = For delivery at a constant or controlled bit rate, enabling the HRD in the encoder (for example nal-hrd with x264) might allow this check.
-buf-hrd-no-sei = Declared CPB not simulated: the stream declares a HRD, but does not carry the buffering_period and pic_timing SEI that give its times. The standard requires them in the stream, unless they are sent by some other means ({ $clause }).
+buf-hrd-no-sei = Declared CPB not simulated: the stream declares a HRD, but at least one of the two SEI that give its times, buffering_period and pic_timing, is missing. The standard requires both of them in the stream, unless they are sent by some other means ({ $clause }).
 buf-hrd-no-sei-hint = The encoder should probably write these SEI, or not declare a HRD. A remultiplexing tool may have removed them.
 buf-dpb-overflow = Too many pictures to keep in the DPB: { $worst } for a size of { $size }, at picture { $picture } (decoding order, from 0){ $count ->
     [1] {""}
@@ -1575,9 +1586,9 @@ buf-vbv-rate = VBV input bit rate too high: the vbv_delay values require { $wors
    *[other] {" "}({ $count } pictures in { $duration } ms)
 } ({ $clause }).
 buf-vbv-rate-hint = The bit rate of the sequence may be underestimated, or the vbv_delay values were not computed again after the stream was changed. Editing without re-encoding might explain it.
-buf-unjudged = Buffers not judged from this picture on: { $reason ->
+buf-unjudged = Buffers: one or more checks do not judge this picture, and maybe the next ones: { $reason ->
     [backlog] too much data waiting in the simulation, restarted from an empty buffer
-    [clock-break] the program clock goes back or jumps, the simulation restarted from an empty buffer
+    [clock-break] the program clock goes back or jumps here. The buffers restart without their previous contents, and the DPB judges nothing until the next access point
     [no-schedule] the stream announces delays (HRD or vbv_delay), but they are missing or unreadable
     [damaged] data of the picture are missing
     [before-buffering] the stream starts before the first buffering_period SEI, which sets the HRD times
@@ -1588,12 +1599,39 @@ buf-unjudged = Buffers not judged from this picture on: { $reason ->
     [unknown-duration] the display duration of the previous picture is unknown (reserved pic_struct)
     [loss] packets are lost, and the delays no longer follow on
     [no-stamp] pictures have no timestamp
-    [stream-edge] first or last picture of the stream: the picture before or after it is unknown, and the VBV depends on it
-    [sequence-edge] a sequence starts or ends at this picture, or the check restarts after a loss: the VBV does not know the picture before or after it, and depends on it
+    [stream-edge] first or last pictures of the stream: the picture before or after them is unknown, and the result depends on it
+    [sequence-edge] a sequence starts or ends at this picture, or the check restarts after a loss: the picture before or after it is not known, and the result depends on it
     [unreadable] the header of the picture, or the parameters it refers to, are missing or unreadable
     [unknown-refs] the picture changes what becomes of reference pictures from before the start or before a loss, which are unknown
     [mixed-delays] vbv_delay gives a delay for some pictures and none (0xFFFF) for others
     [removal-late] in low delay, a picture is removed from the VBV later than planned, and the times after it are no longer certain
+    [before-access] the stream starts before the first access point: these pictures cannot be decoded on their own
+    [access-late] the first access point comes more than 10 s after the start of the stream
+    [before-pcr] the first PCR has not arrived yet: the arrival time of the packets is unknown
+    [after-last-pcr] the last PCR has passed: the arrival time of the packets is only estimated
+    [pcr-absent] more than one second of the stream has no PCR: the arrival time of the packets is unknown
+    [too-many-segments] the program clock has too many breaks: the analysis no longer dates the packets after this point
+    [unknown-byte] the end of the picture is known only to the packet, and the result depends on it
+    [second-field] the picture is the second field of a pair, and its decoding time is not declared
+    [picture-24h] the stream announces 24-hour pictures, without PTS: this one may be one of them
+    [variable-rate] the frame rate is variable and not declared
+    [unknown-rate] the frame rate is not declared, only measured
+    [low-delay] the stream is declared low delay: a picture may arrive late
+    [trick-mode] the stream is in trick mode (fast forward or reverse): the normal rules do not apply
+    [level-limit] the bit rate or buffer limit of the declared level cannot be used
+    [nothing-declared] the declared bit rate or buffer size is zero
+    [rate-too-high] the declared bit rate is more than ten times that of the level: the value is probably wrong
+    [buffer-too-large] the declared buffer is larger than the maximum of the level, and the model of the standard is then not defined
+    [unknown-schedule] the descriptor points to a CPB (target_schedule_idx) that the stream does not declare
+    [several-cpbs] the stream declares several CPBs, and nothing says which one the transport follows
+    [no-clock] the HRD is declared without its clock (num_units_in_tick and time_scale): its delays have no duration
+    [extreme] the HRD values are out of all proportion, and cannot be computed exactly
+    [unknown-level] the level is missing or unknown, and the size or bit rate it sets is not declared
+    [dpb-too-large] the declared DPB is larger than 16 pictures, the maximum of the standard
+    [no-rate] neither timestamps nor a declared frame rate: the pictures have no time
+    [encrypted] the video is encrypted: its headers and delays cannot be read
+    [unknown-profile] the analysis knows no bit rate and buffer limits for this profile
+    [mpeg1] the video is MPEG-1, whose buffer is not simulated
    *[other] unknown reason
 }.
 buf-unjudged-hint = The rest of the stream may be judged normally. If the cause repeats, checking the timestamps and the packet losses first might help.

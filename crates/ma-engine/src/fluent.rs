@@ -349,22 +349,52 @@ mod tests {
             }
             let reason = |code| r.render(&msg("buf-unjudged", vec![("reason", text(code))]));
             let other = reason("other");
-            for code in [
-                "backlog",
-                "clock-break",
-                "no-schedule",
-                "damaged",
-                "before-buffering",
-                "buffering-late",
-                "unknown-size",
-                "hrd-delay",
-                "decoding-unit",
-                "unknown-duration",
-                "loss",
-            ] {
-                assert_ne!(reason(code), other, "{code}");
+            let mut texts = std::collections::BTreeSet::new();
+            for code in every_reason() {
+                let t = reason(code);
+                assert!(t != other && !t.contains(['{', '}']), "{code} : {t}");
+                assert!(texts.insert(t), "{code} : texte en double");
             }
         }
+    }
+
+    /// Codes de chaque [`Reason`] : le `match` ne laisse passer aucune variante nouvelle.
+    fn every_reason() -> Vec<&'static str> {
+        use ma_buffer::NoModel as N;
+        use ma_buffer::messages::Reason;
+        let models = [
+            N::LevelLimit,
+            N::NothingDeclared,
+            N::RateTooHigh,
+            N::BufferTooLarge,
+            N::UnknownSchedule,
+            N::SeveralCpbs,
+            N::NoClock,
+            N::Extreme,
+            N::UnknownLevel,
+            N::DpbTooLarge,
+            N::UnknownRate,
+        ];
+        for (n, m) in models.iter().enumerate() {
+            let rank = match m {
+                N::LevelLimit => 0,
+                N::NothingDeclared => 1,
+                N::RateTooHigh => 2,
+                N::BufferTooLarge => 3,
+                N::UnknownSchedule => 4,
+                N::SeveralCpbs => 5,
+                N::NoClock => 6,
+                N::Extreme => 7,
+                N::UnknownLevel => 8,
+                N::DpbTooLarge => 9,
+                N::UnknownRate => 10,
+            };
+            assert_eq!(n, rank);
+        }
+        let own = [Reason::Encrypted, Reason::UnknownProfile, Reason::Mpeg1];
+        let whys = ma_core::UnjudgedWhy::ALL.iter().map(|&w| Reason::Why(w));
+        let all = whys.chain(models.map(Reason::Model)).chain(own);
+        all.map(Reason::code).collect()
     }
 
     #[test]
@@ -377,6 +407,7 @@ mod tests {
                 "buf-cpb-underflow",
                 "buf-cpb-initial-delay",
                 "buf-cpb-initial-range",
+                "buf-cpb-initial-alt-range",
                 "tim-hrd-dts",
                 "tim-hrd-pts",
                 "tim-hrd-output",

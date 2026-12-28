@@ -12,7 +12,7 @@ use ma_core::{
     TICKS_PER_SECOND, UnjudgedWhy, Worst,
 };
 
-use crate::{Assumptions, CpbParams, DpbClock, TstdParams, VbvParams};
+use crate::{Assumptions, CpbParams, DpbClock, NoModel, TstdParams, VbvParams};
 
 const TICKS_PER_US: u64 = TICKS_PER_SECOND.unsigned_abs() / 1_000_000;
 const TICKS_PER_90K: u64 = TICKS_PER_SECOND.unsigned_abs() / 90_000;
@@ -119,7 +119,8 @@ rule!(
     Error, MANAGEMENT, Highest
 );
 rule!(
-    /// Rien n'est jugé pour un temps ; `reason` : code de [`UnjudgedWhy`]. Message : [`unjudged`].
+    /// Un contrôle ne juge pas une image, ou s'arrête un temps ; `reason` : code de [`Reason`]. Message :
+    /// [`unjudged`].
     UNJUDGED, "buf-unjudged", ["reason"], Info, Clause::None, First
 );
 
@@ -149,6 +150,12 @@ rule!(
     CPB_INITIAL_RANGE, "buf-cpb-initial-range",
     ["hrd", "index", "kind", "worst", "frac", "max", "max_frac", "picture", "count", "duration", "clause"],
     Error, Clause::PerCodec { mpeg2: "", h264: "H.264 §D.2.2", hevc: "H.265 §D.3.2" }, Highest
+);
+rule!(
+    /// [`CPB_INITIAL_RANGE`] pour les délais alternatifs d'HEVC (`initial_alt_cpb_removal_delay`).
+    CPB_ALT_RANGE, "buf-cpb-initial-alt-range",
+    ["hrd", "index", "kind", "worst", "frac", "max", "max_frac", "picture", "count", "duration", "clause"],
+    Error, Clause::PerCodec { mpeg2: "", h264: "", hevc: "H.265 §D.3.2" }, Highest
 );
 rule!(
     /// Le DTS ne désigne pas le retrait nominal du CPB. Valeur : écart, en ticks ; positive s'il est trop
@@ -187,7 +194,7 @@ rule!(
     /// HRD déclaré, mais sans les SEI que la norme demande avec lui. Message : [`no_hrd`]. Une
     /// information : la norme admet aussi de les transmettre autrement.
     HRD_NO_SEI, "buf-hrd-no-sei", ["clause"], Info,
-    Clause::PerCodec { mpeg2: "", h264: "H.264 §D.2.2", hevc: "H.265 §D.3.2" }, First
+    Clause::PerCodec { mpeg2: "", h264: "H.264 §D.2.2 et §D.2.3", hevc: "H.265 §D.3.2 et §D.3.3" }, First
 );
 
 rule!(
@@ -222,11 +229,12 @@ rule!(
 pub static VBV_RULES: [&EpisodeRule; 3] = [&VBV_OVERFLOW, &VBV_UNDERFLOW, &VBV_RATE];
 
 /// Règles levées par [`crate::Cpb`].
-pub static CPB_RULES: [&EpisodeRule; 4] = [
+pub static CPB_RULES: [&EpisodeRule; 5] = [
     &CPB_OVERFLOW,
     &CPB_UNDERFLOW,
     &CPB_INITIAL_DELAY,
     &CPB_INITIAL_RANGE,
+    &CPB_ALT_RANGE,
 ];
 
 /// Règles levées par [`crate::Tstd`].
@@ -412,9 +420,70 @@ pub fn no_hrd(missing: MissingHrd, codec: Codec) -> Message {
     }
 }
 
-/// Message d'un arrêt du jugement ([`crate::Sink::unjudged`]), placé sur l'image où il commence.
+/// Pourquoi un contrôle ne juge pas : cause d'un modèle, modèle impossible, ou limite de l'analyse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Reason {
+    Why(UnjudgedWhy),
+    Model(NoModel),
+    /// Contenu chiffré : ni en-têtes, ni délais.
+    Encrypted,
+    /// Profil hors des tableaux de limites.
+    UnknownProfile,
+    /// MPEG-1 : son buffer n'est pas simulé.
+    Mpeg1,
+}
+
+impl From<UnjudgedWhy> for Reason {
+    fn from(why: UnjudgedWhy) -> Reason {
+        Reason::Why(why)
+    }
+}
+
+impl From<NoModel> for Reason {
+    fn from(why: NoModel) -> Reason {
+        Reason::Model(why)
+    }
+}
+
+impl Reason {
+    /// Code rangé en base et donné à `buf-unjudged` ; un texte par code, dans chaque langue.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Reason::Why(why) => why.code(),
+            Reason::Model(NoModel::LevelLimit) => "level-limit",
+            Reason::Model(NoModel::NothingDeclared) => "nothing-declared",
+            Reason::Model(NoModel::RateTooHigh) => "rate-too-high",
+            Reason::Model(NoModel::BufferTooLarge) => "buffer-too-large",
+            Reason::Model(NoModel::UnknownSchedule) => "unknown-schedule",
+            Reason::Model(NoModel::SeveralCpbs) => "several-cpbs",
+            Reason::Model(NoModel::NoClock) => "no-clock",
+            Reason::Model(NoModel::Extreme) => "extreme",
+            Reason::Model(NoModel::UnknownLevel) => "unknown-level",
+            Reason::Model(NoModel::DpbTooLarge) => "dpb-too-large",
+            Reason::Model(NoModel::UnknownRate) => "no-rate",
+            Reason::Encrypted => "encrypted",
+            Reason::UnknownProfile => "unknown-profile",
+            Reason::Mpeg1 => "mpeg1",
+        }
+    }
+
+    /// Bord normal d'une capture ([`UnjudgedWhy::is_edge`]).
+    #[must_use]
+    pub const fn is_edge(self) -> bool {
+        matches!(self, Reason::Why(why) if why.is_edge())
+    }
+
+    /// Contrôle sans objet ([`UnjudgedWhy::is_exempt`]).
+    #[must_use]
+    pub const fn is_exempt(self) -> bool {
+        matches!(self, Reason::Why(why) if why.is_exempt())
+    }
+}
+
+/// Message d'un contrôle qui ne juge pas ([`crate::Sink::unjudged`]), placé sur sa première image.
 #[must_use]
-pub fn unjudged(why: UnjudgedWhy, decode_idx: u32) -> Message {
+pub fn unjudged(why: impl Into<Reason>, decode_idx: u32) -> Message {
     Message::new(
         &UNJUDGED.def,
         UNJUDGED.severity,
@@ -422,5 +491,5 @@ pub fn unjudged(why: UnjudgedWhy, decode_idx: u32) -> Message {
         UNJUDGED.sub,
     )
     .frame(decode_idx)
-    .param("reason", Param::Text(why.code().to_owned()))
+    .param("reason", Param::Text(why.into().code().to_owned()))
 }

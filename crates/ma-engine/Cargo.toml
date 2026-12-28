@@ -48,6 +48,7 @@ url = "2"
 [dev-dependencies]
 ma-engine = { path = ".", features = ["test-hooks", "dispatch"] }
 ma-bits = { path = "../ma-bits", features = ["writer"] }
+ma-buffer = { path = "../ma-buffer" }
 ma-dash = { path = "../ma-dash" }
 ma-decode = { path = "../ma-decode", features = ["fake"] }
 ma-ffmpeg = { path = "../ma-ffmpeg" }

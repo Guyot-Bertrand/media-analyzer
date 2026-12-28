@@ -1535,6 +1535,17 @@ buf-cpb-initial-range = Délai initial du CPB hors limites (HRD { $hrd ->
    *[other] {" "}({ $count } images en { $duration } ms)
 } ({ $clause }).
 buf-cpb-initial-range-hint = La taille de CPB déclarée est peut-être trop petite, ou le délai pourrait avoir été calculé pour un autre débit.
+buf-cpb-initial-alt-range = Délai initial alternatif du CPB hors limites (HRD { $hrd ->
+    [nal] NAL
+   *[vcl] VCL
+}, test { $index }) : à l'image { $picture } (ordre de décodage, à partir de 0), initial_alt_cpb_removal_delay { $kind ->
+    [zero] est nul, ce qui est interdit
+   *[long] vaut { $worst },{ $frac } ms, plus que les { $max },{ $max_frac } ms que le CPB contient au débit déclaré
+}{ $count ->
+    [1] {""}
+   *[other] {" "}({ $count } images en { $duration } ms)
+} ({ $clause }).
+buf-cpb-initial-alt-range-hint = La taille de CPB déclarée est peut-être trop petite, ou le délai pourrait avoir été calculé pour un autre débit.
 tim-hrd-dts = DTS en désaccord avec le HRD : à l'image { $picture } (ordre de décodage, à partir de 0), le DTS est { $found },{ $found_frac } s, alors que les SEI donnent { $expected },{ $expected_frac } s, soit { $worst },{ $frac } ms trop { $side ->
     [early] tôt
    *[late] tard
@@ -1569,7 +1580,7 @@ buf-estimated-underflow = Buffer estimé vide trop tôt : à l'image { $picture
 buf-estimated-underflow-hint = Ce n'est pas une erreur : le vrai débit d'entrée n'est pas connu. Une image ou une scène est peut-être trop grosse pour une diffusion à ce débit.
 buf-no-hrd = CPB déclaré sans objet : le flux ne déclare pas de HRD. Ce n'est pas une erreur.
 buf-no-hrd-hint = Pour une diffusion à débit constant ou contrôlé, activer le HRD dans l'encodeur (par exemple nal-hrd avec x264) pourrait permettre ce contrôle.
-buf-hrd-no-sei = CPB déclaré non simulé : le flux déclare un HRD, mais ne porte pas les SEI buffering_period et pic_timing qui en donnent les instants. La norme les demande dans le flux, sauf si elles sont transmises par un autre moyen ({ $clause }).
+buf-hrd-no-sei = CPB déclaré non simulé : le flux déclare un HRD, mais il manque au moins une des deux SEI qui en donnent les instants, buffering_period et pic_timing. La norme les demande toutes les deux dans le flux, sauf si elles sont transmises par un autre moyen ({ $clause }).
 buf-hrd-no-sei-hint = L'encodeur devrait sans doute écrire ces SEI, ou ne pas déclarer de HRD. Un outil de remultiplexage les a peut-être retirées.
 buf-dpb-overflow = Trop d'images à garder dans le DPB : { $worst } pour une taille de { $size }, à l'image { $picture } (ordre de décodage, à partir de 0){ $count ->
     [1] {""}
@@ -1591,9 +1602,9 @@ buf-vbv-rate = Débit d'entrée du VBV trop élevé : les vbv_delay demandent {
    *[other] {" "}({ $count } images en { $duration } ms)
 } ({ $clause }).
 buf-vbv-rate-hint = Le débit de la séquence est peut-être sous-estimé, ou les vbv_delay n'ont pas été recalculés après une modification du flux. Un montage sans réencodage pourrait l'expliquer.
-buf-unjudged = Buffers non jugés à partir de cette image : { $reason ->
+buf-unjudged = Buffers : un contrôle ou plus ne juge pas cette image, et peut-être les suivantes : { $reason ->
     [backlog] trop de données en attente dans la simulation, repartie d'un buffer vide
-    [clock-break] l'horloge du programme recule ou saute, la simulation est repartie d'un buffer vide
+    [clock-break] l'horloge du programme recule ou saute à cet endroit. Les buffers repartent sans leur contenu d'avant, et le DPB ne juge plus rien jusqu'au point d'accès suivant
     [no-schedule] le flux annonce des délais (HRD ou vbv_delay), mais ils manquent ou sont illisibles
     [damaged] des données de l'image manquent
     [before-buffering] le flux commence avant la première SEI buffering_period, qui fixe les instants du HRD
@@ -1604,12 +1615,39 @@ buf-unjudged = Buffers non jugés à partir de cette image : { $reason ->
     [unknown-duration] la durée d'affichage de l'image précédente est inconnue (pic_struct réservé)
     [loss] des paquets sont perdus, et les délais ne se suivent plus
     [no-stamp] des images n'ont pas d'horodatage
-    [stream-edge] première ou dernière image du flux : celle qui la précède ou qui la suit est inconnue, et le VBV en dépend
-    [sequence-edge] une séquence commence ou finit à cette image, ou le contrôle reprend après une perte : l'image qui la précède ou qui la suit n'est pas connue du VBV, qui en dépend
+    [stream-edge] première ou dernières images du flux : celle qui les précède ou qui les suit est inconnue, et le résultat en dépend
+    [sequence-edge] une séquence commence ou finit à cette image, ou le contrôle reprend après une perte : l'image qui la précède ou qui la suit n'est pas connue, et le résultat en dépend
     [unreadable] l'en-tête de l'image, ou les paramètres qu'il cite, manquent ou sont illisibles
     [unknown-refs] l'image change le sort d'images de référence d'avant le début ou d'avant une perte, qu'on ne connaît pas
     [mixed-delays] vbv_delay donne un délai pour certaines images et aucun (0xFFFF) pour d'autres
     [removal-late] en faible délai, une image est retirée du VBV plus tard que prévu, et les instants suivants ne sont plus sûrs
+    [before-access] le flux commence avant le premier point d'accès : ces images ne peuvent pas être décodées seules
+    [access-late] le premier point d'accès vient plus de 10 s après le début du flux
+    [before-pcr] le premier PCR n'est pas encore arrivé : l'heure d'arrivée des paquets est inconnue
+    [after-last-pcr] le dernier PCR est passé : l'heure d'arrivée des paquets n'est plus qu'estimée
+    [pcr-absent] plus d'une seconde de flux n'a pas de PCR : l'heure d'arrivée des paquets est inconnue
+    [too-many-segments] l'horloge du programme a trop de ruptures : l'analyse ne date plus les paquets suivants
+    [unknown-byte] la fin de l'image n'est connue qu'au paquet près, et le résultat en dépend
+    [second-field] l'image est le second champ d'une paire, et son instant de décodage n'est pas déclaré
+    [picture-24h] le flux annonce des images de 24 heures, sans PTS : celle-ci en est peut-être une
+    [variable-rate] la cadence est variable et n'est pas déclarée
+    [unknown-rate] la cadence n'est pas déclarée, seulement mesurée
+    [low-delay] le flux est déclaré à faible délai : une image peut y arriver en retard
+    [trick-mode] le flux est en mode « trick » (avance ou retour rapide) : les règles normales ne s'appliquent pas
+    [level-limit] la limite de débit ou de buffer du niveau déclaré n'est pas utilisable
+    [nothing-declared] le débit ou la taille de buffer déclarés sont nuls
+    [rate-too-high] le débit déclaré dépasse dix fois celui du niveau : la valeur est sans doute fausse
+    [buffer-too-large] le buffer déclaré est plus grand que le maximum du niveau, et le modèle de la norme n'est alors pas défini
+    [unknown-schedule] le descripteur désigne un CPB (target_schedule_idx) que le flux ne déclare pas
+    [several-cpbs] le flux déclare plusieurs CPB, et rien ne dit lequel le transport suit
+    [no-clock] le HRD est déclaré sans son horloge (num_units_in_tick et time_scale) : ses délais n'ont pas de durée
+    [extreme] les valeurs du HRD sont démesurées, et ne se calculent pas exactement
+    [unknown-level] le niveau est absent ou inconnu, et la taille ou le débit qu'il fixe ne sont pas déclarés
+    [dpb-too-large] le DPB déclaré dépasse 16 images, le maximum de la norme
+    [no-rate] ni horodatages ni cadence déclarée : les images n'ont pas d'instant
+    [encrypted] la vidéo est chiffrée : ses en-têtes et ses délais sont illisibles
+    [unknown-profile] le profil n'a pas de limites de débit et de buffer connues de l'analyse
+    [mpeg1] la vidéo est en MPEG-1, dont le buffer n'est pas simulé
    *[other] raison inconnue
 }.
 buf-unjudged-hint = Le reste du flux est peut-être jugé normalement. Si la cause se répète, vérifier d'abord les horodatages et les pertes de paquets pourrait aider.

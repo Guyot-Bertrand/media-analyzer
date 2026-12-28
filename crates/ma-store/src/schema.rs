@@ -39,12 +39,13 @@
 //! - `br_slices`, `br_slice_pos`, `br_totals`, `br_timing` : débits (voir `bitrate.rs`) ;
 //! - `verdicts`, `unjudged`, `measured` : conformité vidéo par séquence : verdicts par fait et règle,
 //!   règles non jugées, valeurs mesurées (voir `verdicts.rs`) ;
-//! - `curves`, `curve_info`, `curve_segments`, `timing_info`, `episodes`, `rule_results`,
+//! - `curves`, `curve_info`, `curve_segments`, `curve_checkpoints`, `timing_info`, `episodes`, `rule_results`,
 //!   `rule_unjudged` : analyses par piste, timing et buffers (voir `curves.rs`) ;
 //! - `events` : événements des segments et du manifeste, `seq` = rowid, index partiels
 //!   `(track, offset)`, `(offset)`, `(segment)` et `(unit)`, index d'expression `events_time`
 //!   (ordre par instant affiché, voir `events.rs`).
 //!
+//! Version 31 (M8f, Tâche 13) : table `curve_checkpoints`.
 //! Version 30 (M8f, Tâche 8) : `timing_info.no_access`.
 //! Version 29 (M8f, Tâche 7) : `timing_info.first_access`.
 //! Version 28 (M8f, Tâche 7) : table `masked_messages` ; les blocs de `curves` portent aussi la plus grande
@@ -72,7 +73,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta` (publique : vérifiée par les tests des lecteurs).
-pub const SCHEMA_VERSION: &str = "30";
+pub const SCHEMA_VERSION: &str = "31";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 /// `synchronous=OFF` est posé avant le passage en WAL : sinon ce passage (journal de retour
@@ -166,6 +167,10 @@ const CURVES_SCHEMA: &str = "
              start INTEGER NOT NULL, end INTEGER NOT NULL, cause TEXT NOT NULL,
              first_idx INTEGER NOT NULL, rate_num INTEGER, rate_den INTEGER, source TEXT,
              PRIMARY KEY(run, track, seg)) WITHOUT ROWID;
+         CREATE TABLE curve_checkpoints(
+             run INTEGER NOT NULL, track INTEGER NOT NULL, t INTEGER NOT NULL,
+             decode_idx INTEGER NOT NULL, packet INTEGER NOT NULL, state BLOB NOT NULL,
+             PRIMARY KEY(run, track, t));
          CREATE TABLE timing_info(
              run INTEGER NOT NULL, track INTEGER NOT NULL, audio INTEGER, rate_num INTEGER,
              rate_den INTEGER, source TEXT, ppm INTEGER, first_access INTEGER,

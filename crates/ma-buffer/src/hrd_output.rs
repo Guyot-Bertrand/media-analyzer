@@ -285,7 +285,7 @@ impl OutputRegularity {
     pub fn push(&mut self, times: &HrdTimes, p: &OutputPicture, out: &mut dyn Sink) {
         if times.restarted {
             // Origine neuve ; des images ont pu se perdre parmi celles en attente.
-            self.s = Outputs::default();
+            self.abandon(UnjudgedWhy::SequenceEdge, out);
         }
         // Un retrait incertain n'est pas plus tôt que son instant nominal.
         let removal = if times.vague {
@@ -334,6 +334,26 @@ impl OutputRegularity {
             blind,
         };
         self.s.pending.insert(rank, new);
+    }
+
+    /// Fin de la séquence ou des données : les images en attente ne sont pas jugées, car une autre pourrait
+    /// encore sortir avant elles. `at_end` : c'est la vraie fin du flux.
+    pub fn finish(mut self, at_end: bool, out: &mut dyn Sink) {
+        self.abandon(
+            if at_end {
+                UnjudgedWhy::StreamEdge
+            } else {
+                UnjudgedWhy::SequenceEdge
+            },
+            out,
+        );
+    }
+
+    fn abandon(&mut self, why: UnjudgedWhy, out: &mut dyn Sink) {
+        for o in std::mem::take(&mut self.s).pending {
+            let t = i64::try_from(o.at.div_euclid(HRD_UNITS)).unwrap_or(i64::MAX);
+            out.unjudged(why, o.decode_idx, t);
+        }
     }
 
     /// Intervalle entre la dernière image sortie et `next`.

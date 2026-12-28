@@ -325,7 +325,9 @@ fn equals_naive_cpb() {
             *seen.entry(id).or_default() += 1;
         }
     }
-    for rule in CPB_RULES {
+    // Les pseudo-flux n'ont pas de délais alternatifs.
+    let drawn = |r: &&EpisodeRule| r.def.id != messages::CPB_ALT_RANGE.def.id;
+    for rule in CPB_RULES.into_iter().filter(drawn) {
         let n = seen.get(rule.def.id).copied().unwrap_or(0);
         assert!(n >= 100, "{} : {n}", rule.def.id);
     }
@@ -1239,11 +1241,13 @@ fn late_first_buffering_is_not_an_edge() {
 #[test]
 #[covers("HRD.CPB.01")]
 fn alternative_delay_within_the_cpb_duration() {
+    let (own, other) = ("buf-cpb-initial-range", "buf-cpb-initial-alt-range");
     for (delay, alt, want) in [
-        (9_000, 0, Some(0)),
-        (9_000, 20_001, Some(20_001)),
-        (9_000, 20_000, None),
-        (0, 9_000, Some(0)),
+        (9_000, 0, vec![(other, 0, 0)]),
+        (9_000, 20_001, vec![(other, 0, 20_001)]),
+        (9_000, 20_000, vec![]),
+        (0, 9_000, vec![(own, 0, 0)]),
+        (0, 20_001, vec![(own, 0, 0), (other, 0, 20_001)]),
     ] {
         for bla_without_rasl in [true, false] {
             let bp = BufferingPeriod {
@@ -1258,10 +1262,6 @@ fn alternative_delay_within_the_cpb_duration() {
                 ..first(0, &bp)
             };
             let out = run(slow(20_000, false), &[one]);
-            let want: Vec<Fault> = want
-                .map(|v| ("buf-cpb-initial-range", 0, v))
-                .into_iter()
-                .collect();
             assert_eq!(out.faults, want, "{delay}, {alt}");
         }
     }
@@ -1689,6 +1689,33 @@ fn shown(decode_idx: u32) -> OutputPicture {
         sequence: 0,
         drops_prior: false,
     }
+}
+
+/// Changement d'origine, ou fin : aucune image en attente ne disparaît sans le dire.
+#[test]
+#[covers("HRD.OUTPUT.01")]
+fn waiting_outputs_never_vanish() {
+    let times = steady(6, tick(1, 25));
+    let mut out = Log::default();
+    let mut m = OutputRegularity::new(tick(1, 25), true);
+    for (n, t) in (0..).zip(&times) {
+        m.push(t, &shown(n), &mut out);
+    }
+    let waiting: Vec<u32> = (0..6)
+        .filter(|&n| times[n as usize].output.unwrap() > times[5].removal)
+        .collect();
+    assert!(!waiting.is_empty() && out.unjudged.is_empty());
+    let mut ended = Log::default();
+    m.clone().finish(true, &mut ended);
+    let of = |why| waiting.iter().map(|&n| (why, n)).collect::<Vec<_>>();
+    assert_eq!(ended.unjudged, of(UnjudgedWhy::StreamEdge));
+    let again = HrdTimes {
+        restarted: true,
+        ..times[0]
+    };
+    m.push(&again, &shown(6), &mut out);
+    assert_eq!(out.unjudged, of(UnjudgedWhy::SequenceEdge));
+    assert_eq!(out.faults, []);
 }
 
 fn regular(

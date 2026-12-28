@@ -25,8 +25,8 @@ use rusqlite::{Connection, InterruptHandle};
 
 use crate::bitrate::{self, BitrateStats, BrBatch, SeriesPoint};
 use crate::curves::{
-    self, CurveBatch, CurveId, CurveInfoRow, CurveSegmentRow, CurveSlice, EpisodeRow,
-    RuleResultRow, RuleUnjudgedRow, TimingInfoRow,
+    self, CurveBatch, CurveCheckpoint, CurveId, CurveInfoRow, CurveSegmentRow, CurveSlice,
+    EpisodeRow, RuleResultRow, RuleUnjudgedRow, TimingInfoRow,
 };
 use crate::error::StoreError;
 use crate::events::{self, EventFilter, EventRow};
@@ -1637,6 +1637,19 @@ impl Store {
         self.read(ReadLane::Query, |c| curves::segments(c, run, track))
     }
 
+    /// Dernier point de reprise de la piste à `at` ou avant ; `None` : repartir du début.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn curve_checkpoint(
+        &self,
+        run: RunId,
+        track: u32,
+        at: AxisTime,
+    ) -> Result<Option<CurveCheckpoint>, StoreError> {
+        self.read(ReadLane::Query, |c| curves::checkpoint(c, run, track, at.0))
+    }
+
     /// Références de l'analyse de timing `run` de la piste ; `None` : pas encore connues.
     ///
     /// # Errors
@@ -2204,8 +2217,8 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(version, Value::Text("30".into()));
-        assert_eq!(schema::SCHEMA_VERSION, "30");
+        assert_eq!(version, Value::Text("31".into()));
+        assert_eq!(schema::SCHEMA_VERSION, "31");
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));
@@ -2236,6 +2249,7 @@ mod tests {
                 "br_slices",
                 "br_timing",
                 "br_totals",
+                "curve_checkpoints",
                 "curve_info",
                 "curve_segments",
                 "curves",

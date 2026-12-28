@@ -765,7 +765,6 @@ fn messages_give_the_value_and_the_limit() {
 #[test]
 #[covers("RPT.HINT.01", "I18N.KEYS.01")]
 fn dpb_and_vbv_texts_exist_in_both_languages() {
-    use UnjudgedWhy as W;
     let locales = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
     let rules = [&DPB_OVERFLOW].into_iter().chain(VBV_RULES);
     let defs: Vec<_> = rules.clone().map(|r| r.def).collect();
@@ -778,24 +777,6 @@ fn dpb_and_vbv_texts_exist_in_both_languages() {
             assert_eq!(rule.hint, format!("{}-hint", rule.def.id));
             let hint = entries.iter().find(|e| e.id == rule.hint).unwrap();
             assert!(!hint.text.is_empty() && hint.vars.is_empty(), "{}", hint.id);
-        }
-        // Chaque raison que donnent ces deux modèles est dite, pas seulement « inconnue ».
-        let all = std::fs::read_to_string(&file).unwrap();
-        let start = all.find("\nbuf-unjudged = ").unwrap();
-        let reasons = &all[start..start + all[start..].find("*[other]").unwrap()];
-        for why in [
-            W::NoStamp,
-            W::NoSchedule,
-            W::Loss,
-            W::StreamEdge,
-            W::SequenceEdge,
-            W::Unreadable,
-            W::UnknownRefs,
-            W::MixedDelays,
-            W::RemovalLate,
-            W::Backlog,
-        ] {
-            assert!(reasons.contains(&format!("[{}]", why.code())), "{why:?}");
         }
     }
 }

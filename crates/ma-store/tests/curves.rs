@@ -9,9 +9,9 @@ use ma_core::{
     TICKS_PER_SECOND, Worst,
 };
 use ma_store::{
-    CurveBatch, CurveBuilder, CurveId, CurveSegmentRow, CurveSlice, MAX_CURVE_POINTS,
-    MessageFilter, PageAt, PageFrom, RuleResultRow, RunKind, RunReporter, RunStatus, Store,
-    StoreOptions, TextRenderer, Workspace,
+    CurveBatch, CurveBuilder, CurveCheckpoint, CurveId, CurveSegmentRow, CurveSlice,
+    MAX_CHECKPOINT_BYTES, MAX_CURVE_POINTS, MessageFilter, PageAt, PageFrom, RuleResultRow,
+    RunKind, RunReporter, RunStatus, Store, StoreOptions, TextRenderer, Workspace,
 };
 use ma_trace::covers;
 
@@ -253,6 +253,45 @@ static RULE: EpisodeRule = EpisodeRule {
     clause: Clause::None,
     worst: Worst::Lowest,
 };
+
+/// Le point de reprise rendu est le dernier à l'instant demandé ou avant ; un état trop gros n'est pas
+/// écrit, et une nouvelle analyse efface ceux d'avant.
+#[test]
+#[covers("BUF.CURVE.01")]
+fn last_checkpoint_before_an_instant() {
+    let (_w, s) = store();
+    let begin = || {
+        s.begin_track_run(RunKind::Buffers, 7, String::new(), 0)
+            .unwrap()
+    };
+    let run = begin();
+    let point = |n: u32, len| CurveCheckpoint {
+        t: AxisTime(i64::from(n) * 10 * TICKS_PER_SECOND),
+        decode_idx: n * 250,
+        packet: u64::from(n) * 1_000,
+        state: vec![n as u8; len],
+    };
+    let checkpoints = vec![point(1, 9), point(2, MAX_CHECKPOINT_BYTES), {
+        point(3, MAX_CHECKPOINT_BYTES + 1)
+    }];
+    let batch = CurveBatch {
+        track: 7,
+        checkpoints,
+        ..CurveBatch::default()
+    };
+    s.put_curves(run, batch).unwrap();
+    s.flush().unwrap();
+    let at = |s: &Store, run, t| s.curve_checkpoint(run, 7, AxisTime(t)).unwrap();
+    let second = TICKS_PER_SECOND;
+    assert_eq!(at(&s, run, 10 * second - 1), None);
+    assert_eq!(at(&s, run, 10 * second), Some(point(1, 9)));
+    let two = Some(point(2, MAX_CHECKPOINT_BYTES));
+    assert_eq!(at(&s, run, 60 * second), two);
+    let next = begin();
+    s.flush().unwrap();
+    assert_eq!(at(&s, run, 60 * second), None);
+    assert_eq!(at(&s, next, 60 * second), None);
+}
 
 fn episode(first_idx: u32) -> Episode {
     Episode {

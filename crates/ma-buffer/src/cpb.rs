@@ -633,9 +633,13 @@ impl Cpb {
     ) {
         let u = &self.u;
         let wrong = |d: &InitialDelay| d.delay == 0 || i128::from(d.delay) * u.khz90 > u.size;
-        let mut written = std::iter::once(first).chain(self.written_alternative(b));
-        if let Some(d) = written.find(wrong) {
-            out.fault(&messages::CPB_INITIAL_RANGE, idx, at, d.delay.into());
+        for (rule, d) in [
+            (&messages::CPB_INITIAL_RANGE, Some(first)),
+            (&messages::CPB_ALT_RANGE, self.written_alternative(b)),
+        ] {
+            if let Some(d) = d.filter(wrong) {
+                out.fault(rule, idx, at, d.delay.into());
+            }
         }
         let Gap::Exact(gap) = gap else { return };
         let delay = i128::from(first.delay);

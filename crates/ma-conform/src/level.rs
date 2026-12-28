@@ -26,7 +26,9 @@
 //! A-4), niveaux H.264 où l'entrelacé est interdit, `f_code` de H.262, limites HEVC de segments et
 //! de tuiles plus basses que celles de la table A.8, qui dépendent du temps de retrait du CPB.
 
-use ma_core::facts::{DeclaredRate, FactId, FactSource, FactUnit, HrdRate, VideoFacts};
+use ma_core::facts::{
+    DeclaredRate, FactId, FactSource, FactUnit, HrdRate, ProfileFact, VideoFacts,
+};
 use ma_core::{Codec, Param, Ratio, SlidingMax};
 
 use crate::log::{Detail, Measured, Sink, text, uint};
@@ -745,12 +747,7 @@ impl Level {
             }
             return true;
         };
-        // HbrFactor : 1 en Main et Main 10, sinon 2 − general_lower_bit_rate_constraint_flag.
-        let hbr = if p.idc == 4 && p.constraints & 1 == 0 {
-            2
-        } else {
-            1
-        };
+        let hbr = u64::from(hbr_factor(&p));
         let who = Who {
             profile: name,
             tier: if high { "High" } else { "Main" },
@@ -949,6 +946,16 @@ fn no_limits(codec: Codec, sequence: u32, sink: &mut Sink<'_>) {
         if !other.contains(rule) {
             sink.log.not_judged(sequence, rule, Why::NoLimits);
         }
+    }
+}
+
+/// `HbrFactor` (H.265 §A.4.2) : 1 en Main et Main 10, sinon 2 − `general_lower_bit_rate_constraint_flag`.
+#[must_use]
+pub fn hbr_factor(p: &ProfileFact) -> u32 {
+    if p.idc == 4 && p.constraints & 1 == 0 {
+        2
+    } else {
+        1
     }
 }
 
