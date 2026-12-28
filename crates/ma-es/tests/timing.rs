@@ -191,6 +191,13 @@ fn vbv_delay_matches_trace_headers() {
             .collect();
         assert_eq!(got, want, "{name}");
         assert!(!got.is_empty(), "{name}");
+        // Deux images dans une entrée (paire de champs) : chacune garde ses valeurs.
+        let aus = cut(Codec::Mpeg2, &es);
+        for pair in aus.windows(2).take(30) {
+            let each = pair.iter().map(|au| au_timing(Codec::Mpeg2, &params, au));
+            let both = au_timings(Codec::Mpeg2, &params, &pair.concat());
+            assert_eq!(both, each.collect(), "{name}");
+        }
     }
 }
 
