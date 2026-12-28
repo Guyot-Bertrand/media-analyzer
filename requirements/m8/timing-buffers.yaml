@@ -212,7 +212,7 @@
     - "Un dpb_output_delay faux sur une image lève l'erreur."
     - "Un MP4 aux PTS irréguliers, sans SEI de timing, ne lève aucune erreur."
   levels: [unit]
-  source: "H.264 §E.2.1 ; H.265 §E.3.1"
+  source: "H.264 §E.2.1 ; H.265 §E.3.2"
   status: validated
 
 - id: VBV.MODEL.01

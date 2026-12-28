@@ -87,7 +87,7 @@ Famille `Video`, sous-familles `timing` et `buffer`. Règle de M8e : obligation 
 | Marge avant décodage positive mais sous le seuil réglable (40 ms par défaut) | avertissement (exception décidée par le porteur) | sans exigence normative |
 | CPB déborde, ou se vide hors `low_delay_hrd_flag` = 1 ; `initial_cpb_removal_delay` incohérent ; DPB déborde | erreur | H.264 §C.3 ; H.265 §C.4 |
 | VBV déborde, ou se vide hors `low_delay` = 1 | erreur | H.262 annexe C |
-| Instants de sortie du HRD irréguliers alors que la cadence est déclarée fixe (jugé avec les SEI de timing seulement) | erreur | H.264 E.2.1, H.265 E.3.1 |
+| Instants de sortie du HRD irréguliers alors que la cadence est déclarée fixe (jugé avec les SEI de timing seulement) | erreur | H.264 E.2.1, H.265 E.3.2 |
 | Écart à la cadence ou écart A/V dont la valeur absolue, depuis le début du tronçon, dépasse un seuil réglable (40 ms par défaut) ; saut ou irrégularité de PTS. | information | sans exigence normative |
 | Buffer estimé vidé | information, « estimation » | — |
 | HRD ou SEI de timing absents ; élément non jugé | information | — |

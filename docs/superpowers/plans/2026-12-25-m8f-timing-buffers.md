@@ -52,7 +52,7 @@
 - **P6 · Départ et reprise** : les modèles partent vides, au premier point d'accès dont le PES commence dans le tronçon. Une access unit dont un octet précède ce départ n'est pas jugée. Un contenu initial inconnu ne peut que cacher un débordement, jamais en inventer un.
 - **P7 · Épisode** : ouvert au premier défaut, fermé après 1 s de temps de décodage sans défaut, ou à la fin du tronçon. Au plus 1 000 épisodes par règle et par vidéo ; au-delà, compte total seulement, et l'interface le dit.
 - **P8 · Seuil changé** : l'analyse `Timing` est relancée (index seulement). La passe des buffers ne dépend pas du seuil.
-- **P9 · Tolérance du HRD** : les temps du HRD sont rationnels ; ils sont comptés en ticks de 27 MHz × 2^20, arrondis en faveur du flux. Accord DTS / HRD : écart toléré d'un tick de 90 kHz, plus la dérive permise de l'horloge (30 ppm) depuis le dernier point d'ancrage.
+- **P9 · Tolérance du HRD** : les temps du HRD sont rationnels ; ils sont comptés en ticks de 27 MHz × 2^20, arrondis en faveur du flux. Accord DTS / HRD : écart toléré d'un tick de 90 kHz et de `STAMP_TOLERANCE`, plus une dérive de 100 ppm d'une image à la suivante. H.222.0 §2.4.3.7 admet deux horloges différentes (« within the accuracy of their respective clocks ») et ne borne que celle du programme (30 ppm) : celle du HRD n'a pas de limite écrite (Tâche 11). La simulation du CPB n'a, elle, aucune tolérance : l'annexe C calcule en valeurs réelles, et les comparaisons se font avant tout arrondi.
 - **P9 bis · Tolérance de datation** (décision du contrôleur, Tâche 9, tour 1) : une faute doit dépasser ce que la norme permet aux instants eux-mêmes. En ticks de 27 MHz, `ma_core::{PCR_TOLERANCE, STAMP_TOLERANCE}` et `ma_buffer::Tolerance::STREAM` :
   - **313 pour un retard** = 299 + 14. `DTS = (f × td) DIV 300` (éq. 2-12) : le vrai décodage suit 300 × DTS de moins de 300 ticks. PCR à ±500 ns (§2.4.2.3), soit 13,5 ticks, et un demi-tick d'arrondi de l'arrivée. Sert à `buf-late`, `buf-eb-underflow`, `buf-mb-underflow` et à l'instant où `buf-eb-overflow` compte EB (délais du HRD et `vbv_delay` sont aussi en 90 kHz : H.262 C.3.1, note).
   - **14 pour un séjour** (`buf-delay`) : un DTS tronqué ne peut que l'abréger.
@@ -99,13 +99,14 @@ TB = 512 octets dans tous les cas. Toutes les tailles sont converties en octets 
 | | `tim-pts-before-dts`, `tim-dts-not-increasing`, `tim-dts-without-pts` | Error | T | H.222.0 §2.4.3.7 |
 | | `tim-dts-redundant` (DTS présent et égal au PTS), `tim-pts-missing` (première image, ou après une discontinuité de décodage) | Error | T | H.222.0 §2.7.5 |
 | | `tim-cadence-drift`, `tim-cadence-step`, `tim-av-drift` | Info | T | — |
-| | `tim-hrd-mismatch` (`stamp` = dts ou pts) | Error | B | H.222.0 §2.4.3.7 |
-| | `tim-hrd-output` (sortie irrégulière, cadence fixe déclarée) | Error | B | H.264 E.2.1, H.265 E.3.1 |
+| | `tim-hrd-dts`, `tim-hrd-pts` (prévus en une règle, `tim-hrd-mismatch` ; deux épisodes distincts, Tâche 11) | Error | B | H.222.0 §2.4.3.7 |
+| | `tim-hrd-output` (sortie irrégulière, cadence fixe déclarée) | Error | B | H.264 §E.2.1, H.265 §E.3.2 |
 | `buffer` | `buf-late` (image arrivée après son DTS) | Error | T | H.222.0 §2.4.2.7, §2.14.3.1, §2.17.2 |
 | | `buf-eb-underflow`, `buf-tb-overflow`, `buf-mb-overflow`, `buf-eb-overflow` | Error | B | idem |
 | | `buf-tb-not-empty`, `buf-mb-not-empty` (MPEG-2 par fuite), `buf-delay`, `buf-au-too-large` | Error | B | idem |
 | | `buf-mb-underflow` (méthodes HRD et `vbv_delay` : octet absent de MB à l'instant fixé ; ajoutée à la Tâche 9) | Error | B | H.222.0 §2.4.2.7, §2.6.67, §2.6.98 |
 | | `buf-cpb-overflow`, `buf-cpb-underflow`, `buf-cpb-initial-delay` (`hrd` = nal ou vcl, `index`) | Error | B | H.264 §C.3, H.265 §C.4 |
+| | `buf-cpb-initial-range` (délai initial nul, ou plus long que la durée du CPB ; ajoutée à la Tâche 11) | Error | B | H.264 §D.2.2, H.265 §D.3.2 |
 | | `buf-dpb-overflow` | Error | B | idem |
 | | `buf-vbv-overflow`, `buf-vbv-underflow`, `buf-vbv-rate` | Error | B | H.262 annexe C |
 | | `buf-estimated-underflow`, `buf-unjudged` (`reason`), `buf-no-hrd` | Info | B | — |
@@ -539,11 +540,23 @@ TS : une passe de `PacketScanner` sur les seuls paquets de la vidéo ; instants 
   - `Au.on_time` : marge de −313 ticks ou plus (`STAMP_TOLERANCE`), comme `buf-late` ; sinon les deux règles ne se raccordent plus.
   - Une image non jugée quitte EB dès son annonce : lui donner son DTS, même faux, ne retient pas les suivantes.
   - `Sink::unjudged` sort à chaque image (`Damaged`) ou nouveau départ (`ClockBreak`, `Backlog`) : regrouper par cause et par épisode avant d'écrire un message.
-  - `buf-unjudged` n'a de texte que pour les raisons du modèle ; y ajouter celles de l'appelant (perte, chiffré, niveau sans limite, profil hors des tableaux, MPEG-1, `after-last-pcr` et les autres causes d'`UnjudgedWhy`, les six de `NoModel`), sinon il dit « raison inconnue ».
+  - `buf-unjudged` n'a de texte que pour les raisons du modèle ; y ajouter celles de l'appelant (perte, chiffré, niveau sans limite, profil hors des tableaux, MPEG-1, `after-last-pcr` et les autres causes d'`UnjudgedWhy`, les dix de `NoModel`), sinon il dit « raison inconnue ».
   - Point de reprise : 13 à 18 Ko, mais 117 Ko mesurés quand MB garde 320 Ko, au-delà des 64 Kio prévus. Or un débordement est justement ce que l'on ouvrira : mesurer, et relever la limite s'il le faut.
   - Mode « trick » : méthode par fuite, et `Au.judged` faux (retrait des images B inconnu).
-  - `low_delay` en HEVC a deux sources (Tâche 10) : pour exempter une image en retard, prendre `TimingDecl::low_delay` (vrai si le HRD du SPS ou celui du VPS le dit), comme le timing ; pour `Cpb::new`, `VideoFacts::low_delay_hrd`, celui du HRD dont viennent les débits.
+  - `low_delay` en HEVC a deux sources (Tâche 10) : pour exempter une image en retard, prendre `TimingDecl::low_delay` (vrai si le HRD du SPS ou celui du VPS le dit), comme le timing ; pour `CpbParams.low_delay`, `VideoFacts::low_delay_hrd`, celui du HRD dont viennent les débits.
   - `UnjudgedWhy::{Backlog, NoSchedule}` : noms à donner au contrat (`TimingReason`) à la Tâche 14 ; d'ici là, `Other`.
+
+- **CPB, horodatages et estimation tels que livrés (Tâche 11)** :
+  - `Cpb` : un objet par test déclaré (`HrdTest` : NAL ou VCL, `SchedSelIdx`), et **un `EpisodeTracker` par objet**, car les mêmes règles servent à tous. `messages::cpb_message` prend ses `CpbParams`.
+  - `HrdAu` : une par access unit (`au_timings` en rend deux pour une paire de champs). `removal_delay` tel que codé ; `discardable` et `bla_without_rasl` d'après le type d'unité et `TemporalId` (HEVC seulement).
+  - MP4 : donner la taille Annexe B si elle se reconstitue, sinon `nal_slack` = de combien elle peut se tromper (4 octets par unité, plus la taille des jeux de paramètres absents de l'échantillon). C-15 et C-16 ne sont alors plus jugés, et une faute doit dépasser le doute.
+  - `skip(why, …)` à chaque image perdue, abîmée, sans jeu de paramètres, ou dont `AuTiming.unreadable` est vrai ; plus rien n'est jugé jusqu'à la `buffering_period` suivante. `Sink::unjudged` sort à chaque image : regrouper.
+  - Nouveaux paramètres (SPS changé) : `finish`, puis un nouvel objet. `Sink::level` et les instants comptent depuis l'image où `HrdTimes.restarted` est vrai, pas sur l'axe du programme : placer la courbe par le DTS de cette image.
+  - HEVC avec `sub_pic_hrd_params_present_flag` : `UnjudgedWhy::DecodingUnit`, dit par l'appelant, pour les seuls tests par unité de décodage ; le HRD par access unit reste simulé.
+  - `StampAgreement` et `OutputRegularity` : un seul objet, nourri par le premier test NAL (sinon VCL), car les instants nominaux ne dépendent guère du test. Horodatages **portés** seulement, déroulés ; PTS `None` si l'image n'est pas montrée. Objet neuf à chaque rupture de l'horloge du programme. `messages::stamp_message` demande l'horodatage de l'image `worst_idx` : le garder.
+  - `OutputRegularity` seulement si la cadence est déclarée fixe (`fixed_frame_rate_flag` ; HEVC : `fixed_pic_rate_within_cvs_flag`, et `across` d'après `fixed_pic_rate_general_flag`). Les dernières images d'un flux, qui peut être coupé, ne sont pas jugées.
+  - Sans HRD ou sans SEI : `messages::no_hrd`, une fois, puis `Assumptions::new` et `EstimatedCpb`. `NoModel` a quatre variantes de plus (`NoClock`, `Extreme`, `UnknownLevel`, `UnknownRate`), soit dix textes à prévoir.
+  - `UnjudgedWhy::{BeforeBuffering, HrdDelay, DecodingUnit}` : aussi à nommer dans `TimingReason` à la Tâche 14.
 
 - [ ] **Étape 1 :** tests : `ts_models_by_codec` ; `mp4_hrd_and_estimated` ; `es_declared_and_estimated` ; `fine_equals_full_simulation` (fenêtre au milieu, égale à une simulation complète) ; `single_picture_dip_visible` ; `partial_kept_after_cancel` ; `cancel_under_500ms` ; `loss_restarts_models` ; `parameters_change_mid_stream` ; `encrypted_not_judged` ; `hostile_hrd_and_pcr` ; `curves_counted_in_workspace` ; `rewritten_file_voids_all` ; `growing_file_says_reopen` ; `lost_segments_named` ; `pid_removed_then_back` ; `panic_ends_as_failed` ; `unjudged_listed`.
 - [ ] **Étape 2 :** ÉCHEC, implémentation ; débit de la passe sur `mpts_long`, comparé à TR 101 290, au rapport ; commit `feat(ma-open): passe des buffers, détail exact d'une fenêtre courte`.
