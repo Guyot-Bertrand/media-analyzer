@@ -160,6 +160,7 @@ pub(crate) fn hrd<R: Recorder>(
             h.nal_rates.clear();
             h.vcl_rates.clear();
             let general = s.at(&[i]).flag("fixed_pic_rate_general_flag")?;
+            h.fixed_across = general;
             // fixed_pic_rate_within_cvs_flag vaut 1 quand fixed_pic_rate_general_flag vaut 1.
             let cvs = general || s.at(&[i]).flag("fixed_pic_rate_within_cvs_flag")?;
             let low_delay = if cvs {

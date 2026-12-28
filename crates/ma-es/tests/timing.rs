@@ -4,8 +4,8 @@
 use ma_bits::{BitWriter, escape};
 use ma_core::{Codec, ParamKind};
 use ma_es::{
-    AuTiming, BufferingPeriod, InitialDelay, StoredParam, au_timing, au_timings, framer,
-    param_set_ids, units,
+    AuTiming, BufferWalker, BufferingPeriod, ContainerHdr, InitialDelay, RefsWalker, StoredParam,
+    au_timing, au_timings, framer, param_set_ids, units, video_facts,
 };
 use ma_testkit::{TraceUnit, corpus_file, ffmpeg_es, trace_headers};
 use proptest::prelude::*;
@@ -161,6 +161,94 @@ fn au_timing_matches_trace_headers() {
 
 /// MPEG-2 : `vbv_delay` de chaque image, 0xFFFF compris.
 #[ma_trace::covers("SYN.SEI.04")]
+/// Bloc de séquence MPEG-2 tel que l'index le garde : `first`, une unité d'`au`, et ses extensions.
+fn sequence_block<'a>(au: &'a [u8], first: &'a [u8]) -> &'a [u8] {
+    let start = first.as_ptr() as usize - au.as_ptr() as usize;
+    let next = units(Codec::Mpeg2, au).find(|(at, u)| *at > start && !matches!(u[0], 0xB5 | 0xB2));
+    &au[start..next.map_or(au.len(), |(at, _)| at - 3)]
+}
+
+/// Un seul contexte pour tout le flux rend les mêmes valeurs qu'un contexte neuf par image, et les faits
+/// de la fiche ; le parcours des références se reprend à toute image.
+#[test]
+fn one_walk_equals_a_fresh_context_per_picture() {
+    for name in [
+        "h264_hrd_cbr",
+        "hevc_hrd_vbr",
+        "h264_1080i_mbaff",
+        "h264_720p_recovery",
+        "hevc_720p_open_gop",
+        "mpeg2_576i_closed",
+        "mpeg2_576i_open",
+        "h264_size_change",
+    ] {
+        let codec = match name.as_bytes() {
+            [b'h', b'e', ..] => Codec::Hevc,
+            [b'm', ..] => Codec::Mpeg2,
+            _ => Codec::H264,
+        };
+        let path = corpus_file(name);
+        let es = if name == "h264_size_change" {
+            std::fs::read(path).unwrap()
+        } else {
+            ffmpeg_es(&path)
+        };
+        let mut before = Vec::new();
+        let mut walk = BufferWalker::new(codec, &[]);
+        let mut refs = RefsWalker::new(codec, &[]);
+        let mut seen = Vec::new();
+        for (n, au) in cut(codec, &es).into_iter().enumerate() {
+            let want = au_timings(codec, &before, au);
+            let got = walk.next(au);
+            let timings = |e: &ma_es::BufferEntry| -> Vec<_> {
+                e.pictures.iter().map(|p| p.timing.clone()).collect()
+            };
+            assert_eq!(got.as_ref().map(timings), want, "{name}, {n}");
+            let got = got.unwrap();
+            let facts = video_facts(codec, &before, au, &ContainerHdr::default()).unwrap();
+            let f = &got.decl.facts;
+            assert_eq!(
+                (&f.seq, f.profile, f.level, &f.bit_rate, f.references),
+                (
+                    &facts.seq,
+                    facts.profile,
+                    facts.level,
+                    &facts.bit_rate,
+                    facts.references
+                )
+            );
+            if codec != Codec::Mpeg2 {
+                assert_eq!(got.pictures[0].pic_struct, facts.pic_struct, "{name}, {n}");
+            }
+            if !seen
+                .last()
+                .is_some_and(|d| std::sync::Arc::ptr_eq(d, &got.decl))
+            {
+                seen.push(got.decl);
+            }
+            if let Some(w) = &mut refs {
+                let mut again = RefsWalker::resume(codec, &before, &w.save()).unwrap();
+                let one = w.next(au);
+                assert_eq!(again.next(au), one, "{name}, {n}");
+                assert_eq!(again.save(), w.save(), "{name}, {n}");
+            }
+            for mut p in sets(codec, au) {
+                p.serial = before.len().try_into().unwrap();
+                if codec == Codec::Mpeg2 {
+                    p.bytes = sequence_block(au, p.bytes);
+                }
+                before.push(p);
+            }
+        }
+        let size_changes = if name == "h264_size_change" { 2 } else { 1 };
+        assert_eq!(seen.len(), size_changes, "{name}");
+        assert_eq!(seen[0].hrd.is_some(), name.contains("_hrd_"), "{name}");
+        // HEVC : l'horloge n'est lue qu'avec un HRD.
+        let clock = codec == Codec::H264 || seen[0].hrd.is_some();
+        assert_eq!(seen[0].tick.is_some(), clock, "{name}");
+    }
+}
+
 #[test]
 fn vbv_delay_matches_trace_headers() {
     for name in ["mpeg2_vbv_cbr", "mpeg2_vbv_vbr"] {

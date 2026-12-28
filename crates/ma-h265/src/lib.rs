@@ -158,6 +158,9 @@ pub struct Hrd {
     /// `elemental_duration_in_tc_minus1` + 1 de la dernière sous-couche lue. `None` : cadence non
     /// fixe (`fixed_pic_rate_within_cvs_flag` = 0), ou valeur hors de la norme (plus de 2 048).
     pub picture_ticks: Option<u16>,
+    /// `fixed_pic_rate_general_flag` de la dernière sous-couche lue : la cadence fixe vaut aussi d'une
+    /// séquence à la suivante.
+    pub fixed_across: bool,
     /// `low_delay_hrd_flag` de la dernière sous-couche lue.
     pub low_delay: bool,
     /// Lu en entier : les débits sont ceux de la dernière sous-couche.

@@ -207,11 +207,7 @@ pub fn timing_decl(codec: Codec, vps: Option<&[u8]>, set: &[u8]) -> Option<Timin
                 return None;
             };
             let sps = cx.sps(id).filter(|s| s.core_ok)?;
-            let f = ma_h264::facts(sps, None);
-            Some(TimingDecl {
-                frame_rate: f.seq.frame_rate.filter(|_| f.fixed_rate == Some(true)),
-                low_delay: sps.vui.as_ref().and_then(|v| v.low_delay_hrd) == Some(true),
-            })
+            Some(avc_timing(sps))
         }
         Codec::Hevc => {
             let mut cx = ma_h265::Context::new();
@@ -222,32 +218,46 @@ pub fn timing_decl(codec: Codec, vps: Option<&[u8]>, set: &[u8]) -> Option<Timin
                 return None;
             };
             let sps = cx.sps(id).filter(|s| s.core_ok)?;
-            let vps = cx.vps(sps.vps_id);
-            let vui = sps.vui.as_ref();
-            let hrds = [
-                vui.and_then(|v| v.hrd.as_ref()),
-                vps.and_then(|v| v.hrd.as_ref()),
-            ];
-            // Le HRD de l'horloge qui donne la cadence : celle du VUI, sinon celle du VPS.
-            let clock = usize::from(vui.is_none_or(|v| v.timing.is_none()));
-            let fixed = hrds[clock].is_some_and(|h| h.complete && h.picture_ticks.is_some());
-            let f = ma_h265::facts(sps, vps, None);
-            Some(TimingDecl {
-                frame_rate: f.seq.frame_rate.filter(|_| fixed),
-                low_delay: hrds.into_iter().flatten().any(|h| h.low_delay),
-            })
+            Some(hevc_timing(sps, cx.vps(sps.vps_id)))
         }
         Codec::Mpeg2 => {
             let mut cx = ma_mpeg2v::Context::new();
             for u in sequence_units(set) {
                 cx.parse(u, true, &mut Fast);
             }
-            let s = cx.sequence()?;
-            Some(TimingDecl {
-                frame_rate: ma_mpeg2v::facts(s).seq.frame_rate,
-                low_delay: s.low_delay == Some(true),
-            })
+            cx.sequence().map(mpeg2_timing)
         }
+    }
+}
+
+pub(crate) fn avc_timing(sps: &ma_h264::Sps) -> TimingDecl {
+    let f = ma_h264::facts(sps, None);
+    TimingDecl {
+        frame_rate: f.seq.frame_rate.filter(|_| f.fixed_rate == Some(true)),
+        low_delay: sps.vui.as_ref().and_then(|v| v.low_delay_hrd) == Some(true),
+    }
+}
+
+pub(crate) fn hevc_timing(sps: &ma_h265::Sps, vps: Option<&ma_h265::Vps>) -> TimingDecl {
+    let vui = sps.vui.as_ref();
+    let hrds = [
+        vui.and_then(|v| v.hrd.as_ref()),
+        vps.and_then(|v| v.hrd.as_ref()),
+    ];
+    // Le HRD de l'horloge qui donne la cadence : celle du VUI, sinon celle du VPS.
+    let clock = usize::from(vui.is_none_or(|v| v.timing.is_none()));
+    let fixed = hrds[clock].is_some_and(|h| h.complete && h.picture_ticks.is_some());
+    let f = ma_h265::facts(sps, vps, None);
+    TimingDecl {
+        frame_rate: f.seq.frame_rate.filter(|_| fixed),
+        low_delay: hrds.into_iter().flatten().any(|h| h.low_delay),
+    }
+}
+
+pub(crate) fn mpeg2_timing(s: &ma_mpeg2v::Sequence) -> TimingDecl {
+    TimingDecl {
+        frame_rate: ma_mpeg2v::facts(s).seq.frame_rate,
+        low_delay: s.low_delay == Some(true),
     }
 }
 

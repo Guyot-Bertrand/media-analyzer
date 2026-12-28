@@ -210,7 +210,7 @@ impl SyntaxContext {
     }
 
     /// Lit chaque unité d'un jeu stocké en mode rapide.
-    fn read_set(&mut self, p: &StoredParam<'_>) {
+    pub(crate) fn read_set(&mut self, p: &StoredParam<'_>) {
         for_each_set_unit(self.codec(), p, |u, whole| {
             self.read(u, whole, &mut Fast);
         });
@@ -256,7 +256,7 @@ impl SyntaxContext {
 
     /// Règle d'interprétabilité d'une image ([`AuSyntax::interpretable`]) : H.264 et HEVC, jeux
     /// qu'active sa 1re tranche reçus et `core_ok` ; MPEG-2, séquence reçue.
-    fn interpretable(&self, activated: &Activated) -> bool {
+    pub(crate) fn interpretable(&self, activated: &Activated) -> bool {
         match &self.ctx {
             Ctx::Mpeg2(c) => c.sequence().is_some(),
             _ => activated.usable,
@@ -264,7 +264,7 @@ impl SyntaxContext {
     }
 
     /// SPS avec lequel lire les SEI qui en dépendent (D10) ; sans effet en MPEG-2.
-    fn set_sei_sps(&mut self, id: Option<u8>) {
+    pub(crate) fn set_sei_sps(&mut self, id: Option<u8>) {
         match &mut self.ctx {
             Ctx::H264(c) => c.set_sei_sps(id),
             Ctx::Hevc(c) => c.set_sei_sps(id),

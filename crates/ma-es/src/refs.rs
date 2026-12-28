@@ -75,6 +75,73 @@ impl RefsWalker {
         })
     }
 
+    /// État à garder pour reprendre à l'entrée suivante ([`RefsWalker::resume`]) ; les jeux de paramètres
+    /// n'y sont pas.
+    #[must_use]
+    pub fn save(&self) -> Vec<u8> {
+        let s = &self.state;
+        let field =
+            |f: Option<Field>| f.map_or([0; 3], |f| [1, f.bottom.into(), f.frame_num.into()]);
+        let mut v: Vec<i64> = vec![
+            self.layer_sps.into(),
+            s.started.into(),
+            s.lost.map_or(-1, |w| w as i64),
+            s.prev_ref_frame_num.into(),
+            s.ended.into(),
+            s.no_rasl_output.into(),
+            s.hevc.to_raw().is_some().into(),
+            s.hevc.to_raw().unwrap_or(0).into(),
+        ];
+        v.extend(s.avc.to_raw());
+        v.extend(field(s.first_field));
+        v.extend(s.format.iter().flat_map(|f| f.0).map(i64::from));
+        v.iter().flat_map(|n| n.to_le_bytes()).collect()
+    }
+
+    /// Parcours qui continue celui dont `state` vient de [`RefsWalker::save`], avec les jeux en vigueur
+    /// avant l'entrée suivante. `None` : octets abîmés, ou MPEG-2.
+    #[must_use]
+    pub fn resume(codec: Codec, params: &[StoredParam<'_>], state: &[u8]) -> Option<RefsWalker> {
+        let mut w = RefsWalker::new(codec, params)?;
+        let (words, []) = state.as_chunks::<8>() else {
+            return None;
+        };
+        let v: Vec<i64> = words.iter().map(|b| i64::from_le_bytes(*b)).collect();
+        let (head, format) = v.split_at_checked(16)?;
+        let word = |i: usize| u32::try_from(head[i]).ok();
+        w.layer_sps = word(0)?;
+        w.state = State {
+            started: head[1] != 0,
+            lost: match usize::try_from(head[2]) {
+                Ok(n) => Some(*UnjudgedWhy::ALL.get(n)?),
+                Err(_) => None,
+            },
+            avc: ma_h264::PocState::from_raw(head[8..13].try_into().ok()?)?,
+            prev_ref_frame_num: word(3)?,
+            first_field: match head[13] {
+                0 => None,
+                _ => Some(Field {
+                    bottom: head[14] != 0,
+                    frame_num: word(15)?,
+                }),
+            },
+            format: match format {
+                [] => None,
+                f => {
+                    let f: Result<Vec<u32>, _> = f.iter().map(|&n| u32::try_from(n)).collect();
+                    Some(Format(f.ok()?.try_into().ok()?))
+                }
+            },
+            hevc: ma_h265::PocState::from_raw(match head[6] {
+                0 => None,
+                _ => Some(i32::try_from(head[7]).ok()?),
+            }),
+            ended: head[4] != 0,
+            no_rasl_output: head[5] != 0,
+        };
+        Some(w)
+    }
+
     /// Repart de l'entrée suivante, un point d'accès, avec les jeux de paramètres reçus : après une perte.
     pub fn restart(&mut self) {
         self.state = State::default();

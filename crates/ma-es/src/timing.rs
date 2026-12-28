@@ -75,7 +75,7 @@ pub fn au_timings(codec: Codec, params: &[StoredParam<'_>], entry: &[u8]) -> Opt
 /// Début de la 2de image codée de l'entrée : la 1re unité qui ouvre une access unit après les
 /// tranches de la 1re (H.264 §7.4.1.2.3 ; MPEG-2 : en-tête de séquence, de GOP ou d'image), si une
 /// image commence bien après elle ; sinon, sa 1re tranche.
-fn second_picture(cx: &SyntaxContext, entry: &[u8]) -> Option<usize> {
+pub(crate) fn second_picture(cx: &SyntaxContext, entry: &[u8]) -> Option<usize> {
     let codec = cx.codec();
     if codec == Codec::Hevc {
         return None;
@@ -138,7 +138,7 @@ fn unit_start(codec: Codec, data: &[u8], at: usize) -> usize {
 }
 
 /// Valeurs d'une access unit ; ses jeux de paramètres sont lus au passage.
-fn read(cx: &mut SyntaxContext, au: &[u8]) -> AuTiming {
+pub(crate) fn read(cx: &mut SyntaxContext, au: &[u8]) -> AuTiming {
     let codec = cx.codec();
     let size = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let mut sei = SeiTiming::default();

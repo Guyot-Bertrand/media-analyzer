@@ -38,6 +38,32 @@ pub struct PocState {
     prev_frame_num_offset: i64,
 }
 
+impl PocState {
+    /// État en nombres, pour reprendre plus tard ([`PocState::from_raw`]).
+    #[must_use]
+    pub fn to_raw(&self) -> [i64; 5] {
+        [
+            self.started.into(),
+            self.prev_msb.into(),
+            self.prev_lsb.into(),
+            self.prev_frame_num.into(),
+            self.prev_frame_num_offset,
+        ]
+    }
+
+    /// `None` : ce ne sont pas des nombres de [`PocState::to_raw`].
+    #[must_use]
+    pub fn from_raw([started, msb, lsb, frame_num, offset]: [i64; 5]) -> Option<PocState> {
+        Some(PocState {
+            started: started != 0,
+            prev_msb: i32::try_from(msb).ok()?,
+            prev_lsb: i32::try_from(lsb).ok()?,
+            prev_frame_num: u32::try_from(frame_num).ok()?,
+            prev_frame_num_offset: offset,
+        })
+    }
+}
+
 /// Borne à `i32` une valeur calculée en `i64` (flux hostile seulement).
 fn clamp32(v: i64) -> i32 {
     i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX })

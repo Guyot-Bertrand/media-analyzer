@@ -32,6 +32,7 @@
 //! une trame et l'en-tête suivant ([`MAX_AUDIO_FRAME_BYTES`]).
 
 mod audio;
+mod buffers;
 mod decl;
 mod detect;
 mod display;
@@ -49,6 +50,7 @@ mod syntax;
 mod timing;
 
 pub use audio::{AudioFrame, AudioFramer, MAX_AUDIO_FRAME_BYTES, audio_framer, ticks_for_samples};
+pub use buffers::{BufferDecl, BufferEntry, BufferPicture, BufferWalker, FixedRate, HrdDecl};
 pub use decl::{
     ColourDesc, DECL_FIELDS, StreamDecl, TimingDecl, param_diff, param_set_ids, sequence_units,
     stream_decl, timing_decl,
