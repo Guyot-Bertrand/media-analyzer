@@ -42,6 +42,7 @@ mod readers;
 mod registry;
 mod syntax;
 mod task;
+mod timing;
 
 pub use bmff::{
     AnnexBError, BMFF_RECORD_BYTES, BmffAuSource, BmffKind, BmffMedia, BmffReader, BmffSample,
@@ -79,3 +80,4 @@ pub use syntax::{
     SyntaxError,
 };
 pub use task::{OpenStatus, OpenTask, Opener};
+pub use timing::TimingAnalysis;

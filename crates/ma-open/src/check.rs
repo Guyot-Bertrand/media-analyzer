@@ -56,6 +56,7 @@ use crate::es_file::{ES_TRACK, EsAuSource, read_full};
 use crate::ott::SegmentTable;
 use crate::pass_reader::{LostSegment, PassReader};
 use crate::syntax::{SyntaxAccess, SyntaxError, has_sets, ts_range};
+use crate::timing::TimingAnalysis;
 
 /// Octets poussés au plus par appel au découpeur (comme l'indexation d'un ES brut) : sa file
 /// d'événements est vidée après chaque `push`.
@@ -115,7 +116,7 @@ pub struct CheckStatus {
 
 /// Fichier contrôlé : index, lecture directe (jamais le cache de navigation).
 #[derive(Clone)]
-enum Target {
+pub(crate) enum Target {
     Ts {
         sources: TsSources,
         reader: Arc<dyn ReadAt>,
@@ -343,7 +344,8 @@ pub(crate) fn copy_store(e: &StoreError) -> StoreError {
 }
 
 /// Arrêt du contrôle avant la fin.
-enum Stop {
+#[derive(Debug)]
+pub(crate) enum Stop {
     Cancelled,
     Failed(CheckError),
 }
@@ -388,7 +390,7 @@ impl From<IoError> for Stop {
 }
 
 impl Target {
-    fn store(&self) -> &Arc<Store> {
+    pub(crate) fn store(&self) -> &Arc<Store> {
         match self {
             Target::Ts { sources, .. } => sources.index().store(),
             Target::Es { source, .. } => source.index().store(),
@@ -396,7 +398,7 @@ impl Target {
         }
     }
 
-    fn len(&self) -> u64 {
+    pub(crate) fn len(&self) -> u64 {
         match self {
             Target::Ts { sources, .. } => sources.index().progress().bytes_total,
             Target::Es { source, .. } => source.index().progress().bytes_total,
@@ -418,25 +420,29 @@ impl Target {
     /// Le fichier est toujours celui de l'index : réécrit pendant les dernières lectures, ou depuis
     /// l'index avec un contenu qui se lit encore, il ferait passer des résultats faux pour complets.
     /// Une identité illisible (serveur injoignable) n'y change rien : tout a été lu.
-    fn unchanged(&self, stop: &AtomicBool, tracks: &[Track]) -> Result<(), Stop> {
+    pub(crate) fn unchanged(
+        &self,
+        stop: &AtomicBool,
+        tracks: impl IntoIterator<Item = u32>,
+    ) -> Result<(), IoError> {
         // Un seul fichier, un seul état partagé par ses sources.
-        let checked = tracks.iter().find_map(|t| match self {
+        let checked = tracks.into_iter().find_map(|track| match self {
             Target::Ts { sources, .. } => {
-                let pid = u16::try_from(t.id).ok()?;
+                let pid = u16::try_from(track).ok()?;
                 Some(sources.source(pid)?.check_file_until(stop))
             }
             Target::Es { source, .. } => Some(source.check_file_until(stop)),
-            Target::Bmff { file, .. } => Some(file.source(t.id)?.check_file_until(stop)),
+            Target::Bmff { file, .. } => Some(file.source(track)?.check_file_until(stop)),
         });
         match checked {
-            Some(Err(e @ IoError::Modified)) => Err(e.into()),
-            // Annulée pendant ce contrôle : `begin_finishing` le voit.
+            Some(Err(e @ IoError::Modified)) => Err(e),
+            // Annulé pendant ce contrôle : à l'appelant de le voir.
             _ => Ok(()),
         }
     }
 
     /// Fin de la passe d'indexation, attendue au plus `timeout` (notifiée par l'indexeur).
-    fn wait_pass_end(&self, timeout: Duration) -> bool {
+    pub(crate) fn wait_pass_end(&self, timeout: Duration) -> bool {
         match self {
             Target::Ts { sources, .. } => sources.index().wait_pass_end(timeout),
             Target::Es { source, .. } => source.index().wait_pass_end(timeout),
@@ -454,7 +460,7 @@ impl Target {
 
     /// Index complet (`Some(true)`), en cours (`Some(false)`), ou passe finie sans index
     /// complet (`None`, définitif). La fin de passe est lue avant `complete` (posée après lui).
-    fn indexed(&self) -> Option<bool> {
+    pub(crate) fn indexed(&self) -> Option<bool> {
         let ended = self.pass_ended();
         let complete = match self {
             Target::Ts { sources, .. } => sources.index().progress().complete,
@@ -1317,6 +1323,11 @@ impl SyntaxAnalysis {
         SyntaxAnalysis::new(launch, Target::Es { source, reader })
     }
 
+    /// Analyse de timing du même fichier.
+    pub(crate) fn timing(&self) -> TimingAnalysis {
+        TimingAnalysis::new(self.target.clone())
+    }
+
     /// Lancement choisi à l'ouverture.
     #[must_use]
     pub fn launch(&self) -> Launch {
@@ -1647,7 +1658,7 @@ fn pass(
         job.settle(rank, tracks[rank].entries);
         job.done(rank, gaps);
     }
-    target.unchanged(reader.stop(), &tracks)
+    Ok(target.unchanged(reader.stop(), tracks.iter().map(|t| t.id))?)
 }
 
 /// Parcours des pistes.

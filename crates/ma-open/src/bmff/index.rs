@@ -570,6 +570,33 @@ impl BmffIndex {
             })
     }
 
+    /// Détail des images publiées `range` de `track`, dans l'ordre, lu d'un bloc sur la voie `lane`.
+    ///
+    /// # Errors
+    /// Celles de [`BmffIndex::sample_on`].
+    pub(crate) fn samples_on(
+        &self,
+        lane: ReadLane,
+        track: u32,
+        range: std::ops::Range<u32>,
+    ) -> Result<Vec<BmffSample>, StoreError> {
+        let range = range.start..range.end.min(self.published(track));
+        let rows = self.store.frame_rows_on(lane, track, range.clone())?;
+        let mut out = Vec::with_capacity(range.len());
+        for row in &rows {
+            let sample = BmffSample::from_bytes(row);
+            out.push(sample.ok_or(StoreError::BadRowLength {
+                len: row.len(),
+                row_len: BMFF_RECORD_BYTES,
+            })?);
+        }
+        // Fin pas encore validée en base : dans la traîne.
+        for i in range.skip(rows.len()) {
+            out.extend(self.sample_on(lane, track, i)?);
+        }
+        Ok(out)
+    }
+
     /// Ajoute une piste vidéo (table vide).
     pub(crate) fn add_track(&self, conf: Arc<TrackConf>) {
         let track = conf.track_id;

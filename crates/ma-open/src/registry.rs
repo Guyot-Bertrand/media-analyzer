@@ -30,6 +30,7 @@ use crate::messages::{
 use crate::ott::{DashReader, HlsReader, OttManifest, OttMedia};
 use crate::readers::{EsReader, RAW_ES_READER, TS_READER, TsReader};
 use crate::syntax::SyntaxAccess;
+use crate::timing::TimingAnalysis;
 
 /// Lancement par défaut du contrôle de syntaxe vidéo : à la demande ([`SyntaxAnalysis::check`]).
 /// Fixé par la mesure de la Tâche 17 de M4 (règle des 10 %, `docs/10-mesures-m4.md` §1) : le
@@ -936,6 +937,11 @@ pub trait MediaFile: Send + Sync {
     /// Contrôle de syntaxe vidéo du média (toutes ses pistes vidéo) ; `None` pour un format qui
     /// ne le fait pas.
     fn syntax_analysis(&self) -> Option<Arc<SyntaxAnalysis>> {
+        None
+    }
+    /// Analyse de timing de chaque vidéo du média, d'après son index ; `None` pour un format qui ne la
+    /// fait pas.
+    fn timing_analysis(&self) -> Option<Arc<TimingAnalysis>> {
         None
     }
     /// Partie OTT du média (manifeste, variante ouverte, table des segments) ; `None` hors OTT.

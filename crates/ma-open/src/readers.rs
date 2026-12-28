@@ -41,6 +41,7 @@ use crate::registry::{
     FrameInfo, Input, MediaFile, OpenError, VideoTrack, wrap_name,
 };
 use crate::syntax::SyntaxAccess;
+use crate::timing::TimingAnalysis;
 
 /// Nom du lecteur TS ([`FormatReader::name`]).
 pub(crate) const TS_READER: &str = "ts";
@@ -274,6 +275,7 @@ impl TsReader {
             file,
             kind,
             transport,
+            timing: Arc::new(syntax.timing()),
             syntax,
             background: reader,
             closed: AtomicBool::new(false),
@@ -431,6 +433,7 @@ struct TsMedia {
     kind: FormatKind,
     transport: Arc<TransportAnalysis>,
     syntax: Arc<SyntaxAnalysis>,
+    timing: Arc<TimingAnalysis>,
     /// Lecteur des passes de fond (accès de fond à la syntaxe).
     background: Arc<dyn ReadAt>,
     closed: AtomicBool,
@@ -542,6 +545,7 @@ impl MediaFile for TsMedia {
             session.store(true, Ordering::SeqCst);
         }
         self.syntax.stop();
+        self.timing.stop();
         self.transport.stop();
         self.file.cancel();
         self.store().discard();
@@ -676,6 +680,10 @@ impl MediaFile for TsMedia {
         (!self.encrypted).then(|| Arc::clone(&self.syntax))
     }
 
+    fn timing_analysis(&self) -> Option<Arc<TimingAnalysis>> {
+        Some(Arc::clone(&self.timing))
+    }
+
     fn ott(&self) -> Option<&OttMedia> {
         self.ott.as_ref()
     }
@@ -758,6 +766,7 @@ impl FormatReader for EsReader {
 struct EsMedia {
     file: EsFile,
     syntax: Arc<SyntaxAnalysis>,
+    timing: Arc<TimingAnalysis>,
     /// Lecteur des passes de fond (accès de fond à la syntaxe).
     background: Arc<dyn ReadAt>,
     closed: AtomicBool,
@@ -773,6 +782,7 @@ impl EsMedia {
         ));
         EsMedia {
             file,
+            timing: Arc::new(syntax.timing()),
             syntax,
             background: reader,
             closed: AtomicBool::new(false),
@@ -844,6 +854,7 @@ impl MediaFile for EsMedia {
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.syntax.stop();
+        self.timing.stop();
         self.file.cancel();
         self.file.store().discard();
     }
@@ -894,6 +905,10 @@ impl MediaFile for EsMedia {
 
     fn syntax_analysis(&self) -> Option<Arc<SyntaxAnalysis>> {
         Some(Arc::clone(&self.syntax))
+    }
+
+    fn timing_analysis(&self) -> Option<Arc<TimingAnalysis>> {
+        Some(Arc::clone(&self.timing))
     }
 }
 
@@ -1095,6 +1110,7 @@ mod tests {
             file: ts,
             kind: FormatKind::Ts { format, start },
             transport: Arc::clone(&transport),
+            timing: Arc::new(syntax.timing()),
             syntax,
             background: Arc::clone(&slow) as Arc<dyn ReadAt>,
             closed: AtomicBool::new(false),
@@ -1206,6 +1222,7 @@ mod tests {
             file: ts,
             kind: FormatKind::Ts { format, start },
             transport,
+            timing: Arc::new(syntax.timing()),
             syntax,
             background: reader,
             closed: AtomicBool::new(false),

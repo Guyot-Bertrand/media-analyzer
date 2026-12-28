@@ -158,6 +158,7 @@ use crate::registry::{
     AlignError, FormatKind, FrameInfo, Input, Location, MediaFile, OpenError, VideoTrack,
 };
 use crate::syntax::SyntaxAccess;
+use crate::timing::TimingAnalysis;
 
 /// Images du 1er lot publié.
 pub(crate) const FIRST_BATCH: u32 = 64;
@@ -3669,6 +3670,7 @@ pub struct BmffMedia {
     background: Arc<dyn ReadAt>,
     /// Contrôle de syntaxe et de conformité à la demande.
     syntax: Arc<SyntaxAnalysis>,
+    timing: Arc<TimingAnalysis>,
     /// Segments et décomptes des pistes lus par l'alignement.
     facts: ma_align::FactsCache,
     fragments: Arc<FragmentList>,
@@ -3845,6 +3847,7 @@ impl BmffMedia {
             worker: Mutex::new(worker),
             closed: AtomicBool::new(false),
             background,
+            timing: Arc::new(syntax.timing()),
             syntax,
             facts: ma_align::FactsCache::default(),
             fragments,
@@ -4054,6 +4057,7 @@ impl MediaFile for BmffMedia {
         }
         // Avant la suppression de la base : le fil du contrôle s'arrête à l'entrée suivante.
         self.syntax.stop();
+        self.timing.stop();
         self.index.store().discard();
     }
 
@@ -4125,6 +4129,10 @@ impl MediaFile for BmffMedia {
     fn syntax_analysis(&self) -> Option<Arc<SyntaxAnalysis>> {
         let empty = self.index.pass_ended() && self.index.videos().is_empty();
         (!empty).then(|| Arc::clone(&self.syntax))
+    }
+
+    fn timing_analysis(&self) -> Option<Arc<TimingAnalysis>> {
+        Some(Arc::clone(&self.timing))
     }
 
     fn syntax_background(&self, video: u32) -> Option<Arc<SyntaxAccess>> {
