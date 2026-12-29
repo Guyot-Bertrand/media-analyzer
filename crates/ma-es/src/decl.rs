@@ -46,7 +46,8 @@ pub struct StreamDecl {
     /// H.264 et HEVC : `video_full_range_flag` ; MPEG-2 : jamais déclarée.
     pub full_range: Option<bool>,
     /// La fréquence de `seq` se compare à une durée d'échantillon : H.264
-    /// `fixed_frame_rate_flag` et `frame_mbs_only` ; HEVC `!field_seq` ; MPEG-2
+    /// `fixed_frame_rate_flag` et `frame_mbs_only` ; HEVC `!field_seq`, et une
+    /// durée d'image qui ne dépend pas de `pic_struct` ; MPEG-2
     /// `progressive_sequence`. Toujours faux sans fréquence.
     pub frame_timing: bool,
 }
@@ -138,7 +139,8 @@ fn hevc(units: &[&[u8]]) -> Option<StreamDecl> {
     };
     let sps = cx.sps(id).filter(|s| s.core_ok)?;
     let f = ma_h265::facts(sps, cx.vps(sps.vps_id), None);
-    let timing = f.coding != PictureCoding::Fields;
+    // Une image affichée en deux trames peut durer deux tics : le SPS ne le dit pas.
+    let timing = f.coding != PictureCoding::Fields && !ma_h265::frame_field_info(sps);
     Some(declared(f, timing))
 }
 
@@ -186,7 +188,7 @@ pub fn sequence_units(block: &[u8]) -> Vec<&[u8]> {
 /// Ce qu'un jeu de paramètres dit du temps, pour l'analyse de timing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimingDecl {
-    /// Images affichées par seconde, seulement si le flux les dit fixes : H.264,
+    /// Images affichées par seconde, seulement si le jeu les dit fixes : H.264,
     /// `fixed_frame_rate_flag` = 1 ; HEVC, durée fixe donnée par le HRD ; MPEG-2, toujours.
     pub frame_rate: Option<Ratio>,
     /// Faible délai : `low_delay_hrd_flag` (H.264, HEVC), `low_delay` (MPEG-2). Une image peut alors

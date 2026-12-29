@@ -372,6 +372,10 @@ fn nal(header: u8, w: BitWriter) -> Vec<u8> {
 
 /// SPS Main entrelacé, tick de 1/50 s, HRD NAL d'un CPB aux longueurs de 24 bits ; PPS 0.
 fn field_sets() -> Vec<u8> {
+    field_sets_of(0)
+}
+
+fn field_sets_of(cpb_cnt_minus1: u32) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.u(8, 77);
     w.u(8, 0);
@@ -394,7 +398,7 @@ fn field_sets() -> Vec<u8> {
     w.u(32, 50);
     w.u(1, 1);
     w.u(1, 1); // nal_hrd_parameters_present_flag
-    w.ue(0);
+    w.ue(cpb_cnt_minus1);
     w.u(8, 0);
     w.ue(999);
     w.ue(999);
@@ -446,6 +450,50 @@ fn field(bottom: bool, first_mb: u32) -> Vec<u8> {
 
 fn delays(t: &AuTiming) -> (Option<u32>, Option<u32>) {
     (t.cpb_removal_delay, t.dpb_output_delay)
+}
+
+/// SPS coupé n'importe où avant la fin de son HRD : le HRD est illisible, pas absent. Le débit du niveau,
+/// pris à sa place, accuserait à tort.
+#[test]
+fn a_cut_sps_never_hides_its_hrd() {
+    for (codec, name) in [(Codec::H264, "h264_hrd_cbr"), (Codec::Hevc, "hevc_hrd_vbr")] {
+        let is_sps = |u: &&[u8]| match codec {
+            Codec::Hevc => (u[0] >> 1) & 0x3F == 33,
+            _ => u[0] & 0x1F == 7,
+        };
+        let es = ffmpeg_es(&corpus_file(name));
+        let au = cut(codec, &es)[0];
+        let whole: Vec<_> = units(codec, au).map(|(_, u)| u).collect();
+        let at = whole.iter().position(is_sps).unwrap();
+        let decl = |len: usize| {
+            let mut entry = Vec::new();
+            for (n, u) in whole.iter().enumerate() {
+                entry.extend([0, 0, 0, 1]);
+                entry.extend(if n == at { &u[..len] } else { u });
+            }
+            BufferWalker::new(codec, &[]).next(&entry).map(|e| e.decl)
+        };
+        let full = decl(whole[at].len()).unwrap();
+        assert!(full.hrd.is_some() && !full.hrd_unreadable, "{name}");
+        let mut cut_before = 0;
+        for d in (1..whole[at].len()).filter_map(decl) {
+            assert!(d.hrd.is_some() || d.hrd_unreadable, "{name}");
+            cut_before += u32::from(d.facts.bit_rate.is_none());
+        }
+        assert!(cut_before > 3, "{name}, {cut_before}");
+    }
+}
+
+/// `cpb_cnt_minus1` hors bornes : la lecture s'arrête, le HRD est là.
+#[test]
+fn an_impossible_cpb_count_is_an_unreadable_hrd() {
+    let entry = |count| [field_sets_of(count), field(false, 0)].concat();
+    let decl = |count| {
+        let mut w = BufferWalker::new(Codec::H264, &[]);
+        w.next(&entry(count)).unwrap().decl
+    };
+    assert!(decl(0).hrd.is_some() && !decl(0).hrd_unreadable);
+    assert!(decl(32).hrd.is_none() && decl(32).hrd_unreadable);
 }
 
 /// Entrée d'index faite de deux trames : deux access units, chacune avec ses délais et sa taille.

@@ -124,6 +124,7 @@ fn body<R: Recorder>(
             hrd(s, true, max_sub_minus1, v.hrd.insert(Hrd::default()))?;
         }
     }
+    v.hrd_known = true;
     if s.flag("bitstream_restriction_flag")? {
         s.flag("tiles_fixed_structure_flag")?;
         s.flag("motion_vectors_over_pic_boundaries_flag")?;

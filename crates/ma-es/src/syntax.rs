@@ -700,6 +700,8 @@ struct Collected {
     sei: bool,
     timecode: Option<Timecode>,
     afd: Option<u8>,
+    /// HEVC : `pic_struct` de la 1re `pic_timing` lisible.
+    pic_struct: Option<u8>,
     /// 1re tranche (H.264, HEVC) ou en-tête d'image (MPEG-2) de la 1re image.
     first: Option<Parsed>,
     /// MPEG-2 : extension de codage de la 1re image.
@@ -728,7 +730,10 @@ impl Collected {
             Parsed::Hevc(ma_h265::Parsed {
                 unit: ma_h265::Unit::Sei(i),
                 ..
-            }) => self.extras(i.timecode, i.afd),
+            }) => {
+                self.pic_struct = self.pic_struct.or(i.pic_struct);
+                self.extras(i.timecode, i.afd);
+            }
             Parsed::Mpeg2(m) => match m.unit {
                 ma_mpeg2v::Unit::Gop { timecode, .. } => self.extras(Some(timecode), None),
                 ma_mpeg2v::Unit::UserData { afd, .. } => self.extras(None, afd),
@@ -790,6 +795,7 @@ pub fn au_data(
         sei: false,
         timecode: None,
         afd: None,
+        pic_struct: None,
         first: None,
         coding_ext: None,
     };
@@ -915,7 +921,7 @@ fn hevc_data(
         .map(|(pps, sps)| ma_h265::tile_grid(sps, pps).count())
         .filter(|&n| n > 0);
     sps.filter(|_| interpretable)
-        .map(|s| ma_h265::facts(s, ctx.vps(s.vps_id), None))
+        .map(|s| ma_h265::facts_shown(s, ctx.vps(s.vps_id), None, c.pic_struct))
 }
 
 /// Type d'une image MPEG-2 d'après `picture_coding_type` ; D (4, MPEG-1, intra seulement en

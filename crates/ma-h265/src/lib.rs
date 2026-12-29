@@ -45,7 +45,7 @@ use ma_core::hdr::{ContentLight, Mastering};
 use ma_core::{MsgDef, PictureType, SeiTiming, Timecode};
 
 pub use grid::{slice_grid, tile_grid};
-pub use info::{facts, frame_field_info, nal_unit_name, scan, seq_info};
+pub use info::{facts, facts_shown, frame_field_info, nal_unit_name, scan, seq_info};
 pub use poc::PocState;
 pub use slice::{LongRef, RefSet, SliceRefs};
 
@@ -189,6 +189,8 @@ pub struct Vui {
     pub frame_field_info_present: bool,
     pub timing: Option<Timing>,
     pub hrd: Option<Hrd>,
+    /// Lu jusqu'après le HRD : son absence est sûre.
+    pub hrd_known: bool,
 }
 
 /// SPS (§7.3.2.2.1). Les valeurs « moins N » de la syntaxe sont rendues sans le décalage.

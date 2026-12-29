@@ -117,6 +117,8 @@ pub struct Vui {
     pub timing: Option<Timing>,
     pub nal_hrd: Option<Hrd>,
     pub vcl_hrd: Option<Hrd>,
+    /// Lu jusqu'après les HRD : leur absence est sûre, et ceux qui sont là sont entiers.
+    pub hrd_known: bool,
     /// `low_delay_hrd_flag`, si un HRD est présent.
     pub low_delay_hrd: Option<bool>,
     pub pic_struct_present: bool,

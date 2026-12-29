@@ -18,7 +18,7 @@ use crate::timing::{AuTiming, read, second_picture};
 /// Déclarations d'une séquence.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BufferDecl {
-    /// Faits du seul SPS (HEVC : et de son VPS) ou de la seule séquence MPEG-2.
+    /// Faits du seul SPS (HEVC : et de son VPS ; cadence d'après `pic_struct`) ou de la seule séquence MPEG-2.
     pub facts: VideoFacts,
     pub timing: TimingDecl,
     /// Tick d'horloge du HRD, en secondes ; `None` : non déclaré, ou MPEG-2.
@@ -83,6 +83,8 @@ pub struct BufferWalker {
     last: Option<(Ids, Arc<BufferDecl>)>,
     /// Un jeu de séquence est arrivé depuis.
     stale: bool,
+    /// HEVC : dernier `pic_struct` lu, dont dépend la cadence.
+    shown: Option<u8>,
 }
 
 impl BufferWalker {
@@ -93,6 +95,7 @@ impl BufferWalker {
             cx: context(codec, params),
             last: None,
             stale: false,
+            shown: None,
         }
     }
 
@@ -141,7 +144,8 @@ impl BufferWalker {
             }
             return None;
         }
-        let decl = self.decl((active.vps, active.sps))?;
+        let ids = (active.vps, active.sps);
+        let mut decl = self.decl(ids)?;
         let second = if self.may_pair() {
             second_picture(&self.cx, entry)
         } else {
@@ -155,7 +159,7 @@ impl BufferWalker {
             Codec::Hevc => temporal(head),
             _ => (false, false),
         };
-        let pictures = parts
+        let pictures: Vec<_> = parts
             .into_iter()
             .map(|au| BufferPicture {
                 timing: read(&mut self.cx, au),
@@ -164,6 +168,12 @@ impl BufferWalker {
                 bla_without_rasl,
             })
             .collect();
+        let shown = pictures.first().and_then(|p| p.pic_struct);
+        if codec == Codec::Hevc && shown.is_some() && shown != self.shown {
+            self.shown = shown;
+            self.stale = true;
+            decl = self.decl(ids)?;
+        }
         // Un jeu reçu après la première tranche vaut pour l'entrée suivante.
         self.stale |= units(codec, entry).any(|(_, u)| is_sequence(codec, unit_type(codec, u[0])));
         Some(BufferEntry { decl, pictures })
@@ -198,7 +208,7 @@ impl BufferWalker {
         {
             return Some(Arc::clone(decl));
         }
-        let new = declared(&self.cx, ids.1)?;
+        let new = declared(&self.cx, ids.1, self.shown)?;
         self.stale = false;
         // Le même objet tant que rien ne change : l'appelant peut comparer les pointeurs.
         let decl = match self.last.take() {
@@ -248,12 +258,12 @@ fn temporal([a, b]: [u8; 2]) -> (bool, bool) {
 }
 
 /// Déclaration de la séquence en vigueur.
-fn declared(cx: &SyntaxContext, sps: Option<u8>) -> Option<BufferDecl> {
+fn declared(cx: &SyntaxContext, sps: Option<u8>, shown: Option<u8>) -> Option<BufferDecl> {
     match &cx.ctx {
         Ctx::H264(c) => Some(avc(c.sps(sps?)?)),
         Ctx::Hevc(c) => {
             let sps = c.sps(sps?)?;
-            Some(hevc(sps, c.vps(sps.vps_id)))
+            Some(hevc(sps, c.vps(sps.vps_id), shown))
         }
         Ctx::Mpeg2(c) => {
             let s = c.sequence()?;
@@ -282,12 +292,12 @@ fn avc(sps: &ma_h264::Sps) -> BufferDecl {
         vui.and_then(|v| v.nal_hrd.as_ref()),
         vui.and_then(|v| v.vcl_hrd.as_ref()),
     ];
-    let mut present = hrds.into_iter().flatten().peekable();
-    let hrd = present.peek().map(|h| HrdDecl {
+    let hrd = hrds.into_iter().flatten().next().map(|h| HrdDecl {
         delay_bits: h.cpb_removal_delay_length,
         decoding_units: false,
     });
-    let hrd_unreadable = present.any(|h| h.rates.len() < usize::from(h.cpb_cnt));
+    // SPS coupé dans un HRD, ou avant de dire s'il y en a un.
+    let hrd_unreadable = !sps.complete && vui.is_none_or(|v| !v.hrd_known);
     BufferDecl {
         facts: ma_h264::facts(sps, None),
         timing: avc_timing(sps),
@@ -304,7 +314,7 @@ fn avc(sps: &ma_h264::Sps) -> BufferDecl {
     }
 }
 
-fn hevc(sps: &ma_h265::Sps, vps: Option<&ma_h265::Vps>) -> BufferDecl {
+fn hevc(sps: &ma_h265::Sps, vps: Option<&ma_h265::Vps>, shown: Option<u8>) -> BufferDecl {
     let vui = sps.vui.as_ref();
     let (own, shared) = (
         vui.and_then(|v| v.hrd.as_ref()),
@@ -317,16 +327,19 @@ fn hevc(sps: &ma_h265::Sps, vps: Option<&ma_h265::Vps>) -> BufferDecl {
         Some(h) => (Some(h), vui.and_then(|v| v.timing)),
         None => (shared.filter(usable), vps.and_then(|v| v.timing)),
     };
-    let any = [own, shared].into_iter().flatten();
+    let mut any = [own, shared].into_iter().flatten();
+    // Jeu coupé avant de dire s'il a un HRD.
+    let unsaid = !sps.complete && vui.is_none_or(|v| !v.hrd_known)
+        || shared.is_none() && vps.is_some_and(|v| !v.complete);
     BufferDecl {
-        facts: ma_h265::facts(sps, vps, None),
+        facts: ma_h265::facts_shown(sps, vps, None, shown),
         timing: hevc_timing(sps, vps),
         tick: clock.and_then(|t| tick(t.num_units_in_tick, t.time_scale)),
         hrd: hrd.map(|h| HrdDecl {
             delay_bits: h.au_cpb_removal_delay_length,
             decoding_units: h.sub_pic_params,
         }),
-        hrd_unreadable: hrd.is_none() && any.clone().any(|h| !h.complete),
+        hrd_unreadable: hrd.is_none() && (unsaid || any.any(|h| !h.complete)),
         fixed: hrd.and_then(|h| {
             Some(FixedRate {
                 elemental: h.picture_ticks?,
