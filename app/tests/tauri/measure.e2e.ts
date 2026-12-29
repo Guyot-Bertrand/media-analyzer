@@ -880,24 +880,6 @@ describe("measure", function () {
     });
   });
 
-  // PERF.TIMING.01 : boutons de zoom de l'onglet Timing sur le TS long, analyses finies.
-  it("mpts_long timing windows @measure @timing", async function () {
-    this.timeout(3_600_000);
-    await record("mpts_long:timing-window", async () => {
-      await open("mpts_long.ts");
-      await indexed();
-      await tab("timing");
-      const ready = '[data-testid="timing-panel-buffer"] .tm-canvas[data-ready="true"]';
-      await until("graphes des buffers", () => $(ready).isExisting(), 600_000);
-      await until("passe des buffers finie", async () => !(await $('[data-testid="timing-buffers"]').isExisting()), 600_000);
-      await analysesDone();
-      await waitCalm();
-      const zooms = await limited("pageZooms", 300_000, browser.execute(pageZooms, { count: 44 }));
-      const round = (v: number[]): number[] => v.filter(Number.isFinite).map((x) => Math.round(x * 10) / 10);
-      return { complete: 1, redraw: stats(round(zooms.redraw)), detail: stats(round(zooms.detail)) };
-    });
-  });
-
   // Parcours de `uhd_big` dans l'ordre et les conditions des campagnes de la 1re partie (`t4b`,
   // `docs/14-mesures-m7.md` §7) : 1er test étiqueté d'une campagne, donc sur l'application tout
   // juste lancée ; les séries de la Tâche 14 viennent après (test suivant).
@@ -1570,6 +1552,29 @@ describe("measure", function () {
     } finally {
       await server.stop();
     }
+  });
+
+  // PERF.TIMING.01 : boutons de zoom de l'onglet Timing sur le TS long, analyses finies. Application relancée ; l'état se
+  // lit dans la page : `isExisting` du pilote WebKit rend parfois faux sans fin sur des graphes affichés.
+  it("mpts_long timing windows @measure @timing", async function () {
+    this.timeout(1_800_000);
+    await record("mpts_long:timing-window", async () => {
+      await restartApp();
+      await open("mpts_long.ts");
+      await indexed();
+      await tab("timing");
+      const shown = (): Promise<boolean> =>
+        browser.execute(
+          () =>
+            document.querySelectorAll('[data-testid="timing-panel-buffer"] .tm-canvas[data-ready="true"]').length === 3 &&
+            document.querySelector('[data-testid="timing-buffers"]') === null,
+        );
+      await until("graphes des buffers, passe finie", shown, 300_000);
+      await waitCalm();
+      const zooms = await limited("pageZooms", 300_000, browser.execute(pageZooms, { count: 44 }));
+      const round = (v: number[]): number[] => v.filter(Number.isFinite).map((x) => Math.round(x * 10) / 10);
+      return { complete: 1, redraw: stats(round(zooms.redraw)), detail: stats(round(zooms.detail)) };
+    });
   });
 
   // Passe en décodage logiciel (Tâche 15a : PERF.SEEK.01, 2e critère ; PERF.JOB.01 en logiciel),
