@@ -9,6 +9,7 @@
 //! - [`check_catalog`], [`check_syntax`], [`read_entries`] : cohérence des catalogues Fluent avec les messages déclarés,
 //!   et catalogues sans entrée illisible.
 //! - [`CorruptingSource`] : source qui corrompt des AU choisies.
+//! - [`cut`] : amputations d'un TS (paquets perdus, coupe, embrouillage) et carte naïve de ses images.
 //! - [`bmff`] : écrivain et réécrivain ISO BMFF (MP4, MOV, fMP4) des corpus construits et des
 //!   fichiers fautifs.
 //! - [`bmff_edit`] : réécrivain de boîtes désignées par leur chemin (champs nommés, tables,
@@ -37,6 +38,7 @@ mod catalog;
 mod conformance;
 mod corpus;
 mod corrupt;
+pub mod cut;
 #[cfg(feature = "http")]
 pub mod dash;
 mod frame_code;
